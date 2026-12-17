@@ -1208,8 +1208,13 @@ mod tests {
 
     #[test]
     fn cross_thread_rax_vm_stop_terminates_spinning_vcpus() {
-        // Infinite spin: `inc rax; jmp -3` (48 ff c0 eb fb)
-        let spin: &[u8] = &[0x48, 0xff, 0xc0, 0xeb, 0xfb];
+        // Increment RAX, publish one byte at each CPU's private marker,
+        // then spin. Wait for actual guest progress before broadcasting STOP.
+        let spin: &[u8] = &[
+            0x48, 0xff, 0xc0, // inc rax
+            0xc6, 0x03, 0x01, // mov byte ptr [rbx], 1
+            0xeb, 0xfe, // jmp $
+        ];
         let vm = open_x86_vm(2, RAX_THREADING_PARALLEL);
         assert_eq!(
             rax_vm_mem_write(vm, 0x1000, spin.as_ptr() as *const c_void, spin.len()),
@@ -1221,12 +1226,35 @@ mod tests {
                 RaxStatus::Ok
             );
             assert_eq!(rax_vm_vcpu_reg_write_u64(vm, id, X86_RAX, 0), RaxStatus::Ok);
+            assert_eq!(
+                rax_vm_vcpu_reg_write_u64(vm, id, X86_RBX, 0x4000 + u64::from(id)),
+                RaxStatus::Ok
+            );
         }
 
+        // SAFETY: the open handle is exclusively owned before run. Retain
+        // only the shared memory and observe each byte with atomic loads.
+        let memory = unsafe { (*vm).mem.clone() };
         let ptr = Arc::new(AtomicPtr::new(vm));
         let ptr_bg = ptr.clone();
         let stopper = std::thread::spawn(move || {
-            std::thread::sleep(Duration::from_millis(20));
+            let start = Instant::now();
+            for address in [0x4000, 0x4001] {
+                let mut marker = [0];
+                while marker == [0] {
+                    assert!(
+                        start.elapsed() < Duration::from_secs(5),
+                        "missing marker {address:#x}"
+                    );
+                    rax_engine::vm::memory::atomic_ram::read_bytes_relaxed(
+                        &memory,
+                        address,
+                        &mut marker,
+                    )
+                    .unwrap();
+                    std::thread::yield_now();
+                }
+            }
             assert_eq!(rax_vm_stop(ptr_bg.load(Ordering::Acquire)), RaxStatus::Ok);
         });
 

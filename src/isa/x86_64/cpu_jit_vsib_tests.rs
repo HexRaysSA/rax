@@ -547,6 +547,10 @@ fn jit_vsib_cached_run_compatibility_guard_uses_32_bit_effective_addresses() {
         vcpu.sregs.efer = 1 << 10;
         vcpu.sregs.cs.l = false;
         vcpu.sregs.cs.db = true;
+        // Flat compatibility mode requires a 32-bit stack segment too.
+        vcpu.sregs.ss.db = true;
+        vcpu.sregs.ss.base = 0;
+        vcpu.sregs.es.base = 0;
         vcpu.sregs.cs.base = 0;
         vcpu.sregs.ds.base = 0;
         vcpu.regs.rip = 0;

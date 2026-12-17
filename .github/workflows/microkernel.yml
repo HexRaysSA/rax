@@ -55,4 +55,8 @@ jobs:
       - name: Boot each kernel under rax and assert RESULT PASS + cross-arch determinism
         env:
           MICROKERNEL_REQUIRE: "1"
+          # Five full software boots share the job budget. Optimize the
+          # emulator while retaining the test profile and its assertions.
+          CARGO_PROFILE_TEST_OPT_LEVEL: "1"
+          CARGO_PROFILE_DEV_OPT_LEVEL: "1"
         run: cargo test --no-default-features --test microkernel_multiarch -- --nocapture

@@ -763,6 +763,9 @@ pub fn read_bytes_relaxed(
             .ok_or(GuestMemoryError::InvalidGuestAddress(GuestAddress(current)))?;
         let offset = (current - region.start_addr().0) as usize;
         let count = (region.len() as usize - offset).min(dst.len() - done);
+        // The Windows mapping callback commits the entire span before raw access.
+        #[cfg(windows)]
+        region.get_slice(vm_memory::MemoryRegionAddress(offset as u64), count)?;
         let ptr = unsafe { region.as_ptr().add(offset) } as *const u8;
         unsafe { read_bytes_relaxed_ptr(ptr, &mut dst[done..done + count]) };
         done += count;
@@ -790,6 +793,9 @@ pub fn write_bytes_relaxed(
             .ok_or(GuestMemoryError::InvalidGuestAddress(GuestAddress(current)))?;
         let offset = (current - region.start_addr().0) as usize;
         let count = (region.len() as usize - offset).min(src.len() - done);
+        // The Windows mapping callback commits the entire span before raw access.
+        #[cfg(windows)]
+        region.get_slice(vm_memory::MemoryRegionAddress(offset as u64), count)?;
         let ptr = unsafe { region.as_ptr().add(offset) };
         unsafe { write_bytes_relaxed_ptr(ptr, &src[done..done + count]) };
         done += count;
@@ -807,6 +813,10 @@ pub fn contiguous_host_ptr(memory: &GuestMemoryMmap, address: u64, len: usize) -
     let region = memory.find_region(GuestAddress(address))?;
     let offset = address - region.start_addr().0;
     if (len as u64) <= region.len() - offset {
+        #[cfg(windows)]
+        region
+            .get_slice(vm_memory::MemoryRegionAddress(offset), len)
+            .ok()?;
         Some(unsafe { region.as_ptr().add(offset as usize) })
     } else {
         None

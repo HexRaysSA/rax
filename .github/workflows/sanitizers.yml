@@ -26,6 +26,8 @@ permissions:
 
 env:
   CARGO_TERM_COLOR: always
+  # The library and lib-test codegen peaks must fit on a single runner.
+  CARGO_BUILD_JOBS: "1"
   # Core slice that is fast to build and dense in unsafe code paths.
   CORE_TESTS: "--lib --test x86_64 --test asm_instructions --test arm"
   # Multithreading / concurrency suites run under ThreadSanitizer (no smir-jit).

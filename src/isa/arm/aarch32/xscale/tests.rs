@@ -17,9 +17,26 @@ use crate::isa::arm::aarch32::instructions::{ExecResult, Executor};
 use crate::isa::arm::decoder::Decoder;
 use crate::vm::vcpu::VCpu;
 
-/// Assemble ARM / XScale / iwMMXt2 assembly lines using `/usr/bin/arm-none-eabi-as`
-/// and extract the raw 32-bit `.text` machine words via `arm-none-eabi-objcopy -O binary`.
-fn assemble_words(mcpu: &str, lines: &[&str]) -> Vec<u32> {
+#[path = "gnu_words.rs"]
+mod gnu_words;
+
+fn has_tool(name: &str) -> bool {
+    match Command::new(name).arg("--version").output() {
+        Ok(output) => {
+            assert!(output.status.success(), "{name} --version failed");
+            true
+        }
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => false,
+        Err(error) => panic!("cannot run {name}: {error}"),
+    }
+}
+
+fn assemble_words(mcpu: &str, reference: &[u32], lines: &[&str]) -> Vec<u32> {
+    assert_eq!(lines.len(), reference.len());
+    if !has_tool("arm-none-eabi-as") || !has_tool("arm-none-eabi-objcopy") {
+        eprintln!("Replaying GNU {mcpu} reference words ({})", lines.len());
+        return reference.to_vec();
+    }
     let dir = std::env::temp_dir();
     let tag = format!(
         "rax_iw_test_{}_{}_{}",
@@ -70,10 +87,12 @@ fn assemble_words(mcpu: &str, lines: &[&str]) -> Vec<u32> {
     let _ = std::fs::remove_file(&obj_path);
     let _ = std::fs::remove_file(&bin_path);
     assert_eq!(bytes.len() % 4, 0);
-    bytes
+    let words: Vec<_> = bytes
         .chunks_exact(4)
         .map(|c| u32::from_le_bytes([c[0], c[1], c[2], c[3]]))
-        .collect()
+        .collect();
+    assert_eq!(words, reference);
+    words
 }
 
 fn exec_word(cpu: &mut Armv7Cpu, mem: &mut FlatMemory, raw: u32) -> ExecResult {
@@ -92,6 +111,7 @@ fn exec_word(cpu: &mut Armv7Cpu, mem: &mut FlatMemory, raw: u32) -> ExecResult {
 fn xscale_cpar_gating_and_40bit_signed_acc0_semantics() {
     let words = assemble_words(
         "xscale",
+        gnu_words::XSCALE,
         &[
             "mrc p15, 0, r0, c15, c1, 0", // 0: read CPAR
             "mcr p15, 0, r1, c15, c1, 0", // 1: write CPAR
@@ -229,6 +249,7 @@ fn xscale_cpar_gating_and_40bit_signed_acc0_semantics() {
 fn iwmmxt_and_iwmmxt2_instructions_match_reference_semantics_and_v1_v2_gates() {
     let words = assemble_words(
         "iwmmxt2",
+        gnu_words::WMMX,
         &[
             "tmrc r0, wcid",                // 0
             "tmcrr wr2, r2, r3",            // 1
@@ -475,45 +496,55 @@ fn gcc_compiled_iwmmxt2_dsp_kernel_runs_on_vcpu_and_roundtrips_raxa3207_snapshot
         }
     "#;
 
-    let dir = std::env::temp_dir();
-    let tag = format!("rax_gcc_iwmmxt2_{}", std::process::id());
-    let c_path = dir.join(format!("{tag}.c"));
-    let elf_path = dir.join(format!("{tag}.elf"));
-    std::fs::write(&c_path, c_src).unwrap();
-
-    let gcc = Command::new("arm-none-eabi-gcc")
-        .args([
-            "-mcpu=iwmmxt2",
-            "-O2",
-            "-nostdlib",
-            "-Wl,-Ttext=0x1000,-e,_start",
-        ])
-        .arg(&c_path)
-        .arg("-o")
-        .arg(&elf_path)
-        .output()
-        .expect("arm-none-eabi-gcc must be installed");
-    assert!(
-        gcc.status.success(),
-        "arm-none-eabi-gcc -mcpu=iwmmxt2 failed:\n{}",
-        String::from_utf8_lossy(&gcc.stderr)
-    );
-
-    let elf_bytes = std::fs::read(&elf_path).unwrap();
-    let _ = std::fs::remove_file(&c_path);
-    let _ = std::fs::remove_file(&elf_path);
-
-    let elf = goblin::elf::Elf::parse(&elf_bytes).unwrap();
     let mem = Arc::new(GuestMemoryMmap::from_ranges(&[(GuestAddress(0), 0x30000)]).unwrap());
-    for ph in &elf.program_headers {
-        if ph.p_type == goblin::elf::program_header::PT_LOAD && ph.p_filesz > 0 {
-            let start = ph.p_offset as usize;
-            let end = start + (ph.p_filesz as usize);
-            mem.write_slice(&elf_bytes[start..end], GuestAddress(ph.p_vaddr))
+    let entry_pc = if has_tool("arm-none-eabi-gcc") {
+        let dir = std::env::temp_dir();
+        let tag = format!("rax_gcc_iwmmxt2_{}", std::process::id());
+        let c_path = dir.join(format!("{tag}.c"));
+        let elf_path = dir.join(format!("{tag}.elf"));
+        std::fs::write(&c_path, c_src).unwrap();
+
+        let gcc = Command::new("arm-none-eabi-gcc")
+            .args([
+                "-mcpu=iwmmxt2",
+                "-O2",
+                "-nostdlib",
+                "-Wl,-Ttext=0x1000,-e,_start",
+            ])
+            .arg(&c_path)
+            .arg("-o")
+            .arg(&elf_path)
+            .output()
+            .expect("arm-none-eabi-gcc must be installed");
+        assert!(
+            gcc.status.success(),
+            "arm-none-eabi-gcc -mcpu=iwmmxt2 failed:\n{}",
+            String::from_utf8_lossy(&gcc.stderr)
+        );
+
+        let elf_bytes = std::fs::read(&elf_path).unwrap();
+        let _ = std::fs::remove_file(&c_path);
+        let _ = std::fs::remove_file(&elf_path);
+
+        let elf = goblin::elf::Elf::parse(&elf_bytes).unwrap();
+
+        for ph in &elf.program_headers {
+            if ph.p_type == goblin::elf::program_header::PT_LOAD && ph.p_filesz > 0 {
+                let start = ph.p_offset as usize;
+                let end = start + (ph.p_filesz as usize);
+                mem.write_slice(&elf_bytes[start..end], GuestAddress(ph.p_vaddr))
+                    .unwrap();
+            }
+        }
+        elf.entry
+    } else {
+        eprintln!("Replaying Arm GCC 15.2.Rel1 iwMMXt2 kernel");
+        for (index, word) in gnu_words::KERNEL.iter().enumerate() {
+            mem.write_obj(word.to_le_bytes(), GuestAddress(0x1000 + 4 * index as u64))
                 .unwrap();
         }
-    }
-    let entry_pc = elf.entry;
+        0x1070
+    };
 
     // Populate deterministic test vectors x[16], y[16], p[32], q[32] and compute Rust reference:
     let mut exp_mac: i64 = 0;
@@ -760,7 +791,7 @@ fn full_185_instruction_gnu_assembler_iwmmxt2_catalog_executes_cleanly() {
         "torvscw r15",
     ];
 
-    let words = assemble_words("iwmmxt2", catalog);
+    let words = assemble_words("iwmmxt2", gnu_words::CATALOG, catalog);
     assert_eq!(words.len(), catalog.len());
 
     let mut mem = FlatMemory::new(0x10000, 0);

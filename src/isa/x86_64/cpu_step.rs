@@ -25,6 +25,16 @@ impl X86_64Vcpu {
     /// consume the shadow because delivery of that event ends inhibition.
     pub fn step(&mut self) -> Result<Option<VcpuExit>> {
         self.io_completion_result()?;
+        // A zero-progress native exit can fall straight through to step()
+        // without another cache lookup. Consume the restart even if this
+        // direct attempt faults during decode or exception delivery.
+        #[cfg(all(
+            feature = "smir-jit",
+            any(target_arch = "x86_64", target_arch = "aarch64")
+        ))]
+        {
+            self.jit_vsib_resume_pc = None;
+        }
         self.interrupt_inhibit = false;
         let before = self.insn_count;
         self.instruction_faulted = false;

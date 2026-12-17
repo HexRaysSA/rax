@@ -151,3 +151,20 @@ fn stopped_reads_preserve_cross_page_writes_and_fall_back_for_foreign_mappings()
     super::super::read_checkpoint_memory(&foreign, 0, &mut actual[..2]).unwrap();
     assert_eq!(actual[..2], [0x53, 0x17]);
 }
+
+#[test]
+fn first_atomic_access_commits_each_reserved_span() {
+    use crate::vm::memory::{atomic_ram, reservations};
+
+    let memory = allocate(65536).unwrap();
+    let mut bytes = [0xff; 8];
+    atomic_ram::read_bytes_relaxed(&memory, 4092, &mut bytes).unwrap();
+    assert_eq!(bytes, [0; 8]);
+    reservations::write(&memory, 12284, &[42; 8]).unwrap();
+    atomic_ram::write_bytes_relaxed(&memory, 20476, &[73; 8]).unwrap();
+    for (offset, value) in [(12284, 42), (20476, 73)] {
+        read(&memory, offset, &mut bytes).unwrap().unwrap();
+        assert_eq!(bytes, [value; 8]);
+    }
+    assert!(atomic_ram::contiguous_host_ptr(&memory, 65532, 8).is_none());
+}

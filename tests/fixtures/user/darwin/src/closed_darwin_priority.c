@@ -60,6 +60,11 @@ static void check_scheduling_info(int nice, bool forked) {
     if (expected > ext.pth_maxpriority) expected = ext.pth_maxpriority;
     require(task.base_priority == expected, "task base reflects nice");
     int thread_base = ext.pth_maxpriority < 31 ? ext.pth_maxpriority : 31;
+    if (ext.pth_priority != (forked ? expected : thread_base)) {
+        fprintf(stderr, "nice=%d forked=%d task=%d thread=%d ceiling=%d main=%d\n",
+                nice, forked, task.base_priority, ext.pth_priority,
+                ext.pth_maxpriority, pthread_main_np());
+    }
     require(ext.pth_priority == (forked ? expected : thread_base),
             "thread base follows fork or exec policy");
     policy_timeshare_info_data_t timeshare = {0};

@@ -960,7 +960,11 @@ fn preflight_access(
                 return Err(GuestMemoryError::InvalidGuestAddress(GuestAddress(current)));
             }
         }
-        done += ((region.len() - (current - region.start_addr().0)) as usize).min(size - done);
+        let offset = current - region.start_addr().0;
+        let count = ((region.len() - offset) as usize).min(size - done);
+        #[cfg(windows)]
+        region.get_slice(vm_memory::MemoryRegionAddress(offset), count)?;
+        done += count;
     }
     Ok(())
 }
@@ -1045,6 +1049,8 @@ impl Monitor {
                 if region.prot() & libc::PROT_READ == 0 {
                     return Err(GuestMemoryError::InvalidGuestAddress(base));
                 }
+                #[cfg(windows)]
+                region.get_slice(vm_memory::MemoryRegionAddress(offset), buf.len())?;
                 let ptr = unsafe { region.as_ptr().add(offset as usize) } as *const u8;
                 unsafe { atomic_ram::read_bytes_relaxed_ptr(ptr, buf) };
                 return Ok(());

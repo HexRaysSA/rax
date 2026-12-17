@@ -117,6 +117,24 @@ fn enter(
         .or_else(|| win32u_name.map(|name| ("Win32u", name.to_owned())))
         .or_else(|| private.map(|(library, api)| (library, api.name.to_owned())))
     else {
+        if wow64_return
+            && std::env::var_os("RAX_TEST_TARGET").is_some()
+            && let Some(view) = p.vm.section_view(resume)
+        {
+            let rva = |value: u64| {
+                p.space
+                    .u32(value)
+                    .ok()
+                    .and_then(|v| u64::from(v).checked_sub(view.image_base))
+            };
+            eprintln!(
+                "WoW64 profile {number:#x}: resume={:#x} parent={:x?} thunk={:x?} argument={:x?}",
+                resume - view.image_base,
+                rva(sp),
+                rva(resume.wrapping_sub(6)),
+                rva(sp.wrapping_add(4))
+            );
+        }
         return Some(Outcome::Fail(format!(
             "raw Windows {} service {number:#x} at {pc:#x} has no admitted stub in the selected NTDLL or Win32u",
             p.arch

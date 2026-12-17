@@ -107,7 +107,12 @@ fn cpu_with_irqchip_and_id(irqchip: bool, id: u32) -> (Kvm, Arc<MemoryOwner>, Na
                 .unwrap(),
         )
         .unwrap();
+    let kick = Arc::new(crate::vm::sync::VcpuKick::new());
+    let kick_target = Arc::new(deadline::KvmKickTarget::new());
+    kick.set_backend(Some(kick_target.clone()));
     let cpu = NativeCore {
+        kick,
+        kick_target,
         native_tsc_khz: vcpu_fd.get_tsc_khz().ok(),
         configured_cpuid: kvm
             .get_supported_cpuid(kvm_bindings::KVM_MAX_CPUID_ENTRIES)
@@ -737,7 +742,12 @@ fn native_init_waits_for_owned_input_completion_before_eligibility_changes() {
                 .unwrap(),
         )
         .unwrap();
+    let kick = Arc::new(crate::vm::sync::VcpuKick::new());
+    let kick_target = Arc::new(deadline::KvmKickTarget::new());
+    kick.set_backend(Some(kick_target.clone()));
     let mut bsp = NativeCore {
+        kick,
+        kick_target,
         native_tsc_khz: vcpu_fd.get_tsc_khz().ok(),
         configured_cpuid: kvm
             .get_supported_cpuid(kvm_bindings::KVM_MAX_CPUID_ENTRIES)

@@ -190,11 +190,15 @@ fn a_waited_child_reports_compat_rusage_and_siginfo() {
 fn affinity_masks_are_32_bit_words() {
     let mut h = Harness::new(LinuxAbi::I386);
     let m = fresh(&mut h);
+    // Expose one CPU beyond the first compat word, independent of host topology.
+    h.proc.state.cpu_slots = std::sync::Arc::new(crate::user::sched::CpuSlotAllocator::new(33));
     // A compat_ulong_t is enough; the length is checked before the task.
     assert_eq!(h.call(Sysno::SchedGetaffinity, &[0, 4, m]), 4);
-    assert_eq!(u32_at(&h, m), 1, "CPU 0");
+    assert_eq!(u32_at(&h, m), u32::MAX, "CPUs 0 through 31");
     assert_eq!(u32_at(&h, m + 4), 0xAAAA_AAAA);
     assert_eq!(h.call(Sysno::SchedGetaffinity, &[0, 16, m]), 8);
+    assert_eq!(u32_at(&h, m + 4), 1, "CPU 32");
+    assert_eq!(u32_at(&h, m + 8), 0xAAAA_AAAA);
     assert_eq!(
         h.call(Sysno::SchedGetaffinity, &[99_999, 2, m]),
         -i64::from(EINVAL)
@@ -213,9 +217,12 @@ fn affinity_masks_are_32_bit_words() {
         h.call(Sysno::SchedSetaffinity, &[0, 1, g + 0xFFE]),
         -i64::from(EFAULT)
     );
-    put(&h, m, &[2, 0, 0, 0]);
+    // CPU 32 is online, CPU 33 is the first unavailable bit.
+    put(&h, m, &(1u64 << 32).to_le_bytes());
+    assert_eq!(h.call(Sysno::SchedSetaffinity, &[0, 8, m]), 0);
+    put(&h, m, &(1u64 << 33).to_le_bytes());
     assert_eq!(
-        h.call(Sysno::SchedSetaffinity, &[0, 4, m]),
+        h.call(Sysno::SchedSetaffinity, &[0, 8, m]),
         -i64::from(EINVAL)
     );
 }

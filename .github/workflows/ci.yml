@@ -127,6 +127,9 @@ jobs:
           toolchain: stable
           cache-key: build-${{ matrix.name }}
       - name: cargo build --all-targets
+        # Avoid overlapping rustc for the full library and its test harness.
+        env:
+          CARGO_BUILD_JOBS: "1"
         run: cargo build --all-targets ${{ matrix.features }}
 
   # ---------------------------------------------------------------------------
@@ -167,6 +170,9 @@ jobs:
       # the process. On these macOS 15 hosts user_darwin's native comparisons
       # report themselves skipped; test-user-darwin runs them on macOS 27.
       - name: cargo test (core slice)
+        # Avoid overlapping rustc for the full library and its test harness.
+        env:
+          CARGO_BUILD_JOBS: "1"
         shell: bash
         run: |
           cargo test ${{ matrix.features }} \

@@ -202,6 +202,9 @@ impl SelectedImage {
         let bytes = read_image_file(&mut file).ok()?;
         let digest: [u8; 32] = Sha256::digest(bytes).into();
         if digest != hash {
+            if std::env::var_os("RAX_TEST_TARGET").is_some() {
+                eprintln!("WoW64 {library} profile mismatch: {digest:02x?}");
+            }
             return None;
         }
         let name: Vec<_> = format!("\\KnownDlls32\\{library}").encode_utf16().collect();
