@@ -25,6 +25,8 @@ mod fixed;
 mod harness;
 mod mem;
 mod nbody;
+#[cfg(all(target_arch = "aarch64", target_os = "none"))]
+mod smp;
 mod tests_common;
 
 use harness::Harness;
@@ -34,6 +36,10 @@ use harness::Harness;
 /// off — exit status is conveyed to the host via the printed result sentinel.
 pub fn kmain() -> ! {
     arch::early_init();
+    #[cfg(all(target_arch = "aarch64", target_os = "none"))]
+    if cfg!(feature = "smp") {
+        smp::run()
+    }
     run_suite()
 }
 

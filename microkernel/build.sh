@@ -2,7 +2,7 @@
 # Build the bare-metal microkernel for one (or all) architectures and emit a
 # flat binary `microkernel-<arch>.bin` next to this script.
 #
-#   ./build.sh x86_64 | aarch64 | armv6 | armv5tej | all
+#   ./build.sh x86_64 | aarch64 | smp | armv6 | armv5tej | all
 #
 # Requires a nightly toolchain with the rust-src component (for build-std) and
 # llvm-objcopy on PATH. The aarch64 target is installed on demand.
@@ -30,6 +30,12 @@ build_one() {
             env -u RUSTFLAGS -u CARGO_ENCODED_RUSTFLAGS \
                 cargo +nightly build --release --target "$target" $BUILDSTD
             ;;
+        smp)
+            target="aarch64-unknown-none-softfloat"
+            out="target/smp/$target/release/microkernel"
+            env -u RUSTFLAGS -u CARGO_ENCODED_RUSTFLAGS CARGO_TARGET_DIR=target/smp \
+                cargo +nightly build --locked --release --features smp --target "$target" $BUILDSTD
+            ;;
         aarch64)
             target="aarch64-unknown-none-softfloat"
             out="target/$target/release/microkernel"
@@ -51,7 +57,7 @@ build_one() {
                 cargo +nightly build --release --target "$target" $BUILDSTD
             ;;
         *)
-            echo "unknown arch: $arch (want x86_64|aarch64|armv6|armv5tej|all)" >&2
+            echo "unknown arch: $arch (want x86_64|aarch64|smp|armv6|armv5tej|all)" >&2
             exit 1
             ;;
     esac

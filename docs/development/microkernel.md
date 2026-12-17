@@ -63,6 +63,67 @@ The run target launches the architecture images through the configured `rax` bin
 
 A successful run establishes that the specific binaries completed through their selected machine paths. It does not establish external-oracle agreement.
 
+## AArch64 parallel SMP workload
+
+From the repository root on a Unix host with Python 3, nightly Rust with
+`rust-src` and LLVM objcopy, run
+
+```sh
+cargo build --locked --release --no-default-features --features smir-jit --bin rax
+./microkernel/build.sh smp
+python3 microkernel/run-smp.py --cpus 1 2 3 4 8 --repeat 3
+```
+
+The separate `microkernel-smp.bin` uses the AArch64 soft-float target and
+128 MiB RAX virtual board. The standard `all` and N-body tests are unchanged.
+CPU 0 starts consecutive flat affinities with PSCI CPU_ON64 until the first
+invalid affinity. The runner checks the actual count against the request.
+
+Each vCPU cooperatively schedules thread IDs congruent to its index modulo
+the CPU count. All 1,024 threads retain their own stacks (16 KiB each, 16 MiB
+total in the unused heap). Each runs 16 times, yielding through an integer
+register and stack switch. Each turn reads the preceding thread's previous
+output from a double buffer, performs 32 mixing steps and increments a
+private and a shared atomic counter. The initial peer input is zero.
+An acquire/release barrier uses exclusive loads and WFE to wait for peers.
+This exercises monitor wakeups, shared memory and scheduling under contention.
+It does not test preemption, migration, FP context or Linux threads.
+
+The guest checks all progress counters, 16,384 shared updates and a fixed
+64-bit checksum. The host independently recomputes the ring in serial,
+requires exactly the expected start and completion records, and rejects
+failures, panics, timeouts and nonzero exits. For four CPUs expect
+
+```text
+SMP START cpus=4 threads=1024 rounds=16
+SMP DONE updates=16384 checksum=03b45a11f3eb2f9e
+```
+
+The runner uses the emulator with wall time and sets `RAX_NO_JIT=1`.
+`--allow-jit` removes the switch and does not establish native coverage.
+Select a binary with `--rax` or `RAX_BIN`, a single mode with
+`--modes parallel` or `--modes deterministic`, and the per-boot timeout
+in seconds with `--timeout` (default 120). Each configuration runs one
+checked warm-up and then the requested number of fresh VM processes.
+Progress goes to stderr. JSON lines on stdout include all measured elapsed
+times in seconds, the median, updates per median second and median host CPU
+usage (child user plus system CPU seconds divided by elapsed seconds).
+Measurements include startup and shutdown. Host CPU usage includes support
+threads and can exceed one.
+
+For a high CPU count stress run, use
+`python3 microkernel/run-smp.py --modes parallel --cpus 16 32 64 128 255 --repeat 1`.
+The CLI accepts up to 255 vCPUs. At that setting RAX needs 255 host workers
+plus coordinator and support threads. The image still runs 1,024 guest threads.
+
+Compare parallel runs with at least two vCPUs to measure scaling. One vCPU
+always uses the execution coordinator. Deterministic AArch64 uses one
+instruction per retirement call, while parallel workers submit a full
+quantum and can batch device synchronization. Timing differences between
+these paths include both scheduling and batching effects. See
+`src/vm/runtime/{coordinator,parallel}.rs` and
+`src/backend/emulator/aarch64/vcpu.rs`.
+
 ## Intel SDE comparison
 
 ```sh
