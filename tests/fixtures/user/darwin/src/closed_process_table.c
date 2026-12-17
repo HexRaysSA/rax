@@ -253,9 +253,15 @@ static void check_workspace_executable(const char *self) {
     check_path(child, second);
     require(rename(image, moved) == 0, "rename live executable");
     check_path(child, moved);
+    // An unrelated lookup of either hard link can change the name reported
+    // by libproc during the pipe round trip. Keep a single name across fork,
+    // then restore the link order for the selected-name removal check.
+    require(unlink(first) == 0 && unlink(second) == 0, "isolate renamed executable");
     require(write(request[1], "F", 1) == 1 && close(request[1]) == 0 &&
             read(ready[0], &marker, 1) == 1 && marker == 'F' && close(ready[0]) == 0,
             "fork inherits renamed executable");
+    require(link(moved, first) == 0 && link(moved, second) == 0 &&
+            stat(moved, &stat_result) == 0, "restore executable aliases");
     require(unlink(moved) == 0, "remove executable's selected name");
     check_path(child, first);
     require(unlink(first) == 0 && unlink(second) == 0, "remove remaining executable links");
