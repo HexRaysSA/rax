@@ -126,10 +126,11 @@ pub(super) fn check_reply(bytes: &[u8], count: usize, stride: usize) -> Result<(
 }
 
 /// QEMU 8.2 raises FP invalid on unsigned conversion of negative zero.
-/// Use the pinned Qualcomm build for packets exercising FP conversions.
+/// The September Qualcomm build misses nearest-even subnormal ties in
+/// float_round_nearest_even_max. The pinned upstream revision fixes both.
 /// Control-register fixtures rely on the separate Linux user-mode model.
 pub(super) fn fp_emulator() -> std::path::PathBuf {
-    std::env::var_os("RAX_HEXAGON_QCOM_QEMU")
+    std::env::var_os("RAX_HEXAGON_UPSTREAM_QEMU")
         .map(std::path::PathBuf::from)
         .unwrap_or_else(|| "qemu-hexagon".into())
 }

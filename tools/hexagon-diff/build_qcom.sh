@@ -33,8 +33,8 @@ case "$flavor" in
         # checks for S and G transfers missing from the September build.
         unpack qemu/qemu 20c0565dea3cafee2ac9f1e9e28b4ee2b1df7746 \
             d8deece0b54f703d197926b4796485f1aac7fca1e7d4e0d3bd6a0a70abd9afc2 source
-        targets=hexagon-softmmu
-        programs=(qemu-system-hexagon)
+        targets=hexagon-linux-user,hexagon-softmmu
+        programs=(qemu-hexagon qemu-system-hexagon)
         ;;
     *) echo "unknown Hexagon oracle: $flavor" >&2; exit 2 ;;
 esac

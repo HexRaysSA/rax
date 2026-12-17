@@ -146,6 +146,7 @@ jobs:
             python3-venv python3-pip python3-setuptools python3-wheel
           tools/hexagon-diff/build_qcom.sh "$RUNNER_TEMP/hexagon-qcom"
           tools/hexagon-diff/build_qcom.sh "$RUNNER_TEMP/hexagon-upstream" upstream
+          echo "RAX_HEXAGON_UPSTREAM_QEMU=$RUNNER_TEMP/hexagon-upstream/build/qemu-hexagon" >> "$GITHUB_ENV"
           echo "RAX_HEXAGON_UPSTREAM_SYSTEM=$RUNNER_TEMP/hexagon-upstream/build/qemu-system-hexagon" >> "$GITHUB_ENV"
           echo "RAX_HEXAGON_QCOM_QEMU=$RUNNER_TEMP/hexagon-qcom/build/qemu-hexagon" >> "$GITHUB_ENV"
           echo "RAX_HEXAGON_QCOM_SYSTEM=$RUNNER_TEMP/hexagon-qcom/build/qemu-system-hexagon" >> "$GITHUB_ENV"
