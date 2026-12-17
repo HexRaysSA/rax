@@ -125,6 +125,15 @@ pub(super) fn check_reply(bytes: &[u8], count: usize, stride: usize) -> Result<(
     Ok(())
 }
 
+/// QEMU 8.2 raises FP invalid on unsigned conversion of negative zero.
+/// Use the pinned Qualcomm build for packets exercising FP conversions.
+/// Control-register fixtures rely on the separate Linux user-mode model.
+pub(super) fn fp_emulator() -> std::path::PathBuf {
+    std::env::var_os("RAX_HEXAGON_QCOM_QEMU")
+        .map(std::path::PathBuf::from)
+        .unwrap_or_else(|| "qemu-hexagon".into())
+}
+
 pub(super) fn run(
     oracle: &Path,
     cpu: &str,

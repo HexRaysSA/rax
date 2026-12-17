@@ -2,7 +2,7 @@
 #[cfg(feature = "debug")]
 use super::coordinator::ExecutionTurn;
 use super::*;
-use crate::config::{CliConfig, MemorySize};
+use crate::config::{CliConfig, MemorySize, ThreadingMode};
 use crate::vm::timing::ClockMode;
 use crate::vm::vcpu::Segment;
 use std::path::PathBuf;
@@ -41,6 +41,26 @@ impl Fixture {
     }
 
     fn with_devices(count: u8, bytes: u64, pci_devices: bool, clock_mode: ClockMode) -> Self {
+        Self::with_schedule(count, bytes, pci_devices, clock_mode, ThreadingMode::Auto)
+    }
+
+    pub(super) fn deterministic(count: u8, bytes: u64) -> Self {
+        Self::with_schedule(
+            count,
+            bytes,
+            false,
+            ClockMode::Wall,
+            ThreadingMode::Deterministic,
+        )
+    }
+
+    fn with_schedule(
+        count: u8,
+        bytes: u64,
+        pci_devices: bool,
+        clock_mode: ClockMode,
+        threading_mode: ThreadingMode,
+    ) -> Self {
         let kernel = std::env::temp_dir().join(format!(
             "rax-coordinator-{}-{}",
             std::process::id(),
@@ -52,6 +72,7 @@ impl Fixture {
                 arch: Some(ArchKind::X86_64),
                 backend: Some(BackendKind::Emulator),
                 vcpus: Some(count),
+                threading_mode: Some(threading_mode),
                 kernel: Some(kernel.clone()),
                 ..Default::default()
             },
@@ -320,7 +341,7 @@ fn actual_vmm_run_executes_four_cpus_after_init_sipi() {
 #[test]
 fn actual_saved_two_and_four_cpu_guests_resume_the_same_interleaving() {
     for count in [2, 4] {
-        let mut fixture = Fixture::with_memory(count, 128 * 1024 * 1024);
+        let mut fixture = Fixture::deterministic(count, 128 * 1024 * 1024);
         fixture.write(BSP, &bsp_program());
         let mut program = ap_program();
         // Replace the final store/halt with a counter loop. APs must execute
@@ -348,7 +369,15 @@ fn actual_saved_two_and_four_cpu_guests_resume_the_same_interleaving() {
         let path = fixture.kernel.with_extension("rxc");
         saved.save(&path).unwrap();
         let saved = crate::vm::snapshot::SnapshotBundle::load(&path).unwrap();
-        let config = VmConfig::from_checkpoint_bundle(&saved, CliConfig::default()).unwrap();
+        // Scheduling is a host option. Replay the same round-robin policy on restore.
+        let config = VmConfig::from_checkpoint_bundle(
+            &saved,
+            CliConfig {
+                threading_mode: Some(ThreadingMode::Deterministic),
+                ..Default::default()
+            },
+        )
+        .unwrap();
         let mut resumed = Vmm::new_resume_bundle(config, &saved).unwrap();
         fixture.vm.run().unwrap();
         resumed.run().unwrap();

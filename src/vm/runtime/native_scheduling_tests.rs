@@ -222,7 +222,9 @@ impl VCpu for Native {
 }
 
 fn fixture(count: u8, prepared_input: bool) -> (Fixture, Arc<Mutex<Calls>>) {
-    let mut fixture = Fixture::new(count);
+    // These mock CPUs implement the coordinator's post/collect protocol.
+    // Auto would bypass it with independent wall-clock workers.
+    let mut fixture = Fixture::deterministic(count, 65536);
     let calls = Arc::new(Mutex::new(Calls::default()));
     fixture.vm.vcpus = (0..u32::from(count))
         .map(|id| {

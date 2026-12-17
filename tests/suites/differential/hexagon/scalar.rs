@@ -76,6 +76,14 @@ fn oracle_path() -> Option<PathBuf> {
 }
 
 fn run_oracle(oracle: &PathBuf, cases: &[(Vec<u32>, HexState)]) -> Vec<HexState> {
+    run_oracle_on(std::path::Path::new("qemu-hexagon"), oracle, cases)
+}
+
+fn run_oracle_on(
+    emulator: &std::path::Path,
+    oracle: &std::path::Path,
+    cases: &[(Vec<u32>, HexState)],
+) -> Vec<HexState> {
     let mut payload = Vec::with_capacity(8 + cases.len() * 196);
     payload.extend_from_slice(&WIRE_MAGIC.to_le_bytes());
     payload.extend_from_slice(&(cases.len() as u32).to_le_bytes());
@@ -92,7 +100,7 @@ fn run_oracle(oracle: &PathBuf, cases: &[(Vec<u32>, HexState)]) -> Vec<HexState>
     }
 
     let count = cases.len();
-    let out = oracle_wire::run(oracle, "v68", payload, count, 196, 184);
+    let out = oracle_wire::run_on(emulator, oracle, "v68", payload, count, 196, 184);
     let mut res = Vec::with_capacity(count);
     let mut off = 8;
     for _ in 0..count {
@@ -999,7 +1007,7 @@ fn corpus_results(n_inputs: usize, seed: u64) -> Option<std::collections::BTreeM
             meta.push(idx);
         }
     }
-    let outs = run_oracle(&oracle, &ocases);
+    let outs = run_oracle_on(&oracle_wire::fp_emulator(), &oracle, &ocases);
 
     let mut stats: BTreeMap<String, Stat> = BTreeMap::new();
     for (i, (words, st)) in ocases.iter().enumerate() {
