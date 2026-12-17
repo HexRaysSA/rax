@@ -64,6 +64,8 @@ fn checkpoint_boundary_excludes_ordinary_owner_requests() {
     let vm = Arc::new(intel_vm::Lifetime::default());
     let boundary = vm.stopped().unwrap();
     boundary.require_owner(vm.identity()).unwrap();
+    assert_eq!(vm.capture_anchor(&boundary).unwrap(), 0);
+    assert!(boundary.host_clock_sample().is_some());
     let other = vm.clone();
     let (started, starting) = mpsc::channel();
     let (finished, finishing) = mpsc::channel();
@@ -88,6 +90,7 @@ fn foreign_boundaries_and_failed_vm_lifetimes_are_rejected() {
     let second = intel_vm::Lifetime::default();
     let boundary = first.stopped().unwrap();
     assert!(boundary.require_owner(second.identity()).is_err());
+    assert!(second.capture_anchor(&boundary).is_err());
     second.poison("injected owner loss".into());
     assert!(second.ready().is_err());
     assert!(second.stopped().is_err());

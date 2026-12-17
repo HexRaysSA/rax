@@ -32,7 +32,10 @@ impl<'a> CheckpointBoundary<'a> {
         }
     }
 
-    #[cfg(all(feature = "hvf", target_os = "macos", target_arch = "x86_64"))]
+    #[cfg(all(
+        feature = "hvf",
+        any(test, all(target_os = "macos", target_arch = "x86_64"))
+    ))]
     pub(crate) fn with_native_clock(mut self, read: impl FnOnce() -> u64) -> Self {
         let before = Instant::now();
         let ticks = read();
@@ -47,7 +50,10 @@ impl<'a> CheckpointBoundary<'a> {
         self.clock.map(|(instant, _)| instant)
     }
 
-    #[cfg(all(feature = "hvf", target_os = "macos", target_arch = "x86_64"))]
+    #[cfg(all(
+        feature = "hvf",
+        any(test, all(target_os = "macos", target_arch = "x86_64"))
+    ))]
     pub(crate) fn native_clock_sample(&self) -> Option<u64> {
         self.clock.map(|(_, ticks)| ticks)
     }

@@ -7,6 +7,8 @@ use std::sync::{Arc, Mutex, mpsc};
 use std::thread::{self, ThreadId};
 
 #[cfg(feature = "hvf")]
+use rax::host;
+#[cfg(feature = "hvf")]
 mod error {
     pub use rax::error::{Error, Result};
 }
