@@ -307,111 +307,113 @@ jobs:
       - name: Native Windows clock and NLS observations
         if: runner.os == 'Windows'
         run: python tools/ci/windows_installed_probe_v2.py
+      # Cargo restores target/ across runs. Keep fresh native probe evidence
+      # outside that cache so each producer can require a new directory.
       - name: Native MACHINE root and guest registry replay
         if: runner.os == 'Windows'
-        run: python tools/ci/windows_machine_hive.py
+        run: python tools/ci/windows_machine_hive.py --output ci-evidence/native-machine-hive-v1
       - name: Preserve native MACHINE controls
         if: always() && runner.os == 'Windows'
         uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
         with:
           name: native-machine-hive-${{ matrix.name }}
-          path: target/native-machine-hive-v1
+          path: ci-evidence/native-machine-hive-v1
           if-no-files-found: error
       - name: Verify retained Command Processor producer identity
         run: python tools/ci/windows_command_processor.py --verify-corpus
       - name: Native Command Processor controls and guest replay
         if: runner.os == 'Windows'
-        run: python tools/ci/windows_command_processor.py
+        run: python tools/ci/windows_command_processor.py --output ci-evidence/native-command-processor-v1
       - name: Preserve native Command Processor controls
         if: always() && runner.os == 'Windows'
         uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
         with:
           name: native-command-processor-${{ matrix.name }}
-          path: target/native-command-processor-v1
+          path: ci-evidence/native-command-processor-v1
           if-no-files-found: error
       - name: Verify retained System Command Processor producer identity
         run: python tools/ci/windows_system_command_processor.py --verify-corpus
       - name: Native System Command Processor controls and guest replay
         if: runner.os == 'Windows'
-        run: python tools/ci/windows_system_command_processor.py
+        run: python tools/ci/windows_system_command_processor.py --output ci-evidence/native-system-command-processor-v1
       - name: Preserve native System Command Processor controls
         if: always() && runner.os == 'Windows'
         uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
         with:
           name: native-system-command-processor-${{ matrix.name }}
-          path: target/native-system-command-processor-v1
+          path: ci-evidence/native-system-command-processor-v1
           if-no-files-found: error
       - name: Verify retained OLE registry producer identity
         run: python tools/ci/windows_ole_registry.py --verify-corpus
       - name: Native OLE registry controls and guest replay
         if: runner.os == 'Windows'
-        run: python tools/ci/windows_ole_registry.py
+        run: python tools/ci/windows_ole_registry.py --output ci-evidence/native-ole-registry-v1
       - name: Preserve native OLE registry controls
         if: always() && runner.os == 'Windows'
         uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
         with:
           name: native-ole-registry-${{ matrix.name }}
-          path: target/native-ole-registry-v1
+          path: ci-evidence/native-ole-registry-v1
           if-no-files-found: error
       - name: Verify retained Processor0 registry producer identity
         run: python tools/ci/windows_ole_registry.py --subject processor0 --verify-corpus
       - name: Native Processor0 registry controls and guest replay
         if: runner.os == 'Windows'
-        run: python tools/ci/windows_ole_registry.py --subject processor0
+        run: python tools/ci/windows_ole_registry.py --subject processor0 --output ci-evidence/native-processor0-registry-v1
       - name: Preserve native Processor0 registry controls
         if: always() && runner.os == 'Windows'
         uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
         with:
           name: native-processor0-registry-${{ matrix.name }}
-          path: target/native-processor0-registry-v1
+          path: ci-evidence/native-processor0-registry-v1
           if-no-files-found: error
       - name: Verify retained instruction-cache producer identity
         run: python tools/ci/windows_instruction_cache.py --verify-corpus
       - name: Native instruction-cache controls and guest replay
         if: runner.os == 'Windows'
-        run: python tools/ci/windows_instruction_cache.py
+        run: python tools/ci/windows_instruction_cache.py --output ci-evidence/native-instruction-cache-v1
       - name: Preserve native instruction-cache controls
         if: always() && runner.os == 'Windows'
         uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
         with:
           name: native-instruction-cache-${{ matrix.name }}
-          path: target/native-instruction-cache-v1
+          path: ci-evidence/native-instruction-cache-v1
           if-no-files-found: error
       - name: Verify retained Local Settings producer identity
         run: python tools/ci/windows_local_settings.py --verify-corpus
       - name: Native Local Settings snapshots and guest replay
         if: runner.os == 'Windows'
-        run: python tools/ci/windows_local_settings.py
+        run: python tools/ci/windows_local_settings.py --output ci-evidence/native-local-settings-v1
       - name: Preserve native Local Settings controls
         if: always() && runner.os == 'Windows'
         uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
         with:
           name: native-local-settings-${{ matrix.name }}
-          path: target/native-local-settings-v1
+          path: ci-evidence/native-local-settings-v1
           if-no-files-found: error
       - name: Verify retained Event opening producer identity
         run: python tools/ci/windows_open_event.py --verify-corpus
       - name: Native Event opening controls and guest replay
         if: runner.os == 'Windows'
-        run: python tools/ci/windows_open_event.py
+        run: python tools/ci/windows_open_event.py --output ci-evidence/native-open-event-v1
       - name: Preserve native Event opening controls
         if: always() && runner.os == 'Windows'
         uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
         with:
           name: native-open-event-${{ matrix.name }}
-          path: target/native-open-event-v1
+          path: ci-evidence/native-open-event-v1
           if-no-files-found: error
       - name: Verify retained code integrity policy producer identity
         run: python tools/ci/windows_code_integrity_policy.py --verify-corpus
       - name: Native code integrity policy controls and guest replay
         if: runner.os == 'Windows'
-        run: python tools/ci/windows_code_integrity_policy.py
+        run: python tools/ci/windows_code_integrity_policy.py --output ci-evidence/native-code-integrity-policy-v1
       - name: Preserve native code integrity policy controls
         if: always() && runner.os == 'Windows'
         uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
         with:
           name: native-code-integrity-policy-${{ matrix.name }}
-          path: target/native-code-integrity-policy-v1
+          path: ci-evidence/native-code-integrity-policy-v1
           if-no-files-found: error
       - name: Verify retained full code integrity policies producer identity
         run: python tools/ci/windows_code_integrity_policies.py --verify-corpus
@@ -421,69 +423,69 @@ jobs:
         run: python tools/ci/windows_query_multiple_values.py --verify-corpus
       - name: Native bulk registry query controls and guest replay
         if: runner.os == 'Windows'
-        run: python tools/ci/windows_query_multiple_values.py
+        run: python tools/ci/windows_query_multiple_values.py --output ci-evidence/native-query-multiple-values-v1
       - name: Preserve native bulk registry query controls
         if: always() && runner.os == 'Windows'
         uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
         with:
           name: native-query-multiple-values-${{ matrix.name }}
-          path: target/native-query-multiple-values-v1
+          path: ci-evidence/native-query-multiple-values-v1
           if-no-files-found: error
       - name: Native token statistics controls and guest replay
         if: runner.os == 'Windows'
-        run: python tools/ci/windows_token_statistics.py
+        run: python tools/ci/windows_token_statistics.py --output ci-evidence/native-token-statistics-v1
       - name: Preserve native token statistics controls
         if: always() && runner.os == 'Windows'
         uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
         with:
           name: native-token-statistics-${{ matrix.name }}
-          path: target/native-token-statistics-v1
+          path: ci-evidence/native-token-statistics-v1
           if-no-files-found: error
       - name: Native full code integrity policies controls and guest replay
         if: runner.os == 'Windows'
-        run: python tools/ci/windows_code_integrity_policies.py
+        run: python tools/ci/windows_code_integrity_policies.py --output ci-evidence/native-code-integrity-policies-v1
       - name: Preserve native full code integrity policies controls
         if: always() && runner.os == 'Windows'
         uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
         with:
           name: native-code-integrity-policies-${{ matrix.name }}
-          path: target/native-code-integrity-policies-v1
+          path: ci-evidence/native-code-integrity-policies-v1
           if-no-files-found: error
       - name: Verify retained key enumeration producer identity
         run: python tools/ci/windows_key_enumeration.py --verify-corpus
       - name: Native key enumeration controls and guest replay
         if: runner.os == 'Windows'
-        run: python tools/ci/windows_key_enumeration.py
+        run: python tools/ci/windows_key_enumeration.py --output ci-evidence/native-key-enumeration-v1
       - name: Preserve native key enumeration controls
         if: always() && runner.os == 'Windows'
         uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
         with:
           name: native-key-enumeration-${{ matrix.name }}
-          path: target/native-key-enumeration-v1
+          path: ci-evidence/native-key-enumeration-v1
           if-no-files-found: error
       - name: Verify retained key tag setter producer identity
         run: python tools/ci/windows_key_set_information.py --verify-corpus
       - name: Native key tag setter controls and guest replay
         if: runner.os == 'Windows'
-        run: python tools/ci/windows_key_set_information.py
+        run: python tools/ci/windows_key_set_information.py --output ci-evidence/native-key-set-information-v1
       - name: Preserve native key tag setter controls
         if: always() && runner.os == 'Windows'
         uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
         with:
           name: native-key-set-information-${{ matrix.name }}
-          path: target/native-key-set-information-v1
+          path: ci-evidence/native-key-set-information-v1
           if-no-files-found: error
       - name: Verify retained registry notification producer identity
         run: python tools/ci/windows_key_notify.py --verify-corpus
       - name: Native registry notification controls and guest replay
         if: runner.os == 'Windows'
-        run: python tools/ci/windows_key_notify.py
+        run: python tools/ci/windows_key_notify.py --output ci-evidence/native-key-notify-v1
       - name: Preserve native registry notification controls
         if: always() && runner.os == 'Windows'
         uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
         with:
           name: native-key-notify-${{ matrix.name }}
-          path: target/native-key-notify-v1
+          path: ci-evidence/native-key-notify-v1
           if-no-files-found: error
       - name: Shared NT clock and CPU execution boundaries
         run: python tools/ci/system_time.py
@@ -531,7 +533,7 @@ jobs:
   test-user-darwin:
     name: test-user-darwin (macos-27-arm64)
     runs-on: xcode-27
-    # The serial native comparisons take longer than 90 minutes in the dev profile.
+    # Includes the SDK-linked C API fixtures and the serial native oracle.
     timeout-minutes: 150
     env:
       # Use the image's default Xcode bundle even if xcode-select resolves
@@ -861,6 +863,9 @@ jobs:
         shell: bash
         env:
           RAX_USER_DARWIN_REQUIRE_ORACLE: "1"
+          # The native harness compares wall-clock timers and uses real process
+          # deadlines. Optimize the emulated execution for this step only.
+          CARGO_PROFILE_TEST_OPT_LEVEL: "2"
         run: |
           cargo test --locked --no-default-features --features x86_64-suite,smir-jit \
             --test user_darwin \

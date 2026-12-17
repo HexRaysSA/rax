@@ -548,7 +548,7 @@ pub struct Proc {
     pub bridge: super::bridge::Bridge,
     /// The code signing of the image, learned on first use.
     pub codesign: Option<super::codesign::CodeSign>,
-    /// Set by `fork()` when parallel worker threads must drain & join before host `fork(2)`.
+    /// Drain workers before a host-backed fork or spawn can enter the kernel.
     pub(crate) parallel_quiesce_requested: bool,
 }
 
@@ -847,21 +847,6 @@ impl DarwinProcess {
                         || syscall::bsd::ptrace::job_stopped(&self.proc.tracing),
                 );
             }
-            if turns.is_none()
-                && self.proc.threads.len() > 1
-                && self.proc.config.threading_mode
-                    != crate::user::sched::UserThreadingMode::Deterministic
-                && self.proc.family.is_none()
-                && self.proc.spawned.is_empty()
-                && !self.proc.parallel_quiesce_requested
-            {
-                match super::parallel::run_parallel(self, cancelled) {
-                    super::parallel::ParallelOutcome::Cancelled => return RunStatus::Cancelled,
-                    super::parallel::ParallelOutcome::Exited
-                    | super::parallel::ParallelOutcome::ContinueLocal => continue,
-                }
-            }
-            self.proc.parallel_quiesce_requested = false;
             #[cfg(unix)]
             let host_signals = if self.proc.config.host_services {
                 signal::host::take()
@@ -916,6 +901,36 @@ impl DarwinProcess {
             self.deliver_posted();
             self.poll_waits();
             syscall::bsd::file::lifetime::progress(&mut self.proc);
+            // After host fork, Rust scoped-thread joins can access inherited
+            // libdispatch semaphores whose Mach rights died at fork. Keep the
+            // child on this scheduler, even across a guest exec.
+            if turns.is_none()
+                && !(cfg!(target_os = "macos") && super::bridge::is_fork_child())
+                && !self.execution_suspended()
+                && self
+                    .proc
+                    .threads
+                    .values()
+                    .filter(|t| t.runnable())
+                    .nth(1)
+                    .is_some()
+                && self.proc.config.threading_mode
+                    != crate::user::sched::UserThreadingMode::Deterministic
+                && self.proc.family.is_none()
+                && self.proc.spawned.is_empty()
+                && !self.proc.parallel_quiesce_requested
+            {
+                match super::parallel::run_parallel(self, cancelled) {
+                    super::parallel::ParallelOutcome::Cancelled => return RunStatus::Cancelled,
+                    super::parallel::ParallelOutcome::Exited
+                    | super::parallel::ParallelOutcome::ContinueLocal => {
+                        if let Some(swap) = self.proc.exec.take() {
+                            self.swap(*swap);
+                        }
+                        continue;
+                    }
+                }
+            }
             let Some(tid) = self.next_runnable() else {
                 if self.proc.threads.values().all(|t| t.exited) {
                     self.proc.exit_with(ExitStatus::Exited(0));

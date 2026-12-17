@@ -56,6 +56,12 @@ pub fn forked() {
     EPOCH.fetch_add(1, Ordering::SeqCst);
 }
 
+/// Guest exec replaces the emulated image only. The host remains a fork
+/// child, with the parent's Mach rights invalid, throughout that transition.
+pub(super) fn is_fork_child() -> bool {
+    epoch() != 0
+}
+
 fn epoch() -> u64 {
     EPOCH.load(Ordering::SeqCst)
 }

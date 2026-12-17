@@ -50,32 +50,38 @@ pub(super) fn run_parallel(
     )));
     let slice_insns = process.proc.config.slice_insns;
 
-    let initial_threads: Vec<Thread> = std::mem::take(&mut process.proc.threads)
-        .into_values()
-        .collect();
-    let mut initial_tids = HashSet::with_capacity(initial_threads.len());
-    for t in &initial_threads {
-        initial_tids.insert(t.tid);
-    }
+    // Queue identities only. A thread stays visible to kernel services until
+    // its worker actually starts a slice, including during host thread startup.
+    let initial_threads: Vec<u64> = process.proc.threads.keys().copied().collect();
+    let initial_tids: HashSet<_> = initial_threads.iter().copied().collect();
 
-    let proc_mutex = Mutex::new(process);
+    struct Scheduler<'a> {
+        process: &'a mut DarwinProcess,
+        running: usize,
+        returning: usize,
+    }
+    let proc_mutex = Mutex::new(Scheduler {
+        process,
+        running: 0,
+        returning: 0,
+    });
     let quiesce = Arc::new(QuiesceBarrier::new());
     let state_cv = Condvar::new();
     let workers_map: Mutex<HashMap<u64, WorkerWake>> = Mutex::new(HashMap::new());
     let spawned_tids = Mutex::new(initial_tids);
-    let spawn_queue: Mutex<Vec<Thread>> = Mutex::new(Vec::new());
+    let spawn_queue: Mutex<Vec<u64>> = Mutex::new(Vec::new());
     let active_workers = AtomicUsize::new(initial_threads.len());
     let stop_all = AtomicBool::new(false);
 
     struct ScopedCtx<'ctx, 'proc> {
-        proc: &'ctx Mutex<&'proc mut DarwinProcess>,
+        proc: &'ctx Mutex<Scheduler<'proc>>,
         space: crate::user::mm::AddressSpace,
         cpu_slots: Arc<CpuSlotAllocator>,
         quiesce: Arc<QuiesceBarrier>,
         state_cv: &'ctx Condvar,
         workers_map: &'ctx Mutex<HashMap<u64, WorkerWake>>,
         spawned_tids: &'ctx Mutex<HashSet<u64>>,
-        spawn_queue: &'ctx Mutex<Vec<Thread>>,
+        spawn_queue: &'ctx Mutex<Vec<u64>>,
         active_workers: &'ctx AtomicUsize,
         stop_all: &'ctx AtomicBool,
         slice_insns: u64,
@@ -113,7 +119,7 @@ pub(super) fn run_parallel(
         cancelled,
     };
 
-    fn extract_new_threads(ctx: &ScopedCtx<'_, '_>, proc: &mut DarwinProcess) {
+    fn queue_new_threads(ctx: &ScopedCtx<'_, '_>, proc: &mut DarwinProcess) {
         let mut known = ctx.spawned_tids.lock().unwrap_or_else(|e| e.into_inner());
         let new_tids: Vec<u64> = proc
             .proc
@@ -122,20 +128,15 @@ pub(super) fn run_parallel(
             .copied()
             .filter(|tid| !known.contains(tid))
             .collect();
-        let mut fresh = Vec::with_capacity(new_tids.len());
-        for tid in new_tids {
-            if let Some(t) = proc.proc.threads.remove(&tid) {
-                known.insert(tid);
-                fresh.push(t);
-            }
-        }
+        known.extend(new_tids.iter().copied());
         drop(known);
-        if !fresh.is_empty() {
-            ctx.active_workers.fetch_add(fresh.len(), Ordering::AcqRel);
+        if !new_tids.is_empty() {
+            ctx.active_workers
+                .fetch_add(new_tids.len(), Ordering::AcqRel);
             ctx.spawn_queue
                 .lock()
                 .unwrap_or_else(|e| e.into_inner())
-                .extend(fresh);
+                .extend(new_tids);
             ctx.state_cv.notify_all();
         }
     }
@@ -207,9 +208,7 @@ pub(super) fn run_parallel(
         let _ = ctx.state_cv.wait_timeout(guard, wait_dur);
     }
 
-    fn worker_main(ctx: &ScopedCtx<'_, '_>, initial: Thread) {
-        let tid = initial.tid;
-        let mut thread_opt = Some(initial);
+    fn worker_main(ctx: &ScopedCtx<'_, '_>, tid: u64) {
         let kick = Arc::new(VcpuKick::new());
         ctx.space.register_kick(&kick);
         let wake_pipe =
@@ -238,9 +237,12 @@ pub(super) fn run_parallel(
             }
 
             // ---- Pre-entry: timers, kevent, posted wakes, sleep check ----
-            let (continuing, exception_pending) = {
+            let (mut thread, continuing, exception_pending) = {
                 let mut guard = ctx.proc.lock().unwrap_or_else(|e| e.into_inner());
-                let dp: &mut DarwinProcess = &mut *guard;
+                while guard.returning != 0 {
+                    guard = ctx.state_cv.wait(guard).unwrap_or_else(|e| e.into_inner());
+                }
+                let dp = &mut *guard.process;
 
                 if dp.proc.exit.is_some()
                     || dp.proc.exec.is_some()
@@ -258,13 +260,10 @@ pub(super) fn run_parallel(
                 super::kevent::pump(&mut dp.proc);
                 super::bridge::pump(&mut dp.proc);
                 super::workq::redrive(&mut dp.proc);
-                if let Some(t) = thread_opt.take() {
-                    dp.proc.threads.insert(tid, t);
-                }
                 dp.deliver_posted();
                 dp.poll_waits();
                 syscall::bsd::file::lifetime::progress(&mut dp.proc);
-                extract_new_threads(ctx, dp);
+                queue_new_threads(ctx, dp);
 
                 let Some(mut t) = dp.proc.threads.remove(&tid) else {
                     break 'worker;
@@ -285,6 +284,17 @@ pub(super) fn run_parallel(
                         .map(|w| (w.fds.clone(), w.deadline))
                         .unwrap_or_default();
                     dp.proc.threads.insert(tid, t);
+                    // The coordinator owns host signals (including SIGCHLD)
+                    // and ptrace. Once all workers are parked, let its idle
+                    // loop wait for those sources as well as guest deadlines.
+                    if dp.proc.threads.len() == ctx.active_workers.load(Ordering::Acquire)
+                        && (dp.execution_suspended_pub()
+                            || !dp.proc.threads.values().any(Thread::runnable))
+                    {
+                        ctx.stop_all.store(true, Ordering::Release);
+                        ctx.wake_all(kick_bits::STOP);
+                        break 'worker;
+                    }
                     q_part.enter_inactive();
                     drop(guard);
 
@@ -293,11 +303,6 @@ pub(super) fn run_parallel(
                     wake_pipe.drain();
                     q_part.leave_inactive();
 
-                    let mut guard = ctx.proc.lock().unwrap_or_else(|e| e.into_inner());
-                    let Some(t_back) = guard.proc.threads.remove(&tid) else {
-                        break 'worker;
-                    };
-                    thread_opt = Some(t_back);
                     continue 'worker;
                 }
 
@@ -323,7 +328,7 @@ pub(super) fn run_parallel(
                         break 'worker;
                     }
                     if t.wait.is_some() || !t.runnable() {
-                        thread_opt = Some(t);
+                        dp.proc.threads.insert(tid, t);
                         continue 'worker;
                     }
                 }
@@ -331,11 +336,9 @@ pub(super) fn run_parallel(
                 super::workq::run_pending(&mut dp.proc, &mut t);
                 let continuing = t.mach.exception.is_none() && t.pending_unix.is_some();
                 let exc = t.mach.exception.is_some();
-                thread_opt = Some(t);
-                (continuing, exc)
+                guard.running += 1;
+                (t, continuing, exc)
             };
-
-            let mut thread = thread_opt.take().expect("worker holds thread");
 
             // ---- Hot User-Mode Execution (ZERO locks held!) ----
             let trap = if exception_pending || continuing {
@@ -347,8 +350,11 @@ pub(super) fn run_parallel(
                     thread.cpu.discard_native_code();
                 }
                 if (pending_kicks & kick_bits::STOP) != 0 {
-                    thread_opt = Some(thread);
                     drop(cpu_slot);
+                    let mut guard = ctx.proc.lock().unwrap_or_else(|e| e.into_inner());
+                    guard.process.proc.threads.insert(tid, thread);
+                    guard.running -= 1;
+                    ctx.state_cv.notify_all();
                     break 'worker;
                 }
                 let ebr_pin = ebr.pin();
@@ -361,7 +367,27 @@ pub(super) fn run_parallel(
             // ---- Post-execution Kernel Handling ----
             {
                 let mut guard = ctx.proc.lock().unwrap_or_else(|e| e.into_inner());
-                let dp: &mut DarwinProcess = &mut *guard;
+                // Peer-directed traps (thread_suspend, get/set_state, signals)
+                // require a complete thread table. Publish every completed
+                // slice and block new entries until all in-flight CPUs have
+                // reached a boundary. Waiting releases the process mutex.
+                guard.process.proc.threads.insert(tid, thread);
+                guard.running -= 1;
+                guard.returning += 1;
+                if guard.running == 0 {
+                    ctx.state_cv.notify_all();
+                }
+                while guard.running != 0 {
+                    guard = ctx.state_cv.wait(guard).unwrap_or_else(|e| e.into_inner());
+                }
+                guard.returning -= 1;
+                if guard.returning == 0 {
+                    ctx.state_cv.notify_all();
+                }
+                let dp = &mut *guard.process;
+                let Some(mut thread) = dp.proc.threads.remove(&tid) else {
+                    break 'worker;
+                };
 
                 match trap {
                     Some(Trap::Yield) => {}
@@ -377,7 +403,7 @@ pub(super) fn run_parallel(
                     super::exception::guard_ast(&mut dp.proc, &mut thread);
                 }
                 dp.deliver_posted();
-                extract_new_threads(ctx, dp);
+                queue_new_threads(ctx, dp);
                 ctx.state_cv.notify_all();
                 // Wake any sleeping peers if posted events or signals occurred.
                 let targets: Vec<Arc<WakePipe>> = {
@@ -414,16 +440,12 @@ pub(super) fn run_parallel(
                     syscall::bsd::pthread::reap(&mut dp.proc, &mut thread);
                     break 'worker;
                 }
-                thread_opt = Some(thread);
+                // Keep parked threads visible to workq redrive and peer wakes
+                // across every lock handoff, including the first after a trap.
+                dp.proc.threads.insert(tid, thread);
             }
         }
 
-        if let Some(thread) = thread_opt {
-            let mut guard = ctx.proc.lock().unwrap_or_else(|e| e.into_inner());
-            if !thread.exited {
-                guard.proc.threads.insert(thread.tid, thread);
-            }
-        }
         q_part.enter_inactive();
         {
             let mut map = ctx.workers_map.lock().unwrap_or_else(|e| e.into_inner());
@@ -436,26 +458,24 @@ pub(super) fn run_parallel(
 
     let ctx_ref = &ctx;
     std::thread::scope(|scope| {
-        for t in initial_threads {
-            let tid = t.tid;
+        for tid in initial_threads {
             let _ = std::thread::Builder::new()
                 .name(format!("rax-darwin-{tid}"))
-                .spawn_scoped(scope, move || worker_main(ctx_ref, t));
+                .spawn_scoped(scope, move || worker_main(ctx_ref, tid));
         }
 
         loop {
-            let new_threads: Vec<Thread> = {
+            let new_threads: Vec<u64> = {
                 let mut q = ctx_ref
                     .spawn_queue
                     .lock()
                     .unwrap_or_else(|e| e.into_inner());
                 std::mem::take(&mut *q)
             };
-            for t in new_threads {
-                let tid = t.tid;
+            for tid in new_threads {
                 let _ = std::thread::Builder::new()
                     .name(format!("rax-darwin-{tid}"))
-                    .spawn_scoped(scope, move || worker_main(ctx_ref, t));
+                    .spawn_scoped(scope, move || worker_main(ctx_ref, tid));
             }
             if ctx_ref.active_workers.load(Ordering::Acquire) == 0 {
                 break;
@@ -482,8 +502,11 @@ pub(super) fn run_parallel(
     });
     drop(ctx);
 
-    let dp = proc_mutex.into_inner().unwrap_or_else(|e| e.into_inner());
-    dp.proc.parallel_quiesce_requested = false;
+    let dp = proc_mutex
+        .into_inner()
+        .unwrap_or_else(|e| e.into_inner())
+        .process;
+    // The local scheduler consumes a pending fork retry after all joins.
     dp.proc.space.ebr_domain().collect_all();
     if dp.proc.threads.is_empty() && dp.proc.exit.is_none() && dp.proc.exec.is_none() {
         dp.proc.exit_with(ExitStatus::Exited(0));
@@ -495,5 +518,48 @@ pub(super) fn run_parallel(
         ParallelOutcome::Exited
     } else {
         ParallelOutcome::ContinueLocal
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::user::darwin::abi::DarwinAbi;
+    use crate::user::darwin::process::bounded_tests::process;
+    use crate::user::darwin::wait::{Wait, WaitKey};
+
+    #[test]
+    fn child_wait_returns_to_coordinator_and_can_be_woken() {
+        let mut dp = process(DarwinAbi::Arm64);
+        let thread = dp.proc.threads.values_mut().next().unwrap();
+        thread.wait = Some(Wait::key(WaitKey::Child, None));
+        thread.woken = false;
+        let cancelled = AtomicBool::new(false);
+        std::thread::scope(|scope| {
+            let (done, receiver) = std::sync::mpsc::channel();
+            let cancel = &cancelled;
+            scope.spawn(move || {
+                if receiver.recv_timeout(Duration::from_secs(5)).is_err() {
+                    cancel.store(true, Ordering::Release);
+                }
+            });
+            let outcome = run_parallel(&mut dp, Some(cancel));
+            let _ = done.send(());
+            assert!(matches!(outcome, ParallelOutcome::ContinueLocal));
+        });
+        assert_eq!(dp.proc.threads.len(), 1);
+        assert_eq!(dp.proc.wake(WaitKey::Child, 1), 1);
+    }
+
+    #[test]
+    fn worker_join_preserves_host_fork_retry() {
+        let mut dp = process(DarwinAbi::X86_64);
+        dp.proc.parallel_quiesce_requested = true;
+        assert!(matches!(
+            run_parallel(&mut dp, None),
+            ParallelOutcome::ContinueLocal
+        ));
+        assert!(dp.proc.parallel_quiesce_requested);
+        assert_eq!(dp.proc.threads.len(), 1);
     }
 }

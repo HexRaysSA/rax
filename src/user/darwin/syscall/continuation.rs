@@ -112,6 +112,19 @@ fn service(proc: &mut Proc, thread: &mut Thread, entry: PendingUnix) {
         completed,
         ..
     } = entry;
+    // Host-backed posix_spawn also forks. Defer both calls before file
+    // actions or descriptor allocation, retaining the already decoded entry
+    // until the coordinator has joined every worker. Another local thread
+    // can run first, so only this service consumes the quiesce request.
+    if proc.config.host_services
+        && matches!(nr, abi::tables::nr::FORK | abi::tables::nr::POSIX_SPAWN)
+    {
+        proc.parallel_quiesce_requested =
+            crate::user::linux::syscall::child::fork_server::is_parallel_active();
+        if proc.parallel_quiesce_requested {
+            return;
+        }
+    }
     let sc = abi::bsd_syscall(nr);
     if thread
         .resume

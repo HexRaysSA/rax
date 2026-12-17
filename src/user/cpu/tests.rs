@@ -60,6 +60,85 @@ fn words(ws: &[u32]) -> Vec<u8> {
 
 // ------------------------------------------------------------------ AArch64
 
+#[test]
+fn a64_user_lse_updates_share_one_modification_order() {
+    use super::aarch64::UserArmMemory;
+    use crate::isa::arm::common::memory::ArmMemory;
+    use crate::vm::memory::atomic_ram::RamAtomicOp;
+    use std::sync::{Barrier, atomic::Ordering::AcqRel};
+
+    let space = space(&[]);
+    let start = Barrier::new(4);
+    std::thread::scope(|scope| {
+        for worker in 0..4 {
+            let mut view = UserArmMemory::new(space.clone());
+            let start = &start;
+            scope.spawn(move || {
+                start.wait();
+                for _ in 0..2000 {
+                    if worker % 2 == 0 {
+                        view.atomic_rmw_le(DATA, 8, RamAtomicOp::Add, 1, AcqRel)
+                            .unwrap();
+                    } else {
+                        let mut old = 0;
+                        loop {
+                            let (seen, updated) =
+                                view.atomic_cas_le(DATA, 8, old, old + 1, AcqRel).unwrap();
+                            if updated {
+                                break;
+                            }
+                            old = seen;
+                        }
+                    }
+                }
+            });
+        }
+    });
+    let mut bytes = [0; 8];
+    space.read(DATA, &mut bytes).unwrap();
+    assert_eq!(u64::from_le_bytes(bytes), 8000);
+}
+
+#[test]
+fn a64_user_lse_checks_mapping_and_invalidates_reservations() {
+    use super::aarch64::UserArmMemory;
+    use crate::isa::arm::common::memory::{ArmMemory, MemoryError};
+    use std::sync::atomic::Ordering::Release;
+    let space = space(&[]);
+    let mut view = UserArmMemory::new(space.clone());
+    let mut peer = UserArmMemory::new(space);
+    for width in [1, 2, 4, 8] {
+        assert!(matches!(
+            view.atomic_cas_le(RODATA, width, 1, 2, Release),
+            Err(MemoryError::Permission { .. })
+        ));
+        let addr = DATA + width as u64;
+        peer.read_exclusive(addr, width).unwrap();
+        assert_eq!(
+            view.atomic_cas_le(addr, width, 0, 1, Release).unwrap(),
+            (0, true)
+        );
+        assert!(!peer.write_exclusive(addr, &[0; 8][..width]).unwrap());
+    }
+    assert!(matches!(
+        view.atomic_cas_le(DATA + 1, 8, 0, 1, Release),
+        Err(MemoryError::Alignment { .. })
+    ));
+    for size in [4, 8] {
+        let addr = DATA + 32 * size as u64;
+        assert_eq!(
+            view.atomic_cas_pair_le(addr, size, (0, 0), (7, 9), Release)
+                .unwrap(),
+            ((0, 0), true)
+        );
+        assert_eq!(
+            peer.atomic_cas_pair_le(addr, size, (0, 0), (1, 2), Release)
+                .unwrap(),
+            ((7, 9), false)
+        );
+    }
+}
+
 const A64_MOV_X8_93: u32 = 0xd280_0ba8;
 const A64_SVC_0: u32 = 0xd400_0001;
 const A64_BRK_1000: u32 = 0xd420_7d00;

@@ -873,3 +873,28 @@ fn workflow_policy_markers_and_test_selection_accept_crlf() {
     assert!(selects_test_target(&selected, "user_linux"));
     assert!(!selects_test_target(&selected, "user_windows"));
 }
+
+#[test]
+fn windows_capi_probe_outputs_are_fresh_and_uploaded_outside_the_cargo_cache() {
+    let root = PathBuf::from(env!("CARGO_MANIFEST_DIR"));
+    let workflow = read_workflow(root.join(".github/workflows/ci.yml")).unwrap();
+    let job = workflow_block(&workflow, "  test-capi:");
+    let mut outputs = Vec::new();
+    let mut uploads = Vec::new();
+    for line in job.lines().map(str::trim) {
+        if line.starts_with("run: python tools/ci/windows_")
+            && let Some((_, path)) = line.split_once(" --output ")
+        {
+            assert!(path.starts_with("ci-evidence/native-"), "{line}");
+            assert!(!outputs.contains(&path), "shared probe directory {path}");
+            outputs.push(path);
+        }
+        if let Some(path) = line.strip_prefix("path: ")
+            && path.contains("native-")
+        {
+            uploads.push(path);
+        }
+    }
+    assert!(outputs.len() >= 15);
+    assert_eq!(outputs, uploads);
+}

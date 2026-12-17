@@ -16,6 +16,8 @@ use crate::isa::arm::aarch64::{AArch64Config, AArch64Cpu};
 use crate::isa::arm::common::cpu::{AccessType, ArmCpu, ArmError, CpuExit, MemoryFaultType};
 use crate::isa::arm::common::memory::{ArmMemory, MemResult, MemoryError, MmioHandler};
 use crate::user::mm::AddressSpace;
+use crate::vm::memory::atomic_ram::{self, RamAtomicOp};
+use std::sync::atomic::Ordering;
 
 /// [`ArmMemory`] over a user address space, with a physical exclusive monitor
 /// shared with other views and tracked writers of the same backing.
@@ -64,6 +66,25 @@ impl<M: CpuAddressSpace> MemoryWithSpace<M> {
         self.space
             .translate(address, access)
             .map_err(|fault| to_memory_error(fault, size))
+    }
+    /// Admit both accesses even on a failed compare. Write translation can
+    /// materialize a private copy, so use its final physical address.
+    fn atomic_update<T>(
+        &self,
+        addr: u64,
+        width: usize,
+        update: impl FnOnce(*mut u8) -> T,
+    ) -> MemResult<T> {
+        self.exclusive_physical(addr, width, MemoryAccessKind::Read)?;
+        let pa = self.exclusive_physical(addr, width, MemoryAccessKind::Write)?;
+        let ptr = atomic_ram::contiguous_host_ptr(self.space.physical_memory(), pa, width)
+            .ok_or(MemoryError::BusError { addr })?;
+        // Natural alignment keeps the transaction on one translated page.
+        // The CPU's pinned arena owns this contiguous RAM for the entire call.
+        Ok(self
+            .exclusive
+            .domain()
+            .with_coherent_host_write(ptr as usize, width, || update(ptr)))
     }
 }
 
@@ -119,6 +140,66 @@ impl<M: CpuAddressSpace> ArmMemory for MemoryWithSpace<M> {
 
     fn jit_ram_page_host_ptr(&self, phys_page: u64, write: bool) -> Option<*mut u8> {
         self.space.jit_ram_page_host_ptr(phys_page, write)
+    }
+
+    fn atomic_rmw_le(
+        &mut self,
+        addr: u64,
+        width: usize,
+        op: RamAtomicOp,
+        operand: u64,
+        order: Ordering,
+    ) -> MemResult<u64> {
+        if width > 8 {
+            return Err(MemoryError::ExclusiveFailed { addr });
+        }
+        self.atomic_update(addr, width, |ptr| {
+            // SAFETY: atomic_update admits one aligned, writable RAM operand.
+            unsafe { atomic_ram::atomic_rmw_le_ptr(ptr, width, op, operand, order) }
+        })
+    }
+
+    fn atomic_cas_le(
+        &mut self,
+        addr: u64,
+        width: usize,
+        expected: u64,
+        replacement: u64,
+        order: Ordering,
+    ) -> MemResult<(u64, bool)> {
+        if width > 8 {
+            return Err(MemoryError::ExclusiveFailed { addr });
+        }
+        self.atomic_update(addr, width, |ptr| {
+            // SAFETY: same RAM contract as atomic_rmw_le. The helper strips
+            // release semantics from the failure ordering.
+            unsafe {
+                atomic_ram::atomic_cas_le_ptr(ptr, width, expected, replacement, order, order)
+            }
+        })
+    }
+
+    fn atomic_cas_pair_le(
+        &mut self,
+        addr: u64,
+        elsize: usize,
+        expected: (u64, u64),
+        replacement: (u64, u64),
+        order: Ordering,
+    ) -> MemResult<((u64, u64), bool)> {
+        match elsize {
+            4 => {
+                let pack = |(lo, hi): (u64, u64)| (lo & 0xffff_ffff) | (hi << 32);
+                let (old, ok) =
+                    self.atomic_cas_le(addr, 8, pack(expected), pack(replacement), order)?;
+                Ok(((old & 0xffff_ffff, old >> 32), ok))
+            }
+            8 => self.atomic_update(addr, 16, |ptr| {
+                // SAFETY: atomic_update admits a single aligned 16-byte RAM range.
+                unsafe { atomic_ram::atomic_cas_128_le_ptr(ptr, expected, replacement) }
+            }),
+            _ => Err(MemoryError::ExclusiveFailed { addr }),
+        }
     }
 
     fn read_exclusive(&mut self, addr: u64, size: usize) -> MemResult<Vec<u8>> {
