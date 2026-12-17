@@ -93,19 +93,50 @@ static ARM64_26200_KERNELBASE: KernelBaseProfile = KernelBaseProfile {
     child: None,
 };
 
+// Runner 2022, Actions job 154319149918. The return PC follows the
+// 12-byte service setup and CALL in the selected KERNELBASE image.
+static SERVER_2022_DEC_KERNELBASE: KernelBaseProfile = KernelBaseProfile {
+    nls: nls_leaf(0x1550d0, 0x12be17, 0x18cc60),
+    output: 0x211f2c,
+    hash: [
+        0x04, 0x5f, 0x52, 0xe9, 0x58, 0xff, 0xde, 0x53, 0xcc, 0x10, 0xf3, 0x88, 0x51, 0xa0, 0x89,
+        0xea, 0x7a, 0x0d, 0x4d, 0x23, 0xda, 0x20, 0xb0, 0x3c, 0x4f, 0x69, 0xb2, 0x49, 0x3c, 0x43,
+        0x48, 0xdb,
+    ],
+    child: None,
+};
+
+// Runner 2025, Actions job 154319150673. The return PC follows the
+// 12-byte service setup and CALL in the selected KERNELBASE image.
+static SERVER_2025_DEC_KERNELBASE: KernelBaseProfile = KernelBaseProfile {
+    nls: nls_leaf(0x16b690, 0x132cd1, 0x1d2910),
+    output: 0x27210c,
+    hash: [
+        0x6a, 0xe9, 0xf0, 0xc5, 0x94, 0xfa, 0x41, 0xa1, 0x2f, 0xcf, 0x40, 0x8f, 0x45, 0x8e, 0x5f,
+        0xc4, 0x23, 0x36, 0xc9, 0xa6, 0xcc, 0xcc, 0x28, 0x45, 0x88, 0x92, 0xbb, 0xf0, 0xae, 0x7a,
+        0x09, 0x11,
+    ],
+    child: None,
+};
+
 fn kernelbase_profile(
     major: u32,
     minor: u32,
     build: u32,
     native_machine: Option<u16>,
+    digest: [u8; 32],
 ) -> Option<&'static KernelBaseProfile> {
-    match (major, minor, build, native_machine) {
-        (10, 0, 20348, Some(0x8664)) => Some(&SERVER_2022_KERNELBASE),
-        (10, 0, 26100, Some(0x8664)) => Some(&SERVER_2025_KERNELBASE),
-        (10, 0, 26200, Some(0xaa64)) => Some(&ARM64_26200_KERNELBASE),
-        (10, 0, 29708, Some(0xaa64)) => Some(&PREVIEW_KERNELBASE),
-        _ => None,
-    }
+    let profiles: &[&'static KernelBaseProfile] = match (major, minor, build, native_machine) {
+        (10, 0, 20348, Some(0x8664)) => &[&SERVER_2022_KERNELBASE, &SERVER_2022_DEC_KERNELBASE],
+        (10, 0, 26100, Some(0x8664)) => &[&SERVER_2025_KERNELBASE, &SERVER_2025_DEC_KERNELBASE],
+        (10, 0, 26200, Some(0xaa64)) => &[&ARM64_26200_KERNELBASE],
+        (10, 0, 29708, Some(0xaa64)) => &[&PREVIEW_KERNELBASE],
+        _ => return None,
+    };
+    profiles
+        .iter()
+        .copied()
+        .find(|profile| profile.hash == digest)
 }
 
 struct User32Profile {
@@ -187,12 +218,12 @@ struct SelectedImage {
 }
 
 impl SelectedImage {
-    fn select(
+    fn select<P>(
         runtime: &NativeRuntime,
         arch: WinArch,
         library: &str,
-        hash: [u8; 32],
-    ) -> Option<Self> {
+        identify: impl FnOnce([u8; 32]) -> Option<P>,
+    ) -> Option<(Self, P)> {
         if arch != WinArch::X86 {
             return None;
         }
@@ -201,21 +232,24 @@ impl SelectedImage {
         let identity = FileIdentity::of_open(&path, Some(&file), &file.metadata().ok()?).ok()?;
         let bytes = read_image_file(&mut file).ok()?;
         let digest: [u8; 32] = Sha256::digest(bytes).into();
-        if digest != hash {
+        let Some(profile) = identify(digest) else {
             if std::env::var_os("RAX_TEST_TARGET").is_some() {
                 eprintln!("WoW64 {library} profile mismatch: {digest:02x?}");
             }
             return None;
-        }
+        };
         let name: Vec<_> = format!("\\KnownDlls32\\{library}").encode_utf16().collect();
         let known = runtime
             .object_namespace
             .lookup_section(None, &name, 0x40, false)
             .ok();
-        Some(Self {
-            known,
-            file: Some((file, identity)),
-        })
+        Some((
+            Self {
+                known,
+                file: Some((file, identity)),
+            },
+            profile,
+        ))
     }
 
     fn verify_leaf(
@@ -274,13 +308,15 @@ pub(crate) struct MappedWow64KernelBase {
 
 impl MappedWow64KernelBase {
     pub(crate) fn select(runtime: &NativeRuntime, arch: WinArch) -> Option<Self> {
-        let profile = kernelbase_profile(
-            runtime.version.major,
-            runtime.version.minor,
-            runtime.version.build,
-            runtime.object_namespace.native_machine,
-        )?;
-        let image = SelectedImage::select(runtime, arch, "kernelbase.dll", profile.hash)?;
+        let (image, profile) = SelectedImage::select(runtime, arch, "kernelbase.dll", |digest| {
+            kernelbase_profile(
+                runtime.version.major,
+                runtime.version.minor,
+                runtime.version.build,
+                runtime.object_namespace.native_machine,
+                digest,
+            )
+        })?;
         Some(Self { image, profile })
     }
 
@@ -326,7 +362,9 @@ impl MappedWow64User32 {
             runtime.version.build,
             runtime.object_namespace.native_machine,
         )?;
-        let image = SelectedImage::select(runtime, arch, "user32.dll", profile.hash)?;
+        let (image, profile) = SelectedImage::select(runtime, arch, "user32.dll", |digest| {
+            (digest == profile.hash).then_some(profile)
+        })?;
         Some(Self { image, profile })
     }
 
@@ -452,16 +490,21 @@ mod tests {
     fn wow64_kernelbase_requires_the_selected_image_and_exact_measured_call_sites() {
         for (build, machine, profile) in [
             (20348, 0x8664, &SERVER_2022_KERNELBASE),
+            (20348, 0x8664, &SERVER_2022_DEC_KERNELBASE),
             (26100, 0x8664, &SERVER_2025_KERNELBASE),
+            (26100, 0x8664, &SERVER_2025_DEC_KERNELBASE),
             (26200, 0xaa64, &ARM64_26200_KERNELBASE),
             (29708, 0xaa64, &PREVIEW_KERNELBASE),
         ] {
             assert!(std::ptr::eq(
-                kernelbase_profile(10, 0, build, Some(machine)).unwrap(),
+                kernelbase_profile(10, 0, build, Some(machine), profile.hash).unwrap(),
                 profile
             ));
-            assert!(kernelbase_profile(10, 0, build, Some(0x014c)).is_none());
-            assert!(kernelbase_profile(10, 0, build + 1, Some(machine)).is_none());
+            assert!(kernelbase_profile(10, 0, build, Some(0x014c), profile.hash).is_none());
+            assert!(kernelbase_profile(10, 0, build + 1, Some(machine), profile.hash).is_none());
+            let mut foreign = profile.hash;
+            foreign[0] ^= 1;
+            assert!(kernelbase_profile(10, 0, build, Some(machine), foreign).is_none());
             verify_kernelbase_geometry(profile);
         }
     }

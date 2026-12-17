@@ -46,6 +46,20 @@ pub(crate) fn supports_arm64_plain_startup(kernel: (u32, u32, u32), session: u32
     kernel == ARM64_PLAIN_STARTUP_KERNEL && session == 2
 }
 
+/// Complete CsrGetProcessId bodies observed on Windows ARM64 26200.
+/// Both image-relative loads changed together in runner 20261213.244.1
+/// (Actions job 154319150578). Never mix operands from different images.
+pub(crate) fn matches_arm64_pid_getter(code: &[u8; 28]) -> bool {
+    const ORIGINAL: [u8; 28] = [
+        0x48, 0x15, 0x00, 0x90, 0x08, 0x01, 0x48, 0x39, 0x1F, 0x01, 0x00, 0x71, 0x68, 0x15, 0x00,
+        0xB0, 0x08, 0x29, 0x40, 0xF9, 0xE0, 0x13, 0x88, 0x9A, 0xC0, 0x03, 0x5F, 0xD6,
+    ];
+    let mut updated = ORIGINAL;
+    updated[5] = 0x81;
+    updated[17] = 0x19;
+    *code == ORIGINAL || *code == updated
+}
+
 pub(crate) fn supports_profile(arch: WinArch, major: u32, minor: u32, build: u32) -> bool {
     match arch {
         WinArch::Arm64 => supports_kernel(major, minor, build),

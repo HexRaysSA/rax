@@ -207,3 +207,19 @@ fn csr_kernel_profile_refuses_adjacent_builds_and_foreign_architecture() {
         assert!(CsrServer::selected(section.clone(), changed).is_err());
     }
 }
+
+#[test]
+fn arm64_pid_getter_accepts_only_complete_measured_bodies() {
+    for (flag, pid) in [(0x01, 0x29), (0x81, 0x19)] {
+        let code = [
+            0x48, 0x15, 0, 0x90, 8, flag, 0x48, 0x39, 0x1f, 1, 0, 0x71, 0x68, 0x15, 0, 0xb0, 8,
+            pid, 0x40, 0xf9, 0xe0, 0x13, 0x88, 0x9a, 0xc0, 3, 0x5f, 0xd6,
+        ];
+        assert!(super::matches_arm64_pid_getter(&code));
+        for index in 0..code.len() {
+            let mut changed = code;
+            changed[index] ^= if index == 5 { 0x80 } else { 0x30 };
+            assert!(!super::matches_arm64_pid_getter(&changed));
+        }
+    }
+}

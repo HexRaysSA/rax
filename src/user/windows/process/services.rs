@@ -132,7 +132,7 @@ fn enter(
                 resume - view.image_base,
                 rva(sp),
                 rva(resume.wrapping_sub(6)),
-                rva(sp.wrapping_add(4))
+                rva(sp.wrapping_add(if number == 0x2000 { 16 } else { 4 }))
             );
         }
         return Some(Outcome::Fail(format!(

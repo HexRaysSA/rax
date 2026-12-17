@@ -99,13 +99,6 @@ pub(super) fn capture(regions: &[DataRegion]) -> io::Result<Option<CsrMetadata>>
                 .expect("fixed host metadata span"),
         )
     }
-    let trace = std::env::var_os("RAX_TEST_TARGET").is_some();
-    if trace {
-        eprintln!(
-            "CSR region sizes: {:?}",
-            regions.iter().map(|region| region.size).collect::<Vec<_>>()
-        );
-    }
     if regions.len() != 2
         || regions[0].offset != 0
         || regions[0].size != 5 * 4096
@@ -152,9 +145,6 @@ pub(super) fn capture(regions: &[DataRegion]) -> io::Result<Option<CsrMetadata>>
         u32::from_le_bytes(peb[0x11C..0x120].try_into().expect("fixed minor span")),
         u16::from_le_bytes(peb[0x120..0x122].try_into().expect("fixed build span")).into(),
     );
-    if trace {
-        eprintln!("CSR kernel={kernel:?} session={session}");
-    }
     let plain_startup = super::super::csr::supports_arm64_plain_startup(kernel, session);
     if !(plain_startup || super::super::csr::supports_kernel(kernel.0, kernel.1, kernel.2))
         || u32::from_le_bytes(peb[0x2C0..0x2C4].try_into().expect("fixed session span")) != session
@@ -188,15 +178,7 @@ pub(super) fn capture(regions: &[DataRegion]) -> io::Result<Option<CsrMetadata>>
         // native 26200 capture, including its image-relative operands.
         let mut code = [0; 28];
         read(pid_getter as u64, &mut code)?;
-        if trace {
-            eprintln!("CSR getter profile: {code:02x?}");
-        }
-        if code
-            != [
-                0x48, 0x15, 0x00, 0x90, 0x08, 0x01, 0x48, 0x39, 0x1F, 0x01, 0x00, 0x71, 0x68, 0x15,
-                0x00, 0xB0, 0x08, 0x29, 0x40, 0xF9, 0xE0, 0x13, 0x88, 0x9A, 0xC0, 0x03, 0x5F, 0xD6,
-            ]
-        {
+        if !super::super::csr::matches_arm64_pid_getter(&code) {
             return Ok(None);
         }
     }
