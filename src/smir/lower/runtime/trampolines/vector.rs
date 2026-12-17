@@ -6255,10 +6255,24 @@ pub fn x86_native_vector_features_supported_excluding(
     func: &crate::smir::ir::SmirFunction,
     excluded: &std::collections::HashMap<crate::smir::ir::types::BlockId, u64>,
 ) -> bool {
+    avx512_features_supported(func, excluded, &Default::default())
+}
+
+/// Only the adaptive lowerer enables software AVX10 helpers. Preserve the
+/// hardware-only contract for callers checking raw native emission.
+pub(super) fn avx512_features_supported(
+    func: &crate::smir::ir::SmirFunction,
+    excluded: &std::collections::HashMap<crate::smir::ir::types::BlockId, u64>,
+    software: &std::collections::HashSet<*const crate::smir::ir::ops::SmirOp>,
+) -> bool {
     use crate::smir::ir::ops::OpKind;
     use crate::smir::ir::types::VecWidth;
 
-    let replay = x86_native_replay_feature_requirements(func, excluded);
+    let replay = if software.is_empty() {
+        x86_native_replay_feature_requirements(func, excluded)
+    } else {
+        x86_native_replay_mode_info(func, excluded).requirements
+    };
     if replay.all_spans_support_avx_ymm16
         && !x86_has_direct_native_vector_op_excluding(func, excluded)
     {
@@ -6353,6 +6367,9 @@ pub fn x86_native_vector_features_supported_excluding(
         .filter(|op| x86_native_vector_smir_op(op) || x86_jit_vector_mem_shape_valid(&op.kind))
     {
         any = true;
+        if software.contains(&std::ptr::from_ref(op)) {
+            continue;
+        }
         let kind = &op.kind;
         needs_bw |= !matches!(
             kind,

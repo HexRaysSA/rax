@@ -19,12 +19,11 @@ use super::{
     x86_jit_legacy_sse_memory_sequence, x86_jit_movdir64b_sequence_len,
     x86_jit_vector_mem_shape_valid, x86_jit_vex_masked_memory_sequence,
     x86_jit_vex_vsib_memory_sequence, x86_mov_mask_feature_requirements,
-    x86_native_replay_mode_info, x86_native_vector_features_supported_excluding,
-    x86_native_vector_smir_op, x86_native_vector_uses_k16_opmasks_excluding,
-    x86_packed_shift_feature_requirements, x86_packed_shift_imm_feature_requirements,
-    x86_phminposuw_feature_requirements, x86_sha512_feature_required, x86_sm3_feature_required,
-    x86_sm4_feature_required, x86_vector_byte_shuffle_feature_requirements,
-    x86_vector_integer_abs_feature_requirements,
+    x86_native_replay_mode_info, x86_native_vector_smir_op,
+    x86_native_vector_uses_k16_opmasks_excluding, x86_packed_shift_feature_requirements,
+    x86_packed_shift_imm_feature_requirements, x86_phminposuw_feature_requirements,
+    x86_sha512_feature_required, x86_sm3_feature_required, x86_sm4_feature_required,
+    x86_vector_byte_shuffle_feature_requirements, x86_vector_integer_abs_feature_requirements,
     x86_vector_integer_arithmetic_feature_requirements,
     x86_vector_integer_average_feature_requirements,
     x86_vector_integer_compare_feature_requirements,
@@ -537,7 +536,16 @@ pub fn x86_native_vector_mode_features_supported_excluding(
     match mode {
         X86VectorStateMode::Inactive => true,
         X86VectorStateMode::Avx512K16 | X86VectorStateMode::Avx512K64 => {
-            x86_native_vector_features_supported_excluding(func, excluded)
+            // Match control.rs: only directly lowered ops and single-op replay
+            // spans can use the helper. Multi-op replay still needs its ISA.
+            let software = collect_direct_native_vector_ops(func, excluded)
+                .into_iter()
+                .filter(|op| {
+                    crate::smir::lower::x86_64::avx10::x86_avx10_sw_bridge_active_on_host(op)
+                })
+                .map(std::ptr::from_ref)
+                .collect();
+            super::vector::avx512_features_supported(func, excluded, &software)
         }
         X86VectorStateMode::SseXmm16 | X86VectorStateMode::AvxYmm16 => {
             #[cfg(not(target_arch = "x86_64"))]
@@ -883,6 +891,38 @@ mod tests {
             x86_native_vector_state_mode_excluding(&evex_func, &excluded),
             X86VectorStateMode::Avx512K64
         );
+
+        // An AVX10 helper beside a native ZMM add must retain the add's
+        // hardware requirements without requiring native AVX10.2.
+        let mut mixed = evex_func.clone();
+        let minmax = SmirOp::new(
+            OpId(1),
+            0x3006,
+            OpKind::VMinMax {
+                dst: zmm(2),
+                src1: zmm(2),
+                src2: zmm(3),
+                mask: None,
+                elem: VecElementType::F32,
+                width: VecWidth::V512,
+                imm: 1,
+                scalar: false,
+                suppress_exceptions: false,
+                zeroing: false,
+            },
+        );
+        if crate::smir::lower::x86_64::avx10::x86_avx10_sw_bridge_active_on_host(&minmax) {
+            mixed.blocks[0].ops.push(minmax);
+            let mode = x86_native_vector_state_mode_excluding(&mixed, &excluded);
+            assert_eq!(mode, X86VectorStateMode::Avx512K64);
+            assert_eq!(
+                x86_native_vector_mode_features_supported_excluding(&mixed, &excluded, mode),
+                x86_native_vector_mode_features_supported_excluding(&evex_func, &excluded, mode)
+            );
+            assert!(
+                !super::super::x86_native_vector_features_supported_excluding(&mixed, &excluded)
+            );
+        }
     }
 
     #[test]
