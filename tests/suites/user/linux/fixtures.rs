@@ -460,8 +460,7 @@ fn instruction_trace_bypasses_jit_and_records_all_isas() {
         (ARM, "arm"),
         (THUMB, "arm"),
     ] {
-        let trace_file =
-            std::env::temp_dir().join(format!("rax-user-trace-{pid}-{arch}.log"));
+        let trace_file = std::env::temp_dir().join(format!("rax-user-trace-{pid}-{arch}.log"));
         let _ = std::fs::remove_file(&trace_file);
         let trace_str = trace_file.to_str().unwrap();
         if ARCHES.contains(&arch) {
@@ -483,7 +482,9 @@ fn instruction_trace_bypasses_jit_and_records_all_isas() {
             lines.len()
         );
         assert!(
-            lines.iter().all(|l| l.starts_with("INS 0x") && l.contains(expected_isa)),
+            lines
+                .iter()
+                .all(|l| l.starts_with("INS 0x") && l.contains(expected_isa)),
             "{arch}: malformed trace line in {:?}",
             &lines[..lines.len().min(5)]
         );
