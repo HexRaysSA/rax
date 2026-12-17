@@ -1,6 +1,9 @@
 //! Bounded, direct-interpreter boot of the K300i R2AE033 main firmware.
 //! Uses the guest's own OSE log, SVC vector and filesystem server as witnesses.
 //! This is an identity-mapped startup model. It does not enforce MMU permissions.
+#[path = "k300i/volume.rs"]
+mod volume;
+
 use std::collections::HashMap;
 use std::process::ExitCode;
 
@@ -29,6 +32,12 @@ enum FlashMode {
     Erase(u32),
     Status(u8),
     Lock,
+    Count(u32),
+    Buffer {
+        start: u32,
+        length: usize,
+        bytes: Vec<u8>,
+    },
 }
 
 // Synthetic x16 Intel-style CFI responses for the reads issued by the RAM
@@ -92,6 +101,9 @@ impl Bus {
             FLASH..=0x45ff_ffff => {
                 let offset = address - FLASH;
                 if address >= FS_START {
+                    if matches!(self.mode, FlashMode::Count(_)) {
+                        return if offset & 1 == 0 { 0x80 } else { 0 };
+                    }
                     if let FlashMode::Status(status) = self.mode {
                         return if address & 1 == 0 { status } else { 0 };
                     }
@@ -126,7 +138,7 @@ impl Bus {
     fn put(&mut self, address: u32, value: u8) {
         match address {
             FLASH..=0x45ff_ffff => {
-                // Only the low command byte affects this read-only flash model.
+                // The main image only responds to identification and query commands.
                 if address & 1 == 0 {
                     self.mode = match (address, value) {
                         (0x4400_00aa, 0x98) => FlashMode::Query,
@@ -142,12 +154,53 @@ impl Bus {
         }
     }
 
-    // Program and erase only the in-memory filesystem extension. Startup
+    // Program and erase the in-memory SEMC and GDFS regions. Startup
     // issues x16 commands from ITCM at 0xb8c4 and 0xb978. No host writeback.
     fn flash_command(&mut self, address: u32, value: u16) {
         let offset = (address - FLASH) as usize;
-        self.mode = match (&self.mode, value) {
-            (FlashMode::Program(target), _) if *target == address => {
+        self.mode = match (std::mem::take(&mut self.mode), value) {
+            // ITCM 0xb8e8..0xb960 writes count minus one, consecutive
+            // halfwords, then confirms at the original address.
+            (FlashMode::Count(start), n)
+                if address == start && n < 32 && (address & 63) + 2 * (u32::from(n) + 1) <= 64 =>
+            {
+                FlashMode::Buffer {
+                    start,
+                    length: 2 * (usize::from(n) + 1),
+                    bytes: Vec::new(),
+                }
+            }
+            (
+                FlashMode::Buffer {
+                    start,
+                    length,
+                    mut bytes,
+                },
+                _,
+            ) if bytes.len() < length && address == start + bytes.len() as u32 => {
+                bytes.extend_from_slice(&value.to_le_bytes());
+                FlashMode::Buffer {
+                    start,
+                    length,
+                    bytes,
+                }
+            }
+            (
+                FlashMode::Buffer {
+                    start,
+                    length,
+                    bytes,
+                },
+                0xd0,
+            ) if bytes.len() == length && address == start => {
+                for (cell, byte) in self.flash[offset..offset + length].iter_mut().zip(bytes) {
+                    *cell &= byte;
+                }
+                FlashMode::Status(0x80)
+            }
+            (FlashMode::Count(_) | FlashMode::Buffer { .. }, _) => FlashMode::Status(0xb0),
+            (_, 0xe8) => FlashMode::Count(address),
+            (FlashMode::Program(target), _) if target == address => {
                 for (cell, byte) in self.flash[offset..offset + 2]
                     .iter_mut()
                     .zip(value.to_le_bytes())
@@ -156,7 +209,7 @@ impl Bus {
                 }
                 FlashMode::Status(0x80)
             }
-            (FlashMode::Erase(target), 0xd0) if *target == address => {
+            (FlashMode::Erase(target), 0xd0) if target == address => {
                 let base = offset & !0x1ffff;
                 self.flash[base..base + 0x20000].fill(0xff);
                 FlashMode::Status(0x80)
@@ -182,7 +235,7 @@ impl Bus {
     }
 
     fn log(&self) -> &[u8] {
-        let buffer = &self.ram[0x60e04..0x61e04];
+        let buffer = &self.ram[0x60e04..0x64e04];
         buffer.split(|&byte| byte == 0).next().unwrap_or_default()
     }
 }
@@ -208,7 +261,7 @@ impl ArmMemory for Bus {
         Ok(())
     }
     fn write_halfword(&mut self, a: u32, v: u16) -> Access<()> {
-        if (FS_START..0x44f0_0000).contains(&a) || (0x4500_0000..FS_END).contains(&a) {
+        if (FS_START..FS_END).contains(&a) {
             if a & 1 != 0 {
                 return Err(MemoryError::Unaligned(a));
             }
@@ -236,6 +289,7 @@ fn boot(bus: &mut Bus, budget: u32, continue_boot: bool) -> Result<(), String> {
     let mut pending = false;
     let mut ticks = 0;
     let mut handlers = 0;
+    let mut mounted = false;
     for count in 1..=budget {
         if pending && !cpu.cpsr.i {
             pending = false;
@@ -248,6 +302,23 @@ fn boot(bus: &mut Bus, budget: u32, continue_boot: bool) -> Result<(), String> {
         let pc = cpu.regs[15];
         if pc == 0x4474_94f0 && cpu.cpsr.t {
             handlers += 1;
+        }
+        // The guest FS server sets its ready byte after all partition mounts.
+        if pc == 0x44be_e988 && cpu.cpsr.t && handlers > 0 {
+            mounted = true;
+            eprintln!("SEMC mount returned at step {count}");
+        }
+        if mounted
+            && count % 4096 == 0
+            && bus
+                .log()
+                .split(|&b| b == b'\n')
+                .any(|line| line == b"OS: core startup complete!")
+        {
+            eprintln!(
+                "OSE core startup complete at step {count}, svc={calls} ticks={ticks} OSTICK entries={handlers}"
+            );
+            return Ok(());
         }
         if count % 4096 == 0
             && ticks > 0
@@ -292,7 +363,10 @@ fn boot(bus: &mut Bus, budget: u32, continue_boot: bool) -> Result<(), String> {
                 if ticks == 0 {
                     eprintln!("wait at {pc:#010x} step={count} svc={calls}");
                 }
-                if pc == 0x44c2_3c1c && calls > 0 && server_started(bus.log()) {
+                if matches!(pc, 0x44c2_3c1c | 0xb838)
+                    && calls > 0
+                    && (ticks > 0 || server_started(bus.log()))
+                {
                     if !continue_boot {
                         return Ok(());
                     }
@@ -350,8 +424,16 @@ fn run() -> Result<(), String> {
     let mut args = std::env::args_os().skip(2);
     let continue_boot = match args.next() {
         None => false,
+        Some(flag) if flag == "--synthetic-fs" => {
+            if args.next().is_some() {
+                return Err("--synthetic-fs takes no dump".into());
+            }
+            eprintln!("using synthetic empty SEMC root, no vendor content");
+            volume::initialize(&mut bus.flash[(FS_START - FLASH) as usize..]);
+            true
+        }
         Some(flag) if flag == "--continue" => true,
-        _ => return Err("expected --continue [flash-dump]".into()),
+        _ => return Err("expected --continue [flash-dump] or --synthetic-fs".into()),
     };
     if let Some(path) = args.next() {
         if args.next().is_some() {
@@ -477,5 +559,26 @@ mod tests {
             bus.read_word(0xfb02_0110).unwrap() + bus.read_word(0xfb02_0210).unwrap(),
             53
         );
+    }
+
+    #[test]
+    fn buffered_write_commits_only_on_confirm() {
+        let mut bus = Bus::new(Vec::new());
+        let address = 0x44f0_0000;
+        bus.write_halfword(address, 0xe8).unwrap();
+        assert_eq!(bus.read_halfword(address).unwrap(), 0x80);
+        bus.write_halfword(address, 1).unwrap();
+        bus.write_halfword(address, 0xff07).unwrap();
+        bus.write_halfword(address + 2, 0x00d0).unwrap();
+        assert_eq!(bus.read_word(address).unwrap(), u32::MAX);
+        bus.write_halfword(address, 0xd0).unwrap();
+        bus.write_halfword(address, 0xff).unwrap();
+        assert_eq!(bus.read_word(address).unwrap(), 0x00d0_ff07);
+        let end = FS_END - 2;
+        bus.write_halfword(end, 0xe8).unwrap();
+        bus.write_halfword(end, 1).unwrap();
+        assert_eq!(bus.read_halfword(end).unwrap(), 0xb0);
+        bus.write_halfword(end, 0xff).unwrap();
+        assert_eq!(bus.read_halfword(end).unwrap(), 0xffff);
     }
 }
