@@ -10,6 +10,8 @@ license = "MIT"
 
 [dependencies]
 rax = { path = "../../../..", default-features = false }
+# Kani resolves stubs against the crate that defines the arithmetic helpers.
+rax-isa-ebpf = { path = "../../../../crates/isa/ebpf" }
 # The pinned Anza source that tools/verification/ebpf/reference/run.py verifies and extracts.
 solana-sbpf = { path = "../../../../target/ebpf-reference-source", default-features = false }
 # Named only by the proof stub for the reference registry's hasher seed.

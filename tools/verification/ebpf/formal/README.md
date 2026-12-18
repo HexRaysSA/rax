@@ -75,7 +75,7 @@ text and as the last slot.
 - Hash-map seeding is stubbed: `RandomState::new` returns a fixed key, and the
   reference function registry's `thread_rng` returns a zeroed generator.
   Neither seed changes a lookup result.
-- Division and remainder: the engine's `rax::isa::ebpf::arith` primitives and
+- Division and remainder: the engine's `rax_isa_ebpf::arith` primitives and
   the specification's `spec::ops` are each exactly the Rust operator, and
   the direct-plane harnesses replace both with the functionally consistent
   operator of `src/proofs/operators.rs`. It returns equal results for equal

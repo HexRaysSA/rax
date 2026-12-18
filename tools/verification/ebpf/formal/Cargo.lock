@@ -607,16 +607,6 @@ dependencies = [
 ]
 
 [[package]]
-name = "rax-ebpf-formal"
-version = "0.1.0"
-dependencies = [
- "rand",
- "rand_chacha",
- "rax",
- "solana-sbpf",
-]
-
-[[package]]
 name = "rax-devices"
 version = "0.1.0"
 dependencies = [
@@ -627,6 +617,17 @@ dependencies = [
  "sha2",
  "tracing",
  "vm-memory",
+]
+
+[[package]]
+name = "rax-ebpf-formal"
+version = "0.1.0"
+dependencies = [
+ "rand",
+ "rand_chacha",
+ "rax",
+ "rax-isa-ebpf",
+ "solana-sbpf",
 ]
 
 [[package]]

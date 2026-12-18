@@ -34,7 +34,7 @@ def stub(original, replacement):
 DIRECT_STUBS = [
     line
     for name in OPERATORS
-    for owner in ["rax::isa::ebpf::arith", "crate::spec::ops"]
+    for owner in ["rax_isa_ebpf::arith", "crate::spec::ops"]
     for line in stub(f"{owner}::{name}", f"crate::proofs::operators::{name}")
 ]
 # Model reduction for SMIR harnesses; src/proofs/smir.rs documents why each
