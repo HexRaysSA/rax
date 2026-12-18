@@ -174,12 +174,30 @@ def mapped_file(header):
     raise RuntimeError("cannot resolve the actual mapped NTDLL provider: " + native)
 
 
+def live_inputs(retained):
+    # Keep both archived campaigns bound to their original producer. Each
+    # observe() makes exactly the first 64 KiB writable. Own the next page
+    # too, so probing base + 4 for 65535 bytes ends in PAGE_NOACCESS even
+    # when another allocation would otherwise follow the probe buffer.
+    inputs = {name: (SOURCE.parent / name).read_bytes() for name in retained}
+    for name, raw in inputs.items():
+        require(sha(raw.replace(b"\r\n", b"\n")) == retained[name],
+                "retained producer changed: " + name)
+    probe = "native-code-integrity-policy/probe-v1.c"
+    allocation = b"VirtualAlloc(NULL, 65536, MEM_RESERVE | MEM_COMMIT, PAGE_READWRITE)"
+    require(inputs[probe].count(allocation) == 1, "unexpected policy probe allocation")
+    inputs[probe] = inputs[probe].replace(
+        allocation, b"VirtualAlloc(NULL, 65536 + 4096, MEM_RESERVE | MEM_COMMIT, PAGE_NOACCESS)")
+    return inputs
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--verify-corpus", action="store_true")
     parser.add_argument("--output", default="target/native-code-integrity-policy-v1")
     args = parser.parse_args()
-    normalized = verify_sources()
+    inputs = live_inputs(verify_sources())
+    normalized = {name: sha(raw.replace(b"\r\n", b"\n")) for name, raw in inputs.items()}
     if args.verify_corpus:
         print(json.dumps({"verified_inputs": len(normalized), "process_abis": 3,
                           "native_records": 14580, "kernel_profiles": 2}))
@@ -204,7 +222,12 @@ def main():
         "rax_code_integrity_policy_ci_helpers", ROOT / "tools/ci/windows_command_processor.py")
     native = importlib.util.module_from_spec(spec)
     spec.loader.exec_module(native)
-    hashes = {name: sha((SOURCE.parent / name).read_bytes()) for name in normalized}
+    # Archive and hash the exact producer used for the fresh evidence.
+    source = output / SOURCE.name
+    source.mkdir()
+    for name, raw in inputs.items():
+        (output / name).write_bytes(raw)
+    hashes = {name: sha(raw) for name, raw in inputs.items()}
     native.run(["cargo", "test", "--locked", "--no-default-features", "--lib", "--no-run"],
                ROOT, env, output / "replay-build.log")
     host_identity = native_host_identity()
@@ -222,7 +245,7 @@ def main():
     for label, arch in architectures:
         machine, width = MACHINES[label]
         build = output / ("build-" + label)
-        native.run(["cmake", "-S", str(SOURCE), "-B", str(build), "-A", arch],
+        native.run(["cmake", "-S", str(source), "-B", str(build), "-A", arch],
                    ROOT, env, output / (label + "-configure.log"))
         native.run(["cmake", "--build", str(build), "--config", "Release", "--", "/nr:false"],
                    ROOT, env, output / (label + "-build.log"))
@@ -273,7 +296,7 @@ def main():
             json.dumps(records[-1], indent=2) + "\n", encoding="utf-8")
         require(build.resolve().is_relative_to(output), "native cleanup containment")
         shutil.rmtree(build)
-    require(all(sha((SOURCE.parent / n).read_bytes()) == h for n, h in hashes.items()),
+    require(all(sha((output / n).read_bytes()) == h for n, h in hashes.items()),
             "native producer inputs changed")
     corpus = output / "observations.json"
     corpus.write_text(json.dumps({"schema": SCHEMA, "state": "complete",

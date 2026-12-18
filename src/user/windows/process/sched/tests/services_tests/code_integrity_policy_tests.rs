@@ -246,10 +246,18 @@ fn code_integrity_policy_replays_native_queries() {
         let p = process.state_mut();
         native_profile::kernel_profile(p, corpus.build, corpus.native_machine);
         p.native.as_mut().unwrap().code_integrity_policy = Ok(record);
+        // A 65535-byte probe at offset 4 extends three bytes into the
+        // next page. Match the native fixture even with adjacent mappings.
+        // prepare() makes only the first 64 KiB writable.
         let base =
-            p.vm.allocate(None, 65536, mem::RESERVE | mem::COMMIT, prot::READWRITE)
-                .unwrap()
-                .0;
+            p.vm.allocate(
+                None,
+                65536 + PAGE_SIZE,
+                mem::RESERVE | mem::COMMIT,
+                prot::NOACCESS,
+            )
+            .unwrap()
+            .0;
         let sp = t.cpu.sp();
         let offsets = crate::user::windows::layout::offsets(arch);
         p.space
@@ -260,6 +268,7 @@ fn code_integrity_policy_replays_native_queries() {
             .unwrap();
         for case in rows {
             let (output, returned, output_watch, returned_watch) = prepare(p, base, &case);
+            assert_eq!(p.vm.query(base + 65536).unwrap().protect, prot::NOACCESS);
             t.cpu.set_sp(sp);
             query_arguments(p, &mut t, 164, output, case.length, returned);
             let label = format!(

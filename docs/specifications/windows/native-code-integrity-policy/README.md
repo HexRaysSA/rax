@@ -52,6 +52,14 @@ hashes, image hashes, and actual mapped providers. The legacy collector reported
 `host.machine=AMD64` on the `windows-2022` runner; it did not call
 `IsWow64Process2`. That attribution is explicit in the provenance record.
 
+Fresh CI runs use a copy of the verified producer with one allocation change.
+The native probe and Rust replay both own an extra 4 KiB page with
+`PAGE_NOACCESS` immediately after the 64 KiB test buffer. Output role 4 starts
+at byte 4, so a 65,535-byte probe extends three bytes into that page. Previously
+its accessibility depended on the next allocation. The CI artifact includes
+the exact compiled source and its hashes. The retained producers and observations
+remain unchanged.
+
 The selected native kernel owns the length contract:
 
 | Captured kernel | Native machine | Accepted output length |
