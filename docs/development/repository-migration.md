@@ -1,0 +1,59 @@
+# Repository migration record
+
+The initial reference is Git commit `2fb910cee326b180f34e2a981c46cd85bb6a9bd9`.
+The first change makes workspace defaults explicit and adds compatibility
+checks. No source or guest paths move in this step.
+
+## Compare inventories
+
+Run these commands at both revisions using the same Rust toolchain, host
+and features. The inventory tool emits sorted JSON on standard output.
+
+```sh
+python3 tools/ci/structure/inventory.py targets
+python3 tools/ci/structure/inventory.py interfaces
+python3 tools/ci/structure/inventory.py interfaces HEAD
+python3 tools/ci/structure/inventory.py sources
+python3 tools/ci/structure/inventory.py sources HEAD
+python3 tools/ci/structure/inventory.py tests
+python3 tools/ci/structure/inventory.py tests --features x86_64-suite,smir-jit
+cargo test --locked --test isa_oracle
+```
+
+The interface inventory lists 89 C declarations and 19 named Make targets
+with their prerequisites at the initial reference. Both Git inventories
+default to that revision.
+The source inventory reads committed
+Git blobs in `src`, `crates` and `capi/src`, including generated implementations.
+The initial 5,444 Rust files include 473 candidates for review, of which 87
+reach 2,000 lines or 150,000 bytes. Counts include path overrides and
+fragment names. Review generated input provenance before classifying a file
+as handwritten debt.
+
+Cargo initially registered four binaries, eight examples and 120 integration
+targets in the root package. Compare package features and required features
+alongside the targets. The test inventory builds the default members and
+lists all and ignored libtest names per binary. An explicit feature list
+disables defaults. Run doctests separately. Listing a case cannot establish
+runtime coverage. Check execution and skip counts in the owning
+[workflow](../../.github/workflows/README.md).
+
+## Compatibility evidence
+
+| Surface | Baseline and comparison |
+|---|---|
+| Rust | Compare public rustdoc JSON from the same nightly toolchain and compile the [import fixture](../../tests/suites/api/public_imports.rs). |
+| SDK | Compare exported symbols against [rax.h](../../capi/include/rax.h), run the ABI consumers and examples with `make -C capi test`, and test the SDK package separately. |
+| CLI and Make | Compare each binary's help and exit behavior and retain the targets and prerequisites of the [Makefile](../../Makefile). |
+| Checkpoints | Preserve the order of the seven `CpuState` variants, context tags and [wire formats](checkpoint-format.md). Exercise old captures and rejected imports. |
+| Fixtures | Compare Git blob IDs and modes across moves. Keep [generated corpus provenance](../../tests/generated/manifest.toml) with the consuming target. |
+
+Generate the public Rust inventory in an isolated build directory with
+
+```sh
+cargo +nightly rustdoc --locked -p rax --lib --all-features \
+    --target-dir target/migration -- -Z unstable-options --output-format json
+```
+
+Compare public paths, re-exports, signatures and implementations in
+`target/migration/doc/rax.json`. Rustdoc item IDs are local to each build.

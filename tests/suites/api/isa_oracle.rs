@@ -4,6 +4,8 @@ use rax::oracle::{
     RiscVIsaProfile, decode_to_json, decode_to_json_with_seed, parse_hex_bytes,
 };
 
+mod public_imports;
+
 #[path = "isa_oracle_arm.rs"]
 mod arm;
 #[path = "isa_oracle_cache_maintenance.rs"]

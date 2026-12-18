@@ -1,10 +1,10 @@
 [package]
 name = "rax-capi"
 version = "0.1.2"
-edition = "2024"
+edition.workspace = true
 description = "Stable, embeddable C and C++ API/ABI for the RAX emulation engine"
 license = "MIT"
-repository = "https://github.com/HexRaysSA/rax"
+repository.workspace = true
 readme = "README.md"
 include = [
     "/src/**/*.rs",
@@ -38,7 +38,7 @@ crate-type = ["staticlib", "cdylib", "rlib"]
 rax_engine = { path = "..", package = "rax", default-features = false }
 # Reads the JSON `serde_json::Value` returned by the engine's static decoder
 # (`rax_engine::isa_oracle::decode_to_json`) for `rax_decode`.
-serde_json = "1.0"
+serde_json.workspace = true
 
 [features]
 default = []

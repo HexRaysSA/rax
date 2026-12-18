@@ -27,6 +27,10 @@ listed below is declared explicitly with a `[[test]]` entry in the root
 `Cargo.toml`. Keeping the historical target names preserves existing
 `cargo test --test <name>` and CI interfaces.
 
+The `isa_oracle` binary also compiles [public import checks](suites/api/public_imports.rs)
+as a downstream consumer. Compare [test inventories](../docs/development/repository-migration.md)
+when moving modules between crates.
+
 | Cargo target | Source |
 |---|---|
 | `aarch64_smir_programs` | `suites/smir/jit/aarch64_programs.rs` |

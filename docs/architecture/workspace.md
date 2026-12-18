@@ -1,0 +1,44 @@
+# Workspace boundaries
+
+The [root manifest](../../Cargo.toml) selects resolver 3 and lists default
+members explicitly. Today the root package owns the engine and CLI. Build
+and test the SDK separately with `cargo test --locked -p rax-capi`.
+Both libraries use the name `rax`. The SDK imports the engine as `rax_engine`.
+
+## Extraction order
+
+The following boundaries guide extraction. See the [source map](../../src/README.md)
+for current locations and the [migration record](../development/repository-migration.md)
+for verification.
+
+| Owner | Responsibility and allowed dependencies |
+|---|---|
+| Core, state and memory | Portable primitives, stable architectural records and memory access. Keep runtime handles out of serialized values. |
+| Devices and platform | Buses, controllers, address maps and shared firmware descriptions. Machines construct and connect them. |
+| Contracts | Backend, VM and vCPU traits, exits, budgets and checkpoint views over lower-level records. |
+| Family models | Decode and shared architectural operations for x86-64, Arm, RISC-V, Hexagon and eBPF/SBPF. Each model is independent of CPU execution loops. |
+| SMIR | Lift, interpret, optimize and lower using family models and shared primitives. Keep guest ABI and host code generation separate. |
+| ISA engines | Concrete CPUs and CPU-local JIT integration using their own model, SMIR and execution contracts. |
+| Backend and VM | Backends implement execution. The VM owns configuration, machine assembly, runtime coordination and restoration. |
+| Oracle | Static analysis using selected decoders and SMIR. |
+| User mode | Shared image, memory and CPU adapters support independent Linux, Darwin and Windows packages. |
+| Root facade | Compose packages, expose stable imports and host the CLI. Dependencies point from the facade into the engine. |
+
+Add extracted engine packages to both workspace membership and default
+membership. Keep shared dependency versions in the root manifest and choose
+optional capabilities at their consuming packages. Check isolated builds with
+`-p` to detect features supplied by unrelated workspace members.
+
+## Placement
+
+Use `lib.rs` for the package surface and `mod.rs` for directories with children.
+Group implementation files by architectural operation or subsystem. Prefer
+`jit/admission/memory.rs` over repeating the parent names in a filename.
+Use ordinary module declarations for new code. Keep the Arm profiles separate
+and share decode and system definitions within the family.
+
+Keep unit tests with the implementation and cross-component tests under
+[`tests/suites`](../../tests/README.md). Preserve external aliases at the
+facade and import the defining modules internally. A move alone does not
+require splitting legacy source. Split the affected semantic group when
+changing oversized implementations as described in [AGENTS.md](../../AGENTS.md).

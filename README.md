@@ -161,6 +161,7 @@ a passing suite with no reference comparisons.
 ## Canonical repository references
 
 - [`src/README.md`](src/README.md) — source layout and module ownership.
+- [Workspace boundaries](docs/architecture/workspace.md) and [migration checks](docs/development/repository-migration.md).
 - [`tests/README.md`](tests/README.md) — test layout and target mapping.
 - [`capi/README.md`](capi/README.md) — C and C++ API guide. [`rax.h`](capi/include/rax.h) defines the C ABI.
 - [`docs/specifications/smir/`](docs/specifications/smir/) — SMIR design notes. [`src/smir/`](src/smir/) defines current behavior.

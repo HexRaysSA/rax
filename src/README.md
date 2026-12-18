@@ -1,5 +1,9 @@
 # Source layout
 
+This page describes the current implementation. The
+[workspace guide](../docs/architecture/workspace.md) defines ownership
+for modules as they move into separate packages.
+
 The source tree is organized by responsibility rather than by historical
 implementation path:
 
@@ -12,7 +16,7 @@ implementation path:
 | `vm/` | Architecture-neutral VM runtime, memory, snapshots, and vCPU contracts |
 | `smir/` | Cross-ISA IR, lifting, interpretation, optimization, and lowering |
 | `oracle/` | Static ISA decode/lift oracle output |
-| `user/` | Process-level emulation: ELF images, guest address spaces, unprivileged CPU adapters, and the Linux personality (ABI conversion, files/networking/IPC, scheduling, signals, process tracing) |
+| `user/` | ELF, Mach-O and PE images, guest address spaces, unprivileged CPU adapters and Linux, Darwin and Windows personalities |
 | `debug/` | Interactive debugger protocols |
 | `observability/` | Tracing and profiling |
 | `host/` | Host console, terminal, and clock (`host::time`) integration |
@@ -24,7 +28,7 @@ cli -> vm/runtime -> machine -> devices
                   -> backend -> isa
                              -> smir
 oracle ---------------------> isa + smir
-rax-user -> user::{linux,windows} -> user::{image,mm,cpu} -> isa
+rax-user -> user::{linux,darwin,windows} -> user::{image,mm,cpu} -> isa
 ```
 
 This is not a strict directed acyclic graph: machine initialization exposes a

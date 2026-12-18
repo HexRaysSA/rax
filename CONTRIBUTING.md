@@ -28,6 +28,8 @@ The same requirements apply to files used only for tests or documentation.
 ## Changes and validation
 
 Follow [AGENTS.md](AGENTS.md) for architecture ownership and test selection.
+For module moves, follow the [workspace boundaries](docs/architecture/workspace.md)
+and compare [migration inventories](docs/development/repository-migration.md).
 Explain the failing behavior, the resulting behavior, and actual test execution.
 For packaging or notice changes, see the
 [licensing tools](docs/development/licensing/README.md) and run:

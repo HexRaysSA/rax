@@ -179,6 +179,11 @@ Verify these facts when changing their owning files:
 
 - The root package is `rax`, edition 2024.
 - The Cargo workspace contains `capi`, whose package name is `rax-capi`.
+- Resolver 3 and the explicit default member list live in the root manifest.
+  Add each extracted engine crate to that list. Follow the
+  [workspace boundaries](docs/architecture/workspace.md) and compare
+  [migration inventories](docs/development/repository-migration.md) before
+  and after each move.
 - The workspace default member is the root package. A root `cargo test` does
   not establish C API coverage.
 - `microkernel` and `tools/asl-parser/asl-parser-rs` are standalone,
