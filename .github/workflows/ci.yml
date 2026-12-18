@@ -112,7 +112,8 @@ jobs:
   build:
     name: build (${{ matrix.name }})
     runs-on: ${{ matrix.os }}
-    timeout-minutes: 75
+    # Serial all-target compilation exceeded 75 minutes on macOS Intel.
+    timeout-minutes: ${{ startsWith(matrix.os, 'macos-') && 150 || 75 }}
     strategy:
       fail-fast: false
       matrix:

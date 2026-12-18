@@ -24,7 +24,9 @@ The all-target build, core test step and sanitizer workflow use one Cargo
 build job to keep library and test compilation from peaking together. The
 core, address sanitizer and toolchain suites run tests serially because
 simultaneous full-backing checkpoint captures can exhaust runner memory.
-Each of these jobs has a six-hour limit including compilation.
+Core tests, sanitizers and toolchain jobs have a six-hour limit including
+compilation. All-target builds have 150 minutes on macOS and 75 minutes
+on Linux.
 AddressSanitizer runs the Windows process library tests on one Linux runner.
 A second Linux runner runs the rest of the library, then the unfiltered
 x86-64, assembly and ARM integration binaries.
