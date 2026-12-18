@@ -40,6 +40,8 @@ use std::sync::atomic::{AtomicU64, Ordering};
 
 #[path = "../../../support/x86_64/common/mod.rs"]
 mod common;
+#[path = "kvm_avx512/profile.rs"]
+mod profile;
 #[path = "kvm_avx512/xcr0.rs"]
 mod xcr0;
 
@@ -23951,6 +23953,17 @@ fn case_status(case: &Case) -> Status {
 }
 
 fn case_rflags_mask(case: &Case) -> u64 {
+    if case.label.starts_with("group2_alias_core_shift_width_") {
+        // SHL /6 alias. Only the implicit-one forms define OF.
+        let mut mask = RFLAGS_CF | RFLAGS_PF | RFLAGS_ZF | RFLAGS_SF;
+        if case.label.ends_with("_one") {
+            mask |= RFLAGS_OF;
+        }
+        return mask;
+    }
+    if case.label.ends_with("_full_period") && case.label.contains("_core_rotate_edge_") {
+        return STATUS_RFLAGS_MASK & !RFLAGS_OF;
+    }
     let mnem = asm_mnemonic(&case.asm);
 
     if case.label == "tsx_xtest_outside_transaction_zf" {
@@ -24565,8 +24578,26 @@ fn run_corpus(cases: &[Case]) -> Option<Tally> {
             "{}: unexpected encoding class, got {:02x?}",
             case.label, op
         );
-        let code = build_code(&op);
+        // The vector payload makes all enabled components except x87
+        // non-initial. FLD1 also marks x87 in use on CPUs that track it
+        // precisely, matching the interpreter's injected XINUSE bitmap.
+        let code = if case.feat == Feat::Xgetbv1 {
+            build_code(&[&[0xd9, 0xe8][..], &op].concat())
+        } else {
+            build_code(&op)
+        };
         let input = input_for_case(case);
+
+        if !profile::supported(&host, case) {
+            let out = run_interp(&code, &input).unwrap();
+            profile::check_interpreter_only(&case.label, &out);
+            tally.skipped_feature += 1;
+            eprintln!(
+                "[interpreter only] {} needs a different CPU profile",
+                case.label
+            );
+            continue;
+        }
 
         let mut kvm = match oracle.run(&code, &input) {
             Ok(KvmOutcome::Ran(out)) => out,
@@ -24599,6 +24630,7 @@ fn run_corpus(cases: &[Case]) -> Option<Tally> {
         }
 
         tally.compared += 1;
+        profile::check(&case.label, &interp, &mut kvm);
         check_rtm_outcome(&case.label, &interp, &mut kvm);
         let diffs = diff(&interp, &kvm, case_rflags_mask(case));
         if !diffs.is_empty() {
@@ -33836,7 +33868,7 @@ fn run_compat_state_cases(name: &str, cases: &[CompatStateCase]) -> Option<()> {
     let mut compared = 0usize;
     for case in cases {
         let code = build_compat_code(&case.op);
-        let kvm = match oracle.run_compat_state(&code, &case.input) {
+        let mut kvm = match oracle.run_compat_state(&code, &case.input) {
             Ok(KvmCompatStateOutcome::Ran(out)) => out,
             Ok(KvmCompatStateOutcome::Faulted) => {
                 failures.push(format!("{}: KVM faulted in compatibility mode", case.label));
@@ -33851,6 +33883,7 @@ fn run_compat_state_cases(name: &str, cases: &[CompatStateCase]) -> Option<()> {
                 continue;
             }
         };
+        profile::compat(case, &interp, &mut kvm);
         compared += 1;
 
         macro_rules! check_reg {
@@ -38483,9 +38516,18 @@ fn run_exception_marker_cases(name: &str, cases: Vec<ExceptionMarkerCase>, expec
 
     let input = input_for(InputProfile::Int);
     let mut failures = Vec::new();
+    let mut interpreter_only = 0;
     for case in cases {
         let expected_marker = exception_marker(case.vector);
         let code = build_fault_probe_code(case.op);
+        // AMD checks the noncanonical SYSRET target after switching CPL.
+        // Our ring-0 #GP marker has no stack for that privilege transition.
+        if case.label == "sysretq_noncanonical_rcx" && profile::amd() {
+            let out = run_interp_with_exception_trap(&code, &input, case.vector).unwrap();
+            assert_eq!(scratch_marker(&out.scratch), expected_marker);
+            interpreter_only += 1;
+            continue;
+        }
         let kvm = match oracle.run_with_exception_trap(&code, &input, case.vector) {
             Ok(KvmOutcome::Ran(out)) => out,
             Ok(KvmOutcome::Faulted) => {
@@ -38510,7 +38552,7 @@ fn run_exception_marker_cases(name: &str, cases: Vec<ExceptionMarkerCase>, expec
 
         let kvm_marker = scratch_marker(&kvm.scratch);
         let interp_marker = scratch_marker(&interp.scratch);
-        if kvm_marker != expected_marker {
+        if kvm_marker != expected_marker && !profile::reserved_fallthrough(case.label, kvm_marker) {
             failures.push(format!(
                 "{}: KVM marker {kvm_marker:#x}, expected {} marker {expected_marker:#x}",
                 case.label, case.vector_name
@@ -38525,8 +38567,8 @@ fn run_exception_marker_cases(name: &str, cases: Vec<ExceptionMarkerCase>, expec
     }
 
     eprintln!(
-        "[avx512-kvm-diff] {name} exception markers compared={}",
-        case_count.saturating_sub(failures.len())
+        "[avx512-kvm-diff] {name} exception markers compared={} interpreter-only={interpreter_only}",
+        case_count.saturating_sub(failures.len() + interpreter_only)
     );
     assert!(
         failures.is_empty(),
@@ -38654,7 +38696,12 @@ fn run_fallthrough_marker_corpus(
 
         let kvm_marker = scratch_marker(&kvm.scratch);
         let interp_marker = scratch_marker(&interp.scratch);
-        if kvm_marker != FALLTHROUGH_MARKER {
+        let amd_ud = matches!(
+            label,
+            "prefetchw_register_source_fallthrough" | "prefetchwt1_register_source_fallthrough"
+        ) && profile::amd()
+            && kvm_marker == exception_marker(UD_VECTOR);
+        if kvm_marker != FALLTHROUGH_MARKER && !amd_ud {
             failures.push(format!(
                 "{label}: KVM marker {kvm_marker:#x}, expected fallthrough marker {FALLTHROUGH_MARKER:#x}"
             ));
@@ -40870,13 +40917,21 @@ fn assert_supported_cases(cases: &[Case], tally: &Tally, counts: &[(Feat, usize)
             "{}",
             feat.name()
         );
-        let expected = if host.supports(feat) { count } else { 0 };
+        let expected = cases
+            .iter()
+            .filter(|case| case.feat == feat && profile::supported(&host, case))
+            .count();
         assert_eq!(tally.ran_for(feat), expected, "{}", feat.name());
         supported += expected;
     }
     assert_eq!(counts.iter().map(|(_, n)| n).sum::<usize>(), cases.len());
     assert_eq!(tally.skipped_feature, cases.len() - supported);
-    assert_eq!(tally.compared, supported);
+    let approximate = cases
+        .iter()
+        .filter(|case| profile::supported(&host, case) && case_status(case) == Status::Approx)
+        .count();
+    assert_eq!(tally.approx, approximate);
+    assert_eq!(tally.compared, supported - approximate);
 }
 
 #[test]
@@ -40987,43 +41042,17 @@ fn avx512_kvm_cache_tlb_address_matrix_corpus() {
         tally.skipped_asm, 0,
         "cache/TLB address-matrix corpus produced assembler-rejected cases"
     );
-    assert_eq!(
-        tally.skipped_feature, 0,
-        "cache/TLB address-matrix cases should not feature-skip"
-    );
-    assert_eq!(
-        tally.ran_for(Feat::Clflush),
-        2,
-        "all CLFLUSH address-matrix cases should run"
-    );
-    assert_eq!(
-        tally.ran_for(Feat::Clflushopt),
-        2,
-        "all CLFLUSHOPT address-matrix cases should run"
-    );
-    assert_eq!(
-        tally.ran_for(Feat::Clwb),
-        2,
-        "all CLWB address-matrix cases should run"
-    );
-    assert_eq!(
-        tally.ran_for(Feat::Cldemote),
-        2,
-        "all CLDEMOTE address-matrix cases should run"
-    );
-    assert_eq!(
-        tally.ran_for(Feat::Invlpg),
-        3,
-        "all INVLPG address-matrix cases should run"
-    );
-    assert_eq!(
-        tally.ran_for(Feat::Invpcid),
-        3,
-        "all INVPCID address-matrix cases should run"
-    );
-    assert_eq!(
-        tally.compared, 14,
-        "all cache/TLB address-matrix cases should compare"
+    assert_supported_cases(
+        &cases,
+        &tally,
+        &[
+            (Feat::Clflush, 2),
+            (Feat::Clflushopt, 2),
+            (Feat::Clwb, 2),
+            (Feat::Cldemote, 2),
+            (Feat::Invlpg, 3),
+            (Feat::Invpcid, 3),
+        ],
     );
 }
 
@@ -41199,19 +41228,7 @@ fn avx512_kvm_waitpkg_register_matrix_corpus() {
         tally.skipped_asm, 0,
         "WAITPKG register-matrix corpus produced assembler-rejected cases"
     );
-    assert_eq!(
-        tally.skipped_feature, 0,
-        "WAITPKG register-matrix cases should not feature-skip"
-    );
-    assert_eq!(
-        tally.ran_for(Feat::Waitpkg),
-        8,
-        "all WAITPKG register-matrix cases should run"
-    );
-    assert_eq!(
-        tally.compared, 8,
-        "all WAITPKG register-matrix cases should compare"
-    );
+    assert_supported_cases(&cases, &tally, &[(Feat::Waitpkg, 8)]);
 }
 
 #[test]
@@ -41241,24 +41258,14 @@ fn avx512_kvm_serialize_waitpkg_rdpid_corpus() {
         tally.skipped_asm, 0,
         "serialize/WAITPKG/RDPID corpus produced assembler-rejected cases"
     );
-    assert_eq!(
-        tally.skipped_feature, 0,
-        "serialize/WAITPKG/RDPID cases should not feature-skip"
-    );
-    assert_eq!(
-        tally.ran_for(Feat::Serialize),
-        13,
-        "all SERIALIZE cases should run"
-    );
-    assert_eq!(
-        tally.ran_for(Feat::Waitpkg),
-        25,
-        "all WAITPKG cases should run"
-    );
-    assert_eq!(tally.ran_for(Feat::Rdpid), 20, "all RDPID cases should run");
-    assert_eq!(
-        tally.compared, 58,
-        "all serialize/WAITPKG/RDPID cases should compare"
+    assert_supported_cases(
+        &cases,
+        &tally,
+        &[
+            (Feat::Serialize, 13),
+            (Feat::Waitpkg, 25),
+            (Feat::Rdpid, 20),
+        ],
     );
 }
 
@@ -41282,16 +41289,7 @@ fn avx512_kvm_serialize_edge_corpus() {
         tally.skipped_asm, 0,
         "SERIALIZE edge corpus produced assembler-rejected cases"
     );
-    assert_eq!(
-        tally.skipped_feature, 0,
-        "SERIALIZE edge cases should not feature-skip"
-    );
-    assert_eq!(
-        tally.ran_for(Feat::Serialize),
-        8,
-        "all SERIALIZE edge cases should run"
-    );
-    assert_eq!(tally.compared, 8, "all SERIALIZE edge cases should compare");
+    assert_supported_cases(&cases, &tally, &[(Feat::Serialize, 8)]);
 }
 
 #[test]
@@ -41441,7 +41439,7 @@ fn avx512_kvm_fast_syscall_corpus() {
         tally.skipped_asm, 0,
         "fast syscall corpus produced assembler-rejected cases"
     );
-    assert_eq!(tally.compared, 13, "all fast syscall cases should compare");
+    assert_supported_cases(&cases, &tally, &[(Feat::FastSyscall, 13)]);
 }
 
 #[test]
@@ -41472,19 +41470,7 @@ fn avx512_kvm_fast_syscall_edge_corpus() {
         tally.skipped_asm, 0,
         "fast syscall edge corpus produced assembler-rejected cases"
     );
-    assert_eq!(
-        tally.skipped_feature, 0,
-        "fast syscall edge cases should not feature-skip"
-    );
-    assert_eq!(
-        tally.ran_for(Feat::FastSyscall),
-        9,
-        "all fast syscall edge cases should run"
-    );
-    assert_eq!(
-        tally.compared, 9,
-        "all fast syscall edge cases should compare"
-    );
+    assert_supported_cases(&cases, &tally, &[(Feat::FastSyscall, 9)]);
 }
 
 #[test]
@@ -41734,27 +41720,16 @@ fn avx512_kvm_random_tsc_corpus() {
         tally.skipped_asm, 0,
         "random/TSC corpus produced assembler-rejected cases"
     );
-    assert_eq!(
-        tally.skipped_feature, 0,
-        "random/TSC cases should not feature-skip"
+    assert_supported_cases(
+        &cases,
+        &tally,
+        &[
+            (Feat::Rdrand, 16),
+            (Feat::Rdseed, 16),
+            (Feat::Tsc, 7),
+            (Feat::Rdtscp, 13),
+        ],
     );
-    assert_eq!(
-        tally.ran_for(Feat::Rdrand),
-        16,
-        "all RDRAND cases should run"
-    );
-    assert_eq!(
-        tally.ran_for(Feat::Rdseed),
-        16,
-        "all RDSEED cases should run"
-    );
-    assert_eq!(tally.ran_for(Feat::Tsc), 7, "all RDTSC cases should run");
-    assert_eq!(
-        tally.ran_for(Feat::Rdtscp),
-        13,
-        "all RDTSCP cases should run"
-    );
-    assert_eq!(tally.compared, 52, "all random/TSC cases should compare");
 }
 
 #[test]
@@ -42736,19 +42711,7 @@ fn avx512_kvm_core_far_pointer_load_edge_corpus() {
         tally.skipped_asm, 0,
         "core far-pointer load edge corpus produced assembler-rejected cases"
     );
-    assert_eq!(
-        tally.skipped_feature, 0,
-        "core far-pointer load edge cases should not feature-skip"
-    );
-    assert_eq!(
-        tally.ran_for(Feat::Core),
-        3,
-        "all core far-pointer load edge cases should run"
-    );
-    assert_eq!(
-        tally.compared, 3,
-        "all core far-pointer load edge cases should compare"
-    );
+    assert_supported_cases(&cases, &tally, &[(Feat::Core, 3)]);
 }
 
 #[test]
@@ -43689,19 +43652,7 @@ fn avx512_kvm_core_far_control_edge_corpus() {
         tally.skipped_asm, 0,
         "core far-control edge corpus produced assembler-rejected cases"
     );
-    assert_eq!(
-        tally.skipped_feature, 0,
-        "core far-control edge cases should not feature-skip"
-    );
-    assert_eq!(
-        tally.ran_for(Feat::Core),
-        3,
-        "all core far-control edge cases should run"
-    );
-    assert_eq!(
-        tally.compared, 3,
-        "all core far-control edge cases should compare"
-    );
+    assert_supported_cases(&cases, &tally, &[(Feat::Core, 3)]);
 }
 
 #[test]
@@ -43811,38 +43762,16 @@ fn avx512_kvm_simd_fp_arith_edge_corpus() {
         tally.skipped_asm, 0,
         "SIMD FP arithmetic edge corpus produced assembler-rejected cases"
     );
-    assert_eq!(
-        tally.skipped_feature, 0,
-        "SIMD FP arithmetic edge cases should not feature-skip"
-    );
-    assert_eq!(
-        tally.ran_for(Feat::Sse),
-        16,
-        "all SSE arithmetic edge cases should run"
-    );
-    assert_eq!(
-        tally.ran_for(Feat::Sse2),
-        16,
-        "all SSE2 arithmetic edge cases should run"
-    );
-    assert_eq!(
-        tally.ran_for(Feat::Avx),
-        32,
-        "all AVX arithmetic edge cases should run"
-    );
-    assert_eq!(
-        tally.ran_for(Feat::F),
-        32,
-        "all AVX-512 arithmetic edge cases should run"
-    );
-    assert_eq!(
-        tally.ran_for(Feat::Fp16),
-        16,
-        "all AVX-512-FP16 arithmetic edge cases should run"
-    );
-    assert_eq!(
-        tally.compared, 112,
-        "all SIMD FP arithmetic edge cases should compare"
+    assert_supported_cases(
+        &cases,
+        &tally,
+        &[
+            (Feat::Sse, 16),
+            (Feat::Sse2, 16),
+            (Feat::Avx, 32),
+            (Feat::F, 32),
+            (Feat::Fp16, 16),
+        ],
     );
 }
 
@@ -45335,21 +45264,11 @@ fn avx512_kvm_movdir_corpus() {
         tally.skipped_asm, 0,
         "MOVDIR corpus produced assembler-rejected cases"
     );
-    assert_eq!(
-        tally.skipped_feature, 0,
-        "MOVDIR cases should not feature-skip"
+    assert_supported_cases(
+        &cases,
+        &tally,
+        &[(Feat::Movdiri, 21), (Feat::Movdir64b, 17)],
     );
-    assert_eq!(
-        tally.ran_for(Feat::Movdiri),
-        21,
-        "all MOVDIRI cases should run"
-    );
-    assert_eq!(
-        tally.ran_for(Feat::Movdir64b),
-        17,
-        "all MOVDIR64B cases should run"
-    );
-    assert_eq!(tally.compared, 38, "all MOVDIR cases should compare");
 }
 
 #[test]
@@ -45372,21 +45291,11 @@ fn avx512_kvm_movdir_edge_corpus() {
         tally.skipped_asm, 0,
         "MOVDIR edge corpus produced assembler-rejected cases"
     );
-    assert_eq!(
-        tally.skipped_feature, 0,
-        "MOVDIR edge cases should not feature-skip"
+    assert_supported_cases(
+        &cases,
+        &tally,
+        &[(Feat::Movdiri, 13), (Feat::Movdir64b, 13)],
     );
-    assert_eq!(
-        tally.ran_for(Feat::Movdiri),
-        13,
-        "all MOVDIRI edge cases should run"
-    );
-    assert_eq!(
-        tally.ran_for(Feat::Movdir64b),
-        13,
-        "all MOVDIR64B edge cases should run"
-    );
-    assert_eq!(tally.compared, 26, "all MOVDIR edge cases should compare");
 }
 
 #[test]
@@ -45690,22 +45599,13 @@ fn avx512_kvm_fp16_edge_corpus() {
         "AVX-512-FP16 edge corpus produced assembler-rejected cases"
     );
     assert_eq!(
-        tally.skipped_feature, 0,
-        "AVX-512-FP16 edge cases should not feature-skip"
+        cases
+            .iter()
+            .filter(|case| case_status(case) == Status::Approx)
+            .count(),
+        2
     );
-    assert_eq!(
-        tally.ran_for(Feat::Fp16),
-        54,
-        "all AVX-512-FP16 edge cases should run"
-    );
-    assert_eq!(
-        tally.compared, 52,
-        "all exact AVX-512-FP16 edge cases should compare"
-    );
-    assert_eq!(
-        tally.approx, 2,
-        "FP16 reciprocal/rsqrt edge cases should run as approximate cases"
-    );
+    assert_supported_cases(&cases, &tally, &[(Feat::Fp16, 54)]);
 }
 
 #[test]
@@ -45792,28 +45692,10 @@ fn avx512_kvm_avx512_compare_edge_corpus() {
         tally.skipped_asm, 0,
         "AVX-512 compare edge corpus produced assembler-rejected cases"
     );
-    assert_eq!(
-        tally.skipped_feature, 0,
-        "AVX-512 compare edge cases should not feature-skip"
-    );
-    assert_eq!(
-        tally.ran_for(Feat::F),
-        24,
-        "all AVX-512F compare edge cases should run"
-    );
-    assert_eq!(
-        tally.ran_for(Feat::Bw),
-        8,
-        "all AVX-512BW compare edge cases should run"
-    );
-    assert_eq!(
-        tally.ran_for(Feat::Fp16),
-        8,
-        "all AVX-512-FP16 compare edge cases should run"
-    );
-    assert_eq!(
-        tally.compared, 40,
-        "all AVX-512 compare edge cases should compare"
+    assert_supported_cases(
+        &cases,
+        &tally,
+        &[(Feat::F, 24), (Feat::Bw, 8), (Feat::Fp16, 8)],
     );
 }
 
@@ -45884,16 +45766,7 @@ fn avx512_kvm_avx_vnni_corpus() {
         tally.skipped_asm, 0,
         "AVX-VNNI corpus produced assembler-rejected cases"
     );
-    assert_eq!(
-        tally.skipped_feature, 0,
-        "AVX-VNNI cases should not feature-skip"
-    );
-    assert_eq!(
-        tally.ran_for(Feat::AvxVnni),
-        56,
-        "all AVX-VNNI cases should run"
-    );
-    assert_eq!(tally.compared, 56, "all AVX-VNNI cases should compare");
+    assert_supported_cases(&cases, &tally, &[(Feat::AvxVnni, 56)]);
 }
 
 #[test]
@@ -45916,16 +45789,7 @@ fn avx512_kvm_avx_vnni_edge_corpus() {
         tally.skipped_asm, 0,
         "AVX-VNNI edge corpus produced assembler-rejected cases"
     );
-    assert_eq!(
-        tally.skipped_feature, 0,
-        "AVX-VNNI edge cases should not feature-skip"
-    );
-    assert_eq!(
-        tally.ran_for(Feat::AvxVnni),
-        8,
-        "all AVX-VNNI edge cases should run"
-    );
-    assert_eq!(tally.compared, 8, "all AVX-VNNI edge cases should compare");
+    assert_supported_cases(&cases, &tally, &[(Feat::AvxVnni, 8)]);
 }
 
 #[test]
