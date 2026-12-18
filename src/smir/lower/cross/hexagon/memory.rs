@@ -6,11 +6,11 @@ use super::*;
 mod indexed;
 mod lines;
 use crate::error::MemoryAccessKind;
-use crate::isa::hexagon::decode::MemWidth;
 use crate::smir::ir::types::MemWidth as Width;
 pub(super) use indexed::{Direction as IndexDirection, Indexed};
 pub(crate) use indexed::{IndexedIo, Operation as IndexOp};
 pub(super) use lines::Line;
+use rax_model_hexagon::decode::MemWidth;
 pub(crate) enum VectorIo<'a> {
     Load(&'a mut [u64; 16]),
     Store(&'a [u64; 16], Option<u128>),
@@ -61,12 +61,12 @@ pub(crate) enum TransferKind {
     Physical,
     MemoryCopy,
     InstructionInvalidate,
-    Dma(crate::isa::hexagon::decode::DmaCommand),
-    InstructionIndex(crate::isa::hexagon::decode::IcacheCommand),
-    CacheTag(crate::isa::hexagon::decode::TagCommand),
-    GlobalRange(crate::isa::hexagon::decode::L2GlobalCommand),
+    Dma(rax_model_hexagon::decode::DmaCommand),
+    InstructionIndex(rax_model_hexagon::decode::IcacheCommand),
+    CacheTag(rax_model_hexagon::decode::TagCommand),
+    GlobalRange(rax_model_hexagon::decode::L2GlobalCommand),
     L2Address { lock: bool },
-    Tlb(crate::isa::hexagon::decode::TlbCommand),
+    Tlb(rax_model_hexagon::decode::TlbCommand),
     LoadLocked(MemWidth),
     StoreConditional(MemWidth),
     ZeroLine,
@@ -198,7 +198,7 @@ impl Boundary {
 }
 
 fn exception(frame: &[u64]) -> Option<Outcome> {
-    use crate::isa::hexagon::decode::{MULTIPLE_REGISTER_WRITES, frames::FRAME_OVERFLOW};
+    use rax_model_hexagon::decode::{MULTIPLE_REGISTER_WRITES, frames::FRAME_OVERFLOW};
     if frame[CONFLICT] != 0 {
         Some(Outcome::Exception(MULTIPLE_REGISTER_WRITES))
     } else if frame[FRAME_FAULT] != 0 {
@@ -233,7 +233,7 @@ impl NativePacket {
             frame[VALUE] = match selected {
                 Selection::InvalidRegion => {
                     return Ok(Some(Outcome::Exception(
-                        crate::isa::hexagon::indexed::VMEM_ADDRESS_ERROR,
+                        rax_model_hexagon::indexed::VMEM_ADDRESS_ERROR,
                     )));
                 }
                 Selection::Cancelled => 0,

@@ -5,7 +5,7 @@
 mod loops;
 
 use super::*;
-use crate::isa::hexagon::decode::PacketRules;
+use rax_model_hexagon::decode::PacketRules;
 
 #[derive(Default)]
 pub(super) struct PacketFlow {
@@ -122,7 +122,7 @@ impl HexagonLifter {
                 let target = self.emit_align4(&mut ops, &mut id, addr, ctx, self.hex_reg(src));
                 (
                     ControlFlow::IndirectBranch { target },
-                    Some(crate::isa::hexagon::decode::PredCond {
+                    Some(rax_model_hexagon::decode::PredCond {
                         pred,
                         sense,
                         pred_new,

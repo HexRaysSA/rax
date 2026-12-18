@@ -3,9 +3,9 @@
 use super::super::fp::hvx::{binary, dot};
 use super::super::fp::qfloat;
 use super::*;
-use crate::isa::hexagon::fp::qfloat::{QF16, QF32};
-use crate::isa::hexagon::fp::{HALF, SINGLE};
 use crate::smir::ir::ops::{HvxArithmeticOp, HvxBinary};
+use rax_model_hexagon::fp::qfloat::{QF16, QF32};
+use rax_model_hexagon::fp::{HALF, SINGLE};
 
 impl<H: Host> Compiler<'_, H> {
     pub(super) fn vector_arithmetic(&mut self, op: HvxArithmeticOp<VReg>) -> Option<()> {

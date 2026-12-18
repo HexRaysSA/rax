@@ -13,7 +13,7 @@ impl HexagonLifter {
         ea: &AddrMode,
         width: HexMemWidth,
         value: u32,
-        pred: Option<crate::isa::hexagon::decode::PredCond>,
+        pred: Option<rax_model_hexagon::decode::PredCond>,
     ) {
         ctx.take_extended_imm();
         let addr = self.hex_addr(ea, ctx);

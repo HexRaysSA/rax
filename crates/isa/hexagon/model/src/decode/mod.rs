@@ -1,0 +1,2606 @@
+use rax_core::guest::HexagonIsa;
+
+mod branches;
+mod cache_index;
+pub use cache_index::{CacheIndex, TagAction, TagArray, TagCommand, TagOperation};
+mod compound;
+mod dma;
+pub use dma::{DmaCommand, DmaOperation};
+mod duplex;
+mod guest;
+mod hvx;
+mod icache;
+mod machine;
+mod memory;
+pub use machine::physical_word_address;
+pub use machine::{Cache, L2GlobalCommand, SystemOperation, ThreadCommand};
+mod packet;
+mod supervisor;
+mod tlb;
+mod vector_new;
+pub use duplex::decode_duplex;
+pub use duplex::decode_duplex_extended;
+pub use guest::GuestTransfer;
+pub use icache::{IcacheCommand, IcacheOperation};
+pub use supervisor::{InterruptOperation, SupervisorOperation, SupervisorTransfer};
+pub use tlb::{TlbCommand, TlbOperation};
+pub const SUPERVISOR_PRIVILEGE: u8 = 0x1b;
+use memory::*;
+pub use packet::decode;
+pub use packet::frames;
+pub use packet::{
+    MULTIPLE_REGISTER_WRITES, PacketRules, check_opcode, loop_ends, new_predicate_source,
+    packet_word, predicate_producer, scalar_new_field, scalar_new_source, scalar_write_predicate,
+};
+pub use vector_new::VectorSource;
+
+use super::opcode;
+pub use super::opcode::{DecodedOp, EncClass, FieldDesc, FieldVal, Opcode};
+
+#[derive(Clone, Copy, Debug)]
+pub struct PredCond {
+    pub pred: u8,
+    pub sense: bool,
+    pub pred_new: bool,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum MemWidth {
+    Byte,
+    Half,
+    Word,
+    Double,
+}
+
+#[derive(Clone, Copy, Debug)]
+pub enum MemSign {
+    Signed,
+    Unsigned,
+}
+
+/// Splice byte count `N` for `Vsplice` (`vspliceb`): an immediate `#u3` or the
+/// low 3 bits of a predicate `Pu`.
+#[derive(Clone, Copy, Debug)]
+pub enum SpliceAmount {
+    Imm(u8),
+    Pred(u8),
+}
+
+#[derive(Clone, Copy, Debug)]
+pub enum AddrMode {
+    Offset {
+        base: u8,
+        offset: i32,
+    },
+    PostIncImm {
+        base: u8,
+        offset: i32,
+    },
+    GpOffset {
+        offset: i32,
+    },
+    Abs {
+        addr: u32,
+    },
+    /// `memX(Rx++Mu)` — post-increment the base by the M register (M0 or M1
+    /// selected by `modsel`; the raw M value is added, not the I-field).
+    PostIncReg {
+        base: u8,
+        modsel: u8,
+    },
+    /// `memX(Rx++Mu:brev)` — the effective address is the bit-reversed base;
+    /// the base is then post-incremented by the M register.
+    PostIncBrev {
+        base: u8,
+        modsel: u8,
+    },
+    /// `memX(Rx++#s4:N:circ(Mu))` — circular post-increment by an immediate.
+    /// `incr` is the (already scaled) byte increment; the buffer length/K come
+    /// from M[modsel] and the base wraps within [CS[modsel], CS+length).
+    PostIncCircImm {
+        base: u8,
+        modsel: u8,
+        incr: i32,
+    },
+    /// `memX(Rx++I:circ(Mu))` — circular post-increment by register. The
+    /// increment is the I field of M[modsel] (`fREAD_IREG`), shifted by the
+    /// access size, applied with the same circular wrap.
+    PostIncCircReg {
+        base: u8,
+        modsel: u8,
+        shift: u8,
+    },
+    /// `memX(Rs+Ru<<#u2)` — register-offset addressing (`S4_*_rr`). The
+    /// effective address is `Rs + (Ru << shift)`.
+    RegScaled {
+        base: u8,
+        index: u8,
+        shift: u8,
+    },
+    /// `memX(Re=##U6)` — absolute-set addressing (`L4_*_ap`). The effective
+    /// address is the constant-extended `addr`; in addition the address
+    /// register `areg` (Re) is written with that same absolute address.
+    AbsSet {
+        areg: u8,
+        addr: u32,
+    },
+    /// `memX(Ru<<#u2+##U6)` — scaled-index absolute addressing (`L4_*_ur`).
+    /// The effective address is `addr + (Ru << shift)` with `addr` the
+    /// constant-extended literal.
+    IndexAbs {
+        index: u8,
+        shift: u8,
+        addr: u32,
+    },
+}
+
+#[derive(Clone, Copy, Debug)]
+pub enum ShiftKind {
+    Lsl,
+    Lsr,
+    Asr,
+}
+
+#[derive(Clone, Copy, Debug)]
+pub enum CmpKind {
+    Eq,
+    Gt,
+    Gtu,
+    Ne,
+    Lte,
+    Lteu,
+    /// Signed `>=` (used by the `jumprgtez` compare-to-zero jump).
+    Gte,
+}
+
+/// Compare performed by a J4 compound compare-and-jump
+/// (`J4_<cmp>_<cond>_jump[nv]_<hint>`).
+#[derive(Clone, Copy, Debug)]
+pub enum CmpJumpKind {
+    /// `cmp.eq(Rs, Rt)` / for jumpnv `cmp.eq(Ns.new, Rt)`.
+    Eq,
+    /// `cmp.gt(Rs, Rt)` (signed).
+    Gt,
+    /// `cmp.gtu(Rs, Rt)` (unsigned).
+    Gtu,
+    /// `cmp.eq(Rs, #u5)` (the `_cmpeqi_` forms).
+    EqImm(i32),
+    /// `cmp.gt(Rs, #u5)` (signed, `_cmpgti_` forms).
+    GtImm(i32),
+    /// `cmp.gtu(Rs, #u5)` (unsigned, `_cmpgtui_` forms).
+    GtuImm(u32),
+    /// `cmp.eq(Rs, #-1)` (the `_cmpeqn1_` forms).
+    EqN1,
+    /// `cmp.gt(Rs, #-1)` (signed, `_cmpgtn1_` forms).
+    GtN1,
+    /// `cmp.lt(Rs, Rt)` == `cmp.gt(Rt, Rs)` (signed; only exists as jumpnv).
+    Lt,
+    /// `cmp.ltu(Rs, Rt)` == `cmp.gtu(Rt, Rs)` (unsigned; only exists as jumpnv).
+    Ltu,
+    /// `tstbit(Rs, #0)` — test bit 0 of Rs.
+    TstBit0,
+}
+
+#[derive(Clone, Copy, Debug)]
+pub enum ExtendKind {
+    Sxt8,
+    Sxt16,
+    Zxt8,
+    Zxt16,
+}
+
+#[derive(Clone, Copy, Debug)]
+pub enum CombineOperand {
+    Reg(u8),
+    Imm(u32),
+}
+
+/// Source operand of a `J4_jumpset{i,r}` (`Rd = <#u6 | Rs> ; jump #r`).
+#[derive(Clone, Copy, Debug)]
+pub enum JumpSetSrc {
+    Reg(u8),
+    Imm(u32),
+}
+
+/// Read-modify-write memory operation (`memX(Rs+#u) OP= ...`).
+#[derive(Clone, Copy, Debug)]
+pub enum MemOpKind {
+    Add,
+    Sub,
+    And,
+    Or,
+    /// `mem &= ~(1 << src)` — clear bit `src`.
+    ClrBit,
+    /// `mem |= (1 << src)` — set bit `src`.
+    SetBit,
+}
+
+#[derive(Clone, Copy, Debug)]
+pub enum MemOpSrc {
+    Reg(u8),
+    Imm(u32),
+}
+
+/// HVX §4.2, timing of the loaded vector relative to packet retirement.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum VLoadMode {
+    Normal,
+    Current,
+    Temporary,
+}
+
+#[derive(Clone, Copy, Debug)]
+pub enum DecodedInsn {
+    ImmExt {
+        value: u32,
+    },
+    Add {
+        dst: u8,
+        src1: u8,
+        src2: u8,
+    },
+    Sub {
+        dst: u8,
+        src1: u8,
+        src2: u8,
+    },
+    And {
+        dst: u8,
+        src1: u8,
+        src2: u8,
+    },
+    AndImm {
+        dst: u8,
+        src: u8,
+        imm: u32,
+    },
+    OrImm {
+        dst: u8,
+        src: u8,
+        imm: u32,
+    },
+    Or {
+        dst: u8,
+        src1: u8,
+        src2: u8,
+    },
+    Xor {
+        dst: u8,
+        src1: u8,
+        src2: u8,
+    },
+    AddImm {
+        dst: u8,
+        src: u8,
+        imm: i32,
+    },
+    SubImmRev {
+        dst: u8,
+        src: u8,
+        imm: i32,
+    },
+    Mov {
+        dst: u8,
+        src: u8,
+    },
+    MovImm {
+        dst: u8,
+        imm: i32,
+    },
+    Abs {
+        dst: u8,
+        src: u8,
+        sat: bool,
+    },
+    NegSat {
+        dst: u8,
+        src: u8,
+    },
+    Max {
+        dst: u8,
+        src1: u8,
+        src2: u8,
+    },
+    Maxu {
+        dst: u8,
+        src1: u8,
+        src2: u8,
+    },
+    Min {
+        dst: u8,
+        src1: u8,
+        src2: u8,
+    },
+    Minu {
+        dst: u8,
+        src1: u8,
+        src2: u8,
+    },
+    ClearCond {
+        dst: u8,
+        pred: PredCond,
+    },
+    Extend {
+        dst: u8,
+        src: u8,
+        kind: ExtendKind,
+    },
+    Combine {
+        dst: u8,
+        high: CombineOperand,
+        low: CombineOperand,
+    },
+    Load {
+        dst: u8,
+        addr: AddrMode,
+        width: MemWidth,
+        sign: MemSign,
+        pred: Option<PredCond>,
+    },
+    /// Shift-and-insert FIFO load (`Ryy = memX_fifo(...)`, `L2_loadalign{b,h}` /
+    /// `L4_loadalign{b,h}_{ap,ur}`). `dst_pair` is the EVEN register of the
+    /// read-modify destination pair Ryy. The freshly loaded byte/halfword is
+    /// shifted into the TOP of Ryy while the rest shifts right:
+    /// `Ryy = (Ryy u>> w) | (zxt(load) << (64-w))`, where `w` is 8 (Byte) or
+    /// 16 (Half). Reads Ryy at packet entry.
+    LoadAlign {
+        dst_pair: u8,
+        addr: AddrMode,
+        width: MemWidth,
+        pred: Option<PredCond>,
+    },
+    /// Byte-unpack load (`Rd = memubh/membh(...)` / `Rdd = memubh/membh(...)`,
+    /// `L2_loadbsw{2,4}` / `L2_loadbzw{2,4}` + `L4_*_{ap,ur}`). Loads `count`
+    /// contiguous bytes (2 or 4) and unpacks each byte into a halfword lane,
+    /// sign-extended (`bsw`, membh) or zero-extended (`bzw`, memubh). `count`==2
+    /// writes the single 32-bit register `dst`; `count`==4 writes the register
+    /// PAIR whose even half is `dst`.
+    LoadUnpack {
+        dst: u8,
+        addr: AddrMode,
+        count: u8,
+        sign: MemSign,
+        pred: Option<PredCond>,
+    },
+    Store {
+        src: u8,
+        addr: AddrMode,
+        width: MemWidth,
+        pred: Option<PredCond>,
+        src_new: bool,
+        /// `storerf` high-half store: the stored halfword is `Rt[31:16]`
+        /// (always `MemWidth::Half`). `false` for all other stores.
+        high_half: bool,
+    },
+    StoreImm {
+        value: u32,
+        addr: AddrMode,
+        width: MemWidth,
+        pred: Option<PredCond>,
+    },
+    AllocFrame {
+        base: u8,
+        size: u32,
+    },
+    DeallocFrame {
+        base: u8,
+        dst: Option<u8>,
+        update_lr_fp: bool,
+    },
+    DeallocReturn {
+        base: u8,
+        dst: Option<u8>,
+        pred: Option<PredCond>,
+        update_lr_fp: bool,
+    },
+    Jump {
+        offset: i32,
+    },
+    JumpCond {
+        offset: i32,
+        pred: u8,
+        sense: bool,
+        pred_new: bool,
+    },
+    JumpReg {
+        src: u8,
+    },
+    JumpRegCond {
+        src: u8,
+        pred: u8,
+        sense: bool,
+        pred_new: bool,
+    },
+    /// `if (cmp.<kind>(Rs,#0)) jump #r13:2` — the J2 jumpr-compare-zero family
+    /// (`jumprz`/`jumprnz`/`jumprgtez`/`jumprltez` and their `pt` hints). Despite
+    /// the `jumpr` mnemonic these are DIRECT PC-relative jumps (target =
+    /// `PC + offset`); only the *condition* is a register compare against zero.
+    JumpRegZero {
+        src: u8,
+        kind: CmpKind,
+        offset: i32,
+    },
+    /// `Rd = <value> ; jump #r` — the J4 jumpset{i,r} compound. Writes `Rd`
+    /// (always, unconditionally) and then takes the PC-relative branch.
+    JumpSet {
+        dst: u8,
+        value: JumpSetSrc,
+        offset: i32,
+    },
+    /// Target prediction for a later indirect jump. Occupies JR slot 2.
+    HintJumpReg {
+        src: u8,
+    },
+    Nop,
+    Call {
+        offset: i32,
+        /// `Some` for the predicated `J2_callt`/`J2_callf` forms: the call (and
+        /// its `r31` link) only happens when the predicate condition holds.
+        pred: Option<PredCond>,
+    },
+    CallReg {
+        src: u8,
+        /// `Some` for the predicated `J2_callrt`/`J2_callrf` forms.
+        pred: Option<PredCond>,
+    },
+    Cmp {
+        pred: u8,
+        src1: u8,
+        src2: u8,
+        kind: CmpKind,
+    },
+    CmpImm {
+        pred: u8,
+        src: u8,
+        imm: i32,
+        kind: CmpKind,
+        unsigned: bool,
+    },
+    Mul {
+        dst: u8,
+        src1: u8,
+        src2: u8,
+    },
+    ShiftImm {
+        dst: u8,
+        src: u8,
+        kind: ShiftKind,
+        amount: u8,
+    },
+    ShiftReg {
+        dst: u8,
+        src: u8,
+        amt: u8,
+        kind: ShiftKind,
+    },
+    /// G4 guest-register access in slot 3, sharing the HVM event record.
+    GuestTransfer(GuestTransfer),
+    /// Solo ISDB handoff, or a no-op when the debugger is disabled.
+    Breakpoint,
+    Trace(super::HexagonTraceInstruction),
+    TfrCrR {
+        dst: u8,
+        src: u8,
+    },
+    TfrRrCr {
+        dst: u8,
+        src: u8,
+    },
+    /// `Rdd = Css`: read a control-register PAIR into a GPR pair (A4_tfrcpp).
+    TfrCrRPair {
+        dst: u8,
+        src: u8,
+    },
+    /// `Cdd = Rss`: write a GPR pair into a control-register PAIR (A4_tfrpcp).
+    TfrRrCrPair {
+        dst: u8,
+        src: u8,
+    },
+    /// `dczeroa(Rs)`: zero 32 bytes at a 32-byte aligned `Rs` (Y2_dczeroa).
+    DcZero {
+        base: u8,
+    },
+    LoopStartReg {
+        loop_id: u8,
+        start_offset: i32,
+        count_reg: u8,
+        /// `Some(n)` for the `spNloop0` (`J2_ploopNsr`) software-pipelined
+        /// variants: also sets USR.LPCFG = n and presets P3 = 0. `None` for the
+        /// plain `loop0`/`loop1`.
+        lpcfg: Option<u8>,
+    },
+    LoopStartImm {
+        loop_id: u8,
+        start_offset: i32,
+        count: u32,
+        /// See `LoopStartReg::lpcfg`.
+        lpcfg: Option<u8>,
+    },
+    Rte,
+    Trap0 {
+        imm: u8,
+    },
+    /// Solo system instruction. R0 is implicit in the historical form.
+    Trap1 {
+        reg: u8,
+        imm: u8,
+    },
+    /// V69 temporary assignment. Rename this packet's V sources without
+    /// writing the register file. A pair's second destination is dst xor 1.
+    VTemp {
+        dst: u8,
+        low: u8,
+        high: Option<u8>,
+    },
+    /// HVX vector load: `Vd = vmem(base + offset)`; `post_inc` updates `base` by
+    /// that many bytes; `aligned` masks the effective address to a 128-byte
+    /// boundary (false for the `vmemu` unaligned form).
+    VLoad {
+        dst: u8,
+        base: u8,
+        offset: i32,
+        post_inc: Option<i32>,
+        /// `ppu` post-increment by the modifier register Mu (`Some(modsel)`,
+        /// 0 => M0/C6, 1 => M1/C7). Mutually exclusive with `post_inc` (the
+        /// `pi` immediate form). The increment is the full Mu byte value.
+        post_inc_mod: Option<u8>,
+        aligned: bool,
+        /// Normal loads only commit, current loads also forward, and
+        /// temporary loads only forward to this packet.
+        mode: VLoadMode,
+        /// Scalar predicate for the `if (Pv[!]) Vd = vmem(...)` forms. On a false
+        /// predicate the load is cancelled: no register write, no post-increment.
+        pred: Option<PredCond>,
+    },
+    /// HVX vector store: `vmem(base + offset) = Vs`, optionally scalar-predicated
+    /// (`if (Pv[!]) vmem(...) = Vs`).
+    VStore {
+        src: u8,
+        base: u8,
+        offset: i32,
+        post_inc: Option<i32>,
+        /// `ppu` post-increment by the modifier register Mu (`Some(modsel)`).
+        post_inc_mod: Option<u8>,
+        aligned: bool,
+        pred: Option<PredCond>,
+        /// Byte-mask store: `(Qv register, sense)`. When set, byte `i` is stored
+        /// iff `Q.bit[i] == sense` (`qpred` => true, `nqpred` => false).
+        qmask: Option<(u8, bool)>,
+        /// When set, src is the raw Os field. Its upper bits count HVX
+        /// issue positions and bit zero selects the producer's result.
+        new_value: bool,
+        /// `srls` (`vmem(...):scatter_release`): a scatter-release barrier with no
+        /// vector source. Neither memory nor the base register is written.
+        srls: bool,
+    },
+    /// HVX V65 scatter: for each element, store (or accumulate) the data element
+    /// to `Rt + offset[i]` when the complete element lies within the
+    /// region. Only scatter-accumulate aligns the offset. See `indexed.rs`.
+    VScatter {
+        /// Region base register `Rt`.
+        base: u8,
+        /// Modifier select for `Mu` (0 => M0/C6, 1 => M1/C7); holds `length-1`.
+        modsel: u8,
+        /// Offset vector register `Vv`, or the encoded first vector of the
+        /// `Vvv` register pair for wide offsets.
+        offsets: u8,
+        /// Data vector register `Vw`.
+        data: u8,
+        /// Element size in bytes (2 = halfword, 4 = word).
+        esz: u8,
+        /// `true` for the half-word-offset (`hw`) double-resource forms: a 64
+        /// word-sized offset pair feeding 64 halfword data elements.
+        off_pair: bool,
+        /// `true` for the accumulate (`_add`) forms (`*EA += data`).
+        add: bool,
+        /// Vector predicate `Qs` for the `q` (predicated) forms.
+        pred: Option<u8>,
+    },
+    /// HVX V65 gather: read in-range (and, for `q` forms, predicate-on) elements
+    /// from `Rt + offset[i]` into the per-packet gather scratch. A paired
+    /// `vmem(Rs+#k)=vtmp.new` store commits only the gathered bytes (the rest of
+    /// the destination is preserved). See `indexed.rs`.
+    VGather {
+        base: u8,
+        modsel: u8,
+        offsets: u8,
+        esz: u8,
+        off_pair: bool,
+        pred: Option<u8>,
+    },
+    /// New-value store: stores the register produced earlier in this packet,
+    /// selected by the `Nt8` field. The packet driver resolves `nt` to the
+    /// producer register (using `Nt8 >> 1` as the back-distance among the
+    /// packet's GPR producers) before execution.
+    StoreNew {
+        nt: u8,
+        addr: AddrMode,
+        width: MemWidth,
+        pred: Option<PredCond>,
+    },
+    /// Load-locked (`Rd=memw_locked(Rs)` / `Rdd=memd_locked(Rs)`): a plain word /
+    /// doubleword load at `Rs+0` that ALSO sets the LL reservation on that
+    /// address. A later matching store-conditional succeeds; a store-conditional
+    /// with no (or a stale) reservation fails.
+    LoadLocked {
+        dst: u8,
+        base: u8,
+        width: MemWidth,
+    },
+    /// Store-conditional / store-release at `Rs+0` (`memw_locked(Rs,Pd)=Rt`,
+    /// `memd_locked(Rs,Pd)=Rtt`, and the `memX_rl(Rs):at/:st` release stores).
+    /// `base` is Rs, `src` is the data register (the EVEN reg of the pair for
+    /// `MemWidth::Double`). `success_pred` is `Some(Pd)` for the `_locked`
+    /// store-conditional forms: the store happens and `Pd` is set TRUE (0xff)
+    /// ONLY if the LL reservation set by a preceding load-locked matches `Rs`;
+    /// otherwise the store is skipped and `Pd` is cleared. `None` for the plain
+    /// release stores (always store; no reservation, no predicate side effect).
+    StoreCond {
+        src: u8,
+        base: u8,
+        width: MemWidth,
+        success_pred: Option<u8>,
+    },
+    /// Vector byte splice (`Rdd=vspliceb(Rss,Rtt,#u3|Pu)`). The low `N` bytes
+    /// come from `src_low` (Rss) and the high `8-N` bytes from `src_high` (Rtt);
+    /// `amount` gives `N` (an immediate `#u3` or `Pu & 7`). A register-pair write
+    /// to `dst` (the even reg of Rdd); touches no memory.
+    Vsplice {
+        dst: u8,
+        src_low: u8,
+        src_high: u8,
+        amount: SpliceAmount,
+    },
+    MemOp {
+        base: u8,
+        offset: i32,
+        width: MemWidth,
+        op: MemOpKind,
+        src: MemOpSrc,
+    },
+    /// J4 compound compare-and-jump (`J4_<cmp>_<cond>_jump[nv]_<hint>`): a single
+    /// instruction that evaluates a compare. Predicate-writing forms branch
+    /// on the aggregate P0/P1.new value; new-value register forms branch on
+    /// their own comparison result.
+    ///
+    /// * `kind` is the comparison (reg/reg, reg/imm, or vs the constants -1 / bit
+    ///   0). `src1` is `Rs` (or, when `new_value` is set, the `Ns8` producer
+    ///   index resolved against the packet's GPR producers exactly like a
+    ///   new-value store). `src2` is `Rt` for the register/`Lt`/`Ltu` forms.
+    /// * `write_pred` is `Some(p)` for the predicate-writing `_jump` forms
+    ///   (`tp0`/`fp0` write P0, `tp1`/`fp1` write P1); it is `None` for the
+    ///   `_jumpnv` (new-value compare-and-branch) forms which write no predicate.
+    /// * `sense` is `true` for the `t*` (jump-if-true) forms and `false` for the
+    ///   `f*` (jump-if-false) forms.
+    /// * `offset` is the (already `<<2`-scaled) PC-relative branch displacement.
+    CompoundCmpJump {
+        kind: CmpJumpKind,
+        src1: u8,
+        src2: u8,
+        write_pred: Option<u8>,
+        sense: bool,
+        new_value: bool,
+        offset: i32,
+    },
+    /// A recognized scalar or HVX instruction dispatched by opcode.
+    /// The word and field descriptors belong to this exact encoding.
+    Generated(DecodedOp),
+    /// Unallocated, unavailable or rejected by operand validation.
+    Unknown(u32),
+    /// TypeCR supervisor-register move or SGP exchange in slot 3.
+    SupervisorTransfer(SupervisorTransfer),
+    System(SystemOperation<u8>),
+}
+
+pub struct DecodedWord {
+    pub insn: DecodedInsn,
+    pub used_ext: bool,
+    pub opcode: Option<Opcode>,
+}
+
+pub struct DecodedSub {
+    pub insn: DecodedInsn,
+    pub opcode: Option<Opcode>,
+}
+
+fn sign_extend(value: u32, bits: u8) -> i32 {
+    let shift = 32u8.saturating_sub(bits);
+    ((value << shift) as i32) >> shift
+}
+
+fn isa_version(isa: HexagonIsa) -> u16 {
+    match isa {
+        HexagonIsa::V4 => 4,
+        HexagonIsa::V5 => 5,
+        HexagonIsa::V55 => 55,
+        HexagonIsa::V60 => 60,
+        HexagonIsa::V62 => 62,
+        HexagonIsa::V65 => 65,
+        HexagonIsa::V66 => 66,
+        HexagonIsa::V67 => 67,
+        HexagonIsa::V68 => 68,
+        HexagonIsa::V69 => 69,
+    }
+}
+
+pub fn isa_at_least(isa: HexagonIsa, min: HexagonIsa) -> bool {
+    isa_version(isa) >= isa_version(min)
+}
+
+fn isa_supports_duplex(isa: HexagonIsa) -> bool {
+    isa_at_least(isa, HexagonIsa::V4)
+}
+
+fn isa_supports_dotnew(isa: HexagonIsa) -> bool {
+    isa_at_least(isa, HexagonIsa::V4)
+}
+
+fn pred_uses_dotnew(pred: Option<PredCond>) -> bool {
+    pred.map_or(false, |cond| cond.pred_new)
+}
+
+fn insn_uses_dotnew(insn: &DecodedInsn) -> bool {
+    match insn {
+        DecodedInsn::Load { pred, .. } => pred_uses_dotnew(*pred),
+        DecodedInsn::LoadAlign { pred, .. } => pred_uses_dotnew(*pred),
+        DecodedInsn::LoadUnpack { pred, .. } => pred_uses_dotnew(*pred),
+        DecodedInsn::Store { pred, src_new, .. } => pred_uses_dotnew(*pred) || *src_new,
+        DecodedInsn::StoreImm { pred, .. } => pred_uses_dotnew(*pred),
+        DecodedInsn::JumpCond { pred_new, .. } => *pred_new,
+        DecodedInsn::JumpRegCond { pred_new, .. } => *pred_new,
+        DecodedInsn::DeallocReturn { pred, .. } => pred_uses_dotnew(*pred),
+        DecodedInsn::ClearCond { pred, .. } => pred.pred_new,
+        // The `_jumpnv` compound forms compare a register produced earlier in the
+        // same packet (a new-value operand); the predicate-writing `_jump` forms
+        // produce and consume their `.new` predicate within the one instruction.
+        DecodedInsn::CompoundCmpJump { .. } => true,
+        _ => false,
+    }
+}
+
+pub fn isa_supports_insn(isa: HexagonIsa, insn: &DecodedInsn, opcode: Option<Opcode>) -> bool {
+    if insn_uses_dotnew(insn) && !isa_supports_dotnew(isa) {
+        return false;
+    }
+    if let Some(opcode) = opcode {
+        return isa_version(isa) >= opcode::opcode_min_version(opcode);
+    }
+    true
+}
+
+fn apply_immext(imm: u32, immext: u32) -> u32 {
+    let ext = immext & 0x03ff_ffff;
+    (ext << 6) | (imm & 0x3f)
+}
+
+fn decode_simm_val(imm: u32, bits: u8, immext: Option<u32>) -> (i32, bool) {
+    if let Some(ext) = immext {
+        return (apply_immext(imm, ext) as i32, true);
+    }
+    (sign_extend(imm, bits), false)
+}
+
+fn decode_uimm_val(imm: u32, immext: Option<u32>) -> (u32, bool) {
+    if let Some(ext) = immext {
+        return (apply_immext(imm, ext), true);
+    }
+    (imm, false)
+}
+
+fn field_val(decoded: &DecodedOp, letter: u8) -> Option<FieldVal> {
+    decoded.field(letter)
+}
+
+fn field_u8(decoded: &DecodedOp, letter: u8) -> Option<u8> {
+    decoded.field(letter).map(|val| val.value as u8)
+}
+
+fn decode_field_simm(decoded: &DecodedOp, letter: u8, immext: Option<u32>) -> Option<(i32, bool)> {
+    let field = field_val(decoded, letter)?;
+    Some(decode_simm_val(field.value, field.bits, immext))
+}
+
+fn decode_field_scaled_simm(
+    decoded: &DecodedOp,
+    letter: u8,
+    immext: Option<u32>,
+    shift: u8,
+) -> Option<(i32, bool)> {
+    let field = field_val(decoded, letter)?;
+    if let Some(ext) = immext {
+        return Some((apply_immext(field.value, ext) as i32, true));
+    }
+    Some((sign_extend(field.value, field.bits) << shift, false))
+}
+
+fn decode_field_uimm(decoded: &DecodedOp, letter: u8, immext: Option<u32>) -> Option<(u32, bool)> {
+    let field = field_val(decoded, letter)?;
+    Some(decode_uimm_val(field.value, immext))
+}
+
+fn width_shift(width: MemWidth) -> u8 {
+    match width {
+        MemWidth::Byte => 0,
+        MemWidth::Half => 1,
+        MemWidth::Word => 2,
+        MemWidth::Double => 3,
+    }
+}
+
+fn pred_cond(pred: u8, sense: bool, pred_new: bool) -> PredCond {
+    PredCond {
+        pred,
+        sense,
+        pred_new,
+    }
+}
+
+/// Decode the predicate condition `(sense, pred_new)` from a predicated-store
+/// opcode by parsing the trailing condition segment of its mnemonic. The
+/// mnemonic ends in `<cond>_<mode>` where `cond` is one of `t`/`f`/`tnew`/`fnew`
+/// (`t`/`f` = test `Pv`, `tnew`/`fnew` = test `Pv.new`). For new-value stores
+/// (`...new<cond>_<mode>`) the `new` segment precedes the condition, so we
+/// only inspect the condition immediately before the final `_<mode>`.
+fn pstore_cond(opcode: Opcode) -> (bool, bool) {
+    let name = opcode::opcode_name(opcode);
+    // Strip the addressing-mode suffix (`_io` / `_pi` / `_rr` / `_abs`).
+    let body = name.rsplit_once('_').map(|(head, _)| head).unwrap_or(name);
+    // `tnew`/`fnew` -> dot-new predicate; `t`/`f` -> plain predicate. The
+    // data-side `new` of a new-value store (e.g. `pstorerbnewt`) is always
+    // followed by the `t`/`f`/`tnew`/`fnew` condition, so suffix tests are safe.
+    if body.ends_with("tnew") {
+        (true, true)
+    } else if body.ends_with("fnew") {
+        (false, true)
+    } else if body.ends_with('t') {
+        (true, false)
+    } else {
+        (false, false)
+    }
+}
+
+/// Decode the predicate condition `(sense, pred_new)` from a predicated-LOAD
+/// opcode mnemonic. The mnemonic is `...<cond>_<mode>` where `cond` is one of
+/// `t`/`f`/`tnew`/`fnew` (`t`/`f` = test `Pv`, `tnew`/`fnew` = test `Pv.new`).
+fn pload_cond(opcode: Opcode) -> (bool, bool) {
+    let name = opcode::opcode_name(opcode);
+    let body = name.rsplit_once('_').map(|(head, _)| head).unwrap_or(name);
+    if body.ends_with("tnew") {
+        (true, true)
+    } else if body.ends_with("fnew") {
+        (false, true)
+    } else if body.ends_with('t') {
+        (true, false)
+    } else {
+        (false, false)
+    }
+}
+
+/// V68 Table 10-3. Four-bit scalar register fields in duplex and
+/// compound words select R0..R7 and R16..R23.
+fn subreg(code: u8) -> u8 {
+    if code < 8 { code } else { code + 8 }
+}
+
+fn decode_main(decoded: &DecodedOp, word: u32, immext: Option<u32>) -> (DecodedInsn, bool) {
+    macro_rules! req {
+        ($expr:expr) => {
+            match $expr {
+                Some(value) => value,
+                None => return (DecodedInsn::Unknown(word), false),
+            }
+        };
+    }
+
+    match decoded.opcode {
+        Opcode::A4_ext => {
+            let imm = req!(field_val(decoded, b'i')).value;
+            (DecodedInsn::ImmExt { value: imm }, false)
+        }
+        Opcode::A2_add => {
+            let dst = req!(field_u8(decoded, b'd'));
+            let src1 = req!(field_u8(decoded, b's'));
+            let src2 = req!(field_u8(decoded, b't'));
+            (DecodedInsn::Add { dst, src1, src2 }, false)
+        }
+        Opcode::A2_sub => {
+            let dst = req!(field_u8(decoded, b'd'));
+            let src1 = req!(field_u8(decoded, b't'));
+            let src2 = req!(field_u8(decoded, b's'));
+            (DecodedInsn::Sub { dst, src1, src2 }, false)
+        }
+        Opcode::A2_and => {
+            let dst = req!(field_u8(decoded, b'd'));
+            let src1 = req!(field_u8(decoded, b's'));
+            let src2 = req!(field_u8(decoded, b't'));
+            (DecodedInsn::And { dst, src1, src2 }, false)
+        }
+        Opcode::A2_or => {
+            let dst = req!(field_u8(decoded, b'd'));
+            let src1 = req!(field_u8(decoded, b's'));
+            let src2 = req!(field_u8(decoded, b't'));
+            (DecodedInsn::Or { dst, src1, src2 }, false)
+        }
+        Opcode::A2_xor => {
+            let dst = req!(field_u8(decoded, b'd'));
+            let src1 = req!(field_u8(decoded, b's'));
+            let src2 = req!(field_u8(decoded, b't'));
+            (DecodedInsn::Xor { dst, src1, src2 }, false)
+        }
+        Opcode::A2_addi => {
+            let dst = req!(field_u8(decoded, b'd'));
+            let src = req!(field_u8(decoded, b's'));
+            let (imm, used) = req!(decode_field_simm(decoded, b'i', immext));
+            (DecodedInsn::AddImm { dst, src, imm }, used)
+        }
+        Opcode::A2_tfr => {
+            let dst = req!(field_u8(decoded, b'd'));
+            let src = req!(field_u8(decoded, b's'));
+            (DecodedInsn::Mov { dst, src }, false)
+        }
+        Opcode::A2_tfrsi => {
+            let dst = req!(field_u8(decoded, b'd'));
+            let (imm, used) = req!(decode_field_simm(decoded, b'i', immext));
+            (DecodedInsn::MovImm { dst, imm }, used)
+        }
+        Opcode::A2_andir => {
+            let dst = req!(field_u8(decoded, b'd'));
+            let src = req!(field_u8(decoded, b's'));
+            let (imm, used) = req!(decode_field_simm(decoded, b'i', immext));
+            (
+                DecodedInsn::AndImm {
+                    dst,
+                    src,
+                    imm: imm as u32,
+                },
+                used,
+            )
+        }
+        Opcode::A2_sxtb => {
+            let dst = req!(field_u8(decoded, b'd'));
+            let src = req!(field_u8(decoded, b's'));
+            (
+                DecodedInsn::Extend {
+                    dst,
+                    src,
+                    kind: ExtendKind::Sxt8,
+                },
+                false,
+            )
+        }
+        Opcode::A2_sxth => {
+            let dst = req!(field_u8(decoded, b'd'));
+            let src = req!(field_u8(decoded, b's'));
+            (
+                DecodedInsn::Extend {
+                    dst,
+                    src,
+                    kind: ExtendKind::Sxt16,
+                },
+                false,
+            )
+        }
+        Opcode::A2_zxth => {
+            let dst = req!(field_u8(decoded, b'd'));
+            let src = req!(field_u8(decoded, b's'));
+            (
+                DecodedInsn::Extend {
+                    dst,
+                    src,
+                    kind: ExtendKind::Zxt16,
+                },
+                false,
+            )
+        }
+        Opcode::A2_tfrcrr => {
+            let dst = req!(field_u8(decoded, b'd'));
+            let src = req!(field_u8(decoded, b's'));
+            (DecodedInsn::TfrCrR { dst, src }, false)
+        }
+        Opcode::A2_tfrrcr => {
+            let dst = req!(field_u8(decoded, b'd'));
+            let src = req!(field_u8(decoded, b's'));
+            (DecodedInsn::TfrRrCr { dst, src }, false)
+        }
+        Opcode::A4_tfrcpp => {
+            let dst = req!(field_u8(decoded, b'd'));
+            let src = req!(field_u8(decoded, b's'));
+            (DecodedInsn::TfrCrRPair { dst, src }, false)
+        }
+        Opcode::A4_tfrpcp => {
+            let dst = req!(field_u8(decoded, b'd'));
+            let src = req!(field_u8(decoded, b's'));
+            (DecodedInsn::TfrRrCrPair { dst, src }, false)
+        }
+        Opcode::Y2_dczeroa => {
+            let base = req!(field_u8(decoded, b's'));
+            (DecodedInsn::DcZero { base }, false)
+        }
+        Opcode::M2_mpyi => {
+            let dst = req!(field_u8(decoded, b'd'));
+            let src1 = req!(field_u8(decoded, b's'));
+            let src2 = req!(field_u8(decoded, b't'));
+            (DecodedInsn::Mul { dst, src1, src2 }, false)
+        }
+        Opcode::S2_asr_i_r => {
+            let dst = req!(field_u8(decoded, b'd'));
+            let src = req!(field_u8(decoded, b's'));
+            let amount = req!(decode_field_uimm(decoded, b'i', None)).0 as u8;
+            (
+                DecodedInsn::ShiftImm {
+                    dst,
+                    src,
+                    kind: ShiftKind::Asr,
+                    amount,
+                },
+                false,
+            )
+        }
+        Opcode::S2_lsr_i_r => {
+            let dst = req!(field_u8(decoded, b'd'));
+            let src = req!(field_u8(decoded, b's'));
+            let amount = req!(decode_field_uimm(decoded, b'i', None)).0 as u8;
+            (
+                DecodedInsn::ShiftImm {
+                    dst,
+                    src,
+                    kind: ShiftKind::Lsr,
+                    amount,
+                },
+                false,
+            )
+        }
+        Opcode::S2_asl_i_r => {
+            let dst = req!(field_u8(decoded, b'd'));
+            let src = req!(field_u8(decoded, b's'));
+            let amount = req!(decode_field_uimm(decoded, b'i', None)).0 as u8;
+            (
+                DecodedInsn::ShiftImm {
+                    dst,
+                    src,
+                    kind: ShiftKind::Lsl,
+                    amount,
+                },
+                false,
+            )
+        }
+        Opcode::S2_asr_r_r => {
+            let dst = req!(field_u8(decoded, b'd'));
+            let src = req!(field_u8(decoded, b's'));
+            let amt = req!(field_u8(decoded, b't'));
+            (
+                DecodedInsn::ShiftReg {
+                    dst,
+                    src,
+                    amt,
+                    kind: ShiftKind::Asr,
+                },
+                false,
+            )
+        }
+        Opcode::S2_lsr_r_r => {
+            let dst = req!(field_u8(decoded, b'd'));
+            let src = req!(field_u8(decoded, b's'));
+            let amt = req!(field_u8(decoded, b't'));
+            (
+                DecodedInsn::ShiftReg {
+                    dst,
+                    src,
+                    amt,
+                    kind: ShiftKind::Lsr,
+                },
+                false,
+            )
+        }
+        Opcode::S2_asl_r_r => {
+            let dst = req!(field_u8(decoded, b'd'));
+            let src = req!(field_u8(decoded, b's'));
+            let amt = req!(field_u8(decoded, b't'));
+            (
+                DecodedInsn::ShiftReg {
+                    dst,
+                    src,
+                    amt,
+                    kind: ShiftKind::Lsl,
+                },
+                false,
+            )
+        }
+        Opcode::C2_cmpeq => {
+            let pred = req!(field_u8(decoded, b'd'));
+            let src1 = req!(field_u8(decoded, b's'));
+            let src2 = req!(field_u8(decoded, b't'));
+            (
+                DecodedInsn::Cmp {
+                    pred,
+                    src1,
+                    src2,
+                    kind: CmpKind::Eq,
+                },
+                false,
+            )
+        }
+        Opcode::C2_cmpgt => {
+            let pred = req!(field_u8(decoded, b'd'));
+            let src1 = req!(field_u8(decoded, b's'));
+            let src2 = req!(field_u8(decoded, b't'));
+            (
+                DecodedInsn::Cmp {
+                    pred,
+                    src1,
+                    src2,
+                    kind: CmpKind::Gt,
+                },
+                false,
+            )
+        }
+        Opcode::C2_cmpgtu => {
+            let pred = req!(field_u8(decoded, b'd'));
+            let src1 = req!(field_u8(decoded, b's'));
+            let src2 = req!(field_u8(decoded, b't'));
+            (
+                DecodedInsn::Cmp {
+                    pred,
+                    src1,
+                    src2,
+                    kind: CmpKind::Gtu,
+                },
+                false,
+            )
+        }
+        Opcode::C2_cmpeqi => {
+            let pred = req!(field_u8(decoded, b'd'));
+            let src = req!(field_u8(decoded, b's'));
+            let (imm, used) = req!(decode_field_simm(decoded, b'i', immext));
+            (
+                DecodedInsn::CmpImm {
+                    pred,
+                    src,
+                    imm,
+                    kind: CmpKind::Eq,
+                    unsigned: false,
+                },
+                used,
+            )
+        }
+        Opcode::C2_cmpgti => {
+            let pred = req!(field_u8(decoded, b'd'));
+            let src = req!(field_u8(decoded, b's'));
+            let (imm, used) = req!(decode_field_simm(decoded, b'i', immext));
+            (
+                DecodedInsn::CmpImm {
+                    pred,
+                    src,
+                    imm,
+                    kind: CmpKind::Gt,
+                    unsigned: false,
+                },
+                used,
+            )
+        }
+        Opcode::C2_cmpgtui => {
+            let pred = req!(field_u8(decoded, b'd'));
+            let src = req!(field_u8(decoded, b's'));
+            let (imm, used) = req!(decode_field_uimm(decoded, b'i', immext));
+            (
+                DecodedInsn::CmpImm {
+                    pred,
+                    src,
+                    imm: imm as i32,
+                    kind: CmpKind::Gtu,
+                    unsigned: true,
+                },
+                used,
+            )
+        }
+        Opcode::J2_jump => {
+            let (offset, used) = req!(decode_field_scaled_simm(decoded, b'i', immext, 2));
+            (DecodedInsn::Jump { offset }, used)
+        }
+        Opcode::J2_call => {
+            let (offset, used) = req!(decode_field_scaled_simm(decoded, b'i', immext, 2));
+            (DecodedInsn::Call { offset, pred: None }, used)
+        }
+        Opcode::J2_callt | Opcode::J2_callf => {
+            let pred = req!(field_u8(decoded, b'u'));
+            let sense = matches!(decoded.opcode, Opcode::J2_callt);
+            let (offset, used) = req!(decode_field_scaled_simm(decoded, b'i', immext, 2));
+            (
+                DecodedInsn::Call {
+                    offset,
+                    pred: Some(pred_cond(pred, sense, false)),
+                },
+                used,
+            )
+        }
+        Opcode::J2_jumpr
+        | Opcode::J2_jumprh
+        | Opcode::J4_hintjumpr
+        | Opcode::J2_callr
+        | Opcode::J2_callrh
+        | Opcode::J2_callrt
+        | Opcode::J2_callrf
+        | Opcode::J2_jumprt
+        | Opcode::J2_jumprtpt
+        | Opcode::J2_jumprtnew
+        | Opcode::J2_jumprtnewpt
+        | Opcode::J2_jumprf
+        | Opcode::J2_jumprfpt
+        | Opcode::J2_jumprfnew
+        | Opcode::J2_jumprfnewpt => (req!(branches::indirect(decoded)), false),
+        Opcode::J2_jumprz
+        | Opcode::J2_jumprzpt
+        | Opcode::J2_jumprnz
+        | Opcode::J2_jumprnzpt
+        | Opcode::J2_jumprgtez
+        | Opcode::J2_jumprgtezpt
+        | Opcode::J2_jumprltez
+        | Opcode::J2_jumprltezpt => {
+            // `if (cmp.<..>(Rs,#0)) jump #r13:2`: a DIRECT PC-relative jump whose
+            // condition is a register compare-to-zero (the `pt` variants are a
+            // taken hint with no architectural effect). Per the PRM/idef:
+            //   jumprz   -> if (Rs != 0)   jumprnz  -> if (Rs == 0)
+            //   jumprgtez-> if (Rs >= 0)   jumprltez-> if (Rs <= 0)
+            let src = req!(field_u8(decoded, b's'));
+            let (offset, _) = req!(decode_field_scaled_simm(decoded, b'i', None, 2));
+            let kind = match decoded.opcode {
+                Opcode::J2_jumprz | Opcode::J2_jumprzpt => CmpKind::Ne,
+                Opcode::J2_jumprnz | Opcode::J2_jumprnzpt => CmpKind::Eq,
+                Opcode::J2_jumprgtez | Opcode::J2_jumprgtezpt => CmpKind::Gte,
+                _ => CmpKind::Lte,
+            };
+            (DecodedInsn::JumpRegZero { src, kind, offset }, false)
+        }
+        Opcode::J4_jumpseti | Opcode::J4_jumpsetr => req!(compound::transfer(decoded, immext)),
+        Opcode::A2_nop | Opcode::J2_pause => {
+            // Architecturally a NOP for our purposes (no observable state change
+            // beyond advancing PC). Only pause carries a cycle count.
+            (DecodedInsn::Nop, false)
+        }
+        Opcode::J2_jumpt
+        | Opcode::J2_jumptpt
+        | Opcode::J2_jumptnew
+        | Opcode::J2_jumptnewpt
+        | Opcode::J2_jumpf
+        | Opcode::J2_jumpfpt
+        | Opcode::J2_jumpfnew
+        | Opcode::J2_jumpfnewpt => {
+            let pred = req!(field_u8(decoded, b'u'));
+            let (offset, used) = req!(decode_field_scaled_simm(decoded, b'i', immext, 2));
+            let (sense, pred_new) = match decoded.opcode {
+                Opcode::J2_jumpt | Opcode::J2_jumptpt => (true, false),
+                Opcode::J2_jumpf | Opcode::J2_jumpfpt => (false, false),
+                Opcode::J2_jumptnew | Opcode::J2_jumptnewpt => (true, true),
+                _ => (false, true),
+            };
+            (
+                DecodedInsn::JumpCond {
+                    offset,
+                    pred,
+                    sense,
+                    pred_new,
+                },
+                used,
+            )
+        }
+        Opcode::J2_loop0r
+        | Opcode::J2_loop1r
+        | Opcode::J2_ploop1sr
+        | Opcode::J2_ploop2sr
+        | Opcode::J2_ploop3sr => {
+            let (loop_id, lpcfg) = match decoded.opcode {
+                Opcode::J2_loop0r => (0, None),
+                Opcode::J2_loop1r => (1, None),
+                Opcode::J2_ploop1sr => (0, Some(1)),
+                Opcode::J2_ploop2sr => (0, Some(2)),
+                _ => (0, Some(3)),
+            };
+            let count_reg = req!(field_u8(decoded, b's'));
+            let (start_offset, used) = req!(decode_field_scaled_simm(decoded, b'i', immext, 2));
+            (
+                DecodedInsn::LoopStartReg {
+                    loop_id,
+                    start_offset,
+                    count_reg,
+                    lpcfg,
+                },
+                used,
+            )
+        }
+        Opcode::J2_loop0i
+        | Opcode::J2_loop1i
+        | Opcode::J2_ploop1si
+        | Opcode::J2_ploop2si
+        | Opcode::J2_ploop3si => {
+            let (loop_id, lpcfg) = match decoded.opcode {
+                Opcode::J2_loop0i => (0, None),
+                Opcode::J2_loop1i => (1, None),
+                Opcode::J2_ploop1si => (0, Some(1)),
+                Opcode::J2_ploop2si => (0, Some(2)),
+                _ => (0, Some(3)),
+            };
+            let (start_offset, used) = req!(decode_field_scaled_simm(decoded, b'i', immext, 2));
+            let count = req!(decode_field_uimm(decoded, b'I', None)).0;
+            (
+                DecodedInsn::LoopStartImm {
+                    loop_id,
+                    start_offset,
+                    count,
+                    lpcfg,
+                },
+                used,
+            )
+        }
+        Opcode::S2_allocframe => {
+            let base = req!(field_u8(decoded, b'x'));
+            let imm = req!(decode_field_uimm(decoded, b'i', None)).0;
+            (
+                DecodedInsn::AllocFrame {
+                    base,
+                    size: imm << 3,
+                },
+                false,
+            )
+        }
+        Opcode::L2_deallocframe => {
+            let base = req!(field_u8(decoded, b's'));
+            let dst = req!(field_u8(decoded, b'd'));
+            (
+                DecodedInsn::DeallocFrame {
+                    base,
+                    dst: Some(dst),
+                    update_lr_fp: false,
+                },
+                false,
+            )
+        }
+        Opcode::L4_return
+        | Opcode::L4_return_t
+        | Opcode::L4_return_f
+        | Opcode::L4_return_tnew_pt
+        | Opcode::L4_return_tnew_pnt
+        | Opcode::L4_return_fnew_pt
+        | Opcode::L4_return_fnew_pnt => {
+            let base = req!(field_u8(decoded, b's'));
+            let dst = req!(field_u8(decoded, b'd'));
+            let pred = match decoded.opcode {
+                Opcode::L4_return => None,
+                Opcode::L4_return_t => Some(pred_cond(req!(field_u8(decoded, b'v')), true, false)),
+                Opcode::L4_return_f => Some(pred_cond(req!(field_u8(decoded, b'v')), false, false)),
+                Opcode::L4_return_tnew_pt | Opcode::L4_return_tnew_pnt => {
+                    Some(pred_cond(req!(field_u8(decoded, b'v')), true, true))
+                }
+                _ => Some(pred_cond(req!(field_u8(decoded, b'v')), false, true)),
+            };
+            (
+                DecodedInsn::DeallocReturn {
+                    base,
+                    dst: Some(dst),
+                    pred,
+                    update_lr_fp: false,
+                },
+                false,
+            )
+        }
+        Opcode::L2_loadrb_io => req!(load_io(decoded, MemWidth::Byte, MemSign::Signed, immext)),
+        Opcode::L2_loadrub_io => req!(load_io(decoded, MemWidth::Byte, MemSign::Unsigned, immext)),
+        Opcode::L2_loadrh_io => req!(load_io(decoded, MemWidth::Half, MemSign::Signed, immext)),
+        Opcode::L2_loadruh_io => req!(load_io(decoded, MemWidth::Half, MemSign::Unsigned, immext)),
+        Opcode::L2_loadri_io => req!(load_io(decoded, MemWidth::Word, MemSign::Unsigned, immext)),
+        Opcode::L2_loadrd_io => req!(load_io(
+            decoded,
+            MemWidth::Double,
+            MemSign::Unsigned,
+            immext
+        )),
+        Opcode::L2_loadrbgp => req!(load_gp(decoded, MemWidth::Byte, MemSign::Signed, immext)),
+        Opcode::L2_loadrubgp => req!(load_gp(decoded, MemWidth::Byte, MemSign::Unsigned, immext)),
+        Opcode::L2_loadrhgp => req!(load_gp(decoded, MemWidth::Half, MemSign::Signed, immext)),
+        Opcode::L2_loadruhgp => req!(load_gp(decoded, MemWidth::Half, MemSign::Unsigned, immext)),
+        Opcode::L2_loadrigp => req!(load_gp(decoded, MemWidth::Word, MemSign::Unsigned, immext)),
+        Opcode::L2_loadrdgp => req!(load_gp(
+            decoded,
+            MemWidth::Double,
+            MemSign::Unsigned,
+            immext
+        )),
+        Opcode::L2_loadrb_pi => req!(load_pi(decoded, MemWidth::Byte, MemSign::Signed)),
+        Opcode::L2_loadrub_pi => req!(load_pi(decoded, MemWidth::Byte, MemSign::Unsigned)),
+        Opcode::L2_loadrh_pi => req!(load_pi(decoded, MemWidth::Half, MemSign::Signed)),
+        Opcode::L2_loadruh_pi => req!(load_pi(decoded, MemWidth::Half, MemSign::Unsigned)),
+        Opcode::L2_loadri_pi => req!(load_pi(decoded, MemWidth::Word, MemSign::Unsigned)),
+        Opcode::L2_loadrd_pi => req!(load_pi(decoded, MemWidth::Double, MemSign::Unsigned)),
+        Opcode::S2_storerb_io => req!(store_io(decoded, MemWidth::Byte, immext, false)),
+        Opcode::S2_storerh_io => req!(store_io(decoded, MemWidth::Half, immext, false)),
+        Opcode::S2_storeri_io => req!(store_io(decoded, MemWidth::Word, immext, false)),
+        Opcode::S2_storerd_io => req!(store_io(decoded, MemWidth::Double, immext, false)),
+        Opcode::S2_storerbgp => req!(store_gp(decoded, MemWidth::Byte, false, immext)),
+        Opcode::S2_storerhgp => req!(store_gp(decoded, MemWidth::Half, false, immext)),
+        Opcode::S2_storerigp => req!(store_gp(decoded, MemWidth::Word, false, immext)),
+        Opcode::S2_storerdgp => req!(store_gp(decoded, MemWidth::Double, false, immext)),
+        // ---- S4 base register-offset stores `memX(Rs+Ru<<#u2)=Rt` (_rr) ----
+        Opcode::S4_storerb_rr => req!(store_rr(decoded, MemWidth::Byte, false)),
+        Opcode::S4_storerh_rr => req!(store_rr(decoded, MemWidth::Half, false)),
+        Opcode::S4_storeri_rr => req!(store_rr(decoded, MemWidth::Word, false)),
+        Opcode::S4_storerd_rr => req!(store_rr(decoded, MemWidth::Double, false)),
+        Opcode::S4_storerf_rr => req!(store_rr(decoded, MemWidth::Half, true)),
+        Opcode::S4_storerbnew_rr => req!(store_new_rr(decoded, MemWidth::Byte)),
+        Opcode::S4_storerhnew_rr => req!(store_new_rr(decoded, MemWidth::Half)),
+        Opcode::S4_storerinew_rr => req!(store_new_rr(decoded, MemWidth::Word)),
+        // ---- S4 absolute-set stores `memX(Re=##U6)=Rt` (_ap) ----
+        Opcode::S4_storerb_ap => req!(store_ap(decoded, MemWidth::Byte, false, immext)),
+        Opcode::S4_storerh_ap => req!(store_ap(decoded, MemWidth::Half, false, immext)),
+        Opcode::S4_storeri_ap => req!(store_ap(decoded, MemWidth::Word, false, immext)),
+        Opcode::S4_storerd_ap => req!(store_ap(decoded, MemWidth::Double, false, immext)),
+        Opcode::S4_storerf_ap => req!(store_ap(decoded, MemWidth::Half, true, immext)),
+        Opcode::S4_storerbnew_ap => req!(store_new_ap(decoded, MemWidth::Byte, immext)),
+        Opcode::S4_storerhnew_ap => req!(store_new_ap(decoded, MemWidth::Half, immext)),
+        Opcode::S4_storerinew_ap => req!(store_new_ap(decoded, MemWidth::Word, immext)),
+        // ---- S4 scaled-index absolute stores `memX(Ru<<#u2+##U6)=Rt` (_ur) ----
+        Opcode::S4_storerb_ur => req!(store_ur(decoded, MemWidth::Byte, false, immext)),
+        Opcode::S4_storerh_ur => req!(store_ur(decoded, MemWidth::Half, false, immext)),
+        Opcode::S4_storeri_ur => req!(store_ur(decoded, MemWidth::Word, false, immext)),
+        Opcode::S4_storerd_ur => req!(store_ur(decoded, MemWidth::Double, false, immext)),
+        Opcode::S4_storerf_ur => req!(store_ur(decoded, MemWidth::Half, true, immext)),
+        Opcode::S4_storerbnew_ur => req!(store_new_ur(decoded, MemWidth::Byte, immext)),
+        Opcode::S4_storerhnew_ur => req!(store_new_ur(decoded, MemWidth::Half, immext)),
+        Opcode::S4_storerinew_ur => req!(store_new_ur(decoded, MemWidth::Word, immext)),
+        // ---- storerf high-half stores `memh(...)=Rt.h` (all address modes) ----
+        Opcode::S2_storerf_io => req!(store_io_high(decoded, immext)),
+        Opcode::S2_storerf_pi => req!(store_high_pi(decoded, MemWidth::Half)),
+        Opcode::S2_storerf_pr => req!(store_high_pr(decoded, MemWidth::Half, false)),
+        Opcode::S2_storerf_pbr => req!(store_high_pr(decoded, MemWidth::Half, true)),
+        Opcode::S2_storerf_pci => req!(store_high_pci(decoded, MemWidth::Half)),
+        Opcode::S2_storerf_pcr => req!(store_high_pcr(decoded, MemWidth::Half)),
+        // ---- GP-relative high-half + new-value stores ----
+        Opcode::S2_storerfgp => req!(store_high_gp(decoded, MemWidth::Half, immext)),
+        Opcode::S2_storerbnewgp => req!(store_new_gp(decoded, MemWidth::Byte, immext)),
+        Opcode::S2_storerhnewgp => req!(store_new_gp(decoded, MemWidth::Half, immext)),
+        Opcode::S2_storerinewgp => req!(store_new_gp(decoded, MemWidth::Word, immext)),
+        // ---- store-conditional (locked) and store-release (rl) ----
+        Opcode::S2_storew_locked => req!(store_cond(decoded, MemWidth::Word, true)),
+        Opcode::S4_stored_locked => req!(store_cond(decoded, MemWidth::Double, true)),
+        Opcode::S2_storew_rl_at_vi | Opcode::S2_storew_rl_st_vi => {
+            req!(store_cond(decoded, MemWidth::Word, false))
+        }
+        Opcode::S4_stored_rl_at_vi | Opcode::S4_stored_rl_st_vi => {
+            req!(store_cond(decoded, MemWidth::Double, false))
+        }
+        // ---- vector byte splice (register-only) ----
+        Opcode::S2_vspliceib => req!(vsplice(decoded, true)),
+        Opcode::S2_vsplicerb => req!(vsplice(decoded, false)),
+        Opcode::S2_storerbnew_io => req!(store_new_io(decoded, MemWidth::Byte, immext)),
+        Opcode::S2_storerhnew_io => req!(store_new_io(decoded, MemWidth::Half, immext)),
+        Opcode::S2_storerinew_io => req!(store_new_io(decoded, MemWidth::Word, immext)),
+        Opcode::S2_storerb_pi => req!(store_pi(decoded, MemWidth::Byte, false)),
+        Opcode::S2_storerh_pi => req!(store_pi(decoded, MemWidth::Half, false)),
+        Opcode::S2_storeri_pi => req!(store_pi(decoded, MemWidth::Word, false)),
+        Opcode::S2_storerd_pi => req!(store_pi(decoded, MemWidth::Double, false)),
+        // ---- register / bit-reverse / circular post-increment loads ----
+        Opcode::L2_loadrb_pr => req!(load_pr(decoded, MemWidth::Byte, MemSign::Signed)),
+        Opcode::L2_loadrub_pr => req!(load_pr(decoded, MemWidth::Byte, MemSign::Unsigned)),
+        Opcode::L2_loadrh_pr => req!(load_pr(decoded, MemWidth::Half, MemSign::Signed)),
+        Opcode::L2_loadruh_pr => req!(load_pr(decoded, MemWidth::Half, MemSign::Unsigned)),
+        Opcode::L2_loadri_pr => req!(load_pr(decoded, MemWidth::Word, MemSign::Unsigned)),
+        Opcode::L2_loadrd_pr => req!(load_pr(decoded, MemWidth::Double, MemSign::Unsigned)),
+        Opcode::L2_loadrb_pbr => req!(load_pbr(decoded, MemWidth::Byte, MemSign::Signed)),
+        Opcode::L2_loadrub_pbr => req!(load_pbr(decoded, MemWidth::Byte, MemSign::Unsigned)),
+        Opcode::L2_loadrh_pbr => req!(load_pbr(decoded, MemWidth::Half, MemSign::Signed)),
+        Opcode::L2_loadruh_pbr => req!(load_pbr(decoded, MemWidth::Half, MemSign::Unsigned)),
+        Opcode::L2_loadri_pbr => req!(load_pbr(decoded, MemWidth::Word, MemSign::Unsigned)),
+        Opcode::L2_loadrd_pbr => req!(load_pbr(decoded, MemWidth::Double, MemSign::Unsigned)),
+        Opcode::L2_loadrb_pci => req!(load_pci(decoded, MemWidth::Byte, MemSign::Signed)),
+        Opcode::L2_loadrub_pci => req!(load_pci(decoded, MemWidth::Byte, MemSign::Unsigned)),
+        Opcode::L2_loadrh_pci => req!(load_pci(decoded, MemWidth::Half, MemSign::Signed)),
+        Opcode::L2_loadruh_pci => req!(load_pci(decoded, MemWidth::Half, MemSign::Unsigned)),
+        Opcode::L2_loadri_pci => req!(load_pci(decoded, MemWidth::Word, MemSign::Unsigned)),
+        Opcode::L2_loadrd_pci => req!(load_pci(decoded, MemWidth::Double, MemSign::Unsigned)),
+        Opcode::L2_loadrb_pcr => req!(load_pcr(decoded, MemWidth::Byte, MemSign::Signed)),
+        Opcode::L2_loadrub_pcr => req!(load_pcr(decoded, MemWidth::Byte, MemSign::Unsigned)),
+        Opcode::L2_loadrh_pcr => req!(load_pcr(decoded, MemWidth::Half, MemSign::Signed)),
+        Opcode::L2_loadruh_pcr => req!(load_pcr(decoded, MemWidth::Half, MemSign::Unsigned)),
+        Opcode::L2_loadri_pcr => req!(load_pcr(decoded, MemWidth::Word, MemSign::Unsigned)),
+        Opcode::L2_loadrd_pcr => req!(load_pcr(decoded, MemWidth::Double, MemSign::Unsigned)),
+        // ---- register / bit-reverse / circular post-increment stores ----
+        Opcode::S2_storerb_pr => req!(store_pr(decoded, MemWidth::Byte, false)),
+        Opcode::S2_storerh_pr => req!(store_pr(decoded, MemWidth::Half, false)),
+        Opcode::S2_storeri_pr => req!(store_pr(decoded, MemWidth::Word, false)),
+        Opcode::S2_storerd_pr => req!(store_pr(decoded, MemWidth::Double, false)),
+        Opcode::S2_storerb_pbr => req!(store_pbr(decoded, MemWidth::Byte, false)),
+        Opcode::S2_storerh_pbr => req!(store_pbr(decoded, MemWidth::Half, false)),
+        Opcode::S2_storeri_pbr => req!(store_pbr(decoded, MemWidth::Word, false)),
+        Opcode::S2_storerd_pbr => req!(store_pbr(decoded, MemWidth::Double, false)),
+        Opcode::S2_storerb_pci => req!(store_pci(decoded, MemWidth::Byte, false)),
+        Opcode::S2_storerh_pci => req!(store_pci(decoded, MemWidth::Half, false)),
+        Opcode::S2_storeri_pci => req!(store_pci(decoded, MemWidth::Word, false)),
+        Opcode::S2_storerd_pci => req!(store_pci(decoded, MemWidth::Double, false)),
+        Opcode::S2_storerb_pcr => req!(store_pcr(decoded, MemWidth::Byte, false)),
+        Opcode::S2_storerh_pcr => req!(store_pcr(decoded, MemWidth::Half, false)),
+        Opcode::S2_storeri_pcr => req!(store_pcr(decoded, MemWidth::Word, false)),
+        Opcode::S2_storerd_pcr => req!(store_pcr(decoded, MemWidth::Double, false)),
+        // ---- new-value post-increment stores (register/brev/circular) ----
+        Opcode::S2_storerbnew_pi => req!(store_new_pi(decoded, MemWidth::Byte)),
+        Opcode::S2_storerhnew_pi => req!(store_new_pi(decoded, MemWidth::Half)),
+        Opcode::S2_storerinew_pi => req!(store_new_pi(decoded, MemWidth::Word)),
+        Opcode::S2_storerbnew_pr => req!(store_new_pr(decoded, MemWidth::Byte)),
+        Opcode::S2_storerhnew_pr => req!(store_new_pr(decoded, MemWidth::Half)),
+        Opcode::S2_storerinew_pr => req!(store_new_pr(decoded, MemWidth::Word)),
+        Opcode::S2_storerbnew_pbr => req!(store_new_pbr(decoded, MemWidth::Byte)),
+        Opcode::S2_storerhnew_pbr => req!(store_new_pbr(decoded, MemWidth::Half)),
+        Opcode::S2_storerinew_pbr => req!(store_new_pbr(decoded, MemWidth::Word)),
+        Opcode::S2_storerbnew_pci => req!(store_new_pci(decoded, MemWidth::Byte)),
+        Opcode::S2_storerhnew_pci => req!(store_new_pci(decoded, MemWidth::Half)),
+        Opcode::S2_storerinew_pci => req!(store_new_pci(decoded, MemWidth::Word)),
+        Opcode::S2_storerbnew_pcr => req!(store_new_pcr(decoded, MemWidth::Byte)),
+        Opcode::S2_storerhnew_pcr => req!(store_new_pcr(decoded, MemWidth::Half)),
+        Opcode::S2_storerinew_pcr => req!(store_new_pcr(decoded, MemWidth::Word)),
+        Opcode::L2_ploadrbt_io
+        | Opcode::L2_ploadrbf_io
+        | Opcode::L2_ploadrbtnew_io
+        | Opcode::L2_ploadrbfnew_io => {
+            req!(pred_load_io(
+                decoded,
+                MemWidth::Byte,
+                MemSign::Signed,
+                immext
+            ))
+        }
+        Opcode::L2_ploadrubt_io
+        | Opcode::L2_ploadrubf_io
+        | Opcode::L2_ploadrubtnew_io
+        | Opcode::L2_ploadrubfnew_io => {
+            req!(pred_load_io(
+                decoded,
+                MemWidth::Byte,
+                MemSign::Unsigned,
+                immext
+            ))
+        }
+        Opcode::L2_ploadrht_io
+        | Opcode::L2_ploadrhf_io
+        | Opcode::L2_ploadrhtnew_io
+        | Opcode::L2_ploadrhfnew_io => {
+            req!(pred_load_io(
+                decoded,
+                MemWidth::Half,
+                MemSign::Signed,
+                immext
+            ))
+        }
+        Opcode::L2_ploadruht_io
+        | Opcode::L2_ploadruhf_io
+        | Opcode::L2_ploadruhtnew_io
+        | Opcode::L2_ploadruhfnew_io => {
+            req!(pred_load_io(
+                decoded,
+                MemWidth::Half,
+                MemSign::Unsigned,
+                immext
+            ))
+        }
+        Opcode::L2_ploadrit_io
+        | Opcode::L2_ploadrif_io
+        | Opcode::L2_ploadritnew_io
+        | Opcode::L2_ploadrifnew_io => {
+            req!(pred_load_io(
+                decoded,
+                MemWidth::Word,
+                MemSign::Unsigned,
+                immext
+            ))
+        }
+        Opcode::L2_ploadrdt_io
+        | Opcode::L2_ploadrdf_io
+        | Opcode::L2_ploadrdtnew_io
+        | Opcode::L2_ploadrdfnew_io => {
+            req!(pred_load_io(
+                decoded,
+                MemWidth::Double,
+                MemSign::Unsigned,
+                immext
+            ))
+        }
+        // ---- predicated post-increment loads (`L2_ploadr*_pi`) ----
+        Opcode::L2_ploadrbt_pi
+        | Opcode::L2_ploadrbf_pi
+        | Opcode::L2_ploadrbtnew_pi
+        | Opcode::L2_ploadrbfnew_pi => {
+            let (s, n) = pload_cond(decoded.opcode);
+            req!(pred_load_pi(decoded, MemWidth::Byte, MemSign::Signed, s, n))
+        }
+        Opcode::L2_ploadrubt_pi
+        | Opcode::L2_ploadrubf_pi
+        | Opcode::L2_ploadrubtnew_pi
+        | Opcode::L2_ploadrubfnew_pi => {
+            let (s, n) = pload_cond(decoded.opcode);
+            req!(pred_load_pi(
+                decoded,
+                MemWidth::Byte,
+                MemSign::Unsigned,
+                s,
+                n
+            ))
+        }
+        Opcode::L2_ploadrht_pi
+        | Opcode::L2_ploadrhf_pi
+        | Opcode::L2_ploadrhtnew_pi
+        | Opcode::L2_ploadrhfnew_pi => {
+            let (s, n) = pload_cond(decoded.opcode);
+            req!(pred_load_pi(decoded, MemWidth::Half, MemSign::Signed, s, n))
+        }
+        Opcode::L2_ploadruht_pi
+        | Opcode::L2_ploadruhf_pi
+        | Opcode::L2_ploadruhtnew_pi
+        | Opcode::L2_ploadruhfnew_pi => {
+            let (s, n) = pload_cond(decoded.opcode);
+            req!(pred_load_pi(
+                decoded,
+                MemWidth::Half,
+                MemSign::Unsigned,
+                s,
+                n
+            ))
+        }
+        Opcode::L2_ploadrit_pi
+        | Opcode::L2_ploadrif_pi
+        | Opcode::L2_ploadritnew_pi
+        | Opcode::L2_ploadrifnew_pi => {
+            let (s, n) = pload_cond(decoded.opcode);
+            req!(pred_load_pi(
+                decoded,
+                MemWidth::Word,
+                MemSign::Unsigned,
+                s,
+                n
+            ))
+        }
+        Opcode::L2_ploadrdt_pi
+        | Opcode::L2_ploadrdf_pi
+        | Opcode::L2_ploadrdtnew_pi
+        | Opcode::L2_ploadrdfnew_pi => {
+            let (s, n) = pload_cond(decoded.opcode);
+            req!(pred_load_pi(
+                decoded,
+                MemWidth::Double,
+                MemSign::Unsigned,
+                s,
+                n
+            ))
+        }
+        // ---- predicated register-offset loads (`L4_ploadr*_rr`) ----
+        Opcode::L4_ploadrbt_rr
+        | Opcode::L4_ploadrbf_rr
+        | Opcode::L4_ploadrbtnew_rr
+        | Opcode::L4_ploadrbfnew_rr => {
+            let (s, n) = pload_cond(decoded.opcode);
+            req!(pred_load_rr(decoded, MemWidth::Byte, MemSign::Signed, s, n))
+        }
+        Opcode::L4_ploadrubt_rr
+        | Opcode::L4_ploadrubf_rr
+        | Opcode::L4_ploadrubtnew_rr
+        | Opcode::L4_ploadrubfnew_rr => {
+            let (s, n) = pload_cond(decoded.opcode);
+            req!(pred_load_rr(
+                decoded,
+                MemWidth::Byte,
+                MemSign::Unsigned,
+                s,
+                n
+            ))
+        }
+        Opcode::L4_ploadrht_rr
+        | Opcode::L4_ploadrhf_rr
+        | Opcode::L4_ploadrhtnew_rr
+        | Opcode::L4_ploadrhfnew_rr => {
+            let (s, n) = pload_cond(decoded.opcode);
+            req!(pred_load_rr(decoded, MemWidth::Half, MemSign::Signed, s, n))
+        }
+        Opcode::L4_ploadruht_rr
+        | Opcode::L4_ploadruhf_rr
+        | Opcode::L4_ploadruhtnew_rr
+        | Opcode::L4_ploadruhfnew_rr => {
+            let (s, n) = pload_cond(decoded.opcode);
+            req!(pred_load_rr(
+                decoded,
+                MemWidth::Half,
+                MemSign::Unsigned,
+                s,
+                n
+            ))
+        }
+        Opcode::L4_ploadrit_rr
+        | Opcode::L4_ploadrif_rr
+        | Opcode::L4_ploadritnew_rr
+        | Opcode::L4_ploadrifnew_rr => {
+            let (s, n) = pload_cond(decoded.opcode);
+            req!(pred_load_rr(
+                decoded,
+                MemWidth::Word,
+                MemSign::Unsigned,
+                s,
+                n
+            ))
+        }
+        Opcode::L4_ploadrdt_rr
+        | Opcode::L4_ploadrdf_rr
+        | Opcode::L4_ploadrdtnew_rr
+        | Opcode::L4_ploadrdfnew_rr => {
+            let (s, n) = pload_cond(decoded.opcode);
+            req!(pred_load_rr(
+                decoded,
+                MemWidth::Double,
+                MemSign::Unsigned,
+                s,
+                n
+            ))
+        }
+        // ---- predicated absolute loads (`L4_ploadr*_abs`) ----
+        Opcode::L4_ploadrbt_abs
+        | Opcode::L4_ploadrbf_abs
+        | Opcode::L4_ploadrbtnew_abs
+        | Opcode::L4_ploadrbfnew_abs => {
+            let (s, n) = pload_cond(decoded.opcode);
+            req!(pred_load_abs(
+                decoded,
+                MemWidth::Byte,
+                MemSign::Signed,
+                s,
+                n,
+                immext
+            ))
+        }
+        Opcode::L4_ploadrubt_abs
+        | Opcode::L4_ploadrubf_abs
+        | Opcode::L4_ploadrubtnew_abs
+        | Opcode::L4_ploadrubfnew_abs => {
+            let (s, n) = pload_cond(decoded.opcode);
+            req!(pred_load_abs(
+                decoded,
+                MemWidth::Byte,
+                MemSign::Unsigned,
+                s,
+                n,
+                immext
+            ))
+        }
+        Opcode::L4_ploadrht_abs
+        | Opcode::L4_ploadrhf_abs
+        | Opcode::L4_ploadrhtnew_abs
+        | Opcode::L4_ploadrhfnew_abs => {
+            let (s, n) = pload_cond(decoded.opcode);
+            req!(pred_load_abs(
+                decoded,
+                MemWidth::Half,
+                MemSign::Signed,
+                s,
+                n,
+                immext
+            ))
+        }
+        Opcode::L4_ploadruht_abs
+        | Opcode::L4_ploadruhf_abs
+        | Opcode::L4_ploadruhtnew_abs
+        | Opcode::L4_ploadruhfnew_abs => {
+            let (s, n) = pload_cond(decoded.opcode);
+            req!(pred_load_abs(
+                decoded,
+                MemWidth::Half,
+                MemSign::Unsigned,
+                s,
+                n,
+                immext
+            ))
+        }
+        Opcode::L4_ploadrit_abs
+        | Opcode::L4_ploadrif_abs
+        | Opcode::L4_ploadritnew_abs
+        | Opcode::L4_ploadrifnew_abs => {
+            let (s, n) = pload_cond(decoded.opcode);
+            req!(pred_load_abs(
+                decoded,
+                MemWidth::Word,
+                MemSign::Unsigned,
+                s,
+                n,
+                immext
+            ))
+        }
+        Opcode::L4_ploadrdt_abs
+        | Opcode::L4_ploadrdf_abs
+        | Opcode::L4_ploadrdtnew_abs
+        | Opcode::L4_ploadrdfnew_abs => {
+            let (s, n) = pload_cond(decoded.opcode);
+            req!(pred_load_abs(
+                decoded,
+                MemWidth::Double,
+                MemSign::Unsigned,
+                s,
+                n,
+                immext
+            ))
+        }
+        // ---- base L4 loads: register-offset / scaled-abs / abs-set ----
+        Opcode::L4_loadrb_rr => req!(load_rr(decoded, MemWidth::Byte, MemSign::Signed)),
+        Opcode::L4_loadrub_rr => req!(load_rr(decoded, MemWidth::Byte, MemSign::Unsigned)),
+        Opcode::L4_loadrh_rr => req!(load_rr(decoded, MemWidth::Half, MemSign::Signed)),
+        Opcode::L4_loadruh_rr => req!(load_rr(decoded, MemWidth::Half, MemSign::Unsigned)),
+        Opcode::L4_loadri_rr => req!(load_rr(decoded, MemWidth::Word, MemSign::Unsigned)),
+        Opcode::L4_loadrd_rr => req!(load_rr(decoded, MemWidth::Double, MemSign::Unsigned)),
+        Opcode::L4_loadrb_ur => req!(load_simple(
+            decoded,
+            MemWidth::Byte,
+            MemSign::Signed,
+            req!(addr_ur(decoded, immext))
+        )),
+        Opcode::L4_loadrub_ur => req!(load_simple(
+            decoded,
+            MemWidth::Byte,
+            MemSign::Unsigned,
+            req!(addr_ur(decoded, immext))
+        )),
+        Opcode::L4_loadrh_ur => req!(load_simple(
+            decoded,
+            MemWidth::Half,
+            MemSign::Signed,
+            req!(addr_ur(decoded, immext))
+        )),
+        Opcode::L4_loadruh_ur => req!(load_simple(
+            decoded,
+            MemWidth::Half,
+            MemSign::Unsigned,
+            req!(addr_ur(decoded, immext))
+        )),
+        Opcode::L4_loadri_ur => req!(load_simple(
+            decoded,
+            MemWidth::Word,
+            MemSign::Unsigned,
+            req!(addr_ur(decoded, immext))
+        )),
+        Opcode::L4_loadrd_ur => req!(load_simple(
+            decoded,
+            MemWidth::Double,
+            MemSign::Unsigned,
+            req!(addr_ur(decoded, immext))
+        )),
+        Opcode::L4_loadrb_ap => req!(load_simple(
+            decoded,
+            MemWidth::Byte,
+            MemSign::Signed,
+            req!(addr_ap(decoded, immext))
+        )),
+        Opcode::L4_loadrub_ap => req!(load_simple(
+            decoded,
+            MemWidth::Byte,
+            MemSign::Unsigned,
+            req!(addr_ap(decoded, immext))
+        )),
+        Opcode::L4_loadrh_ap => req!(load_simple(
+            decoded,
+            MemWidth::Half,
+            MemSign::Signed,
+            req!(addr_ap(decoded, immext))
+        )),
+        Opcode::L4_loadruh_ap => req!(load_simple(
+            decoded,
+            MemWidth::Half,
+            MemSign::Unsigned,
+            req!(addr_ap(decoded, immext))
+        )),
+        Opcode::L4_loadri_ap => req!(load_simple(
+            decoded,
+            MemWidth::Word,
+            MemSign::Unsigned,
+            req!(addr_ap(decoded, immext))
+        )),
+        Opcode::L4_loadrd_ap => req!(load_simple(
+            decoded,
+            MemWidth::Double,
+            MemSign::Unsigned,
+            req!(addr_ap(decoded, immext))
+        )),
+        // ---- atomic loads (acquire == plain load; locked sets a reservation) ----
+        Opcode::L2_loadw_locked => req!(load_atomic(decoded, MemWidth::Word, true)),
+        Opcode::L2_loadw_aq => req!(load_atomic(decoded, MemWidth::Word, false)),
+        Opcode::L4_loadd_locked => req!(load_atomic(decoded, MemWidth::Double, true)),
+        Opcode::L4_loadd_aq => req!(load_atomic(decoded, MemWidth::Double, false)),
+        // ---- LOADALIGN (FIFO) — byte (shift 8) ----
+        Opcode::L2_loadalignb_io => {
+            let a = req!(addr_io_n(decoded, 0, immext));
+            req!(loadalign(decoded, a.0, MemWidth::Byte, a.1))
+        }
+        Opcode::L2_loadalignb_pi => {
+            let a = req!(addr_pi_n(decoded, 0));
+            req!(loadalign(decoded, a, MemWidth::Byte, false))
+        }
+        Opcode::L2_loadalignb_pr => req!(loadalign(
+            decoded,
+            req!(addr_pr(decoded)),
+            MemWidth::Byte,
+            false
+        )),
+        Opcode::L2_loadalignb_pbr => req!(loadalign(
+            decoded,
+            req!(addr_pbr(decoded)),
+            MemWidth::Byte,
+            false
+        )),
+        Opcode::L2_loadalignb_pci => req!(loadalign(
+            decoded,
+            req!(addr_pci_n(decoded, 0)),
+            MemWidth::Byte,
+            false
+        )),
+        Opcode::L2_loadalignb_pcr => req!(loadalign(
+            decoded,
+            req!(addr_pcr_n(decoded, 0)),
+            MemWidth::Byte,
+            false
+        )),
+        Opcode::L4_loadalignb_ap => {
+            let a = req!(addr_ap(decoded, immext));
+            req!(loadalign(decoded, a.0, MemWidth::Byte, a.1))
+        }
+        Opcode::L4_loadalignb_ur => {
+            let a = req!(addr_ur(decoded, immext));
+            req!(loadalign(decoded, a.0, MemWidth::Byte, a.1))
+        }
+        // ---- LOADALIGN (FIFO) — half (shift 16, :1 immediate scale) ----
+        Opcode::L2_loadalignh_io => {
+            let a = req!(addr_io_n(decoded, 1, immext));
+            req!(loadalign(decoded, a.0, MemWidth::Half, a.1))
+        }
+        Opcode::L2_loadalignh_pi => {
+            let a = req!(addr_pi_n(decoded, 1));
+            req!(loadalign(decoded, a, MemWidth::Half, false))
+        }
+        Opcode::L2_loadalignh_pr => req!(loadalign(
+            decoded,
+            req!(addr_pr(decoded)),
+            MemWidth::Half,
+            false
+        )),
+        Opcode::L2_loadalignh_pbr => req!(loadalign(
+            decoded,
+            req!(addr_pbr(decoded)),
+            MemWidth::Half,
+            false
+        )),
+        Opcode::L2_loadalignh_pci => req!(loadalign(
+            decoded,
+            req!(addr_pci_n(decoded, 1)),
+            MemWidth::Half,
+            false
+        )),
+        Opcode::L2_loadalignh_pcr => req!(loadalign(
+            decoded,
+            req!(addr_pcr_n(decoded, 1)),
+            MemWidth::Half,
+            false
+        )),
+        Opcode::L4_loadalignh_ap => {
+            let a = req!(addr_ap(decoded, immext));
+            req!(loadalign(decoded, a.0, MemWidth::Half, a.1))
+        }
+        Opcode::L4_loadalignh_ur => {
+            let a = req!(addr_ur(decoded, immext));
+            req!(loadalign(decoded, a.0, MemWidth::Half, a.1))
+        }
+        // ---- BSW (membh, sign-extend unpack) — 2 bytes (:1 scale) ----
+        Opcode::L2_loadbsw2_io => {
+            let a = req!(addr_io_n(decoded, 1, immext));
+            req!(loadunpack(decoded, a.0, 2, MemSign::Signed, a.1))
+        }
+        Opcode::L2_loadbsw2_pi => req!(loadunpack(
+            decoded,
+            req!(addr_pi_n(decoded, 1)),
+            2,
+            MemSign::Signed,
+            false
+        )),
+        Opcode::L2_loadbsw2_pr => req!(loadunpack(
+            decoded,
+            req!(addr_pr(decoded)),
+            2,
+            MemSign::Signed,
+            false
+        )),
+        Opcode::L2_loadbsw2_pbr => req!(loadunpack(
+            decoded,
+            req!(addr_pbr(decoded)),
+            2,
+            MemSign::Signed,
+            false
+        )),
+        Opcode::L2_loadbsw2_pci => req!(loadunpack(
+            decoded,
+            req!(addr_pci_n(decoded, 1)),
+            2,
+            MemSign::Signed,
+            false
+        )),
+        Opcode::L2_loadbsw2_pcr => req!(loadunpack(
+            decoded,
+            req!(addr_pcr_n(decoded, 1)),
+            2,
+            MemSign::Signed,
+            false
+        )),
+        Opcode::L4_loadbsw2_ap => {
+            let a = req!(addr_ap(decoded, immext));
+            req!(loadunpack(decoded, a.0, 2, MemSign::Signed, a.1))
+        }
+        Opcode::L4_loadbsw2_ur => {
+            let a = req!(addr_ur(decoded, immext));
+            req!(loadunpack(decoded, a.0, 2, MemSign::Signed, a.1))
+        }
+        // ---- BSW (membh) — 4 bytes (:2 scale, Rdd pair) ----
+        Opcode::L2_loadbsw4_io => {
+            let a = req!(addr_io_n(decoded, 2, immext));
+            req!(loadunpack(decoded, a.0, 4, MemSign::Signed, a.1))
+        }
+        Opcode::L2_loadbsw4_pi => req!(loadunpack(
+            decoded,
+            req!(addr_pi_n(decoded, 2)),
+            4,
+            MemSign::Signed,
+            false
+        )),
+        Opcode::L2_loadbsw4_pr => req!(loadunpack(
+            decoded,
+            req!(addr_pr(decoded)),
+            4,
+            MemSign::Signed,
+            false
+        )),
+        Opcode::L2_loadbsw4_pbr => req!(loadunpack(
+            decoded,
+            req!(addr_pbr(decoded)),
+            4,
+            MemSign::Signed,
+            false
+        )),
+        Opcode::L2_loadbsw4_pci => req!(loadunpack(
+            decoded,
+            req!(addr_pci_n(decoded, 2)),
+            4,
+            MemSign::Signed,
+            false
+        )),
+        Opcode::L2_loadbsw4_pcr => req!(loadunpack(
+            decoded,
+            req!(addr_pcr_n(decoded, 2)),
+            4,
+            MemSign::Signed,
+            false
+        )),
+        Opcode::L4_loadbsw4_ap => {
+            let a = req!(addr_ap(decoded, immext));
+            req!(loadunpack(decoded, a.0, 4, MemSign::Signed, a.1))
+        }
+        Opcode::L4_loadbsw4_ur => {
+            let a = req!(addr_ur(decoded, immext));
+            req!(loadunpack(decoded, a.0, 4, MemSign::Signed, a.1))
+        }
+        // ---- BZW (memubh, zero-extend unpack) — 2 bytes (:1 scale) ----
+        Opcode::L2_loadbzw2_io => {
+            let a = req!(addr_io_n(decoded, 1, immext));
+            req!(loadunpack(decoded, a.0, 2, MemSign::Unsigned, a.1))
+        }
+        Opcode::L2_loadbzw2_pi => req!(loadunpack(
+            decoded,
+            req!(addr_pi_n(decoded, 1)),
+            2,
+            MemSign::Unsigned,
+            false
+        )),
+        Opcode::L2_loadbzw2_pr => req!(loadunpack(
+            decoded,
+            req!(addr_pr(decoded)),
+            2,
+            MemSign::Unsigned,
+            false
+        )),
+        Opcode::L2_loadbzw2_pbr => req!(loadunpack(
+            decoded,
+            req!(addr_pbr(decoded)),
+            2,
+            MemSign::Unsigned,
+            false
+        )),
+        Opcode::L2_loadbzw2_pci => req!(loadunpack(
+            decoded,
+            req!(addr_pci_n(decoded, 1)),
+            2,
+            MemSign::Unsigned,
+            false
+        )),
+        Opcode::L2_loadbzw2_pcr => req!(loadunpack(
+            decoded,
+            req!(addr_pcr_n(decoded, 1)),
+            2,
+            MemSign::Unsigned,
+            false
+        )),
+        Opcode::L4_loadbzw2_ap => {
+            let a = req!(addr_ap(decoded, immext));
+            req!(loadunpack(decoded, a.0, 2, MemSign::Unsigned, a.1))
+        }
+        Opcode::L4_loadbzw2_ur => {
+            let a = req!(addr_ur(decoded, immext));
+            req!(loadunpack(decoded, a.0, 2, MemSign::Unsigned, a.1))
+        }
+        // ---- BZW (memubh) — 4 bytes (:2 scale, Rdd pair) ----
+        Opcode::L2_loadbzw4_io => {
+            let a = req!(addr_io_n(decoded, 2, immext));
+            req!(loadunpack(decoded, a.0, 4, MemSign::Unsigned, a.1))
+        }
+        Opcode::L2_loadbzw4_pi => req!(loadunpack(
+            decoded,
+            req!(addr_pi_n(decoded, 2)),
+            4,
+            MemSign::Unsigned,
+            false
+        )),
+        Opcode::L2_loadbzw4_pr => req!(loadunpack(
+            decoded,
+            req!(addr_pr(decoded)),
+            4,
+            MemSign::Unsigned,
+            false
+        )),
+        Opcode::L2_loadbzw4_pbr => req!(loadunpack(
+            decoded,
+            req!(addr_pbr(decoded)),
+            4,
+            MemSign::Unsigned,
+            false
+        )),
+        Opcode::L2_loadbzw4_pci => req!(loadunpack(
+            decoded,
+            req!(addr_pci_n(decoded, 2)),
+            4,
+            MemSign::Unsigned,
+            false
+        )),
+        Opcode::L2_loadbzw4_pcr => req!(loadunpack(
+            decoded,
+            req!(addr_pcr_n(decoded, 2)),
+            4,
+            MemSign::Unsigned,
+            false
+        )),
+        Opcode::L4_loadbzw4_ap => {
+            let a = req!(addr_ap(decoded, immext));
+            req!(loadunpack(decoded, a.0, 4, MemSign::Unsigned, a.1))
+        }
+        Opcode::L4_loadbzw4_ur => {
+            let a = req!(addr_ur(decoded, immext));
+            req!(loadunpack(decoded, a.0, 4, MemSign::Unsigned, a.1))
+        }
+        Opcode::S2_pstorerbt_io
+        | Opcode::S2_pstorerbf_io
+        | Opcode::S4_pstorerbtnew_io
+        | Opcode::S4_pstorerbfnew_io => {
+            req!(pred_store_io(decoded, MemWidth::Byte, false, immext))
+        }
+        Opcode::S2_pstorerht_io
+        | Opcode::S2_pstorerhf_io
+        | Opcode::S4_pstorerhtnew_io
+        | Opcode::S4_pstorerhfnew_io => {
+            req!(pred_store_io(decoded, MemWidth::Half, false, immext))
+        }
+        Opcode::S2_pstorerit_io
+        | Opcode::S2_pstorerif_io
+        | Opcode::S4_pstoreritnew_io
+        | Opcode::S4_pstorerifnew_io => {
+            req!(pred_store_io(decoded, MemWidth::Word, false, immext))
+        }
+        Opcode::S2_pstorerft_io
+        | Opcode::S2_pstorerff_io
+        | Opcode::S4_pstorerftnew_io
+        | Opcode::S4_pstorerffnew_io => {
+            req!(pred_store_io(decoded, MemWidth::Half, true, immext))
+        }
+        Opcode::S2_pstorerdt_io
+        | Opcode::S2_pstorerdf_io
+        | Opcode::S4_pstorerdtnew_io
+        | Opcode::S4_pstorerdfnew_io => {
+            req!(pred_store_io(decoded, MemWidth::Double, false, immext))
+        }
+        Opcode::S2_pstorerbnewt_io
+        | Opcode::S2_pstorerbnewf_io
+        | Opcode::S4_pstorerbnewtnew_io
+        | Opcode::S4_pstorerbnewfnew_io => {
+            req!(pred_store_new_io(decoded, MemWidth::Byte, immext))
+        }
+        Opcode::S2_pstorerhnewt_io
+        | Opcode::S2_pstorerhnewf_io
+        | Opcode::S4_pstorerhnewtnew_io
+        | Opcode::S4_pstorerhnewfnew_io => {
+            req!(pred_store_new_io(decoded, MemWidth::Half, immext))
+        }
+        Opcode::S2_pstorerinewt_io
+        | Opcode::S2_pstorerinewf_io
+        | Opcode::S4_pstorerinewtnew_io
+        | Opcode::S4_pstorerinewfnew_io => {
+            req!(pred_store_new_io(decoded, MemWidth::Word, immext))
+        }
+        // ================================================================
+        // Predicated post-increment stores (S2_pstorer*_pi / *new_pi)
+        // ================================================================
+        Opcode::S2_pstorerbt_pi
+        | Opcode::S2_pstorerbf_pi
+        | Opcode::S2_pstorerbtnew_pi
+        | Opcode::S2_pstorerbfnew_pi => {
+            let (sense, pred_new) = pstore_cond(decoded.opcode);
+            req!(pred_store_pi(
+                decoded,
+                MemWidth::Byte,
+                sense,
+                pred_new,
+                false
+            ))
+        }
+        Opcode::S2_pstorerht_pi
+        | Opcode::S2_pstorerhf_pi
+        | Opcode::S2_pstorerhtnew_pi
+        | Opcode::S2_pstorerhfnew_pi => {
+            let (sense, pred_new) = pstore_cond(decoded.opcode);
+            req!(pred_store_pi(
+                decoded,
+                MemWidth::Half,
+                sense,
+                pred_new,
+                false
+            ))
+        }
+        Opcode::S2_pstorerit_pi
+        | Opcode::S2_pstorerif_pi
+        | Opcode::S2_pstoreritnew_pi
+        | Opcode::S2_pstorerifnew_pi => {
+            let (sense, pred_new) = pstore_cond(decoded.opcode);
+            req!(pred_store_pi(
+                decoded,
+                MemWidth::Word,
+                sense,
+                pred_new,
+                false
+            ))
+        }
+        Opcode::S2_pstorerdt_pi
+        | Opcode::S2_pstorerdf_pi
+        | Opcode::S2_pstorerdtnew_pi
+        | Opcode::S2_pstorerdfnew_pi => {
+            let (sense, pred_new) = pstore_cond(decoded.opcode);
+            req!(pred_store_pi(
+                decoded,
+                MemWidth::Double,
+                sense,
+                pred_new,
+                false
+            ))
+        }
+        // storerf post-increment (high half): Rt[31:16] as a halfword.
+        Opcode::S2_pstorerft_pi
+        | Opcode::S2_pstorerff_pi
+        | Opcode::S2_pstorerftnew_pi
+        | Opcode::S2_pstorerffnew_pi => {
+            let (sense, pred_new) = pstore_cond(decoded.opcode);
+            req!(pred_store_pi(
+                decoded,
+                MemWidth::Half,
+                sense,
+                pred_new,
+                true
+            ))
+        }
+        // new-value post-increment (storerXnew_pi): source is the Nt8 producer.
+        Opcode::S2_pstorerbnewt_pi
+        | Opcode::S2_pstorerbnewf_pi
+        | Opcode::S2_pstorerbnewtnew_pi
+        | Opcode::S2_pstorerbnewfnew_pi => {
+            let (sense, pred_new) = pstore_cond(decoded.opcode);
+            req!(pred_store_new_pi(decoded, MemWidth::Byte, sense, pred_new))
+        }
+        Opcode::S2_pstorerhnewt_pi
+        | Opcode::S2_pstorerhnewf_pi
+        | Opcode::S2_pstorerhnewtnew_pi
+        | Opcode::S2_pstorerhnewfnew_pi => {
+            let (sense, pred_new) = pstore_cond(decoded.opcode);
+            req!(pred_store_new_pi(decoded, MemWidth::Half, sense, pred_new))
+        }
+        Opcode::S2_pstorerinewt_pi
+        | Opcode::S2_pstorerinewf_pi
+        | Opcode::S2_pstorerinewtnew_pi
+        | Opcode::S2_pstorerinewfnew_pi => {
+            let (sense, pred_new) = pstore_cond(decoded.opcode);
+            req!(pred_store_new_pi(decoded, MemWidth::Word, sense, pred_new))
+        }
+        // ================================================================
+        // Predicated register-offset stores (S4_pstorer*_rr / *new_rr)
+        // ================================================================
+        Opcode::S4_pstorerbt_rr
+        | Opcode::S4_pstorerbf_rr
+        | Opcode::S4_pstorerbtnew_rr
+        | Opcode::S4_pstorerbfnew_rr => {
+            let (sense, pred_new) = pstore_cond(decoded.opcode);
+            req!(pred_store_rr(
+                decoded,
+                MemWidth::Byte,
+                sense,
+                pred_new,
+                false
+            ))
+        }
+        Opcode::S4_pstorerht_rr
+        | Opcode::S4_pstorerhf_rr
+        | Opcode::S4_pstorerhtnew_rr
+        | Opcode::S4_pstorerhfnew_rr => {
+            let (sense, pred_new) = pstore_cond(decoded.opcode);
+            req!(pred_store_rr(
+                decoded,
+                MemWidth::Half,
+                sense,
+                pred_new,
+                false
+            ))
+        }
+        Opcode::S4_pstorerit_rr
+        | Opcode::S4_pstorerif_rr
+        | Opcode::S4_pstoreritnew_rr
+        | Opcode::S4_pstorerifnew_rr => {
+            let (sense, pred_new) = pstore_cond(decoded.opcode);
+            req!(pred_store_rr(
+                decoded,
+                MemWidth::Word,
+                sense,
+                pred_new,
+                false
+            ))
+        }
+        Opcode::S4_pstorerdt_rr
+        | Opcode::S4_pstorerdf_rr
+        | Opcode::S4_pstorerdtnew_rr
+        | Opcode::S4_pstorerdfnew_rr => {
+            let (sense, pred_new) = pstore_cond(decoded.opcode);
+            req!(pred_store_rr(
+                decoded,
+                MemWidth::Double,
+                sense,
+                pred_new,
+                false
+            ))
+        }
+        Opcode::S4_pstorerft_rr
+        | Opcode::S4_pstorerff_rr
+        | Opcode::S4_pstorerftnew_rr
+        | Opcode::S4_pstorerffnew_rr => {
+            let (sense, pred_new) = pstore_cond(decoded.opcode);
+            req!(pred_store_rr(
+                decoded,
+                MemWidth::Half,
+                sense,
+                pred_new,
+                true
+            ))
+        }
+        Opcode::S4_pstorerbnewt_rr
+        | Opcode::S4_pstorerbnewf_rr
+        | Opcode::S4_pstorerbnewtnew_rr
+        | Opcode::S4_pstorerbnewfnew_rr => {
+            let (sense, pred_new) = pstore_cond(decoded.opcode);
+            req!(pred_store_new_rr(decoded, MemWidth::Byte, sense, pred_new))
+        }
+        Opcode::S4_pstorerhnewt_rr
+        | Opcode::S4_pstorerhnewf_rr
+        | Opcode::S4_pstorerhnewtnew_rr
+        | Opcode::S4_pstorerhnewfnew_rr => {
+            let (sense, pred_new) = pstore_cond(decoded.opcode);
+            req!(pred_store_new_rr(decoded, MemWidth::Half, sense, pred_new))
+        }
+        Opcode::S4_pstorerinewt_rr
+        | Opcode::S4_pstorerinewf_rr
+        | Opcode::S4_pstorerinewtnew_rr
+        | Opcode::S4_pstorerinewfnew_rr => {
+            let (sense, pred_new) = pstore_cond(decoded.opcode);
+            req!(pred_store_new_rr(decoded, MemWidth::Word, sense, pred_new))
+        }
+        // ================================================================
+        // Predicated absolute stores (S4_pstorer*_abs / *new_abs)
+        // ================================================================
+        Opcode::S4_pstorerbt_abs
+        | Opcode::S4_pstorerbf_abs
+        | Opcode::S4_pstorerbtnew_abs
+        | Opcode::S4_pstorerbfnew_abs => {
+            let (sense, pred_new) = pstore_cond(decoded.opcode);
+            req!(pred_store_abs(
+                decoded,
+                MemWidth::Byte,
+                sense,
+                pred_new,
+                false,
+                immext
+            ))
+        }
+        Opcode::S4_pstorerht_abs
+        | Opcode::S4_pstorerhf_abs
+        | Opcode::S4_pstorerhtnew_abs
+        | Opcode::S4_pstorerhfnew_abs => {
+            let (sense, pred_new) = pstore_cond(decoded.opcode);
+            req!(pred_store_abs(
+                decoded,
+                MemWidth::Half,
+                sense,
+                pred_new,
+                false,
+                immext
+            ))
+        }
+        Opcode::S4_pstorerit_abs
+        | Opcode::S4_pstorerif_abs
+        | Opcode::S4_pstoreritnew_abs
+        | Opcode::S4_pstorerifnew_abs => {
+            let (sense, pred_new) = pstore_cond(decoded.opcode);
+            req!(pred_store_abs(
+                decoded,
+                MemWidth::Word,
+                sense,
+                pred_new,
+                false,
+                immext
+            ))
+        }
+        Opcode::S4_pstorerdt_abs
+        | Opcode::S4_pstorerdf_abs
+        | Opcode::S4_pstorerdtnew_abs
+        | Opcode::S4_pstorerdfnew_abs => {
+            let (sense, pred_new) = pstore_cond(decoded.opcode);
+            req!(pred_store_abs(
+                decoded,
+                MemWidth::Double,
+                sense,
+                pred_new,
+                false,
+                immext
+            ))
+        }
+        Opcode::S4_pstorerft_abs
+        | Opcode::S4_pstorerff_abs
+        | Opcode::S4_pstorerftnew_abs
+        | Opcode::S4_pstorerffnew_abs => {
+            let (sense, pred_new) = pstore_cond(decoded.opcode);
+            req!(pred_store_abs(
+                decoded,
+                MemWidth::Half,
+                sense,
+                pred_new,
+                true,
+                immext
+            ))
+        }
+        Opcode::S4_pstorerbnewt_abs
+        | Opcode::S4_pstorerbnewf_abs
+        | Opcode::S4_pstorerbnewtnew_abs
+        | Opcode::S4_pstorerbnewfnew_abs => {
+            let (sense, pred_new) = pstore_cond(decoded.opcode);
+            req!(pred_store_new_abs(
+                decoded,
+                MemWidth::Byte,
+                sense,
+                pred_new,
+                immext
+            ))
+        }
+        Opcode::S4_pstorerhnewt_abs
+        | Opcode::S4_pstorerhnewf_abs
+        | Opcode::S4_pstorerhnewtnew_abs
+        | Opcode::S4_pstorerhnewfnew_abs => {
+            let (sense, pred_new) = pstore_cond(decoded.opcode);
+            req!(pred_store_new_abs(
+                decoded,
+                MemWidth::Half,
+                sense,
+                pred_new,
+                immext
+            ))
+        }
+        Opcode::S4_pstorerinewt_abs
+        | Opcode::S4_pstorerinewf_abs
+        | Opcode::S4_pstorerinewtnew_abs
+        | Opcode::S4_pstorerinewfnew_abs => {
+            let (sense, pred_new) = pstore_cond(decoded.opcode);
+            req!(pred_store_new_abs(
+                decoded,
+                MemWidth::Word,
+                sense,
+                pred_new,
+                immext
+            ))
+        }
+        // ================================================================
+        // A store-immediate extender belongs to the data field.
+        Opcode::S4_storeirb_io => req!(store_imm_io(decoded, MemWidth::Byte, immext, None)),
+        Opcode::S4_storeirh_io => req!(store_imm_io(decoded, MemWidth::Half, immext, None)),
+        Opcode::S4_storeiri_io => req!(store_imm_io(decoded, MemWidth::Word, immext, None)),
+        Opcode::S4_storeirbt_io
+        | Opcode::S4_storeirbf_io
+        | Opcode::S4_storeirbtnew_io
+        | Opcode::S4_storeirbfnew_io => {
+            req!(store_imm_io(
+                decoded,
+                MemWidth::Byte,
+                immext,
+                Some(pstore_cond(decoded.opcode))
+            ))
+        }
+        Opcode::S4_storeirht_io
+        | Opcode::S4_storeirhf_io
+        | Opcode::S4_storeirhtnew_io
+        | Opcode::S4_storeirhfnew_io => {
+            req!(store_imm_io(
+                decoded,
+                MemWidth::Half,
+                immext,
+                Some(pstore_cond(decoded.opcode))
+            ))
+        }
+        Opcode::S4_storeirit_io
+        | Opcode::S4_storeirif_io
+        | Opcode::S4_storeiritnew_io
+        | Opcode::S4_storeirifnew_io => {
+            req!(store_imm_io(
+                decoded,
+                MemWidth::Word,
+                immext,
+                Some(pstore_cond(decoded.opcode))
+            ))
+        }
+        _ => memop(decoded, immext)
+            .or_else(|| hvx::decode_hvx(decoded))
+            .or_else(|| compound::compare(decoded, opcode::opcode_name(decoded.opcode), immext))
+            .unwrap_or((DecodedInsn::Generated(*decoded), false)),
+    }
+}
+
+#[cfg(test)]
+mod pair_base_tests {
+    use super::*;
+
+    // A4_tfrcpp/A4_tfrpcp encode the destination GPR-pair base in bits[4:0] and
+    // the source pair base in bits[20:16]. An odd base (e.g. 31) is unallocated
+    // and would index reg[base+1] == [32] out of bounds, aborting the emulator.
+    #[test]
+    fn tfr_control_pair_rejects_odd_register_base() {
+        let isa = HexagonIsa::V69;
+
+        // tfrcpp (value 0x68000000): odd dst=31 and odd src=31 must be Unknown.
+        assert!(matches!(
+            decode(0x6800_001F, None, isa).insn, // dst = 31
+            DecodedInsn::Unknown(_)
+        ));
+        assert!(matches!(
+            decode(0x681F_0000, None, isa).insn, // src = 31
+            DecodedInsn::Unknown(_)
+        ));
+        // tfrpcp (value 0x63200000): odd dst=31 and odd src=31 must be Unknown.
+        assert!(matches!(
+            decode(0x6320_001F, None, isa).insn, // dst = 31
+            DecodedInsn::Unknown(_)
+        ));
+        assert!(matches!(
+            decode(0x633F_0000, None, isa).insn, // src = 31
+            DecodedInsn::Unknown(_)
+        ));
+
+        // Even pair bases remain valid: tfrcpp dst=4, src=6.
+        assert!(matches!(
+            decode(0x6806_0004, None, isa).insn,
+            DecodedInsn::TfrCrRPair { dst: 4, src: 6 }
+        ));
+        // tfrpcp dst=2, src=8.
+        assert!(matches!(
+            decode(0x6328_0002, None, isa).insn,
+            DecodedInsn::TfrRrCrPair { dst: 2, src: 8 }
+        ));
+    }
+}

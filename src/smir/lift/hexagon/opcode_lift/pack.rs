@@ -1,10 +1,10 @@
 //! Saturating conversions, bit permutations, CABAC and system hints.
 
 use super::{OpcodeEmitter, Registers};
-use crate::isa::hexagon::opcode::Opcode;
 use crate::smir::ir::flags::FlagUpdate;
 use crate::smir::ir::ops::OpKind;
 use crate::smir::ir::types::{Condition, FenceKind, OpWidth, SrcOperand};
+use rax_model_hexagon::opcode::Opcode;
 
 impl OpcodeEmitter<'_> {
     pub(super) fn pack(&mut self) -> bool {
@@ -1101,7 +1101,7 @@ impl OpcodeEmitter<'_> {
             }
 
             Opcode::Y2_icinva => {
-                use crate::isa::hexagon::decode::SystemOperation;
+                use rax_model_hexagon::decode::SystemOperation;
                 self.emit(OpKind::HexagonSystem(SystemOperation::InvalidateAddress {
                     base: rs,
                 }));

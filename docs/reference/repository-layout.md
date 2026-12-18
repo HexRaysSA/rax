@@ -105,7 +105,7 @@ Architecture homes:
 
 - `src/isa/x86_64/`
 - Arm-family directories under `src/isa/`
-- Hexagon directories under `src/isa/`
+- Hexagon decoding and processor state under `crates/isa/hexagon/model/src/`, with execution under `src/isa/hexagon/`
 - RISC-V directories under `src/isa/`
 - `src/isa/ebpf/`
 
@@ -246,7 +246,7 @@ When two levels conflict, record the conflict. Do not silently choose the more i
 
 Examples:
 
-- `src/config/kinds.rs` limits the public Hexagon selector to `v69`; an old `V73` prose claim is not the public interface.
+- `crates/core/src/guest.rs` defines the public Hexagon selector through `v69`.
 - A green external-oracle test that printed a skip message is not evidence that comparison cases executed.
 - A file under `crates/devices/src/` is not proof that the default machine attaches or validates the device.
 - An architecture selector for Armv9.4 is not an exhaustive implementation certificate.

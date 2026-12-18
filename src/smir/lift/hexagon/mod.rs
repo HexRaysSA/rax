@@ -16,12 +16,12 @@ use crate::smir::lift::{
 };
 
 // Re-use the existing Hexagon decoder types
-use crate::isa::hexagon::decode::{
+use rax_model_hexagon::decode::{
     AddrMode, CmpKind, DecodedInsn, ExtendKind, MemOpKind, MemOpSrc, MemSign,
     MemWidth as HexMemWidth, ShiftKind,
 };
 // Generated opcode dispatch is implemented in opcode_lift.
-use crate::isa::hexagon::opcode::{DecodedOp, Opcode, decode_word};
+use rax_model_hexagon::opcode::{DecodedOp, Opcode, decode_word};
 
 // ---- module tree (auto-split) ----
 mod addresses;
@@ -161,11 +161,12 @@ impl HexagonLifter {
             self.lift_duplex(word, addr, ctx)?
         } else {
             let (decoded, result_gpr) =
-                crate::isa::hexagon::decode::packet_word(word, ctx.extended_imm, self.isa)
-                    .map_err(|why| LiftError::Unsupported {
+                rax_model_hexagon::decode::packet_word(word, ctx.extended_imm, self.isa).map_err(
+                    |why| LiftError::Unsupported {
                         addr,
                         mnemonic: why.to_string(),
-                    })?;
+                    },
+                )?;
             self.lift_slot(
                 decoded.insn,
                 decoded.opcode,

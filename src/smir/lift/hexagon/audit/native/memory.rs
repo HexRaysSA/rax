@@ -1,10 +1,13 @@
 //! Exercise the actual packet compiler and compare every scalar
 //! transfer against the direct CPU in an independent guest address space.
 use super::*;
-use crate::isa::hexagon::decode::{DecodedInsn, decode};
+use rax_model_hexagon::decode::{DecodedInsn, decode};
 
 pub(super) fn single_access(enc: &opcode::Encoding, words: &[u32]) -> bool {
-    let ext = opcode::extension_field(enc.opcode).and_then(|(_, mandatory)| mandatory.then_some(0));
+    let ext = enc
+        .opcode
+        .extension_field()
+        .and_then(|(_, mandatory)| mandatory.then_some(0));
     matches!(
         decode(*words.last().unwrap(), ext, V69).insn,
         DecodedInsn::Load { .. }
@@ -78,7 +81,10 @@ fn pairs(enc: &opcode::Encoding, mut words: Vec<u32>) -> Vec<Vec<u32>> {
     // LLVM 22 for V69: R24=memw(R18) and memw(R18)=R20 in slot 1.
     const LOAD: u32 = 0x9192_4018;
     const STORE: u32 = 0xa192_5400;
-    let prefix = opcode::extension_field(enc.opcode).is_some_and(|(_, required)| required);
+    let prefix = enc
+        .opcode
+        .extension_field()
+        .is_some_and(|(_, required)| required);
     let op = decode(*words.last().unwrap(), prefix.then_some(0), V69).insn;
     let (can_follow_store, can_start) = match op {
         LoadLocked { .. } | StoreCond { .. } | DcZero { .. } => return Vec::new(),

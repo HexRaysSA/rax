@@ -250,7 +250,8 @@ and callers before changing an interface.
 | `src/isa/x86_64/` | Direct x86-64 decode, execute, CPU, memory, architectural helpers |
 | `src/isa/arm/` | AArch64, AArch32/Thumb, and Cortex-M decode/CPU semantics |
 | `src/isa/riscv/` | RISC-V decode, CPU, memory, FP, compressed, crypto, CSR semantics |
-| `src/isa/hexagon/` | Hexagon packet decode, CPU, generated opcodes, scalar/HVX semantics |
+| `crates/isa/hexagon/model/src/` | Hexagon packet decode, generated opcodes, shared scalar/HVX operations, Monitor and HVM state |
+| `src/isa/hexagon/` | Direct CPU, packet execution and JIT integration |
 | `crates/isa/ebpf/model/` | Shared eBPF/SBPF decode, disassembly, verification, calls and platform bindings |
 | `crates/isa/ebpf/src/` | Direct CPU, arithmetic, shared RAM and the guest memory trait |
 | `src/isa/ebpf/` | Compatibility imports, segmented memory and SMIR adapters |
@@ -313,7 +314,7 @@ the exact guest frontier.
 | AArch64 guest semantics | `src/isa/arm/decoder/aarch64.rs`, `src/isa/arm/aarch64/cpu/` | `src/smir/lift/aarch64/`, ARM and differential tests |
 | AArch32/Thumb semantics | `src/isa/arm/aarch32/`, `src/isa/arm/decoder/{aarch32,thumb}.rs` | `src/smir/lift/{aarch32,thumb}.rs`, ARM differential tests |
 | RISC-V semantics | `src/isa/riscv/` | `src/smir/lift/riscv/`, lift/differential/JIT tests |
-| Hexagon semantics | `src/isa/hexagon/` | `src/smir/lift/hexagon/`, packet/HVX differential tests |
+| Hexagon semantics | `crates/isa/hexagon/model/src/`, `src/isa/hexagon/` | `src/smir/lift/hexagon/`, packet/HVX differential tests |
 | eBPF / Solana SBPF semantics | `crates/isa/ebpf/`, `src/isa/ebpf/memory/` | `src/smir/lift/ebpf/`, `tests/suites/smir/lift/ebpf.rs`, `tests/suites/differential/ebpf/main.rs` |
 | Backend contract | `src/backend/`, `src/vm/vcpu/` | state conversion, exits, snapshots, API consumers |
 | VM or boot flow | `src/vm/runtime.rs`, `src/machine/` | devices, fixtures, machine tests, README examples |
@@ -895,7 +896,7 @@ Classify a file before editing it.
 
 ### 10.1 Generated implementation
 
-`src/isa/hexagon/generated/opcodes.rs` is generated. Change its owning
+`crates/isa/hexagon/model/src/generated/opcodes.rs` is generated. Change its owning
 generator/table under `tools/generators/hexagon/`, regenerate, and review the semantic
 diff. Do not hand-edit or split the generated file.
 

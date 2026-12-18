@@ -1,26 +1,13 @@
-pub(crate) mod clocks;
-pub use clocks::ClockControls as HexagonClockControls;
-pub(crate) mod counters;
 mod cpu;
-pub mod decode;
-pub(crate) mod dma;
-pub use dma::Engine as HexagonDma;
-pub(crate) mod fp;
-pub(crate) mod hardware;
-pub use hardware::{
-    Hardware as HexagonHardware, HexagonCore, Privilege as HexagonPrivilege,
-    ThreadState as HexagonThreadState,
-};
-pub(crate) mod hvm;
-pub(crate) mod indexed;
-pub(crate) mod memory_access;
-pub(crate) mod opcode;
 mod semantics;
-pub(crate) mod status;
-mod trace;
-pub use trace::{
-    TraceEvent as HexagonTraceEvent, TraceInstruction as HexagonTraceInstruction,
-    TracePorts as HexagonTracePorts,
+
+pub use rax_model_hexagon::{
+    HexagonClockControls, HexagonDma, HexagonHardware, HexagonHvm, HexagonHvmCluster,
+    HexagonHvmFault, HexagonPrivilege, HexagonThreadState, HexagonTraceEvent,
+    HexagonTraceInstruction, HexagonTracePorts, decode,
+};
+pub(crate) use rax_model_hexagon::{
+    clocks, counters, dma, fp, hardware, hvm, indexed, memory_access, opcode, status,
 };
 
 #[cfg(all(
@@ -28,7 +15,4 @@ pub use trace::{
     any(target_arch = "x86_64", target_arch = "aarch64")
 ))]
 pub use cpu::HexagonJitStats;
-pub use cpu::HexagonVcpu;
-pub use hvm::{
-    Hvm as HexagonHvm, cluster::HvmCluster as HexagonHvmCluster, mmu::Fault as HexagonHvmFault,
-};
+pub use cpu::{HexagonCore, HexagonVcpu};

@@ -1,7 +1,7 @@
 //! Thread commands are solo operations. Only START, RESUME and NMI
 //! consume a mask, and the mask is a real architectural GPR.
 use super::*;
-use crate::isa::hexagon::decode::{SystemOperation, ThreadCommand::*};
+use rax_model_hexagon::decode::{SystemOperation, ThreadCommand::*};
 
 #[test]
 fn thread_command_admission_checks_every_operand_before_mapping() {
@@ -122,9 +122,7 @@ fn peer_cells_reject_duplicate_mixed_or_unimplemented_registers() {
         assert!(lower_both(&packet(body), Profile::CycleAndTimer).is_none());
     }
     // A partial bank has no valid admission record, even on a one-thread board.
-    use crate::isa::hexagon::decode::{
-        InterruptOperation, SupervisorOperation, SupervisorTransfer,
-    };
+    use rax_model_hexagon::decode::{InterruptOperation, SupervisorOperation, SupervisorTransfer};
     let regs = HexagonRegisters::default();
     let access = SupervisorTransfer {
         operation: SupervisorOperation::Interrupt(InterruptOperation::ReadMask { thread: 1 }),
@@ -132,8 +130,8 @@ fn peer_cells_reject_duplicate_mixed_or_unimplemented_registers() {
         gpr: 0,
         pair: false,
     };
-    let hardware = crate::isa::hexagon::HexagonHardware::new(HexagonIsa::V68);
-    let transfer = crate::isa::hexagon::hardware::Transfer::new(access, &hardware, &regs);
+    let hardware = rax_model_hexagon::HexagonHardware::new(HexagonIsa::V68);
+    let transfer = rax_model_hexagon::hardware::Transfer::new(access, &hardware, &regs);
     let state = PacketState {
         supervisor: Some(transfer),
         ..Default::default()

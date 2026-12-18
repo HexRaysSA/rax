@@ -7,13 +7,13 @@ mod hvx;
 
 use super::*;
 use crate::devices::comet_timer::CometTimer;
-use crate::isa::hexagon::{counters, fp, hardware::Event as MonitorEvent, memory_access::Target};
 use crate::smir::ir::context::VRegFile;
 use crate::smir::ir::flags::FlagState;
 use crate::smir::ir::memory::{
     ExclusiveMonitor, PacketCommitError, PacketReservations, PacketWrite,
 };
-use crate::smir::ir::ops::{HvxAccess, HvxIndexedAccess};
+use crate::smir::ir::ops::{HvxAccess, HvxIndexedAccess, SystemOperationValidation};
+use rax_model_hexagon::{counters, fp, hardware::Event as MonitorEvent, memory_access::Target};
 
 struct PacketSnapshot {
     registers: ArchRegState,
@@ -52,7 +52,7 @@ impl PacketSnapshot {
 
 struct PacketMemory<'a> {
     inner: &'a mut dyn SmirMemory,
-    hvm: Option<crate::isa::hexagon::HexagonHvm>,
+    hvm: Option<rax_model_hexagon::HexagonHvm>,
     hardware: hardware::Translation,
     walk_failure: std::cell::Cell<Option<hvm::WalkFailure>>,
     active: bool,
@@ -331,7 +331,7 @@ fn memory_exit(error: MemoryError, write: bool, pc: GuestAddr) -> ExitReason {
 
 fn write_conflict() -> BlockResult {
     BlockResult::Exit(ExitReason::Interrupt {
-        vector: crate::isa::hexagon::decode::MULTIPLE_REGISTER_WRITES,
+        vector: rax_model_hexagon::decode::MULTIPLE_REGISTER_WRITES,
     })
 }
 
@@ -351,26 +351,26 @@ fn entry_claims(ops: &[SmirOp], context: &mut SmirContext) -> Result<u32, BlockR
         match op.kind {
             _ if op.kind.hexagon_clock_profile().is_some() => break,
             // A supplied block may have been lifted for a different revision.
-            OpKind::HexagonSystem(crate::isa::hexagon::decode::SystemOperation::Dma(_)) if matches!(&context.arch_regs,ArchRegState::Hexagon(h) if h.hardware.as_deref().is_some_and(|hw|hw.read(29) & 255 < 0x68)) =>
+            OpKind::HexagonSystem(rax_model_hexagon::decode::SystemOperation::Dma(_)) if matches!(&context.arch_regs,ArchRegState::Hexagon(h) if h.hardware.as_deref().is_some_and(|hw|hw.read(29) & 255 < 0x68)) =>
             {
                 return Err(BlockResult::Exit(ExitReason::Interrupt { vector: 0x15 }));
             }
-            OpKind::HexagonSystem(crate::isa::hexagon::decode::SystemOperation::Thread {
-                command: crate::isa::hexagon::decode::ThreadCommand::Wait,
+            OpKind::HexagonSystem(rax_model_hexagon::decode::SystemOperation::Thread {
+                command: rax_model_hexagon::decode::ThreadCommand::Wait,
                 ..
             }) if matches!(&context.arch_regs, ArchRegState::Hexagon(h) if h.hardware.as_deref().is_some_and(|hw| !hw.supports_wait())) =>
             {
                 return Err(BlockResult::Exit(ExitReason::Interrupt { vector: 0x15 }));
             }
             OpKind::HexagonSystem(
-                crate::isa::hexagon::decode::SystemOperation::InstructionCache(action),
+                rax_model_hexagon::decode::SystemOperation::InstructionCache(action),
             ) if matches!(&context.arch_regs, ArchRegState::Hexagon(h) if h.hardware.as_deref().is_some_and(|hw| !hw.supports_icache(action.command))) =>
             {
                 return Err(BlockResult::Exit(ExitReason::Interrupt { vector: 0x15 }));
             }
-            OpKind::HexagonSystem(crate::isa::hexagon::decode::SystemOperation::Dma(op))
+            OpKind::HexagonSystem(rax_model_hexagon::decode::SystemOperation::Dma(op))
                 if !op.command.monitor_only() => {}
-            OpKind::HexagonSystem(crate::isa::hexagon::decode::SystemOperation::MemoryCopy {
+            OpKind::HexagonSystem(rax_model_hexagon::decode::SystemOperation::MemoryCopy {
                 ..
             }) => {
                 if !matches!(&context.arch_regs, ArchRegState::Hexagon(h) if h.hardware.as_deref().is_some_and(|hw| hw.vtcm_range().is_some()))
@@ -380,17 +380,17 @@ fn entry_claims(ops: &[SmirOp], context: &mut SmirContext) -> Result<u32, BlockR
             }
             // ICINVA is available to all privilege levels.
             OpKind::HexagonSystem(
-                crate::isa::hexagon::decode::SystemOperation::InvalidateAddress { .. },
+                rax_model_hexagon::decode::SystemOperation::InvalidateAddress { .. },
             ) => {}
             // Check the whole packet before issuing any operation. Both
             // flat User and Comet Guest lack monitor privilege.
             OpKind::HexagonSystem(_) | OpKind::HexagonSupervisor(_) if !matches!(&context.arch_regs, ArchRegState::Hexagon(h) if h.hardware.as_deref().is_some_and(|hw| hw.monitor())) =>
             {
                 return Err(BlockResult::Exit(ExitReason::Interrupt {
-                    vector: crate::isa::hexagon::decode::SUPERVISOR_PRIVILEGE,
+                    vector: rax_model_hexagon::decode::SUPERVISOR_PRIVILEGE,
                 }));
             }
-            OpKind::HexagonSystem(crate::isa::hexagon::decode::SystemOperation::Tlb(op)) => {
+            OpKind::HexagonSystem(rax_model_hexagon::decode::SystemOperation::Tlb(op)) => {
                 if let ArchRegState::Hexagon(h) = &mut context.arch_regs
                     && h.hardware
                         .as_deref_mut()
@@ -502,7 +502,7 @@ impl SmirInterpreter {
                 }
                 _ if count_writes != [false; 2]
                     && op.kind.hexagon_clock_profile().is_some_and(|profile| {
-                        profile != crate::isa::hexagon::clocks::Profile::CycleAndTimer
+                        profile != rax_model_hexagon::clocks::Profile::CycleAndTimer
                     }) =>
                 {
                     return BlockResult::Exit(ExitReason::Unsupported {
@@ -755,7 +755,7 @@ impl SmirInterpreter {
                             .expect("validated frame check")
                             .restore(context);
                         return BlockResult::Exit(ExitReason::Interrupt {
-                            vector: crate::isa::hexagon::decode::frames::FRAME_OVERFLOW,
+                            vector: rax_model_hexagon::decode::frames::FRAME_OVERFLOW,
                         });
                     }
                     continue;
@@ -771,8 +771,8 @@ impl SmirInterpreter {
                     continue;
                 }
                 OpKind::HexagonSystem(operation) => {
-                    use crate::isa::hexagon::decode::{SystemOperation, physical_word_address};
-                    use crate::isa::hexagon::hardware::icache::Change;
+                    use rax_model_hexagon::decode::{SystemOperation, physical_word_address};
+                    use rax_model_hexagon::hardware::icache::Change;
                     match operation {
                         SystemOperation::MemoryCopy {
                             destination,
@@ -1207,10 +1207,10 @@ impl SmirInterpreter {
                             profile,
                             &mut h.upcycle,
                             &mut h.utimer,
-                            crate::isa::hexagon::clocks::PACKET_CYCLES,
+                            rax_model_hexagon::clocks::PACKET_CYCLES,
                         );
                     }
-                    if profile == crate::isa::hexagon::clocks::Profile::CycleAndTimer {
+                    if profile == rax_model_hexagon::clocks::Profile::CycleAndTimer {
                         let fp_trap = floating_point && fp::trap_pending(h.usr, h.fp_trap_enables);
                         let hw = entry.hardware.as_deref();
                         let counter = counters::Policy::new(

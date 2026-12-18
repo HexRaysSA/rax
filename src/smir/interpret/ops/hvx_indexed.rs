@@ -1,10 +1,10 @@
 //! Resolve packet-entry HVX sources once and stage the enabled memory spans.
-use crate::isa::hexagon::indexed::{Indexed, Line, Region, VMEM_ADDRESS_ERROR};
 use crate::smir::interpret::SmirInterpreter;
 use crate::smir::ir::context::{ExitReason, SmirContext};
 use crate::smir::ir::memory::{MemoryError, SmirMemory};
 use crate::smir::ir::ops::{HvxIndexedAccess, HvxIndexedOp, HvxOffsets};
 use crate::smir::ir::types::VReg;
+use rax_model_hexagon::indexed::{Indexed, Line, Region, VMEM_ADDRESS_ERROR};
 
 fn line(ctx: &SmirContext, reg: VReg) -> Line {
     let words = SmirInterpreter::read_vec(ctx, reg);

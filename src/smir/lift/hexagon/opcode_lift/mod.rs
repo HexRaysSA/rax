@@ -4,10 +4,10 @@
 //! family emits nothing. Only a complete miss reports an unsupported opcode.
 
 use super::HexagonLifter;
-use crate::isa::hexagon::opcode::{DecodedOp, opcode_name};
 use crate::smir::ir::ops::{OpKind, SmirOp};
 use crate::smir::ir::types::{GuestAddr, OpId, VReg};
 use crate::smir::lift::{LiftContext, LiftError};
+use rax_model_hexagon::opcode::{DecodedOp, opcode_name};
 
 mod comparison;
 mod complex;
@@ -61,7 +61,7 @@ impl HexagonLifter {
         ctx: &mut LiftContext,
         op_id: &mut u16,
     ) -> Result<Vec<SmirOp>, LiftError> {
-        crate::isa::hexagon::decode::check_opcode(dop, self.isa).map_err(|why| {
+        rax_model_hexagon::decode::check_opcode(dop, self.isa).map_err(|why| {
             LiftError::Unsupported {
                 addr,
                 mnemonic: why.to_string(),

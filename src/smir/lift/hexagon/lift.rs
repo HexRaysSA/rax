@@ -1,9 +1,6 @@
 //! Lift decoded Hexagon instructions and delegate generated opcodes.
 
 use super::HexagonLifter;
-use crate::isa::hexagon::decode::{
-    AddrMode, CmpKind, DecodedInsn, ExtendKind, MemOpKind, MemOpSrc, MemWidth as HexMemWidth,
-};
 use crate::smir::ir::flags::FlagUpdate;
 use crate::smir::ir::ops::{OpKind, SmirOp};
 use crate::smir::ir::types::{
@@ -11,6 +8,9 @@ use crate::smir::ir::types::{
     SignExtend, SrcOperand,
 };
 use crate::smir::lift::{ControlFlow, LiftContext, LiftError};
+use rax_model_hexagon::decode::{
+    AddrMode, CmpKind, DecodedInsn, ExtendKind, MemOpKind, MemOpSrc, MemWidth as HexMemWidth,
+};
 
 impl HexagonLifter {
     /// Lift a single Hexagon instruction to SMIR operations
@@ -346,7 +346,7 @@ impl HexagonLifter {
             DecodedInsn::Combine { dst, high, low } => {
                 // Combine two 32-bit values into a 64-bit pair (stored in Rdd)
                 // This maps to a pair of registers Rd:Rd+1
-                use crate::isa::hexagon::decode::CombineOperand;
+                use rax_model_hexagon::decode::CombineOperand;
 
                 let high_val = match high {
                     CombineOperand::Reg(r) => SrcOperand::Reg(self.combine_high(
@@ -1294,7 +1294,7 @@ impl HexagonLifter {
                 src_high,
                 amount,
             } => {
-                use crate::isa::hexagon::decode::SpliceAmount;
+                use rax_model_hexagon::decode::SpliceAmount;
                 let rss_even = *src_low & !1;
                 let rtt_even = *src_high & !1;
                 let dst_even = *dst & !1;
@@ -1628,7 +1628,7 @@ impl HexagonLifter {
                 // Compute the compare RESULT (1 if the compare holds, else 0) into
                 // `result`.
                 let result = ctx.alloc_vreg();
-                use crate::isa::hexagon::decode::CmpJumpKind;
+                use rax_model_hexagon::decode::CmpJumpKind;
                 match kind {
                     CmpJumpKind::TstBit0 => {
                         // result = (Rs & 1) != 0.
@@ -1763,7 +1763,7 @@ impl HexagonLifter {
             // `Rd = <Rs | #u6> ; jump #r`: write Rd unconditionally, then take the
             // PC-relative branch.
             DecodedInsn::JumpSet { dst, value, offset } => {
-                use crate::isa::hexagon::decode::JumpSetSrc;
+                use rax_model_hexagon::decode::JumpSetSrc;
                 let src = match value {
                     JumpSetSrc::Reg(reg) => SrcOperand::Reg(self.hex_reg(*reg)),
                     JumpSetSrc::Imm(imm) => SrcOperand::Imm(*imm as i64),

@@ -3,8 +3,8 @@
 //! newly accepted instruction compensates for another falling back.
 use super::*;
 use crate::config::HexagonIsa::{self, *};
-use crate::isa::hexagon::decode::decode_duplex;
-use crate::isa::hexagon::opcode::{Encoding, Opcode};
+use rax_model_hexagon::decode::decode_duplex;
+use rax_model_hexagon::opcode::{Encoding, Opcode};
 use std::collections::BTreeMap;
 
 const PROFILES: [(HexagonIsa, u16, usize); 10] = [

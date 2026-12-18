@@ -2,7 +2,7 @@
 //! faults until rollback, and overlapping matches until retirement.
 use super::*;
 use crate::error::MemoryAccessKind;
-use crate::isa::hexagon::HexagonHardware;
+use rax_model_hexagon::HexagonHardware;
 use std::cell::Cell;
 
 #[derive(Default)]
@@ -40,7 +40,7 @@ impl Translation {
             MemoryError::PageFault {
                 addr,
                 write: access == MemoryAccessKind::Write,
-                user: force_user || hw.privilege() == crate::isa::hexagon::HexagonPrivilege::User,
+                user: force_user || hw.privilege() == rax_model_hexagon::HexagonPrivilege::User,
             }
         };
         if !hw.mmu_enabled() {
@@ -59,7 +59,7 @@ impl Translation {
                 self.pc,
                 target,
                 if force_user {
-                    crate::isa::hexagon::HexagonPrivilege::User
+                    rax_model_hexagon::HexagonPrivilege::User
                 } else {
                     hw.privilege()
                 },
@@ -84,7 +84,7 @@ pub(super) fn interrupt(context: &mut SmirContext) -> Option<BlockResult> {
         return None;
     };
     let hw = h.hardware.as_deref_mut()?;
-    use crate::isa::hexagon::hardware::LockPoll;
+    use rax_model_hexagon::hardware::LockPoll;
     match hw.poll_lock() {
         LockPoll::Waiting => return Some(BlockResult::Exit(ExitReason::Halt)),
         LockPoll::Vector(target) => {
@@ -110,10 +110,10 @@ pub(super) fn interrupt(context: &mut SmirContext) -> Option<BlockResult> {
 
 pub(super) fn thread(
     context: &mut SmirContext,
-    (command, mask): (crate::isa::hexagon::decode::ThreadCommand, Option<u32>),
+    (command, mask): (rax_model_hexagon::decode::ThreadCommand, Option<u32>),
     multiple: bool,
 ) -> Option<BlockResult> {
-    use crate::isa::hexagon::decode::ThreadCommand;
+    use rax_model_hexagon::decode::ThreadCommand;
     if multiple && !matches!(command, ThreadCommand::Start | ThreadCommand::Nmi) {
         return None;
     }
@@ -231,7 +231,7 @@ impl PacketMemory<'_> {
             return Err(MemoryError::PageFault {
                 addr: at,
                 write,
-                user: hw.privilege() == crate::isa::hexagon::HexagonPrivilege::User,
+                user: hw.privilege() == rax_model_hexagon::HexagonPrivilege::User,
             });
         }
         Ok((physical, remaining.min(size)))

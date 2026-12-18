@@ -3,7 +3,7 @@
 use super::addresses::memory_address_mut;
 use super::packet_registers::{copy, register_index};
 use super::*;
-use crate::isa::hexagon::decode::{CmpJumpKind, CombineOperand};
+use rax_model_hexagon::decode::{CmpJumpKind, CombineOperand};
 
 fn map_address(address: &mut Address, frozen: &[Option<VReg>; 32]) {
     let replace = |register: &mut VReg| {

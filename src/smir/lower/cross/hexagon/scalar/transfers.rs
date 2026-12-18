@@ -282,7 +282,7 @@ impl<H: Host> Compiler<'_, H> {
 
     pub(super) fn global_range(
         &mut self,
-        command: crate::isa::hexagon::decode::L2GlobalCommand,
+        command: rax_model_hexagon::decode::L2GlobalCommand,
         [mask, compare]: [VReg; 2],
     ) -> Option<()> {
         if self.transfers.guard.is_some() || !self.transfers.boundaries.is_empty() {
@@ -329,7 +329,7 @@ impl<H: Host> Compiler<'_, H> {
 
     pub(super) fn tlb_request(
         &mut self,
-        op: crate::isa::hexagon::decode::TlbOperation<VReg>,
+        op: rax_model_hexagon::decode::TlbOperation<VReg>,
     ) -> Option<()> {
         if self.transfers.guard.is_some() || !self.transfers.boundaries.is_empty() {
             return None;

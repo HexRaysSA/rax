@@ -10,7 +10,7 @@ impl HexagonLifter {
         addr: GuestAddr,
         ctx: &mut LiftContext,
     ) -> Result<(Vec<SmirOp>, ControlFlow), LiftError> {
-        use crate::isa::hexagon::decode::{decode_duplex_extended, isa_supports_insn};
+        use rax_model_hexagon::decode::{decode_duplex_extended, isa_supports_insn};
         // Consume once before either slot is lowered. The decoded immediate
         // already includes the high bits, even for a negative addend.
         let (high, low) = decode_duplex_extended(word, self.isa, ctx.extended_imm.take())
@@ -51,7 +51,7 @@ impl HexagonLifter {
     pub(super) fn lift_duplex_clear(
         &self,
         dst: u8,
-        predicate: crate::isa::hexagon::decode::PredCond,
+        predicate: rax_model_hexagon::decode::PredCond,
         addr: GuestAddr,
         ctx: &mut LiftContext,
     ) -> (Vec<SmirOp>, ControlFlow) {
@@ -145,7 +145,7 @@ impl HexagonLifter {
         // Generate the condition from the decoded predicate, independently
         // of any selects or intermediate writes within the lowering.
         let mut enable = None;
-        let duplicate = crate::isa::hexagon::memory_access::duplicate_write(&insn);
+        let duplicate = rax_model_hexagon::memory_access::duplicate_write(&insn);
         if duplicate.is_some()
             || !final_slot
             || addr != self.packet_start_pc
@@ -158,7 +158,7 @@ impl HexagonLifter {
                 .fold(0u32, |mask, index| mask | (1 << index));
             if mask != 0 {
                 let mut prefix = Vec::new();
-                let predicate = crate::isa::hexagon::decode::scalar_write_predicate(&insn);
+                let predicate = rax_model_hexagon::decode::scalar_write_predicate(&insn);
                 if let Some(pred) = predicate {
                     let mut id = 0;
                     enable = Some(self.emit_pred_truth(

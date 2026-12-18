@@ -1,6 +1,6 @@
 //! Control and guest register transfers. PC is packet-relative and read-only.
 use super::*;
-use crate::isa::hexagon::status;
+use rax_model_hexagon::status;
 
 impl HexagonLifter {
     /// V68 Table 2-4 and p.221. Apply the scalar contract independently to
@@ -63,7 +63,7 @@ impl HexagonLifter {
             DecodedInsn::Trap1 { reg, imm } => {
                 // Preserve both register-mapped variants and the distinction from trap0.
                 push(OpKind::Swi {
-                    imm: crate::isa::hexagon::hvm::trap_word(reg, imm),
+                    imm: rax_model_hexagon::hvm::trap_word(reg, imm),
                 });
                 return Ok((ops, ControlFlow::Syscall));
             }
@@ -79,8 +79,8 @@ impl HexagonLifter {
                 |m| self.hex_mod(m),
             ))),
             DecodedInsn::SupervisorTransfer(access) => {
-                use crate::isa::hexagon::decode::SupervisorOperation;
                 use crate::smir::ir::ops::HexagonSupervisorOp::{Read, Write};
+                use rax_model_hexagon::decode::SupervisorOperation;
                 if let SupervisorOperation::SetPriority { predicate } = access.operation {
                     self.lift_selected_thread(access, self.hex_pred(predicate), ctx, push);
                     return Ok((ops, ControlFlow::Fallthrough));

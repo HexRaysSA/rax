@@ -2,7 +2,7 @@
 //! slot sees the original V and Q operands, even if a preceding instruction
 //! wrote the same architectural register. Explicit forwarding is separate.
 use super::*;
-use crate::isa::hexagon::decode::VLoadMode;
+use rax_model_hexagon::decode::VLoadMode;
 
 /// A full HVX move is 32 words. The generic VMov width tops out at 512 bits.
 /// Repeating the input of a lane OR preserves all 1024 bits without changing

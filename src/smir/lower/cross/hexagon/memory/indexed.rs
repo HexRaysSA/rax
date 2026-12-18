@@ -94,7 +94,7 @@ impl Lanes<'_> {
         &self,
         mut issue: impl FnMut(u32, std::ops::Range<usize>) -> Result<(), E>,
     ) -> Result<(), E> {
-        use crate::isa::hexagon::memory_access::vector_store_runs;
+        use rax_model_hexagon::memory_access::vector_store_runs;
         let size = if self.second.is_some() { 2 } else { 4 };
         for start in (0..128).step_by(size) {
             let enabled = (self.enabled >> start) & ((1u128 << size) - 1);

@@ -27,6 +27,12 @@ SMIR. It depends only on `rax-state`. The interpreter adds shared RAM
 access without importing SMIR or the VM. The root package adapts it to
 `VCpu`, flat SMIR memory and segmented SBPF memory.
 
+The [Hexagon model](../../crates/isa/hexagon/model/src/lib.rs) supplies packet
+rules, instruction decoding, floating point, HVX helpers, clocks and the
+Monitor and HVM state used by both execution paths. The root CPU adds the
+`HexagonCore::vcpu` constructor around the shared Monitor state. SMIR still
+uses the root core handle for multi-threaded issue.
+
 Build and test the SDK separately with `cargo test --locked -p rax-capi`.
 Both libraries use the name `rax`. The SDK imports the engine as `rax_engine`.
 

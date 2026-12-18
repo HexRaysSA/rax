@@ -4,6 +4,11 @@
 
 The Hexagon software CPU runs bare-metal programs and HVM guests on the Comet board. It models scalar instructions, packet execution, control flow, memory, floating point, and HVX vector state, with several differential suites using `qemu-hexagon` as the external reference.
 
+The [processor model](../../../crates/isa/hexagon/model/src/) owns decoding,
+packet rules, floating-point helpers and system state. The [software CPU](../../../src/isa/hexagon/)
+and [SMIR lifter](../../../src/smir/lift/hexagon/) consume the same model.
+Run `cargo test --locked -p rax-model-hexagon` for the model tests alone.
+
 ## Public ISA selector
 
 The current CLI/TOML selector accepts:
@@ -690,7 +695,7 @@ python3 tools/generators/hexagon/gen_iset.py \
     --verify-scalar-tablegen /path/to/llvm7/HexagonDepInstrInfo.td /path/to/llvm22/HexagonDepInstrInfo.td \
     --verify-hvx-tablegen /path/to/llvm22/HexagonDepInstrInfo.td \
     --out target/checked-hexagon-opcodes.rs
-cmp src/isa/hexagon/generated/opcodes.rs target/checked-hexagon-opcodes.rs
+cmp crates/isa/hexagon/model/src/generated/opcodes.rs target/checked-hexagon-opcodes.rs
 ```
 
 ### Packet issue slots
@@ -814,7 +819,7 @@ and scheduling file digests, including the V4 definitions from LLVM 7.1.0.
 ```sh
 python3 tools/generators/hexagon/gen_issue.py --llvm7 /path/to/llvm7/Hexagon \
     --llvm22 /path/to/llvm22/Hexagon --out target/checked-hexagon-issue.rs
-cmp src/isa/hexagon/generated/issue.rs target/checked-hexagon-issue.rs
+cmp crates/isa/hexagon/model/src/generated/issue.rs target/checked-hexagon-issue.rs
 ```
 
 ### User control pairs
@@ -1075,7 +1080,7 @@ in a local directory.
 
 ```sh
 python3 tools/generators/hexagon/gen_iset.py --verify-hvx-tablegen /path/to/HexagonDepInstrInfo.td --out target/hvx-opcodes.rs
-cmp src/isa/hexagon/generated/opcodes.rs target/hvx-opcodes.rs
+cmp crates/isa/hexagon/model/src/generated/opcodes.rs target/hvx-opcodes.rs
 ```
 
 ### HVX floating-point selection, conversion and arithmetic
@@ -1179,7 +1184,7 @@ RAX_HEXAGON_REQUIRE_ORACLE=1 cargo test --locked --no-default-features \
 python3 tools/generators/hexagon/gen_iset.py --verify-hvx-float \
   target/hexagon-qcom/source/target/hexagon/imported/mmvec/encode_ext.def \
   --out target/hvx-opcodes.rs
-cmp src/isa/hexagon/generated/opcodes.rs target/hvx-opcodes.rs
+cmp crates/isa/hexagon/model/src/generated/opcodes.rs target/hvx-opcodes.rs
 RAX_HEXAGON_REQUIRE_ORACLE=1 cargo test --locked --no-default-features \
   --features smir-jit --test hexagon_hvx_diff hvx_float:: -- --nocapture
 ```

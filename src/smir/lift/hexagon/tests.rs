@@ -364,7 +364,7 @@ fn predicated_postinc_imm_load_alias_commits_after_predload() {
         addr: AddrMode::PostIncImm { base: 0, offset: 4 },
         width: HexMemWidth::Word,
         sign: MemSign::Unsigned,
-        pred: Some(crate::isa::hexagon::decode::PredCond {
+        pred: Some(rax_model_hexagon::decode::PredCond {
             pred: 0,
             sense: true,
             pred_new: false,
@@ -771,7 +771,7 @@ fn store_conditional_still_lifts_as_exclusive_store() {
 #[test]
 fn hvx_all_vector_pair_fields_gate_the_same_32_registers() {
     use crate::config::HexagonIsa;
-    use crate::isa::hexagon::opcode::{ENCODINGS_BY_ICLASS, ENCODINGS_MISC, hvx_pair_fields};
+    use rax_model_hexagon::opcode::{ENCODINGS_BY_ICLASS, ENCODINGS_MISC, hvx_pair_fields};
     let mut opcodes = std::collections::BTreeSet::new();
     let mut operands = 0;
     for enc in ENCODINGS_BY_ICLASS

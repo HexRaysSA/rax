@@ -914,7 +914,7 @@ def main() -> None:
     )
     parser.add_argument(
         "--out",
-        default="src/isa/hexagon/generated/opcodes.rs",
+        default="crates/isa/hexagon/model/src/generated/opcodes.rs",
         help="Rust output path",
     )
     parser.add_argument("--force", action="store_true", help="Refetch QEMU files")

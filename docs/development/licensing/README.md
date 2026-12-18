@@ -45,7 +45,7 @@ Source and generator records for test corpora are in
 `tests/generated/manifest.toml`.
 
 The Hexagon generator reads QEMU v9.0.0 encoding definitions and attributes
-from `tools/generators/hexagon/qemu/` and writes `src/isa/hexagon/generated/opcodes.rs`.
+from `tools/generators/hexagon/qemu/` and writes `crates/isa/hexagon/model/src/generated/opcodes.rs`.
 The input headers specify GPL-2.0-or-later.
 
 ## Cargo registry packaging

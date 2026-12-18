@@ -1,10 +1,10 @@
 //! Byte-transparent HVX memory transactions. All writes still go through
 //! the packet log, including fragments selected by an old Q predicate.
-use crate::isa::hexagon::memory_access::vector_store_runs;
 use crate::smir::interpret::SmirInterpreter;
 use crate::smir::ir::context::SmirContext;
 use crate::smir::ir::memory::{MemoryError, SmirMemory};
 use crate::smir::ir::ops::{HvxAccess, HvxMemoryOp};
+use rax_model_hexagon::memory_access::vector_store_runs;
 
 impl SmirInterpreter {
     pub(super) fn hvx_memory(

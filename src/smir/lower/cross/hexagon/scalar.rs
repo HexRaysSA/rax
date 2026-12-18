@@ -2,6 +2,7 @@
 //! materialized in a cell so aliasing and old/new views follow SMIR order.
 use super::*;
 use crate::smir::ir::flags::FlagUpdate;
+use crate::smir::ir::ops::SystemOperationValidation;
 use crate::smir::ir::types::{ArchReg, HexagonReg, SrcOperand, VReg};
 use OpWidth::{W8, W16, W32, W64};
 
@@ -314,7 +315,7 @@ impl<H: Host> Compiler<'_, H> {
         use OpKind as K;
         match *op {
             K::HexagonSystem(operation) => {
-                use crate::isa::hexagon::decode::SystemOperation;
+                use rax_model_hexagon::decode::SystemOperation;
                 match operation {
                     // CPU admission stages an invalidate for successful retirement.
                     SystemOperation::Invalidate(_)

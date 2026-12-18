@@ -1,10 +1,10 @@
 //! Shifted arithmetic and scalar multiply-accumulate.
 
 use super::{OpcodeEmitter, Registers};
-use crate::isa::hexagon::opcode::Opcode;
 use crate::smir::ir::flags::FlagUpdate;
 use crate::smir::ir::ops::OpKind;
 use crate::smir::ir::types::{OpWidth, SrcOperand};
+use rax_model_hexagon::opcode::Opcode;
 
 impl OpcodeEmitter<'_> {
     pub(super) fn multiply(&mut self) -> bool {

@@ -1,8 +1,8 @@
 //! V69 pp. 494, 497 and 504. Seed results and fixups share the same
 //! extreme-operand decisions and produce a full-byte adjustment predicate.
 use super::*;
-use crate::isa::hexagon::fp::{INVSQRT_LOOKUP, RECIP_LOOKUP};
 use HexFpRecipKind::*;
+use rax_model_hexagon::fp::{INVSQRT_LOOKUP, RECIP_LOOKUP};
 
 const ONE: u64 = 0x3f80_0000;
 

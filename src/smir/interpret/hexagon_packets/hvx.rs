@@ -1,9 +1,9 @@
 //! The selected physical vector file is shared by the core. SMIR keeps
 //! V/Q values in 64-bit chunks, including only two live chunks per Q.
 use super::*;
-use crate::isa::hexagon::{HexagonHardware, hardware::hvx::Registers, opcode};
 use crate::smir::ir::context::{HexagonRegState, VecValue};
 use crate::smir::ir::types::{ArchReg, HexagonReg, VReg};
+use rax_model_hexagon::{HexagonHardware, hardware::hvx::Registers, opcode};
 
 fn vector_access(op: &SmirOp) -> bool {
     matches!(
@@ -56,7 +56,7 @@ pub(super) fn check(hw: &HexagonHardware, body: &[SmirOp]) -> Result<(), BlockRe
                         .into_iter()
                         .find(|&profile| HexagonHardware::revision(profile) == hw.read(29) as u8);
                     if !actual.is_some_and(|profile| {
-                        crate::isa::hexagon::decode::check_opcode(&op, profile).is_ok()
+                        rax_model_hexagon::decode::check_opcode(&op, profile).is_ok()
                     }) {
                         return Err(BlockResult::Exit(ExitReason::Interrupt { vector: 0x15 }));
                     }

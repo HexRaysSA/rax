@@ -2,7 +2,7 @@
 //! issuing thread, whereas DMLINK participates in the packet store log.
 use super::*;
 use crate::error::MemoryAccessKind::{Read, Write};
-use crate::isa::hexagon::{
+use rax_model_hexagon::{
     decode::SystemOperation,
     dma::{Issue, Port},
 };

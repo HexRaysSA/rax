@@ -13,7 +13,7 @@ use crate::smir::lift::{
 };
 
 // Re-use the existing Hexagon decoder types
-use crate::isa::hexagon::decode::{
+use rax_model_hexagon::decode::{
     AddrMode, CmpKind, DecodedInsn, ExtendKind, MemOpKind, MemOpSrc, MemSign,
     MemWidth as HexMemWidth, ShiftKind,
 };
@@ -45,7 +45,7 @@ impl HexagonLifter {
     }
 
     pub(crate) fn resolve_new_value_src(&self, field: u8) -> Option<u8> {
-        crate::isa::hexagon::decode::scalar_new_source(&self.packet_producers, field)
+        rax_model_hexagon::decode::scalar_new_source(&self.packet_producers, field)
     }
 
     /// Convert Hexagon predicate register to VReg

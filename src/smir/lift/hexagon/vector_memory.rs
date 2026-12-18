@@ -1,8 +1,8 @@
 //! VMEM accesses are one 128-byte operation, even when predicated. Compute
 //! the post-increment with the original base and the same scalar guard.
 use super::*;
-use crate::isa::hexagon::decode::{PredCond, VLoadMode, VectorSource};
 use crate::smir::ir::ops::{HvxAccess, HvxIndexedAccess, HvxIndexedOp, HvxMemoryOp, HvxOffsets};
+use rax_model_hexagon::decode::{PredCond, VLoadMode, VectorSource};
 
 impl HexagonLifter {
     pub(super) fn lift_vector_memory(

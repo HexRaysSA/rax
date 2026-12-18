@@ -2,9 +2,9 @@
 //! every potentially addressed thread explicit so a lifted packet is
 //! valid for any supported core count, including a one-thread board.
 use super::*;
-use crate::isa::hexagon::decode::{InterruptOperation, SupervisorTransfer};
-use crate::isa::hexagon::hardware::MAX_THREADS;
 use crate::smir::ir::ops::HexagonSupervisorOp::{Read, ReadThread, WriteInterrupt, WriteThread};
+use rax_model_hexagon::decode::{InterruptOperation, SupervisorTransfer};
+use rax_model_hexagon::hardware::MAX_THREADS;
 
 impl HexagonLifter {
     pub(super) fn lift_interrupt(

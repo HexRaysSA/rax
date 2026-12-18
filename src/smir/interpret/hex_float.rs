@@ -1,9 +1,9 @@
 //! Hexagon scalar evaluation and update of the current packet's working USR.
 
-use crate::isa::hexagon::fp::FpStatus;
 use crate::smir::ir::context::{ArchRegState, SmirContext};
 #[cfg(test)]
 use crate::smir::ir::ops::{HexFpOp, HexFpRecipKind};
+use rax_model_hexagon::fp::FpStatus;
 
 pub(crate) fn with_hexagon_fp<T>(
     ctx: &mut SmirContext,

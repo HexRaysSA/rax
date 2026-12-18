@@ -14,7 +14,7 @@ use crate::smir::lift::{
 };
 
 // Re-use the existing Hexagon decoder types
-use crate::isa::hexagon::decode::{
+use rax_model_hexagon::decode::{
     AddrMode, CmpKind, DecodedInsn, ExtendKind, MemOpKind, MemOpSrc, MemSign,
     MemWidth as HexMemWidth, ShiftKind,
 };

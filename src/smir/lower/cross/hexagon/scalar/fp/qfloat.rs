@@ -1,7 +1,7 @@
 //! Decode the signed stored fraction, restore the odd bit and retain
 //! the full exponent range of an HVX QFloat conversion (V69 HVX §4.6).
 use super::*;
-use crate::isa::hexagon::fp::qfloat::QFormat;
+use rax_model_hexagon::fp::qfloat::QFormat;
 
 fn decode(e: &Expr, raw: Value, q: QFormat) -> (Value, Value) {
     let sign_shift = 64 - q.bits();
@@ -44,8 +44,8 @@ pub(in super::super) fn to_ieee(e: &Expr, raw: Value, q: QFormat, dst: Format) -
     )
 }
 
-use crate::isa::hexagon::fp::qfloat::GUARD;
 use crate::smir::ir::ops::{HvxBinary, HvxQInputs};
+use rax_model_hexagon::fp::qfloat::GUARD;
 
 #[derive(Clone, Copy)]
 struct Operand {

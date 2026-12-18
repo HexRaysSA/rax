@@ -3,11 +3,11 @@
 use super::super::fp::convert::{vector_from_integer, vector_resize, vector_to_integer};
 use super::super::fp::qfloat::to_ieee;
 use super::*;
-use crate::isa::hexagon::fp::{
+use crate::smir::ir::ops::HvxConvertOp;
+use rax_model_hexagon::fp::{
     HALF, SINGLE,
     qfloat::{QF16, QF32},
 };
-use crate::smir::ir::ops::HvxConvertOp;
 
 impl<H: Host> Compiler<'_, H> {
     pub(super) fn vector_convert(&mut self, op: HvxConvertOp<VReg>) -> Option<()> {

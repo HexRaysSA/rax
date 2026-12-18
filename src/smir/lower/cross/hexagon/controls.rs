@@ -2,16 +2,16 @@
 //! are resolved on every entry. PKTCOUNT writes are delivered separately to
 //! the common retirement path so an increment precedes the explicit write.
 use super::*;
-use crate::isa::hexagon::decode::ThreadCommand;
 use crate::smir::ir::types::{ArchReg, HexagonReg};
+use rax_model_hexagon::decode::ThreadCommand;
 
 #[derive(Default)]
 pub(crate) struct PacketState {
-    pub(crate) guest: Option<(crate::isa::hexagon::decode::GuestTransfer, [u32; 2])>,
+    pub(crate) guest: Option<(rax_model_hexagon::decode::GuestTransfer, [u32; 2])>,
     pub(crate) return_pc: Option<u32>,
     pub(crate) thread: Option<(ThreadCommand, Option<u8>)>,
     pub(crate) selected_thread: Option<(ThreadCommand, Option<u32>)>,
-    pub(crate) supervisor: Option<crate::isa::hexagon::hardware::Transfer>,
+    pub(crate) supervisor: Option<rax_model_hexagon::hardware::Transfer>,
     pub(crate) predicates: u8,
     pub(crate) inner_end: bool,
     pub(crate) upcycle: bool,
@@ -217,7 +217,7 @@ impl Controls {
     }
 
     pub(super) fn load_supervisor(&self, state: &PacketState, frame: &mut [u64]) -> bool {
-        use crate::isa::hexagon::decode::SupervisorOperation;
+        use rax_model_hexagon::decode::SupervisorOperation;
         // Solo thread controls use one output cell for the selected
         // thread bit. The admission record must name the same mask GPR.
         if self.thread != state.thread

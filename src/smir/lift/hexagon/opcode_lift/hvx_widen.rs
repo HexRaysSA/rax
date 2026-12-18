@@ -1,9 +1,9 @@
 //! HVX widening operations, pair permutations, and saturation.
 
 use super::{OpcodeEmitter, Registers};
-use crate::isa::hexagon::opcode::Opcode;
 use crate::smir::ir::ops::OpKind;
 use crate::smir::ir::types::{ShiftOp, SrcOperand, VLaneOp, VecCmpCond, VecElementType, VecWidth};
+use rax_model_hexagon::opcode::Opcode;
 
 impl OpcodeEmitter<'_> {
     pub(super) fn hvx_widen(&mut self) -> bool {

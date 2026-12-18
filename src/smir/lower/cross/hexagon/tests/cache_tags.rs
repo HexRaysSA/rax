@@ -1,5 +1,5 @@
 use super::*;
-use crate::isa::hexagon::decode::{
+use rax_model_hexagon::decode::{
     SystemOperation, TagAction::*, TagArray::*, TagCommand, TagOperation,
 };
 
@@ -83,7 +83,7 @@ fn cache_group_admission_checks_the_encoded_packet_and_exact_operands() {
 
 #[test]
 fn global_l2_ranges_require_an_encoded_pair_and_solo_packet() {
-    use crate::isa::hexagon::decode::L2GlobalCommand as Command;
+    use rax_model_hexagon::decode::L2GlobalCommand as Command;
     for command in [Command::Unlock, Command::Clean, Command::CleanInvalidate] {
         for (pages, ok) in [
             (None, true),
@@ -136,7 +136,7 @@ fn l2_address_requires_a_gpr_and_optional_late_predicate() {
 
 #[test]
 fn dma_configuration_boundaries_fail_closed_on_invalid_shapes() {
-    use crate::isa::hexagon::decode::{DmaCommand::*, DmaOperation};
+    use rax_model_hexagon::decode::{DmaCommand::*, DmaOperation};
     for (command, expected) in [
         (ReadConfig, (Some(r(5)), None, Some(r(7)))),
         (WriteConfig, (Some(r(5)), Some(r(6)), None)),

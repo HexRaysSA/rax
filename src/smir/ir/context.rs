@@ -19,7 +19,7 @@ pub enum ExitReason {
     /// A guest translation fault or an invalid logical HVM descriptor.
     HexagonHvmFault {
         pc: GuestAddr,
-        fault: crate::isa::hexagon::HexagonHvmFault,
+        fault: rax_model_hexagon::HexagonHvmFault,
     },
     /// Exact AArch64 CPU fault before retirement; no inferred generic syndrome.
     Aarch64Fault {
@@ -835,15 +835,15 @@ pub struct HexagonRegState {
     /// Host-controlled ISDB enable. A guest BRKPT is inert by default.
     pub isdb_enabled: bool,
     /// Host destinations and ETM permission for this guest thread.
-    pub trace_ports: crate::isa::hexagon::HexagonTracePorts,
+    pub trace_ports: rax_model_hexagon::HexagonTracePorts,
     /// Guest mode is opt-in. The ordinary Hexagon interpreter uses flat memory.
-    pub hvm: Option<crate::isa::hexagon::HexagonHvm>,
+    pub hvm: Option<rax_model_hexagon::HexagonHvm>,
     /// Hardware Monitor state and virtualized HVM state are mutually exclusive.
-    pub hardware: Option<Box<crate::isa::hexagon::HexagonHardware>>,
+    pub hardware: Option<Box<rax_model_hexagon::HexagonHardware>>,
     /// Optional shared Monitor processor, paired with a hardware thread file.
     pub core: Option<crate::isa::hexagon::HexagonCore>,
     /// The DMA engine belongs to this Hexagon thread.
-    pub dma: crate::isa::hexagon::HexagonDma,
+    pub dma: rax_model_hexagon::HexagonDma,
     /// General purpose registers R0-R31
     pub r: [u32; 32],
     /// Predicate registers P0-P3 (full 8-bit value: 0x00/0xff for scalar
@@ -862,7 +862,7 @@ pub struct HexagonRegState {
     pub packet_count: u64,
     pub upcycle: u64,
     pub utimer: u64,
-    pub clocks: crate::isa::hexagon::HexagonClockControls,
+    pub clocks: rax_model_hexagon::HexagonClockControls,
     /// None selects flat/Comet defaults for User accesses to C19:18.
     pub user_packet_count_access: Option<bool>,
     /// Global pointer
@@ -1201,7 +1201,7 @@ impl SmirContext {
                 HexagonReg::FrameLimit => hex.frame_limit as u64,
                 HexagonReg::FrameKey => hex.frame_key as u64,
                 HexagonReg::PktCountLo | HexagonReg::PktCountHi => {
-                    if !crate::isa::hexagon::counters::Policy::new(
+                    if !rax_model_hexagon::counters::Policy::new(
                         hex.hvm.as_ref(),
                         hex.hardware.as_deref(),
                         hex.user_packet_count_access,

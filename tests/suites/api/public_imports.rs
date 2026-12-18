@@ -21,6 +21,22 @@ fn register_imports_share_the_engine_types() {
 }
 
 #[test]
+fn hexagon_execution_uses_the_shared_packet_and_processor_types() {
+    use rax::config::{Endianness, HexagonIsa};
+    use rax::isa::hexagon::{HexagonCore, HexagonHardware, decode};
+
+    same_type::<Endianness, rax_core::guest::Endianness>();
+    same_type::<HexagonIsa, rax_core::guest::HexagonIsa>();
+    same_type::<decode::DecodedInsn, rax_model_hexagon::decode::DecodedInsn>();
+    same_type::<HexagonHardware, rax_model_hexagon::HexagonHardware>();
+
+    let core = HexagonCore::new(HexagonIsa::V68, 2).unwrap();
+    assert_eq!(HexagonCore::thread_count(&core), 2);
+    assert!(core.hardware(1).is_ok());
+    assert!(core.hardware(2).is_err());
+}
+
+#[test]
 fn ebpf_paths_share_the_direct_cpu_and_instruction_model() {
     use rax::backend::emulator::ebpf as emulator;
     use rax::isa::ebpf;

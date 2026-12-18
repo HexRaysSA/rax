@@ -1,10 +1,10 @@
 //! Floating-point comparisons, conversions and arithmetic.
 
 use super::{OpcodeEmitter, Registers};
-use crate::isa::hexagon::opcode::Opcode;
 use crate::smir::ir::flags::FlagUpdate;
 use crate::smir::ir::ops::{HexDfOp, HexFpOp, HexFpRecipKind, OpKind};
 use crate::smir::ir::types::{Condition, OpWidth, SrcOperand};
+use rax_model_hexagon::opcode::Opcode;
 
 impl OpcodeEmitter<'_> {
     pub(super) fn floating(&mut self) -> bool {

@@ -1,7 +1,7 @@
 //! Scalar alignment checks before instruction-side register or memory effects.
 
 use super::*;
-use crate::isa::hexagon::memory_access::scalar_memory_access;
+use rax_model_hexagon::memory_access::scalar_memory_access;
 
 impl HexagonLifter {
     pub(super) fn alignment_prefix(

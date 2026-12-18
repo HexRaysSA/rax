@@ -98,6 +98,22 @@ remain available. The following source paths were relative to `src/isa/ebpf/`.
 
 The shared `Endian` type moved from `src/smir/ir/types.rs` to `crates/state/src/lib.rs`.
 
+## Hexagon
+
+The following paths were relative to `src/isa/hexagon/`. Model paths are
+relative to `crates/isa/hexagon/model/src/`.
+
+| Former path | Model path |
+|---|---|
+| `decode.rs`, `decode/packet.rs`, `opcode.rs` | `decode/mod.rs`, `decode/packet/mod.rs`, `opcode/mod.rs` |
+| `hardware.rs`, `hardware/{icache,tlb}.rs`, `dma.rs` | `hardware/mod.rs`, `hardware/{icache,tlb}/mod.rs`, `dma/mod.rs` |
+| Other files in `decode/`, `opcode/`, `dma/`, `hardware/`, `hvm/`, `fp/` and `generated/` | Same relative paths |
+| `clocks.rs`, `counters.rs`, `indexed.rs`, `memory_access.rs`, `status.rs`, `trace.rs` | Same filenames |
+
+The CPU and instruction handlers remain in `src/isa/hexagon/`. The public
+configuration imports for `Endianness` and `HexagonIsa` now refer to
+`crates/core/src/guest.rs`.
+
 ## x86-64 CPU
 
 Paths below are relative to `src/isa/x86_64/`. The public CPU type remains

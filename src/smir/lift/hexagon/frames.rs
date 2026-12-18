@@ -2,7 +2,7 @@
 //! stack address. Raw allocation writes Rx. Deallocation always writes SP.
 
 use super::*;
-use crate::isa::hexagon::decode::frames::has_frame_registers;
+use rax_model_hexagon::decode::frames::has_frame_registers;
 
 impl HexagonLifter {
     /// Allocation and deallocation use the same XOR. The low FP word

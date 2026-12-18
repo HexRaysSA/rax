@@ -2,10 +2,10 @@
 //! coverage of the imported encodings, not numerical correctness.
 use super::{HexagonLifter, LiftContext, LiftError, SmirLifter, SourceArch};
 use crate::config::HexagonIsa;
-use crate::isa::hexagon::decode::{
+use rax_model_hexagon::decode::{
     DecodedInsn, new_predicate_source, packet_word, predicate_producer, scalar_new_field,
 };
-use crate::isa::hexagon::opcode::{
+use rax_model_hexagon::opcode::{
     self, ENCODINGS_BY_ICLASS, ENCODINGS_MISC, EncClass, Encoding, Opcode,
 };
 
@@ -23,8 +23,10 @@ fn packet(enc: &Encoding, isa: HexagonIsa) -> Result<Vec<u32>, String> {
         return Ok(vec![enc.value | 0x4000, 0x7800_c000]); // R0=##0
     }
 
-    let prefix =
-        opcode::extension_field(enc.opcode).and_then(|(_, mandatory)| mandatory.then_some(0));
+    let prefix = enc
+        .opcode
+        .extension_field()
+        .and_then(|(_, mandatory)| mandatory.then_some(0));
     // Use the canonical operands to discover dependencies before setting
     // the encoded instruction distance. Unavailable revisions must go
     // through the real lifting entry point for their rejection reason.

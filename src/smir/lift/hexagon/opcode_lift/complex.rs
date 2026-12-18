@@ -1,10 +1,10 @@
 //! Complex multiply, indexed reductions, pair bitfields and polynomial products.
 
 use super::{OpcodeEmitter, Registers};
-use crate::isa::hexagon::opcode::Opcode;
 use crate::smir::ir::flags::FlagUpdate;
 use crate::smir::ir::ops::OpKind;
 use crate::smir::ir::types::{Condition, OpWidth, SrcOperand, VReg};
+use rax_model_hexagon::opcode::Opcode;
 
 impl OpcodeEmitter<'_> {
     pub(super) fn complex(&mut self) -> bool {

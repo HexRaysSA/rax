@@ -15,6 +15,8 @@ mod hexagon_claims;
 mod hexagon_supervisor;
 pub use hexagon_claims::HexagonVectorClaim;
 pub use hexagon_supervisor::HexagonSupervisorOp;
+mod hexagon_system;
+pub(crate) use hexagon_system::SystemOperationValidation;
 mod hvx_indexed;
 mod hvx_memory;
 mod hvx_products;
@@ -1271,7 +1273,7 @@ pub enum OpKind {
     HexagonBreak,
     /// Send packet-entry GPR values to the connected trace port once at
     /// retirement. A precise fault cancels the observation.
-    HexagonTrace(crate::isa::hexagon::HexagonTraceInstruction),
+    HexagonTrace(rax_model_hexagon::HexagonTraceInstruction),
     /// Compare the new 32-bit stack address with packet-entry C16 after
     /// validating the frame store. Unsigned sp < limit cancels the packet
     /// with precise exception 0x27. No register or flag writes.
@@ -1287,7 +1289,7 @@ pub enum OpKind {
     /// One solo system operation. ICINVA is unprivileged and checks
     /// translation without a data read. Physical loads bypass translation,
     /// have a 36-bit address and always clear the two low address bits.
-    HexagonSystem(crate::isa::hexagon::decode::SystemOperation<VReg>),
+    HexagonSystem(rax_model_hexagon::decode::SystemOperation<VReg>),
 
     /// One 32-bit half of a hardware or HVM G4 access. Privilege checks
     /// apply even to dead reads. Both halves retire with the packet. Only
@@ -4682,7 +4684,7 @@ pub enum OpKind {
     Breakpoint,
 }
 
-pub use crate::isa::hexagon::fp::{
+pub use rax_model_hexagon::fp::{
     HexDfOp, HexFpOp, HexFpRecipKind, HvxArithmeticOp, HvxBinary, HvxConvertOp, HvxQFloat,
     HvxQInputs,
 };

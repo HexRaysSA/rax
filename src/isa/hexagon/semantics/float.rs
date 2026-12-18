@@ -2,7 +2,7 @@
 
 use super::{SemCtx, fld};
 use crate::isa::hexagon::fp::{FpStatus, HexDfOp, HexFpOp, HexFpRecipKind};
-use crate::isa::hexagon::opcode::{DecodedOp, Opcode, is_fp_operation};
+use crate::isa::hexagon::opcode::{DecodedOp, Opcode};
 
 pub fn exec(op: Opcode, d: &DecodedOp, ctx: &mut SemCtx, packet_fp: &mut bool) -> bool {
     let mut status = FpStatus::new(ctx.regs.usr());
@@ -125,7 +125,7 @@ pub fn exec(op: Opcode, d: &DecodedOp, ctx: &mut SemCtx, packet_fp: &mut bool) -
         }
         _ => return false,
     }
-    *packet_fp |= is_fp_operation(op);
+    *packet_fp |= op.is_fp_operation();
     ctx.usr_or |= status.flags;
     true
 }

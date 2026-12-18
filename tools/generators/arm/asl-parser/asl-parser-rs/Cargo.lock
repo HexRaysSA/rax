@@ -1317,6 +1317,7 @@ dependencies = [
  "rax-isa-ebpf",
  "rax-memory",
  "rax-model-ebpf",
+ "rax-model-hexagon",
  "rax-state",
  "roxmltree",
  "serde",
@@ -1382,6 +1383,17 @@ name = "rax-model-ebpf"
 version = "0.1.0"
 dependencies = [
  "rax-state",
+]
+
+[[package]]
+name = "rax-model-hexagon"
+version = "0.1.0"
+dependencies = [
+ "rax-core",
+ "rax-devices",
+ "rax-state",
+ "serde",
+ "vm-memory",
 ]
 
 [[package]]

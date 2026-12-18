@@ -3,12 +3,12 @@
 //! result. Use the same binary formats and USR assignments as the CPU.
 use super::expression::{Expr, Value};
 use super::*;
-use crate::isa::hexagon::fp::{
-    DOUBLE, Format, HALF, SINGLE, USR_FPDBZF, USR_FPINPF, USR_FPINVF, USR_FPOVFF, USR_FPUNFF,
-};
 use crate::smir::ir::ops::{HexDfOp, HexFpOp, HexFpRecipKind};
 use Condition::{Eq, Ne, Sge, Sgt, Sle, Slt, Uge, Ugt, Ule, Ult};
 use HexFpOp::*;
+use rax_model_hexagon::fp::{
+    DOUBLE, Format, HALF, SINGLE, USR_FPDBZF, USR_FPINPF, USR_FPINVF, USR_FPOVFF, USR_FPUNFF,
+};
 
 mod arithmetic;
 mod compare;

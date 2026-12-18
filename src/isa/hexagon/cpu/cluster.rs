@@ -2,9 +2,41 @@
 //! snapshot and updates the shared file under the same lock. Suspension
 //! releases the lock, retaining the already admitted private operands.
 use super::*;
-use crate::isa::hexagon::HexagonCore;
+use rax_model_hexagon::HexagonCore as SharedCore;
+
+/// A Monitor core that can create execution contexts on the shared processor.
+#[derive(Clone, Debug)]
+pub struct HexagonCore(SharedCore);
+
+impl std::ops::Deref for HexagonCore {
+    type Target = SharedCore;
+
+    fn deref(&self) -> &Self::Target {
+        &self.0
+    }
+}
 
 impl HexagonCore {
+    pub fn new(isa: HexagonIsa, count: u8) -> Result<Self> {
+        SharedCore::new(isa, count).map(Self)
+    }
+
+    pub fn maximum_threads(isa: HexagonIsa) -> u8 {
+        SharedCore::maximum_threads(isa)
+    }
+
+    pub fn thread_count(&self) -> u8 {
+        self.0.thread_count()
+    }
+
+    pub fn hardware(&self, id: u32) -> Result<Box<rax_model_hexagon::HexagonHardware>> {
+        self.0.hardware(id)
+    }
+
+    pub(super) fn detached(&self, local: &rax_model_hexagon::HexagonHardware) -> Result<Self> {
+        self.0.detached(local).map(Self)
+    }
+
     /// Create a Monitor thread. The caller supplies one shared RAM map,
     /// and one distinct identifier in 0..thread_count() per context.
     /// A missing board VTCM bank is allocated once for the core. Map the

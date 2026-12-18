@@ -2,9 +2,9 @@
 
 use super::super::PendingHist;
 use super::{OpcodeEmitter, Registers};
-use crate::isa::hexagon::opcode::Opcode;
 use crate::smir::ir::ops::OpKind;
 use crate::smir::ir::types::{SrcOperand, VLaneOp, VecElementType, VecWidth};
+use rax_model_hexagon::opcode::Opcode;
 
 impl OpcodeEmitter<'_> {
     pub(super) fn hvx_products(&mut self) -> bool {

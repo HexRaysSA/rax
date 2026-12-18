@@ -21,6 +21,10 @@ or [direct CPU](../crates/isa/ebpf/src/cpu.rs). The local `isa/ebpf/` module
 owns SMIR memory integration and compatibility imports. The `VCpu` adapter
 lives in [backend/emulator/ebpf.rs](backend/emulator/ebpf.rs).
 
+Hexagon splits [packet and processor models](../crates/isa/hexagon/model/src/lib.rs)
+from [CPU execution](isa/hexagon/cpu.rs). Both the CPU and SMIR consume the
+model's decoder and packet rules.
+
 The source tree is organized by responsibility rather than by historical
 implementation path:
 

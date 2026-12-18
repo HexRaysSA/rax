@@ -1326,7 +1326,7 @@ mod transfers;
 
 #[test]
 fn monitor_native_admission_requires_solo_and_real_physical_load_gprs() {
-    use crate::isa::hexagon::decode::{Cache, SystemOperation::*};
+    use rax_model_hexagon::decode::{Cache, SystemOperation::*};
     let read = |dst, low, high| K::HexagonSystem(PhysicalLoad { dst, low, high });
     for op in [
         read(r(0), r(31), r(0)),
@@ -1357,7 +1357,7 @@ fn monitor_native_admission_requires_solo_and_real_physical_load_gprs() {
 
 #[test]
 fn tlb_admission_validates_pairs_and_rejects_malformed_commands() {
-    use crate::isa::hexagon::decode::{SystemOperation, TlbCommand, TlbOperation};
+    use rax_model_hexagon::decode::{SystemOperation, TlbCommand, TlbOperation};
     let read = TlbOperation {
         command: TlbCommand::Read,
         argument: Some(r(0)),
@@ -1425,7 +1425,7 @@ fn tlb_admission_validates_pairs_and_rejects_malformed_commands() {
 
 #[test]
 fn instruction_cache_commands_require_exact_inputs_and_outputs() {
-    use crate::isa::hexagon::decode::{IcacheCommand::*, IcacheOperation, SystemOperation};
+    use rax_model_hexagon::decode::{IcacheCommand::*, IcacheOperation, SystemOperation};
     for command in [ReadTag, ReadData, WriteTag, WriteData, InvalidateIndex] {
         for index in [r(31), r(32), VReg::imm(0)] {
             for dst in [None, Some(r(31)), Some(r(32))] {

@@ -1,6 +1,7 @@
 mod alignment;
 mod atomic;
 mod cluster;
+pub use cluster::HexagonCore;
 mod copy;
 mod debugger;
 mod destinations;

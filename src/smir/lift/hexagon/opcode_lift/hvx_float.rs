@@ -2,11 +2,11 @@
 //! scalar exception state or temporary architectural Q register is involved.
 use super::super::packet_vectors::vector_copy;
 use super::OpcodeEmitter;
-use crate::isa::hexagon::opcode::hvx_float::{Action, Combine, FloatLane};
 use crate::smir::ir::ops::{HvxArithmeticOp, HvxConvertOp, OpKind};
 use crate::smir::ir::types::{
     OpWidth, ShiftOp, SrcOperand, VLaneOp, VReg, VecCmpCond, VecElementType,
 };
+use rax_model_hexagon::opcode::hvx_float::{Action, Combine, FloatLane};
 
 impl OpcodeEmitter<'_> {
     pub(super) fn hvx_float(&mut self) -> bool {

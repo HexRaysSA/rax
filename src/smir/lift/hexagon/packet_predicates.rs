@@ -1,9 +1,7 @@
 //! Packet-old predicate inputs and auto-AND outputs (V68 sections 3.3.1/6.1.3).
 
 use super::*;
-use crate::isa::hexagon::decode::{
-    new_predicate_source, predicate_producer, scalar_write_predicate,
-};
+use rax_model_hexagon::decode::{new_predicate_source, predicate_producer, scalar_write_predicate};
 
 #[derive(Default)]
 pub(super) struct PacketPredicates {
@@ -61,7 +59,7 @@ impl PacketPredicates {
         // belong around this operation (including a solo system packet).
         if matches!(
             insn,
-            DecodedInsn::System(crate::isa::hexagon::decode::SystemOperation::L2Address { .. })
+            DecodedInsn::System(rax_model_hexagon::decode::SystemOperation::L2Address { .. })
         ) {
             return Ok(operations);
         }
@@ -100,8 +98,7 @@ impl PacketPredicates {
                     ordinary[index] = true;
                 }
             }
-            for &field in crate::isa::hexagon::opcode::scalar_predicate_data_fields(decoded.opcode)
-            {
+            for &field in rax_model_hexagon::opcode::scalar_predicate_data_fields(decoded.opcode) {
                 if let Some(input) = decoded.field(field)
                     && let Some(slot) = ordinary.get_mut(input.value as usize)
                 {

@@ -129,7 +129,7 @@ using a **Dekker pair** per 4 KiB page hash bucket:
   - **RISC-V**: Full SBI v2.0 (`src/backend/emulator/riscv/sbi.rs`) supporting
     `BASE`, `TIME`, `sPI`, `RFENCE`, `HSM`, and `SRST` with CLINT MSIP/MTIMECMP
     and cross-hart kicks.
-  - **Hexagon**: Multi-VP `HvmCluster` (`src/isa/hexagon/hvm/cluster.rs`) with
+  - **Hexagon**: Multi-VP `HvmCluster` (`crates/isa/hexagon/model/src/hvm/cluster.rs`) with
     `START`/`STOP`/`YIELD`/`RESUME` and per-VP atomic state.
 - **Concurrent Buses & Async DMA (`crates/devices/src/{interconnect,support,storage}/`)**:
   - `IoBus` and `MmioBus` dispatch `&self` reads/writes under a `RwLock` read

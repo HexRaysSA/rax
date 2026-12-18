@@ -5,7 +5,6 @@
 //! Only the complete result of the Hexagon lifter enters this target gate.
 //! The generic hot-block gate deliberately rejects packet operations.
 use crate::config::HexagonIsa;
-use crate::isa::hexagon::clocks::Profile;
 use crate::smir::HexagonLifter;
 use crate::smir::ir::ops::{OpKind, SmirOp};
 use crate::smir::ir::types::VReg;
@@ -15,6 +14,7 @@ use crate::smir::lift::{ControlFlow, LiftContext, SmirLifter};
 use crate::smir::lower::{CodeBuffer, runtime::ExecMem};
 use crate::smir::optimize::{OptLevel, optimize_function};
 use crate::vm::vcpu::HexagonRegisters;
+use rax_model_hexagon::clocks::Profile;
 
 #[cfg(any(test, target_arch = "aarch64"))]
 mod aarch64;
@@ -44,7 +44,7 @@ const SCRATCH: usize = P3_SELECTED + 1;
 const FRAME_FAULT: usize = memory::VALUE + 1;
 const SYSTEM_IN: usize = FRAME_FAULT + 1;
 // Slot 3 owns either a register pair or one cell per hardware thread.
-const MAX_THREADS: usize = crate::isa::hexagon::hardware::MAX_THREADS;
+const MAX_THREADS: usize = rax_model_hexagon::hardware::MAX_THREADS;
 const SYSTEM_OUT: usize = SYSTEM_IN + MAX_THREADS;
 const RETURN_PC: usize = SYSTEM_OUT + MAX_THREADS;
 const FIRST_TEMP: usize = RETURN_PC + 1;

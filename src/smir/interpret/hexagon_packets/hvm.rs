@@ -2,8 +2,8 @@
 //! witnesses. The logical backing alone receives the committed write list.
 use super::*;
 use crate::error::MemoryAccessKind::{self, Fetch, Read, Write};
-use crate::isa::hexagon::hvm::events::{CallError, Event, Resume};
-use crate::isa::hexagon::{HexagonHvm, HexagonHvmFault};
+use rax_model_hexagon::hvm::events::{CallError, Event, Resume};
+use rax_model_hexagon::{HexagonHvm, HexagonHvmFault};
 
 #[derive(Clone, Copy)]
 pub(super) enum WalkFailure {
@@ -131,7 +131,7 @@ impl PacketMemory<'_> {
     }
 
     pub(super) fn check_icinva(&self, pc: GuestAddr, address: u32) -> Result<bool, ExitReason> {
-        use crate::isa::hexagon::memory_access::icinva_fault;
+        use rax_model_hexagon::memory_access::icinva_fault;
         // Walk descriptors, without fetching a byte or probing the target device.
         let hit = if self.hardware.enabled() {
             self.hardware
@@ -218,7 +218,7 @@ impl PacketMemory<'_> {
     pub(super) fn walk_exit(&self, pc: GuestAddr, error: MemoryError, write: bool) -> ExitReason {
         match self.walk_failure.take() {
             Some(WalkFailure::VectorDevice) => ExitReason::Interrupt {
-                vector: crate::isa::hexagon::indexed::VMEM_ADDRESS_ERROR,
+                vector: rax_model_hexagon::indexed::VMEM_ADDRESS_ERROR,
             },
             Some(WalkFailure::NoDescriptorAccess) => ExitReason::Unsupported {
                 addr: pc,
@@ -264,7 +264,7 @@ pub(super) fn check_guest_register(context: &SmirContext, index: u8) -> Result<(
         ArchRegState::Hexagon(regs) => match (regs.hardware.as_deref(), regs.hvm.as_ref()) {
             (Some(hw), None) => hw.check_guest_register(index),
             (None, Some(vm)) => vm.check_guest_register(index),
-            _ => Err(crate::isa::hexagon::hardware::GUEST_PRIVILEGE),
+            _ => Err(rax_model_hexagon::hardware::GUEST_PRIVILEGE),
         },
         _ => {
             return Err(ExitReason::Unsupported {
@@ -302,7 +302,7 @@ pub(super) fn call(
     let Some(vm) = &mut regs.hvm else {
         return Ok(None);
     };
-    let outcome = if let Some((reg, imm)) = crate::isa::hexagon::hvm::trap_operands(word) {
+    let outcome = if let Some((reg, imm)) = rax_model_hexagon::hvm::trap_operands(word) {
         let mut missing = false;
         vm.service(reg, imm, &mut regs.r, |at, bytes| {
             memory.descriptor(at, bytes, &mut missing)

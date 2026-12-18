@@ -12,8 +12,8 @@ use crate::smir::ir::types::{ArchReg, HexagonReg, VReg, X86Reg};
 impl OpKind {
     /// The commit also identifies the hardware clocks that progress at
     /// retirement and while a Comet VP is asleep before this packet.
-    pub(crate) fn hexagon_clock_profile(&self) -> Option<crate::isa::hexagon::clocks::Profile> {
-        use crate::isa::hexagon::clocks::Profile;
+    pub(crate) fn hexagon_clock_profile(&self) -> Option<rax_model_hexagon::clocks::Profile> {
+        use rax_model_hexagon::clocks::Profile;
         match self {
             Self::HexagonEncodedCommit { isa, .. } => Some(Profile::for_isa(*isa)),
             Self::HexagonPacketCommit => Some(Profile::CycleAndTimer),
@@ -174,7 +174,7 @@ impl OpKind {
             // Even packets without an explicit C19:18 transfer can
             // increment PKTCOUNT. The staged half-writes publish here too.
             OpKind::HexagonEncodedCommit { isa, .. } => {
-                use crate::isa::hexagon::clocks::Profile;
+                use rax_model_hexagon::clocks::Profile;
                 match Profile::for_isa(*isa) {
                     Profile::None => Vec::new(),
                     Profile::Cycle => OpKind::HexagonCyclePacketCommit.dests(),
@@ -954,8 +954,8 @@ impl OpKind {
 
     /// Check if this operation reads memory
     pub fn reads_memory(&self) -> bool {
-        if let OpKind::HexagonSystem(crate::isa::hexagon::decode::SystemOperation::Dma(op)) = self {
-            use crate::isa::hexagon::decode::DmaCommand::*;
+        if let OpKind::HexagonSystem(rax_model_hexagon::decode::SystemOperation::Dma(op)) = self {
+            use rax_model_hexagon::decode::DmaCommand::*;
             return matches!(
                 op.command,
                 Start | Link | Resume | Wait | Poll | Pause | Sync
@@ -977,8 +977,8 @@ impl OpKind {
             self,
             OpKind::Load { .. }
                 | OpKind::HexagonSystem(
-                    crate::isa::hexagon::decode::SystemOperation::PhysicalLoad { .. }
-                        | crate::isa::hexagon::decode::SystemOperation::MemoryCopy { .. }
+                    rax_model_hexagon::decode::SystemOperation::PhysicalLoad { .. }
+                        | rax_model_hexagon::decode::SystemOperation::MemoryCopy { .. }
                 )
                 | OpKind::HexagonLoadBytes { .. }
                 | OpKind::PredLoad { .. }
@@ -1090,8 +1090,8 @@ impl OpKind {
 
     /// Check if this operation writes memory
     pub fn writes_memory(&self) -> bool {
-        if let OpKind::HexagonSystem(crate::isa::hexagon::decode::SystemOperation::Dma(op)) = self {
-            use crate::isa::hexagon::decode::DmaCommand::*;
+        if let OpKind::HexagonSystem(rax_model_hexagon::decode::SystemOperation::Dma(op)) = self {
+            use rax_model_hexagon::decode::DmaCommand::*;
             return matches!(
                 op.command,
                 Start | Link | Resume | Wait | Poll | Pause | Sync
@@ -1111,7 +1111,7 @@ impl OpKind {
                 | OpKind::HexagonLegacyPacketCommit
                 | OpKind::HexagonZeroLine { .. }
                 | OpKind::HexagonSystem(
-                    crate::isa::hexagon::decode::SystemOperation::MemoryCopy { .. }
+                    rax_model_hexagon::decode::SystemOperation::MemoryCopy { .. }
                 )
                 | OpKind::Store { .. }
                 | OpKind::PredStore { .. }
