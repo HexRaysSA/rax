@@ -1664,6 +1664,8 @@ impl KvmOracle {
         sregs.fs = flat_data;
         sregs.gs = flat_data;
         sregs.ss = flat_data;
+        // Match the interpreter's initial task register for STR.
+        sregs.tr.selector = common::TSS_SELECTOR;
         if let Some(vector) = trap_vector {
             sregs.gdt.base = EXCEPTION_GDT_ADDR;
             sregs.gdt.limit = 0x0f;
@@ -24566,7 +24568,7 @@ fn run_corpus(cases: &[Case]) -> Option<Tally> {
         let code = build_code(&op);
         let input = input_for_case(case);
 
-        let kvm = match oracle.run(&code, &input) {
+        let mut kvm = match oracle.run(&code, &input) {
             Ok(KvmOutcome::Ran(out)) => out,
             Ok(KvmOutcome::Faulted) => {
                 tally.faulted += 1;
@@ -24597,6 +24599,7 @@ fn run_corpus(cases: &[Case]) -> Option<Tally> {
         }
 
         tally.compared += 1;
+        check_rtm_outcome(&case.label, &interp, &mut kvm);
         let diffs = diff(&interp, &kvm, case_rflags_mask(case));
         if !diffs.is_empty() {
             failures.push(format!(
@@ -36523,6 +36526,53 @@ fn mpx_disabled_fallthrough_cases(oracle: &KvmOracle) -> Vec<(&'static str, &'st
         .collect()
 }
 
+// RAX deterministically takes XBEGIN's fallback. Silicon can also commit,
+// reach an explicit XABORT, or abort asynchronously before that instruction.
+// Validate the outcome-specific state before comparing all remaining fields.
+fn check_rtm_outcome(label: &str, interp: &OutCase, kvm: &mut OutCase) {
+    match label {
+        "tsx_xbegin_forced_abort" => {
+            assert_eq!((interp.rax, interp.rbx), (0, 2));
+            match kvm.rbx {
+                1 => assert_eq!(kvm.rax, SCRATCH_ADDR),
+                2 => assert_eq!(kvm.rax & !0x3e, 0),
+                other => panic!("unexpected XBEGIN path {other:#x}"),
+            }
+            kvm.rax = 0;
+            kvm.rbx = 2;
+        }
+        "tsx_matrix_xabort_status_imm42" | "tsx_matrix_xtest_inside_transaction" => {
+            assert_eq!((interp.rax, interp.rcx), (0, 0));
+            if kvm.rax & 1 != 0 {
+                let imm = if label == "tsx_matrix_xabort_status_imm42" {
+                    0x42
+                } else {
+                    0x33
+                };
+                assert_eq!(kvm.rax >> 24, imm);
+                assert_eq!(kvm.rcx, 1);
+            } else {
+                assert_eq!(kvm.rax & !0x3e, 0);
+                assert_eq!(kvm.rcx, 0);
+            }
+            kvm.rax = 0;
+            kvm.rcx = 0;
+        }
+        "tsx_matrix_commit_writes_visible" => {
+            assert_eq!((interp.rbx, interp.rcx), (0xbad, 0));
+            assert_eq!(interp.scratch[40..48], [0; 8]);
+            if kvm.rbx == 0x2468 {
+                assert_eq!(kvm.rcx, 1);
+                assert_eq!(kvm.scratch[40..48], 0x13579bdf_u64.to_le_bytes());
+                kvm.rbx = 0xbad;
+                kvm.rcx = 0;
+                kvm.scratch[40..48].fill(0);
+            }
+        }
+        _ => {}
+    }
+}
+
 fn tsx_cases(run_xbegin: bool, run_xabort: bool, run_xtest: bool) -> Vec<Case> {
     let c = |label: &str, asm: &str| Case {
         label: label.to_string(),
@@ -36567,7 +36617,6 @@ fn tsx_cases(run_xbegin: bool, run_xabort: bool, run_xtest: bool) -> Vec<Case> {
              sete %dl\n\
              andb %dl, %cl\n\
              movzbl %cl, %ecx\n\
-             xorq %rax, %rax\n\
              xorq %rdx, %rdx\n\
              xorq %r8, %r8\n\
              cmpq %rax, %rax\n\
@@ -36681,7 +36730,6 @@ fn tsx_cases(run_xbegin: bool, run_xabort: bool, run_xtest: bool) -> Vec<Case> {
              cmpl $0x33, %r8d\n\
              sete %cl\n\
              movzbl %cl, %ecx\n\
-             xorq %rax, %rax\n\
              xorq %r8, %r8\n\
              cmpq %rax, %rax\n\
              3:",
@@ -40812,6 +40860,25 @@ fn avx512_kvm_prefetch_edge_corpus() {
     }
 }
 
+fn assert_supported_cases(cases: &[Case], tally: &Tally, counts: &[(Feat, usize)]) {
+    let host = HostFeatures::detect();
+    let mut supported = 0;
+    for &(feat, count) in counts {
+        assert_eq!(
+            cases.iter().filter(|case| case.feat == feat).count(),
+            count,
+            "{}",
+            feat.name()
+        );
+        let expected = if host.supports(feat) { count } else { 0 };
+        assert_eq!(tally.ran_for(feat), expected, "{}", feat.name());
+        supported += expected;
+    }
+    assert_eq!(counts.iter().map(|(_, n)| n).sum::<usize>(), cases.len());
+    assert_eq!(tally.skipped_feature, cases.len() - supported);
+    assert_eq!(tally.compared, supported);
+}
+
 #[test]
 fn avx512_kvm_cache_memory_order_corpus() {
     let cases: Vec<_> = generated_cases()
@@ -40846,40 +40913,18 @@ fn avx512_kvm_cache_memory_order_corpus() {
         tally.skipped_asm, 0,
         "cache/memory-order corpus produced assembler-rejected cases"
     );
-    assert_eq!(
-        tally.skipped_feature, 0,
-        "cache/memory-order cases should not feature-skip"
-    );
-    assert_eq!(tally.ran_for(Feat::Fence), 9, "all fence cases should run");
-    assert_eq!(
-        tally.ran_for(Feat::Clflush),
-        8,
-        "all CLFLUSH cases should run"
-    );
-    assert_eq!(
-        tally.ran_for(Feat::Clflushopt),
-        8,
-        "all CLFLUSHOPT cases should run"
-    );
-    assert_eq!(tally.ran_for(Feat::Clwb), 8, "all CLWB cases should run");
-    assert_eq!(
-        tally.ran_for(Feat::Cldemote),
-        8,
-        "all CLDEMOTE cases should run"
-    );
-    assert_eq!(
-        tally.ran_for(Feat::CacheInvd),
-        10,
-        "all INVD/WBINVD cases should run"
-    );
-    assert_eq!(
-        tally.ran_for(Feat::Wbnoinvd),
-        6,
-        "all WBNOINVD cases should run"
-    );
-    assert_eq!(
-        tally.compared, 57,
-        "all cache/memory-order cases should compare"
+    assert_supported_cases(
+        &cases,
+        &tally,
+        &[
+            (Feat::Fence, 9),
+            (Feat::Clflush, 8),
+            (Feat::Clflushopt, 8),
+            (Feat::Clwb, 8),
+            (Feat::Cldemote, 8),
+            (Feat::CacheInvd, 10),
+            (Feat::Wbnoinvd, 6),
+        ],
     );
 }
 
@@ -40910,24 +40955,7 @@ fn avx512_kvm_cache_invd_edge_corpus() {
         tally.skipped_asm, 0,
         "INVD/WBINVD/WBNOINVD edge corpus produced assembler-rejected cases"
     );
-    assert_eq!(
-        tally.skipped_feature, 0,
-        "INVD/WBINVD/WBNOINVD edge cases should not feature-skip"
-    );
-    assert_eq!(
-        tally.ran_for(Feat::CacheInvd),
-        4,
-        "all INVD/WBINVD edge cases should run"
-    );
-    assert_eq!(
-        tally.ran_for(Feat::Wbnoinvd),
-        2,
-        "all WBNOINVD edge cases should run"
-    );
-    assert_eq!(
-        tally.compared, 6,
-        "all INVD/WBINVD/WBNOINVD edge cases should compare"
-    );
+    assert_supported_cases(&cases, &tally, &[(Feat::CacheInvd, 4), (Feat::Wbnoinvd, 2)]);
 }
 
 #[test]
@@ -41019,58 +41047,20 @@ fn avx512_kvm_cache_tlb_edge_corpus() {
         tally.skipped_asm, 0,
         "cache/TLB edge corpus produced assembler-rejected cases"
     );
-    assert_eq!(
-        tally.skipped_feature, 0,
-        "cache/TLB edge cases should not feature-skip"
-    );
-    assert_eq!(
-        tally.ran_for(Feat::Fence),
-        3,
-        "all fence edge cases should run"
-    );
-    assert_eq!(
-        tally.ran_for(Feat::Clflush),
-        5,
-        "all CLFLUSH edge cases should run"
-    );
-    assert_eq!(
-        tally.ran_for(Feat::Clflushopt),
-        5,
-        "all CLFLUSHOPT edge cases should run"
-    );
-    assert_eq!(
-        tally.ran_for(Feat::Clwb),
-        5,
-        "all CLWB edge cases should run"
-    );
-    assert_eq!(
-        tally.ran_for(Feat::Cldemote),
-        5,
-        "all CLDEMOTE edge cases should run"
-    );
-    assert_eq!(
-        tally.ran_for(Feat::CacheInvd),
-        2,
-        "all INVD/WBINVD edge cases should run"
-    );
-    assert_eq!(
-        tally.ran_for(Feat::Wbnoinvd),
-        2,
-        "all WBNOINVD edge cases should run"
-    );
-    assert_eq!(
-        tally.ran_for(Feat::Invlpg),
-        7,
-        "all INVLPG edge cases should run"
-    );
-    assert_eq!(
-        tally.ran_for(Feat::Invpcid),
-        8,
-        "all INVPCID edge cases should run"
-    );
-    assert_eq!(
-        tally.compared, 42,
-        "all cache/TLB edge cases should compare"
+    assert_supported_cases(
+        &cases,
+        &tally,
+        &[
+            (Feat::Fence, 3),
+            (Feat::Clflush, 5),
+            (Feat::Clflushopt, 5),
+            (Feat::Clwb, 5),
+            (Feat::Cldemote, 5),
+            (Feat::CacheInvd, 2),
+            (Feat::Wbnoinvd, 2),
+            (Feat::Invlpg, 7),
+            (Feat::Invpcid, 8),
+        ],
     );
 }
 
@@ -41179,24 +41169,7 @@ fn avx512_kvm_monitor_wait_edge_corpus() {
         tally.skipped_asm, 0,
         "monitor/wait edge corpus produced assembler-rejected cases"
     );
-    assert_eq!(
-        tally.skipped_feature, 0,
-        "monitor/wait edge cases should not feature-skip"
-    );
-    assert_eq!(
-        tally.ran_for(Feat::Monitor),
-        4,
-        "all MONITOR edge cases should run"
-    );
-    assert_eq!(
-        tally.ran_for(Feat::Waitpkg),
-        8,
-        "all WAITPKG edge cases should run"
-    );
-    assert_eq!(
-        tally.compared, 12,
-        "all monitor/wait edge cases should compare"
-    );
+    assert_supported_cases(&cases, &tally, &[(Feat::Monitor, 4), (Feat::Waitpkg, 8)]);
 }
 
 #[test]
@@ -45696,6 +45669,7 @@ fn avx512_kvm_bf16_round_matrix_corpus() {
 fn avx512_kvm_fp16_edge_corpus() {
     let cases: Vec<_> = generated_cases()
         .into_iter()
+        .chain(profile_matrix_cases())
         .filter(|case| case.label.contains("_fp16_edge_"))
         .collect();
     assert_eq!(cases.len(), 54, "unexpected AVX-512-FP16 edge corpus size");
@@ -47426,7 +47400,7 @@ fn avx512_kvm_mmx_corpus() {
 #[test]
 fn avx512_kvm_profile_matrix_corpus() {
     let cases = profile_matrix_cases();
-    assert_eq!(cases.len(), 102, "unexpected profile-matrix corpus size");
+    assert_eq!(cases.len(), 114, "unexpected profile-matrix corpus size");
 
     let host = HostFeatures::detect();
     let supported = cases.iter().filter(|case| host.supports(case.feat)).count();
