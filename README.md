@@ -13,7 +13,7 @@ The [C and C++ API](docs/embedding.md) supports embedding and instruction analys
 
 RAX powers CPU emulation in Hex-Rays IDA Assist.
 
-RAX does not provide a hardened sandbox. Guest programs can access host files and networks.
+Guest programs can access host files and networks. Do not rely on emulation for isolation.
 
 ## Start with a checked-in guest
 
