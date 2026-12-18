@@ -109,12 +109,12 @@ in the [user-mode topic references](../architecture/user-mode.md#runtime-topics)
 - **Initial stack and auxiliary vector.** Byte-for-byte the layout of
   `create_elf_tables` for the vector RAX produces (no `AT_SYSINFO_EHDR`,
   because no vDSO is mapped; C libraries then use system calls for time).
-- **CPU and threads.** One CPU executes every guest thread, in time slices
-  (`--slice` on AArch64 and RV64, about 1 ms on x86-64), so guest atomic
-  instructions stay atomic among that process's guest threads. Interleaving
-  depends on scheduler boundaries and guest/host events. `sched_getaffinity`
-  reports CPU 0 only, and
-  `/proc/cpuinfo` describes that CPU. Threads come from `clone` and `clone3`
+- **CPU and threads.** The default `--threading-mode auto` can run guest
+  threads on separate host threads. Child processes and tracing can require
+  local scheduling. Use `--threading-mode deterministic` to run guest threads
+  on one host thread. The virtual CPU count defaults to one in deterministic
+  mode and otherwise follows host parallelism up to 64. Use `--cpus N` to
+  select a count from 1 to 64. Threads come from `clone` and `clone3`
   with the flags threads libraries pass (musl and glibc `pthread_create`),
   with Linux's register state, TLS, and TID words; futexes (every `futex`
   operation except the requeue-PI pair, `futex_waitv`, and the `futex2`
@@ -227,8 +227,7 @@ in the [user-mode topic references](../architecture/user-mode.md#runtime-topics)
   operations rather than arbitrary host changes.
 - **Memory and scheduling controls.** `mlock`/`mlock2`/`mlockall`, `mseal`,
   and `rseq` track guest memory and critical-section state. Scheduling and
-  I/O-priority attributes are stored and reported; guest threads still share
-  one emulated CPU. `process_vm_readv`, `process_vm_writev`,
+  I/O-priority attributes are stored and reported. `process_vm_readv`, `process_vm_writev`,
   `process_madvise`, and `kcmp` inspect the caller's process or its threads,
   with explicit refusals for other processes.
 - **Seccomp and tracing.** Strict seccomp and classic BPF filters apply to

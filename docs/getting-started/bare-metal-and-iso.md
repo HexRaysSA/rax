@@ -31,12 +31,12 @@ cargo build --release --no-default-features
     --kernel program.elf
 ```
 
-The current RISC-V machine is a small bare-metal platform with guest RAM, UART-visible output, and a halt/termination path. It is intended for programs and test payloads rather than a privileged Linux kernel.
+The default RISC-V profile provides guest RAM, UART output and a halt path
+for bare-metal programs. For Linux, see [RV64 firmware boot](../architecture/riscv/README.md#linux-through-opensbi).
 
 Current boundary:
 
 - scalar RV64, floating-point, compressed, atomic, bit-manipulation, crypto, and vector semantics have implementation and test surfaces;
-- the runnable machine does not provide a complete privileged architecture, supervisor-mode platform, or Sv39 MMU suitable for Linux;
 - QEMU differential tests compare selected scalar and vector state for cases that execute;
 - SMIR lift and host-native tests cover selected RISC-V regions, not every machine interaction.
 

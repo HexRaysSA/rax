@@ -187,7 +187,9 @@ cargo build --release --no-default-features
     --kernel /path/to/program.elf
 ```
 
-The current RV64 machine is a bare-metal execution environment with an MMIO UART and a project-specific halt/exit path. It is not a privileged Sv39 Linux virtual platform.
+The default RV64 profile runs bare-metal programs with an MMIO UART.
+The separate [virt firmware profile](../architecture/riscv/README.md#linux-through-opensbi)
+supports Sv39 and has booted Linux through OpenSBI.
 
 ## Hexagon bare-metal ELF
 

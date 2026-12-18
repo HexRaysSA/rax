@@ -18,8 +18,8 @@ The existence of instruction semantics for a profile does not imply that every o
 `rax-user` reuses the AArch64 core with a process address space and Linux
 syscall personality, including guest threads, signals, IPC, and ptrace.
 Its software execution and guest single-step do not require HVF or a Linux
-machine. This interface accepts AArch64 ELF, not AArch32 Linux programs;
-see [Linux programs](../../getting-started/linux-programs.md).
+machine. For 32-bit Arm and Thumb ELF programs, `rax-user` uses the AArch32
+core with [partial Arm EABI support](../../getting-started/linux-programs.md#arm-eabi-compatibility-tasks).
 
 ## Public selectors
 

@@ -6,13 +6,13 @@ The `rax --arch riscv64` machine path connects RV64 software harts to a
 bare-metal board. It loads an ELF and exposes a 16550-compatible UART
 over MMIO. The default profile handles environment calls as host exits.
 Set `RAX_MACHINE=riscv-virt` to deliver synchronous traps to firmware
-running in the guest.
+running in the guest. This profile supports Sv39 and has booted Debian Linux
+through OpenSBI on two and four harts.
 
 The separate `rax-user` path runs RV64 Linux ELF programs in U-mode without
 a kernel or board. It implements the Linux personality's processes, threads,
 signals, files, networking, IPC, and tracing; `--riscv-jit` selects eligible
-SMIR regions. This process path does not add privileged paging or Linux boot
-to the machine. See [Linux programs](../../getting-started/linux-programs.md)
+SMIR regions. See [Linux programs](../../getting-started/linux-programs.md)
 and [User-mode emulation](../user-mode.md) for syscall and tracing limits.
 
 ## Launching a bare-metal program
@@ -91,10 +91,27 @@ The runnable machine provides enough platform state to execute purpose-built pro
 The virt firmware profile has executed one, two, and four harts across
 source-free checkpoint restores. See [CLINT and coordinated checkpoints](../../development/riscv-clint/README.md).
 
-Sv39 translation, virtual supervisor mode, PCI and supervisor Linux boot
-remain outside the implemented board profile.
-
 The Cargo target `riscv_boot` is the end-to-end machine regression for the implemented bare-metal contract.
+
+## Linux through OpenSBI
+
+The [Debian SMP boot test](../../development/riscv-clint/README.md#debian-smp-boot-and-power-off)
+used a combined ELF containing a reset stub, OpenSBI, the device tree,
+Linux and an initramfs. PID 1 verified CPU affinity on each hart and
+requested power-off. The four-hart default-clock run completed despite
+RCU stalls. The test used a purpose-built initramfs.
+
+To run a combined ELF prepared for the same four-hart memory map:
+
+```sh
+RAX_MACHINE=riscv-virt ./target/release/rax \
+    --arch riscv64 --backend emulator \
+    --memory 128M --vcpus 4 \
+    --kernel /path/to/combined.elf
+```
+
+The reset stub passes the device tree and firmware information to OpenSBI.
+The loader does not construct these inputs from a standalone Linux `Image`.
 
 ## Differential verification
 

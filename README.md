@@ -11,14 +11,15 @@
 </p>
 
 Use `rax` to boot a guest OS or run a bare-metal image. Use `rax-user` to run
-Linux ELF or Windows PE programs without booting a guest kernel.
+Linux ELF, macOS Mach-O or Windows PE programs without booting a guest kernel.
 The [C and C++ API](docs/embedding.md) supports embedding and instruction analysis.
 
-RAX powers CPU emulation in Hex-Rays IDA Assist. Guest programs can access host files and networks. Do not rely on emulation for isolation.
+RAX powers CPU emulation in Hex-Rays IDA Assist. Programs run with `rax-user` can access host files and networks. Do not rely on emulation for isolation.
 
 ## Start with a checked-in guest
 
-On 64-bit Linux or macOS, boot the bundled AArch64 Linux image in the software emulator.
+On Arm64 or x86-64 Linux and macOS hosts, boot the bundled AArch64 Linux image
+in the software emulator. The [x86-64 build](.cargo/config.toml) targets x86-64-v3.
 
 ```sh
 cargo build --release --no-default-features
@@ -30,7 +31,8 @@ cargo build --release --no-default-features
     --initrd linux-aarch64/initramfs.cpio
 ```
 
-The serial console uses your terminal. Press `Ctrl-A`, then `h`, for help or
+The guest prints `booted to userspace` on your terminal when it reaches
+the bundled init program. Press `Ctrl-A`, then `h`, for help or
 `Ctrl-A`, then `x`, to stop. See [Getting started](docs/getting-started/overview.md)
 for prerequisites and other guests.
 
@@ -38,15 +40,16 @@ for prerequisites and other guests.
 
 | Guest | What you can run |
 | --- | --- |
-| [x86-64](docs/architecture/x86_64/README.md) | Linux kernels and legacy bootable ISOs |
+| [x86-64](docs/architecture/x86_64/README.md) | Linux kernels and El Torito boot images |
 | [Arm](docs/architecture/arm/README.md) | AArch64 Linux and 32-bit Arm board images |
 | [Hexagon](docs/architecture/hexagon/README.md) | Bare-metal ELF and [Comet HVM Linux](docs/architecture/hexagon/README.md#booting-comet-linux) |
-| [RISC-V RV64](docs/architecture/riscv/README.md) | Bare-metal ELF with a serial console |
-| [eBPF and Solana SBPF](docs/architecture/ebpf/README.md) | RFC 9669 programs and SBPF V0-V4 contracts |
+| [RISC-V RV64](docs/architecture/riscv/README.md) | Bare-metal ELF and [SMP Linux via OpenSBI](docs/development/riscv-clint/README.md#debian-smp-boot-and-power-off) |
+| [eBPF and Solana SBPF](docs/architecture/ebpf/README.md) | RFC 9669 bytecode and SBPF V0-V4 programs |
 
 ### User-mode programs
 
-- [Linux ELF](docs/getting-started/linux-programs.md) on Linux and macOS supports x86-64, AArch64 and RV64, with partial i386 and 32-bit Arm compatibility.
+- [Linux ELF](docs/getting-started/linux-programs.md) on Linux and macOS supports x86-64, AArch64 and RV64, with partial i386 and Arm EABI compatibility. Guest threads can run in parallel or use `--threading-mode deterministic` for single-threaded execution.
+- [macOS Mach-O](docs/architecture/user-mode/darwin.md) supports x86-64 and arm64 guests using macOS system libraries.
 - [Windows PE](docs/architecture/user-mode/windows.md) runs on Windows and Unix hosts. Windows uses installed system DLLs by default. Select `--windows-libraries builtin` for portable DLL services.
 
 ## Documentation
@@ -111,53 +114,59 @@ cargo build --release --no-default-features --features smir-jit
 # Root defaults: KVM plus SMIR JIT where target-gated code applies.
 cargo build --release
 
-# Add interpreter observability surfaces.
+# Enable tracing, GDB support and profiling.
 cargo build --release --features trace,debug,profiling
 ```
 
-KVM requires Linux x86-64 and access to `/dev/kvm`. Hypervisor.framework
-requires macOS, a supported host and guest combination, and entitlement signing.
+The RAX KVM backend requires Linux x86-64 and access to `/dev/kvm`.
+On macOS, Hypervisor.framework requires the `hvf` feature, a supported
+host and guest combination, and the hypervisor entitlement.
 The SMIR JIT compiles supported regions on x86-64 and AArch64 hosts and falls
 back to interpretation elsewhere.
 
 ## Testing
 
 ```sh
-# Fast local release-mode suite.
+# Default release-mode suite.
 make test-quick
 
 # Broad release suite, including the generated x86 aggregate and ignored tests.
 make test
 
-# Representative differential targets.
+# x86-64 comparison against KVM on Linux.
 cargo test --release --test differential
+
+# Linux hosts with the corresponding reference tools.
 cargo test --release --test arm_diff
 cargo test --release --test hexagon_hvx_diff
 cargo test --release --test riscv_diff
+
+# eBPF and SBPF comparisons, including checked-in reference results.
 cargo test --release --test ebpf_diff
 
 # Linux process emulation against checked-in Linux recordings.
 cargo test --release --locked --no-default-features --features smir-jit --test user_linux
 ```
 
-Differential tests compare guest state against a reference engine or CPU.
+Differential tests compare guest results with a reference implementation,
+hardware or recorded outputs.
 Check test counts and skip messages. Missing tools or host features can leave
 a passing suite with no reference comparisons.
 
 ## Limitations
 
-- RV64 supports Linux programs through `rax-user`. The RV64 machine cannot boot Linux.
-- [VM SMP](docs/reference/status-and-limitations.md#vm-smp) depends on the machine and backend. Linux user-mode threads share one emulated CPU per process.
+- The tested RV64 Linux boot uses `RAX_MACHINE=riscv-virt` and a prepared ELF with OpenSBI, a device tree, the kernel and an initramfs.
+- [VM SMP](docs/reference/status-and-limitations.md#vm-smp) depends on the machine and backend.
 - Device support, tracing and checkpoint coverage vary by backend. See [Status and limitations](docs/reference/status-and-limitations.md) for details.
 
 ## Canonical repository references
 
-- [`src/README.md`](src/README.md) — current production-source ownership map.
-- [`tests/README.md`](tests/README.md) — current test-tree responsibility and target mapping.
-- [`capi/README.md`](capi/README.md) — normative C/C++ API reference.
-- [`docs/specifications/smir/`](docs/specifications/smir/) — derived SMIR design material; implementation remains authoritative when it lags.
+- [`src/README.md`](src/README.md) — source layout and module ownership.
+- [`tests/README.md`](tests/README.md) — test layout and target mapping.
+- [`capi/README.md`](capi/README.md) — C and C++ API guide. [`rax.h`](capi/include/rax.h) defines the C ABI.
+- [`docs/specifications/smir/`](docs/specifications/smir/) — SMIR design notes. [`src/smir/`](src/smir/) defines current behavior.
 - [`microkernel/`](microkernel/) — independent freestanding integration workload.
-- [`.github/workflows/`](.github/workflows/) — automation that defines the actually attempted host/tool matrix.
+- [`.github/workflows/`](.github/workflows/) — CI configurations and host matrices.
 - [`AGENTS.md`](AGENTS.md) — engineering truth hierarchy, validation rules, and false-green safeguards.
 
 ## Name

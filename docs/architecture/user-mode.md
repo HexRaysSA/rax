@@ -81,8 +81,10 @@ Unless a section explicitly describes i386, syscall, signal-frame, thread,
 and tracing coverage refers to x86-64, AArch64, and RV64 (`LinuxAbi::ALL`).
 The i386 conversion table is a separate, partial ABI.
 
-Guest threads share one emulated CPU per process. Guest child processes are
-host processes; this scheduler does not add SMP to the machine runtime.
+Linux guest threads can run on separate host threads. Use
+[`--threading-mode deterministic`](../getting-started/linux-programs.md)
+to schedule them on a single host thread. Guest child processes run as
+host processes.
 Files, sockets, and IPC can use host resources, and `--sysroot` is a path
 overlay. Host and ABI limits are listed in
 [Status and limitations](../reference/status-and-limitations.md#required-user-mode-qualifications).

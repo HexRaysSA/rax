@@ -70,8 +70,8 @@ Architecture names describe a CPU family. They do not imply that every family ha
 | AArch64 | yes | HVF on Apple Silicon | generated-DTB Linux virtual machine |
 | AArch32 / Thumb | yes | no general hardware backend documented | Armv7 DT path and selected SoC/Cortex profiles; no demonstrated Linux shell |
 | Cortex-M / Cortex-R | yes | no | microcontroller/profile-specific execution and platform work |
-| Hexagon | yes | no | bare-metal ELF |
-| RV64 | yes | no | bare-metal ELF with UART and halt path |
+| Hexagon | yes | no | bare-metal ELF and [Comet HVM Linux](hexagon/README.md#booting-comet-linux) |
+| RV64 | yes | no | bare-metal ELF and [Linux through OpenSBI](riscv/README.md#linux-through-opensbi) |
 
 ## Execution backends
 
@@ -120,15 +120,15 @@ For packetized Hexagon execution, retirement occurs at packet scope rather than 
 ## Process execution without a machine
 
 `rax-user` connects `user::linux` to `user::{image,mm,cpu}` and the ISA cores.
-It loads Linux ELF programs for x86-64, AArch64, and RV64, and ELF32 i386
-programs through a partial compatibility ABI. It supplies guest VMAs, syscall
+It loads Linux ELF programs for x86-64, AArch64 and RV64, with partial
+support for i386 and Arm EABI. It supplies guest VMAs, syscall
 dispatch, signals, threads, files, sockets, IPC, and guest `ptrace`; it does
 not require a kernel image, firmware, interrupt controller, or board.
 
-Guest threads run cooperatively on one emulated CPU in each process. A guest
-`fork` creates a host process; `execve` replaces its guest image. Thus RV64
-Linux process execution coexists with an RV64 machine path that remains
-bare-metal. See [User-mode emulation](user-mode.md) for ABI and host boundaries.
+Linux guest threads can run in parallel or share one host thread.
+A guest `fork` creates a host process and `execve` replaces its guest image.
+See [User-mode emulation](user-mode.md) for ABI and host boundaries,
+including the Darwin and Windows personalities.
 
 ## VM execution coordinator
 
