@@ -75,7 +75,7 @@ The following variants are deliberately not decomposed into primitive SMIR in th
 - `HexCabacDecBin` and `HexTlbMatch` for exact scalar Hexagon helpers.
 - `RvFp` for RISC-V scalar FP/FMA with fflags, NaN canonicalization/boxing, and dynamic rounding.
 - `RvIntCrypto` for RISC-V crypto and bit-manip helpers that would otherwise require table-heavy expansions.
-- `RvVector` for RVV 1.0, because element width/count are dynamic state (`vtype`, `vl`, `vstart`, `vcsr`).
+- `RvVector` for RVV 1.0, because element width/count are dynamic state (`vtype`, `vl`, `vstart`, `vcsr`). The interpreter uses the [shared vector unit](../../../crates/isa/riscv/model/src/vector/mod.rs) with a scoped borrow of SMIR memory.
 
 These variants are self-contained interpreter operations and are not native-JIT-whitelisted unless a backend explicitly implements them.
 

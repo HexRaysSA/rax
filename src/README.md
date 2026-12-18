@@ -29,7 +29,7 @@ or [direct CPU](../crates/isa/ebpf/src/cpu.rs). The local `isa/ebpf/` module
 owns SMIR memory integration and compatibility imports. The `VCpu` adapter
 lives in [backend/emulator/ebpf.rs](backend/emulator/ebpf.rs).
 
-RISC-V shares its [decoder and scalar operations](../crates/isa/riscv/model/src/lib.rs)
+RISC-V shares its [decoder, scalar and vector operations](../crates/isa/riscv/model/src/lib.rs)
 with SMIR. The [hart](isa/riscv/cpu/mod.rs) owns execution and privileged state.
 
 Hexagon splits [packet and processor models](../crates/isa/hexagon/model/src/lib.rs)

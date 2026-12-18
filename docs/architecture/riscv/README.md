@@ -6,7 +6,10 @@ The [instruction model](../../../crates/isa/riscv/model/src/lib.rs) supplies
 decoding, disassembly, scalar arithmetic, CSR definitions and the memory
 interface. The [CPU](../../../src/isa/riscv/cpu/mod.rs) owns hart state.
 Fetch and retirement live in `execution.rs`, instruction dispatch in
-`dispatch.rs` and vector execution in `vector.rs` and its sibling helpers.
+`dispatch.rs` and the hart's vector adapter in `vector.rs`. Both this adapter
+and the [SMIR interpreter](../../../src/smir/interpret/riscv_vector.rs)
+borrow register files and memory for the [shared vector unit](../../../crates/isa/riscv/model/src/vector/mod.rs).
+The CPU keeps Sv39 translation and precise memory faults in `translated_access.rs`.
 Run `cargo test --locked -p rax-model-riscv` for the standalone model.
 
 The `rax --arch riscv64` machine path connects RV64 software harts to a

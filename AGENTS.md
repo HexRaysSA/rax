@@ -252,7 +252,7 @@ and callers before changing an interface.
 | `src/isa/x86_64/` | Direct x86-64 decode, execute, CPU, memory, architectural helpers |
 | `crates/isa/arm/model/src/` | Arm profiles, memory contracts, decoding, AArch32 arithmetic, PSTATE and pointer authentication planning |
 | `src/isa/arm/` | AArch64, AArch32/Thumb and Cortex-M CPU execution |
-| `crates/isa/riscv/model/src/` | RISC-V decoding, memory, FP, compressed instructions, crypto and CSR definitions |
+| `crates/isa/riscv/model/src/` | RISC-V decoding, memory, scalar and vector operations, crypto and CSR definitions |
 | `src/isa/riscv/cpu/` | RISC-V hart state, execution, translation and JIT integration |
 | `crates/isa/hexagon/model/src/` | Hexagon packet decode, generated opcodes, shared scalar/HVX operations, Monitor and HVM state |
 | `src/isa/hexagon/` | Direct CPU, packet execution and JIT integration |

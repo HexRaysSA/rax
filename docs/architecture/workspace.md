@@ -53,9 +53,11 @@ Monitor and HVM state used by both execution paths. The root CPU adds the
 uses the root core handle for multi-threaded issue.
 
 The [RISC-V model](../../crates/isa/riscv/model/src/lib.rs) exposes the
-instruction set, privilege levels, traps, memory interface and scalar
-operations to the CPU and SMIR. The SMIR vector interpreter still constructs
-a direct CPU for vector execution.
+instruction set, privilege levels, traps and arithmetic to the CPU and SMIR.
+The [vector unit](../../crates/isa/riscv/model/src/vector/mod.rs) borrows
+register files and memory for a single instruction. The hart supplies its
+address translation context. SMIR supplies its own memory callbacks and
+publishes partial progress on vector memory faults.
 
 Build and test the SDK separately with `cargo test --locked -p rax-capi`.
 Both libraries use the name `rax`. The SDK imports the engine as `rax_engine`.

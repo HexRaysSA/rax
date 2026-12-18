@@ -200,7 +200,7 @@ pub enum X86Sse4aBitfieldKind {
 // ============================================================================
 
 /// Scalar and CSR SMIR operands used to bridge one opaque RISC-V Vector
-/// instruction to the transient `RiscVCpu` vector engine.
+/// instruction to the shared RVV execution engine.
 #[derive(Clone, Debug)]
 pub struct RvVectorState {
     pub x_srcs: [VReg; 32],
@@ -4648,14 +4648,11 @@ pub enum OpKind {
         xlen: u8,
     },
 
-    /// RISC-V Vector (RVV 1.0) instruction, executed bit-exactly by the verified
-    /// vector engine of `RiscVCpu`. The element width and element count are
-    /// runtime state (`vtype`/`vl`) unknown at lift time, so RVV cannot be lifted
-    /// to static SMIR primitives; instead the interp loads the SMIR machine state
-    /// (x/f/fcsr + the `RiscVRegState` vector file + vl/vtype/vstart/vcsr) into a
-    /// transient `RiscVCpu` over a memory bridge to the SMIR memory, runs this one
-    /// decoded instruction, and reads the full result state back. `insn` is the
-    /// raw 32-bit encoding; `xlen` is 32 or 64; `rs1`/`rs2` are retained for
+    /// RISC-V Vector (RVV 1.0) instruction. The element width and count
+    /// depend on runtime `vtype` and `vl`. The interpreter supplies scalar
+    /// operands, the architectural vector file and a scoped memory borrow
+    /// to the same vector unit used by the direct hart.
+    /// `insn` is the raw 32-bit encoding; `xlen` is 32 or 64; `rs1`/`rs2` are retained for
     /// compact oracle/debug output, while `state` carries the full scalar/CSR
     /// SSA snapshot. Vector results still live in the architectural vector
     /// state; scalar/CSR results are also written through the recorded

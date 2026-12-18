@@ -3,12 +3,12 @@
 //! This module owns the narrowing floating-point/integer conversion group so
 //! its operand-width admission and data conversion remain one audited unit.
 
-use crate::isa::riscv::float::{self, RoundingMode};
+use crate::float::{self, RoundingMode};
 
-use super::vector::{fmt_eb, sext_sew};
-use super::{Insn, Op, RiscVCpu, Trap};
+use super::arithmetic::{fmt_eb, sext_sew};
+use super::{Insn, Op, Trap, VectorUnit};
 
-impl RiscVCpu {
+impl VectorUnit<'_> {
     pub(super) fn exec_vector_narrow_conversion(
         &mut self,
         insn: &Insn,

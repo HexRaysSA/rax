@@ -496,32 +496,11 @@ impl RiscVCpu {
             Op::Aes64ks1i => self.set_x(rd, crypto::aes64ks1i(a, (insn.raw >> 20) & 0xf)),
             Op::Aes64ks2 => self.set_x(rd, crypto::aes64ks2(a, b)),
 
-            // ---- V: vector configuration ----
-            Op::Vsetvli => {
-                let avl = if rs1 == 0 {
-                    if rd == 0 { Avl::Keep } else { Avl::Max }
-                } else {
-                    Avl::Reg(a)
-                };
-                let vl = self.set_vtype(imm, avl);
-                self.set_x(rd, vl);
-            }
-            Op::Vsetivli => {
-                let vl = self.set_vtype(imm, Avl::Reg(rs1 as u64));
-                self.set_x(rd, vl);
-            }
-            Op::Vsetvl => {
-                let avl = if rs1 == 0 {
-                    if rd == 0 { Avl::Keep } else { Avl::Max }
-                } else {
-                    Avl::Reg(a)
-                };
-                let vl = self.set_vtype(b, avl);
-                self.set_x(rd, vl);
-            }
-
-            // ---- V: vector data path ----
-            Op::Vle
+            // Vector configuration and data operations share the same register view.
+            Op::Vsetvli
+            | Op::Vsetivli
+            | Op::Vsetvl
+            | Op::Vle
             | Op::Vse
             | Op::Vlse
             | Op::Vsse
@@ -711,7 +690,7 @@ impl RiscVCpu {
             | Op::ThVmaqa
             | Op::ThVmaqau
             | Op::ThVmaqasu
-            | Op::ThVmaqaus => self.exec_vector(insn)?,
+            | Op::ThVmaqaus => self.with_vector_unit(|unit| unit.execute(insn))?,
 
             Op::Illegal => return Err(Trap::illegal(insn.raw)),
 

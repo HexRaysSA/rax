@@ -9,6 +9,7 @@ pub mod disasm;
 pub mod float;
 pub mod memory;
 mod privilege;
+pub mod vector;
 
 pub use compressed as rvc;
 pub use config::RiscVConfig;

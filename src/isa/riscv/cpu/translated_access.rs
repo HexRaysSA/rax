@@ -3,6 +3,7 @@
 use super::sv39::{Access, PAGE_SIZE, SATP_MODE_SHIFT, SATP_MODE_SV39, Sv39};
 use super::{Insn, Priv, RiscVCpu, Trap, Xlen, decode_with_parcel_fetch};
 use crate::isa::riscv::csr::SATP;
+use rax_model_riscv::vector::VectorMemory;
 
 const MSTATUS_MPP_SHIFT: u32 = 11;
 const MSTATUS_MPRV: u64 = 1 << 17;
@@ -10,6 +11,57 @@ const MSTATUS_SUM: u64 = 1 << 18;
 const MSTATUS_MXR: u64 = 1 << 19;
 const CACHE_BLOCK_SIZE: usize = 64;
 const CACHE_BLOCK_MASK: u64 = !(CACHE_BLOCK_SIZE as u64 - 1);
+
+/// Loads and stores share the effective privilege and address space.
+/// Each access still requests its own permissions from the page walker.
+pub(super) struct DataMemory<'a> {
+    pub(super) memory: &'a mut dyn rax_model_riscv::Memory,
+    pub(super) translation: Option<Sv39>,
+}
+
+impl VectorMemory for DataMemory<'_> {
+    fn load(&mut self, address: u64, mut data: &mut [u8]) -> Result<(), Trap> {
+        let Some(state) = self.translation else {
+            return self
+                .memory
+                .read(address, data)
+                .map_err(|_| Access::Load.access_fault(address));
+        };
+        let mut next = address;
+        while !data.is_empty() {
+            let size = page_extent(next, data.len());
+            let (chunk, rest) = data.split_at_mut(size);
+            let physical = state.translate(self.memory, next, Access::Load)?;
+            self.memory
+                .read(physical, chunk)
+                .map_err(|_| Access::Load.access_fault(next))?;
+            next = next.wrapping_add(size as u64);
+            data = rest;
+        }
+        Ok(())
+    }
+
+    fn store(&mut self, address: u64, mut data: &[u8]) -> Result<(), Trap> {
+        let Some(state) = self.translation else {
+            return self
+                .memory
+                .write(address, data)
+                .map_err(|_| Access::Store.access_fault(address));
+        };
+        let mut next = address;
+        while !data.is_empty() {
+            let size = page_extent(next, data.len());
+            let (chunk, rest) = data.split_at(size);
+            let physical = state.translate(self.memory, next, Access::Store)?;
+            self.memory
+                .write(physical, chunk)
+                .map_err(|_| Access::Store.access_fault(next))?;
+            next = next.wrapping_add(size as u64);
+            data = rest;
+        }
+        Ok(())
+    }
+}
 
 impl RiscVCpu {
     pub(super) fn supplies_sv39(&self) -> bool {
@@ -72,25 +124,13 @@ impl RiscVCpu {
         }
     }
 
-    pub(super) fn load_bytes(&mut self, address: u64, mut data: &mut [u8]) -> Result<(), Trap> {
-        let Some(state) = self.active_translation(Access::Load) else {
-            return self
-                .mem
-                .read(address, data)
-                .map_err(|_| Access::Load.access_fault(address));
-        };
-        let mut next = address;
-        while !data.is_empty() {
-            let size = page_extent(next, data.len());
-            let (chunk, rest) = data.split_at_mut(size);
-            let physical = state.translate(self.mem.as_mut(), next, Access::Load)?;
-            self.mem
-                .read(physical, chunk)
-                .map_err(|_| Access::Load.access_fault(next))?;
-            next = next.wrapping_add(size as u64);
-            data = rest;
+    pub(super) fn load_bytes(&mut self, address: u64, data: &mut [u8]) -> Result<(), Trap> {
+        let translation = self.active_translation(Access::Load);
+        DataMemory {
+            memory: self.mem.as_mut(),
+            translation,
         }
-        Ok(())
+        .load(address, data)
     }
 
     pub(super) fn load_value(&mut self, address: u64, size: usize) -> Result<u64, Trap> {
@@ -99,25 +139,13 @@ impl RiscVCpu {
         Ok(u64::from_le_bytes(data))
     }
 
-    pub(super) fn store_bytes(&mut self, address: u64, mut data: &[u8]) -> Result<(), Trap> {
-        let Some(state) = self.active_translation(Access::Store) else {
-            return self
-                .mem
-                .write(address, data)
-                .map_err(|_| Access::Store.access_fault(address));
-        };
-        let mut next = address;
-        while !data.is_empty() {
-            let size = page_extent(next, data.len());
-            let (chunk, rest) = data.split_at(size);
-            let physical = state.translate(self.mem.as_mut(), next, Access::Store)?;
-            self.mem
-                .write(physical, chunk)
-                .map_err(|_| Access::Store.access_fault(next))?;
-            next = next.wrapping_add(size as u64);
-            data = rest;
+    pub(super) fn store_bytes(&mut self, address: u64, data: &[u8]) -> Result<(), Trap> {
+        let translation = self.active_translation(Access::Store);
+        DataMemory {
+            memory: self.mem.as_mut(),
+            translation,
         }
-        Ok(())
+        .store(address, data)
     }
 
     pub(super) fn fetch_instruction_parcels(&mut self, pc: u64) -> Result<Insn, Trap> {

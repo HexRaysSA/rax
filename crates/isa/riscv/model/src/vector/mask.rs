@@ -1,10 +1,10 @@
 //! Snapshot helpers for mask-producing RVV operations.
 
-use super::{RiscVCpu, VLENB};
+use super::{VLENB, VectorUnit};
 
-impl RiscVCpu {
+impl VectorUnit<'_> {
     pub(super) fn vector_snapshot(&self) -> [u8; 32 * VLENB as usize] {
-        self.v
+        *self.v
     }
 
     pub(super) fn snapshot_velem(

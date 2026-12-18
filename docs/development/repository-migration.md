@@ -121,7 +121,10 @@ remains under `src/isa/riscv/cpu/`.
 | `decode.rs` and `decode/` | Model `decode/` with instruction types in `instruction.rs` and unit tests in `tests.rs` |
 | `float.rs`, `memory.rs` and children | Model `float/` and `memory/`, with scalar FP evaluation in `float/scalar.rs` |
 | `compressed.rs`, `crypto.rs`, `csr.rs`, `disasm.rs` | Same filenames in the model |
+| `cpu/vector.rs` and `cpu/vector_*.rs` | Model `vector/` by operation family. Hart integration stays in `cpu/vector.rs` and tests in `cpu/vector_tests/`. |
 | Other `cpu.rs` code | `cpu/{mod,dispatch,integer,floating_point,vector,tests}.rs` |
+
+The SMIR adapter moved from `src/smir/interpret/mod.rs` to `src/smir/interpret/riscv_vector.rs`.
 
 ## Hexagon
 

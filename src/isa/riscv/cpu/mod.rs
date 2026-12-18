@@ -39,24 +39,13 @@ mod sv39_tests;
 mod translated_access;
 mod user_mode;
 mod vector;
-mod vector_config;
-mod vector_conversion;
-mod vector_mask;
-mod vector_memory;
-mod vector_permute;
-mod vector_validation;
+#[cfg(test)]
+mod vector_tests;
 
 pub use rax_model_riscv::{Priv, RiscVConfig, RiscVExit, Trap, cause};
 
-/// Application vector length source for `vsetvl*`.
-enum Avl {
-    /// `rs1 == x0 && rd == x0`: keep the current `vl`.
-    Keep,
-    /// `rs1 == x0 && rd != x0`: set `vl` to `VLMAX`.
-    Max,
-    /// AVL from a register or immediate.
-    Reg(u64),
-}
+use rax_model_riscv::vector::sext5;
+pub use rax_model_riscv::vector::{VLEN, VLENB};
 
 /// Observable counters for the opt-in host-native RISC-V SMIR execution path.
 #[cfg(all(
@@ -147,10 +136,6 @@ pub struct RiscVCpu {
     jit: jit::RiscVJitCache,
 }
 
-/// Vector register length in bits (matches the qemu-riscv64 default).
-pub const VLEN: u64 = 128;
-/// Vector register length in bytes.
-pub const VLENB: u64 = VLEN / 8;
 const SSTATUS_BASE_MASK: u64 = (1 << 1) // SIE
     | (1 << 5) // SPIE
     | (1 << 6) // UBE
@@ -400,9 +385,7 @@ impl RiscVCpu {
     }
 
     /// Execute a single already-decoded instruction at `pc` (no fetch). Used by
-    /// the SMIR `RvVector` op to drive the verified vector engine over a
-    /// transient CPU loaded with the SMIR machine state. Returns the trap on an
-    /// illegal/faulting instruction (caller leaves state unchanged).
+    /// callers that manage instruction fetch and retirement separately.
     pub fn execute_insn(&mut self, insn: &Insn, pc: u64) -> Result<RiscVExit, Trap> {
         self.execute(insn, pc)
     }
@@ -562,12 +545,6 @@ impl RiscVCpu {
     fn interrupt_cause_bit(&self) -> u64 {
         1u64 << (self.xbits() - 1)
     }
-}
-
-/// Sign-extend the five-bit immediate shared by OPIVI and indexed memory operations.
-#[inline]
-fn sext5(field: u8) -> u64 {
-    (((field << 3) as i8) >> 3) as i64 as u64
 }
 
 /// Flip the sign bit of a single-precision bit pattern.
