@@ -2,6 +2,7 @@
 
 pub mod cp15;
 pub mod cpu;
+pub mod dcc;
 pub mod instructions;
 pub mod jazelle;
 pub mod mmu_v5;

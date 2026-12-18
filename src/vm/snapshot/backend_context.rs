@@ -35,6 +35,8 @@ pub const KVM_X86_64_CONTEXT: u32 = 12;
 pub const VERSATILEPB_CONTEXT: u32 = 13;
 /// ARM926EJ-S Integrator/CP (`integratorcp`) core and complete board peripherals.
 pub const INTEGRATORCP_CONTEXT: u32 = 14;
+/// An injected ARM926 platform, identified by its inner producer and version.
+pub const ARM926_PLATFORM_CONTEXT: u32 = 15;
 
 pub(crate) const KVM_CPU_TAG: &[u8; 8] = b"RAXKCPU1";
 pub(crate) const KVM_VM_TAG: &[u8; 8] = b"RAXKVM01";

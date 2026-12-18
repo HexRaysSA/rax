@@ -657,6 +657,11 @@ pub struct Armv7Cpu {
     /// ARM926EJ-S DTCM / ITCM region registers and SRAM backing (`CP15 c9, c1, 0/1`).
     #[serde(skip)]
     pub tcm: super::tcm::TcmState,
+    #[serde(skip)]
+    pub dcc: super::dcc::Dcc,
+    /// ARM926 c10 register shadow. VMSAv5 currently walks on every access.
+    #[serde(skip)]
+    pub(crate) tlb_lockdown: u32,
     /// ARM926EJ-S CP14 (`opc1 = 7`) Jazelle DBX state (`JIDR`, `JOSCR`, `JMCR`).
     #[serde(skip)]
     pub jazelle: super::jazelle::JazelleState,
@@ -736,6 +741,8 @@ impl Armv7Cpu {
             standalone_hstr: None,
             events: Default::default(),
             tcm: Default::default(),
+            dcc: Default::default(),
+            tlb_lockdown: 0,
             jazelle: Default::default(),
             xscale: Default::default(),
             instruction_size: 4,
@@ -821,6 +828,7 @@ impl Armv7Cpu {
             self.cp15.cpacr = reset.cp15.cpacr;
             self.vfp = reset.vfp;
             self.tcm = reset.tcm;
+            self.dcc = reset.dcc;
             self.jazelle = reset.jazelle;
             self.xscale = reset.xscale;
             if !profile.has_jazelle_dbx() {
@@ -829,6 +837,7 @@ impl Armv7Cpu {
         }
         self.configured_fp_isa = Some(isa);
         self.configured_profile = Some(profile);
+        self.tlb_lockdown = 0;
         self.standalone_hstr = Some(0);
         if profile.is_pre_v6() {
             self.apply_pre_v6_profile_registers(profile);
@@ -873,6 +882,7 @@ impl Armv7Cpu {
                 icache_lockdown: 0,
             };
         }
+        self.dcc = Default::default();
         if profile.has_jazelle_dbx() {
             self.jazelle = super::jazelle::JazelleState::new();
         } else {

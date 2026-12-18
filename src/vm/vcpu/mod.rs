@@ -512,6 +512,10 @@ pub trait VCpu: Send {
     ) {
     }
 
+    fn arm926_input(&mut self, _event: crate::host::board::Command) -> Result<()> {
+        Err(Error::InvalidConfig("no ARM926 input port".into()))
+    }
+
     /// Attach a shared console RX queue for ARM926EJ-S Versatile/PB and Integrator/CP boards.
     fn attach_arm926_console_rx(&mut self, _rx: std::sync::Arc<std::sync::Mutex<Vec<u8>>>) {}
 

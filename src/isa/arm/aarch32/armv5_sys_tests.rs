@@ -30,6 +30,21 @@ fn arm926ejs_cp15_id_aliasing_cache_test_clean_and_unsupported_rejection() {
         ExecResult::Continue
     ));
     assert_eq!(cpu.regs[0], 0x4106_9265);
+    assert!(matches!(
+        run_a32(&mut cpu, &mut mem, 0xee1f_0f10),
+        ExecResult::Continue
+    ));
+    assert_eq!(cpu.regs[0], 0);
+    cpu.regs[0] = 0x1000_0001;
+    assert!(matches!(
+        run_a32(&mut cpu, &mut mem, 0xee0a_0f10),
+        ExecResult::Continue
+    ));
+    assert!(matches!(
+        run_a32(&mut cpu, &mut mem, 0xee1a_1f10),
+        ExecResult::Continue
+    ));
+    assert_eq!(cpu.regs[1], 0x1000_0001);
 
     // MRC p15, 0, r1, c0, c0, 1 -> CTR (0x1D11_2152)
     assert!(matches!(
@@ -88,6 +103,17 @@ fn arm926ejs_cp15_id_aliasing_cache_test_clean_and_unsupported_rejection() {
         ExecResult::Halt
     ));
     cpu.is_halted = false;
+
+    // ARM926 CP15 c10 lockdown shadow and c15 debug override reset.
+    cpu.regs[0] = u32::MAX;
+    for word in [0xee0a_0f10, 0xee1a_1f10, 0xee1f_2f10] {
+        assert!(matches!(
+            run_a32(&mut cpu, &mut mem, word),
+            ExecResult::Continue
+        ));
+    }
+    assert_eq!(cpu.regs[1], 0x1c00_0001);
+    assert_eq!(cpu.regs[2], 0);
 
     // User mode cannot read even MIDR or FCSEIDR.
     cpu.change_mode(ProcessorMode::User);
@@ -280,4 +306,60 @@ fn arm926ejs_optional_vfp9_s_coprocessor_enforces_fpexc_d16_and_no_mvfr() {
         run_a32(&mut cpu, &mut mem, 0xEE71_0B02),
         ExecResult::Undefined
     ));
+}
+
+#[test]
+fn arm926_dcc_standalone_checkpoint_retains_both_latches() {
+    let ram = Arc::new(GuestMemoryMmap::from_ranges(&[(GuestAddress(0), 0x1000)]).unwrap());
+    ram.write_obj(0xee01_0e10u32, GuestAddress(0)).unwrap();
+    ram.write_obj(0xee11_1e10u32, GuestAddress(4)).unwrap();
+    let mut cpu = Aarch32Vcpu::new(0, ram);
+    cpu.configure_isa(Aarch32Isa::V5TEJ);
+    assert!(cpu.dcc().unwrap().offer_rx(0x8123_abcd));
+    cpu.step_insn().unwrap();
+    let saved = cpu.save_context().unwrap();
+    assert!(saved.starts_with(b"RAXA3209"));
+    assert_eq!(cpu.dcc().unwrap().take_tx(), Some(0));
+    cpu.step_insn().unwrap();
+    assert_eq!(cpu.dcc().unwrap().status(), 0);
+    cpu.restore_context(&saved).unwrap();
+    assert_eq!(cpu.dcc().unwrap().status(), 3);
+    cpu.step_insn().unwrap();
+    let CpuState::Aarch32(s) = cpu.get_state().unwrap() else {
+        panic!()
+    };
+    assert_eq!(s.regs.r[1], 0x8123_abcd);
+    cpu.configure_isa(Aarch32Isa::V5TE);
+    assert!(cpu.dcc().is_none());
+    assert!(cpu.restore_context(&saved).is_err());
+}
+
+#[test]
+fn arm926_dcc_user_latches_and_reserved_transfers() {
+    let mut cpu = Armv7Cpu::new();
+    cpu.configure_isa(Aarch32Isa::V5TEJ);
+    let mut mem = FlatMemory::new(0x1000, 0);
+    for mode in [ProcessorMode::Supervisor, ProcessorMode::User] {
+        cpu.change_mode(mode);
+        assert!(cpu.dcc.offer_rx(0x8123_abcd));
+        assert!(!cpu.dcc.offer_rx(1));
+        cpu.regs[2] = 0xfe01_025a;
+        for word in [0xee01_2e10, 0xee10_0e10, 0xee11_1e10] {
+            assert!(matches!(
+                run_a32(&mut cpu, &mut mem, word),
+                ExecResult::Continue
+            ));
+        }
+        assert_eq!(cpu.regs[0], 3);
+        assert_eq!(cpu.regs[1], 0x8123_abcd);
+        assert_eq!(cpu.dcc.status(), 2);
+        assert_eq!(cpu.dcc.take_tx(), Some(0xfe01_025a));
+        assert_eq!(cpu.dcc.status(), 0);
+        for word in [0xee12_0e10, 0xee11_0e11, 0xee11_0e30, 0xee01_fe10] {
+            assert!(matches!(
+                run_a32(&mut cpu, &mut mem, word),
+                ExecResult::Undefined
+            ));
+        }
+    }
 }

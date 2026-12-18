@@ -762,10 +762,14 @@ fn validate_clock_mode(backend: BackendKind, arch: ArchKind, mode: ClockMode) ->
             "retired VM clock requires the software backend".into(),
         ));
     }
-    if mode == ClockMode::RetiredWithIdle && !matches!(arch, ArchKind::Aarch64 | ArchKind::Riscv64)
+    if mode == ClockMode::RetiredWithIdle
+        && !matches!(
+            arch,
+            ArchKind::Aarch64 | ArchKind::Riscv64 | ArchKind::Armv5tej
+        )
     {
         return Err(Error::InvalidConfig(
-            "idle-enabled VM clock requires software AArch64 or Riscv64".into(),
+            "idle-enabled VM clock requires software AArch64, ARMv5TEJ or Riscv64".into(),
         ));
     }
     Ok(())

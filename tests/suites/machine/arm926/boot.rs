@@ -4,6 +4,9 @@
 //! `MACH_TYPE = 275`).
 
 use std::path::PathBuf;
+mod handset;
+mod platform;
+mod storage;
 use std::process::Command;
 use std::sync::Arc;
 

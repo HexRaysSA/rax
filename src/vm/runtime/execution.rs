@@ -519,6 +519,21 @@ impl Vmm {
         Ok(false)
     }
 
+    /// Run one bounded ARM926 coordinator turn without taking over the terminal.
+    /// Returns true on a terminal exit.
+    pub fn run_arm926_turn(&mut self) -> Result<bool> {
+        if self.checkpoint_config.arch != ArchKind::Armv5tej || self.vcpus.len() != 1 {
+            return Err(Error::InvalidConfig("expected one ARM926 CPU".into()));
+        }
+        let _timing = self.timing_context.enter();
+        if let Some(turn) = self.execute_turn()? {
+            Ok(self.apply_execution_turn(turn, true)?)
+        } else {
+            self.maybe_snapshot(self.coordinator.retired)?;
+            Ok(false)
+        }
+    }
+
     fn apply_execution_turn(
         &mut self,
         turn: ExecutionTurn,

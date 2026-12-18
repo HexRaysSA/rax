@@ -41,10 +41,12 @@ use crate::isa::arm::{
     Armv7Cpu, Decoder, ExceptionType, ExecResult, ExecutionState, Executor, Mnemonic,
 };
 use crate::machine::arm926_boot::{MACH_TYPE_VERSATILE_PB, load_arm926_board_image};
+use crate::machine::arm926_platform::{Instance, PlatformFactory};
 use crate::machine::{BootInfo, Machine};
 use crate::vm::snapshot::{
     BackendContext, EmulatorState, INTEGRATORCP_CONTEXT, VERSATILEPB_CONTEXT,
 };
+use crate::vm::timing::TimingContext;
 use crate::vm::vcpu::{Aarch32Registers, Aarch32SystemRegisters, CpuState, VCpu, VcpuExit};
 
 /// Versatile/PB primary console PL011 UART0 base (`0x101F_1000`).
@@ -435,6 +437,11 @@ impl IntegratorCpDevices {
 pub enum BoardPeripherals {
     VersatilePb(VersatilePbDevices),
     IntegratorCp(IntegratorCpDevices),
+    /// Serialized state only. Live devices belong to the bridge instance.
+    Platform {
+        identity: String,
+        state: Vec<u8>,
+    },
 }
 
 impl BoardPeripherals {
@@ -442,6 +449,7 @@ impl BoardPeripherals {
         match self {
             Self::VersatilePb(d) => d.vic.irq_pending(),
             Self::IntegratorCp(d) => d.pic.irq_pending(),
+            Self::Platform { .. } => false,
         }
     }
 
@@ -449,6 +457,7 @@ impl BoardPeripherals {
         match self {
             Self::VersatilePb(d) => d.vic.fiq_pending(),
             Self::IntegratorCp(d) => d.pic.fiq_pending(),
+            Self::Platform { .. } => false,
         }
     }
 
@@ -456,6 +465,7 @@ impl BoardPeripherals {
         match self {
             Self::VersatilePb(d) => d.tick(cycles),
             Self::IntegratorCp(d) => d.tick(cycles),
+            Self::Platform { .. } => (),
         }
     }
 
@@ -463,11 +473,13 @@ impl BoardPeripherals {
         match self {
             Self::VersatilePb(d) => d.shutdown_requested(),
             Self::IntegratorCp(d) => d.shutdown_requested(),
+            Self::Platform { .. } => false,
         }
     }
 
     pub fn queue_uart0_input(&mut self, bytes: &[u8]) {
         match self {
+            Self::Platform { .. } => (),
             Self::VersatilePb(d) => {
                 d.uarts[0].queue_input(bytes);
                 d.sync_irqs();
@@ -483,11 +495,13 @@ impl BoardPeripherals {
         match self {
             Self::VersatilePb(d) => &d.uarts[0].tx_log,
             Self::IntegratorCp(d) => &d.uarts[0].tx_log,
+            Self::Platform { .. } => &[],
         }
     }
 
     pub fn set_emit_stdout(&mut self, emit: bool) {
         match self {
+            Self::Platform { .. } => (),
             Self::VersatilePb(d) => {
                 for u in &mut d.uarts {
                     u.emit_stdout = emit;
@@ -513,8 +527,10 @@ struct BoardBridgeState {
 }
 
 struct Arm926BoardBridge {
+    trace_pc: std::cell::Cell<Option<u32>>,
     mem: Arc<GuestMemoryMmap>,
     inner: RefCell<BoardBridgeState>,
+    platform: Option<Instance>,
 }
 
 impl Arm926BoardBridge {
@@ -586,6 +602,30 @@ impl Arm926BoardBridge {
             }
         }
 
+        if let Some(platform) = &self.platform {
+            let addr = u64::from(pa);
+            let end = self.mem.last_addr().raw_value();
+            if addr > end {
+                if let Some(pc) = self.trace_pc.get() {
+                    eprintln!("pc={pc:#010x} MMIO read pa={addr:#010x} size={}", buf.len());
+                }
+                if matches!(access, V5Access::Execute) {
+                    return Err(self.external_abort(va, mva, access));
+                }
+                return platform
+                    .bus
+                    .read_strict(addr, buf)
+                    .map_err(|_| self.external_abort(va, mva, access));
+            }
+            if addr + buf.len() as u64 > end + 1 {
+                return Err(self.external_abort(va, mva, access));
+            }
+            return self
+                .mem
+                .read_slice(buf, GuestAddress(addr))
+                .map_err(|_| self.external_abort(va, mva, access));
+        }
+
         // Integrator/CP boot-ROM alias (`0x0000_0000..0x0003_FFFF` when `CM_CTRL.REMAP == 0`),
         // direct boot-ROM window (`0x2400_0000..0x2403_FFFF`), and `0x8000_0000` SDRAM alias:
         {
@@ -608,6 +648,7 @@ impl Arm926BoardBridge {
             let mmio_word = match &mut st.devices {
                 BoardPeripherals::VersatilePb(vpb) => vpb.mmio_read(aligned_pa),
                 BoardPeripherals::IntegratorCp(icp) => icp.mmio_read(aligned_pa),
+                BoardPeripherals::Platform { .. } => None,
             };
             if let Some(word) = mmio_word {
                 let le = word.to_le_bytes();
@@ -630,6 +671,25 @@ impl Arm926BoardBridge {
             let mut st = self.inner.borrow_mut();
             if st.tcm.try_write_data(mva, data) {
                 return Ok(());
+            }
+            if let Some(platform) = &self.platform {
+                drop(st);
+                let addr = u64::from(pa);
+                let end = self.mem.last_addr().raw_value();
+                if addr > end {
+                    if let Some(pc) = self.trace_pc.get() {
+                        eprintln!("pc={pc:#010x} MMIO write pa={addr:#010x} data={data:02x?}");
+                    }
+                    return platform
+                        .bus
+                        .write_strict(addr, data)
+                        .map_err(|_| self.external_abort(va, mva, V5Access::Write));
+                }
+                if addr + data.len() as u64 > end + 1 {
+                    return Err(self.external_abort(va, mva, V5Access::Write));
+                }
+                return crate::vm::memory::reservations::write(&self.mem, addr, data)
+                    .map_err(|_| self.external_abort(va, mva, V5Access::Write));
             }
             if let BoardPeripherals::IntegratorCp(ref mut icp) = st.devices
                 && (0x2400_0000..0x2404_0000).contains(&pa)
@@ -655,6 +715,7 @@ impl Arm926BoardBridge {
             let handled = match &mut st.devices {
                 BoardPeripherals::VersatilePb(vpb) => vpb.mmio_write(aligned_pa, val),
                 BoardPeripherals::IntegratorCp(icp) => icp.mmio_write(aligned_pa, val),
+                BoardPeripherals::Platform { .. } => false,
             };
             if handled {
                 return Ok(());
@@ -778,6 +839,7 @@ struct BoardCheckpointPayload {
 }
 
 pub struct Arm926BoardVcpu {
+    clock: Option<Arc<TimingContext>>,
     id: u32,
     board: Arm32BoardKind,
     cpu: Armv7Cpu,
@@ -789,6 +851,25 @@ pub struct Arm926BoardVcpu {
 }
 
 impl Arm926BoardVcpu {
+    pub fn with_platform(
+        mem: Arc<GuestMemoryMmap>,
+        factory: Arc<dyn PlatformFactory>,
+        clock: Arc<TimingContext>,
+    ) -> Result<Self> {
+        let platform = Instance::new(factory, mem.clone(), None)?;
+        let mut cpu = Self::new(0, Arm32BoardKind::VersatilePb, mem, false);
+        cpu.bridge.inner.borrow_mut().devices = BoardPeripherals::Platform {
+            identity: platform.factory.identity().to_owned(),
+            state: Vec::new(),
+        };
+        cpu.bridge.platform = Some(platform);
+        if std::env::var_os("RAX_ARM926_TRACE").is_some() {
+            cpu.bridge.trace_pc.set(Some(0));
+        }
+        cpu.clock = Some(clock);
+        Ok(cpu)
+    }
+
     pub fn new(
         id: u32,
         board: Arm32BoardKind,
@@ -806,10 +887,13 @@ impl Arm926BoardVcpu {
             _ => BoardPeripherals::VersatilePb(VersatilePbDevices::new(emit_stdout)),
         };
         Self {
+            clock: None,
             id,
             board,
             cpu,
             bridge: Arm926BoardBridge {
+                trace_pc: std::cell::Cell::new(None),
+                platform: None,
                 mem,
                 inner: RefCell::new(BoardBridgeState {
                     v5_mmu: V5MmuConfig::default(),
@@ -874,6 +958,9 @@ impl Arm926BoardVcpu {
     }
 
     fn context_kind(&self) -> u32 {
+        if self.bridge.platform.is_some() {
+            return crate::vm::snapshot::ARM926_PLATFORM_CONTEXT;
+        }
         match self.board {
             Arm32BoardKind::IntegratorCp => INTEGRATORCP_CONTEXT,
             _ => VERSATILEPB_CONTEXT,
@@ -881,6 +968,9 @@ impl Arm926BoardVcpu {
     }
 
     fn context_tag(&self) -> &'static [u8; 8] {
+        if self.bridge.platform.is_some() {
+            return b"RAXSOC01";
+        }
         match self.board {
             Arm32BoardKind::IntegratorCp => ICP_TAG,
             _ => VPB_TAG,
@@ -905,6 +995,12 @@ impl Arm926BoardVcpu {
     }
 
     fn deliver_exception(&mut self, exc: ExceptionType) {
+        if self.bridge.trace_pc.get().is_some() {
+            eprintln!(
+                "pc={:#010x} exception={exc:?} lr={:#010x} dfsr={:#x} dfar={:#x}",
+                self.cpu.regs[15], self.cpu.regs[14], self.cpu.cp15.dfsr, self.cpu.cp15.dfar
+            );
+        }
         let vbar = self.cpu.cp15.sctlr.vector_base();
         let mut exec = Executor::with_vbar(&mut self.cpu, &mut self.bridge, vbar);
         exec.exclusive_monitor = self.excl.clone();
@@ -941,15 +1037,21 @@ impl Arm926BoardVcpu {
             pending.clear();
         }
         // 1. Advance board timers/clocks and evaluate pending FIQ / IRQ lines:
-        let (mut fiq_line, mut irq_line, shutdown) = {
-            let mut st = self.bridge.inner.borrow_mut();
-            st.devices.tick(1);
-            (
-                st.devices.fiq_pending(),
-                st.devices.irq_pending(),
-                st.devices.shutdown_requested(),
-            )
-        };
+        let (mut fiq_line, mut irq_line, shutdown) =
+            if let (Some(platform), Some(clock)) = (&mut self.bridge.platform, &self.clock) {
+                let lines = platform
+                    .devices
+                    .tick(clock.elapsed_nanos(), &mut self.cpu.dcc)?;
+                (lines.fiq, lines.irq, lines.shutdown)
+            } else {
+                let mut st = self.bridge.inner.borrow_mut();
+                st.devices.tick(1);
+                (
+                    st.devices.fiq_pending(),
+                    st.devices.irq_pending(),
+                    st.devices.shutdown_requested(),
+                )
+            };
         if shutdown {
             return Ok(Some(VcpuExit::Shutdown));
         }
@@ -962,6 +1064,9 @@ impl Arm926BoardVcpu {
                 self.cpu.is_halted = false;
                 self.cpu.wake();
             } else {
+                if self.bridge.platform.is_some() {
+                    return Ok(None);
+                }
                 // Fast-forward timers in chunks while sleeping in WFI so periodic timers wake promptly!
                 let (fiq2, irq2) = {
                     let mut st = self.bridge.inner.borrow_mut();
@@ -990,6 +1095,9 @@ impl Arm926BoardVcpu {
 
         self.sync_bridge_from_cpu();
         let pc = self.cpu.regs[15];
+        if self.bridge.trace_pc.get().is_some() {
+            self.bridge.trace_pc.set(Some(pc));
+        }
         let profile = self.cpu.core_profile();
         let has_tcm = profile.has_tcm();
 
@@ -1145,96 +1253,20 @@ impl Arm926BoardVcpu {
         }
         Ok(None)
     }
-
-    pub fn save_board_context(&self) -> Result<Vec<u8>> {
-        let profile = self.cpu.core_profile();
-        let payload = BoardCheckpointPayload {
-            id: self.id,
-            isa: profile.isa,
-            has_vfp9_s: profile.has_vfp(),
-            cpu: self.cpu.clone(),
-            tcm: self.cpu.tcm.clone(),
-            jazelle: self.cpu.jazelle,
-            psr_j_bits: self.cpu.psr_j_bits(),
-            xscale: self.cpu.xscale,
-            insn_count: self.insn_count,
-            devices: self.bridge.inner.borrow().devices.clone(),
-        };
-        let encoded = crate::codec::serialize_limited(&payload, MAX_BOARD_CONTEXT)
-            .map_err(|e| Error::Emulator(format!("ARM926 board checkpoint encode: {e}")))?;
-        let tag = self.context_tag();
-        let mut raw = Vec::with_capacity(tag.len() + encoded.len());
-        raw.extend_from_slice(tag);
-        raw.extend_from_slice(&encoded);
-        Ok(raw)
-    }
-
-    fn decode_board_payload(&self, raw: &[u8]) -> Result<BoardCheckpointPayload> {
-        let tag = self.context_tag();
-        let old_tag = match self.board {
-            Arm32BoardKind::IntegratorCp => b"RAXICP01",
-            _ => b"RAXVPB01",
-        };
-        let Some(body) = raw.strip_prefix(tag).or_else(|| raw.strip_prefix(old_tag)) else {
-            return Err(Error::InvalidConfig(
-                "ARM926 board checkpoint tag does not match target board".into(),
-            ));
-        };
-        if body.len() > MAX_BOARD_CONTEXT {
-            return Err(Error::InvalidConfig(
-                "ARM926 board checkpoint exceeds budget".into(),
-            ));
-        }
-        let mut payload: BoardCheckpointPayload =
-            crate::codec::deserialize_limited::<_, MAX_BOARD_CONTEXT>(body)
-                .map_err(|e| Error::Emulator(format!("ARM926 board checkpoint decode: {e}")))?;
-        payload
-            .jazelle
-            .validate_saved(payload.psr_j_bits, raw.starts_with(old_tag))
-            .map_err(|message| Error::InvalidConfig(message.into()))?;
-        if payload.id != self.id {
-            return Err(Error::InvalidConfig(
-                "ARM926 board checkpoint vCPU ID mismatch".into(),
-            ));
-        }
-        match (&self.board, &payload.devices) {
-            (Arm32BoardKind::IntegratorCp, BoardPeripherals::IntegratorCp(_))
-            | (Arm32BoardKind::VersatilePb, BoardPeripherals::VersatilePb(_)) => {}
-            _ => {
-                return Err(Error::InvalidConfig(
-                    "ARM926 board checkpoint peripheral set does not match target board".into(),
-                ));
-            }
-        }
-        if payload.isa == Aarch32Isa::V5TEJ {
-            let prof = Aarch32CoreProfile::arm926ejs(payload.has_vfp9_s);
-            payload.cpu.configured_fp_isa = Some(Aarch32Isa::V5TEJ);
-            payload.cpu.configured_profile = Some(prof);
-        } else {
-            payload.cpu.configured_fp_isa = Some(payload.isa);
-            payload.cpu.configured_profile = Some(Aarch32CoreProfile::for_isa(payload.isa));
-        }
-        payload.cpu.standalone_hstr = Some(0);
-        payload.cpu.tcm = payload.tcm.clone();
-        payload.cpu.jazelle = payload.jazelle;
-        payload.cpu.restore_psr_j_bits(payload.psr_j_bits);
-        payload.cpu.xscale = payload.xscale;
-        crate::backend::emulator::aarch32::context::validate_cpu(&payload.cpu)?;
-        Ok(payload)
-    }
-
-    pub fn restore_board_context(&mut self, raw: &[u8]) -> Result<()> {
-        let payload = self.decode_board_payload(raw)?;
-        self.cpu = payload.cpu;
-        self.insn_count = payload.insn_count;
-        self.excl = ExclusiveMonitor::default();
-        self.bridge.inner.borrow_mut().devices = payload.devices;
-        self.sync_bridge_from_cpu();
-        Ok(())
-    }
 }
 
+mod checkpoint;
+
 impl VCpu for Arm926BoardVcpu {
+    fn arm926_input(&mut self, event: crate::host::board::Command) -> Result<()> {
+        self.bridge
+            .platform
+            .as_mut()
+            .ok_or_else(|| Error::InvalidConfig("no external board".into()))?
+            .devices
+            .input(event)
+    }
+
     fn required_private_checkpoint_kind(&self) -> Option<u32> {
         Some(self.context_kind())
     }
@@ -1294,7 +1326,17 @@ impl VCpu for Arm926BoardVcpu {
         let Some(context) = context else {
             return Ok(None);
         };
-        let mut candidate = Self::new(self.id, self.board, self.bridge.mem.clone(), true);
+        let mut candidate =
+            if let (Some(instance), Some(clock)) = (&self.bridge.platform, &self.clock) {
+                Self::with_platform(
+                    self.bridge.mem.clone(),
+                    instance.factory.clone(),
+                    clock.clone(),
+                )?
+            } else {
+                Self::new(self.id, self.board, self.bridge.mem.clone(), true)
+            };
+        candidate.console_rx = self.console_rx.clone();
         candidate.restore_board_context(&context.data)?;
         Ok(Some(Box::new(candidate)))
     }
@@ -1326,6 +1368,25 @@ impl VCpu for Arm926BoardVcpu {
 
     fn attach_arm926_console_rx(&mut self, rx: Arc<std::sync::Mutex<Vec<u8>>>) {
         self.console_rx = Some(rx);
+    }
+
+    fn clock_idle(&self) -> Result<crate::vm::vcpu::ClockIdle> {
+        use crate::vm::vcpu::ClockIdle;
+        if self.cpu.is_halted
+            && let (Some(instance), Some(clock)) = (&self.bridge.platform, &self.clock)
+        {
+            let now = clock.checkpoint_state();
+            let delay = instance
+                .devices
+                .deadline_ns()
+                .map(|deadline| (u128::from(deadline) * 3).saturating_sub(now.elapsed_quanta()));
+            if delay != Some(0) {
+                return Ok(ClockIdle::Waiting {
+                    timer_delay_quanta: delay,
+                });
+            }
+        }
+        Ok(ClockIdle::Runnable)
     }
 
     fn step_insn(&mut self) -> Result<Option<VcpuExit>> {

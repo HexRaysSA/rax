@@ -98,6 +98,10 @@ The source and executable tests define current implementation state. The detaile
 
 ## Documentation
 
+The [GT-B2710 bring-up guide](docs/development/gt-b2710.md) covers external
+ARM926 boards, DCC, local display and control, and file-backed overlays.
+The experimental handset reaches early OKL4 startup. Its stock UI is incomplete.
+
 This root `README.md` is the **single complete documentation entrypoint**. There is deliberately no `docs/README.md`. Every maintained breakout page links back here; no breakout page is intended to become a competing front page.
 
 ### Build and run

@@ -41,6 +41,17 @@ pub trait MmioDevice: Send {
     fn read(&mut self, addr: u64, data: &mut [u8]);
     fn write(&mut self, addr: u64, data: &[u8]);
 
+    /// Strict board transactions. Reject unsupported lanes before modifying state.
+    fn try_read(&mut self, addr: u64, data: &mut [u8]) -> Result<()> {
+        self.read(addr, data);
+        Ok(())
+    }
+
+    fn try_write(&mut self, addr: u64, data: &[u8]) -> Result<()> {
+        self.write(addr, data);
+        Ok(())
+    }
+
     /// Perform a single device transaction and return the pre-write operand.
     /// Shared adapters must hold their model lock across this complete call.
     fn read_modify_write(&mut self, addr: u64, size: u8, operation: MmioRmwOp) -> Result<Vec<u8>> {
@@ -64,6 +75,18 @@ impl<D: MmioDevice> SharedMmioDevice<D> {
     }
 }
 impl<D: MmioDevice> MmioDevice for SharedMmioDevice<D> {
+    fn try_read(&mut self, addr: u64, data: &mut [u8]) -> Result<()> {
+        self.inner
+            .lock()
+            .map_err(|_| Error::Emulator("MMIO lock poisoned".into()))?
+            .try_read(addr, data)
+    }
+    fn try_write(&mut self, addr: u64, data: &[u8]) -> Result<()> {
+        self.inner
+            .lock()
+            .map_err(|_| Error::Emulator("MMIO lock poisoned".into()))?
+            .try_write(addr, data)
+    }
     fn read(&mut self, address: u64, data: &mut [u8]) {
         match self.inner.lock() {
             Ok(mut device) => device.read(address, data),
@@ -223,6 +246,35 @@ pub struct MmioBus {
 }
 
 impl MmioBus {
+    /// Resolve exactly one fixed device. No splitting or open-bus fallback.
+    fn strict_device(
+        &self,
+        addr: u64,
+        len: usize,
+    ) -> Result<std::sync::MutexGuard<'_, Box<dyn MmioDevice>>> {
+        Self::validate_extent(addr, len)?;
+        if matches!(len, 1 | 2 | 4) {
+            for (window, device) in &self.devices {
+                if window.contains(addr) && window.contains(addr + (len - 1) as u64) {
+                    return device
+                        .lock()
+                        .map_err(|_| Error::Emulator("MMIO lock poisoned".into()));
+                }
+            }
+        }
+        Err(Error::Emulator(format!(
+            "invalid {len}-byte MMIO transaction at {addr:#x}"
+        )))
+    }
+
+    pub fn read_strict(&self, addr: u64, data: &mut [u8]) -> Result<()> {
+        self.strict_device(addr, data.len())?.try_read(addr, data)
+    }
+
+    pub fn write_strict(&self, addr: u64, data: &[u8]) -> Result<()> {
+        self.strict_device(addr, data.len())?.try_write(addr, data)
+    }
+
     pub fn new() -> Self {
         MmioBus {
             devices: Vec::new(),

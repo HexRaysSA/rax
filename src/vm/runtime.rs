@@ -432,10 +432,53 @@ impl Vmm {
     }
 
     fn build_with_contexts(
+        config: VmConfig,
+        construction: ConstructionMode,
+        contexts: Option<&crate::vm::snapshot::BackendContexts>,
+        clock_mode: crate::vm::timing::ClockMode,
+    ) -> Result<Self> {
+        Self::build_platform(config, construction, contexts, clock_mode, None)
+    }
+
+    /// Boot an external machine through the normal ARM926 execution coordinator.
+    /// Register physical devices in the factory so restore can rebuild them.
+    pub fn new_arm926(
+        config: VmConfig,
+        machine: Box<dyn Machine>,
+        factory: Arc<dyn machine::arm926_platform::PlatformFactory>,
+    ) -> Result<Self> {
+        if config.arch != ArchKind::Armv5tej
+            || config.backend != BackendKind::Emulator
+            || config.vcpus != 1
+            || machine.ram_base() != 0
+            || config.aarch32_isa != crate::config::Aarch32Isa::V5TEJ
+            || !(1..=0x1000_0000).contains(&config.memory.bytes())
+        {
+            return Err(Error::InvalidConfig(
+                "expected one software ARM926 core with up to 256 MiB at zero".into(),
+            ));
+        }
+        let mode = config
+            .clock_mode
+            .unwrap_or(crate::vm::timing::ClockMode::RetiredWithIdle);
+        Self::build_platform(
+            config,
+            ConstructionMode::Boot,
+            None,
+            mode,
+            Some((machine, factory)),
+        )
+    }
+
+    fn build_platform(
         mut config: VmConfig,
         construction: ConstructionMode,
         contexts: Option<&crate::vm::snapshot::BackendContexts>,
         clock_mode: crate::vm::timing::ClockMode,
+        platform: Option<(
+            Box<dyn Machine>,
+            Arc<dyn machine::arm926_platform::PlatformFactory>,
+        )>,
     ) -> Result<Self> {
         let resume = construction != ConstructionMode::Boot;
         let detached_media = matches!(construction, ConstructionMode::Checkpoint { .. });
@@ -505,7 +548,10 @@ impl Vmm {
         // Emulator accesses memory directly, no registration needed
 
         // Select the guest machine.
-        let machine = machine::from_config(&config);
+        let (machine, factory) = match platform {
+            Some((machine, factory)) => (machine, Some(factory)),
+            None => (machine::from_config(&config), None),
+        };
         vm.configure_cpu_topology(
             config.vcpus,
             machine
@@ -605,7 +651,7 @@ impl Vmm {
         } else {
             None
         };
-        let arm926_rx = if config.arch == ArchKind::Armv5tej {
+        let arm926_rx = if config.arch == ArchKind::Armv5tej && factory.is_none() {
             Some(Arc::new(std::sync::Mutex::new(Vec::new())))
         } else {
             None
@@ -748,7 +794,15 @@ impl Vmm {
         let mut local_apics = Vec::with_capacity(config.vcpus as usize);
         for cpu_id in 0..config.vcpus {
             debug!(cpu_id, "creating vCPU");
-            let mut vcpu = vm.create_vcpu(cpu_id as u32, mem_arc.clone())?;
+            let mut vcpu: Box<dyn VCpu> = if let Some(factory) = &factory {
+                Box::new(machine::versatilepb::Arm926BoardVcpu::with_platform(
+                    mem_arc.clone(),
+                    factory.clone(),
+                    timing_context.clone(),
+                )?)
+            } else {
+                vm.create_vcpu(cpu_id as u32, mem_arc.clone())?
+            };
             if clock_mode.uses_retirement() && !vcpu.supports_stepping() {
                 return Err(Error::InvalidConfig(
                     "retired VM clock requires single-instruction stepping for every vCPU".into(),
@@ -995,6 +1049,17 @@ impl Vmm {
 
     pub fn boot_info(&self) -> &BootInfo {
         &self.boot_info
+    }
+
+    pub fn retired_units(&self) -> u64 {
+        self.coordinator.retired
+    }
+
+    pub fn arm926_input(&mut self, event: crate::host::board::Command) -> Result<()> {
+        self.vcpus
+            .first_mut()
+            .ok_or_else(|| Error::InvalidConfig("no vCPU".into()))?
+            .arm926_input(event)
     }
 
     pub fn guest_mem(&self) -> &GuestMemoryWrapper {

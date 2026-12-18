@@ -5,10 +5,12 @@
 //! under [`crate::backend`].
 
 pub mod arm926_boot;
+pub mod arm926_platform;
 pub mod arm_virt;
 pub mod atags;
 pub mod fdt;
 pub mod gsc;
+pub mod gt_b2710;
 pub mod hexagon_baremetal;
 pub mod hexagon_comet;
 pub mod integratorcp;

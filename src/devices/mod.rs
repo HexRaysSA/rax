@@ -1,5 +1,6 @@
 pub mod ac97;
 pub mod ahci;
+pub mod block;
 pub mod bus;
 pub(crate) mod comet_timer;
 pub mod crypto;
@@ -18,6 +19,7 @@ pub mod ioapic;
 pub mod lapic;
 pub mod map;
 pub mod nvme;
+pub mod onenand;
 pub mod pci;
 pub mod pic;
 pub mod pit;

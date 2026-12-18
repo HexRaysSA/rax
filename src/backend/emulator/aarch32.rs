@@ -555,6 +555,14 @@ impl Aarch32Vcpu {
         }
     }
 
+    /// Access debugger-side word latches on an ARM926EJ-S core.
+    pub fn dcc(&mut self) -> Option<&mut crate::isa::arm::aarch32::dcc::Dcc> {
+        self.cpu
+            .core_profile()
+            .has_jazelle_dbx()
+            .then_some(&mut self.cpu.dcc)
+    }
+
     /// Configure the 32-bit ARM ISA/FP profile for this vCPU.
     pub fn configure_isa(&mut self, isa: crate::config::Aarch32Isa) {
         self.cpu.configure_fp_profile(isa);

@@ -267,9 +267,12 @@ impl<'a, M: ArmMemory> Executor<'a, M> {
             (9, 0, 1) if profile.has_tcm() => Some(self.cpu.tcm.icache_lockdown),
             (9, 1, 0) if profile.has_tcm() => Some(self.cpu.tcm.dtcm.read_region_reg()),
             (9, 1, 1) if profile.has_tcm() => Some(self.cpu.tcm.itcm.read_region_reg()),
+            (10, 0, 0) if profile.midr == 0x4106_9265 => Some(self.cpu.tlb_lockdown),
             // CRn=13: FCSE PID (`c13, c0, 0`) and Context/Process ID (`c13, c0, 1`); no `TPIDR*`.
             (13, 0, 0) => Some(self.cpu.cp15.fcseidr & 0xFE00_0000),
             (13, 0, 1) => Some(self.cpu.cp15.contextidr),
+            // ARM DDI 0198E, Appendix B.1. No debug overrides are enabled.
+            (15, 0, 0) if profile.midr == 0x4106_9265 => Some(0),
             // CRn=15: Intel XScale Coprocessor Access Register (`CPAR`: `c15, c1, 0`).
             (15, 1, 0) if profile.has_xscale_acc0() => Some(self.cpu.xscale.cpar),
             _ => None,
@@ -344,6 +347,12 @@ impl<'a, M: ArmMemory> Executor<'a, M> {
             }
             (9, 1, 1) if profile.has_tcm() => {
                 self.cpu.tcm.itcm.write_region_reg(value);
+                true
+            }
+            // ARM DDI 0198E, TLB lockdown c10. No cached TLB or latency
+            // model exists here, so only writable register state is retained.
+            (10, 0, 0) if profile.midr == 0x4106_9265 => {
+                self.cpu.tlb_lockdown = value & 0x1c00_0001;
                 true
             }
             // CRn=13: FCSE PID & Context/Process ID.

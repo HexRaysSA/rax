@@ -66,6 +66,9 @@ impl<'a, M: ArmMemory> Executor<'a, M> {
             return self.exec_xscale_mcr(insn);
         }
 
+        if cp == 14 && opc1 == 0 && self.cpu.core_profile().has_jazelle_dbx() {
+            return self.exec_dcc(insn, false);
+        }
         if cp == 14 && self.cpu.core_profile().has_jazelle_dbx() {
             return self.exec_jazelle_cp14_mcr(insn);
         }
@@ -147,6 +150,9 @@ impl<'a, M: ArmMemory> Executor<'a, M> {
             return self.exec_xscale_mrc(insn);
         }
 
+        if cp == 14 && opc1 == 0 && self.cpu.core_profile().has_jazelle_dbx() {
+            return self.exec_dcc(insn, true);
+        }
         if cp == 14 && self.cpu.core_profile().has_jazelle_dbx() {
             return self.exec_jazelle_cp14_mrc(insn);
         }

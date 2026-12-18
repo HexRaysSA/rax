@@ -13,6 +13,7 @@ use crate::vm::memory::reservations::Reservation;
 use serde::{Deserialize, Serialize};
 use std::sync::{Arc, atomic::AtomicBool};
 
+const DCC_TAG: &[u8; 8] = b"RAXA3209";
 const JAZELLE_TAG: &[u8; 8] = b"RAXA3208";
 const PREV6_TAG: &[u8; 8] = b"RAXA3207";
 const EVENT_TAG: &[u8; 8] = b"RAXA3206";
@@ -132,7 +133,10 @@ pub(crate) fn validate_cpu(cpu: &Armv7Cpu) -> Result<()> {
 
 impl Context {
     fn decode(raw: &[u8]) -> Result<(Self, Option<Reservation>)> {
-        let budget = if raw.starts_with(PREV6_TAG) || raw.starts_with(JAZELLE_TAG) {
+        let budget = if raw.starts_with(PREV6_TAG)
+            || raw.starts_with(JAZELLE_TAG)
+            || raw.starts_with(DCC_TAG)
+        {
             PREV6_TAG.len() + MAX_PREV6_PAYLOAD
         } else {
             TAG.len() + MAX_PAYLOAD
@@ -143,15 +147,33 @@ impl Context {
         let (mut context, hstr, physical) = if let Some(payload) = raw
             .strip_prefix(PREV6_TAG)
             .or_else(|| raw.strip_prefix(JAZELLE_TAG))
+            .or_else(|| raw.strip_prefix(DCC_TAG))
         {
-            let (mut context, hstr, physical, event, ext): (
-                Self,
+            type Body = (
+                Context,
                 u32,
                 Option<Reservation>,
                 EventState,
                 PreV6ContextExt,
-            ) = crate::codec::deserialize_limited::<_, MAX_PREV6_PAYLOAD>(payload)
-                .map_err(invalid)?;
+            );
+            let ((mut context, hstr, physical, event, ext), (dcc, lockdown)): (
+                Body,
+                (crate::isa::arm::aarch32::dcc::Dcc, u32),
+            ) = if raw.starts_with(DCC_TAG) {
+                crate::codec::deserialize_limited::<_, MAX_PREV6_PAYLOAD>(payload)
+                    .map_err(invalid)?
+            } else {
+                (
+                    crate::codec::deserialize_limited::<_, MAX_PREV6_PAYLOAD>(payload)
+                        .map_err(invalid)?,
+                    Default::default(),
+                )
+            };
+            context.cpu.dcc = dcc;
+            if lockdown & !0x1c00_0001 != 0 {
+                return Err(invalid("invalid ARM926 lockdown register"));
+            }
+            context.cpu.tlb_lockdown = lockdown;
             context.cpu.decode_event_state(event);
             ext.jazelle
                 .validate_saved(ext.psr_j_bits, raw.starts_with(PREV6_TAG))
@@ -241,7 +263,8 @@ impl Aarch32Vcpu {
     fn decode_context(&self, raw: &[u8]) -> Result<(Context, Option<Reservation>)> {
         let (mut context, physical) = Context::decode(raw)?;
         let profile = self.cpu.core_profile();
-        let extended = raw.starts_with(PREV6_TAG) || raw.starts_with(JAZELLE_TAG);
+        let extended =
+            raw.starts_with(PREV6_TAG) || raw.starts_with(JAZELLE_TAG) || raw.starts_with(DCC_TAG);
         if self.cpu.configured_profile.is_some()
             && !profile.is_pre_v6()
             && (extended
@@ -261,7 +284,8 @@ impl Aarch32Vcpu {
                 context.cpu.jazelle.jidr = 0;
             }
         }
-        if raw.starts_with(JAZELLE_TAG) && !profile.has_jazelle_dbx() {
+        if (raw.starts_with(JAZELLE_TAG) || raw.starts_with(DCC_TAG)) && !profile.has_jazelle_dbx()
+        {
             return Err(invalid("Jazelle state requires a DBX profile"));
         }
         self.cpu.rebind_checkpoint_fp_isa(&mut context.cpu)?;
@@ -285,6 +309,7 @@ impl Aarch32Vcpu {
                 EVENT_TAG,
                 PREV6_TAG,
                 JAZELLE_TAG,
+                DCC_TAG,
             ]
             .into_iter()
             .any(|tag| raw.starts_with(tag)),
@@ -340,24 +365,39 @@ impl Aarch32Vcpu {
             || (profile.has_xscale_acc0() && !self.cpu.xscale.is_reset_default(profile.isa))
             || psr_j_bits != 0;
         // Keep the existing byte format when no live control needs a new field.
-        let (tag, payload) = if needs_prev6_ext {
+        let arm926_ext = self.cpu.dcc.status() != 0 || self.cpu.tlb_lockdown != 0;
+        let (tag, payload) = if needs_prev6_ext || arm926_ext {
             let ext = PreV6ContextExt {
                 tcm: self.cpu.tcm.clone(),
                 jazelle: self.cpu.jazelle,
                 psr_j_bits,
                 xscale: self.cpu.xscale,
             };
-            (
-                if psr_j_bits != 0 || self.cpu.jazelle.joscr != 0 || self.cpu.jazelle.jmcr != 0 {
-                    JAZELLE_TAG
-                } else {
-                    PREV6_TAG
-                },
-                crate::codec::serialize_limited(
-                    &(&context, hstr, physical, event, ext),
-                    MAX_PREV6_PAYLOAD,
-                ),
-            )
+            if arm926_ext {
+                (
+                    DCC_TAG,
+                    crate::codec::serialize_limited(
+                        &(
+                            (&context, hstr, physical, event, ext),
+                            (self.cpu.dcc, self.cpu.tlb_lockdown),
+                        ),
+                        MAX_PREV6_PAYLOAD,
+                    ),
+                )
+            } else {
+                (
+                    if psr_j_bits != 0 || self.cpu.jazelle.joscr != 0 || self.cpu.jazelle.jmcr != 0
+                    {
+                        JAZELLE_TAG
+                    } else {
+                        PREV6_TAG
+                    },
+                    crate::codec::serialize_limited(
+                        &(&context, hstr, physical, event, ext),
+                        MAX_PREV6_PAYLOAD,
+                    ),
+                )
+            }
         } else if event != EventState::default() {
             (
                 EVENT_TAG,
