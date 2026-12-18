@@ -65,8 +65,14 @@ impl OpKind {
     /// Get the flags written by this operation (the flags it may define).
     pub fn flags_written(&self) -> FlagSet {
         match self {
-            OpKind::ArmPauth(operation) if matches!(operation.instruction,
-                crate::isa::arm::aarch64::pauth_instruction::PauthInstruction::ExceptionReturn { .. }) => FlagSet::NZCV,
+            OpKind::ArmPauth(operation)
+                if matches!(
+                    operation.instruction,
+                    rax_model_arm::aarch64::pauth_instruction::PauthInstruction::ExceptionReturn { .. }
+                ) =>
+            {
+                FlagSet::NZCV
+            }
 
             OpKind::Add { flags, .. }
             | OpKind::X86Xadd(crate::smir::ir::ops::X86XaddOp { flags, .. })

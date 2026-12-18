@@ -797,7 +797,7 @@ pub struct Aarch64RegState {
     /// Modeled PSTATE excluding NZCV, whose authoritative value is `nzcv`.
     pub pstate: u64,
     /// Required keyed/system state. Absence declines PAuth execution explicitly.
-    pub system: Option<Box<crate::vm::vcpu::Aarch64SystemRegisters>>,
+    pub system: Option<Box<rax_state::snapshot::Aarch64SystemRegisters>>,
     /// Fetch-time GP metadata. `None` requires fallback when it affects semantics.
     pub instruction_guarded: Option<bool>,
     /// Local event sent by exception return.

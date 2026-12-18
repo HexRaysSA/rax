@@ -1,13 +1,13 @@
 //! Canonical state-backed PAuth effects; shared with native runtime helpers.
 
-use crate::isa::arm::aarch64::exception_return::{
-    ExceptionReturnMode, aarch64_return_pstate, classify_exception_return, exception_return_ss,
-};
-use crate::isa::arm::aarch64::pauth_execution::{PauthEffect, PauthExecutionError, PauthInputs};
-use crate::isa::arm::aarch64::pauth_instruction::PauthInstruction;
 use crate::smir::ir::context::{Aarch64RegState, ExitReason};
 use crate::smir::ir::memory::SmirMemory;
 use crate::smir::ir::ops::ArmPauthOp;
+use rax_model_arm::aarch64::exception_return::{
+    ExceptionReturnMode, aarch64_return_pstate, classify_exception_return, exception_return_ss,
+};
+use rax_model_arm::aarch64::pauth_execution::{PauthEffect, PauthExecutionError, PauthInputs};
+use rax_model_arm::aarch64::pauth_instruction::PauthInstruction;
 use rax_model_arm::common::cpu::{AccessType, ArmError, MemoryFaultInfo, MemoryFaultType};
 
 pub(crate) fn unsupported(pc: u64, operation: &'static str) -> ExitReason {
@@ -193,7 +193,7 @@ pub(crate) fn execute_pauth(
             );
             let restored = match mode {
                 ExceptionReturnMode::Aarch32 { .. } => {
-                    crate::isa::arm::aarch64::aarch32_state::return_pstate(
+                    rax_model_arm::aarch64::aarch32_state::return_pstate(
                         saved,
                         ss,
                         environment.controls,
@@ -212,7 +212,7 @@ pub(crate) fn execute_pauth(
             state.event_register = true;
             // Destination regime selection follows the restored PSTATE.
             state.pc = if restored & 16 != 0 {
-                crate::isa::arm::aarch64::aarch32_state::return_address(target, restored)
+                rax_model_arm::aarch64::aarch32_state::return_address(target, restored)
             } else {
                 state
                     .pauth_environment()

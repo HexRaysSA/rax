@@ -1,16 +1,16 @@
 //! Complete AArch64 state adapters; legacy system-register fields retain overlay authority.
 
 use super::context::Aarch64RegState;
-use crate::isa::arm::aarch64::AArch64Cpu;
-use crate::isa::arm::aarch64::pauth_execution::PauthEnvironment;
-use crate::vm::vcpu::{Aarch64CpuState, Aarch64Registers, Aarch64SystemRegisters};
+use rax_model_arm::aarch64::pauth_execution::PauthEnvironment;
+use rax_model_arm::aarch64::pstate;
 use rax_model_arm::common::{features::ArmFeatures, sysreg::Aarch64SysRegEncoding};
+use rax_state::snapshot::{Aarch64CpuState, Aarch64Registers, Aarch64SystemRegisters};
 
 const NZCV: u64 = 0xf000_0000;
 
 impl Aarch64RegState {
     pub fn from_cpu_state(state: &Aarch64CpuState) -> Result<Self, &'static str> {
-        AArch64Cpu::validate_saved_state(state.regs.pstate, &state.sregs)
+        pstate::validate_saved_state(state.regs.pstate, &state.sregs)
             .map_err(|_| "invalid AArch64 PSTATE")?;
         let execution = state
             .sregs
@@ -74,7 +74,7 @@ impl Aarch64RegState {
 
     pub fn current_el(&self) -> u8 {
         if self.pstate & 16 != 0 {
-            crate::isa::arm::aarch64::aarch32_state::mode_el((self.pstate & 31) as u8).unwrap_or(0)
+            rax_model_arm::aarch64::aarch32_state::mode_el((self.pstate & 31) as u8).unwrap_or(0)
         } else {
             ((self.pstate >> 2) & 3) as u8
         }
@@ -95,7 +95,7 @@ impl Aarch64RegState {
         if self.pstate & 16 == 0 {
             return None;
         }
-        crate::isa::arm::aarch64::aarch32_state::register_index(13, (self.pstate & 31) as u8)
+        rax_model_arm::aarch64::aarch32_state::register_index(13, (self.pstate & 31) as u8)
     }
 
     pub fn sp_bank(&self, el: u8) -> Option<u64> {
@@ -161,18 +161,18 @@ impl Aarch64RegState {
     }
 
     pub fn set_pstate_value(&mut self, value: u64) -> bool {
-        if AArch64Cpu::validate_pstate_bits(value).is_err()
+        if pstate::validate_pstate_bits(value).is_err()
             || (value & 16 != 0
                 && self
                     .system
                     .as_ref()
-                    .is_none_or(|system| AArch64Cpu::validate_saved_state(value, system).is_err()))
+                    .is_none_or(|system| pstate::validate_saved_state(value, system).is_err()))
         {
             return false;
         }
         let new_sp = if value & 16 != 0 {
             let Some(index) =
-                crate::isa::arm::aarch64::aarch32_state::register_index(13, (value & 31) as u8)
+                rax_model_arm::aarch64::aarch32_state::register_index(13, (value & 31) as u8)
             else {
                 return false;
             };
@@ -196,7 +196,7 @@ impl Aarch64RegState {
     }
 
     pub fn pauth_environment(&self) -> Option<PauthEnvironment> {
-        AArch64Cpu::validate_pstate_bits(self.pstate_bits()).ok()?;
+        pstate::validate_pstate_bits(self.pstate_bits()).ok()?;
         let system = self.system.as_ref()?;
         let execution = system.execution.as_ref()?;
         let features = ArmFeatures::from_bits(execution.features)?;

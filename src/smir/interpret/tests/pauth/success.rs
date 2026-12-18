@@ -1,8 +1,8 @@
 //! Successful authentication complements the unsigned/corrupt-pointer matrix.
 
 use super::*;
-use crate::isa::arm::aarch64::pauth::PauthKeyKind;
-use crate::isa::arm::aarch64::pauth_instruction::{PauthInstruction, PauthModifier};
+use rax_model_arm::aarch64::pauth::PauthKeyKind;
+use rax_model_arm::aarch64::pauth_instruction::{PauthInstruction, PauthModifier};
 
 fn prepare(cpu: &mut AArch64Cpu, raw: u32) {
     let keys = PauthKeys {

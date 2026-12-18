@@ -32,15 +32,14 @@
 //! }
 //! ```
 
-pub mod aarch32_state;
 pub mod cpu;
-pub mod exception_return;
 pub mod exceptions;
 pub mod gic;
 pub mod mmu;
-pub mod pauth_execution;
-pub mod pauth_instruction;
-mod pauth_state;
+
+pub use rax_model_arm::aarch64::{
+    aarch32_state, exception_return, pauth_execution, pauth_instruction,
+};
 pub use rax_state::arm::aarch64::{pauth, sysregs};
 
 pub use cpu::{AArch64Config, AArch64Cpu};

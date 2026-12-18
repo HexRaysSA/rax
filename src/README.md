@@ -19,8 +19,9 @@ and descriptor rules for CPU execution and SMIR. The [x86-64 CPU](isa/x86_64/cpu
 access, stack and segment handling under `cpu/`. Checkpoint codecs live in
 `cpu/checkpoint/` and native execution and its tests live in `cpu/jit/`.
 
-Arm shares [profiles and decoding](../crates/isa/arm/model/src/lib.rs) with
-SMIR. The [CPU implementations](isa/arm/mod.rs) remain separate for AArch32,
+Arm shares [profiles and decoding](../crates/isa/arm/model/src/lib.rs),
+AArch32 arithmetic, exception returns and pointer authentication planning
+with SMIR. The [CPU implementations](isa/arm/mod.rs) remain separate for AArch32,
 AArch64 and Cortex-M.
 
 For eBPF and SBPF, start with the [instruction model](../crates/isa/ebpf/model/src/lib.rs)

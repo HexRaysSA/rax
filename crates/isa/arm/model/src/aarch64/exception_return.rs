@@ -17,7 +17,7 @@ fn has_aarch32(pfr0: u64, el: u8) -> bool {
     (pfr0 >> (u32::from(el) * 4)) & 15 == 2
 }
 
-pub(crate) fn uses_aarch32(controls: PauthControls, pfr0: u64, el: u8) -> Option<bool> {
+pub fn uses_aarch32(controls: PauthControls, pfr0: u64, el: u8) -> Option<bool> {
     if !has_aarch32(pfr0, el) {
         return Some(false);
     }

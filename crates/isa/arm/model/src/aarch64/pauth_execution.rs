@@ -8,7 +8,7 @@ use super::pauth::{
     PauthConfig, PauthControls, PauthException, PauthFailure, PauthKeyKind, PauthKeys,
 };
 use super::pauth_instruction::{PauthInstruction, PauthModifier};
-use crate::isa::arm::common::features::ArmFeatures;
+use crate::common::features::ArmFeatures;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum PauthExecutionError {

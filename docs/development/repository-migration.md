@@ -73,6 +73,9 @@ The [corpus manifest](../../tests/generated/manifest.toml) lists current command
 | Retirement loop in `src/vm/vcpu/budget.rs` | `crates/contracts/src/retirement.rs`. The `VCpu` adapter stays in `budget.rs`. |
 | `src/vm/vcpu/state.rs` | `crates/state/src/snapshot.rs` combines the family register files, with separate Arm profiles in `crates/state/src/arm/` |
 | `src/config/kinds.rs` selectors `ArchKind` and `Aarch32Isa` | `crates/core/src/guest.rs` |
+| Arithmetic, shifts and immediate expansion in `src/isa/arm/aarch32/cpu.rs` | `crates/isa/arm/model/src/aarch32/arithmetic.rs` |
+| `src/isa/arm/aarch64/{aarch32_state,exception_return,pauth_execution,pauth_instruction,pauth_state}.rs` | Same filenames in `crates/isa/arm/model/src/aarch64/` |
+| PSTATE validation in `src/isa/arm/aarch64/cpu/state.rs` | `crates/isa/arm/model/src/aarch64/pstate.rs`. The CPU retains its public methods. |
 | `src/isa/arm/{common/,decoder/,aarch32/profile.rs}` | `crates/isa/arm/model/src/` with the same subpaths |
 | `src/isa/arm/decoder/{aarch64.rs,aarch64_simd*.rs}` | `crates/isa/arm/model/src/decoder/aarch64/` groups branch, immediate, register, load/store, floating-point, SIMD and SVE decoding |
 | `src/isa/arm/aarch64/{pauth.rs,pauth/,pauth_serde.rs,sysregs.rs}` | `crates/state/src/arm/aarch64/{pauth/,pauth_serde.rs,sysregs.rs}` |

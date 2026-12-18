@@ -49,7 +49,7 @@ pub fn register_index(register: u8, mode: u8) -> Option<u8> {
 }
 
 /// Rt in an AArch64 system-access syndrome for an AArch32 transfer.
-pub(crate) fn system_trap_rt(register: u8, mode: u8, read: bool) -> u8 {
+pub fn system_trap_rt(register: u8, mode: u8, read: bool) -> u8 {
     if register == 15 && read {
         return 31;
     }
@@ -82,7 +82,7 @@ impl Aarch32Pstate {
             | (u64::from(self.t) << 5)
     }
 
-    pub(crate) fn sp_register(self) -> u8 {
+    pub fn sp_register(self) -> u8 {
         // All modes admitted by the AArch64-reset PE have an X-register view.
         register_index(13, self.mode).expect("validated non-Monitor mode")
     }

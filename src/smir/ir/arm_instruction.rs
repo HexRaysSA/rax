@@ -5,7 +5,7 @@ use super::{
     ops::OpKind,
     types::{ArchReg, ArmReg, VReg},
 };
-use crate::isa::arm::aarch64::pauth_instruction::PauthInstruction;
+use rax_model_arm::aarch64::pauth_instruction::PauthInstruction;
 
 /// Validate before interpretation/lowering, so a malformed span cannot execute
 /// a prefix before being rejected. Runs in O(n) time and O(1) auxiliary space.

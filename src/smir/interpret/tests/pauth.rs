@@ -1,18 +1,18 @@
 //! Complete raw-form direct/SMIR comparisons; expectations are not masked.
 
 use super::*;
-use crate::isa::arm::aarch64::pauth::{
-    PauthAlgorithm, PauthConfig, PauthKey, PauthKeys, PauthProfile,
-};
 use crate::isa::arm::aarch64::{AArch64Config, AArch64Cpu};
 use crate::smir::ir::context::Aarch64RegState;
 use crate::smir::lift::aarch64::Aarch64Lifter;
 use crate::smir::lift::{ControlFlow, LiftContext, SmirLifter};
 use crate::smir::optimize::{OptLevel, optimize_function};
-use crate::vm::vcpu::{Aarch64CpuState, Aarch64Registers};
+use rax_model_arm::aarch64::pauth::{
+    PauthAlgorithm, PauthConfig, PauthKey, PauthKeys, PauthProfile,
+};
 use rax_model_arm::common::cpu::{ArmCpu, ArmError};
 use rax_model_arm::common::features::ArmFeatures;
 use rax_model_arm::common::memory::FlatMemory as ArmMemory;
+use rax_state::snapshot::{Aarch64CpuState, Aarch64Registers};
 
 mod flow;
 mod keys;
@@ -93,10 +93,9 @@ fn cpu(word: u32, algorithm: PauthAlgorithm, profile: PauthProfile, enabled: boo
     system.sp_el0 = 0x6000;
     cpu.import_sregs(&system).unwrap();
     if enabled
-        && let Some(crate::isa::arm::aarch64::pauth_instruction::PauthInstruction::Load {
-            key_b,
-            ..
-        }) = crate::isa::arm::aarch64::pauth_instruction::PauthInstruction::decode(word)
+        && let Some(rax_model_arm::aarch64::pauth_instruction::PauthInstruction::Load {
+            key_b, ..
+        }) = rax_model_arm::aarch64::pauth_instruction::PauthInstruction::decode(word)
     {
         let layout = cpu.pauth_controls().layout(0x3000, true);
         let signed = layout.sign(

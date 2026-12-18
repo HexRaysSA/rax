@@ -44,67 +44,17 @@ impl AArch64Cpu {
         )
     }
 
-    /// Validate a 64-bit SPSR state image before mutating the CPU. Legal
-    /// AArch32 destinations use their complete 32-bit saved-state layout.
-    /// Monitor state is unavailable on the PE's AArch64-reset EL3.
+    /// Validate an SPSR image without mutating CPU state.
     pub fn validate_pstate_bits(value: u64) -> Result<(), ArmError> {
-        use crate::isa::arm::aarch64::exception_return::MODELED_AARCH64_PSTATE;
-        if value & 16 != 0 {
-            if value >> 32 == 0
-                && value & 31 != 0x16
-                && super::super::aarch32_state::Aarch32Pstate::from_spsr(value).is_some()
-            {
-                return Ok(());
-            }
-            return Err(ArmError::Internal(
-                "unsupported AArch32 saved PSTATE image".into(),
-            ));
-        }
-        if value & !MODELED_AARCH64_PSTATE != 0
-            || !matches!(value & 31, 0 | 4 | 5 | 8 | 9 | 12 | 13)
-        {
-            return Err(ArmError::Internal(
-                "unsupported AArch64 PSTATE image".to_string(),
-            ));
-        }
-        Ok(())
+        rax_model_arm::aarch64::pstate::validate_pstate_bits(value)
     }
 
-    /// Validate a saved width against its advertised EL support and controlling
-    /// SCR/HCR, before a restore can mutate registers or reset the CPU.
+    /// Check the saved execution width against the advertised EL controls.
     pub fn validate_saved_state(
         value: u64,
         system: &Aarch64SystemRegisters,
     ) -> Result<(), ArmError> {
-        Self::validate_pstate_bits(value)?;
-        if value & 16 == 0 {
-            return Ok(());
-        }
-        let execution = system.execution.as_ref().ok_or_else(|| {
-            ArmError::Configuration("AArch32 state requires complete execution controls".into())
-        })?;
-        let features = ArmFeatures::from_bits(execution.features).ok_or_else(|| {
-            ArmError::Configuration("unknown AArch64 feature bits in state".into())
-        })?;
-        let environment = super::super::pauth_execution::PauthEnvironment::from_system_registers(
-            features,
-            execution.pauth,
-            3,
-            &execution.sysregs,
-        );
-        if !matches!(
-            super::super::exception_return::classify_exception_return(
-                environment.controls,
-                execution.sysregs.id_aa64pfr0_el1,
-                value,
-            ),
-            super::super::exception_return::ExceptionReturnMode::Aarch32 { .. }
-        ) {
-            return Err(ArmError::Configuration(
-                "AArch32 PSTATE disagrees with ID/SCR/HCR execution controls".into(),
-            ));
-        }
-        Ok(())
+        rax_model_arm::aarch64::pstate::validate_saved_state(value, system)
     }
 
     /// Last decoded/fetched instruction width, including a faulting Thumb

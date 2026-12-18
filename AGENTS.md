@@ -250,7 +250,7 @@ and callers before changing an interface.
 | `crates/devices/src/` | Device models, buses, MMIO, PIO, DMA, and interrupt-facing state |
 | `crates/isa/x86_64/model/src/` | Shared flags, APIC identity, system and far transfer rules, packed strings and crypto operations |
 | `src/isa/x86_64/` | Direct x86-64 decode, execute, CPU, memory, architectural helpers |
-| `crates/isa/arm/model/src/` | Shared Arm profiles, memory contracts and instruction decoding |
+| `crates/isa/arm/model/src/` | Arm profiles, memory contracts, decoding, AArch32 arithmetic, PSTATE and pointer authentication planning |
 | `src/isa/arm/` | AArch64, AArch32/Thumb and Cortex-M CPU execution |
 | `crates/isa/riscv/model/src/` | RISC-V decoding, memory, FP, compressed instructions, crypto and CSR definitions |
 | `src/isa/riscv/cpu/` | RISC-V hart state, execution, translation and JIT integration |

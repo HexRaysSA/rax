@@ -34,7 +34,8 @@ The CPU retains operand fetches, fault delivery and state commits. Shared
 operation and memory widths live in [rax-core](../../crates/core/src/width.rs).
 
 The [Arm model](../../crates/isa/arm/model/src/lib.rs) defines shared
-profiles, memory interfaces, and A64, A32 and Thumb decoders. CPU execution
+profiles, memory interfaces, A64, A32 and Thumb decoders, AArch32 arithmetic,
+PSTATE validation and pointer authentication effects. CPU execution
 and SMIR both use these definitions. The root enables the model's `cli`
 feature for argument parsing. The model alone builds without Clap.
 

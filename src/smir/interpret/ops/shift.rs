@@ -329,7 +329,7 @@ impl SmirInterpreter {
                 width,
                 flags,
             } => {
-                use crate::isa::arm::aarch32::cpu::shift_c;
+                use rax_model_arm::aarch32::arithmetic::shift_c;
                 use rax_model_arm::decoder::ShiftType;
 
                 debug_assert_eq!(*width, OpWidth::W32);
@@ -368,8 +368,8 @@ impl SmirInterpreter {
                 shift,
                 flags,
             } => {
-                use crate::isa::arm::aarch32::cpu::{add_with_carry, shift_c};
                 use crate::smir::ir::ops::ArmDpRegShiftKind;
+                use rax_model_arm::aarch32::arithmetic::{add_with_carry, shift_c};
                 use rax_model_arm::decoder::ShiftType;
 
                 ctx.flags.materialize_all();

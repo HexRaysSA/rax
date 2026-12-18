@@ -3,7 +3,7 @@
 use super::pauth::{PauthConfig, PauthControls, PauthKeys};
 use super::pauth_execution::PauthEnvironment;
 use super::sysregs::SystemRegisters;
-use crate::isa::arm::common::features::ArmFeatures;
+use crate::common::features::ArmFeatures;
 
 impl PauthEnvironment {
     pub fn from_system_registers(

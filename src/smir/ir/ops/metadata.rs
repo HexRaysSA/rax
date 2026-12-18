@@ -970,7 +970,7 @@ impl OpKind {
         if let OpKind::ArmPauth(operation) = self {
             return matches!(
                 operation.instruction,
-                crate::isa::arm::aarch64::pauth_instruction::PauthInstruction::Load { .. }
+                rax_model_arm::aarch64::pauth_instruction::PauthInstruction::Load { .. }
             );
         }
         matches!(
