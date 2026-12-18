@@ -43,7 +43,7 @@ for prerequisites and other guests.
 | [x86-64](docs/architecture/x86_64/README.md) | Linux kernels and El Torito boot images |
 | [Arm](docs/architecture/arm/README.md) | AArch64 Linux and 32-bit Arm board images |
 | [Hexagon](docs/architecture/hexagon/README.md) | Bare-metal ELF and [Comet HVM Linux](docs/architecture/hexagon/README.md#booting-comet-linux) |
-| [RISC-V RV64](docs/architecture/riscv/README.md) | Bare-metal ELF and [SMP Linux via OpenSBI](docs/development/riscv-clint/README.md#debian-smp-boot-and-power-off) |
+| [RISC-V RV64](docs/architecture/riscv/README.md) | Bare-metal ELF and [SMP Linux via OpenSBI](docs/architecture/riscv/README.md#linux-through-opensbi) |
 | [eBPF and Solana SBPF](docs/architecture/ebpf/README.md) | RFC 9669 bytecode and SBPF V0-V4 programs |
 
 ### User-mode programs
@@ -155,7 +155,6 @@ a passing suite with no reference comparisons.
 
 ## Limitations
 
-- The tested RV64 Linux boot uses `RAX_MACHINE=riscv-virt` and a prepared ELF with OpenSBI, a device tree, the kernel and an initramfs.
 - [VM SMP](docs/reference/status-and-limitations.md#vm-smp) depends on the machine and backend.
 - Device support, tracing and checkpoint coverage vary by backend. See [Status and limitations](docs/reference/status-and-limitations.md) for details.
 
