@@ -1538,12 +1538,12 @@ mod tests {
             1, /*PC*/
             0,
         );
-        d.mem_mut_write(asq + 0 * SQE_SIZE, &sqe);
+        d.mem_mut_write(asq, &sqe);
         // 2. Create I/O SQ qid=1, size=8, PC=1, cqid=1, base=io_sq.
         let cdw10 = 1 | (7u32 << 16);
         let cdw11 = 1 | (1u32 << 16); // PC=1, CQID=1.
         let sqe = make_sqe(ADMIN_CREATE_IO_SQ, 0x11, 0, io_sq, 0, cdw10, cdw11, 0);
-        d.mem_mut_write(asq + 1 * SQE_SIZE, &sqe);
+        d.mem_mut_write(asq + SQE_SIZE, &sqe);
 
         // Ring admin SQ doorbell to slot 2 (both admin commands).
         write32(&mut d, REG_DOORBELL_BASE, 2);
@@ -1569,7 +1569,7 @@ mod tests {
             0, /*slba hi*/
             0, /*nlb=0 => 1 block*/
         );
-        d.mem_mut_write(io_sq + 0 * SQE_SIZE, &write_sqe);
+        d.mem_mut_write(io_sq, &write_sqe);
 
         // I/O SQ1 tail doorbell: index = 2*1 + 0 = 2 => offset 0x1000 + 2*4.
         let io_sq1_tail_db = REG_DOORBELL_BASE + 2 * 4;
@@ -1587,7 +1587,7 @@ mod tests {
         // Now READ it back into a different buffer and verify.
         let rbuf = 0x9000u64;
         let read_sqe = make_sqe(NVM_READ, 0x21, 1, rbuf, 0, 2, 0, 0);
-        d.mem_mut_write(io_sq + 1 * SQE_SIZE, &read_sqe);
+        d.mem_mut_write(io_sq + SQE_SIZE, &read_sqe);
         write32(&mut d, io_sq1_tail_db, 2);
 
         let mut readback = vec![0u8; LBA_SIZE as usize];
