@@ -4,8 +4,10 @@
 </h1>
 
 <p align="center">
-  A multi-architecture platform for emulation, virtualization, and binary analysis, written in Rust.<br>
-  Lift individual instructions into IR, JIT-compile guest code, run applications, or boot Linux.
+  RAX is a multi-architecture emulation, virtualization, and binary analysis framework written in Rust.
+  It combines instruction lifting, a shared intermediate representation, optimizing JIT compilation,
+  and hardware-assisted virtualization to support execution from individual instructions to complete
+  operating systems.
 </p>
 
 Use `rax` to boot a guest OS or run a bare-metal image. Use `rax-user` to run
