@@ -94,9 +94,14 @@ fn send(socket: &mut UnixStream, bytes: &[u8]) -> io::Result<()> {
 }
 
 fn serve(mut socket: UnixStream, host: &Host) -> io::Result<()> {
+    // macOS can inherit the listener's nonblocking mode on accept.
+    // Framed reads and writes must wait for the peer up to the timeout.
+    socket.set_nonblocking(false)?;
+
     let timeout = Some(Duration::from_millis(500));
     socket.set_read_timeout(timeout)?;
     socket.set_write_timeout(timeout)?;
+
     let mut size = [0; 4];
     socket.read_exact(&mut size)?;
     let n = u32::from_be_bytes(size) as usize;

@@ -3,13 +3,14 @@ import hashlib
 import json
 import os
 from pathlib import Path
+import socket
 import struct
 import subprocess
 import tempfile
 import time
 import unittest
 
-from display import ppm, request
+from display import ppm, receive, request
 
 
 class Control(unittest.TestCase):
@@ -83,6 +84,16 @@ class Control(unittest.TestCase):
 
                 try:
                     wait_for(lambda: Path(sock).exists())
+                    # Let the server accept before the client writes its header.
+                    with socket.socket(socket.AF_UNIX) as client:
+                        client.settimeout(1)
+                        client.connect(sock)
+                        time.sleep(0.05)
+                        status = b'{"v":1,"op":"status"}'
+                        client.sendall(struct.pack(">I", len(status)) + status)
+                        with client.makefile("rb") as stream:
+                            self.assertIn("paused", json.loads(receive(stream)))
+
                     wait_for(lambda: request(sock, "console")["bytes"] == [65])
                     send("pause")
                     wait_for(lambda: request(sock, "status")["paused"])
