@@ -9,9 +9,9 @@
 //! the host chose, and the guest then uses the address. The bridge makes
 //! the memory the guest's at the same address:
 //!
-//! - Once the guest has handed its task out, what the guest maps is
-//!   reserved in the host (inaccessible mappings) before each message goes
-//!   to the host, so that the host chooses addresses the guest leaves free.
+//! - Before parallel workers start and once the guest hands its task out,
+//!   reserve guest ranges in the host with inaccessible mappings. Refresh
+//!   them before each send so services choose addresses the guest leaves free.
 //! - After each message from the host, a region that is new since the last
 //!   look, accessible, shared with another task, and outside the frame
 //!   arena is mapped at its address in the guest, shared: the guest's pages
@@ -40,14 +40,22 @@ const RESERVED_TAG: u32 = 255;
 pub struct Mirror {
     /// The guest has handed a host service its task.
     armed: bool,
-    /// The host's regions at the last look, as `(start, end)`; empty until
-    /// the first.
-    known: HashSet<(u64, u64)>,
-    /// The host's virtual size and region count at the last look.
-    stamp: (u64, u32),
-    /// Guest ranges reserved on the host or found in use there (sorted,
-    /// merged).
+    /// Readable shared ranges at the last look. None before the first send.
+    known: Option<HashSet<(u64, u64)>>,
+    /// Guest ranges reserved by this bridge on the host (sorted, merged).
     covered: Vec<(u64, u64)>,
+    reservation_epoch: u64,
+}
+
+impl Drop for Mirror {
+    fn drop(&mut self) {
+        // VM_INHERIT_NONE reservations do not belong to a fork child.
+        if self.reservation_epoch == super::epoch() {
+            for &(start, end) in &self.covered {
+                host::free(start, end - start);
+            }
+        }
+    }
 }
 
 impl Mirror {
@@ -66,45 +74,47 @@ pub fn before_send(proc: &mut Proc) {
     }
     reserve(proc);
     let m = &mut proc.bridge.mirror;
-    if m.known.is_empty() {
-        m.known = host::regions().iter().map(|r| (r.start, r.end)).collect();
-        m.stamp = host::vm_stamp();
-    }
+    m.known
+        .get_or_insert_with(|| shared_ranges(&host::regions()));
+}
+
+/// A service can replace an inaccessible page with shared memory at the
+/// exact same bounds. Neither the task's virtual size nor its region count
+/// need change. Compare only ranges that qualified for sharing.
+fn shared_ranges(regions: &[host::Region]) -> HashSet<(u64, u64)> {
+    regions
+        .iter()
+        .filter(|r| {
+            !r.submap
+                && r.prot & vm::VM_PROT_READ != 0
+                && matches!(
+                    r.share_mode,
+                    host::share::SHARED
+                        | host::share::TRUESHARED
+                        | host::share::PRIVATE_ALIASED
+                        | host::share::SHARED_ALIASED
+                )
+        })
+        .map(|r| (r.start, r.end))
+        .collect()
 }
 
 /// After a message from the host: the regions host services mapped into
 /// the task since the last look become the guest's.
 pub fn after_receive(proc: &mut Proc) {
-    let m = &proc.bridge.mirror;
-    if !m.armed || m.known.is_empty() {
+    let Some(previous) = proc.bridge.mirror.known.take() else {
         return;
-    }
-    let stamp = host::vm_stamp();
-    if stamp == m.stamp {
-        return;
-    }
+    };
     let (lo, hi) = arena(proc);
     let now = host::regions();
+    let shared = shared_ranges(&now);
     for r in &now {
-        if proc.bridge.mirror.known.contains(&(r.start, r.end))
-            || r.submap
-            || r.prot & vm::VM_PROT_READ == 0
-            || !matches!(
-                r.share_mode,
-                host::share::SHARED
-                    | host::share::TRUESHARED
-                    | host::share::PRIVATE_ALIASED
-                    | host::share::SHARED_ALIASED
-            )
-            || (r.start < hi && r.end > lo)
-        {
-            continue;
+        let range = (r.start, r.end);
+        if shared.contains(&range) && !previous.contains(&range) && !(r.start < hi && r.end > lo) {
+            adopt(proc, r);
         }
-        adopt(proc, r);
     }
-    let m = &mut proc.bridge.mirror;
-    m.known = now.iter().map(|r| (r.start, r.end)).collect();
-    m.stamp = host::vm_stamp();
+    proc.bridge.mirror.known = Some(shared);
 }
 
 /// The frame arena's host address range.
@@ -176,6 +186,16 @@ fn adopt(proc: &mut Proc, r: &host::Region) {
     }
 }
 
+/// Worker startup allocates temporary host stacks, including the alternate
+/// signal stack and guard page. If the workers park and exit while a service
+/// holds the task, it can reuse those addresses before sending its reply.
+/// Keep the stacks out of guest ranges from the start.
+pub fn before_workers(proc: &mut Proc) {
+    if proc.bridge.allows_host_services() {
+        reserve(proc);
+    }
+}
+
 /// Reserves on the host the guest's mapped ranges not reserved yet.
 fn reserve(proc: &mut Proc) {
     // SAFETY: sysconf takes no pointers.
@@ -187,7 +207,19 @@ fn reserve(proc: &mut Proc) {
             .map(|v| (v.start & !(page - 1), v.end.div_ceil(page) * page))
             .collect(),
     );
-    let work = subtract(&guest, &proc.bridge.mirror.covered);
+    reserve_ranges(&mut proc.bridge.mirror, &guest);
+}
+
+fn reserve_ranges(m: &mut Mirror, guest: &[(u64, u64)]) {
+    let epoch = super::epoch();
+    if m.reservation_epoch != epoch {
+        m.covered.clear();
+        m.reservation_epoch = epoch;
+    }
+    let work = subtract(guest, &m.covered);
+    // A host mapping encountered here may disappear before the next
+    // send. Only our own successful reservations stay covered.
+    let mut reserved = Vec::new();
     for &(s, e) in &work {
         let mut at = s;
         while at < e {
@@ -195,15 +227,16 @@ fn reserve(proc: &mut Proc) {
                 Some(r) if r.start <= at => at = r.end,
                 next => {
                     let end = next.map_or(e, |r| r.start.min(e));
-                    host::reserve(at, end - at, RESERVED_TAG);
+                    if host::reserve(at, end - at, RESERVED_TAG) {
+                        reserved.push((at, end));
+                    }
                     at = end;
                 }
             }
         }
     }
-    let m = &mut proc.bridge.mirror;
     let mut all = std::mem::take(&mut m.covered);
-    all.extend(work);
+    all.extend(reserved);
     m.covered = merge(all);
 }
 
@@ -270,9 +303,8 @@ pub fn map_service(
     let page = unsafe { libc::sysconf(libc::_SC_PAGESIZE) } as u64;
     let size = size.div_ceil(page) * page;
     let (addr, cur, max) = host::map_shared(object, size, offset, cur, max)?;
-    let m = &mut proc.bridge.mirror;
-    if !m.known.is_empty() {
-        m.known.insert((addr, addr + size));
+    if let Some(known) = &mut proc.bridge.mirror.known {
+        known.insert((addr, addr + size));
     }
     let prot = max & (vm::VM_PROT_READ | vm::VM_PROT_WRITE) | vm::VM_PROT_READ;
     let name = match host::share_entry(addr, size, prot) {
@@ -413,6 +445,50 @@ mod tests {
     }
 
     #[test]
+    fn service_replacing_a_guard_page_at_identical_bounds_is_new() {
+        let guard = host::Region {
+            start: 0x1077b8000,
+            end: 0x1077bc000,
+            prot: 0,
+            max: 7,
+            inheritance: 1,
+            tag: 0,
+            share_mode: 3, // SM_EMPTY
+            submap: false,
+        };
+        let before = shared_ranges(&[guard]);
+        for prot in [vm::VM_PROT_READ, vm::VM_PROT_READ | vm::VM_PROT_WRITE] {
+            let service = host::Region {
+                prot,
+                max: prot,
+                inheritance: 2,
+                share_mode: host::share::TRUESHARED,
+                ..guard
+            };
+            let now = shared_ranges(&[service]);
+            assert_eq!(
+                now.difference(&before).copied().collect::<Vec<_>>(),
+                [(guard.start, guard.end)]
+            );
+            assert!(shared_ranges(&[host::Region { prot: 0, ..service }]).is_empty());
+            assert!(
+                shared_ranges(&[host::Region {
+                    submap: true,
+                    ..service
+                }])
+                .is_empty()
+            );
+            assert!(
+                shared_ranges(&[host::Region {
+                    share_mode: 2,
+                    ..service
+                }])
+                .is_empty()
+            );
+        }
+    }
+
+    #[test]
     fn a_service_mapping_is_found_as_a_new_shared_region() {
         // Memory another object shares: a memory entry mapped twice.
         let page = 16384;
@@ -428,6 +504,13 @@ mod tests {
         // Own both pages before taking the snapshot. Replacing the second
         // page then creates a new region boundary within this reservation;
         // another test cannot free and reuse this address between snapshots.
+        // An existing mapping is neither a lasting reservation nor owned by
+        // the mirror. Dropping the mirror must leave both pages intact.
+        {
+            let mut mirror = Mirror::default();
+            reserve_ranges(&mut mirror, &[(a, a + 2 * page)]);
+            assert!(mirror.covered.is_empty());
+        }
         let before: HashSet<(u64, u64)> =
             host::regions().iter().map(|r| (r.start, r.end)).collect();
         // Materialize the source page before inspecting sharing. An untouched

@@ -42,6 +42,8 @@ pub(super) fn run_parallel(
     cancelled: Option<&AtomicBool>,
 ) -> ParallelOutcome {
     let _fork_guard = ParallelForkGuard::enter();
+    #[cfg(target_os = "macos")]
+    super::bridge::mirror::before_workers(&mut process.proc);
 
     let space = process.proc.space.clone();
     let cpu_slots = Arc::new(CpuSlotAllocator::new(u32::from(

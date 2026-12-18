@@ -169,7 +169,6 @@ unsafe extern "C" {
         info: *mut i32,
         count: *mut u32,
     ) -> i32;
-    fn task_info(task: Name, flavor: i32, info: *mut i32, count: *mut u32) -> i32;
 }
 
 /// `VM_FLAGS_*` of `mach_vm_map` (`osfmk/mach/vm_statistics.h`).
@@ -560,21 +559,6 @@ pub fn regions() -> Vec<Region> {
         out.push(r);
     }
     out
-}
-
-/// The emulator's virtual size and region count (`TASK_VM_INFO`), which
-/// change when a region is made.
-pub fn vm_stamp() -> (u64, u32) {
-    // task_vm_info_data_t, packed to 4 bytes: virtual_size, region_count.
-    let mut info = [0i32; 128];
-    let mut count = info.len() as u32;
-    // SAFETY: `info` holds `count` words; TASK_VM_INFO is 22.
-    let kr = unsafe { task_info(task(), 22, info.as_mut_ptr(), &mut count) };
-    if kr != 0 {
-        return (0, 0);
-    }
-    let size = u64::from(info[0] as u32) | (u64::from(info[1] as u32) << 32);
-    (size, info[2] as u32)
 }
 
 /// Reserves `[addr, addr + len)` (free host pages) with an inaccessible
