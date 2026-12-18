@@ -9,7 +9,7 @@
 # Output: target/release/rax (PGO-optimized, target-cpu=native by default).
 # Override the ISA for a portable build:  PGO_TARGET_CPU=x86-64-v3 make pgo
 set -euo pipefail
-cd "$(dirname "$0")/.."
+cd "$(dirname "$0")/../.."
 
 TARGET_CPU="${PGO_TARGET_CPU:-native}"
 TMP_PARENT="${PGO_TMPDIR:-${TMPDIR:-/tmp}}"

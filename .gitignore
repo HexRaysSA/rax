@@ -1,4 +1,5 @@
 # Build output
+/.gt-build/
 target/
 # Retained upstream QEMU reference sources use this directory name.
 !/docs/development/a32-fp-controls/references/qemu-11.1.2/target/

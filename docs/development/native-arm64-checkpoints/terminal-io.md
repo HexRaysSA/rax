@@ -49,7 +49,7 @@ negative controls exercise the retained reader and writer checks.
 The runtime test module is `src/vm/runtime/native_terminal_io_tests.rs`. Build the
 library test executable with `cargo test --locked --lib --no-default-features
 --features x86_64-suite,smir-jit,hvf --no-run --message-format=json`. Use Cargo's
-reported `executable` path, sign that exact file with `rax.entitlements`, verify
+reported `executable` path, sign that exact file with `tools/build/macos/rax.entitlements`, verify
 its signature, and run it with `terminal_io:: --ignored --nocapture
 --test-threads=1`. The qualification record supplies the actual build/sign/run
 arguments and environment used on Apple M4 Max/macOS 27.2. Native cases run

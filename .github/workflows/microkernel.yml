@@ -1,12 +1,12 @@
 # Multi-architecture microkernel gate.
 #
-# Builds the bare-metal microkernel test suite for x86_64, AArch64 and ARMv6 and
-# boots each one under the rax emulator, asserting every in-guest check passes
+# Build x86_64, AArch64, ARMv6 and ARMv5TEJ images and boot five machines
+# under the RAX emulator, asserting every in-guest check passes
 # (the `RAX-MK: RESULT PASS` sentinel) and that the n-body checksum is identical
 # across architectures (cross-arch integer determinism).
 #
 # Runs on EVERY push (any branch) and on pull requests, so no change lands
-# without all three architectures building and executing green.
+# without all five boots succeeding.
 name: Microkernel
 
 on:
@@ -49,8 +49,8 @@ jobs:
           echo "Using OBJCOPY=$OBJCOPY"
           echo "OBJCOPY=$OBJCOPY" >> "$GITHUB_ENV"
 
-      - name: Build microkernel for all three architectures
-        run: ./microkernel/build.sh all
+      - name: Build microkernel for all four architectures
+        run: ./guests/microkernel/build.sh all
 
       - name: Boot each kernel under rax and assert RESULT PASS + cross-arch determinism
         env:

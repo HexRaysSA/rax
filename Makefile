@@ -36,7 +36,7 @@ build-debug:
 # Produces target/release/rax optimized for the build host (target-cpu=native).
 # For a portable PGO build: PGO_TARGET_CPU=x86-64-v3 make pgo
 pgo:
-	@bash scripts/pgo-build.sh
+	@bash tools/build/pgo-build.sh
 
 # Build + run the interpreter throughput benchmarks (MIPS).
 bench:
@@ -58,20 +58,20 @@ test-quick:
 # Build the bare-metal microkernel for all three architectures
 # (x86_64, aarch64, armv6). Requires a nightly toolchain with rust-src.
 microkernel:
-	./microkernel/build.sh all
+	./guests/microkernel/build.sh all
 
 microkernel-x86_64:
-	./microkernel/build.sh x86_64
+	./guests/microkernel/build.sh x86_64
 microkernel-aarch64:
-	./microkernel/build.sh aarch64
+	./guests/microkernel/build.sh aarch64
 microkernel-armv6:
-	./microkernel/build.sh armv6
+	./guests/microkernel/build.sh armv6
 
 # Build + boot the microkernel on x86_64, aarch64 and armv6 under rax and assert
 # every in-guest check passes and the n-body checksum matches across arches.
-# This is exactly the gate the `microkernel` CI workflow runs on every push.
+# The microkernel CI workflow checks the same boots on every push.
 test-microkernel:
-	./microkernel/run-all.sh
+	./guests/microkernel/run-all.sh
 
 # Build and run the x86_64 microkernel in the emulator (interactive demo)
 run-microkernel: microkernel-x86_64
@@ -111,8 +111,8 @@ run-linux:
 # Clean all build artifacts (preserves Linux source)
 clean:
 	cargo clean
-	cd microkernel && cargo clean
-	rm -f microkernel/microkernel.bin
+	cd guests/microkernel && cargo clean
+	rm -f guests/microkernel/microkernel.bin
 
 # Remove fetched Linux source and built kernel
 clean-linux:

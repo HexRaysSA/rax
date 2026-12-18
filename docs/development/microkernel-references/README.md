@@ -35,7 +35,7 @@ Relevant Rust Reference anchors:
 The compiler invocation used for the red-green reproduction was:
 
 ```sh
-cd microkernel
+cd guests/microkernel
 cargo +nightly build --locked --release --target x86_64-unknown-none \
   -Z build-std=core,compiler_builtins \
   -Z build-std-features=compiler-builtins-mem
@@ -46,7 +46,7 @@ host `aarch64-apple-darwin`, LLVM `23.1.1`.
 
 At parent revision `db124b723b343f0fe7dfe04ddf10e12ed11fc9c4`, compilation
 failed with `x86_softfloat_sse` at all three AVX/AVX2/AVX-512F attributes in
-`microkernel/src/arch.rs`. Removing those attributes while retaining the
+`guests/microkernel/src/arch.rs`. Removing those attributes while retaining the
 instructions and adding explicit vector scratch outputs made the same command
 complete successfully. The existing all-architecture build and
 `microkernel_multiarch` boot gate remain the executable regression coverage.

@@ -9,8 +9,8 @@ This page describes the Linux-capable machine paths in `rax`, the image format e
 The repository contains an AArch64 kernel and initramfs at:
 
 ```text
-linux-aarch64/Image
-linux-aarch64/initramfs.cpio
+guests/linux/aarch64/Image
+guests/linux/aarch64/initramfs.cpio
 ```
 
 Build the software-only binary and boot them directly:
@@ -21,8 +21,8 @@ cargo build --release --no-default-features
 ./target/release/rax \
     --arch aarch64 \
     --backend emulator \
-    --kernel linux-aarch64/Image \
-    --initrd linux-aarch64/initramfs.cpio
+    --kernel guests/linux/aarch64/Image \
+    --initrd guests/linux/aarch64/initramfs.cpio
 ```
 
 The explicit `--arch` is not strictly required when the Linux `Image` magic is detected, but keeping it in scripts makes the selected guest family obvious. The software backend avoids KVM, Hypervisor.framework, executable JIT memory, and host virtualization permissions.
@@ -41,13 +41,13 @@ On Apple Silicon, build the `hvf` feature and sign the resulting executable with
 
 ```sh
 cargo build --release --features hvf
-codesign -s - -f --entitlements rax.entitlements target/release/rax
+codesign -s - -f --entitlements tools/build/macos/rax.entitlements target/release/rax
 
 ./target/release/rax \
     --arch aarch64 \
     --backend hvf \
-    --kernel linux-aarch64/Image \
-    --initrd linux-aarch64/initramfs.cpio
+    --kernel guests/linux/aarch64/Image \
+    --initrd guests/linux/aarch64/initramfs.cpio
 ```
 
 Re-run `codesign` after every rebuild because signing applies to a particular binary. Feature compilation, entitlement signing, and runtime availability are separate conditions; an `hvf` build does not prove that a given host/guest combination initialized successfully.
@@ -72,7 +72,7 @@ linux/vmlinux
 The helper script uses:
 
 ```text
-initrd.cpio.gz
+guests/initrd/initrd.cpio.gz
 ```
 
 and a command line chosen for the current software machine. `run.sh` accepts these overrides:
@@ -98,7 +98,7 @@ cargo build --release --no-default-features
     --arch x86-64 \
     --backend emulator \
     --kernel linux/vmlinux \
-    --initrd initrd.cpio.gz \
+    --initrd guests/initrd/initrd.cpio.gz \
     --memory 512M \
     --cmdline 'console=ttyS0 earlyprintk=serial,ttyS0,115200 nokaslr tsc=reliable nohz=off clocksource=tsc'
 ```
@@ -189,7 +189,7 @@ Example software x86 invocation:
     --arch x86-64 \
     --backend emulator \
     --kernel linux/vmlinux \
-    --initrd initrd.cpio.gz \
+    --initrd guests/initrd/initrd.cpio.gz \
     --trace boot.trace \
     --gdb 1234 \
     --wait-gdb \

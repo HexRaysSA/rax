@@ -1,5 +1,5 @@
 <h1 align="center">
-  <img width="128" src="./assets/ida.png" alt="rax" /><br>
+  <img width="128" src="./docs/assets/ida.png" alt="rax" /><br>
   rax
 </h1>
 
@@ -27,8 +27,8 @@ cargo build --release --no-default-features
 ./target/release/rax \
     --arch aarch64 \
     --backend emulator \
-    --kernel linux-aarch64/Image \
-    --initrd linux-aarch64/initramfs.cpio
+    --kernel guests/linux/aarch64/Image \
+    --initrd guests/linux/aarch64/initramfs.cpio
 ```
 
 The guest prints `booted to userspace` on your terminal when it reaches
@@ -165,7 +165,7 @@ a passing suite with no reference comparisons.
 - [`tests/README.md`](tests/README.md) — test layout and target mapping.
 - [`capi/README.md`](capi/README.md) — C and C++ API guide. [`rax.h`](capi/include/rax.h) defines the C ABI.
 - [`docs/specifications/smir/`](docs/specifications/smir/) — SMIR design notes. [`src/smir/`](src/smir/) defines current behavior.
-- [`microkernel/`](microkernel/) — independent freestanding integration workload.
+- [`guests/microkernel/`](guests/microkernel/) — independent freestanding integration workload.
 - [`.github/workflows/`](.github/workflows/) — CI configurations and host matrices.
 - [`AGENTS.md`](AGENTS.md) — engineering truth hierarchy, validation rules, and false-green safeguards.
 

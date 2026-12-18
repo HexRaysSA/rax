@@ -17,10 +17,10 @@ fn main() {
     println!("  RAX Emulator - Microkernel Example Runner");
     println!("==============================================\n");
 
-    // Load the microkernel binary (x86_64 flat image built by microkernel/build.sh)
+    // Load the microkernel binary (x86_64 flat image built by guests/microkernel/build.sh)
     let bin_path = concat!(
         env!("CARGO_MANIFEST_DIR"),
-        "/microkernel/microkernel-x86_64.bin"
+        "/guests/microkernel/microkernel-x86_64.bin"
     );
 
     let code = match std::fs::read(bin_path) {
@@ -28,7 +28,7 @@ fn main() {
         Err(e) => {
             eprintln!("Failed to read microkernel binary: {}", e);
             eprintln!("Make sure to build it first:");
-            eprintln!("  ./microkernel/build.sh x86_64   (or: make microkernel-x86_64)");
+            eprintln!("  ./guests/microkernel/build.sh x86_64   (or: make microkernel-x86_64)");
             std::process::exit(1);
         }
     };

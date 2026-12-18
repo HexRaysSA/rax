@@ -1,4 +1,4 @@
-//! Regression guard (#174): `scripts/pgo-build.sh` must not default its PGO
+//! Regression guard (#174): `tools/build/pgo-build.sh` must not default its PGO
 //! profile directory to a predictable, world-writable shared path (e.g.
 //! `/tmp/rax-pgo-data`). A fixed shared path lets a local attacker pre-create
 //! or symlink it and poison the profile / clobber the build user's files. The
@@ -10,7 +10,7 @@ use std::path::PathBuf;
 
 #[test]
 fn pgo_build_script_uses_private_temp_dir() {
-    let path = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("scripts/pgo-build.sh");
+    let path = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("tools/build/pgo-build.sh");
     let src = fs::read_to_string(&path)
         .unwrap_or_else(|e| panic!("failed to read {}: {e}", path.display()));
 

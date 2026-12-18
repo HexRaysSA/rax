@@ -89,7 +89,7 @@ Equivalent to enabling `kvm,smir-jit` from the root package. Host target gates s
 
 ```sh
 cargo build --release --no-default-features --features hvf
-codesign -s - -f --entitlements rax.entitlements target/release/rax
+codesign -s - -f --entitlements tools/build/macos/rax.entitlements target/release/rax
 ```
 
 Add `smir-jit` if both the native tier and HVF are desired:

@@ -4,9 +4,9 @@
 set -euo pipefail
 
 SCRIPT_DIR=$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")" && pwd)
-REPO_ROOT=$(cd -- "$SCRIPT_DIR/.." && pwd)
-SOURCE_ROOT="$REPO_ROOT/initrd_root"
-OUTPUT=${1:-"$REPO_ROOT/initrd.cpio.gz"}
+REPO_ROOT=$(cd -- "$SCRIPT_DIR/../.." && pwd)
+SOURCE_ROOT="$REPO_ROOT/guests/initrd/root"
+OUTPUT=${1:-"$REPO_ROOT/guests/initrd/initrd.cpio.gz"}
 if [[ $OUTPUT != /* ]]; then
     OUTPUT="$(pwd)/$OUTPUT"
 fi

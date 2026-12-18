@@ -186,7 +186,7 @@ Verify these facts when changing their owning files:
   and after each move.
 - The workspace default member is the root package. A root `cargo test` does
   not establish C API coverage.
-- `microkernel` and `tools/asl-parser/asl-parser-rs` are standalone,
+- `guests/microkernel` and `tools/asl-parser/asl-parser-rs` are standalone,
   workspace-excluded packages with independent build requirements.
 - `autotests = false`; every integration-test binary must be declared with a
   `[[test]]` entry in `Cargo.toml`.
@@ -263,7 +263,7 @@ and callers before changing an interface.
 | `tests/suites/` | Handwritten integration and differential runners |
 | `tests/generated/` | Checked-in include-only generated data; not Cargo targets |
 | `tools/` | Generators and external-oracle tooling |
-| `microkernel/` | Standalone multi-architecture bare-metal test payload |
+| `guests/microkernel/` | Standalone multi-architecture bare-metal test payload |
 
 `src/lib.rs` retains compatibility re-exports such as `rax::cpu`; new code
 must use canonical ownership paths such as `rax::vm::vcpu`.
@@ -1167,7 +1167,7 @@ make -C capi test
 Microkernel:
 
 ```bash
-./microkernel/build.sh all
+./guests/microkernel/build.sh all
 MICROKERNEL_REQUIRE=1 cargo test --no-default-features --test microkernel_multiarch -- --nocapture
 ```
 

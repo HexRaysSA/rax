@@ -137,7 +137,7 @@ A kernel/image is required for an ordinary launch. It is not required when `--ch
 
 ```sh
 --kernel linux/vmlinux
---kernel linux-aarch64/Image
+--kernel guests/linux/aarch64/Image
 --kernel program.elf
 --kernel /path/to/bootable.iso
 ```
@@ -147,8 +147,8 @@ A kernel/image is required for an ordinary launch. It is not required when `--ch
 Select an initial ramdisk:
 
 ```sh
---initrd initrd.cpio.gz
---initrd linux-aarch64/initramfs.cpio
+--initrd guests/initrd/initrd.cpio.gz
+--initrd guests/linux/aarch64/initramfs.cpio
 ```
 
 The path is validated during ordinary configuration. Its format must match what the selected guest kernel expects.
@@ -158,7 +158,7 @@ The path is validated during ordinary configuration. Its format must match what 
 Provide a device tree blob for an Arm machine path that consumes an external DTB.
 
 ```sh
---dtb microkernel/dtb/s3c6410.dtb
+--dtb guests/microkernel/dtb/s3c6410-smdk6410.dtb
 ```
 
 The established AArch64 Linux virtual machine can generate its platform DTB. Do not add `--dtb` to that path unless intentionally overriding the generated description and the implementation supports the combination.
@@ -346,7 +346,7 @@ Use the legacy restore path:
 ```sh
 ./target/release/rax \
     --kernel linux/vmlinux \
-    --initrd initrd.cpio.gz \
+    --initrd guests/initrd/initrd.cpio.gz \
     --resume legacy-state-file
 ```
 
@@ -428,8 +428,8 @@ Host-aware default backend selection is subsequently constrained by guest archit
     --arch aarch64 \
     --backend emulator \
     --memory 512M \
-    --kernel linux-aarch64/Image \
-    --initrd linux-aarch64/initramfs.cpio
+    --kernel guests/linux/aarch64/Image \
+    --initrd guests/linux/aarch64/initramfs.cpio
 ```
 
 ### Software x86 with trace and snapshots
@@ -440,7 +440,7 @@ Host-aware default backend selection is subsequently constrained by guest archit
     --backend emulator \
     --memory 1G \
     --kernel linux/vmlinux \
-    --initrd initrd.cpio.gz \
+    --initrd guests/initrd/initrd.cpio.gz \
     --trace boot.trace \
     --snapshot-at 1000000,10000000 \
     --snapshot-dir snapshots \

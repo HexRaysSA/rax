@@ -314,7 +314,7 @@ mod tests {
     #[ignore] // Run with: cargo test test_lift_lower_full_microkernel -- --ignored --nocapture
     fn test_lift_lower_full_microkernel() {
         // Load the actual microkernel binary
-        let kernel_path = "microkernel/microkernel.bin";
+        let kernel_path = "guests/microkernel/microkernel.bin";
         let kernel_bytes = match std::fs::read(kernel_path) {
             Ok(bytes) => bytes,
             Err(e) => {
@@ -475,7 +475,7 @@ mod tests {
     #[test]
     #[ignore] // Run with: cargo test test_roundtrip_exact_bytes_microkernel -- --ignored --nocapture
     fn test_roundtrip_exact_bytes_microkernel() {
-        let kernel_path = "microkernel/microkernel.bin";
+        let kernel_path = "guests/microkernel/microkernel.bin";
         let kernel_bytes = match std::fs::read(kernel_path) {
             Ok(bytes) => bytes,
             Err(e) => {

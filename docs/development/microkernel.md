@@ -2,7 +2,7 @@
 
 # Microkernel test harness
 
-`microkernel/` is a freestanding integration workload used to exercise CPU, loader, memory, UART, and runtime behavior without depending on a full Linux guest. It is built for multiple architectures from one codebase and emits machine-readable pass/checksum markers.
+`guests/microkernel/` is a freestanding integration workload used to exercise CPU, loader, memory, UART, and runtime behavior without depending on a full Linux guest. It is built for multiple architectures from one codebase and emits machine-readable pass/checksum markers.
 
 ## What it contains
 
@@ -35,7 +35,7 @@ all five boots to exit successfully and report the same checksum.
 It also builds a hosted x86-64 Linux form for optional Intel SDE comparison.
 
 ```sh
-cd microkernel
+cd guests/microkernel
 make
 ```
 
@@ -55,7 +55,7 @@ the captured compilation regression.
 ## Run all architectures
 
 ```sh
-cd microkernel
+cd guests/microkernel
 make run
 ```
 
@@ -70,8 +70,8 @@ From the repository root on a Unix host with Python 3, nightly Rust with
 
 ```sh
 cargo build --locked --release --no-default-features --features smir-jit --bin rax
-./microkernel/build.sh smp
-python3 microkernel/run-smp.py --cpus 1 2 3 4 8 --repeat 3
+./guests/microkernel/build.sh smp
+python3 guests/microkernel/run-smp.py --cpus 1 2 3 4 8 --repeat 3
 ```
 
 The separate `microkernel-smp.bin` uses the AArch64 soft-float target and
@@ -112,7 +112,7 @@ Measurements include startup and shutdown. Host CPU usage includes support
 threads and can exceed one.
 
 For a high CPU count stress run, use
-`python3 microkernel/run-smp.py --modes parallel --cpus 16 32 64 128 255 --repeat 1`.
+`python3 guests/microkernel/run-smp.py --modes parallel --cpus 16 32 64 128 255 --repeat 1`.
 The CLI accepts up to 255 vCPUs. At that setting RAX needs 255 host workers
 plus coordinator and support threads. The image still runs 1,024 guest threads.
 
@@ -127,7 +127,7 @@ these paths include both scheduling and batching effects. See
 ## Intel SDE comparison
 
 ```sh
-cd microkernel
+cd guests/microkernel
 make test-sde
 ```
 

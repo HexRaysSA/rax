@@ -16,17 +16,18 @@ The repository is organized by responsibility, but it also contains generated in
 | `capi/` | workspace member exporting the C ABI and C++17 wrapper |
 | `docs/` | architecture, development, hardware, research, specifications, and this breakout documentation |
 | `examples/` | runnable examples and benchmarks; not automatically conformance tests |
-| `microkernel/` | independent freestanding multi-architecture workload and build system |
-| `scripts/` | maintenance, generation, validation, or packaging scripts |
+| `guests/microkernel/` | independent freestanding multi-architecture workload and build system |
+| `tools/build/` | PGO, BusyBox archive construction and macOS entitlements |
 | `tools/` | independent developer tools such as the ASL parser work |
-| `linux-aarch64/` | checked-in AArch64 Linux image and initramfs used by the clean-checkout path |
-| `linux*/`, `initrd_root/`, root initrd artifacts | Linux build/output and initramfs material used by helper paths |
+| `guests/linux/aarch64/` | checked-in AArch64 Linux image and initramfs used by the clean-checkout path |
+| `guests/linux/`, `guests/initrd/` | [Guest images and initramfs inputs](../../guests/README.md) |
+| `linux/` | local output from `make linux` |
 | `_ref/` | excluded reference or specialist material; not part of the root workspace build |
-| `assets/` | README and documentation media |
+| `docs/assets/` | README and documentation media |
 | `Makefile`, `run.sh` | common build/test/benchmark/Linux helper entrypoints |
 | `AGENTS.md` | engineering contract, truth hierarchy, validation discipline, and repository workflow guidance |
 
-Not every directory is part of the root Cargo workspace. `capi` is a member; `microkernel`, `tools/asl-parser/asl-parser-rs`, and `_ref` are explicitly excluded and own independent builds.
+Not every directory is part of the root Cargo workspace. `capi` is a member; `guests/microkernel`, `tools/asl-parser/asl-parser-rs`, and `_ref` are explicitly excluded and own independent builds.
 
 ## Production source ownership
 

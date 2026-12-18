@@ -5,7 +5,7 @@ default-members = ["."]
 # Standalone in-tree packages that build independently (own targets / build
 # scripts) and must NOT be pulled into this workspace.
 exclude = [
-    "microkernel",
+    "guests/microkernel",
     "tools/asl-parser/asl-parser-rs",
     "_ref",
     "vendor/vm-memory",

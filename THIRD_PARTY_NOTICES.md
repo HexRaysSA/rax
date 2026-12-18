@@ -58,7 +58,7 @@ crate.
 | `docs/hardware/uart16550/` | OpenCores UART sources; individual headers include LGPL-2.1-or-later terms and copyright notices. |
 | `docs/development/microkernel-references/` | MIT and Apache-2.0 texts accompany the referenced material. |
 | Vendor manuals and specification extracts under `docs/` | See the copyright and licensing information in each document. |
-| `linux-aarch64/`, `linux-armv6/`, `linux-x86_64/`, `initrd.cpio.gz`, `initrd_root/` | Linux and BusyBox guest fixtures retain their upstream terms. |
+| `guests/linux/aarch64/`, `guests/linux/armv6/`, `guests/linux/x86_64/`, `guests/initrd/initrd.cpio.gz`, `guests/initrd/root/` | Linux and BusyBox guest fixtures retain their upstream terms. |
 | `tests/generated/` | Source and generator records are in `tests/generated/manifest.toml`. |
 
 GPL-2.0 and LGPL-2.1 license texts are in `LICENSES/`. Rust and native

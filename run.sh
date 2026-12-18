@@ -15,7 +15,7 @@ elif [[ -f "$SCRIPT_DIR/linux/vmlinux-6.17.0-8-generic" ]]; then
 else
     KERNEL="$SCRIPT_DIR/linux/vmlinux"
 fi
-INITRD=${RAX_INITRD:-"$SCRIPT_DIR/initrd.cpio.gz"}
+INITRD=${RAX_INITRD:-"$SCRIPT_DIR/guests/initrd/initrd.cpio.gz"}
 ARCH=${RAX_ARCH:-x86-64}
 BACKEND=${RAX_BACKEND:-emulator}
 MEMORY=${RAX_MEMORY:-512M}
@@ -29,7 +29,7 @@ fi
 
 if [[ ! -f "$INITRD" ]]; then
     echo "initrd not found: $INITRD" >&2
-    echo "Set RAX_INITRD=/path/to/initrd.cpio.gz or provide initrd.cpio.gz." >&2
+    echo "Set RAX_INITRD=/path/to/initrd.cpio.gz or provide guests/initrd/initrd.cpio.gz." >&2
     exit 1
 fi
 

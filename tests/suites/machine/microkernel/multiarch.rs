@@ -1,12 +1,12 @@
 //! End-to-end multi-architecture microkernel test.
 //!
-//! Boots the bare-metal microkernel (`microkernel/microkernel-<arch>.bin`) under
+//! Boots the bare-metal microkernel (`guests/microkernel/microkernel-<arch>.bin`) under
 //! the rax emulator for x86_64, AArch64, ARMv6 and both ARM926 boards, and asserts that each one:
 //!   * prints the `RAX-MK: RESULT PASS` sentinel (every in-guest check passed),
 //!   * does not print `RAX-MK: RESULT FAIL`, and
 //!   * reports the same `NBODY_CKSUM` as the others (cross-arch determinism).
 //!
-//! The kernel binaries are produced by `microkernel/build.sh` (nightly +
+//! The kernel binaries are produced by `guests/microkernel/build.sh` (nightly +
 //! build-std + a custom ARMv6 target). If they are absent the test is skipped,
 //! so it stays green on hosts without that toolchain; the dedicated
 //! `microkernel` CI workflow builds them first and therefore enforces PASS.
@@ -36,7 +36,7 @@ fn manifest_dir() -> PathBuf {
 }
 
 fn cases() -> Vec<Case> {
-    let dtb = manifest_dir().join("microkernel/dtb/s3c6410-smdk6410.dtb");
+    let dtb = manifest_dir().join("guests/microkernel/dtb/s3c6410-smdk6410.dtb");
     vec![
         Case {
             label: "x86_64",
@@ -68,7 +68,7 @@ fn cases() -> Vec<Case> {
 
 fn kernel_path(label: &str) -> PathBuf {
     let image = label.split('/').next().unwrap();
-    manifest_dir().join(format!("microkernel/microkernel-{image}.bin"))
+    manifest_dir().join(format!("guests/microkernel/microkernel-{image}.bin"))
 }
 
 /// Run one kernel under rax. Returns the combined stdout+stderr and exit status.
@@ -151,7 +151,7 @@ fn microkernel_passes_on_all_architectures() {
         .collect();
     if !missing.is_empty() {
         let msg = format!(
-            "microkernel binaries not built ({}). Run `microkernel/build.sh all` first.",
+            "microkernel binaries not built ({}). Run `guests/microkernel/build.sh all` first.",
             missing.join(", ")
         );
         // CI sets MICROKERNEL_REQUIRE=1 so a missing binary is a hard failure

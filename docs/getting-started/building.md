@@ -54,7 +54,7 @@ On Linux this includes the KVM dependencies and the SMIR JIT. The presence of th
 
 ```sh
 cargo build --release --features hvf
-codesign -s - -f --entitlements rax.entitlements target/release/rax
+codesign -s - -f --entitlements tools/build/macos/rax.entitlements target/release/rax
 ```
 
 The binary must be signed again after it changes. On Apple Silicon, AArch64 guests can use `--backend hvf`; the default backend for non-x86 guests remains the software emulator unless explicitly overridden. On Intel macOS, the backend selector can use HVF for x86-64.
@@ -152,7 +152,7 @@ part of this execution path. See [Linux programs](linux-programs.md).
 cargo build -p rax-capi --release
 ```
 
-The workspace contains the `capi` member, while `microkernel`, `tools/asl-parser/asl-parser-rs`, and `_ref` are deliberately excluded because they have independent build targets or scripts.
+The workspace contains the `capi` member, while `guests/microkernel`, `tools/asl-parser/asl-parser-rs`, and `_ref` are deliberately excluded because they have independent build targets or scripts.
 
 See [Embedding rax](../embedding.md) and [`capi/README.md`](../../capi/README.md).
 

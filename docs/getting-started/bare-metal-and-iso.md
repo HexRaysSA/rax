@@ -117,10 +117,10 @@ Those names describe separate evidence domains. A scalar QEMU comparison does no
 
 ## Multi-architecture microkernel
 
-`microkernel/` is an independent freestanding package used to exercise more than one instruction in isolation. It builds bare-metal workloads for x86-64, AArch64, and ARMv6 and a hosted x86-64 variant for reference work.
+`guests/microkernel/` builds freestanding workloads for x86-64, AArch64, ARMv6 and ARMv5TEJ and a hosted x86-64 variant for reference work.
 
 ```sh
-cd microkernel
+cd guests/microkernel
 make
 make run
 ```

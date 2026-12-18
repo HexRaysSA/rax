@@ -73,7 +73,8 @@ def boot(args, cpus, mode, checksum):
 
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("--rax", default=os.environ.get("RAX_BIN", HERE.parent / "target/release/rax"))
+    default_rax = HERE.parents[1] / "target/release/rax"
+    parser.add_argument("--rax", default=os.environ.get("RAX_BIN", default_rax))
     parser.add_argument("--cpus", type=int, nargs="+", default=[1, 2, 4, 8])
     parser.add_argument("--modes", nargs="+", choices=["parallel", "deterministic"],
                         default=["deterministic", "parallel"])

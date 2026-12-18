@@ -142,7 +142,7 @@ probe_dir=$(mktemp -d)
 xcrun clang++ -std=c++17 -Wall -Wextra -Werror \
   docs/development/hvf-streaming-fpsr-sdk/streaming-mode-entry.cpp \
   -framework Hypervisor -o "$probe_dir/streaming-mode-entry" &&
-codesign --sign - --entitlements rax.entitlements --timestamp=none \
+codesign --sign - --entitlements tools/build/macos/rax.entitlements --timestamp=none \
   "$probe_dir/streaming-mode-entry" &&
 codesign --verify --strict "$probe_dir/streaming-mode-entry" &&
 "$probe_dir/streaming-mode-entry"

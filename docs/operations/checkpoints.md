@@ -37,7 +37,7 @@ No `--kernel` or `--config` is required for the ordinary self-contained path.
 ```sh
 ./target/release/rax \
     --kernel linux/vmlinux \
-    --initrd initrd.cpio.gz \
+    --initrd guests/initrd/initrd.cpio.gz \
     --resume old-state-file
 ```
 

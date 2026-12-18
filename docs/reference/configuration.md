@@ -27,7 +27,7 @@ backend = "emulator"
 memory = "512M"
 vcpus = 1
 kernel = "linux/vmlinux"
-initrd = "initrd.cpio.gz"
+initrd = "guests/initrd/initrd.cpio.gz"
 cmdline = "console=ttyS0 earlyprintk=serial,ttyS0,115200 nokaslr tsc=reliable nohz=off clocksource=tsc"
 ```
 
@@ -41,8 +41,8 @@ cmdline = "console=ttyS0 earlyprintk=serial,ttyS0,115200 nokaslr tsc=reliable no
 arch = "aarch64"
 backend = "emulator"
 memory = "512M"
-kernel = "linux-aarch64/Image"
-initrd = "linux-aarch64/initramfs.cpio"
+kernel = "guests/linux/aarch64/Image"
+initrd = "guests/linux/aarch64/initramfs.cpio"
 cmdline = "console=ttyAMA0 earlycon=pl011,mmio32,0x09000000"
 aarch64_isa = "v8_0"
 ```
@@ -134,7 +134,7 @@ The file is required and validated for an ordinary launch. Whole-machine checkpo
 Optional initial ramdisk:
 
 ```toml
-initrd = "initrd.cpio.gz"
+initrd = "guests/initrd/initrd.cpio.gz"
 ```
 
 ### `cmdline`
@@ -329,7 +329,7 @@ arm_load_addr = "0x80000"
 Path to a device tree blob used by the selected Arm machine path:
 
 ```toml
-arm_dtb = "microkernel/dtb/s3c6410.dtb"
+arm_dtb = "guests/microkernel/dtb/s3c6410-smdk6410.dtb"
 ```
 
 This is the TOML equivalent of the CLI `--dtb` input. The AArch64 virtual machine’s generated DTB path should not be confused with an arbitrary external DTB.

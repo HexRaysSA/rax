@@ -129,7 +129,7 @@ RAX_KERNEL=/tmp/linux/vmlinux ./run.sh
 Initramfs path. Default:
 
 ```text
-initrd.cpio.gz
+guests/initrd/initrd.cpio.gz
 ```
 
 Set an empty or alternate path only if the script and selected guest support that use.
@@ -166,7 +166,7 @@ Example:
 
 ```sh
 RAX_KERNEL=linux/vmlinux \
-RAX_INITRD=initrd.cpio.gz \
+RAX_INITRD=guests/initrd/initrd.cpio.gz \
 RAX_ARCH=x86-64 \
 RAX_BACKEND=emulator \
 RAX_MEMORY=1G \
@@ -221,7 +221,7 @@ The output path remains `linux/vmlinux`. A different kernel version can expose a
 
 ## Microkernel build and runner controls
 
-The `microkernel/` package is independent of the root Cargo workspace and has its own Makefile/scripts.
+The `guests/microkernel/` package is independent of the root Cargo workspace and has its own Makefile/scripts.
 
 ### `RAX_BIN`
 

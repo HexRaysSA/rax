@@ -18,7 +18,7 @@ Additional tasks add their own requirements:
 | Task | Additional requirement |
 |---|---|
 | KVM execution or x86 KVM differential tests | Linux/x86-64, host virtualization, and usable `/dev/kvm` |
-| HVF execution | macOS, matching host/guest architecture, `hvf` feature, and code signing with `rax.entitlements` |
+| HVF execution | macOS, matching host/guest architecture, `hvf` feature, and code signing with `tools/build/macos/rax.entitlements` |
 | Arm/Hexagon/RISC-V QEMU differential tests | the exact QEMU user-mode binary and the test’s compiler/assembler |
 | APX encoding checks | a sufficiently new LLVM toolchain; the QEMU execution path remains dependent on QEMU support |
 | Microkernel | nightly Rust, `rust-src`, and `llvm-objcopy` or `objcopy` |
@@ -72,8 +72,8 @@ Boot the checked-in AArch64 Linux image and initramfs:
 ```sh
 ./target/release/rax \
     --backend emulator \
-    --kernel linux-aarch64/Image \
-    --initrd linux-aarch64/initramfs.cpio
+    --kernel guests/linux/aarch64/Image \
+    --initrd guests/linux/aarch64/initramfs.cpio
 ```
 
 This exercises:
@@ -123,7 +123,7 @@ A manual launch is:
     --arch x86-64 \
     --backend emulator \
     --kernel linux/vmlinux \
-    --initrd initrd.cpio.gz
+    --initrd guests/initrd/initrd.cpio.gz
 ```
 
 Do not replace `vmlinux` with a bzImage on this path and assume equivalent behavior. The direct software boot path and the KVM path use different initial-state and image-loading contracts.
@@ -161,7 +161,7 @@ Build the backend, then sign the final executable:
 
 ```sh
 cargo build --release --features hvf
-codesign -s - -f --entitlements rax.entitlements target/release/rax
+codesign -s - -f --entitlements tools/build/macos/rax.entitlements target/release/rax
 ```
 
 On Apple Silicon, run an AArch64 guest:
@@ -170,8 +170,8 @@ On Apple Silicon, run an AArch64 guest:
 ./target/release/rax \
     --arch aarch64 \
     --backend hvf \
-    --kernel linux-aarch64/Image \
-    --initrd linux-aarch64/initramfs.cpio
+    --kernel guests/linux/aarch64/Image \
+    --initrd guests/linux/aarch64/initramfs.cpio
 ```
 
 On Intel macOS, HVF is the matching hardware-assisted path for x86-64 guests. Re-sign after every rebuild. The entitlement applies to the generated binary, not the source tree.
@@ -238,7 +238,7 @@ Trace the software x86 path:
 ./target/release/rax \
     --backend emulator \
     --kernel linux/vmlinux \
-    --initrd initrd.cpio.gz \
+    --initrd guests/initrd/initrd.cpio.gz \
     --trace boot.trace
 ```
 
@@ -248,7 +248,7 @@ Start the GDB Remote Serial Protocol server and wait for an IDA/GDB client:
 ./target/release/rax \
     --backend emulator \
     --kernel linux/vmlinux \
-    --initrd initrd.cpio.gz \
+    --initrd guests/initrd/initrd.cpio.gz \
     --gdb 1234 \
     --wait-gdb
 ```
@@ -259,7 +259,7 @@ Collect per-mnemonic counts:
 ./target/release/rax \
     --backend emulator \
     --kernel linux/vmlinux \
-    --initrd initrd.cpio.gz \
+    --initrd guests/initrd/initrd.cpio.gz \
     --profile \
     --profile-output profile.json
 ```

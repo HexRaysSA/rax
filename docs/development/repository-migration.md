@@ -4,6 +4,17 @@ The initial reference is Git commit `2fb910cee326b180f34e2a981c46cd85bb6a9bd9`.
 The first change makes workspace defaults explicit and adds compatibility
 checks. No source or guest paths move in this step.
 
+## Guest and build paths
+
+| Original | Current |
+|---|---|
+| `linux-{aarch64,armv6,x86_64}/` | `guests/linux/<architecture>/` |
+| `initrd_root/`, `initrd.cpio.gz` | `guests/initrd/root/`, `guests/initrd/initrd.cpio.gz` |
+| `microkernel/` | `guests/microkernel/` |
+| `assets/ida.png` | `docs/assets/ida.png` |
+| `scripts/pgo-build.sh`, `tools/build-busybox-initrd.sh` | `tools/build/` |
+| `rax.entitlements` | `tools/build/macos/rax.entitlements` |
+
 ## Compare inventories
 
 Run these commands at both revisions using the same Rust toolchain, host

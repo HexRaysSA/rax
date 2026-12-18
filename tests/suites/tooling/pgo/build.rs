@@ -4,7 +4,7 @@ use std::path::PathBuf;
 #[test]
 fn pgo_build_uses_private_temporary_profile_paths() {
     let root = PathBuf::from(env!("CARGO_MANIFEST_DIR"));
-    let script_path = root.join("scripts/pgo-build.sh");
+    let script_path = root.join("tools/build/pgo-build.sh");
     let script = fs::read_to_string(&script_path)
         .unwrap_or_else(|err| panic!("failed to read {}: {err}", script_path.display()));
 

@@ -239,8 +239,8 @@ cargo build --release --no-default-features
 ./target/release/rax \
     --arch aarch64 \
     --backend emulator \
-    --kernel linux-aarch64/Image \
-    --initrd linux-aarch64/initramfs.cpio
+    --kernel guests/linux/aarch64/Image \
+    --initrd guests/linux/aarch64/initramfs.cpio
 ```
 
 The architecture can be omitted when detection succeeds, but explicit `--arch aarch64 --backend emulator` is better for reproducible documentation.
@@ -251,13 +251,13 @@ On Apple Silicon:
 
 ```sh
 cargo build --release --no-default-features --features hvf
-codesign -s - -f --entitlements rax.entitlements target/release/rax
+codesign -s - -f --entitlements tools/build/macos/rax.entitlements target/release/rax
 
 ./target/release/rax \
     --arch aarch64 \
     --backend hvf \
-    --kernel linux-aarch64/Image \
-    --initrd linux-aarch64/initramfs.cpio
+    --kernel guests/linux/aarch64/Image \
+    --initrd guests/linux/aarch64/initramfs.cpio
 ```
 
 The entitlement must be applied to the binary that is actually executed, after rebuilding. HVF does not provide the interpreter’s per-instruction trace, instruction-count profiler, or software snapshot semantics.

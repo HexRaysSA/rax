@@ -20,8 +20,8 @@ COMMAND = [
     "--memory", "512M",
     "--vcpus", "4",
     "--threading-mode", "parallel",
-    "--kernel", "linux-aarch64/Image",
-    "--initrd", "linux-aarch64/initramfs.cpio",
+    "--kernel", "guests/linux/aarch64/Image",
+    "--initrd", "guests/linux/aarch64/initramfs.cpio",
 ]
 
 

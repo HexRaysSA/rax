@@ -103,7 +103,7 @@ cargo build --release --no-default-features --features trace
     --arch x86-64 \
     --backend emulator \
     --kernel linux/vmlinux \
-    --initrd initrd.cpio.gz \
+    --initrd guests/initrd/initrd.cpio.gz \
     --trace boot.trace
 ```
 
@@ -152,7 +152,7 @@ cargo build --release --no-default-features --features debug
     --arch x86-64 \
     --backend emulator \
     --kernel linux/vmlinux \
-    --initrd initrd.cpio.gz \
+    --initrd guests/initrd/initrd.cpio.gz \
     --gdb 1234 \
     --wait-gdb
 ```

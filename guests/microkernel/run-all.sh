@@ -9,9 +9,9 @@
 #   MEM           guest memory size (default 128M)
 set -euo pipefail
 
-cd "$(dirname "$0")/.."
+cd "$(dirname "$0")/../.."
 ROOT="$PWD"
-MK="$ROOT/microkernel"
+MK="$ROOT/guests/microkernel"
 DTB="$MK/dtb/s3c6410-smdk6410.dtb"
 MEM="${MEM:-128M}"
 
