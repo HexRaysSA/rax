@@ -7,6 +7,18 @@ fn same_type<Legacy: ?Sized + 'static, Canonical: ?Sized + 'static>() {
 }
 
 #[test]
+fn vcpu_imports_preserve_shared_execution_types() {
+    use rax::vm::vcpu;
+
+    same_type::<vcpu::exit::VcpuExit, rax_contracts::VcpuExit>();
+    same_type::<vcpu::MemRecord, rax_contracts::MemRecord>();
+    same_type::<vcpu::MemAccess, rax_contracts::MemAccess>();
+    same_type::<vcpu::CpuPowerRequest, rax_contracts::CpuPowerRequest>();
+    same_type::<vcpu::RetirementRun, rax_contracts::RetirementRun>();
+    same_type::<vcpu::RetirementStop, rax_contracts::RetirementStop>();
+}
+
+#[test]
 fn snapshot_tags_preserve_the_legacy_wire_order() {
     use rax::vm::vcpu::CpuState;
 

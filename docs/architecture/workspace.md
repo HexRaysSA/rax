@@ -16,6 +16,13 @@ MMIO transformations, RISC-V atomic operations, reservation tracking and
 Windows backing allocation. It also checks guest memory capacity and computes
 the PC RAM ranges on either side of the device window.
 
+[`rax-contracts`](../../crates/contracts/src/lib.rs) defines vCPU exits,
+memory access records, power requests and checkpoint I/O replies. Its
+[retirement loop](../../crates/contracts/src/retirement.rs) takes a step
+function and a counter reader, so it can publish completed work to the guest
+clock without depending on a backend. The root `VCpu` adapter checks stepping
+support before entering the loop for a nonzero budget.
+
 [`rax-devices`](../../crates/devices/src/lib.rs) owns [device models](devices.md)
 and bus callbacks. It uses `rax-core` for clocks and synchronization and
 `rax-memory` for fallback RAM transactions. The machine and VM depend on

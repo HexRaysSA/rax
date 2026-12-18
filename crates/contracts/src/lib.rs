@@ -1,0 +1,17 @@
+//! Execution contracts shared by guest CPUs, backends and the VM.
+
+mod checkpoint_io;
+mod debugger;
+pub mod exit;
+mod memory;
+mod power;
+pub mod retirement;
+mod scheduling;
+
+pub use checkpoint_io::{CheckpointIoReply, CheckpointIoState};
+pub use debugger::DebuggerControls;
+pub use exit::VcpuExit;
+pub use memory::{MemAccess, MemRecord};
+pub use power::CpuPowerRequest;
+pub use retirement::{DEFAULT_RETIREMENT_QUANTUM, RetirementRun, RetirementStop};
+pub use scheduling::{ClockIdle, DEFAULT_HOST_SLICE};

@@ -236,12 +236,13 @@ and callers before changing an interface.
 
 | Path | Primary ownership |
 |---|---|
+| `crates/contracts/src/` | Shared vCPU exits, memory records, power requests and retirement accounting |
 | `crates/core/src/` | Shared errors, wire codec, synchronization, host time and guest clocks |
 | `crates/state/src/` | CPU snapshots, register files by guest family, Arm system registers and pointer authentication state |
 | `crates/memory/src/` | Guest capacity, PC RAM layout, atomic RAM, code pages, reservations, Windows backing allocation, MMIO and RISC-V memory operations |
 | `src/cli/`, `src/config/` | CLI parsing, file/runtime configuration, validation |
 | `src/vm/` | Architecture-neutral runtime, memory, snapshots, timing, vCPU contracts |
-| `src/vm/vcpu/` | `VCpu`, exits, and multi-architecture exported CPU state |
+| `src/vm/vcpu/` | `VCpu`, backend stepping adapter and compatibility exports |
 | `src/backend/emulator/` | Software-backend adapters; several are intentionally thin |
 | `src/backend/kvm/` | Linux x86-64 KVM backend |
 | `src/backend/hvf/` | macOS Hypervisor.framework backends |
@@ -317,7 +318,7 @@ the exact guest frontier.
 | RISC-V semantics | `crates/isa/riscv/model/src/`, `src/isa/riscv/cpu/` | `src/smir/lift/riscv/`, lift/differential/JIT tests |
 | Hexagon semantics | `crates/isa/hexagon/model/src/`, `src/isa/hexagon/` | `src/smir/lift/hexagon/`, packet/HVX differential tests |
 | eBPF / Solana SBPF semantics | `crates/isa/ebpf/`, `src/isa/ebpf/memory/` | `src/smir/lift/ebpf/`, `tests/suites/smir/lift/ebpf.rs`, `tests/suites/differential/ebpf/main.rs` |
-| Backend contract | `src/backend/`, `src/vm/vcpu/` | state conversion, exits, snapshots, API consumers |
+| Backend contract | `crates/contracts/`, `src/backend/`, `src/vm/vcpu/` | state conversion, exits, snapshots, API consumers |
 | VM or boot flow | `src/vm/runtime.rs`, `src/machine/` | devices, fixtures, machine tests, README examples |
 | Device | `crates/devices/src/` | machine maps/wiring, IRQ path, MMIO/PIO tests |
 | Linux user mode (`rax-user`) | `src/user/linux/` | `src/user/{mm,cpu,image}/`, `src/isa/x86_64/user_mode.rs`, `tests/suites/user/linux/`, `tests/fixtures/user/linux/` |

@@ -2,6 +2,7 @@
 resolver = "3"
 members = [
     "capi",
+    "crates/contracts",
     "crates/core",
     "crates/devices",
     "crates/isa/ebpf",
@@ -13,6 +14,7 @@ members = [
 ]
 default-members = [
     ".",
+    "crates/contracts",
     "crates/core",
     "crates/devices",
     "crates/isa/ebpf",
@@ -36,6 +38,7 @@ edition = "2024"
 repository = "https://github.com/HexRaysSA/rax"
 
 [workspace.dependencies]
+rax-contracts = { path = "crates/contracts", default-features = false }
 rax-core = { path = "crates/core", default-features = false }
 rax-devices = { path = "crates/devices", default-features = false }
 rax-isa-ebpf = { path = "crates/isa/ebpf", default-features = false }
@@ -337,7 +340,7 @@ default = ["kvm", "smir-jit"]
 kvm = ["kvm-bindings", "kvm-ioctls", "zerocopy", "rax-core/kvm", "rax-devices/kvm"]
 hvf = ["rax-core/hvf"]
 trace = []
-debug = ["rax-memory/debug"]
+debug = ["rax-contracts/debug", "rax-memory/debug"]
 profiling = []
 x86_64-suite = []
 x86-suite = ["x86_64-suite"]
@@ -359,6 +362,7 @@ warnings = "allow"
 all = "allow"
 
 [dependencies]
+rax-contracts.workspace = true
 rax-core = { workspace = true, features = ["cli"] }
 rax-devices.workspace = true
 rax-isa-ebpf.workspace = true

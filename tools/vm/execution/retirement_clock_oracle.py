@@ -64,6 +64,7 @@ def main():
     names = [
         'crates/core/src/timing/mod.rs',
         'crates/core/src/timing/context.rs',
+        'crates/contracts/src/retirement.rs',
         'src/vm/vcpu/budget.rs',
         'tests/suites/backend/retirement_clock.rs',
         'tools/vm/execution/retirement_clock_guest.rs',

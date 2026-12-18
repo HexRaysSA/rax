@@ -28,7 +28,7 @@ default = ["kvm", "smir-jit"]
 kvm = ["kvm-bindings", "kvm-ioctls", "zerocopy", "rax-core/kvm", "rax-devices/kvm"]
 hvf = ["rax-core/hvf"]
 trace = []
-debug = ["rax-memory/debug"]
+debug = ["rax-contracts/debug", "rax-memory/debug"]
 profiling = []
 x86_64-suite = []
 x86-suite = ["x86_64-suite"]
@@ -184,6 +184,7 @@ The root workspace has the following members.
 
 ```text
 .                         rax (default)
+crates/contracts          rax-contracts (default)
 crates/core               rax-core (default)
 crates/devices            rax-devices (default)
 crates/isa/ebpf           rax-isa-ebpf (default)

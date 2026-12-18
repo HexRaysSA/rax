@@ -58,7 +58,7 @@ pub enum VcpuExit {
     MmioRmw {
         addr: u64,
         size: u8,
-        operation: crate::devices::bus::MmioRmwOp,
+        operation: rax_memory::mmio::MmioRmwOp,
     },
 
     /// VM shutdown requested.

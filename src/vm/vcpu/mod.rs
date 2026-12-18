@@ -3,26 +3,21 @@
 //! This module provides backend-agnostic types and traits for CPU emulation.
 
 pub(crate) mod budget;
-pub use budget::{DEFAULT_RETIREMENT_QUANTUM, RetirementRun, RetirementStop};
 mod checkpoint_capture;
-mod checkpoint_io;
-pub use checkpoint_capture::PreparedCheckpointCapture;
-pub use checkpoint_io::{CheckpointIoReply, CheckpointIoState};
-
 #[cfg(feature = "debug")]
 mod debug_memory;
-#[cfg(feature = "debug")]
-mod debugger;
-pub mod exit;
+
+pub use checkpoint_capture::PreparedCheckpointCapture;
 #[cfg(feature = "debug")]
 pub use debug_memory::{DebugAddressSpace, X86DebugPaging};
 #[cfg(feature = "debug")]
-pub use debugger::DebuggerControls;
-mod power;
+pub use rax_contracts::DebuggerControls;
+pub use rax_contracts::{
+    CheckpointIoReply, CheckpointIoState, ClockIdle, CpuPowerRequest, DEFAULT_HOST_SLICE,
+    DEFAULT_RETIREMENT_QUANTUM, MemAccess, MemRecord, RetirementRun, RetirementStop, VcpuExit,
+    exit,
+};
 pub use rax_state::snapshot as state;
-
-pub use exit::VcpuExit;
-pub use power::CpuPowerRequest;
 pub use state::{
     Aarch32CpuState, Aarch32Registers, Aarch32SystemRegisters, Aarch64CpuState,
     Aarch64ExecutionState, Aarch64Registers, Aarch64SystemRegisters, CortexMCpuState,
@@ -32,49 +27,6 @@ pub use state::{
 };
 
 use crate::error::{Error, Result};
-
-/// Idle observation after the coordinator has synchronized pending interrupts.
-pub enum ClockIdle {
-    Runnable,
-    Waiting { timer_delay_quanta: Option<u128> },
-}
-
-/// Native host scheduling interval; this does not describe guest retirement.
-pub const DEFAULT_HOST_SLICE: std::time::Duration = std::time::Duration::from_millis(10);
-
-/// Intent of a guest memory access, used by [`VCpu::translate_addr`] to select
-/// the correct permission check when walking translation structures, and to tag
-/// recorded accesses ([`MemRecord`]).
-#[derive(Clone, Copy, Debug, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
-pub enum MemAccess {
-    /// Data read.
-    Read,
-    /// Data write.
-    Write,
-    /// Instruction fetch.
-    Exec,
-}
-
-/// A single recorded guest memory access, surfaced to embedders via per-access
-/// memory hooks. Produced by backends that implement [`VCpu::set_mem_recording`]
-/// and collected through [`VCpu::drain_mem_records`].
-#[derive(Clone, Copy, Debug, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
-pub struct MemRecord {
-    /// Kind of access: [`MemAccess::Read`], [`MemAccess::Write`], or
-    /// [`MemAccess::Exec`] (instruction fetch).
-    pub access: MemAccess,
-    /// Guest virtual/linear address of the access.
-    pub addr: u64,
-    /// Access width in bytes.
-    pub size: u8,
-    /// The value read or written, little-endian, truncated to 64 bits (the low
-    /// 8 bytes for wider vector accesses; 0 for fetches).
-    pub value: u64,
-    /// Address of the instruction that performed the access, when the backend
-    /// knows it. Instruction-fetch records carry the fetch address. Backends
-    /// that do not track RIP per access report zero.
-    pub rip: u64,
-}
 
 /// Abstract vCPU interface.
 ///

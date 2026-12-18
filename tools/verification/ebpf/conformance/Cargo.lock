@@ -483,6 +483,7 @@ dependencies = [
  "libc",
  "linux-loader",
  "plist",
+ "rax-contracts",
  "rax-core",
  "rax-devices",
  "rax-isa-ebpf",
@@ -502,6 +503,15 @@ dependencies = [
  "uklad",
  "vm-memory",
  "zstd",
+]
+
+[[package]]
+name = "rax-contracts"
+version = "0.1.0"
+dependencies = [
+ "rax-core",
+ "rax-memory",
+ "serde",
 ]
 
 [[package]]
