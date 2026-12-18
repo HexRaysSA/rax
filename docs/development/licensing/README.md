@@ -13,6 +13,10 @@ The root and C API manifests use explicit Cargo include lists. The engine crate
 contains Rust source, Cargo metadata, README and legal files. Reference manuals,
 guest fixtures, integration suites and examples remain in the repository.
 
+Internal workspace members under `crates/` share the repository's legal files.
+The checker verifies their MIT license, `publish = false`, explicit include
+lists and Cargo package contents.
+
 C API SDK and debug archives contain both legal files. Archive sealing checks
 their contents before generating checksums. CMake installs them under
 `${CMAKE_INSTALL_DATADIR}/licenses/rax`.

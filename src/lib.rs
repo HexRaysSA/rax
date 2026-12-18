@@ -8,11 +8,9 @@
 )]
 
 pub mod backend;
-pub mod codec;
 pub mod config;
 pub mod debug;
 pub mod devices;
-pub mod error;
 pub mod host;
 pub mod isa;
 pub mod machine;
@@ -39,4 +37,4 @@ pub use observability::profiling;
 #[cfg(feature = "trace")]
 pub use observability::trace;
 
-pub use crate::error::{Error, Result};
+pub use rax_core::{Error, Result, codec, error};

@@ -20,10 +20,10 @@ def package_paths(listing, separator=os.sep):
     return [line.replace(separator, '/') for line in listing.splitlines()]
 
 
-def validate_payload(package, paths):
+def validate_payload(package, paths, *, internal=False):
     paths = set(paths)
     missing = set(LEGAL_FILES) - paths
-    if missing:
+    if missing and not internal:
         raise ValueError(f'{package}: missing legal files: {sorted(missing)}')
     unexpected = []
     for path in paths:
@@ -59,18 +59,34 @@ def check_notices(root):
             raise ValueError(f'{package}: missing license expression or explicit include list')
 
 
+def internal_packages(root):
+    workspace = tomllib.loads((root / 'Cargo.toml').read_text())['workspace']
+    for member in workspace['members']:
+        if not member.startswith('crates/'):
+            continue
+
+        manifest = root / member / 'Cargo.toml'
+        package = tomllib.loads(manifest.read_text())['package']
+        if package.get('publish') is not False:
+            raise ValueError(f'{manifest}: internal crates must disable publishing')
+        if package.get('license') != 'MIT' or not package.get('include'):
+            raise ValueError(f'{manifest}: expected MIT license and explicit include list')
+        yield package['name']
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument('--root', type=Path, default=ROOT)
     args = parser.parse_args()
     root = args.root.resolve()
     check_notices(root)
-    for package in ('rax', 'rax-capi'):
+    internal = set(internal_packages(root))
+    for package in ('rax', 'rax-capi', *sorted(internal)):
         result = subprocess.run(
             ['cargo', 'package', '-p', package, '--list', '--locked', '--allow-dirty'],
             cwd=root, check=True, stdout=subprocess.PIPE, text=True)
         paths = package_paths(result.stdout)
-        validate_payload(package, paths)
+        validate_payload(package, paths, internal=package in internal)
         print(f'{package}: {len(paths)} package files; notices and boundaries verified')
 
 

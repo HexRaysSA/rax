@@ -8,10 +8,10 @@
 mod context;
 mod retired;
 pub use context::{TimingContext, TimingGuard};
-pub(crate) use retired::CLOCK_EPOCH_QUANTA;
+pub use retired::CLOCK_EPOCH_QUANTA;
 pub use retired::{ClockMode, ClockState, RETIREMENT_FREQUENCY_HZ};
 
-use crate::host::time::Instant;
+use crate::time::Instant;
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 
 /// Start time of the emulator - all timing is relative to this
@@ -87,14 +87,14 @@ pub fn tsc() -> u64 {
 }
 
 /// Exact cycle domain for a selected retirement clock; legacy callers use None.
-pub(crate) fn retired_counter() -> Option<u64> {
+pub fn retired_counter() -> Option<u64> {
     context::with_current(TimingContext::retirement_count).flatten()
 }
 
 /// Publish one validated successful step to the explicitly bound retired clock.
 /// Wall and unbound callers retain their existing time source. Failed attempts,
 /// state changes without retirement and diagnostic ticks do not advance time.
-pub(crate) fn record_retirement(delta: u64) {
+pub fn record_retirement(delta: u64) {
     if delta != 0 {
         context::with_current(|clock| clock.record_retirement(delta));
     }
@@ -174,7 +174,7 @@ pub fn nanos_to_insn(nanos: u64) -> u64 {
 }
 
 mod epoch;
-pub(crate) use epoch::ClockEpoch;
+pub use epoch::ClockEpoch;
 
-pub(crate) mod calendar;
-pub(crate) use calendar::{CalendarClock, DateTime};
+pub mod calendar;
+pub use calendar::{CalendarClock, DateTime};

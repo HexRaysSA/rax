@@ -514,6 +514,7 @@ dependencies = [
  "libc",
  "linux-loader",
  "plist",
+ "rax-core",
  "roxmltree",
  "serde",
  "serde_json",
@@ -536,6 +537,19 @@ dependencies = [
  "rax",
  "serde_json",
  "tracing-subscriber",
+]
+
+[[package]]
+name = "rax-core"
+version = "0.1.0"
+dependencies = [
+ "clap",
+ "kvm-ioctls",
+ "linux-loader",
+ "serde",
+ "thiserror",
+ "uklad",
+ "vm-memory",
 ]
 
 [[package]]

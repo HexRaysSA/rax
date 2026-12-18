@@ -52,6 +52,20 @@ The [corpus manifest](../../tests/generated/manifest.toml) lists current command
 | `x86_64-apx-map4-diff/` | `differential/isa/x86_64/apx_map4/` |
 | `x86_64-evex-diff/` | `differential/isa/x86_64/evex/` |
 
+## Shared engine primitives
+
+| Original | Current |
+|---|---|
+| `src/codec.rs` | `crates/core/src/codec.rs` |
+| `src/error.rs`, `src/error_memory.rs` | `crates/core/src/error/{mod,memory}.rs` |
+| `src/host/time.rs` | `crates/core/src/time.rs` |
+| `src/vm/sync/` | `crates/core/src/sync/` |
+| `src/vm/timing.rs`, `src/vm/timing/` | `crates/core/src/timing/` with tests under each owning module |
+
+The unit-test prefixes `vm::sync::`, `vm::timing::` and `host::time::` become
+`sync::`, `timing::` and `time::` under `cargo test -p rax-core`. The codec tests retain their
+module prefix. The public Rust paths remain available from the root package.
+
 ## Compare inventories
 
 Run these commands at both revisions using the same Rust toolchain, host

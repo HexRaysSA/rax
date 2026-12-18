@@ -3,9 +3,10 @@ use crate::error::{Error, Result};
 use serde::{Deserialize, Serialize};
 /// Retired instructions (Hexagon packets) per SI second.
 pub const RETIREMENT_FREQUENCY_HZ: u64 = 3_000_000_000;
-pub(crate) const SUBNANOSECOND_QUANTA: u128 = 3;
-pub(crate) const CLOCK_EPOCH_QUANTA: u128 = (1u128 << 64) * SUBNANOSECOND_QUANTA;
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize, clap::ValueEnum)]
+pub(super) const SUBNANOSECOND_QUANTA: u128 = 3;
+pub const CLOCK_EPOCH_QUANTA: u128 = (1u128 << 64) * SUBNANOSECOND_QUANTA;
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(feature = "cli", derive(clap::ValueEnum))]
 #[serde(rename_all = "snake_case")]
 pub enum ClockMode {
     Wall,
@@ -14,11 +15,11 @@ pub enum ClockMode {
     RetiredWithIdle,
 }
 impl ClockMode {
-    pub(crate) fn uses_retirement(self) -> bool {
+    pub fn uses_retirement(self) -> bool {
         matches!(self, Self::Retired | Self::RetiredWithIdle)
     }
 
-    pub(crate) fn wire_code(self) -> u8 {
+    pub fn wire_code(self) -> u8 {
         match self {
             Self::Wall => 0,
             Self::Retired => 1,
@@ -26,7 +27,7 @@ impl ClockMode {
         }
     }
 
-    pub(crate) fn from_wire_code(code: u8) -> Option<Self> {
+    pub fn from_wire_code(code: u8) -> Option<Self> {
         match code {
             0 => Some(Self::Wall),
             1 => Some(Self::Retired),
@@ -48,12 +49,12 @@ pub struct ClockState {
     pub timer_pending: bool,
 }
 impl ClockState {
-    pub(crate) fn elapsed_quanta(&self) -> u128 {
+    pub fn elapsed_quanta(&self) -> u128 {
         u128::from(self.elapsed_nanos) * SUBNANOSECOND_QUANTA
             + u128::from(self.subnanosecond_quanta)
     }
 
-    pub(crate) fn counter_ticks(&self, frequency_hz: u64) -> u64 {
+    pub fn counter_ticks(&self, frequency_hz: u64) -> u64 {
         counter_ticks(self.elapsed_nanos, self.subnanosecond_quanta, frequency_hz)
     }
 

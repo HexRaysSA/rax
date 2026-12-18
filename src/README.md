@@ -4,6 +4,9 @@ This page describes the current implementation. The
 [workspace guide](../docs/architecture/workspace.md) defines ownership
 for modules as they move into separate packages.
 
+[`rax-core`](../crates/core/src/lib.rs) owns the implementations exposed
+through `rax::error`, `rax::codec`, `rax::vm::{sync, timing}` and `rax::host::time`.
+
 The source tree is organized by responsibility rather than by historical
 implementation path:
 

@@ -20,13 +20,13 @@ The root manifest currently declares:
 [package]
 name = "rax"
 version = "0.1.0"
-edition = "2024"
+edition.workspace = true
 autotests = false
 
 [features]
 default = ["kvm", "smir-jit"]
-kvm = ["kvm-bindings", "kvm-ioctls", "zerocopy"]
-hvf = []
+kvm = ["kvm-bindings", "kvm-ioctls", "zerocopy", "rax-core/kvm"]
+hvf = ["rax-core/hvf"]
 trace = []
 debug = []
 profiling = []
@@ -36,6 +36,9 @@ smir-jit = []
 ```
 
 `autotests = false` means Cargo integration targets are the explicit `[[test]]` entries in `Cargo.toml`. Adding a `.rs` file under `tests/` does not automatically make it a standalone target.
+
+The root enables `rax-core/cli` to preserve command-line parsing for
+`ClockMode`. Building `rax-core` alone leaves out the CLI dependency.
 
 ## Feature matrix
 
@@ -177,16 +180,18 @@ A host-native artifact is not portable and must not be used for an unlabeled ben
 
 ## Workspace relationship
 
-The root workspace contains:
+The root workspace has the following members.
 
 ```text
-capi
+.             rax (default)
+crates/core   rax-core (default)
+capi          rax-capi
 ```
 
-and excludes independent packages/directories:
+The excluded packages and directories include
 
 ```text
-microkernel
+guests/microkernel
 tools/generators/arm/asl-parser/asl-parser-rs
 _ref
 ```
@@ -197,7 +202,7 @@ Therefore:
 cargo build --workspace --release
 ```
 
-includes the root package and C API member, but does not build the microkernel or the excluded tools.
+builds the root package, shared core and C API. The microkernel and excluded tools build separately.
 
 ## C API features
 

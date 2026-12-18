@@ -1,11 +1,11 @@
 //! Runtime-only samples in one retained VM or host clock domain.
 use super::{ClockMode, ClockState, TimingContext};
 use crate::error::{Error, Result};
-use crate::host::time::{Duration, Instant};
+use crate::time::{Duration, Instant};
 use std::sync::Arc;
 
 #[derive(Clone)]
-pub(crate) enum ClockEpoch {
+pub enum ClockEpoch {
     Wall(Instant),
     Owned {
         owner: Arc<TimingContext>,
@@ -40,7 +40,7 @@ impl From<Instant> for ClockEpoch {
 }
 impl ClockEpoch {
     /// Bind once to the selected VM clock, or preserve unbound host time.
-    pub(crate) fn selected_at(wall: Instant) -> Self {
+    pub fn selected_at(wall: Instant) -> Self {
         match TimingContext::current() {
             Some(owner) => Self::Owned {
                 nanos: owner.elapsed_nanos(),
@@ -50,7 +50,7 @@ impl ClockEpoch {
         }
     }
     /// Observe this sample's owner; unrelated ambient scopes cannot replace it.
-    pub(crate) fn sample(&self) -> Self {
+    pub fn sample(&self) -> Self {
         match self {
             Self::Wall(_) => Self::Wall(Instant::now()),
             Self::Owned { owner, .. } => Self::Owned {
@@ -59,7 +59,7 @@ impl ClockEpoch {
             },
         }
     }
-    pub(crate) fn same_domain(&self, other: &Self) -> bool {
+    pub fn same_domain(&self, other: &Self) -> bool {
         match (self, other) {
             (Self::Wall(_), Self::Wall(_)) => true,
             (Self::Owned { owner: a, .. }, Self::Owned { owner: b, .. }) => Arc::ptr_eq(a, b),
@@ -68,7 +68,7 @@ impl ClockEpoch {
     }
     /// Virtual subtraction wraps at u64 nanoseconds. Relevant observation gaps
     /// must remain shorter than one complete nanosecond-counter cycle.
-    pub(crate) fn duration_since(&self, earlier: &Self) -> Result<Duration> {
+    pub fn duration_since(&self, earlier: &Self) -> Result<Duration> {
         match (self, earlier) {
             (Self::Wall(now), Self::Wall(start)) => Ok(now.saturating_duration_since(*start)),
             (
@@ -85,7 +85,7 @@ impl ClockEpoch {
     }
     /// Virtual publication precedes clock.commit, so prepare the incoming epoch
     /// instead of reading the target's old counter during the CPU commit.
-    pub(crate) fn for_restore(&self, incoming: Option<&ClockState>) -> Result<Self> {
+    pub fn for_restore(&self, incoming: Option<&ClockState>) -> Result<Self> {
         let Some(incoming) = incoming else {
             return Ok(self.clone());
         };
@@ -104,7 +104,7 @@ impl ClockEpoch {
     /// Importing a VM clock copies the admitted incoming epoch. Publication
     /// without a clock import samples the live domain at its own boundary.
     /// Clock writers are quiescent through this stopped-VM publication scope.
-    pub(crate) fn at_publication(&self, importing_clock: bool) -> Self {
+    pub fn at_publication(&self, importing_clock: bool) -> Self {
         match self {
             Self::Wall(_) => Self::Wall(Instant::now()),
             Self::Owned { .. } if importing_clock => self.clone(),
@@ -114,5 +114,4 @@ impl ClockEpoch {
 }
 
 #[cfg(test)]
-#[path = "epoch_tests.rs"]
 mod tests;

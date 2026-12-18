@@ -1,5 +1,5 @@
-#[path = "error_memory.rs"]
 mod memory;
+
 pub use memory::{GuestMemoryFault, MemoryAccessKind, MemoryFaultKind};
 
 use thiserror::Error;

@@ -20,21 +20,21 @@ Embedded C API processes (`rax_process_open_image`) default to deterministic
 mode unless `"threading_mode"` (`"auto"`, `"parallel"`, or `"deterministic"`)
 is explicitly supplied in the options JSON.
 
-## 2. Synchronization Primitives (`src/vm/sync/`)
+## 2. Synchronization Primitives (`crates/core/src/sync/`)
 
 All cross-plane concurrency is built on four small, TSAN-verified primitives:
 
-1. **`VcpuKick`** (`src/vm/sync/kick.rs`): Lock-free atomic bitmask (`STOP`,
+1. **`VcpuKick`** (`crates/core/src/sync/kick.rs`): Lock-free atomic bitmask (`STOP`,
    `IRQ`, `IPI`, `TLB`, `SMC`, `DEBUG`, `QUIESCE`, `WAKE`) paired with a
    condvar fallback (`wait_until`) and an optional backend signal callback (used
    by KVM `SIGUSR1` / `pthread_kill` and HVF `hv_vcpus_exit` to break out of
    blocking kernel VM-enter calls).
-2. **`QuiesceBarrier`** (`src/vm/sync/quiesce.rs`): Stop-the-world safepoint
+2. **`QuiesceBarrier`** (`crates/core/src/sync/quiesce.rs`): Stop-the-world safepoint
    coordinator with zero locks on the vCPU execution fast path. Active vCPUs
    check an atomic `stop_requested` flag at safepoints; parked/idle/offline
    vCPUs step out via `QuiesceParticipant::enter_inactive()` so `enter_stop_the_world()`
    never deadlocks waiting on a sleeping core.
-3. **`EpochDomain`** (`src/vm/sync/ebr.rs`): 3-epoch epoch-based reclamation
+3. **`EpochDomain`** (`crates/core/src/sync/ebr.rs`): 3-epoch epoch-based reclamation
    (`EpochGuard`, `retire`) allowing lock-free readers (JIT code-cache lookups,
    user-mode page-table walks, PCI BAR resolution) to dereference immutable
    snapshots while writers defer reclamation of old tables or executable slabs

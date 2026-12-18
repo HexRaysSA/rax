@@ -4,6 +4,14 @@ from check import package_paths, validate_payload
 
 
 class PackageListing(unittest.TestCase):
+    def test_internal_crates_share_notices_but_still_exclude_fixtures(self):
+        paths = ['Cargo.toml', 'src/lib.rs']
+        validate_payload('rax-core', paths, internal=True)
+        with self.assertRaisesRegex(ValueError, 'missing legal files'):
+            validate_payload('rax', paths)
+        with self.assertRaisesRegex(ValueError, 'unexpected package files'):
+            validate_payload('rax-core', paths + ['fixtures/image.bin'], internal=True)
+
     def test_windows_listing_is_validated_as_archive_paths(self):
         cases = (
             ('rax', 'Cargo.toml\r\nLICENSE\r\nTHIRD_PARTY_NOTICES.md\r\n'

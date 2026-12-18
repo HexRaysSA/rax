@@ -63,6 +63,11 @@ Experimental build-only wasm: wasm32-wasip2 and wasm32-unknown-unknown.
 
 ## Design notes
 
+The default workspace test set includes the engine libraries. The Windows
+owning-library lane tests `rax-core` separately to keep the process-library
+receipt bound to a single binary. The thread sanitizer selects `sync::`
+in the core package alongside the VM memory and scheduling tests.
+
 - **Feature gating is per-platform and deliberate.** `kvm` is Linux/x86-only and
   needs `/dev/kvm`; `smir-jit` pulls a `libc`-backed W^X runtime with x86_64 and
   AArch64 host backends. Linux and Apple Silicon portable lanes enable

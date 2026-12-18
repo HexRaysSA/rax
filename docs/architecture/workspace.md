@@ -1,7 +1,9 @@
 # Workspace boundaries
 
 The [root manifest](../../Cargo.toml) selects resolver 3 and lists default
-members explicitly. Today the root package owns the engine and CLI. Build
+members explicitly. The root package owns the CLI and most of the engine.
+[`rax-core`](../../crates/core/src/lib.rs) supplies shared error types,
+the wire codec, synchronization, host time and guest clocks. Build
 and test the SDK separately with `cargo test --locked -p rax-capi`.
 Both libraries use the name `rax`. The SDK imports the engine as `rax_engine`.
 

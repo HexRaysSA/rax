@@ -1,7 +1,7 @@
 [workspace]
 resolver = "3"
-members = ["capi"]
-default-members = ["."]
+members = ["capi", "crates/core"]
+default-members = [".", "crates/core"]
 # Standalone in-tree packages that build independently (own targets / build
 # scripts) and must NOT be pulled into this workspace.
 exclude = [
@@ -16,9 +16,15 @@ edition = "2024"
 repository = "https://github.com/HexRaysSA/rax"
 
 [workspace.dependencies]
+clap = { version = "4.5.53", features = ["derive"] }
+rax-core = { path = "crates/core", default-features = false }
+kvm-ioctls = "0.25.1"
+linux-loader = { version = "0.13.2", features = ["bzimage", "elf"] }
 serde = { version = "1.0.228", features = ["derive"] }
 serde_json = "1.0"
 thiserror = "2.0.17"
+uklad = { version = "1.0.0", default-features = false, features = ["std", "serde"] }
+vm-memory = { version = "=0.17.1", default-features = false, features = ["backend-mmap"] }
 
 [package]
 name = "rax"
@@ -297,8 +303,8 @@ path = "tests/suites/coverage/x86_64/unimplemented_source_inventory.rs"
 
 [features]
 default = ["kvm", "smir-jit"]
-kvm = ["kvm-bindings", "kvm-ioctls", "zerocopy"]
-hvf = []
+kvm = ["kvm-bindings", "kvm-ioctls", "zerocopy", "rax-core/kvm"]
+hvf = ["rax-core/hvf"]
 trace = []
 debug = []
 profiling = []
@@ -322,12 +328,14 @@ warnings = "allow"
 all = "allow"
 
 [dependencies]
+rax-core = { workspace = true, features = ["cli"] }
+
 # Pinned source-identity digest for configured raw images.
 sha2 = "=0.10.9"
-clap = { version = "4.5.53", features = ["derive"] }
-linux-loader = { version = "0.13.2", features = ["bzimage", "elf"] }
+clap.workspace = true
+linux-loader.workspace = true
 serde.workspace = true
-uklad = { version = "1.0.0", default-features = false, features = ["std", "serde"] }
+uklad.workspace = true
 zstd = "0.14"
 thiserror.workspace = true
 toml = "1.1"
@@ -352,7 +360,7 @@ tracing-subscriber = { version = "0.3.19", features = ["env-filter"] }
 # drift to 0.17.2 (a facade for the renamed `vm-memory-new`) while linux-loader
 # falls back to 0.16.2 — splitting the graph across three incompatible
 # vm-memory versions that fail to build. Exact-pinning keeps a single 0.17.1.
-vm-memory = { version = "=0.17.1", default-features = false, features = ["backend-mmap"] }
+vm-memory.workspace = true
 goblin = "0.10.7"
 roxmltree = { version = "=0.21.2", default-features = false, features = ["std"] }
 # The event reader bounds expanded binary plist references before building a tree.
@@ -379,7 +387,7 @@ libc = "0.2"
 # KVM support (Linux only)
 [target.'cfg(target_os = "linux")'.dependencies]
 kvm-bindings = { version = "0.14.0", optional = true, features = ["serde"] }
-kvm-ioctls = { version = "0.25.1", optional = true }
+kvm-ioctls = { workspace = true, optional = true }
 # Native checkpoint banks use compiler-checked SDK POD layouts.
 zerocopy = { version = "=0.8.23", optional = true, features = ["derive"] }
 

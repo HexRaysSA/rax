@@ -3,8 +3,7 @@
 pub mod memory;
 pub mod runtime;
 pub mod snapshot;
-pub mod sync;
-pub mod timing;
 pub mod vcpu;
 
+pub use rax_core::{sync, timing};
 pub use runtime::Vmm;

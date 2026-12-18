@@ -1,7 +1,7 @@
 //! VM-owned selectable clock, diagnostic tick counter and pending-timer flag.
 use super::{ClockMode, ClockState};
 use crate::error::{Error, Result};
-use crate::host::time::Instant;
+use crate::time::Instant;
 use std::cell::RefCell;
 use std::rc::Rc;
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
@@ -101,7 +101,7 @@ impl TimingContext {
     pub fn elapsed_nanos(&self) -> u64 {
         self.elapsed_nanos_at(None)
     }
-    pub(crate) fn elapsed_nanos_at(&self, sample: Option<Instant>) -> u64 {
+    pub fn elapsed_nanos_at(&self, sample: Option<Instant>) -> u64 {
         self.clock
             .lock()
             .unwrap_or_else(|p| p.into_inner())
@@ -162,7 +162,7 @@ impl TimingContext {
 
     /// Advance elapsed time by a positive delay in thirds of a nanosecond.
     /// Only the stopped coordinator may call this after examining all vCPUs.
-    pub(crate) fn advance_idle(&self, delta: u128) -> Result<()> {
+    pub fn advance_idle(&self, delta: u128) -> Result<()> {
         if self.mode != ClockMode::RetiredWithIdle {
             return Err(Error::InvalidConfig(
                 "idle advancement requires an idle-enabled clock".into(),
@@ -211,7 +211,7 @@ impl TimingContext {
 
     /// Sample elapsed time at an adjacent host-clock observation made by a
     /// stopped native producer. The other fields remain quiescent throughout.
-    pub(crate) fn checkpoint_state_at(&self, sample: Option<Instant>) -> ClockState {
+    pub fn checkpoint_state_at(&self, sample: Option<Instant>) -> ClockState {
         let clock = self.clock.lock().unwrap_or_else(|p| p.into_inner());
         let (elapsed_nanos, retired_units, subnanosecond_quanta) = clock.state_at(sample);
         ClockState {
@@ -232,10 +232,7 @@ impl TimingContext {
         }
         Ok(())
     }
-    pub(crate) fn prepare_checkpoint_state(
-        &self,
-        state: &ClockState,
-    ) -> Result<PreparedClockRestore<'_>> {
+    pub fn prepare_checkpoint_state(&self, state: &ClockState) -> Result<PreparedClockRestore<'_>> {
         self.validate_checkpoint_state(state)?;
         Ok(PreparedClockRestore {
             target: self,
@@ -245,7 +242,7 @@ impl TimingContext {
     }
     /// Prepare a wall-clock import that remains frozen through RAM and device
     /// publication. Its native owner resumes it at the common first-entry gate.
-    pub(crate) fn prepare_stopped_checkpoint_state(
+    pub fn prepare_stopped_checkpoint_state(
         &self,
         state: &ClockState,
     ) -> Result<PreparedClockRestore<'_>> {
@@ -260,7 +257,7 @@ impl TimingContext {
     }
     /// Check the canonical phase before applying any native clock setters.
     /// The owner excludes independent clock writers through activation.
-    pub(crate) fn is_stopped_at(&self, nanos: u64) -> bool {
+    pub fn is_stopped_at(&self, nanos: u64) -> bool {
         matches!(
             &*self.clock.lock().unwrap_or_else(|p| p.into_inner()),
             ClockSource::Wall { base, start: None } if *base == nanos
@@ -268,12 +265,12 @@ impl TimingContext {
     }
     /// Resume once at the owner's measured entry instant. Publication work
     /// since that instant counts as runtime; repeated calls do not re-anchor.
-    pub(crate) fn resume_wall_at(&self, at: Instant) -> bool {
+    pub fn resume_wall_at(&self, at: Instant) -> bool {
         self.resume_wall(at, None)
     }
 
     #[cfg(all(feature = "hvf", target_os = "macos", target_arch = "x86_64"))]
-    pub(crate) fn resume_wall_at_phase(&self, at: Instant, nanos: u64) -> bool {
+    pub fn resume_wall_at_phase(&self, at: Instant, nanos: u64) -> bool {
         self.resume_wall(at, Some(nanos))
     }
 
@@ -348,7 +345,7 @@ impl TimingContext {
 
     /// Capture the caller's binding for an explicitly dispatched worker request.
     /// The worker must enter and drop its own guard; guards remain thread-bound.
-    pub(crate) fn current() -> Option<Arc<Self>> {
+    pub fn current() -> Option<Arc<Self>> {
         CURRENT.with(|stack| stack.borrow().last().map(|binding| binding.clock.clone()))
     }
 }
@@ -379,18 +376,17 @@ pub(super) fn with_current<T>(f: impl FnOnce(&TimingContext) -> T) -> Option<T> 
 }
 
 /// Validated target/mode binding; publication allocates nothing and cannot fail.
-pub(crate) struct PreparedClockRestore<'a> {
+pub struct PreparedClockRestore<'a> {
     target: &'a TimingContext,
     state: ClockState,
     stopped: bool,
 }
 impl PreparedClockRestore<'_> {
-    pub(crate) fn commit(self) {
+    pub fn commit(self) {
         self.target
             .apply_checkpoint_state(&self.state, self.stopped);
     }
 }
 
 #[cfg(test)]
-#[path = "stopped_tests.rs"]
 mod tests;

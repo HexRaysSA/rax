@@ -222,10 +222,11 @@ cargo test --features x86_64-suite --test x86_64
 
 ## Workspace and test discovery
 
-The root workspace contains `capi`. The following in-tree packages are deliberately excluded from the root workspace because they have independent targets or scripts:
+Default builds select `rax` and `rax-core`. Select the SDK separately with
+`-p rax-capi`. The following directories remain outside the workspace.
 
 ```text
-microkernel
+guests/microkernel
 tools/generators/arm/asl-parser/asl-parser-rs
 _ref
 ```

@@ -24,7 +24,7 @@ use std::sync::{
 pub enum LockRank {
     /// Tier 0: Process-wide fork / exec / VM teardown lifecycle serialization.
     ForkExecLifecycle = 0,
-    /// Tier 1: Stop-the-world [`crate::vm::sync::QuiesceBarrier`] exclusive owner.
+    /// Tier 1: Stop-the-world [`crate::sync::QuiesceBarrier`] exclusive owner.
     Quiesce = 1,
     /// Tier 2: AddressSpace VMA/Extents or VMM topology/membership locks.
     AddressSpaceOrTopology = 2,
@@ -110,11 +110,15 @@ mod tracker {
     /// Record a manually managed lock acquisition in debug/test builds.
     #[inline]
     pub fn track(rank: LockRank, key: u64, name: &'static str) -> RankGuard {
-        RankGuard(Some(RankToken::acquire(rank, key, name)))
+        RankGuard {
+            _token: RankToken::acquire(rank, key, name),
+        }
     }
 
     /// RAII guard for manually tracked raw `Mutex` / `RwLock` acquisitions.
-    pub struct RankGuard(Option<RankToken>);
+    pub struct RankGuard {
+        _token: RankToken,
+    }
 }
 
 #[cfg(not(any(debug_assertions, test)))]
