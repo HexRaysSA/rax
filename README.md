@@ -4,7 +4,8 @@
 </h1>
 
 <p align="center">
-  A Rust CPU emulator and virtual-machine monitor for inspecting guest execution across x86-64, Arm, Qualcomm Hexagon, RISC-V, and eBPF / Solana SBPF.
+  A multi-architecture platform for emulation, virtualization, and binary analysis, written in Rust.<br>
+  Lift individual instructions into IR, JIT-compile guest code, run applications, or boot Linux.
 </p>
 
 Use `rax` to boot a guest OS or run a bare-metal image. Use `rax-user` to run
