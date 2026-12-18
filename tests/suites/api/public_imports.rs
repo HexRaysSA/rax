@@ -7,6 +7,30 @@ fn same_type<Legacy: ?Sized + 'static, Canonical: ?Sized + 'static>() {
 }
 
 #[test]
+fn snapshot_tags_preserve_the_legacy_wire_order() {
+    use rax::vm::vcpu::CpuState;
+
+    same_type::<CpuState, rax_state::snapshot::CpuState>();
+    let snapshots = [
+        CpuState::X86_64(Default::default()),
+        CpuState::Hexagon(Default::default()),
+        CpuState::Aarch64(Default::default()),
+        CpuState::Aarch32(Default::default()),
+        CpuState::CortexM(Default::default()),
+        CpuState::RiscV(Default::default()),
+        CpuState::Ebpf(Default::default()),
+    ];
+
+    for (tag, snapshot) in snapshots.iter().enumerate() {
+        let encoded = rax::codec::serialize(snapshot).unwrap();
+        assert_eq!(&encoded[..4], &(tag as u32).to_le_bytes());
+
+        let decoded: CpuState = rax::codec::deserialize_strict(&encoded).unwrap();
+        assert_eq!(rax::codec::serialize(&decoded).unwrap(), encoded);
+    }
+}
+
+#[test]
 fn register_imports_share_the_engine_types() {
     use rax::vm::vcpu;
     use rax_state::arm::{aarch32, aarch64, cortex_m};

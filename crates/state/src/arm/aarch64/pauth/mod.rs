@@ -4,7 +4,6 @@
 //! transformations. This primitive does not insert a PAC into an address or
 //! enforce instruction permissions. Callers must apply those architectural rules.
 
-#[path = "pauth/architecture.rs"]
 mod architecture;
 pub use architecture::*;
 

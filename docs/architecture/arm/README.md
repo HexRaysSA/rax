@@ -2,6 +2,12 @@
 
 # Arm architecture
 
+The [Arm state modules](../../../crates/state/src/arm/) hold register files,
+system register encodings and shared feature identification. The
+[AArch64 snapshot](../../../crates/state/src/arm/aarch64/mod.rs) includes
+pointer authentication configuration and the register bank that stores the
+keys. The [CPU](../../../src/isa/arm/aarch64/cpu/) applies execution controls.
+
 `rax` contains several Arm execution profiles rather than one monolithic “ARM backend”:
 
 - AArch64 application and system execution;

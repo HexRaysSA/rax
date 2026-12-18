@@ -19,7 +19,7 @@ pub use debug_memory::{DebugAddressSpace, X86DebugPaging};
 #[cfg(feature = "debug")]
 pub use debugger::DebuggerControls;
 mod power;
-pub mod state;
+pub use rax_state::snapshot as state;
 
 pub use exit::VcpuExit;
 pub use power::CpuPowerRequest;

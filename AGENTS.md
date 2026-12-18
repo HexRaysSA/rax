@@ -237,7 +237,7 @@ and callers before changing an interface.
 | Path | Primary ownership |
 |---|---|
 | `crates/core/src/` | Shared errors, wire codec, synchronization, host time and guest clocks |
-| `crates/state/src/` | Register files by guest family, with separate Arm profiles |
+| `crates/state/src/` | CPU snapshots, register files by guest family, Arm system registers and pointer authentication state |
 | `crates/memory/src/` | Guest capacity, PC RAM layout, atomic RAM, code pages, reservations, Windows backing allocation, MMIO and RISC-V memory operations |
 | `src/cli/`, `src/config/` | CLI parsing, file/runtime configuration, validation |
 | `src/vm/` | Architecture-neutral runtime, memory, snapshots, timing, vCPU contracts |

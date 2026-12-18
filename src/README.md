@@ -6,8 +6,8 @@ for modules as they move into separate packages.
 
 [`rax-core`](../crates/core/src/lib.rs) owns the implementations exposed
 through `rax::error`, `rax::codec`, `rax::vm::{sync, timing}` and `rax::host::time`.
-[`rax-state`](../crates/state/src/lib.rs) owns guest register files.
-`vm/vcpu/state.rs` combines the snapshots and preserves public imports.
+[`rax-state`](../crates/state/src/lib.rs) owns guest register files and the
+[CPU snapshot](../crates/state/src/snapshot.rs) exposed through `vm::vcpu::state`.
 [`rax-memory`](../crates/memory/src/lib.rs) supplies shared RAM, reservations,
 write tracking and memory operations exposed through `vm::memory`, `devices::bus` and
 `isa::riscv::memory`.

@@ -37,30 +37,10 @@
 use crate::isa::arm::common::sysreg::Cp15Encoding;
 use std::fmt;
 
-pub(crate) const ID_ISAR5_AES: u32 = 15 << 4;
-pub(crate) const ID_ISAR5_SHA1: u32 = 15 << 8;
-pub(crate) const ID_ISAR5_SHA2: u32 = 15 << 12;
-pub(crate) const ID_ISAR5_CRYPTO: u32 = ID_ISAR5_AES | ID_ISAR5_SHA1 | ID_ISAR5_SHA2;
-pub(crate) const ID_ISAR5_VCMA: u32 = 15 << 28;
-pub(crate) const ID_ISAR5_RDM: u32 = 15 << 24;
-pub(crate) const ID_ISAR6_JSCVT: u32 = 15;
-pub(crate) const ID_ISAR6_DP: u32 = 15 << 4;
-
-pub(crate) const ID_ISAR6_I8MM: u32 = 0x0f00_0000;
-pub(crate) const ID_ISAR6_BF16: u32 = 0x00f0_0000;
-
-pub(crate) fn sanitize_id_isar5_crypto(mut value: u32) -> u32 {
-    if value & ID_ISAR5_AES > 2 << 4 {
-        value &= !ID_ISAR5_AES;
-    }
-    if value & ID_ISAR5_SHA1 > 1 << 8 {
-        value &= !ID_ISAR5_SHA1;
-    }
-    if value & ID_ISAR5_SHA2 > 1 << 12 {
-        value &= !ID_ISAR5_SHA2;
-    }
-    value
-}
+pub(crate) use rax_state::arm::identification::{
+    ID_ISAR5_AES, ID_ISAR5_CRYPTO, ID_ISAR5_RDM, ID_ISAR5_SHA1, ID_ISAR5_SHA2, ID_ISAR5_VCMA,
+    ID_ISAR6_BF16, ID_ISAR6_DP, ID_ISAR6_I8MM, ID_ISAR6_JSCVT, sanitize_id_isar5_crypto,
+};
 
 /// CP15 coprocessor state.
 #[derive(Clone, serde::Serialize, serde::Deserialize)]

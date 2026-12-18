@@ -1,3 +1,10 @@
+//! AArch64 registers and serialized execution state.
+
+pub mod pauth;
+mod pauth_keys;
+mod pauth_serde;
+pub mod sysregs;
+
 use serde::{Deserialize, Serialize};
 
 /// AArch64 general-purpose and system registers.
@@ -129,4 +136,69 @@ impl Aarch64Registers {
             self.pstate |= Self::PSTATE_V;
         }
     }
+}
+
+/// AArch64 system registers.
+#[derive(Clone, Debug, Default, Serialize, Deserialize, PartialEq, Eq)]
+pub struct Aarch64SystemRegisters {
+    /// System Control Register (EL1)
+    pub sctlr_el1: u64,
+    /// Translation Control Register (EL1)
+    pub tcr_el1: u64,
+    /// Translation Table Base Register 0 (EL1)
+    pub ttbr0_el1: u64,
+    /// Translation Table Base Register 1 (EL1)
+    pub ttbr1_el1: u64,
+    /// Memory Attribute Indirection Register (EL1)
+    pub mair_el1: u64,
+    /// Vector Base Address Register (EL1)
+    pub vbar_el1: u64,
+    /// Exception Syndrome Register (EL1)
+    pub esr_el1: u64,
+    /// Fault Address Register (EL1)
+    pub far_el1: u64,
+    /// Exception Link Register (EL1)
+    pub elr_el1: u64,
+    /// Saved Program Status Register (EL1)
+    pub spsr_el1: u64,
+    /// Stack Pointer (EL0)
+    pub sp_el0: u64,
+    /// Stack Pointer (EL1)
+    pub sp_el1: u64,
+    /// Thread ID Register (EL0, read-write)
+    pub tpidr_el0: u64,
+    /// Thread ID Register (EL1)
+    pub tpidr_el1: u64,
+    /// Thread ID Register (EL0, read-only)
+    pub tpidrro_el0: u64,
+    /// Counter-timer Physical Timer Control Register
+    pub cntp_ctl_el0: u64,
+    /// Counter-timer Physical Timer CompareValue Register
+    pub cntp_cval_el0: u64,
+    /// Counter-timer Virtual Timer Control Register
+    pub cntv_ctl_el0: u64,
+    /// Counter-timer Virtual Timer CompareValue Register
+    pub cntv_cval_el0: u64,
+    /// Complete software system-register state. Legacy fields above retain overlay
+    /// authority for their named registers. Snapshots require this extension;
+    /// `None` is available only to callers constructing a partial initial state.
+    pub execution: Option<Box<Aarch64ExecutionState>>,
+}
+
+/// AArch64 state required for keyed authentication and exception return.
+/// Keys and configuration are mandatory fields, never defaulted on decode.
+#[derive(Clone, Debug, Serialize, Deserialize, PartialEq, Eq)]
+pub struct Aarch64ExecutionState {
+    pub features: u64,
+    pub pauth: pauth::PauthConfig,
+    pub sysregs: sysregs::SystemRegisters,
+    pub sp_el2: u64,
+    pub sp_el3: u64,
+}
+
+/// Complete AArch64 CPU state snapshot.
+#[derive(Clone, Debug, Default, Serialize, Deserialize, PartialEq, Eq)]
+pub struct Aarch64CpuState {
+    pub regs: Aarch64Registers,
+    pub sregs: Aarch64SystemRegisters,
 }

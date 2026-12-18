@@ -1,36 +1,9 @@
 //! Shared conversion from architectural register storage to PAuth execution state.
 
-use super::pauth::{PauthConfig, PauthControls, PauthKey, PauthKeys};
+use super::pauth::{PauthConfig, PauthControls, PauthKeys};
 use super::pauth_execution::PauthEnvironment;
 use super::sysregs::SystemRegisters;
 use crate::isa::arm::common::features::ArmFeatures;
-
-impl PauthKeys {
-    pub fn from_system_registers(sysregs: &SystemRegisters) -> Self {
-        PauthKeys {
-            ia: PauthKey {
-                lo: sysregs.apiakeylo_el1,
-                hi: sysregs.apiakeyhi_el1,
-            },
-            ib: PauthKey {
-                lo: sysregs.apibkeylo_el1,
-                hi: sysregs.apibkeyhi_el1,
-            },
-            da: PauthKey {
-                lo: sysregs.apdakeylo_el1,
-                hi: sysregs.apdakeyhi_el1,
-            },
-            db: PauthKey {
-                lo: sysregs.apdbkeylo_el1,
-                hi: sysregs.apdbkeyhi_el1,
-            },
-            ga: PauthKey {
-                lo: sysregs.apgakeylo_el1,
-                hi: sysregs.apgakeyhi_el1,
-            },
-        }
-    }
-}
 
 impl PauthEnvironment {
     pub fn from_system_registers(
@@ -51,7 +24,7 @@ impl PauthEnvironment {
                 }
             }
             PauthControls {
-                current_el: current_el,
+                current_el,
                 implemented_els,
                 secure_el2: features.contains(ArmFeatures::SEL2),
                 vhe: features.contains(ArmFeatures::VHE),

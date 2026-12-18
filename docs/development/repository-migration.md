@@ -68,7 +68,9 @@ The [corpus manifest](../../tests/generated/manifest.toml) lists current command
 | `src/devices/` | `crates/devices/src/<group>/` by [device category](../architecture/devices.md). Models with children use `<model>/mod.rs`. The original module re-exports the existing names. |
 | `src/isa/riscv/memory/atomic.rs` and memory result types | `crates/memory/src/riscv/` |
 | `src/vm/timing.rs`, `src/vm/timing/` | `crates/core/src/timing/` with tests under each owning module |
-| `src/vm/vcpu/state.rs` register files | `crates/state/src/{x86_64,hexagon,riscv}.rs` and `crates/state/src/arm/{aarch32,aarch64,cortex_m}.rs` |
+| `src/vm/vcpu/state.rs` | `crates/state/src/snapshot.rs` combines the family register files, with separate Arm profiles in `crates/state/src/arm/` |
+| `src/isa/arm/aarch64/{pauth.rs,pauth/,pauth_serde.rs,sysregs.rs}` | `crates/state/src/arm/aarch64/{pauth/,pauth_serde.rs,sysregs.rs}` |
+| `src/isa/arm/common/sysreg.rs` and shared CP15 and floating-point identification fields | `crates/state/src/arm/{sysreg,identification}.rs` |
 | eBPF register file, snapshot and address constants from `src/isa/ebpf/` and `src/vm/vcpu/state.rs` | `crates/state/src/ebpf.rs` |
 
 The unit-test prefixes `vm::sync::`, `vm::timing::` and `host::time::` become

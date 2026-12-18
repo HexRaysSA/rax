@@ -94,7 +94,7 @@ pub struct Aarch64SysRegEncoding {
 }
 
 impl Aarch64SysRegEncoding {
-    pub(crate) fn is_aarch32_fp_id(&self) -> bool {
+    pub fn is_aarch32_fp_id(&self) -> bool {
         self.aarch32_mvfr_index().is_some()
             || matches!(
                 (self.op0, self.op1, self.crn, self.crm, self.op2),
@@ -103,7 +103,7 @@ impl Aarch64SysRegEncoding {
     }
 
     /// DDI0487B.a D7.2.75-77: mapped AArch32 media/FP ID registers.
-    pub(crate) const fn aarch32_mvfr_index(&self) -> Option<usize> {
+    pub const fn aarch32_mvfr_index(&self) -> Option<usize> {
         if self.op0 == 3 && self.op1 == 0 && self.crn == 0 && self.crm == 3 && self.op2 < 3 {
             Some(self.op2 as usize)
         } else {
@@ -809,4 +809,4 @@ mod tests {
 
 /// Represented HSTR trap selectors shared by AArch64 EL2 and AArch32 Hyp.
 /// Bits [31:16], 14, and 4 are RES0 in the represented profiles.
-pub(crate) const HSTR_TRAP_MASK: u32 = 0xbfef;
+pub const HSTR_TRAP_MASK: u32 = 0xbfef;

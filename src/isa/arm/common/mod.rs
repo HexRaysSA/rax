@@ -8,6 +8,6 @@ pub(crate) mod int8;
 pub mod isa;
 pub mod memory;
 pub mod state;
-pub mod sysreg;
+pub use rax_state::arm::sysreg;
 
 pub use features::ArmFeatures;

@@ -174,7 +174,7 @@ def main():
         c_path = directory / "reference.c"
         rust_path = directory / "rax.rs"
         c_path.write_text(HEADER + primitive + COMPUTE + architecture + DRIVER)
-        rust_path.write_text(f'#[path = "{(ROOT / "src/isa/arm/aarch64/pauth.rs").as_posix()}"] mod pauth;\n' + RUST)
+        rust_path.write_text(f'#[path = "{(ROOT / "crates/state/src/arm/aarch64/pauth/mod.rs").as_posix()}"] mod pauth;\n' + RUST)
         reference = directory / "reference"
         candidate = directory / "rax"
         run([os.environ.get("CC","cc"),"-O2",str(c_path),"-o",str(reference)])

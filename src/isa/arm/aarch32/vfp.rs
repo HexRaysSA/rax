@@ -69,7 +69,7 @@ impl Default for VfpState {
 impl VfpState {
     /// Implemented full-precision, non-trapping, D32 profile. The enclosing
     /// A64 PE derives both MVFR aliases from these same base capabilities.
-    pub(crate) const PROFILE_IDS: [u32; 3] = [0x10110222, 0x13211111, 0x43];
+    pub(crate) const PROFILE_IDS: [u32; 3] = rax_state::arm::identification::PROFILE_IDS;
 
     const ARM11_FPSID: u32 = 0x4101_20b5;
     const ARM11_MVFR0: u32 = 0x1111_1111;

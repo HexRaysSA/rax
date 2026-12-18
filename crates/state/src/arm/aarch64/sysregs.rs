@@ -5,14 +5,13 @@
 
 use std::collections::HashMap;
 
-use crate::isa::arm::aarch32::cp15::{
+use crate::arm::identification::{
     ID_ISAR5_AES, ID_ISAR5_CRYPTO, ID_ISAR5_RDM, ID_ISAR5_SHA1, ID_ISAR5_SHA2, ID_ISAR5_VCMA,
-    ID_ISAR6_BF16, ID_ISAR6_I8MM, sanitize_id_isar5_crypto,
+    ID_ISAR6_BF16, ID_ISAR6_I8MM, effective_id_isar5, effective_id_isar6, sanitize_id_isar5_crypto,
 };
-use crate::isa::arm::aarch32::fp_admission::{effective_id_isar5, effective_id_isar6};
-use crate::isa::arm::common::sysreg::{Aarch64SysReg, Aarch64SysRegEncoding};
+use crate::arm::sysreg::Aarch64SysRegEncoding;
 
-pub(super) const HSTR_EL2: Aarch64SysRegEncoding = Aarch64SysRegEncoding::new(3, 4, 1, 1, 3);
+pub const HSTR_EL2: Aarch64SysRegEncoding = Aarch64SysRegEncoding::new(3, 4, 1, 1, 3);
 // Op0=0 is outside the MRS/MSR register encoding space. Older checkpoints
 // may have retained an untyped write at the architectural HSTR_EL2 encoding.
 // That entry cannot establish the new trap control's value.
@@ -377,13 +376,13 @@ impl SystemRegisters {
         let el2 = (self.id_aa64pfr0_el1 >> 8) & 15;
         let aarch32 = (0..=2).any(|el| (self.id_aa64pfr0_el1 >> (4 * el)) & 15 == 2);
         if aarch32 && matches!(el2, 1 | 2) {
-            crate::isa::arm::common::sysreg::HSTR_TRAP_MASK
+            crate::arm::sysreg::HSTR_TRAP_MASK
         } else {
             0
         }
     }
 
-    pub(super) fn hstr(&self) -> u32 {
+    pub fn hstr(&self) -> u32 {
         self.impl_defined
             .get(&HSTR_CHECKPOINT_SLOT)
             .copied()
@@ -391,7 +390,7 @@ impl SystemRegisters {
             & self.hstr_mask()
     }
 
-    pub(super) fn write_hstr(&mut self, value: u32) {
+    pub fn write_hstr(&mut self, value: u32) {
         let mask = self.hstr_mask();
         if mask != 0 {
             self.impl_defined
@@ -558,8 +557,8 @@ impl SystemRegisters {
     /// Trusted host metadata can reduce/describe A32 capabilities in the existing
     /// implementation-defined map; guest writes to these read-only IDs reject.
     /// The selected A64 FP16 capability remains an upper bound on half arithmetic.
-    pub(crate) fn aarch32_fp_ids(&self) -> [u32; 3] {
-        let defaults = crate::isa::arm::aarch32::vfp::VfpState::PROFILE_IDS;
+    pub fn aarch32_fp_ids(&self) -> [u32; 3] {
+        let defaults = crate::arm::identification::PROFILE_IDS;
         let mut ids = std::array::from_fn(|index| {
             self.impl_defined
                 .get(&Aarch64SysRegEncoding::new(3, 0, 0, 3, index as u8).encode())
@@ -579,7 +578,7 @@ impl SystemRegisters {
         ids
     }
 
-    pub(crate) fn aarch32_id_isar5(&self) -> u32 {
+    pub fn aarch32_id_isar5(&self) -> u32 {
         let encoding = Aarch64SysRegEncoding::new(3, 0, 0, 2, 5).encode();
         let other_fields = self.impl_defined.get(&encoding).copied().unwrap_or(0) as u32;
         let rdm = (((self.id_aa64isar0_el1 >> 28) & 15) as u32) << 24;
@@ -610,7 +609,7 @@ impl SystemRegisters {
         )
     }
 
-    pub(crate) fn aarch32_id_isar6(&self, [mvfr0, mvfr1, _]: [u32; 3]) -> u32 {
+    pub fn aarch32_id_isar6(&self, [mvfr0, mvfr1, _]: [u32; 3]) -> u32 {
         let fhm = (((self.id_aa64isar0_el1 >> 48) & 15) as u32) << 8;
         let dp = (((self.id_aa64isar0_el1 >> 44) & 15) as u32) << 4;
         let jscvt = ((self.id_aa64isar1_el1 >> 12) & 15) as u32;

@@ -5,9 +5,10 @@ members explicitly. The root package owns the CLI and most of the engine.
 [`rax-core`](../../crates/core/src/lib.rs) supplies shared error types,
 the wire codec, synchronization, host time and guest clocks.
 [`rax-state`](../../crates/state/src/lib.rs) depends only on Serde and owns
-register files for all five guest families. The VM still combines the
-snapshots in `CpuState` and owns the AArch64 system snapshot because it
-includes the Arm implementation's system register bank and authentication keys.
+register files for all five guest families and the [CPU snapshot](../../crates/state/src/snapshot.rs).
+Its Arm modules share system register encodings and feature identification
+between the AArch32 and AArch64 views. The AArch64 snapshot includes the
+system register bank and pointer authentication configuration.
 
 [`rax-memory`](../../crates/memory/src/lib.rs) uses core synchronization
 and errors. It implements atomic RAM access, code page tracking, fixed-width

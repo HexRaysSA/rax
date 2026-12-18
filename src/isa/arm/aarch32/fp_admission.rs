@@ -4,8 +4,8 @@
 //! archived Arm ASL guards and feature-admission reference provenance.
 use super::{
     cp15::{
-        ID_ISAR5_AES, ID_ISAR5_CRYPTO, ID_ISAR5_RDM, ID_ISAR5_SHA1, ID_ISAR5_SHA2, ID_ISAR5_VCMA,
-        ID_ISAR6_BF16, ID_ISAR6_DP, ID_ISAR6_I8MM, ID_ISAR6_JSCVT, sanitize_id_isar5_crypto,
+        ID_ISAR5_AES, ID_ISAR5_RDM, ID_ISAR5_SHA1, ID_ISAR5_SHA2, ID_ISAR5_VCMA, ID_ISAR6_BF16,
+        ID_ISAR6_DP, ID_ISAR6_I8MM, ID_ISAR6_JSCVT,
     },
     vfp::VfpState,
 };
@@ -23,6 +23,9 @@ mod registers;
 mod simd_precision;
 
 pub(crate) use modes::execution_supported;
+pub(crate) use rax_state::arm::identification::{
+    ID_ISAR6_FHM, effective_id_isar5, effective_id_isar6,
+};
 pub(crate) use registers::accesses_upper_d_registers;
 
 /// Decode-time capabilities precede access checks and architectural effects.
@@ -427,59 +430,6 @@ fn kind_from_word(insn: &DecodedInsn, advsimd: bool, raw: u32) -> HalfKind {
     } else {
         HalfKind::None
     }
-}
-
-const ID_ISAR6_FHM: u32 = 15 << 8;
-
-fn has_integer_simd(mvfr0: u32, mvfr1: u32) -> bool {
-    mvfr0 & 15 == 2 && (mvfr1 >> 12) & 15 == 1
-}
-
-/// Both extensions require integer Advanced SIMD. FCMA adds FP32 and leaves
-/// FP16 arithmetic independently optional.
-pub(crate) fn effective_id_isar5(mut id_isar5: u32, mvfr0: u32, mvfr1: u32) -> u32 {
-    let has_integer_simd = has_integer_simd(mvfr0, mvfr1);
-    let has_simd_single = (mvfr1 >> 16) & 15 == 1;
-    if !has_integer_simd || id_isar5 & ID_ISAR5_RDM != 1 << 24 {
-        id_isar5 &= !ID_ISAR5_RDM;
-    }
-    if !(has_integer_simd && has_simd_single) || id_isar5 & ID_ISAR5_VCMA != 1 << 28 {
-        id_isar5 &= !ID_ISAR5_VCMA;
-    }
-    if has_integer_simd {
-        sanitize_id_isar5_crypto(id_isar5)
-    } else {
-        id_isar5 & !ID_ISAR5_CRYPTO
-    }
-}
-
-/// Project the optional SIMD and FP fields through the active AArch32 profile.
-pub(crate) fn effective_id_isar6(mut id_isar6: u32, mvfr0: u32, mvfr1: u32) -> u32 {
-    // VJCVT consumes binary64, unlike the raw 64-bit storage operations.
-    let has_scalar_double = matches!(mvfr0 & 15, 1 | 2) && matches!((mvfr0 >> 8) & 15, 1 | 2);
-    if !has_scalar_double || id_isar6 & ID_ISAR6_JSCVT != 1 {
-        id_isar6 &= !ID_ISAR6_JSCVT;
-    }
-    let has_simd_integer = has_integer_simd(mvfr0, mvfr1);
-    let has_simd_single = (mvfr1 >> 16) & 15 == 1;
-    let has_simd_half = (mvfr1 >> 20) & 15 == 2;
-    if !has_simd_integer || id_isar6 & ID_ISAR6_DP != 1 << 4 {
-        id_isar6 &= !ID_ISAR6_DP;
-    }
-    if !has_simd_integer || id_isar6 & ID_ISAR6_I8MM != 1 << 24 {
-        id_isar6 &= !ID_ISAR6_I8MM;
-    }
-    if !(has_simd_integer && has_simd_single && has_simd_half) || id_isar6 & ID_ISAR6_FHM != 1 << 8
-    {
-        id_isar6 &= !ID_ISAR6_FHM;
-    }
-    let has_scalar_single = matches!((mvfr0 >> 4) & 15, 1 | 2);
-    if !(has_simd_integer && has_simd_single && has_scalar_single)
-        || id_isar6 & ID_ISAR6_BF16 != 1 << 20
-    {
-        id_isar6 &= !ID_ISAR6_BF16;
-    }
-    id_isar6
 }
 
 pub(crate) fn half_supported(

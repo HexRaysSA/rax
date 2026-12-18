@@ -61,7 +61,7 @@ int main(void) {
     }
 }
 """
-    rust_module = (ROOT / "src/isa/arm/aarch64/pauth.rs").as_posix()
+    rust_module = (ROOT / "crates/state/src/arm/aarch64/pauth/mod.rs").as_posix()
     rust = f'#[path = "{rust_module}"] mod pauth;\n' + """
 use std::io::{self, BufRead};
 use pauth::{PauthAlgorithm, PauthKey};
