@@ -187,13 +187,17 @@ The repository contains AArch32, Thumb, Cortex-M, Cortex-R, S3C64xx/S3C6410, and
 Public architecture families include:
 
 ```text
+armv5tej
 armv7a
 armv8a32
 cortex-m
 cortex-r
 ```
 
-The public CLI currently exposes only the architecture family and `--dtb`; finer Arm ISA selectors and load controls are available through TOML configuration. Some machine routes are selected by implementation-specific policy or environment, including the documented `RAX_MACHINE=s5l8900` path.
+For 32-bit Arm, select the board with `--arm-board` and the ISA profile
+with `--aarch32-isa`. Use `--arm-load-addr` for raw images, `--arm-entry`
+for the entry point and `--dtb` for an external device tree. See the
+[CLI reference](../reference/command-line.md#32-bit-arm-controls).
 
 Before publishing a launch command for one of these machines, state:
 

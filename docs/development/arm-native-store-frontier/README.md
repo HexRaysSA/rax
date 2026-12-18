@@ -1,3 +1,5 @@
+[← Documentation home](../../../README.md)
+
 # Native ARM scalar output acknowledgement
 
 Native scalar MMIO stores retain the faulting PC until the caller acknowledges successful dispatch. The backend records acknowledgement before publishing the absolute next PC. If that write fails, reentry retries PC without emitting the output again. Changed-PC overlays reject during a deferred store; explicit state replacement retains its existing contract.

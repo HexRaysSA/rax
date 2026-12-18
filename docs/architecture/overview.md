@@ -55,6 +55,7 @@ hexagon
 aarch64
 armv7a
 armv8a32
+armv5tej
 cortex_m
 cortex_r
 riscv64

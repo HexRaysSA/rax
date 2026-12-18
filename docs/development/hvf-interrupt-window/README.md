@@ -1,3 +1,5 @@
+[← Documentation home](../../../README.md)
+
 # Intel interrupt-window acknowledgement
 
 Restoring a native checkpoint may restore primary execution-control bit 2.

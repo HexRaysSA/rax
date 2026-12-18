@@ -11,6 +11,7 @@ tests/
 └── suites/
     ├── api/        # Public API contracts
     ├── backend/    # Execution-backend integration
+    ├── concurrency/ # Parallel scheduling, memory ordering and observability
     ├── devices/    # Device DMA, queue, register and interrupt contracts
     ├── coverage/   # Source/specification inventory assertions
     ├── differential/ # RAX state compared with an external oracle
@@ -30,13 +31,20 @@ listed below is declared explicitly with a `[[test]]` entry in the root
 |---|---|
 | `aarch64_smir_programs` | `suites/smir/jit/aarch64_programs.rs` |
 | `aarch64_smir_native` | `suites/smir/lower/aarch64_native.rs` |
+| `aarch64_x86_jit` | `suites/smir/jit/aarch64_x86_64.rs` |
 | `arm` | `suites/isa/arm/main.rs` |
+| `arm926_boards` | `suites/machine/arm926/boot.rs` |
 | `arm_diff` | `suites/differential/arm/aarch64.rs` |
 | `arm_diff32` | `suites/differential/arm/aarch32.rs` |
 | `arm_vfp_a32` | `suites/isa/arm/aarch32/vfp.rs` |
 | `aarch64_mmu` | `suites/isa/arm/mmu_contract.rs` |
 | `asm_instructions` | `suites/isa/x86_64/assembly.rs` |
 | `ci_actions_pinned` | `suites/tooling/ci_actions_pinned.rs` |
+| `concurrency_gdb_parallel` | `suites/concurrency/gdb_parallel.rs` |
+| `concurrency_memory_model` | `suites/concurrency/memory_model.rs` |
+| `concurrency_observability_oracle` | `suites/concurrency/observability_oracle.rs` |
+| `concurrency_smp_vm` | `suites/concurrency/smp_vm.rs` |
+| `concurrency_user_parallel` | `suites/concurrency/user_parallel.rs` |
 | `diff_fuzz` | `suites/differential/x86_64/fuzz.rs` |
 | `differential` | `suites/differential/x86_64/kvm.rs` |
 | `ebpf_diff` | `suites/differential/ebpf/main.rs` |
@@ -68,7 +76,9 @@ listed below is declared explicitly with a `[[test]]` entry in the root
 | `smir_jit_vcpu` | `suites/smir/jit/x86_64.rs` |
 | `smir_jit_x86_aarch64` | `suites/smir/jit/x86_64_aarch64.rs` |
 | `smir_jit_aarch32_aarch64` | `suites/smir/jit/aarch32_aarch64.rs` |
+| `smir_jit_aarch32_x86_64` | `suites/smir/jit/aarch32_x86_64.rs` |
 | `smir_jit_thumb_aarch64` | `suites/smir/jit/thumb_aarch64.rs` |
+| `smir_jit_thumb_x86_64` | `suites/smir/jit/thumb_x86_64.rs` |
 | `user_darwin` | `suites/user/darwin/main.rs` |
 | `user_linux` | `suites/user/linux/main.rs` |
 | `user_windows_cli` | `suites/user/windows/cli.rs` |

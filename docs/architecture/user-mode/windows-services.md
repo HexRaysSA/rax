@@ -1,3 +1,5 @@
+[← Documentation home](../../../README.md)
+
 ## Current increment: native performance-counter query (2026-10-14)
 
 `NtQueryPerformanceCounter` uses measured sequential caller stores and one

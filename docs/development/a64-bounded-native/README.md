@@ -1,3 +1,5 @@
+[← Documentation home](../../../README.md)
+
 # AArch64 native execution at scheduler instruction boundaries
 
 The software AArch64 adapter admits hot instructions through a separate native

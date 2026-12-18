@@ -1,3 +1,5 @@
+[← Documentation home](../../../README.md)
+
 # Completed retirement before a host completion error
 
 The software AArch64 system adapter publishes CPU retirement before it completes

@@ -1,3 +1,5 @@
+[← Documentation home](../../../README.md)
+
 # Closed Linux process profile
 
 `LinuxConfig::embedded(exec_path, argv, envp, input, console_capacity)` builds a

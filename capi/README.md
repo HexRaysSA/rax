@@ -24,7 +24,7 @@ The examples below start with the CPU-engine ABI. `RAX_MODE_USER` (ABI 1.5)
 executes unprivileged code and returns system calls and exceptions to the
 embedder; see [User-mode execution](#user-mode-execution-abi-15). For complete
 processes, `rax_process_*` exports closed Windows PE and Linux ELF profiles;
-see [Full processes](#full-pe-and-elf-processes-abi-18--19). The separate
+see [Full processes](#full-processes). The separate
 `rax-user` CLI additionally provides Unix host-backed syscall services,
 sysroots, sockets, IPC and guest ptrace; those host services are not exported
 by this process ABI.

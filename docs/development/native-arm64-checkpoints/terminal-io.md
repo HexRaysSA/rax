@@ -1,3 +1,5 @@
+[← Documentation home](../../../README.md)
+
 # Pending native I/O at VM shutdown
 
 VM-wide SYSTEM_OFF marks every native CPU terminal, including a peer paused at

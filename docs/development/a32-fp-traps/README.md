@@ -1,3 +1,5 @@
+[← Documentation home](../../../README.md)
+
 # Optional synchronous floating-point trapping
 
 RAX's default scalar profile remains `MVFR0.FPTrap=0`. Trusted host metadata

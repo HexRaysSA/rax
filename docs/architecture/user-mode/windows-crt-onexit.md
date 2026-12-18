@@ -1,3 +1,5 @@
+[← Documentation home](../../../README.md)
+
 # Windows CRT explicit on-exit tables
 
 Dependency group against baseline `3efe07a63ab935815d84ea4a48958282672a9059`.

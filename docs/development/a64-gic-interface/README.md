@@ -1,3 +1,5 @@
+[← Documentation home](../../../README.md)
+
 # Classic GIC CPU-interface and exception delivery
 
 The classic single-Security-state GIC now keeps IAR, HPPIR and EOIR accesses in

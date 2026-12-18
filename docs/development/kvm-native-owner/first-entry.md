@@ -1,3 +1,5 @@
+[← Documentation home](../../../README.md)
+
 # Common native clock activation at first entry
 
 The [retained device-clock extension](device-clock.md) couples a stopped

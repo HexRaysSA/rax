@@ -1,3 +1,5 @@
+[← Documentation home](../../../README.md)
+
 # Software AArch64 event delivery and checkpoint publication
 
 `SEV` synchronously sets the event latch of every configured processing element

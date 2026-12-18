@@ -76,8 +76,8 @@ identifier, and a lookup reads the ring's `id` field through the process's mappi
 as `lookup_ioctx` does. `mremap` moving a ring moves its context (`aio_ring_mremap`;
 a forked child, which has no contexts, cannot move one).
 
-Request slots are counted per CPU in batches as `__get_reqs_available` counts them,
-for the one emulated CPU, and come back as the process reaps.
+AIO accounts for request slots in batches using a single CPU's worth of
+counters, independent of the host worker count. Reaping returns the slots.
 
 `io_submit` checks each request in the kernel's order and runs its read, write, or
 sync at once, as the kernel does for buffered I/O: the transfer's result, error or

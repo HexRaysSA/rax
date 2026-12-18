@@ -1,3 +1,5 @@
+[← Documentation home](../../../../README.md)
+
 # Exposing a queued LAPIC timer before capture
 
 An independent native KVM control can move an expired one-shot interrupt into

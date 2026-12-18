@@ -1,3 +1,5 @@
+[← Documentation home](../../../README.md)
+
 # Finalize native Intel control-register masks before profile capture
 
 [Run 41992554080](https://github.com/HexRaysSA/rax/actions/runs/41992554080)

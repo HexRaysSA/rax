@@ -1,3 +1,5 @@
+[← Documentation home](../../../README.md)
+
 # SDE startup regression, 2026-10-19
 
 The reported `rax-user` command is exercised against Intel SDE 10.8.0 from

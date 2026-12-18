@@ -1,3 +1,5 @@
+[← Documentation home](../../../README.md)
+
 # Directory cursor fixtures independent of host order
 
 Three Windows-personality tests assumed that a directory query returns `"."`

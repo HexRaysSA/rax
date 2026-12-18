@@ -1,4 +1,4 @@
-[← User-mode emulation](../user-mode.md)
+[← Documentation home](../../../README.md) · [User-mode emulation](../user-mode.md)
 
 # Darwin (macOS) personality
 
@@ -137,8 +137,14 @@ runtime behavior independently. Anonymous-pipe read draining is covered below.
 Other pending I/O still requires separate object-lifetime qualification: scalar
 entry retention alone does not retain every referenced kernel object across
 service attempts.
-All guest threads run on one host thread (one emulated CPU, `hw.ncpu` = 1).
-The host descriptors the sleeping threads wait on are
+
+With multiple runnable threads, `auto` and `parallel` can assign a host
+worker to each guest thread. Family coordination, spawned children and
+quiescence requests keep execution local. Parallel workers execute guest
+instructions outside the process mutex and acquire it to service system
+calls and Mach traps.
+
+In the local scheduler, the descriptors that sleeping threads wait on are
 polled together, each once for every readiness asked of it (the host
 answers a descriptor listed twice in only one entry), and each waiter is
 woken for the direction it waits for.
@@ -271,8 +277,8 @@ is the child's copy of the host region, as the host fork gives it.
 | Cancellation: `__pthread_markcancel`, `__pthread_canceled`, `__disable_threadsignal`, and the calls that are cancellation points (`EINTR` when a cancellation is pending) | `syscall::bsd::pthread` | `kern_sig.c` |
 | psynch: kernel wait queues per object address for contended mutexes (first-fit and fair-share), condition variables (signals, broadcasts, directed signals, timed waits, preposts), and read-write locks (overlapping readers, writer hand-off) | `psynch` | libpthread `kern_synch.c` |
 
-A new thread inherits its creator's signal mask. Threads share the one
-emulated CPU in round-robin time slices; between slices the scheduler ends
+A new thread inherits its creator's signal mask. The local scheduler
+runs threads round-robin. Between slices it ends
 the waits whose timeouts have passed or whose descriptors are ready (a
 poll that does not block), so a thread that never sleeps does not keep the
 others asleep. A thread parked in a psynch wait
@@ -1360,18 +1366,18 @@ for an unprivileged, unentitled caller.
 | `bsdthread_ctl`: `BSDTHREAD_CTL_SET_SELF` (kevent unbind, QoS with pool moves for workqueue threads, voucher, scheduling policy), QoS overrides, `BSDTHREAD_CTL_QOS_MAX_PARALLELISM`, `BSDTHREAD_CTL_WORKQ_ALLOW_KILL` and `_ALLOW_SIGMASK` (and `__pthread_kill`'s `ENOTSUP` for workqueue threads without them), `BSDTHREAD_CTL_DISPATCH_APPLY_ATTR` | `syscall::bsd::workq` | `bsdthread_ctl` |
 | Priority encoding: QoS classes, relative priorities, normalization and combination of `pthread_priority_t` | `workq::priority` | `priority_private.h`, `pthread_priority.c` |
 
-One host thread runs every guest thread, so the kernel's creator thread,
-thread calls, and scheduler callbacks become the scheduler's work between
-time slices: it fires the timers and takes the host events of the
+In the local scheduler, work normally handled by the kernel's creator
+thread, thread calls and scheduler callbacks runs between slices.
+The scheduler fires timers and collects host events from the
 workqueue kqueue and the workloops (which no thread waits in), binds
 admitted requests to idle or new threads, and a bound thread performs its
 unpark continuation (`workq_setup_and_run`, collecting its kqueue's
 events) in its own context when it next runs. A thread counts as active
 unless it sleeps; the kernel's 200 µs stall window, turnstile priority
 pushes, QoS overrides of servicers, and the return-to-kernel notification
-are not modeled (they change timing, not results). Idle threads are kept
-rather than reaped after five seconds. A workloop's scheduling policy and
-CPU limit are kept but change nothing (one emulated CPU runs every thread).
+are not modeled. Idle threads remain available past five seconds.
+RAX records a workloop's scheduling policy and CPU limit without
+enforcing them.
 Work intervals (no port names one:
 `KQ_WORKLOOP_CREATE_WORK_INTERVAL` is `EINVAL`) and sync IPC links to
 special reply ports (`NOTE_WL_SYNC_IPC` attaches fail with `ENOENT`, as
@@ -1690,8 +1696,8 @@ Mach-on-Mach emulation), is refused (`EINVAL`) on every host.
 
 ## Emulated machine
 
-One CPU of the program's architecture: a Haswell-class Intel Mac for x86-64
-(`CPU_SUBTYPE_X86_64_H`; `XCR0` enables x87, SSE, and AVX state), an
+RAX models a Haswell-class Intel Mac for x86-64
+(`CPU_SUBTYPE_X86_64_H` with `XCR0` enabling x87, SSE, and AVX state) or an
 Apple-silicon Mac for arm64 (`CPU_SUBTYPE_ARM64E`, `PSTATE.SSBS` set for new
 threads; pointer authentication uses configured QARMA and task guest keys;
 data addresses ignore their top byte, instruction addresses do
@@ -1700,7 +1706,7 @@ tagged address and a branch to one faults), with 16 GiB of memory.
 
 `sysctl` (`syscall::bsd::sysctl`, after `kern_newsysctl.c` and
 `kern_mib.c`): the `hw` and `machdep` subtrees describe the emulated
-machine (one CPU at one performance level, its caches and no L3 cache, its
+machine (the virtual CPU count reported by `hw.ncpu`, caches with no L3, its
 `hw.optional` features and capability bits, its memory and page size)
 under the OIDs, kinds, formats, and descriptions of the arm64 kernel the
 host runs (`docs/specifications/darwin/macos-27.2-26B5091g/`, turned into

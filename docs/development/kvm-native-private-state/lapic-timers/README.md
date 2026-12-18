@@ -1,3 +1,5 @@
+[← Documentation home](../../../../README.md)
+
 # Native LAPIC one-shot migration counterexample
 
 An already-delivered one-shot timer produces another interrupt after raw

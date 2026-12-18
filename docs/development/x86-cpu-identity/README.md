@@ -1,3 +1,5 @@
+[← Documentation home](../../../README.md)
+
 # Per-CPU x86 identity and bootstrap state
 
 The configured vCPU ID supplies the initial APIC ID in software CPUID, the

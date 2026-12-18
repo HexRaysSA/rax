@@ -2,7 +2,8 @@
 
 # TOML configuration reference
 
-The `--config` option loads persistent machine-construction settings from TOML. The schema is intentionally narrower than the command-line interface: it defines guest architecture, execution backend, memory, image inputs, architecture profiles, load addresses, DTB input, and the aggregate optional-PCI switch. Debugging, tracing, profiling, and checkpoint-trigger settings are not TOML fields in the current model.
+Use `--config` to load machine, scheduling, boot and storage settings from TOML.
+Debugging, tracing, profiling and checkpoint triggers are CLI options.
 
 ## Precedence
 
@@ -78,6 +79,7 @@ hexagon
 aarch64
 armv7a
 armv8a32
+armv5tej
 cortex_m
 cortex_r
 riscv64
@@ -102,9 +104,7 @@ Host-aware defaults exist, but explicit configuration is preferable for reproduc
 Guest RAM as an integer byte count or suffixed string:
 
 ```toml
-memory = "512M"
-memory = "2G"
-memory = 536870912
+memory = "512M"  # Equivalent to 536870912 bytes
 ```
 
 The built-in default is 512 MiB. Values below 128 MiB are rejected.
@@ -155,7 +155,9 @@ Attach the aggregate optional PCI set on the supported PC path:
 pci_devices = true
 ```
 
-This is equivalent to `--pci-devices`. It does not select individual endpoints.
+This is equivalent to `--pci-devices`. Attaching a raw disk image also enables
+the PCI devices. An explicit `pci_devices = false` conflicts with the image
+unless overridden on the CLI.
 
 ## Hexagon fields
 
@@ -198,8 +200,7 @@ Default: `little`.
 Optional explicit entry address:
 
 ```toml
-hexagon_entry = 65536
-hexagon_entry = "0x10000"
+hexagon_entry = "0x10000"  # Equivalent to 65536
 ```
 
 Use the representation accepted by the current address deserializer. Hexadecimal strings are the least ambiguous for documentation.
@@ -246,6 +247,14 @@ Default: `v8_0`.
 Accepted values:
 
 ```text
+v4
+v4_t
+v5_t
+v5_t_e
+v5_t_e_j
+xscale
+iwmmxt
+iwmmxt2
 v6
 v6_t2
 v6_k
@@ -255,7 +264,7 @@ v7_a_lpae
 v8_a32
 ```
 
-Default: `v7_a`.
+The default is `v7_a`. Selecting `arch = "armv5tej"` changes it to `v5_t_e_j`.
 
 On the software S3C64xx and S5L8900 machines, `v6` and `v6_k` select
 ARM1176-style D16 VFPv2 capabilities and A32 FP instruction rules.
@@ -277,7 +286,7 @@ Accepted values:
 ```text
 v6_m
 v7_m
-v7_em
+v7_e_m
 v8_m_baseline
 v8_m_mainline
 v8_1_m
@@ -325,6 +334,20 @@ arm_dtb = "microkernel/dtb/s3c6410.dtb"
 
 This is the TOML equivalent of the CLI `--dtb` input. The AArch64 virtual machine’s generated DTB path should not be confused with an arbitrary external DTB.
 
+## PCI storage
+
+Use `[storage.nvme]` or `[storage.ahci]` for an x86 raw disk image.
+Paths are relative to the configuration file. Each table requires `path`.
+The optional `mode` accepts `read_only`, `read_write` or `copy_on_write`.
+The example shows the default mode and size limit.
+
+```toml
+[storage.nvme]
+path = "disk.raw"
+mode = "copy_on_write"
+max_bytes = "4G"
+```
+
 ## Full schema table
 
 | Field | Type | Built-in behavior | CLI equivalent |
@@ -333,21 +356,30 @@ This is the TOML equivalent of the CLI `--dtb` input. The AArch64 virtual machin
 | `backend` | backend enum | host-aware, then constrained by guest architecture | `--backend` |
 | `memory` | size | 512 MiB; minimum 128 MiB | `--memory` |
 | `vcpus` | integer | 1 | `--vcpus` |
+| `threading_mode` | enum | `auto`, also accepts `parallel` and `deterministic` | `--threading-mode` |
+| `clock_mode` | enum | `wall` by default. See [scheduling restrictions](command-line.md#scheduling-and-time) for `retired` and `retired_with_idle`. | `--clock-mode` |
+| `quantum` | integer | 1,000 instructions or packets | `--quantum` |
+| `hvf_parallel_vcpus` | boolean | false | `--hvf-parallel-vcpus` |
+| `io_threads` | integer | 2 workers, zero for inline I/O | `--io-threads` |
+| `tso_policy` | enum | `auto`, also accepts `strict` and `relaxed` | `--tso-policy` |
 | `kernel` | path | required for ordinary launch | `--kernel` |
 | `initrd` | path | optional | `--initrd` |
 | `cmdline` | string | architecture-specific default | `--cmdline` |
+| `hexagon_board` | enum | `baremetal`, also accepts `comet` and `monitor` | `--hexagon-board` |
 | `hexagon_isa` | enum | V68 | `--hexagon-isa` |
 | `hexagon_endian` | enum | little | `--hexagon-endian` |
 | `hexagon_entry` | address | image/machine-derived | `--hexagon-entry` |
 | `hexagon_load_addr` | address | image/machine-derived | `--hexagon-load-addr` |
 | `aarch64_isa` | enum | V8.0 | no direct CLI selector |
-| `aarch32_isa` | enum | V7-A | no direct CLI selector |
+| `aarch32_isa` | enum | `v7_a` or `v5_t_e_j` for ARMv5TEJ | `--aarch32-isa` |
+| `arm_board` | enum | `versatile_pb`, `integrator_cp`, `s3c64xx` or `s5l8900` | `--arm-board` |
 | `cortexm_isa` | enum | V7-M | no direct CLI selector |
 | `cortexr_isa` | enum | V7-R | no direct CLI selector |
-| `arm_entry` | address | image/machine-derived | no dedicated CLI option |
-| `arm_load_addr` | address | image/machine-derived | no dedicated CLI option |
+| `arm_entry` | address | image/machine-derived | `--arm-entry` |
+| `arm_load_addr` | address | image/machine-derived | `--arm-load-addr` |
 | `arm_dtb` | path | machine-generated or absent, depending on path | `--dtb` |
-| `pci_devices` | boolean | false | `--pci-devices` |
+| `pci_devices` | boolean | enabled by an image attachment, otherwise false | `--pci-devices` |
+| `storage` | table | no images attached | [Raw disk images](command-line.md#raw-disk-images) |
 
 ## Validation behavior
 

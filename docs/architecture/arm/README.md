@@ -48,18 +48,18 @@ Default: `v8_0`.
 ### AArch32 profiles
 
 ```text
-v4, v4t, v5t, v5te, v5tej, xscale, iwmmxt, iwmmxt2,
+v4, v4_t, v5_t, v5_t_e, v5_t_e_j, xscale, iwmmxt, iwmmxt2,
 v6, v6_t2, v6_k, v7_a, v7_a_virt, v7_a_lpae, v8_a32
 ```
 
-Default: `v7_a` (`v5tej` / `ARM926EJ-S` when `--arch armv5tej` is selected).
+The default is `v7_a`. With `--arch armv5tej`, the ARM926EJ-S profile is `v5_t_e_j` in TOML and `v5tej` on the CLI.
 
 See [ARMv4–ARMv5TEJ and ARM926EJ-S provenance](../../specifications/arm/armv5/PROVENANCE.md) and [Hardware Jazelle DBX](jazelle/README.md) for pre-ARMv6 instruction-set gating, VMSAv4/v5 MMU, DTCM/ITCM, `VFP9-S`, Intel XScale `acc0` / `iwMMXt` / `iwMMXt2`, and RealView Versatile/PB (`--arm-board versatile-pb`) & ARM Integrator/CP (`--arm-board integrator-cp`) board details.
 
 ### Cortex-M profiles
 
 ```text
-v6_m, v7_m, v7_em, v8_m_baseline, v8_m_mainline, v8_1_m
+v6_m, v7_m, v7_e_m, v8_m_baseline, v8_m_mainline, v8_1_m
 ```
 
 Default: `v7_m`.

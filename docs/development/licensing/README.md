@@ -1,3 +1,5 @@
+[← Documentation home](../../../README.md)
+
 # Licensing tools and source records
 
 ## Distribution files

@@ -1,3 +1,5 @@
+[← Documentation home](../../../README.md)
+
 # Rust references for bare-metal vector probes
 
 Retrieved on 2026-09-08 from the Rust project's canonical documentation.

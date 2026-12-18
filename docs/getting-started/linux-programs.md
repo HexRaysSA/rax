@@ -12,7 +12,7 @@ emulators (`qemu-x86_64`, `qemu-aarch64`, `qemu-riscv64`).
 | Guest ABI | ELF `e_machine` | CPU core |
 |---|---|---|
 | i386 Linux compatibility (partial) | `EM_386` (3) or `EM_486` (6), ELFCLASS32 | RAX x86 core in IA-32e compatibility mode; interpreter only |
-| ARM EABI Linux compatibility (partial) | `EM_ARM` (40), ELFCLASS32, an EABI version in `e_flags` | RAX AArch32 core in User mode (A32 and T32); interpreter only |
+| ARM EABI Linux compatibility (partial) | `EM_ARM` (40), ELFCLASS32, an EABI version in `e_flags` | RAX AArch32 core in User mode (A32 and T32); interpreter with optional `smir-jit` execution for eligible slices on x86-64 and AArch64 hosts |
 | x86-64 Linux | `EM_X86_64` (62) | RAX x86-64 interpreter with the SMIR JIT on x86-64 hosts |
 | AArch64 Linux | `EM_AARCH64` (183) | RAX AArch64 interpreter at EL0 |
 | RV64 Linux | `EM_RISCV` (243), ELFCLASS64 | RAX RISC-V interpreter in U-mode (optional SMIR JIT) |
@@ -80,6 +80,8 @@ arguments, including words that look like `rax-user` options
 | `--riscv-jit` | Execute RISC-V guests through the SMIR JIT where the host supports it. |
 | `--kernel-release R` | `uname -r` value (default `6.19.0`). |
 | `--slice N` | Instructions per scheduling slice for AArch64 and RV64 guests. |
+| `--threading-mode MODE` | Choose `auto` (default), `parallel` or `deterministic`. See [thread scheduling](../architecture/user-mode/processes.md#threads-and-scheduling). |
+| `--cpus N` | Expose 1 to 64 virtual CPUs. The default is one in deterministic mode and otherwise the available host parallelism, capped at 64. |
 | `--no-signal-forwarding` | Leave host signals at their host dispositions (Ctrl-C then ends `rax-user` directly) and report every signal death as `128 + N`. |
 
 Sizes accept `K`, `M`, `G`, and `T` suffixes (powers of 1024); `8M` is

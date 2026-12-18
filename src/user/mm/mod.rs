@@ -23,12 +23,11 @@
 //!
 //! # Concurrency
 //!
-//! Translation reads are lock-free. Every structural change — mapping,
-//! unmapping, protection changes, page population, and first-write copying — happens under the
-//! VMA lock. A frame freed by `unmap` may be reused immediately, so guest
-//! execution must not run concurrently with a mapping change on another host
-//! thread; the process scheduler guarantees this by running all guest
-//! threads of an address space on one host thread.
+//! Translation reads are lock-free. The VMA lock serializes mapping,
+//! unmapping, protection changes, page population, and first-write copying.
+//! Parallel workers pin the arena's reclamation epoch while executing guest
+//! code. The arena defers frame reuse until readers that could still hold
+//! the old translation have left their pinned sections.
 //!
 //! # Code invalidation
 //!

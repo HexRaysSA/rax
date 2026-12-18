@@ -1,3 +1,5 @@
+[← Documentation home](../../../README.md)
+
 # Native C API linkage after Cargo stripping
 
 ## Failure and repair

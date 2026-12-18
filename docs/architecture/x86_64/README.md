@@ -17,9 +17,10 @@ That breadth does not make every x86 instruction, machine configuration, or back
 | x86 guest through SMIR on AArch64 host | `smir-jit`, AArch64 host | eligible register-only scalar hot regions | static admission plus dedicated cross-host tests |
 | `rax-user PROGRAM` | Linux or macOS | Linux x86-64 ELF; partial ELF32 i386 compatibility | syscall logging and guest `ptrace`; compatibility code stays interpreted |
 
-Only one virtual CPU executes in the machine runtime. `rax-user` schedules
-guest threads on one emulated CPU per process and forks host processes for
-guest child processes; it does not use KVM or HVF.
+The machine runtime schedules online vCPUs according to the
+[threading and clock settings](../../reference/command-line.md#scheduling-and-time).
+`rax-user` uses software emulation and can run guest threads on separate
+host threads. See [Linux thread scheduling](../user-mode/processes.md#threads-and-scheduling).
 
 ## Decoder surface
 

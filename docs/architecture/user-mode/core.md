@@ -54,11 +54,13 @@ would extend the file), `ftruncate`, `fallocate`, `fchmod`, `mmap`
 (`memfd_check_seals_mmap`), and `MADV_REMOVE`; `F_SEAL_WRITE` is refused
 while a shared mapping in this process may write.
 
-Mapping, unmapping, protection changes, `mremap` moves (which move frames
-without copying), and population all take the VMA lock; reads of the page
-table do not. Every guest thread of a process runs on one host thread, so
-no guest access can race a mapping change, and a guest atomic instruction
-is atomic with respect to every other guest thread.
+The VMA lock serializes mapping changes, including `mremap` moves and
+page population. Page-table reads are lock-free. During parallel Linux
+execution, each worker pins the arena's reclamation epoch for a guest
+step or slice. If another thread unmaps a page, the arena defers frame
+reuse until readers of the old translation have left their pinned sections.
+The process mutex protects kernel dispatch. Guest instructions can run
+concurrently outside that mutex.
 
 **Code invalidation.** CPU cores cache decoded instructions and compiled
 regions. The address space logs, with an epoch, every event that can make

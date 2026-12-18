@@ -1,3 +1,5 @@
+[← Documentation home](../../../README.md)
+
 # AArch64 private retirement counters across restoration
 
 The private instruction and cycle counters advance independently modulo 2^64

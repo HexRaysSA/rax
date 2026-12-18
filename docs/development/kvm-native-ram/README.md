@@ -1,3 +1,5 @@
+[← Documentation home](../../../README.md)
+
 # Native PC RAM and boot layout
 
 Configured RAM is a quantity. Its physical layout excludes this board's

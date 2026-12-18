@@ -1,3 +1,5 @@
+[← Documentation home](../../../README.md)
+
 # Windows threads and object waits
 
 This document defines RAX's admitted Win32 thread/synchronization profile. It
@@ -31,11 +33,12 @@ teardown; a handle or parked wait can retain the exited object afterward.
 
 ## Explicit profile boundaries
 
-RAX runs all guest threads on one host thread. Each CPU execution is bounded by
-the configured instruction slice. An HLE operation is atomic with respect to
-other guest threads, but not with respect to an external embedder misusing the
-public address-space API concurrently. This group covers local threads,
-waits, and the fixed guest processor topology.
+Deterministic mode runs guest threads cooperatively. Parallel mode
+selects host workers. Automatic mode selects workers for multiple threads
+unless a seed was supplied without an explicit CPU count. Guest code can
+run concurrently with another thread's HLE call. The single-threaded
+wait tests establish behavior for the cooperative scheduler.
+
 `SetThreadPriority` and `GetThreadPriority` store and query the documented
 relative Win32 values for live threads in the normal process class. The
 cooperative scheduler uses its regular instruction slices. Background mode
@@ -225,7 +228,7 @@ construction; cost depends on reservation pages and loaded TLS template bytes.
 | ID | Assumption | Basis | Dependent result | Stress test | Falsification probe | Status |
 |---|---|---|---|---|---|---|
 | A1 | Ordinary CreateThread retains the original eager usable-reservation commitment profile | Current thread creation; the later fiber group adds controlled guard growth for partially committed fiber stacks | CreateThread commitment/reservation behavior | Boundary requests `0xFF000`, `0x100000`, `u64::MAX` | Native query of initial stack commitment would disprove native equivalence, which is not claimed | Retained; scope revised to ordinary thread creation |
-| A2 | One guest processor, equal priorities, one host execution thread | Scheduler/configuration source | Yield and atomic wait semantics | Suspended peers and loader initialization | Introducing affinity, priorities or concurrent guest execution requires a changed contract | Confirmed |
+| A2 | One host thread runs the cooperative scheduler | Deterministic mode | Yield and wait ordering | Suspended peers and loader initialization | Parallel workers can execute guest code during HLE | Restricted to cooperative execution |
 | A3 | One principal/session/process-local object table; no ACL/token state | Object table and absence of token/security implementation | Explicit access grants and namespace scope | Reduced-grant open/set/wait | Cross-instance named sharing or token/ACL APIs would falsify this scope | Retained; custom security rejected |
 | A4 | Undefined duplicate-alias/pending-close input can have an explicit RAX result | Public contracts prohibit repeated handles and leave pending closure undefined | Alias rejection and pinned references | Alias wait leaves state unchanged; close-last-handle while parked | Native results would characterize undefined/native-specific behavior, not prove RAX equivalence | Retained profile extension |
 | A5 | Consulted public contracts do not resolve simultaneous readiness or exact boundary-error values | No native Windows execution oracle used | Tie-breaking and suspend/repeat-termination errors | Explicit tests for the RAX branches | Native probes at those exact frontiers | Unknown native results labeled |

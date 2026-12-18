@@ -1,3 +1,5 @@
+[← Documentation home](../../../README.md)
+
 # Classic GIC discovery and affinity routing
 
 GICD_TYPER now covers the configured classic SPI range, including partial banks.

@@ -1,3 +1,5 @@
+[← Documentation home](../../../README.md)
+
 # Native Intel control read shadows on public state import
 
 The public system-register importer wrote guest CR0/CR4 while leaving their

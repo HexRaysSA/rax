@@ -1,3 +1,5 @@
+[← Documentation home](../../../README.md)
+
 # Intel HVF guest stepping at scalar MMIO boundaries
 
 The scalar MMIO planner formerly rejected guest `RFLAGS.TF`. The common

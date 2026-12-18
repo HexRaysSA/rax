@@ -1,3 +1,5 @@
+[← Documentation home](../../README.md)
+
 # XMM transfers through Intel HVF MMIO
 
 ## Legacy SSE2
@@ -1208,7 +1210,7 @@ element. Logical shifts produce zero when the count reaches the element
 width. Arithmetic right shifts at that boundary produce the sign fill.
 The VEX.128 form clears the upper half of the destination YMM register.
 The VEX.256 form replaces the full register. RFLAGS are preserved.
-[Intel SDM Vol. 2C, VPSLLVW through VPSRLVQ](../../specifications/x86_64/325462-sdm-vol-1-2abcd-3abcd-4-1.pdf)
+[Intel SDM Vol. 2C, VPSLLVW through VPSRLVQ](../specifications/x86_64/325462-sdm-vol-1-2abcd-3abcd-4-1.pdf)
 
 The pending-read descriptor derives the input width from the vector
 encoding and stores the source vector, destination and instruction
@@ -1284,7 +1286,7 @@ truncation. PMADDUBSW multiplies unsigned register bytes by signed
 device bytes and clamps each adjacent sum to the signed 16-bit range.
 Legacy SSE preserves the upper half of the destination YMM register,
 VEX.128 clears it, and VEX.256 writes both halves. RFLAGS are preserved.
-[Intel SDM Volume 2B, PMADDUBSW through PMULUDQ](../../specifications/x86_64/325462-sdm-vol-1-2abcd-3abcd-4-1.pdf)
+[Intel SDM Volume 2B, PMADDUBSW through PMULUDQ](../specifications/x86_64/325462-sdm-vol-1-2abcd-3abcd-4-1.pdf)
 
 The pending read captures the source vector, destination, and
 instruction length. Completion uses O(w) time and a fixed 32 B result
@@ -1322,7 +1324,7 @@ using bits 3:0, or produces zero when bit 7 is set. The full encoded
 control operand is read once. The SSE form requires 16 B alignment
 and preserves the upper half of the destination YMM register. VEX.128
 clears that half, and VEX.256 replaces both halves. RFLAGS are preserved.
-[Intel SDM Volume 2B, PSHUFB](../../specifications/x86_64/325462-sdm-vol-1-2abcd-3abcd-4-1.pdf)
+[Intel SDM Volume 2B, PSHUFB](../specifications/x86_64/325462-sdm-vol-1-2abcd-3abcd-4-1.pdf)
 
 The pending read retains the shuffle source before the device access.
 The operation follows the previous packed operations in the checkpoint

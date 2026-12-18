@@ -1,3 +1,5 @@
+[← Documentation home](../../../README.md)
+
 # Intel HVF exit-address authority
 
 A guest CPU can replace a data PDE after a peer's translated EPT exit and before
@@ -56,7 +58,7 @@ The native `combined` profile retains all 952 previous cases and appends the
 sixteen coherence controls, expecting 968 ordered records from one signed build:
 
 ```sh
-python3 tools/hvf/intel_mmio_native_probe.py --profile combined --output <new-directory>
+python3 tools/hvf/intel_mmio_native_probe.py --profile combined --output ./hvf-combined-results
 ```
 
 Current prepared artifacts bind both the profile name and its case count.

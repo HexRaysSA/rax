@@ -1,3 +1,5 @@
+[← Documentation home](../../README.md)
+
 # Execution coordinator and checkpoint state
 
 The software VMM selects online CPUs in ID order, with a rotating cursor. Each

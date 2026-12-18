@@ -13,8 +13,15 @@ qualifications remain in [Status and limitations](../../reference/status-and-lim
 
 Implementation: `sched`.
 
-The process's threads run round-robin on the one emulated CPU: a thread keeps the
-CPU until its slice ends, it sleeps in a system call, it yields, or it exits.
+The local scheduler runs threads round-robin until each exhausts its slice,
+blocks, yields or exits. Deterministic mode stays on this path. In `auto`
+and `parallel` modes, an unbounded run can assign a host thread to each
+guest thread when more than one exists. Fork quiescence, tracked children
+or orphans, and active `ptrace` links keep execution local.
+
+`--cpus` sets the virtual CPU count visible to the guest. The worker count
+depends on the guest threads and scheduler state.
+
 `clone`/`clone3` follow `copy_process` and each architecture's `copy_thread` (return
 value 0, stack, `CLONE_SETTLS` (an i386 task's is a `struct user_desc`, checked
 before the child has a TID), a cleared alternate stack, RV64 vector state
@@ -122,7 +129,7 @@ share (a priority set through one is all of theirs; a `CLONE_IO` child process g
 its own copy). The calls change and report it with `__sched_setscheduler`'s checks
 and permission rules (`RLIMIT_NICE`, `RLIMIT_RTPRIO`, `CAP_SYS_NICE` being root),
 `sched_fork` applies it to new threads and processes, and `/proc/<pid>/stat` shows
-it; nothing is scheduled by it, the threads sharing one emulated CPU.
+it. These attributes do not determine the order of guest execution.
 
 In the closed profile, `getpriority` and `setpriority` select guest threads
 by task ID, process group, or real UID. Permission to change another task
@@ -131,7 +138,7 @@ uses the caller's effective UID and the target's credentials and soft
 to reset-on-fork, and keeps it through exec and until reap. Other scheduling
 attribute calls address the calling process's threads.
 
-The kernel modelled has one CPU (a 700 µs base slice), `CONFIG_HZ=250`, no
+The scheduling attribute checks model one CPU (a 700 µs base slice), `CONFIG_HZ=250`, no
 utilization clamping, and no `SCHED_EXT`; deadline tasks are admitted within 95% of
 the CPU less the fair server's 5%.
 

@@ -1,3 +1,5 @@
+[← Documentation home](../../../README.md)
+
 # Paired compare-exchange on Intel HVF MMIO
 
 ## CMPXCHG8B

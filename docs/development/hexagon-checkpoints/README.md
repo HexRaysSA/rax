@@ -1,3 +1,5 @@
+[← Documentation home](../../../README.md)
+
 # Hexagon private checkpoints
 
 Hexagon public registers show the packet-entry image while work is pending;

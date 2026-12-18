@@ -1,3 +1,5 @@
+[← Documentation home](../../../README.md)
+
 # Windows CRT foundation
 
 This semantic group implements the allocation, error-state and non-locale

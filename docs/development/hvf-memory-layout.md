@@ -1,3 +1,5 @@
+[← Documentation home](../../README.md)
+
 # Intel HVF memory and device routing
 
 [Scalar guest TF completion](hvf-mmio-guest-debug/README.md) now supersedes the historical TF rejection below; data/I/O breakpoint synthesis remains open.

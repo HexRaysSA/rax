@@ -1,3 +1,5 @@
+[← Documentation home](../../../README.md)
+
 # Intel native host scheduling
 
 The VMM selects an optional finite host-slice contract for native CPUs that

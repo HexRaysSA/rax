@@ -1,3 +1,5 @@
+[← Documentation home](../../../README.md)
+
 # Restricted scalar VFP operating modes
 
 Scalar VFP instruction admission now observes MVFR0.FPRound and

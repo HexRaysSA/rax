@@ -1,3 +1,5 @@
+[← Documentation home](../../../README.md)
+
 # x86 user checkpoint integration control
 
 `user-v1.bin` is an actual pre-integration engine checkpoint, not bytes

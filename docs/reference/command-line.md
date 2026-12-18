@@ -11,6 +11,8 @@ Machine `--arch`, `--backend`, GDB, and checkpoint options do not apply to it.
 
 ## Invocation model
 
+Use `--help` to list options and `--version` to print the version.
+
 ```sh
 rax [OPTIONS]
 ```
@@ -52,6 +54,7 @@ hexagon
 aarch64
 armv7a
 armv8a32
+armv5tej
 cortex-m
 cortex-r
 riscv64
@@ -59,7 +62,9 @@ riscv64
 
 Clap renders enum values in kebab-case on the CLI. TOML uses the snake-case spellings documented in [TOML configuration reference](configuration.md).
 
-Architecture selection is not machine-independent. For example, `riscv64` currently selects the bare-metal RISC-V machine; it does not produce a privileged Linux-capable platform.
+By default, `--arch riscv64` runs bare-metal images. For
+[Linux through OpenSBI](../architecture/riscv/README.md#linux-through-opensbi),
+set `RAX_MACHINE=riscv-virt` and supply the firmware ELF with its Linux payload.
 
 ### `--backend <BACKEND>`
 
@@ -98,6 +103,22 @@ Set the configured vCPU count.
 ```
 
 At least one vCPU is required. The runtime schedules online vCPUs. The machine and backend determine how secondary CPUs start and receive interrupts. See [VM SMP](status-and-limitations.md#vm-smp).
+
+### Scheduling and time
+
+Concurrent scheduling requires multiple vCPUs, a wall clock and no active
+snapshot configuration. Both retirement clocks require the software backend
+and reject `--threading-mode parallel`. Only `aarch64`, `armv5tej` and
+`riscv64` support `retired-with-idle`.
+
+| Option | Behavior |
+|---|---|
+| `--threading-mode` | `auto` can run multiple vCPUs concurrently with a wall clock. `parallel` requests one host thread per vCPU. `deterministic` uses single-threaded round-robin scheduling. |
+| `--clock-mode` | `wall` uses host time. `retired` advances with retired instructions or packets. `retired-with-idle` also advances to timer events while idle. |
+| `--quantum` | Instructions or Hexagon packets per scheduling slice (default 1,000). |
+| `--hvf-parallel-vcpus` | Run HVF vCPUs concurrently. Repeat on checkpoint resume. Use `=false` to override a file setting. |
+| `--io-threads` | Host workers for asynchronous DMA and storage (default 2). Zero runs I/O inline. |
+| `--tso-policy` | Select `auto`, `strict` or `relaxed` for x86-64 memory ordering on AArch64. `relaxed` disables the cross-ISA barriers. |
 
 ## Guest image and boot input
 
@@ -157,7 +178,24 @@ Built-in defaults are architecture-specific:
 
 A helper script may use a more restrictive x86 command line for the known software-boot path.
 
+## 32-bit Arm controls
+
+Select `--arm-board` from `versatile-pb`, `integrator-cp`, `s3c64xx` or `s5l8900`.
+Use `--arm-load-addr` for a raw image's load address and `--arm-entry` for
+the bare-metal entry point.
+
+`--aarch32-isa` accepts these CLI spellings.
+
+```text
+v4, v4t, v5t, v5te, v5tej, xscale, iwmmxt, iwmmxt2,
+v6, v6t2, v6k, v7a, v7a-virt, v7a-lpae, v8a32
+```
+
 ## Hexagon controls
+
+### `--hexagon-board <BOARD>`
+
+Select `baremetal` (default), `monitor` for firmware or `comet` for HVM guests.
 
 ### `--hexagon-isa <VERSION>`
 
@@ -325,6 +363,19 @@ Attach the current aggregate set of optional PC PCI devices.
 ```
 
 The switch currently covers the repository’s optional e1000, AHCI, NVMe, AC'97, and UHCI attachment path. It is not a per-device list and does not imply that every model in `src/devices/` is attached or guest-validated. See [Device architecture](../architecture/devices.md).
+
+### Raw disk images
+
+Attach a nonempty raw file whose size is a multiple of 512 bytes. Each
+x86 PCI controller accepts its own image, write policy and size limit.
+
+| Controller | Path | Write policy | Size limit |
+|---|---|---|---|
+| NVMe | `--nvme-image` | `--nvme-image-mode` | `--nvme-image-limit` |
+| AHCI | `--ahci-image` | `--ahci-image-mode` | `--ahci-image-limit` |
+
+The default is `copy-on-write` with a 4 GiB limit per image. The other
+modes are `read-only` and `read-write`.
 
 ## Profiling
 

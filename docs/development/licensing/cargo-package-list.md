@@ -1,3 +1,5 @@
+[← Documentation home](../../../README.md)
+
 # Cargo package-list path separators
 
 `tools/licensing/check.py` validates the entries printed by

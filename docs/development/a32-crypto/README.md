@@ -1,3 +1,5 @@
+[← Documentation home](../../../README.md)
+
 # AArch32 Advanced SIMD crypto
 
 The software executor implements AESE, AESD, AESMC, AESIMC, the six SHA-1

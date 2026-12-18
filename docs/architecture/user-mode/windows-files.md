@@ -1,3 +1,5 @@
+[← Documentation home](../../../README.md)
+
 # Windows synchronous file services
 
 This is the admitted RAX file-service profile, not equivalence with an arbitrary
@@ -93,7 +95,7 @@ other independently emulated processes.
 
 ## Memory, transfer, and arithmetic contract
 
-RAX's scheduler runs guest HLE on one host thread. Arguments, pathnames,
+The cooperative file tests assume serialized execution. Arguments, pathnames,
 security attributes, last-error storage, transfer-count outputs, and complete
 buffers are checked before a host effect. Protection faults propagate through
 the existing `MemFault`/guest-exception path rather than being converted into
@@ -196,7 +198,7 @@ at its first error. Cursor arithmetic uses fixed-width `i128` intermediates.
 
 | ID | Assumption | Basis | Dependent result | Stress test | Falsification probe | Status |
 |---|---|---|---|---|---|---|
-| F1 | Guest protection/object state is unchanged during one synchronous HLE call | Existing single-host-thread scheduler | Output preflight followed by copy; stable object lookup | Invalid/read-only buffer, count output, last-error slot | File tests must fault before host creation, truncation, deletion, cursor movement, or handle closure | confirmed within scheduler; external concurrent embedder excluded |
+| F1 | Guest protection/object state is unchanged during one synchronous HLE call | Cooperative scheduler | Output preflight followed by copy; stable object lookup | Invalid/read-only buffer, count output, last-error slot | File tests must fault before host creation, truncation, deletion, cursor movement, or handle closure | Limited to cooperative execution without concurrent embedder access |
 | F2 | Unix device/inode identity remains stable for an open file | Host metadata identity, independent of path spelling | Hard-link sharing and replacement detection | Hard-link alias, target symlink, rename/replacement | Owned tests must reject alias conflicts and preserve replacement contents | retained; inode reuse/concurrent external mutation not a transaction |
 | F3 | One mapped host principal backs the admitted access profile | No guest token/ACL implementation | Host permissions plus handle-grant checks | Read-only file/parent and reduced duplicate | Requests must fail before forbidden write/truncation; native ACL differential behavior would disprove general equivalence | retained, not native ACL equivalence |
 | F4 | ASCII is the admitted ANSI pathname subset | ACP conversion has no independent native oracle | `A` pathname admission | Byte `0xE9`; unterminated bounded input | Must return explicit unsupported/length failure, not create a decoded substitute pathname | confirmed by explicit checks; broader ACP behavior unknown |

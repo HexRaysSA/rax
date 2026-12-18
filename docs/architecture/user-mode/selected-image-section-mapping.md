@@ -1,3 +1,5 @@
+[← Documentation home](../../../README.md)
+
 # Selected installed image-section mapping
 
 Implementation and final owning validation completed on 2026-10-14. Full same-host ordinary Windows completion remains

@@ -1,3 +1,5 @@
+[← Documentation home](../../../README.md)
+
 # Windows DLL lifecycle integration
 
 Date: 2026-09-27. Baseline HEAD:
@@ -64,7 +66,7 @@ retains the explicit abandonment diagnostic profile.
 
 | ID | Assumption | Basis | Dependent result | Stress test | Falsification probe | Status |
 |---|---|---|---|---|---|---|
-| D1 | Personality execution/mapping changes are serialized on one host thread | Scheduler/AddressSpace contract | Preflight then TLS/LDR/output publication | Protected last destination; suspended/extracted caller; peer callback scheduling | Concurrent mapping mutation through a retained AddressSpace clone invalidates this contract; protected-TEB/LDR tests exercise admitted failures | confirmed within profile |
+| D1 | Personality execution/mapping changes are serialized on one host thread | Scheduler/AddressSpace contract | Preflight then TLS/LDR/output publication | Protected last destination; suspended/extracted caller; peer callback scheduling | Concurrent mapping mutation through a retained AddressSpace clone invalidates this contract; protected-TEB/LDR tests exercise admitted failures | Limited to cooperative execution |
 | D2 | Personality-private heap allocations are not guest-freed and recycled | Existing TLS/LDR ownership restriction; host address ledgers | Physical teardown ownership | HeapFree of private block followed by allocation at same address | Generation-reuse test demonstrating teardown frees a replacement allocation | retained; allocation generations absent |
 | D3 | TLS-before-entry attach, entry-before-TLS detach and reverse completion order are selected profiles | Public sources do not establish all relative ordering | Notification ordering and FALSE cleanup expectations | Two TLS callbacks, shared/cyclic graph, nested completion | Ordered native traces per Windows build/ABI disagree | retained; native equivalence unknown |
 | D4 | Import/forwarder ownership uses explicit graph reachability rather than native private reference internals | Separately owned reference roots and journaled edges | Shared dependency, cycle and forwarder unload | Failed missing forwarded export with a fresh TLS target | Native lifecycle/refcount/VirtualQuery trace disproves native ownership equivalence; guest/host rollback regressions probe this implementation | retained; selected profile verified |

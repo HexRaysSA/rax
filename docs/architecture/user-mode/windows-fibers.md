@@ -1,3 +1,5 @@
+[← Documentation home](../../../README.md)
+
 # Windows fibers, FLS and stack frontiers
 
 Date: 2026-09-27. Baseline HEAD:
@@ -34,7 +36,7 @@ scheduler slices. Source and generated fixtures alone are not execution evidence
 
 | ID | Assumption | Basis | Dependent result | Stress test | Falsification probe | Status |
 |---|---|---|---|---|---|---|
-| F1 | Mapping changes and guest execution remain serialized on one host thread | Existing scheduler/AddressSpace contract | Preflight then TEB/marker publication | Protected final TEB field and commitment exhaustion | Concurrent retained AddressSpace mutation invalidates the contract; protected-publication tests check admitted failures | confirmed current contract; native equivalence not inferred |
+| F1 | Mapping changes and guest execution remain serialized on one host thread | Existing scheduler/AddressSpace contract | Preflight then TEB/marker publication | Protected final TEB field and commitment exhaustion | Concurrent retained AddressSpace mutation invalidates the contract; protected-publication tests check admitted failures | Limited to cooperative execution |
 | F2 | Private identity/stack allocations are not guest-freed and recycled behind host ledgers | Private Windows layouts/ownership are not public allocation APIs | Physical release ownership | HeapFree of live identity then address reuse | Generation-aware heap/VM ownership or native private-object probes falsify exact equivalence | retained restriction; collision admission checked |
 | F3 | Whole parked CPU preservation is allowed beyond the call-preserved ABI subset; x86 target flag-zero inherits outgoing FP/SIMD state | Public API defines x86 flag semantics, not mixed-flag/XSTATE internals | Context switch and FP tests | Mixed flags, vector/nonvolatile registers and migration | Versioned native raw-state traces disagree with selected mixed-flag or extended-state profile | retained; native equivalence unknown |
 | F4 | FLS cleanup ordering, closing-index admission and callback rearming use the explicit selected profile | Public sources define callback triggers, not all order/reentrancy details | Delete/free/normal exit cleanup | Callback frees/reallocates another slot, rearms itself or escapes | Native ordered callback traces disagree; generation and nonconvergence regressions probe RAX safety | retained; native ordering unknown |

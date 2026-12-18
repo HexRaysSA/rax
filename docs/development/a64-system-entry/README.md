@@ -1,3 +1,5 @@
+[← Documentation home](../../../README.md)
+
 # AArch64 public system entry and observation publication
 
 `AArch64Cpu::step_system` and `step_system_with_fault_exit` attempt at most one

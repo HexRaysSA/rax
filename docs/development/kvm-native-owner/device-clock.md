@@ -1,3 +1,5 @@
+[← Documentation home](../../../README.md)
+
 # Native entry and the retained device clock
 
 This internal composition extends the [first-entry gate](first-entry.md).

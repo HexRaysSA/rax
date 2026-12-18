@@ -123,7 +123,7 @@ make bench          # host-native bench_loop and bench_mem
 make pgo            # profile-guided, host-tuned release build
 make linux          # fetch and build an uncompressed x86-64 Linux kernel
 make run-linux      # invoke run.sh
-make microkernel    # build all three bare-metal microkernels
+make microkernel    # build all four bare-metal microkernels
 make test-microkernel
 ```
 

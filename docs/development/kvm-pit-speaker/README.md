@@ -1,3 +1,5 @@
+[← Documentation home](../../../README.md)
+
 # Native PC PIT speaker-port ownership
 
 The [managed PC PIT](../kvm-native-owner.md#managed-pc-pit-ownership) now owns

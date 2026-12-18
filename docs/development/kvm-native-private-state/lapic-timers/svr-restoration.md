@@ -1,3 +1,5 @@
+[← Documentation home](../../../../README.md)
+
 # Expired x2APIC one-shot restoration through SVR
 
 On physical Intel Haswell with Linux `6.8.0-138-generic`, staging the x2APIC

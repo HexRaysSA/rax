@@ -1,3 +1,5 @@
+[← Documentation home](../../../../README.md)
+
 # Native unscaled TSC and VM-clock record prototype
 
 This component retains a VM clock sample, its host-TSC capture interval and

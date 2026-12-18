@@ -1,3 +1,5 @@
+[← Documentation home](../../../../README.md)
+
 # Masked expired-timer restoration counterexample
 
 Temporarily masking the restored timer LVT does not generally prevent a

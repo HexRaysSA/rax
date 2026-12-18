@@ -1,3 +1,5 @@
+[← Documentation home](../../../README.md)
+
 # Software SMP debugger control
 
 The software x86 debugger exposes one RSP thread per configured CPU. Thread IDs

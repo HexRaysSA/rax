@@ -1,3 +1,5 @@
+[← Documentation home](../../../README.md)
+
 # Windows CRT runtime-global registration
 
 Semantically grouped dependency against baseline
@@ -157,10 +159,16 @@ Portable selection is `--no-default-features`; feature selection is
 `--no-default-features --features x86_64-suite,smir-jit`. Each selection ran:
 
 ```sh
-cargo +stable test --locked <selection> --lib -- --test-threads=1 --nocapture
-cargo +stable test --locked <selection> --test user_windows --test ci_actions_pinned -- --include-ignored --test-threads=1 --nocapture
-cargo +stable build --locked --workspace --all-targets <selection>
-cargo +stable test --locked <selection> --doc
+run_checks() {
+    cargo +stable test --locked "$@" --lib -- --test-threads=1 --nocapture
+    cargo +stable test --locked "$@" --test user_windows --test ci_actions_pinned \
+        -- --include-ignored --test-threads=1 --nocapture
+    cargo +stable build --locked --workspace --all-targets "$@"
+    cargo +stable test --locked "$@" --doc
+}
+
+run_checks --no-default-features
+run_checks --no-default-features --features x86_64-suite,smir-jit
 ```
 
 | Gate | Portable | Feature selection | Execution limits |
