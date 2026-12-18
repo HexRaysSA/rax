@@ -217,20 +217,24 @@ def main():
     sources = [
         'src/vm/runtime.rs',
         'src/vm/runtime/pci_state.rs',
-        'src/devices/bus.rs',
-        'src/devices/pci.rs',
-        'src/devices/pci/checkpoint.rs',
-        'src/devices/checkpoint_wire.rs',
-        'src/devices/virtio/block_image.rs',
+        'crates/devices/src/interconnect/bus/mod.rs',
+        'crates/devices/src/interconnect/pci/mod.rs',
+        'crates/devices/src/interconnect/pci/checkpoint.rs',
+        'crates/devices/src/support/checkpoint_wire.rs',
+        'crates/devices/src/interconnect/virtio/block_image.rs',
         'src/config/storage.rs',
         'tests/suites/vm/runtime_pci_checkpoint.rs',
         'tools/vm/checkpoint/runtime_pci_guest.rs',
         'tools/vm/checkpoint/runtime_pci_oracle.py',
         'tools/vm/checkpoint/pci_endpoint_oracle.py',
     ] + [
-        f'src/devices/{n}{suffix}'
-        for n in ['e1000', 'uhci', 'ac97', 'nvme', 'ahci']
-        for suffix in ['.rs', '/checkpoint.rs']
+        f'crates/devices/src/{group}/{model}/{source}'
+        for group, models in [
+            ('peripheral', ['e1000', 'uhci', 'ac97']),
+            ('storage', ['nvme', 'ahci']),
+        ]
+        for model in models
+        for source in ['mod.rs', 'checkpoint.rs']
     ]
     before = {n: sha(root / n) for n in sources}
     models = load(root / 'tools/vm/checkpoint/pci_endpoint_oracle.py')

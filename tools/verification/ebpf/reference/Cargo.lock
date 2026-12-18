@@ -574,6 +574,7 @@ dependencies = [
  "linux-loader",
  "plist",
  "rax-core",
+ "rax-devices",
  "rax-isa-ebpf",
  "rax-memory",
  "rax-model-ebpf",
@@ -609,6 +610,19 @@ version = "0.1.0"
 dependencies = [
  "rax",
  "solana-sbpf",
+]
+
+[[package]]
+name = "rax-devices"
+version = "0.1.0"
+dependencies = [
+ "libc",
+ "rax-core",
+ "rax-memory",
+ "serde",
+ "sha2",
+ "tracing",
+ "vm-memory",
 ]
 
 [[package]]

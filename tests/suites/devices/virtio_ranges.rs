@@ -2,7 +2,7 @@
 #[allow(dead_code, unused_imports)]
 #[path = "virtio_indirect.rs"]
 pub mod support;
-mod devices {
+mod interconnect {
     pub use super::support::{bus, virtio};
 }
 use support::bus::MmioDevice;

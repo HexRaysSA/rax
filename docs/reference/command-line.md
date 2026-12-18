@@ -362,7 +362,7 @@ Attach the current aggregate set of optional PC PCI devices.
 ./target/release/rax ... --pci-devices
 ```
 
-The switch currently covers the repository’s optional e1000, AHCI, NVMe, AC'97, and UHCI attachment path. It is not a per-device list and does not imply that every model in `src/devices/` is attached or guest-validated. See [Device architecture](../architecture/devices.md).
+The switch currently covers the repository’s optional e1000, AHCI, NVMe, AC'97, and UHCI attachment path. It is not a per-device list and does not imply that every model in `crates/devices/src/` is attached or guest-validated. See [Device architecture](../architecture/devices.md).
 
 ### Raw disk images
 

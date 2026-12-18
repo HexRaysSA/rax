@@ -58,7 +58,7 @@ def main():
     sources = [
         'src/vm/runtime.rs',
         'src/vm/runtime/pci_state.rs',
-        'src/devices/pci/checkpoint.rs',
+        'crates/devices/src/interconnect/pci/checkpoint.rs',
         'src/vm/snapshot/pci.rs',
         'src/vm/snapshot/physical_memory.rs',
         'tests/suites/vm/runtime_checkpoint_bundle.rs',

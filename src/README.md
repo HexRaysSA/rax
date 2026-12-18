@@ -29,7 +29,7 @@ implementation path:
 | `isa/` | Guest instruction decoding and architectural semantics |
 | `machine/` | Guest platform selection, boot, address maps, and device wiring |
 | `backend/` | Execution mechanisms and their `VCpu` adapters |
-| `devices/` | Device models and I/O buses |
+| `devices/` | Compatibility imports for [device models and buses](../docs/architecture/devices.md) in `rax-devices` |
 | `vm/` | Architecture-neutral VM runtime, memory, snapshots, and vCPU contracts |
 | `smir/` | Cross-ISA IR, lifting, interpretation, optimization, and lowering |
 | `oracle/` | Static ISA decode/lift oracle output |

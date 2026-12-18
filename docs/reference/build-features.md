@@ -25,7 +25,7 @@ autotests = false
 
 [features]
 default = ["kvm", "smir-jit"]
-kvm = ["kvm-bindings", "kvm-ioctls", "zerocopy", "rax-core/kvm"]
+kvm = ["kvm-bindings", "kvm-ioctls", "zerocopy", "rax-core/kvm", "rax-devices/kvm"]
 hvf = ["rax-core/hvf"]
 trace = []
 debug = ["rax-memory/debug"]
@@ -185,6 +185,7 @@ The root workspace has the following members.
 ```text
 .                      rax (default)
 crates/core            rax-core (default)
+crates/devices         rax-devices (default)
 crates/isa/ebpf        rax-isa-ebpf (default)
 crates/isa/ebpf/model  rax-model-ebpf (default)
 crates/memory          rax-memory (default)

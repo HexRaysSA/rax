@@ -109,13 +109,13 @@ the USB DFU path or resolving the auto-boot/recovery decision, plus the flash
 
 - `src/backend/emulator/s5l8900.rs` — the S5L8900 vCPU: memory bridge (v6 MMU +
   device routing), per-instruction step loop, IRQ delivery, host-clock µs timer.
-- `src/devices/s5l8900.rs` — device models: clock, timer (µs counter + system
+- `crates/devices/src/soc/s5l8900/mod.rs` — device models: clock, timer (µs counter + system
   -tick IRQ), PL192 VIC, SYSIC, GPIO, chip-ID, I2C + PCF50633 PMU, SPI
   controller, LCD panel, LCD controller, **NAND controller + ECC**, the
   **ADM (Apple Data Mover) NAND DMA** (serviced in the vCPU step, reads the
   `nand/` page dumps), and the **8900 AES crypto engine** (`S5lAes`, MMIO
   `0x38C00000`).
-- `src/devices/crypto.rs` — self-contained AES (key schedule + CBC decrypt) and
+- `crates/devices/src/support/crypto.rs` — self-contained AES (key schedule + CBC decrypt) and
   SHA-1, verified against NIST/FIPS-197 vectors; used by the AES engine to
   decrypt 8900/IMG2-wrapped boot images.
 - `src/arch/arm.rs` (`load_s5l8900_firmware`) — firmware load layout (iBoot at
@@ -217,7 +217,7 @@ task, in this order of remaining work:
 3. **Done:** the **8900 AES engine** (`S5lAes`, MMIO `0x38C00000`) does real
    AES-128/192/256-CBC decryption with the UID / Custom / GID key selectors, and
    a **SHA-1** primitive is available for image verification. Both live in
-   `src/devices/crypto.rs` and are verified against NIST/FIPS-197 vectors plus an
+   `crates/devices/src/support/crypto.rs` and are verified against NIST/FIPS-197 vectors plus an
    MMIO register-protocol test. The GID key (needed for real LLB/iBoot/kernel
    images and absent from the QEMU reference) is supplied via `RAX_S5L_GID_KEY`
    (hex). Once `fsboot` runs, iBoot drives this engine to decrypt the

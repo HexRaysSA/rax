@@ -1,0 +1,26 @@
+[package]
+name = "rax-devices"
+description = "Device models, DMA and I/O buses for RAX"
+version = "0.1.0"
+edition.workspace = true
+repository.workspace = true
+license = "MIT"
+publish = false
+include = ["/src/**/*.rs", "/Cargo.toml"]
+
+[features]
+kvm = ["rax-core/kvm"]
+
+[dependencies]
+rax-core.workspace = true
+rax-memory.workspace = true
+serde.workspace = true
+sha2.workspace = true
+tracing.workspace = true
+vm-memory.workspace = true
+
+[target.'cfg(unix)'.dependencies]
+libc.workspace = true
+
+[dev-dependencies]
+serde_json.workspace = true

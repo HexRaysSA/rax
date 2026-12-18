@@ -1,7 +1,7 @@
 //! Execute optional NVM data commands and their fault/advertisement contracts.
 #[path = "nvme_prp.rs"]
 mod support;
-mod devices {
+mod interconnect {
     pub use rax::devices::{bus, virtio};
 }
 use support::nvme::*;

@@ -2,6 +2,23 @@
 
 # Devices and platform wiring
 
+The [device crate](../../crates/devices/src/lib.rs) contains models shared by
+machines and backends. Machine code supplies concrete addresses, interrupt
+routes and callbacks. The root package preserves `rax::devices` imports.
+
+| Directory | Models |
+|---|---|
+| `interconnect/` | I/O buses, DMA, PCI, VirtIO and shared addresses |
+| `interrupt/` | PIC, local APIC, I/O APIC and PL190 |
+| `peripheral/` | UARTs, audio, Ethernet, firmware configuration, keyboard, USB and display |
+| `soc/` | Board controllers, Hexagon subsystem and system control ports |
+| `storage/` | Block images, AHCI, floppy, IDE, NVMe and OneNAND |
+| `support/` | Checkpoint codecs, cryptography and asynchronous I/O |
+| `timer/` | Counters, interval timers and real-time clocks |
+
+Run `cargo test --locked -p rax-devices` for the models in isolation. Bus and
+machine integration tests also run through the root package.
+
 Device documentation in `rax` must distinguish four levels:
 
 1. **Model present:** source code implements registers or behavior.

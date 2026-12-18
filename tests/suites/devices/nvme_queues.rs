@@ -1,7 +1,7 @@
 //! Production completion backpressure, DMA failure and pin-level behavior.
 #[path = "nvme_prp.rs"]
 mod support;
-mod devices {
+mod interconnect {
     pub use rax::devices::{bus, virtio};
 }
 use support::nvme::*;
@@ -227,7 +227,7 @@ fn admin_cq_backpressure_preserves_commands_and_resumes_on_acknowledgement() {
 }
 #[test]
 fn reset_clears_control_mask_and_fatal_state_but_retains_admin_addresses() {
-    use devices::bus::MmioDevice;
+    use interconnect::bus::MmioDevice;
     let mut h = host(4, true);
     h.write(REG_INTMS, u32::MAX);
     h.write(REG_DOORBELL_BASE + 12, 2);
@@ -386,7 +386,7 @@ pub fn compare_reference(directory: &std::path::Path) -> (usize, usize, usize) {
         pin(&h, &mut got);
         h.write(REG_INTMS, u32::MAX);
         h.write(REG_CC, 0);
-        use devices::bus::MmioDevice;
+        use interconnect::bus::MmioDevice;
         let mut mask = [0; 4];
         h.device.read(0xfeb00000 + REG_INTMS, &mut mask);
         got.extend_from_slice(&mask);

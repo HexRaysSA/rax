@@ -54,7 +54,7 @@ def main():
         raise ValueError('Use empty or owned evidence directory')
     marker.write_text('version=1\n')
     sources = [
-        'src/devices/virtio/block_image.rs',
+        'crates/devices/src/interconnect/virtio/block_image.rs',
         'tools/vm/storage/image_guest.rs',
         'tools/vm/storage/image_oracle.py',
     ]

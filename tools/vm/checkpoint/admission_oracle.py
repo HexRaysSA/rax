@@ -97,6 +97,7 @@ def main():
     root, out = args.repo.resolve(), args.work_dir.resolve()
     out.mkdir(parents=True, exist_ok=True)
     sources = [
+        'crates/memory/src/layout.rs',
         'src/vm/memory.rs',
         'src/vm/runtime.rs',
         'src/vm/vcpu/mod.rs',

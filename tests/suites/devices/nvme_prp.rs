@@ -1,10 +1,13 @@
 //! Execute the production NVMe device through MMIO queues and traced guest DMA.
-mod devices {
+mod interconnect {
     pub use rax::devices::{bus, virtio};
 }
-use devices::{bus, virtio};
+use interconnect::{bus, virtio};
+#[path = "../../../crates/devices/src/support/checkpoint_wire.rs"]
+mod checkpoint_wire;
+
 #[allow(dead_code)]
-#[path = "../../../src/devices/nvme.rs"]
+#[path = "../../../crates/devices/src/storage/nvme/mod.rs"]
 pub(crate) mod nvme;
 use bus::MmioDevice;
 use nvme::*;

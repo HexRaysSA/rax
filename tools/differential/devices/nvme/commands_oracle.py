@@ -236,7 +236,7 @@ def main():
     args = parser.parse_args()
     repo = args.repo.resolve()
     here = Path(__file__).resolve().parent
-    if not (repo / 'src/devices/nvme/nvm.rs').is_file():
+    if not (repo / 'crates/devices/src/storage/nvme/nvm.rs').is_file():
         raise ValueError('--repo must name a checkout with the NVM command module')
     if not args.reference_only and here.parents[3] != repo:
         raise ValueError('Run the tool from the selected checkout')
@@ -254,10 +254,10 @@ def main():
         raise ValueError('Use an empty or owned version1 evidence directory')
     marker.write_text('version=1\n')
     sources = [
-        'src/devices/nvme.rs',
-        'src/devices/nvme/nvm.rs',
-        'src/devices/nvme/prp.rs',
-        'src/devices/nvme/sgl.rs',
+        'crates/devices/src/storage/nvme/mod.rs',
+        'crates/devices/src/storage/nvme/nvm.rs',
+        'crates/devices/src/storage/nvme/prp.rs',
+        'crates/devices/src/storage/nvme/sgl.rs',
         'tests/suites/devices/nvme_prp.rs',
         'tests/suites/devices/nvme_commands.rs',
     ]

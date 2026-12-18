@@ -202,7 +202,7 @@ those integration requirements.
 
 ## Optional NVM command data paths
 
-`src/devices/nvme/nvm.rs` owns Read, Write, Flush, Compare (0x05), Write Zeroes
+`crates/devices/src/storage/nvme/nvm.rs` owns Read, Write, Flush, Compare (0x05), Write Zeroes
 (0x08) and Dataset Management (0x09). Identify ONCS is 0x000d. Fused command
 support is not advertised, and either fused member is rejected before payload
 DMA or media mutation. The single namespace has no metadata or end-to-end PI.

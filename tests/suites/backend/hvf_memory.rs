@@ -15,11 +15,9 @@ mod devices {
 mod vm {
     pub use rax::vm::memory;
 }
-#[path = "../../../src/machine/pc/ram.rs"]
-pub(crate) mod pc_ram;
 mod machine {
     pub(crate) mod pc {
-        pub(crate) use crate::pc_ram as ram;
+        pub(crate) use rax_memory::pc as ram;
     }
 }
 #[path = "hvf_memory/native_adapter.rs"]

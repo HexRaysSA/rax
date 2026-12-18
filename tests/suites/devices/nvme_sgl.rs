@@ -1,7 +1,7 @@
 //! Basic PCIe SGL transfers through actual production NVMe queues.
 #[path = "nvme_prp.rs"]
 mod support;
-mod devices {
+mod interconnect {
     pub use rax::devices::{bus, virtio};
 }
 use support::nvme::*;

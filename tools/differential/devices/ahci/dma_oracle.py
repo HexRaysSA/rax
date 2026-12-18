@@ -131,9 +131,9 @@ def main():
         raise ValueError('Use empty or owned evidence directory')
     marker.write_text('version=1\n')
     sources = [
-        'src/devices/ahci.rs',
-        'src/devices/ahci/dma.rs',
-        'src/devices/ahci/command.rs',
+        'crates/devices/src/storage/ahci/mod.rs',
+        'crates/devices/src/storage/ahci/dma.rs',
+        'crates/devices/src/storage/ahci/command.rs',
         'tests/suites/devices/ahci_dma.rs',
         'tools/differential/devices/ahci/dma_oracle.py',
         'tools/differential/devices/ahci/dma_guest.s',

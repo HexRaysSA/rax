@@ -1,7 +1,7 @@
 //! NVMe queue identity, size, entry-format, alignment and feature admission.
 #[path = "nvme_prp.rs"]
 mod support;
-mod devices {
+mod interconnect {
     pub use rax::devices::{bus, virtio};
 }
 use support::nvme::*;
@@ -225,7 +225,7 @@ fn number_of_queues_get_selectors_retain_fixed_allocation_and_report_capabilitie
 }
 #[test]
 fn one_slot_admin_queues_do_not_arm_and_admin_base_registers_mask_reserved_bits() {
-    use devices::bus::MmioDevice;
+    use interconnect::bus::MmioDevice;
     for aqa in [0, 1, 1 << 16] {
         let mut h = empty();
         h.write(REG_CC, 0);
@@ -327,7 +327,7 @@ pub fn compare_reference(directory: &std::path::Path) -> (usize, usize, usize, u
 
 #[test]
 fn every_admin_queue_wire_size_is_independent_of_io_mqes() {
-    use devices::bus::MmioDevice;
+    use interconnect::bus::MmioDevice;
     let mut h = empty();
     assert_eq!((h.device.cap() & 0xffff) + 1, 256);
     for side in [0, 1] {
@@ -357,7 +357,7 @@ fn every_admin_queue_wire_size_is_independent_of_io_mqes() {
 }
 #[test]
 fn minimum_one_entry_admin_queue_never_enables_or_performs_dma() {
-    use devices::bus::MmioDevice;
+    use interconnect::bus::MmioDevice;
     for (sq, cq) in [(1u32, 2u32), (2, 1), (1, 1)] {
         let mut h = empty();
         h.write(REG_CC, 0);

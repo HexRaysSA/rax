@@ -100,9 +100,9 @@ def main():
     root, out = args.repo.resolve(), args.work_dir.resolve()
     out.mkdir(parents=True, exist_ok=True)
     sources = [
-        'src/devices/pci.rs',
-        'src/devices/pci/checkpoint.rs',
-        'src/devices/checkpoint_wire.rs',
+        'crates/devices/src/interconnect/pci/mod.rs',
+        'crates/devices/src/interconnect/pci/checkpoint.rs',
+        'crates/devices/src/support/checkpoint_wire.rs',
         'tests/suites/devices/pci_checkpoint.rs',
         'tools/vm/checkpoint/pci_guest.rs',
         'tools/vm/checkpoint/pci_oracle.py',

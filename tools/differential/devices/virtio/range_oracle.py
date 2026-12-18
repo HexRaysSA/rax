@@ -197,11 +197,11 @@ def validate_reference(index, case, frame, expected, disk, work, count):
 
 
 SOURCE_PATHS = [
-    'src/devices/virtio/mod.rs',
-    'src/devices/virtio/queue.rs',
-    'src/devices/virtio/blk.rs',
-    'src/devices/virtio/blk/request.rs',
-    'src/devices/virtio/blk/ranges.rs',
+    'crates/devices/src/interconnect/virtio/mod.rs',
+    'crates/devices/src/interconnect/virtio/queue.rs',
+    'crates/devices/src/interconnect/virtio/blk.rs',
+    'crates/devices/src/interconnect/virtio/blk/request.rs',
+    'crates/devices/src/interconnect/virtio/blk/ranges.rs',
     'tests/suites/devices/virtio_ranges.rs',
     'tests/suites/devices/virtio_indirect.rs',
     'tools/differential/devices/virtio/range_oracle.py',

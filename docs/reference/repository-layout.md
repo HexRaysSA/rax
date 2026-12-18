@@ -42,7 +42,7 @@ The canonical source responsibility map is maintained in [`src/README.md`](../..
 | `src/isa/` | guest instruction decoding and architectural semantics |
 | `src/machine/` | platform selection, loaders, boot state, address maps, and device wiring |
 | `src/backend/` | execution mechanisms and their `VCpu` adapters |
-| `src/devices/` | device models and I/O buses |
+| `crates/devices/src/` | device models and I/O buses |
 | `src/vm/` | architecture-neutral runtime, memory, snapshots, timing, and vCPU contracts |
 | `src/smir/` | cross-ISA IR, lifting, interpretation, optimization, native lowering, and JIT runtime |
 | `src/oracle/` | static ISA decode/lift oracle output |
@@ -126,7 +126,7 @@ Machine work belongs under `src/machine/` when it defines:
 
 Current machine files/directories include PC, Arm virtual/SoC work, Cortex-M/S3C64xx/S5L8900-oriented paths, Hexagon bare-metal, and RISC-V bare-metal.
 
-If a change modifies a generic device’s internal behavior, implement it under `src/devices/` and wire it from the machine. If it modifies generic guest memory or snapshot semantics, use `src/vm/`.
+If a change modifies a generic device’s internal behavior, implement it under `crates/devices/src/` and wire it from the machine. If it modifies generic guest memory or snapshot semantics, use `src/vm/`.
 
 ## Backend change routing
 
@@ -160,7 +160,7 @@ The implementation is authoritative when a derived specification lags. Update bo
 
 ## Device change routing
 
-`src/devices/` owns reusable models and bus behavior. A device status claim should identify separately:
+`crates/devices/src/` owns reusable models and bus behavior. A device status claim should identify separately:
 
 - model exists;
 - bus exposes it;
@@ -248,7 +248,7 @@ Examples:
 
 - `src/config/kinds.rs` limits the public Hexagon selector to `v69`; an old `V73` prose claim is not the public interface.
 - A green external-oracle test that printed a skip message is not evidence that comparison cases executed.
-- A file under `src/devices/` is not proof that the default machine attaches or validates the device.
+- A file under `crates/devices/src/` is not proof that the default machine attaches or validates the device.
 - An architecture selector for Armv9.4 is not an exhaustive implementation certificate.
 
 ## Change checklist

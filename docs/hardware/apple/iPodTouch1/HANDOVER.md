@@ -62,7 +62,7 @@ a completion bit or IRQ; wire that device's completion and the boot advances.**
    when iBoot arms TIMER_4 @0x3e2000a4), so it's safe on by default. `timer_irq =
    !RAX_S5L_NO_TIMER_IRQ`, interval 50000 insns. → got past the multitouch sleep.
 2. **PL080 DMA controller (DMAC0 @0x38200000)** — new `S5lDmac` in
-   `src/devices/s5l8900.rs`. Channel‑enable (Config bit0) triggers a synchronous
+   `crates/devices/src/soc/s5l8900/mod.rs`. Channel‑enable (Config bit0) triggers a synchronous
    transfer run by `BridgeInner::dma_run` (drains the NAND FIFO 0x38a00080 word‑wise
    into RAM, honours increment flags), sets terminal‑count + clears active, wired to
    VIC0 line 0x10. iBoot reads 2 KB pages (+64 B spare) this way.
@@ -74,7 +74,7 @@ a completion bit or IRQ; wire that device's completion and the boot advances.**
    Correct per devos50, but NOTE: **iBoot does not drive the ADM in the current
    phase** (0 writes to 0x388xxxxx) — it reads NAND via direct FMC registers +
    PL080. So this is correct‑to‑have but isn't the current gate.
-5. **USB OTG + USB PHY stub** — new `S5lUsb` in `src/devices/s5l8900.rs`, routed at
+5. **USB OTG + USB PHY stub** — new `S5lUsb` in `crates/devices/src/soc/s5l8900/mod.rs`, routed at
    0x38400000 (OTG) and 0x3c400000 (PHY). Registers are read‑back; **GRSTCTL (0x10)
    always reads `1<<31` (AHBIDLE set, all reset bits clear)** so the DWC soft‑reset
    poll completes; GNPTXFSTS (0x1C) returns 0xFFFFFFFF. → **unblocked USB init**
@@ -222,15 +222,15 @@ every ~2 s — the cheapest way to see roughly where the boot is.
 4. For item 3 end‑to‑end you'll need the in‑ROM decrypt hook (devos50 intercepts the
    jump to the missing bootrom decrypt routine and decrypts in emulator logic) plus
    the S5L8900 GID key. RAX already has a correct AES/SHA1 engine
-   (`src/devices/crypto.rs`, `S5lAes`); wire it to whichever path iBoot actually
+   (`crates/devices/src/support/crypto.rs`, `S5lAes`); wire it to whichever path iBoot actually
    uses.
 
 ## Key files
 - `src/backend/emulator/s5l8900.rs` — vCPU, device routing, IRQ wiring, `dma_run`,
   `service_adm`, `step`.
-- `src/devices/s5l8900.rs` — device models: `S5lTimer`, `S5lDmac`, `S5lUsb`,
+- `crates/devices/src/soc/s5l8900/mod.rs` — device models: `S5lTimer`, `S5lDmac`, `S5lUsb`,
   `S5lNand`, `S5lNandEcc`, `S5lAes`, `S5lSpi`, `S5lLcd`, `Pl192`, etc.
-- `src/devices/crypto.rs` — AES‑128/192/256 + SHA‑1 (unit‑tested vs NIST/FIPS).
+- `crates/devices/src/support/crypto.rs` — AES‑128/192/256 + SHA‑1 (unit‑tested vs NIST/FIPS).
 - `src/arch/arm.rs` — `load_s5l8900_firmware` (iBoot@0x18000000, bootrom@0x20000000,
   NOR@0x24000000).
 - `docs/hardware/apple/iPodTouch1/s5l8900-qemu.diff` — **the reference port** (diff

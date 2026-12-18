@@ -1,8 +1,8 @@
 //! Exercise the owning split-ring and block transport implementation.
 pub use rax::devices::bus;
-#[path = "../../../src/devices/virtio/mod.rs"]
+#[path = "../../../crates/devices/src/interconnect/virtio/mod.rs"]
 pub mod virtio;
-pub mod devices {
+pub mod interconnect {
     pub use super::{bus, virtio};
 }
 

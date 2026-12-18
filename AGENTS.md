@@ -238,7 +238,7 @@ and callers before changing an interface.
 |---|---|
 | `crates/core/src/` | Shared errors, wire codec, synchronization, host time and guest clocks |
 | `crates/state/src/` | Register files by guest family, with separate Arm profiles |
-| `crates/memory/src/` | Atomic RAM, code pages, reservations, Windows backing allocation, MMIO and RISC-V memory operations |
+| `crates/memory/src/` | Guest capacity, PC RAM layout, atomic RAM, code pages, reservations, Windows backing allocation, MMIO and RISC-V memory operations |
 | `src/cli/`, `src/config/` | CLI parsing, file/runtime configuration, validation |
 | `src/vm/` | Architecture-neutral runtime, memory, snapshots, timing, vCPU contracts |
 | `src/vm/vcpu/` | `VCpu`, exits, and multi-architecture exported CPU state |
@@ -246,7 +246,7 @@ and callers before changing an interface.
 | `src/backend/kvm/` | Linux x86-64 KVM backend |
 | `src/backend/hvf/` | macOS Hypervisor.framework backends |
 | `src/machine/` | Board selection, boot, address maps, and device wiring |
-| `src/devices/` | Device models, buses, MMIO, PIO, DMA, and interrupt-facing state |
+| `crates/devices/src/` | Device models, buses, MMIO, PIO, DMA, and interrupt-facing state |
 | `src/isa/x86_64/` | Direct x86-64 decode, execute, CPU, memory, architectural helpers |
 | `src/isa/arm/` | AArch64, AArch32/Thumb, and Cortex-M decode/CPU semantics |
 | `src/isa/riscv/` | RISC-V decode, CPU, memory, FP, compressed, crypto, CSR semantics |
@@ -317,7 +317,7 @@ the exact guest frontier.
 | eBPF / Solana SBPF semantics | `crates/isa/ebpf/`, `src/isa/ebpf/memory/` | `src/smir/lift/ebpf/`, `tests/suites/smir/lift/ebpf.rs`, `tests/suites/differential/ebpf/main.rs` |
 | Backend contract | `src/backend/`, `src/vm/vcpu/` | state conversion, exits, snapshots, API consumers |
 | VM or boot flow | `src/vm/runtime.rs`, `src/machine/` | devices, fixtures, machine tests, README examples |
-| Device | `src/devices/` | machine maps/wiring, IRQ path, MMIO/PIO tests |
+| Device | `crates/devices/src/` | machine maps/wiring, IRQ path, MMIO/PIO tests |
 | Linux user mode (`rax-user`) | `src/user/linux/` | `src/user/{mm,cpu,image}/`, `src/isa/x86_64/user_mode.rs`, `tests/suites/user/linux/`, `tests/fixtures/user/linux/` |
 | Static analysis | `src/oracle/`, `src/bin/rax_isa_oracle.rs` | SMIR lifters, `tests/suites/api/isa_oracle.rs`, C API |
 | C/C++ API | `capi/include/rax.h`, `capi/src/` | `capi/include/rax.hpp`, ABI test, examples, README, engine state |

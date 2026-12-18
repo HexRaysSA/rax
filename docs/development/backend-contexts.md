@@ -158,7 +158,7 @@ they do not establish secondary startup or scheduler execution for ARM.
 
 Architectural CP15/exception expectations use the pinned ARM references listed
 in `a32-fp-controls.md`. PWM/VIC/UART continuation compares the represented
-device models in `src/devices/s3c64xx.rs`; it does not establish additional
+device models in `crates/devices/src/soc/s3c64xx.rs`; it does not establish additional
 hardware fidelity for those models.
 
 ## C API system-mode AArch32 contexts

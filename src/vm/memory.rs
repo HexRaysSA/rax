@@ -38,9 +38,11 @@ pub mod vm {
     };
 }
 
-pub const PAGE_SIZE: u64 = 4096;
-pub const GUEST_MEMORY_PADDING: u64 = 4 * 1024 * 1024 * 1024u64;
-pub const MAX_GUEST_MEMORY_BYTES: u64 = 64 * 1024 * 1024 * 1024u64;
+pub(crate) use rax_memory::layout::checked_guest_memory_sizes;
+pub use rax_memory::layout::{
+    GUEST_MEMORY_PADDING, MAX_GUEST_MEMORY_BYTES, PAGE_SIZE, align_down, align_up,
+    validate_guest_memory_size,
+};
 
 /// Start of the gap for KVM's TSS and identity map (must not be registered as guest memory)
 /// This is in the MMIO gap below 4GB. KVM needs space for TSS (3 pages) + identity map pages.
@@ -48,64 +50,6 @@ pub const MAX_GUEST_MEMORY_BYTES: u64 = 64 * 1024 * 1024 * 1024u64;
 pub const KVM_TSS_IDENTITY_GAP_START: u64 = 0xC0000000; // 3GB
 /// End of the gap (exclusive) - 1MB gap
 pub const KVM_TSS_IDENTITY_GAP_END: u64 = 0xC0100000; // 3GB + 1MB
-
-pub fn align_up(value: u64, align: u64) -> u64 {
-    if align == 0 {
-        return value;
-    }
-    let mask = align - 1;
-    (value + mask) & !mask
-}
-
-fn checked_align_up(value: u64, align: u64) -> Option<u64> {
-    if align == 0 {
-        return Some(value);
-    }
-    let mask = align.checked_sub(1)?;
-    value.checked_add(mask).map(|v| v & !mask)
-}
-
-pub fn align_down(value: u64, align: u64) -> u64 {
-    if align == 0 {
-        return value;
-    }
-    value & !(align - 1)
-}
-
-pub fn validate_guest_memory_size(size_bytes: u64) -> Result<()> {
-    let _ = checked_guest_memory_sizes(size_bytes)?;
-    Ok(())
-}
-
-pub(crate) fn checked_guest_memory_sizes(size_bytes: u64) -> Result<(u64, u64)> {
-    let reported_size = checked_align_up(size_bytes, PAGE_SIZE).ok_or_else(|| {
-        crate::error::Error::InvalidConfig("guest memory size overflow".to_string())
-    })?;
-
-    if reported_size > MAX_GUEST_MEMORY_BYTES {
-        return Err(crate::error::Error::InvalidConfig(format!(
-            "guest memory must not exceed {} GiB",
-            MAX_GUEST_MEMORY_BYTES >> 30
-        )));
-    }
-
-    let padded = reported_size
-        .checked_add(GUEST_MEMORY_PADDING)
-        .ok_or_else(|| {
-            crate::error::Error::InvalidConfig("guest memory size overflow".to_string())
-        })?;
-    let actual_size = checked_align_up(padded, PAGE_SIZE).ok_or_else(|| {
-        crate::error::Error::InvalidConfig("guest memory size overflow".to_string())
-    })?;
-
-    if actual_size > usize::MAX as u64 {
-        return Err(crate::error::Error::InvalidConfig(
-            "guest memory does not fit in host address size".to_string(),
-        ));
-    }
-
-    Ok((reported_size, actual_size))
-}
 
 pub struct GuestMemoryWrapper {
     mem: GuestMemoryMmap,

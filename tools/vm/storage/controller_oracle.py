@@ -253,12 +253,12 @@ def main():
         raise ValueError('Use empty or owned evidence directory')
     marker.write_text('version=1\n')
     names = [
-        'src/devices/nvme.rs',
-        'src/devices/nvme/checkpoint.rs',
-        'src/devices/ahci.rs',
-        'src/devices/ahci/checkpoint.rs',
-        'src/devices/virtio/block_image.rs',
-        'src/devices/checkpoint_wire.rs',
+        'crates/devices/src/storage/nvme/mod.rs',
+        'crates/devices/src/storage/nvme/checkpoint.rs',
+        'crates/devices/src/storage/ahci/mod.rs',
+        'crates/devices/src/storage/ahci/checkpoint.rs',
+        'crates/devices/src/interconnect/virtio/block_image.rs',
+        'crates/devices/src/support/checkpoint_wire.rs',
         'tests/suites/devices/controller_checkpoint.rs',
         'tools/vm/storage/controller_guest.rs',
         'tools/vm/storage/controller_oracle.py',

@@ -34,7 +34,7 @@ The source tree reflects those boundaries:
 | `src/isa/` | Guest instruction decoding, architectural state, and instruction semantics |
 | `src/machine/` | Machine selection, image loading, address maps, boot state, and device wiring |
 | `src/backend/` | Execution mechanisms and `VCpu` adapters |
-| `src/devices/` | Device models and I/O buses |
+| `crates/devices/src/` | Device models and I/O buses |
 | `src/vm/` | Architecture-neutral runtime, memory, checkpoints, and vCPU contracts |
 | `src/smir/` | Cross-ISA IR, lifting, interpretation, optimization, and native lowering |
 | `src/oracle/` | Static decode/lift oracle material |

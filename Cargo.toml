@@ -3,6 +3,7 @@ resolver = "3"
 members = [
     "capi",
     "crates/core",
+    "crates/devices",
     "crates/isa/ebpf",
     "crates/isa/ebpf/model",
     "crates/memory",
@@ -11,6 +12,7 @@ members = [
 default-members = [
     ".",
     "crates/core",
+    "crates/devices",
     "crates/isa/ebpf",
     "crates/isa/ebpf/model",
     "crates/memory",
@@ -31,6 +33,7 @@ repository = "https://github.com/HexRaysSA/rax"
 
 [workspace.dependencies]
 rax-core = { path = "crates/core", default-features = false }
+rax-devices = { path = "crates/devices", default-features = false }
 rax-isa-ebpf = { path = "crates/isa/ebpf", default-features = false }
 rax-memory = { path = "crates/memory", default-features = false }
 rax-model-ebpf = { path = "crates/isa/ebpf/model", default-features = false }
@@ -42,6 +45,7 @@ libc = "0.2"
 linux-loader = { version = "0.13.2", features = ["bzimage", "elf"] }
 serde = { version = "1.0.228", features = ["derive"] }
 serde_json = "1.0"
+sha2 = "=0.10.9"
 thiserror = "2.0.17"
 tracing = "0.1.41"
 uklad = { version = "1.0.0", default-features = false, features = ["std", "serde"] }
@@ -324,7 +328,7 @@ path = "tests/suites/coverage/x86_64/unimplemented_source_inventory.rs"
 
 [features]
 default = ["kvm", "smir-jit"]
-kvm = ["kvm-bindings", "kvm-ioctls", "zerocopy", "rax-core/kvm"]
+kvm = ["kvm-bindings", "kvm-ioctls", "zerocopy", "rax-core/kvm", "rax-devices/kvm"]
 hvf = ["rax-core/hvf"]
 trace = []
 debug = ["rax-memory/debug"]
@@ -350,13 +354,14 @@ all = "allow"
 
 [dependencies]
 rax-core = { workspace = true, features = ["cli"] }
+rax-devices.workspace = true
 rax-isa-ebpf.workspace = true
 rax-memory.workspace = true
 rax-model-ebpf.workspace = true
 rax-state.workspace = true
 
 # Pinned source-identity digest for configured raw images.
-sha2 = "=0.10.9"
+sha2.workspace = true
 clap.workspace = true
 linux-loader.workspace = true
 serde.workspace = true

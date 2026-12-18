@@ -12,8 +12,13 @@ includes the Arm implementation's system register bank and authentication keys.
 [`rax-memory`](../../crates/memory/src/lib.rs) uses core synchronization
 and errors. It implements atomic RAM access, code page tracking, fixed-width
 MMIO transformations, RISC-V atomic operations, reservation tracking and
-Windows backing allocation. The VM binds these to checkpoints and devices.
-Device callbacks remain in the bus.
+Windows backing allocation. It also checks guest memory capacity and computes
+the PC RAM ranges on either side of the device window.
+
+[`rax-devices`](../../crates/devices/src/lib.rs) owns [device models](devices.md)
+and bus callbacks. It uses `rax-core` for clocks and synchronization and
+`rax-memory` for fallback RAM transactions. The machine and VM depend on
+these models and own their wiring and checkpoint coordination.
 
 The [eBPF model](../../crates/isa/ebpf/model/src/lib.rs) supplies instruction
 decoding, disassembly, verifier rules, faults, platform bindings and call

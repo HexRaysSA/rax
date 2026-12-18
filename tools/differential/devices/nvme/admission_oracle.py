@@ -125,7 +125,7 @@ def main():
     parser.add_argument('--target-dir', type=Path)
     args = parser.parse_args()
     repo = args.repo.resolve()
-    if not (repo / 'src/devices/nvme.rs').is_file():
+    if not (repo / 'crates/devices/src/storage/nvme/mod.rs').is_file():
         raise ValueError('--repo must name a RAX checkout')
     out = args.work_dir.resolve()
     out.mkdir(parents=True, exist_ok=True)
@@ -148,10 +148,10 @@ def main():
     bound = {
         name: sha(repo / name)
         for name in [
-            'src/devices/nvme.rs',
-            'src/devices/nvme/nvm.rs',
-            'src/devices/nvme/prp.rs',
-            'src/devices/nvme/sgl.rs',
+            'crates/devices/src/storage/nvme/mod.rs',
+            'crates/devices/src/storage/nvme/nvm.rs',
+            'crates/devices/src/storage/nvme/prp.rs',
+            'crates/devices/src/storage/nvme/sgl.rs',
             'tests/suites/devices/nvme_prp.rs',
             'tests/suites/devices/nvme_admission.rs',
         ]

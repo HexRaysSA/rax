@@ -2,7 +2,9 @@
 
 pub mod atomic_ram;
 pub mod code_pages;
+pub mod layout;
 pub mod mmio;
+pub mod pc;
 pub mod reservations;
 pub mod riscv;
 #[cfg(windows)]

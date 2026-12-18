@@ -63,7 +63,9 @@ The [corpus manifest](../../tests/generated/manifest.toml) lists current command
 | `src/vm/memory/{atomic_ram,code_pages}.rs` | `crates/memory/src/{atomic_ram,code_pages}.rs` |
 | `src/vm/memory/reservation*.rs` and `write_watch*.rs` | `crates/memory/src/reservations/` with the publication test in `src/vm/memory/checkpoint.rs` |
 | `src/vm/memory/windows_backing.rs` and its tests | `crates/memory/src/windows_backing/` with the wrapper size test in `src/vm/memory.rs` |
-| `src/devices/bus/{rmw,shift,double_shift}.rs` | `crates/memory/src/mmio/` with bus integration tests in `src/devices/bus/rmw_tests.rs` |
+| `src/devices/bus/{rmw,shift,double_shift}.rs` | `crates/memory/src/mmio/` with tests in `crates/devices/src/interconnect/bus/rmw_tests.rs` |
+| `src/machine/pc/ram.rs` and guest sizing in `src/vm/memory.rs` | `crates/memory/src/{pc,layout}.rs` |
+| `src/devices/` | `crates/devices/src/<group>/` by [device category](../architecture/devices.md). Models with children use `<model>/mod.rs`. The original module re-exports the existing names. |
 | `src/isa/riscv/memory/atomic.rs` and memory result types | `crates/memory/src/riscv/` |
 | `src/vm/timing.rs`, `src/vm/timing/` | `crates/core/src/timing/` with tests under each owning module |
 | `src/vm/vcpu/state.rs` register files | `crates/state/src/{x86_64,hexagon,riscv}.rs` and `crates/state/src/arm/{aarch32,aarch64,cortex_m}.rs` |

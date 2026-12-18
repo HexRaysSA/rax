@@ -169,11 +169,11 @@ def main():
     root, out = args.repo.resolve(), args.work_dir.resolve()
     out.mkdir(parents=True, exist_ok=True)
     sources = [
-        f'src/devices/{name}{suffix}'
+        f'crates/devices/src/peripheral/{name}/{source}'
         for name in ['e1000', 'uhci', 'ac97']
-        for suffix in ['.rs', '/checkpoint.rs']
+        for source in ['mod.rs', 'checkpoint.rs']
     ] + [
-        'src/devices/checkpoint_wire.rs',
+        'crates/devices/src/support/checkpoint_wire.rs',
         'tests/suites/devices/pci_endpoint_checkpoint.rs',
         'tools/vm/checkpoint/pci_endpoint_guest.rs',
         'tools/vm/checkpoint/pci_endpoint_oracle.py',

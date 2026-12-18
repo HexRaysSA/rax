@@ -3,7 +3,7 @@ pub mod acpi;
 /// El-Torito (BIOS CD) boot support for legacy/real-mode boot (e.g. TempleOS).
 pub mod bios_boot;
 pub(crate) mod multiprocessor;
-pub(crate) mod ram;
+pub(crate) use rax_memory::pc as ram;
 #[cfg(any(target_arch = "x86", target_arch = "x86_64"))]
 mod native_imports {
     pub use linux_loader::cmdline::Cmdline;
