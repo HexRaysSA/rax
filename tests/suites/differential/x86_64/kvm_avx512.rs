@@ -47267,7 +47267,10 @@ fn avx512_kvm_profile_matrix_corpus() {
     assert_eq!(cases.len(), 114, "unexpected profile-matrix corpus size");
 
     let host = HostFeatures::detect();
-    let supported = cases.iter().filter(|case| host.supports(case.feat)).count();
+    let supported = cases
+        .iter()
+        .filter(|case| profile::supported(&host, case))
+        .count();
     let Some(tally) = run_corpus(&cases) else {
         return;
     };
@@ -47376,9 +47379,15 @@ fn avx512_kvm_generated_corpus() {
             );
         }
     }
+    let supported = cases
+        .iter()
+        .filter(|case| profile::supported(&host, case))
+        .count();
+    assert_eq!(tally.skipped_feature, cases.len() - supported);
+    assert_eq!(tally.compared + tally.approx, supported);
     let mut expected_mnemonics: BTreeMap<Feat, BTreeSet<String>> = BTreeMap::new();
     for case in &cases {
-        if host.supports(case.feat) && Feat::expanded_xeon().contains(&case.feat) {
+        if profile::supported(&host, case) && Feat::expanded_xeon().contains(&case.feat) {
             expected_mnemonics
                 .entry(case.feat)
                 .or_default()
