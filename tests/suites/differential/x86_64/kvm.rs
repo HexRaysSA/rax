@@ -10,6 +10,8 @@
 //! Robustness:
 //!  - If `/dev/kvm` cannot be opened/driven, every test self-skips (returns
 //!    without failing) so the suite is green in no-KVM environments.
+//!  - For optional instructions unavailable in guest CPUID, run the interpreter
+//!    through HLT and report the unsupported hardware comparison.
 //!  - Execution on both backends is bounded so a buggy case cannot hang.
 //!
 //! Initial state: long mode with identity-mapped paging. Real long mode requires
@@ -26,6 +28,8 @@ use rax::isa::x86_64::{X86_64Vcpu, flags};
 use rax::vm::vcpu::{Registers, Segment, SystemRegisters, VCpu, VcpuExit};
 use vm_memory::{Bytes, GuestAddress, GuestMemoryMmap};
 
+#[path = "kvm/features.rs"]
+mod features;
 #[path = "kvm/interrupts.rs"]
 mod interrupts;
 
@@ -91,6 +95,7 @@ struct FinalState {
     /// Ordered stream of port-output exits: (port, little-endian payload bytes).
     io_out: Vec<(u16, Vec<u8>)>,
     mmio_reads: Vec<(u64, usize)>,
+    missing_feature: Option<String>,
 }
 
 /// Observable, architecturally-defined RFLAGS status bits.
@@ -272,6 +277,7 @@ fn run_interpreter_with_sregs(
     vcpu.set_sregs(sregs)
         .map_err(|e| format!("set_sregs: {e:?}"))?;
 
+    let mut missing_feature = None;
     // Run to HLT, counting individual instructions via step().
     let mut io_out = Vec::new();
     let mut iters = 0u64;
@@ -279,6 +285,13 @@ fn run_interpreter_with_sregs(
         iters += 1;
         if iters > MAX_ITERS {
             return Err(format!("interpreter exceeded {MAX_ITERS} iterations"));
+        }
+        if missing_feature.is_none() {
+            let rip = vcpu.get_regs().map_err(|e| format!("read RIP: {e:?}"))?.rip;
+            if let Some(bytes) = code.get(rip.wrapping_sub(CODE_ADDR) as usize..) {
+                missing_feature =
+                    features::missing(bytes).map(|feature| format!("{feature} at {rip:#x}"));
+            }
         }
         match vcpu.step().map_err(|e| format!("step: {e:?}"))? {
             Some(VcpuExit::Hlt) => break,
@@ -309,6 +322,7 @@ fn run_interpreter_with_sregs(
         scratch,
         io_out,
         mmio_reads: Vec::new(),
+        missing_feature,
     })
 }
 
@@ -571,6 +585,7 @@ fn run_kvm_with_sregs(
         scratch,
         io_out,
         mmio_reads,
+        missing_feature: None,
     }))
 }
 
@@ -729,7 +744,18 @@ fn run_both_with_sregs(
     scratch_init: [u8; 64],
     sregs: &SystemRegisters,
 ) -> Option<(FinalState, FinalState)> {
-    // KVM first: if unavailable we skip without even bothering the interpreter.
+    if features::cpuid(0, 0).is_none() {
+        eprintln!("[skip] /dev/kvm unavailable");
+        return None;
+    }
+    let interp = match run_interpreter_with_sregs(code, &init, &scratch_init, sregs) {
+        Ok(s) => s,
+        Err(e) => panic!("interpreter backend failure: {e}"),
+    };
+    if let Some(reason) = &interp.missing_feature {
+        eprintln!("[skip] interpreter completed, KVM guest lacks {reason}");
+        return None;
+    }
     let kvm = match run_kvm_with_sregs(code, &init, &scratch_init, sregs) {
         Ok(Some(s)) => s,
         Ok(None) => {
@@ -737,10 +763,6 @@ fn run_both_with_sregs(
             return None;
         }
         Err(e) => panic!("KVM backend failure: {e}"),
-    };
-    let interp = match run_interpreter_with_sregs(code, &init, &scratch_init, sregs) {
-        Ok(s) => s,
-        Err(e) => panic!("interpreter backend failure: {e}"),
     };
     Some((interp, kvm))
 }
@@ -14797,32 +14819,6 @@ fn modern_flags_regs() -> Registers {
     r
 }
 
-// Read the same CPUID model installed by run_kvm_with_sregs. Nested KVM
-// can expose fewer features than the runner or the RAX CPU profile.
-fn kvm_cpuid(leaf: u32) -> Option<kvm_bindings::kvm_cpuid_entry2> {
-    let kvm = kvm_ioctls::Kvm::new().ok()?;
-    let entries = kvm
-        .get_supported_cpuid(kvm_bindings::KVM_MAX_CPUID_ENTRIES)
-        .expect("KVM_GET_SUPPORTED_CPUID");
-    entries
-        .as_slice()
-        .iter()
-        .find(|e| e.function == leaf && e.index == 0)
-        .copied()
-}
-
-fn kvm_feature(
-    name: &str,
-    leaf: u32,
-    available: impl FnOnce(kvm_bindings::kvm_cpuid_entry2) -> bool,
-) -> bool {
-    if kvm_cpuid(leaf).is_some_and(available) {
-        return true;
-    }
-    eprintln!("[skip] KVM guest lacks {name} (CPUID leaf {leaf:#x})");
-    false
-}
-
 #[test]
 fn cpuid_vendor_and_selected_feature_bits() {
     let mut code = load_rdi_data();
@@ -14854,8 +14850,8 @@ fn cpuid_vendor_and_selected_feature_bits() {
     let Some((interp, kvm)) = run_both(&code, r, zero_scratch()) else {
         return;
     };
-    let vendor = kvm_cpuid(0).expect("KVM vendor");
-    let features = kvm_cpuid(7).expect("KVM structured features");
+    let vendor = features::cpuid(0, 0).expect("KVM vendor");
+    let features = features::cpuid(7, 0).expect("KVM structured features");
     let expected = |vendor: [u32; 3], features: [u32; 3]| {
         let mut bytes = zero_scratch();
         for (i, word) in vendor.into_iter().chain([0]).chain(features).enumerate() {
@@ -15441,9 +15437,6 @@ fn mwait_after_monitor_touch_preserves_visible_state() {
 
 #[test]
 fn waitpkg_umonitor_preserves_visible_state() {
-    if !kvm_feature("WAITPKG", 7, |e| e.ecx & (1 << 5) != 0) {
-        return;
-    }
     let mut r = modern_flags_regs();
     r.rax = DATA_ADDR;
     r.rbx = 0x0123_4567_89AB_CDEF;
@@ -15457,9 +15450,6 @@ fn waitpkg_umonitor_preserves_visible_state() {
 
 #[test]
 fn waitpkg_umonitor_extended_register_forms_preserve_state() {
-    if !kvm_feature("WAITPKG", 7, |e| e.ecx & (1 << 5) != 0) {
-        return;
-    }
     let mut r = modern_flags_regs();
     r.r8 = DATA_ADDR;
     r.r15 = DATA_ADDR + 32;
@@ -15477,9 +15467,6 @@ fn waitpkg_umonitor_extended_register_forms_preserve_state() {
 
 #[test]
 fn waitpkg_umwait_zero_deadline_clears_status_flags() {
-    if !kvm_feature("WAITPKG", 7, |e| e.ecx & (1 << 5) != 0) {
-        return;
-    }
     let mut r = modern_flags_regs();
     r.rax = 0;
     r.rcx = 0;
@@ -15493,9 +15480,6 @@ fn waitpkg_umwait_zero_deadline_clears_status_flags() {
 
 #[test]
 fn waitpkg_umwait_extended_register_forms_zero_deadline() {
-    if !kvm_feature("WAITPKG", 7, |e| e.ecx & (1 << 5) != 0) {
-        return;
-    }
     let mut r = modern_flags_regs();
     r.rax = 0;
     r.rdx = 0;
@@ -15513,9 +15497,6 @@ fn waitpkg_umwait_extended_register_forms_zero_deadline() {
 
 #[test]
 fn waitpkg_tpause_zero_deadline_clears_status_flags() {
-    if !kvm_feature("WAITPKG", 7, |e| e.ecx & (1 << 5) != 0) {
-        return;
-    }
     let mut r = modern_flags_regs();
     r.rax = 0;
     r.rcx = 0;
@@ -15529,9 +15510,6 @@ fn waitpkg_tpause_zero_deadline_clears_status_flags() {
 
 #[test]
 fn waitpkg_tpause_extended_register_forms_zero_deadline() {
-    if !kvm_feature("WAITPKG", 7, |e| e.ecx & (1 << 5) != 0) {
-        return;
-    }
     let mut r = modern_flags_regs();
     r.rax = 0;
     r.rdx = 0;
@@ -15549,9 +15527,6 @@ fn waitpkg_tpause_extended_register_forms_zero_deadline() {
 
 #[test]
 fn waitpkg_control_one_zero_deadline_forms() {
-    if !kvm_feature("WAITPKG", 7, |e| e.ecx & (1 << 5) != 0) {
-        return;
-    }
     let mut r = modern_flags_regs();
     r.rax = 0;
     r.rcx = 1;
@@ -15755,9 +15730,6 @@ fn pkru_enable_prologue() -> Vec<u8> {
 
 #[test]
 fn pkru_write_read_roundtrip_preserves_flags() {
-    if !kvm_feature("PKU", 7, |e| e.ecx & (1 << 3) != 0) {
-        return;
-    }
     let pkru = 0x5555_5550u32;
 
     let mut code = pkru_enable_prologue();
@@ -15782,9 +15754,6 @@ fn pkru_write_read_roundtrip_preserves_flags() {
 
 #[test]
 fn pkru_multiple_writes_last_value_visible() {
-    if !kvm_feature("PKU", 7, |e| e.ecx & (1 << 3) != 0) {
-        return;
-    }
     let first = 0xAAAA_AAA0u32;
     let second = 0xCAFE_BAB0u32;
 
@@ -16417,11 +16386,6 @@ fn rdtscp_zero_extends_outputs_and_preserves_flags() {
 
 #[test]
 fn rdpmc_zero_extends_outputs_and_preserves_flags() {
-    if !kvm_feature("PMU counter 0", 0xa, |e| {
-        e.eax & 0xff != 0 && e.eax & 0xff00 != 0
-    }) {
-        return;
-    }
     let mut r = modern_flags_regs();
     r.rax = 0xFFFF_FFFF_FFFF_FFFF;
     r.rcx = 0;
