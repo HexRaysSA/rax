@@ -2,7 +2,17 @@
 //! roots keep separate read-only integration coverage. No system key is changed.
 use super::{Hkey, OwnedKey, RegOpenKeyExW, io, null_mut};
 use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::{Mutex, MutexGuard};
 use std::time::{SystemTime, UNIX_EPOCH};
+
+// The primary-hive comparison reads HKCU twice. Serialize just changes to
+// its immediate children against that observation, leaving fixture subtrees
+// free to populate, open and enumerate concurrently.
+pub(super) fn lock_hkcu_children() -> MutexGuard<'static, ()> {
+    static CHILDREN: Mutex<()> = Mutex::new(());
+    // An assertion failure in a reader must not prevent fixture cleanup.
+    CHILDREN.lock().unwrap_or_else(|error| error.into_inner())
+}
 
 const CURRENT_USER: Hkey = (-2_147_483_647isize) as Hkey;
 static NEXT: AtomicU64 = AtomicU64::new(0);
@@ -102,7 +112,10 @@ impl Tree {
             .encode_utf16()
             .chain(Some(0))
             .collect();
-            let (root, disposition) = create(CURRENT_USER, &name)?;
+            let (root, disposition) = {
+                let _guard = lock_hkcu_children();
+                create(CURRENT_USER, &name)?
+            };
             if disposition != 1 {
                 // Existing keys are never written or selected for cleanup.
                 drop(root);
@@ -171,6 +184,7 @@ impl Tree {
 
 impl Drop for Tree {
     fn drop(&mut self) {
+        let _guard = lock_hkcu_children();
         drop(self.root.take());
         // SAFETY: disposition REG_CREATED_NEW_KEY established this exact
         // unique leaf as test-owned before any fixture mutation. Cleanup never

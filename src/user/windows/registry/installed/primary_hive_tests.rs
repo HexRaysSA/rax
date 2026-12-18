@@ -55,10 +55,13 @@ fn installed_primary_hive_capture_matches_native_header_values_and_canonical_ali
     let subject = catalog.primary_subject().unwrap();
     let fixed = user_hive_path(&subject.user).unwrap();
     let native = open(&subject.user, &fixed).unwrap();
+    let registry = registry();
+    let guard = super::super::native_fixture::lock_hkcu_children();
     let metadata = info(&native).unwrap();
     let raw = values(&native, &metadata, super::super::super::MAX_TOTAL_BYTES).unwrap();
     let canonical = canonical_name(&native).unwrap();
-    let selected = capture(registry(), &subject.user).unwrap();
+    let selected = capture(registry, &subject.user).unwrap();
+    drop(guard);
     let primary = selected.key(&fixed).unwrap();
     let alias = selected.key(&canonical).unwrap();
     assert!(std::sync::Arc::ptr_eq(&primary, &alias));
