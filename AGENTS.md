@@ -138,10 +138,12 @@ Use this loop:
 3. Inspect the current worktree; never rely only on earlier conversation state.
 4. Search definitions, call sites, exhaustive matches, tests, feature gates, and
    source-path coupling with `rg` and `rg --files`.
-5. Build a change-surface map across execution planes.
+5. Locate and read all documentation associated with the task (section 15).
+   Include it in the change-surface map alongside affected execution planes.
 6. Capture baseline behavior for a bug or behavior change.
 7. Plan implementation and validation together.
-8. Make the smallest complete semantic change.
+8. Make the smallest complete semantic change and immediately update every
+   affected document as part of that change.
 9. Add strategic tests in the same change.
 10. Run targeted checks, then the broadest relevant gates.
 11. Review the final diff adversarially.
@@ -1262,7 +1264,20 @@ Do not cite a document merely because its filename looks relevant. Verify the
 claim in the document. Do not fabricate a section number, DOI, revision, command,
 or generator lineage.
 
-Update documentation when changing:
+### Mandatory documentation updates
+
+**Every agent MUST, without exception, locate and read the documentation
+associated with its task before making any change. Whenever an agent changes
+anything covered by that documentation, it MUST immediately update every
+affected document in the same change.** Never defer updates to a later task,
+commit, or review.
+
+Follow links from the root README and search the entire repository for
+related terms, symbols, paths, commands, and previous names. Check subsystem
+READMEs, guides, references, examples, inventories, and inline API documentation.
+Repeat the search whenever the scope expands.
+
+The rule applies to all changes, including changes to the following areas.
 
 - public behavior or CLI examples;
 - module ownership/path;
@@ -1313,7 +1328,8 @@ on intent or earlier output.
   implementation with itself?
 - Did formatting/generation touch user-owned files?
 - Does another execution plane still implement the old behavior?
-- Did documentation or an inventory become stale?
+- Which documents did I locate for each change, and did I verify every
+  affected description, example, link, and inventory against the final state?
 
 ### 17.2 Quality Gates
 
