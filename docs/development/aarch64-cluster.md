@@ -112,7 +112,7 @@ independent ICC/redistributor/timer state, masked WFI and active-SPI conservatio
 Mixed-width cases execute ARM HVC and Thumb secondary instructions. Internal
 unit tests cover graph publication, IRQ handle retention and framed admission.
 
-`tools/checkpoint/aarch64_cluster_oracle.py` assembles the same guest for QEMU and
+`tools/vm/checkpoint/aarch64_cluster_oracle.py` assembles the same guest for QEMU and
 the real RAX CLI with 1, 2 and 4 CPUs. It checks secondary context IDs, per-PE
 priority masks, SGI delivery and EOI, WFI and CPU_OFF. The 2/4-CPU runs also save
 and resume in a new process after the source kernel path is removed. This is

@@ -1,6 +1,6 @@
 //! The generated Darwin tables are what their generators produce from the
-//! vendored sources: `tools/darwin/gen_abi.py --check`,
-//! `tools/darwin/gen_mig.py --check`, and `tools/darwin/gen_sysctl.py
+//! vendored sources: `tools/user/darwin/gen_abi.py --check`,
+//! `tools/user/darwin/gen_mig.py --check`, and `tools/user/darwin/gen_sysctl.py
 //! --check` regenerate in memory and compare.
 
 use std::path::PathBuf;
@@ -22,7 +22,7 @@ fn check(script: &str, needs_mig: bool) {
         return;
     }
     let out = Command::new("python3")
-        .arg(root.join("tools/darwin").join(script))
+        .arg(root.join("tools/user/darwin").join(script))
         .arg("--check")
         .output()
         .expect("run generator");

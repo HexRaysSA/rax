@@ -1,5 +1,5 @@
 /* Characterize quiescent THREAD_BASIC_INFO after a per-thread suspension.
- * Build tools/darwin/thread_suspend_state_probe.c and sign with
+ * Build tools/user/darwin/thread_suspend_state_probe.c and sign with
  * tests/fixtures/user/darwin/src/ptrace_get_task_allow.plist.
  * The main thread publishes readiness before suspension, then remains alive
  * behind a finish gate. A bounded poll permits the asynchronous APC to park.

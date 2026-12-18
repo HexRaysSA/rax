@@ -15,7 +15,7 @@ activate the dormant AArch32, Thumb, or system-register suites.
 - `sve2_sweep.rs`: SVE2 and SVE2.1 encodings.
 
 `cortex_m/thumb_oracle.json` holds the Cortex-M4 differential corpus that
-`tools/cortex-m-diff/qemu_oracle.py` generates from QEMU; the library unit
+`tools/differential/isa/arm/cortex_m/qemu_oracle.py` generates from QEMU; the library unit
 tests of `src/backend/emulator/cortex_m_oracle_tests.rs` include it.
 
 `x86_64/inventories/` contains include-only instruction inventories used by
@@ -32,14 +32,14 @@ verdicts on every RFC 9669 encoding partition with each disagreement and its
 reason (`linux_kernel_admission_le.txt`, `linux_kernel_admission_be.txt`), and
 digests of the pinned Anza interpreter's SBPF outcomes (`anza_sbpf.txt`). Their case streams are generated
 deterministically by `tests/support/ebpf_rfc_oracle.rs` and
-`tests/support/ebpf_sbpf_oracle.rs`; `tools/ebpf-conformance/run.py` and
-`tools/ebpf-reference/run.py` regenerate them from the live oracles.
+`tests/support/ebpf_sbpf_oracle.rs`; `tools/verification/ebpf/conformance/run.py` and
+`tools/verification/ebpf/reference/run.py` regenerate them from the live oracles.
 
 `manifest.toml` records the provenance that can be established from tracked
 files. A field set to `"unknown"` means the repository does not currently
 contain enough information to reproduce it exactly.
 
 The historical structure generator is retained as
-`tools/testgen/arm_structure.py`. It is not
+`tools/generators/testgen/arm_structure.py`. It is not
 a complete regeneration entry point because its required `structure.json`
 input is absent.

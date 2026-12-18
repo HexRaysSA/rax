@@ -2,7 +2,7 @@
 //! machine parameters a Darwin process observes.
 //!
 //! [`tables`] is generated from the vendored XNU 12377.121.6 sources by
-//! `tools/darwin/gen_abi.py`; the rest of this module describes how a
+//! `tools/user/darwin/gen_abi.py`; the rest of this module describes how a
 //! machine's registers carry a call (`bsd/dev/{arm,i386}/systemcalls.c`,
 //! `osfmk/arm64/sleh.c`, `osfmk/x86_64/idt64.s`).
 

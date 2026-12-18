@@ -30,7 +30,7 @@ gaps, and additional (mostly optional) extensions.
 - **Verification**: 29 scalar + 32 vector differential suites
   (`tests/suites/differential/riscv/scalar.rs`,
   `tests/suites/differential/riscv/vector.rs`) + ~45 lib unit tests, all green. Oracles:
-  `tools/riscv-diff/{oracle,voracle}.c` (static RV64 ELF run under qemu-user;
+  `tools/differential/isa/riscv/{oracle,voracle}.c` (static RV64 ELF run under qemu-user;
   SIGTRAP handler captures the register/vector frame).
 
 ---

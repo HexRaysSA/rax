@@ -842,7 +842,7 @@ fn alu_reply_width_and_every_publication_failure_stop_before_another_commit() {
     }
 }
 
-#[path = "../../../../tools/hvf/mmio_alu_compare.rs"]
+#[path = "../../../../tools/backend/hvf/mmio_alu_compare.rs"]
 mod oracle;
 
 #[test]

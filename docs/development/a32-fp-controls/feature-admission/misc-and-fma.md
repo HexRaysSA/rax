@@ -89,7 +89,7 @@ zero value is an initialized sentinel, distinguished by `mvfr2_undefined=1`.
 Reproduce with a fresh output directory and an explicitly selected scratch root:
 
 ```sh
-TMPDIR=/path/to/scratch python3 -B tools/execution/a32_misc_admission_oracle.py \
+TMPDIR=/path/to/scratch python3 -B tools/vm/execution/a32_misc_admission_oracle.py \
   --output /path/to/fresh-observations \
   --llvm-mc /path/to/llvm-mc --ld /path/to/ld.lld \
   --qemu /path/to/qemu-system-arm

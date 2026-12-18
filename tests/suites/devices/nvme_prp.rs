@@ -419,7 +419,7 @@ fn shared_completion_queue_preserves_the_actual_submitting_queue_id() {
 }
 
 /// Replay actual independent guest bytes through this same production device.
-/// Invoked by tools/nvme-diff/prp_compare.rs;ordinary tests need no external files.
+/// Invoked by tools/differential/devices/nvme/prp_compare.rs;ordinary tests need no external files.
 #[allow(dead_code)]
 pub fn compare_reference(directory: &std::path::Path) -> (usize, usize, usize) {
     fn word(bytes: &[u8], at: usize) -> u32 {

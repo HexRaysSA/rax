@@ -105,8 +105,8 @@ Its guard tests reject changed source, scope, primary evidence and oracle
 results. Run the checks from the repository root:
 
 ```sh
-python3 -B tools/testgen/a64_sysreg_expectations.py
-python3 -B -m unittest discover -s tools/testgen -p test_a64_sysreg_expectations.py -v
+python3 -B tools/generators/testgen/a64_sysreg_expectations.py
+python3 -B -m unittest discover -s tools/generators/testgen -p test_a64_sysreg_expectations.py -v
 ```
 
 Use `--write` on the correction tool to refresh those two qualified expectations.

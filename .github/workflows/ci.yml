@@ -99,7 +99,7 @@ jobs:
           cargo test --locked --no-default-features --features x86_64-suite,smir-jit,debug --test hvf_guest_translation --test hvf_mmio -- --test-threads=1
       - name: Independent two-CPU QEMU memory reference
         run: |
-          python3 -B tools/execution/x86_debug_memory_oracle.py \
+          python3 -B tools/vm/execution/x86_debug_memory_oracle.py \
             --work-dir "$RUNNER_TEMP/rax-debug-memory-reference" \
             --scratch-dir "$RUNNER_TEMP/rax-debug-memory-scratch" \
             --llvm-bin /usr/bin --gdb gdb

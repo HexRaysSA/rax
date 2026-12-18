@@ -10,7 +10,7 @@ defines a bit set in both returned masks as mandatory one. It says an
 incompatible write may fail. That does not establish the effective value
 after an accepted write.
 
-The [probe](../../../tools/hvf/intel_vmcs_native.c) now records six ordered
+The [probe](../../../tools/backend/hvf/intel_vmcs_native.c) now records six ordered
 write/readback operations on its unentered vCPU, after its existing field/MSR
 observations. It destroys that vCPU and VM afterward. It executes no guest
 instruction and does not modify RAX's CPU-transfer implementation.

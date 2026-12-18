@@ -2,9 +2,9 @@
 use super::*;
 use packed_multiply::bytes;
 
-#[path = "../../../../tools/hvf/intel_mmio_packed_narrow.rs"]
+#[path = "../../../../tools/backend/hvf/intel_mmio_packed_narrow.rs"]
 mod packed_narrow;
-#[path = "../../../../tools/hvf/intel_mmio_packed_vectors.rs"]
+#[path = "../../../../tools/backend/hvf/intel_mmio_packed_vectors.rs"]
 mod packed_vectors;
 
 #[test]

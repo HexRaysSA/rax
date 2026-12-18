@@ -1,6 +1,6 @@
 //! Differential tests for the RAX AArch32 user CPU and interpreter against
 //! `qemu-arm` (Cortex-A15 user mode), covering ARM and both Thumb widths.
-//! The reference harness is `tools/arm-diff/oracle-a32.c`, built on demand into a
+//! The reference harness is `tools/differential/isa/arm/oracle-a32.c`, built on demand into a
 //! static 32-bit ARM ELF. This mirrors `tests/suites/differential/arm/aarch64.rs` (the AArch64 harness).
 //!
 //! Both engines run the same instruction and input. The tests compare R0..R14,
@@ -23,7 +23,7 @@ use rax::user::cpu::arm::{A32Exit, A32UserCpu};
 use rax::user::mm::{AddressSpace, Mapping, Perms, SpaceConfig};
 
 // ---------------------------------------------------------------------------
-// Wire format -- must match tools/arm-diff/oracle-a32.c byte for byte.
+// Wire format -- must match tools/differential/isa/arm/oracle-a32.c byte for byte.
 // ---------------------------------------------------------------------------
 
 #[repr(C)]
@@ -120,7 +120,10 @@ fn oracle_path() -> Option<&'static Path> {
             std::fs::create_dir_all(output_dir).expect("create AArch32 oracle build directory");
             let binary = output_dir.join(format!("oracle-a32-{}", std::process::id()));
             let status = Command::new("bash")
-                .arg(Path::new(env!("CARGO_MANIFEST_DIR")).join("tools/arm-diff/build-a32.sh"))
+                .arg(
+                    Path::new(env!("CARGO_MANIFEST_DIR"))
+                        .join("tools/differential/isa/arm/build-a32.sh"),
+                )
                 .arg(&binary)
                 .stdout(Stdio::null())
                 .status()

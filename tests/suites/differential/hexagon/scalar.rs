@@ -3,7 +3,7 @@
 //! The rax software interpreter (`src/isa/hexagon/`) is checked
 //! against a hardware-semantics reference produced by executing each instruction
 //! packet under `qemu-hexagon` (user mode). The reference harness is
-//! `tools/hexagon-diff/oracle.s`, assembled+linked on demand into a static
+//! `tools/differential/isa/hexagon/oracle.s`, assembled+linked on demand into a static
 //! Hexagon ELF.
 //!
 //! For each `(packet, initial architectural state)` pair we:
@@ -33,7 +33,7 @@ use rax::isa::hexagon::HexagonVcpu;
 use rax::vm::vcpu::{CpuState, HexagonRegisters, VCpu, VcpuExit};
 
 // ---------------------------------------------------------------------------
-// Wire format -- must match tools/hexagon-diff/gen_oracle.py byte for byte.
+// Wire format -- must match tools/differential/isa/hexagon/gen_oracle.py byte for byte.
 // HexState is 44 little-endian u32 (176 bytes).
 // ---------------------------------------------------------------------------
 
@@ -681,7 +681,7 @@ fn diff_packets() {
 }
 
 // ---------------------------------------------------------------------------
-// Spec corpus survey: read tools/hexagon-diff/cases.txt (generated from the
+// Spec corpus survey: read tools/differential/isa/hexagon/cases.txt (generated from the
 // Hexagon spec) and categorise every register-only instruction as
 //   ok        -- rax matches the oracle on all inputs,
 //   diverged  -- rax executes but disagrees (an interpreter bug),
@@ -691,7 +691,8 @@ fn diff_packets() {
 // ---------------------------------------------------------------------------
 
 fn read_corpus() -> Vec<(String, String, Vec<u32>)> {
-    let path = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("tools/hexagon-diff/cases.txt");
+    let path =
+        PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("tools/differential/isa/hexagon/cases.txt");
     let text = std::fs::read_to_string(&path).expect("read Hexagon corpus");
     let mut out = Vec::new();
     for (i, line) in text.lines().enumerate() {

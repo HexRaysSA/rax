@@ -186,7 +186,7 @@ Verify these facts when changing their owning files:
   and after each move.
 - The workspace default member is the root package. A root `cargo test` does
   not establish C API coverage.
-- `guests/microkernel` and `tools/asl-parser/asl-parser-rs` are standalone,
+- `guests/microkernel` and `tools/generators/arm/asl-parser/asl-parser-rs` are standalone,
   workspace-excluded packages with independent build requirements.
 - `autotests = false`; every integration-test binary must be declared with a
   `[[test]]` entry in `Cargo.toml`.
@@ -891,7 +891,7 @@ Classify a file before editing it.
 ### 10.1 Generated implementation
 
 `src/isa/hexagon/generated/opcodes.rs` is generated. Change its owning
-generator/table under `tools/hexagon/`, regenerate, and review the semantic
+generator/table under `tools/generators/hexagon/`, regenerate, and review the semantic
 diff. Do not hand-edit or split the generated file.
 
 ### 10.2 Generated test data
@@ -1014,11 +1014,11 @@ Use the strongest independent oracle available:
 - RISC-V and Hexagon: QEMU/toolchain oracle plus the relevant ISA manual.
 - eBPF and Solana SBPF: the Linux kernel through `BPF_PROG_TEST_RUN` (arm64
   JIT little-endian, s390x interpreter big-endian) and the eBPF Foundation
-  `bpf_conformance` suite (`tools/ebpf-conformance/run.py`); the pinned Anza
-  `solana-sbpf` interpreter and verifier (`tools/ebpf-reference/run.py`); and
+  `bpf_conformance` suite (`tools/verification/ebpf/conformance/run.py`); the pinned Anza
+  `solana-sbpf` interpreter and verifier (`tools/verification/ebpf/reference/run.py`); and
   LLVM MC (`llvm-mc -triple=bpfel` / `bpfeb`) for encoding. Their results are
   checked in under `tests/generated/ebpf/` and replayed by `ebpf_diff`. The
-  Kani proofs in `tools/ebpf-formal/run.py` check, over all field, register,
+  Kani proofs in `tools/verification/ebpf/formal/run.py` check, over all field, register,
   and memory values, RFC 9669 admission and direct execution of every opcode
   against an independent specification, and SBPF admission of every opcode
   against the pinned Anza verifier source. Its SMIR and SBPF-execution
@@ -1051,7 +1051,7 @@ changes.
 | AArch64/AArch32 semantics | `arm`, `arm_vfp_a32` as applicable | `arm_diff`, `arm_diff32` with native/QEMU oracle |
 | RISC-V | `riscv_smir_lift`, affected library tests | `riscv_diff`, `riscv_vector`, `riscv_smir_x86_jit`, `riscv_smir_aarch64_jit`, `riscv_boot` |
 | Hexagon | `hexagon_smir_lift`, affected library tests | `hexagon_diff`, `hexagon_cf_diff`, `hexagon_float_diff`, `hexagon_mem_diff`, `hexagon_hvx_diff`, `hexagon_hvx_mem_diff` |
-| eBPF / Solana SBPF | `ebpf_smir_lift`, `ebpf_diff`, affected library tests | `isa_oracle`, `python3 tools/ebpf-conformance/run.py`, `python3 tools/ebpf-reference/run.py`, `python3 tools/ebpf-formal/run.py --harness <opcode>` |
+| eBPF / Solana SBPF | `ebpf_smir_lift`, `ebpf_diff`, affected library tests | `isa_oracle`, `python3 tools/verification/ebpf/conformance/run.py`, `python3 tools/verification/ebpf/reference/run.py`, `python3 tools/verification/ebpf/formal/run.py --harness <opcode>` |
 | KVM backend | `kvm_minimal` | `differential`, `diff_fuzz`, release build on Linux x86-64 with `/dev/kvm` |
 | PC/machine boot | `realmode_boot` or owning machine target | `microkernel_multiarch`, relevant boot fixture |
 | Linux user mode | `user_linux`, library `user::` tests | `user_linux -- --ignored` with `RAX_USER_DOCKER_ORACLE=1`; the x86-64 user-mode tests on an x86-64 host for JIT invalidation |
@@ -1174,7 +1174,7 @@ MICROKERNEL_REQUIRE=1 cargo test --no-default-features --test microkernel_multia
 ASL parser:
 
 ```bash
-cargo test --manifest-path tools/asl-parser/asl-parser-rs/Cargo.toml
+cargo test --manifest-path tools/generators/arm/asl-parser/asl-parser-rs/Cargo.toml
 ```
 
 Root `cargo test` does not substitute for these.

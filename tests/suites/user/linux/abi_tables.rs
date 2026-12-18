@@ -1,7 +1,7 @@
 //! The generated Linux tables agree with the vendored UAPI headers.
 //!
 //! `src/user/linux/abi/{syscalls,errno_table}.rs` are produced by
-//! `tools/linux/gen_syscalls.py`; this test re-derives both from
+//! `tools/user/linux/gen_syscalls.py`; this test re-derives both from
 //! `docs/specifications/linux/uapi-6.19` independently, so a hand edit or a
 //! stale regeneration fails here.
 

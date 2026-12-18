@@ -12,7 +12,7 @@
 //!
 //! Request layouts follow the MIG-generated headers for the vendored
 //! definitions (`mig -header` over the `.defs` files listed in
-//! `tools/darwin/gen_mig.py`); offsets below count from the start of the
+//! `tools/user/darwin/gen_mig.py`); offsets below count from the start of the
 //! message, header included.
 
 pub mod clock;

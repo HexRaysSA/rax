@@ -1,6 +1,6 @@
 /* Native probe for the signal carried across PT_DETACH and PT_CONTINUE.
  * Compile with: clang -O1 -Wall -Wno-deprecated-declarations
- *   tools/darwin/ptrace_detach_probe.c -o /tmp/ptrace-detach-probe
+ *   tools/user/darwin/ptrace_detach_probe.c -o /tmp/ptrace-detach-probe
  * Run as: /tmp/ptrace-detach-probe detach|continue 0|usr1|usr2 [trap|usr1]
  */
 #include <errno.h>

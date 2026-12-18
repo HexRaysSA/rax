@@ -29,9 +29,9 @@ target/
 
 .DS_Store
 
-/tools/asl-parser/asl
-/tools/asl-parser/asl-parsed
-/tools/asl-parser/xml
+/tools/generators/arm/asl-parser/asl
+/tools/generators/arm/asl-parser/asl-parsed
+/tools/generators/arm/asl-parser/xml
 
 __pycache__/
 .idea/

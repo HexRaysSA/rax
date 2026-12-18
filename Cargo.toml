@@ -6,7 +6,7 @@ default-members = ["."]
 # scripts) and must NOT be pulled into this workspace.
 exclude = [
     "guests/microkernel",
-    "tools/asl-parser/asl-parser-rs",
+    "tools/generators/arm/asl-parser/asl-parser-rs",
     "_ref",
     "vendor/vm-memory",
 ]

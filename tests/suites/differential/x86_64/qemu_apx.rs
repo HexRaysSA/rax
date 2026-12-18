@@ -1121,7 +1121,7 @@ fn write_cases_asm(build_dir: &Path, llvm_mc: &Path, cases: &[DiffCase]) -> Opti
 fn oracle_path(llvm_mc: &Path, cases: &[DiffCase]) -> Option<PathBuf> {
     let cc = cc_path()?;
     let root = PathBuf::from(env!("CARGO_MANIFEST_DIR"));
-    let src = root.join("tools/x86_64-apx-map4-diff/oracle.c");
+    let src = root.join("tools/differential/isa/x86_64/apx_map4/oracle.c");
     let build_dir = root.join("target/x86_64-apx-map4-diff");
     let oracle = build_dir.join("oracle");
     std::fs::create_dir_all(&build_dir).ok()?;

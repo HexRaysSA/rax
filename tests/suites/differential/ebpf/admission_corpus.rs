@@ -7,7 +7,7 @@
 //! the verifier refuses by policy, and Linux extensions that postdate RFC
 //! 9669. The decoder's verdict vector is pinned by digest, so a decoder
 //! change cannot silently alter admission; rerun the campaign with
-//! `tools/ebpf-conformance/run.py admission-le|admission-be`.
+//! `tools/verification/ebpf/conformance/run.py admission-le|admission-be`.
 
 use rax::smir::ir::types::Endian;
 

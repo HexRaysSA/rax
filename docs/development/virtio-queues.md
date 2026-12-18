@@ -92,7 +92,7 @@ baseline implementation fails all 22 regressions. The final tests include
 metadata, negotiation, DMA failures, media preservation and publication order.
 The target is registered in core CI and the scheduled backend/device shard.
 
-`tools/virtio-diff/indirect_oracle.py` builds bare-metal AArch64 guests, executes
+`tools/differential/devices/virtio/indirect_oracle.py` builds bare-metal AArch64 guests, executes
 real MMIO negotiations and queues under QEMU TCG, and retains each input, ELF,
 raw serial frame and disk image. The product comparator compiles the current
 owning modules; the linked RAX library supplies the existing bus interface.

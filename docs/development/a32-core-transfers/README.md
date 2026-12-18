@@ -54,7 +54,7 @@ The instruction word and execution state identify every record. The retained
 The portable reproducer independently regenerated the identical 60480 bytes.
 
 ```sh
-python3 -B tools/execution/a32_core_transfer_oracle.py \
+python3 -B tools/vm/execution/a32_core_transfer_oracle.py \
   --output /path/to/fresh-observations \
   --llvm-mc /path/to/llvm-mc --ld /path/to/ld.lld \
   --qemu /path/to/qemu-system-arm

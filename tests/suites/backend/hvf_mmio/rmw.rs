@@ -1,7 +1,7 @@
 use super::*;
 use devices::bus::MmioRmwOp;
 
-#[path = "../../../../tools/hvf/mmio_rmw_compare.rs"]
+#[path = "../../../../tools/backend/hvf/mmio_rmw_compare.rs"]
 mod reference;
 
 #[test]

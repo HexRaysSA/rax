@@ -56,7 +56,7 @@ adapter and require their separate owner/native startup controls. All four
 complete companion binaries also pass: 11 control, 18 memory, 55 MMIO and
 14 owner tests, with no failures, ignores or filters.
 
-The [native consumer](../../../tools/hvf/intel_mmio_native_guest.rs) now registers
+The [native consumer](../../../tools/backend/hvf/intel_mmio_native_guest.rs) now registers
 146 cases. Existing RAM/MMIO/PAT/reserved-MSR cases retain identifiers 0-129.
 The added guest programs execute CPL0 MSRs, ordered xAPIC MMIO and actual IRQ
 handlers, with this inventory:

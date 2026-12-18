@@ -26,7 +26,7 @@ separate admission/footprint and native permission controls cover them.
 On native Linux x86-64 with accessible `/dev/kvm`, GCC and LLVM tools:
 
 ```sh
-python3 tools/hvf/mmio_double_shift_oracle.py \
+python3 tools/backend/hvf/mmio_double_shift_oracle.py \
   --repo "$PWD" --out /tmp/rax-double-shift-reference-new \
   --llvm-bin /usr/local/bin
 ```

@@ -1,6 +1,6 @@
 use super::*;
 
-#[path = "../../../../tools/hvf/mmio_rmw_compare.rs"]
+#[path = "../../../../tools/backend/hvf/mmio_rmw_compare.rs"]
 mod reference;
 
 fn code(size: u8, source: u8, cl: bool, count: u8, right: bool) -> Vec<u8> {

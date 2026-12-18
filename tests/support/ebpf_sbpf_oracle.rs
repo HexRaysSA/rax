@@ -1,4 +1,4 @@
-//! Solana SBPF oracle support shared by `tools/ebpf-reference`, which runs
+//! Solana SBPF oracle support shared by `tools/verification/ebpf/reference`, which runs
 //! the pinned Anza interpreter, and the engine `ebpf_diff` corpus replay.
 //!
 //! It defines the deterministic case streams, the rax execution planes (the

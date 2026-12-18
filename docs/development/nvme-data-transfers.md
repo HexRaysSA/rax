@@ -156,7 +156,7 @@ maximum queue request. Separate tests retain each invalid-input regression.
 Each reference tool requires QEMU, LLVM and an already built RAX library:
 
 ```sh
-python3 tools/nvme-diff/admission_oracle.py --repo . \
+python3 tools/differential/devices/nvme/admission_oracle.py --repo . \
     --work-dir /path/to/empty/evidence --llvm-bin /path/to/llvm/bin \
     --target-dir /path/to/built/cargo-target
 ```
@@ -236,7 +236,7 @@ advertised, and no separate deallocation-error bitmap is introduced.
 The command reference tool uses the same options as the other probes:
 
 ```sh
-python3 tools/nvme-diff/commands_oracle.py --repo . \
+python3 tools/differential/devices/nvme/commands_oracle.py --repo . \
     --work-dir /path/to/empty/evidence --llvm-bin /path/to/llvm/bin \
     --target-dir /path/to/built/cargo-target
 ```

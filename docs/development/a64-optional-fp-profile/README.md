@@ -16,7 +16,7 @@ uses ID_AA64ISAR0_EL1.DP[47:44], also declared in the existing
 BF16 level two additionally requires behavior not represented by the BF16 flag.
 
 The existing opcodesDB file is a secondary encoding index with an unknown
-upstream revision. `tools/execution/a64_optional_fp_profile.py` requires its
+upstream revision. `tools/vm/execution/a64_optional_fp_profile.py` requires its
 exact SHA-256 and deterministically produces the 34 descriptions in
 `encodings.json` and the Rust table. The index is not an independent semantic
 oracle. All 34 descriptions have an LLVM-decoded witness accepted by QEMU's

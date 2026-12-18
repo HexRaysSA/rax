@@ -82,7 +82,7 @@ To regenerate the sparse patch from this exact combined working source, use a
 new output directory:
 
 ```sh
-PYTHONDONTWRITEBYTECODE=1 python3 tools/hvf/build_native_candidate.py \
+PYTHONDONTWRITEBYTECODE=1 python3 tools/backend/hvf/build_native_candidate.py \
   --repo . --base-ref 00ac46faf5298bb1f299089892e02aa4efd753d2 \
   --expected-target-digest b82dd8663a3a754eea05a7d987e8aba569fb17cfb48d5932d22eb8f198093893 \
   --output /tmp/rax-native-candidate-new

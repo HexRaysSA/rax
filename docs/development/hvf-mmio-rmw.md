@@ -40,7 +40,7 @@ operations or a representation of every backend's in-flight state.
 
 ## Independent regression corpus
 
-`tools/hvf/mmio_rmw_oracle.py` executes 9,320 actual CPL0 long-mode instructions
+`tools/backend/hvf/mmio_rmw_oracle.py` executes 9,320 actual CPL0 long-mode instructions
 under QEMU 11.1.2 TCG. The corpus has 9,176 unique inputs: the repeated inputs
 retain RDI's simultaneous address-base/bit-source alias. It covers all 16 GPR
 fields, high-byte aliases, the represented widths, LOCK presence/absence,
@@ -62,7 +62,7 @@ refuses to overwrite an existing fixture.
 
 ```sh
 cargo +stable build --locked --no-default-features --features x86_64-suite,smir-jit,hvf,debug --lib
-python3 tools/hvf/mmio_rmw_oracle.py \
+python3 tools/backend/hvf/mmio_rmw_oracle.py \
     --out /tmp/rax-hvf-rmw-new-run \
     --llvm-bin /path/to/llvm/bin \
     --qemu /path/to/qemu-system-x86_64 \

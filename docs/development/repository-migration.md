@@ -15,6 +15,43 @@ checks. No source or guest paths move in this step.
 | `scripts/pgo-build.sh`, `tools/build-busybox-initrd.sh` | `tools/build/` |
 | `rax.entitlements` | `tools/build/macos/rax.entitlements` |
 
+## Developer tools
+
+Paths in this table are relative to [tools](../../tools/). Existing generated
+file headers, recorded command transcripts and source hashes identify the
+original inputs. Use this table to locate the corresponding generator today.
+The [corpus manifest](../../tests/generated/manifest.toml) lists current commands.
+
+| Original | Current |
+|---|---|
+| `ahci-diff/` | `differential/devices/ahci/` |
+| `arm-diff/` | `differential/isa/arm/` |
+| `asl-parser/` | `generators/arm/asl-parser/` |
+| `checkpoint/` | `vm/checkpoint/` |
+| `cortex-m-diff/` | `differential/isa/arm/cortex_m/` |
+| `darwin/` | `user/darwin/` |
+| `ebpf-conformance/` | `verification/ebpf/conformance/` |
+| `ebpf-formal/` | `verification/ebpf/formal/` |
+| `ebpf-reference/` | `verification/ebpf/reference/` |
+| `evidence/` | `vm/evidence/` |
+| `execution/` | `vm/execution/` |
+| `gt_b2710/` | `machine/gt_b2710/` |
+| `hexagon/` | `generators/hexagon/` |
+| `hexagon-diff/` | `differential/isa/hexagon/` |
+| `hvf/` | `backend/hvf/` |
+| `kvm/` | `backend/kvm/` |
+| `linux/` | `user/linux/` |
+| `nvme-diff/` | `differential/devices/nvme/` |
+| `pauth-reference/` | `verification/arm/pauth/` |
+| `riscv-diff/` | `differential/isa/riscv/` |
+| `storage/` | `vm/storage/` |
+| `testgen/` | `generators/testgen/` |
+| `virtio-diff/` | `differential/devices/virtio/` |
+| `windows/` | `user/windows/` |
+| `x86-paging/` | `verification/x86_64/paging/` |
+| `x86_64-apx-map4-diff/` | `differential/isa/x86_64/apx_map4/` |
+| `x86_64-evex-diff/` | `differential/isa/x86_64/evex/` |
+
 ## Compare inventories
 
 Run these commands at both revisions using the same Rust toolchain, host

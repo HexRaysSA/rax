@@ -162,7 +162,7 @@ Run the offline analysis profile from a host with the original GameOS
 system tree and local GDK and vendor DLL inputs.
 
 ```sh
-tools/windows/run-gameos-analysis.sh \
+tools/user/windows/run-gameos-analysis.sh \
   "$GAMEOS/EmbeddedXvd" "$TITLE_EXE" "$GDK_RUNTIME" "$GDK_GRAPHICS_DIR" "$VENDOR_DLL_DIR" \
   --dll-path "$GAMEOS/bins2" --dll-path "$GAMEOS/bins" --strace
 ```

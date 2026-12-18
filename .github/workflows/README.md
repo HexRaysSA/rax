@@ -85,7 +85,7 @@ Experimental build-only wasm: wasm32-wasip2 and wasm32-unknown-unknown.
   `ci.yml` green without them. The scheduled Hexagon job sets
   `RAX_HEXAGON_REQUIRE_ORACLE=1` and fails on missing tools, bad guest replies,
   rejected corpus cases, or unlifted test packets. For HVX floating point it
-  builds [Qualcomm’s pinned QEMU](../../tools/hexagon-diff/build_qcom.sh)
+  builds [Qualcomm’s pinned QEMU](../../tools/differential/isa/hexagon/build_qcom.sh)
   and passes its path in `RAX_HEXAGON_QCOM_QEMU`. Monitor tests use its
   system emulator in `RAX_HEXAGON_QCOM_SYSTEM`. Guest vector tests use a
   separate [upstream build](https://github.com/qemu/qemu/tree/20c0565dea3cafee2ac9f1e9e28b4ee2b1df7746/target/hexagon)
@@ -152,9 +152,9 @@ image exists.
 
 `ci.yml` and `full-suite.yml` replay the checked-in eBPF oracle corpora
 (`ebpf_diff`). [`ebpf-validation.yml`](ebpf-validation.yml) runs the oracles
-themselves through `tools/ebpf-conformance/run.py` and
-`tools/ebpf-reference/run.py`, and the Kani tier through
-`tools/ebpf-formal/run.py` on `ubuntu-24.04-arm`, which builds the pinned
+themselves through `tools/verification/ebpf/conformance/run.py` and
+`tools/verification/ebpf/reference/run.py`, and the Kani tier through
+`tools/verification/ebpf/formal/run.py` on `ubuntu-24.04-arm`, which builds the pinned
 arm64 Kani image natively. The 14 formal shards together select each
 harness of `run.py`'s default families exactly once; the `ci_actions_pinned`
 contract checks that partition. The little-endian admission campaign stays

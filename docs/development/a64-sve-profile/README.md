@@ -35,10 +35,10 @@ Build the existing ASL parser with its `serde` feature using the repository's
 explicit shared Cargo target directory. Then verify the generated table:
 
 ```sh
-python3 -B tools/execution/a64_sve_admission.py --parser "$CARGO_TARGET_DIR/debug/asl-parser"
-python3 -B tools/execution/a64_fpsimd_allocation_tests.py
-python3 -B tools/execution/a64_sve_admission_tests.py
-python3 -B tools/testgen/a64_sve_dot_expectations.py
+python3 -B tools/vm/execution/a64_sve_admission.py --parser "$CARGO_TARGET_DIR/debug/asl-parser"
+python3 -B tools/vm/execution/a64_fpsimd_allocation_tests.py
+python3 -B tools/vm/execution/a64_sve_admission_tests.py
+python3 -B tools/generators/testgen/a64_sve_dot_expectations.py
 ```
 
 Generation uses the primary XML package under
@@ -51,13 +51,13 @@ The independent QEMU access and scalar-value oracles use the existing EL3 guest
 template and explicit output and scratch directories:
 
 ```sh
-python3 -B tools/execution/a64_sve_profile_oracle.py \
+python3 -B tools/vm/execution/a64_sve_profile_oracle.py \
   --output "$EVIDENCE_ROOT/access" --scratch "$BUILD_TMP" \
   --llvm-mc "$LLVM_MC" --ld-lld "$LD_LLD" --qemu "$QEMU_AARCH64"
-python3 -B tools/execution/a64_sve_profile_oracle.py --scalar-values \
+python3 -B tools/vm/execution/a64_sve_profile_oracle.py --scalar-values \
   --output "$EVIDENCE_ROOT/values" --scratch "$BUILD_TMP" \
   --llvm-mc "$LLVM_MC" --ld-lld "$LD_LLD" --qemu "$QEMU_AARCH64"
-python3 -B tools/execution/a64_sve_profile_oracle.py --conditional-predicates \
+python3 -B tools/vm/execution/a64_sve_profile_oracle.py --conditional-predicates \
   --output "$EVIDENCE_ROOT/predicates" --scratch "$BUILD_TMP" \
   --llvm-mc "$LLVM_MC" --ld-lld "$LD_LLD" --qemu "$QEMU_AARCH64"
 ```

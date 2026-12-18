@@ -57,10 +57,10 @@ From the repository root:
 
 ```sh
 PYTHONDONTWRITEBYTECODE=1 python3 -m unittest discover \
-  -s tools/hvf -p test_intel_mmio_prepared.py -v
-python3 tools/hvf/intel_mmio_native_probe.py \
+  -s tools/backend/hvf -p test_intel_mmio_prepared.py -v
+python3 tools/backend/hvf/intel_mmio_native_probe.py \
   --compile-only --export-guest --opt-level 0 --output /tmp/rax-intel-build-report
-python3 tools/hvf/intel_mmio_native_probe.py \
+python3 tools/backend/hvf/intel_mmio_native_probe.py \
   --execute-prepared /tmp/rax-intel-build-report --output /tmp/rax-intel-run-report
 ```
 

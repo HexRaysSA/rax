@@ -4,7 +4,7 @@ use std::sync::{
     Arc,
     atomic::{AtomicU64, Ordering},
 };
-#[path = "../../../tools/execution/timing_restore_guest.rs"]
+#[path = "../../../tools/vm/execution/timing_restore_guest.rs"]
 mod restore_guest;
 static NEXT: AtomicU64 = AtomicU64::new(0);
 fn context() -> Arc<TimingContext> {

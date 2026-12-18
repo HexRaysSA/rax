@@ -7,7 +7,7 @@
 //! register that the oracle does capture, and comparing that V.
 //!
 //! Semantics are taken verbatim from the V68 spec
-//! (`tools/hexagon/qemu/semantics_generated.pyinc`). A Q vector-predicate stores
+//! (`tools/generators/hexagon/qemu/semantics_generated.pyinc`). A Q vector-predicate stores
 //! one bit per *vector byte*: 128 bits = `[u32; 4]`, where bit `b` corresponds
 //! to vector byte `b` (`fGETQBIT(REG,b) = (REG.w[b>>5] >> (b&31)) & 1`). A
 //! per-word compare therefore sets 4 contiguous bits per word lane, per-halfword

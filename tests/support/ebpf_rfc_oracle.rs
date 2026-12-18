@@ -1,4 +1,4 @@
-//! RFC 9669 oracle support shared by `tools/ebpf-conformance` and the
+//! RFC 9669 oracle support shared by `tools/verification/ebpf/conformance` and the
 //! engine `ebpf_diff` corpus replay.
 //!
 //! It provides the flat execution layout and adapters for the direct

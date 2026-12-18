@@ -13,7 +13,7 @@ and Vol.2D 6-9/10). [Provenance](provenance.json) records the exact PDF hash.
 Run on Linux x86-64 with an Intel host and existing access to `/dev/kvm`:
 
 ```sh
-python3 tools/hvf/intel_reserved_msr_kvm.py --output /tmp/rax-msr-evidence
+python3 tools/backend/hvf/intel_reserved_msr_kvm.py --output /tmp/rax-msr-evidence
 ```
 
 The output directory must be new. Success exits zero and reports 10 cases,

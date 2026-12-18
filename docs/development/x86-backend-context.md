@@ -162,10 +162,10 @@ buffered memory records, relative timer phase, malformed contexts/resources,
 and fresh VMM file continuation for 1/2/4 actual software CPUs. The file tests
 explicitly step each CPU; the SMP proof obligation remains separate.
 
-`tools/checkpoint/x86_context_oracle.py` compares QEMU and RAX guest output and
+`tools/vm/checkpoint/x86_context_oracle.py` compares QEMU and RAX guest output and
 restores one actual file without the source ISO path. The retained predecessor
 emits `S` uninterrupted and `F` after restore. The corrected path must emit `S`
-in both processes. `tools/checkpoint/x86_context_capi.py` exercises guest
+in both processes. `tools/vm/checkpoint/x86_context_capi.py` exercises guest
 XSETBV/XGETBV through an actual exported library in 32- and 64-bit modes,
 including map reconstruction and the documented public counter origin.
 

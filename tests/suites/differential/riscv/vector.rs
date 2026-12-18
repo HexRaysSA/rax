@@ -1,6 +1,6 @@
 //! RISC-V vector (RVV 1.0) differential test harness: rax vs. qemu-riscv64.
 //!
-//! Dedicated to the V extension data path. Uses `tools/riscv-diff/voracle.c`,
+//! Dedicated to the V extension data path. Uses `tools/differential/isa/riscv/voracle.c`,
 //! a static RV64 ELF whose prologue loads v0..v31 and the test vtype/vl, runs
 //! one vector instruction, and captures the vector state from the signal-frame
 //! V context. For each case we run the same instruction on `RiscVCpu` from the
@@ -101,7 +101,7 @@ impl Rng {
 }
 
 fn voracle_path() -> Option<PathBuf> {
-    let dir = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("tools/riscv-diff");
+    let dir = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("tools/differential/isa/riscv");
     let oracle = dir.join("voracle");
     let needs = match (oracle.metadata(), dir.join("voracle.c").metadata()) {
         (Ok(o), Ok(s)) => match (o.modified(), s.modified()) {

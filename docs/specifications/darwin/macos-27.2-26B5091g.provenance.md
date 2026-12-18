@@ -19,7 +19,7 @@
 
 | File | What it records | How it was produced |
 |---|---|---|
-| `sysctl-hw-machdep-arm64.tsv` | Every node of the arm64 kernel's `hw` and `machdep` sysctl subtrees as the metadata nodes report them, one per line, tab-separated: name (`{0,1}`), OID, kind and format (`{0,4}`), and description (`{0,5}`), interior nodes before their first leaf, then in `{0,2}` order (`\t`, `\n`, and `\\` escape those characters) | `tools/darwin/sysctl_dump.c`, run natively as `sysctl_dump hw machdep` |
+| `sysctl-hw-machdep-arm64.tsv` | Every node of the arm64 kernel's `hw` and `machdep` sysctl subtrees as the metadata nodes report them, one per line, tab-separated: name (`{0,1}`), OID, kind and format (`{0,4}`), and description (`{0,5}`), interior nodes before their first leaf, then in `{0,2}` order (`\t`, `\n`, and `\\` escape those characters) | `tools/user/darwin/sysctl_dump.c`, run natively as `sysctl_dump hw machdep` |
 
 The files describe this host's kernel, which the Darwin personality's
 arm64 guests are given (they run on the host's user space); a newer or

@@ -206,7 +206,7 @@ current CPU payload variants, keyed AArch64 state, version-before-layout errors,
 duplicate/missing/optional sections, oversized lengths, seeded truncated
 prefixes, bounded decompression and failed-save preservation.
 
-`tools/checkpoint/codec_oracle.py` builds a publisher using the product's public
+`tools/vm/checkpoint/codec_oracle.py` builds a publisher using the product's public
 API, then independently parses complete config and section framing. A separate
 system zstd executable checks all produced RAM bytes. Ten bounded serialization
 fixtures cover x86-64, AArch64 and RISC-V with PCI off/on and four x86 image

@@ -1,6 +1,6 @@
 //! Hexagon memory differential test harness: rax vs. qemu-hexagon, with a memory
 //! arena. Verifies load/store semantics (the reg-only `hexagon_diff` harness
-//! excludes memory). The oracle is `tools/hexagon-diff/oracle_mem` (built on
+//! excludes memory). The oracle is `tools/differential/isa/hexagon/oracle_mem` (built on
 //! demand); its `g_arena` symbol gives a fixed guest address that both the
 //! oracle and rax use as the load/store base region.
 //!

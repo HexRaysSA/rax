@@ -18,7 +18,7 @@ fn stock_handoff() {
     let dir =
         std::path::PathBuf::from(std::env::var_os("RAX_B2710_OUTPUT").expect("RAX_B2710_OUTPUT"));
     let result = std::process::Command::new("python3")
-        .args(["-B", "tools/gt_b2710/firmware.py"])
+        .args(["-B", "tools/machine/gt_b2710/firmware.py"])
         .arg(root)
         .arg("--prepare")
         .arg(&dir)

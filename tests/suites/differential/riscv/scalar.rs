@@ -2,7 +2,7 @@
 //!
 //! The rax software interpreter (`src/isa/riscv/`) is checked against a
 //! hardware-semantics reference produced by running each instruction under
-//! `qemu-riscv64` (user mode). The reference harness is `tools/riscv-diff/
+//! `qemu-riscv64` (user mode). The reference harness is `tools/differential/isa/riscv/
 //! oracle.c`, built on demand into a static RV64GC ELF.
 //!
 //! For each `(instruction, initial architectural state)` pair we:
@@ -32,7 +32,7 @@ use rax::isa::riscv::decode::{Op, decode, decode_compressed};
 use rax::isa::riscv::{FlatMemory, Isa, RiscVConfig, RiscVCpu, RiscVExit, Xlen};
 
 // ---------------------------------------------------------------------------
-// Wire format -- must match tools/riscv-diff/oracle.c byte for byte.
+// Wire format -- must match tools/differential/isa/riscv/oracle.c byte for byte.
 // ---------------------------------------------------------------------------
 
 const WIRE_MAGIC: u32 = 0x3436_5652; // 'R','V','6','4'
@@ -165,7 +165,7 @@ fn b_type(imm: i32, rs2: u32, rs1: u32, funct3: u32) -> u32 {
 // ---------------------------------------------------------------------------
 
 fn oracle_path() -> Option<PathBuf> {
-    let dir = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("tools/riscv-diff");
+    let dir = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("tools/differential/isa/riscv");
     let oracle = dir.join("oracle");
     let needs_build = match (oracle.metadata(), dir.join("oracle.c").metadata()) {
         (Ok(o), Ok(s)) => match (o.modified(), s.modified()) {

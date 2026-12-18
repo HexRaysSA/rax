@@ -315,7 +315,7 @@ mod tests {
     const EXIT: [u8; 8] = [0x95, 0, 0, 0, 0, 0, 0, 0];
 
     /// Each rule of the pinned reference `RequisiteVerifier`; the exhaustive
-    /// upstream differential lives in `tools/ebpf-reference`.
+    /// upstream differential lives in `tools/verification/ebpf/reference`.
     #[test]
     fn every_reference_rule_reports_its_error_and_slot() {
         let lddw = [insn(0x18, 1, 0, 0, 7), [0; 8]].concat();

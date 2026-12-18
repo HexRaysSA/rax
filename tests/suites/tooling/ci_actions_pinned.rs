@@ -382,10 +382,10 @@ fn scheduled_differential_separates_oracles_diagnostics_and_assembler_capabiliti
         "if: matrix.arch == 'hexagon' run: echo \"RAX_HEXAGON_REQUIRE_ORACLE=1\" >> \"$GITHUB_ENV\""
     ));
     for required in [
-        "tools/hexagon-diff/build_qcom.sh \"$RUNNER_TEMP/hexagon-qcom\"",
+        "tools/differential/isa/hexagon/build_qcom.sh \"$RUNNER_TEMP/hexagon-qcom\"",
         "RAX_HEXAGON_QCOM_QEMU=$RUNNER_TEMP/hexagon-qcom/build/qemu-hexagon",
         "RAX_HEXAGON_QCOM_SYSTEM=$RUNNER_TEMP/hexagon-qcom/build/qemu-system-hexagon",
-        "tools/hexagon-diff/build_qcom.sh \"$RUNNER_TEMP/hexagon-upstream\" upstream",
+        "tools/differential/isa/hexagon/build_qcom.sh \"$RUNNER_TEMP/hexagon-upstream\" upstream",
         "RAX_HEXAGON_UPSTREAM_SYSTEM=$RUNNER_TEMP/hexagon-upstream/build/qemu-system-hexagon",
         "--include-ignored",
         "--skip report_evex_spec_forms_rejected_by_smir_lifter",
@@ -609,12 +609,12 @@ fn ebpf_validation_runs_every_oracle_and_partitions_the_formal_tier() {
         .unwrap_or_else(|err| panic!("failed to read {}: {err}", workflow.display()));
 
     for command in [
-        "python3 tools/ebpf-conformance/run.py conformance",
-        "python3 tools/ebpf-reference/run.py",
-        "python3 tools/ebpf-conformance/run.py kernel-le",
-        "python3 tools/ebpf-conformance/run.py kernel-be",
-        "python3 tools/ebpf-conformance/run.py admission-be",
-        "python3 tools/ebpf-formal/run.py --jobs ${{ matrix.shard.jobs }} ${{ matrix.shard.harnesses }}",
+        "python3 tools/verification/ebpf/conformance/run.py conformance",
+        "python3 tools/verification/ebpf/reference/run.py",
+        "python3 tools/verification/ebpf/conformance/run.py kernel-le",
+        "python3 tools/verification/ebpf/conformance/run.py kernel-be",
+        "python3 tools/verification/ebpf/conformance/run.py admission-be",
+        "python3 tools/verification/ebpf/formal/run.py --jobs ${{ matrix.shard.jobs }} ${{ matrix.shard.harnesses }}",
     ] {
         assert!(
             contents.contains(command),
@@ -624,7 +624,7 @@ fn ebpf_validation_runs_every_oracle_and_partitions_the_formal_tier() {
 
     // Every harness of run.py's default families must belong to exactly one
     // formal shard, and no shard may select a harness outside them.
-    let formal = root.join("tools/ebpf-formal");
+    let formal = root.join("tools/verification/ebpf/formal");
     let families = default_kani_families(&formal.join("run.py"));
     let mut harnesses = Vec::new();
     collect_kani_harnesses(&formal.join("src"), &formal.join("src"), &mut harnesses);
@@ -688,7 +688,7 @@ fn ebpf_validation_runs_every_oracle_and_partitions_the_formal_tier() {
     );
 }
 
-/// The quoted entries of `DEFAULT_FAMILIES = [...]` in `tools/ebpf-formal/run.py`.
+/// The quoted entries of `DEFAULT_FAMILIES = [...]` in `tools/verification/ebpf/formal/run.py`.
 fn default_kani_families(run_py: &Path) -> Vec<String> {
     let contents = fs::read_to_string(run_py)
         .unwrap_or_else(|err| panic!("failed to read {}: {err}", run_py.display()));

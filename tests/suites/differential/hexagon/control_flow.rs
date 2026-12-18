@@ -15,7 +15,7 @@
 //! epilogue. The fragment is assembled with `llvm-mc -filetype=obj` and its
 //! `.text` extracted with `llvm-objcopy`, so every PC-relative branch and loop
 //! offset is already *relocated*; the resulting position-independent word blob
-//! is fed byte-for-byte to BOTH the oracle (`tools/hexagon-diff/oracle_cf`) and
+//! is fed byte-for-byte to BOTH the oracle (`tools/differential/isa/hexagon/oracle_cf`) and
 //! rax's `HexagonVcpu`. After execution we compare the full architectural state
 //! including the loop control registers (LC0/LC1/SA0/SA1) and USR.
 //!
@@ -49,7 +49,7 @@ use rax::isa::hexagon::HexagonVcpu;
 use rax::vm::vcpu::{CpuState, HexagonRegisters, VCpu, VcpuExit};
 
 // ---------------------------------------------------------------------------
-// Wire format -- must match tools/hexagon-diff/gen_oracle_cf.py byte for byte.
+// Wire format -- must match tools/differential/isa/hexagon/gen_oracle_cf.py byte for byte.
 // HexState is 44 little-endian u32 (176 bytes). The per-case word array is
 // NMAX_WORDS long (a control-flow fragment spans several packets).
 // ---------------------------------------------------------------------------

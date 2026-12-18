@@ -164,7 +164,7 @@ also executes loads through both CR3 roots, independently of the debugger.
 Run the independent reference with installed LLVM, QEMU and Python-enabled GDB:
 
 ```sh
-python3 -B tools/execution/x86_debug_memory_oracle.py \
+python3 -B tools/vm/execution/x86_debug_memory_oracle.py \
   --work-dir /path/to/empty/evidence-directory \
   --scratch-dir /path/to/scratch \
   --llvm-bin /path/to/llvm/bin --gdb /path/to/gdb

@@ -1,6 +1,6 @@
 //! Precise SMIR trap parity with the direct CPU.
 //!
-//! The pinned Anza differential (`tools/ebpf-reference`) found that SMIR
+//! The pinned Anza differential (`tools/verification/ebpf/reference`) found that SMIR
 //! reported a configured instruction-meter exhaustion as the resumable
 //! interpreter slice (`ExitReason::InsnLimit`), and guest memory faults as a
 //! generic `ExitReason::MemoryFault` whose address came from the backend (the

@@ -78,7 +78,7 @@ user-debug binding and outer C API/VM producer formats remain intact.
 ## Independent observations
 
 ```sh
-python3 -B tools/execution/x86_identity_oracle.py \
+python3 -B tools/vm/execution/x86_identity_oracle.py \
   --llvm-bin /path/to/llvm/bin --scratch-dir /path/to/scratch \
   --work-dir /path/to/empty/evidence
 ```
@@ -93,7 +93,7 @@ remain visible and do not redefine Intel's R/W rule. The driver rejects unknown
 reference results. Its observed binary is not claimed to be built from the
 currently inspected upstream source.
 
-`tools/execution/x86_identity_compare.rs` executes actual software guest
+`tools/vm/execution/x86_identity_compare.rs` executes actual software guest
 instructions against these records. Its identity/default/restore comparison is
 independent; BSP-write checks use the primary specification and report the raw
 QEMU differences separately. The qualification records the exact linked engine

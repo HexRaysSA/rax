@@ -3,7 +3,7 @@
 //! Each function is exactly the Rust operator on its operands. Callers have
 //! already handled a zero divisor and, for the signed forms, the overflowing
 //! `MIN / -1` case, so no call can panic. The operators are separate
-//! functions so that the formal tier (`tools/ebpf-formal`) can replace them
+//! functions so that the formal tier (`tools/verification/ebpf/formal`) can replace them
 //! with one functionally consistent uninterpreted operator shared with its
 //! specification: bit-level SAT cannot prove two divider circuits equal.
 

@@ -1,7 +1,7 @@
 //! BT reads a signed memory bit string and publishes CF without a device write.
 use super::*;
 
-#[path = "../../../../tools/hvf/mmio_bt_compare.rs"]
+#[path = "../../../../tools/backend/hvf/mmio_bt_compare.rs"]
 mod reference;
 
 #[test]

@@ -47,7 +47,7 @@ requirements. This change does not close the four audit findings.
 Replay on Linux x86-64 with usable `/dev/kvm`, GCC and LLVM:
 
 ```sh
-python3 tools/hvf/mmio_movsxd_oracle.py --out /tmp/rax-movsxd-replay --llvm-bin /path/to/llvm/bin
+python3 tools/backend/hvf/mmio_movsxd_oracle.py --out /tmp/rax-movsxd-replay --llvm-bin /path/to/llvm/bin
 cargo test --locked --features x86_64-suite,hvf --test hvf_mmio -- --test-threads=1
 ```
 

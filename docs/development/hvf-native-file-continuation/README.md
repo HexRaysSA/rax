@@ -1,6 +1,6 @@
 # Native Intel checkpoint-file continuation controls
 
-The [native consumer](../../../tools/hvf/intel_mmio_native_guest.rs) adds three
+The [native consumer](../../../tools/backend/hvf/intel_mmio_native_guest.rs) adds three
 whole-file continuation cases to the previously qualified 149 controls. Cases
 149-151 use 1, 2 and 4 CPUs. Each first boots the actual HVF VMM, starts its
 secondary CPUs through INIT/SIPI and verifies two acknowledged IPIs per AP.

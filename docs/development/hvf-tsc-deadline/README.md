@@ -23,7 +23,7 @@ defines how to enable the guest feature on Linux 6.8; its
 Run on Linux x86-64 with an Intel CPU and an accessible `/dev/kvm`:
 
 ```sh
-PYTHONDONTWRITEBYTECODE=1 python3 tools/hvf/intel_tsc_deadline_kvm.py \
+PYTHONDONTWRITEBYTECODE=1 python3 tools/backend/hvf/intel_tsc_deadline_kvm.py \
   --output /tmp/rax-deadline-observation-new
 ```
 

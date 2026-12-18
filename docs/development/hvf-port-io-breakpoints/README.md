@@ -61,7 +61,7 @@ the software reference, while all 408 TF cases report BS. Therefore these
 records do not establish I/O-match conformance. Upstream Linux v6.8's scalar
 PIO handlers finish through instruction skipping with TF synthesis; this is
 consistent with the observation, but is not proof of the exact Ubuntu kernel's
-source lineage. The [published collector](../../../tools/hvf/intel_port_breakpoint_kvm.c)
+source lineage. The [published collector](../../../tools/backend/hvf/intel_port_breakpoint_kvm.c)
 returns success when collection completes; that status is not an architectural
 conformance pass. Its original working basename was port-reference.c; its
 source byte hash is retained in the observations. All owned remote build files

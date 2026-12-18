@@ -61,7 +61,7 @@ explicit AHCI start; a previously completed write is not replayed with newer RAM
 The independent parser runs after a current library build:
 
 ```sh
-python3 tools/storage/controller_oracle.py --repo . \
+python3 tools/vm/storage/controller_oracle.py --repo . \
   --work-dir /path/to/empty-evidence-directory \
   --target-dir /path/to/cargo-target
 ```

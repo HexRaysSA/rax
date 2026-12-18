@@ -83,7 +83,7 @@ architectural fields. No remaining original finding is closed by this subgroup.
 Each transaction uses O(1) time and auxiliary space. Reference generation,
 validation and retained evidence use O(N) time/space for N cases. Run the
 complete `hvf_mmio` and `hvf_intel_owner` Cargo targets, full affected library
-suite and `python3 -m unittest discover -s tools/hvf -p 'test_*.py' -v` before
+suite and `python3 -m unittest discover -s tools/backend/hvf -p 'test_*.py' -v` before
 publication. Qualification results and their exact limits accompany this file.
 
 The final unchanged-source library run passes 12,446 tests with zero failures,

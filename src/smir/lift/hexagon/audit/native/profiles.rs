@@ -92,7 +92,7 @@ fn samples() -> Vec<(Opcode, Vec<u32>)> {
 fn scalar_and_duplex_admission_matches_every_public_revision() {
     let source = include_str!(concat!(
         env!("CARGO_MANIFEST_DIR"),
-        "/tools/hexagon/scalar_versions.txt"
+        "/tools/generators/hexagon/scalar_versions.txt"
     ));
     audit(
         Family::Scalar,
@@ -108,7 +108,7 @@ fn hvx_admission_matches_every_public_revision() {
     use opcode::{ENCODINGS_BY_ICLASS, ENCODINGS_MISC, EncClass};
     let source = include_str!(concat!(
         env!("CARGO_MANIFEST_DIR"),
-        "/tools/hexagon/hvx_versions.txt"
+        "/tools/generators/hexagon/hvx_versions.txt"
     ));
     let samples: Vec<_> = ENCODINGS_BY_ICLASS
         .into_iter()
@@ -245,7 +245,7 @@ fn monitor_hvx_admission_checks_revision_before_xe_for_every_encoding() {
     use opcode::{ENCODINGS_BY_ICLASS, ENCODINGS_MISC, EncClass};
     let versions = versions(include_str!(concat!(
         env!("CARGO_MANIFEST_DIR"),
-        "/tools/hexagon/hvx_versions.txt"
+        "/tools/generators/hexagon/hvx_versions.txt"
     )));
     let ram = Arc::new(GuestMemoryMmap::<()>::from_ranges(&[(GuestAddress(0), 0x20000)]).unwrap());
     ram.write_obj(0x6700_c006u32.to_le(), GuestAddress(0xffc))
@@ -312,11 +312,11 @@ fn decode_only_oracle_names_the_admitted_operation_in_every_profile() {
     use opcode::{ENCODINGS_BY_ICLASS, ENCODINGS_MISC, EncClass};
     let mut minimum = versions(include_str!(concat!(
         env!("CARGO_MANIFEST_DIR"),
-        "/tools/hexagon/scalar_versions.txt"
+        "/tools/generators/hexagon/scalar_versions.txt"
     )));
     minimum.extend(versions(include_str!(concat!(
         env!("CARGO_MANIFEST_DIR"),
-        "/tools/hexagon/hvx_versions.txt"
+        "/tools/generators/hexagon/hvx_versions.txt"
     ))));
     let vectors = ENCODINGS_BY_ICLASS
         .into_iter()

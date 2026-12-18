@@ -187,7 +187,7 @@ and excludes independent packages/directories:
 
 ```text
 microkernel
-tools/asl-parser/asl-parser-rs
+tools/generators/arm/asl-parser/asl-parser-rs
 _ref
 ```
 

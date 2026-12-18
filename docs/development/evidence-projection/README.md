@@ -18,7 +18,7 @@ assumption checks remain unchanged. Original private snapshots still validate
 under their recorded identities. Older topic checkers remain historical
 checkpoint tools; the command below audits their current public projections.
 
-Run `python3 -B tools/evidence/public_projection.py` from the repository root.
+Run `python3 -B tools/vm/evidence/public_projection.py` from the repository root.
 It verifies all current projection bytes, excludes private Assist diagnostic
 records, requires retained compiler artifact records, rejects product-source
 projection paths and checks unambiguous original/published identity pairs.

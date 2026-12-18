@@ -48,7 +48,7 @@ covers every imm8/CL count and is retained outside the repository. Each independ
 of RAM; output batches stay below the runner's 1,048,576-byte bound. Temporary
 objects, guest ELFs and executables are removed by the collector.
 
-A separate [native access probe](../../../tools/hvf/mmio_shift_access.c) verifies
+A separate [native access probe](../../../tools/backend/hvf/mmio_shift_access.c) verifies
 64 masked-zero cases against a read-only page. An ordinary load succeeds; every
 shift/rotate faults at the operand with a write-permission error. This verifies
 permission admission. It does not observe external device cycles or HVF EPT
@@ -86,10 +86,10 @@ cargo +stable test --locked --no-default-features \
 Generate a fresh independent architectural reference on Linux x86-64 with KVM:
 
 ```sh
-python3 tools/hvf/mmio_shift_oracle.py \
+python3 tools/backend/hvf/mmio_shift_oracle.py \
   --out /tmp/rax-shift-reference --llvm-bin /path/to/llvm/bin
 # Optional: every imm8/CL count; keep this larger output outside the repository.
-python3 tools/hvf/mmio_shift_oracle.py \
+python3 tools/backend/hvf/mmio_shift_oracle.py \
   --out /tmp/rax-shift-exhaustive --llvm-bin /path/to/llvm/bin --exhaustive-counts
 ```
 

@@ -111,7 +111,7 @@ jobs:
       - name: Apply the pinned audit candidate
         if: ${{ inputs.candidate }}
         run: >-
-          python3 tools/hvf/apply_native_candidate.py --repo .
+          python3 tools/backend/hvf/apply_native_candidate.py --repo .
           --manifest docs/development/hvf-intel-candidate/candidate.json
           --output "$RUNNER_TEMP/hvf-intel-candidate"
       - uses: ./.github/actions/setup-rust
@@ -124,7 +124,7 @@ jobs:
         env:
           RAX_HVF_PROFILE: ${{ inputs.profile }}
         run: >-
-          python3 tools/hvf/intel_mmio_native_probe.py
+          python3 tools/backend/hvf/intel_mmio_native_probe.py
           --compile-only --export-guest --opt-level 0
           --profile "$RAX_HVF_PROFILE"
           --output "$RUNNER_TEMP/hvf-intel-build"
@@ -150,7 +150,7 @@ jobs:
         env:
           RAX_HVF_PROFILE: ${{ inputs.profile }}
         run: >-
-          python3 tools/hvf/intel_mmio_native_probe.py
+          python3 tools/backend/hvf/intel_mmio_native_probe.py
           --execute-prepared "$RUNNER_TEMP/hvf-intel-build"
           --profile "$RAX_HVF_PROFILE"
           --output "$RUNNER_TEMP/hvf-intel-mmio"

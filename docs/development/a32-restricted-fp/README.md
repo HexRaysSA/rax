@@ -68,7 +68,7 @@ control dependencies and LLVM-derived ARM/Thumb words. The encoding tool checks
 those words; it does not derive or independently validate semantic metadata:
 
 ```sh
-python3 -B tools/execution/a32_restricted_fp_cases.py --llvm-mc /path/to/llvm-mc
+python3 -B tools/vm/execution/a32_restricted_fp_cases.py --llvm-mc /path/to/llvm-mc
 ```
 
 Run this from the repository root. To regenerate only the assembly/encoding

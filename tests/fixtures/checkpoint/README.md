@@ -15,7 +15,7 @@ persistence and tagged sections were introduced.
 - Instruction count: 123,456,789; recorded elapsed time: 987,654,321 ns.
 - Kernel path: informational capture metadata; the loader does not need that file.
 
-The retained generator is `tools/checkpoint/generate_original_v8.rs`. Compile it
+The retained generator is `tools/vm/checkpoint/generate_original_v8.rs`. Compile it
 against the original baseline library, its matching dependency directory,
 `bincode` and `zstd`; pass a capture directory as its argument. It deliberately
 uses the original public types rather than recreating missing production code.
@@ -43,7 +43,7 @@ sections use schema 1. Its original kernel file was removed before compatibility
 validation; the path remains informational metadata.
 
 The retained public-API producer is
-`tools/checkpoint/generate_tagged_v8_v1.rs`. Compile it against the predecessor
+`tools/vm/checkpoint/generate_tagged_v8_v1.rs`. Compile it against the predecessor
 library that still writes configuration schema 1 and its matching dependency
 directory. Linking it to the current library emits the current schema instead.
 The actual captured producer library SHA-256, source hashes, command and outputs

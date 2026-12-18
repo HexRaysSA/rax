@@ -30,7 +30,7 @@ record cannot be reconstructed by silently reasserting the source.
 
 ## Independent controls
 
-[`ioapic_native.c`](../../../tools/hvf/ioapic_native.c) uses Linux KVM directly,
+[`ioapic_native.c`](../../../tools/backend/hvf/ioapic_native.c) uses Linux KVM directly,
 without linking RAX. It observes eighteen controller frontiers across edge and
 level inputs. Native guest instructions unmask the IOAPIC and write LAPIC EOI;
 KVM UAPI reads capture IOAPIC remote IRR and LAPIC IRR/ISR/TMR. The in-service

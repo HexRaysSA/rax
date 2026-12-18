@@ -164,7 +164,7 @@ instruction that cannot be lifted ends its block with `TrapKind::Ebpf(EbpfTrap)`
 the direct CPU's trap only when executed; guest memory faults likewise surface as
 `EbpfTrap::MemoryFault` with the effective address, width, and direction. `ebpf_diff` replays
 the Linux kernel, `bpf_conformance`, and pinned Anza corpora on every plane;
-`tools/ebpf-conformance` and `tools/ebpf-reference` run those oracles live.
+`tools/verification/ebpf/conformance` and `tools/verification/ebpf/reference` run those oracles live.
 
 Two optimizer contracts that every ISA relies on were made explicit by these campaigns: a
 function's entry block has an implicit external predecessor and is never merged into another

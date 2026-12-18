@@ -36,7 +36,7 @@ Both must exist.
 
 ## Arm generation
 
-The repository includes `tools/asl-parser/` and architecture references under `docs/architecture/arm/`. The generated Arm corpus covers selected AArch64, SVE/SVE2, NEON, and AArch32/Thumb spaces.
+The repository includes `tools/generators/arm/asl-parser/` and architecture references under `docs/architecture/arm/`. The generated Arm corpus covers selected AArch64, SVE/SVE2, NEON, and AArch32/Thumb spaces.
 
 A defensible regeneration record includes:
 

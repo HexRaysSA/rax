@@ -2,7 +2,7 @@
 //!
 //! The rax software interpreter (`src/isa/arm/aarch64/cpu.rs`) is checked against a
 //! hardware-semantics reference produced by running each instruction through
-//! `tools/arm-diff/oracle.c`. On aarch64 hosts this test builds that harness
+//! `tools/differential/isa/arm/oracle.c`. On aarch64 hosts this test builds that harness
 //! natively and executes it directly in EL0, using signal frames as the
 //! KVM-like architectural snapshot boundary. On other hosts it keeps the older
 //! `qemu-aarch64` user-mode fallback.
@@ -58,7 +58,7 @@ use rax::smir::lower::aarch64_x86::Aarch64X86_64Lowerer;
 use rax::smir::lower::runtime::{Aarch64GuestRegs, ExecMem};
 
 // ---------------------------------------------------------------------------
-// Wire format -- must match tools/arm-diff/oracle.c byte for byte.
+// Wire format -- must match tools/differential/isa/arm/oracle.c byte for byte.
 // ---------------------------------------------------------------------------
 
 /// Full architectural register file exchanged with the oracle.
@@ -219,7 +219,7 @@ fn source_newer_than(source: &Path, bin: &Path) -> bool {
 
 #[cfg(target_arch = "aarch64")]
 fn native_oracle_path() -> Option<PathBuf> {
-    let dir = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("tools/arm-diff");
+    let dir = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("tools/differential/isa/arm");
     let source = dir.join("oracle.c");
     let bin = dir.join("oracle-native");
     if source_newer_than(&source, &bin) {
@@ -248,7 +248,7 @@ fn qemu_oracle_path() -> Option<PathBuf> {
     if which("qemu-aarch64").is_none() {
         return None;
     }
-    let dir = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("tools/arm-diff");
+    let dir = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("tools/differential/isa/arm");
     let bin = dir.join("oracle");
     if source_newer_than(&dir.join("oracle.c"), &bin) {
         let status = Command::new("bash")

@@ -14,7 +14,7 @@ Run the existing native workflow with `candidate=false` and `profile=coherence`,
 or invoke the driver on Intel macOS:
 
 ```sh
-python3 tools/hvf/intel_mmio_native_probe.py --profile coherence --output <new-directory>
+python3 tools/backend/hvf/intel_mmio_native_probe.py --profile coherence --output <new-directory>
 ```
 
 `--compile-only --export-guest` builds and signs without guest entry. Execute the

@@ -58,7 +58,7 @@ The manifest records the host, tool/source hashes, framing and actual commands.
 Reproduction requires Linux x86-64 with `/dev/kvm`, GCC and LLVM tools:
 
 ```sh
-python3 -B tools/hvf/mmio_bt_oracle.py \
+python3 -B tools/backend/hvf/mmio_bt_oracle.py \
   --out /path/to/new-evidence-directory --llvm-bin /path/to/llvm/bin
 cargo +stable test --locked --no-default-features \
   --features x86_64-suite,smir-jit,hvf --test hvf_mmio

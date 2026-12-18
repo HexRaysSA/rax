@@ -66,7 +66,7 @@ an actual 32 MiB count-zero transfer through eight maximum-sized PRDs.
 Build the selected checkout's library, then run:
 
 ```sh
-python3 tools/ahci-diff/dma_oracle.py --repo . \
+python3 tools/differential/devices/ahci/dma_oracle.py --repo . \
   --work-dir /path/to/empty-evidence-directory \
   --target-dir /path/to/cargo-target --llvm-bin /path/to/llvm-bin
 ```

@@ -4,9 +4,9 @@ use mmio::vector_logic::Encoding;
 use rax::isa::x86_64::instruction_metadata::{self, OperandKind};
 use sha2::{Digest, Sha256};
 
-#[path = "../../../../tools/hvf/intel_mmio_packed_multiply.rs"]
+#[path = "../../../../tools/backend/hvf/intel_mmio_packed_multiply.rs"]
 mod packed_multiply;
-#[path = "../../../../tools/hvf/intel_mmio_packed_shuffle.rs"]
+#[path = "../../../../tools/backend/hvf/intel_mmio_packed_shuffle.rs"]
 mod packed_shuffle;
 #[path = "vector_aes.rs"]
 mod vector_aes;

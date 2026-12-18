@@ -32,7 +32,7 @@ does not execute that implementation. The
 [qualification](qualification.json) records these source boundaries and the
 initial harness failures.
 
-The [actual native consumer](../../../tools/hvf/intel_mmio_native_guest.rs) now
+The [actual native consumer](../../../tools/backend/hvf/intel_mmio_native_guest.rs) now
 registers 149 cases. Its first 146 retain the previously qualified programs.
 Cases 146-148 create a complete `Vmm` with the HVF backend and 1, 2 or 4 CPUs.
 They reuse the guest bytes from the Linux KVM VMM startup control: a long-mode

@@ -31,7 +31,7 @@ use rax::isa::hexagon::HexagonVcpu;
 use rax::vm::vcpu::{CpuState, HexagonRegisters, VCpu, VcpuExit};
 
 // ---------------------------------------------------------------------------
-// Wire format -- identical to tools/hexagon-diff/gen_oracle.py (reg-only).
+// Wire format -- identical to tools/differential/isa/hexagon/gen_oracle.py (reg-only).
 // HexState is 44 little-endian u32 (176 bytes).
 // ---------------------------------------------------------------------------
 

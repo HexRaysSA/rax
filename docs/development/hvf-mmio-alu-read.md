@@ -46,7 +46,7 @@ artifacts:
 
 ```sh
 cargo +stable build --locked --no-default-features --features x86_64-suite,smir-jit,hvf --lib
-python3 -B tools/hvf/mmio_alu_oracle.py \
+python3 -B tools/backend/hvf/mmio_alu_oracle.py \
   --out /path/to/new-evidence-directory --llvm-bin /path/to/llvm/bin \
   --product-rlib target/debug/librax.rlib
 cargo +stable test --locked --no-default-features \

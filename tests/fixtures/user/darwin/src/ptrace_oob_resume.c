@@ -1,6 +1,6 @@
 /* Observe task_resume while one traced thread remains in BSD sigwait.
  * Build: clang -arch arm64 -O1 -Wall -Wno-deprecated-declarations
- * tools/darwin/ptrace_oob_resume_probe.c -o /tmp/ptrace-oob-resume
+ * tools/user/darwin/ptrace_oob_resume_probe.c -o /tmp/ptrace-oob-resume
  * Sign with tests/fixtures/user/darwin/src/ptrace_get_task_allow.plist.
  * A shared counter proves interprocess visibility before the trace stop.
  * Pass "signal" to make the worker raise SIGUSR1 while the first stop waits,

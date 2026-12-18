@@ -65,7 +65,7 @@ serge1/ELFIO commit `660e90514a2e80fba1c55f2cee07bbeda3d1c601` (the submodule
 pin of the commit above), from
 https://codeload.github.com/serge1/ELFIO/tar.gz/660e90514a2e80fba1c55f2cee07bbeda3d1c601,
 SHA-256 `418315e42d2c4e6745b66b672e05ca9e4d29a57d7d52404b2dda855155136084`
-(6.6 MiB, MIT). `tools/ebpf-conformance/run.py` downloads and verifies it.
+(6.6 MiB, MIT). `tools/verification/ebpf/conformance/run.py` downloads and verifies it.
 
 ### Linux kernels
 

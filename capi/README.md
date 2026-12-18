@@ -461,7 +461,7 @@ report `RAX_ERR_REG` — and its System Control Space (NVIC, SCB, SysTick) is
 reached through the `RAX_CM_REG_*` registers, not memory: addresses in
 `0xE000_E000` are ordinary memory. It is little‑endian and Thumb‑only;
 `RAX_MODE_ARM` and `RAX_MODE_BIG_ENDIAN` are rejected. Its instruction
-semantics are checked against QEMU's Cortex‑M4 (`tools/cortex-m-diff`).
+semantics are checked against QEMU's Cortex‑M4 (`tools/differential/isa/arm/cortex_m`).
 
 ## Threading & safety
 

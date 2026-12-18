@@ -58,16 +58,16 @@ cargo run --bin rax_isa_oracle -- --arch sbpf --mode le,sbpf-v2 --seeded-effects
 | `isa_oracle` | Public JSON decode, SMIR lift, and seeded concrete execution side effects |
 
 The live oracles run outside the engine workspace:
-`python3 tools/ebpf-conformance/run.py` (conformance suite and both kernels; see
-its [README](../../../tools/ebpf-conformance/README.md)) and
-`python3 tools/ebpf-reference/run.py` (Anza interpreter and verifier). With
+`python3 tools/verification/ebpf/conformance/run.py` (conformance suite and both kernels; see
+its [README](../../../tools/verification/ebpf/conformance/README.md)) and
+`python3 tools/verification/ebpf/reference/run.py` (Anza interpreter and verifier). With
 `--export` / `RAX_SBPF_CORPUS_OUT=1` they regenerate `tests/generated/ebpf/`.
-`python3 tools/ebpf-formal/run.py` runs the Kani proofs, over all field,
+`python3 tools/verification/ebpf/formal/run.py` runs the Kani proofs, over all field,
 register, and memory values: RFC 9669 admission and direct execution of every
 opcode against an independent specification, and SBPF admission of every
 opcode against the pinned Anza verifier. The SMIR and SBPF-execution harnesses
 are defined but not discharged (see its
-[README](../../../tools/ebpf-formal/README.md)).
+[README](../../../tools/verification/ebpf/formal/README.md)).
 
 ## Conformance claims
 
@@ -148,4 +148,4 @@ code, while `EbpfMemory`/`SmirMemory` loads read the data map. Raw `with_regions
 mappings retain an embedding-controlled unified address space.
 
 For independent execution against the pinned Anza interpreter, run
-`python3 tools/ebpf-reference/run.py`; see its [README](../../../tools/ebpf-reference/README.md).
+`python3 tools/verification/ebpf/reference/run.py`; see its [README](../../../tools/verification/ebpf/reference/README.md).

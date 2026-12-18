@@ -12,7 +12,7 @@
 #                        (kernel BPF interpreter, big-endian)
 #   * admission-be     - that kernel's verifier against the decoder over
 #                        1,980,208 encodings
-#   * formal           - the four discharged Kani families of tools/ebpf-formal
+#   * formal           - the four discharged Kani families of tools/verification/ebpf/formal
 #                        (1,796 harnesses), sharded to fit the job limit
 #
 # The little-endian admission campaign is not run here: its comparison pins the
@@ -33,9 +33,9 @@ on:
       - "tests/generated/ebpf/**"
       - "tests/support/ebpf_*.rs"
       - "tests/suites/differential/ebpf/**"
-      - "tools/ebpf-conformance/**"
-      - "tools/ebpf-reference/**"
-      - "tools/ebpf-formal/**"
+      - "tools/verification/ebpf/conformance/**"
+      - "tools/verification/ebpf/reference/**"
+      - "tools/verification/ebpf/formal/**"
       - "docs/specifications/ebpf/**"
       - ".github/workflows/ebpf-validation.yml"
   pull_request:
@@ -46,9 +46,9 @@ on:
       - "tests/generated/ebpf/**"
       - "tests/support/ebpf_*.rs"
       - "tests/suites/differential/ebpf/**"
-      - "tools/ebpf-conformance/**"
-      - "tools/ebpf-reference/**"
-      - "tools/ebpf-formal/**"
+      - "tools/verification/ebpf/conformance/**"
+      - "tools/verification/ebpf/reference/**"
+      - "tools/verification/ebpf/formal/**"
       - "docs/specifications/ebpf/**"
       - ".github/workflows/ebpf-validation.yml"
   schedule:
@@ -85,7 +85,7 @@ jobs:
             cmake g++ libboost-program-options-dev libboost-filesystem-dev
 
       - name: bpf_conformance on every plane
-        run: python3 tools/ebpf-conformance/run.py conformance
+        run: python3 tools/verification/ebpf/conformance/run.py conformance
 
   anza:
     name: Anza solana-sbpf reference
@@ -99,7 +99,7 @@ jobs:
           cache: "false"
 
       - name: Pinned interpreter and verifier against every plane
-        run: python3 tools/ebpf-reference/run.py
+        run: python3 tools/verification/ebpf/reference/run.py
 
   kernel-le:
     name: Linux kernel (arm64 BPF JIT)
@@ -124,7 +124,7 @@ jobs:
           docker version --format 'docker {{.Server.Version}} {{.Server.Os}}/{{.Server.Arch}}'
 
       - name: Every RFC 9669 form against the runner kernel
-        run: python3 tools/ebpf-conformance/run.py kernel-le
+        run: python3 tools/verification/ebpf/conformance/run.py kernel-le
 
   kernel-be:
     name: Linux kernel (s390x interpreter, QEMU)
@@ -144,7 +144,7 @@ jobs:
           sudo apt-get install -y --no-install-recommends clang lld qemu-system-s390x
 
       - name: Every RFC 9669 form against the pinned big-endian kernel
-        run: python3 tools/ebpf-conformance/run.py kernel-be
+        run: python3 tools/verification/ebpf/conformance/run.py kernel-be
 
   admission-be:
     name: Linux verifier admission (s390x, QEMU)
@@ -165,7 +165,7 @@ jobs:
           sudo apt-get install -y --no-install-recommends clang lld qemu-system-s390x
 
       - name: Decoder admission against the pinned kernel verifier
-        run: python3 tools/ebpf-conformance/run.py admission-be
+        run: python3 tools/verification/ebpf/conformance/run.py admission-be
 
   formal:
     name: kani ${{ matrix.shard.name }}
@@ -207,7 +207,7 @@ jobs:
           df -h /
 
       - name: Kani proofs (${{ matrix.shard.name }})
-        run: python3 tools/ebpf-formal/run.py --jobs ${{ matrix.shard.jobs }} ${{ matrix.shard.harnesses }}
+        run: python3 tools/verification/ebpf/formal/run.py --jobs ${{ matrix.shard.jobs }} ${{ matrix.shard.harnesses }}
 
       - name: Upload the Kani report
         if: always()

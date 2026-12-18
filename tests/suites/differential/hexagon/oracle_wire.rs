@@ -1,4 +1,4 @@
-//! Transport shared by the guest programs in tools/hexagon-diff.
+//! Transport shared by the guest programs in tools/differential/isa/hexagon.
 //! A successful process exit alone does not establish that a case executed.
 
 use std::io::Write;
@@ -21,7 +21,7 @@ pub(super) fn fixture(suffix: &str) -> Option<PathBuf> {
     for tool in ["qemu-hexagon", "llvm-mc", "ld.lld"] {
         which(tool)?;
     }
-    let dir = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("tools/hexagon-diff");
+    let dir = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("tools/differential/isa/hexagon");
     let bin = dir.join(format!("oracle{suffix}"));
     let build = dir.join(format!("build{suffix}.sh"));
     let generator = dir.join(format!("gen_oracle{suffix}.py"));

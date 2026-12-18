@@ -6,7 +6,7 @@ use super::*;
 fn pauth_direct_smir_and_native_select_each_distinct_key_from_independent_vectors() {
     // Unmodified pinned QEMU primitive, data=0, modifier=1, (lo,hi)=(1,2),
     // (3,4), (5,6), (7,8), (9,10), respectively. Reproduce with:
-    // python3 tools/pauth-reference/verify.py --cases 1024 --seed 0x5c0fed --known-key-vectors
+    // python3 tools/verification/arm/pauth/verify.py --cases 1024 --seed 0x5c0fed --known-key-vectors
     // Arm's 48-bit, TBI-disabled layout selects MAC[63:48] except bit 55;
     // PACGA selects MAC[63:32] with the low 32 bits zero.
     let vectors = [

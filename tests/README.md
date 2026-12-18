@@ -348,7 +348,7 @@ fixtures create no Hypervisor VM and establish no hardware guest execution. See
 [Intel checkpoint qualification](../docs/development/hvf-native-context.md). `hvf_sdk_abi` runs one SDK parity test on
 macOS and is explicitly cfg-empty elsewhere. Actual Intel VMX, Apple Silicon
 HVF guest execution and Linux KVM remain separate platform requirements.
-Independent QEMU/LLVM tools under `tools/hvf/` and `tools/nvme-diff/` are separate
+Independent QEMU/LLVM tools under `tools/backend/hvf/` and `tools/differential/devices/nvme/` are separate
 from this self-contained CI selection and retain their own raw evidence and
 reference-profile limits.
 
@@ -441,5 +441,5 @@ MMIO exclusions, reconnect mode reset and peer code-cache aliases. A second
 installed-GDB case exercises normal client memory reads and writes. The same CI
 job runs `vm::memory::reservations::`, `hvf_guest_translation` and `hvf_mmio`, then
 executes the two-CPU QEMU reference in
-`tools/execution/x86_debug_memory_oracle.py`. The oracle records raw packets and
+`tools/vm/execution/x86_debug_memory_oracle.py`. The oracle records raw packets and
 actual guest loads; it does not qualify physical Intel HVF.

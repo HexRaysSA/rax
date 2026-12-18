@@ -74,7 +74,7 @@ complete `rax` parser binary: 575 tests on the two local macOS architectures.
 The independent operation model runs after a current library build:
 
 ```sh
-python3 tools/storage/image_oracle.py --repo . \
+python3 tools/vm/storage/image_oracle.py --repo . \
   --work-dir /path/to/empty-evidence-directory \
   --target-dir /path/to/cargo-target
 ```

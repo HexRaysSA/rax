@@ -6,7 +6,7 @@
 //! generic interpreter of Linux 6.12.107 on s390x (big-endian). This target
 //! regenerates the identical programs (`tests/support/ebpf_rfc_oracle.rs`),
 //! runs them on every rax plane, and requires every digest to match.
-//! `tools/ebpf-conformance` reruns the kernels and reports case-level
+//! `tools/verification/ebpf/conformance` reruns the kernels and reports case-level
 //! differences.
 
 use rax::smir::ir::types::Endian;
@@ -75,7 +75,7 @@ fn replay(endian: Endian, corpus: &str) {
                             (format!("{:08x}", r0 as u32), digest),
                             (fields[3].to_string(), fields[4].to_string()),
                             "{endian:?} {} differs from the kernel on program {index} ({}); \
-                             run tools/ebpf-conformance/run.py for case-level differences",
+                             run tools/verification/ebpf/conformance/run.py for case-level differences",
                             engine.name(),
                             program.form
                         );

@@ -5,7 +5,7 @@
 //! instructions, and final stack, heap, and input bytes) for deterministic
 //! V0-V4 case streams. This target regenerates the identical streams, runs
 //! every rax plane, requires the planes to agree, and requires the digest of
-//! their outcomes to equal the upstream digest. `tools/ebpf-reference`
+//! their outcomes to equal the upstream digest. `tools/verification/ebpf/reference`
 //! regenerates the corpus and reports case-level differences.
 
 use rax::isa::ebpf::{EbpfDialect, decode_insn};
@@ -70,7 +70,7 @@ fn every_plane_reproduces_the_pinned_anza_corpus() {
     for (actual, expected) in lines.iter().zip(&expected) {
         assert_eq!(
             actual, expected,
-            "rax differs from the pinned Anza interpreter; run tools/ebpf-reference/run.py"
+            "rax differs from the pinned Anza interpreter; run tools/verification/ebpf/reference/run.py"
         );
     }
     eprintln!("replayed {} Anza corpus digests", lines.len());

@@ -5,7 +5,7 @@
 //!   * `A4_tlbmatch`    -- `Pd = tlbmatch(Rss,Rt)` (pure-function TLB-entry match).
 //!
 //! Semantics are taken verbatim from the Hexagon V68 spec
-//! (`tools/hexagon/qemu/imported/{alu,shift,compare}.idef`) and verified against
+//! (`tools/generators/hexagon/qemu/imported/{alu,shift,compare}.idef`) and verified against
 //! the `qemu-hexagon` reference oracle
 //! (`tests/suites/differential/hexagon/scalar.rs`).
 

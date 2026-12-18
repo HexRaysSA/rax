@@ -13,7 +13,7 @@ base profile cannot represent all of those extensions.
 
 ## Derivation and authoritative sources
 
-`tools/execution/a64_fpsimd_allocation.py` parses 562 encoding descriptions from
+`tools/vm/execution/a64_fpsimd_allocation.py` parses 562 encoding descriptions from
 the pinned Arm ASL, including repeated shared encodings. Backward slicing retains
 only assignments and branches reaching `UNDEFINED` or an encoding redirect.
 Unknown dependent constructs and runtime-dependent conditions stop generation.
@@ -80,10 +80,10 @@ set recorded in the qualification environment when reproducing that exact run:
 RAX_AUDIT_TARGET=/absolute/path/to/task-cache
 CARGO_TARGET_DIR="$RAX_AUDIT_TARGET" CARGO_BUILD_JOBS=1 CARGO_INCREMENTAL=0 \
     cargo +stable build --locked --offline \
-    --manifest-path tools/asl-parser/asl-parser-rs/Cargo.toml --features serde
-python3 -B tools/execution/a64_fpsimd_allocation.py --parser "$RAX_AUDIT_TARGET/debug/asl-parser"
-python3 -B tools/execution/a64_fpsimd_allocation_tests.py
-python3 -B tools/execution/a64_fpsimd_oracle.py \
+    --manifest-path tools/generators/arm/asl-parser/asl-parser-rs/Cargo.toml --features serde
+python3 -B tools/vm/execution/a64_fpsimd_allocation.py --parser "$RAX_AUDIT_TARGET/debug/asl-parser"
+python3 -B tools/vm/execution/a64_fpsimd_allocation_tests.py
+python3 -B tools/vm/execution/a64_fpsimd_oracle.py \
     --work-dir "$RAX_AUDIT_TARGET/fpsimd-oracle" \
     --llvm-bin /path/to/llvm/bin \
     --qemu /path/to/qemu-system-aarch64

@@ -2,7 +2,7 @@
 
 # SDK DEBUGCTL access and stepping observations
 
-`tools/hvf/intel_debugctl_native.py` observes a fresh Intel Hypervisor.framework
+`tools/backend/hvf/intel_debugctl_native.py` observes a fresh Intel Hypervisor.framework
 VM for each of sixteen cases. It links no RAX library. The purpose is to determine
 whether guest DEBUGCTL access reaches a userspace exit and whether SDK entry
 controls load BTF. An absent RAX MSR handler alone cannot answer those questions.
@@ -45,8 +45,8 @@ fail the subprocess; completed observations must report successful resource
 release. Temporary executable and signing files are removed by the wrapper.
 
 ```sh
-python3 -B tools/hvf/intel_debugctl_native.py --output /tmp/hvf-debugctl-observation
-python3 -B -m unittest discover -s tools/hvf -p 'test_*.py'
+python3 -B tools/backend/hvf/intel_debugctl_native.py --output /tmp/hvf-debugctl-observation
+python3 -B -m unittest discover -s tools/backend/hvf -p 'test_*.py'
 ```
 
 On Apple Silicon, use `--compile-only` to compile for Intel, sign and verify

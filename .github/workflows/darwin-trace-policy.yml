@@ -3,9 +3,9 @@ name: Darwin tracing policy observations
 on:
   push:
     paths:
-      - tools/darwin/observe_trace_policy.py
-      - tools/darwin/test_observe_trace_policy.py
-      - tools/darwin/trace-policy.md
+      - tools/user/darwin/observe_trace_policy.py
+      - tools/user/darwin/test_observe_trace_policy.py
+      - tools/user/darwin/trace-policy.md
       - .github/workflows/darwin-trace-policy.yml
       - tests/fixtures/user/darwin/src/ptrace_cs_trace.c
       - tests/fixtures/user/darwin/src/ptrace_restrict.c
@@ -26,7 +26,7 @@ jobs:
     steps:
       - uses: actions/checkout@df4cb1c069e1874edd31b4311f1884172cec0e10 # v6
       - name: Parser and provenance boundaries
-        run: python -B -m unittest discover -s tools/darwin -p test_observe_trace_policy.py
+        run: python -B -m unittest discover -s tools/user/darwin -p test_observe_trace_policy.py
 
   native:
     runs-on: xcode-27
@@ -41,7 +41,7 @@ jobs:
           fi
           arch -x86_64 /usr/bin/true
       - name: Native signing and tracing policy
-        run: python3 -B tools/darwin/observe_trace_policy.py --output target/trace-policy-observation
+        run: python3 -B tools/user/darwin/observe_trace_policy.py --output target/trace-policy-observation
       - name: Retain complete native evidence
         if: always()
         uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4

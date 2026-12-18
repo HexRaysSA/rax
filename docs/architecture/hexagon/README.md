@@ -60,11 +60,11 @@ Select `--hexagon-board comet` or set `hexagon_board = "comet"` in TOML.
 The selector implies a Hexagon guest. Defaults are the emulator backend,
 V68, little-endian data, one processor and 128 MiB of RAM starting at zero.
 Use a raw Comet boot image with a built-in initramfs. The
-[Comet guest builder](../../../tools/hexagon/comet/README.md) builds a
+[Comet guest builder](../../../tools/generators/hexagon/comet/README.md) builds a
 Linux 6.12 kernel and BusyBox shell for each public ISA. To run V68, use
 
 ```sh
-python3 tools/hexagon/comet/build.py --isa v68
+python3 tools/generators/hexagon/comet/build.py --isa v68
 cargo run --locked --release --no-default-features --bin rax -- \
     --hexagon-board comet --hexagon-isa v68 \
     --kernel target/hexagon-comet/v68/boot.bin
@@ -656,7 +656,7 @@ and the QEMU memory comparison.
 
 ### Scalar revision checks
 
-The [scalar inventory](../../../tools/hexagon/scalar_versions.txt) records
+The [scalar inventory](../../../tools/generators/hexagon/scalar_versions.txt) records
 the earliest public profile for each normal word and duplex subinstruction.
 It combines the V4 and V5 distinctions retained by
 [LLVM 7.1.0](https://github.com/llvm/llvm-project/blob/llvmorg-7.1.0/llvm/lib/Target/Hexagon/HexagonDepInstrInfo.td)
@@ -686,7 +686,7 @@ To check both inventories, supply the two pinned `HexagonDepInstrInfo.td`
 files in release order. The generator verifies their SHA-256 digests.
 
 ```sh
-python3 tools/hexagon/gen_iset.py \
+python3 tools/generators/hexagon/gen_iset.py \
     --verify-scalar-tablegen /path/to/llvm7/HexagonDepInstrInfo.td /path/to/llvm22/HexagonDepInstrInfo.td \
     --verify-hvx-tablegen /path/to/llvm22/HexagonDepInstrInfo.td \
     --out target/checked-hexagon-opcodes.rs
@@ -812,7 +812,7 @@ To reproduce both issue tables, point the generator at each release's
 and scheduling file digests, including the V4 definitions from LLVM 7.1.0.
 
 ```sh
-python3 tools/hexagon/gen_issue.py --llvm7 /path/to/llvm7/Hexagon \
+python3 tools/generators/hexagon/gen_issue.py --llvm7 /path/to/llvm7/Hexagon \
     --llvm22 /path/to/llvm22/Hexagon --out target/checked-hexagon-issue.rs
 cmp src/isa/hexagon/generated/issue.rs target/checked-hexagon-issue.rs
 ```
@@ -1065,7 +1065,7 @@ does not by itself establish packet legality, resource availability or
 execution semantics.
 
 The imported QEMU definitions omit HVX revision predicates.
-[The revision inventory](../../../tools/hexagon/hvx_versions.txt) records
+[The revision inventory](../../../tools/generators/hexagon/hvx_versions.txt) records
 the corresponding requirements from
 [LLVM 22.1.8](https://github.com/llvm/llvm-project/blob/llvmorg-22.1.8/llvm/lib/Target/Hexagon/HexagonDepInstrInfo.td).
 The generator rejects duplicate, missing and orphaned entries. To verify
@@ -1074,7 +1074,7 @@ run the following command at the repository root with the LLVM source file
 in a local directory.
 
 ```sh
-python3 tools/hexagon/gen_iset.py --verify-hvx-tablegen /path/to/HexagonDepInstrInfo.td --out target/hvx-opcodes.rs
+python3 tools/generators/hexagon/gen_iset.py --verify-hvx-tablegen /path/to/HexagonDepInstrInfo.td --out target/hvx-opcodes.rs
 cmp src/isa/hexagon/generated/opcodes.rs target/hvx-opcodes.rs
 ```
 
@@ -1161,7 +1161,7 @@ and Qualcomm’s [conversion limits](https://github.com/qualcomm/qemu/blob/hexag
 The IEEE arithmetic instructions interpret the resulting bits according
 to their own operand rules.
 
-The supplementary [encoding table](../../../tools/hexagon/hvx_float.txt)
+The supplementary [encoding table](../../../tools/generators/hexagon/hvx_float.txt)
 fixes bit 18 in older integer patterns that left this selector unused.
 The generator checks every new mask for collisions. To check the masks
 and run the differential suite with the pinned Qualcomm oracle, install
@@ -1169,14 +1169,14 @@ the build dependencies listed in the [scheduled workflow](../../../.github/workf
 and run these commands from the repository root with LLVM 22 on PATH.
 
 ```sh
-tools/hexagon-diff/build_qcom.sh target/hexagon-qcom
-tools/hexagon-diff/build_qcom.sh target/hexagon-upstream upstream
+tools/differential/isa/hexagon/build_qcom.sh target/hexagon-qcom
+tools/differential/isa/hexagon/build_qcom.sh target/hexagon-upstream upstream
 export RAX_HEXAGON_UPSTREAM_SYSTEM="$PWD/target/hexagon-upstream/build/qemu-system-hexagon"
 export RAX_HEXAGON_QCOM_QEMU="$PWD/target/hexagon-qcom/build/qemu-hexagon"
 export RAX_HEXAGON_QCOM_SYSTEM="$PWD/target/hexagon-qcom/build/qemu-system-hexagon"
 RAX_HEXAGON_REQUIRE_ORACLE=1 cargo test --locked --no-default-features \
   --features smir-jit --test hexagon_cf_diff monitor:: -- --nocapture
-python3 tools/hexagon/gen_iset.py --verify-hvx-float \
+python3 tools/generators/hexagon/gen_iset.py --verify-hvx-float \
   target/hexagon-qcom/source/target/hexagon/imported/mmvec/encode_ext.def \
   --out target/hvx-opcodes.rs
 cmp src/isa/hexagon/generated/opcodes.rs target/hvx-opcodes.rs
@@ -1509,8 +1509,8 @@ QEMU and report native invocations separately at O0, O1 and O2.
 
 Run the CPU-level audit on an x86-64 or AArch64 host with native execution
 enabled. It uses the checked-in LLVM revision inventories in
-[`scalar_versions.txt`](../../../tools/hexagon/scalar_versions.txt) and
-[`hvx_versions.txt`](../../../tools/hexagon/hvx_versions.txt).
+[`scalar_versions.txt`](../../../tools/generators/hexagon/scalar_versions.txt) and
+[`hvx_versions.txt`](../../../tools/generators/hexagon/hvx_versions.txt).
 
 ```sh
 cargo test --locked --no-default-features --features smir-jit --lib \

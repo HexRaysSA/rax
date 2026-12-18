@@ -1,6 +1,6 @@
 //! HVX (vector) differential test harness: rax vs. qemu-hexagon. Verifies HVX
 //! vector instructions (V0..V31, 1024-bit) against the vector oracle
-//! `tools/hexagon-diff/oracle_hvx` (which load/captures the vector register file
+//! `tools/differential/isa/hexagon/oracle_hvx` (which load/captures the vector register file
 //! via aligned `vmem`). For each (packet, scalar state, vector state) we run it
 //! on the oracle and on rax's `HexagonVcpu` and compare GPRs, USR, and all 32
 //! vector registers. Set RAX_HEXAGON_REQUIRE_ORACLE to require the toolchain.

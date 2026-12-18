@@ -30,7 +30,7 @@ jobs:
           mkdir -p "$EVIDENCE"
           git rev-parse HEAD > "$EVIDENCE/source-revision"
           test "$(cat "$EVIDENCE/source-revision")" = "$GITHUB_SHA"
-          python3 tools/hvf/native_intel_availability.py --output "$EVIDENCE/availability"
+          python3 tools/backend/hvf/native_intel_availability.py --output "$EVIDENCE/availability"
       - name: Build and sign the native library test harness
         id: harness
         timeout-minutes: 45

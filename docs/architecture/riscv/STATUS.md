@@ -82,9 +82,9 @@ under qemu-user; a prologue loads register/vector state from a `MAP_FIXED` block
 runs one patched instruction, then `EBREAK`, and a `SIGTRAP` handler captures the
 machine state and `siglongjmp`s back.
 
-- `tools/riscv-diff/oracle.c` — scalar state (x/f/fcsr/pc). Reserves `x3/x4`
+- `tools/differential/isa/riscv/oracle.c` — scalar state (x/f/fcsr/pc). Reserves `x3/x4`
   (`gp`/`tp`) so the handler's glibc TLS survives.
-- `tools/riscv-diff/voracle.c` — vector state (the V signal-frame context, magic
+- `tools/differential/isa/riscv/voracle.c` — vector state (the V signal-frame context, magic
   `0x53465457`, holding `vstart/vl/vtype/vcsr/vlenb` + the 512-byte register
   file). Extended this session to load/capture **`vcsr`** so `vxsat`/`vxrm` are
   verified for the fixed-point families.

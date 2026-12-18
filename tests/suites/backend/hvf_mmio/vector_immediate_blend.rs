@@ -1,7 +1,7 @@
 use super::*;
 use sha2::{Digest, Sha256};
 
-#[path = "../../../../tools/hvf/intel_mmio_packed_blend.rs"]
+#[path = "../../../../tools/backend/hvf/intel_mmio_packed_blend.rs"]
 mod packed_blend;
 
 #[test]

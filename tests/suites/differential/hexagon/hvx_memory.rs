@@ -1,5 +1,5 @@
 //! HVX load/store differential test harness: rax vs. qemu-hexagon. Verifies HVX
-//! `vmem` loads/stores against `tools/hexagon-diff/oracle_hvx_mem`, which carries
+//! `vmem` loads/stores against `tools/differential/isa/hexagon/oracle_hvx_mem`, which carries
 //! both the vector register file and a 128-byte-aligned memory arena
 //! (`g_varena`). The test points a base GPR at the arena, runs a vmem packet on
 //! the oracle and on rax's `HexagonVcpu`, and compares all V registers, GPRs and

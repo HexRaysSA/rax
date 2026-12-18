@@ -152,7 +152,7 @@ part of this execution path. See [Linux programs](linux-programs.md).
 cargo build -p rax-capi --release
 ```
 
-The workspace contains the `capi` member, while `guests/microkernel`, `tools/asl-parser/asl-parser-rs`, and `_ref` are deliberately excluded because they have independent build targets or scripts.
+The workspace contains the `capi` member, while `guests/microkernel`, `tools/generators/arm/asl-parser/asl-parser-rs`, and `_ref` are deliberately excluded because they have independent build targets or scripts.
 
 See [Embedding rax](../embedding.md) and [`capi/README.md`](../../capi/README.md).
 
@@ -226,7 +226,7 @@ The root workspace contains `capi`. The following in-tree packages are deliberat
 
 ```text
 microkernel
-tools/asl-parser/asl-parser-rs
+tools/generators/arm/asl-parser/asl-parser-rs
 _ref
 ```
 

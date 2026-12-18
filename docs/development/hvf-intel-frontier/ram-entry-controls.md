@@ -7,7 +7,7 @@ failed entry `0x80000021`, with unchanged initial RIP and R10. The cause remains
 unknown. The [write-only SDK observer](sdk-control-writes.md) establishes
 pre-entry readbacks, which do not determine entry-time behavior.
 
-The [C observer](../../../tools/hvf/intel_ram_entry_native.c) links only Apple's
+The [C observer](../../../tools/backend/hvf/intel_ram_entry_native.c) links only Apple's
 Hypervisor framework. It recreates the initial Rust consumer's 2097152-byte
 RAM image, identity page tables, descriptors and `MOV R10, imm64; HLT` control.
 Each variant runs in its own process with a fresh VM and vCPU. The guest bytes
@@ -75,10 +75,10 @@ failed entries: the wrapper's success flag means complete observation, and
 are reported separately.
 
 ```sh
-python3 -B tools/hvf/intel_ram_entry_native.py --constructor-matrix \
+python3 -B tools/backend/hvf/intel_ram_entry_native.py --constructor-matrix \
   --output /tmp/rax-entry-observation
 PYTHONDONTWRITEBYTECODE=1 python3 -m unittest discover \
-  -s tools/hvf -p 'test_intel_ram_entry_native.py' -v
+  -s tools/backend/hvf -p 'test_intel_ram_entry_native.py' -v
 ```
 
 The output directory must be new. On an Apple Silicon host, `--compile-only`

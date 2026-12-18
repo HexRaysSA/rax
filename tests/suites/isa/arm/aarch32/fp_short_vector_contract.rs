@@ -443,7 +443,7 @@ fn recorded_short_vector_oracle_retains_every_deviation_and_matches_input_finger
     assert_eq!(
         hash(include_bytes!(concat!(
             env!("CARGO_MANIFEST_DIR"),
-            "/tools/execution/a32_short_vector_qemu.py"
+            "/tools/vm/execution/a32_short_vector_qemu.py"
         ))),
         reference["runner_sha256"].as_str().unwrap()
     );

@@ -188,7 +188,7 @@ check. The selected modern FP profile does not use cp11 as a second permission.
 
 These declarations describe the implemented FP feature set and do not identify
 all architectural state as a Cortex-A55 or certify every optional extension of
-a selected architecture revision. [FP system oracles](../../../tools/arm-diff/README_FP_SYSTEM.md)
+a selected architecture revision. [FP system oracles](../../../tools/differential/isa/arm/README_FP_SYSTEM.md)
 document exact independent/native coverage and the register-profile limits.
 
 ## Modern A-profile extensions

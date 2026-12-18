@@ -303,7 +303,7 @@ impl Link {
     /// socket returning EOF when the last sender reference was closed before
     /// receipt while unrelated sockets were opened and closed. Keeping the
     /// sender reference through receipt avoided that outcome in
-    /// `tools/darwin/ptrace_scm_socket_probe.c`;
+    /// `tools/user/darwin/ptrace_scm_socket_probe.c`;
     /// this protocol has no receipt acknowledgment and does not establish
     /// that guarantee. Production callers currently transfer regular files.
     pub(super) fn queue_with_fd(&mut self, payload: &[u8], fd: impl AsFd) -> io::Result<()> {

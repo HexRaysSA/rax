@@ -7,7 +7,7 @@ register banks can require different pending/consumed restoration behavior.
 This control investigates an alternative ownership path on an unmodified host
 kernel. It does not implement that path in RAX.
 
-The independent [C observer](../../../tools/kvm/userspace_irq_entry.c) creates a
+The independent [C observer](../../../tools/backend/kvm/userspace_irq_entry.c) creates a
 VM without `KVM_CREATE_IRQCHIP` or `KVM_CREATE_PIT2`. Each live CPU's
 `KVM_GET_LAPIC` fails with `EINVAL` on the recorded host. Guest instructions
 write an xAPIC LVT through MMIO, or write/read the x2APIC LVT MSR, then write and
@@ -65,9 +65,9 @@ the source/header hashes, host/compiler identity, earlier failures and cleanup.
 On Linux x86-64 with Python 3, GCC, KVM headers and usable `/dev/kvm`:
 
 ```sh
-python3 -B tools/kvm/userspace_irq_entry.py --output /tmp/rax-userspace-irq-new
+python3 -B tools/backend/kvm/userspace_irq_entry.py --output /tmp/rax-userspace-irq-new
 PYTHONDONTWRITEBYTECODE=1 python3 -m unittest discover \
-  -s tools/kvm -p 'test_userspace_irq_entry.py' -v
+  -s tools/backend/kvm -p 'test_userspace_irq_entry.py' -v
 ```
 
 The report directory must be new. A newer kernel may route the default control

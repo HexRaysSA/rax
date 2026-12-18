@@ -113,7 +113,7 @@ maps the shared cache at its unslid address.
 | arm64 | `SVC #0x80` | `X16`: positive BSD, negative Mach trap, `0x80000000` platform call | `X0`-`X7` | `C` set, `X0` = errno |
 
 `syscall::dispatch` routes BSD calls by number through the table generated
-from `bsd/kern/syscalls.master` (`abi::tables`, `tools/darwin/gen_abi.py`),
+from `bsd/kern/syscalls.master` (`abi::tables`, `tools/user/darwin/gen_abi.py`),
 Mach traps through the table generated from `osfmk/kern/syscall_sw.c`, and
 the machine-dependent calls (thread pointers: `thread_fast_set_cthread_self64`
 on x86-64, `TPIDRRO_EL0` on arm64). Results follow each call's
@@ -175,7 +175,7 @@ memory. `--strace-mach-msg` dumps every message at copy-in and copy-out
 
 Kernel objects (task, thread, host, clock, semaphore ports) answer messages
 through MIG servers (`mig`), dispatched by message ID from the table
-`tools/darwin/gen_mig.py` generates from the vendored `.defs` files. The
+`tools/user/darwin/gen_mig.py` generates from the vendored `.defs` files. The
 servers check request layouts as MIG's generated code does and build the
 same replies: `host` (`host_info`, statistics, clock services, kernel
 version, page size), `task` (`task_info`, special and exception ports,
@@ -381,7 +381,7 @@ replaced handler; a receive right destroyed while its send is in transit
 becomes a dead name.
 The info identities use the emulator's synthetic port and receiver values, not
 XNU's hashes, and receiver identities can collide. On macOS 27.2 arm64,
-`tools/darwin/ptrace_remote_exception_probe.c` installed a handler in the tracer,
+`tools/user/darwin/ptrace_remote_exception_probe.c` installed a handler in the tracer,
 received a child's software exception, replied successfully, and observed its
 normal exit; the x86-64 probe under Rosetta did the same. The
 `ptrace_attach_exception_live` fixture exercises that cross-process handler
@@ -627,7 +627,7 @@ family connection, complete task/tracing policy, and hardware
 breakpoint/watchpoint event generation. The hard-sigwait and job-stop interactions below are implemented;
 their covered additional-hold combinations are characterized independently.
 These limits prevent a claim of complete Mach debugging support.
-`tools/darwin/ptrace_oob_resume_probe.c` isolates the corrected hard-sigwait case:
+`tools/user/darwin/ptrace_oob_resume_probe.c` isolates the corrected hard-sigwait case:
 a shared counter is visible before the stop, and its worker increment gate
 opens only after `task_resume` returns. On macOS 27.2 arm64 and x86-64 under
 Rosetta, resuming the single task hold lets the worker increment while the
@@ -677,7 +677,7 @@ runs. The selected thread remains `TH_STATE_WAITING` before and after the
 resume in all three modes.
 
 A separate job-stop correction is characterized by
-`tools/darwin/ptrace_oob_job_probe.c`. This process does not call
+`tools/user/darwin/ptrace_oob_job_probe.c`. This process does not call
 `PT_TRACE_ME`; its shared counter and post-stop gate otherwise provide the
 same observations. Native arm64 and Rosetta report `TH_STATE_WAITING` before
 resume, then a zero task hold count, progress in both threads, and a running
@@ -694,11 +694,11 @@ a caught `SIGUSR1` is delivered. `SIGCONT` changes both records to `SRUN`
 (2). Another `SIGSTOP` before `SIGCONT` does not add a new task hold.
 
 The quiescent APC-state correction applies independently of job
-control. `tools/darwin/task_suspend_state_probe.c` publishes main-thread
+control. `tools/user/darwin/task_suspend_state_probe.c` publishes main-thread
 readiness before a legacy `task_suspend`, then permits a bounded poll for
 the asynchronous APC to park. Native arm64 and Rosetta report state 3 while
 the task hold is 1; the previous frozen hard-sigwait runner reported state 2. Both
-resume and complete normally. `tools/darwin/thread_suspend_state_probe.c`
+resume and complete normally. `tools/user/darwin/thread_suspend_state_probe.c`
 observes state 3 for a per-thread suspension while the task hold remains
 zero. The pinned
 [`thread_act.c`](https://raw.githubusercontent.com/apple-oss-distributions/xnu/xnu-12377.121.6/osfmk/kern/thread_act.c)
@@ -780,7 +780,7 @@ ISA decode/execute, architectural register state, MMU/SMIR, native lowering,
 JIT admission, VM backends/devices, and oracle layouts are unaffected.
 
 
-`tools/darwin/ptrace_resume_port_probe.c` also tests shared-port dispatch:
+`tools/user/darwin/ptrace_resume_port_probe.c` also tests shared-port dispatch:
 native arm64 and x86-64 under Rosetta accept a raw `task_resume2` kobject
 call with either `COPY_SEND` or `MOVE_SEND` on the legacy resume send,
 returning success and reducing the hold count from 1 to 0. The previous
@@ -792,7 +792,7 @@ the legacy hold through no-senders before the method runs. All four
 architecture/disposition comparisons match native output; 40 native repetitions
 of each combination completed (160 runs), with child exit status 42. The typed
 `task_resume2` client uses `MOVE_SEND_ONCE`, covered separately below.
-`tools/darwin/ptrace_task_suspend2_probe.c` characterizes the token path
+`tools/user/darwin/ptrace_task_suspend2_probe.c` characterizes the token path
 without BSD tracing: on macOS 27.2 arm64 and x86-64 under Rosetta, two
 `task_suspend2` calls returned distinct send-once names and a user hold count
 of 2; abandoning one reduced the count to 1, and `task_resume2` consumed the
@@ -869,7 +869,7 @@ first obtains and validates the task port and installs its exception handler
 task_for_pid -> exception-port setup -> PT_ATTACHEXC -> initial SIGSTOP exception
 ```
 
-`tools/darwin/ptrace_pre_attach_probe.c` completes this sequence on macOS 27.2
+`tools/user/darwin/ptrace_pre_attach_probe.c` completes this sequence on macOS 27.2
 arm64 and x86-64 under Rosetta, including 40 native repetitions per
 architecture. The prior engine returned `KERN_FAILURE` at the first call.
 The new target-side grant path removes the attach-state prerequisite;
@@ -974,7 +974,7 @@ MAC checks as well as the host's code-signing policy. Apple documents the
 and its relationship to target task access; that description alone does not
 specify every `mac_proc_check_debug` or `task_for_pid` decision.
 
-The native macOS 27.2 detach probe (`tools/darwin/ptrace_detach_probe.c`)
+The native macOS 27.2 detach probe (`tools/user/darwin/ptrace_detach_probe.c`)
 observes a child stopped on `SIGTRAP` terminate with `SIGTRAP` after
 `PT_DETACH`, with either zero or `SIGUSR1` in `data`. A child stopped on
 `SIGUSR1` receives `SIGUSR1` after detach even with zero or `SIGUSR2` in
@@ -1056,7 +1056,7 @@ stored SS, saved PSTATE.SS (bit 21), and DAIF (bits 9:6) before emitting
 through its existing exception-port chain, retaining NZCV and other debug
 registers. Debug arming and delivery discard the local exclusive reservation.
 
-`tools/darwin/arm_mach_step_probe.c` installs a task breakpoint handler in an
+`tools/user/darwin/arm_mach_step_probe.c` installs a task breakpoint handler in an
 untraced child, resumes its settled job stop through Mach, and inspects the
 stopped GPR, debug, and exception states. Six variants passed 80 native
 arm64 repetitions each on macOS 27.2 (480 runs). The five completed-step
@@ -1154,7 +1154,7 @@ workflow. Full non-family routing, native authorization, and hardware
 breakpoint/watchpoint behavior remain outside this Arm-step correction. The
 subsequent x86 TF implementation is described below.
 
-The earlier `tools/darwin/ptrace_tf_probe.c` and
+The earlier `tools/user/darwin/ptrace_tf_probe.c` and
 `ptrace_tf_boundary_probe.c` identified a missing x86 user-CPU TF retirement
 path: the frozen Arm-step runner reported no trace traps for guest-set TF.
 The direct user CPU now samples incoming `RFLAGS.TF` (bit 8), generates a
@@ -1210,7 +1210,7 @@ operation, ISA encoding, public ABI, backend/device behavior, or optimizer
 rule changes. Debug bookkeeping uses O(1) time and space per instruction;
 a TF-controlled REP attempt performs one bounded-width memory element.
 
-`tools/darwin/x86_tf_probe.c` and the byte-identical `x86_tf` fixture assert
+`tools/user/darwin/x86_tf_probe.c` and the byte-identical `x86_tf` fixture assert
 one signal at the exact saved PC after NOP, POPF clearing TF, a fast getpid
 syscall, and a blocking read. A helper thread waits until Mach thread_info
 reports the reader as TH_STATE_WAITING with suspend count 0 before writing
@@ -1243,7 +1243,7 @@ Linux/Windows native runtime and physical Intel execution were not exercised.
 Whole-workspace formatting still differs in six pre-existing unrelated files;
 owned-file formatting and whitespace checks pass.
 
-On macOS 27.2, `tools/darwin/ptrace_cs_probe.c` observed the arm64 child's
+On macOS 27.2, `tools/user/darwin/ptrace_cs_probe.c` observed the arm64 child's
 code-signing status change from `0x22020201` to `0x32020021` after
 `PT_TRACE_ME`; its parent's reported flags did not change. The x86-64 probe
 under Rosetta observed `0x00000000` to `0x00000020`. The arm64 delta clears
@@ -1283,7 +1283,7 @@ Rosetta x86-64 observations. The macOS 27.2 development host reports CSR 0
 and a denied check; its existing restricted/hardened results remain different.
 Both observed hosts have empty boot arguments, numeric real/effective UID 501,
 and `security.mac.proc_enforce = 1`. The standalone
-[`tools/darwin` probe](../../../tools/darwin/trace-policy.md) preserves the 16
+[`tools/user/darwin` probe](../../../tools/user/darwin/trace-policy.md) preserves the 16
 native cases, image/source hashes, raw command results, and the policy context.
 
 Host-services trace preparation now carries a successful read-only CSR debugging
@@ -1710,7 +1710,7 @@ machine (the virtual CPU count reported by `hw.ncpu`, caches with no L3, its
 `hw.optional` features and capability bits, its memory and page size)
 under the OIDs, kinds, formats, and descriptions of the arm64 kernel the
 host runs (`docs/specifications/darwin/macos-27.2-26B5091g/`, turned into
-a table by `tools/darwin/gen_sysctl.py`); an x86-64 guest sees the Intel
+a table by `tools/user/darwin/gen_sysctl.py`); an x86-64 guest sees the Intel
 kernel's `hw` nodes (the arm64-only ones removed, the frequencies and x86
 capabilities present) and its `machdep` subtree (`bsd/dev/i386/sysctl.c`,
 numbered in declaration order): the CPU description `cpuid.c` derives from

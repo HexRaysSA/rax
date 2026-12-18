@@ -1,5 +1,5 @@
 /* Observe out-of-band task_resume of an untraced job-control stop.
- * Build: clang -arch arm64 -O1 -Wall tools/darwin/ptrace_oob_job_probe.c -o
+ * Build: clang -arch arm64 -O1 -Wall tools/user/darwin/ptrace_oob_job_probe.c -o
  * /tmp/ptrace-oob-job Sign with
  * tests/fixtures/user/darwin/src/ptrace_get_task_allow.plist. Both threads can execute
  * after the task hold drains; the main thread stays alive behind a second gate while

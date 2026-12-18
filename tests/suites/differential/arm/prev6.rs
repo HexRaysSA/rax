@@ -1,6 +1,6 @@
 //! Pre-ARMv6 (`ARMv4` SA-1100, `ARMv4T` TI925T, `ARMv5TE` ARM946E-S, `ARMv5TEJ` ARM926EJ-S)
 //! differential test suite against `qemu-arm` (`-cpu sa1100`, `ti925t`, `arm946`, `arm926`)
-//! using the freestanding ARMv4 oracle `tools/arm-diff/oracle-prev6.c`.
+//! using the freestanding ARMv4 oracle `tools/differential/isa/arm/oracle-prev6.c`.
 
 use std::ffi::OsStr;
 use std::io::Write;
@@ -50,7 +50,10 @@ fn prev6_oracle_path() -> Option<&'static Path> {
             std::fs::create_dir_all(output_dir).expect("create pre-v6 oracle build directory");
             let binary = output_dir.join(format!("oracle-prev6-{}", std::process::id()));
             let status = Command::new("bash")
-                .arg(Path::new(env!("CARGO_MANIFEST_DIR")).join("tools/arm-diff/build-prev6.sh"))
+                .arg(
+                    Path::new(env!("CARGO_MANIFEST_DIR"))
+                        .join("tools/differential/isa/arm/build-prev6.sh"),
+                )
                 .arg(&binary)
                 .stdout(Stdio::null())
                 .status()

@@ -29,7 +29,7 @@ is unchanged; positive semantic fixtures explicitly select their capabilities.
 
 ## Primary encoding coverage
 
-[`a64_fp16_admission.py`](../../../tools/execution/a64_fp16_admission.py) derives
+[`a64_fp16_admission.py`](../../../tools/vm/execution/a64_fp16_admission.py) derives
 the table from the local Arm ASL instruction source
 [`arm_instrs.asl`](../../architecture/arm/asl/arm_instrs.asl). Its upstream
 revision is unknown; the exact pinned SHA-256 is
@@ -53,7 +53,7 @@ identity with a QEMU model is claimed.
 Reproduce the generated outputs from the repository root:
 
 ```sh
-python3 tools/execution/a64_fp16_admission.py
+python3 tools/vm/execution/a64_fp16_admission.py
 ```
 
 The command checks both generated files without changing them. `--write`
@@ -169,11 +169,11 @@ characterized the previous RAX decoder; they are not independent ISA evidence.
 
 The [qualified input](legacy-conversion-correction.json) retains the old output
 hash, exact case names, primary source and raw oracle hashes. The focused owner
-[`a64_conversion_expectations.py`](../../../tools/testgen/a64_conversion_expectations.py)
+[`a64_conversion_expectations.py`](../../../tools/generators/testgen/a64_conversion_expectations.py)
 changes only those two expectations and updates the corpus manifest hash:
 
 ```sh
-python3 tools/testgen/a64_conversion_expectations.py
+python3 tools/generators/testgen/a64_conversion_expectations.py
 ```
 
 `--write` applies the focused correction idempotently. Full historical corpus

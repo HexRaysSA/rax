@@ -9,7 +9,7 @@
 //!   * `shuffeqh` / `shuffeqw` — predicate shrink/shuffle of a Q pair.
 //!
 //! Semantics are taken verbatim from the V68 HVX spec
-//! (`tools/hexagon/qemu/imported/mmvec/ext.idef`) and verified against the
+//! (`tools/generators/hexagon/qemu/imported/mmvec/ext.idef`) and verified against the
 //! qemu-hexagon vector oracle
 //! (`tests/suites/differential/hexagon/hvx.rs`, `diff_hvx_misc`).
 
