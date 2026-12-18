@@ -1,7 +1,7 @@
 use super::*;
 use vm_memory::{Bytes, GuestMemory};
 
-const NAME: &str = "vm::memory::windows_backing::tests::reserved_ram_preserves_extent_aliases_and_zero_scan_without_padding_commit";
+const NAME: &str = "windows_backing::tests::reserved_ram_preserves_extent_aliases_and_zero_scan_without_padding_commit";
 const CHILD: &str = "RAX_RESERVED_RAM_TEST_CHILD";
 
 #[repr(C)]
@@ -89,9 +89,6 @@ fn reserved_ram_preserves_extent_aliases_and_zero_scan_without_padding_commit() 
     println!("private_commit_delta_bytes={delta}");
     drop(second);
     drop(retained);
-    let wrapper = super::super::GuestMemoryWrapper::new(65536).unwrap();
-    assert_eq!(wrapper.size(), 65536);
-    assert_eq!(wrapper.actual_size(), 65536 + (4u64 << 30));
 }
 
 #[test]
@@ -154,7 +151,7 @@ fn stopped_reads_preserve_cross_page_writes_and_fall_back_for_foreign_mappings()
 
 #[test]
 fn first_atomic_access_commits_each_reserved_span() {
-    use crate::vm::memory::{atomic_ram, reservations};
+    use crate::{atomic_ram, reservations};
 
     let memory = allocate(65536).unwrap();
     let mut bytes = [0xff; 8];

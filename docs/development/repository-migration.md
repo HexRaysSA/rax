@@ -61,6 +61,8 @@ The [corpus manifest](../../tests/generated/manifest.toml) lists current command
 | `src/host/time.rs` | `crates/core/src/time.rs` |
 | `src/vm/sync/` | `crates/core/src/sync/` |
 | `src/vm/memory/{atomic_ram,code_pages}.rs` | `crates/memory/src/{atomic_ram,code_pages}.rs` |
+| `src/vm/memory/reservation*.rs` and `write_watch*.rs` | `crates/memory/src/reservations/` with the publication test in `src/vm/memory/checkpoint.rs` |
+| `src/vm/memory/windows_backing.rs` and its tests | `crates/memory/src/windows_backing/` with the wrapper size test in `src/vm/memory.rs` |
 | `src/devices/bus/{rmw,shift,double_shift}.rs` | `crates/memory/src/mmio/` with bus integration tests in `src/devices/bus/rmw_tests.rs` |
 | `src/isa/riscv/memory/atomic.rs` and memory result types | `crates/memory/src/riscv/` |
 | `src/vm/timing.rs`, `src/vm/timing/` | `crates/core/src/timing/` with tests under each owning module |

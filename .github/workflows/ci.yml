@@ -94,7 +94,7 @@ jobs:
           cargo test --locked --no-default-features --features x86_64-suite,smir-jit,debug --lib isa::x86_64::cpu::checkpoint:: -- --test-threads=1
       - name: Tracked debugger writes and shared x86 inspection
         run: |
-          cargo test --locked --no-default-features --features x86_64-suite,smir-jit,debug --lib vm::memory::reservations:: -- --test-threads=1
+          cargo test --locked -p rax-memory --features debug --lib reservations:: -- --test-threads=1
           cargo test --locked --no-default-features --features x86_64-suite,smir-jit,debug --lib vm::runtime::checkpoint_tests::debugger_cache_failure_prevents_every_checkpoint_capture_before_publication -- --test-threads=1
           cargo test --locked --no-default-features --features x86_64-suite,smir-jit,debug --test hvf_guest_translation --test hvf_mmio -- --test-threads=1
       - name: Independent two-CPU QEMU memory reference

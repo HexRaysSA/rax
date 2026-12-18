@@ -60,7 +60,7 @@ impl WatchedWrites {
 }
 
 #[derive(Clone)]
-pub(crate) struct WriteWatch {
+pub struct WriteWatch {
     domain: Arc<MemoryDomain>,
     writes: Arc<WatchedWrites>,
     address: u64,
@@ -76,9 +76,9 @@ impl std::fmt::Debug for WriteWatch {
     }
 }
 
-pub(crate) struct WriteSnapshot {
-    pub(crate) bytes: Vec<u8>,
-    pub(crate) written: Vec<u8>,
+pub struct WriteSnapshot {
+    pub bytes: Vec<u8>,
+    pub written: Vec<u8>,
 }
 
 impl WriteWatch {
@@ -88,7 +88,7 @@ impl WriteWatch {
 
     /// A copied CPU context must not import observations from another arena.
     /// O(source and destination backing spans); no bytes are read or written.
-    pub(crate) fn same_backing(&self, memory: &GuestMemoryMmap, address: u64, size: usize) -> bool {
+    pub fn same_backing(&self, memory: &GuestMemoryMmap, address: u64, size: usize) -> bool {
         address == self.address
             && size == self.size
             && !self.writes.invalid.load(Ordering::Acquire)
@@ -113,7 +113,7 @@ impl WriteWatch {
     /// Keep intent pending until the owning state machine accepts the update.
     /// Both the bytes and mask are copied under the tracked-writer lock, so
     /// an admitted multi-byte store cannot appear as a partial snapshot.
-    pub(crate) fn snapshot(&self) -> Result<Option<WriteSnapshot>, GuestMemoryError> {
+    pub fn snapshot(&self) -> Result<Option<WriteSnapshot>, GuestMemoryError> {
         if self.writes.invalid.load(Ordering::Acquire) {
             return Err(self.error());
         }
@@ -138,7 +138,7 @@ impl WriteWatch {
 
     /// The owner calls this after publishing its accepted register image,
     /// with guest writers stopped. Publication stores are not guest updates.
-    pub(crate) fn reset(&self) -> Result<(), GuestMemoryError> {
+    pub fn reset(&self) -> Result<(), GuestMemoryError> {
         let _domain = self.domain.lock();
         if self.writes.invalid.load(Ordering::Acquire) {
             return Err(self.error());
@@ -153,7 +153,7 @@ impl MemoryDomain {
     /// Observe a nonempty register image of at most one page. The image may
     /// cross backing-region boundaries. Locks and identities are shared with
     /// aliased mappings, exactly as for the exclusive monitors.
-    pub(crate) fn watch_writes(
+    pub fn watch_writes(
         self: &Arc<Self>,
         address: u64,
         size: usize,
@@ -213,5 +213,4 @@ impl MemoryDomain {
 }
 
 #[cfg(test)]
-#[path = "write_watch_tests.rs"]
 mod tests;

@@ -1,5 +1,5 @@
 use super::*;
-use crate::devices::bus::MmioRmwOp;
+use crate::mmio::MmioRmwOp;
 
 fn memory() -> GuestMemoryMmap {
     GuestMemoryMmap::from_ranges(&[(GuestAddress(0), 4096)]).unwrap()

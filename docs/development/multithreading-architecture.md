@@ -81,7 +81,7 @@ could read the old reservation state, see it still valid, and overwrite the
 plain store's newly written value (for example, causing musl's `a_swap` inside
 `pthread_barrier_wait` to clobber a mutex unlock back to locked).
 
-RAX solves this in `src/vm/memory/reservations.rs` (`MemoryDomain::with_coherent_host_write`)
+RAX solves this in `crates/memory/src/reservations/mod.rs` (`MemoryDomain::with_coherent_host_write`)
 using a **Dekker pair** per 4 KiB page hash bucket:
 
 1. **Fast path (no monitors registered)**: `has_registered_monitors()` is a

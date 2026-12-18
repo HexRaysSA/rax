@@ -8,7 +8,16 @@ license = "MIT"
 publish = false
 include = ["/src/**/*.rs", "/Cargo.toml"]
 
+[features]
+debug = []
+
 [dependencies]
 rax-core.workspace = true
 serde.workspace = true
 vm-memory.workspace = true
+
+[target.'cfg(unix)'.dependencies]
+libc.workspace = true
+
+[target.'cfg(windows)'.dependencies]
+tracing.workspace = true

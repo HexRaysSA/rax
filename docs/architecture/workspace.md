@@ -11,8 +11,9 @@ includes the Arm implementation's system register bank and authentication keys.
 
 [`rax-memory`](../../crates/memory/src/lib.rs) uses core synchronization
 and errors. It implements atomic RAM access, code page tracking, fixed-width
-MMIO transformations and RISC-V atomic operations. The VM owns reservations
-and checkpoint bindings. Device callbacks remain in the bus.
+MMIO transformations, RISC-V atomic operations, reservation tracking and
+Windows backing allocation. The VM binds these to checkpoints and devices.
+Device callbacks remain in the bus.
 
 Build and test the SDK separately with `cargo test --locked -p rax-capi`.
 Both libraries use the name `rax`. The SDK imports the engine as `rax_engine`.

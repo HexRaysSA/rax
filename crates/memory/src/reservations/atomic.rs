@@ -1,10 +1,10 @@
 //! RISC-V RAM RMWs share the same locks as tracked writes and exclusive rights.
 use super::{Monitor, preflight_read, preflight_write};
-use crate::isa::riscv::memory::{AtomicOp, MemError, MemResult};
+use crate::riscv::{AtomicOp, MemError, MemResult};
 use vm_memory::GuestMemoryMmap;
 
 impl Monitor {
-    pub(crate) fn atomic(
+    pub fn atomic(
         &self,
         memory: &GuestMemoryMmap,
         address: u64,
@@ -41,7 +41,7 @@ impl Monitor {
             (old, wakes)
         };
         super::notify_invalidated_kicks(wakes.1);
-        crate::vm::memory::code_pages::CodePageDirectory::for_memory(memory)
+        crate::code_pages::CodePageDirectory::for_memory(memory)
             .notify_write_memory(memory, address, length, None);
         Ok(wakes.0)
     }

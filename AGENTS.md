@@ -238,7 +238,7 @@ and callers before changing an interface.
 |---|---|
 | `crates/core/src/` | Shared errors, wire codec, synchronization, host time and guest clocks |
 | `crates/state/src/` | Register files by guest family, with separate Arm profiles |
-| `crates/memory/src/` | Atomic RAM access, code pages, MMIO transformations and RISC-V memory operations |
+| `crates/memory/src/` | Atomic RAM, code pages, reservations, Windows backing allocation, MMIO and RISC-V memory operations |
 | `src/cli/`, `src/config/` | CLI parsing, file/runtime configuration, validation |
 | `src/vm/` | Architecture-neutral runtime, memory, snapshots, timing, vCPU contracts |
 | `src/vm/vcpu/` | `VCpu`, exits, and multi-architecture exported CPU state |

@@ -558,8 +558,10 @@ dependencies = [
 name = "rax-memory"
 version = "0.1.0"
 dependencies = [
+ "libc",
  "rax-core",
  "serde",
+ "tracing",
  "vm-memory",
 ]
 

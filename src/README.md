@@ -8,8 +8,8 @@ for modules as they move into separate packages.
 through `rax::error`, `rax::codec`, `rax::vm::{sync, timing}` and `rax::host::time`.
 [`rax-state`](../crates/state/src/lib.rs) owns guest register files.
 `vm/vcpu/state.rs` combines the snapshots and preserves public imports.
-[`rax-memory`](../crates/memory/src/lib.rs) supplies the shared RAM and
-memory operations exposed through `vm::memory`, `devices::bus` and
+[`rax-memory`](../crates/memory/src/lib.rs) supplies shared RAM, reservations,
+write tracking and memory operations exposed through `vm::memory`, `devices::bus` and
 `isa::riscv::memory`.
 
 The [x86-64 CPU](isa/x86_64/cpu/mod.rs) groups instruction dispatch, register

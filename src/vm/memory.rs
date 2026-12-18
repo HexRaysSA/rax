@@ -1,9 +1,9 @@
 pub mod checkpoint;
-pub mod reservations;
 #[cfg(windows)]
-mod windows_backing;
+use rax_memory::windows_backing;
 
-pub use rax_memory::{atomic_ram, code_pages};
+pub(crate) use rax_memory::read_checkpoint_memory;
+pub use rax_memory::{atomic_ram, code_pages, reservations};
 pub use reservations::MappingReservation;
 
 /// Write physical RAM while invalidating registered software exclusive monitors.
@@ -14,21 +14,6 @@ pub fn write_guest_memory(
     bytes: &[u8],
 ) -> std::result::Result<(), vm_memory::GuestMemoryError> {
     reservations::write(memory, address, bytes)
-}
-
-/// Read RAM at the caller's stopped-writer snapshot boundary. Private Windows
-/// reservations can supply untouched zeros without committing their padding.
-pub(crate) fn read_checkpoint_memory(
-    memory: &vm_memory::GuestMemoryMmap,
-    address: u64,
-    output: &mut [u8],
-) -> std::result::Result<(), vm_memory::GuestMemoryError> {
-    #[cfg(windows)]
-    if let Some(result) = windows_backing::read(memory, address, output) {
-        return result;
-    }
-    use vm_memory::Bytes;
-    memory.read_slice(output, vm_memory::GuestAddress(address))
 }
 
 use crate::error::Result;
@@ -345,6 +330,14 @@ pub trait FlatTranslation: Send + Sync {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[cfg(windows)]
+    #[test]
+    fn reserved_ram_keeps_guest_size_separate_from_padding() {
+        let wrapper = GuestMemoryWrapper::new(65536).unwrap();
+        assert_eq!(wrapper.size(), 65536);
+        assert_eq!(wrapper.actual_size(), 65536 + (4u64 << 30));
+    }
 
     #[test]
     fn fallible_capture_and_restore_reject_unbacked_reported_extent() {

@@ -1,6 +1,5 @@
 //! Shared allocation identity and live mapping-transfer witnesses.
 use super::{MemoryDomain, write};
-use crate::vm::memory::checkpoint::CheckpointBindings;
 use std::sync::{Arc, mpsc};
 use std::time::Duration;
 use vm_memory::{GuestAddress, GuestMemoryMmap, GuestRegionMmap};
@@ -68,28 +67,6 @@ fn replaced_allocations_cannot_inherit_a_live_source_right() {
     target.mark(128, 8);
     assert!(!target.retain_from(&source.mapping_witness()));
     assert!(!target.write_exclusive(&replaced, 128, &[1; 8]).unwrap());
-}
-
-#[test]
-fn physical_publication_excludes_writers_from_another_map_view() {
-    let (first, second) = views();
-    let bindings = CheckpointBindings::new(&first, vec![]);
-    let scope = bindings.enter().unwrap();
-    let (entered_tx, entered_rx) = mpsc::channel();
-    let (done_tx, done_rx) = mpsc::channel();
-    let worker = std::thread::spawn(move || {
-        entered_tx.send(()).unwrap();
-        write(&second, 128, &[0; 8]).unwrap();
-        done_tx.send(()).unwrap();
-    });
-    entered_rx.recv_timeout(Duration::from_secs(5)).unwrap();
-    assert!(matches!(
-        done_rx.recv_timeout(Duration::from_millis(100)),
-        Err(mpsc::RecvTimeoutError::Timeout)
-    ));
-    drop(scope);
-    done_rx.recv_timeout(Duration::from_secs(5)).unwrap();
-    worker.join().unwrap();
 }
 
 #[test]

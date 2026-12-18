@@ -455,6 +455,35 @@ mod tests {
     use std::time::Duration;
     use vm_memory::{Bytes, GuestAddress};
 
+    #[test]
+    fn physical_publication_excludes_writers_from_another_map_view() {
+        use super::super::reservations::write;
+        use vm_memory::GuestRegionMmap;
+
+        let shared = Arc::new(GuestRegionMmap::from_range(GuestAddress(0), 4096, None).unwrap());
+        let extra = Arc::new(GuestRegionMmap::from_range(GuestAddress(8192), 4096, None).unwrap());
+        let first = GuestMemoryMmap::from_arc_regions(vec![shared.clone()]).unwrap();
+        let second = GuestMemoryMmap::from_arc_regions(vec![shared, extra]).unwrap();
+
+        let bindings = CheckpointBindings::new(&first, vec![]);
+        let scope = bindings.enter().unwrap();
+        let (entered_tx, entered_rx) = mpsc::channel();
+        let (done_tx, done_rx) = mpsc::channel();
+        let worker = std::thread::spawn(move || {
+            entered_tx.send(()).unwrap();
+            write(&second, 128, &[0; 8]).unwrap();
+            done_tx.send(()).unwrap();
+        });
+        entered_rx.recv_timeout(Duration::from_secs(5)).unwrap();
+        assert!(matches!(
+            done_rx.recv_timeout(Duration::from_millis(100)),
+            Err(mpsc::RecvTimeoutError::Timeout)
+        ));
+        drop(scope);
+        done_rx.recv_timeout(Duration::from_secs(5)).unwrap();
+        worker.join().unwrap();
+    }
+
     fn memory() -> GuestMemoryMmap {
         GuestMemoryMmap::from_ranges(&[(GuestAddress(0), 4096)]).unwrap()
     }

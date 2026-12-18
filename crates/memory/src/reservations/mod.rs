@@ -5,23 +5,21 @@
 //! callback runs under these locks. External raw aliases remain caller-owned.
 use super::atomic_ram;
 use super::code_pages::CodePageDirectory;
-use crate::vm::sync::kick::{VcpuKick, kick_bits};
+use rax_core::sync::kick::{VcpuKick, kick_bits};
 use std::collections::BTreeMap;
 use std::sync::atomic::{AtomicBool, AtomicU32, AtomicUsize, Ordering, fence};
 use std::sync::{Arc, Mutex, MutexGuard, OnceLock, Weak};
 use vm_memory::{GuestAddress, GuestMemory, GuestMemoryError, GuestMemoryMmap, GuestMemoryRegion};
 
-#[path = "reservation_atomic.rs"]
 mod atomic;
-
-#[path = "write_watch.rs"]
 mod write_watch;
-pub(crate) use write_watch::WriteWatch;
+
+pub use write_watch::{WriteSnapshot, WriteWatch};
 
 /// Raw RAM fast paths use tracked stores while a stopped-writer-created
 /// register-image observer is live. This also covers aliased memory views.
 #[inline]
-pub(crate) fn write_watches_active() -> bool {
+pub fn write_watches_active() -> bool {
     write_watch::active()
 }
 
@@ -31,7 +29,7 @@ static ACTIVE_RESERVATIONS: AtomicUsize = AtomicUsize::new(0);
 /// Fast lock-free predicate indicating whether any exclusive reservation is
 /// currently armed anywhere in the process.
 #[inline]
-pub(crate) fn reservations_active() -> bool {
+pub fn reservations_active() -> bool {
     ACTIVE_RESERVATIONS.load(Ordering::Relaxed) != 0
 }
 
@@ -170,7 +168,7 @@ impl SlotEntry {
             }
             for &page in &seen_pages[..page_count] {
                 if (page as u128) < key.1 as u128 && (page as u128) + 4096 > key.0 as u128 {
-                    let _ = tr.page_res_counts[page_res_bucket(page)].fetch_update(
+                    let _ = tr.page_res_counts[page_res_bucket(page)].try_update(
                         Ordering::AcqRel,
                         Ordering::Acquire,
                         |c| c.checked_sub(1),
@@ -179,10 +177,10 @@ impl SlotEntry {
             }
             let _ = tr
                 .active_monitors
-                .fetch_update(Ordering::AcqRel, Ordering::Acquire, |c| c.checked_sub(1));
+                .try_update(Ordering::AcqRel, Ordering::Acquire, |c| c.checked_sub(1));
         }
         let _ = ACTIVE_RESERVATIONS
-            .fetch_update(Ordering::AcqRel, Ordering::Acquire, |c| c.checked_sub(1));
+            .try_update(Ordering::AcqRel, Ordering::Acquire, |c| c.checked_sub(1));
     }
 
     fn set(&self, next: Option<PhysicalReservation>) -> Option<PhysicalReservation> {
@@ -232,7 +230,7 @@ pub(super) fn notify_invalidated_kicks(kicks: Vec<MonitorWake>) {
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
-pub(crate) struct Reservation {
+pub struct Reservation {
     pub address: u64,
     pub size: u8,
 }
@@ -430,7 +428,7 @@ impl MemoryDomain {
     /// physical page containing `host_addr`. Used by JIT fast-TLBs to refuse
     /// caching direct-write host pointers to reserved pages.
     #[inline]
-    pub(crate) fn has_page_reservation(&self, host_addr: usize) -> bool {
+    pub fn has_page_reservation(&self, host_addr: usize) -> bool {
         if !reservations_active() {
             return false;
         }
@@ -461,19 +459,10 @@ impl MemoryDomain {
     }
 
     #[inline]
-    pub(crate) fn has_registered_monitors(&self) -> bool {
+    pub fn has_registered_monitors(&self) -> bool {
         self.allocations
             .iter()
             .any(|a| a.trackers.has_registered_monitors.load(Ordering::Relaxed))
-    }
-
-    #[inline]
-    fn has_active_monitors(&self) -> bool {
-        reservations_active()
-            && self
-                .allocations
-                .iter()
-                .any(|a| a.trackers.active_monitors.load(Ordering::Acquire) != 0)
     }
 
     fn allocation_lock(allocation: &Allocation) -> MutexGuard<'_, State> {
@@ -498,7 +487,7 @@ impl MemoryDomain {
         }
         DomainGuards::Many(self.allocations.iter().map(Self::allocation_lock).collect())
     }
-    pub(super) fn freeze(&self) -> FrozenDomain<'_> {
+    pub fn freeze(&self) -> FrozenDomain<'_> {
         let state = self.lock();
         // Allocation identity spans aliased maps. Close admission before
         // draining writers. A writer either sees frozen and takes the lock,
@@ -544,7 +533,7 @@ impl MemoryDomain {
         }
         Some(result)
     }
-    pub(crate) fn same_backing(&self, other: &GuestMemoryMmap, reservation: Reservation) -> bool {
+    pub fn same_backing(&self, other: &GuestMemoryMmap, reservation: Reservation) -> bool {
         reservation.valid()
             && (0..u64::from(reservation.size)).all(|offset| {
                 let address = reservation.address + offset;
@@ -559,7 +548,7 @@ impl MemoryDomain {
     /// The V68 monitor covers only the bytes of the reserved word or
     /// doubleword (PRM Table 5-15). It shares the allocation locks with
     /// wider monitors, including on aliased views and across mapping edges.
-    pub(crate) fn register_exact(self: &Arc<Self>) -> Monitor {
+    pub fn register_exact(self: &Arc<Self>) -> Monitor {
         self.register_with_granule(1)
     }
 
@@ -586,7 +575,7 @@ impl MemoryDomain {
         }
     }
 
-    pub(super) fn invalidate_collecting(
+    fn invalidate_collecting(
         &self,
         guards: &mut DomainGuards<'_>,
         address: u64,
@@ -661,7 +650,7 @@ impl MemoryDomain {
     /// Fast path is lock-free when no monitors or watches are active on this
     /// domain (and fence-free when no monitors have ever been registered).
     #[inline]
-    pub(crate) fn notify_host_write(&self, host_addr: usize, len: usize) {
+    pub fn notify_host_write(&self, host_addr: usize, len: usize) {
         if len == 0 {
             return;
         }
@@ -778,13 +767,13 @@ impl MemoryDomain {
         res
     }
 
-    pub(crate) fn read_modify_write(
+    pub fn read_modify_write(
         &self,
         memory: &GuestMemoryMmap,
         address: u64,
         size: u8,
-        operation: crate::devices::bus::MmioRmwOp,
-    ) -> crate::error::Result<Vec<u8>> {
+        operation: crate::mmio::MmioRmwOp,
+    ) -> rax_core::error::Result<Vec<u8>> {
         operation.validate(size)?;
         preflight_write(memory, address, usize::from(size))?;
         let mut wakes = Vec::new();
@@ -809,7 +798,7 @@ impl MemoryDomain {
     }
 }
 
-pub(super) struct FrozenDomain<'a> {
+pub struct FrozenDomain<'a> {
     domain: &'a MemoryDomain,
     state: DomainGuards<'a>,
 }
@@ -822,15 +811,15 @@ impl Drop for FrozenDomain<'_> {
 }
 
 impl FrozenDomain<'_> {
-    pub(super) fn owns(&self, monitor: &Monitor) -> bool {
+    pub fn owns(&self, monitor: &Monitor) -> bool {
         std::ptr::eq(self.domain, Arc::as_ptr(&monitor.domain))
     }
-    pub(super) fn admits(&self, reservation: Reservation) -> bool {
+    pub fn admits(&self, reservation: Reservation) -> bool {
         if !reservation.valid() {
             return false;
         }
         for offset in 0..u64::from(reservation.size) {
-            let Some(region) = self
+            let Some(_region) = self
                 .domain
                 ._backing
                 .find_region(GuestAddress(reservation.address + offset))
@@ -838,20 +827,20 @@ impl FrozenDomain<'_> {
                 return false;
             };
             #[cfg(unix)]
-            if region.prot() & libc::PROT_READ == 0 {
+            if _region.prot() & libc::PROT_READ == 0 {
                 return false;
             }
         }
         true
     }
-    pub(super) fn restore(&self, monitor: &Monitor, reservation: Option<Reservation>) {
+    pub fn restore(&self, monitor: &Monitor, reservation: Option<Reservation>) {
         debug_assert!(self.owns(monitor));
         debug_assert!(reservation.is_none_or(|value| self.admits(value)));
         let next = reservation
             .and_then(|value| monitor.domain.physical_reservation(value, monitor.granule));
         monitor.slot.set(next);
     }
-    pub(super) fn write(&mut self, address: u64, bytes: &[u8]) -> Result<(), GuestMemoryError> {
+    pub fn write(&mut self, address: u64, bytes: &[u8]) -> Result<(), GuestMemoryError> {
         // Validate the layout, but defer Windows commitment until the
         // comparison below finds bytes that actually need a store. Otherwise
         // restoring a sparse checkpoint materializes all 4 GiB of padding.
@@ -888,15 +877,12 @@ impl FrozenDomain<'_> {
     }
 }
 
-pub(crate) fn write(
-    memory: &GuestMemoryMmap,
-    address: u64,
-    bytes: &[u8],
-) -> Result<(), GuestMemoryError> {
+pub fn write(memory: &GuestMemoryMmap, address: u64, bytes: &[u8]) -> Result<(), GuestMemoryError> {
     MemoryDomain::for_memory(memory).write(memory, address, bytes)
 }
+
 #[cfg(feature = "debug")]
-pub(crate) fn write_scatter(
+pub fn write_scatter(
     memory: &GuestMemoryMmap,
     pieces: &[(u64, &[u8])],
 ) -> Result<(), GuestMemoryError> {
@@ -922,7 +908,7 @@ pub(crate) fn write_scatter(
     Ok(())
 }
 
-pub(crate) fn preflight_write(
+pub fn preflight_write(
     memory: &GuestMemoryMmap,
     address: u64,
     size: usize,
@@ -930,7 +916,7 @@ pub(crate) fn preflight_write(
     preflight_access(memory, address, size, Access::Write)
 }
 
-pub(crate) fn preflight_read(
+pub fn preflight_read(
     memory: &GuestMemoryMmap,
     address: u64,
     size: usize,
@@ -1000,7 +986,7 @@ pub struct MappingReservation {
 }
 impl Monitor {
     /// Bind a newly allocated cluster monitor to its PE before publication.
-    pub(crate) fn bind_wfe(&self, event: Arc<AtomicBool>, kick: Arc<VcpuKick>) {
+    pub fn bind_wfe(&self, event: Arc<AtomicBool>, kick: Arc<VcpuKick>) {
         assert!(
             self.slot
                 .on_invalidate
@@ -1009,19 +995,19 @@ impl Monitor {
         );
     }
 
-    pub(crate) fn domain(&self) -> &Arc<MemoryDomain> {
+    pub fn domain(&self) -> &Arc<MemoryDomain> {
         &self.domain
     }
 
-    pub(crate) fn mapping_witness(&self) -> MappingReservation {
+    pub fn mapping_witness(&self) -> MappingReservation {
         MappingReservation {
             monitor: self.clone(),
         }
     }
-    pub(crate) fn same_backing(&self, other: &GuestMemoryMmap, reservation: Reservation) -> bool {
+    pub fn same_backing(&self, other: &GuestMemoryMmap, reservation: Reservation) -> bool {
         self.domain.same_backing(other, reservation)
     }
-    pub(crate) fn retain_from(&self, witness: &MappingReservation) -> bool {
+    pub fn retain_from(&self, witness: &MappingReservation) -> bool {
         let _domain = self.domain.lock();
         let source = *slot_lock(&witness.monitor.slot);
         let mut current = slot_lock(&self.slot);
@@ -1033,7 +1019,7 @@ impl Monitor {
         }
         keep
     }
-    pub(crate) fn read(
+    pub fn read(
         &self,
         memory: &GuestMemoryMmap,
         address: u64,
@@ -1043,7 +1029,7 @@ impl Monitor {
         atomic_ram::read_bytes_relaxed(memory, address, buf)
     }
     /// Read RAM after checking every mapping that contributes bytes.
-    pub(crate) fn read_protected(
+    pub fn read_protected(
         &self,
         memory: &GuestMemoryMmap,
         address: u64,
@@ -1202,7 +1188,7 @@ mod tests {
 
     #[test]
     fn collateral_ram_rmw_invalidates_identical_writes_and_preserves_failed_admission() {
-        use crate::devices::bus::MmioRmwOp;
+        use crate::mmio::MmioRmwOp;
         let memory = memory();
         let domain = MemoryDomain::for_memory(&memory);
         let monitor = domain.register();
@@ -1251,7 +1237,7 @@ mod tests {
                                 &memory,
                                 128,
                                 4,
-                                crate::devices::bus::MmioRmwOp::Add {
+                                crate::mmio::MmioRmwOp::Add {
                                     value: 1,
                                     carry: false,
                                 },
@@ -1348,8 +1334,8 @@ mod tests {
 
     #[test]
     fn peer_write_raises_wfe_wake_kick_and_clears_page_reservation_tracking() {
-        use crate::vm::sync::kick::{VcpuKick, kick_bits};
-        use vm_memory::{GuestMemory, GuestMemoryRegion};
+        use rax_core::sync::kick::{VcpuKick, kick_bits};
+        use vm_memory::GuestMemory;
         let memory = memory();
         let domain = MemoryDomain::for_memory(&memory);
         let monitor = domain.register();
@@ -1373,9 +1359,7 @@ mod tests {
 }
 
 #[cfg(all(test, feature = "debug"))]
-#[path = "reservations_scatter_tests.rs"]
 mod scatter_tests;
 
 #[cfg(test)]
-#[path = "reservation_view_tests.rs"]
 mod view_tests;

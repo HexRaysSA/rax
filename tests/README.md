@@ -439,7 +439,8 @@ The memory cases cover distinct CR3 roots, read-only guest mappings, unchanged
 A/D bits, discontiguous pages, rejected late spans and malformed packets, live
 MMIO exclusions, reconnect mode reset and peer code-cache aliases. A second
 installed-GDB case exercises normal client memory reads and writes. The same CI
-job runs `vm::memory::reservations::`, `hvf_guest_translation` and `hvf_mmio`, then
+job runs `rax-memory`'s `reservations::` tests with `debug` enabled,
+`hvf_guest_translation` and `hvf_mmio`, then
 executes the two-CPU QEMU reference in
 `tools/vm/execution/x86_debug_memory_oracle.py`. The oracle records raw packets and
 actual guest loads; it does not qualify physical Intel HVF.

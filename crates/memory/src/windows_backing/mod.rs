@@ -191,7 +191,7 @@ impl ExternalMappingAccess for Owner {
     }
 }
 
-pub(super) fn allocate(bytes: usize) -> Result<GuestMemoryMmap, FromRangesError> {
+pub fn allocate(bytes: usize) -> Result<GuestMemoryMmap, FromRangesError> {
     let owner = Owner::reserve(bytes)?;
     let mut owners = registry().lock().map_err(|_| poisoned())?;
     owners.retain(|entry| entry.strong_count() != 0);

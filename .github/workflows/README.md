@@ -67,7 +67,8 @@ The default workspace test set includes the engine libraries. The Windows
 owning-library lane tests internal crates separately from `rax` to keep the
 process-library receipt bound to a single binary. The thread sanitizer selects
 `sync::` in the core package and `atomic_ram::` and `code_pages::` in the
-memory package alongside VM reservation and scheduling tests.
+memory package alongside `reservations::` and user scheduling tests. The
+debugger lane enables `rax-memory/debug` to cover scatter writes.
 
 - **Feature gating is per-platform and deliberate.** `kvm` is Linux/x86-only and
   needs `/dev/kvm`; `smir-jit` pulls a `libc`-backed W^X runtime with x86_64 and

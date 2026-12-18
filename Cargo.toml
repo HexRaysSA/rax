@@ -22,10 +22,12 @@ rax-state = { path = "crates/state", default-features = false }
 
 clap = { version = "4.5.53", features = ["derive"] }
 kvm-ioctls = "0.25.1"
+libc = "0.2"
 linux-loader = { version = "0.13.2", features = ["bzimage", "elf"] }
 serde = { version = "1.0.228", features = ["derive"] }
 serde_json = "1.0"
 thiserror = "2.0.17"
+tracing = "0.1.41"
 uklad = { version = "1.0.0", default-features = false, features = ["std", "serde"] }
 vm-memory = { version = "=0.17.1", default-features = false, features = ["backend-mmap"] }
 
@@ -309,7 +311,7 @@ default = ["kvm", "smir-jit"]
 kvm = ["kvm-bindings", "kvm-ioctls", "zerocopy", "rax-core/kvm"]
 hvf = ["rax-core/hvf"]
 trace = []
-debug = []
+debug = ["rax-memory/debug"]
 profiling = []
 x86_64-suite = []
 x86-suite = ["x86_64-suite"]
@@ -345,7 +347,7 @@ zstd = "0.14"
 thiserror.workspace = true
 toml = "1.1"
 bitflags = "2.6"
-tracing = "0.1.41"
+tracing.workspace = true
 tracing-subscriber = { version = "0.3.19", features = ["env-filter"] }
 # `default-features = false` drops vm-memory's `rawfd` default feature, which
 # pulls in libc-only file-descriptor I/O helpers and hard-errors on Windows
@@ -387,7 +389,7 @@ getrandom = "=0.4.3"
 # libc is used unconditionally on unix for terminal raw mode (termios), signal
 # handlers that restore the TTY on crash, and the smir-jit W^X exec runtime.
 [target.'cfg(unix)'.dependencies]
-libc = "0.2"
+libc.workspace = true
 
 # KVM support (Linux only)
 [target.'cfg(target_os = "linux")'.dependencies]
@@ -419,7 +421,7 @@ strip = "none"
 strip = "none"
 
 [dev-dependencies]
-libc = "0.2"
+libc.workspace = true
 
 # linux-loader (every published version) depends on vm-memory with default
 # features ON, which force-enables the `rawfd` feature for the whole graph;
