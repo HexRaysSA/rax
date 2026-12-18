@@ -3,8 +3,13 @@
 The [root manifest](../../Cargo.toml) selects resolver 3 and lists default
 members explicitly. The root package owns the CLI and most of the engine.
 [`rax-core`](../../crates/core/src/lib.rs) supplies shared error types,
-the wire codec, synchronization, host time and guest clocks. Build
-and test the SDK separately with `cargo test --locked -p rax-capi`.
+the wire codec, synchronization, host time and guest clocks.
+[`rax-state`](../../crates/state/src/lib.rs) depends only on Serde and owns
+register files for all five guest families. The VM still combines the
+snapshots in `CpuState` and owns the AArch64 system snapshot because it
+includes the Arm implementation's system register bank and authentication keys.
+
+Build and test the SDK separately with `cargo test --locked -p rax-capi`.
 Both libraries use the name `rax`. The SDK imports the engine as `rax_engine`.
 
 ## Extraction order

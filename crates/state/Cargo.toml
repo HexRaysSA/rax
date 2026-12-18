@@ -1,0 +1,12 @@
+[package]
+name = "rax-state"
+description = "Architectural register files and CPU snapshot types for RAX"
+version = "0.1.0"
+edition.workspace = true
+repository.workspace = true
+license = "MIT"
+publish = false
+include = ["/src/**/*.rs", "/Cargo.toml"]
+
+[dependencies]
+serde.workspace = true

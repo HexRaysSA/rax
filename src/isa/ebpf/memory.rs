@@ -12,26 +12,10 @@ use crate::isa::ebpf::decode::{AtomicKind, EbpfMemWidth};
 use crate::smir::ir::memory::{FlatMemory, MemoryError, SmirMemory};
 use crate::smir::ir::types::Endian;
 
-/// Upper 32 bits of a Solana SBPF virtual address select the memory region.
-pub const VIRTUAL_ADDRESS_BITS: usize = 32;
-
-/// Size and alignment of each Solana SBPF virtual memory region (`4 GiB`).
-pub const MM_REGION_SIZE: u64 = 1 << VIRTUAL_ADDRESS_BITS;
-
-/// Virtual base address of the read-only data region in SBPF V3+.
-pub const MM_RODATA_START: u64 = 0;
-
-/// Virtual base address of the bytecode region (`0x1_0000_0000`).
-pub const MM_BYTECODE_START: u64 = MM_REGION_SIZE;
-
-/// Virtual base address of the stack region (`0x2_0000_0000`).
-pub const MM_STACK_START: u64 = MM_REGION_SIZE * 2;
-
-/// Virtual base address of the heap region (`0x3_0000_0000`).
-pub const MM_HEAP_START: u64 = MM_REGION_SIZE * 3;
-
-/// Virtual base address of the program input region (`0x4_0000_0000`).
-pub const MM_INPUT_START: u64 = MM_REGION_SIZE * 4;
+pub use rax_state::ebpf::{
+    MM_BYTECODE_START, MM_HEAP_START, MM_INPUT_START, MM_REGION_SIZE, MM_RODATA_START,
+    MM_STACK_START, VIRTUAL_ADDRESS_BITS,
+};
 
 /// Memory access fault reported by the eBPF / Solana SBPF execution engine.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]

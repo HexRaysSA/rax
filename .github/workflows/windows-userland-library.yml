@@ -8,7 +8,7 @@ on:
       - .github/actions/setup-rust/**
       - Cargo.toml
       - Cargo.lock
-      - crates/core/**
+      - crates/**
       - src/user/**
       - src/isa/**
       - src/smir/**
@@ -21,7 +21,7 @@ on:
       - .github/actions/setup-rust/**
       - Cargo.toml
       - Cargo.lock
-      - crates/core/**
+      - crates/**
       - src/user/**
       - src/isa/**
       - src/smir/**
@@ -59,7 +59,7 @@ jobs:
           toolchain: 1.95.0
           cache-key: windows-userland-library-${{ matrix.os }}
       - name: Test shared engine primitives
-        run: cargo test --locked --no-default-features -p rax-core --lib
+        run: cargo test --locked --no-default-features -p rax-core -p rax-state --lib
       - name: Run the complete owning library without a test-name filter
         shell: pwsh
         run: |

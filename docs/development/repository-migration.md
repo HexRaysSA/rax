@@ -61,6 +61,8 @@ The [corpus manifest](../../tests/generated/manifest.toml) lists current command
 | `src/host/time.rs` | `crates/core/src/time.rs` |
 | `src/vm/sync/` | `crates/core/src/sync/` |
 | `src/vm/timing.rs`, `src/vm/timing/` | `crates/core/src/timing/` with tests under each owning module |
+| `src/vm/vcpu/state.rs` register files | `crates/state/src/{x86_64,hexagon,riscv}.rs` and `crates/state/src/arm/{aarch32,aarch64,cortex_m}.rs` |
+| eBPF register file, snapshot and address constants from `src/isa/ebpf/` and `src/vm/vcpu/state.rs` | `crates/state/src/ebpf.rs` |
 
 The unit-test prefixes `vm::sync::`, `vm::timing::` and `host::time::` become
 `sync::`, `timing::` and `time::` under `cargo test -p rax-core`. The codec tests retain their

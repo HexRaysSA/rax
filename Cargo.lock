@@ -515,6 +515,7 @@ dependencies = [
  "linux-loader",
  "plist",
  "rax-core",
+ "rax-state",
  "roxmltree",
  "serde",
  "serde_json",
@@ -550,6 +551,13 @@ dependencies = [
  "thiserror",
  "uklad",
  "vm-memory",
+]
+
+[[package]]
+name = "rax-state"
+version = "0.1.0"
+dependencies = [
+ "serde",
 ]
 
 [[package]]

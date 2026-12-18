@@ -178,13 +178,13 @@ unblock it.
 Verify these facts when changing their owning files:
 
 - The root package is `rax`, edition 2024.
-- The workspace includes `crates/core` (`rax-core`) and `capi` (`rax-capi`).
+- The workspace includes the engine packages under `crates/` and `capi` (`rax-capi`).
 - Resolver 3 and the explicit default member list live in the root manifest.
   Add each extracted engine crate to that list. Follow the
   [workspace boundaries](docs/architecture/workspace.md) and compare
   [migration inventories](docs/development/repository-migration.md) before
   and after each move.
-- The default members are `rax` and `rax-core`. A root `cargo test` does
+- The default members are `rax` and all engine crates. A root `cargo test` does
   not establish C API coverage.
 - `guests/microkernel` and `tools/generators/arm/asl-parser/asl-parser-rs` are standalone,
   workspace-excluded packages with independent build requirements.
@@ -237,6 +237,7 @@ and callers before changing an interface.
 | Path | Primary ownership |
 |---|---|
 | `crates/core/src/` | Shared errors, wire codec, synchronization, host time and guest clocks |
+| `crates/state/src/` | Register files by guest family, with separate Arm profiles |
 | `src/cli/`, `src/config/` | CLI parsing, file/runtime configuration, validation |
 | `src/vm/` | Architecture-neutral runtime, memory, snapshots, timing, vCPU contracts |
 | `src/vm/vcpu/` | `VCpu`, exits, and multi-architecture exported CPU state |

@@ -222,7 +222,7 @@ cargo test --features x86_64-suite --test x86_64
 
 ## Workspace and test discovery
 
-Default builds select `rax` and `rax-core`. Select the SDK separately with
+Default builds select `rax` and the engine crates. Select the SDK separately with
 `-p rax-capi`. The following directories remain outside the workspace.
 
 ```text

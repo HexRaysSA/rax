@@ -6,6 +6,8 @@ for modules as they move into separate packages.
 
 [`rax-core`](../crates/core/src/lib.rs) owns the implementations exposed
 through `rax::error`, `rax::codec`, `rax::vm::{sync, timing}` and `rax::host::time`.
+[`rax-state`](../crates/state/src/lib.rs) owns guest register files.
+`vm/vcpu/state.rs` combines the snapshots and preserves public imports.
 
 The source tree is organized by responsibility rather than by historical
 implementation path:

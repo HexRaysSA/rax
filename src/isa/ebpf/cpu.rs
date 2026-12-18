@@ -9,7 +9,7 @@ pub(crate) use calls::CallForm;
 use std::collections::HashMap;
 use std::sync::Arc;
 
-use serde::{Deserialize, Serialize};
+pub use rax_state::ebpf::EbpfRegisters;
 use vm_memory::GuestMemoryMmap;
 
 use crate::error::{Error, Result};
@@ -22,38 +22,6 @@ use crate::isa::ebpf::memory::{EbpfMemFault, EbpfMemory, MM_STACK_START};
 use crate::isa::ebpf::platform::EbpfPlatform;
 use crate::smir::ir::types::Endian;
 use crate::vm::vcpu::{CpuState, VCpu, VcpuExit};
-
-/// Architectural register state of an eBPF / Solana SBPF processor.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-pub struct EbpfRegisters {
-    /// General-purpose registers `r0..r10` (`r10` is frame pointer `fp`).
-    pub r: [u64; 11],
-    /// Program counter in bytes.
-    pub pc: u64,
-}
-
-impl Default for EbpfRegisters {
-    fn default() -> Self {
-        let mut r = [0u64; 11];
-        // Default stack frame pointer at top of first 4 KiB frame in the stack region.
-        r[FRAME_PTR_REG as usize] = MM_STACK_START + 4096;
-        Self { r, pc: 0 }
-    }
-}
-
-impl EbpfRegisters {
-    /// Read register `r0..r10`.
-    #[inline]
-    pub fn gpr(&self, idx: u8) -> u64 {
-        self.r[idx as usize]
-    }
-
-    /// Write register `r0..r10`.
-    #[inline]
-    pub fn set_gpr(&mut self, idx: u8, val: u64) {
-        self.r[idx as usize] = val;
-    }
-}
 
 /// Shadow call-stack frame saved across BPF-to-BPF local calls.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]

@@ -21,8 +21,7 @@ pub const INSN_SIZE: usize = 8;
 /// Size in bytes of a wide 128-bit eBPF instruction (`LD_DW_IMM`).
 pub const WIDE_INSN_SIZE: usize = 16;
 
-/// Architectural frame-pointer register index (`r10`).
-pub const FRAME_PTR_REG: u8 = 10;
+pub use rax_state::ebpf::FRAME_PTR_REG;
 
 /// Solana SBPF ISA version (`V0` through `V4`).
 ///
