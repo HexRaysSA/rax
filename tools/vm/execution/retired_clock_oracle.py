@@ -49,9 +49,9 @@ def main():
     out = a.work_dir.resolve()
     out.mkdir(parents=True, exist_ok=True)
     names = [
-        'src/vm/timing.rs',
-        'src/vm/timing/context.rs',
-        'src/vm/timing/retired.rs',
+        'crates/core/src/timing/mod.rs',
+        'crates/core/src/timing/context.rs',
+        'crates/core/src/timing/retired.rs',
         'tests/suites/vm/retired_clock.rs',
         'tools/vm/execution/retired_clock_guest.rs',
         'tools/vm/execution/retired_clock_oracle.py',

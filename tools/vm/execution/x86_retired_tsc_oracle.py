@@ -47,7 +47,7 @@ def main():
     out = a.work_dir.resolve()
     out.mkdir(parents=True, exist_ok=True)
     names = [
-        'src/vm/timing.rs',
+        'crates/core/src/timing/mod.rs',
         'src/isa/x86_64/cpu.rs',
         'src/isa/x86_64/cpu_timing.rs',
         'src/isa/x86_64/cpu_jit_tsc.rs',

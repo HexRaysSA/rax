@@ -16,7 +16,7 @@
 //!     has `page_refs != 0`, it bumps `page_epochs[bucket]` and global
 //!     `smc_epoch` and broadcasts [`kick_bits::SMC`] to all registered peers.
 
-use crate::vm::sync::kick::{VcpuKick, kick_bits};
+use rax_core::sync::kick::{VcpuKick, kick_bits};
 use std::collections::BTreeMap;
 use std::sync::atomic::{AtomicU32, AtomicU64, AtomicUsize, Ordering, fence};
 use std::sync::{Arc, Mutex, OnceLock, RwLock, Weak};
@@ -179,10 +179,10 @@ impl CodePageDirectory {
     pub fn unmark_code_page(&self, host_addr: usize) {
         let b = page_bucket(host_addr);
         let _ = self.page_refs[b]
-            .fetch_update(Ordering::AcqRel, Ordering::Acquire, |c| c.checked_sub(1));
+            .try_update(Ordering::AcqRel, Ordering::Acquire, |c| c.checked_sub(1));
         let _ = self
             .total_compiled
-            .fetch_update(Ordering::AcqRel, Ordering::Acquire, |c| c.checked_sub(1));
+            .try_update(Ordering::AcqRel, Ordering::Acquire, |c| c.checked_sub(1));
     }
 
     /// Notify the directory that a guest or DMA write modified

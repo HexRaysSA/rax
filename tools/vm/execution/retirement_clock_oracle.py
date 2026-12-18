@@ -62,8 +62,8 @@ def main():
     out = a.work_dir.resolve()
     out.mkdir(parents=True, exist_ok=True)
     names = [
-        'src/vm/timing.rs',
-        'src/vm/timing/context.rs',
+        'crates/core/src/timing/mod.rs',
+        'crates/core/src/timing/context.rs',
         'src/vm/vcpu/budget.rs',
         'tests/suites/backend/retirement_clock.rs',
         'tools/vm/execution/retirement_clock_guest.rs',

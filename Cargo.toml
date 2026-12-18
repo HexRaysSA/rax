@@ -1,7 +1,7 @@
 [workspace]
 resolver = "3"
-members = ["capi", "crates/core", "crates/state"]
-default-members = [".", "crates/core", "crates/state"]
+members = ["capi", "crates/core", "crates/memory", "crates/state"]
+default-members = [".", "crates/core", "crates/memory", "crates/state"]
 # Standalone in-tree packages that build independently (own targets / build
 # scripts) and must NOT be pulled into this workspace.
 exclude = [
@@ -17,6 +17,7 @@ repository = "https://github.com/HexRaysSA/rax"
 
 [workspace.dependencies]
 rax-core = { path = "crates/core", default-features = false }
+rax-memory = { path = "crates/memory", default-features = false }
 rax-state = { path = "crates/state", default-features = false }
 
 clap = { version = "4.5.53", features = ["derive"] }
@@ -331,6 +332,7 @@ all = "allow"
 
 [dependencies]
 rax-core = { workspace = true, features = ["cli"] }
+rax-memory.workspace = true
 rax-state.workspace = true
 
 # Pinned source-identity digest for configured raw images.

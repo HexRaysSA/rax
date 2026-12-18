@@ -59,7 +59,7 @@ jobs:
           toolchain: 1.95.0
           cache-key: windows-userland-library-${{ matrix.os }}
       - name: Test shared engine primitives
-        run: cargo test --locked --no-default-features -p rax-core -p rax-state --lib
+        run: cargo test --locked --no-default-features --workspace --exclude rax --exclude rax-capi --lib
       - name: Run the complete owning library without a test-name filter
         shell: pwsh
         run: |

@@ -44,7 +44,7 @@ fn split_locks() -> &'static [SplitStripe; SPLIT_LOCK_STRIPES] {
 
 /// RAII guard locking 1 or 2 cache-line stripes in strictly ascending stripe
 /// index order (immune to AB-BA deadlock).
-pub(crate) struct SplitLockGuard {
+pub struct SplitLockGuard {
     _first: MutexGuard<'static, ()>,
     _second: Option<MutexGuard<'static, ()>>,
 }
@@ -53,7 +53,7 @@ pub(crate) struct SplitLockGuard {
 ///
 /// Only needed for unaligned / split-lock / cross-region guest atomics or
 /// hosts without native 128-bit CAS.
-pub(crate) fn lock_split_stripes(host_addr: usize, len: usize) -> SplitLockGuard {
+pub fn lock_split_stripes(host_addr: usize, len: usize) -> SplitLockGuard {
     let s0 = (host_addr >> 6) & (SPLIT_LOCK_STRIPES - 1);
     let end_addr = host_addr.saturating_add(len.saturating_sub(1));
     let s1 = (end_addr >> 6) & (SPLIT_LOCK_STRIPES - 1);

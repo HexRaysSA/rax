@@ -39,7 +39,7 @@ All cross-plane concurrency is built on four small, TSAN-verified primitives:
    user-mode page-table walks, PCI BAR resolution) to dereference immutable
    snapshots while writers defer reclamation of old tables or executable slabs
    until every reader has exited its critical section.
-4. **`AtomicRam` & `CodePageDirectory`** (`src/vm/memory/{atomic_ram,code_pages}.rs`):
+4. **Atomic RAM and `CodePageDirectory`** (`crates/memory/src/{atomic_ram,code_pages}.rs`):
    - `AtomicRam` provides naturally-aligned `AtomicU8`/`AtomicU16`/`AtomicU32`/`AtomicU64`
      and 128-bit CAS (`cmpxchg16b` on x86-64 / `ldaxp`+`stlxp` on AArch64 / striped
      split-lock table fallback elsewhere) directly on backing guest RAM without UB from

@@ -1,9 +1,9 @@
-pub mod atomic_ram;
 pub mod checkpoint;
-pub mod code_pages;
 pub mod reservations;
 #[cfg(windows)]
 mod windows_backing;
+
+pub use rax_memory::{atomic_ram, code_pages};
 pub use reservations::MappingReservation;
 
 /// Write physical RAM while invalidating registered software exclusive monitors.

@@ -8,6 +8,9 @@ for modules as they move into separate packages.
 through `rax::error`, `rax::codec`, `rax::vm::{sync, timing}` and `rax::host::time`.
 [`rax-state`](../crates/state/src/lib.rs) owns guest register files.
 `vm/vcpu/state.rs` combines the snapshots and preserves public imports.
+[`rax-memory`](../crates/memory/src/lib.rs) supplies the shared RAM and
+memory operations exposed through `vm::memory`, `devices::bus` and
+`isa::riscv::memory`.
 
 The source tree is organized by responsibility rather than by historical
 implementation path:

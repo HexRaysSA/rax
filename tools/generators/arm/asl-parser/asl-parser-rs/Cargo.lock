@@ -1313,6 +1313,7 @@ dependencies = [
  "linux-loader",
  "plist",
  "rax-core",
+ "rax-memory",
  "rax-state",
  "roxmltree",
  "serde",
@@ -1336,6 +1337,15 @@ dependencies = [
  "serde",
  "thiserror 2.0.18",
  "uklad",
+ "vm-memory",
+]
+
+[[package]]
+name = "rax-memory"
+version = "0.1.0"
+dependencies = [
+ "rax-core",
+ "serde",
  "vm-memory",
 ]
 

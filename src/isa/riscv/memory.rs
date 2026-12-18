@@ -7,31 +7,9 @@
 
 use std::fmt::Debug;
 
-mod atomic;
-pub use atomic::AtomicOp;
 pub(crate) mod shared;
 
-/// Result of a memory access.
-pub type MemResult<T> = Result<T, MemError>;
-
-/// Reasons a memory access can fail.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum MemError {
-    /// Access fell outside any mapped region.
-    OutOfBounds {
-        /// Faulting address.
-        addr: u64,
-        /// Access size in bytes.
-        size: usize,
-    },
-    /// Access violated alignment requirements of the backing device.
-    Misaligned {
-        /// Faulting address.
-        addr: u64,
-        /// Access size in bytes.
-        size: usize,
-    },
-}
+pub use rax_memory::riscv::{AtomicOp, MemError, MemResult};
 
 /// Backend-agnostic guest memory interface.
 ///

@@ -81,7 +81,7 @@ jobs:
           cargo +nightly test -Z build-std \
             --target x86_64-unknown-linux-gnu \
             --no-default-features --features x86_64-suite \
-            --lib -- sync:: vm::memory::atomic_ram:: vm::memory::code_pages:: vm::memory::reservations:: devices::io_pool:: user::sched::
+            --lib -- sync:: atomic_ram:: code_pages:: vm::memory::reservations:: devices::io_pool:: user::sched::
           cargo +nightly test -Z build-std \
             --target x86_64-unknown-linux-gnu \
             --no-default-features --features x86_64-suite \

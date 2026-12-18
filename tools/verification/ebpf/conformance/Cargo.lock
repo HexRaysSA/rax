@@ -484,6 +484,7 @@ dependencies = [
  "linux-loader",
  "plist",
  "rax-core",
+ "rax-memory",
  "rax-state",
  "roxmltree",
  "serde",
@@ -515,6 +516,15 @@ name = "rax-ebpf-conformance"
 version = "0.1.0"
 dependencies = [
  "rax",
+]
+
+[[package]]
+name = "rax-memory"
+version = "0.1.0"
+dependencies = [
+ "rax-core",
+ "serde",
+ "vm-memory",
 ]
 
 [[package]]

@@ -185,6 +185,7 @@ The root workspace has the following members.
 ```text
 .             rax (default)
 crates/core   rax-core (default)
+crates/memory rax-memory (default)
 crates/state  rax-state (default)
 capi          rax-capi
 ```

@@ -2,8 +2,10 @@ use crate::error::{Error, Result};
 
 mod fallback;
 mod override_device;
-mod rmw;
-pub use rmw::{MmioRmwOp, MmioShift};
+#[cfg(test)]
+mod rmw_tests;
+
+pub use rax_memory::mmio::{MmioRmwOp, MmioShift};
 
 pub trait IoDevice: Send {
     fn read(&mut self, port: u16) -> u8;

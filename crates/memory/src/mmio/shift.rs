@@ -14,7 +14,7 @@ pub enum MmioShift {
 
 impl MmioShift {
     /// The caller has admitted a scalar size of 1, 2, 4 or 8 bytes.
-    pub(crate) fn count(self, size: u8, count: u8) -> u32 {
+    pub fn count(self, size: u8, count: u8) -> u32 {
         let count = u32::from(count & if size == 8 { 63 } else { 31 });
         match self {
             Self::RotateLeft | Self::RotateRight => count % (u32::from(size) * 8),

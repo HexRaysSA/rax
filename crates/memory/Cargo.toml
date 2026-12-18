@@ -1,0 +1,14 @@
+[package]
+name = "rax-memory"
+description = "Shared atomic RAM, code page tracking and memory operations for RAX"
+version = "0.1.0"
+edition.workspace = true
+repository.workspace = true
+license = "MIT"
+publish = false
+include = ["/src/**/*.rs", "/Cargo.toml"]
+
+[dependencies]
+rax-core.workspace = true
+serde.workspace = true
+vm-memory.workspace = true

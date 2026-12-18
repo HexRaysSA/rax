@@ -41,7 +41,7 @@ impl AtomicOp {
     /// None denotes a failed comparison. The ISA permits omitting its store
     /// or writing back the old value; write permission is required either way.
     /// Called only after validation. Time/space are O(1), up to 16 operand bytes.
-    pub(crate) fn replacement(self, old: u128, size: u8) -> Option<u128> {
+    pub fn replacement(self, old: u128, size: u8) -> Option<u128> {
         let bits = u32::from(size) * 8;
         let mask = u128::MAX >> (128 - bits);
         let old = old & mask;

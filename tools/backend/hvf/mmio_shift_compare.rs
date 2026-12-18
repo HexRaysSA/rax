@@ -1,16 +1,8 @@
 //! Execute the production planner and scalar bus transform against native data.
-//! The linked engine supplies metadata and arithmetic helpers. The current
-//! production RMW source is included so the oracle can qualify a new bus variant
-//! before an entire engine rebuild. Owning Cargo targets remain separate gates.
-use rax::{error, isa};
+//! Link the engine built from the revision under test so the planner and
+//! bus share the same memory operation types.
+use rax::{devices, isa, smir};
 
-#[path = "../../../src/devices/bus/rmw.rs"]
-mod operations;
-mod devices {
-    pub mod bus {
-        pub use crate::operations::{MmioRmwOp, MmioShift};
-    }
-}
 #[path = "mmio_rmw_compare.rs"]
 mod reference;
 
