@@ -98,6 +98,20 @@ remain available. The following source paths were relative to `src/isa/ebpf/`.
 
 The shared `Endian` type moved from `src/smir/ir/types.rs` to `crates/state/src/lib.rs`.
 
+## RISC-V
+
+Model paths below are relative to `crates/isa/riscv/model/src/`. The CPU
+remains under `src/isa/riscv/cpu/`.
+
+| Former path under `src/isa/riscv/` | Current location |
+|---|---|
+| `mod.rs` ISA and register definitions | Model `lib.rs` |
+| `cpu.rs` configuration, privileges, traps and exit reasons | Model `config.rs` and `privilege.rs` |
+| `decode.rs` and `decode/` | Model `decode/` with instruction types in `instruction.rs` and unit tests in `tests.rs` |
+| `float.rs`, `memory.rs` and children | Model `float/` and `memory/`, with scalar FP evaluation in `float/scalar.rs` |
+| `compressed.rs`, `crypto.rs`, `csr.rs`, `disasm.rs` | Same filenames in the model |
+| Other `cpu.rs` code | `cpu/{mod,dispatch,integer,floating_point,vector,tests}.rs` |
+
 ## Hexagon
 
 The following paths were relative to `src/isa/hexagon/`. Model paths are

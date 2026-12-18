@@ -189,6 +189,7 @@ crates/devices            rax-devices (default)
 crates/isa/ebpf           rax-isa-ebpf (default)
 crates/isa/ebpf/model     rax-model-ebpf (default)
 crates/isa/hexagon/model  rax-model-hexagon (default)
+crates/isa/riscv/model    rax-model-riscv (default)
 crates/memory             rax-memory (default)
 crates/state              rax-state (default)
 capi                      rax-capi

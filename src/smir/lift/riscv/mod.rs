@@ -3,13 +3,13 @@
 //! This module lifts RISC-V instructions to SMIR operations.
 //! Supports RV64I base, M (multiply/divide), A (atomics), and C (compressed) extensions.
 
-use crate::isa::riscv::{
-    Isa as RvIsa, Op as RvOp, Xlen as RvXlen, decode as rv_decode, rvc::decode_rvc as rv_decode_rvc,
-};
 use crate::smir::ir::flags::FlagUpdate;
 use crate::smir::ir::ops::{OpKind, RvVectorState, SmirOp};
 use crate::smir::ir::types::*;
 use crate::smir::ir::{SmirBlock, SmirFunction};
+use rax_model_riscv::{
+    Isa as RvIsa, Op as RvOp, Xlen as RvXlen, decode as rv_decode, rvc::decode_rvc as rv_decode_rvc,
+};
 
 use super::{ControlFlow, LiftContext, LiftError, LiftResult, MemoryReader, SmirLifter};
 
@@ -1416,8 +1416,8 @@ mod tests {
             u64::MAX,
         ];
         for (rv32, xlen, arch) in [
-            (false, crate::isa::riscv::Xlen::Rv64, SourceArch::RiscV64),
-            (true, crate::isa::riscv::Xlen::Rv32, SourceArch::RiscV32),
+            (false, rax_model_riscv::Xlen::Rv64, SourceArch::RiscV64),
+            (true, rax_model_riscv::Xlen::Rv32, SourceArch::RiscV32),
         ] {
             let mut lifter = if rv32 {
                 RiscVLifter::new_rv32(RiscVExtensions::rv64gc())
@@ -1448,16 +1448,16 @@ mod tests {
             };
             for &input in cases {
                 let mut cpu = crate::isa::riscv::RiscVCpu::new(
-                    crate::isa::riscv::RiscVConfig {
+                    rax_model_riscv::RiscVConfig {
                         xlen,
-                        isa: crate::isa::riscv::Isa::rv64gc(),
+                        isa: rax_model_riscv::Isa::rv64gc(),
                     },
-                    Box::new(crate::isa::riscv::FlatMemory::new(0, 0x2000)),
+                    Box::new(rax_model_riscv::FlatMemory::new(0, 0x2000)),
                 );
                 cpu.write_memory(0x1000, &orcb.to_le_bytes()).unwrap();
                 cpu.set_pc(0x1000);
                 cpu.set_x(10, input);
-                assert_eq!(cpu.step(), crate::isa::riscv::RiscVExit::Continue);
+                assert_eq!(cpu.step(), rax_model_riscv::RiscVExit::Continue);
 
                 let mut ctx = crate::smir::SmirContext::new_riscv();
                 ctx.source_arch = arch;
@@ -1521,13 +1521,13 @@ mod tests {
 
             for &input in &inputs {
                 let mut cpu = crate::isa::riscv::RiscVCpu::new(
-                    crate::isa::riscv::RiscVConfig::rv32(crate::isa::riscv::Isa::rv64gc()),
-                    Box::new(crate::isa::riscv::FlatMemory::new(0, 0x2000)),
+                    rax_model_riscv::RiscVConfig::rv32(rax_model_riscv::Isa::rv64gc()),
+                    Box::new(rax_model_riscv::FlatMemory::new(0, 0x2000)),
                 );
                 cpu.write_memory(0x1000, &word.to_le_bytes()).unwrap();
                 cpu.set_pc(0x1000);
                 cpu.set_x(10, u64::from(input));
-                assert_eq!(cpu.step(), crate::isa::riscv::RiscVExit::Continue);
+                assert_eq!(cpu.step(), rax_model_riscv::RiscVExit::Continue);
 
                 let mut ctx = crate::smir::SmirContext::new_riscv();
                 ctx.source_arch = SourceArch::RiscV32;

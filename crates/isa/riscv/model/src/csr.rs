@@ -1,12 +1,12 @@
 //! Control and status register (CSR) definitions.
 //!
 //! Only addresses and human-readable names live here; the live CSR *state* is
-//! held by [`crate::isa::riscv::cpu::RiscVCpu`] so that floating-point control bits
+//! held by `RiscVCpu` so that floating-point control bits
 //! (`fcsr`/`frm`/`fflags`) stay coherent with the FP execution path.
 
-pub(super) const SATP: u16 = 0x180;
-pub(super) const MTINST: u16 = 0x34a;
-pub(super) const MTVAL2: u16 = 0x34b;
+pub const SATP: u16 = 0x180;
+pub const MTINST: u16 = 0x34a;
+pub const MTVAL2: u16 = 0x34b;
 
 /// Well-known CSR addresses (12-bit).
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]

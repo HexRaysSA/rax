@@ -49,7 +49,7 @@ pub enum RiscVMemoryOrderCode {
 /// Operation codes accepted by the RISC-V scalar integer-crypto helper.
 ///
 /// The values are an explicit cross-module ABI rather than relying on the
-/// compiler-defined discriminants of [`crate::isa::riscv::Op`].
+/// compiler-defined discriminants of [`rax_model_riscv::Op`].
 #[repr(u64)]
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum RiscVIntCryptoOpCode {
@@ -82,8 +82,8 @@ pub enum RiscVIntCryptoOpCode {
 /// Operation codes accepted by the RISC-V scalar floating-point helper.
 ///
 /// These explicit values cover exactly the operations accepted by
-/// [`crate::isa::riscv::float::eval_scalar_fp`]. They do not depend on the
-/// compiler-defined discriminants of [`crate::isa::riscv::Op`].
+/// [`rax_model_riscv::float::eval_scalar_fp`]. They do not depend on the
+/// compiler-defined discriminants of [`rax_model_riscv::Op`].
 #[repr(u64)]
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum RiscVFpOpCode {
@@ -182,8 +182,8 @@ pub enum RiscVFpOpCode {
 
 impl RiscVFpOpCode {
     /// Encode a decoder operation into the stable helper ABI.
-    pub const fn from_op(op: crate::isa::riscv::Op) -> Option<Self> {
-        use crate::isa::riscv::Op;
+    pub const fn from_op(op: rax_model_riscv::Op) -> Option<Self> {
+        use rax_model_riscv::Op;
         Some(match op {
             Op::FaddS => Self::FaddS,
             Op::FsubS => Self::FsubS,
@@ -379,8 +379,8 @@ impl RiscVFpOpCode {
     }
 
     /// Recover the decoder operation represented by this ABI code.
-    pub const fn into_op(self) -> crate::isa::riscv::Op {
-        use crate::isa::riscv::Op;
+    pub const fn into_op(self) -> rax_model_riscv::Op {
+        use rax_model_riscv::Op;
         match self {
             Self::FaddS => Op::FaddS,
             Self::FsubS => Op::FsubS,

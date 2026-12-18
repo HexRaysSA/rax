@@ -450,14 +450,8 @@ pub fn clmulr(a: u64, b: u64, xbits: u32) -> u64 {
 /// or the round number for `aes64ks1i` (`insn[23:20]`). Returns the rd value, or
 /// `None` for an op outside this set. Calls the same primitives used by
 /// `RiscVCpu`, so a lifted `RvIntCrypto` op is bit-identical to the interpreter.
-pub fn eval_int_crypto(
-    op: crate::isa::riscv::Op,
-    a: u64,
-    b: u64,
-    imm: u8,
-    xbits: u32,
-) -> Option<u64> {
-    use crate::isa::riscv::Op::*;
+pub fn eval_int_crypto(op: crate::Op, a: u64, b: u64, imm: u8, xbits: u32) -> Option<u64> {
+    use crate::Op::*;
     let res = match op {
         Clmul => clmul(a, b, xbits),
         Clmulh => clmulh(a, b, xbits),

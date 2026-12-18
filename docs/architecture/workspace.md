@@ -33,6 +33,11 @@ Monitor and HVM state used by both execution paths. The root CPU adds the
 `HexagonCore::vcpu` constructor around the shared Monitor state. SMIR still
 uses the root core handle for multi-threaded issue.
 
+The [RISC-V model](../../crates/isa/riscv/model/src/lib.rs) exposes the
+instruction set, privilege levels, traps, memory interface and scalar
+operations to the CPU and SMIR. The SMIR vector interpreter still constructs
+a direct CPU for vector execution.
+
 Build and test the SDK separately with `cargo test --locked -p rax-capi`.
 Both libraries use the name `rax`. The SDK imports the engine as `rax_engine`.
 

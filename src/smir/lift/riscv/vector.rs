@@ -1,13 +1,13 @@
 //! vector.rs
 
-use crate::isa::riscv::{
-    Op as RvOp, Xlen as RvXlen, decode as rv_decode, rvc::decode_rvc as rv_decode_rvc,
-};
 use crate::smir::ir::flags::FlagUpdate;
 use crate::smir::ir::ops::{OpKind, RvVectorState, SmirOp};
 use crate::smir::ir::types::*;
 use crate::smir::ir::{SmirBlock, SmirFunction};
 use crate::smir::lift::riscv::*;
+use rax_model_riscv::{
+    Op as RvOp, Xlen as RvXlen, decode as rv_decode, rvc::decode_rvc as rv_decode_rvc,
+};
 
 use crate::smir::lift::{
     ControlFlow, LiftContext, LiftError, LiftResult, MemoryReader, SmirLifter,
@@ -44,7 +44,7 @@ impl RiscVLifter {
     pub(crate) fn emit_rv_vector(
         &mut self,
         insn: u32,
-        d: &crate::isa::riscv::Insn,
+        d: &rax_model_riscv::Insn,
         addr: GuestAddr,
         ctx: &mut LiftContext,
     ) -> Result<(Vec<SmirOp>, ControlFlow), LiftError> {

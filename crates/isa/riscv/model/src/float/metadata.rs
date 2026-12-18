@@ -1,6 +1,6 @@
 //! Operand and destination metadata for scalar floating-point operations.
 
-use crate::isa::riscv::Op as RvFpInsn;
+use crate::Op as RvFpInsn;
 
 /// Does this OP-FP / FMA op write its result to an **integer** (x) register?
 /// (compares, fp->int conversions, `fclass`, `fcvtmod`, `fmv.x.*`). Everything

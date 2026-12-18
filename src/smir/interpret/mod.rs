@@ -1295,22 +1295,22 @@ impl std::fmt::Debug for RvVecMemBridge {
 // SAFETY: only dereferenced single-threaded within one `exec_rv_vector` call,
 // where the underlying `&mut dyn SmirMemory` is alive and exclusively held.
 unsafe impl Send for RvVecMemBridge {}
-impl crate::isa::riscv::Memory for RvVecMemBridge {
-    fn read(&self, addr: u64, buf: &mut [u8]) -> crate::isa::riscv::MemResult<()> {
+impl rax_model_riscv::Memory for RvVecMemBridge {
+    fn read(&self, addr: u64, buf: &mut [u8]) -> rax_model_riscv::MemResult<()> {
         unsafe {
             (*self.mem)
                 .read(addr, buf)
-                .map_err(|_| crate::isa::riscv::MemError::OutOfBounds {
+                .map_err(|_| rax_model_riscv::MemError::OutOfBounds {
                     addr,
                     size: buf.len(),
                 })
         }
     }
-    fn write(&mut self, addr: u64, data: &[u8]) -> crate::isa::riscv::MemResult<()> {
+    fn write(&mut self, addr: u64, data: &[u8]) -> rax_model_riscv::MemResult<()> {
         unsafe {
             (*self.mem)
                 .write(addr, data)
-                .map_err(|_| crate::isa::riscv::MemError::OutOfBounds {
+                .map_err(|_| rax_model_riscv::MemError::OutOfBounds {
                     addr,
                     size: data.len(),
                 })
@@ -1370,12 +1370,12 @@ fn exec_rv_vector(
     let bridge = RvVecMemBridge { mem: memptr };
     let (config, decode_xlen) = match xlen {
         32 => (
-            crate::isa::riscv::RiscVConfig::rv32(crate::isa::riscv::Isa::rv64gc()),
-            crate::isa::riscv::Xlen::Rv32,
+            rax_model_riscv::RiscVConfig::rv32(rax_model_riscv::Isa::rv64gc()),
+            rax_model_riscv::Xlen::Rv32,
         ),
         64 => (
-            crate::isa::riscv::RiscVConfig::rv64gc(),
-            crate::isa::riscv::Xlen::Rv64,
+            rax_model_riscv::RiscVConfig::rv64gc(),
+            rax_model_riscv::Xlen::Rv64,
         ),
         _ => {
             forward_rv_vector_scalar_state(ctx, state);
@@ -1401,8 +1401,8 @@ fn exec_rv_vector(
     cpu.set_vstart(ctx.read_vreg(state.vstart_src));
     cpu.set_vcsr(ctx.read_vreg(state.vcsr_src));
 
-    let isa = crate::isa::riscv::Isa::rv64gc();
-    let d = crate::isa::riscv::decode(insn, decode_xlen, &isa);
+    let isa = rax_model_riscv::Isa::rv64gc();
+    let d = rax_model_riscv::decode(insn, decode_xlen, &isa);
     if d.is_illegal() {
         forward_rv_vector_scalar_state(ctx, state);
         ctx.request_exit(ExitReason::Undefined {
@@ -1413,16 +1413,16 @@ fn exec_rv_vector(
     }
 
     let execution = cpu.execute_insn(&d, pc);
-    if !matches!(execution, Ok(crate::isa::riscv::RiscVExit::Continue)) {
+    if !matches!(execution, Ok(rax_model_riscv::RiscVExit::Continue)) {
         forward_rv_vector_scalar_state(ctx, state);
 
         if let Err(trap) = execution
             && matches!(
                 trap.cause,
-                crate::isa::riscv::cpu::cause::LOAD_MISALIGNED
-                    | crate::isa::riscv::cpu::cause::LOAD_ACCESS_FAULT
-                    | crate::isa::riscv::cpu::cause::STORE_MISALIGNED
-                    | crate::isa::riscv::cpu::cause::STORE_ACCESS_FAULT
+                rax_model_riscv::cause::LOAD_MISALIGNED
+                    | rax_model_riscv::cause::LOAD_ACCESS_FAULT
+                    | rax_model_riscv::cause::STORE_MISALIGNED
+                    | rax_model_riscv::cause::STORE_ACCESS_FAULT
             )
         {
             let vstart_out = cpu.vstart();

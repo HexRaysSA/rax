@@ -1332,17 +1332,17 @@ impl SmirInterpreter {
                 let fcsr = ctx.read_vreg(*fcsr_src) as u32;
                 let malformed = !matches!(*xlen, 32 | 64)
                     || *rm_field > 7
-                    || (*xlen == 32 && crate::isa::riscv::float::fp_requires_rv64(*fp_op));
+                    || (*xlen == 32 && rax_model_riscv::float::fp_requires_rv64(*fp_op));
                 // Bit-exact against the qemu-verified RISC-V interpreter.
                 let evaluated = if malformed {
                     None
                 } else {
-                    crate::isa::riscv::float::eval_scalar_fp(*fp_op, *rm_field, fcsr, a, b, c)
+                    rax_model_riscv::float::eval_scalar_fp(*fp_op, *rm_field, fcsr, a, b, c)
                 };
                 match evaluated {
                     Some((res, new_fcsr)) => {
                         let res =
-                            if *xlen == 32 && crate::isa::riscv::float::fp_writes_int_dst(*fp_op) {
+                            if *xlen == 32 && rax_model_riscv::float::fp_writes_int_dst(*fp_op) {
                                 res & 0xffff_ffff
                             } else {
                                 res
@@ -1372,7 +1372,7 @@ impl SmirInterpreter {
                 let a = ctx.read_vreg(*src1);
                 let b = ctx.read_vreg(*src2);
                 if let Some(res) =
-                    crate::isa::riscv::crypto::eval_int_crypto(*op, a, b, *imm, *xlen as u32)
+                    rax_model_riscv::crypto::eval_int_crypto(*op, a, b, *imm, *xlen as u32)
                 {
                     ctx.write_vreg(*dst, res);
                 }

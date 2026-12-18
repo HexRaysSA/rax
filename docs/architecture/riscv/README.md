@@ -2,6 +2,13 @@
 
 # RISC-V architecture
 
+The [instruction model](../../../crates/isa/riscv/model/src/lib.rs) supplies
+decoding, disassembly, scalar arithmetic, CSR definitions and the memory
+interface. The [CPU](../../../src/isa/riscv/cpu/mod.rs) owns hart state.
+Fetch and retirement live in `execution.rs`, instruction dispatch in
+`dispatch.rs` and vector execution in `vector.rs` and its sibling helpers.
+Run `cargo test --locked -p rax-model-riscv` for the standalone model.
+
 The `rax --arch riscv64` machine path connects RV64 software harts to a
 bare-metal board. It loads an ELF and exposes a 16550-compatible UART
 over MMIO. The default profile handles environment calls as host exits.

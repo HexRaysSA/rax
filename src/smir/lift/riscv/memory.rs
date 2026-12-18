@@ -1,13 +1,13 @@
 //! memory.rs
 
-use crate::isa::riscv::{
-    Isa as RvIsa, Op as RvOp, Xlen as RvXlen, decode as rv_decode, rvc::decode_rvc as rv_decode_rvc,
-};
 use crate::smir::ir::flags::FlagUpdate;
 use crate::smir::ir::ops::{OpKind, RvVectorState, SmirOp};
 use crate::smir::ir::types::*;
 use crate::smir::ir::{SmirBlock, SmirFunction};
 use crate::smir::lift::riscv::*;
+use rax_model_riscv::{
+    Isa as RvIsa, Op as RvOp, Xlen as RvXlen, decode as rv_decode, rvc::decode_rvc as rv_decode_rvc,
+};
 
 use crate::smir::lift::{
     ControlFlow, LiftContext, LiftError, LiftResult, MemoryReader, SmirLifter,
@@ -439,7 +439,7 @@ impl RiscVLifter {
     ) -> Result<(Vec<SmirOp>, ControlFlow), LiftError> {
         // The public lifter must enforce the same XLEN, extension and reserved
         // fields as direct execution. Zacas supplies Zaamo, never Zalrsc.
-        let decoded = crate::isa::riscv::decode(insn, self.rv_xlen(), &self.decoder_isa());
+        let decoded = rax_model_riscv::decode(insn, self.rv_xlen(), &self.decoder_isa());
         if decoded.is_illegal() {
             return Err(LiftError::InvalidEncoding {
                 addr,

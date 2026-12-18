@@ -38,7 +38,7 @@ fn rvfp_invalid_rounding_mode_traps_without_writes() {
                 src2,
                 src3,
                 fcsr_src,
-                op: crate::isa::riscv::Op::FaddS,
+                op: rax_model_riscv::Op::FaddS,
                 rm_field: 0b101,
                 xlen: 64,
             },
@@ -93,7 +93,7 @@ fn rvfp_rv32_integer_destination_is_zero_extended_to_xlen() {
                     src2,
                     src3,
                     fcsr_src: fcsr,
-                    op: crate::isa::riscv::Op::FcvtWS,
+                    op: rax_model_riscv::Op::FcvtWS,
                     rm_field: 1,
                     xlen: 32,
                 },
@@ -265,7 +265,7 @@ fn rv_vector_vfncvt_fp16_to_integer8_commits_values_and_flags() {
     assert_eq!(&rv.v[1][0..4], &[2, 0, u8::MAX, u8::MAX]);
     assert_eq!(
         ctx.read_vreg(fcsr),
-        u64::from(crate::isa::riscv::float::fflags::NX | crate::isa::riscv::float::fflags::NV)
+        u64::from(rax_model_riscv::float::fflags::NX | rax_model_riscv::float::fflags::NV)
     );
     assert_eq!(ctx.read_vreg(vl), 4);
     assert_eq!(ctx.read_vreg(vtype), 0);

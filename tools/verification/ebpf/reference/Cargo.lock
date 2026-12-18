@@ -579,6 +579,7 @@ dependencies = [
  "rax-memory",
  "rax-model-ebpf",
  "rax-model-hexagon",
+ "rax-model-riscv",
  "rax-state",
  "roxmltree",
  "serde",
@@ -661,6 +662,16 @@ dependencies = [
  "rax-core",
  "rax-devices",
  "rax-state",
+ "serde",
+ "vm-memory",
+]
+
+[[package]]
+name = "rax-model-riscv"
+version = "0.1.0"
+dependencies = [
+ "libc",
+ "rax-memory",
  "serde",
  "vm-memory",
 ]

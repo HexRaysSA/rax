@@ -4596,7 +4596,7 @@ pub enum OpKind {
     // ========================================================================
     /// RISC-V scalar OP-FP / FMA instruction, computed bit-exactly via the same
     /// soft-float primitives as the qemu-verified `RiscVCpu` interpreter
-    /// (`crate::isa::riscv::float::eval_scalar_fp`). Covers arithmetic, FMA, min/max,
+    /// (`rax_model_riscv::float::eval_scalar_fp`). Covers arithmetic, FMA, min/max,
     /// compares, round, and every int/float/half conversion — i.e. all the FP ops
     /// whose result depends on `fflags`, NaN canonicalisation, or the dynamic
     /// rounding mode (`frm`), which the generic native-`f64` `FAdd`/`FMul`/… ops
@@ -4622,7 +4622,7 @@ pub enum OpKind {
         src2: VReg,
         src3: VReg,
         fcsr_src: VReg,
-        op: crate::isa::riscv::Op,
+        op: rax_model_riscv::Op,
         rm_field: u8,
         xlen: u8,
     },
@@ -4631,7 +4631,7 @@ pub enum OpKind {
     /// carry-less multiply (Zbc `clmul`/`clmulh`/`clmulr`), crossbar permute
     /// (Zbkx `xperm4`/`xperm8`), RV32 SHA-512 pair helpers, and the AES / SM4
     /// round and key-schedule helpers (Zkn*/Zks*), computed bit-exactly via
-    /// `crate::isa::riscv::crypto::eval_int_crypto` — the same qemu-verified
+    /// `rax_model_riscv::crypto::eval_int_crypto` — the same qemu-verified
     /// primitives the `RiscVCpu` interpreter uses (S-box tables, GF(2^8)
     /// MixColumns, crossbar gather), which would need 256-entry table lookups to
     /// express as plain SMIR. `src1`=rs1, `src2`=rs2 (ignored by the unary
@@ -4643,7 +4643,7 @@ pub enum OpKind {
         dst: VReg,
         src1: VReg,
         src2: VReg,
-        op: crate::isa::riscv::Op,
+        op: rax_model_riscv::Op,
         imm: u8,
         xlen: u8,
     },

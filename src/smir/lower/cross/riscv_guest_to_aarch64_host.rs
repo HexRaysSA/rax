@@ -9,7 +9,6 @@
 
 use std::collections::{HashMap, HashSet};
 
-use crate::isa::riscv::Op as RvOp;
 use crate::smir::ir::flags::FlagUpdate;
 use crate::smir::ir::ops::{OpKind, SmirOp};
 use crate::smir::ir::types::{
@@ -22,6 +21,7 @@ use crate::smir::lower::cross::riscv_x86_64_abi::{
     RiscVMemoryOrderCode,
 };
 use crate::smir::lower::{CodeBuffer, LowerError, LowerResult, Relocation, SmirLowerer};
+use rax_model_riscv::Op as RvOp;
 
 // AAPCS64: X19 is callee-saved. All arithmetic registers below are caller-saved
 // and may be destroyed by helper calls. Virtual values are therefore always
@@ -1514,7 +1514,7 @@ impl RiscVAarch64Lowerer {
                 op: format!("RISC-V AArch64 scalar-FP parameters XLEN={xlen}, rm={rm_field}"),
             });
         }
-        if xlen == 32 && crate::isa::riscv::float::fp_requires_rv64(op) {
+        if xlen == 32 && rax_model_riscv::float::fp_requires_rv64(op) {
             return Err(LowerError::UnsupportedOp {
                 op: format!("RISC-V AArch64 RV64-only scalar-FP operation {op:?}"),
             });
@@ -1537,7 +1537,7 @@ impl RiscVAarch64Lowerer {
         let valid = self.emit_cond_branch_placeholder(Self::condition_code(Condition::Ne)?);
         self.emit_arch_exit(pc, EXIT_TRAP)?;
         self.patch_cond_branch_to_current(valid, Self::condition_code(Condition::Ne)?)?;
-        if xlen == 32 && crate::isa::riscv::float::fp_writes_int_dst(op) {
+        if xlen == 32 && rax_model_riscv::float::fp_writes_int_dst(op) {
             self.emit_mov_reg(0, 0, OpWidth::W32)?;
         }
         self.store_reg_to(dst, 0, OpWidth::W64)?;

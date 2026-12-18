@@ -8,7 +8,6 @@
 
 use std::collections::{HashMap, HashSet};
 
-use crate::isa::riscv::Op as RvOp;
 use crate::smir::ir::flags::FlagUpdate;
 use crate::smir::ir::ops::{OpKind, SmirOp};
 use crate::smir::ir::types::{
@@ -23,6 +22,7 @@ use crate::smir::lower::cross::riscv_x86_64_abi::{
 use crate::smir::lower::regalloc::PhysReg;
 use crate::smir::lower::x86_64::{X86Cond, X86Emitter};
 use crate::smir::lower::{CodeBuffer, LowerError, LowerResult, RelocKind, Relocation, SmirLowerer};
+use rax_model_riscv::Op as RvOp;
 
 const STATE: PhysReg = PhysReg::Rdi;
 const ACC: PhysReg = PhysReg::Rax;
@@ -1157,7 +1157,7 @@ impl RiscVX86_64Lowerer {
                 op: format!("RISC-V scalar-FP rounding field {rm_field}"),
             });
         }
-        if xlen == 32 && crate::isa::riscv::float::fp_requires_rv64(op) {
+        if xlen == 32 && rax_model_riscv::float::fp_requires_rv64(op) {
             return Err(LowerError::UnsupportedOp {
                 op: format!("RISC-V scalar-FP RV64-only operation {op:?} with XLEN 32"),
             });
@@ -1189,7 +1189,7 @@ impl RiscVX86_64Lowerer {
         let valid = self.emit_jcc_placeholder(X86Cond::Ne);
         self.emit_arch_exit(guest_pc, EXIT_TRAP);
         self.patch_rel32_to_current(valid)?;
-        if xlen == 32 && crate::isa::riscv::float::fp_writes_int_dst(op) {
+        if xlen == 32 && rax_model_riscv::float::fp_writes_int_dst(op) {
             let mut e = X86Emitter::new(&mut self.code);
             e.emit_mov_rr(ACC, ACC, OpWidth::W32);
         }

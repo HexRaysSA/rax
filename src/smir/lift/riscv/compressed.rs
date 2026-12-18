@@ -1,13 +1,13 @@
 //! compressed.rs
 
-use crate::isa::riscv::{
-    Isa as RvIsa, Op as RvOp, Xlen as RvXlen, decode as rv_decode, rvc::decode_rvc as rv_decode_rvc,
-};
 use crate::smir::ir::flags::FlagUpdate;
 use crate::smir::ir::ops::{OpKind, RvVectorState, SmirOp};
 use crate::smir::ir::types::*;
 use crate::smir::ir::{SmirBlock, SmirFunction};
 use crate::smir::lift::riscv::*;
+use rax_model_riscv::{
+    Isa as RvIsa, Op as RvOp, Xlen as RvXlen, decode as rv_decode, rvc::decode_rvc as rv_decode_rvc,
+};
 
 use crate::smir::lift::{
     ControlFlow, LiftContext, LiftError, LiftResult, MemoryReader, SmirLifter,
@@ -60,7 +60,7 @@ impl RiscVLifter {
     /// after every access succeeds.
     pub(crate) fn lift_zcmp_stack(
         &mut self,
-        decoded: &crate::isa::riscv::Insn,
+        decoded: &rax_model_riscv::Insn,
         addr: GuestAddr,
         ctx: &mut LiftContext,
     ) -> Result<(Vec<SmirOp>, ControlFlow), LiftError> {
@@ -195,7 +195,7 @@ impl RiscVLifter {
     /// fault, matching the architectural second-fetch semantics.
     pub(crate) fn lift_zcmt(
         &mut self,
-        decoded: &crate::isa::riscv::Insn,
+        decoded: &rax_model_riscv::Insn,
         addr: GuestAddr,
         ctx: &mut LiftContext,
     ) -> Result<(Vec<SmirOp>, ControlFlow), LiftError> {
@@ -272,7 +272,7 @@ impl RiscVLifter {
         } else {
             RvXlen::Rv32
         };
-        let d = crate::isa::riscv::decode::decode_compressed(insn, xl, &self.decoder_isa());
+        let d = rax_model_riscv::decode::decode_compressed(insn, xl, &self.decoder_isa());
         if d.is_illegal() {
             return Err(LiftError::InvalidEncoding {
                 addr,
@@ -334,7 +334,7 @@ impl RiscVLifter {
         } else {
             RvXlen::Rv32
         };
-        let d = crate::isa::riscv::decode::decode_compressed(insn, xl, &self.decoder_isa());
+        let d = rax_model_riscv::decode::decode_compressed(insn, xl, &self.decoder_isa());
         if d.is_illegal() {
             return Err(LiftError::InvalidEncoding {
                 addr,

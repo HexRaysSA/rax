@@ -7,7 +7,7 @@
 
 use std::fmt::Debug;
 
-pub(crate) mod shared;
+pub mod shared;
 
 pub use rax_memory::riscv::{AtomicOp, MemError, MemResult};
 
@@ -18,7 +18,7 @@ pub use rax_memory::riscv::{AtomicOp, MemError, MemResult};
 /// Implementors with asymmetric permissions or read side effects should also
 /// override [`probe`](Memory::probe) so failed store-conditionals can validate
 /// a store access without performing it.
-/// The `Send` bound lets a [`RiscVCpu`](crate::isa::riscv::RiscVCpu) be moved across
+/// The `Send` bound lets a `RiscVCpu` be moved across
 /// threads (required by the VMM's `VCpu` interface).
 pub trait Memory: Debug + Send {
     /// Read exactly `buf.len()` bytes starting at `addr`.

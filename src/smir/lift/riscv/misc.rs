@@ -1,13 +1,13 @@
 //! misc.rs
 
-use crate::isa::riscv::{
-    Isa as RvIsa, Op as RvOp, Xlen as RvXlen, decode as rv_decode, rvc::decode_rvc as rv_decode_rvc,
-};
 use crate::smir::ir::flags::FlagUpdate;
 use crate::smir::ir::ops::{OpKind, RvVectorState, SmirOp};
 use crate::smir::ir::types::*;
 use crate::smir::ir::{SmirBlock, SmirFunction};
 use crate::smir::lift::riscv::*;
+use rax_model_riscv::{
+    Isa as RvIsa, Op as RvOp, Xlen as RvXlen, decode as rv_decode, rvc::decode_rvc as rv_decode_rvc,
+};
 
 use crate::smir::lift::{
     ControlFlow, LiftContext, LiftError, LiftResult, MemoryReader, SmirLifter,
@@ -1024,19 +1024,19 @@ impl RiscVLifter {
     /// Emit a bit-exact [`OpKind::RvFp`] for a scalar OP-FP / FMA instruction
     /// whose result depends on `fflags` / NaN-canonicalisation / dynamic
     /// rounding. Routes the source/destination register *files* per
-    /// [`crate::isa::riscv::float::fp_uses_int_src1`] /
-    /// [`crate::isa::riscv::float::fp_writes_int_dst`], threads `fcsr` in and out, and
+    /// [`rax_model_riscv::float::fp_uses_int_src1`] /
+    /// [`rax_model_riscv::float::fp_writes_int_dst`], threads `fcsr` in and out, and
     /// updates `fcsr` even when an integer destination is `x0` (exceptions still
     /// accrue). Read all source vregs (incl. `fcsr_src`) BEFORE defining any
     /// destination so a `rd == rs1` aliasing case reads the old value.
     pub(crate) fn emit_rvfp(
         &mut self,
-        d: &crate::isa::riscv::Insn,
+        d: &rax_model_riscv::Insn,
         addr: GuestAddr,
         ctx: &mut LiftContext,
         ops: &mut Vec<SmirOp>,
     ) {
-        use crate::isa::riscv::float::{fp_uses_int_src1, fp_writes_int_dst};
+        use rax_model_riscv::float::{fp_uses_int_src1, fp_writes_int_dst};
         let op = d.op;
         let src1 = if fp_uses_int_src1(op) {
             self.get_x_reg(d.rs1, ctx)

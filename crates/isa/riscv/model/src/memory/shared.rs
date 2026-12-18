@@ -1,10 +1,10 @@
 //! Physical RISC-V reservation transactions. Translation and MMIO admission
 //! must finish before these functions acquire the shared RAM writer domain.
 use super::{AtomicOp, MemError, MemResult};
-use crate::vm::memory::reservations::{Monitor, preflight_write};
+use rax_memory::reservations::{Monitor, preflight_write};
 use vm_memory::{GuestAddress, GuestMemory, GuestMemoryMmap, GuestMemoryRegion};
 
-pub(crate) fn atomic(
+pub fn atomic(
     memory: &GuestMemoryMmap,
     monitor: &Monitor,
     address: u64,
@@ -30,7 +30,7 @@ fn validate(address: u64, size: usize) -> MemResult<()> {
     Ok(())
 }
 
-pub(crate) fn load(
+pub fn load(
     memory: &GuestMemoryMmap,
     monitor: &Monitor,
     address: u64,
@@ -78,7 +78,7 @@ pub(crate) fn load(
     result
 }
 
-pub(crate) fn store(
+pub fn store(
     memory: &GuestMemoryMmap,
     monitor: &Monitor,
     address: u64,

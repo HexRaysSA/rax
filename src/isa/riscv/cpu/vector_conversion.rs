@@ -5,7 +5,8 @@
 
 use crate::isa::riscv::float::{self, RoundingMode};
 
-use super::{Insn, Op, RiscVCpu, Trap, fmt_eb, sext_sew};
+use super::vector::{fmt_eb, sext_sew};
+use super::{Insn, Op, RiscVCpu, Trap};
 
 impl RiscVCpu {
     pub(super) fn exec_vector_narrow_conversion(

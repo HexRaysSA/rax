@@ -1,13 +1,13 @@
 //! fp.rs
 
-use crate::isa::riscv::{
-    Op as RvOp, Xlen as RvXlen, decode as rv_decode, rvc::decode_rvc as rv_decode_rvc,
-};
 use crate::smir::ir::flags::FlagUpdate;
 use crate::smir::ir::ops::{OpKind, RvVectorState, SmirOp};
 use crate::smir::ir::types::*;
 use crate::smir::ir::{SmirBlock, SmirFunction};
 use crate::smir::lift::riscv::*;
+use rax_model_riscv::{
+    Op as RvOp, Xlen as RvXlen, decode as rv_decode, rvc::decode_rvc as rv_decode_rvc,
+};
 
 use crate::smir::lift::{
     ControlFlow, LiftContext, LiftError, LiftResult, MemoryReader, SmirLifter,
@@ -559,7 +559,7 @@ impl RiscVLifter {
             // Zfa load-immediate: `rs1` is a 32-entry table index (NOT a
             // register), so materialise the constant directly and NaN-box it.
             RvOp::FliS | RvOp::FliD | RvOp::FliH => {
-                use crate::isa::riscv::float as ff;
+                use rax_model_riscv::float as ff;
                 let (bits, boxmask) = match d.op {
                     RvOp::FliS => (ff::fli(ff::F32, d.rs1) as u32 as i64, BOX_S),
                     RvOp::FliH => (ff::fli(ff::F16, d.rs1) as u16 as i64, BOX_H),

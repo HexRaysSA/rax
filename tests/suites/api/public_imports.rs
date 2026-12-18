@@ -21,6 +21,22 @@ fn register_imports_share_the_engine_types() {
 }
 
 #[test]
+fn riscv_cpu_and_lifter_use_the_same_instruction_model() {
+    use rax::isa::riscv::{self, cpu};
+
+    same_type::<riscv::Insn, rax_model_riscv::Insn>();
+    same_type::<riscv::decode::Op, rax_model_riscv::Op>();
+    same_type::<cpu::Priv, rax_model_riscv::Priv>();
+    same_type::<cpu::Trap, rax_model_riscv::Trap>();
+    same_type::<riscv::RiscVConfig, rax_model_riscv::RiscVConfig>();
+    same_type::<dyn riscv::Memory, dyn rax_model_riscv::Memory>();
+
+    let nop = riscv::rvc::decode_rvc(0x0001, riscv::Xlen::Rv64, &riscv::Isa::rv64gc());
+    assert_eq!(nop.len, 2);
+    assert!(!nop.is_illegal());
+}
+
+#[test]
 fn hexagon_execution_uses_the_shared_packet_and_processor_types() {
     use rax::config::{Endianness, HexagonIsa};
     use rax::isa::hexagon::{HexagonCore, HexagonHardware, decode};
