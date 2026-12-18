@@ -19,6 +19,7 @@ The repository is organized by responsibility, but it also contains generated in
 | `crates/state/` | guest register files and snapshot types by ISA family and Arm profile |
 | `crates/isa/arm/model/` | Arm profiles, A64, A32 and Thumb decoding and common memory interfaces |
 | `crates/isa/ebpf/` | direct eBPF/SBPF execution and the shared instruction model under `model/` |
+| `crates/isa/x86_64/model/` | x86-64 flags, system and far transfer rules, packed strings and crypto operations |
 | `crates/memory/` | atomic RAM, code page tracking, reservations and Windows backing allocation |
 | `docs/` | architecture, development, hardware, research, specifications, and this breakout documentation |
 | `examples/` | runnable examples and benchmarks; not automatically conformance tests |

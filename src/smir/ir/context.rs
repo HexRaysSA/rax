@@ -457,7 +457,7 @@ impl X86ApicState {
     pub fn new(initial_id: u32) -> Self {
         Self {
             initial_id,
-            base: crate::isa::x86_64::identity::initial_apic_base(initial_id),
+            base: rax_model_x86_64::identity::initial_apic_base(initial_id),
         }
     }
 }
@@ -654,8 +654,8 @@ impl X86RegState {
         // Initialize MXCSR with default
         state.mxcsr = 0x1F80; // Default rounding, all exceptions masked
         state.xcr0 = 1;
-        state.misc_enable = crate::isa::x86_64::execute::system::IA32_MISC_ENABLE_RESET;
-        state.pat = crate::isa::x86_64::execute::system::IA32_PAT_RESET;
+        state.misc_enable = rax_model_x86_64::system::IA32_MISC_ENABLE_RESET;
+        state.pat = rax_model_x86_64::system::IA32_PAT_RESET;
         state.umwait_control = 0;
         // SourceArch::X86_64 contexts model protected/long-mode execution.
         state.cr0 = 1;

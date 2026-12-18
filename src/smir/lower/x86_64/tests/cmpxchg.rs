@@ -401,8 +401,8 @@ fn register_cmpxchg_lowering_rejects_unencodable_shapes_and_hints() {
 #[cfg(all(feature = "smir-jit", target_arch = "x86_64"))]
 #[test]
 fn native_register_cmpxchg_matches_subtraction_oracle_for_aliases_and_state_slots() {
-    use crate::isa::x86_64::flags;
     use crate::smir::lower::runtime::{ExecMem, GuestRegs};
+    use rax_model_x86_64::flags;
 
     const ARITHMETIC_FLAGS: u64 = 0x8D5;
     #[derive(Clone, Copy)]

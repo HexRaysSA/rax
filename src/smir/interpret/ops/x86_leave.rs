@@ -1,11 +1,11 @@
 //! Fault-precise interpretation of long-mode x86 `LEAVE`.
 
-use crate::isa::x86_64::execute::system::is_canonical_48;
-use crate::isa::x86_64::flags;
 use crate::smir::interpret::*;
 use crate::smir::ir::context::{ArchRegState, ExitReason, SmirContext};
 use crate::smir::ir::memory::{MemoryError, SmirMemory};
 use crate::smir::ir::ops::{OpKind, SmirOp, X86LeaveWidth};
+use rax_model_x86_64::flags;
+use rax_model_x86_64::system::is_canonical_48;
 
 const CR0_AM: u64 = 1 << 18;
 

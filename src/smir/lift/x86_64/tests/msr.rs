@@ -1,9 +1,6 @@
 //! Strict lift, metadata, optimizer, and interpreter coverage for RDMSR/WRMSR.
 
 use super::*;
-use crate::isa::x86_64::execute::system::{
-    IA32_EFER, IA32_LSTAR, IA32_STAR, IA32_SYSENTER_CS, IA32_TSC, IA32_TSC_ADJUST,
-};
 use crate::smir::interpret::{BlockResult, SmirInterpreter};
 use crate::smir::ir::FunctionBuilder;
 use crate::smir::ir::context::{ArchRegState, ExitReason, SmirContext};
@@ -11,6 +8,9 @@ use crate::smir::ir::flags::MaterializedFlags;
 use crate::smir::ir::memory::FlatMemory;
 use crate::smir::ir::ops::X86MsrOp;
 use crate::smir::optimize::{OptLevel, optimize_function};
+use rax_model_x86_64::system::{
+    IA32_EFER, IA32_LSTAR, IA32_STAR, IA32_SYSENTER_CS, IA32_TSC, IA32_TSC_ADJUST,
+};
 
 fn x86(reg: X86Reg) -> VReg {
     VReg::Arch(ArchReg::X86(reg))

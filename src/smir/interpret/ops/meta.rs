@@ -406,7 +406,7 @@ impl SmirInterpreter {
                 op,
                 imm,
             } => {
-                use crate::isa::x86_64::execute::crypto::aes;
+                use rax_model_x86_64::crypto::aes;
 
                 let first = Self::read_vec(ctx, *src1);
                 let second = src2.map(|reg| Self::read_vec(ctx, reg));
@@ -457,7 +457,7 @@ impl SmirInterpreter {
                 op: sha_op,
                 imm,
             } => {
-                use crate::isa::x86_64::execute::crypto::sha;
+                use rax_model_x86_64::crypto::sha;
 
                 let first = Self::read_vec(ctx, *src1);
                 let second = Self::read_vec(ctx, *src2);
@@ -505,7 +505,7 @@ impl SmirInterpreter {
                 imm,
                 zero_upper,
             } => {
-                use crate::isa::x86_64::execute::simd::pcmpxstrx;
+                use rax_model_x86_64::simd::pcmpxstrx;
 
                 macro_rules! invalid {
                     () => {{

@@ -1,11 +1,5 @@
 //! Fault-precise system-selector load, verification, and query interpretation.
 
-use crate::isa::x86_64::execute::system::{
-    X86SegmentLoadTarget, X86SelectorQueryAccess, X86SelectorVerifyAccess,
-    X86SystemDescriptorFault, decode_x86_ldt_descriptor, decode_x86_segment_load_descriptor,
-    decode_x86_tss_descriptor, is_canonical_48, x86_real_mode_segment, x86_selector_query,
-    x86_selector_query_needs_high, x86_selector_verifies,
-};
 use crate::smir::interpret::*;
 use crate::smir::ir::context::{
     ArchRegState, ExitReason, SmirContext, X86RegState, X86SystemSegmentCache,
@@ -17,6 +11,12 @@ use crate::smir::ir::ops::{
     X86SystemSelectorLoadOp, X86SystemSelectorSource,
 };
 use crate::smir::ir::types::{ArchReg, MemWidth, OpWidth, SignExtend, VReg};
+use rax_model_x86_64::system::{
+    X86SegmentLoadTarget, X86SelectorQueryAccess, X86SelectorVerifyAccess,
+    X86SystemDescriptorFault, decode_x86_ldt_descriptor, decode_x86_segment_load_descriptor,
+    decode_x86_tss_descriptor, is_canonical_48, x86_real_mode_segment, x86_selector_query,
+    x86_selector_query_needs_high, x86_selector_verifies,
+};
 
 use super::system::{
     read_smir_u64, request_x86_descriptor_fault, x86_far_jump_descriptor_address,
@@ -283,7 +283,7 @@ impl SmirInterpreter {
             ArchRegState::X86_64(x86) => {
                 if verify.requires_apx && !x86.apx_enabled
                     || x86.cr0 & 1 == 0
-                    || x86.rflags & crate::isa::x86_64::flags::bits::VM != 0
+                    || x86.rflags & rax_model_x86_64::flags::bits::VM != 0
                 {
                     ctx.request_exit(ExitReason::Undefined {
                         addr: op.guest_pc,
@@ -370,7 +370,7 @@ impl SmirInterpreter {
             ArchRegState::X86_64(x86) => {
                 if query.requires_apx && !x86.apx_enabled
                     || x86.cr0 & 1 == 0
-                    || x86.rflags & crate::isa::x86_64::flags::bits::VM != 0
+                    || x86.rflags & rax_model_x86_64::flags::bits::VM != 0
                 {
                     ctx.request_exit(ExitReason::Undefined {
                         addr: op.guest_pc,
@@ -489,7 +489,7 @@ impl SmirInterpreter {
                 }
                 (
                     x86.cr0 & 1 != 0,
-                    x86.rflags & crate::isa::x86_64::flags::bits::VM != 0,
+                    x86.rflags & rax_model_x86_64::flags::bits::VM != 0,
                     x86.cpl,
                     x86.cs_l,
                     x86.efer & (1 << 10) != 0,

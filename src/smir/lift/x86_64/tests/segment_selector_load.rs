@@ -385,7 +385,7 @@ fn mov_sreg_rm_null_real_vm86_and_long_mode_ss_rules_are_exact() {
         };
         x86.cr0 = u64::from(virtual_8086);
         x86.rflags = if virtual_8086 {
-            crate::isa::x86_64::flags::bits::VM
+            rax_model_x86_64::flags::bits::VM
         } else {
             0
         };

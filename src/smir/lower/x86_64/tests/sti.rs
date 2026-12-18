@@ -1,9 +1,9 @@
 //! Fault-precise, state-backed native lowering coverage for x86 STI.
 
 use super::*;
-use crate::isa::x86_64::execute::system::{X86StiEffect, X86StiState, evaluate_x86_sti};
-use crate::isa::x86_64::flags;
 use crate::smir::lower::X86_GUEST_STI_FN_OFFSET;
+use rax_model_x86_64::flags;
+use rax_model_x86_64::system::{X86StiEffect, X86StiState, evaluate_x86_sti};
 
 fn kind(requires_apx: bool, next_pc: u64) -> OpKind {
     OpKind::X86Sti {

@@ -248,6 +248,7 @@ and callers before changing an interface.
 | `src/backend/hvf/` | macOS Hypervisor.framework backends |
 | `src/machine/` | Board selection, boot, address maps, and device wiring |
 | `crates/devices/src/` | Device models, buses, MMIO, PIO, DMA, and interrupt-facing state |
+| `crates/isa/x86_64/model/src/` | Shared flags, APIC identity, system and far transfer rules, packed strings and crypto operations |
 | `src/isa/x86_64/` | Direct x86-64 decode, execute, CPU, memory, architectural helpers |
 | `crates/isa/arm/model/src/` | Shared Arm profiles, memory contracts and instruction decoding |
 | `src/isa/arm/` | AArch64, AArch32/Thumb and Cortex-M CPU execution |
@@ -309,7 +310,7 @@ the exact guest frontier.
 
 | Task | Start here | Usually inspect next |
 |---|---|---|
-| x86 direct opcode/semantic change | `src/isa/x86_64/decode/dispatch/`, `src/isa/x86_64/execute/` | `src/isa/x86_64/{cpu/mod,memory,flags}.rs`, matching tests |
+| x86 direct opcode/semantic change | `src/isa/x86_64/decode/dispatch/`, `src/isa/x86_64/execute/` | `src/isa/x86_64/{cpu/mod,memory}.rs`, `crates/isa/x86_64/model/src/flags.rs`, matching tests |
 | x86 SMIR lift | `src/smir/lift/x86_64/{decode,dispatch,scalar,simd}/`, `src/smir/lift/x86_64/apx.rs` | IR ops, interpreter, lowerers, JIT gates |
 | New SMIR operation | `src/smir/ir/ops.rs` | all `OpKind` matches, interpreter ops, optimizer, lowerers |
 | x86-64 host lowering | `src/smir/lower/x86_64/`, `src/smir/lower/x86_64/ops/` | emitter, state, memory, JIT/runtime gate tests |

@@ -63,8 +63,8 @@ impl SmirInterpreter {
                     let canonical = effective_addr
                         .checked_add(u64::from(*access_size) - 1)
                         .is_some_and(|last| {
-                            crate::isa::x86_64::execute::system::is_canonical_48(effective_addr)
-                                && crate::isa::x86_64::execute::system::is_canonical_48(last)
+                            rax_model_x86_64::system::is_canonical_48(effective_addr)
+                                && rax_model_x86_64::system::is_canonical_48(last)
                         });
                     if !canonical {
                         ctx.request_exit(if *stack_segment {

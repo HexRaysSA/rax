@@ -338,8 +338,7 @@ impl X86_64Lowerer {
 
         self.code.emit_bytes(&[0x48, 0xF7, 0x80]); // test qword [rax+rflags],VM
         self.code.emit_u32(X86_GUEST_RFLAGS_OFFSET as u32);
-        self.code
-            .emit_u32(crate::isa::x86_64::flags::bits::VM as u32);
+        self.code.emit_u32(rax_model_x86_64::flags::bits::VM as u32);
         fault_branches.push(self.emit_jcc_placeholder(X86Cond::Ne));
 
         self.code.emit_bytes(&[0xF7, 0x80]); // test dword [rax+cr4],UMIP
@@ -613,8 +612,7 @@ impl X86_64Lowerer {
             guard_faults.push(self.emit_jcc_placeholder(X86Cond::E));
             self.code.emit_bytes(&[0x48, 0xF7, 0x80]); // test qword [rax+rflags],VM
             self.code.emit_u32(X86_GUEST_RFLAGS_OFFSET as u32);
-            self.code
-                .emit_u32(crate::isa::x86_64::flags::bits::VM as u32);
+            self.code.emit_u32(rax_model_x86_64::flags::bits::VM as u32);
             guard_faults.push(self.emit_jcc_placeholder(X86Cond::Ne));
             self.code.emit_bytes(&[0x48, 0x83, 0xB8]); // cmp qword [rax+cpl],0
             self.code.emit_u32(X86_GUEST_CPL_OFFSET as u32);
@@ -845,8 +843,7 @@ impl X86_64Lowerer {
         guard_faults.push(self.emit_jcc_placeholder(X86Cond::E));
         self.code.emit_bytes(&[0x48, 0xF7, 0x80]); // test qword [rax+rflags],VM
         self.code.emit_u32(X86_GUEST_RFLAGS_OFFSET as u32);
-        self.code
-            .emit_u32(crate::isa::x86_64::flags::bits::VM as u32);
+        self.code.emit_u32(rax_model_x86_64::flags::bits::VM as u32);
         guard_faults.push(self.emit_jcc_placeholder(X86Cond::Ne));
 
         self.emit_helper_call_state(PhysReg::Rax, true, self.preserve_vector_mem_helpers);
@@ -976,8 +973,7 @@ impl X86_64Lowerer {
         guard_faults.push(self.emit_jcc_placeholder(X86Cond::E));
         self.code.emit_bytes(&[0x48, 0xF7, 0x80]); // test qword [rax+rflags],VM
         self.code.emit_u32(X86_GUEST_RFLAGS_OFFSET as u32);
-        self.code
-            .emit_u32(crate::isa::x86_64::flags::bits::VM as u32);
+        self.code.emit_u32(rax_model_x86_64::flags::bits::VM as u32);
         guard_faults.push(self.emit_jcc_placeholder(X86Cond::Ne));
 
         self.emit_helper_call_state(PhysReg::Rax, true, self.preserve_vector_mem_helpers);

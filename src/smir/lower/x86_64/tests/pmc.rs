@@ -106,7 +106,7 @@ fn lower_pmc_rejects_every_malformed_implicit_register_shape() {
 unsafe extern "C" fn deterministic_test_pmc(
     state: *mut crate::smir::lower::runtime::GuestRegs,
 ) -> u64 {
-    use crate::isa::x86_64::execute::system::{X86PmcState, read_x86_pmc};
+    use rax_model_x86_64::system::{X86PmcState, read_x86_pmc};
     use std::sync::atomic::{AtomicUsize, Ordering};
 
     let Some(state) = (unsafe { state.as_mut() }) else {

@@ -3,7 +3,7 @@ use rax::{devices, isa, smir};
 use std::collections::BTreeMap;
 
 #[allow(dead_code)]
-#[path = "../../../src/isa/x86_64/execute/crypto/aes.rs"]
+#[path = "../../../crates/isa/x86_64/model/src/crypto/aes.rs"]
 mod aes;
 #[path = "../../../src/isa/x86_64/inspection.rs"]
 mod guest_translation;

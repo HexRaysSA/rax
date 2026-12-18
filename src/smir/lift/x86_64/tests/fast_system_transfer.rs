@@ -2,7 +2,6 @@
 //! Intel SYSENTER/SYSEXIT.
 
 use super::*;
-use crate::isa::x86_64::flags;
 use crate::smir::interpret::{BlockResult, SmirInterpreter};
 use crate::smir::ir::FunctionBuilder;
 use crate::smir::ir::context::{ArchRegState, ExitReason, SmirContext};
@@ -10,6 +9,7 @@ use crate::smir::ir::flags::MaterializedFlags;
 use crate::smir::ir::memory::FlatMemory;
 use crate::smir::ir::ops::{X86FastSystemTransferKind, X86FastSystemTransferOp};
 use crate::smir::optimize::{OptLevel, optimize_function};
+use rax_model_x86_64::flags;
 
 fn exact_transfer(result: &LiftResult) -> &X86FastSystemTransferOp {
     assert_eq!(result.ops.len(), 1);

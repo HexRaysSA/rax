@@ -28,6 +28,11 @@ and bus callbacks. It uses `rax-core` for clocks and synchronization and
 `rax-memory` for fallback RAM transactions. The machine and VM depend on
 these models and own their wiring and checkpoint coordination.
 
+The [x86-64 model](../../crates/isa/x86_64/model/src/lib.rs) evaluates
+register and descriptor operations for both direct execution and SMIR.
+The CPU retains operand fetches, fault delivery and state commits. Shared
+operation and memory widths live in [rax-core](../../crates/core/src/width.rs).
+
 The [Arm model](../../crates/isa/arm/model/src/lib.rs) defines shared
 profiles, memory interfaces, and A64, A32 and Thumb decoders. CPU execution
 and SMIR both use these definitions. The root enables the model's `cli`

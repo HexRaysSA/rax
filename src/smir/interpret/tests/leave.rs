@@ -1,12 +1,12 @@
 //! Long-mode x86 `LEAVE` width, state, and fault-commit interpretation.
 
 use super::*;
-use crate::isa::x86_64::flags;
 use crate::smir::interpret::BlockResult;
 use crate::smir::ir::context::{ArchRegState, ExitReason, SmirContext};
 use crate::smir::ir::flags::MaterializedFlags;
 use crate::smir::ir::memory::{FlatMemory, SmirMemory};
 use crate::smir::ir::ops::{X86LeaveOp, X86LeaveWidth};
+use rax_model_x86_64::flags;
 
 const PC: u64 = 0x1000;
 const CR0_AM: u64 = 1 << 18;

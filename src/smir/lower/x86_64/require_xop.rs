@@ -69,7 +69,7 @@ impl X86_64Lowerer {
                 PhysReg::Rax,
                 X86_GUEST_RFLAGS_OFFSET,
                 DispSize::Auto,
-                crate::isa::x86_64::flags::bits::VM as i64,
+                rax_model_x86_64::flags::bits::VM as i64,
                 OpWidth::W64,
             );
         }

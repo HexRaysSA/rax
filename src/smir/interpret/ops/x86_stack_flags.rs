@@ -1,16 +1,16 @@
 //! Fault-precise interpretation of x86 PUSHF/PUSHFQ and POPF/POPFQ.
 
-use crate::isa::x86_64::execute::system::{
-    X86StackFlagsFault, X86StackFlagsState, evaluate_x86_pop_flags, evaluate_x86_push_flags,
-    is_canonical_48, validate_x86_stack_flags_access,
-};
-use crate::isa::x86_64::flags;
 use crate::smir::interpret::*;
 use crate::smir::ir::context::{ArchRegState, ExitReason, SmirContext};
 use crate::smir::ir::flags::MaterializedFlags;
 use crate::smir::ir::memory::{MemoryError, SmirMemory};
 use crate::smir::ir::ops::{OpKind, SmirOp, X86StackFlagsKind};
 use crate::smir::ir::types::OpWidth;
+use rax_model_x86_64::flags;
+use rax_model_x86_64::system::{
+    X86StackFlagsFault, X86StackFlagsState, evaluate_x86_pop_flags, evaluate_x86_push_flags,
+    is_canonical_48, validate_x86_stack_flags_access,
+};
 
 const MATERIALIZED_RFLAGS_MASK: u64 = 0x4_0CD7;
 const CR0_AM: u64 = 1 << 18;

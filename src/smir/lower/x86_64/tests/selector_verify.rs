@@ -295,9 +295,9 @@ fn native_selector_verify_registers_encode_access_apx_and_commit_only_zf() {
                     assert_eq!(*value, 0xA500_0000_0000_0000 | other as u64);
                 }
                 let expected_flags = if result == 2 {
-                    FLAGS | crate::isa::x86_64::flags::bits::ZF
+                    FLAGS | rax_model_x86_64::flags::bits::ZF
                 } else {
-                    FLAGS & !crate::isa::x86_64::flags::bits::ZF
+                    FLAGS & !rax_model_x86_64::flags::bits::ZF
                 };
                 assert_eq!(
                     regs.rflags & OBSERVED_FLAGS,
@@ -343,7 +343,7 @@ fn native_selector_verify_memory_uses_state_backed_stack_and_egpr_addresses() {
     );
     assert_eq!(regs.gpr[4], 0x2000);
     assert_eq!(regs.gpr[31], 0x24);
-    assert_ne!(regs.rflags & crate::isa::x86_64::flags::bits::ZF, 0);
+    assert_ne!(regs.rflags & rax_model_x86_64::flags::bits::ZF, 0);
     assert_eq!(regs.exit_pc, 0xDEAD_BEEF_DEAD_BEEF);
 }
 

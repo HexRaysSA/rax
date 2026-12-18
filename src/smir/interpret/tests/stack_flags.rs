@@ -1,7 +1,6 @@
 //! Canonical PUSHF/POPF interpretation, privilege, and fault precision.
 
 use super::*;
-use crate::isa::x86_64::flags;
 use crate::smir::interpret::{BlockResult, SmirInterpreter};
 use crate::smir::ir::context::{ArchRegState, ExitReason, SmirContext};
 use crate::smir::ir::flags::MaterializedFlags;
@@ -9,6 +8,7 @@ use crate::smir::ir::memory::{FlatMemory, SmirMemory};
 use crate::smir::lift::x86_64::X86_64Lifter;
 use crate::smir::lift::{LiftContext, SmirLifter};
 use crate::smir::optimize::{OptLevel, optimize_function};
+use rax_model_x86_64::flags;
 
 const PC: u64 = 0x1000;
 const CR0_PE: u64 = 1;

@@ -303,7 +303,7 @@ fn mov_rm_sreg_interpreter_reads_all_selectors_commits_exact_widths_and_ignores_
             };
             // These guards apply to SLDT/STR, never to MOV r/m,Sreg.
             x86.cr0 = 0;
-            x86.rflags = crate::isa::x86_64::flags::bits::VM;
+            x86.rflags = rax_model_x86_64::flags::bits::VM;
             x86.cr4 = 1 << 11;
             x86.cpl = 3;
             context.write_vreg(x86_gpr(0), incoming);

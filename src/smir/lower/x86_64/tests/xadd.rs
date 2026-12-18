@@ -157,8 +157,8 @@ fn lower_xadd_rejects_every_unencodable_shape_and_hint() {
 #[cfg(all(feature = "smir-jit", target_arch = "x86_64"))]
 #[test]
 fn native_xadd_matches_direct_flag_oracle_for_aliases_widths_and_state_slots() {
-    use crate::isa::x86_64::flags;
     use crate::smir::lower::runtime::{ExecMem, GuestRegs};
+    use rax_model_x86_64::flags;
 
     const ARITHMETIC_FLAGS: u64 = 0x8D5;
     struct Case {

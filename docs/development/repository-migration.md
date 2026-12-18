@@ -136,6 +136,20 @@ The CPU and instruction handlers remain in `src/isa/hexagon/`. The public
 configuration imports for `Endianness` and `HexagonIsa` now refer to
 `crates/core/src/guest.rs`.
 
+## x86-64 instruction model
+
+Paths in the right column are relative to `crates/isa/x86_64/model/src/`.
+
+| Original under `src/isa/x86_64/` | Current |
+|---|---|
+| `apx.rs`, `flags.rs`, `identity.rs` | Same filenames in the model |
+| MXCSR constraints in `mod.rs` | `lib.rs` |
+| `execute/crypto/` and `execute/simd/pcmpxstrx.rs` | `crypto/` and `simd/pcmpxstrx.rs`. SHA operand reads stay in the CPU. |
+| Register and descriptor validation in `execute/system/` and `execute/control/far.rs` | `system/` and `control/far.rs` with direct CPU effects left in the original modules |
+
+`OpWidth` and `MemWidth` moved from `src/smir/ir/types.rs` to
+`crates/core/src/width.rs`. Their original SMIR imports remain available.
+
 ## x86-64 CPU
 
 Paths below are relative to `src/isa/x86_64/`. The public CPU type remains

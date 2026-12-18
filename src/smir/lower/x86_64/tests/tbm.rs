@@ -455,7 +455,7 @@ fn native_tbm_guard_is_dynamic_precise_noncommitting_and_flag_neutral() {
             | SF
             | OF
             | if virtual_8086 {
-                crate::isa::x86_64::flags::bits::VM
+                rax_model_x86_64::flags::bits::VM
             } else {
                 0
             };

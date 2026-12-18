@@ -108,10 +108,7 @@ fn lower_mxcsr_load_requires_guards_helpers_and_encodes_validation_and_frontiers
             ("load width", MemWidth::B4.bytes() as u32),
             ("fault PC", PC as u32),
             ("success PC", next_pc as u32),
-            (
-                "reserved-bit mask",
-                !crate::isa::x86_64::MXCSR_SUPPORTED_MASK,
-            ),
+            ("reserved-bit mask", !rax_model_x86_64::MXCSR_SUPPORTED_MASK),
         ] {
             assert!(
                 code.windows(4).any(|window| window == value.to_le_bytes()),

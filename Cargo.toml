@@ -10,6 +10,7 @@ members = [
     "crates/isa/ebpf/model",
     "crates/isa/hexagon/model",
     "crates/isa/riscv/model",
+    "crates/isa/x86_64/model",
     "crates/memory",
     "crates/state",
 ]
@@ -23,6 +24,7 @@ default-members = [
     "crates/isa/ebpf/model",
     "crates/isa/hexagon/model",
     "crates/isa/riscv/model",
+    "crates/isa/x86_64/model",
     "crates/memory",
     "crates/state",
 ]
@@ -49,6 +51,7 @@ rax-model-arm = { path = "crates/isa/arm/model", default-features = false }
 rax-model-ebpf = { path = "crates/isa/ebpf/model", default-features = false }
 rax-model-hexagon = { path = "crates/isa/hexagon/model", default-features = false }
 rax-model-riscv = { path = "crates/isa/riscv/model", default-features = false }
+rax-model-x86_64 = { path = "crates/isa/x86_64/model", default-features = false }
 rax-state = { path = "crates/state", default-features = false }
 
 bitflags = "2.6"
@@ -375,6 +378,7 @@ rax-model-arm = { workspace = true, features = ["cli"] }
 rax-model-ebpf.workspace = true
 rax-model-hexagon.workspace = true
 rax-model-riscv.workspace = true
+rax-model-x86_64.workspace = true
 rax-state.workspace = true
 
 # Pinned source-identity digest for configured raw images.

@@ -261,7 +261,7 @@ fn lifted_reciprocal_estimates_execute_merges_upper_state_alignment_and_faults()
 }
 #[test]
 fn lifted_aesni_vaes_executes_fips_vectors_lanes_upper_state_and_faults() {
-    use crate::isa::x86_64::execute::crypto::aes;
+    use rax_model_x86_64::crypto::aes;
 
     fn block(bytes: [u8; 16]) -> [u64; 2] {
         [

@@ -1,7 +1,6 @@
 //! Fault-precise state-backed native lowering for AMD SSE4A operations.
 
 use super::*;
-use crate::isa::x86_64::flags;
 use crate::smir::ir::ops::{OpKind, SmirOp, X86OpHint, X86Sse4aBitfieldKind};
 use crate::smir::ir::types::{
     Address, ArchReg, FunctionId, MemWidth, OpId, OpWidth, SrcOperand, VReg, VirtualId, X86Reg,
@@ -11,6 +10,7 @@ use crate::smir::lower::{
     X86_GUEST_CPUID_SSE4A_OFFSET, X86_GUEST_CR0_OFFSET, X86_GUEST_CR4_OFFSET,
     X86_GUEST_VEC_STORE_FN_OFFSET, X86_GUEST_ZMM_OFFSET,
 };
+use rax_model_x86_64::flags;
 
 const CR0_EM: u64 = 1 << 2;
 const CR0_TS: u64 = 1 << 3;

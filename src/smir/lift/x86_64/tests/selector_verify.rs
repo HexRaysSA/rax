@@ -438,7 +438,7 @@ fn selector_verify_interpreter_memory_mode_apx_and_fault_order_are_precise() {
         };
         x86.cr0 = cr0;
         if vm {
-            x86.rflags |= crate::isa::x86_64::flags::bits::VM;
+            x86.rflags |= rax_model_x86_64::flags::bits::VM;
         }
         context.write_vreg(x86_gpr(0), u64::MAX);
         context.flags.materialized.zf = true;

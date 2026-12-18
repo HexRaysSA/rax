@@ -1,6 +1,6 @@
 //! Unsigned polynomial products over GF(2) used by x86 carry-less multiply.
 
-pub(crate) fn qword(a: u64, b: u64) -> [u8; 16] {
+pub fn qword(a: u64, b: u64) -> [u8; 16] {
     let mut lo = 0u64;
     let mut hi = 0u64;
     for i in 0..64 {

@@ -1,17 +1,5 @@
 //! System/privileged op execution
 
-use crate::isa::x86_64::execute::control::{
-    X86FarJumpDescriptor, decode_x86_far_call_descriptor, decode_x86_far_call_gate_target,
-    decode_x86_far_jump_call_gate_target, decode_x86_far_jump_descriptor,
-    validate_x86_far_call_target_offset, x86_far_jump_is_ia32e_call_gate,
-};
-use crate::isa::x86_64::execute::system::{
-    X86ControlWriteFault, X86ControlWriteState, X86FastSystemTransferFault,
-    X86FastSystemTransferState, X86MsrFault, X86MsrState, X86PmcFault, X86PmcState,
-    X86SystemDescriptorFault, decode_x86_ldt_descriptor, decode_x86_tss_descriptor,
-    evaluate_x86_sysenter, evaluate_x86_sysexit, read_x86_msr, read_x86_pmc,
-    validate_x86_control_write, validate_x86_msr_write,
-};
 use crate::smir::interpret::*;
 use crate::smir::ir::context::{
     ArchRegState, ExitReason, SmirContext, VecValue, X86SystemSegmentCache,
@@ -29,6 +17,18 @@ use crate::smir::ir::ops::{
 };
 use crate::smir::ir::types::*;
 use crate::smir::ir::{CallTarget, SmirBlock, SmirFunction, Terminator, TrapKind};
+use rax_model_x86_64::control::{
+    X86FarJumpDescriptor, decode_x86_far_call_descriptor, decode_x86_far_call_gate_target,
+    decode_x86_far_jump_call_gate_target, decode_x86_far_jump_descriptor,
+    validate_x86_far_call_target_offset, x86_far_jump_is_ia32e_call_gate,
+};
+use rax_model_x86_64::system::{
+    X86ControlWriteFault, X86ControlWriteState, X86FastSystemTransferFault,
+    X86FastSystemTransferState, X86MsrFault, X86MsrState, X86PmcFault, X86PmcState,
+    X86SystemDescriptorFault, decode_x86_ldt_descriptor, decode_x86_tss_descriptor,
+    evaluate_x86_sysenter, evaluate_x86_sysexit, read_x86_msr, read_x86_pmc,
+    validate_x86_control_write, validate_x86_msr_write,
+};
 
 pub(super) fn x86_system_segment_cache(
     segment: &crate::vm::vcpu::Segment,
@@ -100,8 +100,8 @@ pub(super) fn x86_far_jump_descriptor_address(
     let Some(last) = address.checked_add(size - 1) else {
         return Err(X86SystemDescriptorFault::GeneralProtection { error_code });
     };
-    if !crate::isa::x86_64::execute::system::is_canonical_48(address)
-        || !crate::isa::x86_64::execute::system::is_canonical_48(last)
+    if !rax_model_x86_64::system::is_canonical_48(address)
+        || !rax_model_x86_64::system::is_canonical_48(last)
     {
         return Err(X86SystemDescriptorFault::GeneralProtection { error_code });
     }
@@ -130,8 +130,8 @@ fn build_smir_far_call_frame(
     for &(width, value) in values {
         rsp = rsp.wrapping_sub(u64::from(width));
         let canonical = rsp.checked_add(u64::from(width) - 1).is_some_and(|last| {
-            crate::isa::x86_64::execute::system::is_canonical_48(rsp)
-                && crate::isa::x86_64::execute::system::is_canonical_48(last)
+            rax_model_x86_64::system::is_canonical_48(rsp)
+                && rax_model_x86_64::system::is_canonical_48(last)
         });
         if !canonical {
             return Err(());
@@ -508,7 +508,7 @@ impl SmirInterpreter {
                             // are invalid in virtual-8086 mode, and are subject
                             // to UMIP. MOV r/m,Sreg has none of these guards.
                             if x86.cr0 & 1 == 0
-                                || x86.rflags & crate::isa::x86_64::flags::bits::VM != 0
+                                || x86.rflags & rax_model_x86_64::flags::bits::VM != 0
                             {
                                 ctx.request_exit(ExitReason::Undefined {
                                     addr: op.guest_pc,
@@ -604,10 +604,8 @@ impl SmirInterpreter {
                         if long_mode {
                             let canonical =
                                 new_rsp.checked_add(width_bytes - 1).is_some_and(|last| {
-                                    crate::isa::x86_64::execute::system::is_canonical_48(new_rsp)
-                                        && crate::isa::x86_64::execute::system::is_canonical_48(
-                                            last,
-                                        )
+                                    rax_model_x86_64::system::is_canonical_48(new_rsp)
+                                        && rax_model_x86_64::system::is_canonical_48(last)
                                 });
                             if !canonical {
                                 ctx.request_exit(ExitReason::StackSegment {
@@ -672,7 +670,7 @@ impl SmirInterpreter {
                 let (cpl, gdtr_base, gdtr_limit, ldtr_selector, ldtr_cache) = match &ctx.arch_regs {
                     ArchRegState::X86_64(x86)
                         if x86.cr0 & 1 != 0
-                            && x86.rflags & crate::isa::x86_64::flags::bits::VM == 0
+                            && x86.rflags & rax_model_x86_64::flags::bits::VM == 0
                             && x86.efer & (1 << 10) != 0
                             && x86.cs_l
                             && (!*requires_apx || x86.apx_enabled) =>
@@ -700,8 +698,8 @@ impl SmirInterpreter {
                     pointer_address
                         .checked_add(pointer_size - 1)
                         .is_some_and(|last| {
-                            crate::isa::x86_64::execute::system::is_canonical_48(pointer_address)
-                                && crate::isa::x86_64::execute::system::is_canonical_48(last)
+                            rax_model_x86_64::system::is_canonical_48(pointer_address)
+                                && rax_model_x86_64::system::is_canonical_48(last)
                         });
                 if !canonical_range {
                     ctx.request_exit(if *stack_segment {
@@ -861,7 +859,7 @@ impl SmirInterpreter {
                 ) = match &ctx.arch_regs {
                     ArchRegState::X86_64(x86)
                         if x86.cr0 & 1 != 0
-                            && x86.rflags & crate::isa::x86_64::flags::bits::VM == 0
+                            && x86.rflags & rax_model_x86_64::flags::bits::VM == 0
                             && x86.efer & (1 << 10) != 0
                             && x86.cs_l
                             && (!*requires_apx || x86.apx_enabled) =>
@@ -894,8 +892,8 @@ impl SmirInterpreter {
                     pointer_address
                         .checked_add(pointer_size - 1)
                         .is_some_and(|last| {
-                            crate::isa::x86_64::execute::system::is_canonical_48(pointer_address)
-                                && crate::isa::x86_64::execute::system::is_canonical_48(last)
+                            rax_model_x86_64::system::is_canonical_48(pointer_address)
+                                && rax_model_x86_64::system::is_canonical_48(last)
                         });
                 if !canonical_pointer {
                     ctx.request_exit(if *stack_segment {
@@ -1025,11 +1023,8 @@ impl SmirInterpreter {
                             let tss_valid = tss_offset + 7 <= u64::from(tr_cache.limit)
                                 && tss_address.is_some_and(|address| {
                                     address.checked_add(7).is_some_and(|last| {
-                                        crate::isa::x86_64::execute::system::is_canonical_48(
-                                            address,
-                                        ) && crate::isa::x86_64::execute::system::is_canonical_48(
-                                            last,
-                                        )
+                                        rax_model_x86_64::system::is_canonical_48(address)
+                                            && rax_model_x86_64::system::is_canonical_48(last)
                                     })
                                 });
                             if !tss_valid {
@@ -1455,7 +1450,7 @@ impl SmirInterpreter {
                 }
 
                 let effective_addr = self.compute_address(ctx, &invlpg.addr);
-                if crate::isa::x86_64::execute::system::is_canonical_48(effective_addr) {
+                if rax_model_x86_64::system::is_canonical_48(effective_addr) {
                     memory.invalidate_translation(effective_addr);
                 }
             }
@@ -1722,10 +1717,10 @@ impl SmirInterpreter {
                     });
                     return Ok(());
                 };
-                let (eax, ebx, ecx, edx) = crate::isa::x86_64::execute::system::evaluate_cpuid(
+                let (eax, ebx, ecx, edx) = rax_model_x86_64::system::evaluate_cpuid(
                     leaf,
                     subleaf,
-                    crate::isa::x86_64::execute::system::X86CpuidState {
+                    rax_model_x86_64::system::X86CpuidState {
                         initial_apic_id: x86.apic.initial_id,
                         cr4: x86.cr4,
                         xcr0: x86.xcr0,

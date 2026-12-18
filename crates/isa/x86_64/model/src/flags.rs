@@ -55,7 +55,7 @@ pub fn compute_sf(value: u64, size: u8) -> bool {
 /// Evaluate one architectural x86 condition-code nibble against a fully
 /// materialized RFLAGS image.
 #[inline(always)]
-pub(crate) fn condition_holds(rflags: u64, condition_code: u8) -> bool {
+pub fn condition_holds(rflags: u64, condition_code: u8) -> bool {
     let cf = rflags & bits::CF != 0;
     let pf = rflags & bits::PF != 0;
     let zf = rflags & bits::ZF != 0;

@@ -1,14 +1,11 @@
 //! x86_64 CPU emulator implementation.
 
-pub(crate) mod apx;
 pub mod bios;
 mod cpu;
 mod decode;
 pub use decode::metadata as instruction_metadata;
 mod exception;
 pub(crate) mod execute;
-pub mod flags;
-pub(crate) mod identity;
 pub(crate) mod inspection;
 mod linear;
 pub(crate) mod memory;
@@ -21,6 +18,9 @@ mod user_mode;
 #[cfg(test)]
 mod user_mode_tests;
 mod user_xstate;
+
+pub use rax_model_x86_64::flags;
+pub(crate) use rax_model_x86_64::{MXCSR_SUPPORTED_MASK, apx, identity, mxcsr_value_is_valid};
 
 pub use cpu::{
     CURRENT_RIP, RIP_HISTORY, RIP_IDX, X86_64Config, X86_64Vcpu, get_total_instruction_count,
@@ -37,15 +37,6 @@ pub use user_mode::{
 pub use user_xstate::{
     XSAVE_EXTENDED_OFFSET, XSAVE_HEADER_OFFSET, XSAVE_LEGACY_SIZE, XrstorError, XsaveImage,
 };
-
-/// Implemented MXCSR bits for the fixed x86-64 CPU profile. Bits 16..31 are
-/// reserved and loading any of them as one raises #GP(0).
-pub(crate) const MXCSR_SUPPORTED_MASK: u32 = 0x0000_FFFF;
-
-#[inline]
-pub(crate) const fn mxcsr_value_is_valid(value: u32) -> bool {
-    value & !MXCSR_SUPPORTED_MASK == 0
-}
 
 // Compatibility path for callers that previously reached VM-wide timing
 // through the x86-64 ISA namespace. Internal code uses `crate::vm::timing`.

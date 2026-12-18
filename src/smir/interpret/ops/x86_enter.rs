@@ -1,11 +1,11 @@
 //! Fault-precise interpretation of x86 `ENTER imm16, imm8`.
 
-use crate::isa::x86_64::execute::system::is_canonical_48;
 use crate::smir::interpret::*;
 use crate::smir::ir::context::{ArchRegState, ExitReason, SmirContext};
 use crate::smir::ir::memory::{MemoryError, SmirMemory};
 use crate::smir::ir::ops::{OpKind, SmirOp};
 use crate::smir::ir::types::OpWidth;
+use rax_model_x86_64::system::is_canonical_48;
 
 fn canonical_range(address: u64, size: usize) -> bool {
     address

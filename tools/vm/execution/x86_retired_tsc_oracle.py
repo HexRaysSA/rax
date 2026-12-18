@@ -51,6 +51,8 @@ def main():
         'src/isa/x86_64/cpu/mod.rs',
         'src/isa/x86_64/cpu/timing.rs',
         'src/isa/x86_64/cpu/jit/tsc.rs',
+        'crates/isa/x86_64/model/src/system/timing.rs',
+        'crates/isa/x86_64/model/src/system/msr.rs',
         'src/isa/x86_64/execute/system/timing.rs',
         'src/isa/x86_64/execute/system/msr.rs',
         'tests/suites/backend/x86_retired_tsc.rs',

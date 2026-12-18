@@ -6,38 +6,7 @@ use crate::vm::vcpu::VcpuExit;
 
 use super::control_regs::{is_cpl0, raise_gp0};
 
-const CR4_PCIDE: u64 = 1 << 17;
-
-/// The architecturally consumed fields of one 128-bit INVPCID descriptor.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub(crate) struct X86InvpcidDescriptor {
-    pub pcid: u16,
-    pub linear: u64,
-}
-
-/// Validate an INVPCID type and descriptor after the complete memory operand
-/// has been read. Returning `Err(())` denotes the instruction's #GP(0)
-/// conditions; no translation state has been changed.
-pub(crate) fn validate_x86_invpcid(
-    invpcid_type: u64,
-    descriptor_low: u64,
-    descriptor_linear: u64,
-    cr4: u64,
-) -> core::result::Result<X86InvpcidDescriptor, ()> {
-    let pcid = (descriptor_low & 0x0FFF) as u16;
-    let reserved = descriptor_low & !0x0FFF;
-    if invpcid_type > 3
-        || reserved != 0
-        || (cr4 & CR4_PCIDE == 0 && invpcid_type <= 1 && pcid != 0)
-        || (invpcid_type == 0 && !super::is_canonical_48(descriptor_linear))
-    {
-        return Err(());
-    }
-    Ok(X86InvpcidDescriptor {
-        pcid,
-        linear: descriptor_linear,
-    })
-}
+pub(crate) use rax_model_x86_64::system::invpcid::{X86InvpcidDescriptor, validate_x86_invpcid};
 
 /// Execute legacy `66 0F 38 82 /r` INVPCID.
 pub fn invpcid(vcpu: &mut X86_64Vcpu, ctx: &mut InsnContext) -> Result<Option<VcpuExit>> {

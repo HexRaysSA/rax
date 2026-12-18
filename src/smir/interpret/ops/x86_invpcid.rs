@@ -68,8 +68,8 @@ impl SmirInterpreter {
 
         let effective_addr = self.compute_address(ctx, &invpcid.addr);
         let canonical = effective_addr.checked_add(15).is_some_and(|last| {
-            crate::isa::x86_64::execute::system::is_canonical_48(effective_addr)
-                && crate::isa::x86_64::execute::system::is_canonical_48(last)
+            rax_model_x86_64::system::is_canonical_48(effective_addr)
+                && rax_model_x86_64::system::is_canonical_48(last)
         });
         if !canonical {
             ctx.request_exit(if invpcid.stack_segment {
@@ -91,7 +91,7 @@ impl SmirInterpreter {
         let descriptor_low = u64::from_le_bytes(payload[..8].try_into().unwrap());
         let descriptor_linear = u64::from_le_bytes(payload[8..].try_into().unwrap());
         let invpcid_type = ctx.read_vreg(invpcid.invpcid_type);
-        let descriptor = match crate::isa::x86_64::execute::system::validate_x86_invpcid(
+        let descriptor = match rax_model_x86_64::system::validate_x86_invpcid(
             invpcid_type,
             descriptor_low,
             descriptor_linear,

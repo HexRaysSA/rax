@@ -1,10 +1,10 @@
 //! Fault-precise helper-backed MXCSR memory operations.
 
-use crate::isa::x86_64::MXCSR_SUPPORTED_MASK;
 use crate::smir::ir::ops::{OpKind, SmirOp, X86OpHint, X86SsePrefix, X86VecMap};
 use crate::smir::ir::types::{ArchReg, DispSize, MemWidth, OpWidth, SignExtend, VReg, VecWidth};
 use crate::smir::lower::regalloc::PhysReg;
 use crate::smir::lower::{LowerError, X86_GUEST_CR0_OFFSET, X86_GUEST_MXCSR_OFFSET};
+use rax_model_x86_64::MXCSR_SUPPORTED_MASK;
 
 use super::{X86_64Lowerer, X86Cond, X86Emitter};
 

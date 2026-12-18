@@ -4,22 +4,22 @@ use super::system::{
     read_smir_u64, request_x86_descriptor_fault, x86_far_jump_descriptor_address,
     x86_system_segment_cache,
 };
-use crate::isa::x86_64::execute::control::{
-    decode_x86_far_return_code, decode_x86_far_return_stack, validate_x86_far_call_target_offset,
-};
-use crate::isa::x86_64::execute::system::X86SystemDescriptorFault;
 use crate::smir::interpret::*;
 use crate::smir::ir::context::{ArchRegState, ExitReason, SmirContext, X86SystemSegmentCache};
 use crate::smir::ir::memory::{MemoryError, SmirMemory};
 use crate::smir::ir::ops::{OpKind, SmirOp, X86FarReturnOp};
 use crate::smir::ir::types::*;
+use rax_model_x86_64::control::{
+    decode_x86_far_return_code, decode_x86_far_return_stack, validate_x86_far_call_target_offset,
+};
+use rax_model_x86_64::system::X86SystemDescriptorFault;
 
 #[inline]
 fn stack_range_is_canonical(address: u64, size: u64) -> bool {
     size != 0
         && address.checked_add(size - 1).is_some_and(|last| {
-            crate::isa::x86_64::execute::system::is_canonical_48(address)
-                && crate::isa::x86_64::execute::system::is_canonical_48(last)
+            rax_model_x86_64::system::is_canonical_48(address)
+                && rax_model_x86_64::system::is_canonical_48(last)
         })
 }
 
@@ -85,7 +85,7 @@ impl SmirInterpreter {
             match &ctx.arch_regs {
                 ArchRegState::X86_64(x86)
                     if x86.cr0 & 1 != 0
-                        && x86.rflags & crate::isa::x86_64::flags::bits::VM == 0
+                        && x86.rflags & rax_model_x86_64::flags::bits::VM == 0
                         && x86.efer & (1 << 10) != 0
                         && x86.cs_l
                         && (!*requires_apx || x86.apx_enabled) =>

@@ -301,7 +301,7 @@ fn xop_guard_is_dynamic_precise_and_noncommitting_for_every_failed_condition() {
                 0 => x86.xop = false,
                 1 => x86.cr0 &= !CR0_PE,
                 2 => x86.cs_l = false,
-                3 => x86.rflags |= crate::isa::x86_64::flags::bits::VM,
+                3 => x86.rflags |= rax_model_x86_64::flags::bits::VM,
                 4 => x86.cr4 &= !CR4_OSXSAVE,
                 5 => x86.xcr0 &= !(1 << 1),
                 6 => x86.xcr0 &= !(1 << 2),

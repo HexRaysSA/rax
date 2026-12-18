@@ -1,9 +1,9 @@
 //! Fault-precise, state-backed native lowering coverage for x86 CLI.
 
 use super::*;
-use crate::isa::x86_64::execute::system::{X86CliEffect, X86CliState, evaluate_x86_cli};
-use crate::isa::x86_64::flags;
 use crate::smir::lower::X86_GUEST_CLI_FN_OFFSET;
+use rax_model_x86_64::flags;
+use rax_model_x86_64::system::{X86CliEffect, X86CliState, evaluate_x86_cli};
 
 fn kind(requires_apx: bool, next_pc: u64) -> OpKind {
     OpKind::X86Cli {

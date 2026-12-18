@@ -556,7 +556,7 @@ fn packed_string_interpreter_handles_implicit_strlen_signed_words_and_rex_w_leng
     );
     assert_eq!(strlen_context.read_vreg(x86_gpr(1)), 3);
 
-    let word_ranges = crate::isa::x86_64::execute::simd::pcmpxstrx::evaluate(
+    let word_ranges = rax_model_x86_64::simd::pcmpxstrx::evaluate(
         0x0000_0000_0002_FFFE,
         0,
         0x0002_0000_FFFE_FFFD,

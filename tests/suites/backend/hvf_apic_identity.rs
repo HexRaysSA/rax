@@ -1,5 +1,5 @@
 //! Production identity projection and APIC_BASE publication with SDK substitution.
-#[path = "../../../src/isa/x86_64/identity.rs"]
+#[path = "../../../crates/isa/x86_64/model/src/identity.rs"]
 mod apic_profile;
 #[path = "../../../src/backend/hvf/apic_identity.rs"]
 mod policy;

@@ -1,7 +1,7 @@
 //! Register, addressing, and condition-code lifting helpers
 
-use crate::isa::x86_64::apx::rex2_reserved_opcode_len;
 use crate::smir::lift::x86_64::*;
+use rax_model_x86_64::apx::rex2_reserved_opcode_len;
 use std::collections::{HashMap, HashSet};
 
 use crate::smir::ir::flags::{FlagSet, FlagUpdate};

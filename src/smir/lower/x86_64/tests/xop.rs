@@ -634,7 +634,7 @@ fn native_xop_guard_is_dynamic_precise_noncommitting_and_flag_neutral() {
             0 => regs.cpuid_xop = 0,
             1 => regs.cr0 &= !CR0_PE,
             2 => regs.cs_l = 0,
-            3 => regs.rflags |= crate::isa::x86_64::flags::bits::VM,
+            3 => regs.rflags |= rax_model_x86_64::flags::bits::VM,
             4 => regs.cr4 &= !CR4_OSXSAVE,
             5 => regs.xcr0 &= !(1 << 1),
             6 => regs.xcr0 &= !(1 << 2),

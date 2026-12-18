@@ -7,6 +7,18 @@ fn same_type<Legacy: ?Sized + 'static, Canonical: ?Sized + 'static>() {
 }
 
 #[test]
+fn smir_and_x86_share_widths_and_flags() {
+    use rax::smir::ir::types::{MemWidth, OpWidth};
+
+    same_type::<OpWidth, rax_core::width::OpWidth>();
+    same_type::<MemWidth, rax_core::width::MemWidth>();
+    assert_eq!(
+        rax::isa::x86_64::flags::bits::ZF,
+        rax_model_x86_64::flags::bits::ZF
+    );
+}
+
+#[test]
 fn arm_decoders_and_profiles_keep_their_public_paths() {
     use rax::isa::arm::{self, decoder};
     use rax_model_arm::aarch32::profile::Aarch32CoreProfile;

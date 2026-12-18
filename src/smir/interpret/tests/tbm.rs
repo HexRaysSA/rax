@@ -181,7 +181,7 @@ fn dynamic_tbm_guard_exits_before_register_or_memory_side_effects() {
             x86.cr0 = u64::from(protected_mode);
             x86.cs_l = long_mode;
             if virtual_8086 {
-                x86.rflags |= crate::isa::x86_64::flags::bits::VM;
+                x86.rflags |= rax_model_x86_64::flags::bits::VM;
             }
             let before_rax = ctx.read_vreg(VReg::Arch(ArchReg::X86(X86Reg::Rax)));
             let exit = execute(&map9_bytes(false, 0x02, 6), level, &mut ctx);

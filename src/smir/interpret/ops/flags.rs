@@ -105,7 +105,7 @@ impl SmirInterpreter {
                         if x86.tbm
                             && x86.cr0 & 1 != 0
                             && x86.cs_l
-                            && x86.rflags & crate::isa::x86_64::flags::bits::VM == 0
+                            && x86.rflags & rax_model_x86_64::flags::bits::VM == 0
                 ) {
                     ctx.request_exit(ExitReason::Undefined {
                         addr: op.guest_pc,
@@ -123,7 +123,7 @@ impl SmirInterpreter {
                         if x86.xop
                             && x86.cr0 & 1 != 0
                             && x86.cs_l
-                            && x86.rflags & crate::isa::x86_64::flags::bits::VM == 0
+                            && x86.rflags & rax_model_x86_64::flags::bits::VM == 0
                             && x86.cr4 & CR4_OSXSAVE != 0
                             && x86.xcr0 & 0b110 == 0b110
                             && x86.cr0 & CR0_TS == 0
@@ -141,10 +141,10 @@ impl SmirInterpreter {
                 requires_apx,
                 next_pc: _,
             } => {
-                use crate::isa::x86_64::execute::system::{
+                use rax_model_x86_64::flags;
+                use rax_model_x86_64::system::{
                     X86CliEffect, X86CliFault, X86CliState, evaluate_x86_cli,
                 };
-                use crate::isa::x86_64::flags;
 
                 let ArchRegState::X86_64(x86) = &mut ctx.arch_regs else {
                     ctx.request_exit(ExitReason::Undefined {
@@ -182,10 +182,10 @@ impl SmirInterpreter {
                 requires_apx,
                 next_pc: _,
             } => {
-                use crate::isa::x86_64::execute::system::{
+                use rax_model_x86_64::flags;
+                use rax_model_x86_64::system::{
                     X86StiEffect, X86StiFault, X86StiState, evaluate_x86_sti,
                 };
-                use crate::isa::x86_64::flags;
 
                 let ArchRegState::X86_64(x86) = &mut ctx.arch_regs else {
                     ctx.request_exit(ExitReason::Undefined {
@@ -279,7 +279,7 @@ impl SmirInterpreter {
                 let mut bytes = [0u8; 4];
                 memory.read(effective_addr, &mut bytes)?;
                 let value = u32::from_le_bytes(bytes);
-                if !crate::isa::x86_64::mxcsr_value_is_valid(value) {
+                if !rax_model_x86_64::mxcsr_value_is_valid(value) {
                     ctx.request_exit(ExitReason::GeneralProtection {
                         addr: op.guest_pc,
                         error_code: 0,

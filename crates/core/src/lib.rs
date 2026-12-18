@@ -6,5 +6,6 @@ pub mod guest;
 pub mod sync;
 pub mod time;
 pub mod timing;
+pub mod width;
 
 pub use error::{Error, Result};

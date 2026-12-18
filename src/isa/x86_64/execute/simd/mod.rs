@@ -38,7 +38,7 @@ mod gfni;
 mod minmax;
 mod mmx_xmm_transfer;
 mod mov;
-pub(crate) mod pcmpxstrx;
+pub(crate) use rax_model_x86_64::simd::pcmpxstrx;
 mod shuffle;
 mod sse;
 mod sse4;

@@ -523,7 +523,7 @@ fn vex_vpermil2_feature_guard_precedes_semantics_and_rejects_without_commit() {
             4 => x86.xcr0 &= !(1 << 1),
             5 => x86.xcr0 &= !(1 << 2),
             6 => x86.cs_l = false,
-            7 => x86.rflags |= crate::isa::x86_64::flags::bits::VM,
+            7 => x86.rflags |= rax_model_x86_64::flags::bits::VM,
             _ => unreachable!(),
         }
         let exit = execute_vpermil2(&bytes, OptLevel::O2, &mut context, &mut FlatMemory::new(1));

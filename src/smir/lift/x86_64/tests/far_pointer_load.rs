@@ -537,7 +537,7 @@ fn far_pointer_load_apx_mode_and_injected_shape_guards_fail_closed() {
             "no LMA" => x86.efer = 0,
             "not 64-bit CS" => x86.cs_l = false,
             "not protected" => x86.cr0 = 0,
-            "VM86" => x86.rflags |= crate::isa::x86_64::flags::bits::VM,
+            "VM86" => x86.rflags |= rax_model_x86_64::flags::bits::VM,
             _ => unreachable!(),
         }
         let result = SmirInterpreter::new().execute_block(

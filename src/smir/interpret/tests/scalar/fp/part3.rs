@@ -1,9 +1,9 @@
 //! Precise x86 COMI/UCOMI floating-point exception and flag tests.
 
 use super::*;
-use crate::isa::x86_64::flags;
 use crate::smir::interpret::tests::*;
 use crate::smir::interpret::*;
+use rax_model_x86_64::flags;
 
 const STATUS_FLAGS: u64 = flags::bits::CF
     | flags::bits::PF

@@ -7,11 +7,7 @@
 /// reservations are known from the opcode alone. The XSAVE*/XRSTOR* exceptions
 /// additionally require a memory-form ModR/M group selector.
 #[inline]
-pub(crate) fn rex2_reserved_opcode_len(
-    map1: bool,
-    opcode: u8,
-    following: Option<u8>,
-) -> Option<usize> {
+pub fn rex2_reserved_opcode_len(map1: bool, opcode: u8, following: Option<u8>) -> Option<usize> {
     let reserved_opcode = if map1 {
         matches!(opcode & 0xF0, 0x30 | 0x80)
     } else {

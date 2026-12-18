@@ -2836,7 +2836,7 @@ mod tests {
                     ],
                     &mut ss,
                 );
-                let exp_sha = crate::isa::x86_64::execute::crypto::sha::sha256msg1(
+                let exp_sha = rax_model_x86_64::crypto::sha::sha256msg1(
                     0x0123_4567_89AB_CDEF,
                     0xFEDC_BA98_7654_3210,
                     0x1111_2222_3333_4444,

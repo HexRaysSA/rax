@@ -1,8 +1,8 @@
 //! Fault-precise native lowering coverage for the operand-free APX guard.
 
 use super::*;
-use crate::isa::x86_64::flags;
 use crate::smir::lower::X86_GUEST_APX_ENABLED_OFFSET;
+use rax_model_x86_64::flags;
 
 fn lower_guard(fault_guards: bool, hinted: bool) -> Result<(Vec<u8>, usize), LowerError> {
     let mut builder = FunctionBuilder::new(FunctionId(0), 0x1000);

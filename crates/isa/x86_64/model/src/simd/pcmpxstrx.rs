@@ -3,7 +3,7 @@
 /// Architectural data result and status flags produced by one packed-string
 /// comparison. AF and PF are always cleared by the instruction.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub(crate) struct PackedStringResult {
+pub struct PackedStringResult {
     pub value: u128,
     pub cf: bool,
     pub zf: bool,
@@ -12,7 +12,7 @@ pub(crate) struct PackedStringResult {
 }
 
 /// Return the implicit string length selected by `imm8[0]`.
-pub(crate) fn find_null_terminator(lo: u64, hi: u64, imm8: u8) -> i64 {
+pub fn find_null_terminator(lo: u64, hi: u64, imm8: u8) -> i64 {
     let is_word = (imm8 & 0x01) != 0;
     let element_bits = if is_word { 16 } else { 8 };
     let elements_per_qword = 64 / element_bits;
@@ -36,7 +36,7 @@ pub(crate) fn find_null_terminator(lo: u64, hi: u64, imm8: u8) -> i64 {
 /// Implicit callers pass the already bounded result of
 /// [`find_null_terminator`].
 #[allow(clippy::too_many_arguments)]
-pub(crate) fn evaluate(
+pub fn evaluate(
     first_lo: u64,
     first_hi: u64,
     second_lo: u64,

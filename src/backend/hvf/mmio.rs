@@ -5,9 +5,9 @@ use crate::isa::x86_64::instruction_metadata::{
 };
 use serde::{Deserialize, Serialize};
 
-#[path = "../../isa/x86_64/execute/crypto/clmul.rs"]
+#[path = "../../../crates/isa/x86_64/model/src/crypto/clmul.rs"]
 mod clmul;
-#[path = "../../isa/x86_64/execute/simd/pcmpxstrx.rs"]
+#[path = "../../../crates/isa/x86_64/model/src/simd/pcmpxstrx.rs"]
 mod pcmpxstrx;
 
 const EFER_LMA: u64 = 1 << 10;

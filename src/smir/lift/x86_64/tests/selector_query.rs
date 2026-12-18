@@ -565,7 +565,7 @@ fn selector_query_interpreter_mode_apx_and_memory_faults_do_not_commit() {
         x86.gdtr_base = if configure == 4 { 0x3000 } else { 0x2000 };
         x86.gdtr_limit = 0xFF;
         if configure == 1 {
-            x86.rflags |= crate::isa::x86_64::flags::bits::VM;
+            x86.rflags |= rax_model_x86_64::flags::bits::VM;
         }
         if configure == 2 {
             x86.apx_enabled = false;
