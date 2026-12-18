@@ -3,7 +3,6 @@
 pub(crate) mod apx;
 pub mod bios;
 mod cpu;
-mod cpu_fetch;
 mod decode;
 pub use decode::metadata as instruction_metadata;
 mod exception;

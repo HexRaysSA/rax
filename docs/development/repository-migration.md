@@ -77,6 +77,24 @@ It obtains the MMIO operations from the linked library. Pass the `rax` and
 `serde` rlibs from the same Cargo build to `rustc --extern` so their trait
 implementations match.
 
+## x86-64 CPU
+
+Paths below are relative to `src/isa/x86_64/`. The public CPU type remains
+`rax::isa::x86_64::X86_64Vcpu`.
+
+| Original | Current |
+|---|---|
+| `cpu.rs` | `cpu/mod.rs` for state and instruction context, with dispatch, lazy flags, registers, memory access, stack, port I/O and segments in sibling modules |
+| `cpu_fetch.rs`, `cpu_step.rs`, `cpu_run.rs` | `cpu/fetch.rs`, `cpu/stepping.rs`, `cpu/run_loop.rs` |
+| `cpu_context.rs` and `cpu_context/` | `cpu/checkpoint/` |
+| `cpu_vcpu.rs`, `cpu_startup.rs`, `cpu_vcpu_tests.rs` | `cpu/vcpu_impl/{mod,startup,tests}.rs` |
+| `cpu_jit_*.rs`, `cpu_invlpg.rs`, `cpu_descriptor_table.rs` | `cpu/jit/` with execution in `execution.rs`, state in `state/` and verification in `verify/` |
+| `cpu_jit_*_tests.rs` | `cpu/jit/tests/` except paging, verification and segment-load faults, which stay with their owning modules |
+| Other `cpu_*.rs` | `cpu/` without the repeated prefix |
+
+Use the filter `isa::x86_64::cpu::jit::` for the native tier, or
+`isa::x86_64::cpu::` for both direct and native CPU tests.
+
 ## Compare inventories
 
 Run these commands at both revisions using the same Rust toolchain, host

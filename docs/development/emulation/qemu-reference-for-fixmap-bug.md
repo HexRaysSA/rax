@@ -1305,7 +1305,7 @@ For `ADD R13, [RIP+0x017fcc33]` at `RIP=0xffffffff812ac776`:
 | File | Key Areas |
 |------|-----------|
 | `src/isa/x86_64/decode/mod.rs` | RIP-relative detection and ModRM parsing |
-| `src/isa/x86_64/cpu.rs` | `rip_relative_offset` field, register state |
+| `src/isa/x86_64/cpu/mod.rs` | `rip_relative_offset` field, register state |
 | `src/isa/x86_64/execute/arith/add.rs` | ADD instruction implementation |
 | `src/isa/x86_64/execute/data/mov.rs` | Memory operand handling, `rip_relative_offset` usage |
 

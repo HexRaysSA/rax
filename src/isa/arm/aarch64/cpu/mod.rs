@@ -503,7 +503,7 @@ fn fsc_for_fault(fault_type: MemoryFaultType, level: u8) -> super::exceptions::F
 // ============================================================================
 // SMIR hot-block JIT tier (aarch64 host; opt-in via the `smir-jit` feature).
 //
-// Mirrors the x86_64 tier (`src/isa/x86_64/cpu.rs`): when a guest
+// Mirrors the x86_64 tier (`src/isa/x86_64/cpu/mod.rs`): when a guest
 // loop head turns hot, the region is lifted to SMIR (Aarch64Lifter), optimized,
 // lowered to native AArch64 under the identity register map (Aarch64Lowerer),
 // W^X-mapped (ExecMem), and run in one call through the rax_a64_enter_native

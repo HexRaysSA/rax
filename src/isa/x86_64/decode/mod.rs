@@ -83,7 +83,7 @@ impl Decoder {
         bytes_len: usize,
         boundary_gp: bool,
         is_long_mode: bool,
-        boundary_fault: Option<super::cpu_fetch::DeferredFetchFault>,
+        boundary_fault: Option<super::cpu::fetch::DeferredFetchFault>,
     ) -> Result<InsnContext> {
         if bytes_len == 0 {
             // A zero-length fetch only reaches here defensively; a non-canonical

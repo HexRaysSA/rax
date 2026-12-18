@@ -12,6 +12,10 @@ through `rax::error`, `rax::codec`, `rax::vm::{sync, timing}` and `rax::host::ti
 memory operations exposed through `vm::memory`, `devices::bus` and
 `isa::riscv::memory`.
 
+The [x86-64 CPU](isa/x86_64/cpu/mod.rs) groups instruction dispatch, register
+access, stack and segment handling under `cpu/`. Checkpoint codecs live in
+`cpu/checkpoint/` and native execution and its tests live in `cpu/jit/`.
+
 The source tree is organized by responsibility rather than by historical
 implementation path:
 

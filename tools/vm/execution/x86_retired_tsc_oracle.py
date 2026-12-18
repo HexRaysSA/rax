@@ -48,9 +48,9 @@ def main():
     out.mkdir(parents=True, exist_ok=True)
     names = [
         'crates/core/src/timing/mod.rs',
-        'src/isa/x86_64/cpu.rs',
-        'src/isa/x86_64/cpu_timing.rs',
-        'src/isa/x86_64/cpu_jit_tsc.rs',
+        'src/isa/x86_64/cpu/mod.rs',
+        'src/isa/x86_64/cpu/timing.rs',
+        'src/isa/x86_64/cpu/jit/tsc.rs',
         'src/isa/x86_64/execute/system/timing.rs',
         'src/isa/x86_64/execute/system/msr.rs',
         'tests/suites/backend/x86_retired_tsc.rs',

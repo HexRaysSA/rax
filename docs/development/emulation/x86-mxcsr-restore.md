@@ -78,7 +78,7 @@ before changing any emulator snapshot field or private VSIB restart marker.
 It does not inject a guest exception. A successful call preserves the existing
 snapshot representation and resets the private restart marker as before.
 The capture/restore helpers are in
-[`cpu_emulator_state.rs`](../../../src/isa/x86_64/cpu_emulator_state.rs).
+[`cpu/emulator_state.rs`](../../../src/isa/x86_64/cpu/emulator_state.rs).
 
 SMIR FXRSTOR now reports misalignment and reserved MXCSR as
 `ExitReason::GeneralProtection { addr: guest_pc, error_code: 0 }`, not as a

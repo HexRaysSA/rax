@@ -178,8 +178,8 @@ impl CodePageDirectory {
     /// region is evicted/reclaimed.
     pub fn unmark_code_page(&self, host_addr: usize) {
         let b = page_bucket(host_addr);
-        let _ = self.page_refs[b]
-            .try_update(Ordering::AcqRel, Ordering::Acquire, |c| c.checked_sub(1));
+        let _ =
+            self.page_refs[b].try_update(Ordering::AcqRel, Ordering::Acquire, |c| c.checked_sub(1));
         let _ = self
             .total_compiled
             .try_update(Ordering::AcqRel, Ordering::Acquire, |c| c.checked_sub(1));

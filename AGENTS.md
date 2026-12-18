@@ -303,7 +303,7 @@ the exact guest frontier.
 
 | Task | Start here | Usually inspect next |
 |---|---|---|
-| x86 direct opcode/semantic change | `src/isa/x86_64/decode/dispatch/`, `src/isa/x86_64/execute/` | `src/isa/x86_64/{cpu,memory,flags}.rs`, matching tests |
+| x86 direct opcode/semantic change | `src/isa/x86_64/decode/dispatch/`, `src/isa/x86_64/execute/` | `src/isa/x86_64/{cpu/mod,memory,flags}.rs`, matching tests |
 | x86 SMIR lift | `src/smir/lift/x86_64/{decode,dispatch,scalar,simd}/`, `src/smir/lift/x86_64/apx.rs` | IR ops, interpreter, lowerers, JIT gates |
 | New SMIR operation | `src/smir/ir/ops.rs` | all `OpKind` matches, interpreter ops, optimizer, lowerers |
 | x86-64 host lowering | `src/smir/lower/x86_64/`, `src/smir/lower/x86_64/ops/` | emitter, state, memory, JIT/runtime gate tests |
@@ -354,7 +354,7 @@ The direct path is distributed:
   `src/isa/x86_64/decode/`.
 - Category semantics live under `src/isa/x86_64/execute/`.
 - CPU integration and large architectural state surfaces remain in
-  `src/isa/x86_64/cpu.rs`, with memory and flag helpers in sibling files.
+  `src/isa/x86_64/cpu/mod.rs`, with memory and flag helpers in sibling files.
 
 For legacy, REX, REX2, VEX, or EVEX work, test:
 
@@ -371,7 +371,7 @@ For legacy, REX, REX2, VEX, or EVEX work, test:
 - exact exception class and priority.
 
 The current direct decoder exposes APX state through `is_apx`, `apx_ndd`,
-`apx_nf`, and `apx_ndd_reg` in `src/isa/x86_64/cpu.rs`. Use these
+`apx_nf`, and `apx_ndd_reg` in `src/isa/x86_64/cpu/mod.rs`. Use these
 central accessors rather than re-decoding EVEX fields inside individual
 handlers.
 

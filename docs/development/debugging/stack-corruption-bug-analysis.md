@@ -271,7 +271,7 @@ Debug instrumentation was added to these files (should be cleaned up):
 
 | File | Debug Added |
 |------|-------------|
-| `src/isa/x86_64/cpu.rs` | vpanic/stack_chk_fail detection, RIP history |
+| `src/isa/x86_64/cpu/mod.rs` | vpanic/stack_chk_fail detection, RIP history |
 | `src/isa/x86_64/decode/mod.rs` | GS prefix tracing (cleaned) |
 | `src/isa/x86_64/execute/system/msr.rs` | WRMSR GS_BASE tracing (cleaned) |
 | `src/isa/x86_64/execute/system/timing.rs` | RDTSC tracing (cleaned) |

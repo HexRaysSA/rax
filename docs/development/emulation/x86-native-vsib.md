@@ -83,8 +83,8 @@ the exact graph and virtual-closure checks are under
 `smir/lower/runtime/trampolines/`. Host emission is in
 `smir/lower/x86_64/evex_vsib_memory.rs` and `jit_scalar_memory.rs`.
 CPU verification and scalar store logging are separated into
-`isa/x86_64/cpu_jit_verify.rs` and `cpu_jit_mem_store.rs`; the owning run
-loop is in `isa/x86_64/cpu_run.rs`.
+`isa/x86_64/cpu/jit/verify/mod.rs` and `isa/x86_64/cpu/jit/mem_store.rs`; the owning run
+loop is in `isa/x86_64/cpu/run_loop.rs`.
 
 Focused commands, followed by the full affected binaries and CI gates:
 
