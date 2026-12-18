@@ -11,9 +11,7 @@ Use `rax` to boot a guest OS or run a bare-metal image. Use `rax-user` to run
 Linux ELF or Windows PE programs without booting a guest kernel.
 The [C and C++ API](docs/embedding.md) supports embedding and instruction analysis.
 
-RAX powers CPU emulation in Hex-Rays IDA Assist.
-
-Guest programs can access host files and networks. Do not rely on emulation for isolation.
+RAX powers CPU emulation in Hex-Rays IDA Assist. Guest programs can access host files and networks. Do not rely on emulation for isolation.
 
 ## Start with a checked-in guest
 
