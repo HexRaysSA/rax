@@ -183,11 +183,13 @@ A host-native artifact is not portable and must not be used for an unlabeled ben
 The root workspace has the following members.
 
 ```text
-.             rax (default)
-crates/core   rax-core (default)
-crates/memory rax-memory (default)
-crates/state  rax-state (default)
-capi          rax-capi
+.                      rax (default)
+crates/core            rax-core (default)
+crates/isa/ebpf        rax-isa-ebpf (default)
+crates/isa/ebpf/model  rax-model-ebpf (default)
+crates/memory          rax-memory (default)
+crates/state           rax-state (default)
+capi                   rax-capi
 ```
 
 The excluded packages and directories include

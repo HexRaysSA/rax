@@ -1,62 +1,18 @@
-//! Direct eBPF (RFC 9669) and Solana SBPF (V0–V4) CPU state, interpreter, and
-//! [`VCpu`] implementation.
-
-#[path = "calls.rs"]
-mod calls;
-
-pub(crate) use calls::CallForm;
+//! Instruction execution, call frames and metering.
 
 use std::collections::HashMap;
-use std::sync::Arc;
+use std::fmt;
 
-pub use rax_state::ebpf::EbpfRegisters;
-use vm_memory::GuestMemoryMmap;
-
-use crate::error::{Error, Result};
-use crate::isa::ebpf::arith;
-use crate::isa::ebpf::decode::{
-    AluWidth, AtomicKind, BinAluOp, EbpfDecodeError, EbpfDialect, EbpfInsn, EbpfMemWidth, EbpfOp,
-    EbpfSrc, EndianOp, FRAME_PTR_REG, INSN_SIZE, JmpCond, SbpfVersion, decode_insn,
+use rax_model_ebpf::decode::{
+    AluWidth, AtomicKind, BinAluOp, EbpfDecodeError, EbpfDialect, EbpfInsn, EbpfOp, EbpfSrc,
+    EndianOp, FRAME_PTR_REG, INSN_SIZE, JmpCond, SbpfVersion, decode_insn,
 };
-use crate::isa::ebpf::memory::{EbpfMemFault, EbpfMemory, MM_STACK_START};
-use crate::isa::ebpf::platform::EbpfPlatform;
-use crate::smir::ir::types::Endian;
-use crate::vm::vcpu::{CpuState, VCpu, VcpuExit};
+use rax_model_ebpf::{CallForm, EbpfCallFrame, EbpfConfig, EbpfTrap};
+use rax_state::Endian;
+use rax_state::ebpf::EbpfRegisters;
 
-/// Shadow call-stack frame saved across BPF-to-BPF local calls.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
-pub struct EbpfCallFrame {
-    /// Saved callee-preserved registers `r6, r7, r8, r9`.
-    pub caller_saved_regs: [u64; 4],
-    /// Saved frame pointer `r10`.
-    pub frame_pointer: u64,
-    /// Return PC (byte address of instruction following `CALL`).
-    pub return_pc: u64,
-}
-
-/// Runtime trap or fault raised during eBPF / Solana SBPF execution.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
-pub enum EbpfTrap {
-    /// Instruction decode failure at `pc`.
-    DecodeError { pc: u64, error: EbpfDecodeError },
-    /// Division or remainder by zero (Solana SBPF `V0..V4`).
-    DivideByZero { pc: u64 },
-    /// Signed division or remainder overflow `MIN / -1` (Solana SBPF `V2` PQR).
-    DivideOverflow { pc: u64 },
-    /// Memory access violation or unmapped address.
-    MemoryFault { pc: u64, fault: EbpfMemFault },
-    /// Call stack exceeded `max_call_depth`.
-    CallDepthExceeded { pc: u64 },
-    /// Branch or call target outside executable text bounds or unaligned.
-    CallOutsideTextSegment { pc: u64, target_pc: u64 },
-    /// Unregistered syscall or internal function key.
-    UnsupportedSyscall { pc: u64, key: u32 },
-    /// An LDDW subtype names a map or platform variable that
-    /// [`EbpfConfig::platform`] does not bind.
-    UnsupportedPseudoLoad { pc: u64, src_type: u8 },
-    /// Instruction count limit / compute budget exceeded.
-    ExceededMaxInstructions { pc: u64 },
-}
+use crate::arith;
+use crate::memory::EbpfMemory;
 
 /// Outcome of a single instruction step or program run.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
@@ -70,52 +26,6 @@ pub enum EbpfExit {
     BtfHelper { id: u32, next_pc: u64 },
     /// Architectural trap or fault occurred.
     Trap(EbpfTrap),
-}
-
-/// Configuration for an [`EbpfCpu`] instance.
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub struct EbpfConfig {
-    /// Dialect (`Rfc9669` vs `Solana(SbpfVersion)`).
-    pub dialect: EbpfDialect,
-    /// Byte order for instruction decoding and memory loads/stores.
-    pub endian: Endian,
-    /// Maximum nested call depth (default `64`).
-    pub max_call_depth: usize,
-    /// Stack frame size in bytes (default `4096`).
-    pub stack_frame_size: u64,
-    /// Enable virtual address gaps between fixed stack frames in SBPF `V0`.
-    pub enable_stack_frame_gaps: bool,
-    /// Optional instruction count limit (compute unit budget).
-    pub max_instructions: Option<u64>,
-    /// Optional executable `[start, end)` byte range for PC bounds checking.
-    pub text_range: Option<(u64, u64)>,
-    /// Maps and platform variables that RFC 9669 LDDW subtypes name.
-    pub platform: EbpfPlatform,
-}
-
-impl Default for EbpfConfig {
-    fn default() -> Self {
-        Self {
-            dialect: EbpfDialect::Rfc9669,
-            endian: Endian::Little,
-            max_call_depth: 64,
-            stack_frame_size: 4096,
-            enable_stack_frame_gaps: true,
-            max_instructions: None,
-            text_range: None,
-            platform: EbpfPlatform::new(),
-        }
-    }
-}
-
-impl EbpfConfig {
-    /// Create a configuration for the given Solana SBPF version.
-    pub fn solana(version: SbpfVersion) -> Self {
-        Self {
-            dialect: EbpfDialect::Solana(version),
-            ..Self::default()
-        }
-    }
 }
 
 /// Direct interpreter CPU for eBPF (RFC 9669) and Solana SBPF (V0–V4).
@@ -152,8 +62,6 @@ impl fmt::Debug for EbpfCpu {
             .finish()
     }
 }
-
-use std::fmt;
 
 impl Default for EbpfCpu {
     fn default() -> Self {
@@ -830,112 +738,4 @@ impl EbpfCpu {
             }
         }
     }
-}
-
-/// Architecture-neutral [`VCpu`] adapter for [`EbpfCpu`].
-pub struct EbpfVcpu {
-    id: u32,
-    cpu: EbpfCpu,
-    mem: Arc<GuestMemoryMmap>,
-    halted: bool,
-}
-
-const RUN_BATCH_INSNS: u64 = 100_000;
-
-impl EbpfVcpu {
-    /// Create a new eBPF / Solana SBPF vCPU backed by `mem`.
-    pub fn new(id: u32, mem: Arc<GuestMemoryMmap>, config: EbpfConfig) -> Self {
-        Self {
-            id,
-            cpu: EbpfCpu::new(config),
-            mem,
-            halted: false,
-        }
-    }
-
-    /// Borrow the underlying [`EbpfCpu`].
-    pub fn cpu(&self) -> &EbpfCpu {
-        &self.cpu
-    }
-
-    /// Mutably borrow the underlying [`EbpfCpu`].
-    pub fn cpu_mut(&mut self) -> &mut EbpfCpu {
-        &mut self.cpu
-    }
-
-    /// Return this vCPU's numeric identifier.
-    pub fn id(&self) -> u32 {
-        self.id
-    }
-}
-
-impl VCpu for EbpfVcpu {
-    fn id(&self) -> u32 {
-        self.id
-    }
-
-    fn run(&mut self) -> Result<VcpuExit> {
-        if self.halted {
-            return Ok(VcpuExit::Hlt);
-        }
-        for _ in 0..RUN_BATCH_INSNS {
-            if let Some(exit) = self.step_insn()? {
-                return Ok(exit);
-            }
-        }
-        Ok(VcpuExit::Hlt)
-    }
-
-    fn step_insn(&mut self) -> Result<Option<VcpuExit>> {
-        if self.halted {
-            return Ok(Some(VcpuExit::Hlt));
-        }
-        let mut mem_ref: &GuestMemoryMmap = &self.mem;
-        match self.cpu.step(&mut mem_ref) {
-            Ok(None) => Ok(None),
-            Ok(Some(EbpfExit::Exit { .. })) => {
-                self.halted = true;
-                Ok(Some(VcpuExit::Shutdown))
-            }
-            Ok(Some(EbpfExit::Syscall { .. } | EbpfExit::BtfHelper { .. })) => {
-                Ok(Some(VcpuExit::SystemCall))
-            }
-            Ok(Some(EbpfExit::Trap(trap))) | Err(trap) => {
-                self.halted = true;
-                Err(Error::Emulator(format!("eBPF trap: {trap:?}")))
-            }
-        }
-    }
-
-    fn supports_stepping(&self) -> bool {
-        true
-    }
-
-    fn current_pc(&self) -> u64 {
-        self.cpu.regs.pc
-    }
-
-    fn wake(&mut self) {
-        self.halted = false;
-    }
-
-    fn instruction_count(&self) -> u64 {
-        self.cpu.insn_count
-    }
-
-    fn get_state(&self) -> Result<CpuState> {
-        Ok(CpuState::ebpf(self.cpu.regs.clone()))
-    }
-
-    fn set_state(&mut self, state: &CpuState) -> Result<()> {
-        let CpuState::Ebpf(ebpf_state) = state else {
-            return Err(Error::Emulator(
-                "expected ebpf state for ebpf vCPU".to_string(),
-            ));
-        };
-        self.cpu.regs = ebpf_state.regs.clone();
-        Ok(())
-    }
-
-    fn complete_io_in(&mut self, _data: &[u8]) {}
 }

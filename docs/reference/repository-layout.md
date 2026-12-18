@@ -16,6 +16,7 @@ The repository is organized by responsibility, but it also contains generated in
 | `capi/` | workspace member exporting the C ABI and C++17 wrapper |
 | `crates/core/` | engine errors, wire codec, synchronization, host time and guest clocks |
 | `crates/state/` | guest register files and snapshot types by ISA family and Arm profile |
+| `crates/isa/ebpf/` | direct eBPF/SBPF execution and the shared instruction model under `model/` |
 | `crates/memory/` | atomic RAM, code page tracking, reservations and Windows backing allocation |
 | `docs/` | architecture, development, hardware, research, specifications, and this breakout documentation |
 | `examples/` | runnable examples and benchmarks; not automatically conformance tests |

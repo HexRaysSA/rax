@@ -119,5 +119,5 @@ pub enum TrapKind {
     /// defers it to execution: the preceding guest-instruction marker meters
     /// and validates the fetch, then this terminator raises the exact trap the
     /// direct CPU raises at that instruction.
-    Ebpf(crate::isa::ebpf::EbpfTrap),
+    Ebpf(rax_model_ebpf::EbpfTrap),
 }

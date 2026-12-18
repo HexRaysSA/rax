@@ -2,7 +2,7 @@
 //!
 //! Bit-level SAT cannot prove two 64-bit (or 32-bit) divider circuits
 //! equal, even for the same function applied twice to the same operands
-//! (measured in the record). The engine (`rax::isa::ebpf::arith`) and the
+//! (measured in the record). The engine (`rax_isa_ebpf::arith`) and the
 //! specification (`spec::ops`) therefore compute each quotient and remainder
 //! through a named primitive that is exactly the Rust operator, and the
 //! direct-plane harnesses replace both with the function here. Each call

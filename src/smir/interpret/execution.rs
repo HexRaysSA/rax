@@ -76,7 +76,7 @@ impl SmirInterpreter {
                 // The deferred phase of a legacy dual-resolution call is the
                 // registry call (V0-V2 only).
                 if let Err(trap) = state.config.enter_call(
-                    crate::isa::ebpf::cpu::CallForm::Registry,
+                    rax_model_ebpf::CallForm::Registry,
                     &mut state.r,
                     &mut state.call_frames,
                     pending.fault_pc,
@@ -176,11 +176,7 @@ impl SmirInterpreter {
     /// unmodified operands, the access width in bytes, and its direction
     /// (read-modify-write atomics are writes). Backend error addresses are not
     /// used because their convention differs (`FlatMemory` reports the end).
-    fn ebpf_memory_trap(
-        &self,
-        ctx: &SmirContext,
-        op: &SmirOp,
-    ) -> Option<crate::isa::ebpf::EbpfTrap> {
+    fn ebpf_memory_trap(&self, ctx: &SmirContext, op: &SmirOp) -> Option<rax_model_ebpf::EbpfTrap> {
         let (addr, width, write) = match &op.kind {
             OpKind::Load { addr, width, .. } => (addr, *width, false),
             OpKind::Store { addr, width, .. } => (addr, *width, true),
@@ -189,9 +185,9 @@ impl SmirInterpreter {
             }
             _ => return None,
         };
-        Some(crate::isa::ebpf::EbpfTrap::MemoryFault {
+        Some(rax_model_ebpf::EbpfTrap::MemoryFault {
             pc: op.guest_pc,
-            fault: crate::isa::ebpf::EbpfMemFault {
+            fault: rax_model_ebpf::EbpfMemFault {
                 addr: self.compute_address(ctx, addr),
                 size: width.bytes() as usize,
                 write,
@@ -256,7 +252,7 @@ impl SmirInterpreter {
                     ctx.pc = op.guest_pc;
                     state.pc = op.guest_pc;
                     return BlockResult::Exit(if meter_exhausted {
-                        ExitReason::EbpfTrap(crate::isa::ebpf::EbpfTrap::ExceededMaxInstructions {
+                        ExitReason::EbpfTrap(rax_model_ebpf::EbpfTrap::ExceededMaxInstructions {
                             pc: op.guest_pc,
                         })
                     } else {
@@ -285,9 +281,9 @@ impl SmirInterpreter {
                     && op.guest_pc.checked_add(16).is_none_or(|next| next > end)
                 {
                     return BlockResult::Exit(ExitReason::EbpfTrap(
-                        crate::isa::ebpf::EbpfTrap::DecodeError {
+                        rax_model_ebpf::EbpfTrap::DecodeError {
                             pc: op.guest_pc,
-                            error: crate::isa::ebpf::EbpfDecodeError::UnexpectedEof {
+                            error: rax_model_ebpf::EbpfDecodeError::UnexpectedEof {
                                 needed: 16,
                                 available: end.saturating_sub(op.guest_pc) as usize,
                             },
@@ -563,14 +559,14 @@ impl SmirInterpreter {
                         .get(continuation)
                         .copied()
                         .unwrap_or_else(|| ctx.pc.wrapping_add(8));
-                    let form = crate::isa::ebpf::cpu::CallForm::of_guest_call(
+                    let form = rax_model_ebpf::CallForm::of_guest_call(
                         state.config.dialect,
                         matches!(target, CallTarget::Indirect(_)),
                     );
                     // The direct CPU reports the slot-relative immediate (V3/V4
                     // relative calls) or the register value as the call key.
                     let key = match form {
-                        crate::isa::ebpf::cpu::CallForm::Relative => {
+                        rax_model_ebpf::CallForm::Relative => {
                             (target_addr.wrapping_sub(return_pc) as i64 / 8) as u32
                         }
                         _ => target_addr as u32,

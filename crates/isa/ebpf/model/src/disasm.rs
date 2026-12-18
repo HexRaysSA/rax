@@ -1,6 +1,6 @@
 //! Disassembler for eBPF (RFC 9669) and Solana SBPF (V0–V4) instructions.
 
-use crate::isa::ebpf::decode::{
+use crate::decode::{
     AluWidth, AtomicKind, BinAluOp, EbpfInsn, EbpfMemWidth, EbpfOp, EbpfSrc, EndianOp, JmpCond,
 };
 

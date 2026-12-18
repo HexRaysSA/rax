@@ -6,7 +6,9 @@ The eBPF path in `rax` implements instruction decoding, canonical disassembly, d
 
 ## Supported dialects and byte order
 
-`src/isa/ebpf/` and `src/smir/lift/ebpf/` distinguish two primary dialect families:
+The [direct interpreter](../../../crates/isa/ebpf/src/) and [SMIR lifter](../../../src/smir/lift/ebpf/)
+share the [instruction model](../../../crates/isa/ebpf/model/src/). The model defines
+two dialect families:
 
 - **`EbpfDialect::Rfc9669`** — IETF RFC 9669 / Linux kernel v1–v4 (`Endian::Little` and `Endian::Big`), including:
   - 64-bit (`ALU64`) and 32-bit (`ALU32`) arithmetic/logic, `MOVSX` (8/16/32-bit sign-extending moves), `SDIV`/`SMOD` (`offset == 1`), and `BPF_END` (`TO_LE`, `TO_BE`, `BSWAP16/32/64`);
@@ -28,7 +30,7 @@ The exported state (`EbpfRegisters` / `EbpfCpuState`) consists of:
 - bounded internal call stack for BPF-to-BPF / SBPF internal calls;
 - compute-unit / instruction-meter budget.
 
-For Solana workloads, `SbpfMemoryMapping` (`src/isa/ebpf/memory.rs`) models the 4 GiB segmented virtual address layout:
+For Solana workloads, [`SbpfMemoryMapping`](../../../src/isa/ebpf/memory/mod.rs) models the 4 GiB segmented virtual address layout:
 
 | Segment | Base address | Access |
 |---|---|---|

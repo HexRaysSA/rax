@@ -157,6 +157,9 @@ image exists.
 
 ## eBPF validation
 
+Changes to `crates/isa/ebpf/`, the shared register definitions, the software
+adapter and the root eBPF integration all trigger the eBPF workflow.
+
 `ci.yml` and `full-suite.yml` replay the checked-in eBPF oracle corpora
 (`ebpf_diff`). [`ebpf-validation.yml`](ebpf-validation.yml) runs the oracles
 themselves through `tools/verification/ebpf/conformance/run.py` and

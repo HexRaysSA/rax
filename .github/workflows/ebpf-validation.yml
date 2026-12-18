@@ -27,6 +27,10 @@ on:
   push:
     branches: [master, main]
     paths:
+      - "crates/isa/ebpf/**"
+      - "crates/state/src/ebpf.rs"
+      - "crates/state/src/lib.rs"
+      - "src/backend/emulator/ebpf.rs"
       - "src/isa/ebpf/**"
       - "src/smir/lift/ebpf/**"
       - "src/smir/ir/memory.rs"
@@ -40,6 +44,10 @@ on:
       - ".github/workflows/ebpf-validation.yml"
   pull_request:
     paths:
+      - "crates/isa/ebpf/**"
+      - "crates/state/src/ebpf.rs"
+      - "crates/state/src/lib.rs"
+      - "src/backend/emulator/ebpf.rs"
       - "src/isa/ebpf/**"
       - "src/smir/lift/ebpf/**"
       - "src/smir/ir/memory.rs"

@@ -102,12 +102,7 @@ impl SourceArch {
     }
 }
 
-/// Byte order
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
-pub enum Endian {
-    Little,
-    Big,
-}
+pub use rax_state::Endian;
 
 // ============================================================================
 // Virtual Registers

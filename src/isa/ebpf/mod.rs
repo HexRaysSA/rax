@@ -1,15 +1,19 @@
 //! eBPF (IETF RFC 9669 / Linux kernel v1–v4) and Solana Bytecode Format
 //! (SBPF V0–V4) instruction set architecture implementation.
 
-mod arith;
-pub mod cpu;
-pub mod decode;
-pub mod disasm;
 pub mod memory;
-pub mod platform;
-pub mod verifier;
 
-pub use cpu::{EbpfCallFrame, EbpfConfig, EbpfCpu, EbpfExit, EbpfRegisters, EbpfTrap, EbpfVcpu};
+pub use crate::backend::emulator::ebpf::EbpfVcpu;
+pub use rax_isa_ebpf::{EbpfCallFrame, EbpfConfig, EbpfCpu, EbpfExit, EbpfRegisters, EbpfTrap};
+pub use rax_model_ebpf::{decode, disasm, platform, verifier};
+
+/// Compatibility imports for callers that use the CPU module directly.
+pub mod cpu {
+    pub use super::{
+        EbpfCallFrame, EbpfConfig, EbpfCpu, EbpfExit, EbpfRegisters, EbpfTrap, EbpfVcpu,
+    };
+}
+
 pub use decode::{
     AluWidth, AtomicKind, BinAluOp, EbpfDecodeError, EbpfDialect, EbpfInsn, EbpfMemWidth, EbpfOp,
     EbpfSrc, EndianOp, FRAME_PTR_REG, INSN_SIZE, JmpCond, SbpfVersion, WIDE_INSN_SIZE, decode_insn,

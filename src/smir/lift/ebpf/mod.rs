@@ -17,11 +17,12 @@ use std::collections::{BTreeMap, BTreeSet};
 
 mod control_flow;
 
-use crate::isa::ebpf::decode::{
+use rax_model_ebpf::decode::{
     AluWidth, AtomicKind, BinAluOp, EbpfDecodeError, EbpfDialect, EbpfInsn, EbpfMemWidth, EbpfOp,
     EbpfSrc, EndianOp, INSN_SIZE, JmpCond, SbpfVersion, decode_insn,
 };
-use crate::isa::ebpf::platform::{EbpfHelperKey, EbpfPlatform};
+use rax_model_ebpf::platform::{EbpfHelperKey, EbpfPlatform};
+
 use crate::smir::ir::flags::FlagUpdate;
 use crate::smir::ir::ops::{OpKind, SmirOp};
 use crate::smir::ir::types::*;
@@ -42,7 +43,7 @@ pub struct EbpfLifter {
     /// Loader syscall keys, needed to preserve legacy dual resolution.
     pub syscall_keys: BTreeSet<u32>,
     /// Maps and platform variables that RFC 9669 LDDW subtypes name; the same
-    /// bindings as the executing [`crate::isa::ebpf::EbpfConfig::platform`].
+    /// bindings as the executing [`rax_model_ebpf::EbpfConfig::platform`].
     pub platform: EbpfPlatform,
 }
 

@@ -251,7 +251,9 @@ and callers before changing an interface.
 | `src/isa/arm/` | AArch64, AArch32/Thumb, and Cortex-M decode/CPU semantics |
 | `src/isa/riscv/` | RISC-V decode, CPU, memory, FP, compressed, crypto, CSR semantics |
 | `src/isa/hexagon/` | Hexagon packet decode, CPU, generated opcodes, scalar/HVX semantics |
-| `src/isa/ebpf/` | eBPF (RFC 9669) and Solana SBPF (V0–V4) decode, disasm, CPU, and segmented memory semantics |
+| `crates/isa/ebpf/model/` | Shared eBPF/SBPF decode, disassembly, verification, calls and platform bindings |
+| `crates/isa/ebpf/src/` | Direct CPU, arithmetic, shared RAM and the guest memory trait |
+| `src/isa/ebpf/` | Compatibility imports, segmented memory and SMIR adapters |
 | `src/smir/ir/` | IR structure, operation taxonomy, types, flags, context, memory contracts |
 | `src/smir/lift/` | Per-ISA machine-code-to-SMIR lifting |
 | `src/smir/interpret/` | Canonical SMIR interpretation |
@@ -312,7 +314,7 @@ the exact guest frontier.
 | AArch32/Thumb semantics | `src/isa/arm/aarch32/`, `src/isa/arm/decoder/{aarch32,thumb}.rs` | `src/smir/lift/{aarch32,thumb}.rs`, ARM differential tests |
 | RISC-V semantics | `src/isa/riscv/` | `src/smir/lift/riscv/`, lift/differential/JIT tests |
 | Hexagon semantics | `src/isa/hexagon/` | `src/smir/lift/hexagon/`, packet/HVX differential tests |
-| eBPF / Solana SBPF semantics | `src/isa/ebpf/` | `src/smir/lift/ebpf/`, `tests/suites/smir/lift/ebpf.rs`, `tests/suites/differential/ebpf/main.rs` |
+| eBPF / Solana SBPF semantics | `crates/isa/ebpf/`, `src/isa/ebpf/memory/` | `src/smir/lift/ebpf/`, `tests/suites/smir/lift/ebpf.rs`, `tests/suites/differential/ebpf/main.rs` |
 | Backend contract | `src/backend/`, `src/vm/vcpu/` | state conversion, exits, snapshots, API consumers |
 | VM or boot flow | `src/vm/runtime.rs`, `src/machine/` | devices, fixtures, machine tests, README examples |
 | Device | `src/devices/` | machine maps/wiring, IRQ path, MMIO/PIO tests |

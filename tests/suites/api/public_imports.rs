@@ -21,6 +21,19 @@ fn register_imports_share_the_engine_types() {
 }
 
 #[test]
+fn ebpf_paths_share_the_direct_cpu_and_instruction_model() {
+    use rax::backend::emulator::ebpf as emulator;
+    use rax::isa::ebpf;
+
+    same_type::<emulator::EbpfVcpu, ebpf::cpu::EbpfVcpu>();
+    same_type::<ebpf::cpu::EbpfCpu, rax_isa_ebpf::EbpfCpu>();
+    same_type::<ebpf::decode::EbpfInsn, rax_model_ebpf::decode::EbpfInsn>();
+    same_type::<ebpf::cpu::EbpfTrap, rax_model_ebpf::EbpfTrap>();
+    same_type::<ebpf::memory::EbpfMemFault, rax_model_ebpf::EbpfMemFault>();
+    same_type::<rax::smir::ir::types::Endian, rax_state::Endian>();
+}
+
+#[test]
 fn legacy_paths_refer_to_the_canonical_types() {
     same_type::<rax::arm::AArch64Cpu, rax::isa::arm::AArch64Cpu>();
     same_type::<rax::riscv::Xlen, rax::isa::riscv::Xlen>();

@@ -1,5 +1,117 @@
-//! Compatibility path for the eBPF / Solana SBPF software interpreter.
-//!
-//! New code should import eBPF and Solana SBPF ISA types from [`crate::isa::ebpf`].
+//! eBPF and Solana SBPF virtual CPU adapter.
 
+use std::sync::Arc;
+
+use vm_memory::GuestMemoryMmap;
+
+use crate::error::{Error, Result};
 pub use crate::isa::ebpf::*;
+use crate::vm::vcpu::{CpuState, VCpu, VcpuExit};
+
+/// Architecture-neutral [`VCpu`] adapter for [`EbpfCpu`].
+pub struct EbpfVcpu {
+    id: u32,
+    cpu: EbpfCpu,
+    mem: Arc<GuestMemoryMmap>,
+    halted: bool,
+}
+
+const RUN_BATCH_INSNS: u64 = 100_000;
+
+impl EbpfVcpu {
+    /// Create a new eBPF / Solana SBPF vCPU backed by `mem`.
+    pub fn new(id: u32, mem: Arc<GuestMemoryMmap>, config: EbpfConfig) -> Self {
+        Self {
+            id,
+            cpu: EbpfCpu::new(config),
+            mem,
+            halted: false,
+        }
+    }
+
+    /// Borrow the underlying [`EbpfCpu`].
+    pub fn cpu(&self) -> &EbpfCpu {
+        &self.cpu
+    }
+
+    /// Mutably borrow the underlying [`EbpfCpu`].
+    pub fn cpu_mut(&mut self) -> &mut EbpfCpu {
+        &mut self.cpu
+    }
+
+    /// Return this vCPU's numeric identifier.
+    pub fn id(&self) -> u32 {
+        self.id
+    }
+}
+
+impl VCpu for EbpfVcpu {
+    fn id(&self) -> u32 {
+        self.id
+    }
+
+    fn run(&mut self) -> Result<VcpuExit> {
+        if self.halted {
+            return Ok(VcpuExit::Hlt);
+        }
+        for _ in 0..RUN_BATCH_INSNS {
+            if let Some(exit) = self.step_insn()? {
+                return Ok(exit);
+            }
+        }
+        Ok(VcpuExit::Hlt)
+    }
+
+    fn step_insn(&mut self) -> Result<Option<VcpuExit>> {
+        if self.halted {
+            return Ok(Some(VcpuExit::Hlt));
+        }
+        let mut mem_ref: &GuestMemoryMmap = &self.mem;
+        match self.cpu.step(&mut mem_ref) {
+            Ok(None) => Ok(None),
+            Ok(Some(EbpfExit::Exit { .. })) => {
+                self.halted = true;
+                Ok(Some(VcpuExit::Shutdown))
+            }
+            Ok(Some(EbpfExit::Syscall { .. } | EbpfExit::BtfHelper { .. })) => {
+                Ok(Some(VcpuExit::SystemCall))
+            }
+            Ok(Some(EbpfExit::Trap(trap))) | Err(trap) => {
+                self.halted = true;
+                Err(Error::Emulator(format!("eBPF trap: {trap:?}")))
+            }
+        }
+    }
+
+    fn supports_stepping(&self) -> bool {
+        true
+    }
+
+    fn current_pc(&self) -> u64 {
+        self.cpu.regs.pc
+    }
+
+    fn wake(&mut self) {
+        self.halted = false;
+    }
+
+    fn instruction_count(&self) -> u64 {
+        self.cpu.insn_count
+    }
+
+    fn get_state(&self) -> Result<CpuState> {
+        Ok(CpuState::ebpf(self.cpu.regs.clone()))
+    }
+
+    fn set_state(&mut self, state: &CpuState) -> Result<()> {
+        let CpuState::Ebpf(ebpf_state) = state else {
+            return Err(Error::Emulator(
+                "expected ebpf state for ebpf vCPU".to_string(),
+            ));
+        };
+        self.cpu.regs = ebpf_state.regs.clone();
+        Ok(())
+    }
+
+    fn complete_io_in(&mut self, _data: &[u8]) {}
+}

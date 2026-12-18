@@ -79,6 +79,23 @@ It obtains the MMIO operations from the linked library. Pass the `rax` and
 `serde` rlibs from the same Cargo build to `rustc --extern` so their trait
 implementations match.
 
+## eBPF and Solana SBPF
+
+The public modules under `rax::isa::ebpf` and `rax::backend::emulator::ebpf`
+remain available. The following source paths were relative to `src/isa/ebpf/`.
+
+| Original | Current |
+|---|---|
+| `decode.rs`, `validation.rs` | `crates/isa/ebpf/model/src/decode/{mod,validation}.rs` |
+| `disasm.rs`, `platform.rs`, `verifier.rs`, `calls.rs` | Same filenames in `crates/isa/ebpf/model/src/` |
+| Config, traps and call frames from `cpu.rs`, faults from `memory.rs` | `crates/isa/ebpf/model/src/{config,fault,calls}.rs` |
+| Direct CPU in `cpu.rs` and arithmetic in `arith.rs` | `crates/isa/ebpf/src/{cpu,arith}.rs` |
+| `EbpfVcpu` in `cpu.rs` | `src/backend/emulator/ebpf.rs` |
+| Shared RAM access from `memory.rs` and `atomics.rs` | `crates/isa/ebpf/src/memory/{mod,atomic}.rs` |
+| SBPF mapping, layout and SMIR memory implementations | `src/isa/ebpf/memory/` |
+
+The shared `Endian` type moved from `src/smir/ir/types.rs` to `crates/state/src/lib.rs`.
+
 ## x86-64 CPU
 
 Paths below are relative to `src/isa/x86_64/`. The public CPU type remains

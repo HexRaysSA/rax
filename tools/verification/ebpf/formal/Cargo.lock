@@ -574,7 +574,9 @@ dependencies = [
  "linux-loader",
  "plist",
  "rax-core",
+ "rax-isa-ebpf",
  "rax-memory",
+ "rax-model-ebpf",
  "rax-state",
  "roxmltree",
  "serde",
@@ -612,6 +614,16 @@ dependencies = [
 ]
 
 [[package]]
+name = "rax-isa-ebpf"
+version = "0.1.0"
+dependencies = [
+ "rax-memory",
+ "rax-model-ebpf",
+ "rax-state",
+ "vm-memory",
+]
+
+[[package]]
 name = "rax-memory"
 version = "0.1.0"
 dependencies = [
@@ -620,6 +632,13 @@ dependencies = [
  "serde",
  "tracing",
  "vm-memory",
+]
+
+[[package]]
+name = "rax-model-ebpf"
+version = "0.1.0"
+dependencies = [
+ "rax-state",
 ]
 
 [[package]]

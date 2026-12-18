@@ -10,9 +10,8 @@
 
 use std::fmt;
 
-use crate::smir::ir::types::Endian;
+use rax_state::Endian;
 
-#[path = "validation.rs"]
 mod validation;
 
 /// Size in bytes of a basic eBPF instruction slot (64 bits).

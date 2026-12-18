@@ -1,7 +1,9 @@
 //! Reachable control-flow discovery and exact guest byte extents.
 
 use super::EbpfLifter;
-use crate::isa::ebpf::{EbpfMemFault, EbpfOp, EbpfTrap, INSN_SIZE, WIDE_INSN_SIZE, decode_insn};
+
+use rax_model_ebpf::{EbpfMemFault, EbpfOp, EbpfTrap, INSN_SIZE, WIDE_INSN_SIZE, decode_insn};
+
 use crate::smir::ir::ops::{OpKind, SmirOp};
 use crate::smir::ir::types::{FunctionId, GuestAddr, OpWidth};
 use crate::smir::ir::{

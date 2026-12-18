@@ -1,13 +1,24 @@
 //! Shared call-frame policy for direct and SMIR eBPF execution.
 
-use super::{
-    EbpfCallFrame, EbpfConfig, EbpfDialect, EbpfTrap, FRAME_PTR_REG, INSN_SIZE, MM_STACK_START,
-};
+use rax_state::ebpf::MM_STACK_START;
+
+use crate::{EbpfConfig, EbpfDialect, EbpfTrap, FRAME_PTR_REG, INSN_SIZE};
+
+/// Shadow call-stack frame saved across BPF-to-BPF local calls.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub struct EbpfCallFrame {
+    /// Saved callee-preserved registers `r6, r7, r8, r9`.
+    pub caller_saved_regs: [u64; 4],
+    /// Saved frame pointer `r10`.
+    pub frame_pointer: u64,
+    /// Return PC (byte address of instruction following `CALL`).
+    pub return_pc: u64,
+}
 
 /// How a call names its target; the reference interpreter orders its frame
 /// push and target check differently for each form.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub(crate) enum CallForm {
+pub enum CallForm {
     /// `CALLX` (register target).
     Register,
     /// `CALL_IMM` resolved through a legacy (V0-V2) function registry.
@@ -20,7 +31,7 @@ pub(crate) enum CallForm {
 impl CallForm {
     /// Form of a lifted SMIR call: register calls are indirect; direct guest
     /// targets are registry entries only in versions without static syscalls.
-    pub(crate) fn of_guest_call(dialect: EbpfDialect, indirect: bool) -> Self {
+    pub fn of_guest_call(dialect: EbpfDialect, indirect: bool) -> Self {
         match (indirect, dialect.sbpf_version()) {
             (true, _) => Self::Register,
             (false, Some(version)) if !version.static_syscalls() => Self::Registry,
@@ -39,7 +50,7 @@ impl EbpfConfig {
     /// when its target lies in the text; an unresolved relative call is an
     /// unsupported instruction (`UnsupportedSyscall` here) without a frame.
     /// RFC 9669 defines no order; its calls check the target first.
-    pub(crate) fn enter_call(
+    pub fn enter_call(
         &self,
         form: CallForm,
         regs: &mut [u64; 11],
@@ -73,7 +84,7 @@ impl EbpfConfig {
         }
     }
 
-    pub(crate) fn initial_frame_pointer(&self) -> u64 {
+    pub fn initial_frame_pointer(&self) -> u64 {
         let stack_size = if self
             .dialect
             .sbpf_version()
@@ -87,7 +98,7 @@ impl EbpfConfig {
         MM_STACK_START.saturating_add(stack_size)
     }
 
-    pub(crate) fn validate_target_pc(
+    pub fn validate_target_pc(
         &self,
         fault_pc: u64,
         target_pc: u64,
@@ -112,7 +123,7 @@ impl EbpfConfig {
         Ok(())
     }
 
-    pub(crate) fn push_frame(
+    fn push_frame(
         &self,
         regs: &mut [u64; 11],
         frames: &mut Vec<EbpfCallFrame>,

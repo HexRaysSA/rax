@@ -4,7 +4,7 @@ use super::{
     EbpfMemFault, MM_BYTECODE_START, MM_HEAP_START, MM_INPUT_START, MM_REGION_SIZE, MM_STACK_START,
     SbpfMemoryMapping, SbpfMemoryRegion,
 };
-use crate::isa::ebpf::cpu::EbpfConfig;
+use rax_model_ebpf::EbpfConfig;
 
 impl SbpfMemoryMapping {
     /// Construct an SBPF map from an explicit executable rodata address.

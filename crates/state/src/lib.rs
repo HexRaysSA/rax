@@ -5,3 +5,10 @@ pub mod ebpf;
 pub mod hexagon;
 pub mod riscv;
 pub mod x86_64;
+
+/// Byte order shared by guest decoders, memory and SMIR.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub enum Endian {
+    Little,
+    Big,
+}

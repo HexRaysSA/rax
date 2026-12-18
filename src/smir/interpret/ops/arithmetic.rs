@@ -401,7 +401,7 @@ impl SmirInterpreter {
                 let b = (self.read_src_operand_width(ctx, src2, *width) & mask) as u128;
                 if b == 0 {
                     ctx.request_exit(if matches!(ctx.arch_regs, ArchRegState::Ebpf(_)) {
-                        ExitReason::EbpfTrap(crate::isa::ebpf::EbpfTrap::DivideByZero {
+                        ExitReason::EbpfTrap(rax_model_ebpf::EbpfTrap::DivideByZero {
                             pc: op.guest_pc,
                         })
                     } else {
@@ -462,7 +462,7 @@ impl SmirInterpreter {
                     as i64 as i128;
                 if b == 0 {
                     ctx.request_exit(if matches!(ctx.arch_regs, ArchRegState::Ebpf(_)) {
-                        ExitReason::EbpfTrap(crate::isa::ebpf::EbpfTrap::DivideByZero {
+                        ExitReason::EbpfTrap(rax_model_ebpf::EbpfTrap::DivideByZero {
                             pc: op.guest_pc,
                         })
                     } else {
@@ -495,7 +495,7 @@ impl SmirInterpreter {
                     let qmin = -(1i128 << (bits - 1));
                     if q < qmin || q > qmax {
                         ctx.request_exit(if matches!(ctx.arch_regs, ArchRegState::Ebpf(_)) {
-                            ExitReason::EbpfTrap(crate::isa::ebpf::EbpfTrap::DivideOverflow {
+                            ExitReason::EbpfTrap(rax_model_ebpf::EbpfTrap::DivideOverflow {
                                 pc: op.guest_pc,
                             })
                         } else {

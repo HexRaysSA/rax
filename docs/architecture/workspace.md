@@ -15,6 +15,13 @@ MMIO transformations, RISC-V atomic operations, reservation tracking and
 Windows backing allocation. The VM binds these to checkpoints and devices.
 Device callbacks remain in the bus.
 
+The [eBPF model](../../crates/isa/ebpf/model/src/lib.rs) supplies instruction
+decoding, disassembly, verifier rules, faults, platform bindings and call
+semantics to both the [interpreter](../../crates/isa/ebpf/src/lib.rs) and
+SMIR. It depends only on `rax-state`. The interpreter adds shared RAM
+access without importing SMIR or the VM. The root package adapts it to
+`VCpu`, flat SMIR memory and segmented SBPF memory.
+
 Build and test the SDK separately with `cargo test --locked -p rax-capi`.
 Both libraries use the name `rax`. The SDK imports the engine as `rax_engine`.
 

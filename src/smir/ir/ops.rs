@@ -310,7 +310,7 @@ pub enum OpKind {
     /// An observable eBPF guest instruction boundary. Preserved by optimization;
     /// carries the dialect/byte order and charges one guest instruction.
     EbpfInstruction {
-        dialect: crate::isa::ebpf::EbpfDialect,
+        dialect: rax_model_ebpf::EbpfDialect,
         endian: Endian,
         size: u8,
     },
