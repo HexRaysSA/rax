@@ -14797,6 +14797,32 @@ fn modern_flags_regs() -> Registers {
     r
 }
 
+// Read the same CPUID model installed by run_kvm_with_sregs. Nested KVM
+// can expose fewer features than the runner or the RAX CPU profile.
+fn kvm_cpuid(leaf: u32) -> Option<kvm_bindings::kvm_cpuid_entry2> {
+    let kvm = kvm_ioctls::Kvm::new().ok()?;
+    let entries = kvm
+        .get_supported_cpuid(kvm_bindings::KVM_MAX_CPUID_ENTRIES)
+        .expect("KVM_GET_SUPPORTED_CPUID");
+    entries
+        .as_slice()
+        .iter()
+        .find(|e| e.function == leaf && e.index == 0)
+        .copied()
+}
+
+fn kvm_feature(
+    name: &str,
+    leaf: u32,
+    available: impl FnOnce(kvm_bindings::kvm_cpuid_entry2) -> bool,
+) -> bool {
+    if kvm_cpuid(leaf).is_some_and(available) {
+        return true;
+    }
+    eprintln!("[skip] KVM guest lacks {name} (CPUID leaf {leaf:#x})");
+    false
+}
+
 #[test]
 fn cpuid_vendor_and_selected_feature_bits() {
     let mut code = load_rdi_data();
@@ -14825,12 +14851,45 @@ fn cpuid_vendor_and_selected_feature_bits() {
 
     let mut r = regs();
     r.rdi = DATA_ADDR;
-    check_mem(
+    let Some((interp, kvm)) = run_both(&code, r, zero_scratch()) else {
+        return;
+    };
+    let vendor = kvm_cpuid(0).expect("KVM vendor");
+    let features = kvm_cpuid(7).expect("KVM structured features");
+    let expected = |vendor: [u32; 3], features: [u32; 3]| {
+        let mut bytes = zero_scratch();
+        for (i, word) in vendor.into_iter().chain([0]).chain(features).enumerate() {
+            bytes[i * 4..i * 4 + 4].copy_from_slice(&word.to_le_bytes());
+        }
+        bytes
+    };
+    assert_eq!(
+        interp.scratch,
+        expected(
+            [0x756e6547, 0x49656e69, 0x6c65746e],
+            [0x100420, 0x100, 0x4000]
+        )
+    );
+    assert_eq!(
+        kvm.scratch,
+        expected(
+            [vendor.ebx, vendor.edx, vendor.ecx],
+            [
+                features.ebx & 0x100420,
+                features.ecx & 0x100,
+                features.edx & 0x4000
+            ]
+        )
+    );
+    assert_match(
         "cpuid_vendor_and_selected_features",
         &code,
-        r,
-        zero_scratch(),
-        0,
+        &interp,
+        &kvm,
+        CompareOpts {
+            flag_mask: 0,
+            ..CompareOpts::default()
+        },
     );
 }
 
@@ -15382,6 +15441,9 @@ fn mwait_after_monitor_touch_preserves_visible_state() {
 
 #[test]
 fn waitpkg_umonitor_preserves_visible_state() {
+    if !kvm_feature("WAITPKG", 7, |e| e.ecx & (1 << 5) != 0) {
+        return;
+    }
     let mut r = modern_flags_regs();
     r.rax = DATA_ADDR;
     r.rbx = 0x0123_4567_89AB_CDEF;
@@ -15395,6 +15457,9 @@ fn waitpkg_umonitor_preserves_visible_state() {
 
 #[test]
 fn waitpkg_umonitor_extended_register_forms_preserve_state() {
+    if !kvm_feature("WAITPKG", 7, |e| e.ecx & (1 << 5) != 0) {
+        return;
+    }
     let mut r = modern_flags_regs();
     r.r8 = DATA_ADDR;
     r.r15 = DATA_ADDR + 32;
@@ -15412,6 +15477,9 @@ fn waitpkg_umonitor_extended_register_forms_preserve_state() {
 
 #[test]
 fn waitpkg_umwait_zero_deadline_clears_status_flags() {
+    if !kvm_feature("WAITPKG", 7, |e| e.ecx & (1 << 5) != 0) {
+        return;
+    }
     let mut r = modern_flags_regs();
     r.rax = 0;
     r.rcx = 0;
@@ -15425,6 +15493,9 @@ fn waitpkg_umwait_zero_deadline_clears_status_flags() {
 
 #[test]
 fn waitpkg_umwait_extended_register_forms_zero_deadline() {
+    if !kvm_feature("WAITPKG", 7, |e| e.ecx & (1 << 5) != 0) {
+        return;
+    }
     let mut r = modern_flags_regs();
     r.rax = 0;
     r.rdx = 0;
@@ -15442,6 +15513,9 @@ fn waitpkg_umwait_extended_register_forms_zero_deadline() {
 
 #[test]
 fn waitpkg_tpause_zero_deadline_clears_status_flags() {
+    if !kvm_feature("WAITPKG", 7, |e| e.ecx & (1 << 5) != 0) {
+        return;
+    }
     let mut r = modern_flags_regs();
     r.rax = 0;
     r.rcx = 0;
@@ -15455,6 +15529,9 @@ fn waitpkg_tpause_zero_deadline_clears_status_flags() {
 
 #[test]
 fn waitpkg_tpause_extended_register_forms_zero_deadline() {
+    if !kvm_feature("WAITPKG", 7, |e| e.ecx & (1 << 5) != 0) {
+        return;
+    }
     let mut r = modern_flags_regs();
     r.rax = 0;
     r.rdx = 0;
@@ -15472,6 +15549,9 @@ fn waitpkg_tpause_extended_register_forms_zero_deadline() {
 
 #[test]
 fn waitpkg_control_one_zero_deadline_forms() {
+    if !kvm_feature("WAITPKG", 7, |e| e.ecx & (1 << 5) != 0) {
+        return;
+    }
     let mut r = modern_flags_regs();
     r.rax = 0;
     r.rcx = 1;
@@ -15675,6 +15755,9 @@ fn pkru_enable_prologue() -> Vec<u8> {
 
 #[test]
 fn pkru_write_read_roundtrip_preserves_flags() {
+    if !kvm_feature("PKU", 7, |e| e.ecx & (1 << 3) != 0) {
+        return;
+    }
     let pkru = 0x5555_5550u32;
 
     let mut code = pkru_enable_prologue();
@@ -15699,6 +15782,9 @@ fn pkru_write_read_roundtrip_preserves_flags() {
 
 #[test]
 fn pkru_multiple_writes_last_value_visible() {
+    if !kvm_feature("PKU", 7, |e| e.ecx & (1 << 3) != 0) {
+        return;
+    }
     let first = 0xAAAA_AAA0u32;
     let second = 0xCAFE_BAB0u32;
 
@@ -16331,6 +16417,11 @@ fn rdtscp_zero_extends_outputs_and_preserves_flags() {
 
 #[test]
 fn rdpmc_zero_extends_outputs_and_preserves_flags() {
+    if !kvm_feature("PMU counter 0", 0xa, |e| {
+        e.eax & 0xff != 0 && e.eax & 0xff00 != 0
+    }) {
+        return;
+    }
     let mut r = modern_flags_regs();
     r.rax = 0xFFFF_FFFF_FFFF_FFFF;
     r.rcx = 0;
@@ -27898,7 +27989,7 @@ fn xgetbv_reads_default_xcr0_after_osxsave_enable() {
 }
 
 #[test]
-fn xgetbv_reads_default_xss_with_ecx_1() {
+fn xgetbv_reads_enabled_in_use_state_with_ecx_1() {
     let mut code = xcr0_enable_prologue(0xE7);
     code.extend_from_slice(&[0xB9, 0x01, 0x00, 0x00, 0x00]); // mov ecx, 1
     code.extend_from_slice(&[0x48, 0xC7, 0xC0]); // mov rax, -1
@@ -27907,7 +27998,22 @@ fn xgetbv_reads_default_xss_with_ecx_1() {
     code.extend_from_slice(&0xFFFF_FFFFu32.to_le_bytes());
     code.extend_from_slice(&[0x0F, 0x01, 0xD0]); // xgetbv
 
-    check_flags_masked("xgetbv_default_xss", &with_hlt(code), regs(), FLAG_MASK);
+    let code = with_hlt(code);
+    let Some((interp, mut kvm)) = run_both(&code, regs(), zero_scratch()) else {
+        return;
+    };
+    // XGETBV(1) reports XCR0 & XINUSE. KVM may mark the initial SSE
+    // state in use even when every XMM register contains zero.
+    assert_eq!(interp.regs.rax, 0);
+    assert_eq!(interp.regs.rdx, 0);
+    kvm.regs.rax &= !2;
+    assert_match(
+        "xgetbv_initial_xinuse",
+        &code,
+        &interp,
+        &kvm,
+        CompareOpts::default(),
+    );
 }
 
 #[test]

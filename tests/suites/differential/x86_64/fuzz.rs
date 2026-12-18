@@ -1120,6 +1120,48 @@ fn fuzz_unary() {
 // For a masked count of 0 NO flags change. We always compare GPRs; the flag mask
 // depends on the count we generated.
 
+// Intel SDM Vol. 2, SAL/SAR/SHL/SHR and RCL/RCR/ROL/ROR.
+// Share definedness across direct, lifted, lowered and native comparisons.
+fn shift_flag_mask(size: Size, digit: u8, count: u8) -> u64 {
+    use flags::bits::{CF, OF, PF, SF, ZF};
+    let count = u32::from(count) & if size == Size::B64 { 63 } else { 31 };
+    if count == 0 {
+        return FLAG_MASK;
+    }
+    let overflow = if count == 1 { OF } else { 0 };
+    if digit <= 3 {
+        return CF | overflow;
+    }
+    // AF is undefined for every nonzero shift. SAR keeps the sign in
+    // CF even at or beyond operand width, where SHL and SHR leave CF undefined.
+    let carry = if digit == 7 || count < size.bits() {
+        CF
+    } else {
+        0
+    };
+    carry | overflow | PF | ZF | SF
+}
+
+#[test]
+fn shift_flags_at_count_boundaries() {
+    use flags::bits::{AF, CF, OF};
+    for size in [Size::B8, Size::B16, Size::B32, Size::B64] {
+        for digit in [4, 5, 7] {
+            assert_eq!(shift_flag_mask(size, digit, 64), FLAG_MASK);
+            assert_eq!(shift_flag_mask(size, digit, 1), FLAG_MASK & !AF);
+            assert_eq!(shift_flag_mask(size, digit, 2), FLAG_MASK & !(AF | OF));
+            if size.bits() < 32 {
+                for count in [size.bits(), size.bits() + 1] {
+                    assert_eq!(
+                        shift_flag_mask(size, digit, count as u8) & CF != 0,
+                        digit == 7
+                    );
+                }
+            }
+        }
+    }
+}
+
 // Exercises ROL/ROR/RCL/RCR/SHL/SHR/SAR across widths and counts vs KVM.
 //
 // REGRESSION GUARD: previously surfaced a real SAR CF bug — SAR by a 5-bit-masked
@@ -1150,8 +1192,6 @@ fn fuzz_shifts() {
         let &(digit, name) = h.rng.pick(groups);
         let dst = pick_gpr(&mut h.rng);
         let by_cl = h.rng.below(2) == 0;
-        let is_rotate = digit <= 3;
-
         let mut r = Registers::default();
         let dval = h.rng.operand();
         set_reg(&mut r, dst, dval);
@@ -1215,44 +1255,7 @@ fn fuzz_shifts() {
         }
         code.push(HLT);
 
-        // Flag mask. The hardware masks the count to 5 bits (6 for 64-bit) and
-        // performs the shift by that masked count WITHOUT re-clamping to the
-        // operand width. So for 8/16-bit ops the (masked) count can legitimately
-        // exceed the operand width, which matters for CF definedness:
-        //
-        //  - masked count == 0 : nothing happens; ALL status flags unchanged.
-        //  - count == 1        : OF defined. Rotate -> CF|OF; shift -> all.
-        //  - 1 < count <= width: OF undefined. Rotate -> CF; shift -> CF|PF|ZF|SF.
-        //  - count > width (only 8/16-bit):
-        //      * SAR : result sign-fills, CF = sign bit (defined). -> CF|PF|ZF|SF.
-        //      * SHL/SHR : result 0, but CF is architecturally UNDEFINED.
-        //                  -> PF|ZF|SF only (drop CF and OF).
-        //      * ROL/ROR/RCL/RCR : rotate amount is taken modulo (width) or
-        //                  (width+1), so CF stays defined. -> CF.
-        let mask_bits = if size == Size::B64 { 63u32 } else { 31u32 };
-        let masked_count = (count as u32) & mask_bits;
-        let width = size.bits();
-        let is_sar = digit == 7;
-        let shift_no_of = flags::bits::CF | flags::bits::PF | flags::bits::ZF | flags::bits::SF;
-        let flag_mask = if masked_count == 0 {
-            FLAG_MASK
-        } else if masked_count == 1 {
-            if is_rotate {
-                flags::bits::CF | flags::bits::OF
-            } else {
-                FLAG_MASK
-            }
-        } else if is_rotate {
-            flags::bits::CF
-        } else if masked_count <= width {
-            shift_no_of
-        } else if is_sar {
-            shift_no_of // SAR CF defined (= sign bit) even past the width.
-        } else {
-            // SHL/SHR past the width: CF undefined, result is 0 (PF/ZF/SF defined).
-            flags::bits::PF | flags::bits::ZF | flags::bits::SF
-        };
-
+        let flag_mask = shift_flag_mask(size, digit, count);
         let opts = CompareOpts {
             flag_mask,
             ..CompareOpts::default()
@@ -4019,8 +4022,6 @@ fn smir_shifts() {
         let &(digit, name) = rng.pick(groups);
         let dst = pick_gpr(&mut rng);
         let by_cl = rng.below(2) == 0;
-        let is_rotate = digit <= 3;
-
         let mut r = Registers::default();
         let dval = rng.operand();
         set_reg(&mut r, dst, dval);
@@ -4084,44 +4085,7 @@ fn smir_shifts() {
         }
         code.push(HLT);
 
-        // Flag mask. The hardware masks the count to 5 bits (6 for 64-bit) and
-        // performs the shift by that masked count WITHOUT re-clamping to the
-        // operand width. So for 8/16-bit ops the (masked) count can legitimately
-        // exceed the operand width, which matters for CF definedness:
-        //
-        //  - masked count == 0 : nothing happens; ALL status flags unchanged.
-        //  - count == 1        : OF defined. Rotate -> CF|OF; shift -> all.
-        //  - 1 < count <= width: OF undefined. Rotate -> CF; shift -> CF|PF|ZF|SF.
-        //  - count > width (only 8/16-bit):
-        //      * SAR : result sign-fills, CF = sign bit (defined). -> CF|PF|ZF|SF.
-        //      * SHL/SHR : result 0, but CF is architecturally UNDEFINED.
-        //                  -> PF|ZF|SF only (drop CF and OF).
-        //      * ROL/ROR/RCL/RCR : rotate amount is taken modulo (width) or
-        //                  (width+1), so CF stays defined. -> CF.
-        let mask_bits = if size == Size::B64 { 63u32 } else { 31u32 };
-        let masked_count = (count as u32) & mask_bits;
-        let width = size.bits();
-        let is_sar = digit == 7;
-        let shift_no_of = flags::bits::CF | flags::bits::PF | flags::bits::ZF | flags::bits::SF;
-        let flag_mask = if masked_count == 0 {
-            FLAG_MASK
-        } else if masked_count == 1 {
-            if is_rotate {
-                flags::bits::CF | flags::bits::OF
-            } else {
-                FLAG_MASK
-            }
-        } else if is_rotate {
-            flags::bits::CF
-        } else if masked_count <= width {
-            shift_no_of
-        } else if is_sar {
-            shift_no_of // SAR CF defined (= sign bit) even past the width.
-        } else {
-            // SHL/SHR past the width: CF undefined, result is 0 (PF/ZF/SF defined).
-            flags::bits::PF | flags::bits::ZF | flags::bits::SF
-        };
-
+        let flag_mask = shift_flag_mask(size, digit, count);
         let opts = CompareOpts {
             flag_mask,
             ..CompareOpts::default()
@@ -5664,7 +5628,6 @@ fn gen_shift_case(rng: &mut Rng) -> (Vec<u8>, Registers, CompareOpts, String) {
     let &(digit, name) = rng.pick(groups);
     let dst = pick_gpr(rng);
     let by_cl = rng.below(2) == 0;
-    let is_rotate = digit <= 3;
     let mut r = Registers::default();
     let dval = rng.operand();
     set_reg(&mut r, dst, dval);
@@ -5719,28 +5682,7 @@ fn gen_shift_case(rng: &mut Rng) -> (Vec<u8>, Registers, CompareOpts, String) {
         );
     }
     code.push(HLT);
-    let mask_bits = if size == Size::B64 { 63u32 } else { 31u32 };
-    let masked_count = (count as u32) & mask_bits;
-    let width = size.bits();
-    let is_sar = digit == 7;
-    let shift_no_of = flags::bits::CF | flags::bits::PF | flags::bits::ZF | flags::bits::SF;
-    let flag_mask = if masked_count == 0 {
-        FLAG_MASK
-    } else if masked_count == 1 {
-        if is_rotate {
-            flags::bits::CF | flags::bits::OF
-        } else {
-            FLAG_MASK
-        }
-    } else if is_rotate {
-        flags::bits::CF
-    } else if masked_count <= width {
-        shift_no_of
-    } else if is_sar {
-        shift_no_of
-    } else {
-        flags::bits::PF | flags::bits::ZF | flags::bits::SF
-    };
+    let flag_mask = shift_flag_mask(size, digit, count);
     let opts = CompareOpts {
         flag_mask,
         ..CompareOpts::default()
