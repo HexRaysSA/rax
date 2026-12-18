@@ -1,8 +1,8 @@
-# Depth checks: memory/UB sanitizers and a stable/beta/nightly toolchain sweep.
+# Depth checks: address and thread sanitizers and a stable/beta/nightly toolchain sweep.
 #
 # rax is a CPU emulator with a lot of `unsafe` (raw guest memory, transmutes,
 # hand-written marshalling), so running a core slice under AddressSanitizer /
-# UndefinedBehaviorSanitizer is high value. Sanitizers run WITHOUT `smir-jit`:
+# ThreadSanitizer is high value. Sanitizers run WITHOUT `smir-jit`:
 # the JIT executes freshly-mmap'd machine code, which the sanitizers cannot
 # instrument and would flag spuriously. Sanitizer + nightly results are
 # informational (continue-on-error) — they surface issues without gating merges.
@@ -28,8 +28,8 @@ env:
   CARGO_TERM_COLOR: always
   # The library and lib-test codegen peaks must fit on a single runner.
   CARGO_BUILD_JOBS: "1"
-  # Core slice that is fast to build and dense in unsafe code paths.
-  CORE_TESTS: "--lib --test x86_64 --test asm_instructions --test arm"
+  # The library is selected separately so its ASan filters stay local.
+  CORE_INTEGRATIONS: "--test x86_64 --test asm_instructions --test arm"
   # Multithreading / concurrency suites run under ThreadSanitizer (no smir-jit).
   TSAN_TESTS: "--test concurrency_memory_model --test concurrency_smp_vm --test concurrency_user_parallel --test concurrency_gdb_parallel --test concurrency_observability_oracle"
 
@@ -42,7 +42,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        san: [address, thread]
+        san: [address, address-windows-process, thread]
     steps:
       - uses: actions/checkout@df4cb1c069e1874edd31b4311f1884172cec0e10 # v6
       - uses: ./.github/actions/setup-rust
@@ -51,17 +51,26 @@ jobs:
           components: rust-src
           cache-key: san-${{ matrix.san }}
       - name: cargo test under -Zsanitizer=address
-        if: matrix.san == 'address'
+        if: startsWith(matrix.san, 'address')
         env:
           RUSTFLAGS: "-Zsanitizer=address"
           RUSTDOCFLAGS: "-Zsanitizer=address"
           ASAN_OPTIONS: "detect_leaks=0"
+          PARTITION: ${{ matrix.san }}
         run: |
-          read -r -a core_tests <<< "$CORE_TESTS"
-          cargo +nightly test -Z build-std \
-            --target x86_64-unknown-linux-gnu \
-            --no-default-features --features x86_64-suite \
-            "${core_tests[@]}" -- --include-ignored --test-threads=1
+          # Windows process replay alone took over three hours under ASan.
+          # Partition only the library and keep integration binaries unfiltered.
+          group='user::windows::process::'
+          asan=(cargo +nightly test -Z build-std --target x86_64-unknown-linux-gnu
+                --no-default-features --features x86_64-suite)
+          harness=(--include-ignored --test-threads=1)
+          if [[ "$PARTITION" == address-windows-process ]]; then
+            "${asan[@]}" --lib -- "${harness[@]}" "$group"
+          else
+            "${asan[@]}" --lib -- "${harness[@]}" --skip "$group"
+            read -r -a integrations <<< "$CORE_INTEGRATIONS"
+            "${asan[@]}" "${integrations[@]}" -- "${harness[@]}"
+          fi
       - name: cargo test under -Zsanitizer=thread
         if: matrix.san == 'thread'
         env:
@@ -95,6 +104,6 @@ jobs:
           cache-key: toolchain-${{ matrix.toolchain }}
       - name: build + core tests
         run: |
-          read -r -a core_tests <<< "$CORE_TESTS"
+          read -r -a integrations <<< "$CORE_INTEGRATIONS"
           cargo build --all-targets --no-default-features --features x86_64-suite,smir-jit
-          cargo test --no-default-features --features x86_64-suite,smir-jit "${core_tests[@]}" -- --include-ignored --test-threads=1
+          cargo test --no-default-features --features x86_64-suite,smir-jit --lib "${integrations[@]}" -- --include-ignored --test-threads=1

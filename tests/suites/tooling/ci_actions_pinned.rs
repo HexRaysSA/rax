@@ -923,3 +923,23 @@ fn macos_library_partitions_share_filters_and_keep_integrations_unfiltered() {
         assert!(workflow.contains(marker), "missing {marker}");
     }
 }
+
+#[test]
+fn asan_partitions_only_the_library_and_preserves_core_integrations() {
+    let dir = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join(".github/workflows");
+    let workflow = read_workflow(dir.join("sanitizers.yml")).unwrap();
+    for marker in [
+        "san: [address, address-windows-process, thread]",
+        "if: startsWith(matrix.san, 'address')",
+        "group='user::windows::process::'",
+        "harness=(--include-ignored --test-threads=1)",
+        r#"if [[ "$PARTITION" == address-windows-process ]]; then"#,
+        r#""${asan[@]}" --lib -- "${harness[@]}" "$group""#,
+        r#""${asan[@]}" --lib -- "${harness[@]}" --skip "$group""#,
+        r#"CORE_INTEGRATIONS: "--test x86_64 --test asm_instructions --test arm""#,
+        r#""${asan[@]}" "${integrations[@]}" -- "${harness[@]}""#,
+        r#"--lib "${integrations[@]}" -- --include-ignored --test-threads=1"#,
+    ] {
+        assert!(workflow.contains(marker), "missing {marker}");
+    }
+}
