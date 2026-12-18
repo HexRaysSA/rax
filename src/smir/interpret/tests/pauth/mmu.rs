@@ -2,7 +2,7 @@
 
 use super::*;
 use crate::isa::arm::aarch64::Aarch64MemoryBridge;
-use crate::isa::arm::common::memory::ArmMemory as ArmMemoryTrait;
+use rax_model_arm::common::memory::ArmMemory as ArmMemoryTrait;
 
 fn translated_cpu(pointer: u64, descriptor: u64, el0: bool, alignment: bool) -> AArch64Cpu {
     let mut memory = ArmMemory::new(0, 0x100000);
@@ -156,7 +156,7 @@ fn pauth_smir_and_native_mmu_bridge_preserves_precise_load_faults_and_state() {
 }
 
 fn assert_exit(
-    expected: &Result<crate::isa::arm::common::cpu::CpuExit, ArmError>,
+    expected: &Result<rax_model_arm::common::cpu::CpuExit, ArmError>,
     result: &BlockResult,
     pointer: u64,
     level: OptLevel,

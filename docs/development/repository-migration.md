@@ -72,6 +72,9 @@ The [corpus manifest](../../tests/generated/manifest.toml) lists current command
 | Scheduling and memory types in `src/vm/vcpu/mod.rs` | `crates/contracts/src/{scheduling,memory}.rs` |
 | Retirement loop in `src/vm/vcpu/budget.rs` | `crates/contracts/src/retirement.rs`. The `VCpu` adapter stays in `budget.rs`. |
 | `src/vm/vcpu/state.rs` | `crates/state/src/snapshot.rs` combines the family register files, with separate Arm profiles in `crates/state/src/arm/` |
+| `src/config/kinds.rs` selectors `ArchKind` and `Aarch32Isa` | `crates/core/src/guest.rs` |
+| `src/isa/arm/{common/,decoder/,aarch32/profile.rs}` | `crates/isa/arm/model/src/` with the same subpaths |
+| `src/isa/arm/decoder/{aarch64.rs,aarch64_simd*.rs}` | `crates/isa/arm/model/src/decoder/aarch64/` groups branch, immediate, register, load/store, floating-point, SIMD and SVE decoding |
 | `src/isa/arm/aarch64/{pauth.rs,pauth/,pauth_serde.rs,sysregs.rs}` | `crates/state/src/arm/aarch64/{pauth/,pauth_serde.rs,sysregs.rs}` |
 | `src/isa/arm/common/sysreg.rs` and shared CP15 and floating-point identification fields | `crates/state/src/arm/{sysreg,identification}.rs` |
 | eBPF register file, snapshot and address constants from `src/isa/ebpf/` and `src/vm/vcpu/state.rs` | `crates/state/src/ebpf.rs` |

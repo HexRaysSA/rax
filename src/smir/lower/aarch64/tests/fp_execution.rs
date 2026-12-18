@@ -1,8 +1,8 @@
 //! CPU reference for lowered SIMD/FP code with explicit optional arithmetic capabilities.
 use crate::isa::arm::aarch64::{AArch64Config, AArch64Cpu};
-use crate::isa::arm::common::cpu::{ArmCpu, CpuExit};
-use crate::isa::arm::common::features::ArmFeatures;
-use crate::isa::arm::common::memory::FlatMemory;
+use rax_model_arm::common::cpu::{ArmCpu, CpuExit};
+use rax_model_arm::common::features::ArmFeatures;
+use rax_model_arm::common::memory::FlatMemory;
 
 pub(super) fn run_aarch64_code_with_regs_simd_and_fpcr(
     code: &[u8],

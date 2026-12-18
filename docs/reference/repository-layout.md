@@ -17,6 +17,7 @@ The repository is organized by responsibility, but it also contains generated in
 | `crates/contracts/` | vCPU exits, memory records, scheduling and retirement accounting |
 | `crates/core/` | engine errors, wire codec, synchronization, host time and guest clocks |
 | `crates/state/` | guest register files and snapshot types by ISA family and Arm profile |
+| `crates/isa/arm/model/` | Arm profiles, A64, A32 and Thumb decoding and common memory interfaces |
 | `crates/isa/ebpf/` | direct eBPF/SBPF execution and the shared instruction model under `model/` |
 | `crates/memory/` | atomic RAM, code page tracking, reservations and Windows backing allocation |
 | `docs/` | architecture, development, hardware, research, specifications, and this breakout documentation |

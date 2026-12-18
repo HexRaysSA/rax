@@ -136,7 +136,7 @@ pub trait SmirMemory: Send {
         &mut self,
         _pc: u64,
         _state: &crate::smir::ir::context::Aarch64RegState,
-    ) -> Option<Result<bool, crate::isa::arm::common::cpu::ArmError>> {
+    ) -> Option<Result<bool, rax_model_arm::common::cpu::ArmError>> {
         None
     }
 
@@ -148,7 +148,7 @@ pub trait SmirMemory: Send {
         &mut self,
         _address: u64,
         _state: &crate::smir::ir::context::Aarch64RegState,
-    ) -> Option<Result<u64, crate::isa::arm::common::cpu::ArmError>> {
+    ) -> Option<Result<u64, rax_model_arm::common::cpu::ArmError>> {
         None
     }
 

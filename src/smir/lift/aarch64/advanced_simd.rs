@@ -1,12 +1,12 @@
 //! Integer AdvSIMD families composed from width-explicit SMIR operations.
 
-use crate::isa::arm::decoder::{DecodedInsn, Mnemonic, Operand};
 use crate::smir::ir::ops::{OpKind, SmirOp};
 use crate::smir::ir::types::{
     ShiftOp, SignExtend, SrcOperand, VLaneOp, VReg, VecCmpCond, VecElementType, VecPermuteKind,
     VecWidth,
 };
 use crate::smir::lift::{LiftContext, LiftError};
+use rax_model_arm::decoder::{DecodedInsn, Mnemonic, Operand};
 
 use super::Aarch64Lifter;
 

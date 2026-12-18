@@ -249,7 +249,8 @@ and callers before changing an interface.
 | `src/machine/` | Board selection, boot, address maps, and device wiring |
 | `crates/devices/src/` | Device models, buses, MMIO, PIO, DMA, and interrupt-facing state |
 | `src/isa/x86_64/` | Direct x86-64 decode, execute, CPU, memory, architectural helpers |
-| `src/isa/arm/` | AArch64, AArch32/Thumb, and Cortex-M decode/CPU semantics |
+| `crates/isa/arm/model/src/` | Shared Arm profiles, memory contracts and instruction decoding |
+| `src/isa/arm/` | AArch64, AArch32/Thumb and Cortex-M CPU execution |
 | `crates/isa/riscv/model/src/` | RISC-V decoding, memory, FP, compressed instructions, crypto and CSR definitions |
 | `src/isa/riscv/cpu/` | RISC-V hart state, execution, translation and JIT integration |
 | `crates/isa/hexagon/model/src/` | Hexagon packet decode, generated opcodes, shared scalar/HVX operations, Monitor and HVM state |
@@ -313,8 +314,8 @@ the exact guest frontier.
 | New SMIR operation | `src/smir/ir/ops.rs` | all `OpKind` matches, interpreter ops, optimizer, lowerers |
 | x86-64 host lowering | `src/smir/lower/x86_64/`, `src/smir/lower/x86_64/ops/` | emitter, state, memory, JIT/runtime gate tests |
 | AArch64 host lowering | `src/smir/lower/aarch64/` | `src/smir/lower/runtime/trampolines/`, host-specific tests |
-| AArch64 guest semantics | `src/isa/arm/decoder/aarch64.rs`, `src/isa/arm/aarch64/cpu/` | `src/smir/lift/aarch64/`, ARM and differential tests |
-| AArch32/Thumb semantics | `src/isa/arm/aarch32/`, `src/isa/arm/decoder/{aarch32,thumb}.rs` | `src/smir/lift/{aarch32,thumb}.rs`, ARM differential tests |
+| AArch64 guest semantics | `crates/isa/arm/model/src/decoder/aarch64/`, `src/isa/arm/aarch64/cpu/` | `src/smir/lift/aarch64/`, ARM and differential tests |
+| AArch32/Thumb semantics | `src/isa/arm/aarch32/`, `crates/isa/arm/model/src/decoder/{aarch32/,thumb.rs}` | `src/smir/lift/{aarch32,thumb}.rs`, ARM differential tests |
 | RISC-V semantics | `crates/isa/riscv/model/src/`, `src/isa/riscv/cpu/` | `src/smir/lift/riscv/`, lift/differential/JIT tests |
 | Hexagon semantics | `crates/isa/hexagon/model/src/`, `src/isa/hexagon/` | `src/smir/lift/hexagon/`, packet/HVX differential tests |
 | eBPF / Solana SBPF semantics | `crates/isa/ebpf/`, `src/isa/ebpf/memory/` | `src/smir/lift/ebpf/`, `tests/suites/smir/lift/ebpf.rs`, `tests/suites/differential/ebpf/main.rs` |

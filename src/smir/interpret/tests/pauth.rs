@@ -5,14 +5,14 @@ use crate::isa::arm::aarch64::pauth::{
     PauthAlgorithm, PauthConfig, PauthKey, PauthKeys, PauthProfile,
 };
 use crate::isa::arm::aarch64::{AArch64Config, AArch64Cpu};
-use crate::isa::arm::common::cpu::{ArmCpu, ArmError};
-use crate::isa::arm::common::features::ArmFeatures;
-use crate::isa::arm::common::memory::FlatMemory as ArmMemory;
 use crate::smir::ir::context::Aarch64RegState;
 use crate::smir::lift::aarch64::Aarch64Lifter;
 use crate::smir::lift::{ControlFlow, LiftContext, SmirLifter};
 use crate::smir::optimize::{OptLevel, optimize_function};
 use crate::vm::vcpu::{Aarch64CpuState, Aarch64Registers};
+use rax_model_arm::common::cpu::{ArmCpu, ArmError};
+use rax_model_arm::common::features::ArmFeatures;
+use rax_model_arm::common::memory::FlatMemory as ArmMemory;
 
 mod flow;
 mod keys;

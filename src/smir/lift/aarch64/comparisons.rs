@@ -1,10 +1,10 @@
 //! Compare aliases and the shared AArch32/Thumb dispatch boundary.
 
-use crate::isa::arm::ExecutionState;
-use crate::isa::arm::decoder::{DecodedInsn, Mnemonic, Operand};
 use crate::smir::ir::flags::FlagUpdate;
 use crate::smir::ir::ops::{OpKind, SmirOp};
 use crate::smir::lift::{LiftContext, LiftError};
+use rax_model_arm::ExecutionState;
+use rax_model_arm::decoder::{DecodedInsn, Mnemonic, Operand};
 
 use super::Aarch64Lifter;
 

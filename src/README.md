@@ -18,6 +18,10 @@ The [x86-64 CPU](isa/x86_64/cpu/mod.rs) groups instruction dispatch, register
 access, stack and segment handling under `cpu/`. Checkpoint codecs live in
 `cpu/checkpoint/` and native execution and its tests live in `cpu/jit/`.
 
+Arm shares [profiles and decoding](../crates/isa/arm/model/src/lib.rs) with
+SMIR. The [CPU implementations](isa/arm/mod.rs) remain separate for AArch32,
+AArch64 and Cortex-M.
+
 For eBPF and SBPF, start with the [instruction model](../crates/isa/ebpf/model/src/lib.rs)
 or [direct CPU](../crates/isa/ebpf/src/cpu.rs). The local `isa/ebpf/` module
 owns SMIR memory integration and compatibility imports. The `VCpu` adapter

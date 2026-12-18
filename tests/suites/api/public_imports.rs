@@ -7,6 +7,19 @@ fn same_type<Legacy: ?Sized + 'static, Canonical: ?Sized + 'static>() {
 }
 
 #[test]
+fn arm_decoders_and_profiles_keep_their_public_paths() {
+    use rax::isa::arm::{self, decoder};
+    use rax_model_arm::aarch32::profile::Aarch32CoreProfile;
+
+    same_type::<rax::config::Aarch32Isa, rax_core::guest::Aarch32Isa>();
+    same_type::<rax::config::ArchKind, rax_core::guest::ArchKind>();
+    same_type::<arm::profile::Aarch32CoreProfile, Aarch32CoreProfile>();
+    same_type::<arm::aarch32::profile::Aarch32CoreProfile, Aarch32CoreProfile>();
+    same_type::<decoder::Decoder, rax_model_arm::decoder::Decoder>();
+    same_type::<arm::ExecutionState, rax_model_arm::ExecutionState>();
+}
+
+#[test]
 fn vcpu_imports_preserve_shared_execution_types() {
     use rax::vm::vcpu;
 

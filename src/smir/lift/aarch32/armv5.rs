@@ -6,13 +6,13 @@
 //! `ARMv8-A32`) before an A32 instruction can enter SMIR interpretation, optimization,
 //! or native JIT lowering (`ARM DDI 0100I`).
 
-use crate::config::Aarch32Isa;
-use crate::isa::arm::aarch32::profile::Aarch32CoreProfile;
-use crate::isa::arm::decoder::{DecodedInsn, Mnemonic};
 use crate::smir::ir::flags::FlagUpdate;
 use crate::smir::ir::ops::{OpKind, SmirOp};
 use crate::smir::ir::types::{GuestAddr, OpWidth, SrcOperand, VReg};
 use crate::smir::lift::{ControlFlow, LiftContext, LiftError};
+use rax_core::guest::Aarch32Isa;
+use rax_model_arm::aarch32::profile::Aarch32CoreProfile;
+use rax_model_arm::decoder::{DecodedInsn, Mnemonic};
 
 use super::Aarch32Lifter;
 

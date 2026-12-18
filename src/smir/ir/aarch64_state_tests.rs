@@ -3,10 +3,10 @@
 use super::context::{Aarch64RegState, ArchRegState, SmirContext};
 use super::types::{ArchReg, ArmReg};
 use crate::isa::arm::aarch64::{AArch64Config, AArch64Cpu};
-use crate::isa::arm::common::{
+use crate::vm::vcpu::{Aarch64CpuState, Aarch64Registers};
+use rax_model_arm::common::{
     features::ArmFeatures, memory::FlatMemory, sysreg::Aarch64SysRegEncoding,
 };
-use crate::vm::vcpu::{Aarch64CpuState, Aarch64Registers};
 
 fn state() -> Aarch64CpuState {
     let cpu = AArch64Cpu::new(

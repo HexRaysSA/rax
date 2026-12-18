@@ -37,7 +37,7 @@ smir-jit = []
 
 `autotests = false` means Cargo integration targets are the explicit `[[test]]` entries in `Cargo.toml`. Adding a `.rs` file under `tests/` does not automatically make it a standalone target.
 
-The root enables `rax-core/cli` to preserve command-line parsing for
+The root enables `rax-model-arm/cli` for Arm profile arguments and `rax-core/cli` to preserve command-line parsing for
 `ClockMode`. Building `rax-core` alone leaves out the CLI dependency.
 
 ## Feature matrix
@@ -187,6 +187,7 @@ The root workspace has the following members.
 crates/contracts          rax-contracts (default)
 crates/core               rax-core (default)
 crates/devices            rax-devices (default)
+crates/isa/arm/model      rax-model-arm (default)
 crates/isa/ebpf           rax-isa-ebpf (default)
 crates/isa/ebpf/model     rax-model-ebpf (default)
 crates/isa/hexagon/model  rax-model-hexagon (default)

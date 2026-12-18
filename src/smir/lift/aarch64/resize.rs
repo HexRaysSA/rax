@@ -1,13 +1,13 @@
 //! A64 long and narrow arithmetic with explicit lane width and part selection.
 
-use crate::isa::arm::ExecutionState;
-use crate::isa::arm::decoder::{DecodedInsn, Mnemonic, Operand};
 use crate::smir::ir::ops::{
     ArmSimdLongKind, ArmSimdLongOp, ArmSimdNarrowKind, ArmSimdNarrowMode, ArmSimdNarrowOp,
     ArmSimdPart, OpKind,
 };
 use crate::smir::ir::types::VecWidth;
 use crate::smir::lift::LiftError;
+use rax_model_arm::ExecutionState;
+use rax_model_arm::decoder::{DecodedInsn, Mnemonic, Operand};
 
 use super::Aarch64Lifter;
 

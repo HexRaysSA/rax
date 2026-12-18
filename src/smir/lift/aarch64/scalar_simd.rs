@@ -1,12 +1,12 @@
 //! Integer scalar AdvSIMD and zero comparisons using existing SMIR semantics.
 
-use crate::isa::arm::ExecutionState;
-use crate::isa::arm::decoder::{DecodedInsn, Mnemonic, Operand};
 use crate::smir::ir::ops::{OpKind, SmirOp};
 use crate::smir::ir::types::{
     ShiftOp, SrcOperand, VLaneOp, VReg, VecCmpCond, VecElementType, VecReduceOp, VecUnaryOp,
 };
 use crate::smir::lift::{LiftContext, LiftError};
+use rax_model_arm::ExecutionState;
+use rax_model_arm::decoder::{DecodedInsn, Mnemonic, Operand};
 
 use super::Aarch64Lifter;
 

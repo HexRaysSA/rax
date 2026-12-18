@@ -164,7 +164,7 @@ unsafe fn helper_impl(
     .unwrap_or_else(|_| {
         Err(ExitReason::Aarch64Fault {
             pc,
-            error: crate::isa::arm::common::cpu::ArmError::Internal(
+            error: rax_model_arm::common::cpu::ArmError::Internal(
                 "AArch64 native PAuth helper panicked".into(),
             ),
         })

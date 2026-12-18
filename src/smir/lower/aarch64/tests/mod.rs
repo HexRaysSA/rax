@@ -46,11 +46,11 @@ mod vector;
 #[cfg(test)]
 mod xchg;
 use crate::isa::arm::aarch64::{AArch64Config, AArch64Cpu};
-use crate::isa::arm::cpu_trait::{ArmCpu, CpuExit};
-use crate::isa::arm::memory::FlatMemory;
 use crate::smir::ir::flags::{FlagSet, FlagUpdate};
 use crate::smir::ir::types::{DispSize, FunctionId, SrcOperand, X86Reg};
 use crate::smir::ir::{FunctionBuilder, SmirFunction, Terminator, TrapKind};
+use rax_model_arm::common::cpu::{ArmCpu, CpuExit};
+use rax_model_arm::common::memory::FlatMemory;
 use rax_model_riscv::float::{F16, F32, RoundingMode, fcvt_round, sf_add, sf_div, sf_mul, sf_sub};
 
 fn x(n: u8) -> VReg {

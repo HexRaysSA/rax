@@ -578,6 +578,7 @@ dependencies = [
  "rax-devices",
  "rax-isa-ebpf",
  "rax-memory",
+ "rax-model-arm",
  "rax-model-ebpf",
  "rax-model-hexagon",
  "rax-model-riscv",
@@ -659,6 +660,18 @@ dependencies = [
  "serde",
  "tracing",
  "vm-memory",
+]
+
+[[package]]
+name = "rax-model-arm"
+version = "0.1.0"
+dependencies = [
+ "bitflags",
+ "clap",
+ "rax-core",
+ "rax-memory",
+ "rax-state",
+ "serde",
 ]
 
 [[package]]

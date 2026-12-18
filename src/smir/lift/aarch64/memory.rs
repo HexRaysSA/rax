@@ -3,10 +3,6 @@
 use crate::smir::lift::aarch64::*;
 use std::collections::HashSet;
 
-use crate::isa::arm::decoder::{
-    AddressingMode, Condition as ArmCondition, DecodedInsn, ExtendType, FpRegSize, FpRegister,
-    MemOffset, MemOperand, Mnemonic, Operand, Register, ShiftType,
-};
 use crate::smir::ir::flags::FlagUpdate;
 use crate::smir::ir::memory::MemoryError;
 use crate::smir::ir::ops::{OpKind, SmirOp};
@@ -15,6 +11,10 @@ use crate::smir::ir::{
     CallTarget, CallingConv, FunctionAttrs, SmirBlock, SmirFunction, Terminator, TrapKind,
 };
 use crate::smir::lift::{ControlFlow, LiftContext, LiftError, LiftResult, MemoryReader};
+use rax_model_arm::decoder::{
+    AddressingMode, Condition as ArmCondition, DecodedInsn, ExtendType, FpRegSize, FpRegister,
+    MemOffset, MemOperand, Mnemonic, Operand, Register, ShiftType,
+};
 
 impl Aarch64Lifter {
     pub(crate) fn lift_load(

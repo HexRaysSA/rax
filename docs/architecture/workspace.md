@@ -28,6 +28,11 @@ and bus callbacks. It uses `rax-core` for clocks and synchronization and
 `rax-memory` for fallback RAM transactions. The machine and VM depend on
 these models and own their wiring and checkpoint coordination.
 
+The [Arm model](../../crates/isa/arm/model/src/lib.rs) defines shared
+profiles, memory interfaces, and A64, A32 and Thumb decoders. CPU execution
+and SMIR both use these definitions. The root enables the model's `cli`
+feature for argument parsing. The model alone builds without Clap.
+
 The [eBPF model](../../crates/isa/ebpf/model/src/lib.rs) supplies instruction
 decoding, disassembly, verifier rules, faults, platform bindings and call
 semantics to both the [interpreter](../../crates/isa/ebpf/src/lib.rs) and

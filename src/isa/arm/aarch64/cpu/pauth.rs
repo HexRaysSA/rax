@@ -19,22 +19,12 @@ impl AArch64Cpu {
 }
 
 use crate::isa::arm::aarch64::pauth::{
-    PauthConfig, PauthControls, PauthException, PauthKey, PauthKeyKind, PauthKeys,
+    PauthConfig, PauthControls, PauthKey, PauthKeyKind, PauthKeys,
 };
 use crate::isa::arm::aarch64::pauth_execution::{
     PauthEffect, PauthEnvironment, PauthExecutionError, PauthInputs,
 };
 use crate::isa::arm::aarch64::pauth_instruction::PauthInstruction;
-
-impl From<PauthException> for ArmError {
-    fn from(value: PauthException) -> Self {
-        Self::ArchitecturalException {
-            ec: value.ec,
-            iss: value.iss,
-            target_el: value.target_el,
-        }
-    }
-}
 
 impl AArch64Cpu {
     /// Architectural PAuth controls, with EL presence derived from the PE's ID register.

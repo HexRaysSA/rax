@@ -1,12 +1,12 @@
 //! Scalar and vector floating-point instruction lifting.
 
-use crate::isa::arm::decoder::{DecodedInsn, Mnemonic, Operand};
 use crate::smir::ir::ops::{OpKind, SmirOp};
 use crate::smir::ir::types::{
     FpPrecision, FpRoundMode, OpId, OpWidth, SrcOperand, VReg, VecElementType, VecReduceOp,
     VecUnaryOp,
 };
 use crate::smir::lift::{LiftContext, LiftError};
+use rax_model_arm::decoder::{DecodedInsn, Mnemonic, Operand};
 
 use super::Aarch64Lifter;
 

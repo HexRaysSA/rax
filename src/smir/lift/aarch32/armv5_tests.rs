@@ -3,11 +3,8 @@
 //! ARMv5TE halfword-multiply (`SMULxy`, `SMULWy`, `SMLALxy`) `O0`/`O1`/`O2` interpreter
 //! vs direct `Executor` equivalence tests.
 
-use crate::config::Aarch32Isa;
-use crate::isa::arm::ExecutionState;
 use crate::isa::arm::aarch32::cpu::{Armv7Cpu, FlatMemory as ArmFlatMemory, Psr};
 use crate::isa::arm::aarch32::instructions::{ExecResult, Executor};
-use crate::isa::arm::decoder::Decoder;
 use crate::smir::interpret::{BlockResult, SmirInterpreter};
 use crate::smir::ir::context::{ArchRegState, SmirContext};
 use crate::smir::ir::memory::FlatMemory as SmirFlatMemory;
@@ -17,6 +14,9 @@ use crate::smir::lift::aarch32::Aarch32Lifter;
 use crate::smir::lift::thumb::ThumbLifter;
 use crate::smir::lift::{ControlFlow, LiftContext, LiftError, SmirLifter};
 use crate::smir::optimize::{OptLevel, optimize_function};
+use rax_core::guest::Aarch32Isa;
+use rax_model_arm::ExecutionState;
+use rax_model_arm::decoder::Decoder;
 
 fn lift_a32_for(isa: Aarch32Isa, raw: u32) -> Result<crate::smir::lift::LiftResult, LiftError> {
     let mut lifter = Aarch32Lifter::with_isa(isa);

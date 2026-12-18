@@ -5,10 +5,10 @@ use crate::isa::arm::aarch64::exception_return::{
 };
 use crate::isa::arm::aarch64::pauth_execution::{PauthEffect, PauthExecutionError, PauthInputs};
 use crate::isa::arm::aarch64::pauth_instruction::PauthInstruction;
-use crate::isa::arm::common::cpu::{AccessType, ArmError, MemoryFaultInfo, MemoryFaultType};
 use crate::smir::ir::context::{Aarch64RegState, ExitReason};
 use crate::smir::ir::memory::SmirMemory;
 use crate::smir::ir::ops::ArmPauthOp;
+use rax_model_arm::common::cpu::{AccessType, ArmError, MemoryFaultInfo, MemoryFaultType};
 
 pub(crate) fn unsupported(pc: u64, operation: &'static str) -> ExitReason {
     ExitReason::Unsupported {

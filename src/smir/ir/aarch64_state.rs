@@ -3,8 +3,8 @@
 use super::context::Aarch64RegState;
 use crate::isa::arm::aarch64::AArch64Cpu;
 use crate::isa::arm::aarch64::pauth_execution::PauthEnvironment;
-use crate::isa::arm::common::{features::ArmFeatures, sysreg::Aarch64SysRegEncoding};
 use crate::vm::vcpu::{Aarch64CpuState, Aarch64Registers, Aarch64SystemRegisters};
+use rax_model_arm::common::{features::ArmFeatures, sysreg::Aarch64SysRegEncoding};
 
 const NZCV: u64 = 0xf000_0000;
 

@@ -1,11 +1,11 @@
 //! A64 integer saturation with explicit signedness, shape, and shift sources.
 
-use crate::isa::arm::ExecutionState;
-use crate::isa::arm::decoder::{DecodedInsn, Mnemonic, Operand};
 use crate::smir::ir::ops::{
     ArmSimdSaturatingForm, ArmSimdSaturatingKind, ArmSimdSaturatingOp, OpKind,
 };
 use crate::smir::lift::LiftError;
+use rax_model_arm::ExecutionState;
+use rax_model_arm::decoder::{DecodedInsn, Mnemonic, Operand};
 
 use super::Aarch64Lifter;
 

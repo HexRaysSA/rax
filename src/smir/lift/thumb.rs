@@ -28,12 +28,6 @@
 
 use std::collections::HashSet;
 
-use crate::config::Aarch32Isa;
-use crate::isa::arm::ExecutionState;
-use crate::isa::arm::decoder::{
-    AddressingMode, Condition as ArmCondition, DecodedInsn, Decoder, MemOffset, MemOperand,
-    Mnemonic, Operand, Register, ShiftType, ThumbDecoder,
-};
 use crate::smir::ir::flags::{FlagSet, FlagUpdate};
 use crate::smir::ir::ops::{OpKind, SmirOp};
 use crate::smir::ir::types::{
@@ -46,6 +40,12 @@ use crate::smir::ir::{
 use crate::smir::lift::aarch64::Aarch64Lifter;
 use crate::smir::lift::{
     ControlFlow, LiftContext, LiftError, LiftResult, MemoryReader, SmirLifter,
+};
+use rax_core::guest::Aarch32Isa;
+use rax_model_arm::ExecutionState;
+use rax_model_arm::decoder::{
+    AddressingMode, Condition as ArmCondition, DecodedInsn, Decoder, MemOffset, MemOperand,
+    Mnemonic, Operand, Register, ShiftType, ThumbDecoder,
 };
 
 mod armv5;

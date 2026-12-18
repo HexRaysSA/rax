@@ -558,7 +558,7 @@ fn lifted_t16_adr_matches_the_direct_executor() {
     // and the other registers unchanged.
     use crate::isa::arm::aarch32::cpu::{Armv7Cpu, FlatMemory as ArmMemory};
     use crate::isa::arm::aarch32::instructions::Executor;
-    use crate::isa::arm::decoder::ThumbDecoder;
+    use rax_model_arm::decoder::ThumbDecoder;
     for rd in [0_u16, 1, 7] {
         for imm8 in [0_u16, 6, 0xff] {
             let hw = 0xa000 | (rd << 8) | imm8;

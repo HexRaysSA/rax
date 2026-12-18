@@ -2,15 +2,15 @@
 //! `iwMMXt`, `iwMMXt2`, `ARMv6`, `ARMv6K`) SMIR admission and split 2-byte
 //! `BL` / `BLX` prefix & suffix lifting (`ARM DDI 0100I` §A7.1.16–17).
 
-use crate::config::Aarch32Isa;
-use crate::isa::arm::ExecutionState;
-use crate::isa::arm::aarch32::profile::Aarch32CoreProfile;
-use crate::isa::arm::decoder::{DecodedInsn, Mnemonic, Operand, ThumbDecoder};
 use crate::smir::ir::CallTarget;
 use crate::smir::ir::flags::FlagUpdate;
 use crate::smir::ir::ops::{OpKind, SmirOp};
 use crate::smir::ir::types::{GuestAddr, OpWidth, SrcOperand};
 use crate::smir::lift::{ControlFlow, LiftContext, LiftError};
+use rax_core::guest::Aarch32Isa;
+use rax_model_arm::ExecutionState;
+use rax_model_arm::aarch32::profile::Aarch32CoreProfile;
+use rax_model_arm::decoder::{DecodedInsn, Mnemonic, Operand, ThumbDecoder};
 
 use super::ThumbLifter;
 

@@ -24,7 +24,7 @@ pub enum ExitReason {
     /// Exact AArch64 CPU fault before retirement; no inferred generic syndrome.
     Aarch64Fault {
         pc: GuestAddr,
-        error: crate::isa::arm::common::cpu::ArmError,
+        error: rax_model_arm::common::cpu::ArmError,
     },
     /// Precise AArch64 synchronous exception, before architectural entry.
     Aarch64Exception {

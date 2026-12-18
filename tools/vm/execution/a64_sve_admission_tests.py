@@ -26,7 +26,7 @@ def encoding():
 
 class PrimaryAdmission(unittest.TestCase):
     def test_rust_feature_positions_match_every_primary_feature_parameter(self):
-        source = (ROOT / 'src/isa/arm/common/features.rs').read_text()
+        source = (ROOT / 'crates/isa/arm/model/src/common/features.rs').read_text()
         flags = {name: int(bit) for name, bit in
                  re.findall(r'const (\w+) = 1 << (\d+);', source)}
         self.assertEqual(len(set(flags.values())), len(flags))

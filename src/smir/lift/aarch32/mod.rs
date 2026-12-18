@@ -32,12 +32,6 @@
 
 use std::collections::HashSet;
 
-use crate::config::Aarch32Isa;
-use crate::isa::arm::ExecutionState;
-use crate::isa::arm::decoder::{
-    Aarch32Decoder, AddressingMode, Condition as ArmCondition, DecodedInsn, Decoder, MemOffset,
-    MemOperand, Mnemonic, Operand, ShiftType,
-};
 use crate::smir::ir::flags::FlagUpdate;
 use crate::smir::ir::memory::MemoryError;
 use crate::smir::ir::ops::{ArmDpRegShiftKind, OpKind, SmirOp};
@@ -51,6 +45,12 @@ use crate::smir::ir::{
 use crate::smir::lift::aarch64::Aarch64Lifter;
 use crate::smir::lift::{
     ControlFlow, LiftContext, LiftError, LiftResult, MemoryReader, SmirLifter,
+};
+use rax_core::guest::Aarch32Isa;
+use rax_model_arm::ExecutionState;
+use rax_model_arm::decoder::{
+    Aarch32Decoder, AddressingMode, Condition as ArmCondition, DecodedInsn, Decoder, MemOffset,
+    MemOperand, Mnemonic, Operand, ShiftType,
 };
 
 mod armv5;
@@ -187,7 +187,7 @@ impl Aarch32Lifter {
         pc: GuestAddr,
         ops: &mut Vec<SmirOp>,
     ) -> Result<bool, LiftError> {
-        if insn.state != crate::isa::arm::ExecutionState::Aarch32
+        if insn.state != rax_model_arm::ExecutionState::Aarch32
             || (insn.raw >> 25) & 0x7 != 0
             || (insn.raw >> 4) & 1 == 0
             || (insn.raw >> 7) & 1 != 0

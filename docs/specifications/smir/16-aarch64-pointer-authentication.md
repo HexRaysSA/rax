@@ -48,7 +48,7 @@ that does not advertise a wider architectural translation capability.
 
 | Plane | Implemented contract | Principal source |
 |---|---|---|
-| Shared decode | All explicit/HINT forms; SP modifiers; distinct authenticated loads; reserved-field checks | `src/isa/arm/decoder/aarch64/pauth.rs` |
+| Shared decode | All explicit/HINT forms; SP modifiers; distinct authenticated loads; reserved-field checks | `crates/isa/arm/model/src/decoder/aarch64/pauth.rs` |
 | Direct execution | Keyed signing/authentication, stripping, MAC, branches, loads and exception return | `src/isa/arm/aarch64/cpu/pauth.rs`, `pauth_execution.rs` |
 | State and permissions | Five keys, feature/profile selection, SCTLR/HCR/SCR use and key-access controls, BTYPE and complete modeled PSTATE | `pauth_state.rs`, `cpu/state.rs`, `cpu/entry.rs` |
 | SMIR lift | Feature-bound typed ArmPauth with Begin/Commit instruction boundaries | `src/smir/lift/aarch64/pauth.rs` |

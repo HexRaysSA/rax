@@ -35,9 +35,9 @@
 
 pub mod aarch32;
 pub mod aarch64;
-pub mod common;
 pub mod cortex_m;
-pub mod decoder;
+
+pub use rax_model_arm::{common, decoder};
 
 // Compatibility aliases for the pre-grouping ARM module paths.
 pub use aarch32::{cp15, cpu as execution, instructions, mmu_v5, mmu_v6, profile, tcm, vfp};

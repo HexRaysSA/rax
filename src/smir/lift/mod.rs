@@ -210,7 +210,7 @@ pub struct LiftContext {
     /// Explicit AArch64 execution features. `None` retains conservative legacy
     /// lifting and rejects PAuth. `Some` emits checked instruction boundaries;
     /// execution requires matching full system state, keys and controls.
-    pub aarch64_features: Option<crate::isa::arm::common::features::ArmFeatures>,
+    pub aarch64_features: Option<rax_model_arm::common::features::ArmFeatures>,
     /// Source architecture
     pub arch: SourceArch,
     /// Virtual register allocator

@@ -5,6 +5,7 @@ members = [
     "crates/contracts",
     "crates/core",
     "crates/devices",
+    "crates/isa/arm/model",
     "crates/isa/ebpf",
     "crates/isa/ebpf/model",
     "crates/isa/hexagon/model",
@@ -17,6 +18,7 @@ default-members = [
     "crates/contracts",
     "crates/core",
     "crates/devices",
+    "crates/isa/arm/model",
     "crates/isa/ebpf",
     "crates/isa/ebpf/model",
     "crates/isa/hexagon/model",
@@ -43,11 +45,13 @@ rax-core = { path = "crates/core", default-features = false }
 rax-devices = { path = "crates/devices", default-features = false }
 rax-isa-ebpf = { path = "crates/isa/ebpf", default-features = false }
 rax-memory = { path = "crates/memory", default-features = false }
+rax-model-arm = { path = "crates/isa/arm/model", default-features = false }
 rax-model-ebpf = { path = "crates/isa/ebpf/model", default-features = false }
 rax-model-hexagon = { path = "crates/isa/hexagon/model", default-features = false }
 rax-model-riscv = { path = "crates/isa/riscv/model", default-features = false }
 rax-state = { path = "crates/state", default-features = false }
 
+bitflags = "2.6"
 clap = { version = "4.5.53", features = ["derive"] }
 kvm-ioctls = "0.25.1"
 libc = "0.2"
@@ -367,6 +371,7 @@ rax-core = { workspace = true, features = ["cli"] }
 rax-devices.workspace = true
 rax-isa-ebpf.workspace = true
 rax-memory.workspace = true
+rax-model-arm = { workspace = true, features = ["cli"] }
 rax-model-ebpf.workspace = true
 rax-model-hexagon.workspace = true
 rax-model-riscv.workspace = true
@@ -381,7 +386,7 @@ uklad.workspace = true
 zstd = "0.14"
 thiserror.workspace = true
 toml = "1.1"
-bitflags = "2.6"
+bitflags.workspace = true
 tracing.workspace = true
 tracing-subscriber = { version = "0.3.19", features = ["env-filter"] }
 # `default-features = false` drops vm-memory's `rawfd` default feature, which
