@@ -269,7 +269,7 @@ fn run_kvm(
     init: &Registers,
     scratch_init: &[u8; 64],
 ) -> Result<Option<FinalState>, String> {
-    use kvm_bindings::{kvm_segment, kvm_userspace_memory_region};
+    use kvm_bindings::{KVM_MAX_CPUID_ENTRIES, kvm_segment, kvm_userspace_memory_region};
     use kvm_ioctls::Kvm;
 
     let kvm = match Kvm::new() {
@@ -305,6 +305,13 @@ fn run_kvm(
         Ok(v) => v,
         Err(_) => return Ok(None),
     };
+
+    // KVM validates long-mode control registers against the vCPU CPUID.
+    let supported_cpuid = kvm
+        .get_supported_cpuid(KVM_MAX_CPUID_ENTRIES)
+        .map_err(|e| format!("kvm get_supported_cpuid: {e:?}"))?;
+    vcpu.set_cpuid2(&supported_cpuid)
+        .map_err(|e| format!("kvm set_cpuid2: {e:?}"))?;
 
     let our_sregs = base_sregs();
     let mut sregs = vcpu
@@ -5008,16 +5015,14 @@ fn smir_native_m0_add() {
     );
 }
 
-// #163: a guest block that overwrites RBP must NOT be able to pivot the host
-// stack. The native lowerer now rejects guest RBP destinations before emitting
-// code so the epilogue can never consume a guest-controlled frame pointer.
+// #163: guest RBP is state-backed and must leave the host frame intact.
 #[test]
-fn smir_native_rbp_clobber_is_rejected() {
+fn smir_native_rbp_write_preserves_host_frame() {
     use rax::smir::ir::ops::OpKind;
     use rax::smir::ir::types::{ArchReg, FunctionId, OpWidth, SrcOperand, VReg, X86Reg};
     use rax::smir::ir::{FunctionBuilder, Terminator};
+    use rax::smir::lower::SmirLowerer;
     use rax::smir::lower::x86_64::X86_64Lowerer;
-    use rax::smir::lower::{LowerError, SmirLowerer};
 
     let rax = VReg::Arch(ArchReg::X86(X86Reg::Rax));
     let rbp = VReg::Arch(ArchReg::X86(X86Reg::Rbp));
@@ -5044,13 +5049,23 @@ fn smir_native_rbp_clobber_is_rejected() {
     let func = b.finish();
 
     let mut l = X86_64Lowerer::new();
-    let err = l
-        .lower_function(&func)
-        .expect_err("guest RBP destination must be rejected");
-    assert!(
-        matches!(err, LowerError::InvalidRegister(ref reg) if reg.contains("Rbp")),
-        "guest RBP destination must be rejected before native code emission, got {err:?}"
-    );
+    let res = l.lower_function(&func).unwrap();
+    assert!(res.relocations.is_empty());
+    let code = l.finalize().unwrap();
+    assert!(!code.is_empty());
+    #[cfg(feature = "smir-jit")]
+    {
+        // Use the runtime ABI with its full register backing store.
+        use rax::smir::lower::runtime::{ExecMem, GuestRegs};
+        let mem = ExecMem::new(&code).unwrap();
+        let mut regs = GuestRegs::default();
+        regs.rflags = 2;
+        regs.gpr[4] = STACK_ADDR;
+        mem.run(res.entry_offset, &mut regs);
+        assert_eq!(regs.gpr[0], 0x1234_5678);
+        assert_eq!(regs.gpr[5], 0xdead_beef);
+        assert_eq!(regs.gpr[4], STACK_ADDR);
+    }
 }
 
 // run_smir_native: lift x86 -> SMIR -> LOWER to native -> execute via ExecMem

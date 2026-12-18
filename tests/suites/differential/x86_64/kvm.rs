@@ -90,6 +90,7 @@ struct FinalState {
     scratch: [u8; 64],
     /// Ordered stream of port-output exits: (port, little-endian payload bytes).
     io_out: Vec<(u16, Vec<u8>)>,
+    mmio_reads: Vec<(u64, usize)>,
 }
 
 /// Observable, architecturally-defined RFLAGS status bits.
@@ -307,6 +308,7 @@ fn run_interpreter_with_sregs(
         regs: final_regs,
         scratch,
         io_out,
+        mmio_reads: Vec::new(),
     })
 }
 
@@ -494,6 +496,7 @@ fn run_kvm_with_sregs(
     }
 
     // --- run to HLT, bounded ---
+    let mut mmio_reads = Vec::new();
     let mut io_out = Vec::new();
     let mut iters = 0u64;
     loop {
@@ -511,7 +514,8 @@ fn run_kvm_with_sregs(
             kvm_ioctls::VcpuExit::IoOut(port, data) => {
                 io_out.push((port, data.to_vec()));
             }
-            kvm_ioctls::VcpuExit::MmioRead(_, data) => {
+            kvm_ioctls::VcpuExit::MmioRead(addr, data) => {
+                mmio_reads.push((addr, data.len()));
                 for b in data.iter_mut() {
                     *b = 0;
                 }
@@ -566,6 +570,7 @@ fn run_kvm_with_sregs(
         xmm,
         scratch,
         io_out,
+        mmio_reads,
     }))
 }
 
@@ -3080,19 +3085,39 @@ fn cmovcc_all_conditions() {
 }
 
 #[test]
-fn cmovcc_false_memory_source_not_read() {
+fn cmovcc_false_memory_source_is_read() {
+    let code = with_hlt(vec![
+        0x39, 0xC0, // cmp eax, eax -> ZF=1
+        0x48, 0x0F, 0x45, 0x06, // cmovne rax, qword [rsi]
+    ]);
     let mut r = regs();
     r.rax = 0x1122_3344_5566_7788;
-    r.rsi = MEM_SIZE as u64 + 0x1000;
+    r.rsi = DATA_ADDR;
+    let Some((interp, kvm)) = run_both(&code, r.clone(), zero_scratch()) else {
+        return;
+    };
+    assert_match("cmovne_false", &code, &interp, &kvm, CompareOpts::default());
+    assert_eq!(interp.regs.rax, r.rax);
 
-    check(
-        "cmovcc_false_memory_source_not_read",
-        &with_hlt(vec![
-            0x39, 0xC0, // cmp eax, eax -> ZF=1
-            0x48, 0x0F, 0x45, 0x06, // cmovne rax, qword [rsi]
-        ]),
-        r,
+    // Intel SDM CMOVcc fetches the source before testing the condition.
+    // Outside RAM this is a guest access error for the interpreter and MMIO for KVM.
+    r.rsi = MEM_SIZE as u64 + 0x1000;
+    let sregs = base_sregs();
+    let err = run_interpreter_with_sregs(&code, &r, &zero_scratch(), &sregs)
+        .err()
+        .expect("unmapped CMOV source");
+    assert!(
+        err.contains(&format!(
+            "address: {}, size: 8, access: Read, kind: Unmapped",
+            r.rsi
+        )),
+        "{err}"
     );
+    let kvm = run_kvm_with_sregs(&code, &r, &zero_scratch(), &sregs)
+        .unwrap()
+        .unwrap();
+    assert_eq!(kvm.mmio_reads, [(r.rsi, 8)]);
+    assert_eq!(kvm.regs.rax, r.rax);
 }
 
 #[test]
@@ -18381,22 +18406,18 @@ fn flag_std_rep_stosb_then_cld() {
     );
 }
 
-#[ignore = "ARCHITECTURALLY UNDEFINED, divergence expected: BSWAP with a 16-bit \
-operand (66 0F C8) is explicitly 'undefined' per the Intel SDM. Observed: KVM \
-(this Intel host) zeroes the swapped low 16 bits -> ax becomes 0x0000 \
-(rax=0x1122334455660000), whereas the interpreter leaves the 16-bit value \
-unchanged (rax=0x1122334455667788). Both are defensible for an undefined \
-encoding, so this is NOT a correctness bug; it is kept (ignored) to document the \
-behavioral difference the task asked us to compare."]
 #[test]
 fn bswap_r16_undefined_compare() {
-    // BSWAP on a 16-bit register (66 0F C8) is documented as UNDEFINED behavior;
-    // KVM zeroes the low 16 bits while the interpreter preserves them (see the
-    // #[ignore] note above). Comparison is intentionally disabled.
     let mut r = regs();
-    r.rax = 0x1122_3344_5566_7788; // ax = 0x7788
-    // 66 0F C8  bswap ax
-    check("bswap_r16", &with_hlt(vec![0x66, 0x0F, 0xC8]), r);
+    r.rax = 0x1122_3344_5566_7788;
+    let code = with_hlt(vec![0x66, 0x0F, 0xC8]);
+    let Some((mut interp, mut kvm)) = run_both(&code, r, zero_scratch()) else {
+        return;
+    };
+    // Intel SDM BSWAP leaves the 16-bit destination undefined.
+    interp.regs.rax &= !0xffff;
+    kvm.regs.rax &= !0xffff;
+    assert_match("bswap_r16", &code, &interp, &kvm, CompareOpts::default());
 }
 
 // ---------------------------------------------------------------------------
@@ -26205,11 +26226,21 @@ fn mmx_emms_marks_x87_tags_empty() {
     code.extend_from_slice(&[0x0F, 0x77]); // emms
     code.extend_from_slice(&[0xD9, 0xB7]); // fnstenv [rdi+0x100]
     code.extend_from_slice(&FPU_ENV_OFF.to_le_bytes());
-    code.extend_from_slice(&[0x66, 0x8B, 0x87]); // mov ax, word [rdi+0x104]
-    code.extend_from_slice(&(FPU_ENV_OFF + 4).to_le_bytes());
+    code.extend_from_slice(&[0x66, 0x8B, 0x87]); // mov ax, tag word [rdi+0x108]
+    code.extend_from_slice(&(FPU_ENV_OFF + 8).to_le_bytes());
     code.extend_from_slice(&[0x66, 0x89, 0x47, 0x20]); // mov word [rdi+0x20], ax
     code.push(HLT);
-    check_mem("mmx_emms_x87_empty_tags", &code, regs(), s, 0);
+    let mut expected = s;
+    expected[32..34].copy_from_slice(&0xffff_u16.to_le_bytes());
+    check_scratch_expected_with_sregs(
+        "mmx_emms_x87_empty_tags",
+        &code,
+        regs(),
+        s,
+        expected,
+        0,
+        &base_sregs(),
+    );
 }
 
 #[test]
