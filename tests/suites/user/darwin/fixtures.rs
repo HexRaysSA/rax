@@ -737,13 +737,34 @@ fn ptrace_kill_xstatus(arch: &str) {
         return;
     }
     let program = build_as("ptrace_sigexc_kill", arch, "ptrace_kill_xstatus");
-    compare(
-        "ptrace_kill_xstatus",
-        &program,
-        arch,
-        &["status"],
-        &[],
-        None,
+    let args = &["status"];
+    let reference = native(&program, arch, args, &[], None);
+    let (got, diag) = emulated(&program, arch, args, &[], None);
+    // PT_KILL posts SIGKILL while the software exception reply is held.
+    // These are two separate snapshots. On macOS 27.0.1 the later sysctl
+    // can already report SIGKILL. RAX retains SIGUSR1 until the reply.
+    let transcript = |sysctl_status: &str| {
+        format!(
+            "exception type=5 count=2 code=65539 signal=30\n\
+         stop=1 signal=30\n\
+         kill=0\n\
+         info=136 stat=2 xstatus=1e sysctl=0 stat=2 xstatus={sysctl_status}\n\
+         pending=1\n\
+         signal 9\n"
+        )
+    };
+    let pending = transcript("1e");
+    assert_eq!(reference.status, Some(0), "{arch}: {reference:?}");
+    assert!(
+        reference.stdout == pending.as_bytes() || reference.stdout == transcript("9").as_bytes(),
+        "{arch} unexpected native PT_KILL sequence: {}",
+        String::from_utf8_lossy(&reference.stdout)
+    );
+    assert_eq!(got.status, Some(0), "{arch}: {diag}");
+    assert_eq!(
+        String::from_utf8_lossy(&got.stdout),
+        pending,
+        "{arch}: {diag}"
     );
 }
 

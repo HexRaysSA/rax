@@ -5,8 +5,10 @@
 //! arm64e, or x86_64 target
 //! with the SDK's `clang`, run natively (x86_64 through Rosetta), and run
 //! under `rax-user` against the host's `dyld` and shared cache; standard
-//! output and exit status must match byte for byte. The same holds for a
-//! set of system programs. Elsewhere the comparisons have no oracle and
+//! output and exit status normally match byte for byte. The PT_KILL status
+//! fixture checks two observed native signal snapshots and one exact guest
+//! transcript. System programs also use byte-for-byte comparisons.
+//! Elsewhere the comparisons have no oracle and
 //! report themselves skipped.
 //!
 //! - `fixtures`: the C fixtures.
