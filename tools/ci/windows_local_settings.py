@@ -131,7 +131,7 @@ def main():
         architectures.insert(0, ("arm64", "ARM64", 0xAA64, 8))
     # A cold Rust build can outlive the captured registry state. Prepare the
     # exact test image before sampling the live subject, then compare promptly.
-    native.run(["cargo", "test", "--locked", "--no-default-features", "--lib", "--no-run"],
+    native.run(["cargo", "test", "--locked", "-p", "rax", "--no-default-features", "--lib", "--no-run"],
                ROOT, env, output / "replay-build.log")
     records = []
     for label, arch, machine, width in architectures:
@@ -175,7 +175,7 @@ def main():
     env["RAX_LOCAL_SETTINGS_CORPUS"] = str(corpus)
     log = output / "replay.log"
     try:
-        native.run(["cargo", "test", "--locked", "--no-default-features", "--lib",
+        native.run(["cargo", "test", "--locked", "-p", "rax", "--no-default-features", "--lib",
                     "local_settings", "--", "--test-threads=1", "--nocapture"], ROOT, env, log)
         native.require_tests(log, 12)
     finally:

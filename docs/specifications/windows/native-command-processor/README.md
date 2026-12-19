@@ -100,8 +100,8 @@ Verify the exact LF-normalized producers on any supported host:
 
 ```sh
 python tools/ci/windows_command_processor.py --verify-corpus
-cargo test --locked --no-default-features --lib services_tests::registry_tests::command_processor:: -- --test-threads=1
-cargo test --locked --no-default-features --lib registry::command_processor::tests:: -- --test-threads=1
+cargo test --locked -p rax --no-default-features --lib services_tests::registry_tests::command_processor:: -- --test-threads=1
+cargo test --locked -p rax --no-default-features --lib registry::command_processor::tests:: -- --test-threads=1
 ```
 
 On native Windows with CMake, MSVC, Python and Rust available:

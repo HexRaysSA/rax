@@ -160,7 +160,7 @@ def main():
     native = importlib.util.module_from_spec(spec)
     spec.loader.exec_module(native)
     hashes = {name: sha((SOURCE.parent / name).read_bytes()) for name in normalized}
-    native.run(["cargo", "test", "--locked", "--no-default-features", "--lib", "--no-run"],
+    native.run(["cargo", "test", "--locked", "-p", "rax", "--no-default-features", "--lib", "--no-run"],
                ROOT, env, output / "replay-build.log")
     require(platform.machine().lower() in ("amd64", "x86_64", "arm64", "aarch64"),
             "native controls require a 64-bit Windows host")
@@ -168,7 +168,7 @@ def main():
     if platform.machine().lower() in ("arm64", "aarch64"):
         architectures.insert(0, ("arm64", "ARM64"))
     records = []
-    native.run(["cargo", "test", "--locked", "--no-default-features", "--lib",
+    native.run(["cargo", "test", "--locked", "-p", "rax", "--no-default-features", "--lib",
                 "code_integrity_policies", "--", "--test-threads=1"],
                ROOT, env, output / "retained-replay.log")
     retained = re.findall(r"test result: ok\. (\d+) passed; (\d+) failed; (\d+) ignored;",
@@ -247,7 +247,7 @@ def main():
     env["RAX_CODE_INTEGRITY_POLICIES_CORPUS"] = str(output)
     log = output / "replay.log"
     try:
-        native.run(["cargo", "test", "--locked", "--no-default-features", "--lib",
+        native.run(["cargo", "test", "--locked", "-p", "rax", "--no-default-features", "--lib",
                     "code_integrity_policies", "--", "--test-threads=1", "--nocapture"],
                    ROOT, env, log)
         summaries = re.findall(r"test result: ok\. (\d+) passed; (\d+) failed; (\d+) ignored;",

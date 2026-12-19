@@ -401,4 +401,10 @@ The same build also passed the existing three-PE AArch64 continuation
 case. The restored VM runs its pending PSCI start/stop through the
 coordinator, leaves the stopped PE parked, and obtains the expected
 register marker from the newly started secondary.
+
+The current three-PE regression selects deterministic scheduling on the
+restored VM. Its boot PE counts down to SYSTEM_OFF, so the secondary needs
+a turn before that countdown expires. Host thread scheduling provides no
+such ordering guarantee.
+
 [Software AArch64 cluster results](aarch64-cluster.md)

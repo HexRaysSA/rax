@@ -63,7 +63,10 @@ Experimental build-only wasm: wasm32-wasip2 and wasm32-unknown-unknown.
 
 ## Design notes
 
-The default workspace test set includes the engine libraries. The Windows
+The default workspace test set includes the engine libraries. Windows native
+probe scripts select `cargo test -p rax --lib` so their test counts come from
+one binary. Other workspace libraries can report zero matching tests for
+the same filter. The Windows
 owning-library lane tests internal crates separately from `rax` to keep the
 process-library receipt bound to a single binary. The thread sanitizer selects
 `sync::` in the core package and `atomic_ram::` and `code_pages::` in the

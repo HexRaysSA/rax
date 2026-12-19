@@ -141,7 +141,7 @@ def main():
     native = importlib.util.module_from_spec(spec)
     spec.loader.exec_module(native)
     hashes = {name: sha((SOURCE.parent / name).read_bytes()) for name in normalized}
-    native.run(["cargo", "test", "--locked", "--no-default-features", "--lib", "--no-run"],
+    native.run(["cargo", "test", "--locked", "-p", "rax", "--no-default-features", "--lib", "--no-run"],
                ROOT, env, output / "replay-build.log")
     architectures = [("x64", "x64"), ("x86", "Win32")]
     if platform.machine().lower() in ("arm64", "aarch64"):
@@ -213,7 +213,7 @@ def main():
     env["RAX_OPEN_EVENT_CORPUS"] = str(corpus)
     log = output / "replay.log"
     try:
-        native.run(["cargo", "test", "--locked", "--no-default-features", "--lib",
+        native.run(["cargo", "test", "--locked", "-p", "rax", "--no-default-features", "--lib",
                     "native_open_event_", "--", "--test-threads=1", "--nocapture"],
                    ROOT, env, log)
         summaries = re.findall(r"test result: ok\. (\d+) passed; (\d+) failed; (\d+) ignored;",

@@ -14,7 +14,7 @@ observation hashes on Windows, macOS or Linux:
 
 ```text
 python tools/ci/windows_open_event.py --verify-corpus
-cargo test --locked --no-default-features --lib native_open_event_ -- --test-threads=1
+cargo test --locked -p rax --no-default-features --lib native_open_event_ -- --test-threads=1
 ```
 
 The verifier reports two producer inputs, three process ABIs and 1,521 native

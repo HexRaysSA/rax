@@ -68,8 +68,8 @@ prior evidence is preserved.
 Portable retained replay and snapshot model checks use:
 
 ```sh
-cargo test --locked --no-default-features --lib services_tests::registry_tests::machine_hive::
-cargo test --locked --no-default-features --lib user::windows::registry::machine_hive::tests::
+cargo test --locked -p rax --no-default-features --lib services_tests::registry_tests::machine_hive::
+cargo test --locked -p rax --no-default-features --lib user::windows::registry::machine_hive::tests::
 ```
 
 The complete library binary, C API suite, all-target check and native Windows

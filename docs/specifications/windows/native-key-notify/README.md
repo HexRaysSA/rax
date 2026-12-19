@@ -103,7 +103,7 @@ ABIs, seven ABI reports and 3,472 observations. Replay them through the guest NT
 dispatcher:
 
 ```console
-cargo test --locked --no-default-features --lib registry_tests::key_notify:: -- --test-threads=1 --nocapture
+cargo test --locked -p rax --no-default-features --lib registry_tests::key_notify:: -- --test-threads=1 --nocapture
 ```
 
 On Windows with CMake, Visual Studio, Rust and Python available, capture fresh

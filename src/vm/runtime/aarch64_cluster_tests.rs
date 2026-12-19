@@ -1007,6 +1007,10 @@ fn retained_psci_requests_restore_and_run_the_right_secondaries() {
         let mut target = Fixture::new(3);
         target.vm.restore_snapshot_bundle(&bundle).unwrap();
         assert_eq!(target.vm.vm.take_cpu_power_requests().unwrap(), pending);
+        // The BSP countdown bounds the test only under round-robin scheduling.
+        // Parallel host workers can run the BSP to SYSTEM_OFF before CPU2's
+        // first slice, even when the pending CPU_ON was restored correctly.
+        target.vm.threading_mode = crate::config::ThreadingMode::Deterministic;
         target.vm.run().unwrap();
         assert_eq!(target.vm.coordinator.online, [true, false, true]);
         assert!(target.vm.vm.take_cpu_power_requests().unwrap().is_empty());

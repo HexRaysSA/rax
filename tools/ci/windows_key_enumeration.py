@@ -198,7 +198,7 @@ def main():
     env["RAX_KEY_ENUMERATION_CORPUS"] = str(corpus_path)
     log = output / "guest-replay.log"
     try:
-        run(["cargo", "test", "--locked", "--no-default-features", "--lib",
+        run(["cargo", "test", "--locked", "-p", "rax", "--no-default-features", "--lib",
              "registry_tests::key_enumeration::", "--", "--test-threads=1", "--nocapture"],
             root, env, log)
         require_tests(log, 6)

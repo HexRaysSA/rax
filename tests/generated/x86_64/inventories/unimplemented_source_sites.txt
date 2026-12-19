@@ -14,7 +14,7 @@
 # valid-gap-needs-diff Valid instruction-family gap still needing differential work.
 #
 # Keep this sorted by path, then source fragment.
-src/isa/x86_64/cpu_context.rs|1|non-instruction|unsupported APIC_BASE state
+src/isa/x86_64/cpu/checkpoint/mod.rs|1|non-instruction|unsupported APIC_BASE state
 src/isa/x86_64/inspection.rs|1|non-instruction|unsupported HVF guest paging mode
 src/isa/x86_64/inspection.rs|1|non-instruction|unsupported HVF physical-address width
 src/isa/x86_64/inspection.rs|1|non-instruction|unsupported legacy PTE PAT bit during inspection

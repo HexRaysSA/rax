@@ -231,7 +231,7 @@ def main():
             ("native-acquisition", "registry::installed::command_processor::tests::", 3),
         ]:
             log = output / (name + ".log")
-            run(["cargo", "test", "--locked", "--no-default-features", "--lib", selection,
+            run(["cargo", "test", "--locked", "-p", "rax", "--no-default-features", "--lib", selection,
                  "--", "--test-threads=1", "--nocapture"], root, env, log)
             require_tests(log, minimum)
     finally:

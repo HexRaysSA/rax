@@ -62,7 +62,7 @@ command = "unknown"
 
 [corpora.x86_64_unimplemented_source_sites]
 output = "tests/generated/x86_64/inventories/unimplemented_source_sites.txt"
-sha256 = "ca96c12533aaf047b51f140d40907532dc181d2c100f73e654dea53728a3fd49"
+sha256 = "d24b3f9da3e9bc3d0ca6933803e7840292f05f2ac46984d459acb7cb124b3da9"
 generator = "unknown"
 generator_revision = "unknown"
 inputs = "src/isa/x86_64 and src/smir/lift/x86_64; exact scan command unknown"

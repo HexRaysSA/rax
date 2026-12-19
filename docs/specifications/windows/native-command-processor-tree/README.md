@@ -66,7 +66,7 @@ snapshot and creator SID through `RAX_COMMAND_TREE_CORPUS`.
 
 ```sh
 python tools/ci/windows_command_processor.py --verify-corpus
-cargo test --locked --no-default-features --lib command_processor -- --test-threads=1 --nocapture
+cargo test --locked -p rax --no-default-features --lib command_processor -- --test-threads=1 --nocapture
 ```
 
 On native Windows with CMake, MSVC, Python and Rust available:

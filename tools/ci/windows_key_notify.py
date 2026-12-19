@@ -155,7 +155,7 @@ def main():
         return 0
     env["RAX_KEY_NOTIFY_CORPUS"] = str(path)
     log = output / "guest-replay.log"
-    run(["cargo", "test", "--locked", "--no-default-features", "--lib",
+    run(["cargo", "test", "--locked", "-p", "rax", "--no-default-features", "--lib",
          "registry_tests::key_notify::", "--", "--test-threads=1", "--nocapture"], root, env, log)
     require_tests(log, 10)
     print(json.dumps({"native_process_abis": len(architectures),

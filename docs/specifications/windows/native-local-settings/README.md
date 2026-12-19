@@ -107,7 +107,7 @@ subject from unrelated startup roots. Run it under the same creator as the
 fresh corpus with `RAX_LOCAL_SETTINGS_CORPUS` set:
 
 ```sh
-cargo test --locked --no-default-features --lib installed_local_settings_subject_matches_native_without_unrelated_startup_roots -- --test-threads=1 --nocapture
+cargo test --locked -p rax --no-default-features --lib installed_local_settings_subject_matches_native_without_unrelated_startup_roots -- --test-threads=1 --nocapture
 ```
 
 Expected result is one passed test. This does not replace the whole-startup
