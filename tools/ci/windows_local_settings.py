@@ -133,7 +133,7 @@ def main():
     # exact test image before sampling the live subject, then compare promptly.
     native.run(["cargo", "test", "--locked", "-p", "rax", "--no-default-features", "--lib", "--no-run"],
                ROOT, env, output / "replay-build.log")
-    records = []
+    probes = []
     for label, arch, machine, width in architectures:
         build = output / ("build-" + label)
         native.run(["cmake", "-S", str(SOURCE), "-B", str(build), "-A", arch],
@@ -149,19 +149,27 @@ def main():
         pe = struct.unpack_from("<I", raw, 0x3C)[0]
         require(pe <= len(raw) - 24 and raw[pe:pe + 4] == b"PE\0\0" and
                 struct.unpack_from("<H", raw, pe + 4)[0] == machine, "native PE machine")
-        result = subprocess.run([str(image)], cwd=build, env=env, stdin=subprocess.DEVNULL,
-                                capture_output=True)
+        probes.append((label, width, build, image, {
+            "machine": machine, "bytes": len(raw), "sha256": sha(raw)}))
+
+    # The per-user registry can change while CMake configures another ABI.
+    # Run every observer back-to-back, before validation or build cleanup.
+    captures = [
+        subprocess.run([str(image)], cwd=build, env=env, stdin=subprocess.DEVNULL,
+                       capture_output=True)
+        for _, _, build, image, _ in probes
+    ]
+    records = []
+    for (label, width, _, image, identity), result in zip(probes, captures):
         (output / (label + ".json")).write_bytes(result.stdout)
         (output / (label + ".stderr")).write_bytes(result.stderr)
         require(result.returncode == 0, f"native {label} observer failed: {result.returncode}")
         snapshot = json.loads(result.stdout)
         validate(snapshot, width)
-        require(sha(image.read_bytes()) == sha(raw), "native image changed")
+        require(sha(image.read_bytes()) == identity["sha256"], "native image changed")
         records.append({"architecture": label, "snapshot": snapshot,
-                        "image": {"machine": machine, "bytes": len(raw), "sha256": sha(raw)},
+                        "image": identity,
                         "stdout_sha256": sha(result.stdout)})
-        require(build.resolve().is_relative_to(output), "native cleanup containment")
-        shutil.rmtree(build)
     require(all(sha((SPECIFICATIONS / n).read_bytes()) == h for n, h in raw_hashes.items()),
             "native producer inputs changed")
     require(len({r["snapshot"]["sha256"] for r in records}) == 1,
@@ -181,6 +189,9 @@ def main():
     finally:
         if log.exists():
             print(log.read_text(encoding="utf-8", errors="replace"), flush=True)
+    for _, _, build, _, _ in probes:
+        require(build.resolve().is_relative_to(output), "native cleanup containment")
+        shutil.rmtree(build)
     shutil.rmtree(temporary)
     print(json.dumps({"corpus": str(corpus), "reports": len(records),
                       "sha256": sha(corpus.read_bytes())}), flush=True)

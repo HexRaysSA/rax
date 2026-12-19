@@ -81,8 +81,10 @@ Existing output is preserved; use `--output target/<new-name>` for another
 campaign. A missing root is an explicitly compared native absence, with no
 invented contents. Access failures or inconsistent snapshots fail the command.
 
-The helper prepares the Rust test binary before capturing the live registry;
-a cold compile therefore cannot make the reference stale before comparison.
+The helper builds the Rust test binary and all native observers before
+sampling the live registry. It runs the observers back-to-back, verifies each
+image against its own pre-capture hash, and defers build cleanup until after
+Rust replay. Any change in the snapshot digest still fails the comparison.
 `RAX_LOCAL_SETTINGS_CORPUS` identifies that immediate comparison's reference.
 Run a long full-library suite in its ordinary environment without that variable,
 then run the helper again for a fresh native comparison. A retained corpus
