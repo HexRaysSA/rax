@@ -71,7 +71,7 @@ static thread_t main_thread(task_t task, uint64_t main_id) {
   vm_deallocate(mach_task_self(), (vm_address_t)threads, count * sizeof *threads);
   return main;
 }
-static int parked(task_t task, thread_t thread, int holds) {
+static int parked(task_t task, thread_t thread, int holds, int state_written) {
   uint64_t deadline = now_ns() + 60000000000ULL;
   do {
     task_basic_info_data_t task_info_data;
@@ -90,8 +90,13 @@ static int parked(task_t task, thread_t thread, int holds) {
         n = ARM_THREAD_STATE64_COUNT;
         if (thread_get_state(thread, ARM_THREAD_STATE64, (thread_state_t)&entered, &n))
           return 0;
-        if (arm_thread_state64_get_pc(entered) != (uintptr_t)arm_step_after ||
-            entered.__x[16] != 3) {
+        uintptr_t pc = (uintptr_t)arm_step_after;
+#ifdef STEP_READ_PC
+        if (state_written)
+          pc += 4;
+#endif
+        if (arm_thread_state64_get_pc(entered) != pc || entered.__x[16] != 3 ||
+            (state_written && entered.__x[19] != 0x3456)) {
           usleep(1000);
           continue;
         }
@@ -157,7 +162,7 @@ int main(void) {
   if (task_for_pid(mach_task_self(), child, &task))
     goto fail;
   thread_t thread = main_thread(task, atomic_load_explicit(&s->main_id, memory_order_acquire));
-  if (thread == MACH_PORT_NULL || !parked(task, thread, 1))
+  if (thread == MACH_PORT_NULL || !parked(task, thread, 1, 0))
     goto fail;
   mach_port_t port = MACH_PORT_NULL;
   exception_mask_t mask = EXC_MASK_BREAKPOINT;
@@ -203,7 +208,7 @@ int main(void) {
     mach_msg_trailer_t trailer;
   } message = {0};
 #if defined(STEP_READ) && !defined(STEP_READ_READY)
-  if (!parked(task, thread, 0))
+  if (!parked(task, thread, 0, 0))
     goto fail;
   printf("read-entered=1\n");
   kern_return_t deferred = mach_msg(&message.request.Head, MACH_RCV_MSG | MACH_RCV_TIMEOUT,
@@ -225,6 +230,13 @@ int main(void) {
 #endif
   if (thread_set_state(thread, ARM_THREAD_STATE64, (thread_state_t)&pending,
                        ARM_THREAD_STATE64_COUNT))
+    goto fail;
+  // The earlier wait observation predates thread_set_state. Keep the pipe
+  // empty until the edited return state is visible on the waiting reader.
+  if (!parked(task, thread, 0, 1))
+    goto fail;
+  if (mach_msg(&message.request.Head, MACH_RCV_MSG | MACH_RCV_TIMEOUT,
+               0, sizeof message, port, 20, MACH_PORT_NULL) != MACH_RCV_TIMED_OUT)
     goto fail;
   printf("wrote-state=1\n");
 #endif
@@ -272,8 +284,12 @@ int main(void) {
   expected_x20 = 0;
 #endif
   if (arm_thread_state64_get_pc(state) != expected_pc || state.__x[20] != expected_x20 ||
-      state.__x[0] != 1 || exception.__esr != expected_esr)
+      state.__x[0] != 1 || exception.__esr != expected_esr) {
+    printf("read stop: pc delta=%lld x0=%llx expected esr=%08x\n",
+            (long long)(arm_thread_state64_get_pc(state) - expected_pc),
+            (unsigned long long)state.__x[0], expected_esr);
     goto fail;
+  }
 #if defined(STEP_READ_STATE) || defined(STEP_READ_ARGUMENT) || defined(STEP_READ_PC)
   if (state.__x[19] != 0x3456)
     goto fail;

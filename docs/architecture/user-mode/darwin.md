@@ -1095,7 +1095,11 @@ separate ready-data fixture queues the byte before resume and requires the
 fast-return `0xca000022` stop; the proved-blocked fixture requires the following
 instruction's `0xcb000022` stop. State-write variants preserve an unrelated
 `X19` change, replace saved `X0` with an invalid descriptor, or redirect the
-saved user PC past the following MOV. The entered read still completes with
+saved user PC past the following MOV. After writing state the fixture again
+checks the waiting reader, the updated X19, X16 and the selected return PC,
+then requires an empty exception receive before releasing the pipe. This
+checks the post-write state independently of the initial wait. The entered
+read still completes with
 its original arguments and result, returning at the selected user PC.
 
 The earlier WAITING-only barrier did not prove read entry: a controlled
