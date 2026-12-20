@@ -1,6 +1,6 @@
 //! Native current-process callback alignment oracle; no RAX runtime linked.
 #![allow(dead_code)]
-#[path = "../../../../src/user/image/pe/mod.rs"]
+#[path = "../../../../crates/user/core/src/image/pe/mod.rs"]
 mod pe;
 use std::ffi::{c_char, c_void};
 #[link(name = "kernel32")]

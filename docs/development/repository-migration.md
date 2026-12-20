@@ -379,10 +379,15 @@ when lowering an AArch64 instruction slice.
 
 | Former path under `src/` | Current path |
 |---|---|
+| `user/image/{elf,macho,pe}/` | `crates/user/core/src/image/{elf,macho,pe}/` |
 | `user/clock.rs`, `user/clock/darwin.rs` | `crates/user/core/src/clock/{mod,darwin}.rs` |
 | `user/{console,entropy,sched,trace}.rs` | Same filenames in `crates/user/core/src/` |
 | Worker count and guard in `user/linux/syscall/child/fork_server.rs` | `crates/user/core/src/fork.rs` |
 | `ThreadingMode` in `config/kinds.rs` | `crates/core/src/guest.rs` |
+
+PE tests now live under `image/pe/tests/`. The `audit_tests.rs`,
+`hybrid_tests.rs` and `mapped_tests.rs` files became `audit.rs`, `hybrid.rs`
+and `mapped.rs` beside `mod.rs`.
 
 Existing Rust imports remain available. Run `cargo test -p rax-user-core`
 for shared service tests and `cargo test -p rax --test concurrency_user_parallel`

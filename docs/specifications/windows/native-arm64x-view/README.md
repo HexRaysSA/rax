@@ -92,16 +92,21 @@ metadata decoder over real loaded views; they do not validate guest execution
 or an ARM64EC transition.
 
 The producer source is retained byte-for-byte. Its relative module import
-reflects the exact in-tree location used to compile it. To reproduce from a
-checkout, first copy it into that location:
+expects the former PE decoder path. Stage a copy with the current decoder
+under a fresh build directory so the archived producer still resolves it.
+Run these commands from the repository root in PowerShell.
 
-```sh
-mkdir -p .task-evidence/windows-arm64x-view-v1
-cp docs/specifications/windows/native-arm64x-view/native-loaded-view-parser-v1.rs \
-  .task-evidence/windows-arm64x-view-v1/native-loaded-view-parser-v1.rs
+```powershell
+$stage = Join-Path "target" ([guid]::NewGuid().ToString())
+$probe = Join-Path $stage "probes/arm64x"
+$images = Join-Path $stage "src/user/image"
+New-Item -ItemType Directory -Path $probe, $images -Force | Out-Null
+Copy-Item "crates/user/core/src/image/pe" -Destination $images -Recurse
+Copy-Item "docs/specifications/windows/native-arm64x-view/native-loaded-view-parser-v1.rs" -Destination $probe
+$source = Join-Path $probe "native-loaded-view-parser-v1.rs"
 ```
 
-Compile this std-only producer for `aarch64-pc-windows-msvc` and
+Compile `$source` for `aarch64-pc-windows-msvc` and
 `x86_64-pc-windows-msvc` with Rust 1.95.0, keeping linker intermediates, temporary
 files and output under the current checkout's `target/`. Run both executables
 on native Windows ARM64. They print the selected machine, base, image extent,

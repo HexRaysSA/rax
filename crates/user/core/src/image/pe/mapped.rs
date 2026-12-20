@@ -14,7 +14,7 @@ impl PeImage {
     ///
     /// Header and section decoding costs O(S), where S is the section count.
     /// The immutable mapped buffer is retained without copying its contents.
-    pub(crate) fn with_mapped_view(&self, bytes: Arc<[u8]>) -> Result<Self, PeError> {
+    pub fn with_mapped_view(&self, bytes: Arc<[u8]>) -> Result<Self, PeError> {
         let (headers, sections) = decode(&bytes, true)?;
         let source = &self.headers;
         if bytes.len() as u64 != u64::from(headers.size_of_image)

@@ -21,12 +21,11 @@
 //! one or more guest threads, and the personality that services them.
 
 pub(crate) use rax_user_core::entropy;
-pub use rax_user_core::{clock, console, sched, trace};
+pub use rax_user_core::{clock, console, image, sched, trace};
 
 pub mod cpu;
 pub mod darwin;
 pub mod debug;
-pub mod image;
 pub mod linux;
 pub mod mm;
 pub(crate) mod readiness;

@@ -59,6 +59,10 @@ continuations remain requirements of complete same-host process emulation.
 Native ARM64 keeps its original decoder and must retain the actual installed
 CMD comparison. These limits are not a declaration of full process support.
 
+The published controls import the [workspace PE decoder](../../../../crates/user/core/src/image/pe/mod.rs).
+The receipt records the original native source hashes separately from the
+published files. Rebuilding with the current decoder tests the current tree.
+
 The two native controls can be reproduced from an x64 Windows Rust developer
 prompt with Rust 1.95.0 and the Windows SDK/linker available. Keep their output
 inside the current worktree:

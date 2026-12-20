@@ -13,7 +13,7 @@
 //!
 //! Address-space checks that depend on the guest's task size (`BAD_ADDR`,
 //! `p_memsz > TASK_SIZE`, file/page congruence of mappings) belong to the
-//! loader in [`crate::user::image::load`], which knows the guest layout.
+//! Linux personality's loader, which knows the guest layout.
 //!
 //! All offset/size arithmetic is checked: a hostile header can produce an
 //! error but never a panic or an out-of-bounds slice.

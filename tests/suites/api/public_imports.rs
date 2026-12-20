@@ -7,6 +7,16 @@ fn same_type<Legacy: ?Sized + 'static, Canonical: ?Sized + 'static>() {
 }
 
 #[test]
+fn executable_images_preserve_their_public_types() {
+    use rax::user::image::{elf, macho, pe};
+    use rax_user_core::image;
+
+    same_type::<elf::ElfImage<'static>, image::elf::ElfImage<'static>>();
+    same_type::<macho::MachOImage, image::macho::MachOImage>();
+    same_type::<pe::PeImage, image::pe::PeImage>();
+}
+
+#[test]
 fn process_services_keep_their_public_types_and_worker_count() {
     use rax::user::linux::syscall::child::fork_server;
     use rax::user::{clock, console, sched};

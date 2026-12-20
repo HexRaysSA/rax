@@ -277,7 +277,7 @@ and callers before changing an interface.
 | `crates/smir/src/runtime/executable_memory/` | Executable mapping lifetime and slab allocation under `rax-smir/jit` |
 | `src/smir/lower/` | Host lowering, emitters, cross lowering, JIT gates, runtime/trampolines |
 | `src/oracle/` | Stateless decode/lift/analysis output |
-| `crates/user/core/src/` | Shared process clocks, consoles, entropy, worker tracking, scheduling and instruction tracing |
+| `crates/user/core/src/` | Executable image parsing, process clocks, consoles, entropy, worker tracking, scheduling and instruction tracing |
 | `src/user/` | Process-level emulation: ELF images, guest address spaces, user-mode CPU adapters, the Linux personality (`rax-user`) |
 | `src/debug/` | GDB protocol and debugger behavior |
 | `src/observability/` | Tracing and profiling |
@@ -336,7 +336,7 @@ the exact guest frontier.
 | Backend contract | `crates/contracts/`, `src/backend/`, `src/vm/vcpu/` | state conversion, exits, snapshots, API consumers |
 | VM or boot flow | `src/vm/runtime.rs`, `src/machine/` | devices, fixtures, machine tests, README examples |
 | Device | `crates/devices/src/` | machine maps/wiring, IRQ path, MMIO/PIO tests |
-| Linux user mode (`rax-user`) | `src/user/linux/` | `src/user/{mm,cpu,image}/`, `src/isa/x86_64/user_mode.rs`, `tests/suites/user/linux/`, `tests/fixtures/user/linux/` |
+| Linux user mode (`rax-user`) | `src/user/linux/` | `src/user/{mm,cpu}/`, `crates/user/core/src/image/`, `src/isa/x86_64/user_mode.rs`, `tests/suites/user/linux/`, `tests/fixtures/user/linux/` |
 | Static analysis | `src/oracle/`, `src/bin/rax_isa_oracle.rs` | SMIR lifters, `tests/suites/api/isa_oracle.rs`, C API |
 | C/C++ API | `capi/include/rax.h`, `capi/src/` | `capi/include/rax.hpp`, ABI test, examples, README, engine state |
 | Integration-test binary | `Cargo.toml` `[[test]]` | runner file, support module, CI shard ownership |

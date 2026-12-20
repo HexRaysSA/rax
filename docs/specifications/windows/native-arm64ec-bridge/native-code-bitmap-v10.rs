@@ -1,6 +1,6 @@
 //! Read-only parsing of this process's loaded NTDLL, using the owning PE decoder.
 #![allow(dead_code)]
-#[path = "../../../../src/user/image/pe/mod.rs"]
+#[path = "../../../../crates/user/core/src/image/pe/mod.rs"]
 mod pe;
 use pe::RvaSource;
 use std::ffi::{c_char, c_void};

@@ -212,7 +212,7 @@ pub fn delay_descriptors(
 
 impl DelayDescriptor {
     /// Reads a descriptor at a directory-validated RVA.
-    pub(crate) fn read_at(src: &(impl RvaSource + ?Sized), at: u64) -> Result<Self, RvaFault> {
+    pub fn read_at(src: &(impl RvaSource + ?Sized), at: u64) -> Result<Self, RvaFault> {
         Ok(Self {
             attributes: src.u32_at(at)?,
             name_rva: src.u32_at(at + 4)?,

@@ -21,7 +21,7 @@ on:
       - 'tests/fixtures/user/linux/src/closed_linux_pathname_datagram.c'
       - 'tests/fixtures/user/linux/src/installed_pipe.c'
       - 'tests/fixtures/user/linux/src/installed_spawn.c'
-      - 'src/user/image/elf/**'
+      - 'crates/user/core/**'
       - 'src/user/linux/**'
       - 'src/user/mm/**'
       - 'src/user/supplied_fs.rs'

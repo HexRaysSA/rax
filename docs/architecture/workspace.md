@@ -100,8 +100,9 @@ SMIR owns the mapping lifetime and cache maintenance. The root `ExecMem`
 wrapper handles guest entry points except for Hexagon. The [packet lowerer](../../crates/smir/src/lower/cross/hexagon/)
 keeps its private frame layout and calling convention together.
 
-[User-mode core](../../crates/user/core/src/lib.rs) supplies host services and
-scheduling to the process personalities. It depends on `rax-core` for host
+[User-mode core](../../crates/user/core/src/lib.rs) parses executable images and
+supplies host services and scheduling to the process personalities. Each
+personality owns its loading policy and guest mappings. It depends on `rax-core` for host
 time and the threading policy. Linux and Darwin check the same worker
 counter before a host fork.
 

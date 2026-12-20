@@ -11,14 +11,9 @@ use super::resources::{ResId, ResourceTree};
 use super::tls::{self, TlsDirectory};
 use super::*;
 
-#[path = "audit_tests.rs"]
 mod audit;
-
-#[path = "mapped_tests.rs"]
-mod mapped;
-
-#[path = "hybrid_tests.rs"]
 mod hybrid;
+mod mapped;
 
 /// One section of a synthetic image.
 #[derive(Clone)]

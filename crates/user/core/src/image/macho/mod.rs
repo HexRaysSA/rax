@@ -309,7 +309,7 @@ pub fn fat_arches(bytes: &[u8], page_size: u64) -> Result<Vec<FatArch>, MachOErr
 }
 
 /// Validate a fat header read separately from the rest of its backing file.
-pub(crate) fn fat_arches_with_file_size(
+pub fn fat_arches_with_file_size(
     header: &[u8],
     page_size: u64,
     file_size: u64,

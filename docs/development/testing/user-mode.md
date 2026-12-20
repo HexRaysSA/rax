@@ -73,8 +73,9 @@ macOS 27 lane does. See
 
 ### ELF acceptance matches `binfmt_elf`
 
-Unit tests in `src/user/image/elf/tests.rs`, including a 20,000-image corruption
-sweep
+Run `cargo test -p rax-user-core image::elf` for the acceptance tests in
+`crates/user/core/src/image/elf/tests.rs`, including the 20,000-image corruption
+sweep. Use `image::macho` and `image::pe` for the other formats.
 
 ### Address-space semantics
 
