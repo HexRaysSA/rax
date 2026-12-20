@@ -6,7 +6,6 @@ use crate::smir::ir::types::SourceArch;
 use crate::smir::ir::{FunctionBuilder, SmirFunction};
 use crate::smir::lift::x86_64::X86_64Lifter;
 use crate::smir::lift::{LiftContext, SmirLifter};
-use crate::smir::optimize::tests::*;
 
 const CONTROL_FORMS: [([u8; 2], X86X87ControlKind); 3] = [
     ([0xDB, 0xE2], X86X87ControlKind::ClearExceptions),

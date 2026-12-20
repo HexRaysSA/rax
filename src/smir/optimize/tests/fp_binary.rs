@@ -5,7 +5,6 @@ use crate::smir::ir::types::{FpRoundMode, SourceArch, X86FpBinaryOp, X86Reg};
 use crate::smir::ir::{FunctionBuilder, SmirFunction};
 use crate::smir::lift::x86_64::X86_64Lifter;
 use crate::smir::lift::{LiftContext, SmirLifter};
-use crate::smir::optimize::tests::*;
 
 fn optimized(bytes: &[u8]) -> SmirFunction {
     let mut lifter = X86_64Lifter::new();

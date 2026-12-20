@@ -1,7 +1,6 @@
 //! tests::vector tests
 
 use super::*;
-use crate::smir::optimize::*;
 
 #[test]
 fn accumulating_vcmp_to_q_reports_dst_as_source() {

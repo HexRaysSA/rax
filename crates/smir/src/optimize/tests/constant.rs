@@ -1,7 +1,6 @@
 //! tests::constant tests
 
 use super::*;
-use crate::smir::optimize::*;
 
 #[test]
 fn test_constant_propagation() {
@@ -505,7 +504,7 @@ fn test_xor_same_register_fold() {
 }
 #[test]
 fn optimize_function_preserves_faulting_load_after_mul_zero_fold() {
-    use crate::smir::ir::FunctionBuilder;
+    use crate::ir::FunctionBuilder;
 
     let mut builder = FunctionBuilder::new(FunctionId(0), 0x1000);
     let load_tmp = builder.alloc_vreg();
@@ -626,7 +625,7 @@ fn test_copy_propagation_w32_not_recorded() {
 }
 #[test]
 fn test_copy_propagation_preserves_x86_implicit_operands() {
-    use crate::smir::ir::ops::{X86OpHint, X86PackedStringKind};
+    use crate::ir::ops::{X86OpHint, X86PackedStringKind};
 
     let rax = VReg::Arch(ArchReg::X86(X86Reg::Rax));
     let rcx = VReg::Arch(ArchReg::X86(X86Reg::Rcx));
@@ -798,7 +797,7 @@ fn test_copy_propagation_preserves_x86_implicit_operands() {
 }
 #[test]
 fn test_branch_folding_same_target_and_unreachable() {
-    use crate::smir::ir::types::FunctionId;
+    use crate::ir::types::FunctionId;
     let b0 = BlockId(0);
     let b1 = BlockId(1);
     let b2 = BlockId(2);

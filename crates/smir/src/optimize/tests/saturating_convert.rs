@@ -1,7 +1,7 @@
 //! Optimizer contracts for AVX10.2 saturating-conversion effects.
 
 use super::*;
-use crate::smir::ir::ops::X86SatFpFormat;
+use crate::ir::ops::X86SatFpFormat;
 
 fn conversion(
     mask: Option<VReg>,

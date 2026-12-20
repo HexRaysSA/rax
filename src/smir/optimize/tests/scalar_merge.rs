@@ -1,8 +1,4 @@
-//! part1 part 3 tests
-
 use super::*;
-use crate::smir::optimize::tests::*;
-use crate::smir::optimize::*;
 
 #[test]
 fn optimizer_preserves_vex_scalar_merge_zeroing_and_load_fault_boundary() {

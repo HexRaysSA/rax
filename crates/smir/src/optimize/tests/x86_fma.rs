@@ -1,9 +1,9 @@
 //! Optimizer contracts for x86 FMA status effects and source liveness.
 
 use super::*;
-use crate::smir::ir::ops::X86FmaOp;
-use crate::smir::ir::types::{X86FmaKind, X86FmaOrder};
-use crate::smir::optimize::dead_code_elimination;
+use crate::ir::ops::X86FmaOp;
+use crate::ir::types::{X86FmaKind, X86FmaOrder};
+use crate::optimize::dead_code_elimination;
 
 fn fma(round: FpRoundMode, lanes: u8) -> X86FmaOp {
     X86FmaOp {

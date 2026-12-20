@@ -1,8 +1,6 @@
 //! Packed integer minimum/maximum optimizer fault-boundary tests.
 
 use super::*;
-use crate::smir::optimize::tests::*;
-use crate::smir::optimize::*;
 
 #[test]
 fn optimizer_preserves_evex_packed_minmax_memory_fault_boundaries() {

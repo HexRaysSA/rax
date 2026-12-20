@@ -263,7 +263,8 @@ and callers before changing an interface.
 | `src/smir/ir/` | Execution context, memory contracts and cross-component IR tests |
 | `src/smir/lift/` | Per-ISA machine-code-to-SMIR lifting |
 | `src/smir/interpret/` | Canonical SMIR interpretation |
-| `src/smir/optimize/` | Semantics-preserving SMIR transformations |
+| `crates/smir/src/optimize/` | SMIR optimization passes and register liveness |
+| `src/smir/optimize/` | Compatibility exports and tests spanning lifting, optimization and execution |
 | `src/smir/lower/` | Host lowering, emitters, cross lowering, JIT gates, runtime/trampolines |
 | `src/oracle/` | Stateless decode/lift/analysis output |
 | `src/user/` | Process-level emulation: ELF images, guest address spaces, user-mode CPU adapters, the Linux personality (`rax-user`) |

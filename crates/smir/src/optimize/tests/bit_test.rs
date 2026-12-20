@@ -1,8 +1,4 @@
-//! part1 part 2 tests
-
 use super::*;
-use crate::smir::optimize::tests::*;
-use crate::smir::optimize::*;
 
 #[test]
 fn o2_removes_internal_bit_test_overwritten_before_frontier() {

@@ -5,11 +5,11 @@
 //! hint can invalidate an exact native replay sequence. Generic, unhinted IR
 //! without that provenance may select an aligned move only from local facts.
 
-use crate::smir::FastHashMap;
+use crate::hash::FastHashMap;
 
-use crate::smir::ir::SmirFunction;
-use crate::smir::ir::ops::{OpKind, SmirOp, X86OpHint, X86VecAlign};
-use crate::smir::ir::types::{Address, OpWidth, SrcOperand, VReg};
+use crate::ir::SmirFunction;
+use crate::ir::ops::{OpKind, SmirOp, X86OpHint, X86VecAlign};
+use crate::ir::types::{Address, OpWidth, SrcOperand, VReg};
 
 /// The widest vector memory operation is 64 bytes. Capping the number of
 /// proven low zero bits at six retains every relevant fact without computing

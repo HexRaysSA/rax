@@ -1,7 +1,7 @@
 //! AMD XOP optimizer metadata and precise-frontier tests.
 
 use super::*;
-use crate::smir::ir::ops::X86XopPackedBitKind;
+use crate::ir::ops::X86XopPackedBitKind;
 
 fn packed_bit(dst: VReg, src: VReg, count: SrcOperand) -> OpKind {
     OpKind::X86XopPackedBit {

@@ -1,12 +1,11 @@
 //! tests::dead_code tests
 
 use super::*;
-use crate::smir::ir::ops::{X86CmpxchgOp, X86GprOperand, X86ReadTscOp, X86XaddOp};
-use crate::smir::optimize::*;
+use crate::ir::ops::{X86CmpxchgOp, X86GprOperand, X86ReadTscOp, X86XaddOp};
 
 #[test]
 fn transformed_mov_sources_keep_their_register_definition_live() {
-    use crate::smir::ir::types::{ExtendOp, ShiftOp};
+    use crate::ir::types::{ExtendOp, ShiftOp};
 
     let reg = VReg::virt(0);
     let dst = VReg::virt(1);
@@ -424,7 +423,7 @@ fn test_dead_flag_elimination() {
 // kept alive by the frontier), isolating the decision to the side effect.
 #[test]
 fn issue_108_dce_keeps_satn_with_ovf_side_effect() {
-    use crate::smir::ir::FunctionBuilder;
+    use crate::ir::FunctionBuilder;
 
     fn satn_count_after_opt(set_ovf: bool) -> usize {
         let mut builder = FunctionBuilder::new(FunctionId(0), 0x1000);
@@ -450,7 +449,7 @@ fn issue_108_dce_keeps_satn_with_ovf_side_effect() {
             },
         );
         builder.set_terminator(Terminator::Trap {
-            kind: crate::smir::ir::TrapKind::Halt,
+            kind: crate::ir::TrapKind::Halt,
         });
         let mut func = builder.finish();
         optimize_function(&mut func, OptLevel::O2);
@@ -478,8 +477,8 @@ fn issue_108_dce_keeps_satn_with_ovf_side_effect() {
 // second from the first would read stale memory if the PredStore committed.
 #[test]
 fn issue_112_redundant_load_elim_invalidates_on_pred_store() {
-    use crate::smir::ir::FunctionBuilder;
-    use crate::smir::ir::types::SignExtend;
+    use crate::ir::FunctionBuilder;
+    use crate::ir::types::SignExtend;
 
     let r0 = VReg::Arch(ArchReg::Hexagon(HexagonReg::R(0)));
     let r1 = VReg::Arch(ArchReg::Hexagon(HexagonReg::R(1)));
@@ -516,7 +515,7 @@ fn issue_112_redundant_load_elim_invalidates_on_pred_store() {
         },
     );
     builder.set_terminator(Terminator::Trap {
-        kind: crate::smir::ir::TrapKind::Halt,
+        kind: crate::ir::TrapKind::Halt,
     });
     let mut func = builder.finish();
     func.attrs.allow_redundant_load_elimination = true;
@@ -1594,9 +1593,9 @@ fn x86_aes_sources_survive_dead_code_elimination() {
 fn dead_code_elimination_keeps_divisions_that_may_trap() {
     // A division by a runtime divisor can raise a divide-by-zero (or signed
     // overflow) trap even when its quotient and remainder are dead.
-    let quotient = VReg::Virtual(crate::smir::ir::types::VirtualId(0));
-    let divisor = VReg::Virtual(crate::smir::ir::types::VirtualId(1));
-    let dividend = VReg::Virtual(crate::smir::ir::types::VirtualId(2));
+    let quotient = VReg::Virtual(crate::ir::types::VirtualId(0));
+    let divisor = VReg::Virtual(crate::ir::types::VirtualId(1));
+    let dividend = VReg::Virtual(crate::ir::types::VirtualId(2));
     for signed in [false, true] {
         let mut block = SmirBlock::new(BlockId(0), 0x1000);
         let kind = if signed {

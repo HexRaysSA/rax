@@ -1,11 +1,11 @@
 //! Frontier-aware register and flag liveness for SMIR regions.
 
-use crate::smir::{FastHashMap, FastHashSet};
+use crate::hash::{FastHashMap, FastHashSet};
 
-use crate::smir::ir::flags::FlagSet;
-use crate::smir::ir::ops::OpKind;
-use crate::smir::ir::types::{BlockId, OpWidth, VReg, VecWidth};
-use crate::smir::ir::{SmirBlock, SmirFunction, Terminator};
+use crate::ir::flags::FlagSet;
+use crate::ir::ops::OpKind;
+use crate::ir::types::{BlockId, OpWidth, VReg, VecWidth};
+use crate::ir::{SmirFunction, Terminator};
 
 /// Destination width of an integer op, when it has architecturally meaningful
 /// width (used for x86 partial-register liveness). `None` for ops without a
@@ -14,7 +14,7 @@ pub(super) fn op_out_width(kind: &OpKind) -> Option<OpWidth> {
     match kind {
         OpKind::ArmDpRegShift { .. } => Some(OpWidth::W32),
         OpKind::Add { width, .. }
-        | OpKind::X86Xadd(crate::smir::ir::ops::X86XaddOp { width, .. })
+        | OpKind::X86Xadd(crate::ir::ops::X86XaddOp { width, .. })
         | OpKind::Sub { width, .. }
         | OpKind::Adc { width, .. }
         | OpKind::Sbb { width, .. }
@@ -139,7 +139,7 @@ pub(super) fn op_has_precise_deopt_edge(kind: &OpKind) -> bool {
 }
 
 /// Registers read by a terminator (used at the block's exit point).
-pub(crate) fn terminator_reg_uses(term: &Terminator) -> Vec<VReg> {
+pub fn terminator_reg_uses(term: &Terminator) -> Vec<VReg> {
     let mut v = Vec::new();
     match term {
         Terminator::CondBranch { cond, .. } => v.push(*cond),

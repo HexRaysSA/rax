@@ -1,7 +1,6 @@
 //! tests::strength tests
 
 use super::*;
-use crate::smir::optimize::*;
 
 #[test]
 fn x86_implicit_division_metadata_tracks_the_complete_dividend() {

@@ -1,12 +1,8 @@
-//! misc part 2 tests
-
 use super::*;
-use crate::smir::optimize::tests::*;
-use crate::smir::optimize::*;
 
 #[test]
 fn o2_preserves_repeated_observable_loads_without_explicit_proof() {
-    use crate::smir::ir::FunctionBuilder;
+    use crate::ir::FunctionBuilder;
 
     let base = VReg::Arch(ArchReg::Arm(ArmReg::X(0)));
     let dst1 = VReg::Arch(ArchReg::Arm(ArmReg::X(1)));
@@ -24,7 +20,7 @@ fn o2_preserves_repeated_observable_loads_without_explicit_proof() {
         );
     }
     builder.set_terminator(Terminator::Trap {
-        kind: crate::smir::ir::TrapKind::Halt,
+        kind: crate::ir::TrapKind::Halt,
     });
     let mut func = builder.finish();
 
@@ -42,7 +38,7 @@ fn o2_preserves_repeated_observable_loads_without_explicit_proof() {
 }
 #[test]
 fn proven_load_forwarding_keys_signedness_and_width() {
-    use crate::smir::ir::FunctionBuilder;
+    use crate::ir::FunctionBuilder;
 
     let base = VReg::Arch(ArchReg::Arm(ArmReg::X(0)));
     let zero1 = VReg::Arch(ArchReg::Arm(ArmReg::X(1)));
@@ -61,7 +57,7 @@ fn proven_load_forwarding_keys_signedness_and_width() {
                 addr: Address::BaseOffset {
                     base,
                     offset: 4,
-                    disp_size: crate::smir::ir::types::DispSize::Auto,
+                    disp_size: crate::ir::types::DispSize::Auto,
                 },
                 width: MemWidth::B4,
                 sign,
@@ -69,7 +65,7 @@ fn proven_load_forwarding_keys_signedness_and_width() {
         );
     }
     builder.set_terminator(Terminator::Trap {
-        kind: crate::smir::ir::TrapKind::Halt,
+        kind: crate::ir::TrapKind::Halt,
     });
     let mut func = builder.finish();
     func.attrs.allow_redundant_load_elimination = true;
@@ -100,7 +96,7 @@ fn proven_load_forwarding_keys_signedness_and_width() {
 }
 #[test]
 fn block_merging_migrates_x86_instruction_provenance() {
-    use crate::smir::ir::{X86InstructionBytes, x86_evex_fp_replay_spans};
+    use crate::ir::{X86InstructionBytes, x86_evex_fp_replay_spans};
 
     let entry = BlockId(0);
     let successor = BlockId(1);
@@ -174,7 +170,7 @@ fn block_merging_never_consumes_the_function_entry() {
     let mut first = SmirBlock::new(entry, 0x1000);
     first.push_op(SmirOp::new(OpId(0), 0x1000, OpKind::Nop));
     first.set_terminator(Terminator::CondBranch {
-        cond: VReg::Virtual(crate::smir::ir::types::VirtualId(0)),
+        cond: VReg::Virtual(crate::ir::types::VirtualId(0)),
         true_target: latch,
         false_target: exit,
     });

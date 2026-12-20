@@ -6,7 +6,6 @@ use crate::smir::ir::types::SourceArch;
 use crate::smir::ir::{FunctionBuilder, SmirFunction};
 use crate::smir::lift::x86_64::X86_64Lifter;
 use crate::smir::lift::{LiftContext, SmirLifter};
-use crate::smir::optimize::tests::*;
 
 const FORMS: [(u8, X86X87TranscendentalKind); 8] = [
     (0xF0, X86X87TranscendentalKind::Exp2MinusOne),

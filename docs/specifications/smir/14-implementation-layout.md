@@ -34,7 +34,7 @@
 | File | Responsibility |
 |---|---|
 | `interpret.rs` | Direct interpreter over cached SMIR blocks. |
-| `optimize.rs` | Optimization levels and passes. |
+| `crates/smir/src/optimize/` | Optimization levels and passes. |
 
 ## 5. Lowering
 

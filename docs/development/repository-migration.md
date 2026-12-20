@@ -193,6 +193,14 @@ The existing `OpKind` declaration still exceeds the file size limit in
 `kind.rs`. Its variants and their order remain intact for downstream pattern
 matches. The tests, source analysis and operation helpers live in sibling files.
 
+## SMIR optimizer
+
+Optimization passes and unit tests moved from `src/smir/optimize/` to
+`crates/smir/src/optimize/`. The shared map and set types now live in
+`crates/smir/src/hash.rs`. Both `rax::smir::optimize` and `rax::smir::opt`
+retain their public paths. Run `cargo test -p rax-smir optimize::` for pass
+tests and `cargo test -p rax --lib smir::optimize::` for execution parity.
+
 ## Compare inventories
 
 Run these commands at both revisions using the same Rust toolchain, host

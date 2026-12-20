@@ -7,6 +7,16 @@ fn same_type<Legacy: ?Sized + 'static, Canonical: ?Sized + 'static>() {
 }
 
 #[test]
+fn optimizer_aliases_accept_the_shared_function_type() {
+    use rax_smir::ir::SmirFunction;
+    use rax_smir::optimize::{OptLevel, OptStats};
+
+    let _: fn(&mut SmirFunction, OptLevel) -> OptStats = rax::smir::opt::optimize_function;
+    same_type::<rax::smir::optimize::OptLevel, OptLevel>();
+    same_type::<rax::smir::opt::OptStats, OptStats>();
+}
+
+#[test]
 fn smir_builders_and_replay_keep_their_public_types() {
     use rax::smir::ir::{
         FunctionBuilder, SmirBlock, SmirFunction, Terminator, X86InstructionBytes,

@@ -1,15 +1,15 @@
 //! Redundant-load tracking with explicit memory and packet barriers.
-use crate::smir::FastHashMap;
-use crate::smir::ir::ops::{OpKind, SmirOp};
-use crate::smir::ir::types::{Address, MemWidth, OpWidth, SignExtend, SrcOperand, VReg};
-use crate::smir::ir::{SmirBlock, SmirFunction};
+use crate::hash::FastHashMap;
+use crate::ir::ops::{OpKind, SmirOp};
+use crate::ir::types::{Address, MemWidth, OpWidth, SignExtend, SrcOperand, VReg};
+use crate::ir::{SmirBlock, SmirFunction};
 
 /// Eliminate redundant loads.
 ///
 /// When a value is loaded from memory and the same address is loaded again
 /// (without an intervening store), replace the second load with a move.
 /// This transform is disabled unless
-/// [`FunctionAttrs::allow_redundant_load_elimination`](crate::smir::ir::FunctionAttrs::allow_redundant_load_elimination)
+/// [`FunctionAttrs::allow_redundant_load_elimination`](crate::ir::FunctionAttrs::allow_redundant_load_elimination)
 /// explicitly proves that ordinary loads cannot fault or perform volatile/MMIO
 /// reads. The load extension mode is part of the identity key.
 ///

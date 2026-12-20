@@ -1,8 +1,4 @@
-//! part1 part 1 tests
-
 use super::*;
-use crate::smir::optimize::tests::*;
-use crate::smir::optimize::*;
 
 #[test]
 fn bit_test_and_carry_control_metadata_tracks_cf_exactly() {

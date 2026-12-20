@@ -1,13 +1,9 @@
-//! misc part 3 tests
-
 use super::*;
-use crate::smir::ir::types::DispSize;
-use crate::smir::optimize::tests::*;
-use crate::smir::optimize::*;
+use crate::ir::types::DispSize;
 
 #[test]
 fn test_optimize_function() {
-    use crate::smir::ir::FunctionBuilder;
+    use crate::ir::FunctionBuilder;
 
     let mut builder = FunctionBuilder::new(FunctionId(0), 0x1000);
 

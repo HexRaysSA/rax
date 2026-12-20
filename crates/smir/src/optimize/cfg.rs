@@ -2,11 +2,11 @@
 
 use std::collections::HashMap;
 
-use crate::smir::{FastHashMap, FastHashSet};
+use crate::hash::{FastHashMap, FastHashSet};
 
-use crate::smir::ir::ops::OpKind;
-use crate::smir::ir::types::BlockId;
-use crate::smir::ir::{SmirFunction, Terminator};
+use crate::ir::ops::OpKind;
+use crate::ir::types::BlockId;
+use crate::ir::{SmirFunction, Terminator};
 
 /// Fold degenerate conditional branches and drop unreachable blocks.
 ///
@@ -50,7 +50,7 @@ pub fn branch_folding(func: &mut SmirFunction) -> usize {
             if matches!(
                 block.terminator,
                 Terminator::Trap {
-                    kind: crate::smir::ir::TrapKind::SystemCall
+                    kind: crate::ir::TrapKind::SystemCall
                 }
             ) && let Some(last) = block.ops.last()
             {
@@ -138,7 +138,7 @@ pub fn block_merging(func: &mut SmirFunction) -> usize {
     // provenance in O(1) amortized instead of scanning the whole map per merge.
     let mut prov_by_block: FastHashMap<
         BlockId,
-        FastHashMap<u64, Option<crate::smir::ir::X86InstructionBytes>>,
+        FastHashMap<u64, Option<crate::ir::X86InstructionBytes>>,
     > = FastHashMap::default();
     if !func.x86_instruction_bytes.is_empty() {
         for (&(block_id, guest_pc), &insn) in &func.x86_instruction_bytes {

@@ -4,8 +4,6 @@ use super::*;
 use crate::smir::ir::types::SourceArch;
 use crate::smir::lift::x86_64::X86_64Lifter;
 use crate::smir::lift::{LiftContext, SmirLifter};
-use crate::smir::optimize::tests::*;
-use crate::smir::optimize::*;
 
 fn optimized(bytes: &[u8], level: OptLevel) -> SmirFunction {
     let mut lifter = X86_64Lifter::new();
