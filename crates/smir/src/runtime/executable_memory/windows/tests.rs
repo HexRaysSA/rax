@@ -1,4 +1,4 @@
-use super::super::ExecMem;
+use super::super::ExecutableMemory;
 use super::*;
 
 #[repr(C)]
@@ -45,7 +45,10 @@ fn return_42() -> Vec<u8> {
 
 #[test]
 fn empty_code_never_allocates() {
-    assert!(matches!(ExecMem::new(&[]), Err(ExecMemError::Empty)));
+    assert!(matches!(
+        ExecutableMemory::new(&[]),
+        Err(ExecMemError::Empty)
+    ));
 }
 
 #[test]
@@ -53,7 +56,7 @@ fn executable_mapping_crosses_page_and_allocation_boundaries_and_releases() {
     for entry in [0, 4092, 65532] {
         let mut code = vec![0; entry];
         code.extend(return_42());
-        let mapping = ExecMem::new(&code).expect("Windows executable mapping");
+        let mapping = ExecutableMemory::new(&code).expect("Windows executable mapping");
         let address = mapping.ptr;
         let information = query(address);
         assert_eq!(information.allocation_base, address.cast());
@@ -74,7 +77,7 @@ fn executable_mapping_crosses_page_and_allocation_boundaries_and_releases() {
 
 #[test]
 fn published_code_can_execute_on_another_thread() {
-    let mapping = ExecMem::new(&return_42()).expect("Windows executable mapping");
+    let mapping = ExecutableMemory::new(&return_42()).expect("Windows executable mapping");
     let mapping = std::sync::Arc::new(mapping);
     let worker_mapping = mapping.clone();
     let result = std::thread::spawn(move || {

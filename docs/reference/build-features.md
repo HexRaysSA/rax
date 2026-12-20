@@ -32,7 +32,7 @@ debug = ["rax-contracts/debug", "rax-memory/debug"]
 profiling = []
 x86_64-suite = []
 x86-suite = ["x86_64-suite"]
-smir-jit = []
+smir-jit = ["rax-smir/jit"]
 ```
 
 `autotests = false` means Cargo integration targets are the explicit `[[test]]` entries in `Cargo.toml`. Adding a `.rs` file under `tests/` does not automatically make it a standalone target.
@@ -49,7 +49,7 @@ The root enables `rax-model-arm/cli` for Arm profile arguments and `rax-core/cli
 |---|---:|---|---|
 | `default` | — | feature bundle enabling `kvm` and `smir-jit` | a portable host-independent build; use `--no-default-features` when either backend must be omitted |
 | `kvm` | yes | Linux-target KVM bindings, ioctls, backend code, and x86 hardware-backed execution paths | usable `/dev/kvm`, permission, virtualization firmware settings, guest compatibility, or instruction-level observability |
-| `smir-jit` | yes | Unix executable-memory runtime, hot-region integration, SMIR native lowerers for admitted host/guest combinations | that a region promoted, that every SMIR operation is lowerable, or that native execution is faster for a given workload |
+| `smir-jit` | yes | Executable mappings on Unix and Windows, hot-region integration, SMIR native lowerers for admitted host/guest combinations | that a region promoted, that every SMIR operation is lowerable, or that native execution is faster for a given workload |
 | `hvf` | no | Hypervisor.framework backend code | entitlement signing, runtime availability, or support for every host/guest architecture pair |
 | `trace` | no | instruction trace implementation | KVM/HVF per-instruction tracing or complete trace visibility outside the software retirement loop |
 | `debug` | no | GDB Remote Serial Protocol server | correctness of every GDB packet or stepping support for every backend |

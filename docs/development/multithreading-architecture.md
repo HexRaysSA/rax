@@ -101,7 +101,7 @@ using a **Dekker pair** per 4 KiB page hash bucket:
 
 ## 4. SMIR & MTTCG JIT Concurrency (`src/smir/lower/runtime/`)
 
-- **W^X Executable Slabs (`exec_slab.rs`)**: Per-slab bump allocator with
+- **W^X Executable Slabs (`crates/smir/src/runtime/executable_memory/slab.rs`)**: Per-slab bump allocator with
   `owner_pid` tracking (preventing post-`fork()` double-unmap or cross-process
   code-page corruption) and deferred slab reclamation via `EpochDomain`.
 - **Concurrent Code Cache (`code_cache.rs`)**: Sharded concurrent lookup table

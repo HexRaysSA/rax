@@ -85,6 +85,10 @@ code buffers, relocations, register allocation and the [x86-64 emitter](../../cr
 build without a host JIT. The emitter produces bytes on any host. Native
 execution still requires an appropriate host and runtime.
 
+The root `smir-jit` feature enables `rax-smir/jit` for executable memory.
+SMIR owns the mapping lifetime and cache maintenance. The root `ExecMem`
+wrapper owns the guest-specific calling conventions.
+
 The following boundaries guide extraction. See the [source map](../../src/README.md)
 for current locations and the [migration record](../development/repository-migration.md)
 for verification.

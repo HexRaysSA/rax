@@ -49,7 +49,8 @@
 | `lower/aarch64/mod.rs` | native AArch64 lowerer. |
 | `lower/cross/aarch64_guest_to_x86_64_host.rs` | state-backed AArch64 guest to x86-64 host lowerer. |
 | `lower/x86_64/avx10.rs` | EVEX/AVX10 lowering component. |
-| `lower/runtime.rs` | native execution runtime, trampolines, executable memory, safety gates. |
+| `crates/smir/src/runtime/executable_memory/` | Executable mappings and slab allocation. |
+| `src/smir/lower/runtime/` | Native entry points, trampolines and safety gates. |
 
 ## 6. Integration outside `src/smir`
 

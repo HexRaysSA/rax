@@ -20,7 +20,7 @@ use std::collections::VecDeque;
 use std::sync::OnceLock;
 use std::sync::atomic::{Ordering, fence};
 
-use crate::vm::sync::lock_order::{LockRank, RankedMutex};
+use rax_core::sync::lock_order::{LockRank, RankedMutex};
 
 /// Size of each chunked slab (2 MiB).
 const SLAB_SIZE: usize = 2 * 1024 * 1024;
@@ -105,7 +105,7 @@ impl PoolInner {
             for s in &mut self.slabs {
                 // Freeze parent-owned slabs so the child never writes to their
                 // shared `rw_base`, while keeping `rx_base` valid for any
-                // inherited ExecMem until it is dropped.
+                // inherited ExecutableMemory until it is dropped.
                 s.cursor = s.len;
             }
             self.owner_pid = pid;
@@ -133,85 +133,73 @@ impl ExecSlabPool {
 
     /// Try to allocate a slab slot and populate it with `code`.
     /// Returns `None` if the size exceeds 64 KiB or the platform prefers
-    /// dedicated mappings (caller falls back to `ExecMem::map_code`).
+    /// dedicated mappings (caller falls back to `ExecutableMemory::map_code`).
     pub(super) fn try_alloc(code: &[u8]) -> Option<SlabAllocation> {
         let (class_idx, slot_len) = class_index_for(code.len())?;
 
-        // Platforms using the chunked slab pool:
-        // - Linux (dual-mapped memfd_create RW + RX)
-        // - Apple Silicon macOS (MAP_JIT 2 MiB slabs)
-        #[cfg(not(any(target_os = "linux", all(target_arch = "aarch64", target_os = "macos"))))]
-        {
-            let _ = (class_idx, slot_len);
+        let pid = std::process::id();
+        let pool = Self::global();
+        let mut inner = pool.inner.lock().unwrap_or_else(|e| e.into_inner());
+        inner.handle_fork_if_needed(pid);
+        if inner.disabled {
             return None;
         }
 
-        #[cfg(any(target_os = "linux", all(target_arch = "aarch64", target_os = "macos")))]
-        {
-            let pid = std::process::id();
-            let pool = Self::global();
-            let mut inner = pool.inner.lock().unwrap_or_else(|e| e.into_inner());
-            inner.handle_fork_if_needed(pid);
-            if inner.disabled {
-                return None;
-            }
-
-            // Prefer FIFO-aged recycled slots when available; otherwise bump-allocate.
-            let (slab_idx, offset) = if let Some(slot) = inner.free_lists[class_idx].pop_front() {
-                (slot.slab_idx, slot.offset)
+        // Prefer FIFO-aged recycled slots when available; otherwise bump-allocate.
+        let (slab_idx, offset) = if let Some(slot) = inner.free_lists[class_idx].pop_front() {
+            (slot.slab_idx, slot.offset)
+        } else {
+            // Try to bump-allocate from the most recent slab owned by this PID.
+            let found = inner.slabs.iter_mut().enumerate().rev().find_map(|(i, s)| {
+                if s.owner_pid != pid {
+                    return None;
+                }
+                let aligned = (s.cursor + slot_len - 1) & !(slot_len - 1);
+                if aligned.checked_add(slot_len)? <= s.len {
+                    s.cursor = aligned + slot_len;
+                    Some((i, aligned))
+                } else {
+                    None
+                }
+            });
+            if let Some(pair) = found {
+                pair
             } else {
-                // Try to bump-allocate from the most recent slab owned by this PID.
-                let found = inner.slabs.iter_mut().enumerate().rev().find_map(|(i, s)| {
-                    if s.owner_pid != pid {
+                match Self::map_new_slab(SLAB_SIZE) {
+                    Some(mut slab) => {
+                        slab.cursor = slot_len;
+                        let idx = inner.slabs.len();
+                        inner.slabs.push(slab);
+                        (idx, 0)
+                    }
+                    None => {
+                        inner.disabled = true;
                         return None;
                     }
-                    let aligned = (s.cursor + slot_len - 1) & !(slot_len - 1);
-                    if aligned.checked_add(slot_len)? <= s.len {
-                        s.cursor = aligned + slot_len;
-                        Some((i, aligned))
-                    } else {
-                        None
-                    }
-                });
-                if let Some(pair) = found {
-                    pair
-                } else {
-                    match Self::map_new_slab(SLAB_SIZE) {
-                        Some(mut slab) => {
-                            slab.cursor = slot_len;
-                            let idx = inner.slabs.len();
-                            inner.slabs.push(slab);
-                            (idx, 0)
-                        }
-                        None => {
-                            inner.disabled = true;
-                            return None;
-                        }
-                    }
                 }
-            };
+            }
+        };
 
-            let slab = &inner.slabs[slab_idx];
-            let rw_ptr = unsafe { slab.rw_base.add(offset) };
-            let rx_ptr = unsafe { slab.rx_base.add(offset) };
+        let slab = &inner.slabs[slab_idx];
+        let rw_ptr = unsafe { slab.rw_base.add(offset) };
+        let rx_ptr = unsafe { slab.rx_base.add(offset) };
 
-            Self::write_slot_bytes(rw_ptr, rx_ptr, slot_len, code);
-            // Publish freshly written instruction bytes before any thread can
-            // jump to `rx_ptr`.
-            fence(Ordering::Release);
+        Self::write_slot_bytes(rw_ptr, rx_ptr, slot_len, code);
+        // Publish freshly written instruction bytes before any thread can
+        // jump to `rx_ptr`.
+        fence(Ordering::Release);
 
-            Some(SlabAllocation {
-                rx_ptr,
-                slot_len,
-                slab_idx,
-                offset,
-                class_idx,
-                owner_pid: pid,
-            })
-        }
+        Some(SlabAllocation {
+            rx_ptr,
+            slot_len,
+            slab_idx,
+            offset,
+            class_idx,
+            owner_pid: pid,
+        })
     }
 
-    /// Return a slab slot to its FIFO free list on [`ExecMem::drop`].
+    /// Return a slab slot to its FIFO free list on `ExecutableMemory` drop.
     pub(super) fn free(slot: &SlabAllocation) {
         let pid = std::process::id();
         let pool = Self::global();
@@ -232,7 +220,7 @@ impl ExecSlabPool {
     }
 
     /// Diagnostic counter: number of 2 MiB slabs currently mapped.
-    #[cfg(test)]
+    #[cfg(all(test, target_os = "linux"))]
     pub(super) fn slab_count() -> usize {
         Self::global()
             .inner
@@ -352,50 +340,5 @@ impl ExecSlabPool {
             libc::pthread_jit_write_protect_np(1);
             super::sys_icache_invalidate(rx_ptr as *mut core::ffi::c_void, slot_len);
         }
-    }
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-    use crate::smir::lower::runtime::ExecMem;
-
-    #[test]
-    fn slab_pool_allocates_executes_and_recycles_concurrently() {
-        #[cfg(target_arch = "x86_64")]
-        let code: &[u8] = &[0xC3]; // ret
-        #[cfg(target_arch = "aarch64")]
-        let code: &[u8] = &0xd65f_03c0u32.to_le_bytes(); // ret
-        #[cfg(not(any(target_arch = "x86_64", target_arch = "aarch64")))]
-        return;
-
-        std::thread::scope(|s| {
-            for _ in 0..4 {
-                s.spawn(|| {
-                    for _ in 0..200 {
-                        let mem = ExecMem::new(code).expect("slab alloc");
-                        assert!(mem.len >= code.len());
-                        #[cfg(target_arch = "x86_64")]
-                        unsafe {
-                            let f: extern "C" fn() = core::mem::transmute(mem.ptr);
-                            f();
-                        }
-                        #[cfg(target_arch = "aarch64")]
-                        unsafe {
-                            let f: extern "C" fn() = core::mem::transmute(mem.ptr);
-                            f();
-                        }
-                        drop(mem);
-                    }
-                });
-            }
-        });
-
-        #[cfg(target_os = "linux")]
-        assert!(
-            ExecSlabPool::slab_count() <= 2,
-            "800 allocations across 4 threads should fit inside 1-2 shared slabs, got {}",
-            ExecSlabPool::slab_count()
-        );
     }
 }

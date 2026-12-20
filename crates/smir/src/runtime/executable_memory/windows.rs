@@ -61,5 +61,4 @@ pub(super) unsafe fn release(pointer: *mut u8) {
 }
 
 #[cfg(test)]
-#[path = "windows/tests.rs"]
 mod tests;

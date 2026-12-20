@@ -315,3 +315,15 @@ vector instructions and control flow have separate modules. The former
 `rax::smir::lower::x86_64` continues to export `X86Emitter`, `X86Cond`
 and `X86SegPrefix`. Run `cargo test -p rax-smir lower::x86_64` to check
 instruction bytes without executing them.
+
+### Executable memory
+
+| Former path under `src/smir/lower/runtime/` | Current path under `crates/smir/src/runtime/executable_memory/` |
+|---|---|
+| `exec_mem.rs` | `mod.rs` |
+| `exec_mem/windows.rs`, `exec_mem/windows/tests.rs` | `windows.rs`, `windows/tests.rs` |
+| `exec_slab.rs` | `slab.rs` |
+
+`rax::smir::lower::runtime::ExecMem` retains the guest entry points and
+owns an `ExecutableMemory` mapping. Test the allocator separately with
+`cargo test -p rax-smir --features jit executable_memory`.

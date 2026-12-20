@@ -6,3 +6,5 @@ pub mod ir;
 pub mod lift;
 pub mod lower;
 pub mod optimize;
+#[cfg(feature = "jit")]
+pub mod runtime;

@@ -52,6 +52,7 @@ The canonical source responsibility map is maintained in [`src/README.md`](../..
 | `crates/smir/src/optimize/` | Control flow, liveness, optimization passes and tests |
 | `crates/smir/src/abi/` | Guest state layouts shared by native backends |
 | `crates/smir/src/lower/` | Lowerer interface, code buffers, relocations, register allocation and x86-64 emission |
+| `crates/smir/src/runtime/executable_memory/` | Executable mappings, cache maintenance and slab allocation |
 | `src/smir/` | Execution state, interpretation, host emitters and JIT runtime |
 | `src/oracle/` | static ISA decode/lift oracle output |
 | `src/user/` | process-level (user-mode) emulation: ELF images, guest address spaces, CPU adapters, the Linux personality |

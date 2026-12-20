@@ -660,6 +660,7 @@ dependencies = [
 name = "rax-smir"
 version = "0.1.0"
 dependencies = [
+ "libc",
  "rax-core",
  "rax-memory",
  "rax-model-arm",

@@ -42,8 +42,6 @@ use super::{
 
 // ---- module tree (auto-split) ----
 pub mod code_cache;
-mod exec_mem;
-mod exec_slab;
 #[cfg(test)]
 mod jit_gate_tests;
 mod trampolines;
@@ -52,7 +50,10 @@ pub use super::{
     A64LoadRet, A64SimdOpArgs, Aarch64GuestRegs,
 };
 pub use code_cache::{L1CodeCache, PageEpoch, SharedCodeCache};
-pub use exec_mem::{ExecMem, ExecMemError};
+pub use rax_smir::runtime::executable_memory::ExecMemError;
+use rax_smir::runtime::executable_memory::ExecutableMemory;
+#[cfg(all(target_arch = "x86_64", target_os = "macos"))]
+use rax_smir::runtime::executable_memory::running_under_rosetta;
 pub use trampolines::*;
 mod aarch64_pauth;
 pub use aarch64_pauth::Aarch64PauthRuntime;
@@ -67,34 +68,6 @@ mod x86_xmm_trampoline;
 #[cfg(target_arch = "x86_64")]
 mod x86_ymm_trampoline;
 
-/// Apple I-cache invalidation (libSystem). Required after writing a `MAP_JIT`
-/// region and before executing it: on AArch64 the instruction cache is not
-/// coherent with the data cache, so freshly written code may otherwise execute
-/// stale bytes.
-#[cfg(all(target_arch = "aarch64", target_os = "macos"))]
-unsafe extern "C" {
-    fn sys_icache_invalidate(start: *mut core::ffi::c_void, len: usize);
-}
-
-#[cfg(all(target_arch = "x86_64", target_os = "macos"))]
-fn running_under_rosetta() -> bool {
-    static TRANSLATED: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
-    *TRANSLATED.get_or_init(|| {
-        let mut translated = 0i32;
-        let mut size = core::mem::size_of_val(&translated);
-        let result = unsafe {
-            libc::sysctlbyname(
-                c"sysctl.proc_translated".as_ptr(),
-                (&mut translated as *mut i32).cast(),
-                &mut size,
-                core::ptr::null_mut(),
-                0,
-            )
-        };
-        result == 0 && translated == 1
-    })
-}
-
 /// Rosetta does not preserve unmasked MXCSR mask bits across native execution;
 /// keep the unmasked-vector fast path on physical x86-64 hosts only.
 #[cfg(target_arch = "x86_64")]
@@ -107,13 +80,6 @@ pub(crate) fn x86_native_unmasked_mxcsr_supported() -> bool {
     {
         true
     }
-}
-
-/// compiler-rt instruction-cache flush (Linux/aarch64), same purpose as the
-/// Apple `sys_icache_invalidate` above.
-#[cfg(all(target_arch = "aarch64", target_os = "linux"))]
-unsafe extern "C" {
-    fn __clear_cache(start: *mut core::ffi::c_char, end: *mut core::ffi::c_char);
 }
 
 /// AArch32 scalar register file used by the A32-on-AArch64 identity JIT.
@@ -937,7 +903,38 @@ pub const GS_BASE_OFFSET: i32 = X86_GUEST_GS_BASE_OFFSET;
 /// Byte offset of `GuestRegs.call_fn` (the lift-through-calls helper address).
 pub const CALL_FN_OFFSET: i32 = X86_GUEST_CALL_FN_OFFSET;
 
+/// Executable mapping with guest-specific entry points.
+pub struct ExecMem(ExecutableMemory);
+
 impl ExecMem {
+    /// Copy the finalized machine code into an executable mapping.
+    pub fn new(code: &[u8]) -> Result<Self, ExecMemError> {
+        ExecutableMemory::new(code).map(Self)
+    }
+
+    #[cfg(target_arch = "x86_64")]
+    pub(crate) fn mapping_bounds(&self) -> (*const u8, usize) {
+        self.0.mapping_bounds()
+    }
+
+    /// Invoke a single Hexagon packet leaf at offset zero.
+    ///
+    /// # Safety
+    /// The caller must own the output of the current host's Hexagon
+    /// lowerer and supply its entire initialized slot array. No entry
+    /// offsets, guest pointers or runtime call targets are accepted.
+    #[cfg(any(target_arch = "x86_64", target_arch = "aarch64"))]
+    pub(crate) unsafe fn run_hexagon(&self, slots: &mut [u64]) {
+        #[cfg(target_arch = "x86_64")]
+        type Entry = unsafe extern "sysv64" fn(*mut u64);
+        #[cfg(target_arch = "aarch64")]
+        type Entry = unsafe extern "C" fn(*mut u64);
+        // SAFETY: the owner verifies the code and frame as a pair before
+        // mapping. Neither emitter saves the pointer beyond this call.
+        let entry: Entry = unsafe { core::mem::transmute(self.0.as_ptr()) };
+        unsafe { entry(slots.as_mut_ptr()) };
+    }
+
     /// Execute the block at `entry_offset` (the lowerer's `LowerResult.entry_offset`),
     /// marshalling `regs` in and reading the result back out.
     ///
@@ -953,7 +950,7 @@ impl ExecMem {
     /// the duration of the call, and the mapped code must satisfy [`Self::run`].
     #[cfg(target_arch = "x86_64")]
     pub unsafe fn run_ptr(&self, entry_offset: usize, regs: *mut GuestRegs) {
-        let entry = unsafe { self.ptr.add(entry_offset) } as *const u8;
+        let entry = unsafe { self.0.as_ptr().add(entry_offset) };
         let vector_active = unsafe { (*regs).vector_active };
         if vector_active == X86_VECTOR_STATE_YMM16 {
             unsafe {
@@ -985,7 +982,7 @@ impl ExecMem {
         type Entry = unsafe extern "sysv64" fn(*mut Aarch64GuestRegs);
         #[cfg(not(target_arch = "x86_64"))]
         type Entry = unsafe extern "C" fn(*mut Aarch64GuestRegs);
-        let entry = unsafe { self.ptr.add(entry_offset) } as *const u8;
+        let entry = unsafe { self.0.as_ptr().add(entry_offset) };
         let entry: Entry = unsafe { core::mem::transmute(entry) };
         unsafe { entry(regs as *mut Aarch64GuestRegs) };
     }
@@ -1005,7 +1002,7 @@ impl ExecMem {
             *mut super::cross::aarch32_guest_to_x86_64_host::slice::Aarch32NativeSlice,
         );
         // SAFETY: The caller guarantees that the code and state use this ABI.
-        let entry: Entry = unsafe { core::mem::transmute(self.ptr.add(offset)) };
+        let entry: Entry = unsafe { core::mem::transmute(self.0.as_ptr().add(offset)) };
         unsafe { entry(state) };
     }
 
@@ -1021,7 +1018,7 @@ impl ExecMem {
         context: &mut crate::smir::lower::cross::aarch64_guest_to_x86_64_host::Aarch64NativeSlice,
     ) {
         let entry: unsafe extern "sysv64" fn(*mut _) =
-            unsafe { core::mem::transmute(self.ptr.add(entry_offset)) };
+            unsafe { core::mem::transmute(self.0.as_ptr().add(entry_offset)) };
         unsafe { entry(context) };
     }
 
@@ -1033,7 +1030,7 @@ impl ExecMem {
     #[cfg(target_arch = "x86_64")]
     pub fn run_riscv(&self, entry_offset: usize, regs: &mut RiscVGuestRegs) {
         type Entry = unsafe extern "sysv64" fn(*mut RiscVGuestRegs);
-        let entry = unsafe { self.ptr.add(entry_offset) } as *const u8;
+        let entry = unsafe { self.0.as_ptr().add(entry_offset) };
         let entry: Entry = unsafe { core::mem::transmute(entry) };
         unsafe { entry(regs as *mut RiscVGuestRegs) };
     }
@@ -1046,7 +1043,7 @@ impl ExecMem {
     #[cfg(target_arch = "aarch64")]
     pub fn run_riscv(&self, entry_offset: usize, regs: &mut RiscVGuestRegs) {
         type Entry = unsafe extern "C" fn(*mut RiscVGuestRegs);
-        let entry = unsafe { self.ptr.add(entry_offset) } as *const u8;
+        let entry = unsafe { self.0.as_ptr().add(entry_offset) };
         let entry: Entry = unsafe { core::mem::transmute(entry) };
         unsafe { entry(regs as *mut RiscVGuestRegs) };
     }
@@ -1065,7 +1062,7 @@ impl ExecMem {
     /// identity lowerer that obeys the reserved-register contract above.
     #[cfg(target_arch = "aarch64")]
     pub fn run_aarch64_identity(&self, entry_offset: usize, regs: &mut Aarch64GuestRegs) {
-        let entry = unsafe { self.ptr.add(entry_offset) } as *const u8;
+        let entry = unsafe { self.0.as_ptr().add(entry_offset) };
         unsafe { rax_a64_enter_native(entry, regs as *mut Aarch64GuestRegs) };
     }
 
@@ -1264,7 +1261,7 @@ impl ExecMem {
     /// As [`Self::run_aarch64_identity`].
     #[cfg(target_arch = "aarch64")]
     pub fn run_aarch64_identity_fp(&self, entry_offset: usize, regs: &mut Aarch64GuestRegs) {
-        let entry = unsafe { self.ptr.add(entry_offset) } as *const u8;
+        let entry = unsafe { self.0.as_ptr().add(entry_offset) };
         unsafe { rax_a64_enter_native_fp(entry, regs as *mut Aarch64GuestRegs) };
     }
 }
