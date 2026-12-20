@@ -93,8 +93,8 @@ mod stack_flags;
 #[cfg(feature = "smir-jit")]
 pub(crate) use stack_flags::*;
 mod cpuid;
-mod emitter_ext;
-pub use emitter_ext::*;
+use rax_smir::lower::x86_64::{BitTestRegOp, ShiftCount};
+pub use rax_smir::lower::x86_64::{X86Cond, X86Emitter, X86SegPrefix};
 mod state_backed_replay;
 mod state_vec_gpr;
 pub(crate) use state_vec_gpr::*;
@@ -268,7 +268,6 @@ mod io;
 pub(crate) use io::*;
 mod dispatch;
 pub use dispatch::*;
-mod emitter;
 mod fsgsbase;
 pub use fsgsbase::*;
 mod far_jump;
@@ -330,7 +329,6 @@ pub use swapgs::*;
 mod timing;
 pub use timing::*;
 mod ops;
-pub use emitter::*;
 pub(crate) use ops::x86_x87_state_shape_valid;
 pub(crate) mod helper_abi;
 mod jit;
@@ -1384,86 +1382,6 @@ pub(crate) fn x86_state_backed_gpr_lea_valid(op: &SmirOp) -> bool {
     }
 }
 
-// ============================================================================
-// x86_64 Condition Codes
-// ============================================================================
-
-/// x86_64 condition codes for Jcc/SETcc/CMOVcc
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-#[repr(u8)]
-pub enum X86Cond {
-    O = 0x0,  // Overflow
-    No = 0x1, // Not overflow
-    B = 0x2,  // Below (unsigned <), aka C/NAE
-    Ae = 0x3, // Above or equal (unsigned >=), aka NC/NB
-    E = 0x4,  // Equal, aka Z
-    Ne = 0x5, // Not equal, aka NZ
-    Be = 0x6, // Below or equal (unsigned <=), aka NA
-    A = 0x7,  // Above (unsigned >), aka NBE
-    S = 0x8,  // Sign (negative)
-    Ns = 0x9, // Not sign (positive or zero)
-    P = 0xA,  // Parity even
-    Np = 0xB, // Parity odd
-    L = 0xC,  // Less (signed <), aka NGE
-    Ge = 0xD, // Greater or equal (signed >=), aka NL
-    Le = 0xE, // Less or equal (signed <=), aka NG
-    G = 0xF,  // Greater (signed >), aka NLE
-}
-
-impl X86Cond {
-    /// Convert from SMIR Condition
-    pub fn from_condition(cond: Condition) -> Self {
-        match cond {
-            Condition::Eq => X86Cond::E,
-            Condition::Ne => X86Cond::Ne,
-            Condition::Ult => X86Cond::B,
-            Condition::Ule => X86Cond::Be,
-            Condition::Ugt => X86Cond::A,
-            Condition::Uge => X86Cond::Ae,
-            Condition::Slt => X86Cond::L,
-            Condition::Sle => X86Cond::Le,
-            Condition::Sgt => X86Cond::G,
-            Condition::Sge => X86Cond::Ge,
-            Condition::Negative => X86Cond::S,
-            Condition::Positive => X86Cond::Ns,
-            Condition::Overflow => X86Cond::O,
-            Condition::NoOverflow => X86Cond::No,
-            Condition::Parity => X86Cond::P,
-            Condition::NoParity => X86Cond::Np,
-            Condition::Always => X86Cond::E, // Shouldn't be used for conditional ops
-        }
-    }
-
-    /// Invert the condition
-    pub fn invert(self) -> Self {
-        match self {
-            X86Cond::O => X86Cond::No,
-            X86Cond::No => X86Cond::O,
-            X86Cond::B => X86Cond::Ae,
-            X86Cond::Ae => X86Cond::B,
-            X86Cond::E => X86Cond::Ne,
-            X86Cond::Ne => X86Cond::E,
-            X86Cond::Be => X86Cond::A,
-            X86Cond::A => X86Cond::Be,
-            X86Cond::S => X86Cond::Ns,
-            X86Cond::Ns => X86Cond::S,
-            X86Cond::P => X86Cond::Np,
-            X86Cond::Np => X86Cond::P,
-            X86Cond::L => X86Cond::Ge,
-            X86Cond::Ge => X86Cond::L,
-            X86Cond::Le => X86Cond::G,
-            X86Cond::G => X86Cond::Le,
-        }
-    }
-}
-
-#[derive(Clone, Copy, Debug)]
-enum ShiftCount {
-    One,
-    Imm(u8),
-    Cl,
-}
-
 #[derive(Clone, Copy, Debug)]
 enum ShiftRegOp {
     Rol,
@@ -1473,43 +1391,6 @@ enum ShiftRegOp {
     Shl,
     Shr,
     Sar,
-}
-
-#[derive(Clone, Copy, Debug)]
-enum BitTestRegOp {
-    Test,
-    Set,
-    Reset,
-    Complement,
-}
-
-impl BitTestRegOp {
-    fn name(self) -> &'static str {
-        match self {
-            Self::Test => "Bt",
-            Self::Set => "Bts",
-            Self::Reset => "Btr",
-            Self::Complement => "Btc",
-        }
-    }
-
-    fn register_opcode(self) -> u8 {
-        match self {
-            Self::Test => 0xA3,
-            Self::Set => 0xAB,
-            Self::Reset => 0xB3,
-            Self::Complement => 0xBB,
-        }
-    }
-
-    fn immediate_digit(self) -> u8 {
-        match self {
-            Self::Test => 4,
-            Self::Set => 5,
-            Self::Reset => 6,
-            Self::Complement => 7,
-        }
-    }
 }
 
 impl ShiftRegOp {
@@ -1552,15 +1433,6 @@ struct VecEncoding {
     opcode: u8,
     width: VecWidth,
     w: bool,
-}
-
-// ============================================================================
-// x86_64 Instruction Emitter
-// ============================================================================
-
-/// x86_64 instruction emitter - handles raw instruction encoding
-pub struct X86Emitter<'a> {
-    code: &'a mut CodeBuffer,
 }
 
 // ============================================================================

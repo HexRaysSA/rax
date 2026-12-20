@@ -42,9 +42,13 @@ fn optimizer_aliases_accept_the_shared_function_type() {
 
 #[test]
 fn lowerers_and_guest_layouts_keep_their_public_types() {
+    use lower::x86_64::{X86Cond, X86Emitter};
     use rax::smir::lower;
     use rax_smir::abi;
+    use rax_smir::lower::x86_64;
 
+    same_type::<X86Cond, x86_64::X86Cond>();
+    same_type::<X86Emitter<'static>, x86_64::X86Emitter<'static>>();
     same_type::<lower::CodeBuffer, rax_smir::lower::CodeBuffer>();
     same_type::<lower::regalloc::PhysReg, rax_smir::lower::regalloc::PhysReg>();
     same_type::<lower::Aarch64GuestRegs, abi::aarch64::Aarch64GuestRegs>();

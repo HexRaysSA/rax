@@ -81,7 +81,9 @@ uses guest models directly and builds without the root CLI or a CPU engine.
 
 Native emitters and the JIT runtime share [guest layouts](../../crates/smir/src/abi/)
 and the [lowering interface](../../crates/smir/src/lower/). These contracts,
-code buffers, relocations and register allocation build without a host JIT.
+code buffers, relocations, register allocation and the [x86-64 emitter](../../crates/smir/src/lower/x86_64/)
+build without a host JIT. The emitter produces bytes on any host. Native
+execution still requires an appropriate host and runtime.
 
 The following boundaries guide extraction. See the [source map](../../src/README.md)
 for current locations and the [migration record](../development/repository-migration.md)

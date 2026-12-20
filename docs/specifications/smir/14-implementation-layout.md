@@ -44,7 +44,8 @@
 |---|---|
 | `crates/smir/src/lower/common.rs` | Lowerer trait, result, relocations, runtime-helper enum, code buffer, lower errors. |
 | `crates/smir/src/lower/regalloc.rs` | x86-oriented physical register model and allocator. |
-| `lower/x86_64/mod.rs` | x86-64 emitter and lowerer. |
+| `crates/smir/src/lower/x86_64/` | x86-64 instruction emitter. |
+| `src/smir/lower/x86_64/mod.rs` | x86-64 lowerer and emitter re-exports. |
 | `lower/aarch64/mod.rs` | native AArch64 lowerer. |
 | `lower/cross/aarch64_guest_to_x86_64_host.rs` | state-backed AArch64 guest to x86-64 host lowerer. |
 | `lower/x86_64/avx10.rs` | EVEX/AVX10 lowering component. |

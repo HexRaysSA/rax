@@ -46,7 +46,7 @@ implementation path:
 | `backend/` | Execution mechanisms and their `VCpu` adapters |
 | `devices/` | Compatibility imports for [device models and buses](../docs/architecture/devices.md) in `rax-devices` |
 | `vm/` | Architecture-neutral VM runtime, memory, snapshots, and vCPU contracts |
-| `smir/` | Execution state, interpretation, host emitters and JIT runtime. [rax-smir](../crates/smir/src/) owns the IR, memory, lifters for all five guest families, optimizer, guest ABI layouts and common lowering code. |
+| `smir/` | Execution state, interpretation, host emitters and JIT runtime. [rax-smir](../crates/smir/src/) owns the IR, memory, lifters for all five guest families, optimizer, guest ABI layouts, common lowering code and the x86-64 emitter. |
 | `oracle/` | Static ISA decode/lift oracle output |
 | `user/` | ELF, Mach-O and PE images, guest address spaces, unprivileged CPU adapters and Linux, Darwin and Windows personalities |
 | `debug/` | Interactive debugger protocols |

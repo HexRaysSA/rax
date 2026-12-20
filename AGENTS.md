@@ -269,7 +269,7 @@ and callers before changing an interface.
 | `crates/smir/src/optimize/` | SMIR optimization passes and register liveness |
 | `src/smir/optimize/` | Compatibility exports and tests spanning lifting, optimization and execution |
 | `crates/smir/src/abi/` | Guest register layouts, helper arguments and fast TLB entries |
-| `crates/smir/src/lower/` | Native code buffers, relocations, lowerer contracts and register allocation |
+| `crates/smir/src/lower/` | Native code buffers, relocations, lowerer contracts, register allocation and x86-64 emission |
 | `src/smir/lower/` | Host lowering, emitters, cross lowering, JIT gates, runtime/trampolines |
 | `src/oracle/` | Stateless decode/lift/analysis output |
 | `src/user/` | Process-level emulation: ELF images, guest address spaces, user-mode CPU adapters, the Linux personality (`rax-user`) |
@@ -320,7 +320,7 @@ the exact guest frontier.
 | x86 direct opcode/semantic change | `src/isa/x86_64/decode/dispatch/`, `src/isa/x86_64/execute/` | `src/isa/x86_64/{cpu/mod,memory}.rs`, `crates/isa/x86_64/model/src/flags.rs`, matching tests |
 | x86 SMIR lift | `crates/smir/src/lift/x86_64/{decode,dispatch,scalar,simd}/`, `crates/smir/src/lift/x86_64/apx.rs` | IR ops, interpreter, lowerers, JIT gates |
 | New SMIR operation | `crates/smir/src/ir/ops/kind.rs` | all `OpKind` matches, interpreter ops, optimizer, lowerers |
-| x86-64 host lowering | `src/smir/lower/x86_64/`, `src/smir/lower/x86_64/ops/` | emitter, state, memory, JIT/runtime gate tests |
+| x86-64 host lowering | `src/smir/lower/x86_64/`, `src/smir/lower/x86_64/ops/` | `crates/smir/src/lower/x86_64/`, state, memory, JIT/runtime gate tests |
 | AArch64 host lowering | `src/smir/lower/aarch64/` | `src/smir/lower/runtime/trampolines/`, host-specific tests |
 | AArch64 guest semantics | `crates/isa/arm/model/src/decoder/aarch64/`, `src/isa/arm/aarch64/cpu/` | `crates/smir/src/lift/arm/aarch64/`, ARM and differential tests |
 | AArch32/Thumb semantics | `src/isa/arm/aarch32/`, `crates/isa/arm/model/src/decoder/{aarch32/,thumb.rs}` | `crates/smir/src/lift/arm/{aarch32,thumb}/`, ARM differential tests |

@@ -305,3 +305,13 @@ instruction family in place of `part1.rs` and `part2.rs`. Both
 
 The root re-exports these types at `rax::smir::lower`. Run
 `cargo test -p rax-smir` for layout, buffer and allocation checks.
+
+### x86-64 emission
+
+The instruction encoder moved from `src/smir/lower/x86_64/emitter.rs` to
+`crates/smir/src/lower/x86_64/`. Address encoding, moves, arithmetic, shifts,
+vector instructions and control flow have separate modules. The former
+`emitter_ext.rs` is now `extensions.rs` in the same directory.
+`rax::smir::lower::x86_64` continues to export `X86Emitter`, `X86Cond`
+and `X86SegPrefix`. Run `cargo test -p rax-smir lower::x86_64` to check
+instruction bytes without executing them.

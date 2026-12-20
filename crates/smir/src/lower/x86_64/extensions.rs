@@ -1,13 +1,9 @@
-//! Extended `X86Emitter` encoding helpers and fail-closed wrappers (Track D).
-//!
-//! Keeps `emitter.rs` focused while adding missing VEX/EVEX/SSE/LOCK/barrier/
-//! prefetch/atomic helpers and fallible variants of `emit_modrm_abs`,
-//! `emit_bswap`, `emit_rep_stos`, and `emit_rep_movs`.
+//! Fallible operand checks and vector, atomic and memory ordering encodings.
 
-use crate::smir::ir::ops::{X86SsePrefix, X86VecMap};
-use crate::smir::ir::types::{DispSize, MemWidth, OpWidth, VecWidth};
-use crate::smir::lower::LowerError;
-use crate::smir::lower::regalloc::PhysReg;
+use crate::ir::ops::{X86SsePrefix, X86VecMap};
+use crate::ir::types::{DispSize, MemWidth, OpWidth, VecWidth};
+use crate::lower::LowerError;
+use crate::lower::regalloc::PhysReg;
 
 use super::X86Emitter;
 
@@ -20,13 +16,13 @@ pub enum X86SegPrefix {
 
 impl<'a> X86Emitter<'a> {
     /// Byte offset of the next instruction, for local relative branches.
-    pub(crate) fn position(&self) -> usize {
+    pub fn position(&self) -> usize {
         self.code.position()
     }
 
     /// Validate that an absolute 64-bit guest address fits in x86-64's
     /// sign-extended 32-bit SIB `[disp32]` encoding (`i32::MIN..=i32::MAX`).
-    pub(crate) fn check_abs_disp32(&self, addr: u64) -> Result<i32, LowerError> {
+    pub fn check_abs_disp32(&self, addr: u64) -> Result<i32, LowerError> {
         i32::try_from(addr as i64).map_err(|_| LowerError::RelocationOutOfRange {
             offset: self.code.position(),
             target: addr as usize,
