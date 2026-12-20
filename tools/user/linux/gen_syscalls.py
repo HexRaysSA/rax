@@ -3,7 +3,7 @@
 
 Reads the Linux 6.19 UAPI headers vendored under
 docs/specifications/linux/uapi-6.19 (see uapi-6.19.provenance.md) and writes
-src/user/linux/abi/syscalls.rs and src/user/linux/abi/errno_table.rs. The
+crates/user/linux/src/abi/syscalls.rs and crates/user/linux/src/abi/errno_table.rs. The
 output is checked in; rerun this script after importing a newer header set
 and review the diff:
 
@@ -19,8 +19,8 @@ import sys
 
 ROOT = os.path.abspath(os.path.join(os.path.dirname(__file__), "..", "..", ".."))
 UAPI = os.path.join(ROOT, "docs", "specifications", "linux", "uapi-6.19")
-OUT = os.path.join(ROOT, "src", "user", "linux", "abi", "syscalls.rs")
-ERRNO_OUT = os.path.join(ROOT, "src", "user", "linux", "abi", "errno_table.rs")
+OUT = os.path.join(ROOT, "crates", "user", "linux", "src", "abi", "syscalls.rs")
+ERRNO_OUT = os.path.join(ROOT, "crates", "user", "linux", "src", "abi", "errno_table.rs")
 ERRNO_HEADERS = [
     "any-linux-any/asm-generic/errno-base.h",
     "any-linux-any/asm-generic/errno.h",

@@ -5,6 +5,8 @@ pub mod console;
 pub mod entropy;
 pub mod fork;
 pub mod image;
+pub mod isa;
 pub mod readiness;
 pub mod sched;
+pub mod supplied_fs;
 pub mod trace;

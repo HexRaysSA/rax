@@ -40,7 +40,7 @@
 /// embedding uses its own supplied namespace and does not require these services.
 pub const HOST_SERVICES_AVAILABLE: bool = cfg!(unix);
 
-pub mod abi;
+pub use rax_user_linux::abi;
 pub mod aio;
 pub mod arch;
 pub mod children;

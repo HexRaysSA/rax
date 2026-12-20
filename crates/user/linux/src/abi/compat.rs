@@ -162,5 +162,4 @@ pub fn encode_compat_statfs64(k: &Kstatfs) -> Option<Vec<u8>> {
 }
 
 #[cfg(test)]
-#[path = "compat_tests.rs"]
 mod tests;

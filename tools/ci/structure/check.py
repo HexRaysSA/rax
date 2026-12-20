@@ -12,8 +12,8 @@ GENERATED = {
     "crates/isa/hexagon/model/src/generated/opcodes.rs",
     "src/isa/arm/aarch64/cpu/fp_profile/allocation_encodings.rs",
     "src/isa/arm/aarch64/cpu/sve/profile_encodings.rs",
-    "src/user/darwin/abi/tables.rs",
-    "src/user/linux/abi/syscalls.rs",
+    "crates/user/darwin/src/abi/tables.rs",
+    "crates/user/linux/src/abi/syscalls.rs",
 }
 
 
@@ -60,6 +60,10 @@ def workspace_errors(metadata):
             target = dependency["name"]
             if target in {"rax", "rax-capi"}:
                 yield f"{name}: engine crates cannot depend on {target}"
+            if name.startswith("rax-user-") and target.startswith("rax-user-"):
+                if target != "rax-user-core":
+                    yield f"{name}: process personalities cannot depend on {target}"
+
             if name == "rax-smir" or name.startswith("rax-model-"):
                 if target.startswith("rax-isa-"):
                     yield f"{name}: depend on the guest model instead of {target}"

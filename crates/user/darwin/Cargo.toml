@@ -1,0 +1,15 @@
+[package]
+name = "rax-user-darwin"
+description = "Darwin process ABI for RAX user-mode emulation"
+version = "0.1.0"
+edition.workspace = true
+repository.workspace = true
+license = "MIT"
+publish = false
+include = ["/src/**/*.rs", "/Cargo.toml"]
+
+[dependencies]
+rax-user-core.workspace = true
+
+[target.'cfg(unix)'.dependencies]
+libc.workspace = true

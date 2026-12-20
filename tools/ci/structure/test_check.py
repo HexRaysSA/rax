@@ -72,3 +72,19 @@ class WorkspaceTests(unittest.TestCase):
                 {"name": "rax"},
             ]
         self.assertEqual(len(list(workspace_errors(self.metadata))), 4)
+
+    def test_personalities_can_share_core_but_cannot_import_each_other(self):
+        packages = self.metadata["packages"]
+        for name in ("rax-user-core", "rax-user-linux", "rax-user-darwin"):
+            packages.append({"id": name, "name": name, "dependencies": []})
+            self.metadata["workspace_members"].append(name)
+            self.metadata["workspace_default_members"].append(name)
+
+        core, linux, darwin = packages[-3:]
+        linux["dependencies"].append({"name": core["name"]})
+        darwin["dependencies"].append({"name": core["name"]})
+        self.assertEqual(list(workspace_errors(self.metadata)), [])
+
+        core["dependencies"].append({"name": darwin["name"]})
+        darwin["dependencies"].append({"name": linux["name"], "optional": True})
+        self.assertEqual(len(list(workspace_errors(self.metadata))), 2)

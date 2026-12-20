@@ -42,7 +42,7 @@
 /// embedding profile does not require Unix host services.
 pub const HOST_SERVICES_AVAILABLE: bool = cfg!(unix);
 
-pub mod abi;
+pub use rax_user_darwin::abi;
 pub mod arch;
 pub mod bridge;
 pub mod codesign;

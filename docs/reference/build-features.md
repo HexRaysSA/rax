@@ -201,6 +201,9 @@ crates/memory             rax-memory (default)
 crates/smir               rax-smir (default)
 crates/state              rax-state (default)
 crates/user/core          rax-user-core (default)
+crates/user/darwin        rax-user-darwin (default)
+crates/user/linux         rax-user-linux (default)
+crates/user/windows       rax-user-windows (default)
 capi                      rax-capi
 ```
 

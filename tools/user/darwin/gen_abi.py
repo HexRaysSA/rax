@@ -15,7 +15,7 @@ and (under docs/specifications/darwin/MacOSX27.0.sdk) usr/include/sys/syscall.h
 with the headers named in MACOS27: the system calls macOS 27 adds in slots
 the XNU release leaves to nosys, whose kernel source is not published.
 
-Outputs (overwritten): src/user/darwin/abi/tables.rs and
+Outputs (overwritten): crates/user/darwin/src/abi/tables.rs and
 src/user/darwin/mach/kr.rs. With --check, nothing is written and the script
 fails if either file differs from what it would write.
 
@@ -31,7 +31,7 @@ import sys
 ROOT = os.path.abspath(os.path.join(os.path.dirname(__file__), "..", "..", ".."))
 XNU = os.path.join(ROOT, "docs/specifications/darwin/xnu-12377.121.6")
 SDK = os.path.join(ROOT, "docs/specifications/darwin/MacOSX27.0.sdk")
-OUT = os.path.join(ROOT, "src/user/darwin/abi/tables.rs")
+OUT = os.path.join(ROOT, "crates/user/darwin/src/abi/tables.rs")
 KR_OUT = os.path.join(ROOT, "src/user/darwin/mach/kr.rs")
 
 # Preprocessor symbols defined for a macOS RELEASE kernel on both machines.

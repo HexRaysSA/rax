@@ -14,6 +14,11 @@ program under the [Windows personality](user-mode/windows.md).
 rax-user -> user::{linux,darwin,windows} -> user::{image,mm,cpu} -> ISA core
 ```
 
+[Linux](../../crates/user/linux/src/abi/) and [Darwin](../../crates/user/darwin/src/abi/)
+define their syscall numbers, error mappings and guest types independently.
+[Windows](../../crates/user/windows/src/abi/) defines PE machine selection and
+process layouts. The existing `rax::user` modules re-export these definitions.
+
 The [shared user-mode library](../../crates/user/core/src/lib.rs) supplies
 [image parsers](../../crates/user/core/src/image/), clocks, console I/O,
 entropy, scheduling and tracing. Linux and Darwin

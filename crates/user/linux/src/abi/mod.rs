@@ -16,8 +16,10 @@ pub mod types;
 
 pub use syscalls::Sysno;
 
-use crate::user::cpu::Isa;
-use crate::user::image::elf::{EM_386, EM_AARCH64, EM_ARM, EM_RISCV, EM_X86_64, ElfClass, ElfData};
+use rax_user_core::image::elf::{
+    EM_386, EM_AARCH64, EM_ARM, EM_RISCV, EM_X86_64, ElfClass, ElfData,
+};
+use rax_user_core::isa::Isa;
 
 /// A Linux user ABI.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, serde::Serialize, serde::Deserialize)]
@@ -60,7 +62,7 @@ pub const STACK_GUARD_GAP: u64 = 256 * PAGE_SIZE;
 pub const READ_IMPLIES_EXEC: u32 = 0x0040_0000;
 
 /// Linux VMA properties the personality keeps in
-/// [`Vma::flags`](crate::user::mm::Vma::flags). Clear bits are the common
+/// `rax::user::mm::Vma::flags`. Clear bits are the common
 /// case, so a mapping created without personality flags behaves like an
 /// ordinary Linux VMA with every `VM_MAY*` bit set.
 pub mod vma_flags {
@@ -120,7 +122,7 @@ impl LinuxAbi {
         machine: u16,
         class: Option<ElfClass>,
         flags: u32,
-        arm_isa: Option<crate::config::Aarch32Isa>,
+        arm_isa: Option<rax_core::guest::Aarch32Isa>,
     ) -> Option<LinuxAbi> {
         match (machine, class) {
             // compat_binfmt_elf: an ELFCLASS32 image for elf_check_arch_ia32.

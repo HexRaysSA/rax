@@ -178,7 +178,7 @@ pointers, `io_getevents_time32`, `struct __compat_aio_sigset`), `select`,
 compat_sock_fprog`, the 32-bit `struct seccomp_data`), tracing (a 32-bit tracer's
 forms, the i386 register sets, the x86-64 view's selectors), and rejection of
 unconverted calls;
-`src/user/linux/abi/compat_tests.rs`: 32-bit layout and overflow checks;
+`crates/user/linux/src/abi/compat/tests.rs`: 32-bit layout and overflow checks;
 `src/isa/x86_64/user_gdt_tests.rs`: GDT selector/TLS behavior; `user_linux`
 `abi_tables`: numbering against `unistd_32.h`. `user_linux` `fixtures` runs an i386
 subset of the fixture programs, and the i386-only `sigframes`, `futex32`, `ipc32`,

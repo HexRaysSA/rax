@@ -91,7 +91,7 @@ impl Errno {
     pub fn from_io(e: &std::io::Error) -> Errno {
         if let Some(error) = e
             .get_ref()
-            .and_then(|e| e.downcast_ref::<crate::user::supplied_fs::Error>())
+            .and_then(|e| e.downcast_ref::<rax_user_core::supplied_fs::Error>())
         {
             return Self::from(*error);
         }
@@ -126,9 +126,9 @@ impl Errno {
 
 impl std::error::Error for Errno {}
 
-impl From<crate::user::supplied_fs::Error> for Errno {
-    fn from(error: crate::user::supplied_fs::Error) -> Self {
-        use crate::user::supplied_fs::Error as E;
+impl From<rax_user_core::supplied_fs::Error> for Errno {
+    fn from(error: rax_user_core::supplied_fs::Error) -> Self {
+        use rax_user_core::supplied_fs::Error as E;
         match error {
             E::InvalidPath => Self::EINVAL,
             E::TooLong => Self::ENAMETOOLONG,
@@ -278,7 +278,7 @@ fn from_foreign_host(host: i32) -> Errno {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::user::darwin::abi::tables::ERRNO_TABLE;
+    use crate::abi::tables::ERRNO_TABLE;
 
     #[test]
     fn constants_match_the_generated_table() {

@@ -16,6 +16,9 @@ members = [
     "crates/smir",
     "crates/state",
     "crates/user/core",
+    "crates/user/darwin",
+    "crates/user/linux",
+    "crates/user/windows",
 ]
 default-members = [
     ".",
@@ -33,6 +36,9 @@ default-members = [
     "crates/smir",
     "crates/state",
     "crates/user/core",
+    "crates/user/darwin",
+    "crates/user/linux",
+    "crates/user/windows",
 ]
 # Standalone in-tree packages that build independently (own targets / build
 # scripts) and must NOT be pulled into this workspace.
@@ -62,6 +68,9 @@ rax-model-x86_64 = { path = "crates/isa/x86_64/model", default-features = false 
 rax-smir = { path = "crates/smir", default-features = false }
 rax-state = { path = "crates/state", default-features = false }
 rax-user-core = { path = "crates/user/core", default-features = false }
+rax-user-darwin = { path = "crates/user/darwin", default-features = false }
+rax-user-linux = { path = "crates/user/linux", default-features = false }
+rax-user-windows = { path = "crates/user/windows", default-features = false }
 
 bitflags = "2.6"
 clap = { version = "4.5.53", features = ["derive"] }
@@ -393,6 +402,9 @@ rax-model-x86_64.workspace = true
 rax-smir.workspace = true
 rax-state.workspace = true
 rax-user-core.workspace = true
+rax-user-darwin.workspace = true
+rax-user-linux.workspace = true
+rax-user-windows.workspace = true
 
 # Pinned source-identity digest for configured raw images.
 sha2.workspace = true

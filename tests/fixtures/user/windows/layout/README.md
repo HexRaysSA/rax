@@ -67,7 +67,7 @@ Input SHA-256 hashes:
 | Zig-bundled MinGW 13.0.0 `winternl.h` | `f66418638586233a872c3ff6dd850a1dfad27a47a96ce84e065835f4a5111e6b` |
 
 The non-public modern PEB/TEB/LDR/process-parameter fields in
-`src/user/windows/layout.rs` are not validated by these probes. Their
+`crates/user/windows/src/abi/layout.rs` are not validated by these probes. Their
 claimed Windows public-symbol build/PDB provenance is unknown unless
 independently recorded. A matching documented padding span is not proof
 of a private member's name or semantics. The probes therefore establish

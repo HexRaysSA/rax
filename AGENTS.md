@@ -278,6 +278,7 @@ and callers before changing an interface.
 | `src/smir/lower/` | Host lowering, emitters, cross lowering, JIT gates, runtime/trampolines |
 | `src/oracle/` | Stateless decode/lift/analysis output |
 | `crates/user/core/src/` | Executable image parsing, process clocks, consoles, entropy, readiness, worker tracking, scheduling and instruction tracing |
+| `crates/user/{darwin,linux,windows}/src/abi/` | Darwin and Linux syscall tables, error numbers and type layouts, Windows architecture identifiers and process layouts |
 | `src/user/` | Process-level emulation: ELF images, guest address spaces, user-mode CPU adapters, the Linux personality (`rax-user`) |
 | `src/debug/` | GDB protocol and debugger behavior |
 | `src/observability/` | Tracing and profiling |

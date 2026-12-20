@@ -7,6 +7,21 @@ fn same_type<Legacy: ?Sized + 'static, Canonical: ?Sized + 'static>() {
 }
 
 #[test]
+fn process_abis_preserve_public_types_and_guest_error_numbers() {
+    use rax::user::{cpu, darwin, linux, supplied_fs, windows};
+
+    same_type::<cpu::Isa, rax_user_core::isa::Isa>();
+    same_type::<supplied_fs::Error, rax_user_core::supplied_fs::Error>();
+    same_type::<linux::abi::LinuxAbi, rax_user_linux::abi::LinuxAbi>();
+    same_type::<darwin::abi::DarwinAbi, rax_user_darwin::abi::DarwinAbi>();
+    same_type::<windows::WinArch, rax_user_windows::abi::arch::WinArch>();
+
+    let error = supplied_fs::Error::TooLong;
+    assert_eq!(linux::abi::errno::Errno::from(error).0, 36);
+    assert_eq!(darwin::abi::errno::Errno::from(error).0, 63);
+}
+
+#[test]
 fn executable_images_preserve_their_public_types() {
     use rax::user::image::{elf, macho, pe};
     use rax_user_core::image;

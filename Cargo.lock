@@ -528,6 +528,9 @@ dependencies = [
  "rax-smir",
  "rax-state",
  "rax-user-core",
+ "rax-user-darwin",
+ "rax-user-linux",
+ "rax-user-windows",
  "roxmltree",
  "serde",
  "serde_json",
@@ -697,6 +700,31 @@ dependencies = [
  "getrandom",
  "libc",
  "rax-core",
+]
+
+[[package]]
+name = "rax-user-darwin"
+version = "0.1.0"
+dependencies = [
+ "libc",
+ "rax-user-core",
+]
+
+[[package]]
+name = "rax-user-linux"
+version = "0.1.0"
+dependencies = [
+ "libc",
+ "rax-core",
+ "rax-user-core",
+ "serde",
+]
+
+[[package]]
+name = "rax-user-windows"
+version = "0.1.0"
+dependencies = [
+ "rax-user-core",
 ]
 
 [[package]]

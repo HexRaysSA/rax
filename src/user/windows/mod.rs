@@ -12,7 +12,7 @@ pub mod fs;
 pub(crate) mod gui;
 pub mod heap;
 pub mod hle;
-pub mod layout;
+pub use rax_user_windows::abi::layout;
 pub mod loader;
 mod mapped_filename;
 pub mod memory;

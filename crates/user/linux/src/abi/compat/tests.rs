@@ -4,7 +4,7 @@
 //! and `put_compat_statfs{,64}`.
 
 use super::*;
-use crate::user::linux::abi::types::{Timespec, mode};
+use crate::abi::types::{Timespec, mode};
 
 fn sample() -> Stat {
     Stat {

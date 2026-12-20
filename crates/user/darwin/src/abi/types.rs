@@ -105,7 +105,7 @@ pub struct Stat {
 
 impl Stat {
     /// The Darwin vnode type encoded in the stat mode.
-    pub(crate) fn vnode_type(&self) -> u32 {
+    pub fn vnode_type(&self) -> u32 {
         match self.mode & 0o170000 {
             0o100000 => 1, // VREG
             0o040000 => 2, // VDIR

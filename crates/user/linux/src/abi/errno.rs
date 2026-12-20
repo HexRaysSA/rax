@@ -31,9 +31,9 @@ impl std::fmt::Display for Errno {
 
 impl std::error::Error for Errno {}
 
-impl From<crate::user::supplied_fs::Error> for Errno {
-    fn from(error: crate::user::supplied_fs::Error) -> Self {
-        use crate::user::supplied_fs::Error as E;
+impl From<rax_user_core::supplied_fs::Error> for Errno {
+    fn from(error: rax_user_core::supplied_fs::Error) -> Self {
+        use rax_user_core::supplied_fs::Error as E;
         Self(match error {
             E::InvalidPath => linux::EINVAL,
             E::TooLong => linux::ENAMETOOLONG,
@@ -66,7 +66,7 @@ impl From<std::io::Error> for Errno {
 pub fn from_io_error(e: &std::io::Error) -> i32 {
     if let Some(error) = e
         .get_ref()
-        .and_then(|e| e.downcast_ref::<crate::user::supplied_fs::Error>())
+        .and_then(|e| e.downcast_ref::<rax_user_core::supplied_fs::Error>())
     {
         return Errno::from(*error).0;
     }
@@ -242,7 +242,7 @@ mod tests {
 
     #[test]
     fn missing_file_maps_through_the_os_error() {
-        let nonce = crate::host::time::system_now()
+        let nonce = rax_core::time::system_now()
             .duration_since(std::time::UNIX_EPOCH)
             .unwrap()
             .as_nanos();
