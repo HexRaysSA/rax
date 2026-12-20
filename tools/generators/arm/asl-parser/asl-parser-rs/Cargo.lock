@@ -1325,6 +1325,7 @@ dependencies = [
  "rax-model-x86_64",
  "rax-smir",
  "rax-state",
+ "rax-user-core",
  "roxmltree",
  "serde",
  "serde_json",
@@ -1471,6 +1472,15 @@ name = "rax-state"
 version = "0.1.0"
 dependencies = [
  "serde",
+]
+
+[[package]]
+name = "rax-user-core"
+version = "0.1.0"
+dependencies = [
+ "getrandom 0.4.3",
+ "libc",
+ "rax-core",
 ]
 
 [[package]]

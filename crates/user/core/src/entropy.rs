@@ -10,13 +10,13 @@ use std::io;
 
 /// Fill `buf` from the host entropy source. A failure leaves `buf` unspecified.
 #[cfg(not(all(target_family = "wasm", any(target_os = "unknown", target_os = "none"))))]
-pub(crate) fn fill(buf: &mut [u8]) -> io::Result<()> {
+pub fn fill(buf: &mut [u8]) -> io::Result<()> {
     getrandom::fill(buf).map_err(io::Error::other)
 }
 
 /// Fill `buf` from the host entropy source. A failure leaves `buf` unspecified.
 #[cfg(all(target_family = "wasm", any(target_os = "unknown", target_os = "none")))]
-pub(crate) fn fill(_buf: &mut [u8]) -> io::Result<()> {
+pub fn fill(_buf: &mut [u8]) -> io::Result<()> {
     Err(io::Error::new(
         io::ErrorKind::Unsupported,
         "host entropy is not available on this target",

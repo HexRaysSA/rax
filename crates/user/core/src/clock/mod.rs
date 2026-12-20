@@ -31,13 +31,13 @@ pub fn read(clock: HostClock) -> io::Result<(i64, i64)> {
 
 /// Raw Windows counter frequency in Hz, fixed at boot and strictly positive.
 #[cfg(windows)]
-pub(crate) fn windows_performance_frequency() -> io::Result<i64> {
+pub fn windows_performance_frequency() -> io::Result<i64> {
     platform::frequency()
 }
 
 /// Raw Windows counter ticks with the host epoch, before nanosecond conversion.
 #[cfg(windows)]
-pub(crate) fn windows_performance_counter() -> io::Result<i64> {
+pub fn windows_performance_counter() -> io::Result<i64> {
     platform::counter()
 }
 
@@ -289,7 +289,7 @@ mod tests {
 
     #[test]
     fn native_thread_clock_excludes_another_threads_work() {
-        use crate::host::time::{Duration, Instant};
+        use rax_core::time::{Duration, Instant};
         use std::sync::{Arc, Barrier};
         let ns = |clock| {
             let (s, n) = read(clock).unwrap();
@@ -341,9 +341,9 @@ mod tests {
 
     #[test]
     fn native_clocks_are_normalized_and_cpu_time_advances() {
-        use crate::host::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
+        use rax_core::time::{Duration, Instant, UNIX_EPOCH};
         let wall = read(HostClock::Realtime).unwrap();
-        let system = crate::host::time::system_now()
+        let system = rax_core::time::system_now()
             .duration_since(UNIX_EPOCH)
             .unwrap();
         assert!((i128::from(wall.0) - i128::from(system.as_secs())).abs() <= 5);

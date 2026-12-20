@@ -81,7 +81,7 @@ pub fn fork(c: &mut Ctx<'_>, args: ForkArgs) -> Result<Outcome, Errno> {
     if !c.p.config.host_services {
         return guest::fork(c, args);
     }
-    if fork_server::is_parallel_active() {
+    if rax_user_core::fork::is_parallel_active() {
         // Quiesce and join all parallel worker threads before invoking host
         // `fork(2)` so the forked child inherits a clean single-threaded
         // host process without risking locked allocator/runtime mutexes.

@@ -7,7 +7,7 @@
 //! across the Linux, Darwin, and Windows personalities.
 //!
 //! This is distinct from the machine-level trace in
-//! [`crate::observability::trace`], which is x86-specific, gated by the
+//! `rax::observability::trace`, which is x86-specific, gated by the
 //! `trace` Cargo feature, and follows the interpreter/JIT execution policy of
 //! the machine run loop. User-mode tracing is always available and executes
 //! the guest one precise instruction at a time so the record does not depend

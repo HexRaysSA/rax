@@ -14,6 +14,10 @@ program under the [Windows personality](user-mode/windows.md).
 rax-user -> user::{linux,darwin,windows} -> user::{image,mm,cpu} -> ISA core
 ```
 
+The [shared user-mode library](../../crates/user/core/src/lib.rs) supplies
+clocks, console I/O, entropy, scheduling and tracing. Linux and Darwin
+consult its worker count before retrying a host fork after quiescence.
+
 | Module | Responsibility |
 |---|---|
 | `user::image::elf` | ELF parsing and acceptance |

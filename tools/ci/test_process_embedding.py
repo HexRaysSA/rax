@@ -32,8 +32,12 @@ class ProcessEmbeddingRunner(unittest.TestCase):
                 contextlib.redirect_stdout(io.StringIO()):
             self.assertEqual(process_embedding.main(), 0)
         self.assertEqual(run.call_count, len(process_embedding.TARGETS))
-        self.assertEqual([call.args[0][-2:] for call in run.call_args_list],
-                         [list(target) for target in process_embedding.TARGETS])
+        prefix = ["cargo", "test", "--locked", "--no-default-features"]
+        self.assertEqual(
+            [call.args[0] for call in run.call_args_list],
+            [[*prefix, *target] for target in process_embedding.TARGETS],
+        )
+        self.assertIn(("-p", "rax-user-core", "--lib"), process_embedding.TARGETS)
 
 
 if __name__ == "__main__":

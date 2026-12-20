@@ -34,10 +34,10 @@ use super::process::{ExitStatus, LinuxProcess, Thread};
 use super::sched::After;
 use super::signal::SigInfo;
 use super::signal::deliver::recalc_sigpending;
-use super::syscall::child::fork_server::ParallelForkGuard;
 use super::wait::{self, Resume};
 use crate::user::sched::{CpuSlotAllocator, WakePipe};
 use crate::vm::sync::{QuiesceBarrier, VcpuKick, kick_bits};
+use rax_user_core::fork::ParallelForkGuard;
 
 struct WorkerMeta {
     comm: Vec<u8>,

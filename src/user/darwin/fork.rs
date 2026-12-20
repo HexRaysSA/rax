@@ -45,7 +45,7 @@ pub fn fork(ctx: &mut Ctx<'_>) -> SysResult {
     if ctx.proc.family.is_some() {
         return closed::fork(ctx);
     }
-    if crate::user::linux::syscall::child::fork_server::is_parallel_active() {
+    if rax_user_core::fork::is_parallel_active() {
         // Quiesce and join all parallel worker threads so host `fork(2)` runs
         // in a genuinely single-threaded host process on retry.
         ctx.proc.parallel_quiesce_requested = true;

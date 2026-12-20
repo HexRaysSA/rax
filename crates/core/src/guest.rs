@@ -2,6 +2,22 @@
 
 use serde::{Deserialize, Serialize};
 
+/// Host threading policy for multi-vCPU VMM execution (`--threading-mode`).
+#[derive(Clone, Copy, Debug, Default, Deserialize, Serialize, PartialEq, Eq)]
+#[cfg_attr(feature = "cli", derive(clap::ValueEnum))]
+#[serde(rename_all = "snake_case")]
+pub enum ThreadingMode {
+    /// Parallel 1:1 host threads when `ClockMode::Wall && vcpus > 1`;
+    /// deterministic single-threaded scheduling when `ClockMode::Retired` /
+    /// `RetiredWithIdle` or `vcpus == 1`.
+    #[default]
+    Auto,
+    /// Force 1:1 host-parallel vCPU threads (rejected under retired clock modes).
+    Parallel,
+    /// Force deterministic single-threaded round-robin scheduling.
+    Deterministic,
+}
+
 #[derive(Clone, Copy, Debug, Deserialize, Serialize, PartialEq, Eq)]
 #[cfg_attr(feature = "cli", derive(clap::ValueEnum))]
 #[serde(rename_all = "snake_case")]

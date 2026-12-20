@@ -20,19 +20,17 @@
 //! there is no board, firmware, or device model, only a guest address space,
 //! one or more guest threads, and the personality that services them.
 
-pub mod clock;
-pub mod console;
+pub(crate) use rax_user_core::entropy;
+pub use rax_user_core::{clock, console, sched, trace};
+
 pub mod cpu;
 pub mod darwin;
 pub mod debug;
-pub(crate) mod entropy;
 pub mod image;
 pub mod linux;
 pub mod mm;
 pub(crate) mod readiness;
-pub mod sched;
 pub mod supplied_fs;
 #[cfg(all(test, unix))]
 mod test_fork;
-pub mod trace;
 pub mod windows;

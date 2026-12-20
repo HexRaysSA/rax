@@ -200,6 +200,7 @@ crates/isa/x86_64/model   rax-model-x86_64 (default)
 crates/memory             rax-memory (default)
 crates/smir               rax-smir (default)
 crates/state              rax-state (default)
+crates/user/core          rax-user-core (default)
 capi                      rax-capi
 ```
 

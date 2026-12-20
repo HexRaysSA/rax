@@ -375,6 +375,19 @@ The host callback emitter handles both System V and Windows calling conventions.
 Linux x86-64 builds with JIT support propagate errors from both branch targets
 when lowering an AArch64 instruction slice.
 
+## Shared user-mode services
+
+| Former path under `src/` | Current path |
+|---|---|
+| `user/clock.rs`, `user/clock/darwin.rs` | `crates/user/core/src/clock/{mod,darwin}.rs` |
+| `user/{console,entropy,sched,trace}.rs` | Same filenames in `crates/user/core/src/` |
+| Worker count and guard in `user/linux/syscall/child/fork_server.rs` | `crates/user/core/src/fork.rs` |
+| `ThreadingMode` in `config/kinds.rs` | `crates/core/src/guest.rs` |
+
+Existing Rust imports remain available. Run `cargo test -p rax-user-core`
+for shared service tests and `cargo test -p rax --test concurrency_user_parallel`
+for scheduling with guest address spaces.
+
 ## Structural checks
 
 Run `python3 -B tools/ci/structure/check.py HEAD^` to compare committed Rust

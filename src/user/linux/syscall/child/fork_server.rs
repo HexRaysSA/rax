@@ -1,54 +1,7 @@
-//! Hybrid lock-free safe `fork()` coordinator for multithreaded user-mode
-//! processes.
-//!
-//! Calling POSIX `fork(2)` from a host process that has active worker threads
-//! is unsafe: the child inherits only the calling thread while arbitrary mutexes
-//! (including allocator/runtime locks) held by sibling threads remain locked
-//! forever.
-//!
-//! RAX solves this with a hybrid design:
-//! 1. [`ParallelForkGuard`] tracks whether any host-parallel user-mode worker
-//!    threads are active (`PARALLEL_WORKERS_ACTIVE`).
-//! 2. Closed/embedded guests ALWAYS fork in-process via COW/snapshot
-//!    (`AddressSpace::snapshot_for_child`).
-//! 3. Host-service guests that have active parallel worker threads NEVER call
-//!    raw `libc::fork()` on the multithreaded host process:
-//!    - If a single-threaded [`ForkServer`] (pre-spawned before worker threads
-//!      started) is registered for command-exec / zygote spawning, requests can
-//!      be routed through it over its Unix `socketpair`.
-//!    - Otherwise (and for arbitrary guest `fork()` memory state), `fork_host`
-//!      falls back cleanly to in-process COW/snapshot child emulation under
-//!      quiescence so guest `fork()` + `waitpid()` + `execve()` remains 100%
-//!      deadlock-free and TSAN-clean.
+//! Linux pre-threaded fork server and compatibility exports for the shared
+//! user-mode worker count. Host-service fork retries after quiescence.
 
-use std::sync::atomic::{AtomicUsize, Ordering};
-
-static PARALLEL_WORKERS_ACTIVE: AtomicUsize = AtomicUsize::new(0);
-
-/// Returns `true` while any host-parallel user-mode worker pool is running.
-#[inline]
-pub fn is_parallel_active() -> bool {
-    PARALLEL_WORKERS_ACTIVE.load(Ordering::Acquire) > 0
-}
-
-/// RAII guard marking a host-parallel user-mode worker pool as active.
-pub struct ParallelForkGuard {
-    _private: (),
-}
-
-impl ParallelForkGuard {
-    /// Increment the active parallel-worker count.
-    pub fn enter() -> Self {
-        PARALLEL_WORKERS_ACTIVE.fetch_add(1, Ordering::AcqRel);
-        Self { _private: () }
-    }
-}
-
-impl Drop for ParallelForkGuard {
-    fn drop(&mut self) {
-        PARALLEL_WORKERS_ACTIVE.fetch_sub(1, Ordering::AcqRel);
-    }
-}
+pub use rax_user_core::fork::{ParallelForkGuard, is_parallel_active};
 
 /// Pre-threaded Unix zygote/fork-server helper.
 ///
@@ -172,21 +125,6 @@ impl Drop for ForkServer {
 #[cfg(test)]
 mod tests {
     use super::*;
-
-    #[test]
-    fn parallel_fork_guard_tracks_active_workers() {
-        assert!(!is_parallel_active());
-        {
-            let _g1 = ParallelForkGuard::enter();
-            assert!(is_parallel_active());
-            {
-                let _g2 = ParallelForkGuard::enter();
-                assert!(is_parallel_active());
-            }
-            assert!(is_parallel_active());
-        }
-        assert!(!is_parallel_active());
-    }
 
     #[cfg(unix)]
     #[test]

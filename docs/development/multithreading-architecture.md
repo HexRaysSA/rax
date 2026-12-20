@@ -148,12 +148,13 @@ using a **Dekker pair** per 4 KiB page hash bucket:
   for `execve`, `exit_group`, and signal-group stops. Processes with active
   `ptrace` links remain in cooperative `drive_local` to keep tracer RPC
   visibility exact.
-- **Fork Safety (`src/user/linux/syscall/child/{mod,guest,fork_server}.rs`)**:
-  - Closed/embedded mode (`!host_services`): In-process `AddressSpace`
-    copy-on-write snapshot (`guest::fork`) without invoking host `fork(2)`.
-  - Host-service mode: `QuiesceBarrier` stops and joins all worker threads down
-    to **one** host OS thread before calling Unix `fork(2)` (eliminating POSIX
-    mutex-poisoning deadlocks), backed by a pre-threaded `ForkServer`.
+- **Fork coordination** uses [a shared worker count](../../crates/user/core/src/fork.rs).
+  Linux and Darwin register host-parallel pools for their lifetimes.
+  Closed guests use in-process child snapshots. With host services enabled,
+  [Linux](../../src/user/linux/syscall/child.rs) rewinds the syscall and
+  [Darwin](../../src/user/darwin/fork.rs) requests a restart when a pool
+  is active. The counter tracks registered pools only. The Linux fork
+  server remains in `src/user/linux/syscall/child/fork_server.rs`.
 - **Darwin (`src/user/darwin/parallel.rs`) & Windows (`src/user/windows/process/parallel.rs`)**:
   Mirror the same 1:1 thread pool, `UserThreadingMode`, atomic `ulock`/wait
   objects, and quiesced `execve`/`TerminateProcess` lifecycle.
@@ -168,8 +169,8 @@ using a **Dekker pair** per 4 KiB page hash bucket:
     `riscv64`, `arm32`, `cortexm`, `hexagon`).
   - `rax-user --gdb <PORT>` exposes every live guest thread (`TID`) across
     Linux, Darwin, and Windows personalities independently of the `debug` feature.
-- **Lock-Free Observability (`src/observability/`, `src/user/trace.rs`)**:
-  - Instruction tracing (`trace.rs`, `user/trace.rs`) uses a relaxed global
+- **Lock-Free Observability (`src/observability/`, `crates/user/core/src/trace.rs`)**:
+  - Instruction tracing (`trace.rs`, `rax_user_core::trace`) uses a relaxed global
     atomic gate + thread-local 8–16 KiB batch buffers flushed on threshold/drop
     with `[vcpu=N]` / `[tid=N]` prefixes.
   - Profiling (`profiling/{stats,collector}.rs`) shards samples per thread

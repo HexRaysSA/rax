@@ -15,6 +15,7 @@ members = [
     "crates/memory",
     "crates/smir",
     "crates/state",
+    "crates/user/core",
 ]
 default-members = [
     ".",
@@ -31,6 +32,7 @@ default-members = [
     "crates/memory",
     "crates/smir",
     "crates/state",
+    "crates/user/core",
 ]
 # Standalone in-tree packages that build independently (own targets / build
 # scripts) and must NOT be pulled into this workspace.
@@ -59,9 +61,11 @@ rax-model-riscv = { path = "crates/isa/riscv/model", default-features = false }
 rax-model-x86_64 = { path = "crates/isa/x86_64/model", default-features = false }
 rax-smir = { path = "crates/smir", default-features = false }
 rax-state = { path = "crates/state", default-features = false }
+rax-user-core = { path = "crates/user/core", default-features = false }
 
 bitflags = "2.6"
 clap = { version = "4.5.53", features = ["derive"] }
+getrandom = "=0.4.3"
 kvm-ioctls = "0.25.1"
 libc = "0.2"
 linux-loader = { version = "0.13.2", features = ["bzimage", "elf"] }
@@ -388,6 +392,7 @@ rax-model-riscv.workspace = true
 rax-model-x86_64.workspace = true
 rax-smir.workspace = true
 rax-state.workspace = true
+rax-user-core.workspace = true
 
 # Pinned source-identity digest for configured raw images.
 sha2.workspace = true
@@ -434,9 +439,9 @@ ctrlc = "3.4"
 
 # Portable host entropy for process-personality startup. Already lockfile-pinned.
 # getrandom has no backend for wasm `unknown`/`none` without a JavaScript host;
-# `src/user/entropy.rs` reports `Unsupported` there under the same predicate.
+# `crates/user/core/src/entropy.rs` reports `Unsupported` there under the same predicate.
 [target.'cfg(not(all(target_family = "wasm", any(target_os = "unknown", target_os = "none"))))'.dependencies]
-getrandom = "=0.4.3"
+getrandom.workspace = true
 
 # libc is used unconditionally on unix for terminal raw mode (termios), signal
 # handlers that restore the TTY on crash, and the smir-jit W^X exec runtime.

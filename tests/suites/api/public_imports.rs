@@ -7,6 +7,20 @@ fn same_type<Legacy: ?Sized + 'static, Canonical: ?Sized + 'static>() {
 }
 
 #[test]
+fn process_services_keep_their_public_types_and_worker_count() {
+    use rax::user::linux::syscall::child::fork_server;
+    use rax::user::{clock, console, sched};
+
+    same_type::<clock::HostClock, rax_user_core::clock::HostClock>();
+    same_type::<console::Console, rax_user_core::console::Console>();
+    same_type::<sched::CpuSlotAllocator, rax_user_core::sched::CpuSlotAllocator>();
+    same_type::<sched::UserThreadingMode, rax::config::ThreadingMode>();
+
+    let _pool = fork_server::ParallelForkGuard::enter();
+    assert!(rax_user_core::fork::is_parallel_active());
+}
+
+#[test]
 fn smir_memory_and_lifting_preserve_type_identity() {
     use rax::smir::ir::{context, memory};
     use rax::smir::lift;

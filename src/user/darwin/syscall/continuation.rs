@@ -119,8 +119,7 @@ fn service(proc: &mut Proc, thread: &mut Thread, entry: PendingUnix) {
     if proc.config.host_services
         && matches!(nr, abi::tables::nr::FORK | abi::tables::nr::POSIX_SPAWN)
     {
-        proc.parallel_quiesce_requested =
-            crate::user::linux::syscall::child::fork_server::is_parallel_active();
+        proc.parallel_quiesce_requested = rax_user_core::fork::is_parallel_active();
         if proc.parallel_quiesce_requested {
             return;
         }

@@ -1,7 +1,7 @@
 //! Shared scheduling primitives for host-parallel and deterministic user-mode
 //! personalities (`LinuxProcess`, `DarwinProcess`, `WindowsProcess`).
 //!
-//! - [`UserThreadingMode`]: re-exports [`crate::config::ThreadingMode`]
+//! - [`UserThreadingMode`]: re-exports [`rax_core::guest::ThreadingMode`]
 //!   (`Auto`, `Parallel`, `Deterministic`).
 //! - [`CpuSlotAllocator`]: lock-free 64-CPU bitset assigning distinct virtual
 //!   `cpu_id` / `mm_cid` slots to concurrently executing guest threads (for
@@ -14,7 +14,7 @@ use std::sync::atomic::{AtomicU32, AtomicU64, Ordering, fence};
 use std::sync::{Arc, Condvar, Mutex};
 
 /// Threading policy shared across VM and user-mode personalities.
-pub use crate::config::ThreadingMode as UserThreadingMode;
+pub use rax_core::guest::ThreadingMode as UserThreadingMode;
 
 /// Maximum number of virtual CPUs represented by [`CpuSlotAllocator`].
 pub const MAX_VIRTUAL_CPUS: u32 = 64;

@@ -108,7 +108,7 @@ shared syscall compilation still require the broader port described above.
 
 ## Portable host clocks
 
-`user::clock::read` separates the four host clock domains needed by the Linux
+[`user::clock::read`](../../../crates/user/core/src/clock/mod.rs) separates the four host clock domains needed by the Linux
 personality from the Unix service adapter. Unix uses the corresponding
 `clock_gettime` IDs. Windows uses `GetSystemTimePreciseAsFileTime` for realtime,
 `QueryPerformanceCounter` with its boot-fixed frequency for monotonic time, and

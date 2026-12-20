@@ -1,6 +1,5 @@
 //! Host-parallel 1:1 OS-thread execution engine for [`DarwinProcess`].
 //!
-//! Mirrors [`crate::user::linux::parallel`] for XNU/Darwin guests:
 //! - Each live guest thread (`tid`) executes guest instructions off-lock on
 //!   its own `"rax-darwin-{tid}"` OS thread against the lock-free
 //!   [`AddressSpace`], pinned with [`EpochDomain`] and assigned a virtual CPU
@@ -20,9 +19,9 @@ use std::sync::{Arc, Condvar, Mutex};
 use super::process::{DarwinProcess, ExitStatus, Thread, UserSlice};
 use super::signal;
 use super::syscall;
-use crate::user::linux::syscall::child::fork_server::ParallelForkGuard;
 use crate::user::sched::{CpuSlotAllocator, WakePipe};
 use crate::vm::sync::{QuiesceBarrier, VcpuKick, kick_bits};
+use rax_user_core::fork::ParallelForkGuard;
 
 pub(super) enum ParallelOutcome {
     Exited,
