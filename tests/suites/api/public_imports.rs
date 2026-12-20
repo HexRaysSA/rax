@@ -57,6 +57,26 @@ fn lowerers_and_guest_layouts_keep_their_public_types() {
 }
 
 #[test]
+fn riscv_cross_lowerers_preserve_their_public_types() {
+    use rax::smir::lower::cross::{
+        riscv_guest_to_aarch64_host::RiscVAarch64Lowerer,
+        riscv_guest_to_x86_64_host::RiscVX86_64Lowerer, riscv_x86_64_abi::RiscVFpOpCode,
+    };
+    use rax_smir::abi::riscv::helpers;
+    use rax_smir::lower::cross::riscv::{aarch64, x86_64};
+
+    same_type::<RiscVAarch64Lowerer, aarch64::RiscVAarch64Lowerer>();
+    same_type::<RiscVX86_64Lowerer, x86_64::RiscVX86_64Lowerer>();
+    same_type::<RiscVFpOpCode, helpers::RiscVFpOpCode>();
+
+    #[cfg(feature = "smir-jit")]
+    same_type::<
+        rax::smir::lower::runtime::RiscVGuestRegs,
+        rax_smir::abi::riscv::registers::RiscVGuestRegs,
+    >();
+}
+
+#[test]
 fn smir_builders_and_replay_keep_their_public_types() {
     use rax::smir::ir::{
         FunctionBuilder, SmirBlock, SmirFunction, Terminator, X86InstructionBytes,

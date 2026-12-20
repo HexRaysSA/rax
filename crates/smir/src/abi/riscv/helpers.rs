@@ -1,4 +1,4 @@
-//! Shared helper ABI constants for RISC-V SMIR lowered to x86-64.
+//! Shared helper ABI constants for RISC-V SMIR lowered to x86-64 or AArch64.
 //!
 //! This module is deliberately independent of the `smir-jit` executor.  The
 //! pure cross-lowerer is available in no-default-feature builds, while the

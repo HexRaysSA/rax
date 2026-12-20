@@ -271,6 +271,7 @@ and callers before changing an interface.
 | `src/smir/optimize/` | Compatibility exports and tests spanning lifting, optimization and execution |
 | `crates/smir/src/abi/` | Guest register layouts, helper arguments and fast TLB entries |
 | `crates/smir/src/lower/` | Native code buffers, relocations, lowerer contracts, register allocation and x86-64 emission |
+| `crates/smir/src/lower/cross/riscv/` | RISC-V lowering for AArch64 and x86-64 using `crates/smir/src/abi/riscv/` |
 | `crates/smir/src/lower/cross/hexagon/` | Native Hexagon packet compilation and execution on AArch64 and x86-64 |
 | `crates/smir/src/runtime/executable_memory/` | Executable mapping lifetime and slab allocation under `rax-smir/jit` |
 | `src/smir/lower/` | Host lowering, emitters, cross lowering, JIT gates, runtime/trampolines |

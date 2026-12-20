@@ -10,7 +10,9 @@ pub mod x86_64;
 mod validation;
 
 pub use rax_smir::abi::aarch64::*;
-pub use rax_smir::abi::riscv::*;
+pub use rax_smir::abi::riscv::{
+    RV_FAST_TLB_BITS, RV_FAST_TLB_MASK, RV_FAST_TLB_SIZE, RvFastTlbEntry,
+};
 pub use rax_smir::abi::x86_64::*;
 pub use rax_smir::lower::*;
 

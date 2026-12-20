@@ -13,9 +13,11 @@ This document records the state of RISC-V support in rax across two layers:
 
 1. **The interpreter** (`src/isa/riscv/`) — a self-contained, spec-faithful RV64
    software interpreter, differentially verified against `qemu-riscv64`.
-2. **The SMIR lifter and x86-64 cross-JIT** (`crates/smir/src/lift/riscv/`,
-   `src/smir/lower/cross/riscv_guest_to_x86_64_host.rs`) — translation of
-   RISC-V machine code to rax's SMIR and state-backed native x86-64 code.
+2. **The SMIR lifter and native backends** translate RISC-V machine code
+   into [SMIR](../../../crates/smir/src/lift/riscv/) and lower it for
+   [x86-64](../../../crates/smir/src/lower/cross/riscv/x86_64/) or
+   [AArch64](../../../crates/smir/src/lower/cross/riscv/aarch64/).
+   Both backends use the same [register layout](../../../crates/smir/src/abi/riscv/registers.rs).
 
 Companion docs: [`REMAINING.md`](REMAINING.md) (interpreter roadmap — privileged
 arch / MMU). The two verification harnesses compare their named finite corpora;

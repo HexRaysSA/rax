@@ -1,4 +1,7 @@
-//! RISC-V address translation cache shared with native code.
+//! RISC-V state, helper operations and fast address translation.
+
+pub mod helpers;
+pub mod registers;
 
 /// Number of entries (`2^10 = 1024`) in the direct-mapped RISC-V fast TLB.
 pub const RV_FAST_TLB_BITS: u32 = 10;

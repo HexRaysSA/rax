@@ -306,7 +306,7 @@ instruction family in place of `part1.rs` and `part2.rs`. Both
 | Former path under `src/smir/lower/` | Current path under `crates/smir/src/` |
 |---|---|
 | `aarch64_guest_regs.rs` | `abi/aarch64.rs` |
-| RISC-V fast TLB and x86-64 offsets in `mod.rs` | `abi/riscv.rs`, `abi/x86_64.rs` |
+| RISC-V fast TLB and x86-64 offsets in `mod.rs` | `abi/riscv/mod.rs`, `abi/x86_64.rs` |
 | Lowering interface, relocations and buffers in `mod.rs` | `lower/common.rs` |
 | `regalloc.rs` | `lower/regalloc.rs` |
 
@@ -344,6 +344,22 @@ moved with the compiler. The shared DECbin tables now live in
 
 Run `cargo test -p rax-smir --features jit lower::cross::hexagon` on
 AArch64 or x86-64 to exercise the packet compiler.
+
+### RISC-V cross-lowering
+
+| Former path under `src/smir/lower/` | Current path under `crates/smir/src/` |
+|---|---|
+| `cross/riscv_guest_to_aarch64_host.rs` | `lower/cross/riscv/aarch64/` |
+| `cross/riscv_guest_to_x86_64_host.rs` | `lower/cross/riscv/x86_64/` |
+| `cross/riscv_x86_64_abi.rs` | `abi/riscv/helpers.rs` |
+| RISC-V registers and callback results in `runtime/mod.rs` | `abi/riscv/registers.rs` |
+
+The previous Rust modules remain available through `rax::smir::lower`.
+Both targets separate register access, integer operations, memory,
+atomics and helper calls. Run `cargo test -p rax-smir abi::riscv` for
+layout checks. Use `--test riscv_smir_aarch64_jit` on AArch64 or
+`--test riscv_smir_x86_jit` on x86-64 with `cargo test -p rax` for
+native execution.
 
 ## Structural checks
 

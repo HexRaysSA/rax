@@ -87,6 +87,10 @@ code buffers, relocations, register allocation and the [x86-64 emitter](../../cr
 build without a host JIT. The emitter produces bytes on any host. Native
 execution still requires an appropriate host and runtime.
 
+Both [RISC-V lowerers](../../crates/smir/src/lower/cross/riscv/) are available
+without JIT execution. Each emitter takes its field offsets from the
+[shared register file](../../crates/smir/src/abi/riscv/registers.rs).
+
 The root `smir-jit` feature enables `rax-smir/jit` for executable memory.
 SMIR owns the mapping lifetime and cache maintenance. The root `ExecMem`
 wrapper handles guest entry points except for Hexagon. The [packet lowerer](../../crates/smir/src/lower/cross/hexagon/)

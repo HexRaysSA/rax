@@ -47,6 +47,7 @@
 | `crates/smir/src/lower/x86_64/` | x86-64 instruction emitter. |
 | `src/smir/lower/x86_64/mod.rs` | x86-64 lowerer and emitter re-exports. |
 | `lower/aarch64/mod.rs` | native AArch64 lowerer. |
+| `crates/smir/src/lower/cross/riscv/` | RISC-V guest lowering for AArch64 and x86-64. |
 | `crates/smir/src/lower/cross/hexagon/` | Hexagon packet lowering and native entry on AArch64 and x86-64. |
 | `lower/cross/aarch64_guest_to_x86_64_host.rs` | state-backed AArch64 guest to x86-64 host lowerer. |
 | `lower/x86_64/avx10.rs` | EVEX/AVX10 lowering component. |
