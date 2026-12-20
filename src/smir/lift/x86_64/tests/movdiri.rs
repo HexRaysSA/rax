@@ -6,6 +6,7 @@ use crate::smir::ir::context::{ArchRegState, ExitReason, SmirContext};
 use crate::smir::ir::memory::{FlatMemory, SmirMemory};
 use crate::smir::lower::SmirLowerer;
 use crate::smir::lower::x86_64::X86_64Lowerer;
+use std::collections::HashMap;
 
 fn store(result: &LiftResult) -> (&VReg, &Address, MemWidth) {
     result

@@ -464,13 +464,6 @@ fn ctest_immediate_group_one_lifts_identically_to_group_zero() {
 
 #[test]
 fn scc_true_false_and_dfv_cf_have_apx_specific_shapes() {
-    assert_eq!(X86_64Lifter::apx_ccmp_default_rflags(0), 0x02);
-    assert_eq!(
-        X86_64Lifter::apx_ccmp_default_rflags(1),
-        0x07,
-        "DFV.CF also supplies PF"
-    );
-
     let mut always = conditional_prefix(1, true, 0, 0x0A, true).to_vec();
     always.extend_from_slice(&[0x39, 0xD8]);
     let always = lift_single(&always).unwrap();

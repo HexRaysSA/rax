@@ -9,8 +9,7 @@ use std::path::{Path, PathBuf};
 
 const INVENTORY: &str =
     include_str!("../../../generated/x86_64/inventories/unimplemented_source_sites.txt");
-const SMIR_LIFT_ROOT: &str = "src/smir/lift/x86_64";
-const SMIR_LIFT_TEST_ROOT: &str = "src/smir/lift/x86_64/tests/";
+const SMIR_LIFT_ROOT: &str = "crates/smir/src/lift/x86_64";
 const SOURCE_ROOTS: &[&str] = &["src/isa/x86_64", SMIR_LIFT_ROOT];
 const DIAGNOSTIC_WORDS: &[&str] = &[
     "unimplemented",
@@ -127,7 +126,8 @@ fn source_diagnostics() -> Vec<SourceDiagnostic> {
             .unwrap()
             .to_string_lossy()
             .replace('\\', "/");
-        if relative.starts_with(SMIR_LIFT_TEST_ROOT) {
+
+        if relative.starts_with(SMIR_LIFT_ROOT) && relative.ends_with("/tests.rs") {
             continue;
         }
 
@@ -258,9 +258,9 @@ fn x86_64_vector_modrm_prefixes_use_canonical_address_projection() {
             .unwrap()
             .to_string_lossy()
             .replace('\\', "/");
-        let vector_dispatch = relative.starts_with("src/smir/lift/x86_64/dispatch/vector");
-        let vector_semantics = relative.starts_with("src/smir/lift/x86_64/simd/")
-            && relative != "src/smir/lift/x86_64/simd/xop.rs";
+        let vector_dispatch = relative.starts_with("crates/smir/src/lift/x86_64/dispatch/vector");
+        let vector_semantics = relative.starts_with("crates/smir/src/lift/x86_64/simd/")
+            && relative != "crates/smir/src/lift/x86_64/simd/xop.rs";
         if !vector_dispatch && !vector_semantics {
             continue;
         }

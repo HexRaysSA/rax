@@ -67,49 +67,6 @@ fn memory_preserves_state_backed_zero_extended_offset() {
 }
 
 #[test]
-fn modrm_rm5_remains_eip_relative_and_wraps_at_32_bits() {
-    let mut prefix = X86Prefix::default();
-    prefix.address_size_override = true;
-    let decoded = decode_modrm(&[0x05, 0, 0, 0, 0], &prefix, 0).expect("decode addr32 rm5");
-    assert!(decoded.addr.as_ref().unwrap().rip_relative);
-
-    let mut lifter = X86_64Lifter::strict();
-    let mut ctx = LiftContext::new(SourceArch::X86_64);
-    let high_pc = 0x1_0000_1000;
-    let high = lifter
-        .lift_insn(high_pc, &[0x67, 0x48, 0x8b, 0x05, 0, 0, 0, 0], &mut ctx)
-        .expect("addr32 EIP-relative load");
-    assert!(matches!(
-        high.ops.as_slice(),
-        [SmirOp {
-            kind: OpKind::Load {
-                addr: Address::X86Addr32(inner),
-                ..
-            },
-            ..
-        }] if matches!(inner.as_ref(), Address::Absolute(0x1008))
-    ));
-
-    let low = lifter
-        .lift_insn(
-            0,
-            &[0x67, 0x48, 0x8b, 0x05, 0xf7, 0xff, 0xff, 0xff],
-            &mut ctx,
-        )
-        .expect("wrapping addr32 EIP-relative load");
-    assert!(matches!(
-        low.ops.as_slice(),
-        [SmirOp {
-            kind: OpKind::Load {
-                addr: Address::X86Addr32(inner),
-                ..
-            },
-            ..
-        }] if matches!(inner.as_ref(), Address::Absolute(0xffff_ffff))
-    ));
-}
-
-#[test]
 fn sib_no_base_remains_absolute_and_fs_follows_eip_truncation() {
     let absolute = lift_one(&[0x67, 0x48, 0x8b, 0x04, 0x25, 0xfc, 0xff, 0xff, 0xff])
         .expect("addr32 SIB absolute disp32");

@@ -62,10 +62,10 @@ command = "unknown"
 
 [corpora.x86_64_unimplemented_source_sites]
 output = "tests/generated/x86_64/inventories/unimplemented_source_sites.txt"
-sha256 = "d24b3f9da3e9bc3d0ca6933803e7840292f05f2ac46984d459acb7cb124b3da9"
+sha256 = "2db31112ed29e3a0d94bb3a501c1b7f99a1dabd3a07ef88dab4e46e349f62664"
 generator = "unknown"
 generator_revision = "unknown"
-inputs = "src/isa/x86_64 and src/smir/lift/x86_64; exact scan command unknown"
+inputs = "src/isa/x86_64 and crates/smir/src/lift/x86_64; exact scan command unknown"
 command = "unknown"
 
 [corpora.cortex_m_thumb_oracle]

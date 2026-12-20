@@ -400,7 +400,7 @@ fn test_lift_test_acc_imm() {
     assert_eq!(result.bytes_consumed, 2);
     match &result.ops[0].kind {
         OpKind::Test { src1, src2, width } => {
-            assert_eq!(*src1, lifter.gpr(0));
+            assert_eq!(*src1, x86_gpr(0));
             assert_eq!(*src2, SrcOperand::Imm(1));
             assert_eq!(*width, OpWidth::W8);
         }
@@ -413,7 +413,7 @@ fn test_lift_test_acc_imm() {
     assert_eq!(result.bytes_consumed, 6);
     match &result.ops[0].kind {
         OpKind::Test { src1, src2, width } => {
-            assert_eq!(*src1, lifter.gpr(0));
+            assert_eq!(*src1, x86_gpr(0));
             assert_eq!(*src2, SrcOperand::Imm(-1));
             assert_eq!(*width, OpWidth::W64);
         }

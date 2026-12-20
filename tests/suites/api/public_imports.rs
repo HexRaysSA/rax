@@ -21,6 +21,8 @@ fn smir_memory_and_lifting_preserve_type_identity() {
     same_type::<lift::ebpf::EbpfLifter, rax_smir::lift::ebpf::EbpfLifter>();
     same_type::<lift::hexagon::HexagonLifter, rax_smir::lift::hexagon::HexagonLifter>();
     same_type::<lift::riscv::RiscVLifter, rax_smir::lift::riscv::RiscVLifter>();
+    same_type::<lift::x86_64::X86_64Lifter, rax_smir::lift::x86_64::X86_64Lifter>();
+    same_type::<lift::avx10::Avx10Lifter, rax_smir::lift::x86_64::avx10::Avx10Lifter>();
     same_type::<lift::LiftContext, rax_smir::lift::LiftContext>();
 
     fn accepts_guest_memory<T: rax_isa_ebpf::EbpfMemory>() {}

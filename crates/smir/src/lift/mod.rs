@@ -6,8 +6,10 @@ pub mod arm;
 pub mod ebpf;
 pub mod hexagon;
 pub mod riscv;
+pub mod x86_64;
 
 pub use arm::{aarch32, aarch64, thumb};
+pub use x86_64::avx10;
 
 use std::collections::HashMap;
 

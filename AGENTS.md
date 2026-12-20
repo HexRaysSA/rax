@@ -262,9 +262,9 @@ and callers before changing an interface.
 | `crates/smir/src/ir/` | Functions, blocks, operations, register and flag effects, instruction boundaries and x86 replay |
 | `crates/smir/src/ir/context/` | Guest register files, virtual values, execution exits and debug state |
 | `crates/smir/src/ir/memory/` | Memory contracts, flat and shared RAM, packet reservations and atomics |
-| `crates/smir/src/lift/` | Shared lifting interfaces and Arm, Hexagon, RISC-V and eBPF lifters |
+| `crates/smir/src/lift/` | Shared lifting interfaces and lifters for all five guest families |
 | `src/smir/ir/` | Execution context, Hexagon thread state and cross-component IR tests |
-| `src/smir/lift/` | x86-64 and AVX10 lifters, compatibility exports and CPU comparison tests |
+| `src/smir/lift/` | Compatibility exports and tests spanning lifting and execution |
 | `src/smir/interpret/` | Canonical SMIR interpretation |
 | `crates/smir/src/optimize/` | SMIR optimization passes and register liveness |
 | `src/smir/optimize/` | Compatibility exports and tests spanning lifting, optimization and execution |
@@ -316,7 +316,7 @@ the exact guest frontier.
 | Task | Start here | Usually inspect next |
 |---|---|---|
 | x86 direct opcode/semantic change | `src/isa/x86_64/decode/dispatch/`, `src/isa/x86_64/execute/` | `src/isa/x86_64/{cpu/mod,memory}.rs`, `crates/isa/x86_64/model/src/flags.rs`, matching tests |
-| x86 SMIR lift | `src/smir/lift/x86_64/{decode,dispatch,scalar,simd}/`, `src/smir/lift/x86_64/apx.rs` | IR ops, interpreter, lowerers, JIT gates |
+| x86 SMIR lift | `crates/smir/src/lift/x86_64/{decode,dispatch,scalar,simd}/`, `crates/smir/src/lift/x86_64/apx.rs` | IR ops, interpreter, lowerers, JIT gates |
 | New SMIR operation | `crates/smir/src/ir/ops/kind.rs` | all `OpKind` matches, interpreter ops, optimizer, lowerers |
 | x86-64 host lowering | `src/smir/lower/x86_64/`, `src/smir/lower/x86_64/ops/` | emitter, state, memory, JIT/runtime gate tests |
 | AArch64 host lowering | `src/smir/lower/aarch64/` | `src/smir/lower/runtime/trampolines/`, host-specific tests |
@@ -660,9 +660,9 @@ For C ABI changes:
 
 Representative current trees:
 
-- `src/smir/lift/x86_64/scalar/`
-- `src/smir/lift/x86_64/simd/{sse,evex,vector}/` plus
-  `src/smir/lift/x86_64/simd/vex.rs`
+- `crates/smir/src/lift/x86_64/scalar/`
+- `crates/smir/src/lift/x86_64/simd/{sse,evex,vector}/` plus
+  `crates/smir/src/lift/x86_64/simd/vex.rs`
 - `src/smir/interpret/ops/`
 - `src/smir/lower/x86_64/ops/`
 - `src/smir/lower/aarch64/`

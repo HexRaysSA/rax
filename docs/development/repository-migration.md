@@ -268,6 +268,9 @@ Compare public paths, re-exports, signatures and implementations in
 
 | Former path under `src/smir/lift/` | Current path under `crates/smir/src/lift/` |
 |---|---|
+| `x86_64/` implementation | `x86_64/` |
+| `avx10.rs`, `avx10/` | `x86_64/avx10/` |
+| `x86_64/simd/evex/fp.rs` | `x86_64/simd/evex/{fp,fp16}.rs` |
 | `aarch32/`, `aarch64/`, `thumb.rs`, `thumb/` | `arm/{aarch32,aarch64,thumb}/` |
 | `aarch64/misc.rs` | `arm/aarch64/{operands,flags,atomics}.rs` |
 | `riscv/`, `ebpf/`, `hexagon/` | `riscv/`, `ebpf/`, `hexagon/` |
@@ -284,3 +287,9 @@ Hexagon packet construction for scalar coverage lives in
 `src/smir/lift/hexagon_tests/native.rs` and its submodules. Run
 `cargo test -p rax --lib smir::lift::hexagon_tests -- --test-threads=1`
 on an AArch64 or x86-64 host with `smir-jit` enabled.
+
+The x86-64 decoder and snapshot tests live in
+`crates/smir/src/lift/x86_64/decode_tests.rs`. Execution comparisons remain in
+`src/smir/lift/x86_64/tests/`. The EVEX mask tests there are grouped by
+instruction family in place of `part1.rs` and `part2.rs`. Both
+`rax::smir::lift::avx10` and `rax::smir::lift::x86_64` remain available.

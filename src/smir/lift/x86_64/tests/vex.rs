@@ -76,7 +76,13 @@ fn lift_vex_andn_rejects_invalid_forms_like_spec() {
 }
 #[test]
 fn lift_vex_bls_register_alias_and_memory_forms() {
-    let defined = x86_bls_flags();
+    let defined = FlagUpdate::Specific(
+        FlagSet::CF
+            .union(FlagSet::ZF)
+            .union(FlagSet::SF)
+            .union(FlagSet::OF),
+    );
+
     for (bytes, kind) in [
         (&[0xC4, 0xE2, 0xF8, 0xF3, 0xCB][..], X86BlsKind::Blsr),
         (&[0xC4, 0xE2, 0xF8, 0xF3, 0xD3][..], X86BlsKind::Blsmsk),

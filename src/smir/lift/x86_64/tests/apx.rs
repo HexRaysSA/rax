@@ -145,14 +145,6 @@ fn lift_rao_int_rejects_invalid_forms_like_llvm() {
     }
 }
 #[test]
-fn rex2_modrm_decode_extends_to_apx_gprs() {
-    let prefix = decode_prefixes(&[0xD5, 0x5D, 0x89, 0xF8]).unwrap();
-    let modrm = decode_modrm(&[0xF8], &prefix, 0).unwrap();
-    assert!(!modrm.is_memory);
-    assert_eq!(modrm.reg, 31);
-    assert_eq!(modrm.rm, 24);
-}
-#[test]
 fn lift_rex2_mov_egpr_imm64_uses_llvm_encoding() {
     let mut lifter = X86_64Lifter::strict();
     let mut ctx = LiftContext::new(SourceArch::X86_64);

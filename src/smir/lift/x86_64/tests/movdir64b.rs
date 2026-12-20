@@ -4,6 +4,7 @@ use super::*;
 use crate::smir::interpret::{BlockResult, SmirInterpreter};
 use crate::smir::ir::context::{ArchRegState, ExitReason, SmirContext};
 use crate::smir::ir::memory::{FlatMemory, SmirMemory};
+use std::collections::HashMap;
 
 fn transfer(result: &LiftResult) -> (&Address, VReg, &Address) {
     let alignment = result

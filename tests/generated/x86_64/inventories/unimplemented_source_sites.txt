@@ -14,17 +14,19 @@
 # valid-gap-needs-diff Valid instruction-family gap still needing differential work.
 #
 # Keep this sorted by path, then source fragment.
+crates/smir/src/lift/x86_64/avx10/mod.rs|1|mixed-dispatch|LiftError::Unsupported
+crates/smir/src/lift/x86_64/avx10/saturating_convert.rs|3|mixed-dispatch|LiftError::Unsupported
+crates/smir/src/lift/x86_64/decode/prefix.rs|3|mixed-dispatch|LiftError::Unsupported
+crates/smir/src/lift/x86_64/dispatch/legacy.rs|1|mixed-dispatch|0x63 if self.mode == X86LiftMode::Mode16 => Err(LiftError::Unsupported
+crates/smir/src/lift/x86_64/dispatch/legacy.rs|1|system-gap|0x9A | 0xEA if self.mode != X86LiftMode::Mode64 => Err(LiftError::Unsupported
+crates/smir/src/lift/x86_64/dispatch/vector.rs|1|mixed-dispatch|LiftError::Unsupported
+crates/smir/src/lift/x86_64/dispatch/vector_map0f38.rs|1|mixed-dispatch|LiftError::Unsupported
+crates/smir/src/lift/x86_64/dispatch/vector_map0f3a.rs|1|mixed-dispatch|LiftError::Unsupported
+crates/smir/src/lift/x86_64/mod.rs|1|mixed-dispatch|LiftError::Unsupported
+crates/smir/src/lift/x86_64/scalar/xop_tbm.rs|1|valid-gap-needs-diff|LiftError::Unsupported
+crates/smir/src/lift/x86_64/simd/evex/misc.rs|1|mixed-dispatch|LiftError::Unsupported
 src/isa/x86_64/cpu/checkpoint/mod.rs|1|non-instruction|unsupported APIC_BASE state
 src/isa/x86_64/inspection.rs|1|non-instruction|unsupported HVF guest paging mode
 src/isa/x86_64/inspection.rs|1|non-instruction|unsupported HVF physical-address width
 src/isa/x86_64/inspection.rs|1|non-instruction|unsupported legacy PTE PAT bit during inspection
 src/isa/x86_64/inspection.rs|1|non-instruction|unsupported legacy large-page address/PAT bits during inspection
-src/smir/lift/x86_64/decode/prefix.rs|3|mixed-dispatch|LiftError::Unsupported
-src/smir/lift/x86_64/dispatch/legacy.rs|1|mixed-dispatch|0x63 if self.mode == X86LiftMode::Mode16 => Err(LiftError::Unsupported
-src/smir/lift/x86_64/dispatch/legacy.rs|1|system-gap|0x9A | 0xEA if self.mode != X86LiftMode::Mode64 => Err(LiftError::Unsupported
-src/smir/lift/x86_64/dispatch/vector.rs|1|mixed-dispatch|LiftError::Unsupported
-src/smir/lift/x86_64/dispatch/vector_map0f38.rs|1|mixed-dispatch|LiftError::Unsupported
-src/smir/lift/x86_64/dispatch/vector_map0f3a.rs|1|mixed-dispatch|LiftError::Unsupported
-src/smir/lift/x86_64/mod.rs|1|mixed-dispatch|LiftError::Unsupported
-src/smir/lift/x86_64/scalar/xop_tbm.rs|1|valid-gap-needs-diff|LiftError::Unsupported
-src/smir/lift/x86_64/simd/evex/misc.rs|1|mixed-dispatch|LiftError::Unsupported

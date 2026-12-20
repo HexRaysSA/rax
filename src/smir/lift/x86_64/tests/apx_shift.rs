@@ -117,7 +117,11 @@ fn lift_apx_ndd_shift_rotate_use_group2_ops_like_llvm() {
                 assert_eq!(*dst, x86_gpr(8), "{name}");
                 assert_eq!(*src, x86_gpr(0), "{name}");
                 assert_eq!(*got_amount, amount, "{name}");
-                assert_eq!(*flags, x86_rotate_flags(), "{name}");
+                assert_eq!(
+                    *flags,
+                    FlagUpdate::Specific(FlagSet::CF.union(FlagSet::OF)),
+                    "{name}"
+                );
             }
             other => panic!("expected APX NDD {name}, got {other:?}"),
         }
@@ -293,7 +297,11 @@ fn lift_apx_ndd_carry_rotates_use_rcl_rcr_like_llvm() {
                 assert_eq!(*dst, x86_gpr(8), "{name}");
                 assert_eq!(*src, x86_gpr(0), "{name}");
                 assert_eq!(*got_amount, amount, "{name}");
-                assert_eq!(*flags, x86_rotate_flags(), "{name}");
+                assert_eq!(
+                    *flags,
+                    FlagUpdate::Specific(FlagSet::CF.union(FlagSet::OF)),
+                    "{name}"
+                );
             }
             other => panic!("expected APX NDD {name}, got {other:?}"),
         }

@@ -1,6 +1,24 @@
-//! tests.rs
+//! x86-64 instruction lifting and execution comparisons.
 
 use super::*;
+use crate::smir::ir::flags::{FlagSet, FlagUpdate};
+use crate::smir::ir::memory::MemoryError;
+use crate::smir::ir::ops::{
+    OpKind, SmirOp, X86AdxKind, X86AluEncoding, X86BlsKind, X86CacheControlKind, X86CountKind,
+    X86MonitorMwaitOp, X86OpHint, X86ReadPmcOp, X86ReadTscOp, X86RepMode, X86Sha32Op, X86SsePrefix,
+    X86StringKind, X86ThreeDNowKind, X86VecAlign, X86VecMap, X86WaitPkgOp,
+    X86X87ArithmeticDestination, X86X87ArithmeticSource, X86X87CompareSource, X86X87Constant,
+    X86X87ControlKind, X86X87DataKind, X86X87EnvWidth, X86X87FloatWidth, X86X87IntWidth,
+    X86XSaveKind,
+};
+use crate::smir::ir::types::*;
+use crate::smir::ir::{
+    CallTarget, CallingConv, FunctionAttrs, SmirBlock, SmirFunction, Terminator, TrapKind,
+    X86InstructionBytes,
+};
+use crate::smir::lift::{
+    ControlFlow, LiftContext, LiftError, LiftResult, MemoryReader, SmirLifter,
+};
 
 // ---- split test submodules ----
 #[cfg(test)]
@@ -290,41 +308,6 @@ impl MemoryReader for TestMemory {
         // Return as many bytes as possible up to size
         let available = (self.data.len() - offset).min(size);
         Ok(self.data[offset..offset + available].to_vec())
-    }
-}
-
-#[cfg(all(
-    feature = "smir-jit",
-    any(target_arch = "x86_64", target_arch = "aarch64")
-))]
-#[test]
-fn snapshot_lift_retains_frontiers_and_exact_instruction_bytes() {
-    let entry = 0x1000;
-    for (code, frontier) in [
-        (&[0xeb, 0x01, 0x90, 0xb8, 0x7f][..], entry + 3),
-        (&[0xeb, 0xfc][..], entry - 2),
-    ] {
-        let mut lifter = X86_64Lifter::strict();
-        lifter.set_interpreter_frontiers(true);
-        lifter.set_instruction_retirement(true);
-        let mut ctx = LiftContext::new(SourceArch::X86_64);
-        let func = lifter
-            .lift_function_from_slice(entry, code, &mut ctx)
-            .unwrap();
-        assert_eq!(func.blocks.len(), 2);
-        let branch = func.get_block(func.entry).unwrap();
-        let Terminator::Branch { target } = branch.terminator else {
-            panic!("expected the lifted short jump");
-        };
-        let exit = func.get_block(target).unwrap();
-        assert_eq!(exit.guest_pc, frontier);
-        assert!(exit.ops.is_empty());
-        assert!(matches!(exit.terminator, Terminator::Return { .. }));
-        assert_eq!(func.x86_instruction_bytes.len(), 1);
-        assert_eq!(
-            func.x86_instruction_bytes[&(func.entry, entry)].as_slice(),
-            &code[..2]
-        );
     }
 }
 
@@ -790,7 +773,7 @@ fn assert_apx_conditional_flag_shape_with_true_ops(
             flags: FlagUpdate::None,
         } => {
             assert_eq!(*src1, old_flags);
-            assert_eq!(*mask, !APX_CCMP_FLAGS_MASK);
+            assert_eq!(*mask, !0x8d5_i64);
             *dst
         }
         other => panic!("expected APX conditional false-flag mask, got {other:?}"),

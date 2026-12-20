@@ -1,17 +1,14 @@
-//! evex::mask tests
+//! Masked vector instruction lifting across legacy, VEX and EVEX encodings.
 
 use super::*;
-use crate::smir::lift::x86_64::tests::*;
-use crate::smir::lift::x86_64::*;
 
-// ---- even-chunked tests ----
-#[cfg(test)]
+mod arithmetic;
 mod broadcast;
-#[cfg(test)]
 mod conversions;
-#[cfg(test)]
-mod part1;
-#[cfg(test)]
-mod part2;
-#[cfg(test)]
+mod floating_point;
+mod logic;
+mod memory;
+mod permutations;
+mod precision;
+mod products;
 mod saturating_pack_memory;
