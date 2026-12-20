@@ -7,6 +7,17 @@ fn same_type<Legacy: ?Sized + 'static, Canonical: ?Sized + 'static>() {
 }
 
 #[test]
+fn process_mappings_share_page_sources_across_personalities() {
+    use rax::user::mm;
+    use rax_user_core::mm as shared;
+
+    same_type::<mm::HostFileSource, shared::HostFileSource>();
+    same_type::<mm::BytesSource, shared::BytesSource>();
+    same_type::<mm::SourceIdentity, shared::SourceIdentity>();
+    same_type::<dyn mm::PageSource, dyn shared::PageSource>();
+}
+
+#[test]
 fn process_abis_preserve_public_types_and_guest_error_numbers() {
     use rax::user::{cpu, darwin, linux, supplied_fs, windows};
 

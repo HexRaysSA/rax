@@ -6,6 +6,7 @@ pub mod entropy;
 pub mod fork;
 pub mod image;
 pub mod isa;
+pub mod mm;
 pub mod readiness;
 pub mod sched;
 pub mod supplied_fs;

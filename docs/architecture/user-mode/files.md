@@ -18,6 +18,19 @@ flags with `O_CLOEXEC`, a mount ID per file system, the inode number) and the li
 of the pidfd, `eventfd`, `timerfd`, `signalfd`, and `epoll` `show_fdinfo`
 operations.
 
+## Mapping sources
+
+The [shared page sources](../../../crates/user/core/src/mm/source.rs) read
+immutable bytes or a retained host file at a guest mapping's offset. The
+[descriptor owner](../../../crates/user/core/src/mm/mapped_file.rs) keeps the
+file identity and calls the registered retirement hook on drop. Private and
+shared mappings use the same owner so that closing a mapping can respect
+guest record locks. The [runtime](../../../src/user/mm/backing.rs) decides
+which pages are accessible and zero-fills the end of a partial page.
+
+[Supplied entries](../../../src/user/supplied_fs/entry.rs) provide a guest
+inode identity independent of the underlying mapping source.
+
 ## Supplied immutable files
 
 `LinuxConfig::supplied_files = Some(supplied_fs::Files)` selects a closed file

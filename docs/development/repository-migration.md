@@ -382,6 +382,9 @@ when lowering an AArch64 instruction slice.
 | `user/{darwin,linux}/abi/` | `crates/user/{darwin,linux}/src/abi/`, with Linux compatibility tests in `compat/tests.rs` |
 | `user/windows/layout.rs`, `WinArch` in `user/windows/arch.rs` | `crates/user/windows/src/abi/{layout,arch}.rs` |
 | `Isa` in `user/cpu/mod.rs`, `Error` in `user/supplied_fs.rs` | `crates/user/core/src/{isa,supplied_fs}.rs` |
+| Page sources in `user/mm/backing.rs` | `crates/user/core/src/mm/source.rs` |
+| `user/mm/{mapped_file,windows_file,windows_identity}.rs` | Same filenames in `crates/user/core/src/mm/`. Shared mapping tests stay in the root package. |
+| Entry operations and tests in `user/supplied_fs.rs` | `src/user/supplied_fs/{entry,tests,test_backing}.rs` |
 | `user/image/{elf,macho,pe}/` | `crates/user/core/src/image/{elf,macho,pe}/` |
 | `user/readiness.rs`, `user/readiness/darwin_poll.rs` | `crates/user/core/src/readiness/` with Unix, Windows and unsupported-host modules |
 | `user/clock.rs`, `user/clock/darwin.rs` | `crates/user/core/src/clock/{mod,darwin}.rs` |

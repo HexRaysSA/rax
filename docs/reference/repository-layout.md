@@ -58,7 +58,7 @@ The canonical source responsibility map is maintained in [`src/README.md`](../..
 | `crates/smir/src/runtime/executable_memory/` | Executable mappings, cache maintenance and slab allocation |
 | `src/smir/` | Execution state, interpretation, host emitters and JIT runtime |
 | `src/oracle/` | static ISA decode/lift oracle output |
-| `crates/user/core/` | ELF, Mach-O and PE parsing, descriptor readiness, scheduling, worker tracking, clocks, consoles, entropy and instruction tracing |
+| `crates/user/core/` | ELF, Mach-O and PE parsing, mapped file and byte sources, descriptor readiness, scheduling, worker tracking, clocks, consoles, entropy and instruction tracing |
 | `crates/user/{darwin,linux,windows}/src/abi/` | Darwin and Linux syscall tables, error numbers and type layouts, Windows architecture identifiers and process layouts |
 | `src/user/` | Loaders, guest address spaces, CPU adapters and Linux, Darwin and Windows personalities |
 | `src/debug/` | interactive debugger protocols |

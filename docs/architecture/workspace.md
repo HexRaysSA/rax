@@ -101,7 +101,7 @@ wrapper handles guest entry points except for Hexagon. The [packet lowerer](../.
 keeps its private frame layout and calling convention together.
 
 [User-mode core](../../crates/user/core/src/lib.rs) parses executable images and
-supplies host services, descriptor readiness and scheduling to the process
+supplies mapping sources, host services, descriptor readiness and scheduling to the process
 personalities. It defines the guest ISA and filesystem errors shared by the
 three ABI crates. Each crate translates those shared types into guest conventions
 without depending on another personality. CI rejects dependencies between

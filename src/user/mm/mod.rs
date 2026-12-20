@@ -57,10 +57,6 @@ mod vma;
 #[cfg(windows)]
 mod windows_arena;
 #[cfg(windows)]
-mod windows_file;
-#[cfg(any(windows, test))]
-mod windows_identity;
-#[cfg(windows)]
 mod windows_section;
 
 #[cfg(test)]
