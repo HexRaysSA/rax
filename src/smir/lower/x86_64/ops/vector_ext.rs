@@ -389,10 +389,12 @@ impl X86_64Lowerer {
                             let done_jmp = e.code.position();
                             e.emit_jmp_rel8(0);
                             let zero_pos = e.code.position();
-                            e.code.data[zero_jcc + 1] = (zero_pos - nz_start) as i8 as u8;
+                            e.code
+                                .patch_u8(zero_jcc + 1, (zero_pos - nz_start) as i8 as u8);
                             e.emit_mov_ri(PhysReg::Rax, i64::from(elem_bits), OpWidth::W64);
                             let end_pos = e.code.position();
-                            e.code.data[done_jmp + 1] = (end_pos - zero_pos) as i8 as u8;
+                            e.code
+                                .patch_u8(done_jmp + 1, (end_pos - zero_pos) as i8 as u8);
                         }
                         VecUnaryOp::Cls => {
                             // Count consecutive bits below MSB equal to MSB:
@@ -418,10 +420,12 @@ impl X86_64Lowerer {
                             let done_jmp = e.code.position();
                             e.emit_jmp_rel8(0);
                             let zero_pos = e.code.position();
-                            e.code.data[zero_jcc + 1] = (zero_pos - nz_start) as i8 as u8;
+                            e.code
+                                .patch_u8(zero_jcc + 1, (zero_pos - nz_start) as i8 as u8);
                             e.emit_mov_ri(PhysReg::Rax, i64::from(elem_bits - 1), OpWidth::W64);
                             let end_pos = e.code.position();
-                            e.code.data[done_jmp + 1] = (end_pos - zero_pos) as i8 as u8;
+                            e.code
+                                .patch_u8(done_jmp + 1, (end_pos - zero_pos) as i8 as u8);
                         }
                         _ => {}
                     }
@@ -847,7 +851,8 @@ impl X86_64Lowerer {
                         e.emit_jcc_rel8(keep, 0);
                         let mv_start = e.code.position();
                         e.emit_mov_rr(PhysReg::Rax, PhysReg::Rdx, OpWidth::W64);
-                        e.code.data[jcc + 1] = (e.code.position() - mv_start) as i8 as u8;
+                        e.code
+                            .patch_u8(jcc + 1, (e.code.position() - mv_start) as i8 as u8);
                     }
                     _ => unreachable!(),
                 }
@@ -1247,7 +1252,8 @@ impl X86_64Lowerer {
             );
             e.emit_mov_mr_disp(PhysReg::Rdi, 0, DispSize::Auto, PhysReg::Rdx, OpWidth::W8);
             let oob_pos = e.code.position();
-            e.code.data[oob_jcc + 1] = (oob_pos - in_start) as i8 as u8;
+            e.code
+                .patch_u8(oob_jcc + 1, (oob_pos - in_start) as i8 as u8);
             // On OOB: TBL already zeroed dst buffer; TBX already kept dst byte!
             e.emit_inc(PhysReg::Rsi, OpWidth::W64);
             e.emit_inc(PhysReg::Rdi, OpWidth::W64);

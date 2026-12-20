@@ -13,10 +13,10 @@ pub struct A64FallbackBlock {
     /// Primary post-instruction PC (return `1` -> branch to `next_target`).
     pub next_pc: u64,
     /// Native successor block corresponding to `next_pc`.
-    pub next_target: crate::smir::ir::types::BlockId,
+    pub next_target: crate::ir::types::BlockId,
     /// Optional secondary `(pc, target_block)` for conditional branch fallbacks
     /// (return `2` -> branch to `alt_target`).
-    pub alt_target: Option<(u64, crate::smir::ir::types::BlockId)>,
+    pub alt_target: Option<(u64, crate::ir::types::BlockId)>,
 }
 
 /// Number of index bits in the AArch64 direct-mapped JIT fast TLB (`1 << 10 = 1024`).

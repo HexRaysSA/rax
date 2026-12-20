@@ -2040,7 +2040,7 @@ impl RiscVAarch64Lowerer {
             {
                 let delta = ((self.code.position() as i64 - null_kick as i64) / 4) as i32;
                 let word = 0xb400_0000 | (((delta as u32) & 0x7_ffff) << 5) | u32::from(TMP0);
-                self.code.data[null_kick..null_kick + 4].copy_from_slice(&word.to_le_bytes());
+                self.code.patch_u32(null_kick, word);
             }
             self.emit_ldst_unsigned(TMP0, STATE, true, RV_LOOP_BUDGET_OFFSET);
             self.emit_addsub_imm(TMP0, TMP0, 1, true, true, OpWidth::W64)?;
@@ -2061,7 +2061,7 @@ impl RiscVAarch64Lowerer {
             {
                 let delta = ((self.code.position() as i64 - kicked as i64) / 4) as i32;
                 let word = 0xb500_0000 | (((delta as u32) & 0x7_ffff) << 5) | u32::from(TMP0);
-                self.code.data[kicked..kicked + 4].copy_from_slice(&word.to_le_bytes());
+                self.code.patch_u32(kicked, word);
             }
             self.patch_cond_branch_to_current(exhausted_loop, 9)?;
             self.patch_cond_branch_to_current(exhausted_ret, 2)?;

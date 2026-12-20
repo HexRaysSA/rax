@@ -5,10 +5,9 @@
 
 use std::collections::HashMap;
 
-use crate::smir::ir::ops::OpKind;
-use crate::smir::ir::types::{Address, ArchReg, BlockId, LocalId, OpId, VReg, VirtualId, X86Reg};
-use crate::smir::ir::{CallTarget, LocalSlot, SmirBlock, SmirFunction, Terminator};
-use crate::smir::{FastHashMap, FastHashSet};
+use crate::hash::{FastHashMap, FastHashSet};
+use crate::ir::types::{Address, ArchReg, BlockId, LocalId, VReg, VirtualId, X86Reg};
+use crate::ir::{CallTarget, LocalSlot, SmirBlock, SmirFunction, Terminator};
 
 use super::LowerError;
 
@@ -360,7 +359,7 @@ pub fn compute_live_ranges(block: &SmirBlock) -> HashMap<VirtualId, LiveRange> {
 }
 
 fn compute_live_ranges_fast(block: &SmirBlock) -> FastHashMap<VirtualId, LiveRange> {
-    compute_live_ranges_into::<crate::smir::FastBuildHasher>(block)
+    compute_live_ranges_into::<crate::hash::FastBuildHasher>(block)
 }
 
 fn compute_live_ranges_into<S: std::hash::BuildHasher + Default>(
@@ -972,7 +971,7 @@ impl RegAlloc {
     }
 
     /// Allocate a stack slot
-    pub(super) fn alloc_stack_slot(&mut self) -> i32 {
+    pub fn alloc_stack_slot(&mut self) -> i32 {
         let slot = self.next_stack_slot;
         self.next_stack_slot -= 8; // 8-byte slots
         self.spill_slots.push(slot);
@@ -1124,8 +1123,9 @@ mod tests {
 
     #[test]
     fn live_ranges_span_phis_and_terminators_and_pin_arch_regs() {
-        use crate::smir::ir::types::{BlockId, FunctionId, OpWidth, SrcOperand};
-        use crate::smir::ir::{FunctionBuilder, PhiNode, Terminator};
+        use crate::ir::ops::OpKind;
+        use crate::ir::types::{FunctionId, OpWidth, SrcOperand};
+        use crate::ir::{FunctionBuilder, PhiNode, Terminator};
 
         let mut b = FunctionBuilder::new(FunctionId(99), 0x1000);
         let entry = b.current_block();

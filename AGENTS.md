@@ -268,6 +268,8 @@ and callers before changing an interface.
 | `src/smir/interpret/` | Canonical SMIR interpretation |
 | `crates/smir/src/optimize/` | SMIR optimization passes and register liveness |
 | `src/smir/optimize/` | Compatibility exports and tests spanning lifting, optimization and execution |
+| `crates/smir/src/abi/` | Guest register layouts, helper arguments and fast TLB entries |
+| `crates/smir/src/lower/` | Native code buffers, relocations, lowerer contracts and register allocation |
 | `src/smir/lower/` | Host lowering, emitters, cross lowering, JIT gates, runtime/trampolines |
 | `src/oracle/` | Stateless decode/lift/analysis output |
 | `src/user/` | Process-level emulation: ELF images, guest address spaces, user-mode CPU adapters, the Linux personality (`rax-user`) |

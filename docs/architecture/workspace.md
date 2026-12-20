@@ -79,6 +79,10 @@ optimizer and execution engines share
 one definition of each operation's register reads and writes. The package
 uses guest models directly and builds without the root CLI or a CPU engine.
 
+Native emitters and the JIT runtime share [guest layouts](../../crates/smir/src/abi/)
+and the [lowering interface](../../crates/smir/src/lower/). These contracts,
+code buffers, relocations and register allocation build without a host JIT.
+
 The following boundaries guide extraction. See the [source map](../../src/README.md)
 for current locations and the [migration record](../development/repository-migration.md)
 for verification.

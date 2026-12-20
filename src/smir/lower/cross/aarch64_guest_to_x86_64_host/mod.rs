@@ -910,7 +910,7 @@ impl Aarch64X86_64Lowerer {
                             target: target_offset,
                         });
                     }
-                    self.code.data[offset] = rel as i8 as u8;
+                    self.code.patch_u8(offset, rel as i8 as u8);
                 }
                 _ => {}
             }

@@ -285,12 +285,13 @@ impl X86_64Lowerer {
         X86Emitter::new(&mut self.code).emit_jmp_rel32(0);
         let skip_kick = self.code.position();
         for patch in [kick_null, kick_zero] {
-            self.code.data[patch] = i8::try_from(skip_kick - (patch + 1)).map_err(|_| {
+            let displacement = i8::try_from(skip_kick - (patch + 1)).map_err(|_| {
                 LowerError::RelocationOutOfRange {
                     offset: patch,
                     target: skip_kick,
                 }
             })? as u8;
+            self.code.patch_u8(patch, displacement);
         }
         let mut e = X86Emitter::new(&mut self.code);
         let (base, budget) = if let Some(budget) = local {
@@ -324,11 +325,12 @@ impl X86_64Lowerer {
         let cold = self.code.position();
         self.patch_rel32_to_current(kick_jump + 1)?;
         for patch in [zero, one] {
-            self.code.data[patch] =
+            let displacement =
                 i8::try_from(cold - (patch + 1)).map_err(|_| LowerError::RelocationOutOfRange {
                     offset: patch,
                     target: cold,
                 })? as u8;
+            self.code.patch_u8(patch, displacement);
         }
         self.code.emit_u8(0x59); // pop rcx
         if local.is_none() {

@@ -15,7 +15,7 @@ of the same files under their pre-reorganization names.
 | Source lifters | Implemented for x86-64, AArch64, Hexagon, RISC-V, and AVX10-visible operation families. |
 | Interpreter | Implemented in `interpret.rs`; executes blocks from cache over `SmirContext` and `SmirMemory`. |
 | Optimizer | Implemented in `optimize.rs`; includes O0/O1/O2, frontier-aware liveness, dead-flag elimination, constant/copy/branch transforms. |
-| Lowering framework | Implemented in `lower/mod.rs`; lowerers emit machine-code bytes/words and return `LowerResult`. |
+| Lowering framework | Implemented in `crates/smir/src/lower/common.rs`; lowerers emit machine-code bytes/words and return `LowerResult`. |
 | x86-64 native backend | Implemented in `lower/x86_64/mod.rs`; used by the hot-block JIT path. |
 | AArch64 native backend | Implemented in `lower/aarch64/mod.rs` and runtime trampoline support exists in `lower/runtime.rs`. Exact coverage is source-defined. |
 | AArch64 guest to x86-64 host | Implemented as a state-backed scalar lowerer in `lower/cross/aarch64_guest_to_x86_64_host.rs`. |

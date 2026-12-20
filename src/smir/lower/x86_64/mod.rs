@@ -1905,9 +1905,8 @@ impl X86_64Lowerer {
             }
             let frame = frame as i32;
             self.code.patch_i32(prologue_disp, -frame);
-            let disp = frame.to_le_bytes();
             for &patch_at in &self.epilogue_stack_patches {
-                self.code.data[patch_at..patch_at + 4].copy_from_slice(&disp);
+                self.code.patch_i32(patch_at, frame);
             }
         }
 

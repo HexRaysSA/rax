@@ -293,3 +293,15 @@ The x86-64 decoder and snapshot tests live in
 `src/smir/lift/x86_64/tests/`. The EVEX mask tests there are grouped by
 instruction family in place of `part1.rs` and `part2.rs`. Both
 `rax::smir::lift::avx10` and `rax::smir::lift::x86_64` remain available.
+
+### Shared lowering contracts
+
+| Former path under `src/smir/lower/` | Current path under `crates/smir/src/` |
+|---|---|
+| `aarch64_guest_regs.rs` | `abi/aarch64.rs` |
+| RISC-V fast TLB and x86-64 offsets in `mod.rs` | `abi/riscv.rs`, `abi/x86_64.rs` |
+| Lowering interface, relocations and buffers in `mod.rs` | `lower/common.rs` |
+| `regalloc.rs` | `lower/regalloc.rs` |
+
+The root re-exports these types at `rax::smir::lower`. Run
+`cargo test -p rax-smir` for layout, buffer and allocation checks.

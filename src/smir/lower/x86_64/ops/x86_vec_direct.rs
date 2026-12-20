@@ -1016,7 +1016,8 @@ impl X86_64Lowerer {
             }
             e.emit_mov_mr_disp(PhysReg::Rdi, 0, DispSize::Auto, PhysReg::Rdx, elem_w);
             let oob_pos = e.code.position();
-            e.code.data[oob_jcc + 1] = (oob_pos - in_start) as i8 as u8;
+            e.code
+                .patch_u8(oob_jcc + 1, (oob_pos - in_start) as i8 as u8);
             e.emit_add_ri(PhysReg::Rsi, i64::from(elem_bytes), OpWidth::W64);
             e.emit_add_ri(PhysReg::Rdi, i64::from(elem_bytes), OpWidth::W64);
             e.emit_dec(PhysReg::Rcx, OpWidth::W32);

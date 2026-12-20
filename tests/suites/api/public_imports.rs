@@ -41,6 +41,18 @@ fn optimizer_aliases_accept_the_shared_function_type() {
 }
 
 #[test]
+fn lowerers_and_guest_layouts_keep_their_public_types() {
+    use rax::smir::lower;
+    use rax_smir::abi;
+
+    same_type::<lower::CodeBuffer, rax_smir::lower::CodeBuffer>();
+    same_type::<lower::regalloc::PhysReg, rax_smir::lower::regalloc::PhysReg>();
+    same_type::<lower::Aarch64GuestRegs, abi::aarch64::Aarch64GuestRegs>();
+    same_type::<lower::RvFastTlbEntry, abi::riscv::RvFastTlbEntry>();
+    same_type::<lower::X86JitBitOffsetTerm, abi::x86_64::X86JitBitOffsetTerm>();
+}
+
+#[test]
 fn smir_builders_and_replay_keep_their_public_types() {
     use rax::smir::ir::{
         FunctionBuilder, SmirBlock, SmirFunction, Terminator, X86InstructionBytes,

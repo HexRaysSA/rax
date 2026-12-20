@@ -1006,7 +1006,7 @@ impl X86_64Lowerer {
                             let move_start = e.code.position();
                             e.emit_mov_rr(PhysReg::Rdx, PhysReg::R8, OpWidth::W64);
                             let move_len = (e.code.position() - move_start) as i8;
-                            e.code.data[skip_jcc_pos + 1] = move_len as u8;
+                            e.code.patch_u8(skip_jcc_pos + 1, move_len as u8);
                         }
                         AtomicOp::Add | AtomicOp::Swap => {}
                     }
