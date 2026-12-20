@@ -13,8 +13,8 @@
 - License: the Arm proprietary notice in the document applies; it is kept as
   distributed.
 
-Used for the Cortex-M instruction layer (`src/isa/arm/cortex_m/exec/`) and
-exception model (`src/isa/arm/cortex_m/exception.rs`): the Thumb encoding
+Used for the Cortex-M instruction layer (`crates/isa/arm/src/cortex_m/exec/`) and
+exception model (`crates/isa/arm/src/cortex_m/exception.rs`): the Thumb encoding
 tables of chapter A5 (A5.2 16-bit, A5.3 32-bit), the instruction pseudocode
 of chapter A7, the special-register moves of B5.2 (MRS, MSR, CPS), and the
 exception entry, return, priority, and escalation pseudocode of B1.5

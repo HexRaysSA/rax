@@ -3,8 +3,8 @@
 //! behaviour follows the Armv7-M ARM (DDI 0403E.e) A5/A7/B5 pseudocode.
 
 use super::*;
-use crate::isa::arm::common::memory::{ArmMemory, FlatMemory};
-use crate::isa::arm::cortex_m::scb::CortexMVariant;
+use crate::cortex_m::scb::CortexMVariant;
+use rax_model_arm::common::memory::{ArmMemory, FlatMemory};
 
 const CODE: u32 = 0x100;
 

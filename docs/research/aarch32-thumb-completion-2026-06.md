@@ -110,7 +110,7 @@ small so every access stays in the exchanged region). All green. Fixes:
   decoders don't decode VFP. The oracle already captures D0–D31/FPSCR, so this is
   a wiring + decode + exec effort, not an oracle gap.
 - **Cortex-M system features** (NVIC/SCB/SysTick/MPU/exception model/TrustZone/
-  MVE) live in the separate `src/isa/arm/cortex_m/` CPU and are system-level, not
+  MVE) live in the separate `crates/isa/arm/src/cortex_m/` CPU and are system-level, not
   user-mode-differential-testable.
 
 ## How to run

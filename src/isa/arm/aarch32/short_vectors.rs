@@ -5,7 +5,7 @@
 use super::vfp::VfpState;
 use crate::isa::arm::decoder::{Aarch32Decoder, DecodedInsn, Mnemonic, ThumbDecoder};
 
-pub(crate) const CONTROL_MASK: u32 = 0x0037_0000;
+pub(crate) use rax_isa_arm::aarch32::vfp::SHORT_VECTOR_CONTROL_MASK as CONTROL_MASK;
 #[derive(Clone, Copy)]
 enum Shape {
     Binary,

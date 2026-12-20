@@ -17,7 +17,8 @@ impl ResultSign {
         };
         // DDI 0301H §22.6.2 specifies Default NaN for an invalid product
         // even with DN clear. Only use the current operation's IOC.
-        let default_nan = fpscr.arm11 && bits == canonical_nan && (fpscr.dn() || status & 1 != 0);
+        let default_nan =
+            fpscr.is_arm11() && bits == canonical_nan && (fpscr.dn() || status & 1 != 0);
         match self {
             Self::Negate if !default_nan => fpscr.arithmetic_result(bits ^ sign, status, double),
             Self::NegateRoundedProduct if !default_nan => {

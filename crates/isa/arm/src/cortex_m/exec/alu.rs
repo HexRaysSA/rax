@@ -150,5 +150,4 @@ pub(crate) fn revsh(x: u32) -> u32 {
 }
 
 #[cfg(test)]
-#[path = "alu_tests.rs"]
 mod tests;

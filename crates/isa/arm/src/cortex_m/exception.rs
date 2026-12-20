@@ -6,7 +6,7 @@
 use super::cpu::CortexMCpu;
 use super::exec::{Fault, XPSR_T};
 use super::scb::{cfsr, hfsr};
-use crate::isa::arm::common::cpu::AccessType;
+use rax_model_arm::common::cpu::AccessType;
 
 /// Exception numbers (B1.5.2).
 pub mod number {

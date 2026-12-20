@@ -109,6 +109,18 @@ remain available. The following source paths were relative to `src/isa/ebpf/`.
 
 The shared `Endian` type moved from `src/smir/ir/types.rs` to `crates/state/src/lib.rs`.
 
+## Arm execution
+
+The Cortex-M CPU moved from `src/isa/arm/cortex_m/` to
+`crates/isa/arm/src/cortex_m/`. Its checkpoint and tests now live under
+`cpu/`, NVIC checkpoints under `nvic/` and instruction tests under
+`exec/tests.rs` and `exec/alu/tests.rs`.
+
+The VFP register file, FPSCR and rounding modes moved from
+`src/isa/arm/aarch32/vfp.rs` to `crates/isa/arm/src/aarch32/vfp.rs`.
+The original module exports these types alongside the execution helpers.
+Run `cargo test --locked -p rax-isa-arm` for the standalone CPU tests.
+
 ## RISC-V
 
 Model paths below are relative to `crates/isa/riscv/model/src/`. The hart

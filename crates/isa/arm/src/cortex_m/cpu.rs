@@ -5,25 +5,23 @@
 
 use std::collections::HashSet;
 use std::fmt::Debug;
-use std::sync::Arc;
 
-use crate::isa::arm::aarch32::vfp::VfpState;
-use crate::isa::arm::common::cpu::{
-    AccessType, ArmCpu, ArmError, ArmException, ArmProfile, ArmVersion, CpuExit, DebugEvent,
-    MemoryFaultInfo, MemoryFaultType, ProcessorState, WatchpointKind,
+use crate::aarch32::vfp::VfpState;
+use rax_model_arm::common::cpu::{
+    ArmCpu, ArmError, ArmException, ArmProfile, ArmVersion, CpuExit, MemoryFaultInfo,
+    MemoryFaultType, ProcessorState, WatchpointKind,
 };
-use crate::isa::arm::common::features::ArmFeatures;
-use crate::isa::arm::common::memory::{ArmMemory, FlatMemory, MemoryError, StandardMemory};
+use rax_model_arm::common::features::ArmFeatures;
+use rax_model_arm::common::memory::{ArmMemory, FlatMemory, StandardMemory};
 
 use super::exception::number;
 use super::exec::Fault;
 use super::nvic::Nvic;
-use super::scb::{CortexMVariant, Scb, cfsr, hfsr};
+use super::scb::{CortexMVariant, Scb};
 use super::systick::SysTick;
 
-#[path = "checkpoint.rs"]
 mod checkpoint;
-pub(crate) use checkpoint::CoreCheckpoint;
+pub use checkpoint::CoreCheckpoint;
 
 /// EXC_RETURN values.
 pub mod exc_return {
@@ -807,7 +805,7 @@ impl ArmCpu for CortexMCpu {
 
     fn set_fpcr(&mut self, value: u32) -> Result<(), ArmError> {
         if let Some(ref mut vfp) = self.vfp {
-            vfp.fpscr = crate::isa::arm::aarch32::vfp::Fpscr::from_bits(value);
+            vfp.fpscr = crate::aarch32::vfp::Fpscr::from_bits(value);
             Ok(())
         } else {
             Err(ArmError::Unimplemented("FPU not available".to_string()))
@@ -821,7 +819,7 @@ impl ArmCpu for CortexMCpu {
     fn set_fpsr(&mut self, value: u32) -> Result<(), ArmError> {
         if let Some(ref mut vfp) = self.vfp {
             let fpscr = vfp.fpscr.bits();
-            vfp.fpscr = crate::isa::arm::aarch32::vfp::Fpscr::from_bits(
+            vfp.fpscr = crate::aarch32::vfp::Fpscr::from_bits(
                 (fpscr & !0x0000_009F) | (value & 0x0000_009F),
             );
             Ok(())
@@ -832,5 +830,4 @@ impl ArmCpu for CortexMCpu {
 }
 
 #[cfg(test)]
-#[path = "cpu_tests.rs"]
 mod tests;

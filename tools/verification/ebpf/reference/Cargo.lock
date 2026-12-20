@@ -576,6 +576,7 @@ dependencies = [
  "rax-contracts",
  "rax-core",
  "rax-devices",
+ "rax-isa-arm",
  "rax-isa-ebpf",
  "rax-isa-hexagon",
  "rax-isa-riscv",
@@ -644,6 +645,16 @@ dependencies = [
  "sha2",
  "tracing",
  "vm-memory",
+]
+
+[[package]]
+name = "rax-isa-arm"
+version = "0.1.0"
+dependencies = [
+ "rax-core",
+ "rax-model-arm",
+ "rax-state",
+ "serde",
 ]
 
 [[package]]

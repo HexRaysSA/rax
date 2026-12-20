@@ -4,8 +4,8 @@
 //! the privileged ones: there is no MPU.
 
 use super::Fault;
-use crate::isa::arm::common::cpu::{AccessType, CpuExit};
-use crate::isa::arm::cortex_m::cpu::CortexMCpu;
+use crate::cortex_m::cpu::CortexMCpu;
+use rax_model_arm::common::cpu::{AccessType, CpuExit};
 
 fn bad(r: u32) -> bool {
     r == 13 || r == 15

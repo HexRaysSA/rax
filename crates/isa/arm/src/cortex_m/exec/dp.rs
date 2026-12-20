@@ -4,8 +4,8 @@
 
 use super::Fault;
 use super::alu::{self, Shift};
-use crate::isa::arm::common::cpu::CpuExit;
-use crate::isa::arm::cortex_m::cpu::CortexMCpu;
+use crate::cortex_m::cpu::CortexMCpu;
+use rax_model_arm::common::cpu::CpuExit;
 
 /// SP or PC: UNPREDICTABLE as most operands.
 fn bad(r: u32) -> bool {

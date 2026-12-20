@@ -1,7 +1,7 @@
 //! Cortex-M core: construction, reset, and instruction execution.
 
 use super::*;
-use crate::isa::arm::common::memory::ArmMemory;
+use rax_model_arm::common::memory::ArmMemory;
 
 fn create_test_cpu() -> CortexMCpu {
     let mut memory = FlatMemory::new(0, 0x10000);

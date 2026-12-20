@@ -18,7 +18,7 @@ mod mul;
 mod thumb16;
 
 use super::cpu::CortexMCpu;
-use crate::isa::arm::common::cpu::{AccessType, CpuExit};
+use rax_model_arm::common::cpu::{AccessType, CpuExit};
 
 /// xPSR.T (EPSR bit 24).
 pub(super) const XPSR_T: u32 = 1 << 24;
@@ -75,7 +75,7 @@ pub struct Snapshot {
 }
 
 impl Snapshot {
-    pub(crate) fn validate_checkpoint(&self) -> crate::error::Result<()> {
+    pub(crate) fn validate_checkpoint(&self) -> rax_core::error::Result<()> {
         // ArmCpu::set_sp accepts raw stack values; retain those values so the
         // subsequent modeled access, rather than checkpoint admission, faults.
         if self.pc & 1 != 0
@@ -88,7 +88,7 @@ impl Snapshot {
                     & (1u64 << (self.current_exception % 64))
                     == 0)
         {
-            return Err(crate::error::Error::InvalidConfig(
+            return Err(rax_core::error::Error::InvalidConfig(
                 "Cortex-M checkpoint register invariants differ".into(),
             ));
         }
@@ -461,5 +461,4 @@ impl CortexMCpu {
 }
 
 #[cfg(test)]
-#[path = "exec_tests.rs"]
 mod tests;

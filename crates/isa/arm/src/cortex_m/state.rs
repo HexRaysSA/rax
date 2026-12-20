@@ -4,7 +4,7 @@
 
 use super::cpu::CortexMCpu;
 use super::scb::shcsr;
-use crate::vm::vcpu::{CortexMRegisters, CortexMSystemRegisters};
+use rax_state::snapshot::{CortexMRegisters, CortexMSystemRegisters};
 
 /// SHCSR active bits and the system handler each reports.
 const SHCSR_ACTIVE: [(u32, u16); 6] = [

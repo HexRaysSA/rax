@@ -39,6 +39,11 @@ PSTATE validation and pointer authentication effects. CPU execution
 and SMIR both use these definitions. The root enables the model's `cli`
 feature for argument parsing. The model alone builds without Clap.
 
+[Arm execution](../../crates/isa/arm/src/lib.rs) separates the Cortex-M
+processor and exception controller from AArch32 VFP register state.
+The root package supplies the board adapter and the A-profile execution
+loops. Both use the same register types as the Arm crate.
+
 The [eBPF model](../../crates/isa/ebpf/model/src/lib.rs) supplies instruction
 decoding, disassembly, verifier rules, faults, platform bindings and call
 semantics to both the [interpreter](../../crates/isa/ebpf/src/lib.rs) and

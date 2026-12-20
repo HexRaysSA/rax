@@ -1,7 +1,7 @@
 //! Complete represented core/controller state, excluding memory and host debug controls.
 use super::*;
-use crate::error::{Error, Result};
-use crate::isa::arm::cortex_m::exec::Snapshot;
+use crate::cortex_m::exec::Snapshot;
+use rax_core::error::{Error, Result};
 use serde::{Deserialize, Serialize};
 
 // Bound decoded queue storage as well as the outer 16 MiB wire record.
@@ -10,11 +10,11 @@ const _: () = assert!(std::mem::size_of::<ArmException>() <= 64);
 fn pending<'de, D: serde::Deserializer<'de>>(
     d: D,
 ) -> std::result::Result<Vec<ArmException>, D::Error> {
-    crate::devices::checkpoint_serde::vector::<ArmException, D, MAX_PENDING>(d)
+    rax_core::checkpoint_serde::vector::<ArmException, D, MAX_PENDING>(d)
 }
 
 #[derive(Clone, Serialize, Deserialize)]
-pub(crate) struct CoreCheckpoint {
+pub struct CoreCheckpoint {
     variant: CortexMVariant,
     registers: Snapshot,
     nvic: Nvic,
@@ -31,7 +31,7 @@ pub(crate) struct CoreCheckpoint {
 }
 
 impl CoreCheckpoint {
-    pub(crate) fn capture(cpu: &CortexMCpu) -> Result<Self> {
+    pub fn capture(cpu: &CortexMCpu) -> Result<Self> {
         if cpu.pending_exceptions.len() > MAX_PENDING {
             return Err(Error::InvalidConfig(
                 "Cortex-M checkpoint pending exceptions exceed budget".into(),
@@ -54,7 +54,7 @@ impl CoreCheckpoint {
         image.validate(cpu)?;
         Ok(image)
     }
-    pub(crate) fn validate(&self, target: &CortexMCpu) -> Result<()> {
+    pub fn validate(&self, target: &CortexMCpu) -> Result<()> {
         if self.variant != target.variant
             || self.features != target.features.bits()
             || self.version != target.version
@@ -71,7 +71,7 @@ impl CoreCheckpoint {
         self.systick.validate_checkpoint(&target.systick)
     }
     /// Only a detached, already admitted core is modified; no register callbacks.
-    pub(crate) fn install(self, target: &mut CortexMCpu) {
+    pub fn install(self, target: &mut CortexMCpu) {
         target.restore(self.registers);
         target.nvic = self.nvic;
         target.scb = self.scb;
@@ -85,7 +85,7 @@ impl CoreCheckpoint {
 }
 
 impl CortexMCpu {
-    pub(crate) fn retain_checkpoint_host_controls(&mut self, target: &Self) {
+    pub fn retain_checkpoint_host_controls(&mut self, target: &Self) {
         self.breakpoints = target.breakpoints.clone();
         self.watchpoints = target.watchpoints.clone();
     }
@@ -94,7 +94,7 @@ impl CortexMCpu {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::isa::arm::cpu_trait::{ArmCpu, WatchpointKind};
+    use rax_model_arm::common::cpu::{ArmCpu, WatchpointKind};
 
     #[test]
     fn imported_counter_boundary_wraps_without_losing_controller_state() {
@@ -144,7 +144,7 @@ mod tests {
         assert!(CoreCheckpoint::capture(&source).is_err());
         let mut image = CoreCheckpoint::capture(&CortexMCpu::new_m4(0x4000)).unwrap();
         image.pending_exceptions = source.pending_exceptions;
-        let raw = crate::codec::serialize(&image).unwrap();
-        assert!(crate::codec::deserialize::<CoreCheckpoint>(&raw).is_err());
+        let raw = rax_core::codec::serialize(&image).unwrap();
+        assert!(rax_core::codec::deserialize::<CoreCheckpoint>(&raw).is_err());
     }
 }

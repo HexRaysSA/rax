@@ -3,8 +3,8 @@
 //! are treated as UNDEFINED.
 
 use super::Fault;
-use crate::isa::arm::common::cpu::CpuExit;
-use crate::isa::arm::cortex_m::cpu::CortexMCpu;
+use crate::cortex_m::cpu::CortexMCpu;
+use rax_model_arm::common::cpu::CpuExit;
 
 fn bad(r: u32) -> bool {
     r == 13 || r == 15

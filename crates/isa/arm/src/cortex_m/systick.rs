@@ -48,7 +48,7 @@ pub struct SysTick {
 }
 
 impl SysTick {
-    pub(crate) fn validate_checkpoint(&self, target: &Self) -> crate::error::Result<()> {
+    pub(crate) fn validate_checkpoint(&self, target: &Self) -> rax_core::error::Result<()> {
         if self.csr & !7 != 0
             || self.rvr > 0x00ff_ffff
             || self.cvr > 0x00ff_ffff
@@ -57,7 +57,7 @@ impl SysTick {
             || self.external_clock != target.external_clock
             || self.calib != target.calib
         {
-            return Err(crate::error::Error::InvalidConfig(
+            return Err(rax_core::error::Error::InvalidConfig(
                 "Cortex-M checkpoint SysTick profile or fields differ".into(),
             ));
         }
@@ -338,7 +338,7 @@ mod tests {
 
     #[test]
     fn test_systick_basic() {
-        let mut systick = SysTick::with_frequency(100_000_000);
+        let systick = SysTick::with_frequency(100_000_000);
 
         assert!(!systick.is_enabled());
         assert_eq!(systick.read_cvr(), 0);

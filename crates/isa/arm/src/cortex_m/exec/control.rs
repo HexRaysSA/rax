@@ -2,8 +2,8 @@
 //! DDI 0403E.e, A5.3.4 and B5.2).
 
 use super::Fault;
-use crate::isa::arm::common::cpu::CpuExit;
-use crate::isa::arm::cortex_m::cpu::CortexMCpu;
+use crate::cortex_m::cpu::CortexMCpu;
+use rax_model_arm::common::cpu::CpuExit;
 
 /// The special-register numbers `MRS` and `MSR` accept (B5.1.1, Table
 /// B5-1): the xPSR views, MSP, PSP, PRIMASK, BASEPRI, BASEPRI_MAX,

@@ -5,6 +5,7 @@ members = [
     "crates/contracts",
     "crates/core",
     "crates/devices",
+    "crates/isa/arm",
     "crates/isa/arm/model",
     "crates/isa/ebpf",
     "crates/isa/ebpf/model",
@@ -26,6 +27,7 @@ default-members = [
     "crates/contracts",
     "crates/core",
     "crates/devices",
+    "crates/isa/arm",
     "crates/isa/arm/model",
     "crates/isa/ebpf",
     "crates/isa/ebpf/model",
@@ -59,6 +61,7 @@ repository = "https://github.com/HexRaysSA/rax"
 rax-contracts = { path = "crates/contracts", default-features = false }
 rax-core = { path = "crates/core", default-features = false }
 rax-devices = { path = "crates/devices", default-features = false }
+rax-isa-arm = { path = "crates/isa/arm", default-features = false }
 rax-isa-ebpf = { path = "crates/isa/ebpf", default-features = false }
 rax-isa-hexagon = { path = "crates/isa/hexagon", default-features = false }
 rax-isa-riscv = { path = "crates/isa/riscv", default-features = false }
@@ -394,6 +397,7 @@ all = "allow"
 rax-contracts.workspace = true
 rax-core = { workspace = true, features = ["cli"] }
 rax-devices.workspace = true
+rax-isa-arm.workspace = true
 rax-isa-ebpf = { workspace = true, features = ["smir"] }
 rax-isa-hexagon.workspace = true
 rax-isa-riscv.workspace = true

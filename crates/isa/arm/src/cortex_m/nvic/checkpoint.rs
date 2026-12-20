@@ -2,7 +2,7 @@
 use super::{MAX_INTERRUPTS, Nvic};
 
 impl Nvic {
-    pub(crate) fn validate_checkpoint(&self, target: &Self) -> crate::error::Result<()> {
+    pub(crate) fn validate_checkpoint(&self, target: &Self) -> rax_core::error::Result<()> {
         if self.num_interrupts != target.num_interrupts
             || self.priority_bits != target.priority_bits
             || self.num_interrupts > MAX_INTERRUPTS
@@ -10,7 +10,7 @@ impl Nvic {
             || self.priority_group > 7
             || self.current_exception >= 512
         {
-            return Err(crate::error::Error::InvalidConfig(
+            return Err(rax_core::error::Error::InvalidConfig(
                 "Cortex-M checkpoint NVIC profile or fields differ".into(),
             ));
         }

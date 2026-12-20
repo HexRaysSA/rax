@@ -190,6 +190,7 @@ The root workspace has the following members.
 crates/contracts          rax-contracts (default)
 crates/core               rax-core (default)
 crates/devices            rax-devices (default)
+crates/isa/arm            rax-isa-arm (default)
 crates/isa/arm/model      rax-model-arm (default)
 crates/isa/ebpf           rax-isa-ebpf (default)
 crates/isa/ebpf/model     rax-model-ebpf (default)

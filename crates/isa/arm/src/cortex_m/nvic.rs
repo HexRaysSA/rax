@@ -17,10 +17,6 @@
 //! - 0x400-0x4EF: NVIC_IPR0-IPR123 (Interrupt Priority)
 //! - 0xE00: STIR (Software Trigger Interrupt Register)
 
-use std::cmp::Ordering;
-use std::collections::BinaryHeap;
-
-#[path = "nvic_checkpoint.rs"]
 mod checkpoint;
 
 /// Maximum number of external interrupts supported.
@@ -28,32 +24,6 @@ pub const MAX_INTERRUPTS: usize = 496;
 
 /// Number of system exceptions (exception numbers 1-15).
 pub const NUM_SYSTEM_EXCEPTIONS: usize = 16;
-
-/// Interrupt priority with exception number for comparison.
-#[derive(Clone, Copy, Debug, Eq, PartialEq)]
-struct PendingInterrupt {
-    /// Effective priority (lower = higher priority).
-    priority: i16,
-    /// Exception number.
-    exception_num: u16,
-}
-
-impl Ord for PendingInterrupt {
-    fn cmp(&self, other: &Self) -> Ordering {
-        // Lower priority value = higher priority
-        // If priorities equal, lower exception number wins
-        match other.priority.cmp(&self.priority) {
-            Ordering::Equal => other.exception_num.cmp(&self.exception_num),
-            other => other,
-        }
-    }
-}
-
-impl PartialOrd for PendingInterrupt {
-    fn partial_cmp(&self, other: &Self) -> Option<Ordering> {
-        Some(self.cmp(other))
-    }
-}
 
 /// NVIC state.
 #[derive(Clone, Debug, serde::Serialize, serde::Deserialize)]
@@ -489,7 +459,6 @@ impl Nvic {
     /// Get group priority and subpriority from priority value.
     pub fn split_priority(&self, priority: u8) -> (u8, u8) {
         let subgroup_bits = self.priority_group.min(7);
-        let group_bits = 8 - subgroup_bits;
         let group_mask = 0xFF << subgroup_bits;
         let subgroup_mask = !group_mask;
         (

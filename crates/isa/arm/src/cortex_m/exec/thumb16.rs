@@ -2,8 +2,8 @@
 
 use super::Fault;
 use super::alu::{self, Shift};
-use crate::isa::arm::common::cpu::CpuExit;
-use crate::isa::arm::cortex_m::cpu::CortexMCpu;
+use crate::cortex_m::cpu::CortexMCpu;
+use rax_model_arm::common::cpu::CpuExit;
 
 impl CortexMCpu {
     /// Dispatches a 16-bit instruction (Table A5-1).

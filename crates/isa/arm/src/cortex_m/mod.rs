@@ -16,7 +16,10 @@
 //! Instruction semantics are checked against QEMU's Cortex-M4 by
 //! `backend::emulator::cortex_m` (`tools/differential/isa/arm/cortex_m`).
 //!
-//! # Supported Variants
+//! # Processor variants
+//!
+//! The feature column describes hardware capabilities. The implementation
+//! limits above apply to every selected variant.
 //!
 //! | Variant | Architecture | Features |
 //! |---------|--------------|----------|
@@ -32,27 +35,23 @@
 //!
 //! # Example
 //!
-//! ```ignore
-//! use rax::isa::arm::cortex_m::{CortexMCpu, CortexMVariant};
-//! use rax::isa::arm::common::memory::FlatMemory;
+//! ```
+//! use rax_isa_arm::cortex_m::{CortexMCpu, CortexMVariant};
+//! use rax_model_arm::common::cpu::{ArmCpu, CpuExit};
+//! use rax_model_arm::common::memory::{ArmMemory, FlatMemory};
 //!
-//! // Create a Cortex-M4 with 64KB of RAM
-//! let memory = Box::new(FlatMemory::new(0x2000_0000, 0x1_0000));
-//! let mut cpu = CortexMCpu::new(CortexMVariant::CortexM4, memory);
+//! let mut memory = FlatMemory::new(0, 0x1_0000);
+//! memory.write_u32(0, 0x8000).unwrap(); // Initial stack pointer
+//! memory.write_u32(4, 0x101).unwrap(); // Thumb reset vector
+//! memory.write_u16(0x100, 0x202a).unwrap(); // MOVS r0, #42
+//! memory.write_u16(0x102, 0xbf30).unwrap(); // WFI
 //!
-//! // Load program at vector table
-//! // ... set up memory with code ...
-//!
-//! // Reset and run
+//! let mut cpu = CortexMCpu::new(CortexMVariant::CortexM4, Box::new(memory));
 //! cpu.reset();
-//! loop {
-//!     match cpu.step() {
-//!         Ok(CpuExit::Continue) => continue,
-//!         Ok(CpuExit::Halt) => break,
-//!         Ok(exit) => println!("Exit: {:?}", exit),
-//!         Err(e) => panic!("Error: {}", e),
-//!     }
-//! }
+//!
+//! assert!(matches!(cpu.step().unwrap(), CpuExit::Continue));
+//! assert_eq!(cpu.get_gpr(0), 42);
+//! assert!(matches!(cpu.step().unwrap(), CpuExit::Wfi));
 //! ```
 //!
 //! # Memory Map
@@ -118,8 +117,8 @@ pub const DEBUG_OFFSET: u32 = 0xDF0;
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::isa::arm::common::cpu::{ArmCpu, CpuExit};
-    use crate::isa::arm::common::memory::{ArmMemory, FlatMemory};
+    use rax_model_arm::common::cpu::{ArmCpu, CpuExit};
+    use rax_model_arm::common::memory::{ArmMemory, FlatMemory};
 
     #[test]
     fn test_cortex_m4_basic() {

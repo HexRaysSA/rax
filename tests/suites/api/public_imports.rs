@@ -180,6 +180,8 @@ fn arm_decoders_and_profiles_keep_their_public_paths() {
 
     same_type::<rax::config::Aarch32Isa, rax_core::guest::Aarch32Isa>();
     same_type::<rax::config::ArchKind, rax_core::guest::ArchKind>();
+    same_type::<arm::CortexMCpu, rax_isa_arm::cortex_m::CortexMCpu>();
+    same_type::<arm::vfp::VfpState, rax_isa_arm::aarch32::vfp::VfpState>();
     same_type::<arm::profile::Aarch32CoreProfile, Aarch32CoreProfile>();
     same_type::<arm::aarch32::profile::Aarch32CoreProfile, Aarch32CoreProfile>();
     same_type::<decoder::Decoder, rax_model_arm::decoder::Decoder>();

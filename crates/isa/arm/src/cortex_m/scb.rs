@@ -354,9 +354,12 @@ pub struct Scb {
 }
 
 impl Scb {
-    pub(crate) fn validate_checkpoint(&self, variant: CortexMVariant) -> crate::error::Result<()> {
+    pub(crate) fn validate_checkpoint(
+        &self,
+        variant: CortexMVariant,
+    ) -> rax_core::error::Result<()> {
         if self.variant != variant || self.cpuid != variant.cpuid() {
-            return Err(crate::error::Error::InvalidConfig(
+            return Err(rax_core::error::Error::InvalidConfig(
                 "Cortex-M checkpoint SCB model differs".into(),
             ));
         }
