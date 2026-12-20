@@ -9,7 +9,7 @@ build sweep over many more ISAs via cross-compilation.
 | Workflow | Trigger | What it does |
 |---|---|---|
 | [`licensing.yml`](licensing.yml) | push, PR, dispatch | Resolves locked Cargo dependencies, then checks crate contents, license/notice synchronization and packaging regressions on Linux/macOS/Windows. |
-| [`ci.yml`](ci.yml) | push, PR | Fast gate. Required `rustfmt` + `clippy`, then **build all targets** and run a **core test slice**, including EVEX masking/JIT regressions, Linux process recordings, and Windows process fixtures, on the declared native platforms. |
+| [`ci.yml`](ci.yml) | push, PR | Fast gate. Checks [source growth and workspace dependencies](../../docs/development/repository-migration.md#structural-checks), requires `rustfmt` + `clippy`, then **build all targets** and run a **core test slice**, including EVEX masking/JIT regressions, Linux process recordings, and Windows process fixtures, on the declared native platforms. |
 | [`full-suite.yml`](full-suite.yml) | nightly, dispatch | The registered suite, sharded by test binary across parallel jobs, on the declared Linux/macOS native platforms; runtime prerequisites can still cause self-skips. |
 | [`cross.yml`](cross.yml) | push, PR, nightly | **Cross-compile** the core to many CPU architectures (build-only) to guard portability. |
 | [`differential.yml`](differential.yml) | nightly, dispatch | Installs the **QEMU/llvm-mc/clang oracles** so the differential harnesses actually diff (they skip otherwise). One job per guest arch. |

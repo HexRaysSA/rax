@@ -9,6 +9,8 @@ import subprocess
 
 ROOT = Path(__file__).resolve().parents[3]
 BASELINE = "2fb910cee326b180f34e2a981c46cd85bb6a9bd9"
+LINE_LIMIT = 2_000
+BYTE_LIMIT = 150_000
 FRAGMENT = re.compile(r"(?:^|[/_])(?:misc|part_?\d+)(?:[._/]|$)")
 
 
@@ -44,7 +46,7 @@ def source_inventory(revision):
             lines = data.count(b"\n") + int(bool(data) and not data.endswith(b"\n"))
             overrides = len(re.findall(rb"(?m)^\s*#\[path\s*=", data))
             fragment = bool(FRAGMENT.search(path))
-            if lines >= 2_000 or size >= 150_000 or overrides or fragment:
+            if lines >= LINE_LIMIT or size >= BYTE_LIMIT or overrides or fragment:
                 debt[path] = {
                     "bytes": size,
                     "lines": lines,

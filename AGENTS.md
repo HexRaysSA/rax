@@ -687,6 +687,10 @@ For hand-maintained source:
 - Generated/include-only corpora are exempt from mechanical line thresholds but
   remain subject to generator ownership.
 
+Run `python3 -B tools/ci/structure/check.py HEAD^` on committed changes.
+The [structural checks](docs/development/repository-migration.md#structural-checks)
+compare source debt per file and verify workspace boundaries.
+
 A mechanical split must preserve behavior and method coverage. Check for
 `include!`, `include_str!`, path attributes, tests that scan source text,
 module privacy, macro scope, and documentation links before moving code.

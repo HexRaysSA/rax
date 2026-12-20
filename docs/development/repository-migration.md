@@ -344,3 +344,21 @@ moved with the compiler. The shared DECbin tables now live in
 
 Run `cargo test -p rax-smir --features jit lower::cross::hexagon` on
 AArch64 or x86-64 to exercise the packet compiler.
+
+## Structural checks
+
+Run `python3 -B tools/ci/structure/check.py HEAD^` to compare committed Rust
+sources with the parent and check Cargo metadata in the current checkout.
+CI compares the whole push with its previous tip or the pull request merge
+with its first parent. Git-detected renames retain their previous allowance.
+A reduction in another file cannot offset a new violation.
+
+At `0991611b`, the inventory listed 400 candidates among 5,596 Rust files.
+Of the 77 files at or above the size limits, five are generator-owned tables.
+Use `python3 tools/ci/structure/inventory.py sources HEAD` for current paths,
+line counts, byte sizes, path overrides and fragment names.
+
+The check rejects new `misc` and numbered `part` names, additional `#[path]`
+overrides and growth that reaches or exceeds 2,000 lines or 150,000 bytes.
+Only the five generated tables listed in `check.py` are exempt from the
+size check. Keep that list in sync with generator output paths.

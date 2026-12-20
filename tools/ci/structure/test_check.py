@@ -1,0 +1,74 @@
+"""Regression tests for the per-file source and workspace checks."""
+
+import unittest
+
+from check import GENERATED, source_errors, workspace_errors
+
+
+def file_stats(*, lines=10, size=100, overrides=0, fragment=False):
+    return {
+        "lines": lines,
+        "bytes": size,
+        "path_attributes": overrides,
+        "fragment": fragment,
+    }
+
+
+class SourceTests(unittest.TestCase):
+    def test_exact_limits_fail_even_when_another_file_disappears(self):
+        before = {"removed.rs": file_stats(lines=3000)}
+        after = {
+            "lines.rs": file_stats(lines=2000),
+            "bytes.rs": file_stats(size=150000),
+            "below.rs": file_stats(lines=1999, size=149999),
+        }
+        errors = list(source_errors(before, after, {}))
+        self.assertEqual(len(errors), 2)
+        self.assertIn("bytes.rs", errors[0])
+        self.assertIn("lines.rs", errors[1])
+
+    def test_rename_preserves_existing_debt_but_cannot_increase_it(self):
+        before = {"old.rs": file_stats(lines=2100, overrides=1)}
+        after = {"new.rs": file_stats(lines=2099, overrides=1)}
+        renamed = {"new.rs": "old.rs"}
+        self.assertEqual(list(source_errors(before, after, renamed)), [])
+
+        after["new.rs"] = file_stats(lines=2101, overrides=2)
+        self.assertEqual(len(list(source_errors(before, after, renamed))), 2)
+
+    def test_fragment_and_override_checks_are_independent(self):
+        after = {"part1.rs": file_stats(fragment=True, overrides=1)}
+        self.assertEqual(len(list(source_errors({}, after, {}))), 2)
+
+    def test_generated_tables_only_skip_size_checks(self):
+        path = min(GENERATED)
+        after = {path: file_stats(lines=5000, size=200000, overrides=1)}
+        errors = list(source_errors({}, after, {}))
+        self.assertEqual(len(errors), 1)
+        self.assertIn("#[path]", errors[0])
+
+
+class WorkspaceTests(unittest.TestCase):
+    def setUp(self):
+        members = ["rax", "rax-smir", "rax-model-arm", "rax-capi"]
+        self.metadata = {
+            "packages": [
+                {"id": name, "name": name, "dependencies": []}
+                for name in members
+            ],
+            "workspace_members": members,
+            "workspace_default_members": members[:-1],
+        }
+
+    def test_only_c_api_is_separate(self):
+        self.assertEqual(list(workspace_errors(self.metadata)), [])
+        self.metadata["workspace_default_members"] = ["rax", "rax-capi"]
+        self.assertEqual(len(list(workspace_errors(self.metadata))), 3)
+
+    def test_optional_dependencies_also_obey_boundaries(self):
+        for package in self.metadata["packages"][1:3]:
+            package["dependencies"] = [
+                {"name": "rax-isa-arm", "optional": True},
+                {"name": "rax"},
+            ]
+        self.assertEqual(len(list(workspace_errors(self.metadata))), 4)

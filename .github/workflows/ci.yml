@@ -50,6 +50,8 @@ jobs:
     timeout-minutes: 45
     steps:
       - uses: actions/checkout@df4cb1c069e1874edd31b4311f1884172cec0e10 # v6
+        with:
+          fetch-depth: 2
       - uses: ./.github/actions/setup-rust
         with:
           toolchain: stable
@@ -58,6 +60,19 @@ jobs:
       # Formatting and Clippy are required checks. Keep Clippy at the repository's
       # canonical warning policy; rustc warnings remain visible without promoting
       # every warning to an error via `-D warnings`.
+      - name: Check source structure and workspace dependencies
+        env:
+          BEFORE: ${{ github.event.before }}
+        run: |
+          base=HEAD^
+          if [[ -n "$BEFORE" && ! "$BEFORE" =~ ^0+$ ]]; then
+            base="$BEFORE"
+            if ! git cat-file -e "$base^{commit}" 2>/dev/null; then
+              git fetch --no-tags --depth=1 origin "$base"
+            fi
+          fi
+          python3 -B -m unittest discover -s tools/ci/structure
+          python3 -B tools/ci/structure/check.py "$base"
       - name: rustfmt --check
         run: cargo fmt --all --check
       - name: clippy (all targets, default features)

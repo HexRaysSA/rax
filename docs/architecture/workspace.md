@@ -127,3 +127,8 @@ Keep unit tests with the implementation and cross-component tests under
 facade and import the defining modules internally. A move alone does not
 require splitting legacy source. Split the affected semantic group when
 changing oversized implementations as described in [AGENTS.md](../../AGENTS.md).
+
+The [structural check](../development/repository-migration.md#structural-checks)
+verifies default membership and rejects direct dependencies from engine
+packages to either facade, or from SMIR and guest models to ISA engines.
+It checks declared dependencies even when their features are disabled.
