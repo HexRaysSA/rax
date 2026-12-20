@@ -70,7 +70,7 @@ operands, flags, call targets and traps. The builder retains the original x86
 instruction bytes for replay classification and retirement checks.
 The [memory interface](../../crates/smir/src/ir/memory/) supports flat and
 shared RAM. The [lifting interface](../../crates/smir/src/lift/) reads executable
-bytes separately from data accesses. Arm, RISC-V and eBPF lifters use the
+bytes separately from data accesses. Arm, Hexagon, RISC-V and eBPF lifters use the
 guest models without linking the direct CPU implementations. The root binds the execution context
 to the shared Hexagon core and imports the other register files from SMIR.
 Its [optimizer](../../crates/smir/src/optimize/) uses the IR directly. Tests that

@@ -1,0 +1,193 @@
+//! Register, address, and control-register helpers
+
+use crate::lift::hexagon::*;
+
+use crate::lift::LiftContext;
+
+// Re-use the existing Hexagon decoder types
+use rax_model_hexagon::decode::{AddrMode, CmpKind, MemSign, MemWidth as HexMemWidth, ShiftKind};
+
+impl HexagonLifter {
+    /// Create a new Hexagon lifter
+    pub fn new(isa: rax_core::guest::HexagonIsa) -> Self {
+        HexagonLifter {
+            isa,
+            pending_hist: None,
+            packet_producers: Vec::new(),
+            prev_word_ended_packet: true,
+            packet_start_pc: 0,
+            packet_flow: Default::default(),
+            packet_predicates: Default::default(),
+            packet_registers: Default::default(),
+            packet_vectors: Default::default(),
+        }
+    }
+
+    /// Create a lifter with default ISA (V68)
+    pub fn default_isa() -> Self {
+        Self::new(rax_core::guest::HexagonIsa::V68)
+    }
+
+    /// Convert Hexagon register to VReg
+    pub(crate) fn hex_reg(&self, reg: u8) -> VReg {
+        VReg::Arch(ArchReg::Hexagon(HexagonReg::R(reg)))
+    }
+
+    pub(crate) fn resolve_new_value_src(&self, field: u8) -> Option<u8> {
+        rax_model_hexagon::decode::scalar_new_source(&self.packet_producers, field)
+    }
+
+    /// Convert Hexagon predicate register to VReg
+    pub(crate) fn hex_pred(&self, pred: u8) -> VReg {
+        VReg::Arch(ArchReg::Hexagon(HexagonReg::P(pred)))
+    }
+
+    /// Convert an HVX vector register V0..V31 to an SMIR vector VReg.
+    pub(crate) fn hex_v(&self, n: u8) -> VReg {
+        VReg::Arch(ArchReg::Hexagon(HexagonReg::V(n)))
+    }
+
+    /// Convert an HVX vector predicate register Q0..Q3 to an SMIR vector VReg.
+    pub(crate) fn hex_q(&self, n: u8) -> VReg {
+        VReg::Arch(ArchReg::Hexagon(HexagonReg::Q(n)))
+    }
+
+    /// Convert Hexagon memory width to SMIR memory width
+    pub(crate) fn hex_mem_width(&self, width: HexMemWidth) -> MemWidth {
+        match width {
+            HexMemWidth::Byte => MemWidth::B1,
+            HexMemWidth::Half => MemWidth::B2,
+            HexMemWidth::Word => MemWidth::B4,
+            HexMemWidth::Double => MemWidth::B8,
+        }
+    }
+
+    /// Convert Hexagon sign extension mode
+    pub(crate) fn hex_sign(&self, sign: MemSign) -> SignExtend {
+        match sign {
+            MemSign::Signed => SignExtend::Sign,
+            MemSign::Unsigned => SignExtend::Zero,
+        }
+    }
+
+    /// Convert Hexagon address mode to SMIR address
+    pub(crate) fn hex_addr(&self, addr: &AddrMode, ctx: &mut LiftContext) -> Address {
+        match addr {
+            AddrMode::Offset { base, offset } => {
+                let offset = ctx.extend_imm(*offset);
+                Address::BaseOffset {
+                    base: self.hex_reg(*base),
+                    offset: offset as i64,
+                    disp_size: DispSize::Auto,
+                }
+            }
+            AddrMode::PostIncImm { base, offset: _ }
+            | AddrMode::PostIncReg { base, .. }
+            | AddrMode::PostIncBrev { base, .. }
+            | AddrMode::PostIncCircImm { base, .. }
+            | AddrMode::PostIncCircReg { base, .. } => {
+                // Post-increment: use base address, increment handled separately.
+                Address::Direct(self.hex_reg(*base))
+            }
+            AddrMode::GpOffset { offset } => {
+                let offset = ctx.extend_imm(*offset);
+                Address::GpRel { offset }
+            }
+            AddrMode::Abs { addr } => Address::Absolute(*addr as u64),
+            AddrMode::RegScaled { base, index, shift } => Address::BaseIndexScale {
+                base: Some(self.hex_reg(*base)),
+                index: self.hex_reg(*index),
+                scale: 1u8 << *shift,
+                disp: 0,
+                disp_size: DispSize::Auto,
+            },
+            // `memX(Re=##U6)`: the absolute-set forms also write Re; the
+            // interpreter handles that side effect (these reach the lifter only
+            // via the rejecting `Load` arm below, which never calls `hex_addr`).
+            AddrMode::AbsSet { addr, .. } => Address::Absolute(*addr as u64),
+            // `memX(Ru<<#u2+##U6)`: scaled index plus an absolute displacement.
+            AddrMode::IndexAbs { index, shift, addr } => Address::BaseIndexScale {
+                base: None,
+                index: self.hex_reg(*index),
+                scale: 1u8 << *shift,
+                disp: *addr as i32,
+                disp_size: DispSize::Auto,
+            },
+        }
+    }
+
+    /// Modifier (`M0`/`M1`) register for `modsel` as a VReg.
+    pub(crate) fn hex_mod(&self, modsel: u8) -> VReg {
+        VReg::Arch(ArchReg::Hexagon(HexagonReg::M(modsel & 1)))
+    }
+
+    /// Circular-start (`CS0`/`CS1`) register for `modsel` as a VReg.
+    pub(crate) fn hex_cs(&self, modsel: u8) -> VReg {
+        VReg::Arch(ArchReg::Hexagon(HexagonReg::Cs(modsel & 1)))
+    }
+
+    /// Scalar value registers. PC uses packet-relative reads, C4 packs four
+    /// P bytes, and C5 is opaque storage shared with the C5:4 high word.
+    pub(crate) fn hex_creg_value(&self, idx: u8) -> Option<VReg> {
+        let reg = match idx {
+            0 => HexagonReg::Sa0,
+            1 => HexagonReg::Lc0,
+            2 => HexagonReg::Sa1,
+            3 => HexagonReg::Lc1,
+            5 => HexagonReg::C5,
+            6 => HexagonReg::M(0),
+            7 => HexagonReg::M(1),
+            8 => HexagonReg::Usr,
+            10 => HexagonReg::Ugp,
+            11 => HexagonReg::Gp,
+            12 => HexagonReg::Cs(0),
+            13 => HexagonReg::Cs(1),
+            16 => HexagonReg::FrameLimit,
+            17 => HexagonReg::FrameKey,
+            18 => HexagonReg::PktCountLo,
+            19 => HexagonReg::PktCountHi,
+            14 => HexagonReg::UpCycleLo,
+            15 => HexagonReg::UpCycleHi,
+            30 => HexagonReg::UTimerLo,
+            31 => HexagonReg::UTimerHi,
+            _ => return None,
+        };
+        Some(VReg::Arch(ArchReg::Hexagon(reg)))
+    }
+
+    /// Convert Hexagon shift kind to SMIR shift op
+    pub(crate) fn hex_shift(&self, kind: ShiftKind) -> ShiftOp {
+        match kind {
+            ShiftKind::Lsl => ShiftOp::Lsl,
+            ShiftKind::Lsr => ShiftOp::Lsr,
+            ShiftKind::Asr => ShiftOp::Asr,
+        }
+    }
+
+    /// Convert Hexagon compare kind to SMIR condition
+    pub(crate) fn hex_cmp_to_cond(&self, kind: CmpKind) -> Condition {
+        match kind {
+            CmpKind::Eq => Condition::Eq,
+            CmpKind::Ne => Condition::Ne,
+            CmpKind::Gt => Condition::Sgt,
+            CmpKind::Gtu => Condition::Ugt,
+            CmpKind::Lte => Condition::Sle,
+            CmpKind::Lteu => Condition::Ule,
+            CmpKind::Gte => Condition::Sge,
+        }
+    }
+
+    /// V68 section 3.3.2: every instruction in a packet reads the packet-start
+    /// PC. Constant extenders change the offset, never the base. Addresses wrap
+    /// in the architectural 32-bit address space.
+    pub(crate) fn pcrel_target(
+        &self,
+        ctx: &mut LiftContext,
+        _addr: GuestAddr,
+        offset: i32,
+    ) -> GuestAddr {
+        ctx.take_extended_imm();
+        let packet_pc = self.packet_start_pc as u32;
+        u64::from(packet_pc.wrapping_add(offset as u32) & !0x3)
+    }
+}

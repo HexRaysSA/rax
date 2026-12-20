@@ -262,9 +262,9 @@ and callers before changing an interface.
 | `crates/smir/src/ir/` | Functions, blocks, operations, register and flag effects, instruction boundaries and x86 replay |
 | `crates/smir/src/ir/context/` | Guest register files, virtual values, execution exits and debug state |
 | `crates/smir/src/ir/memory/` | Memory contracts, flat and shared RAM, packet reservations and atomics |
-| `crates/smir/src/lift/` | Shared lifting interfaces and Arm, RISC-V and eBPF lifters |
+| `crates/smir/src/lift/` | Shared lifting interfaces and Arm, Hexagon, RISC-V and eBPF lifters |
 | `src/smir/ir/` | Execution context, Hexagon thread state and cross-component IR tests |
-| `src/smir/lift/` | x86-64 and Hexagon lifters, compatibility exports and CPU comparison tests |
+| `src/smir/lift/` | x86-64 and AVX10 lifters, compatibility exports and CPU comparison tests |
 | `src/smir/interpret/` | Canonical SMIR interpretation |
 | `crates/smir/src/optimize/` | SMIR optimization passes and register liveness |
 | `src/smir/optimize/` | Compatibility exports and tests spanning lifting, optimization and execution |
@@ -323,7 +323,7 @@ the exact guest frontier.
 | AArch64 guest semantics | `crates/isa/arm/model/src/decoder/aarch64/`, `src/isa/arm/aarch64/cpu/` | `crates/smir/src/lift/arm/aarch64/`, ARM and differential tests |
 | AArch32/Thumb semantics | `src/isa/arm/aarch32/`, `crates/isa/arm/model/src/decoder/{aarch32/,thumb.rs}` | `crates/smir/src/lift/arm/{aarch32,thumb}/`, ARM differential tests |
 | RISC-V semantics | `crates/isa/riscv/model/src/`, `src/isa/riscv/cpu/` | `crates/smir/src/lift/riscv/`, lift/differential/JIT tests |
-| Hexagon semantics | `crates/isa/hexagon/model/src/`, `src/isa/hexagon/` | `src/smir/lift/hexagon/`, packet/HVX differential tests |
+| Hexagon semantics | `crates/isa/hexagon/model/src/`, `src/isa/hexagon/` | `crates/smir/src/lift/hexagon/`, packet/HVX differential tests |
 | eBPF / Solana SBPF semantics | `crates/isa/ebpf/`, `crates/isa/ebpf/src/memory/` | `crates/smir/src/lift/ebpf/`, `tests/suites/smir/lift/ebpf.rs`, `tests/suites/differential/ebpf/main.rs` |
 | Backend contract | `crates/contracts/`, `src/backend/`, `src/vm/vcpu/` | state conversion, exits, snapshots, API consumers |
 | VM or boot flow | `src/vm/runtime.rs`, `src/machine/` | devices, fixtures, machine tests, README examples |

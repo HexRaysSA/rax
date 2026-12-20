@@ -270,10 +270,17 @@ Compare public paths, re-exports, signatures and implementations in
 |---|---|
 | `aarch32/`, `aarch64/`, `thumb.rs`, `thumb/` | `arm/{aarch32,aarch64,thumb}/` |
 | `aarch64/misc.rs` | `arm/aarch64/{operands,flags,atomics}.rs` |
-| `riscv/`, `ebpf/` | `riscv/`, `ebpf/` |
+| `riscv/`, `ebpf/`, `hexagon/` | `riscv/`, `ebpf/`, `hexagon/` |
 | `riscv/misc.rs` | `riscv/{decode,integer,floating_point,multiply_divide,compressed_dispatch}.rs` |
 
 The public `rax::smir::lift` imports remain available. Run
 `cargo test -p rax-smir lift::` for standalone tests. Armv5 and RISC-V
 comparisons with direct execution stay in `src/smir/lift/{armv5,riscv}_tests.rs`
 and run with `cargo test -p rax --lib smir::lift::`.
+
+Hexagon packet construction for scalar coverage lives in
+`crates/smir/src/lift/hexagon/audit.rs`. The native audits moved from
+`src/smir/lift/hexagon/audit/native.rs` and its submodules to
+`src/smir/lift/hexagon_tests/native.rs` and its submodules. Run
+`cargo test -p rax --lib smir::lift::hexagon_tests -- --test-threads=1`
+on an AArch64 or x86-64 host with `smir-jit` enabled.

@@ -6,7 +6,7 @@ The Hexagon software CPU runs bare-metal programs and HVM guests on the Comet bo
 
 The [processor model](../../../crates/isa/hexagon/model/src/) owns decoding,
 packet rules, floating-point helpers and system state. The [software CPU](../../../src/isa/hexagon/)
-and [SMIR lifter](../../../src/smir/lift/hexagon/) consume the same model.
+and [SMIR lifter](../../../crates/smir/src/lift/hexagon/) consume the same model.
 Run `cargo test --locked -p rax-model-hexagon` for the model tests alone.
 
 ## Public ISA selector

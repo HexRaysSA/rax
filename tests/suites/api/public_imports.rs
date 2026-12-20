@@ -19,6 +19,7 @@ fn smir_memory_and_lifting_preserve_type_identity() {
     same_type::<lift::aarch64::Aarch64Lifter, rax_smir::lift::arm::aarch64::Aarch64Lifter>();
     same_type::<lift::thumb::ThumbLifter, rax_smir::lift::arm::thumb::ThumbLifter>();
     same_type::<lift::ebpf::EbpfLifter, rax_smir::lift::ebpf::EbpfLifter>();
+    same_type::<lift::hexagon::HexagonLifter, rax_smir::lift::hexagon::HexagonLifter>();
     same_type::<lift::riscv::RiscVLifter, rax_smir::lift::riscv::RiscVLifter>();
     same_type::<lift::LiftContext, rax_smir::lift::LiftContext>();
 

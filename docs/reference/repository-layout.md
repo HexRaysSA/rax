@@ -48,7 +48,7 @@ The canonical source responsibility map is maintained in [`src/README.md`](../..
 | `crates/devices/src/` | device models and I/O buses |
 | `src/vm/` | architecture-neutral runtime, memory, snapshots, timing, and vCPU contracts |
 | `crates/smir/src/ir/` | SMIR functions, blocks, operations, register files, memory interfaces, instruction boundaries and x86 replay metadata |
-| `crates/smir/src/lift/` | Shared interfaces, builder state and Arm, RISC-V and eBPF lifters |
+| `crates/smir/src/lift/` | Shared interfaces, builder state and Arm, Hexagon, RISC-V and eBPF lifters |
 | `crates/smir/src/optimize/` | Control flow, liveness, optimization passes and tests |
 | `src/smir/` | execution state, lifting, interpretation, native lowering, and JIT runtime |
 | `src/oracle/` | static ISA decode/lift oracle output |

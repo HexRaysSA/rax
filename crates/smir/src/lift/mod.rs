@@ -4,6 +4,7 @@
 
 pub mod arm;
 pub mod ebpf;
+pub mod hexagon;
 pub mod riscv;
 
 pub use arm::{aarch32, aarch64, thumb};
