@@ -1,6 +1,6 @@
 use super::*;
-use crate::isa::riscv::cpu::acc_fault;
-use crate::isa::riscv::{FlatMemory, Isa, RiscVConfig, RiscVExit, Xlen, decode};
+use crate::cpu::acc_fault;
+use crate::{FlatMemory, Isa, RiscVConfig, RiscVExit, Xlen, decode};
 
 fn cpu(memory: FlatMemory, vl: u64, vtype: u64) -> RiscVCpu {
     let mut cpu = RiscVCpu::new(RiscVConfig::rv64gc(), Box::new(memory));

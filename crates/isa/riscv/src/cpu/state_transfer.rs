@@ -2,7 +2,7 @@
 //! the privilege level, the CSRs, and the vector unit.
 
 use super::{IMPLEMENTED_INTERRUPT_MASK, Priv, RiscVCpu};
-use crate::vm::vcpu::RiscVVectorState;
+use rax_state::snapshot::RiscVVectorState;
 
 /// The CSRs exported by number: machine trap setup and handling, the
 /// supervisor CSRs the hart keeps, identification, the unprivileged
@@ -131,5 +131,4 @@ impl RiscVCpu {
 }
 
 #[cfg(test)]
-#[path = "state_transfer_tests.rs"]
 mod tests;

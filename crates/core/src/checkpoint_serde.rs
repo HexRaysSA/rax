@@ -1,4 +1,4 @@
-//! Length admission before allocating private PC checkpoint collections.
+//! Length admission before allocating checkpoint collections.
 use serde::de::{Deserialize, Deserializer, Error, SeqAccess, Visitor};
 use std::marker::PhantomData;
 
@@ -6,11 +6,14 @@ pub fn vector<'de, T: Deserialize<'de>, D: Deserializer<'de>, const MAX: usize>(
     d: D,
 ) -> Result<Vec<T>, D::Error> {
     struct Bounded<T, const MAX: usize>(PhantomData<T>);
+
     impl<'de, T: Deserialize<'de>, const MAX: usize> Visitor<'de> for Bounded<T, MAX> {
         type Value = Vec<T>;
+
         fn expecting(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
             write!(f, "at most {MAX} checkpoint elements")
         }
+
         fn visit_seq<A: SeqAccess<'de>>(self, mut a: A) -> Result<Self::Value, A::Error> {
             if a.size_hint().is_some_and(|n| n > MAX) {
                 return Err(A::Error::custom(
@@ -45,6 +48,7 @@ pub fn array<'de, T: Deserialize<'de>, D: Deserializer<'de>, const N: usize>(
         ))
     })
 }
+
 pub fn serialize_array<T: serde::Serialize, S: serde::Serializer, const N: usize>(
     values: &[T; N],
     s: S,
@@ -69,13 +73,11 @@ mod tests {
     #[test]
     fn count_limit_is_checked_before_reading_elements() {
         for count in [4u64, 1 << 32, u64::MAX] {
-            assert!(rax_core::codec::deserialize_strict::<Small>(&count.to_le_bytes()).is_err());
+            assert!(crate::codec::deserialize_strict::<Small>(&count.to_le_bytes()).is_err());
         }
-        let raw = rax_core::codec::serialize(&vec![1u8, 2, 3]).unwrap();
+        let raw = crate::codec::serialize(&vec![1u8, 2, 3]).unwrap();
         assert_eq!(
-            rax_core::codec::deserialize_strict::<Small>(&raw)
-                .unwrap()
-                .0,
+            crate::codec::deserialize_strict::<Small>(&raw).unwrap().0,
             [1, 2, 3]
         );
     }
@@ -88,21 +90,17 @@ mod tests {
         #[derive(serde::Deserialize)]
         struct Array(#[serde(deserialize_with = "super::array::<u32,_,3>")] [u32; 3]);
         for count in [4u64, u64::MAX] {
-            assert!(rax_core::codec::deserialize_strict::<Queue>(&count.to_le_bytes()).is_err());
-            assert!(rax_core::codec::deserialize_strict::<Array>(&count.to_le_bytes()).is_err());
+            assert!(crate::codec::deserialize_strict::<Queue>(&count.to_le_bytes()).is_err());
+            assert!(crate::codec::deserialize_strict::<Array>(&count.to_le_bytes()).is_err());
         }
-        let bytes = rax_core::codec::serialize(&vec![1u8, 2, 3]).unwrap();
+        let bytes = crate::codec::serialize(&vec![1u8, 2, 3]).unwrap();
         assert_eq!(
-            rax_core::codec::deserialize_strict::<Queue>(&bytes)
-                .unwrap()
-                .0,
+            crate::codec::deserialize_strict::<Queue>(&bytes).unwrap().0,
             vec![1u8, 2, 3]
         );
-        let words = rax_core::codec::serialize(&vec![1u32, 2, 3]).unwrap();
+        let words = crate::codec::serialize(&vec![1u32, 2, 3]).unwrap();
         assert_eq!(
-            rax_core::codec::deserialize_strict::<Array>(&words)
-                .unwrap()
-                .0,
+            crate::codec::deserialize_strict::<Array>(&words).unwrap().0,
             [1u32, 2, 3]
         );
     }

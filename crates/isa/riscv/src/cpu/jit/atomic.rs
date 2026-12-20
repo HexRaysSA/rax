@@ -1,6 +1,6 @@
 //! Native RISC-V atomic helpers; ABI entry wrappers remain in the parent.
 use super::{JitContext, RiscVAtomicCasResult, RiscVAtomicCasStatus, RiscVAtomicResult, cause};
-use crate::isa::riscv::memory::AtomicOp;
+use crate::memory::AtomicOp;
 
 fn decode_order(order: u64) -> Option<u64> {
     (order <= 4).then_some(order)
@@ -260,7 +260,7 @@ pub(super) unsafe fn jit_clear_exclusive_impl(ctx: u64) {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::isa::riscv::{FlatMemory, Memory};
+    use crate::{FlatMemory, Memory};
 
     #[test]
     fn all_twelve_rmw_helper_opcodes_preserve_width_and_signedness() {
@@ -298,7 +298,7 @@ mod tests {
                         memory: &mut memory as &mut dyn Memory,
                         reservation: &mut reservation,
                         address_mask: u64::MAX,
-                        cfg: crate::isa::riscv::RiscVConfig::rv64gc(),
+                        cfg: crate::RiscVConfig::rv64gc(),
                         fault: None,
                         fast_tlb: std::ptr::null_mut(),
                         code_pages: std::ptr::null(),

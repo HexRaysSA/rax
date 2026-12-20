@@ -10,6 +10,7 @@ members = [
     "crates/isa/ebpf/model",
     "crates/isa/hexagon",
     "crates/isa/hexagon/model",
+    "crates/isa/riscv",
     "crates/isa/riscv/model",
     "crates/isa/x86_64/model",
     "crates/memory",
@@ -30,6 +31,7 @@ default-members = [
     "crates/isa/ebpf/model",
     "crates/isa/hexagon",
     "crates/isa/hexagon/model",
+    "crates/isa/riscv",
     "crates/isa/riscv/model",
     "crates/isa/x86_64/model",
     "crates/memory",
@@ -59,6 +61,7 @@ rax-core = { path = "crates/core", default-features = false }
 rax-devices = { path = "crates/devices", default-features = false }
 rax-isa-ebpf = { path = "crates/isa/ebpf", default-features = false }
 rax-isa-hexagon = { path = "crates/isa/hexagon", default-features = false }
+rax-isa-riscv = { path = "crates/isa/riscv", default-features = false }
 rax-memory = { path = "crates/memory", default-features = false }
 rax-model-arm = { path = "crates/isa/arm/model", default-features = false }
 rax-model-ebpf = { path = "crates/isa/ebpf/model", default-features = false }
@@ -379,7 +382,7 @@ x86-suite = ["x86_64-suite"]
 # a state-backed scalar/helper ABI on both x86-64 and AArch64 hosts. Brings in
 # the Unix W^X exec-mmap runtime and vCPU integration. Disable x86 hot-region
 # promotion at runtime with RAX_NO_JIT=1.
-smir-jit = ["rax-smir/jit"]
+smir-jit = ["rax-isa-riscv/smir-jit", "rax-smir/jit"]
 
 [lints.rust]
 warnings = "allow"
@@ -393,6 +396,7 @@ rax-core = { workspace = true, features = ["cli"] }
 rax-devices.workspace = true
 rax-isa-ebpf = { workspace = true, features = ["smir"] }
 rax-isa-hexagon.workspace = true
+rax-isa-riscv.workspace = true
 rax-memory.workspace = true
 rax-model-arm = { workspace = true, features = ["cli"] }
 rax-model-ebpf.workspace = true

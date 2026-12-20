@@ -11,7 +11,7 @@ It does not inventory the newer RV64 Linux process personality (`rax-user`).
 
 This document records the state of RISC-V support in rax across two layers:
 
-1. **The interpreter** (`src/isa/riscv/`) — a self-contained, spec-faithful RV64
+1. **The interpreter** (`crates/isa/riscv/src/`) — a self-contained, spec-faithful RV64
    software interpreter, differentially verified against `qemu-riscv64`.
 2. **The SMIR lifter and native backends** translate RISC-V machine code
    into [SMIR](../../../crates/smir/src/lift/riscv/) and lower it for
@@ -26,7 +26,7 @@ They do not establish a formal correctness guarantee.
 
 ---
 
-## 1. Interpreter (`src/isa/riscv/`)
+## 1. Interpreter (`crates/isa/riscv/src/`)
 
 A foundational RV64 interpreter structured to parallel `src/isa/arm/`, intentionally
 decoupled from the VMM so the differential oracle drives it directly.

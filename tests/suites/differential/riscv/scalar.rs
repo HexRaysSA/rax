@@ -1,6 +1,6 @@
 //! RISC-V (RV64GC) differential test harness: rax interpreter vs. QEMU oracle.
 //!
-//! The rax software interpreter (`src/isa/riscv/`) is checked against a
+//! The rax software interpreter (`crates/isa/riscv/src/`) is checked against a
 //! hardware-semantics reference produced by running each instruction under
 //! `qemu-riscv64` (user mode). The reference harness is `tools/differential/isa/riscv/
 //! oracle.c`, built on demand into a static RV64GC ELF.

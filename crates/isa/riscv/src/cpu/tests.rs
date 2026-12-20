@@ -1,5 +1,5 @@
 use super::*;
-use crate::isa::riscv::memory::FlatMemory;
+use crate::memory::FlatMemory;
 
 fn cpu() -> RiscVCpu {
     RiscVCpu::new(
@@ -639,7 +639,7 @@ fn rv32_add_wraps_32() {
 fn rv32_fallthrough_pc_wraps_at_xlen() {
     let mut c = rv32();
     let addi = (1u32 << 20) | (1 << 15) | (1 << 7) | 0x13;
-    let instruction = crate::isa::riscv::decode(addi, Xlen::Rv32, &Isa::rv64gc());
+    let instruction = crate::decode(addi, Xlen::Rv32, &Isa::rv64gc());
     assert_eq!(
         c.execute_insn(&instruction, 0xffff_fffc),
         Ok(RiscVExit::Continue)
@@ -1256,7 +1256,7 @@ fn xsoteria_decode_golden_bytes() {
         (0x0005_250b, Op::Fls),   // 0b 25 05 00
     ];
     for &(w, op) in cases {
-        let insn = crate::isa::riscv::decode::decode(w, Xlen::Rv32, &Isa::ti50());
+        let insn = crate::decode::decode(w, Xlen::Rv32, &Isa::ti50());
         assert_eq!(insn.op, op, "encoding {w:#010x} should decode to {op:?}");
     }
 }
@@ -1269,16 +1269,16 @@ fn xsoteria_decode_gated_rv32_and_flag() {
         xsoteria: false,
         ..Isa::ti50()
     };
-    assert!(crate::isa::riscv::decode::decode(grev, Xlen::Rv32, &no_ext).is_illegal());
+    assert!(crate::decode::decode(grev, Xlen::Rv32, &no_ext).is_illegal());
     // RV32-only: illegal under RV64 even with the flag set.
     let rv64_ext = Isa {
         xsoteria: true,
         ..Isa::rv64gc()
     };
-    assert!(crate::isa::riscv::decode::decode(grev, Xlen::Rv64, &rv64_ext).is_illegal());
+    assert!(crate::decode::decode(grev, Xlen::Rv64, &rv64_ext).is_illegal());
     // Enabled under RV32.
     assert_eq!(
-        crate::isa::riscv::decode::decode(grev, Xlen::Rv32, &Isa::ti50()).op,
+        crate::decode::decode(grev, Xlen::Rv32, &Isa::ti50()).op,
         Op::Grev
     );
 }

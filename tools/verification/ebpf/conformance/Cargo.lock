@@ -488,6 +488,7 @@ dependencies = [
  "rax-devices",
  "rax-isa-ebpf",
  "rax-isa-hexagon",
+ "rax-isa-riscv",
  "rax-memory",
  "rax-model-arm",
  "rax-model-ebpf",
@@ -572,6 +573,16 @@ dependencies = [
  "rax-core",
  "rax-model-hexagon",
  "rax-state",
+]
+
+[[package]]
+name = "rax-isa-riscv"
+version = "0.1.0"
+dependencies = [
+ "rax-core",
+ "rax-model-riscv",
+ "rax-state",
+ "serde",
 ]
 
 [[package]]

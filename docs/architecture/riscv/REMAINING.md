@@ -8,7 +8,7 @@ programs without a privileged Linux-capable machine. Completeness language
 below describes the named historical instruction corpora, not exhaustive
 architectural conformance or the Linux syscall personality.
 
-Status snapshot for the self-contained RISC-V interpreter at `src/isa/riscv/`. The
+Status snapshot for the self-contained RISC-V interpreter at `crates/isa/riscv/src/`. The
 **user-mode ISA is complete and differentially verified** against `qemu-riscv64`;
 what remains is privileged/system architecture, a few illegal-encoding fidelity
 gaps, and additional (mostly optional) extensions.

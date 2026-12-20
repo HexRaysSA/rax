@@ -1,5 +1,5 @@
 use super::*;
-use crate::isa::riscv::{FlatMemory, Isa, RiscVConfig, RiscVExit, Xlen, decode};
+use crate::{FlatMemory, Isa, RiscVConfig, RiscVExit, Xlen, decode};
 
 fn cpu() -> RiscVCpu {
     RiscVCpu::new(RiscVConfig::rv64gc(), Box::new(FlatMemory::new(0, 0x1000)))

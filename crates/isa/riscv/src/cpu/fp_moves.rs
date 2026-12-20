@@ -25,7 +25,7 @@ impl RiscVCpu {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::isa::riscv::{FlatMemory, Isa, RiscVConfig, Xlen, decode};
+    use crate::{FlatMemory, Isa, RiscVConfig, Xlen, decode};
 
     fn enc(funct7: u32, rs2: u32, rs1: u32, rd: u32) -> u32 {
         (funct7 << 25) | (rs2 << 20) | (rs1 << 15) | (rd << 7) | 0x53

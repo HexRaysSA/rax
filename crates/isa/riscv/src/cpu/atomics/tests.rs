@@ -2,7 +2,7 @@
 //! report store/AMO causes, including a failure during the read phase.
 
 use super::*;
-use crate::isa::riscv::memory::{FlatMemory, MemError, MemResult, Memory};
+use crate::memory::{FlatMemory, MemError, MemResult, Memory};
 
 const PC: u64 = 0x100;
 const SENTINEL: u64 = 0xfeed_face;
@@ -61,7 +61,7 @@ fn atomic_admission_rv32_zacas_accepts_even_doubleword_pairs() {
     // AMOCAS.D x6,x8,(x10). Section15.1 defines this RV32 register-pair form.
     let word = 0x2885_332f;
     assert_eq!(
-        crate::isa::riscv::decode::decode(word, Xlen::Rv32, &Isa::rv64gc()).op,
+        crate::decode::decode(word, Xlen::Rv32, &Isa::rv64gc()).op,
         Op::AmocasD
     );
 }
@@ -163,7 +163,7 @@ fn amoadd_success_preserves_word_sign_extension() {
 ))]
 #[test]
 fn native_atomic_read_failures_are_store_faults() {
-    use crate::smir::optimize::OptLevel;
+    use rax_smir::optimize::OptLevel;
 
     for (operation, width) in [(0, 2), (0, 3), (5, 2), (5, 3), (5, 4)] {
         for level in [OptLevel::O0, OptLevel::O1, OptLevel::O2] {
@@ -197,21 +197,23 @@ impl Memory for WriteRejectingAtomicMemory {
 }
 
 fn atomic_execution_modes() -> Vec<(bool, u8)> {
-    let mut modes = vec![(false, 0)];
-    #[cfg(all(
+    if cfg!(all(
         feature = "smir-jit",
         any(target_arch = "aarch64", target_arch = "x86_64")
-    ))]
-    modes.extend([(true, 0), (true, 1), (true, 2)]);
-    modes
+    )) {
+        vec![(false, 0), (true, 0), (true, 1), (true, 2)]
+    } else {
+        vec![(false, 0)]
+    }
 }
+
 fn atomic_test_step(cpu: &mut RiscVCpu, native: bool, optimization: u8) -> RiscVExit {
     #[cfg(all(
         feature = "smir-jit",
         any(target_arch = "aarch64", target_arch = "x86_64")
     ))]
     if native {
-        use crate::smir::optimize::OptLevel;
+        use rax_smir::optimize::OptLevel;
         let result = cpu.step_jit(match optimization {
             0 => OptLevel::O0,
             1 => OptLevel::O1,
@@ -350,7 +352,7 @@ fn rv32_doubleword_and_rv64_quadword_cas_preserve_pairs_zero_and_aliases() {
 
 #[test]
 fn atomic_profiles_require_zalrsc_separately_and_reject_odd_cas_pairs() {
-    use crate::isa::riscv::decode::decode;
+    use crate::decode::decode;
     for xlen in [Xlen::Rv32, Xlen::Rv64] {
         let mut isa = Isa::rv64gc();
         isa.a = false;
@@ -395,7 +397,7 @@ fn zero_pair_cas_preserves_x0_in_following_instruction() {
                     any(target_arch = "aarch64", target_arch = "x86_64")
                 ))]
                 {
-                    use crate::smir::optimize::OptLevel;
+                    use rax_smir::optimize::OptLevel;
                     let level = match level {
                         0 => OptLevel::O0,
                         1 => OptLevel::O1,
@@ -407,6 +409,7 @@ fn zero_pair_cas_preserves_x0_in_following_instruction() {
                     assert_eq!(cpu.jit_stats().interpreter_fallbacks, 0);
                 }
             } else {
+                assert_eq!(level, 0);
                 assert_eq!(cpu.step(), RiscVExit::Continue);
                 assert_eq!(cpu.step(), RiscVExit::Continue);
             }

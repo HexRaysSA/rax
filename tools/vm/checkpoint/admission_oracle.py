@@ -105,7 +105,7 @@ def main():
         'src/vm/snapshot/bundle.rs',
         'src/isa/x86_64/cpu/vcpu_impl/mod.rs',
         'src/isa/x86_64/cpu/emulator_state.rs',
-        'src/isa/riscv/cpu/state_transfer.rs',
+        'crates/isa/riscv/src/cpu/state_transfer.rs',
         'src/backend/emulator/riscv/cpu.rs',
         'src/backend/emulator/aarch64.rs',
         'tests/suites/vm/restore_admission.rs',

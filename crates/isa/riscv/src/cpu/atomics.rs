@@ -2,7 +2,7 @@
 
 use super::sv39::Access;
 use super::*;
-use crate::isa::riscv::memory::AtomicOp as MemoryAtomicOp;
+use crate::memory::AtomicOp as MemoryAtomicOp;
 
 impl RiscVCpu {
     // ---------------------------------------------------------------

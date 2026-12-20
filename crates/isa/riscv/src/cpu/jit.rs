@@ -20,27 +20,29 @@ use std::sync::Arc;
 
 use super::sv39::Access;
 use super::*;
-use crate::isa::riscv::decode::decode_at;
-use crate::smir::RiscVLifter;
-use crate::smir::ir::flags::FlagUpdate;
-use crate::smir::ir::ops::{OpKind, SmirOp};
-use crate::smir::ir::types::{
+use crate::Isa;
+use crate::decode::decode_at;
+use rax_smir::abi::riscv::helpers::{RISCV_FP_RESULT_INVALID, RiscVAtomicCasStatus, RiscVFpOpCode};
+use rax_smir::abi::riscv::registers::{
+    RiscVAtomicCasResult, RiscVAtomicResult, RiscVFpResult, RiscVGuestRegs, RiscVLoadResult,
+};
+use rax_smir::ir::flags::FlagUpdate;
+use rax_smir::ir::ops::{OpKind, SmirOp};
+use rax_smir::ir::types::{
     Address, ArchReg, BlockId, FunctionId, MemWidth, OpId, OpWidth, RiscVReg, SourceArch,
     SrcOperand, VReg,
 };
-use crate::smir::ir::{CallingConv, SmirBlock, SmirFunction, Terminator};
-use crate::smir::lift::riscv::RiscVExtensions;
-use crate::smir::lift::{ControlFlow, LiftContext, LiftResult, SmirLifter};
-use crate::smir::lower::SmirLowerer;
+use rax_smir::ir::{CallingConv, SmirBlock, SmirFunction, Terminator};
+use rax_smir::lift::riscv::RiscVExtensions;
+use rax_smir::lift::riscv::RiscVLifter;
+use rax_smir::lift::{ControlFlow, LiftContext, LiftResult, SmirLifter};
+use rax_smir::lower::SmirLowerer;
 #[cfg(target_arch = "aarch64")]
-use crate::smir::lower::cross::riscv_guest_to_aarch64_host::RiscVAarch64Lowerer;
+use rax_smir::lower::cross::riscv::aarch64::RiscVAarch64Lowerer;
 #[cfg(target_arch = "x86_64")]
-use crate::smir::lower::cross::riscv_guest_to_x86_64_host::RiscVX86_64Lowerer;
-use crate::smir::lower::runtime::{
-    ExecMem, RISCV_FP_RESULT_INVALID, RiscVAtomicCasResult, RiscVAtomicCasStatus,
-    RiscVAtomicResult, RiscVFpOpCode, RiscVFpResult, RiscVGuestRegs, RiscVLoadResult,
-};
-use crate::smir::optimize::{OptLevel, optimize_function};
+use rax_smir::lower::cross::riscv::x86_64::RiscVX86_64Lowerer;
+use rax_smir::optimize::{OptLevel, optimize_function};
+use rax_smir::runtime::executable_memory::ExecutableMemory;
 
 const MAX_CACHE_ENTRIES: usize = 1024;
 const MAX_REGION_INSNS: usize = 16;
@@ -104,7 +106,7 @@ impl PreparedRegion {
 }
 
 struct NativeBlock {
-    executable: ExecMem,
+    executable: ExecutableMemory,
     entry_offset: usize,
     guest_pcs: Vec<u64>,
 }
@@ -123,7 +125,7 @@ pub(super) struct RiscVJitCache {
     cache_misses: u64,
     native_executions: u64,
     interpreter_fallbacks: u64,
-    pub(super) cfg: cfg::RvCfgJitState,
+    cfg: cfg::RvCfgJitState,
 }
 
 impl RiscVJitCache {
@@ -177,7 +179,7 @@ impl RiscVCpu {
 
     /// Execute one bounded native region (1..=MAX_REGION_INSNS) using
     /// architectural trap delivery, returning `(exit, consumed_steps)`.
-    pub(crate) fn step_jit_region_bounded(
+    pub fn step_jit_region_bounded(
         &mut self,
         level: OptLevel,
         max_insns: usize,
@@ -186,8 +188,8 @@ impl RiscVCpu {
     }
 
     /// Single-instruction JIT step for process-mode emulation, reporting traps
-    /// through the machine trap frame expected by [`crate::backend::emulator::riscv::RiscVVcpu`].
-    pub(crate) fn step_jit_for_process(&mut self, level: OptLevel) -> RiscVExit {
+    /// through the machine trap frame expected by `rax::backend::emulator::riscv::RiscVVcpu`.
+    pub fn step_jit_for_process(&mut self, level: OptLevel) -> RiscVExit {
         self.step_jit_region_with_trap(level, 1, Self::enter_machine_trap, None)
             .0
     }
@@ -196,7 +198,7 @@ impl RiscVCpu {
     /// `clear_speculative_fault`, if provided, runs right after speculative
     /// lookahead decode and before native/fallback execution so lookahead
     /// page faults never leak into user-mode fault reporting.
-    pub(crate) fn step_jit_region_for_process(
+    pub fn step_jit_region_for_process(
         &mut self,
         level: OptLevel,
         max_insns: usize,
@@ -317,7 +319,11 @@ impl RiscVCpu {
         state.vector_fn = jit_vector as *const () as usize as u64;
         state.cbo_zero_fn = jit_cbo_zero as *const () as usize as u64;
 
-        block.executable.run_riscv(block.entry_offset, &mut state);
+        // SAFETY: The host lowerer produced this entry and its mapping together.
+        // The register file and helper context stay live until the block returns.
+        unsafe {
+            block.executable.run_riscv(block.entry_offset, &mut state);
+        }
         self.jit.native_executions = self.jit.native_executions.wrapping_add(1);
 
         match (state.exit_reason, context.fault) {
@@ -602,7 +608,7 @@ fn compile_native_region(region: PreparedRegion, level: OptLevel) -> Option<Arc<
     lowerer.set_return_pcs(return_pcs);
     let lowered = lowerer.lower_function(&function).ok()?;
     let code = lowerer.finalize().ok()?;
-    let executable = ExecMem::new(&code).ok()?;
+    let executable = ExecutableMemory::new(&code).ok()?;
     Some(Arc::new(NativeBlock {
         executable,
         entry_offset: lowered.entry_offset,
@@ -1114,17 +1120,17 @@ struct JitVectorMemory {
 unsafe impl Send for JitVectorMemory {}
 
 impl Memory for JitVectorMemory {
-    fn read(&self, addr: u64, buf: &mut [u8]) -> crate::isa::riscv::MemResult<()> {
+    fn read(&self, addr: u64, buf: &mut [u8]) -> crate::MemResult<()> {
         // SAFETY: `self.mem` remains live for the duration of `jit_vector_impl`.
         unsafe { &*self.mem }.read(addr & self.address_mask, buf)
     }
 
-    fn write(&mut self, addr: u64, data: &[u8]) -> crate::isa::riscv::MemResult<()> {
+    fn write(&mut self, addr: u64, data: &[u8]) -> crate::MemResult<()> {
         // SAFETY: `self.mem` is exclusively borrowed by the active native call.
         unsafe { &mut *self.mem }.write(addr & self.address_mask, data)
     }
 
-    fn probe(&self, addr: u64, size: usize, write: bool) -> crate::isa::riscv::MemResult<()> {
+    fn probe(&self, addr: u64, size: usize, write: bool) -> crate::MemResult<()> {
         // SAFETY: `self.mem` remains live for the duration of `jit_vector_impl`.
         unsafe { &*self.mem }.probe(addr & self.address_mask, size, write)
     }
@@ -1277,7 +1283,7 @@ define_jit_abi!(jit_cbo_zero, jit_cbo_zero_impl, (ctx: u64, addr: u64) -> u64);
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::isa::riscv::{FlatMemory, MemError, Memory};
+    use crate::{FlatMemory, MemError, Memory};
     use std::sync::atomic::{AtomicUsize, Ordering};
 
     const CODE: u64 = 0x1000;

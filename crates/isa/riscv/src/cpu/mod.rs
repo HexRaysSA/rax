@@ -8,15 +8,17 @@
 
 use std::collections::HashMap;
 
+#[cfg(test)]
+use super::Isa;
+use super::Xlen;
 use super::crypto;
 use super::csr::Csr;
 use super::decode::{Insn, Op, decode_with_parcel_fetch};
 use super::float::RoundingMode;
 use super::memory::{MemError, Memory};
-use super::{Isa, Xlen};
 
 mod atomics;
-pub(crate) mod checkpoint;
+pub mod checkpoint;
 mod csr_ops;
 mod dispatch;
 mod execution;
@@ -125,7 +127,7 @@ pub struct RiscVCpu {
     mem: Box<dyn Memory>,
 
     /// Asynchronous host wakeup / JIT safepoint kick handle.
-    kick: std::sync::Arc<crate::vm::sync::kick::VcpuKick>,
+    kick: std::sync::Arc<rax_core::sync::kick::VcpuKick>,
 
     /// Opt-in SMIR JIT cache for single-step blocks and bounded run regions. The
     /// ordinary [`step`](Self::step) and [`run`](Self::run) paths never consult it.
@@ -210,7 +212,7 @@ impl RiscVCpu {
             v: [0; 32 * VLENB as usize],
             ext_csr: HashMap::new(),
             mem,
-            kick: std::sync::Arc::new(crate::vm::sync::kick::VcpuKick::new()),
+            kick: std::sync::Arc::new(rax_core::sync::kick::VcpuKick::new()),
             #[cfg(all(
                 feature = "smir-jit",
                 any(target_arch = "x86_64", target_arch = "aarch64")
@@ -220,12 +222,12 @@ impl RiscVCpu {
     }
 
     /// Access this hart's asynchronous wakeup / JIT safepoint kick handle.
-    pub fn kick(&self) -> &std::sync::Arc<crate::vm::sync::kick::VcpuKick> {
+    pub fn kick(&self) -> &std::sync::Arc<rax_core::sync::kick::VcpuKick> {
         &self.kick
     }
 
     /// Replace this hart's asynchronous wakeup / JIT safepoint kick handle.
-    pub fn set_kick(&mut self, kick: std::sync::Arc<crate::vm::sync::kick::VcpuKick>) {
+    pub fn set_kick(&mut self, kick: std::sync::Arc<rax_core::sync::kick::VcpuKick>) {
         self.kick = kick;
     }
 
@@ -414,7 +416,7 @@ impl RiscVCpu {
     }
 
     /// Deliver the breakpoint left pending by [`RiscVExit::Ebreak`].
-    pub(crate) fn deliver_ebreak_trap(&mut self) {
+    pub fn deliver_ebreak_trap(&mut self) {
         let trap = Trap {
             cause: cause::BREAKPOINT,
             tval: self.pc,

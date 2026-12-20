@@ -21,11 +21,11 @@ impl RiscVCpu {
         self.mip | (u64::from(self.external_seip) * MIP_SEIP)
     }
 
-    pub(crate) fn locally_enabled_interrupt_pending(&self) -> bool {
+    pub fn locally_enabled_interrupt_pending(&self) -> bool {
         self.interrupt_pending() & self.mie & IMPLEMENTED_INTERRUPT_MASK != 0
     }
 
-    pub(crate) fn machine_timer_interrupt_enabled(&self) -> bool {
+    pub fn machine_timer_interrupt_enabled(&self) -> bool {
         self.mie & MIP_MTIP != 0
     }
 
@@ -72,7 +72,7 @@ impl RiscVCpu {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::isa::riscv::FlatMemory;
+    use crate::FlatMemory;
 
     #[test]
     fn hardware_seip_wakes_wfi_and_traps_at_the_next_eligible_boundary() {

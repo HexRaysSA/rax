@@ -240,6 +240,8 @@ fn register_imports_share_the_engine_types() {
 fn riscv_cpu_and_lifter_use_the_same_instruction_model() {
     use rax::isa::riscv::{self, cpu};
 
+    same_type::<riscv::RiscVCpu, rax_isa_riscv::RiscVCpu>();
+    same_type::<cpu::RiscVCpu, rax_isa_riscv::cpu::RiscVCpu>();
     same_type::<riscv::Insn, rax_model_riscv::Insn>();
     same_type::<riscv::decode::Op, rax_model_riscv::Op>();
     same_type::<cpu::Priv, rax_model_riscv::Priv>();

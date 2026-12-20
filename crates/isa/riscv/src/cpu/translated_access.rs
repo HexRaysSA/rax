@@ -2,7 +2,7 @@
 
 use super::sv39::{Access, PAGE_SIZE, SATP_MODE_SHIFT, SATP_MODE_SV39, Sv39};
 use super::{Insn, Priv, RiscVCpu, Trap, Xlen, decode_with_parcel_fetch};
-use crate::isa::riscv::csr::SATP;
+use crate::csr::SATP;
 use rax_model_riscv::vector::VectorMemory;
 
 const MSTATUS_MPP_SHIFT: u32 = 11;

@@ -1,5 +1,5 @@
 use super::*;
-use crate::isa::riscv::{FlatMemory, Isa, RiscVConfig, RiscVExit, Xlen, decode};
+use crate::{FlatMemory, Isa, RiscVConfig, RiscVExit, Xlen, decode};
 use rax_model_riscv::vector::is_vector_fp_encoding;
 
 const E8_M1: u64 = 0x00;
@@ -595,7 +595,7 @@ fn vfncvt_fp16_to_unsigned_integer8_rounds_saturates_and_accrues_flags() {
     assert_eq!(&cpu.vreg(1)[0..4], &[2, 0, u8::MAX, u8::MAX]);
     assert_eq!(
         cpu.fcsr(),
-        crate::isa::riscv::float::fflags::NX | crate::isa::riscv::float::fflags::NV
+        crate::float::fflags::NX | crate::float::fflags::NV
     );
     assert_eq!(cpu.vstart(), 0);
 }

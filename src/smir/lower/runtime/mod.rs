@@ -796,30 +796,11 @@ impl ExecMem {
         unsafe { entry(context) };
     }
 
-    /// Execute a state-backed RISC-V-on-x86-64 lowered block.
-    ///
-    /// # Safety
-    /// The mapped code must have been emitted for the
-    /// `extern "sysv64" fn(*mut RiscVGuestRegs)` ABI and must preserve it.
-    #[cfg(target_arch = "x86_64")]
+    /// Execute a RISC-V block emitted for the native host ABI.
+    #[cfg(any(target_arch = "aarch64", target_arch = "x86_64"))]
     pub fn run_riscv(&self, entry_offset: usize, regs: &mut RiscVGuestRegs) {
-        type Entry = unsafe extern "sysv64" fn(*mut RiscVGuestRegs);
-        let entry = unsafe { self.0.as_ptr().add(entry_offset) };
-        let entry: Entry = unsafe { core::mem::transmute(entry) };
-        unsafe { entry(regs as *mut RiscVGuestRegs) };
-    }
-
-    /// Execute a state-backed RISC-V-on-AArch64 lowered block.
-    ///
-    /// # Safety
-    /// The mapped code must have been emitted for the
-    /// `extern "C" fn(*mut RiscVGuestRegs)` AAPCS64 ABI and must preserve it.
-    #[cfg(target_arch = "aarch64")]
-    pub fn run_riscv(&self, entry_offset: usize, regs: &mut RiscVGuestRegs) {
-        type Entry = unsafe extern "C" fn(*mut RiscVGuestRegs);
-        let entry = unsafe { self.0.as_ptr().add(entry_offset) };
-        let entry: Entry = unsafe { core::mem::transmute(entry) };
-        unsafe { entry(regs as *mut RiscVGuestRegs) };
+        // The caller supplies the entry offset and state for this lowered block.
+        unsafe { self.0.run_riscv(entry_offset, regs) };
     }
 
     /// Execute an identity-register-mapped AArch64 block on an AArch64 host.

@@ -14,19 +14,21 @@ use super::{
     jit_compare_and_swap_pair, jit_int_crypto, jit_load, jit_load_exclusive, jit_scalar_fp,
     jit_store, jit_store_exclusive, jit_vector, rewrite_cbo_zero_for_jit,
 };
-use crate::isa::riscv::decode::decode_at;
-use crate::smir::RiscVLifter;
-use crate::smir::ir::ops::{OpKind, SmirOp};
-use crate::smir::ir::types::{ArchReg, BlockId, FunctionId, OpId, RiscVReg, SourceArch, VReg};
-use crate::smir::ir::{CallingConv, SmirBlock, SmirFunction, Terminator};
-use crate::smir::lift::{ControlFlow, LiftContext, SmirLifter};
+use crate::decode::decode_at;
+use rax_smir::abi::riscv::registers::RiscVGuestRegs;
+use rax_smir::abi::riscv::{RV_FAST_TLB_MASK, RV_FAST_TLB_SIZE, RvFastTlbEntry};
+use rax_smir::ir::ops::{OpKind, SmirOp};
+use rax_smir::ir::types::{ArchReg, BlockId, FunctionId, OpId, RiscVReg, SourceArch, VReg};
+use rax_smir::ir::{CallingConv, SmirBlock, SmirFunction, Terminator};
+use rax_smir::lift::riscv::RiscVLifter;
+use rax_smir::lift::{ControlFlow, LiftContext, SmirLifter};
+use rax_smir::lower::SmirLowerer;
 #[cfg(target_arch = "aarch64")]
-use crate::smir::lower::cross::riscv_guest_to_aarch64_host::RiscVAarch64Lowerer;
+use rax_smir::lower::cross::riscv::aarch64::RiscVAarch64Lowerer;
 #[cfg(target_arch = "x86_64")]
-use crate::smir::lower::cross::riscv_guest_to_x86_64_host::RiscVX86_64Lowerer;
-use crate::smir::lower::runtime::{ExecMem, RiscVGuestRegs};
-use crate::smir::lower::{RV_FAST_TLB_MASK, RV_FAST_TLB_SIZE, RvFastTlbEntry, SmirLowerer};
-use crate::smir::optimize::{OptLevel, optimize_function};
+use rax_smir::lower::cross::riscv::x86_64::RiscVX86_64Lowerer;
+use rax_smir::optimize::{OptLevel, optimize_function};
+use rax_smir::runtime::executable_memory::ExecutableMemory;
 
 /// Maximum lift window in bytes (one 4 KiB page of RISC-V instructions).
 const RV_JIT_WINDOW: usize = 4096;
@@ -48,7 +50,7 @@ const RV_JIT_HOT_THRESHOLD: u32 = 32;
 const RV_JIT_FORWARD_HOT_THRESHOLD: u32 = 16;
 
 /// Process-global kill switch `RAX_NO_JIT` (cached once).
-pub(crate) fn rv_jit_globally_enabled() -> bool {
+pub(super) fn rv_jit_globally_enabled() -> bool {
     static ENABLED: OnceLock<bool> = OnceLock::new();
     *ENABLED.get_or_init(|| std::env::var_os("RAX_NO_JIT").is_none())
 }
@@ -138,12 +140,11 @@ impl RvFastTlb {
 
 /// Compiled multi-block RISC-V native region.
 pub(super) struct RvMultiRegion {
-    pub(super) exec: ExecMem,
+    pub(super) exec: ExecutableMemory,
     pub(super) entry_offset: usize,
     pub(super) entry_pc: u64,
     pub(super) uses_fp: bool,
     pub(super) uses_vector: bool,
-    pub(super) source_pages: Vec<u64>,
     pub(super) source_bytes: Box<[u8]>,
     pub(super) validated_mmu_gen: AtomicU64,
     pub(super) max_slice_insns: u64,
@@ -195,7 +196,7 @@ impl Default for RvCfgJitState {
 }
 
 impl RvCfgJitState {
-    pub(crate) fn clear_cache(&mut self) {
+    pub(super) fn clear_cache(&mut self) {
         self.multi_cache.clear();
         self.multi_hot.clear();
         self.ineligible.clear();
@@ -930,7 +931,7 @@ impl RiscVCpu {
             return None;
         }
         let code_bytes = lowerer.finalize().ok()?;
-        let exec = ExecMem::new(&code_bytes).ok()?;
+        let exec = ExecutableMemory::new(&code_bytes).ok()?;
 
         insn_prefixes.sort_unstable_by_key(|&(pc, _)| pc);
         let touched_len = ((max_end_pc - entry) as usize).min(window_bytes.len());
@@ -950,7 +951,6 @@ impl RiscVCpu {
             entry_pc: entry,
             uses_fp,
             uses_vector,
-            source_pages,
             source_bytes: window_bytes[..touched_len].into(),
             validated_mmu_gen: AtomicU64::new(self.jit.cfg.mmu_gen),
             max_slice_insns,
@@ -1058,7 +1058,11 @@ impl RiscVCpu {
         };
         gr.ctx = (&mut context as *mut JitContext) as usize as u64;
 
-        region.exec.run_riscv(region.entry_offset, &mut gr);
+        // SAFETY: The host lowerer produced this entry and its mapping together.
+        // The register file and helper context stay live until the block returns.
+        unsafe {
+            region.exec.run_riscv(region.entry_offset, &mut gr);
+        }
         self.jit.native_executions = self.jit.native_executions.wrapping_add(1);
 
         let exit_reason = gr.exit_reason;
@@ -1291,7 +1295,11 @@ impl RiscVCpu {
             gr.exit_request_ptr = self.kick.bits_ptr() as u64;
             gr.exit_reason = 0;
 
-            region.exec.run_riscv(region.entry_offset, &mut gr);
+            // SAFETY: The host lowerer produced this entry and its mapping together.
+            // The register file and helper context stay live until the block returns.
+            unsafe {
+                region.exec.run_riscv(region.entry_offset, &mut gr);
+            }
             self.jit.native_executions = self.jit.native_executions.wrapping_add(1);
 
             last_exit_reason = gr.exit_reason;

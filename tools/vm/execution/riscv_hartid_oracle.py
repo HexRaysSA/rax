@@ -58,8 +58,8 @@ def main():
     out = a.work_dir.resolve()
     out.mkdir(parents=True, exist_ok=True)
     names = [
-        'src/isa/riscv/cpu/mod.rs',
-        'src/isa/riscv/cpu/identity.rs',
+        'crates/isa/riscv/src/cpu/mod.rs',
+        'crates/isa/riscv/src/cpu/identity.rs',
         'src/backend/emulator/riscv/cpu.rs',
         'tests/suites/backend/riscv_hartid.rs',
         'tools/vm/execution/riscv_hartid_guest.rs',

@@ -1,21 +1,21 @@
 //! Complete represented hart state, independent of RAM and host code caches.
 use super::sv39::{SATP_MODE_SHIFT, SATP_MODE_SV39};
 use super::{MIP_MEIP, MIP_MSIP, MIP_MTIP, Priv, RiscVConfig, RiscVCpu, VLENB};
-use crate::isa::riscv::FlatMemory;
-use crate::isa::riscv::Xlen;
-use crate::isa::riscv::csr::SATP;
-use crate::vm::vcpu::{CpuState, RiscVRegisters};
+use crate::FlatMemory;
+use crate::Xlen;
+use crate::csr::SATP;
+use rax_state::snapshot::{CpuState, RiscVRegisters};
 use serde::{Deserialize, Serialize};
 
 fn vector_bytes<'de, D: serde::Deserializer<'de>>(d: D) -> Result<Vec<u8>, D::Error> {
-    crate::devices::checkpoint_serde::vector::<u8, D, { 32 * VLENB as usize }>(d)
+    rax_core::checkpoint_serde::vector::<u8, D, { 32 * VLENB as usize }>(d)
 }
 fn vendor_csrs<'de, D: serde::Deserializer<'de>>(d: D) -> Result<Vec<(u16, u64)>, D::Error> {
-    crate::devices::checkpoint_serde::vector::<(u16, u64), D, 65536>(d)
+    rax_core::checkpoint_serde::vector::<(u16, u64), D, 65536>(d)
 }
 
 #[derive(Clone, Debug, Serialize, Deserialize)]
-pub(crate) struct CoreContext {
+pub struct CoreContext {
     cfg: RiscVConfig,
     x: [u64; 32],
     f: [u64; 32],
@@ -57,17 +57,17 @@ pub(crate) struct CoreContext {
 }
 
 impl CoreContext {
-    pub(crate) fn reservation_address(&self) -> Option<u64> {
+    pub fn reservation_address(&self) -> Option<u64> {
         self.reservation
     }
-    pub(crate) fn discard_reservation(&mut self) {
+    pub fn discard_reservation(&mut self) {
         self.reservation = None;
     }
-    pub(crate) fn configuration(&self) -> RiscVConfig {
+    pub fn configuration(&self) -> RiscVConfig {
         self.cfg
     }
 
-    pub(crate) fn validate_supervisor_translation(&self, sv39: bool) -> Result<(), String> {
+    pub fn validate_supervisor_translation(&self, sv39: bool) -> Result<(), String> {
         if sv39 && (self.cfg.xlen != Xlen::Rv64 || self.cfg.isa.xsoteria) {
             return Err("Sv39 requires a standard RV64 hart".into());
         }
@@ -80,15 +80,15 @@ impl CoreContext {
         Ok(())
     }
 
-    pub(crate) fn external_seip(&self) -> bool {
+    pub fn external_seip(&self) -> bool {
         self.external_seip
     }
 
-    pub(crate) fn set_external_seip(&mut self, asserted: bool) {
+    pub fn set_external_seip(&mut self, asserted: bool) {
         self.external_seip = asserted;
     }
 
-    pub(crate) fn set_platform_inputs(
+    pub fn set_platform_inputs(
         &mut self,
         time: u64,
         software: bool,
@@ -105,7 +105,7 @@ impl CoreContext {
         }
     }
 
-    pub(crate) fn validate(&self) -> Result<(), String> {
+    pub fn validate(&self) -> Result<(), String> {
         if self.x[0] != 0 || self.fcsr & !0xff != 0 {
             return Err("invalid integer-zero register or FP status width".into());
         }
@@ -127,14 +127,14 @@ impl CoreContext {
         Ok(())
     }
 
-    pub(crate) fn hart_id(&self) -> u64 {
+    pub fn hart_id(&self) -> u64 {
         self.mhartid
     }
-    pub(crate) fn privilege(&self) -> Priv {
+    pub fn privilege(&self) -> Priv {
         self.priv_
     }
 
-    pub(crate) fn public_state(&self, tohost: Option<u64>) -> CpuState {
+    pub fn public_state(&self, tohost: Option<u64>) -> CpuState {
         // Projection is defined by the same core getters/CSR views as the live
         // backend, including RV32 masks and read-only identification fields.
         let mut cpu = RiscVCpu::new(self.cfg, Box::new(FlatMemory::new(0, 0)));
@@ -143,7 +143,7 @@ impl CoreContext {
     }
 
     /// Caller admits geometry and all fallible resource locks before install.
-    pub(crate) fn install(self, cpu: &mut RiscVCpu) {
+    pub fn install(self, cpu: &mut RiscVCpu) {
         cpu.cfg = self.cfg;
         cpu.x = self.x;
         cpu.f = self.f;
@@ -188,7 +188,7 @@ impl CoreContext {
 }
 
 impl RiscVCpu {
-    pub(crate) fn checkpoint_state(&self) -> CoreContext {
+    pub fn checkpoint_state(&self) -> CoreContext {
         // Intentionally exhaustive: a new core field must be classified here.
         let RiscVCpu {
             cfg,
@@ -271,7 +271,7 @@ impl RiscVCpu {
         }
     }
 
-    pub(crate) fn public_registers(&self, tohost_addr: Option<u64>) -> RiscVRegisters {
+    pub fn public_registers(&self, tohost_addr: Option<u64>) -> RiscVRegisters {
         let mut regs = RiscVRegisters::default();
         for i in 0..32u8 {
             regs.x[i as usize] = self.x(i);

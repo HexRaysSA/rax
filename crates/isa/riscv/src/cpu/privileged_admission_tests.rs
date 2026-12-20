@@ -1,5 +1,5 @@
 use super::*;
-use crate::isa::riscv::{FlatMemory, decode};
+use crate::{FlatMemory, decode};
 
 const CODE: u64 = 0x100;
 const TRAP_VECTOR: u64 = 0x200;

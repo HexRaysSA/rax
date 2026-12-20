@@ -1,6 +1,6 @@
 use super::*;
-use crate::isa::riscv::csr::SATP;
-use crate::isa::riscv::{FlatMemory, memory::MemResult};
+use crate::csr::SATP;
+use crate::{FlatMemory, memory::MemResult};
 use std::sync::{
     Arc,
     atomic::{AtomicUsize, Ordering},

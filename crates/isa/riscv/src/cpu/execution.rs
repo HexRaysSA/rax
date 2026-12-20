@@ -21,7 +21,7 @@ impl RiscVCpu {
 
     /// Process emulation reports synchronous faults to the embedding kernel.
     /// Preserve the existing machine trap frame used by that adapter.
-    pub(crate) fn step_for_process(&mut self) -> RiscVExit {
+    pub fn step_for_process(&mut self) -> RiscVExit {
         self.step_with_trap_handler(Self::enter_machine_trap)
     }
 
@@ -78,7 +78,7 @@ impl RiscVCpu {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::isa::riscv::{FlatMemory, MemResult, Memory, decode};
+    use crate::{FlatMemory, MemResult, Memory, decode};
     use std::sync::{
         Arc,
         atomic::{AtomicUsize, Ordering},
@@ -179,7 +179,7 @@ mod tests {
         ))]
         {
             let mut jitted = fixture();
-            let result = jitted.step_jit(crate::smir::optimize::OptLevel::O0);
+            let result = jitted.step_jit(rax_smir::optimize::OptLevel::O0);
             check(&jitted, result);
         }
     }
@@ -337,8 +337,8 @@ mod tests {
                 any(target_arch = "x86_64", target_arch = "aarch64")
             ))]
             for level in [
-                crate::smir::optimize::OptLevel::O0,
-                crate::smir::optimize::OptLevel::O2,
+                rax_smir::optimize::OptLevel::O0,
+                rax_smir::optimize::OptLevel::O2,
             ] {
                 let mut jit_fault = cpu(Isa::rv64gc());
                 jit_fault.set_x(1, INVALID);
@@ -416,8 +416,8 @@ mod tests {
                 any(target_arch = "x86_64", target_arch = "aarch64")
             ))]
             for level in [
-                crate::smir::optimize::OptLevel::O0,
-                crate::smir::optimize::OptLevel::O2,
+                rax_smir::optimize::OptLevel::O0,
+                rax_smir::optimize::OptLevel::O2,
             ] {
                 let (mut jit, jit_reads) = cpu_with_write_denied(DENIED);
                 jit.write_memory(CODE, &word.to_le_bytes()).unwrap();

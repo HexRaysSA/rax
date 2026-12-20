@@ -120,7 +120,7 @@ Architecture homes:
 - `src/isa/x86_64/`
 - Arm-family directories under `src/isa/`
 - Hexagon decoding and processor state under `crates/isa/hexagon/model/src/`, direct instructions under `crates/isa/hexagon/src/semantics/` and packet execution under `src/isa/hexagon/`
-- RISC-V instruction and memory models under `crates/isa/riscv/model/src/`, with execution under `src/isa/riscv/cpu/`
+- RISC-V instruction and memory models under `crates/isa/riscv/model/src/`, with execution under `crates/isa/riscv/src/cpu/`
 - `src/isa/ebpf/`
 
 Use the owning architecture’s existing category structure rather than creating a cross-ISA “miscellaneous instructions” directory.

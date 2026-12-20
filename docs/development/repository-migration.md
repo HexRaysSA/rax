@@ -111,8 +111,16 @@ The shared `Endian` type moved from `src/smir/ir/types.rs` to `crates/state/src/
 
 ## RISC-V
 
-Model paths below are relative to `crates/isa/riscv/model/src/`. The CPU
-remains under `src/isa/riscv/cpu/`.
+Model paths below are relative to `crates/isa/riscv/model/src/`. The hart
+moved from `src/isa/riscv/cpu/` to `crates/isa/riscv/src/cpu/`, with
+`state_transfer_tests.rs` now in `state_transfer/tests.rs`. The public
+imports under `rax::isa::riscv` are unchanged.
+
+The native entry point moved from `src/smir/lower/runtime/mod.rs` to
+`crates/smir/src/runtime/riscv.rs`. The root `ExecMem` delegates to it.
+The bounded checkpoint decoders moved from
+`crates/devices/src/support/checkpoint_serde.rs` to
+`crates/core/src/checkpoint_serde.rs`.
 
 | Former path under `src/isa/riscv/` | Current location |
 |---|---|

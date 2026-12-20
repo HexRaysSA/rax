@@ -57,6 +57,9 @@ uses the root core handle for multi-threaded issue.
 
 The [RISC-V model](../../crates/isa/riscv/model/src/lib.rs) exposes the
 instruction set, privilege levels, traps and arithmetic to the CPU and SMIR.
+The [hart](../../crates/isa/riscv/src/cpu/mod.rs) in `rax-isa-riscv`
+depends on SMIR only with `smir-jit`. Its checkpoint reader uses bounded
+collection decoders from `rax-core`, also used by device snapshots.
 The [vector unit](../../crates/isa/riscv/model/src/vector/mod.rs) borrows
 register files and memory for a single instruction. The hart supplies its
 address translation context. SMIR supplies its own memory callbacks and

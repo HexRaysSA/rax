@@ -1,5 +1,5 @@
 use super::*;
-use crate::isa::riscv::{FlatMemory, Isa, RiscVConfig, RiscVExit, Xlen, decode};
+use crate::{FlatMemory, Isa, RiscVConfig, RiscVExit, Xlen, decode};
 
 fn vmvr(nreg_encoding: u32, vd: u32, vs2: u32) -> u32 {
     (0b100111 << 26)

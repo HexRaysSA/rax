@@ -1,5 +1,6 @@
 //! Portable engine primitives shared by guest execution and host services.
 
+pub mod checkpoint_serde;
 pub mod codec;
 pub mod error;
 pub mod guest;

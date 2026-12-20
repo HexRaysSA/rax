@@ -1,7 +1,7 @@
 //! Control and status register behavior.
 
 use super::*;
-use crate::isa::riscv::csr::{MTINST, MTVAL2, SATP};
+use crate::csr::{MTINST, MTVAL2, SATP};
 
 const MSTATUS_MPRV: u64 = 1 << 17;
 
@@ -360,7 +360,7 @@ impl RiscVCpu {
 mod tests {
     use super::super::*;
     use super::MSTATUS_MPRV;
-    use crate::isa::riscv::{FlatMemory, decode};
+    use crate::{FlatMemory, decode};
 
     fn cpu_with_xlen(xlen: Xlen, isa: Isa) -> RiscVCpu {
         RiscVCpu::new(

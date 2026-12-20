@@ -32,7 +32,7 @@ lives in [backend/emulator/ebpf.rs](backend/emulator/ebpf.rs).
 RISC-V shares its [decoder, scalar and vector operations](../crates/isa/riscv/model/src/lib.rs)
 with SMIR. The [native lowerers](../crates/smir/src/lower/cross/riscv/) use a
 [shared register layout](../crates/smir/src/abi/riscv/registers.rs).
-The [hart](isa/riscv/cpu/mod.rs) owns execution and privileged state.
+The [hart](../crates/isa/riscv/src/cpu/mod.rs) owns execution and privileged state.
 
 Hexagon splits [packet and processor models](../crates/isa/hexagon/model/src/lib.rs)
 from [direct instruction handlers](../crates/isa/hexagon/src/semantics/)
