@@ -1,10 +1,8 @@
 //! Scalar ALU register operands and status-flag metadata.
 
-use crate::smir::ir::flags::{FlagSet, FlagState, FlagUpdate};
-use crate::smir::ir::ops::{
-    OpKind, X86AdxKind, X86RepMode, X86StringKind, X86WaitPkgOp, X86X87DataKind,
-};
-use crate::smir::ir::types::{ArchReg, ArmReg, SrcOperand, VReg};
+use crate::ir::flags::{FlagSet, FlagState, FlagUpdate};
+use crate::ir::ops::{OpKind, X86AdxKind, X86RepMode, X86StringKind, X86WaitPkgOp, X86X87DataKind};
+use crate::ir::types::{ArchReg, ArmReg, SrcOperand, VReg};
 
 /// Include the register read by a shifted or extended operand before native
 /// clobber checks and liveness analysis consume the scalar source list.
@@ -24,8 +22,8 @@ impl OpKind {
     pub fn flags_written_mut(&mut self) -> Option<&mut FlagUpdate> {
         match self {
             OpKind::Add { flags, .. }
-            | OpKind::X86Xadd(crate::smir::ir::ops::X86XaddOp { flags, .. })
-            | OpKind::X86Cmpxchg(crate::smir::ir::ops::X86CmpxchgOp { flags, .. })
+            | OpKind::X86Xadd(crate::ir::ops::X86XaddOp { flags, .. })
+            | OpKind::X86Cmpxchg(crate::ir::ops::X86CmpxchgOp { flags, .. })
             | OpKind::Sub { flags, .. }
             | OpKind::Adc { flags, .. }
             | OpKind::Sbb { flags, .. }
@@ -75,8 +73,8 @@ impl OpKind {
             }
 
             OpKind::Add { flags, .. }
-            | OpKind::X86Xadd(crate::smir::ir::ops::X86XaddOp { flags, .. })
-            | OpKind::X86Cmpxchg(crate::smir::ir::ops::X86CmpxchgOp { flags, .. })
+            | OpKind::X86Xadd(crate::ir::ops::X86XaddOp { flags, .. })
+            | OpKind::X86Cmpxchg(crate::ir::ops::X86CmpxchgOp { flags, .. })
             | OpKind::Sub { flags, .. }
             | OpKind::Adc { flags, .. }
             | OpKind::Sbb { flags, .. }
@@ -140,8 +138,8 @@ impl OpKind {
                 FlagSet::ALL_X86
             }
 
-            OpKind::X86StackFlags(crate::smir::ir::ops::X86StackFlagsOp {
-                kind: crate::smir::ir::ops::X86StackFlagsKind::Pop,
+            OpKind::X86StackFlags(crate::ir::ops::X86StackFlagsOp {
+                kind: crate::ir::ops::X86StackFlagsKind::Pop,
                 ..
             }) => FlagSet::ALL_X86,
 
@@ -203,8 +201,8 @@ impl OpKind {
             // POPF can fault before or after its stack read. Incoming flags
             // remain architectural on either exit, so it cannot kill their
             // liveness even though every successful form writes status flags.
-            OpKind::X86StackFlags(crate::smir::ir::ops::X86StackFlagsOp {
-                kind: crate::smir::ir::ops::X86StackFlagsKind::Pop,
+            OpKind::X86StackFlags(crate::ir::ops::X86StackFlagsOp {
+                kind: crate::ir::ops::X86StackFlagsKind::Pop,
                 ..
             }) => FlagSet::EMPTY,
             OpKind::X86X87Data {

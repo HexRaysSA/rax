@@ -1,5 +1,6 @@
 //! Architectural observability at Hexagon packet boundaries.
-use crate::smir::ir::types::{ArchReg, HexagonReg, VReg};
+
+use crate::ir::types::{ArchReg, HexagonReg, VReg};
 
 pub(super) fn boundary_sources() -> Vec<VReg> {
     let mut result = Vec::new();

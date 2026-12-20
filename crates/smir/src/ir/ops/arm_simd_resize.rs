@@ -5,9 +5,9 @@
 //! operations write 64 bits, merge the upper half, or write one scalar element.
 //! Saturation ORs FPSR.QC (bit 27) without changing any other status bit.
 
-use crate::smir::ir::types::{ArchReg, ArmReg, VReg, VecElementType, VecWidth};
+use crate::ir::types::{ArchReg, ArmReg, VReg, VecElementType, VecWidth};
 
-pub(crate) const ARM_FPSR_QC: u32 = 1 << 27;
+pub const ARM_FPSR_QC: u32 = 1 << 27;
 
 /// Source-half selection for long operations, or destination-part selection
 /// for narrow operations. Scalar operations clear all unused destination bits.

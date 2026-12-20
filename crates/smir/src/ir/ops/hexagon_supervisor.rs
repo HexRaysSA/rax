@@ -1,7 +1,7 @@
 //! One 32-bit half of a slot-3 supervisor register transfer. S has a
 //! seven-bit index. Even an unused read must perform the privilege check.
 //! A swap stages the old GPR before reading the old supervisor register.
-use crate::smir::ir::types::VReg;
+use crate::ir::types::VReg;
 
 #[derive(Clone, Copy, Debug)]
 pub enum HexagonSupervisorOp {
@@ -37,7 +37,7 @@ pub enum HexagonSupervisorOp {
 }
 
 impl HexagonSupervisorOp {
-    pub(crate) fn valid(self) -> bool {
+    pub fn valid(self) -> bool {
         match self {
             Self::ReadThread { index, thread, .. } | Self::WriteThread { index, thread, .. } => {
                 matches!(index, 2 | 10)
@@ -47,7 +47,7 @@ impl HexagonSupervisorOp {
         }
     }
 
-    pub(crate) fn index(self) -> u8 {
+    pub fn index(self) -> u8 {
         match self {
             Self::Return { .. } => 3,
             Self::Read { index, .. }

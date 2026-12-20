@@ -1,8 +1,8 @@
 //! Admission rules for Hexagon system operations expressed in SMIR registers.
 
-use crate::smir::ir::types::VReg;
+use crate::ir::types::VReg;
 
-pub(crate) trait SystemOperationValidation {
+pub trait SystemOperationValidation {
     fn valid(self) -> bool;
 
     fn valid_alu_group(self, ops: &[super::SmirOp], index: usize) -> bool;
@@ -12,7 +12,7 @@ impl SystemOperationValidation for rax_model_hexagon::decode::SystemOperation<VR
     /// SYSTEM uses GPR inputs and GPR or late predicate results. Reject synthetic operands
     /// before entering a packet or touching the physical address space.
     fn valid(self) -> bool {
-        use crate::smir::ir::types::{ArchReg, HexagonReg};
+        use crate::ir::types::{ArchReg, HexagonReg};
         use rax_model_hexagon::decode::{SystemOperation, TlbCommand};
         if let SystemOperation::MemoryCopy {
             destination,
@@ -91,7 +91,7 @@ impl SystemOperationValidation for rax_model_hexagon::decode::SystemOperation<VR
     /// and require its final operation to match the supplied operands.
     fn valid_alu_group(self, ops: &[super::SmirOp], index: usize) -> bool {
         use super::OpKind as K;
-        use crate::smir::ir::types::{ArchReg, HexagonReg};
+        use crate::ir::types::{ArchReg, HexagonReg};
         use rax_model_hexagon::decode::{DecodedInsn, PacketRules, packet_word};
         if !self.permits_alu() || !self.valid() {
             return false;

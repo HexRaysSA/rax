@@ -1,18 +1,18 @@
 //! Operation destinations, effects, memory behavior, and JIT admission.
 
-use crate::smir::ir::ops::{
+use crate::ir::ops::{
     OpKind, X86CacheControlKind, X86FmaOp, X86LmswOp, X86LmswSource, X86MonitorMwaitOp, X86RepMode,
     X86SmswOp, X86SmswTarget, X86StackFlagsKind, X86StackFlagsOp, X86StringKind, X86SystemSelector,
     X86SystemSelectorLoadOp, X86SystemSelectorSource, X86SystemSelectorStoreOp,
     X86SystemSelectorTarget, X86WaitPkgOp, X86X87ArithmeticSource, X86X87CompareSource,
     X86X87ControlKind, X86X87DataKind, X86XSaveKind,
 };
-use crate::smir::ir::types::{ArchReg, HexagonReg, VReg, X86Reg};
+use crate::ir::types::{ArchReg, HexagonReg, VReg, X86Reg};
 
 impl OpKind {
     /// The commit also identifies the hardware clocks that progress at
     /// retirement and while a Comet VP is asleep before this packet.
-    pub(crate) fn hexagon_clock_profile(&self) -> Option<rax_model_hexagon::clocks::Profile> {
+    pub fn hexagon_clock_profile(&self) -> Option<rax_model_hexagon::clocks::Profile> {
         use rax_model_hexagon::clocks::Profile;
         match self {
             Self::HexagonEncodedCommit { isa, .. } => Some(Profile::for_isa(*isa)),
@@ -26,7 +26,7 @@ impl OpKind {
     /// These effects require a complete Hexagon packet transaction. The
     /// generic block JIT and standalone interpreter reject them. The
     /// Hexagon vCPU can lower a validated packet as a single native leaf.
-    pub(crate) fn requires_hexagon_packet(&self) -> bool {
+    pub fn requires_hexagon_packet(&self) -> bool {
         matches!(
             self,
             OpKind::HexagonPacketBegin
@@ -205,7 +205,7 @@ impl OpKind {
             OpKind::HvxMemory(op) => op.dests(),
             OpKind::ArmPauth(operation) => operation.destinations(),
             OpKind::ArmInstructionBegin { .. } | OpKind::ArmInstructionCommit { .. } => {
-                crate::smir::ir::ops::arm_boundary_state()
+                crate::ir::ops::arm_boundary_state()
             }
             OpKind::ArmSimdLong(operation) => operation.destinations(),
             OpKind::ArmSimdNarrow(operation) => operation.destinations(),
@@ -801,8 +801,6 @@ impl OpKind {
             | OpKind::IoOut { .. }
             | OpKind::Swi { .. }
             | OpKind::WriteSysReg { .. }
-            | OpKind::X86Enter(..)
-            | OpKind::X86Leave(..)
             | OpKind::EbpfInstruction { .. }
             | OpKind::HexagonPacketBegin
             | OpKind::HexagonLegacyPacketCommit

@@ -259,7 +259,8 @@ and callers before changing an interface.
 | `crates/isa/ebpf/model/` | Shared eBPF/SBPF decode, disassembly, verification, calls and platform bindings |
 | `crates/isa/ebpf/src/` | Direct CPU, arithmetic, shared RAM and the guest memory trait |
 | `src/isa/ebpf/` | Compatibility imports, segmented memory and SMIR adapters |
-| `src/smir/ir/` | IR structure, operation taxonomy, types, flags, context, memory contracts |
+| `crates/smir/src/ir/` | Operations, register and flag effects, operand types, calls and traps |
+| `src/smir/ir/` | IR structure, context, native replay and memory contracts |
 | `src/smir/lift/` | Per-ISA machine-code-to-SMIR lifting |
 | `src/smir/interpret/` | Canonical SMIR interpretation |
 | `src/smir/optimize/` | Semantics-preserving SMIR transformations |
@@ -312,7 +313,7 @@ the exact guest frontier.
 |---|---|---|
 | x86 direct opcode/semantic change | `src/isa/x86_64/decode/dispatch/`, `src/isa/x86_64/execute/` | `src/isa/x86_64/{cpu/mod,memory}.rs`, `crates/isa/x86_64/model/src/flags.rs`, matching tests |
 | x86 SMIR lift | `src/smir/lift/x86_64/{decode,dispatch,scalar,simd}/`, `src/smir/lift/x86_64/apx.rs` | IR ops, interpreter, lowerers, JIT gates |
-| New SMIR operation | `src/smir/ir/ops.rs` | all `OpKind` matches, interpreter ops, optimizer, lowerers |
+| New SMIR operation | `crates/smir/src/ir/ops/kind.rs` | all `OpKind` matches, interpreter ops, optimizer, lowerers |
 | x86-64 host lowering | `src/smir/lower/x86_64/`, `src/smir/lower/x86_64/ops/` | emitter, state, memory, JIT/runtime gate tests |
 | AArch64 host lowering | `src/smir/lower/aarch64/` | `src/smir/lower/runtime/trampolines/`, host-specific tests |
 | AArch64 guest semantics | `crates/isa/arm/model/src/decoder/aarch64/`, `src/isa/arm/aarch64/cpu/` | `src/smir/lift/aarch64/`, ARM and differential tests |
@@ -392,7 +393,7 @@ composition preserves faults, flags, ordering, and undefined behavior.
 
 For a new operation:
 
-1. Add its type and semantic contract in `src/smir/ir/ops.rs`.
+1. Add its type and semantic contract in `crates/smir/src/ir/ops/kind.rs`.
 2. Search every exhaustive `OpKind` match and metadata helper.
 3. Define sources, destinations, widths, flag reads/writes, side effects, trap
    behavior, and whether it is safe for JIT admission.
@@ -720,7 +721,7 @@ as well:
 | Typed operand parsing and explicit IR construction | `src/smir/lift/aarch64/alu.rs` |
 | Encoding helpers and architectural register names | `src/smir/lower/aarch64/mov.rs` |
 | Validation, errors, state guards, and native emission | `src/smir/lower/aarch64/require_tbm.rs` |
-| Explicit imports and architectural contract comments | `src/smir/ir/trap.rs` |
+| Explicit imports and architectural contract comments | `crates/smir/src/ir/trap.rs` |
 | Differential harness structure and failure diagnostics | `tests/suites/smir/lift/riscv.rs` |
 
 ### 9.4 Rust formatting and layout

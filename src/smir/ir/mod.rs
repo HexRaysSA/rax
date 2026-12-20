@@ -11,15 +11,11 @@ pub(crate) use arm_instruction::validate_aarch64_instructions;
 mod aarch64_state;
 #[cfg(test)]
 mod aarch64_state_tests;
-mod call;
-pub use call::{CallTarget, RuntimeFunc};
 pub mod context;
-pub mod flags;
 pub mod memory;
-pub mod ops;
-mod trap;
-pub use trap::{TrapKind, X86Segment, X86StringIoKind};
-pub mod types;
+
+pub use rax_smir::ir::{CallTarget, RuntimeFunc, TrapKind, X86Segment, X86StringIoKind};
+pub use rax_smir::ir::{flags, ops, types};
 mod x86_retirement;
 pub(crate) use x86_retirement::{split_x86_retirement, validate_x86_retirement};
 mod x86_native_replay;

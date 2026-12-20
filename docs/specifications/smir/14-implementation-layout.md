@@ -8,12 +8,13 @@
 
 | File | Responsibility |
 |---|---|
-| `ir/types.rs` | IDs, source architecture, `VReg`, `ArchReg`, registers, widths, addressing, operands, memory orders, FP/vector/condition types. |
-| `ir/mod.rs` | Modules, functions, blocks, phis, terminators, call targets, runtime functions, traps, builder. |
-| `ir/ops.rs` | `SmirOp`, `OpKind`, x86 hints, opcode metadata, JIT whitelist, source/destination analysis helpers. |
-| `ir/flags.rs` | Lazy flags, materialized flags, RFLAGS/NZCV conversion, condition materialization. |
-| `ir/context.rs` | `SmirContext`, architecture register states, virtual register file, exit/debug state. |
-| `ir/memory.rs` | `SmirMemory`, `MemoryReader`, flat memory, atomics, exclusive monitor, helper functions. |
+| `crates/smir/src/ir/types.rs` | IDs, source architecture, `VReg`, `ArchReg`, registers, widths, addressing, operands, memory orders, FP/vector/condition types. |
+| `src/smir/ir/mod.rs` | Modules, functions, blocks, phis, terminators and builder. |
+| `crates/smir/src/ir/{call,trap}.rs` | Call targets, runtime functions and traps. |
+| `crates/smir/src/ir/ops/` | `SmirOp`, `OpKind`, x86 hints, opcode metadata, JIT whitelist, source/destination analysis helpers. |
+| `crates/smir/src/ir/flags.rs` | Lazy flags, materialized flags, RFLAGS/NZCV conversion, condition materialization. |
+| `src/smir/ir/context.rs` | `SmirContext`, architecture register states, virtual register file, exit/debug state. |
+| `src/smir/ir/memory.rs` | `SmirMemory`, `MemoryReader`, flat memory, atomics, exclusive monitor, helper functions. |
 
 ## 3. Lifters
 
@@ -52,7 +53,7 @@ The x86-64 VM run loop, MMU, SMC dirty-page journal, and hot-region cache live o
 ## 7. Ownership boundaries
 
 - Lifters own source-ISA decode-to-SMIR translation.
-- `ir/ops.rs` owns opcode metadata and semantic names.
+- `crates/smir/src/ir/ops/` owns opcode metadata and semantic names.
 - Interpreter owns canonical execution when no native proof exists.
 - Optimizer owns semantics-preserving transforms.
 - Lowerers own host-specific instruction selection and ABI.

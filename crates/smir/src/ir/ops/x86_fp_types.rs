@@ -1,8 +1,6 @@
 //! x86 legacy floating-point and 3DNow! operation descriptors.
 
-use crate::smir::ir::types::{
-    Condition, FpRoundMode, VReg, VecElementType, X86FmaKind, X86FmaOrder,
-};
+use crate::ir::types::{Condition, FpRoundMode, VReg, VecElementType, X86FmaKind, X86FmaOrder};
 
 /// Exact x86 FMA operation before architectural destination masking/merging.
 ///
@@ -262,7 +260,7 @@ impl X86X87DataKind {
 impl super::OpKind {
     /// Exact operation-level x87 shapes eligible for the state-backed native
     /// tier. [`super::SmirOp`] validation additionally rejects encoding hints.
-    pub(crate) fn x86_x87_state_jit_shape_valid(&self) -> bool {
+    pub fn x86_x87_state_jit_shape_valid(&self) -> bool {
         match self {
             Self::X86X87Control {
                 kind:

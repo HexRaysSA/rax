@@ -52,7 +52,7 @@ that does not advertise a wider architectural translation capability.
 | Direct execution | Keyed signing/authentication, stripping, MAC, branches, loads and exception return | `src/isa/arm/aarch64/cpu/pauth.rs`, `crates/isa/arm/model/src/aarch64/pauth_execution.rs` |
 | State and permissions | Five keys, feature/profile selection, SCTLR/HCR/SCR use and key-access controls, BTYPE and complete modeled PSTATE | `crates/isa/arm/model/src/aarch64/{pauth_state,pstate}.rs`, `src/isa/arm/aarch64/cpu/{state,entry}.rs` |
 | SMIR lift | Feature-bound typed ArmPauth with Begin/Commit instruction boundaries | `src/smir/lift/aarch64/pauth.rs` |
-| SMIR IR/interpreter | Explicit state effects and precise exceptions; shared framing validation and architectural planner | `src/smir/ir/ops/arm_pauth.rs`, `src/smir/interpret/arm_pauth.rs` |
+| SMIR IR/interpreter | Explicit state effects and precise exceptions; shared framing validation and architectural planner | `crates/smir/src/ir/ops/arm_pauth.rs`, `src/smir/interpret/arm_pauth.rs` |
 | Optimizer | Architectural state remains observable at helper/fault boundaries; instruction frames survive optimization | `src/smir/optimize/`, `src/smir/ir/arm_instruction.rs` |
 | AArch64 native | Opt-in scoped helper ABI; guest GPR/NZCV/FP preservation; conditional branches retain retirement markers | `src/smir/lower/aarch64/pauth.rs`, `blocks.rs`, `branch.rs` |
 | x86-64 native | State-backed opt-in helper lowering; cross-checks and supplementary translated execution pass; physical x86-64 execution pending | `src/smir/lower/cross/aarch64_guest_to_x86_64_host/` |

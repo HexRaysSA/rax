@@ -1,6 +1,6 @@
 //! Hexagon V65+ indexed vector transfers. The operand shape determines
 //! both the size of one memory element and the width/order of the offsets.
-use crate::smir::ir::types::VReg;
+use crate::ir::types::VReg;
 
 #[derive(Clone, Copy, Debug)]
 pub enum HvxOffsets {

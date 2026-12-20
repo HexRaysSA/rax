@@ -4,7 +4,7 @@
 //! x86 emulation. Instead of computing all flags after every arithmetic operation,
 //! we store the operands and operation type, computing flags only when they are read.
 
-use crate::smir::ir::types::{Condition, OpWidth, SourceArch};
+use crate::ir::types::{Condition, OpWidth};
 
 // ============================================================================
 // Flag Set

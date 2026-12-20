@@ -25,11 +25,9 @@ use crate::smir::ir::{CallTarget, SmirBlock, SmirFunction, Terminator};
 // ---- module tree (auto-split) ----
 mod cfg;
 pub use cfg::{block_merging, branch_folding};
-mod hexagon_packets;
 mod redundant_loads;
 pub use redundant_loads::redundant_load_elimination;
 mod liveness;
-mod scalar_metadata;
 pub(crate) use liveness::terminator_reg_uses;
 #[cfg(test)]
 mod tests;
@@ -1279,18 +1277,3 @@ pub fn copy_propagation(block: &mut SmirBlock) -> usize {
 
     count
 }
-
-// ============================================================================
-// Redundant Load Elimination
-// ============================================================================
-
-// ============================================================================
-// OpKind Helper Methods for Optimization
-// ============================================================================
-
-mod sources;
-mod vector_sources;
-
-// ============================================================================
-// Tests
-// ============================================================================

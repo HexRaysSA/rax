@@ -1,6 +1,6 @@
 //! Architectural trap terminators.
 
-use crate::smir::ir::types::{GuestAddr, MemWidth, OpWidth};
+use crate::ir::types::{GuestAddr, MemWidth, OpWidth};
 
 /// Direction selected by an x86 string port-I/O opcode.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]

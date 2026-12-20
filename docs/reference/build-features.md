@@ -194,6 +194,7 @@ crates/isa/hexagon/model  rax-model-hexagon (default)
 crates/isa/riscv/model    rax-model-riscv (default)
 crates/isa/x86_64/model   rax-model-x86_64 (default)
 crates/memory             rax-memory (default)
+crates/smir               rax-smir (default)
 crates/state              rax-state (default)
 capi                      rax-capi
 ```

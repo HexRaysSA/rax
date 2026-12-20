@@ -12,6 +12,7 @@ members = [
     "crates/isa/riscv/model",
     "crates/isa/x86_64/model",
     "crates/memory",
+    "crates/smir",
     "crates/state",
 ]
 default-members = [
@@ -26,6 +27,7 @@ default-members = [
     "crates/isa/riscv/model",
     "crates/isa/x86_64/model",
     "crates/memory",
+    "crates/smir",
     "crates/state",
 ]
 # Standalone in-tree packages that build independently (own targets / build
@@ -52,6 +54,7 @@ rax-model-ebpf = { path = "crates/isa/ebpf/model", default-features = false }
 rax-model-hexagon = { path = "crates/isa/hexagon/model", default-features = false }
 rax-model-riscv = { path = "crates/isa/riscv/model", default-features = false }
 rax-model-x86_64 = { path = "crates/isa/x86_64/model", default-features = false }
+rax-smir = { path = "crates/smir", default-features = false }
 rax-state = { path = "crates/state", default-features = false }
 
 bitflags = "2.6"
@@ -379,6 +382,7 @@ rax-model-ebpf.workspace = true
 rax-model-hexagon.workspace = true
 rax-model-riscv.workspace = true
 rax-model-x86_64.workspace = true
+rax-smir.workspace = true
 rax-state.workspace = true
 
 # Pinned source-identity digest for configured raw images.

@@ -1322,6 +1322,7 @@ dependencies = [
  "rax-model-hexagon",
  "rax-model-riscv",
  "rax-model-x86_64",
+ "rax-smir",
  "rax-state",
  "roxmltree",
  "serde",
@@ -1436,6 +1437,18 @@ name = "rax-model-x86_64"
 version = "0.1.0"
 dependencies = [
  "rax-core",
+ "rax-state",
+]
+
+[[package]]
+name = "rax-smir"
+version = "0.1.0"
+dependencies = [
+ "rax-core",
+ "rax-model-arm",
+ "rax-model-ebpf",
+ "rax-model-hexagon",
+ "rax-model-riscv",
  "rax-state",
 ]
 

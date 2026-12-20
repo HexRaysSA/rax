@@ -1,6 +1,6 @@
 //! Canonical AVX10.2 saturating floating-point conversion shapes.
 
-use crate::smir::ir::types::{FpRoundMode, VecElementType, VecWidth};
+use crate::ir::types::{FpRoundMode, VecElementType, VecWidth};
 
 /// Source floating-point format for x86 AVX10.2 saturating conversions.
 ///
@@ -26,7 +26,7 @@ impl X86SatFpFormat {
     }
 
     /// Raw lane type used to materialize register and memory operands.
-    pub(crate) const fn memory_elem(self) -> VecElementType {
+    pub const fn memory_elem(self) -> VecElementType {
         match self {
             Self::F16 => VecElementType::F16,
             Self::BF16 => VecElementType::I16,
@@ -47,7 +47,7 @@ impl X86SatFpFormat {
 /// families retain their payload width. The FP16-to-I8 and FP32-to-I8 families
 /// have both truncating and MXCSR/embedded-rounding variants. BF16-to-I8 uses
 /// fixed RNE or RTZ and never consults MXCSR.
-pub(crate) const fn x86_sat_fp_to_int_widths(
+pub const fn x86_sat_fp_to_int_widths(
     fp_format: X86SatFpFormat,
     int_elem: VecElementType,
     dst_width: VecWidth,
@@ -75,7 +75,7 @@ pub(crate) const fn x86_sat_fp_to_int_widths(
 }
 
 /// Validate the architectural rounding/exception-control shape.
-pub(crate) fn x86_sat_fp_to_int_controls(
+pub fn x86_sat_fp_to_int_controls(
     fp_format: X86SatFpFormat,
     truncate: bool,
     round: FpRoundMode,

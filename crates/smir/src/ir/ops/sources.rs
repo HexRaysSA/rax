@@ -1,13 +1,13 @@
 //! Exhaustive source-register metadata for scalar, memory, and system operations.
 
 use super::scalar_metadata;
-use crate::smir::ir::ops::{
+use crate::ir::ops::{
     OpKind, X86LmswOp, X86LmswSource, X86MonitorMwaitOp, X86SelectorQueryOp,
     X86SelectorQuerySource, X86SelectorVerifyOp, X86SelectorVerifySource, X86SmswOp, X86SmswTarget,
     X86SystemSelectorLoadOp, X86SystemSelectorSource, X86SystemSelectorStoreOp,
     X86SystemSelectorTarget, X86ThreeDNowKind, X86WaitPkgOp,
 };
-use crate::smir::ir::types::{ArchReg, ArmReg, HexagonReg, OpWidth, SrcOperand, VReg, X86Reg};
+use crate::ir::types::{ArchReg, ArmReg, HexagonReg, OpWidth, SrcOperand, VReg, X86Reg};
 
 impl OpKind {
     /// Get source registers used by this operation
@@ -18,7 +18,7 @@ impl OpKind {
             OpKind::ArmPauth(..)
             | OpKind::ArmInstructionBegin { .. }
             | OpKind::ArmInstructionCommit { .. } => {
-                result.extend(crate::smir::ir::ops::arm_boundary_state());
+                result.extend(crate::ir::ops::arm_boundary_state());
             }
             OpKind::HvxArithmetic(op) => {
                 result.extend(op.inputs());
@@ -455,7 +455,7 @@ impl OpKind {
             | OpKind::HexFpDf {
                 src1,
                 src2,
-                op: crate::smir::ir::ops::HexDfOp::DfMpyFix,
+                op: crate::ir::ops::HexDfOp::DfMpyFix,
                 ..
             }
             | OpKind::HexFpRecip { src1, src2, .. }
@@ -1780,7 +1780,7 @@ impl OpKind {
             OpKind::X86FarCall(call) => result.extend(call.addr.regs()),
             OpKind::X86FarReturn(..) => {}
             OpKind::X86FastSystemTransfer(transfer) => {
-                if transfer.kind == crate::smir::ir::ops::X86FastSystemTransferKind::Sysexit {
+                if transfer.kind == crate::ir::ops::X86FastSystemTransferKind::Sysexit {
                     result.extend([transfer.return_stack_pointer, transfer.return_target]);
                 }
             }
@@ -1865,8 +1865,6 @@ impl OpKind {
             | OpKind::ClearExclusive
             | OpKind::Prefetch { .. }
             | OpKind::Fence { .. }
-            | OpKind::IoIn { .. }
-            | OpKind::IoOut { .. }
             | OpKind::Swi { .. }
             | OpKind::ReadSysReg { .. }
             | OpKind::EbpfInstruction { .. }
@@ -1880,7 +1878,6 @@ impl OpKind {
             | OpKind::Crc32C { .. }
             | OpKind::SatOrigShl { .. }
             | OpKind::VCompress { .. }
-            | OpKind::VConflict { .. }
             | OpKind::VCvtBF16ToFP32 { .. }
             | OpKind::VCvtFP32ToBF16 { .. }
             | OpKind::VCvtFpToIntSat { .. }
@@ -1890,16 +1887,11 @@ impl OpKind {
             | OpKind::VExpand { .. }
             | OpKind::VFP16Arith { .. }
             | OpKind::VFma { .. }
-            | OpKind::VLeadingZeros { .. }
             | OpKind::VMin { .. }
             | OpKind::VMinMax { .. }
             | OpKind::VMpsadbw { .. }
-            | OpKind::VMultiplyAdd52 { .. }
-            | OpKind::VPermute { .. }
-            | OpKind::VPopcnt { .. }
             | OpKind::VSadBytes { .. }
             | OpKind::VShuffleBitQM { .. }
-            | OpKind::X86Aes { .. }
             | OpKind::X86Convert16ToFp32 { .. }
             | OpKind::X86DotProduct { .. }
             | OpKind::X86FP16Fma { .. }
@@ -1915,7 +1907,6 @@ impl OpKind {
             | OpKind::X86PackedShiftVariable { .. }
             | OpKind::X86PackedShuffleImm { .. }
             | OpKind::X86PackedStringCompare { .. }
-            | OpKind::X86PermuteBytesWords { .. }
             | OpKind::X86Sha32 { .. }
             | OpKind::X86Sha512Msg1 { .. }
             | OpKind::X86Sha512Msg2 { .. }

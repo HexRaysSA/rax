@@ -1,7 +1,7 @@
 //! Source-register metadata for vector and packed operations.
 
-use crate::smir::ir::ops::{OpKind, X86RepMode, X86StringKind};
-use crate::smir::ir::types::{SrcOperand, VReg};
+use crate::ir::ops::{OpKind, X86RepMode, X86StringKind};
+use crate::ir::types::{SrcOperand, VReg};
 
 impl OpKind {
     pub(super) fn vector_source_vregs(&self) -> Vec<VReg> {

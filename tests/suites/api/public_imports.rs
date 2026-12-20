@@ -7,6 +7,16 @@ fn same_type<Legacy: ?Sized + 'static, Canonical: ?Sized + 'static>() {
 }
 
 #[test]
+fn smir_operations_keep_their_public_types() {
+    same_type::<rax::smir::OpKind, rax_smir::ir::ops::OpKind>();
+    same_type::<rax::smir::ir::ops::SmirOp, rax_smir::ir::ops::SmirOp>();
+    same_type::<rax::smir::flags::FlagUpdate, rax_smir::ir::flags::FlagUpdate>();
+    same_type::<rax::smir::types::VReg, rax_smir::ir::types::VReg>();
+    same_type::<rax::smir::ir::CallTarget, rax_smir::ir::CallTarget>();
+    same_type::<rax::smir::ir::TrapKind, rax_smir::ir::TrapKind>();
+}
+
+#[test]
 fn smir_and_x86_share_widths_and_flags() {
     use rax::smir::ir::types::{MemWidth, OpWidth};
 

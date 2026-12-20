@@ -1,6 +1,6 @@
 //! Structured AVX-512 opmask-operation payloads.
 
-use crate::smir::ir::types::{Address, OpWidth, VReg};
+use crate::ir::types::{Address, OpWidth, VReg};
 
 /// Binary operation selected by the VEX-encoded AVX-512 opmask family.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]

@@ -2,7 +2,7 @@
 /// (0=lo,1=hi), which byte (0..3) of the word lane, which of the six
 /// coefficients (0=c00..2=c02, 3=c10..5=c12), and which output vector
 /// (0=lo,1=hi). The direct CPU keeps an independent implementation.
-pub(crate) fn v6mpy_terms(horizontal: bool, phase: u8) -> &'static [(u8, u8, u8, u8)] {
+pub fn v6mpy_terms(horizontal: bool, phase: u8) -> &'static [(u8, u8, u8, u8)] {
     const H_TERMS: [&[(u8, u8, u8, u8)]; 4] = [
         &[
             (1, 3, 3, 1),

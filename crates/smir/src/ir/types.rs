@@ -593,7 +593,7 @@ impl Address {
     /// state-backed architectural register file. Native helper paths use this
     /// predicate before accepting an address: virtual operands would otherwise
     /// require an allocator-owned temporary that can alias live guest state.
-    pub(crate) fn is_x86_state_backed_shape(&self) -> bool {
+    pub fn is_x86_state_backed_shape(&self) -> bool {
         if let Address::X86Addr16(inner) | Address::X86Addr32(inner) = self {
             return !matches!(
                 inner.as_ref(),
@@ -642,7 +642,7 @@ impl Address {
     /// address. Unlike the ordinary helper shape, PC-relative input must have
     /// been folded to an `Absolute` low-32-bit offset by the lifter so the
     /// address-size rule remains explicit in the enclosing call target.
-    pub(crate) fn is_x86_addr32_state_backed_shape(&self) -> bool {
+    pub fn is_x86_addr32_state_backed_shape(&self) -> bool {
         match self {
             Address::X86Addr16(inner) | Address::X86Addr32(inner) => {
                 !matches!(

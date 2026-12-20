@@ -1,6 +1,6 @@
 //! A64 same-width integer saturation with explicit cumulative FPSR.QC effects.
 
-use crate::smir::ir::types::{ArchReg, ArmReg, VReg, VecElementType};
+use crate::ir::types::{ArchReg, ArmReg, VReg, VecElementType};
 
 /// Active destination extent. Every form clears unused destination bits.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]

@@ -174,6 +174,22 @@ Paths below are relative to `src/isa/x86_64/`. The public CPU type remains
 Use the filter `isa::x86_64::cpu::jit::` for the native tier, or
 `isa::x86_64::cpu::` for both direct and native CPU tests.
 
+## SMIR operations
+
+| Previous location | Current location |
+|---|---|
+| `src/smir/ir/{call,flags,trap,types}.rs` | `crates/smir/src/ir/` |
+| `src/smir/ir/ops.rs` | `crates/smir/src/ir/ops/mod.rs` for `SmirOp`, `kind.rs` for `OpKind` and `tests.rs` for operation tests |
+| `src/smir/ir/ops/` | `crates/smir/src/ir/ops/` |
+| `src/smir/optimize/{hexagon_packets,scalar_metadata,sources,vector_sources}.rs` | `crates/smir/src/ir/ops/` |
+
+The root re-exports these types through `rax::smir` and `rax::smir::ir`.
+Run `cargo test -p rax-smir` for operation metadata and flag tests.
+
+The existing `OpKind` declaration still exceeds the file size limit in
+`kind.rs`. Its variants and their order remain intact for downstream pattern
+matches. The tests, source analysis and operation helpers live in sibling files.
+
 ## Compare inventories
 
 Run these commands at both revisions using the same Rust toolchain, host

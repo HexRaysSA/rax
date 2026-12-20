@@ -1,6 +1,6 @@
 //! State-backed AArch64 pointer authentication and instruction boundaries.
 
-use crate::smir::ir::types::{ArchReg, ArmReg, VReg};
+use crate::ir::types::{ArchReg, ArmReg, VReg};
 use rax_model_arm::aarch64::pauth_instruction::PauthInstruction;
 
 /// One exactly decoded 64-bit PAuth instruction. `raw` and `instruction` must

@@ -1,12 +1,12 @@
 //! Floating-point status/trap side-effect classification.
 
 use super::{OpKind, X86SatFpFormat, x86_sat_fp_to_int_controls, x86_sat_fp_to_int_widths};
-use crate::smir::ir::types::{FpRoundMode, OpWidth, VecElementType, X86FpBinaryOp};
+use crate::ir::types::{FpRoundMode, OpWidth, VecElementType, X86FpBinaryOp};
 
 impl OpKind {
     /// Even a class test or library FMA can cause a post-commit trap
     /// through a sticky flag already present at packet entry.
-    pub(crate) fn is_hexagon_fp(&self) -> bool {
+    pub fn is_hexagon_fp(&self) -> bool {
         matches!(
             self,
             OpKind::HexFp { .. }
@@ -310,7 +310,7 @@ impl OpKind {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::smir::ir::types::{ArchReg, OpWidth, VReg, VecElementType, X86Reg};
+    use crate::ir::types::{ArchReg, OpWidth, VReg, VecElementType, X86Reg};
 
     fn scalar_conversion(suppress_exceptions: bool) -> OpKind {
         OpKind::X86FpToInt {

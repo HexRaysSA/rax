@@ -1,6 +1,6 @@
 //! VMEM and VMEMU transfer a complete 128-byte vector. The scalar guard
 //! gates every memory effect, while the optional Q guard gates each byte.
-use crate::smir::ir::types::VReg;
+use crate::ir::types::VReg;
 
 #[derive(Clone, Copy, Debug)]
 pub struct HvxMemoryOp {

@@ -11,7 +11,7 @@ of the same files under their pre-reorganization names.
 
 | Area | Current status |
 |---|---|
-| Core IR | Implemented in `src/smir/ir/mod.rs`, `ir/types.rs`, and `ir/ops.rs`. |
+| Core IR | Implemented in `src/smir/ir/mod.rs` and `crates/smir/src/ir/`. |
 | Source lifters | Implemented for x86-64, AArch64, Hexagon, RISC-V, and AVX10-visible operation families. |
 | Interpreter | Implemented in `interpret.rs`; executes blocks from cache over `SmirContext` and `SmirMemory`. |
 | Optimizer | Implemented in `optimize.rs`; includes O0/O1/O2, frontier-aware liveness, dead-flag elimination, constant/copy/branch transforms. |
@@ -54,7 +54,7 @@ This folder specifies the architecture and source-level contract of SMIR. It doe
 | ID | Assumption | Stress test / falsification probe |
 |---|---|---|
 | A1 | Source at `7ff6953e9919916632e4c321a64a14fb1fac1f73` is the intended baseline. | Re-run `compare_commits master..master` and compare SHAs in `PROVENANCE.md`. |
-| A2 | Source files are newer and more precise than old markdown. | Diff `docs/specifications/smir/*.md` against `src/smir/*` and tests. |
+| A2 | Source files are newer and more precise than old markdown. | Diff `docs/specifications/smir/*.md` against `crates/smir/src/`, `src/smir/` and tests. |
 | A3 | “Cross-target lowering” means guest ISA and host ISA may differ. | Instantiate `Aarch64X86_64Lowerer` and run through `ExecMem::run_aarch64`. |
 | A4 | Unsupported native lowering is correctness-preserving by fallback. | Force unsupported ops through native path in a test and confirm rejection before execution. |
 | A5 | The AArch64 runtime trampolines are implemented, but production integration coverage is source-defined. | Search callers of `run_aarch64_identity` and `run_aarch64_identity_fp` at the baseline commit. |

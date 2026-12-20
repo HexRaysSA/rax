@@ -30,7 +30,7 @@ pub enum CallTarget {
 
 impl CallTarget {
     /// Stable diagnostic name for this target representation.
-    pub(crate) fn kind_name(&self) -> &'static str {
+    pub fn kind_name(&self) -> &'static str {
         match self {
             Self::Direct(_) => "DirectFn",
             Self::GuestAddr(_) => "GuestAddr",
@@ -44,7 +44,7 @@ impl CallTarget {
     }
 
     /// Registers read while resolving this target.
-    pub(crate) fn regs(&self) -> Vec<VReg> {
+    pub fn regs(&self) -> Vec<VReg> {
         match self {
             Self::Indirect(reg) | Self::IndirectInterworking(reg) => vec![*reg],
             Self::IndirectMem(addr) | Self::X86IndirectMemAddr32(addr) => addr.regs(),
@@ -80,7 +80,7 @@ pub enum RuntimeFunc {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::smir::ir::types::{ArchReg, DispSize, X86Reg};
+    use crate::ir::types::{ArchReg, DispSize, X86Reg};
 
     #[test]
     fn addr32_memory_target_reports_every_address_register() {

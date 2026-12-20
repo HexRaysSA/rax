@@ -1,6 +1,6 @@
 //! Structured x86 system-operation payloads.
 
-use crate::smir::ir::types::{Address, MemWidth, OpWidth, VReg};
+use crate::ir::types::{Address, MemWidth, OpWidth, VReg};
 
 /// `ENTER imm16, imm8` owns the complete implicit stack transaction. Keeping
 /// the instruction as one operation is required for precise RSP/RBP commit and

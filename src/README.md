@@ -46,7 +46,7 @@ implementation path:
 | `backend/` | Execution mechanisms and their `VCpu` adapters |
 | `devices/` | Compatibility imports for [device models and buses](../docs/architecture/devices.md) in `rax-devices` |
 | `vm/` | Architecture-neutral VM runtime, memory, snapshots, and vCPU contracts |
-| `smir/` | Cross-ISA IR, lifting, interpretation, optimization, and lowering |
+| `smir/` | IR builders, lifting, interpretation, optimization, and lowering. [rax-smir](../crates/smir/src/ir/) defines operations and their effects. |
 | `oracle/` | Static ISA decode/lift oracle output |
 | `user/` | ELF, Mach-O and PE images, guest address spaces, unprivileged CPU adapters and Linux, Darwin and Windows personalities |
 | `debug/` | Interactive debugger protocols |

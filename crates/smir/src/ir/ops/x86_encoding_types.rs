@@ -1,7 +1,7 @@
 //! x86 encoding provenance retained by otherwise architecture-neutral SMIR operations.
 
-use crate::smir::ir::flags::FlagUpdate;
-use crate::smir::ir::types::{ArchReg, OpWidth, VReg, VecWidth, X86Reg};
+use crate::ir::flags::FlagUpdate;
+use crate::ir::types::{ArchReg, OpWidth, VReg, VecWidth, X86Reg};
 
 /// One architectural scalar x86 GPR operand with explicit byte-lane identity.
 ///
