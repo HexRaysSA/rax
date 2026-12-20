@@ -37,6 +37,9 @@ smir-jit = []
 
 `autotests = false` means Cargo integration targets are the explicit `[[test]]` entries in `Cargo.toml`. Adding a `.rs` file under `tests/` does not automatically make it a standalone target.
 
+The root enables `rax-isa-ebpf/smir` for flat and segmented SMIR memory.
+The direct eBPF engine builds separately without this feature.
+
 The root enables `rax-model-arm/cli` for Arm profile arguments and `rax-core/cli` to preserve command-line parsing for
 `ClockMode`. Building `rax-core` alone leaves out the CLI dependency.
 

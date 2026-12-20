@@ -1,8 +1,6 @@
 //! SMIR execution state, memory interfaces and shared IR exports.
 
-mod aarch64_state;
 pub mod context;
-pub mod memory;
 
 pub use rax_smir::ir::*;
 

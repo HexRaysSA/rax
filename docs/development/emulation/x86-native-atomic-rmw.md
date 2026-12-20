@@ -41,7 +41,7 @@ backends must supply a transaction synchronized with every overlapping
 access and preserve the total order of sequentially consistent operations.
 The callback is not a lock around otherwise unsynchronized ordinary RAM.
 The relevant semantic sources are the
-[`SmirMemory::atomic_rmw` interface](../../../src/smir/ir/memory.rs),
+[`SmirMemory::atomic_rmw` interface](../../../crates/smir/src/ir/memory/mod.rs),
 [`MemoryOrder` definition](../../../crates/smir/src/ir/types.rs), and Rust's
 [sequential consistency contract](https://doc.rust-lang.org/std/sync/atomic/enum.Ordering.html#variant.SeqCst).
 

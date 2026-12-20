@@ -105,7 +105,7 @@ remain available. The following source paths were relative to `src/isa/ebpf/`.
 | Direct CPU in `cpu.rs` and arithmetic in `arith.rs` | `crates/isa/ebpf/src/{cpu,arith}.rs` |
 | `EbpfVcpu` in `cpu.rs` | `src/backend/emulator/ebpf.rs` |
 | Shared RAM access from `memory.rs` and `atomics.rs` | `crates/isa/ebpf/src/memory/{mod,atomic}.rs` |
-| SBPF mapping, layout and SMIR memory implementations | `src/isa/ebpf/memory/` |
+| SBPF mapping, layout and SMIR memory implementations | `crates/isa/ebpf/src/memory/smir/` |
 
 The shared `Endian` type moved from `src/smir/ir/types.rs` to `crates/state/src/lib.rs`.
 
@@ -192,6 +192,15 @@ Run `cargo test -p rax-smir` for operation metadata and flag tests.
 The existing `OpKind` declaration still exceeds the file size limit in
 `kind.rs`. Its variants and their order remain intact for downstream pattern
 matches. The tests, source analysis and operation helpers live in sibling files.
+
+## SMIR memory and lifting
+
+| Previous location | Current location |
+|---|---|
+| `src/smir/ir/{memory,endian_atomic,packet_memory,shared_ram}.rs` | `crates/smir/src/ir/memory/` |
+| Register files and execution exits in `src/smir/ir/context.rs` | `crates/smir/src/ir/context/`, except the Hexagon thread state and architecture dispatch |
+| `src/smir/ir/aarch64_state.rs` | `crates/smir/src/ir/context/aarch64.rs` |
+| Shared interfaces in `src/smir/lift/mod.rs` | `crates/smir/src/lift/mod.rs` |
 
 ## SMIR optimizer
 

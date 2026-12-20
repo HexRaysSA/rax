@@ -1,6 +1,5 @@
 //! Complete AArch64 state adapters; legacy system-register fields retain overlay authority.
 
-use super::context::Aarch64RegState;
 use rax_model_arm::aarch64::pauth_execution::PauthEnvironment;
 use rax_model_arm::aarch64::pstate;
 use rax_model_arm::common::{features::ArmFeatures, sysreg::Aarch64SysRegEncoding};
@@ -8,7 +7,57 @@ use rax_state::snapshot::{Aarch64CpuState, Aarch64Registers, Aarch64SystemRegist
 
 const NZCV: u64 = 0xf000_0000;
 
+/// AArch64 register state
+#[derive(Clone, Debug, Default)]
+pub struct Aarch64RegState {
+    /// General purpose registers X0-X30
+    pub x: [u64; 31],
+    /// Stack pointer
+    pub sp: u64,
+    /// Program counter
+    pub pc: u64,
+    /// NZCV flags
+    pub nzcv: u32,
+    /// FPCR
+    pub fpcr: u32,
+    /// FPSR
+    pub fpsr: u32,
+    /// SIMD registers V0-V31 (128-bit each)
+    pub v: [[u64; 2]; 32],
+    /// Modeled PSTATE excluding NZCV, whose authoritative value is `nzcv`.
+    pub pstate: u64,
+    /// Required keyed/system state. Absence declines PAuth execution explicitly.
+    pub system: Option<Box<rax_state::snapshot::Aarch64SystemRegisters>>,
+    /// Fetch-time GP metadata. `None` requires fallback when it affects semantics.
+    pub instruction_guarded: Option<bool>,
+    /// Local event sent by exception return.
+    pub event_register: bool,
+}
+
 impl Aarch64RegState {
+    pub fn new() -> Self {
+        Self::default()
+    }
+
+    /// Get X register (X31 returns 0 as ZR)
+    pub fn get_x(&self, n: u8) -> u64 {
+        if n >= 31 {
+            0 // XZR
+        } else {
+            self.x[n as usize]
+        }
+    }
+
+    /// Set X register (writes to X31 are ignored)
+    pub fn set_x(&mut self, n: u8, val: u64) {
+        if n < 31 {
+            self.x[n as usize] = val;
+            if self.aarch32_sp_register() == Some(n) {
+                self.sp = u64::from(val as u32);
+            }
+        }
+    }
+
     pub fn from_cpu_state(state: &Aarch64CpuState) -> Result<Self, &'static str> {
         pstate::validate_saved_state(state.regs.pstate, &state.sregs)
             .map_err(|_| "invalid AArch64 PSTATE")?;
@@ -91,7 +140,7 @@ impl Aarch64RegState {
         }
     }
 
-    pub(super) fn aarch32_sp_register(&self) -> Option<u8> {
+    fn aarch32_sp_register(&self) -> Option<u8> {
         if self.pstate & 16 == 0 {
             return None;
         }

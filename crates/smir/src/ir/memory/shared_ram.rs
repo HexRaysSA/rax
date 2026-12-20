@@ -11,10 +11,10 @@ use std::sync::atomic::{Ordering, fence};
 use vm_memory::GuestMemoryMmap;
 
 use super::{MemoryError, MemoryReader, SmirMemory};
-use crate::smir::ir::types::{AtomicOp, FenceKind, GuestAddr, MemWidth, MemoryOrder};
-use crate::vm::memory::atomic_ram::{self, RamAtomicOp};
-use crate::vm::memory::code_pages::CodePageDirectory;
-use crate::vm::memory::reservations::{MemoryDomain, Monitor};
+use crate::ir::types::{AtomicOp, FenceKind, GuestAddr, MemWidth, MemoryOrder};
+use rax_memory::atomic_ram::{self, RamAtomicOp};
+use rax_memory::code_pages::CodePageDirectory;
+use rax_memory::reservations::{MemoryDomain, Monitor};
 
 /// Thread-safe SMIR memory adapter backed by shared `GuestMemoryMmap`.
 pub struct SharedRamSmirMemory {
@@ -135,7 +135,7 @@ impl SmirMemory for SharedRamSmirMemory {
 
     fn write(&mut self, addr: GuestAddr, data: &[u8]) -> Result<(), MemoryError> {
         let gpa = self.guest_addr(addr)?;
-        crate::vm::memory::reservations::write(&self.memory, gpa, data)
+        rax_memory::reservations::write(&self.memory, gpa, data)
             .map_err(|_| MemoryError::OutOfBounds { addr })
     }
 
@@ -228,8 +228,8 @@ impl SmirMemory for SharedRamSmirMemory {
         addr: GuestAddr,
         expected: [u64; 2],
         new: [u64; 2],
-        success_order: MemoryOrder,
-        failure_order: MemoryOrder,
+        _success_order: MemoryOrder,
+        _failure_order: MemoryOrder,
     ) -> Result<([u64; 2], bool), MemoryError> {
         let gpa = self.guest_addr(addr)?;
         let ptr = atomic_ram::contiguous_host_ptr(&self.memory, gpa, 16)

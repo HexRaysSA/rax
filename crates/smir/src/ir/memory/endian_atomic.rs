@@ -1,7 +1,7 @@
 //! Guest-order atomics built from the memory backend's indivisible primitives.
 
 use super::{MemoryError, SmirMemory};
-use crate::smir::ir::types::{AtomicOp, Endian, MemWidth, MemoryOrder};
+use crate::ir::types::{AtomicOp, Endian, MemWidth, MemoryOrder};
 
 fn mask(size: MemWidth, addr: u64) -> Result<u64, MemoryError> {
     match size {

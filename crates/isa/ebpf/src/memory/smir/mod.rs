@@ -3,7 +3,7 @@
 mod atomics;
 mod layout;
 
-pub use rax_isa_ebpf::{EbpfMemFault, EbpfMemory};
+pub use crate::{EbpfMemFault, EbpfMemory};
 use rax_model_ebpf::decode::{AtomicKind, EbpfMemWidth};
 use rax_state::Endian;
 pub use rax_state::ebpf::{
@@ -11,7 +11,7 @@ pub use rax_state::ebpf::{
     MM_STACK_START, VIRTUAL_ADDRESS_BITS,
 };
 
-use crate::smir::ir::memory::{FlatMemory, MemoryError, SmirMemory};
+use rax_smir::ir::memory::{FlatMemory, MemoryError, SmirMemory};
 
 impl EbpfMemory for FlatMemory {
     fn atomic(
@@ -277,8 +277,8 @@ impl SmirMemory for SbpfMemoryMapping {
     fn atomic_load(
         &mut self,
         addr: u64,
-        size: crate::smir::ir::types::MemWidth,
-        _order: crate::smir::ir::types::MemoryOrder,
+        size: rax_smir::ir::types::MemWidth,
+        _order: rax_smir::ir::types::MemoryOrder,
     ) -> Result<u64, MemoryError> {
         let mut buf = [0u8; 8];
         let n = size.bytes() as usize;
@@ -290,8 +290,8 @@ impl SmirMemory for SbpfMemoryMapping {
         &mut self,
         addr: u64,
         value: u64,
-        size: crate::smir::ir::types::MemWidth,
-        _order: crate::smir::ir::types::MemoryOrder,
+        size: rax_smir::ir::types::MemWidth,
+        _order: rax_smir::ir::types::MemoryOrder,
     ) -> Result<(), MemoryError> {
         let bytes = value.to_le_bytes();
         self.write(addr, &bytes[..size.bytes() as usize])
@@ -300,10 +300,10 @@ impl SmirMemory for SbpfMemoryMapping {
     fn atomic_rmw(
         &mut self,
         addr: u64,
-        op: crate::smir::ir::types::AtomicOp,
+        op: rax_smir::ir::types::AtomicOp,
         operand: u64,
-        size: crate::smir::ir::types::MemWidth,
-        order: crate::smir::ir::types::MemoryOrder,
+        size: rax_smir::ir::types::MemWidth,
+        order: rax_smir::ir::types::MemoryOrder,
     ) -> Result<u64, MemoryError> {
         let old = self.atomic_load(addr, size, order)?;
         let bits = size.bytes() * 8;
@@ -315,19 +315,19 @@ impl SmirMemory for SbpfMemoryMapping {
         let o = operand & mask;
         let old_m = old & mask;
         let new = match op {
-            crate::smir::ir::types::AtomicOp::Add => old_m.wrapping_add(o),
-            crate::smir::ir::types::AtomicOp::Sub => old_m.wrapping_sub(o),
-            crate::smir::ir::types::AtomicOp::And => old_m & o,
-            crate::smir::ir::types::AtomicOp::Or => old_m | o,
-            crate::smir::ir::types::AtomicOp::Xor => old_m ^ o,
-            crate::smir::ir::types::AtomicOp::Swap => o,
-            crate::smir::ir::types::AtomicOp::Neg => 0u64.wrapping_sub(old_m),
-            crate::smir::ir::types::AtomicOp::Nand => !(old_m & o),
-            crate::smir::ir::types::AtomicOp::Umin => old_m.min(o),
-            crate::smir::ir::types::AtomicOp::Umax => old_m.max(o),
-            crate::smir::ir::types::AtomicOp::Min | crate::smir::ir::types::AtomicOp::Max => {
+            rax_smir::ir::types::AtomicOp::Add => old_m.wrapping_add(o),
+            rax_smir::ir::types::AtomicOp::Sub => old_m.wrapping_sub(o),
+            rax_smir::ir::types::AtomicOp::And => old_m & o,
+            rax_smir::ir::types::AtomicOp::Or => old_m | o,
+            rax_smir::ir::types::AtomicOp::Xor => old_m ^ o,
+            rax_smir::ir::types::AtomicOp::Swap => o,
+            rax_smir::ir::types::AtomicOp::Neg => 0u64.wrapping_sub(old_m),
+            rax_smir::ir::types::AtomicOp::Nand => !(old_m & o),
+            rax_smir::ir::types::AtomicOp::Umin => old_m.min(o),
+            rax_smir::ir::types::AtomicOp::Umax => old_m.max(o),
+            rax_smir::ir::types::AtomicOp::Min | rax_smir::ir::types::AtomicOp::Max => {
                 let signed = |v: u64| ((v << (64 - bits)) as i64) >> (64 - bits);
-                if op == crate::smir::ir::types::AtomicOp::Min {
+                if op == rax_smir::ir::types::AtomicOp::Min {
                     signed(old_m).min(signed(o)) as u64
                 } else {
                     signed(old_m).max(signed(o)) as u64
@@ -343,9 +343,9 @@ impl SmirMemory for SbpfMemoryMapping {
         addr: u64,
         expected: u64,
         new: u64,
-        size: crate::smir::ir::types::MemWidth,
-        success_order: crate::smir::ir::types::MemoryOrder,
-        _failure_order: crate::smir::ir::types::MemoryOrder,
+        size: rax_smir::ir::types::MemWidth,
+        success_order: rax_smir::ir::types::MemoryOrder,
+        _failure_order: rax_smir::ir::types::MemoryOrder,
     ) -> Result<(u64, bool), MemoryError> {
         let old = self.atomic_load(addr, size, success_order)?;
         let bits = size.bytes() * 8;
@@ -367,29 +367,24 @@ impl SmirMemory for SbpfMemoryMapping {
     fn load_exclusive(
         &mut self,
         addr: u64,
-        size: crate::smir::ir::types::MemWidth,
+        size: rax_smir::ir::types::MemWidth,
     ) -> Result<u64, MemoryError> {
-        self.atomic_load(addr, size, crate::smir::ir::types::MemoryOrder::Acquire)
+        self.atomic_load(addr, size, rax_smir::ir::types::MemoryOrder::Acquire)
     }
 
     fn store_exclusive(
         &mut self,
         addr: u64,
         value: u64,
-        size: crate::smir::ir::types::MemWidth,
+        size: rax_smir::ir::types::MemWidth,
     ) -> Result<bool, MemoryError> {
-        self.atomic_store(
-            addr,
-            value,
-            size,
-            crate::smir::ir::types::MemoryOrder::Release,
-        )?;
+        self.atomic_store(addr, value, size, rax_smir::ir::types::MemoryOrder::Release)?;
         Ok(true)
     }
 
     fn clear_exclusive(&mut self) {}
 
-    fn fence(&mut self, _kind: crate::smir::ir::types::FenceKind) {}
+    fn fence(&mut self, _kind: rax_smir::ir::types::FenceKind) {}
 
     fn probe(&self, addr: u64, size: usize, write: bool) -> Result<(), MemoryError> {
         for region in &self.regions {
@@ -404,7 +399,7 @@ impl SmirMemory for SbpfMemoryMapping {
     }
 }
 
-impl crate::smir::lift::MemoryReader for SbpfMemoryMapping {
+impl rax_smir::lift::MemoryReader for SbpfMemoryMapping {
     fn read(&self, addr: u64, size: usize) -> Result<Vec<u8>, MemoryError> {
         self.executable_slice(addr, size)
             .map(|s| s.to_vec())

@@ -2,14 +2,11 @@
 //!
 //! This module defines the memory trait for SMIR execution and related types.
 
-use crate::smir::ir::types::*;
+use crate::ir::types::*;
 
-#[path = "endian_atomic.rs"]
 mod endian_atomic;
-#[path = "packet_memory.rs"]
 mod packet_memory;
 pub use packet_memory::{PacketCommitError, PacketReservation, PacketReservations, PacketWrite};
-#[path = "shared_ram.rs"]
 mod shared_ram;
 pub use shared_ram::SharedRamSmirMemory;
 
@@ -135,7 +132,7 @@ pub trait SmirMemory: Send {
     fn aarch64_instruction_guarded(
         &mut self,
         _pc: u64,
-        _state: &crate::smir::ir::context::Aarch64RegState,
+        _state: &crate::ir::context::Aarch64RegState,
     ) -> Option<Result<bool, rax_model_arm::common::cpu::ArmError>> {
         None
     }
@@ -147,7 +144,7 @@ pub trait SmirMemory: Send {
     fn aarch64_load64(
         &mut self,
         _address: u64,
-        _state: &crate::smir::ir::context::Aarch64RegState,
+        _state: &crate::ir::context::Aarch64RegState,
     ) -> Option<Result<u64, rax_model_arm::common::cpu::ArmError>> {
         None
     }

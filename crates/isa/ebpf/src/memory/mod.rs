@@ -7,6 +7,9 @@ use vm_memory::GuestMemoryMmap;
 
 mod atomic;
 
+#[cfg(feature = "smir")]
+pub mod smir;
+
 #[cfg(test)]
 mod tests;
 

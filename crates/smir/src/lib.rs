@@ -2,4 +2,5 @@
 
 pub mod hash;
 pub mod ir;
+pub mod lift;
 pub mod optimize;

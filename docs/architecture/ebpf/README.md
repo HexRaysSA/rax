@@ -30,7 +30,7 @@ The exported state (`EbpfRegisters` / `EbpfCpuState`) consists of:
 - bounded internal call stack for BPF-to-BPF / SBPF internal calls;
 - compute-unit / instruction-meter budget.
 
-For Solana workloads, [`SbpfMemoryMapping`](../../../src/isa/ebpf/memory/mod.rs) models the 4 GiB segmented virtual address layout:
+For Solana workloads, [`SbpfMemoryMapping`](../../../crates/isa/ebpf/src/memory/smir/mod.rs) models the 4 GiB segmented virtual address layout:
 
 | Segment | Base address | Access |
 |---|---|---|

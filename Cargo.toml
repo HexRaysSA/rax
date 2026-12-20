@@ -375,7 +375,7 @@ all = "allow"
 rax-contracts.workspace = true
 rax-core = { workspace = true, features = ["cli"] }
 rax-devices.workspace = true
-rax-isa-ebpf.workspace = true
+rax-isa-ebpf = { workspace = true, features = ["smir"] }
 rax-memory.workspace = true
 rax-model-arm = { workspace = true, features = ["cli"] }
 rax-model-ebpf.workspace = true

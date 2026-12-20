@@ -43,8 +43,9 @@ The [eBPF model](../../crates/isa/ebpf/model/src/lib.rs) supplies instruction
 decoding, disassembly, verifier rules, faults, platform bindings and call
 semantics to both the [interpreter](../../crates/isa/ebpf/src/lib.rs) and
 SMIR. It depends only on `rax-state`. The interpreter adds shared RAM
-access without importing SMIR or the VM. The root package adapts it to
-`VCpu`, flat SMIR memory and segmented SBPF memory.
+access. Its `smir` feature implements `EbpfMemory` for flat SMIR memory
+and adds the segmented SBPF mapping. The root enables this feature and
+provides the `VCpu` adapter.
 
 The [Hexagon model](../../crates/isa/hexagon/model/src/lib.rs) supplies packet
 rules, instruction decoding, floating point, HVX helpers, clocks and the
@@ -67,6 +68,10 @@ Both libraries use the name `rax`. The SDK imports the engine as `rax_engine`.
 [`rax-smir`](../../crates/smir/src/lib.rs) owns functions, blocks, operations,
 operands, flags, call targets and traps. The builder retains the original x86
 instruction bytes for replay classification and retirement checks.
+The [memory interface](../../crates/smir/src/ir/memory/) supports flat and
+shared RAM. The [lifting interface](../../crates/smir/src/lift/) reads executable
+bytes separately from data accesses. The root binds the execution context
+to the shared Hexagon core and imports the other register files from SMIR.
 Its [optimizer](../../crates/smir/src/optimize/) uses the IR directly. Tests that
 also require lifting or execution stay in the root package. The lifters,
 optimizer and execution engines share

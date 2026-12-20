@@ -1,8 +1,8 @@
 //! Direct CPU atomic transactions on private SMIR memory.
 
 use super::{AtomicKind, EbpfMemFault, EbpfMemWidth};
-use crate::smir::ir::memory::SmirMemory;
-use crate::smir::ir::types::{AtomicOp, Endian, MemWidth, MemoryOrder};
+use rax_smir::ir::memory::SmirMemory;
+use rax_smir::ir::types::{AtomicOp, Endian, MemWidth, MemoryOrder};
 
 pub(super) fn private_memory(
     memory: &mut dyn SmirMemory,

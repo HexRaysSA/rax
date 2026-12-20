@@ -1377,6 +1377,7 @@ version = "0.1.0"
 dependencies = [
  "rax-memory",
  "rax-model-ebpf",
+ "rax-smir",
  "rax-state",
  "vm-memory",
 ]
@@ -1445,11 +1446,14 @@ name = "rax-smir"
 version = "0.1.0"
 dependencies = [
  "rax-core",
+ "rax-memory",
  "rax-model-arm",
  "rax-model-ebpf",
  "rax-model-hexagon",
  "rax-model-riscv",
+ "rax-model-x86_64",
  "rax-state",
+ "vm-memory",
 ]
 
 [[package]]

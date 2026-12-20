@@ -3,8 +3,10 @@
 mod arm_instruction;
 mod block;
 mod call;
+pub mod context;
 pub mod flags;
 mod function;
+pub mod memory;
 pub mod ops;
 mod trap;
 pub mod types;

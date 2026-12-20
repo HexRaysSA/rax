@@ -15,14 +15,15 @@
 | `crates/smir/src/ir/{call,trap}.rs` | Call targets, runtime functions and traps. |
 | `crates/smir/src/ir/ops/` | `SmirOp`, `OpKind`, x86 hints, opcode metadata, JIT whitelist, source/destination analysis helpers. |
 | `crates/smir/src/ir/flags.rs` | Lazy flags, materialized flags, RFLAGS/NZCV conversion, condition materialization. |
-| `src/smir/ir/context.rs` | `SmirContext`, architecture register states, virtual register file, exit/debug state. |
-| `src/smir/ir/memory.rs` | `SmirMemory`, `MemoryReader`, flat memory, atomics, exclusive monitor, helper functions. |
+| `src/smir/ir/context.rs` | `SmirContext`, architecture dispatch and Hexagon thread state. |
+| `crates/smir/src/ir/context/` | Register files, virtual values, exit and debug state. |
+| `crates/smir/src/ir/memory/` | `SmirMemory`, `MemoryReader`, flat memory, atomics, exclusive monitor, helper functions. |
 
 ## 3. Lifters
 
 | File | Responsibility |
 |---|---|
-| `lift/mod.rs` | Common trait, lift result, control-flow type, lift context. |
+| `crates/smir/src/lift/mod.rs` | Common trait, lift result, control-flow type, lift context. |
 | `lift/x86_64.rs` | x86-64/APX/VEX/EVEX-aware lifting. |
 | `lift/aarch64.rs` | AArch64 decoder-backed lifting. |
 | `lift/hexagon.rs` | Hexagon packet/HVX/scalar lifting. |

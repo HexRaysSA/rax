@@ -26,7 +26,7 @@ AArch64 and Cortex-M.
 
 For eBPF and SBPF, start with the [instruction model](../crates/isa/ebpf/model/src/lib.rs)
 or [direct CPU](../crates/isa/ebpf/src/cpu.rs). The local `isa/ebpf/` module
-owns SMIR memory integration and compatibility imports. The `VCpu` adapter
+re-exports the CPU and [SMIR memory adapters](../crates/isa/ebpf/src/memory/smir/). The `VCpu` adapter
 lives in [backend/emulator/ebpf.rs](backend/emulator/ebpf.rs).
 
 RISC-V shares its [decoder, scalar and vector operations](../crates/isa/riscv/model/src/lib.rs)
@@ -46,7 +46,7 @@ implementation path:
 | `backend/` | Execution mechanisms and their `VCpu` adapters |
 | `devices/` | Compatibility imports for [device models and buses](../docs/architecture/devices.md) in `rax-devices` |
 | `vm/` | Architecture-neutral VM runtime, memory, snapshots, and vCPU contracts |
-| `smir/` | Execution state, lifting, interpretation, and lowering. [rax-smir](../crates/smir/src/) owns the IR, optimizer and x86 replay metadata. |
+| `smir/` | Execution state, lifting, interpretation, and lowering. [rax-smir](../crates/smir/src/) owns the IR, memory, lifting interfaces, optimizer and x86 replay metadata. |
 | `oracle/` | Static ISA decode/lift oracle output |
 | `user/` | ELF, Mach-O and PE images, guest address spaces, unprivileged CPU adapters and Linux, Darwin and Windows personalities |
 | `debug/` | Interactive debugger protocols |

@@ -1,7 +1,7 @@
 //! eBPF (IETF RFC 9669 / Linux kernel v1–v4) and Solana Bytecode Format
 //! (SBPF V0–V4) instruction set architecture implementation.
 
-pub mod memory;
+pub use rax_isa_ebpf::memory::smir as memory;
 
 pub use crate::backend::emulator::ebpf::EbpfVcpu;
 pub use rax_isa_ebpf::{EbpfCallFrame, EbpfConfig, EbpfCpu, EbpfExit, EbpfRegisters, EbpfTrap};

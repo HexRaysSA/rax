@@ -7,6 +7,20 @@ fn same_type<Legacy: ?Sized + 'static, Canonical: ?Sized + 'static>() {
 }
 
 #[test]
+fn smir_memory_and_lifting_preserve_type_identity() {
+    use rax::smir::ir::{context, memory};
+
+    same_type::<memory::FlatMemory, rax_smir::ir::memory::FlatMemory>();
+    same_type::<dyn memory::SmirMemory, dyn rax_smir::ir::memory::SmirMemory>();
+    same_type::<context::Aarch64RegState, rax_smir::ir::context::Aarch64RegState>();
+    same_type::<rax::smir::lift::LiftContext, rax_smir::lift::LiftContext>();
+
+    fn accepts_guest_memory<T: rax_isa_ebpf::EbpfMemory>() {}
+    accepts_guest_memory::<memory::FlatMemory>();
+    accepts_guest_memory::<rax::isa::ebpf::SbpfMemoryMapping>();
+}
+
+#[test]
 fn optimizer_aliases_accept_the_shared_function_type() {
     use rax_smir::ir::SmirFunction;
     use rax_smir::optimize::{OptLevel, OptStats};

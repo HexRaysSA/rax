@@ -18,7 +18,7 @@ The repository is organized by responsibility, but it also contains generated in
 | `crates/core/` | engine errors, wire codec, synchronization, host time and guest clocks |
 | `crates/state/` | guest register files and snapshot types by ISA family and Arm profile |
 | `crates/isa/arm/model/` | Arm profiles, A64, A32 and Thumb decoding and common memory interfaces |
-| `crates/isa/ebpf/` | direct eBPF/SBPF execution and the shared instruction model under `model/` |
+| `crates/isa/ebpf/` | direct eBPF/SBPF execution, SMIR memory adapters and the shared instruction model under `model/` |
 | `crates/isa/x86_64/model/` | x86-64 flags, system and far transfer rules, packed strings and crypto operations |
 | `crates/memory/` | atomic RAM, code page tracking, reservations and Windows backing allocation |
 | `docs/` | architecture, development, hardware, research, specifications, and this breakout documentation |
@@ -47,7 +47,8 @@ The canonical source responsibility map is maintained in [`src/README.md`](../..
 | `src/backend/` | execution mechanisms and their `VCpu` adapters |
 | `crates/devices/src/` | device models and I/O buses |
 | `src/vm/` | architecture-neutral runtime, memory, snapshots, timing, and vCPU contracts |
-| `crates/smir/src/ir/` | SMIR functions, blocks, operations, instruction boundaries and x86 replay metadata |
+| `crates/smir/src/ir/` | SMIR functions, blocks, operations, register files, memory interfaces, instruction boundaries and x86 replay metadata |
+| `crates/smir/src/lift/` | Shared lifting interfaces and builder state |
 | `crates/smir/src/optimize/` | Control flow, liveness, optimization passes and tests |
 | `src/smir/` | execution state, lifting, interpretation, native lowering, and JIT runtime |
 | `src/oracle/` | static ISA decode/lift oracle output |

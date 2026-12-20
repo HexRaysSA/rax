@@ -8,8 +8,12 @@ license = "MIT"
 publish = false
 include = ["/src/**/*.rs", "/Cargo.toml"]
 
+[features]
+smir = ["dep:rax-smir"]
+
 [dependencies]
 rax-memory.workspace = true
 rax-model-ebpf.workspace = true
+rax-smir = { workspace = true, optional = true }
 rax-state.workspace = true
 vm-memory.workspace = true

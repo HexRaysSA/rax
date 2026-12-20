@@ -1,7 +1,7 @@
 //! Backend contract for publishing an already validated packet write set.
 
 use super::{FlatMemory, MemoryError, SmirMemory};
-use crate::smir::ir::types::GuestAddr;
+use crate::ir::types::GuestAddr;
 
 #[derive(Clone, Debug)]
 pub struct PacketWrite {
@@ -61,14 +61,14 @@ pub struct PacketReservations {
 }
 
 impl PacketReservations {
-    pub(crate) fn reserve(&mut self, addr: GuestAddr, size: usize) -> PacketReservation {
+    pub fn reserve(&mut self, addr: GuestAddr, size: usize) -> PacketReservation {
         self.active.retain(|entry| entry.strong_count() != 0);
         let reservation = std::sync::Arc::new(ReservationRange { addr, size });
         self.active.push(std::sync::Arc::downgrade(&reservation));
         PacketReservation(reservation)
     }
 
-    pub(crate) fn holds(&self, witness: &PacketReservation, addr: GuestAddr, size: usize) -> bool {
+    pub fn holds(&self, witness: &PacketReservation, addr: GuestAddr, size: usize) -> bool {
         witness.0.addr == addr
             && witness.0.size == size
             && self
