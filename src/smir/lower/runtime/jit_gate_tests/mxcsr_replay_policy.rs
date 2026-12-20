@@ -919,7 +919,10 @@ fn mxcsr_replay_policy_inventory_accounts_for_all_aggregate_classifier_families(
     // Intentional source-path coupling: adding, moving, or renaming an
     // aggregate family must trigger an explicit policy audit. Unknown bytes
     // still fail closed in production even before this test is updated.
-    let aggregate = classifier_calls(include_str!("../../../ir/x86_native_replay/aggregate.rs"));
+    let aggregate = classifier_calls(include_str!(concat!(
+        env!("CARGO_MANIFEST_DIR"),
+        "/crates/smir/src/ir/x86_native_replay/aggregate.rs"
+    )));
     let policy_source = include_str!("../trampolines/mxcsr_replay_policy.rs");
     let (_, allow_list_source) = policy_source
         .split_once("fn legacy_mask_independent")

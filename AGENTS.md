@@ -259,8 +259,8 @@ and callers before changing an interface.
 | `crates/isa/ebpf/model/` | Shared eBPF/SBPF decode, disassembly, verification, calls and platform bindings |
 | `crates/isa/ebpf/src/` | Direct CPU, arithmetic, shared RAM and the guest memory trait |
 | `src/isa/ebpf/` | Compatibility imports, segmented memory and SMIR adapters |
-| `crates/smir/src/ir/` | Operations, register and flag effects, operand types, calls and traps |
-| `src/smir/ir/` | IR structure, context, native replay and memory contracts |
+| `crates/smir/src/ir/` | Functions, blocks, operations, register and flag effects, instruction boundaries and x86 replay |
+| `src/smir/ir/` | Execution context, memory contracts and cross-component IR tests |
 | `src/smir/lift/` | Per-ISA machine-code-to-SMIR lifting |
 | `src/smir/interpret/` | Canonical SMIR interpretation |
 | `src/smir/optimize/` | Semantics-preserving SMIR transformations |

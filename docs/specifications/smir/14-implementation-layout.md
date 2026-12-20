@@ -9,7 +9,9 @@
 | File | Responsibility |
 |---|---|
 | `crates/smir/src/ir/types.rs` | IDs, source architecture, `VReg`, `ArchReg`, registers, widths, addressing, operands, memory orders, FP/vector/condition types. |
-| `src/smir/ir/mod.rs` | Modules, functions, blocks, phis, terminators and builder. |
+| `crates/smir/src/ir/function.rs` | Modules, functions and builder. |
+| `crates/smir/src/ir/block.rs` | Blocks, phis and terminators. |
+| `crates/smir/src/ir/x86_native_replay/` | Instruction bytes, encoding classifiers and replay spans. |
 | `crates/smir/src/ir/{call,trap}.rs` | Call targets, runtime functions and traps. |
 | `crates/smir/src/ir/ops/` | `SmirOp`, `OpKind`, x86 hints, opcode metadata, JIT whitelist, source/destination analysis helpers. |
 | `crates/smir/src/ir/flags.rs` | Lazy flags, materialized flags, RFLAGS/NZCV conversion, condition materialization. |

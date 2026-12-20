@@ -7,6 +7,19 @@ fn same_type<Legacy: ?Sized + 'static, Canonical: ?Sized + 'static>() {
 }
 
 #[test]
+fn smir_builders_and_replay_keep_their_public_types() {
+    use rax::smir::ir::{
+        FunctionBuilder, SmirBlock, SmirFunction, Terminator, X86InstructionBytes,
+    };
+
+    same_type::<FunctionBuilder, rax_smir::ir::FunctionBuilder>();
+    same_type::<SmirFunction, rax_smir::ir::SmirFunction>();
+    same_type::<SmirBlock, rax_smir::ir::SmirBlock>();
+    same_type::<Terminator, rax_smir::ir::Terminator>();
+    same_type::<X86InstructionBytes, rax_smir::ir::X86InstructionBytes>();
+}
+
+#[test]
 fn smir_operations_keep_their_public_types() {
     same_type::<rax::smir::OpKind, rax_smir::ir::ops::OpKind>();
     same_type::<rax::smir::ir::ops::SmirOp, rax_smir::ir::ops::SmirOp>();

@@ -64,8 +64,9 @@ Both libraries use the name `rax`. The SDK imports the engine as `rax_engine`.
 
 ## Extraction order
 
-[`rax-smir`](../../crates/smir/src/lib.rs) defines operations, operands, flags,
-call targets and traps. The lifters, optimizer and execution engines share
+[`rax-smir`](../../crates/smir/src/lib.rs) owns functions, blocks, operations,
+operands, flags, call targets and traps. The builder retains the original x86
+instruction bytes for replay classification and retirement checks. The lifters, optimizer and execution engines share
 one definition of each operation's register reads and writes. The package
 uses guest models directly and builds without the root CLI or a CPU engine.
 
