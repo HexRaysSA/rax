@@ -324,6 +324,16 @@ instruction bytes without executing them.
 | `exec_mem/windows.rs`, `exec_mem/windows/tests.rs` | `windows.rs`, `windows/tests.rs` |
 | `exec_slab.rs` | `slab.rs` |
 
-`rax::smir::lower::runtime::ExecMem` retains the guest entry points and
+`rax::smir::lower::runtime::ExecMem` retains its public guest entry points and
 owns an `ExecutableMemory` mapping. Test the allocator separately with
 `cargo test -p rax-smir --features jit executable_memory`.
+
+### Hexagon packet lowering
+
+The packet compiler and its tests moved from `src/smir/lower/cross/hexagon/`
+to `crates/smir/src/lower/cross/hexagon/`. The private packet entry point
+moved with the compiler. The shared DECbin tables now live in
+`crates/isa/hexagon/model/src/cabac.rs`.
+
+Run `cargo test -p rax-smir --features jit lower::cross::hexagon` on
+AArch64 or x86-64 to exercise the packet compiler.

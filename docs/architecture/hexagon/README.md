@@ -1239,6 +1239,11 @@ Hexagon bytes → Hexagon decode/semantics
 
 ## Native packet execution
 
+The [packet lowerer](../../../crates/smir/src/lower/cross/hexagon/) compiles
+and invokes native code. The vCPU handles address translation, rollback and
+retirement. Direct execution, SMIR interpretation and both native emitters
+share the [DECbin probability tables](../../../crates/isa/hexagon/model/src/cabac.rs).
+
 With `smir-jit` on x86-64 or AArch64, `HexagonVcpu::run` attempts to
 compile a packet at O2 on its eighth visit. `step_insn` always uses direct
 execution. `step_jit(OptLevel)` requests compilation immediately for one

@@ -1,5 +1,6 @@
 //! Hexagon instruction and packet semantics shared by execution and lifting.
 
+pub mod cabac;
 pub mod clocks;
 pub use clocks::ClockControls as HexagonClockControls;
 pub mod counters;

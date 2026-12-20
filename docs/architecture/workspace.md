@@ -87,7 +87,8 @@ execution still requires an appropriate host and runtime.
 
 The root `smir-jit` feature enables `rax-smir/jit` for executable memory.
 SMIR owns the mapping lifetime and cache maintenance. The root `ExecMem`
-wrapper owns the guest-specific calling conventions.
+wrapper handles guest entry points except for Hexagon. The [packet lowerer](../../crates/smir/src/lower/cross/hexagon/)
+keeps its private frame layout and calling convention together.
 
 The following boundaries guide extraction. See the [source map](../../src/README.md)
 for current locations and the [migration record](../development/repository-migration.md)

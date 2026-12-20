@@ -917,24 +917,6 @@ impl ExecMem {
         self.0.mapping_bounds()
     }
 
-    /// Invoke a single Hexagon packet leaf at offset zero.
-    ///
-    /// # Safety
-    /// The caller must own the output of the current host's Hexagon
-    /// lowerer and supply its entire initialized slot array. No entry
-    /// offsets, guest pointers or runtime call targets are accepted.
-    #[cfg(any(target_arch = "x86_64", target_arch = "aarch64"))]
-    pub(crate) unsafe fn run_hexagon(&self, slots: &mut [u64]) {
-        #[cfg(target_arch = "x86_64")]
-        type Entry = unsafe extern "sysv64" fn(*mut u64);
-        #[cfg(target_arch = "aarch64")]
-        type Entry = unsafe extern "C" fn(*mut u64);
-        // SAFETY: the owner verifies the code and frame as a pair before
-        // mapping. Neither emitter saves the pointer beyond this call.
-        let entry: Entry = unsafe { core::mem::transmute(self.0.as_ptr()) };
-        unsafe { entry(slots.as_mut_ptr()) };
-    }
-
     /// Execute the block at `entry_offset` (the lowerer's `LowerResult.entry_offset`),
     /// marshalling `regs` in and reading the result back out.
     ///
