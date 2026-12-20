@@ -1,6 +1,6 @@
 mod cpu;
-mod semantics;
 
+use rax_isa_hexagon::semantics;
 pub use rax_model_hexagon::{
     HexagonClockControls, HexagonDma, HexagonHardware, HexagonHvm, HexagonHvmCluster,
     HexagonHvmFault, HexagonPrivilege, HexagonThreadState, HexagonTraceEvent,

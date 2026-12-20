@@ -8,6 +8,7 @@ members = [
     "crates/isa/arm/model",
     "crates/isa/ebpf",
     "crates/isa/ebpf/model",
+    "crates/isa/hexagon",
     "crates/isa/hexagon/model",
     "crates/isa/riscv/model",
     "crates/isa/x86_64/model",
@@ -23,6 +24,7 @@ default-members = [
     "crates/isa/arm/model",
     "crates/isa/ebpf",
     "crates/isa/ebpf/model",
+    "crates/isa/hexagon",
     "crates/isa/hexagon/model",
     "crates/isa/riscv/model",
     "crates/isa/x86_64/model",
@@ -48,6 +50,7 @@ rax-contracts = { path = "crates/contracts", default-features = false }
 rax-core = { path = "crates/core", default-features = false }
 rax-devices = { path = "crates/devices", default-features = false }
 rax-isa-ebpf = { path = "crates/isa/ebpf", default-features = false }
+rax-isa-hexagon = { path = "crates/isa/hexagon", default-features = false }
 rax-memory = { path = "crates/memory", default-features = false }
 rax-model-arm = { path = "crates/isa/arm/model", default-features = false }
 rax-model-ebpf = { path = "crates/isa/ebpf/model", default-features = false }
@@ -376,6 +379,7 @@ rax-contracts.workspace = true
 rax-core = { workspace = true, features = ["cli"] }
 rax-devices.workspace = true
 rax-isa-ebpf = { workspace = true, features = ["smir"] }
+rax-isa-hexagon.workspace = true
 rax-memory.workspace = true
 rax-model-arm = { workspace = true, features = ["cli"] }
 rax-model-ebpf.workspace = true

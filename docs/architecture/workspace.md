@@ -49,7 +49,9 @@ provides the `VCpu` adapter.
 
 The [Hexagon model](../../crates/isa/hexagon/model/src/lib.rs) supplies packet
 rules, instruction decoding, floating point, HVX helpers, clocks and the
-Monitor and HVM state used by both execution paths. The root CPU adds the
+Monitor and HVM state used by both execution paths. The [direct instruction handlers](../../crates/isa/hexagon/src/semantics/)
+in `rax-isa-hexagon` depend on the model, register state and shared guest
+configuration. The root CPU adds the
 `HexagonCore::vcpu` constructor around the shared Monitor state. SMIR still
 uses the root core handle for multi-threaded issue.
 

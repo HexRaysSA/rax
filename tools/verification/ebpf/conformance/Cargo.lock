@@ -487,6 +487,7 @@ dependencies = [
  "rax-core",
  "rax-devices",
  "rax-isa-ebpf",
+ "rax-isa-hexagon",
  "rax-memory",
  "rax-model-arm",
  "rax-model-ebpf",
@@ -558,6 +559,15 @@ dependencies = [
  "rax-smir",
  "rax-state",
  "vm-memory",
+]
+
+[[package]]
+name = "rax-isa-hexagon"
+version = "0.1.0"
+dependencies = [
+ "rax-core",
+ "rax-model-hexagon",
+ "rax-state",
 ]
 
 [[package]]

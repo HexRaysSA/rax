@@ -547,6 +547,10 @@ state is published.
 
 ## Packet semantics
 
+The [direct instruction handlers](../../../crates/isa/hexagon/src/semantics/)
+read packet inputs and buffer writes. The [HVX dispatcher](../../../crates/isa/hexagon/src/semantics/hvx/mod.rs)
+selects the vector operation. The vCPU commits the packet.
+
 Hexagon is packetized. Instructions grouped into a packet conceptually observe the packet’s old architectural state and commit their effects at packet completion. Correct implementation therefore requires more than executing encodings one after another.
 
 The packet model includes work for:

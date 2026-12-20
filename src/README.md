@@ -33,7 +33,8 @@ RISC-V shares its [decoder, scalar and vector operations](../crates/isa/riscv/mo
 with SMIR. The [hart](isa/riscv/cpu/mod.rs) owns execution and privileged state.
 
 Hexagon splits [packet and processor models](../crates/isa/hexagon/model/src/lib.rs)
-from [CPU execution](isa/hexagon/cpu.rs). Both the CPU and SMIR consume the
+from [direct instruction handlers](../crates/isa/hexagon/src/semantics/)
+and [packet execution](isa/hexagon/cpu.rs). Both the CPU and SMIR consume the
 model's decoder and packet rules.
 
 The source tree is organized by responsibility rather than by historical
