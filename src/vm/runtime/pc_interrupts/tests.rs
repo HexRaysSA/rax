@@ -1691,3 +1691,22 @@ fn detached_uart_irq_rebinds_the_pic_input_without_replaying_its_edge() {
     }
     assert_eq!(target.pic.lock().unwrap().get_pending_vector(), Some(0x24));
 }
+
+#[test]
+fn retained_pci_irq_sink_does_not_keep_the_vm_alive() {
+    let fixture = Fixture::with_pci(2);
+    let vm = Arc::downgrade(&fixture.vm.vm);
+    let bridge = fixture.vm.pci_devices.as_ref().unwrap().bridge();
+    let sink = bridge.lock().unwrap().irq_sink().unwrap();
+    let kick = fixture.vm.vcpu_kicks[0].clone();
+    let irq = crate::vm::sync::kick_bits::IRQ;
+    kick.take(irq);
+    sink.set_intx(5, true);
+    assert_eq!(kick.take(irq), irq);
+    sink.set_intx(5, false);
+    drop(fixture);
+    assert!(vm.upgrade().is_none());
+    kick.take(irq);
+    sink.set_intx(6, true);
+    assert_eq!(kick.peek() & irq, 0);
+}

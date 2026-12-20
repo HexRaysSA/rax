@@ -128,6 +128,10 @@ log with SHA-256
 
 ## Publication and rollback
 
+The registered memory layout retains the PCI bridge. Its interrupt sink
+takes a weak VM reference and upgrades it for each delivery so the final
+VM owner can release the SDK VM and RAM even when a callback survives.
+
 The VM boundary excludes owner requests, IRQ-queue writes, CPU lifetime changes,
 and mapping changes. Existing VMM device/RAM guards cover controlled writers;
 independent raw aliases still require caller quiescence.
@@ -149,7 +153,9 @@ Guest RFLAGS.TF remains independent of that host capability.
 All scoped CPU captures use one `hv_tsc_clock` anchor. Raw backend restores
 establish the shared TSC epoch at the first attempted SDK entry. A managed VMM
 restore starts both the shared TSC and device clocks at its first scheduling
-turn. Each vCPU uses that shared epoch to install its offset on entry. Rollback
+turn. Parallel execution validates the phase and starts the clock before
+transferring any vCPU to its worker. Each vCPU uses that shared epoch to
+install its offset on entry. Rollback
 restores the destination's original running or pending clock domain. Time spent
 in a failed restore counts toward an already running host-clock relation. TSC
 offset arithmetic wraps modulo `2^64`. The relative-clock APIs are resolved at

@@ -364,7 +364,9 @@ impl Vmm {
 /// PCI INTx/MSI interrupt sink wired to the PC IOAPIC, legacy 8259 PIC,
 /// per-CPU LAPICs, and [`VcpuKick`](crate::vm::sync::VcpuKick) handles.
 pub(super) struct PcPciIrqSink {
-    vm: Arc<dyn Vm>,
+    // Native mappings retain the PCI bridge, which retains this callback.
+    // The callback must not keep the backend and its registered RAM alive.
+    vm: std::sync::Weak<dyn Vm>,
     ioapic: Arc<std::sync::Mutex<crate::devices::ioapic::IoApic>>,
     pic: Arc<std::sync::Mutex<DualPic>>,
     local_apics: Vec<Arc<std::sync::Mutex<LocalApic>>>,
@@ -380,7 +382,7 @@ impl PcPciIrqSink {
         vcpu_kicks: Vec<Arc<crate::vm::sync::VcpuKick>>,
     ) -> Self {
         Self {
-            vm,
+            vm: Arc::downgrade(&vm),
             ioapic,
             pic,
             local_apics,
@@ -391,8 +393,11 @@ impl PcPciIrqSink {
 
 impl crate::devices::pci::PciIrqSink for PcPciIrqSink {
     fn set_intx(&self, irq: u8, asserted: bool) {
-        if self.vm.uses_native_x86_irqchip() {
-            let _ = self.vm.set_irq_line(u32::from(irq), asserted);
+        let Some(vm) = self.vm.upgrade() else {
+            return;
+        };
+        if vm.uses_native_x86_irqchip() {
+            let _ = vm.set_irq_line(u32::from(irq), asserted);
             return;
         }
         let delivered = {
@@ -428,6 +433,9 @@ impl crate::devices::pci::PciIrqSink for PcPciIrqSink {
     }
 
     fn send_msi(&self, addr: u64, data: u32) {
+        let Some(_vm) = self.vm.upgrade() else {
+            return;
+        };
         if (addr & 0xFFF0_0000) != 0xFEE0_0000 {
             return;
         }

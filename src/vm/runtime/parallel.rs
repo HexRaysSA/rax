@@ -613,6 +613,9 @@ impl Vmm {
     /// the calling thread acts as the non-blocking console/timer/lifecycle
     /// coordinator using [`QuiesceBarrier`] for stop-the-world operations.
     pub(super) fn run_parallel(&mut self, console: &mut Console) -> Result<()> {
+        // Match execute_turn before any worker can enter the guest. A
+        // rejected phase must leave every vCPU available for a retry.
+        self.resume_intel_checkpoint_clock()?;
         let count = self.vcpus.len();
         let kicks = self.vcpu_kicks.clone();
         let quiesce = Arc::new(QuiesceBarrier::new());

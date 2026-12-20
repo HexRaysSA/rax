@@ -58,7 +58,7 @@ cargo test --release --test differential case_name -- --exact --nocapture
 | `asm_instructions` | `tests/suites/isa/x86_64/assembly.rs` | x86 assembly/encoding semantics |
 | `ci_actions_pinned` | `tests/suites/tooling/ci_actions_pinned.rs` | CI supply-chain invariant |
 | `diff_fuzz` | `tests/suites/differential/x86_64/fuzz.rs` | randomized x86/KVM/SMIR differential |
-| `differential` | `tests/suites/differential/x86_64/kvm.rs` | x86 KVM differential |
+| `differential` | `tests/suites/differential/x86_64/kvm.rs` | x86 KVM differential. Checks model-specific CPUID, SYSRET SS and zero-count REP results separately. AMD guests run the interpreter only for Intel m16:64 far transfers and long-mode SYSENTER/SYSEXIT. |
 | `ebpf_diff` | `tests/suites/differential/ebpf/main.rs` | eBPF (RFC 9669) and Solana SBPF (V0–V4) reference and `llvm-mc` differential |
 | `ebpf_smir_lift` | `tests/suites/smir/lift/ebpf.rs` | eBPF and Solana SBPF lift/IR interpretation (`O0` and `O2`) |
 | `hexagon_bare_metal` | `tests/suites/machine/hexagon_baremetal/boot.rs` | Hexagon machine boot |

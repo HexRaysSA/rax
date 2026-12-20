@@ -1102,7 +1102,12 @@ fn shl_into_cf_of() {
     let mut r = regs();
     r.rax = 0x4000_0000_0000_0000;
     // 48 D1 E0  shl rax, 1  (1-bit shift defines OF)
-    check("shl1", &with_hlt(vec![0x48, 0xD1, 0xE0]), r);
+    check_flags_masked(
+        "shl1",
+        &with_hlt(vec![0x48, 0xD1, 0xE0]),
+        r,
+        FLAG_MASK & !flags::bits::AF,
+    );
 }
 
 #[test]
@@ -1111,7 +1116,12 @@ fn shl_by_cl() {
     r.rax = 0x1;
     r.rcx = 4;
     // 48 D3 E0  shl rax, cl
-    check("shl_cl", &with_hlt(vec![0x48, 0xD3, 0xE0]), r);
+    check_flags_masked(
+        "shl_cl",
+        &with_hlt(vec![0x48, 0xD3, 0xE0]),
+        r,
+        FLAG_MASK & !flags::bits::AF & !flags::bits::OF,
+    );
 }
 
 #[test]
@@ -1119,7 +1129,12 @@ fn shr_cf() {
     let mut r = regs();
     r.rax = 0x3; // shr by 1 -> CF from bit 0
     // 48 D1 E8  shr rax, 1
-    check("shr1", &with_hlt(vec![0x48, 0xD1, 0xE8]), r);
+    check_flags_masked(
+        "shr1",
+        &with_hlt(vec![0x48, 0xD1, 0xE8]),
+        r,
+        FLAG_MASK & !flags::bits::AF,
+    );
 }
 
 #[test]
@@ -1128,7 +1143,12 @@ fn sar_sign_extend() {
     r.rax = 0x8000_0000_0000_0000;
     r.rcx = 4;
     // 48 D3 F8  sar rax, cl
-    check("sar_cl", &with_hlt(vec![0x48, 0xD3, 0xF8]), r);
+    check_flags_masked(
+        "sar_cl",
+        &with_hlt(vec![0x48, 0xD3, 0xF8]),
+        r,
+        FLAG_MASK & !flags::bits::AF & !flags::bits::OF,
+    );
 }
 
 #[test]
@@ -2800,15 +2820,16 @@ fn shrd_cl() {
 
 #[test]
 fn shld_imm1_defines_of() {
-    // A 1-bit double shift DOES define OF, so compare all status flags.
+    // A 1-bit shift defines OF but leaves AF undefined.
     let mut r = regs();
     r.rax = 0x4000_0000_0000_0000;
     r.rbx = 0x8000_0000_0000_0000;
     // 48 0F A4 D8 01  shld rax, rbx, 1
-    check(
+    check_flags_masked(
         "shld_imm1",
         &with_hlt(vec![0x48, 0x0F, 0xA4, 0xD8, 0x01]),
         r,
+        FLAG_MASK & !flags::bits::AF,
     );
 }
 
@@ -9767,15 +9788,16 @@ fn rcl8_by_cl_wraps_mod9() {
 
 #[test]
 fn shrd_imm1_defines_of() {
-    // A 1-bit SHRD defines OF -> compare all status flags.
+    // A 1-bit shift defines OF but leaves AF undefined.
     let mut r = regs();
     r.rax = 0x0000_0000_0000_0001;
     r.rbx = 0x8000_0000_0000_0000;
     // 48 0F AC D8 01  shrd rax, rbx, 1
-    check(
+    check_flags_masked(
         "shrd_imm1",
         &with_hlt(vec![0x48, 0x0F, 0xAC, 0xD8, 0x01]),
         r,
+        FLAG_MASK & !flags::bits::AF,
     );
 }
 
@@ -14960,12 +14982,24 @@ fn cpuid_extended_limits_and_address_size_booleans() {
 
     let mut r = regs();
     r.rdi = DATA_ADDR;
-    check_mem(
+    let Some((interp, mut kvm)) = run_both(&code, r, zero_scratch()) else {
+        return;
+    };
+    // Leaf 2 cache descriptors can be absent on AMD.
+    assert_eq!(&interp.scratch[..3], &[1, 1, 1]);
+    let descriptors = features::cpuid(2, 0).is_some_and(|e| e.eax & 0xff != 0);
+    assert_eq!(kvm.scratch[0], u8::from(descriptors));
+    kvm.scratch[0] = interp.scratch[0];
+    assert_match(
         "cpuid_extended_limits_and_address_size_booleans",
         &code,
-        r,
-        zero_scratch(),
-        0,
+        &interp,
+        &kvm,
+        CompareOpts {
+            flag_mask: 0,
+            scratch: true,
+            ..CompareOpts::default()
+        },
     );
 }
 
@@ -15012,12 +15046,34 @@ fn cpuid_xsave_feature_enumeration() {
 
     let mut r = regs();
     r.rdi = DATA_ADDR;
-    check_mem(
+    let Some((interp, mut kvm)) = run_both(&code, r, zero_scratch()) else {
+        return;
+    };
+    // Standard-format component offsets depend on the enumerated CPU.
+    let leaf = |i| features::cpuid(0xd, i).unwrap_or_default();
+    let mut expected = [0u32; 10];
+    expected[0] = leaf(0).eax & 0xe7;
+    expected[1] = leaf(1).eax & 0xf;
+    for (pair, i) in expected[2..].chunks_exact_mut(2).zip([2, 5, 6, 7]) {
+        let e = leaf(i);
+        pair.copy_from_slice(&[e.eax, e.ebx]);
+    }
+    let model = [
+        0xe7u32, 0xf, 0x100, 0x240, 0x40, 0x440, 0x200, 0x480, 0x400, 0x680,
+    ];
+    assert_eq!(interp.scratch[..40], model.map(u32::to_le_bytes).concat());
+    assert_eq!(kvm.scratch[..40], expected.map(u32::to_le_bytes).concat());
+    kvm.scratch[..40].copy_from_slice(&interp.scratch[..40]);
+    assert_match(
         "cpuid_xsave_feature_enumeration",
         &code,
-        r,
-        zero_scratch(),
-        0,
+        &interp,
+        &kvm,
+        CompareOpts {
+            flag_mask: 0,
+            scratch: true,
+            ..CompareOpts::default()
+        },
     );
 }
 
@@ -16027,12 +16083,24 @@ fn sysretq_returns_to_user_and_syscall_reenters_kernel() {
 
     let mut r = regs();
     r.rdi = DATA_ADDR;
-    check_mem(
+    let Some((interp, mut kvm)) = run_both(&code, r, zero_scratch()) else {
+        return;
+    };
+    // SYSRET SS.RPL differs on the AMD runner. Check both selectors
+    // before comparing the rest of the user and kernel snapshots.
+    assert_eq!(&interp.scratch[2..4], &[0x2b, 0]);
+    assert_eq!(kvm.scratch[2], if features::is_amd() { 0x28 } else { 0x2b });
+    kvm.scratch[2] = interp.scratch[2];
+    assert_match(
         "sysretq_user_syscall_roundtrip",
         &code,
-        r,
-        zero_scratch(),
-        0,
+        &interp,
+        &kvm,
+        CompareOpts {
+            flag_mask: 0,
+            scratch: true,
+            ..CompareOpts::default()
+        },
     );
 }
 
@@ -24793,6 +24861,50 @@ fn str_addr32_df_rep_forms() {
     );
 }
 
+// A zero iteration count leaves the high halves intact on AMD. The
+// Intel model clears ECX's upper half and also zero-extends the indices
+// of MOVS/STOS. Check each outcome before comparing all remaining state.
+fn check_zero_rep(label: &str, code: &[u8], init: Registers, scratch: [u8; 64]) {
+    let before = [init.rcx, init.rsi, init.rdi];
+    let Some((interp, mut kvm)) = run_both(code, init, scratch) else {
+        return;
+    };
+    let mut expected = before;
+    expected[0] = 0;
+    if matches!(code[2], 0xa4 | 0xa5) {
+        expected[1] &= 0xffff_ffff;
+    }
+    if matches!(code[2], 0xa4 | 0xa5 | 0xaa | 0xab) {
+        expected[2] &= 0xffff_ffff;
+    }
+    assert_eq!(
+        [interp.regs.rcx, interp.regs.rsi, interp.regs.rdi],
+        expected,
+        "{label}"
+    );
+    if features::is_amd() {
+        assert_eq!(
+            [kvm.regs.rcx, kvm.regs.rsi, kvm.regs.rdi],
+            before,
+            "{label}"
+        );
+        [kvm.regs.rcx, kvm.regs.rsi, kvm.regs.rdi] = expected;
+    }
+    assert_eq!(interp.scratch, scratch);
+    assert!(interp.io_out.is_empty());
+    assert_match(
+        label,
+        code,
+        &interp,
+        &kvm,
+        CompareOpts {
+            scratch: true,
+            io_out: true,
+            ..CompareOpts::default()
+        },
+    );
+}
+
 #[test]
 fn str_addr32_rep_zero_count_forms() {
     fn zero_count_regs() -> Registers {
@@ -24805,109 +24917,99 @@ fn str_addr32_rep_zero_count_forms() {
     }
 
     let s = string_scratch(&[0xA1, 0xB2, 0xC3, 0xD4, 0xE5, 0xF6, 0x07, 0x18]);
-    check_mem(
+    check_zero_rep(
         "rep_movsb_addr32_zero_count",
         &with_hlt(vec![0x67, 0xF3, 0xA4]),
         zero_count_regs(),
         s,
-        FLAG_MASK,
     );
 
     let s = string_scratch(&[0x11, 0x22, 0x33, 0x44, 0x55, 0x66, 0x77, 0x88]);
-    check_mem(
+    check_zero_rep(
         "rep_movsd_addr32_zero_count",
         &with_hlt(vec![0x67, 0xF3, 0xA5]),
         zero_count_regs(),
         s,
-        FLAG_MASK,
     );
 
     let mut r = zero_count_regs();
     r.rax = 0x0102_0304_0506_0708;
-    check_mem(
+    check_zero_rep(
         "rep_stosb_addr32_zero_count",
         &with_hlt(vec![0x67, 0xF3, 0xAA]),
         r,
         zero_scratch(),
-        FLAG_MASK,
     );
 
     let mut r = zero_count_regs();
     r.rax = 0x8877_6655_4433_2211;
-    check_mem(
+    check_zero_rep(
         "rep_stosd_addr32_zero_count",
         &with_hlt(vec![0x67, 0xF3, 0xAB]),
         r,
         zero_scratch(),
-        FLAG_MASK,
     );
 
     let mut r = zero_count_regs();
     r.rax = 0xDEAD_BEEF_DEAD_BEEF;
     let s = string_scratch(&[0x5A, 0x6B, 0x7C, 0x8D]);
-    check_mem(
+    check_zero_rep(
         "rep_lodsb_addr32_zero_count",
         &with_hlt(vec![0x67, 0xF3, 0xAC]),
         r,
         s,
-        FLAG_MASK,
     );
 
     let mut r = zero_count_regs();
     r.rax = 0xCAFE_BABE_CAFE_BABE;
     let s = string_scratch(&[0x21, 0x43, 0x65, 0x87]);
-    check_mem(
+    check_zero_rep(
         "rep_lodsd_addr32_zero_count",
         &with_hlt(vec![0x67, 0xF3, 0xAD]),
         r,
         s,
-        FLAG_MASK,
     );
 
     let mut r = zero_count_regs();
     r.rax = 0x10;
     let mut s = [0u8; 64];
     s[DST_OFF as usize] = 0x20;
-    check_mem(
+    check_zero_rep(
         "repe_scasb_addr32_zero_count",
         &with_hlt(vec![0x67, 0xF3, 0xAE]),
         r,
         s,
-        FLAG_MASK,
     );
 
     let mut r = zero_count_regs();
     r.rax = 0x1122_3344;
     let mut s = [0u8; 64];
     s[DST_OFF as usize..DST_OFF as usize + 4].copy_from_slice(&0x5566_7788u32.to_le_bytes());
-    check_mem(
+    check_zero_rep(
         "repne_scasd_addr32_zero_count",
         &with_hlt(vec![0x67, 0xF2, 0xAF]),
         r,
         s,
-        FLAG_MASK,
     );
 
     let mut s = [0u8; 64];
     s[SRC_OFF as usize] = 0x31;
     s[DST_OFF as usize] = 0x41;
-    check_mem(
+    check_zero_rep(
         "repe_cmpsb_addr32_zero_count",
         &with_hlt(vec![0x67, 0xF3, 0xA6]),
         zero_count_regs(),
         s,
-        FLAG_MASK,
     );
 
     let mut s = [0u8; 64];
     s[SRC_OFF as usize..SRC_OFF as usize + 4].copy_from_slice(&0x0123_4567u32.to_le_bytes());
     s[DST_OFF as usize..DST_OFF as usize + 4].copy_from_slice(&0x89AB_CDEFu32.to_le_bytes());
-    check_mem(
+    check_zero_rep(
         "repne_cmpsd_addr32_zero_count",
         &with_hlt(vec![0x67, 0xF2, 0xA7]),
         zero_count_regs(),
         s,
-        FLAG_MASK,
     );
 }
 
@@ -27163,24 +27265,22 @@ fn io_string_addr32_rep_zero_count_skips_io() {
     r.rdi = 0xFFFF_0000_0000_0000 | DATA_ADDR | 12;
     r.rcx = 0xFFFF_0000_0000_0000;
     r.rdx = 0x1234;
-    check_mem(
+    check_zero_rep(
         "rep_insd_addr32_zero_count",
         &with_hlt(vec![0x67, 0xF3, 0x6D]),
         r,
         io_scratch(),
-        FLAG_MASK,
     );
 
     let mut r = regs();
     r.rsi = 0xFFFF_0000_0000_0000 | DATA_ADDR | 20;
     r.rcx = 0xFFFF_0000_0000_0000;
     r.rdx = 0x1234;
-    check_io_mem(
+    check_zero_rep(
         "rep_outsd_addr32_zero_count",
         &with_hlt(vec![0x67, 0xF3, 0x6F]),
         r,
         io_scratch(),
-        FLAG_MASK,
     );
 }
 
