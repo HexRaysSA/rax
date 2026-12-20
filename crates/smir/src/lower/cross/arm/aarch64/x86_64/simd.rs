@@ -7,19 +7,19 @@
 //! reductions, permutes, shifts, and comparisons route through
 //! `Aarch64GuestRegs::simd_op_fn` using a 64-byte stack `A64SimdOpArgs` block.
 
-use crate::smir::ir::ops::OpKind;
-use crate::smir::ir::types::{
-    ArchReg, ArmReg, DispSize, OpWidth, ShiftOp, SignExtend, SrcOperand, VReg, VecCmpCond,
-    VecElementType, VecWidth,
-};
-use crate::smir::lower::LowerError;
-use crate::smir::lower::cross::aarch64_x86_abi::{
+use crate::abi::aarch64::x86_64::{
     A64SimdOpCode, encode_shift_op, encode_vec_cmp, encode_vec_permute, encode_vec_reduce,
     encode_vec_unary, encode_vlane_op, pack_arm_long, pack_arm_narrow, pack_arm_saturating,
     pack_simd_meta,
 };
-use crate::smir::lower::regalloc::PhysReg;
-use crate::smir::lower::x86_64::{X86Cond, X86Emitter};
+use crate::ir::ops::OpKind;
+use crate::ir::types::{
+    ArchReg, ArmReg, DispSize, OpWidth, ShiftOp, SignExtend, SrcOperand, VReg, VecCmpCond,
+    VecElementType, VecWidth,
+};
+use crate::lower::LowerError;
+use crate::lower::regalloc::PhysReg;
+use crate::lower::x86_64::{X86Cond, X86Emitter};
 
 use super::{A64_SIMD_OP_FN_OFFSET, ACC, ADDR, Aarch64X86_64Lowerer, B0, B3, HI, RHS, STATE};
 
@@ -995,7 +995,7 @@ impl Aarch64X86_64Lowerer {
                 let (arg0, arg1) = pack_arm_saturating(sat);
                 let read_dst = matches!(
                     sat.kind,
-                    crate::smir::ir::ops::ArmSimdSaturatingKind::MixedAccumulate
+                    crate::ir::ops::ArmSimdSaturatingKind::MixedAccumulate
                 );
                 self.emit_simd_helper(
                     guest_pc,
@@ -1039,7 +1039,7 @@ impl Aarch64X86_64Lowerer {
                     });
                 }
                 let (arg0, arg1) = pack_arm_narrow(narrow);
-                let read_dst = narrow.part == crate::smir::ir::ops::ArmSimdPart::UpperHalf;
+                let read_dst = narrow.part == crate::ir::ops::ArmSimdPart::UpperHalf;
                 self.emit_simd_helper(
                     guest_pc,
                     A64SimdOpCode::ArmSimdNarrow,

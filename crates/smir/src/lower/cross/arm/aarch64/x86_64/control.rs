@@ -1,9 +1,9 @@
 //! Terminator and control-flow lowering for `Aarch64X86_64Lowerer`.
 
-use crate::smir::ir::types::{BlockId, OpWidth, VReg};
-use crate::smir::ir::{CallTarget, SmirBlock, Terminator};
-use crate::smir::lower::x86_64::{X86Cond, X86Emitter};
-use crate::smir::lower::{LowerError, RelocKind};
+use crate::ir::types::{BlockId, OpWidth, VReg};
+use crate::ir::{CallTarget, SmirBlock, Terminator};
+use crate::lower::x86_64::{X86Cond, X86Emitter};
+use crate::lower::{LowerError, RelocKind};
 
 use super::{A64_PC_OFFSET, ACC, Aarch64X86_64Lowerer, B0, STATE};
 
@@ -19,12 +19,14 @@ impl Aarch64X86_64Lowerer {
             CallTarget::GuestAddr(addr) => {
                 self.emit_exit_to_guest_addr_with_reason(
                     *addr,
-                    crate::smir::lower::Aarch64GuestRegs::EXIT_REASON_CALL,
+                    crate::abi::aarch64::Aarch64GuestRegs::EXIT_REASON_CALL,
                 );
                 Ok(())
             }
-            CallTarget::Indirect(reg) => self
-                .lower_exit_to_vreg(*reg, crate::smir::lower::Aarch64GuestRegs::EXIT_REASON_CALL),
+            CallTarget::Indirect(reg) => self.lower_exit_to_vreg(
+                *reg,
+                crate::abi::aarch64::Aarch64GuestRegs::EXIT_REASON_CALL,
+            ),
             other => Err(LowerError::UnsupportedOp {
                 op: format!("AArch64 state-backed call target {other:?}"),
             }),
@@ -115,7 +117,7 @@ impl Aarch64X86_64Lowerer {
             Terminator::IndirectBranch { target, .. } => {
                 self.lower_exit_to_vreg(
                     *target,
-                    crate::smir::lower::Aarch64GuestRegs::EXIT_REASON_INDIRECT,
+                    crate::abi::aarch64::Aarch64GuestRegs::EXIT_REASON_INDIRECT,
                 )?;
             }
             Terminator::IndirectBranchMem { .. } => {

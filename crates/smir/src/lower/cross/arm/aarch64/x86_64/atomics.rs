@@ -1,11 +1,11 @@
 //! Atomic memory lowering (`AtomicLoad`, `AtomicStore`, `AtomicRmw`, `Cas`, `CasPair`)
 //! for `Aarch64X86_64Lowerer`.
 
-use crate::smir::ir::types::{Address, AtomicOp, MemWidth, MemoryOrder, OpWidth, VReg};
-use crate::smir::lower::LowerError;
-use crate::smir::lower::cross::aarch64_x86_abi::{encode_atomic_op, encode_memory_order};
-use crate::smir::lower::regalloc::PhysReg;
-use crate::smir::lower::x86_64::{X86Cond, X86Emitter};
+use crate::abi::aarch64::x86_64::{encode_atomic_op, encode_memory_order};
+use crate::ir::types::{Address, AtomicOp, MemWidth, MemoryOrder, OpWidth, VReg};
+use crate::lower::LowerError;
+use crate::lower::regalloc::PhysReg;
+use crate::lower::x86_64::{X86Cond, X86Emitter};
 
 use super::{
     A64_ATOMIC_RMW_FN_OFFSET, A64_CAS_FN_OFFSET, A64_CAS_PAIR_FN_OFFSET, ACC, ADDR,

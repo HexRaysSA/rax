@@ -4,6 +4,7 @@ mod arithmetic;
 mod control;
 mod encoding;
 mod extensions;
+pub mod helper_abi;
 mod moves;
 mod shifts;
 mod vector;

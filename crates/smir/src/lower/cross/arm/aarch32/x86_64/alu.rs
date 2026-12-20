@@ -1,11 +1,11 @@
 //! W32 scalar ALU, partial-NZCV flag updates, bitfield, multiply/divide, and
 //! condition-evaluation lowering for `Aarch32X86_64Lowerer`.
 
-use crate::smir::ir::flags::{FlagSet, FlagUpdate};
-use crate::smir::ir::types::{Condition, OpWidth, ShiftOp, SrcOperand, VReg};
-use crate::smir::lower::LowerError;
-use crate::smir::lower::regalloc::PhysReg;
-use crate::smir::lower::x86_64::{X86Cond, X86Emitter};
+use crate::ir::flags::FlagUpdate;
+use crate::ir::types::{Condition, OpWidth, ShiftOp, SrcOperand, VReg};
+use crate::lower::LowerError;
+use crate::lower::regalloc::PhysReg;
+use crate::lower::x86_64::{X86Cond, X86Emitter};
 
 use super::{A64_NZCV_OFFSET, ACC, Aarch32X86_64Lowerer, B0, B1, B2, B3, HI, RHS, STATE};
 

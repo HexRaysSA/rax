@@ -2,7 +2,7 @@
 
 pub mod aarch32_guest_to_x86_64_host;
 pub mod aarch64_guest_to_x86_64_host;
-pub mod aarch64_x86_abi;
+pub use rax_smir::abi::aarch64::x86_64 as aarch64_x86_abi;
 pub use rax_smir::abi::riscv::helpers as riscv_x86_64_abi;
 #[cfg(all(
     feature = "smir-jit",

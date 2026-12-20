@@ -1,5 +1,7 @@
 //! Stable-prefix AArch64 native register-state ABI.
 
+pub mod x86_64;
+
 /// Descriptor for one single-instruction block lowered through
 /// `Aarch64GuestRegs::insn_fallback_fn(state, guest_pc, next_pc, alt_pc, has_alt)`.
 ///

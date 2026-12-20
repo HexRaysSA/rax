@@ -4,14 +4,13 @@
 //! `FPCR` rounding/FZ/DN/AHP, AArch64 NaN propagation, saturating `FpToInt`,
 //! and cumulative `FPSR` bits are exact without mutating host MXCSR.
 
-use crate::smir::ir::ops::OpKind;
-use crate::smir::ir::types::{FpPrecision, OpWidth, VReg};
-use crate::smir::lower::LowerError;
-use crate::smir::lower::cross::aarch64_x86_abi::{
+use crate::abi::aarch64::x86_64::{
     A64FpOpCode, encode_fp_precision, encode_int_width, encode_round_mode, pack_fp_desc,
 };
-use crate::smir::lower::regalloc::PhysReg;
-use crate::smir::lower::x86_64::{X86Cond, X86Emitter};
+use crate::ir::ops::OpKind;
+use crate::ir::types::{FpPrecision, OpWidth, VReg};
+use crate::lower::LowerError;
+use crate::lower::x86_64::{X86Cond, X86Emitter};
 
 use super::{A64_FP_OP_FN_OFFSET, ACC, ADDR, Aarch64X86_64Lowerer, B0, B3, HI, RHS, STATE};
 

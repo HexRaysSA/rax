@@ -87,6 +87,10 @@ code buffers, relocations, register allocation and the [x86-64 emitter](../../cr
 build without a host JIT. The emitter produces bytes on any host. Native
 execution still requires an appropriate host and runtime.
 
+The [Arm guest lowerers](../../crates/smir/src/lower/cross/arm/) share
+the x86-64 emitter and native callback conventions with the root backend.
+The AArch64 helper descriptors live under `abi/aarch64/x86_64.rs`.
+
 Both [RISC-V lowerers](../../crates/smir/src/lower/cross/riscv/) are available
 without JIT execution. Each emitter takes its field offsets from the
 [shared register file](../../crates/smir/src/abi/riscv/registers.rs).

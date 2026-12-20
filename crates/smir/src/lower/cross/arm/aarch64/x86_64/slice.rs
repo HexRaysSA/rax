@@ -1,24 +1,24 @@
 //! Instruction budgeting and VM boundary checks for the private slice ABI.
 
 use super::*;
-use crate::smir::ir::types::{Condition, DispSize};
+use crate::ir::types::{Condition, DispSize};
 use std::mem::offset_of;
 
 #[repr(C)]
-pub(crate) struct Aarch64NativeSlice {
+pub struct Aarch64NativeSlice {
     // Existing memory helpers receive a pointer to this field and use its
     // unchanged layout. Only slice-specific generated code reads the rest.
-    pub(crate) regs: Aarch64GuestRegs,
-    pub(crate) remaining: u64,
-    pub(crate) guard: Option<unsafe extern "sysv64" fn(*mut Self, u64, u32) -> u64>,
-    pub(crate) guard_context: *mut (),
+    pub regs: Aarch64GuestRegs,
+    pub remaining: u64,
+    pub guard: Option<unsafe extern "sysv64" fn(*mut Self, u64, u32) -> u64>,
+    pub guard_context: *mut (),
 }
 
 const REMAINING: i32 = offset_of!(Aarch64NativeSlice, remaining) as i32;
 const GUARD: i32 = offset_of!(Aarch64NativeSlice, guard) as i32;
 
 impl Aarch64X86_64Lowerer {
-    pub(crate) fn set_native_slice(&mut self, words: HashMap<BlockId, u32>, guarded: bool) {
+    pub fn set_native_slice(&mut self, words: HashMap<BlockId, u32>, guarded: bool) {
         self.slice_words = Some((words, guarded));
     }
 
@@ -124,7 +124,7 @@ impl Aarch64X86_64Lowerer {
                 } else {
                     self.emit_jcc_to_block(block.id, branch, true_target)?;
                     if next != Some(false_target) {
-                        self.emit_jump_to_block(block.id, false_target);
+                        self.emit_jump_to_block(block.id, false_target)?;
                     }
                 }
                 return Ok(());

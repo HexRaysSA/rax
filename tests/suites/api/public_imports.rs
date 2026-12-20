@@ -57,6 +57,18 @@ fn lowerers_and_guest_layouts_keep_their_public_types() {
 }
 
 #[test]
+fn arm_cross_lowerers_preserve_their_public_types() {
+    use rax::smir::lower::cross::{
+        aarch32_guest_to_x86_64_host::Aarch32X86_64Lowerer,
+        aarch64_guest_to_x86_64_host::Aarch64X86_64Lowerer,
+    };
+    use rax_smir::lower::cross::arm::{aarch32, aarch64};
+
+    same_type::<Aarch32X86_64Lowerer, aarch32::x86_64::Aarch32X86_64Lowerer>();
+    same_type::<Aarch64X86_64Lowerer, aarch64::x86_64::Aarch64X86_64Lowerer>();
+}
+
+#[test]
 fn riscv_cross_lowerers_preserve_their_public_types() {
     use rax::smir::lower::cross::{
         riscv_guest_to_aarch64_host::RiscVAarch64Lowerer,

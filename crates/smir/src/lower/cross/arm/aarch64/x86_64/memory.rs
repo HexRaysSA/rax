@@ -1,11 +1,9 @@
 //! Fault-checked scalar and vector memory lowering for `Aarch64X86_64Lowerer`.
 
-use crate::smir::ir::types::{
-    Address, ArchReg, ArmReg, MemWidth, OpWidth, SignExtend, VReg, VecWidth,
-};
-use crate::smir::lower::LowerError;
-use crate::smir::lower::regalloc::PhysReg;
-use crate::smir::lower::x86_64::{X86Cond, X86Emitter};
+use crate::ir::types::{Address, ArchReg, ArmReg, MemWidth, OpWidth, SignExtend, VReg, VecWidth};
+use crate::lower::LowerError;
+use crate::lower::regalloc::PhysReg;
+use crate::lower::x86_64::{X86Cond, X86Emitter};
 
 use super::{
     A64_CLEAR_EXCL_FN_OFFSET, A64_CTX_OFFSET, A64_EXCLUSIVE_ADDR_OFFSET, A64_EXCLUSIVE_SIZE_OFFSET,
@@ -38,11 +36,7 @@ impl Aarch64X86_64Lowerer {
         e.emit_sub_ri(PhysReg::Rsp, 8, OpWidth::W64);
         e.emit_mov_rm(STATE, STATE, A64_CTX_OFFSET, OpWidth::W64);
         drop(e);
-        crate::smir::lower::x86_64::helper_abi::emit_host_c_call(
-            &mut self.code,
-            target,
-            returns_pair,
-        );
+        crate::lower::x86_64::helper_abi::emit_host_c_call(&mut self.code, target, returns_pair);
         let mut e = X86Emitter::new(&mut self.code);
         e.emit_add_ri(PhysReg::Rsp, 8, OpWidth::W64);
         e.emit_pop(STATE);
@@ -55,11 +49,7 @@ impl Aarch64X86_64Lowerer {
         e.emit_push(STATE);
         e.emit_sub_ri(PhysReg::Rsp, 8, OpWidth::W64);
         drop(e);
-        crate::smir::lower::x86_64::helper_abi::emit_host_c_call(
-            &mut self.code,
-            target,
-            returns_pair,
-        );
+        crate::lower::x86_64::helper_abi::emit_host_c_call(&mut self.code, target, returns_pair);
         let mut e = X86Emitter::new(&mut self.code);
         e.emit_add_ri(PhysReg::Rsp, 8, OpWidth::W64);
         e.emit_pop(STATE);

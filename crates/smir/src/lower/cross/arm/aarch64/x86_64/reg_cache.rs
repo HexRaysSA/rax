@@ -21,10 +21,10 @@
 
 use std::collections::HashMap;
 
-use crate::smir::ir::types::{ArchReg, ArmReg, OpWidth, VReg};
-use crate::smir::ir::{SmirFunction, Terminator};
-use crate::smir::lower::regalloc::PhysReg;
-use crate::smir::lower::x86_64::X86Emitter;
+use crate::ir::types::{ArchReg, ArmReg, OpWidth, VReg};
+use crate::ir::{SmirFunction, Terminator};
+use crate::lower::regalloc::PhysReg;
+use crate::lower::x86_64::X86Emitter;
 
 use super::{A64_SP_OFFSET, A64_X0_OFFSET, Aarch64X86_64Lowerer, STATE};
 

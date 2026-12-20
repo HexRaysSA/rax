@@ -1,7 +1,7 @@
 //! Guest-register state offsets and scalar/vector register transfers.
 
 use super::*;
-use crate::smir::ir::types::DispSize;
+use crate::ir::types::DispSize;
 
 impl Aarch64X86_64Lowerer {
     pub(super) fn arm_offset(reg: ArmReg) -> Result<i32, LowerError> {

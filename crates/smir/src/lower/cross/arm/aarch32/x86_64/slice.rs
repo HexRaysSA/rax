@@ -3,30 +3,31 @@
 use std::collections::HashMap;
 use std::mem::offset_of;
 
-use crate::smir::ir::types::{BlockId, Condition, DispSize, OpWidth};
-use crate::smir::lower::x86_64::{X86Cond, X86Emitter};
-use crate::smir::lower::{Aarch64GuestRegs, LowerError};
+use crate::abi::aarch64::Aarch64GuestRegs;
+use crate::ir::types::{BlockId, Condition, DispSize, OpWidth};
+use crate::lower::LowerError;
+use crate::lower::x86_64::{X86Cond, X86Emitter};
 
 use super::{ACC, Aarch32X86_64Lowerer, STATE};
 
 #[repr(C)]
-pub(crate) struct Aarch32NativeSlice {
-    pub(crate) regs: Aarch64GuestRegs,
-    pub(crate) remaining: u32,
-    pub(crate) last_size: u32,
+pub struct Aarch32NativeSlice {
+    pub regs: Aarch64GuestRegs,
+    pub remaining: u32,
+    pub last_size: u32,
 }
 
 const REMAINING: i32 = offset_of!(Aarch32NativeSlice, remaining) as i32;
 const LAST_SIZE: i32 = offset_of!(Aarch32NativeSlice, last_size) as i32;
 
 #[derive(Clone, Copy)]
-pub(crate) struct Instruction {
-    pub(crate) size: u8,
-    pub(crate) predicate: Option<Condition>,
+pub struct Instruction {
+    pub size: u8,
+    pub predicate: Option<Condition>,
 }
 
 impl Aarch32X86_64Lowerer {
-    pub(crate) fn set_slice_instructions(&mut self, instructions: HashMap<BlockId, Instruction>) {
+    pub fn set_slice_instructions(&mut self, instructions: HashMap<BlockId, Instruction>) {
         self.slice_instructions = instructions;
     }
 

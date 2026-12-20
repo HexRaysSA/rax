@@ -3,11 +3,11 @@
 //! `simd_op_fn`). Kept unconditional so lowering builds with
 //! `--no-default-features`.
 
-use crate::smir::ir::ops::{
+use crate::ir::ops::{
     ArmSimdLongKind, ArmSimdLongOp, ArmSimdNarrowKind, ArmSimdNarrowMode, ArmSimdNarrowOp,
     ArmSimdPart, ArmSimdSaturatingForm, ArmSimdSaturatingKind, ArmSimdSaturatingOp,
 };
-use crate::smir::ir::types::{
+use crate::ir::types::{
     AtomicOp, FpPrecision, FpRoundMode, MemoryOrder, OpWidth, ShiftOp, VLaneOp, VecCmpCond,
     VecElementType, VecPermuteKind, VecReduceOp, VecUnaryOp, VecWidth,
 };

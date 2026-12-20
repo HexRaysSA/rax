@@ -18,7 +18,7 @@ of the same files under their pre-reorganization names.
 | Lowering framework | Implemented in `crates/smir/src/lower/common.rs`; lowerers emit machine-code bytes/words and return `LowerResult`. |
 | x86-64 native backend | Implemented in `lower/x86_64/mod.rs`; used by the hot-block JIT path. |
 | AArch64 native backend | Implemented in `lower/aarch64/mod.rs` and runtime trampoline support exists in `lower/runtime.rs`. Exact coverage is source-defined. |
-| AArch64 guest to x86-64 host | Implemented as a state-backed scalar lowerer in `lower/cross/aarch64_guest_to_x86_64_host.rs`. |
+| AArch64 guest to x86-64 host | State-backed lowering in `crates/smir/src/lower/cross/arm/aarch64/x86_64/`. |
 | AVX10 lowering | Implemented as a specialized EVEX/AVX10 lowering component in `lower/x86_64/avx10.rs`. |
 | Native runtime | Implemented in `lower/runtime.rs`; x86-64 and AArch64 host trampolines plus W^X / MAP_JIT executable memory handling. |
 | JIT feature | `smir-jit` is a default Cargo feature. |

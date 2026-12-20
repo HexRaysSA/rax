@@ -1,6 +1,7 @@
-use super::*;
+use super::{PhysReg, emit_host_c_call};
 use crate::smir::lower::CodeBuffer;
 use crate::smir::lower::runtime::ExecMem;
+use crate::smir::lower::x86_64::X86Emitter;
 
 #[repr(C)]
 #[derive(Debug, PartialEq, Eq)]

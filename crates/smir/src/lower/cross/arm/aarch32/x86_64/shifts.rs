@@ -3,13 +3,13 @@
 //! - `ArmRegShift` (`count = amount & 0xFF`, `count == 0` preserves C, `c == 32`/`c > 32`)
 //! - `ArmDpRegShift` (all 16 A32 data-processing register-shifted-register opcodes)
 
-use crate::smir::ir::flags::FlagUpdate;
-use crate::smir::ir::ops::ArmDpRegShiftKind;
-use crate::smir::ir::types::{OpWidth, ShiftOp, SrcOperand, VReg};
-use crate::smir::lower::LowerError;
-use crate::smir::lower::x86_64::{X86Cond, X86Emitter};
+use crate::ir::flags::FlagUpdate;
+use crate::ir::ops::ArmDpRegShiftKind;
+use crate::ir::types::{OpWidth, ShiftOp, SrcOperand, VReg};
+use crate::lower::LowerError;
+use crate::lower::x86_64::{X86Cond, X86Emitter};
 
-use super::{A64_NZCV_OFFSET, ACC, ADDR, Aarch32X86_64Lowerer, B0, B1, B2, B3, HI, RHS, STATE};
+use super::{A64_NZCV_OFFSET, ACC, ADDR, Aarch32X86_64Lowerer, B3, HI, RHS, STATE};
 
 impl Aarch32X86_64Lowerer {
     /// Lower immediate `Shl`/`Shr`/`Sar`/`Ror` with exact AArch32/Thumb carry rules.

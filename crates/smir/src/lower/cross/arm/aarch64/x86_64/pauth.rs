@@ -1,7 +1,7 @@
 //! SysV calls into the same full guest-state helper used by the AArch64 host.
 
 use super::*;
-use crate::smir::lower::Aarch64GuestRegs;
+use crate::abi::aarch64::Aarch64GuestRegs;
 
 impl Aarch64X86_64Lowerer {
     /// Enable only with `Aarch64PauthRuntime::run` or an equivalent scoped ABI.

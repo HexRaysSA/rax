@@ -1,9 +1,10 @@
 //! Control-flow and interworking exit lowering for `Aarch32X86_64Lowerer`.
 
-use crate::smir::ir::types::{BlockId, OpWidth};
-use crate::smir::ir::{CallTarget, SmirBlock, Terminator};
-use crate::smir::lower::x86_64::{X86Cond, X86Emitter};
-use crate::smir::lower::{Aarch64GuestRegs, LowerError, RelocKind};
+use crate::abi::aarch64::Aarch64GuestRegs;
+use crate::ir::types::{BlockId, OpWidth};
+use crate::ir::{CallTarget, SmirBlock, Terminator};
+use crate::lower::x86_64::{X86Cond, X86Emitter};
+use crate::lower::{LowerError, RelocKind};
 
 use super::{A64_LOOP_BUDGET_OFFSET, ACC, Aarch32X86_64Lowerer, B0, STATE};
 

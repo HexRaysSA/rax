@@ -12,10 +12,10 @@
 //!   checked MMU helper (`load_fn`/`store_fn`), which translates, accesses, and
 //!   populates the fast TLB entry for subsequent iterations.
 
-use crate::smir::ir::types::{DispSize, OpWidth};
-use crate::smir::lower::regalloc::PhysReg;
-use crate::smir::lower::x86_64::{X86Cond, X86Emitter};
-use crate::smir::lower::{A64_FAST_TLB_MASK, Aarch64GuestRegs, LowerError};
+use crate::abi::aarch64::{A64_FAST_TLB_MASK, Aarch64GuestRegs};
+use crate::ir::types::{DispSize, OpWidth};
+use crate::lower::LowerError;
+use crate::lower::x86_64::{X86Cond, X86Emitter};
 
 use super::{ACC, ADDR, Aarch64X86_64Lowerer, B0, B1, B2, HI, STATE};
 

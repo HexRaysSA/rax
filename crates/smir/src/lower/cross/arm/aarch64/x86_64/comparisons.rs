@@ -1,8 +1,8 @@
 //! Flag-only AArch64 scalar operations on an x86-64 host.
 
-use crate::smir::ir::types::{OpWidth, SrcOperand, VReg};
-use crate::smir::lower::LowerError;
-use crate::smir::lower::x86_64::X86Emitter;
+use crate::ir::types::{OpWidth, SrcOperand, VReg};
+use crate::lower::LowerError;
+use crate::lower::x86_64::X86Emitter;
 
 use super::{ACC, Aarch64X86_64Lowerer, FlagForm, RHS};
 

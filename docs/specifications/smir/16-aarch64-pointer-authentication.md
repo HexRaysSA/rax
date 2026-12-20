@@ -55,7 +55,7 @@ that does not advertise a wider architectural translation capability.
 | SMIR IR/interpreter | Explicit state effects and precise exceptions; shared framing validation and architectural planner | `crates/smir/src/ir/ops/arm_pauth.rs`, `src/smir/interpret/arm_pauth.rs` |
 | Optimizer | Architectural state remains observable at helper/fault boundaries; instruction frames survive optimization | `crates/smir/src/optimize/`, `crates/smir/src/ir/arm_instruction.rs` |
 | AArch64 native | Opt-in scoped helper ABI; guest GPR/NZCV/FP preservation; conditional branches retain retirement markers | `src/smir/lower/aarch64/pauth.rs`, `blocks.rs`, `branch.rs` |
-| x86-64 native | State-backed opt-in helper lowering; cross-checks and supplementary translated execution pass; physical x86-64 execution pending | `src/smir/lower/cross/aarch64_guest_to_x86_64_host/` |
+| x86-64 native | State-backed opt-in helper lowering; cross-checks and supplementary translated execution pass; physical x86-64 execution pending | `crates/smir/src/lower/cross/arm/aarch64/x86_64/` |
 | CPU JIT | Exact one-instruction PAuth regions, dynamic state and code revalidation, precise dispatcher exits | `cpu/pauth_jit.rs`, `cpu/pauth_user_jit.rs` |
 | Backend/persistence | Complete keyed/system state, banked SPs and execution width; validation precedes mutation | `src/backend/emulator/aarch64.rs`, `src/vm/snapshot.rs` |
 | C/C++ ABI | Additive configuration and key/control registers; strict format-4 contexts and frozen legacy readers | `capi/src/pauth.rs`, `capi/src/context/aarch64.rs`, `capi/include/rax.h` |

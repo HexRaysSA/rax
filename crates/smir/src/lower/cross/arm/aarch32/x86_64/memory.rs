@@ -1,10 +1,10 @@
 //! Modulo-2^32 helper-backed memory lowering (`Load`, `Store`, `LoadPair`,
 //! `StorePair`) for `Aarch32X86_64Lowerer`.
 
-use crate::smir::ir::types::{Address, MemWidth, OpWidth, SignExtend, VReg};
-use crate::smir::lower::LowerError;
-use crate::smir::lower::regalloc::PhysReg;
-use crate::smir::lower::x86_64::{X86Cond, X86Emitter};
+use crate::ir::types::{Address, MemWidth, OpWidth, SignExtend, VReg};
+use crate::lower::LowerError;
+use crate::lower::regalloc::PhysReg;
+use crate::lower::x86_64::{X86Cond, X86Emitter};
 
 use super::{
     A64_CTX_OFFSET, A64_LOAD_FN_OFFSET, A64_READ_TLB_PTR_OFFSET, A64_STORE_FN_OFFSET,
@@ -98,11 +98,7 @@ impl Aarch32X86_64Lowerer {
             e.emit_sub_ri(PhysReg::Rsp, 8, OpWidth::W64);
             e.emit_mov_rm(STATE, STATE, A64_CTX_OFFSET, OpWidth::W64);
         }
-        crate::smir::lower::x86_64::helper_abi::emit_host_c_call(
-            &mut self.code,
-            target,
-            returns_pair,
-        );
+        crate::lower::x86_64::helper_abi::emit_host_c_call(&mut self.code, target, returns_pair);
         {
             let mut e = X86Emitter::new(&mut self.code);
             e.emit_add_ri(PhysReg::Rsp, 8, OpWidth::W64);

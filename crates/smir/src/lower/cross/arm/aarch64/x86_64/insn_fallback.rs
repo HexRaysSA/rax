@@ -3,9 +3,10 @@
 
 use std::collections::HashMap;
 
-use crate::smir::ir::types::{BlockId, OpWidth};
-use crate::smir::lower::x86_64::{X86Cond, X86Emitter};
-use crate::smir::lower::{A64FallbackBlock, Aarch64GuestRegs, LowerError, RelocKind};
+use crate::abi::aarch64::{A64FallbackBlock, Aarch64GuestRegs};
+use crate::ir::types::{BlockId, OpWidth};
+use crate::lower::x86_64::{X86Cond, X86Emitter};
+use crate::lower::{LowerError, RelocKind};
 
 use super::{ACC, ADDR, Aarch64X86_64Lowerer, B0, B3, HI, RHS, STATE};
 

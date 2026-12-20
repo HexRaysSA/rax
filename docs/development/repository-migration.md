@@ -361,6 +361,20 @@ layout checks. Use `--test riscv_smir_aarch64_jit` on AArch64 or
 `--test riscv_smir_x86_jit` on x86-64 with `cargo test -p rax` for
 native execution.
 
+### Arm guest lowering for x86-64
+
+| Former path under `src/smir/lower/` | Current path under `crates/smir/src/` |
+|---|---|
+| `cross/aarch32_guest_to_x86_64_host/` | `lower/cross/arm/aarch32/x86_64/` |
+| `cross/aarch64_guest_to_x86_64_host/` | `lower/cross/arm/aarch64/x86_64/` |
+| `cross/aarch64_x86_abi.rs` | `abi/aarch64/x86_64.rs` |
+| Host call emission in `x86_64/helper_abi.rs` | `lower/x86_64/helper_abi.rs` |
+
+The root modules retain their Rust exports and tests that call the runtime.
+The host callback emitter handles both System V and Windows calling conventions.
+Linux x86-64 builds with JIT support propagate errors from both branch targets
+when lowering an AArch64 instruction slice.
+
 ## Structural checks
 
 Run `python3 -B tools/ci/structure/check.py HEAD^` to compare committed Rust
