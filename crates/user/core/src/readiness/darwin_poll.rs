@@ -69,7 +69,7 @@ pub(super) fn poll(
         entry.events = libc::POLLIN;
     }
     let deadline = (timeout_ms >= 0).then(|| {
-        crate::host::time::Instant::now() + std::time::Duration::from_millis(timeout_ms as u64)
+        rax_core::time::Instant::now() + std::time::Duration::from_millis(timeout_ms as u64)
     });
     let mut remaining = timeout_ms;
     loop {
@@ -134,7 +134,7 @@ pub(super) fn poll(
         // the filter installed for a later EOF; consume data-only events and
         // preserve the caller's remaining timeout instead of returning early.
         if let Some(deadline) = deadline {
-            let now = crate::host::time::Instant::now();
+            let now = rax_core::time::Instant::now();
             if now >= deadline {
                 break;
             }

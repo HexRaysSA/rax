@@ -141,8 +141,8 @@ host port, not a claim that the full Linux personality is available there.
 
 ## Portable readiness levels
 
-Anonymous-object readiness uses `user::readiness::LevelPair`: two independent,
-persistent levels. Unix retains nonblocking, close-on-exec socket-pair directions;
+Anonymous objects use [LevelPair](../../../crates/user/core/src/readiness/mod.rs)
+to track two independent, persistent readiness levels. Unix retains nonblocking, close-on-exec socket-pair directions;
 Windows uses two unnamed, non-inheritable manual-reset events. The object's shared
 atomic lock and flag bits serialize transitions, including across Unix fork. A
 transition failure is explicit and does not commit the corresponding state bit.

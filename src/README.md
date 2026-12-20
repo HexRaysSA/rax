@@ -51,7 +51,7 @@ implementation path:
 | `vm/` | Architecture-neutral VM runtime, memory, snapshots, and vCPU contracts |
 | `smir/` | Execution state, interpretation, host emitters and JIT runtime. [rax-smir](../crates/smir/src/) owns the IR, memory, lifters for all five guest families, optimizer, guest ABI layouts, common lowering code, the x86-64 emitter, [Arm guest lowering for x86-64](../crates/smir/src/lower/cross/arm/), native Hexagon packets and executable memory. |
 | `oracle/` | Static ISA decode/lift oracle output |
-| [rax-user-core](../crates/user/core/src/) | ELF, Mach-O and PE parsing, scheduling, worker tracking, clock, entropy, console and trace services |
+| [rax-user-core](../crates/user/core/src/) | ELF, Mach-O and PE parsing, descriptor readiness, scheduling, worker tracking, clock, entropy, console and trace services |
 | `user/` | Guest address spaces, unprivileged CPU adapters and Linux, Darwin and Windows personalities |
 | `debug/` | Interactive debugger protocols |
 | `observability/` | Tracing and profiling |

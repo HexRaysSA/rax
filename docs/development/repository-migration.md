@@ -380,10 +380,14 @@ when lowering an AArch64 instruction slice.
 | Former path under `src/` | Current path |
 |---|---|
 | `user/image/{elf,macho,pe}/` | `crates/user/core/src/image/{elf,macho,pe}/` |
+| `user/readiness.rs`, `user/readiness/darwin_poll.rs` | `crates/user/core/src/readiness/` with Unix, Windows and unsupported-host modules |
 | `user/clock.rs`, `user/clock/darwin.rs` | `crates/user/core/src/clock/{mod,darwin}.rs` |
 | `user/{console,entropy,sched,trace}.rs` | Same filenames in `crates/user/core/src/` |
 | Worker count and guard in `user/linux/syscall/child/fork_server.rs` | `crates/user/core/src/fork.rs` |
 | `ThreadingMode` in `config/kinds.rs` | `crates/core/src/guest.rs` |
+
+The readiness tests remain in `src/user/readiness.rs` to share the root
+process isolation harness. Run `cargo test -p rax --lib user::readiness::`.
 
 PE tests now live under `image/pe/tests/`. The `audit_tests.rs`,
 `hybrid_tests.rs` and `mapped_tests.rs` files became `audit.rs`, `hybrid.rs`
