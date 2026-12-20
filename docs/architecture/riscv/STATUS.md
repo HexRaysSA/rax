@@ -13,7 +13,7 @@ This document records the state of RISC-V support in rax across two layers:
 
 1. **The interpreter** (`src/isa/riscv/`) — a self-contained, spec-faithful RV64
    software interpreter, differentially verified against `qemu-riscv64`.
-2. **The SMIR lifter and x86-64 cross-JIT** (`src/smir/lift/riscv.rs`,
+2. **The SMIR lifter and x86-64 cross-JIT** (`crates/smir/src/lift/riscv/`,
    `src/smir/lower/cross/riscv_guest_to_x86_64_host.rs`) — translation of
    RISC-V machine code to rax's SMIR and state-backed native x86-64 code.
 
@@ -124,7 +124,7 @@ ops traps because the interpreter still stores FP registers as 64-bit values and
 
 ---
 
-## 2. SMIR lifter (`src/smir/lift/riscv.rs`)
+## 2. SMIR lifter (`crates/smir/src/lift/riscv/`)
 
 `RiscVLifter` (exposed as `rax::smir::RiscVLifter`) translates RISC-V machine code
 to SMIR ops for the hot-block JIT.

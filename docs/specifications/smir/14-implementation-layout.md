@@ -25,9 +25,10 @@
 |---|---|
 | `crates/smir/src/lift/mod.rs` | Common trait, lift result, control-flow type, lift context. |
 | `lift/x86_64.rs` | x86-64/APX/VEX/EVEX-aware lifting. |
-| `lift/aarch64.rs` | AArch64 decoder-backed lifting. |
+| `crates/smir/src/lift/arm/` | AArch64, AArch32 and Thumb lifting. |
+| `crates/smir/src/lift/ebpf/` | eBPF and Solana SBPF lifting. |
 | `lift/hexagon.rs` | Hexagon packet/HVX/scalar lifting. |
-| `lift/riscv.rs` | RISC-V RV32/RV64 extension-gated lifting. |
+| `crates/smir/src/lift/riscv/` | RISC-V RV32/RV64 extension-gated lifting. |
 | `lift/avx10.rs` | AVX10-visible operation lifting support. |
 
 ## 4. Execution and optimization

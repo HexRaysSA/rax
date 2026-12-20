@@ -6,7 +6,7 @@ The eBPF path in `rax` implements instruction decoding, canonical disassembly, d
 
 ## Supported dialects and byte order
 
-The [direct interpreter](../../../crates/isa/ebpf/src/) and [SMIR lifter](../../../src/smir/lift/ebpf/)
+The [direct interpreter](../../../crates/isa/ebpf/src/) and [SMIR lifter](../../../crates/smir/src/lift/ebpf/)
 share the [instruction model](../../../crates/isa/ebpf/model/src/). The model defines
 two dialect families:
 

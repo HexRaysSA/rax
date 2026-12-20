@@ -9,11 +9,18 @@ fn same_type<Legacy: ?Sized + 'static, Canonical: ?Sized + 'static>() {
 #[test]
 fn smir_memory_and_lifting_preserve_type_identity() {
     use rax::smir::ir::{context, memory};
+    use rax::smir::lift;
 
     same_type::<memory::FlatMemory, rax_smir::ir::memory::FlatMemory>();
     same_type::<dyn memory::SmirMemory, dyn rax_smir::ir::memory::SmirMemory>();
     same_type::<context::Aarch64RegState, rax_smir::ir::context::Aarch64RegState>();
-    same_type::<rax::smir::lift::LiftContext, rax_smir::lift::LiftContext>();
+
+    same_type::<lift::aarch32::Aarch32Lifter, rax_smir::lift::arm::aarch32::Aarch32Lifter>();
+    same_type::<lift::aarch64::Aarch64Lifter, rax_smir::lift::arm::aarch64::Aarch64Lifter>();
+    same_type::<lift::thumb::ThumbLifter, rax_smir::lift::arm::thumb::ThumbLifter>();
+    same_type::<lift::ebpf::EbpfLifter, rax_smir::lift::ebpf::EbpfLifter>();
+    same_type::<lift::riscv::RiscVLifter, rax_smir::lift::riscv::RiscVLifter>();
+    same_type::<lift::LiftContext, rax_smir::lift::LiftContext>();
 
     fn accepts_guest_memory<T: rax_isa_ebpf::EbpfMemory>() {}
     accepts_guest_memory::<memory::FlatMemory>();

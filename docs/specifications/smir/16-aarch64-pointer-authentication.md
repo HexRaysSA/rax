@@ -51,7 +51,7 @@ that does not advertise a wider architectural translation capability.
 | Shared decode | All explicit/HINT forms; SP modifiers; distinct authenticated loads; reserved-field checks | `crates/isa/arm/model/src/decoder/aarch64/pauth.rs` |
 | Direct execution | Keyed signing/authentication, stripping, MAC, branches, loads and exception return | `src/isa/arm/aarch64/cpu/pauth.rs`, `crates/isa/arm/model/src/aarch64/pauth_execution.rs` |
 | State and permissions | Five keys, feature/profile selection, SCTLR/HCR/SCR use and key-access controls, BTYPE and complete modeled PSTATE | `crates/isa/arm/model/src/aarch64/{pauth_state,pstate}.rs`, `src/isa/arm/aarch64/cpu/{state,entry}.rs` |
-| SMIR lift | Feature-bound typed ArmPauth with Begin/Commit instruction boundaries | `src/smir/lift/aarch64/pauth.rs` |
+| SMIR lift | Feature-bound typed ArmPauth with Begin/Commit instruction boundaries | `crates/smir/src/lift/arm/aarch64/pauth.rs` |
 | SMIR IR/interpreter | Explicit state effects and precise exceptions; shared framing validation and architectural planner | `crates/smir/src/ir/ops/arm_pauth.rs`, `src/smir/interpret/arm_pauth.rs` |
 | Optimizer | Architectural state remains observable at helper/fault boundaries; instruction frames survive optimization | `crates/smir/src/optimize/`, `crates/smir/src/ir/arm_instruction.rs` |
 | AArch64 native | Opt-in scoped helper ABI; guest GPR/NZCV/FP preservation; conditional branches retain retirement markers | `src/smir/lower/aarch64/pauth.rs`, `blocks.rs`, `branch.rs` |

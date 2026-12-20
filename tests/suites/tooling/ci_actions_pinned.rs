@@ -608,6 +608,20 @@ fn ebpf_validation_runs_every_oracle_and_partitions_the_formal_tier() {
     let contents = read_workflow(&workflow)
         .unwrap_or_else(|err| panic!("failed to read {}: {err}", workflow.display()));
 
+    for path in [
+        "crates/smir/src/lift/ebpf/**",
+        "crates/smir/src/ir/context/ebpf.rs",
+        "crates/smir/src/ir/memory/**",
+        "tests/suites/smir/lift/ebpf.rs",
+    ] {
+        assert!(root.join(path.trim_end_matches("/**")).exists());
+        assert_eq!(
+            contents.matches(path).count(),
+            2,
+            "expected push and pull request filters for {path}"
+        );
+    }
+
     for command in [
         "python3 tools/verification/ebpf/conformance/run.py conformance",
         "python3 tools/verification/ebpf/reference/run.py",

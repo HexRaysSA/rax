@@ -263,3 +263,17 @@ cargo +nightly rustdoc --locked -p rax --lib --all-features \
 
 Compare public paths, re-exports, signatures and implementations in
 `target/migration/doc/rax.json`. Rustdoc item IDs are local to each build.
+
+### Guest lifters
+
+| Former path under `src/smir/lift/` | Current path under `crates/smir/src/lift/` |
+|---|---|
+| `aarch32/`, `aarch64/`, `thumb.rs`, `thumb/` | `arm/{aarch32,aarch64,thumb}/` |
+| `aarch64/misc.rs` | `arm/aarch64/{operands,flags,atomics}.rs` |
+| `riscv/`, `ebpf/` | `riscv/`, `ebpf/` |
+| `riscv/misc.rs` | `riscv/{decode,integer,floating_point,multiply_divide,compressed_dispatch}.rs` |
+
+The public `rax::smir::lift` imports remain available. Run
+`cargo test -p rax-smir lift::` for standalone tests. Armv5 and RISC-V
+comparisons with direct execution stay in `src/smir/lift/{armv5,riscv}_tests.rs`
+and run with `cargo test -p rax --lib smir::lift::`.

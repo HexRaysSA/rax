@@ -191,7 +191,7 @@ All on branch `gsc`. Not committed (commit when ready).
 | `src/backend/emulator/gsc.rs` | **the GSC machine** — `GscVcpu` + `GscBridge` (everything below), core-local IRQ model, UART RX wake, the `0x400C0000` free-running timer + MTIP alarm compare (`time_cell`, `timer_compare`), the `RAX_GSC_AP_ON` PLT_RST_L deassert, and the TPM command injection (`yield`/`call` modes: `plant_tpm_command`/`capture_tpm_response`/`begin_tpm_call`) |
 | `src/backend/emulator/mod.rs` | `create_vcpu`: `ArchKind::Riscv64` + `RAX_MACHINE=gsc` → `GscVcpu` |
 | `src/arch/riscv.rs` | `load_gsc` (SignedHeader loader, single- & multi-slot), `select_gsc_entry`, `rd_u32`, `env_hex` |
-| `src/smir/lift/riscv.rs` | `xsoteria: false` in `decoder_isa` (oracle path doesn't lift it) |
+| `crates/smir/src/lift/riscv/decode.rs` | `xsoteria: false` in `decoder_isa` (oracle path doesn't lift it) |
 
 Focused verification for this state:
 - `cargo test gsc --lib`

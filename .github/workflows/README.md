@@ -164,7 +164,9 @@ Changes to `crates/isa/ebpf/`, the shared register definitions, the software
 adapter and the root eBPF integration all trigger the eBPF workflow.
 
 `ci.yml` and `full-suite.yml` replay the checked-in eBPF oracle corpora
-(`ebpf_diff`). [`ebpf-validation.yml`](ebpf-validation.yml) runs the oracles
+(`ebpf_diff`). Changes to the eBPF lifter, register context, shared SMIR memory
+or lift suite trigger the eBPF workflow on both pushes and pull requests.
+[`ebpf-validation.yml`](ebpf-validation.yml) runs the oracles
 themselves through `tools/verification/ebpf/conformance/run.py` and
 `tools/verification/ebpf/reference/run.py`, and the Kani tier through
 `tools/verification/ebpf/formal/run.py` on `ubuntu-24.04-arm`, which builds the pinned

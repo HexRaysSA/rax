@@ -2,6 +2,12 @@
 //!
 //! This module provides traits and types for lifting machine code to SMIR.
 
+pub mod arm;
+pub mod ebpf;
+pub mod riscv;
+
+pub use arm::{aarch32, aarch64, thumb};
+
 use std::collections::HashMap;
 
 use crate::ir::memory::MemoryError;

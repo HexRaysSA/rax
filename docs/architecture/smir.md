@@ -40,7 +40,7 @@ Each architecture-specific lifter translates a decoded guest instruction or regi
 - AArch64 supplies scalar, control-flow, floating-point, and expanding NEON lifting, with selected native AArch64 validation;
 - Hexagon has broad scalar/HVX lift coverage tested against its interpreter;
 - RISC-V has broad scalar, FP, vector, CSR, bit-manipulation, and crypto lift coverage tested against its interpreter;
-- eBPF (`src/smir/lift/ebpf/`) lifts IETF RFC 9669 (little- and big-endian) and Solana `SBPF` (`V0`–`V4`) instructions and functions into SMIR, tested against `EbpfCpu`, the Linux kernel, `bpf_conformance`, and the pinned Anza interpreter at `O0`, `O1`, and `O2`.
+- eBPF (`crates/smir/src/lift/ebpf/`) lifts IETF RFC 9669 (little- and big-endian) and Solana `SBPF` (`V0`–`V4`) instructions and functions into SMIR, tested against `EbpfCpu`, the Linux kernel, `bpf_conformance`, and the pinned Anza interpreter at `O0`, `O1`, and `O2`.
 
 “Lift complete” is only defensible when an executable source/manifest inventory defines the finite instruction set and the lift target rejects no reachable implemented instruction in that set.
 
@@ -149,7 +149,7 @@ Hexagon scalar/HVX instructions are lifted and interpreted through SMIR in the d
 
 ## eBPF and Solana SBPF lifting
 
-eBPF and Solana `SBPF` instructions are lifted through `EbpfLifter` (`src/smir/lift/ebpf/`) into
+eBPF and Solana `SBPF` instructions are lifted through `EbpfLifter` (`crates/smir/src/lift/ebpf/`) into
 SMIR blocks and functions over `SourceArch::Ebpf` (`EbpfReg::R(0..=10)`, `EbpfReg::Pc`). The
 lifter preserves dialect-specific division/modulo sanitization (RFC 9669 non-trapping
 zero/overflow vs Solana `SBPF` trapping division/remainder), Solana `SBPF` `V0`–`V4` `ALU32`
