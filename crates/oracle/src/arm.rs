@@ -1,16 +1,15 @@
 //! ARM64, AArch32 (A32), and Thumb (T16/T32) static decode, fail-closed per-ISA
 //! admission (`ARMv4`..`ARMv8-A32`), and SMIR lifting for `rax-isa-oracle`.
 
+use rax_core::guest::Aarch32Isa;
+use rax_model_arm::ExecutionState;
+use rax_model_arm::aarch32::profile::Aarch32CoreProfile;
+use rax_model_arm::decoder::{DecodedInsn, Decoder as ArmDecoder, Mnemonic, ThumbDecoder};
+use rax_smir::ir::types::SourceArch;
+use rax_smir::lift::aarch32::Aarch32Lifter;
+use rax_smir::lift::thumb::ThumbLifter;
+use rax_smir::lift::{LiftContext, LiftError, LiftResult, SmirLifter};
 use serde_json::{Value, json};
-
-use crate::config::Aarch32Isa;
-use crate::isa::arm::ExecutionState;
-use crate::isa::arm::aarch32::profile::Aarch32CoreProfile;
-use crate::isa::arm::decoder::{DecodedInsn, Decoder as ArmDecoder, Mnemonic, ThumbDecoder};
-use crate::smir::lift::aarch32::Aarch32Lifter;
-use crate::smir::lift::thumb::ThumbLifter;
-use crate::smir::lift::{LiftContext, LiftError, LiftResult};
-use crate::smir::{SmirLifter, SourceArch};
 
 use super::arm_control_flow::arm_control_flow;
 use super::{

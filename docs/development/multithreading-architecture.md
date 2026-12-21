@@ -179,7 +179,7 @@ using a **Dekker pair** per 4 KiB page hash bucket:
   - Binary memory tracing (`memtrace/`) tags every 32-byte record with its
     32-bit `actor_id` (`vcpu_id`/`tid`) and isolates per-actor CFG edges in
     `analysis.rs`.
-- **Parallel Batch Oracle (`src/oracle/batch.rs`)**: Stateless
+- **Parallel Batch Oracle (`crates/oracle/src/batch.rs`)**: Stateless
   `decode_batch_json` over `std::thread::scope` preserving exact input order.
 - **C/C++ ABI 1.20 (`capi/`)**:
   - Thread-safe `rax_emu_stop` using raw atomic pointer loads (zero `&mut Engine`

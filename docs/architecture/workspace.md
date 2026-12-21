@@ -2,9 +2,9 @@
 
 The [root manifest](../../Cargo.toml) selects resolver 3 and lists default
 members explicitly. The root package owns the CLI, public Rust imports,
-machine assembly, VM runtime, hardware backends and static oracle. The
+machine assembly, VM runtime and hardware backends. The
 engine packages under [crates/](../../crates/) own CPU execution, devices,
-SMIR, process personalities and their shared services.
+SMIR, static analysis, process personalities and their shared services.
 [`rax-core`](../../crates/core/src/lib.rs) supplies shared error types,
 the wire codec, synchronization, host time and guest clocks.
 [`rax-host`](../../crates/host/src/) owns console input and terminal
@@ -264,6 +264,13 @@ The root runtime re-exports `ExecMem` for existing callers.
 The [packet lowerer](../../crates/smir/src/lower/cross/hexagon/)
 keeps its private frame layout and calling convention together.
 
+[`rax-oracle`](../../crates/oracle/src/lib.rs) decodes and lifts supplied
+bytes and serializes the result as JSON. Seeded analysis evaluates the lifted
+operations with the SMIR interpreter. It uses the guest models directly and
+cannot link a CPU engine. The root exposes it as `rax::oracle` and
+`rax::isa_oracle`. Run `cargo test -p rax-oracle` for its unit tests and
+`cargo test -p rax --test isa_oracle` for the public interface.
+
 [User-mode core](../../crates/user/core/src/lib.rs) parses executable images and
 owns guest address spaces, page tables, frame arenas and mapping sources.
 It supplies host services, descriptor readiness and scheduling
@@ -324,6 +331,9 @@ Add extracted engine packages to both workspace membership and default
 membership. Keep shared dependency versions in the root manifest and choose
 optional capabilities at their consuming packages. Check isolated builds with
 `-p` to detect features supplied by unrelated workspace members.
+Set `[lints] workspace = true` in each new manifest. The root manifest defines
+the shared Rust and Clippy levels, so a move between packages cannot change
+which lints apply.
 
 ## Placement
 
@@ -341,5 +351,5 @@ changing oversized implementations as described in [AGENTS.md](../../AGENTS.md).
 
 The [structural check](../development/repository-migration.md#structural-checks)
 verifies default membership and rejects direct dependencies from engine
-packages to either facade, or from SMIR and guest models to ISA engines.
+packages to either facade, or from SMIR, the oracle and guest models to ISA engines.
 It checks declared dependencies even when their features are disabled.

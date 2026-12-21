@@ -533,6 +533,7 @@ dependencies = [
  "rax-model-riscv",
  "rax-model-x86_64",
  "rax-observability",
+ "rax-oracle",
  "rax-smir",
  "rax-smir-interpreter",
  "rax-smir-x86_64",
@@ -856,6 +857,20 @@ dependencies = [
  "rax-core",
  "rax-memory",
  "serde",
+ "serde_json",
+]
+
+[[package]]
+name = "rax-oracle"
+version = "0.1.0"
+dependencies = [
+ "rax-core",
+ "rax-model-arm",
+ "rax-model-ebpf",
+ "rax-model-hexagon",
+ "rax-model-riscv",
+ "rax-smir",
+ "rax-smir-interpreter",
  "serde_json",
 ]
 

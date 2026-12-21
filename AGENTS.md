@@ -304,7 +304,7 @@ and callers before changing an interface.
 | `crates/smir/src/runtime/aarch64.rs` | AArch64 guest entry and host trampolines |
 | `crates/smir/interpreter/src/runtime/` | AArch64 pointer authentication and floating-point and SIMD callbacks |
 | `crates/smir/src/ir/ops/x86_feature_guards.rs` | Exact APX and TBM guard checks for both host lowerers |
-| `src/oracle/` | Stateless decode/lift/analysis output |
+| `crates/oracle/src/` | Stateless decode/lift/analysis output |
 | `crates/user/core/src/` | Executable image parsing, guest address spaces, frame arenas, mapping sources and supplied filesystems, process clocks, consoles, entropy, readiness, worker tracking, scheduling and instruction tracing |
 | `crates/user/cpu/src/` | AArch32, AArch64, RV64 and x86 user-mode CPU adapters, storage interfaces and GDB register codecs |
 | `crates/user/darwin/src/` | Darwin process loading, BSD and Mach calls, scheduling and GDB |
@@ -370,7 +370,7 @@ the exact guest frontier.
 | VM or boot flow | `src/vm/runtime/mod.rs`, `src/machine/` | devices, fixtures, machine tests, README examples |
 | Device | `crates/devices/src/` | machine maps/wiring, IRQ path, MMIO/PIO tests |
 | Linux user mode (`rax-user`) | `crates/user/linux/src/` | `crates/user/cpu/src/`, `crates/user/core/src/{image,mm}/`, `crates/isa/x86_64/src/user_mode.rs`, `tests/suites/user/linux/`, `tests/fixtures/user/linux/` |
-| Static analysis | `src/oracle/`, `src/bin/rax_isa_oracle.rs` | SMIR lifters, `tests/suites/api/isa_oracle.rs`, C API |
+| Static analysis | `crates/oracle/src/`, `src/bin/rax_isa_oracle.rs` | SMIR lifters, `tests/suites/api/isa_oracle.rs`, C API |
 | C/C++ API | `capi/include/rax.h`, `capi/src/` | `capi/include/rax.hpp`, ABI test, examples, README, engine state |
 | Integration-test binary | `Cargo.toml` `[[test]]` | runner file, support module, CI shard ownership |
 | Generated corpus | `tests/generated/README.md`, `tests/generated/manifest.toml` | owning generator and differential runner |

@@ -6,11 +6,11 @@ use super::{
     OracleOptions, fallthrough_json, hex_u8, hex_u32, hex_u64, input_json, lift_smir,
     side_effects_not_run,
 };
-use crate::config::Endianness;
-use crate::isa::ebpf::{
-    EbpfDialect, EbpfOp, INSN_SIZE as EBPF_INSN_SIZE, decode_insn as ebpf_decode_insn,
+use rax_core::guest::Endianness;
+use rax_model_ebpf::decode::{
+    EbpfDialect, EbpfInsn, EbpfOp, INSN_SIZE as EBPF_INSN_SIZE, decode_insn as ebpf_decode_insn,
 };
-use crate::smir::ir::types::{Endian, SourceArch};
+use rax_smir::ir::types::{Endian, SourceArch};
 
 pub(super) fn ebpf_endian(endian: Endianness) -> Endian {
     match endian {
@@ -61,11 +61,7 @@ pub(super) fn decode_ebpf(bytes: &[u8], opts: &OracleOptions) -> Result<Value, S
     }))
 }
 
-fn ebpf_control_flow(
-    insn: &crate::isa::ebpf::decode::EbpfInsn,
-    pc: u64,
-    dialect: EbpfDialect,
-) -> Value {
+fn ebpf_control_flow(insn: &EbpfInsn, pc: u64, dialect: EbpfDialect) -> Value {
     let next_pc = pc.wrapping_add(u64::from(insn.size));
     match insn.op {
         EbpfOp::Jump { offset_insns } => {

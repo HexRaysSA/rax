@@ -1,6 +1,6 @@
 //! AArch64 architectural register names in oracle effects.
 
-use crate::smir::ir::types::ArmReg;
+use rax_smir::ir::types::ArmReg;
 
 pub(super) fn arm_reg_name(reg: &ArmReg) -> String {
     match reg {

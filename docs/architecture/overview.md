@@ -40,7 +40,7 @@ The source tree reflects those boundaries:
 | `crates/devices/arm/src/` | GICv3, PL011 and Samsung S3C64xx |
 | `src/vm/` | Architecture-neutral runtime, memory, checkpoints, and vCPU contracts |
 | `src/smir/` | Cross-ISA IR, lifting, interpretation, optimization, and native lowering |
-| `src/oracle/` | Static decode/lift oracle material |
+| `crates/oracle/src/` | Stateless instruction decoding and SMIR analysis |
 | `src/user/` | Process-level address spaces, CPU adapters, and the Linux personality |
 | `src/debug/` | Interactive debugger protocols |
 | `crates/observability/src/` | Tracing and profiling |

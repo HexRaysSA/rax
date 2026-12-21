@@ -1,7 +1,7 @@
 //! Stable JSON serialization for AVX-512 opmask SMIR operations.
 
 use super::{OracleJson, Value, json};
-use crate::smir::ir::ops::{
+use rax_smir::ir::ops::{
     X86OpmaskBinaryKind, X86OpmaskMoveDestination, X86OpmaskMoveSource, X86OpmaskOp,
     X86OpmaskShiftKind, X86OpmaskTestKind,
 };

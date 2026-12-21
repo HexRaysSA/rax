@@ -86,8 +86,7 @@ impl OracleJson for Address {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::smir::ir::types::DispSize;
-    use crate::smir::{ArchReg, VReg, X86Reg};
+    use rax_smir::ir::types::{ArchReg, DispSize, VReg, X86Reg};
 
     #[test]
     fn addr32_preserves_address_kind_and_adds_explicit_width_marker() {

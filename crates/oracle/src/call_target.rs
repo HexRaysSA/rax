@@ -3,7 +3,7 @@
 use serde_json::{Value, json};
 
 use super::{OracleJson, hex_u64};
-use crate::smir::CallTarget;
+use rax_smir::ir::CallTarget;
 
 pub(super) fn call_target_json(target: &CallTarget) -> Value {
     match target {
@@ -42,7 +42,7 @@ pub(super) fn call_target_json(target: &CallTarget) -> Value {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::smir::{Address, ArchReg, VReg, X86Reg};
+    use rax_smir::ir::types::{Address, ArchReg, VReg, X86Reg};
 
     #[test]
     fn addr32_memory_target_retains_c_api_compatible_kind_and_width_marker() {

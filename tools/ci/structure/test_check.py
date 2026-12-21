@@ -60,14 +60,16 @@ class WorkspaceTests(unittest.TestCase):
             "workspace_default_members": members[:-1],
         }
 
-    def test_x86_lowerer_cannot_depend_on_a_direct_cpu(self):
+    def test_lowerer_and_oracle_cannot_depend_on_a_direct_cpu(self):
         package = self.metadata["packages"][1]
-        package["name"] = "rax-smir-x86_64"
         package["dependencies"] = [{"name": "rax-isa-x86_64", "optional": True}]
-        self.assertEqual(
-            list(workspace_errors(self.metadata)),
-            ["rax-smir-x86_64: depend on the guest model instead of rax-isa-x86_64"],
-        )
+        for name in ("rax-smir-x86_64", "rax-oracle"):
+            with self.subTest(package=name):
+                package["name"] = name
+                self.assertEqual(
+                    list(workspace_errors(self.metadata)),
+                    [f"{name}: depend on the guest model instead of rax-isa-x86_64"],
+                )
 
     def test_interpreter_keeps_direct_cpu_support_optional(self):
         name = "rax-smir-interpreter"

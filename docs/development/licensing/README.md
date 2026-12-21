@@ -18,6 +18,10 @@ The checker verifies `publish = false`, explicit include lists, package contents
 and license expressions. `rax-smir-interpreter` includes Intel approximation
 tables and declares `MIT AND BSD-3-Clause`. Other internal crates declare `MIT`.
 
+Files under `src/` that Rust code embeds with `include_str!` or
+`include_bytes!` must appear in the package include list. The checker rejects
+a missing embedded file and any other data file that is not embedded.
+
 C API SDK and debug archives contain both legal files. Archive sealing checks
 their contents before generating checksums. CMake installs them under
 `${CMAKE_INSTALL_DATADIR}/licenses/rax`.

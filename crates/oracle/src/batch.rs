@@ -112,7 +112,7 @@ pub fn decode_batch_json_with_seed(
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::oracle::OracleIsa;
+    use crate::OracleIsa;
 
     #[test]
     fn parallel_batch_matches_sequential_order_across_isas() {

@@ -1,7 +1,7 @@
 //! JSON serialization for A64 same-width integer saturation.
 
 use super::{OracleJson, Value, json};
-use crate::smir::ir::ops::ArmSimdSaturatingOp;
+use rax_smir::ir::ops::ArmSimdSaturatingOp;
 
 pub(super) fn operation_json(operation: &ArmSimdSaturatingOp) -> Value {
     json!({

@@ -107,7 +107,8 @@ def workspace_errors(metadata):
                 if target != "rax-isa-hexagon" or not dependency.get("optional"):
                     yield f"{name}: only the optional Hexagon core may link a direct CPU"
 
-            if name in {"rax-smir", "rax-smir-x86_64"} or name.startswith("rax-model-"):
+            stateless = {"rax-oracle", "rax-smir", "rax-smir-x86_64"}
+            if name in stateless or name.startswith("rax-model-"):
                 if target.startswith("rax-isa-"):
                     yield f"{name}: depend on the guest model instead of {target}"
 

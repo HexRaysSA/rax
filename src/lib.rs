@@ -21,7 +21,7 @@ pub mod isa;
 pub mod machine;
 pub mod observability;
 #[cfg(feature = "all-guests")]
-pub mod oracle;
+pub use rax_oracle as oracle;
 #[cfg(feature = "all-guests")]
 pub mod smir;
 #[cfg(any(

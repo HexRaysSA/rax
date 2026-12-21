@@ -59,7 +59,7 @@ that does not advertise a wider architectural translation capability.
 | CPU JIT | Exact one-instruction PAuth regions, dynamic state and code revalidation, precise dispatcher exits | `cpu/pauth_jit.rs`, `cpu/pauth_user_jit.rs` |
 | Backend/persistence | Complete keyed/system state, banked SPs and execution width; validation precedes mutation | `crates/backend/emulator/src/arm/aarch64/mod.rs`, `src/vm/snapshot/mod.rs` |
 | C/C++ ABI | Additive configuration and key/control registers; strict format-4 contexts and frozen legacy readers | `capi/src/pauth.rs`, `capi/src/context/aarch64.rs`, `capi/include/rax.h` |
-| Oracle | Explicit authenticated metadata and typed SMIR; default unconfigured lifting reports rejection | `src/oracle/arm_pauth.rs`, `arm_control_flow.rs` |
+| Oracle | Explicit authenticated metadata and typed SMIR; default unconfigured lifting reports rejection | `crates/oracle/src/arm_pauth.rs`, `arm_control_flow.rs` |
 
 Without `LiftContext.aarch64_features`, all 46 forms return Unsupported through
 explicit dispatch in both lifter modes. With a configured feature set, execution

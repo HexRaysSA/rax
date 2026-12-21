@@ -1,7 +1,11 @@
 //! Hexagon packet decoding and shared static/seeded packet lifting.
 
 use super::*;
-use crate::smir::lift::{LiftError, LiftResult};
+use rax_model_hexagon::HexagonTraceInstruction;
+use rax_smir::ir::ops::{
+    HexagonSupervisorOp, HvxArithmeticOp, HvxConvertOp, HvxIndexedOp, HvxMemoryOp,
+};
+use rax_smir::lift::{LiftError, LiftResult};
 
 pub(super) fn decode_hexagon_packet(bytes: &[u8], opts: &OracleOptions) -> Result<Value, String> {
     if bytes.is_empty() || bytes.len() % 4 != 0 {
@@ -494,8 +498,8 @@ pub(super) fn system_json(op: hex_decode::SystemOperation<VReg>) -> Value {
     }
 }
 
-pub(super) fn supervisor_json(op: crate::smir::ir::ops::HexagonSupervisorOp) -> Value {
-    use crate::smir::ir::ops::HexagonSupervisorOp::*;
+pub(super) fn supervisor_json(op: HexagonSupervisorOp) -> Value {
+    use HexagonSupervisorOp::*;
     match op {
         Return { dst } => json!({"opcode":"hexagon_rte","dst":dst.oracle_json(),"index":3}),
         Read { index, dst } => {
@@ -516,7 +520,7 @@ pub(super) fn supervisor_json(op: crate::smir::ir::ops::HexagonSupervisorOp) -> 
     }
 }
 
-pub(super) fn trace_json(trace: crate::isa::hexagon::HexagonTraceInstruction) -> Value {
+pub(super) fn trace_json(trace: HexagonTraceInstruction) -> Value {
     let sources: Vec<_> = trace.registers().map(|n| format!("r{n}")).collect();
     json!({"opcode":"hexagon_trace","instruction":trace.opcode(),"sources":sources})
 }
@@ -667,8 +671,9 @@ fn packet_control_flow(effects: Vec<Value>, valid_order: bool) -> Value {
     }
 }
 
-pub(super) fn hvx_arithmetic_json(op: crate::smir::ir::ops::HvxArithmeticOp<VReg>) -> Value {
-    use crate::smir::ir::ops::{HvxArithmeticOp::*, HvxBinary, HvxQInputs};
+pub(super) fn hvx_arithmetic_json(op: HvxArithmeticOp<VReg>) -> Value {
+    use HvxArithmeticOp::*;
+    use rax_smir::ir::ops::{HvxBinary, HvxQInputs};
     let binary = |kind| match kind {
         HvxBinary::Add => "add",
         HvxBinary::Subtract => "subtract",
@@ -726,8 +731,8 @@ pub(super) fn hvx_arithmetic_json(op: crate::smir::ir::ops::HvxArithmeticOp<VReg
     })
 }
 
-pub(super) fn hvx_convert_json(op: crate::smir::ir::ops::HvxConvertOp<VReg>) -> Value {
-    use crate::smir::ir::ops::HvxConvertOp::*;
+pub(super) fn hvx_convert_json(op: HvxConvertOp<VReg>) -> Value {
+    use HvxConvertOp::*;
     let (from, to) = match op {
         BytesToHalf { signed, .. } => (if signed { "i8" } else { "u8" }, "f16"),
         IntegersToHalf { signed, .. } => (if signed { "i16" } else { "u16" }, "f16"),
@@ -748,8 +753,8 @@ pub(super) fn hvx_convert_json(op: crate::smir::ir::ops::HvxConvertOp<VReg>) -> 
     })
 }
 
-pub(super) fn hvx_memory_json(op: &crate::smir::ir::ops::HvxMemoryOp) -> Value {
-    use crate::smir::ir::ops::HvxAccess;
+pub(super) fn hvx_memory_json(op: &HvxMemoryOp) -> Value {
+    use rax_smir::ir::ops::HvxAccess;
     let guard = |(reg, sense): (VReg, bool)| json!({"reg": reg.oracle_json(), "sense": sense});
     let mut value = json!({
         "base": op.base.oracle_json(),
@@ -778,8 +783,8 @@ pub(super) fn hvx_memory_json(op: &crate::smir::ir::ops::HvxMemoryOp) -> Value {
     value
 }
 
-pub(super) fn hvx_indexed_json(op: &crate::smir::ir::ops::HvxIndexedOp) -> Value {
-    use crate::smir::ir::ops::{HvxIndexedAccess, HvxOffsets};
+pub(super) fn hvx_indexed_json(op: &HvxIndexedOp) -> Value {
+    use rax_smir::ir::ops::{HvxIndexedAccess, HvxOffsets};
     let (width, offset_width, offsets) = match op.offsets {
         HvxOffsets::Halfwords(reg) => (2, 2, vec![reg.oracle_json()]),
         HvxOffsets::Words(reg) => (4, 4, vec![reg.oracle_json()]),

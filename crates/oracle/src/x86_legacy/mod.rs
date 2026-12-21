@@ -736,5 +736,4 @@ pub(crate) fn control_flow_json(insn: &Insn, pc: u64) -> Value {
 }
 
 #[cfg(test)]
-#[path = "x86_legacy_tests.rs"]
 mod tests;

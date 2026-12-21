@@ -42,7 +42,7 @@ For Solana workloads, [`SbpfMemoryMapping`](../../../crates/isa/ebpf/src/memory/
 
 ## Stateless oracle (`rax_isa_oracle`)
 
-The static oracle binary and library (`src/oracle/`) accept `--arch ebpf` or `--arch sbpf` with mode flags:
+The static oracle binary and library (`crates/oracle/src/`) accept `--arch ebpf` or `--arch sbpf` with mode flags:
 
 - Endianness: `le` (default), `be`
 - Dialect: `rfc9669` (default for `ebpf`), `sbpf-v0`, `sbpf-v1`, `sbpf-v2`, `sbpf-v3` (default for `sbpf`), `sbpf-v4`

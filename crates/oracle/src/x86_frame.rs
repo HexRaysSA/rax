@@ -1,7 +1,7 @@
 //! Stable JSON serialization for ordered x86 stack-frame transactions.
 
 use super::{OracleJson, Value, debug_name, json};
-use crate::smir::ir::ops::{X86EnterOp, X86LeaveOp, X86LeaveWidth, X86StackFlagsOp};
+use rax_smir::ir::ops::{X86EnterOp, X86LeaveOp, X86LeaveWidth, X86StackFlagsOp};
 
 impl OracleJson for X86LeaveWidth {
     fn oracle_json(&self) -> Value {

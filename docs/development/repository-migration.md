@@ -742,6 +742,13 @@ The file-section adapter imports `CompareObjectHandles` directly from
 `api-ms-win-core-handle-l1-1-0.dll`. The isolated Windows test binary
 must link and run without relying on libraries pulled in by the root.
 
+## Static oracle
+
+`src/oracle/` moved to [`crates/oracle/src/`](../../crates/oracle/src/), with
+`mod.rs` as `lib.rs` and `x86_legacy_tests.rs` as `x86_legacy/tests.rs`.
+`rax::oracle` and `rax::isa_oracle` remain available. Run
+`cargo test -p rax-oracle` and `cargo test -p rax --test isa_oracle`.
+
 ## Build selection
 
 The [feature reference](../reference/build-features.md) lists the guest and OS

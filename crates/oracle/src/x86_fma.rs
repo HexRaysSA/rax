@@ -1,7 +1,7 @@
 //! Stable JSON serialization for the x86 FMA3 SMIR boundary.
 
 use super::{OracleJson, Value, json};
-use crate::smir::ir::ops::X86FmaOp;
+use rax_smir::ir::ops::X86FmaOp;
 
 pub(super) fn op_json(op: &X86FmaOp) -> Value {
     json!({

@@ -11,7 +11,7 @@ The repository is organized by responsibility, but it also contains generated in
 | `Cargo.toml` | root package, workspace membership, features, explicit integration-test targets, dependencies, release profile |
 | `.cargo/` | checked-in Cargo/compiler configuration, including host CPU baseline flags |
 | `.github/workflows/` | actual CI build/test/tool matrix |
-| `src/` | Public Rust imports, CLI, machines, VM, hardware backends, debugger and oracle |
+| `src/` | Public Rust imports, CLI, machines, VM, hardware backends and debugger |
 | `tests/` | integration suites, fixtures, generated test data, and shared support |
 | `capi/` | workspace member exporting the C ABI and C++17 wrapper |
 | `crates/checkpoint/` | source-bound capture tokens, checkpoint resource bindings, compression and coordinated publication of memory, controller and CPU state |
@@ -23,6 +23,7 @@ The repository is organized by responsibility, but it also contains generated in
 | `crates/backend/emulator/` | Software vCPU adapters |
 | `crates/devices/` | Buses, device models and platform-specific controllers |
 | `crates/smir/` | IR, lifting, interpretation, optimization and native execution |
+| `crates/oracle/` | Stateless instruction analysis over the guest models and SMIR |
 | `crates/user/` | Shared process services, CPU adapters and separate Darwin, Linux and Windows personalities |
 | `crates/host/`, `crates/observability/` | Host console, terminal, tracing and profiling |
 | `crates/memory/` | PC and AArch64 virt address maps, process address translation interface, atomic RAM, code page tracking, reservations and Windows backing allocation |
@@ -81,7 +82,7 @@ The canonical source responsibility map is maintained in [`src/README.md`](../..
 | `crates/smir/src/runtime/cache.rs` | Shared and local code caches |
 | `crates/smir/src/runtime/admission/` | Arm guest admission on both hosts, x86-64 admission on AArch64 and shared scalar checks |
 | `crates/smir/interpreter/src/runtime/` | Interpreter-backed AArch64 callbacks |
-| `src/oracle/` | static ISA decode/lift oracle output |
+| `crates/oracle/src/` | Stateless instruction decoding and SMIR analysis with JSON output |
 | `crates/user/core/` | ELF, Mach-O and PE parsing, guest address spaces, frame arenas, mapping sources and supplied filesystems, descriptor readiness, scheduling, worker tracking, clocks, consoles, entropy and instruction tracing |
 | `crates/user/cpu/src/` | AArch32, AArch64, RV64 and x86 user-mode CPU adapters, storage interfaces and GDB register codecs |
 | `crates/user/darwin/src/` | Darwin process loading, BSD and Mach calls, scheduling and GDB |
@@ -103,7 +104,7 @@ The collaboration graph is approximately:
 cli -> config -> vm/runtime -> machine -> devices
                          \-> backend -> isa
                                     \-> smir
-oracle ----------------------------> isa + smir
+oracle ----------------------------> guest models + smir
 rax-user -> user::{linux,darwin,windows} -> user::{image,mm,cpu} -> isa
 host/debug/observability ----------> runtime execution surfaces
 ```

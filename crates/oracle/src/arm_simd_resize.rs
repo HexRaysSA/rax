@@ -1,7 +1,7 @@
 //! JSON serialization for A64 integer width transitions.
 
 use super::{OracleJson, Value, json};
-use crate::smir::ir::ops::{ArmSimdLongOp, ArmSimdNarrowOp};
+use rax_smir::ir::ops::{ArmSimdLongOp, ArmSimdNarrowOp};
 
 pub(super) fn long_json(operation: &ArmSimdLongOp) -> Value {
     json!({

@@ -1,20 +1,19 @@
-//! JSON oracle harness for ISA-specific decoders and SMIR lifters.
+//! Stateless instruction analysis with JSON output.
+//!
+//! Decodes and lifts supplied bytes using the guest models and SMIR, without
+//! constructing a CPU or a virtual machine.
 
 mod address;
 mod arm;
 mod arm_control_flow;
 mod arm_pauth;
 mod arm_registers;
-use arm_registers::arm_reg_name;
-mod hexagon;
-
-use hexagon::decode_hexagon_packet;
 mod arm_simd_resize;
 mod arm_simd_saturating;
 pub mod batch;
 mod call_target;
 mod ebpf;
-use ebpf::{decode_ebpf, ebpf_endian};
+mod hexagon;
 mod x86_fma;
 mod x86_frame;
 mod x86_legacy;
@@ -23,86 +22,54 @@ mod x86_opmask;
 pub use batch::{BatchDecodeInput, decode_batch_json, decode_batch_json_with_seed};
 pub use x86_legacy::X86CodeSize;
 
+use arm_registers::arm_reg_name;
 use call_target::call_target_json;
+use ebpf::{decode_ebpf, ebpf_endian};
+use hexagon::decode_hexagon_packet;
 
+use rax_core::guest::{Aarch32Isa, Endianness, HexagonIsa};
+use rax_model_arm::ExecutionState;
+use rax_model_arm::decoder::{DecodedInsn as ArmInsn, Operand as ArmOperand};
+use rax_model_ebpf::EbpfConfig;
+use rax_model_ebpf::decode::{EbpfDialect, SbpfVersion};
+use rax_model_hexagon::decode::{self as hex_decode, DecodedInsn as HexInsn};
+use rax_model_hexagon::opcode as hex_opcode;
+use rax_model_riscv::decode as rv_decode;
+use rax_model_riscv::{Insn as RvInsn, Isa as RvIsa, Op as RvOp, Xlen};
+use rax_smir::ir::flags::{FlagSet, FlagUpdate};
+use rax_smir::ir::memory::{FlatMemory, SmirMemory};
+use rax_smir::ir::ops::{
+    ArmDpRegShiftKind, HexFpOp, HexFpRecipKind, OpKind, SmirOp, X86AdxKind, X86BlsKind,
+    X86CacheControlKind, X86CmpxchgOp, X86ControlReg, X86CountKind, X86DebugReg,
+    X86DescriptorTable, X86DescriptorTableLoadOp, X86DescriptorTableStoreOp, X86FarCallOp,
+    X86FarJumpOp, X86FarReturnOp, X86FastSystemTransferKind, X86FastSystemTransferOp,
+    X86GprOperand, X86InvlpgOp, X86InvpcidOp, X86LmswOp, X86LmswSource, X86MonitorMwaitOp,
+    X86MsrOp, X86PackedStringKind, X86ReadPmcOp, X86ReadTscOp, X86SatFpFormat,
+    X86SelectorQueryKind, X86SelectorQueryOp, X86SelectorQuerySource, X86SelectorVerifyKind,
+    X86SelectorVerifyOp, X86SelectorVerifySource, X86Sha32Op, X86SmswOp, X86SmswTarget,
+    X86Sse4aBitfieldKind, X86StackFlagsKind, X86SystemSelector, X86SystemSelectorLoadOp,
+    X86SystemSelectorSource, X86SystemSelectorStoreOp, X86SystemSelectorTarget, X86TbmKind,
+    X86ThreeDNowKind, X86WaitPkgOp, X86X87CompareSource, X86X87Constant, X86X87ControlKind,
+    X86X87DataKind, X86X87EnvWidth, X86X87FloatWidth, X86X87IntWidth, X86XSaveKind, X86XaddOp,
+    X86XopPackedBitKind,
+};
+use rax_smir::ir::types::{
+    Address, ArchReg, ArmReg, AtomicOp, Avx10FP16Op, BlockId, Condition, DispSize, EbpfReg, Endian,
+    ExtendOp, FenceKind, FpPrecision, FpRoundMode, HexagonReg, MemWidth, MemoryOrder, OpId,
+    OpWidth, RiscVReg, ShiftOp, SignExtend, SourceArch, SrcOperand, VLaneOp, VReg, VShiftVKind,
+    VecCmpCond, VecElementType, VecPermuteKind, VecReduceOp, VecUnaryOp, VecWidth, X86AesOp,
+    X86FmaKind, X86FmaOrder, X86FpBinaryOp, X86NarrowMode, X86Reg,
+};
+use rax_smir::ir::{CallTarget, SmirBlock, Terminator, TrapKind};
+use rax_smir::lift::aarch64::Aarch64Lifter;
+use rax_smir::lift::ebpf::EbpfLifter;
+use rax_smir::lift::hexagon::HexagonLifter;
+use rax_smir::lift::riscv::{RiscVExtensions, RiscVLifter};
+use rax_smir::lift::x86_64::X86_64Lifter;
+use rax_smir::lift::{ControlFlow, LiftContext, SmirLifter};
+use rax_smir_interpreter::context::SmirContext;
+use rax_smir_interpreter::interpret::SmirInterpreter;
 use serde_json::{Map, Value, json};
-
-use crate::config::{Aarch32Isa, Endianness, HexagonIsa};
-use crate::isa::arm::ExecutionState;
-use crate::isa::ebpf::decode::{EbpfDialect, SbpfVersion};
-use crate::isa::hexagon::decode::{self as hex_decode, DecodedInsn as HexInsn};
-use crate::isa::hexagon::opcode as hex_opcode;
-use crate::isa::riscv::decode as rv_decode;
-use crate::isa::riscv::{Isa as RvIsa, Op as RvOp, Xlen};
-use crate::smir::ir::ops::ArmDpRegShiftKind;
-use crate::smir::ir::ops::HexFpOp;
-use crate::smir::ir::ops::HexFpRecipKind;
-use crate::smir::ir::ops::X86AdxKind;
-use crate::smir::ir::ops::X86BlsKind;
-use crate::smir::ir::ops::X86CacheControlKind;
-use crate::smir::ir::ops::X86CmpxchgOp;
-use crate::smir::ir::ops::X86ControlReg;
-use crate::smir::ir::ops::X86CountKind;
-use crate::smir::ir::ops::X86DebugReg;
-use crate::smir::ir::ops::X86DescriptorTable;
-use crate::smir::ir::ops::X86DescriptorTableLoadOp;
-use crate::smir::ir::ops::X86DescriptorTableStoreOp;
-use crate::smir::ir::ops::X86GprOperand;
-use crate::smir::ir::ops::X86InvlpgOp;
-use crate::smir::ir::ops::X86InvpcidOp;
-use crate::smir::ir::ops::X86LmswOp;
-use crate::smir::ir::ops::X86LmswSource;
-use crate::smir::ir::ops::X86MonitorMwaitOp;
-use crate::smir::ir::ops::X86MsrOp;
-use crate::smir::ir::ops::X86PackedStringKind;
-use crate::smir::ir::ops::X86ReadPmcOp;
-use crate::smir::ir::ops::X86ReadTscOp;
-use crate::smir::ir::ops::X86SatFpFormat;
-use crate::smir::ir::ops::X86SelectorQueryKind;
-use crate::smir::ir::ops::X86SelectorQueryOp;
-use crate::smir::ir::ops::X86SelectorQuerySource;
-use crate::smir::ir::ops::X86SelectorVerifyKind;
-use crate::smir::ir::ops::X86SelectorVerifyOp;
-use crate::smir::ir::ops::X86SelectorVerifySource;
-use crate::smir::ir::ops::X86Sha32Op;
-use crate::smir::ir::ops::X86SmswOp;
-use crate::smir::ir::ops::X86SmswTarget;
-use crate::smir::ir::ops::X86Sse4aBitfieldKind;
-use crate::smir::ir::ops::X86StackFlagsKind;
-use crate::smir::ir::ops::X86SystemSelector;
-use crate::smir::ir::ops::X86SystemSelectorLoadOp;
-use crate::smir::ir::ops::X86SystemSelectorSource;
-use crate::smir::ir::ops::X86SystemSelectorStoreOp;
-use crate::smir::ir::ops::X86SystemSelectorTarget;
-use crate::smir::ir::ops::X86TbmKind;
-use crate::smir::ir::ops::X86ThreeDNowKind;
-use crate::smir::ir::ops::X86WaitPkgOp;
-use crate::smir::ir::ops::X86X87CompareSource;
-use crate::smir::ir::ops::X86X87Constant;
-use crate::smir::ir::ops::X86X87ControlKind;
-use crate::smir::ir::ops::X86X87DataKind;
-use crate::smir::ir::ops::X86X87EnvWidth;
-use crate::smir::ir::ops::X86X87FloatWidth;
-use crate::smir::ir::ops::X86X87IntWidth;
-use crate::smir::ir::ops::X86XSaveKind;
-use crate::smir::ir::ops::X86XaddOp;
-use crate::smir::ir::ops::X86XopPackedBitKind;
-use crate::smir::ir::ops::{
-    X86FarCallOp, X86FarJumpOp, X86FarReturnOp, X86FastSystemTransferKind, X86FastSystemTransferOp,
-};
-use crate::smir::ir::types::DispSize;
-use crate::smir::ir::types::X86AesOp;
-use crate::smir::lift::riscv::RiscVExtensions;
-use crate::smir::{
-    Aarch64Lifter, Address, ArchReg, ArmReg, AtomicOp, Avx10FP16Op, BlockId, CallTarget, Condition,
-    ControlFlow, EbpfLifter, EbpfReg, Endian, ExtendOp, FenceKind, FlagSet, FlagUpdate, FlatMemory,
-    FpPrecision, FpRoundMode, HexagonLifter, HexagonReg, LiftContext, MemWidth, MemoryOrder, OpId,
-    OpKind, OpWidth, RiscVLifter, RiscVReg, ShiftOp, SignExtend, SmirBlock, SmirContext,
-    SmirInterpreter, SmirLifter, SmirMemory, SmirOp, SourceArch, SrcOperand, Terminator, TrapKind,
-    VLaneOp, VReg, VShiftVKind, VecCmpCond, VecElementType, VecPermuteKind, VecReduceOp,
-    VecUnaryOp, VecWidth, X86_64Lifter, X86FmaKind, X86FmaOrder, X86FpBinaryOp, X86NarrowMode,
-    X86Reg,
-};
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum OracleIsa {
@@ -522,10 +489,10 @@ fn smir_side_effects(bytes: &[u8], opts: &OracleOptions, seed: &OracleSeed) -> V
     };
 
     let mut ctx = if source == SourceArch::Ebpf {
-        SmirContext::new_ebpf_with_config(crate::isa::ebpf::EbpfConfig {
+        SmirContext::new_ebpf_with_config(EbpfConfig {
             dialect: opts.ebpf_dialect,
             endian: ebpf_endian(opts.ebpf_endian),
-            ..crate::isa::ebpf::EbpfConfig::default()
+            ..EbpfConfig::default()
         })
     } else {
         smir_context(source)
@@ -649,7 +616,7 @@ fn lift_side_effect_ops(
     source: SourceArch,
     bytes: &[u8],
     opts: &OracleOptions,
-) -> Result<(Vec<crate::smir::SmirOp>, usize), String> {
+) -> Result<(Vec<SmirOp>, usize), String> {
     let mut ctx = LiftContext::new(source);
     let mut ops = Vec::new();
     let consumed;
@@ -4783,7 +4750,7 @@ fn decode_x86_prefix_metadata(bytes: &[u8]) -> Value {
     })
 }
 
-fn direct_label_cf(kind: &str, insn: &crate::isa::arm::DecodedInsn, pc: u64, size: u8) -> Value {
+fn direct_label_cf(kind: &str, insn: &ArmInsn, pc: u64, size: u8) -> Value {
     let target = insn
         .operands
         .iter()
@@ -4796,14 +4763,14 @@ fn direct_label_cf(kind: &str, insn: &crate::isa::arm::DecodedInsn, pc: u64, siz
     })
 }
 
-fn label_operand(op: &crate::isa::arm::decoder::Operand) -> Option<i64> {
+fn label_operand(op: &ArmOperand) -> Option<i64> {
     match op {
-        crate::isa::arm::decoder::Operand::Label(offset) => Some(*offset),
+        ArmOperand::Label(offset) => Some(*offset),
         _ => None,
     }
 }
 
-fn riscv_control_flow(insn: &crate::isa::riscv::Insn, pc: u64) -> Value {
+fn riscv_control_flow(insn: &RvInsn, pc: u64) -> Value {
     match insn.op {
         RvOp::Jal => json!({
             "kind": if insn.rd == 1 || insn.rd == 5 { "call" } else { "branch" },

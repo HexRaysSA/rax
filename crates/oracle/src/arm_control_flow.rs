@@ -1,10 +1,10 @@
 //! ARM control-flow summaries, including authenticated transfer metadata.
 
 use super::{direct_label_cf, fallthrough_json, hex_u64, label_operand};
-use crate::isa::arm::decoder::Mnemonic;
+use rax_model_arm::decoder::{DecodedInsn, Mnemonic};
 use serde_json::{Value, json};
 
-pub(super) fn arm_control_flow(insn: &crate::isa::arm::DecodedInsn, pc: u64) -> Value {
+pub(super) fn arm_control_flow(insn: &DecodedInsn, pc: u64) -> Value {
     match insn.mnemonic {
         Mnemonic::B => direct_label_cf("branch", insn, pc, insn.size),
         Mnemonic::BL => direct_label_cf("call", insn, pc, insn.size),
@@ -49,7 +49,7 @@ pub(super) fn arm_control_flow(insn: &crate::isa::arm::DecodedInsn, pc: u64) -> 
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::isa::arm::decoder::aarch64::Aarch64Decoder;
+    use rax_model_arm::decoder::aarch64::Aarch64Decoder;
 
     #[test]
     fn authenticated_transfers_are_not_reported_as_fallthrough() {

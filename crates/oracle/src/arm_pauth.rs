@@ -1,6 +1,6 @@
 //! Structured state-backed AArch64 operation output.
 
-use crate::smir::ir::ops::{ArmPauthOp, OpKind};
+use rax_smir::ir::ops::{ArmPauthOp, OpKind};
 use serde_json::{Value, json};
 
 pub(super) fn operation_json(operation: &OpKind) -> Value {
