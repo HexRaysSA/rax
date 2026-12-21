@@ -283,19 +283,58 @@ fn detached_x86_resume_dispatches_issued_s5_without_fetching_an_instruction() {
     assert_eq!(target.coordinator.retired, retired);
 }
 
+/// Mark CPU0 as running, then start every other CPU at vector 9.
+fn bsp_start_peers(code: &mut Vec<u8>) {
+    store32(code, FLAGS as u32, 1);
+    // INIT, level assert, all excluding self; then SIPI vector 9.
+    store32(code, (LAPIC_BASE + 0x300) as u32, 0x000c_4500);
+    store32(code, (LAPIC_BASE + 0x300) as u32, 0x000c_0609);
+}
+
+fn bsp_power_off(code: &mut Vec<u8>) {
+    code.extend_from_slice(&[0x66, 0xba, 0x04, 0x06]); // DX = ACPI control port
+    code.extend_from_slice(&[0x66, 0xb8, 0x00, 0x20]); // AX = S5 power-off
+    code.extend_from_slice(&[0x66, 0xef]);
+}
+
 fn bsp_program() -> Vec<u8> {
     let mut code = Vec::new();
-    store32(&mut code, FLAGS as u32, 1);
-    // INIT, level assert, all excluding self; then SIPI vector 9.
-    store32(&mut code, (LAPIC_BASE + 0x300) as u32, 0x000c_4500);
-    store32(&mut code, (LAPIC_BASE + 0x300) as u32, 0x000c_0609);
+    bsp_start_peers(&mut code);
     // Bound the guest itself: a CPU0-only VMM reaches shutdown and fails the
     // memory assertions instead of hanging the host test indefinitely.
     code.extend_from_slice(&[0xb9, 0x00, 0x80, 0x00, 0x00]);
     code.extend_from_slice(&[0x49, 0x75, 0xfd]);
-    code.extend_from_slice(&[0x66, 0xba, 0x04, 0x06]); // DX = ACPI control port
-    code.extend_from_slice(&[0x66, 0xb8, 0x00, 0x20]); // AX = S5 power-off
-    code.extend_from_slice(&[0x66, 0xef]);
+    bsp_power_off(&mut code);
+    code
+}
+
+/// Start the peers and power off after each has published its flag.
+///
+/// Parallel mode gives no guarantee that the host schedules a peer thread
+/// within a fixed number of CPU0 instructions, so a plain delay loop can power
+/// the machine off first. The poll count still bounds a peer that never starts.
+fn bsp_waiting_program(count: u8) -> Vec<u8> {
+    const POLLS: u32 = 0x0400_0000;
+    const CHECK_BYTES: u8 = 9;
+    const JUMP_BYTES: u8 = 2;
+
+    let checks_bytes = (count - 1) * CHECK_BYTES;
+    let mut code = Vec::new();
+    bsp_start_peers(&mut code);
+    code.push(0xb9); // mov ecx, POLLS
+    code.extend_from_slice(&POLLS.to_le_bytes());
+    for index in 1..count {
+        // cmp dword ptr [flag], 0; je retry
+        code.extend_from_slice(&[0x83, 0x3d]);
+        code.extend_from_slice(&(FLAGS as u32 + 4 * u32::from(index)).to_le_bytes());
+        code.push(0);
+        let retry = checks_bytes + JUMP_BYTES - index * CHECK_BYTES;
+        code.extend_from_slice(&[0x74, retry]);
+    }
+    code.extend_from_slice(&[0xeb, 0x03]); // Every flag is set: skip the retry.
+    let poll_bytes = checks_bytes + JUMP_BYTES + 3;
+    code.extend_from_slice(&[0x49, 0x75, poll_bytes.wrapping_neg()]); // retry: dec ecx; jnz poll
+    bsp_power_off(&mut code);
     code
 }
 
@@ -312,7 +351,7 @@ fn ap_program() -> Vec<u8> {
 
 fn run_startup(count: u8) {
     let mut fixture = Fixture::new(count);
-    fixture.write(BSP, &bsp_program());
+    fixture.write(BSP, &bsp_waiting_program(count));
     fixture.write(AP, &ap_program());
     fixture.vm.run().unwrap();
     for index in 0..usize::from(count) {
