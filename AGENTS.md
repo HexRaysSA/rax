@@ -290,6 +290,7 @@ and callers before changing an interface.
 | `crates/smir/src/lower/aarch64/` | AArch64 host emitter, fusion, register assignment and memory ordering |
 | `src/smir/lower/` | x86-64 lowering, host thread policy, CPU comparisons, JIT runtime and trampolines |
 | `crates/smir/src/runtime/admission/` | Native admission for Arm guests on AArch64 and x86-64 |
+| `crates/smir/src/runtime/x86_64/` | x86-64 native entry and XMM/YMM wrappers |
 | `crates/smir/src/runtime/aarch64.rs` | AArch64 guest entry and host trampolines |
 | `crates/smir/interpreter/src/runtime/` | AArch64 pointer authentication and floating-point and SIMD callbacks |
 | `src/smir/lower/runtime/admission/` | x86-64 guest admission on AArch64 and Arm compatibility exports |

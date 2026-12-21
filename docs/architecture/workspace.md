@@ -197,6 +197,7 @@ without JIT execution. Each emitter takes its field offsets from the
 [shared register file](../../crates/smir/src/abi/riscv/registers.rs).
 
 The root `smir-jit` feature enables `rax-smir/jit` for executable memory,
+[x86-64 entry and vector wrappers](../../crates/smir/src/runtime/x86_64/),
 [Arm guest admission](../../crates/smir/src/runtime/admission/) and
 [AArch64 entry points](../../crates/smir/src/runtime/aarch64.rs).
 It also enables `rax-smir-interpreter/jit` for the

@@ -442,6 +442,8 @@ instruction bytes without executing them.
 | `x86_guest_regs.rs` | `abi/x86_64/registers.rs` |
 | `x86_atomic_rmw.rs` | `abi/x86_64/atomic.rs` |
 | `code_cache.rs` | `runtime/cache.rs` |
+| x86-64 entry in `mod.rs` | `runtime/x86_64/mod.rs` |
+| `x86_xmm_trampoline.rs` and `x86_ymm_trampoline.rs` | `runtime/x86_64/{xmm,ymm}.rs` |
 
 The root runtime re-exports these types and preserves the `code_cache` module.
 
