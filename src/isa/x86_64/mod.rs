@@ -10,7 +10,6 @@ mod linear;
 pub(crate) mod memory;
 #[cfg(test)]
 mod memory_tests;
-mod simd_native;
 mod threaded;
 mod user_gdt;
 mod user_mode;
@@ -18,6 +17,7 @@ mod user_mode;
 mod user_mode_tests;
 mod user_xstate;
 
+use rax_isa_x86_64::simd as simd_native;
 pub use rax_model_x86_64::flags;
 pub(crate) use rax_model_x86_64::{MXCSR_SUPPORTED_MASK, apx, identity, mxcsr_value_is_valid};
 

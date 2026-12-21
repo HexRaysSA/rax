@@ -1,3 +1,4 @@
-//! x86-64 instruction decoding for the execution engine and static analysis.
+//! x86-64 instruction decoding and packed register operations.
 
 pub mod decode;
+pub mod simd;

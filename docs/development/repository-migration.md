@@ -269,7 +269,12 @@ live in `mask_moves.rs`, `estimate.rs`, `state.rs`, `horizontal.rs`,
 | Instruction context in `cpu/mod.rs` and deferred faults in `cpu/fetch.rs` | `context.rs` |
 | `decode/metadata.rs`, `decode/metadata_legacy.rs`, `decode/metadata_vex.rs` | `metadata/{mod,legacy,vex}.rs` |
 
-Run `cargo test -p rax-isa-x86_64` for the standalone decoder. The public
+The packed register operations formerly in `src/isa/x86_64/simd_native.rs`
+now live in `crates/isa/x86_64/src/simd/`. Each operation family keeps
+its host implementations and scalar fallback together. The test modules
+cover dispatch, NEON comparisons and 256-bit registers.
+
+Run `cargo test -p rax-isa-x86_64` for decoding and SIMD dispatch. The public
 `rax::isa::x86_64::instruction_metadata` path remains available.
 
 ## x86-64 CPU

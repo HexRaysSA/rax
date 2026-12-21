@@ -255,6 +255,7 @@ and callers before changing an interface.
 | `crates/devices/hexagon/src/` | Hexagon Comet timer, interrupt controller, timers and MMIO constants |
 | `crates/isa/x86_64/model/src/` | Shared flags, APIC identity, read-only page walks, system and far transfer rules, SIMD estimates, packed strings and crypto operations |
 | `crates/isa/x86_64/src/decode/` | Prefix decoding, instruction context, LOCK validation and instruction metadata |
+| `crates/isa/x86_64/src/simd/` | Packed register operations, host feature detection and scalar fallbacks |
 | `src/isa/x86_64/` | Effective addresses, instruction dispatch, CPU execution and memory |
 | `crates/isa/arm/model/src/` | Arm profiles, memory contracts, decoding, AArch32 arithmetic and coprocessor state, PSTATE and pointer authentication planning |
 | `crates/isa/arm/src/` | Cortex-M CPU execution, exception handling and interrupt controllers, AArch32 and Thumb CPU, MMUs, coprocessors, VFP and NEON execution |

@@ -87,6 +87,8 @@ The [x86-64 decoder](../../crates/isa/x86_64/src/decode/) supplies the
 same prefix state and LOCK checks to the CPU and the stateless instruction
 metadata API. The CPU still fetches instruction bytes and resolves effective
 addresses against live registers.
+[Packed operations](../../crates/isa/x86_64/src/simd/) select host intrinsics
+or a scalar implementation for each instruction family.
 
 The [Arm model](../../crates/isa/arm/model/src/lib.rs) defines shared
 profiles, memory interfaces, A64, A32 and Thumb decoders, AArch32 arithmetic,
