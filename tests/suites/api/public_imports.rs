@@ -191,6 +191,9 @@ fn lowerers_and_guest_layouts_keep_their_public_types() {
     use rax_smir::abi;
     use rax_smir::lower::x86_64;
 
+    same_type::<lower::aarch64::Aarch64Lowerer, rax_smir::lower::aarch64::Aarch64Lowerer>();
+    same_type::<lower::aarch64::ResolvedTsoStrategy, rax_smir::lower::aarch64::ResolvedTsoStrategy>(
+    );
     same_type::<X86Cond, x86_64::X86Cond>();
     same_type::<X86Emitter<'static>, x86_64::X86Emitter<'static>>();
     same_type::<lower::CodeBuffer, rax_smir::lower::CodeBuffer>();

@@ -439,7 +439,13 @@ owns an `ExecutableMemory` mapping. Test the allocator separately with
 
 ### AArch64 host lowering
 
-| Former file under `src/smir/lower/aarch64/` | Current location under the same directory |
+The host emitter moved to `crates/smir/src/lower/aarch64/`. The original
+Rust imports, thread policy and CPU-backed tests remain under
+`src/smir/lower/aarch64/`. Memory helper address encoding tests now run
+in `rax-smir`. Root arithmetic and logic tests are grouped by operation
+under `tests/arithmetic/` and `tests/logic/`.
+
+| Former file under `src/smir/lower/aarch64/` | Current location under `crates/smir/src/lower/aarch64/` |
 |---|---|
 | `arithmetic.rs` | `integer/` groups addition, subtraction, multiplication, division and subword operations |
 | `fp.rs` | Floating-point emission stays in `fp.rs`. Double shifts moved to `integer/double_shift.rs` and fused patterns to `fusion/sequences.rs` |

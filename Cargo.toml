@@ -521,6 +521,7 @@ strip = "none"
 libc.workspace = true
 rax-contracts = { workspace = true, features = ["test-instrumentation"] }
 rax-devices = { workspace = true, features = ["checkpoint-test-support"] }
+rax-smir = { workspace = true, features = ["test-instrumentation"] }
 
 # linux-loader (every published version) depends on vm-memory with default
 # features ON, which force-enables the `rawfd` feature for the whole graph;

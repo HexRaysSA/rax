@@ -10,6 +10,7 @@ include = ["/src/**/*.rs", "/Cargo.toml"]
 
 [features]
 jit = ["dep:libc"]
+test-instrumentation = []
 
 [dependencies]
 rax-core.workspace = true

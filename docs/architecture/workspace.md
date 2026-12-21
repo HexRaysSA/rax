@@ -166,9 +166,13 @@ code buffers, relocations, register allocation and the [x86-64 emitter](../../cr
 build without a host JIT. The emitter produces bytes on any host. Native
 execution still requires an appropriate host and runtime.
 
-The [AArch64 host lowerer](../../src/smir/lower/aarch64/) takes guest
+The [AArch64 host lowerer](../../crates/smir/src/lower/aarch64/) takes guest
 register and callback offsets from `rax_smir::abi::aarch64::Aarch64GuestRegs`.
-The ABI tests compare the offsets with the field layout.
+The ABI tests compare the offsets with the field layout. The lowerer accepts
+a resolved memory ordering strategy. The [root policy](../../src/smir/lower/aarch64/tso.rs)
+selects it on each worker thread. CPU comparisons stay in the root package,
+which enables `rax-smir/test-instrumentation` as a development dependency
+to exercise specific host feature combinations.
 
 The [Arm guest lowerers](../../crates/smir/src/lower/cross/arm/) share
 the x86-64 emitter and native callback conventions with the root backend.

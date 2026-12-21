@@ -75,6 +75,11 @@ cargo build --release --no-default-features --features smir-jit
 
 Use on a supported Unix x86-64 or AArch64 host. JIT admission remains guest-, operation-, state-, and host-feature-dependent.
 
+The AArch64 emitter in `rax-smir` builds independently of executable memory.
+The root package uses `rax-smir/test-instrumentation` in its development
+dependencies to test lowering with individual host features enabled or disabled.
+This internal feature does not select a guest or enable the JIT.
+
 ### Linux KVM without native JIT
 
 ```sh

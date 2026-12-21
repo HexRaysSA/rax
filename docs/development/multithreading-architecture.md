@@ -55,7 +55,7 @@ All cross-plane concurrency is built on four small, TSAN-verified primitives:
 - **x86-64 guest on x86-64 host**: Native TSO preserves Store->Store,
   Load->Load, Load->Store ordering; `LOCK`-prefixed RMWs and `MFENCE` emit
   hardware `LOCK` / `MFENCE` (`SeqCst`).
-- **x86-64 guest on AArch64 host (Adaptive TSO, `src/smir/lower/aarch64/tso.rs`)**:
+- **x86-64 guest on AArch64 host (policy in `src/smir/lower/aarch64/tso.rs`, code generation in `crates/smir/src/lower/aarch64/tso.rs`)**:
   Controlled by `--tso-policy auto|strict|relaxed` (or `RAX_TSO_POLICY`):
   - `auto` (default): Uses relaxed `LDR`/`STR` while single-threaded; when
     multi-threaded, picks runtime-verified Apple Silicon hardware TSO
