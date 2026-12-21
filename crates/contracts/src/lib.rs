@@ -1,6 +1,7 @@
 //! Execution contracts shared by guest CPUs, backends and the VM.
 
 pub mod backend_context;
+mod boundary;
 mod checkpoint_io;
 #[cfg(feature = "debug")]
 mod debug_memory;
@@ -11,6 +12,7 @@ mod power;
 pub mod retirement;
 mod scheduling;
 
+pub use boundary::CheckpointBoundary;
 pub use checkpoint_io::{CheckpointIoReply, CheckpointIoState};
 #[cfg(feature = "debug")]
 pub use debug_memory::{DebugAddressSpace, X86DebugPaging};

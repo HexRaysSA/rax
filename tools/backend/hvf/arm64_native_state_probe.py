@@ -59,7 +59,7 @@ def run_probe(a, temporary):
         'src/backend/hvf/arm64_context_format.rs',
         'src/backend/hvf/arm64_restore.rs',
         'src/backend/hvf/arm64_vm_checkpoint.rs',
-        'src/backend/checkpoint.rs',
+        'crates/contracts/src/boundary.rs',
         'src/backend/mod.rs',
         'src/vm/vcpu/mod.rs',
         'tools/backend/hvf/arm64_state_native_guest.rs',

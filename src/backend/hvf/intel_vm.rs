@@ -36,8 +36,8 @@ impl Lifetime {
         }
     }
 
-    pub(super) fn identity(&self) -> usize {
-        self as *const Self as usize
+    pub(super) fn identity(&self) -> &std::sync::RwLock<()> {
+        &self.quiescence
     }
 
     pub(super) fn stopped(&self) -> Result<CheckpointBoundary<'_>> {
@@ -51,7 +51,11 @@ impl Lifetime {
         // A post can reserve an entry while holding a read lease after the first check.
         self.require_collected_entries()?;
         let clock = super::intel_clock::Api::load()?;
-        Ok(CheckpointBoundary::held(self.identity(), guard).with_native_clock(|| clock.now()))
+        Ok(CheckpointBoundary::held_with_native_clock(
+            self.identity(),
+            guard,
+            || clock.now(),
+        ))
     }
 
     pub(super) fn capture_anchor(&self, boundary: &CheckpointBoundary<'_>) -> Result<u64> {

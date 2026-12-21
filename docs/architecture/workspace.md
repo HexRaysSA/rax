@@ -27,7 +27,9 @@ CLI and checkpoint precedence in [src/config](../../src/config/).
 [`rax-contracts`](../../crates/contracts/src/lib.rs) defines vCPU exits,
 memory access records, power requests and checkpoint I/O replies. Its
 [backend records](../../crates/contracts/src/backend_context.rs) pair an opaque
-payload with a stable producer identifier. The VM validates context counts,
+payload with a stable producer identifier. The [checkpoint boundary](../../crates/contracts/src/boundary.rs) borrows
+the producing backend's private exclusion lock for the lifetime of the lease.
+KVM and HVF verify lock identity before using the boundary. The VM validates context counts,
 lengths and the ordering of records when it reads or writes a checkpoint. The
 [retirement loop](../../crates/contracts/src/retirement.rs) takes a step
 function and a counter reader, so it can publish completed work to the guest

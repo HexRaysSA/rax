@@ -107,8 +107,8 @@ impl MemoryOwner {
         Ok(lease)
     }
 
-    pub(super) fn identity(&self) -> usize {
-        self as *const Self as usize
+    pub(super) fn identity(&self) -> &std::sync::RwLock<()> {
+        &self.exclusion
     }
 
     /// Called after the device callback, with no CPU guard or entry lease.

@@ -42,9 +42,8 @@ use crate::config::{ArchKind, BackendKind, VmConfig};
 use crate::error::{Error, Result};
 use crate::vm::vcpu::VCpu;
 
-mod checkpoint;
 mod software_irq;
-pub use checkpoint::CheckpointBoundary;
+pub use rax_contracts::CheckpointBoundary;
 
 /// Abstract VM interface.
 ///

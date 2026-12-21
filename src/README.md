@@ -9,7 +9,8 @@ through `rax::error`, `rax::codec`, `rax::vm::{sync, timing}` and `rax::host::ti
 [`rax-config`](../crates/config/src/lib.rs) defines profiles, checkpoint
 settings and storage attachments. `config/` resolves input sources.
 [`rax-contracts`](../crates/contracts/src/lib.rs) supplies execution events and
-retirement accounting through `vm::vcpu`. Its [backend records](../crates/contracts/src/backend_context.rs)
+retirement accounting through `vm::vcpu` and checkpoint exclusion through
+`backend::CheckpointBoundary`. Its [backend records](../crates/contracts/src/backend_context.rs)
 are exposed through `vm::snapshot`. With `debug`, it also supplies the
 address-space view used by the VM debugger.
 [`rax-state`](../crates/state/src/lib.rs) owns guest register files and the

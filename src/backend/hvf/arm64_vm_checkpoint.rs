@@ -124,8 +124,8 @@ impl NativeVmLifetime {
         *vtimer = vtimer_clock::VtimerClock::restore(context.vtimer, rollback);
         Ok(())
     }
-    pub(super) fn identity(&self) -> usize {
-        self as *const Self as usize
+    pub(super) fn identity(&self) -> &std::sync::RwLock<()> {
+        &self.quiescence
     }
 
     pub(super) fn stopped(&self) -> Result<CheckpointBoundary<'_>> {

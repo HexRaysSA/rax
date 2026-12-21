@@ -238,7 +238,7 @@ and callers before changing an interface.
 |---|---|
 | `crates/checkpoint/src/` | Source-bound media capture, checkpoint resources, bounded compression and stopped VM publication scopes for RAM, reservations, controllers, clocks and shared Hexagon cores |
 | `crates/config/src/` | Machine selectors, saved configuration and storage image identities |
-| `crates/contracts/src/` | Shared vCPU exits, backend checkpoint records, memory records, power requests and retirement accounting |
+| `crates/contracts/src/` | Shared vCPU exits, backend checkpoint exclusion and records, memory records, power requests and retirement accounting |
 | `crates/core/src/` | Shared errors, wire codec, synchronization, host time and guest clocks |
 | `crates/state/src/` | CPU snapshots, emulator state, register files by guest family, Arm system registers and pointer authentication state |
 | `crates/memory/src/` | Guest capacity, PC RAM layout, atomic RAM, code pages, reservations, Windows backing allocation, MMIO and RISC-V memory operations |
