@@ -20,6 +20,7 @@ members = [
     "crates/isa/x86_64/model",
     "crates/memory",
     "crates/smir",
+    "crates/smir/interpreter",
     "crates/state",
     "crates/user/core",
     "crates/user/darwin",
@@ -46,6 +47,7 @@ default-members = [
     "crates/isa/x86_64/model",
     "crates/memory",
     "crates/smir",
+    "crates/smir/interpreter",
     "crates/state",
     "crates/user/core",
     "crates/user/darwin",
@@ -84,6 +86,7 @@ rax-model-hexagon = { path = "crates/isa/hexagon/model", default-features = fals
 rax-model-riscv = { path = "crates/isa/riscv/model", default-features = false }
 rax-model-x86_64 = { path = "crates/isa/x86_64/model", default-features = false }
 rax-smir = { path = "crates/smir", default-features = false }
+rax-smir-interpreter = { path = "crates/smir/interpreter", default-features = false }
 rax-state = { path = "crates/state", default-features = false }
 rax-user-core = { path = "crates/user/core", default-features = false }
 rax-user-darwin = { path = "crates/user/darwin", default-features = false }
@@ -424,6 +427,7 @@ rax-model-hexagon.workspace = true
 rax-model-riscv.workspace = true
 rax-model-x86_64.workspace = true
 rax-smir.workspace = true
+rax-smir-interpreter = { workspace = true, features = ["guest-hexagon"] }
 rax-state.workspace = true
 rax-user-core.workspace = true
 rax-user-darwin.workspace = true

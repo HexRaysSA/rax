@@ -269,7 +269,8 @@ and callers before changing an interface.
 | `crates/smir/src/ir/context/` | Guest register files, virtual values, execution exits and debug state |
 | `crates/smir/src/ir/memory/` | Memory contracts, flat and shared RAM, packet reservations and atomics |
 | `crates/smir/src/lift/` | Shared lifting interfaces and lifters for all five guest families |
-| `src/smir/ir/` | Execution context, Hexagon thread state and cross-component IR tests |
+| `crates/smir/interpreter/src/context/` | SMIR execution context, Hexagon thread state and register dispatch |
+| `src/smir/ir/` | Compatibility exports and cross-component IR tests |
 | `src/smir/lift/` | Compatibility exports and tests spanning lifting and execution |
 | `src/smir/interpret/` | Canonical SMIR interpretation |
 | `crates/smir/src/optimize/` | SMIR optimization passes and register liveness |

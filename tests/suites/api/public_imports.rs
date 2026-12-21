@@ -150,6 +150,9 @@ fn smir_memory_and_lifting_preserve_type_identity() {
 
     same_type::<memory::FlatMemory, rax_smir::ir::memory::FlatMemory>();
     same_type::<dyn memory::SmirMemory, dyn rax_smir::ir::memory::SmirMemory>();
+    same_type::<context::SmirContext, rax_smir_interpreter::context::SmirContext>();
+    same_type::<context::ArchRegState, rax_smir_interpreter::context::ArchRegState>();
+    same_type::<context::HexagonRegState, rax_smir_interpreter::context::HexagonRegState>();
     same_type::<context::Aarch64RegState, rax_smir::ir::context::Aarch64RegState>();
 
     same_type::<lift::aarch32::Aarch32Lifter, rax_smir::lift::arm::aarch32::Aarch32Lifter>();
@@ -402,6 +405,14 @@ fn hexagon_execution_uses_the_shared_packet_and_processor_types() {
     assert_eq!(HexagonCore::thread_count(&core), 2);
     assert!(core.hardware(1).is_ok());
     assert!(core.hardware(2).is_err());
+
+    let mut context = rax::smir::ir::context::SmirContext::new_hexagon();
+    let rax::smir::ir::context::ArchRegState::Hexagon(thread) = &mut context.arch_regs else {
+        panic!("Hexagon context must expose a Hexagon register file");
+    };
+
+    thread.core = Some(core);
+    assert_eq!(thread.core.as_ref().unwrap().thread_count(), 2);
 }
 
 #[test]

@@ -270,7 +270,8 @@ matches. The tests, source analysis and operation helpers live in sibling files.
 | Previous location | Current location |
 |---|---|
 | `src/smir/ir/{memory,endian_atomic,packet_memory,shared_ram}.rs` | `crates/smir/src/ir/memory/` |
-| Register files and execution exits in `src/smir/ir/context.rs` | `crates/smir/src/ir/context/`, except the Hexagon thread state and architecture dispatch |
+| Register files and execution exits in `src/smir/ir/context.rs` | `crates/smir/src/ir/context/` |
+| Execution context and architecture dispatch in `src/smir/ir/context.rs` | `crates/smir/interpreter/src/context/mod.rs` and `hexagon.rs` |
 | `src/smir/ir/aarch64_state.rs` | `crates/smir/src/ir/context/aarch64.rs` |
 | Shared interfaces in `src/smir/lift/mod.rs` | `crates/smir/src/lift/mod.rs` |
 

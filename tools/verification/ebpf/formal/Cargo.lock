@@ -590,6 +590,7 @@ dependencies = [
  "rax-model-riscv",
  "rax-model-x86_64",
  "rax-smir",
+ "rax-smir-interpreter",
  "rax-state",
  "rax-user-core",
  "rax-user-darwin",
@@ -821,6 +822,16 @@ dependencies = [
  "rax-model-x86_64",
  "rax-state",
  "vm-memory",
+]
+
+[[package]]
+name = "rax-smir-interpreter"
+version = "0.1.0"
+dependencies = [
+ "rax-isa-hexagon",
+ "rax-model-ebpf",
+ "rax-model-hexagon",
+ "rax-smir",
 ]
 
 [[package]]

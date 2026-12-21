@@ -1,0 +1,18 @@
+[package]
+name = "rax-smir-interpreter"
+description = "SMIR execution context and guest register dispatch"
+version = "0.1.0"
+edition.workspace = true
+repository.workspace = true
+license = "MIT"
+publish = false
+include = ["/src/**/*.rs", "/Cargo.toml"]
+
+[features]
+guest-hexagon = ["dep:rax-isa-hexagon"]
+
+[dependencies]
+rax-isa-hexagon = { workspace = true, optional = true }
+rax-model-ebpf.workspace = true
+rax-model-hexagon.workspace = true
+rax-smir.workspace = true

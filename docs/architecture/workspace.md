@@ -108,7 +108,7 @@ The [Hexagon CPU](../../crates/isa/hexagon/src/cpu/) and
 [direct instruction handlers](../../crates/isa/hexagon/src/semantics/) live
 in `rax-isa-hexagon`. The CPU implements `rax_contracts::VCpu` and uses
 `rax-checkpoint` for packet restoration. Only `smir-jit` enables its SMIR
-dependency. The root interpreter uses the same `HexagonCore` handle for
+dependency. The interpreter shares the same `HexagonCore` handle for
 multi-threaded issue.
 
 The [RISC-V model](../../crates/isa/riscv/model/src/lib.rs) exposes the
@@ -132,13 +132,19 @@ instruction bytes for replay classification and retirement checks.
 The [memory interface](../../crates/smir/src/ir/memory/) supports flat and
 shared RAM. The [lifting interface](../../crates/smir/src/lift/) reads executable
 bytes separately from data accesses. All five guest lifters use the guest
-models without linking the direct CPU implementations. The root binds the execution context
-to the shared Hexagon core and imports the other register files from SMIR.
-Its [optimizer](../../crates/smir/src/optimize/) uses the IR directly. Tests that
+models without linking the direct CPU implementations.
+The [optimizer](../../crates/smir/src/optimize/) uses the IR directly. Tests that
 also require a CPU or the interpreter stay in the root package. The lifters,
 optimizer and execution engines share
 one definition of each operation's register reads and writes. The package
 uses guest models directly and builds without the root CLI or a CPU engine.
+
+[`rax-smir-interpreter`](../../crates/smir/interpreter/src/context/) owns
+the execution context and dispatches register accesses by guest architecture.
+The root enables its `guest-hexagon` feature to attach a shared Monitor
+core to a thread. Without that feature the context builds against guest
+models and `rax-smir` alone. This keeps the CPU dependency out of the IR
+and native lowerers used by the Hexagon CPU itself.
 
 Native emitters and the JIT runtime share [guest layouts](../../crates/smir/src/abi/)
 and the [lowering interface](../../crates/smir/src/lower/). These contracts,

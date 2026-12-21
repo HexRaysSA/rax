@@ -19,6 +19,12 @@ The detailed language specification lives under `docs/specifications/smir/`. Sou
 
 ## Representation
 
+The [execution context](../../crates/smir/interpreter/src/context/) holds
+architectural and virtual registers, flags, instruction counts and exit state.
+The root exports these types through `rax::smir::ir::context`. The underlying
+[register files](../../crates/smir/src/ir/context/) and memory interfaces remain
+available to lifters and lowerers without linking a CPU.
+
 The implementation organizes IR into functions, blocks, typed operations, values, control-flow frontiers, architectural state accesses, memory operations, helper calls, and explicit exits. The exact types and opcodes are defined by the source and specification; documentation should not invent a stable external ABI for internal IR structures unless the project commits to one.
 
 Important semantic obligations include:
