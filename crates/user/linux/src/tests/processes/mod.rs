@@ -5,6 +5,8 @@ use super::{harness, loader};
 #[cfg(unix)]
 mod admin;
 #[cfg(unix)]
+mod capget;
+#[cfg(unix)]
 mod exec;
 #[cfg(unix)]
 mod groups;
