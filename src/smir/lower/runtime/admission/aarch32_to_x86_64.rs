@@ -8,7 +8,7 @@ use crate::smir::ir::flags::{FlagSet, FlagUpdate};
 use crate::smir::ir::ops::{OpKind, SmirOp};
 use crate::smir::ir::types::{BlockId, OpWidth, SrcOperand, VReg};
 
-use super::aarch64::{aarch32_aarch64_native_op_shape_valid, aarch32_native_function_shape_valid};
+use super::aarch32::{aarch32_native_function_shape_valid, aarch32_native_op_shape_valid};
 
 /// Decide whether register-only AArch32 / Thumb SMIR is safe to lower and run
 /// on an x86-64 host via [`ExecMem::run_aarch32_exit`](crate::smir::lower::runtime::ExecMem::run_aarch32_exit).
@@ -36,7 +36,7 @@ pub fn is_aarch32_x86_64_native_safe_excluding_with_mem(
             .all(|instruction| {
                 instruction
                     .iter()
-                    .all(|op| aarch32_aarch64_native_op_shape_valid(&op.kind, allow_mem))
+                    .all(|op| aarch32_native_op_shape_valid(&op.kind, allow_mem))
                     || (allow_mem && has_local_load_writeback(instruction))
             })
     }) {
@@ -81,7 +81,7 @@ fn has_local_load_writeback(ops: &[SmirOp]) -> bool {
         OpKind::LoadPair { dst1, dst2, .. } => dst1 == original || dst2 == original,
         _ => false,
     };
-    if !aliases_destination || !aarch32_aarch64_native_op_shape_valid(&load.kind, true) {
+    if !aliases_destination || !aarch32_native_op_shape_valid(&load.kind, true) {
         return false;
     }
 
@@ -112,7 +112,7 @@ fn has_local_load_writeback(ops: &[SmirOp]) -> bool {
         return false;
     }
     *index = *original;
-    aarch32_aarch64_native_op_shape_valid(&restored, true)
+    aarch32_native_op_shape_valid(&restored, true)
 }
 
 /// Fast per-instruction pre-check used by the multi-block AArch32/Thumb user
@@ -151,7 +151,7 @@ pub(crate) fn is_aarch32_host_insn_admitted(
             };
             let shape_ok = slice
                 .iter()
-                .all(|op| aarch32_aarch64_native_op_shape_valid(&op.kind, true))
+                .all(|op| aarch32_native_op_shape_valid(&op.kind, true))
                 || has_local_load_writeback(slice);
             shape_ok
                 && slice.iter().all(|op| match &op.kind {
@@ -167,7 +167,7 @@ pub(crate) fn is_aarch32_host_insn_admitted(
         {
             slice
                 .iter()
-                .all(|op| aarch32_aarch64_native_op_shape_valid(&op.kind, true))
+                .all(|op| aarch32_native_op_shape_valid(&op.kind, true))
         }
     };
 

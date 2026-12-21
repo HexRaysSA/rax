@@ -285,7 +285,9 @@ and callers before changing an interface.
 | `crates/smir/src/lower/cross/riscv/` | RISC-V lowering for AArch64 and x86-64 using `crates/smir/src/abi/riscv/` |
 | `crates/smir/src/lower/cross/hexagon/` | Native Hexagon packet compilation and execution on AArch64 and x86-64 |
 | `crates/smir/src/runtime/executable_memory/` | Executable mapping lifetime and slab allocation under `rax-smir/jit` |
-| `src/smir/lower/` | Host lowering, emitters, cross lowering, JIT gates, runtime/trampolines |
+| `src/smir/lower/` | Host lowering, emitters, JIT runtime and trampolines |
+| `src/smir/lower/runtime/admission/` | Native admission for Arm guests and x86-64 on AArch64 |
+| `crates/smir/src/ir/ops/x86_feature_guards.rs` | Exact APX and TBM guard checks for both host lowerers |
 | `src/oracle/` | Stateless decode/lift/analysis output |
 | `crates/user/core/src/` | Executable image parsing, mapped file and byte sources, process clocks, consoles, entropy, readiness, worker tracking, scheduling and instruction tracing |
 | `crates/user/{darwin,linux,windows}/src/abi/` | Darwin and Linux syscall tables, error numbers and type layouts, Windows architecture identifiers and process layouts |
@@ -338,7 +340,7 @@ the exact guest frontier.
 | x86 SMIR lift | `crates/smir/src/lift/x86_64/{decode,dispatch,scalar,simd}/`, `crates/smir/src/lift/x86_64/apx.rs` | IR ops, interpreter, lowerers, JIT gates |
 | New SMIR operation | `crates/smir/src/ir/ops/kind.rs` | all `OpKind` matches, interpreter ops, optimizer, lowerers |
 | x86-64 host lowering | `src/smir/lower/x86_64/`, `src/smir/lower/x86_64/ops/` | `crates/smir/src/lower/x86_64/`, state, memory, JIT/runtime gate tests |
-| AArch64 host lowering | `src/smir/lower/aarch64/` | `src/smir/lower/runtime/trampolines/`, host-specific tests |
+| AArch64 host lowering | `src/smir/lower/aarch64/` | `src/smir/lower/runtime/{admission,trampolines}/`, host-specific tests |
 | AArch64 guest semantics | `crates/isa/arm/model/src/decoder/aarch64/`, `src/isa/arm/aarch64/cpu/` | `crates/smir/src/lift/arm/aarch64/`, ARM and differential tests |
 | AArch32/Thumb semantics | `crates/isa/arm/src/aarch32/`, `crates/isa/arm/model/src/decoder/{aarch32/,thumb.rs}` | `crates/smir/src/lift/arm/{aarch32,thumb}/`, ARM differential tests |
 | RISC-V semantics | `crates/isa/riscv/model/src/`, `crates/isa/riscv/src/cpu/` | `crates/smir/src/lift/riscv/`, lift/differential/JIT tests |

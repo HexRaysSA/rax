@@ -1,6 +1,6 @@
 //! Fault-precise dynamic AMD TBM feature guard.
 
-use crate::smir::ir::ops::{OpKind, SmirOp};
+use crate::smir::ir::ops::SmirOp;
 use crate::smir::ir::types::{DispSize, OpWidth};
 use crate::smir::lower::regalloc::PhysReg;
 use crate::smir::lower::{
@@ -9,10 +9,6 @@ use crate::smir::lower::{
 };
 
 use super::{X86_64Lowerer, X86Cond, X86Emitter};
-
-pub(crate) fn x86_require_tbm_shape_valid(op: &SmirOp) -> bool {
-    matches!(op.kind, OpKind::X86RequireTbm) && op.x86_hint.is_none()
-}
 
 impl X86_64Lowerer {
     /// Continue only while CPUID.TBM is enabled and the live guest is in
@@ -27,7 +23,7 @@ impl X86_64Lowerer {
                 op: "X86RequireTbm requires JIT fault-deoptimization guards".to_string(),
             });
         }
-        if !x86_require_tbm_shape_valid(op) {
+        if !op.is_x86_tbm_guard() {
             return Err(LowerError::InvalidOperand {
                 op: "X86RequireTbm".to_string(),
                 operand: "requires the exact unhinted operand-free guard".to_string(),

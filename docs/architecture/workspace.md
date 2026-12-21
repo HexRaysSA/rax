@@ -155,6 +155,11 @@ models, shared state, core services, Hexagon timers and `rax-smir`.
 CI limits direct CPU dependencies in the interpreter to this optional
 Hexagon binding. The IR and lowerers remain independent of CPU crates.
 
+The [APX and TBM guards](../../crates/smir/src/ir/ops/x86_feature_guards.rs)
+check the SMIR operation and reject encoding hints. Both host emitters and
+[native admission](../../src/smir/lower/runtime/admission/) use these checks.
+Runtime checks for enabled guest features stay with the host emitters.
+
 Native emitters and the JIT runtime share [guest layouts](../../crates/smir/src/abi/)
 and the [lowering interface](../../crates/smir/src/lower/). These contracts,
 code buffers, relocations, register allocation and the [x86-64 emitter](../../crates/smir/src/lower/x86_64/)

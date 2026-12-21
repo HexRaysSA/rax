@@ -28,7 +28,7 @@ impl Aarch64Lowerer {
                 op: "AArch64 X86RequireApx requires x86 guest-state guards".into(),
             });
         }
-        if !crate::smir::lower::x86_64::x86_require_apx_shape_valid(op) {
+        if !op.is_x86_apx_guard() {
             return Err(LowerError::InvalidOperand {
                 op: "X86RequireApx".into(),
                 operand: "requires the exact unhinted operand-free guard".into(),

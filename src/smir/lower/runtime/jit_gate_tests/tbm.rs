@@ -12,7 +12,6 @@ use crate::smir::lower::runtime::{
     x86_native_scalar_feature_requirements_excluding,
     x86_native_scalar_features_supported_excluding,
 };
-use crate::smir::lower::x86_64::x86_require_tbm_shape_valid;
 
 const DEFINED: FlagSet = FlagSet::CF
     .union(FlagSet::ZF)
@@ -60,7 +59,7 @@ fn exact_tbm_guard_is_admitted_only_by_x86_guest_paths() {
     let exact = SmirOp::new(OpId(0), 0x1000, OpKind::X86RequireTbm);
     assert!(exact.kind.is_jit_safe());
     assert!(exact.is_jit_safe());
-    assert!(x86_require_tbm_shape_valid(&exact));
+    assert!(exact.is_x86_tbm_guard());
     assert!(x86_gate(OpKind::X86RequireTbm));
     assert!(!aarch64_gate(vec![OpKind::X86RequireTbm], false));
     assert!(x86_aarch64_gate(vec![OpKind::X86RequireTbm]));
@@ -68,7 +67,7 @@ fn exact_tbm_guard_is_admitted_only_by_x86_guest_paths() {
 
     let mut hinted = function_with(vec![OpKind::X86RequireTbm]);
     hinted.blocks[0].ops[0].x86_hint = Some(X86OpHint::RexByteReg);
-    assert!(!x86_require_tbm_shape_valid(&hinted.blocks[0].ops[0]));
+    assert!(!hinted.blocks[0].ops[0].is_x86_tbm_guard());
     assert!(!is_native_clobber_safe(&hinted));
     assert!(!is_x86_aarch64_native_clobber_safe_excluding(
         &hinted,

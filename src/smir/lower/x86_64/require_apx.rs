@@ -1,14 +1,9 @@
 //! Fault-precise dynamic APX feature guard lowering.
 
-use crate::smir::ir::ops::{OpKind, SmirOp};
+use crate::smir::ir::ops::SmirOp;
 use crate::smir::lower::{LowerError, X86_GUEST_APX_ENABLED_OFFSET};
 
 use super::{X86_64Lowerer, X86Cond};
-
-/// Validate the operand-free APX guard emitted by the strict x86-64 lifter.
-pub(crate) fn x86_require_apx_shape_valid(op: &SmirOp) -> bool {
-    matches!(op.kind, OpKind::X86RequireApx) && op.x86_hint.is_none()
-}
 
 impl X86_64Lowerer {
     /// Emit the dynamic APX state check shared by the standalone lifter guard
@@ -43,7 +38,7 @@ impl X86_64Lowerer {
     /// A disabled feature restores RAX and the complete native RFLAGS image,
     /// then exits at the original guest PC so direct execution delivers #UD.
     pub(crate) fn emit_x86_require_apx(&mut self, op: &SmirOp) -> Result<(), LowerError> {
-        if !x86_require_apx_shape_valid(op) {
+        if !op.is_x86_apx_guard() {
             return Err(LowerError::InvalidOperand {
                 op: "X86RequireApx".to_string(),
                 operand: "requires the exact unhinted operand-free guard".to_string(),

@@ -1,7 +1,6 @@
 //! Fail-closed native-admission coverage for the x86 APX feature guard.
 
 use super::*;
-use crate::smir::lower::x86_64::x86_require_apx_shape_valid;
 
 fn op() -> crate::smir::ir::ops::SmirOp {
     crate::smir::ir::ops::SmirOp::new(
@@ -16,7 +15,7 @@ fn x86_gates_admit_only_the_exact_apx_guard_and_aarch64_guest_rejects_it() {
     let exact = op();
     assert!(exact.kind.is_jit_safe());
     assert!(exact.is_jit_safe());
-    assert!(x86_require_apx_shape_valid(&exact));
+    assert!(exact.is_x86_apx_guard());
     assert!(x86_gate(OpKind::X86RequireApx));
 
     assert!(!aarch64_gate(vec![OpKind::X86RequireApx], false));
@@ -28,7 +27,7 @@ fn x86_gates_admit_only_the_exact_apx_guard_and_aarch64_guest_rejects_it() {
     builder.set_terminator(Terminator::Return { values: vec![] });
     let mut hinted = builder.finish();
     hinted.blocks[0].ops[0].x86_hint = Some(X86OpHint::RexByteReg);
-    assert!(!x86_require_apx_shape_valid(&hinted.blocks[0].ops[0]));
+    assert!(!hinted.blocks[0].ops[0].is_x86_apx_guard());
     assert!(!is_native_clobber_safe(&hinted));
     assert!(!is_x86_aarch64_native_clobber_safe_excluding(
         &hinted,

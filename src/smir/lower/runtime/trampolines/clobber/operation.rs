@@ -654,9 +654,7 @@ pub(super) fn operation_is_clobber_safe(
     if matches!(op.kind, OpKind::X86WriteDebug { .. }) && !write_debug_ok {
         return false;
     }
-    if matches!(op.kind, OpKind::X86RequireApx)
-        && !crate::smir::lower::x86_64::x86_require_apx_shape_valid(op)
-    {
+    if matches!(op.kind, OpKind::X86RequireApx) && !op.is_x86_apx_guard() {
         return false;
     }
     if matches!(op.kind, OpKind::X86RequireSse4a)
@@ -664,9 +662,7 @@ pub(super) fn operation_is_clobber_safe(
     {
         return false;
     }
-    if matches!(op.kind, OpKind::X86RequireTbm)
-        && !crate::smir::lower::x86_64::x86_require_tbm_shape_valid(op)
-    {
+    if matches!(op.kind, OpKind::X86RequireTbm) && !op.is_x86_tbm_guard() {
         return false;
     }
     if matches!(op.kind, OpKind::X86RequireXop)

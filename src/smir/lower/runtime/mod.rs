@@ -40,7 +40,7 @@ use super::{
     X86_STATE_PTR_AT_RBP,
 };
 
-// ---- module tree (auto-split) ----
+mod admission;
 pub mod code_cache;
 #[cfg(test)]
 mod jit_gate_tests;
@@ -49,6 +49,7 @@ pub use super::{
     A64_FAST_TLB_BITS, A64_FAST_TLB_MASK, A64_FAST_TLB_SIZE, A64CasPairArgs, A64FastTlbEntry,
     A64LoadRet, A64SimdOpArgs, Aarch64GuestRegs,
 };
+pub use admission::*;
 pub use code_cache::{L1CodeCache, PageEpoch, SharedCodeCache};
 pub use rax_smir::runtime::executable_memory::ExecMemError;
 use rax_smir::runtime::executable_memory::ExecutableMemory;

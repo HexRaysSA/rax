@@ -1,10 +1,7 @@
 //! JIT runtime trampolines and guest-callout helper routines
 
-// ---- split submodules ----
-mod aarch32_x86_64;
-pub use aarch32_x86_64::*;
-mod aarch64;
-pub use aarch64::*;
+mod x86_nzcv;
+pub use x86_nzcv::*;
 mod ah_flags;
 pub(crate) use ah_flags::*;
 mod atomic;

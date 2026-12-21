@@ -437,6 +437,17 @@ instruction bytes without executing them.
 owns an `ExecutableMemory` mapping. Test the allocator separately with
 `cargo test -p rax-smir --features jit executable_memory`.
 
+### Native admission
+
+Under `src/smir/lower/runtime/`, the admission checks in
+`trampolines/aarch64.rs` and `trampolines/aarch32_x86_64.rs` moved to
+`admission/`. Cross-target filenames list the guest first and host second.
+`aarch32.rs` holds rules shared by both hosts. Flag conversion remains in
+`trampolines/x86_nzcv.rs`. The runtime still exports the original functions.
+
+The APX and TBM checks from `src/smir/lower/x86_64/require_{apx,tbm}.rs`
+are now methods of `SmirOp` in `crates/smir/src/ir/ops/x86_feature_guards.rs`.
+
 ### Hexagon packet lowering
 
 The packet compiler and its tests moved from `src/smir/lower/cross/hexagon/`

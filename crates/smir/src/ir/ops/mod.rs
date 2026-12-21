@@ -24,6 +24,7 @@ mod vector_sources;
 mod x86_cache_types;
 mod x86_crypto_types;
 mod x86_encoding_types;
+mod x86_feature_guards;
 mod x86_fp_types;
 mod x86_opmask_types;
 mod x86_packed_string_types;
