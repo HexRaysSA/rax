@@ -4,27 +4,18 @@
 //! set semantics live under [`crate::isa`], while execution mechanisms live
 //! under [`crate::backend`].
 
-pub mod arm926_boot;
-pub mod arm926_platform;
-pub mod arm_virt;
-pub mod atags;
+pub mod arm;
 pub mod fdt;
-pub mod gsc;
-pub mod gt_b2710;
-pub mod hexagon_baremetal;
-pub mod hexagon_comet;
-pub mod integratorcp;
-pub mod pc;
-pub mod riscv_virt;
-pub mod s3c64xx;
-pub mod s5l8900;
-pub mod versatilepb;
+pub mod hexagon;
+pub mod riscv;
+pub mod x86_64;
 
-// Compatibility aliases for the previous architecture-named machine modules.
-pub use arm_virt as arm;
-pub use hexagon_baremetal as hexagon;
-pub use pc as x86_64;
-pub use riscv_virt as riscv;
+// Preserve board imports used by embedders before the family split.
+pub use arm::arm926::{boot as arm926_boot, platform as arm926_platform};
+pub use arm::{atags, gt_b2710, integratorcp, s3c64xx, s5l8900, versatilepb, virt as arm_virt};
+pub use hexagon::{baremetal as hexagon_baremetal, comet as hexagon_comet};
+pub use riscv::{gsc, virt as riscv_virt};
+pub use x86_64::pc;
 
 use std::sync::Arc;
 
@@ -38,7 +29,7 @@ use crate::error::Result;
 use crate::vm::vcpu::{CpuState, Registers, SystemRegisters};
 
 // Re-export ARM boot info
-pub use arm_virt::ArmBootInfo;
+pub use arm::virt::ArmBootInfo;
 
 /// Boot information for x86_64 kernel loading.
 pub struct X86_64BootInfo {
@@ -132,7 +123,7 @@ pub trait Machine: Send + Sync {
         &self,
         io_bus: &mut IoBus,
         mmio_bus: &mut MmioBus,
-    ) -> Result<Option<pc::PcDevices>> {
+    ) -> Result<Option<x86_64::pc::PcDevices>> {
         self.setup_devices(io_bus, mmio_bus)?;
         Ok(None)
     }
@@ -142,7 +133,7 @@ pub trait Machine: Send + Sync {
         &self,
         mem: &GuestMemoryMmap,
         config: &VmConfig,
-        _devices: Option<&pc::PcDevices>,
+        _devices: Option<&x86_64::pc::PcDevices>,
     ) -> Result<BootInfo> {
         self.load_kernel(mem, config)
     }
@@ -204,20 +195,20 @@ pub fn from_config(config: &VmConfig) -> Box<dyn Machine> {
 /// Create a machine implementation from the legacy architecture selector.
 pub fn from_arch_kind(kind: ArchKind) -> Box<dyn Machine> {
     match kind {
-        ArchKind::X86_64 => Box::new(pc::PcMachine::new()),
-        ArchKind::Hexagon => Box::new(hexagon_baremetal::HexagonBaremetalMachine::new()),
-        ArchKind::Aarch64 => Box::new(arm_virt::Aarch64VirtMachine::new()),
+        ArchKind::X86_64 => Box::new(x86_64::pc::PcMachine::new()),
+        ArchKind::Hexagon => Box::new(hexagon::baremetal::HexagonBaremetalMachine::new()),
+        ArchKind::Aarch64 => Box::new(arm::virt::Aarch64VirtMachine::new()),
         ArchKind::Armv5tej => match std::env::var("RAX_MACHINE").as_deref() {
             Ok("integratorcp" | "integrator_cp") => {
                 Box::new(integratorcp::IntegratorCpMachine::new())
             }
             _ => Box::new(versatilepb::VersatilePbMachine::new()),
         },
-        ArchKind::Armv7a => Box::new(arm_virt::Armv7aVirtMachine::new()),
-        ArchKind::Armv8a32 => Box::new(arm_virt::Armv8a32VirtMachine::new()),
-        ArchKind::CortexM => Box::new(arm_virt::CortexMMachine::new()),
-        ArchKind::CortexR => Box::new(arm_virt::CortexRMachine::new()),
-        ArchKind::Riscv64 => Box::new(riscv_virt::RiscvVirtMachine::new()),
+        ArchKind::Armv7a => Box::new(arm::virt::Armv7aVirtMachine::new()),
+        ArchKind::Armv8a32 => Box::new(arm::virt::Armv8a32VirtMachine::new()),
+        ArchKind::CortexM => Box::new(arm::virt::CortexMMachine::new()),
+        ArchKind::CortexR => Box::new(arm::virt::CortexRMachine::new()),
+        ArchKind::Riscv64 => Box::new(riscv::virt::RiscvVirtMachine::new()),
     }
 }
 

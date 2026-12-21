@@ -251,7 +251,7 @@ and callers before changing an interface.
 | `src/backend/hvf/` | macOS Hypervisor.framework backends |
 | `src/backend/hvf/x86_64/` | Intel VMX execution, worker ownership, exit dispatch and portable I/O plans in `io/` |
 | `src/backend/hvf/aarch64/` | Apple Silicon execution, portable checkpoint records in `context/` and PSCI state in `power/` |
-| `src/machine/` | Board selection, boot, address maps, and device wiring |
+| `src/machine/{arm,hexagon,riscv,x86_64}/` | Boards by guest family, boot, address maps and device wiring. Shared selection and FDT construction remain in `src/machine/`. |
 | `crates/devices/core/src/` | I/O buses, PCI routing, block images and device checkpoint encoding |
 | `crates/devices/src/` | Device models, DMA and interrupt controllers |
 | `crates/devices/arm/src/` | Arm GICv3 distributor, redistributor, CPU interface, checkpoints, PL011 and Samsung S3C64xx devices |

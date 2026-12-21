@@ -526,6 +526,21 @@ fn ebpf_paths_share_the_direct_cpu_and_instruction_model() {
 }
 
 #[test]
+fn machine_aliases_keep_their_board_types() {
+    use rax::machine::{self, arm, hexagon, riscv, x86_64};
+
+    same_type::<machine::arm_virt::Aarch64VirtMachine, arm::virt::Aarch64VirtMachine>();
+    same_type::<arm::Aarch64VirtMachine, arm::virt::Aarch64VirtMachine>();
+    same_type::<machine::gsc::GscVcpu, riscv::gsc::GscVcpu>();
+    same_type::<machine::riscv_virt::RiscvVirtMachine, riscv::virt::RiscvVirtMachine>();
+    same_type::<riscv::Riscv64Arch, riscv::virt::RiscvVirtMachine>();
+    same_type::<machine::hexagon_comet::CometMachine, hexagon::comet::CometMachine>();
+    same_type::<hexagon::HexagonArch, hexagon::baremetal::HexagonBaremetalMachine>();
+    same_type::<machine::pc::PcMachine, x86_64::pc::PcMachine>();
+    same_type::<x86_64::X86_64Arch, x86_64::pc::PcMachine>();
+}
+
+#[test]
 fn legacy_paths_refer_to_the_canonical_types() {
     same_type::<rax::arm::AArch64Cpu, rax::isa::arm::AArch64Cpu>();
     same_type::<rax::riscv::Xlen, rax::isa::riscv::Xlen>();

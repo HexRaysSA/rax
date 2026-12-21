@@ -68,7 +68,7 @@ implementation path:
 | Directory | Owns |
 |---|---|
 | `isa/` | Guest instruction decoding and architectural semantics |
-| `machine/` | Guest platform selection, boot, address maps, and device wiring |
+| `machine/` | Shared selection and FDT construction, with boards under `arm/`, `hexagon/`, `riscv/` and `x86_64/` |
 | `backend/` | Execution mechanisms and their `VCpu` adapters |
 | `devices/` | Compatibility imports for [device models and buses](../docs/architecture/devices.md) in `rax-devices`, `rax-devices-core`, `rax-devices-arm`, `rax-devices-hexagon` and `rax-devices-pc`. Arm GIC imports remain under `isa::arm::aarch64::gic`. |
 | `vm/` | Architecture-neutral VM runtime, memory, snapshots, and vCPU contracts |

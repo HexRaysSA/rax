@@ -56,7 +56,7 @@ const IDT_ADDR: u64 = 0x5_000;
 const INT_HANDLER_ADDR: u64 = 0x6_000;
 /// Minimal 64-bit TSS used by LTR coverage.
 const TSS_ADDR: u64 = 0x8_000;
-/// Page-table addresses (mirrors the `src/machine/pc` layout).
+/// Page-table addresses (mirrors the `src/machine/x86_64/pc` layout).
 const PML4_ADDR: u64 = 0x9000;
 const PDPTE_ADDR: u64 = 0xA000;
 

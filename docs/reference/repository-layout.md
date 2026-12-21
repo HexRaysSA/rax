@@ -154,6 +154,11 @@ Use the owning architecture’s existing category structure rather than creating
 
 ## Machine change routing
 
+Select the guest family under `src/machine/` first. The Arm directory contains
+the virtual boards, ARM926 platforms, S3C64xx and S5L8900. RISC-V owns the
+virtual machine and GSC. Hexagon owns bare-metal and Comet boards, and
+x86-64 owns the PC. Shared selection and FDT construction stay at the top level.
+
 Machine work belongs under `src/machine/` when it defines:
 
 - image loading;

@@ -323,6 +323,21 @@ Run `cargo test -p rax-isa-x86_64` for direct execution and add
 `--features smir-jit,debug` for JIT and debugger coverage. The public
 `rax::isa::x86_64::instruction_metadata` path remains available.
 
+## Guest machines
+
+The following paths are relative to `src/machine/`. The family modules
+re-export their previous default boards. Existing board imports remain valid.
+
+| Former path | Current path |
+|---|---|
+| `arm_virt.rs`, `atags.rs` | `arm/virt.rs`, `arm/atags.rs` |
+| `arm926_boot.rs`, `arm926_platform.rs` | `arm/arm926/{boot,platform}.rs` |
+| `gt_b2710.rs` and panel and GPIO modules | `arm/gt_b2710/` |
+| `integratorcp/`, `versatilepb/`, `s3c64xx/`, `s5l8900/` | Same board names under `arm/`, with SoC execution under each board's `runtime/` |
+| `hexagon_baremetal.rs`, `hexagon_comet.rs` | `hexagon/{baremetal,comet}.rs` |
+| `gsc/`, `riscv_virt.rs` and `riscv_virt/` | `riscv/gsc/` and `riscv/virt/` |
+| `pc/` | `x86_64/pc/` |
+
 ## Linux KVM
 
 The implementation moved from `src/backend/kvm/` to

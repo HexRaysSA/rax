@@ -32,7 +32,7 @@ The source tree reflects those boundaries:
 | Directory | Owns |
 |---|---|
 | `src/isa/` | Guest instruction decoding, architectural state, and instruction semantics |
-| `src/machine/` | Machine selection, image loading, address maps, boot state, and device wiring |
+| `src/machine/` | Shared machine selection and FDT construction, with loaders, address maps and device wiring grouped by guest family |
 | `src/backend/` | Execution mechanisms and `VCpu` adapters |
 | `crates/devices/core/src/` | I/O buses, PCI, storage media and device checkpoint encoding |
 | `crates/devices/src/` | Device models and platform re-exports |
