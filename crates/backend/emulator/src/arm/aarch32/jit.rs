@@ -5,26 +5,26 @@
 //! so external RAM writes or self-modifying code never execute stale native
 //! code. Multi-word transfers (`LDM`/`STM`/`PUSH`/`POP`), predicated data
 //! instructions, Thumb IT blocks, system/VFP/exclusive instructions, and
-//! unaligned `LDRD`/`STRD` stay on [`Executor`](crate::isa::arm::Executor).
+//! unaligned `LDRD`/`STRD` stay on [`Executor`](rax_isa_arm::aarch32::instructions::Executor).
 
 use std::collections::HashMap;
 
-use crate::config::Aarch32Isa;
-use crate::error::{Error, Result};
-use crate::isa::arm::Psr;
-use crate::isa::arm::execution::ArmMemory;
-use crate::smir::ir::ops::OpKind;
-use crate::smir::ir::types::{BlockId, FunctionId, SourceArch};
-use crate::smir::ir::{SmirBlock, SmirFunction, Terminator};
-use crate::smir::lift::aarch32::Aarch32Lifter;
-use crate::smir::lift::thumb::ThumbLifter;
-use crate::smir::lift::{ControlFlow, LiftContext, SmirLifter};
-use crate::smir::lower::SmirLowerer;
-use crate::smir::lower::cross::aarch32_guest_to_x86_64_host::Aarch32X86_64Lowerer;
-use crate::smir::lower::runtime::{
-    A64LoadRet, Aarch32GuestRegs, Aarch32MemHelpers, ExecMem,
-    is_aarch32_x86_64_native_safe_excluding_with_mem,
-};
+use rax_core::error::{Error, Result};
+use rax_core::guest::Aarch32Isa;
+use rax_isa_arm::aarch32::cpu::ArmMemory;
+use rax_isa_arm::aarch32::cpu::Psr;
+use rax_smir::abi::aarch32::{Aarch32GuestRegs, Aarch32MemHelpers};
+use rax_smir::abi::aarch64::A64LoadRet;
+use rax_smir::ir::ops::OpKind;
+use rax_smir::ir::types::{BlockId, FunctionId, SourceArch};
+use rax_smir::ir::{SmirBlock, SmirFunction, Terminator};
+use rax_smir::lift::aarch32::Aarch32Lifter;
+use rax_smir::lift::thumb::ThumbLifter;
+use rax_smir::lift::{ControlFlow, LiftContext, SmirLifter};
+use rax_smir::lower::SmirLowerer;
+use rax_smir::lower::cross::arm::aarch32::x86_64::Aarch32X86_64Lowerer;
+use rax_smir::runtime::admission::is_aarch32_x86_64_native_safe_excluding_with_mem;
+use rax_smir::runtime::executable_memory::ExecutableMemory;
 
 use super::{Aarch32Vcpu, EmbedBridge};
 
@@ -49,7 +49,7 @@ enum CacheSlot {
 struct CompiledInsn {
     raw_bytes: [u8; 4],
     len: u8,
-    exec: ExecMem,
+    exec: ExecutableMemory,
     entry_offset: usize,
     can_exit_normally: bool,
     uses_memory: bool,
@@ -108,7 +108,7 @@ impl Aarch32JitState {
 /// `ctx` must point to a valid `EmbedBridge` live for the duration of the call.
 extern "C" fn bridge_load(ctx: *mut u8, addr: u64, size: u32, signed: u32) -> A64LoadRet {
     // SAFETY: `Aarch32Vcpu::try_step_jit` passes `&mut self.bridge` and does not
-    // move or drop it before `run_aarch32_with_mem_exit` returns.
+    // move or drop it before `with_native_state` returns.
     let bridge = unsafe { &*(ctx as *const EmbedBridge) };
     let Ok(va) = u32::try_from(addr) else {
         return A64LoadRet { value: 0, ok: 0 };
@@ -248,8 +248,8 @@ fn compile_single_insn(
             fallthrough,
         } => {
             let cond_v = ctx.alloc_vreg();
-            entry_block.ops.push(crate::smir::ir::ops::SmirOp::new(
-                crate::smir::ir::types::OpId(entry_block.ops.len() as u16),
+            entry_block.ops.push(rax_smir::ir::ops::SmirOp::new(
+                rax_smir::ir::types::OpId(entry_block.ops.len() as u16),
                 u64::from(pc),
                 OpKind::TestCondition { dst: cond_v, cond },
             ));
@@ -323,7 +323,7 @@ fn compile_single_insn(
     lowerer.set_require_word_aligned_pairs(true);
     let lowered = lowerer.lower_function(&func).ok()?;
     let code = lowerer.finalize().ok()?;
-    let exec = ExecMem::new(&code).ok()?;
+    let exec = ExecutableMemory::new(&code).ok()?;
 
     Some(CompiledInsn {
         raw_bytes,
@@ -403,18 +403,17 @@ impl Aarch32Vcpu {
             cpsr: self.cpu.cpsr.to_u32(),
         };
 
-        let exit = if entry.uses_memory {
-            let helpers = Aarch32MemHelpers {
-                ctx: (&mut self.bridge as *mut EmbedBridge) as u64,
-                load_fn: bridge_load as usize as u64,
-                store_fn: bridge_store as usize as u64,
-            };
-            entry
-                .exec
-                .run_aarch32_with_mem_exit(entry.entry_offset, &mut regs, helpers)
-        } else {
-            entry.exec.run_aarch32_exit(entry.entry_offset, &mut regs)
-        };
+        let helpers = entry.uses_memory.then(|| Aarch32MemHelpers {
+            ctx: (&mut self.bridge as *mut EmbedBridge) as u64,
+            load_fn: bridge_load as *const () as u64,
+            store_fn: bridge_store as *const () as u64,
+        });
+
+        let exit = regs.with_native_state(helpers, |state| {
+            // SAFETY: The x86-64 lowerer emitted this entry for the shared
+            // Arm register layout. The bridge and code stay live for the call.
+            unsafe { entry.exec.run_aarch64(entry.entry_offset, state) };
+        });
 
         // Any recorded memory fault aborts immediately without replaying or
         // committing registers / `insn_count`.

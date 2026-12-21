@@ -1,15 +1,15 @@
 //! Complete represented instruction-boundary state of the standalone backend.
 
 use super::{Aarch32Vcpu, BridgeState};
-use crate::error::{Error, Result};
-use crate::isa::arm::aarch32::events::EventState;
-use crate::isa::arm::aarch32::jazelle::JazelleState;
-use crate::isa::arm::aarch32::tcm::TcmState;
-use crate::isa::arm::aarch32::xscale::XscaleState;
-use crate::isa::arm::instructions::ExclusiveMonitor;
-use crate::isa::arm::{Armv7Cpu, ProcessorMode};
-use crate::vm::memory::checkpoint::CheckpointBindings;
-use crate::vm::memory::reservations::Reservation;
+use rax_checkpoint::CheckpointBindings;
+use rax_core::error::{Error, Result};
+use rax_isa_arm::aarch32::cpu::{Armv7Cpu, ProcessorMode};
+use rax_isa_arm::aarch32::events::EventState;
+use rax_isa_arm::aarch32::instructions::ExclusiveMonitor;
+use rax_isa_arm::aarch32::jazelle::JazelleState;
+use rax_isa_arm::aarch32::tcm::TcmState;
+use rax_isa_arm::aarch32::xscale::XscaleState;
+use rax_memory::reservations::Reservation;
 use serde::{Deserialize, Serialize};
 use std::sync::{Arc, atomic::AtomicBool};
 
@@ -47,7 +47,7 @@ pub(super) struct PreparedExclusive {
     pub(super) completed: Arc<AtomicBool>,
 }
 
-impl Context<crate::isa::arm::aarch32::checkpoint::legacy::LegacyArmv7Cpu> {
+impl Context<rax_isa_arm::aarch32::checkpoint::legacy::LegacyArmv7Cpu> {
     fn into_current(self) -> Context {
         Context {
             id: self.id,
@@ -63,7 +63,8 @@ fn invalid(message: impl std::fmt::Display) -> Error {
     Error::Emulator(format!("AArch32 context: {message}"))
 }
 
-pub(crate) fn validate_cpu(cpu: &Armv7Cpu) -> Result<()> {
+/// Validate the private processor state before publishing a restored CPU.
+pub fn validate_cpu(cpu: &Armv7Cpu) -> Result<()> {
     if ProcessorMode::from_bits(cpu.cpsr.mode).is_none() {
         return Err(invalid("invalid current processor mode"));
     }
@@ -158,13 +159,13 @@ impl Context {
             );
             let ((mut context, hstr, physical, event, ext), (dcc, lockdown)): (
                 Body,
-                (crate::isa::arm::aarch32::dcc::Dcc, u32),
+                (rax_isa_arm::aarch32::dcc::Dcc, u32),
             ) = if raw.starts_with(DCC_TAG) {
-                crate::codec::deserialize_limited::<_, MAX_PREV6_PAYLOAD>(payload)
+                rax_core::codec::deserialize_limited::<_, MAX_PREV6_PAYLOAD>(payload)
                     .map_err(invalid)?
             } else {
                 (
-                    crate::codec::deserialize_limited::<_, MAX_PREV6_PAYLOAD>(payload)
+                    rax_core::codec::deserialize_limited::<_, MAX_PREV6_PAYLOAD>(payload)
                         .map_err(invalid)?,
                     Default::default(),
                 )
@@ -185,12 +186,12 @@ impl Context {
             (context, hstr, physical)
         } else if let Some(payload) = raw.strip_prefix(EVENT_TAG) {
             let (mut context, hstr, physical, event): (Self, u32, Option<Reservation>, EventState) =
-                crate::codec::deserialize_limited::<_, MAX_PAYLOAD>(payload).map_err(invalid)?;
+                rax_core::codec::deserialize_limited::<_, MAX_PAYLOAD>(payload).map_err(invalid)?;
             context.cpu.decode_event_state(event);
             (context, hstr, physical)
         } else if let Some(payload) = raw.strip_prefix(EXCLUSIVE_TAG) {
             let (context, hstr, physical) =
-                crate::codec::deserialize_limited::<_, MAX_PAYLOAD>(payload).map_err(invalid)?;
+                rax_core::codec::deserialize_limited::<_, MAX_PAYLOAD>(payload).map_err(invalid)?;
             (context, hstr, Some(physical))
         } else {
             let (context, hstr) = Self::decode_legacy(raw)?;
@@ -217,15 +218,15 @@ impl Context {
             .strip_prefix(CHECKPOINT_TAG)
             .or_else(|| raw.strip_prefix(HSTR_TAG))
         {
-            crate::codec::deserialize_limited::<_, MAX_PAYLOAD>(payload).map_err(invalid)
+            rax_core::codec::deserialize_limited::<_, MAX_PAYLOAD>(payload).map_err(invalid)
         } else if let Some(payload) = raw.strip_prefix(TAG) {
             Ok((
-                crate::codec::deserialize_limited::<_, MAX_PAYLOAD>(payload).map_err(invalid)?,
+                rax_core::codec::deserialize_limited::<_, MAX_PAYLOAD>(payload).map_err(invalid)?,
                 0,
             ))
         } else if let Some(payload) = raw.strip_prefix(LEGACY_TAG) {
-            let old: Context<crate::isa::arm::aarch32::checkpoint::legacy::LegacyArmv7Cpu> =
-                crate::codec::deserialize_limited::<_, MAX_PAYLOAD>(payload).map_err(invalid)?;
+            let old: Context<rax_isa_arm::aarch32::checkpoint::legacy::LegacyArmv7Cpu> =
+                rax_core::codec::deserialize_limited::<_, MAX_PAYLOAD>(payload).map_err(invalid)?;
             Ok((old.into_current(), 0))
         } else {
             Err(invalid("invalid context tag"))
@@ -247,8 +248,8 @@ impl Context {
     }
 }
 
-// Older captures omitted the public halt flag even when the CPU was waiting.
-pub(crate) fn validate_checkpoint_halt(
+/// Older captures omitted the public halt flag even when the CPU was waiting.
+pub fn validate_checkpoint_halt(
     private_halted: bool,
     public_halted: bool,
     halt_is_represented: bool,
@@ -295,9 +296,9 @@ impl Aarch32Vcpu {
 
     pub(super) fn validate_context_record(
         &self,
-        state: &crate::vm::vcpu::CpuState,
+        state: &rax_state::snapshot::CpuState,
         raw: &[u8],
-        emulator: &crate::vm::snapshot::EmulatorState,
+        emulator: &rax_state::x86_64::emulator::EmulatorState,
     ) -> Result<()> {
         let (context, _) = self.decode_context(raw)?;
         validate_checkpoint_halt(
@@ -314,8 +315,8 @@ impl Aarch32Vcpu {
             .into_iter()
             .any(|tag| raw.starts_with(tag)),
         )?;
-        if crate::codec::serialize(&super::public_state(&context.cpu)).map_err(invalid)?
-            != crate::codec::serialize(state).map_err(invalid)?
+        if rax_core::codec::serialize(&super::public_state(&context.cpu)).map_err(invalid)?
+            != rax_core::codec::serialize(state).map_err(invalid)?
         {
             return Err(invalid("public registers disagree with backend context"));
         }
@@ -334,9 +335,9 @@ impl Aarch32Vcpu {
     pub(super) fn backend_context(
         &self,
         physical: Option<Reservation>,
-    ) -> Result<Option<crate::vm::snapshot::BackendContext>> {
-        Ok(Some(crate::vm::snapshot::BackendContext {
-            kind: crate::vm::snapshot::AARCH32_CONTEXT,
+    ) -> Result<Option<rax_contracts::backend_context::BackendContext>> {
+        Ok(Some(rax_contracts::backend_context::BackendContext {
+            kind: rax_contracts::backend_context::AARCH32_CONTEXT,
             data: self.encode_context(true, physical)?,
         }))
     }
@@ -376,7 +377,7 @@ impl Aarch32Vcpu {
             if arm926_ext {
                 (
                     DCC_TAG,
-                    crate::codec::serialize_limited(
+                    rax_core::codec::serialize_limited(
                         &(
                             (&context, hstr, physical, event, ext),
                             (self.cpu.dcc, self.cpu.tlb_lockdown),
@@ -392,7 +393,7 @@ impl Aarch32Vcpu {
                     } else {
                         PREV6_TAG
                     },
-                    crate::codec::serialize_limited(
+                    rax_core::codec::serialize_limited(
                         &(&context, hstr, physical, event, ext),
                         MAX_PREV6_PAYLOAD,
                     ),
@@ -401,24 +402,27 @@ impl Aarch32Vcpu {
         } else if event != EventState::default() {
             (
                 EVENT_TAG,
-                crate::codec::serialize_limited(&(&context, hstr, physical, event), MAX_PAYLOAD),
+                rax_core::codec::serialize_limited(&(&context, hstr, physical, event), MAX_PAYLOAD),
             )
         } else if let Some(physical) = physical {
             (
                 EXCLUSIVE_TAG,
-                crate::codec::serialize_limited(&(&context, hstr, physical), MAX_PAYLOAD),
+                rax_core::codec::serialize_limited(&(&context, hstr, physical), MAX_PAYLOAD),
             )
         } else if checkpoint {
             (
                 CHECKPOINT_TAG,
-                crate::codec::serialize_limited(&(&context, hstr), MAX_PAYLOAD),
+                rax_core::codec::serialize_limited(&(&context, hstr), MAX_PAYLOAD),
             )
         } else if hstr == 0 {
-            (TAG, crate::codec::serialize_limited(&context, MAX_PAYLOAD))
+            (
+                TAG,
+                rax_core::codec::serialize_limited(&context, MAX_PAYLOAD),
+            )
         } else {
             (
                 HSTR_TAG,
-                crate::codec::serialize_limited(&(&context, hstr), MAX_PAYLOAD),
+                rax_core::codec::serialize_limited(&(&context, hstr), MAX_PAYLOAD),
             )
         };
         let payload = payload.map_err(invalid)?;
@@ -483,7 +487,7 @@ impl Aarch32Vcpu {
                 state.mmu,
                 state.privileged,
                 address,
-                crate::error::MemoryAccessKind::Read,
+                rax_core::error::MemoryAccessKind::Read,
             )
             .map_err(|error| invalid(format!("legacy reservation translation: {error:?}")))?;
         Ok(Some(Reservation {

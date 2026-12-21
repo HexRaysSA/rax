@@ -1,5 +1,7 @@
-use super::Aarch32Vcpu;
-use crate::vm::vcpu::{CpuState, VCpu};
+use super::{Aarch32Vcpu, exclusive};
+use rax_contracts::VCpu;
+use rax_memory::reservations::MemoryDomain;
+use rax_state::snapshot::CpuState;
 use std::sync::{Arc, Barrier};
 use vm_memory::{Bytes, GuestAddress, GuestMemoryMmap};
 
@@ -20,6 +22,27 @@ fn read(memory: &GuestMemoryMmap, address: u32) -> u32 {
         .read_slice(&mut bytes, GuestAddress(u64::from(address)))
         .unwrap();
     u32::from_le_bytes(bytes)
+}
+
+#[test]
+fn invalid_transfer_widths_leave_the_reservation_intact() {
+    let memory = GuestMemoryMmap::from_ranges(&[(GuestAddress(0), 4096)]).unwrap();
+    let monitor = MemoryDomain::for_memory(&memory).register();
+
+    for width in [0, 3, 5, 7, 9, u8::MAX] {
+        write(&memory, DATA, 42);
+        assert_eq!(
+            exclusive::load(&monitor, &memory, DATA, 4, false).unwrap(),
+            42
+        );
+
+        assert!(exclusive::load(&monitor, &memory, DATA, width, false).is_err());
+        assert!(exclusive::store(&monitor, &memory, DATA, width, 0, false).is_err());
+        assert_eq!(read(&memory, DATA), 42);
+
+        assert!(exclusive::store(&monitor, &memory, DATA, 4, 17, false).unwrap());
+        assert_eq!(read(&memory, DATA), 17);
+    }
 }
 
 fn initialized_cpu(
@@ -148,8 +171,7 @@ fn a32_checkpoint_preserves_only_live_reservations_on_independent_ram() {
 
         if peer_store {
             // A write of identical bytes is still observable by the monitor.
-            crate::vm::memory::write_guest_memory(&memory, u64::from(DATA), &5u32.to_le_bytes())
-                .unwrap();
+            rax_memory::reservations::write(&memory, u64::from(DATA), &5u32.to_le_bytes()).unwrap();
         }
         let context = source.save_context().unwrap();
         assert_eq!(context.starts_with(b"RAXA3205"), !peer_store);
@@ -200,8 +222,8 @@ fn parallel_a32_stores_consume_only_one_exclusive_reservation() {
 
 #[test]
 fn armv8_return_clears_the_backing_exclusive_reservation() {
-    use crate::config::Aarch32Isa;
-    use crate::isa::arm::Psr;
+    use rax_core::guest::Aarch32Isa;
+    use rax_isa_arm::aarch32::cpu::Psr;
 
     let memory = Arc::new(GuestMemoryMmap::from_ranges(&[(GuestAddress(0), 0x8000)]).unwrap());
     write(&memory, TTBR, 0x10c0e);

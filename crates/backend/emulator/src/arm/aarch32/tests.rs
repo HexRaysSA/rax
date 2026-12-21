@@ -189,7 +189,7 @@ fn architectural_undefined_instructions_enter_vector_without_retiring() {
 
 #[test]
 fn unallocated_fp_instructions_enter_the_guest_undefined_handler() {
-    use crate::config::Aarch32Isa;
+    use rax_core::guest::Aarch32Isa;
 
     for thumb in [false, true] {
         for (opcode, disable_d32) in [
@@ -207,7 +207,7 @@ fn unallocated_fp_instructions_enter_the_guest_undefined_handler() {
             };
             vcpu.cpu.configure_fp_profile(Aarch32Isa::V7A);
             if disable_d32 {
-                vcpu.cpu.cp15.cpacr = crate::isa::arm::aarch32::cp15::Cpacr::from_bits(0xc0f0_0000);
+                vcpu.cpu.cp15.cpacr = rax_isa_arm::aarch32::cp15::Cpacr::from_bits(0xc0f0_0000);
             }
             set_r(&mut vcpu, 0, DATA as u32);
             set_r(&mut vcpu, 2, 0x1234_5678);
@@ -246,7 +246,7 @@ fn unallocated_fp_instructions_enter_the_guest_undefined_handler() {
 
 #[test]
 fn fp_admission_preserves_predicate_and_hyp_trap_priority() {
-    use crate::config::Aarch32Isa;
+    use rax_core::guest::Aarch32Isa;
 
     const HALF_ADD: u32 = 0xee31_0902;
     const SINGLE_ADD: u32 = 0xee31_0a02;
@@ -387,7 +387,6 @@ fn thumb_wait_hints_halt() {
     }
 }
 
-#[path = "aarch32_fp_access_tests.rs"]
 mod fp_access;
 
 #[test]
@@ -397,7 +396,7 @@ fn configured_v8_illegal_execution_preempts_an_unmapped_fetch() {
     for thumb in [false, true] {
         let (mut cpu, _) = new_vcpu(&[]);
         cpu.cpu
-            .configure_fp_profile(crate::config::Aarch32Isa::V8A32);
+            .configure_fp_profile(rax_core::guest::Aarch32Isa::V8A32);
         let mut saved = state(&cpu);
         saved.regs.cpsr = SVC_MODE | IL | (u32::from(thumb) << 5);
         saved.regs.pc = MISSING as u32;
@@ -414,7 +413,7 @@ fn configured_v8_illegal_execution_preempts_an_unmapped_fetch() {
 
 #[test]
 fn jazelle_lstore_faults_before_publishing_either_word_and_can_retry() {
-    use crate::isa::arm::aarch32::profile::Aarch32CoreProfile;
+    use rax_isa_arm::aarch32::profile::Aarch32CoreProfile;
 
     let (mut vcpu, mem) = new_vcpu(&[0x3f]); // lstore_0
     vcpu.configure_core_profile(Aarch32CoreProfile::arm926ejs(true));

@@ -1,7 +1,7 @@
 //! Local Undefined entry and complete private-state retry through the embedder.
 use super::*;
-use crate::vm::timing::{ClockMode, TimingContext};
-use crate::vm::vcpu::RetirementStop;
+use rax_contracts::RetirementStop;
+use rax_core::timing::{ClockMode, TimingContext};
 
 #[test]
 fn synchronous_fp_trap_is_zero_retirement_and_private_restore_retries_precisely() {

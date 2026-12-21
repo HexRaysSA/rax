@@ -1,7 +1,7 @@
 //! Guest support-code entry and complete private-context continuation.
 use super::*;
-use crate::vm::timing::{ClockMode, TimingContext};
-use crate::vm::vcpu::{RetirementRun, RetirementStop};
+use rax_contracts::{RetirementRun, RetirementStop};
+use rax_core::timing::{ClockMode, TimingContext};
 
 const ENTRY: u32 = 0x100;
 const FRAME: u32 = 0x800;
@@ -10,7 +10,7 @@ const STANDARD: u32 = 3 << 24;
 fn word(name: &str) -> u32 {
     let cases: serde_json::Value = serde_json::from_str(include_str!(concat!(
         env!("CARGO_MANIFEST_DIR"),
-        "/docs/development/a32-restricted-fp/cases.json"
+        "/../../../docs/development/a32-restricted-fp/cases.json"
     )))
     .unwrap();
     cases["cases"]

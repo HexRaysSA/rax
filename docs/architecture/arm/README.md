@@ -14,8 +14,11 @@ to construct syndromes and select exception vectors.
 
 The [AArch32 CPU](../../../crates/isa/arm/src/aarch32/cpu.rs) executes
 [Arm and Thumb instructions](../../../crates/isa/arm/src/aarch32/instructions/).
-The [software backend](../../../src/backend/emulator/aarch32.rs) handles
-vCPU scheduling and interrupt delivery.
+The [software backend](../../../crates/backend/emulator/src/arm/aarch32/) handles
+instruction stepping, memory access and checkpoint restoration. The
+[exclusive transfer helpers](../../../crates/backend/emulator/src/arm/aarch32/exclusive.rs)
+accept widths of 1, 2, 4 and 8 bytes. They reject other widths before
+accessing RAM or changing a reservation.
 
 The [shared SIMD helpers](../../../crates/isa/arm/src/simd/) implement BF16
 conversion, BF16 dot products and cryptographic instructions for AArch32 and

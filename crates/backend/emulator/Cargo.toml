@@ -26,7 +26,11 @@ guest-riscv = [
     "dep:rax-memory",
     "dep:serde",
 ]
-smir-jit = ["dep:rax-smir", "rax-isa-riscv?/smir-jit"]
+smir-jit = [
+    "dep:rax-smir",
+    "rax-isa-riscv?/smir-jit",
+    "rax-smir/jit",
+]
 
 [dependencies]
 rax-checkpoint = { workspace = true, optional = true }

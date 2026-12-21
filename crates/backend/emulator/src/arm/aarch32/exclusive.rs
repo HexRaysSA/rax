@@ -1,10 +1,11 @@
 //! AArch32 register-pair transfers through the shared physical monitor.
 
-use vm_memory::{GuestMemoryError, GuestMemoryMmap};
+use vm_memory::{GuestAddress, GuestMemoryError, GuestMemoryMmap};
 
-use crate::vm::memory::reservations::{Monitor, preflight_read};
+use rax_memory::reservations::{Monitor, preflight_read};
 
-pub(crate) fn load(
+/// Read 1, 2, 4 or 8 bytes and reserve the physical location for a paired store.
+pub fn load(
     monitor: &Monitor,
     memory: &GuestMemoryMmap,
     pa: u32,
@@ -12,6 +13,10 @@ pub(crate) fn load(
     big_endian: bool,
 ) -> Result<u64, GuestMemoryError> {
     let address = u64::from(pa);
+    if !matches!(size, 1 | 2 | 4 | 8) {
+        return Err(GuestMemoryError::InvalidGuestAddress(GuestAddress(address)));
+    }
+
     let width = usize::from(size);
     preflight_read(memory, address, width)?;
     let bytes = monitor.read_exclusive(memory, address, width)?;
@@ -35,7 +40,8 @@ pub(crate) fn load(
     })
 }
 
-pub(crate) fn store(
+/// Store 1, 2, 4 or 8 bytes if the exclusive reservation is still valid.
+pub fn store(
     monitor: &Monitor,
     memory: &GuestMemoryMmap,
     pa: u32,
@@ -60,7 +66,11 @@ pub(crate) fn store(
                 bytes[4..].copy_from_slice(&write_word((value >> 32) as u32, big_endian));
             }
         }
-        _ => unreachable!("invalid AArch32 exclusive width"),
+        _ => {
+            return Err(GuestMemoryError::InvalidGuestAddress(GuestAddress(
+                u64::from(pa),
+            )));
+        }
     }
     monitor.write_exclusive(memory, u64::from(pa), &bytes[..usize::from(size)])
 }

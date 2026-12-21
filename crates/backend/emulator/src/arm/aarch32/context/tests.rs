@@ -1,6 +1,7 @@
 use super::*;
-use crate::isa::arm::Psr;
-use crate::vm::vcpu::{CpuState, RetirementStop, VCpu, VcpuExit};
+use rax_contracts::{RetirementStop, VCpu, VcpuExit};
+use rax_isa_arm::aarch32::cpu::Psr;
+use rax_state::snapshot::CpuState;
 use std::sync::Arc;
 use vm_memory::{Bytes, GuestAddress, GuestMemoryMmap};
 
@@ -30,14 +31,14 @@ fn state(cpu: &Aarch32Vcpu) -> Vec<u8> {
 #[test]
 fn backend_context_trait_retains_controls_and_rejects_a_conflicting_projection() {
     let (mut source, memory) = fixture(&[]);
-    source.cpu.cp15.cpacr = crate::isa::arm::cp15::Cpacr::from_bits(0x0050_0000);
+    source.cpu.cp15.cpacr = rax_isa_arm::aarch32::cp15::Cpacr::from_bits(0x0050_0000);
     source.cpu.vfp.fpexc = 0;
     source.cpu.regs_irq = [0xaabb_ccdd, 0x1122_3344];
     source.excl.address = Some(DATA);
     source.excl.size = 4;
     let context = source.capture_backend_context().unwrap().unwrap();
     let public = source.get_state().unwrap();
-    let legacy = crate::vm::snapshot::EmulatorState::default();
+    let legacy = rax_state::x86_64::emulator::EmulatorState::default();
     let mut restored = Aarch32Vcpu::new(0, memory);
     restored
         .restore_checkpoint_context(&public, &legacy, Some(&context))
@@ -60,8 +61,8 @@ fn backend_context_trait_retains_controls_and_rejects_a_conflicting_projection()
 
 #[test]
 fn armv7_d32dis_survives_source_free_backend_restore() {
-    use crate::config::Aarch32Isa::V7AVirt;
-    use crate::isa::arm::aarch32::cpu::ProcessorMode;
+    use rax_core::guest::Aarch32Isa::V7AVirt;
+    use rax_isa_arm::aarch32::cpu::ProcessorMode;
 
     const CPACR: u32 = 0x80f0_0000;
     const NSACR: u32 = 0x0000_cc00;
@@ -120,8 +121,8 @@ fn armv7_d32dis_survives_source_free_backend_restore() {
 
 #[test]
 fn detached_aarch32_checkpoint_replacement_keeps_configured_admission() {
-    use crate::config::Aarch32Isa::{V7AVirt, V8A32};
-    use crate::isa::arm::aarch32::cpu::ProcessorMode;
+    use rax_core::guest::Aarch32Isa::{V7AVirt, V8A32};
+    use rax_isa_arm::aarch32::cpu::ProcessorMode;
 
     const VADD_D16: u32 = 0xee70_0b00;
     const D32_DISABLE: u32 = 0xc0f0_0000;
@@ -139,7 +140,7 @@ fn detached_aarch32_checkpoint_replacement_keeps_configured_admission() {
             source.cpu.vfp.dregs[0] = 1.0f64.to_bits();
             source.cpu.vfp.dregs[16] = 3.0f64.to_bits();
             if isa == V7AVirt {
-                source.cpu.cp15.cpacr = crate::isa::arm::cp15::Cpacr::from_bits(D32_DISABLE);
+                source.cpu.cp15.cpacr = rax_isa_arm::aarch32::cp15::Cpacr::from_bits(D32_DISABLE);
             } else {
                 source.cpu.cpsr.il = true;
             }
@@ -161,7 +162,7 @@ fn detached_aarch32_checkpoint_replacement_keeps_configured_admission() {
                 .unwrap();
             assert!(matches!(
                 replacement.step_insn(),
-                Err(crate::error::Error::InvalidConfig(message))
+                Err(rax_core::error::Error::InvalidConfig(message))
                     if message == "AArch32 checkpoint CPU has not been published"
             ));
             let bindings = CheckpointBindings::new(&memory, vec![]);
@@ -223,7 +224,7 @@ fn standalone_wfi_predicate_selects_a_precise_hyp_trap() {
     for passes in [false, true] {
         let (mut cpu, memory) = fixture(&[0x0320_f003]); // WFIEQ
         cpu.cpu
-            .configure_fp_profile(crate::config::Aarch32Isa::V7AVirt);
+            .configure_fp_profile(rax_core::guest::Aarch32Isa::V7AVirt);
         cpu.cpu.set_nonsecure(true);
         cpu.cpu.cp15.scr = 1;
         cpu.cpu.cp15.hcr = 1 << 13;
@@ -243,7 +244,7 @@ fn standalone_wfi_predicate_selects_a_precise_hyp_trap() {
             let mut restored = Aarch32Vcpu::new(0, memory);
             restored
                 .cpu
-                .configure_fp_profile(crate::config::Aarch32Isa::V7AVirt);
+                .configure_fp_profile(rax_core::guest::Aarch32Isa::V7AVirt);
             restored
                 .restore_checkpoint_context(&public, &Default::default(), Some(&context))
                 .unwrap();
@@ -266,12 +267,12 @@ fn legacy_aarch32_embedder_checkpoint_preserves_guest_wait() {
     let legacy = source.get_emulator_state().unwrap_or_default();
     // Use the unwrapped version 2 wire image written before halt agreement
     // became mandatory. A fresh backend capture writes the stricter version.
-    let complete = crate::vm::snapshot::BackendContext {
-        kind: crate::vm::snapshot::AARCH32_CONTEXT,
+    let complete = rax_contracts::backend_context::BackendContext {
+        kind: rax_contracts::backend_context::AARCH32_CONTEXT,
         data: source.save_context().unwrap(),
     };
     assert!(complete.data.starts_with(TAG));
-    let running = crate::vm::snapshot::EmulatorState::default();
+    let running = rax_state::x86_64::emulator::EmulatorState::default();
     let mut target = Aarch32Vcpu::new(0, memory);
     for (emulator, context) in [(&legacy, None), (&running, Some(&complete))] {
         target
@@ -421,7 +422,7 @@ fn all_represented_cpu_fields_and_banked_modes_roundtrip() {
         *psr = Psr::from_u32(0xf80f_01d0 ^ ((index as u32) << 28));
     }
     live.cpu.vfp.dregs = std::array::from_fn(|i| 0x1234_5678_abcd_0000 + i as u64);
-    live.cpu.vfp.fpscr = crate::isa::arm::vfp::Fpscr::from_bits(0xf7c8_009f);
+    live.cpu.vfp.fpscr = rax_isa_arm::aarch32::vfp::Fpscr::from_bits(0xf7c8_009f);
     live.cpu.vfp.fpexc = 0x700;
     live.cpu.vfp.fpsid = 0x1234_5678;
     live.cpu.vfp.mvfr0 = 0x1357_9bdf;
@@ -513,7 +514,7 @@ fn malformed_context_never_partially_changes_the_target() {
         assert_eq!(state(&target), before);
     }
     for mutation in 0..5 {
-        let mut context: Context = crate::codec::deserialize_strict(&saved[8..]).unwrap();
+        let mut context: Context = rax_core::codec::deserialize_strict(&saved[8..]).unwrap();
         match mutation {
             0 => context.id = 1,
             1 => context.cpu.cpsr.mode = 0,
@@ -526,7 +527,7 @@ fn malformed_context_never_partially_changes_the_target() {
             _ => unreachable!(),
         }
         let mut raw = TAG.to_vec();
-        raw.extend(crate::codec::serialize(&context).unwrap());
+        raw.extend(rax_core::codec::serialize(&context).unwrap());
         assert!(target.restore_context(&raw).is_err(), "mutation {mutation}");
         assert_eq!(state(&target), before);
     }
@@ -534,7 +535,7 @@ fn malformed_context_never_partially_changes_the_target() {
     trailing.push(0);
     assert!(target.restore_context(&trailing).is_err());
     assert!(target.restore_context(&vec![0; MAX_PAYLOAD + 9]).is_err());
-    let unknown = !crate::isa::arm::common::features::ArmFeatures::all().bits();
+    let unknown = !rax_model_arm::common::features::ArmFeatures::all().bits();
     assert_ne!(unknown, 0);
     let mut unknown_features = saved.clone();
     // Tag, ID, then the first Armv7Cpu field: the u64 feature mask.
@@ -555,20 +556,21 @@ fn restored_mmu_controls_replace_the_targets_cached_flat_view() {
     live.cpu.cp15.ttbr0 = 0;
     live.cpu.cp15.ttbcr = 0;
     live.cpu.cp15.dacr = 3;
-    live.cpu.cp15.sctlr = crate::isa::arm::cp15::Sctlr::from_bits(live.cpu.cp15.sctlr.bits() | 1);
+    live.cpu.cp15.sctlr =
+        rax_isa_arm::aarch32::cp15::Sctlr::from_bits(live.cpu.cp15.sctlr.bits() | 1);
     live.cpu.regs[15] = virtual_code;
     let saved = state(&live);
     let mut resumed = Aarch32Vcpu::new(0, memory);
     assert_eq!(
         resumed
-            .translate_addr(u64::from(virtual_code), crate::vm::vcpu::MemAccess::Exec)
+            .translate_addr(u64::from(virtual_code), rax_contracts::MemAccess::Exec)
             .unwrap(),
         u64::from(virtual_code)
     );
     resumed.restore_context(&saved).unwrap();
     assert_eq!(
         resumed
-            .translate_addr(u64::from(virtual_code), crate::vm::vcpu::MemAccess::Exec)
+            .translate_addr(u64::from(virtual_code), rax_contracts::MemAccess::Exec)
             .unwrap(),
         u64::from(CODE)
     );
@@ -582,8 +584,8 @@ fn restored_mmu_controls_replace_the_targets_cached_flat_view() {
 fn projected_enclosing_pe_context_is_rejected_before_mutation() {
     let (mut live, _) = fixture(&[]);
     let saved = state(&live);
-    let mut context: Context = crate::codec::deserialize_strict(&saved[8..]).unwrap();
-    context.cpu.fp_access_context = Some(crate::isa::arm::aarch32::fp_controls::FpAccessContext {
+    let mut context: Context = rax_core::codec::deserialize_strict(&saved[8..]).unwrap();
+    context.cpu.fp_access_context = Some(rax_isa_arm::aarch32::fp_controls::FpAccessContext {
         current_el: 0,
         secure: false,
         have_el2: true,
@@ -603,7 +605,7 @@ fn projected_enclosing_pe_context_is_rejected_before_mutation() {
         cptr_el3: 0,
     });
     let mut raw = TAG.to_vec();
-    raw.extend(crate::codec::serialize(&context).unwrap());
+    raw.extend(rax_core::codec::serialize(&context).unwrap());
     assert!(live.restore_context(&raw).is_err());
     assert_eq!(state(&live), saved);
     live.cpu.fp_access_context = context.cpu.fp_access_context;
@@ -671,8 +673,8 @@ fn checkpoint_halt_projection_must_match_standalone_cpu() {
     // complete checkpoint writers could pair those bytes with no public wait.
     let raw = source.save_context().unwrap();
     assert!(raw.starts_with(b"RAXA3202"));
-    let legacy = crate::vm::snapshot::BackendContext {
-        kind: crate::vm::snapshot::AARCH32_CONTEXT,
+    let legacy = rax_contracts::backend_context::BackendContext {
+        kind: rax_contracts::backend_context::AARCH32_CONTEXT,
         data: raw,
     };
     target
@@ -695,11 +697,12 @@ fn disabled_fhm_profile_survives_private_context_restore() {
     target.restore_context(&raw).unwrap();
     assert_eq!(target.cpu.cp15.id_isar6, 0);
     let before = target.cpu.vfp.dregs;
-    let insn = crate::isa::arm::decoder::Aarch32Decoder::decode(0xfc220813).unwrap();
-    let mut memory = crate::isa::arm::execution::FlatMemory::new(4096, 0);
+    let insn = rax_model_arm::decoder::Aarch32Decoder::decode(0xfc220813).unwrap();
+    let mut memory = rax_isa_arm::aarch32::cpu::FlatMemory::new(4096, 0);
     assert!(matches!(
-        crate::isa::arm::Executor::new(&mut target.cpu, &mut memory).execute(&insn),
-        crate::isa::arm::ExecResult::Undefined
+        rax_isa_arm::aarch32::instructions::Executor::new(&mut target.cpu, &mut memory)
+            .execute(&insn),
+        rax_isa_arm::aarch32::instructions::ExecResult::Undefined
     ));
     assert_eq!(target.cpu.vfp.dregs, before);
 }
@@ -718,7 +721,7 @@ fn miscellaneous_and_fused_profiles_preserve_admission_after_backend_restore() {
     }
     let cases: Cases = serde_json::from_str(include_str!(concat!(
         env!("CARGO_MANIFEST_DIR"),
-        "/docs/development/a32-fp-controls/feature-admission/misc-and-fma-cases.json"
+        "/../../../docs/development/a32-fp-controls/feature-admission/misc-and-fma-cases.json"
     )))
     .unwrap();
     assert_eq!(cases.cases.len(), 86);
@@ -748,7 +751,7 @@ fn miscellaneous_and_fused_profiles_preserve_admission_after_backend_restore() {
                 restored
                     .restore_checkpoint_context(
                         &public,
-                        &crate::vm::snapshot::EmulatorState::default(),
+                        &rax_state::x86_64::emulator::EmulatorState::default(),
                         Some(&private),
                     )
                     .unwrap();

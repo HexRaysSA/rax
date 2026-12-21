@@ -1,7 +1,7 @@
 //! Actual software entry, retirement clocks and private vector-mode continuations.
 use super::*;
-use crate::vm::timing::{ClockMode, TimingContext};
-use crate::vm::vcpu::RetirementStop;
+use rax_contracts::RetirementStop;
+use rax_core::timing::{ClockMode, TimingContext};
 const VECTOR_ADD: u32 = 0xee38_4a0c;
 
 fn fixture(thumb: bool, word: u32) -> (Aarch32Vcpu, Arc<GuestMemoryMmap>) {
