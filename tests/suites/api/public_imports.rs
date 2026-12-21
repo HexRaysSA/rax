@@ -159,6 +159,8 @@ fn process_abis_preserve_public_types_and_guest_error_numbers() {
     same_type::<cpu::aarch64::A64UserCpu, rax_user_cpu::aarch64::A64UserCpu>();
     same_type::<cpu::riscv64::RvUserCpu, rax_user_cpu::riscv64::RvUserCpu>();
     same_type::<cpu::x86_64::X86UserCpu, rax_user_cpu::x86_64::X86UserCpu>();
+    same_type::<rax::user::debug::UserDebugRunResult, rax_user_cpu::debug::UserDebugRunResult>();
+    same_type::<dyn rax::user::debug::UserDebugTarget, dyn rax_user_cpu::debug::UserDebugTarget>();
     same_type::<cpu::Isa, rax_user_core::isa::Isa>();
     same_type::<supplied_fs::Files, rax_user_core::supplied_fs::Files>();
     same_type::<supplied_fs::Entry, rax_user_core::supplied_fs::Entry>();

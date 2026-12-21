@@ -277,7 +277,9 @@ exits to the OS personalities. The `guest-arm`, `guest-riscv` and
 `guest-x86_64` features select the corresponding CPU crates. Both Arm
 execution states share one selector. The storage interfaces live in
 `rax_user_cpu::memory` so non-Arm builds can use custom backing without
-linking the Arm CPU.
+linking the Arm CPU. The same crate owns the [GDB target trait and register
+codecs](../../crates/user/cpu/src/debug/). Each personality implements the
+trait beside its process state. The root package serves the remote protocol.
 
 The following boundaries guide extraction. See the [source map](../../src/README.md)
 for current locations and the [migration record](../development/repository-migration.md)

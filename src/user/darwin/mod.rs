@@ -51,6 +51,7 @@ pub mod exception;
 pub mod exec;
 pub mod fd;
 pub mod fork;
+mod gdb;
 pub mod host;
 pub mod io;
 pub mod kevent;

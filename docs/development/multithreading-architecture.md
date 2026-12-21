@@ -161,7 +161,7 @@ using a **Dekker pair** per 4 KiB page hash bucket:
 
 ## 7. Parallel GDB, Observability, Batch Oracle & C/C++ ABI 1.20
 
-- **Parallel GDB (`src/debug/gdb/`, `src/vm/runtime/parallel.rs`, `src/user/debug/gdb.rs`)**:
+- **Parallel GDB (`src/debug/gdb/`, `src/vm/runtime/parallel.rs`, `src/user/debug/gdb.rs`, `crates/user/cpu/src/debug/`)**:
   - Full-system VMM supports parallel **All-Stop** (via `VcpuKick::DEBUG` +
     `QuiesceBarrier`), **`QNonStop:0|1`** + async `%Stop:` notifications +
     `vStopped` drain queues, memory watchpoints (`Z2` write / `Z3` read / `Z4`

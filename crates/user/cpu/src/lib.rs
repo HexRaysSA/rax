@@ -24,6 +24,7 @@
 //! globally, and setting `RAX_JIT_VERIFY=1` enables lockstep JIT-vs-interpreter
 //! verification.
 
+pub mod debug;
 mod execution;
 pub mod memory;
 pub use memory::CpuAddressSpace;

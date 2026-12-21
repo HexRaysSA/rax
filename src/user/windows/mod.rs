@@ -9,6 +9,7 @@ pub mod arch;
 pub mod context;
 pub mod dll;
 pub mod fs;
+mod gdb;
 pub(crate) mod gui;
 pub mod heap;
 pub mod hle;

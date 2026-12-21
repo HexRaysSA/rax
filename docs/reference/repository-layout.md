@@ -85,7 +85,7 @@ The canonical source responsibility map is maintained in [`src/README.md`](../..
 | `crates/smir/interpreter/src/runtime/` | Interpreter-backed AArch64 callbacks |
 | `src/oracle/` | static ISA decode/lift oracle output |
 | `crates/user/core/` | ELF, Mach-O and PE parsing, guest address spaces, frame arenas, mapping sources and supplied filesystems, descriptor readiness, scheduling, worker tracking, clocks, consoles, entropy and instruction tracing |
-| `crates/user/cpu/src/` | AArch32, AArch64, RV64 and x86 user-mode CPU adapters and storage interfaces |
+| `crates/user/cpu/src/` | AArch32, AArch64, RV64 and x86 user-mode CPU adapters, storage interfaces and GDB register codecs |
 | `crates/user/{darwin,linux,windows}/src/abi/` | Darwin and Linux syscall tables, error numbers and type layouts, Windows architecture identifiers and process layouts |
 | `src/user/` | Process loading, memory ownership, CPU integration tests and Linux, Darwin and Windows personalities |
 | `src/debug/` | interactive debugger protocols |

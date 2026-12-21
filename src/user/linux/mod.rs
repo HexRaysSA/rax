@@ -50,6 +50,7 @@ pub mod fdinfo;
 pub mod fs;
 pub mod fsnotify;
 pub mod futex;
+mod gdb;
 #[cfg(unix)]
 pub mod host;
 #[cfg(windows)]
