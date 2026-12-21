@@ -17,7 +17,7 @@ The virtual process is PID 100, parent PID 1, UID/GID 0, with no supplementary
 groups, umask `0022`, and hostname `rax-embedded`. Each instance has its own
 process/thread namespace; guest IDs do not identify host processes.
 
-`src/user/linux/embedding.rs::permits` is the explicit ABI-independent syscall
+`crates/user/linux/src/embedding.rs::permits` is the explicit ABI-independent syscall
 set. All five Linux guest ABIs use the gate before their native or compatibility
 handler. Known calls outside it return `EPERM`; unknown numbers remain `ENOSYS`.
 The closed profile supports supplied-file reads and metadata, private mappings,
@@ -70,7 +70,7 @@ a Windows build of the portable modules does not validate this personality.
 
 | ID | Assumption | Basis | Dependent result | Stress test | Falsification probe | Status |
 | --- | --- | --- | --- | --- | --- | --- |
-| LE1 | Every permitted call stays within supplied or process-local objects. | Explicit syscall set, captured descriptors, no host namespace or process creation, no host signal collection. | Closed profile dispatch and lifecycle. | Five ABIs, legacy socket/IPC multiplexers, AIO/io_uring, invalid pointers to denied services, repeated stop/continue/kill. | Run `user::linux::tests::embedded::`; a host-backed descriptor/path, external operation, inherited identity or host stop falsifies the boundary. | Confirmed on macOS by the five-ABI tests; native Linux evidence tracked separately. |
+| LE1 | Every permitted call stays within supplied or process-local objects. | Explicit syscall set, captured descriptors, no host namespace or process creation, no host signal collection. | Closed profile dispatch and lifecycle. | Five ABIs, legacy socket/IPC multiplexers, AIO/io_uring, invalid pointers to denied services, repeated stop/continue/kill. | Run `cargo test -p rax-user-linux --lib tests::embedded::`; a host-backed descriptor/path, external operation, inherited identity or host stop falsifies the boundary. | Confirmed on macOS by the five-ABI tests; native Linux evidence tracked separately. |
 | LE2 | Guest threading and bounded execution survive removal of external services. | Existing shared scheduler, emulated clone and futex machinery. | Usable process execution rather than only denied syscalls. | Real exit instructions on five ISAs; two-thread round-robin; indefinite futex wait. | The embedded execution tests must reach cached exit 37 or `Blocked` without losing threads or continuations. | Confirmed on macOS by execution, threading and futex tests. |
 
 High-impact remaining scope: Windows-host Linux execution and Darwin's closed

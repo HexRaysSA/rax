@@ -31,7 +31,7 @@
 
 ## Use in RAX
 
-The `rax-user` Linux personality (`src/user/linux/`) is an independent
+The `rax-user` Linux personality (`crates/user/linux/src/`) is an independent
 implementation of the Linux system-call ABI for emulated user-space programs.
 These headers are the normative reference for:
 

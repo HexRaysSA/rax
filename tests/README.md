@@ -176,7 +176,7 @@ matrices cover x86-64, AArch64, and RV64, and the syscall fixtures also an
 i386 subset recorded on an x86-64 Linux kernel under `qemu-system-x86_64`
 (`fixtures/user/linux/oracle/`); i386 numbering is checked there, and the
 compatibility conversions have library tests under
-`src/user/linux/tests/i386/`. The ignored live Docker comparison requires
+`crates/user/linux/src/tests/i386/`. The ignored live Docker comparison requires
 `RAX_USER_DOCKER_ORACLE=1`; checked-in recordings need no live oracle.
 
 `user_darwin` compares `rax-user` runs of the C fixtures in

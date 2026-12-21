@@ -26,7 +26,7 @@ pub use rax_user_core::{clock, console, image, sched, trace};
 pub mod cpu;
 pub use rax_user_darwin as darwin;
 pub mod debug;
-pub mod linux;
+pub use rax_user_linux as linux;
 pub mod mm;
 pub(crate) mod readiness;
 pub mod supplied_fs;

@@ -24,7 +24,6 @@ on:
       - 'crates/user/core/**'
       - 'crates/user/cpu/**'
       - 'crates/user/linux/**'
-      - 'src/user/linux/**'
       - 'src/user/mm/**'
       - 'src/user/supplied_fs.rs'
   workflow_dispatch:

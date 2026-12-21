@@ -158,11 +158,11 @@ crates/isa/x86_64/src/
   decode/dispatch/twobyte/dispatch/{primary,escape_3a}.rs
   user_mode_tests.rs
   user_mode_tests/rip_relative.rs
-src/user/linux/
-  process.rs, procfs.rs, wait.rs
+crates/user/linux/src/
+  process/mod.rs, procfs/mod.rs, wait.rs
   fs/{mod,fd,reopen}.rs
   ptrace/{mod,family,procfs,tracee}.rs
-  syscall/{child,fcntl,path,process,ptrace}.rs
+  syscall/{child,path}/mod.rs, syscall/{fcntl,process,ptrace}.rs
   tests/{mod,ptrace,ptrace_fork,ptrace_jobctl}.rs
 docs/
   development/rax-user-sde-repro/{README.md,generate_pin_pointer.py,ptracefamily.c,remotememfd.c}

@@ -30,7 +30,9 @@ The [corpus manifest](../../tests/generated/manifest.toml) lists current command
 | `asl-parser/` | `generators/arm/asl-parser/` |
 | `checkpoint/` | `vm/checkpoint/` |
 | `cortex-m-diff/` | `differential/isa/arm/cortex_m/` |
-| `darwin/` | `user/darwin/` |
+| `darwin/` | `user/linux/` | `crates/user/linux/src/`. Run `cargo test -p rax-user-linux` for library tests. The `user_linux` integration target stays in the root package. |
+| `user/mm/process_lease*`, `user/mm/process_owner*` | `crates/user/linux/src/process/mm/{lease,owner}/` |
+| `user/darwin/` |
 | `ebpf-conformance/` | `verification/ebpf/conformance/` |
 | `ebpf-formal/` | `verification/ebpf/formal/` |
 | `ebpf-reference/` | `verification/ebpf/reference/` |
@@ -689,7 +691,7 @@ when lowering an AArch64 instruction slice.
 | `user/debug/gdb.rs` | Server and XML stay in place. Register packets and the target trait move to `crates/user/cpu/src/debug/`, with process control in each personality's `gdb.rs`. |
 | Page sources in `user/mm/backing.rs` | `crates/user/core/src/mm/source.rs` |
 | `user/mm/{mapped_file,windows_file,windows_identity}.rs` | Same filenames in `crates/user/core/src/mm/`. |
-| `user/mm/` address spaces, frame arenas, page tables and shared mappings | `crates/user/core/src/mm/`. CPU integration tests, process leases and the owner protocol remain in `src/user/mm/`. |
+| `user/mm/` address spaces, frame arenas, page tables and shared mappings | `crates/user/core/src/mm/`. CPU integration tests remain in `src/user/mm/`. |
 | `user/test_fork.rs`, `user/supplied_fs/test_backing.rs` | `crates/user/core/src/test_support/{fork,backing}.rs` |
 | `user/supplied_fs.rs`, `user/supplied_fs/` | `crates/user/core/src/supplied_fs/` with filesystem errors in `error.rs` and quota tests in `workspace/tests.rs`. The root module preserves existing imports. |
 | `user/image/{elf,macho,pe}/` | `crates/user/core/src/image/{elf,macho,pe}/` |

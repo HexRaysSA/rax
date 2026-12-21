@@ -996,9 +996,20 @@ name = "rax-user-linux"
 version = "0.1.0"
 dependencies = [
  "libc",
+ "rax-contracts",
  "rax-core",
+ "rax-isa-arm",
+ "rax-isa-riscv",
+ "rax-isa-x86_64",
+ "rax-memory",
+ "rax-model-arm",
+ "rax-model-x86_64",
+ "rax-observability",
  "rax-user-core",
+ "rax-user-cpu",
  "serde",
+ "serde_json",
+ "vm-memory",
 ]
 
 [[package]]

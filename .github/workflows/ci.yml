@@ -528,8 +528,8 @@ jobs:
       - name: Unix supplied-file and io_uring buffer regressions
         if: runner.os != 'Windows'
         run: |
-          cargo test --locked --no-default-features --lib user::linux::tests::supplied::
-          cargo test --locked --no-default-features --lib user::linux::tests::uring::kbuf::
+          cargo test --locked -p rax-user-linux --no-default-features --lib tests::supplied::
+          cargo test --locked -p rax-user-linux --no-default-features --lib tests::uring::kbuf::
       - name: Configure native SDK
         run: cmake -S capi -B capi-build -DRAX_CARGO_PROFILE=dev -DCMAKE_INSTALL_PREFIX=${{ github.workspace }}/capi-install
       - name: Build native SDK

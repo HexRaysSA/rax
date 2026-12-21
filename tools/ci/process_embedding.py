@@ -13,7 +13,6 @@ TARGETS = (
     ("--lib", "user::windows::seh::"),
     ("--test", "user_windows_memory"),
     ("--lib", "user::mm::"),
-    ("--lib", "user::linux::"),
     ("--lib", "user::readiness::"),
     ("-p", "rax-user-core", "--lib"),
     ("--lib", "user::cpu::"),

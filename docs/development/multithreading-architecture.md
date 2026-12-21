@@ -141,7 +141,7 @@ using a **Dekker pair** per 4 KiB page hash bucket:
 
 ## 6. Host-Parallel User-Mode Emulation (`rax-user`)
 
-- **Linux (`src/user/linux/parallel.rs`)**: Each guest `clone(CLONE_THREAD)`
+- **Linux (`crates/user/linux/src/parallel.rs`)**: Each guest `clone(CLONE_THREAD)`
   runs on its own `rax-utid-{tid}` OS thread with an atomic `FutexTable`,
   shared `AddressSpace` (with EBR-protected page tables for concurrent
   `mmap`/`munmap`/`mprotect`), `rseq` restart checking, and `QuiesceBarrier`
@@ -151,10 +151,10 @@ using a **Dekker pair** per 4 KiB page hash bucket:
 - **Fork coordination** uses [a shared worker count](../../crates/user/core/src/fork.rs).
   Linux and Darwin register host-parallel pools for their lifetimes.
   Closed guests use in-process child snapshots. With host services enabled,
-  [Linux](../../src/user/linux/syscall/child.rs) rewinds the syscall and
+  [Linux](../../crates/user/linux/src/syscall/child/mod.rs) rewinds the syscall and
   [Darwin](../../crates/user/darwin/src/fork/mod.rs) requests a restart when a pool
   is active. The counter tracks registered pools only. The Linux fork
-  server remains in `src/user/linux/syscall/child/fork_server.rs`.
+  server remains in `crates/user/linux/src/syscall/child/fork_server.rs`.
 - **Darwin (`crates/user/darwin/src/parallel.rs`) & Windows (`src/user/windows/process/parallel.rs`)**:
   Mirror the same 1:1 thread pool, `UserThreadingMode`, atomic `ulock`/wait
   objects, and quiesced `execve`/`TerminateProcess` lifecycle.

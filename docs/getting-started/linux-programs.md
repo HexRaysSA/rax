@@ -260,7 +260,7 @@ The compatibility dispatcher implements matching-layout calls and explicit
 file status/statistics, directory entries, `fcntl` record locks, and
 `time32`/`time64` clock, sleep, and timer layouts. File and path operations,
 32-bit ID calls, and selected event-descriptor and memory controls are reachable through that table. The owning table is
-[`syscall::compat`](../../src/user/linux/syscall/compat/mod.rs); support
+[`syscall::compat`](../../crates/user/linux/src/syscall/compat/mod.rs); support
 must be checked there for the exact syscall and layout.
 
 Signals use the i386 frames and their returns, threads get GDT TLS through
@@ -288,7 +288,7 @@ The thread pointer is TPIDRURO (`set_tls`, `CLONE_SETTLS`). The kernel
 modelled is a distribution's: kuser helpers, no compat vDSO, and the A32 CP15
 barriers emulated (`CONFIG_CP15_BARRIER_EMULATION`).
 
-The ARM dispatcher ([`syscall::compat::arm`](../../src/user/linux/syscall/compat/arm.rs))
+The ARM dispatcher ([`syscall::compat::arm`](../../crates/user/linux/src/syscall/compat/arm.rs))
 applies arm64's `aarch32_*` wrappers (64-bit arguments in register pairs,
 the reordered `arm_fadvise64_64` and `arm_sync_file_range`, `statfs64`'s
 size fixup), the direct System V IPC calls with `IPC_64` in the command and

@@ -27,14 +27,14 @@ seccomp_data` of a 32-bit call; `ptrace32`: a 32-bit tracer's words and
 structures, the i386 register view, and a stop ended by `SIGKILL`). The i386
 results come from
 Linux 6.19 for x86-64 itself (see [Provenance](#provenance)); the
-library tests under `src/user/linux/tests/i386/` cover the conversions
+library tests under `crates/user/linux/src/tests/i386/` cover the conversions
 call by call. ARM EABI (hard-float, A32 code) runs the cases whose programs
 `build.sh` builds for it, as compatibility tasks of Linux 6.19 for arm64,
 which recorded them, and the cases of `cases-arm.txt`, whose programs are
 built for ARM alone (`armframes`: the AArch32 signal frames, printed
 relative to a fixed alternate stack, the frame, or the `[sigpage]`, with
 their VFP record, return code, edited context, and fault records, the
-one-word mask calls, and a bad frame); `src/user/linux/tests/arm/` covers
+one-word mask calls, and a bad frame); `crates/user/linux/src/tests/arm/` covers
 its conversions and signal frames call by call. The same programs built as
 Thumb-2 code (`thumb`: T32 throughout, the C library included, entered at
 an odd address) run the ARM cases again, recorded in the same kernel

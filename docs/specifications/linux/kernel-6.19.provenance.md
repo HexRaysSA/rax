@@ -138,7 +138,7 @@ complete new `kernel-<version>/` tree with its own provenance record.
 
 ## Use in RAX
 
-The `rax-user` Linux personality (`src/user/linux/`) implements the Linux
+The `rax-user` Linux personality (`crates/user/linux/src/`) implements the Linux
 system-call ABI for emulated user-space programs. These files define the
 behavior it reproduces beyond what the UAPI headers
 (`uapi-6.19.provenance.md`) specify:

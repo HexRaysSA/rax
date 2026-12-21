@@ -307,8 +307,9 @@ and callers before changing an interface.
 | `crates/user/core/src/` | Executable image parsing, guest address spaces, frame arenas, mapping sources and supplied filesystems, process clocks, consoles, entropy, readiness, worker tracking, scheduling and instruction tracing |
 | `crates/user/cpu/src/` | AArch32, AArch64, RV64 and x86 user-mode CPU adapters, storage interfaces and GDB register codecs |
 | `crates/user/darwin/src/` | Darwin process loading, BSD and Mach calls, scheduling and GDB |
+| `crates/user/linux/src/` | Linux process loading, syscalls, memory ownership, scheduling and GDB |
 | `crates/user/{darwin,linux,windows}/src/abi/` | Darwin and Linux syscall tables, error numbers and type layouts, Windows architecture identifiers and process layouts |
-| `src/user/` | Process loading, memory ownership, CPU integration tests and Linux and Windows personalities |
+| `src/user/` | Windows personality, user-mode GDB server and CPU integration tests |
 | `src/debug/` | GDB protocol and debugger behavior |
 | `crates/observability/src/` | Tracing and profiling |
 | `capi/` | Stable C ABI, C++ wrapper, packaging, ABI consumers |
@@ -366,7 +367,7 @@ the exact guest frontier.
 | Backend contract | `crates/contracts/`, `src/backend/`, `src/vm/vcpu/` | state conversion, exits, snapshots, API consumers |
 | VM or boot flow | `src/vm/runtime/mod.rs`, `src/machine/` | devices, fixtures, machine tests, README examples |
 | Device | `crates/devices/src/` | machine maps/wiring, IRQ path, MMIO/PIO tests |
-| Linux user mode (`rax-user`) | `src/user/linux/` | `crates/user/cpu/src/`, `crates/user/core/src/{image,mm}/`, `crates/isa/x86_64/src/user_mode.rs`, `tests/suites/user/linux/`, `tests/fixtures/user/linux/` |
+| Linux user mode (`rax-user`) | `crates/user/linux/src/` | `crates/user/cpu/src/`, `crates/user/core/src/{image,mm}/`, `crates/isa/x86_64/src/user_mode.rs`, `tests/suites/user/linux/`, `tests/fixtures/user/linux/` |
 | Static analysis | `src/oracle/`, `src/bin/rax_isa_oracle.rs` | SMIR lifters, `tests/suites/api/isa_oracle.rs`, C API |
 | C/C++ API | `capi/include/rax.h`, `capi/src/` | `capi/include/rax.hpp`, ABI test, examples, README, engine state |
 | Integration-test binary | `Cargo.toml` `[[test]]` | runner file, support module, CI shard ownership |
@@ -1111,7 +1112,7 @@ changes.
 | eBPF / Solana SBPF | `ebpf_smir_lift`, `ebpf_diff`, affected library tests | `isa_oracle`, `python3 tools/verification/ebpf/conformance/run.py`, `python3 tools/verification/ebpf/reference/run.py`, `python3 tools/verification/ebpf/formal/run.py --harness <opcode>` |
 | KVM backend | `kvm_minimal` | `differential`, `diff_fuzz`, release build on Linux x86-64 with `/dev/kvm` |
 | PC/machine boot | `realmode_boot` or owning machine target | `microkernel_multiarch`, relevant boot fixture |
-| Linux user mode | `user_linux`, library `user::` tests | `user_linux -- --ignored` with `RAX_USER_DOCKER_ORACLE=1`; the x86-64 user-mode tests on an x86-64 host for JIT invalidation |
+| Linux user mode | `user_linux`, `cargo test -p rax-user-linux` | `user_linux -- --ignored` with `RAX_USER_DOCKER_ORACLE=1`; the x86-64 user-mode tests on an x86-64 host for JIT invalidation |
 | Stateless oracle | `isa_oracle` | C API analysis tests and ISA differential target |
 | CI/tooling | `ci_actions_pinned`, matching tooling target | run/parse the edited workflow or script |
 | C/C++ API | `cargo test -p rax-capi` | `make -C capi test` |
