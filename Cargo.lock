@@ -557,16 +557,6 @@ dependencies = [
 ]
 
 [[package]]
-name = "rax-capi"
-version = "0.1.2"
-dependencies = [
- "libc",
- "rax",
- "serde_json",
- "tracing-subscriber",
-]
-
-[[package]]
 name = "rax-backend-emulator"
 version = "0.1.0"
 dependencies = [
@@ -587,6 +577,16 @@ dependencies = [
  "serde_json",
  "tracing",
  "vm-memory",
+]
+
+[[package]]
+name = "rax-capi"
+version = "0.1.2"
+dependencies = [
+ "libc",
+ "rax",
+ "serde_json",
+ "tracing-subscriber",
 ]
 
 [[package]]

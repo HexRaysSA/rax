@@ -21,7 +21,7 @@ pub fn clock_gettime(_clock: HostClock) -> (i64, i64) {
 /// The only host process is the emulator itself, identified as in a closed
 /// embedding.
 pub fn pid() -> i32 {
-    super::embedding::PID
+    crate::embedding::PID
 }
 
 pub fn poll(_fds: &[(Descriptor, bool, bool)], _timeout_ms: i32) -> Result<Vec<Readiness>, Errno> {
@@ -47,7 +47,7 @@ mod tests {
 
     #[test]
     fn host_identity_is_the_embedding_pid_and_never_panics() {
-        assert_eq!(pid(), super::super::embedding::PID);
+        assert_eq!(pid(), crate::embedding::PID);
         assert!(process_alive(pid()));
         assert!(!process_alive(pid() + 1));
         assert!(!process_alive(0));

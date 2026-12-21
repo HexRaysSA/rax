@@ -1,5 +1,5 @@
 /* Compile-only checks for the public Windows guest structure layouts.
- * Expected byte offsets are consumed by crates/user/windows/src/{context/mod,abi/layout}.rs.
+ * Expected byte offsets are consumed by src/user/windows/{context,layout}.rs.
  * Only fields declared by winnt.h/winternl.h are asserted here. */
 #include <stddef.h>
 #include <windows.h>

@@ -8,5 +8,8 @@ license = "MIT"
 publish = false
 include = ["/src/**/*.rs", "/Cargo.toml"]
 
+[lints]
+workspace = true
+
 [dependencies]
 rax-state.workspace = true

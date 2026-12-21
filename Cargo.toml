@@ -83,6 +83,14 @@ exclude = [
 edition = "2024"
 repository = "https://github.com/HexRaysSA/rax"
 
+# Every member inherits this policy, so moving code between packages cannot
+# change which lints apply to it.
+[workspace.lints.rust]
+warnings = "allow"
+
+[workspace.lints.clippy]
+all = "allow"
+
 [workspace.dependencies]
 rax-backend-emulator = { path = "crates/backend/emulator", default-features = false }
 rax-checkpoint = { path = "crates/checkpoint", default-features = false }
@@ -145,6 +153,7 @@ readme = "README.md"
 # Ship engine source, not reference documents, guest images or local research.
 include = [
     "/src/**/*.rs",
+    "/src/debug/gdb/target.xml",
     "/Cargo.toml",
     "/Cargo.lock",
     "/README.md",
@@ -524,11 +533,8 @@ smir-jit = [
     "rax-user-windows?/smir-jit",
 ]
 
-[lints.rust]
-warnings = "allow"
-
-[lints.clippy]
-all = "allow"
+[lints]
+workspace = true
 
 [dependencies]
 rax-backend-emulator = { workspace = true, optional = true }

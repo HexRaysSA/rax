@@ -3,12 +3,37 @@
 import argparse
 import os
 from pathlib import Path, PurePosixPath
+import re
 import subprocess
 import tomllib
 
 ROOT = Path(__file__).resolve().parents[2]
 LEGAL_FILES = ('LICENSE', 'THIRD_PARTY_NOTICES.md')
 COMMON = {*LEGAL_FILES, 'Cargo.toml', 'Cargo.toml.orig', 'Cargo.lock', 'README.md', '.cargo_vcs_info.json'}
+
+# Matches both `include_str!("x")` and `include_str!(concat!(env!("CARGO_MANIFEST_DIR"), "/x"))`.
+EMBEDDED = re.compile(
+    r'include_(?:str|bytes)!\(\s*'
+    r'(?P<manifest>concat!\(\s*env!\(\s*"CARGO_MANIFEST_DIR"\s*\)\s*,\s*)?'
+    r'"(?P<path>[^"]+)"'
+)
+
+
+def embedded_assets(directory):
+    """Find non-Rust files under `src/` that the package embeds at compile time.
+
+    Fixtures outside the package root are repository test inputs and cannot be
+    part of its archive.
+    """
+    directory = directory.resolve()
+    assets = set()
+    for source in (directory / 'src').rglob('*.rs'):
+        for match in EMBEDDED.finditer(source.read_text(encoding='utf-8')):
+            base = directory if match['manifest'] else source.parent
+            target = Path(os.path.normpath(base / match['path'].lstrip('/')))
+            if target.suffix != '.rs' and target.is_relative_to(directory / 'src'):
+                assets.add(target.relative_to(directory).as_posix())
+    return assets
 
 
 def package_paths(listing, separator=os.sep):
@@ -20,15 +45,18 @@ def package_paths(listing, separator=os.sep):
     return [line.replace(separator, '/') for line in listing.splitlines()]
 
 
-def validate_payload(package, paths, *, internal=False):
+def validate_payload(package, paths, *, internal=False, embedded=frozenset()):
     paths = set(paths)
     missing = set(LEGAL_FILES) - paths
     if missing and not internal:
         raise ValueError(f'{package}: missing legal files: {sorted(missing)}')
+    absent = set(embedded) - paths
+    if absent:
+        raise ValueError(f'{package}: embedded files are not packaged: {sorted(absent)}')
     unexpected = []
     for path in paths:
         p = PurePosixPath(path)
-        allowed = path in COMMON or (path.startswith('src/') and p.suffix == '.rs')
+        allowed = path in COMMON or path in embedded or (path.startswith('src/') and p.suffix == '.rs')
         if package == 'rax-capi':
             allowed |= path in {'build.rs', 'CMakeLists.txt', 'Makefile', 'rax.pc.in'}
             allowed |= (bool(p.parts) and p.parts[0] in {'include', 'tests', 'examples', 'cmake'}
@@ -74,7 +102,7 @@ def internal_packages(root):
         license_id = 'MIT AND BSD-3-Clause' if member == 'crates/smir/interpreter' else 'MIT'
         if package.get('license') != license_id or not package.get('include'):
             raise ValueError(f'{manifest}: expected {license_id} license and explicit include list')
-        yield package['name']
+        yield package['name'], root / member
 
 
 def main():
@@ -83,13 +111,15 @@ def main():
     args = parser.parse_args()
     root = args.root.resolve()
     check_notices(root)
-    internal = set(internal_packages(root))
-    for package in ('rax', 'rax-capi', *sorted(internal)):
+    internal = dict(internal_packages(root))
+    directories = {'rax': root, 'rax-capi': root / 'capi', **internal}
+    for package, directory in directories.items():
         result = subprocess.run(
             ['cargo', 'package', '-p', package, '--list', '--locked', '--allow-dirty'],
             cwd=root, check=True, stdout=subprocess.PIPE, text=True)
         paths = package_paths(result.stdout)
-        validate_payload(package, paths, internal=package in internal)
+        validate_payload(package, paths, internal=package in internal,
+                         embedded=embedded_assets(directory))
         print(f'{package}: {len(paths)} package files; notices and boundaries verified')
 
 

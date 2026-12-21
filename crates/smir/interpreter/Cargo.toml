@@ -8,6 +8,9 @@ license = "MIT AND BSD-3-Clause"
 publish = false
 include = ["/src/**/*.rs", "/Cargo.toml"]
 
+[lints]
+workspace = true
+
 [features]
 jit = ["rax-smir/jit"]
 guest-hexagon = ["dep:rax-isa-hexagon"]

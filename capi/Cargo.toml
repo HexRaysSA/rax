@@ -61,11 +61,8 @@ kvm = ["rax_engine/kvm"]
 hvf = ["rax_engine/hvf"]
 trace = ["rax_engine/trace"]
 
-[lints.rust]
-warnings = "allow"
-
-[lints.clippy]
-all = "allow"
+[lints]
+workspace = true
 
 [dev-dependencies]
 # C/C++ conformance tests are compiled and linked against the staticlib by the

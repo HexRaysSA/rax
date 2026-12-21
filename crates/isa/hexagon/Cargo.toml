@@ -8,6 +8,9 @@ license = "MIT"
 publish = false
 include = ["/src/**/*.rs", "/Cargo.toml"]
 
+[lints]
+workspace = true
+
 [features]
 debug = ["rax-contracts/debug"]
 smir-jit = ["dep:rax-smir", "rax-smir/jit"]
