@@ -1,7 +1,6 @@
 //! Native KVM producer regressions. These cases require a usable `/dev/kvm`.
 use super::*;
 
-#[path = "state_deferred_tests.rs"]
 mod deferred;
 
 // These bank fixtures borrow their unregistered native core directly. Keep

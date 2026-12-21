@@ -1,34 +1,26 @@
 //! Actual native bank composition through managed descriptors and exclusion.
 use super::*;
-use crate::backend::kvm::KvmBackend;
+use crate::backend::kvm::x86_64::KvmBackend;
 use crate::backend::{Backend, Vm};
 use crate::vm::memory::GuestMemoryWrapper;
 use crate::vm::vcpu::{CpuState, VCpu, VcpuExit};
 use std::time::Duration;
 use vm_memory::{Bytes, GuestAddress};
 
-#[path = "first_entry_tests.rs"]
 mod first_entry;
 
-#[path = "device_clock_tests.rs"]
 mod device_clock;
 
-#[path = "tsc_deadline_tests.rs"]
 mod tsc_deadline;
 
-#[path = "lapic_countdown_tests.rs"]
 mod lapic_countdown;
 
-#[path = "exception_event_tests.rs"]
 mod exception_events;
 
-#[path = "deferred_owner_tests.rs"]
 mod deferred;
 
-#[path = "terminal_owner_tests.rs"]
 mod terminal;
 
-#[path = "terminal_provenance_tests.rs"]
 mod terminal_provenance;
 
 fn graph(count: u8, irqchip: bool) -> (Box<dyn Vm>, GuestMemoryWrapper, Vec<Box<dyn VCpu>>) {

@@ -16,7 +16,7 @@ mod sealed {
 /// are admitted here. Dynamic XSAVE, nested buffers, SREGS2 and IRQchip unions
 /// have separate records; treating any of them as a fixed bank loses state or
 /// requires additional layout/union arguments.
-pub(in crate::backend::kvm) trait NativeType:
+pub(in crate::backend::kvm::x86_64) trait NativeType:
     sealed::Sealed + FromBytes + IntoBytes + Immutable
 {
     const KIND: u16;
@@ -52,7 +52,7 @@ native_types! {
 
 #[derive(Serialize, Deserialize)]
 #[serde(bound = "", deny_unknown_fields)]
-pub(in crate::backend::kvm) struct Bank<T> {
+pub(in crate::backend::kvm::x86_64) struct Bank<T> {
     version: u16,
     kind: u16,
     #[serde(deserialize_with = "bounded_bytes")]
@@ -92,7 +92,7 @@ impl<T> PartialEq for Bank<T> {
 impl<T> Eq for Bank<T> {}
 
 impl<T: NativeType> Bank<T> {
-    pub(in crate::backend::kvm) fn capture(native: &T) -> Result<Self, String> {
+    pub(in crate::backend::kvm::x86_64) fn capture(native: &T) -> Result<Self, String> {
         let bytes = native.as_bytes();
         if bytes.len() > MAX_BANK_BYTES {
             return Err("native SDK fixed bank exceeds the admitted bound".into());
@@ -105,7 +105,7 @@ impl<T: NativeType> Bank<T> {
         })
     }
 
-    pub(in crate::backend::kvm) fn validate(&self) -> Result<(), String> {
+    pub(in crate::backend::kvm::x86_64) fn validate(&self) -> Result<(), String> {
         if self.version != VERSION || self.kind != T::KIND {
             return Err("native bank version or type differs".into());
         }
@@ -115,7 +115,7 @@ impl<T: NativeType> Bank<T> {
         Ok(())
     }
 
-    pub(in crate::backend::kvm) fn decode(&self) -> Result<T, String> {
+    pub(in crate::backend::kvm::x86_64) fn decode(&self) -> Result<T, String> {
         self.validate()?;
         T::read_from_bytes(&self.bytes).map_err(|_| "native bank layout admission failed".into())
     }

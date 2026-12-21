@@ -41,5 +41,4 @@ pub(super) fn admit(cpuid: &mut CpuId, irqchip: bool, deadline_capability: bool)
 }
 
 #[cfg(test)]
-#[path = "cpuid_apic_tests.rs"]
 mod tests;

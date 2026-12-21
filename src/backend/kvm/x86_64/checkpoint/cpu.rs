@@ -27,11 +27,11 @@ struct Xsave {
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
-pub(in crate::backend::kvm) struct Image {
+pub(in crate::backend::kvm::x86_64) struct Image {
     version: u16,
-    pub(in crate::backend::kvm) id: u32,
+    pub(in crate::backend::kvm::x86_64) id: u32,
     irqchip: bool,
-    pub(in crate::backend::kvm) userspace_halted: bool,
+    pub(in crate::backend::kvm::x86_64) userspace_halted: bool,
     #[serde(deserialize_with = "cpuid_entries")]
     profile: Vec<Bank<kvm_cpuid_entry2>>,
     #[serde(deserialize_with = "cpuid_entries")]
@@ -188,7 +188,7 @@ impl Image {
     /// Caller owns the VM-wide stopped boundary and has completed every native
     /// userspace-I/O continuation. This function performs no KVM_RUN and cannot
     /// establish that boundary from an immutable descriptor alone.
-    pub(in crate::backend::kvm) fn capture(
+    pub(in crate::backend::kvm::x86_64) fn capture(
         kvm: &Kvm,
         vm: &VmFd,
         cpu: &VcpuFd,
@@ -270,7 +270,7 @@ impl Image {
     /// do not provide a rollback transaction; the stopped boundary remains the
     /// caller's responsibility. Migration across different XSAVE layouts is
     /// unsupported rather than reinterpreting component offsets.
-    pub(in crate::backend::kvm) fn validate(
+    pub(in crate::backend::kvm::x86_64) fn validate(
         &self,
         kvm: &Kvm,
         vm: &VmFd,
@@ -489,7 +489,7 @@ impl Image {
     /// complete VM rollback transaction. Shared IRQ controllers, RAM, advancing
     /// clocks and the first-entry gate belong to the enclosing VM producer.
     /// A native setter can mutate a prefix before returning an error.
-    pub(in crate::backend::kvm) fn restore_stored(
+    pub(in crate::backend::kvm::x86_64) fn restore_stored(
         &self,
         kvm: &Kvm,
         vm: &VmFd,
@@ -551,7 +551,7 @@ impl Image {
 
     /// Derive public state from this same stopped capture, not another ioctl
     /// observation that could acknowledge pending startup events.
-    pub(in crate::backend::kvm) fn public(
+    pub(in crate::backend::kvm::x86_64) fn public(
         &self,
     ) -> Result<(
         crate::vm::vcpu::X86_64CpuState,

@@ -24,7 +24,7 @@ const _: () = {
 };
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
-pub(in crate::backend::kvm) struct Image {
+pub(in crate::backend::kvm::x86_64) struct Image {
     #[serde(deserialize_with = "bytes")]
     bytes: Vec<u8>,
 }
@@ -65,7 +65,10 @@ impl Image {
     /// Capture actual returned bytes even when the SDK returns None. That
     /// return value only distinguishes a data tail; a 128-byte header can
     /// retain VMXON state needed for source-free VMXOFF continuation.
-    pub(in crate::backend::kvm) fn capture(cpu: &VcpuFd, capacity: usize) -> Result<Option<Self>> {
+    pub(in crate::backend::kvm::x86_64) fn capture(
+        cpu: &VcpuFd,
+        capacity: usize,
+    ) -> Result<Option<Self>> {
         if capacity == 0 {
             return Ok(None);
         }
@@ -99,17 +102,20 @@ impl Image {
     /// Envelope admission only. The complete producer must separately admit
     /// CPUID/vendor/profile compatibility, nested control fields, VMCS contents
     /// and restore order before coordinated publication and rollback.
-    pub(in crate::backend::kvm) fn from_bytes(bytes: Vec<u8>, capacity: usize) -> Result<Self> {
+    pub(in crate::backend::kvm::x86_64) fn from_bytes(
+        bytes: Vec<u8>,
+        capacity: usize,
+    ) -> Result<Self> {
         let image = Self { bytes };
         image.validate_envelope(capacity)?;
         Ok(image)
     }
 
-    pub(in crate::backend::kvm) fn bytes(&self) -> &[u8] {
+    pub(in crate::backend::kvm::x86_64) fn bytes(&self) -> &[u8] {
         &self.bytes
     }
 
-    pub(in crate::backend::kvm) fn validate_envelope(&self, capacity: usize) -> Result<()> {
+    pub(in crate::backend::kvm::x86_64) fn validate_envelope(&self, capacity: usize) -> Result<()> {
         if !(HEADER_BYTES..=BUFFER_BYTES).contains(&capacity)
             || !(HEADER_BYTES..=capacity).contains(&self.bytes.len())
         {
@@ -279,7 +285,11 @@ impl Image {
         Ok(())
     }
 
-    pub(in crate::backend::kvm) fn restore(&self, cpu: &VcpuFd, capacity: usize) -> Result<()> {
+    pub(in crate::backend::kvm::x86_64) fn restore(
+        &self,
+        cpu: &VcpuFd,
+        capacity: usize,
+    ) -> Result<()> {
         self.install(cpu, capacity)?;
         self.verify_suspended_root(cpu, capacity)
     }

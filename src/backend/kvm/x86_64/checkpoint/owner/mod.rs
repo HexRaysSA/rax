@@ -5,8 +5,8 @@
 //! activation are coordinated by the enclosing VMM transaction.
 use super::{bounded, clock, cpu, deferred, lapic_timer, msrs, shared};
 use crate::backend::CheckpointBoundary;
-use crate::backend::kvm::clock_gate::PendingClock;
-use crate::backend::kvm::{KvmVm, NativeCore};
+use crate::backend::kvm::x86_64::clock_gate::PendingClock;
+use crate::backend::kvm::x86_64::{KvmVm, NativeCore};
 use crate::error::{Error, Result};
 use serde::{Deserialize, Deserializer, Serialize};
 use std::sync::atomic::Ordering;
@@ -243,7 +243,7 @@ impl KvmVm {
     /// Derive all CPU images and the common clock from the actual stopped
     /// owner set. The caller cannot substitute descriptors, IDs or profiles.
     #[cfg(test)]
-    pub(in crate::backend::kvm) fn capture_native_banks(
+    pub(in crate::backend::kvm::x86_64) fn capture_native_banks(
         &self,
         boundary: &CheckpointBoundary<'_>,
     ) -> Result<Image> {
@@ -409,7 +409,7 @@ impl Image {
 
     /// Resolve all profile/identity admission before the enclosing producer
     /// installs any CPU, device or physical memory state.
-    pub(in crate::backend::kvm) fn validate_target(
+    pub(in crate::backend::kvm::x86_64) fn validate_target(
         &self,
         vm: &KvmVm,
         boundary: &CheckpointBoundary<'_>,
@@ -550,7 +550,7 @@ impl Image {
     /// Complete the common unscaled clock sample under real VM exclusion.
     /// The enclosing producer must call this at its actual first-entry gate;
     /// calling it early would include stopped RAM-publication time as runtime.
-    pub(in crate::backend::kvm) fn rebase_clock(
+    pub(in crate::backend::kvm::x86_64) fn rebase_clock(
         &self,
         vm: &KvmVm,
         boundary: &CheckpointBoundary<'_>,
@@ -591,7 +591,7 @@ impl Image {
     /// enclosing producer retains exclusion through all RAM/device publication.
     /// No native clock setter runs here, and another stopped capture preserves
     /// this canonical phase until managed guest entry consumes it.
-    pub(in crate::backend::kvm) fn stage_resume_clock(
+    pub(in crate::backend::kvm::x86_64) fn stage_resume_clock(
         &self,
         vm: &KvmVm,
         boundary: &CheckpointBoundary<'_>,
@@ -658,9 +658,7 @@ impl Image {
     }
 }
 
-#[path = "wire.rs"]
 mod wire;
 
 #[cfg(test)]
-#[path = "owner_tests.rs"]
 mod tests;

@@ -5,7 +5,7 @@ use serde::{Deserialize, Serialize};
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
-pub(in crate::backend::kvm) struct Image {
+pub(in crate::backend::kvm::x86_64) struct Image {
     version: u16,
     common: Bank<kvm_sregs>,
     flags: u64,
@@ -13,14 +13,17 @@ pub(in crate::backend::kvm) struct Image {
 }
 
 impl Image {
-    pub(in crate::backend::kvm) fn agrees_with(&self, legacy: &kvm_sregs) -> Result<bool, String> {
+    pub(in crate::backend::kvm::x86_64) fn agrees_with(
+        &self,
+        legacy: &kvm_sregs,
+    ) -> Result<bool, String> {
         self.decode()?;
         let mut common = *legacy;
         common.interrupt_bitmap = [0; 4];
         Ok(self.common == Bank::capture(&common)?)
     }
 
-    pub(in crate::backend::kvm) fn capture(value: &kvm_sregs2) -> Result<Self, String> {
+    pub(in crate::backend::kvm::x86_64) fn capture(value: &kvm_sregs2) -> Result<Self, String> {
         let common = kvm_sregs {
             cs: value.cs,
             ds: value.ds,
@@ -55,7 +58,7 @@ impl Image {
 
     /// This validates the wire envelope and supported UAPI flag set. It does
     /// not replace architectural admission or a native rollback transaction.
-    pub(in crate::backend::kvm) fn decode(&self) -> Result<kvm_sregs2, String> {
+    pub(in crate::backend::kvm::x86_64) fn decode(&self) -> Result<kvm_sregs2, String> {
         if self.version != 1 || self.flags & !u64::from(KVM_SREGS2_FLAGS_PDPTRS_VALID) != 0 {
             return Err("SREGS2 wire version or flags are unsupported".into());
         }

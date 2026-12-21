@@ -4,7 +4,7 @@ use serde::{Deserialize, Deserializer};
 use std::fmt;
 use std::marker::PhantomData;
 
-pub(in crate::backend::kvm) fn sequence<'de, D, T, const MAX: usize>(
+pub(in crate::backend::kvm::x86_64) fn sequence<'de, D, T, const MAX: usize>(
     deserializer: D,
 ) -> Result<Vec<T>, D::Error>
 where

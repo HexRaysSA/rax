@@ -17,19 +17,19 @@ const ASYNC_PF_INTERRUPT: u32 = 0x4b56_4d06;
 const ASYNC_PF_INTERRUPT_FEATURE: u32 = 1 << 14;
 
 #[derive(Clone, Debug, PartialEq, Eq)]
-pub(in crate::backend::kvm) struct Plan {
+pub(in crate::backend::kvm::x86_64) struct Plan {
     indices: Vec<u32>,
     counter_indices: Vec<u32>,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
-pub(in crate::backend::kvm) struct Register {
-    pub(in crate::backend::kvm) index: u32,
-    pub(in crate::backend::kvm) value: u64,
+pub(in crate::backend::kvm::x86_64) struct Register {
+    pub(in crate::backend::kvm::x86_64) index: u32,
+    pub(in crate::backend::kvm::x86_64) value: u64,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
-pub(in crate::backend::kvm) struct Image {
+pub(in crate::backend::kvm::x86_64) struct Image {
     #[serde(deserialize_with = "registers")]
     registers: Vec<Register>,
     #[serde(deserialize_with = "registers")]
@@ -63,7 +63,7 @@ pub(super) fn clear_deadline(cpu: &VcpuFd) -> Result<()> {
     write_deadline(cpu, 0)
 }
 
-pub(in crate::backend::kvm) fn resume_deadlines(
+pub(in crate::backend::kvm::x86_64) fn resume_deadlines(
     cpus: &[(u32, &VcpuFd)],
     deadlines: &[Option<u64>],
 ) -> Result<()> {
@@ -101,7 +101,7 @@ impl Plan {
     /// Preserve the kernel's migration order in each bank. Three advancing
     /// counters require coordinated clock restoration. ASYNC_PF_INT needs the KVM
     /// guest feature and kernel LAPIC; GET support alone does not imply SET.
-    pub(in crate::backend::kvm) fn capture(
+    pub(in crate::backend::kvm::x86_64) fn capture(
         kvm: &Kvm,
         guest: &CpuId,
         irqchip: bool,
@@ -150,13 +150,13 @@ impl Plan {
         })
     }
 
-    pub(in crate::backend::kvm) fn indices(&self) -> &[u32] {
+    pub(in crate::backend::kvm::x86_64) fn indices(&self) -> &[u32] {
         &self.indices
     }
 }
 
 impl Image {
-    pub(in crate::backend::kvm) fn capture(cpu: &VcpuFd, plan: &Plan) -> Result<Self> {
+    pub(in crate::backend::kvm::x86_64) fn capture(cpu: &VcpuFd, plan: &Plan) -> Result<Self> {
         let entries: Vec<_> = plan
             .indices
             .iter()
@@ -192,11 +192,11 @@ impl Image {
         })
     }
 
-    pub(in crate::backend::kvm) fn registers(&self) -> &[Register] {
+    pub(in crate::backend::kvm::x86_64) fn registers(&self) -> &[Register] {
         &self.registers
     }
 
-    pub(in crate::backend::kvm) fn counters(&self) -> &[Register] {
+    pub(in crate::backend::kvm::x86_64) fn counters(&self) -> &[Register] {
         &self.counters
     }
 
@@ -220,7 +220,7 @@ impl Image {
         Ok(())
     }
 
-    pub(in crate::backend::kvm) fn from_parts(
+    pub(in crate::backend::kvm::x86_64) fn from_parts(
         registers: Vec<Register>,
         counters: Vec<Register>,
         plan: &Plan,
@@ -233,7 +233,7 @@ impl Image {
         Ok(image)
     }
 
-    pub(in crate::backend::kvm) fn validate(&self, plan: &Plan) -> Result<()> {
+    pub(in crate::backend::kvm::x86_64) fn validate(&self, plan: &Plan) -> Result<()> {
         if self.counters.len() != plan.counter_indices.len()
             || self
                 .counters
@@ -260,7 +260,7 @@ impl Image {
     /// The coordinated first-entry gate applies the absolute TSC deadline
     /// against the restored epoch. Counter values are retained for the clock
     /// producer.
-    pub(in crate::backend::kvm) fn restore_stored_registers(
+    pub(in crate::backend::kvm::x86_64) fn restore_stored_registers(
         &self,
         cpu: &VcpuFd,
         plan: &Plan,

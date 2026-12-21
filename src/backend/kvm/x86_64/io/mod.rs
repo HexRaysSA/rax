@@ -5,7 +5,6 @@
 //! accepting a device reply alone does not establish that native boundary.
 //! Metadata checks take O(1); retained payloads take O(n) bytes and copy time.
 
-#[path = "io_terminal.rs"]
 mod terminal;
 pub(super) use terminal::Image as TerminalImage;
 
@@ -271,5 +270,4 @@ impl State {
 }
 
 #[cfg(test)]
-#[path = "io_tests.rs"]
 mod tests;

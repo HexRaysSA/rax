@@ -3,7 +3,7 @@
 //! This does not freeze kernel PIT/LAPIC timers. The complete producer must
 //! establish timer and device boundaries before using these controller banks.
 use super::bank::Bank;
-use crate::backend::kvm::irq;
+use crate::backend::kvm::x86_64::irq;
 use crate::error::{Error, Result};
 use kvm_bindings::{
     KVM_IRQCHIP_IOAPIC, KVM_IRQCHIP_PIC_MASTER, KVM_IRQCHIP_PIC_SLAVE, kvm_ioapic_state,

@@ -8,7 +8,7 @@ const MAX_BYTES: usize = 65_536;
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
-pub(in crate::backend::kvm) struct Image {
+pub(in crate::backend::kvm::x86_64) struct Image {
     version: u16,
     kind: u8,
     port: u16,
@@ -55,7 +55,7 @@ fn invalid(message: &str) -> String {
 }
 
 impl Image {
-    pub(in crate::backend::kvm) fn restore(&self) -> Result<State, String> {
+    pub(in crate::backend::kvm::x86_64) fn restore(&self) -> Result<State, String> {
         if self.version != 1 || self.kind > 3 {
             return Err(invalid("unsupported version or transfer kind"));
         }
@@ -139,7 +139,9 @@ impl Image {
 impl State {
     /// The caller retains a permanent VM-wide power-off fence. Restoring this
     /// record alone cannot recreate a kernel completion or its mapped input.
-    pub(in crate::backend::kvm) fn capture_terminal(&self) -> Result<Option<Image>, String> {
+    pub(in crate::backend::kvm::x86_64) fn capture_terminal(
+        &self,
+    ) -> Result<Option<Image>, String> {
         self.healthy()?;
         let Some(pending) = &self.pending else {
             return Ok(None);
@@ -211,5 +213,4 @@ impl State {
 }
 
 #[cfg(test)]
-#[path = "io_terminal_tests.rs"]
 mod tests;

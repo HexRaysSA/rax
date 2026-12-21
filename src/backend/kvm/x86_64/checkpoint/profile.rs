@@ -83,7 +83,7 @@ fn first_difference(saved: &[kvm_cpuid_entry2], current: &[kvm_cpuid_entry2]) ->
         })
 }
 
-pub(in crate::backend::kvm) fn destination_difference(
+pub(in crate::backend::kvm::x86_64) fn destination_difference(
     saved_profile: &CpuId,
     configured: &CpuId,
     observed: &CpuId,
@@ -127,7 +127,7 @@ pub(super) fn project_legacy_v2_id(configured: &mut CpuId, observed: &mut CpuId,
 /// Validate observed fields, rather than masking arbitrary differences and
 /// silently accepting a forged profile. O(n + c), with n bounded CPUID entries
 /// and c at most 61 architectural user-state component descriptors.
-pub(in crate::backend::kvm) fn validate(
+pub(in crate::backend::kvm::x86_64) fn validate(
     configured: &CpuId,
     observed: &CpuId,
     special: &kvm_sregs,

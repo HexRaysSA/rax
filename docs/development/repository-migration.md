@@ -323,6 +323,17 @@ Run `cargo test -p rax-isa-x86_64` for direct execution and add
 `--features smir-jit,debug` for JIT and debugger coverage. The public
 `rax::isa::x86_64::instruction_metadata` path remains available.
 
+## Linux KVM
+
+The implementation moved from `src/backend/kvm/` to
+`src/backend/kvm/x86_64/`. The original module re-exports the VM, backend,
+vCPU and file descriptor types. CPUID, APIC identity, I/O and terminal
+state tests live beside their modules. Checkpoint ownership, wire encoding
+and native device tests live under `checkpoint/owner/`.
+
+Use `backend::kvm::x86_64::` for library test filters. The KVM workflow
+selects native state and checkpoint cases on a Linux host with `/dev/kvm`.
+
 ## Intel HVF
 
 The shared entry point remains `src/backend/hvf/mod.rs`. Intel VMX code

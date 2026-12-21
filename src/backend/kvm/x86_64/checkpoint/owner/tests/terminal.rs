@@ -1,6 +1,6 @@
 //! Terminal native transfers survive source destruction without device replay.
 use super::*;
-use crate::backend::kvm::io;
+use crate::backend::kvm::x86_64::io;
 use crate::vm::vcpu::{CheckpointIoReply, CheckpointIoState};
 
 fn prepare_terminal_frontiers(memory: &GuestMemoryWrapper, cpus: &mut [Box<dyn VCpu>]) {

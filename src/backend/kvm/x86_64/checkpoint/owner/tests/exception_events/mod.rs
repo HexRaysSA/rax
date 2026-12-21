@@ -4,7 +4,6 @@ use kvm_bindings::{
     KVM_VCPUEVENT_VALID_TRIPLE_FAULT, kvm_enable_cap, kvm_vcpu_events,
 };
 
-#[path = "nested_event_tests.rs"]
 mod nested_events;
 
 fn install_handler(memory: &GuestMemoryWrapper, cpus: &mut [Box<dyn VCpu>]) {

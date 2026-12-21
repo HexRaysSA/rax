@@ -19,7 +19,7 @@ struct CpuClock {
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
-pub(in crate::backend::kvm) struct Image {
+pub(in crate::backend::kvm::x86_64) struct Image {
     version: u16,
     clock: Bank<kvm_clock_data>,
     clock_before: u64,
@@ -29,12 +29,12 @@ pub(in crate::backend::kvm) struct Image {
 }
 
 #[derive(Debug)]
-pub(in crate::backend::kvm) struct Applied {
-    pub(in crate::backend::kvm) resume_tsc: u64,
-    pub(in crate::backend::kvm) resume_instant: std::time::Instant,
-    pub(in crate::backend::kvm) offsets: Vec<(u32, u64)>,
-    pub(in crate::backend::kvm) clock_publication_interval: (u64, u64),
-    pub(in crate::backend::kvm) elapsed_while_rebasing_ns: u64,
+pub(in crate::backend::kvm::x86_64) struct Applied {
+    pub(in crate::backend::kvm::x86_64) resume_tsc: u64,
+    pub(in crate::backend::kvm::x86_64) resume_instant: std::time::Instant,
+    pub(in crate::backend::kvm::x86_64) offsets: Vec<(u32, u64)>,
+    pub(in crate::backend::kvm::x86_64) clock_publication_interval: (u64, u64),
+    pub(in crate::backend::kvm::x86_64) elapsed_while_rebasing_ns: u64,
 }
 
 fn invalid(message: impl fmt::Display) -> String {
@@ -128,7 +128,7 @@ impl Image {
     /// comes from the managed CPU's original unscaled profile, before any
     /// caller-controlled frequency changes. Scaled/unstable profiles require
     /// a separate producer; they must not be silently treated as unscaled.
-    pub(in crate::backend::kvm) fn capture(
+    pub(in crate::backend::kvm::x86_64) fn capture(
         vm: &VmFd,
         cpus: &[(u32, &VcpuFd)],
         native_khz: u32,
@@ -160,7 +160,7 @@ impl Image {
         Ok((image, sampled_at))
     }
 
-    pub(in crate::backend::kvm) fn validate_envelope(&self) -> Result<(), String> {
+    pub(in crate::backend::kvm::x86_64) fn validate_envelope(&self) -> Result<(), String> {
         let clock = self.clock.decode()?;
         let known_flags = kvm_bindings::KVM_CLOCK_TSC_STABLE
             | kvm_bindings::KVM_CLOCK_REALTIME
@@ -181,7 +181,7 @@ impl Image {
         Ok(())
     }
 
-    pub(in crate::backend::kvm) fn validate_target(
+    pub(in crate::backend::kvm::x86_64) fn validate_target(
         &self,
         cpus: &[(u32, &VcpuFd)],
         native_khz: u32,
@@ -202,7 +202,7 @@ impl Image {
         Ok(())
     }
 
-    pub(in crate::backend::kvm) fn captured_clock_ns(&self) -> Result<u64, String> {
+    pub(in crate::backend::kvm::x86_64) fn captured_clock_ns(&self) -> Result<u64, String> {
         self.validate_envelope()?;
         Ok(self.clock.decode()?.clock)
     }
@@ -244,7 +244,7 @@ impl Image {
     /// The same delta retains exact inter-CPU phases without SET_TSC matching
     /// heuristics. The VM clock excludes paused wall time. Its original read
     /// interval remains represented; cross-domain sampling is not atomic.
-    pub(in crate::backend::kvm) fn restore_at_resume(
+    pub(in crate::backend::kvm::x86_64) fn restore_at_resume(
         &self,
         vm: &VmFd,
         cpus: &[(u32, &VcpuFd)],

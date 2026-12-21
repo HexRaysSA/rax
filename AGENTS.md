@@ -247,7 +247,7 @@ and callers before changing an interface.
 | `src/vm/vcpu/` | Compatibility exports for the shared vCPU trait, stepping adapter and CPU state |
 | `crates/backend/emulator/src/` | AArch64, AArch32, Cortex-M, RISC-V and eBPF/SBPF software vCPU adapters |
 | `src/backend/emulator/` | Software-backend adapters; several are intentionally thin |
-| `src/backend/kvm/` | Linux x86-64 KVM backend |
+| `src/backend/kvm/x86_64/` | Linux x86-64 KVM backend |
 | `src/backend/hvf/` | macOS Hypervisor.framework backends |
 | `src/backend/hvf/x86_64/` | Intel VMX execution, worker ownership, exit dispatch and portable I/O plans in `io/` |
 | `src/backend/hvf/aarch64/` | Apple Silicon execution, portable checkpoint records in `context/` and PSCI state in `power/` |

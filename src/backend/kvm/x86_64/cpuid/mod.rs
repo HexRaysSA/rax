@@ -186,5 +186,4 @@ impl Topology {
 }
 
 #[cfg(test)]
-#[path = "cpuid_tests.rs"]
 mod tests;

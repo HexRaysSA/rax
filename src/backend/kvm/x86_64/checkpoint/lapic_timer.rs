@@ -23,7 +23,7 @@ fn write(lapic: &mut kvm_lapic_state, offset: usize, value: u32) {
 }
 
 #[derive(Clone, Copy, PartialEq, Eq)]
-pub(in crate::backend::kvm) struct Countdown {
+pub(in crate::backend::kvm::x86_64) struct Countdown {
     apic_base: u64,
     lvt: u32,
     divider: u32,
@@ -72,7 +72,7 @@ impl Countdown {
 /// Merge the saved phase into the current controller, retaining any IRQs
 /// latched after bank installation. Preflight every CPU before the first
 /// caller writes a native bank or advances a clock.
-pub(in crate::backend::kvm) fn prepare_countdowns<'a>(
+pub(in crate::backend::kvm::x86_64) fn prepare_countdowns<'a>(
     cpus: &[(u32, &'a VcpuFd)],
     countdowns: &[Option<Countdown>],
 ) -> Result<Vec<(&'a VcpuFd, kvm_lapic_state)>> {

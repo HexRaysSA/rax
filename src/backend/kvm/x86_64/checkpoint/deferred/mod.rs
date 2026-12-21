@@ -8,7 +8,7 @@ const MAX_DIAGNOSTIC_BYTES: usize = 65_536;
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
-pub(in crate::backend::kvm) enum Image {
+pub(in crate::backend::kvm::x86_64) enum Image {
     Hlt,
     Shutdown,
     SystemEvent { type_: u32, flags: u64 },
@@ -30,7 +30,9 @@ fn invalid(message: &str) -> Error {
 impl Image {
     /// Only settled direct exits have no kernel buffer or device effect left
     /// to complete. Never turn an outstanding I/O request into a replayable exit.
-    pub(in crate::backend::kvm) fn capture(exit: Option<&VcpuExit>) -> Result<Option<Self>> {
+    pub(in crate::backend::kvm::x86_64) fn capture(
+        exit: Option<&VcpuExit>,
+    ) -> Result<Option<Self>> {
         let image = match exit {
             None => return Ok(None),
             Some(VcpuExit::Hlt) => Self::Hlt,
@@ -52,7 +54,7 @@ impl Image {
         Ok(Some(image))
     }
 
-    pub(in crate::backend::kvm) fn validate(&self) -> Result<()> {
+    pub(in crate::backend::kvm::x86_64) fn validate(&self) -> Result<()> {
         if let Self::Unknown(bytes) = self {
             if bytes.len() > MAX_DIAGNOSTIC_BYTES {
                 return Err(invalid("diagnostic exceeds its byte bound"));
@@ -62,7 +64,7 @@ impl Image {
         Ok(())
     }
 
-    pub(in crate::backend::kvm) fn restore(&self) -> Result<VcpuExit> {
+    pub(in crate::backend::kvm::x86_64) fn restore(&self) -> Result<VcpuExit> {
         self.validate()?;
         Ok(match self {
             Self::Hlt => VcpuExit::Hlt,
@@ -81,5 +83,4 @@ impl Image {
 }
 
 #[cfg(test)]
-#[path = "deferred_tests.rs"]
 mod tests;

@@ -125,10 +125,10 @@ jobs:
       - name: Native RAX public-state, rollback, and RAM lifetime regressions
         run: |
           cargo test --features x86_64-suite --lib backend::intel_hvf_xsave::tests:: -- --test-threads=1 --nocapture
-          cargo test --features x86_64-suite --lib backend::kvm::state_tests:: -- --include-ignored --test-threads=1 --nocapture
-          cargo test --features x86_64-suite --lib backend::kvm::checkpoint::owner::tests::exception_events:: -- --include-ignored --test-threads=1 --nocapture
-          cargo test --features x86_64-suite --lib backend::kvm::checkpoint::owner::tests::managed_pit_edge_publishes_pic_ioapic_and_only_unmasked_watchdog_nmis -- --include-ignored --test-threads=1 --nocapture
-          cargo test --features x86_64-suite --lib backend::kvm::checkpoint::owner::tests::tsc_deadline:: -- --include-ignored --test-threads=1 --nocapture
+          cargo test --features x86_64-suite --lib backend::kvm::x86_64::state_tests:: -- --include-ignored --test-threads=1 --nocapture
+          cargo test --features x86_64-suite --lib backend::kvm::x86_64::checkpoint::owner::tests::exception_events:: -- --include-ignored --test-threads=1 --nocapture
+          cargo test --features x86_64-suite --lib backend::kvm::x86_64::checkpoint::owner::tests::managed_pit_edge_publishes_pic_ioapic_and_only_unmasked_watchdog_nmis -- --include-ignored --test-threads=1 --nocapture
+          cargo test --features x86_64-suite --lib backend::kvm::x86_64::checkpoint::owner::tests::tsc_deadline:: -- --include-ignored --test-threads=1 --nocapture
 
       - name: Native future LAPIC deadline checkpoint
         run: |
@@ -148,7 +148,7 @@ jobs:
             --include-ignored --exact --test-threads=1 --nocapture --color never | tee "$witness"
           grep -F -x "test $case_name ... ok" "$witness"
           cargo test --locked --features x86_64-suite --lib \
-            backend::kvm::checkpoint::owner::tests::device_clock:: -- --include-ignored --test-threads=1
+            backend::kvm::x86_64::checkpoint::owner::tests::device_clock:: -- --include-ignored --test-threads=1
 
       - name: Native UART output with userspace interrupt ownership
         run: |
