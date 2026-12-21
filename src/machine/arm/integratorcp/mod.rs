@@ -8,8 +8,9 @@ use crate::devices::bus::{IoBus, MmioBus};
 #[cfg(all(feature = "kvm", target_os = "linux", target_arch = "x86_64"))]
 use crate::error::Error;
 use crate::error::Result;
-use crate::machine::arm::arm926::boot::{MACH_TYPE_INTEGRATOR_CP, load_arm926_board_image};
-use crate::machine::versatilepb::arm926_initial_cpu_state;
+use crate::machine::arm::arm926::boot::{
+    MACH_TYPE_INTEGRATOR_CP, arm926_initial_cpu_state, load_arm926_board_image,
+};
 use crate::machine::{BootInfo, Machine};
 use crate::vm::vcpu::CpuState;
 

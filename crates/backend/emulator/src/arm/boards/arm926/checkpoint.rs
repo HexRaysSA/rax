@@ -1,4 +1,7 @@
+//! Tagged ARM926 board records and their admission checks.
 use super::*;
+use crate::arm::aarch32::context::validate_cpu;
+use rax_isa_arm::aarch32::dcc::Dcc;
 
 impl Arm926BoardVcpu {
     pub fn save_board_context(&self) -> Result<Vec<u8>> {
@@ -26,12 +29,12 @@ impl Arm926BoardVcpu {
             || self.cpu.dcc.status() != 0
             || self.cpu.tlb_lockdown != 0;
         let encoded = if extended {
-            crate::codec::serialize_limited(
+            codec::serialize_limited(
                 &(payload, self.cpu.dcc, self.cpu.tlb_lockdown),
                 MAX_BOARD_CONTEXT,
             )
         } else {
-            crate::codec::serialize_limited(&payload, MAX_BOARD_CONTEXT)
+            codec::serialize_limited(&payload, MAX_BOARD_CONTEXT)
         }
         .map_err(|e| Error::Emulator(format!("ARM926 board checkpoint encode: {e}")))?;
         let tag = if extended {
@@ -80,13 +83,10 @@ impl Arm926BoardVcpu {
             ));
         }
         let mut payload: BoardCheckpointPayload = if extended {
-            let (mut payload, dcc, lockdown): (
-                BoardCheckpointPayload,
-                crate::isa::arm::aarch32::dcc::Dcc,
-                u32,
-            ) = crate::codec::deserialize_limited::<_, MAX_BOARD_CONTEXT>(body).map_err(|e| {
-                Error::Emulator(format!("ARM926 extended board checkpoint decode: {e}"))
-            })?;
+            let (mut payload, dcc, lockdown): (BoardCheckpointPayload, Dcc, u32) =
+                codec::deserialize_limited::<_, MAX_BOARD_CONTEXT>(body).map_err(|e| {
+                    Error::Emulator(format!("ARM926 extended board checkpoint decode: {e}"))
+                })?;
             if payload.isa != Aarch32Isa::V5TEJ
                 || self.bridge.platform.is_some() && !payload.has_vfp9_s
             {
@@ -103,7 +103,7 @@ impl Arm926BoardVcpu {
             payload.cpu.tlb_lockdown = lockdown;
             payload
         } else {
-            crate::codec::deserialize_limited::<_, MAX_BOARD_CONTEXT>(body)
+            codec::deserialize_limited::<_, MAX_BOARD_CONTEXT>(body)
                 .map_err(|e| Error::Emulator(format!("ARM926 board checkpoint decode: {e}")))?
         };
         payload
@@ -139,7 +139,7 @@ impl Arm926BoardVcpu {
         payload.cpu.jazelle = payload.jazelle;
         payload.cpu.restore_psr_j_bits(payload.psr_j_bits);
         payload.cpu.xscale = payload.xscale;
-        crate::backend::emulator::aarch32::context::validate_cpu(&payload.cpu)?;
+        validate_cpu(&payload.cpu)?;
         Ok(payload)
     }
 

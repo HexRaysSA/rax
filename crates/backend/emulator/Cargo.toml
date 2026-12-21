@@ -21,6 +21,7 @@ test-instrumentation = [
 ]
 guest-arm = [
     "dep:rax-checkpoint",
+    "dep:rax-config",
     "dep:rax-devices",
     "dep:rax-isa-arm",
     "dep:tracing",

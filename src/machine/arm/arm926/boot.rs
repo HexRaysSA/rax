@@ -10,9 +10,10 @@ use vm_memory::{Address, Bytes, GuestAddress, GuestMemory, GuestMemoryMmap};
 
 use crate::config::{Arm32BoardKind, VmConfig};
 use crate::error::{Error, Result};
-use crate::machine::ArmBootInfo;
 use crate::machine::arm::atags::{ATAGS_RAM_OFFSET, build_atags};
-use crate::machine::fdt::FdtBuilder;
+use crate::machine::{ArmBootInfo, BootInfo};
+use crate::vm::vcpu::{Aarch32Registers, Aarch32SystemRegisters, CpuState};
+use rax_platform::fdt::FdtBuilder;
 
 /// Linux ARM `zImage` magic number stored at byte offset `0x24`.
 pub const ARM_ZIMAGE_MAGIC: u32 = 0x016F_2818;
@@ -27,6 +28,35 @@ pub fn is_arm_zimage(buf: &[u8]) -> bool {
         return false;
     }
     u32::from_le_bytes([buf[0x24], buf[0x25], buf[0x26], buf[0x27]]) == ARM_ZIMAGE_MAGIC
+}
+
+/// Registers at the kernel entry point of an ARM926 board.
+pub(crate) fn arm926_initial_cpu_state(
+    mem: &GuestMemoryMmap,
+    boot: &BootInfo,
+    mach_type: u32,
+) -> Result<CpuState> {
+    let BootInfo::Arm(info) = boot else {
+        return Err(Error::InvalidConfig("expected ARM boot info".into()));
+    };
+    let mut regs = Aarch32Registers::default();
+    regs.pc = info.entry_point as u32;
+    let mem_end = mem
+        .last_addr()
+        .raw_value()
+        .saturating_add(1)
+        .min(0x1000_0000);
+    regs.sp = info.initial_sp.unwrap_or(mem_end.saturating_sub(16) & !7) as u32;
+    regs.r[0] = 0;
+    regs.r[1] = mach_type;
+    regs.r[2] = info.dtb_addr.unwrap_or(0) as u32;
+    // Supervisor mode, IRQ + FIQ masked, ARM state.
+    regs.cpsr = 0x0000_00D3;
+
+    let mut sregs = Aarch32SystemRegisters::default();
+    // ARM926EJ-S reset SCTLR (`0x0005_0078`).
+    sregs.sctlr = 0x0005_0078;
+    Ok(CpuState::aarch32(regs, sregs))
 }
 
 /// Generate a valid minimal Flattened Device Tree (`.dtb`) for RealView Versatile/PB926EJ-S.
