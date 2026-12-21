@@ -435,6 +435,16 @@ vector instructions and control flow have separate modules. The former
 and `X86SegPrefix`. Run `cargo test -p rax-smir lower::x86_64` to check
 instruction bytes without executing them.
 
+### Native register state and caches
+
+| Former path under `src/smir/lower/runtime/` | Current path under `crates/smir/src/` |
+|---|---|
+| `x86_guest_regs.rs` | `abi/x86_64/registers.rs` |
+| `x86_atomic_rmw.rs` | `abi/x86_64/atomic.rs` |
+| `code_cache.rs` | `runtime/cache.rs` |
+
+The root runtime re-exports these types and preserves the `code_cache` module.
+
 ### Executable memory
 
 | Former path under `src/smir/lower/runtime/` | Current path under `crates/smir/src/runtime/executable_memory/` |

@@ -281,6 +281,7 @@ and callers before changing an interface.
 | `crates/smir/src/optimize/` | SMIR optimization passes and register liveness |
 | `src/smir/optimize/` | Compatibility exports and tests spanning lifting, optimization and execution |
 | `crates/smir/src/abi/` | Guest register layouts, helper arguments and fast TLB entries |
+| `crates/smir/src/runtime/cache.rs` | Shared and per-vCPU code caches with page epoch checks |
 | `crates/smir/src/lower/` | Native code buffers, relocations, lowerer contracts, register allocation and x86-64 emission |
 | `crates/smir/src/lower/cross/arm/` | AArch32, Thumb and AArch64 guest lowering for x86-64 hosts |
 | `crates/smir/src/lower/cross/riscv/` | RISC-V lowering for AArch64 and x86-64 using `crates/smir/src/abi/riscv/` |

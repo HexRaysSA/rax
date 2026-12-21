@@ -6,8 +6,8 @@ use std::collections::HashMap;
 use std::hash::{BuildHasher, Hash, Hasher};
 use std::sync::{Arc, Condvar, Mutex};
 
-use crate::vm::memory::code_pages::CodePageDirectory;
-use crate::vm::sync::lock_order::{LockRank, RankedRwLock};
+use rax_core::sync::lock_order::{LockRank, RankedRwLock};
+use rax_memory::code_pages::CodePageDirectory;
 
 /// Number of independent cache shards (power of two).
 const NUM_SHARDS: usize = 64;

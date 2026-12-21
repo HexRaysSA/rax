@@ -41,7 +41,7 @@ use super::{
 };
 
 mod admission;
-pub mod code_cache;
+pub use rax_smir::runtime::cache as code_cache;
 #[cfg(test)]
 mod jit_gate_tests;
 mod trampolines;
@@ -51,6 +51,11 @@ pub use super::{
 };
 pub use admission::*;
 pub use code_cache::{L1CodeCache, PageEpoch, SharedCodeCache};
+pub use rax_smir::abi::x86_64::{
+    GuestRegs, X86_VECTOR_STATE_INACTIVE, X86_VECTOR_STATE_K16, X86_VECTOR_STATE_K64,
+    X86_VECTOR_STATE_XMM16, X86_VECTOR_STATE_YMM16, X86AtomicCasFn, X86AtomicCasRet,
+    X86AtomicRmwFn, X86AtomicRmwOp, X86AtomicRmwRet,
+};
 pub use rax_smir::runtime::executable_memory::ExecMemError;
 use rax_smir::runtime::executable_memory::ExecutableMemory;
 #[cfg(all(target_arch = "x86_64", target_os = "macos"))]
@@ -59,10 +64,6 @@ pub use rax_smir_interpreter::runtime::{
     Aarch64PauthRuntime, aarch64_x86_fp_helper, aarch64_x86_simd_helper,
 };
 pub use trampolines::*;
-mod x86_guest_regs;
-pub use x86_guest_regs::*;
-mod x86_atomic_rmw;
-pub use x86_atomic_rmw::*;
 #[cfg(target_arch = "x86_64")]
 mod x86_xmm_trampoline;
 #[cfg(target_arch = "x86_64")]

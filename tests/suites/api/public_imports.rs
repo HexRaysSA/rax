@@ -186,6 +186,20 @@ fn optimizer_aliases_accept_the_shared_function_type() {
 
 #[cfg(feature = "smir-jit")]
 #[test]
+fn x86_runtime_exports_keep_their_public_types() {
+    use rax::smir::lower::runtime;
+    use rax_smir::abi::x86_64;
+    use rax_smir::runtime::cache;
+
+    same_type::<runtime::GuestRegs, x86_64::GuestRegs>();
+    same_type::<runtime::X86AtomicRmwRet, x86_64::X86AtomicRmwRet>();
+    same_type::<runtime::X86AtomicCasRet, x86_64::X86AtomicCasRet>();
+    same_type::<runtime::code_cache::PageEpoch, cache::PageEpoch>();
+    same_type::<runtime::SharedCodeCache<u64, u64>, cache::SharedCodeCache<u64, u64>>();
+}
+
+#[cfg(feature = "smir-jit")]
+#[test]
 fn arm_runtime_exports_keep_their_public_types() {
     use rax::smir::lower::runtime;
     use rax_smir_interpreter::runtime::Aarch64PauthRuntime;

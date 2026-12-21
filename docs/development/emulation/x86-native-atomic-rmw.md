@@ -20,7 +20,7 @@ The existing architectural writeback restriction is unchanged: 2-, 4-, or
 and state-backed destinations are not newly admitted by this callback.
 
 The callback ABI is defined by
-[`X86AtomicRmwFn`](../../../src/smir/lower/runtime/x86_atomic_rmw.rs):
+[`X86AtomicRmwFn`](../../../crates/smir/src/abi/x86_64/atomic.rs):
 
 ```text
 fn(ctx, address: u64, operand: u64, size_bytes: u32, operation: u32)

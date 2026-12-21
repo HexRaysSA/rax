@@ -174,6 +174,12 @@ code buffers, relocations, register allocation and the [x86-64 emitter](../../cr
 build without a host JIT. The emitter produces bytes on any host. Native
 execution still requires an appropriate host and runtime.
 
+The [x86-64 register file](../../crates/smir/src/abi/x86_64/registers.rs)
+defines the offsets used by emitters and the [atomic callback ABI](../../crates/smir/src/abi/x86_64/atomic.rs)
+defines the memory helper results. Both build without JIT support.
+With `jit`, the [code cache](../../crates/smir/src/runtime/cache.rs)
+uses the memory crate's page directory to detect modified code.
+
 The [AArch64 host lowerer](../../crates/smir/src/lower/aarch64/) takes guest
 register and callback offsets from `rax_smir::abi::aarch64::Aarch64GuestRegs`.
 The ABI tests compare the offsets with the field layout. The lowerer accepts

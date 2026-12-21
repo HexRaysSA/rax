@@ -1,6 +1,6 @@
 //! x86-64 guest-state ABI shared by native lowering and execution.
 
-use crate::smir::lower::{X86_GUEST_GPR_COUNT, X86_GUEST_RFLAGS_OFFSET};
+use super::X86_GUEST_GPR_COUNT;
 
 /// Guest register file marshalled in/out of a lowered native block.
 ///
@@ -9,7 +9,7 @@ use crate::smir::lower::{X86_GUEST_GPR_COUNT, X86_GUEST_RFLAGS_OFFSET};
 /// 16..=31=R16..=R31). `rflags` holds the host-safe materialized flag image;
 /// `ac_flag` separately carries guest RFLAGS.AC because host AC must remain
 /// clear. `repr(C)` has a fixed layout — the trampoline reads/writes by byte
-/// offset (`gpr[i]` at `i*8`, `rflags` at [`X86_GUEST_RFLAGS_OFFSET`]).
+/// offset (`gpr[i]` at `i*8`, `rflags` at [`super::X86_GUEST_RFLAGS_OFFSET`]).
 #[repr(C, align(64))]
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct GuestRegs {
@@ -19,7 +19,7 @@ pub struct GuestRegs {
     pub rflags: u64,
     /// Resume guest PC, written by an exit stub when a block lowered with the
     /// general-exit ABI hands control back to the interpreter. Only meaningful
-    /// for blocks run via [`super::ExecMem::run_with_exit`]. See
+    /// for blocks run via `ExecMem::run_with_exit`. See
     /// the native entry trampoline (the R15-reserved trampoline) and the lowerer's
     /// `native_exit` mode.
     pub exit_pc: u64,
@@ -33,7 +33,7 @@ pub struct GuestRegs {
     pub store_fn: u64,
     /// IA32_FS_BASE. The lowered code adds
     /// this to the effective address of an `fs:`-overridden memory operand
-    /// ([`crate::smir::ir::types::Address::SegmentRel`]). Set from
+    /// ([`crate::ir::types::Address::SegmentRel`]). Set from
     /// `sregs.fs.base` before each run.
     pub fs_base: u64,
     /// IA32_GS_BASE. As `fs_base` but for
@@ -58,11 +58,13 @@ pub struct GuestRegs {
     pub zmm: [[u64; 8]; 32],
     /// AVX-512 architectural opmask registers K0-K7.
     pub k: [u64; 8],
-    /// Native vector-state mode. Zero disables vector marshalling; one
-    /// imports/exports ZMM0-ZMM31 and all 64 opmask bits with KMOVQ; two uses
-    /// the same ZMM bridge but imports/exports only K[15:0] with AVX512F KMOVW;
-    /// and three delegates YMM0-YMM15 to the AVX-only wrapper while leaving
-    /// upper ZMM halves and all opmasks state-backed.
+    /// Vector register transfer mode at native entry and exit.
+    ///
+    /// - 0 leaves all vector registers in memory.
+    /// - 1 transfers ZMM0-ZMM31 and all 64 opmask bits with KMOVQ.
+    /// - 2 transfers ZMM0-ZMM31 and `K[15:0]` with AVX512F KMOVW.
+    /// - 3 transfers YMM0-YMM15 through the AVX wrapper.
+    /// - 4 transfers XMM0-XMM15 through the SSE wrapper.
     pub vector_active: u64,
     /// Guest architectural MXCSR control/status. Loaded before native vector
     /// execution and captured afterward.
@@ -211,7 +213,7 @@ pub struct GuestRegs {
     pub far_jump_fn: u64,
     /// Address of `extern "C" fn(state, pointer_address, encoding, return_pc)
     /// -> ok` for long-mode `FF /3`. Success commits the complete far-CALL
-    /// frame plus CS:RIP:RSP[:SS] and leaves the dynamic target in `exit_pc`.
+    /// frame plus `CS:RIP:RSP[:SS]` and leaves the dynamic target in `exit_pc`.
     pub far_call_fn: u64,
     /// Address of `extern "C" fn(state, encoding) -> ok` for protected
     /// IA-32e `CA`/`CB`. Encoding bits 1:0 select W16/W32/W64, bit two records
@@ -545,7 +547,7 @@ impl GuestRegs {
 
     /// Publish one validated external port-I/O exit for post-trampoline
     /// delivery. The packed channel stays append-only and allocation-free.
-    pub(crate) fn set_io_request(&mut self, port: u16, size: u8, output: bool, value: u32) {
+    pub fn set_io_request(&mut self, port: u16, size: u8, output: bool, value: u32) {
         debug_assert!(matches!(size, 1 | 2 | 4));
         debug_assert!(output || value == 0);
         self.io_request = u64::from(port)
@@ -556,7 +558,7 @@ impl GuestRegs {
 
     /// Consume a packed I/O request, rejecting every reserved or malformed
     /// state. Tuple fields are `(port, size_bytes, output, output_value)`.
-    pub(crate) fn take_io_request(&mut self) -> Option<(u16, u8, bool, u32)> {
+    pub fn take_io_request(&mut self) -> Option<(u16, u8, bool, u32)> {
         let request = std::mem::take(&mut self.io_request);
         let size = ((request >> 16) & 0xFF) as u8;
         let output = request & Self::IO_OUTPUT_BIT != 0;
@@ -576,5 +578,26 @@ impl GuestRegs {
             return None;
         }
         Some((request as u16, size, output, value))
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::GuestRegs;
+
+    #[test]
+    fn port_io_consumes_each_request_even_when_malformed() {
+        let mut registers = GuestRegs::default();
+
+        registers.set_io_request(0xffff, 4, true, u32::MAX);
+        assert_eq!(
+            registers.take_io_request(),
+            Some((0xffff, 4, true, u32::MAX))
+        );
+        assert_eq!(registers.take_io_request(), None);
+
+        registers.set_io_request(0, 1, true, 0x100);
+        assert_eq!(registers.take_io_request(), None);
+        assert_eq!(registers.io_request, 0);
     }
 }
