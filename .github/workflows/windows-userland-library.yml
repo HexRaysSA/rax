@@ -58,8 +58,6 @@ jobs:
         with:
           toolchain: 1.95.0
           cache-key: windows-userland-library-${{ matrix.os }}
-      - name: Test shared engine primitives
-        run: cargo test --locked --no-default-features --workspace --exclude rax --exclude rax-capi --lib
       - name: Run the complete owning library without a test-name filter
         shell: pwsh
         run: |
@@ -79,6 +77,7 @@ jobs:
           $ntdll = Join-Path $env:SystemRoot 'System32/ntdll.dll'
           $receipt = [ordered]@{
             state = 'running'
+            package = 'rax-user-windows'
             source_commit = $env:GITHUB_SHA
             kernel = [Environment]::OSVersion.Version.ToString()
             architecture = $env:PROCESSOR_ARCHITECTURE
@@ -88,7 +87,7 @@ jobs:
             test_threads = 2
           }
           $receipt | ConvertTo-Json | Set-Content -LiteralPath $receiptPath -Encoding utf8
-          cargo test --locked --no-default-features --features all-guests,all-personalities,x86_64-suite -p rax --lib -- --test-threads=2 2>&1 |
+          cargo test --locked --no-default-features -p rax-user-windows --lib -- --test-threads=2 2>&1 |
             Tee-Object -FilePath (Join-Path $outputRoot 'library.log')
           $libraryExit = $LASTEXITCODE
           $log = [IO.File]::ReadAllText((Join-Path $outputRoot 'library.log'))
@@ -112,6 +111,10 @@ jobs:
           $receipt | ConvertTo-Json | Set-Content -LiteralPath $receiptPath -Encoding utf8
           if (!$receipt.ntdll_unchanged) { throw 'Native ntdll changed during validation' }
           exit $libraryExit
+      - name: Test remaining engine libraries
+        run: cargo test --locked --no-default-features --workspace --exclude rax --exclude rax-capi --exclude rax-user-windows --lib
+      - name: Test the public facade and VM integration
+        run: cargo test --locked --no-default-features --features all-guests,all-personalities,x86_64-suite -p rax --lib -- --test-threads=2
       - name: Preserve the complete native log and source identity
         if: always()
         uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4

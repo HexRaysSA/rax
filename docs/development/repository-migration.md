@@ -731,6 +731,12 @@ Existing Rust imports remain available. Run `cargo test -p rax-user-core`
 for shared service tests and `cargo test -p rax --test concurrency_user_parallel`
 for scheduling with guest address spaces.
 
+The [Windows library workflow](../../.github/workflows/windows-userland-library.yml)
+records the entire `rax-user-windows` test binary independently of the VM.
+The file-section adapter imports `CompareObjectHandles` directly from
+`api-ms-win-core-handle-l1-1-0.dll`. The isolated Windows test binary
+must link and run without relying on libraries pulled in by the root.
+
 ## Build selection
 
 The [feature reference](../reference/build-features.md) lists the guest and OS

@@ -33,7 +33,9 @@ struct Basic {
     maximum: i64,
 }
 
-#[link(name = "kernel32")]
+// CompareObjectHandles is exported by the handle API set. Import it
+// directly so the Windows personality can link independently of the VM.
+#[link(name = "api-ms-win-core-handle-l1-1-0", kind = "raw-dylib")]
 unsafe extern "system" {
     fn CompareObjectHandles(first: Handle, second: Handle) -> i32;
 }
