@@ -102,8 +102,7 @@ impl EmulatorBackend {
         contexts: Option<&crate::vm::snapshot::BackendContexts>,
     ) -> Result<Self> {
         if contexts.is_some() && self.arch == ArchKind::Hexagon {
-            self.hexagon_board =
-                HexagonBoardKind::for_resume(self.arch, self.hexagon_board, contexts)?;
+            self.hexagon_board = hexagon::resume_board(self.arch, self.hexagon_board, contexts)?;
         }
         self.checkpoint_machine = checkpoint_machine::family(self.arch, contexts)?;
         Ok(self)
@@ -272,7 +271,7 @@ impl Vm for EmulatorVm {
                 });
         }
         if self.machine == MachineFamily::Comet {
-            HexagonBoardKind::validate_comet_topology(count, ram_end)?;
+            hexagon::validate_comet_topology(count, ram_end)?;
             if count > 1 {
                 let _ = self
                     .hvm_cluster
@@ -398,7 +397,7 @@ impl Vm for EmulatorVm {
                 if self.hvm_cluster.get().is_none() && (id != 0 || !created.is_empty()) {
                     return Err(Error::InvalidConfig("Comet has only vCPU 0".into()));
                 }
-                HexagonBoardKind::validate_comet_topology(
+                hexagon::validate_comet_topology(
                     self.hvm_cluster.get().map_or(1, |c| c.vp_count() as u8),
                     mem.last_addr().raw_value().saturating_add(1),
                 )?;

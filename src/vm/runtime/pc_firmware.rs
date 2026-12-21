@@ -1,6 +1,7 @@
 //! Cold PC firmware for backends using the software controllers.
 use super::*;
-use crate::machine::pc::multiprocessor::{self, Profile};
+use rax_platform::pc::acpi;
+use rax_platform::pc::multiprocessor::{self, Profile};
 use std::{ops::Range, sync::Mutex};
 use vm_memory::GuestMemoryMmap;
 
@@ -46,5 +47,5 @@ pub(super) fn publish(
         isa_irq0_pin: 2,
     };
     multiprocessor::publish(memory, count, &profile, boot_image)?;
-    crate::machine::pc::acpi::publish(memory, count, boot_image)
+    acpi::publish(memory, count, boot_image)
 }

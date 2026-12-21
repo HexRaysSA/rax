@@ -24,6 +24,7 @@ The repository is organized by responsibility, but it also contains generated in
 | `crates/devices/` | Buses, device models and platform-specific controllers |
 | `crates/smir/` | IR, lifting, interpretation, optimization and native execution |
 | `crates/oracle/` | Stateless instruction analysis over the guest models and SMIR |
+| `crates/platform/` | Device tree writer, PC ACPI and MP tables |
 | `crates/user/` | Shared process services, CPU adapters and separate Darwin, Linux and Windows personalities |
 | `crates/host/`, `crates/observability/` | Host console, terminal, tracing and profiling |
 | `crates/memory/` | PC and AArch64 virt address maps, process address translation interface, atomic RAM, code page tracking, reservations and Windows backing allocation |
@@ -160,7 +161,8 @@ Use the owning architecture’s existing category structure rather than creating
 Select the guest family under `src/machine/` first. The Arm directory contains
 the virtual boards, ARM926 platforms, S3C64xx and S5L8900. RISC-V owns the
 virtual machine and GSC. Hexagon owns bare-metal and Comet boards, and
-x86-64 owns the PC. Shared selection and FDT construction stay at the top level.
+x86-64 owns the PC. Shared selection stays at the top level. The device tree
+writer and PC firmware tables live in `crates/platform/src/`.
 
 Machine work belongs under `src/machine/` when it defines:
 

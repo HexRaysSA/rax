@@ -108,7 +108,9 @@ impl Vmm {
                                 self.serial_irq,
                                 serial.has_pending_interrupt(),
                             )?;
-                            banks.validate_i8042_irq_levels(pc.as_ref())?;
+                            let i8042_levels =
+                                pc.as_ref().map(|pc| pc.i8042_irq_levels()).transpose()?;
+                            banks.validate_i8042_irq_levels(i8042_levels)?;
                             Ok((banks.into_checkpoint_capture()?, sampled_at))
                         })
                         .transpose()?;

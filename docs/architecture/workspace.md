@@ -26,8 +26,13 @@ the PC RAM ranges on either side of the device window. The
 and GICv3 placement for device-tree construction, software MMIO and
 checkpoint validation.
 
-[`rax-config`](../../crates/config/src/lib.rs) defines machine profiles,
-the saved configuration and storage attachments. It uses the device crate's
+[`rax-platform`](../../crates/platform/src/lib.rs) writes flattened device
+trees and the PC's ACPI and MP tables. KVM and the VM publish the same tables
+with the interrupt controller identity each one reports. The crate depends
+only on `rax-core` and guest memory, and constructs no devices.
+
+[`rax-config`](../../crates/config/src/lib.rs) defines machine and board
+selectors, the saved configuration and storage attachments. It uses the device crate's
 block-image implementation to open and verify attached media. The root
 package enables `rax-config/cli` for command-line values and resolves TOML,
 CLI and checkpoint precedence in [src/config](../../src/config/).

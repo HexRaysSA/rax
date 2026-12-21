@@ -94,7 +94,9 @@ the 1,666 integer and 396 memory entries used by `arm_diff32`.
 | `CpuSnapshot` in `src/vm/snapshot/cpus.rs` | `crates/state/src/snapshot.rs`. The ordered set remains in the VM. |
 | `src/vm/vcpu/checkpoint_capture.rs` | `crates/checkpoint/src/capture.rs` |
 | `src/vm/vcpu/state.rs` | `crates/state/src/snapshot.rs` combines the family register files, with separate Arm profiles in `crates/state/src/arm/` |
-| Backend and Arm ISA selectors in `src/config/kinds.rs` | `crates/config/src/kinds.rs`. Board selectors and the native TSO policy import remain in the root. |
+| Backend, board and Arm ISA selectors in `src/config/kinds.rs` | `crates/config/src/kinds.rs`. The native TSO policy import remains in the root. |
+| `src/machine/fdt.rs` | `crates/platform/src/fdt.rs` |
+| `src/machine/x86_64/pc/{acpi.rs,multiprocessor/}` | Same names under `crates/platform/src/pc/`. `rax::machine::fdt` and `rax::machine::pc::acpi` remain available. |
 | `CheckpointConfig` in `src/config/runtime.rs` | `crates/config/src/checkpoint.rs` |
 | Image identity, attachment and storage types in `src/config/storage.rs` | `crates/config/src/storage.rs`. TOML input and override resolution remain in the root. |
 | `src/config/kinds.rs` selectors `ArchKind` and `Aarch32Isa` | `crates/core/src/guest.rs` |

@@ -1,8 +1,9 @@
 //! Discovery of the native KVM PC CPU/interrupt-controller profile.
 use super::KvmVm;
 use crate::error::{Error, Result};
-use crate::machine::pc::multiprocessor::{self, Profile};
 use kvm_bindings::{KVM_IRQCHIP_IOAPIC, kvm_irqchip};
+use rax_platform::pc::acpi;
+use rax_platform::pc::multiprocessor::{self, Profile};
 use std::ops::Range;
 use vm_memory::GuestMemoryMmap;
 
@@ -55,6 +56,6 @@ impl KvmVm {
             isa_irq0_pin: 0,
         };
         multiprocessor::publish(memory, count, &profile, boot_image)?;
-        crate::machine::pc::acpi::publish(memory, count, boot_image)
+        acpi::publish(memory, count, boot_image)
     }
 }

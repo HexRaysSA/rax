@@ -2,14 +2,15 @@
 //!
 //! Keep these tables in the E820-reserved BIOS window. They describe CPU and
 //! interrupt wiring without advertising ACPI power or timer devices.
-use crate::error::{Error, Result};
+use rax_core::{Error, Result};
 use std::ops::Range;
 use vm_memory::{Bytes, GuestAddress, GuestMemory, GuestMemoryMmap};
 
 const FLOATING_POINTER: u64 = 0x000f_0000;
 const BIOS_END: u64 = 0x0010_0000;
 
-pub(crate) struct Profile {
+/// CPU and I/O APIC identity reported by the backend that executes the guest.
+pub struct Profile {
     pub cpu_signature: u32,
     pub cpu_features: u32,
     pub local_apic_version: u8,
@@ -84,7 +85,7 @@ fn configuration(count: u8, profile: &Profile) -> Result<Vec<u8>> {
 }
 
 /// Publish while constructing a cold VM, before any CPU can execute.
-pub(crate) fn publish(
+pub fn publish(
     memory: &GuestMemoryMmap,
     count: u8,
     profile: &Profile,

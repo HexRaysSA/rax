@@ -345,7 +345,7 @@ impl VmConfig {
         let base = bundle.base();
         bundle.validate_complete()?;
         let mut cli = cli;
-        cli.hexagon_board = HexagonBoardKind::for_resume(
+        cli.hexagon_board = crate::backend::emulator::hexagon::resume_board(
             base.config.arch,
             cli.hexagon_board,
             bundle.backend_contexts(),

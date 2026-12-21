@@ -5,10 +5,11 @@
 //! under [`crate::backend`].
 
 pub mod arm;
-pub mod fdt;
 pub mod hexagon;
 pub mod riscv;
 pub mod x86_64;
+
+pub use rax_platform::fdt;
 
 // Preserve board imports used by embedders before the family split.
 pub use arm::arm926::{boot as arm926_boot, platform as arm926_platform};

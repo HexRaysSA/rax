@@ -684,7 +684,7 @@ pub fn publish(
     memory: &vm_memory::GuestMemoryMmap,
     cpu_count: u8,
     boot_image: Option<&std::ops::Range<u64>>,
-) -> crate::error::Result<()> {
+) -> rax_core::Result<()> {
     use vm_memory::{Bytes, GuestAddress, GuestMemory};
     if cpu_count == 0 {
         return Ok(());

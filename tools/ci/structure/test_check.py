@@ -71,6 +71,18 @@ class WorkspaceTests(unittest.TestCase):
                     [f"{name}: depend on the guest model instead of rax-isa-x86_64"],
                 )
 
+    def test_platform_descriptions_only_use_core_services(self):
+        package = self.metadata["packages"][1]
+        package["name"] = "rax-platform"
+        package["dependencies"] = [{"name": "rax-core"}, {"name": "vm-memory"}]
+        self.assertEqual(list(workspace_errors(self.metadata)), [])
+
+        package["dependencies"].append({"name": "rax-devices", "optional": True})
+        self.assertEqual(
+            list(workspace_errors(self.metadata)),
+            ["rax-platform: firmware descriptions cannot depend on rax-devices"],
+        )
+
     def test_interpreter_keeps_direct_cpu_support_optional(self):
         name = "rax-smir-interpreter"
         core = {"name": "rax-isa-hexagon", "optional": True}

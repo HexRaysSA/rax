@@ -107,6 +107,9 @@ def workspace_errors(metadata):
                 if target != "rax-isa-hexagon" or not dependency.get("optional"):
                     yield f"{name}: only the optional Hexagon core may link a direct CPU"
 
+            if name == "rax-platform" and target.startswith("rax-") and target != "rax-core":
+                yield f"{name}: firmware descriptions cannot depend on {target}"
+
             stateless = {"rax-oracle", "rax-smir", "rax-smir-x86_64"}
             if name in stateless or name.startswith("rax-model-"):
                 if target.startswith("rax-isa-"):
