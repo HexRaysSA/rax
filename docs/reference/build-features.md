@@ -188,6 +188,7 @@ The root workspace has the following members.
 ```text
 .                         rax (default)
 crates/checkpoint         rax-checkpoint (default)
+crates/config             rax-config (default)
 crates/contracts          rax-contracts (default)
 crates/core               rax-core (default)
 crates/devices            rax-devices (default)

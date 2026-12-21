@@ -1,0 +1,20 @@
+[package]
+name = "rax-config"
+description = "Machine profiles, checkpoint configuration and storage attachments for RAX"
+version = "0.1.0"
+edition.workspace = true
+repository.workspace = true
+license = "MIT"
+publish = false
+include = ["/src/**/*.rs", "/Cargo.toml"]
+
+[features]
+cli = ["dep:clap", "rax-core/cli"]
+
+[dependencies]
+bitflags.workspace = true
+clap = { workspace = true, optional = true }
+rax-core.workspace = true
+rax-devices.workspace = true
+serde.workspace = true
+sha2.workspace = true

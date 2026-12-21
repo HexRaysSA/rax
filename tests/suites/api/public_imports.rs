@@ -7,6 +7,16 @@ fn same_type<Legacy: ?Sized + 'static, Canonical: ?Sized + 'static>() {
 }
 
 #[test]
+fn machine_configuration_keeps_the_public_imports() {
+    use rax::config;
+
+    same_type::<config::CheckpointConfig, rax_config::CheckpointConfig>();
+    same_type::<config::BackendKind, rax_config::kinds::BackendKind>();
+    same_type::<config::StorageConfig, rax_config::storage::StorageConfig>();
+    same_type::<config::ImageAccess, rax_config::storage::ImageAccess>();
+}
+
+#[test]
 fn cpu_capture_records_keep_their_vm_imports() {
     use rax::vm::{snapshot, vcpu};
     use rax_checkpoint::capture;

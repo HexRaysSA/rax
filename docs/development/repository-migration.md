@@ -80,6 +80,9 @@ The [corpus manifest](../../tests/generated/manifest.toml) lists current command
 | `CpuSnapshot` in `src/vm/snapshot/cpus.rs` | `crates/state/src/snapshot.rs`. The ordered set remains in the VM. |
 | `src/vm/vcpu/checkpoint_capture.rs` | `crates/checkpoint/src/capture.rs` |
 | `src/vm/vcpu/state.rs` | `crates/state/src/snapshot.rs` combines the family register files, with separate Arm profiles in `crates/state/src/arm/` |
+| Backend and Arm ISA selectors in `src/config/kinds.rs` | `crates/config/src/kinds.rs`. Board selectors and the native TSO policy import remain in the root. |
+| `CheckpointConfig` in `src/config/runtime.rs` | `crates/config/src/checkpoint.rs` |
+| Image identity, attachment and storage types in `src/config/storage.rs` | `crates/config/src/storage.rs`. TOML input and override resolution remain in the root. |
 | `src/config/kinds.rs` selectors `ArchKind` and `Aarch32Isa` | `crates/core/src/guest.rs` |
 | Arithmetic, shifts and immediate expansion in `src/isa/arm/aarch32/cpu.rs` | `crates/isa/arm/model/src/aarch32/arithmetic.rs` |
 | `src/isa/arm/aarch64/{aarch32_state,exception_return,pauth_execution,pauth_instruction,pauth_state}.rs` | Same filenames in `crates/isa/arm/model/src/aarch64/` |

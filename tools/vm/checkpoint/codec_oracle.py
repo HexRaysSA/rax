@@ -108,6 +108,9 @@ def main():
     root, out = args.repo.resolve(), args.work_dir.resolve()
     out.mkdir(parents=True, exist_ok=True)
     source_names = [
+        'crates/config/src/checkpoint.rs',
+        'crates/config/src/kinds.rs',
+        'crates/config/src/storage.rs',
         'src/config/runtime.rs',
         'src/config/storage.rs',
         'src/vm/snapshot/config_v1.rs',

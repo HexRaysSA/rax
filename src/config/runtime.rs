@@ -10,7 +10,7 @@ use super::{ImageAccess, StorageConfig};
 use crate::error::{Error, Result};
 use crate::vm::memory::validate_guest_memory_size;
 use crate::vm::timing::ClockMode;
-use serde::{Deserialize, Serialize};
+pub use rax_config::CheckpointConfig;
 use std::path::{Path, PathBuf};
 
 const MIN_MEM_MIB: u64 = 128;
@@ -201,7 +201,7 @@ fn default_backend_for(arch: ArchKind) -> BackendKind {
 impl VmConfig {
     pub fn from_sources(cli: CliConfig, file: Option<FileConfig>) -> Result<Self> {
         let file = file.unwrap_or_default();
-        let storage = StorageConfig::from_sources(&cli, &file)?;
+        let storage = super::storage::from_sources(&cli, &file)?;
         let pci_devices = cli.pci_devices || file.pci_devices.unwrap_or(storage.has_images());
         let kernel = cli
             .kernel
@@ -370,7 +370,7 @@ impl VmConfig {
             )));
         }
 
-        let storage = StorageConfig::from_checkpoint(&cp.storage, &cli)?;
+        let storage = super::storage::from_checkpoint(&cp.storage, &cli)?;
         let config = VmConfig {
             arch: cli.arch.unwrap_or(cp.arch),
             backend: cli.backend.unwrap_or(cp.backend),
@@ -706,51 +706,6 @@ impl VmConfig {
                     board, self.arch
                 )));
             }
-        }
-        Ok(())
-    }
-}
-
-/// The machine-defining configuration embedded in a checkpoint so it can be
-/// resumed self-contained (`rax --checkpoint file.rxc`). Uses primitive field
-/// types (plain `u64` rather than [`MemorySize`]/[`Address`]) so it serializes
-/// cleanly through bincode, which cannot handle the `deserialize_any`-based
-/// human-friendly parsers those types use for TOML/CLI input.
-#[derive(Clone, Debug, Serialize, Deserialize)]
-pub struct CheckpointConfig {
-    pub arch: ArchKind,
-    pub backend: BackendKind,
-    pub memory_bytes: u64,
-    pub vcpus: u8,
-    pub kernel: PathBuf,
-    pub initrd: Option<PathBuf>,
-    pub cmdline: String,
-    pub hexagon_isa: HexagonIsa,
-    pub hexagon_endian: Endianness,
-    pub hexagon_entry: Option<u64>,
-    pub hexagon_load_addr: Option<u64>,
-    pub aarch64_isa: Aarch64Isa,
-    pub aarch32_isa: Aarch32Isa,
-    pub cortexm_isa: CortexMIsa,
-    pub cortexr_isa: CortexRIsa,
-    pub arm_entry: Option<u64>,
-    pub arm_load_addr: Option<u64>,
-    pub arm_dtb: Option<PathBuf>,
-    /// Recreate the optional PCI device topology when resuming.
-    #[serde(default)]
-    pub pci_devices: bool,
-    #[serde(default)]
-    pub storage: StorageConfig,
-}
-
-impl CheckpointConfig {
-    pub(crate) fn validate_aarch32_isa(&self, target: Aarch32Isa) -> Result<()> {
-        if matches!(self.arch, ArchKind::Armv7a | ArchKind::Armv5tej) && self.aarch32_isa != target
-        {
-            return Err(Error::InvalidConfig(format!(
-                "checkpoint AArch32 ISA {:?} differs from target {:?}",
-                self.aarch32_isa, target
-            )));
         }
         Ok(())
     }

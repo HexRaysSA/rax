@@ -18,6 +18,12 @@ MMIO transformations, RISC-V atomic operations, reservation tracking and
 Windows backing allocation. It also checks guest memory capacity and computes
 the PC RAM ranges on either side of the device window.
 
+[`rax-config`](../../crates/config/src/lib.rs) defines machine profiles,
+the saved configuration and storage attachments. It uses the device crate's
+block-image implementation to open and verify attached media. The root
+package enables `rax-config/cli` for command-line values and resolves TOML,
+CLI and checkpoint precedence in [src/config](../../src/config/).
+
 [`rax-contracts`](../../crates/contracts/src/lib.rs) defines vCPU exits,
 memory access records, power requests and checkpoint I/O replies. Its
 [backend records](../../crates/contracts/src/backend_context.rs) pair an opaque

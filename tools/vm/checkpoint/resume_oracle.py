@@ -171,6 +171,9 @@ def main():
     root, out = a.repo.resolve(), a.work_dir.resolve()
     out.mkdir(parents=True, exist_ok=True)
     sources = [
+        'crates/config/src/checkpoint.rs',
+        'crates/config/src/kinds.rs',
+        'crates/config/src/storage.rs',
         'src/config/runtime.rs',
         'crates/state/src/snapshot.rs',
         'src/vm/snapshot/cpus.rs',

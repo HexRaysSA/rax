@@ -484,6 +484,7 @@ dependencies = [
  "linux-loader",
  "plist",
  "rax-checkpoint",
+ "rax-config",
  "rax-contracts",
  "rax-core",
  "rax-devices",
@@ -529,6 +530,18 @@ dependencies = [
  "sha2",
  "vm-memory",
  "zstd",
+]
+
+[[package]]
+name = "rax-config"
+version = "0.1.0"
+dependencies = [
+ "bitflags",
+ "clap",
+ "rax-core",
+ "rax-devices",
+ "serde",
+ "sha2",
 ]
 
 [[package]]

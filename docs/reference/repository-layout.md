@@ -15,6 +15,7 @@ The repository is organized by responsibility, but it also contains generated in
 | `tests/` | integration suites, fixtures, generated test data, and shared support |
 | `capi/` | workspace member exporting the C ABI and C++17 wrapper |
 | `crates/checkpoint/` | source-bound capture tokens, checkpoint resource bindings, compression and coordinated publication of memory, controller and CPU state |
+| `crates/config/` | machine profiles, saved configuration and storage image identity checks |
 | `crates/contracts/` | vCPU exits, memory and checkpoint records, scheduling and retirement accounting |
 | `crates/core/` | engine errors, wire codec, synchronization, host time and guest clocks |
 | `crates/state/` | guest register files, CPU snapshots and software emulator state |
@@ -68,7 +69,7 @@ The canonical source responsibility map is maintained in [`src/README.md`](../..
 | `src/debug/` | interactive debugger protocols |
 | `src/observability/` | trace and profiling implementation |
 | `src/host/` | terminal, console, signals, and host-facing interaction |
-| `src/config/` | public architecture/backend/profile types, file schema, defaults, detection, validation, and precedence |
+| `src/config/` | public configuration imports, file schema, defaults, detection, validation, and precedence |
 | `src/cli/` | command-line parsing and CLI-to-runtime wiring |
 | `src/bin/` | additional binaries: the ISA oracle and `rax-user` |
 
