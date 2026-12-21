@@ -243,9 +243,12 @@ and callers before changing an interface.
 | `crates/core/src/` | Shared errors, wire codec, synchronization, scheduling, host time and guest clocks |
 | `crates/state/src/` | CPU snapshots, emulator state, register files by guest family, Arm system registers and pointer authentication state |
 | `crates/memory/src/` | Process address translation interface, guest RAM allocation, KVM memory slots and capacity, PC and AArch64 virt layouts, atomic RAM, code pages, reservations, Windows backing allocation, MMIO and RISC-V memory operations |
-| `src/cli/`, `src/config/` | CLI parsing, file/runtime configuration, validation |
-| `src/vm/` | Architecture-neutral runtime, memory, snapshots, timing, vCPU contracts |
-| `src/vm/vcpu/` | Compatibility exports for the shared vCPU trait, stepping adapter and CPU state |
+| `src/cli/` | CLI parsing |
+| `crates/vm/src/config/` | Configuration files, defaults, precedence and validation |
+| `crates/vm/src/runtime/` | Vmm coordination, execution, devices, checkpoints and debugger control |
+| `crates/vm/src/snapshot/` | Checkpoint file framing, validation and section records |
+| `crates/vm/src/{backend,vcpu,tso}.rs` | Backend creation, vCPU contract exports and host memory ordering selection |
+| `src/vm/` | Compatibility exports |
 | `crates/backend/src/` | `Backend` trait, software VM with CPU and board selection by guest feature, and I/O APIC input for user-space PC controllers |
 | `crates/backend/emulator/src/` | AArch64, AArch32, Cortex-M, RISC-V and eBPF/SBPF software vCPU adapters, and the Arm and GSC board runtimes in `arm/boards/` and `riscv/boards/` |
 | `src/backend/emulator/` | Compatibility exports for software execution |
@@ -254,7 +257,8 @@ and callers before changing an interface.
 | `crates/backend/src/hvf/common/` | Hypervisor.framework status codes, Rosetta detection and host deadlines |
 | `crates/backend/src/hvf/x86_64/` | Intel VMX execution in `native/`, checkpoint records in `context/` and portable I/O plans in `io/` |
 | `crates/backend/src/hvf/aarch64/` | Apple Silicon execution in `native/`, checkpoint records in `context/` and PSCI state in `power/` |
-| `src/machine/{arm,hexagon,riscv,x86_64}/` | Boards by guest family, boot, address maps and device wiring. Shared selection remains in `src/machine/`. |
+| `crates/vm/src/machine/{arm,hexagon,riscv,x86_64}/` | Boards by guest family, boot, address maps and device wiring. Boot data shared by families lives in `common/` and board selection in `mod.rs`. |
+| `crates/vm/src/host/` | Board commands and the local control socket |
 | `crates/platform/src/` | Device tree writer, PC ACPI and MP tables shared by backends and machines |
 | `crates/devices/core/src/` | I/O buses, PCI routing, block images and device checkpoint encoding |
 | `crates/devices/src/` | Device models, DMA and interrupt controllers |
@@ -315,7 +319,7 @@ and callers before changing an interface.
 | `crates/user/{darwin,linux,windows}/src/abi/` | Darwin and Linux syscall tables, error numbers and type layouts, Windows architecture identifiers and process layouts |
 | `crates/user/windows/src/` | Windows process loading, DLL services, registry, scheduling and exception handling |
 | `src/user/` | User-mode GDB server and CPU integration tests |
-| `src/debug/` | GDB protocol and debugger behavior |
+| `crates/vm/src/debug/` | GDB protocol and debugger behavior |
 | `crates/observability/src/` | Tracing and profiling |
 | `capi/` | Stable C ABI, C++ wrapper, packaging, ABI consumers |
 | `tests/support/` | Shared integration-test harnesses |
@@ -369,8 +373,8 @@ the exact guest frontier.
 | RISC-V semantics | `crates/isa/riscv/model/src/`, `crates/isa/riscv/src/cpu/` | `crates/smir/src/lift/riscv/`, lift/differential/JIT tests |
 | Hexagon semantics | `crates/isa/hexagon/src/semantics/`, `crates/isa/hexagon/model/src/`, `crates/isa/hexagon/src/cpu/` | `crates/smir/src/lift/hexagon/`, packet/HVX differential tests |
 | eBPF / Solana SBPF semantics | `crates/isa/ebpf/`, `crates/isa/ebpf/src/memory/` | `crates/smir/src/lift/ebpf/`, `tests/suites/smir/lift/ebpf.rs`, `tests/suites/differential/ebpf/main.rs` |
-| Backend contract | `crates/contracts/`, `src/backend/`, `src/vm/vcpu/` | state conversion, exits, snapshots, API consumers |
-| VM or boot flow | `src/vm/runtime/mod.rs`, `src/machine/` | devices, fixtures, machine tests, README examples |
+| Backend contract | `crates/contracts/`, `crates/backend/`, `crates/vm/src/backend.rs` | state conversion, exits, snapshots, API consumers |
+| VM or boot flow | `crates/vm/src/runtime/mod.rs`, `crates/vm/src/machine/` | devices, fixtures, machine tests, README examples |
 | Device | `crates/devices/src/` | machine maps/wiring, IRQ path, MMIO/PIO tests |
 | Linux user mode (`rax-user`) | `crates/user/linux/src/` | `crates/user/cpu/src/`, `crates/user/core/src/{image,mm}/`, `crates/isa/x86_64/src/user_mode.rs`, `tests/suites/user/linux/`, `tests/fixtures/user/linux/` |
 | Static analysis | `crates/oracle/src/`, `src/bin/rax_isa_oracle.rs` | SMIR lifters, `tests/suites/api/isa_oracle.rs`, C API |

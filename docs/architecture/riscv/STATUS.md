@@ -105,7 +105,7 @@ Test inventory (all green; self-skip without qemu + `riscv64-linux-gnu-gcc`):
 
 ### VMM integration
 
-`ArchKind::Riscv64`, `CpuState::RiscV`/`RiscVRegisters`, `src/machine/riscv/virt/mod.rs`
+`ArchKind::Riscv64`, `CpuState::RiscV`/`RiscVRegisters`, `crates/vm/src/machine/riscv/virt/mod.rs`
 (ELF/raw load, 16550 UART), `crates/backend/emulator/src/riscv/cpu/mod.rs` (`RiscVVcpu`).
 Run with `--backend emulator`.
 

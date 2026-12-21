@@ -122,7 +122,7 @@ always uses the execution coordinator. Deterministic AArch64 uses one
 instruction per retirement call, while parallel workers submit a full
 quantum and can batch device synchronization. Timing differences between
 these paths include both scheduling and batching effects. See
-`src/vm/runtime/{coordinator,parallel}.rs` and
+`crates/vm/src/runtime/{coordinator,parallel}.rs` and
 `crates/backend/emulator/src/arm/aarch64/vcpu.rs`.
 
 ## Intel SDE comparison

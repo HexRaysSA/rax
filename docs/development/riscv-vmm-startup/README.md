@@ -105,11 +105,11 @@ Reproduce the owning cases with an isolated target directory:
 
 ```sh
 CARGO_TARGET_DIR=/absolute/owned/rax-build cargo test --locked \
-  --no-default-features --features x86_64-suite,smir-jit,hvf,debug --lib -- \
-  machine::riscv::virt::tests:: vm::runtime::riscv_startup_tests:: \
+  -p rax-vm --features smir-jit,hvf,debug --lib -- \
+  machine::riscv::virt::tests:: runtime::riscv_startup_tests:: \
   --test-threads=1 --nocapture
 CARGO_TARGET_DIR=/absolute/owned/rax-build cargo test --locked \
-  --no-default-features --features x86_64-suite,smir-jit,hvf,debug \
+  --no-default-features --features all-guests,smir-jit,hvf,debug \
   --test riscv_boot -- --nocapture
 ```
 

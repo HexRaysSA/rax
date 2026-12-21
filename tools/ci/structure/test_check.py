@@ -71,6 +71,18 @@ class WorkspaceTests(unittest.TestCase):
                     [f"{name}: depend on the guest model instead of rax-isa-x86_64"],
                 )
 
+    def test_backends_cannot_reach_back_into_the_vm(self):
+        package = self.metadata["packages"][1]
+        package["name"] = "rax-backend"
+        self.metadata["packages"][0]["dependencies"] = [{"name": "rax-vm"}]
+        self.assertEqual(list(workspace_errors(self.metadata)), [])
+
+        package["dependencies"] = [{"name": "rax-vm", "optional": True}]
+        self.assertEqual(
+            list(workspace_errors(self.metadata)),
+            ["rax-backend: only the public package may assemble virtual machines"],
+        )
+
     def test_platform_descriptions_only_use_core_services(self):
         package = self.metadata["packages"][1]
         package["name"] = "rax-platform"

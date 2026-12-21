@@ -25,7 +25,7 @@ that missing CPU or shared VM records leave the target RAM unchanged.
 The full library and eight integration results are recorded in
 [HVF memory layout validation](hvf-memory-layout.md#pci-bar-boundaries-and-dispatch-priority).
 
-All 15 opt-in tests in the `vm::runtime::checkpoint_io::tests` namespace
+All 15 opt-in tests now in `rax-vm` under `runtime::checkpoint_io::tests`
 passed on a physical Intel Xeon E5-1650 v3 with Linux 6.8.0-138-generic
 and `/dev/kvm`. The runtime cases exercised parallel UART continuation,
 in-flight MMIO read-modify-write, power-off quiescence, late CPU-setter

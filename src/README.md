@@ -7,7 +7,7 @@ and dependency rules for the engine packages.
 [`rax-core`](../crates/core/src/lib.rs) owns the implementations exposed
 through `rax::error`, `rax::codec`, `rax::vm::{sync, timing}` and `rax::host::time`.
 [`rax-config`](../crates/config/src/lib.rs) defines profiles, checkpoint
-settings and storage attachments. `config/` resolves input sources.
+settings and storage attachments. [`rax-vm`](../crates/vm/src/config/) resolves input sources.
 [`rax-contracts`](../crates/contracts/src/lib.rs) defines `backend::Vm`, `vm::vcpu::VCpu`, board commands, execution events and
 retirement accounting through `vm::vcpu` and checkpoint exclusion through
 `backend::CheckpointBoundary`. Its [backend records](../crates/contracts/src/backend_context.rs)
@@ -69,10 +69,11 @@ implementation path:
 | Directory | Owns |
 |---|---|
 | `isa/` | Public imports for the five [ISA crates](../crates/isa/) and CPU integration tests |
-| `machine/` | Shared selection, with boards under `arm/`, `hexagon/`, `riscv/` and `x86_64/`. [rax-platform](../crates/platform/src/) owns the device tree writer and PC firmware tables. |
-| `backend/` | Execution mechanisms and their `VCpu` adapters |
+| [`crates/vm/src/machine/`](../crates/vm/src/machine/) | Board selection, with boards under `arm/`, `hexagon/`, `riscv/` and `x86_64/`. [rax-platform](../crates/platform/src/) owns the device tree writer and PC firmware tables. Exposed as `rax::machine`. |
+| `backend/` | Compatibility imports for [software, KVM and HVF virtual machines](../crates/backend/src/) and their [software vCPU adapters](../crates/backend/emulator/src/) |
 | `devices/` | Compatibility imports for [device models and buses](../docs/architecture/devices.md) in `rax-devices`, `rax-devices-core`, `rax-devices-arm`, `rax-devices-hexagon` and `rax-devices-pc`. Arm GIC imports remain under `isa::arm::aarch64::gic`. |
-| `vm/` | Architecture-neutral VM runtime, memory, snapshots, and vCPU contracts |
+| `vm/` | Compatibility imports for the [runtime](../crates/vm/src/runtime/), [snapshots](../crates/vm/src/snapshot/), memory and vCPU contracts |
+| [`crates/vm/src/config/`](../crates/vm/src/config/) | Configuration files, defaults, precedence and validation, exposed as `rax::config` |
 | `smir/` | [Execution context](../crates/smir/interpreter/src/context/), [interpretation](../crates/smir/interpreter/src/interpret/), [x86-64 host lowering and admission](../crates/smir/x86_64/src/), [Arm guest admission](../crates/smir/src/runtime/admission/), [x86-64 admission on AArch64](../crates/smir/src/runtime/admission/x86_64_to_aarch64.rs) and JIT runtime. [rax-smir](../crates/smir/src/) owns the IR, memory, lifters for all five guest families, optimizer, guest ABI layouts, [native code caches](../crates/smir/src/runtime/cache.rs), [x86-64 entry routines](../crates/smir/src/runtime/x86_64/), common lowering code, the x86-64 emitter, [AArch64 host lowering](../crates/smir/src/lower/aarch64/), [Arm guest lowering for x86-64](../crates/smir/src/lower/cross/arm/), native Hexagon packets and executable memory. |
 | [rax-oracle](../crates/oracle/src/) | Stateless instruction decoding and SMIR analysis, exposed as `rax::oracle` |
 | [rax-user-core](../crates/user/core/src/) | ELF, Mach-O and PE parsing, guest address spaces, frame arenas, mapping sources and supplied filesystems, descriptor readiness, scheduling, worker tracking, clock, entropy, console and trace services |
@@ -82,9 +83,9 @@ implementation path:
 | `crates/user/{darwin,linux,windows}/src/abi/` | Darwin and Linux syscall tables, error numbers and type layouts, Windows architecture identifiers and process layouts |
 | `crates/user/windows/src/` | Windows process loading, DLL services, registry, scheduling and exception handling |
 | `user/` | User-mode GDB server and CPU integration tests |
-| `debug/` | Interactive debugger protocols |
+| [`crates/vm/src/debug/`](../crates/vm/src/debug/) | Interactive debugger protocols, exposed as `rax::debug` |
 | `observability/` | Re-exports [memory tracing, execution tracing and profiling](../crates/observability/src/) |
-| `host/` | Board control, [console and terminal](../crates/host/src/) exports and the host clock (`host::time`) |
+| `host/` | Compatibility imports for [board control](../crates/vm/src/host/), [console and terminal](../crates/host/src/) exports and the host clock (`host::time`) |
 
 The primary collaboration graph is:
 
@@ -96,10 +97,8 @@ oracle ---------------------> guest models + smir
 rax-user -> user::{linux,darwin,windows} -> user::{image,mm,cpu} -> isa
 ```
 
-This is not a strict directed acyclic graph: machine initialization exposes a
-KVM hook, while platform-specific backend adapters consume machine constants
-and runtimes. That bounded `machine <-> backend` coupling is explicit; ISA and
-device ownership remain in their respective directories.
+Cargo enforces this order. Machines may use a backend during initialization,
+but backends cannot import machines or the VM runtime.
 
 Compatibility re-exports in `lib.rs` and thin files under `backend/emulator/`
 preserve former public paths during the migration; they own no implementation.

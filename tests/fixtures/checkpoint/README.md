@@ -1,6 +1,6 @@
 # Original version-8 checkpoint fixture
 
-The current reader lives in [the snapshot module](../../../src/vm/snapshot/mod.rs).
+The current reader lives in [the snapshot module](../../../crates/vm/src/snapshot/mod.rs).
 The source paths and hashes below identify the original producer.
 
 `original-v8.rxc` was produced by the original untagged version-8 implementation,

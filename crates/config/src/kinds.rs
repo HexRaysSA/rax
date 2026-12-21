@@ -37,6 +37,24 @@ impl Default for BackendKind {
 
 pub use rax_core::guest::{Aarch32Isa, ArchKind, Endianness, HexagonIsa, ThreadingMode};
 
+/// User-configurable cross-ISA TSO enforcement policy (`--tso-policy`).
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Deserialize, Serialize)]
+#[cfg_attr(feature = "cli", derive(clap::ValueEnum))]
+#[serde(rename_all = "snake_case")]
+pub enum TsoPolicy {
+    /// Automatically pick hardware Apple TSO (if runtime-verified), else
+    /// ARMv8.3 `LDAPR`/`STLR`, else ARMv8.0 `DMB ISHLD`/`DMB ISHST` when
+    /// running multi-threaded; `Relaxed` when strictly single-threaded.
+    #[default]
+    Auto,
+    /// Always enforce full x86 TSO semantics via software (`LDAPR`/`STLR` or
+    /// `DMB`), even when single-threaded (useful for deterministic litmus testing).
+    Strict,
+    /// Disable cross-ISA TSO barriers (benchmark-only override; unsafe for
+    /// lock-free multi-threaded x86-64 guests on AArch64 hosts).
+    Relaxed,
+}
+
 /// Hexagon board selector.
 #[derive(Clone, Copy, Debug, Deserialize, Serialize, PartialEq, Eq)]
 #[cfg_attr(feature = "cli", derive(clap::ValueEnum))]

@@ -96,6 +96,8 @@ def workspace_errors(metadata):
             target = dependency["name"]
             if target in {"rax", "rax-capi"}:
                 yield f"{name}: engine crates cannot depend on {target}"
+            if target == "rax-vm":
+                yield f"{name}: only the public package may assemble virtual machines"
             if name.startswith("rax-user-") and target.startswith("rax-user-"):
                 personality = name in {"rax-user-darwin", "rax-user-linux", "rax-user-windows"}
                 if target == "rax-user-cpu" and personality:

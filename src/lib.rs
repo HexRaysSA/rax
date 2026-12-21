@@ -10,15 +10,9 @@
 #[cfg(feature = "all-guests")]
 pub mod backend;
 #[cfg(feature = "all-guests")]
-pub mod config;
-#[cfg(feature = "all-guests")]
-pub mod debug;
-#[cfg(feature = "all-guests")]
 pub mod devices;
 pub mod host;
 pub mod isa;
-#[cfg(feature = "all-guests")]
-pub mod machine;
 pub mod observability;
 #[cfg(feature = "all-guests")]
 pub use rax_oracle as oracle;
@@ -32,6 +26,8 @@ pub mod smir;
 pub mod user;
 #[cfg(feature = "all-guests")]
 pub mod vm;
+#[cfg(feature = "all-guests")]
+pub use rax_vm::{config, debug, machine};
 
 // Compatibility aliases for the pre-reorganization public module paths. New
 // code should use `isa`, `machine`, `vm`, `debug`, `observability`, and `host`.

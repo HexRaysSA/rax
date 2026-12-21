@@ -215,8 +215,8 @@ def main():
     root, out = args.repo.resolve(), args.work_dir.resolve()
     out.mkdir(parents=True, exist_ok=True)
     sources = [
-        'src/vm/runtime/mod.rs',
-        'src/vm/runtime/pci_state/mod.rs',
+        'crates/vm/src/runtime/mod.rs',
+        'crates/vm/src/runtime/pci_state/mod.rs',
         'crates/devices/core/src/bus/mod.rs',
         'crates/devices/core/src/pci/mod.rs',
         'crates/devices/core/src/pci/checkpoint.rs',
@@ -225,7 +225,7 @@ def main():
         'crates/config/src/checkpoint.rs',
         'crates/config/src/kinds.rs',
         'crates/config/src/storage.rs',
-        'src/config/storage.rs',
+        'crates/vm/src/config/storage.rs',
         'tests/suites/vm/runtime_pci_checkpoint.rs',
         'tools/vm/checkpoint/runtime_pci_guest.rs',
         'tools/vm/checkpoint/runtime_pci_oracle.py',

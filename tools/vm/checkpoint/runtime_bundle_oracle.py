@@ -56,11 +56,11 @@ def main():
     root, out = a.repo.resolve(), a.work_dir.resolve()
     out.mkdir(parents=True, exist_ok=True)
     sources = [
-        'src/vm/runtime/mod.rs',
-        'src/vm/runtime/pci_state/mod.rs',
+        'crates/vm/src/runtime/mod.rs',
+        'crates/vm/src/runtime/pci_state/mod.rs',
         'crates/devices/core/src/pci/checkpoint.rs',
-        'src/vm/snapshot/pci.rs',
-        'src/vm/snapshot/physical_memory/mod.rs',
+        'crates/vm/src/snapshot/pci.rs',
+        'crates/vm/src/snapshot/physical_memory/mod.rs',
         'tests/suites/vm/runtime_checkpoint_bundle.rs',
         'tools/vm/checkpoint/runtime_bundle_guest.rs',
         'tools/vm/checkpoint/runtime_bundle_oracle.py',

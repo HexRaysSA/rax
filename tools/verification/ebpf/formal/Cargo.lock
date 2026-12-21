@@ -565,16 +565,10 @@ dependencies = [
 name = "rax"
 version = "0.1.0"
 dependencies = [
- "bitflags",
  "clap",
  "ctrlc",
- "getrandom 0.4.3",
- "goblin",
- "libc",
- "linux-loader",
  "rax-backend",
  "rax-backend-emulator",
- "rax-checkpoint",
  "rax-config",
  "rax-contracts",
  "rax-core",
@@ -593,7 +587,6 @@ dependencies = [
  "rax-model-x86_64",
  "rax-observability",
  "rax-oracle",
- "rax-platform",
  "rax-smir",
  "rax-smir-interpreter",
  "rax-smir-x86_64",
@@ -603,17 +596,11 @@ dependencies = [
  "rax-user-darwin",
  "rax-user-linux",
  "rax-user-windows",
- "roxmltree",
- "serde",
+ "rax-vm",
  "serde_json",
- "sha2",
- "thiserror",
- "toml",
  "tracing",
  "tracing-subscriber",
- "uklad",
  "vm-memory",
- "zstd",
 ]
 
 [[package]]
@@ -1088,6 +1075,41 @@ dependencies = [
  "sha2",
  "tracing",
  "vm-memory",
+]
+
+[[package]]
+name = "rax-vm"
+version = "0.1.0"
+dependencies = [
+ "goblin",
+ "libc",
+ "linux-loader",
+ "rax-backend",
+ "rax-backend-emulator",
+ "rax-checkpoint",
+ "rax-config",
+ "rax-contracts",
+ "rax-core",
+ "rax-devices",
+ "rax-host",
+ "rax-isa-arm",
+ "rax-isa-hexagon",
+ "rax-isa-riscv",
+ "rax-isa-x86_64",
+ "rax-memory",
+ "rax-model-arm",
+ "rax-model-x86_64",
+ "rax-observability",
+ "rax-platform",
+ "rax-smir",
+ "rax-state",
+ "serde",
+ "serde_json",
+ "sha2",
+ "toml",
+ "tracing",
+ "vm-memory",
+ "zstd",
 ]
 
 [[package]]

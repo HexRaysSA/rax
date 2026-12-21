@@ -95,11 +95,11 @@ the 1,666 integer and 396 memory entries used by `arm_diff32`.
 | `CpuSnapshot` in `src/vm/snapshot/cpus.rs` | `crates/state/src/snapshot.rs`. The ordered set remains in the VM. |
 | `src/vm/vcpu/checkpoint_capture.rs` | `crates/checkpoint/src/capture.rs` |
 | `src/vm/vcpu/state.rs` | `crates/state/src/snapshot.rs` combines the family register files, with separate Arm profiles in `crates/state/src/arm/` |
-| Backend, board and Arm ISA selectors in `src/config/kinds.rs` | `crates/config/src/kinds.rs`. The native TSO policy import remains in the root. |
+| Backend, board and Arm ISA selectors in `src/config/kinds.rs` | `crates/config/src/kinds.rs`, including `TsoPolicy` |
 | `src/machine/fdt.rs` | `crates/platform/src/fdt.rs` |
 | `src/machine/x86_64/pc/{acpi.rs,multiprocessor/}` | Same names under `crates/platform/src/pc/`. `rax::machine::fdt` and `rax::machine::pc::acpi` remain available. |
 | `CheckpointConfig` in `src/config/runtime.rs` | `crates/config/src/checkpoint.rs` |
-| Image identity, attachment and storage types in `src/config/storage.rs` | `crates/config/src/storage.rs`. TOML input and override resolution remain in the root. |
+| Image identity, attachment and storage types in `src/config/storage.rs` | `crates/config/src/storage.rs`. TOML input and override resolution moved to `crates/vm/src/config/storage.rs`. |
 | `src/config/kinds.rs` selectors `ArchKind` and `Aarch32Isa` | `crates/core/src/guest.rs` |
 | Arithmetic, shifts and immediate expansion in `src/isa/arm/aarch32/cpu.rs` | `crates/isa/arm/model/src/aarch32/arithmetic.rs` |
 | `src/isa/arm/aarch64/{aarch32_state,exception_return,pauth_execution,pauth_instruction,pauth_state}.rs` | Same filenames in `crates/isa/arm/model/src/aarch64/` |
@@ -334,8 +334,26 @@ Run `cargo test -p rax-isa-x86_64` for direct execution and add
 
 ## VM execution and snapshots
 
-The public modules and Rust test filters are unchanged. Paths below are
-relative to `src/vm/`. Each directory now follows its Rust module name.
+The VM moved from the root package to `rax-vm`. All public `rax::vm`,
+`rax::config`, `rax::machine` and `rax::debug` paths remain available.
+
+| Former path under `src/` | Current path under `crates/vm/src/` |
+|---|---|
+| `vm/runtime/`, `vm/snapshot/`, `vm/memory.rs` | Same names without `vm/` |
+| `vm/vcpu/mod.rs` | `vcpu.rs` |
+| `config/`, `debug/`, `machine/` | Same names |
+| `host/board.rs`, `host/board/ipc.rs` | Same names |
+| `create` in `backend/mod.rs` | `backend.rs` |
+| Host thread policy in `smir/lower/aarch64/tso.rs` | `tso.rs` |
+| `machine/arm/atags.rs` | `machine/common/atags.rs` |
+| `machine/arm/{integratorcp,versatilepb}/` | `machine/arm/{integrator_cp,versatile_pb}/` with the old module names re-exported |
+
+Run its tests with `cargo test -p rax-vm --features smir-jit,debug --lib` and
+drop the `vm::` prefix from old test filters. Add the `kvm` or `hvf` feature
+for native cases.
+
+Paths below are relative to `crates/vm/src/`. Each directory follows its Rust
+module name.
 
 | Former path | Current path |
 |---|---|
@@ -350,12 +368,12 @@ relative to `src/vm/`. Each directory now follows its Rust module name.
 
 ## Guest machines
 
-The following paths are relative to `src/machine/`. The family modules
+The following paths are relative to `crates/vm/src/machine/`. The family modules
 re-export their previous default boards. Existing board imports remain valid.
 
 | Former path | Current path |
 |---|---|
-| `arm_virt.rs`, `atags.rs` | `arm/virt.rs`, `arm/atags.rs` |
+| `arm_virt.rs`, `atags.rs` | `arm/virt.rs`, `common/atags.rs` |
 | `arm926_boot.rs`, `arm926_platform.rs` | `arm/arm926/{boot,platform}.rs`. The ARM926 vCPU from `versatilepb/` and the platform traits moved again, to `crates/backend/emulator/src/arm/boards/arm926/`. Image loading, `Handoff` and reset state stay with the machine. |
 | `gt_b2710.rs` and panel and GPIO modules | `arm/gt_b2710/` |
 | `integratorcp/`, `versatilepb/`, `s3c64xx/`, `s5l8900/` | Same board names under `arm/`. S3C64xx and S5L8900 execution moved again, to `crates/backend/emulator/src/arm/boards/`, and each board's `runtime` path re-exports it. |

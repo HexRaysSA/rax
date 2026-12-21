@@ -39,10 +39,10 @@ jobs:
           # Each positional filter matches a substring. Negate exactly the
           # same list on the other runner, including for newly added tests.
           heavy=(
-            vm::runtime::aarch64_cluster_tests::
-            vm::runtime::backend_context_tests::
-            vm::runtime::pc_interrupts::
-            vm::runtime::execution_tests::
+            runtime::aarch64_cluster_tests::
+            runtime::backend_context_tests::
+            runtime::pc_interrupts::
+            runtime::execution_tests::
           )
           filters=("${heavy[@]}")
           if [ "${{ matrix.partition }}" = "remaining" ]; then

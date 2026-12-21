@@ -1,0 +1,84 @@
+[package]
+name = "rax-vm"
+description = "Virtual machine configuration, boards, runtime, debugging and checkpoints"
+version = "0.1.0"
+edition.workspace = true
+repository.workspace = true
+license = "MIT"
+publish = false
+include = ["/src/**/*.rs", "/src/debug/gdb/target.xml", "/Cargo.toml"]
+
+[lints]
+workspace = true
+
+[features]
+debug = [
+    "rax-backend/debug",
+    "rax-contracts/debug",
+    "rax-isa-hexagon/debug",
+    "rax-isa-x86_64/debug",
+    "rax-memory/debug",
+]
+hvf = ["rax-backend/hvf", "rax-core/hvf"]
+kvm = [
+    "dep:kvm-bindings",
+    "rax-backend/kvm",
+    "rax-core/kvm",
+    "rax-devices/kvm",
+    "rax-memory/kvm",
+]
+profiling = ["rax-isa-x86_64/profiling", "rax-observability/profiling"]
+smir-jit = ["rax-backend/smir-jit", "rax-backend-emulator/smir-jit"]
+trace = ["rax-isa-x86_64/trace", "rax-observability/trace"]
+
+[dependencies]
+goblin.workspace = true
+linux-loader.workspace = true
+rax-backend = { workspace = true, features = [
+    "guest-arm",
+    "guest-hexagon",
+    "guest-riscv",
+    "guest-x86_64",
+] }
+rax-backend-emulator = { workspace = true, features = ["guest-arm", "guest-riscv"] }
+rax-checkpoint = { workspace = true, features = ["compression"] }
+rax-config.workspace = true
+rax-contracts.workspace = true
+rax-core.workspace = true
+rax-devices.workspace = true
+rax-host.workspace = true
+rax-isa-arm.workspace = true
+rax-isa-hexagon.workspace = true
+rax-isa-riscv.workspace = true
+rax-isa-x86_64.workspace = true
+rax-memory.workspace = true
+rax-model-arm.workspace = true
+rax-model-x86_64.workspace = true
+rax-observability.workspace = true
+rax-platform.workspace = true
+rax-smir.workspace = true
+rax-state.workspace = true
+serde.workspace = true
+serde_json.workspace = true
+sha2.workspace = true
+toml.workspace = true
+tracing.workspace = true
+vm-memory.workspace = true
+zstd.workspace = true
+
+[target.'cfg(unix)'.dependencies]
+libc.workspace = true
+
+[target.'cfg(target_os = "linux")'.dependencies]
+kvm-bindings = { workspace = true, optional = true }
+
+[dev-dependencies]
+rax-backend = { workspace = true, features = ["test-instrumentation"] }
+rax-backend-emulator = { workspace = true, features = ["test-instrumentation"] }
+rax-contracts = { workspace = true, features = ["test-instrumentation"] }
+rax-devices = { workspace = true, features = ["checkpoint-test-support"] }
+rax-devices-core.workspace = true
+rax-host = { workspace = true, features = ["test-instrumentation"] }
+rax-isa-arm = { workspace = true, features = ["test-instrumentation"] }
+rax-memory = { workspace = true, features = ["test-instrumentation"] }
+roxmltree.workspace = true

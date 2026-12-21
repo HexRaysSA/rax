@@ -33,20 +33,21 @@ The source tree reflects those boundaries:
 |---|---|
 | `src/isa/` | Guest instruction decoding, architectural state, and instruction semantics |
 | `crates/platform/src/` | Device tree writer, PC ACPI and MP tables shared by backends and machines |
-| `src/machine/` | Shared machine selection, with loaders, address maps and device wiring grouped by guest family |
-| `src/backend/` | Execution mechanisms and `VCpu` adapters |
+| `crates/vm/src/machine/` | Shared machine selection, with loaders, address maps and device wiring grouped by guest family |
+| `crates/backend/src/` | Software, KVM and HVF virtual machines |
+| `crates/backend/emulator/src/` | Software `VCpu` adapters and board runtimes |
 | `crates/devices/core/src/` | I/O buses, PCI, storage media and device checkpoint encoding |
 | `crates/devices/src/` | Device models and platform re-exports |
 | `crates/devices/pc/src/` | Local APIC, I/O APIC and HPET |
 | `crates/devices/arm/src/` | GICv3, PL011 and Samsung S3C64xx |
-| `src/vm/` | Architecture-neutral runtime, memory, checkpoints, and vCPU contracts |
+| `crates/vm/src/` | Configuration, backend creation, runtime coordination and checkpoints |
 | `src/smir/` | Cross-ISA IR, lifting, interpretation, optimization, and native lowering |
 | `crates/oracle/src/` | Stateless instruction decoding and SMIR analysis |
 | `src/user/` | Process-level address spaces, CPU adapters, and the Linux personality |
-| `src/debug/` | Interactive debugger protocols |
+| `crates/vm/src/debug/` | Interactive debugger protocols |
 | `crates/observability/src/` | Tracing and profiling |
 | `crates/host/src/` | Terminal lifecycle and console input |
-| `src/host/` | Board control and compatibility exports |
+| `src/{backend,devices,host,vm}/` | Compatibility exports |
 
 The bounded `machine ↔ backend` coupling is intentional: machine construction can expose backend hooks, while platform-specific backend adapters consume machine constants. ISA semantics and device models remain owned by their respective directories.
 

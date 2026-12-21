@@ -1,10 +1,17 @@
 # Workspace boundaries
 
 The [root manifest](../../Cargo.toml) selects resolver 3 and lists default
-members explicitly. The root package owns the CLI, public Rust imports,
-machine assembly, VM runtime and hardware backends. The
-engine packages under [crates/](../../crates/) own CPU execution, devices,
-SMIR, static analysis, process personalities and their shared services.
+members explicitly. The root package owns the CLI and public Rust imports.
+The engine packages under [crates/](../../crates/) own virtual machines, CPU
+execution, devices, SMIR, static analysis, process personalities and their
+shared services.
+
+[`rax-vm`](../../crates/vm/src/lib.rs) assembles a virtual machine. It resolves
+configuration, creates the backend, loads a board, coordinates vCPUs and
+devices, and owns checkpoint files and the machine debugger. Backends and
+devices cannot depend on it. The [structural check](../../tools/ci/structure/check.py)
+allows only the root package to use it.
+
 [`rax-core`](../../crates/core/src/lib.rs) supplies shared error types,
 the wire codec, synchronization, host time and guest clocks.
 [`rax-host`](../../crates/host/src/) owns console input and terminal
@@ -36,8 +43,8 @@ only on `rax-core` and guest memory, and constructs no devices.
 [`rax-config`](../../crates/config/src/lib.rs) defines machine and board
 selectors, the saved configuration and storage attachments. It uses the device crate's
 block-image implementation to open and verify attached media. The root
-package enables `rax-config/cli` for command-line values and resolves TOML,
-CLI and checkpoint precedence in [src/config](../../src/config/).
+package enables `rax-config/cli` for command-line values. `rax-vm` resolves TOML,
+CLI and checkpoint precedence in its [config module](../../crates/vm/src/config/).
 
 [`rax-observability`](../../crates/observability/src/) consumes
 [guest access records](../../crates/memory/src/access.rs) directly from
@@ -261,7 +268,7 @@ and to update CPSR.T on interworking branches.
 The [AArch64 host lowerer](../../crates/smir/src/lower/aarch64/) takes guest
 register and callback offsets from `rax_smir::abi::aarch64::Aarch64GuestRegs`.
 The ABI tests compare the offsets with the field layout. The lowerer accepts
-a resolved memory ordering strategy. The [root policy](../../src/smir/lower/aarch64/tso.rs)
+a resolved memory ordering strategy. The [VM policy](../../crates/vm/src/tso.rs)
 selects it on each worker thread. CPU comparisons stay in the root package,
 which enables `rax-smir/test-instrumentation` as a development dependency
 to exercise specific host feature combinations.

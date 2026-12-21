@@ -55,7 +55,7 @@ All cross-plane concurrency is built on four small, TSAN-verified primitives:
 - **x86-64 guest on x86-64 host**: Native TSO preserves Store->Store,
   Load->Load, Load->Store ordering; `LOCK`-prefixed RMWs and `MFENCE` emit
   hardware `LOCK` / `MFENCE` (`SeqCst`).
-- **x86-64 guest on AArch64 host (policy in `src/smir/lower/aarch64/tso.rs`, code generation in `crates/smir/src/lower/aarch64/tso.rs`)**:
+- **x86-64 guest on AArch64 host (policy in `crates/vm/src/tso.rs`, code generation in `crates/smir/src/lower/aarch64/tso.rs`)**:
   Controlled by `--tso-policy auto|strict|relaxed` (or `RAX_TSO_POLICY`):
   - `auto` (default): Uses relaxed `LDR`/`STR` while single-threaded; when
     multi-threaded, picks runtime-verified Apple Silicon hardware TSO
@@ -114,7 +114,7 @@ using a **Dekker pair** per 4 KiB page hash bucket:
 
 ## 5. Parallel Full-System VMM, Hardware Backends & Devices
 
-- **1:1 Host Thread Engine (`src/vm/runtime/parallel.rs`)**: Spawns one
+- **1:1 Host Thread Engine (`crates/vm/src/runtime/parallel.rs`)**: Spawns one
   `rax-vcpu-{id}` thread per vCPU holding exclusive stack ownership of its
   `Box<dyn VCpu>`. The calling thread acts as the non-blocking coordinator for
   console I/O, timers (PIT/HPET/RTC), `SIGUSR1` checkpoints, x86 `INIT`/`SIPI`,
@@ -161,7 +161,7 @@ using a **Dekker pair** per 4 KiB page hash bucket:
 
 ## 7. Parallel GDB, Observability, Batch Oracle & C/C++ ABI 1.20
 
-- **Parallel GDB (`src/debug/gdb/`, `src/vm/runtime/parallel.rs`, `src/user/debug/gdb.rs`, `crates/user/cpu/src/debug/`)**:
+- **Parallel GDB (`crates/vm/src/debug/gdb/`, `crates/vm/src/runtime/parallel.rs`, `src/user/debug/gdb.rs`, `crates/user/cpu/src/debug/`)**:
   - Full-system VMM supports parallel **All-Stop** (via `VcpuKick::DEBUG` +
     `QuiesceBarrier`), **`QNonStop:0|1`** + async `%Stop:` notifications +
     `vStopped` drain queues, memory watchpoints (`Z2` write / `Z3` read / `Z4`

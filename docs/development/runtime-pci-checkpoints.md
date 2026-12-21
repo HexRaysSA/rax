@@ -1,6 +1,6 @@
 # Runtime PCI state ownership
 
-`vm::runtime::pci_state::PciDevices` owns the typed controller handles registered
+`rax_vm::runtime::pci_state::PciDevices` owns the typed controller handles registered
 behind the x86 PCI bridge. `Vmm` retains this set, including the host bridge when
 optional endpoints are disabled. Firmware assignments and guest DMA memory stay
 identical to the previous registrations. Shared MMIO adapters preserve typed

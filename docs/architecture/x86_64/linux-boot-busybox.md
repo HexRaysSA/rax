@@ -144,7 +144,7 @@ The ELF `vmlinux` boot path works; the **bzImage** (real-mode/setup entry
 clock **~100× faster than real time**, so the kernel's TSC clocksource diverged
 wildly from the PIT and only worked if forced via cmdline crutches
 (`clocksource=tsc nohz=off tsc=reliable`) — and any custom `--cmdline` that
-dropped them hung the boot. The `DEFAULT_CMDLINE` (`src/config/runtime.rs:20`) was a
+dropped them hung the boot. The `DEFAULT_CMDLINE` (`crates/vm/src/config/runtime.rs`) was a
 stack of exactly these crutches.
 
 ### The fix

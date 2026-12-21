@@ -52,7 +52,7 @@ error. The regression removes the execution section, checks the diagnostic,
 and compares the existing file, live CPU state and RAM after rejection.
 All 119 selected library tests passed across the complete snapshot,
 PC firmware and PC owned-capture test modules.
-[PC controller regression](../../src/vm/runtime/pc_firmware_tests/mod.rs)
+[PC controller regression](../../crates/vm/src/runtime/pc_firmware_tests/mod.rs)
 
 ## Private CPU and machine records
 

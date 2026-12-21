@@ -55,7 +55,7 @@ Repository-specific consequences:
 
 - `Cargo.toml` owns Cargo feature names and integration-test target names.
 - `src/cli/mod.rs` owns public command-line options.
-- `src/config/` owns configuration fields, defaults, detection, and precedence.
+- `crates/vm/src/config/` owns configuration fields, defaults, detection, and precedence.
 - `src/README.md` owns canonical source-directory responsibility.
 - `tests/README.md` owns test-tree responsibility and target-to-source mapping.
 - `.github/workflows/` owns the current CI command matrix.

@@ -50,15 +50,17 @@ The canonical source responsibility map is maintained in [`src/README.md`](../..
 | Directory | Owns |
 |---|---|
 | `src/isa/` | Public imports and cross-component CPU tests |
-| `src/machine/` | platform selection, loaders, boot state, address maps, and device wiring |
+| `crates/vm/src/machine/` | platform selection, loaders, boot state, address maps, and device wiring |
 | `crates/backend/emulator/` | AArch64, AArch32, Cortex-M, RISC-V and eBPF/SBPF software vCPU adapters |
-| `src/backend/` | execution mechanisms and their `VCpu` adapters |
+| `crates/backend/src/` | Software, KVM and HVF virtual machines |
 | `crates/devices/core/src/` | I/O buses, PCI routing, block images and checkpoint encoding |
 | `crates/devices/src/` | Device models and interrupt controllers |
 | `crates/devices/arm/src/` | Arm GICv3, its checkpoint format, PL011 and Samsung S3C64xx devices |
 | `crates/devices/pc/src/` | Local APIC, I/O APIC and HPET |
 | `crates/devices/hexagon/src/` | Hexagon Comet timer, interrupt and timer subsystem, board addresses |
-| `src/vm/` | architecture-neutral runtime, memory, snapshots, timing, and vCPU contracts |
+| `crates/vm/src/runtime/` | vCPU coordination, device servicing, checkpoint capture and restore |
+| `crates/vm/src/snapshot/` | Checkpoint file framing, validation and section records |
+| `crates/vm/src/tso.rs` | Memory ordering selection for the host thread |
 | `crates/smir/src/ir/` | SMIR functions, blocks, operations, register files, memory interfaces, instruction boundaries and x86 replay metadata |
 | `crates/smir/src/lift/` | Shared interfaces, builder state and lifters for all five guest families |
 | `crates/smir/src/optimize/` | Control flow, liveness, optimization passes and tests |
@@ -71,11 +73,11 @@ The canonical source responsibility map is maintained in [`src/README.md`](../..
 | `crates/smir/src/runtime/executable_memory/` | Executable mappings, cache maintenance and slab allocation |
 | `crates/smir/interpreter/src/context/` | Execution state, Hexagon threads and guest register dispatch |
 | `crates/smir/interpreter/src/interpret/` | SMIR interpreter and arithmetic helpers |
-| `src/smir/` | Compatibility imports, host thread policy and integration tests |
+| `src/smir/` | Compatibility imports and integration tests |
 | `crates/smir/x86_64/src/lower/` | x86-64 host instruction selection and emission |
 | `crates/smir/x86_64/src/admission/` | x86-64 native block validation |
 | `crates/smir/x86_64/src/lower/jit/` | x86-64 exits, memory helpers, fast TLB and native lowering by operation |
-| `src/smir/lower/aarch64/` | Host thread policy, compatibility exports and CPU-backed tests |
+| `src/smir/lower/aarch64/` | Compatibility exports and CPU-backed tests |
 | `crates/smir/src/lower/aarch64/` | AArch64 host encoding, integer, floating-point, SIMD and memory operations, instruction fusion |
 | `crates/smir/src/abi/aarch32.rs` | AArch32 native register conversion, memory callbacks and exits |
 | `crates/smir/src/abi/x86_64/` | x86-64 register file, port I/O and atomic helper contracts |
@@ -91,11 +93,12 @@ The canonical source responsibility map is maintained in [`src/README.md`](../..
 | `crates/user/{darwin,linux,windows}/src/abi/` | Darwin and Linux syscall tables, error numbers and type layouts, Windows architecture identifiers and process layouts |
 | `crates/user/windows/src/` | Windows process loading, DLL services, registry, scheduling and exception handling |
 | `src/user/` | User-mode GDB server and CPU integration tests |
-| `src/debug/` | interactive debugger protocols |
+| `crates/vm/src/debug/` | interactive debugger protocols |
 | `crates/observability/src/` | trace and profiling implementation |
 | `crates/host/src/` | Console input, terminal settings and signal handlers |
-| `src/host/` | Board control and host compatibility exports |
-| `src/config/` | public configuration imports, file schema, defaults, detection, validation, and precedence |
+| `crates/vm/src/host/` | Board commands and the local control socket |
+| `src/{backend,devices,host,vm}/` | Compatibility exports |
+| `crates/vm/src/config/` | public configuration imports, file schema, defaults, detection, validation, and precedence |
 | `src/cli/` | command-line parsing and CLI-to-runtime wiring |
 | `src/bin/` | `rax-isa-oracle`, `rax-trace-map` and `rax-user` |
 
@@ -158,13 +161,13 @@ Use the owning architecture’s existing category structure rather than creating
 
 ## Machine change routing
 
-Select the guest family under `src/machine/` first. The Arm directory contains
+Select the guest family under `crates/vm/src/machine/` first. The Arm directory contains
 the virtual boards, ARM926 platforms, S3C64xx and S5L8900. RISC-V owns the
 virtual machine and GSC. Hexagon owns bare-metal and Comet boards, and
 x86-64 owns the PC. Shared selection stays at the top level. The device tree
 writer and PC firmware tables live in `crates/platform/src/`.
 
-Machine work belongs under `src/machine/` when it defines:
+Machine work belongs under `crates/vm/src/machine/` when it defines:
 
 - image loading;
 - reset/entry state;
@@ -177,7 +180,7 @@ Machine work belongs under `src/machine/` when it defines:
 
 Current machine files/directories include PC, Arm virtual/SoC work, Cortex-M/S3C64xx/S5L8900-oriented paths, Hexagon bare-metal, and RISC-V bare-metal.
 
-If a change modifies a generic device’s internal behavior, implement it under `crates/devices/src/` and wire it from the machine. Shared guest memory lives in `crates/memory/`, restore publication in `crates/checkpoint/` and snapshot framing in `src/vm/`.
+If a change modifies a generic device’s internal behavior, implement it under `crates/devices/src/` and wire it from the machine. Shared guest memory lives in `crates/memory/`, restore publication in `crates/checkpoint/` and snapshot framing in `crates/vm/src/snapshot/`.
 
 ## Backend change routing
 

@@ -19,7 +19,7 @@ on:
       - "crates/backend/src/checkpoint/**"
       - "crates/backend/src/kvm/**"
       - "crates/memory/src/guest.rs"
-      - "src/vm/**"
+      - "crates/vm/**"
       - "tests/suites/backend/kvm/**"
       - ".github/workflows/kvm.yml"
       - "tools/ci/linux-library-memory.sh"
@@ -83,18 +83,18 @@ jobs:
       - name: Native RTC IRQ8 acknowledgement after detached restore
         run: |
           set -o pipefail
-          case_name=vm::runtime::checkpoint_io::tests::native_rtc_irq8_acknowledgement_updates_the_restored_kernel_line
+          case_name=runtime::checkpoint_io::tests::native_rtc_irq8_acknowledgement_updates_the_restored_kernel_line
           witness="$RUNNER_TEMP/rax-kvm-rtc-irq8.out"
-          cargo test --locked --features x86_64-suite --lib "$case_name" -- \
+          cargo test --locked -p rax-vm --features kvm,smir-jit --lib "$case_name" -- \
             --include-ignored --exact --test-threads=1 --nocapture --color never | tee "$witness"
           grep -F -x "test $case_name ... ok" "$witness"
 
       - name: Native UART IRQ4 checkpoint source and controller coherence
         run: |
           set -o pipefail
-          tests=vm::runtime::checkpoint_io::tests::native_uart_irq4_
+          tests=runtime::checkpoint_io::tests::native_uart_irq4_
           witness="$RUNNER_TEMP/rax-kvm-uart-irq4.out"
-          cargo test --locked --features x86_64-suite --lib "$tests" -- \
+          cargo test --locked -p rax-vm --features kvm,smir-jit --lib "$tests" -- \
             --include-ignored --test-threads=1 --nocapture --color never | tee "$witness"
           grep -F -x "test ${tests}follows_the_saved_source_after_detached_restore ... ok" "$witness"
           grep -F -x "test ${tests}disagreement_rejects_before_publishing_the_vm ... ok" "$witness"
@@ -103,18 +103,18 @@ jobs:
       - name: Native parallel PIO continuation after detached restore
         run: |
           set -o pipefail
-          case_name=vm::runtime::checkpoint_io::tests::parallel_native_pio_continues_once_on_each_vcpu_after_detached_restore
+          case_name=runtime::checkpoint_io::tests::parallel_native_pio_continues_once_on_each_vcpu_after_detached_restore
           witness="$RUNNER_TEMP/rax-kvm-parallel-pio.out"
-          cargo test --locked --features x86_64-suite --lib "$case_name" -- \
+          cargo test --locked -p rax-vm --features kvm,smir-jit --lib "$case_name" -- \
             --include-ignored --exact --test-threads=1 --nocapture --color never | tee "$witness"
           grep -F -x "test $case_name ... ok" "$witness"
 
       - name: Native VMM checkpoint admission and power-off
         run: |
           set -o pipefail
-          tests=vm::runtime::checkpoint_io::tests::runtime_native_
+          tests=runtime::checkpoint_io::tests::runtime_native_
           witness="$RUNNER_TEMP/rax-kvm-runtime-poweroff.out"
-          cargo test --locked --features x86_64-suite --lib "$tests" -- \
+          cargo test --locked -p rax-vm --features kvm,smir-jit --lib "$tests" -- \
             --include-ignored --test-threads=1 --nocapture --color never | tee "$witness"
           grep -F -x "test ${tests}acpi_poweroff_survives_a_detached_checkpoint ... ok" "$witness"
           grep -F -x "test ${tests}legacy_capture_rejects_pending_io ... ok" "$witness"
@@ -144,18 +144,18 @@ jobs:
       - name: Native future LAPIC deadline checkpoint
         run: |
           set -o pipefail
-          case_name=vm::runtime::checkpoint_io::tests::future_native_deadline_survives_a_source_free_vmm_checkpoint
+          case_name=runtime::checkpoint_io::tests::future_native_deadline_survives_a_source_free_vmm_checkpoint
           witness="$RUNNER_TEMP/rax-kvm-future-deadline.out"
-          cargo test --features x86_64-suite --lib "$case_name" -- \
+          cargo test --locked -p rax-vm --features kvm,smir-jit --lib "$case_name" -- \
             --include-ignored --exact --test-threads=1 --nocapture --color never | tee "$witness"
           grep -F -x "test $case_name ... ok" "$witness"
 
       - name: Native userspace LAPIC wake after all CPUs restore halted
         run: |
           set -o pipefail
-          case_name=vm::runtime::checkpoint_io::tests::timer::software_lapic_timer_wakes_an_all_halted_vmm_after_detached_restore
+          case_name=runtime::checkpoint_io::tests::timer::software_lapic_timer_wakes_an_all_halted_vmm_after_detached_restore
           witness="$RUNNER_TEMP/rax-kvm-software-lapic-wake.out"
-          cargo test --locked --features x86_64-suite --lib "$case_name" -- \
+          cargo test --locked -p rax-vm --features kvm,smir-jit --lib "$case_name" -- \
             --include-ignored --exact --test-threads=1 --nocapture --color never | tee "$witness"
           grep -F -x "test $case_name ... ok" "$witness"
           cargo test --locked -p rax-backend --features kvm --lib \
@@ -166,18 +166,18 @@ jobs:
       - name: Native UART output with userspace interrupt ownership
         run: |
           set -o pipefail
-          case_name=vm::runtime::checkpoint_io::tests::stopped_native_uart_output_uses_the_userspace_irq_controller
+          case_name=runtime::checkpoint_io::tests::stopped_native_uart_output_uses_the_userspace_irq_controller
           witness="$RUNNER_TEMP/rax-kvm-software-uart-irq.out"
-          cargo test --locked --features x86_64-suite --lib "$case_name" -- \
+          cargo test --locked -p rax-vm --features kvm,smir-jit --lib "$case_name" -- \
             --include-ignored --exact --test-threads=1 --nocapture --color never | tee "$witness"
           grep -F -x "test $case_name ... ok" "$witness"
 
       - name: Native UART IRQ4 release after detached restore
         run: |
           set -o pipefail
-          case_name=vm::runtime::checkpoint_io::tests::stopped_native_uart_receive_releases_the_level_after_detached_restore
+          case_name=runtime::checkpoint_io::tests::stopped_native_uart_receive_releases_the_level_after_detached_restore
           witness="$RUNNER_TEMP/rax-kvm-uart-irq4.out"
-          cargo test --locked --features x86_64-suite --lib "$case_name" -- \
+          cargo test --locked -p rax-vm --features kvm,smir-jit --lib "$case_name" -- \
             --include-ignored --exact --test-threads=1 --nocapture --color never | tee "$witness"
           grep -F -x "test $case_name ... ok" "$witness"
 
@@ -188,9 +188,9 @@ jobs:
             i8042::capture_rejects_i8042_irq_lines_that_disagree_with_the_latch \
             i8042::restore_rejects_i8042_irq_disagreement_before_publication \
             stopped_native_i8042_irq12_is_delivered_once_after_detached_restore; do
-            case_name="vm::runtime::checkpoint_io::tests::$test"
+            case_name="runtime::checkpoint_io::tests::$test"
             witness="$RUNNER_TEMP/rax-kvm-${test##*::}.out"
-            cargo test --locked --features x86_64-suite --lib "$case_name" -- \
+            cargo test --locked -p rax-vm --features kvm,smir-jit --lib "$case_name" -- \
               --include-ignored --exact --test-threads=1 --nocapture --color never | tee "$witness"
             grep -F -x "test $case_name ... ok" "$witness"
           done
@@ -204,9 +204,9 @@ jobs:
       - name: Native PC ISO discovery and secondary startup
         run: |
           set -o pipefail
-          case_name=vm::runtime::pc_firmware_tests::native_kvm_el_torito_guest_discovers_and_starts_its_secondary_cpus
+          case_name=runtime::pc_firmware_tests::native_kvm_el_torito_guest_discovers_and_starts_its_secondary_cpus
           witness="$RUNNER_TEMP/rax-kvm-iso-smp.out"
-          cargo test --locked --features x86_64-suite --lib "$case_name" -- \
+          cargo test --locked -p rax-vm --features kvm,smir-jit --lib "$case_name" -- \
             --include-ignored --exact --test-threads=1 --nocapture --color never | tee "$witness"
           grep -F -x "test $case_name ... ok" "$witness"
 
