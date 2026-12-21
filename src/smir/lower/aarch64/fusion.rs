@@ -1,5 +1,7 @@
 //! Exact instruction fusions shared by the native gates and the lowerer.
 
+mod sequences;
+
 use std::collections::HashMap;
 
 use crate::smir::ir::SmirFunction;

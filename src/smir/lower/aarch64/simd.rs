@@ -1,20 +1,8 @@
 //! SIMD / NEON vector lowering
 
-use crate::smir::lower::aarch64::*;
-use std::collections::HashMap;
+mod operations;
 
-use crate::smir::ir::flags::{FlagSet, FlagUpdate};
-use crate::smir::ir::ops::{
-    ArmDpRegShiftKind, OpKind, SmirOp, X86AdxKind, X86BlsKind, X86CountKind,
-};
-use crate::smir::ir::types::{
-    Address, ArchReg, ArmReg, AtomicOp, Avx10FP16Op, BlockId, Condition, ExtendOp, FenceKind,
-    FpPrecision, FpRoundMode, MemWidth, MemoryOrder, OpWidth, ShiftOp, SignExtend, SrcOperand,
-    VLaneOp, VReg, VecElementType, VecPermuteKind, VecReduceOp, VecUnaryOp, VecWidth,
-};
-use crate::smir::ir::{CallTarget, SmirBlock, SmirFunction, Terminator, TrapKind};
-
-use super::{CodeBuffer, LowerError, LowerResult, Relocation, SmirLowerer};
+use super::*;
 
 impl Aarch64Lowerer {
     /// Spill all 32 host V registers into the state struct's V slots. A C

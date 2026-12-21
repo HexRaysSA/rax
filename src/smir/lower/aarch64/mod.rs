@@ -18,75 +18,59 @@ use crate::smir::ir::types::{
 };
 use crate::smir::ir::{CallTarget, SmirBlock, SmirFunction, Terminator, TrapKind};
 
+use rax_smir::abi::aarch64::Aarch64GuestRegs;
+
 use super::{CodeBuffer, LowerError, LowerResult, Relocation, SmirLowerer};
 
-// ---- module tree (auto-split) ----
 mod advanced_simd;
-mod fusion;
-pub(crate) use fusion::{aarch64_fusion, aarch64_fusions_are_private};
-mod arithmetic;
 mod arithmetic_simd;
-pub use arithmetic::*;
 mod atomic;
-pub use atomic::*;
 mod atomic_helpers;
 mod bextr;
-pub use bextr::*;
 mod bit;
-pub use bit::*;
 mod blocks;
 mod branch;
-pub use branch::*;
 mod carry_rotate;
-pub use carry_rotate::*;
 mod comparisons;
-pub(crate) use comparisons::aarch64_cmn_shape_valid;
-mod fence;
-pub use fence::*;
+mod encoding;
 mod fast_tlb;
+mod fence;
 mod flags;
-pub use flags::*;
 mod fp;
-pub use fp::*;
+mod fusion;
 mod insn_fallback;
-pub use insn_fallback::A64FallbackBlock;
+mod integer;
 mod jit;
-pub use jit::*;
 mod lanes;
-pub(crate) use lanes::{aarch64_neon_lane_shape_valid, aarch64_vcmp_shape_valid};
 mod logic;
-pub use logic::*;
 mod memory;
-pub use memory::*;
-mod misc;
-pub use misc::*;
 mod mov;
-pub use mov::*;
 mod ops;
 mod pauth;
+mod require_apx;
+mod require_tbm;
 mod resize;
-pub(crate) use resize::aarch64_resize_shape_valid;
 mod saturating;
 mod scalar_simd;
-pub(crate) use saturating::aarch64_saturating_shape_valid;
-pub(crate) use scalar_simd::integer_scalar_provenance_valid;
-mod require_apx;
-pub use require_apx::*;
-mod require_tbm;
-pub use require_tbm::*;
 mod shift;
-pub use shift::*;
 mod simd;
-pub use simd::*;
 mod state_regs;
 mod sysreg;
-pub use sysreg::*;
-#[cfg(test)]
-mod tests;
 pub mod tso;
-pub use tso::{ResolvedTsoStrategy, TsoPolicy};
 mod vector_extra;
 mod x86_bridge;
+
+#[cfg(test)]
+mod tests;
+
+pub(crate) use comparisons::aarch64_cmn_shape_valid;
+pub(crate) use fusion::{aarch64_fusion, aarch64_fusions_are_private};
+pub use insn_fallback::A64FallbackBlock;
+pub(crate) use lanes::{aarch64_neon_lane_shape_valid, aarch64_vcmp_shape_valid};
+pub(crate) use resize::aarch64_resize_shape_valid;
+pub(crate) use saturating::aarch64_saturating_shape_valid;
+pub(crate) use scalar_simd::integer_scalar_provenance_valid;
+pub use tso::{ResolvedTsoStrategy, TsoPolicy};
 
 const NZCV_N: i64 = 1_i64 << 31;
 const NZCV_Z: i64 = 1_i64 << 30;
@@ -104,24 +88,22 @@ const SYSREG_FPSR: u32 = (3 << 14) | (3 << 11) | (4 << 7) | (4 << 3) | 1;
 /// `*mut Aarch64GuestRegs` state pointer. Native-exit and memory-helper stubs
 /// dereference it. Hybrid regions access guest X28 through its state slot.
 const A64_STATE_REG: u8 = 28;
-/// Byte offsets into the runtime `Aarch64GuestRegs` struct (smir::lower::
-/// runtime), dereferenced via the state pointer in `A64_STATE_REG` by the
-/// native-exit and memory-helper stubs. Kept in sync with that struct's
-/// `*_OFFSET` consts (asserted in the runtime's aarch64 tests). All are
-/// multiples of 8 so they encode as scaled `emit_ldst_unsigned` imm12 offsets.
-const A64_GUEST_SP_OFFSET: u32 = 248;
-const A64_GUEST_PC_OFFSET: u32 = 256;
-const A64_GUEST_NZCV_OFFSET: u32 = 264;
-const A64_GUEST_V_OFFSET: u32 = 288;
-const A64_GUEST_CTX_OFFSET: u32 = 800;
-const A64_GUEST_LOAD_FN_OFFSET: u32 = 808;
-const A64_GUEST_STORE_FN_OFFSET: u32 = 816;
-const A64_GUEST_VEC_LOAD_FN_OFFSET: u32 = 848;
-const A64_GUEST_VEC_STORE_FN_OFFSET: u32 = 856;
-const A64_GUEST_EXIT_FLAGS_OFFSET: u32 = 864;
-const A64_GUEST_X86_APX_ENABLED_OFFSET: u32 = A64_GUEST_EXIT_FLAGS_OFFSET + 8;
-const A64_GUEST_X86_TBM_ENABLED_OFFSET: u32 = A64_GUEST_X86_APX_ENABLED_OFFSET + 8;
-const A64_GUEST_X86_TBM_MODE_VALID_OFFSET: u32 = A64_GUEST_X86_TBM_ENABLED_OFFSET + 8;
+
+// The memory and native-exit stubs address these ABI slots through X28.
+const A64_GUEST_SP_OFFSET: u32 = Aarch64GuestRegs::SP_OFFSET as u32;
+const A64_GUEST_PC_OFFSET: u32 = Aarch64GuestRegs::PC_OFFSET as u32;
+const A64_GUEST_NZCV_OFFSET: u32 = Aarch64GuestRegs::NZCV_OFFSET as u32;
+const A64_GUEST_V_OFFSET: u32 = Aarch64GuestRegs::V_OFFSET as u32;
+const A64_GUEST_CTX_OFFSET: u32 = Aarch64GuestRegs::CTX_OFFSET as u32;
+const A64_GUEST_LOAD_FN_OFFSET: u32 = Aarch64GuestRegs::LOAD_FN_OFFSET as u32;
+const A64_GUEST_STORE_FN_OFFSET: u32 = Aarch64GuestRegs::STORE_FN_OFFSET as u32;
+const A64_GUEST_VEC_LOAD_FN_OFFSET: u32 = Aarch64GuestRegs::VEC_LOAD_FN_OFFSET as u32;
+const A64_GUEST_VEC_STORE_FN_OFFSET: u32 = Aarch64GuestRegs::VEC_STORE_FN_OFFSET as u32;
+const A64_GUEST_EXIT_FLAGS_OFFSET: u32 = Aarch64GuestRegs::EXIT_FLAGS_OFFSET as u32;
+const A64_GUEST_X86_APX_ENABLED_OFFSET: u32 = Aarch64GuestRegs::X86_APX_ENABLED_OFFSET as u32;
+const A64_GUEST_X86_TBM_ENABLED_OFFSET: u32 = Aarch64GuestRegs::X86_TBM_ENABLED_OFFSET as u32;
+const A64_GUEST_X86_TBM_MODE_VALID_OFFSET: u32 = Aarch64GuestRegs::X86_TBM_MODE_VALID_OFFSET as u32;
+
 const A64_EXIT_VALID: i64 = 1 << 0;
 const A64_EXIT_AARCH32_T: i64 = 1 << 1;
 const A64_EXIT_AARCH32_T_VALID: i64 = 1 << 2;

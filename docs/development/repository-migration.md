@@ -437,6 +437,14 @@ instruction bytes without executing them.
 owns an `ExecutableMemory` mapping. Test the allocator separately with
 `cargo test -p rax-smir --features jit executable_memory`.
 
+### AArch64 host lowering
+
+| Former file under `src/smir/lower/aarch64/` | Current location under the same directory |
+|---|---|
+| `arithmetic.rs` | `integer/` groups addition, subtraction, multiplication, division and subword operations |
+| `fp.rs` | Floating-point emission stays in `fp.rs`. Double shifts moved to `integer/double_shift.rs` and fused patterns to `fusion/sequences.rs` |
+| `misc.rs` | `encoding/` holds construction, operands, addresses and condition flags. Operation handlers live under `integer/`, `memory/` and `simd/` |
+
 ### Native admission
 
 Under `src/smir/lower/runtime/`, the admission checks in

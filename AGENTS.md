@@ -340,7 +340,7 @@ the exact guest frontier.
 | x86 SMIR lift | `crates/smir/src/lift/x86_64/{decode,dispatch,scalar,simd}/`, `crates/smir/src/lift/x86_64/apx.rs` | IR ops, interpreter, lowerers, JIT gates |
 | New SMIR operation | `crates/smir/src/ir/ops/kind.rs` | all `OpKind` matches, interpreter ops, optimizer, lowerers |
 | x86-64 host lowering | `src/smir/lower/x86_64/`, `src/smir/lower/x86_64/ops/` | `crates/smir/src/lower/x86_64/`, state, memory, JIT/runtime gate tests |
-| AArch64 host lowering | `src/smir/lower/aarch64/` | `src/smir/lower/runtime/{admission,trampolines}/`, host-specific tests |
+| AArch64 host lowering | `src/smir/lower/aarch64/`, including `encoding/`, `integer/` and `fusion/` | `src/smir/lower/runtime/{admission,trampolines}/`, host-specific tests |
 | AArch64 guest semantics | `crates/isa/arm/model/src/decoder/aarch64/`, `src/isa/arm/aarch64/cpu/` | `crates/smir/src/lift/arm/aarch64/`, ARM and differential tests |
 | AArch32/Thumb semantics | `crates/isa/arm/src/aarch32/`, `crates/isa/arm/model/src/decoder/{aarch32/,thumb.rs}` | `crates/smir/src/lift/arm/{aarch32,thumb}/`, ARM differential tests |
 | RISC-V semantics | `crates/isa/riscv/model/src/`, `crates/isa/riscv/src/cpu/` | `crates/smir/src/lift/riscv/`, lift/differential/JIT tests |

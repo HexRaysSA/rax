@@ -1,0 +1,12 @@
+mod add_subtract;
+mod bit_operations;
+mod conversion;
+mod division;
+mod double_shift;
+mod exchange;
+mod multiply;
+mod rotate;
+mod select;
+mod subword_logic;
+mod subword_shift;
+mod unary;
