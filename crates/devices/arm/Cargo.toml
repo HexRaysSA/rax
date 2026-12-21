@@ -1,6 +1,6 @@
 [package]
 name = "rax-devices-arm"
-description = "Arm GICv3 interrupt controller and checkpoint state"
+description = "Arm GICv3 interrupt controller and Samsung S3C64xx platform devices"
 version = "0.1.0"
 edition.workspace = true
 repository.workspace = true

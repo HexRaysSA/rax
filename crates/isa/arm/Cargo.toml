@@ -13,7 +13,6 @@ test-instrumentation = []
 smir-jit = ["rax-smir/jit", "rax-smir-interpreter/jit"]
 
 [dependencies]
-rax-contracts.workspace = true
 rax-core.workspace = true
 rax-devices-arm.workspace = true
 rax-memory.workspace = true

@@ -9,9 +9,9 @@ routes and callbacks. The root package preserves `rax::devices` imports.
 | Directory | Models |
 |---|---|
 | `interconnect/` | I/O buses, DMA, PCI, VirtIO and shared addresses |
-| `interrupt/` | PIC, local APIC, I/O APIC, PL190 and the [Arm GICv3](../../crates/devices/arm/src/lib.rs) re-export |
+| `interrupt/` | PIC, local APIC, I/O APIC, PL190 and the [Arm GICv3](../../crates/devices/arm/src/gic/) re-export |
 | `peripheral/` | UARTs, audio, Ethernet, firmware configuration, keyboard, USB and display |
-| `soc/` | Board controllers and system control ports |
+| `soc/` | Board controllers, system control ports and the [S3C64xx](../../crates/devices/arm/src/s3c64xx.rs) re-export |
 | `storage/` | Block images, AHCI, floppy, IDE, NVMe and OneNAND |
 | `support/` | Checkpoint codecs, cryptography and asynchronous I/O |
 | `timer/` | Counters, interval timers and real-time clocks |

@@ -4,6 +4,7 @@ pub mod checkpoint_serde;
 pub mod codec;
 pub mod error;
 pub mod guest;
+pub mod scheduling;
 pub mod sync;
 pub mod time;
 pub mod timing;

@@ -13,7 +13,7 @@ compression = ["dep:zstd"]
 
 [dependencies]
 rax-core.workspace = true
-rax-devices.workspace = true
+rax-devices-arm.workspace = true
 rax-memory.workspace = true
 rax-model-hexagon.workspace = true
 serde.workspace = true

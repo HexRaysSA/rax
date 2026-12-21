@@ -5,7 +5,7 @@ pub mod exceptions;
 pub mod mmu;
 mod smir_memory;
 
-pub use rax_devices_arm as gic;
+pub use rax_devices_arm::gic;
 pub use rax_model_arm::aarch64::{
     aarch32_state, exception_return, pauth_execution, pauth_instruction,
 };

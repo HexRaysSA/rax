@@ -68,7 +68,9 @@ The [corpus manifest](../../tests/generated/manifest.toml) lists current command
 | `src/machine/pc/ram.rs` and guest sizing in `src/vm/memory.rs` | `crates/memory/src/{pc,layout}.rs` |
 | `src/vm/snapshot/resources.rs`, `resources/tests.rs` and `stream.rs` | `crates/checkpoint/src/resources/` for bindings, `resources/wire/` for encoding and tests, and `crates/checkpoint/src/stream.rs` for bounded output |
 | `src/vm/memory/checkpoint.rs` and `checkpoint_s3c_tests.rs` | `crates/checkpoint/src/{lib,s3c_tests}.rs` |
-| `src/isa/arm/aarch64/gic.rs` and `gic/` | `crates/devices/arm/src/` via `crates/devices/src/interrupt/gic/`. Both the Arm and device imports remain available |
+| `crates/contracts/src/scheduling.rs` | `crates/core/src/scheduling.rs` with the original `rax_contracts` exports |
+| `crates/devices/src/soc/s3c64xx.rs` | `crates/devices/arm/src/s3c64xx.rs` |
+| `src/isa/arm/aarch64/gic.rs` and `gic/` | `crates/devices/arm/src/gic/` via `crates/devices/src/interrupt/gic/`. Both the Arm and device imports remain available |
 | `src/devices/` | `crates/devices/src/<group>/` by [device category](../architecture/devices.md). Models with children use `<model>/mod.rs`. The original module re-exports the existing names. |
 | `src/isa/riscv/memory/atomic.rs` and memory result types | `crates/memory/src/riscv/` |
 | `src/vm/timing.rs`, `src/vm/timing/` | `crates/core/src/timing/` with tests under each owning module |

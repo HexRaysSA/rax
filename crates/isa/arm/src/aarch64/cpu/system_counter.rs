@@ -1,6 +1,6 @@
 //! Fixed-frequency system-counter binding retained by the target VM.
 use super::{AArch64Cpu, ArmError};
-use rax_contracts::ClockIdle;
+use rax_core::scheduling::ClockIdle;
 use rax_core::timing::{CLOCK_EPOCH_QUANTA, ClockMode, RETIREMENT_FREQUENCY_HZ, TimingContext};
 use rax_model_arm::common::sysreg::Aarch64SysRegEncoding;
 use std::sync::Arc;

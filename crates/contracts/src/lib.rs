@@ -12,7 +12,6 @@ pub mod exit;
 mod memory;
 mod power;
 pub mod retirement;
-mod scheduling;
 mod vcpu;
 mod vm;
 
@@ -24,7 +23,7 @@ pub use debugger::DebuggerControls;
 pub use exit::VcpuExit;
 pub use memory::{MemAccess, MemRecord};
 pub use power::CpuPowerRequest;
+pub use rax_core::scheduling::{ClockIdle, DEFAULT_HOST_SLICE};
 pub use retirement::{DEFAULT_RETIREMENT_QUANTUM, RetirementRun, RetirementStop};
-pub use scheduling::{ClockIdle, DEFAULT_HOST_SLICE};
 pub use vcpu::VCpu;
 pub use vm::Vm;

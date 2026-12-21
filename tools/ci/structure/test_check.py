@@ -2,7 +2,7 @@
 
 import unittest
 
-from check import GENERATED, source_errors, workspace_errors
+from check import GENERATED, device_dependency_paths, source_errors, workspace_errors
 
 
 def file_stats(*, lines=10, size=100, overrides=0, fragment=False):
@@ -98,6 +98,47 @@ class WorkspaceTests(unittest.TestCase):
         self.assertEqual(len(errors), 2)
         self.assertIn("rax-smir -> rax-model-arm -> rax-devices", errors[0])
         self.assertIn("rax-model-arm -> rax-devices", errors[1])
+
+    def test_checkpoint_cannot_pull_platform_buses_into_cpu_execution(self):
+        packages = [
+            {
+                "name": "rax-smir-interpreter",
+                "dependencies": [{"name": "rax-isa-hexagon", "optional": True}],
+            },
+            {
+                "name": "rax-isa-hexagon",
+                "dependencies": [{"name": "rax-checkpoint"}],
+            },
+            {
+                "name": "rax-checkpoint",
+                "dependencies": [{"name": "rax-devices-arm"}],
+            },
+        ]
+        self.assertEqual(list(device_dependency_paths(packages)), [])
+
+        packages[-1]["dependencies"].append({"name": "rax-devices"})
+        self.assertCountEqual(
+            device_dependency_paths(packages),
+            [
+                "rax-smir-interpreter -> rax-isa-hexagon -> rax-checkpoint -> rax-devices",
+                "rax-isa-hexagon -> rax-checkpoint -> rax-devices",
+                "rax-checkpoint -> rax-devices",
+            ],
+        )
+
+    def test_only_hexagon_can_reach_device_types_through_vcpu(self):
+        packages = [
+            {"name": "rax-isa-hexagon", "dependencies": [{"name": "rax-contracts"}]},
+            {"name": "rax-isa-arm", "dependencies": [{"name": "rax-contracts"}]},
+            {"name": "rax-contracts", "dependencies": [{"name": "rax-devices"}]},
+        ]
+        self.assertEqual(
+            list(device_dependency_paths(packages)),
+            ["rax-isa-arm -> rax-contracts -> rax-devices"],
+        )
+
+        packages[0]["dependencies"].append({"name": "rax-devices"})
+        self.assertIn("rax-isa-hexagon -> rax-devices", device_dependency_paths(packages))
 
     def test_personalities_can_share_core_but_cannot_import_each_other(self):
         packages = self.metadata["packages"]

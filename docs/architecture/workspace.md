@@ -60,9 +60,11 @@ for Zstandard framing and bounded decompression. Run
 and bus callbacks. It uses `rax-core` for clocks and synchronization and
 `rax-memory` for fallback RAM transactions. The machine and VM depend on
 these models and own their wiring and checkpoint coordination. The shared
-[GICv3 controller](../../crates/devices/arm/src/lib.rs) lives in
+[GICv3 controller](../../crates/devices/arm/src/gic/) lives in
 `rax-devices-arm` so Arm execution can use its CPU interface independently
-of the platform buses. `rax-devices` re-exports it as `interrupt::gic`.
+of the platform buses. Checkpoints use this controller and the
+[S3C64xx UART](../../crates/devices/arm/src/s3c64xx.rs) directly.
+`rax-devices` preserves the `interrupt::gic` and `soc::s3c64xx` imports.
 
 The [x86-64 model](../../crates/isa/x86_64/model/src/lib.rs) evaluates
 register and descriptor operations for both direct execution and SMIR.
@@ -120,8 +122,14 @@ The [Hexagon model](../../crates/isa/hexagon/model/src/lib.rs) supplies packet
 rules, instruction decoding, floating point, HVX helpers, clocks and the
 Monitor and HVM state used by both execution paths. The model depends on the
 [Hexagon timers and interrupt controller](../../crates/devices/hexagon/src/lib.rs)
-directly. CI checks the SMIR and guest model dependency graphs for paths to
-the general device library, including optional dependencies.
+directly. CI checks SMIR, its interpreter, guest models, ISA cores and
+checkpoint handling for paths to the general device library, including
+optional dependencies. One existing path remains. The Hexagon CPU implements
+`VCpu` directly, so `rax-isa-hexagon` reaches `rax-devices` through the concrete
+devices in `rax-contracts` trait signatures and its `rax-config` dependency.
+The check skips the `rax-isa-hexagon` import of `rax-contracts`.
+Arm uses [idle and scheduling types](../../crates/core/src/scheduling.rs)
+from `rax-core` without importing the VM traits.
 
 The [Hexagon CPU](../../crates/isa/hexagon/src/cpu/) and
 [direct instruction handlers](../../crates/isa/hexagon/src/semantics/) live

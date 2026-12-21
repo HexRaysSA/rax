@@ -239,7 +239,7 @@ and callers before changing an interface.
 | `crates/checkpoint/src/` | Source-bound media capture, checkpoint resources, bounded compression and stopped VM publication scopes for RAM, reservations, controllers, clocks and shared Hexagon cores |
 | `crates/config/src/` | Machine selectors, saved configuration and storage image identities |
 | `crates/contracts/src/` | `Vm` and `VCpu` traits, board commands, vCPU exits, backend checkpoint exclusion and records, memory records, power requests and retirement accounting |
-| `crates/core/src/` | Shared errors, wire codec, synchronization, host time and guest clocks |
+| `crates/core/src/` | Shared errors, wire codec, synchronization, scheduling, host time and guest clocks |
 | `crates/state/src/` | CPU snapshots, emulator state, register files by guest family, Arm system registers and pointer authentication state |
 | `crates/memory/src/` | Guest capacity, PC RAM layout, atomic RAM, code pages, reservations, Windows backing allocation, MMIO and RISC-V memory operations |
 | `src/cli/`, `src/config/` | CLI parsing, file/runtime configuration, validation |
@@ -251,7 +251,7 @@ and callers before changing an interface.
 | `src/backend/hvf/` | macOS Hypervisor.framework backends |
 | `src/machine/` | Board selection, boot, address maps, and device wiring |
 | `crates/devices/src/` | Device models, buses, MMIO, PIO, DMA, and interrupt controllers |
-| `crates/devices/arm/src/` | Arm GICv3 distributor, redistributor, CPU interface and checkpoints |
+| `crates/devices/arm/src/` | Arm GICv3 distributor, redistributor, CPU interface, checkpoints and Samsung S3C64xx devices |
 | `crates/devices/hexagon/src/` | Hexagon Comet timer, interrupt controller, timers and MMIO constants |
 | `crates/isa/x86_64/model/src/` | Shared flags, APIC identity, read-only page walks, system and far transfer rules, SIMD estimates, packed strings and crypto operations |
 | `crates/isa/x86_64/src/decode/` | Prefix decoding, instruction context, LOCK validation and instruction metadata |

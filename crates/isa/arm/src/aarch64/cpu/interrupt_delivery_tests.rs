@@ -87,7 +87,7 @@ fn hcr_virtual_interrupts_respect_route_level_security_and_independent_masks() {
 
 #[test]
 fn hcr_virtual_interrupts_wake_wfi_even_when_masked() {
-    use rax_contracts::ClockIdle;
+    use rax_core::scheduling::ClockIdle;
     use rax_core::timing::{ClockMode, TimingContext};
     use std::sync::Arc;
 
@@ -259,7 +259,7 @@ fn hcr_virtual_serror_routing_mask_and_priority_preserve_pending_state() {
 #[test]
 fn hcr_virtual_serror_wakes_wfi_while_masked_and_vectors_after_unmasking() {
     use crate::aarch64::hcr;
-    use rax_contracts::ClockIdle;
+    use rax_core::scheduling::ClockIdle;
     use rax_core::timing::{ClockMode, TimingContext};
     use std::sync::Arc;
 

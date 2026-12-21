@@ -541,7 +541,7 @@ name = "rax-checkpoint"
 version = "0.1.0"
 dependencies = [
  "rax-core",
- "rax-devices",
+ "rax-devices-arm",
  "rax-memory",
  "rax-model-hexagon",
  "serde",
@@ -631,7 +631,6 @@ dependencies = [
 name = "rax-isa-arm"
 version = "0.1.0"
 dependencies = [
- "rax-contracts",
  "rax-core",
  "rax-devices-arm",
  "rax-memory",

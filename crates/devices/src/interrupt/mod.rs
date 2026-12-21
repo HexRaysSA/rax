@@ -1,4 +1,4 @@
-pub use rax_devices_arm as gic;
+pub use rax_devices_arm::gic;
 
 pub mod ioapic;
 pub mod lapic;
