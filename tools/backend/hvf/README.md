@@ -611,6 +611,10 @@ changes and the complete checkpoint representation remain separate requirements.
 
 ## Native Apple Silicon consumers
 
+The backend lives in [src/backend/hvf/aarch64](../../../src/backend/hvf/aarch64/).
+Portable tests read checkpoint records under `context/` and exercise PSCI
+transitions under `power/` without linking Hypervisor.framework.
+
 The maintained state and scalar-input probes execute the public RAX backend
 and vCPU interfaces in signed native consumers:
 

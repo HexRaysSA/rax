@@ -3,7 +3,7 @@
 //! Availability is checked when complete checkpointing is requested. Loading
 //! the existing native backend on an older host does not import newer symbols.
 
-use super::super::arm64_bindings::{HV_SUCCESS, hv_error_string, hv_return_t, hv_vcpu_t};
+use super::bindings::{HV_SUCCESS, hv_error_string, hv_return_t, hv_vcpu_t};
 use crate::error::{Error, Result};
 use std::ffi::{CStr, c_void};
 use std::sync::OnceLock;

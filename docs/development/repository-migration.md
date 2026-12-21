@@ -323,6 +323,14 @@ Run `cargo test -p rax-isa-x86_64` for direct execution and add
 `--features smir-jit,debug` for JIT and debugger coverage. The public
 `rax::isa::x86_64::instruction_metadata` path remains available.
 
+## Apple Silicon HVF
+
+`src/backend/hvf/arm64.rs` moved to `src/backend/hvf/aarch64/mod.rs`.
+Sibling `arm64_*.rs` files moved beside it without the prefix. The portable
+checkpoint format, legacy decoder and pending output live in `context/`.
+PSCI power state and its tests live in `power/`. Both remain available on
+hosts without HVF. The Rust path `rax::backend::hvf::arm64` remains an alias.
+
 ## x86-64 CPU
 
 Paths below are relative to `crates/isa/x86_64/src/`. The public CPU type remains

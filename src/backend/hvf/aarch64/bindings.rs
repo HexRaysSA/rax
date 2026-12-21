@@ -11,8 +11,8 @@
 
 use std::ffi::c_void;
 
-// Re-use common types from the x86 bindings
-pub use super::bindings::{
+// Both host architectures use the same return codes and memory flags.
+pub use super::super::bindings::{
     HV_BAD_ARGUMENT, HV_BUSY, HV_DENIED, HV_ERROR, HV_MEMORY_EXEC, HV_MEMORY_READ, HV_MEMORY_WRITE,
     HV_NO_DEVICE, HV_NO_RESOURCES, HV_SUCCESS, HV_UNSUPPORTED, hv_error_string, hv_gpaddr_t,
     hv_memory_flags_t, hv_return_t,

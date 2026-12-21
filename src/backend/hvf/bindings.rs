@@ -1,7 +1,7 @@
 //! Intel FFI bindings for Apple's Hypervisor.framework.
 //!
 //! Intel VMX entry points are compiled only for x86_64 macOS targets. The Arm64
-//! backend owns its separate function signatures in arm64_bindings.rs. Shared
+//! backend owns its separate function signatures in aarch64/bindings.rs. Shared
 //! return codes and mapping flags have the same values in both SDK contracts.
 //!
 //! Reference: https://developer.apple.com/documentation/hypervisor

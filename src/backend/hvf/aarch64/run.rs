@@ -1,5 +1,5 @@
 //! ARM64 native entry with one call-local deadline and explicit host yields.
-use super::super::arm64_bindings::{
+use super::bindings::{
     EC_DATA_ABORT_CURR, EC_DATA_ABORT_LOWER, EC_HVC64, EC_INST_ABORT_CURR, EC_INST_ABORT_LOWER,
     EC_MSR_MRS, EC_SMC64, EC_SVC64, EC_WFI_WFE, HV_GIC_INT_EL1_VIRTUAL_TIMER,
     HV_GIC_REDISTRIBUTOR_REG_GICR_ISPENDR0, HV_REG_PC, HV_SUCCESS, hv_error_string,

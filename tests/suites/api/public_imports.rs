@@ -6,6 +6,16 @@ fn same_type<Legacy: ?Sized + 'static, Canonical: ?Sized + 'static>() {
     assert_eq!(TypeId::of::<Legacy>(), TypeId::of::<Canonical>());
 }
 
+#[cfg(all(feature = "hvf", target_os = "macos", target_arch = "aarch64"))]
+#[test]
+fn apple_silicon_backend_preserves_arm64_imports() {
+    use rax::backend::hvf::{aarch64, arm64};
+
+    same_type::<arm64::HvfArm64Backend, aarch64::HvfArm64Backend>();
+    same_type::<arm64::HvfArm64Vm, aarch64::HvfArm64Vm>();
+    same_type::<arm64::HvfArm64Vcpu, aarch64::HvfArm64Vcpu>();
+}
+
 #[test]
 fn aarch64_user_traps_keep_their_exception_classes() {
     use rax::backend::emulator::aarch64;

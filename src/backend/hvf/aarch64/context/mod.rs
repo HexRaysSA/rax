@@ -3,10 +3,8 @@
 use crate::error::{Error, Result};
 use crate::vm::vcpu::{Aarch64CpuState, CpuState};
 use serde::{Deserialize, Serialize};
-#[path = "arm64_context_legacy.rs"]
 mod legacy;
 #[cfg(test)]
-#[path = "arm64_context_format_tests.rs"]
 mod tests;
 const TAG: &[u8; 8] = b"RAXHVA06";
 const LIMIT: usize = 128 * 1024;
@@ -81,7 +79,6 @@ pub(crate) struct PendingRead {
     /// Absolute post-load PC; None preserves a V4 already-retired read.
     pub retire_pc: Option<u64>,
 }
-#[path = "arm64_output.rs"]
 mod output;
 pub(crate) use output::{PendingWrite, Retirement};
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]

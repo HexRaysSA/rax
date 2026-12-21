@@ -23,30 +23,21 @@ use crate::vm::vcpu::{
     Aarch64CpuState, Aarch64Registers, Aarch64SystemRegisters, CpuState, VCpu, VcpuExit,
 };
 
-use super::arm64_bindings::*;
 use super::{Backend, Vm};
+use bindings::*;
 
-#[path = "arm64_checkpoint.rs"]
+mod bindings;
 mod checkpoint;
-#[path = "arm64_checkpoint_api.rs"]
 mod checkpoint_api;
-#[path = "arm64_psci.rs"]
+mod mmio;
 mod psci;
-#[path = "arm64_restore.rs"]
 mod restore;
-#[path = "arm64_run.rs"]
 mod run;
-#[path = "arm64_slice.rs"]
 mod slice;
-#[path = "arm64_stack.rs"]
 mod stack;
-#[path = "arm64_state.rs"]
 mod state;
-#[path = "arm64_vm_checkpoint.rs"]
 mod vm_checkpoint;
-#[path = "arm64_vtimer_clock.rs"]
 mod vtimer_clock;
-#[path = "arm64_worker.rs"]
 mod worker;
 pub use worker::HvfArm64Vcpu;
 
@@ -606,7 +597,7 @@ impl Drop for NativeVmLifetime {
     }
 }
 
-use super::arm64_mmio::PendingMmioRead;
+use self::mmio::PendingMmioRead;
 
 /// Native state used only by its creating worker thread.
 struct HvfArm64Core {

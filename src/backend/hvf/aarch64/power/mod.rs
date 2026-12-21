@@ -229,5 +229,4 @@ impl Power {
 }
 
 #[cfg(test)]
-#[path = "arm64_power_tests.rs"]
 mod tests;

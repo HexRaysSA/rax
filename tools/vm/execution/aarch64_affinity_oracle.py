@@ -58,7 +58,7 @@ def main():
         'crates/isa/arm/src/aarch64/cpu/identity.rs',
         'crates/isa/arm/src/aarch64/cpu/state.rs',
         'crates/backend/emulator/src/arm/aarch64/mod.rs',
-        'src/backend/hvf/arm64.rs',
+        'src/backend/hvf/aarch64/mod.rs',
         'tests/suites/backend/aarch64_affinity.rs',
         'tools/vm/execution/aarch64_affinity_guest.rs',
         'tools/vm/execution/aarch64_affinity_oracle.py',

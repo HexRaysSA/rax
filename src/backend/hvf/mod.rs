@@ -13,7 +13,6 @@
 mod apic_identity;
 #[cfg(target_arch = "x86_64")]
 mod apic_identity_native;
-mod arm64_mmio;
 mod bindings;
 #[cfg(target_arch = "x86_64")]
 mod controls;
@@ -90,13 +89,13 @@ mod xsetbv;
 
 // ARM64 HVF backend (Apple Silicon only)
 #[cfg(all(target_os = "macos", target_arch = "aarch64"))]
-pub mod arm64;
+pub mod aarch64;
 #[cfg(all(target_os = "macos", target_arch = "aarch64"))]
-mod arm64_bindings;
+pub use aarch64 as arm64;
 
 // Re-export ARM64 backend types on Apple Silicon
 #[cfg(all(target_os = "macos", target_arch = "aarch64"))]
-pub use arm64::{HvfArm64Backend, HvfArm64Vcpu, HvfArm64Vm};
+pub use aarch64::{HvfArm64Backend, HvfArm64Vcpu, HvfArm64Vm};
 
 #[cfg(target_arch = "x86_64")]
 use std::any::Any;

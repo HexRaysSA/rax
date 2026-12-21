@@ -1,5 +1,5 @@
 //! AArch64 load completion policy: complete data, width and sign handling.
-#[path = "../../../src/backend/hvf/arm64_mmio.rs"]
+#[path = "../../../src/backend/hvf/aarch64/mmio.rs"]
 mod policy;
 use policy::PendingMmioRead;
 
@@ -278,5 +278,5 @@ fn pc_error_after_mutation_retries_without_double_advance() {
     partial_writeback_failure(31, true)
 }
 
-#[path = "../../../src/backend/hvf/arm64_output.rs"]
+#[path = "../../../src/backend/hvf/aarch64/context/output.rs"]
 mod output;

@@ -6,9 +6,9 @@ pub mod emulator;
 
 // The native producer's binary format remains readable without a native SDK.
 // Actual hardware capture and publication stay in the macOS backend.
-#[path = "hvf/arm64_context_format.rs"]
+#[path = "hvf/aarch64/context/mod.rs"]
 pub(crate) mod arm64_hvf_context;
-#[path = "hvf/arm64_power.rs"]
+#[path = "hvf/aarch64/power/mod.rs"]
 pub(crate) mod arm64_hvf_power;
 
 #[path = "hvf/intel_context_format.rs"]

@@ -404,10 +404,13 @@ fn missing_private_register_cannot_pass_target_profile_admission() {
 fn v4_reads_preserve_the_saved_frontier_and_migrate_to_current_version_without_a_second_retirement()
 {
     for bytes in [
-        include_bytes!("../../../tests/fixtures/backend/hvf_arm64_mmio/v4/read.rxcpu").as_slice(),
-        include_bytes!("../../../tests/fixtures/backend/hvf_arm64_mmio/v4/reply.rxcpu").as_slice(),
-        include_bytes!("../../../tests/fixtures/backend/hvf_arm64_mmio/v4/error.rxcpu").as_slice(),
-        include_bytes!("../../../tests/fixtures/backend/hvf_arm64_mmio/v4/terminal.rxcpu")
+        include_bytes!("../../../../../tests/fixtures/backend/hvf_arm64_mmio/v4/read.rxcpu")
+            .as_slice(),
+        include_bytes!("../../../../../tests/fixtures/backend/hvf_arm64_mmio/v4/reply.rxcpu")
+            .as_slice(),
+        include_bytes!("../../../../../tests/fixtures/backend/hvf_arm64_mmio/v4/error.rxcpu")
+            .as_slice(),
+        include_bytes!("../../../../../tests/fixtures/backend/hvf_arm64_mmio/v4/terminal.rxcpu")
             .as_slice(),
     ] {
         assert_eq!(&bytes[..8], b"RAXHVA04");
@@ -459,28 +462,32 @@ fn deferred_read_frontiers_cover_pre_reply_and_partial_pc_writeback_including_wr
 fn v5_wire_records_preserve_deferred_reads_and_historical_store_frontiers() {
     for (bytes, write, deferred) in [
         (
-            include_bytes!("../../../tests/fixtures/backend/hvf_arm64_mmio/v5/output.rxcpu")
+            include_bytes!("../../../../../tests/fixtures/backend/hvf_arm64_mmio/v5/output.rxcpu")
                 .as_slice(),
             true,
             false,
         ),
         (
             include_bytes!(
-                "../../../tests/fixtures/backend/hvf_arm64_mmio/v5/terminal-output.rxcpu"
+                "../../../../../tests/fixtures/backend/hvf_arm64_mmio/v5/terminal-output.rxcpu"
             )
             .as_slice(),
             true,
             false,
         ),
         (
-            include_bytes!("../../../tests/fixtures/backend/hvf_arm64_mmio/v5/deferred-read.rxcpu")
-                .as_slice(),
+            include_bytes!(
+                "../../../../../tests/fixtures/backend/hvf_arm64_mmio/v5/deferred-read.rxcpu"
+            )
+            .as_slice(),
             false,
             true,
         ),
         (
-            include_bytes!("../../../tests/fixtures/backend/hvf_arm64_mmio/v5/legacy-read.rxcpu")
-                .as_slice(),
+            include_bytes!(
+                "../../../../../tests/fixtures/backend/hvf_arm64_mmio/v5/legacy-read.rxcpu"
+            )
+            .as_slice(),
             false,
             false,
         ),
@@ -550,7 +557,8 @@ fn deferred_output_records_check_acknowledgement_and_partial_pc_frontiers() {
 
 #[test]
 fn v4_output_record_keeps_the_already_retired_pc() {
-    let bytes = include_bytes!("../../../tests/fixtures/backend/hvf_arm64_mmio/v4/output.rxcpu");
+    let bytes =
+        include_bytes!("../../../../../tests/fixtures/backend/hvf_arm64_mmio/v4/output.rxcpu");
     let context = Context::decode(bytes).unwrap();
     assert_eq!(context.public.regs.pc, 0x40001234);
     let output = context.pending_write.as_ref().unwrap();

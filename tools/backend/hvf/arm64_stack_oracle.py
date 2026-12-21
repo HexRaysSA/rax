@@ -58,9 +58,9 @@ def main():
     out = a.work_dir.resolve()
     out.mkdir(parents=True, exist_ok=True)
     names = [
-        'src/backend/hvf/arm64.rs',
-        'src/backend/hvf/arm64_state.rs',
-        'src/backend/hvf/arm64_stack.rs',
+        'src/backend/hvf/aarch64/mod.rs',
+        'src/backend/hvf/aarch64/state.rs',
+        'src/backend/hvf/aarch64/stack.rs',
         'tests/suites/backend/hvf_arm64_state.rs',
         'tools/backend/hvf/arm64_stack_guest.rs',
         'tools/backend/hvf/arm64_stack_oracle.py',
