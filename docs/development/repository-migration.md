@@ -132,9 +132,11 @@ The Cortex-M CPU moved from `src/isa/arm/cortex_m/` to
 `cpu/`, NVIC checkpoints under `nvic/` and instruction tests under
 `exec/tests.rs` and `exec/alu/tests.rs`.
 
-The VFP register file, FPSCR and rounding modes moved from
-`src/isa/arm/aarch32/vfp.rs` to `crates/isa/arm/src/aarch32/vfp.rs`.
-The original module exports these types alongside the execution helpers.
+The AArch32 VFP implementation moved from `src/isa/arm/aarch32/vfp.rs`
+and its sibling `vfp/` directory to `crates/isa/arm/src/aarch32/vfp/`.
+The former crate file `vfp.rs` is now `vfp/state.rs`. Integer NEON helpers
+live in `vfp/neon.rs`, with register and arithmetic tests in `vfp/tests.rs`.
+The original Rust module re-exports the complete VFP interface.
 Run `cargo test --locked -p rax-isa-arm` for the standalone CPU tests.
 
 ## RISC-V

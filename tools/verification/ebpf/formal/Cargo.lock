@@ -702,6 +702,8 @@ version = "0.1.0"
 dependencies = [
  "rax-core",
  "rax-model-arm",
+ "rax-smir",
+ "rax-smir-interpreter",
  "rax-state",
  "serde",
 ]

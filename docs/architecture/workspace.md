@@ -85,7 +85,9 @@ and SMIR both use these definitions. The root enables the model's `cli`
 feature for argument parsing. The model alone builds without Clap.
 
 [Arm execution](../../crates/isa/arm/src/lib.rs) separates the Cortex-M
-processor and exception controller from AArch32 VFP register state.
+processor and exception controller from [AArch32 VFP execution](../../crates/isa/arm/src/aarch32/vfp/).
+The VFP operations use the SMIR rounding modes and shared interpreter
+arithmetic directly. The Arm model remains independent of both crates.
 The root package supplies the board adapter and the A-profile execution
 loops. Both use the same register types as the Arm crate.
 

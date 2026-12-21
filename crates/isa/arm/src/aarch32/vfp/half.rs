@@ -1,6 +1,6 @@
 //! Exact binary16 data processing, distinct from AHP precision conversions.
 use super::{Fpscr, RoundingMode};
-use crate::smir::interpret::{ArmFpOperation, SmirInterpreter};
+use rax_smir_interpreter::interpret::{ArmFpOperation, SmirInterpreter};
 fn accumulate(bits: u16, status: u32, fpscr: &mut Fpscr) -> u16 {
     *fpscr = Fpscr::from_bits(fpscr.bits() | status);
     bits

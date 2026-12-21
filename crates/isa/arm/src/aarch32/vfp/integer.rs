@@ -1,7 +1,7 @@
 //! VFP integer/fixed conversions with guest controls and cumulative status.
 use super::{Fpscr, RoundingMode};
-use crate::smir::interpret::SmirInterpreter;
-use crate::smir::ir::types::FpRoundMode;
+use rax_smir::ir::types::FpRoundMode;
+use rax_smir_interpreter::interpret::SmirInterpreter;
 
 pub(super) fn mode(mode: RoundingMode) -> FpRoundMode {
     match mode {

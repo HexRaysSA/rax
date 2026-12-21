@@ -1,6 +1,6 @@
 //! Scalar number selection and comparisons use architectural NaN/FZ rules.
 use super::Fpscr;
-use crate::smir::interpret::SmirInterpreter;
+use rax_smir_interpreter::interpret::SmirInterpreter;
 
 /// Execute binary32 VMAXNM.
 pub fn vmaxnm_f32(a: f32, b: f32, fpscr: &mut Fpscr) -> f32 {

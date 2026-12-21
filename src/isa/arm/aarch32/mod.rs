@@ -8,9 +8,9 @@ pub mod jazelle;
 pub mod mmu_v5;
 pub mod mmu_v6;
 pub mod tcm;
-pub mod vfp;
 pub mod xscale;
 
+pub use rax_isa_arm::aarch32::vfp;
 pub use rax_model_arm::aarch32::profile;
 
 pub(crate) mod checkpoint;

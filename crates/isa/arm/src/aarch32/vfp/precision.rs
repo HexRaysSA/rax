@@ -1,6 +1,6 @@
 //! VFP binary32/binary64 precision changes with guest FPSCR semantics.
 use super::Fpscr;
-use crate::smir::interpret::SmirInterpreter;
+use rax_smir_interpreter::interpret::SmirInterpreter;
 
 /// Convert single to double using the default FPSCR controls. Call the
 /// controlled variant when cumulative exceptions and guest controls matter.

@@ -1,6 +1,6 @@
 //! Binary16/binary32 estimate operations and A32 nonfused refinement steps.
 use super::Fpscr;
-use crate::smir::interpret::SmirInterpreter;
+use rax_smir_interpreter::interpret::SmirInterpreter;
 fn estimate(value: f32, sqrt: bool, fpscr: &mut Fpscr) -> f32 {
     let (bits, status) =
         SmirInterpreter::arm_eval_recip_estimate(value.to_bits(), sqrt, fpscr.bits());

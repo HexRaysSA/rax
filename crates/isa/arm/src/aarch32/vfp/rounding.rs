@@ -1,7 +1,7 @@
 //! Integral floating-point rounding without modifying host FP control or flags.
 use super::integer::mode;
 use super::{Fpscr, RoundingMode};
-use crate::smir::interpret::SmirInterpreter;
+use rax_smir_interpreter::interpret::SmirInterpreter;
 /// Round binary32 using the explicit guest rounding mode and exception policy.
 pub fn vrint_f32(value: f32, rounding: RoundingMode, exact: bool, fpscr: &mut Fpscr) -> f32 {
     let (result, status) = SmirInterpreter::arm_eval_round_integral(

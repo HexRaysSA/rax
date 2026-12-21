@@ -1,6 +1,6 @@
 //! Half precision conversion has a distinct AHP/FZ16 policy from data processing.
 use super::Fpscr;
-use crate::smir::interpret::SmirInterpreter;
+use rax_smir_interpreter::interpret::SmirInterpreter;
 /// Widen an IEEE binary16 encoding without NaN processing or FPSCR effects.
 /// Use the controlled variant for architectural FPConvert behavior.
 pub fn vcvt_f32_f16_bits(bits: u16) -> f32 {

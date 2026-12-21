@@ -3,7 +3,7 @@ use super::arithmetic::{
     ResultSign, accumulate_f32, accumulate_f64, arithmetic_f32, arithmetic_f64,
 };
 use super::{Fpscr, vadd_f16_bits, vmul_f16_bits, vmul_f32, vmul_f64, vneg_f32, vneg_f64};
-use crate::smir::interpret::ArmFpOperation;
+use rax_smir_interpreter::interpret::ArmFpOperation;
 
 /// Execute single-precision multiply-accumulate.
 pub fn vmla_f32(acc: f32, a: f32, b: f32, fpscr: &mut Fpscr) -> f32 {

@@ -255,7 +255,7 @@ and callers before changing an interface.
 | `crates/isa/x86_64/src/decode/` | Prefix decoding, instruction context, LOCK validation and instruction metadata |
 | `src/isa/x86_64/` | Effective addresses, instruction dispatch, CPU execution and memory |
 | `crates/isa/arm/model/src/` | Arm profiles, memory contracts, decoding, AArch32 arithmetic and coprocessor state, PSTATE and pointer authentication planning |
-| `crates/isa/arm/src/` | Cortex-M CPU execution, exception handling and interrupt controllers, AArch32 VFP register state |
+| `crates/isa/arm/src/` | Cortex-M CPU execution, exception handling and interrupt controllers, AArch32 VFP state and arithmetic, NEON integer helpers |
 | `src/isa/arm/` | AArch64 and AArch32/Thumb execution, Cortex-M compatibility exports |
 | `crates/isa/riscv/model/src/` | RISC-V decoding, memory, scalar and vector operations, crypto and CSR definitions |
 | `crates/isa/riscv/src/cpu/` | RISC-V hart state, execution, translation and JIT integration |
@@ -337,7 +337,7 @@ the exact guest frontier.
 | x86-64 host lowering | `src/smir/lower/x86_64/`, `src/smir/lower/x86_64/ops/` | `crates/smir/src/lower/x86_64/`, state, memory, JIT/runtime gate tests |
 | AArch64 host lowering | `src/smir/lower/aarch64/` | `src/smir/lower/runtime/trampolines/`, host-specific tests |
 | AArch64 guest semantics | `crates/isa/arm/model/src/decoder/aarch64/`, `src/isa/arm/aarch64/cpu/` | `crates/smir/src/lift/arm/aarch64/`, ARM and differential tests |
-| AArch32/Thumb semantics | `src/isa/arm/aarch32/`, `crates/isa/arm/model/src/decoder/{aarch32/,thumb.rs}` | `crates/smir/src/lift/arm/{aarch32,thumb}/`, ARM differential tests |
+| AArch32/Thumb semantics | `src/isa/arm/aarch32/`, `crates/isa/arm/src/aarch32/vfp/`, `crates/isa/arm/model/src/decoder/{aarch32/,thumb.rs}` | `crates/smir/src/lift/arm/{aarch32,thumb}/`, ARM differential tests |
 | RISC-V semantics | `crates/isa/riscv/model/src/`, `crates/isa/riscv/src/cpu/` | `crates/smir/src/lift/riscv/`, lift/differential/JIT tests |
 | Hexagon semantics | `crates/isa/hexagon/src/semantics/`, `crates/isa/hexagon/model/src/`, `crates/isa/hexagon/src/cpu/` | `crates/smir/src/lift/hexagon/`, packet/HVX differential tests |
 | eBPF / Solana SBPF semantics | `crates/isa/ebpf/`, `crates/isa/ebpf/src/memory/` | `crates/smir/src/lift/ebpf/`, `tests/suites/smir/lift/ebpf.rs`, `tests/suites/differential/ebpf/main.rs` |

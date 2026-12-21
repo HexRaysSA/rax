@@ -1,6 +1,6 @@
 //! Half-to-integer data conversion: exact rounding, FZ16 and cumulative flags.
 use super::{Fpscr, RoundingMode};
-use crate::smir::interpret::SmirInterpreter;
+use rax_smir_interpreter::interpret::SmirInterpreter;
 fn convert(raw: u16, signed: bool, bits: u32, rounding: RoundingMode, fpscr: &mut Fpscr) -> u32 {
     let (result, status) = SmirInterpreter::arm_eval_half_to_integer(
         raw,

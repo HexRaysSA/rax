@@ -1,6 +1,6 @@
 //! Scalar fused arithmetic: operand negation precedes one final rounding.
 use super::Fpscr;
-use crate::smir::interpret::SmirInterpreter;
+use rax_smir_interpreter::interpret::SmirInterpreter;
 
 /// Execute the binary32 VFMA operation.
 pub fn vfma_f32(acc: f32, a: f32, b: f32, fpscr: &mut Fpscr) -> f32 {

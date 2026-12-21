@@ -1,6 +1,6 @@
 //! Scalar VFP arithmetic and exact guest-controlled binary16/binary32/binary64 results.
 use super::Fpscr;
-use crate::smir::interpret::{ArmFpOperation, SmirInterpreter};
+use rax_smir_interpreter::interpret::{ArmFpOperation, SmirInterpreter};
 
 pub(super) enum ResultSign {
     Preserve,
