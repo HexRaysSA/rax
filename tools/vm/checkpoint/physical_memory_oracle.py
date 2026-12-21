@@ -118,7 +118,7 @@ def main():
         'crates/state/src/x86_64/emulator.rs',
         'src/vm/snapshot/physical_memory.rs',
         'src/vm/snapshot/bundle.rs',
-        'src/vm/snapshot/stream.rs',
+        'crates/checkpoint/src/stream.rs',
         'src/vm/snapshot/pci.rs',
         'src/vm/snapshot/codec.rs',
         'tests/suites/vm/checkpoint_physical_memory.rs',

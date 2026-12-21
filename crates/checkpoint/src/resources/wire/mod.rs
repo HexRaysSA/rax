@@ -1,127 +1,20 @@
-//! Deduplicated immutable bytes referenced by CPU and machine checkpoint images.
-use super::stream::{FallibleBytes, compressed_limit};
-use crate::error::{Error, Result};
-use serde::{Deserialize, Serialize};
-use sha2::{Digest, Sha256};
-use std::collections::BTreeMap;
-use std::io::{Cursor, Read, Write};
-use std::sync::{Arc, OnceLock};
+//! Framing, compression and validation of immutable checkpoint resources.
 
-pub const BOOT_CDROM_RESOURCE: u32 = 1;
-pub(crate) const PC_DEVICE_BYTES_RESOURCE: u32 = 2;
-pub(crate) const GSC_STATE_RESOURCE: u32 = 3;
-pub(crate) const GSC_AP_FLASH_RESOURCE: u32 = 4;
-pub(crate) const S5L_STATE_RESOURCE: u32 = 5;
-pub(crate) const S5L_NAND_RESOURCE: u32 = 6;
-pub(crate) const MAX_S5L_STATE_BYTES: usize = 64 * 1024 * 1024;
-pub(crate) const MAX_GSC_STATE_BYTES: usize = 64 * 1024 * 1024;
+use super::*;
+use crate::stream::{FallibleBytes, compressed_limit};
+use std::io::{Cursor, Read, Write};
+use std::sync::OnceLock;
+
 const TAG: &[u8; 8] = b"RAXRES01";
-const MAX_RESOURCES: usize = 1024;
-// Version1 bounds decoder history to8MiB independently of full media size.
+// Version 1 limits decoder history to 8 MiB regardless of the media size.
 const WINDOW_LOG_MAX: u32 = 23;
-const MAX_TOTAL: u64 = 64 * 1024 * 1024 * 1024;
 const HEADER: u64 = 12;
 const ROW: u64 = 52;
-pub(super) const MAX_SECTION: u64 = MAX_TOTAL
+pub const MAX_SECTION: u64 = MAX_TOTAL
     + MAX_TOTAL / 128
     + MAX_RESOURCES as u64 * 1024 * 1024
     + HEADER
     + MAX_RESOURCES as u64 * ROW;
-
-fn invalid(message: impl std::fmt::Display) -> Error {
-    Error::Emulator(format!("checkpoint resources: {message}"))
-}
-
-/// The reported RAM/media budget excludes the separately admitted RAM padding.
-pub(super) fn remaining_budget(memory: u64, media: u64) -> Result<u64> {
-    MAX_TOTAL
-        .checked_sub(memory)
-        .and_then(|remaining| remaining.checked_sub(media))
-        .ok_or_else(|| invalid("RAM plus media exceeds bundle budget"))
-}
-
-/// Identity includes the resource's interpretation and complete byte content.
-#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize)]
-pub struct ResourceKey {
-    kind: u32,
-    size: u64,
-    digest: [u8; 32],
-}
-impl ResourceKey {
-    pub fn kind(self) -> u32 {
-        self.kind
-    }
-    pub fn size(self) -> u64 {
-        self.size
-    }
-    pub fn sha256(self) -> [u8; 32] {
-        self.digest
-    }
-    pub(crate) fn validate(self) -> Result<()> {
-        if ![
-            BOOT_CDROM_RESOURCE,
-            PC_DEVICE_BYTES_RESOURCE,
-            GSC_STATE_RESOURCE,
-            GSC_AP_FLASH_RESOURCE,
-            S5L_STATE_RESOURCE,
-            S5L_NAND_RESOURCE,
-        ]
-        .contains(&self.kind)
-            || self.size > MAX_TOTAL
-            || (self.kind == S5L_STATE_RESOURCE
-                && !(9..=MAX_S5L_STATE_BYTES as u64).contains(&self.size))
-            || (self.kind == S5L_NAND_RESOURCE && self.size < 6329)
-            || (self.kind == GSC_STATE_RESOURCE
-                && !(9..=MAX_GSC_STATE_BYTES as u64).contains(&self.size))
-        {
-            return Err(invalid("unknown resource kind or excessive size"));
-        }
-        Ok(())
-    }
-}
-
-/// A backend's immutable source binding. Empty media remain distinct from none.
-#[derive(Clone)]
-pub struct CheckpointResource {
-    key: ResourceKey,
-    bytes: Arc<Vec<u8>>,
-}
-impl CheckpointResource {
-    pub fn boot_cdrom(bytes: Arc<Vec<u8>>) -> Result<Self> {
-        Self::from_bytes(BOOT_CDROM_RESOURCE, bytes)
-    }
-    /// Immutable checkpoint bytes copied into a mutable device owner on restore.
-    pub(crate) fn pc_device_bytes(bytes: Vec<u8>) -> Result<Self> {
-        Self::from_bytes(PC_DEVICE_BYTES_RESOURCE, Arc::new(bytes))
-    }
-    pub(crate) fn gsc_state(bytes: Vec<u8>) -> Result<Self> {
-        Self::from_bytes(GSC_STATE_RESOURCE, Arc::new(bytes))
-    }
-    pub(crate) fn gsc_ap_flash(bytes: Arc<Vec<u8>>) -> Result<Self> {
-        Self::from_bytes(GSC_AP_FLASH_RESOURCE, bytes)
-    }
-    pub(crate) fn s5l_state(bytes: Vec<u8>) -> Result<Self> {
-        Self::from_bytes(S5L_STATE_RESOURCE, Arc::new(bytes))
-    }
-    pub(crate) fn s5l_nand(bytes: Vec<u8>) -> Result<Self> {
-        Self::from_bytes(S5L_NAND_RESOURCE, Arc::new(bytes))
-    }
-    fn from_bytes(kind: u32, bytes: Arc<Vec<u8>>) -> Result<Self> {
-        if bytes.len() as u64 > MAX_TOTAL {
-            return Err(invalid("resource exceeds size limit"));
-        }
-        let key = ResourceKey {
-            kind,
-            size: bytes.len() as u64,
-            digest: Sha256::digest(bytes.as_slice()).into(),
-        };
-        key.validate()?;
-        Ok(Self { key, bytes })
-    }
-    pub fn key(&self) -> ResourceKey {
-        self.key
-    }
-}
 
 #[derive(Clone)]
 struct Record {
@@ -129,50 +22,12 @@ struct Record {
     data: Vec<u8>,
 }
 
-/// Verified bytes shared by immutable bindings and copied into mutable owners.
-#[derive(Default)]
-pub struct PreparedResources {
-    entries: BTreeMap<ResourceKey, Arc<Vec<u8>>>,
-}
-impl PreparedResources {
-    /// Admit existing immutable bindings without compressing or copying media.
-    pub fn from_bindings(resources: Vec<CheckpointResource>) -> Result<Self> {
-        let mut entries: BTreeMap<ResourceKey, Arc<Vec<u8>>> = BTreeMap::new();
-        let mut total = 0u64;
-        for resource in resources {
-            resource.key.validate()?;
-            if let Some(bytes) = entries.get(&resource.key) {
-                if !Arc::ptr_eq(bytes, &resource.bytes) && **bytes != *resource.bytes {
-                    return Err(invalid("conflicting content for one resource identity"));
-                }
-            } else {
-                total = total
-                    .checked_add(resource.key.size)
-                    .ok_or_else(|| invalid("size overflow"))?;
-                if entries.len() == MAX_RESOURCES || total > MAX_TOTAL {
-                    return Err(invalid("resource count or aggregate exceeds limit"));
-                }
-                entries.insert(resource.key, resource.bytes);
-            }
-        }
-        Ok(Self { entries })
-    }
-    pub fn resolve(&self, key: ResourceKey) -> Result<Arc<Vec<u8>>> {
-        self.entries
-            .get(&key)
-            .cloned()
-            .ok_or_else(|| invalid("missing resource binding"))
-    }
-    pub fn keys(&self) -> impl Iterator<Item = ResourceKey> + '_ {
-        self.entries.keys().copied()
-    }
-}
-
 #[derive(Clone)]
 pub struct ResourcesSnapshot {
     records: Vec<Record>,
     prepared: OnceLock<Arc<PreparedResources>>,
 }
+
 impl std::fmt::Debug for ResourcesSnapshot {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         f.debug_struct("ResourcesSnapshot")
@@ -218,10 +73,12 @@ impl ResourcesSnapshot {
         // Construction admits a checked aggregate before publishing this type.
         self.records.iter().map(|record| record.key.size).sum()
     }
+
     pub fn keys(&self) -> impl Iterator<Item = ResourceKey> + '_ {
         self.records.iter().map(|record| record.key)
     }
-    pub(crate) fn validate_metadata(&self) -> Result<()> {
+
+    pub fn validate_metadata(&self) -> Result<()> {
         if self.records.is_empty() || self.records.len() > MAX_RESOURCES {
             return Err(invalid("resource count outside 1..=1024"));
         }
@@ -252,6 +109,7 @@ impl ResourcesSnapshot {
         }
         Ok(())
     }
+
     pub fn prepare(&self) -> Result<Arc<PreparedResources>> {
         if let Some(prepared) = self.prepared.get() {
             return Ok(prepared.clone());
@@ -302,6 +160,7 @@ impl ResourcesSnapshot {
         let _ = self.prepared.set(prepared.clone());
         Ok(self.prepared.get().cloned().unwrap_or(prepared))
     }
+
     /// Encode the complete bounded section, including its resource table.
     pub fn encode(&self) -> Result<Vec<u8>> {
         let limit = usize::try_from(self.encoded_len()?).map_err(invalid)?;
@@ -312,6 +171,7 @@ impl ResourcesSnapshot {
         self.write_to(&mut output)?;
         Ok(output.bytes)
     }
+
     /// Decode and verify every full medium before exposing any binding.
     pub fn decode(raw: &[u8]) -> Result<Self> {
         {
@@ -319,7 +179,8 @@ impl ResourcesSnapshot {
             Self::read_from(&mut reader, raw.len() as u64)
         }
     }
-    pub(crate) fn encoded_len(&self) -> Result<u64> {
+
+    pub fn encoded_len(&self) -> Result<u64> {
         self.validate_metadata()?;
         Ok(HEADER
             + ROW * self.records.len() as u64
@@ -329,7 +190,8 @@ impl ResourcesSnapshot {
                 .map(|record| record.data.len() as u64)
                 .sum::<u64>())
     }
-    pub(crate) fn write_to(&self, writer: &mut impl Write) -> Result<()> {
+
+    pub fn write_to(&self, writer: &mut impl Write) -> Result<()> {
         self.validate_metadata()?;
         writer.write_all(TAG).map_err(invalid)?;
         writer
@@ -352,13 +214,14 @@ impl ResourcesSnapshot {
         }
         Ok(())
     }
+
     /// Admit the complete table and exact section length before payload reads.
     /// Every payload is hashed before any prepared binding is published.
-    pub(crate) fn read_from(reader: &mut impl Read, length: u64) -> Result<Self> {
+    pub fn read_from(reader: &mut impl Read, length: u64) -> Result<Self> {
         Self::read_from_with_budget(reader, length, MAX_TOTAL)
     }
 
-    pub(super) fn read_from_with_budget(
+    pub fn read_from_with_budget(
         reader: &mut impl Read,
         length: u64,
         logical_budget: u64,

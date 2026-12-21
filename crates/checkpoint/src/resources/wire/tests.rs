@@ -1,4 +1,5 @@
 use super::*;
+
 fn wire(resources: Vec<CheckpointResource>) -> Vec<u8> {
     let snapshot = ResourcesSnapshot::capture(resources).unwrap();
     let mut raw = Vec::new();
@@ -6,13 +7,16 @@ fn wire(resources: Vec<CheckpointResource>) -> Vec<u8> {
     assert_eq!(raw.len() as u64, snapshot.encoded_len().unwrap());
     raw
 }
+
 fn decode(mut raw: &[u8]) -> Result<ResourcesSnapshot> {
     let length = raw.len() as u64;
     ResourcesSnapshot::read_from(&mut raw, length)
 }
+
 fn medium(bytes: &[u8]) -> CheckpointResource {
     CheckpointResource::boot_cdrom(Arc::new(bytes.to_vec())).unwrap()
 }
+
 #[test]
 fn duplicate_cpu_bindings_share_complete_prepared_media() {
     let a = medium(b"previously unread sector bytes");
@@ -38,22 +42,6 @@ fn duplicate_cpu_bindings_share_complete_prepared_media() {
 }
 
 #[test]
-fn existing_binding_preparation_retains_the_original_arc_without_reencoding() {
-    let bytes = Arc::new(vec![0xa5; 2048]);
-    let binding = CheckpointResource::boot_cdrom(bytes.clone()).unwrap();
-    let key = binding.key();
-    let prepared = PreparedResources::from_bindings(vec![binding.clone(), binding]).unwrap();
-    assert_eq!(prepared.keys().count(), 1);
-    assert!(Arc::ptr_eq(&prepared.resolve(key).unwrap(), &bytes));
-    assert_eq!(
-        PreparedResources::from_bindings(Vec::new())
-            .unwrap()
-            .keys()
-            .count(),
-        0
-    );
-}
-#[test]
 fn empty_bound_medium_remains_present_and_differs_from_missing() {
     let input = medium(b"");
     let key = input.key();
@@ -63,6 +51,7 @@ fn empty_bound_medium_remains_present_and_differs_from_missing() {
     assert!(prepared.resolve(key).unwrap().is_empty());
     assert!(PreparedResources::default().resolve(key).is_err());
 }
+
 #[test]
 fn every_truncation_and_unframed_trailer_is_rejected() {
     let raw = wire(vec![medium(b"alpha"), medium(b"beta")]);
@@ -92,6 +81,7 @@ fn bundle_budget_rejects_the_table_before_reading_any_resource_payload() {
         5
     );
 }
+
 #[test]
 fn duplicate_unordered_unknown_and_oversized_table_rows_are_rejected() {
     let raw = wire(vec![medium(b"alpha"), medium(b"beta")]);
@@ -115,6 +105,7 @@ fn duplicate_unordered_unknown_and_oversized_table_rows_are_rejected() {
         assert!(decode(&bad).is_err());
     }
 }
+
 #[test]
 fn corrupted_digest_and_late_frame_are_rejected_before_publication() {
     let raw = wire(vec![medium(b"alpha"), medium(b"beta")]);
@@ -125,6 +116,7 @@ fn corrupted_digest_and_late_frame_are_rejected_before_publication() {
     *late.last_mut().unwrap() ^= 0xff;
     assert!(decode(&late).is_err());
 }
+
 #[test]
 fn compressed_concatenation_and_skippable_trailers_are_rejected() {
     let raw = wire(vec![medium(b"alpha")]);
@@ -140,6 +132,7 @@ fn compressed_concatenation_and_skippable_trailers_are_rejected() {
         assert!(decode(&bad).is_err());
     }
 }
+
 #[test]
 fn excessive_window_and_skippable_only_empty_resource_are_rejected() {
     let mut window = wire(vec![medium(&[b'A'; 1024])]);
@@ -156,6 +149,7 @@ fn excessive_window_and_skippable_only_empty_resource_are_rejected() {
     skip[56..64].copy_from_slice(&8u64.to_le_bytes());
     assert!(decode(&skip).is_err());
 }
+
 #[test]
 fn complete_media_larger_than_cpu_context_limit_roundtrips() {
     let mut seed = 0x123456789abcdefu64;

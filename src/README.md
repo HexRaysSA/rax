@@ -13,7 +13,8 @@ are exposed through `vm::snapshot`.
 [CPU snapshot](../crates/state/src/snapshot.rs) exposed through `vm::vcpu::state`.
 It also owns the [emulator state](../crates/state/src/x86_64/emulator.rs) used by `vm::snapshot`.
 [`rax-checkpoint`](../crates/checkpoint/src/lib.rs) supplies the publication
-scope and per-CPU permits exposed through `vm::memory::checkpoint`.
+scope and per-CPU permits exposed through `vm::memory::checkpoint`. Its
+resource bindings and compressed records are exposed through `vm::snapshot`.
 [`rax-memory`](../crates/memory/src/lib.rs) supplies shared RAM, reservations,
 write tracking and memory operations exposed through `vm::memory`, `devices::bus` and
 `isa::riscv::memory`.

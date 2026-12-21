@@ -236,7 +236,7 @@ and callers before changing an interface.
 
 | Path | Primary ownership |
 |---|---|
-| `crates/checkpoint/src/` | Stopped VM publication scopes for RAM, reservations, controllers, clocks and shared Hexagon cores |
+| `crates/checkpoint/src/` | Checkpoint resources, bounded compression and stopped VM publication scopes for RAM, reservations, controllers, clocks and shared Hexagon cores |
 | `crates/contracts/src/` | Shared vCPU exits, backend checkpoint records, memory records, power requests and retirement accounting |
 | `crates/core/src/` | Shared errors, wire codec, synchronization, host time and guest clocks |
 | `crates/state/src/` | CPU snapshots, emulator state, register files by guest family, Arm system registers and pointer authentication state |

@@ -47,10 +47,9 @@ pub use cpus::{CpuSnapshot, CpuSnapshots};
 pub use execution::ExecutionSnapshot;
 pub(crate) use execution::PendingIpiDelivery;
 mod physical_memory;
-mod resources;
-mod stream;
 pub(crate) use physical_memory::PhysicalMemoryRestore;
 pub use physical_memory::PhysicalMemorySnapshot;
+use rax_checkpoint::{resources, stream};
 pub use resources::{
     BOOT_CDROM_RESOURCE, CheckpointResource, PreparedResources, ResourceKey, ResourcesSnapshot,
 };

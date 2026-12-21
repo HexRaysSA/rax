@@ -8,9 +8,15 @@ license = "MIT"
 publish = false
 include = ["/src/**/*.rs", "/Cargo.toml"]
 
+[features]
+compression = ["dep:zstd"]
+
 [dependencies]
 rax-core.workspace = true
 rax-devices.workspace = true
 rax-memory.workspace = true
 rax-model-hexagon.workspace = true
+serde.workspace = true
+sha2.workspace = true
 vm-memory.workspace = true
+zstd = { workspace = true, optional = true }

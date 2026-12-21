@@ -525,7 +525,10 @@ dependencies = [
  "rax-devices",
  "rax-memory",
  "rax-model-hexagon",
+ "serde",
+ "sha2",
  "vm-memory",
+ "zstd",
 ]
 
 [[package]]

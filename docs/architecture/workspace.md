@@ -34,6 +34,11 @@ publication permits against that scope. Hexagon threads reuse the first detached
 core in the scope and check their own records against it before publication.
 The VM owns the sequence of capture, validation and commit.
 
+CPU backends can resolve [immutable resources](../../crates/checkpoint/src/resources/mod.rs)
+without a compression library. The root package enables `rax-checkpoint/compression`
+for Zstandard framing and bounded decompression. Run
+`cargo test -p rax-checkpoint --features compression` to include wire-format tests.
+
 [`rax-devices`](../../crates/devices/src/lib.rs) owns [device models](devices.md)
 and bus callbacks. It uses `rax-core` for clocks and synchronization and
 `rax-memory` for fallback RAM transactions. The machine and VM depend on

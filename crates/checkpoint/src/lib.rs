@@ -1,5 +1,9 @@
 //! Controller admission and RAM/reservation publication at one checkpoint boundary.
 
+pub mod resources;
+#[cfg(feature = "compression")]
+pub mod stream;
+
 #[cfg(test)]
 mod s3c_tests;
 

@@ -7,6 +7,17 @@ fn same_type<Legacy: ?Sized + 'static, Canonical: ?Sized + 'static>() {
 }
 
 #[test]
+fn resource_bindings_keep_the_snapshot_import_path() {
+    use rax::vm::snapshot;
+    use rax_checkpoint::resources;
+
+    same_type::<snapshot::ResourceKey, resources::ResourceKey>();
+    same_type::<snapshot::CheckpointResource, resources::CheckpointResource>();
+    same_type::<snapshot::PreparedResources, resources::PreparedResources>();
+    same_type::<snapshot::ResourcesSnapshot, resources::ResourcesSnapshot>();
+}
+
+#[test]
 fn checkpoint_publication_keeps_the_vm_import_path() {
     use rax::vm::memory::checkpoint;
 

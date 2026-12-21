@@ -1,4 +1,8 @@
-pub use rax_checkpoint as checkpoint;
+pub mod checkpoint {
+    pub(crate) use rax_checkpoint::CheckpointBindings;
+    pub use rax_checkpoint::{CheckpointPublication, CpuPublication};
+}
+
 #[cfg(windows)]
 use rax_memory::windows_backing;
 
