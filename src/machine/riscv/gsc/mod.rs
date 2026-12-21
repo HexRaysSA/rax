@@ -1,6 +1,6 @@
-//! Google Security Chip machine integration.
+//! Google Security Chip firmware loading and runtime re-exports.
 
 pub mod image;
-pub mod runtime;
 
+pub use rax_backend_emulator::riscv::boards::gsc as runtime;
 pub use runtime::GscVcpu;

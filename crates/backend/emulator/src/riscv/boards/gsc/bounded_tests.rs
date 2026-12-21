@@ -1,6 +1,6 @@
 //! Actual guest effects through the production one-instruction entry.
 use super::*;
-use crate::vm::vcpu::RetirementStop;
+use rax_contracts::RetirementStop;
 
 const CODE: u64 = 0x1000;
 fn fixture(words: &[u32]) -> GscVcpu {
@@ -215,8 +215,8 @@ fn run_and_budget_preserve_the_same_uart_vendor_and_retirement_effects() {
     assert_eq!(full.console(), b"OK3");
     assert_eq!(bounded.console(), b"OK3");
     assert_eq!(
-        crate::codec::serialize(&full.get_state().unwrap()).unwrap(),
-        crate::codec::serialize(&bounded.get_state().unwrap()).unwrap()
+        rax_core::codec::serialize(&full.get_state().unwrap()).unwrap(),
+        rax_core::codec::serialize(&bounded.get_state().unwrap()).unwrap()
     );
 }
 

@@ -1,33 +1,33 @@
 //! Complete represented GSC state, separate from its target RAM owner.
 use super::*;
-use crate::isa::riscv::cpu::checkpoint::CoreContext;
+use rax_isa_riscv::cpu::checkpoint::CoreContext;
+use rax_memory::reservations::Reservation;
 use serde::{Deserialize, Serialize};
 const IMAGE_TAG: &[u8; 8] = b"RAXGSI02";
 const LEGACY_IMAGE_TAG: &[u8; 8] = b"RAXGSI01";
-use crate::vm::memory::reservations::Reservation;
 const ROWS: usize = 65536;
 fn data<'de, D: serde::Deserializer<'de>>(d: D) -> std::result::Result<Vec<u8>, D::Error> {
-    crate::devices::checkpoint_serde::vector::<u8, D, MAX_STATE>(d)
+    rax_devices::support::checkpoint_serde::vector::<u8, D, MAX_STATE>(d)
 }
 fn spi<'de, D: serde::Deserializer<'de>>(d: D) -> std::result::Result<Vec<u8>, D::Error> {
-    crate::devices::checkpoint_serde::vector::<u8, D, AP_SPI_DATA_LEN>(d)
+    rax_devices::support::checkpoint_serde::vector::<u8, D, AP_SPI_DATA_LEN>(d)
 }
 fn fifo<'de, D: serde::Deserializer<'de>>(d: D) -> std::result::Result<Vec<u8>, D::Error> {
-    crate::devices::checkpoint_serde::vector::<u8, D, GSC_FIFO_RAM_LEN>(d)
+    rax_devices::support::checkpoint_serde::vector::<u8, D, GSC_FIFO_RAM_LEN>(d)
 }
 fn seen<'de, D: serde::Deserializer<'de>>(d: D) -> std::result::Result<Vec<u64>, D::Error> {
-    crate::devices::checkpoint_serde::vector::<u64, D, ROWS>(d)
+    rax_devices::support::checkpoint_serde::vector::<u64, D, ROWS>(d)
 }
 fn words<'de, D: serde::Deserializer<'de>>(d: D) -> std::result::Result<Vec<(u64, u32)>, D::Error> {
-    crate::devices::checkpoint_serde::vector::<(u64, u32), D, ROWS>(d)
+    rax_devices::support::checkpoint_serde::vector::<(u64, u32), D, ROWS>(d)
 }
 fn bits<'de, D: serde::Deserializer<'de>>(d: D) -> std::result::Result<Vec<(u64, bool)>, D::Error> {
-    crate::devices::checkpoint_serde::vector::<(u64, bool), D, ROWS>(d)
+    rax_devices::support::checkpoint_serde::vector::<(u64, bool), D, ROWS>(d)
 }
 fn commands<'de, D: serde::Deserializer<'de>>(d: D) -> std::result::Result<Vec<Vec<u8>>, D::Error> {
     #[derive(Deserialize)]
     struct Command(#[serde(deserialize_with = "data")] Vec<u8>);
-    crate::devices::checkpoint_serde::vector::<Command, D, ROWS>(d)
+    rax_devices::support::checkpoint_serde::vector::<Command, D, ROWS>(d)
         .map(|v| v.into_iter().map(|v| v.0).collect())
 }
 fn canonical<T>(v: &[(u64, T)]) -> bool {
@@ -276,7 +276,7 @@ impl Image {
             id,
             cpu: RiscVCpu::new(
                 RiscVConfig::rv32(Isa::ti50()),
-                Box::new(crate::isa::riscv::FlatMemory::new(0, 0)),
+                Box::new(rax_isa_riscv::FlatMemory::new(0, 0)),
             )
             .checkpoint_state(),
             shared: SharedImage::capture(&shared)?,
@@ -462,7 +462,7 @@ impl Image {
         self.shared.validate()
     }
     pub(super) fn encode(&self) -> Result<Vec<u8>> {
-        let raw = crate::codec::serialize_limited(&(self.reservation, self), MAX_STATE - 8)
+        let raw = rax_core::codec::serialize_limited(&(self.reservation, self), MAX_STATE - 8)
             .map_err(invalid)?;
         let mut out = IMAGE_TAG.to_vec();
         out.extend_from_slice(&raw);
@@ -474,13 +474,14 @@ impl Image {
         }
         let image: Self = if raw.starts_with(IMAGE_TAG) {
             let (reservation, mut image): (Option<Reservation>, Self) =
-                crate::codec::deserialize_limited::<_, { MAX_STATE - 8 }>(&raw[8..])
+                rax_core::codec::deserialize_limited::<_, { MAX_STATE - 8 }>(&raw[8..])
                     .map_err(invalid)?;
             image.reservation = reservation;
             image
         } else if raw.starts_with(LEGACY_IMAGE_TAG) {
-            let image: Self = crate::codec::deserialize_limited::<_, { MAX_STATE - 8 }>(&raw[8..])
-                .map_err(invalid)?;
+            let image: Self =
+                rax_core::codec::deserialize_limited::<_, { MAX_STATE - 8 }>(&raw[8..])
+                    .map_err(invalid)?;
             if image.cpu.reservation_address().is_some() {
                 return Err(invalid(
                     "legacy active LR reservation lacks width and shared invalidation state",
@@ -501,7 +502,7 @@ impl Image {
         let shared = Arc::new(Mutex::new(self.shared.install()?));
         let pc_cell = Arc::new(AtomicU64::new(self.pc));
         let time_cell = Arc::new(AtomicU64::new(self.time));
-        let exclusive = crate::vm::memory::reservations::MemoryDomain::for_memory(&mem).register();
+        let exclusive = rax_memory::reservations::MemoryDomain::for_memory(&mem).register();
         let bridge = GscBridge {
             mem,
             exclusive,

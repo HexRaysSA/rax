@@ -1,5 +1,9 @@
 //! GSC platform-aware execution and guest control.
 use super::*;
+use rax_checkpoint::resources::{CheckpointResource, PreparedResources, ResourceKey};
+use rax_checkpoint::{CheckpointPublication, CpuPublication};
+use rax_contracts::backend_context::{BackendContext, GSC_CONTEXT};
+use rax_state::x86_64::emulator::EmulatorState;
 
 impl GscVcpu {
     pub fn new(id: u32, mem: Arc<GuestMemoryMmap>) -> Self {
@@ -28,7 +32,7 @@ impl GscVcpu {
         ready.extend(parse_ready_env());
         let pc_cell = Arc::new(AtomicU64::new(0));
         let time_cell = Arc::new(AtomicU64::new(0));
-        let exclusive = crate::vm::memory::reservations::MemoryDomain::for_memory(&mem).register();
+        let exclusive = rax_memory::reservations::MemoryDomain::for_memory(&mem).register();
         let bridge = GscBridge {
             mem,
             exclusive,
@@ -355,7 +359,7 @@ impl GscVcpu {
         false
     }
 
-    fn trap_exit(&self, t: crate::isa::riscv::Trap) -> VcpuExit {
+    fn trap_exit(&self, t: rax_isa_riscv::Trap) -> VcpuExit {
         let mepc = self.cpu.csr_read(0x341).unwrap_or(self.cpu.pc());
         let raw = self.cpu.memory().read_u32(mepc).unwrap_or(0);
         VcpuExit::Unknown(format!(
@@ -805,25 +809,25 @@ impl GscVcpu {
 
 impl VCpu for GscVcpu {
     fn required_private_checkpoint_kind(&self) -> Option<u32> {
-        Some(crate::vm::snapshot::GSC_CONTEXT)
+        Some(GSC_CONTEXT)
     }
-    fn capture_backend_context(&self) -> Result<Option<crate::vm::snapshot::BackendContext>> {
+    fn capture_backend_context(&self) -> Result<Option<BackendContext>> {
         self.checkpoint_parts().map(|p| Some(p.0))
     }
-    fn capture_checkpoint_resources(&self) -> Result<Vec<crate::vm::snapshot::CheckpointResource>> {
+    fn capture_checkpoint_resources(&self) -> Result<Vec<CheckpointResource>> {
         self.checkpoint_parts().map(|p| p.1)
     }
     fn checkpoint_resource_references(
         &self,
-        context: Option<&crate::vm::snapshot::BackendContext>,
-    ) -> Result<Vec<crate::vm::snapshot::ResourceKey>> {
+        context: Option<&BackendContext>,
+    ) -> Result<Vec<ResourceKey>> {
         self.resource_references(context)
     }
     fn validate_checkpoint_context(
         &self,
         state: &CpuState,
-        emulator: &crate::vm::snapshot::EmulatorState,
-        context: Option<&crate::vm::snapshot::BackendContext>,
+        emulator: &EmulatorState,
+        context: Option<&BackendContext>,
     ) -> Result<()> {
         self.validate_checkpoint_state(state, emulator)?;
         if let Some(raw) = context {
@@ -834,9 +838,9 @@ impl VCpu for GscVcpu {
     fn prepare_checkpoint_replacement(
         &self,
         state: &CpuState,
-        emulator: &crate::vm::snapshot::EmulatorState,
-        context: Option<&crate::vm::snapshot::BackendContext>,
-        resources: &crate::vm::snapshot::PreparedResources,
+        emulator: &EmulatorState,
+        context: Option<&BackendContext>,
+        resources: &PreparedResources,
     ) -> Result<Option<Box<dyn VCpu>>> {
         self.validate_checkpoint_context(state, emulator, context)?;
         context
@@ -848,15 +852,15 @@ impl VCpu for GscVcpu {
     }
     fn prepare_checkpoint_publication<'scope, 'bindings>(
         &mut self,
-        scope: &'scope crate::vm::memory::checkpoint::CheckpointPublication<'bindings>,
-    ) -> Result<crate::vm::memory::checkpoint::CpuPublication<'scope, 'bindings>> {
+        scope: &'scope CheckpointPublication<'bindings>,
+    ) -> Result<CpuPublication<'scope, 'bindings>> {
         self.publication(scope)
     }
     fn restore_checkpoint_context(
         &mut self,
         state: &CpuState,
-        emulator: &crate::vm::snapshot::EmulatorState,
-        context: Option<&crate::vm::snapshot::BackendContext>,
+        emulator: &EmulatorState,
+        context: Option<&BackendContext>,
     ) -> Result<()> {
         self.validate_checkpoint_context(state, emulator, context)?;
         if context.is_some() {

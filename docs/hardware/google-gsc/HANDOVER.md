@@ -188,7 +188,7 @@ All on branch `gsc`. Not committed (commit when ready).
 | `src/riscv/decode.rs` | `decode_xsoteria_custom0/1` (opcodes 0x0b/0x2b), 8 new `Op` variants |
 | `src/riscv/cpu.rs` | xsoteria execute arms; `grev32`/`fls32` helpers; permissive vendor/PMP **CSR scratch** (`ext_csr`, gated on `isa.xsoteria` so RV64GC stays strict); `RiscVCpu::reset()`; `disasm_pc()` |
 | `src/riscv/disasm.rs` | mnemonics + operand classes for the 8 ops |
-| `src/backend/emulator/gsc.rs` | **the GSC machine** — `GscVcpu` + `GscBridge` (everything below), core-local IRQ model, UART RX wake, the `0x400C0000` free-running timer + MTIP alarm compare (`time_cell`, `timer_compare`), the `RAX_GSC_AP_ON` PLT_RST_L deassert, and the TPM command injection (`yield`/`call` modes: `plant_tpm_command`/`capture_tpm_response`/`begin_tpm_call`) |
+| `crates/backend/emulator/src/riscv/boards/gsc/` | **the GSC machine** — `GscVcpu` + `GscBridge` (everything below), core-local IRQ model, UART RX wake, the `0x400C0000` free-running timer + MTIP alarm compare (`time_cell`, `timer_compare`), the `RAX_GSC_AP_ON` PLT_RST_L deassert, and the TPM command injection (`yield`/`call` modes: `plant_tpm_command`/`capture_tpm_response`/`begin_tpm_call`) |
 | `src/backend/emulator/mod.rs` | `create_vcpu`: `ArchKind::Riscv64` + `RAX_MACHINE=gsc` → `GscVcpu` |
 | `src/arch/riscv.rs` | `load_gsc` (SignedHeader loader, single- & multi-slot), `select_gsc_entry`, `rd_u32`, `env_hex` |
 | `crates/smir/src/lift/riscv/decode.rs` | `xsoteria: false` in `decoder_isa` (oracle path doesn't lift it) |
@@ -657,7 +657,7 @@ alongside `acroterm.json` for log detokenization. Remaining realism work:
 
 ### rax
 - `create_vcpu` gate: `src/backend/emulator/mod.rs` (`ArchKind::Riscv64` arm)
-- machine: `src/backend/emulator/gsc.rs` (`GscBridge::read`/`write`, `GscVcpu::run`/`take_reset`)
+- machine: `crates/backend/emulator/src/riscv/boards/gsc/` (`GscBridge::read`/`write`, `GscVcpu::run`/`take_reset`)
 - loader: `src/arch/riscv.rs` (`load_gsc`, `select_gsc_entry`, header consts `HDR_*`)
 - xsoteria decode/exec: `src/riscv/decode.rs` (`decode_xsoteria_custom0/1`), `src/riscv/cpu.rs` (`grev32`/`fls32`, execute arms, `ext_csr`)
 

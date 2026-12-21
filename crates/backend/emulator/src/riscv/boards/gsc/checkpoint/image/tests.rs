@@ -1,7 +1,7 @@
 //! Independent field witnesses, resource admission and detached execution.
 use super::*;
-use crate::vm::memory::checkpoint::CheckpointBindings;
-use crate::vm::vcpu::RetirementStop;
+use rax_checkpoint::CheckpointBindings;
+use rax_contracts::RetirementStop;
 const CODE: u64 = 0x1000;
 fn memory() -> Arc<GuestMemoryMmap> {
     Arc::new(GuestMemoryMmap::from_ranges(&[(GuestAddress(0), 0x40_0000usize)]).unwrap())
@@ -19,10 +19,10 @@ fn source() -> GscVcpu {
 
 #[test]
 fn gsc_ram_atomics_share_exclusive_rights_and_reject_device_effects() {
-    use crate::isa::riscv::memory::AtomicOp;
+    use rax_isa_riscv::memory::AtomicOp;
     let mut c = source();
     let memory = c.bridge.mem.clone();
-    let observer = crate::vm::memory::reservations::MemoryDomain::for_memory(&memory).register();
+    let observer = rax_memory::reservations::MemoryDomain::for_memory(&memory).register();
     for size in [4u8, 8, 16] {
         observer.read_exclusive(&memory, 0x2000, 4).unwrap();
         assert_eq!(
@@ -302,19 +302,21 @@ fn variable_field_counts_reject_before_elements_are_read() {
     struct Commands(#[serde(deserialize_with = "commands")] Vec<Vec<u8>>);
     for n in [MAX_STATE as u64 + 1, u64::MAX] {
         assert!(
-            crate::codec::deserialize_strict::<Data>(&n.to_le_bytes())
+            rax_core::codec::deserialize_strict::<Data>(&n.to_le_bytes())
                 .unwrap_err()
                 .to_string()
                 .contains("count exceeds bound")
         );
     }
-    assert!(crate::codec::deserialize_strict::<Rows>(&((ROWS + 1) as u64).to_le_bytes()).is_err());
-    assert!(crate::codec::deserialize_strict::<Spi>(&257u64.to_le_bytes()).is_err());
     assert!(
-        crate::codec::deserialize_strict::<Fifo>(&((GSC_FIFO_RAM_LEN + 1) as u64).to_le_bytes())
+        rax_core::codec::deserialize_strict::<Rows>(&((ROWS + 1) as u64).to_le_bytes()).is_err()
+    );
+    assert!(rax_core::codec::deserialize_strict::<Spi>(&257u64.to_le_bytes()).is_err());
+    assert!(
+        rax_core::codec::deserialize_strict::<Fifo>(&((GSC_FIFO_RAM_LEN + 1) as u64).to_le_bytes())
             .is_err()
     );
-    assert!(crate::codec::deserialize_strict::<Commands>(&u64::MAX.to_le_bytes()).is_err());
+    assert!(rax_core::codec::deserialize_strict::<Commands>(&u64::MAX.to_le_bytes()).is_err());
 }
 #[test]
 fn restored_entropy_continues_the_source_stream_at_a_state_only_boundary() {
@@ -443,8 +445,8 @@ fn every_runtime_and_shared_field_has_an_independent_nondefault_witness() {
     assert_eq!(c.time_cell.load(Ordering::Relaxed), 77);
     assert_eq!(c.id, src.id);
     assert_eq!(
-        crate::codec::serialize(&c.cfg).unwrap(),
-        crate::codec::serialize(&src.cfg).unwrap()
+        rax_core::codec::serialize(&c.cfg).unwrap(),
+        rax_core::codec::serialize(&src.cfg).unwrap()
     );
     assert_eq!(c.halted, src.halted);
     assert_eq!(c.reset_entry, src.reset_entry);
@@ -466,8 +468,8 @@ fn every_runtime_and_shared_field_has_an_independent_nondefault_witness() {
     assert_eq!(c.tpm_yield_mode, src.tpm_yield_mode);
     assert_eq!(c.tpm_wired, src.tpm_wired);
     assert_eq!(
-        crate::codec::serialize(&c.tpm).unwrap(),
-        crate::codec::serialize(&src.tpm).unwrap()
+        rax_core::codec::serialize(&c.tpm).unwrap(),
+        rax_core::codec::serialize(&src.tpm).unwrap()
     );
     assert_eq!(c.plt_rst_event, src.plt_rst_event);
     assert_eq!(c.plt_rst_fired, src.plt_rst_fired);
@@ -574,12 +576,8 @@ fn gsc_physical_reservations_capture_validity_and_publish_after_ram() {
             .unwrap();
         assert!(src.step_insn().unwrap().is_none());
         if expired {
-            crate::vm::memory::reservations::write(
-                &src.bridge.mem,
-                0x800,
-                &0x1234_5678u32.to_le_bytes(),
-            )
-            .unwrap();
+            rax_memory::reservations::write(&src.bridge.mem, 0x800, &0x1234_5678u32.to_le_bytes())
+                .unwrap();
         }
         let target = GscVcpu::new_checkpoint_target(0, src.bridge.mem.clone()).unwrap();
         let mut candidate = prepared(&src, &target);
@@ -604,7 +602,7 @@ fn gsc_legacy_active_reservations_reject_without_invented_width() {
         }
         let image = Image::capture(&src).unwrap();
         let mut legacy = b"RAXGSI01".to_vec();
-        legacy.extend(crate::codec::serialize(&image).unwrap());
+        legacy.extend(rax_core::codec::serialize(&image).unwrap());
         assert_eq!(Image::decode(&legacy).is_err(), active);
     }
 }

@@ -131,7 +131,10 @@ cluster state from the VM snapshot. Root tests enable `test-instrumentation`
 for legacy checkpoint fixtures and native execution counts.
 The `guest-ebpf` feature includes the eBPF and
 SBPF adapter. The `guest-riscv` feature includes the [RISC-V adapter](../../crates/backend/emulator/src/riscv/),
-its shared interrupt controllers and SBI handling. User-mode adapters take a
+its shared interrupt controllers, SBI handling and the
+[GSC board runtime](../../crates/backend/emulator/src/riscv/boards/gsc/),
+whose peripherals take part in instruction execution. The machine keeps the
+GSC firmware loader and re-exports the runtime. User-mode adapters take a
 [flat translation](../../crates/memory/src/translation.rs) from the process
 address space. All three guests are enabled by default for standalone tests.
 The root selects them explicitly and retains the `rax::backend::emulator` imports.

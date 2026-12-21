@@ -1,8 +1,8 @@
 //! Google Security Chip (GSC) machine: Ti50 / Dauntless "Soteria" RISC-V core.
 //!
-//! This wires the [`crate::isa::riscv`] interpreter up as a bare-metal RV32 machine
+//! This wires the [`rax_isa_riscv`] interpreter up as a bare-metal RV32 machine
 //! for Google's Ti50/Dauntless GSC firmware ("nugget" / Nugget OS). It differs
-//! from the generic [`crate::isa::riscv::RiscVCpu`] in three ways:
+//! from the generic [`rax_isa_riscv::RiscVCpu`] in three ways:
 //!
 //! 1. **RV32 + Xsoteria** — the hart runs [`Isa::ti50`] (RV32 IMC + Zicsr +
 //!    the Xsoteria vendor bit-manipulation extension, custom opcodes 0x0b/0x2b).
@@ -83,9 +83,10 @@ use std::sync::{Arc, Mutex};
 
 use vm_memory::{Bytes, GuestAddress, GuestMemory, GuestMemoryMmap};
 
-use crate::error::{Error, Result};
-use crate::isa::riscv::{Isa, MemError, MemResult, Memory, RiscVConfig, RiscVCpu, RiscVExit};
-use crate::vm::vcpu::{CpuState, RiscVRegisters, VCpu, VcpuExit};
+use rax_contracts::{VCpu, VcpuExit};
+use rax_core::{Error, Result};
+use rax_isa_riscv::{Isa, MemError, MemResult, Memory, RiscVConfig, RiscVCpu, RiscVExit};
+use rax_state::snapshot::{CpuState, RiscVRegisters};
 
 /// SoC MMIO aperture. Peripheral registers live here; the bridge intercepts the
 /// whole window so accesses never reach RAM and never raise an access fault.
@@ -369,7 +370,7 @@ type Shared = Arc<Mutex<GscShared>>;
 #[derive(Clone)]
 struct GscBridge {
     mem: Arc<GuestMemoryMmap>,
-    exclusive: crate::vm::memory::reservations::Monitor,
+    exclusive: rax_memory::reservations::Monitor,
     shared: Shared,
     /// Optional external AP SPI flash image. Missing bytes read as erased flash.
     ap_flash: Arc<Vec<u8>>,
@@ -765,7 +766,7 @@ fn install_synthetic_cryptolib(mem: &GuestMemoryMmap) {
     // continue.
     let header = [1u32, 0, CRYPTOLIB_MAGIC, CRYPTOLIB_ENTRY as u32];
     for (i, word) in header.iter().enumerate() {
-        let _ = crate::vm::memory::reservations::write(
+        let _ = rax_memory::reservations::write(
             mem,
             CRYPTOLIB_HEADER + 4 * i as u64,
             &word.to_le_bytes(),
@@ -777,7 +778,7 @@ fn install_synthetic_cryptolib(mem: &GuestMemoryMmap) {
         0x0000_8067u32, // ret
     ];
     for (i, word) in code.iter().enumerate() {
-        let _ = crate::vm::memory::reservations::write(
+        let _ = rax_memory::reservations::write(
             mem,
             CRYPTOLIB_ENTRY + 4 * i as u64,
             &word.to_le_bytes(),
@@ -1003,7 +1004,7 @@ impl GscBridge {
                 flash_control_index(control)
             );
         }
-        let _ = crate::vm::memory::reservations::write(&self.mem, gpa, &programmed.to_le_bytes());
+        let _ = rax_memory::reservations::write(&self.mem, gpa, &programmed.to_le_bytes());
     }
 
     fn erase_flash_range(&self, control: u64, off: u64, len: usize) {
@@ -1015,8 +1016,7 @@ impl GscBridge {
             );
         }
         let blank = vec![0xffu8; len];
-        let _ =
-            crate::vm::memory::reservations::write(&self.mem, self.flash_gpa(control, off), &blank);
+        let _ = rax_memory::reservations::write(&self.mem, self.flash_gpa(control, off), &blank);
     }
 
     fn execute_flash_op(
@@ -1186,7 +1186,7 @@ pub struct GscVcpu {
     /// The bridge's immutable profile and shared owner handles, retained for capture.
     bridge: GscBridge,
     checkpoint_publication: Option<Arc<std::sync::atomic::AtomicBool>>,
-    checkpoint_reservation: Option<crate::vm::memory::reservations::Reservation>,
+    checkpoint_reservation: Option<rax_memory::reservations::Reservation>,
     shared: Shared,
     cfg: GscConfig,
     halted: bool,

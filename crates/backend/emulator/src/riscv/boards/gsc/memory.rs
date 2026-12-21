@@ -6,11 +6,11 @@ impl Memory for GscBridge {
         &mut self,
         address: u64,
         size: u8,
-        operation: crate::isa::riscv::memory::AtomicOp,
+        operation: rax_isa_riscv::memory::AtomicOp,
     ) -> MemResult<u128> {
         operation.validate(address, size)?;
         self.reservation_ram(address, usize::from(size))?;
-        let old = crate::isa::riscv::memory::shared::atomic(
+        let old = rax_isa_riscv::memory::shared::atomic(
             &self.mem,
             &self.exclusive,
             address,
@@ -25,12 +25,12 @@ impl Memory for GscBridge {
 
     fn load_reserved(&mut self, addr: u64, buf: &mut [u8]) -> MemResult<()> {
         self.reservation_ram(addr, buf.len())?;
-        crate::isa::riscv::memory::shared::load(&self.mem, &self.exclusive, addr, buf)
+        rax_isa_riscv::memory::shared::load(&self.mem, &self.exclusive, addr, buf)
     }
 
     fn store_conditional(&mut self, addr: u64, data: &[u8], eligible: bool) -> MemResult<bool> {
         self.reservation_ram(addr, data.len())?;
-        crate::isa::riscv::memory::shared::store(&self.mem, &self.exclusive, addr, data, eligible)
+        rax_isa_riscv::memory::shared::store(&self.mem, &self.exclusive, addr, data, eligible)
     }
 
     fn clear_reservation(&mut self) {
@@ -589,11 +589,9 @@ impl Memory for GscBridge {
             return Ok(());
         }
         self.trace_ram_write(addr, data);
-        crate::vm::memory::reservations::write(&self.mem, addr, data).map_err(|_| {
-            MemError::OutOfBounds {
-                addr,
-                size: data.len(),
-            }
+        rax_memory::reservations::write(&self.mem, addr, data).map_err(|_| MemError::OutOfBounds {
+            addr,
+            size: data.len(),
         })
     }
 }

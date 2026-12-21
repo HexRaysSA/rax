@@ -358,7 +358,7 @@ re-export their previous default boards. Existing board imports remain valid.
 | `gt_b2710.rs` and panel and GPIO modules | `arm/gt_b2710/` |
 | `integratorcp/`, `versatilepb/`, `s3c64xx/`, `s5l8900/` | Same board names under `arm/`, with SoC execution under each board's `runtime/` |
 | `hexagon_baremetal.rs`, `hexagon_comet.rs` | `hexagon/{baremetal,comet}.rs` |
-| `gsc/`, `riscv_virt.rs` and `riscv_virt/` | `riscv/gsc/` and `riscv/virt/` |
+| `gsc/`, `riscv_virt.rs` and `riscv_virt/` | `riscv/gsc/` and `riscv/virt/`. GSC execution moved again, to `crates/backend/emulator/src/riscv/boards/gsc/`, and `rax::machine::gsc::runtime` re-exports it. |
 | `pc/` | `x86_64/pc/` |
 
 ## Linux KVM

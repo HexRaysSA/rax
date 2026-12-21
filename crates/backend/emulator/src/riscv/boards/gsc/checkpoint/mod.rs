@@ -1,10 +1,12 @@
 //! Resource-backed GSC producer and matching-RAM publication.
 use super::*;
-use crate::vm::memory::checkpoint::{CheckpointPublication, CpuPublication};
-use crate::vm::snapshot::{
-    BackendContext, CheckpointResource, EmulatorState, GSC_AP_FLASH_RESOURCE, GSC_CONTEXT,
-    GSC_STATE_RESOURCE, MAX_GSC_STATE_BYTES, PreparedResources, ResourceKey,
+use rax_checkpoint::resources::{
+    CheckpointResource, GSC_AP_FLASH_RESOURCE, GSC_STATE_RESOURCE, MAX_GSC_STATE_BYTES,
+    PreparedResources, ResourceKey,
 };
+use rax_checkpoint::{CheckpointPublication, CpuPublication};
+use rax_contracts::backend_context::{BackendContext, GSC_CONTEXT};
+use rax_state::x86_64::emulator::EmulatorState;
 use serde::{Deserialize, Serialize};
 use std::sync::atomic::AtomicBool;
 mod image;
@@ -25,7 +27,7 @@ impl Descriptor {
             return Err(invalid("producer/tag/length differs"));
         }
         let d: Self =
-            crate::codec::deserialize_limited::<_, 256>(&raw.data[8..]).map_err(invalid)?;
+            rax_core::codec::deserialize_limited::<_, 256>(&raw.data[8..]).map_err(invalid)?;
         d.state.validate()?;
         d.ap_flash.validate()?;
         if d.id != id
@@ -39,7 +41,7 @@ impl Descriptor {
     }
     fn encode(&self) -> Result<BackendContext> {
         let mut data = TAG.to_vec();
-        data.extend_from_slice(&crate::codec::serialize(self).map_err(invalid)?);
+        data.extend_from_slice(&rax_core::codec::serialize(self).map_err(invalid)?);
         Ok(BackendContext {
             kind: GSC_CONTEXT,
             data,
@@ -48,7 +50,7 @@ impl Descriptor {
 }
 impl GscVcpu {
     /// A constructor for an unexposed checkpoint target: no environment, files or guest writes.
-    pub(crate) fn new_checkpoint_target(id: u32, mem: Arc<GuestMemoryMmap>) -> Result<Self> {
+    pub fn new_checkpoint_target(id: u32, mem: Arc<GuestMemoryMmap>) -> Result<Self> {
         image::Image::empty(id)?.into_cpu(mem, Arc::new(Vec::new()))
     }
     fn check_publication(&self) -> Result<()> {
@@ -86,8 +88,8 @@ impl GscVcpu {
         raw: &BackendContext,
     ) -> Result<()> {
         self.validate_checkpoint_state(state, emulator)?;
-        if crate::codec::serialize(emulator).map_err(invalid)?
-            != crate::codec::serialize(&EmulatorState::default()).map_err(invalid)?
+        if rax_core::codec::serialize(emulator).map_err(invalid)?
+            != rax_core::codec::serialize(&EmulatorState::default()).map_err(invalid)?
         {
             return Err(invalid("legacy emulator projection differs"));
         }
@@ -122,8 +124,8 @@ impl GscVcpu {
             return Err(invalid("resource CPU identity differs"));
         }
         let mut candidate = image.into_cpu(self.bridge.mem.clone(), ap_flash)?;
-        if crate::codec::serialize(&candidate.get_state()?).map_err(invalid)?
-            != crate::codec::serialize(state).map_err(invalid)?
+        if rax_core::codec::serialize(&candidate.get_state()?).map_err(invalid)?
+            != rax_core::codec::serialize(state).map_err(invalid)?
         {
             return Err(invalid("public registers disagree with private image"));
         }

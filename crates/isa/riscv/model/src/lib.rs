@@ -129,7 +129,7 @@ pub struct Isa {
     pub v: bool,
     /// Xsoteria: Google Soteria/GSC (Ti50/Dauntless) vendor bit-manipulation
     /// extension. Two custom opcodes (CUSTOM-0 = 0x0b, CUSTOM-1 = 0x2b), RV32
-    /// only. See [`crate::machine::gsc::runtime`].
+    /// only. The GSC board runtime in `rax-backend-emulator` enables it.
     pub xsoteria: bool,
     /// XAndesPerf: Andes performance extension custom instructions.
     pub xandes: bool,
