@@ -5,22 +5,22 @@
 //! rounding, flushing, default-NaN, and NaN propagation are exact without ever
 //! mutating host MXCSR.
 
-use crate::smir::interpret::{ArmFpOperation, SmirInterpreter, arm_fp_rounding};
-use crate::smir::ir::ops::{
-    ARM_FPSR_QC, ArmSimdLongKind, ArmSimdNarrowKind, ArmSimdNarrowMode, ArmSimdPart,
-    ArmSimdSaturatingForm, ArmSimdSaturatingKind,
-};
-use crate::smir::ir::types::{
-    FpPrecision, FpRoundMode, ShiftOp, VecCmpCond, VecElementType, VecPermuteKind, VecReduceOp,
-    VecUnaryOp,
-};
-use crate::smir::lower::cross::aarch64_x86_abi::{
+use crate::interpret::{ArmFpOperation, SmirInterpreter, arm_fp_rounding};
+use rax_smir::abi::aarch64::x86_64::{
     A64FpOpCode, A64SimdOpCode, decode_fp_precision, decode_int_width_bits, decode_round_mode,
     decode_shift_op, decode_vec_cmp, decode_vec_permute, decode_vec_reduce, decode_vec_unary,
     decode_vlane_op, unpack_arm_long, unpack_arm_narrow, unpack_arm_saturating, unpack_fp_desc,
     unpack_simd_meta,
 };
-use crate::smir::lower::{A64SimdOpArgs, Aarch64GuestRegs};
+use rax_smir::abi::aarch64::{A64SimdOpArgs, Aarch64GuestRegs};
+use rax_smir::ir::ops::{
+    ARM_FPSR_QC, ArmSimdLongKind, ArmSimdNarrowKind, ArmSimdNarrowMode, ArmSimdPart,
+    ArmSimdSaturatingForm, ArmSimdSaturatingKind,
+};
+use rax_smir::ir::types::{
+    FpPrecision, FpRoundMode, ShiftOp, VecCmpCond, VecElementType, VecPermuteKind, VecReduceOp,
+    VecUnaryOp,
+};
 
 // ============================================================================
 // Scalar FP helper

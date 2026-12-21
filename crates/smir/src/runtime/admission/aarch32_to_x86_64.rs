@@ -1,17 +1,17 @@
 //! Production admission gates for AArch32 / Thumb guest SMIR lowered to
-//! state-backed x86-64 native code via [`Aarch32X86_64Lowerer`](crate::smir::lower::cross::aarch32_guest_to_x86_64_host::Aarch32X86_64Lowerer).
+//! state-backed x86-64 native code via [`Aarch32X86_64Lowerer`](crate::lower::cross::arm::aarch32::x86_64::Aarch32X86_64Lowerer).
 
 use std::collections::HashMap;
 
-use crate::smir::ir::SmirFunction;
-use crate::smir::ir::flags::{FlagSet, FlagUpdate};
-use crate::smir::ir::ops::{OpKind, SmirOp};
-use crate::smir::ir::types::{BlockId, OpWidth, SrcOperand, VReg};
+use crate::ir::SmirFunction;
+use crate::ir::flags::{FlagSet, FlagUpdate};
+use crate::ir::ops::{OpKind, SmirOp};
+use crate::ir::types::{BlockId, OpWidth, SrcOperand, VReg};
 
 use super::aarch32::{aarch32_native_function_shape_valid, aarch32_native_op_shape_valid};
 
 /// Decide whether register-only AArch32 / Thumb SMIR is safe to lower and run
-/// on an x86-64 host via [`ExecMem::run_aarch32_exit`](crate::smir::lower::runtime::ExecMem::run_aarch32_exit).
+/// on an x86-64 host via `ExecMem::run_aarch32_exit`.
 ///
 /// Frontier blocks named in `excluded` emit native exits and are not executed.
 pub fn is_aarch32_x86_64_native_safe_excluding(
@@ -121,16 +121,16 @@ fn has_local_load_writeback(ops: &[SmirOp]) -> bool {
 /// The complete `SmirFunction` is still validated against the host's fail-closed
 /// production gate (`is_aarch32_x86_64_native_safe_excluding_with_mem` or
 /// `is_aarch32_aarch64_native_clobber_safe_excluding_with_mem`) before lowering.
-pub(crate) fn is_aarch32_host_insn_admitted(
+pub fn is_aarch32_host_insn_admitted(
     pc: u32,
     len: u32,
     thumb: bool,
     ops: &[SmirOp],
-    cf: &crate::smir::lift::ControlFlow,
+    cf: &crate::lift::ControlFlow,
 ) -> bool {
-    use crate::smir::ir::CallTarget;
-    use crate::smir::ir::types::{ArchReg, ArmReg, Condition};
-    use crate::smir::lift::ControlFlow;
+    use crate::ir::CallTarget;
+    use crate::ir::types::{ArchReg, ArmReg, Condition};
+    use crate::lift::ControlFlow;
 
     let gpr15 =
         |reg: &VReg| matches!(reg, VReg::Arch(ArchReg::Arm(ArmReg::X(index))) if *index < 15);

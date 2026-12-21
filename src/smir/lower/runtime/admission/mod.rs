@@ -1,14 +1,6 @@
-//! Native admission by guest ISA and host target.
+//! Native admission for Arm guests and x86-64 guests on AArch64 hosts.
 
-mod aarch32;
-mod aarch32_to_aarch64;
-mod aarch32_to_x86_64;
-mod aarch64;
-mod aarch64_to_x86_64;
 mod x86_64_to_aarch64;
 
-pub use aarch32_to_aarch64::*;
-pub use aarch32_to_x86_64::*;
-pub use aarch64::*;
-pub use aarch64_to_x86_64::*;
+pub use rax_smir::runtime::admission::*;
 pub use x86_64_to_aarch64::*;

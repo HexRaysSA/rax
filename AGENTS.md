@@ -287,7 +287,10 @@ and callers before changing an interface.
 | `crates/smir/src/runtime/executable_memory/` | Executable mapping lifetime and slab allocation under `rax-smir/jit` |
 | `crates/smir/src/lower/aarch64/` | AArch64 host emitter, fusion, register assignment and memory ordering |
 | `src/smir/lower/` | x86-64 lowering, host thread policy, CPU comparisons, JIT runtime and trampolines |
-| `src/smir/lower/runtime/admission/` | Native admission for Arm guests and x86-64 on AArch64 |
+| `crates/smir/src/runtime/admission/` | Native admission for Arm guests on AArch64 and x86-64 |
+| `crates/smir/src/runtime/aarch64.rs` | AArch64 guest entry and host trampolines |
+| `crates/smir/interpreter/src/runtime/` | AArch64 pointer authentication and floating-point and SIMD callbacks |
+| `src/smir/lower/runtime/admission/` | x86-64 guest admission on AArch64 and Arm compatibility exports |
 | `crates/smir/src/ir/ops/x86_feature_guards.rs` | Exact APX and TBM guard checks for both host lowerers |
 | `src/oracle/` | Stateless decode/lift/analysis output |
 | `crates/user/core/src/` | Executable image parsing, mapped file and byte sources, process clocks, consoles, entropy, readiness, worker tracking, scheduling and instruction tracing |

@@ -1,7 +1,5 @@
-/// AArch64 analogue of [`crate::smir::lower::runtime::is_native_clobber_safe_excluding`]: decide whether the
-/// EXECUTED (non-exit) blocks of `func` are safe to run through the identity-map
-/// AArch64 entry trampoline (`rax_a64_enter_native`). `excluded` holds the
-/// native-exit (frontier) blocks, whose bodies never execute natively.
+/// Check the blocks that will execute through the AArch64 identity trampoline.
+/// Blocks listed in `excluded` return to the dispatcher before their bodies run.
 ///
 /// The identity map (guest `Xn` ⇒ host `Xn`) leaves every host GPR holding live
 /// guest state, and the trampoline reserves host X18 (platform), X28 (state
@@ -9,7 +7,7 @@
 ///   1. uses a non-JIT-safe op (touches memory / has side effects / is
 ///      unvalidated) — except register-destination `Load`/`Store` when
 ///      `allow_mem` (they lower to MMU helper call-outs), and except `DivU`/
-///      `DivS` which are clean on AArch64 (the shared [`crate::smir::ir::ops::OpKind::is_jit_safe`]
+///      `DivS` which are clean on AArch64 (the shared [`crate::ir::ops::OpKind::is_jit_safe`]
 ///      excludes them only to model x86's `#DE`);
 ///   2. writes a `VReg::Virtual` temporary (would alias a guest GPR); or
 ///   3. reads or writes guest X18/X28/X30/SP — a read is tolerated only as a
@@ -18,14 +16,14 @@
 /// A trailing `TestCondition` feeding the block's `CondBranch` is exempt (the
 /// lowerer folds it into a `B.cond` and never materializes its dst).
 pub fn is_aarch64_native_clobber_safe_excluding(
-    func: &crate::smir::ir::SmirFunction,
-    excluded: &std::collections::HashMap<crate::smir::ir::types::BlockId, u64>,
+    func: &crate::ir::SmirFunction,
+    excluded: &std::collections::HashMap<crate::ir::types::BlockId, u64>,
     allow_mem: bool,
 ) -> bool {
     if !func.locals.is_empty() {
         return false;
     }
-    if !crate::smir::lower::aarch64::aarch64_fusions_are_private(func) {
+    if !crate::lower::aarch64::aarch64_fusions_are_private(func) {
         return false;
     }
     for block in func.blocks.iter().filter(|b| !excluded.contains_key(&b.id)) {
@@ -35,8 +33,9 @@ pub fn is_aarch64_native_clobber_safe_excluding(
     }
     true
 }
-pub(crate) fn aarch64_mem_helper_op(op: &crate::smir::ir::ops::OpKind) -> bool {
-    use crate::smir::ir::ops::OpKind;
+
+fn aarch64_mem_helper_op(op: &crate::ir::ops::OpKind) -> bool {
+    use crate::ir::ops::OpKind;
 
     // Pair helpers remain excluded from the AArch64 native gate because
     // non-bounded regions replay faulting instructions and could duplicate the
@@ -47,39 +46,11 @@ pub(crate) fn aarch64_mem_helper_op(op: &crate::smir::ir::ops::OpKind) -> bool {
         OpKind::Load { .. } | OpKind::Store { .. } | OpKind::VLoad { .. } | OpKind::VStore { .. }
     )
 }
-pub(crate) fn aarch64_fp_trampoline_vreg(vreg: &crate::smir::ir::types::VReg) -> bool {
-    use crate::smir::ir::types::{ArchReg, ArmReg, VReg};
 
-    matches!(
-        vreg,
-        VReg::Arch(ArchReg::Arm(ArmReg::V(_) | ArmReg::Fpcr | ArmReg::Fpsr))
-    )
-}
-pub(crate) fn aarch64_fp_sysreg(reg: u32) -> bool {
-    const SYSREG_FPCR: u32 = (3 << 14) | (3 << 11) | (4 << 7) | (4 << 3);
-    const SYSREG_FPSR: u32 = SYSREG_FPCR | 1;
-
-    matches!(reg, SYSREG_FPCR | SYSREG_FPSR)
-}
-pub(crate) fn aarch64_op_needs_fp_trampoline(op: &crate::smir::ir::ops::OpKind) -> bool {
-    use crate::smir::ir::ops::OpKind;
-
-    let touches_raw_fp_sysreg = match op {
-        OpKind::ReadSysReg { reg, .. } | OpKind::WriteSysReg { reg, .. } => aarch64_fp_sysreg(*reg),
-        _ => false,
-    };
-
-    touches_raw_fp_sysreg
-        || op.dests().iter().any(aarch64_fp_trampoline_vreg)
-        || op.source_vregs().iter().any(aarch64_fp_trampoline_vreg)
-}
-pub(crate) fn aarch64_block_is_clobber_safe(
-    block: &crate::smir::ir::SmirBlock,
-    allow_mem: bool,
-) -> bool {
-    use crate::smir::ir::Terminator;
-    use crate::smir::ir::ops::OpKind;
-    use crate::smir::ir::types::{ArchReg, ArmReg, VReg};
+fn aarch64_block_is_clobber_safe(block: &crate::ir::SmirBlock, allow_mem: bool) -> bool {
+    use crate::ir::Terminator;
+    use crate::ir::ops::OpKind;
+    use crate::ir::types::{ArchReg, ArmReg, VReg};
 
     // Host BRK/UDF would signal the emulator rather than deliver the guest
     // exception. Excluded frontier blocks are filtered by the caller, so every
@@ -119,7 +90,7 @@ pub(crate) fn aarch64_block_is_clobber_safe(
         if i < fusion_end {
             continue;
         }
-        if let Some(fusion) = crate::smir::lower::aarch64::aarch64_fusion(&block.ops[i..]) {
+        if let Some(fusion) = crate::lower::aarch64::aarch64_fusion(&block.ops[i..]) {
             fusion_end = i + fusion.consumed;
             continue;
         }
@@ -132,7 +103,7 @@ pub(crate) fn aarch64_block_is_clobber_safe(
                 }
             }
         }
-        if !crate::smir::lower::aarch64::integer_scalar_provenance_valid(op) {
+        if !crate::lower::aarch64::integer_scalar_provenance_valid(op) {
             return false;
         }
         // These operations access x86-specific architectural state. The
@@ -253,11 +224,11 @@ pub(crate) fn aarch64_block_is_clobber_safe(
                 | OpKind::VFma { .. }
                 | OpKind::VLane {
                     set_ovf: false,
-                    op: crate::smir::ir::types::VLaneOp::Avg
-                        | crate::smir::ir::types::VLaneOp::AvgRnd
-                        | crate::smir::ir::types::VLaneOp::Min
-                        | crate::smir::ir::types::VLaneOp::Max
-                        | crate::smir::ir::types::VLaneOp::AbsDiff,
+                    op: crate::ir::types::VLaneOp::Avg
+                        | crate::ir::types::VLaneOp::AvgRnd
+                        | crate::ir::types::VLaneOp::Min
+                        | crate::ir::types::VLaneOp::Max
+                        | crate::ir::types::VLaneOp::AbsDiff,
                     ..
                 }
                 | OpKind::VNavg { .. }
@@ -268,11 +239,11 @@ pub(crate) fn aarch64_block_is_clobber_safe(
                 | OpKind::VInsertLane { .. }
                 | OpKind::VExtractLane { .. }
         );
-        let a64_vcmp_ok = crate::smir::lower::aarch64::aarch64_vcmp_shape_valid(op);
-        let a64_lane_ok = crate::smir::lower::aarch64::aarch64_neon_lane_shape_valid(op);
-        let a64_cmn_ok = crate::smir::lower::aarch64::aarch64_cmn_shape_valid(op);
-        let a64_resize_ok = crate::smir::lower::aarch64::aarch64_resize_shape_valid(op);
-        let a64_saturating_ok = crate::smir::lower::aarch64::aarch64_saturating_shape_valid(op);
+        let a64_vcmp_ok = crate::lower::aarch64::aarch64_vcmp_shape_valid(op);
+        let a64_lane_ok = crate::lower::aarch64::aarch64_neon_lane_shape_valid(op);
+        let a64_cmn_ok = crate::lower::aarch64::aarch64_cmn_shape_valid(op);
+        let a64_resize_ok = crate::lower::aarch64::aarch64_resize_shape_valid(op);
+        let a64_saturating_ok = crate::lower::aarch64::aarch64_saturating_shape_valid(op);
         if !op.is_jit_safe()
             && !a64_ok
             && !a64_vcmp_ok
@@ -311,18 +282,18 @@ pub(crate) fn aarch64_block_is_clobber_safe(
 /// atomics/exclusives/pairs, AArch64 `Call`/`TailCall`/`IndirectBranch`
 /// dispatcher exits, and `fallback_blocks` lowered via `insn_fallback_fn`.
 pub fn is_aarch64_hybrid_native_safe_excluding(
-    func: &crate::smir::ir::SmirFunction,
-    excluded: &std::collections::HashMap<crate::smir::ir::types::BlockId, u64>,
+    func: &crate::ir::SmirFunction,
+    excluded: &std::collections::HashMap<crate::ir::types::BlockId, u64>,
     allow_mem: bool,
-    fallback_blocks: &std::collections::HashSet<crate::smir::ir::types::BlockId>,
+    fallback_blocks: &std::collections::HashSet<crate::ir::types::BlockId>,
 ) -> bool {
-    use crate::smir::ir::Terminator;
-    use crate::smir::ir::ops::OpKind;
+    use crate::ir::Terminator;
+    use crate::ir::ops::OpKind;
 
     if !func.locals.is_empty() {
         return false;
     }
-    if !crate::smir::lower::aarch64::aarch64_fusions_are_private(func) {
+    if !crate::lower::aarch64::aarch64_fusions_are_private(func) {
         return false;
     }
     for block in func
@@ -352,7 +323,7 @@ pub fn is_aarch64_hybrid_native_safe_excluding(
             if i < fusion_end {
                 continue;
             }
-            if let Some(fusion) = crate::smir::lower::aarch64::aarch64_fusion(&block.ops[i..]) {
+            if let Some(fusion) = crate::lower::aarch64::aarch64_fusion(&block.ops[i..]) {
                 fusion_end = i + fusion.consumed;
                 continue;
             }
@@ -363,7 +334,7 @@ pub fn is_aarch64_hybrid_native_safe_excluding(
             {
                 continue;
             }
-            if !crate::smir::lower::aarch64::integer_scalar_provenance_valid(op) {
+            if !crate::lower::aarch64::integer_scalar_provenance_valid(op) {
                 return false;
             }
             let mem_or_atomic_ok = allow_mem
@@ -466,11 +437,11 @@ pub fn is_aarch64_hybrid_native_safe_excluding(
                     | OpKind::VFma { .. }
                     | OpKind::VLane {
                         set_ovf: false,
-                        op: crate::smir::ir::types::VLaneOp::Avg
-                            | crate::smir::ir::types::VLaneOp::AvgRnd
-                            | crate::smir::ir::types::VLaneOp::Min
-                            | crate::smir::ir::types::VLaneOp::Max
-                            | crate::smir::ir::types::VLaneOp::AbsDiff,
+                        op: crate::ir::types::VLaneOp::Avg
+                            | crate::ir::types::VLaneOp::AvgRnd
+                            | crate::ir::types::VLaneOp::Min
+                            | crate::ir::types::VLaneOp::Max
+                            | crate::ir::types::VLaneOp::AbsDiff,
                         ..
                     }
                     | OpKind::VNavg { .. }
@@ -481,11 +452,11 @@ pub fn is_aarch64_hybrid_native_safe_excluding(
                     | OpKind::VInsertLane { .. }
                     | OpKind::VExtractLane { .. }
             );
-            let a64_vcmp_ok = crate::smir::lower::aarch64::aarch64_vcmp_shape_valid(op);
-            let a64_lane_ok = crate::smir::lower::aarch64::aarch64_neon_lane_shape_valid(op);
-            let a64_cmn_ok = crate::smir::lower::aarch64::aarch64_cmn_shape_valid(op);
-            let a64_resize_ok = crate::smir::lower::aarch64::aarch64_resize_shape_valid(op);
-            let a64_saturating_ok = crate::smir::lower::aarch64::aarch64_saturating_shape_valid(op);
+            let a64_vcmp_ok = crate::lower::aarch64::aarch64_vcmp_shape_valid(op);
+            let a64_lane_ok = crate::lower::aarch64::aarch64_neon_lane_shape_valid(op);
+            let a64_cmn_ok = crate::lower::aarch64::aarch64_cmn_shape_valid(op);
+            let a64_resize_ok = crate::lower::aarch64::aarch64_resize_shape_valid(op);
+            let a64_saturating_ok = crate::lower::aarch64::aarch64_saturating_shape_valid(op);
             if !a64_ok
                 && !a64_vcmp_ok
                 && !a64_lane_ok

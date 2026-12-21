@@ -184,6 +184,15 @@ fn optimizer_aliases_accept_the_shared_function_type() {
     same_type::<rax::smir::opt::OptStats, OptStats>();
 }
 
+#[cfg(feature = "smir-jit")]
+#[test]
+fn arm_runtime_exports_keep_their_public_types() {
+    use rax::smir::lower::runtime;
+    use rax_smir_interpreter::runtime::Aarch64PauthRuntime;
+
+    same_type::<runtime::Aarch64PauthRuntime<'static>, Aarch64PauthRuntime<'static>>();
+}
+
 #[test]
 fn lowerers_and_guest_layouts_keep_their_public_types() {
     use lower::x86_64::{X86Cond, X86Emitter};

@@ -1,16 +1,16 @@
 /// Admission gate for AArch64 guest regions lowered to an x86-64 host via the
-/// state-backed [`crate::smir::lower::cross::aarch64_guest_to_x86_64_host::Aarch64X86_64Lowerer`].
+/// state-backed [`crate::lower::cross::arm::aarch64::x86_64::Aarch64X86_64Lowerer`].
 ///
 /// Unlike [`super::is_aarch64_native_clobber_safe_excluding`], the x86-64 cross
 /// lowerer keeps all guest X/SP/PC/NZCV/V/FPCR/FPSR slots in
-/// [`crate::smir::lower::Aarch64GuestRegs`] and allocates 16-byte stack slots for `VReg::Virtual`,
+/// [`crate::abi::aarch64::Aarch64GuestRegs`] and allocates 16-byte stack slots for `VReg::Virtual`,
 /// so `X18`/`X28`/`X30`/`SP` and virtual temporaries are safe. Operations that
 /// require unmarshalled CPU state (exclusive monitors, non-FP/NZCV sysregs,
 /// traps, pair memory ops that risk replay, scalar FMin/FMax whose lifter
 /// collapses FMIN/FMINNM, or x86-only ops) remain fail-closed.
 pub fn is_aarch64_x86_64_native_safe_excluding(
-    func: &crate::smir::ir::SmirFunction,
-    excluded: &std::collections::HashMap<crate::smir::ir::types::BlockId, u64>,
+    func: &crate::ir::SmirFunction,
+    excluded: &std::collections::HashMap<crate::ir::types::BlockId, u64>,
     allow_mem: bool,
 ) -> bool {
     is_aarch64_x86_64_native_safe_with_fallbacks(
@@ -29,15 +29,15 @@ pub fn is_aarch64_x86_64_native_safe_excluding(
 /// `Call`/`TailCall` terminators (which exit cleanly with `EXIT_REASON_CALL`
 /// for fast region chaining).
 pub fn is_aarch64_x86_64_native_safe_with_fallbacks(
-    func: &crate::smir::ir::SmirFunction,
-    excluded: &std::collections::HashMap<crate::smir::ir::types::BlockId, u64>,
+    func: &crate::ir::SmirFunction,
+    excluded: &std::collections::HashMap<crate::ir::types::BlockId, u64>,
     allow_mem: bool,
     allow_pairs_and_calls: bool,
-    fallback_blocks: &std::collections::HashSet<crate::smir::ir::types::BlockId>,
+    fallback_blocks: &std::collections::HashSet<crate::ir::types::BlockId>,
 ) -> bool {
-    use crate::smir::ir::ops::OpKind;
-    use crate::smir::ir::types::{ArchReg, ArmReg, FpPrecision, VLaneOp, VReg};
-    use crate::smir::ir::{CallTarget, Terminator};
+    use crate::ir::ops::OpKind;
+    use crate::ir::types::{ArchReg, ArmReg, FpPrecision, VLaneOp, VReg};
+    use crate::ir::{CallTarget, Terminator};
 
     const SYSREG_NZCV: u32 = (3 << 14) | (3 << 11) | (4 << 7) | (2 << 3);
     const SYSREG_FPCR: u32 = (3 << 14) | (3 << 11) | (4 << 7) | (4 << 3);

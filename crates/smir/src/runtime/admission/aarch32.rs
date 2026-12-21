@@ -1,13 +1,13 @@
 //! AArch32 and Thumb admission rules shared by both native hosts.
 
 pub(super) fn aarch32_native_function_shape_valid(
-    func: &crate::smir::ir::SmirFunction,
-    excluded: &std::collections::HashMap<crate::smir::ir::types::BlockId, u64>,
-    ordinary_ops_valid: impl Fn(&[crate::smir::ir::ops::SmirOp]) -> bool,
+    func: &crate::ir::SmirFunction,
+    excluded: &std::collections::HashMap<crate::ir::types::BlockId, u64>,
+    ordinary_ops_valid: impl Fn(&[crate::ir::ops::SmirOp]) -> bool,
 ) -> bool {
-    use crate::smir::ir::ops::OpKind;
-    use crate::smir::ir::types::{ArchReg, ArmReg, Condition, OpWidth, SrcOperand, VReg};
-    use crate::smir::ir::{CallTarget, Terminator};
+    use crate::ir::ops::OpKind;
+    use crate::ir::types::{ArchReg, ArmReg, Condition, OpWidth, SrcOperand, VReg};
+    use crate::ir::{CallTarget, Terminator};
 
     if !func.locals.is_empty()
         || func.get_block(func.entry).is_none()
@@ -151,7 +151,7 @@ pub(super) fn aarch32_native_function_shape_valid(
                     {
                         return false;
                     }
-                    let link_valid = |link: &crate::smir::ir::ops::SmirOp| {
+                    let link_valid = |link: &crate::ir::ops::SmirOp| {
                         matches!(
                             &link.kind,
                             OpKind::Mov {
@@ -200,13 +200,10 @@ pub(super) fn aarch32_native_function_shape_valid(
         })
 }
 
-pub(super) fn aarch32_native_op_shape_valid(
-    op: &crate::smir::ir::ops::OpKind,
-    allow_mem: bool,
-) -> bool {
-    use crate::smir::ir::flags::{FlagSet, FlagUpdate};
-    use crate::smir::ir::ops::OpKind;
-    use crate::smir::ir::types::{
+pub(super) fn aarch32_native_op_shape_valid(op: &crate::ir::ops::OpKind, allow_mem: bool) -> bool {
+    use crate::ir::flags::{FlagSet, FlagUpdate};
+    use crate::ir::ops::OpKind;
+    use crate::ir::types::{
         Address, ArchReg, ArmReg, MemWidth, OpWidth, ShiftOp, SignExtend, SrcOperand, VReg,
     };
 

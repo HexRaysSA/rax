@@ -9,6 +9,7 @@ publish = false
 include = ["/src/**/*.rs", "/Cargo.toml"]
 
 [features]
+jit = ["rax-smir/jit"]
 guest-hexagon = ["dep:rax-isa-hexagon"]
 
 [dependencies]

@@ -68,7 +68,9 @@ The canonical source responsibility map is maintained in [`src/README.md`](../..
 | `src/smir/` | Cross-component tests, host emitters and JIT runtime |
 | `src/smir/lower/aarch64/` | Host thread policy, compatibility exports and CPU-backed tests |
 | `crates/smir/src/lower/aarch64/` | AArch64 host encoding, integer, floating-point, SIMD and memory operations, instruction fusion |
-| `src/smir/lower/runtime/admission/` | Arm guest admission and x86-64 guest admission on AArch64 |
+| `crates/smir/src/runtime/admission/` | Arm guest admission for both native hosts |
+| `crates/smir/interpreter/src/runtime/` | Interpreter-backed AArch64 callbacks |
+| `src/smir/lower/runtime/admission/` | x86-64 guest admission on AArch64 and compatibility exports |
 | `src/oracle/` | static ISA decode/lift oracle output |
 | `crates/user/core/` | ELF, Mach-O and PE parsing, mapped file and byte sources, descriptor readiness, scheduling, worker tracking, clocks, consoles, entropy and instruction tracing |
 | `crates/user/{darwin,linux,windows}/src/abi/` | Darwin and Linux syscall tables, error numbers and type layouts, Windows architecture identifiers and process layouts |

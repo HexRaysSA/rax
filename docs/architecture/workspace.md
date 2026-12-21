@@ -182,7 +182,12 @@ Both [RISC-V lowerers](../../crates/smir/src/lower/cross/riscv/) are available
 without JIT execution. Each emitter takes its field offsets from the
 [shared register file](../../crates/smir/src/abi/riscv/registers.rs).
 
-The root `smir-jit` feature enables `rax-smir/jit` for executable memory.
+The root `smir-jit` feature enables `rax-smir/jit` for executable memory,
+[Arm guest admission](../../crates/smir/src/runtime/admission/) and
+[AArch64 entry points](../../crates/smir/src/runtime/aarch64.rs).
+It also enables `rax-smir-interpreter/jit` for the
+[callbacks](../../crates/smir/interpreter/src/runtime/) that evaluate
+pointer authentication, floating-point and SIMD operations.
 SMIR owns the mapping lifetime and cache maintenance. The root `ExecMem`
 wrapper delegates RISC-V calls to the [SMIR runtime](../../crates/smir/src/runtime/riscv.rs).
 The [packet lowerer](../../crates/smir/src/lower/cross/hexagon/)

@@ -31,8 +31,8 @@ use super::aarch32::{aarch32_native_function_shape_valid, aarch32_native_op_shap
 /// [`is_aarch32_aarch64_native_clobber_safe_excluding_with_mem`] to admit the
 /// validated scalar memory-helper shapes.
 pub fn is_aarch32_aarch64_native_clobber_safe_excluding(
-    func: &crate::smir::ir::SmirFunction,
-    excluded: &std::collections::HashMap<crate::smir::ir::types::BlockId, u64>,
+    func: &crate::ir::SmirFunction,
+    excluded: &std::collections::HashMap<crate::ir::types::BlockId, u64>,
 ) -> bool {
     is_aarch32_aarch64_native_clobber_safe_excluding_with_mem(func, excluded, false)
 }
@@ -48,8 +48,8 @@ pub fn is_aarch32_aarch64_native_clobber_safe_excluding(
 /// Callers must pair this gate with `Aarch64Lowerer::set_mem_helpers(true)` and
 /// `Aarch64Lowerer::set_mem_helper_addr_width(OpWidth::W32)`.
 pub fn is_aarch32_aarch64_native_clobber_safe_excluding_with_mem(
-    func: &crate::smir::ir::SmirFunction,
-    excluded: &std::collections::HashMap<crate::smir::ir::types::BlockId, u64>,
+    func: &crate::ir::SmirFunction,
+    excluded: &std::collections::HashMap<crate::ir::types::BlockId, u64>,
     allow_mem: bool,
 ) -> bool {
     aarch32_native_function_shape_valid(func, excluded, |ops| {

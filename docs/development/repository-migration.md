@@ -459,6 +459,13 @@ Under `src/smir/lower/runtime/`, the admission checks in
 `aarch32.rs` holds rules shared by both hosts. Flag conversion remains in
 `trampolines/x86_nzcv.rs`. The runtime still exports the original functions.
 
+Arm guest admission now lives in `crates/smir/src/runtime/admission/`.
+The x86-64 guest checks for AArch64 hosts remain in the root runtime.
+The AArch64 entry trampolines moved from `src/smir/lower/runtime/mod.rs`
+to `crates/smir/src/runtime/aarch64.rs`. The interpreter crate owns the
+callbacks previously in `aarch64_pauth.rs` and `aarch64_x86_helpers.rs`
+under `crates/smir/interpreter/src/runtime/{pauth,x86_64}.rs`.
+
 The APX and TBM checks from `src/smir/lower/x86_64/require_{apx,tbm}.rs`
 are now methods of `SmirOp` in `crates/smir/src/ir/ops/x86_feature_guards.rs`.
 

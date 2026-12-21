@@ -401,7 +401,7 @@ x86-suite = ["x86_64-suite"]
 # a state-backed scalar/helper ABI on both x86-64 and AArch64 hosts. Brings in
 # the Unix W^X exec-mmap runtime and vCPU integration. Disable x86 hot-region
 # promotion at runtime with RAX_NO_JIT=1.
-smir-jit = ["rax-isa-hexagon/smir-jit", "rax-isa-riscv/smir-jit", "rax-smir/jit"]
+smir-jit = ["rax-isa-hexagon/smir-jit", "rax-isa-riscv/smir-jit", "rax-smir/jit", "rax-smir-interpreter/jit"]
 
 [lints.rust]
 warnings = "allow"

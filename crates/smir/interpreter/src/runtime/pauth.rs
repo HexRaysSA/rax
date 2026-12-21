@@ -1,12 +1,12 @@
 //! Scoped keyed-state helpers for either native host ISA.
 
-use super::Aarch64GuestRegs;
-use crate::smir::interpret::arm_pauth::{
+use crate::interpret::arm_pauth::{
     begin_instruction, commit_instruction, execute_pauth, unsupported,
 };
-use crate::smir::ir::context::{Aarch64RegState, ExitReason};
-use crate::smir::ir::memory::SmirMemory;
-use crate::smir::ir::ops::ArmPauthOp;
+use rax_smir::abi::aarch64::Aarch64GuestRegs;
+use rax_smir::ir::context::{Aarch64RegState, ExitReason};
+use rax_smir::ir::memory::SmirMemory;
+use rax_smir::ir::ops::ArmPauthOp;
 
 /// Full guest state and exact exits shared by the AArch64 and x86-64 native
 /// helper lowerings. PAuth is computed in software using guest keys. A scoped
