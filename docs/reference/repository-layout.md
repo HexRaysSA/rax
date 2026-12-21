@@ -14,6 +14,7 @@ The repository is organized by responsibility, but it also contains generated in
 | `src/` | production Rust implementation for CLI, VM runtime, machines, backends, ISAs, devices, SMIR, Linux process emulation, debugging, and observability |
 | `tests/` | integration suites, fixtures, generated test data, and shared support |
 | `capi/` | workspace member exporting the C ABI and C++17 wrapper |
+| `crates/checkpoint/` | shared memory, controller and CPU publication during checkpoint restore |
 | `crates/contracts/` | vCPU exits, memory and checkpoint records, scheduling and retirement accounting |
 | `crates/core/` | engine errors, wire codec, synchronization, host time and guest clocks |
 | `crates/state/` | guest register files, CPU snapshots and software emulator state |
@@ -143,7 +144,7 @@ Machine work belongs under `src/machine/` when it defines:
 
 Current machine files/directories include PC, Arm virtual/SoC work, Cortex-M/S3C64xx/S5L8900-oriented paths, Hexagon bare-metal, and RISC-V bare-metal.
 
-If a change modifies a generic device’s internal behavior, implement it under `crates/devices/src/` and wire it from the machine. If it modifies generic guest memory or snapshot semantics, use `src/vm/`.
+If a change modifies a generic device’s internal behavior, implement it under `crates/devices/src/` and wire it from the machine. Shared guest memory lives in `crates/memory/`, restore publication in `crates/checkpoint/` and snapshot framing in `src/vm/`.
 
 ## Backend change routing
 

@@ -2,6 +2,7 @@
 resolver = "3"
 members = [
     "capi",
+    "crates/checkpoint",
     "crates/contracts",
     "crates/core",
     "crates/devices",
@@ -26,6 +27,7 @@ members = [
 ]
 default-members = [
     ".",
+    "crates/checkpoint",
     "crates/contracts",
     "crates/core",
     "crates/devices",
@@ -62,6 +64,7 @@ edition = "2024"
 repository = "https://github.com/HexRaysSA/rax"
 
 [workspace.dependencies]
+rax-checkpoint = { path = "crates/checkpoint", default-features = false }
 rax-contracts = { path = "crates/contracts", default-features = false }
 rax-core = { path = "crates/core", default-features = false }
 rax-devices = { path = "crates/devices", default-features = false }
@@ -400,6 +403,7 @@ warnings = "allow"
 all = "allow"
 
 [dependencies]
+rax-checkpoint.workspace = true
 rax-contracts.workspace = true
 rax-core = { workspace = true, features = ["cli"] }
 rax-devices.workspace = true

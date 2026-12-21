@@ -7,6 +7,20 @@ fn same_type<Legacy: ?Sized + 'static, Canonical: ?Sized + 'static>() {
 }
 
 #[test]
+fn checkpoint_publication_keeps_the_vm_import_path() {
+    use rax::vm::memory::checkpoint;
+
+    same_type::<
+        checkpoint::CheckpointPublication<'static>,
+        rax_checkpoint::CheckpointPublication<'static>,
+    >();
+    same_type::<
+        checkpoint::CpuPublication<'static, 'static>,
+        rax_checkpoint::CpuPublication<'static, 'static>,
+    >();
+}
+
+#[test]
 fn arm_cpu_and_device_imports_share_the_interrupt_controller() {
     use rax::isa::arm::aarch64;
     use rax_devices::interrupt::gic;

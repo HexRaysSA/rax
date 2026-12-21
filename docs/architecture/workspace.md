@@ -28,6 +28,12 @@ function and a counter reader, so it can publish completed work to the guest
 clock without depending on a backend. The root `VCpu` adapter checks stepping
 support before entering the loop for a nonzero budget.
 
+[`rax-checkpoint`](../../crates/checkpoint/src/lib.rs) freezes the memory domain
+and locks the bound controllers for one stopped VM. CPU backends prepare
+publication permits against that scope. Hexagon threads reuse the first detached
+core in the scope and check their own records against it before publication.
+The VM owns the sequence of capture, validation and commit.
+
 [`rax-devices`](../../crates/devices/src/lib.rs) owns [device models](devices.md)
 and bus callbacks. It uses `rax-core` for clocks and synchronization and
 `rax-memory` for fallback RAM transactions. The machine and VM depend on

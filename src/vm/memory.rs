@@ -1,4 +1,4 @@
-pub mod checkpoint;
+pub use rax_checkpoint as checkpoint;
 #[cfg(windows)]
 use rax_memory::windows_backing;
 

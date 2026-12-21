@@ -483,6 +483,7 @@ dependencies = [
  "libc",
  "linux-loader",
  "plist",
+ "rax-checkpoint",
  "rax-contracts",
  "rax-core",
  "rax-devices",
@@ -514,6 +515,17 @@ dependencies = [
  "uklad",
  "vm-memory",
  "zstd",
+]
+
+[[package]]
+name = "rax-checkpoint"
+version = "0.1.0"
+dependencies = [
+ "rax-core",
+ "rax-devices",
+ "rax-memory",
+ "rax-model-hexagon",
+ "vm-memory",
 ]
 
 [[package]]

@@ -187,13 +187,13 @@ impl VCpu for HexagonVcpu {
         scope: &'scope crate::vm::memory::checkpoint::CheckpointPublication<'bindings>,
     ) -> Result<crate::vm::memory::checkpoint::CpuPublication<'scope, 'bindings>> {
         if let Some(core) = &self.core {
-            let shared = scope.hexagon_core.get_or_init(|| core.clone());
+            let shared = scope.hexagon_core(core);
             if !shared.matches(self.hardware().expect("Monitor thread"))? {
                 return Err(Error::InvalidConfig(
                     "inconsistent Hexagon shared core records".into(),
                 ));
             }
-            self.core = Some(shared.clone());
+            self.core = Some(shared.clone().into());
         }
         self.publication(scope)
     }

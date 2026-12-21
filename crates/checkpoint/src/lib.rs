@@ -1,27 +1,30 @@
 //! Controller admission and RAM/reservation publication at one checkpoint boundary.
 
 #[cfg(test)]
-#[path = "checkpoint_s3c_tests.rs"]
 mod s3c_tests;
 
-use super::reservations::{FrozenDomain, MemoryDomain, Monitor, Reservation};
-use crate::devices::s3c64xx::S3cUart;
-use crate::error::{Error, Result};
-use crate::isa::arm::aarch64::gic::Gic;
-use crate::isa::arm::aarch64::gic::checkpoint::GicCheckpoint;
+use rax_core::error::{Error, Result};
+use rax_core::time::Instant;
+use rax_core::timing::{ClockEpoch, ClockState};
+use rax_devices::interrupt::gic::Gic;
+use rax_devices::interrupt::gic::checkpoint::GicCheckpoint;
+use rax_devices::soc::s3c64xx::S3cUart;
+use rax_memory::reservations::{FrozenDomain, MemoryDomain, Monitor, Reservation};
+use rax_model_hexagon::HexagonCore;
 use std::cell::{Cell, RefCell};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex, MutexGuard, OnceLock};
 use vm_memory::{GuestMemoryError, GuestMemoryMmap};
 
-pub(crate) struct CheckpointBindings {
+/// Live memory and controller handles acquired together at a stopped VM boundary.
+pub struct CheckpointBindings {
     domain: Arc<MemoryDomain>,
     gics: Vec<Arc<Mutex<Gic>>>,
     s3c_uarts: Vec<Arc<Mutex<S3cUart>>>,
 }
 
 impl CheckpointBindings {
-    pub(crate) fn new(memory: &GuestMemoryMmap, mut gics: Vec<Arc<Mutex<Gic>>>) -> Self {
+    pub fn new(memory: &GuestMemoryMmap, mut gics: Vec<Arc<Mutex<Gic>>>) -> Self {
         gics.sort_by_key(|handle| Arc::as_ptr(handle) as usize);
         gics.dedup_by(|a, b| Arc::ptr_eq(a, b));
         Self {
@@ -31,7 +34,7 @@ impl CheckpointBindings {
         }
     }
 
-    pub(crate) fn with_s3c_uarts(mut self, mut uarts: Vec<Arc<Mutex<S3cUart>>>) -> Self {
+    pub fn with_s3c_uarts(mut self, mut uarts: Vec<Arc<Mutex<S3cUart>>>) -> Self {
         uarts.sort_by_key(|handle| Arc::as_ptr(handle) as usize);
         uarts.dedup_by(|a, b| Arc::ptr_eq(a, b));
         self.s3c_uarts = uarts;
@@ -40,21 +43,18 @@ impl CheckpointBindings {
 
     /// The caller holds PCI, shared-platform and legacy-device locks already.
     /// Owned S3C UARTs precede owned GICs, then the RAM domain.
-    pub(crate) fn enter(&self) -> Result<CheckpointPublication<'_>> {
+    pub fn enter(&self) -> Result<CheckpointPublication<'_>> {
         self.enter_with_clock(None)
     }
 
-    pub(crate) fn enter_for_restore(
+    pub fn enter_for_restore(
         &self,
-        incoming: Option<&crate::vm::timing::ClockState>,
+        incoming: Option<&ClockState>,
     ) -> Result<CheckpointPublication<'_>> {
         self.enter_with_clock(incoming)
     }
 
-    fn enter_with_clock(
-        &self,
-        incoming: Option<&crate::vm::timing::ClockState>,
-    ) -> Result<CheckpointPublication<'_>> {
+    fn enter_with_clock(&self, incoming: Option<&ClockState>) -> Result<CheckpointPublication<'_>> {
         let mut s3c_uarts = Vec::with_capacity(self.s3c_uarts.len());
         for handle in &self.s3c_uarts {
             s3c_uarts.push(RefCell::new(handle.lock().map_err(|_| {
@@ -68,8 +68,7 @@ impl CheckpointBindings {
             })?));
         }
         let memory = self.domain.freeze();
-        let capture_epoch =
-            crate::vm::timing::ClockEpoch::selected_at(crate::host::time::Instant::now());
+        let capture_epoch = ClockEpoch::selected_at(Instant::now());
         let activation_clock = capture_epoch.for_restore(incoming)?;
         Ok(CheckpointPublication {
             bindings: self,
@@ -95,12 +94,12 @@ impl CheckpointBindings {
 /// is crate-owned; backend hooks receive it without gaining a second RAM lock.
 pub struct CheckpointPublication<'bindings> {
     bindings: &'bindings CheckpointBindings,
-    capture_epoch: crate::vm::timing::ClockEpoch,
-    activation_clock: crate::vm::timing::ClockEpoch,
+    capture_epoch: ClockEpoch,
+    activation_clock: ClockEpoch,
     importing_clock: bool,
-    activation_epoch: OnceLock<crate::vm::timing::ClockEpoch>,
+    activation_epoch: OnceLock<ClockEpoch>,
     /// A detached Monitor cluster, shared only by this restore transaction.
-    pub(crate) hexagon_core: OnceLock<crate::isa::hexagon::HexagonCore>,
+    hexagon_core: OnceLock<HexagonCore>,
     memory: RefCell<FrozenDomain<'bindings>>,
     gics: Vec<RefCell<MutexGuard<'bindings, Gic>>>,
     s3c_uarts: Vec<RefCell<MutexGuard<'bindings, S3cUart>>>,
@@ -119,7 +118,7 @@ enum Activation {
     },
     S3c {
         uart: Option<(usize, S3cUart)>,
-        resume_epoch: Option<Arc<OnceLock<crate::vm::timing::ClockEpoch>>>,
+        resume_epoch: Option<Arc<OnceLock<ClockEpoch>>>,
         exclusive: Option<(Monitor, Option<Reservation>)>,
         event: Option<(Arc<AtomicBool>, bool)>,
         completed: Arc<AtomicBool>,
@@ -141,7 +140,12 @@ pub struct CpuPublication<'scope, 'bindings> {
 }
 
 impl<'bindings> CheckpointPublication<'bindings> {
-    pub(crate) fn capture_reservation(&self, monitor: &Monitor) -> Result<Option<Reservation>> {
+    /// Reuse the first detached core for every Monitor thread in this restore.
+    pub fn hexagon_core(&self, candidate: &HexagonCore) -> &HexagonCore {
+        self.hexagon_core.get_or_init(|| candidate.clone())
+    }
+
+    pub fn capture_reservation(&self, monitor: &Monitor) -> Result<Option<Reservation>> {
         if !self.memory.borrow().owns(monitor) {
             return Err(Error::InvalidConfig(
                 "checkpoint reservation memory binding differs".into(),
@@ -150,7 +154,7 @@ impl<'bindings> CheckpointPublication<'bindings> {
         Ok(monitor.get())
     }
 
-    pub(crate) fn prepare_memory(
+    pub fn prepare_memory(
         &self,
         monitor: Monitor,
         reservation: Option<Reservation>,
@@ -184,7 +188,7 @@ impl<'bindings> CheckpointPublication<'bindings> {
 
     /// CPU-owned state needs no shared controller setter, but entry must wait
     /// until the caller has published restored RAM at this stopped boundary.
-    pub(crate) fn prepare_detached(
+    pub fn prepare_detached(
         &self,
         memory: &GuestMemoryMmap,
         completed: Arc<AtomicBool>,
@@ -200,7 +204,7 @@ impl<'bindings> CheckpointPublication<'bindings> {
         })
     }
 
-    pub(crate) fn empty(&self) -> CpuPublication<'_, 'bindings> {
+    pub fn empty(&self) -> CpuPublication<'_, 'bindings> {
         CpuPublication {
             scope: self,
             activation: Activation::None,
@@ -215,7 +219,7 @@ impl<'bindings> CheckpointPublication<'bindings> {
             .ok_or_else(|| Error::InvalidConfig("checkpoint GIC binding differs".into()))
     }
 
-    pub(crate) fn capture_gic(&self, handle: &Arc<Mutex<Gic>>) -> Result<GicCheckpoint> {
+    pub fn capture_gic(&self, handle: &Arc<Mutex<Gic>>) -> Result<GicCheckpoint> {
         Ok(self.gics[self.gic_index(handle)?].borrow().checkpoint())
     }
 
@@ -227,13 +231,13 @@ impl<'bindings> CheckpointPublication<'bindings> {
             .ok_or_else(|| Error::InvalidConfig("checkpoint S3C UART binding differs".into()))
     }
 
-    pub(crate) fn capture_s3c_uart(&self, handle: &Arc<Mutex<S3cUart>>) -> Result<S3cUart> {
+    pub fn capture_s3c_uart(&self, handle: &Arc<Mutex<S3cUart>>) -> Result<S3cUart> {
         self.s3c_uarts[self.s3c_uart_index(handle)?]
             .borrow()
             .checkpoint_clone()
     }
 
-    pub(crate) fn prepare_s3c(
+    pub fn prepare_s3c(
         &self,
         uart: Option<(Arc<Mutex<S3cUart>>, S3cUart)>,
         completed: Arc<AtomicBool>,
@@ -241,7 +245,7 @@ impl<'bindings> CheckpointPublication<'bindings> {
         let uart = uart
             .map(|(handle, state)| {
                 let index = self.s3c_uart_index(&handle)?;
-                let image = crate::codec::serialize_limited(&state, 16 * 1024 * 1024)
+                let image = rax_core::codec::serialize_limited(&state, 16 * 1024 * 1024)
                     .map_err(|e| Error::InvalidConfig(format!("checkpoint S3C UART image: {e}")))?;
                 let mut expected = self.s3c_uart_images[index].borrow_mut();
                 match &*expected {
@@ -269,19 +273,19 @@ impl<'bindings> CheckpointPublication<'bindings> {
     }
 
     /// One source sample shared by every CPU captured in this writer scope.
-    pub(crate) fn capture_time(&self) -> crate::vm::timing::ClockEpoch {
+    pub fn capture_time(&self) -> ClockEpoch {
         self.capture_epoch.clone()
     }
 
     /// Bind a software platform's elapsed clocks to the same admitted RAM/UART
     /// publication. The epoch has one writer in this thread-confined scope;
     /// reading a staged clock never initializes it or starts guest time.
-    pub(crate) fn prepare_s3c_clock(
+    pub fn prepare_s3c_clock(
         &self,
         memory: &GuestMemoryMmap,
         uart: Option<(Arc<Mutex<S3cUart>>, S3cUart)>,
         completed: Arc<AtomicBool>,
-        epoch: Arc<OnceLock<crate::vm::timing::ClockEpoch>>,
+        epoch: Arc<OnceLock<ClockEpoch>>,
     ) -> Result<CpuPublication<'_, 'bindings>> {
         let _binding = self.prepare_detached(memory, completed.clone())?;
         if epoch.get().is_some() {
@@ -296,7 +300,7 @@ impl<'bindings> CheckpointPublication<'bindings> {
         Ok(permit)
     }
 
-    pub(crate) fn prepare_aarch64(
+    pub fn prepare_aarch64(
         &self,
         monitor: Monitor,
         reservation: Option<Reservation>,
@@ -324,20 +328,13 @@ impl<'bindings> CheckpointPublication<'bindings> {
         })
     }
 
-    pub(crate) fn write(
-        &self,
-        address: u64,
-        bytes: &[u8],
-    ) -> std::result::Result<(), GuestMemoryError> {
+    pub fn write(&self, address: u64, bytes: &[u8]) -> std::result::Result<(), GuestMemoryError> {
         self.memory.borrow_mut().write(address, bytes)
     }
 }
 
 impl CpuPublication<'_, '_> {
-    pub(crate) fn with_aarch32_event(
-        mut self,
-        latch: Option<(Arc<AtomicBool>, bool)>,
-    ) -> Result<Self> {
+    pub fn with_aarch32_event(mut self, latch: Option<(Arc<AtomicBool>, bool)>) -> Result<Self> {
         match &mut self.activation {
             Activation::Memory { event, .. } | Activation::S3c { event, .. } => *event = latch,
             _ => {
@@ -351,7 +348,7 @@ impl CpuPublication<'_, '_> {
 
     /// Admit the physical reservation alongside an ARM11 board's UART and
     /// clock. Publication reinstates the right only after RAM is restored.
-    pub(crate) fn with_arm11_reservation(
+    pub fn with_arm11_reservation(
         mut self,
         monitor: Monitor,
         reservation: Option<Reservation>,
@@ -457,7 +454,7 @@ mod tests {
 
     #[test]
     fn physical_publication_excludes_writers_from_another_map_view() {
-        use super::super::reservations::write;
+        use rax_memory::reservations::write;
         use vm_memory::GuestRegionMmap;
 
         let shared = Arc::new(GuestRegionMmap::from_range(GuestAddress(0), 4096, None).unwrap());
@@ -486,6 +483,26 @@ mod tests {
 
     fn memory() -> GuestMemoryMmap {
         GuestMemoryMmap::from_ranges(&[(GuestAddress(0), 4096)]).unwrap()
+    }
+
+    #[test]
+    fn hexagon_threads_share_one_core_only_within_their_restore() {
+        use rax_core::guest::HexagonIsa;
+
+        let ram = memory();
+        let bindings = CheckpointBindings::new(&ram, Vec::new());
+        let first = HexagonCore::new(HexagonIsa::V68, 2).unwrap();
+        let second = HexagonCore::new(HexagonIsa::V68, 1).unwrap();
+
+        {
+            let scope = bindings.enter().unwrap();
+            let selected = scope.hexagon_core(&first);
+            assert!(std::ptr::eq(selected, scope.hexagon_core(&second)));
+            assert_eq!(selected.thread_count(), 2);
+        }
+
+        let next = bindings.enter().unwrap();
+        assert_eq!(next.hexagon_core(&second).thread_count(), 1);
     }
 
     #[test]

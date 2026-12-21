@@ -8,6 +8,12 @@ use rax_model_hexagon::HexagonCore as SharedCore;
 #[derive(Clone, Debug)]
 pub struct HexagonCore(SharedCore);
 
+impl From<SharedCore> for HexagonCore {
+    fn from(core: SharedCore) -> Self {
+        Self(core)
+    }
+}
+
 impl std::ops::Deref for HexagonCore {
     type Target = SharedCore;
 
