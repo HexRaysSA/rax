@@ -8,6 +8,10 @@ system register encodings and shared feature identification. The
 pointer authentication configuration and the register bank that stores the
 keys. The [CPU](../../../src/isa/arm/aarch64/cpu/) applies execution controls.
 
+The AArch64 CPU uses the [stage-1 MMU](../../../crates/isa/arm/src/aarch64/mmu.rs)
+for address translation and [exception helpers](../../../crates/isa/arm/src/aarch64/exceptions.rs)
+to construct syndromes and select exception vectors.
+
 The [AArch32 CPU](../../../crates/isa/arm/src/aarch32/cpu.rs) executes
 [Arm and Thumb instructions](../../../crates/isa/arm/src/aarch32/instructions/).
 The [software backend](../../../src/backend/emulator/aarch32.rs) handles

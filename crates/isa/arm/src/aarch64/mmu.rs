@@ -10,7 +10,7 @@
 //! Stage-2 descriptor accessors and regime identifiers are also defined here;
 //! their presence does not establish a complete two-stage translation path.
 
-use crate::isa::arm::common::memory::{ArmMemory, MemoryError};
+use rax_model_arm::common::memory::ArmMemory;
 
 // =============================================================================
 // Translation Granule
@@ -501,8 +501,8 @@ impl Mmu {
             .map(|(descriptor, _)| descriptor)
     }
 
-    /// Internal range access also needs the block/page span of this mapping.
-    pub(crate) fn translate_with_span(
+    /// Translate an address and return the size in bytes of the mapped block or page.
+    pub fn translate_with_span(
         &self,
         va: u64,
         memory: &dyn ArmMemory,
@@ -958,6 +958,31 @@ mod tests {
     fn test_mmu_disabled() {
         let mmu = Mmu::new();
         assert!(!mmu.is_enabled());
+    }
+
+    #[test]
+    fn identity_translation_preserves_the_last_byte_of_each_granule() {
+        use rax_model_arm::common::memory::FlatMemory;
+
+        let memory = FlatMemory::new(0, 4096);
+        for (tg0, size) in [
+            (TranslationGranule::Granule4KB, 4096),
+            (TranslationGranule::Granule16KB, 16384),
+            (TranslationGranule::Granule64KB, 65536),
+        ] {
+            let mmu = Mmu::with_config(MmuConfig {
+                enabled: false,
+                tg0,
+                ..MmuConfig::default()
+            });
+            let address = size - 1;
+            let (descriptor, span) = mmu
+                .translate_with_span(address, &memory, false, false, true, 1)
+                .unwrap();
+
+            assert_eq!(descriptor.pa, address);
+            assert_eq!(span, size);
+        }
     }
 
     #[test]

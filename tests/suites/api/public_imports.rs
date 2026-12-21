@@ -280,6 +280,8 @@ fn arm_decoders_and_profiles_keep_their_public_paths() {
     same_type::<rax::config::ArchKind, rax_core::guest::ArchKind>();
     same_type::<arm::Armv7Cpu, rax_isa_arm::aarch32::cpu::Armv7Cpu>();
     same_type::<arm::aarch32::cpu::Armv7Cpu, arm::Armv7Cpu>();
+    same_type::<arm::aarch64::Mmu, rax_isa_arm::aarch64::mmu::Mmu>();
+    same_type::<arm::aarch64::ExceptionClass, rax_isa_arm::aarch64::exceptions::ExceptionClass>();
     same_type::<arm::CortexMCpu, rax_isa_arm::cortex_m::CortexMCpu>();
     same_type::<arm::vfp::VfpState, rax_isa_arm::aarch32::vfp::VfpState>();
     same_type::<arm::vfp::NeonSize, rax_isa_arm::aarch32::vfp::NeonSize>();

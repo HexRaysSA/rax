@@ -133,6 +133,10 @@ The Cortex-M CPU moved from `src/isa/arm/cortex_m/` to
 `cpu/`, NVIC checkpoints under `nvic/` and instruction tests under
 `exec/tests.rs` and `exec/alu/tests.rs`.
 
+AArch64 `exceptions.rs`, `mmu.rs` and the control bits and vector offsets in
+`mod.rs` moved from `src/isa/arm/aarch64/` to `crates/isa/arm/src/aarch64/`.
+The original module re-exports these definitions alongside the CPU and GIC.
+
 The AArch32 CPU, CP15, MMUs, Jazelle, XScale and instruction handlers
 moved from `src/isa/arm/aarch32/` to `crates/isa/arm/src/aarch32/`.
 Floating-point access checks live in `fp_admission/` and trap handling in

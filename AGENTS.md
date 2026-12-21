@@ -258,6 +258,7 @@ and callers before changing an interface.
 | `crates/isa/arm/src/` | Cortex-M CPU execution, exception handling and interrupt controllers, AArch32 and Thumb CPU, MMUs, coprocessors, VFP and NEON execution |
 | `crates/isa/arm/src/simd/` | Shared BF16 and cryptographic instruction helpers |
 | `src/isa/arm/aarch64/cpu/math/fp/` | AArch64 floating-point arithmetic, conversions, status and traps |
+| `crates/isa/arm/src/aarch64/` | Stage-1 MMU, exception routing, vector offsets and system control bits |
 | `src/isa/arm/` | AArch64 execution, AArch32 and Cortex-M compatibility exports and integration tests |
 | `crates/isa/riscv/model/src/` | RISC-V decoding, memory, scalar and vector operations, crypto and CSR definitions |
 | `crates/isa/riscv/src/cpu/` | RISC-V hart state, execution, translation and JIT integration |

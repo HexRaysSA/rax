@@ -86,6 +86,7 @@ feature for argument parsing. The model alone builds without Clap.
 
 [Arm execution](../../crates/isa/arm/src/lib.rs) separates the Cortex-M
 processor and exception controller from [AArch32 and Thumb execution](../../crates/isa/arm/src/aarch32/).
+The [AArch64 modules](../../crates/isa/arm/src/aarch64/) handle stage-1 translation and exception routing.
 Both A-profiles use [shared SIMD helpers](../../crates/isa/arm/src/simd/)
 for BF16 conversion, dot products and cryptographic instructions.
 The VFP operations use the SMIR rounding modes and shared interpreter
