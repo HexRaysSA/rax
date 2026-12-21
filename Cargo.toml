@@ -2,6 +2,7 @@
 resolver = "3"
 members = [
     "capi",
+    "crates/backend",
     "crates/backend/emulator",
     "crates/checkpoint",
     "crates/config",
@@ -39,6 +40,7 @@ members = [
 ]
 default-members = [
     ".",
+    "crates/backend",
     "crates/backend/emulator",
     "crates/checkpoint",
     "crates/config",
@@ -96,6 +98,7 @@ warnings = "allow"
 all = "allow"
 
 [workspace.dependencies]
+rax-backend = { path = "crates/backend", default-features = false }
 rax-backend-emulator = { path = "crates/backend/emulator", default-features = false }
 rax-checkpoint = { path = "crates/checkpoint", default-features = false }
 rax-config = { path = "crates/config", default-features = false }
@@ -439,6 +442,10 @@ all-guests = [
     "guest-riscv",
     "guest-hexagon",
     "guest-ebpf",
+    "rax-backend/guest-arm",
+    "rax-backend/guest-hexagon",
+    "rax-backend/guest-riscv",
+    "rax-backend/guest-x86_64",
     "dep:rax-contracts",
     "dep:rax-state",
     "dep:sha2",
@@ -529,6 +536,7 @@ x86-suite = ["x86_64-suite"]
 # the Unix W^X exec-mmap runtime and vCPU integration. Disable x86 hot-region
 # promotion at runtime with RAX_NO_JIT=1.
 smir-jit = [
+    "rax-backend?/smir-jit",
     "rax-backend-emulator?/smir-jit",
     "rax-isa-arm?/smir-jit",
     "rax-isa-hexagon?/smir-jit",
@@ -545,6 +553,7 @@ smir-jit = [
 workspace = true
 
 [dependencies]
+rax-backend = { workspace = true, optional = true }
 rax-backend-emulator = { workspace = true, optional = true }
 rax-checkpoint = { workspace = true, optional = true, features = ["compression"] }
 rax-config = { workspace = true, optional = true, features = ["cli"] }

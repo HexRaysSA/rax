@@ -36,19 +36,9 @@ pub mod hvf;
 use crate::config::{ArchKind, BackendKind, VmConfig};
 use crate::error::{Error, Result};
 
-mod software_irq;
-pub use rax_contracts::{CheckpointBoundary, Vm};
-
-/// Abstract backend interface.
-///
-/// Represents a virtualization backend (KVM, emulator, etc.).
-pub trait Backend: Send + Sync {
-    /// Backend name for logging.
-    fn name(&self) -> &'static str;
-
-    /// Create a new VM.
-    fn create_vm(&self) -> Result<Box<dyn Vm>>;
-}
+#[cfg(all(feature = "hvf", target_os = "macos"))]
+pub(crate) use rax_backend::software_irq;
+pub use rax_backend::{Backend, CheckpointBoundary, Vm};
 
 /// Create a backend based on configuration.
 pub(crate) fn create_for_checkpoint(

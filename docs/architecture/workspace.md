@@ -121,6 +121,14 @@ PSTATE validation and pointer authentication effects. CPU execution
 and SMIR both use these definitions. The root enables the model's `cli`
 feature for argument parsing. The model alone builds without Clap.
 
+[`rax-backend`](../../crates/backend/src/lib.rs) defines the `Backend` trait and
+the [software VM](../../crates/backend/src/emulator/mod.rs). It selects a CPU and
+board from an explicit request, `RAX_MACHINE` or the saved CPU records. Its
+`guest-x86_64`, `guest-arm`, `guest-riscv` and `guest-hexagon` features each link
+one CPU implementation. Creating a VM for any other guest returns a configuration
+error that names the missing feature. The root still creates backends from
+`VmConfig` and owns the KVM and HVF implementations.
+
 [`rax-backend-emulator`](../../crates/backend/emulator/src/lib.rs) adapts
 software CPUs to `VCpu`. Its `guest-arm` feature includes the Cortex-M,
 AArch32 and AArch64 [adapters](../../crates/backend/emulator/src/arm/) and their checkpoint
@@ -149,7 +157,7 @@ Both A-profiles use [shared SIMD helpers](../../crates/isa/arm/src/simd/)
 for BF16 conversion, dot products and cryptographic instructions.
 The VFP operations use the SMIR rounding modes and shared interpreter
 arithmetic directly. The Arm model remains independent of both crates.
-The root package supplies the board adapters. The Arm crate uses the GICv3
+The software backend supplies the board adapters. The Arm crate uses the GICv3
 interface directly and enables native execution with `smir-jit`.
 Root tests enable `rax-isa-arm/test-instrumentation` to prepare counter and
 identity fixtures and observe cache lifetimes without exposing cached code.

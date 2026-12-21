@@ -1,9 +1,11 @@
 //! A saved private producer selects a machine family before CPU construction.
-use super::*;
-use crate::vm::snapshot::{
-    BackendContexts, GSC_CONTEXT, INTEGRATORCP_CONTEXT, RISCV_CONTEXT, S3C64XX_CONTEXT,
-    S5L8900_CONTEXT, VERSATILEPB_CONTEXT,
+use rax_config::kinds::Arm32BoardKind;
+use rax_contracts::backend_context::{
+    BackendContext, BackendContexts, GSC_CONTEXT, INTEGRATORCP_CONTEXT, RISCV_CONTEXT,
+    S3C64XX_CONTEXT, S5L8900_CONTEXT, VERSATILEPB_CONTEXT,
 };
+use rax_core::guest::ArchKind;
+use rax_core::{Error, Result};
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(super) enum MachineFamily {
@@ -46,10 +48,7 @@ pub(super) fn family(
     classify(arch, contexts.entries())
 }
 
-fn classify(
-    arch: ArchKind,
-    entries: &[Option<crate::vm::snapshot::BackendContext>],
-) -> Result<Option<MachineFamily>> {
+fn classify(arch: ArchKind, entries: &[Option<BackendContext>]) -> Result<Option<MachineFamily>> {
     if entries.iter().flatten().any(|c| c.kind == S5L8900_CONTEXT) {
         if arch != ArchKind::Armv7a {
             return Err(Error::InvalidConfig(
@@ -135,7 +134,8 @@ fn classify(
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::vm::snapshot::BackendContext;
+    use rax_contracts::backend_context::{AARCH64_CONTEXT, HEXAGON_CONTEXT};
+
     fn row(kind: u32) -> Option<BackendContext> {
         Some(BackendContext {
             kind,
@@ -160,13 +160,7 @@ mod tests {
     #[test]
     fn mixed_and_foreign_riscv_producers_reject_before_construction() {
         assert!(classify(ArchKind::Riscv64, &[row(GSC_CONTEXT), row(RISCV_CONTEXT)]).is_err());
-        assert!(
-            classify(
-                ArchKind::Riscv64,
-                &[row(crate::vm::snapshot::HEXAGON_CONTEXT)]
-            )
-            .is_err()
-        );
+        assert!(classify(ArchKind::Riscv64, &[row(HEXAGON_CONTEXT)]).is_err());
     }
     #[test]
     fn generic_riscv_private_tables_select_the_generic_family() {
@@ -183,11 +177,7 @@ mod tests {
     fn absent_and_other_architecture_tables_retain_existing_selection() {
         assert_eq!(family(ArchKind::Riscv64, None).unwrap(), None);
         assert_eq!(
-            classify(
-                ArchKind::Aarch64,
-                &[row(crate::vm::snapshot::AARCH64_CONTEXT)]
-            )
-            .unwrap(),
+            classify(ArchKind::Aarch64, &[row(AARCH64_CONTEXT)]).unwrap(),
             None
         );
     }

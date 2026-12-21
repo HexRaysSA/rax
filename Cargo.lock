@@ -513,6 +513,7 @@ dependencies = [
  "kvm-ioctls",
  "libc",
  "linux-loader",
+ "rax-backend",
  "rax-backend-emulator",
  "rax-checkpoint",
  "rax-config",
@@ -556,6 +557,26 @@ dependencies = [
  "vm-memory",
  "zerocopy",
  "zstd",
+]
+
+[[package]]
+name = "rax-backend"
+version = "0.1.0"
+dependencies = [
+ "rax-backend-emulator",
+ "rax-config",
+ "rax-contracts",
+ "rax-core",
+ "rax-devices-core",
+ "rax-devices-hexagon",
+ "rax-devices-pc",
+ "rax-isa-arm",
+ "rax-isa-hexagon",
+ "rax-isa-x86_64",
+ "rax-model-hexagon",
+ "rax-model-riscv",
+ "rax-model-x86_64",
+ "vm-memory",
 ]
 
 [[package]]

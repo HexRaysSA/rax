@@ -1,27 +1,30 @@
 //! Software GSI publication shares the PC bus/checkpoint controller identity.
 //! There is no detached assertion queue: both levels reach the same model.
-use crate::devices::ioapic::{IOAPIC_NUM_RTE, IoApic};
-use crate::error::{Error, Result};
+use rax_core::{Error, Result};
+use rax_devices_pc::ioapic::{IOAPIC_NUM_RTE, IoApic};
 use std::sync::{Arc, Mutex, MutexGuard, OnceLock};
 
+/// I/O APIC of a PC whose interrupt controllers run in user space.
 #[derive(Default)]
-pub(super) struct SoftwareIoApic {
+pub struct SoftwareIoApic {
     controller: OnceLock<Arc<Mutex<IoApic>>>,
 }
 
-pub(super) struct Source<'a> {
+/// Exclusive access to one input pin.
+pub struct Source<'a> {
     gsi: u8,
     controller: MutexGuard<'a, IoApic>,
 }
 
 impl Source<'_> {
-    pub(super) fn set_level(&mut self, asserted: bool) {
+    pub fn set_level(&mut self, asserted: bool) {
         self.controller.set_irq(self.gsi, asserted);
     }
 }
 
 impl SoftwareIoApic {
-    pub(super) fn bind(&self, controller: Arc<Mutex<IoApic>>) -> Result<()> {
+    /// Bind the PC's controller. Binding the same one again has no effect.
+    pub fn bind(&self, controller: Arc<Mutex<IoApic>>) -> Result<()> {
         if let Err(controller) = self.controller.set(controller) {
             if !Arc::ptr_eq(self.require_bound()?, &controller) {
                 return Err(Error::InvalidConfig(
@@ -32,7 +35,7 @@ impl SoftwareIoApic {
         Ok(())
     }
 
-    pub(super) fn require_bound(&self) -> Result<&Arc<Mutex<IoApic>>> {
+    pub fn require_bound(&self) -> Result<&Arc<Mutex<IoApic>>> {
         self.controller.get().ok_or_else(|| {
             Error::InvalidConfig("software GSI publication requires a bound I/O APIC".into())
         })
@@ -40,7 +43,7 @@ impl SoftwareIoApic {
 
     /// Hold the validated controller source before entering native exclusion.
     /// This matches PC checkpoint capture: controller -> native writer boundary.
-    pub(super) fn source(&self, gsi: u32) -> Result<Source<'_>> {
+    pub fn source(&self, gsi: u32) -> Result<Source<'_>> {
         if gsi >= IOAPIC_NUM_RTE as u32 {
             return Err(Error::InvalidConfig(format!(
                 "software GSI {gsi} exceeds I/O APIC pins"
@@ -58,7 +61,7 @@ impl SoftwareIoApic {
 
     /// One normalized GSI assertion level. The model owns edge detection,
     /// masking and remote IRR; publication performs no CPU or bus callbacks.
-    pub(super) fn set_irq_line(&self, gsi: u32, asserted: bool) -> Result<()> {
+    pub fn set_irq_line(&self, gsi: u32, asserted: bool) -> Result<()> {
         self.source(gsi)?.set_level(asserted);
         Ok(())
     }
@@ -67,7 +70,7 @@ impl SoftwareIoApic {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::devices::bus::MmioDevice;
+    use rax_devices_core::bus::MmioDevice;
 
     fn controller(level: bool) -> Arc<Mutex<IoApic>> {
         let mut ioapic = IoApic::new();

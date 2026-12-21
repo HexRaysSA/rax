@@ -170,6 +170,8 @@ remain available. The following source paths were relative to `src/isa/ebpf/`.
 | `src/backend/emulator/aarch64*.rs` and `aarch64*/` | `crates/backend/emulator/src/arm/aarch64/` with `checkpoint/`, `stepping/` and `user_tests/` subtrees. `rax::backend::emulator::aarch64` re-exports `Aarch64Vcpu`, `A64UserTrap` and all three `A64_EC_*` constants. |
 | `src/backend/emulator/aarch32*.rs` and `aarch32/` | `crates/backend/emulator/src/arm/aarch32/` |
 | `src/backend/emulator/cortex_m*.rs` and `cortex_m/` | `crates/backend/emulator/src/arm/cortex_m/` |
+| `src/backend/emulator/{mod,hexagon,checkpoint_machine}.rs` | `crates/backend/src/emulator/`, with CPU creation split into `arm.rs`, `riscv.rs` and `hexagon.rs` |
+| `src/backend/software_irq.rs` and the `Backend` trait | `crates/backend/src/{software_irq,lib}.rs` |
 | Shared RAM access from `memory.rs` and `atomics.rs` | `crates/isa/ebpf/src/memory/{mod,atomic}.rs` |
 | SBPF mapping, layout and SMIR memory implementations | `crates/isa/ebpf/src/memory/smir/` |
 
