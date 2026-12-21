@@ -1,12 +1,12 @@
 //! Native identity-map validation for x86 register `XCHG`.
 
-use crate::smir::ir::ops::OpKind;
-use crate::smir::ir::types::{ArchReg, OpWidth, VReg, X86Reg};
+use crate::ir::ops::OpKind;
+use crate::ir::types::{ArchReg, OpWidth, VReg, X86Reg};
 
 /// Accept register-only exchanges that map directly onto x86-64/AArch64 host
 /// registers. Guest RSP/RBP and APX EGPRs use the x86 host's state-backed path
 /// and therefore remain outside this identity-map predicate.
-pub(crate) fn x86_xchg_shape_valid(op: &OpKind) -> bool {
+pub fn x86_xchg_shape_valid(op: &OpKind) -> bool {
     let native_gpr = |reg: &VReg| {
         matches!(
             reg,

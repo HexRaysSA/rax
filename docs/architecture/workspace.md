@@ -191,7 +191,7 @@ Hexagon binding. The IR and lowerers remain independent of CPU crates.
 
 The [APX and TBM guards](../../crates/smir/src/ir/ops/x86_feature_guards.rs)
 check the SMIR operation and reject encoding hints. Both host emitters and
-[native admission](../../src/smir/lower/runtime/admission/) use these checks.
+[native admission](../../crates/smir/src/runtime/admission/) use these checks.
 Runtime checks for enabled guest features stay with the host emitters.
 
 Native emitters and the JIT runtime share [guest layouts](../../crates/smir/src/abi/)
@@ -229,9 +229,10 @@ without JIT execution. Each emitter takes its field offsets from the
 
 The root `smir-jit` feature enables `rax-smir/jit` for executable memory,
 [x86-64 entry and vector wrappers](../../crates/smir/src/runtime/x86_64/),
-[Arm guest admission](../../crates/smir/src/runtime/admission/) and
+[Arm and x86-64 guest admission](../../crates/smir/src/runtime/admission/) and
 [AArch64 entry points](../../crates/smir/src/runtime/aarch64.rs).
-It also enables `rax-smir-interpreter/jit` for the
+Both hosts use the [x86-64 flag and operand checks](../../crates/smir/src/runtime/admission/x86_64/).
+The root also enables `rax-smir-interpreter/jit` for the
 [callbacks](../../crates/smir/interpreter/src/runtime/) that evaluate
 pointer authentication, floating-point and SIMD operations.
 SMIR owns the mapping lifetime and cache maintenance. The root `ExecMem`

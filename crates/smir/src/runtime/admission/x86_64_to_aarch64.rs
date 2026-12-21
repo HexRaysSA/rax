@@ -1,4 +1,9 @@
-use crate::smir::lower::runtime::trampolines::{
+//! Register and flag admission for x86-64 guests on AArch64.
+
+mod nzcv;
+pub use nzcv::*;
+
+use super::x86_64::{
     x86_adx_shape_valid, x86_bit_scan_shape_valid, x86_block_flag_live_out, x86_bmi_shape_valid,
     x86_bswap_shape_valid, x86_carry_rotate_shape_valid, x86_count_shape_valid,
     x86_cwd_shape_valid, x86_flag_defs, x86_flag_live_in, x86_flag_uses, x86_mulx_arch_shape_valid,
@@ -23,8 +28,8 @@ use crate::smir::lower::runtime::trampolines::{
 ///   x86-register lowering explicitly inverts C before and after SBC. Generic
 ///   CF-based unsigned conditions still bail pending equivalent normalization.
 pub fn is_x86_aarch64_native_clobber_safe_excluding(
-    func: &crate::smir::ir::SmirFunction,
-    excluded: &std::collections::HashMap<crate::smir::ir::types::BlockId, u64>,
+    func: &crate::ir::SmirFunction,
+    excluded: &std::collections::HashMap<crate::ir::types::BlockId, u64>,
 ) -> bool {
     is_x86_aarch64_native_clobber_safe_with_options(func, excluded, false, false)
 }
@@ -34,8 +39,8 @@ pub fn is_x86_aarch64_native_clobber_safe_excluding(
 /// and unsigned CF-consuming conditions `Ult`/`Uge`/`Ugt`/`Ule`) and MMU-helper
 /// scalar memory loads/stores (`allow_mem = true`).
 pub fn is_x86_aarch64_native_clobber_safe_with_options(
-    func: &crate::smir::ir::SmirFunction,
-    excluded: &std::collections::HashMap<crate::smir::ir::types::BlockId, u64>,
+    func: &crate::ir::SmirFunction,
+    excluded: &std::collections::HashMap<crate::ir::types::BlockId, u64>,
     canonical_cf: bool,
     allow_mem: bool,
 ) -> bool {
@@ -60,20 +65,20 @@ pub fn is_x86_aarch64_native_clobber_safe_with_options(
         })
 }
 
-pub(crate) fn x86_aarch64_block_flags_are_representable(
-    block: &crate::smir::ir::SmirBlock,
-    live: crate::smir::ir::flags::FlagSet,
+pub fn x86_aarch64_block_flags_are_representable(
+    block: &crate::ir::SmirBlock,
+    live: crate::ir::flags::FlagSet,
 ) -> bool {
     x86_aarch64_block_flags_are_representable_with_canonical_cf(block, live, false)
 }
 
-pub(crate) fn x86_aarch64_block_flags_are_representable_with_canonical_cf(
-    block: &crate::smir::ir::SmirBlock,
-    mut live: crate::smir::ir::flags::FlagSet,
+pub fn x86_aarch64_block_flags_are_representable_with_canonical_cf(
+    block: &crate::ir::SmirBlock,
+    mut live: crate::ir::flags::FlagSet,
     canonical_cf: bool,
 ) -> bool {
-    use crate::smir::ir::flags::FlagSet;
-    use crate::smir::ir::ops::{OpKind, X86AdxKind};
+    use crate::ir::flags::FlagSet;
+    use crate::ir::ops::{OpKind, X86AdxKind};
 
     let unavailable = FlagSet::PF.union(FlagSet::AF);
     for op in block.ops.iter().rev() {
@@ -127,18 +132,15 @@ pub(crate) fn x86_aarch64_block_flags_are_representable_with_canonical_cf(
     true
 }
 
-pub(crate) fn x86_aarch64_block_is_clobber_safe(
-    block: &crate::smir::ir::SmirBlock,
-    flags_live_out: crate::smir::ir::flags::FlagSet,
+pub fn x86_aarch64_block_is_clobber_safe(
+    block: &crate::ir::SmirBlock,
+    flags_live_out: crate::ir::flags::FlagSet,
 ) -> bool {
     x86_aarch64_block_is_clobber_safe_with_options(block, flags_live_out, false, false)
 }
 
-pub(crate) fn x86_aarch64_addr_valid(
-    addr: &crate::smir::ir::types::Address,
-    allow_segment: bool,
-) -> bool {
-    use crate::smir::ir::types::{Address, ArchReg, VReg, X86Reg};
+pub fn x86_aarch64_addr_valid(addr: &crate::ir::types::Address, allow_segment: bool) -> bool {
+    use crate::ir::types::{Address, ArchReg, VReg, X86Reg};
 
     match addr {
         Address::Direct(base) => x86_aarch64_legacy_gpr(base),
@@ -169,15 +171,15 @@ pub(crate) fn x86_aarch64_addr_valid(
     }
 }
 
-pub(crate) fn x86_aarch64_block_is_clobber_safe_with_options(
-    block: &crate::smir::ir::SmirBlock,
-    flags_live_out: crate::smir::ir::flags::FlagSet,
+pub fn x86_aarch64_block_is_clobber_safe_with_options(
+    block: &crate::ir::SmirBlock,
+    flags_live_out: crate::ir::flags::FlagSet,
     canonical_cf: bool,
     allow_mem: bool,
 ) -> bool {
-    use crate::smir::ir::Terminator;
-    use crate::smir::ir::ops::{OpKind, X86OpHint};
-    use crate::smir::ir::types::{Address, ArchReg, MemWidth, OpWidth, SignExtend, VReg, X86Reg};
+    use crate::ir::Terminator;
+    use crate::ir::ops::{OpKind, X86OpHint};
+    use crate::ir::types::{Address, ArchReg, MemWidth, OpWidth, SignExtend, VReg, X86Reg};
 
     if !x86_aarch64_block_flags_are_representable_with_canonical_cf(
         block,
@@ -266,11 +268,11 @@ pub(crate) fn x86_aarch64_block_is_clobber_safe_with_options(
             op.kind,
             OpKind::MulU {
                 dst_hi: Some(_),
-                width: crate::smir::ir::types::OpWidth::W16,
+                width: crate::ir::types::OpWidth::W16,
                 ..
             } | OpKind::MulS {
                 dst_hi: Some(_),
-                width: crate::smir::ir::types::OpWidth::W16,
+                width: crate::ir::types::OpWidth::W16,
                 ..
             }
         ) && !x86_word_full_mul_shape_valid(&op.kind, false)
@@ -401,8 +403,9 @@ pub(crate) fn x86_aarch64_block_is_clobber_safe_with_options(
         _ => false,
     }
 }
-pub(crate) fn x86_aarch64_legacy_gpr(vreg: &crate::smir::ir::types::VReg) -> bool {
-    use crate::smir::ir::types::{ArchReg, VReg, X86Reg};
+
+pub fn x86_aarch64_legacy_gpr(vreg: &crate::ir::types::VReg) -> bool {
+    use crate::ir::types::{ArchReg, VReg, X86Reg};
 
     matches!(
         vreg,
@@ -430,10 +433,10 @@ pub(crate) fn x86_aarch64_legacy_gpr(vreg: &crate::smir::ir::types::VReg) -> boo
 /// Validate the TBM subset whose AArch64 identity mapping can use X4/X5 for
 /// guest RSP/RBP. The shared x86-host BMI validator deliberately excludes
 /// those two registers because they are state-backed on an x86-64 host.
-fn x86_aarch64_tbm_bextr_shape_valid(op: &crate::smir::ir::ops::OpKind) -> bool {
-    use crate::smir::ir::flags::{FlagSet, FlagUpdate};
-    use crate::smir::ir::ops::OpKind;
-    use crate::smir::ir::types::{OpWidth, VReg};
+fn x86_aarch64_tbm_bextr_shape_valid(op: &crate::ir::ops::OpKind) -> bool {
+    use crate::ir::flags::{FlagSet, FlagUpdate};
+    use crate::ir::ops::OpKind;
+    use crate::ir::types::{OpWidth, VReg};
 
     let tbm_flags = FlagSet::CF
         .union(FlagSet::ZF)
@@ -477,9 +480,9 @@ fn x86_aarch64_tbm_bextr_shape_valid(op: &crate::smir::ir::ops::OpKind) -> bool 
 /// lowering has a separately validated x86 partial-write implementation. This
 /// explicit match also makes future additions to the shared x86-host whitelist
 /// fail closed until their AArch64-host shape is reviewed.
-pub(crate) fn x86_aarch64_scalar_shape_valid(op: &crate::smir::ir::ops::OpKind) -> bool {
-    use crate::smir::ir::ops::OpKind;
-    use crate::smir::ir::types::{FenceKind, OpWidth, SrcOperand};
+pub fn x86_aarch64_scalar_shape_valid(op: &crate::ir::ops::OpKind) -> bool {
+    use crate::ir::ops::OpKind;
+    use crate::ir::types::{FenceKind, OpWidth, SrcOperand};
 
     let full_gpr_write = |width: &OpWidth| matches!(width, OpWidth::W32 | OpWidth::W64);
     let scalar_read_width = |width: &OpWidth| {
@@ -675,9 +678,10 @@ pub(crate) fn x86_aarch64_scalar_shape_valid(op: &crate::smir::ir::ops::OpKind) 
         _ => false,
     }
 }
-pub(crate) fn x86_aarch64_bit_test_shape_valid(op: &crate::smir::ir::ops::OpKind) -> bool {
-    use crate::smir::ir::ops::OpKind;
-    use crate::smir::ir::types::{OpWidth, SrcOperand};
+
+pub fn x86_aarch64_bit_test_shape_valid(op: &crate::ir::ops::OpKind) -> bool {
+    use crate::ir::ops::OpKind;
+    use crate::ir::types::{OpWidth, SrcOperand};
 
     let index_valid = |index: &SrcOperand| {
         matches!(index, SrcOperand::Imm(_) | SrcOperand::Imm64(_))

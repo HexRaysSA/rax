@@ -1,20 +1,8 @@
-//! trampolines::misc tests
+//! Admission checks for scalar register arithmetic and shifts.
 
-use super::*;
-use crate::smir::lower::runtime::*;
-
-#[cfg(target_arch = "x86_64")]
-pub(crate) fn x86_host_has_avx512er() -> bool {
-    // CPUID.(EAX=07H,ECX=0):EBX[27] enumerates AVX512ER. AVX-512 OS-state
-    // enablement is checked independently through the AVX512F runtime probe.
-    unsafe {
-        let max_leaf = std::arch::x86_64::__cpuid(0).eax;
-        max_leaf >= 7 && std::arch::x86_64::__cpuid_count(7, 0).ebx & (1 << 27) != 0
-    }
-}
-pub(crate) fn x86_cwd_shape_valid(op: &crate::smir::ir::ops::OpKind) -> bool {
-    use crate::smir::ir::ops::OpKind;
-    use crate::smir::ir::types::{ArchReg, OpWidth, VReg, X86Reg};
+pub fn x86_cwd_shape_valid(op: &crate::ir::ops::OpKind) -> bool {
+    use crate::ir::ops::OpKind;
+    use crate::ir::types::{ArchReg, OpWidth, VReg, X86Reg};
 
     matches!(
         op,
@@ -25,10 +13,11 @@ pub(crate) fn x86_cwd_shape_valid(op: &crate::smir::ir::ops::OpKind) -> bool {
         }
     )
 }
-pub(crate) fn x86_carry_rotate_shape_valid(op: &crate::smir::ir::ops::OpKind) -> bool {
-    use crate::smir::ir::flags::{FlagSet, FlagUpdate};
-    use crate::smir::ir::ops::OpKind;
-    use crate::smir::ir::types::{ArchReg, OpWidth, SrcOperand, VReg, X86Reg};
+
+pub fn x86_carry_rotate_shape_valid(op: &crate::ir::ops::OpKind) -> bool {
+    use crate::ir::flags::{FlagSet, FlagUpdate};
+    use crate::ir::ops::OpKind;
+    use crate::ir::types::{ArchReg, OpWidth, SrcOperand, VReg, X86Reg};
 
     let native_gpr = |reg: &VReg| {
         matches!(
@@ -71,9 +60,10 @@ pub(crate) fn x86_carry_rotate_shape_valid(op: &crate::smir::ir::ops::OpKind) ->
         } if native_gpr(dst) && native_gpr(src) && *set == defined_flags
     )
 }
-pub(crate) fn x86_bswap_shape_valid(op: &crate::smir::ir::ops::OpKind) -> bool {
-    use crate::smir::ir::ops::OpKind;
-    use crate::smir::ir::types::{ArchReg, OpWidth, VReg, X86Reg};
+
+pub fn x86_bswap_shape_valid(op: &crate::ir::ops::OpKind) -> bool {
+    use crate::ir::ops::OpKind;
+    use crate::ir::types::{ArchReg, OpWidth, VReg, X86Reg};
 
     let native_gpr = |reg: &VReg| {
         matches!(
@@ -107,12 +97,12 @@ pub(crate) fn x86_bswap_shape_valid(op: &crate::smir::ir::ops::OpKind) -> bool {
     )
 }
 fn x86_mulx_shape_valid_for(
-    op: &crate::smir::ir::ops::SmirOp,
-    valid_gpr: impl Fn(&crate::smir::ir::types::VReg) -> bool,
+    op: &crate::ir::ops::SmirOp,
+    valid_gpr: impl Fn(&crate::ir::types::VReg) -> bool,
 ) -> bool {
-    use crate::smir::ir::flags::FlagUpdate;
-    use crate::smir::ir::ops::{OpKind, X86OpHint};
-    use crate::smir::ir::types::{ArchReg, OpWidth, SrcOperand, VReg, X86Reg};
+    use crate::ir::flags::FlagUpdate;
+    use crate::ir::ops::{OpKind, X86OpHint};
+    use crate::ir::types::{ArchReg, OpWidth, SrcOperand, VReg, X86Reg};
 
     matches!(op.x86_hint, Some(X86OpHint::Mulx))
         && matches!(
@@ -129,8 +119,8 @@ fn x86_mulx_shape_valid_for(
 }
 
 /// Validate a `MULX` that can use the x86-64 native identity GPR map directly.
-pub(crate) fn x86_mulx_shape_valid(op: &crate::smir::ir::ops::SmirOp) -> bool {
-    use crate::smir::ir::types::{ArchReg, VReg, X86Reg};
+pub fn x86_mulx_shape_valid(op: &crate::ir::ops::SmirOp) -> bool {
+    use crate::ir::types::{ArchReg, VReg, X86Reg};
 
     let native_gpr = |reg: &VReg| {
         matches!(
@@ -160,8 +150,8 @@ pub(crate) fn x86_mulx_shape_valid(op: &crate::smir::ir::ops::SmirOp) -> bool {
 /// Validate architectural `MULX` operands independently of a host register
 /// map. The x86-64 gate applies its stricter identity/state-backed split,
 /// whereas the AArch64 cross-lowerer can identity-map all 16 legacy GPRs.
-pub(crate) fn x86_mulx_arch_shape_valid(op: &crate::smir::ir::ops::SmirOp) -> bool {
-    use crate::smir::ir::types::{ArchReg, VReg};
+pub fn x86_mulx_arch_shape_valid(op: &crate::ir::ops::SmirOp) -> bool {
+    use crate::ir::types::{ArchReg, VReg};
 
     let arch_gpr =
         |reg: &VReg| matches!(reg, VReg::Arch(ArchReg::X86(x86)) if x86.gpr_index().is_some());

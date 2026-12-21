@@ -1,7 +1,5 @@
 //! JIT runtime trampolines and guest-callout helper routines
 
-mod x86_nzcv;
-pub use x86_nzcv::*;
 mod ah_flags;
 pub(crate) use ah_flags::*;
 mod atomic;
@@ -124,8 +122,9 @@ mod maskmov;
 pub use maskmov::*;
 mod mem_state_compare;
 pub use mem_state_compare::*;
-mod misc;
-pub use misc::*;
+mod host_features;
+#[cfg(target_arch = "x86_64")]
+pub(crate) use host_features::*;
 mod movbe;
 pub use movbe::*;
 mod movdir64b;
@@ -148,8 +147,8 @@ mod vector_compare;
 pub use vector_compare::*;
 mod xop;
 pub use xop::*;
-mod xchg;
-pub(crate) use xchg::*;
+mod stack;
+pub(crate) use stack::*;
 mod mmx;
 pub use mmx::*;
 mod mmx_memory;

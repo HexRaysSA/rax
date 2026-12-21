@@ -484,14 +484,14 @@ under `tests/arithmetic/` and `tests/logic/`.
 
 ### Native admission
 
-Under `src/smir/lower/runtime/`, the admission checks in
-`trampolines/aarch64.rs` and `trampolines/aarch32_x86_64.rs` moved to
-`admission/`. Cross-target filenames list the guest first and host second.
-`aarch32.rs` holds rules shared by both hosts. Flag conversion remains in
-`trampolines/x86_nzcv.rs`. The runtime still exports the original functions.
+The original `trampolines/aarch64.rs` and `trampolines/aarch32_x86_64.rs`
+checks now live in `crates/smir/src/runtime/admission/`. Cross-target
+filenames list the guest first and host second. The same directory owns
+`x86_64_to_aarch64.rs` and its `nzcv.rs` flag conversions. The `x86_64/`
+subtree contains flag liveness and scalar admission rules previously in
+`trampolines/{jit,misc,xchg}.rs`. Stack sequences remain in the root
+`trampolines/stack.rs` alongside x86-64 host checks.
 
-Arm guest admission now lives in `crates/smir/src/runtime/admission/`.
-The x86-64 guest checks for AArch64 hosts remain in the root runtime.
 The AArch64 entry trampolines moved from `src/smir/lower/runtime/mod.rs`
 to `crates/smir/src/runtime/aarch64.rs`. The interpreter crate owns the
 callbacks previously in `aarch64_pauth.rs` and `aarch64_x86_helpers.rs`

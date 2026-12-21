@@ -28,7 +28,6 @@ use super::{
     X86_STATE_PTR_AT_RBP,
 };
 
-mod admission;
 pub use rax_smir::runtime::cache as code_cache;
 #[cfg(test)]
 mod jit_gate_tests;
@@ -37,13 +36,14 @@ pub use super::{
     A64_FAST_TLB_BITS, A64_FAST_TLB_MASK, A64_FAST_TLB_SIZE, A64CasPairArgs, A64FastTlbEntry,
     A64LoadRet, A64SimdOpArgs, Aarch64GuestRegs,
 };
-pub use admission::*;
 pub use code_cache::{L1CodeCache, PageEpoch, SharedCodeCache};
 pub use rax_smir::abi::x86_64::{
     GuestRegs, X86_VECTOR_STATE_INACTIVE, X86_VECTOR_STATE_K16, X86_VECTOR_STATE_K64,
     X86_VECTOR_STATE_XMM16, X86_VECTOR_STATE_YMM16, X86AtomicCasFn, X86AtomicCasRet,
     X86AtomicRmwFn, X86AtomicRmwOp, X86AtomicRmwRet,
 };
+pub(crate) use rax_smir::runtime::admission::x86_64::*;
+pub use rax_smir::runtime::admission::*;
 pub use rax_smir::runtime::executable_memory::ExecMemError;
 use rax_smir::runtime::executable_memory::ExecutableMemory;
 #[cfg(all(target_arch = "x86_64", target_os = "macos"))]

@@ -290,11 +290,10 @@ and callers before changing an interface.
 | `crates/smir/src/runtime/executable_memory/` | Executable mapping lifetime and slab allocation under `rax-smir/jit` |
 | `crates/smir/src/lower/aarch64/` | AArch64 host emitter, fusion, register assignment and memory ordering |
 | `src/smir/lower/` | x86-64 lowering, host thread policy, CPU comparisons, JIT runtime and trampolines |
-| `crates/smir/src/runtime/admission/` | Native admission for Arm guests on AArch64 and x86-64 |
+| `crates/smir/src/runtime/admission/` | Arm guest admission on both hosts, x86-64 admission on AArch64 and shared scalar checks |
 | `crates/smir/src/runtime/x86_64/` | x86-64 native entry and XMM/YMM wrappers |
 | `crates/smir/src/runtime/aarch64.rs` | AArch64 guest entry and host trampolines |
 | `crates/smir/interpreter/src/runtime/` | AArch64 pointer authentication and floating-point and SIMD callbacks |
-| `src/smir/lower/runtime/admission/` | x86-64 guest admission on AArch64 and Arm compatibility exports |
 | `crates/smir/src/ir/ops/x86_feature_guards.rs` | Exact APX and TBM guard checks for both host lowerers |
 | `src/oracle/` | Stateless decode/lift/analysis output |
 | `crates/user/core/src/` | Executable image parsing, mapped file and byte sources, process clocks, consoles, entropy, readiness, worker tracking, scheduling and instruction tracing |
@@ -348,7 +347,7 @@ the exact guest frontier.
 | x86 SMIR lift | `crates/smir/src/lift/x86_64/{decode,dispatch,scalar,simd}/`, `crates/smir/src/lift/x86_64/apx.rs` | IR ops, interpreter, lowerers, JIT gates |
 | New SMIR operation | `crates/smir/src/ir/ops/kind.rs` | all `OpKind` matches, interpreter ops, optimizer, lowerers |
 | x86-64 host lowering | `src/smir/lower/x86_64/`, `src/smir/lower/x86_64/ops/` | `crates/smir/src/lower/x86_64/`, state, memory, JIT/runtime gate tests |
-| AArch64 host lowering | `crates/smir/src/lower/aarch64/`, including `encoding/`, `integer/` and `fusion/` | `src/smir/lower/runtime/{admission,trampolines}/`, host-specific tests |
+| AArch64 host lowering | `crates/smir/src/lower/aarch64/`, including `encoding/`, `integer/` and `fusion/` | `crates/smir/src/runtime/admission/`, host-specific tests |
 | AArch64 guest semantics | `crates/isa/arm/model/src/decoder/aarch64/`, `crates/isa/arm/src/aarch64/cpu/` | `crates/smir/src/lift/arm/aarch64/`, ARM and differential tests |
 | AArch32/Thumb semantics | `crates/isa/arm/src/aarch32/`, `crates/isa/arm/model/src/decoder/{aarch32/,thumb.rs}` | `crates/smir/src/lift/arm/{aarch32,thumb}/`, ARM differential tests |
 | RISC-V semantics | `crates/isa/riscv/model/src/`, `crates/isa/riscv/src/cpu/` | `crates/smir/src/lift/riscv/`, lift/differential/JIT tests |
