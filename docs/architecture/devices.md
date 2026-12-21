@@ -5,10 +5,13 @@
 The [device crate](../../crates/devices/src/lib.rs) contains models shared by
 machines and backends. Machine code supplies concrete addresses, interrupt
 routes and callbacks. The root package preserves `rax::devices` imports.
+The [device core](../../crates/devices/core/src/) supplies I/O buses, PCI
+routing, the block image shared by VirtIO, NVMe and AHCI, and the checkpoint
+reader and writer used by controllers.
 
 | Directory | Models |
 |---|---|
-| `interconnect/` | I/O buses, DMA, PCI, VirtIO and shared addresses |
+| `interconnect/` | DMA, VirtIO, shared addresses and [bus and PCI exports](../../crates/devices/core/src/) |
 | `interrupt/` | PIC, local APIC, I/O APIC, PL190 and the [Arm GICv3](../../crates/devices/arm/src/gic/) re-export |
 | `peripheral/` | UARTs, audio, Ethernet, firmware configuration, keyboard, USB and display |
 | `soc/` | Board controllers, system control ports and the [S3C64xx](../../crates/devices/arm/src/s3c64xx.rs) re-export |

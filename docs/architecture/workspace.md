@@ -66,9 +66,12 @@ without a compression library. The root package enables `rax-checkpoint/compress
 for Zstandard framing and bounded decompression. Run
 `cargo test -p rax-checkpoint --features compression` to include wire-format tests.
 
-[`rax-devices`](../../crates/devices/src/lib.rs) owns [device models](devices.md)
-and bus callbacks. It uses `rax-core` for clocks and synchronization and
-`rax-memory` for fallback RAM transactions. The machine and VM depend on
+[`rax-devices-core`](../../crates/devices/core/src/) owns buses, PCI routing,
+raw block images and fixed-width device checkpoint encoding. It uses
+`rax-memory` for fallback RAM transactions. Configuration imports the block
+image API directly.
+
+[`rax-devices`](../../crates/devices/src/lib.rs) owns [device models](devices.md). The machine and VM depend on
 these models and own their wiring and checkpoint coordination. The shared
 [GICv3 controller](../../crates/devices/arm/src/gic/) lives in
 `rax-devices-arm` so Arm execution can use its CPU interface independently
@@ -147,7 +150,7 @@ directly. CI checks SMIR, its interpreter, guest models, ISA cores and
 checkpoint handling for paths to the general device library, including
 optional dependencies. One existing path remains. The Hexagon CPU implements
 `VCpu` directly, so `rax-isa-hexagon` reaches `rax-devices` through the concrete
-devices in `rax-contracts` trait signatures and its `rax-config` dependency.
+devices in `rax-contracts` trait signatures.
 The check skips the `rax-isa-hexagon` import of `rax-contracts`.
 Arm uses [idle and scheduling types](../../crates/core/src/scheduling.rs)
 from `rax-core` without importing the VM traits.

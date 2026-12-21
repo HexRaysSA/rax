@@ -137,7 +137,7 @@ pub struct IoBus {
     devices: Vec<(IoRange, std::sync::Mutex<Box<dyn IoDevice>>)>,
     /// Optional PCI host bridge consulted for ports not claimed by a fixed
     /// device — this is how dynamically-assigned PCI I/O BARs are reached.
-    pci: Option<std::sync::Arc<std::sync::Mutex<crate::interconnect::pci::PciStub>>>,
+    pci: Option<std::sync::Arc<std::sync::Mutex<crate::pci::PciStub>>>,
 }
 
 impl IoBus {
@@ -149,10 +149,7 @@ impl IoBus {
     }
 
     /// Attach the PCI host bridge as the fallback for unclaimed I/O ports.
-    pub fn set_pci(
-        &mut self,
-        bridge: std::sync::Arc<std::sync::Mutex<crate::interconnect::pci::PciStub>>,
-    ) {
+    pub fn set_pci(&mut self, bridge: std::sync::Arc<std::sync::Mutex<crate::pci::PciStub>>) {
         self.pci = Some(bridge);
     }
 
@@ -183,8 +180,7 @@ impl IoBus {
                     .map_err(|_| Error::Emulator("PIO device lock poisoned".into()))?;
                 *byte = guard.read(current_port);
             } else if let Some(ref pci) = self.pci {
-                *byte = crate::interconnect::pci::PciStub::io_read_via(pci, current_port)
-                    .unwrap_or(0xff);
+                *byte = crate::pci::PciStub::io_read_via(pci, current_port).unwrap_or(0xff);
             } else {
                 *byte = 0xff;
             }
@@ -206,7 +202,7 @@ impl IoBus {
                     .map_err(|_| Error::Emulator("PIO device lock poisoned".into()))?;
                 guard.write(current_port, *byte);
             } else if let Some(ref pci) = self.pci {
-                crate::interconnect::pci::PciStub::io_write_via(pci, current_port, *byte);
+                crate::pci::PciStub::io_write_via(pci, current_port, *byte);
             }
         }
         Ok(())
@@ -321,10 +317,7 @@ impl MmioBus {
     }
 
     /// Route unclaimed native MMIO exits through live PCI BAR decode.
-    pub fn set_pci(
-        &mut self,
-        bridge: std::sync::Arc<std::sync::Mutex<crate::interconnect::pci::PciStub>>,
-    ) {
+    pub fn set_pci(&mut self, bridge: std::sync::Arc<std::sync::Mutex<crate::pci::PciStub>>) {
         self.fallback.pci = Some(bridge);
     }
 

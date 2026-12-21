@@ -520,6 +520,7 @@ dependencies = [
  "rax-contracts",
  "rax-core",
  "rax-devices",
+ "rax-devices-core",
  "rax-host",
  "rax-isa-arm",
  "rax-isa-ebpf",
@@ -609,7 +610,7 @@ dependencies = [
  "bitflags 2.13.2",
  "clap",
  "rax-core",
- "rax-devices",
+ "rax-devices-core",
  "serde",
  "sha2",
 ]
@@ -651,6 +652,7 @@ dependencies = [
  "libc",
  "rax-core",
  "rax-devices-arm",
+ "rax-devices-core",
  "rax-devices-hexagon",
  "rax-memory",
  "serde",
@@ -667,6 +669,15 @@ dependencies = [
  "rax-core",
  "serde",
  "serde_json",
+]
+
+[[package]]
+name = "rax-devices-core"
+version = "0.1.0"
+dependencies = [
+ "rax-core",
+ "rax-memory",
+ "vm-memory",
 ]
 
 [[package]]

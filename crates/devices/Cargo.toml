@@ -15,6 +15,7 @@ kvm = ["rax-core/kvm"]
 [dependencies]
 rax-core.workspace = true
 rax-devices-arm.workspace = true
+rax-devices-core.workspace = true
 rax-devices-hexagon.workspace = true
 rax-memory.workspace = true
 serde.workspace = true

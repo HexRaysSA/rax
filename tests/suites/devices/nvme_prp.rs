@@ -3,8 +3,7 @@ mod interconnect {
     pub use rax::devices::{bus, virtio};
 }
 use interconnect::{bus, virtio};
-#[path = "../../../crates/devices/src/support/checkpoint_wire.rs"]
-mod checkpoint_wire;
+use rax_devices_core::checkpoint_wire;
 
 #[allow(dead_code)]
 #[path = "../../../crates/devices/src/storage/nvme/mod.rs"]

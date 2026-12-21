@@ -1,7 +1,7 @@
 //! Native MMIO fallbacks: PCI BARs first, then collateral RAM, then open bus.
 //! Configuration and device servicing are serialized by the VMM owner.
 use super::{MmioRmwOp, Result};
-use crate::interconnect::pci::PciStub;
+use crate::pci::PciStub;
 use rax_core::error::Error;
 use rax_memory::pc::Layout;
 use rax_memory::reservations::{preflight_read, preflight_write};

@@ -250,7 +250,8 @@ and callers before changing an interface.
 | `src/backend/kvm/` | Linux x86-64 KVM backend |
 | `src/backend/hvf/` | macOS Hypervisor.framework backends |
 | `src/machine/` | Board selection, boot, address maps, and device wiring |
-| `crates/devices/src/` | Device models, buses, MMIO, PIO, DMA, and interrupt controllers |
+| `crates/devices/core/src/` | I/O buses, PCI routing, block images and device checkpoint encoding |
+| `crates/devices/src/` | Device models, DMA and interrupt controllers |
 | `crates/devices/arm/src/` | Arm GICv3 distributor, redistributor, CPU interface, checkpoints and Samsung S3C64xx devices |
 | `crates/devices/hexagon/src/` | Hexagon Comet timer, interrupt controller, timers and MMIO constants |
 | `crates/host/src/` | Console input, raw terminal mode and signal cleanup |

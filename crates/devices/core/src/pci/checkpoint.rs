@@ -1,6 +1,6 @@
 //! Host-bridge state only: endpoint handlers remain owned by the caller.
 use super::*;
-use crate::support::checkpoint_wire::{Reader, Writer, invalid};
+use crate::checkpoint_wire::{Reader, Writer, invalid};
 use std::io;
 const TAG: &[u8; 8] = b"RAXPCI01";
 const MAX_FUNCTIONS: usize = 65536;

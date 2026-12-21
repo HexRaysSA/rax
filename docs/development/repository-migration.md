@@ -65,7 +65,7 @@ The [corpus manifest](../../tests/generated/manifest.toml) lists current command
 | `src/vm/memory/{atomic_ram,code_pages}.rs` | `crates/memory/src/{atomic_ram,code_pages}.rs` |
 | `src/vm/memory/reservation*.rs` and `write_watch*.rs` | `crates/memory/src/reservations/` with the publication test in `crates/checkpoint/src/lib.rs` |
 | `src/vm/memory/windows_backing.rs` and its tests | `crates/memory/src/windows_backing/` with the wrapper size test in `src/vm/memory.rs` |
-| `src/devices/bus/{rmw,shift,double_shift}.rs` | `crates/memory/src/mmio/` with tests in `crates/devices/src/interconnect/bus/rmw_tests.rs` |
+| `src/devices/bus/{rmw,shift,double_shift}.rs` | `crates/memory/src/mmio/` with tests in `crates/devices/core/src/bus/rmw_tests.rs` |
 | AArch64 address windows and redistributor placement in `src/machine/arm_virt.rs` | `crates/memory/src/arm_virt.rs` with public constants re-exported by the machine |
 | `src/machine/pc/ram.rs` and guest sizing in `src/vm/memory.rs` | `crates/memory/src/{pc,layout}.rs` |
 | `src/vm/snapshot/resources.rs`, `resources/tests.rs` and `stream.rs` | `crates/checkpoint/src/resources/` for bindings, `resources/wire/` for encoding and tests, and `crates/checkpoint/src/stream.rs` for bounded output |
@@ -112,6 +112,18 @@ Rebuild the engine before running `tools/backend/hvf/mmio_shift_compare.rs`.
 It obtains the MMIO operations from the linked library. Pass the `rax` and
 `serde` rlibs from the same Cargo build to `rustc --extern` so their trait
 implementations match.
+
+## Shared device interfaces
+
+| Former path under `crates/devices/src/` | Current path under `crates/devices/core/src/` |
+|---|---|
+| `interconnect/bus/` | `bus/` |
+| `interconnect/pci/` | `pci/` |
+| `interconnect/virtio/block_image.rs` | `block_image.rs` |
+| `support/checkpoint_wire.rs` | `checkpoint_wire.rs` |
+
+The previous public paths remain available through re-exports. Run
+`cargo test -p rax-devices-core` for bus, PCI and raw media tests.
 
 ## Tracing and profiling
 

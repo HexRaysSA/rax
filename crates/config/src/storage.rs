@@ -1,7 +1,7 @@
 //! Configured PCI raw-image attachments and immutable source identities.
 
 use rax_core::error::{Error, Result};
-use rax_devices::interconnect::virtio::block_image::{BlockImage, ImageMode, MAX_IMAGE_BYTES};
+use rax_devices_core::block_image::{BlockImage, ImageMode, MAX_IMAGE_BYTES};
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
 use std::io::Read;

@@ -1,6 +1,6 @@
 //! A BAR may move into reported RAM and occupy less than one native page.
 use super::*;
-use crate::interconnect::pci::{Bar, ConfigSpace, PciStub};
+use crate::pci::{Bar, ConfigSpace, PciStub};
 use std::sync::{Arc, Mutex};
 use vm_memory::{Bytes, GuestAddress, GuestMemoryMmap};
 

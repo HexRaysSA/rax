@@ -60,7 +60,7 @@
 //! checkpoint integration remain separate platform requirements.
 
 pub mod blk;
-pub mod block_image;
+pub use rax_devices_core::block_image;
 
 use super::bus::MmioDevice;
 

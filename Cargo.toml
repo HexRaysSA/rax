@@ -9,6 +9,7 @@ members = [
     "crates/core",
     "crates/devices",
     "crates/devices/arm",
+    "crates/devices/core",
     "crates/devices/hexagon",
     "crates/host",
     "crates/isa/arm",
@@ -41,6 +42,7 @@ default-members = [
     "crates/core",
     "crates/devices",
     "crates/devices/arm",
+    "crates/devices/core",
     "crates/devices/hexagon",
     "crates/host",
     "crates/isa/arm",
@@ -85,6 +87,7 @@ rax-contracts = { path = "crates/contracts", default-features = false }
 rax-core = { path = "crates/core", default-features = false }
 rax-devices = { path = "crates/devices", default-features = false }
 rax-devices-arm = { path = "crates/devices/arm", default-features = false }
+rax-devices-core = { path = "crates/devices/core", default-features = false }
 rax-devices-hexagon = { path = "crates/devices/hexagon", default-features = false }
 rax-host = { path = "crates/host", default-features = false }
 rax-isa-arm = { path = "crates/isa/arm", default-features = false }
@@ -545,6 +548,7 @@ strip = "none"
 strip = "none"
 
 [dev-dependencies]
+rax-devices-core.workspace = true
 libc.workspace = true
 rax-contracts = { workspace = true, features = ["test-instrumentation"] }
 rax-backend-emulator = { workspace = true, features = ["test-instrumentation"] }

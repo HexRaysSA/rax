@@ -173,7 +173,7 @@ def main():
         for name in ['e1000', 'uhci', 'ac97']
         for source in ['mod.rs', 'checkpoint.rs']
     ] + [
-        'crates/devices/src/support/checkpoint_wire.rs',
+        'crates/devices/core/src/checkpoint_wire.rs',
         'tests/suites/devices/pci_endpoint_checkpoint.rs',
         'tools/vm/checkpoint/pci_endpoint_guest.rs',
         'tools/vm/checkpoint/pci_endpoint_oracle.py',

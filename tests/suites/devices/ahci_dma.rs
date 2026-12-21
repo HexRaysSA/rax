@@ -3,8 +3,7 @@ pub use rax::devices::{bus, virtio};
 pub mod interconnect {
     pub use super::{bus, virtio};
 }
-#[path = "../../../crates/devices/src/support/checkpoint_wire.rs"]
-mod checkpoint_wire;
+use rax_devices_core::checkpoint_wire;
 
 #[path = "../../../crates/devices/src/storage/ahci/mod.rs"]
 pub mod ahci;

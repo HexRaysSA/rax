@@ -15,6 +15,6 @@ cli = ["dep:clap", "rax-core/cli"]
 bitflags.workspace = true
 clap = { workspace = true, optional = true }
 rax-core.workspace = true
-rax-devices.workspace = true
+rax-devices-core.workspace = true
 serde.workspace = true
 sha2.workspace = true

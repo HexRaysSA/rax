@@ -1,6 +1,6 @@
 //! Public bridge routing and checkpoint contracts for native high RAM.
-use crate::interconnect::bus::{IoDevice, MmioDevice};
-use crate::interconnect::pci::{Bar, ConfigSpace, PciStub};
+use crate::bus::{IoDevice, MmioDevice};
+use crate::pci::{Bar, ConfigSpace, PciStub};
 
 struct Data;
 impl MmioDevice for Data {

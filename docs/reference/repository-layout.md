@@ -53,7 +53,8 @@ The canonical source responsibility map is maintained in [`src/README.md`](../..
 | `src/machine/` | platform selection, loaders, boot state, address maps, and device wiring |
 | `crates/backend/emulator/` | AArch64, AArch32, Cortex-M, RISC-V and eBPF/SBPF software vCPU adapters |
 | `src/backend/` | execution mechanisms and their `VCpu` adapters |
-| `crates/devices/src/` | device models, interrupt controllers and I/O buses |
+| `crates/devices/core/src/` | I/O buses, PCI routing, block images and checkpoint encoding |
+| `crates/devices/src/` | Device models and interrupt controllers |
 | `crates/devices/arm/src/` | Arm GICv3, its checkpoint format and Samsung S3C64xx devices |
 | `crates/devices/hexagon/src/` | Hexagon Comet timer, interrupt and timer subsystem, board addresses |
 | `src/vm/` | architecture-neutral runtime, memory, snapshots, timing, and vCPU contracts |
@@ -199,7 +200,7 @@ The implementation is authoritative when a derived specification lags. Update bo
 
 ## Device change routing
 
-`crates/devices/src/` owns reusable models and bus behavior. A device status claim should identify separately:
+`crates/devices/src/` owns reusable models. `crates/devices/core/src/` owns bus behavior. A device status claim should identify separately:
 
 - model exists;
 - bus exposes it;
