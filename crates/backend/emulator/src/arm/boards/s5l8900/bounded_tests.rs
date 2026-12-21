@@ -1,6 +1,8 @@
 //! Retirement frontiers through the actual S5L platform path.
 use super::*;
-use crate::vm::vcpu::RetirementStop;
+use rax_contracts::RetirementStop;
+use rax_isa_arm::aarch32::cp15::Cpacr;
+use rax_isa_arm::aarch32::vfp::Fpscr;
 const CODE: u32 = 0x1000;
 fn fixture(words: &[u32]) -> S5L8900Vcpu {
     let mem = Arc::new(GuestMemoryMmap::from_ranges(&[(GuestAddress(0), 0x4000usize)]).unwrap());
@@ -47,7 +49,7 @@ fn executed_fp_access_faults_preserve_registers_and_retire_nothing() {
     for thumb in [false, true] {
         let mut cpu = fixture(&[if thumb { raw.rotate_left(16) } else { raw }]);
         cpu.cpu.cpsr.t = thumb;
-        cpu.cpu.cp15.cpacr = crate::isa::arm::cp15::Cpacr::from_bits(0);
+        cpu.cpu.cp15.cpacr = Cpacr::from_bits(0);
         let before = (cpu.cpu.vfp.dregs, cpu.cpu.vfp.fpscr.bits());
         assert!(matches!(cpu.step(), StepOutcome::Progress));
         assert_eq!(cpu.cpu.regs[15], 4);
@@ -67,7 +69,7 @@ fn selected_synchronous_fp_traps_keep_fpexc_and_do_not_retire() {
         let mut cpu = fixture(&[if thumb { raw.rotate_left(16) } else { raw }]);
         cpu.cpu.cpsr.t = thumb;
         cpu.cpu.vfp.mvfr0 |= 1 << 12;
-        cpu.cpu.vfp.fpscr = crate::isa::arm::aarch32::vfp::Fpscr::from_bits(0x100);
+        cpu.cpu.vfp.fpscr = Fpscr::from_bits(0x100);
         cpu.cpu.vfp.write_s_bits(0, 0xdeadbeef);
         let before = cpu.cpu.vfp.dregs;
         assert!(matches!(cpu.step(), StepOutcome::Progress));
@@ -166,7 +168,7 @@ fn fault_delivery_yields_before_any_handler_instruction() {
         let mut cpu = fixture(&[word]);
         cpu.cpu.regs[0] = 0x1234;
         cpu.cpu.regs[1] = 0x7000_0000;
-        cpu.cpu.cp15.cpacr = crate::isa::arm::cp15::Cpacr::from_bits(0);
+        cpu.cpu.cp15.cpacr = Cpacr::from_bits(0);
         cpu.bridge
             .mem
             .write_slice(&0xe3a0_002au32.to_le_bytes(), GuestAddress(vector))
@@ -200,7 +202,7 @@ fn failed_fp_predicates_complete_without_access_or_fp_effects() {
         if thumb {
             cpu.cpu.cpsr.set_it_state(0, 8);
         }
-        cpu.cpu.cp15.cpacr = crate::isa::arm::cp15::Cpacr::from_bits(0);
+        cpu.cpu.cp15.cpacr = Cpacr::from_bits(0);
         let before = (cpu.cpu.vfp.dregs, cpu.cpu.vfp.fpscr.bits());
         let run = cpu.run_retirement_budget(1).unwrap();
         assert_eq!(run.retired, 1);

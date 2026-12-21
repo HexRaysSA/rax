@@ -1,7 +1,7 @@
 //! S5L8900 boot-image and AES-engine crypto services.
 
 use super::*;
-use crate::vm::memory::write_guest_memory;
+use rax_memory::reservations::write as write_guest_memory;
 
 impl S5L8900Vcpu {
     /// Service an 8900-engine in-place AES-CBC decryption request. `addr` is

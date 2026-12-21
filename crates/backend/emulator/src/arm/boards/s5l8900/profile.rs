@@ -1,5 +1,5 @@
 //! Effective guest-affecting diagnostics, distinct from host logging/sink owners.
-use crate::error::{Error, Result};
+use rax_core::{Error, Result};
 use serde::{Deserialize, Serialize};
 
 #[derive(Clone, Default, Serialize, Deserialize)]
@@ -15,7 +15,7 @@ fn key<'de, D: serde::Deserializer<'de>>(d: D) -> std::result::Result<Option<Vec
     #[derive(Deserialize)]
     struct Key(#[serde(deserialize_with = "bytes")] Vec<u8>);
     fn bytes<'de, D: serde::Deserializer<'de>>(d: D) -> std::result::Result<Vec<u8>, D::Error> {
-        crate::devices::checkpoint_serde::vector::<u8, D, 32>(d)
+        rax_devices::support::checkpoint_serde::vector::<u8, D, 32>(d)
     }
     Option::<Key>::deserialize(d).map(|v| v.map(|v| v.0))
 }

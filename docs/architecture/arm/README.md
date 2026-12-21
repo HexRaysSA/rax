@@ -250,7 +250,7 @@ Board support must be documented independently. A generic Cortex-M or Cortex-R p
 
 ## S3C64xx and S5L8900 work
 
-The [S3C64xx region compiler](../../../src/machine/arm/s3c64xx/runtime/native.rs) uses
+The [S3C64xx region compiler](../../../crates/backend/emulator/src/arm/boards/s3c64xx/native.rs) uses
 [`Aarch32Lifter::branch_condition`](../../../crates/smir/src/lift/arm/aarch32/mod.rs)
 to guard fallthrough instructions with an explicit A32 predicate. The helper
 rejects AL and NV so the compiler cannot reinterpret either as a conditional guard.

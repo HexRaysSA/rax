@@ -1,8 +1,8 @@
 //! Logical elapsed anchors and wrapping 64-bit modeled timer arithmetic.
 use super::S5L8900Vcpu;
-use crate::error::{Error, Result};
-use crate::host::time::{Duration, Instant};
-use crate::vm::timing::ClockEpoch;
+use rax_core::time::{Duration, Instant};
+use rax_core::timing::ClockEpoch;
+use rax_core::{Error, Result};
 use serde::{Deserialize, Serialize};
 use std::sync::{Arc, OnceLock};
 
@@ -212,7 +212,7 @@ mod publication_tests {
     use super::*;
     #[test]
     fn host_diagnostic_timer_scaling_covers_full_u64_factors() {
-        use crate::machine::arm::s5l8900::runtime::S5L8900Vcpu;
+        use crate::arm::boards::s5l8900::S5L8900Vcpu;
         use vm_memory::{GuestAddress, GuestMemoryMmap};
         let memory =
             Arc::new(GuestMemoryMmap::<()>::from_ranges(&[(GuestAddress(0), 4096)]).unwrap());

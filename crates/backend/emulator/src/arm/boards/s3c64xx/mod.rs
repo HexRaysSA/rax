@@ -3,7 +3,7 @@
 //!
 //! Drives the AArch32 [`Armv7Cpu`] + [`Executor`] over guest memory with:
 //!
-//! - the ARMv6 short-descriptor MMU ([`crate::isa::arm::mmu_v6`]) applied in the
+//! - the ARMv6 short-descriptor MMU ([`mmu_v6`]) applied in the
 //!   memory bridge, configured from the CPU's CP15 state each step,
 //! - architectural exception delivery (SVC, undef, data/prefetch aborts with
 //!   DFSR/DFAR/IFSR/IFAR, IRQ from the VICs),
@@ -15,28 +15,42 @@
 
 use std::sync::{Arc, Mutex, OnceLock};
 
+use rax_checkpoint::resources::PreparedResources;
+use rax_checkpoint::{CheckpointPublication, CpuPublication};
+use rax_contracts::backend_context::{BackendContext, S3C64XX_CONTEXT};
+use rax_contracts::{VCpu, VcpuExit};
+use rax_core::guest::Aarch32Isa;
+use rax_core::time::Instant;
+use rax_core::{Error, Result};
+use rax_devices::soc::s3c64xx::{Pl192Vic, S3cPwmTimer, S3cSyscon, S3cUart};
+use rax_isa_arm::aarch32::cpu::{ArmMemory, Armv7Cpu, MemoryError, ProcessorMode, Psr};
+use rax_isa_arm::aarch32::events::EventGroup;
+use rax_isa_arm::aarch32::instructions::{
+    ExceptionType, ExclusiveMonitor, ExecResult, Executor, thumb_restores_cpsr,
+};
+use rax_isa_arm::aarch32::mmu_v6::{self, V6Access, V6Fault, V6MmuConfig};
+#[cfg(test)]
+use rax_isa_arm::aarch32::vfp::Fpscr;
+use rax_memory::reservations::{self, MemoryDomain, Monitor};
+use rax_model_arm::common::isa::ExecutionState;
+use rax_model_arm::decoder::{DecodedInsn, Decoder, Mnemonic};
+#[cfg(test)]
+use rax_state::snapshot::Aarch32CpuState;
+use rax_state::snapshot::CpuState;
+use rax_state::x86_64::emulator::EmulatorState;
 use tracing::debug;
 use vm_memory::{Bytes, GuestAddress, GuestMemoryMmap};
 
-use crate::devices::s3c64xx::{Pl192Vic, S3cPwmTimer, S3cSyscon, S3cUart};
+use crate::arm::aarch32::{
+    apply_public_registers, apply_public_state, exclusive, public_state,
+    validate_platform_checkpoint_state,
+};
+
 mod context;
 #[cfg(all(feature = "smir-jit", target_arch = "x86_64", target_os = "linux"))]
 mod jit;
 #[cfg(all(feature = "smir-jit", target_arch = "x86_64", target_os = "linux"))]
 mod native;
-use crate::backend::emulator::aarch32::{apply_public_registers, apply_public_state, public_state};
-use crate::error::{Error, Result};
-use crate::isa::arm::decoder::DecodedInsn;
-use crate::isa::arm::execution::{ArmMemory, MemoryError};
-use crate::isa::arm::mmu_v6::{self, V6Access, V6Fault, V6MmuConfig};
-#[cfg(test)]
-use crate::isa::arm::vfp::Fpscr;
-use crate::isa::arm::{
-    Armv7Cpu, Decoder, ExceptionType, ExecResult, ExecutionState, Executor, Mnemonic, ProcessorMode,
-};
-#[cfg(test)]
-use crate::vm::vcpu::Aarch32CpuState;
-use crate::vm::vcpu::{CpuState, VCpu, VcpuExit};
 
 /// Physical RAM window (SMDK6410: 128MB at 0x50000000).
 pub const S3C_RAM_BASE: u32 = 0x5000_0000;
@@ -78,7 +92,7 @@ struct LastFault {
 /// addresses, RAM through the VMM's guest memory.
 struct S3cBridge {
     mem: Arc<GuestMemoryMmap>,
-    exclusive: crate::vm::memory::reservations::Monitor,
+    exclusive: Monitor,
     inner: std::cell::RefCell<BridgeInner>,
 }
 
@@ -239,8 +253,7 @@ impl BridgeInner {
                 return Ok(());
             }
         }
-        crate::vm::memory::reservations::write(mem, u64::from(pa), data)
-            .map_err(|_| MemoryError::BusError(pa))
+        reservations::write(mem, u64::from(pa), data).map_err(|_| MemoryError::BusError(pa))
     }
 }
 
@@ -303,14 +316,8 @@ impl ArmMemory for S3cBridge {
         size: u8,
     ) -> Option<std::result::Result<u64, MemoryError>> {
         let result = self.exclusive_address(addr, V6Access::Read).and_then(|pa| {
-            crate::backend::emulator::aarch32::exclusive::load(
-                &self.exclusive,
-                &self.mem,
-                pa,
-                size,
-                false,
-            )
-            .map_err(|_| MemoryError::BusError(pa))
+            exclusive::load(&self.exclusive, &self.mem, pa, size, false)
+                .map_err(|_| MemoryError::BusError(pa))
         });
         if result.is_err() {
             self.exclusive.clear();
@@ -327,15 +334,8 @@ impl ArmMemory for S3cBridge {
         let result = self
             .exclusive_address(addr, V6Access::Write)
             .and_then(|pa| {
-                crate::backend::emulator::aarch32::exclusive::store(
-                    &self.exclusive,
-                    &self.mem,
-                    pa,
-                    size,
-                    value,
-                    false,
-                )
-                .map_err(|_| MemoryError::BusError(pa))
+                exclusive::store(&self.exclusive, &self.mem, pa, size, value, false)
+                    .map_err(|_| MemoryError::BusError(pa))
             });
         if result.is_err() {
             self.exclusive.clear();
@@ -386,14 +386,14 @@ pub struct Armv6Vcpu {
     decoder: Decoder,
     uart: Arc<OnceLock<Arc<Mutex<S3cUart>>>>,
     insn_count: u64,
-    excl: crate::isa::arm::instructions::ExclusiveMonitor,
+    excl: ExclusiveMonitor,
     pc_ring: [u32; 512],
     pc_ring_idx: usize,
     vector_log_budget: u32,
     trace_log_budget: u32,
     trace_pcs: Vec<u32>,
     fault_log_budget: u32,
-    last_heartbeat: crate::host::time::Instant,
+    last_heartbeat: Instant,
     shutdown: bool,
     checkpoint_publication: Option<context::PreparedPublication>,
     #[cfg(all(feature = "smir-jit", target_arch = "x86_64", target_os = "linux"))]
@@ -403,7 +403,8 @@ pub struct Armv6Vcpu {
 }
 
 impl Armv6Vcpu {
-    pub(crate) fn configure_fp_profile(&mut self, isa: crate::config::Aarch32Isa) {
+    /// Select the VFP register bank for the configured architecture version.
+    pub fn configure_fp_profile(&mut self, isa: Aarch32Isa) {
         self.cpu.configure_fp_profile(isa);
         self.clear_jit();
     }
@@ -413,7 +414,8 @@ impl Armv6Vcpu {
         self.jit.clear();
     }
 
-    pub(crate) fn set_coordinated_jit(&mut self, _enabled: bool) {
+    /// Permit native regions under the VM's bounded retirement coordinator.
+    pub fn set_coordinated_jit(&mut self, _enabled: bool) {
         #[cfg(all(feature = "smir-jit", target_arch = "x86_64", target_os = "linux"))]
         {
             self.coordinated_jit = _enabled;
@@ -427,17 +429,15 @@ impl Armv6Vcpu {
         false
     }
 
-    pub(crate) fn join_event_group(
-        &mut self,
-        group: &Arc<crate::isa::arm::aarch32::events::EventGroup>,
-    ) {
+    /// Share WFE and SEV events with the other CPUs in `group`.
+    pub fn join_event_group(&mut self, group: &Arc<EventGroup>) {
         self.cpu.join_event_group(group);
     }
 
     pub fn new(id: u32, mem: Arc<GuestMemoryMmap>) -> Self {
         let uart = Arc::new(OnceLock::new());
         let bridge = S3cBridge {
-            exclusive: crate::vm::memory::reservations::MemoryDomain::for_memory(&mem).register(),
+            exclusive: MemoryDomain::for_memory(&mem).register(),
             mem,
             inner: std::cell::RefCell::new(BridgeInner {
                 mmu: V6MmuConfig::default(),
@@ -470,7 +470,7 @@ impl Armv6Vcpu {
             decoder: Decoder::new_aarch32(),
             uart,
             insn_count: 0,
-            excl: crate::isa::arm::instructions::ExclusiveMonitor::default(),
+            excl: ExclusiveMonitor::default(),
             pc_ring: [0; 512],
             pc_ring_idx: 0,
             vector_log_budget: 60,
@@ -484,7 +484,7 @@ impl Armv6Vcpu {
                 })
                 .unwrap_or_default(),
             fault_log_budget: 32,
-            last_heartbeat: crate::host::time::Instant::now(),
+            last_heartbeat: Instant::now(),
             shutdown: false,
             checkpoint_publication: None,
             #[cfg(all(feature = "smir-jit", target_arch = "x86_64", target_os = "linux"))]
@@ -746,8 +746,7 @@ impl Armv6Vcpu {
                     // are resolved inside `Executor`.
                     self.cpu.regs[15] = target;
                 }
-                if advance_it && !crate::isa::arm::aarch32::instructions::thumb_restores_cpsr(insn)
-                {
+                if advance_it && !thumb_restores_cpsr(insn) {
                     self.cpu.cpsr.advance_it_state();
                 }
                 StepOutcome::Progress
@@ -903,7 +902,7 @@ impl Armv6Vcpu {
                     "fault VA table walk"
                 );
             }
-            self.last_heartbeat = crate::host::time::Instant::now();
+            self.last_heartbeat = Instant::now();
             // Debug aid: RAX_DUMP_PHYS=<hex-pa>:<hex-len>:<path> snapshots
             // guest physical memory each heartbeat (e.g. the printk buffer).
             if let Ok(spec) = std::env::var("RAX_DUMP_PHYS") {
@@ -933,7 +932,7 @@ enum StepOutcome {
 
 impl VCpu for Armv6Vcpu {
     #[cfg(all(
-        test,
+        any(test, feature = "test-instrumentation"),
         feature = "smir-jit",
         target_arch = "x86_64",
         target_os = "linux"
@@ -943,7 +942,7 @@ impl VCpu for Armv6Vcpu {
     }
 
     fn required_private_checkpoint_kind(&self) -> Option<u32> {
-        Some(crate::vm::snapshot::S3C64XX_CONTEXT)
+        Some(S3C64XX_CONTEXT)
     }
 
     fn validate_legacy_checkpoint_frontier(&self) -> Result<()> {
@@ -955,8 +954,8 @@ impl VCpu for Armv6Vcpu {
     }
 
     #[cfg(all(feature = "smir-jit", target_arch = "x86_64", target_os = "linux"))]
-    fn run_retirement_budget(&mut self, budget: u64) -> Result<crate::vm::vcpu::RetirementRun> {
-        use crate::vm::vcpu::{RetirementRun, RetirementStop, budget as generic};
+    fn run_retirement_budget(&mut self, budget: u64) -> Result<rax_contracts::RetirementRun> {
+        use rax_contracts::{RetirementRun, RetirementStop, budget as generic};
 
         if budget <= 1 || !self.jit.enabled || !self.coordinated_jit {
             return generic::run(self, budget, generic::ErrorRetirement::NoRetirement);
@@ -973,7 +972,7 @@ impl VCpu for Armv6Vcpu {
             }
             let native = self.try_native(budget - retired);
             if native != 0 {
-                crate::vm::timing::record_retirement(native);
+                rax_core::timing::record_retirement(native);
                 retired += native;
                 continue;
             }
@@ -1018,7 +1017,7 @@ impl VCpu for Armv6Vcpu {
         }
     }
 
-    fn capture_backend_context(&self) -> Result<Option<crate::vm::snapshot::BackendContext>> {
+    fn capture_backend_context(&self) -> Result<Option<BackendContext>> {
         Ok(Some(self.capture_context_record()?))
     }
 
@@ -1028,17 +1027,17 @@ impl VCpu for Armv6Vcpu {
 
     fn capture_backend_context_in_scope(
         &self,
-        scope: &crate::vm::memory::checkpoint::CheckpointPublication<'_>,
-    ) -> Result<Option<crate::vm::snapshot::BackendContext>> {
+        scope: &CheckpointPublication<'_>,
+    ) -> Result<Option<BackendContext>> {
         Ok(Some(self.capture_context_in_scope(Some(scope))?))
     }
 
     fn prepare_checkpoint_replacement(
         &self,
         state: &CpuState,
-        emulator: &crate::vm::snapshot::EmulatorState,
-        context: Option<&crate::vm::snapshot::BackendContext>,
-        _resources: &crate::vm::snapshot::PreparedResources,
+        emulator: &EmulatorState,
+        context: Option<&BackendContext>,
+        _resources: &PreparedResources,
     ) -> Result<Option<Box<dyn VCpu>>> {
         self.validate_checkpoint_context(state, emulator, context)?;
         context
@@ -1051,16 +1050,16 @@ impl VCpu for Armv6Vcpu {
 
     fn prepare_checkpoint_publication<'scope, 'bindings>(
         &mut self,
-        scope: &'scope crate::vm::memory::checkpoint::CheckpointPublication<'bindings>,
-    ) -> Result<crate::vm::memory::checkpoint::CpuPublication<'scope, 'bindings>> {
+        scope: &'scope CheckpointPublication<'bindings>,
+    ) -> Result<CpuPublication<'scope, 'bindings>> {
         self.publication(scope)
     }
 
     fn validate_checkpoint_context(
         &self,
         state: &CpuState,
-        emulator: &crate::vm::snapshot::EmulatorState,
-        context: Option<&crate::vm::snapshot::BackendContext>,
+        emulator: &EmulatorState,
+        context: Option<&BackendContext>,
     ) -> Result<()> {
         self.validate_checkpoint_state(state, emulator)?;
         if let Some(context) = context {
@@ -1069,19 +1068,15 @@ impl VCpu for Armv6Vcpu {
         Ok(())
     }
 
-    fn validate_checkpoint_state(
-        &self,
-        state: &CpuState,
-        _emulator: &crate::vm::snapshot::EmulatorState,
-    ) -> Result<()> {
-        crate::backend::emulator::aarch32::validate_platform_checkpoint_state(&self.cpu, state)
+    fn validate_checkpoint_state(&self, state: &CpuState, _emulator: &EmulatorState) -> Result<()> {
+        validate_platform_checkpoint_state(&self.cpu, state)
     }
 
     fn restore_checkpoint_context(
         &mut self,
         state: &CpuState,
-        emulator: &crate::vm::snapshot::EmulatorState,
-        context: Option<&crate::vm::snapshot::BackendContext>,
+        emulator: &EmulatorState,
+        context: Option<&BackendContext>,
     ) -> Result<()> {
         self.validate_checkpoint_context(state, emulator, context)?;
         if let Some(context) = context {
@@ -1124,16 +1119,14 @@ impl VCpu for Armv6Vcpu {
         Ok(public_state(&self.cpu))
     }
 
-    fn get_emulator_state(&self) -> Option<crate::vm::snapshot::EmulatorState> {
-        self.cpu
-            .is_halted
-            .then(|| crate::vm::snapshot::EmulatorState {
-                halted: true,
-                ..Default::default()
-            })
+    fn get_emulator_state(&self) -> Option<EmulatorState> {
+        self.cpu.is_halted.then(|| EmulatorState {
+            halted: true,
+            ..Default::default()
+        })
     }
 
-    fn set_emulator_state(&mut self, state: &crate::vm::snapshot::EmulatorState) -> Result<()> {
+    fn set_emulator_state(&mut self, state: &EmulatorState) -> Result<()> {
         self.cpu.restore_public_halt(state.halted);
         // The legacy projection cannot transfer exclusive reservations.
         self.excl = Default::default();
@@ -1150,7 +1143,7 @@ impl VCpu for Armv6Vcpu {
                 ));
             }
         };
-        let cpsr = crate::isa::arm::Psr::from_u32(state.regs.cpsr);
+        let cpsr = Psr::from_u32(state.regs.cpsr);
         self.cpu.validate_configured_mode(cpsr.mode)?;
         if state.sregs == Default::default() {
             // Older callers and public-only checkpoints supplied a zero CP15 bank.
@@ -1186,7 +1179,8 @@ impl VCpu for Armv6Vcpu {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::vm::vcpu::RetirementStop;
+    use rax_contracts::RetirementStop;
+    use rax_isa_arm::aarch32::cp15::{Cpacr, Sctlr};
 
     #[cfg(not(all(target_family = "wasm", any(target_os = "unknown", target_os = "none"))))]
     #[test]
@@ -1200,7 +1194,7 @@ mod tests {
         let mut fresh = Armv6Vcpu::new(0, memory);
         due.cpu.regs[15] = code;
         fresh.cpu.regs[15] = code;
-        due.last_heartbeat = crate::host::time::Instant::now()
+        due.last_heartbeat = Instant::now()
             .checked_sub(std::time::Duration::from_secs(3))
             .unwrap();
         let old = due.last_heartbeat;
@@ -1276,7 +1270,7 @@ mod tests {
                 if absent {
                     cpu.cpu.vfp.mvfr1 = 0x0211_1111;
                 } else {
-                    cpu.cpu.cp15.cpacr = crate::isa::arm::cp15::Cpacr::from_bits(0);
+                    cpu.cpu.cp15.cpacr = Cpacr::from_bits(0);
                 }
                 cpu.insn_count = u64::MAX;
                 let before = cpu.cpu.vfp.dregs;
@@ -1315,7 +1309,7 @@ mod tests {
                 if absent {
                     cpu.cpu.vfp.mvfr1 = 0x0211_1111;
                 } else {
-                    cpu.cpu.cp15.cpacr = crate::isa::arm::cp15::Cpacr::from_bits(0);
+                    cpu.cpu.cp15.cpacr = Cpacr::from_bits(0);
                 }
                 let before = (cpu.cpu.vfp.dregs, cpu.cpu.vfp.fpscr.bits());
                 assert!(matches!(cpu.step(), StepOutcome::Progress));
@@ -1379,7 +1373,7 @@ mod tests {
 
     #[test]
     fn platform_wfi_traps_only_for_a_waiting_nonsecure_guest() {
-        use crate::config::Aarch32Isa::{V7A, V7AVirt};
+        use Aarch32Isa::{V7A, V7AVirt};
 
         let mut mismatches = Vec::new();
         for (profile, nonsecure, hcr, pending, traps, sleeps) in [
@@ -1483,7 +1477,7 @@ mod tests {
         cpu.cpu.regs[1] = 0x0200_0000;
         cpu.cpu.cp15.ttbr0 = u64::from(S3C_RAM_BASE);
         cpu.cpu.cp15.dacr = 1;
-        cpu.cpu.cp15.sctlr = crate::isa::arm::cp15::Sctlr::from_bits(cpu.cpu.cp15.sctlr.bits() | 1);
+        cpu.cpu.cp15.sctlr = Sctlr::from_bits(cpu.cpu.cp15.sctlr.bits() | 1);
         let run = cpu.run_retirement_budget(1).unwrap();
         assert_eq!(run.retired, 0);
         assert!(matches!(run.stop, RetirementStop::StateChange));

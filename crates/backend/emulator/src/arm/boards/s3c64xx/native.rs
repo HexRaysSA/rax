@@ -3,18 +3,17 @@
 
 use std::collections::HashMap;
 
-use crate::isa::arm::decoder::Condition as ArmCondition;
-use crate::smir::ir::ops::{OpKind, SmirOp};
-use crate::smir::ir::types::{BlockId, FunctionId, OpId, SourceArch};
-use crate::smir::ir::{SmirBlock, SmirFunction, Terminator};
-use crate::smir::lift::aarch32::Aarch32Lifter;
-use crate::smir::lift::thumb::ThumbLifter;
-use crate::smir::lift::{ControlFlow, LiftContext, LiftResult, SmirLifter};
-use crate::smir::lower::SmirLowerer;
-use crate::smir::lower::cross::aarch32_guest_to_x86_64_host::{
-    Aarch32X86_64Lowerer, slice::Instruction,
-};
-use crate::smir::lower::runtime::{ExecMem, is_aarch32_x86_64_native_safe_excluding_with_mem};
+use rax_model_arm::decoder::Condition as ArmCondition;
+use rax_smir::ir::ops::{OpKind, SmirOp};
+use rax_smir::ir::types::{BlockId, FunctionId, OpId, SourceArch};
+use rax_smir::ir::{SmirBlock, SmirFunction, Terminator};
+use rax_smir::lift::aarch32::Aarch32Lifter;
+use rax_smir::lift::thumb::ThumbLifter;
+use rax_smir::lift::{ControlFlow, LiftContext, LiftResult, SmirLifter};
+use rax_smir::lower::SmirLowerer;
+use rax_smir::lower::cross::arm::aarch32::x86_64::{Aarch32X86_64Lowerer, slice::Instruction};
+use rax_smir::runtime::ExecMem;
+use rax_smir::runtime::admission::is_aarch32_x86_64_native_safe_excluding_with_mem;
 
 const MAX_INSTRUCTIONS: usize = 32;
 pub(super) const MAX_BYTES: usize = MAX_INSTRUCTIONS * 4;

@@ -1,6 +1,6 @@
 //! Regressions for selected VM time in the existing elapsed-counter path.
 use super::*;
-use crate::vm::timing::{ClockMode, TimingContext};
+use rax_core::timing::{ClockMode, TimingContext};
 
 #[test]
 fn selected_retired_elapsed_clock_excludes_host_delay_and_advances_from_its_vm() {
@@ -67,7 +67,7 @@ fn selected_elapsed_retains_identity_through_foreign_context_reset_and_wrap() {
 
 #[test]
 fn shared_publication_uses_incoming_logical_time_and_excludes_preparation() {
-    use crate::vm::memory::checkpoint::CheckpointBindings;
+    use rax_checkpoint::CheckpointBindings;
     use std::sync::atomic::{AtomicBool, Ordering};
     use vm_memory::{GuestAddress, GuestMemoryMmap};
     let vm = Arc::new(TimingContext::with_mode(ClockMode::Retired));
@@ -119,7 +119,7 @@ fn shared_publication_uses_incoming_logical_time_and_excludes_preparation() {
 
 #[test]
 fn stopped_wall_publication_retains_its_target_owner_and_incoming_epoch() {
-    use crate::vm::memory::checkpoint::CheckpointBindings;
+    use rax_checkpoint::CheckpointBindings;
     use std::sync::atomic::{AtomicBool, Ordering};
     use vm_memory::{GuestAddress, GuestMemoryMmap};
     let target = Arc::new(TimingContext::new());
@@ -169,7 +169,7 @@ fn stopped_wall_publication_retains_its_target_owner_and_incoming_epoch() {
     std::thread::sleep(Duration::from_millis(3));
     assert_eq!(first.elapsed(), Duration::new(7, 11));
     assert_eq!(second.elapsed(), Duration::new(13, 17));
-    assert!(target.resume_wall_at(crate::host::time::Instant::now()));
+    assert!(target.resume_wall_at(rax_core::time::Instant::now()));
     std::thread::sleep(Duration::from_millis(2));
     let before = target.elapsed_nanos().wrapping_sub(21);
     let observed = first.elapsed().saturating_sub(Duration::new(7, 11));

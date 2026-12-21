@@ -1,15 +1,19 @@
 //! ARM1176 state and the platform models owned by its memory bridge.
 
 use super::{Armv6Vcpu, LastFault, S3C_RAM_BASE, S3C_RAM_SIZE, public_state};
-use crate::devices::s3c64xx::{Pl192Vic, S3cPwmTimer, S3cSyscon, S3cUart};
-use crate::error::{Error, Result};
-use crate::isa::arm::Armv7Cpu;
-use crate::isa::arm::aarch32::events::EventState;
-use crate::isa::arm::instructions::ExclusiveMonitor;
-use crate::vm::memory::checkpoint::{CheckpointBindings, CheckpointPublication, CpuPublication};
-use crate::vm::memory::reservations::Reservation;
-use crate::vm::snapshot::{BackendContext, EmulatorState, S3C64XX_CONTEXT};
-use crate::vm::vcpu::{CpuState, VCpu};
+use crate::arm::aarch32::context::{validate_checkpoint_halt, validate_cpu};
+use rax_checkpoint::{CheckpointBindings, CheckpointPublication, CpuPublication};
+use rax_contracts::VCpu;
+use rax_contracts::backend_context::{BackendContext, S3C64XX_CONTEXT};
+use rax_core::{Error, Result, codec};
+use rax_devices::soc::s3c64xx::{Pl192Vic, S3cPwmTimer, S3cSyscon, S3cUart};
+use rax_isa_arm::aarch32::checkpoint::legacy::LegacyArmv7Cpu;
+use rax_isa_arm::aarch32::cpu::Armv7Cpu;
+use rax_isa_arm::aarch32::events::EventState;
+use rax_isa_arm::aarch32::instructions::ExclusiveMonitor;
+use rax_memory::reservations::Reservation;
+use rax_state::snapshot::CpuState;
+use rax_state::x86_64::emulator::EmulatorState;
 use serde::{Deserialize, Serialize};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
@@ -52,7 +56,7 @@ struct Context<C = Armv7Cpu> {
     uart: Option<S3cUart>,
 }
 
-impl Context<crate::isa::arm::aarch32::checkpoint::legacy::LegacyArmv7Cpu> {
+impl Context<LegacyArmv7Cpu> {
     fn into_current(self) -> Context {
         Context {
             id: self.id,
@@ -86,7 +90,7 @@ impl Context {
             raw.strip_prefix(EVENT_TAG)
         {
             let (mut context, hstr, physical, event): (Self, u32, Option<Reservation>, EventState) =
-                crate::codec::deserialize_limited::<_, MAX_PAYLOAD>(payload).map_err(invalid)?;
+                codec::deserialize_limited::<_, MAX_PAYLOAD>(payload).map_err(invalid)?;
             context.physical = physical;
             context.cpu.decode_event_state(event);
             (context, Some(hstr))
@@ -96,7 +100,7 @@ impl Context {
             .or_else(|| raw.strip_prefix(EXCLUSIVE_TAG))
         {
             let (mut context, hstr, physical): (Self, u32, Reservation) =
-                crate::codec::deserialize_limited::<_, MAX_PAYLOAD>(payload).map_err(invalid)?;
+                codec::deserialize_limited::<_, MAX_PAYLOAD>(payload).map_err(invalid)?;
             context.physical = Some(physical);
             (context, Some(hstr))
         } else if let Some(payload) = raw
@@ -106,16 +110,16 @@ impl Context {
             .or_else(|| raw.strip_prefix(HSTR_TAG))
         {
             let (context, hstr): (Self, u32) =
-                crate::codec::deserialize_limited::<_, MAX_PAYLOAD>(payload).map_err(invalid)?;
+                codec::deserialize_limited::<_, MAX_PAYLOAD>(payload).map_err(invalid)?;
             (context, Some(hstr))
         } else if let Some(payload) = raw.strip_prefix(TAG) {
             (
-                crate::codec::deserialize_limited::<_, MAX_PAYLOAD>(payload).map_err(invalid)?,
+                codec::deserialize_limited::<_, MAX_PAYLOAD>(payload).map_err(invalid)?,
                 None,
             )
         } else if let Some(payload) = raw.strip_prefix(LEGACY_TAG) {
-            let old: Context<crate::isa::arm::aarch32::checkpoint::legacy::LegacyArmv7Cpu> =
-                crate::codec::deserialize_limited::<_, MAX_PAYLOAD>(payload).map_err(invalid)?;
+            let old: Context<LegacyArmv7Cpu> =
+                codec::deserialize_limited::<_, MAX_PAYLOAD>(payload).map_err(invalid)?;
             (old.into_current(), None)
         } else {
             return Err(invalid("invalid context tag"));
@@ -124,7 +128,7 @@ impl Context {
         if context.id != id {
             return Err(invalid("vCPU identity differs from target"));
         }
-        crate::backend::emulator::aarch32::context::validate_cpu(&context.cpu)?;
+        validate_cpu(&context.cpu)?;
         if let Some(address) = context.exclusive_address
             && (!matches!(context.exclusive_size, 1 | 2 | 4 | 8)
                 || address % u32::from(context.exclusive_size) != 0)
@@ -215,17 +219,17 @@ impl Armv6Vcpu {
         let (tag, payload) = if event != EventState::default() {
             (
                 EVENT_TAG,
-                crate::codec::serialize_limited(&(&context, hstr, physical, event), MAX_PAYLOAD),
+                codec::serialize_limited(&(&context, hstr, physical, event), MAX_PAYLOAD),
             )
         } else if let Some(physical) = physical {
             (
                 PUBLIC_EXCLUSIVE_TAG,
-                crate::codec::serialize_limited(&(&context, hstr, physical), MAX_PAYLOAD),
+                codec::serialize_limited(&(&context, hstr, physical), MAX_PAYLOAD),
             )
         } else {
             (
                 PUBLIC_TAG,
-                crate::codec::serialize_limited(&(&context, hstr), MAX_PAYLOAD),
+                codec::serialize_limited(&(&context, hstr), MAX_PAYLOAD),
             )
         };
         let payload = payload.map_err(invalid)?;
@@ -339,7 +343,7 @@ impl Armv6Vcpu {
         emulator: &EmulatorState,
     ) -> Result<()> {
         let decoded = self.admit_context_record(state, context)?;
-        crate::backend::emulator::aarch32::context::validate_checkpoint_halt(
+        validate_checkpoint_halt(
             decoded.cpu.is_halted,
             emulator.halted,
             [
@@ -376,8 +380,8 @@ impl Armv6Vcpu {
                 state.regs.spsr = 0;
             }
         }
-        if crate::codec::serialize(&expected).map_err(invalid)?
-            != crate::codec::serialize(state).map_err(invalid)?
+        if codec::serialize(&expected).map_err(invalid)?
+            != codec::serialize(state).map_err(invalid)?
         {
             return Err(invalid("public registers disagree with backend context"));
         }

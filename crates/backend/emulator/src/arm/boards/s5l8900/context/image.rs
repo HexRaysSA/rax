@@ -4,9 +4,10 @@ use super::super::{
     time::{ElapsedClock, ElapsedImage},
 };
 use super::*;
-use crate::devices::s5l8900;
-use crate::isa::arm::aarch32::events::EventState;
-use crate::isa::arm::instructions::ExclusiveMonitor;
+use crate::arm::aarch32::context::validate_cpu;
+use rax_devices::soc::s5l8900;
+use rax_devices::support::checkpoint_serde;
+use rax_isa_arm::aarch32::events::EventState;
 use serde::{Deserialize, Serialize};
 const IMAGE_TAG: &[u8; 8] = b"RAXSLI02";
 const LEGACY_TAG: &[u8; 8] = b"RAXSLI01";
@@ -14,10 +15,10 @@ const HSTR_TAG: &[u8; 8] = b"RAXSLI03";
 const EXCLUSIVE_TAG: &[u8; 8] = b"RAXSLI04";
 const EVENT_TAG: &[u8; 8] = b"RAXSLI05";
 fn words<'de, D: serde::Deserializer<'de>>(d: D) -> std::result::Result<Vec<u32>, D::Error> {
-    crate::devices::checkpoint_serde::vector::<u32, D, { MAX_STATE / 4 }>(d)
+    checkpoint_serde::vector::<u32, D, { MAX_STATE / 4 }>(d)
 }
 fn pairs<'de, D: serde::Deserializer<'de>>(d: D) -> std::result::Result<Vec<(u32, u32)>, D::Error> {
-    crate::devices::checkpoint_serde::vector::<(u32, u32), D, { MAX_STATE / 8 }>(d)
+    checkpoint_serde::vector::<(u32, u32), D, { MAX_STATE / 8 }>(d)
 }
 fn payload<'de, D: serde::Deserializer<'de>>(
     d: D,
@@ -25,7 +26,7 @@ fn payload<'de, D: serde::Deserializer<'de>>(
     #[derive(Deserialize)]
     struct Data(#[serde(deserialize_with = "data")] Vec<u8>);
     fn data<'de, D: serde::Deserializer<'de>>(d: D) -> std::result::Result<Vec<u8>, D::Error> {
-        crate::devices::checkpoint_serde::vector::<u8, D, MAX_STATE>(d)
+        checkpoint_serde::vector::<u8, D, MAX_STATE>(d)
     }
     Option::<Data>::deserialize(d).map(|v| v.map(|v| v.0))
 }
@@ -80,8 +81,8 @@ struct RuntimeImage {
     insn_count: u64,
     excl: ExclusiveImage,
     #[serde(
-        serialize_with = "crate::devices::checkpoint_serde::serialize_array",
-        deserialize_with = "crate::devices::checkpoint_serde::array::<u32,_,512>"
+        serialize_with = "checkpoint_serde::serialize_array",
+        deserialize_with = "checkpoint_serde::array::<u32,_,512>"
     )]
     pc_ring: [u32; 512],
     pc_ring_idx: usize,
@@ -552,7 +553,7 @@ impl Image {
     }
     fn validate(&self) -> Result<()> {
         let r = &self.runtime;
-        crate::backend::emulator::aarch32::context::validate_cpu(&r.cpu)?;
+        validate_cpu(&r.cpu)?;
         if r.cpu.cp15.midr != 0x410f_b767
             || r.cpu.cp15.ctr != 0x1d15_2152
             || r.pc_ring_idx >= 512
@@ -630,18 +631,15 @@ impl Image {
         if event != EventState::default() {
             let mut bytes = EVENT_TAG.to_vec();
             bytes.extend_from_slice(
-                &crate::codec::serialize_limited(
-                    &(self, hstr, self.physical, event),
-                    MAX_STATE - 8,
-                )
-                .map_err(invalid)?,
+                &codec::serialize_limited(&(self, hstr, self.physical, event), MAX_STATE - 8)
+                    .map_err(invalid)?,
             );
             return Ok(bytes);
         }
         if let Some(physical) = self.physical {
             let mut bytes = EXCLUSIVE_TAG.to_vec();
             bytes.extend_from_slice(
-                &crate::codec::serialize_limited(&(self, hstr, physical), MAX_STATE - 8)
+                &codec::serialize_limited(&(self, hstr, physical), MAX_STATE - 8)
                     .map_err(invalid)?,
             );
             return Ok(bytes);
@@ -649,7 +647,7 @@ impl Image {
         if hstr != 0 {
             let mut bytes = HSTR_TAG.to_vec();
             bytes.extend_from_slice(
-                &crate::codec::serialize_limited(&(self, hstr), MAX_STATE - 8).map_err(invalid)?,
+                &codec::serialize_limited(&(self, hstr), MAX_STATE - 8).map_err(invalid)?,
             );
             return Ok(bytes);
         }
@@ -659,9 +657,7 @@ impl Image {
             IMAGE_TAG
         }
         .to_vec();
-        bytes.extend_from_slice(
-            &crate::codec::serialize_limited(self, MAX_STATE - 8).map_err(invalid)?,
-        );
+        bytes.extend_from_slice(&codec::serialize_limited(self, MAX_STATE - 8).map_err(invalid)?);
         Ok(bytes)
     }
     pub(super) fn decode(raw: &[u8]) -> Result<Self> {
@@ -675,7 +671,7 @@ impl Image {
                     u32,
                     Option<Reservation>,
                     EventState,
-                ) = crate::codec::deserialize_limited::<_, { MAX_STATE - 8 }>(&raw[8..])
+                ) = codec::deserialize_limited::<_, { MAX_STATE - 8 }>(&raw[8..])
                     .map_err(invalid)?;
                 value.physical = physical;
                 value.runtime.cpu.decode_event_state(event);
@@ -683,20 +679,18 @@ impl Image {
             }
             tag if tag == EXCLUSIVE_TAG => {
                 let (mut value, hstr, physical): (Self, u32, Reservation) =
-                    crate::codec::deserialize_limited::<_, { MAX_STATE - 8 }>(&raw[8..])
+                    codec::deserialize_limited::<_, { MAX_STATE - 8 }>(&raw[8..])
                         .map_err(invalid)?;
                 value.physical = Some(physical);
                 (value, Some(hstr))
             }
             tag if tag == HSTR_TAG => {
-                let (value, hstr) =
-                    crate::codec::deserialize_limited::<_, { MAX_STATE - 8 }>(&raw[8..])
-                        .map_err(invalid)?;
+                let (value, hstr) = codec::deserialize_limited::<_, { MAX_STATE - 8 }>(&raw[8..])
+                    .map_err(invalid)?;
                 (value, Some(hstr))
             }
             tag if tag == IMAGE_TAG || tag == LEGACY_TAG => (
-                crate::codec::deserialize_limited::<_, { MAX_STATE - 8 }>(&raw[8..])
-                    .map_err(invalid)?,
+                codec::deserialize_limited::<_, { MAX_STATE - 8 }>(&raw[8..]).map_err(invalid)?,
                 None,
             ),
             _ => return Err(invalid("state tag/length differs")),
@@ -857,7 +851,7 @@ impl Image {
             vic_trace_adm,
         } = bridge;
         let bridge = S5lBridge {
-            exclusive: crate::vm::memory::reservations::MemoryDomain::for_memory(&mem).register(),
+            exclusive: MemoryDomain::for_memory(&mem).register(),
             mem,
             inner: RefCell::new(BridgeInner {
                 mmu: mmu.into_config(),
@@ -1152,7 +1146,7 @@ mod tests {
     use super::*;
     fn raw(image: &Image) -> Vec<u8> {
         let mut raw = IMAGE_TAG.to_vec();
-        raw.extend_from_slice(&crate::codec::serialize(image).unwrap());
+        raw.extend_from_slice(&codec::serialize(image).unwrap());
         raw
     }
     #[test]
@@ -1173,7 +1167,7 @@ mod tests {
                 7 => {
                     let mut bytes = 0u64.to_le_bytes().to_vec();
                     bytes.extend_from_slice(&1_000_000_000u32.to_le_bytes());
-                    image.runtime.boot_clock = crate::codec::deserialize_strict(&bytes).unwrap();
+                    image.runtime.boot_clock = codec::deserialize_strict(&bytes).unwrap();
                 }
                 _ => unreachable!(),
             }

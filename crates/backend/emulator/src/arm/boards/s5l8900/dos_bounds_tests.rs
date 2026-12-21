@@ -61,7 +61,7 @@ fn small_vcpu() -> (S5L8900Vcpu, Arc<GuestMemoryMmap>) {
 }
 
 fn unique_temp_path(name: &str) -> std::path::PathBuf {
-    let now = crate::host::time::system_now()
+    let now = rax_core::time::system_now()
         .duration_since(std::time::UNIX_EPOCH)
         .unwrap()
         .as_nanos();
@@ -126,7 +126,7 @@ fn dma_range_in_bounds_rejects_oversized_sizes() {
 #[test]
 fn dma_bound_uses_s5l_ram_base_and_excludes_padding() {
     let reported = 0x0800_0000u64; // 128 MiB
-    let padded_end = reported + crate::vm::memory::GUEST_MEMORY_PADDING;
+    let padded_end = reported + GUEST_MEMORY_PADDING;
     let (mem_start, mem_end) = dma_ram_bounds_from_mmap_end(padded_end);
 
     assert_eq!((mem_start, mem_end), (0x0800_0000, 0x1000_0000));

@@ -1,8 +1,8 @@
 //! Admission cancellation, retained UART ownership and detached entry controls.
 use super::*;
-use crate::isa::arm::aarch32::events::EventGroup;
-use crate::vm::memory::checkpoint::CheckpointBindings;
-use crate::vm::vcpu::RetirementStop;
+use rax_checkpoint::CheckpointBindings;
+use rax_contracts::RetirementStop;
+use rax_isa_arm::aarch32::events::EventGroup;
 use vm_memory::{Bytes, GuestAddress, GuestMemoryMmap};
 
 #[test]

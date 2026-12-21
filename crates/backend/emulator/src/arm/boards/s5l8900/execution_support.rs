@@ -1,6 +1,6 @@
 //! S5L platform execution support.
 use super::*;
-use crate::vm::memory::write_guest_memory;
+use rax_memory::reservations::write as write_guest_memory;
 
 impl S5L8900Vcpu {
     /// Service a pending 8900-engine decryption request, if any.

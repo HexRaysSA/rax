@@ -1,12 +1,16 @@
 //! Complete S5L producer, source-bound media preparation and UART/RAM publication.
 use super::*;
-use crate::vm::memory::checkpoint::{CheckpointPublication, CpuPublication};
-use crate::vm::memory::reservations::Reservation;
-use crate::vm::snapshot::{
-    BackendContext, CheckpointResource, EmulatorState, MAX_S5L_STATE_BYTES, PreparedResources,
-    ResourceKey, S5L_NAND_RESOURCE, S5L_STATE_RESOURCE, S5L8900_CONTEXT,
+use rax_checkpoint::capture::PreparedCheckpointCapture;
+use rax_checkpoint::resources::{
+    CheckpointResource, MAX_S5L_STATE_BYTES, PreparedResources, ResourceKey, S5L_NAND_RESOURCE,
+    S5L_STATE_RESOURCE,
 };
-use crate::vm::vcpu::PreparedCheckpointCapture;
+use rax_checkpoint::{CheckpointPublication, CpuPublication};
+use rax_contracts::backend_context::{BackendContext, S5L8900_CONTEXT};
+use rax_core::codec;
+use rax_core::timing::ClockEpoch;
+use rax_memory::reservations::Reservation;
+use rax_state::x86_64::emulator::EmulatorState;
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
 use std::sync::atomic::{AtomicBool, Ordering};
@@ -25,7 +29,7 @@ pub(super) struct PreparedPublication {
     exclusive: Option<Reservation>,
     event: Option<(Arc<AtomicBool>, bool)>,
     completed: Arc<AtomicBool>,
-    epoch: Arc<OnceLock<crate::vm::timing::ClockEpoch>>,
+    epoch: Arc<OnceLock<ClockEpoch>>,
 }
 #[derive(Serialize, Deserialize)]
 struct Descriptor {
@@ -41,8 +45,7 @@ impl Descriptor {
         {
             return Err(invalid("producer/tag/length differs"));
         }
-        let d: Self =
-            crate::codec::deserialize_limited::<_, 256>(&raw.data[8..]).map_err(invalid)?;
+        let d: Self = codec::deserialize_limited::<_, 256>(&raw.data[8..]).map_err(invalid)?;
         d.state.validate()?;
         d.nand.validate()?;
         if d.id != id || d.state.kind() != S5L_STATE_RESOURCE || d.nand.kind() != S5L_NAND_RESOURCE
@@ -53,7 +56,7 @@ impl Descriptor {
     }
     fn encode(&self) -> Result<BackendContext> {
         let mut data = TAG.to_vec();
-        data.extend_from_slice(&crate::codec::serialize(self).map_err(invalid)?);
+        data.extend_from_slice(&codec::serialize(self).map_err(invalid)?);
         Ok(BackendContext {
             kind: S5L8900_CONTEXT,
             data,
@@ -61,7 +64,8 @@ impl Descriptor {
     }
 }
 impl S5L8900Vcpu {
-    pub(crate) fn new_checkpoint_target(id: u32, mem: Arc<GuestMemoryMmap>) -> Result<Self> {
+    /// A detached checkpoint target built without environment, files or guest writes.
+    pub fn new_checkpoint_target(id: u32, mem: Arc<GuestMemoryMmap>) -> Result<Self> {
         let (cpu, _) = image::Image::empty(id)?.into_cpu(
             mem,
             S5lNand::new(None),
@@ -97,7 +101,7 @@ impl S5L8900Vcpu {
             .nand
             .checkpoint_controller_state()?;
         let digest: [u8; 32] = Sha256::digest(&control).into();
-        crate::codec::serialize_limited(&(self.id, &self.cpu, self.insn_count, digest), MAX_STATE)
+        codec::serialize_limited(&(self.id, &self.cpu, self.insn_count, digest), MAX_STATE)
             .map_err(invalid)
     }
     pub(super) fn prepare_source(&self) -> Result<PreparedCheckpointCapture> {
@@ -164,8 +168,8 @@ impl S5L8900Vcpu {
             halted: raw.data.starts_with(TAG) && emulator.halted,
             ..Default::default()
         };
-        if crate::codec::serialize(emulator).map_err(invalid)?
-            != crate::codec::serialize(&expected).map_err(invalid)?
+        if codec::serialize(emulator).map_err(invalid)?
+            != codec::serialize(&expected).map_err(invalid)?
         {
             return Err(invalid("foreign emulator projection"));
         }
@@ -217,8 +221,8 @@ impl S5L8900Vcpu {
         candidate
             .heartbeat_clock
             .rebind_suspended_to(&self.heartbeat_clock)?;
-        if crate::codec::serialize(&candidate.get_state()?).map_err(invalid)?
-            != crate::codec::serialize(state).map_err(invalid)?
+        if codec::serialize(&candidate.get_state()?).map_err(invalid)?
+            != codec::serialize(state).map_err(invalid)?
         {
             return Err(invalid("public registers disagree with private image"));
         }

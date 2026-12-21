@@ -3,7 +3,10 @@ use std::sync::Arc;
 use vm_memory::{GuestAddress, GuestMemoryMmap};
 #[test]
 fn actual_legacy_platform_context_and_new_profile_roundtrip() {
-    let bytes = include_bytes!("../../../../../../docs/development/arm-fhm/legacy-s3c-v1.bin");
+    let bytes = include_bytes!(concat!(
+        env!("CARGO_MANIFEST_DIR"),
+        "/../../../docs/development/arm-fhm/legacy-s3c-v1.bin"
+    ));
     let mem =
         Arc::new(GuestMemoryMmap::from_ranges(&[(GuestAddress(0x50000000), 0x4000)]).unwrap());
     let mut cpu = Armv6Vcpu::new(0, mem);
@@ -43,7 +46,7 @@ fn actual_legacy_platform_context_and_new_profile_roundtrip() {
 
 #[test]
 fn public_state_roundtrips_banked_spsr() {
-    use crate::isa::arm::ProcessorMode;
+    use rax_isa_arm::aarch32::cpu::ProcessorMode;
     const SVC: u32 = ProcessorMode::Supervisor as u32;
     const IRQ: u32 = ProcessorMode::Irq as u32;
     const USER: u32 = ProcessorMode::User as u32;
@@ -83,7 +86,7 @@ fn public_state_roundtrips_banked_spsr() {
 
 #[test]
 fn checkpoint_admits_only_the_versioned_spsr_projection() {
-    use crate::isa::arm::{ProcessorMode, Psr};
+    use rax_isa_arm::aarch32::cpu::{ProcessorMode, Psr};
     const SAVED: u32 = 0x6000_0030;
     let mem = Arc::new(
         GuestMemoryMmap::from_ranges(&[(GuestAddress(u64::from(S3C_RAM_BASE)), 0x4000)]).unwrap(),
@@ -114,7 +117,7 @@ fn checkpoint_admits_only_the_versioned_spsr_projection() {
         kind: S3C64XX_CONTEXT,
         data: [
             CHECKPOINT_TAG.as_slice(),
-            &crate::codec::serialize(&(&decoded, hstr)).unwrap(),
+            &codec::serialize(&(&decoded, hstr)).unwrap(),
         ]
         .concat(),
     };
@@ -132,7 +135,7 @@ fn checkpoint_admits_only_the_versioned_spsr_projection() {
 
 #[test]
 fn platform_public_cp15_state_is_visible_to_guest_and_roundtrips() {
-    use crate::isa::arm::cp15::Sctlr;
+    use rax_isa_arm::aarch32::cp15::Sctlr;
     use vm_memory::Bytes;
 
     const CODE: u32 = S3C_RAM_BASE + 0x100;
@@ -155,12 +158,12 @@ fn platform_public_cp15_state_is_visible_to_guest_and_roundtrips() {
     state.sregs.dfar = 0x2000_0000;
     state.sregs.ifar = 0x3000_0000;
     state.sregs.contextidr = 0xa1b2_c3d4;
-    let encoded = crate::codec::serialize(&state.sregs).unwrap();
+    let encoded = codec::serialize(&state.sregs).unwrap();
 
     cpu.set_state(&CpuState::Aarch32(state)).unwrap();
     let public = cpu.get_state().unwrap();
     assert_eq!(
-        crate::codec::serialize(&public.as_aarch32().unwrap().sregs).unwrap(),
+        codec::serialize(&public.as_aarch32().unwrap().sregs).unwrap(),
         encoded,
         "CP15 public setter discarded guest-visible registers"
     );

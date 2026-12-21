@@ -1,7 +1,7 @@
 //! Actual S5L producer admission, detached owners and continuation frontiers.
 use super::super::time::{ElapsedClock, ElapsedImage};
 use super::*;
-use crate::vm::memory::checkpoint::CheckpointBindings;
+use rax_checkpoint::CheckpointBindings;
 use vm_memory::{Bytes, GuestAddress};
 pub(super) fn fixture() -> S5L8900Vcpu {
     let mem = Arc::new(
@@ -77,7 +77,7 @@ fn current_s5l_descriptor_binds_the_public_halt_projection_to_its_image() {
     let capture = |cpu: &S5L8900Vcpu| {
         let (public, raw, resources) = cpu
             .capture_prepared_checkpoint_record(
-                &crate::backend::CheckpointBoundary::empty(),
+                &rax_contracts::CheckpointBoundary::empty(),
                 None,
                 None,
             )
@@ -339,7 +339,7 @@ fn descriptor_and_state_corruption_reject_before_target_or_uart_changes() {
     let live = Arc::new(Mutex::new(S3cUart::new()));
     live.lock().unwrap().queue_input(b"live");
     target.attach_s3c_uart(live.clone());
-    let before = crate::codec::serialize(&*live.lock().unwrap()).unwrap();
+    let before = codec::serialize(&*live.lock().unwrap()).unwrap();
     let state = source.get_state().unwrap();
     for end in 0..raw.data.len() {
         let mut bad = raw.clone();
@@ -385,10 +385,7 @@ fn descriptor_and_state_corruption_reject_before_target_or_uart_changes() {
                 .is_err()
         );
     }
-    assert_eq!(
-        crate::codec::serialize(&*live.lock().unwrap()).unwrap(),
-        before
-    );
+    assert_eq!(codec::serialize(&*live.lock().unwrap()).unwrap(), before);
     assert_eq!(target.instruction_count(), 0);
 }
 #[test]
@@ -402,7 +399,7 @@ fn shared_uart_is_unmodified_until_publication_and_source_writes_are_excluded() 
     let live = Arc::new(Mutex::new(S3cUart::new()));
     live.lock().unwrap().queue_input(b"live");
     target.attach_s3c_uart(live.clone());
-    let before = crate::codec::serialize(&*live.lock().unwrap()).unwrap();
+    let before = codec::serialize(&*live.lock().unwrap()).unwrap();
     let mut candidate = target
         .prepare_private(
             &source.get_state().unwrap(),
@@ -411,12 +408,9 @@ fn shared_uart_is_unmodified_until_publication_and_source_writes_are_excluded() 
             &resources,
         )
         .unwrap();
-    assert_eq!(
-        crate::codec::serialize(&*live.lock().unwrap()).unwrap(),
-        before
-    );
+    assert_eq!(codec::serialize(&*live.lock().unwrap()).unwrap(), before);
     publish(&mut candidate);
-    let after = crate::codec::serialize(&*live.lock().unwrap()).unwrap();
+    let after = codec::serialize(&*live.lock().unwrap()).unwrap();
     assert_ne!(after, before);
     assert!(Arc::ptr_eq(candidate.uart.get().unwrap(), &live));
 }
@@ -478,7 +472,7 @@ fn shared_uart_conflict_leaves_clocks_unpublished_and_compatible_cpus_share_epoc
     let mut bad = prepare(&bad_raw, &bad_resources);
     let first_epoch = first.checkpoint_publication.as_ref().unwrap().epoch.clone();
     let bad_epoch = bad.checkpoint_publication.as_ref().unwrap().epoch.clone();
-    let before = crate::codec::serialize(&*live.lock().unwrap()).unwrap();
+    let before = codec::serialize(&*live.lock().unwrap()).unwrap();
     let bindings =
         CheckpointBindings::new(&target.bridge.mem, vec![]).with_s3c_uarts(vec![live.clone()]);
     {
@@ -489,10 +483,7 @@ fn shared_uart_conflict_leaves_clocks_unpublished_and_compatible_cpus_share_epoc
         assert!(bad_epoch.get().is_none());
         drop(permit);
     }
-    assert_eq!(
-        crate::codec::serialize(&*live.lock().unwrap()).unwrap(),
-        before
-    );
+    assert_eq!(codec::serialize(&*live.lock().unwrap()).unwrap(), before);
     assert!(first.step_insn().is_err());
     let mut second = prepare(&raw, &resources);
     let second_epoch = second
@@ -516,7 +507,7 @@ fn shared_uart_conflict_leaves_clocks_unpublished_and_compatible_cpus_share_epoc
 
 #[test]
 fn selected_private_clock_image_is_unchanged_by_host_delay_or_foreign_scope() {
-    use crate::vm::timing::{ClockMode, TimingContext};
+    use rax_core::timing::{ClockMode, TimingContext};
     let owner = Arc::new(TimingContext::with_mode(ClockMode::Retired));
     let _owner = owner.enter();
     let source = fixture();
@@ -540,7 +531,7 @@ fn selected_private_clock_image_is_unchanged_by_host_delay_or_foreign_scope() {
 
 #[test]
 fn selected_replacement_retains_target_clock_and_denies_foreign_publication_before_mutation() {
-    use crate::vm::timing::{ClockMode, TimingContext};
+    use rax_core::timing::{ClockMode, TimingContext};
     let source_clock = Arc::new(TimingContext::with_mode(ClockMode::Retired));
     let source_guard = source_clock.enter();
     let source = fixture();
@@ -600,7 +591,7 @@ fn selected_replacement_retains_target_clock_and_denies_foreign_publication_befo
 #[test]
 fn legacy_calendar_private_producer_rejects_retired_target_before_state_change_and_keeps_wall_import()
  {
-    use crate::vm::timing::{ClockMode, TimingContext};
+    use rax_core::timing::{ClockMode, TimingContext};
     let clock = Arc::new(TimingContext::with_mode(ClockMode::Retired));
     let _scope = clock.enter();
     let source = fixture();
@@ -610,7 +601,7 @@ fn legacy_calendar_private_producer_rejects_retired_target_before_state_change_a
     let prepared = PreparedResources::from_bindings(resources.clone()).unwrap();
     let mut image = prepared.resolve(old).unwrap().as_ref().clone();
     image[..8].copy_from_slice(b"RAXSLI01");
-    let resource = crate::vm::snapshot::CheckpointResource::s5l_state(image).unwrap();
+    let resource = CheckpointResource::s5l_state(image).unwrap();
     descriptor.state = resource.key();
     resources.retain(|r| r.key() != old);
     resources.push(resource);
@@ -671,7 +662,7 @@ fn dma_write_invalidates_adm_destinations() {
         .mem
         .write_slice(&0x50u32.to_le_bytes(), GuestAddress(u64::from(status)))
         .unwrap();
-    let domain = crate::vm::memory::reservations::MemoryDomain::for_memory(&cpu.bridge.mem);
+    let domain = MemoryDomain::for_memory(&cpu.bridge.mem);
     let status_monitor = domain.register();
     let id_monitor = domain.register();
     let neighbor_monitor = domain.register();
@@ -714,7 +705,7 @@ fn dma_write_invalidates_aes_output_even_when_the_value_matches() {
         .mem
         .write_slice(&plaintext, GuestAddress(u64::from(output)))
         .unwrap();
-    let domain = crate::vm::memory::reservations::MemoryDomain::for_memory(&cpu.bridge.mem);
+    let domain = MemoryDomain::for_memory(&cpu.bridge.mem);
     let input_monitor = domain.register();
     let output_monitor = domain.register();
     input_monitor.mark(u64::from(input), 4);
@@ -758,7 +749,7 @@ fn dma_write_invalidates_the_in_place_8900_image_body() {
         .mem
         .write_slice(&image, GuestAddress(u64::from(header)))
         .unwrap();
-    let domain = crate::vm::memory::reservations::MemoryDomain::for_memory(&cpu.bridge.mem);
+    let domain = MemoryDomain::for_memory(&cpu.bridge.mem);
     let header_monitor = domain.register();
     let body_monitor = domain.register();
     header_monitor.mark(u64::from(header), 4);

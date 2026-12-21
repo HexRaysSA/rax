@@ -13,25 +13,27 @@ use std::io::{self, Write};
 use std::path::Path;
 use std::sync::{Arc, Mutex, OnceLock};
 
-use tracing::{debug, info};
-use vm_memory::{Address, Bytes, GuestAddress, GuestMemory, GuestMemoryMmap};
-
-use crate::devices::crypto::{AesKey, aes_cbc_decrypt, sha1};
-use crate::devices::s3c64xx::S3cUart;
-use crate::devices::s5l8900::{
+use rax_contracts::{VCpu, VcpuExit};
+use rax_core::guest::Aarch32Isa;
+use rax_core::{Error, Result};
+use rax_devices::soc::s3c64xx::S3cUart;
+use rax_devices::soc::s5l8900::{
     AES_UID_KEY, AesKeyType, GPIO_NUMINTGROUPS, NAND_BYTES_PER_SPARE, Pl192, S5lAes, S5lChipId,
     S5lClock, S5lDmac, S5lGpio, S5lI2c, S5lLcd, S5lNand, S5lNandEcc, S5lSdio, S5lSpi, S5lSysic,
     S5lTimer, S5lUsb,
 };
-use crate::error::{Error, Result};
-use crate::isa::arm::execution::{ArmMemory, MemoryError};
-use crate::isa::arm::mmu_v6::{self, V6Access, V6Fault, V6MmuConfig};
-use crate::isa::arm::{
-    Armv7Cpu, Decoder, ExceptionType, ExecResult, ExecutionState, Executor, Mnemonic, ProcessorMode,
-};
-use crate::vm::vcpu::{
-    Aarch32CpuState, Aarch32Registers, Aarch32SystemRegisters, CpuState, VCpu, VcpuExit,
-};
+use rax_devices::support::crypto::{AesKey, aes_cbc_decrypt, sha1};
+use rax_isa_arm::aarch32::cpu::{ArmMemory, Armv7Cpu, MemoryError, ProcessorMode};
+use rax_isa_arm::aarch32::events::EventGroup;
+use rax_isa_arm::aarch32::instructions::{ExceptionType, ExclusiveMonitor, ExecResult, Executor};
+use rax_isa_arm::aarch32::mmu_v6::{self, V6Access, V6Fault, V6MmuConfig};
+use rax_memory::layout::GUEST_MEMORY_PADDING;
+use rax_memory::reservations::{MemoryDomain, Monitor};
+use rax_model_arm::common::isa::ExecutionState;
+use rax_model_arm::decoder::{Decoder, Mnemonic};
+use rax_state::snapshot::{Aarch32CpuState, Aarch32Registers, Aarch32SystemRegisters, CpuState};
+use tracing::{debug, info};
+use vm_memory::{Address, Bytes, GuestAddress, GuestMemory, GuestMemoryMmap};
 
 mod bridge;
 mod context;
@@ -505,7 +507,7 @@ fn dma_range_in_bounds(mem_start: u64, mem_end: u64, addr: u32, len: usize) -> b
 /// Small unpadded test mappings continue to cover `[0, mmap_end)`.
 fn dma_ram_bounds_from_mmap_end(mmap_end: u64) -> (u64, u64) {
     if let Some(reported_size) = mmap_end
-        .checked_sub(crate::vm::memory::GUEST_MEMORY_PADDING)
+        .checked_sub(GUEST_MEMORY_PADDING)
         .filter(|&size| size > 0)
     {
         let end = S5L_RAM_BASE.saturating_add(reported_size);
@@ -744,7 +746,7 @@ impl VicTraceSnapshot {
 /// backs RAM, iBoot, VROM, LLB and NOR).
 struct S5lBridge {
     mem: Arc<GuestMemoryMmap>,
-    exclusive: crate::vm::memory::reservations::Monitor,
+    exclusive: Monitor,
     inner: RefCell<BridgeInner>,
 }
 
@@ -785,7 +787,7 @@ pub struct S5L8900Vcpu {
     decoder: Decoder,
     uart: Arc<OnceLock<Arc<Mutex<S3cUart>>>>,
     insn_count: u64,
-    excl: crate::isa::arm::instructions::ExclusiveMonitor,
+    excl: ExclusiveMonitor,
     pc_ring: [u32; 512],
     pc_ring_idx: usize,
     zero_slide: u32,
@@ -888,14 +890,13 @@ enum StepOutcome {
 }
 
 impl S5L8900Vcpu {
-    pub(crate) fn configure_fp_profile(&mut self, isa: crate::config::Aarch32Isa) {
+    /// Select the VFP register bank for the configured architecture version.
+    pub fn configure_fp_profile(&mut self, isa: Aarch32Isa) {
         self.cpu.configure_fp_profile(isa);
     }
 
-    pub(crate) fn join_event_group(
-        &mut self,
-        group: &Arc<crate::isa::arm::aarch32::events::EventGroup>,
-    ) {
+    /// Share WFE and SEV events with the other CPUs in `group`.
+    pub fn join_event_group(&mut self, group: &Arc<EventGroup>) {
         self.cpu.join_event_group(group);
     }
 
@@ -904,7 +905,7 @@ impl S5L8900Vcpu {
         // host stdin feeds the same instance the bridge serves.
         let uart = Arc::new(OnceLock::new());
         let bridge = S5lBridge {
-            exclusive: crate::vm::memory::reservations::MemoryDomain::for_memory(&mem).register(),
+            exclusive: MemoryDomain::for_memory(&mem).register(),
             mem,
             inner: RefCell::new(BridgeInner {
                 mmu: V6MmuConfig::default(),
@@ -984,7 +985,7 @@ impl S5L8900Vcpu {
             decoder: Decoder::new_aarch32(),
             uart,
             insn_count: 0,
-            excl: crate::isa::arm::instructions::ExclusiveMonitor::default(),
+            excl: ExclusiveMonitor::default(),
             pc_ring: [0; 512],
             pc_ring_idx: 0,
             zero_slide: 0,

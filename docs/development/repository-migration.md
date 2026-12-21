@@ -356,7 +356,7 @@ re-export their previous default boards. Existing board imports remain valid.
 | `arm_virt.rs`, `atags.rs` | `arm/virt.rs`, `arm/atags.rs` |
 | `arm926_boot.rs`, `arm926_platform.rs` | `arm/arm926/{boot,platform}.rs` |
 | `gt_b2710.rs` and panel and GPIO modules | `arm/gt_b2710/` |
-| `integratorcp/`, `versatilepb/`, `s3c64xx/`, `s5l8900/` | Same board names under `arm/`, with SoC execution under each board's `runtime/` |
+| `integratorcp/`, `versatilepb/`, `s3c64xx/`, `s5l8900/` | Same board names under `arm/`. S3C64xx and S5L8900 execution moved again, to `crates/backend/emulator/src/arm/boards/`, and each board's `runtime` path re-exports it. |
 | `hexagon_baremetal.rs`, `hexagon_comet.rs` | `hexagon/{baremetal,comet}.rs` |
 | `gsc/`, `riscv_virt.rs` and `riscv_virt/` | `riscv/gsc/` and `riscv/virt/`. GSC execution moved again, to `crates/backend/emulator/src/riscv/boards/gsc/`, and `rax::machine::gsc::runtime` re-exports it. |
 | `pc/` | `x86_64/pc/` |

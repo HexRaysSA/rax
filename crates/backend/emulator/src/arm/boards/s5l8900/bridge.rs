@@ -1,5 +1,6 @@
 //! Physical device bridge, MMU translation and DMA.
 use super::*;
+use crate::arm::aarch32::exclusive;
 
 impl S5lBridge {
     pub(super) fn translate(
@@ -594,7 +595,7 @@ impl BridgeInner {
                 return Ok(());
             }
         }
-        crate::vm::memory::reservations::write(mem, u64::from(pa), data)
+        rax_memory::reservations::write(mem, u64::from(pa), data)
             .map_err(|_| MemoryError::BusError(pa))
     }
 
@@ -852,13 +853,7 @@ impl ArmMemory for S5lBridge {
         size: u8,
     ) -> Option<std::result::Result<u64, MemoryError>> {
         Some(self.access_exclusive(addr, V6Access::Read, size, |pa| {
-            crate::backend::emulator::aarch32::exclusive::load(
-                &self.exclusive,
-                &self.mem,
-                pa,
-                size,
-                false,
-            )
+            exclusive::load(&self.exclusive, &self.mem, pa, size, false)
         }))
     }
 
@@ -869,14 +864,7 @@ impl ArmMemory for S5lBridge {
         value: u64,
     ) -> Option<std::result::Result<bool, MemoryError>> {
         Some(self.access_exclusive(addr, V6Access::Write, size, |pa| {
-            crate::backend::emulator::aarch32::exclusive::store(
-                &self.exclusive,
-                &self.mem,
-                pa,
-                size,
-                value,
-                false,
-            )
+            exclusive::store(&self.exclusive, &self.mem, pa, size, value, false)
         }))
     }
 

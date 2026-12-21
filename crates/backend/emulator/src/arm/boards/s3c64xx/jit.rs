@@ -4,12 +4,10 @@
 use std::collections::HashMap;
 use std::sync::Arc;
 
-use crate::isa::arm::Decoder;
-use crate::isa::arm::decoder::DecodedInsn;
-use crate::isa::arm::mmu_v6::V6Access;
-use crate::smir::lower::Aarch64GuestRegs;
-use crate::smir::lower::cross::aarch32_guest_to_x86_64_host::slice::Aarch32NativeSlice;
-use crate::smir::lower::runtime::A64LoadRet;
+use rax_isa_arm::aarch32::mmu_v6::V6Access;
+use rax_model_arm::decoder::{DecodedInsn, Decoder};
+use rax_smir::abi::aarch64::{A64LoadRet, Aarch64GuestRegs};
+use rax_smir::lower::cross::arm::aarch32::x86_64::slice::Aarch32NativeSlice;
 use vm_memory::{Bytes, GuestAddress};
 
 use super::{Armv6Vcpu, S3C_RAM_BASE, S3C_RAM_SIZE, S3cBridge, native};
@@ -158,12 +156,8 @@ extern "C" fn store(ctx: *mut S3cBridge, addr: u64, value: u64, size: u32) -> u6
         return 0;
     };
     u64::from(
-        crate::vm::memory::reservations::write(
-            &bridge.mem,
-            pa.0,
-            &value.to_le_bytes()[..size as usize],
-        )
-        .is_ok(),
+        rax_memory::reservations::write(&bridge.mem, pa.0, &value.to_le_bytes()[..size as usize])
+            .is_ok(),
     )
 }
 
@@ -349,7 +343,7 @@ mod tests {
         ]);
         let uart = Arc::new(std::sync::Mutex::new(super::super::S3cUart::new()));
         uart.lock().unwrap().queue_input(&[0x35, 0x6a]);
-        crate::vm::vcpu::VCpu::attach_s3c_uart(&mut cpu, uart.clone());
+        rax_contracts::VCpu::attach_s3c_uart(&mut cpu, uart.clone());
         cpu.cpu.regs[1] = super::super::UART0_BASE + 0x24;
         assert_eq!(cpu.try_native(2), 1);
         assert_eq!(cpu.cpu.regs[15], S3C_RAM_BASE + 4);
