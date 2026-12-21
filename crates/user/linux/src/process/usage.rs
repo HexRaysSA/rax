@@ -1,4 +1,4 @@
-//! CPU and peak RSS accounting for closed Linux processes.
+//! CPU and peak RSS accounting for Linux processes.
 
 use super::{Peers, ProcState, Thread};
 use crate::children::ChildRusage;
@@ -60,14 +60,11 @@ impl ProcState {
         (!self.config.host_services).then_some(self.cpu_usage)
     }
 
-    pub(crate) fn cpu_stamp(&self) -> Option<u64> {
-        (!self.config.host_services).then(thread_cpu_ns)
+    pub(crate) fn cpu_stamp(&self) -> u64 {
+        thread_cpu_ns()
     }
 
-    pub(crate) fn charge_cpu(&mut self, thread: &mut Thread, start: Option<u64>, mode: CpuMode) {
-        let Some(start) = start else {
-            return;
-        };
+    pub(crate) fn charge_cpu(&mut self, thread: &mut Thread, start: u64, mode: CpuMode) {
         let elapsed = thread_cpu_ns().saturating_sub(start);
         let (process_time, thread_time) = match mode {
             CpuMode::User => (&mut self.cpu_usage.user_ns, &mut thread.cpu_usage.user_ns),
