@@ -35,6 +35,10 @@ pub mod kick_bits {
     pub const STOP: u32 = 1 << 7;
     /// Generic wait wakeup (`SEV`, exclusive monitor clear, `MONITOR`/`MWAIT` store).
     pub const WAKE: u32 = 1 << 8;
+    /// Transient run-loop notifications cleared on vCPU turn/slice entry.
+    /// Control bits (`QUIESCE`, `DEBUG`, `SIGNAL`, `STOP`) remain sticky until
+    /// their owning protocol consumes them.
+    pub const RUN_NOTIFICATIONS: u32 = IRQ | IPI | TLB | SMC | WAKE;
 }
 
 /// Optional host-backend callback to break an in-flight kernel/hypervisor entry.

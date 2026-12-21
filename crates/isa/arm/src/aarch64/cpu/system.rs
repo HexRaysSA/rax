@@ -235,16 +235,32 @@ impl AArch64Cpu {
                 coherency.broadcast_tlbi(self.gic_cpu_id);
             }
         } else if crn == 7 && matches!(crm, 1 | 5) {
+            // `IC IVAU` (op1=3, CRn=7, CRm=5, op2=1) targets a single VA page
+            // in X[rt]; avoid nuking the entire kernel JIT cache on unrelated
+            // pages (e.g. initramfs/file page cache invalidations).
+            let ic_ivau_page = (op1 == 3 && crm == 5 && op2 == 1).then(|| self.get_x(rt) & !0xFFF);
             #[cfg(all(
                 feature = "smir-jit",
                 any(target_arch = "aarch64", target_arch = "x86_64")
             ))]
             {
-                self.jit.smc_dirty = true;
-                self.invalidate_jit_fast_tlb();
+                match ic_ivau_page {
+                    Some(page) => {
+                        let eff = self.effective_data_address(page, self.current_el) & !0xFFF;
+                        if self.jit.code_pages.contains(&page) || self.jit.code_pages.contains(&eff)
+                        {
+                            self.jit.smc_dirty = true;
+                            self.invalidate_jit_fast_tlb();
+                        }
+                    }
+                    None => {
+                        self.jit.smc_dirty = true;
+                        self.invalidate_jit_fast_tlb();
+                    }
+                }
             }
             if let Some(ref coherency) = self.cluster_coherency {
-                coherency.broadcast_ic(self.gic_cpu_id);
+                coherency.broadcast_ic(self.gic_cpu_id, ic_ivau_page);
             }
         }
 

@@ -1170,6 +1170,11 @@ unsafe extern "C" fn rax_a64_cas_pair(
 pub struct Aarch64ClusterCoherency {
     tlbi_epoch: std::sync::atomic::AtomicU64,
     ic_epoch: std::sync::atomic::AtomicU64,
+    /// Serialized `(epoch, last_page)` pair for `IC` invalidations so concurrent
+    /// writers cannot tear `(epoch, page)` observations. Fast-path readers only
+    /// check `ic_epoch` lock-free and take this lock only when `ic_epoch` changed.
+    /// `last_page == u64::MAX` denotes a full `IC IALLU*` flush.
+    ic_state: std::sync::Mutex<(u64, u64)>,
     cpu_count: u8,
     kicks: Vec<std::sync::OnceLock<std::sync::Arc<rax_core::sync::kick::VcpuKick>>>,
 }
@@ -1179,6 +1184,7 @@ impl Aarch64ClusterCoherency {
         Self {
             tlbi_epoch: std::sync::atomic::AtomicU64::new(0),
             ic_epoch: std::sync::atomic::AtomicU64::new(0),
+            ic_state: std::sync::Mutex::new((0, u64::MAX)),
             cpu_count,
             kicks: (0..cpu_count).map(|_| std::sync::OnceLock::new()).collect(),
         }
@@ -1205,6 +1211,20 @@ impl Aarch64ClusterCoherency {
         self.ic_epoch.load(std::sync::atomic::Ordering::Acquire)
     }
 
+    /// Cold-path read of the paired `(ic_epoch, last_page)` after observing
+    /// `ic_epoch() != seen_ic_epoch`.
+    #[cfg(all(
+        feature = "smir-jit",
+        any(target_arch = "aarch64", target_arch = "x86_64")
+    ))]
+    #[cold]
+    pub(crate) fn ic_epoch_and_page(&self) -> (u64, u64) {
+        self.ic_state
+            .lock()
+            .map(|guard| *guard)
+            .unwrap_or_else(|e| *e.into_inner())
+    }
+
     pub(crate) fn broadcast_tlbi(&self, origin: usize) {
         if self.cpu_count <= 1 {
             return;
@@ -1220,12 +1240,20 @@ impl Aarch64ClusterCoherency {
         }
     }
 
-    pub(crate) fn broadcast_ic(&self, origin: usize) {
+    /// Broadcast an instruction-cache invalidation (`IC IALLU*` when `page` is
+    /// `None`, or `IC IVAU` for a specific 4 KiB page `Some(va & !0xFFF)`).
+    pub(crate) fn broadcast_ic(&self, origin: usize, page: Option<u64>) {
         if self.cpu_count <= 1 {
             return;
         }
-        self.ic_epoch
-            .fetch_add(1, std::sync::atomic::Ordering::Release);
+        let encoded = page.map_or(u64::MAX, |va| va & !0xFFF);
+        {
+            let mut guard = self.ic_state.lock().unwrap_or_else(|e| e.into_inner());
+            let next_epoch = guard.0.wrapping_add(1);
+            *guard = (next_epoch, encoded);
+            self.ic_epoch
+                .store(next_epoch, std::sync::atomic::Ordering::Release);
+        }
         for (id, slot) in self.kicks.iter().enumerate() {
             if id != origin
                 && let Some(kick) = slot.get()

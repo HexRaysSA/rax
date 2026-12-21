@@ -205,6 +205,9 @@ impl Vmm {
             self.service_pc_interrupts(index)?;
         }
         if !self.vcpus[index].supports_stepping() {
+            if let Some(kick) = self.vcpu_kicks.get(index) {
+                kick.take(crate::vm::sync::kick_bits::RUN_NOTIFICATIONS);
+            }
             // Native host yields carry no architectural exit or retirement.
             // Backends opt in separately; legacy entry remains unchanged for
             // those which do not implement this contract.
@@ -265,6 +268,9 @@ impl Vmm {
             && !x86_single_step
             && !has_gdb
         {
+            if let Some(kick) = self.vcpu_kicks.get(index) {
+                kick.take(crate::vm::sync::kick_bits::RUN_NOTIFICATIONS);
+            }
             let before = self.vcpus[index].instruction_count();
             let exit = self.vcpus[index].run()?;
             let delta = self.vcpus[index].instruction_count().wrapping_sub(before);
@@ -294,6 +300,10 @@ impl Vmm {
         }
         let batch_x86 =
             self.checkpoint_config.arch == ArchKind::X86_64 && !retired_pc && !x86_single_step;
+        let batch_aarch64 = self.checkpoint_config.arch == ArchKind::Aarch64
+            && self.timing_context.mode() == ClockMode::Wall
+            && !x86_single_step
+            && !has_gdb;
         // S3C64xx timers and IRQs are sampled by the vCPU itself. A single
         // wall-clock vCPU owns RAM and device execution for the turn; debugger
         // and checkpoint modes retain instruction-granular coordinator polling.
@@ -310,7 +320,7 @@ impl Vmm {
                 .is_some_and(crate::backend::emulator::EmulatorVm::supports_coordinated_armv6_jit);
         let mut remaining = DEFAULT_RETIREMENT_QUANTUM;
         while remaining > 0 {
-            let budget = if batch_riscv || batch_x86 || batch_armv6 {
+            let budget = if batch_riscv || batch_x86 || batch_aarch64 || batch_armv6 {
                 let before_wrap = (u64::MAX - self.coordinator.retired).saturating_add(1);
                 let before_snapshot =
                     snapshot_at.map_or(u64::MAX, |next| next - self.coordinator.retired);
@@ -320,6 +330,13 @@ impl Vmm {
             };
             if retired_pc {
                 self.service_pc_interrupts(index)?;
+            }
+            // Drain transient cross-vCPU notifications (IRQ/IPI/WAKE/TLB/SMC)
+            // before entering the vCPU in single-threaded / deterministic mode
+            // so sticky bits from prior turns do not break JIT chains or starve
+            // newly started secondary CPUs (e.g. PSCI CPU_ON / IOAPIC / SBI).
+            if let Some(kick) = self.vcpu_kicks.get(index) {
+                kick.take(crate::vm::sync::kick_bits::RUN_NOTIFICATIONS);
             }
             let result = self.vcpus[index].run_retirement_budget(budget)?;
             let (retired, wrapped) = self.coordinator.retired.overflowing_add(result.retired);
@@ -410,6 +427,9 @@ impl Vmm {
         let mut error = None;
         let mut posted = 0;
         for turn in pending.iter() {
+            if let Some(kick) = self.vcpu_kicks.get(turn.cpu_index) {
+                kick.take(crate::vm::sync::kick_bits::RUN_NOTIFICATIONS);
+            }
             match self.vcpus[turn.cpu_index].post_coordinated_host_slice(
                 limit,
                 turn.pending_irq,

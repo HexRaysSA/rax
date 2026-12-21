@@ -123,8 +123,13 @@ impl Vmm {
                 }
             }
         } else {
-            // Acquire PIC before serial (matching port_io & checkpoint lock order)
-            // so concurrent RX drains cannot invert the published IRQ level.
+            // Acquire IOAPIC -> PIC -> serial (matching pc_interrupts & checkpoint
+            // lock order) so concurrent RX drains cannot invert published IRQ levels.
+            let mut ioapic = if !self.vm.uses_native_x86_irqchip() {
+                self.pc_devices.as_ref().and_then(|pc| pc.ioapic.lock().ok())
+            } else {
+                None
+            };
             if let Ok(mut pic) = self.pic.lock() {
                 let pending = if let Ok(mut serial) = self.serial.lock() {
                     if !guest_bytes.is_empty() {
@@ -135,8 +140,12 @@ impl Vmm {
                     false
                 };
                 if let Some(irq) = self.serial_irq {
+                    if let Some(ref mut ioapic) = ioapic {
+                        ioapic.set_irq(irq as u8, pending);
+                    }
                     pic.set_irq(irq as u8, pending);
                     drop(pic);
+                    drop(ioapic);
                     if self.vm.uses_native_x86_irqchip() {
                         if let Err(e) = publish_native_serial_irq(&*self.vm, irq, pending) {
                             debug!(irq, pending, error = %e, "failed to drive serial irq line");

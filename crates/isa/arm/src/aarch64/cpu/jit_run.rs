@@ -78,7 +78,7 @@ impl AArch64Cpu {
     /// PE's `TLBI *IS` or `IC *IS` broadcast epoch since the previous check.
     #[inline]
     pub(crate) fn sync_cluster_coherency(&mut self) {
-        let Some((tlbi, ic)) = self
+        let Some((tlbi, ic_fast)) = self
             .cluster_coherency
             .as_ref()
             .map(|c| (c.tlbi_epoch(), c.ic_epoch()))
@@ -89,13 +89,30 @@ impl AArch64Cpu {
             self.seen_tlbi_epoch = tlbi;
             self.invalidate_jit_fast_tlb();
         }
-        if ic != self.seen_ic_epoch {
+        if ic_fast != self.seen_ic_epoch {
+            let (ic, ic_page) = self
+                .cluster_coherency
+                .as_ref()
+                .map(|c| c.ic_epoch_and_page())
+                .unwrap_or((ic_fast, u64::MAX));
+            let delta = ic.wrapping_sub(self.seen_ic_epoch);
             self.seen_ic_epoch = ic;
-            self.jit.smc_dirty = true;
-            self.jit.multi_cache.clear();
-            self.jit.multi_hot.clear();
-            self.jit.ineligible.clear();
-            self.invalidate_jit_fast_tlb();
+            // If exactly one targeted `IC IVAU` arrived for a page that holds
+            // no compiled regions on this PE, skip flushing our kernel JIT cache.
+            let skip_flush = delta == 1
+                && ic_page != u64::MAX
+                && !self.jit.code_pages.contains(&ic_page)
+                && !self
+                    .jit
+                    .code_pages
+                    .contains(&(self.effective_data_address(ic_page, self.current_el) & !0xFFF));
+            if !skip_flush {
+                self.jit.smc_dirty = true;
+                self.jit.multi_cache.clear();
+                self.jit.multi_hot.clear();
+                self.jit.ineligible.clear();
+                self.invalidate_jit_fast_tlb();
+            }
         }
     }
 

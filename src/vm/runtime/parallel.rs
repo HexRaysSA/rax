@@ -352,6 +352,105 @@ impl SharedDispatch {
         self.vm.set_irq_line(irq, uart.irq_pending())
     }
 
+    fn route_software_ioapic(&self, kicks: &[Arc<VcpuKick>]) -> Result<()> {
+        if self.arch != ArchKind::X86_64 || self.vm.uses_native_x86_irqchip() {
+            return Ok(());
+        }
+        let Some(pc) = &self.pc_devices else {
+            return Ok(());
+        };
+        let delivered = super::pc_interrupts::route_ioapic_to_lapics(
+            &pc.ioapic,
+            &self.local_apics,
+            kicks,
+            None,
+        )?;
+        if !delivered {
+            if let Ok(pic) = self.pic.lock()
+                && pic.has_pending()
+                && let Some(bsp_kick) = kicks.first()
+            {
+                bsp_kick.raise(kick_bits::IRQ);
+            }
+        }
+        Ok(())
+    }
+
+    fn sync_pc_serial_pio_input(&self, port: u16, kicks: &[Arc<VcpuKick>]) -> Result<()> {
+        if self.arch != ArchKind::X86_64 || !(SERIAL_BASE..SERIAL_BASE + 8).contains(&port) {
+            return Ok(());
+        }
+        let Some(irq) = self.serial_irq else {
+            return Ok(());
+        };
+        if irq >= crate::devices::ioapic::IOAPIC_NUM_RTE as u32 {
+            return Err(Error::InvalidConfig(
+                "PC serial IRQ exceeds I/O APIC pins".into(),
+            ));
+        }
+        let pending = self
+            .serial
+            .lock()
+            .map_err(|_| Error::Emulator("serial IRQ source lock poisoned".into()))?
+            .has_pending_interrupt();
+        if self.vm.uses_native_x86_irqchip() {
+            publish_native_serial_irq(self.vm.as_ref(), irq, pending)
+                .inspect_err(|_| self.vm.poison_checkpoint_restore())
+        } else {
+            {
+                let mut ioapic = self
+                    .pc_devices
+                    .as_ref()
+                    .map(|pc| {
+                        pc.ioapic.lock().map_err(|_| {
+                            Error::Emulator("I/O APIC serial route lock poisoned".into())
+                        })
+                    })
+                    .transpose()?;
+                let mut pic = self
+                    .pic
+                    .lock()
+                    .map_err(|_| Error::Emulator("PIC serial route lock poisoned".into()))?;
+                if let Some(ioapic) = &mut ioapic {
+                    ioapic.set_irq(irq as u8, pending);
+                }
+                pic.set_irq(irq as u8, pending);
+            }
+            if pending {
+                self.route_software_ioapic(kicks)?;
+            }
+            Ok(())
+        }
+    }
+
+    fn sync_pc_rtc_irq(&self, now: Option<u64>) -> Result<()> {
+        use crate::devices::rtc::RTC_IRQ;
+        let Some(pc) = &self.pc_devices else {
+            return Ok(());
+        };
+        let poisoned = |device| Error::Emulator(format!("{device} RTC route lock poisoned"));
+        let mut rtc = pc.rtc.lock().map_err(|_| poisoned("CMOS"))?;
+        if let Some(now) = now {
+            rtc.poll(now);
+        }
+        let asserted = rtc.has_pending_interrupt();
+        if rtc.published_irq == asserted {
+            return Ok(());
+        }
+        if self.vm.uses_native_x86_irqchip() {
+            self.vm
+                .set_irq_line(u32::from(RTC_IRQ), asserted)
+                .inspect_err(|_| self.vm.poison_checkpoint_restore())?;
+        } else {
+            let mut ioapic = pc.ioapic.lock().map_err(|_| poisoned("I/O APIC"))?;
+            let mut pic = self.pic.lock().map_err(|_| poisoned("PIC"))?;
+            ioapic.set_irq(RTC_IRQ, asserted);
+            pic.set_irq(RTC_IRQ, asserted);
+        }
+        rtc.published_irq = asserted;
+        Ok(())
+    }
+
     fn handle_exit(
         &self,
         cpu_index: usize,
@@ -359,6 +458,10 @@ impl SharedDispatch {
         exit: VcpuExit,
         state: &ParallelState,
     ) -> Result<bool> {
+        let rtc = port_io::touches_rtc(&exit);
+        if rtc {
+            self.sync_pc_rtc_irq(Some(self.timing_context.elapsed_nanos()))?;
+        }
         let keyboard = self.pc_devices.as_ref().map(|pc| port_io::KeyboardIrqs {
             pc,
             pic: &self.pic,
@@ -404,6 +507,15 @@ impl SharedDispatch {
                     vcpu.complete_io_in(&data);
                     vcpu.io_completion_result()?;
                 }
+                if rtc {
+                    self.sync_pc_rtc_irq(None)?;
+                    self.route_software_ioapic(&state.kicks)?;
+                } else {
+                    self.sync_pc_serial_pio_input(port, &state.kicks)?;
+                    if matches!(port, 0x60 | 0x64) {
+                        self.route_software_ioapic(&state.kicks)?;
+                    }
+                }
                 Ok(false)
             }
             VcpuExit::IoOut { port, data } => {
@@ -437,6 +549,15 @@ impl SharedDispatch {
                     }
                 }
                 vcpu.complete_io_out()?;
+                if rtc {
+                    self.sync_pc_rtc_irq(None)?;
+                    self.route_software_ioapic(&state.kicks)?;
+                } else if !self.vm.uses_native_x86_irqchip() {
+                    self.sync_pc_serial_pio_input(port, &state.kicks)?;
+                    if matches!(port, 0x60 | 0x64) {
+                        self.route_software_ioapic(&state.kicks)?;
+                    }
+                }
                 if shutdown {
                     state.request_shutdown();
                 }
@@ -689,12 +810,24 @@ impl Vmm {
             .downcast_ref::<crate::backend::emulator::EmulatorVm>()
             .and_then(|vm| vm.arm_cluster());
 
+        // In 1:1 host-parallel mode each vCPU runs on a dedicated OS thread
+        // with asynchronous `VcpuKick` safepoints (no round-robin time-slicing),
+        // so promote the default round-robin quantum (1,000) to 32,768 to avoid
+        // excessive per-slice mutex/clock roundtrips while honoring explicit
+        // user `--quantum` overrides.
+        const DEFAULT_PARALLEL_QUANTUM: u64 = 32_768;
+        let parallel_quantum = if self.quantum == crate::vm::vcpu::DEFAULT_RETIREMENT_QUANTUM {
+            DEFAULT_PARALLEL_QUANTUM
+        } else {
+            self.quantum.max(1)
+        };
+
         let shared = Arc::new(SharedDispatch {
             timing_context: self.timing_context.clone(),
             vm: self.vm.clone(),
             arch: self.checkpoint_config.arch,
             backend_kind: self.backend_kind,
-            quantum: self.quantum.max(1),
+            quantum: parallel_quantum,
             io_bus: self.io_bus.shared(),
             mmio_bus: self.mmio_bus.shared(),
             serial: self.serial.clone(),
@@ -780,12 +913,7 @@ impl Vmm {
 
 // IPI is a notification. Power requests and interrupt state remain queued
 // separately. STOP and QUIESCE belong to the shutdown and barrier protocols.
-const RUN_NOTIFICATIONS: u32 = kick_bits::IRQ
-    | kick_bits::IPI
-    | kick_bits::WAKE
-    | kick_bits::TLB
-    | kick_bits::SMC
-    | kick_bits::DEBUG;
+const RUN_NOTIFICATIONS: u32 = kick_bits::RUN_NOTIFICATIONS | kick_bits::DEBUG;
 
 fn wait_inactive(kick: &VcpuKick, notifications: u32, timeout: Duration) {
     // The vCPU is already parked. Acknowledge the barrier kick here too,
@@ -1018,9 +1146,14 @@ fn coordinator_loop(vmm: &mut Vmm, console: &mut Console, state: &ParallelState)
             let (guest_bytes, action) = console.poll_batch();
             if !guest_bytes.is_empty() {
                 vmm.deliver_console_input(&guest_bytes);
-                // Wake BSP/PE0 immediately on incoming console bytes.
-                if let Some(k0) = state.kicks.first() {
-                    k0.raise(kick_bits::IRQ);
+                if vmm.checkpoint_config.arch == ArchKind::X86_64 {
+                    let _ = vmm.route_pc_interrupts();
+                }
+                // Wake online vCPUs immediately (IOAPIC/GIC may route UART IRQ to any CPU).
+                for (idx, kick) in state.kicks.iter().enumerate() {
+                    if state.online[idx].load(Ordering::Acquire) {
+                        kick.raise(kick_bits::IRQ);
+                    }
                 }
             }
             match action {

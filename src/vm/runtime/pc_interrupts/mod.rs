@@ -3,11 +3,50 @@
 //! guest callback or bus transaction runs while these model locks are held.
 use super::*;
 use crate::devices::rtc::RTC_IRQ;
+use std::sync::Mutex;
 
 mod routing;
 
 #[cfg(test)]
 mod tests;
+
+pub(super) fn route_ioapic_to_lapics(
+    ioapic_lock: &Mutex<crate::devices::ioapic::IoApic>,
+    local_apics: &[Arc<Mutex<crate::devices::lapic::LocalApic>>],
+    vcpu_kicks: &[Arc<crate::vm::sync::VcpuKick>],
+    serial: Option<(u8, bool)>,
+) -> Result<bool> {
+    let mut apics = Vec::new();
+    apics
+        .try_reserve_exact(local_apics.len())
+        .map_err(|error| Error::Emulator(format!("I/O APIC route allocation: {error}")))?;
+    let mut ioapic = ioapic_lock
+        .lock()
+        .map_err(|_| Error::Emulator("I/O APIC route lock poisoned".into()))?;
+    for apic in local_apics {
+        apics.push(
+            apic.lock()
+                .map_err(|_| Error::Emulator("LAPIC route lock poisoned".into()))?,
+        );
+    }
+    if let Some((pin, asserted)) = serial {
+        ioapic.set_irq(pin, asserted);
+    }
+    let delivered = routing::route_messages(&mut ioapic, &mut apics)?;
+    drop(apics);
+    drop(ioapic);
+    let any = !delivered.is_empty();
+    for (cpu_id, is_nmi) in delivered {
+        if let Some(kick) = vcpu_kicks.get(cpu_id) {
+            kick.raise(if is_nmi {
+                crate::vm::sync::kick_bits::IPI
+            } else {
+                crate::vm::sync::kick_bits::IRQ
+            });
+        }
+    }
+    Ok(any)
+}
 
 impl Vmm {
     pub(super) fn uses_retired_pc_interrupt_timing(&self) -> bool {
@@ -236,35 +275,7 @@ impl Vmm {
             return Ok(());
         };
         let serial = self.pc_serial_level()?;
-        let mut apics = Vec::new();
-        apics
-            .try_reserve_exact(self.local_apics.len())
-            .map_err(|error| Error::Emulator(format!("I/O APIC route allocation: {error}")))?;
-        let mut ioapic = pc
-            .ioapic
-            .lock()
-            .map_err(|_| Error::Emulator("I/O APIC route lock poisoned".into()))?;
-        for apic in &self.local_apics {
-            apics.push(
-                apic.lock()
-                    .map_err(|_| Error::Emulator("LAPIC route lock poisoned".into()))?,
-            );
-        }
-        if let Some((pin, asserted)) = serial {
-            ioapic.set_irq(pin, asserted);
-        }
-        let delivered = routing::route_messages(&mut ioapic, &mut apics)?;
-        drop(apics);
-        drop(ioapic);
-        for (cpu_id, is_nmi) in delivered {
-            if let Some(kick) = self.vcpu_kicks.get(cpu_id) {
-                kick.raise(if is_nmi {
-                    crate::vm::sync::kick_bits::IPI
-                } else {
-                    crate::vm::sync::kick_bits::IRQ
-                });
-            }
-        }
+        let _ = route_ioapic_to_lapics(&pc.ioapic, &self.local_apics, &self.vcpu_kicks, serial)?;
         Ok(())
     }
 

@@ -596,6 +596,12 @@ impl VCpu for Aarch64Vcpu {
                     stop: RetirementStop::Exit(VcpuExit::Hlt),
                 });
             }
+            // Drain transient run-notification kick bits at slice entry so
+            // single-vCPU / deterministic coordinator turns (which do not run
+            // `parallel.rs`'s drain loop) do not immediately break after 1 insn.
+            self.cpu
+                .kick()
+                .take(rax_core::sync::kick_bits::RUN_NOTIFICATIONS);
             let slice_start = self.cpu.instruction_count();
             let mut remaining = budget;
             #[cfg(all(

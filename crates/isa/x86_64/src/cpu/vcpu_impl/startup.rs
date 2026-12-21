@@ -39,6 +39,7 @@ impl X86_64Vcpu {
         sregs.cs = Segment {
             selector: 0xf000,
             base: 0xffff_0000,
+            type_: 0x0b, // Intel SDM Vol. 3A Table 11-1: CS AR = 009BH (code, R/X/A).
             ..data.clone()
         };
         sregs.ds = data.clone();
@@ -46,8 +47,13 @@ impl X86_64Vcpu {
         sregs.ss = data.clone();
         sregs.fs = data.clone();
         sregs.gs = data.clone();
+        // Intel SDM Vol. 3A Table 11-1: TR after RESET/INIT has AR = 008BH
+        // (present 32-bit busy TSS, type = 0xB, S = 0). Leaving type = 3
+        // (16-bit busy TSS) causes MOV CR0 (PG=1, EFER.LME=1) in Linux's
+        // AP trampoline to raise #GP(0) before the kernel ever executes LTR.
         sregs.tr = Segment {
             s: false,
+            type_: 0x0b,
             ..data.clone()
         };
         sregs.ldt = Segment {
@@ -172,9 +178,28 @@ mod tests {
         assert_eq!(cpu.sregs.cr0, 0x6000_0010);
         assert_eq!((cpu.sregs.cr2, cpu.sregs.cr3, cpu.sregs.cr4), (0, 0, 0));
         assert_eq!(
-            (cpu.sregs.cs.selector, cpu.sregs.cs.base),
-            (0xf000, 0xffff_0000)
+            (cpu.sregs.cs.selector, cpu.sregs.cs.base, cpu.sregs.cs.type_),
+            (0xf000, 0xffff_0000, 0x0b)
         );
+        assert_eq!(cpu.sregs.tr.type_, 0x0b);
+        assert!(!cpu.sregs.tr.s && cpu.sregs.tr.present);
+        assert_eq!(cpu.sregs.ldt.type_, 2);
+        // Verify an AP after INIT can enable CR0.PG with EFER.LME=1 before LTR
+        // (as in Linux's arch/x86/realmode/rm/trampoline_64.S).
+        let transition = execute::system::validate_x86_control_write(
+            0,
+            0x8005_0033,
+            execute::system::X86ControlWriteState {
+                cr0: 0x0005_0033,
+                cr3: 0x1000,
+                cr4: 1 << 5,  // PAE
+                efer: 1 << 8, // LME
+                cs_l: false,
+                tr_type: cpu.sregs.tr.type_,
+            },
+        )
+        .expect("INIT TR (32-bit busy TSS) must permit IA-32e activation");
+        assert_ne!(transition.efer & (1 << 10), 0, "EFER.LMA must activate");
         assert_eq!((cpu.sregs.gdt.limit, cpu.sregs.idt.limit), (0xffff, 0xffff));
         assert_eq!((cpu.sregs.dr6, cpu.sregs.dr7), (0xffff_0ff0, 0x400));
         assert_eq!(cpu.regs.xmm, before.xmm);
