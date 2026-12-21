@@ -126,7 +126,9 @@ impl Vmm {
             // Acquire IOAPIC -> PIC -> serial (matching pc_interrupts & checkpoint
             // lock order) so concurrent RX drains cannot invert published IRQ levels.
             let mut ioapic = if !self.vm.uses_native_x86_irqchip() {
-                self.pc_devices.as_ref().and_then(|pc| pc.ioapic.lock().ok())
+                self.pc_devices
+                    .as_ref()
+                    .and_then(|pc| pc.ioapic.lock().ok())
             } else {
                 None
             };
