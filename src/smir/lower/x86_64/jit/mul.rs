@@ -2,7 +2,7 @@
 
 use std::collections::HashMap;
 
-use super::*;
+use super::super::*;
 
 impl X86_64Lowerer {
     /// Fuse the x86 lifter's exact implicit widening `MUL/IMUL r/m` pair. The

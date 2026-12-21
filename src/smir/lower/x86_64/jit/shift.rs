@@ -2,7 +2,7 @@
 
 use std::collections::HashMap;
 
-use super::*;
+use super::super::*;
 
 impl X86_64Lowerer {
     /// Fuse the exact memory-source `SHLX`/`SHRX`/`SARX` pair emitted by the

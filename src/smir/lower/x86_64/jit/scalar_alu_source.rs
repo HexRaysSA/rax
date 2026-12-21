@@ -1,6 +1,6 @@
 //! Exact helper-backed scalar ALU memory-source lowering.
 
-use super::*;
+use super::super::*;
 use std::collections::HashMap;
 
 enum ImmediateSourceResult {

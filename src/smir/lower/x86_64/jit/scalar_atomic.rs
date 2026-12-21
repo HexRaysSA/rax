@@ -1,6 +1,6 @@
 //! One callback transaction per admitted scalar AtomicRmw.
 
-use super::*;
+use super::super::*;
 use crate::smir::lower::{X86_GUEST_ATOMIC_RMW_FN_OFFSET, X86_GUEST_CTX_OFFSET};
 use std::collections::HashMap;
 

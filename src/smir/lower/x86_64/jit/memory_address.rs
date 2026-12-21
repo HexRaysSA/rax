@@ -1,6 +1,6 @@
 //! Guest effective-address construction for helper-backed JIT memory operations.
 
-use super::{X86_64Lowerer, X86Emitter};
+use super::super::{X86_64Lowerer, X86Emitter};
 use crate::smir::ir::types::{Address, ArchReg, DispSize, OpWidth, VReg, X86Reg};
 use crate::smir::lower::regalloc::PhysReg;
 use crate::smir::lower::{

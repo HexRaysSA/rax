@@ -257,8 +257,6 @@ mod evex_vp2intersect_memory_source;
 mod evex_vpshufbitqmb_memory_source;
 mod evex_vsib_memory;
 mod invlpg;
-#[cfg(feature = "smir-jit")]
-mod jit_vector_memory_replay;
 pub use invlpg::*;
 mod invpcid;
 pub use invpcid::*;
@@ -330,41 +328,14 @@ mod ops;
 pub(crate) use ops::x86_x87_state_shape_valid;
 pub(crate) mod helper_abi;
 mod jit;
-mod jit_scalar_alu_rmw;
-mod jit_scalar_alu_source;
-#[cfg(feature = "smir-jit")]
-mod jit_scalar_atomic;
+pub(crate) use jit::{
+    make_x86_stack_address, match_x86_stack_address, x86_guest_segment_base_offset,
+};
 mod scalar_alu_immediate;
 pub(crate) use scalar_alu_immediate::{
     X86ScalarAluImmediate, scalar_alu_immediate_is_encodable, x86_scalar_alu_immediate_candidate,
     x86_scalar_alu_immediate_shape, x86_scalar_alu_immediate_valid,
 };
-mod jit_fast_tlb;
-mod jit_scalar_memory;
-pub use jit::*;
-#[cfg(feature = "smir-jit")]
-mod jit_mul;
-#[cfg(feature = "smir-jit")]
-pub use jit_mul::*;
-#[cfg(feature = "smir-jit")]
-mod jit_bmi;
-#[cfg(feature = "smir-jit")]
-pub use jit_bmi::*;
-#[cfg(feature = "smir-jit")]
-mod jit_shift;
-#[cfg(feature = "smir-jit")]
-pub use jit_shift::*;
-#[cfg(feature = "smir-jit")]
-mod jit_tbm;
-#[cfg(feature = "smir-jit")]
-pub use jit_tbm::*;
-mod jit_crc32;
-pub use jit_crc32::*;
-mod jit_call;
-pub use jit_call::*;
-mod jit_memory_address;
-pub use jit_memory_address::*;
-mod jit_memory_value;
 mod lmsw;
 pub use lmsw::*;
 mod mem_state_compare;
@@ -1635,7 +1606,7 @@ pub struct X86_64Lowerer {
     in_lower_function: bool,
 
     /// Deferred cold helper-backed slow paths emitted at the tail of `lower_function`.
-    deferred_mem_slow_paths: Vec<jit_fast_tlb::DeferredMemSlowPath>,
+    deferred_mem_slow_paths: Vec<jit::DeferredMemSlowPath>,
 }
 
 impl Default for X86_64Lowerer {

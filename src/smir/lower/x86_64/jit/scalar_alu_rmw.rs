@@ -1,6 +1,6 @@
 //! Exact helper-backed scalar ALU read-modify-write lowering.
 
-use super::*;
+use super::super::*;
 use std::collections::HashMap;
 
 impl X86_64Lowerer {

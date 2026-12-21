@@ -11,8 +11,8 @@
 //! code-page store, MMIO page, or TLB miss restores `RFLAGS`, `RDI`, `RSI`,
 //! `RAX` untouched and falls straight into the exact helper-backed slow path.
 
-use super::jit_memory_address::x86_guest_segment_base_offset;
-use super::{X86_64Lowerer, X86Emitter};
+use super::super::{X86_64Lowerer, X86Emitter};
+use super::memory_address::x86_guest_segment_base_offset;
 use crate::smir::ir::types::{Address, DispSize, MemWidth, OpWidth, SignExtend};
 use crate::smir::lower::regalloc::PhysReg;
 use crate::smir::lower::{
@@ -35,7 +35,7 @@ pub(super) enum FastTlbPatch {
 }
 
 /// Deferred cold helper-backed slow path for a scalar fast-TLB memory access.
-pub(super) struct DeferredMemSlowPath {
+pub(in super::super) struct DeferredMemSlowPath {
     pub(super) slow_jumps: [usize; 2],
     pub(super) slow_jump_count: usize,
     pub(super) resume_pos: usize,
@@ -81,7 +81,7 @@ enum FastTlbAddr {
 /// letting the fast-TLB save/restore all 6 status flags in ~4 cycles instead of
 /// `PUSHFQ`/`POPFQ`'s ~25-cycle microcoded round-trip.
 #[inline]
-pub(super) fn host_supports_lahf_lm() -> bool {
+pub(in super::super) fn host_supports_lahf_lm() -> bool {
     #[cfg(target_arch = "x86_64")]
     {
         use std::sync::OnceLock;

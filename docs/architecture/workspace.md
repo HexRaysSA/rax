@@ -235,6 +235,8 @@ Both hosts use the [x86-64 flag and operand checks](../../crates/smir/src/runtim
 The root also enables `rax-smir-interpreter/jit` for the
 [callbacks](../../crates/smir/interpreter/src/runtime/) that evaluate
 pointer authentication, floating-point and SIMD operations.
+The [x86-64 JIT lowerer](../../src/smir/lower/x86_64/jit/) groups native
+exits, fault handling and guest memory operations by instruction family.
 SMIR owns the mapping lifetime and cache maintenance. The root `ExecMem`
 wrapper delegates RISC-V calls to the [SMIR runtime](../../crates/smir/src/runtime/riscv.rs).
 The [packet lowerer](../../crates/smir/src/lower/cross/hexagon/)

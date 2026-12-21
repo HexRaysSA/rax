@@ -2,7 +2,7 @@
 
 use std::collections::HashMap;
 
-use super::X86_64Lowerer;
+use super::super::X86_64Lowerer;
 use crate::smir::ir::SmirBlock;
 use crate::smir::ir::types::VReg;
 use crate::smir::lower::LowerError;

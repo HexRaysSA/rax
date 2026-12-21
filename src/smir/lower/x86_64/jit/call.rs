@@ -1,6 +1,6 @@
 //! Fault-precise guest CALL lowering for the lift-through-calls JIT path.
 
-use super::*;
+use super::super::*;
 
 /// Validate the exact terminal encoding used by the 64-bit callout ABI.
 ///

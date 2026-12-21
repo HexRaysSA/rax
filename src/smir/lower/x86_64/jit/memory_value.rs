@@ -1,6 +1,8 @@
 //! Opt-in scalar value marshalling for packed JIT memory-helper stores.
 
-use super::{Address, DispSize, MemWidth, OpWidth, PhysReg, SignExtend, X86_64Lowerer, X86Emitter};
+use super::super::{
+    Address, DispSize, MemWidth, OpWidth, PhysReg, SignExtend, X86_64Lowerer, X86Emitter,
+};
 use crate::smir::lower::LowerError;
 
 impl X86_64Lowerer {

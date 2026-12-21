@@ -443,6 +443,12 @@ vector instructions and control flow have separate modules. The former
 and `X86SegPrefix`. Run `cargo test -p rax-smir lower::x86_64` to check
 instruction bytes without executing them.
 
+The x86-64 lowering methods from `src/smir/lower/x86_64/jit.rs` are now in
+[`jit/`](../../src/smir/lower/x86_64/jit/). Exits, vector memory operations,
+read-modify-write sequences, conditional loads, division, bit operations
+and stack transfers each have a module. The former `jit_*.rs` siblings moved
+into the same directory without the repeated prefix.
+
 ### Native register state and caches
 
 | Former path under `src/smir/lower/runtime/` | Current path under `crates/smir/src/` |

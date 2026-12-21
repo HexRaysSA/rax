@@ -2,7 +2,7 @@
 
 use std::collections::HashMap;
 
-use super::*;
+use super::super::*;
 
 #[derive(Clone, Copy)]
 enum JitMemBmiKind {

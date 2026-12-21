@@ -1,6 +1,6 @@
 //! Native x86 CRC32 fusion for memory-source SMIR pairs.
 
-use super::*;
+use super::super::*;
 use std::collections::HashMap;
 
 impl X86_64Lowerer {

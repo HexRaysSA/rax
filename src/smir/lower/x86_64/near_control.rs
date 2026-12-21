@@ -245,7 +245,7 @@ impl X86_64Lowerer {
     // Stack slots from RSP upwards are RDX, RCX, status flags, guest RAX.
     fn save_near_control_scratch(&mut self) {
         self.code.emit_u8(0x50); // push rax
-        if super::jit_fast_tlb::host_supports_lahf_lm() {
+        if super::jit::host_supports_lahf_lm() {
             self.code.emit_bytes(&[0x9f, 0x0f, 0x90, 0xc0, 0x50]); // lahf; seto al; push rax
         } else {
             self.code.emit_u8(0x9c); // pushfq
@@ -255,7 +255,7 @@ impl X86_64Lowerer {
 
     fn restore_near_control_scratch(&mut self) {
         self.code.emit_bytes(&[0x5a, 0x59]); // pop rdx; pop rcx
-        if super::jit_fast_tlb::host_supports_lahf_lm() {
+        if super::jit::host_supports_lahf_lm() {
             self.code.emit_bytes(&[0x58, 0x04, 0x7f, 0x9e]); // pop rax; add al, 127; sahf
         } else {
             self.code.emit_u8(0x9d); // popfq

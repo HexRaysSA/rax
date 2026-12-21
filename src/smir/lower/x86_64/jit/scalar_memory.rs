@@ -1,8 +1,8 @@
 //! Scalar guest-memory helper calls and precise fault boundaries.
 
-use super::evex_vsib_memory::X86JitVsibLane;
-use super::jit_fast_tlb::{DeferredMemSlowPath, FastTlbPatch};
-use super::{X86_64Lowerer, X86Emitter};
+use super::super::evex_vsib_memory::X86JitVsibLane;
+use super::super::{X86_64Lowerer, X86Emitter};
+use super::fast_tlb::{DeferredMemSlowPath, FastTlbPatch};
 use crate::smir::ir::types::{Address, DispSize, MemWidth, OpWidth, SignExtend, VReg};
 use crate::smir::lower::regalloc::PhysReg;
 use crate::smir::lower::{
@@ -212,7 +212,7 @@ impl X86_64Lowerer {
     /// its writemask bit only after a successful scalar memory helper. All
     /// other callers retain the existing scalar marshalling contract.
     #[allow(clippy::too_many_arguments)]
-    pub(super) fn emit_jit_mem_op_with_vsib_lane(
+    pub(in super::super) fn emit_jit_mem_op_with_vsib_lane(
         &mut self,
         guest_pc: u64,
         is_load: bool,
@@ -370,7 +370,7 @@ impl X86_64Lowerer {
     /// Emit all deferred cold memory slow paths at the tail of `lower_function`,
     /// patching each fast-TLB miss branch to its out-of-line stub and each
     /// slow-path completion jump back into the hot block.
-    pub(super) fn emit_deferred_mem_slow_paths(&mut self) -> Result<(), LowerError> {
+    pub(in super::super) fn emit_deferred_mem_slow_paths(&mut self) -> Result<(), LowerError> {
         let slow_paths = std::mem::take(&mut self.deferred_mem_slow_paths);
         for sp in slow_paths {
             let slow_pos = self.code.position();
