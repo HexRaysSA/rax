@@ -15,6 +15,9 @@ import time
 import tempfile
 
 
+from cargo_artifacts import dependency_flags
+
+
 def sha(path):
     return hashlib.sha256(path.read_bytes()).hexdigest()
 
@@ -64,6 +67,7 @@ def run_probe(a, temporary):
         'src/vm/vcpu/mod.rs',
         'tools/backend/hvf/arm64_state_native_guest.rs',
         'tools/backend/hvf/arm64_native_state_probe.py',
+        'tools/backend/hvf/cargo_artifacts.py',
     ]
     before = {n: sha(root / n) for n in sources}
     env = os.environ.copy()
@@ -123,8 +127,7 @@ def run_probe(a, temporary):
             str(root / 'tools/backend/hvf/arm64_state_native_guest.rs'),
             '--extern',
             'rax=' + str(archive),
-            '-L',
-            'dependency=' + str(a.target_dir / 'debug/deps'),
+            *dependency_flags(library.stdout),
             '-o',
             str(executable),
         ],

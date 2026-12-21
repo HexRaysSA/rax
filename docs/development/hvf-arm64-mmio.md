@@ -3,8 +3,8 @@
 A scalar MMIO read stays pending until `complete_io_in` receives at least the
 trapped transfer width. Empty and truncated replies leave the public register
 state unchanged. A subsequent `run` returns the same address and width without
-entering the guest. The initial data-abort exit still stages PC at the next
-instruction; this change prevents later execution while data is incomplete.
+entering the guest. The [faulting PC](arm-native-mmio-frontier/README.md) remains
+visible until a complete reply retires the four-byte instruction.
 
 The represented little-endian scalar profile uses the first 1, 2, 4 or 8 reply
 bytes.
@@ -13,7 +13,8 @@ clears the upper 32 bits. WZR/XZR discard the result, but the memory transaction
 still requires a complete reply. Additional reply bytes are ignored.
 
 A successful external `set_state` cancels the old pending read. A late reply
-therefore cannot overwrite the replacement context. Invalid execution-mode
+therefore cannot overwrite the replacement context. The native probe sets
+the replacement PC to the following instruction to avoid issuing a new load. Invalid execution-mode
 admission leaves the old transaction pending. This does not establish atomic
 rollback if an SDK state-restoration write fails after earlier SDK writes.
 If a destination-register SDK write fails during completion, the backend retains
@@ -70,6 +71,8 @@ section 7 defines WZR/XZR write discard, section 9 defines W-register upper-half
 clearing, and section 17 defines zero/sign extension. Transaction completion and
 state replacement are RAX `VCpu` API behavior, tested separately from those ISA
 value rules. Producer manifests retain exact source, input, library and signed
-executable hashes. Both tools link directly to the existing Cargo artifacts;
-they remove temporary producer executables on success and failure and never copy
+executable hashes. The probes use Cargo's JSON output to locate Rust libraries
+and dependency directories. The MMIO probe accepts `--lld` for installations
+with a separate linker. Both tools link directly to the existing Cargo artifacts.
+They remove temporary producer executables on success and failure and never copy
 Rust library archives into evidence directories.

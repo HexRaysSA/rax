@@ -14,6 +14,9 @@ import tempfile
 from pathlib import Path
 
 
+from cargo_artifacts import dependency_flags
+
+
 def sha(path):
     return hashlib.sha256(path.read_bytes()).hexdigest()
 
@@ -44,6 +47,7 @@ def expected():
                 result %= 2 ** (64 if wide else 32)
                 for stage in range(7):
                     kind = 1 if stage in [0, 2, 4] else 2 if stage == 6 else 0
+                    next_pc = pc + 4 if stage == 5 else pc
                     rows.extend(
                         struct.pack(
                             '<12Q',
@@ -56,12 +60,14 @@ def expected():
                             size if kind == 1 else 0,
                             result if stage >= 5 and rt == 0 else seed,
                             99 if stage == 6 else 0,
-                            0x200 if stage == 6 else pc + 4,
+                            0x200 if stage == 6 else next_pc,
                             0x4003C5 if stage == 6 else 0x3C5,
                             base + 0x3FF0,
                         )
                     )
+    fault_pc = base + 16 * 16
     for stage in range(8, 13):
+        replacement_pc = fault_pc if stage < 10 else fault_pc + 4
         kind = 1 if stage == 9 else 2 if stage == 12 else 0
         rows.extend(
             struct.pack(
@@ -75,7 +81,7 @@ def expected():
                 8 if kind == 1 else 0,
                 seed if stage < 10 else 0xAABBCCDDEEFF0011,
                 99 if stage == 12 else 0,
-                0x200 if stage == 12 else base + 16 * 16 + 4,
+                0x200 if stage == 12 else replacement_pc,
                 0x4003C5 if stage == 12 else 0x3C5,
                 base + 0x3FF0,
             )
@@ -129,6 +135,7 @@ def run_probe(a, temporary):
         'src/backend/hvf/mod.rs',
         'tools/backend/hvf/arm64_mmio_native_guest.rs',
         'tools/backend/hvf/arm64_mmio_native_probe.py',
+        'tools/backend/hvf/cargo_artifacts.py',
     ]
     before = {n: sha(root / n) for n in sources}
     env = os.environ.copy()
@@ -184,7 +191,7 @@ def run_probe(a, temporary):
     run(
         'link',
         [
-            str(a.llvm_bin / 'ld.lld'),
+            str(a.lld or a.llvm_bin / 'ld.lld'),
             '-m',
             'aarch64elf',
             '-Ttext=0x40000000',
@@ -249,8 +256,7 @@ def run_probe(a, temporary):
             'rax=' + str(artifacts['rax']),
             '--extern',
             'vm_memory=' + str(artifacts['vm_memory']),
-            '-L',
-            'dependency=' + str(a.target_dir / 'debug/deps'),
+            *dependency_flags(library.stdout),
             '-o',
             str(temporary / 'native-mmio'),
         ],
@@ -313,6 +319,7 @@ def main():
     p.add_argument('--work-dir', type=Path, required=True)
     p.add_argument('--target-dir', type=Path, required=True)
     p.add_argument('--llvm-bin', type=Path, required=True)
+    p.add_argument('--lld', type=Path, help='Path to ld.lld when installed separately from LLVM')
     a = p.parse_args()
     if sys.platform != 'darwin' or platform.machine() not in ['arm64', 'aarch64']:
         print(

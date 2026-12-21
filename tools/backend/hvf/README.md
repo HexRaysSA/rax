@@ -623,7 +623,11 @@ python3 -B tools/backend/hvf/arm64_mmio_native_probe.py \
   --target-dir /tmp/rax-hvf-target --llvm-bin /path/to/llvm/bin
 ```
 
-Use an actively owned Cargo target directory for `--target-dir`; both commands
+If the linker is installed separately, pass `--lld /path/to/ld.lld` to the MMIO
+probe. The state, MMIO and stack probes obtain Rust dependency directories from
+Cargo's compiler artifacts, including per-package output directories.
+
+Use an actively owned Cargo target directory for `--target-dir`. Both commands
 can share it. Evidence directories retain guest inputs, raw observations and
 verification manifests. The probes select Cargo's exact reported library
 artifacts, record their hashes, verify executable signatures, and remove their

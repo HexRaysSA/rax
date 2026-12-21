@@ -11,6 +11,9 @@ import struct
 import subprocess
 import time
 
+from cargo_artifacts import dependency_flags
+
+
 MASK = (1 << 64) - 1
 
 
@@ -59,6 +62,7 @@ def main():
         'tests/suites/backend/hvf_arm64_state.rs',
         'tools/backend/hvf/arm64_stack_guest.rs',
         'tools/backend/hvf/arm64_stack_oracle.py',
+        'tools/backend/hvf/cargo_artifacts.py',
     ]
     before = {n: sha(root / n) for n in names}
     e = os.environ.copy()
@@ -127,8 +131,7 @@ def main():
             'rax=' + str(out / 'librax.rlib'),
             '--extern',
             'vm_memory=' + str(out / 'libvm_memory.rlib'),
-            '-L',
-            'dependency=' + str(a.target_dir / 'debug/deps'),
+            *dependency_flags(library.stdout),
             '-o',
             str(out / 'publish'),
         ],

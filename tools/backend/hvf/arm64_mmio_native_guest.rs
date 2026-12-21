@@ -169,6 +169,8 @@ fn main() {
     let pending = event(&mut *cpu);
     record(&mut rows, &*cpu, [99, 0, 0, 9], Some(pending));
     let mut replacement = state(&*cpu);
+    // Resume after the cancelled load. Keeping its fault PC would issue a new read.
+    replacement.regs.pc = pc + 4;
     replacement.regs.x[0] = 0xaabbccddeeff0011;
     cpu.set_state(&CpuState::Aarch64(replacement)).unwrap();
     record(&mut rows, &*cpu, [99, 0, 0, 10], None);
