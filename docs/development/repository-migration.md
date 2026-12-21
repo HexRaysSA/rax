@@ -69,7 +69,8 @@ the 1,666 integer and 396 memory entries used by `arm_diff32`.
 | `src/vm/sync/` | `crates/core/src/sync/` |
 | `src/vm/memory/{atomic_ram,code_pages}.rs` | `crates/memory/src/{atomic_ram,code_pages}.rs` |
 | `src/vm/memory/reservation*.rs` and `write_watch*.rs` | `crates/memory/src/reservations/` with the publication test in `crates/checkpoint/src/lib.rs` |
-| `src/vm/memory/windows_backing.rs` and its tests | `crates/memory/src/windows_backing/` with the wrapper size test in `src/vm/memory.rs` |
+| `src/vm/memory/windows_backing.rs` and its tests | `crates/memory/src/windows_backing/` with the wrapper size test in `crates/memory/src/guest.rs` |
+| `GuestMemoryWrapper` in `src/vm/memory.rs` | `crates/memory/src/guest.rs`. `rax::vm::memory` re-exports it with the original constants and functions. |
 | `src/devices/bus/{rmw,shift,double_shift}.rs` | `crates/memory/src/mmio/` with tests in `crates/devices/core/src/bus/rmw_tests.rs` |
 | AArch64 address windows and redistributor placement in `src/machine/arm_virt.rs` | `crates/memory/src/arm_virt.rs` with public constants re-exported by the machine |
 | `src/machine/pc/ram.rs` and guest sizing in `src/vm/memory.rs` | `crates/memory/src/{pc,layout}.rs` |

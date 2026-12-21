@@ -411,7 +411,7 @@ impl SnapshotBundle {
                     ));
                 }
                 let (reported, backing) =
-                    crate::vm::memory::checked_guest_memory_sizes(self.base.memory_size)?;
+                    rax_memory::layout::checked_guest_memory_sizes(self.base.memory_size)?;
                 if reported != self.base.memory_size || !physical.layout().eq([(0, backing)]) {
                     return Err(Error::InvalidConfig(
                         "native KVM checkpoint requires its entire physical backing".into(),

@@ -877,6 +877,8 @@ impl FrozenDomain<'_> {
     }
 }
 
+/// Write physical RAM while invalidating registered software exclusive monitors.
+/// Raw mmap aliases require callers to provide equivalent writer coordination.
 pub fn write(memory: &GuestMemoryMmap, address: u64, bytes: &[u8]) -> Result<(), GuestMemoryError> {
     MemoryDomain::for_memory(memory).write(memory, address, bytes)
 }

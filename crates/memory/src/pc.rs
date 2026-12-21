@@ -7,6 +7,13 @@ use std::ops::Range;
 pub const LOW_END: u64 = 0xc000_0000;
 pub const HIGH_START: u64 = 0x1_0000_0000;
 
+/// Start of the gap for KVM's TSS and identity map (must not be registered as guest memory)
+/// This is in the MMIO gap below 4GB. KVM needs space for TSS (3 pages) + identity map pages.
+/// We leave a generous gap of 1MB to be safe. Located at 3GB mark to avoid any MMIO conflicts.
+pub const KVM_TSS_IDENTITY_GAP_START: u64 = 0xC0000000; // 3GB
+/// End of the gap (exclusive) - 1MB gap
+pub const KVM_TSS_IDENTITY_GAP_END: u64 = 0xC0100000; // 3GB + 1MB
+
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct Layout {
     pub reported: u64,

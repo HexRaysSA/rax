@@ -125,14 +125,22 @@ fn freeze_drains_an_already_admitted_writer_through_an_alias() {
     let alias = MemoryDomain::for_memory(&second);
     let host = owner.allocations[0].key.0;
     let (done_tx, done_rx) = mpsc::channel();
+    let trackers = &owner.allocations[0].trackers;
     std::thread::scope(|scope| {
         alias.with_coherent_host_write(host, 1, || {
+            // A write watch in a concurrent test makes this writer hold the
+            // allocation lock instead. The freezer then waits for that lock
+            // and cannot close admission until the write returns.
+            let admitted_without_lock = trackers
+                .page_writers
+                .iter()
+                .any(|writers| writers.load(Ordering::SeqCst) != 0);
             scope.spawn(|| {
                 let _guard = owner.freeze();
                 done_tx.send(()).unwrap();
             });
             let deadline = std::time::Instant::now() + Duration::from_secs(5);
-            while !owner.allocations[0].trackers.frozen.load(Ordering::Acquire) {
+            while admitted_without_lock && !trackers.frozen.load(Ordering::Acquire) {
                 assert!(std::time::Instant::now() < deadline);
                 std::thread::yield_now();
             }
@@ -143,5 +151,5 @@ fn freeze_drains_an_already_admitted_writer_through_an_alias() {
         });
         done_rx.recv_timeout(Duration::from_secs(5)).unwrap();
     });
-    assert!(!owner.allocations[0].trackers.frozen.load(Ordering::Acquire));
+    assert!(!trackers.frozen.load(Ordering::Acquire));
 }

@@ -242,7 +242,7 @@ and callers before changing an interface.
 | `crates/contracts/src/` | `Vm` and `VCpu` traits, board commands, vCPU exits, backend checkpoint exclusion and records, power requests and retirement accounting |
 | `crates/core/src/` | Shared errors, wire codec, synchronization, scheduling, host time and guest clocks |
 | `crates/state/src/` | CPU snapshots, emulator state, register files by guest family, Arm system registers and pointer authentication state |
-| `crates/memory/src/` | Process address translation interface, guest capacity, PC and AArch64 virt layouts, atomic RAM, code pages, reservations, Windows backing allocation, MMIO and RISC-V memory operations |
+| `crates/memory/src/` | Process address translation interface, guest RAM allocation, KVM memory slots and capacity, PC and AArch64 virt layouts, atomic RAM, code pages, reservations, Windows backing allocation, MMIO and RISC-V memory operations |
 | `src/cli/`, `src/config/` | CLI parsing, file/runtime configuration, validation |
 | `src/vm/` | Architecture-neutral runtime, memory, snapshots, timing, vCPU contracts |
 | `src/vm/vcpu/` | Compatibility exports for the shared vCPU trait, stepping adapter and CPU state |

@@ -4,6 +4,7 @@ pub mod access;
 pub mod arm_virt;
 pub mod atomic_ram;
 pub mod code_pages;
+pub mod guest;
 pub mod layout;
 pub mod mmio;
 pub mod pc;

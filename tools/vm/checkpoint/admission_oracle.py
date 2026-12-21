@@ -98,7 +98,7 @@ def main():
     out.mkdir(parents=True, exist_ok=True)
     sources = [
         'crates/memory/src/layout.rs',
-        'src/vm/memory.rs',
+        'crates/memory/src/guest.rs',
         'src/vm/runtime/mod.rs',
         'crates/contracts/src/vcpu.rs',
         'crates/contracts/src/vm.rs',
