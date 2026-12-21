@@ -294,7 +294,7 @@ and callers before changing an interface.
 | `crates/smir/src/lower/cross/arm/` | AArch32, Thumb and AArch64 guest lowering for x86-64 hosts |
 | `crates/smir/src/lower/cross/riscv/` | RISC-V lowering for AArch64 and x86-64 using `crates/smir/src/abi/riscv/` |
 | `crates/smir/src/lower/cross/hexagon/` | Native Hexagon packet compilation and execution on AArch64 and x86-64 |
-| `crates/smir/src/runtime/entry.rs` | `ExecMem` guest register transfer and native entry points |
+| `crates/smir/src/runtime/entry/` | `ExecMem` guest register transfer and native entry points |
 | `crates/smir/src/runtime/executable_memory/` | Executable mapping lifetime and slab allocation under `rax-smir/jit` |
 | `crates/smir/src/lower/aarch64/` | AArch64 host emitter, fusion, register assignment and memory ordering |
 | `crates/smir/x86_64/src/` | x86-64 host lowering and admission checks |

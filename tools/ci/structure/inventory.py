@@ -96,6 +96,34 @@ def cases(executable, *flags):
     return sorted(row for row in listing.splitlines() if row.endswith(": test"))
 
 
+def cli(directory):
+    """Capture both streams and status, including unsupported option errors."""
+    manifest = targets()["rax"]["targets"]
+    binaries = [name for kinds, name, _ in manifest if "bin" in kinds]
+    if not binaries:
+        raise ValueError("No CLI targets discovered")
+
+    probes = {}
+    for binary in binaries:
+        executable = directory / binary
+        for flag in ("--help", "--version", "--invalid-rax-option"):
+            result = subprocess.run(
+                [executable, flag],
+                stdin=subprocess.DEVNULL,
+                capture_output=True,
+                text=True,
+                timeout=30,
+            )
+            if result.returncode < 0 or (flag == "--help" and not result.stdout):
+                raise ValueError(f"{executable} {flag} failed: {result.stderr}")
+            probes[f"{binary} {flag}"] = {
+                "status": result.returncode,
+                "stdout": result.stdout,
+                "stderr": result.stderr,
+            }
+    return probes
+
+
 def tests(features):
     command = [
         "cargo", "test", "--locked", "--no-run", "--message-format=json",
@@ -132,12 +160,15 @@ def main():
     parser = argparse.ArgumentParser(description=__doc__)
     commands = parser.add_subparsers(dest="inventory", required=True)
     commands.add_parser("targets")
+    commands.add_parser("cli").add_argument("directory", type=Path)
     for name in ("sources", "interfaces"):
         commands.add_parser(name).add_argument("revision", nargs="?", default=BASELINE)
     commands.add_parser("tests").add_argument("--features")
     args = parser.parse_args()
 
-    if args.inventory == "sources":
+    if args.inventory == "cli":
+        result = cli(args.directory)
+    elif args.inventory == "sources":
         result = source_inventory(args.revision)
     elif args.inventory == "interfaces":
         result = interfaces(args.revision)

@@ -14,6 +14,14 @@ use crate::lower::cross::arm::aarch32::x86_64::slice::Aarch32NativeSlice;
 /// Executable mapping with guest-specific entry points.
 pub struct ExecMem(ExecutableMemory);
 
+// Preserve the original public Drop bound for downstream generic code.
+impl Drop for ExecMem {
+    fn drop(&mut self) {
+        // Rust drops the inner mapping immediately after this hook. It owns
+        // the slab slot or dedicated allocation and releases it exactly once.
+    }
+}
+
 impl ExecMem {
     /// Copy the finalized machine code into an executable mapping.
     pub fn new(code: &[u8]) -> Result<Self, ExecMemError> {

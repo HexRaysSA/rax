@@ -2,6 +2,19 @@
 
 use std::any::TypeId;
 
+#[cfg(feature = "smir-jit")]
+#[test]
+fn executable_memory_retains_its_public_drop_bound() {
+    use rax::smir::lower::runtime::ExecMem;
+
+    #[allow(drop_bounds)]
+    fn require_drop<T: Drop>() {
+        assert!(std::mem::needs_drop::<T>());
+    }
+
+    require_drop::<ExecMem>();
+}
+
 fn same_type<Legacy: ?Sized + 'static, Canonical: ?Sized + 'static>() {
     assert_eq!(TypeId::of::<Legacy>(), TypeId::of::<Canonical>());
 }

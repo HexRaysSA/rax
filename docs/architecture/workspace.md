@@ -259,7 +259,7 @@ pointer authentication, floating-point and SIMD operations.
 It uses the interpreter for AVX10, 3DNow! and random instruction helpers.
 The [JIT lowerer](../../crates/smir/x86_64/src/lower/jit/) groups native
 exits, fault handling and guest memory operations by instruction family.
-SMIR owns the mapping lifetime, cache maintenance and [guest entry points](../../crates/smir/src/runtime/entry.rs).
+SMIR owns the mapping lifetime, cache maintenance and [guest entry points](../../crates/smir/src/runtime/entry/mod.rs).
 The root runtime re-exports `ExecMem` for existing callers.
 The [packet lowerer](../../crates/smir/src/lower/cross/hexagon/)
 keeps its private frame layout and calling convention together.

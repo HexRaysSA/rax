@@ -65,7 +65,7 @@ The canonical source responsibility map is maintained in [`src/README.md`](../..
 | `crates/smir/src/lower/cross/arm/` | AArch32, Thumb and AArch64 lowering for x86-64 |
 | `crates/smir/src/lower/cross/riscv/` | RISC-V guest lowering for AArch64 and x86-64 |
 | `crates/smir/src/lower/cross/hexagon/` | Native Hexagon packets on AArch64 and x86-64 |
-| `crates/smir/src/runtime/entry.rs` | `ExecMem` guest register transfer and native entry points |
+| `crates/smir/src/runtime/entry/` | `ExecMem` guest register transfer and native entry points |
 | `crates/smir/src/runtime/executable_memory/` | Executable mappings, cache maintenance and slab allocation |
 | `crates/smir/interpreter/src/context/` | Execution state, Hexagon threads and guest register dispatch |
 | `crates/smir/interpreter/src/interpret/` | SMIR interpreter and arithmetic helpers |

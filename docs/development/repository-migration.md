@@ -503,15 +503,30 @@ runtime coverage. Check execution and skip counts in the owning
 | Checkpoints | Preserve the order of the seven `CpuState` variants, context tags and [wire formats](checkpoint-format.md). Exercise old captures and rejected imports. |
 | Fixtures | Compare Git blob IDs and modes across moves. Keep [generated corpus provenance](../../tests/generated/manifest.toml) with the consuming target. |
 
-Generate the public Rust inventory in an isolated build directory with
+Build public Rust inventories from separate baseline and current checkouts
+using the same nightly toolchain and target. Set `BASELINE` to the absolute
+path of the clean baseline checkout. Use separate output directories so the
+two sets of crate-local rustdoc IDs cannot mix.
 
 ```sh
-cargo +nightly rustdoc --locked -p rax --lib --all-features \
-    --target-dir target/migration -- -Z unstable-options --output-format json
+flags="-Z unstable-options --output-format json"
+RUSTDOCFLAGS="$flags" cargo +nightly doc --locked --lib --all-features --no-deps \
+    --manifest-path "$BASELINE/Cargo.toml" --target-dir target/rax-api-before
+RUSTDOCFLAGS="$flags" cargo +nightly doc --locked --lib --all-features --no-deps \
+    --target-dir target/rax-api-after
+python3 -B tools/ci/structure/public_api.py target/rax-api-after/doc \
+    --baseline target/rax-api-before/doc
 ```
 
-Compare public paths, re-exports, signatures and implementations in
-`target/migration/doc/rax.json`. Rustdoc item IDs are local to each build.
+The comparison follows public aliases and glob imports into engine crates.
+It reports removed names and changes to function signatures, fields and
+trait implementations. Omit `--baseline` for the sorted inventory.
+The inventory is target-specific. It cannot establish runtime behavior,
+constant values or wire layout. Keep the executable compatibility tests.
+
+Run `python3 -B tools/ci/structure/inventory.py cli target/debug` after
+`cargo build --locked -p rax --bins`. Compare the JSON from both sets of
+binaries for help, version and invalid-option output, including exit codes.
 
 ### Guest lifters
 
@@ -604,9 +619,10 @@ The root runtime re-exports these types and preserves the `code_cache` module.
 | `exec_slab.rs` | `slab.rs` |
 
 `ExecMem` moved from `src/smir/lower/runtime/mod.rs` to
-`crates/smir/src/runtime/entry.rs`. The re-export at
-`rax::smir::lower::runtime::ExecMem` retains its public guest entry points and
-owns an `ExecutableMemory` mapping. Test the allocator separately with
+`crates/smir/src/runtime/entry/mod.rs`. The re-export at
+`rax::smir::lower::runtime::ExecMem` retains its public guest entry points
+and explicit `Drop` implementation. Its `ExecutableMemory` field performs
+the release once, after the outer destructor. Test the allocator separately with
 `cargo test -p rax-smir --features jit executable_memory`.
 
 ### AArch64 host lowering
