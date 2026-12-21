@@ -22,14 +22,19 @@ a particular host. The runtime mechanisms are in the
 ## Running the checks
 
 ```sh
-cargo test --locked --no-default-features --features smir-jit --lib user::
-cargo test --release --locked --no-default-features --features smir-jit --test user_linux -- --test-threads=1
-cargo test --locked --no-default-features --features x86_64-suite,smir-jit --test user_darwin
+cargo test --locked -p rax-user-linux --lib
+cargo test --locked -p rax --no-default-features \
+  --features all-guests,all-personalities,smir-jit --lib user::
+cargo test --release --locked --no-default-features \
+  --features all-guests,all-personalities,smir-jit --test user_linux -- --test-threads=1
+cargo test --locked --no-default-features \
+  --features all-guests,all-personalities,x86_64-suite,smir-jit --test user_darwin
 ```
 
-The library filter selects `user::`; it does not run every ISA or backend
-test. The integration target uses recorded Linux results. The ignored live
-Docker comparison requires `RAX_USER_DOCKER_ORACLE=1`. Record test, ignored,
+The first command runs Linux personality tests. The `user::` filter in the
+second command selects CPU and memory integration tests in the root package.
+The `user_linux` target uses recorded Linux results. The ignored live Docker
+comparison requires `RAX_USER_DOCKER_ORACLE=1`. Record test, ignored,
 filtered, and self-skip counts separately. See
 [Verification](../verification.md#linux-process-and-whole-program-comparisons)
 for the output projection and oracle substitutions.

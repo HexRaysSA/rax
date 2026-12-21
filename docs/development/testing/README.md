@@ -124,7 +124,7 @@ This table is an interface: changing a target name breaks CI and developer comma
 | native x86 lowerer | `smir_jit_vcpu`, relevant EVEX test | runtime `RAX_JIT_VERIFY=1`, benchmark and SMC cases |
 | native AArch64 lowerer | `aarch64_smir_native` or cross-host target | run on actual AArch64 host; fallback/flags cases |
 | machine/device | matching machine target | guest integration, interrupt, checkpoint round trip |
-| Linux process emulation | `user::` library tests and `user_linux` | matching-layout and compatibility conversions; interpreter/JIT modes; opt-in Docker oracle; i386 library cases separately |
+| Linux process emulation | `rax-user-linux`, root `user::` tests and `user_linux` | matching-layout and compatibility conversions; interpreter/JIT modes; opt-in Docker oracle; i386 library cases separately |
 | CLI/config | unit/API tests plus representative launch | precedence and error-message tests |
 | C API | `cargo test -p rax-capi` plus C/C++ examples | static/dynamic build, panic boundary, symbol/ABI check |
 | generated tooling | tooling/inventory target | regenerate in clean tree and assert no unexplained diff |
@@ -138,8 +138,11 @@ unit and recorded-oracle evidence; the [architecture overview](../../architectur
 links the corresponding runtime descriptions.
 
 ```sh
-cargo test --locked --no-default-features --features smir-jit --lib user::
-cargo test --release --locked --no-default-features --features smir-jit --test user_linux
+cargo test --locked -p rax-user-linux --lib
+cargo test --locked -p rax --no-default-features \
+  --features all-guests,all-personalities,smir-jit --lib user::
+cargo test --release --locked --no-default-features \
+  --features all-guests,all-personalities,smir-jit --test user_linux
 ```
 
 The integration target includes binary-hash, source-provenance, oracle-override,
@@ -177,7 +180,7 @@ On Linux, use the same strict mode as the scheduled Hexagon job. Put
 
 ```bash
 RAX_HEXAGON_REQUIRE_ORACLE=1 cargo test --locked --no-default-features \
-  --features x86_64-suite,smir-jit --test hexagon_diff --test hexagon_cf_diff \
+  --features all-guests,all-personalities,x86_64-suite,smir-jit --test hexagon_diff --test hexagon_cf_diff \
   --test hexagon_float_diff --test hexagon_mem_diff --test hexagon_hvx_diff \
   --test hexagon_hvx_mem_diff --test hexagon_smir_lift -- \
   --include-ignored --nocapture

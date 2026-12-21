@@ -469,22 +469,24 @@ python3 tools/ci/structure/inventory.py interfaces HEAD
 python3 tools/ci/structure/inventory.py sources
 python3 tools/ci/structure/inventory.py sources HEAD
 python3 tools/ci/structure/inventory.py tests
-python3 tools/ci/structure/inventory.py tests --features x86_64-suite,smir-jit
+python3 tools/ci/structure/inventory.py tests --features all-guests,all-personalities,x86_64-suite,smir-jit
 cargo test --locked --test isa_oracle
 ```
 
-The interface inventory lists 89 C declarations and 19 named Make targets
-with their prerequisites at the initial reference. Both Git inventories
-default to that revision.
-The source inventory reads committed
-Git blobs in `src`, `crates` and `capi/src`, including generated implementations.
+At `864f6013`, all 89 C declarations and 19 Make targets with their
+prerequisites matched the initial reference. The root retained all 120
+integration target names, four binaries and eight examples. The default
+member set contained `rax` and 32 engine packages. Only `rax-capi`
+required separate selection.
+
+The source inventory reads committed Git blobs in `src`, `crates` and
+`capi/src`, including generated implementations.
 The initial 5,444 Rust files include 473 candidates for review, of which 87
 reach 2,000 lines or 150,000 bytes. Counts include path overrides and
 fragment names. Review generated input provenance before classifying a file
 as handwritten debt.
 
-Cargo initially registered four binaries, eight examples and 120 integration
-targets in the root package. Compare package features and required features
+Compare package features and required features
 alongside the targets. The test inventory builds the default members and
 lists all and ignored libtest names per binary. An explicit feature list
 disables defaults. Run doctests separately. Listing a case cannot establish

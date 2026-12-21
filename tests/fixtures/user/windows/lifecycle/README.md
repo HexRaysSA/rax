@@ -103,7 +103,8 @@ Run from the repository root:
 
 ```sh
 bash tests/fixtures/user/windows/lifecycle/build.sh
-cargo +stable test --locked --no-default-features --test user_windows lifecycle:: -- --test-threads=1
+cargo +stable test --locked --no-default-features \
+  --features all-guests,all-personalities --test user_windows lifecycle:: -- --test-threads=1
 ```
 
 `build.sh` uses Clang, LLD and llvm-dlltool; no Windows headers, SDK, CRT or

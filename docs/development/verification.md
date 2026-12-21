@@ -113,7 +113,8 @@ the RV64 `--riscv-jit` path can fall back.
 The ordinary target verifies binaries and recordings without Docker:
 
 ```sh
-cargo test --release --locked --no-default-features --features smir-jit --test user_linux
+cargo test --release --locked --no-default-features \
+  --features all-guests,all-personalities,smir-jit --test user_linux
 ```
 
 The ignored live Docker test additionally requires `RAX_USER_DOCKER_ORACLE=1`

@@ -69,7 +69,8 @@ From the repository root on a Unix host with Python 3, nightly Rust with
 `rust-src` and LLVM objcopy, run
 
 ```sh
-cargo build --locked --release --no-default-features --features smir-jit --bin rax
+cargo build --locked --release --no-default-features \
+  --features all-guests,all-personalities,smir-jit --bin rax
 ./guests/microkernel/build.sh smp
 python3 guests/microkernel/run-smp.py --cpus 1 2 3 4 8 --repeat 3
 ```
