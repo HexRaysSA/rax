@@ -66,6 +66,10 @@ of the platform buses. `rax-devices` re-exports it as `interrupt::gic`.
 
 The [x86-64 model](../../crates/isa/x86_64/model/src/lib.rs) evaluates
 register and descriptor operations for both direct execution and SMIR.
+SSE and VEX share one implementation of reciprocal and reciprocal square
+root estimates. Native replay uses the same MXCSR control word. On hosts
+other than x86-64, direct execution retains its floating-point division and
+square-root fallback.
 The CPU retains operand fetches, fault delivery and state commits. Shared
 operation and memory widths live in [rax-core](../../crates/core/src/width.rs).
 

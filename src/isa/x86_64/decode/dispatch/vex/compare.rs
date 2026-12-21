@@ -161,4 +161,231 @@ impl X86_64Vcpu {
         self.regs.rip += ctx.cursor as u64;
         Ok(None)
     }
+
+    /// Packed and scalar floating-point comparisons.
+    pub(in crate::isa::x86_64) fn execute_vex_cmp(
+        &mut self,
+        ctx: &mut InsnContext,
+        vex_pp: u8,
+        vex_l: u8,
+        vvvv: u8,
+    ) -> Result<Option<VcpuExit>> {
+        let (reg, rm, is_memory, addr, _) = self.decode_modrm(ctx)?;
+        let imm8 = ctx.consume_u8()?;
+        let xmm_dst = reg as usize;
+        let xmm_src1 = vvvv as usize;
+
+        match vex_pp {
+            0 => {
+                // VCMPPS - packed single
+                let (src2_lo, src2_hi) = if is_memory {
+                    (self.read_mem(addr, 8)?, self.read_mem(addr + 8, 8)?)
+                } else {
+                    (self.regs.xmm[rm as usize][0], self.regs.xmm[rm as usize][1])
+                };
+                let src1_lo = self.regs.xmm[xmm_src1][0];
+                let src1_hi = self.regs.xmm[xmm_src1][1];
+
+                let r0 = if self.cmp_predicate_f32(
+                    f32::from_bits(src1_lo as u32),
+                    f32::from_bits(src2_lo as u32),
+                    imm8,
+                ) {
+                    0xFFFFFFFFu32
+                } else {
+                    0
+                };
+                let r1 = if self.cmp_predicate_f32(
+                    f32::from_bits((src1_lo >> 32) as u32),
+                    f32::from_bits((src2_lo >> 32) as u32),
+                    imm8,
+                ) {
+                    0xFFFFFFFFu32
+                } else {
+                    0
+                };
+                let r2 = if self.cmp_predicate_f32(
+                    f32::from_bits(src1_hi as u32),
+                    f32::from_bits(src2_hi as u32),
+                    imm8,
+                ) {
+                    0xFFFFFFFFu32
+                } else {
+                    0
+                };
+                let r3 = if self.cmp_predicate_f32(
+                    f32::from_bits((src1_hi >> 32) as u32),
+                    f32::from_bits((src2_hi >> 32) as u32),
+                    imm8,
+                ) {
+                    0xFFFFFFFFu32
+                } else {
+                    0
+                };
+                self.regs.xmm[xmm_dst][0] = r0 as u64 | ((r1 as u64) << 32);
+                self.regs.xmm[xmm_dst][1] = r2 as u64 | ((r3 as u64) << 32);
+
+                if vex_l == 1 {
+                    let (src2_hi2, src2_hi3) = if is_memory {
+                        (self.read_mem(addr + 16, 8)?, self.read_mem(addr + 24, 8)?)
+                    } else {
+                        (
+                            self.regs.ymm_high[rm as usize][0],
+                            self.regs.ymm_high[rm as usize][1],
+                        )
+                    };
+                    let src1_hi2 = self.regs.ymm_high[xmm_src1][0];
+                    let src1_hi3 = self.regs.ymm_high[xmm_src1][1];
+                    let r4 = if self.cmp_predicate_f32(
+                        f32::from_bits(src1_hi2 as u32),
+                        f32::from_bits(src2_hi2 as u32),
+                        imm8,
+                    ) {
+                        0xFFFFFFFFu32
+                    } else {
+                        0
+                    };
+                    let r5 = if self.cmp_predicate_f32(
+                        f32::from_bits((src1_hi2 >> 32) as u32),
+                        f32::from_bits((src2_hi2 >> 32) as u32),
+                        imm8,
+                    ) {
+                        0xFFFFFFFFu32
+                    } else {
+                        0
+                    };
+                    let r6 = if self.cmp_predicate_f32(
+                        f32::from_bits(src1_hi3 as u32),
+                        f32::from_bits(src2_hi3 as u32),
+                        imm8,
+                    ) {
+                        0xFFFFFFFFu32
+                    } else {
+                        0
+                    };
+                    let r7 = if self.cmp_predicate_f32(
+                        f32::from_bits((src1_hi3 >> 32) as u32),
+                        f32::from_bits((src2_hi3 >> 32) as u32),
+                        imm8,
+                    ) {
+                        0xFFFFFFFFu32
+                    } else {
+                        0
+                    };
+                    self.regs.ymm_high[xmm_dst][0] = r4 as u64 | ((r5 as u64) << 32);
+                    self.regs.ymm_high[xmm_dst][1] = r6 as u64 | ((r7 as u64) << 32);
+                } else {
+                    self.regs.ymm_high[xmm_dst][0] = 0;
+                    self.regs.ymm_high[xmm_dst][1] = 0;
+                }
+            }
+            1 => {
+                // VCMPPD - packed double
+                let (src2_lo, src2_hi) = if is_memory {
+                    (self.read_mem(addr, 8)?, self.read_mem(addr + 8, 8)?)
+                } else {
+                    (self.regs.xmm[rm as usize][0], self.regs.xmm[rm as usize][1])
+                };
+                let src1_lo = self.regs.xmm[xmm_src1][0];
+                let src1_hi = self.regs.xmm[xmm_src1][1];
+
+                let r0 = if self.cmp_predicate_f64(
+                    f64::from_bits(src1_lo),
+                    f64::from_bits(src2_lo),
+                    imm8,
+                ) {
+                    !0u64
+                } else {
+                    0
+                };
+                let r1 = if self.cmp_predicate_f64(
+                    f64::from_bits(src1_hi),
+                    f64::from_bits(src2_hi),
+                    imm8,
+                ) {
+                    !0u64
+                } else {
+                    0
+                };
+                self.regs.xmm[xmm_dst][0] = r0;
+                self.regs.xmm[xmm_dst][1] = r1;
+
+                if vex_l == 1 {
+                    let (src2_hi2, src2_hi3) = if is_memory {
+                        (self.read_mem(addr + 16, 8)?, self.read_mem(addr + 24, 8)?)
+                    } else {
+                        (
+                            self.regs.ymm_high[rm as usize][0],
+                            self.regs.ymm_high[rm as usize][1],
+                        )
+                    };
+                    let src1_hi2 = self.regs.ymm_high[xmm_src1][0];
+                    let src1_hi3 = self.regs.ymm_high[xmm_src1][1];
+                    let r2 = if self.cmp_predicate_f64(
+                        f64::from_bits(src1_hi2),
+                        f64::from_bits(src2_hi2),
+                        imm8,
+                    ) {
+                        !0u64
+                    } else {
+                        0
+                    };
+                    let r3 = if self.cmp_predicate_f64(
+                        f64::from_bits(src1_hi3),
+                        f64::from_bits(src2_hi3),
+                        imm8,
+                    ) {
+                        !0u64
+                    } else {
+                        0
+                    };
+                    self.regs.ymm_high[xmm_dst][0] = r2;
+                    self.regs.ymm_high[xmm_dst][1] = r3;
+                } else {
+                    self.regs.ymm_high[xmm_dst][0] = 0;
+                    self.regs.ymm_high[xmm_dst][1] = 0;
+                }
+            }
+            2 => {
+                // VCMPSS - scalar single
+                let src2 = if is_memory {
+                    f32::from_bits(self.read_mem(addr, 4)? as u32)
+                } else {
+                    f32::from_bits(self.regs.xmm[rm as usize][0] as u32)
+                };
+                let src1 = f32::from_bits(self.regs.xmm[xmm_src1][0] as u32);
+                let result = if self.cmp_predicate_f32(src1, src2, imm8) {
+                    0xFFFFFFFFu32
+                } else {
+                    0
+                };
+                self.regs.xmm[xmm_dst][0] =
+                    (self.regs.xmm[xmm_src1][0] & !0xFFFFFFFF) | result as u64;
+                self.regs.xmm[xmm_dst][1] = self.regs.xmm[xmm_src1][1];
+                self.regs.ymm_high[xmm_dst][0] = 0;
+                self.regs.ymm_high[xmm_dst][1] = 0;
+            }
+            3 => {
+                // VCMPSD - scalar double
+                let src2 = if is_memory {
+                    f64::from_bits(self.read_mem(addr, 8)?)
+                } else {
+                    f64::from_bits(self.regs.xmm[rm as usize][0])
+                };
+                let src1 = f64::from_bits(self.regs.xmm[xmm_src1][0]);
+                let result = if self.cmp_predicate_f64(src1, src2, imm8) {
+                    !0u64
+                } else {
+                    0
+                };
+                self.regs.xmm[xmm_dst][0] = result;
+                self.regs.xmm[xmm_dst][1] = self.regs.xmm[xmm_src1][1];
+                self.regs.ymm_high[xmm_dst][0] = 0;
+                self.regs.ymm_high[xmm_dst][1] = 0;
+            }
+            _ => unreachable!(),
+        }
+        self.regs.rip += ctx.cursor as u64;
+        Ok(None)
+    }
 }

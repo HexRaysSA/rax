@@ -1159,7 +1159,7 @@ fn expected_estimate_control_scope(instruction: &[u8]) -> Vec<u8> {
     let mut bytes = vec![
         0x48, 0x8D, 0x64, 0x24, 0xF0, 0x0F, 0xAE, 0x1C, 0x24, 0xC7, 0x44, 0x24, 0x04,
     ];
-    bytes.extend_from_slice(&crate::host::x86_estimate::control().to_le_bytes());
+    bytes.extend_from_slice(&rax_model_x86_64::simd::estimate::control().to_le_bytes());
     bytes.extend_from_slice(&[0x0F, 0xAE, 0x54, 0x24, 0x04]);
     bytes.extend_from_slice(instruction);
     bytes.extend_from_slice(&[0x0F, 0xAE, 0x14, 0x24, 0x48, 0x8D, 0x64, 0x24, 0x10]);

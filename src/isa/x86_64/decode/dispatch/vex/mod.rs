@@ -1088,14 +1088,18 @@ mod convert_tests;
 mod crypto;
 #[cfg(test)]
 mod crypto_tests;
+mod estimate;
 mod fma;
 mod gather;
+mod horizontal;
 mod integer;
 mod logical;
-mod misc;
+mod mask_moves;
 mod r#move;
+mod opmask;
 mod packed_string;
 #[cfg(test)]
 mod packed_string_tests;
 mod shift;
 mod shuffle;
+mod state;

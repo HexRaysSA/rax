@@ -7,6 +7,9 @@ use crate::isa::x86_64::cpu::{InsnContext, X86_64Vcpu};
 use crate::isa::x86_64::execute;
 use crate::isa::x86_64::execute::crypto::aes;
 use crate::isa::x86_64::flags;
+use rax_model_x86_64::simd::estimate::{
+    rcp_packed_f32, rcp_scalar_f32, rsqrt_packed_f32, rsqrt_scalar_f32,
+};
 
 const CR4_OSXSAVE: u64 = 1 << 18;
 
@@ -1658,68 +1661,4 @@ fn unpack_high_words(a: u64, b: u64) -> u64 {
     let a3 = (a >> 48) & 0xFFFF;
     let b3 = (b >> 48) & 0xFFFF;
     a2 | (b2 << 16) | (a3 << 32) | (b3 << 48)
-}
-
-fn rcp_packed_f32(v: u64) -> u64 {
-    #[cfg(target_arch = "x86_64")]
-    {
-        return unsafe { rcp_packed_f32_native(v) };
-    }
-
-    let f0 = f32::from_bits(v as u32);
-    let f1 = f32::from_bits((v >> 32) as u32);
-    let r0 = (1.0f32 / f0).to_bits() as u64;
-    let r1 = (1.0f32 / f1).to_bits() as u64;
-    r0 | (r1 << 32)
-}
-
-fn rsqrt_packed_f32(v: u64) -> u64 {
-    #[cfg(target_arch = "x86_64")]
-    {
-        return unsafe { rsqrt_packed_f32_native(v) };
-    }
-
-    let f0 = f32::from_bits(v as u32);
-    let f1 = f32::from_bits((v >> 32) as u32);
-    let r0 = (1.0f32 / f0.sqrt()).to_bits() as u64;
-    let r1 = (1.0f32 / f1.sqrt()).to_bits() as u64;
-    r0 | (r1 << 32)
-}
-
-fn rcp_scalar_f32(bits: u32) -> u32 {
-    #[cfg(target_arch = "x86_64")]
-    {
-        return unsafe { rcp_scalar_f32_native(bits) };
-    }
-
-    (1.0f32 / f32::from_bits(bits)).to_bits()
-}
-
-fn rsqrt_scalar_f32(bits: u32) -> u32 {
-    #[cfg(target_arch = "x86_64")]
-    {
-        return unsafe { rsqrt_scalar_f32_native(bits) };
-    }
-
-    (1.0f32 / f32::from_bits(bits).sqrt()).to_bits()
-}
-
-#[cfg(target_arch = "x86_64")]
-unsafe fn rcp_packed_f32_native(bits: u64) -> u64 {
-    crate::host::x86_estimate::reciprocal_packed(bits)
-}
-
-#[cfg(target_arch = "x86_64")]
-unsafe fn rsqrt_packed_f32_native(bits: u64) -> u64 {
-    crate::host::x86_estimate::rsqrt_packed(bits)
-}
-
-#[cfg(target_arch = "x86_64")]
-unsafe fn rcp_scalar_f32_native(bits: u32) -> u32 {
-    crate::host::x86_estimate::reciprocal_scalar(u64::from(bits)) as u32
-}
-
-#[cfg(target_arch = "x86_64")]
-unsafe fn rsqrt_scalar_f32_native(bits: u32) -> u32 {
-    crate::host::x86_estimate::rsqrt_scalar(u64::from(bits)) as u32
 }

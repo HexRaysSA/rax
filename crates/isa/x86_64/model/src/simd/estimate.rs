@@ -15,7 +15,7 @@ fn control_for_mask(mask: u32) -> u32 {
 }
 
 /// O(1) time/space after one nondestructive, aligned FXSAVE query.
-pub(crate) fn control() -> u32 {
+pub fn control() -> u32 {
     #[cfg(target_arch = "x86_64")]
     {
         static CONTROL: std::sync::OnceLock<u32> = std::sync::OnceLock::new();
@@ -47,7 +47,7 @@ pub(crate) fn control() -> u32 {
 #[cfg(target_arch = "x86_64")]
 macro_rules! estimate {
     ($name:ident, $instruction:literal) => {
-        pub(crate) fn $name(bits: u64) -> u64 {
+        fn $name(bits: u64) -> u64 {
             let selected = control();
             let mut saved = 0u32;
             let result: u64;
@@ -85,9 +85,69 @@ estimate!(rsqrt_scalar, "rsqrtss xmm0, xmm0");
 #[cfg(target_arch = "x86_64")]
 estimate!(rsqrt_packed, "rsqrtps xmm0, xmm0");
 
+#[cfg(target_arch = "x86_64")]
+pub fn rcp_scalar_f32(bits: u32) -> u32 {
+    reciprocal_scalar(u64::from(bits)) as u32
+}
+
+#[cfg(target_arch = "x86_64")]
+pub fn rsqrt_scalar_f32(bits: u32) -> u32 {
+    rsqrt_scalar(u64::from(bits)) as u32
+}
+
+#[cfg(target_arch = "x86_64")]
+pub fn rcp_packed_f32(bits: u64) -> u64 {
+    reciprocal_packed(bits)
+}
+
+#[cfg(target_arch = "x86_64")]
+pub fn rsqrt_packed_f32(bits: u64) -> u64 {
+    rsqrt_packed(bits)
+}
+
+// Other hosts retain the interpreter's division and square-root fallback.
+#[cfg(not(target_arch = "x86_64"))]
+pub fn rcp_scalar_f32(bits: u32) -> u32 {
+    (1.0 / f32::from_bits(bits)).to_bits()
+}
+
+#[cfg(not(target_arch = "x86_64"))]
+pub fn rsqrt_scalar_f32(bits: u32) -> u32 {
+    (1.0 / f32::from_bits(bits).sqrt()).to_bits()
+}
+
+#[cfg(not(target_arch = "x86_64"))]
+fn map_lanes(bits: u64, estimate: fn(u32) -> u32) -> u64 {
+    let low = estimate(bits as u32);
+    let high = estimate((bits >> 32) as u32);
+
+    u64::from(low) | (u64::from(high) << 32)
+}
+
+#[cfg(not(target_arch = "x86_64"))]
+pub fn rcp_packed_f32(bits: u64) -> u64 {
+    map_lanes(bits, rcp_scalar_f32)
+}
+
+#[cfg(not(target_arch = "x86_64"))]
+pub fn rsqrt_packed_f32(bits: u64) -> u64 {
+    map_lanes(bits, rsqrt_scalar_f32)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn packed_estimates_keep_lane_order_and_signed_zero() {
+        let input = 0x8000_0000_0000_0000;
+        let expected = 0xff80_0000_7f80_0000;
+
+        assert_eq!(rcp_packed_f32(input), expected);
+        assert_eq!(rsqrt_packed_f32(input), expected);
+        assert_eq!(rcp_scalar_f32(0x8000_0000), 0xff80_0000);
+        assert_eq!(rsqrt_scalar_f32(0), 0x7f80_0000);
+    }
 
     #[test]
     fn selected_control_respects_default_and_optional_host_mask_bits() {

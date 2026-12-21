@@ -13,7 +13,7 @@ impl X86_64Lowerer {
         self.code.emit_bytes(&[0x0F, 0xAE, 0x1C, 0x24]); // stmxcsr [rsp]
         self.code.emit_bytes(&[0xC7, 0x44, 0x24, 0x04]); // mov [rsp+4],control
         self.code
-            .emit_bytes(&crate::host::x86_estimate::control().to_le_bytes());
+            .emit_bytes(&rax_model_x86_64::simd::estimate::control().to_le_bytes());
         self.code.emit_bytes(&[0x0F, 0xAE, 0x54, 0x24, 0x04]); // ldmxcsr [rsp+4]
     }
 

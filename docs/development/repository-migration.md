@@ -247,6 +247,12 @@ Paths in the right column are relative to `crates/isa/x86_64/model/src/`.
 `OpWidth` and `MemWidth` moved from `src/smir/ir/types.rs` to
 `crates/core/src/width.rs`. Their original SMIR imports remain available.
 
+The host control code in `src/host/x86_estimate.rs` and duplicated SSE and VEX
+helpers moved to `crates/isa/x86_64/model/src/simd/estimate.rs`. Within
+`src/isa/x86_64/decode/dispatch/vex/`, the former `misc.rs` handlers now
+live in `mask_moves.rs`, `estimate.rs`, `state.rs`, `horizontal.rs`,
+`compare.rs` and `opmask.rs`.
+
 ## x86-64 decoding
 
 | Former location under `src/isa/x86_64/` | Current location under `crates/isa/x86_64/src/decode/` |
