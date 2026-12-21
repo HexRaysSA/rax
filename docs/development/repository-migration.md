@@ -183,7 +183,7 @@ moved from `src/isa/riscv/cpu/` to `crates/isa/riscv/src/cpu/`, with
 imports under `rax::isa::riscv` are unchanged.
 
 The native entry point moved from `src/smir/lower/runtime/mod.rs` to
-`crates/smir/src/runtime/riscv.rs`. The root `ExecMem` delegates to it.
+`crates/smir/src/runtime/riscv.rs`. `ExecMem` delegates to it.
 The bounded checkpoint decoders moved from
 `crates/devices/src/support/checkpoint_serde.rs` to
 `crates/core/src/checkpoint_serde.rs`.
@@ -470,6 +470,8 @@ The root runtime re-exports these types and preserves the `code_cache` module.
 | `exec_mem/windows.rs`, `exec_mem/windows/tests.rs` | `windows.rs`, `windows/tests.rs` |
 | `exec_slab.rs` | `slab.rs` |
 
+`ExecMem` moved from `src/smir/lower/runtime/mod.rs` to
+`crates/smir/src/runtime/entry.rs`. The re-export at
 `rax::smir::lower::runtime::ExecMem` retains its public guest entry points and
 owns an `ExecutableMemory` mapping. Test the allocator separately with
 `cargo test -p rax-smir --features jit executable_memory`.

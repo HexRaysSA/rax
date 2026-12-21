@@ -237,8 +237,8 @@ The root also enables `rax-smir-interpreter/jit` for the
 pointer authentication, floating-point and SIMD operations.
 The [x86-64 JIT lowerer](../../src/smir/lower/x86_64/jit/) groups native
 exits, fault handling and guest memory operations by instruction family.
-SMIR owns the mapping lifetime and cache maintenance. The root `ExecMem`
-wrapper delegates RISC-V calls to the [SMIR runtime](../../crates/smir/src/runtime/riscv.rs).
+SMIR owns the mapping lifetime, cache maintenance and [guest entry points](../../crates/smir/src/runtime/entry.rs).
+The root runtime re-exports `ExecMem` for existing callers.
 The [packet lowerer](../../crates/smir/src/lower/cross/hexagon/)
 keeps its private frame layout and calling convention together.
 
