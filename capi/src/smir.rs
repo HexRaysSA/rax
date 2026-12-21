@@ -833,6 +833,10 @@ pub extern "C" fn rax_smir_lift_x64(
         {
             return RaxStatus::Arg;
         }
+        if !crate::RaxArch::X86.enabled() {
+            return RaxStatus::Unsupported;
+        }
+
         // SAFETY: len is bounded to 15 and the caller promises this readable extent.
         let input = unsafe { slice::from_raw_parts(bytes.cast::<u8>(), len) };
         let mut ctx = LiftContext::new(SourceArch::X86_64);
@@ -911,11 +915,11 @@ pub extern "C" fn rax_smir_lift_x64(
         status
     })
 }
-#[cfg(test)]
+#[cfg(all(test, feature = "guest-x86_64"))]
 mod tests;
 
-#[cfg(test)]
+#[cfg(all(test, feature = "guest-x86_64"))]
 mod vector_tests;
 
-#[cfg(test)]
+#[cfg(all(test, feature = "guest-arm"))]
 mod arm_tests;

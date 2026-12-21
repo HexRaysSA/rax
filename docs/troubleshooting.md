@@ -7,7 +7,7 @@ Start with the smallest path that removes optional host facilities. Do not debug
 ## Establish a known baseline
 
 ```sh
-cargo build --release --no-default-features
+cargo build --release --no-default-features --features all-guests,all-personalities
 
 ./target/release/rax \
     --backend emulator \
@@ -22,13 +22,13 @@ This checks the command-line binary, software backend, checked-in AArch64 kernel
 ### KVM crates or host interfaces are unavailable
 
 ```sh
-cargo build --release --no-default-features
+cargo build --release --no-default-features --features all-guests,all-personalities
 ```
 
 Add only the feature needed:
 
 ```sh
-cargo build --release --no-default-features --features smir-jit
+cargo build --release --no-default-features --features all-guests,all-personalities,smir-jit
 ```
 
 ### HVF reports an entitlement or permission error

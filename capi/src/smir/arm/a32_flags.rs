@@ -97,7 +97,7 @@ pub(super) fn lift(pc: u64, bytes: &[u8], context: &mut LiftContext) -> Checked<
     })
 }
 
-#[cfg(test)]
+#[cfg(all(test, feature = "guest-arm"))]
 mod tests {
     use super::*;
     use crate::{

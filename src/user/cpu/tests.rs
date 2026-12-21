@@ -64,7 +64,7 @@ fn words(ws: &[u32]) -> Vec<u8> {
 fn a64_user_lse_updates_share_one_modification_order() {
     use super::aarch64::UserArmMemory;
     use crate::isa::arm::common::memory::ArmMemory;
-    use crate::vm::memory::atomic_ram::RamAtomicOp;
+    use rax_memory::atomic_ram::RamAtomicOp;
     use std::sync::{Barrier, atomic::Ordering::AcqRel};
 
     let space = space(&[]);

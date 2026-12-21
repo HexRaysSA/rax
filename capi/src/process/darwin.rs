@@ -161,6 +161,6 @@ impl Process {
     }
 }
 
-#[cfg(all(test, unix))]
+#[cfg(all(test, unix, feature = "user-darwin"))]
 #[path = "darwin_tests.rs"]
 mod tests;

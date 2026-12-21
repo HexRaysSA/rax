@@ -49,5 +49,5 @@ jobs:
             filters=()
             for group in "${heavy[@]}"; do filters+=(--skip "$group"); done
           fi
-          cargo test --locked $profile_flag --no-default-features --features "${{ matrix.platform.features }}" \
+          cargo test --locked $profile_flag --no-default-features --features all-guests,all-personalities,"${{ matrix.platform.features }}" \
             --lib -- --include-ignored --test-threads=1 --nocapture "${filters[@]}"

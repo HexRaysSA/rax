@@ -9,7 +9,7 @@ license = "MIT AND BSD-3-Clause"
 [workspace]
 
 [dependencies]
-rax = { path = "../../../..", default-features = false }
+rax = { path = "../../../..", default-features = false, features = ["all-guests", "all-personalities"] }
 solana-sbpf = { path = "../../../../target/ebpf-reference-source", default-features = false, features = ["tracer"] }
 
 [patch.crates-io]

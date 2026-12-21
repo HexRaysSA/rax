@@ -145,6 +145,7 @@ pub extern "C" fn rax_emu_last_fault(engine: *const Engine, out: *mut RaxFaultIn
 mod tests {
     use super::*;
 
+    #[cfg(feature = "guest-hexagon")]
     #[test]
     fn hexagon_alignment_faults_reach_the_public_execution_and_diagnostic_apis() {
         use crate::arch::RaxArch;

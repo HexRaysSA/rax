@@ -15,7 +15,7 @@
 //! with whatever feature set the test run uses (the emulator backend is always
 //! present). Run with, e.g.:
 //!
-//!   cargo test --no-default-features --test microkernel_multiarch -- --nocapture
+//!   cargo test --no-default-features --features all-guests,all-personalities --test microkernel_multiarch -- --nocapture
 
 use std::path::{Path, PathBuf};
 use std::process::{Command, ExitStatus};

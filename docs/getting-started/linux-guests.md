@@ -16,7 +16,7 @@ guests/linux/aarch64/initramfs.cpio
 Build the software-only binary and boot them directly:
 
 ```sh
-cargo build --release --no-default-features
+cargo build --release --no-default-features --features all-guests,all-personalities
 
 ./target/release/rax \
     --arch aarch64 \
@@ -92,7 +92,7 @@ The established software path uses an ELF `vmlinux`, not a generic claim that ev
 A direct invocation equivalent to the helper is:
 
 ```sh
-cargo build --release --no-default-features
+cargo build --release --no-default-features --features all-guests,all-personalities
 
 ./target/release/rax \
     --arch x86-64 \

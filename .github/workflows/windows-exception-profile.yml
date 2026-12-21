@@ -465,55 +465,55 @@ jobs:
           if-no-files-found: error
       - name: Verify native corpus workflow ordering
         if: always()
-        run: cargo test --locked --no-default-features --test ci_actions_pinned -- --nocapture --test-threads=1
+        run: cargo test --locked --no-default-features --features all-guests,all-personalities --test ci_actions_pinned -- --nocapture --test-threads=1
       - name: Execute installed pure x86 CSR leaf on the native AMD64 kernel
         if: always()
-        run: cargo test --locked --no-default-features --lib wow64_csr -- --nocapture --test-threads=1
+        run: cargo test --locked --no-default-features --features all-guests,all-personalities --lib wow64_csr -- --nocapture --test-threads=1
       - name: Replay captured thread opens and execute installed NTDLL leaves
         if: always()
         run: |
           $env:RAX_NATIVE_OPEN_THREAD_OBSERVATIONS = Join-Path $env:GITHUB_WORKSPACE 'target/native-open-thread-v6/receipt.json'
           $env:RAX_NATIVE_THREAD_RESUME_OBSERVATIONS = Join-Path $env:GITHUB_WORKSPACE 'target/native-thread-resume-v1/receipt.json'
-          cargo test --locked --no-default-features --lib thread_open -- --nocapture --test-threads=1
+          cargo test --locked --no-default-features --features all-guests,all-personalities --lib thread_open -- --nocapture --test-threads=1
       - name: Replay native prefetch controls and execute installed six-argument leaves
         if: always()
         run: |
           $env:RAX_NATIVE_MEMORY_PREFETCH_CORPUS = Join-Path $env:GITHUB_WORKSPACE 'target/native-memory-prefetch-v4/receipt.json'
-          cargo test --locked --no-default-features --lib native_memory_prefetch -- --nocapture --test-threads=1
+          cargo test --locked --no-default-features --features all-guests,all-personalities --lib native_memory_prefetch -- --nocapture --test-threads=1
       - name: Replay primary-user hive observations and validate installed capture
         if: always()
         run: |
           $env:RAX_NATIVE_PRIMARY_USER_HIVE_CORPUS = Join-Path $env:GITHUB_WORKSPACE 'target/native-primary-user-hive-v4/receipt.json'
-          cargo test --locked --no-default-features --lib primary_hive -- --nocapture --test-threads=1
+          cargo test --locked --no-default-features --features all-guests,all-personalities --lib primary_hive -- --nocapture --test-threads=1
       - name: Replay extended key opens and execute installed four-argument leaves
         if: always()
         run: |
           $env:RAX_NATIVE_OPEN_KEY_EX_ORDER = Join-Path $env:GITHUB_WORKSPACE 'target/native-open-key-order-v3/receipt.json'
           $env:RAX_NATIVE_OPEN_KEY_EX_GRANTS = Join-Path $env:GITHUB_WORKSPACE 'target/native-open-key-grants-v5/receipt.json'
           $env:RAX_NATIVE_OPEN_KEY_EX_VIEWS = Join-Path $env:GITHUB_WORKSPACE 'target/native-open-key-views-v7/receipt.json'
-          cargo test --locked --no-default-features --lib native_open_key_ex -- --nocapture --test-threads=1
+          cargo test --locked --no-default-features --features all-guests,all-personalities --lib native_open_key_ex -- --nocapture --test-threads=1
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
-          cargo test --locked --no-default-features --lib appmodel -- --nocapture --test-threads=1
+          cargo test --locked --no-default-features --features all-guests,all-personalities --lib appmodel -- --nocapture --test-threads=1
       - name: Replay key-query controls and execute installed five-argument leaves
         if: always()
         run: |
           $env:RAX_NATIVE_QUERY_KEY_CORPUS = Join-Path $env:GITHUB_WORKSPACE 'target/native-query-key-v1/receipt.json'
-          cargo test --locked --no-default-features --lib native_query_key -- --nocapture --test-threads=1
+          cargo test --locked --no-default-features --features all-guests,all-personalities --lib native_query_key -- --nocapture --test-threads=1
       - name: Execute image-extension queries through installed native leaves
         if: always()
         run: |
-          cargo test --locked --no-default-features --lib image_extension -- --nocapture --test-threads=1
+          cargo test --locked --no-default-features --features all-guests,all-personalities --lib image_extension -- --nocapture --test-threads=1
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
-          cargo test --locked --no-default-features --lib extension_query -- --nocapture --test-threads=1
+          cargo test --locked --no-default-features --features all-guests,all-personalities --lib extension_query -- --nocapture --test-threads=1
       - name: Execute the whole original installed-library hardware-fault fixture
         if: always()
         run: cargo test --locked --no-default-features -p rax-user-windows --lib seh::native_entry::tests::native_entry_installed_ntdll_runs_hardware_fault_veh_and_context_continuation -- --exact --nocapture --test-threads=1
       - name: Execute installed-library CLI and native write regressions
         if: always()
         run: |
-          cargo test --locked --no-default-features --lib file_write_tests -- --nocapture --test-threads=1
+          cargo test --locked --no-default-features --features all-guests,all-personalities --lib file_write_tests -- --nocapture --test-threads=1
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
-          cargo test --locked --no-default-features --test user_windows_cli -- --nocapture --test-threads=1
+          cargo test --locked --no-default-features --features all-guests,all-personalities --test user_windows_cli -- --nocapture --test-threads=1
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
           $env:RAX_NATIVE_MAPPED_FILENAME_OBSERVATIONS = Join-Path $env:GITHUB_WORKSPACE 'target/native-mapped-filename-amd64-v3'
-          cargo test --locked --no-default-features --lib mapped_filename -- --nocapture --test-threads=1
+          cargo test --locked --no-default-features --features all-guests,all-personalities --lib mapped_filename -- --nocapture --test-threads=1

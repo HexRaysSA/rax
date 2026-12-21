@@ -25,7 +25,7 @@
 //! Run with:
 //!
 //! ```text
-//! cargo test --no-default-features --features x86_64-suite,smir-jit --test user_darwin
+//! cargo test --no-default-features --features all-guests,all-personalities,x86_64-suite,smir-jit --test user_darwin
 //! ```
 #![cfg(unix)]
 

@@ -90,7 +90,7 @@ def main():
             '--offline',
             '--no-default-features',
             '--features',
-            'x86_64-suite,smir-jit,hvf',
+            'all-guests,all-personalities,x86_64-suite,smir-jit,hvf',
             '--lib',
             '--bin',
             'rax',

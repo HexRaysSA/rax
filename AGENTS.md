@@ -190,7 +190,7 @@ Verify these facts when changing their owning files:
   workspace-excluded packages with independent build requirements.
 - `autotests = false`; every integration-test binary must be declared with a
   `[[test]]` entry in `Cargo.toml`.
-- Default features are `kvm` and `smir-jit`. KVM code is additionally
+- Default features are `all-guests`, `all-personalities`, `kvm` and `smir-jit`. KVM code is additionally
   target-gated to Linux x86-64.
 - Optional features are `hvf`, `trace`, `debug`, `profiling`,
   `x86_64-suite`, and the compatibility alias `x86-suite`.
@@ -207,9 +207,10 @@ or update dependency/lock state incidentally.
 
 | Validation intent | Feature selection |
 |---|---|
-| Portable interpreter core / cross-build | `--no-default-features` |
-| Linux x86-64, Linux AArch64, or Apple-Silicon portable CI lane | `--no-default-features --features x86_64-suite,smir-jit` |
-| Intel macOS portable CI lane | `--no-default-features --features x86_64-suite` |
+| Minimal library without guest CPUs | `-p rax --lib --no-default-features` |
+| Portable interpreter core / cross-build | `--no-default-features --features all-guests,all-personalities` |
+| Linux x86-64, Linux AArch64, or Apple-Silicon portable CI lane | `--no-default-features --features all-guests,all-personalities,x86_64-suite,smir-jit` |
+| Intel macOS portable CI lane | `--no-default-features --features all-guests,all-personalities,x86_64-suite` |
 | Linux x86-64 KVM backend | default features plus `--features x86_64-suite`, with usable `/dev/kvm` |
 | macOS HVF backend | explicitly enable `hvf`; select a guest architecture supported by the host |
 | C API JIT | package `rax-capi` feature `jit`, which forwards to engine `smir-jit` |
@@ -1137,7 +1138,7 @@ that dependency state must remain unchanged.
 ```bash
 git diff --check
 cargo +stable fmt --all --check
-cargo +stable test --no-default-features --features x86_64-suite,smir-jit --lib
+cargo +stable test --no-default-features --features all-guests,all-personalities,x86_64-suite,smir-jit --lib
 ```
 
 The Intel macOS portable CI lane currently omits `smir-jit`; use its exact
@@ -1150,10 +1151,10 @@ oracle.
 ### 12.2 Targeted integration tests
 
 ```bash
-cargo +stable test --no-default-features --features x86_64-suite,smir-jit --test x86_64 test_name_substring
-cargo +stable test --no-default-features --features x86_64-suite,smir-jit --test arm test_name_substring
-cargo +stable test --no-default-features --features x86_64-suite,smir-jit --test isa_oracle
-cargo +stable test --no-default-features --features x86_64-suite,smir-jit --test smir_jit_vcpu -- --test-threads=1
+cargo +stable test --no-default-features --features all-guests,all-personalities,x86_64-suite,smir-jit --test x86_64 test_name_substring
+cargo +stable test --no-default-features --features all-guests,all-personalities,x86_64-suite,smir-jit --test arm test_name_substring
+cargo +stable test --no-default-features --features all-guests,all-personalities,x86_64-suite,smir-jit --test isa_oracle
+cargo +stable test --no-default-features --features all-guests,all-personalities,x86_64-suite,smir-jit --test smir_jit_vcpu -- --test-threads=1
 ```
 
 Replace `test_name_substring` with the intended Rust test-name filter. Do not
@@ -1165,8 +1166,8 @@ copy a test filename into `--test`; use the target name declared in
 ```bash
 cargo +stable fmt --all --check
 cargo +stable clippy --all-targets --features x86_64-suite
-cargo +stable build --all-targets --no-default-features --features x86_64-suite,smir-jit
-cargo +stable test --doc --no-default-features --features x86_64-suite,smir-jit
+cargo +stable build --all-targets --no-default-features --features all-guests,all-personalities,x86_64-suite,smir-jit
+cargo +stable test --doc --no-default-features --features all-guests,all-personalities,x86_64-suite,smir-jit
 ```
 
 Default-feature Linux x86-64 validation additionally covers KVM compilation:
@@ -1207,8 +1208,8 @@ Representative commands:
 ```bash
 cargo test --features x86_64-suite --test differential -- --include-ignored --nocapture
 cargo test --features x86_64-suite --test x86_64_avx512_kvm_diff -- --nocapture
-cargo test --no-default-features --features x86_64-suite,smir-jit --test arm_diff -- --include-ignored --nocapture
-cargo test --no-default-features --features x86_64-suite,smir-jit --test riscv_diff -- --include-ignored --nocapture
+cargo test --no-default-features --features all-guests,all-personalities,x86_64-suite,smir-jit --test arm_diff -- --include-ignored --nocapture
+cargo test --no-default-features --features all-guests,all-personalities,x86_64-suite,smir-jit --test riscv_diff -- --include-ignored --nocapture
 ```
 
 These commands can succeed without useful oracle coverage on the wrong host or
@@ -1227,7 +1228,7 @@ Microkernel:
 
 ```bash
 ./guests/microkernel/build.sh all
-MICROKERNEL_REQUIRE=1 cargo test --no-default-features --test microkernel_multiarch -- --nocapture
+MICROKERNEL_REQUIRE=1 cargo test --no-default-features --features all-guests,all-personalities --test microkernel_multiarch -- --nocapture
 ```
 
 ASL parser:

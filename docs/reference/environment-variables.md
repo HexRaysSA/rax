@@ -64,7 +64,7 @@ RAX_JIT_NO_MEM=1 ./target/release/rax ...
 
 Use it to distinguish register/flag lowering from guest-memory helper behavior.
 
-These controls are not equivalent to Cargo features. `RAX_NO_JIT=1` changes runtime promotion; `--no-default-features` omits the native tier from the build.
+These controls are not equivalent to Cargo features. `RAX_NO_JIT=1` changes runtime promotion; `--no-default-features --features all-guests,all-personalities` omits the native tier from the build.
 
 ## Linux process execution and validation
 
@@ -84,7 +84,7 @@ and the three-architecture execution setup. The ordinary recorded-result
 comparisons do not need Docker.
 
 ```sh
-RAX_USER_DOCKER_ORACLE=1 cargo test --release --locked --no-default-features \
+RAX_USER_DOCKER_ORACLE=1 cargo test --release --locked --no-default-features --features all-guests,all-personalities \
     --features smir-jit --test user_linux -- --ignored --nocapture
 ```
 

@@ -139,7 +139,7 @@ def main():
             'tests/suites/backend/hvf_mmio.rs',
         ]
         before = {name:sha(repo/name) for name in product_sources}
-        result = run('product-owning', ['cargo','+stable','test','--locked','--offline','--no-default-features','--features','x86_64-suite,smir-jit,hvf','--test','hvf_mmio','--','--test-threads=4'], timeout=600)
+        result = run('product-owning', ['cargo','+stable','test','--locked','--offline','--no-default-features', '--features', 'all-guests,all-personalities,x86_64-suite,smir-jit,hvf','--test','hvf_mmio','--','--test-threads=4'], timeout=600)
         match = re.search(r'test result: ok\. (\d+) passed; 0 failed; 0 ignored; 0 measured; 0 filtered out;', result.stdout)
         assert match and int(match.group(1)) >= 13
         assert before == {name:sha(repo/name) for name in product_sources}

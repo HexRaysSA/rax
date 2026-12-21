@@ -316,6 +316,10 @@ pub extern "C" fn rax_decode(
             None => return RaxStatus::Arch,
         };
 
+        if !arch.enabled() {
+            return RaxStatus::Unsupported;
+        }
+
         let slice = unsafe { slice::from_raw_parts(bytes as *const u8, len) };
         let d = decode_slice(arch, mode, pc, slice);
         // SAFETY: caller supplied a writable RaxDecoded, validated above.

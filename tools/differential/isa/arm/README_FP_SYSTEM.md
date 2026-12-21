@@ -12,7 +12,7 @@ python3 tools/differential/isa/arm/fp_system_oracle.py \
 ```
 
 Cargo builds with stable Rust, `--locked --offline`, and
-`--no-default-features --features x86_64-suite,smir-jit`. The runner links the
+`--no-default-features --features all-guests,all-personalities,x86_64-suite,smir-jit`. The runner links the
 exact library artifact identified by Cargo. The four floating-point runners
 use [Cargo artifact paths](../../../build/cargo_artifacts.py) for Rust dependencies
 and retain the compiler messages in `rax-build.stdout`. `--repo`, `--qemu` and `--timeout`

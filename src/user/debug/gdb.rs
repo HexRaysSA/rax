@@ -16,7 +16,7 @@ use std::net::{TcpListener, TcpStream};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::Duration;
 
-use crate::config::ArchKind;
+use rax_core::guest::ArchKind;
 
 pub use rax_user_cpu::debug::{UserDebugRunResult, UserDebugTarget};
 

@@ -25,7 +25,7 @@ permissions:
 
 env:
   CARGO_TERM_COLOR: always
-  FEATURES: "--no-default-features --features x86_64-suite,smir-jit"
+  FEATURES: "--no-default-features --features all-guests,all-personalities,x86_64-suite,smir-jit"
 
 jobs:
   diff:

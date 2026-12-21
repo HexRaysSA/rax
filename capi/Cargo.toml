@@ -35,13 +35,28 @@ name = "rax"
 crate-type = ["staticlib", "cdylib", "rlib"]
 
 [dependencies]
-rax_engine = { path = "..", package = "rax", default-features = false }
+# The ABI shares VM, oracle and process types across all entry points.
+# The package selectors below govern admission even if Cargo unifies dependencies.
+rax_engine = { path = "..", package = "rax", default-features = false, features = [
+    "all-guests",
+    "all-personalities",
+] }
 # Reads the JSON `serde_json::Value` returned by the engine's static decoder
 # (`rax_engine::isa_oracle::decode_to_json`) for `rax_decode`.
 serde_json.workspace = true
 
 [features]
-default = []
+default = ["all-guests", "all-personalities"]
+all-guests = ["guest-x86_64", "guest-arm", "guest-riscv", "guest-hexagon", "guest-ebpf"]
+all-personalities = ["user-linux", "user-darwin", "user-windows"]
+guest-x86_64 = ["rax_engine/guest-x86_64"]
+guest-arm = ["rax_engine/guest-arm"]
+guest-riscv = ["rax_engine/guest-riscv"]
+guest-hexagon = ["rax_engine/guest-hexagon"]
+guest-ebpf = ["rax_engine/guest-ebpf"]
+user-linux = ["rax_engine/user-linux", "guest-x86_64", "guest-arm", "guest-riscv"]
+user-darwin = ["rax_engine/user-darwin", "guest-x86_64", "guest-arm"]
+user-windows = ["rax_engine/user-windows", "guest-x86_64", "guest-arm"]
 # Forward optional engine capabilities so embedders can opt in without editing
 # the engine manifest. The pure-interpreter emulator is always available.
 jit = ["rax_engine/smir-jit"]

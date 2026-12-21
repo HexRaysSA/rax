@@ -1228,6 +1228,10 @@ pub extern "C" fn rax_analyze(
             None => return RaxStatus::Mode,
         };
 
+        if !arch.enabled() {
+            return RaxStatus::Unsupported;
+        }
+
         let input = unsafe { slice::from_raw_parts(bytes.cast::<u8>(), len) };
         let opts = oracle_options(arch, mode, pc);
         let value = match decode_to_json(input, &opts) {

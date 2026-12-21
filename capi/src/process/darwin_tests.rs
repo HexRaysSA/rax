@@ -1,6 +1,6 @@
 //! Context commits use the personality's completed-return ownership.
 use super::*;
-use crate::tests::macho_fixture::{ENTRY, image};
+use crate::process::macho_fixture::{ENTRY, image};
 use rax_engine::user::darwin::abi::{Errno, tables::nr};
 use rax_engine::user::darwin::arch::Rv;
 use rax_engine::user::darwin::kevent::{Kev, Layout, ev, evfilt, kflag};

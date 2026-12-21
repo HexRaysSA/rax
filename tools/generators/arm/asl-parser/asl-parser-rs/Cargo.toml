@@ -59,7 +59,7 @@ once_cell = "1.21.3"
 # generated encoding tests characterize the real (verified-correct) decoder
 # behavior rather than stale hand-coded heuristics. default-features off avoids
 # the linux-only kvm backend.
-rax = { path = "../../../../..", default-features = false }
+rax = { path = "../../../../..", default-features = false, features = ["all-guests", "all-personalities"] }
 
 # Standalone builds must use the same memory implementation as the engine.
 [patch.crates-io]

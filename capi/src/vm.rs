@@ -551,6 +551,10 @@ pub extern "C" fn rax_vm_open(cfg: *const RaxVmConfig, out: *mut *mut RaxVm) -> 
         let Some(mode) = arch::normalize_mode(arch, raw.mode) else {
             return RaxStatus::Mode;
         };
+        if !arch.enabled() {
+            return RaxStatus::Unsupported;
+        }
+
         let riscv_config = if raw.riscv_ext == 0 {
             None
         } else if arch == RaxArch::Riscv64 {
@@ -1115,7 +1119,7 @@ pub extern "C" fn rax_vm_vcpu_last_exit(
     })
 }
 
-#[cfg(test)]
+#[cfg(all(test, feature = "guest-x86_64"))]
 mod tests {
     use super::*;
     use crate::arch::{RAX_MODE_64, RaxArch};

@@ -438,7 +438,7 @@ def build_runner(
     # The standalone runner must link a library for this host.
     env.pop("CARGO_BUILD_TARGET", None)
     build = command(["cargo", "+stable", "build", "--locked", "--offline", "--lib",
-                     "--no-default-features", "--features", "x86_64-suite,smir-jit",
+                     "--no-default-features", "--features", "all-guests,all-personalities,x86_64-suite,smir-jit",
                      "--message-format=json-render-diagnostics"],
                     work, "rax-build", manifest, env=env, cwd=repo, timeout=1200)
     artifacts = []

@@ -56,6 +56,10 @@ pub extern "C" fn rax_arm_system_info(
         {
             return RaxStatus::Arg;
         }
+        if !crate::RaxArch::Arm.enabled() {
+            return RaxStatus::Unsupported;
+        }
+
         // SAFETY: the input contract supplies four readable bytes, not overlapping out.
         let input = unsafe { slice::from_raw_parts(bytes.cast::<u8>(), len) };
         let Ok(decoded) = Decoder::new(state).decode(input) else {

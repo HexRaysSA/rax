@@ -57,11 +57,11 @@ jobs:
       fail-fast: false
       matrix:
         platform:
-          - { name: linux-x64,   os: ubuntu-24.04,     features: "--no-default-features --features x86_64-suite,smir-jit" }
-          - { name: linux-arm64, os: ubuntu-24.04-arm, features: "--no-default-features --features x86_64-suite,smir-jit" }
-          - { name: macos-arm64, os: macos-15,         features: "--no-default-features --features x86_64-suite,smir-jit" }
+          - { name: linux-x64,   os: ubuntu-24.04,     features: "--no-default-features --features all-guests,all-personalities,x86_64-suite,smir-jit" }
+          - { name: linux-arm64, os: ubuntu-24.04-arm, features: "--no-default-features --features all-guests,all-personalities,x86_64-suite,smir-jit" }
+          - { name: macos-arm64, os: macos-15,         features: "--no-default-features --features all-guests,all-personalities,x86_64-suite,smir-jit" }
           # macos-intel drops smir-jit: its x86_64 trampoline uses GNU-as directives Apple's assembler rejects.
-          - { name: macos-intel, os: macos-15-intel,   features: "--no-default-features --features x86_64-suite" }
+          - { name: macos-intel, os: macos-15-intel,   features: "--no-default-features --features all-guests,all-personalities,x86_64-suite" }
         shard:
           # unit tests + the self-contained boot / roundtrip / oracle binaries.
           - { name: unit,      tests: "--test ci_actions_pinned --test smir_avx10_roundtrip --test isa_oracle --test ebpf_diff --test ebpf_smir_lift --test hexagon_bare_metal --test riscv_boot --test realmode_boot --test user_linux --test user_darwin --test windows_directory_events --test user_windows --test concurrency_memory_model --test concurrency_smp_vm --test concurrency_user_parallel --test concurrency_gdb_parallel --test concurrency_observability_oracle", harness: "--include-ignored --test-threads=1 --nocapture" }
@@ -115,4 +115,4 @@ jobs:
           toolchain: stable
           cache-key: doctests
       - name: cargo test --doc
-        run: cargo test --doc --no-default-features --features x86_64-suite,smir-jit
+        run: cargo test --doc --no-default-features --features all-guests,all-personalities,x86_64-suite,smir-jit

@@ -328,6 +328,10 @@ pub extern "C" fn rax_smir_lift_arm(
         {
             return RaxStatus::Arg;
         }
+        if !crate::RaxArch::Arm.enabled() {
+            return RaxStatus::Unsupported;
+        }
+
         // SAFETY: input is a caller-guaranteed readable, disjoint range bounded to four bytes.
         let input = unsafe { slice::from_raw_parts(bytes.cast::<u8>(), len) };
         let projected = lift_records(source, pc, input);

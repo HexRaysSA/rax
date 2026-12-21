@@ -82,7 +82,7 @@ fi
 if [ -n "${RAX_USER:-}" ]; then
     rax_user="$RAX_USER"
 else
-    cargo build --manifest-path "$repo/Cargo.toml" --release --no-default-features \
+    cargo build --manifest-path "$repo/Cargo.toml" --release --no-default-features --features all-guests,all-personalities \
         --features x86_64-suite,smir-jit --bin rax-user
     rax_user="$repo/target/release/rax-user"
 fi

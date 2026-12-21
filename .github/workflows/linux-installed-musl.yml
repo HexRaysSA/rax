@@ -56,19 +56,19 @@ jobs:
             musl-gcc -x c - -o "$RAX_LINUX_MUSL_PROGRAM"
           readlink -f /lib/ld-musl-x86_64.so.1
           readelf -l -d "$RAX_LINUX_MUSL_PROGRAM"
-          cargo test --locked -p rax-capi --no-default-features installed_musl_matches_native_through_closed_c_abi -- --ignored --nocapture
+          cargo test --locked -p rax-capi --no-default-features --features all-guests,all-personalities installed_musl_matches_native_through_closed_c_abi -- --ignored --nocapture
       - name: Compare native and emulated cat with the null device
-        run: cargo test --locked -p rax-capi --no-default-features installed_cat_reads_guest_null_through_closed_c_abi -- --nocapture
+        run: cargo test --locked -p rax-capi --no-default-features --features all-guests,all-personalities installed_cat_reads_guest_null_through_closed_c_abi -- --nocapture
       - name: Compare native and emulated console descriptor paths
-        run: cargo test --locked -p rax-capi --no-default-features installed_linux_reopens_guest_console_through_closed_c_abi -- --nocapture
+        run: cargo test --locked -p rax-capi --no-default-features --features all-guests,all-personalities installed_linux_reopens_guest_console_through_closed_c_abi -- --nocapture
       - name: Compare native and emulated anonymous pipe descriptor paths
-        run: cargo test --locked -p rax-capi --no-default-features installed_shell_reopens_guest_pipes_through_closed_c_abi -- --nocapture
+        run: cargo test --locked -p rax-capi --no-default-features --features all-guests,all-personalities installed_shell_reopens_guest_pipes_through_closed_c_abi -- --nocapture
       - name: Compare native and emulated workspace descriptor paths after unlink
-        run: cargo test --locked -p rax-capi --no-default-features installed_shell_reopens_workspace_inodes_through_closed_c_abi -- --nocapture
+        run: cargo test --locked -p rax-capi --no-default-features --features all-guests,all-personalities installed_shell_reopens_workspace_inodes_through_closed_c_abi -- --nocapture
       - name: Compare native and emulated head with the zero device
-        run: cargo test --locked -p rax-capi --no-default-features installed_head_reads_guest_zero_through_closed_c_abi -- --nocapture
+        run: cargo test --locked -p rax-capi --no-default-features --features all-guests,all-personalities installed_head_reads_guest_zero_through_closed_c_abi -- --nocapture
       - name: Compare native and emulated process image replacement
-        run: cargo test --locked -p rax-capi --no-default-features installed_shell_replaces_its_image_through_closed_c_abi -- --nocapture
+        run: cargo test --locked -p rax-capi --no-default-features --features all-guests,all-personalities installed_shell_replaces_its_image_through_closed_c_abi -- --nocapture
       - name: Compare native and emulated executable links across rename and unlink
         shell: bash
         run: |
@@ -78,9 +78,9 @@ jobs:
           export RAX_LINUX_PROC_EXE_WORKSPACE="$work"
           export RAX_LINUX_PROC_EXE="$work/proc-exe"
           cc -std=c11 -Wall -Wextra -Werror tests/fixtures/user/linux/src/closed_linux_proc_exe.c -o "$RAX_LINUX_PROC_EXE"
-          cargo test --locked -p rax-capi --no-default-features installed_linux_proc_exe_retains_executable_through_closed_c_abi -- --ignored --nocapture
+          cargo test --locked -p rax-capi --no-default-features --features all-guests,all-personalities installed_linux_proc_exe_retains_executable_through_closed_c_abi -- --ignored --nocapture
       - name: Compare native and emulated shell pipelines
-        run: cargo test --locked -p rax-capi --no-default-features installed_shell_pipeline_matches_native_through_closed_c_abi -- --nocapture
+        run: cargo test --locked -p rax-capi --no-default-features --features all-guests,all-personalities installed_shell_pipeline_matches_native_through_closed_c_abi -- --nocapture
       - name: Compare native and emulated process family priorities
         shell: bash
         run: |
@@ -89,7 +89,7 @@ jobs:
           export TMPDIR="$work"
           export RAX_LINUX_INSTALLED_PRIORITY="$work/priority"
           cc -std=c11 -Wall -Wextra -Werror tests/fixtures/user/linux/src/closed_linux_priority.c -o "$RAX_LINUX_INSTALLED_PRIORITY"
-          cargo test --locked -p rax-capi --no-default-features installed_linux_priority_matches_native_through_closed_c_abi -- --ignored --nocapture
+          cargo test --locked -p rax-capi --no-default-features --features all-guests,all-personalities installed_linux_priority_matches_native_through_closed_c_abi -- --ignored --nocapture
       - name: Compare native and emulated private Unix stream pairs
         shell: bash
         run: |
@@ -98,7 +98,7 @@ jobs:
           export TMPDIR="$work"
           export RAX_LINUX_INSTALLED_SOCKETPAIR="$work/socketpair"
           cc -std=c11 -Wall -Wextra -Werror tests/fixtures/user/linux/src/closed_linux_socketpair.c -o "$RAX_LINUX_INSTALLED_SOCKETPAIR"
-          cargo test --locked -p rax-capi --no-default-features installed_linux_socketpair_matches_native_through_closed_c_abi -- --ignored --nocapture
+          cargo test --locked -p rax-capi --no-default-features --features all-guests,all-personalities installed_linux_socketpair_matches_native_through_closed_c_abi -- --ignored --nocapture
       - name: Compare native and emulated private Unix packet pairs
         shell: bash
         run: |
@@ -107,7 +107,7 @@ jobs:
           export TMPDIR="$work"
           export RAX_LINUX_INSTALLED_SOCKET_PACKETS="$work/socket-packets"
           cc -std=c11 -Wall -Wextra -Werror tests/fixtures/user/linux/src/closed_linux_socket_packets.c -o "$RAX_LINUX_INSTALLED_SOCKET_PACKETS"
-          cargo test --locked -p rax-capi --no-default-features installed_linux_socket_packets_match_native_through_closed_c_abi -- --ignored --nocapture
+          cargo test --locked -p rax-capi --no-default-features --features all-guests,all-personalities installed_linux_socket_packets_match_native_through_closed_c_abi -- --ignored --nocapture
       - name: Compare native and emulated private Unix message I/O
         shell: bash
         run: |
@@ -116,7 +116,7 @@ jobs:
           export TMPDIR="$work"
           export RAX_LINUX_INSTALLED_SOCKET_MESSAGES="$work/socket-messages"
           cc -std=c11 -Wall -Wextra -Werror tests/fixtures/user/linux/src/closed_linux_socket_messages.c -o "$RAX_LINUX_INSTALLED_SOCKET_MESSAGES"
-          cargo test --locked -p rax-capi --no-default-features installed_linux_socket_messages_match_native_through_closed_c_abi -- --ignored --nocapture
+          cargo test --locked -p rax-capi --no-default-features --features all-guests,all-personalities installed_linux_socket_messages_match_native_through_closed_c_abi -- --ignored --nocapture
       - name: Compare native and emulated private Unix socket credentials
         shell: bash
         run: |
@@ -125,7 +125,7 @@ jobs:
           export TMPDIR="$work"
           export RAX_LINUX_INSTALLED_SOCKET_CREDENTIALS="$work/socket-credentials"
           cc -std=c11 -Wall -Wextra -Werror tests/fixtures/user/linux/src/closed_linux_socket_credentials.c -o "$RAX_LINUX_INSTALLED_SOCKET_CREDENTIALS"
-          cargo test --locked -p rax-capi --no-default-features installed_linux_socket_credentials_match_native_through_closed_c_abi -- --ignored --nocapture
+          cargo test --locked -p rax-capi --no-default-features --features all-guests,all-personalities installed_linux_socket_credentials_match_native_through_closed_c_abi -- --ignored --nocapture
       - name: Compare native and emulated private Unix descriptor passing
         shell: bash
         run: |
@@ -134,7 +134,7 @@ jobs:
           export TMPDIR="$work"
           export RAX_LINUX_INSTALLED_SOCKET_RIGHTS="$work/socket-rights"
           cc -std=c11 -Wall -Wextra -Werror tests/fixtures/user/linux/src/closed_linux_socket_rights.c -o "$RAX_LINUX_INSTALLED_SOCKET_RIGHTS"
-          cargo test --locked -p rax-capi --no-default-features installed_linux_socket_rights_match_native_through_closed_c_abi -- --ignored --nocapture
+          cargo test --locked -p rax-capi --no-default-features --features all-guests,all-personalities installed_linux_socket_rights_match_native_through_closed_c_abi -- --ignored --nocapture
       - name: Compare native and emulated abstract Unix datagrams
         shell: bash
         run: |
@@ -143,7 +143,7 @@ jobs:
           export TMPDIR="$work"
           export RAX_LINUX_INSTALLED_ABSTRACT_DATAGRAM="$work/abstract-datagram"
           cc -std=c11 -Wall -Wextra -Werror tests/fixtures/user/linux/src/closed_linux_abstract_datagram.c -o "$RAX_LINUX_INSTALLED_ABSTRACT_DATAGRAM"
-          cargo test --locked -p rax-capi --no-default-features installed_linux_abstract_datagram_matches_native_through_closed_c_abi -- --ignored --nocapture
+          cargo test --locked -p rax-capi --no-default-features --features all-guests,all-personalities installed_linux_abstract_datagram_matches_native_through_closed_c_abi -- --ignored --nocapture
       - name: Compare native and emulated pathname Unix datagrams
         shell: bash
         run: |
@@ -152,9 +152,9 @@ jobs:
           export TMPDIR="$work"
           export RAX_LINUX_INSTALLED_PATHNAME_DATAGRAM="$work/pathname-datagram"
           cc -std=c11 -Wall -Wextra -Werror tests/fixtures/user/linux/src/closed_linux_pathname_datagram.c -o "$RAX_LINUX_INSTALLED_PATHNAME_DATAGRAM"
-          cargo test --locked -p rax-capi --no-default-features installed_linux_pathname_datagram_matches_native_through_closed_c_abi -- --ignored --nocapture
+          cargo test --locked -p rax-capi --no-default-features --features all-guests,all-personalities installed_linux_pathname_datagram_matches_native_through_closed_c_abi -- --ignored --nocapture
       - name: Compare native and emulated gzip byte streams
-        run: cargo test --locked -p rax-capi --no-default-features installed_gzip_matches_native_binary_output_through_closed_c_abi -- --nocapture
+        run: cargo test --locked -p rax-capi --no-default-features --features all-guests,all-personalities installed_gzip_matches_native_binary_output_through_closed_c_abi -- --nocapture
       - name: Compare native and emulated installed glibc posix_spawn
         shell: bash
         run: |
@@ -163,7 +163,7 @@ jobs:
           export TMPDIR="$work"
           export RAX_LINUX_INSTALLED_SPAWN="$work/installed-spawn"
           cc -std=c11 -Wall -Wextra -Werror tests/fixtures/user/linux/src/installed_spawn.c -o "$RAX_LINUX_INSTALLED_SPAWN"
-          cargo test --locked -p rax-capi --no-default-features installed_libc_spawn_matches_native_through_closed_c_abi -- --ignored --nocapture
+          cargo test --locked -p rax-capi --no-default-features --features all-guests,all-personalities installed_libc_spawn_matches_native_through_closed_c_abi -- --ignored --nocapture
       - name: Compare native and emulated installed glibc posix_spawn with a sibling thread
         shell: bash
         run: |
@@ -173,7 +173,7 @@ jobs:
           export RAX_LINUX_INSTALLED_SPAWN="$work/installed-threaded-spawn"
           cc -std=c11 -Wall -Wextra -Werror -pthread -DRAX_THREADED_SPAWN \
             tests/fixtures/user/linux/src/installed_spawn.c -o "$RAX_LINUX_INSTALLED_SPAWN"
-          cargo test --locked -p rax-capi --no-default-features installed_libc_spawn_matches_native_through_closed_c_abi -- --ignored --nocapture
+          cargo test --locked -p rax-capi --no-default-features --features all-guests,all-personalities installed_libc_spawn_matches_native_through_closed_c_abi -- --ignored --nocapture
       - name: Compare native and emulated anonymous pipes
         shell: bash
         run: |
@@ -182,7 +182,7 @@ jobs:
           export TMPDIR="$work"
           export RAX_LINUX_INSTALLED_PIPE="$work/installed-pipe"
           cc -std=c11 -Wall -Wextra -Werror tests/fixtures/user/linux/src/installed_pipe.c -o "$RAX_LINUX_INSTALLED_PIPE"
-          cargo test --locked -p rax-capi --no-default-features installed_libc_pipe_matches_native_through_closed_c_abi -- --ignored --nocapture
+          cargo test --locked -p rax-capi --no-default-features --features all-guests,all-personalities installed_libc_pipe_matches_native_through_closed_c_abi -- --ignored --nocapture
       - name: Compare native and emulated system Python
         shell: bash
         env:
@@ -194,4 +194,4 @@ jobs:
           "$RAX_LINUX_SYSTEM_PYTHON" --version
           "$RAX_LINUX_SYSTEM_PYTHON" -I -S -c 'import _sqlite3; print(_sqlite3.__file__)'
           readlink -f "$RAX_LINUX_SYSTEM_PYTHON"
-          cargo test --locked -p rax-capi --no-default-features installed_system_python_matches_native_through_closed_c_abi -- --ignored --nocapture
+          cargo test --locked -p rax-capi --no-default-features --features all-guests,all-personalities installed_system_python_matches_native_through_closed_c_abi -- --ignored --nocapture

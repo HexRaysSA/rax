@@ -9,7 +9,7 @@ license = "MIT"
 [workspace]
 
 [dependencies]
-rax = { path = "../../../..", default-features = false }
+rax = { path = "../../../..", default-features = false, features = ["all-guests", "all-personalities"] }
 # Kani resolves stubs against the crate that defines each helper.
 rax-isa-ebpf = { path = "../../../../crates/isa/ebpf" }
 rax-smir-interpreter = { path = "../../../../crates/smir/interpreter" }

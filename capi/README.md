@@ -295,7 +295,20 @@ setup used by CI; see the workflow for image digests and mounts.
 
 ## Optional Cargo features
 
-The `rax-capi` crate forwards optional engine capabilities:
+The default SDK exposes all guests and process personalities. To restrict
+the API to Linux and its supported guests, build with
+`cargo build -p rax-capi --no-default-features --features user-linux`.
+The SDK uses the [engine selectors](../docs/reference/build-features.md).
+All exported symbols and enum values stay fixed. Opening an excluded CPU,
+VM or process returns `RAX_ERR_UNSUPPORTED` (16). Decoding and analysis
+return the same status for excluded guests, per item for batch calls.
+The architecture-specific lifting and instruction metadata functions also
+return `RAX_ERR_UNSUPPORTED` for excluded guests. The existing C architecture
+enum has no eBPF entry.
+
+The SDK still links the shared engine implementations for its VM, oracle and
+process types. Selectors restrict API access even when other workspace members
+enable more engines. Use the Rust library for dependency pruning.
 
 | feature | effect |
 |---------|--------|

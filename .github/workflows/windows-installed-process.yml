@@ -150,7 +150,7 @@ jobs:
           $receipt | ConvertTo-Json | Set-Content -LiteralPath $receiptPath -Encoding utf8
           $log = Join-Path $root 'capi.log'
           $PSNativeCommandUseErrorActionPreference = $false
-          cargo test --locked --no-default-features -p rax-capi --lib --target $env:RAX_TEST_TARGET `
+          cargo test --locked --no-default-features --features all-guests,all-personalities -p rax-capi --lib --target $env:RAX_TEST_TARGET `
             $test -- --exact --ignored --nocapture 2>&1 | Tee-Object -FilePath $log
           $receipt.exit_code = $LASTEXITCODE
           $receipt.completed_one_test = Select-String -LiteralPath $log -Quiet -Pattern '^test result: ok\. 1 passed; 0 failed; 0 ignored;'
@@ -172,7 +172,7 @@ jobs:
           $root = Join-Path $env:CARGO_TARGET_DIR 'windows-installed-process'
           $log = Join-Path $root 'more-capi.log'
           $PSNativeCommandUseErrorActionPreference = $false
-          cargo test --locked --no-default-features -p rax-capi --lib --target $env:RAX_TEST_TARGET `
+          cargo test --locked --no-default-features --features all-guests,all-personalities -p rax-capi --lib --target $env:RAX_TEST_TARGET `
             more_matches_native_through_closed_c_abi -- --ignored --nocapture --test-threads=1 2>&1 | Tee-Object -FilePath $log
           if ($LASTEXITCODE -ne 0 -or
               !(Select-String -LiteralPath $log -Quiet -Pattern '^test result: ok\. 2 passed; 0 failed; 0 ignored;')) {
@@ -206,7 +206,7 @@ jobs:
           foreach ($comparison in $comparisons.GetEnumerator()) {
             $log = Join-Path $root $comparison.Key
             $test = $comparison.Value
-            cargo test --locked --no-default-features -p rax-capi --lib --target $env:RAX_TEST_TARGET `
+            cargo test --locked --no-default-features --features all-guests,all-personalities -p rax-capi --lib --target $env:RAX_TEST_TARGET `
               $test -- --exact --ignored --nocapture 2>&1 | Tee-Object -FilePath $log
             $receipt.tests += @{
               name = $test
@@ -234,7 +234,7 @@ jobs:
           $test = 'tests::process::native_runtime::installed_cmd_null_device_matches_native_through_closed_c_abi'
           $log = Join-Path $root 'null-capi.log'
           $PSNativeCommandUseErrorActionPreference = $false
-          cargo test --locked --no-default-features -p rax-capi --lib --target $env:RAX_TEST_TARGET `
+          cargo test --locked --no-default-features --features all-guests,all-personalities -p rax-capi --lib --target $env:RAX_TEST_TARGET `
             $test -- --exact --ignored --nocapture 2>&1 | Tee-Object -FilePath $log
           if ($LASTEXITCODE -ne 0 -or
               !(Select-String -LiteralPath $log -Quiet -Pattern '^test result: ok\. 1 passed; 0 failed; 0 ignored;')) {
@@ -252,7 +252,7 @@ jobs:
           $test = 'tests::process::native_runtime::installed_cmd_child_matches_native_through_closed_c_abi'
           $log = Join-Path $root 'child-capi.log'
           $PSNativeCommandUseErrorActionPreference = $false
-          cargo test --locked --no-default-features -p rax-capi --lib --target $env:RAX_TEST_TARGET `
+          cargo test --locked --no-default-features --features all-guests,all-personalities -p rax-capi --lib --target $env:RAX_TEST_TARGET `
             $test -- --exact --ignored --nocapture 2>&1 | Tee-Object -FilePath $log
           if ($LASTEXITCODE -ne 0 -or
               !(Select-String -LiteralPath $log -Quiet -Pattern '^test result: ok\. 1 passed; 0 failed; 0 ignored;')) {
@@ -273,7 +273,7 @@ jobs:
           $sourceHash = (Get-FileHash -LiteralPath $source).Hash.ToLowerInvariant()
           $ntdllHash = (Get-FileHash -LiteralPath $ntdll).Hash.ToLowerInvariant()
           $PSNativeCommandUseErrorActionPreference = $false
-          cargo test --locked --no-default-features -p rax-capi --lib --target $env:RAX_TEST_TARGET `
+          cargo test --locked --no-default-features --features all-guests,all-personalities -p rax-capi --lib --target $env:RAX_TEST_TARGET `
             $test -- --exact --ignored --nocapture 2>&1 | Tee-Object -FilePath $log
           $exitCode = $LASTEXITCODE
           $unchanged = (
@@ -318,7 +318,7 @@ jobs:
           $receipt | ConvertTo-Json | Set-Content -LiteralPath $receiptPath -Encoding utf8
           $log = Join-Path $root 'filter-capi.log'
           $PSNativeCommandUseErrorActionPreference = $false
-          cargo test --locked --no-default-features -p rax-capi --lib --target $env:RAX_TEST_TARGET `
+          cargo test --locked --no-default-features --features all-guests,all-personalities -p rax-capi --lib --target $env:RAX_TEST_TARGET `
             $test -- --exact --ignored --nocapture 2>&1 | Tee-Object -FilePath $log
           $receipt.exit_code = $LASTEXITCODE
           $receipt.completed_one_test = Select-String -LiteralPath $log -Quiet -Pattern '^test result: ok\. 1 passed; 0 failed; 0 ignored;'

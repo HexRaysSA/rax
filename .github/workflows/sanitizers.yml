@@ -66,9 +66,9 @@ jobs:
           if [[ "$PARTITION" == address-windows-process ]]; then
             "${asan[@]}" -p rax-user-windows --lib -- "${harness[@]}"
           else
-            "${asan[@]}" --workspace --exclude rax-user-windows --exclude rax-capi --features x86_64-suite --lib -- "${harness[@]}"
+            "${asan[@]}" --workspace --exclude rax-user-windows --exclude rax-capi --features all-guests,all-personalities,x86_64-suite --lib -- "${harness[@]}"
             read -r -a integrations <<< "$CORE_INTEGRATIONS"
-            "${asan[@]}" -p rax --features x86_64-suite "${integrations[@]}" -- "${harness[@]}"
+            "${asan[@]}" -p rax --features all-guests,all-personalities,x86_64-suite "${integrations[@]}" -- "${harness[@]}"
           fi
       - name: cargo test under -Zsanitizer=thread
         if: matrix.san == 'thread'
@@ -79,11 +79,11 @@ jobs:
           read -r -a tsan_tests <<< "$TSAN_TESTS"
           cargo +nightly test -Z build-std \
             --target x86_64-unknown-linux-gnu \
-            --no-default-features --features x86_64-suite \
+            --no-default-features --features all-guests,all-personalities,x86_64-suite \
             --lib -- sync:: atomic_ram:: code_pages:: reservations:: support::io_pool:: sched:: fork::tests::overlapping_pools
           cargo +nightly test -Z build-std \
             --target x86_64-unknown-linux-gnu \
-            --no-default-features --features x86_64-suite \
+            --no-default-features --features all-guests,all-personalities,x86_64-suite \
             "${tsan_tests[@]}" -- --test-threads=1
 
   toolchains:
@@ -104,5 +104,5 @@ jobs:
       - name: build + core tests
         run: |
           read -r -a integrations <<< "$CORE_INTEGRATIONS"
-          cargo build --all-targets --no-default-features --features x86_64-suite,smir-jit
-          cargo test --no-default-features --features x86_64-suite,smir-jit --lib "${integrations[@]}" -- --include-ignored --test-threads=1
+          cargo build --all-targets --no-default-features --features all-guests,all-personalities,x86_64-suite,smir-jit
+          cargo test --no-default-features --features all-guests,all-personalities,x86_64-suite,smir-jit --lib "${integrations[@]}" -- --include-ignored --test-threads=1

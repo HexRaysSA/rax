@@ -73,7 +73,7 @@ mod cli {
     #[derive(Clone, Copy, Debug)]
     enum ArmCpu {
         Auto,
-        Isa(rax::config::Aarch32Isa),
+        Isa(rax_core::guest::Aarch32Isa),
     }
 
     /// Parses `--arm-cpu`: `"auto"` leaves core selection to `.ARM.attributes`
@@ -84,7 +84,7 @@ mod cli {
         if trimmed.eq_ignore_ascii_case("auto") {
             return Ok(ArmCpu::Auto);
         }
-        rax::config::Aarch32Isa::parse_name(trimmed)
+        rax_core::guest::Aarch32Isa::parse_name(trimmed)
             .map(ArmCpu::Isa)
             .ok_or_else(|| {
                 format!(

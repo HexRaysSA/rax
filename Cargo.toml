@@ -153,12 +153,19 @@ include = [
 ]
 
 [[bin]]
+name = "rax"
+path = "src/main.rs"
+required-features = ["all-guests"]
+
+[[bin]]
 name = "rax-isa-oracle"
 path = "src/bin/rax_isa_oracle.rs"
+required-features = ["all-guests"]
 
 [[bin]]
 name = "rax-user"
 path = "src/bin/rax_user.rs"
+required-features = ["all-personalities"]
 
 [[bin]]
 name = "rax-trace-map"
@@ -409,12 +416,90 @@ name = "x86_64_unimplemented_source_inventory"
 path = "tests/suites/coverage/x86_64/unimplemented_source_inventory.rs"
 
 [features]
-default = ["kvm", "smir-jit"]
-kvm = ["kvm-bindings", "kvm-ioctls", "zerocopy", "rax-core/kvm", "rax-devices/kvm"]
+default = ["all-guests", "all-personalities", "kvm", "smir-jit"]
+
+all-guests = [
+    "guest-x86_64",
+    "guest-arm",
+    "guest-riscv",
+    "guest-hexagon",
+    "guest-ebpf",
+    "dep:rax-contracts",
+    "dep:rax-state",
+    "dep:sha2",
+    "dep:serde_json",
+    "dep:bitflags",
+    "dep:tracing-subscriber",
+    "dep:tracing",
+    "dep:thiserror",
+    "dep:ctrlc",
+    "dep:getrandom",
+    "dep:serde",
+    "dep:rax-memory",
+    "dep:rax-config",
+    "dep:rax-checkpoint",
+    "dep:rax-devices",
+    "dep:rax-model-riscv",
+    "dep:rax-smir",
+    "dep:rax-smir-x86_64",
+    "dep:linux-loader",
+    "dep:zstd",
+    "dep:goblin",
+    "dep:uklad",
+    "dep:toml",
+    "dep:roxmltree",
+]
+all-personalities = ["user-linux", "user-darwin", "user-windows"]
+
+guest-x86_64 = [
+    "dep:rax-isa-x86_64",
+    "dep:rax-model-x86_64",
+    "dep:rax-user-core",
+    "rax-user-cpu/guest-x86_64",
+]
+guest-arm = [
+    "dep:rax-isa-arm",
+    "dep:rax-model-arm",
+    "rax-backend-emulator/guest-arm",
+    "dep:rax-user-core",
+    "rax-user-cpu/guest-arm",
+]
+guest-riscv = [
+    "dep:rax-isa-riscv",
+    "rax-backend-emulator/guest-riscv",
+    "dep:rax-user-core",
+    "rax-user-cpu/guest-riscv",
+]
+guest-hexagon = [
+    "dep:rax-isa-hexagon",
+    "dep:rax-model-hexagon",
+    "rax-smir-interpreter/guest-hexagon",
+]
+guest-ebpf = [
+    "dep:rax-state",
+    "dep:rax-contracts",
+    "dep:rax-smir",
+    "dep:rax-isa-ebpf",
+    "dep:rax-model-ebpf",
+    "rax-backend-emulator/guest-ebpf",
+]
+
+user-linux = [
+    "dep:rax-user-linux",
+    "dep:rax-memory",
+    "dep:rax-state",
+    "guest-x86_64",
+    "guest-arm",
+    "guest-riscv",
+]
+user-darwin = ["dep:rax-user-darwin", "guest-x86_64", "guest-arm"]
+user-windows = ["dep:rax-user-windows", "guest-x86_64", "guest-arm"]
+
+kvm = ["kvm-bindings", "kvm-ioctls", "zerocopy", "rax-core/kvm", "rax-devices?/kvm"]
 hvf = ["rax-core/hvf"]
-trace = ["rax-isa-x86_64/trace", "rax-observability/trace"]
-debug = ["rax-contracts/debug", "rax-isa-hexagon/debug", "rax-isa-x86_64/debug", "rax-memory/debug"]
-profiling = ["rax-isa-x86_64/profiling", "rax-observability/profiling"]
+trace = ["rax-isa-x86_64?/trace", "rax-observability/trace"]
+debug = ["rax-contracts?/debug", "rax-isa-hexagon?/debug", "rax-isa-x86_64?/debug", "rax-memory?/debug"]
+profiling = ["rax-isa-x86_64?/profiling", "rax-observability/profiling"]
 x86_64-suite = []
 x86-suite = ["x86_64-suite"]
 # SMIR native hot-block JIT tier (x86-64 and AArch64 hosts). ON by default: it is
@@ -427,16 +512,16 @@ x86-suite = ["x86_64-suite"]
 # the Unix W^X exec-mmap runtime and vCPU integration. Disable x86 hot-region
 # promotion at runtime with RAX_NO_JIT=1.
 smir-jit = [
-    "rax-backend-emulator/smir-jit",
-    "rax-isa-arm/smir-jit",
-    "rax-isa-hexagon/smir-jit",
-    "rax-isa-riscv/smir-jit",
-    "rax-isa-x86_64/smir-jit",
-    "rax-smir/jit",
-    "rax-smir-interpreter/jit",
-    "rax-smir-x86_64/smir-jit",
-    "rax-user-cpu/smir-jit",
-    "rax-user-windows/smir-jit",
+    "rax-backend-emulator?/smir-jit",
+    "rax-isa-arm?/smir-jit",
+    "rax-isa-hexagon?/smir-jit",
+    "rax-isa-riscv?/smir-jit",
+    "rax-isa-x86_64?/smir-jit",
+    "rax-smir?/jit",
+    "rax-smir-interpreter?/jit",
+    "rax-smir-x86_64?/smir-jit",
+    "rax-user-cpu?/smir-jit",
+    "rax-user-windows?/smir-jit",
 ]
 
 [lints.rust]
@@ -446,47 +531,47 @@ warnings = "allow"
 all = "allow"
 
 [dependencies]
-rax-backend-emulator = { workspace = true, features = ["guest-arm", "guest-ebpf", "guest-riscv"] }
-rax-checkpoint = { workspace = true, features = ["compression"] }
-rax-config = { workspace = true, features = ["cli"] }
-rax-contracts.workspace = true
+rax-backend-emulator = { workspace = true, optional = true }
+rax-checkpoint = { workspace = true, optional = true, features = ["compression"] }
+rax-config = { workspace = true, optional = true, features = ["cli"] }
+rax-contracts = { workspace = true, optional = true }
 rax-core = { workspace = true, features = ["cli"] }
-rax-devices.workspace = true
+rax-devices = { workspace = true, optional = true }
 rax-host.workspace = true
-rax-isa-arm.workspace = true
-rax-isa-ebpf = { workspace = true, features = ["smir"] }
-rax-isa-hexagon.workspace = true
-rax-isa-riscv.workspace = true
-rax-isa-x86_64.workspace = true
-rax-memory.workspace = true
-rax-model-arm = { workspace = true, features = ["cli"] }
-rax-model-ebpf.workspace = true
-rax-model-hexagon.workspace = true
-rax-model-riscv.workspace = true
-rax-model-x86_64.workspace = true
+rax-isa-arm = { workspace = true, optional = true }
+rax-isa-ebpf = { workspace = true, optional = true, features = ["smir"] }
+rax-isa-hexagon = { workspace = true, optional = true }
+rax-isa-riscv = { workspace = true, optional = true }
+rax-isa-x86_64 = { workspace = true, optional = true }
+rax-memory = { workspace = true, optional = true }
+rax-model-arm = { workspace = true, optional = true, features = ["cli"] }
+rax-model-ebpf = { workspace = true, optional = true }
+rax-model-hexagon = { workspace = true, optional = true }
+rax-model-riscv = { workspace = true, optional = true }
+rax-model-x86_64 = { workspace = true, optional = true }
 rax-observability.workspace = true
-rax-smir.workspace = true
-rax-smir-interpreter = { workspace = true, features = ["guest-hexagon"] }
-rax-smir-x86_64.workspace = true
-rax-state.workspace = true
-rax-user-core.workspace = true
-rax-user-cpu = { workspace = true, features = ["guest-arm", "guest-riscv", "guest-x86_64"] }
-rax-user-darwin.workspace = true
-rax-user-linux.workspace = true
-rax-user-windows.workspace = true
+rax-smir = { workspace = true, optional = true }
+rax-smir-interpreter = { workspace = true, optional = true }
+rax-smir-x86_64 = { workspace = true, optional = true }
+rax-state = { workspace = true, optional = true }
+rax-user-core = { workspace = true, optional = true }
+rax-user-cpu = { workspace = true, optional = true }
+rax-user-darwin = { workspace = true, optional = true }
+rax-user-linux = { workspace = true, optional = true }
+rax-user-windows = { workspace = true, optional = true }
 
 # Pinned source-identity digest for configured raw images.
-sha2.workspace = true
+sha2 = { workspace = true, optional = true }
 clap.workspace = true
-linux-loader.workspace = true
-serde.workspace = true
-uklad.workspace = true
-zstd.workspace = true
-thiserror.workspace = true
-toml = "1.1"
-bitflags.workspace = true
-tracing.workspace = true
-tracing-subscriber = { version = "0.3.19", features = ["env-filter"] }
+linux-loader = { workspace = true, optional = true }
+serde = { workspace = true, optional = true }
+uklad = { workspace = true, optional = true }
+zstd = { workspace = true, optional = true }
+thiserror = { workspace = true, optional = true }
+toml = { version = "1.1", optional = true }
+bitflags = { workspace = true, optional = true }
+tracing = { workspace = true, optional = true }
+tracing-subscriber = { version = "0.3.19", optional = true, features = ["env-filter"] }
 # `default-features = false` drops vm-memory's `rawfd` default feature, which
 # pulls in libc-only file-descriptor I/O helpers and hard-errors on Windows
 # (`compile_error!` in its lib.rs). RAX uses none of those helpers — only the
@@ -506,21 +591,21 @@ tracing-subscriber = { version = "0.3.19", features = ["env-filter"] }
 # falls back to 0.16.2 — splitting the graph across three incompatible
 # vm-memory versions that fail to build. Exact-pinning keeps a single 0.17.1.
 vm-memory.workspace = true
-goblin = "0.10.7"
-roxmltree.workspace = true
+goblin = { version = "0.10.7", optional = true }
+roxmltree = { workspace = true, optional = true }
 
 # Profiling JSON export (optional)
-serde_json.workspace = true
+serde_json = { workspace = true, optional = true }
 
 # Ctrl+C handling for graceful shutdown. The crate has no wasm platform.
 [target.'cfg(not(target_family = "wasm"))'.dependencies]
-ctrlc = "3.4"
+ctrlc = { version = "3.4", optional = true }
 
 # Portable host entropy for process-personality startup. Already lockfile-pinned.
 # getrandom has no backend for wasm `unknown`/`none` without a JavaScript host;
 # `crates/user/core/src/entropy.rs` reports `Unsupported` there under the same predicate.
 [target.'cfg(not(all(target_family = "wasm", any(target_os = "unknown", target_os = "none"))))'.dependencies]
-getrandom.workspace = true
+getrandom = { workspace = true, optional = true }
 
 # libc is used unconditionally on unix for terminal raw mode (termios), signal
 # handlers that restore the TTY on crash, and the smir-jit W^X exec runtime.

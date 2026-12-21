@@ -23,7 +23,7 @@ Record the ELF machine type, entry point, loadable segments, endianness, and lin
 Launch an RV64 ELF through the software machine:
 
 ```sh
-cargo build --release --no-default-features
+cargo build --release --no-default-features --features all-guests,all-personalities
 
 ./target/release/rax \
     --arch riscv64 \
@@ -63,7 +63,7 @@ A target can compile and self-gate without executing the desired host path. Read
 Launch a Hexagon ELF:
 
 ```sh
-cargo build --release --no-default-features
+cargo build --release --no-default-features --features all-guests,all-personalities
 
 ./target/release/rax \
     --arch hexagon \
@@ -149,7 +149,7 @@ See [Microkernel harness](../development/microkernel.md) for toolchain requireme
 The x86 PC machine includes a legacy path that begins in real mode, uses a small BIOS implementation, discovers boot media through El Torito, and accesses CD content through the emulated IDE/ATAPI route. A typical launch is:
 
 ```sh
-cargo build --release --no-default-features
+cargo build --release --no-default-features --features all-guests,all-personalities
 
 ./target/release/rax \
     --arch x86-64 \
@@ -228,7 +228,7 @@ Define the success condition before running the program. “The emulator stopped
 Start without the JIT:
 
 ```sh
-cargo build --release --no-default-features --features trace,debug
+cargo build --release --no-default-features --features all-guests,all-personalities,trace,debug
 ```
 
 Then use one of:

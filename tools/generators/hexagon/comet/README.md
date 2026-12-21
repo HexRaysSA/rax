@@ -5,7 +5,7 @@ boot it on the [Hexagon Comet board](../../../../docs/architecture/hexagon/READM
 Run these commands at the repository root. The default guest is V68.
 
 ```sh
-cargo build --locked --release --no-default-features --bin rax
+cargo build --locked --release --no-default-features --features all-guests,all-personalities --bin rax
 python3 tools/generators/hexagon/comet/build.py
 target/release/rax --hexagon-board comet --hexagon-isa v68 \
     --kernel target/hexagon-comet/v68/boot.bin

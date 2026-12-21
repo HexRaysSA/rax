@@ -42,7 +42,7 @@ def main():
                 "cargo",
                 "test",
                 "--locked",
-                "--no-default-features",
+                "--no-default-features", "--features", "all-guests,all-personalities",
                 "--lib",
                 pattern,
                 "--",

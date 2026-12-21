@@ -23,7 +23,7 @@ The dependency graph contains work intended to make portions of the tree buildab
 ### Portable software interpreter
 
 ```sh
-cargo build --release --no-default-features
+cargo build --release --no-default-features --features all-guests,all-personalities
 ```
 
 This omits the default `kvm` and `smir-jit` features. It is the least host-dependent way to build the command-line emulator and is the appropriate build for the bundled AArch64 quick start.
@@ -31,7 +31,7 @@ This omits the default `kvm` and `smir-jit` features. It is the least host-depen
 ### Software interpreter plus native JIT
 
 ```sh
-cargo build --release --no-default-features --features smir-jit
+cargo build --release --no-default-features --features all-guests,all-personalities,smir-jit
 ```
 
 Use this on a supported Unix x86-64 or AArch64 host when hardware virtualization is not required but native SMIR execution is.
@@ -45,7 +45,7 @@ cargo build --release
 The root package currently defines these default features:
 
 ```toml
-default = ["kvm", "smir-jit"]
+default = ["all-guests", "all-personalities", "kvm", "smir-jit"]
 ```
 
 On Linux this includes the KVM dependencies and the SMIR JIT. The presence of the `kvm` feature does not guarantee that `/dev/kvm` exists or is accessible at runtime.
@@ -134,9 +134,9 @@ The PGO target is explicitly host-tuned by default. Set `PGO_TARGET_CPU=x86-64-v
 `rax-user` is a root-package binary with no additional feature requirement:
 
 ```sh
-cargo build --release --locked --no-default-features --bin rax-user
+cargo build --release --locked --no-default-features --features all-guests,all-personalities --bin rax-user
 # Include eligible x86-64 and opt-in RV64 native regions.
-cargo build --release --locked --no-default-features --features smir-jit --bin rax-user
+cargo build --release --locked --no-default-features --features all-guests,all-personalities,smir-jit --bin rax-user
 ```
 
 It runs Linux ELF programs on Linux or macOS and selects the ABI from the ELF
@@ -163,7 +163,7 @@ See [Embedding rax](../embedding.md) and [`capi/README.md`](../../capi/README.md
 Use the software-only build:
 
 ```sh
-cargo build --release --no-default-features
+cargo build --release --no-default-features --features all-guests,all-personalities
 ```
 
 ### Hypervisor entitlement failure
@@ -204,16 +204,16 @@ Useful explicit combinations:
 
 ```sh
 # Software interpreter only.
-cargo build --release --no-default-features
+cargo build --release --no-default-features --features all-guests,all-personalities
 
 # Software interpreter + native tier.
-cargo build --release --no-default-features --features smir-jit
+cargo build --release --no-default-features --features all-guests,all-personalities,smir-jit
 
 # Linux KVM without the native tier.
-cargo build --release --no-default-features --features kvm
+cargo build --release --no-default-features --features all-guests,all-personalities,kvm
 
 # Full interactive software tooling, no KVM.
-cargo build --release --no-default-features \
+cargo build --release --no-default-features --features all-guests,all-personalities \
   --features smir-jit,trace,debug,profiling
 
 # Run the generated x86 aggregate.

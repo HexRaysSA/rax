@@ -24,12 +24,15 @@ pub(crate) use rax_user_core::entropy;
 pub use rax_user_core::{clock, console, image, sched, trace};
 
 pub mod cpu;
+#[cfg(feature = "user-darwin")]
 pub use rax_user_darwin as darwin;
 pub mod debug;
+#[cfg(feature = "user-linux")]
 pub use rax_user_linux as linux;
 pub mod mm;
 pub(crate) mod readiness;
 pub mod supplied_fs;
 #[cfg(all(test, unix))]
 pub(crate) use rax_user_core::test_support::fork as test_fork;
+#[cfg(feature = "user-windows")]
 pub use rax_user_windows as windows;

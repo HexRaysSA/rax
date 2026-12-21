@@ -2,6 +2,8 @@
 //! Guest filesystem access is disabled; all images and console bytes are copied.
 mod darwin;
 mod linux;
+#[cfg(all(test, feature = "user-darwin"))]
+pub(crate) mod macho_fixture;
 mod options;
 mod runtime;
 

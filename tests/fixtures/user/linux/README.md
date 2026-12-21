@@ -289,7 +289,7 @@ boots.
    (`qemu-system-aarch64`), which records `expected/arm` and
    `expected/thumb`; `arm_programs` is the ARM matrix (built again as
    Thumb-2 code), and an ARM-only program's cases go in `cases-arm.txt`.
-4. Run `cargo test --no-default-features --features x86_64-suite,smir-jit
+4. Run `cargo test --no-default-features --features all-guests,all-personalities,x86_64-suite,smir-jit
    --test user_linux`.
 
 A case added to `cases.txt` is picked up by the test automatically; a new

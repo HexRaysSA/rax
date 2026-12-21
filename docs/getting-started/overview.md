@@ -38,7 +38,7 @@ cc --version
 For process execution, build `rax-user` and run a checked-in static guest:
 
 ```sh
-cargo build --release --locked --no-default-features --features smir-jit --bin rax-user
+cargo build --release --locked --no-default-features --features all-guests,all-personalities,smir-jit --bin rax-user
 ./target/release/rax-user tests/fixtures/user/linux/bin/aarch64/hello
 ```
 
@@ -57,7 +57,7 @@ sockets, IPC, tracing, and limitations.
 Build the command-line binary without the default KVM and JIT features:
 
 ```sh
-cargo build --release --no-default-features
+cargo build --release --no-default-features --features all-guests,all-personalities
 ```
 
 Inspect the interface compiled into that binary:
@@ -179,7 +179,7 @@ On Intel macOS, HVF is the matching hardware-assisted path for x86-64 guests. Re
 ## RISC-V bare-metal ELF
 
 ```sh
-cargo build --release --no-default-features
+cargo build --release --no-default-features --features all-guests,all-personalities
 
 ./target/release/rax \
     --arch riscv64 \
@@ -228,7 +228,7 @@ This selects the real-mode mini-BIOS and El Torito/ATAPI route. The named Temple
 Build the code behind trace, GDB, and profiling flags:
 
 ```sh
-cargo build --release --no-default-features \
+cargo build --release --no-default-features --features all-guests,all-personalities \
     --features smir-jit,trace,debug,profiling
 ```
 

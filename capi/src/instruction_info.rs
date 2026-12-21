@@ -202,6 +202,10 @@ pub extern "C" fn rax_instruction_info(
         let Some(bits) = bitness(mode) else {
             return RaxStatus::Mode;
         };
+        if !crate::RaxArch::X86.enabled() {
+            return RaxStatus::Unsupported;
+        }
+
         // SAFETY: caller provides len initialized readable bytes, validated to
         // meet Rust's slice-size bound; decoder borrows only during this call.
         let data = unsafe { std::slice::from_raw_parts(bytes.cast::<u8>(), len.min(15)) };
@@ -214,7 +218,7 @@ pub extern "C" fn rax_instruction_info(
     })
 }
 
-#[cfg(test)]
+#[cfg(all(test, feature = "guest-x86_64"))]
 mod tests {
     use super::*;
     fn decode(mode: u32, bytes: &[u8]) -> RaxInstructionInfo {

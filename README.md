@@ -22,7 +22,7 @@ On Arm64 or x86-64 Linux and macOS hosts, boot the bundled AArch64 Linux image
 in the software emulator. The [x86-64 build](.cargo/config.toml) targets x86-64-v3.
 
 ```sh
-cargo build --release --no-default-features
+cargo build --release --no-default-features --features all-guests,all-personalities
 
 ./target/release/rax \
     --arch aarch64 \
@@ -102,14 +102,14 @@ for prerequisites and other guests.
 
 ## Common build profiles
 
-The root package uses Rust edition 2024. Its default features are `kvm` and `smir-jit`.
+The root package uses Rust edition 2024. Its default features are `all-guests`, `all-personalities`, `kvm` and `smir-jit`.
 
 ```sh
 # Portable software engines only.
-cargo build --release --no-default-features
+cargo build --release --no-default-features --features all-guests,all-personalities
 
 # Software engines plus admitted native SMIR execution.
-cargo build --release --no-default-features --features smir-jit
+cargo build --release --no-default-features --features all-guests,all-personalities,smir-jit
 
 # Root defaults: KVM plus SMIR JIT where target-gated code applies.
 cargo build --release
@@ -145,7 +145,7 @@ cargo test --release --test riscv_diff
 cargo test --release --test ebpf_diff
 
 # Linux process emulation against checked-in Linux recordings.
-cargo test --release --locked --no-default-features --features smir-jit --test user_linux
+cargo test --release --locked --no-default-features --features all-guests,all-personalities,smir-jit --test user_linux
 ```
 
 Differential tests compare guest results with a reference implementation,

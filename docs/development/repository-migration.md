@@ -713,7 +713,21 @@ Existing Rust imports remain available. Run `cargo test -p rax-user-core`
 for shared service tests and `cargo test -p rax --test concurrency_user_parallel`
 for scheduling with guest address spaces.
 
+## Build selection
+
+The [feature reference](../reference/build-features.md) lists the guest and OS
+selectors. Existing portable commands now request `all-guests,all-personalities`.
+With defaults disabled, use `-p rax --lib` to build only selected guests.
+The C ABI keeps every symbol and checks capabilities on entry. The Mach-O
+fixture shared by process tests moved from `capi/src/tests/macho_fixture.rs`
+to `capi/src/process/macho_fixture.rs` so standalone Darwin tests can use it.
+
 ## Structural checks
+
+Run `python3 -B tools/ci/structure/selection.py` to compare each root selector
+with the CPU and personality packages Cargo resolves for a consumer. It uses
+normal dependencies so test instrumentation and other default workspace
+members cannot supply missing features.
 
 Run `python3 -B tools/ci/structure/check.py HEAD^` to compare committed Rust
 sources with the parent and check Cargo metadata in the current checkout.
@@ -723,6 +737,9 @@ A reduction in another file cannot offset a new violation.
 
 At `0991611b`, the inventory listed 400 candidates among 5,596 Rust files.
 Of the 77 files at or above the size limits, five are generator-owned tables.
+At `0cac9d20`, 76 of 5,838 files still needed review. The inventory included
+42 oversized files (five generated), 23 files with path overrides and 18
+fragment names. These groups overlap.
 Use `python3 tools/ci/structure/inventory.py sources HEAD` for current paths,
 line counts, byte sizes, path overrides and fragment names.
 

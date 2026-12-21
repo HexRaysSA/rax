@@ -60,7 +60,7 @@ the machine GDB RSP server. `rax-user` has no `--gdb`, machine profiler, or
 ## Build the required features
 
 ```sh
-cargo build --release --no-default-features --features trace,debug,profiling,smir-jit
+cargo build --release --no-default-features --features all-guests,all-personalities,trace,debug,profiling,smir-jit
 ```
 
 Feature requirements:
@@ -97,7 +97,7 @@ Redirected/non-TTY input does not necessarily use the same raw-mode multiplexer 
 Build and run:
 
 ```sh
-cargo build --release --no-default-features --features trace
+cargo build --release --no-default-features --features all-guests,all-personalities,trace
 
 ./target/release/rax \
     --arch x86-64 \
@@ -146,7 +146,7 @@ RAX_NO_JIT=1 ./target/release/rax ... --trace boot.trace
 Start the server and wait before guest execution:
 
 ```sh
-cargo build --release --no-default-features --features debug
+cargo build --release --no-default-features --features all-guests,all-personalities,debug
 
 ./target/release/rax \
     --arch x86-64 \
@@ -197,7 +197,7 @@ Packet logs can be large and may contain guest memory/register data. Treat them 
 ## Profiling
 
 ```sh
-cargo build --release --no-default-features --features profiling
+cargo build --release --no-default-features --features all-guests,all-personalities,profiling
 
 ./target/release/rax \
     --backend emulator \

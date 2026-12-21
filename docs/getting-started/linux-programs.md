@@ -23,7 +23,7 @@ reports that the host is unsupported.
 ## Build and run
 
 ```sh
-cargo build --release --locked --no-default-features --features smir-jit --bin rax-user
+cargo build --release --locked --no-default-features --features all-guests,all-personalities,smir-jit --bin rax-user
 
 ./target/release/rax-user tests/fixtures/user/linux/bin/aarch64/hello arg1 arg2
 echo $?
@@ -376,14 +376,14 @@ Both runners use UTF-8 lossy decoding, so this evidence does not establish
 equality of arbitrary binary output.
 
 ```sh
-cargo test --release --locked --no-default-features --features smir-jit --test user_linux
-cargo test --locked --no-default-features --features smir-jit --lib user::
+cargo test --release --locked --no-default-features --features all-guests,all-personalities,smir-jit --test user_linux
+cargo test --locked --no-default-features --features all-guests,all-personalities,smir-jit --lib user::
 ```
 
 The ignored live Docker comparison requires Docker and explicit opt-in:
 
 ```sh
-RAX_USER_DOCKER_ORACLE=1 cargo test --release --locked --no-default-features \
+RAX_USER_DOCKER_ORACLE=1 cargo test --release --locked --no-default-features --features all-guests,all-personalities \
     --features smir-jit --test user_linux -- --ignored --nocapture
 ```
 

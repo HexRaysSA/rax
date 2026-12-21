@@ -201,7 +201,7 @@ and rejection of malformed or unsupported process images and startup sizes.
 Its fixtures are rebuilt with `bash tests/fixtures/user/windows/build.sh` and
 require no Windows SDK or CRT. Expectations derive from Microsoft
 specifications; no native Windows oracle recording is available. Run with
-`cargo +stable test --locked --no-default-features --test user_windows -- --test-threads=1`.
+`cargo +stable test --locked --no-default-features --features all-guests,all-personalities --test user_windows -- --test-threads=1`.
 
 The same target reaches `suites/user/windows/lifecycle.rs`, whose separate
 `fixtures/user/windows/lifecycle/build.sh` graph tests dynamic/static DLL
@@ -416,7 +416,7 @@ filter `vm::runtime::gdb_smp_tests::`. The dedicated CI debugger job installs GD
 and explicitly includes its otherwise ignored external-client cases:
 
 ```sh
-RAX_GDB=gdb cargo test --locked --no-default-features \
+RAX_GDB=gdb cargo test --locked --no-default-features --features all-guests,all-personalities \
   --features x86_64-suite,smir-jit,debug --lib vm::runtime::gdb_smp_tests:: \
   -- --include-ignored --test-threads=1 --nocapture
 ```

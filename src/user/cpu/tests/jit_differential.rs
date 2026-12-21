@@ -36,7 +36,7 @@ fn two_page_space(code: &[u8]) -> AddressSpace {
     s
 }
 
-fn x86_gpr_tuple(r: &crate::vm::vcpu::Registers) -> [u64; 17] {
+fn x86_gpr_tuple(r: &rax_state::snapshot::Registers) -> [u64; 17] {
     [
         r.rax, r.rbx, r.rcx, r.rdx, r.rsi, r.rdi, r.rbp, r.rsp, r.r8, r.r9, r.r10, r.r11, r.r12,
         r.r13, r.r14, r.r15, r.rip,
@@ -457,7 +457,7 @@ fn cross_isa_prime_slice_budgets_match_interpreter_all_six_modes() {
 
 #[test]
 fn prev6_a32_and_thumb1_user_jit_matches_interpreter_and_rejects_post_v5() {
-    use crate::config::Aarch32Isa;
+    use rax_core::guest::Aarch32Isa;
 
     // 1. ARM926EJ-S (`Aarch32Isa::V5TEJ`) multi-block loop combining native-compiled
     //    `CLZ`, ALU, loads/stores, and `QADD` (`CPSR.Q` frontier exit) -> `SVC #0`:

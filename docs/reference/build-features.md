@@ -4,36 +4,37 @@
 
 This is the exact root-package feature reference. For procedural setup, prerequisites, Make targets, PGO, and common failures, see [Building](../getting-started/building.md).
 
-Linux process emulation is a separate binary, `rax-user`, with no dedicated
-Cargo feature. It requires a Linux or macOS host at runtime. A software-only
-build uses `--no-default-features --bin rax-user`; adding `smir-jit` enables
-eligible x86-64 and AArch32/Thumb regions and the opt-in RV64 path (`--riscv-jit`).
-ELF32 i386 compatibility stays interpreted. Enabling KVM or HVF does not
-change the process application's CPU adapters. See
-[Linux programs](../getting-started/linux-programs.md) for its ABI limits.
-
 ## Root package
 
-The root manifest currently declares:
+By default, `rax` enables `all-guests`, `all-personalities`, `kvm` and
+`smir-jit`. Use `-p rax --lib` for a selective build. Without `-p`, Cargo
+builds the workspace default members, including the individual engines.
 
-```toml
-[package]
-name = "rax"
-version = "0.1.0"
-edition.workspace = true
-autotests = false
-
-[features]
-default = ["kvm", "smir-jit"]
-kvm = ["kvm-bindings", "kvm-ioctls", "zerocopy", "rax-core/kvm", "rax-devices/kvm"]
-hvf = ["rax-core/hvf"]
-trace = ["rax-isa-x86_64/trace", "rax-observability/trace"]
-debug = ["rax-contracts/debug", "rax-isa-hexagon/debug", "rax-isa-x86_64/debug", "rax-memory/debug"]
-profiling = ["rax-isa-x86_64/profiling", "rax-observability/profiling"]
-x86_64-suite = []
-x86-suite = ["x86_64-suite"]
-smir-jit = ["rax-backend-emulator/smir-jit", "rax-isa-arm/smir-jit", "rax-isa-hexagon/smir-jit", "rax-isa-riscv/smir-jit", "rax-isa-x86_64/smir-jit", "rax-smir/jit", "rax-smir-interpreter/jit", "rax-smir-x86_64/smir-jit"]
+```sh
+cargo build -p rax --lib --no-default-features
+cargo build -p rax --lib --no-default-features --features guest-ebpf
+cargo build -p rax --lib --no-default-features --features user-linux
 ```
+
+Selectors add capabilities. Omitting every selector leaves the common
+library without guest execution or process personalities.
+
+| Feature | Enabled execution |
+|---|---|
+| `guest-x86_64` | x86-64 and compatibility modes |
+| `guest-arm` | AArch64, AArch32, Thumb and Cortex-M |
+| `guest-riscv` | RISC-V |
+| `guest-hexagon` | Qualcomm Hexagon |
+| `guest-ebpf` | eBPF and Solana SBPF |
+| `user-linux` | Linux with x86-64, Arm and RISC-V |
+| `user-darwin` | Darwin with x86-64 and Arm |
+| `user-windows` | Windows with x86-64 and Arm |
+| `all-guests` | All five families, VM, SMIR facade, `rax` and `rax-isa-oracle` |
+| `all-personalities` | All three process personalities and `rax-user` |
+
+The [C SDK](../../capi/README.md#optional-cargo-features) uses the same
+selectors for admission. Its default build keeps the interpreter and all
+guest and personality selectors enabled.
 
 `autotests = false` means Cargo integration targets are the explicit `[[test]]` entries in `Cargo.toml`. Adding a `.rs` file under `tests/` does not automatically make it a standalone target.
 
@@ -47,7 +48,7 @@ The root enables `rax-model-arm/cli` for Arm profile arguments and `rax-core/cli
 
 | Feature | Default | Adds to the build | Does not establish |
 |---|---:|---|---|
-| `default` | — | feature bundle enabling `kvm` and `smir-jit` | a portable host-independent build; use `--no-default-features` when either backend must be omitted |
+| `default` | — | all guests and personalities, `kvm` and `smir-jit` | a portable host-independent build; use `--no-default-features --features all-guests,all-personalities` when either backend must be omitted |
 | `kvm` | yes | Linux-target KVM bindings, ioctls, backend code, and x86 hardware-backed execution paths | usable `/dev/kvm`, permission, virtualization firmware settings, guest compatibility, or instruction-level observability |
 | `smir-jit` | yes | Executable mappings on Unix and Windows, hot-region integration, SMIR native lowerers for admitted host/guest combinations | that a region promoted, that every SMIR operation is lowerable, or that native execution is faster for a given workload |
 | `hvf` | no | Hypervisor.framework backend code | entitlement signing, runtime availability, or support for every host/guest architecture pair |
@@ -62,7 +63,7 @@ The root enables `rax-model-arm/cli` for Arm profile arguments and `rax-core/cli
 ### Portable baseline
 
 ```sh
-cargo build --release --no-default-features
+cargo build --release --no-default-features --features all-guests,all-personalities
 ```
 
 Includes the software engines and ordinary command-line VM code without KVM or the native tier. This is the minimum-dependency starting point for the bundled AArch64 guest.
@@ -70,7 +71,7 @@ Includes the software engines and ordinary command-line VM code without KVM or t
 ### Software execution plus native SMIR
 
 ```sh
-cargo build --release --no-default-features --features smir-jit
+cargo build --release --no-default-features --features all-guests,all-personalities,smir-jit
 ```
 
 Use on a supported Unix x86-64 or AArch64 host. JIT admission remains guest-, operation-, state-, and host-feature-dependent.
@@ -85,7 +86,7 @@ selects a guest or enables the JIT.
 ### Linux KVM without native JIT
 
 ```sh
-cargo build --release --no-default-features --features kvm
+cargo build --release --no-default-features --features all-guests,all-personalities,kvm
 ```
 
 This selects the hardware backend without including the `smir-jit` default feature.
@@ -101,20 +102,20 @@ Equivalent to enabling `kvm,smir-jit` from the root package. Host target gates s
 ### macOS HVF build
 
 ```sh
-cargo build --release --no-default-features --features hvf
+cargo build --release --no-default-features --features all-guests,all-personalities,hvf
 codesign -s - -f --entitlements tools/build/macos/rax.entitlements target/release/rax
 ```
 
 Add `smir-jit` if both the native tier and HVF are desired:
 
 ```sh
-cargo build --release --no-default-features --features hvf,smir-jit
+cargo build --release --no-default-features --features all-guests,all-personalities,hvf,smir-jit
 ```
 
 ### Software observability build
 
 ```sh
-cargo build --release --no-default-features \
+cargo build --release --no-default-features --features all-guests,all-personalities \
     --features smir-jit,trace,debug,profiling
 ```
 
@@ -271,10 +272,10 @@ When reporting a test result, include the feature set. Examples:
 cargo test --release
 cargo test --release --all-features
 cargo test --release --features x86_64-suite --test x86_64
-cargo test --release --no-default-features --test arm
+cargo test --release --no-default-features --features all-guests,all-personalities --test arm
 ```
 
-Those commands do not select the same code. A passing default-feature test run is not evidence about `--no-default-features`, and vice versa.
+Those commands do not select the same code. A passing default-feature test run is not evidence about `--no-default-features --features all-guests,all-personalities`, and vice versa.
 
 ## Related pages
 

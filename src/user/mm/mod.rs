@@ -1,6 +1,6 @@
 //! CPU integration for the shared guest address space.
 
-#[cfg(test)]
+#[cfg(all(test, feature = "user-linux"))]
 mod cpu_tests;
 
 pub use rax_user_core::mm::{

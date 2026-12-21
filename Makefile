@@ -75,7 +75,7 @@ test-microkernel:
 
 # Build and run the x86_64 microkernel in the emulator (interactive demo)
 run-microkernel: microkernel-x86_64
-	cargo run --release --no-default-features --example run_microkernel
+	cargo run --release --no-default-features --features all-guests,all-personalities --example run_microkernel
 
 # Fetch Linux kernel source
 $(LINUX_DIR):

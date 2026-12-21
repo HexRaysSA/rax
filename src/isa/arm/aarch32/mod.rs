@@ -6,5 +6,5 @@ pub use rax_isa_arm::aarch32::{cp15, cpu, dcc, instructions, mmu_v5, mmu_v6, pro
 pub mod jazelle;
 pub mod xscale;
 
-#[cfg(test)]
+#[cfg(all(test, feature = "all-guests"))]
 mod armv5_sys_tests;

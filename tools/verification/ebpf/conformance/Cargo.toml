@@ -9,7 +9,7 @@ license = "MIT AND BSD-3-Clause"
 [workspace]
 
 [dependencies]
-rax = { path = "../../../..", default-features = false }
+rax = { path = "../../../..", default-features = false, features = ["all-guests", "all-personalities"] }
 
 [patch.crates-io]
 vm-memory = { path = "../../../../vendor/vm-memory" }

@@ -73,7 +73,7 @@ paths with the other compiler inputs.
 ## Intel host stepping and deferred output completion
 
 ```sh
-cargo +stable test --locked --no-default-features --features hvf,debug \
+cargo +stable test --locked --no-default-features --features all-guests,all-personalities,hvf,debug \
   --test hvf_native_debug --test hvf_run_loop --test hvf_sync_exits
 ```
 
@@ -131,7 +131,7 @@ in the same VM exclusion. Checkpoint record operations use the matching held
 boundary without reacquiring its read lease.
 
 ```sh
-cargo +stable test --locked --no-default-features --features hvf,debug \
+cargo +stable test --locked --no-default-features --features all-guests,all-personalities,hvf,debug \
   --test hvf_owner --test hvf_intel_owner
 ```
 
@@ -144,7 +144,7 @@ dependency when cross-running, use a local target flag:
 
 ```sh
 CARGO_TARGET_X86_64_APPLE_DARWIN_RUSTFLAGS="-C target-cpu=x86-64-v3 -C link-arg=-Wl,-dead_strip_dylibs" \
-  cargo +stable test --locked --no-default-features --features hvf,debug \
+  cargo +stable test --locked --no-default-features --features all-guests,all-personalities,hvf,debug \
   --target x86_64-apple-darwin --test hvf_intel_owner
 ```
 
@@ -343,7 +343,7 @@ The product consumer additionally executes actual software guest MMIO and CR8
 instructions against the same controller, comparing all272 legal records:
 
 ```sh
-cargo +stable build --locked --no-default-features --features x86_64-suite,smir-jit,hvf --lib
+cargo +stable build --locked --no-default-features --features all-guests,all-personalities,x86_64-suite,smir-jit,hvf --lib
 rustc +stable --edition=2024 tools/backend/hvf/priority_compare.rs \
   --extern "rax=${CARGO_TARGET_DIR:-target}/debug/librax.rlib" \
   -L "dependency=${CARGO_TARGET_DIR:-target}/debug/deps" \
@@ -362,7 +362,7 @@ APIC_BASE/x2APIC/interrupt-source/native scheduling gates.
 ## Per-CPU initial APIC identity and BSP state
 
 ```sh
-cargo +stable test --locked --no-default-features --features hvf --test hvf_apic_identity
+cargo +stable test --locked --no-default-features --features all-guests,all-personalities,hvf --test hvf_apic_identity
 ```
 
 Configured guest IDs now reach CPUID's initial-APIC field and the supported HVF

@@ -30,7 +30,7 @@ and [User-mode emulation](../user-mode.md) for syscall and tracing limits.
 ## Launching a bare-metal program
 
 ```sh
-cargo build --release --no-default-features
+cargo build --release --no-default-features --features all-guests,all-personalities
 
 ./target/release/rax \
     --arch riscv64 \

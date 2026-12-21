@@ -1,6 +1,6 @@
 //! Self-contained Mach-O fixtures exercise the exported process API on every host.
 use super::*;
-use crate::tests::macho_fixture::{DATA, ENTRY, image};
+use crate::process::macho_fixture::{DATA, ENTRY, image};
 use rax_engine::user::image::macho::*;
 use serde_json::json;
 

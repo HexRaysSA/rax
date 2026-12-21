@@ -50,6 +50,10 @@ fn validate_items<'a>(items: &'a [RaxBatchItem]) -> Vec<ValidatedItem<'a>> {
             let Some(arch) = RaxArch::from_i32(it.arch) else {
                 return ValidatedItem::Err(RaxStatus::Arch);
             };
+            if !arch.enabled() {
+                return ValidatedItem::Err(RaxStatus::Unsupported);
+            }
+
             // SAFETY: caller contract guarantees `it.bytes[..it.len]` is readable
             // and immutable for the duration of the batch call.
             let bytes = unsafe { slice::from_raw_parts(it.bytes.cast::<u8>(), it.len) };
@@ -263,7 +267,12 @@ pub extern "C" fn rax_analyze_batch(
     })
 }
 
-#[cfg(test)]
+#[cfg(all(
+    test,
+    feature = "guest-x86_64",
+    feature = "guest-arm",
+    feature = "guest-riscv"
+))]
 mod tests {
     use super::*;
     use crate::analyze::{RAX_ANALYSIS_HAS_SMIR, RAX_ANALYSIS_VALID};

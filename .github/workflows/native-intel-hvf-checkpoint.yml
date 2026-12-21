@@ -36,7 +36,7 @@ jobs:
         timeout-minutes: 45
         shell: bash
         run: |
-          cargo +stable test --locked --no-default-features --features hvf,debug \
+          cargo +stable test --locked --no-default-features --features all-guests,all-personalities,hvf,debug \
             --lib --no-run --message-format=json > "$EVIDENCE/cargo.jsonl"
           jq -ser '
             map(select(.reason == "compiler-artifact" and .target.name == "rax"

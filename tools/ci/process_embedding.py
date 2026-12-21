@@ -23,7 +23,10 @@ TARGETS = (
 
 def main():
     for target in TARGETS:
-        command = ["cargo", "test", "--locked", "--no-default-features", *target]
+        command = ["cargo", "test", "--locked", "--no-default-features"]
+        if "-p" not in target:
+            command.extend(["-p", "rax", "--features", "all-guests,all-personalities"])
+        command.extend(target)
         print("+ " + " ".join(command), flush=True)
         try:
             subprocess.run(command, check=True)

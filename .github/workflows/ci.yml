@@ -73,6 +73,10 @@ jobs:
           fi
           python3 -B -m unittest discover -s tools/ci/structure
           python3 -B tools/ci/structure/check.py "$base"
+      - name: Check isolated guest and personality selection
+        run: |
+          python3 -B tools/ci/structure/selection.py
+          cargo check --locked -p rax --lib --no-default-features
       - name: rustfmt --check
         run: cargo fmt --all --check
       - name: clippy (all targets, default features)
@@ -98,20 +102,20 @@ jobs:
           sudo apt-get install -y gdb qemu-system-x86 llvm lld
       - name: RSP and installed-GDB multi-CPU regressions
         run: |
-          cargo test --locked --no-default-features --features x86_64-suite,smir-jit,debug --lib vm::runtime::gdb_smp_tests:: -- --include-ignored --test-threads=1 --nocapture
+          cargo test --locked --no-default-features --features all-guests,all-personalities,x86_64-suite,smir-jit,debug --lib vm::runtime::gdb_smp_tests:: -- --include-ignored --test-threads=1 --nocapture
       - name: Protocol, register banks and publication failures
         run: |
-          cargo test --locked --no-default-features --features x86_64-suite,smir-jit,debug --lib debug::gdb:: -- --test-threads=1
-          cargo test --locked --no-default-features --features x86_64-suite,smir-jit,debug --lib vm::runtime::debugger_control:: -- --test-threads=1
+          cargo test --locked --no-default-features --features all-guests,all-personalities,x86_64-suite,smir-jit,debug --lib debug::gdb:: -- --test-threads=1
+          cargo test --locked --no-default-features --features all-guests,all-personalities,x86_64-suite,smir-jit,debug --lib vm::runtime::debugger_control:: -- --test-threads=1
       - name: Debugger lifetime and current-session checkpoint binding
         run: |
-          cargo test --locked --no-default-features --features x86_64-suite,smir-jit,debug --lib vm::runtime::gdb_lifecycle_tests:: -- --test-threads=1 --nocapture
+          cargo test --locked --no-default-features --features all-guests,all-personalities,x86_64-suite,smir-jit,debug --lib vm::runtime::gdb_lifecycle_tests:: -- --test-threads=1 --nocapture
           cargo test --locked -p rax-isa-x86_64 --no-default-features --features smir-jit,debug --lib cpu::checkpoint:: -- --test-threads=1
       - name: Tracked debugger writes and shared x86 inspection
         run: |
           cargo test --locked -p rax-memory --features debug --lib reservations:: -- --test-threads=1
-          cargo test --locked --no-default-features --features x86_64-suite,smir-jit,debug --lib vm::runtime::checkpoint_tests::debugger_cache_failure_prevents_every_checkpoint_capture_before_publication -- --test-threads=1
-          cargo test --locked --no-default-features --features x86_64-suite,smir-jit,debug --test hvf_guest_translation --test hvf_mmio -- --test-threads=1
+          cargo test --locked --no-default-features --features all-guests,all-personalities,x86_64-suite,smir-jit,debug --lib vm::runtime::checkpoint_tests::debugger_cache_failure_prevents_every_checkpoint_capture_before_publication -- --test-threads=1
+          cargo test --locked --no-default-features --features all-guests,all-personalities,x86_64-suite,smir-jit,debug --test hvf_guest_translation --test hvf_mmio -- --test-threads=1
       - name: Independent two-CPU QEMU memory reference
         run: |
           python3 -B tools/vm/execution/x86_debug_memory_oracle.py \
@@ -133,14 +137,14 @@ jobs:
       fail-fast: false
       matrix:
         include:
-          - { name: linux-x64,   os: ubuntu-24.04,     features: "--no-default-features --features x86_64-suite,smir-jit" }
-          - { name: linux-arm64, os: ubuntu-24.04-arm, features: "--no-default-features --features x86_64-suite,smir-jit" }
-          - { name: macos-intel, os: macos-15-intel,   features: "--no-default-features --features x86_64-suite" } # portable CI selection; targeted Mach-O JIT runs are separate
-          - { name: macos-arm64, os: macos-15,         features: "--no-default-features --features x86_64-suite,smir-jit" }
+          - { name: linux-x64,   os: ubuntu-24.04,     features: "--no-default-features --features all-guests,all-personalities,x86_64-suite,smir-jit" }
+          - { name: linux-arm64, os: ubuntu-24.04-arm, features: "--no-default-features --features all-guests,all-personalities,x86_64-suite,smir-jit" }
+          - { name: macos-intel, os: macos-15-intel,   features: "--no-default-features --features all-guests,all-personalities,x86_64-suite" } # portable CI selection; targeted Mach-O JIT runs are separate
+          - { name: macos-arm64, os: macos-15,         features: "--no-default-features --features all-guests,all-personalities,x86_64-suite,smir-jit" }
           # Windows C API is tested in capi-release.yml; these full-suite lanes
           # remain unvalidated (including host-specific test/assembler code).
-          # - { name: windows-x64,   os: windows-2025,   features: "--no-default-features --features x86_64-suite" }
-          # - { name: windows-arm64, os: windows-11-arm, features: "--no-default-features --features x86_64-suite" }
+          # - { name: windows-x64,   os: windows-2025,   features: "--no-default-features --features all-guests,all-personalities,x86_64-suite" }
+          # - { name: windows-arm64, os: windows-11-arm, features: "--no-default-features --features all-guests,all-personalities,x86_64-suite" }
     steps:
       - uses: actions/checkout@df4cb1c069e1874edd31b4311f1884172cec0e10 # v6
       - uses: ./.github/actions/setup-rust
@@ -172,13 +176,13 @@ jobs:
       fail-fast: false
       matrix:
         include:
-          - { name: linux-x64,   os: ubuntu-24.04,     features: "--no-default-features --features x86_64-suite,smir-jit" }
-          - { name: linux-arm64, os: ubuntu-24.04-arm, features: "--no-default-features --features x86_64-suite,smir-jit" }
-          - { name: macos-intel, os: macos-15-intel,   features: "--no-default-features --features x86_64-suite" } # portable CI selection; targeted Mach-O JIT runs are separate
-          - { name: macos-arm64, os: macos-15,         features: "--no-default-features --features x86_64-suite,smir-jit" }
+          - { name: linux-x64,   os: ubuntu-24.04,     features: "--no-default-features --features all-guests,all-personalities,x86_64-suite,smir-jit" }
+          - { name: linux-arm64, os: ubuntu-24.04-arm, features: "--no-default-features --features all-guests,all-personalities,x86_64-suite,smir-jit" }
+          - { name: macos-intel, os: macos-15-intel,   features: "--no-default-features --features all-guests,all-personalities,x86_64-suite" } # portable CI selection; targeted Mach-O JIT runs are separate
+          - { name: macos-arm64, os: macos-15,         features: "--no-default-features --features all-guests,all-personalities,x86_64-suite,smir-jit" }
           # Windows C API is tested separately in capi-release.yml.
-          # - { name: windows-x64,   os: windows-2025,   features: "--no-default-features --features x86_64-suite" }
-          # - { name: windows-arm64, os: windows-11-arm, features: "--no-default-features --features x86_64-suite" }
+          # - { name: windows-x64,   os: windows-2025,   features: "--no-default-features --features all-guests,all-personalities,x86_64-suite" }
+          # - { name: windows-arm64, os: windows-11-arm, features: "--no-default-features --features all-guests,all-personalities,x86_64-suite" }
     steps:
       - uses: actions/checkout@df4cb1c069e1874edd31b4311f1884172cec0e10 # v6
       - uses: ./.github/actions/setup-rust
@@ -305,9 +309,13 @@ jobs:
       - name: Regression runner failure propagation
         run: python -m unittest discover -s tools/ci
       - name: Windows process CLI and native library selection
-        run: cargo test --locked --no-default-features --test windows_directory_events --test user_windows_cli
+        run: cargo test --locked --no-default-features --features all-guests,all-personalities --test windows_directory_events --test user_windows_cli
       - name: C API semantic regressions
-        run: cargo test --locked -p rax-capi --no-default-features
+        run: cargo test --locked -p rax-capi --no-default-features --features all-guests,all-personalities
+      - name: Check C ABI selection with Linux guests only
+        run: |
+          cargo test --locked -p rax-capi --no-default-features --lib
+          cargo test --locked -p rax-capi --no-default-features --features user-linux --lib
       - name: Installed i386 glibc through the closed C API
         if: matrix.name == 'linux-x64'
         shell: bash
@@ -322,7 +330,7 @@ jobs:
             cc -m32 -x c - -o "$RAX_LINUX_MULTILIB_PROGRAM"
           readlink -f /lib/ld-linux.so.2
           ldd "$RAX_LINUX_MULTILIB_PROGRAM"
-          cargo test --locked -p rax-capi --no-default-features installed_i386_glibc_matches_native_through_closed_c_abi -- --ignored --nocapture
+          cargo test --locked -p rax-capi --no-default-features --features all-guests,all-personalities installed_i386_glibc_matches_native_through_closed_c_abi -- --ignored --nocapture
       - name: Native Windows clock and NLS observations
         if: runner.os == 'Windows'
         run: python tools/ci/windows_installed_probe_v2.py
@@ -516,13 +524,13 @@ jobs:
           python -I -B docs/specifications/windows/native-mapped-filename/check-29698.py
           python -I -B docs/specifications/windows/native-wow64-csr-connect/check-29698.py
           python -I -B docs/specifications/windows/native-nls-build-29698/check.py
-          cargo test --locked --no-default-features --lib csr
-          cargo test --locked --no-default-features --lib nls
-          cargo test --locked --no-default-features --lib mui
+          cargo test --locked --no-default-features --features all-guests,all-personalities --lib csr
+          cargo test --locked --no-default-features --features all-guests,all-personalities --lib nls
+          cargo test --locked --no-default-features --features all-guests,all-personalities --lib mui
           cargo test --locked --no-default-features -p rax-user-windows --lib process::wow64::
           python -m unittest discover -s docs/specifications/windows/native-process-image-information
           cargo test --locked --no-default-features -p rax-user-windows --lib process::sched::tests::services_tests::process_query_tests::
-          cargo test --locked --no-default-features --lib mapped_filename -- --test-threads=1
+          cargo test --locked --no-default-features --features all-guests,all-personalities --lib mapped_filename -- --test-threads=1
       - name: Portable process, console, and supplied-file regressions
         run: python tools/ci/process_embedding.py
       - name: Unix supplied-file and io_uring buffer regressions
@@ -591,7 +599,7 @@ jobs:
             if [ "$architecture" = arm64 ]; then guest_architecture=aarch64; fi
             RAX_DARWIN_INSTALLED_JOB_CONTROL="$executable" \
               RAX_DARWIN_INSTALLED_JOB_CONTROL_ARCH="$guest_architecture" \
-              cargo test --locked --no-default-features --manifest-path capi/Cargo.toml --lib \
+              cargo test --locked --no-default-features --features all-guests,all-personalities --manifest-path capi/Cargo.toml --lib \
                 tests::process::native_runtime::installed_darwin_job_control_matches_native_through_closed_c_abi \
                 -- --ignored --exact --nocapture
           done
@@ -611,11 +619,11 @@ jobs:
             if [ "$architecture" = arm64 ]; then guest_architecture=aarch64; fi
             RAX_DARWIN_PROCESS_TABLE="$executable" \
               RAX_DARWIN_PROCESS_TABLE_ARCH="$guest_architecture" \
-              cargo test --locked --no-default-features --manifest-path capi/Cargo.toml --lib \
+              cargo test --locked --no-default-features --features all-guests,all-personalities --manifest-path capi/Cargo.toml --lib \
                 tests::process::native_runtime::darwin_process_table::installed_darwin_process_table_matches_native_lifecycle \
                 -- --ignored --exact --nocapture
           done
-          cargo test --locked --no-default-features --manifest-path capi/Cargo.toml --lib \
+          cargo test --locked --no-default-features --features all-guests,all-personalities --manifest-path capi/Cargo.toml --lib \
             tests::process::native_runtime::darwin_process_table::installed_darwin_ps_ \
             -- --test-threads=1 --nocapture
       - name: Compare an installed Darwin bundled XPC service through the closed C API
@@ -625,7 +633,7 @@ jobs:
           tests/fixtures/user/darwin/build-closed-xpc-service.sh "$scratch"
           export TMPDIR="$scratch/tmp" TMP="$scratch/tmp" TEMP="$scratch/tmp"
           RAX_DARWIN_XPC_CONTROL="$scratch/GuestEcho.app" \
-            cargo test --locked --no-default-features --manifest-path capi/Cargo.toml --lib \
+            cargo test --locked --no-default-features --features all-guests,all-personalities --manifest-path capi/Cargo.toml --lib \
               tests::process::native_runtime::installed_darwin_application_activates_bundled_xpc_service_through_closed_c_abi \
               -- --ignored --exact --nocapture
       - name: Compare Darwin POSIX shared memory through the closed C API
@@ -642,7 +650,7 @@ jobs:
             if [ "$architecture" = arm64 ]; then guest_architecture=aarch64; fi
             RAX_DARWIN_INSTALLED_POSIX_SHM="$executable" \
               RAX_POSIX_INSTALLED_DIRECTORY_CONTROL_ARCH="$guest_architecture" \
-              cargo test --locked --no-default-features --manifest-path capi/Cargo.toml --lib \
+              cargo test --locked --no-default-features --features all-guests,all-personalities --manifest-path capi/Cargo.toml --lib \
                 tests::process::native_runtime::installed_darwin_posix_shared_memory_matches_native_through_closed_c_abi \
                 -- --ignored --exact --nocapture
           done
@@ -660,11 +668,11 @@ jobs:
             if [ "$architecture" = arm64 ]; then guest_architecture=aarch64; fi
             RAX_DARWIN_INSTALLED_OPEN_BENEATH="$executable" \
               RAX_POSIX_INSTALLED_DIRECTORY_CONTROL_ARCH="$guest_architecture" \
-              cargo test --locked --no-default-features --manifest-path capi/Cargo.toml --lib \
+              cargo test --locked --no-default-features --features all-guests,all-personalities --manifest-path capi/Cargo.toml --lib \
                 tests::process::native_runtime::installed_darwin_open_beneath_matches_native_through_closed_c_abi \
                 -- --ignored --exact --nocapture
             RAX_POSIX_INSTALLED_DIRECTORY_CONTROL_ARCH="$guest_architecture" \
-              cargo test --locked --no-default-features --manifest-path capi/Cargo.toml --lib \
+              cargo test --locked --no-default-features --features all-guests,all-personalities --manifest-path capi/Cargo.toml --lib \
                 tests::process::native_runtime::installed_darwin_rsync_copies_workspace_through_closed_c_abi \
                 -- --ignored --exact --nocapture
           done
@@ -682,7 +690,7 @@ jobs:
             if [ "$architecture" = arm64 ]; then guest_architecture=aarch64; fi
             RAX_DARWIN_INSTALLED_PRIORITY="$executable" \
               RAX_POSIX_INSTALLED_DIRECTORY_CONTROL_ARCH="$guest_architecture" \
-              cargo test --locked --no-default-features --manifest-path capi/Cargo.toml --lib \
+              cargo test --locked --no-default-features --features all-guests,all-personalities --manifest-path capi/Cargo.toml --lib \
                 tests::process::native_runtime::installed_darwin_priority_matches_native_through_closed_c_abi \
                 -- --ignored --exact --nocapture
           done
@@ -700,7 +708,7 @@ jobs:
             if [ "$architecture" = arm64 ]; then guest_architecture=aarch64; fi
             RAX_DARWIN_INSTALLED_SOCKETPAIR="$executable" \
               RAX_POSIX_INSTALLED_DIRECTORY_CONTROL_ARCH="$guest_architecture" \
-              cargo test --locked --no-default-features --manifest-path capi/Cargo.toml --lib \
+              cargo test --locked --no-default-features --features all-guests,all-personalities --manifest-path capi/Cargo.toml --lib \
                 tests::process::native_runtime::installed_darwin_socketpair_matches_native_through_closed_c_abi \
                 -- --ignored --exact --nocapture
           done
@@ -718,7 +726,7 @@ jobs:
             if [ "$architecture" = arm64 ]; then guest_architecture=aarch64; fi
             RAX_DARWIN_INSTALLED_POSIX_SEMAPHORE="$executable" \
               RAX_POSIX_INSTALLED_DIRECTORY_CONTROL_ARCH="$guest_architecture" \
-              cargo test --locked --no-default-features --manifest-path capi/Cargo.toml --lib \
+              cargo test --locked --no-default-features --features all-guests,all-personalities --manifest-path capi/Cargo.toml --lib \
                 tests::process::native_runtime::installed_darwin_posix_semaphores_match_native_through_closed_c_abi \
                 -- --ignored --exact --nocapture
           done
@@ -736,7 +744,7 @@ jobs:
             if [ "$architecture" = arm64 ]; then guest_architecture=aarch64; fi
             RAX_DARWIN_INSTALLED_SYSV_MESSAGES="$executable" \
               RAX_POSIX_INSTALLED_DIRECTORY_CONTROL_ARCH="$guest_architecture" \
-              cargo test --locked --no-default-features --manifest-path capi/Cargo.toml --lib \
+              cargo test --locked --no-default-features --features all-guests,all-personalities --manifest-path capi/Cargo.toml --lib \
                 tests::process::native_runtime::installed_darwin_sysv_messages_match_native_through_closed_c_abi \
                 -- --ignored --exact --nocapture
           done
@@ -754,7 +762,7 @@ jobs:
             if [ "$architecture" = arm64 ]; then guest_architecture=aarch64; fi
             RAX_DARWIN_INSTALLED_SYSV_SHM="$executable" \
               RAX_POSIX_INSTALLED_DIRECTORY_CONTROL_ARCH="$guest_architecture" \
-              cargo test --locked --no-default-features --manifest-path capi/Cargo.toml --lib \
+              cargo test --locked --no-default-features --features all-guests,all-personalities --manifest-path capi/Cargo.toml --lib \
                 tests::process::native_runtime::installed_darwin_sysv_shm_matches_native_through_closed_c_abi \
                 -- --ignored --exact --nocapture
           done
@@ -772,7 +780,7 @@ jobs:
             if [ "$architecture" = arm64 ]; then guest_architecture=aarch64; fi
             RAX_DARWIN_INSTALLED_SYSV_SEM="$executable" \
               RAX_POSIX_INSTALLED_DIRECTORY_CONTROL_ARCH="$guest_architecture" \
-              cargo test --locked --no-default-features --manifest-path capi/Cargo.toml --lib \
+              cargo test --locked --no-default-features --features all-guests,all-personalities --manifest-path capi/Cargo.toml --lib \
                 tests::process::native_runtime::installed_darwin_sysv_sem_match_native_through_closed_c_abi \
                 -- --ignored --exact --nocapture
           done
@@ -790,7 +798,7 @@ jobs:
             if [ "$architecture" = arm64 ]; then guest_architecture=aarch64; fi
             RAX_DARWIN_INSTALLED_IPCS="$executable" \
               RAX_POSIX_INSTALLED_DIRECTORY_CONTROL_ARCH="$guest_architecture" \
-              cargo test --locked --no-default-features --manifest-path capi/Cargo.toml --lib \
+              cargo test --locked --no-default-features --features all-guests,all-personalities --manifest-path capi/Cargo.toml --lib \
                 tests::process::native_runtime::installed_darwin_ipcs_matches_native_through_closed_c_abi \
                 -- --ignored --exact --nocapture
           done
@@ -809,7 +817,7 @@ jobs:
             if [ "$architecture" = arm64 ]; then guest_architecture=aarch64; fi
             RAX_DARWIN_INSTALLED_GETGROUPS="$executable" \
               RAX_POSIX_INSTALLED_DIRECTORY_CONTROL_ARCH="$guest_architecture" \
-              cargo test --locked --no-default-features --manifest-path capi/Cargo.toml --lib \
+              cargo test --locked --no-default-features --features all-guests,all-personalities --manifest-path capi/Cargo.toml --lib \
                 tests::process::native_runtime::installed_darwin_getgroups_matches_native_through_closed_c_abi \
                 -- --ignored --exact --nocapture
           done
@@ -827,7 +835,7 @@ jobs:
             if [ "$architecture" = arm64 ]; then guest_architecture=aarch64; fi
             RAX_DARWIN_INSTALLED_RUSAGE="$executable" \
               RAX_POSIX_INSTALLED_DIRECTORY_CONTROL_ARCH="$guest_architecture" \
-              cargo test --locked --no-default-features --manifest-path capi/Cargo.toml --lib \
+              cargo test --locked --no-default-features --features all-guests,all-personalities --manifest-path capi/Cargo.toml --lib \
                 tests::process::native_runtime::installed_darwin_rusage_matches_native_through_closed_c_abi \
                 -- --ignored --exact --nocapture
           done
@@ -855,7 +863,7 @@ jobs:
             if [ "$architecture" = arm64 ]; then guest_architecture=aarch64; fi
             RAX_DARWIN_INSTALLED_RPATH="$executable" \
               RAX_POSIX_INSTALLED_DIRECTORY_CONTROL_ARCH="$guest_architecture" \
-              cargo test --locked --no-default-features --manifest-path capi/Cargo.toml --lib \
+              cargo test --locked --no-default-features --features all-guests,all-personalities --manifest-path capi/Cargo.toml --lib \
                 tests::process::native_runtime::installed_darwin_rpath_dependency_matches_native_through_closed_c_abi \
                 -- --ignored --exact --nocapture
           done
@@ -870,12 +878,12 @@ jobs:
               tests/fixtures/user/darwin/src/closed_path_attributes.c -o "$scratch/$architecture"
           done
           RAX_DARWIN_PATH_ATTRIBUTE_FIXTURES="$scratch" \
-            cargo test --locked --no-default-features --manifest-path capi/Cargo.toml --lib \
+            cargo test --locked --no-default-features --features all-guests,all-personalities --manifest-path capi/Cargo.toml --lib \
               tests::process::native_runtime::darwin_path_attributes::installed_darwin_path_attributes_match_native \
               -- --ignored --exact --nocapture
       - name: Compare installed Darwin sandbox profile files through the closed C API
         run: |
-          cargo test --locked --no-default-features --manifest-path capi/Cargo.toml --lib \
+          cargo test --locked --no-default-features --features all-guests,all-personalities --manifest-path capi/Cargo.toml --lib \
             tests::process::native_runtime::installed_darwin_sandbox_profiles_match_native_through_closed_c_abi \
             -- --exact --nocapture
       - name: cargo test (user_darwin, native oracle required)
@@ -886,7 +894,7 @@ jobs:
           # deadlines. Optimize the emulated execution for this step only.
           CARGO_PROFILE_TEST_OPT_LEVEL: "2"
         run: |
-          cargo test --locked --no-default-features --features x86_64-suite,smir-jit \
+          cargo test --locked --no-default-features --features all-guests,all-personalities,x86_64-suite,smir-jit \
             --test user_darwin \
             -- --include-ignored --test-threads=1 --nocapture
 

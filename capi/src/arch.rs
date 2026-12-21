@@ -34,6 +34,15 @@ impl RaxArch {
         })
     }
 
+    pub(crate) const fn enabled(self) -> bool {
+        match self {
+            Self::X86 => cfg!(feature = "guest-x86_64"),
+            Self::Arm | Self::Arm64 | Self::CortexM => cfg!(feature = "guest-arm"),
+            Self::Riscv64 => cfg!(feature = "guest-riscv"),
+            Self::Hexagon => cfg!(feature = "guest-hexagon"),
+        }
+    }
+
     pub fn to_kind(self) -> ArchKind {
         match self {
             RaxArch::X86 => ArchKind::X86_64,

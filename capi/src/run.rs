@@ -883,7 +883,7 @@ pub extern "C" fn rax_can_interrupt(engine: *const Engine) -> c_int {
     })
 }
 
-#[cfg(test)]
+#[cfg(all(test, feature = "guest-x86_64"))]
 mod multithreading_tests {
     use super::*;
     use crate::arch::{RAX_MODE_64, RaxArch};

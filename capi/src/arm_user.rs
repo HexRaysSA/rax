@@ -449,6 +449,6 @@ impl VCpu for ArmUserVcpu {
     }
 }
 
-#[cfg(test)]
+#[cfg(all(test, feature = "guest-arm"))]
 #[path = "arm_user/fp_trap_tests.rs"]
 mod fp_trap_tests;

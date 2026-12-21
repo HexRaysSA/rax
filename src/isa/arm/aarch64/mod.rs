@@ -2,5 +2,5 @@
 
 pub use rax_isa_arm::aarch64::*;
 
-#[cfg(test)]
+#[cfg(all(test, feature = "user-linux"))]
 mod el0_id;

@@ -76,7 +76,7 @@ typedef enum rax_status {
     RAX_ERR_IO          = 13, /* host I/O error */
     RAX_ERR_FORMAT      = 14, /* malformed/incompatible serialized data */
     RAX_ERR_HOOK        = 15, /* hook registration error */
-    RAX_ERR_UNSUPPORTED = 16, /* not supported by this build/arch */
+    RAX_ERR_UNSUPPORTED = 16, /* Includes guest or OS excluded at build time. */
     RAX_ERR_INTERNAL    = 17  /* internal error (recovered panic) */
 } rax_status;
 

@@ -226,6 +226,9 @@ fn open_internal(
     flags: u32,
 ) -> Result<Box<Engine>, RaxStatus> {
     let mode = arch::normalize_mode(arch, mode).ok_or(RaxStatus::Mode)?;
+    if !arch.enabled() {
+        return Err(RaxStatus::Unsupported);
+    }
 
     if mem_size == 0 {
         return Err(RaxStatus::Arg);

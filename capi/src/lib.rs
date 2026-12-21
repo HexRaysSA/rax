@@ -63,6 +63,9 @@ mod vm;
 mod x87;
 
 #[cfg(test)]
+mod selectors;
+// The end-to-end suite exercises every architecture and process personality.
+#[cfg(all(test, feature = "all-guests", feature = "all-personalities"))]
 mod tests;
 
 pub use arm32_profile::*;

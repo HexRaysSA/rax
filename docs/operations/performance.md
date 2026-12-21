@@ -40,14 +40,14 @@ Without those conditions, the figures are anecdotes—not stable project propert
 ### Portable baseline
 
 ```sh
-cargo build --release --no-default-features
+cargo build --release --no-default-features --features all-guests,all-personalities
 ```
 
 ### Native-host interpreter/JIT build
 
 ```sh
 RUSTFLAGS='-C target-cpu=native' \
-    cargo build --release --no-default-features --features smir-jit
+    cargo build --release --no-default-features --features all-guests,all-personalities,smir-jit
 ```
 
 ### Repository x86 baseline

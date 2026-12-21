@@ -88,7 +88,7 @@ jobs:
             test_threads = 2
           }
           $receipt | ConvertTo-Json | Set-Content -LiteralPath $receiptPath -Encoding utf8
-          cargo test --locked --no-default-features --features x86_64-suite -p rax --lib -- --test-threads=2 2>&1 |
+          cargo test --locked --no-default-features --features all-guests,all-personalities,x86_64-suite -p rax --lib -- --test-threads=2 2>&1 |
             Tee-Object -FilePath (Join-Path $outputRoot 'library.log')
           $libraryExit = $LASTEXITCODE
           $log = [IO.File]::ReadAllText((Join-Path $outputRoot 'library.log'))

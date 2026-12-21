@@ -262,6 +262,21 @@ pub(super) fn config(bytes: &[u8]) -> Result<Config> {
             pairs.push((key.clone(), value.to_owned()));
         }
     }
+
+    // Validate the request before reporting an unavailable personality.
+    let enabled = match personality.as_str() {
+        "linux" => cfg!(feature = "user-linux"),
+        "darwin" => cfg!(feature = "user-darwin"),
+        "windows" => cfg!(feature = "user-windows"),
+        _ => false,
+    };
+    if !enabled {
+        return Err(Failure(
+            RaxStatus::Unsupported,
+            format!("{personality} process support is disabled in this build"),
+        ));
+    }
+
     if personality != "windows" {
         let mut argv = vec![guest_path.as_bytes().to_vec()];
         argv.extend(arguments.into_iter().map(String::into_bytes));
@@ -338,6 +353,7 @@ pub(super) fn config(bytes: &[u8]) -> Result<Config> {
 mod tests {
     use super::*;
 
+    #[cfg(feature = "user-windows")]
     #[test]
     fn windows_command_line_is_verbatim_and_bounded() {
         let read = |value| {
@@ -370,6 +386,7 @@ mod tests {
         }
     }
 
+    #[cfg(feature = "all-personalities")]
     #[test]
     fn threading_mode_and_cpus_are_parsed_and_validated_for_all_personalities() {
         use rax_engine::user::sched::UserThreadingMode;

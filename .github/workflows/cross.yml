@@ -3,7 +3,7 @@
 # portable (no accidental host-arch assumptions) far beyond what we can run
 # natively.
 #
-# Build-only with `--no-default-features`: the `kvm` backend is Linux/x86-only and
+# Build-only with `--no-default-features --features all-guests,all-personalities`: the `kvm` backend is Linux/x86-only and
 # `smir-jit` only has host backends for x86-64 and aarch64, so the pure
 # interpreter core is what must compile everywhere. The `zstd` C dependency is
 # built by `cross`'s per-target toolchain images, so no manual gcc setup is
@@ -65,7 +65,7 @@ jobs:
         with:
           tool: cross
       - name: cross build (core, no default features)
-        run: cross build --locked --target ${{ matrix.target }} --no-default-features
+        run: cross build --locked --target ${{ matrix.target }} --no-default-features --features all-guests,all-personalities
 
   # 64-bit Tier-3 targets that build via nightly + -Z build-std. Informational —
   # failures do not gate. (32-bit mips/powerpc and loongarch are commented out
@@ -102,11 +102,11 @@ jobs:
           # cross picks this up to compile std for tier-3 targets that ship none.
           CROSS_BUILD_STD: "true"
         run: |
-          if cross +nightly build --locked --target ${{ matrix.target }} --no-default-features \
+          if cross +nightly build --locked --target ${{ matrix.target }} --no-default-features --features all-guests,all-personalities \
             -Z build-std=std,panic_abort; then
             exit 0
           fi
-          if cross +nightly build --locked --target ${{ matrix.target }} --no-default-features; then
+          if cross +nightly build --locked --target ${{ matrix.target }} --no-default-features --features all-guests,all-personalities; then
             exit 0
           fi
           echo "::warning title=Experimental cross-build unavailable::${{ matrix.target }} failed both the build-std and prebuilt-std probes"
@@ -146,4 +146,4 @@ jobs:
           # the clang builtin headers and its wasm-shim, so drop the libc
           # include directories. cc reads this variable for that target alone.
           CFLAGS_wasm32_wasip2: -nostdlibinc
-        run: cargo build --locked --target ${{ matrix.target }} --no-default-features
+        run: cargo build --locked --target ${{ matrix.target }} --no-default-features --features all-guests,all-personalities

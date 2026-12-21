@@ -167,7 +167,7 @@ exact set of open defects.
 2. Run `./record-expected.sh` on a host with Docker able to run all three
    architectures and with network access (for `qemu-x86_64`), and review
    the diff under `expected/` and `expected/ORACLE`.
-3. Run `cargo test --no-default-features --features x86_64-suite,smir-jit
+3. Run `cargo test --no-default-features --features all-guests,all-personalities,x86_64-suite,smir-jit
    --test user_linux programs`. Each execution mode runs the programs in
    parallel; the five modes take about 30 s with a debug build on a 16-core
    Apple M-series host.

@@ -948,9 +948,9 @@ fn asan_partitions_only_the_library_and_preserves_core_integrations() {
         "harness=(--include-ignored --test-threads=1)",
         r#"if [[ "$PARTITION" == address-windows-process ]]; then"#,
         r#""${asan[@]}" -p rax-user-windows --lib -- "${harness[@]}""#,
-        r#""${asan[@]}" --workspace --exclude rax-user-windows --exclude rax-capi --features x86_64-suite --lib -- "${harness[@]}""#,
+        r#""${asan[@]}" --workspace --exclude rax-user-windows --exclude rax-capi --features all-guests,all-personalities,x86_64-suite --lib -- "${harness[@]}""#,
         r#"CORE_INTEGRATIONS: "--test x86_64 --test asm_instructions --test arm""#,
-        r#""${asan[@]}" -p rax --features x86_64-suite "${integrations[@]}" -- "${harness[@]}""#,
+        r#""${asan[@]}" -p rax --features all-guests,all-personalities,x86_64-suite "${integrations[@]}" -- "${harness[@]}""#,
         r#"--lib "${integrations[@]}" -- --include-ignored --test-threads=1"#,
     ] {
         assert!(workflow.contains(marker), "missing {marker}");

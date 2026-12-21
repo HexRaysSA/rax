@@ -137,7 +137,7 @@ def main():
                 triple = "x86_64-apple-darwin"
                 messages = run("library", ["cargo", "+stable", "build", "--locked",
                                            "--no-default-features", "--features",
-                                           "x86_64-suite,smir-jit,hvf,debug", "--target", triple,
+                                           "all-guests,all-personalities,x86_64-suite,smir-jit,hvf,debug", "--target", triple,
                                            "--lib", "--message-format=json"], timeout=1800)
                 with messages.open() as entries:
                     artifacts, dependency_dirs = prepared.cargo_libraries(entries)

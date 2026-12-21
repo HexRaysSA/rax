@@ -308,6 +308,10 @@ for verification.
 | User mode | Shared image, memory and CPU adapters support independent Linux, Darwin and Windows packages. |
 | Root facade | Compose packages, expose stable imports and host the CLI. Dependencies point from the facade into the engine. |
 
+For [selective builds](../reference/build-features.md), select the root
+library with `-p rax --lib`. The workspace default members deliberately
+include every engine for development and testing.
+
 Add extracted engine packages to both workspace membership and default
 membership. Keep shared dependency versions in the root manifest and choose
 optional capabilities at their consuming packages. Check isolated builds with

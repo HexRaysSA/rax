@@ -1807,7 +1807,7 @@ host-signal forwarding, and `kill(-1, sig)` signals only this process.
 
 ## Evidence
 
-`cargo test --no-default-features --features x86_64-suite,smir-jit --test user_darwin`
+`cargo test --no-default-features --features all-guests,all-personalities,x86_64-suite,smir-jit --test user_darwin`
 
 - `fixtures`: the C programs in `tests/fixtures/user/darwin/src` are built
   for arm64 and x86_64 and must produce the standard output and exit status

@@ -3,7 +3,7 @@
 
 pub use rax_isa_ebpf::memory::smir as memory;
 
-pub use crate::backend::emulator::ebpf::EbpfVcpu;
+pub use rax_backend_emulator::ebpf::EbpfVcpu;
 pub use rax_isa_ebpf::{EbpfCallFrame, EbpfConfig, EbpfCpu, EbpfExit, EbpfRegisters, EbpfTrap};
 pub use rax_model_ebpf::{decode, disasm, platform, verifier};
 
@@ -28,8 +28,8 @@ pub use verifier::{SbpfVerifierError, verify_sbpf};
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::smir::ir::memory::FlatMemory;
-    use crate::smir::ir::types::Endian;
+    use rax_smir::ir::memory::FlatMemory;
+    use rax_smir::ir::types::Endian;
 
     fn encode_basic(opc: u8, dst: u8, src: u8, off: i16, imm: i32, endian: Endian) -> [u8; 8] {
         let regs = match endian {
@@ -194,7 +194,8 @@ mod tests {
 
     #[test]
     fn vcpu_adapter_steps_exits_resumes_traps_and_round_trips_state() {
-        use crate::vm::vcpu::{CpuState, VCpu, VcpuExit};
+        use rax_contracts::{VCpu, VcpuExit};
+        use rax_state::snapshot::CpuState;
         use std::sync::Arc;
         use vm_memory::{Bytes, GuestAddress, GuestMemoryMmap};
 

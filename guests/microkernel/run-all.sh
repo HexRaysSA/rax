@@ -21,7 +21,7 @@ run_to() { if [ -n "$TIMEOUT" ]; then "$TIMEOUT" 300 "$@"; else "$@"; fi; }
 RAX_BIN="${RAX_BIN:-}"
 if [ -z "$RAX_BIN" ]; then
     echo "[run-all] building rax (emulator backend)…" >&2
-    cargo build --no-default-features --bin rax >&2
+    cargo build --no-default-features --features all-guests,all-personalities --bin rax >&2
     RAX_BIN="$ROOT/target/debug/rax"
 fi
 

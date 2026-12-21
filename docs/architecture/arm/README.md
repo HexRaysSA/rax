@@ -153,7 +153,7 @@ RAX behavior and do not establish independent architectural correctness.
 Assumption PA1: the corpus configuration and generation-time characterization
 must expose the same features. The previous default-only helper violated this
 for the three generated `LDRAA` cases `0xf8200400` and `0xf8201400` after the
-production feature gate was added. Probe: run `cargo test --no-default-features
+production feature gate was added. Probe: run `cargo test --no-default-features --features all-guests,all-personalities
 --test arm` and the ASL parser's `pointer_authenticated_load_allocation_survives_oracle_reset`
 test. A generated allocation mismatch falsifies this assumption. Status: confirmed
 by the full 46,850-test ARM corpus and repeated oracle-reset test on macOS. The helper is
@@ -264,7 +264,7 @@ The named milestone is booting real firmware components into early iOS/XNU/IOKit
 A Linux AArch64 `Image` can be recognized from its header. ELF inputs can be recognized from `e_machine`. The maintained bundled example is:
 
 ```sh
-cargo build --release --no-default-features
+cargo build --release --no-default-features --features all-guests,all-personalities
 
 ./target/release/rax \
     --arch aarch64 \
@@ -280,7 +280,7 @@ The architecture can be omitted when detection succeeds, but explicit `--arch aa
 On Apple Silicon:
 
 ```sh
-cargo build --release --no-default-features --features hvf
+cargo build --release --no-default-features --features all-guests,all-personalities,hvf
 codesign -s - -f --entitlements tools/build/macos/rax.entitlements target/release/rax
 
 ./target/release/rax \

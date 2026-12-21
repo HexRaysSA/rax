@@ -24,7 +24,7 @@ This is an important interface boundary. Broader prose in the old root README de
 ## Launching a bare-metal ELF
 
 ```sh
-cargo build --release --no-default-features
+cargo build --release --no-default-features --features all-guests,all-personalities
 
 ./target/release/rax \
     --arch hexagon \
@@ -70,7 +70,7 @@ Linux 6.12 kernel and BusyBox shell for each public ISA. To run V68, use
 
 ```sh
 python3 tools/generators/hexagon/comet/build.py --isa v68
-cargo run --locked --release --no-default-features --bin rax -- \
+cargo run --locked --release --no-default-features --features all-guests,all-personalities --bin rax -- \
     --hexagon-board comet --hexagon-isa v68 \
     --kernel target/hexagon-comet/v68/boot.bin
 ```
@@ -1183,13 +1183,13 @@ tools/differential/isa/hexagon/build_qcom.sh target/hexagon-upstream upstream
 export RAX_HEXAGON_UPSTREAM_SYSTEM="$PWD/target/hexagon-upstream/build/qemu-system-hexagon"
 export RAX_HEXAGON_QCOM_QEMU="$PWD/target/hexagon-qcom/build/qemu-hexagon"
 export RAX_HEXAGON_QCOM_SYSTEM="$PWD/target/hexagon-qcom/build/qemu-system-hexagon"
-RAX_HEXAGON_REQUIRE_ORACLE=1 cargo test --locked --no-default-features \
+RAX_HEXAGON_REQUIRE_ORACLE=1 cargo test --locked --no-default-features --features all-guests,all-personalities \
   --features smir-jit --test hexagon_cf_diff monitor:: -- --nocapture
 python3 tools/generators/hexagon/gen_iset.py --verify-hvx-float \
   target/hexagon-qcom/source/target/hexagon/imported/mmvec/encode_ext.def \
   --out target/hvx-opcodes.rs
 cmp crates/isa/hexagon/model/src/generated/opcodes.rs target/hvx-opcodes.rs
-RAX_HEXAGON_REQUIRE_ORACLE=1 cargo test --locked --no-default-features \
+RAX_HEXAGON_REQUIRE_ORACLE=1 cargo test --locked --no-default-features --features all-guests,all-personalities \
   --features smir-jit --test hexagon_hvx_diff hvx_float:: -- --nocapture
 ```
 
@@ -1527,7 +1527,7 @@ enabled. It uses the checked-in LLVM revision inventories in
 [`hvx_versions.txt`](../../../tools/generators/hexagon/hvx_versions.txt).
 
 ```sh
-cargo test --locked --no-default-features --features smir-jit --lib \
+cargo test --locked --no-default-features --features all-guests,all-personalities,smir-jit --lib \
   admission_matches_every_public_revision -- --nocapture
 ```
 

@@ -38,7 +38,7 @@ supports Windows; `capi-release.yml` builds and runs the interpreter C API on
 Windows MSVC. Windows x86-64 also builds with `smir-jit`, but executable
 memory is Unix-only (`ExecMem` reports `Unsupported`), so every native region
 falls back to interpretation, and the host-JIT tests assume a Unix host. The
-Windows lanes therefore use `--no-default-features`, and the broader ISA/JIT
+Windows lanes therefore use `--no-default-features --features all-guests,all-personalities`, and the broader ISA/JIT
 core matrix below remains Linux/macOS only.
 
 The patched memory dependency also has a wasm backend, the one 32-bit host it
@@ -137,8 +137,8 @@ The native replay drivers under `tools/ci/windows_*.py` select `-p rax-user-wind
 Both workflows select `user_windows` alongside `user_linux`: `ci.yml` in
 the serial core slice and `full-suite.yml` in the serial unit shard. Existing
 feature selections are unchanged: Linux and Apple Silicon use
-`--no-default-features --features x86_64-suite,smir-jit`; Intel macOS uses
-`--no-default-features --features x86_64-suite`. The
+`--no-default-features --features all-guests,all-personalities,x86_64-suite,smir-jit`; Intel macOS uses
+`--no-default-features --features all-guests,all-personalities,x86_64-suite`. The
 registered runner executes checked-in freestanding x86, x64, and ARM64 PE
 fixtures under the Windows personality on the declared Linux/macOS hosts;
 no Windows SDK, CRT, or native Windows runner is required. It checks startup,
