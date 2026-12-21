@@ -93,6 +93,8 @@ def main():
     out.mkdir(parents=True, exist_ok=True)
     names = [
         'src/vm/snapshot.rs',
+        'crates/contracts/src/backend_context.rs',
+        'crates/state/src/x86_64/emulator.rs',
         'src/vm/snapshot/clock.rs',
         'src/vm/snapshot/bundle.rs',
         'src/vm/snapshot/codec.rs',

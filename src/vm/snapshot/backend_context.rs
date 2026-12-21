@@ -1,53 +1,12 @@
 //! Ordered opaque contexts owned and validated by the producing CPU backend.
 
 use crate::error::{Error, Result};
+use rax_contracts::backend_context::{BackendContext, HVF_AARCH64_CONTEXT, HVF_INTEL_CONTEXT};
 use std::io::Read;
 
 const TAG: &[u8; 8] = b"RAXBCK01";
 const MAX_RECORD: u64 = 16 * 1024 * 1024;
 pub(super) const MAX_SECTION: u64 = 1024 * 1024 * 1024;
-
-/// Standalone AArch32 interpreter, versioned by its inner context tag.
-pub const AARCH32_CONTEXT: u32 = 1;
-/// ARM1176 interpreter and its S3C64xx platform, versioned by its inner tag.
-pub const S3C64XX_CONTEXT: u32 = 2;
-/// RISC-V interpreter and ordered adapter events, versioned by its inner tag.
-pub const RISCV_CONTEXT: u32 = 3;
-/// Software x86 CPU/MMU/user context, versioned by its inner tag.
-pub const X86_64_CONTEXT: u32 = 4;
-/// Software AArch64 core, memory observations and pending adapter execution.
-pub const AARCH64_CONTEXT: u32 = 5;
-/// Native ARM64 HVF CPU and shared VM producer, with distinct inner tags.
-pub const HVF_AARCH64_CONTEXT: u32 = 6;
-/// Native Intel HVF CPU and shared VM producer, with distinct inner tags.
-pub const HVF_INTEL_CONTEXT: u32 = 7;
-/// Software Cortex-M core, internal controllers and adapter execution state.
-pub const CORTEX_M_CONTEXT: u32 = 8;
-/// Hexagon software packet engine and its represented in-flight transaction.
-pub const HEXAGON_CONTEXT: u32 = 9;
-/// GSC RV32 hart and its represented platform/runtime state, with resource bindings.
-pub const GSC_CONTEXT: u32 = 10;
-/// S5L8900 ARM1176 core and complete represented platform, with resource bindings.
-pub const S5L8900_CONTEXT: u32 = 11;
-/// Managed Linux KVM CPU and shared VM records.
-pub const KVM_X86_64_CONTEXT: u32 = 12;
-/// ARM926EJ-S RealView Versatile/PB (`versatilepb`) core and complete board peripherals.
-pub const VERSATILEPB_CONTEXT: u32 = 13;
-/// ARM926EJ-S Integrator/CP (`integratorcp`) core and complete board peripherals.
-pub const INTEGRATORCP_CONTEXT: u32 = 14;
-/// An injected ARM926 platform, identified by its inner producer and version.
-pub const ARM926_PLATFORM_CONTEXT: u32 = 15;
-
-pub(crate) const KVM_CPU_TAG: &[u8; 8] = b"RAXKCPU1";
-pub(crate) const KVM_VM_TAG: &[u8; 8] = b"RAXKVM01";
-
-/// An opaque, bounded backend-owned record. Its kind identifies its producer;
-/// an architectural register projection cannot substitute for this payload.
-#[derive(Clone, Debug, PartialEq, Eq)]
-pub struct BackendContext {
-    pub kind: u32,
-    pub data: Vec<u8>,
-}
 
 #[derive(Clone, Debug)]
 pub struct BackendContexts {
@@ -57,6 +16,7 @@ pub struct BackendContexts {
 fn invalid(message: impl std::fmt::Display) -> Error {
     Error::Emulator(format!("backend checkpoint contexts: {message}"))
 }
+
 fn record_limit(kind: u32) -> u64 {
     if kind == HVF_INTEL_CONTEXT {
         crate::backend::intel_hvf_context::MAX_CPU_CONTEXT
@@ -194,6 +154,7 @@ impl BackendContexts {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use rax_contracts::backend_context::AARCH32_CONTEXT;
 
     fn fixture() -> BackendContexts {
         BackendContexts::capture(

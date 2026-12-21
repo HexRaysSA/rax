@@ -1,5 +1,6 @@
 //! Execution contracts shared by guest CPUs, backends and the VM.
 
+pub mod backend_context;
 mod checkpoint_io;
 mod debugger;
 pub mod exit;

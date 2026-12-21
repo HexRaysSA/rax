@@ -6,6 +6,8 @@ members explicitly. The root package owns the CLI and most of the engine.
 the wire codec, synchronization, host time and guest clocks.
 [`rax-state`](../../crates/state/src/lib.rs) depends only on Serde and owns
 register files for all five guest families and the [CPU snapshot](../../crates/state/src/snapshot.rs).
+The [software CPU records](../../crates/state/src/x86_64/emulator.rs) include
+x87 state, deferred flags and the x86-64 reset values used by the MSR model.
 Its Arm modules share system register encodings and feature identification
 between the AArch32 and AArch64 views. The AArch64 snapshot includes the
 system register bank and pointer authentication configuration.
@@ -18,6 +20,9 @@ the PC RAM ranges on either side of the device window.
 
 [`rax-contracts`](../../crates/contracts/src/lib.rs) defines vCPU exits,
 memory access records, power requests and checkpoint I/O replies. Its
+[backend records](../../crates/contracts/src/backend_context.rs) pair an opaque
+payload with a stable producer identifier. The VM validates context counts,
+lengths and the ordering of records when it reads or writes a checkpoint. The
 [retirement loop](../../crates/contracts/src/retirement.rs) takes a step
 function and a counter reader, so it can publish completed work to the guest
 clock without depending on a backend. The root `VCpu` adapter checks stepping

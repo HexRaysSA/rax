@@ -31,22 +31,7 @@ const EFER_NXE: u64 = 1 << 11;
 const EFER_WRITABLE: u64 = EFER_SCE | EFER_LME | EFER_NXE;
 const EFER_DEFINED: u64 = EFER_WRITABLE | EFER_LMA;
 
-// The deterministic Intel family-6 profile has no architectural PMU, BTS, or
-// PEBS state, so the two corresponding IA32_MISC_ENABLE availability bits are
-// read-only one. MONITOR/MWAIT and fast strings are implemented and enabled at
-// reset. The register remains fixed until each writable bit is wired to its
-// owning execution and CPUID behavior; accepting inert writes would expose a
-// dishonest model-specific profile.
-const MISC_ENABLE_FAST_STRING: u64 = 1 << 0;
-const MISC_ENABLE_BTS_UNAVAILABLE: u64 = 1 << 11;
-const MISC_ENABLE_PEBS_UNAVAILABLE: u64 = 1 << 12;
-const MISC_ENABLE_MONITOR: u64 = 1 << 18;
-const MISC_ENABLE_READ_ONLY: u64 = MISC_ENABLE_BTS_UNAVAILABLE | MISC_ENABLE_PEBS_UNAVAILABLE;
-pub const IA32_MISC_ENABLE_RESET: u64 =
-    MISC_ENABLE_FAST_STRING | MISC_ENABLE_READ_ONLY | MISC_ENABLE_MONITOR;
-
-/// Architectural IA32_PAT reset image: WB, WT, UC-, UC repeated twice.
-pub const IA32_PAT_RESET: u64 = 0x0007_0406_0007_0406;
+pub use rax_state::x86_64::emulator::{IA32_MISC_ENABLE_RESET, IA32_PAT_RESET};
 
 /// IA32_UMWAIT_CONTROL defines bit 0 (C0.2 disable) and bits 31:2 (maximum
 /// time). Bit 1 and the high 32 bits are reserved.
@@ -387,13 +372,8 @@ mod tests {
         assert_eq!(effect.state.misc_enable, state.misc_enable);
         assert!(!effect.flush_tlb);
 
-        for fixed_bit in [
-            MISC_ENABLE_FAST_STRING,
-            MISC_ENABLE_BTS_UNAVAILABLE,
-            MISC_ENABLE_PEBS_UNAVAILABLE,
-            MISC_ENABLE_MONITOR,
-            1 << 34,
-        ] {
+        // Fast strings, BTS and PEBS availability, MONITOR and XD disable.
+        for fixed_bit in [1 << 0, 1 << 11, 1 << 12, 1 << 18, 1 << 34] {
             assert_eq!(
                 validate_x86_msr_write(IA32_MISC_ENABLE, state.misc_enable ^ fixed_bit, state, 0,),
                 Err(X86MsrFault::GeneralProtection)

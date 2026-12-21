@@ -1,5 +1,7 @@
 use serde::{Deserialize, Serialize};
 
+pub mod emulator;
+
 /// General-purpose registers.
 #[derive(Clone, Debug, Default, Serialize, Deserialize)]
 pub struct Registers {

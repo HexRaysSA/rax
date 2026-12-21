@@ -205,6 +205,44 @@ fn vcpu_imports_preserve_shared_execution_types() {
 }
 
 #[test]
+fn checkpoint_records_preserve_backend_identifiers_and_reset_state() {
+    use rax::vm::snapshot;
+    use rax_contracts::backend_context::BackendContext;
+    use rax_state::x86_64::emulator;
+
+    same_type::<snapshot::BackendContext, BackendContext>();
+    same_type::<snapshot::EmulatorState, emulator::EmulatorState>();
+    same_type::<snapshot::FpuSnapshot, emulator::FpuSnapshot>();
+    same_type::<snapshot::LazyFlagsSnapshot, emulator::LazyFlagsSnapshot>();
+
+    let kinds = [
+        snapshot::AARCH32_CONTEXT,
+        snapshot::S3C64XX_CONTEXT,
+        snapshot::RISCV_CONTEXT,
+        snapshot::X86_64_CONTEXT,
+        snapshot::AARCH64_CONTEXT,
+        snapshot::HVF_AARCH64_CONTEXT,
+        snapshot::HVF_INTEL_CONTEXT,
+        snapshot::CORTEX_M_CONTEXT,
+        snapshot::HEXAGON_CONTEXT,
+        snapshot::GSC_CONTEXT,
+        snapshot::S5L8900_CONTEXT,
+        snapshot::KVM_X86_64_CONTEXT,
+        snapshot::VERSATILEPB_CONTEXT,
+        snapshot::INTEGRATORCP_CONTEXT,
+        snapshot::ARM926_PLATFORM_CONTEXT,
+    ];
+    assert_eq!(kinds, [1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15]);
+
+    let state = snapshot::EmulatorState::default();
+    assert_eq!(state.fpu.control_word, 0x037f);
+    assert_eq!(state.fpu.tag_word, 0xffff);
+    assert_eq!(state.mxcsr, 0x1f80);
+    assert_eq!(state.misc_enable, 0x0004_1801);
+    assert_eq!(state.pat, 0x0007_0406_0007_0406);
+}
+
+#[test]
 fn snapshot_tags_preserve_the_legacy_wire_order() {
     use rax::vm::vcpu::CpuState;
 

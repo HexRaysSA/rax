@@ -102,6 +102,8 @@ def main():
         'src/vm/runtime.rs',
         'src/vm/vcpu/mod.rs',
         'src/vm/snapshot.rs',
+        'crates/contracts/src/backend_context.rs',
+        'crates/state/src/x86_64/emulator.rs',
         'src/vm/snapshot/bundle.rs',
         'src/isa/x86_64/cpu/vcpu_impl/mod.rs',
         'src/isa/x86_64/cpu/emulator_state.rs',

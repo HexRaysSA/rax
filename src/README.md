@@ -7,9 +7,11 @@ for modules as they move into separate packages.
 [`rax-core`](../crates/core/src/lib.rs) owns the implementations exposed
 through `rax::error`, `rax::codec`, `rax::vm::{sync, timing}` and `rax::host::time`.
 [`rax-contracts`](../crates/contracts/src/lib.rs) supplies execution events and
-retirement accounting through `vm::vcpu`.
+retirement accounting through `vm::vcpu`. Its [backend records](../crates/contracts/src/backend_context.rs)
+are exposed through `vm::snapshot`.
 [`rax-state`](../crates/state/src/lib.rs) owns guest register files and the
 [CPU snapshot](../crates/state/src/snapshot.rs) exposed through `vm::vcpu::state`.
+It also owns the [emulator state](../crates/state/src/x86_64/emulator.rs) used by `vm::snapshot`.
 [`rax-memory`](../crates/memory/src/lib.rs) supplies shared RAM, reservations,
 write tracking and memory operations exposed through `vm::memory`, `devices::bus` and
 `isa::riscv::memory`.
