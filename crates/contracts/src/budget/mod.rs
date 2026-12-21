@@ -1,16 +1,15 @@
 //! Adapt backend single stepping to shared retirement accounting.
 
 use super::{RetirementRun, VCpu, VcpuExit};
-use crate::error::{Error, Result};
-pub(crate) use rax_contracts::retirement::ErrorRetirement;
+pub use crate::retirement::ErrorRetirement;
+use rax_core::error::{Error, Result};
 
 #[cfg(test)]
 use super::RetirementStop;
 #[cfg(test)]
-#[path = "budget/error_tests.rs"]
-mod retirement_error_tests;
+mod error_tests;
 
-pub(crate) fn run<T: VCpu + ?Sized>(
+pub fn run<T: VCpu + ?Sized>(
     cpu: &mut T,
     budget: u64,
     error_retirement: ErrorRetirement,
@@ -18,7 +17,7 @@ pub(crate) fn run<T: VCpu + ?Sized>(
     run_with_step(cpu, budget, error_retirement, T::step_insn)
 }
 
-pub(crate) fn run_with_step<T: VCpu + ?Sized>(
+pub fn run_with_step<T: VCpu + ?Sized>(
     cpu: &mut T,
     budget: u64,
     error_retirement: ErrorRetirement,
@@ -30,7 +29,7 @@ pub(crate) fn run_with_step<T: VCpu + ?Sized>(
         ));
     }
 
-    Ok(rax_contracts::retirement::run_with_step(
+    Ok(crate::retirement::run_with_step(
         cpu,
         budget,
         error_retirement,

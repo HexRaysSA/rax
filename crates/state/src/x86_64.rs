@@ -2,6 +2,20 @@ use serde::{Deserialize, Serialize};
 
 pub mod emulator;
 
+/// Software x86 instruction features persisted in the backend checkpoint.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct X86_64Config {
+    pub xeon_phi_avx512: bool,
+    pub vp2intersect: bool,
+    pub sse4a: bool,
+    pub tbm: bool,
+    pub xop: bool,
+    pub avx10_media: bool,
+    pub avx10_vminmax: bool,
+    pub avx10_sat_convert: bool,
+    pub apx: bool,
+}
+
 /// General-purpose registers.
 #[derive(Clone, Debug, Default, Serialize, Deserialize)]
 pub struct Registers {

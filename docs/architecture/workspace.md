@@ -24,17 +24,20 @@ block-image implementation to open and verify attached media. The root
 package enables `rax-config/cli` for command-line values and resolves TOML,
 CLI and checkpoint precedence in [src/config](../../src/config/).
 
-[`rax-contracts`](../../crates/contracts/src/lib.rs) defines vCPU exits,
+[`rax-contracts`](../../crates/contracts/src/lib.rs) owns the [VM](../../crates/contracts/src/vm.rs)
+and [vCPU](../../crates/contracts/src/vcpu.rs) traits, board commands, vCPU exits,
 memory access records, power requests and checkpoint I/O replies. Its
 [backend records](../../crates/contracts/src/backend_context.rs) pair an opaque
 payload with a stable producer identifier. The [checkpoint boundary](../../crates/contracts/src/boundary.rs) borrows
 the producing backend's private exclusion lock for the lifetime of the lease.
-KVM and HVF verify lock identity before using the boundary. The VM validates context counts,
-lengths and the ordering of records when it reads or writes a checkpoint. The
+KVM and HVF verify lock identity before using the boundary. The shared [context table](../../crates/contracts/src/backend_context/table.rs)
+validates record counts, lengths and ordering. The VM checks both native size
+limits against their HVF producers at compile time. The
 [retirement loop](../../crates/contracts/src/retirement.rs) takes a step
 function and a counter reader, so it can publish completed work to the guest
-clock without depending on a backend. The root `VCpu` adapter checks stepping
-support before entering the loop for a nonzero budget.
+clock without depending on a backend. The [budget adapter](../../crates/contracts/src/budget/mod.rs) checks stepping
+support before entering the loop for a nonzero budget. Root tests enable
+`rax-contracts/test-instrumentation` to observe bounded native execution.
 
 [`rax-checkpoint`](../../crates/checkpoint/src/lib.rs) freezes the memory domain
 and locks the bound controllers for one stopped VM. CPU backends prepare

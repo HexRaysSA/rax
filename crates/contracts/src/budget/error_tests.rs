@@ -1,7 +1,7 @@
 //! Explicit completed-counter errors and unchanged failed-attempt meters.
 use super::*;
-use crate::vm::timing::{ClockMode, TimingContext};
-use crate::vm::vcpu::CpuState;
+use rax_core::timing::{ClockMode, TimingContext};
+use rax_state::snapshot::CpuState;
 use std::cell::Cell;
 use std::sync::Arc;
 

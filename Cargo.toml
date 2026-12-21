@@ -515,6 +515,7 @@ strip = "none"
 
 [dev-dependencies]
 libc.workspace = true
+rax-contracts = { workspace = true, features = ["test-instrumentation"] }
 rax-devices = { workspace = true, features = ["checkpoint-test-support"] }
 
 # linux-loader (every published version) depends on vm-memory with default

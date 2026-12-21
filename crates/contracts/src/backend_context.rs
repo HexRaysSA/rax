@@ -1,5 +1,8 @@
 //! Backend-owned checkpoint payloads and stable producer identifiers.
 
+mod table;
+pub use table::{BackendContexts, HVF_ARM64_MAX_BYTES, HVF_INTEL_MAX_BYTES};
+
 /// Standalone AArch32 interpreter, versioned by its inner context tag.
 pub const AARCH32_CONTEXT: u32 = 1;
 /// ARM1176 interpreter and its S3C64xx platform, versioned by its inner tag.

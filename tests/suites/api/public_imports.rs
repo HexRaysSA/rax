@@ -7,6 +7,17 @@ fn same_type<Legacy: ?Sized + 'static, Canonical: ?Sized + 'static>() {
 }
 
 #[test]
+fn vm_and_vcpu_imports_expose_the_shared_traits() {
+    use rax::vm::{snapshot, vcpu};
+
+    same_type::<dyn rax::backend::Vm, dyn rax_contracts::Vm>();
+    same_type::<dyn vcpu::VCpu, dyn rax_contracts::VCpu>();
+    same_type::<rax::host::board::Command, rax_contracts::board::Command>();
+    same_type::<snapshot::BackendContexts, rax_contracts::backend_context::BackendContexts>();
+    same_type::<rax::isa::x86_64::X86_64Config, rax_state::x86_64::X86_64Config>();
+}
+
+#[test]
 fn arm_region_compilers_can_translate_explicit_predicates() {
     use rax::isa::arm::decoder::Condition as ArmCondition;
     use rax::smir::ir::types::Condition;

@@ -8,7 +8,7 @@ for modules as they move into separate packages.
 through `rax::error`, `rax::codec`, `rax::vm::{sync, timing}` and `rax::host::time`.
 [`rax-config`](../crates/config/src/lib.rs) defines profiles, checkpoint
 settings and storage attachments. `config/` resolves input sources.
-[`rax-contracts`](../crates/contracts/src/lib.rs) supplies execution events and
+[`rax-contracts`](../crates/contracts/src/lib.rs) defines `backend::Vm`, `vm::vcpu::VCpu`, board commands, execution events and
 retirement accounting through `vm::vcpu` and checkpoint exclusion through
 `backend::CheckpointBoundary`. Its [backend records](../crates/contracts/src/backend_context.rs)
 are exposed through `vm::snapshot`. With `debug`, it also supplies the

@@ -41,9 +41,10 @@ def main():
     out = a.work_dir.resolve()
     out.mkdir(parents=True, exist_ok=True)
     names = [
-        'src/vm/vcpu/mod.rs',
+        'crates/contracts/src/vcpu.rs',
+        'crates/contracts/src/vm.rs',
         'crates/contracts/src/retirement.rs',
-        'src/vm/vcpu/budget.rs',
+        'crates/contracts/src/budget/mod.rs',
         'tests/suites/backend/retirement_budget.rs',
         'tools/vm/execution/budget_guest.rs',
         'tools/vm/execution/budget_oracle.py',

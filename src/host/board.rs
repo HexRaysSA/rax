@@ -2,7 +2,7 @@
 use crate::error::{Error, Result};
 use crate::isa::arm::aarch32::dcc::Dcc;
 use crate::vm::Vmm;
-use serde::{Deserialize, Serialize};
+pub use rax_contracts::board::Command;
 use std::collections::VecDeque;
 use std::sync::{Arc, Mutex};
 
@@ -20,21 +20,6 @@ pub struct Frame {
     pub sequence: u64,
     pub timestamp_ns: u64,
     pub pixels: Arc<[u8]>,
-}
-
-#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
-#[serde(tag = "op", rename_all = "snake_case", deny_unknown_fields)]
-pub enum Command {
-    Key { code: u16, down: bool },
-    Battery { mv: u16 },
-    Accessory { name: String },
-    Serial { bytes: Vec<u8> },
-    Pause,
-    Resume,
-    Reset,
-    Shutdown,
-    Checkpoint,
-    Restore,
 }
 
 #[derive(Default)]

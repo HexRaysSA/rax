@@ -638,9 +638,16 @@ dependencies = [
 name = "rax-contracts"
 version = "0.1.0"
 dependencies = [
+ "rax-checkpoint",
+ "rax-config",
  "rax-core",
+ "rax-devices",
  "rax-memory",
+ "rax-model-arm",
+ "rax-model-riscv",
+ "rax-state",
  "serde",
+ "vm-memory",
 ]
 
 [[package]]

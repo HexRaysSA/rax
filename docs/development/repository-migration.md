@@ -72,11 +72,14 @@ The [corpus manifest](../../tests/generated/manifest.toml) lists current command
 | `src/isa/riscv/memory/atomic.rs` and memory result types | `crates/memory/src/riscv/` |
 | `src/vm/timing.rs`, `src/vm/timing/` | `crates/core/src/timing/` with tests under each owning module |
 | `src/isa/x86_64/inspection.rs` | `crates/isa/x86_64/model/src/inspection.rs` |
+| `Vm` in `src/backend/mod.rs` and `VCpu` in `src/vm/vcpu/mod.rs` | `crates/contracts/src/{vm,vcpu}.rs`. Both original modules re-export the traits. |
+| `Command` in `src/host/board.rs` | `crates/contracts/src/board.rs` |
+| `X86_64Config` in `src/isa/x86_64/cpu/checkpoint/mod.rs` | `crates/state/src/x86_64.rs` |
 | `src/backend/checkpoint.rs` | `crates/contracts/src/boundary.rs` |
 | `src/vm/vcpu/{exit,checkpoint_io,debugger,debug_memory,power}.rs` | `crates/contracts/src/` under the same filenames |
 | Scheduling and memory types in `src/vm/vcpu/mod.rs` | `crates/contracts/src/{scheduling,memory}.rs` |
-| Retirement loop in `src/vm/vcpu/budget.rs` | `crates/contracts/src/retirement.rs`. The `VCpu` adapter stays in `budget.rs`. |
-| Backend payload and producer identifiers in `src/vm/snapshot/backend_context.rs` | `crates/contracts/src/backend_context.rs`. The VM retains the ordered table and framing checks. |
+| Retirement loop in `src/vm/vcpu/budget.rs` | `crates/contracts/src/retirement.rs`. The adapter and error tests live under `crates/contracts/src/budget/`. |
+| Backend payload and producer identifiers in `src/vm/snapshot/backend_context.rs` | `crates/contracts/src/backend_context.rs`. The ordered table and framing checks live in `crates/contracts/src/backend_context/table.rs`. |
 | `EmulatorState`, `FpuSnapshot` and `LazyFlagsSnapshot` in `src/vm/snapshot.rs` | `crates/state/src/x86_64/emulator.rs` with the reset constants formerly in `crates/isa/x86_64/model/src/system/msr.rs` |
 | `CpuSnapshot` in `src/vm/snapshot/cpus.rs` | `crates/state/src/snapshot.rs`. The ordered set remains in the VM. |
 | `src/vm/vcpu/checkpoint_capture.rs` | `crates/checkpoint/src/capture.rs` |

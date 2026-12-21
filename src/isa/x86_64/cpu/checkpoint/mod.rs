@@ -57,18 +57,8 @@ struct PortReplyVersion<T> {
 
 mod codec;
 
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
-pub struct X86_64Config {
-    pub xeon_phi_avx512: bool,
-    pub vp2intersect: bool,
-    pub sse4a: bool,
-    pub tbm: bool,
-    pub xop: bool,
-    pub avx10_media: bool,
-    pub avx10_vminmax: bool,
-    pub avx10_sat_convert: bool,
-    pub apx: bool,
-}
+pub use rax_state::x86_64::X86_64Config;
+
 #[derive(Serialize, Deserialize)]
 struct DebugContext {
     single_step: bool,

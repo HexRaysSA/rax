@@ -1,12 +1,12 @@
 //! Ordered opaque contexts owned and validated by the producing CPU backend.
 
-use crate::error::{Error, Result};
-use rax_contracts::backend_context::{BackendContext, HVF_AARCH64_CONTEXT, HVF_INTEL_CONTEXT};
+use super::{BackendContext, HVF_AARCH64_CONTEXT, HVF_INTEL_CONTEXT};
+use rax_core::error::{Error, Result};
 use std::io::Read;
 
 const TAG: &[u8; 8] = b"RAXBCK01";
 const MAX_RECORD: u64 = 16 * 1024 * 1024;
-pub(super) const MAX_SECTION: u64 = 1024 * 1024 * 1024;
+pub const MAX_SECTION: u64 = 1024 * 1024 * 1024;
 
 #[derive(Clone, Debug)]
 pub struct BackendContexts {
@@ -17,11 +17,16 @@ fn invalid(message: impl std::fmt::Display) -> Error {
     Error::Emulator(format!("backend checkpoint contexts: {message}"))
 }
 
+// The root snapshot adapter checks these wire limits against both HVF producers.
+pub const HVF_ARM64_MAX_BYTES: u64 = 128 * 1024 + 8;
+pub const HVF_INTEL_MAX_BYTES: u64 =
+    1024 * 1024 + 128 * 1024 + 8 + rax_devices::interrupt::lapic::tsc_deadline::Image::BYTES as u64;
+
 fn record_limit(kind: u32) -> u64 {
     if kind == HVF_INTEL_CONTEXT {
-        crate::backend::intel_hvf_context::MAX_CPU_CONTEXT
+        HVF_INTEL_MAX_BYTES
     } else if kind == HVF_AARCH64_CONTEXT {
-        crate::backend::arm64_hvf_context::MAX_CPU_CONTEXT
+        HVF_ARM64_MAX_BYTES
     } else {
         MAX_RECORD
     }
@@ -32,13 +37,13 @@ impl BackendContexts {
         &self.entries
     }
 
-    pub(super) fn capture(entries: Vec<Option<BackendContext>>, count: u8) -> Result<Self> {
+    pub fn capture(entries: Vec<Option<BackendContext>>, count: u8) -> Result<Self> {
         let contexts = Self { entries };
         contexts.validate(count)?;
         Ok(contexts)
     }
 
-    pub(super) fn validate(&self, count: u8) -> Result<()> {
+    pub fn validate(&self, count: u8) -> Result<()> {
         if count == 0 || self.entries.len() != usize::from(count) {
             return Err(invalid("record count differs from configured CPU count"));
         }
@@ -65,7 +70,7 @@ impl BackendContexts {
         Ok(())
     }
 
-    pub(super) fn encoded(&self, count: u8) -> Result<Vec<u8>> {
+    pub fn encoded(&self, count: u8) -> Result<Vec<u8>> {
         self.validate(count)?;
         let length = 12
             + 12 * self.entries.len()
@@ -96,7 +101,7 @@ impl BackendContexts {
 
     /// The complete length table must agree with the framed section before any
     /// payload allocation. Backend-specific decoding happens during admission.
-    pub(super) fn read_from(reader: &mut impl Read, length: u64, expected: u8) -> Result<Self> {
+    pub fn read_from(reader: &mut impl Read, length: u64, expected: u8) -> Result<Self> {
         if length > MAX_SECTION || length < 12 {
             return Err(invalid("section length outside format limits"));
         }
@@ -154,7 +159,7 @@ impl BackendContexts {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use rax_contracts::backend_context::AARCH32_CONTEXT;
+    use crate::backend_context::AARCH32_CONTEXT;
 
     fn fixture() -> BackendContexts {
         BackendContexts::capture(

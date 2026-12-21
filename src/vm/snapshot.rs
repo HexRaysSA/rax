@@ -25,7 +25,6 @@ use crate::devices::pic::DualPic;
 use crate::devices::pit::Pit;
 use crate::devices::serial::Serial16550;
 use crate::error::{Error, Result};
-mod backend_context;
 mod bundle;
 mod clock;
 mod cpus;
@@ -33,12 +32,18 @@ mod cpus;
 mod native_bundle_tests;
 mod producer;
 mod vm_context;
-pub use backend_context::BackendContexts;
+const _: () = {
+    use rax_contracts::backend_context::{HVF_ARM64_MAX_BYTES, HVF_INTEL_MAX_BYTES};
+
+    assert!(HVF_ARM64_MAX_BYTES == crate::backend::arm64_hvf_context::MAX_CPU_CONTEXT);
+    assert!(HVF_INTEL_MAX_BYTES == crate::backend::intel_hvf_context::MAX_CPU_CONTEXT);
+};
+
 pub use rax_contracts::backend_context::{
-    AARCH32_CONTEXT, AARCH64_CONTEXT, ARM926_PLATFORM_CONTEXT, BackendContext, CORTEX_M_CONTEXT,
-    GSC_CONTEXT, HEXAGON_CONTEXT, HVF_AARCH64_CONTEXT, HVF_INTEL_CONTEXT, INTEGRATORCP_CONTEXT,
-    KVM_X86_64_CONTEXT, RISCV_CONTEXT, S3C64XX_CONTEXT, S5L8900_CONTEXT, VERSATILEPB_CONTEXT,
-    X86_64_CONTEXT,
+    AARCH32_CONTEXT, AARCH64_CONTEXT, ARM926_PLATFORM_CONTEXT, BackendContext, BackendContexts,
+    CORTEX_M_CONTEXT, GSC_CONTEXT, HEXAGON_CONTEXT, HVF_AARCH64_CONTEXT, HVF_INTEL_CONTEXT,
+    INTEGRATORCP_CONTEXT, KVM_X86_64_CONTEXT, RISCV_CONTEXT, S3C64XX_CONTEXT, S5L8900_CONTEXT,
+    VERSATILEPB_CONTEXT, X86_64_CONTEXT,
 };
 pub(crate) use rax_contracts::backend_context::{KVM_CPU_TAG, KVM_VM_TAG};
 pub use rax_state::x86_64::emulator::{EmulatorState, FpuSnapshot, LazyFlagsSnapshot};

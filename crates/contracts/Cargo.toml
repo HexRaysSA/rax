@@ -1,6 +1,6 @@
 [package]
 name = "rax-contracts"
-description = "Shared vCPU exits, scheduling and retirement accounting for RAX"
+description = "VM and vCPU interfaces, backend checkpoints and execution accounting for RAX"
 version = "0.1.0"
 edition.workspace = true
 repository.workspace = true
@@ -10,9 +10,17 @@ include = ["/src/**/*.rs", "/Cargo.toml"]
 
 [features]
 debug = ["dep:rax-model-x86_64"]
+test-instrumentation = []
 
 [dependencies]
+rax-checkpoint.workspace = true
+rax-config.workspace = true
 rax-core.workspace = true
+rax-devices.workspace = true
 rax-memory.workspace = true
+rax-model-arm.workspace = true
+rax-model-riscv.workspace = true
 rax-model-x86_64 = { workspace = true, optional = true }
+rax-state.workspace = true
 serde.workspace = true
+vm-memory.workspace = true
