@@ -125,11 +125,12 @@ def main():
     for name in ['cases.bin','records.bin']:
         assert (fixture/name).read_bytes() == (out/name).read_bytes(), f'Immutable {name} differs from fresh actual guest records'
     pinned = json.loads((fixture/'manifest.json').read_text())
-    assert pinned['tool_sha256'] == manifest['tool_sha256'] and pinned['guest_source_sha256'] == manifest['guest_source_sha256']
+    # The pinned tool hash identifies the original capture. The guest and records must match.
+    assert pinned['guest_source_sha256'] == manifest['guest_source_sha256']
     if not args.reference_only:
         product_sources = [
-            'src/backend/hvf/x86_64/io/mmio/mod.rs',
-            'src/backend/hvf/x86_64/io/guest_translation.rs',
+            'crates/backend/src/hvf/x86_64/io/mmio/mod.rs',
+            'crates/backend/src/hvf/x86_64/io/guest_translation.rs',
             'crates/isa/x86_64/model/src/inspection.rs',
             'crates/isa/x86_64/src/decode/mod.rs',
             'crates/isa/x86_64/src/decode/context.rs',

@@ -158,7 +158,7 @@ fn standalone_native_shutdown_is_vm_wide_and_restores_with_the_shared_graph() {
                 .power
                 .states
                 .iter()
-                .all(|state| *state == crate::backend::arm64_hvf_power::State::On)
+                .all(|state| *state == rax_backend::hvf::aarch64::power::State::On)
         );
         let records: Vec<_> = cpus
             .iter()

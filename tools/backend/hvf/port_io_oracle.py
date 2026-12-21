@@ -10,7 +10,11 @@ import json
 from pathlib import Path
 import struct
 import subprocess
+import sys
 import time
+
+sys.path.insert(0, str(Path(__file__).resolve().parents[2] / 'build'))
+from cargo_artifacts import library_dependency_flags
 
 
 def sha(path):
@@ -23,7 +27,7 @@ def main():
     parser.add_argument('--work-dir', type=Path, required=True)
     parser.add_argument('--llvm-bin', type=Path, required=True)
     parser.add_argument('--qemu', default='qemu-system-x86_64')
-    parser.add_argument('--module', type=Path)
+    parser.add_argument('--product-rlib', type=Path, required=True, help='librax_backend.rlib')
     args = parser.parse_args()
     out = args.work_dir.resolve()
     out.mkdir(parents=True, exist_ok=True)
@@ -31,19 +35,19 @@ def main():
     if any(out.iterdir()) and (not owner.is_file() or owner.read_text() != 'version=1\n'):
         raise ValueError('Use an empty or owned version1 directory')
     owner.write_text('version=1\n')
-    module = (args.module or args.repo / 'src/backend/hvf/x86_64/io/port_io.rs').resolve()
+    library = args.product_rlib.resolve()
+    module = (args.repo / 'crates/backend/src/hvf/x86_64/io/port_io.rs').resolve()
     guest = Path(__file__).with_name('port_io_guest.s')
     values = [0, 0xffffffffffffffff, 0x123456789abcdef0, 0x8000000000000000, 0x00000000ffffffff, 0xfedcba9876543210]
     cases = [(width, form, old) for width in [1, 2, 4] for form in [0, 1] for old in values]
     (out / 'cases.bin').write_bytes(b''.join(struct.pack('<IIQ', *case) for case in cases))
     (out / 'guest.s').write_text(guest.read_text().replace('@CASE_COUNT@', str(len(cases))))
     (out / 'link.ld').write_text('ENTRY(_start)\nSECTIONS {. = 0x100000; .multiboot : {*(.multiboot)} .text : {*(.text*)} .rodata : {*(.rodata*)} .data : {*(.data*)} .bss : {*(.bss*) *(COMMON)}}\n')
-    # Include the actual product module; its fallible access trait is exercised,
-    # including fault preservation and success commit order, on the same records.
-    rust = '#[path=MODULE] mod port_io;\nfn word(b:&[u8],i:usize)->u32{u32::from_le_bytes(b[i..i+4].try_into().unwrap())}\nfn quad(b:&[u8],i:usize)->u64{u64::from_le_bytes(b[i..i+8].try_into().unwrap())}\nfn main(){let a:Vec<_>=std::env::args().collect();let c=std::fs::read(&a[1]).unwrap();let r=std::fs::read(&a[2]).unwrap();let n=c.len()/16;\n assert_eq!(c.len()%16,0);assert_eq!(r.len(),20+n*24);assert_eq!(&r[..8],b"RAXIO001");assert_eq!(word(&r,8)as usize,n);assert_eq!(&r[12+n*24..],b"IO_DONE!");\n let(mut failed,mut flags_failed,mut preserved_upper_cases)=(0,0,0);\n for(i,c)in c.chunks_exact(16).enumerate(){let width=word(c,0)as u8;let old=quad(c,8);let raw=&r[12+i*24..12+(i+1)*24];let actual=quad(raw,0);let bytes=actual.to_le_bytes();\n if width<4 {preserved_upper_cases+=1};let predicted=port_io::input_value(old,width,&bytes[..width as usize]).unwrap();if predicted!=actual{failed+=1;eprintln!("case{i}:width{width},old{old:x},predicted{predicted:x},actual{actual:x}");}\n if quad(raw,8)!=quad(raw,16){flags_failed+=1;}\n }\n println!("{{\\"cases\\":{n},\\"preserved_upper_cases\\":{preserved_upper_cases},\\"failed\\":{failed},\\"flags_failed\\":{flags_failed}}}");if failed!=0||flags_failed!=0{std::process::exit(1)}\n}\n'.replace('MODULE',json.dumps(str(module)))
+    # Compare the records with the port planner in the linked product library.
+    rust = 'use rax_backend::hvf::x86_64::io::port_io;\nfn word(b:&[u8],i:usize)->u32{u32::from_le_bytes(b[i..i+4].try_into().unwrap())}\nfn quad(b:&[u8],i:usize)->u64{u64::from_le_bytes(b[i..i+8].try_into().unwrap())}\nfn main(){let a:Vec<_>=std::env::args().collect();let c=std::fs::read(&a[1]).unwrap();let r=std::fs::read(&a[2]).unwrap();let n=c.len()/16;\n assert_eq!(c.len()%16,0);assert_eq!(r.len(),20+n*24);assert_eq!(&r[..8],b"RAXIO001");assert_eq!(word(&r,8)as usize,n);assert_eq!(&r[12+n*24..],b"IO_DONE!");\n let(mut failed,mut flags_failed,mut preserved_upper_cases)=(0,0,0);\n for(i,c)in c.chunks_exact(16).enumerate(){let width=word(c,0)as u8;let old=quad(c,8);let raw=&r[12+i*24..12+(i+1)*24];let actual=quad(raw,0);let bytes=actual.to_le_bytes();\n if width<4 {preserved_upper_cases+=1};let predicted=port_io::input_value(old,width,&bytes[..width as usize]).unwrap();if predicted!=actual{failed+=1;eprintln!("case{i}:width{width},old{old:x},predicted{predicted:x},actual{actual:x}");}\n if quad(raw,8)!=quad(raw,16){flags_failed+=1;}\n }\n println!("{{\\"cases\\":{n},\\"preserved_upper_cases\\":{preserved_upper_cases},\\"failed\\":{failed},\\"flags_failed\\":{flags_failed}}}");if failed!=0||flags_failed!=0{std::process::exit(1)}\n}\n'
     (out / 'compare.rs').write_text(rust)
     manifest = {'version': 1, 'cases': len(cases), 'tool_sha256': sha(Path(__file__)),
-                'comparison_masks': {}, 'guest_source_sha256': sha(guest), 'module_sha256': sha(module),
+                'comparison_masks': {}, 'guest_source_sha256': sha(guest), 'module_sha256': sha(module), 'product_library_sha256': sha(library),
                 'commands': [], 'scope': 'Thirty-six actual CPL0 IN AL/AX/EAX executions in long mode, DX/immediate port encoding and6 prior RAX patterns; complete RAX and before/after flags compared. Lower input bytes are captured reference values, not assumed device constants. TCG, not native VMX.'}
     def run(name, command, expected=0):
         start = time.monotonic()
@@ -70,7 +74,7 @@ def main():
     run('assemble', [str(llvm / 'llvm-mc'), '-triple=i386-none-elf', '-filetype=obj', 'guest.s', '-o', 'guest.o'])
     run('link', [str(llvm / 'ld.lld'), '-m', 'elf_i386', '-T', 'link.ld', 'guest.o', '-o', 'guest.elf'])
     run('qemu', [args.qemu, '-machine', 'pc', '-cpu', 'Haswell-noTSX', '-accel', 'tcg,thread=single', '-m', '64M', '-nodefaults', '-display', 'none', '-monitor', 'none', '-serial', 'none', '-debugcon', 'file:' + str(out / 'results.bin'), '-device', 'isa-debug-exit,iobase=0xf4,iosize=0x04', '-no-reboot', '-kernel', str(out / 'guest.elf')], 33)
-    run('compare-build', ['rustc', '+stable', '--edition=2024', 'compare.rs', '-o', 'compare'])
+    run('compare-build', ['rustc', '+stable', '--edition=2024', 'compare.rs', '--extern', 'rax_backend=' + str(library), *library_dependency_flags(library), '-o', 'compare'])
     result = run('compare', [str(out / 'compare'), str(out / 'cases.bin'), str(out / 'results.bin')], expected=None)
     assert result.returncode in (0, 1)
     report = json.loads(result.stdout)

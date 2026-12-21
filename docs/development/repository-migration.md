@@ -116,10 +116,9 @@ The unit-test prefixes `vm::sync::`, `vm::timing::` and `host::time::` become
 module prefix. The public Rust paths remain available from the root package.
 
 The VM clock oracles hash the sources in `crates/core/src/timing/`.
-Rebuild the engine before running `tools/backend/hvf/mmio_shift_compare.rs`.
-It obtains the MMIO operations from the linked library. Pass the `rax` and
-`serde` rlibs from the same Cargo build to `rustc --extern` so their trait
-implementations match.
+Rebuild `rax-backend` with `guest-x86_64` before running
+`tools/backend/hvf/mmio_{alu,bt,rmw,shift}_compare.rs`. They call the MMIO
+planner in the linked library. Pass its rlib as `rustc --extern rax_backend=`.
 
 ## Platform devices
 
@@ -385,28 +384,37 @@ between core types and a checkpoint rejects the difference.
 
 ## Intel HVF
 
-The shared entry point remains `src/backend/hvf/mod.rs`. Intel VMX code
-moved to `src/backend/hvf/x86_64/`. The public `HvfBackend`, `HvfVm` and
-`HvfVcpu` names remain available through `rax::backend::hvf`.
+Intel VMX code moved from `src/backend/hvf/` to
+`crates/backend/src/hvf/x86_64/`. The public `HvfBackend`, `HvfVm` and
+`HvfVcpu` names remain available through `rax::backend::hvf`. Modules outside
+`native/` build on every host without the macOS SDK.
 
-| Former file under `src/backend/hvf/` | Current location under `x86_64/` |
+| Former file under `src/backend/hvf/` | Current location under `crates/backend/src/hvf/` |
 |---|---|
-| Intel execution in `mod.rs` | `mod.rs` and `exits.rs` |
-| `intel_context_format.rs` and context tests | `context/mod.rs` and `context/tests/` |
-| `intel_fp.rs`, `intel_cpuid_profile.rs`, `intel_mask_policy.rs` | `fp/{mod,fingerprint,mask_policy}.rs` |
-| `intel_xsave.rs` and its tests | `xsave/{mod,tests}.rs` |
-| `intel_io.rs`, `guest_translation.rs`, `port_io.rs` | `io/{mod,guest_translation,port_io}.rs` |
-| `mmio.rs` and `mmio/` | `io/mmio/`, including `rmw/{mod,shift,double_shift}.rs` |
-| Other `intel_*.rs` files | Same filename without `intel_` |
-| Other VMX helpers | Same filename |
+| Intel execution in `mod.rs` | `x86_64/native/{mod,exits}.rs` |
+| `bindings.rs` | `x86_64/native/bindings.rs`, with status codes shared by both hosts in `common/status.rs` |
+| `rosetta.rs`, `native_deadline.rs` | `common/{rosetta,deadline}.rs` |
+| `intel_context_format.rs` and context tests | `x86_64/context/mod.rs` and `x86_64/context/tests/` |
+| `intel_fp.rs`, `intel_cpuid_profile.rs`, `intel_mask_policy.rs` | `x86_64/native/fp/{mod,fingerprint,mask_policy}.rs` |
+| `intel_xsave.rs` and its tests | `crates/backend/src/checkpoint/xsave/` |
+| `intel_io.rs`, `guest_translation.rs`, `port_io.rs` | `x86_64/io/{mod,guest_translation,port_io}.rs` |
+| `mmio.rs` and `mmio/` | `x86_64/io/mmio/`, including `rmw/{mod,shift,double_shift}.rs` |
+| Register identifiers and the public state projection | `x86_64/{registers,projection}.rs` |
+| Other `intel_*.rs` files | `x86_64/native/`, without `intel_` |
+| Other VMX helpers | `x86_64/native/`, same filename |
+
+Run the portable checkpoint, power and deadline tests with
+`cargo test -p rax-backend --features guest-x86_64,guest-arm --lib hvf::`. The
+`hvf_*` integration tests call `rax_backend::hvf::x86_64::io` and compile the
+native policy files against a substitute SDK.
 
 ## Apple Silicon HVF
 
-`src/backend/hvf/arm64.rs` moved to `src/backend/hvf/aarch64/mod.rs`.
-Sibling `arm64_*.rs` files moved beside it without the prefix. The portable
-checkpoint format, legacy decoder and pending output live in `context/`.
-PSCI power state and its tests live in `power/`. Both remain available on
-hosts without HVF. The Rust path `rax::backend::hvf::arm64` remains an alias.
+`src/backend/hvf/arm64.rs` moved to
+`crates/backend/src/hvf/aarch64/native/mod.rs`. Sibling `arm64_*.rs` files
+moved beside it without the prefix. The portable checkpoint format, legacy
+decoder and pending output live in `aarch64/context/`. PSCI power state and its
+tests live in `aarch64/power/`. Both remain available on hosts without HVF. The Rust path `rax::backend::hvf::arm64` remains an alias.
 
 ## x86-64 CPU
 

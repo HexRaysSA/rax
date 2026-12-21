@@ -1,5 +1,5 @@
 use super::memory_layout;
-#[path = "../../../../src/backend/hvf/x86_64/native_memory.rs"]
+#[path = "../../../../crates/backend/src/hvf/x86_64/native/native_memory.rs"]
 mod native_memory;
 use rax::devices::bus::{IoDevice, MmioDevice, MmioRange};
 use rax::devices::pci::{Bar, ConfigSpace, PciStub};

@@ -1,25 +1,11 @@
 //! Actual native mapping policy with deterministic SDK failures.
-#[path = "../../../src/backend/hvf/x86_64/memory_layout.rs"]
+#[path = "../../../crates/backend/src/hvf/x86_64/native/memory_layout.rs"]
 mod memory_layout;
 use memory_layout::{Layout, MapAccess, Mapping, Span};
 use std::collections::BTreeSet;
 
-// Re-export the real product types while replacing only the SDK in the adapter
-// tests. These tests do not execute Hypervisor.framework or guest instructions.
-mod error {
-    pub use rax::error::{Error, Result};
-}
-mod devices {
-    pub use rax::devices::{bus, pci};
-}
-mod vm {
-    pub use rax::vm::memory;
-}
-mod machine {
-    pub(crate) mod pc {
-        pub(crate) use rax_memory::pc as ram;
-    }
-}
+// The adapter tests replace only the SDK. They do not execute
+// Hypervisor.framework or guest instructions.
 #[path = "hvf_memory/native_adapter.rs"]
 mod native_adapter;
 

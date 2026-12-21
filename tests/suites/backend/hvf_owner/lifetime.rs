@@ -1,6 +1,7 @@
 //! Actual VM lease/lifetime policy with only SDK destruction substituted.
-#[path = "../../../../src/backend/hvf/x86_64/vm.rs"]
+#[path = "../../../../crates/backend/src/hvf/x86_64/native/vm.rs"]
 mod intel_vm;
+use rax_backend::software_irq;
 use std::sync::{
     Arc, Mutex, RwLock,
     atomic::{AtomicUsize, Ordering},
@@ -13,7 +14,7 @@ static SDK: Mutex<(usize, bool)> = Mutex::new((0, false));
 mod clock {
     pub(super) struct Api;
     impl Api {
-        pub(super) fn load() -> crate::error::Result<&'static Self> {
+        pub(super) fn load() -> rax::error::Result<&'static Self> {
             Ok(&Self)
         }
         pub(super) fn now(&self) -> u64 {

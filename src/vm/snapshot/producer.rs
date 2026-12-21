@@ -1,9 +1,9 @@
 //! Admission of public CPU projections with their complete native producer graph.
 
 use super::{BackendContext, BackendContexts, CpuSnapshots, EmulatorState, Snapshot};
-use crate::backend::arm64_hvf_context::{Context, GlobalContext};
 use crate::config::{ArchKind, BackendKind, CheckpointConfig};
 use crate::error::{Error, Result};
+use rax_backend::hvf::aarch64::context::{Context, GlobalContext};
 
 pub(super) fn is_native(config: &CheckpointConfig) -> bool {
     config.backend == BackendKind::Hvf
@@ -184,7 +184,7 @@ fn validate_intel(
     contexts: Option<&BackendContexts>,
     shared: Option<&BackendContext>,
 ) -> Result<()> {
-    use crate::backend::intel_hvf_context::{Context, GlobalContext};
+    use rax_backend::hvf::x86_64::context::{Context, GlobalContext};
     let cpus =
         cpus.ok_or_else(|| invalid("native Intel producer requires the complete CPU set"))?;
     cpus.validate_structure(base)?;

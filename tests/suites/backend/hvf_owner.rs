@@ -1,5 +1,5 @@
 //! Permanent-owner lifecycle, including a deliberately non-Send native core.
-#[path = "../../../src/backend/hvf/x86_64/owner.rs"]
+#[path = "../../../crates/backend/src/hvf/x86_64/native/owner.rs"]
 mod intel_owner;
 use intel_owner::{Failure, Owner, StartError};
 use std::rc::Rc;
@@ -7,18 +7,8 @@ use std::sync::{Arc, Mutex, mpsc};
 use std::thread::{self, ThreadId};
 
 #[cfg(feature = "hvf")]
-use rax::host;
-#[cfg(feature = "hvf")]
-mod error {
-    pub use rax::error::{Error, Result};
-}
-#[cfg(feature = "hvf")]
-mod devices {
-    pub use rax::devices::{bus, ioapic};
-}
-#[cfg(feature = "hvf")]
-#[path = "hvf_owner/backend.rs"]
-mod backend;
+#[path = "hvf_owner/lifetime.rs"]
+mod lifetime;
 
 struct Core {
     born: ThreadId,

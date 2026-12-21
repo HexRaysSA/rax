@@ -22,8 +22,8 @@ def main():
     args.output.mkdir(parents=True, exist_ok=False)
     source = Path(__file__).with_suffix(".c")
     root = Path(__file__).resolve().parents[3]
-    context = root / "src/backend/hvf/x86_64/context/mod.rs"
-    registers = root / "src/backend/hvf/x86_64/registers.rs"
+    context = root / "crates/backend/src/hvf/x86_64/context/mod.rs"
+    registers = root / "crates/backend/src/hvf/x86_64/registers.rs"
     result = {"scope": __doc__, "commands": [], "success": False, "error": None,
               "guest_execution_qualified": False, "observations": [],
               "source_sha256": sha(source), "script_sha256": sha(Path(__file__)),
@@ -41,17 +41,17 @@ def main():
         return completed
 
     try:
-        body = re.search(r"pub\(crate\) fn vmcs_candidates\(\) -> Vec<u32> \{.*?\[(.*?)\]\s*"
+        body = re.search(r"pub fn vmcs_candidates\(\) -> Vec<u32> \{.*?\[(.*?)\]\s*"
                          r"\.into_iter", context.read_text(), re.S).group(1)
         identifiers = re.findall(r"\bVMCS_\w+\b", body)
         values = {name: int(value, 16) for name, value in re.findall(
             r"^\s+(VMCS_\w+)\s*=\s*(0x[0-9a-fA-F]+)", registers.read_text(), re.M)}
         assert identifiers and len(identifiers) == len(set(identifiers))
         fields = [{"name": name, "id": values[name]} for name in identifiers]
-        msr_names = re.search(r"pub\(crate\) const MSRS: &\[u32\] = &\[(.*?)\];",
+        msr_names = re.search(r"pub const MSRS: &\[u32\] = &\[(.*?)\];",
                               context.read_text(), re.S).group(1)
         msr_values = {name: int(value.replace("_", ""), 16) for name, value in re.findall(
-            r"pub\(crate\) const (\w+): u32 = (0x[0-9a-fA-F_]+);", context.read_text())}
+            r"pub const (\w+): u32 = (0x[0-9a-fA-F_]+);", context.read_text())}
         msrs = [{"name": name, "id": msr_values[name]}
                 for name in re.findall(r"\b[A-Z][A-Z_0-9]*\b", msr_names)]
         msrs.extend([{"name": "IA32_PAT", "id": 0x277},

@@ -55,7 +55,8 @@ def main() -> int:
     parser.add_argument("--work-dir", type=Path, required=True)
     parser.add_argument("--sdk", type=Path)
     args = parser.parse_args()
-    source = (args.bindings or args.repo / "src/backend/hvf/bindings.rs").resolve()
+    backend = args.repo / "crates/backend/src/hvf"
+    source = (args.bindings or backend / "x86_64/native/bindings.rs").resolve()
     out = args.work_dir.resolve()
     out.mkdir(parents=True, exist_ok=True)
     owner = out / ".rax-hvf-sdk-abi"
@@ -72,7 +73,7 @@ def main() -> int:
                 "vmcs_sdk_header_sha256": digest(headers / "hv_arch_vmx.h"),
                 "arm64_error_header_sha256": digest(sdk / "usr/include/arm64/hv/hv_kern_types.h"),
                 "scope": "Intel register IDs, selected ABI type sizes/alignments, HV constants, and every declared x86 foreign function signature. All declared VMCS field encodings use explicit SDK-name aliases. Mach clock layout/field offsets and both signatures are also checked for Intel/Arm64. Native hypervisor/guest execution and Arm64 hypervisor function signatures remain separate."}
-    clock_source = args.repo / "src/backend/hvf/x86_64/native_deadline.rs"
+    clock_source = backend / "common/deadline.rs"
     clock_text = clock_source.read_text()
     clock_struct = re.search(r"#\[repr\(C\)\]\s+struct Timebase\s*\{[^}]+\}", clock_text)
     clock_foreign = re.search(r'unsafe extern "C"\s*\{([^}]+)\}', clock_text)
@@ -83,12 +84,13 @@ def main() -> int:
         raise ValueError("Unexpected Mach clock foreign declaration list")
     manifest["clock_source_sha256"] = digest(clock_source)
     manifest["mach_time_header_sha256"] = digest(sdk / "usr/include/mach/mach_time.h")
+    # The Intel bindings re-export the register identifiers and shared status codes.
     text = source.read_text()
-    if 'mod registers;' in text:
-        registers_source = source.parent / "x86_64/registers.rs"
-        manifest["registers_source"] = str(registers_source)
-        manifest["registers_sha256"] = digest(registers_source)
-        text += "\n" + registers_source.read_text()
+    for name, path in [("registers", "x86_64/registers.rs"), ("status", "common/status.rs")]:
+        shared_source = backend / path
+        manifest[name + "_source"] = str(shared_source)
+        manifest[name + "_sha256"] = digest(shared_source)
+        text += "\n" + shared_source.read_text()
     aliases = {}
     for name in TYPES:
         found = re.search(r"^pub type " + name + r"\s*=\s*([^;]+);", text, re.M)
@@ -115,7 +117,7 @@ def main() -> int:
     vmcs_aliases = json.loads(alias_file.read_text())
     if not vmcs_fields or set(vmcs_aliases) - set(vmcs_fields):
         raise ValueError("Empty VMCS fields or stale SDK-name alias mapping")
-    event_source = args.repo / "src/backend/hvf/x86_64/sync_exit.rs"
+    event_source = backend / "x86_64/native/sync_exit.rs"
     event_text = event_source.read_text()
     event_constant = re.search(r"^pub\(crate\) const VM_EXIT_INTERRUPTION_INFO_FIELD: u32 = ([^;]+);", event_text, re.M)
     if not event_constant:

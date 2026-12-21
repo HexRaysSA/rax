@@ -1,5 +1,5 @@
 //! Execute the actual shared VM-exit driver using deterministic host-call traces.
-#[path = "../../../src/backend/hvf/x86_64/run_loop.rs"]
+#[path = "../../../crates/backend/src/hvf/x86_64/native/run_loop.rs"]
 mod run_loop;
 use run_loop::ExitHandler;
 use std::collections::VecDeque;

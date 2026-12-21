@@ -1,12 +1,12 @@
 //! Signed Intel HVF integration tests for private CPU and in-flight state.
 use super::*;
-use crate::backend::intel_hvf_context::{Context, Packet};
-use crate::backend::intel_hvf_projection::Read;
-use crate::backend::intel_hvf_registers::hv_vmx_vmcs_field_t as Vmcs;
 use crate::config::{CliConfig, MemorySize};
 use crate::devices::bus::MmioDevice;
 use crate::vm::snapshot::{HVF_INTEL_CONTEXT, SnapshotBundle};
 use crate::vm::vcpu::{Segment, X86_64CpuState};
+use rax_backend::hvf::x86_64::context::{Context, Packet};
+use rax_backend::hvf::x86_64::projection::Read;
+use rax_backend::hvf::x86_64::registers::hv_vmx_vmcs_field_t as Vmcs;
 use std::path::PathBuf;
 use std::sync::Mutex;
 use vm_memory::{Bytes, GuestAddress};

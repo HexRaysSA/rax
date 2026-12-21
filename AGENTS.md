@@ -251,9 +251,9 @@ and callers before changing an interface.
 | `src/backend/emulator/` | Compatibility exports for software execution |
 | `crates/backend/src/kvm/x86_64/` | Linux x86-64 KVM backend, enabled by the `kvm` feature |
 | `crates/backend/src/checkpoint/` | XSAVE layout shared by KVM and HVF checkpoints |
-| `src/backend/hvf/` | macOS Hypervisor.framework backends |
-| `src/backend/hvf/x86_64/` | Intel VMX execution, worker ownership, exit dispatch and portable I/O plans in `io/` |
-| `src/backend/hvf/aarch64/` | Apple Silicon execution, portable checkpoint records in `context/` and PSCI state in `power/` |
+| `crates/backend/src/hvf/common/` | Hypervisor.framework status codes, Rosetta detection and host deadlines |
+| `crates/backend/src/hvf/x86_64/` | Intel VMX execution in `native/`, checkpoint records in `context/` and portable I/O plans in `io/` |
+| `crates/backend/src/hvf/aarch64/` | Apple Silicon execution in `native/`, checkpoint records in `context/` and PSCI state in `power/` |
 | `src/machine/{arm,hexagon,riscv,x86_64}/` | Boards by guest family, boot, address maps and device wiring. Shared selection remains in `src/machine/`. |
 | `crates/platform/src/` | Device tree writer, PC ACPI and MP tables shared by backends and machines |
 | `crates/devices/core/src/` | I/O buses, PCI routing, block images and device checkpoint encoding |

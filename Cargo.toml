@@ -528,9 +528,15 @@ kvm = [
     "rax-devices?/kvm",
     "rax-memory?/kvm",
 ]
-hvf = ["rax-core/hvf"]
+hvf = ["rax-backend?/hvf", "rax-core/hvf"]
 trace = ["rax-isa-x86_64?/trace", "rax-observability/trace"]
-debug = ["rax-contracts?/debug", "rax-isa-hexagon?/debug", "rax-isa-x86_64?/debug", "rax-memory?/debug"]
+debug = [
+    "rax-backend?/debug",
+    "rax-contracts?/debug",
+    "rax-isa-hexagon?/debug",
+    "rax-isa-x86_64?/debug",
+    "rax-memory?/debug",
+]
 profiling = ["rax-isa-x86_64?/profiling", "rax-observability/profiling"]
 x86_64-suite = []
 x86-suite = ["x86_64-suite"]

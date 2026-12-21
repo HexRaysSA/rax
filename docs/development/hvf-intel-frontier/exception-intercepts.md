@@ -19,7 +19,7 @@ producer policy. Preserving the SDK default removes this unnecessary control
 change. The failing native diagnostic does not retain the changed bitmap's
 value, so identifying its exact post-entry difference remains an inference.
 
-The [initializer](../../../src/backend/hvf/x86_64/controls.rs) now leaves the exception
+The [initializer](../../../crates/backend/src/hvf/x86_64/native/controls.rs) now leaves the exception
 bitmap untouched while still validating all four required VMX capability banks
 before its eight constructor writes. Later debugger-specific intercept changes
 remain explicit. Private capture and restoration continue to require exact

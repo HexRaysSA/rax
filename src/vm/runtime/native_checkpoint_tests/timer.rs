@@ -1,7 +1,7 @@
 //! Guest observations of counters and timer interrupts across native file restoration.
 use super::*;
-use crate::backend::intel_hvf_deadline::mach;
 use crate::isa::arm::Aarch64SysReg;
+use rax_backend::hvf::common::deadline::mach;
 use std::time::Duration;
 
 fn guest_mmio_boundary(
@@ -33,7 +33,7 @@ fn read_guest_counter(cpu: &mut dyn crate::vm::vcpu::VCpu) -> (u64, u64) {
     (state.regs.x[20], state.regs.x[21])
 }
 
-fn capture_shared_clock(vm: &Vmm) -> crate::backend::arm64_hvf_context::VtimerSnapshot {
+fn capture_shared_clock(vm: &Vmm) -> rax_backend::hvf::aarch64::context::VtimerSnapshot {
     let boundary = vm.vm.checkpoint_boundary().unwrap();
     let shared = vm
         .vm

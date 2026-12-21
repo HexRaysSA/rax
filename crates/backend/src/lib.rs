@@ -6,6 +6,7 @@
 #[cfg(feature = "guest-x86_64")]
 pub mod checkpoint;
 pub mod emulator;
+pub mod hvf;
 #[cfg(all(feature = "kvm", target_os = "linux", target_arch = "x86_64"))]
 pub mod kvm;
 #[cfg(feature = "guest-x86_64")]

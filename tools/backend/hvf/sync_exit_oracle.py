@@ -31,7 +31,7 @@ def main():
     if any(out.iterdir()) and (not owner.is_file() or owner.read_text() != 'version=1\n'):
         raise ValueError('Use an empty or owned version1 directory')
     owner.write_text('version=1\n')
-    module = (args.module or args.repo / 'src/backend/hvf/x86_64/sync_exit.rs').resolve()
+    module = (args.module or args.repo / 'crates/backend/src/hvf/x86_64/native/sync_exit.rs').resolve()
     guest = Path(__file__).with_name('sync_exit_guest.s')
     cases = [(selector, end - length, end, length)
              for selector in [8, 24] for end in [0x100, 0x10000] for length in [2, 3, 15]]

@@ -1,10 +1,10 @@
 //! File admission and producer coherence; opaque GIC bytes here are synthetic.
 use super::*;
-use crate::backend::arm64_hvf_context::{
-    Context, Controls, FEATURE_IDS, GlobalContext, ICC_IDS, Profile, Register, SYSTEM_IDS, Sme,
-};
 use crate::config::{ArchKind, BackendKind};
 use crate::vm::vcpu::Aarch64CpuState;
+use rax_backend::hvf::aarch64::context::{
+    Context, Controls, FEATURE_IDS, GlobalContext, ICC_IDS, Profile, Register, SYSTEM_IDS, Sme,
+};
 use std::sync::Arc;
 use std::sync::atomic::{AtomicU64, Ordering};
 
@@ -281,7 +281,7 @@ fn shared(count: u8) -> BackendContext {
         kind: HVF_AARCH64_CONTEXT,
         data: GlobalContext {
             cpus: count,
-            power: crate::backend::arm64_hvf_power::Power::new(count),
+            power: rax_backend::hvf::aarch64::power::Power::new(count),
             ram_base: crate::machine::arm_virt::AARCH64_RAM_BASE,
             ram_size: 4096,
             distributor_base: crate::machine::arm_virt::AARCH64_GICD_BASE,
@@ -302,7 +302,7 @@ fn shared(count: u8) -> BackendContext {
 
 #[test]
 fn native_virtual_timer_anchor_round_trips_and_legacy_has_no_anchor() {
-    use crate::backend::arm64_hvf_context::VtimerSnapshot;
+    use rax_backend::hvf::aarch64::context::VtimerSnapshot;
 
     let legacy = shared(2).data;
     assert!(legacy.starts_with(b"RAXHVM02"));
@@ -547,7 +547,7 @@ fn native_backend_table_rejects_oversized_payload_before_reading_or_allocating_i
     let mut table = b"RAXBCK01".to_vec();
     table.extend_from_slice(&1u32.to_le_bytes());
     table.extend_from_slice(&HVF_AARCH64_CONTEXT.to_le_bytes());
-    let length = crate::backend::arm64_hvf_context::MAX_CPU_CONTEXT + 1;
+    let length = rax_backend::hvf::aarch64::context::MAX_CPU_CONTEXT + 1;
     table.extend_from_slice(&length.to_le_bytes());
     let error = BackendContexts::read_from(&mut table.as_slice(), 24 + length, 1).unwrap_err();
     assert!(
@@ -644,12 +644,12 @@ fn native_cpu_and_vm_terminal_state_must_agree() {
 
 #[test]
 fn native_terminal_pending_transactions_survive_complete_file_admission() {
-    use crate::backend::arm64_hvf_context::{PendingRead, PendingWrite};
+    use rax_backend::hvf::aarch64::context::{PendingRead, PendingWrite};
     for phase in 0..4 {
         let mut saved = complete_file(2);
         saved.execution.as_mut().unwrap().online[1] = true;
         let mut global = GlobalContext::decode(&saved.vm_context.as_ref().unwrap().data).unwrap();
-        global.power.states[1] = crate::backend::arm64_hvf_power::State::On;
+        global.power.states[1] = rax_backend::hvf::aarch64::power::State::On;
         global.power.shutdown = true;
         saved.vm_context.as_mut().unwrap().data = global.encode().unwrap();
         let mut records = saved.backend_contexts.take().unwrap().entries().to_vec();
@@ -659,7 +659,7 @@ fn native_terminal_pending_transactions_survive_complete_file_admission() {
             if id == 1 {
                 if phase == 3 {
                     context.pending_write = Some(PendingWrite {
-                        retirement: Some(crate::backend::arm64_hvf_context::Retirement {
+                        retirement: Some(rax_backend::hvf::aarch64::context::Retirement {
                             next_pc: context.public.regs.pc.wrapping_add(4),
                             acknowledged: false,
                         }),

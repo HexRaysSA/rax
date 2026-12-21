@@ -13,7 +13,8 @@ workspace = true
 
 [features]
 default = ["guest-arm", "guest-hexagon", "guest-riscv", "guest-x86_64"]
-guest-arm = ["dep:rax-isa-arm", "rax-backend-emulator/guest-arm"]
+debug = ["rax-contracts/debug", "rax-isa-x86_64?/debug"]
+guest-arm = ["dep:rax-isa-arm", "dep:serde", "rax-backend-emulator/guest-arm"]
 guest-hexagon = [
     "dep:rax-devices-hexagon",
     "dep:rax-isa-hexagon",
@@ -24,8 +25,10 @@ guest-x86_64 = [
     "dep:rax-devices-pc",
     "dep:rax-isa-x86_64",
     "dep:rax-model-x86_64",
+    "dep:rax-smir-interpreter",
     "dep:serde",
 ]
+hvf = ["dep:libc", "dep:rax-devices-core", "rax-core/hvf"]
 kvm = [
     "guest-x86_64",
     "dep:kvm-bindings",
@@ -51,6 +54,7 @@ rax-config.workspace = true
 rax-contracts.workspace = true
 rax-core.workspace = true
 rax-devices = { workspace = true, optional = true }
+rax-devices-core = { workspace = true, optional = true }
 rax-devices-hexagon = { workspace = true, optional = true }
 rax-devices-pc = { workspace = true, optional = true }
 rax-isa-arm = { workspace = true, optional = true }
@@ -61,15 +65,18 @@ rax-model-hexagon = { workspace = true, optional = true }
 rax-model-riscv.workspace = true
 rax-model-x86_64 = { workspace = true, optional = true }
 rax-platform = { workspace = true, optional = true }
+rax-smir-interpreter = { workspace = true, optional = true }
 rax-state.workspace = true
-serde = { workspace = true, optional = true }
+serde ={ workspace = true, optional = true }
 tracing.workspace = true
 vm-memory.workspace = true
+
+[target.'cfg(unix)'.dependencies]
+libc = { workspace = true, optional = true }
 
 [target.'cfg(target_os = "linux")'.dependencies]
 kvm-bindings = { workspace = true, optional = true }
 kvm-ioctls = { workspace = true, optional = true }
-libc = { workspace = true, optional = true }
 # Native checkpoint banks use compiler-checked SDK POD layouts.
 zerocopy = { version = "=0.8.23", optional = true, features = ["derive"] }
 

@@ -17,8 +17,8 @@ model and `FF FF FF FF` through the hardware-exit MMIO bus.
 
 ## Ownership and publication
 
-`src/backend/hvf/x86_64/memory_layout.rs` computes two interval sets: native page
-mappings and logical byte-level RAM. Padding belongs to neither. Ordinary RAM
+`crates/backend/src/hvf/x86_64/native/memory_layout.rs` computes two interval
+sets: native page mappings and logical byte-level RAM. Padding belongs to neither. Ordinary RAM
 bytes sharing a page with a subpage device remain logical RAM, although that
 whole page must trap. Instruction and page-table inspection reads only logical
 RAM, while EPT classification uses the native mapping set.

@@ -475,7 +475,7 @@ impl SnapshotBundle {
                     .as_ref()
                     .ok_or_else(|| Error::InvalidConfig("missing native Intel VM graph".into()))?;
                 let shared =
-                    crate::backend::intel_hvf_context::GlobalContext::decode(&shared.data)?;
+                    rax_backend::hvf::x86_64::context::GlobalContext::decode(&shared.data)?;
                 shared.require_controller_owned_irqs()?;
                 if self
                     .execution
@@ -711,7 +711,7 @@ impl SnapshotBundle {
                     let record = context.as_ref().ok_or_else(|| {
                         Error::InvalidConfig("missing native Intel CPU producer".into())
                     })?;
-                    let context = crate::backend::intel_hvf_context::Context::decode(&record.data)?;
+                    let context = rax_backend::hvf::x86_64::context::Context::decode(&record.data)?;
                     if context.tpr != apic.registers.priority_handle().load() {
                         return Err(Error::InvalidConfig(
                             "native Intel TPR and local APIC priority differ".into(),
@@ -736,7 +736,7 @@ impl SnapshotBundle {
                     .as_ref()
                     .ok_or_else(|| Error::InvalidConfig("missing native power graph".into()))?;
                 let shared =
-                    crate::backend::arm64_hvf_context::GlobalContext::decode(&shared.data)?;
+                    rax_backend::hvf::aarch64::context::GlobalContext::decode(&shared.data)?;
                 shared.power.validate_online(&execution.online)?;
                 if let Some(uart) = &execution.pl011 {
                     use crate::machine::arm_virt::AARCH64_UART_IRQ;

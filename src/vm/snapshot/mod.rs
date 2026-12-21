@@ -32,12 +32,6 @@ mod cpus;
 mod native_bundle_tests;
 mod producer;
 mod vm_context;
-const _: () = {
-    use rax_contracts::backend_context::{HVF_ARM64_MAX_BYTES, HVF_INTEL_MAX_BYTES};
-
-    assert!(HVF_ARM64_MAX_BYTES == crate::backend::arm64_hvf_context::MAX_CPU_CONTEXT);
-    assert!(HVF_INTEL_MAX_BYTES == crate::backend::intel_hvf_context::MAX_CPU_CONTEXT);
-};
 
 pub use rax_contracts::backend_context::{
     AARCH32_CONTEXT, AARCH64_CONTEXT, ARM926_PLATFORM_CONTEXT, BackendContext, BackendContexts,

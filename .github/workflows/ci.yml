@@ -239,6 +239,10 @@ jobs:
       - name: cargo test (backend and storage regressions)
         shell: bash
         run: |
+          # Portable checkpoint, power and deadline tests moved out of the root library.
+          cargo test --locked -p rax-backend --features guest-x86_64,guest-arm,hvf --lib hvf:: \
+            | tee "$RUNNER_TEMP/rax-backend-hvf.log"
+          if grep -q '^running 0 tests' "$RUNNER_TEMP/rax-backend-hvf.log"; then exit 1; fi
           cargo test --locked ${{ matrix.features }} --features hvf \
             --test hvf_sdk_abi \
             --test hvf_xsetbv \

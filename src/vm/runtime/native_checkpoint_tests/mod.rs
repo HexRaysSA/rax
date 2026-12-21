@@ -1,8 +1,8 @@
 //! Actual native VMM/file capture; requires a locally signed test executable.
 use super::*;
-use crate::backend::arm64_hvf_context::{Context, GlobalContext};
 use crate::config::{CliConfig, MemorySize};
 use crate::vm::snapshot::{HVF_AARCH64_CONTEXT, SnapshotBundle};
+use rax_backend::hvf::aarch64::context::{Context, GlobalContext};
 use std::sync::atomic::{AtomicU64, Ordering};
 use vm_memory::{Bytes, GuestAddress, GuestMemory};
 

@@ -1,7 +1,7 @@
 //! Portable Intel producer/file admission; SDK images and profiles are synthetic.
 use super::*;
-use crate::backend::intel_hvf_context::{Context, GlobalContext};
 use crate::config::{ArchKind, BackendKind};
+use rax_backend::hvf::x86_64::context::{Context, GlobalContext, fixture};
 use std::sync::atomic::{AtomicU64, Ordering};
 use vm_memory::{Bytes, GuestAddress, GuestMemoryMmap};
 
@@ -38,7 +38,7 @@ fn inputs(count: u8) -> Inputs {
     let mut cpus = Vec::new();
     let mut records = Vec::new();
     for id in 0..count {
-        let mut context = crate::backend::intel_hvf_context::tests::context();
+        let mut context = fixture::context();
         context.id = u32::from(id);
         cpus.push(CpuSnapshot {
             state: CpuState::X86_64(context.public.clone()),

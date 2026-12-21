@@ -52,8 +52,8 @@ power requests and checkpoint I/O replies. Its
 payload with a stable producer identifier. The [checkpoint boundary](../../crates/contracts/src/boundary.rs) borrows
 the producing backend's private exclusion lock for the lifetime of the lease.
 KVM and HVF verify lock identity before using the boundary. The shared [context table](../../crates/contracts/src/backend_context/table.rs)
-validates record counts, lengths and ordering. The VM checks both native size
-limits against their HVF producers at compile time. The
+validates record counts, lengths and ordering. Each HVF module checks its
+native size limit against that table at compile time. The
 [retirement loop](../../crates/contracts/src/retirement.rs) takes a step
 function and a counter reader, so it can publish completed work to the guest
 clock without depending on a backend. The [budget adapter](../../crates/contracts/src/budget/mod.rs) checks stepping
@@ -133,8 +133,10 @@ error that names the missing feature. The `kvm` feature adds the
 both read the [XSAVE layout](../../crates/backend/src/checkpoint/xsave/mod.rs)
 kept outside either backend. For checkpoint restore, the VM lends KVM its saved
 records and the public state they must match, so the backend never sees a
-complete snapshot. The root still creates backends from `VmConfig` and owns the
-HVF implementation.
+complete snapshot. The [HVF module](../../crates/backend/src/hvf/mod.rs) keeps
+checkpoint records, power state and I/O planning available on every host. The
+`hvf` feature adds the `native` modules on macOS. The root still creates
+backends from `VmConfig`.
 
 [`rax-backend-emulator`](../../crates/backend/emulator/src/lib.rs) adapts
 software CPUs to `VCpu`. Its `guest-arm` feature includes the Cortex-M,

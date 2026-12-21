@@ -1,14 +1,15 @@
 //! Host-independent execution of the actual Intel capability/initialization path.
 #[allow(unused_imports)]
-#[path = "../../../src/backend/hvf/bindings.rs"]
+#[path = "../../../crates/backend/src/hvf/x86_64/native/bindings.rs"]
 mod bindings;
-#[path = "../../../src/backend/hvf/x86_64/controls.rs"]
+#[path = "../../../crates/backend/src/hvf/x86_64/native/controls.rs"]
 mod controls;
 #[allow(dead_code)]
-#[path = "../../../src/backend/hvf/x86_64/run_loop.rs"]
+#[path = "../../../crates/backend/src/hvf/x86_64/native/run_loop.rs"]
 mod run_loop;
 use bindings::*;
 use controls::{ControlAccess, ControlError, REQUESTS, initialize, value};
+use rax_backend::hvf::{common::status, x86_64::registers};
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum Call {
@@ -246,7 +247,7 @@ fn every_write_failure_preserves_prior_commits_and_stops_the_sequence() {
     }
 }
 
-#[path = "../../../src/backend/hvf/x86_64/fp/fingerprint.rs"]
+#[path = "../../../crates/backend/src/hvf/x86_64/native/fp/fingerprint.rs"]
 mod intel_cpuid_profile;
 
 #[test]

@@ -1373,6 +1373,7 @@ dependencies = [
  "rax-model-hexagon",
  "rax-model-riscv",
  "rax-model-x86_64",
+ "rax-smir-interpreter",
  "rax-state",
  "serde",
  "tracing",

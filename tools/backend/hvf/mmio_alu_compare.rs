@@ -1,13 +1,6 @@
 //! Compare actual read-ALU planning and complete publication with QEMU records.
-use rax::{devices, isa, smir};
+use rax_backend::hvf::x86_64::io::{guest_translation, mmio};
 use std::collections::BTreeMap;
-#[allow(dead_code)]
-#[path = "../../../crates/isa/x86_64/model/src/crypto/aes.rs"]
-mod aes;
-#[path = "../../../crates/isa/x86_64/model/src/inspection.rs"]
-mod guest_translation;
-#[path = "../../../src/backend/hvf/x86_64/io/mmio/mod.rs"]
-mod mmio;
 
 struct Memory(BTreeMap<u64, u8>);
 impl Memory {

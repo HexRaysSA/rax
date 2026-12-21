@@ -200,7 +200,7 @@ Rust program reports values, widths and alignments; Clang checks those results
 and function pointer types against the installed Intel SDK headers. A second
 Clang invocation checks the shared error and mapping constants against the Arm64
 SDK headers. The Mach timebase layout and field offsets, and both Mach clock function
-signatures, are extracted from `src/backend/hvf/x86_64/native_deadline.rs` and checked for both SDK
+signatures, are extracted from `crates/backend/src/hvf/common/deadline.rs` and checked for both SDK
 targets. The work directory retains commands, compiler versions, header and
 source hashes, generated probes and diagnostics. A missing tool or compiler
 failure fails the check. The Cargo target is compiled only on macOS.
@@ -508,7 +508,9 @@ python3 tools/backend/hvf/interrupt_shadow_oracle.py --llvm-bin /path/to/llvm/bi
 
 ```sh
 cargo +stable test --test hvf_port_io
-python3 tools/backend/hvf/port_io_oracle.py --llvm-bin /path/to/llvm/bin --work-dir ./target/hvf-port-io
+cargo +stable build -p rax-backend --features guest-x86_64 --lib
+python3 tools/backend/hvf/port_io_oracle.py --llvm-bin /path/to/llvm/bin \
+  --work-dir ./target/hvf-port-io --product-rlib target/debug/librax_backend.rlib
 ```
 
 The Intel scalar port handler accepts only VMX size codes0/1/3 (1/2/4 bytes).
@@ -611,7 +613,7 @@ changes and the complete checkpoint representation remain separate requirements.
 
 ## Native Apple Silicon consumers
 
-The backend lives in [src/backend/hvf/aarch64](../../../src/backend/hvf/aarch64/).
+The backend lives in [crates/backend/src/hvf/aarch64](../../../crates/backend/src/hvf/aarch64/).
 Portable tests read checkpoint records under `context/` and exercise PSCI
 transitions under `power/` without linking Hypervisor.framework.
 

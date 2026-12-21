@@ -4,25 +4,6 @@
 
 pub mod emulator;
 
-// The native producer's binary format remains readable without a native SDK.
-// Actual hardware capture and publication stay in the macOS backend.
-#[path = "hvf/aarch64/context/mod.rs"]
-pub(crate) mod arm64_hvf_context;
-#[path = "hvf/aarch64/power/mod.rs"]
-pub(crate) mod arm64_hvf_power;
-
-#[path = "hvf/x86_64/context/mod.rs"]
-pub(crate) mod intel_hvf_context;
-#[path = "hvf/x86_64/native_deadline.rs"]
-pub(crate) mod intel_hvf_deadline;
-#[path = "hvf/x86_64/io/mod.rs"]
-pub(crate) mod intel_hvf_io;
-#[path = "hvf/x86_64/projection.rs"]
-pub(crate) mod intel_hvf_projection;
-#[path = "hvf/x86_64/registers.rs"]
-pub(crate) mod intel_hvf_registers;
-pub(crate) use rax_backend::checkpoint::xsave as intel_hvf_xsave;
-
 /// Linux KVM backend.
 #[cfg(all(feature = "kvm", target_os = "linux", target_arch = "x86_64"))]
 pub mod kvm {
@@ -30,17 +11,24 @@ pub mod kvm {
     pub use rax_backend::kvm::{KvmBackend, KvmVcpu, KvmVm, NativeVcpuFd, OwnedVcpuFd, x86_64};
 }
 
-// HVF backend for macOS
-// - Intel Macs: x86_64 hardware virtualization
-// - Apple Silicon: ARM64 hardware virtualization (for aarch64 guests)
+/// macOS Hypervisor.framework backends: x86-64 guests on Intel Macs and
+/// AArch64 guests on Apple Silicon.
 #[cfg(all(feature = "hvf", target_os = "macos"))]
-pub mod hvf;
+pub mod hvf {
+    pub use rax_backend::hvf::common::rosetta;
+
+    #[cfg(target_arch = "aarch64")]
+    pub use rax_backend::hvf::aarch64 as arm64;
+    #[cfg(target_arch = "aarch64")]
+    pub use rax_backend::hvf::aarch64::{self, HvfArm64Backend, HvfArm64Vcpu, HvfArm64Vm};
+
+    #[cfg(target_arch = "x86_64")]
+    pub use rax_backend::hvf::x86_64::{self, HvfBackend, HvfVcpu, HvfVm};
+}
 
 use crate::config::{ArchKind, BackendKind, VmConfig};
 use crate::error::{Error, Result};
 
-#[cfg(all(feature = "hvf", target_os = "macos"))]
-pub(crate) use rax_backend::software_irq;
 pub use rax_backend::{Backend, CheckpointBoundary, Vm};
 
 /// Create a backend based on configuration.

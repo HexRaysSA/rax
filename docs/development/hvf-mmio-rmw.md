@@ -61,12 +61,12 @@ hashes and commands. Fresh generation uses a new evidence directory; capture
 refuses to overwrite an existing fixture.
 
 ```sh
-cargo +stable build --locked --no-default-features --features x86_64-suite,smir-jit,hvf,debug --lib
+cargo +stable build --locked -p rax-backend --features guest-x86_64 --lib
 python3 tools/backend/hvf/mmio_rmw_oracle.py \
     --out /tmp/rax-hvf-rmw-new-run \
     --llvm-bin /path/to/llvm/bin \
     --qemu /path/to/qemu-system-x86_64 \
-    --product-rlib target/debug/librax.rlib
+    --product-rlib target/debug/librax_backend.rlib
 ```
 
 The guest reserves separate regions for the operand, probe code, stack and

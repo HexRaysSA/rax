@@ -45,10 +45,10 @@ uses a new output directory and automatically removes compiled guest/consumer
 artifacts:
 
 ```sh
-cargo +stable build --locked --no-default-features --features x86_64-suite,smir-jit,hvf --lib
+cargo +stable build --locked -p rax-backend --features guest-x86_64 --lib
 python3 -B tools/backend/hvf/mmio_alu_oracle.py \
   --out /path/to/new-evidence-directory --llvm-bin /path/to/llvm/bin \
-  --product-rlib target/debug/librax.rlib
+  --product-rlib target/debug/librax_backend.rlib
 cargo +stable test --locked --no-default-features \
   --features x86_64-suite,smir-jit,hvf --test hvf_mmio
 ```

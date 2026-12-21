@@ -1,20 +1,15 @@
 //! Actual metadata decoder plus device-effect-free native MMIO planning.
-use rax::{devices, isa, smir};
-#[allow(dead_code)]
-#[path = "../../../crates/isa/x86_64/model/src/crypto/aes.rs"]
-mod aes;
-#[path = "../../../src/backend/hvf/x86_64/data_breakpoints.rs"]
+use rax::{devices, isa};
+use rax_backend::hvf::x86_64::io::{guest_translation, mmio};
+#[path = "../../../crates/backend/src/hvf/x86_64/native/data_breakpoints.rs"]
 mod data_breakpoints;
-use rax_model_x86_64::inspection as guest_translation;
-#[path = "../../../src/backend/hvf/x86_64/interrupt_shadow.rs"]
+#[path = "../../../crates/backend/src/hvf/x86_64/native/interrupt_shadow.rs"]
 mod interrupt_shadow;
-#[path = "../../../src/backend/hvf/x86_64/io/mmio/mod.rs"]
-mod mmio;
-#[path = "../../../src/backend/hvf/x86_64/native_step.rs"]
+#[path = "../../../crates/backend/src/hvf/x86_64/native/native_step.rs"]
 mod native_step;
-#[path = "../../../src/backend/hvf/x86_64/output.rs"]
+#[path = "../../../crates/backend/src/hvf/x86_64/native/output.rs"]
 mod output;
-#[path = "../../../src/backend/hvf/x86_64/retirement.rs"]
+#[path = "../../../crates/backend/src/hvf/x86_64/native/retirement.rs"]
 mod retirement;
 use guest_translation::{Paging, PhysicalMemory};
 use mmio::{Action, Context, ExitRecord, Extension, Input, RegisterPart, prepare};

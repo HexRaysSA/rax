@@ -17,7 +17,7 @@ at guest entry. Explicitly initializing the SDK-required mask bits preserves
 both masks across entry. The private producer previously froze the constructor
 values before that SDK change and subsequently rejected its own captured bank.
 
-The [mask initializer](../../../src/backend/hvf/x86_64/fp/mask_policy.rs) queries
+The [mask initializer](../../../crates/backend/src/hvf/x86_64/native/fp/mask_policy.rs) queries
 both SDK constraints before writing either mask, rejects contradictory or
 incompatible constraints, retains the requested mask bits, adds mandatory bits,
 and verifies exact readback. Profile construction calls it before freezing

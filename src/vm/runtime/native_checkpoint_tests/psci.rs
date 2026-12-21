@@ -603,8 +603,8 @@ fn native_secondary_system_off_stops_every_cpu_through_real_file() {
 #[test]
 #[ignore = "requires physical Apple Silicon and signed Hypervisor executable"]
 fn native_terminal_file_defers_queued_cpu_start_and_stop_until_explicit_wake() {
-    use crate::backend::arm64_hvf_power::{ENTRY_PSTATE, State};
     use crate::vm::vcpu::CpuPowerRequest;
+    use rax_backend::hvf::aarch64::power::{ENTRY_PSTATE, State};
 
     let fixture = Fixture::new();
     let mut vm = Vmm::new_resume(fixture.config(4)).unwrap();

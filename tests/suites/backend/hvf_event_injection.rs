@@ -1,11 +1,11 @@
 //! Primary-contract VM-entry event arbitration and host-failure partitions.
-#[path = "../../../src/backend/hvf/x86_64/event_injection.rs"]
+#[path = "../../../crates/backend/src/hvf/x86_64/native/event_injection.rs"]
 mod event_injection;
-#[path = "../../../src/backend/hvf/x86_64/interrupt_shadow.rs"]
+#[path = "../../../crates/backend/src/hvf/x86_64/native/interrupt_shadow.rs"]
 mod interrupt_shadow;
-#[path = "../../../src/backend/hvf/x86_64/interrupt_window.rs"]
+#[path = "../../../crates/backend/src/hvf/x86_64/native/interrupt_window.rs"]
 mod interrupt_window;
-#[path = "../../../src/backend/hvf/x86_64/retirement.rs"]
+#[path = "../../../crates/backend/src/hvf/x86_64/native/retirement.rs"]
 mod retirement;
 use event_injection::{Access, Event, available, inject};
 

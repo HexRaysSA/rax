@@ -1,8 +1,5 @@
 //! Execute the production planner and scalar bus transform against native data.
-//! Link the engine built from the revision under test so the planner and
-//! bus share the same memory operation types.
-use rax::{devices, isa, smir};
-
+//! Link `rax_backend` from the revision under test.
 #[path = "mmio_rmw_compare.rs"]
 mod reference;
 

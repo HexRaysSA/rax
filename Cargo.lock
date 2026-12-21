@@ -582,6 +582,7 @@ dependencies = [
  "rax-model-riscv",
  "rax-model-x86_64",
  "rax-platform",
+ "rax-smir-interpreter",
  "rax-state",
  "serde",
  "serde_json",
