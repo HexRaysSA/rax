@@ -100,8 +100,8 @@ fn active_level_software_pending_is_independent_through_clear_and_eoi() {
         gic.cpu(1).unwrap().private_interrupts[30].state,
         InterruptState::ActivePending
     );
-    let raw = crate::codec::serialize(&gic.checkpoint()).unwrap();
-    let saved = crate::codec::deserialize_strict(&raw).unwrap();
+    let raw = rax_core::codec::serialize(&gic.checkpoint()).unwrap();
+    let saved = rax_core::codec::deserialize_strict(&raw).unwrap();
     gic.reset();
     gic.validate_checkpoint(&saved).unwrap();
     gic.restore_checkpoint(saved);
@@ -124,8 +124,8 @@ fn spi_software_latch_and_physical_input_survive_independent_clear_and_restore()
         gic.set_enabled(40, true);
         gic.set_spi_level(40, true);
         gic.write_dist(0x0204, 1 << 8);
-        let raw = crate::codec::serialize(&gic.checkpoint()).unwrap();
-        let saved = crate::codec::deserialize_strict(&raw).unwrap();
+        let raw = rax_core::codec::serialize(&gic.checkpoint()).unwrap();
+        let saved = rax_core::codec::deserialize_strict(&raw).unwrap();
         gic.reset();
         gic.restore_checkpoint(saved);
         gic.set_spi_level(40, false);
@@ -148,13 +148,13 @@ fn legacy(gic: &Gic) -> checkpoint::LegacyGicCheckpoint {
 fn legacy_aggregate_bytes_cannot_disambiguate_pending_sources_or_consumed_edges() {
     let mut physical = configured(1);
     physical.set_ppi_level(0, 30, true);
-    let before = crate::codec::serialize(&legacy(&physical)).unwrap();
+    let before = rax_core::codec::serialize(&legacy(&physical)).unwrap();
     let mut overlapping = configured(1);
     overlapping.set_ppi_level(0, 30, true);
     overlapping.write_redist(0, 0x10200, 1 << 30);
     assert_eq!(
         before,
-        crate::codec::serialize(&legacy(&overlapping)).unwrap()
+        rax_core::codec::serialize(&legacy(&overlapping)).unwrap()
     );
     assert!(
         legacy(&physical)
@@ -177,8 +177,8 @@ fn legacy_aggregate_bytes_cannot_disambiguate_pending_sources_or_consumed_edges(
     assert_eq!(high.acknowledge(0), 27);
     high.end_of_interrupt(0, 27);
     assert_eq!(
-        crate::codec::serialize(&legacy(&low)).unwrap(),
-        crate::codec::serialize(&legacy(&high)).unwrap()
+        rax_core::codec::serialize(&legacy(&low)).unwrap(),
+        rax_core::codec::serialize(&legacy(&high)).unwrap()
     );
     assert!(legacy(&high).upgrade().is_err());
     low.set_ppi_level(0, 27, true);
@@ -194,8 +194,8 @@ fn unambiguous_legacy_level_inputs_upgrade_without_losing_software_sgis() {
         gic.send_sgi(7, 1 << (count - 1), false);
         let old = legacy(&gic);
         let upgraded = old.upgrade().unwrap();
-        let expected = crate::codec::serialize(&gic.checkpoint()).unwrap();
-        assert_eq!(crate::codec::serialize(&upgraded).unwrap(), expected);
+        let expected = rax_core::codec::serialize(&gic.checkpoint()).unwrap();
+        assert_eq!(rax_core::codec::serialize(&upgraded).unwrap(), expected);
         gic.reset();
         gic.restore_checkpoint(upgraded);
         assert_eq!(gic.acknowledge(usize::from(count) - 1), 7);
@@ -267,8 +267,8 @@ fn eoi_mode_one_retains_pending_source_without_resignalling_until_deactivation()
         InterruptState::ActivePending
     );
     assert!(!gic.pending_interrupt(0));
-    let raw = crate::codec::serialize(&gic.checkpoint()).unwrap();
-    let saved = crate::codec::deserialize_strict(&raw).unwrap();
+    let raw = rax_core::codec::serialize(&gic.checkpoint()).unwrap();
+    let saved = rax_core::codec::deserialize_strict(&raw).unwrap();
     gic.reset();
     gic.restore_checkpoint(saved);
     assert!(!gic.pending_interrupt(0));

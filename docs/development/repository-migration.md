@@ -65,6 +65,7 @@ The [corpus manifest](../../tests/generated/manifest.toml) lists current command
 | `src/vm/memory/windows_backing.rs` and its tests | `crates/memory/src/windows_backing/` with the wrapper size test in `src/vm/memory.rs` |
 | `src/devices/bus/{rmw,shift,double_shift}.rs` | `crates/memory/src/mmio/` with tests in `crates/devices/src/interconnect/bus/rmw_tests.rs` |
 | `src/machine/pc/ram.rs` and guest sizing in `src/vm/memory.rs` | `crates/memory/src/{pc,layout}.rs` |
+| `src/isa/arm/aarch64/gic.rs` and `gic/` | `crates/devices/src/interrupt/gic/` with the original Arm module path re-exported |
 | `src/devices/` | `crates/devices/src/<group>/` by [device category](../architecture/devices.md). Models with children use `<model>/mod.rs`. The original module re-exports the existing names. |
 | `src/isa/riscv/memory/atomic.rs` and memory result types | `crates/memory/src/riscv/` |
 | `src/vm/timing.rs`, `src/vm/timing/` | `crates/core/src/timing/` with tests under each owning module |

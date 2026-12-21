@@ -9,6 +9,7 @@ publish = false
 include = ["/src/**/*.rs", "/Cargo.toml"]
 
 [features]
+checkpoint-test-support = ["dep:serde_json"]
 kvm = ["rax-core/kvm"]
 
 [dependencies]
@@ -16,6 +17,7 @@ rax-core.workspace = true
 rax-devices-hexagon.workspace = true
 rax-memory.workspace = true
 serde.workspace = true
+serde_json = { workspace = true, optional = true }
 sha2.workspace = true
 tracing.workspace = true
 vm-memory.workspace = true

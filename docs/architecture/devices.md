@@ -9,12 +9,17 @@ routes and callbacks. The root package preserves `rax::devices` imports.
 | Directory | Models |
 |---|---|
 | `interconnect/` | I/O buses, DMA, PCI, VirtIO and shared addresses |
-| `interrupt/` | PIC, local APIC, I/O APIC and PL190 |
+| `interrupt/` | PIC, local APIC, I/O APIC, PL190 and [Arm GICv3](../../crates/devices/src/interrupt/gic/mod.rs) |
 | `peripheral/` | UARTs, audio, Ethernet, firmware configuration, keyboard, USB and display |
 | `soc/` | Board controllers and system control ports |
 | `storage/` | Block images, AHCI, floppy, IDE, NVMe and OneNAND |
 | `support/` | Checkpoint codecs, cryptography and asynchronous I/O |
 | `timer/` | Counters, interval timers and real-time clocks |
+
+The GIC owns distributor, redistributor and CPU interface state. The AArch64
+backend wires the controller into the cluster and restores its checkpoint.
+Root tests enable `rax-devices/checkpoint-test-support` to construct older
+GIC records for compatibility checks.
 
 Run `cargo test --locked -p rax-devices` for the models in isolation. Bus and
 machine integration tests also run through the root package.

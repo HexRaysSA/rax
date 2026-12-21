@@ -2,7 +2,7 @@
 use super::active_priority::{running_priority, set_priority_bit};
 use super::sources::SourceBank;
 use super::{CpuInterface, Gic, GicConfig, InterruptConfig};
-use crate::error::{Error, Result};
+use rax_core::error::{Error, Result};
 
 #[derive(Clone, Debug, serde::Serialize, serde::Deserialize)]
 pub struct GicCheckpoint {
@@ -16,7 +16,7 @@ pub struct GicCheckpoint {
 
 /// Frozen distributor/source layout from before APRs became guest-writable.
 #[derive(Clone, Debug, serde::Serialize, serde::Deserialize)]
-pub(crate) struct PreAprGicCheckpoint {
+pub struct PreAprGicCheckpoint {
     config: GicConfig,
     dist_groups: u8,
     spis: Vec<InterruptConfig>,
@@ -25,7 +25,7 @@ pub(crate) struct PreAprGicCheckpoint {
 }
 
 impl PreAprGicCheckpoint {
-    pub(crate) fn upgrade(self) -> Result<GicCheckpoint> {
+    pub fn upgrade(self) -> Result<GicCheckpoint> {
         let mut state = GicCheckpoint {
             config: self.config,
             dist_groups: self.dist_groups,
@@ -59,7 +59,7 @@ impl PreAprGicCheckpoint {
 
 /// Frozen source-bearing layout used by private6405/06 and sharedEXE05/06.
 #[derive(Clone, Debug, serde::Serialize, serde::Deserialize)]
-pub(crate) struct SourceGicCheckpoint {
+pub struct SourceGicCheckpoint {
     config: GicConfig,
     dist_enabled: bool,
     security_enabled: bool,
@@ -71,7 +71,7 @@ pub(crate) struct SourceGicCheckpoint {
 }
 
 impl SourceGicCheckpoint {
-    pub(crate) fn upgrade(self) -> Result<GicCheckpoint> {
+    pub fn upgrade(self) -> Result<GicCheckpoint> {
         // The former public readback expanded true to both enables. This is
         // a logical migration; individual historical writes are not recoverable.
         PreAprGicCheckpoint {
@@ -87,7 +87,7 @@ impl SourceGicCheckpoint {
 
 /// Frozen positional GIC layout used before physical source state was retained.
 #[derive(Clone, Debug, serde::Serialize, serde::Deserialize)]
-pub(crate) struct LegacyGicCheckpoint {
+pub struct LegacyGicCheckpoint {
     config: GicConfig,
     dist_enabled: bool,
     security_enabled: bool,
@@ -98,7 +98,7 @@ pub(crate) struct LegacyGicCheckpoint {
 }
 
 impl LegacyGicCheckpoint {
-    pub(crate) fn upgrade(self) -> Result<GicCheckpoint> {
+    pub fn upgrade(self) -> Result<GicCheckpoint> {
         // For a level input, aggregate pending = physical OR software. Only
         // aggregate false uniquely determines both sources. Edge inputs also
         // require the lost physical input history, even when not pending.
@@ -132,7 +132,7 @@ impl LegacyGicCheckpoint {
 }
 
 impl GicCheckpoint {
-    pub(crate) fn spi_level(&self, intid: u32) -> Option<bool> {
+    pub fn spi_level(&self, intid: u32) -> Option<bool> {
         self.sources.spi_level(intid)
     }
 
@@ -140,8 +140,8 @@ impl GicCheckpoint {
         super::forwarding::update_selection(&mut self.cpu_interfaces, &self.spis, self.dist_groups);
     }
 
-    #[cfg(test)]
-    pub(crate) fn pre_apr_for_test(&self) -> PreAprGicCheckpoint {
+    #[cfg(any(test, feature = "checkpoint-test-support"))]
+    pub fn pre_apr_for_test(&self) -> PreAprGicCheckpoint {
         PreAprGicCheckpoint {
             config: self.config.clone(),
             dist_groups: self.dist_groups,
@@ -151,8 +151,8 @@ impl GicCheckpoint {
         }
     }
 
-    #[cfg(test)]
-    pub(crate) fn legacy_fields_for_test(&self) -> serde_json::Value {
+    #[cfg(any(test, feature = "checkpoint-test-support"))]
+    pub fn legacy_fields_for_test(&self) -> serde_json::Value {
         let mut value = serde_json::to_value(self).unwrap();
         let object = value.as_object_mut().unwrap();
         object.insert("dist_enabled".into(), (self.dist_groups != 0).into());
@@ -162,7 +162,7 @@ impl GicCheckpoint {
         value
     }
 
-    pub(crate) fn validate_timer_inputs(&self, cpu: usize, levels: (bool, bool)) -> Result<()> {
+    pub fn validate_timer_inputs(&self, cpu: usize, levels: (bool, bool)) -> Result<()> {
         self.validate_shape(self.cpu_interfaces.len())?;
         if self.sources.ppi_level(cpu, 27) != Some(levels.0)
             || self.sources.ppi_level(cpu, 30) != Some(levels.1)
@@ -174,7 +174,7 @@ impl GicCheckpoint {
         Ok(())
     }
 
-    pub(crate) fn validate_shape(&self, count: usize) -> Result<()> {
+    pub fn validate_shape(&self, count: usize) -> Result<()> {
         let invalid =
             || Error::Emulator("GIC checkpoint topology or interrupt state is invalid".into());
         if self.dist_groups & !3 != 0

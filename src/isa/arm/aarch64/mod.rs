@@ -34,7 +34,7 @@
 
 pub mod cpu;
 pub mod exceptions;
-pub mod gic;
+pub use rax_devices::interrupt::gic;
 pub mod mmu;
 
 pub use rax_model_arm::aarch64::{

@@ -186,11 +186,14 @@ fn fixed_affinity_routing_makes_legacy_target_registers_raz_wi() {
             num_spis: 988,
             ..Default::default()
         });
-        let before = crate::codec::serialize(&gic.checkpoint()).unwrap();
+        let before = rax_core::codec::serialize(&gic.checkpoint()).unwrap();
         for offset in (0x800..=0xbfc).step_by(4) {
             gic.write_dist(offset, u32::MAX);
             assert_eq!(gic.read_dist(offset), 0, "{version:?}, {offset:#x}");
         }
-        assert_eq!(crate::codec::serialize(&gic.checkpoint()).unwrap(), before);
+        assert_eq!(
+            rax_core::codec::serialize(&gic.checkpoint()).unwrap(),
+            before
+        );
     }
 }

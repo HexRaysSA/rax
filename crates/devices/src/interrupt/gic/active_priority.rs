@@ -37,13 +37,13 @@ impl CpuInterface {
         self.running_priority = running_priority(&self.active_priority_registers);
     }
 
-    pub(crate) fn active_priority_register(&self, group: usize, index: usize) -> u32 {
+    pub fn active_priority_register(&self, group: usize, index: usize) -> u32 {
         self.active_priority_registers[group][index]
     }
 }
 
 impl Gic {
-    pub(crate) fn write_active_priority_register(
+    pub fn write_active_priority_register(
         &mut self,
         cpu_id: usize,
         group: usize,

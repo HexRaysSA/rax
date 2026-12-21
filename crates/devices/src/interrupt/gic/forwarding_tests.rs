@@ -233,13 +233,16 @@ fn invalid_checkpoint_group_mask_is_rejected_without_publishing() {
     let mut gic = controller(1);
     gic.write_dist(0, 2);
     pending(&mut gic, 0, 40, 1);
-    let before = crate::codec::serialize(&gic.checkpoint()).unwrap();
+    let before = rax_core::codec::serialize(&gic.checkpoint()).unwrap();
     let line = gic.irq_line(0).unwrap();
     let mut value = serde_json::to_value(gic.checkpoint()).unwrap();
     value["dist_groups"] = 4.into();
     let invalid: super::checkpoint::GicCheckpoint = serde_json::from_value(value).unwrap();
     assert!(gic.validate_checkpoint(&invalid).is_err());
-    assert_eq!(crate::codec::serialize(&gic.checkpoint()).unwrap(), before);
+    assert_eq!(
+        rax_core::codec::serialize(&gic.checkpoint()).unwrap(),
+        before
+    );
     assert!(line.load(Ordering::Acquire));
 }
 
@@ -247,7 +250,7 @@ fn invalid_checkpoint_group_mask_is_rejected_without_publishing() {
 fn actual_parent_source_records_preserve_sources_and_migrate_recorded_control_readback() {
     let fixture: serde_json::Value = serde_json::from_str(include_str!(concat!(
         env!("CARGO_MANIFEST_DIR"),
-        "/docs/development/a64-gic-forwarding/legacy-source-fixtures.json"
+        "/../../docs/development/a64-gic-forwarding/legacy-source-fixtures.json"
     )))
     .unwrap();
     for record in fixture["records"].as_array().unwrap() {
@@ -257,7 +260,7 @@ fn actual_parent_source_records_preserve_sources_and_migrate_recorded_control_re
             .map(|i| u8::from_str_radix(&hex[i..i + 2], 16).unwrap())
             .collect::<Vec<_>>();
         let old: super::checkpoint::SourceGicCheckpoint =
-            crate::codec::deserialize_strict(&bytes).unwrap();
+            rax_core::codec::deserialize_strict(&bytes).unwrap();
         let saved = old.upgrade().unwrap();
         let mut gic = Gic::new(GicConfig {
             num_cpus: 2,

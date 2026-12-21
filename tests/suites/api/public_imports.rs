@@ -7,6 +7,16 @@ fn same_type<Legacy: ?Sized + 'static, Canonical: ?Sized + 'static>() {
 }
 
 #[test]
+fn arm_cpu_and_device_imports_share_the_interrupt_controller() {
+    use rax::isa::arm::aarch64;
+    use rax_devices::interrupt::gic;
+
+    same_type::<aarch64::Gic, gic::Gic>();
+    same_type::<aarch64::GicConfig, gic::GicConfig>();
+    same_type::<aarch64::gic::checkpoint::GicCheckpoint, gic::checkpoint::GicCheckpoint>();
+}
+
+#[test]
 fn process_mappings_share_page_sources_across_personalities() {
     use rax::user::mm;
     use rax_user_core::mm as shared;

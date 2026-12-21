@@ -52,7 +52,7 @@ implementation path:
 | `isa/` | Guest instruction decoding and architectural semantics |
 | `machine/` | Guest platform selection, boot, address maps, and device wiring |
 | `backend/` | Execution mechanisms and their `VCpu` adapters |
-| `devices/` | Compatibility imports for [device models and buses](../docs/architecture/devices.md) in `rax-devices` and `rax-devices-hexagon` |
+| `devices/` | Compatibility imports for [device models and buses](../docs/architecture/devices.md) in `rax-devices` and `rax-devices-hexagon`. Arm GIC imports remain under `isa::arm::aarch64::gic`. |
 | `vm/` | Architecture-neutral VM runtime, memory, snapshots, and vCPU contracts |
 | `smir/` | Execution state, interpretation, host emitters and JIT runtime. [rax-smir](../crates/smir/src/) owns the IR, memory, lifters for all five guest families, optimizer, guest ABI layouts, common lowering code, the x86-64 emitter, [Arm guest lowering for x86-64](../crates/smir/src/lower/cross/arm/), native Hexagon packets and executable memory. |
 | `oracle/` | Static ISA decode/lift oracle output |

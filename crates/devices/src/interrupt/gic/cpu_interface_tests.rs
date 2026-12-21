@@ -36,10 +36,13 @@ fn wrong_bank_reads_do_not_acknowledge_sgi_ppi_or_spi_on_any_pe() {
                 let mut gic = controller(count);
                 let id = usize::from(count - 1);
                 request(&mut gic, id, intid, group);
-                let before = crate::codec::serialize(&gic.checkpoint()).unwrap();
+                let before = rax_core::codec::serialize(&gic.checkpoint()).unwrap();
                 assert_eq!(gic.highest_pending_in_group(id, 1 - group), INTID_SPURIOUS);
                 assert_eq!(gic.acknowledge_group(id, 1 - group), INTID_SPURIOUS);
-                assert_eq!(before, crate::codec::serialize(&gic.checkpoint()).unwrap());
+                assert_eq!(
+                    before,
+                    rax_core::codec::serialize(&gic.checkpoint()).unwrap()
+                );
                 assert_eq!(gic.highest_pending_in_group(id, group), intid);
                 assert_eq!(gic.acknowledge_group(id, group), intid);
             }
@@ -56,9 +59,12 @@ fn wrong_eoir_bank_preserves_active_priority_and_source_in_both_modes() {
                 request(&mut gic, 0, intid, group);
                 gic.cpu_mut(0).unwrap().eoi_mode = mode;
                 assert_eq!(gic.acknowledge_group(0, group), intid);
-                let before = crate::codec::serialize(&gic.checkpoint()).unwrap();
+                let before = rax_core::codec::serialize(&gic.checkpoint()).unwrap();
                 gic.end_of_interrupt_group(0, intid, 1 - group);
-                assert_eq!(before, crate::codec::serialize(&gic.checkpoint()).unwrap());
+                assert_eq!(
+                    before,
+                    rax_core::codec::serialize(&gic.checkpoint()).unwrap()
+                );
                 gic.end_of_interrupt_group(0, intid, group);
                 let cpu = gic.cpu(0).unwrap();
                 assert_eq!(cpu.running_priority, 0xff);
@@ -135,8 +141,8 @@ fn serialized_restore_recomputes_group_and_any_target_in_existing_arcs() {
             for id in 0..usize::from(count - 1) {
                 source.write_redist(id, 0x14, 2);
             }
-            let encoded = crate::codec::serialize(&source.checkpoint()).unwrap();
-            let state: GicCheckpoint = crate::codec::deserialize(&encoded).unwrap();
+            let encoded = rax_core::codec::serialize(&source.checkpoint()).unwrap();
+            let state: GicCheckpoint = rax_core::codec::deserialize(&encoded).unwrap();
             let mut target = controller(count);
             let handles = (0..usize::from(count))
                 .map(|id| target.irq_line(id).unwrap())
@@ -257,13 +263,13 @@ fn active_priority_registers_track_nested_groups_and_priority_drop_separately_fr
         assert_eq!(gic.cpu(1).unwrap().running_priority_register(), priority);
     }
     let source = gic.checkpoint();
-    let old = crate::codec::serialize(&source.pre_apr_for_test()).unwrap();
+    let old = rax_core::codec::serialize(&source.pre_apr_for_test()).unwrap();
     let legacy: super::checkpoint::PreAprGicCheckpoint =
-        crate::codec::deserialize_strict(&old).unwrap();
+        rax_core::codec::deserialize_strict(&old).unwrap();
     let migrated = legacy.upgrade().unwrap();
     assert_eq!(
-        crate::codec::serialize(&migrated).unwrap(),
-        crate::codec::serialize(&source).unwrap()
+        rax_core::codec::serialize(&migrated).unwrap(),
+        rax_core::codec::serialize(&source).unwrap()
     );
 
     for (intid, group, register, successor) in [
@@ -307,10 +313,10 @@ fn apr_only_priority_reaches_restored_irq_line_and_does_not_change_active_state(
         gic.validate_checkpoint(&serde_json::from_value(malformed).unwrap())
             .is_err()
     );
-    let raw = crate::codec::serialize(&state).unwrap();
+    let raw = rax_core::codec::serialize(&state).unwrap();
     let mut restored = controller(2);
     let irq = restored.irq_line(1).unwrap();
-    let record = crate::codec::deserialize_strict(&raw).unwrap();
+    let record = rax_core::codec::deserialize_strict(&raw).unwrap();
     restored.validate_checkpoint(&record).unwrap();
     restored.restore_checkpoint(record);
     assert!(!irq.load(Ordering::Acquire));
@@ -362,8 +368,8 @@ fn binary_point_blocks_equal_group_preemption_and_retains_nested_priority() {
             gic.end_of_interrupt_group(target, 9, group);
             assert_eq!(gic.cpu(target).unwrap().running_priority, 0x60);
             let state = gic.checkpoint();
-            let bytes = crate::codec::serialize(&state).unwrap();
-            let restored_state = crate::codec::deserialize_strict(&bytes).unwrap();
+            let bytes = rax_core::codec::serialize(&state).unwrap();
+            let restored_state = rax_core::codec::deserialize_strict(&bytes).unwrap();
             let mut restored = controller(count);
             restored.validate_checkpoint(&restored_state).unwrap();
             restored.restore_checkpoint(restored_state);

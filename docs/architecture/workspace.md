@@ -31,7 +31,8 @@ support before entering the loop for a nonzero budget.
 [`rax-devices`](../../crates/devices/src/lib.rs) owns [device models](devices.md)
 and bus callbacks. It uses `rax-core` for clocks and synchronization and
 `rax-memory` for fallback RAM transactions. The machine and VM depend on
-these models and own their wiring and checkpoint coordination.
+these models and own their wiring and checkpoint coordination. The AArch64
+CPU accesses the shared GIC through its interrupt controller interface.
 
 The [x86-64 model](../../crates/isa/x86_64/model/src/lib.rs) evaluates
 register and descriptor operations for both direct execution and SMIR.

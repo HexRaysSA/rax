@@ -247,7 +247,7 @@ and callers before changing an interface.
 | `src/backend/kvm/` | Linux x86-64 KVM backend |
 | `src/backend/hvf/` | macOS Hypervisor.framework backends |
 | `src/machine/` | Board selection, boot, address maps, and device wiring |
-| `crates/devices/src/` | Device models, buses, MMIO, PIO, DMA, and interrupt-facing state |
+| `crates/devices/src/` | Device models, buses, MMIO, PIO, DMA, and interrupt controllers including the Arm GIC |
 | `crates/devices/hexagon/src/` | Hexagon Comet timer, interrupt controller, timers and MMIO constants |
 | `crates/isa/x86_64/model/src/` | Shared flags, APIC identity, system and far transfer rules, packed strings and crypto operations |
 | `crates/isa/x86_64/src/decode/` | Prefix decoding, instruction context, LOCK validation and instruction metadata |

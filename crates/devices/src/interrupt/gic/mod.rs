@@ -474,7 +474,7 @@ pub struct Gic {
     /// handle includes Group 0 (FIQ); delivery resolves the group under lock.
     irq_lines: Vec<std::sync::Arc<std::sync::atomic::AtomicBool>>,
     /// Per-PE asynchronous wakeup handles signaled when an IRQ becomes pending.
-    kicks: Vec<Option<std::sync::Arc<crate::vm::sync::VcpuKick>>>,
+    kicks: Vec<Option<std::sync::Arc<rax_core::sync::VcpuKick>>>,
 }
 
 impl Gic {
@@ -510,11 +510,7 @@ impl Gic {
 
     /// Attach a per-PE asynchronous wakeup handle so SGI/SPI/PPI transitions
     /// immediately wake the target PE's host thread.
-    pub fn register_kick(
-        &mut self,
-        cpu_id: usize,
-        kick: std::sync::Arc<crate::vm::sync::VcpuKick>,
-    ) {
+    pub fn register_kick(&mut self, cpu_id: usize, kick: std::sync::Arc<rax_core::sync::VcpuKick>) {
         if let Some(slot) = self.kicks.get_mut(cpu_id) {
             *slot = Some(kick);
         }
@@ -684,7 +680,7 @@ impl Gic {
                 let prev = line.swap(pending, std::sync::atomic::Ordering::AcqRel);
                 if pending && !prev {
                     if let Some(Some(kick)) = self.kicks.get(i) {
-                        kick.raise(crate::vm::sync::kick_bits::IRQ);
+                        kick.raise(rax_core::sync::kick_bits::IRQ);
                     }
                 }
             }
@@ -1353,11 +1349,9 @@ mod tests {
 }
 
 #[cfg(test)]
-#[path = "gic/source_tests.rs"]
 mod source_tests;
 
 #[cfg(test)]
-#[path = "gic/forwarding_tests.rs"]
 mod forwarding_tests;
 
 #[cfg(test)]

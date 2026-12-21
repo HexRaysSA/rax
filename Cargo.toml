@@ -506,6 +506,7 @@ strip = "none"
 
 [dev-dependencies]
 libc.workspace = true
+rax-devices = { workspace = true, features = ["checkpoint-test-support"] }
 
 # linux-loader (every published version) depends on vm-memory with default
 # features ON, which force-enables the `rawfd` feature for the whole graph;
