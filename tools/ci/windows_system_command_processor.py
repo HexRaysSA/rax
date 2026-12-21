@@ -140,7 +140,7 @@ def main():
     env["RAX_SYSTEM_COMMAND_PROCESSOR_CORPUS"] = str(corpus)
     log = output / "system-replay.log"
     try:
-        helpers.run(["cargo", "test", "--locked", "-p", "rax", "--no-default-features", "--lib",
+        helpers.run(["cargo", "test", "--locked", "-p", "rax-user-windows", "--no-default-features", "--lib",
                      "system_command", "--", "--test-threads=1", "--nocapture"], ROOT, env, log)
         helpers.require_tests(log, 7)
     finally:

@@ -173,7 +173,7 @@ def main():
     for name, selected, minimum in selections:
         log = output / (name + ".log")
         try:
-            native.run(["cargo", "test", "--locked", "-p", "rax", "--no-default-features", "--lib", selected,
+            native.run(["cargo", "test", "--locked", "-p", "rax-user-windows", "--no-default-features", "--lib", selected,
                         "--", "--test-threads=1", "--nocapture"], ROOT, env, log)
             native.require_tests(log, minimum)
         finally:

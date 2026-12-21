@@ -214,7 +214,7 @@ def main():
     post_path.write_text(json.dumps(post_corpus, separators=(",", ":")) + "\n", encoding="utf-8")
     env["RAX_KEY_SET_POST_CORPUS"] = str(post_path)
     log = output / "guest-replay.log"
-    run(["cargo", "test", "--locked", "-p", "rax", "--no-default-features", "--lib",
+    run(["cargo", "test", "--locked", "-p", "rax-user-windows", "--no-default-features", "--lib",
          "registry_tests::key_set::", "--", "--test-threads=1", "--nocapture"], root, env, log)
     require_tests(log, 7)
     print(json.dumps({"native_process_abis": len(architectures),

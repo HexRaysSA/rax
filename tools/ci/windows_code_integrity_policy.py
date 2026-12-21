@@ -228,14 +228,14 @@ def main():
     for name, raw in inputs.items():
         (output / name).write_bytes(raw)
     hashes = {name: sha(raw) for name, raw in inputs.items()}
-    native.run(["cargo", "test", "--locked", "-p", "rax", "--no-default-features", "--lib", "--no-run"],
+    native.run(["cargo", "test", "--locked", "-p", "rax-user-windows", "--no-default-features", "--lib", "--no-run"],
                ROOT, env, output / "replay-build.log")
     host_identity = native_host_identity()
     architectures = [("x64", "x64"), ("x86", "Win32")]
     if host_identity["native_machine"] == 0xAA64:
         architectures.insert(0, ("arm64", "ARM64"))
     records = []
-    native.run(["cargo", "test", "--locked", "-p", "rax", "--no-default-features", "--lib",
+    native.run(["cargo", "test", "--locked", "-p", "rax-user-windows", "--no-default-features", "--lib",
                 "code_integrity_policy_", "--", "--test-threads=1"],
                ROOT, env, output / "retained-replay.log")
     retained = re.findall(r"test result: ok\. (\d+) passed; (\d+) failed; (\d+) ignored;",
@@ -307,7 +307,7 @@ def main():
     env["RAX_CODE_INTEGRITY_POLICY_CORPUS"] = str(output)
     log = output / "replay.log"
     try:
-        native.run(["cargo", "test", "--locked", "-p", "rax", "--no-default-features", "--lib",
+        native.run(["cargo", "test", "--locked", "-p", "rax-user-windows", "--no-default-features", "--lib",
                     "code_integrity_policy_", "--", "--test-threads=1", "--nocapture"],
                    ROOT, env, log)
         summaries = re.findall(r"test result: ok\. (\d+) passed; (\d+) failed; (\d+) ignored;",

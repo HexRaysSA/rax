@@ -175,7 +175,7 @@ def main():
     env["RAX_INSTRUCTION_CACHE_CORPUS"] = str(corpus)
     log = output / "guest-replay.log"
     try:
-        native.run(["cargo", "test", "--locked", "-p", "rax", "--no-default-features", "--lib",
+        native.run(["cargo", "test", "--locked", "-p", "rax-user-windows", "--no-default-features", "--lib",
                     "native_instruction_cache", "--", "--test-threads=1", "--nocapture"],
                    ROOT, env, log)
         native.require_tests(log, 7)

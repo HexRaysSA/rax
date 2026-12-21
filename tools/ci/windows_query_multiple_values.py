@@ -64,7 +64,7 @@ def kernel_version():
 def replay(output, env):
     log = output / "replay.log"
     try:
-        run(["cargo", "test", "--locked", "-p", "rax", "--no-default-features", "--lib",
+        run(["cargo", "test", "--locked", "-p", "rax-user-windows", "--no-default-features", "--lib",
              "native_query_multiple_value_key", "--", "--test-threads=1", "--nocapture"], env, log)
         summaries = re.findall(r"test result: ok\. (\d+) passed; (\d+) failed; (\d+) ignored;",
                                log.read_text(encoding="utf-8", errors="replace"))

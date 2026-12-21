@@ -132,6 +132,8 @@ Cargo target inventory.
 
 ## Windows process validation
 
+The native replay drivers under `tools/ci/windows_*.py` select `-p rax-user-windows --lib` for service and registry tests. The `user_windows` integration target stays in the root package.
+
 Both workflows select `user_windows` alongside `user_linux`: `ci.yml` in
 the serial core slice and `full-suite.yml` in the serial unit shard. Existing
 feature selections are unchanged: Linux and Apple Silicon use
