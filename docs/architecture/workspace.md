@@ -96,10 +96,14 @@ and SMIR both use these definitions. The root enables the model's `cli`
 feature for argument parsing. The model alone builds without Clap.
 
 [`rax-backend-emulator`](../../crates/backend/emulator/src/lib.rs) adapts
-software CPUs to `VCpu`. Its `guest-arm` feature includes the Cortex-M and
-[AArch32 adapters](../../crates/backend/emulator/src/arm/) and their checkpoint
+software CPUs to `VCpu`. Its `guest-arm` feature includes the Cortex-M,
+AArch32 and AArch64 [adapters](../../crates/backend/emulator/src/arm/) and their checkpoint
 contexts. With `smir-jit`, the AArch32 adapter can run hot A32 and Thumb
-instructions on x86-64 hosts. The `guest-ebpf` feature includes the eBPF and
+instructions on x86-64 hosts. The AArch64 adapter owns PSCI, cluster
+state and timer validation. Its root wrapper supplies CPU records, clock and
+cluster state from the VM snapshot. Root tests enable `test-instrumentation`
+for legacy checkpoint fixtures and native execution counts.
+The `guest-ebpf` feature includes the eBPF and
 SBPF adapter. The `guest-riscv` feature includes the [RISC-V adapter](../../crates/backend/emulator/src/riscv/),
 its shared interrupt controllers and SBI handling. User-mode adapters take a
 [flat translation](../../crates/memory/src/translation.rs) from the process

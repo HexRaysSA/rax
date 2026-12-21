@@ -581,6 +581,7 @@ dependencies = [
  "rax-state",
  "serde",
  "serde_json",
+ "tracing",
  "vm-memory",
 ]
 

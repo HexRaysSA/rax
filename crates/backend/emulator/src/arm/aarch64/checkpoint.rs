@@ -1,17 +1,15 @@
 //! Versioned private execution record and detached publication plan.
 
 use super::*;
-use crate::isa::arm::aarch64::cpu::CoreCheckpoint;
-use crate::isa::arm::aarch64::cpu::SystemCounterState;
-use crate::isa::arm::aarch64::gic::checkpoint::GicCheckpoint;
-use crate::vm::memory::checkpoint::{CheckpointBindings, CheckpointPublication, CpuPublication};
-use crate::vm::memory::reservations::{Monitor, Reservation};
-use crate::vm::snapshot::{AARCH64_CONTEXT, BackendContext};
+use rax_checkpoint::{CheckpointBindings, CheckpointPublication, CpuPublication};
+use rax_contracts::backend_context::{AARCH64_CONTEXT, BackendContext};
+use rax_isa_arm::aarch64::cpu::CoreCheckpoint;
+use rax_isa_arm::aarch64::cpu::SystemCounterState;
+use rax_isa_arm::aarch64::gic::checkpoint::GicCheckpoint;
+use rax_memory::reservations::Reservation;
 use serde::{Deserialize, Serialize};
 
-#[path = "checkpoint_clock.rs"]
 mod counter_clock;
-#[path = "checkpoint_sources.rs"]
 mod gic_sources;
 
 const TAG: &[u8; 8] = b"RAXA6403";
@@ -20,11 +18,9 @@ const LEGACY_TAG: &[u8; 8] = b"RAXA6401";
 const MAX_PAYLOAD: usize = 16 * 1024 * 1024 - TAG.len();
 
 #[cfg(test)]
-#[path = "checkpoint_tests.rs"]
 mod tests;
 
 #[cfg(test)]
-#[path = "optional_profile_tests.rs"]
 mod optional_profile_tests;
 
 pub(super) struct PendingActivation {
@@ -177,7 +173,7 @@ impl Context {
             .to_vec(),
         };
         let limit = MAX_PAYLOAD - (data.len() - TAG.len());
-        let payload = crate::codec::serialize_limited(self, limit).map_err(invalid)?;
+        let payload = rax_core::codec::serialize_limited(self, limit).map_err(invalid)?;
         data.extend_from_slice(&payload);
         Ok(BackendContext {
             kind: AARCH64_CONTEXT,
@@ -192,10 +188,9 @@ impl Context {
             records: Mutex::new(self.observations),
         });
         let exclusive =
-            crate::vm::memory::reservations::MemoryDomain::for_memory(&target.physical_memory)
-                .register();
+            rax_memory::reservations::MemoryDomain::for_memory(&target.physical_memory).register();
         let bridge = GuestBridge {
-            code_pages: crate::vm::memory::code_pages::CodePageDirectory::for_memory(
+            code_pages: rax_memory::code_pages::CodePageDirectory::for_memory(
                 &target.physical_memory,
             ),
             cluster: target.cluster.clone(),
@@ -250,7 +245,7 @@ impl Context {
             late,
             recorder,
             insn_count: Arc::new(AtomicU64::new(self.observed_instructions)),
-            last_heartbeat: crate::host::time::Instant::now(),
+            last_heartbeat: rax_core::time::Instant::now(),
             heartbeat_offset: self.heartbeat_age,
             trace_reg_last: self.trace_reg_last,
             shutdown: self.shutdown,
@@ -274,11 +269,16 @@ impl Aarch64Vcpu {
     /// A shared counter is a VM-wide profile, not a per-CPU optional overlay.
     /// This declaration check runs at capture, configuration admission and
     /// in-place restore, before CPU/resource preparation or publication.
-    pub(crate) fn validate_counter_clock_set(
-        bundle: &crate::vm::snapshot::SnapshotBundle,
+    pub fn validate_counter_clock_set(
+        arch: rax_core::guest::ArchKind,
+        count: u8,
+        records: Option<&rax_contracts::backend_context::BackendContexts>,
+        clock: Option<&rax_core::timing::ClockState>,
+        cluster: Option<&super::cluster::ArmClusterCheckpoint>,
+        has_cpu_and_execution_state: bool,
     ) -> Result<()> {
-        gic_sources::validate_set(bundle)?;
-        let Some(records) = bundle.backend_contexts() else {
+        gic_sources::validate_set(cluster, records, count)?;
+        let Some(records) = records else {
             return Ok(());
         };
         let entries = records.entries();
@@ -287,10 +287,9 @@ impl Aarch64Vcpu {
             .flatten()
             .find(|record| record.kind == AARCH64_CONTEXT && counter_clock::is_tag(&record.data))
         else {
-            if bundle.base().config.arch == crate::config::ArchKind::Aarch64
-                && bundle.clock().is_some_and(|clock| {
-                    clock.mode == crate::vm::timing::ClockMode::RetiredWithIdle
-                })
+            if arch == rax_core::guest::ArchKind::Aarch64
+                && clock
+                    .is_some_and(|clock| clock.mode == rax_core::timing::ClockMode::RetiredWithIdle)
             {
                 return Err(invalid(
                     "idle-enabled clock requires shared system counter records",
@@ -313,13 +312,12 @@ impl Aarch64Vcpu {
             )
         };
         let expected = declaration(first)?;
-        let clock = bundle
-            .clock()
-            .ok_or_else(|| invalid("system counter requires complete VM clock state"))?;
+        let clock =
+            clock.ok_or_else(|| invalid("system counter requires complete VM clock state"))?;
         if clock.mode != expected.mode {
             return Err(invalid("system counter and VM clock modes differ"));
         }
-        if bundle.cpus().is_none() || bundle.execution().is_none() {
+        if !has_cpu_and_execution_state {
             return Err(invalid(
                 "system counter requires complete CPU/coordinator state",
             ));
@@ -360,8 +358,10 @@ impl Aarch64Vcpu {
             return Err(invalid("producer differs"));
         }
         let mut candidate = Context::decode(&raw.data, self)?.prepare(self)?;
-        candidate
-            .validate_checkpoint_state(state, &crate::vm::snapshot::EmulatorState::default())?;
+        candidate.validate_checkpoint_state(
+            state,
+            &rax_state::x86_64::emulator::EmulatorState::default(),
+        )?;
         match (candidate.get_state()?, state) {
             (CpuState::Aarch64(actual), CpuState::Aarch64(expected)) if actual == *expected => {}
             _ => return Err(invalid("public and private projections differ")),
@@ -443,17 +443,13 @@ impl Aarch64Vcpu {
 }
 
 #[cfg(test)]
-#[path = "retirement_counter_tests.rs"]
 mod retirement_counters;
 
 #[cfg(test)]
-#[path = "event_checkpoint_tests.rs"]
 mod event_tests;
 
 #[cfg(test)]
-#[path = "sve_profile_tests.rs"]
 mod sve_profile_tests;
 
 #[cfg(test)]
-#[path = "checkpoint_source_tests.rs"]
 mod source_tests;

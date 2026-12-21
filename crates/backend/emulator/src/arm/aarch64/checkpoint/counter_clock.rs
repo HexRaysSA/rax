@@ -1,7 +1,7 @@
 //! Additional counter-domain header for VM-clock-bound RAXA6404 records.
 use super::{Result, invalid};
-use crate::isa::arm::aarch64::cpu::SystemCounterState;
-use crate::vm::timing::ClockMode;
+use rax_core::timing::ClockMode;
+use rax_isa_arm::aarch64::cpu::SystemCounterState;
 
 pub(super) const TAG: &[u8; 8] = b"RAXA6404";
 pub(super) const OWNED_TAG: &[u8; 8] = b"RAXA6410";

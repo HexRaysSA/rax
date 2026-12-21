@@ -536,6 +536,7 @@ dependencies = [
  "rax-model-arm",
  "rax-state",
  "serde",
+ "tracing",
  "vm-memory",
 ]
 

@@ -1,9 +1,9 @@
 //! Actual retired firmware calls remain charged when host completion fails.
 use super::*;
-use crate::backend::emulator::aarch64::Aarch64Vcpu;
-use crate::isa::arm::common::cpu::ArmCpu;
-use crate::vm::timing::{ClockMode, TimingContext};
-use crate::vm::vcpu::{RetirementStop, VCpu};
+use crate::arm::aarch64::Aarch64Vcpu;
+use rax_contracts::{RetirementStop, VCpu};
+use rax_core::timing::{ClockMode, TimingContext};
+use rax_model_arm::common::cpu::ArmCpu;
 use vm_memory::{Bytes, GuestAddress, GuestMemoryMmap};
 
 const ENTRY: u64 = 0x100;

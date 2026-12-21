@@ -7,12 +7,13 @@ use std::collections::VecDeque;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
 
-use crate::error::{Error, Result};
-use crate::isa::arm::aarch64::cpu::AArch64Cpu;
-use crate::isa::arm::aarch64::gic::checkpoint::{GicCheckpoint, PreAprGicCheckpoint};
-use crate::isa::arm::aarch64::gic::{Gic, GicConfig};
-use crate::vm::vcpu::{Aarch64SystemRegisters, CpuPowerRequest};
+use rax_contracts::CpuPowerRequest;
+use rax_core::error::{Error, Result};
+use rax_isa_arm::aarch64::cpu::AArch64Cpu;
+use rax_isa_arm::aarch64::gic::checkpoint::{GicCheckpoint, PreAprGicCheckpoint};
+use rax_isa_arm::aarch64::gic::{Gic, GicConfig};
 use rax_memory::arm_virt::{AARCH64_GICD_BASE, AARCH64_UART_IRQ, aarch64_redist_frame};
+use rax_state::snapshot::Aarch64SystemRegisters;
 use vm_memory::{GuestAddress, GuestMemory, GuestMemoryMmap};
 
 use super::{GICD_SIZE, UART_BASE, UART_SIZE, in_window};
@@ -73,7 +74,7 @@ pub struct ArmClusterCheckpoint<GicState = GicCheckpoint> {
     control: Control,
     gic: GicState,
     high_redist_base: u64,
-    pub(crate) shutdown: bool,
+    pub shutdown: bool,
 }
 
 #[derive(serde::Serialize, serde::Deserialize)]
@@ -88,7 +89,7 @@ impl<GicState> LegacyCluster<GicState> {
     where
         GicState: serde::de::DeserializeOwned,
     {
-        crate::codec::deserialize_limited::<_, { 64 * 1024 * 1024 }>(raw)
+        rax_core::codec::deserialize_limited::<_, { 64 * 1024 * 1024 }>(raw)
             .map_err(|error| invalid(&error.to_string()))
     }
 
@@ -128,8 +129,8 @@ pub struct ArmCluster {
     shutdown: AtomicBool,
     suspended: Vec<AtomicBool>,
     events: Vec<Arc<AtomicBool>>,
-    kicks: Vec<std::sync::OnceLock<Arc<crate::vm::sync::VcpuKick>>>,
-    coherency: Arc<crate::isa::arm::aarch64::cpu::Aarch64ClusterCoherency>,
+    kicks: Vec<std::sync::OnceLock<Arc<rax_core::sync::VcpuKick>>>,
+    coherency: Arc<rax_isa_arm::aarch64::cpu::Aarch64ClusterCoherency>,
     count: u8,
     pub(super) high_redist_base: u64,
 }
@@ -180,18 +181,18 @@ impl ArmCluster {
                 .map(|_| Arc::new(AtomicBool::new(false)))
                 .collect(),
             kicks: (0..count).map(|_| std::sync::OnceLock::new()).collect(),
-            coherency: Arc::new(crate::isa::arm::aarch64::cpu::Aarch64ClusterCoherency::new(
+            coherency: Arc::new(rax_isa_arm::aarch64::cpu::Aarch64ClusterCoherency::new(
                 count,
             )),
             high_redist_base: rax_memory::arm_virt::aarch64_redist_high_base(ram_end)?,
         })
     }
 
-    pub(super) fn coherency(&self) -> Arc<crate::isa::arm::aarch64::cpu::Aarch64ClusterCoherency> {
+    pub(super) fn coherency(&self) -> Arc<rax_isa_arm::aarch64::cpu::Aarch64ClusterCoherency> {
         self.coherency.clone()
     }
 
-    pub(super) fn register_kick(&self, id: u32, kick: Arc<crate::vm::sync::VcpuKick>) {
+    pub fn register_kick(&self, id: u32, kick: Arc<rax_core::sync::VcpuKick>) {
         if let Some(slot) = self.kicks.get(id as usize) {
             let _ = slot.set(kick.clone());
         }
@@ -224,7 +225,7 @@ impl ArmCluster {
             gic.set_spi_level(irq, level);
         }
         if level {
-            self.kick_all(crate::vm::sync::kick_bits::IRQ);
+            self.kick_all(rax_core::sync::kick_bits::IRQ);
         }
         Ok(())
     }
@@ -247,7 +248,7 @@ impl ArmCluster {
             event.store(true, Ordering::Release);
         }
         drop(_control);
-        self.kick_all(crate::vm::sync::kick_bits::WAKE);
+        self.kick_all(rax_core::sync::kick_bits::WAKE);
         Ok(())
     }
 
@@ -306,7 +307,7 @@ impl ArmCluster {
         drop(control);
         self.kick_cpu(
             target,
-            crate::vm::sync::kick_bits::IPI | crate::vm::sync::kick_bits::WAKE,
+            rax_core::sync::kick_bits::IPI | rax_core::sync::kick_bits::WAKE,
         );
         Ok(0)
     }
@@ -326,7 +327,7 @@ impl ArmCluster {
         *state = PowerState::Off;
         control.requests.push_back(CpuPowerRequest::Off { cpu_id });
         drop(control);
-        self.kick_cpu(cpu_id as usize, crate::vm::sync::kick_bits::IPI);
+        self.kick_cpu(cpu_id as usize, rax_core::sync::kick_bits::IPI);
         Ok(())
     }
 
@@ -437,11 +438,11 @@ impl ArmCluster {
         })
     }
 
-    pub(crate) fn shutdown(&self) -> bool {
+    pub fn shutdown(&self) -> bool {
         self.shutdown.load(Ordering::Acquire)
     }
 
-    pub(crate) fn set_shutdown(&self, shutdown: bool) -> Result<()> {
+    pub fn set_shutdown(&self, shutdown: bool) -> Result<()> {
         let _control = self
             .control
             .lock()
@@ -460,7 +461,7 @@ impl ArmCluster {
         Ok(())
     }
 
-    pub(crate) fn capture_legacy_with<T>(&self, capture: impl FnOnce() -> Result<T>) -> Result<T> {
+    pub fn capture_legacy_with<T>(&self, capture: impl FnOnce() -> Result<T>) -> Result<T> {
         let control = self
             .control
             .lock()
@@ -472,7 +473,7 @@ impl ArmCluster {
         capture()
     }
 
-    pub(crate) fn restore_legacy_with<T>(
+    pub fn restore_legacy_with<T>(
         &self,
         shutdown: bool,
         commit: impl FnOnce() -> Result<T>,
@@ -595,7 +596,7 @@ impl ArmCluster {
     }
 
     /// Keep the shared controller and power graph frozen through CPU/RAM capture.
-    pub(crate) fn checkpoint_with<T>(
+    pub fn checkpoint_with<T>(
         &self,
         capture: impl FnOnce(ArmClusterCheckpoint) -> Result<T>,
     ) -> Result<T> {
@@ -650,53 +651,53 @@ impl ArmCluster {
     }
 }
 
-#[cfg(test)]
+#[cfg(any(test, feature = "test-instrumentation"))]
 impl ArmCluster {
-    pub(crate) fn irq_line_for_test(&self, id: usize) -> Arc<AtomicBool> {
+    pub fn irq_line_for_test(&self, id: usize) -> Arc<AtomicBool> {
         self.gic.lock().unwrap().irq_line(id).unwrap()
     }
 }
 
 impl ArmClusterCheckpoint {
-    pub(crate) fn has_suspended_cpu(&self) -> bool {
+    pub fn has_suspended_cpu(&self) -> bool {
         self.control.has_suspended_cpu()
     }
 
-    #[cfg(test)]
-    pub(crate) fn legacy_bytes_for_test(&self) -> Vec<u8> {
-        use crate::isa::arm::aarch64::gic::checkpoint::LegacyGicCheckpoint;
+    #[cfg(any(test, feature = "test-instrumentation"))]
+    pub fn legacy_bytes_for_test(&self) -> Vec<u8> {
+        use rax_isa_arm::aarch64::gic::checkpoint::LegacyGicCheckpoint;
         let mut value = serde_json::to_value(self).unwrap();
         value["gic"] = self.gic.legacy_fields_for_test();
         let old: LegacyCluster<LegacyGicCheckpoint> = serde_json::from_value(value).unwrap();
-        crate::codec::serialize(&old).unwrap()
+        rax_core::codec::serialize(&old).unwrap()
     }
 
-    pub(crate) fn decode_legacy(raw: &[u8]) -> Result<Self> {
-        use crate::isa::arm::aarch64::gic::checkpoint::LegacyGicCheckpoint;
+    pub fn decode_legacy(raw: &[u8]) -> Result<Self> {
+        use rax_isa_arm::aarch64::gic::checkpoint::LegacyGicCheckpoint;
         LegacyCluster::<LegacyGicCheckpoint>::decode(raw)?.upgrade(LegacyGicCheckpoint::upgrade)
     }
 
-    #[cfg(test)]
-    pub(crate) fn previous_source_bytes_for_test(&self) -> Vec<u8> {
-        use crate::isa::arm::aarch64::gic::checkpoint::SourceGicCheckpoint;
+    #[cfg(any(test, feature = "test-instrumentation"))]
+    pub fn previous_source_bytes_for_test(&self) -> Vec<u8> {
+        use rax_isa_arm::aarch64::gic::checkpoint::SourceGicCheckpoint;
         let mut value = serde_json::to_value(self).unwrap();
         value["gic"] = self.gic.legacy_fields_for_test();
         let old: LegacyCluster<SourceGicCheckpoint> = serde_json::from_value(value).unwrap();
-        crate::codec::serialize(&old).unwrap()
+        rax_core::codec::serialize(&old).unwrap()
     }
 
-    pub(crate) fn decode_previous_sources(raw: &[u8]) -> Result<Self> {
-        use crate::isa::arm::aarch64::gic::checkpoint::SourceGicCheckpoint;
+    pub fn decode_previous_sources(raw: &[u8]) -> Result<Self> {
+        use rax_isa_arm::aarch64::gic::checkpoint::SourceGicCheckpoint;
         LegacyCluster::<SourceGicCheckpoint>::decode(raw)?.upgrade(SourceGicCheckpoint::upgrade)
     }
 
-    pub(crate) fn decode_without_terminal(raw: &[u8]) -> Result<Self> {
+    pub fn decode_without_terminal(raw: &[u8]) -> Result<Self> {
         LegacyCluster::<PreAprGicCheckpoint>::decode(raw)?.upgrade(PreAprGicCheckpoint::upgrade)
     }
 
-    pub(crate) fn decode_pre_apr(raw: &[u8]) -> Result<Self> {
+    pub fn decode_pre_apr(raw: &[u8]) -> Result<Self> {
         let previous: ArmClusterCheckpoint<PreAprGicCheckpoint> =
-            crate::codec::deserialize_limited::<_, { 64 * 1024 * 1024 }>(raw)
+            rax_core::codec::deserialize_limited::<_, { 64 * 1024 * 1024 }>(raw)
                 .map_err(|error| invalid(&error.to_string()))?;
         previous.control.validate_before_suspend()?;
         Ok(Self {
@@ -707,9 +708,9 @@ impl ArmClusterCheckpoint {
         })
     }
 
-    #[cfg(test)]
-    pub(crate) fn pre_apr_bytes_for_test(&self) -> Vec<u8> {
-        crate::codec::serialize(&ArmClusterCheckpoint {
+    #[cfg(any(test, feature = "test-instrumentation"))]
+    pub fn pre_apr_bytes_for_test(&self) -> Vec<u8> {
+        rax_core::codec::serialize(&ArmClusterCheckpoint {
             control: self.control.clone(),
             gic: self.gic.pre_apr_for_test(),
             high_redist_base: self.high_redist_base,
@@ -718,9 +719,9 @@ impl ArmClusterCheckpoint {
         .unwrap()
     }
 
-    #[cfg(test)]
-    pub(crate) fn without_terminal_bytes_for_test(&self) -> Vec<u8> {
-        crate::codec::serialize(&LegacyCluster {
+    #[cfg(any(test, feature = "test-instrumentation"))]
+    pub fn without_terminal_bytes_for_test(&self) -> Vec<u8> {
+        rax_core::codec::serialize(&LegacyCluster {
             control: self.control.clone(),
             gic: self.gic.pre_apr_for_test(),
             high_redist_base: self.high_redist_base,
@@ -728,11 +729,11 @@ impl ArmClusterCheckpoint {
         .unwrap()
     }
 
-    pub(crate) fn validate_timer_inputs(&self, cpu: usize, levels: (bool, bool)) -> Result<()> {
+    pub fn validate_timer_inputs(&self, cpu: usize, levels: (bool, bool)) -> Result<()> {
         self.gic.validate_timer_inputs(cpu, levels)
     }
 
-    pub(crate) fn validate_uart_irq(&self, level: bool) -> Result<()> {
+    pub fn validate_uart_irq(&self, level: bool) -> Result<()> {
         if self.gic.spi_level(AARCH64_UART_IRQ) != Some(level) {
             return Err(invalid(
                 "GIC physical SPI level disagrees with PL011 output",
@@ -741,7 +742,7 @@ impl ArmClusterCheckpoint {
         Ok(())
     }
 
-    pub(crate) fn validate_cpu_power(&self, id: usize, powered_off: bool) -> Result<()> {
+    pub fn validate_cpu_power(&self, id: usize, powered_off: bool) -> Result<()> {
         let expected = match self.control.states.get(id) {
             Some(state) => !state.online(),
             None => return Err(invalid("missing CPU power state")),
@@ -754,7 +755,7 @@ impl ArmClusterCheckpoint {
         Ok(())
     }
 
-    pub(crate) fn validate_start_targets<'a>(
+    pub fn validate_start_targets<'a>(
         &self,
         memory: &GuestMemoryMmap,
         system: impl Fn(usize) -> Option<&'a Aarch64SystemRegisters>,
@@ -804,7 +805,7 @@ impl ArmClusterCheckpoint {
         Ok(())
     }
 
-    pub(crate) fn validate(&self, online: &[bool]) -> Result<()> {
+    pub fn validate(&self, online: &[bool]) -> Result<()> {
         if !rax_memory::arm_virt::valid_high_redist_base(self.high_redist_base) {
             return Err(invalid("invalid high redistributor mapping"));
         }
@@ -880,7 +881,7 @@ mod tests {
         saved.shutdown = true;
         cluster.gic.lock().unwrap().set_priority_mask(0, 0x70);
         let before =
-            crate::codec::serialize_limited(&cluster.checkpoint().unwrap(), 1_000_000).unwrap();
+            rax_core::codec::serialize_limited(&cluster.checkpoint().unwrap(), 1_000_000).unwrap();
         assert!(
             cluster
                 .restore_with(saved, || Err::<(), _>(invalid(
@@ -889,7 +890,7 @@ mod tests {
                 .is_err()
         );
         let after =
-            crate::codec::serialize_limited(&cluster.checkpoint().unwrap(), 1_000_000).unwrap();
+            rax_core::codec::serialize_limited(&cluster.checkpoint().unwrap(), 1_000_000).unwrap();
         assert_eq!(before, after);
         assert!(!cluster.shutdown());
     }
@@ -919,13 +920,10 @@ mod tests {
 }
 
 #[cfg(test)]
-#[path = "cluster/retirement_error_tests.rs"]
 mod retirement_error_tests;
 
 #[cfg(test)]
-#[path = "cluster/event_tests.rs"]
 mod event_tests;
 
 #[cfg(test)]
-#[path = "cluster/source_tests.rs"]
 mod source_tests;

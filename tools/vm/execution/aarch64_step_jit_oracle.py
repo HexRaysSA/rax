@@ -63,8 +63,8 @@ def main():
     out = a.work_dir.resolve()
     out.mkdir(parents=True, exist_ok=True)
     names = [
-        'src/backend/emulator/aarch64.rs',
-        'src/backend/emulator/aarch64_step.rs',
+        'crates/backend/emulator/src/arm/aarch64/mod.rs',
+        'crates/backend/emulator/src/arm/aarch64/stepping.rs',
         'crates/isa/arm/src/aarch64/cpu/system_step.rs',
         'crates/isa/arm/src/aarch64/cpu/system_step/tests.rs',
         'tests/suites/backend/aarch64_step_jit.rs',

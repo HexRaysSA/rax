@@ -1,8 +1,8 @@
 //! Architecture-neutral vCPU operations over the AArch64 software adapter.
 
 use super::*;
-use crate::isa::arm::common::features::ArmFeatures;
-use crate::vm::vcpu::CpuPowerRequest;
+use rax_contracts::CpuPowerRequest;
+use rax_model_arm::common::features::ArmFeatures;
 
 impl Aarch64Vcpu {
     pub(super) fn stopped_exit(&self) -> Option<VcpuExit> {
@@ -34,7 +34,7 @@ impl Aarch64Vcpu {
             .is_some_and(|cluster| cluster.cpu_suspended(self.id))
     }
 
-    pub(in crate::backend::emulator) fn resume_psci_if_ready(&mut self) -> Result<bool> {
+    pub fn resume_psci_if_ready(&mut self) -> Result<bool> {
         let Some(cluster) = &self.cluster else {
             return Ok(true);
         };
@@ -89,7 +89,7 @@ impl Aarch64Vcpu {
 }
 
 impl VCpu for Aarch64Vcpu {
-    fn kick_handle(&self) -> Option<std::sync::Arc<crate::vm::sync::VcpuKick>> {
+    fn kick_handle(&self) -> Option<std::sync::Arc<rax_core::sync::VcpuKick>> {
         Some(self.cpu.kick().clone())
     }
 
@@ -100,9 +100,9 @@ impl VCpu for Aarch64Vcpu {
             .map_err(|error| Error::Emulator(error.to_string()))
     }
 
-    fn clock_idle(&self) -> Result<crate::vm::vcpu::ClockIdle> {
+    fn clock_idle(&self) -> Result<rax_contracts::ClockIdle> {
         if self.stopped_exit().is_some() || self.user.is_some() {
-            return Ok(crate::vm::vcpu::ClockIdle::Runnable);
+            return Ok(rax_contracts::ClockIdle::Runnable);
         }
         self.cpu
             .clock_idle(self.psci_suspended())
@@ -110,7 +110,7 @@ impl VCpu for Aarch64Vcpu {
     }
 
     fn required_private_checkpoint_kind(&self) -> Option<u32> {
-        Some(crate::vm::snapshot::AARCH64_CONTEXT)
+        Some(rax_contracts::backend_context::AARCH64_CONTEXT)
     }
 
     fn validate_legacy_checkpoint_frontier(&self) -> Result<()> {
@@ -124,7 +124,7 @@ impl VCpu for Aarch64Vcpu {
     }
 
     #[cfg(all(
-        test,
+        any(test, feature = "test-instrumentation"),
         feature = "smir-jit",
         any(target_arch = "aarch64", target_arch = "x86_64")
     ))]
@@ -139,43 +139,45 @@ impl VCpu for Aarch64Vcpu {
         self.cluster.is_some() && std::mem::take(&mut self.shutdown)
     }
 
-    fn checkpoint_owned_gics(&self) -> Vec<Arc<Mutex<crate::isa::arm::aarch64::gic::Gic>>> {
+    fn checkpoint_owned_gics(&self) -> Vec<Arc<Mutex<rax_isa_arm::aarch64::gic::Gic>>> {
         self.cpu.owned_checkpoint_gic().into_iter().collect()
     }
 
-    fn capture_backend_context(&self) -> Result<Option<crate::vm::snapshot::BackendContext>> {
+    fn capture_backend_context(
+        &self,
+    ) -> Result<Option<rax_contracts::backend_context::BackendContext>> {
         self.checkpoint_without_scope().map(Some)
     }
 
     fn capture_backend_context_for_remap(
         &self,
-    ) -> Result<Option<crate::vm::snapshot::BackendContext>> {
+    ) -> Result<Option<rax_contracts::backend_context::BackendContext>> {
         self.checkpoint_for_remap().map(Some)
     }
 
     fn capture_backend_context_in_scope(
         &self,
-        scope: &crate::vm::memory::checkpoint::CheckpointPublication<'_>,
-    ) -> Result<Option<crate::vm::snapshot::BackendContext>> {
+        scope: &rax_checkpoint::CheckpointPublication<'_>,
+    ) -> Result<Option<rax_contracts::backend_context::BackendContext>> {
         self.checkpoint_in_scope(scope).map(Some)
     }
 
     fn prepare_checkpoint_publication<'scope, 'bindings>(
         &mut self,
-        scope: &'scope crate::vm::memory::checkpoint::CheckpointPublication<'bindings>,
-    ) -> Result<crate::vm::memory::checkpoint::CpuPublication<'scope, 'bindings>> {
+        scope: &'scope rax_checkpoint::CheckpointPublication<'bindings>,
+    ) -> Result<rax_checkpoint::CpuPublication<'scope, 'bindings>> {
         self.publication(scope)
     }
 
     fn validate_checkpoint_context(
         &self,
         state: &CpuState,
-        emulator: &crate::vm::snapshot::EmulatorState,
-        context: Option<&crate::vm::snapshot::BackendContext>,
+        emulator: &rax_state::x86_64::emulator::EmulatorState,
+        context: Option<&rax_contracts::backend_context::BackendContext>,
     ) -> Result<()> {
         if let Some(context) = context {
-            if crate::codec::serialize(emulator).map_err(|e| Error::Emulator(e.to_string()))?
-                != crate::codec::serialize(&crate::vm::snapshot::EmulatorState::default())
+            if rax_core::codec::serialize(emulator).map_err(|e| Error::Emulator(e.to_string()))?
+                != rax_core::codec::serialize(&rax_state::x86_64::emulator::EmulatorState::default())
                     .map_err(|e| Error::Emulator(e.to_string()))?
             {
                 return Err(Error::InvalidConfig(
@@ -192,9 +194,9 @@ impl VCpu for Aarch64Vcpu {
     fn prepare_checkpoint_replacement(
         &self,
         state: &CpuState,
-        emulator: &crate::vm::snapshot::EmulatorState,
-        context: Option<&crate::vm::snapshot::BackendContext>,
-        _resources: &crate::vm::snapshot::PreparedResources,
+        emulator: &rax_state::x86_64::emulator::EmulatorState,
+        context: Option<&rax_contracts::backend_context::BackendContext>,
+        _resources: &rax_checkpoint::resources::PreparedResources,
     ) -> Result<Option<Box<dyn VCpu>>> {
         self.validate_checkpoint_context(state, emulator, context)?;
         context
@@ -208,15 +210,15 @@ impl VCpu for Aarch64Vcpu {
     fn restore_checkpoint_context(
         &mut self,
         state: &CpuState,
-        emulator: &crate::vm::snapshot::EmulatorState,
-        context: Option<&crate::vm::snapshot::BackendContext>,
+        emulator: &rax_state::x86_64::emulator::EmulatorState,
+        context: Option<&rax_contracts::backend_context::BackendContext>,
     ) -> Result<()> {
         self.validate_checkpoint_context(state, emulator, context)?;
         let Some(context) = context else {
             return self.set_state(state);
         };
         let mut prepared = self.prepare_private_checkpoint(state, context)?;
-        let bindings = crate::vm::memory::checkpoint::CheckpointBindings::new(
+        let bindings = rax_checkpoint::CheckpointBindings::new(
             &prepared.physical_memory,
             prepared.checkpoint_owned_gics(),
         );
@@ -267,14 +269,14 @@ impl VCpu for Aarch64Vcpu {
             feature = "smir-jit",
             any(target_arch = "x86_64", target_arch = "aarch64")
         ))]
-        let use_jit_burst = crate::isa::arm::aarch64::AArch64Cpu::jit_burst_globally_enabled()
+        let use_jit_burst = rax_isa_arm::aarch64::AArch64Cpu::jit_burst_globally_enabled()
             && !self.recorder.enabled.load(Ordering::Relaxed)
             && trace_reg().is_none()
             && watch_addr().is_none()
             && self
                 .cpu
                 .system_counter_state()
-                .is_none_or(|state| state.mode == crate::vm::timing::ClockMode::Wall);
+                .is_none_or(|state| state.mode == rax_core::timing::ClockMode::Wall);
         #[cfg(all(
             feature = "smir-jit",
             any(target_arch = "x86_64", target_arch = "aarch64")
@@ -389,7 +391,7 @@ impl VCpu for Aarch64Vcpu {
     }
 
     fn get_state(&self) -> Result<CpuState> {
-        use crate::vm::vcpu::Aarch64Registers;
+        use rax_state::snapshot::Aarch64Registers;
         let mut regs = Aarch64Registers::default();
         for i in 0..31 {
             regs.x[i] = self.cpu.get_gpr(i as u8);
@@ -409,7 +411,7 @@ impl VCpu for Aarch64Vcpu {
     fn validate_checkpoint_state(
         &self,
         state: &CpuState,
-        _emulator: &crate::vm::snapshot::EmulatorState,
+        _emulator: &rax_state::x86_64::emulator::EmulatorState,
     ) -> Result<()> {
         let CpuState::Aarch64(state) = state else {
             return Err(Error::Emulator(
@@ -530,7 +532,7 @@ impl VCpu for Aarch64Vcpu {
 
     fn start_coordinated_aarch64_cpu(
         &mut self,
-        _vm: &dyn crate::backend::Vm,
+        _vm: &dyn rax_contracts::Vm,
         entry: u64,
         context: u64,
         pstate: u64,
@@ -554,9 +556,9 @@ impl VCpu for Aarch64Vcpu {
         self.insn_count.load(Ordering::Relaxed)
     }
 
-    fn run_retirement_budget(&mut self, budget: u64) -> Result<crate::vm::vcpu::RetirementRun> {
-        use crate::vm::vcpu::budget::{self, ErrorRetirement};
-        use crate::vm::vcpu::{RetirementRun, RetirementStop};
+    fn run_retirement_budget(&mut self, budget: u64) -> Result<rax_contracts::RetirementRun> {
+        use rax_contracts::budget::{self, ErrorRetirement};
+        use rax_contracts::{RetirementRun, RetirementStop};
 
         if budget == 0 {
             return Ok(RetirementRun {
@@ -578,7 +580,7 @@ impl VCpu for Aarch64Vcpu {
             && self
                 .cpu
                 .system_counter_state()
-                .is_none_or(|state| state.mode == crate::vm::timing::ClockMode::Wall);
+                .is_none_or(|state| state.mode == rax_core::timing::ClockMode::Wall);
         if fast_wall_system {
             self.ensure_checkpoint_active()?;
             if let Some(exit) = self.stopped_exit() {
@@ -600,7 +602,7 @@ impl VCpu for Aarch64Vcpu {
                 feature = "smir-jit",
                 any(target_arch = "x86_64", target_arch = "aarch64")
             ))]
-            let use_jit_burst = crate::isa::arm::aarch64::AArch64Cpu::jit_burst_globally_enabled();
+            let use_jit_burst = rax_isa_arm::aarch64::AArch64Cpu::jit_burst_globally_enabled();
             #[cfg(all(
                 feature = "smir-jit",
                 any(target_arch = "x86_64", target_arch = "aarch64")

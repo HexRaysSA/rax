@@ -1,9 +1,9 @@
 //! Cross-PE event delivery through actual clustered software adapters.
 use super::*;
-use crate::backend::emulator::aarch64::Aarch64Vcpu;
-use crate::isa::arm::aarch64::cpu::CoreCheckpoint;
-use crate::isa::arm::common::cpu::ArmCpu;
-use crate::vm::vcpu::{RetirementStop, VCpu, VcpuExit};
+use crate::arm::aarch64::Aarch64Vcpu;
+use rax_contracts::{RetirementStop, VCpu, VcpuExit};
+use rax_isa_arm::aarch64::cpu::CoreCheckpoint;
+use rax_model_arm::common::cpu::ArmCpu;
 use vm_memory::{Bytes, GuestAddress, GuestMemoryMmap};
 
 const ENTRY: u64 = 0x100;
@@ -45,7 +45,7 @@ fn machines(
             );
             let requests = cluster.pending_requests().unwrap();
             assert!(
-                matches!(&requests[..], [crate::vm::vcpu::CpuPowerRequest::Start { cpu_id, .. }] if *cpu_id == u32::from(id))
+                matches!(&requests[..], [rax_contracts::CpuPowerRequest::Start { cpu_id, .. }] if *cpu_id == u32::from(id))
             );
             cpu.start_aarch64_cpu(address(id as usize), 0, 0x3c5)
                 .unwrap();
@@ -158,9 +158,11 @@ fn failed_thumb_it_sevl_predicate_sets_no_event() {
 fn legacy_core_and_cluster_encoding_control() {
     let (mut cpus, cluster) = machines(2, 0, &words(&[0xd503_20bf, WFE]), 0x3c5);
     assert_continues(&mut cpus[0]);
-    let first = crate::codec::serialize(&CoreCheckpoint::capture(&cpus[0].cpu).unwrap()).unwrap();
-    let second = crate::codec::serialize(&CoreCheckpoint::capture(&cpus[1].cpu).unwrap()).unwrap();
-    let platform = crate::codec::serialize(&cluster.checkpoint().unwrap()).unwrap();
+    let first =
+        rax_core::codec::serialize(&CoreCheckpoint::capture(&cpus[0].cpu).unwrap()).unwrap();
+    let second =
+        rax_core::codec::serialize(&CoreCheckpoint::capture(&cpus[1].cpu).unwrap()).unwrap();
+    let platform = rax_core::codec::serialize(&cluster.checkpoint().unwrap()).unwrap();
     assert!(!first.is_empty() && !second.is_empty() && !platform.is_empty());
     if let Some(directory) = std::env::var_os("RAX_EVENT_REFERENCE_OUTPUT") {
         let directory = std::path::PathBuf::from(directory);

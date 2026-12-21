@@ -1,9 +1,10 @@
 //! Scalable access controls and precise delivery through private backend records.
 use super::super::Aarch64Vcpu;
-use crate::isa::arm::common::features::ArmFeatures;
-use crate::isa::arm::common::sysreg::Aarch64SysRegEncoding;
-use crate::vm::timing::{ClockMode, TimingContext};
-use crate::vm::vcpu::{CpuState, RetirementStop, VCpu};
+use rax_contracts::{RetirementStop, VCpu};
+use rax_core::timing::{ClockMode, TimingContext};
+use rax_model_arm::common::features::ArmFeatures;
+use rax_model_arm::common::sysreg::Aarch64SysRegEncoding;
+use rax_state::snapshot::CpuState;
 use std::sync::Arc;
 use vm_memory::{Bytes, GuestAddress, GuestMemoryMmap};
 
@@ -21,7 +22,7 @@ const PROFILES: [&str; 7] = [
 fn reference(name: &str) -> serde_json::Value {
     let cases: Vec<serde_json::Value> = serde_json::from_str(include_str!(concat!(
         env!("CARGO_MANIFEST_DIR"),
-        "/docs/development/a64-sve-access/oracle-cases.json"
+        "/../../../docs/development/a64-sve-access/oracle-cases.json"
     )))
     .unwrap();
     cases

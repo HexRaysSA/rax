@@ -52,7 +52,7 @@ fn cancelled_permits_leave_target_latches_unchanged_and_published_cpus_receive_p
         assert_eq!(result.retired, 1);
         assert!(matches!(
             result.stop,
-            crate::vm::vcpu::RetirementStop::BudgetExhausted
+            rax_contracts::RetirementStop::BudgetExhausted
         ));
         assert!(!prepared.cpu.event_pending());
     }
@@ -60,13 +60,13 @@ fn cancelled_permits_leave_target_latches_unchanged_and_published_cpus_receive_p
 
 #[test]
 fn peer_unlock_wakes_the_bound_worker_and_latches_wfe_across_restore() {
-    use crate::vm::sync::kick_bits;
-    use crate::vm::vcpu::RetirementStop;
+    use rax_contracts::RetirementStop;
+    use rax_core::sync::kick_bits;
 
     for restore in [false, true] {
         let (mut pe, _, memory) = cpu();
         let kick = pe.kick_handle().unwrap();
-        let peer = crate::vm::memory::reservations::MemoryDomain::for_memory(&memory);
+        let peer = rax_memory::reservations::MemoryDomain::for_memory(&memory);
         pe.exclusive.read_exclusive(&memory, 0x100, 4).unwrap();
         if restore {
             let state = pe.get_state().unwrap();
@@ -96,14 +96,14 @@ fn peer_unlock_wakes_the_bound_worker_and_latches_wfe_across_restore() {
 
 #[test]
 fn interpreter_keeps_the_shared_code_directory_alive_between_stores() {
-    use crate::vm::memory::code_pages::CodePageDirectory;
+    use rax_memory::code_pages::CodePageDirectory;
 
     let (pe, _, memory) = cpu();
     let directory = CodePageDirectory::for_memory(&memory);
     let weak = Arc::downgrade(&directory);
     drop(directory);
     let retained = weak.upgrade().expect("bridge owns the shared directory");
-    let ptr = crate::vm::memory::atomic_ram::contiguous_host_ptr(&memory, 0x100, 4).unwrap();
+    let ptr = rax_memory::atomic_ram::contiguous_host_ptr(&memory, 0x100, 4).unwrap();
     let epoch = retained.mark_code_page(ptr as usize, None);
     pe.exclusive.domain().write(&memory, 0x100, &[1]).unwrap();
     assert_ne!(retained.page_write_epoch(ptr as usize), epoch);

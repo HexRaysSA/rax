@@ -2,9 +2,9 @@
 
 use super::for_each_user_page;
 use super::{GICD_SIZE, GuestBridge, UART_BASE, UART_SIZE};
-use crate::error::MemoryAccessKind;
-use crate::isa::arm::memory::{MemResult, MemoryError};
+use rax_core::error::MemoryAccessKind;
 use rax_memory::arm_virt::AARCH64_GICD_BASE;
+use rax_model_arm::common::memory::{MemResult, MemoryError};
 
 impl GuestBridge {
     /// Resolve a complete exclusive access before entering the RAM domain.

@@ -1,8 +1,10 @@
 //! Actual pre-fix RAXA6402 exports and transactional profile migration.
 use super::Aarch64Vcpu;
-use crate::isa::arm::common::features::ArmFeatures;
-use crate::vm::snapshot::{AARCH64_CONTEXT, BackendContext, EmulatorState};
-use crate::vm::vcpu::{CpuState, VCpu};
+use rax_contracts::VCpu;
+use rax_contracts::backend_context::{AARCH64_CONTEXT, BackendContext};
+use rax_model_arm::common::features::ArmFeatures;
+use rax_state::snapshot::CpuState;
+use rax_state::x86_64::emulator::EmulatorState;
 use std::path::Path;
 use std::sync::Arc;
 use vm_memory::{Bytes, GuestAddress, GuestMemoryMmap};
@@ -20,12 +22,12 @@ fn features() -> [ArmFeatures; 6] {
 
 fn fixture(name: &str) -> (CpuState, BackendContext) {
     let root = Path::new(env!("CARGO_MANIFEST_DIR"))
-        .join("docs/development/a64-optional-fp-profile/fixtures");
+        .join("../../../docs/development/a64-optional-fp-profile/fixtures");
     let state = std::fs::read(root.join(format!("{name}.state.bin"))).unwrap();
     let private = std::fs::read(root.join(format!("{name}.backend.bin"))).unwrap();
     assert!(private.starts_with(b"RAXA6402"));
     (
-        crate::codec::deserialize_limited::<_, { 4 * 1024 * 1024 }>(&state).unwrap(),
+        rax_core::codec::deserialize_limited::<_, { 4 * 1024 * 1024 }>(&state).unwrap(),
         BackendContext {
             kind: AARCH64_CONTEXT,
             data: private,

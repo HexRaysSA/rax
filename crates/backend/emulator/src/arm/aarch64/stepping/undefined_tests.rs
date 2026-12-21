@@ -1,8 +1,8 @@
 //! Architectural and diagnostic Undefined transitions conserve retirement.
 use super::*;
-use crate::isa::arm::common::features::ArmFeatures;
-use crate::vm::timing::{ClockMode, TimingContext};
-use crate::vm::vcpu::RetirementStop;
+use rax_contracts::RetirementStop;
+use rax_core::timing::{ClockMode, TimingContext};
+use rax_model_arm::common::features::ArmFeatures;
 use vm_memory::Bytes;
 
 const ENTRY: u64 = 0x100;
@@ -23,7 +23,7 @@ fn features() -> u64 {
 fn words() -> Vec<u32> {
     let corpus: serde_json::Value = serde_json::from_str(include_str!(concat!(
         env!("CARGO_MANIFEST_DIR"),
-        "/docs/development/a64-undefined-retirement/corpus.json"
+        "/../../../docs/development/a64-undefined-retirement/corpus.json"
     )))
     .unwrap();
     corpus["records"]

@@ -10,9 +10,17 @@ include = ["/src/**/*.rs", "/Cargo.toml"]
 
 [features]
 default = ["guest-arm", "guest-ebpf", "guest-riscv"]
+test-instrumentation = [
+    "dep:serde_json",
+    "rax-contracts/test-instrumentation",
+    "rax-devices?/checkpoint-test-support",
+    "rax-isa-arm?/test-instrumentation",
+]
 guest-arm = [
     "dep:rax-checkpoint",
+    "dep:rax-devices",
     "dep:rax-isa-arm",
+    "dep:tracing",
     "dep:rax-memory",
     "dep:rax-model-arm",
     "dep:serde",
@@ -28,6 +36,7 @@ guest-riscv = [
 ]
 smir-jit = [
     "dep:rax-smir",
+    "rax-isa-arm?/smir-jit",
     "rax-isa-riscv?/smir-jit",
     "rax-smir/jit",
 ]
@@ -46,9 +55,14 @@ rax-model-arm = { workspace = true, optional = true }
 rax-smir = { workspace = true, optional = true }
 rax-state.workspace = true
 serde = { workspace = true, optional = true }
+serde_json = { workspace = true, optional = true }
+tracing = { workspace = true, optional = true }
 vm-memory.workspace = true
 
 [dev-dependencies]
+rax-contracts = { workspace = true, features = ["test-instrumentation"] }
+rax-devices = { workspace = true, features = ["checkpoint-test-support"] }
+rax-isa-arm = { workspace = true, features = ["test-instrumentation"] }
 serde_json.workspace = true
 
 [target.'cfg(unix)'.dev-dependencies]

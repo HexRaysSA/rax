@@ -12,7 +12,7 @@ fn context(cpu: &Aarch64Vcpu) -> Context {
 
 fn add_legacy_offset_alias(context: &mut Context, public: &mut CpuState, offset: u64) {
     let encoding =
-        crate::isa::arm::common::sysreg::Aarch64SysRegEncoding::new(3, 4, 14, 0, 3).encode();
+        rax_model_arm::common::sysreg::Aarch64SysRegEncoding::new(3, 4, 14, 0, 3).encode();
     let mut value = serde_json::to_value(&context.core).unwrap();
     value["sysregs"]["impl_defined"][encoding.to_string()] = serde_json::json!(offset);
     context.core = serde_json::from_value(value).unwrap();
@@ -53,7 +53,7 @@ fn legacy_offset_alias_is_imported_into_the_modeled_virtual_counter_bank() {
 
 #[test]
 fn shared_counter_records_reject_legacy_offset_shadows_before_publication() {
-    use crate::vm::timing::{ClockMode, TimingContext};
+    use rax_core::timing::{ClockMode, TimingContext};
     let clock = Arc::new(TimingContext::with_mode(ClockMode::Retired));
     let _scope = clock.enter();
     let source = Aarch64Vcpu::new(0, memory());
@@ -76,7 +76,7 @@ fn shared_counter_records_reject_legacy_offset_shadows_before_publication() {
 
 #[test]
 fn counter_replacement_retains_target_clock_and_does_not_sample_it_while_preparing() {
-    use crate::vm::timing::{ClockMode, TimingContext};
+    use rax_core::timing::{ClockMode, TimingContext};
     let source_clock = Arc::new(TimingContext::with_mode(ClockMode::Retired));
     source_clock.set_resume_base(1_000_000_000);
     let mut source = {
@@ -111,7 +111,7 @@ fn counter_replacement_retains_target_clock_and_does_not_sample_it_while_prepari
 
 #[test]
 fn legacy_instruction_counter_records_do_not_silently_acquire_a_vm_clock() {
-    use crate::vm::timing::{ClockMode, TimingContext};
+    use rax_core::timing::{ClockMode, TimingContext};
     let mut source = Aarch64Vcpu::new(0, memory());
     source.cpu.set_generic_counter(1234);
     let state = source.get_state().unwrap();
@@ -139,8 +139,8 @@ fn legacy_instruction_counter_records_do_not_silently_acquire_a_vm_clock() {
 
 #[test]
 fn counter_output_lock_failure_does_not_acknowledge_the_unpublished_timer_level() {
-    use crate::isa::arm::common::sysreg::Aarch64SysRegEncoding;
-    use crate::vm::timing::{ClockMode, TimingContext};
+    use rax_core::timing::{ClockMode, TimingContext};
+    use rax_model_arm::common::sysreg::Aarch64SysRegEncoding;
     let clock = Arc::new(TimingContext::with_mode(ClockMode::Retired));
     let _scope = clock.enter();
     let mut cpu = Aarch64Vcpu::new(0, memory());
@@ -169,7 +169,7 @@ fn counter_output_lock_failure_does_not_acknowledge_the_unpublished_timer_level(
 
 #[test]
 fn counter_record_rejects_mode_frequency_and_header_defects_without_changing_target() {
-    use crate::vm::timing::{ClockMode, TimingContext};
+    use rax_core::timing::{ClockMode, TimingContext};
     let source_clock = Arc::new(TimingContext::with_mode(ClockMode::Retired));
     let source = {
         let _scope = source_clock.enter();
@@ -291,8 +291,8 @@ fn adapter_observations_owned_controller_and_execution_flags_roundtrip() {
     assert!(restored.shutdown && restored.powered_off && restored.recording);
     assert_eq!(restored.observations, expected.observations);
     assert_eq!(
-        crate::codec::serialize(&restored.owned_gic).unwrap(),
-        crate::codec::serialize(&expected.owned_gic).unwrap()
+        rax_core::codec::serialize(&restored.owned_gic).unwrap(),
+        rax_core::codec::serialize(&expected.owned_gic).unwrap()
     );
     let mut records = Vec::new();
     target.drain_mem_records(&mut records);
@@ -321,7 +321,7 @@ fn malformed_contexts_and_projection_disagreement_do_not_change_live_cpu_or_ram(
                 bad.data.pop();
             }
             2 => bad.data.push(0),
-            3 => bad.kind = crate::vm::snapshot::X86_64_CONTEXT,
+            3 => bad.kind = rax_contracts::backend_context::X86_64_CONTEXT,
             4..=7 => {
                 let mut payload = Context::decode(&raw.data, &source).unwrap();
                 match defect {
@@ -343,7 +343,7 @@ fn malformed_contexts_and_projection_disagreement_do_not_change_live_cpu_or_ram(
                 }
                 bad.data = gic_sources::TAG.to_vec();
                 bad.data
-                    .extend_from_slice(&crate::codec::serialize(&payload).unwrap());
+                    .extend_from_slice(&rax_core::codec::serialize(&payload).unwrap());
             }
             _ => unreachable!(),
         }
@@ -476,18 +476,18 @@ fn legacy_migration_cannot_hide_conflicting_ids_and_new_records_require_coherenc
         target
             .restore_checkpoint_context(
                 &conflicting,
-                &crate::vm::snapshot::EmulatorState::default(),
+                &rax_state::x86_64::emulator::EmulatorState::default(),
                 Some(&raw)
             )
             .is_err()
     );
     let mut new_data = gic_sources::TAG.to_vec();
-    new_data.extend_from_slice(&crate::codec::serialize(&raw_context).unwrap());
+    new_data.extend_from_slice(&rax_core::codec::serialize(&raw_context).unwrap());
     assert!(
         target
             .restore_checkpoint_context(
                 &state,
-                &crate::vm::snapshot::EmulatorState::default(),
+                &rax_state::x86_64::emulator::EmulatorState::default(),
                 Some(&BackendContext {
                     kind: AARCH64_CONTEXT,
                     data: new_data
@@ -511,7 +511,7 @@ fn complete_public_state_import_canonicalizes_the_legacy_virtual_offset_bank() {
         panic!()
     };
     let encoding =
-        crate::isa::arm::common::sysreg::Aarch64SysRegEncoding::new(3, 4, 14, 0, 3).encode();
+        rax_model_arm::common::sysreg::Aarch64SysRegEncoding::new(3, 4, 14, 0, 3).encode();
     state
         .sregs
         .execution

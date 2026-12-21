@@ -1,6 +1,6 @@
 //! Batch exits publish retirement, including restored observation phases.
 use super::*;
-use crate::vm::vcpu::RetirementStop;
+use rax_contracts::RetirementStop;
 use vm_memory::Bytes;
 
 const ENTRY: u64 = 0x100;

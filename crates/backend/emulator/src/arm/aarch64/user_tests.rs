@@ -1,8 +1,6 @@
 //! User-mode (EL0) execution of [`Aarch64Vcpu::new_user`].
 
-#[path = "aarch64_user_tests/fp_access.rs"]
 mod fp_access;
-#[path = "aarch64_user_tests/undefined.rs"]
 mod undefined;
 
 use std::collections::HashMap;
@@ -11,9 +9,10 @@ use std::sync::{Arc, Mutex};
 use vm_memory::{Bytes, GuestAddress, GuestMemoryMmap};
 
 use super::*;
-use crate::error::{GuestMemoryFault, MemoryAccessKind, MemoryFaultKind};
-use crate::vm::memory::FlatTranslation;
-use crate::vm::vcpu::{CpuState, MemAccess, VCpu, VcpuExit};
+use rax_contracts::{MemAccess, VCpu, VcpuExit};
+use rax_core::error::{GuestMemoryFault, MemoryAccessKind, MemoryFaultKind};
+use rax_memory::FlatTranslation;
+use rax_state::snapshot::CpuState;
 
 const R: u8 = 1;
 const W: u8 = 2;
@@ -79,7 +78,7 @@ fn user_vcpu(insns: &[u32]) -> (Aarch64Vcpu, Arc<GuestMemoryMmap>) {
     (vcpu, mem)
 }
 
-fn state(vcpu: &Aarch64Vcpu) -> crate::vm::vcpu::Aarch64CpuState {
+fn state(vcpu: &Aarch64Vcpu) -> rax_state::snapshot::Aarch64CpuState {
     match vcpu.get_state().unwrap() {
         CpuState::Aarch64(state) => state,
         other => panic!("expected AArch64 state, got {other:?}"),
@@ -299,7 +298,7 @@ fn memory_recording_reports_user_accesses() {
 #[cfg(all(feature = "smir-jit", target_arch = "aarch64"))]
 #[test]
 fn pauth_user_native_frontier_preserves_single_step_memory_recording() {
-    use crate::isa::arm::common::features::ArmFeatures;
+    use rax_model_arm::common::features::ArmFeatures;
 
     // PACGA X2,X0,X1; B head. Fixed QEMU vector: data=0, modifier=1,
     // generic key (Lo,Hi)=(9,10), QARMA5 => MAC 0x83f85d4cdc39fc3e.

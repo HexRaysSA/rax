@@ -1,7 +1,7 @@
 //! Owned GIC input provenance, legacy admission and transactional rejection.
 use super::*;
-use crate::isa::arm::common::sysreg::Aarch64SysRegEncoding;
-use crate::vm::timing::{ClockMode, TimingContext};
+use rax_core::timing::{ClockMode, TimingContext};
+use rax_model_arm::common::sysreg::Aarch64SysRegEncoding;
 use vm_memory::{Bytes, GuestAddress, GuestMemoryMmap};
 
 fn memory() -> Arc<GuestMemoryMmap> {
@@ -11,7 +11,7 @@ fn state(cpu: &Aarch64Vcpu) -> Context {
     Context::decode(&cpu.capture_backend_context().unwrap().unwrap().data, cpu).unwrap()
 }
 fn graph(cpu: &Aarch64Vcpu) -> Vec<u8> {
-    crate::codec::serialize(&cpu.cpu.gic_handle().unwrap().lock().unwrap().checkpoint()).unwrap()
+    rax_core::codec::serialize(&cpu.cpu.gic_handle().unwrap().lock().unwrap().checkpoint()).unwrap()
 }
 
 #[test]
@@ -137,7 +137,7 @@ fn owned_source_mismatch_and_invalid_source_bytes_reject_before_cpu_or_ram_publi
             .contains("timer inputs")
     );
     let mut raw = gic_sources::TAG.to_vec();
-    raw.extend_from_slice(&crate::codec::serialize(&malformed).unwrap());
+    raw.extend_from_slice(&rax_core::codec::serialize(&malformed).unwrap());
     let mut cases = vec![(
         BackendContext {
             kind: AARCH64_CONTEXT,
@@ -147,7 +147,7 @@ fn owned_source_mismatch_and_invalid_source_bytes_reject_before_cpu_or_ram_publi
     )];
     let mut bad_bool = original.clone();
     // The existing source-bank corruption cases precede the one-PE APR vector.
-    let apr_bytes = crate::codec::serialize(&vec![[[0u32; 4]; 2]])
+    let apr_bytes = rax_core::codec::serialize(&vec![[[0u32; 4]; 2]])
         .unwrap()
         .len();
     let index = bad_bool.data.len() - apr_bytes - 1;
@@ -186,12 +186,16 @@ fn owned_source_mismatch_and_invalid_source_bytes_reject_before_cpu_or_ram_publi
 
 #[test]
 fn uart_boundary_and_guest_read_publish_physical_levels_without_clearing_software_pending() {
-    let mut source = Aarch64Vcpu::new(0, memory());
+    let source = Aarch64Vcpu::new(0, memory());
     let uart = Arc::new(Mutex::new(Pl011::new()));
     assert!(source.late.uart.set(uart.clone()).is_ok());
     let mut device = Pl011MmioDevice::new(UART_BASE, uart.clone());
-    crate::devices::bus::MmioDevice::write(&mut device, UART_BASE + 0x30, &0x301u32.to_le_bytes());
-    crate::devices::bus::MmioDevice::write(
+    rax_devices::interconnect::bus::MmioDevice::write(
+        &mut device,
+        UART_BASE + 0x30,
+        &0x301u32.to_le_bytes(),
+    );
+    rax_devices::interconnect::bus::MmioDevice::write(
         &mut device,
         UART_BASE + 0x38,
         &(1u32 << 4).to_le_bytes(),
@@ -263,7 +267,7 @@ fn source_bearing_owned_frames_migrate_readback_and_keep_pending_sources_in_both
 
 #[test]
 fn owned_later_legacy_frames_restore_acknowledged_priorities_with_and_without_clock() {
-    use crate::isa::arm::aarch64::gic::checkpoint::PreAprGicCheckpoint;
+    use rax_isa_arm::aarch64::gic::checkpoint::PreAprGicCheckpoint;
 
     for mode in [None, Some(ClockMode::Retired)] {
         let clock = mode.map(|mode| Arc::new(TimingContext::with_mode(mode)));
@@ -290,7 +294,7 @@ fn owned_later_legacy_frames_restore_acknowledged_priorities_with_and_without_cl
         } else {
             gic_sources::PRE_APR_TAG.to_vec()
         };
-        data.extend_from_slice(&crate::codec::serialize(&old).unwrap());
+        data.extend_from_slice(&rax_core::codec::serialize(&old).unwrap());
         let record = BackendContext {
             kind: AARCH64_CONTEXT,
             data,

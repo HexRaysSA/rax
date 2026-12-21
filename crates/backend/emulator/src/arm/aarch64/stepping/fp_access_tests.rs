@@ -1,6 +1,6 @@
 use super::*;
-use crate::vm::timing::{ClockMode, TimingContext};
-use crate::vm::vcpu::RetirementStop;
+use rax_contracts::RetirementStop;
+use rax_core::timing::{ClockMode, TimingContext};
 use vm_memory::Bytes;
 
 const ENTRY: u64 = 0x100;
@@ -420,7 +420,7 @@ fn aarch32_hstr_intercepts_unimplemented_scalar_cp15_before_wait_or_write() {
                 } else {
                     assert!(matches!(
                         result.stop,
-                        RetirementStop::Exit(crate::vm::vcpu::VcpuExit::Unknown(_))
+                        RetirementStop::Exit(rax_contracts::VcpuExit::Unknown(_))
                     ));
                     assert_eq!(state.regs.pc, LOWER_ENTRY);
                     assert_eq!(el2.esr, 0);
@@ -432,7 +432,7 @@ fn aarch32_hstr_intercepts_unimplemented_scalar_cp15_before_wait_or_write() {
 
 #[test]
 fn aarch64_legacy_generic_hstr_record_does_not_arm_traps_on_restore() {
-    use crate::isa::arm::common::sysreg::Aarch64SysRegEncoding;
+    use rax_model_arm::common::sysreg::Aarch64SysRegEncoding;
 
     let (mut source, memory) = machine(false);
     memory
@@ -545,7 +545,7 @@ fn fp_sysreg_higher_trap_controls_survive_private_checkpoint_and_retirement_boun
     sys.el1.cpacr = 3 << 20;
     sys.el2.vbar = 0x2000;
     sys.impl_defined.insert(
-        crate::isa::arm::common::sysreg::Aarch64SysRegEncoding::new(3, 4, 1, 1, 2).encode(),
+        rax_model_arm::common::sysreg::Aarch64SysRegEncoding::new(3, 4, 1, 1, 2).encode(),
         1 << 10,
     );
     source.set_state(&CpuState::Aarch64(state)).unwrap();
@@ -569,7 +569,7 @@ fn fp_sysreg_higher_trap_controls_survive_private_checkpoint_and_retirement_boun
 
 #[test]
 fn fp16_admission_checkpoint_retains_undefined_fault_and_zero_retirement() {
-    use crate::isa::arm::common::features::ArmFeatures;
+    use rax_model_arm::common::features::ArmFeatures;
     for delivered in [false, true] {
         let (mut source, mem) = machine(false);
         mem.write_slice(&0x1ee2_2820u32.to_le_bytes(), GuestAddress(ENTRY))

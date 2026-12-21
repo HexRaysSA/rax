@@ -1,7 +1,7 @@
 //! A hot native tier must preserve the scheduler's instruction frontier.
 use super::*;
-use crate::vm::timing::{ClockMode, TimingContext};
-use crate::vm::vcpu::RetirementStop;
+use rax_contracts::RetirementStop;
+use rax_core::timing::{ClockMode, TimingContext};
 use vm_memory::Bytes;
 
 const ENTRY: u64 = 0x100;
@@ -201,7 +201,7 @@ fn enabling_access_recording_on_hot_code_preserves_exact_fetches_and_data_access
 fn hot_native_register_flags_fp_and_branch_results_match_independent_apple_silicon_execution() {
     let rows: serde_json::Value = serde_json::from_str(include_str!(concat!(
         env!("CARGO_MANIFEST_DIR"),
-        "/docs/development/a64-bounded-native/native-vectors.json"
+        "/../../../docs/development/a64-bounded-native/native-vectors.json"
     )))
     .unwrap();
     let rows = rows.as_array().unwrap();

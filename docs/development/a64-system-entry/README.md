@@ -38,7 +38,7 @@ The legacy multi-instruction compiler and generic region runner are compiled
 only into library tests. Existing lowering tests can invoke those helpers
 explicitly; ordinary production system entry cannot. The existing EL0 PAuth
 path calls its checked single-instruction executor directly.
-The existing [EL0 embedder regression](../../../src/backend/emulator/aarch64_user_tests.rs),
+The existing [EL0 embedder regression](../../../crates/backend/emulator/src/arm/aarch64/user_tests.rs),
 `pauth_user_native_frontier_preserves_single_step_memory_recording`, requires
 one actual native entry after recording is disabled and verifies exact fetch
 records while recording is enabled. The complete library run covers this caller.

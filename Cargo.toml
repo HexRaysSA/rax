@@ -534,6 +534,7 @@ strip = "none"
 [dev-dependencies]
 libc.workspace = true
 rax-contracts = { workspace = true, features = ["test-instrumentation"] }
+rax-backend-emulator = { workspace = true, features = ["test-instrumentation"] }
 rax-isa-arm = { workspace = true, features = ["test-instrumentation"] }
 rax-devices = { workspace = true, features = ["checkpoint-test-support"] }
 rax-smir = { workspace = true, features = ["test-instrumentation"] }

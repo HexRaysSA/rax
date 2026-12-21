@@ -6,23 +6,18 @@ use super::*;
     feature = "smir-jit",
     any(target_arch = "aarch64", target_arch = "x86_64")
 ))]
-#[path = "aarch64_step/bounded_jit_tests.rs"]
 mod bounded_jit_tests;
 #[cfg(test)]
-#[path = "aarch64_step/el0_id_tests.rs"]
 mod el0_id_tests;
 #[cfg(test)]
-#[path = "aarch64_step/fp_access_tests.rs"]
 mod fp_access_tests;
 #[cfg(all(
     test,
     feature = "smir-jit",
     any(target_arch = "aarch64", target_arch = "x86_64")
 ))]
-#[path = "aarch64_step/system_entry_tests.rs"]
 mod system_entry_tests;
 #[cfg(test)]
-#[path = "aarch64_step/undefined_tests.rs"]
 mod undefined_tests;
 
 impl Aarch64Vcpu {
@@ -66,8 +61,8 @@ impl Aarch64Vcpu {
                 self.cpu.get_pc()
             ))),
             Err(ArmError::MemoryError(info)) => {
-                use crate::error::{GuestMemoryFault, MemoryAccessKind, MemoryFaultKind};
-                use crate::isa::arm::common::cpu::MemoryFaultType;
+                use rax_core::error::{GuestMemoryFault, MemoryAccessKind, MemoryFaultKind};
+                use rax_model_arm::common::cpu::MemoryFaultType;
                 let access = match info.access {
                     AccessType::Write | AccessType::Atomic => MemoryAccessKind::Write,
                     AccessType::Read => MemoryAccessKind::Read,

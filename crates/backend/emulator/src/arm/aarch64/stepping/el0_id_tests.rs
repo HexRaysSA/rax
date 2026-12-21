@@ -1,7 +1,7 @@
 //! Both system and diagnostic adapters preserve the EL0 fault frontier.
 use super::*;
-use crate::vm::timing::{ClockMode, TimingContext};
-use crate::vm::vcpu::RetirementStop;
+use rax_contracts::RetirementStop;
+use rax_core::timing::{ClockMode, TimingContext};
 use vm_memory::Bytes;
 
 const ENTRY: u64 = 0x100;

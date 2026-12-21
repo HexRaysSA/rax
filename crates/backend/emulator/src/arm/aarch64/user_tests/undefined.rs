@@ -1,12 +1,12 @@
 //! User exceptions retain coherent raw/private and public retirement counts.
 use super::*;
-use crate::isa::arm::common::features::ArmFeatures;
+use rax_model_arm::common::features::ArmFeatures;
 
 #[test]
 fn undefined_user_events_and_saved_contexts_retire_only_the_replacement() {
     let corpus: serde_json::Value = serde_json::from_str(include_str!(concat!(
         env!("CARGO_MANIFEST_DIR"),
-        "/docs/development/a64-undefined-retirement/corpus.json"
+        "/../../../docs/development/a64-undefined-retirement/corpus.json"
     )))
     .unwrap();
     for record in corpus["records"].as_array().unwrap() {
@@ -76,7 +76,7 @@ fn undefined_user_events_and_saved_contexts_retire_only_the_replacement() {
 #[test]
 fn actual_parent_undefined_contexts_preserve_historical_counter_compensation() {
     let root = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
-        .join("docs/development/a64-undefined-retirement/fixtures");
+        .join("../../../docs/development/a64-undefined-retirement/fixtures");
     let manifest: serde_json::Value =
         serde_json::from_slice(&std::fs::read(root.join("manifest.json")).unwrap()).unwrap();
     assert_eq!(
@@ -87,12 +87,12 @@ fn actual_parent_undefined_contexts_preserve_historical_counter_compensation() {
         let name = fixture["name"].as_str().unwrap();
         let prefix = fixture["prefix"].as_u64().unwrap();
         let pc = fixture["pc"].as_u64().unwrap();
-        let public: CpuState = crate::codec::deserialize_strict(
+        let public: CpuState = rax_core::codec::deserialize_strict(
             &std::fs::read(root.join(format!("{name}.state.bin"))).unwrap(),
         )
         .unwrap();
-        let raw = crate::vm::snapshot::BackendContext {
-            kind: crate::vm::snapshot::AARCH64_CONTEXT,
+        let raw = rax_contracts::backend_context::BackendContext {
+            kind: rax_contracts::backend_context::AARCH64_CONTEXT,
             data: std::fs::read(root.join(format!("{name}.backend.bin"))).unwrap(),
         };
         let memory = Arc::new(GuestMemoryMmap::from_ranges(&[(GuestAddress(0), 0x4000)]).unwrap());

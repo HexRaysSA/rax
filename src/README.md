@@ -39,7 +39,8 @@ with SMIR. [Cortex-M](../crates/isa/arm/src/cortex_m/) and
 [AArch32 and Thumb execution](../crates/isa/arm/src/aarch32/) live in
 `rax-isa-arm` alongside [shared SIMD operations](../crates/isa/arm/src/simd/).
 The [AArch64 CPU](../crates/isa/arm/src/aarch64/cpu/) shares that crate with
-its MMU and exception helpers. The [AArch32](../crates/backend/emulator/src/arm/aarch32/) and
+its MMU and exception helpers. The [AArch64](../crates/backend/emulator/src/arm/aarch64/),
+[AArch32](../crates/backend/emulator/src/arm/aarch32/) and
 [Cortex-M](../crates/backend/emulator/src/arm/cortex_m/) adapters own their vCPU checkpoints.
 [Board adapters](backend/emulator/) remain here.
 

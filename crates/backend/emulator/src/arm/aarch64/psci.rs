@@ -1,9 +1,9 @@
 //! PSCI 1.1 calls for the software AArch64 virtual platform.
 use super::Aarch64Vcpu;
 use super::cluster::PsciResume;
-use crate::error::Result;
-use crate::isa::arm::cpu_trait::ArmCpu;
-use crate::vm::vcpu::VcpuExit;
+use rax_contracts::VcpuExit;
+use rax_core::error::Result;
+use rax_model_arm::common::cpu::ArmCpu;
 
 fn entry_state(caller: u64, raw_entry: u64) -> (u64, u64) {
     if caller & 16 != 0 {

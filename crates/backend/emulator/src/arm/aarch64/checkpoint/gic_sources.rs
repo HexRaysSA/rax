@@ -5,7 +5,7 @@ pub(super) const TAG: &[u8; 8] = b"RAXA6409";
 pub(super) const PRE_APR_TAG: &[u8; 8] = b"RAXA6407";
 const PREVIOUS_SOURCE_TAG: &[u8; 8] = b"RAXA6405";
 
-use crate::isa::arm::aarch64::gic::checkpoint::{
+use rax_isa_arm::aarch64::gic::checkpoint::{
     LegacyGicCheckpoint, PreAprGicCheckpoint, SourceGicCheckpoint,
 };
 
@@ -66,12 +66,12 @@ pub(super) fn decode(raw: &[u8]) -> Result<Context> {
     };
     let (mut state, requires_owned): (Context, bool) = match tag {
         TAG | counter_clock::OWNED_TAG => (
-            crate::codec::deserialize_limited::<_, MAX_PAYLOAD>(payload).map_err(invalid)?,
+            rax_core::codec::deserialize_limited::<_, MAX_PAYLOAD>(payload).map_err(invalid)?,
             true,
         ),
         PRE_APR_TAG | counter_clock::PRE_APR_OWNED_TAG => (
             upgrade_gic(
-                crate::codec::deserialize_limited::<Context<PreAprGicCheckpoint>, MAX_PAYLOAD>(
+                rax_core::codec::deserialize_limited::<Context<PreAprGicCheckpoint>, MAX_PAYLOAD>(
                     payload,
                 )
                 .map_err(invalid)?,
@@ -81,7 +81,7 @@ pub(super) fn decode(raw: &[u8]) -> Result<Context> {
         ),
         PREVIOUS_SOURCE_TAG | counter_clock::PREVIOUS_OWNED_TAG => (
             upgrade_gic(
-                crate::codec::deserialize_limited::<Context<SourceGicCheckpoint>, MAX_PAYLOAD>(
+                rax_core::codec::deserialize_limited::<Context<SourceGicCheckpoint>, MAX_PAYLOAD>(
                     payload,
                 )
                 .map_err(invalid)?,
@@ -91,7 +91,7 @@ pub(super) fn decode(raw: &[u8]) -> Result<Context> {
         ),
         super::TAG | PREVIOUS_TAG | LEGACY_TAG | counter_clock::TAG => (
             upgrade_gic(
-                crate::codec::deserialize_limited::<Context<LegacyGicCheckpoint>, MAX_PAYLOAD>(
+                rax_core::codec::deserialize_limited::<Context<LegacyGicCheckpoint>, MAX_PAYLOAD>(
                     payload,
                 )
                 .map_err(invalid)?,
@@ -123,11 +123,12 @@ pub(super) fn validate_owned(state: &Context) -> Result<()> {
     Ok(())
 }
 
-pub(super) fn validate_set(bundle: &crate::vm::snapshot::SnapshotBundle) -> Result<()> {
-    let cluster = bundle
-        .execution()
-        .and_then(|execution| execution.arm_cluster.as_ref());
-    let Some(records) = bundle.backend_contexts() else {
+pub(super) fn validate_set(
+    cluster: Option<&super::super::cluster::ArmClusterCheckpoint>,
+    records: Option<&rax_contracts::backend_context::BackendContexts>,
+    count: u8,
+) -> Result<()> {
+    let Some(records) = records else {
         return if cluster.is_some() {
             Err(invalid(
                 "shared GIC is missing its private CPU source frontiers",
@@ -136,7 +137,7 @@ pub(super) fn validate_set(bundle: &crate::vm::snapshot::SnapshotBundle) -> Resu
             Ok(())
         };
     };
-    let count = usize::from(bundle.base().config.vcpus);
+    let count = usize::from(count);
     let mut shared = 0;
     for (id, record) in records.entries().iter().enumerate() {
         let Some(record) = record else {
@@ -176,7 +177,7 @@ pub(super) fn legacy_payload_for_test(state: &Context) -> Vec<u8> {
         value["owned_gic"] = gic.legacy_fields_for_test();
     }
     let old: Context<LegacyGicCheckpoint> = serde_json::from_value(value).unwrap();
-    crate::codec::serialize(&old).unwrap()
+    rax_core::codec::serialize(&old).unwrap()
 }
 
 #[cfg(test)]
@@ -186,5 +187,5 @@ pub(super) fn previous_source_payload_for_test(state: &Context) -> Vec<u8> {
         value["owned_gic"] = gic.legacy_fields_for_test();
     }
     let old: Context<SourceGicCheckpoint> = serde_json::from_value(value).unwrap();
-    crate::codec::serialize(&old).unwrap()
+    rax_core::codec::serialize(&old).unwrap()
 }

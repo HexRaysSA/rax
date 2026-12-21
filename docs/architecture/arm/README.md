@@ -10,7 +10,9 @@ keys. The [CPU](../../../crates/isa/arm/src/aarch64/cpu/) applies execution cont
 
 The AArch64 CPU uses the [stage-1 MMU](../../../crates/isa/arm/src/aarch64/mmu.rs)
 for address translation and [exception helpers](../../../crates/isa/arm/src/aarch64/exceptions.rs)
-to construct syndromes and select exception vectors.
+to construct syndromes and select exception vectors. The
+[AArch64 software backend](../../../crates/backend/emulator/src/arm/aarch64/)
+handles guest memory, PSCI, shared interrupts and instruction stepping.
 
 The [AArch32 CPU](../../../crates/isa/arm/src/aarch32/cpu.rs) executes
 [Arm and Thumb instructions](../../../crates/isa/arm/src/aarch32/instructions/).
