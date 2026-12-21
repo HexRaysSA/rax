@@ -287,11 +287,18 @@ fn versatilepb_mmu_pl190_vic_sp804_wfi_irq_and_abort_match_qemu_system_arm() {
             t0[0x00 / 4] = 64;                 /* Timer1Load = 64 ticks */
             t0[0x08 / 4] = 0xE3u;              /* En | Periodic | IntEn | 32-bit | OneShot */
 
-            __asm__ volatile("msr cpsr_c, #0x53"); /* Unmask IRQ (CPSR.I = 0) in SVC mode */
+            /*
+             * Sleep with IRQ masked. A pending IRQ still ends WFI, and it cannot be
+             * handled between the check and the sleep, which would leave no wakeup.
+             */
             while (!irq_fired) {
-                __asm__ volatile("mcr p15, 0, %0, c7, c0, 4" : : "r"(0)); /* ARMv5 WFI */
+                __asm__ volatile(
+                    "mcr p15, 0, %0, c7, c0, 4\n" /* ARMv5 WFI */
+                    "msr cpsr_c, #0x53\n"         /* Take the IRQ (CPSR.I = 0) in SVC mode */
+                    "nop\n"
+                    "msr cpsr_c, #0xD3\n"         /* Mask IRQ */
+                    : : "r"(0) : "memory");
             }
-            __asm__ volatile("msr cpsr_c, #0xD3"); /* Mask IRQ */
             uart_puts("IRQ="); uart_hex(irq_fired); uart_putc('\n');
 
             /* Clean Versatile/PB hardware reset/shutdown: */
@@ -409,11 +416,15 @@ fn integratorcp_mmu_pic_timer_wfi_irq_matches_qemu_and_cm_remap_switches_boot_ro
             t0[0x00 / 4] = 64;
             t0[0x08 / 4] = 0xE2u;        /* En | Periodic | IntEn | 32-bit */
 
-            __asm__ volatile("msr cpsr_c, #0x53");
+            /* Sleep with IRQ masked so the handler cannot run between the check and WFI: */
             while (!icp_irq_count) {
-                __asm__ volatile("mcr p15, 0, %0, c7, c0, 4" : : "r"(0));
+                __asm__ volatile(
+                    "mcr p15, 0, %0, c7, c0, 4\n"
+                    "msr cpsr_c, #0x53\n"
+                    "nop\n"
+                    "msr cpsr_c, #0xD3\n"
+                    : : "r"(0) : "memory");
             }
-            __asm__ volatile("msr cpsr_c, #0xD3");
             uart_puts("ICP_IRQ="); uart_hex(icp_irq_count); uart_putc('\n');
 
             /* Clean Integrator/CP CM_CTRL reset: */
