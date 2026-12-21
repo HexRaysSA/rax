@@ -172,6 +172,7 @@ def main():
     out.mkdir(parents=True, exist_ok=True)
     sources = [
         'src/config/runtime.rs',
+        'crates/state/src/snapshot.rs',
         'src/vm/snapshot/cpus.rs',
         'src/vm/snapshot/clock.rs',
         'crates/core/src/timing/context.rs',

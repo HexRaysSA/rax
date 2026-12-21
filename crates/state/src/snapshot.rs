@@ -24,6 +24,14 @@ pub enum CpuState {
     Ebpf(EbpfCpuState),
 }
 
+/// Public CPU state and the emulator projection for one checkpoint entry.
+/// Backend-private execution state travels in a separate context record.
+#[derive(Clone, Debug)]
+pub struct CpuSnapshot {
+    pub state: CpuState,
+    pub emulator: crate::x86_64::emulator::EmulatorState,
+}
+
 impl CpuState {
     /// The architecture-appropriate program counter / instruction pointer.
     pub fn pc(&self) -> u64 {

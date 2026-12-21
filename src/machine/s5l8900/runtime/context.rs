@@ -113,12 +113,13 @@ impl S5L8900Vcpu {
         if self.source_witness()? != witness {
             return Err(invalid("source changed during media preparation"));
         }
-        Ok(PreparedCheckpointCapture {
-            owner: self.capture_owner.clone(),
+        Ok(PreparedCheckpointCapture::new(
+            self.capture_owner.clone(),
             witness,
-            resources: vec![nand],
-        })
+            vec![nand],
+        ))
     }
+
     pub(super) fn capture_parts(
         &self,
         scope: Option<&CheckpointPublication<'_>>,
@@ -134,23 +135,22 @@ impl S5L8900Vcpu {
             }
             None => return Err(invalid("scoped capture requires prepared host media")),
         };
-        if !Arc::ptr_eq(&prepared.owner, &self.capture_owner)
-            || prepared.witness != self.source_witness()?
-            || prepared.resources.len() != 1
-            || prepared.resources[0].key().kind() != S5L_NAND_RESOURCE
-        {
+        let Some([nand]) = prepared.resources_for(&self.capture_owner, || self.source_witness())?
+        else {
+            return Err(invalid("foreign/stale source media preparation"));
+        };
+        if nand.key().kind() != S5L_NAND_RESOURCE {
             return Err(invalid("foreign/stale source media preparation"));
         }
+
         let image = image::Image::capture(self, scope)?;
         let state = CheckpointResource::s5l_state(image.encode()?)?;
-        let d = Descriptor {
+        let descriptor = Descriptor {
             id: self.id,
             state: state.key(),
-            nand: prepared.resources[0].key(),
+            nand: nand.key(),
         };
-        let mut resources = prepared.resources.clone();
-        resources.push(state);
-        Ok((d.encode()?, resources))
+        Ok((descriptor.encode()?, vec![nand.clone(), state]))
     }
     pub(super) fn admit_descriptor(
         &self,

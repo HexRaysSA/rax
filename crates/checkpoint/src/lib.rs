@@ -1,5 +1,6 @@
 //! Controller admission and RAM/reservation publication at one checkpoint boundary.
 
+pub mod capture;
 pub mod resources;
 #[cfg(feature = "compression")]
 pub mod stream;

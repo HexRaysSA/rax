@@ -225,6 +225,7 @@ def main():
         'src/vm/snapshot.rs',
         'crates/contracts/src/backend_context.rs',
         'crates/state/src/x86_64/emulator.rs',
+        'crates/state/src/snapshot.rs',
         'src/vm/snapshot/cpus.rs',
         'src/vm/snapshot/bundle.rs',
         'src/vm/snapshot/codec.rs',

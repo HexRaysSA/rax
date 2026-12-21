@@ -34,6 +34,12 @@ publication permits against that scope. Hexagon threads reuse the first detached
 core in the scope and check their own records against it before publication.
 The VM owns the sequence of capture, validation and commit.
 
+The [capture token](../../crates/checkpoint/src/capture.rs) keeps the owner's
+identity and source witness private. S5L8900 checks both before attaching a
+prepared NAND image to a CPU record. The [CPU record](../../crates/state/src/snapshot.rs)
+pairs architectural state with its emulator projection. The VM orders the
+records and checks them against the base snapshot.
+
 CPU backends can resolve [immutable resources](../../crates/checkpoint/src/resources/mod.rs)
 without a compression library. The root package enables `rax-checkpoint/compression`
 for Zstandard framing and bounded decompression. Run

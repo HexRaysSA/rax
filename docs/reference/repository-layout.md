@@ -14,7 +14,7 @@ The repository is organized by responsibility, but it also contains generated in
 | `src/` | production Rust implementation for CLI, VM runtime, machines, backends, ISAs, devices, SMIR, Linux process emulation, debugging, and observability |
 | `tests/` | integration suites, fixtures, generated test data, and shared support |
 | `capi/` | workspace member exporting the C ABI and C++17 wrapper |
-| `crates/checkpoint/` | checkpoint resource bindings, compression and coordinated publication of memory, controller and CPU state |
+| `crates/checkpoint/` | source-bound capture tokens, checkpoint resource bindings, compression and coordinated publication of memory, controller and CPU state |
 | `crates/contracts/` | vCPU exits, memory and checkpoint records, scheduling and retirement accounting |
 | `crates/core/` | engine errors, wire codec, synchronization, host time and guest clocks |
 | `crates/state/` | guest register files, CPU snapshots and software emulator state |

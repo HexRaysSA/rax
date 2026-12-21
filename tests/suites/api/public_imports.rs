@@ -7,6 +7,15 @@ fn same_type<Legacy: ?Sized + 'static, Canonical: ?Sized + 'static>() {
 }
 
 #[test]
+fn cpu_capture_records_keep_their_vm_imports() {
+    use rax::vm::{snapshot, vcpu};
+    use rax_checkpoint::capture;
+
+    same_type::<snapshot::CpuSnapshot, rax_state::snapshot::CpuSnapshot>();
+    same_type::<vcpu::PreparedCheckpointCapture, capture::PreparedCheckpointCapture>();
+}
+
+#[test]
 fn arm_coprocessors_share_the_checkpoint_register_types() {
     use rax::isa::arm::aarch32;
     use rax_model_arm::aarch32 as model;

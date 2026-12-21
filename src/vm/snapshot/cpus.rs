@@ -2,6 +2,7 @@
 use super::{EmulatorState, Snapshot};
 use crate::error::{Error, Result};
 use crate::vm::vcpu::state::CpuState;
+pub use rax_state::snapshot::CpuSnapshot;
 use serde::{Serialize, de::DeserializeOwned};
 use std::io::Read;
 const TAG: &[u8; 8] = b"RAXCPU01";
@@ -21,14 +22,7 @@ fn encode<T: Serialize>(value: &T) -> Result<Vec<u8>> {
 fn decode<T: DeserializeOwned>(raw: &[u8]) -> Result<T> {
     crate::codec::deserialize_limited::<T, { MAX_RECORD as usize }>(raw).map_err(invalid)
 }
-/// One backend's currently represented public and base-private payload.
-/// Additional backend-private context must be added explicitly; this type does
-/// not establish complete native/extended-register/scheduler capture.
-#[derive(Clone, Debug)]
-pub struct CpuSnapshot {
-    pub state: CpuState,
-    pub emulator: EmulatorState,
-}
+
 #[derive(Clone, Debug)]
 pub struct CpuSnapshots {
     entries: Vec<CpuSnapshot>,

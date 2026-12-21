@@ -14,7 +14,8 @@ address-space view used by the VM debugger.
 [CPU snapshot](../crates/state/src/snapshot.rs) exposed through `vm::vcpu::state`.
 It also owns the [emulator state](../crates/state/src/x86_64/emulator.rs) used by `vm::snapshot`.
 [`rax-checkpoint`](../crates/checkpoint/src/lib.rs) supplies the publication
-scope and per-CPU permits exposed through `vm::memory::checkpoint`. Its
+scope and per-CPU permits exposed through `vm::memory::checkpoint`, plus
+`vm::vcpu::PreparedCheckpointCapture` for source-bound media. Its
 resource bindings and compressed records are exposed through `vm::snapshot`.
 [`rax-memory`](../crates/memory/src/lib.rs) supplies shared RAM, reservations,
 write tracking and memory operations exposed through `vm::memory`, `devices::bus` and
