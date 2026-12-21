@@ -1,7 +1,7 @@
 //! Preflighted RAM inspection without guest MMU or device side effects.
 use super::*;
-use crate::isa::x86_64::inspection::PhysicalMemory;
 use crate::vm::vcpu::DebugAddressSpace;
+use rax_model_x86_64::inspection::PhysicalMemory;
 use vm_memory::{GuestAddress, GuestMemory, GuestMemoryRegion};
 
 /// qSupported advertises PacketSize=4096 (hex); memory bytes require two hex digits.

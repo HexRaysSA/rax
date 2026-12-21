@@ -50,6 +50,11 @@ register and descriptor operations for both direct execution and SMIR.
 The CPU retains operand fetches, fault delivery and state commits. Shared
 operation and memory widths live in [rax-core](../../crates/core/src/width.rs).
 
+The [read-only x86 page walker](../../crates/isa/x86_64/model/src/inspection.rs)
+serves HVF exit inspection and the debugger. The `debug` feature on
+`rax-contracts` enables the stopped CPU address-space view and its dependency
+on the x86-64 model. The VM supplies physical memory reads.
+
 The [x86-64 decoder](../../crates/isa/x86_64/src/decode/) supplies the
 same prefix state and LOCK checks to the CPU and the stateless instruction
 metadata API. The CPU still fetches instruction bytes and resolves effective

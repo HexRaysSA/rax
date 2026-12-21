@@ -6,7 +6,6 @@ mod decode;
 pub use decode::metadata as instruction_metadata;
 mod exception;
 pub(crate) mod execute;
-pub(crate) mod inspection;
 mod linear;
 pub(crate) mod memory;
 #[cfg(test)]

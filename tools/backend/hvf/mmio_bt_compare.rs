@@ -4,7 +4,7 @@ use std::collections::BTreeMap;
 #[allow(dead_code)]
 #[path = "../../../crates/isa/x86_64/model/src/crypto/aes.rs"]
 mod aes;
-#[path = "../../../src/isa/x86_64/inspection.rs"]
+#[path = "../../../crates/isa/x86_64/model/src/inspection.rs"]
 mod guest_translation;
 #[path = "../../../src/backend/hvf/mmio.rs"]
 mod mmio;

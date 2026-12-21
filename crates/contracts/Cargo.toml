@@ -9,9 +9,10 @@ publish = false
 include = ["/src/**/*.rs", "/Cargo.toml"]
 
 [features]
-debug = []
+debug = ["dep:rax-model-x86_64"]
 
 [dependencies]
 rax-core.workspace = true
 rax-memory.workspace = true
+rax-model-x86_64 = { workspace = true, optional = true }
 serde.workspace = true

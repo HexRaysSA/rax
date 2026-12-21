@@ -71,7 +71,8 @@ The [corpus manifest](../../tests/generated/manifest.toml) lists current command
 | `src/devices/` | `crates/devices/src/<group>/` by [device category](../architecture/devices.md). Models with children use `<model>/mod.rs`. The original module re-exports the existing names. |
 | `src/isa/riscv/memory/atomic.rs` and memory result types | `crates/memory/src/riscv/` |
 | `src/vm/timing.rs`, `src/vm/timing/` | `crates/core/src/timing/` with tests under each owning module |
-| `src/vm/vcpu/{exit,checkpoint_io,debugger,power}.rs` | `crates/contracts/src/` under the same filenames |
+| `src/isa/x86_64/inspection.rs` | `crates/isa/x86_64/model/src/inspection.rs` |
+| `src/vm/vcpu/{exit,checkpoint_io,debugger,debug_memory,power}.rs` | `crates/contracts/src/` under the same filenames |
 | Scheduling and memory types in `src/vm/vcpu/mod.rs` | `crates/contracts/src/{scheduling,memory}.rs` |
 | Retirement loop in `src/vm/vcpu/budget.rs` | `crates/contracts/src/retirement.rs`. The `VCpu` adapter stays in `budget.rs`. |
 | Backend payload and producer identifiers in `src/vm/snapshot/backend_context.rs` | `crates/contracts/src/backend_context.rs`. The VM retains the ordered table and framing checks. |

@@ -4,19 +4,15 @@
 
 pub(crate) mod budget;
 mod checkpoint_capture;
-#[cfg(feature = "debug")]
-mod debug_memory;
 
 pub use checkpoint_capture::PreparedCheckpointCapture;
-#[cfg(feature = "debug")]
-pub use debug_memory::{DebugAddressSpace, X86DebugPaging};
-#[cfg(feature = "debug")]
-pub use rax_contracts::DebuggerControls;
 pub use rax_contracts::{
     CheckpointIoReply, CheckpointIoState, ClockIdle, CpuPowerRequest, DEFAULT_HOST_SLICE,
     DEFAULT_RETIREMENT_QUANTUM, MemAccess, MemRecord, RetirementRun, RetirementStop, VcpuExit,
     exit,
 };
+#[cfg(feature = "debug")]
+pub use rax_contracts::{DebugAddressSpace, DebuggerControls, X86DebugPaging};
 pub use rax_state::snapshot as state;
 pub use state::{
     Aarch32CpuState, Aarch32Registers, Aarch32SystemRegisters, Aarch64CpuState,

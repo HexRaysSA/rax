@@ -1,7 +1,6 @@
 //! Read-only native guest introspection: hardware permission checks are separate.
-#[path = "../../../src/isa/x86_64/inspection.rs"]
-mod guest_translation;
 use guest_translation::{Paging, PhysicalMemory};
+use rax_model_x86_64::inspection as guest_translation;
 use std::collections::BTreeMap;
 
 #[derive(Default)]

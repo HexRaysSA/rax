@@ -130,6 +130,7 @@ def main():
         product_sources = [
             'src/backend/hvf/mmio.rs',
             'src/backend/hvf/guest_translation.rs',
+            'crates/isa/x86_64/model/src/inspection.rs',
             'crates/isa/x86_64/src/decode/mod.rs',
             'crates/isa/x86_64/src/decode/context.rs',
             'crates/isa/x86_64/src/decode/metadata/mod.rs',

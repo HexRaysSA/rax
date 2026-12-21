@@ -1,6 +1,8 @@
 //! A stopped CPU's address-space description, independent of data publication.
-use crate::error::{Error, Result};
-use crate::isa::x86_64::inspection::{LegacyFeatures, Paging, PhysicalMemory};
+
+use rax_core::error::{Error, Result};
+use rax_model_x86_64::inspection::{LegacyFeatures, Paging, PhysicalMemory};
+
 #[derive(Clone, Copy, Debug)]
 pub struct X86DebugPaging {
     pub cr0: u64,
@@ -13,14 +15,16 @@ pub struct X86DebugPaging {
     pub pse36: bool,
     pub pat: bool,
 }
+
 #[derive(Clone, Copy, Debug)]
 pub enum DebugAddressSpace {
     /// Legacy adapters without a translated debug view retain their physical view.
     Physical,
     X86(X86DebugPaging),
 }
+
 impl DebugAddressSpace {
-    pub(crate) fn translate<M: PhysicalMemory>(self, memory: &mut M, linear: u64) -> Result<u64> {
+    pub fn translate<M: PhysicalMemory>(self, memory: &mut M, linear: u64) -> Result<u64> {
         match self {
             Self::Physical => Ok(linear),
             Self::X86(p) => {
@@ -52,5 +56,39 @@ impl DebugAddressSpace {
                 .map_err(Error::Emulator)
             }
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    struct NoMemoryAccess;
+
+    impl PhysicalMemory for NoMemoryAccess {
+        fn contains_ram(&self, _: u64, _: usize) -> bool {
+            panic!("unexpected RAM probe")
+        }
+
+        fn read_physical(&mut self, _: u64, _: &mut [u8]) -> std::result::Result<(), String> {
+            panic!("unexpected page table read")
+        }
+    }
+
+    #[test]
+    fn legacy_pae_requires_cached_entries_before_accessing_memory() {
+        let space = DebugAddressSpace::X86(X86DebugPaging {
+            cr0: 1 << 31,
+            cr3: 0x1000,
+            cr4: 1 << 5,
+            efer: 0,
+            physical_bits: 36,
+            pdpte: None,
+            pse36: false,
+            pat: true,
+        });
+
+        let error = space.translate(&mut NoMemoryAccess, 0).unwrap_err();
+        assert!(matches!(error, Error::Emulator(message) if message.contains("cached PDPTE")));
     }
 }

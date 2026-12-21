@@ -2,6 +2,8 @@
 
 pub mod backend_context;
 mod checkpoint_io;
+#[cfg(feature = "debug")]
+mod debug_memory;
 mod debugger;
 pub mod exit;
 mod memory;
@@ -10,6 +12,8 @@ pub mod retirement;
 mod scheduling;
 
 pub use checkpoint_io::{CheckpointIoReply, CheckpointIoState};
+#[cfg(feature = "debug")]
+pub use debug_memory::{DebugAddressSpace, X86DebugPaging};
 pub use debugger::DebuggerControls;
 pub use exit::VcpuExit;
 pub use memory::{MemAccess, MemRecord};

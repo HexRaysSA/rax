@@ -8,7 +8,8 @@ for modules as they move into separate packages.
 through `rax::error`, `rax::codec`, `rax::vm::{sync, timing}` and `rax::host::time`.
 [`rax-contracts`](../crates/contracts/src/lib.rs) supplies execution events and
 retirement accounting through `vm::vcpu`. Its [backend records](../crates/contracts/src/backend_context.rs)
-are exposed through `vm::snapshot`.
+are exposed through `vm::snapshot`. With `debug`, it also supplies the
+address-space view used by the VM debugger.
 [`rax-state`](../crates/state/src/lib.rs) owns guest register files and the
 [CPU snapshot](../crates/state/src/snapshot.rs) exposed through `vm::vcpu::state`.
 It also owns the [emulator state](../crates/state/src/x86_64/emulator.rs) used by `vm::snapshot`.

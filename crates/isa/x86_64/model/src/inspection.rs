@@ -1,20 +1,20 @@
 //! Nonmutating x86 linear translation for debugger and native exit inspection.
 //! Guest privilege checks are separate; this never sets A/D bits or fills a TLB.
 
-pub(crate) trait PhysicalMemory {
+pub trait PhysicalMemory {
     fn contains_ram(&self, address: u64, size: usize) -> bool;
     fn read_physical(&mut self, address: u64, bytes: &mut [u8]) -> Result<(), String>;
 }
 
 #[derive(Clone, Copy, Debug)]
-pub(crate) struct Paging {
-    pub(crate) cr0: u64,
-    pub(crate) cr3: u64,
-    pub(crate) cr4: u64,
-    pub(crate) efer: u64,
-    pub(crate) physical_bits: u32,
+pub struct Paging {
+    pub cr0: u64,
+    pub cr3: u64,
+    pub cr4: u64,
+    pub efer: u64,
+    pub physical_bits: u32,
     /// Processor-cached legacy PAE PDPTEs, not a new read of guest PDPT RAM.
-    pub(crate) pdpte: [u64; 4],
+    pub pdpte: [u64; 4],
 }
 
 fn read_entry<M: PhysicalMemory>(memory: &mut M, address: u64, wide: bool) -> Result<u64, String> {
@@ -24,14 +24,15 @@ fn read_entry<M: PhysicalMemory>(memory: &mut M, address: u64, wide: bool) -> Re
 }
 
 #[derive(Clone, Copy, Debug)]
-pub(crate) struct LegacyFeatures {
-    pub(crate) pse36: bool,
-    pub(crate) pat: bool,
+pub struct LegacyFeatures {
+    pub pse36: bool,
+    pub pat: bool,
 }
+
 impl Paging {
     /// Physical frame bits, excluding the preserved 4 KiB page offset. Native
     /// exit inspection can validate a recorded GPA without walking later PTEs.
-    pub(crate) fn address_mask(self) -> Result<u64, String> {
+    pub fn address_mask(self) -> Result<u64, String> {
         if !(32..=52).contains(&self.physical_bits) {
             return Err("unsupported HVF physical-address width".into());
         }
@@ -39,7 +40,7 @@ impl Paging {
     }
 
     /// Validate the address and paging mode without consulting mutable tables.
-    pub(crate) fn validate_linear(self, linear: u64) -> Result<(), String> {
+    pub fn validate_linear(self, linear: u64) -> Result<(), String> {
         let mask = self.address_mask()?;
         if self.cr0 & (1 << 31) == 0 {
             if self.efer & (1 << 10) != 0 {
@@ -90,11 +91,7 @@ impl Paging {
         Ok((base & !offset) | (linear & offset))
     }
 
-    pub(crate) fn translate<M: PhysicalMemory>(
-        self,
-        memory: &mut M,
-        linear: u64,
-    ) -> Result<u64, String> {
+    pub fn translate<M: PhysicalMemory>(self, memory: &mut M, linear: u64) -> Result<u64, String> {
         self.translate_with_legacy(
             memory,
             linear,
@@ -105,7 +102,7 @@ impl Paging {
         )
     }
 
-    pub(crate) fn translate_with_legacy<M: PhysicalMemory>(
+    pub fn translate_with_legacy<M: PhysicalMemory>(
         self,
         memory: &mut M,
         linear: u64,
