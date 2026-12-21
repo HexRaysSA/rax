@@ -5,7 +5,7 @@ require 'digest'
 
 ROOT = File.expand_path('../../..', __dir__)
 INPUT = File.join(ROOT, 'docs/specifications/windows/crt-startup/unicode/bestfit1252.txt')
-OUTPUT = File.join(ROOT, 'src/user/windows/dll/crt/startup/codepage_data.rs')
+OUTPUT = File.join(ROOT, 'crates/user/windows/src/dll/crt/startup/codepage/data.rs')
 SHA = '72ea23c939c5b26fae7aded0207b327e2f3902d7d3c168d7087f5cfc38ee76a9'
 raw = File.binread(INPUT)
 abort 'retained input SHA mismatch' unless Digest::SHA256.hexdigest(raw) == SHA

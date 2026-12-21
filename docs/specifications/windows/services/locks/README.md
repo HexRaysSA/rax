@@ -11,7 +11,7 @@ lock-word encodings or native malformed-input error outcomes.
 
 ## Implemented personality profile
 
-`src/user/windows/dll/locks/` provides 23 Win32 exports: critical-section
+`crates/user/windows/src/dll/locks/` provides 23 Win32 exports: critical-section
 initialization/deletion/enter/try/leave/spin APIs; shared/exclusive SRW
 initialization/acquisition/try/release APIs; condition-variable
 initialization/wake/sleep APIs; and WaitOnAddress/WakeByAddress APIs. Root DLL

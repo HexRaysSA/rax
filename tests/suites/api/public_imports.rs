@@ -169,6 +169,7 @@ fn process_abis_preserve_public_types_and_guest_error_numbers() {
     same_type::<linux::abi::LinuxAbi, rax_user_linux::abi::LinuxAbi>();
     same_type::<darwin::DarwinProcess, rax_user_darwin::DarwinProcess>();
     same_type::<darwin::abi::DarwinAbi, rax_user_darwin::abi::DarwinAbi>();
+    same_type::<windows::WindowsProcess, rax_user_windows::WindowsProcess>();
     same_type::<windows::WinArch, rax_user_windows::abi::arch::WinArch>();
 
     let error = supplied_fs::Error::TooLong;

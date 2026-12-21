@@ -277,6 +277,11 @@ adapters. Its [memory subsystem](../../crates/user/linux/src/process/mm/)
 owns the worker lease and memory owner protocol.
 Linux and Darwin check the same worker counter before a host fork.
 
+[Windows](../../crates/user/windows/src/lib.rs) uses the Arm and x86 CPU
+adapters. It owns PE loading, DLL services, process scheduling, registry
+state and exception delivery. Run `cargo test -p rax-user-windows --lib`
+to exercise this personality independently.
+
 [Process CPU adapters](../../crates/user/cpu/src/lib.rs) report architectural
 exits to the OS personalities. The `guest-arm`, `guest-riscv` and
 `guest-x86_64` features select the corresponding CPU crates. Both Arm

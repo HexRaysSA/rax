@@ -36,32 +36,11 @@ on:
       - docs/specifications/windows/native-primary-user-hive/**
       - docs/specifications/windows/native-open-key-ex/**
       - docs/specifications/windows/native-appmodel-registry/**
-      - src/user/windows/process/sched/tests/services_tests/registry_key_open_ex*.rs
-      - src/user/windows/process/sched/tests/services_tests/appmodel_registry_tests.rs
+      - crates/user/windows/**
       - docs/specifications/windows/native-query-key/**
       - docs/specifications/windows/native-key-notify/**
       - tools/ci/windows_key_notify.py
-      - src/user/windows/dll/native/registry.rs
-      - src/user/windows/dll/native/registry/**
-      - src/user/windows/objects.rs
-      - src/user/windows/process/sched/tests/services_tests/registry_key_query*.rs
-      - src/user/windows/registry.rs
-      - src/user/windows/registry/**
-      - src/user/windows/native.rs
-      - src/user/windows/process/sched/tests/services_tests/user_policy_registry_tests.rs
-      - src/user/windows/dll/native/memory_prefetch.rs
-      - src/user/windows/memory/prefetch.rs
-      - src/user/windows/process/sched/tests/services_tests/memory_prefetch_tests.rs
-      - src/user/windows/process/sched/tests/services_tests/memory_prefetch_tests/**
-      - src/user/windows/dll/native/thread_open.rs
-      - src/user/windows/security/thread.rs
-      - src/user/windows/security/thread/**
-      - src/user/windows/dll/threading.rs
-      - src/user/windows/dll/threading/native_thread_open_resume_tests.rs
-      - src/user/windows/process/sched/tests/services_tests/thread_open_tests.rs
-      - src/user/windows/process/sched/tests/services_tests/thread_open_tests/**
       - src/bin/rax_user.rs
-      - src/user/windows/dll/native/file_write.rs
       - tests/suites/user/windows/cli.rs
   pull_request:
     paths:
@@ -96,32 +75,11 @@ on:
       - docs/specifications/windows/native-primary-user-hive/**
       - docs/specifications/windows/native-open-key-ex/**
       - docs/specifications/windows/native-appmodel-registry/**
-      - src/user/windows/process/sched/tests/services_tests/registry_key_open_ex*.rs
-      - src/user/windows/process/sched/tests/services_tests/appmodel_registry_tests.rs
+      - crates/user/windows/**
       - docs/specifications/windows/native-query-key/**
       - docs/specifications/windows/native-key-notify/**
       - tools/ci/windows_key_notify.py
-      - src/user/windows/dll/native/registry.rs
-      - src/user/windows/dll/native/registry/**
-      - src/user/windows/objects.rs
-      - src/user/windows/process/sched/tests/services_tests/registry_key_query*.rs
-      - src/user/windows/registry.rs
-      - src/user/windows/registry/**
-      - src/user/windows/native.rs
-      - src/user/windows/process/sched/tests/services_tests/user_policy_registry_tests.rs
-      - src/user/windows/dll/native/memory_prefetch.rs
-      - src/user/windows/memory/prefetch.rs
-      - src/user/windows/process/sched/tests/services_tests/memory_prefetch_tests.rs
-      - src/user/windows/process/sched/tests/services_tests/memory_prefetch_tests/**
-      - src/user/windows/dll/native/thread_open.rs
-      - src/user/windows/security/thread.rs
-      - src/user/windows/security/thread/**
-      - src/user/windows/dll/threading.rs
-      - src/user/windows/dll/threading/native_thread_open_resume_tests.rs
-      - src/user/windows/process/sched/tests/services_tests/thread_open_tests.rs
-      - src/user/windows/process/sched/tests/services_tests/thread_open_tests/**
       - src/bin/rax_user.rs
-      - src/user/windows/dll/native/file_write.rs
       - tests/suites/user/windows/cli.rs
   workflow_dispatch:
 
@@ -549,7 +507,7 @@ jobs:
           cargo test --locked --no-default-features --lib extension_query -- --nocapture --test-threads=1
       - name: Execute the whole original installed-library hardware-fault fixture
         if: always()
-        run: cargo test --locked --no-default-features --lib user::windows::seh::native_entry::tests::native_entry_installed_ntdll_runs_hardware_fault_veh_and_context_continuation -- --exact --nocapture --test-threads=1
+        run: cargo test --locked --no-default-features -p rax-user-windows --lib seh::native_entry::tests::native_entry_installed_ntdll_runs_hardware_fault_veh_and_context_continuation -- --exact --nocapture --test-threads=1
       - name: Execute installed-library CLI and native write regressions
         if: always()
         run: |

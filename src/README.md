@@ -79,7 +79,8 @@ implementation path:
 | `crates/user/darwin/src/` | Darwin process loading, BSD and Mach calls, scheduling and GDB |
 | `crates/user/linux/src/` | Linux process loading, syscalls, memory ownership, scheduling and GDB |
 | `crates/user/{darwin,linux,windows}/src/abi/` | Darwin and Linux syscall tables, error numbers and type layouts, Windows architecture identifiers and process layouts |
-| `user/` | Windows personality, user-mode GDB server and CPU integration tests |
+| `crates/user/windows/src/` | Windows process loading, DLL services, registry, scheduling and exception handling |
+| `user/` | User-mode GDB server and CPU integration tests |
 | `debug/` | Interactive debugger protocols |
 | `observability/` | Re-exports [memory tracing, execution tracing and profiling](../crates/observability/src/) |
 | `host/` | Board control, [console and terminal](../crates/host/src/) exports and the host clock (`host::time`) |

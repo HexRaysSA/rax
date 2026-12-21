@@ -113,7 +113,7 @@ descriptor/text priority regressions have separately retained before/after
 failures and passing captures. Shared matrices, independent
 installed metadata/case checks and installed NTDLL leaves have separate roles.
 Current full-suite and owning-archive results are recorded in
-`src/user/windows/native-runtime.md` for the final validated source.
+`crates/user/windows/src/native-runtime.md` for the final validated source.
 
 Scope: shared guest policy/serialization/object lifetime compile and run on
 Windows, macOS and Linux. The installed snapshot adapter is Windows-specific,

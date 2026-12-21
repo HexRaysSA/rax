@@ -277,7 +277,7 @@ the configured guest arena, refunded on decommit/release, and checked before
 allocating an image-sized host buffer. Heap reservations commit pages lazily;
 failed initialization/reallocation preserves allocation metadata and old blocks.
 
-The current DLL surface is defined by `src/user/windows/dll/`, including core
+The current DLL surface is defined by `crates/user/windows/src/dll/`, including core
 process, memory, heap, console handle, loader, exception registration, TLS,
 thread/APC, synchronization, handle and synchronous file services. The
 implemented service profiles are recorded in

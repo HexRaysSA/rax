@@ -30,7 +30,7 @@ userland is still an active, incomplete objective.
 The retained [Microsoft `ExitProcess` page](../../specifications/windows/services/thread-sync/exitprocess.md)
 specifies termination/signaling of peers before `DLL_PROCESS_DETACH`, and
 explicitly notes that a peer-held lock can deadlock a detach callback. The
-current [scheduler](../../../src/user/windows/process/sched.rs) previously
+current [scheduler](../../../crates/user/windows/src/process/sched/mod.rs) previously
 called the terminal `sync::on_process_exit` at the start of normal exit; that
 erased initialized critical-section admission before the callbacks. The
 preserved pre-change CLI `/tmp/rax-bootstrap-cs-frontier.Et15f3/rax-user`
@@ -61,7 +61,7 @@ scheduling and synthetic address-keyed synchronization are affected;
 guest-memory permissions are observed through existing checked access, not
 changed. The registered Windows integration runner and audit are affected.
 The touched scheduler test group was moved without changed assertions to
-[a 68-line sibling](../../../src/user/windows/process/sched/tests/exit_tests.rs),
+[a 68-line sibling](../../../crates/user/windows/src/process/sched/tests/exit_tests.rs),
 bringing `sched.rs` to 1,494 lines below the approximate 1,500-line soft
 ceiling; both extracted test functions execute and pass.
 

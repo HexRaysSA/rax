@@ -945,13 +945,12 @@ fn asan_partitions_only_the_library_and_preserves_core_integrations() {
     for marker in [
         "san: [address, address-windows-process, thread]",
         "if: startsWith(matrix.san, 'address')",
-        "group='user::windows::process::'",
         "harness=(--include-ignored --test-threads=1)",
         r#"if [[ "$PARTITION" == address-windows-process ]]; then"#,
-        r#""${asan[@]}" --lib -- "${harness[@]}" "$group""#,
-        r#""${asan[@]}" --lib -- "${harness[@]}" --skip "$group""#,
+        r#""${asan[@]}" -p rax-user-windows --lib -- "${harness[@]}""#,
+        r#""${asan[@]}" --workspace --exclude rax-user-windows --exclude rax-capi --features x86_64-suite --lib -- "${harness[@]}""#,
         r#"CORE_INTEGRATIONS: "--test x86_64 --test asm_instructions --test arm""#,
-        r#""${asan[@]}" "${integrations[@]}" -- "${harness[@]}""#,
+        r#""${asan[@]}" -p rax --features x86_64-suite "${integrations[@]}" -- "${harness[@]}""#,
         r#"--lib "${integrations[@]}" -- --include-ignored --test-threads=1"#,
     ] {
         assert!(workflow.contains(marker), "missing {marker}");

@@ -8,7 +8,7 @@ plus the stateless byte-memory/string-search subset of `vcruntime140.dll`,
 for PE32 x86 and PE32+ x64/ARM64 guests. It is one implementation group within
 the continuing Windows userland objective, not a complete C/C++ runtime.
 
-The authoritative export lists are in `src/user/windows/dll/crt/`. Unsupported
+The authoritative export lists are in `crates/user/windows/src/dll/crt/`. Unsupported
 functions retain the loader's explicit missing-export execution diagnostic.
 Normal compiler CRT startup,
 onexit tables, standard I/O, formatted I/O, locale, math, C++ exceptions, debug

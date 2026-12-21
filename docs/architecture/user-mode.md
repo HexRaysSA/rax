@@ -17,8 +17,8 @@ rax-user -> user::{linux,darwin,windows} -> user::{image,mm,cpu} -> ISA core
 [Linux](../../crates/user/linux/src/abi/) and [Darwin](../../crates/user/darwin/src/abi/)
 define their syscall numbers, error mappings and guest types independently.
 [Windows](../../crates/user/windows/src/abi/) defines PE machine selection and
-process layouts. The [Linux](../../crates/user/linux/src/) and
-[Darwin](../../crates/user/darwin/src/) crates also own process execution. The existing `rax::user` modules preserve these imports.
+process layouts. Each personality owns its process implementation. The
+`rax::user::{linux,darwin,windows}` imports remain available.
 
 The [shared user-mode library](../../crates/user/core/src/lib.rs) supplies
 [image parsers](../../crates/user/core/src/image/), clocks, console I/O,

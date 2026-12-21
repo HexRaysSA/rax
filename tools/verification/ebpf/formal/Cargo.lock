@@ -1020,7 +1020,23 @@ dependencies = [
 name = "rax-user-windows"
 version = "0.1.0"
 dependencies = [
+ "libc",
+ "rax-contracts",
+ "rax-core",
+ "rax-isa-x86_64",
+ "rax-memory",
+ "rax-model-arm",
+ "rax-model-x86_64",
+ "rax-smir-interpreter",
+ "rax-state",
  "rax-user-core",
+ "rax-user-cpu",
+ "roxmltree",
+ "serde",
+ "serde_json",
+ "sha2",
+ "tracing",
+ "vm-memory",
 ]
 
 [[package]]

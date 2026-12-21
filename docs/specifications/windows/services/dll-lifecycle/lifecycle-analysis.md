@@ -3,7 +3,7 @@
 Baseline inspected: `b6877559f7edbf306aaecea139854497f3d399f5`.
 Analysis date: 2026-09-27. The initial source pass was read-only. A subsequent
 authorization adds startup and normal thread/process notifications confined to
-`src/user/windows/process/lifecycle.rs`; separate agents own loader state,
+`crates/user/windows/src/process/lifecycle/mod.rs`; separate agents own loader state,
 dynamic DLL APIs, continuation abandonment, scheduler integration, and fixtures.
 No native Windows execution oracle is available in this pass.
 

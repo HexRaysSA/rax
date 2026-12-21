@@ -103,7 +103,7 @@ optional 4-byte return length.
 Original probes, raw CRLF logs, primary source notices, independent checker and
 red/green records are identified by SHA-256 in `sources.json`. Native leaf,
 complete library/C API and current owning-archive results are recorded in
-`src/user/windows/native-runtime.md`. No DLL/PDB/binary dump is redistributed.
+`crates/user/windows/src/native-runtime.md`. No DLL/PDB/binary dump is redistributed.
 
 High-impact blocking work remains production native loader/RTL heap/CRT entry,
 wider NT section/security/registry/query services, guest CFG/SCP/integrity

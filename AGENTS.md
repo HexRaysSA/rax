@@ -309,7 +309,8 @@ and callers before changing an interface.
 | `crates/user/darwin/src/` | Darwin process loading, BSD and Mach calls, scheduling and GDB |
 | `crates/user/linux/src/` | Linux process loading, syscalls, memory ownership, scheduling and GDB |
 | `crates/user/{darwin,linux,windows}/src/abi/` | Darwin and Linux syscall tables, error numbers and type layouts, Windows architecture identifiers and process layouts |
-| `src/user/` | Windows personality, user-mode GDB server and CPU integration tests |
+| `crates/user/windows/src/` | Windows process loading, DLL services, registry, scheduling and exception handling |
+| `src/user/` | User-mode GDB server and CPU integration tests |
 | `src/debug/` | GDB protocol and debugger behavior |
 | `crates/observability/src/` | Tracing and profiling |
 | `capi/` | Stable C ABI, C++ wrapper, packaging, ABI consumers |

@@ -60,16 +60,15 @@ jobs:
         run: |
           # Windows process replay alone took over three hours under ASan.
           # Partition only the library and keep integration binaries unfiltered.
-          group='user::windows::process::'
           asan=(cargo +nightly test -Z build-std --target x86_64-unknown-linux-gnu
-                --no-default-features --features x86_64-suite)
+                --no-default-features)
           harness=(--include-ignored --test-threads=1)
           if [[ "$PARTITION" == address-windows-process ]]; then
-            "${asan[@]}" --lib -- "${harness[@]}" "$group"
+            "${asan[@]}" -p rax-user-windows --lib -- "${harness[@]}"
           else
-            "${asan[@]}" --lib -- "${harness[@]}" --skip "$group"
+            "${asan[@]}" --workspace --exclude rax-user-windows --exclude rax-capi --features x86_64-suite --lib -- "${harness[@]}"
             read -r -a integrations <<< "$CORE_INTEGRATIONS"
-            "${asan[@]}" "${integrations[@]}" -- "${harness[@]}"
+            "${asan[@]}" -p rax --features x86_64-suite "${integrations[@]}" -- "${harness[@]}"
           fi
       - name: cargo test under -Zsanitizer=thread
         if: matrix.san == 'thread'

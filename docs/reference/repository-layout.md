@@ -89,7 +89,8 @@ The canonical source responsibility map is maintained in [`src/README.md`](../..
 | `crates/user/darwin/src/` | Darwin process loading, BSD and Mach calls, scheduling and GDB |
 | `crates/user/linux/src/` | Linux process loading, syscalls, memory ownership, scheduling and GDB |
 | `crates/user/{darwin,linux,windows}/src/abi/` | Darwin and Linux syscall tables, error numbers and type layouts, Windows architecture identifiers and process layouts |
-| `src/user/` | Windows personality, user-mode GDB server and CPU integration tests |
+| `crates/user/windows/src/` | Windows process loading, DLL services, registry, scheduling and exception handling |
+| `src/user/` | User-mode GDB server and CPU integration tests |
 | `src/debug/` | interactive debugger protocols |
 | `crates/observability/src/` | trace and profiling implementation |
 | `crates/host/src/` | Console input, terminal settings and signal handlers |

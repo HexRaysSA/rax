@@ -27,7 +27,7 @@ simultaneous full-backing checkpoint captures can exhaust runner memory.
 Core tests, sanitizers and toolchain jobs have a six-hour limit including
 compilation. All-target builds have 150 minutes on macOS and 75 minutes
 on Linux.
-AddressSanitizer runs the Windows process library tests on one Linux runner.
+AddressSanitizer runs the entire `rax-user-windows` test library on one Linux runner.
 A second Linux runner runs the rest of the library, then the unfiltered
 x86-64, assembly and ARM integration binaries.
 
@@ -73,7 +73,7 @@ process-library receipt bound to a single binary. The thread sanitizer selects
 memory package alongside `reservations::`. It selects `sched::` and the
 overlapping worker pool test in `rax-user-core`. The process embedding
 runner tests address spaces and supplied filesystems in `rax-user-core`, guest adapters in
-`rax-user-cpu`, CPU integration and process ownership in `rax` and the Darwin and Linux personalities and the Windows ABI crate directly. The debugger lane enables `rax-memory/debug` to cover scatter writes.
+`rax-user-cpu`, CPU integration and process ownership in `rax` and all three OS personalities directly. The debugger lane enables `rax-memory/debug` to cover scatter writes.
 
 - **Feature gating is per-platform and deliberate.** `kvm` is Linux/x86-only and
   needs `/dev/kvm`; `smir-jit` pulls a `libc`-backed W^X runtime with x86_64 and

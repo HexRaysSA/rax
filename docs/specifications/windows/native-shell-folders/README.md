@@ -8,7 +8,7 @@ from a separate runtime sysroot.
 
 ## Acquisition and replay
 
-`src/user/windows/registry/installed/primary_hive.rs` adds this subject to primary
+`crates/user/windows/src/registry/installed/primary_hive/mod.rs` adds this subject to primary
 user acquisition. The shared capture machinery opens both registry views and
 checks that they identify the same canonical key and access result before
 traversing one physical subtree. Both logical views receive that immutable

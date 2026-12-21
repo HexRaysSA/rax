@@ -32,4 +32,4 @@ pub(crate) mod readiness;
 pub mod supplied_fs;
 #[cfg(all(test, unix))]
 pub(crate) use rax_user_core::test_support::fork as test_fork;
-pub mod windows;
+pub use rax_user_windows as windows;

@@ -106,12 +106,12 @@ any emulator response is an explicitly configured fault/profile policy.
 ## Current continuation coupling
 
 The relevant source surfaces are
-[`hle/mod.rs`](../../../../src/user/windows/hle/mod.rs),
-[`hle/dispatch.rs`](../../../../src/user/windows/hle/dispatch.rs),
-[`process/sched.rs`](../../../../src/user/windows/process/sched.rs),
-[`process/lifecycle.rs`](../../../../src/user/windows/process/lifecycle.rs),
-[`process/fls_exit.rs`](../../../../src/user/windows/process/fls_exit.rs), and
-[`dll/crt.rs`](../../../../src/user/windows/dll/crt.rs).
+[`hle/mod.rs`](../../../../crates/user/windows/src/hle/mod.rs),
+[`hle/dispatch.rs`](../../../../crates/user/windows/src/hle/dispatch/mod.rs),
+[`process/sched.rs`](../../../../crates/user/windows/src/process/sched/mod.rs),
+[`process/lifecycle.rs`](../../../../crates/user/windows/src/process/lifecycle/mod.rs),
+[`process/fls_exit.rs`](../../../../crates/user/windows/src/process/fls_exit.rs), and
+[`dll/crt.rs`](../../../../crates/user/windows/src/dll/crt/mod.rs).
 
 `Cont` is a boxed `FnOnce(&mut Ctx,u64) -> ApiResult`. `Flow::Call` leaves a guest
 callback and a continuation on the HLE frame; dispatch takes that continuation

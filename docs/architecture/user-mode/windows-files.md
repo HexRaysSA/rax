@@ -11,7 +11,7 @@ Native Windows execution-oracle results are **unknown**.
 
 ## Surface and ownership
 
-`src/user/windows/dll/files/` owns synchronous file exports. `open.rs` handles
+`crates/user/windows/src/dll/files/` owns synchronous file exports. `open.rs` handles
 admission, creation, and sharing; `io.rs` handles transfers, position, size,
 flush, and final closure; `paths.rs` handles file deletion. `fs.rs` owns path
 translation, stable host identity, and shared deletion lifetime. The shared

@@ -1,4 +1,4 @@
-/* Public ntddk.h fields used by src/user/windows/layout.rs::kuser.
+/* Public ntddk.h fields used by crates/user/windows/src/abi/layout.rs::kuser.
  * NtBuildNumber and NativeProcessorArchitecture are absent from these
  * header revisions and are deliberately not asserted as named members. */
 #define _WIN32_WINNT 0x0a00

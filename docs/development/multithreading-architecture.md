@@ -155,7 +155,7 @@ using a **Dekker pair** per 4 KiB page hash bucket:
   [Darwin](../../crates/user/darwin/src/fork/mod.rs) requests a restart when a pool
   is active. The counter tracks registered pools only. The Linux fork
   server remains in `crates/user/linux/src/syscall/child/fork_server.rs`.
-- **Darwin (`crates/user/darwin/src/parallel.rs`) & Windows (`src/user/windows/process/parallel.rs`)**:
+- **Darwin (`crates/user/darwin/src/parallel.rs`) & Windows (`crates/user/windows/src/process/parallel.rs`)**:
   Mirror the same 1:1 thread pool, `UserThreadingMode`, atomic `ulock`/wait
   objects, and quiesced `execve`/`TerminateProcess` lifecycle.
 
