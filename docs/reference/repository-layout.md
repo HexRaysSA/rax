@@ -69,7 +69,9 @@ The canonical source responsibility map is maintained in [`src/README.md`](../..
 | `crates/smir/interpreter/src/context/` | Execution state, Hexagon threads and guest register dispatch |
 | `crates/smir/interpreter/src/interpret/` | SMIR interpreter and arithmetic helpers |
 | `src/smir/` | Cross-component tests, host emitters and JIT runtime |
-| `src/smir/lower/x86_64/jit/` | x86-64 exits, memory helpers, fast TLB and native lowering by operation |
+| `crates/smir/x86_64/src/lower/` | x86-64 host instruction selection and emission |
+| `crates/smir/x86_64/src/admission/` | x86-64 native block validation |
+| `crates/smir/x86_64/src/lower/jit/` | x86-64 exits, memory helpers, fast TLB and native lowering by operation |
 | `src/smir/lower/aarch64/` | Host thread policy, compatibility exports and CPU-backed tests |
 | `crates/smir/src/lower/aarch64/` | AArch64 host encoding, integer, floating-point, SIMD and memory operations, instruction fusion |
 | `crates/smir/src/abi/aarch32.rs` | AArch32 native register conversion, memory callbacks and exits |

@@ -4768,7 +4768,7 @@ fn smir_memaddr() {
 // SMIR NATIVE TIER (M0 spike): execute lowered native code, validate vs KVM
 // ===========================================================================
 //
-// The SMIR lowerer (src/smir/lower/x86_64/mod.rs) emits x86-64 machine code with a
+// The SMIR lowerer (crates/smir/x86_64/src/lower/mod.rs) emits x86-64 machine code with a
 // FIXED IDENTITY register map (guest VReg::Arch(Rax) -> host RAX, ...R15). So
 // the state bridge loads legacy GPRs + RFLAGS into the same-named host regs,
 // jumps, and reads them back; APX EGPR slots stay state-backed. Memory ops compile to

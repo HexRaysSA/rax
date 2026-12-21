@@ -1,0 +1,21 @@
+[package]
+name = "rax-smir-x86_64"
+description = "x86-64 host lowering and native admission for SMIR"
+version = "0.1.0"
+edition.workspace = true
+repository.workspace = true
+license = "MIT AND BSD-3-Clause"
+publish = false
+include = ["/src/**/*.rs", "/Cargo.toml"]
+
+[features]
+smir-jit = ["rax-smir/jit"]
+
+[dependencies]
+rax-model-x86_64.workspace = true
+rax-smir.workspace = true
+rax-smir-interpreter.workspace = true
+
+[dev-dependencies]
+rax-core.workspace = true
+rax-model-ebpf.workspace = true

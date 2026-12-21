@@ -8,30 +8,12 @@
 
 #![cfg(feature = "smir-jit")]
 
-use super::{
-    X86_GUEST_AC_FLAG_OFFSET, X86_GUEST_APX_ENABLED_OFFSET, X86_GUEST_CALL_FN_OFFSET,
-    X86_GUEST_CONTROL_WRITE_FN_OFFSET, X86_GUEST_CPL_OFFSET, X86_GUEST_CPUID_FN_OFFSET,
-    X86_GUEST_CPUID_SSE4A_OFFSET, X86_GUEST_CPUID_TBM_OFFSET, X86_GUEST_CPUID_VP2INTERSECT_OFFSET,
-    X86_GUEST_CPUID_XEON_PHI_AVX512_OFFSET, X86_GUEST_CPUID_XOP_OFFSET, X86_GUEST_CR0_OFFSET,
-    X86_GUEST_CR2_OFFSET, X86_GUEST_CR3_OFFSET, X86_GUEST_CR4_OFFSET, X86_GUEST_CR8_OFFSET,
-    X86_GUEST_CS_L_OFFSET, X86_GUEST_CTX_OFFSET, X86_GUEST_DR0_OFFSET, X86_GUEST_DR1_OFFSET,
-    X86_GUEST_DR2_OFFSET, X86_GUEST_DR3_OFFSET, X86_GUEST_DR6_OFFSET, X86_GUEST_DR7_OFFSET,
-    X86_GUEST_EFER_OFFSET, X86_GUEST_EXIT_PC_OFFSET, X86_GUEST_FS_BASE_OFFSET, X86_GUEST_GPR_COUNT,
-    X86_GUEST_GS_BASE_OFFSET, X86_GUEST_K_OFFSET, X86_GUEST_KERNEL_GS_BASE_OFFSET,
-    X86_GUEST_LOAD_FN_OFFSET, X86_GUEST_MM_OFFSET, X86_GUEST_MMX_ACTIVE_OFFSET,
-    X86_GUEST_MSR_FN_OFFSET, X86_GUEST_MXCSR_OFFSET, X86_GUEST_PAIR_LOAD_FN_OFFSET,
-    X86_GUEST_PAIR_STORE_FN_OFFSET, X86_GUEST_PKRU_OFFSET, X86_GUEST_RFLAGS_OFFSET,
-    X86_GUEST_STORE_FN_OFFSET, X86_GUEST_TR_TYPE_OFFSET, X86_GUEST_TSC_ADJUST_OFFSET,
-    X86_GUEST_TSC_AUX_OFFSET, X86_GUEST_TSC_FN_OFFSET, X86_GUEST_VEC_LOAD_FN_OFFSET,
-    X86_GUEST_VEC_STORE_FN_OFFSET, X86_GUEST_VECTOR_ACTIVE_OFFSET, X86_GUEST_X87_TAG_WORD_OFFSET,
-    X86_GUEST_XCR0_OFFSET, X86_GUEST_XGETBV1_OFFSET, X86_GUEST_ZMM_OFFSET, X86_HOST_MXCSR_OFFSET,
-    X86_STATE_PTR_AT_RBP,
+use rax_smir::abi::x86_64::{
+    X86_GUEST_CALL_FN_OFFSET, X86_GUEST_CTX_OFFSET, X86_GUEST_EXIT_PC_OFFSET,
+    X86_GUEST_FS_BASE_OFFSET, X86_GUEST_GS_BASE_OFFSET, X86_GUEST_LOAD_FN_OFFSET,
+    X86_GUEST_STORE_FN_OFFSET, X86_STATE_PTR_AT_RBP,
 };
 
-pub use rax_smir::runtime::cache as code_cache;
-#[cfg(test)]
-mod jit_gate_tests;
-mod trampolines;
 pub use super::{
     A64_FAST_TLB_BITS, A64_FAST_TLB_MASK, A64_FAST_TLB_SIZE, A64CasPairArgs, A64FastTlbEntry,
     A64LoadRet, A64SimdOpArgs, Aarch64GuestRegs,
@@ -45,27 +27,12 @@ pub use rax_smir::abi::x86_64::{
 pub use rax_smir::runtime::ExecMem;
 pub(crate) use rax_smir::runtime::admission::x86_64::*;
 pub use rax_smir::runtime::admission::*;
+pub use rax_smir::runtime::cache as code_cache;
 pub use rax_smir::runtime::executable_memory::ExecMemError;
-#[cfg(all(target_arch = "x86_64", target_os = "macos"))]
-use rax_smir::runtime::executable_memory::running_under_rosetta;
 pub use rax_smir_interpreter::runtime::{
     Aarch64PauthRuntime, aarch64_x86_fp_helper, aarch64_x86_simd_helper,
 };
-pub use trampolines::*;
-
-/// Rosetta does not preserve unmasked MXCSR mask bits across native execution;
-/// keep the unmasked-vector fast path on physical x86-64 hosts only.
-#[cfg(target_arch = "x86_64")]
-pub(crate) fn x86_native_unmasked_mxcsr_supported() -> bool {
-    #[cfg(target_os = "macos")]
-    {
-        !running_under_rosetta()
-    }
-    #[cfg(not(target_os = "macos"))]
-    {
-        true
-    }
-}
+pub use rax_smir_x86_64::admission::*;
 
 pub use rax_smir::abi::aarch32::{Aarch32GuestRegs, Aarch32MemHelpers, Aarch32NativeExit};
 

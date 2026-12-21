@@ -235,7 +235,10 @@ Both hosts use the [x86-64 flag and operand checks](../../crates/smir/src/runtim
 The root also enables `rax-smir-interpreter/jit` for the
 [callbacks](../../crates/smir/interpreter/src/runtime/) that evaluate
 pointer authentication, floating-point and SIMD operations.
-The [x86-64 JIT lowerer](../../src/smir/lower/x86_64/jit/) groups native
+[`rax-smir-x86_64`](../../crates/smir/x86_64/) owns host lowering and
+[admission](../../crates/smir/x86_64/src/admission/) for x86-64.
+It uses the interpreter for AVX10, 3DNow! and random instruction helpers.
+The [JIT lowerer](../../crates/smir/x86_64/src/lower/jit/) groups native
 exits, fault handling and guest memory operations by instruction family.
 SMIR owns the mapping lifetime, cache maintenance and [guest entry points](../../crates/smir/src/runtime/entry.rs).
 The root runtime re-exports `ExecMem` for existing callers.

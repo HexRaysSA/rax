@@ -290,7 +290,8 @@ and callers before changing an interface.
 | `crates/smir/src/runtime/entry.rs` | `ExecMem` guest register transfer and native entry points |
 | `crates/smir/src/runtime/executable_memory/` | Executable mapping lifetime and slab allocation under `rax-smir/jit` |
 | `crates/smir/src/lower/aarch64/` | AArch64 host emitter, fusion, register assignment and memory ordering |
-| `src/smir/lower/` | x86-64 lowering, host thread policy, CPU comparisons, JIT runtime and trampolines |
+| `crates/smir/x86_64/src/` | x86-64 host lowering and admission checks |
+| `src/smir/lower/` | Host thread policy, compatibility exports, CPU comparisons and JIT integration tests |
 | `crates/smir/src/runtime/admission/` | Arm guest admission on both hosts, x86-64 admission on AArch64 and shared scalar checks |
 | `crates/smir/src/runtime/x86_64/` | x86-64 native entry and XMM/YMM wrappers |
 | `crates/smir/src/runtime/aarch64.rs` | AArch64 guest entry and host trampolines |
@@ -347,7 +348,7 @@ the exact guest frontier.
 | x86 direct opcode/semantic change | `src/isa/x86_64/decode/dispatch/`, `src/isa/x86_64/execute/` | `src/isa/x86_64/{cpu/mod,memory}.rs`, `crates/isa/x86_64/model/src/flags.rs`, matching tests |
 | x86 SMIR lift | `crates/smir/src/lift/x86_64/{decode,dispatch,scalar,simd}/`, `crates/smir/src/lift/x86_64/apx.rs` | IR ops, interpreter, lowerers, JIT gates |
 | New SMIR operation | `crates/smir/src/ir/ops/kind.rs` | all `OpKind` matches, interpreter ops, optimizer, lowerers |
-| x86-64 host lowering | `src/smir/lower/x86_64/`, `src/smir/lower/x86_64/{ops,jit}/` | `crates/smir/src/lower/x86_64/`, state, memory, JIT/runtime gate tests |
+| x86-64 host lowering | `crates/smir/x86_64/src/lower/`, `crates/smir/x86_64/src/lower/{ops,jit}/` | `crates/smir/src/lower/x86_64/`, state, memory, JIT/runtime gate tests |
 | AArch64 host lowering | `crates/smir/src/lower/aarch64/`, including `encoding/`, `integer/` and `fusion/` | `crates/smir/src/runtime/admission/`, host-specific tests |
 | AArch64 guest semantics | `crates/isa/arm/model/src/decoder/aarch64/`, `crates/isa/arm/src/aarch64/cpu/` | `crates/smir/src/lift/arm/aarch64/`, ARM and differential tests |
 | AArch32/Thumb semantics | `crates/isa/arm/src/aarch32/`, `crates/isa/arm/model/src/decoder/{aarch32/,thumb.rs}` | `crates/smir/src/lift/arm/{aarch32,thumb}/`, ARM differential tests |
@@ -693,7 +694,7 @@ Representative current trees:
 - `crates/smir/src/lift/x86_64/simd/{sse,evex,vector}/` plus
   `crates/smir/src/lift/x86_64/simd/vex.rs`
 - `crates/smir/interpreter/src/interpret/ops/`
-- `src/smir/lower/x86_64/ops/`
+- `crates/smir/x86_64/src/lower/ops/`
 - `crates/smir/src/lower/aarch64/`
 - `crates/isa/arm/src/aarch64/cpu/{simd,sve,math}/`
 - `src/isa/x86_64/execute/`

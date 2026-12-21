@@ -51,7 +51,7 @@ def device_dependency_paths(packages):
         for package in packages
     }
 
-    isolated = {"rax-smir", "rax-smir-interpreter", "rax-checkpoint"}
+    isolated = {"rax-smir", "rax-smir-interpreter", "rax-smir-x86_64", "rax-checkpoint"}
     for root in graph:
         if root not in isolated and not root.startswith(("rax-model-", "rax-isa-")):
             continue
@@ -101,7 +101,7 @@ def workspace_errors(metadata):
                 if target != "rax-isa-hexagon" or not dependency.get("optional"):
                     yield f"{name}: only the optional Hexagon core may link a direct CPU"
 
-            if name == "rax-smir" or name.startswith("rax-model-"):
+            if name in {"rax-smir", "rax-smir-x86_64"} or name.startswith("rax-model-"):
                 if target.startswith("rax-isa-"):
                     yield f"{name}: depend on the guest model instead of {target}"
 

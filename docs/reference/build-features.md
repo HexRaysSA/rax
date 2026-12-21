@@ -32,7 +32,7 @@ debug = ["rax-contracts/debug", "rax-isa-hexagon/debug", "rax-memory/debug"]
 profiling = []
 x86_64-suite = []
 x86-suite = ["x86_64-suite"]
-smir-jit = ["rax-isa-arm/smir-jit", "rax-isa-hexagon/smir-jit", "rax-isa-riscv/smir-jit", "rax-smir/jit", "rax-smir-interpreter/jit"]
+smir-jit = ["rax-backend-emulator/smir-jit", "rax-isa-arm/smir-jit", "rax-isa-hexagon/smir-jit", "rax-isa-riscv/smir-jit", "rax-smir/jit", "rax-smir-interpreter/jit", "rax-smir-x86_64/smir-jit"]
 ```
 
 `autotests = false` means Cargo integration targets are the explicit `[[test]]` entries in `Cargo.toml`. Adding a `.rs` file under `tests/` does not automatically make it a standalone target.
@@ -214,6 +214,7 @@ crates/isa/x86_64/model   rax-model-x86_64 (default)
 crates/memory             rax-memory (default)
 crates/smir               rax-smir (default)
 crates/smir/interpreter   rax-smir-interpreter (default)
+crates/smir/x86_64        rax-smir-x86_64 (default)
 crates/state              rax-state (default)
 crates/user/core          rax-user-core (default)
 crates/user/darwin        rax-user-darwin (default)
