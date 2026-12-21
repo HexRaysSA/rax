@@ -14,6 +14,10 @@ activate the dormant AArch32, Thumb, or system-register suites.
 - `neon_sweep.rs`: Advanced SIMD, VFP, and FP16 encodings.
 - `sve2_sweep.rs`: SVE2 and SVE2.1 encodings.
 
+Run `python3 -B tools/differential/isa/arm/gen_a32.py --check` to compare
+the AArch32 sweep without writing. Set `LLVM_MC` to select the assembler.
+The [manifest](manifest.toml) records the verified version and SHA-256.
+
 `cortex_m/thumb_oracle.json` holds the Cortex-M4 differential corpus that
 `tools/differential/isa/arm/cortex_m/qemu_oracle.py` generates from QEMU; the library unit
 tests of `crates/backend/emulator/src/arm/cortex_m/oracle_tests.rs` include it.

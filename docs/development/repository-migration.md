@@ -30,9 +30,7 @@ The [corpus manifest](../../tests/generated/manifest.toml) lists current command
 | `asl-parser/` | `generators/arm/asl-parser/` |
 | `checkpoint/` | `vm/checkpoint/` |
 | `cortex-m-diff/` | `differential/isa/arm/cortex_m/` |
-| `darwin/` | `user/linux/` | `crates/user/linux/src/`. Run `cargo test -p rax-user-linux` for library tests. The `user_linux` integration target stays in the root package. |
-| `user/mm/process_lease*`, `user/mm/process_owner*` | `crates/user/linux/src/process/mm/{lease,owner}/` |
-| `user/darwin/` |
+| `darwin/` | `user/darwin/` |
 | `ebpf-conformance/` | `verification/ebpf/conformance/` |
 | `ebpf-formal/` | `verification/ebpf/formal/` |
 | `ebpf-reference/` | `verification/ebpf/reference/` |
@@ -54,6 +52,11 @@ The [corpus manifest](../../tests/generated/manifest.toml) lists current command
 | `x86-paging/` | `verification/x86_64/paging/` |
 | `x86_64-apx-map4-diff/` | `differential/isa/x86_64/apx_map4/` |
 | `x86_64-evex-diff/` | `differential/isa/x86_64/evex/` |
+
+The AArch32 generator now targets
+[`tests/generated/arm/oracle_cases/aarch32_sweep.rs`](../../tests/generated/arm/oracle_cases/aarch32_sweep.rs).
+Use `python3 -B tools/differential/isa/arm/gen_a32.py --check` to compare
+the 1,666 integer and 396 memory entries used by `arm_diff32`.
 
 ## Shared engine primitives
 
@@ -701,6 +704,8 @@ when lowering an AArch64 instruction slice.
 
 | Former path under `src/` | Current path |
 |---|---|
+| `user/linux/` | `crates/user/linux/src/`. Run `cargo test -p rax-user-linux` for library tests. The `user_linux` integration target stays in the root package. |
+| `user/mm/process_lease*`, `user/mm/process_owner*` | `crates/user/linux/src/process/mm/{lease,owner}/` |
 | `user/darwin/` | `crates/user/darwin/src/` including process control and GDB. Run `cargo test -p rax-user-darwin` for the library and `cargo test -p rax --test user_darwin` for integration. |
 | `user/{darwin,linux}/abi/` | `crates/user/{darwin,linux}/src/abi/`, with Linux compatibility tests in `compat/tests.rs` |
 | `user/windows/` | `crates/user/windows/src/`. Module roots use `mod.rs` when they have children. Run `cargo test -p rax-user-windows --lib` and omit `user::windows::` from test filters. Archived evidence uses the paths and names at capture time. |

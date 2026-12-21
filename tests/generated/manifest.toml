@@ -22,11 +22,11 @@ sysreg_correction_sha256 = "095f814fab08339f99d8efda9169dc78633f64940b5b0a48a6a7
 
 [corpora.arm_aarch32_oracle_cases]
 output = "tests/generated/arm/oracle_cases/aarch32_sweep.rs"
-sha256 = "db08637864823a541e4e9757e8e3220d44179847e75580932a3b838d7fac5488"
+sha256 = "e6ae925e8720fcef0dfcf9bcb9eb11a30505c0fb69614bb08d0f9ca5c8da6183"
 generator = "tools/differential/isa/arm/gen_a32.py"
-generator_revision = "unknown"
-inputs = "unknown"
-command = "unknown"
+generator_revision = "in-tree"
+inputs = "Instruction templates in gen_a32.py, verified with llvm-mc 23.0.0git"
+command = "python3 -B tools/differential/isa/arm/gen_a32.py"
 
 [corpora.arm_neon_oracle_cases]
 output = "tests/generated/arm/oracle_cases/neon_sweep.rs"
