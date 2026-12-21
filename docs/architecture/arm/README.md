@@ -231,6 +231,11 @@ Board support must be documented independently. A generic Cortex-M or Cortex-R p
 
 ## S3C64xx and S5L8900 work
 
+The [S3C64xx region compiler](../../../src/machine/s3c64xx/native.rs) uses
+[`Aarch32Lifter::branch_condition`](../../../crates/smir/src/lift/arm/aarch32/mod.rs)
+to guard fallthrough instructions with an explicit A32 predicate. The helper
+rejects AL and NV so the compiler cannot reinterpret either as a conditional guard.
+
 The source includes selected Armv6 machine paths. The high-level project documentation identifies S3C64xx and Apple S5L8900 work. The S5L8900 path is selected through `RAX_MACHINE=s5l8900` and includes models for platform components such as interrupt controllers, GPIO/system control, timers, I²C-attached devices, UART, AES, NAND/ECC, DMA/data mover, SPI-attached display/touch devices, LCD, USB OTG, and NOR flash.
 
 The named milestone is booting real firmware components into early iOS/XNU/IOKit bring-up. That is not the same as a supported iPhone emulator or a complete reproduction of the SoC.

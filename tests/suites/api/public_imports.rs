@@ -7,6 +7,19 @@ fn same_type<Legacy: ?Sized + 'static, Canonical: ?Sized + 'static>() {
 }
 
 #[test]
+fn arm_region_compilers_can_translate_explicit_predicates() {
+    use rax::isa::arm::decoder::Condition as ArmCondition;
+    use rax::smir::ir::types::Condition;
+    use rax::smir::lift::aarch32::Aarch32Lifter;
+
+    let predicate = Aarch32Lifter::branch_condition(ArmCondition::HI, 0x1000).unwrap();
+    assert_eq!(predicate, Condition::Ugt);
+    for condition in [ArmCondition::AL, ArmCondition::NV] {
+        assert!(Aarch32Lifter::branch_condition(condition, 0x1000).is_err());
+    }
+}
+
+#[test]
 fn machine_configuration_keeps_the_public_imports() {
     use rax::config;
 

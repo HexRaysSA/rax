@@ -328,10 +328,9 @@ impl Aarch32Lifter {
         Ok(true)
     }
 
-    pub(crate) fn branch_condition(
-        cond: ArmCondition,
-        pc: GuestAddr,
-    ) -> Result<Condition, LiftError> {
+    /// Map an explicit A32 predicate for a caller that guards a lifted instruction.
+    /// AL and NV require instruction-specific handling and are rejected here.
+    pub fn branch_condition(cond: ArmCondition, pc: GuestAddr) -> Result<Condition, LiftError> {
         let cond = match cond {
             ArmCondition::EQ => Condition::Eq,
             ArmCondition::NE => Condition::Ne,
