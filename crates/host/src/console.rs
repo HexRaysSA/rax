@@ -83,8 +83,8 @@ impl Console {
     }
 
     /// Preload a deterministic receiver for tests of the console consumer.
-    #[cfg(test)]
-    pub(crate) fn from_bytes(bytes: &[u8]) -> Self {
+    #[cfg(any(test, feature = "test-instrumentation"))]
+    pub fn from_bytes(bytes: &[u8]) -> Self {
         let (tx, rx) = mpsc::channel();
         for &byte in bytes {
             tx.send(byte).unwrap();
@@ -113,7 +113,7 @@ impl Console {
 
     /// Read guest input up to the first host command. Bytes following that
     /// command stay in the receiver until its caller has handled the command.
-    pub(crate) fn poll_batch(&mut self) -> (Vec<u8>, Option<ConsoleAction>) {
+    pub fn poll_batch(&mut self) -> (Vec<u8>, Option<ConsoleAction>) {
         let mut guest = Vec::new();
         while let Some(rx) = &self.rx {
             let b = match rx.try_recv() {

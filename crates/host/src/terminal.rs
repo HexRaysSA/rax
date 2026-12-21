@@ -133,17 +133,13 @@ pub fn restore_terminal() {
     }
 }
 
-#[cfg(all(test, unix))]
-pub(crate) fn test_mark_raw_for_restore() {
-    unsafe {
-        SAVED_TERMIOS = None;
-    }
-    TTY_RAW.store(true, Ordering::SeqCst);
-}
-
-#[cfg(all(test, unix))]
-pub(crate) fn test_raw_enabled() -> bool {
-    TTY_RAW.load(Ordering::SeqCst)
+/// Exercise a cleanup path in a test process with no active terminal guard.
+#[cfg(all(unix, any(test, feature = "test-instrumentation")))]
+#[doc(hidden)]
+pub fn assert_terminal_restored(cleanup: fn()) {
+    assert!(!TTY_RAW.swap(true, Ordering::SeqCst));
+    cleanup();
+    assert!(!TTY_RAW.load(Ordering::SeqCst));
 }
 
 /// Install the panic hook + signal handlers that restore the terminal on an
@@ -176,7 +172,7 @@ fn install_restore_hooks() {
             libc::SIGFPE,
         ] {
             unsafe {
-                libc::signal(sig, handle_fatal_signal as libc::sighandler_t);
+                libc::signal(sig, handle_fatal_signal as *const () as libc::sighandler_t);
             }
         }
     });
@@ -194,17 +190,15 @@ extern "C" fn handle_fatal_signal(sig: libc::c_int) {
     }
 }
 
+#[cfg(all(test, any(target_os = "linux", target_os = "macos")))]
+mod pty;
+
 #[cfg(test)]
 mod tests {
     #[cfg(unix)]
     #[test]
     fn restore_terminal_clears_raw_state_for_crash_handlers() {
-        super::test_mark_raw_for_restore();
-        assert!(super::test_raw_enabled());
-
-        super::restore_terminal();
-
-        assert!(!super::test_raw_enabled());
+        super::assert_terminal_restored(super::restore_terminal);
     }
 }
 

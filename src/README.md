@@ -79,7 +79,7 @@ implementation path:
 | `user/` | Guest address spaces, unprivileged CPU adapters and Linux, Darwin and Windows personalities |
 | `debug/` | Interactive debugger protocols |
 | `observability/` | Re-exports [memory tracing, execution tracing and profiling](../crates/observability/src/) |
-| `host/` | Host console, terminal, and clock (`host::time`) integration |
+| `host/` | Board control, [console and terminal](../crates/host/src/) exports and the host clock (`host::time`) |
 
 The primary collaboration graph is:
 

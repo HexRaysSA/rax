@@ -10,6 +10,7 @@ members = [
     "crates/devices",
     "crates/devices/arm",
     "crates/devices/hexagon",
+    "crates/host",
     "crates/isa/arm",
     "crates/isa/arm/model",
     "crates/isa/ebpf",
@@ -41,6 +42,7 @@ default-members = [
     "crates/devices",
     "crates/devices/arm",
     "crates/devices/hexagon",
+    "crates/host",
     "crates/isa/arm",
     "crates/isa/arm/model",
     "crates/isa/ebpf",
@@ -84,6 +86,7 @@ rax-core = { path = "crates/core", default-features = false }
 rax-devices = { path = "crates/devices", default-features = false }
 rax-devices-arm = { path = "crates/devices/arm", default-features = false }
 rax-devices-hexagon = { path = "crates/devices/hexagon", default-features = false }
+rax-host = { path = "crates/host", default-features = false }
 rax-isa-arm = { path = "crates/isa/arm", default-features = false }
 rax-isa-ebpf = { path = "crates/isa/ebpf", default-features = false }
 rax-isa-hexagon = { path = "crates/isa/hexagon", default-features = false }
@@ -436,6 +439,7 @@ rax-config = { workspace = true, features = ["cli"] }
 rax-contracts.workspace = true
 rax-core = { workspace = true, features = ["cli"] }
 rax-devices.workspace = true
+rax-host.workspace = true
 rax-isa-arm.workspace = true
 rax-isa-ebpf = { workspace = true, features = ["smir"] }
 rax-isa-hexagon.workspace = true
@@ -544,6 +548,7 @@ strip = "none"
 libc.workspace = true
 rax-contracts = { workspace = true, features = ["test-instrumentation"] }
 rax-backend-emulator = { workspace = true, features = ["test-instrumentation"] }
+rax-host = { workspace = true, features = ["test-instrumentation"] }
 rax-isa-arm = { workspace = true, features = ["test-instrumentation"] }
 rax-devices = { workspace = true, features = ["checkpoint-test-support"] }
 rax-smir = { workspace = true, features = ["test-instrumentation"] }

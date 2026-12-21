@@ -4,6 +4,8 @@ The [root manifest](../../Cargo.toml) selects resolver 3 and lists default
 members explicitly. The root package owns the CLI and most of the engine.
 [`rax-core`](../../crates/core/src/lib.rs) supplies shared error types,
 the wire codec, synchronization, host time and guest clocks.
+[`rax-host`](../../crates/host/src/) owns console input and terminal
+restoration. The VM and x86-64 JIT crash handler use the same terminal state.
 [`rax-state`](../../crates/state/src/lib.rs) depends only on Serde and owns
 register files for all five guest families and the [CPU snapshot](../../crates/state/src/snapshot.rs).
 The [software CPU records](../../crates/state/src/x86_64/emulator.rs) include

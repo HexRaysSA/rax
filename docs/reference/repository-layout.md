@@ -87,7 +87,8 @@ The canonical source responsibility map is maintained in [`src/README.md`](../..
 | `src/user/` | Loaders, guest address spaces, CPU adapters and Linux, Darwin and Windows personalities |
 | `src/debug/` | interactive debugger protocols |
 | `crates/observability/src/` | trace and profiling implementation |
-| `src/host/` | terminal, console, signals, and host-facing interaction |
+| `crates/host/src/` | Console input, terminal settings and signal handlers |
+| `src/host/` | Board control and host compatibility exports |
 | `src/config/` | public configuration imports, file schema, defaults, detection, validation, and precedence |
 | `src/cli/` | command-line parsing and CLI-to-runtime wiring |
 | `src/bin/` | additional binaries: the ISA oracle and `rax-user` |

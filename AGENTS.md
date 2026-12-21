@@ -253,6 +253,7 @@ and callers before changing an interface.
 | `crates/devices/src/` | Device models, buses, MMIO, PIO, DMA, and interrupt controllers |
 | `crates/devices/arm/src/` | Arm GICv3 distributor, redistributor, CPU interface, checkpoints and Samsung S3C64xx devices |
 | `crates/devices/hexagon/src/` | Hexagon Comet timer, interrupt controller, timers and MMIO constants |
+| `crates/host/src/` | Console input, raw terminal mode and signal cleanup |
 | `crates/isa/x86_64/model/src/` | Shared flags, APIC identity, read-only page walks, system and far transfer rules, SIMD estimates, packed strings and crypto operations |
 | `crates/isa/x86_64/src/decode/` | Prefix decoding, instruction context, LOCK validation and instruction metadata |
 | `crates/isa/x86_64/src/simd/` | Packed register operations, host feature detection and scalar fallbacks |

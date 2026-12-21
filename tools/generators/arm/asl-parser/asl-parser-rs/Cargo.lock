@@ -1318,6 +1318,7 @@ dependencies = [
  "rax-contracts",
  "rax-core",
  "rax-devices",
+ "rax-host",
  "rax-isa-arm",
  "rax-isa-ebpf",
  "rax-isa-hexagon",
@@ -1453,6 +1454,13 @@ name = "rax-devices-hexagon"
 version = "0.1.0"
 dependencies = [
  "serde",
+]
+
+[[package]]
+name = "rax-host"
+version = "0.1.0"
+dependencies = [
+ "libc",
 ]
 
 [[package]]

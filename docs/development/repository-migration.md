@@ -59,6 +59,7 @@ The [corpus manifest](../../tests/generated/manifest.toml) lists current command
 |---|---|
 | `src/codec.rs` | `crates/core/src/codec.rs` |
 | `src/error.rs`, `src/error_memory.rs` | `crates/core/src/error/{mod,memory}.rs` |
+| `src/host/{console,terminal}.rs` | `crates/host/src/` under the same filenames. `rax::host` re-exports both modules. |
 | `src/host/time.rs` | `crates/core/src/time.rs` |
 | `src/vm/sync/` | `crates/core/src/sync/` |
 | `src/vm/memory/{atomic_ram,code_pages}.rs` | `crates/memory/src/{atomic_ram,code_pages}.rs` |

@@ -381,7 +381,7 @@ extern "C" fn jit_crash_handler(
 
 #[cfg(all(feature = "smir-jit", target_arch = "x86_64", unix))]
 fn jit_crash_cleanup() {
-    crate::host::terminal::restore_terminal();
+    rax_host::terminal::restore_terminal();
 }
 
 #[cfg(all(feature = "smir-jit", target_arch = "x86_64", unix))]

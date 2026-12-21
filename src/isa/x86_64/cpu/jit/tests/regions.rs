@@ -337,10 +337,5 @@ fn jit_backward_edge_detection_keeps_equal_pc_fallthrough_internal() {
 #[cfg(unix)]
 #[test]
 fn jit_crash_cleanup_restores_terminal_raw_state() {
-    crate::host::terminal::test_mark_raw_for_restore();
-    assert!(crate::host::terminal::test_raw_enabled());
-
-    jit_crash_cleanup();
-
-    assert!(!crate::host::terminal::test_raw_enabled());
+    rax_host::terminal::assert_terminal_restored(jit_crash_cleanup);
 }
