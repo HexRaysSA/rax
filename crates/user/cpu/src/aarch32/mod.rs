@@ -34,137 +34,17 @@ mod jit;
 use std::cell::Cell;
 
 use super::{AccessFault, AccessFaultKind, Isa};
-use crate::error::{GuestMemoryFault, MemoryAccessKind, MemoryFaultKind};
-use crate::isa::arm::decoder::ThumbDecoder;
-use crate::isa::arm::execution::{ArmMemory, MemoryError};
-use crate::isa::arm::instructions::ExclusiveMonitor;
-use crate::isa::arm::{
-    Armv7Cpu, Decoder, ExceptionType, ExecResult, ExecutionState, Executor, Mnemonic,
-    ProcessorMode, Psr,
-};
-use crate::user::mm::AddressSpace;
+use rax_core::error::{GuestMemoryFault, MemoryAccessKind, MemoryFaultKind};
+use rax_isa_arm::aarch32::cpu::{ArmMemory, MemoryError};
+use rax_isa_arm::aarch32::cpu::{Armv7Cpu, ProcessorMode, Psr};
+use rax_isa_arm::aarch32::instructions::ExclusiveMonitor;
+use rax_isa_arm::aarch32::instructions::{ExceptionType, ExecResult, Executor};
+use rax_model_arm::common::isa::ExecutionState;
+use rax_model_arm::decoder::ThumbDecoder;
+use rax_model_arm::decoder::{Decoder, Mnemonic};
+use rax_user_core::mm::AddressSpace;
 
-/// Memory operations required by the AArch32 user-mode executor. Embedders
-/// may supply their own mapped storage while retaining the same CPU semantics.
-pub trait A32AddressSpace: Clone + std::fmt::Debug {
-    /// Whether execution may use this memory. Custom storage defaults to live.
-    fn available(&self) -> bool {
-        true
-    }
-    /// Execution generation for this CPU consumer. Imported storage changes
-    /// it after another worker or CPU has run.
-    fn execution_epoch(&self, _consumer: u64) -> Result<u64, String> {
-        if self.available() {
-            Ok(0)
-        } else {
-            Err("guest memory arena is inaccessible".into())
-        }
-    }
-    /// A fatal host failure overrides architectural guest-fault reporting.
-    fn fatal_error(&self) -> Option<String> {
-        None
-    }
-    fn read(&self, addr: u64, bytes: &mut [u8]) -> Result<(), GuestMemoryFault>;
-    /// Validate the complete span before writing, including across page boundaries.
-    fn write(&self, addr: u64, bytes: &[u8]) -> Result<(), GuestMemoryFault>;
-    fn fetch(&self, addr: u64, bytes: &mut [u8]) -> Result<(), GuestMemoryFault>;
-
-    /// Monotonic code-modification generation counter for native JIT coherence.
-    #[doc(hidden)]
-    fn a32_code_epoch(&self) -> u64 {
-        0
-    }
-
-    /// Code-page mutations since `epoch` (`CodeChanges::None` for uncached custom spaces).
-    #[doc(hidden)]
-    fn a32_code_changes_since(&self, epoch: u64) -> (crate::user::mm::CodeChanges, u64) {
-        (crate::user::mm::CodeChanges::None, epoch)
-    }
-
-    /// Direct 4 KiB host RAM pointer for inline fast-TLB population when the
-    /// guest page is resident, permission-admitted, and free of COW/watch traps.
-    #[doc(hidden)]
-    fn a32_jit_ram_page_host_ptr(&self, _va_page: u64, _write: bool) -> Option<*mut u8> {
-        None
-    }
-
-    /// Physical backing RAM for cross-thread exclusive monitors and host atomics.
-    #[doc(hidden)]
-    fn a32_physical_memory(&self) -> Option<std::sync::Arc<vm_memory::GuestMemoryMmap>> {
-        None
-    }
-
-    /// Translate `addr` for `access` to a physical offset inside [`Self::a32_physical_memory`].
-    #[doc(hidden)]
-    fn a32_translate_pa(
-        &self,
-        _addr: u64,
-        _access: MemoryAccessKind,
-    ) -> Result<Option<u64>, GuestMemoryFault> {
-        Ok(None)
-    }
-
-    /// Atomic 32-bit compare-and-exchange (used by Linux `__kuser_cmpxchg`).
-    #[doc(hidden)]
-    fn a32_compare_exchange_u32(
-        &self,
-        addr: u64,
-        expected: u32,
-        desired: u32,
-    ) -> Result<Result<u32, u32>, GuestMemoryFault> {
-        let mut buf = [0u8; 4];
-        self.read(addr, &mut buf)?;
-        let old = u32::from_le_bytes(buf);
-        if old == expected {
-            self.write(addr, &desired.to_le_bytes())?;
-            Ok(Ok(old))
-        } else {
-            Ok(Err(old))
-        }
-    }
-}
-
-impl A32AddressSpace for AddressSpace {
-    fn available(&self) -> bool {
-        AddressSpace::available(self)
-    }
-    fn read(&self, addr: u64, bytes: &mut [u8]) -> Result<(), GuestMemoryFault> {
-        AddressSpace::read(self, addr, bytes)
-    }
-    fn write(&self, addr: u64, bytes: &[u8]) -> Result<(), GuestMemoryFault> {
-        AddressSpace::write(self, addr, bytes)
-    }
-    fn fetch(&self, addr: u64, bytes: &mut [u8]) -> Result<(), GuestMemoryFault> {
-        AddressSpace::fetch(self, addr, bytes)
-    }
-    fn a32_code_epoch(&self) -> u64 {
-        AddressSpace::code_epoch(self)
-    }
-    fn a32_code_changes_since(&self, epoch: u64) -> (crate::user::mm::CodeChanges, u64) {
-        AddressSpace::code_changes_since(self, epoch)
-    }
-    fn a32_jit_ram_page_host_ptr(&self, va_page: u64, write: bool) -> Option<*mut u8> {
-        crate::vm::memory::FlatTranslation::jit_ram_page_host_ptr(self, va_page, write)
-    }
-    fn a32_physical_memory(&self) -> Option<std::sync::Arc<vm_memory::GuestMemoryMmap>> {
-        Some(AddressSpace::physical_memory(self).clone())
-    }
-    fn a32_translate_pa(
-        &self,
-        addr: u64,
-        access: MemoryAccessKind,
-    ) -> Result<Option<u64>, GuestMemoryFault> {
-        AddressSpace::translate(self, addr, access).map(Some)
-    }
-    fn a32_compare_exchange_u32(
-        &self,
-        addr: u64,
-        expected: u32,
-        desired: u32,
-    ) -> Result<Result<u32, u32>, GuestMemoryFault> {
-        AddressSpace::compare_exchange_u32(self, addr, expected, desired)
-    }
-}
+pub use crate::memory::A32AddressSpace;
 
 /// The AArch32 core's memory interface over a user address space. The
 /// interface reports a failed access by address only, so the translation
@@ -173,7 +53,7 @@ impl A32AddressSpace for AddressSpace {
 pub struct UserA32Memory<M: A32AddressSpace = AddressSpace> {
     space: M,
     fault: Cell<Option<GuestMemoryFault>>,
-    exclusive: Option<crate::vm::memory::reservations::Monitor>,
+    exclusive: Option<rax_memory::reservations::Monitor>,
 }
 
 impl<M: A32AddressSpace> UserA32Memory<M> {
@@ -181,7 +61,7 @@ impl<M: A32AddressSpace> UserA32Memory<M> {
     pub fn new(space: M) -> Self {
         let exclusive = space
             .a32_physical_memory()
-            .map(|mem| crate::vm::memory::reservations::MemoryDomain::for_memory(&mem).register());
+            .map(|mem| rax_memory::reservations::MemoryDomain::for_memory(&mem).register());
         UserA32Memory {
             space,
             fault: Cell::new(None),
@@ -347,15 +227,14 @@ impl<M: A32AddressSpace> ArmMemory for UserA32Memory<M> {
             {
                 use vm_memory::GuestMemory;
                 if let Ok(ptr) = phys_mem.get_host_address(vm_memory::GuestAddress(pa)) {
-                    let domain =
-                        crate::vm::memory::reservations::MemoryDomain::for_memory(&phys_mem);
+                    let domain = rax_memory::reservations::MemoryDomain::for_memory(&phys_mem);
                     let old = domain.with_coherent_host_write(ptr as usize, 1, || {
                         // SAFETY: translated writable guest-physical byte inside arena.
                         unsafe {
-                            crate::vm::memory::atomic_ram::atomic_rmw_le_ptr(
+                            rax_memory::atomic_ram::atomic_rmw_le_ptr(
                                 ptr,
                                 1,
-                                crate::vm::memory::atomic_ram::RamAtomicOp::Swap,
+                                rax_memory::atomic_ram::RamAtomicOp::Swap,
                                 u64::from(value),
                                 std::sync::atomic::Ordering::SeqCst,
                             )
@@ -380,15 +259,14 @@ impl<M: A32AddressSpace> ArmMemory for UserA32Memory<M> {
                 {
                     use vm_memory::GuestMemory;
                     if let Ok(ptr) = phys_mem.get_host_address(vm_memory::GuestAddress(pa)) {
-                        let domain =
-                            crate::vm::memory::reservations::MemoryDomain::for_memory(&phys_mem);
+                        let domain = rax_memory::reservations::MemoryDomain::for_memory(&phys_mem);
                         let old = domain.with_coherent_host_write(ptr as usize, 4, || {
                             // SAFETY: 4-byte aligned translated writable guest-physical word.
                             unsafe {
-                                crate::vm::memory::atomic_ram::atomic_rmw_le_ptr(
+                                rax_memory::atomic_ram::atomic_rmw_le_ptr(
                                     ptr,
                                     4,
-                                    crate::vm::memory::atomic_ram::RamAtomicOp::Swap,
+                                    rax_memory::atomic_ram::RamAtomicOp::Swap,
                                     u64::from(value),
                                     std::sync::atomic::Ordering::SeqCst,
                                 )
@@ -456,7 +334,7 @@ pub const COUNTER_HZ: u32 = 62_500_000;
 /// An AArch32 guest thread's CPU.
 pub struct A32UserCpu<M: A32AddressSpace = AddressSpace> {
     cpu: Armv7Cpu,
-    configured_isa: Option<crate::config::Aarch32Isa>,
+    configured_isa: Option<rax_core::guest::Aarch32Isa>,
     mem: UserA32Memory<M>,
     monitor: ExclusiveMonitor,
     decoder: Decoder,
@@ -474,10 +352,10 @@ impl<M: A32AddressSpace> A32UserCpu<M> {
         cpu.cpsr = Psr::from_u32(ProcessorMode::User as u32);
         cpu.regs = [0; 16];
         cpu.vfp.fpexc = 1 << 30;
-        cpu.cp15.sctlr = crate::isa::arm::cp15::Sctlr::from_bits(0);
+        cpu.cp15.sctlr = rax_isa_arm::aarch32::cp15::Sctlr::from_bits(0);
         // arch_counter_set_user_access: EL0 reads the virtual counter (and
         // CNTFRQ), not the physical one.
-        cpu.cp15.cntkctl = crate::isa::arm::aarch32::cp15::CNTKCTL_PL0VCTEN;
+        cpu.cp15.cntkctl = rax_isa_arm::aarch32::cp15::CNTKCTL_PL0VCTEN;
         cpu.cp15.cntfrq = COUNTER_HZ;
         let code_epoch = space.a32_code_epoch();
         A32UserCpu {
@@ -492,38 +370,38 @@ impl<M: A32AddressSpace> A32UserCpu<M> {
         }
     }
 
-    /// Creates a user-mode CPU configured for a specific 32-bit [`crate::config::Aarch32Isa`]
+    /// Creates a user-mode CPU configured for a specific 32-bit [`rax_core::guest::Aarch32Isa`]
     /// (`ARMv4`, `ARMv4T`, `ARMv5TE`, `ARMv5TEJ`/ARM926EJ-S, `Xscale`, `Iwmmxt2`, `V7A`, etc.).
-    pub fn with_isa(space: &M, isa: crate::config::Aarch32Isa) -> Self {
+    pub fn with_isa(space: &M, isa: rax_core::guest::Aarch32Isa) -> Self {
         let mut user = Self::new(space);
         user.configure_isa(isa);
         user
     }
 
-    /// Configure this user-mode CPU for a specific [`crate::config::Aarch32Isa`].
-    pub fn configure_isa(&mut self, isa: crate::config::Aarch32Isa) {
-        let profile = if isa == crate::config::Aarch32Isa::V5TEJ {
+    /// Configure this user-mode CPU for a specific [`rax_core::guest::Aarch32Isa`].
+    pub fn configure_isa(&mut self, isa: rax_core::guest::Aarch32Isa) {
+        let profile = if isa == rax_core::guest::Aarch32Isa::V5TEJ {
             // Linux user-mode `arm926ej-s` (`qemu-arm -cpu arm926`, Versatile/PB,
             // Integrator/CP) exposes the optional `VFP9-S` VFPv2 D16 coprocessor.
-            crate::isa::arm::aarch32::profile::Aarch32CoreProfile::arm926ejs(true)
+            rax_isa_arm::aarch32::profile::Aarch32CoreProfile::arm926ejs(true)
         } else {
-            crate::isa::arm::aarch32::profile::Aarch32CoreProfile::for_isa(isa)
+            rax_isa_arm::aarch32::profile::Aarch32CoreProfile::for_isa(isa)
         };
         self.configure_core_profile(profile);
     }
 
-    /// Configure this user-mode CPU with an explicit [`crate::isa::arm::aarch32::profile::Aarch32CoreProfile`].
+    /// Configure this user-mode CPU with an explicit [`rax_isa_arm::aarch32::profile::Aarch32CoreProfile`].
     pub fn configure_core_profile(
         &mut self,
-        profile: crate::isa::arm::aarch32::profile::Aarch32CoreProfile,
+        profile: rax_isa_arm::aarch32::profile::Aarch32CoreProfile,
     ) {
         let isa = profile.isa;
         self.configured_isa = Some(isa);
         self.cpu.configure_core_profile(profile);
         self.cpu.cp15.sctlr.set_a(false);
         if isa.is_pre_v6() && self.cpu.core_profile().has_xscale_acc0() {
-            self.cpu.xscale.cpar = crate::isa::arm::aarch32::xscale::CPAR_CP0
-                | crate::isa::arm::aarch32::xscale::CPAR_CP1;
+            self.cpu.xscale.cpar =
+                rax_isa_arm::aarch32::xscale::CPAR_CP0 | rax_isa_arm::aarch32::xscale::CPAR_CP1;
         }
         if self.cpu.core_profile().has_vfp() {
             self.cpu.cp15.cpacr.enable_vfp();
@@ -533,7 +411,7 @@ impl<M: A32AddressSpace> A32UserCpu<M> {
     }
 
     /// Configured 32-bit ARM ISA revision, if explicitly selected.
-    pub fn configured_isa(&self) -> Option<crate::config::Aarch32Isa> {
+    pub fn configured_isa(&self) -> Option<rax_core::guest::Aarch32Isa> {
         self.configured_isa
     }
 
@@ -546,7 +424,7 @@ impl<M: A32AddressSpace> A32UserCpu<M> {
 
     /// Copy user state into a fresh CPU over the selected address space.
     /// The decoder, JIT cache, and local exclusive monitor start without cached state.
-    pub(crate) fn clone_to_space<N: A32AddressSpace>(&self, space: &N) -> A32UserCpu<N> {
+    pub fn clone_to_space<N: A32AddressSpace>(&self, space: &N) -> A32UserCpu<N> {
         let mut child = A32UserCpu::new(space);
         if self.configured_isa.is_some() {
             // ISA alone loses optional coprocessors and model-specific choices.
@@ -677,9 +555,9 @@ impl<M: A32AddressSpace> A32UserCpu<M> {
             let (changes, now) = self.mem.space.a32_code_changes_since(self.code_epoch);
             self.code_epoch = now;
             match changes {
-                crate::user::mm::CodeChanges::None => {}
-                crate::user::mm::CodeChanges::All => self.jit.clear_all(),
-                crate::user::mm::CodeChanges::Ranges(ranges) => {
+                rax_user_core::mm::CodeChanges::None => {}
+                rax_user_core::mm::CodeChanges::All => self.jit.clear_all(),
+                rax_user_core::mm::CodeChanges::Ranges(ranges) => {
                     self.jit.invalidate_ranges(&ranges);
                 }
             }
@@ -697,8 +575,8 @@ impl<M: A32AddressSpace> A32UserCpu<M> {
         self.cpu.cp15.cntpct = (u128::from(super::host_nanos()) * freq / 1_000_000_000) as u64;
         let exit = if budget > 1
             && self.jit.is_active()
-            && !crate::user::trace::is_enabled()
-            && !crate::observability::memtrace::is_active()
+            && !rax_user_core::trace::is_enabled()
+            && !rax_observability::memtrace::is_active()
         {
             self.run_jit_slice(budget)
         } else {
@@ -723,7 +601,7 @@ impl<M: A32AddressSpace> A32UserCpu<M> {
     /// the 32-bit form, so the trace does not include the next instruction's
     /// bytes.
     fn trace_instruction(&self, pc: u32, thumb: bool) {
-        if !crate::user::trace::is_enabled() {
+        if !rax_user_core::trace::is_enabled() {
             return;
         }
         let mut bytes = [0u8; 4];
@@ -758,7 +636,7 @@ impl<M: A32AddressSpace> A32UserCpu<M> {
                 }
             }
         }
-        crate::user::trace::write_insn(Isa::Arm.name(), u64::from(pc), &bytes[..fetched]);
+        rax_user_core::trace::write_insn(Isa::Arm.name(), u64::from(pc), &bytes[..fetched]);
     }
 
     /// Fetches `buf` from `addr` for the instruction at `pc`.
@@ -883,7 +761,7 @@ impl<M: A32AddressSpace> A32UserCpu<M> {
                 self.monitor = std::mem::take(&mut exec.exclusive_monitor);
                 res
             };
-            use crate::isa::arm::aarch32::jazelle::JazelleStepResult;
+            use rax_isa_arm::aarch32::jazelle::JazelleStepResult;
             return match outcome {
                 JazelleStepResult::Continue(next_pc) | JazelleStepResult::TrapToArm(next_pc) => {
                     self.cpu.regs[15] = next_pc;
@@ -900,7 +778,7 @@ impl<M: A32AddressSpace> A32UserCpu<M> {
                         }),
                     })
                 }
-                JazelleStepResult::DataFault { addr, write, err } => {
+                JazelleStepResult::DataFault { write, err, .. } => {
                     Some(match (self.mem.take_fault(), err) {
                         (Some(f), _) => A32Exit::Fault(AccessFault::from_memory(f, u64::from(pc))),
                         (None, MemoryError::Unaligned(a)) => A32Exit::Fault(AccessFault {
@@ -971,7 +849,7 @@ impl<M: A32AddressSpace> A32UserCpu<M> {
         };
         let swp_forbidden = self
             .configured_isa
-            .is_none_or(|isa| isa == crate::config::Aarch32Isa::V8A32);
+            .is_none_or(|isa| isa == rax_core::guest::Aarch32Isa::V8A32);
         if swp_forbidden && decoded.mnemonic == Mnemonic::SWP {
             return Some(self.undefined(pc, insn, thumb, "SWP is not in ARMv8".into()));
         }

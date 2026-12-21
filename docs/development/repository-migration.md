@@ -684,6 +684,7 @@ when lowering an AArch64 instruction slice.
 | `user/{darwin,linux}/abi/` | `crates/user/{darwin,linux}/src/abi/`, with Linux compatibility tests in `compat/tests.rs` |
 | `user/windows/layout.rs`, `WinArch` in `user/windows/arch.rs` | `crates/user/windows/src/abi/{layout,arch}.rs` |
 | `Isa` in `user/cpu/mod.rs`, `Error` in `user/supplied_fs.rs` | `crates/user/core/src/{isa,supplied_fs}.rs` |
+| `user/cpu/` adapters | `crates/user/cpu/src/` with `arm/` renamed to `aarch32/`. Cross-adapter tests and public aliases stay under `src/user/cpu/`. |
 | Page sources in `user/mm/backing.rs` | `crates/user/core/src/mm/source.rs` |
 | `user/mm/{mapped_file,windows_file,windows_identity}.rs` | Same filenames in `crates/user/core/src/mm/`. |
 | `user/mm/` address spaces, frame arenas, page tables and shared mappings | `crates/user/core/src/mm/`. CPU integration tests, process leases and the owner protocol remain in `src/user/mm/`. |

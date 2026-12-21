@@ -2,7 +2,7 @@
 
 use std::sync::atomic::{AtomicU64, Ordering};
 
-use super::arm::A32AddressSpace;
+use super::memory::A32AddressSpace;
 
 pub(crate) struct Entry {
     consumer: u64,

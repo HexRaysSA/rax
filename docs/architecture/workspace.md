@@ -271,6 +271,13 @@ personalities and dependencies from the shared core to a personality, including
 optional ones. The root package still owns process loading, process leases and the memory owner protocol.
 Linux and Darwin check the same worker counter before a host fork.
 
+[Process CPU adapters](../../crates/user/cpu/src/lib.rs) report architectural
+exits to the OS personalities. The `guest-arm`, `guest-riscv` and
+`guest-x86_64` features select the corresponding CPU crates. Both Arm
+execution states share one selector. The storage interfaces live in
+`rax_user_cpu::memory` so non-Arm builds can use custom backing without
+linking the Arm CPU.
+
 The following boundaries guide extraction. See the [source map](../../src/README.md)
 for current locations and the [migration record](../development/repository-migration.md)
 for verification.

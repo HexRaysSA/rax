@@ -22,6 +22,7 @@ on:
       - 'tests/fixtures/user/linux/src/installed_pipe.c'
       - 'tests/fixtures/user/linux/src/installed_spawn.c'
       - 'crates/user/core/**'
+      - 'crates/user/cpu/**'
       - 'crates/user/linux/**'
       - 'src/user/linux/**'
       - 'src/user/mm/**'

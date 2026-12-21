@@ -1,0 +1,34 @@
+[package]
+name = "rax-user-cpu"
+description = "Guest CPU adapters for process-level emulation"
+version = "0.1.0"
+edition.workspace = true
+repository.workspace = true
+license = "MIT"
+publish = false
+include = ["/src/**/*.rs", "/Cargo.toml"]
+
+[features]
+default = ["guest-arm", "guest-riscv", "guest-x86_64"]
+guest-arm = ["dep:rax-isa-arm", "dep:rax-model-arm"]
+guest-riscv = ["dep:rax-isa-riscv"]
+guest-x86_64 = ["dep:rax-contracts", "dep:rax-isa-x86_64"]
+smir-jit = [
+    "rax-isa-arm?/smir-jit",
+    "rax-isa-riscv?/smir-jit",
+    "rax-isa-x86_64?/smir-jit",
+    "rax-smir/jit",
+]
+
+[dependencies]
+rax-contracts = { workspace = true, optional = true }
+rax-core.workspace = true
+rax-isa-arm = { workspace = true, optional = true }
+rax-isa-riscv = { workspace = true, optional = true }
+rax-isa-x86_64 = { workspace = true, optional = true }
+rax-memory.workspace = true
+rax-model-arm = { workspace = true, optional = true }
+rax-observability.workspace = true
+rax-smir = { workspace = true, optional = true }
+rax-user-core.workspace = true
+vm-memory.workspace = true

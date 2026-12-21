@@ -694,7 +694,7 @@ header, `EFAULT`, compacted `EINVAL`), `NT_ARM_TLS`, `PTRACE_ARCH_PRCTL` on both
 sides, `PTRACE_PEEKSIGINFO` (either queue, order, offsets; the tracer's checks and
 partial copies), `PTRACE_GET_RSEQ_CONFIGURATION`, and x86-64's `NT_386_IOPERM` and
 `NT_X86_SHSTK` with the order of each side's refusals and copies; the classic branch
-classifier in `src/user/cpu/x86_64/branch.rs` (4 tests: unconditional transfers,
+classifier in `crates/user/cpu/src/x86_64/branch.rs` (4 tests: unconditional transfers,
 other instructions, every condition code, `LOOP*` and `JRCXZ` counts); the message
 codec in `src/user/linux/ptrace/mod.rs`; end to end, the `ptrace` fixture traces
 between parent and child in both directions, the `ptracestops` fixture covers

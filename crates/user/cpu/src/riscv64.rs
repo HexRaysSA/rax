@@ -12,10 +12,10 @@ use std::sync::{Arc, Mutex};
 
 use super::CpuAddressSpace;
 use super::{AccessFault, AccessFaultKind, Isa, host_nanos};
-use crate::error::{GuestMemoryFault, MemoryAccessKind};
-use crate::isa::riscv::cpu::{Priv, cause};
-use crate::isa::riscv::{MemError, MemResult, Memory, RiscVConfig, RiscVCpu, RiscVExit, Trap};
-use crate::user::mm::AddressSpace;
+use rax_core::error::{GuestMemoryFault, MemoryAccessKind};
+use rax_isa_riscv::cpu::{Priv, cause};
+use rax_isa_riscv::{MemError, MemResult, Memory, RiscVConfig, RiscVCpu, RiscVExit, Trap};
+use rax_user_core::mm::AddressSpace;
 
 /// Frequency of the `time` CSR in hertz: 10 MHz, the `timebase-frequency`
 /// of QEMU's `virt` board and of common RV64 Linux platforms.
@@ -32,7 +32,7 @@ pub type UserRiscVMemory = MemoryWithSpace<AddressSpace>;
 #[derive(Debug)]
 pub struct MemoryWithSpace<M: CpuAddressSpace = AddressSpace> {
     space: M,
-    exclusive: crate::vm::memory::reservations::Monitor,
+    exclusive: rax_memory::reservations::Monitor,
     last_fault: Arc<Mutex<Option<GuestMemoryFault>>>,
 }
 
@@ -80,7 +80,7 @@ impl<M: CpuAddressSpace> Memory for MemoryWithSpace<M> {
         &mut self,
         address: u64,
         size: u8,
-        operation: crate::isa::riscv::memory::AtomicOp,
+        operation: rax_isa_riscv::memory::AtomicOp,
     ) -> MemResult<u128> {
         operation.validate(address, size)?;
         let length = usize::from(size);
@@ -106,7 +106,7 @@ impl<M: CpuAddressSpace> Memory for MemoryWithSpace<M> {
                 length,
             ));
         }
-        crate::isa::riscv::memory::shared::atomic(
+        rax_isa_riscv::memory::shared::atomic(
             self.space.physical_memory(),
             &self.exclusive,
             write,
@@ -127,7 +127,7 @@ impl<M: CpuAddressSpace> Memory for MemoryWithSpace<M> {
             .translate(addr, MemoryAccessKind::Read)
             .map_err(|fault| self.fail(fault, buf.len()))
             .and_then(|physical| {
-                crate::isa::riscv::memory::shared::load(
+                rax_isa_riscv::memory::shared::load(
                     self.space.physical_memory(),
                     &self.exclusive,
                     physical,
@@ -146,7 +146,7 @@ impl<M: CpuAddressSpace> Memory for MemoryWithSpace<M> {
             .translate(addr, MemoryAccessKind::Write)
             .map_err(|fault| self.fail(fault, data.len()))
             .and_then(|physical| {
-                crate::isa::riscv::memory::shared::store(
+                rax_isa_riscv::memory::shared::store(
                     self.space.physical_memory(),
                     &self.exclusive,
                     physical,
@@ -264,10 +264,8 @@ impl<M: CpuAddressSpace> CpuWithSpace<M> {
         let last_fault = Arc::new(Mutex::new(None));
         let memory = MemoryWithSpace {
             space: space.clone(),
-            exclusive: crate::vm::memory::reservations::MemoryDomain::for_memory(
-                space.physical_memory(),
-            )
-            .register(),
+            exclusive: rax_memory::reservations::MemoryDomain::for_memory(space.physical_memory())
+                .register(),
             last_fault: last_fault.clone(),
         };
         let mut cpu = RiscVCpu::new(config, Box::new(memory));
@@ -299,7 +297,7 @@ impl<M: CpuAddressSpace> CpuWithSpace<M> {
 
     /// Copy user state into a fresh hart over the selected address space.
     /// Translations, native code, and LR/SC reservations are not inherited.
-    pub(crate) fn clone_to_space<N: CpuAddressSpace>(&self, space: &N) -> CpuWithSpace<N> {
+    pub fn clone_to_space<N: CpuAddressSpace>(&self, space: &N) -> CpuWithSpace<N> {
         let mut child = CpuWithSpace::with_space(space, *self.cpu.config());
         child.jit = self.jit;
         for r in 1..32 {
@@ -377,7 +375,7 @@ impl<M: CpuAddressSpace> CpuWithSpace<M> {
                 if self.jit {
                     if !matches!(
                         super::take_code_changes(&self.space, &mut self.code_epoch),
-                        crate::user::mm::CodeChanges::None
+                        rax_user_core::mm::CodeChanges::None
                     ) {
                         self.discard_native_code();
                     } else {
@@ -391,7 +389,7 @@ impl<M: CpuAddressSpace> CpuWithSpace<M> {
         self.cpu
             .set_time(host_nanos() / (1_000_000_000 / TIMEBASE_HZ));
         *self.last_fault.lock().unwrap() = None;
-        let exit = if crate::user::trace::is_enabled() {
+        let exit = if rax_user_core::trace::is_enabled() {
             self.step_traced(budget)
         } else {
             self.step_budget(budget)
@@ -434,7 +432,7 @@ impl<M: CpuAddressSpace> CpuWithSpace<M> {
     /// 32-bit form, so the trace does not include the next instruction's
     /// bytes.
     fn trace_at_pc(&self) {
-        if !crate::user::trace::is_enabled() {
+        if !rax_user_core::trace::is_enabled() {
             return;
         }
         let pc = self.cpu.pc();
@@ -466,7 +464,7 @@ impl<M: CpuAddressSpace> CpuWithSpace<M> {
                 fetched += 1;
             }
         }
-        crate::user::trace::write_insn(Isa::Riscv64.name(), pc, &bytes[..fetched]);
+        rax_user_core::trace::write_insn(Isa::Riscv64.name(), pc, &bytes[..fetched]);
     }
 
     #[cfg(all(
@@ -476,7 +474,7 @@ impl<M: CpuAddressSpace> CpuWithSpace<M> {
     fn step_budget(&mut self, budget: u64) -> RiscVExit {
         if self.jit
             && RiscVCpu::jit_cfg_globally_enabled()
-            && !crate::observability::memtrace::is_active()
+            && !rax_observability::memtrace::is_active()
         {
             self.cpu.run_user_jit(budget)
         } else {
@@ -540,7 +538,7 @@ impl<M: CpuAddressSpace> CpuWithSpace<M> {
 #[cfg(test)]
 mod reservation_tests {
     use super::*;
-    use crate::user::mm::{Mapping, Perms, SpaceConfig};
+    use rax_user_core::mm::{Mapping, Perms, SpaceConfig};
 
     fn memory() -> MemoryWithSpace {
         let space = AddressSpace::new(SpaceConfig {
@@ -554,10 +552,8 @@ mod reservation_tests {
             .unwrap();
         space.write(0x1000, &0x1234_5678u64.to_le_bytes()).unwrap();
         MemoryWithSpace {
-            exclusive: crate::vm::memory::reservations::MemoryDomain::for_memory(
-                space.physical_memory(),
-            )
-            .register(),
+            exclusive: rax_memory::reservations::MemoryDomain::for_memory(space.physical_memory())
+                .register(),
             space,
             last_fault: Arc::new(Mutex::new(None)),
         }
@@ -592,7 +588,7 @@ mod reservation_tests {
 
     #[test]
     fn atomic_write_admission_charges_private_copy_and_invalidates_code_on_compare_miss() {
-        use crate::isa::riscv::memory::AtomicOp;
+        use rax_isa_riscv::memory::AtomicOp;
         let mut mem = memory();
         mem.space
             .protect(0x1000, 4096, Perms::READ | Perms::WRITE | Perms::EXEC)
@@ -619,7 +615,7 @@ mod reservation_tests {
 
     #[test]
     fn process_atomic_compare_miss_checks_asymmetric_permissions_at_all_widths() {
-        use crate::isa::riscv::memory::AtomicOp;
+        use rax_isa_riscv::memory::AtomicOp;
         for size in [4, 8, 16] {
             for perms in [Perms::READ, Perms::WRITE] {
                 let mut mem = memory();
@@ -640,7 +636,7 @@ mod reservation_tests {
                     (fault.address, fault.size, fault.access),
                     (0x1000, u32::from(size), MemoryAccessKind::Write)
                 );
-                assert_eq!(fault.kind, crate::error::MemoryFaultKind::Permission);
+                assert_eq!(fault.kind, rax_core::error::MemoryFaultKind::Permission);
                 mem.space
                     .protect(0x1000, 4096, Perms::READ | Perms::WRITE)
                     .unwrap();

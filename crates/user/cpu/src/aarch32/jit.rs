@@ -10,31 +10,34 @@ mod imp {
     use std::sync::atomic::{AtomicU64, Ordering};
     use std::sync::{Arc, OnceLock};
 
-    use crate::config::Aarch32Isa;
-    use crate::error::GuestMemoryFault;
-    use crate::isa::arm::decoder::ThumbDecoder;
-    use crate::isa::arm::{Armv7Cpu, Decoder, ExecutionState, Mnemonic, Psr};
-    use crate::smir::ir::ops::{OpKind, SmirOp};
-    use crate::smir::ir::types::{BlockId, FunctionId, OpId, SourceArch, VReg};
-    use crate::smir::ir::{SmirBlock, SmirFunction, Terminator};
-    use crate::smir::lift::aarch32::Aarch32Lifter;
-    use crate::smir::lift::thumb::ThumbLifter;
-    use crate::smir::lift::{ControlFlow, LiftContext, SmirLifter};
-    use crate::smir::lower::SmirLowerer;
-    #[cfg(target_arch = "aarch64")]
-    use crate::smir::lower::aarch64::Aarch64Lowerer;
-    #[cfg(target_arch = "x86_64")]
-    use crate::smir::lower::cross::aarch32_guest_to_x86_64_host::Aarch32X86_64Lowerer;
-    #[cfg(target_arch = "aarch64")]
-    use crate::smir::lower::runtime::is_aarch32_aarch64_native_clobber_safe_excluding_with_mem;
-    #[cfg(target_arch = "x86_64")]
-    use crate::smir::lower::runtime::is_aarch32_x86_64_native_safe_excluding_with_mem;
-    use crate::smir::lower::runtime::{
+    use crate::AccessFault;
+    use rax_core::error::GuestMemoryFault;
+    use rax_core::guest::Aarch32Isa;
+    use rax_isa_arm::aarch32::cpu::{Armv7Cpu, Psr};
+    use rax_model_arm::common::isa::ExecutionState;
+    use rax_model_arm::decoder::ThumbDecoder;
+    use rax_model_arm::decoder::{Decoder, Mnemonic};
+    use rax_smir::abi::aarch64::{
         A64_FAST_TLB_MASK, A64_FAST_TLB_SIZE, A64FastTlbEntry, A64LoadRet, Aarch64GuestRegs,
-        ExecMem, is_aarch32_host_insn_admitted,
     };
-    use crate::smir::optimize::{OptLevel, optimize_function};
-    use crate::user::cpu::AccessFault;
+    use rax_smir::ir::ops::{OpKind, SmirOp};
+    use rax_smir::ir::types::{BlockId, FunctionId, OpId, SourceArch, VReg};
+    use rax_smir::ir::{SmirBlock, SmirFunction, Terminator};
+    use rax_smir::lift::arm::aarch32::Aarch32Lifter;
+    use rax_smir::lift::arm::thumb::ThumbLifter;
+    use rax_smir::lift::{ControlFlow, LiftContext, SmirLifter};
+    use rax_smir::lower::SmirLowerer;
+    #[cfg(target_arch = "aarch64")]
+    use rax_smir::lower::aarch64::Aarch64Lowerer;
+    #[cfg(target_arch = "x86_64")]
+    use rax_smir::lower::cross::arm::aarch32::x86_64::Aarch32X86_64Lowerer;
+    use rax_smir::optimize::{OptLevel, optimize_function};
+    use rax_smir::runtime::ExecMem;
+    #[cfg(target_arch = "aarch64")]
+    use rax_smir::runtime::admission::is_aarch32_aarch64_native_clobber_safe_excluding_with_mem;
+    use rax_smir::runtime::admission::is_aarch32_host_insn_admitted;
+    #[cfg(target_arch = "x86_64")]
+    use rax_smir::runtime::admission::is_aarch32_x86_64_native_safe_excluding_with_mem;
 
     use super::super::{A32AddressSpace, A32Exit, A32UserCpu, UserA32Memory, is_setend};
 
@@ -166,7 +169,7 @@ mod imp {
         }
     }
 
-    pub(in crate::user::cpu::arm) struct A32UserJit {
+    pub(in crate::aarch32) struct A32UserJit {
         enabled: bool,
         multi_cache: HashMap<A32JitKey, Arc<A32MultiRegion>>,
         multi_hot: HashMap<A32JitKey, u32>,
@@ -180,7 +183,7 @@ mod imp {
     }
 
     impl A32UserJit {
-        pub(in crate::user::cpu::arm) fn new() -> Self {
+        pub(in crate::aarch32) fn new() -> Self {
             Self {
                 enabled: true,
                 multi_cache: HashMap::new(),
@@ -196,16 +199,16 @@ mod imp {
         }
 
         #[inline]
-        pub(in crate::user::cpu::arm) fn enabled(&self) -> bool {
+        pub(in crate::aarch32) fn enabled(&self) -> bool {
             self.enabled
         }
 
         #[inline]
-        pub(in crate::user::cpu::arm) fn is_active(&self) -> bool {
+        pub(in crate::aarch32) fn is_active(&self) -> bool {
             self.enabled && a32_jit_globally_enabled()
         }
 
-        pub(in crate::user::cpu::arm) fn set_enabled(&mut self, enable: bool) {
+        pub(in crate::aarch32) fn set_enabled(&mut self, enable: bool) {
             self.enabled = enable;
             if !enable {
                 self.clear_all();
@@ -213,16 +216,16 @@ mod imp {
         }
 
         #[inline]
-        pub(in crate::user::cpu::arm) fn native_executions(&self) -> u64 {
+        pub(in crate::aarch32) fn native_executions(&self) -> u64 {
             self.native_executions
         }
 
         #[inline]
-        pub(in crate::user::cpu::arm) fn cache_entries(&self) -> usize {
+        pub(in crate::aarch32) fn cache_entries(&self) -> usize {
             self.multi_cache.len()
         }
 
-        pub(in crate::user::cpu::arm) fn clear_all(&mut self) {
+        pub(in crate::aarch32) fn clear_all(&mut self) {
             self.multi_cache.clear();
             self.multi_hot.clear();
             self.ineligible.clear();
@@ -232,12 +235,12 @@ mod imp {
             self.mmu_gen = self.mmu_gen.wrapping_add(1).max(1);
         }
 
-        pub(in crate::user::cpu::arm) fn invalidate_fast_tlb(&mut self) {
+        pub(in crate::aarch32) fn invalidate_fast_tlb(&mut self) {
             self.fast_tlb.invalidate_all();
             self.mmu_gen = self.mmu_gen.wrapping_add(1).max(1);
         }
 
-        pub(in crate::user::cpu::arm) fn invalidate_ranges(&mut self, ranges: &[(u64, u64)]) {
+        pub(in crate::aarch32) fn invalidate_ranges(&mut self, ranges: &[(u64, u64)]) {
             if ranges.is_empty() {
                 return;
             }
@@ -660,7 +663,7 @@ mod imp {
             a32_lifter: &mut Aarch32Lifter,
             thumb_lifter: &mut ThumbLifter,
             ctx: &mut LiftContext,
-        ) -> Option<(u32, crate::smir::lift::LiftResult, bool)> {
+        ) -> Option<(u32, rax_smir::lift::LiftResult, bool)> {
             let off = (pc.checked_sub(entry)?) as usize;
             let thumb1_only = configured_isa.is_some_and(|isa| !isa.has_thumb2());
             let (len, raw_insn): (u32, u32) = if thumb {
@@ -1127,7 +1130,7 @@ mod imp {
 
             #[cfg(target_arch = "aarch64")]
             let (exec, entry_offset) = {
-                use crate::smir::ir::types::OpWidth;
+                use rax_smir::ir::types::OpWidth;
                 let mut lowerer = Aarch64Lowerer::new();
                 lowerer.set_native_exits(exits);
                 lowerer.set_native_exit_edges(backedges);
@@ -1226,8 +1229,8 @@ mod imp {
                 .take()
                 .unwrap_or_else(|| Box::new(Aarch64GuestRegs::default()));
             self.marshal_in(&mut state);
-            state.load_fn = a32_jit_load::<M> as usize as u64;
-            state.store_fn = a32_jit_store::<M> as usize as u64;
+            state.load_fn = a32_jit_load::<M> as *const () as usize as u64;
+            state.store_fn = a32_jit_store::<M> as *const () as usize as u64;
             state.read_tlb_ptr = 0;
             state.write_tlb_ptr = 0;
             state.retired_count = 0;
@@ -1316,8 +1319,8 @@ mod imp {
                 .take()
                 .unwrap_or_else(|| Box::new(Aarch64GuestRegs::default()));
             self.marshal_in(&mut state);
-            state.load_fn = a32_jit_load::<M> as usize as u64;
-            state.store_fn = a32_jit_store::<M> as usize as u64;
+            state.load_fn = a32_jit_load::<M> as *const () as usize as u64;
+            state.store_fn = a32_jit_store::<M> as *const () as usize as u64;
             state.read_tlb_ptr = self.jit.fast_tlb.read_ptr();
             state.write_tlb_ptr = self.jit.fast_tlb.write_ptr();
 
@@ -1417,7 +1420,7 @@ mod imp {
             (total_retired, None, force_step)
         }
 
-        pub(in crate::user::cpu::arm) fn run_jit_slice(&mut self, budget: u64) -> A32Exit {
+        pub(in crate::aarch32) fn run_jit_slice(&mut self, budget: u64) -> A32Exit {
             let mut remaining = budget;
             let mut sampled_jump = false;
             let mut force_single_step = false;
@@ -1495,36 +1498,36 @@ mod imp {
 mod imp {
     use super::super::{A32AddressSpace, A32Exit, A32UserCpu};
 
-    pub(in crate::user::cpu::arm) struct A32UserJit {
+    pub(in crate::aarch32) struct A32UserJit {
         enabled: bool,
     }
 
     impl A32UserJit {
-        pub(in crate::user::cpu::arm) fn new() -> Self {
+        pub(in crate::aarch32) fn new() -> Self {
             Self { enabled: false }
         }
-        pub(in crate::user::cpu::arm) fn enabled(&self) -> bool {
+        pub(in crate::aarch32) fn enabled(&self) -> bool {
             self.enabled
         }
-        pub(in crate::user::cpu::arm) fn is_active(&self) -> bool {
+        pub(in crate::aarch32) fn is_active(&self) -> bool {
             false
         }
-        pub(in crate::user::cpu::arm) fn set_enabled(&mut self, enable: bool) {
+        pub(in crate::aarch32) fn set_enabled(&mut self, enable: bool) {
             self.enabled = enable;
         }
-        pub(in crate::user::cpu::arm) fn native_executions(&self) -> u64 {
+        pub(in crate::aarch32) fn native_executions(&self) -> u64 {
             0
         }
-        pub(in crate::user::cpu::arm) fn cache_entries(&self) -> usize {
+        pub(in crate::aarch32) fn cache_entries(&self) -> usize {
             0
         }
-        pub(in crate::user::cpu::arm) fn clear_all(&mut self) {}
-        pub(in crate::user::cpu::arm) fn invalidate_fast_tlb(&mut self) {}
-        pub(in crate::user::cpu::arm) fn invalidate_ranges(&mut self, _ranges: &[(u64, u64)]) {}
+        pub(in crate::aarch32) fn clear_all(&mut self) {}
+        pub(in crate::aarch32) fn invalidate_fast_tlb(&mut self) {}
+        pub(in crate::aarch32) fn invalidate_ranges(&mut self, _ranges: &[(u64, u64)]) {}
     }
 
     impl<M: A32AddressSpace> A32UserCpu<M> {
-        pub(in crate::user::cpu::arm) fn run_jit_slice(&mut self, budget: u64) -> A32Exit {
+        pub(in crate::aarch32) fn run_jit_slice(&mut self, budget: u64) -> A32Exit {
             (0..budget)
                 .find_map(|_| self.step())
                 .unwrap_or(A32Exit::Yield)

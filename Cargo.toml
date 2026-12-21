@@ -30,6 +30,7 @@ members = [
     "crates/smir/x86_64",
     "crates/state",
     "crates/user/core",
+    "crates/user/cpu",
     "crates/user/darwin",
     "crates/user/linux",
     "crates/user/windows",
@@ -64,6 +65,7 @@ default-members = [
     "crates/smir/x86_64",
     "crates/state",
     "crates/user/core",
+    "crates/user/cpu",
     "crates/user/darwin",
     "crates/user/linux",
     "crates/user/windows",
@@ -110,6 +112,7 @@ rax-smir-interpreter = { path = "crates/smir/interpreter", default-features = fa
 rax-smir-x86_64 = { path = "crates/smir/x86_64", default-features = false }
 rax-state = { path = "crates/state", default-features = false }
 rax-user-core = { path = "crates/user/core", default-features = false }
+rax-user-cpu = { path = "crates/user/cpu", default-features = false }
 rax-user-darwin = { path = "crates/user/darwin", default-features = false }
 rax-user-linux = { path = "crates/user/linux", default-features = false }
 rax-user-windows = { path = "crates/user/windows", default-features = false }
@@ -431,6 +434,7 @@ smir-jit = [
     "rax-smir/jit",
     "rax-smir-interpreter/jit",
     "rax-smir-x86_64/smir-jit",
+    "rax-user-cpu/smir-jit",
 ]
 
 [lints.rust]
@@ -464,6 +468,7 @@ rax-smir-interpreter = { workspace = true, features = ["guest-hexagon"] }
 rax-smir-x86_64.workspace = true
 rax-state.workspace = true
 rax-user-core.workspace = true
+rax-user-cpu = { workspace = true, features = ["guest-arm", "guest-riscv", "guest-x86_64"] }
 rax-user-darwin.workspace = true
 rax-user-linux.workspace = true
 rax-user-windows.workspace = true

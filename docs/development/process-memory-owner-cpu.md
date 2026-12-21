@@ -34,6 +34,10 @@ still separate requirements.
 
 ## Storage and CPU interfaces
 
+[The adapter crate](../../crates/user/cpu/src/lib.rs) defines both storage
+interfaces in [memory.rs](../../crates/user/cpu/src/memory.rs). The root
+`rax::user::cpu::arm` module re-exports the AArch32 adapter and its storage trait.
+
 The existing `X86UserCpu`, `A64UserCpu`, `RvUserCpu`, `UserArmMemory` and
 `UserRiscVMemory` names remain concrete aliases over `AddressSpace`. Existing
 constructors and unbound methods therefore retain function-item type inference

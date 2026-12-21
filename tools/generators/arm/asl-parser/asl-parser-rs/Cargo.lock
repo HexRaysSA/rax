@@ -1336,6 +1336,7 @@ dependencies = [
  "rax-smir-x86_64",
  "rax-state",
  "rax-user-core",
+ "rax-user-cpu",
  "rax-user-darwin",
  "rax-user-linux",
  "rax-user-windows",
@@ -1687,6 +1688,22 @@ dependencies = [
  "libc",
  "rax-core",
  "rax-memory",
+ "vm-memory",
+]
+
+[[package]]
+name = "rax-user-cpu"
+version = "0.1.0"
+dependencies = [
+ "rax-contracts",
+ "rax-core",
+ "rax-isa-arm",
+ "rax-isa-riscv",
+ "rax-isa-x86_64",
+ "rax-memory",
+ "rax-model-arm",
+ "rax-observability",
+ "rax-user-core",
  "vm-memory",
 ]
 

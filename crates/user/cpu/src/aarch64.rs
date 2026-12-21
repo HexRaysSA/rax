@@ -11,12 +11,12 @@
 
 use super::CpuAddressSpace;
 use super::{AccessFault, AccessFaultKind, Isa, host_nanos, trace_instruction};
-use crate::error::{GuestMemoryFault, MemoryAccessKind, MemoryFaultKind};
-use crate::isa::arm::aarch64::{AArch64Config, AArch64Cpu};
-use crate::isa::arm::common::cpu::{AccessType, ArmCpu, ArmError, CpuExit, MemoryFaultType};
-use crate::isa::arm::common::memory::{ArmMemory, MemResult, MemoryError, MmioHandler};
-use crate::user::mm::AddressSpace;
-use crate::vm::memory::atomic_ram::{self, RamAtomicOp};
+use rax_core::error::{GuestMemoryFault, MemoryAccessKind, MemoryFaultKind};
+use rax_isa_arm::aarch64::{AArch64Config, AArch64Cpu};
+use rax_memory::atomic_ram::{self, RamAtomicOp};
+use rax_model_arm::common::cpu::{AccessType, ArmCpu, ArmError, CpuExit, MemoryFaultType};
+use rax_model_arm::common::memory::{ArmMemory, MemResult, MemoryError, MmioHandler};
+use rax_user_core::mm::AddressSpace;
 use std::sync::atomic::Ordering;
 
 /// [`ArmMemory`] over a user address space, with a physical exclusive monitor
@@ -27,7 +27,7 @@ pub type UserArmMemory = MemoryWithSpace<AddressSpace>;
 #[derive(Debug)]
 pub struct MemoryWithSpace<M: CpuAddressSpace = AddressSpace> {
     space: M,
-    exclusive: crate::vm::memory::reservations::Monitor,
+    exclusive: rax_memory::reservations::Monitor,
 }
 
 impl UserArmMemory {
@@ -41,8 +41,7 @@ impl<M: CpuAddressSpace> MemoryWithSpace<M> {
     /// Creates a memory view over the selected CPU storage.
     pub fn with_space(space: M) -> Self {
         let exclusive =
-            crate::vm::memory::reservations::MemoryDomain::for_memory(space.physical_memory())
-                .register();
+            rax_memory::reservations::MemoryDomain::for_memory(space.physical_memory()).register();
         MemoryWithSpace { space, exclusive }
     }
 
@@ -348,7 +347,7 @@ impl<M: CpuAddressSpace> CpuWithSpace<M> {
 
     /// Copy user state into a fresh CPU over the selected address space.
     /// Cached translations, code, and the local exclusive monitor are fresh.
-    pub(crate) fn clone_to_space<N: CpuAddressSpace>(&self, space: &N) -> CpuWithSpace<N> {
+    pub fn clone_to_space<N: CpuAddressSpace>(&self, space: &N) -> CpuWithSpace<N> {
         let mut child = CpuWithSpace::with_space_config(space, self.cpu.config().clone());
         child
             .cpu
@@ -421,15 +420,15 @@ impl<M: CpuAddressSpace> CpuWithSpace<M> {
     }
 
     /// Runs at most `budget` instructions and returns `(exit, retired_insns)`.
-    pub(crate) fn run_retired(&mut self, budget: u64) -> (A64Exit, u64) {
+    pub fn run_retired(&mut self, budget: u64) -> (A64Exit, u64) {
         #[cfg(all(
             feature = "smir-jit",
             any(target_arch = "x86_64", target_arch = "aarch64")
         ))]
         let native = budget > 1
             && AArch64Cpu::jit_burst_globally_enabled()
-            && !crate::user::trace::is_enabled()
-            && !crate::observability::memtrace::is_active();
+            && !rax_user_core::trace::is_enabled()
+            && !rax_observability::memtrace::is_active();
         #[cfg(not(all(
             feature = "smir-jit",
             any(target_arch = "x86_64", target_arch = "aarch64")
@@ -441,7 +440,7 @@ impl<M: CpuAddressSpace> CpuWithSpace<M> {
         (exit, retired)
     }
 
-    pub(crate) fn run_linux(&mut self, budget: u64, native: bool) -> A64Exit {
+    pub fn run_linux(&mut self, budget: u64, native: bool) -> A64Exit {
         #[cfg(all(
             feature = "smir-jit",
             any(target_arch = "x86_64", target_arch = "aarch64")
@@ -449,15 +448,15 @@ impl<M: CpuAddressSpace> CpuWithSpace<M> {
         let native = native
             && budget > 1
             && AArch64Cpu::jit_burst_globally_enabled()
-            && !crate::user::trace::is_enabled()
-            && !crate::observability::memtrace::is_active();
+            && !rax_user_core::trace::is_enabled()
+            && !rax_observability::memtrace::is_active();
         self.run_with_policy(budget, native, |_, _, _| Ok(()))
     }
 
     /// Runs with a personality-owned observation before each instruction.
     /// The ordinal starts at zero for each run. An observation must not execute
     /// guest code; errors stop before the instruction at the current PC.
-    pub(crate) fn run_observed(
+    pub fn run_observed(
         &mut self,
         budget: u64,
         mut observe: impl FnMut(u64, &M) -> Result<(), String>,
@@ -467,7 +466,7 @@ impl<M: CpuAddressSpace> CpuWithSpace<M> {
 
     /// The personality observes the exact PC before every instruction.
     /// A rejected observation leaves the instruction unexecuted.
-    pub(crate) fn run_observed_pc(
+    pub fn run_observed_pc(
         &mut self,
         budget: u64,
         observe: impl FnMut(u64, u64, &M) -> Result<(), String>,
@@ -491,7 +490,7 @@ impl<M: CpuAddressSpace> CpuWithSpace<M> {
         if native {
             if !matches!(
                 super::take_code_changes(&self.space, &mut self.code_epoch),
-                crate::user::mm::CodeChanges::None
+                rax_user_core::mm::CodeChanges::None
             ) {
                 self.discard_native_code();
             } else {

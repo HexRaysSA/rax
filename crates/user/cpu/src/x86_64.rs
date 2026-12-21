@@ -1,22 +1,22 @@
 //! x86-64 user-mode adapter.
 //!
 //! Wraps an [`X86_64Vcpu`] in user mode (see
-//! `crate::isa::x86_64::user_mode`) over an [`AddressSpace`]. The x86 core
+//! `rax_isa_x86_64::user_mode`) over an [`AddressSpace`]. The x86 core
 //! returns control at ~1 ms time-slice boundaries on its own, which the
 //! adapter reports as [`X86Exit::Yield`].
 
 mod branch;
 
-use crate::host::time::{Duration, Instant};
+use rax_core::time::{Duration, Instant};
 use std::sync::Arc;
 
 use super::{AccessFault, CpuAddressSpace, Isa, take_code_changes};
-use crate::error::Error;
-use crate::isa::x86_64::{
+use rax_contracts::{VCpu, VcpuExit};
+use rax_core::error::Error;
+use rax_isa_x86_64::{
     GDT_ENTRY_TLS_MAX, GDT_ENTRY_TLS_MIN, X86_64Vcpu, X86SyscallInsn, X86UserEvent, X86UserTrap,
 };
-use crate::user::mm::{AddressSpace, CodeChanges, PAGE_SIZE};
-use crate::vm::vcpu::{VCpu, VcpuExit};
+use rax_user_core::mm::{AddressSpace, CodeChanges, PAGE_SIZE};
 
 /// Guest-physical frames the x86-64 MMU shadows and therefore must never be
 /// handed out: the inline local-APIC MMIO page at 0xFEE0_0000.
@@ -68,7 +68,7 @@ impl<M: CpuAddressSpace> CpuWithSpace<M> {
     /// The storage must reserve [`RESERVED_PHYS`].
     pub fn with_space(space: &M) -> Self {
         let mut vcpu = X86_64Vcpu::new(0, space.physical_memory().clone());
-        if crate::observability::memtrace::is_active() {
+        if rax_observability::memtrace::is_active() {
             // Native regions do their own loads and stores, which the MMU
             // access stream never sees. A trace needs the interpreter.
             vcpu.set_jit_enabled(false);
@@ -93,7 +93,7 @@ impl<M: CpuAddressSpace> CpuWithSpace<M> {
 
     /// Copy user state into a fresh CPU over the selected address space.
     /// Translation and code caches belong to the new storage.
-    pub(crate) fn clone_to_space<N: CpuAddressSpace>(&self, space: &N) -> CpuWithSpace<N> {
+    pub fn clone_to_space<N: CpuAddressSpace>(&self, space: &N) -> CpuWithSpace<N> {
         let mut child = CpuWithSpace::with_space(space);
         if let Some(state) = self.vcpu.get_emulator_state() {
             let _ = child.vcpu.set_emulator_state(&state);
@@ -164,7 +164,7 @@ impl<M: CpuAddressSpace> CpuWithSpace<M> {
             return X86Exit::Internal(Error::Emulator(error));
         }
         self.trace_begin();
-        if !crate::user::trace::is_enabled() && !crate::observability::memtrace::is_active() {
+        if !rax_user_core::trace::is_enabled() && !rax_observability::memtrace::is_active() {
             self.sync_code();
             if let Some(error) = self.space.fatal_error() {
                 return X86Exit::Internal(Error::Emulator(error));
@@ -205,13 +205,13 @@ impl<M: CpuAddressSpace> CpuWithSpace<M> {
 
     /// Runs at most `budget` retired guest instructions and returns both the
     /// exit reason and the exact number of retired instructions (`<= budget`).
-    pub(crate) fn run_budget_retired(&mut self, budget: u64) -> (X86Exit, u64) {
+    pub fn run_budget_retired(&mut self, budget: u64) -> (X86Exit, u64) {
         if budget == 0 {
             return (X86Exit::Yield, 0);
         }
         if budget == 1
-            || crate::user::trace::is_enabled()
-            || crate::observability::memtrace::is_active()
+            || rax_user_core::trace::is_enabled()
+            || rax_observability::memtrace::is_active()
         {
             let mut retired = 0u64;
             while retired < budget {
@@ -234,7 +234,7 @@ impl<M: CpuAddressSpace> CpuWithSpace<M> {
         self.trace_flush();
         match result {
             Ok(run) => {
-                use crate::vm::vcpu::RetirementStop;
+                use rax_contracts::RetirementStop;
                 let exit = match run.stop {
                     RetirementStop::BudgetExhausted | RetirementStop::StateChange => {
                         self.exit(Ok(VcpuExit::Hlt))
@@ -271,7 +271,7 @@ impl<M: CpuAddressSpace> CpuWithSpace<M> {
     /// Records the initial address-space layout once execution is about to
     /// start (mappings do not exist yet when [`X86UserCpu::new`] runs).
     fn trace_begin(&mut self) {
-        if !crate::observability::memtrace::is_active() {
+        if !rax_observability::memtrace::is_active() {
             return;
         }
         if !self.trace_started {
@@ -281,16 +281,16 @@ impl<M: CpuAddressSpace> CpuWithSpace<M> {
     }
 
     fn trace_flush(&mut self) {
-        if !crate::observability::memtrace::is_active() {
+        if !rax_observability::memtrace::is_active() {
             return;
         }
         let mut records = Vec::new();
         VCpu::drain_mem_records(&mut self.vcpu, &mut records);
-        crate::observability::memtrace::record(&records);
+        rax_observability::memtrace::record(&records);
     }
 
     fn trace_maps(&self) {
-        crate::observability::memtrace::record_maps(self.space.trace_mappings());
+        rax_observability::memtrace::record_maps(self.space.trace_mappings());
     }
 
     /// Whether the instruction at RIP branches when it runs (see
@@ -312,7 +312,7 @@ impl<M: CpuAddressSpace> CpuWithSpace<M> {
     /// this instruction's bytes; without a decoding, the fetched prefix is
     /// recorded.
     fn trace_instruction(&self) {
-        if !crate::user::trace::is_enabled() {
+        if !rax_user_core::trace::is_enabled() {
             return;
         }
         let pc = self.vcpu.user_regs().rip;
@@ -330,7 +330,7 @@ impl<M: CpuAddressSpace> CpuWithSpace<M> {
         {
             fetched += 1;
         }
-        let length = crate::isa::x86_64::instruction_metadata::decode(bits, pc, &bytes[..fetched])
+        let length = rax_isa_x86_64::instruction_metadata::decode(bits, pc, &bytes[..fetched])
             .map_or(fetched, |instruction| instruction.size as usize)
             .min(fetched);
         let isa = if self.vcpu.user_compat() {
@@ -338,7 +338,7 @@ impl<M: CpuAddressSpace> CpuWithSpace<M> {
         } else {
             Isa::X86_64.name()
         };
-        crate::user::trace::write_insn(isa, pc, &bytes[..length]);
+        rax_user_core::trace::write_insn(isa, pc, &bytes[..length]);
     }
 
     /// Drops the decodes and native code of guest code written since the
@@ -363,7 +363,7 @@ impl<M: CpuAddressSpace> CpuWithSpace<M> {
     }
 
     /// Classifies how a run or step ended.
-    fn exit(&mut self, result: crate::error::Result<VcpuExit>) -> X86Exit {
+    fn exit(&mut self, result: rax_core::error::Result<VcpuExit>) -> X86Exit {
         if let Some(error) = self.space.fatal_error() {
             return X86Exit::Internal(Error::Emulator(error));
         }
