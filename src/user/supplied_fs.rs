@@ -1740,6 +1740,6 @@ impl Files {
 }
 
 #[cfg(test)]
-pub(crate) mod test_backing;
+pub(crate) use rax_user_core::test_support::backing as test_backing;
 #[cfg(test)]
 mod tests;

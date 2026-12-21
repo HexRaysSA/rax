@@ -4,7 +4,8 @@
 use std::fs::File;
 
 use super::wire::{Translation, ViewFailure, ViewOperation, ViewValue};
-use crate::user::mm::{AddressSpace, EXTENT};
+use crate::user::mm::AddressSpace;
+use rax_user_core::mm::physical::PhysicalBacking;
 
 pub(super) struct Export {
     pub(super) value: ViewValue,
@@ -17,12 +18,11 @@ pub(super) fn export(
 ) -> Result<Export, ViewFailure> {
     match operation {
         ViewOperation::Arena => {
-            let file = space.inner.arena.process_file().ok_or_else(unavailable)?;
+            let (file, bytes) = space.process_arena().map_err(preparation)?;
+
             Ok(Export {
-                value: ViewValue::Arena {
-                    bytes: space.inner.arena.size(),
-                },
-                file: Some(file.try_clone().map_err(preparation)?),
+                value: ViewValue::Arena { bytes },
+                file: Some(file),
             })
         }
         ViewOperation::Translate {
@@ -38,24 +38,30 @@ pub(super) fn export(
             .map_err(|error| ViewFailure::Memory {
                 error: error.into(),
             })?;
-            let base = address & !(EXTENT - 1);
-            let extents = space.inner.extents.lock().map_err(|_| unavailable())?;
-            let (translation, file) = if let Some(extent) = extents.at.get(&base) {
-                let file = extent.object.host_file().ok_or(ViewFailure::HostMemory)?;
-                (
+            let backing = space.physical_backing(address).map_err(preparation)?;
+            let (translation, file) = match backing {
+                PhysicalBacking::Private => (Translation::Private { address }, None),
+                PhysicalBacking::HostMemory => return Err(ViewFailure::HostMemory),
+                PhysicalBacking::File {
+                    file,
+                    base,
+                    len,
+                    offset,
+                    writable,
+                    identity,
+                } => (
                     Translation::File {
                         address,
                         base,
-                        len: extent.len,
-                        offset: extent.key.2,
-                        writable: extent.writable,
-                        identity: [extent.key.0, extent.key.1],
+                        len,
+                        offset,
+                        writable,
+                        identity,
                     },
-                    Some(file.try_clone().map_err(preparation)?),
-                )
-            } else {
-                (Translation::Private { address }, None)
+                    Some(file),
+                ),
             };
+
             Ok(Export {
                 value: ViewValue::Translation { translation },
                 file,
@@ -68,8 +74,4 @@ fn preparation(error: std::io::Error) -> ViewFailure {
     ViewFailure::Preparation {
         error: error.into(),
     }
-}
-
-fn unavailable() -> ViewFailure {
-    preparation(std::io::Error::other("owner physical storage unavailable"))
 }

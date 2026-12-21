@@ -1,5 +1,5 @@
-use crate::error::MemoryAccessKind;
-use crate::user::mm::{AddressSpace, Mapping, PAGE_SIZE, Perms, SpaceConfig};
+use crate::mm::{AddressSpace, Mapping, PAGE_SIZE, Perms, SpaceConfig};
+use rax_core::error::MemoryAccessKind;
 
 const BASE: u64 = 0x1_0000;
 const RW: Perms = Perms::READ.union(Perms::WRITE);
@@ -131,7 +131,7 @@ fn private_copy_write_probes_acquire_once_under_concurrent_translation() {
 
 #[test]
 fn private_copy_raw_write_to_readonly_shared_backing_acquires_no_charge() {
-    use crate::user::mm::{Backing, SharedObject, anonymous_file};
+    use crate::mm::{Backing, SharedObject, anonymous_file};
     use std::sync::Arc;
     let space = space();
     let file = anonymous_file().unwrap();
@@ -156,60 +156,4 @@ fn private_copy_raw_write_to_readonly_shared_backing_acquires_no_charge() {
     let mut value = [1];
     space.read_raw(BASE, &mut value).unwrap();
     assert_eq!(value, [0]);
-}
-
-#[test]
-fn private_copy_cpu_stores_after_cached_reads_acquire_charge_in_x86_and_aarch64() {
-    use crate::isa::arm::common::cpu::ArmCpu;
-    use crate::user::cpu::aarch64::{A64Exit, A64UserCpu};
-    use crate::user::cpu::x86_64::{RESERVED_PHYS, X86Exit, X86UserCpu};
-    const CODE: u64 = 0x4_0000;
-    for compat in [false, true] {
-        let space = AddressSpace::new(SpaceConfig {
-            va_limit: 1 << 32,
-            arena_bytes: 64 * PAGE_SIZE,
-            reserved_phys: RESERVED_PHYS.to_vec(),
-        })
-        .unwrap();
-        space.map(BASE, PAGE_SIZE, Mapping::anonymous(RW)).unwrap();
-        space.track_private_copies(BASE, PAGE_SIZE).unwrap();
-        space
-            .map(
-                CODE,
-                PAGE_SIZE,
-                Mapping::anonymous(Perms::READ | Perms::EXEC),
-            )
-            .unwrap();
-        // mov eax,[ebx/rbx]; mov [ebx/rbx],eax; int3 -- identical-value store.
-        space
-            .write_raw(CODE, &[0x8B, 0x03, 0x89, 0x03, 0xCC])
-            .unwrap();
-        let mut cpu = X86UserCpu::new(&space);
-        cpu.set_compat(compat);
-        cpu.vcpu_mut().user_regs_mut().rip = CODE;
-        cpu.vcpu_mut().user_regs_mut().rbx = BASE;
-        assert!(matches!(cpu.run(), X86Exit::Event(event) if event.vector == 3));
-        assert_eq!(space.acquired_private_bytes(BASE, PAGE_SIZE), PAGE_SIZE);
-    }
-    let space = space();
-    space.map(BASE, PAGE_SIZE, Mapping::anonymous(RW)).unwrap();
-    space.track_private_copies(BASE, PAGE_SIZE).unwrap();
-    space
-        .map(
-            CODE,
-            PAGE_SIZE,
-            Mapping::anonymous(Perms::READ | Perms::EXEC),
-        )
-        .unwrap();
-    // ldr x0,[x1]; str x0,[x1]; svc #0.
-    let code: Vec<u8> = [0xF940_0020u32, 0xF900_0020, 0xD400_0001]
-        .into_iter()
-        .flat_map(u32::to_le_bytes)
-        .collect();
-    space.write_raw(CODE, &code).unwrap();
-    let mut cpu = A64UserCpu::new(&space);
-    cpu.core_mut().set_pc(CODE);
-    cpu.core_mut().set_x(1, BASE);
-    assert!(matches!(cpu.run(10), A64Exit::Svc { .. }));
-    assert_eq!(space.acquired_private_bytes(BASE, PAGE_SIZE), PAGE_SIZE);
 }

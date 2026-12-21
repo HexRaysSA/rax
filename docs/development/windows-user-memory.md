@@ -1,6 +1,6 @@
 # Windows user-mode frame storage
 
-`src/user/mm/windows_arena.rs` implements the Windows mechanics behind
+`crates/user/core/src/mm/windows_arena.rs` implements the Windows mechanics behind
 `FrameArena`. Private pages and shared file extents retain one contiguous host
 address range, including during replacement. CPU physical-memory caches keep
 valid addresses while a view changes. An extent is 262144 bytes (64 guest pages
@@ -78,8 +78,8 @@ Remote-file cross-machine coherence is not supplied by Windows file mapping.
 
 ## Verification ownership
 
-The C API CI job runs the complete `user::mm::` library slice on Windows,
-macOS, and Linux. Windows-only tests exercise partial file views, cross-arena
+The C API CI job runs the `rax-user-core` library and the root `user::mm::`
+tests on Windows, macOS and Linux. Windows-only tests exercise partial file views, cross-arena
 coherence, read-only upgrade, extent reuse, retained memory ownership, successful
 rollback, and quarantine at all CPU entry points. A cross-build or a non-Windows
 run does not establish native placeholder behavior. The separate four-test

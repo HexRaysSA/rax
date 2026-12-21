@@ -110,7 +110,7 @@ host supporting that process ABI. New observations on another DLL/kernel build
 are separate evidence rather than replacements for the frozen archive.
 
 Owning product checks use the `native_file_data_` tests, alongside existing
-`native_section_file_` tests and `user::mm::file_cow::` tests. Native observations
+`native_section_file_` tests and `mm::file_cow::` tests in `rax-user-core`. Native observations
 and product replay qualification are separate: an archived successful native
 call does not prove the emulator implements it.
 

@@ -1,12 +1,15 @@
 use std::path::PathBuf;
 use std::sync::atomic::{AtomicU64, Ordering};
+
 static NEXT: AtomicU64 = AtomicU64::new(0);
-pub(crate) struct TestFile {
+
+pub struct TestFile {
     pub path: PathBuf,
     pub dir: PathBuf,
 }
+
 impl TestFile {
-    pub(crate) fn new(bytes: &[u8], size: u64) -> Self {
+    pub fn new(bytes: &[u8], size: u64) -> Self {
         let dir = std::env::temp_dir().join(format!(
             "rax-selected-file-{}-{}",
             std::process::id(),
@@ -27,6 +30,7 @@ impl TestFile {
         value
     }
 }
+
 impl Drop for TestFile {
     fn drop(&mut self) {
         let _ = std::fs::remove_dir_all(&self.dir);

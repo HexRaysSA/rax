@@ -4,7 +4,7 @@
 
 /// Return true after running `test` in an isolated process. The selected child
 /// returns false so the caller executes its original test body exactly once.
-pub(crate) fn isolated(test: &str) -> bool {
+pub fn isolated(test: &str) -> bool {
     const CHILD: &str = "RAX_ISOLATED_HOST_FORK_TEST";
     if std::env::var_os(CHILD).as_deref() == Some(std::ffi::OsStr::new(test)) {
         return false;

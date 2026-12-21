@@ -60,24 +60,24 @@ enum Store {
 /// The visible extent of a workspace inode and the address spaces that can
 /// have resident pages for it. Weak references avoid a mapping/space cycle.
 #[derive(Debug)]
-pub(crate) struct SharedFileExtent {
+pub struct SharedFileExtent {
     length: AtomicU64,
     spaces: Mutex<Vec<Weak<super::Inner>>>,
 }
 
 impl SharedFileExtent {
-    pub(crate) fn new(length: u64) -> Self {
+    pub fn new(length: u64) -> Self {
         Self {
             length: AtomicU64::new(length),
             spaces: Mutex::default(),
         }
     }
 
-    pub(crate) fn len(&self) -> u64 {
+    pub fn len(&self) -> u64 {
         self.length.load(Ordering::Acquire)
     }
 
-    pub(crate) fn set_len(&self, length: u64) {
+    pub fn set_len(&self, length: u64) {
         self.length.store(length, Ordering::Release);
     }
 
@@ -90,13 +90,13 @@ impl SharedFileExtent {
         }
     }
 
-    pub(crate) fn invalidate(&self, identity: SourceIdentity, length: u64) {
+    pub fn invalidate(&self, identity: SourceIdentity, length: u64) {
         for space in self.address_spaces() {
             space.truncated(identity, length);
         }
     }
 
-    pub(crate) fn any_mapping(
+    pub fn any_mapping(
         &self,
         identity: SourceIdentity,
         predicate: impl Fn(&super::Vma) -> bool,
@@ -150,7 +150,7 @@ impl SharedObject {
     /// A section-backed file mapping retains no additional file handle and
     /// therefore does not extend the source handle's sharing reservation.
     #[cfg(windows)]
-    pub(crate) fn native_file_section(
+    pub fn native_file_section(
         section: Arc<std::os::windows::io::OwnedHandle>,
         maximum: u64,
         writable: bool,
@@ -160,7 +160,7 @@ impl SharedObject {
         Ok(Self::host_memory(Arc::new(memory), writable))
     }
 
-    pub(crate) fn is_file_backed(&self) -> bool {
+    pub fn is_file_backed(&self) -> bool {
         if self.host_file().is_some() {
             return true;
         }
@@ -248,7 +248,7 @@ impl SharedObject {
     }
 
     /// Fixed-size backing that retains its allocation charge while mapped.
-    pub(crate) fn fixed_keeping(
+    pub fn fixed_keeping(
         file: std::fs::File,
         writable: bool,
         len: u64,
@@ -284,7 +284,7 @@ impl SharedObject {
 
     /// Guest-owned storage with a separate logical length. When a host
     /// requires a fixed extent, the arena view survives guest truncation.
-    pub(crate) fn bounded_file(
+    pub fn bounded_file(
         file: std::fs::File,
         capacity: Option<u64>,
         extent: Arc<SharedFileExtent>,
@@ -547,8 +547,8 @@ mod tests {
         cursor.read_exact(&mut direct).unwrap();
         assert_eq!(&direct, &bytes[..17]);
         let saved = cursor.stream_position().unwrap();
-        let source = crate::user::mm::HostFileSource::new(cursor.try_clone().unwrap()).unwrap();
-        use crate::user::mm::PageSource;
+        let source = crate::mm::HostFileSource::new(cursor.try_clone().unwrap()).unwrap();
+        use crate::mm::PageSource;
         assert_eq!(source.read_at(offset + 1, &mut direct).unwrap(), 17);
         assert_eq!(&direct, &bytes[1..18]);
         assert_eq!(cursor.stream_position().unwrap(), saved);

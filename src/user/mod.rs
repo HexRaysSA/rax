@@ -31,5 +31,5 @@ pub mod mm;
 pub(crate) mod readiness;
 pub mod supplied_fs;
 #[cfg(all(test, unix))]
-mod test_fork;
+pub(crate) use rax_user_core::test_support::fork as test_fork;
 pub mod windows;

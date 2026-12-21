@@ -1,10 +1,10 @@
 use std::sync::Arc;
 
-use crate::error::MemoryAccessKind;
-use crate::user::mm::{
+use crate::mm::{
     AddressSpace, Backing, BytesSource, EXTENT, Mapping, PAGE_SIZE, Perms, SharedObject,
     SpaceConfig,
 };
+use rax_core::error::MemoryAccessKind;
 
 const BASE: u64 = 0x1_0000;
 const RW: Perms = Perms::READ.union(Perms::WRITE);

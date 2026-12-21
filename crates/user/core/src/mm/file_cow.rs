@@ -8,7 +8,7 @@ impl AddressSpace {
     /// Same-copy-state prefix of a validated, aligned page range. O(S) time
     /// for populated page-table slots; absent subtrees are skipped and no
     /// guest frames are populated. The returned byte length is nonzero.
-    pub(crate) fn private_copy_run(&self, start: u64, len: u64) -> (bool, u64) {
+    pub fn private_copy_run(&self, start: u64, len: u64) -> (bool, u64) {
         debug_assert!(start % PAGE_SIZE == 0 && len != 0 && len % PAGE_SIZE == 0);
         let first = start / PAGE_SIZE;
         let end = first + len / PAGE_SIZE;
@@ -42,12 +42,7 @@ impl AddressSpace {
     /// page on its first write, including a writable probe or raw write.
     /// Mapping changes follow the address-space scheduler/owner-lock contract.
     /// O(k log n) metadata work for k replaced ranges; no frames are populated.
-    pub(crate) fn map_copy_on_write(
-        &self,
-        start: u64,
-        len: u64,
-        mapping: Mapping,
-    ) -> Result<(), MmError> {
+    pub fn map_copy_on_write(&self, start: u64, len: u64, mapping: Mapping) -> Result<(), MmError> {
         if mapping.shared || !matches!(&mapping.backing, Backing::Shared { .. }) {
             return Err(MmError::InvalidArgument(
                 "copy-on-write requires a private shared-object mapping",
@@ -65,12 +60,7 @@ impl AddressSpace {
     /// Existing private frames remain private when the policy changes back.
     /// O(V log V + P log V) time for V affected VMAs and P populated entries;
     /// absent pages are neither visited nor allocated.
-    pub(crate) fn set_file_copy_on_write(
-        &self,
-        start: u64,
-        len: u64,
-        copy: bool,
-    ) -> Result<(), MmError> {
+    pub fn set_file_copy_on_write(&self, start: u64, len: u64, copy: bool) -> Result<(), MmError> {
         let end = check_range(start, len, self.inner.va_limit)?;
         let mut vmas = self.vmas();
         if let Some(hole) = first_hole(&vmas, start, end) {

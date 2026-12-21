@@ -552,6 +552,7 @@ strip = "none"
 strip = "none"
 
 [dev-dependencies]
+rax-user-core = { workspace = true, features = ["test-instrumentation"] }
 rax-devices-core.workspace = true
 libc.workspace = true
 rax-contracts = { workspace = true, features = ["test-instrumentation"] }

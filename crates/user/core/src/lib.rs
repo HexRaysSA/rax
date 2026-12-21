@@ -11,3 +11,11 @@ pub mod readiness;
 pub mod sched;
 pub mod supplied_fs;
 pub mod trace;
+
+#[cfg(any(test, feature = "test-instrumentation"))]
+#[doc(hidden)]
+pub mod test_support {
+    pub mod backing;
+    #[cfg(unix)]
+    pub mod fork;
+}

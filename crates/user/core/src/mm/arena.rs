@@ -21,7 +21,7 @@
 
 use std::sync::{Arc, Mutex};
 
-use vm_memory::{Bytes, GuestAddress, GuestMemoryMmap};
+use vm_memory::{GuestAddress, GuestMemoryMmap};
 
 use super::{MmError, PAGE_SIZE};
 
@@ -52,7 +52,7 @@ pub const EXTENT: u64 = 256 << 10;
 #[derive(Debug)]
 pub struct FrameArena {
     mem: Arc<GuestMemoryMmap>,
-    domain: Arc<crate::vm::memory::reservations::MemoryDomain>,
+    domain: Arc<rax_memory::reservations::MemoryDomain>,
     #[cfg(unix)]
     process_backing: Option<process_backing::ProcessBacking>,
     #[cfg(windows)]
@@ -60,7 +60,7 @@ pub struct FrameArena {
     size: u64,
     reserved: Vec<(u64, u64)>,
     state: Arc<Mutex<ArenaState>>,
-    ebr: Arc<crate::vm::sync::EpochDomain>,
+    ebr: Arc<rax_core::sync::EpochDomain>,
 }
 
 impl FrameArena {
@@ -116,7 +116,7 @@ impl FrameArena {
         let mem = GuestMemoryMmap::<()>::from_ranges(&[(GuestAddress(0), size as usize)])
             .map_err(|_| MmError::OutOfMemory)?;
         let mem = Arc::new(mem);
-        let domain = crate::vm::memory::reservations::MemoryDomain::for_memory(&mem);
+        let domain = rax_memory::reservations::MemoryDomain::for_memory(&mem);
         Ok(FrameArena {
             mem,
             domain,
@@ -133,7 +133,7 @@ impl FrameArena {
                 top: size,
                 free_extents: Vec::new(),
             })),
-            ebr: Arc::new(crate::vm::sync::EpochDomain::new()),
+            ebr: Arc::new(rax_core::sync::EpochDomain::new()),
         })
     }
 
@@ -157,7 +157,7 @@ impl FrameArena {
 
     /// Epoch reclamation domain guarding concurrent frame/extent recycling.
     #[inline]
-    pub fn ebr_domain(&self) -> &Arc<crate::vm::sync::EpochDomain> {
+    pub fn ebr_domain(&self) -> &Arc<rax_core::sync::EpochDomain> {
         &self.ebr
     }
 
@@ -198,7 +198,7 @@ impl FrameArena {
         }
     }
 
-    #[cfg(all(windows, test))]
+    #[cfg(all(windows, any(test, feature = "test-instrumentation")))]
     pub(super) fn windows_owner(&self) -> &Arc<super::windows_arena::WindowsArena> {
         self.windows
             .as_ref()
@@ -529,7 +529,7 @@ impl FrameArena {
         let ptr = self.host_address(pa);
         // SAFETY: `pa..pa+buf.len()` lies within one allocated arena frame.
         unsafe {
-            crate::vm::memory::atomic_ram::read_bytes_relaxed_ptr(ptr, buf);
+            rax_memory::atomic_ram::read_bytes_relaxed_ptr(ptr, buf);
         }
     }
 
@@ -543,7 +543,7 @@ impl FrameArena {
             .with_coherent_host_write(ptr as usize, data.len(), || {
                 // SAFETY: `pa..pa+data.len()` lies within one allocated arena frame.
                 unsafe {
-                    crate::vm::memory::atomic_ram::write_bytes_relaxed_ptr(ptr, data);
+                    rax_memory::atomic_ram::write_bytes_relaxed_ptr(ptr, data);
                 }
             });
     }
@@ -555,11 +555,8 @@ impl FrameArena {
         let ptr = self.host_address(pa);
         // SAFETY: 4-byte aligned address inside an allocated arena frame.
         unsafe {
-            crate::vm::memory::atomic_ram::atomic_load_le_ptr(
-                ptr,
-                4,
-                std::sync::atomic::Ordering::Acquire,
-            ) as u32
+            rax_memory::atomic_ram::atomic_load_le_ptr(ptr, 4, std::sync::atomic::Ordering::Acquire)
+                as u32
         }
     }
 
@@ -572,7 +569,7 @@ impl FrameArena {
         self.domain.with_coherent_host_write(ptr as usize, 4, || {
             // SAFETY: 4-byte aligned address inside an allocated arena frame.
             unsafe {
-                crate::vm::memory::atomic_ram::atomic_store_le_ptr(
+                rax_memory::atomic_ram::atomic_store_le_ptr(
                     ptr,
                     4,
                     u64::from(val),
@@ -591,7 +588,7 @@ impl FrameArena {
         let (old, ok) = self.domain.with_coherent_host_write(ptr as usize, 4, || {
             // SAFETY: 4-byte aligned address inside an allocated arena frame.
             unsafe {
-                crate::vm::memory::atomic_ram::atomic_cas_le_ptr(
+                rax_memory::atomic_ram::atomic_cas_le_ptr(
                     ptr,
                     4,
                     u64::from(expected),

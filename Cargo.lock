@@ -913,9 +913,12 @@ dependencies = [
 name = "rax-user-core"
 version = "0.1.0"
 dependencies = [
+ "bitflags 2.13.2",
  "getrandom",
  "libc",
  "rax-core",
+ "rax-memory",
+ "vm-memory",
 ]
 
 [[package]]

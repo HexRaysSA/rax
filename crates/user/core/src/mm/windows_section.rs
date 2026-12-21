@@ -15,10 +15,10 @@ const CHUNK: usize = 1 << 20;
 #[link(name = "kernel32")]
 unsafe extern "system" {
     fn MapViewOfFile(section: Handle, access: u32, high: u32, low: u32, bytes: usize) -> Handle;
-    fn UnmapViewOfFile(base: Handle) -> i32;
+    fn UnmapViewOfFile(base: *const c_void) -> i32;
     fn ReadProcessMemory(
         process: Handle,
-        from: Handle,
+        from: *const c_void,
         to: Handle,
         bytes: usize,
         copied: *mut usize,
@@ -176,7 +176,7 @@ mod tests {
     unsafe extern "system" {
         fn CreateFileMappingW(
             file: Handle,
-            security: Handle,
+            security: *const c_void,
             protection: u32,
             high: u32,
             low: u32,
@@ -233,7 +233,7 @@ mod tests {
     fn file_section_memory_owner_survives_arena_drop_until_last_memory_clone() {
         // Server 2022 can zero a section after closing a source file that
         // was unlinked before writing. Keep the path through the view lifetime.
-        let source = crate::user::supplied_fs::test_backing::TestFile::new(&[0x59], 1);
+        let source = crate::test_support::backing::TestFile::new(&[0x59], 1);
         let file = std::fs::File::open(&source.path).unwrap();
         let retired = Arc::new(AtomicBool::new(false));
         let memory: Arc<dyn HostMemory> = Arc::new(

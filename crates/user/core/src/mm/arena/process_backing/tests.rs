@@ -52,7 +52,7 @@ fn removing_external_extent_restores_the_owners_shared_file() {
     let arena = FrameArena::new_process_shared(2 * EXTENT, &[]).unwrap();
     let worker = worker_memory(&arena);
     let pa = arena.alloc_extent().unwrap();
-    let external = crate::user::mm::anonymous_file().unwrap();
+    let external = crate::mm::anonymous_file().unwrap();
     external.set_len(EXTENT).unwrap();
     arena
         .attach(pa, external.as_raw_fd(), 0, EXTENT, true)
@@ -91,8 +91,8 @@ fn rejects_empty_physical_storage_and_rounds_to_guest_pages() {
 
 #[test]
 fn native_fork_preserves_shared_writes_and_private_isolation() {
-    if crate::user::test_fork::isolated(
-        "user::mm::arena::process_backing::tests::native_fork_preserves_shared_writes_and_private_isolation",
+    if crate::test_support::fork::isolated(
+        "mm::arena::process_backing::tests::native_fork_preserves_shared_writes_and_private_isolation",
     ) {
         return;
     }

@@ -25,7 +25,7 @@ immutable bytes or a retained host file at a guest mapping's offset. The
 [descriptor owner](../../../crates/user/core/src/mm/mapped_file.rs) keeps the
 file identity and calls the registered retirement hook on drop. Private and
 shared mappings use the same owner so that closing a mapping can respect
-guest record locks. The [runtime](../../../src/user/mm/backing.rs) decides
+guest record locks. The [runtime](../../../crates/user/core/src/mm/backing.rs) decides
 which pages are accessible and zero-fills the end of a partial page.
 
 [Supplied entries](../../../src/user/supplied_fs/entry.rs) provide a guest

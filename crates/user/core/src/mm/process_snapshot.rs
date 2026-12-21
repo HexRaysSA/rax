@@ -21,7 +21,7 @@ impl AddressSpace {
     /// Failure drops only the unpublished snapshot; the source is unchanged.
     /// Work is O(V + S + E), plus copying 4096 bytes per private resident page,
     /// for V VMAs, S visited sparse-table slots, and E attached extents.
-    pub(crate) fn process_snapshot(&self) -> Result<Self, MmError> {
+    pub fn process_snapshot(&self) -> Result<Self, MmError> {
         if !self.available() {
             return Err(MmError::InvalidArgument("source arena unavailable"));
         }

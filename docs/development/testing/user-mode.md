@@ -79,7 +79,7 @@ sweep. Use `image::macho` and `image::pe` for the other formats.
 
 ### Address-space semantics
 
-Unit tests in `src/user/mm/tests.rs`, including a randomized model-based
+Unit tests in `crates/user/core/src/mm/tests.rs`, including a randomized model-based
 differential (8 seeds × 3,000 operations), and shared objects: stores reaching the
 file and the file's changes reaching the mapping, pages shared between mappings and
 moves, bus errors past the end, read-only objects refusing forced stores,
@@ -119,7 +119,7 @@ sealed pages, `SHM_REMAP`
 vector refuses the whole transfer and leaves a file's position), the count as an
 `unsigned int`, a single vector capped before `access_ok`, a length beyond memory,
 `sendmsg` and `recvmsg`, the `RWF_*` flags `kiocb_set_rw_flags` refuses and
-`RWF_NOSIGNAL`; `src/user/mm/tests.rs`: a probe of any length ends at the first
+`RWF_NOSIGNAL`; `crates/user/core/src/mm/tests.rs`: a probe of any length ends at the first
 fault
 
 ### Process memory and kernel objects

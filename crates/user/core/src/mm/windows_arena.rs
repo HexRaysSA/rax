@@ -191,7 +191,7 @@ pub(super) struct WindowsArena {
     api: Api,
     valid: AtomicBool,
     parts: Mutex<BTreeMap<usize, Part>>,
-    #[cfg(test)]
+    #[cfg(any(test, feature = "test-instrumentation"))]
     fail_installs: std::sync::atomic::AtomicUsize,
 }
 
@@ -256,7 +256,7 @@ impl WindowsArena {
             size,
             api,
             valid: AtomicBool::new(true),
-            #[cfg(test)]
+            #[cfg(any(test, feature = "test-instrumentation"))]
             fail_installs: std::sync::atomic::AtomicUsize::new(0),
             parts: Mutex::new(BTreeMap::from([(
                 0,
@@ -351,7 +351,7 @@ impl WindowsArena {
         if !matches!(part.kind, Kind::Placeholder) {
             return Err(io::ErrorKind::InvalidInput.into());
         }
-        #[cfg(test)]
+        #[cfg(any(test, feature = "test-instrumentation"))]
         if self
             .fail_installs
             .fetch_update(Ordering::AcqRel, Ordering::Acquire, |n| n.checked_sub(1))
@@ -673,6 +673,39 @@ impl Drop for WindowsArena {
     }
 }
 
+#[cfg(any(test, feature = "test-instrumentation"))]
+impl super::AddressSpace {
+    /// Fail both the replacement and rollback, then verify quarantine.
+    #[doc(hidden)]
+    pub fn fail_windows_rollback(&self) {
+        use vm_memory::{Bytes, GuestAddress, GuestMemory};
+
+        let arena = &self.inner.arena;
+        let pa = arena.alloc_extent().unwrap();
+        let file = super::anonymous_file().unwrap();
+        file.set_len(4096).unwrap();
+        arena.attach(pa, &file, 0, 4096, true).unwrap();
+        arena
+            .windows_owner()
+            .fail_installs
+            .store(2, Ordering::Release);
+        assert!(arena.attach(pa, &file, 0, 4096, true).is_err());
+        assert!(!self.available());
+        assert!(arena.memory().get_host_address(GuestAddress(pa)).is_err());
+        assert!(
+            arena
+                .memory()
+                .read_slice(&mut [0], GuestAddress(pa))
+                .is_err()
+        );
+        assert!(arena.memory().write_slice(&[0], GuestAddress(pa)).is_err());
+        assert!(self.read(0x10000, &mut [0]).is_err());
+        assert!(self.read_raw(0x10000, &mut [0]).is_err());
+        assert!(arena.alloc_zeroed().is_err());
+        assert!(arena.alloc_extent().is_err());
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::super::{
@@ -890,7 +923,7 @@ mod tests {
             .map(0x10000, 4096, mapping(&read, Perms::READ))
             .unwrap();
         let before = space
-            .translate(0x10000, crate::error::MemoryAccessKind::Read)
+            .translate(0x10000, rax_core::error::MemoryAccessKind::Read)
             .unwrap();
         assert!(space.write(0x10000, &[1]).is_err());
         assert!(space.write_raw(0x10000, &[1]).is_err());
@@ -904,7 +937,7 @@ mod tests {
         assert_eq!(
             before,
             space
-                .translate(0x20000, crate::error::MemoryAccessKind::Read)
+                .translate(0x20000, rax_core::error::MemoryAccessKind::Read)
                 .unwrap()
         );
     }
@@ -939,48 +972,8 @@ mod tests {
     }
 
     #[test]
-    fn failed_rollback_blocks_checked_access_and_every_cpu_entry() {
-        use crate::user::cpu::{
-            aarch64::{A64Exit, A64UserCpu},
-            arm::{A32Exit, A32UserCpu},
-            riscv64::{RvExit, RvUserCpu},
-            x86_64::{X86Exit, X86UserCpu},
-        };
-        let space = space();
-        // CPU creation can cache the host RAM pointer before quarantine.
-        let mut x86 = X86UserCpu::new(&space);
-        let mut a64 = A64UserCpu::new(&space);
-        let mut rv = RvUserCpu::new(&space, Default::default());
-        let mut a32 = A32UserCpu::new(&space);
-        let arena = &space.inner.arena;
-        let pa = arena.alloc_extent().unwrap();
-        let file = super::super::anonymous_file().unwrap();
-        file.set_len(4096).unwrap();
-        arena.attach(pa, &file, 0, 4096, true).unwrap();
-        arena
-            .windows_owner()
-            .fail_installs
-            .store(2, Ordering::Release);
-        assert!(arena.attach(pa, &file, 0, 4096, true).is_err());
-        assert!(!space.available());
-        assert!(arena.memory().get_host_address(GuestAddress(pa)).is_err());
-        assert!(
-            arena
-                .memory()
-                .read_slice(&mut [0], GuestAddress(pa))
-                .is_err()
-        );
-        assert!(arena.memory().write_slice(&[0], GuestAddress(pa)).is_err());
-        assert!(space.read(0x10000, &mut [0]).is_err());
-        assert!(space.read_raw(0x10000, &mut [0]).is_err());
-        assert!(arena.alloc_zeroed().is_err());
-        assert!(arena.alloc_extent().is_err());
-        assert!(matches!(x86.run(), X86Exit::Internal(_)));
-        assert!(matches!(x86.step(), X86Exit::Internal(_)));
-        assert!(matches!(a64.run(1), A64Exit::Internal(_)));
-        assert!(matches!(rv.run(1), RvExit::Internal(_)));
-        assert!(matches!(a32.run(1), A32Exit::Internal(_)));
-        assert!(matches!(a32.step_instruction(), Some(A32Exit::Internal(_))));
+    fn failed_rollback_blocks_checked_access() {
+        space().fail_windows_rollback();
     }
 
     #[test]

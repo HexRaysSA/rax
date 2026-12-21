@@ -5,7 +5,7 @@ use std::sync::Arc;
 use super::PAGE_SIZE;
 use super::shared::SharedObject;
 
-pub use rax_user_core::mm::{BytesSource, HostFileSource, PageSource, SourceIdentity};
+pub(super) use super::source::{PageSource, SourceIdentity};
 
 /// Where a mapped range's page contents come from on first touch.
 #[derive(Clone, Debug)]

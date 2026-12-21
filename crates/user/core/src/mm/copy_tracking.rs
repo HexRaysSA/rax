@@ -8,7 +8,7 @@ use super::{AddressSpace, MmError, PAGE_SIZE, check_range, first_hole};
 impl AddressSpace {
     /// Enable logical copy charging after initial backing bytes are installed.
     /// Mapping changes require stopped guest CPUs, as for map/protect/unmap.
-    pub(crate) fn track_private_copies(&self, start: u64, len: u64) -> Result<(), MmError> {
+    pub fn track_private_copies(&self, start: u64, len: u64) -> Result<(), MmError> {
         let end = check_range(start, len, self.inner.va_limit)?;
         let mut vmas = self.vmas();
         if let Some(hole) = first_hole(&vmas, start, end) {
@@ -27,14 +27,14 @@ impl AddressSpace {
     }
 
     /// Copy-capable bytes in a mapped half-open page range, without visiting holes.
-    pub(crate) fn private_copy_capacity(&self, start: u64, len: u64) -> u64 {
+    pub fn private_copy_capacity(&self, start: u64, len: u64) -> u64 {
         let end = start.checked_add(len).expect("validated copy query range");
         self.vmas().private_copy_bytes(start, end)
     }
 
     /// Acquired page charge, including writes that stored an identical value.
     /// Absent page-table subtrees are skipped; no guest frame is populated.
-    pub(crate) fn acquired_private_bytes(&self, start: u64, len: u64) -> u64 {
+    pub fn acquired_private_bytes(&self, start: u64, len: u64) -> u64 {
         let end = start.checked_add(len).expect("validated copy query range");
         let mut bytes = 0;
         self.inner

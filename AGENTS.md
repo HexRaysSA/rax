@@ -304,7 +304,7 @@ and callers before changing an interface.
 | `crates/smir/interpreter/src/runtime/` | AArch64 pointer authentication and floating-point and SIMD callbacks |
 | `crates/smir/src/ir/ops/x86_feature_guards.rs` | Exact APX and TBM guard checks for both host lowerers |
 | `src/oracle/` | Stateless decode/lift/analysis output |
-| `crates/user/core/src/` | Executable image parsing, mapped file and byte sources, process clocks, consoles, entropy, readiness, worker tracking, scheduling and instruction tracing |
+| `crates/user/core/src/` | Executable image parsing, guest address spaces, frame arenas and mapping sources, process clocks, consoles, entropy, readiness, worker tracking, scheduling and instruction tracing |
 | `crates/user/{darwin,linux,windows}/src/abi/` | Darwin and Linux syscall tables, error numbers and type layouts, Windows architecture identifiers and process layouts |
 | `src/user/` | Process-level emulation: ELF images, guest address spaces, user-mode CPU adapters, the Linux personality (`rax-user`) |
 | `src/debug/` | GDB protocol and debugger behavior |
@@ -364,7 +364,7 @@ the exact guest frontier.
 | Backend contract | `crates/contracts/`, `src/backend/`, `src/vm/vcpu/` | state conversion, exits, snapshots, API consumers |
 | VM or boot flow | `src/vm/runtime/mod.rs`, `src/machine/` | devices, fixtures, machine tests, README examples |
 | Device | `crates/devices/src/` | machine maps/wiring, IRQ path, MMIO/PIO tests |
-| Linux user mode (`rax-user`) | `src/user/linux/` | `src/user/{mm,cpu}/`, `crates/user/core/src/image/`, `crates/isa/x86_64/src/user_mode.rs`, `tests/suites/user/linux/`, `tests/fixtures/user/linux/` |
+| Linux user mode (`rax-user`) | `src/user/linux/` | `src/user/{mm,cpu}/`, `crates/user/core/src/{image,mm}/`, `crates/isa/x86_64/src/user_mode.rs`, `tests/suites/user/linux/`, `tests/fixtures/user/linux/` |
 | Static analysis | `src/oracle/`, `src/bin/rax_isa_oracle.rs` | SMIR lifters, `tests/suites/api/isa_oracle.rs`, C API |
 | C/C++ API | `capi/include/rax.h`, `capi/src/` | `capi/include/rax.hpp`, ABI test, examples, README, engine state |
 | Integration-test binary | `Cargo.toml` `[[test]]` | runner file, support module, CI shard ownership |

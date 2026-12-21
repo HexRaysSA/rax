@@ -158,3 +158,6 @@ impl Drop for MappedFile {
         }
     }
 }
+
+#[cfg(test)]
+mod tests;

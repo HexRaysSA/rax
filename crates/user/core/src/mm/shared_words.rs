@@ -205,8 +205,8 @@ mod tests {
     #[cfg(unix)]
     #[test]
     fn unix_mapping_remains_shared_after_fork() {
-        if crate::user::test_fork::isolated(
-            "user::mm::shared_words::tests::unix_mapping_remains_shared_after_fork",
+        if crate::test_support::fork::isolated(
+            "mm::shared_words::tests::unix_mapping_remains_shared_after_fork",
         ) {
             return;
         }

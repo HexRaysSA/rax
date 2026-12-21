@@ -325,8 +325,8 @@ mapped-volume expectations retain the frozen profiles. Native
 profiles and their kernel/architecture limits are recorded in
 [`native-directory-enumeration`](../docs/specifications/windows/native-directory-enumeration/README.md).
 
-The native C API CI job also runs the complete `user::mm::` library slice on
-all three operating systems. Windows-only `windows_arena::tests` cover shared
+The native C API CI job also runs the `rax-user-core` library and the root
+`user::mm::` tests on all three operating systems. Windows-only `windows_arena::tests` cover shared
 partial views, read-only upgrades, extent reuse, memory-owner lifetime, rollback,
 and revocation of checked access plus all CPU entry points after failed rollback.
 See `docs/development/windows-user-memory.md` for ownership and platform limits.
