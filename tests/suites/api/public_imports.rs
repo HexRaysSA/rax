@@ -7,6 +7,15 @@ fn same_type<Legacy: ?Sized + 'static, Canonical: ?Sized + 'static>() {
 }
 
 #[test]
+fn arm_coprocessors_share_the_checkpoint_register_types() {
+    use rax::isa::arm::aarch32;
+    use rax_model_arm::aarch32 as model;
+
+    same_type::<aarch32::jazelle::JazelleState, model::jazelle::JazelleState>();
+    same_type::<aarch32::xscale::XscaleState, model::xscale::XscaleState>();
+}
+
+#[test]
 fn resource_bindings_keep_the_snapshot_import_path() {
     use rax::vm::snapshot;
     use rax_checkpoint::resources;

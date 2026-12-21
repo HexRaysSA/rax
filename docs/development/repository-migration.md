@@ -81,6 +81,7 @@ The [corpus manifest](../../tests/generated/manifest.toml) lists current command
 | Arithmetic, shifts and immediate expansion in `src/isa/arm/aarch32/cpu.rs` | `crates/isa/arm/model/src/aarch32/arithmetic.rs` |
 | `src/isa/arm/aarch64/{aarch32_state,exception_return,pauth_execution,pauth_instruction,pauth_state}.rs` | Same filenames in `crates/isa/arm/model/src/aarch64/` |
 | PSTATE validation in `src/isa/arm/aarch64/cpu/state.rs` | `crates/isa/arm/model/src/aarch64/pstate.rs`. The CPU retains its public methods. |
+| Jazelle and XScale register state in `src/isa/arm/aarch32/{jazelle,xscale}/mod.rs` | `crates/isa/arm/model/src/aarch32/{jazelle,xscale}.rs`. Execution remains in the CPU modules. |
 | `src/isa/arm/{common/,decoder/,aarch32/profile.rs}` | `crates/isa/arm/model/src/` with the same subpaths |
 | `src/isa/arm/decoder/{aarch64.rs,aarch64_simd*.rs}` | `crates/isa/arm/model/src/decoder/aarch64/` groups branch, immediate, register, load/store, floating-point, SIMD and SVE decoding |
 | `src/isa/arm/aarch64/{pauth.rs,pauth/,pauth_serde.rs,sysregs.rs}` | `crates/state/src/arm/aarch64/{pauth/,pauth_serde.rs,sysregs.rs}` |

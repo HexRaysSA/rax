@@ -27,7 +27,7 @@ access, stack and segment handling under `cpu/`. Checkpoint codecs live in
 `cpu/checkpoint/` and native execution and its tests live in `cpu/jit/`.
 
 Arm shares [profiles and decoding](../crates/isa/arm/model/src/lib.rs),
-AArch32 arithmetic, exception returns and pointer authentication planning
+AArch32 arithmetic, Jazelle and XScale state, exception returns and pointer authentication planning
 with SMIR. [Cortex-M](../crates/isa/arm/src/cortex_m/) and
 [AArch32 VFP registers](../crates/isa/arm/src/aarch32/vfp.rs) live in
 `rax-isa-arm`. The [A-profile execution loops](isa/arm/mod.rs) remain here.

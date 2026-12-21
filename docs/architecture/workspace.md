@@ -57,6 +57,7 @@ addresses against live registers.
 
 The [Arm model](../../crates/isa/arm/model/src/lib.rs) defines shared
 profiles, memory interfaces, A64, A32 and Thumb decoders, AArch32 arithmetic,
+Jazelle and XScale register state and checkpoint validation,
 PSTATE validation and pointer authentication effects. CPU execution
 and SMIR both use these definitions. The root enables the model's `cli`
 feature for argument parsing. The model alone builds without Clap.
