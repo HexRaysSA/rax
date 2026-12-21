@@ -1,9 +1,3 @@
-//! Runtime tracing and profiling facilities.
+//! Compatibility exports for tracing and profiling.
 
-#[cfg(feature = "profiling")]
-pub mod profiling;
-
-#[cfg(feature = "trace")]
-pub mod trace;
-
-pub mod memtrace;
+pub use rax_observability::*;

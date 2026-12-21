@@ -297,7 +297,7 @@ pub fn export_json(path: &Path) -> std::io::Result<()> {
 
         ProfileReport {
             metadata: ReportMetadata {
-                timestamp: chrono_timestamp(),
+                timestamp: unix_timestamp(),
                 duration_secs: elapsed.as_secs_f64(),
                 total_instructions: total,
             },
@@ -413,13 +413,10 @@ fn format_bytes(n: u64) -> String {
     }
 }
 
-fn chrono_timestamp() -> String {
-    // Simple ISO 8601 timestamp without external dependency
-    use std::time::{SystemTime, UNIX_EPOCH};
-    let duration = crate::host::time::system_now()
-        .duration_since(UNIX_EPOCH)
-        .unwrap_or_default();
-    let secs = duration.as_secs();
-    // Convert to a simple timestamp string
-    format!("{}", secs)
+fn unix_timestamp() -> String {
+    rax_core::time::system_now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .unwrap_or_default()
+        .as_secs()
+        .to_string()
 }

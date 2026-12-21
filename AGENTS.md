@@ -238,7 +238,7 @@ and callers before changing an interface.
 |---|---|
 | `crates/checkpoint/src/` | Source-bound media capture, checkpoint resources, bounded compression and stopped VM publication scopes for RAM, reservations, controllers, clocks and shared Hexagon cores |
 | `crates/config/src/` | Machine selectors, saved configuration and storage image identities |
-| `crates/contracts/src/` | `Vm` and `VCpu` traits, board commands, vCPU exits, backend checkpoint exclusion and records, memory records, power requests and retirement accounting |
+| `crates/contracts/src/` | `Vm` and `VCpu` traits, board commands, vCPU exits, backend checkpoint exclusion and records, power requests and retirement accounting |
 | `crates/core/src/` | Shared errors, wire codec, synchronization, scheduling, host time and guest clocks |
 | `crates/state/src/` | CPU snapshots, emulator state, register files by guest family, Arm system registers and pointer authentication state |
 | `crates/memory/src/` | Process address translation interface, guest capacity, PC and AArch64 virt layouts, atomic RAM, code pages, reservations, Windows backing allocation, MMIO and RISC-V memory operations |
@@ -303,7 +303,7 @@ and callers before changing an interface.
 | `crates/user/{darwin,linux,windows}/src/abi/` | Darwin and Linux syscall tables, error numbers and type layouts, Windows architecture identifiers and process layouts |
 | `src/user/` | Process-level emulation: ELF images, guest address spaces, user-mode CPU adapters, the Linux personality (`rax-user`) |
 | `src/debug/` | GDB protocol and debugger behavior |
-| `src/observability/` | Tracing and profiling |
+| `crates/observability/src/` | Tracing and profiling |
 | `capi/` | Stable C ABI, C++ wrapper, packaging, ABI consumers |
 | `tests/support/` | Shared integration-test harnesses |
 | `tests/suites/` | Handwritten integration and differential runners |

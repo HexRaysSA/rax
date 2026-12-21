@@ -27,9 +27,14 @@ block-image implementation to open and verify attached media. The root
 package enables `rax-config/cli` for command-line values and resolves TOML,
 CLI and checkpoint precedence in [src/config](../../src/config/).
 
+[`rax-observability`](../../crates/observability/src/) consumes
+[guest access records](../../crates/memory/src/access.rs) directly from
+`rax-memory`. CPU and VM callers share the same trace writer and profiling
+counters. The contracts crate re-exports `MemAccess` and `MemRecord`.
+
 [`rax-contracts`](../../crates/contracts/src/lib.rs) owns the [VM](../../crates/contracts/src/vm.rs)
 and [vCPU](../../crates/contracts/src/vcpu.rs) traits, board commands, vCPU exits,
-memory access records, power requests and checkpoint I/O replies. Its
+power requests and checkpoint I/O replies. Its
 [backend records](../../crates/contracts/src/backend_context.rs) pair an opaque
 payload with a stable producer identifier. The [checkpoint boundary](../../crates/contracts/src/boundary.rs) borrows
 the producing backend's private exclusion lock for the lifetime of the lease.

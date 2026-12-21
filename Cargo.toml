@@ -21,6 +21,7 @@ members = [
     "crates/isa/x86_64",
     "crates/isa/x86_64/model",
     "crates/memory",
+    "crates/observability",
     "crates/smir",
     "crates/smir/interpreter",
     "crates/smir/x86_64",
@@ -51,6 +52,7 @@ default-members = [
     "crates/isa/x86_64",
     "crates/isa/x86_64/model",
     "crates/memory",
+    "crates/observability",
     "crates/smir",
     "crates/smir/interpreter",
     "crates/smir/x86_64",
@@ -93,6 +95,7 @@ rax-model-ebpf = { path = "crates/isa/ebpf/model", default-features = false }
 rax-model-hexagon = { path = "crates/isa/hexagon/model", default-features = false }
 rax-model-riscv = { path = "crates/isa/riscv/model", default-features = false }
 rax-model-x86_64 = { path = "crates/isa/x86_64/model", default-features = false }
+rax-observability = { path = "crates/observability", default-features = false }
 rax-smir = { path = "crates/smir", default-features = false }
 rax-smir-interpreter = { path = "crates/smir/interpreter", default-features = false }
 rax-smir-x86_64 = { path = "crates/smir/x86_64", default-features = false }
@@ -396,9 +399,9 @@ path = "tests/suites/coverage/x86_64/unimplemented_source_inventory.rs"
 default = ["kvm", "smir-jit"]
 kvm = ["kvm-bindings", "kvm-ioctls", "zerocopy", "rax-core/kvm", "rax-devices/kvm"]
 hvf = ["rax-core/hvf"]
-trace = []
+trace = ["rax-observability/trace"]
 debug = ["rax-contracts/debug", "rax-isa-hexagon/debug", "rax-memory/debug"]
-profiling = []
+profiling = ["rax-observability/profiling"]
 x86_64-suite = []
 x86-suite = ["x86_64-suite"]
 # SMIR native hot-block JIT tier (x86-64 and AArch64 hosts). ON by default: it is
@@ -444,6 +447,7 @@ rax-model-ebpf.workspace = true
 rax-model-hexagon.workspace = true
 rax-model-riscv.workspace = true
 rax-model-x86_64.workspace = true
+rax-observability.workspace = true
 rax-smir.workspace = true
 rax-smir-interpreter = { workspace = true, features = ["guest-hexagon"] }
 rax-smir-x86_64.workspace = true

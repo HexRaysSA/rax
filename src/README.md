@@ -78,7 +78,7 @@ implementation path:
 | `crates/user/{darwin,linux,windows}/src/abi/` | Darwin and Linux syscall tables, error numbers and type layouts, Windows architecture identifiers and process layouts |
 | `user/` | Guest address spaces, unprivileged CPU adapters and Linux, Darwin and Windows personalities |
 | `debug/` | Interactive debugger protocols |
-| `observability/` | Tracing and profiling |
+| `observability/` | Re-exports [memory tracing, execution tracing and profiling](../crates/observability/src/) |
 | `host/` | Host console, terminal, and clock (`host::time`) integration |
 
 The primary collaboration graph is:

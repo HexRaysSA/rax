@@ -112,6 +112,18 @@ It obtains the MMIO operations from the linked library. Pass the `rax` and
 `serde` rlibs from the same Cargo build to `rustc --extern` so their trait
 implementations match.
 
+## Tracing and profiling
+
+| Former path | Current path |
+|---|---|
+| `crates/contracts/src/memory.rs` | `crates/memory/src/access.rs` |
+| `src/observability/{trace.rs,profiling/,memtrace/}` | `crates/observability/src/` under the same names |
+| `src/observability/memtrace/analysis.rs` | `crates/observability/src/memtrace/analysis/{mod,render,tests}.rs` |
+
+The `rax::observability` imports and the root `trace` and `profiling`
+features remain available. Run `cargo test -p rax-observability --all-features`
+to include both optional modules.
+
 ## eBPF and Solana SBPF
 
 The public modules under `rax::isa::ebpf` and `rax::backend::emulator::ebpf`

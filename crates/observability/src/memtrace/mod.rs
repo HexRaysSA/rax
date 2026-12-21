@@ -1,7 +1,7 @@
 //! Instruction and memory-access tracing for user-mode execution.
 //!
 //! The emulator already exposes a per-access stream to embedders through
-//! [`crate::vm::vcpu::MemRecord`]. This module turns that stream into a compact
+//! [`rax_memory::access::MemRecord`]. This module turns that stream into a compact
 //! binary file, and [`analysis`] turns the file into a region-by-region view of
 //! how a program touched its address space.
 //!
@@ -34,7 +34,7 @@
 
 pub mod analysis;
 
-use crate::host::time::{Duration, Instant};
+use rax_core::time::{Duration, Instant};
 use std::cell::Cell;
 use std::fs::File;
 use std::io::{self, BufWriter, IsTerminal, Write};
@@ -42,7 +42,7 @@ use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Mutex, OnceLock};
 
-use crate::vm::vcpu::{MemAccess, MemRecord};
+use rax_memory::access::{MemAccess, MemRecord};
 
 /// File magic.
 pub const MAGIC: &[u8; 8] = b"RAXTRC1\n";

@@ -27,9 +27,9 @@ autotests = false
 default = ["kvm", "smir-jit"]
 kvm = ["kvm-bindings", "kvm-ioctls", "zerocopy", "rax-core/kvm", "rax-devices/kvm"]
 hvf = ["rax-core/hvf"]
-trace = []
+trace = ["rax-observability/trace"]
 debug = ["rax-contracts/debug", "rax-isa-hexagon/debug", "rax-memory/debug"]
-profiling = []
+profiling = ["rax-observability/profiling"]
 x86_64-suite = []
 x86-suite = ["x86_64-suite"]
 smir-jit = ["rax-backend-emulator/smir-jit", "rax-isa-arm/smir-jit", "rax-isa-hexagon/smir-jit", "rax-isa-riscv/smir-jit", "rax-smir/jit", "rax-smir-interpreter/jit", "rax-smir-x86_64/smir-jit"]
@@ -212,6 +212,7 @@ crates/isa/riscv/model    rax-model-riscv (default)
 crates/isa/x86_64         rax-isa-x86_64 (default)
 crates/isa/x86_64/model   rax-model-x86_64 (default)
 crates/memory             rax-memory (default)
+crates/observability      rax-observability (default)
 crates/smir               rax-smir (default)
 crates/smir/interpreter   rax-smir-interpreter (default)
 crates/smir/x86_64        rax-smir-x86_64 (default)

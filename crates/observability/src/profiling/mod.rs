@@ -17,8 +17,8 @@
 //!
 //! Initialize profiling before starting the VM:
 //!
-//! ```rust,ignore
-//! use rax::observability::profiling::{ProfilingConfig, init, shutdown};
+//! ```no_run
+//! use rax_observability::profiling::{ProfilingConfig, init, shutdown};
 //!
 //! let config = ProfilingConfig {
 //!     track_memory: true,
@@ -48,7 +48,7 @@ pub use mnemonics::{InstructionCategory, categorize, get_mnemonic};
 pub use reporter::{ProfileReport, export_json, print_live_stats, print_summary};
 pub use stats::{InstructionReport, MemoryAccessStats, OpcodeKey, OpcodeStats};
 
-use crate::host::time::Instant;
+use rax_core::time::Instant;
 
 /// Start timing an instruction execution.
 /// Returns an Instant that should be passed to `end_instruction`.

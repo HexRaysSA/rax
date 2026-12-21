@@ -169,7 +169,7 @@ using a **Dekker pair** per 4 KiB page hash bucket:
     `riscv64`, `arm32`, `cortexm`, `hexagon`).
   - `rax-user --gdb <PORT>` exposes every live guest thread (`TID`) across
     Linux, Darwin, and Windows personalities independently of the `debug` feature.
-- **Lock-Free Observability (`src/observability/`, `crates/user/core/src/trace.rs`)**:
+- **Lock-Free Observability (`crates/observability/src/`, `crates/user/core/src/trace.rs`)**:
   - Instruction tracing (`trace.rs`, `rax_user_core::trace`) uses a relaxed global
     atomic gate + thread-local 8–16 KiB batch buffers flushed on threshold/drop
     with `[vcpu=N]` / `[tid=N]` prefixes.

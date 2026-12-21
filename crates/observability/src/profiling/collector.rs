@@ -1,6 +1,6 @@
 //! Profiler singleton and thread-local sharded data collection logic.
 
-use crate::host::time::Instant;
+use rax_core::time::Instant;
 use std::cell::{Cell, RefCell};
 use std::collections::HashMap;
 use std::path::PathBuf;

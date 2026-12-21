@@ -86,7 +86,7 @@ The canonical source responsibility map is maintained in [`src/README.md`](../..
 | `crates/user/{darwin,linux,windows}/src/abi/` | Darwin and Linux syscall tables, error numbers and type layouts, Windows architecture identifiers and process layouts |
 | `src/user/` | Loaders, guest address spaces, CPU adapters and Linux, Darwin and Windows personalities |
 | `src/debug/` | interactive debugger protocols |
-| `src/observability/` | trace and profiling implementation |
+| `crates/observability/src/` | trace and profiling implementation |
 | `src/host/` | terminal, console, signals, and host-facing interaction |
 | `src/config/` | public configuration imports, file schema, defaults, detection, validation, and precedence |
 | `src/cli/` | command-line parsing and CLI-to-runtime wiring |
