@@ -60,6 +60,20 @@ class WorkspaceTests(unittest.TestCase):
             "workspace_default_members": members[:-1],
         }
 
+    def test_interpreter_keeps_direct_cpu_support_optional(self):
+        name = "rax-smir-interpreter"
+        core = {"name": "rax-isa-hexagon", "optional": True}
+        package = {"id": name, "name": name, "dependencies": [core]}
+        self.metadata["packages"].append(package)
+        self.metadata["workspace_members"].append(name)
+        self.metadata["workspace_default_members"].append(name)
+
+        self.assertEqual(list(workspace_errors(self.metadata)), [])
+
+        core["optional"] = False
+        package["dependencies"].append({"name": "rax-isa-arm", "optional": True})
+        self.assertEqual(len(list(workspace_errors(self.metadata))), 2)
+
     def test_only_c_api_is_separate(self):
         self.assertEqual(list(workspace_errors(self.metadata)), [])
         self.metadata["workspace_default_members"] = ["rax", "rax-capi"]

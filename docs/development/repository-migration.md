@@ -160,7 +160,7 @@ The bounded checkpoint decoders moved from
 | `cpu/vector.rs` and `cpu/vector_*.rs` | Model `vector/` by operation family. Hart integration stays in `cpu/vector.rs` and tests in `cpu/vector_tests/`. |
 | Other `cpu.rs` code | `cpu/{mod,dispatch,integer,floating_point,vector,tests}.rs` |
 
-The SMIR adapter moved from `src/smir/interpret/mod.rs` to `src/smir/interpret/riscv_vector.rs`.
+The SMIR adapter moved from `src/smir/interpret/mod.rs` to `crates/smir/interpreter/src/interpret/riscv_vector.rs`.
 
 ## Hexagon
 
@@ -271,9 +271,19 @@ matches. The tests, source analysis and operation helpers live in sibling files.
 |---|---|
 | `src/smir/ir/{memory,endian_atomic,packet_memory,shared_ram}.rs` | `crates/smir/src/ir/memory/` |
 | Register files and execution exits in `src/smir/ir/context.rs` | `crates/smir/src/ir/context/` |
+| `src/smir/interpret/` | `crates/smir/interpreter/src/interpret/` except CPU and native comparisons in `src/smir/interpret/tests/` |
+| Interpreter `x87.rs`, `simd.rs`, `hexagon_packets.rs` | `x87/`, `simd/`, `hexagon_packets/` |
+| Interpreter `ops/fp.rs`, `ops/simd.rs` | `ops/fp/`, `ops/simd/` |
 | Execution context and architecture dispatch in `src/smir/ir/context.rs` | `crates/smir/interpreter/src/context/mod.rs` and `hexagon.rs` |
 | `src/smir/ir/aarch64_state.rs` | `crates/smir/src/ir/context/aarch64.rs` |
 | Shared interfaces in `src/smir/lift/mod.rs` | `crates/smir/src/lift/mod.rs` |
+
+The old `misc.rs` and numbered test files under `interpret/tests/` are now
+grouped by operation within the existing scalar, SIMD, EVEX and x87 suites.
+Run `cargo test -p rax-smir-interpreter` for the portable tests and
+`cargo test -p rax --lib smir::interpret::` for CPU and native comparisons.
+The structural check allows only an optional Hexagon CPU dependency in the
+interpreter. The public imports under `rax::smir::interpret` are unchanged.
 
 ## SMIR optimizer
 

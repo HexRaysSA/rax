@@ -63,7 +63,7 @@ The IR interpreter provides a second execution of lifted semantics. It is useful
 Agreement between the architecture interpreter and SMIR interpreter is evidence for the lifter/SMIR semantics. Shared helper code can create correlated failures, so external differential testing remains useful.
 
 The x86 direct engine and SMIR explicitly share x87 data semantics in
-`src/smir/interpret/x87/data.rs`, operating on raw 80-bit register values.
+`crates/smir/interpreter/src/interpret/x87/data.rs`, operating on raw 80-bit register values.
 The direct wrapper supplies its own fault delivery and state-image accesses.
 Their agreement tests check integration and lifting, while hardware/QEMU
 comparisons are needed to test the shared implementation independently.

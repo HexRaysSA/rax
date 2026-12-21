@@ -6,7 +6,7 @@ the source repository.
 
 ## Intel approximation tables (BSD-3-Clause)
 
-`src/smir/interpret/mod.rs` contains coefficients derived from Intel's
+`crates/smir/interpreter/src/interpret/mod.rs` contains coefficients derived from Intel's
 [recip14.c](https://www.intel.com/content/dam/develop/external/us/en/documents/recip14.c)
 and [RECIP28EXP2.c](https://www.intel.com/content/dam/develop/external/us/en/documents/RECIP28EXP2.c).
 

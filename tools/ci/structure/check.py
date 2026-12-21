@@ -92,6 +92,10 @@ def workspace_errors(metadata):
                 if target != "rax-user-core":
                     yield f"{name}: process personalities cannot depend on {target}"
 
+            if name == "rax-smir-interpreter" and target.startswith("rax-isa-"):
+                if target != "rax-isa-hexagon" or not dependency.get("optional"):
+                    yield f"{name}: only the optional Hexagon core may link a direct CPU"
+
             if name == "rax-smir" or name.startswith("rax-model-"):
                 if target.startswith("rax-isa-"):
                     yield f"{name}: depend on the guest model instead of {target}"

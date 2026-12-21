@@ -1,4 +1,4 @@
-//! tests::arm tests
+//! Arm and Thumb interpreter comparisons.
 
 use super::*;
 use crate::smir::interpret::*;
@@ -6,6 +6,46 @@ use crate::smir::ir::FunctionBuilder;
 use crate::smir::ir::flags::{FlagSet, FlagUpdate, MaterializedFlags};
 use crate::smir::ir::memory::{FlatMemory, SmirMemory};
 use crate::smir::ir::types::ShiftOp;
+
+fn execute_lifted_thumb(bytes: &[u8], ctx: &mut SmirContext) -> BlockResult {
+    use rax_smir::ir::types::SourceArch;
+    use rax_smir::lift::thumb::ThumbLifter;
+    use rax_smir::lift::{LiftContext, SmirLifter};
+
+    let mut lifter = ThumbLifter::new();
+    let mut lctx = LiftContext::new(SourceArch::Thumb);
+    let result = lifter.lift_insn(0x1000, bytes, &mut lctx).unwrap();
+    assert_eq!(result.bytes_consumed, bytes.len());
+
+    let mut builder = FunctionBuilder::new(FunctionId(0), 0x1000);
+    builder.set_terminator(Terminator::Trap {
+        kind: TrapKind::Halt,
+    });
+    let mut func = builder.finish();
+    func.blocks[0].ops = result.ops;
+    SmirInterpreter::new().execute_block(ctx, &mut FlatMemory::new(0x1000), &func.blocks[0])
+}
+
+fn lifted_a32_block(raw: u32) -> SmirBlock {
+    use rax_smir::ir::types::SourceArch;
+    use rax_smir::lift::aarch32::Aarch32Lifter;
+    use rax_smir::lift::{LiftContext, SmirLifter};
+
+    let mut lifter = Aarch32Lifter::new();
+    let mut lctx = LiftContext::new(SourceArch::Aarch32);
+    let result = lifter
+        .lift_insn(0x1000, &raw.to_le_bytes(), &mut lctx)
+        .unwrap();
+    assert_eq!(result.bytes_consumed, 4);
+
+    let mut builder = FunctionBuilder::new(FunctionId(0), 0x1000);
+    builder.set_terminator(Terminator::Trap {
+        kind: TrapKind::Halt,
+    });
+    let mut func = builder.finish();
+    func.blocks[0].ops = result.ops;
+    func.blocks.remove(0)
+}
 
 #[test]
 fn interworking_call_targets_use_explicit_pc_and_w32_indirect_masking() {

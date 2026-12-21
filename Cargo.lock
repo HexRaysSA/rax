@@ -775,10 +775,16 @@ dependencies = [
 name = "rax-smir-interpreter"
 version = "0.1.0"
 dependencies = [
+ "rax-core",
+ "rax-devices-hexagon",
  "rax-isa-hexagon",
+ "rax-model-arm",
  "rax-model-ebpf",
  "rax-model-hexagon",
+ "rax-model-riscv",
+ "rax-model-x86_64",
  "rax-smir",
+ "rax-state",
 ]
 
 [[package]]

@@ -14,8 +14,9 @@ contains Rust source, Cargo metadata, README and legal files. Reference manuals,
 guest fixtures, integration suites and examples remain in the repository.
 
 Internal workspace members under `crates/` share the repository's legal files.
-The checker verifies their MIT license, `publish = false`, explicit include
-lists and Cargo package contents.
+The checker verifies `publish = false`, explicit include lists, package contents
+and license expressions. `rax-smir-interpreter` includes Intel approximation
+tables and declares `MIT AND BSD-3-Clause`. Other internal crates declare `MIT`.
 
 C API SDK and debug archives contain both legal files. Archive sealing checks
 their contents before generating checksums. CMake installs them under
@@ -32,7 +33,7 @@ python3 -m unittest discover -s tools/capi -p 'test_*.py' -v
 ```
 
 The package checker compares the Intel notice against
-`src/smir/interpret/mod.rs`, checks root/C API synchronization and validates
+`crates/smir/interpreter/src/interpret/mod.rs`, checks root/C API synchronization and validates
 Cargo's package file lists. Cargo lists package files with host path
 separators; the checker validates them as `/`-separated archive paths (see
 [`cargo-package-list.md`](cargo-package-list.md)). The CI workflow runs these

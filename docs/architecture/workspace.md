@@ -141,10 +141,14 @@ uses guest models directly and builds without the root CLI or a CPU engine.
 
 [`rax-smir-interpreter`](../../crates/smir/interpreter/src/context/) owns
 the execution context and dispatches register accesses by guest architecture.
-The root enables its `guest-hexagon` feature to attach a shared Monitor
+The [interpreter](../../crates/smir/interpreter/src/interpret/) executes
+operations and exposes arithmetic helpers used by direct CPUs and native
+runtime code. Tests requiring a full CPU or native lowerer stay in
+`src/smir/interpret/tests/`. The root enables its `guest-hexagon` feature to attach a shared Monitor
 core to a thread. Without that feature the context builds against guest
-models and `rax-smir` alone. This keeps the CPU dependency out of the IR
-and native lowerers used by the Hexagon CPU itself.
+models, shared state, core services, Hexagon timers and `rax-smir`.
+CI limits direct CPU dependencies in the interpreter to this optional
+Hexagon binding. The IR and lowerers remain independent of CPU crates.
 
 Native emitters and the JIT runtime share [guest layouts](../../crates/smir/src/abi/)
 and the [lowering interface](../../crates/smir/src/lower/). These contracts,

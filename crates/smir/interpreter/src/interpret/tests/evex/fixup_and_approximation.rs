@@ -1,0 +1,391 @@
+use super::*;
+
+#[test]
+fn x86_fixup_imm_exact_semantics_cover_tokens_responses_daz_and_reports() {
+    let dest32 = 0xDEAD_BEEFu64;
+    let positive_two32 = u64::from(2.0f32.to_bits());
+    let expected32 = [
+        dest32,
+        positive_two32,
+        0x7FC0_0000,
+        0xFFC0_0000,
+        0xFF80_0000,
+        0x7F80_0000,
+        0x7F80_0000,
+        0x8000_0000,
+        0x0000_0000,
+        0xBF80_0000,
+        0x3F80_0000,
+        0x3F00_0000,
+        0x42B4_0000,
+        0x3FC9_0FDB,
+        0x7F7F_FFFF,
+        0xFF7F_FFFF,
+    ];
+    for response in 0..16u8 {
+        let result = SmirInterpreter::x86_simd_fixup_imm(
+            dest32,
+            positive_two32,
+            u64::from(response) << 28,
+            X86_SIMD_F32,
+            0x1F80,
+            0,
+        );
+        assert_eq!(
+            result.bits, expected32[response as usize],
+            "FP32 response {response:#x}"
+        );
+        assert_eq!(result.status, 0);
+    }
+
+    let dest64 = 0xDEAD_BEEF_CAFE_BABEu64;
+    let positive_two64 = 2.0f64.to_bits();
+    let expected64 = [
+        dest64,
+        positive_two64,
+        0x7FF8_0000_0000_0000,
+        0xFFF8_0000_0000_0000,
+        0xFFF0_0000_0000_0000,
+        0x7FF0_0000_0000_0000,
+        0x7FF0_0000_0000_0000,
+        0x8000_0000_0000_0000,
+        0x0000_0000_0000_0000,
+        0xBFF0_0000_0000_0000,
+        0x3FF0_0000_0000_0000,
+        0x3FE0_0000_0000_0000,
+        0x4056_8000_0000_0000,
+        0x3FF9_21FB_5444_2D18,
+        0x7FEF_FFFF_FFFF_FFFF,
+        0xFFEF_FFFF_FFFF_FFFF,
+    ];
+    for response in 0..16u8 {
+        let result = SmirInterpreter::x86_simd_fixup_imm(
+            dest64,
+            positive_two64,
+            u64::from(response) << 28,
+            X86_SIMD_F64,
+            0x1F80,
+            0,
+        );
+        assert_eq!(
+            result.bits, expected64[response as usize],
+            "FP64 response {response:#x}"
+        );
+        assert_eq!(result.status, 0);
+    }
+
+    let tokens = [
+        (0x7FC1_2345u64, 0),
+        (0x7F81_2345, 1),
+        (0x8000_0000, 2),
+        (0x3F80_0000, 3),
+        (0xFF80_0000, 4),
+        (0x7F80_0000, 5),
+        (0xC000_0000, 6),
+        (0x4000_0000, 7),
+    ];
+    for (src, token) in tokens {
+        let result = SmirInterpreter::x86_simd_fixup_imm(
+            dest32,
+            src,
+            0xAu64 << (token * 4),
+            X86_SIMD_F32,
+            0x1F80,
+            0xFF,
+        );
+        assert_eq!(result.bits, 0x3F80_0000, "token {token}");
+        assert_eq!(
+            result.status,
+            match token {
+                1 | 4 | 5 | 6 => 1 << 0,
+                2 | 3 => (1 << 0) | (1 << 2),
+                _ => 0,
+            },
+            "token {token} report"
+        );
+    }
+
+    let qnan = SmirInterpreter::x86_simd_fixup_imm(dest32, 0xFFC1_2345, 2, X86_SIMD_F32, 0x1F80, 0);
+    assert_eq!(qnan.bits, 0xFFC1_2345);
+    let snan = SmirInterpreter::x86_simd_fixup_imm(
+        dest32,
+        0xFF81_2345,
+        2u64 << 4,
+        X86_SIMD_F32,
+        0x1F80,
+        0,
+    );
+    assert_eq!(snan.bits, 0xFFC1_2345);
+    assert_eq!(snan.status, 0, "sNaN reporting depends only on imm[4]");
+
+    let negative_subnormal = 0x8000_0001u64;
+    let table = (0xAu64 << 8) | (0x9u64 << 24);
+    assert_eq!(
+        SmirInterpreter::x86_simd_fixup_imm(
+            dest32,
+            negative_subnormal,
+            table,
+            X86_SIMD_F32,
+            0x1F80,
+            0,
+        )
+        .bits,
+        0xBF80_0000,
+    );
+    assert_eq!(
+        SmirInterpreter::x86_simd_fixup_imm(
+            dest32,
+            negative_subnormal,
+            table,
+            X86_SIMD_F32,
+            0x1FC0,
+            0,
+        )
+        .bits,
+        0x3F80_0000,
+        "DAZ maps a negative subnormal to the +zero token",
+    );
+    assert_eq!(
+        SmirInterpreter::x86_simd_fixup_imm(
+            dest32,
+            0x8000_0000,
+            0x6u64 << 8,
+            X86_SIMD_F32,
+            0x1FC0,
+            0,
+        )
+        .bits,
+        0x7F80_0000,
+        "DAZ replacement +0 also controls response-six sign",
+    );
+}
+#[test]
+fn lifted_x86_fixup_imm_preserves_old_dst_masks_upper_lanes_and_masked_reporting() {
+    let run = |encoding: &[u8], mask: u64, initial_mxcsr: u32| {
+        let mut ctx = SmirContext::new_x86_64();
+        let mut memory = FlatMemory::new(0x100);
+        if let ArchRegState::X86_64(x86) = &mut ctx.arch_regs {
+            x86.xmm[1][0] = 0xAAAA_AAAA_DEAD_BEEF;
+            x86.xmm[1][1] = 0xBBBB_BBBB_CCCC_CCCC;
+            x86.xmm[2][0] = 0x1111_1111_0000_0000;
+            x86.xmm[2][1] = 0x2222_2222_3333_3333;
+            x86.xmm[3][0] = 0x0000_0000_0000_0A00;
+            x86.k[1] = mask;
+            x86.mxcsr = initial_mxcsr;
+        }
+        let exit = execute_lifted_x86(encoding, &mut ctx, &mut memory);
+        assert!(matches!(exit, BlockResult::Exit(ExitReason::Halt)));
+        ctx
+    };
+
+    // Active +zero chooses table response +1 and imm[1:0] reports IE+ZE.
+    // Even with MXCSR exception masks cleared, VFIXUPIMM never raises #XM.
+    let active = run(&[0x62, 0xF3, 0x6D, 0x09, 0x55, 0xCB, 0x03], 1, 0);
+    if let ArchRegState::X86_64(x86) = &active.arch_regs {
+        assert_eq!(x86.xmm[1][0], 0x1111_1111_3F80_0000);
+        assert_eq!(x86.xmm[1][1], 0x2222_2222_3333_3333);
+        assert_eq!(x86.mxcsr & 0x3F, (1 << 0) | (1 << 2));
+    }
+
+    let sae = run(&[0x62, 0xF3, 0x6D, 0x19, 0x55, 0xCB, 0x03], 1, 0);
+    if let ArchRegState::X86_64(x86) = &sae.arch_regs {
+        assert_eq!(x86.xmm[1][0], 0x1111_1111_3F80_0000);
+        assert_eq!(x86.mxcsr & 0x3F, 0);
+    }
+
+    let merge = run(&[0x62, 0xF3, 0x6D, 0x09, 0x55, 0xCB, 0x03], 0, 0);
+    if let ArchRegState::X86_64(x86) = &merge.arch_regs {
+        assert_eq!(x86.xmm[1][0], 0x1111_1111_DEAD_BEEF);
+        assert_eq!(x86.mxcsr & 0x3F, 0, "inactive lane does not report");
+    }
+
+    let zero = run(&[0x62, 0xF3, 0x6D, 0x89, 0x55, 0xCB, 0x03], 0, 0);
+    if let ArchRegState::X86_64(x86) = &zero.arch_regs {
+        assert_eq!(x86.xmm[1][0], 0x1111_1111_0000_0000);
+        assert_eq!(x86.mxcsr & 0x3F, 0);
+    }
+
+    // An active response-zero lane consumes and preserves the old low dst.
+    let response_zero = run(&[0x62, 0xF3, 0x6D, 0x09, 0x55, 0xCA, 0x00], 1, 0);
+    if let ArchRegState::X86_64(x86) = &response_zero.arch_regs {
+        assert_eq!(x86.xmm[1][0], 0x1111_1111_DEAD_BEEF);
+    }
+
+    let mut ctx = SmirContext::new_x86_64();
+    let mut memory = FlatMemory::new(0x100);
+    let rax = VReg::Arch(ArchReg::X86(X86Reg::Rax));
+    let k1 = VReg::Arch(ArchReg::X86(X86Reg::K(1)));
+    ctx.write_vreg(rax, 0x100);
+    ctx.write_vreg(k1, 0);
+    assert!(matches!(
+        execute_lifted_x86(
+            &[0x62, 0xF3, 0x6D, 0x09, 0x55, 0x08, 0xFF],
+            &mut ctx,
+            &mut memory,
+        ),
+        BlockResult::Exit(ExitReason::Halt)
+    ));
+    ctx.write_vreg(k1, 1);
+    assert!(matches!(
+        execute_lifted_x86(
+            &[0x62, 0xF3, 0x6D, 0x09, 0x55, 0x08, 0xFF],
+            &mut ctx,
+            &mut memory,
+        ),
+        BlockResult::Exit(ExitReason::MemoryFault { write: false, .. })
+    ));
+}
+#[test]
+fn x86_fp16_approx_exhaustively_satisfies_special_cases_and_error_bound() {
+    let limit = 2.0f64.powi(-11) + 2.0f64.powi(-14);
+    for bits in 0u16..=u16::MAX {
+        let magnitude = bits & 0x7FFF;
+        let fraction = bits & 0x03FF;
+        let input = f64::from(SmirInterpreter::x86_fp16_to_f32(bits));
+
+        let reciprocal = SmirInterpreter::x86_fp16_approx(bits, false);
+        if magnitude & 0x7C00 == 0x7C00 && fraction != 0 {
+            assert_eq!(reciprocal, bits | 0x0200, "VRCP NaN {bits:04X}");
+        } else if magnitude == 0 {
+            assert_eq!(reciprocal, (bits & 0x8000) | 0x7C00);
+        } else if magnitude == 0x7C00 {
+            assert_eq!(reciprocal, bits & 0x8000);
+        } else {
+            let actual = f64::from(SmirInterpreter::x86_fp16_to_f32(reciprocal));
+            let reference = input.recip();
+            if actual.is_infinite() {
+                assert!(input.abs() <= 2.0f64.powi(-16));
+            } else if reciprocal & 0x7C00 == 0 {
+                // The stated relative bound is unrepresentable for some
+                // binary16 subnormal reciprocals. Round-to-nearest instead
+                // supplies the tight binary16 absolute-error bound.
+                assert!(
+                    (actual - reference).abs() <= 2.0f64.powi(-25),
+                    "VRCPH {bits:04X}: subnormal absolute error {:e}",
+                    (actual - reference).abs()
+                );
+            } else {
+                let relative_error = ((actual - reference) / reference).abs();
+                assert!(
+                    relative_error < limit,
+                    "VRCPH {bits:04X}: relative error {relative_error:e}"
+                );
+            }
+        }
+
+        let rsqrt = SmirInterpreter::x86_fp16_approx(bits, true);
+        if magnitude & 0x7C00 == 0x7C00 && fraction != 0 {
+            assert_eq!(rsqrt, bits | 0x0200, "VRSQRT NaN {bits:04X}");
+        } else if bits & 0x8000 != 0 && magnitude != 0 {
+            assert_eq!(rsqrt, 0xFE00, "VRSQRT negative {bits:04X}");
+        } else if magnitude == 0 {
+            assert_eq!(rsqrt, (bits & 0x8000) | 0x7C00);
+        } else if magnitude == 0x7C00 {
+            assert_eq!(rsqrt, 0);
+        } else {
+            let actual = f64::from(SmirInterpreter::x86_fp16_to_f32(rsqrt));
+            let reference = input.sqrt().recip();
+            let relative_error = ((actual - reference) / reference).abs();
+            assert!(
+                relative_error < limit,
+                "VRSQRTH {bits:04X}: relative error {relative_error:e}"
+            );
+            if magnitude < 0x0400 {
+                assert_ne!(rsqrt & 0x7C00, 0, "denormal input returned denormal");
+            }
+        }
+    }
+
+    for exponent in -14..=15 {
+        let input = 2.0f32.powi(exponent);
+        let bits = SmirInterpreter::x86_f32_to_fp16(input, 0);
+        let expected = SmirInterpreter::x86_f32_to_fp16(input.recip(), 0);
+        assert_eq!(SmirInterpreter::x86_fp16_approx(bits, false), expected);
+        if exponent % 2 == 0 {
+            let expected_rsqrt = SmirInterpreter::x86_f32_to_fp16(2.0f32.powi(-exponent / 2), 0);
+            assert_eq!(SmirInterpreter::x86_fp16_approx(bits, true), expected_rsqrt);
+        }
+    }
+}
+#[test]
+fn lifted_x86_fp16_approx_preserves_masks_scalar_merge_mxcsr_and_fault_suppression() {
+    let mut ctx = SmirContext::new_x86_64();
+    let mut memory = FlatMemory::new(0x100);
+    if let ArchRegState::X86_64(x86) = &mut ctx.arch_regs {
+        x86.xmm[1] = [0xAAAA_AAAA_DEAD_BEEF; 16];
+        x86.xmm[2] = [
+            0x0123_4567_89AB_CDEF,
+            0x0FED_CBA9_8765_4321,
+            0,
+            0,
+            0,
+            0,
+            0,
+            0,
+            0,
+            0,
+            0,
+            0,
+            0,
+            0,
+            0,
+            0,
+        ];
+        x86.xmm[3][0] = 0x4400;
+        x86.mxcsr = 0xA5A5;
+    }
+    execute_lifted_x86(&[0x62, 0xF6, 0x6D, 0x08, 0x4F, 0xCB], &mut ctx, &mut memory);
+    if let ArchRegState::X86_64(x86) = &ctx.arch_regs {
+        assert_eq!(x86.xmm[1][0], 0x0123_4567_89AB_3800);
+        assert_eq!(x86.xmm[1][1], 0x0FED_CBA9_8765_4321);
+        assert!(x86.xmm[1][2..].iter().all(|word| *word == 0));
+        assert_eq!(x86.mxcsr, 0xA5A5);
+    }
+
+    if let ArchRegState::X86_64(x86) = &mut ctx.arch_regs {
+        x86.xmm[1] = [0xDEAD_BEEF_CAFE_BABE; 16];
+        for lane in 0..8 {
+            SmirInterpreter::set_lane(
+                &mut x86.xmm[3],
+                lane,
+                16,
+                u64::from(0x3C00u16 + u16::from(lane)),
+            );
+        }
+        x86.k[2] = 0x55;
+        x86.mxcsr = 0x5A5A;
+    }
+    execute_lifted_x86(&[0x62, 0xF6, 0x7D, 0x0A, 0x4C, 0xCB], &mut ctx, &mut memory);
+    if let ArchRegState::X86_64(x86) = &ctx.arch_regs {
+        for lane in 0..8 {
+            let actual = SmirInterpreter::get_lane(&x86.xmm[1], lane, 16) as u16;
+            if lane % 2 == 0 {
+                assert_eq!(
+                    actual,
+                    SmirInterpreter::x86_fp16_approx(0x3C00 + u16::from(lane), false)
+                );
+            } else {
+                assert_eq!(
+                    actual,
+                    SmirInterpreter::get_lane(&[0xDEAD_BEEF_CAFE_BABE; 16], lane, 16) as u16
+                );
+            }
+        }
+        assert!(x86.xmm[1][2..].iter().all(|word| *word == 0));
+        assert_eq!(x86.mxcsr, 0x5A5A);
+    }
+
+    let rax = VReg::Arch(ArchReg::X86(X86Reg::Rax));
+    let k1 = VReg::Arch(ArchReg::X86(X86Reg::K(1)));
+    ctx.write_vreg(rax, 0x100);
+    ctx.write_vreg(k1, 0);
+    assert!(matches!(
+        execute_lifted_x86(&[0x62, 0xF6, 0x6D, 0x09, 0x4D, 0x08], &mut ctx, &mut memory),
+        BlockResult::Exit(ExitReason::Halt)
+    ));
+    ctx.write_vreg(k1, 1);
+    assert!(matches!(
+        execute_lifted_x86(&[0x62, 0xF6, 0x6D, 0x09, 0x4D, 0x08], &mut ctx, &mut memory),
+        BlockResult::Exit(ExitReason::MemoryFault { write: false, .. })
+    ));
+}

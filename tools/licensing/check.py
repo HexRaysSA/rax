@@ -44,12 +44,14 @@ def check_notices(root):
     for name in LEGAL_FILES:
         if (root / name).read_bytes() != (root / 'capi' / name).read_bytes():
             raise ValueError(f'capi/{name} differs from root {name}')
-    source = (root / 'src/smir/interpret/mod.rs').read_text()
+    table_path = 'crates/smir/interpreter/src/interpret/mod.rs'
+    source = (root / table_path).read_text()
     start = source.index('// Copyright (c) 2015, Intel Corporation')
     end = source.index('\nconst X86_EXP2_23_COEFFICIENTS', start)
     notice = '\n'.join(line.removeprefix('//').removeprefix(' ')
                        for line in source[start:end].splitlines())
-    if notice not in (root / 'THIRD_PARTY_NOTICES.md').read_text():
+    notices = (root / 'THIRD_PARTY_NOTICES.md').read_text()
+    if table_path not in notices or notice not in notices:
         raise ValueError('Intel notice differs from the source notice')
     for package, relative, license_id in (
         ('rax', '.', 'MIT AND BSD-3-Clause'), ('rax-capi', 'capi', 'MIT')
@@ -69,8 +71,9 @@ def internal_packages(root):
         package = tomllib.loads(manifest.read_text())['package']
         if package.get('publish') is not False:
             raise ValueError(f'{manifest}: internal crates must disable publishing')
-        if package.get('license') != 'MIT' or not package.get('include'):
-            raise ValueError(f'{manifest}: expected MIT license and explicit include list')
+        license_id = 'MIT AND BSD-3-Clause' if member == 'crates/smir/interpreter' else 'MIT'
+        if package.get('license') != license_id or not package.get('include'):
+            raise ValueError(f'{manifest}: expected {license_id} license and explicit include list')
         yield package['name']
 
 

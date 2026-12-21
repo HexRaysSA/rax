@@ -678,6 +678,13 @@ dependencies = [
 ]
 
 [[package]]
+name = "rax-devices-hexagon"
+version = "0.1.0"
+dependencies = [
+ "serde",
+]
+
+[[package]]
 name = "rax-ebpf-formal"
 version = "0.1.0"
 dependencies = [
@@ -685,14 +692,8 @@ dependencies = [
  "rand_chacha",
  "rax",
  "rax-isa-ebpf",
+ "rax-smir-interpreter",
  "solana-sbpf",
-]
-
-[[package]]
-name = "rax-devices-hexagon"
-version = "0.1.0"
-dependencies = [
- "serde",
 ]
 
 [[package]]
@@ -828,10 +829,16 @@ dependencies = [
 name = "rax-smir-interpreter"
 version = "0.1.0"
 dependencies = [
+ "rax-core",
+ "rax-devices-hexagon",
  "rax-isa-hexagon",
+ "rax-model-arm",
  "rax-model-ebpf",
  "rax-model-hexagon",
+ "rax-model-riscv",
+ "rax-model-x86_64",
  "rax-smir",
+ "rax-state",
 ]
 
 [[package]]

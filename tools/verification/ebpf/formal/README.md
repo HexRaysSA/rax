@@ -24,6 +24,12 @@ and has its own lockfile. The SBPF proofs compile the pinned Anza
 `solana-sbpf` source, which `run.py` verifies and extracts with
 `tools/verification/ebpf/reference/run.py`'s `extract`.
 
+The generated stubs name the crates that define their targets. Keep the
+`rax-isa-ebpf` arithmetic paths and `rax-smir-interpreter` dispatch paths in
+`gen_proofs.py` aligned with those dependencies in `Cargo.toml`. Verify both
+opcode tables with `python3 -B tools/verification/ebpf/formal/gen_proofs.py --check`
+from the repository root.
+
 | File | Role |
 |---|---|
 | `gen_registry.py` -> `src/registry.rs` | RFC 9669 Appendix A (Table 18), parsed from `docs/specifications/ebpf/rfc9669.txt` (checksum verified); the admission specification |

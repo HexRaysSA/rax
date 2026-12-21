@@ -73,8 +73,8 @@ Do not infer “all AVX-512” or “all APX” from a family label. The generat
 
 The x87 direct wrapper owns availability checks, guest-memory faults,
 environment/state images, and RFLAGS updates. Shared data semantics live in
-`src/smir/interpret/x87/data.rs`; transcendental approximations live in
-`src/smir/interpret/x87/transcendental.rs`. Raw 80-bit storage does not make
+`crates/smir/interpreter/src/interpret/x87/data.rs`; transcendental approximations live in
+`crates/smir/interpreter/src/interpret/x87/transcendental.rs`. Raw 80-bit storage does not make
 every transcendental result identical to every hardware implementation,
 and direct-vs-SMIR agreement is not an independent oracle for their shared code.
 

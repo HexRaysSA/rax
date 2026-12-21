@@ -1,0 +1,21 @@
+use super::*;
+use rax_smir::ir::FunctionBuilder;
+use rax_smir::ir::flags::MaterializedFlags;
+use rax_smir::ir::memory::FlatMemory;
+
+mod binary;
+mod binary_priority;
+mod classification_and_fma;
+mod compression_and_shifts;
+mod conflicts_and_half_precision;
+mod fixup_and_approximation;
+mod four_operand_products;
+mod fp_compare;
+mod gather_and_shifts;
+mod mask_and_lane_transfers;
+mod masked_moves_and_logic;
+mod permute_and_count;
+mod precision_conversion;
+mod saturating_convert;
+mod scatter_and_integer_masks;
+mod sqrt;

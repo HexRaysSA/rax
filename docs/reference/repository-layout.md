@@ -62,7 +62,8 @@ The canonical source responsibility map is maintained in [`src/README.md`](../..
 | `crates/smir/src/lower/cross/hexagon/` | Native Hexagon packets on AArch64 and x86-64 |
 | `crates/smir/src/runtime/executable_memory/` | Executable mappings, cache maintenance and slab allocation |
 | `crates/smir/interpreter/src/context/` | Execution state, Hexagon threads and guest register dispatch |
-| `src/smir/` | Interpretation, host emitters and JIT runtime |
+| `crates/smir/interpreter/src/interpret/` | SMIR interpreter and arithmetic helpers |
+| `src/smir/` | Cross-component tests, host emitters and JIT runtime |
 | `src/oracle/` | static ISA decode/lift oracle output |
 | `crates/user/core/` | ELF, Mach-O and PE parsing, mapped file and byte sources, descriptor readiness, scheduling, worker tracking, clocks, consoles, entropy and instruction tracing |
 | `crates/user/{darwin,linux,windows}/src/abi/` | Darwin and Linux syscall tables, error numbers and type layouts, Windows architecture identifiers and process layouts |

@@ -150,6 +150,10 @@ fn smir_memory_and_lifting_preserve_type_identity() {
 
     same_type::<memory::FlatMemory, rax_smir::ir::memory::FlatMemory>();
     same_type::<dyn memory::SmirMemory, dyn rax_smir::ir::memory::SmirMemory>();
+    same_type::<
+        rax::smir::interpret::SmirInterpreter,
+        rax_smir_interpreter::interpret::SmirInterpreter,
+    >();
     same_type::<context::SmirContext, rax_smir_interpreter::context::SmirContext>();
     same_type::<context::ArchRegState, rax_smir_interpreter::context::ArchRegState>();
     same_type::<context::HexagonRegState, rax_smir_interpreter::context::HexagonRegState>();

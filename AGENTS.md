@@ -272,7 +272,8 @@ and callers before changing an interface.
 | `crates/smir/interpreter/src/context/` | SMIR execution context, Hexagon thread state and register dispatch |
 | `src/smir/ir/` | Compatibility exports and cross-component IR tests |
 | `src/smir/lift/` | Compatibility exports and tests spanning lifting and execution |
-| `src/smir/interpret/` | Canonical SMIR interpretation |
+| `crates/smir/interpreter/src/interpret/` | Canonical SMIR interpretation |
+| `src/smir/interpret/tests/` | CPU and native comparisons for Arm and memory alignment |
 | `crates/smir/src/optimize/` | SMIR optimization passes and register liveness |
 | `src/smir/optimize/` | Compatibility exports and tests spanning lifting, optimization and execution |
 | `crates/smir/src/abi/` | Guest register layouts, helper arguments and fast TLB entries |
@@ -417,7 +418,7 @@ For a new operation:
 3. Define sources, destinations, widths, flag reads/writes, side effects, trap
    behavior, and whether it is safe for JIT admission.
 4. Implement canonical interpretation in the matching
-   `src/smir/interpret/ops/` category.
+   `crates/smir/interpreter/src/interpret/ops/` category.
 5. Update lifters.
 6. Update optimizer handling conservatively.
 7. Implement each applicable lowerer or return a deliberate unsupported result.
@@ -678,7 +679,7 @@ Representative current trees:
 - `crates/smir/src/lift/x86_64/scalar/`
 - `crates/smir/src/lift/x86_64/simd/{sse,evex,vector}/` plus
   `crates/smir/src/lift/x86_64/simd/vex.rs`
-- `src/smir/interpret/ops/`
+- `crates/smir/interpreter/src/interpret/ops/`
 - `src/smir/lower/x86_64/ops/`
 - `src/smir/lower/aarch64/`
 - `src/isa/arm/aarch64/cpu/{simd,sve,math}/`
