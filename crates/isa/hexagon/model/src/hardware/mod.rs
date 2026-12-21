@@ -53,7 +53,7 @@ pub struct Hardware {
     #[serde(skip)]
     pub hvx: hvx::Bank,
     #[serde(skip)]
-    pub devices: Option<Box<rax_devices::soc::hexagon::Subsystem>>,
+    pub devices: Option<Box<rax_devices_hexagon::subsystem::Subsystem>>,
     pub system: SystemFile,
     pub guest: [u32; 4],
     pub icache: icache::Array,
@@ -110,8 +110,8 @@ impl Hardware {
     pub fn config_word(&self, address: u64) -> Option<u32> {
         let offset = address.checked_sub(u64::from(self.get(27)) << 16)?;
         Some(match offset {
-            0x08 if self.devices.is_some() => (rax_devices::soc::hexagon::BASE >> 16) as u32,
-            0x28 if self.devices.is_some() => (rax_devices::soc::hexagon::FAST >> 16) as u32,
+            0x08 if self.devices.is_some() => (rax_devices_hexagon::subsystem::BASE >> 16) as u32,
+            0x28 if self.devices.is_some() => (rax_devices_hexagon::subsystem::FAST >> 16) as u32,
             0x2c => tlb::COUNT,          // JTLB entries
             0x30 if self.has_hvx() => 1, // coprocessor present
             0x34 if self.has_hvx() => hvx::CONTEXTS as u32,

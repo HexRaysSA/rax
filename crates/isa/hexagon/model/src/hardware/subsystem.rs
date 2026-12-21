@@ -4,7 +4,7 @@
 use super::{Hardware, IPEND, MODECTL, ThreadState};
 use crate::memory_access::Target;
 use rax_core::error::MemoryAccessKind;
-use rax_devices::soc::hexagon::{self, Signal};
+use rax_devices_hexagon::subsystem::{self, Signal};
 
 const TIMER_LO: u8 = 56;
 const TIMER_HI: u8 = 57;
@@ -16,7 +16,7 @@ impl Hardware {
     }
 
     pub fn device_word(&self, physical: u64) -> bool {
-        self.devices.is_some() && hexagon::contains(physical)
+        self.devices.is_some() && subsystem::contains(physical)
     }
 
     /// Check the *translated* device, including aliases in RAM-like TLB
@@ -35,7 +35,7 @@ impl Hardware {
         let Some(devices) = self.devices.as_deref() else {
             return Ok(len);
         };
-        let available = hexagon::extent(physical, len);
+        let available = subsystem::extent(physical, len);
         if available != 0 {
             return Ok(available);
         }

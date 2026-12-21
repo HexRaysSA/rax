@@ -633,6 +633,7 @@ version = "0.1.0"
 dependencies = [
  "libc",
  "rax-core",
+ "rax-devices-hexagon",
  "rax-memory",
  "serde",
  "sha2",
@@ -649,6 +650,13 @@ dependencies = [
  "rax",
  "rax-isa-ebpf",
  "solana-sbpf",
+]
+
+[[package]]
+name = "rax-devices-hexagon"
+version = "0.1.0"
+dependencies = [
+ "serde",
 ]
 
 [[package]]
@@ -734,7 +742,7 @@ name = "rax-model-hexagon"
 version = "0.1.0"
 dependencies = [
  "rax-core",
- "rax-devices",
+ "rax-devices-hexagon",
  "rax-state",
  "serde",
  "vm-memory",

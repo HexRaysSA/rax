@@ -10,7 +10,7 @@ include = ["/src/**/*.rs", "/Cargo.toml"]
 
 [dependencies]
 rax-core.workspace = true
-rax-devices.workspace = true
+rax-devices-hexagon.workspace = true
 rax-state.workspace = true
 serde.workspace = true
 vm-memory.workspace = true

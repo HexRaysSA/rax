@@ -2,7 +2,7 @@
 //! one 100 MHz thread cycle per retired packet and skips disabled work
 //! while waiting. The clockevent source has its own phase across vmsettime.
 use super::Hvm;
-use rax_devices::timer::comet_timer::{CometTimer, IRQ};
+use rax_devices_hexagon::comet_timer::{CometTimer, IRQ};
 use serde::{Deserialize, Serialize};
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]

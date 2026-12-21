@@ -11,7 +11,7 @@ routes and callbacks. The root package preserves `rax::devices` imports.
 | `interconnect/` | I/O buses, DMA, PCI, VirtIO and shared addresses |
 | `interrupt/` | PIC, local APIC, I/O APIC and PL190 |
 | `peripheral/` | UARTs, audio, Ethernet, firmware configuration, keyboard, USB and display |
-| `soc/` | Board controllers, Hexagon subsystem and system control ports |
+| `soc/` | Board controllers and system control ports |
 | `storage/` | Block images, AHCI, floppy, IDE, NVMe and OneNAND |
 | `support/` | Checkpoint codecs, cryptography and asynchronous I/O |
 | `timer/` | Counters, interval timers and real-time clocks |
@@ -121,6 +121,12 @@ Selected Arm machine work includes platform-specific interrupt, timer, GPIO, sto
 These devices belong to that machine’s research path. They are not implied by `--arch armv7a`, `cortex_m`, or `cortex_r` generally.
 
 ## RISC-V and Hexagon bare-metal devices
+
+The [Hexagon device crate](../../crates/devices/hexagon/src/lib.rs) contains
+the Comet timer, the L2 interrupt controller and QTimer subsystem, and the UART
+and debug MMIO addresses. The device library re-exports these modules for
+machine wiring. Run `cargo test --locked -p rax-devices-hexagon` for the
+standalone models.
 
 The bare-metal machines intentionally provide a small platform:
 

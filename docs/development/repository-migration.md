@@ -148,6 +148,12 @@ The SMIR adapter moved from `src/smir/interpret/mod.rs` to `src/smir/interpret/r
 
 ## Hexagon
 
+The Comet timer moved from `crates/devices/src/timer/comet_timer.rs` to
+`crates/devices/hexagon/src/comet_timer.rs`. The former `soc/hexagon/` modules
+now live under `crates/devices/hexagon/src/subsystem/`. The UART and debug
+MMIO constants moved from `interconnect/map.rs` to the new crate root.
+The original device imports remain available.
+
 The following paths were relative to `src/isa/hexagon/`. Model paths are
 relative to `crates/isa/hexagon/model/src/`.
 

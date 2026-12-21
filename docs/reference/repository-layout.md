@@ -48,6 +48,7 @@ The canonical source responsibility map is maintained in [`src/README.md`](../..
 | `src/machine/` | platform selection, loaders, boot state, address maps, and device wiring |
 | `src/backend/` | execution mechanisms and their `VCpu` adapters |
 | `crates/devices/src/` | device models and I/O buses |
+| `crates/devices/hexagon/src/` | Hexagon Comet timer, interrupt and timer subsystem, board addresses |
 | `src/vm/` | architecture-neutral runtime, memory, snapshots, timing, and vCPU contracts |
 | `crates/smir/src/ir/` | SMIR functions, blocks, operations, register files, memory interfaces, instruction boundaries and x86 replay metadata |
 | `crates/smir/src/lift/` | Shared interfaces, builder state and lifters for all five guest families |

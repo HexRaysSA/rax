@@ -44,12 +44,40 @@ def renames(base):
     return {new: old for old, new in zip(fields[1::3], fields[2::3], strict=True)}
 
 
+def device_dependency_paths(packages):
+    """Find a path to the full device library even through optional edges."""
+    graph = {
+        package["name"]: [dep["name"] for dep in package["dependencies"]]
+        for package in packages
+    }
+
+    for root in graph:
+        if root != "rax-smir" and not root.startswith("rax-model-"):
+            continue
+
+        pending = [(root,)]
+        visited = {root}
+        while pending:
+            path = pending.pop()
+            if path[-1] == "rax-devices":
+                yield " -> ".join(path)
+                break
+
+            for target in graph.get(path[-1], ()):
+                if target not in visited:
+                    visited.add(target)
+                    pending.append((*path, target))
+
+
 def workspace_errors(metadata):
     names = {package["id"]: package["name"] for package in metadata["packages"]}
     defaults = {names[key] for key in metadata["workspace_default_members"]}
     expected = {names[key] for key in metadata["workspace_members"]} - {"rax-capi"}
     for name in sorted(defaults ^ expected):
         yield f"{name}: incorrect default workspace membership"
+
+    for path in device_dependency_paths(metadata["packages"]):
+        yield f"Unexpected dependency on the general device library: {path}"
 
     for package in metadata["packages"]:
         name = package["name"]

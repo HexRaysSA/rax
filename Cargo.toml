@@ -5,6 +5,7 @@ members = [
     "crates/contracts",
     "crates/core",
     "crates/devices",
+    "crates/devices/hexagon",
     "crates/isa/arm",
     "crates/isa/arm/model",
     "crates/isa/ebpf",
@@ -28,6 +29,7 @@ default-members = [
     "crates/contracts",
     "crates/core",
     "crates/devices",
+    "crates/devices/hexagon",
     "crates/isa/arm",
     "crates/isa/arm/model",
     "crates/isa/ebpf",
@@ -63,6 +65,7 @@ repository = "https://github.com/HexRaysSA/rax"
 rax-contracts = { path = "crates/contracts", default-features = false }
 rax-core = { path = "crates/core", default-features = false }
 rax-devices = { path = "crates/devices", default-features = false }
+rax-devices-hexagon = { path = "crates/devices/hexagon", default-features = false }
 rax-isa-arm = { path = "crates/isa/arm", default-features = false }
 rax-isa-ebpf = { path = "crates/isa/ebpf", default-features = false }
 rax-isa-hexagon = { path = "crates/isa/hexagon", default-features = false }

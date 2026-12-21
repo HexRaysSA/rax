@@ -2,10 +2,10 @@
 
 use super::decode::{AddrMode, DecodedInsn, MemWidth, PredCond};
 use rax_core::error::MemoryAccessKind;
-use rax_devices::timer::comet_timer::CometTimer;
+use rax_devices_hexagon::comet_timer::CometTimer;
 
 pub const SERIAL_MMIO_BASE: u64 = 0xf000_0000;
-pub const DEBUG_MMIO_BASE: u64 = rax_devices::interconnect::map::HEXAGON_DEBUG_MMIO_BASE;
+pub const DEBUG_MMIO_BASE: u64 = rax_devices_hexagon::HEXAGON_DEBUG_MMIO_BASE;
 
 /// ICINVA checks execute permission without loading the target bytes.
 /// V69 PRM pp.129,326,358. HVM calls the user access denial 0x14.

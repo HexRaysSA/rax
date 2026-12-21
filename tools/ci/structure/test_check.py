@@ -73,6 +73,18 @@ class WorkspaceTests(unittest.TestCase):
             ]
         self.assertEqual(len(list(workspace_errors(self.metadata))), 4)
 
+    def test_smir_and_models_exclude_transitive_device_library_dependencies(self):
+        _, smir, arm, _ = self.metadata["packages"]
+        smir["dependencies"].append({"name": "rax-model-arm"})
+        arm["dependencies"].append({"name": "rax-devices-hexagon"})
+        self.assertEqual(list(workspace_errors(self.metadata)), [])
+
+        arm["dependencies"].append({"name": "rax-devices", "optional": True})
+        errors = list(workspace_errors(self.metadata))
+        self.assertEqual(len(errors), 2)
+        self.assertIn("rax-smir -> rax-model-arm -> rax-devices", errors[0])
+        self.assertIn("rax-model-arm -> rax-devices", errors[1])
+
     def test_personalities_can_share_core_but_cannot_import_each_other(self):
         packages = self.metadata["packages"]
         for name in ("rax-user-core", "rax-user-linux", "rax-user-darwin"):

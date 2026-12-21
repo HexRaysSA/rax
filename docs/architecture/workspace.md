@@ -59,7 +59,12 @@ provides the `VCpu` adapter.
 
 The [Hexagon model](../../crates/isa/hexagon/model/src/lib.rs) supplies packet
 rules, instruction decoding, floating point, HVX helpers, clocks and the
-Monitor and HVM state used by both execution paths. The [direct instruction handlers](../../crates/isa/hexagon/src/semantics/)
+Monitor and HVM state used by both execution paths. The model depends on the
+[Hexagon timers and interrupt controller](../../crates/devices/hexagon/src/lib.rs)
+directly. CI checks the SMIR and guest model dependency graphs for paths to
+the general device library, including optional dependencies.
+
+The [direct instruction handlers](../../crates/isa/hexagon/src/semantics/)
 in `rax-isa-hexagon` depend on the model, register state and shared guest
 configuration. The root CPU adds the
 `HexagonCore::vcpu` constructor around the shared Monitor state. SMIR still
@@ -110,18 +115,18 @@ without JIT execution. Each emitter takes its field offsets from the
 
 The root `smir-jit` feature enables `rax-smir/jit` for executable memory.
 SMIR owns the mapping lifetime and cache maintenance. The root `ExecMem`
-wrapper handles guest entry points except for Hexagon. The [packet lowerer](../../crates/smir/src/lower/cross/hexagon/)
+wrapper delegates RISC-V calls to the [SMIR runtime](../../crates/smir/src/runtime/riscv.rs).
+The [packet lowerer](../../crates/smir/src/lower/cross/hexagon/)
 keeps its private frame layout and calling convention together.
 
 [User-mode core](../../crates/user/core/src/lib.rs) parses executable images and
-supplies mapping sources, host services, descriptor readiness and scheduling to the process
-personalities. It defines the guest ISA and filesystem errors shared by the
-three ABI crates. Each crate translates those shared types into guest conventions
+supplies mapping sources, host services, descriptor readiness and scheduling
+to the process personalities. It defines the guest ISA and filesystem errors
+shared by the three ABI crates. Each crate translates those shared types into guest conventions
 without depending on another personality. CI rejects dependencies between
 personalities and dependencies from the shared core to a personality, including
-optional ones. The root package still owns process
-loading and guest mappings. Linux and Darwin check the same worker
-counter before a host fork.
+optional ones. The root package still owns process loading and guest mappings.
+Linux and Darwin check the same worker counter before a host fork.
 
 The following boundaries guide extraction. See the [source map](../../src/README.md)
 for current locations and the [migration record](../development/repository-migration.md)
