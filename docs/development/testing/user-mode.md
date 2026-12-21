@@ -88,7 +88,7 @@ overlapping
 
 ### x86-64 user-mode contract
 
-`src/isa/x86_64/user_mode_tests.rs` (28 tests; the JIT-invalidation test is
+`crates/isa/x86_64/src/user_mode_tests.rs` (28 tests; the JIT-invalidation test is
 discriminating on x86-64 hosts; the XSAVE-image tests compare with the
 `XSAVE`/`XRSTOR` instructions, which also keep x87 tags across `FXRSTOR`/`XRSTOR`)
 
@@ -179,7 +179,7 @@ compat_sock_fprog`, the 32-bit `struct seccomp_data`), tracing (a 32-bit tracer'
 forms, the i386 register sets, the x86-64 view's selectors), and rejection of
 unconverted calls;
 `crates/user/linux/src/abi/compat/tests.rs`: 32-bit layout and overflow checks;
-`src/isa/x86_64/user_gdt_tests.rs`: GDT selector/TLS behavior; `user_linux`
+`crates/isa/x86_64/src/user_gdt/tests.rs`: GDT selector/TLS behavior; `user_linux`
 `abi_tables`: numbering against `unistd_32.h`. `user_linux` `fixtures` runs an i386
 subset of the fixture programs, and the i386-only `sigframes`, `futex32`, `ipc32`,
 `mq32`, `aio32`, `select32`, `seccomp32`, and `ptrace32` (`cases-i386.txt`),

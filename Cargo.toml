@@ -408,9 +408,9 @@ path = "tests/suites/coverage/x86_64/unimplemented_source_inventory.rs"
 default = ["kvm", "smir-jit"]
 kvm = ["kvm-bindings", "kvm-ioctls", "zerocopy", "rax-core/kvm", "rax-devices/kvm"]
 hvf = ["rax-core/hvf"]
-trace = ["rax-observability/trace"]
-debug = ["rax-contracts/debug", "rax-isa-hexagon/debug", "rax-memory/debug"]
-profiling = ["rax-observability/profiling"]
+trace = ["rax-isa-x86_64/trace", "rax-observability/trace"]
+debug = ["rax-contracts/debug", "rax-isa-hexagon/debug", "rax-isa-x86_64/debug", "rax-memory/debug"]
+profiling = ["rax-isa-x86_64/profiling", "rax-observability/profiling"]
 x86_64-suite = []
 x86-suite = ["x86_64-suite"]
 # SMIR native hot-block JIT tier (x86-64 and AArch64 hosts). ON by default: it is
@@ -427,6 +427,7 @@ smir-jit = [
     "rax-isa-arm/smir-jit",
     "rax-isa-hexagon/smir-jit",
     "rax-isa-riscv/smir-jit",
+    "rax-isa-x86_64/smir-jit",
     "rax-smir/jit",
     "rax-smir-interpreter/jit",
     "rax-smir-x86_64/smir-jit",

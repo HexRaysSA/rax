@@ -250,6 +250,13 @@ pub fn total_instructions() -> u64 {
 /// Record the end of an instruction execution (lock-free thread-local shard).
 #[inline]
 pub fn end_instruction(key: OpcodeKey, start: Instant) {
+    // Even a discarded sample would update floating-point statistics and
+    // could set the host's inexact flag during instruction verification.
+    if !is_enabled() {
+        memory::reset();
+        return;
+    }
+
     let elapsed = start.elapsed().as_nanos() as u64;
 
     // Get memory stats (resets thread-local counters)
@@ -309,4 +316,26 @@ where
     F: FnOnce(&Profiler) -> R,
 {
     PROFILER.get().and_then(|p| p.lock().ok().map(|p| f(&p)))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::profiling::build_simple_opcode_key;
+
+    #[test]
+    fn disabled_profiler_discards_samples_and_resets_memory_counters() {
+        assert!(!is_enabled());
+        let before = total_instructions();
+
+        memory::record_read(8);
+        memory::record_write(4);
+        end_instruction(build_simple_opcode_key(0x90), Instant::now());
+
+        let stats = memory::take_stats();
+        assert_eq!(stats.reads, 0);
+        assert_eq!(stats.writes, 0);
+        assert_eq!(total_instructions(), before);
+        PROFILE_SHARD.with(|shard| assert!(shard.borrow().entries.is_empty()));
+    }
 }

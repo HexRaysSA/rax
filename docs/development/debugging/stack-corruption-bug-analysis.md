@@ -239,16 +239,16 @@ A bug in any memory write instruction could cause writes to go to wrong addresse
 
 ### 6.2 Code Review Areas
 
-1. **`decode_modrm_addr` in `src/isa/x86_64/decode/mod.rs`**:
+1. **`decode_modrm_addr` in `crates/isa/x86_64/src/decode/address.rs`**:
    - Verify RIP-relative address calculation when segment override is present
    - Check order of operations: RIP-relative first, then segment base
 
 2. **Stack manipulation instructions**:
-   - `src/isa/x86_64/execute/data/stack.rs` - PUSH and POP implementations
-   - `src/isa/x86_64/execute/control/call.rs` - CALL and RET implementations
+   - `crates/isa/x86_64/src/execute/data/stack.rs` - PUSH and POP implementations
+   - `crates/isa/x86_64/src/execute/control/call.rs` - CALL and RET implementations
 
 3. **Memory write path**:
-   - `src/isa/x86_64/memory.rs` - All write_* functions
+   - `crates/isa/x86_64/src/memory/mod.rs` - All write_* functions
    - Verify address translation is correct
 
 ### 6.3 Test Case Development
@@ -271,10 +271,10 @@ Debug instrumentation was added to these files (should be cleaned up):
 
 | File | Debug Added |
 |------|-------------|
-| `src/isa/x86_64/cpu/mod.rs` | vpanic/stack_chk_fail detection, RIP history |
-| `src/isa/x86_64/decode/mod.rs` | GS prefix tracing (cleaned) |
-| `src/isa/x86_64/execute/system/msr.rs` | WRMSR GS_BASE tracing (cleaned) |
-| `src/isa/x86_64/execute/system/timing.rs` | RDTSC tracing (cleaned) |
+| `crates/isa/x86_64/src/cpu/mod.rs` | vpanic/stack_chk_fail detection, RIP history |
+| `crates/isa/x86_64/src/decode/address.rs` | GS prefix tracing (cleaned) |
+| `crates/isa/x86_64/src/execute/system/msr.rs` | WRMSR GS_BASE tracing (cleaned) |
+| `crates/isa/x86_64/src/execute/system/timing.rs` | RDTSC tracing (cleaned) |
 
 ---
 

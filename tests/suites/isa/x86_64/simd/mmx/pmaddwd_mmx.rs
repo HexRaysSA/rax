@@ -12,7 +12,7 @@
 //! Known-answer value tests via MOVQ memory round-trip.
 //!
 //! KNOWN BUG (tests #[ignore]d below): the emulator's `pmaddwd` handler
-//! (`src/isa/x86_64/execute/simd/sse.rs`) only implements the SSE2 form
+//! (`crates/isa/x86_64/src/execute/simd/sse.rs`) only implements the SSE2 form
 //! `66 0F F5 /r` and explicitly errors with "PMADDWD requires 66 prefix" on the
 //! no-prefix MMX encoding. The MMX form (NP 0F F5 /r) is a valid, original-MMX
 //! instruction and should compute over the 64-bit MM registers. Until the handler

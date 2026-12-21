@@ -7,6 +7,18 @@ fn same_type<Legacy: ?Sized + 'static, Canonical: ?Sized + 'static>() {
 }
 
 #[test]
+fn aarch64_user_traps_keep_their_exception_classes() {
+    use rax::backend::emulator::aarch64;
+    use rax_backend_emulator::arm::aarch64 as adapter;
+
+    same_type::<aarch64::A64UserTrap, adapter::A64UserTrap>();
+    same_type::<aarch64::Aarch64Vcpu, adapter::Aarch64Vcpu>();
+    assert_eq!(aarch64::A64_EC_UNKNOWN, 0x00);
+    assert_eq!(aarch64::A64_EC_BKPT32, 0x38);
+    assert_eq!(aarch64::A64_EC_BRK, 0x3C);
+}
+
+#[test]
 fn vm_and_vcpu_imports_expose_the_shared_traits() {
     use rax::vm::{snapshot, vcpu};
 
@@ -284,6 +296,16 @@ fn smir_operations_keep_their_public_types() {
     same_type::<rax::smir::types::VReg, rax_smir::ir::types::VReg>();
     same_type::<rax::smir::ir::CallTarget, rax_smir::ir::CallTarget>();
     same_type::<rax::smir::ir::TrapKind, rax_smir::ir::TrapKind>();
+}
+
+#[test]
+fn x86_execution_exports_keep_their_public_types() {
+    use rax::isa::x86_64;
+
+    same_type::<x86_64::X86_64Vcpu, rax_isa_x86_64::X86_64Vcpu>();
+    same_type::<x86_64::Mmu, rax_isa_x86_64::Mmu>();
+    same_type::<x86_64::X86UserEvent, rax_isa_x86_64::X86UserEvent>();
+    same_type::<x86_64::XsaveImage, rax_isa_x86_64::XsaveImage>();
 }
 
 #[test]

@@ -507,7 +507,7 @@ fn legacy_fixed_pat_migration_preserves_the_architectural_reset_value() {
     let migrated = Context::decode(&legacy_cpu_record(&saved)).unwrap();
     assert_eq!(
         migrated.emulator.pat,
-        crate::isa::x86_64::execute::system::IA32_PAT_RESET
+        rax_model_x86_64::system::IA32_PAT_RESET
     );
     assert_eq!(migrated.encode().unwrap(), context().encode().unwrap());
     for corruption in 0..6 {

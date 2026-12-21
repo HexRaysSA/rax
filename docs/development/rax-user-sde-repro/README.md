@@ -153,7 +153,7 @@ The task owns the following source paths; pre-existing changes elsewhere are
 excluded:
 
 ```text
-src/isa/x86_64/
+crates/isa/x86_64/src/
   decode/dispatch/mod.rs
   decode/dispatch/twobyte/dispatch/{primary,escape_3a}.rs
   user_mode_tests.rs

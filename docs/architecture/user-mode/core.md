@@ -77,7 +77,7 @@ page. Each adapter applies the log before it resumes guest code.
 | AArch64 | `AArch64Cpu` via `ArmCpu::step` | EL0t | `SVC` returns `CpuExit::Svc` | `ArmMemory` over the address space; no alignment requirement (SCTLR.A clear) |
 | RV64 | `RiscVCpu` | U-mode | `ECALL` returns `RiscVExit::Ecall` | `riscv::Memory` over the address space, with the `fetch_u16` hook for execute permission |
 
-The x86-64 user mode (`src/isa/x86_64/user_mode.rs`) is a default-off
+The x86-64 user mode (`crates/isa/x86_64/src/user_mode.rs`) is a default-off
 engine mode: paging is replaced by the installed `FlatTranslation`, the IDT
 is bypassed and every exception or software interrupt is reported as an
 `X86UserEvent` with its vector, error code, and the return RIP the

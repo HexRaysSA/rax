@@ -44,8 +44,8 @@ The historical structure generator is retained as
 a complete regeneration entry point because its required `structure.json`
 input is absent.
 
-The x86-64 source diagnostic inventory covers `src/isa/x86_64/`,
-`crates/isa/x86_64/src/` and
+The x86-64 source diagnostic inventory covers `crates/isa/x86_64/src/`,
+`crates/isa/x86_64/model/src/inspection.rs` and
 `crates/smir/src/lift/x86_64/`, including standalone AVX10 memory rejections.
 Verify the sorted paths and occurrence counts with
 `cargo test -p rax --features x86_64-suite --test x86_64_unimplemented_source_inventory`.

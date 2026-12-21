@@ -259,7 +259,7 @@ and callers before changing an interface.
 | `crates/isa/x86_64/model/src/` | Shared flags, APIC identity, read-only page walks, system and far transfer rules, SIMD estimates, packed strings and crypto operations |
 | `crates/isa/x86_64/src/decode/` | Prefix decoding, instruction context, LOCK validation and instruction metadata |
 | `crates/isa/x86_64/src/simd/` | Packed register operations, host feature detection and scalar fallbacks |
-| `src/isa/x86_64/` | Effective addresses, instruction dispatch, CPU execution and memory |
+| `crates/isa/x86_64/src/` | Effective addresses, instruction dispatch, CPU execution and memory |
 | `crates/isa/arm/model/src/` | Arm profiles, memory contracts, decoding, AArch32 arithmetic and coprocessor state, PSTATE and pointer authentication planning |
 | `crates/isa/arm/src/` | Cortex-M CPU execution, exception handling and interrupt controllers, AArch32 and Thumb CPU, MMUs, coprocessors, VFP and NEON execution |
 | `crates/isa/arm/src/simd/` | Shared BF16 and cryptographic instruction helpers |
@@ -349,7 +349,7 @@ the exact guest frontier.
 
 | Task | Start here | Usually inspect next |
 |---|---|---|
-| x86 direct opcode/semantic change | `src/isa/x86_64/decode/dispatch/`, `src/isa/x86_64/execute/` | `src/isa/x86_64/{cpu/mod,memory}.rs`, `crates/isa/x86_64/model/src/flags.rs`, matching tests |
+| x86 direct opcode/semantic change | `crates/isa/x86_64/src/decode/dispatch/`, `crates/isa/x86_64/src/execute/` | `crates/isa/x86_64/src/{cpu,memory}/mod.rs`, `crates/isa/x86_64/model/src/flags.rs`, matching tests |
 | x86 SMIR lift | `crates/smir/src/lift/x86_64/{decode,dispatch,scalar,simd}/`, `crates/smir/src/lift/x86_64/apx.rs` | IR ops, interpreter, lowerers, JIT gates |
 | New SMIR operation | `crates/smir/src/ir/ops/kind.rs` | all `OpKind` matches, interpreter ops, optimizer, lowerers |
 | x86-64 host lowering | `crates/smir/x86_64/src/lower/`, `crates/smir/x86_64/src/lower/{ops,jit}/` | `crates/smir/src/lower/x86_64/`, state, memory, JIT/runtime gate tests |
@@ -362,7 +362,7 @@ the exact guest frontier.
 | Backend contract | `crates/contracts/`, `src/backend/`, `src/vm/vcpu/` | state conversion, exits, snapshots, API consumers |
 | VM or boot flow | `src/vm/runtime.rs`, `src/machine/` | devices, fixtures, machine tests, README examples |
 | Device | `crates/devices/src/` | machine maps/wiring, IRQ path, MMIO/PIO tests |
-| Linux user mode (`rax-user`) | `src/user/linux/` | `src/user/{mm,cpu}/`, `crates/user/core/src/image/`, `src/isa/x86_64/user_mode.rs`, `tests/suites/user/linux/`, `tests/fixtures/user/linux/` |
+| Linux user mode (`rax-user`) | `src/user/linux/` | `src/user/{mm,cpu}/`, `crates/user/core/src/image/`, `crates/isa/x86_64/src/user_mode.rs`, `tests/suites/user/linux/`, `tests/fixtures/user/linux/` |
 | Static analysis | `src/oracle/`, `src/bin/rax_isa_oracle.rs` | SMIR lifters, `tests/suites/api/isa_oracle.rs`, C API |
 | C/C++ API | `capi/include/rax.h`, `capi/src/` | `capi/include/rax.hpp`, ABI test, examples, README, engine state |
 | Integration-test binary | `Cargo.toml` `[[test]]` | runner file, support module, CI shard ownership |
@@ -397,10 +397,10 @@ from the ISA specification or an independent oracle.
 The direct path is distributed:
 
 - Prefix decoding and LOCK validation live in `crates/isa/x86_64/src/decode/`.
-- Effective address calculation and map dispatch live in `src/isa/x86_64/decode/`.
-- Category semantics live under `src/isa/x86_64/execute/`.
+- Effective address calculation and map dispatch live in `crates/isa/x86_64/src/decode/`.
+- Category semantics live under `crates/isa/x86_64/src/execute/`.
 - CPU integration and large architectural state surfaces remain in
-  `src/isa/x86_64/cpu/mod.rs`, with memory and flag helpers in sibling files.
+  `crates/isa/x86_64/src/cpu/mod.rs`, with memory helpers in `memory/` and flags in the model.
 
 For legacy, REX, REX2, VEX, or EVEX work, test:
 
@@ -701,7 +701,7 @@ Representative current trees:
 - `crates/smir/x86_64/src/lower/ops/`
 - `crates/smir/src/lower/aarch64/`
 - `crates/isa/arm/src/aarch64/cpu/{simd,sve,math}/`
-- `src/isa/x86_64/execute/`
+- `crates/isa/x86_64/src/execute/`
 
 ### 9.2 Size thresholds
 

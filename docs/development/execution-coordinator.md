@@ -72,8 +72,8 @@ contract remains unchanged.
 | --- | --- |
 | Online/startup states, selection cursor, aggregate retirements | `src/vm/runtime/coordinator.rs` |
 | Host console, device servicing, selected-CPU exit completion | `src/vm/runtime/execution.rs` |
-| x86 INIT register/private-state transition | `src/isa/x86_64/cpu/vcpu_impl/startup.rs` |
-| Direct x86 attempts and retirement-aware fault delivery | `src/isa/x86_64/cpu/stepping.rs` |
+| x86 INIT register/private-state transition | `crates/isa/x86_64/src/cpu/vcpu_impl/startup.rs` |
+| Direct x86 attempts and retirement-aware fault delivery | `crates/isa/x86_64/src/cpu/stepping.rs` |
 | Local APIC registers and outgoing FIFO | `crates/devices/pc/src/lapic/mod.rs` |
 | Local APIC timer-age capture/restore | `crates/devices/pc/src/lapic/checkpoint.rs` |
 | Required execution checkpoint payload | `src/vm/snapshot/execution.rs` |

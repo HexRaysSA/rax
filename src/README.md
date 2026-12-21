@@ -30,7 +30,7 @@ and descriptor rules for CPU execution and SMIR. SSE and VEX share
 the host MXCSR settings used by native replay. The
 [decoder](../crates/isa/x86_64/src/decode/) shares prefix and LOCK checks
 with the instruction metadata API. [Packed register operations](../crates/isa/x86_64/src/simd/)
-share host feature detection and scalar fallbacks. The [x86-64 CPU](isa/x86_64/cpu/mod.rs) groups instruction dispatch, register
+share host feature detection and scalar fallbacks. The [x86-64 CPU](../crates/isa/x86_64/src/cpu/mod.rs) groups instruction dispatch, register
 access, stack and segment handling under `cpu/`. Checkpoint codecs live in
 `cpu/checkpoint/` and native execution and its tests live in `cpu/jit/`.
 

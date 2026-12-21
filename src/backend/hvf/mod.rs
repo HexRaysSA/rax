@@ -696,7 +696,7 @@ impl HvfCore {
 
         match ecx {
             0x277 => {
-                if !crate::isa::x86_64::execute::system::is_valid_pat(value) {
+                if !rax_model_x86_64::system::is_valid_pat(value) {
                     self.inject_fault(xsetbv::XsetbvFault::GeneralProtection)?;
                     return Ok(None);
                 }

@@ -6,6 +6,7 @@ pub mod crypto;
 pub mod flags;
 pub mod identity;
 pub mod inspection;
+pub mod integer;
 pub mod simd;
 pub mod system;
 

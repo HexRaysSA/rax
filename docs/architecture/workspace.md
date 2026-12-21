@@ -32,7 +32,8 @@ CLI and checkpoint precedence in [src/config](../../src/config/).
 [`rax-observability`](../../crates/observability/src/) consumes
 [guest access records](../../crates/memory/src/access.rs) directly from
 `rax-memory`. CPU and VM callers share the same trace writer and profiling
-counters. The contracts crate re-exports `MemAccess` and `MemRecord`.
+counters. Until profiling starts, instruction completion clears pending
+memory counts without updating latency statistics. The contracts crate re-exports `MemAccess` and `MemRecord`.
 
 [`rax-contracts`](../../crates/contracts/src/lib.rs) owns the [VM](../../crates/contracts/src/vm.rs)
 and [vCPU](../../crates/contracts/src/vcpu.rs) traits, board commands, vCPU exits,
@@ -98,8 +99,10 @@ on the x86-64 model. The VM supplies physical memory reads.
 
 The [x86-64 decoder](../../crates/isa/x86_64/src/decode/) supplies the
 same prefix state and LOCK checks to the CPU and the stateless instruction
-metadata API. The CPU still fetches instruction bytes and resolves effective
-addresses against live registers.
+metadata API. The [CPU](../../crates/isa/x86_64/src/cpu/) fetches instructions,
+resolves effective addresses and implements the shared vCPU contract.
+The [MMU](../../crates/isa/x86_64/src/memory/) translates addresses and
+routes accesses to RAM or devices. The `smir-jit` feature enables native execution.
 [Packed operations](../../crates/isa/x86_64/src/simd/) select host intrinsics
 or a scalar implementation for each instruction family.
 

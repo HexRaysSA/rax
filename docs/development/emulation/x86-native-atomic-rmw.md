@@ -154,7 +154,7 @@ cargo +stable test --no-default-features --features x86_64-suite,smir-jit --targ
   paths. This callback does not establish their concurrent-backend semantics.
 - High, pre-existing and unchanged: the direct memory `XCHG` handlers write
   the source GPR before the checked memory store in
-  [`execute/data/xchg.rs`](../../../src/isa/x86_64/execute/data/xchg.rs).
+  [`execute/data/xchg.rs`](../../../crates/isa/x86_64/src/execute/data/xchg.rs).
   Direct execution is therefore used here only as a successful-transaction
   oracle; native failure/refusal checks require the original entry state.
 - High, pre-existing and unchanged: generic scalar ALU/XADD direct and lifted

@@ -1167,7 +1167,7 @@ fn shift_flags_at_count_boundaries() {
 // REGRESSION GUARD: previously surfaced a real SAR CF bug — SAR by a 5-bit-masked
 // count exceeding the operand width (e.g. `sar ax, 21` with AX=0xFFFF) computed
 // CF=0 instead of the operand's sign bit. Fixed in
-// src/isa/x86_64/execute/shift/core.rs (SAR arm: CF = sign bit when count >
+// crates/isa/x86_64/src/execute/shift/core.rs (SAR arm: CF = sign bit when count >
 // width). SHR/SHL leave
 // CF undefined past the width, so the fuzzer masks CF out for those — only SAR's
 // CF is defined (= sign bit) and checked here.

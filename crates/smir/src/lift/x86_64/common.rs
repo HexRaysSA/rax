@@ -205,7 +205,7 @@ impl X86_64Lifter {
     }
 
     /// Architectural `LOCK` (`0xF0`) prefix legality table matching the direct
-    /// decoder (`src/isa/x86_64/decode/mod.rs::lock_is_legal`).
+    /// decoder (`crates/isa/x86_64/src/decode/mod.rs::lock_is_legal`).
     pub(crate) fn x86_lock_is_legal(is_0f: bool, eff_opcode: u8, after_eff_opcode: &[u8]) -> bool {
         let Some(&modrm) = after_eff_opcode.first() else {
             return false;

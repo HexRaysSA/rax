@@ -106,7 +106,7 @@ jobs:
       - name: Debugger lifetime and current-session checkpoint binding
         run: |
           cargo test --locked --no-default-features --features x86_64-suite,smir-jit,debug --lib vm::runtime::gdb_lifecycle_tests:: -- --test-threads=1 --nocapture
-          cargo test --locked --no-default-features --features x86_64-suite,smir-jit,debug --lib isa::x86_64::cpu::checkpoint:: -- --test-threads=1
+          cargo test --locked -p rax-isa-x86_64 --no-default-features --features smir-jit,debug --lib cpu::checkpoint:: -- --test-threads=1
       - name: Tracked debugger writes and shared x86 inspection
         run: |
           cargo test --locked -p rax-memory --features debug --lib reservations:: -- --test-threads=1

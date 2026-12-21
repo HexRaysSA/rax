@@ -10,7 +10,11 @@ use std::path::{Path, PathBuf};
 const INVENTORY: &str =
     include_str!("../../../generated/x86_64/inventories/unimplemented_source_sites.txt");
 const SMIR_LIFT_ROOT: &str = "crates/smir/src/lift/x86_64";
-const SOURCE_ROOTS: &[&str] = &["src/isa/x86_64", "crates/isa/x86_64/src", SMIR_LIFT_ROOT];
+const SOURCE_ROOTS: &[&str] = &[
+    "crates/isa/x86_64/model/src/inspection.rs",
+    "crates/isa/x86_64/src",
+    SMIR_LIFT_ROOT,
+];
 const DIAGNOSTIC_WORDS: &[&str] = &[
     "unimplemented",
     "not implemented",

@@ -514,7 +514,7 @@ impl Context {
         emulator.tsc_aux = self.msr(TSC_AUX)? as u32;
         // This field is authoritative software-owned architectural state;
         // the SDK provides no VMCS or MSR interface for guest PAT.
-        if !crate::isa::x86_64::execute::system::is_valid_pat(self.emulator.pat) {
+        if !rax_model_x86_64::system::is_valid_pat(self.emulator.pat) {
             return Err(invalid("invalid architectural PAT state"));
         }
         emulator.pat = self.emulator.pat;
@@ -1051,8 +1051,8 @@ impl Context {
         }
         bank(&self.vmcs, &self.profile.fields)?;
         if self.vmcs(private[0])? != u64::MAX
-            || !crate::isa::x86_64::execute::system::is_valid_pat(self.vmcs(private[1])?)
-            || self.emulator.pat != crate::isa::x86_64::execute::system::IA32_PAT_RESET
+            || !rax_model_x86_64::system::is_valid_pat(self.vmcs(private[1])?)
+            || self.emulator.pat != rax_model_x86_64::system::IA32_PAT_RESET
         {
             return Err(invalid("legacy fixed-PAT producer state is inconsistent"));
         }

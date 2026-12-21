@@ -4,18 +4,8 @@ use super::{
     PhysicalMemory, Plan, RegisterPart,
 };
 use crate::isa::x86_64::flags::{self, bits};
+use crate::isa::x86_64::integer::{bmi1, bmi2, crc32, imul};
 use serde::{Deserialize, Serialize};
-
-#[path = "../../../isa/x86_64/execute/bmi1.rs"]
-mod bmi1;
-#[path = "../../../isa/x86_64/execute/bmi2.rs"]
-mod bmi2;
-// Share the architectural recurrence with direct execution and its portable
-// MMIO harness, which compiles this planner without the native backend.
-#[path = "../../../isa/x86_64/execute/crc32.rs"]
-mod crc32;
-#[path = "../../../isa/x86_64/execute/imul.rs"]
-mod imul;
 
 #[derive(Clone, Copy, Debug, Serialize, Deserialize)]
 enum Operation {

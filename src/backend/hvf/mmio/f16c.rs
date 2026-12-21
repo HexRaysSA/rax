@@ -3,11 +3,9 @@ use super::vector_logic::Encoding;
 use super::{
     Action, Context, Effect, ExitRecord, PhysicalMemory, Plan, SimdFpWrite, validate_memory,
 };
+use crate::isa::x86_64::f16c as convert;
 use crate::isa::x86_64::instruction_metadata::{Flow, Instruction, OperandKind};
 use serde::{Deserialize, Serialize};
-
-#[path = "../../../isa/x86_64/execute/f16c.rs"]
-mod convert;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub(crate) struct Vector {

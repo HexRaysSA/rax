@@ -217,7 +217,7 @@ impl HvfCore {
             || emulator.tsc_adjust != 0
             || emulator.umwait_control != 0
             || emulator.misc_enable != rosetta::MsrDefaults::default().misc_enable
-            || !crate::isa::x86_64::execute::system::is_valid_pat(emulator.pat)
+            || !rax_model_x86_64::system::is_valid_pat(emulator.pat)
         {
             return Err(Error::InvalidConfig(
                 "native Intel state contains unsupported software-private controls".into(),

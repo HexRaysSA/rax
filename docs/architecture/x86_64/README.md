@@ -80,7 +80,7 @@ and direct-vs-SMIR agreement is not an independent oracle for their shared code.
 
 Legacy SSE ADD, SUB, MUL, DIV, SQRT, MIN and MAX use the guest MXCSR for binary32/binary64 scalar and packed arithmetic. Rounding, DAZ/FTZ and sticky status are evaluated without changing the host floating-point environment. Source faults precede FP state updates; an unmasked FP exception preserves the destination and faulting RIP. Scalar forms retain the other XMM bits.
 
-The active two-byte decoder and helper entry points share `src/isa/x86_64/execute/simd/fp_arithmetic.rs`, which uses the integer-based FP evaluators shared with SMIR. The fixed-value and fault-order contracts are in `tests/suites/isa/x86_64/simd/sse_fp_contract.rs`.
+The active two-byte decoder and helper entry points share `crates/isa/x86_64/src/execute/simd/fp_arithmetic.rs`, which uses the integer-based FP evaluators shared with SMIR. The fixed-value and fault-order contracts are in `tests/suites/isa/x86_64/simd/sse_fp_contract.rs`.
 
 ## Linux user mode and compatibility tasks
 

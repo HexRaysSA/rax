@@ -1,7 +1,9 @@
 //! AArch64 software CPU and VM checkpoint integration.
 
 pub(crate) use rax_backend_emulator::arm::aarch64::cluster;
-pub use rax_backend_emulator::arm::aarch64::{A64UserTrap, Aarch64Vcpu};
+pub use rax_backend_emulator::arm::aarch64::{
+    A64_EC_BKPT32, A64_EC_BRK, A64_EC_UNKNOWN, A64UserTrap, Aarch64Vcpu,
+};
 
 use crate::error::Result;
 use crate::vm::snapshot::SnapshotBundle;

@@ -11,3 +11,4 @@ include = ["/src/**/*.rs", "/Cargo.toml"]
 [dependencies]
 rax-core.workspace = true
 rax-state.workspace = true
+serde.workspace = true

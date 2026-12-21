@@ -1,0 +1,540 @@
+//! Software CPU run loop, including exact native-to-direct handoffs.
+
+#[cfg(all(
+    feature = "smir-jit",
+    any(target_arch = "x86_64", target_arch = "aarch64")
+))]
+use super::JIT_DEFAULT_LOOP_BUDGET;
+#[cfg(all(feature = "smir-jit", target_arch = "x86_64"))]
+use super::maybe_spawn_mips_reporter;
+use super::{
+    Error, LAPIC_POLL_STRIDE, Result, VCpu, VcpuExit, X86_64Vcpu, publish_instruction_count,
+};
+use rax_contracts::{RetirementRun, RetirementStop};
+
+impl X86_64Vcpu {
+    pub(super) fn run_loop(&mut self) -> Result<VcpuExit> {
+        if let Some(exit) = self.jit_callout_exit.take() {
+            return Ok(exit);
+        }
+        self.io_completion_result()?;
+        if self.mmu.has_flat_translation() {
+            // Flush inline fast-TLB entries and bump `tlb_generation` on every
+            // user-mode slice entry so syscall-side mmap/munmap/mprotect/COW
+            // updates are observed immediately while preserving compiled code.
+            self.mmu.flush_tlb();
+        }
+        #[cfg(all(feature = "smir-jit", target_arch = "x86_64"))]
+        maybe_spawn_mips_reporter();
+        let start_time = rax_core::time::Instant::now();
+        let mut batch: u64 = 0;
+        loop {
+            if self.irq_window_requested && self.can_inject_interrupt() {
+                self.irq_window_requested = false;
+                self.materialize_flags();
+                publish_instruction_count(self.insn_count);
+                return Ok(VcpuExit::Hlt);
+            }
+            // Periodic housekeeping on a stride keeps the per-instruction path
+            // free of clock reads, RefCell borrows and 64-bit division.
+            batch = batch.saturating_add(1);
+            if batch >= LAPIC_POLL_STRIDE {
+                batch = 0;
+                // Yield to the VMM (~1ms wall-clock slices) so timers/IRQs get
+                // serviced. Real-time paced: the guest clock (TSC, elapsed_nanos)
+                // tracks host wall time, so delays and timers complete in real
+                // time rather than being tied to emulator instruction throughput.
+                if self.poll_periodic_housekeeping(&start_time) {
+                    self.materialize_flags();
+                    publish_instruction_count(self.insn_count);
+                    return Ok(VcpuExit::Hlt);
+                }
+            }
+
+            if self.halted {
+                publish_instruction_count(self.insn_count);
+                // If halted but an interrupt is pending, keep spinning lightly.
+                if self.mmu.has_lapic_pending() {
+                    std::thread::yield_now();
+                    continue;
+                }
+                return Ok(VcpuExit::Hlt);
+            }
+
+            // Self-modifying-code: drain the MMU's write journal and invalidate
+            // decode + JIT caches for any code page written since the previous
+            // instruction, so a freshly-modified opcode is re-decoded (and any
+            // stale native region dropped) before it next executes. Guarded —
+            // zero work when no code page has been written. Sits on the
+            // run-loop path (where real guest execution and the JIT live); for
+            // a JIT'd hot loop it costs one guarded check per native run-loop
+            // slice. This is now the SOLE SMC invalidation point on
+            // the run path: `note_smc` (in every MMU `write_u*`) journals the
+            // page and this drain invalidates it once — deduplicated — before
+            // the next fetch, so no per-store immediate scan is needed.
+            self.drain_smc();
+
+            #[cfg(feature = "debug")]
+            if !self.single_step {
+                if let Some(addr) = self.debug_breakpoint_at_current_rip() {
+                    publish_instruction_count(self.insn_count);
+                    return Ok(VcpuExit::GdbBreakpoint { addr });
+                }
+            }
+
+            // SMIR hot-block JIT fast path: if the region at RIP has been
+            // compiled, run it natively and fast-chain across up to
+            // `MAX_JIT_CHAIN_HOPS` consecutive cached regions (e.g. after native
+            // `RET`, indirect `JMP`, or call returns) before re-entering the
+            // outer loop. If a region deopts immediately at its entry PC
+            // (`delta == 0 && rip unchanged`), fall through directly to one
+            // interpreter step so faulting/MMIO/SMC entries always make progress.
+            #[cfg(all(
+                feature = "smir-jit",
+                any(target_arch = "x86_64", target_arch = "aarch64")
+            ))]
+            let _jit_rip_before = {
+                const MAX_JIT_CHAIN_HOPS: usize = 128;
+                const JIT_CHAIN_POLL_STRIDE: u64 = 16_384;
+                let mut chained = false;
+                let mut deopted_at_current_rip = false;
+                let mut missed_chain_target = false;
+                for _hop in 0..MAX_JIT_CHAIN_HOPS {
+                    if self.halted
+                        || self.interrupt_inhibit
+                        || self.irq_window_requested
+                        || self.jit_disabled_for_debugger()
+                        || self.jit_cache.is_empty()
+                    {
+                        break;
+                    }
+                    if chained {
+                        if batch >= JIT_CHAIN_POLL_STRIDE {
+                            break;
+                        }
+                        self.drain_smc();
+                        #[cfg(feature = "debug")]
+                        if !self.single_step && self.debug_breakpoint_at_current_rip().is_some() {
+                            break;
+                        }
+                    }
+                    let rip = self.regs.rip;
+                    let direct_vsib_restart = self.jit_vsib_resume_pc.take() == Some(rip);
+                    if direct_vsib_restart {
+                        break;
+                    }
+                    let key = self.jit_cache_key(rip);
+                    let Some(region) = self
+                        .jit_cache
+                        .get(&key)
+                        .cloned()
+                        .flatten()
+                        .filter(|region| self.jit_source_pages_accessible(region))
+                    else {
+                        if chained {
+                            missed_chain_target = true;
+                        }
+                        break;
+                    };
+                    let before_insns = self.insn_count;
+                    #[cfg(target_arch = "x86_64")]
+                    let fast = if !chained && region.fast_chainable {
+                        self.jit_run_fast_chain(
+                            &region,
+                            rip,
+                            key.1,
+                            &mut batch,
+                            MAX_JIT_CHAIN_HOPS,
+                            JIT_CHAIN_POLL_STRIDE,
+                        )
+                    } else {
+                        None
+                    };
+                    #[cfg(target_arch = "aarch64")]
+                    let fast: Option<(bool, bool)> = None;
+                    if fast.is_none() {
+                        self.jit_run_region_with_budget(&region, JIT_DEFAULT_LOOP_BUDGET);
+                        batch = batch.saturating_add(self.insn_count.wrapping_sub(before_insns));
+                    }
+                    // A lift-through-calls call-out or fallback helper may have
+                    // bailed with a VMM-bound exit (I/O, HLT, …) — propagate it.
+                    if let Some(exit) = self.jit_callout_exit.take() {
+                        publish_instruction_count(self.insn_count);
+                        return Ok(exit);
+                    }
+                    if let Some(vector) = self.user_trap_pending() {
+                        publish_instruction_count(self.insn_count);
+                        return Err(Error::GuestEvent { vector });
+                    }
+                    if let Some((deopted, missed)) = fast {
+                        deopted_at_current_rip = deopted;
+                        missed_chain_target = missed;
+                        chained = true;
+                        break;
+                    }
+                    if self.insn_count == before_insns && self.regs.rip == rip {
+                        deopted_at_current_rip = true;
+                        break;
+                    }
+                    chained = true;
+                }
+                if missed_chain_target {
+                    self.jit_sample_native_exit_target();
+                }
+                if chained && !deopted_at_current_rip {
+                    continue;
+                }
+                self.regs.rip
+            };
+
+            #[cfg(feature = "debug")]
+            let before = self.insn_count;
+            match self.step() {
+                Ok(Some(exit)) => {
+                    publish_instruction_count(self.insn_count);
+                    return Ok(exit);
+                }
+                Ok(None) => {
+                    // Defensive: an event recorded by a path that did not
+                    // propagate the report must still end the user-mode run.
+                    if let Some(vector) = self.user_trap_pending() {
+                        publish_instruction_count(self.insn_count);
+                        return Err(Error::GuestEvent { vector });
+                    }
+                    #[cfg(all(
+                        feature = "smir-jit",
+                        any(target_arch = "x86_64", target_arch = "aarch64")
+                    ))]
+                    {
+                        if !self.irq_window_requested && !self.jit_disabled_for_debugger() {
+                            self.jit_sample_backedge(_jit_rip_before);
+                        }
+                        // A region run on promotion may have bailed a call-out exit.
+                        if let Some(exit) = self.jit_callout_exit.take() {
+                            publish_instruction_count(self.insn_count);
+                            return Ok(exit);
+                        }
+                        if let Some(vector) = self.user_trap_pending() {
+                            publish_instruction_count(self.insn_count);
+                            return Err(Error::GuestEvent { vector });
+                        }
+                    }
+                    // Check for single-step mode (GDB debugging)
+                    #[cfg(feature = "debug")]
+                    if self.single_step && self.insn_count != before {
+                        publish_instruction_count(self.insn_count);
+                        return Ok(VcpuExit::GdbStep);
+                    }
+                    continue;
+                }
+                Err(Error::PageFault { vaddr, error_code }) => {
+                    // Inject the page fault exception into the guest
+                    match self.inject_page_fault(vaddr, error_code) {
+                        Ok(()) => continue,
+                        Err(Error::PageFault {
+                            vaddr: _df_vaddr, ..
+                        }) => {
+                            // Page fault during page fault delivery = double fault
+                            // Try to inject #DF (vector 8)
+                            match self.inject_exception(8, Some(0)) {
+                                Ok(()) => continue,
+                                Err(e) => {
+                                    // Triple fault - CPU should reset
+                                    return Err(Error::FaultDelivery {
+                                        fault: Box::new(Error::PageFault { vaddr, error_code }),
+                                        diagnosis: format!(
+                                            "Triple fault at RIP={:#x} (double fault delivery failed: {:?}, original #PF at {:#x})",
+                                            self.regs.rip, e, vaddr
+                                        ),
+                                    });
+                                }
+                            }
+                        }
+                        Err(e @ Error::GuestEvent { .. }) => {
+                            publish_instruction_count(self.insn_count);
+                            return Err(e);
+                        }
+                        Err(e) => {
+                            // IDT entry not present or other error during #PF injection
+                            return Err(Error::FaultDelivery {
+                                fault: Box::new(Error::PageFault { vaddr, error_code }),
+                                diagnosis: format!(
+                                    "#PF at vaddr={:#x} (error_code={:#x}, RIP={:#x}): {}",
+                                    vaddr, error_code, self.regs.rip, e
+                                ),
+                            });
+                        }
+                    }
+                }
+                Err(Error::GeneralProtection { error_code }) => {
+                    // Inject #GP (vector 13) into the guest. RIP still points at
+                    // the faulting instruction (it is advanced only after an
+                    // instruction retires), so the pushed frame restarts it.
+                    // Unlike #PF, a #GP does not set CR2.
+                    match self.inject_exception(13, Some(error_code)) {
+                        Ok(()) => continue,
+                        Err(e @ Error::GuestEvent { .. }) => {
+                            // User mode reports the #GP instead of delivering it.
+                            publish_instruction_count(self.insn_count);
+                            return Err(e);
+                        }
+                        Err(e) => {
+                            publish_instruction_count(self.insn_count);
+                            return Err(Error::FaultDelivery {
+                                fault: Box::new(Error::GeneralProtection { error_code }),
+                                diagnosis: format!(
+                                    "#GP (error_code={:#x}, RIP={:#x}) delivery failed: {}",
+                                    error_code, self.regs.rip, e
+                                ),
+                            });
+                        }
+                    }
+                }
+                Err(e) => {
+                    publish_instruction_count(self.insn_count);
+                    return Err(e);
+                }
+            }
+        }
+    }
+
+    /// Execute at most `budget` retired guest instructions, using bounded
+    /// native JIT regions when `budget > 1` while guaranteeing `retired <= budget`
+    /// and exact `TimingContext::record_retirement` accounting.
+    pub(super) fn run_retirement_budget_inner(&mut self, budget: u64) -> Result<RetirementRun> {
+        use rax_contracts::budget::{self, ErrorRetirement};
+
+        if budget == 0 {
+            return Ok(RetirementRun {
+                retired: 0,
+                stop: RetirementStop::BudgetExhausted,
+            });
+        }
+        if self.mmu.has_flat_translation() {
+            self.mmu.flush_tlb();
+        }
+        #[cfg(not(all(
+            feature = "smir-jit",
+            any(target_arch = "x86_64", target_arch = "aarch64")
+        )))]
+        {
+            if let Some((lo, hi)) = self.jit_pc_bounds {
+                let mut retired = 0u64;
+                while retired < budget {
+                    let cur_rip = self.regs.rip;
+                    if cur_rip < lo || cur_rip >= hi {
+                        break;
+                    }
+                    let exit = match self.step_insn() {
+                        Ok(exit) => exit,
+                        Err(error) => {
+                            return Ok(RetirementRun {
+                                retired,
+                                stop: RetirementStop::Fault(error),
+                            });
+                        }
+                    };
+                    retired += 1;
+                    rax_core::timing::record_retirement(1);
+                    if let Some(exit) = exit {
+                        return Ok(RetirementRun {
+                            retired,
+                            stop: RetirementStop::Exit(exit),
+                        });
+                    }
+                    if let Some(vector) = self.user_trap_pending() {
+                        return Ok(RetirementRun {
+                            retired,
+                            stop: RetirementStop::Fault(Error::GuestEvent { vector }),
+                        });
+                    }
+                }
+                return Ok(RetirementRun {
+                    retired,
+                    stop: RetirementStop::BudgetExhausted,
+                });
+            }
+            return budget::run_with_step(self, budget, ErrorRetirement::NoRetirement, |cpu| {
+                let exit = cpu.step_insn()?;
+                if let Some(vector) = cpu.user_trap_pending() {
+                    return Err(Error::GuestEvent { vector });
+                }
+                Ok(exit)
+            });
+        }
+
+        #[cfg(all(
+            feature = "smir-jit",
+            any(target_arch = "x86_64", target_arch = "aarch64")
+        ))]
+        {
+            #[cfg(feature = "debug")]
+            let debug_stepping = self.single_step || !self.debug_breakpoints.is_empty();
+            #[cfg(not(feature = "debug"))]
+            let debug_stepping = false;
+
+            if (budget == 1
+                || debug_stepping
+                || self.jit_disabled_for_debugger()
+                || self.mmu.mem_rec_on())
+                && self.jit_pc_bounds.is_none()
+            {
+                return budget::run_with_step(self, budget, ErrorRetirement::NoRetirement, |cpu| {
+                    let exit = cpu.step_insn()?;
+                    if let Some(vector) = cpu.user_trap_pending() {
+                        return Err(Error::GuestEvent { vector });
+                    }
+                    Ok(exit)
+                });
+            }
+
+            let mut retired: u64 = 0;
+            let stop = loop {
+                if retired >= budget {
+                    break RetirementStop::BudgetExhausted;
+                }
+                if let Some((lo, hi)) = self.jit_pc_bounds {
+                    let cur_rip = self.regs.rip;
+                    if cur_rip < lo || cur_rip >= hi {
+                        break RetirementStop::BudgetExhausted;
+                    }
+                }
+                if let Some(exit) = self.jit_callout_exit.take() {
+                    break RetirementStop::Exit(exit);
+                }
+                if self.halted {
+                    break RetirementStop::Exit(VcpuExit::Hlt);
+                }
+
+                self.drain_smc();
+
+                // Bounded native JIT fast path: chain across cached regions whose
+                // exact acyclic slice bound `max_slice_insns` fits within
+                // `remaining`, capping `loop_budget` to `remaining / max_slice_insns`
+                // so no invocation can ever overshoot `budget`.
+                if budget > 1
+                    && !debug_stepping
+                    && !self.interrupt_inhibit
+                    && !self.jit_disabled_for_debugger()
+                    && !self.mmu.mem_rec_on()
+                    && !self.jit_cache.is_empty()
+                {
+                    let mut chained = false;
+                    let mut deopted_at_current_rip = false;
+                    let mut missed_chain_target = false;
+                    for _hop in 0..16 {
+                        if retired >= budget || self.halted || self.interrupt_inhibit {
+                            break;
+                        }
+                        if chained {
+                            self.drain_smc();
+                        }
+                        let rip = self.regs.rip;
+                        if let Some((lo, hi)) = self.jit_pc_bounds
+                            && (rip < lo || rip >= hi)
+                        {
+                            break;
+                        }
+                        let direct_vsib_restart = self.jit_vsib_resume_pc.take() == Some(rip);
+                        if direct_vsib_restart {
+                            break;
+                        }
+                        let key = self.jit_cache_key(rip);
+                        let Some(region) = self.jit_cache.get(&key).cloned().flatten() else {
+                            if chained {
+                                missed_chain_target = true;
+                            }
+                            break;
+                        };
+                        let remaining = budget - retired;
+                        #[cfg(target_arch = "x86_64")]
+                        let retired_tsc_conflict =
+                            region.uses_timestamp && rax_core::timing::retired_counter().is_some();
+                        #[cfg(target_arch = "aarch64")]
+                        let retired_tsc_conflict = false;
+                        let out_of_bounds = self
+                            .jit_pc_bounds
+                            .is_some_and(|(lo, hi)| rip < lo || region.end_rip > hi);
+
+                        if retired_tsc_conflict
+                            || out_of_bounds
+                            || region
+                                .max_slice_insns
+                                .is_none_or(|m| m == 0 || remaining < m)
+                            || !self.jit_source_pages_accessible(&region)
+                        {
+                            break;
+                        }
+                        let max_slice = region.max_slice_insns.unwrap();
+                        let max_iters = (remaining / max_slice).clamp(1, JIT_DEFAULT_LOOP_BUDGET);
+                        let before = self.insn_count;
+                        self.jit_run_region_with_budget(&region, max_iters);
+                        let delta = self.insn_count.wrapping_sub(before);
+                        if delta > 0 {
+                            rax_core::timing::record_retirement(delta);
+                            retired += delta;
+                        }
+                        if let Some(exit) = self.jit_callout_exit.take() {
+                            self.materialize_flags();
+                            return Ok(RetirementRun {
+                                retired,
+                                stop: RetirementStop::Exit(exit),
+                            });
+                        }
+                        if let Some(vector) = self.user_trap_pending() {
+                            self.materialize_flags();
+                            return Ok(RetirementRun {
+                                retired,
+                                stop: RetirementStop::Fault(Error::GuestEvent { vector }),
+                            });
+                        }
+                        if delta == 0 && self.regs.rip == rip {
+                            deopted_at_current_rip = true;
+                            break;
+                        }
+                        chained = true;
+                    }
+                    if missed_chain_target {
+                        self.jit_sample_native_exit_target_bounded();
+                    }
+                    if chained && !deopted_at_current_rip {
+                        continue;
+                    }
+                }
+
+                let rip_before = self.regs.rip;
+                let before = self.insn_count;
+                let exit = match self.step_with_faults() {
+                    Ok(exit) => exit,
+                    Err(error) => break RetirementStop::Fault(error),
+                };
+                let delta = self.insn_count.wrapping_sub(before);
+                if delta > 1 {
+                    break RetirementStop::Fault(Error::Emulator(format!(
+                        "single step reported {delta} retired units; expected at most one"
+                    )));
+                }
+                rax_core::timing::record_retirement(delta);
+                retired += delta;
+                if let Some(exit) = exit {
+                    break RetirementStop::Exit(exit);
+                }
+                if let Some(vector) = self.user_trap_pending() {
+                    break RetirementStop::Fault(Error::GuestEvent { vector });
+                }
+                if delta == 0 {
+                    break RetirementStop::StateChange;
+                }
+                if !self.jit_disabled_for_debugger() {
+                    self.jit_sample_backedge_bounded(rip_before);
+                }
+            };
+
+            // Canonicalize lazy flags at the batched retirement boundary so
+            // snapshots and private emulator state are invariant to whether
+            // the final instruction ran natively or in the interpreter.
+            self.materialize_flags();
+            Ok(RetirementRun { retired, stop })
+        }
+    }
+}

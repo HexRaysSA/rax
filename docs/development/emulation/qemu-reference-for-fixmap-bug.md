@@ -607,7 +607,7 @@ Effective address = Next_RIP + sign_extend(0x017fcc33)
 
 ### 5.5 Comparison with rax Implementation
 
-**rax `src/isa/x86_64/decode/mod.rs` (`decode_modrm_addr`):**
+**rax `crates/isa/x86_64/src/decode/address.rs` (`decode_modrm_addr`):**
 
 ```rust
 } else if rm_field == 5 && mod_bits == 0 {
@@ -1304,10 +1304,10 @@ For `ADD R13, [RIP+0x017fcc33]` at `RIP=0xffffffff812ac776`:
 
 | File | Key Areas |
 |------|-----------|
-| `src/isa/x86_64/decode/mod.rs` | RIP-relative detection and ModRM parsing |
-| `src/isa/x86_64/cpu/mod.rs` | `rip_relative_offset` field, register state |
-| `src/isa/x86_64/execute/arith/add.rs` | ADD instruction implementation |
-| `src/isa/x86_64/execute/data/mov.rs` | Memory operand handling, `rip_relative_offset` usage |
+| `crates/isa/x86_64/src/decode/address.rs` | RIP-relative detection and ModRM parsing |
+| `crates/isa/x86_64/src/cpu/mod.rs` | `rip_relative_offset` field, register state |
+| `crates/isa/x86_64/src/execute/arith/add.rs` | ADD instruction implementation |
+| `crates/isa/x86_64/src/execute/data/mov.rs` | Memory operand handling, `rip_relative_offset` usage |
 
 ---
 

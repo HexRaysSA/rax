@@ -144,7 +144,7 @@ Not every instruction requires every layer, but the change author should explici
 
 Architecture homes:
 
-- `src/isa/x86_64/`
+- `crates/isa/x86_64/src/`
 - Arm-family directories under `src/isa/`
 - Hexagon decoding and processor state under `crates/isa/hexagon/model/src/`, direct instructions under `crates/isa/hexagon/src/semantics/` and packet execution under `crates/isa/hexagon/src/cpu/`
 - RISC-V instruction and memory models under `crates/isa/riscv/model/src/`, with execution under `crates/isa/riscv/src/cpu/`

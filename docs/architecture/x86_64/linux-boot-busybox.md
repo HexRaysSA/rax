@@ -93,7 +93,7 @@ data → the corruption happened *earlier*, in a loop an interrupt had landed in
 
 ## 3. The fixes (emulator)
 
-### 3a. IRET lazy-flag invalidation — `src/isa/x86_64/execute/control/int.rs` (committed `30badc3`)
+### 3a. IRET lazy-flag invalidation — `crates/isa/x86_64/src/execute/control/int.rs` (committed `30badc3`)
 ```rust
 fn apply_iret_flags(vcpu, size, value) -> Result<()> {
     match size { 2 => {...}, 4|8 => {...}, _ => return Err(...) }
@@ -106,7 +106,7 @@ fn apply_iret_flags(vcpu, size, value) -> Result<()> {
 (Any code path that writes `regs.rflags` wholesale — POPF, sysret — should follow
 the same discipline; IRET was the one the timer exercised constantly.)
 
-### 3b. VMOVD/VMOVQ + VMOVDQA — `src/isa/x86_64/execute/simd/avx.rs`, `src/isa/x86_64/decode/dispatch/vex/mod.rs` (committed `3f87705`)
+### 3b. VMOVD/VMOVQ + VMOVDQA — `crates/isa/x86_64/src/execute/simd/avx.rs`, `crates/isa/x86_64/src/decode/dispatch/vex/mod.rs` (committed `3f87705`)
 - Added `vmovd_load`/`vmovd_store` (VEX.66.0F 6E/7E, `VEX.W` = D vs Q),
   `vmovq_load` (VEX.F3.0F 7E), `vmovq_store` (VEX.66.0F D6); all clear the upper
   YMM lane.

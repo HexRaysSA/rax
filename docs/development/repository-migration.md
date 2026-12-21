@@ -160,7 +160,7 @@ remain available. The following source paths were relative to `src/isa/ebpf/`.
 | `EbpfVcpu` in `cpu.rs` | `crates/backend/emulator/src/ebpf.rs` |
 | `src/backend/emulator/riscv/` | `crates/backend/emulator/src/riscv/` with CPU and platform tests alongside their modules |
 | `FlatTranslation` in `src/vm/memory.rs` | `crates/memory/src/translation.rs` |
-| `src/backend/emulator/aarch64*.rs` and `aarch64*/` | `crates/backend/emulator/src/arm/aarch64/` with `checkpoint/`, `stepping/` and `user_tests/` subtrees |
+| `src/backend/emulator/aarch64*.rs` and `aarch64*/` | `crates/backend/emulator/src/arm/aarch64/` with `checkpoint/`, `stepping/` and `user_tests/` subtrees. `rax::backend::emulator::aarch64` re-exports `Aarch64Vcpu`, `A64UserTrap` and all three `A64_EC_*` constants. |
 | `src/backend/emulator/aarch32*.rs` and `aarch32/` | `crates/backend/emulator/src/arm/aarch32/` |
 | `src/backend/emulator/cortex_m*.rs` and `cortex_m/` | `crates/backend/emulator/src/arm/cortex_m/` |
 | Shared RAM access from `memory.rs` and `atomics.rs` | `crates/isa/ebpf/src/memory/{mod,atomic}.rs` |
@@ -291,7 +291,7 @@ Paths in the right column are relative to `crates/isa/x86_64/model/src/`.
 
 The host control code in `src/host/x86_estimate.rs` and duplicated SSE and VEX
 helpers moved to `crates/isa/x86_64/model/src/simd/estimate.rs`. Within
-`src/isa/x86_64/decode/dispatch/vex/`, the former `misc.rs` handlers now
+`crates/isa/x86_64/src/decode/dispatch/vex/`, the former `misc.rs` handlers now
 live in `mask_moves.rs`, `estimate.rs`, `state.rs`, `horizontal.rs`,
 `compare.rs` and `opmask.rs`.
 
@@ -308,12 +308,24 @@ now live in `crates/isa/x86_64/src/simd/`. Each operation family keeps
 its host implementations and scalar fallback together. The test modules
 cover dispatch, NEON comparisons and 256-bit registers.
 
-Run `cargo test -p rax-isa-x86_64` for decoding and SIMD dispatch. The public
+The CPU and HVF share BMI1, BMI2, CRC32 and IMUL through
+`crates/isa/x86_64/model/src/integer/` and half-precision conversions
+through `crates/isa/x86_64/model/src/simd/f16c.rs`. These helpers previously
+lived in `src/isa/x86_64/execute/`.
+
+The x86-64 execution tree moved from `src/isa/x86_64/` to
+`crates/isa/x86_64/src/`. The root module re-exports the CPU and public types.
+Effective address decoding lives in `decode/address.rs`, virtual reads and writes
+in `memory/access.rs`, and page faults in `memory/fault.rs`. Linear addresses,
+the user GDT and extended state each have a module directory with tests.
+
+Run `cargo test -p rax-isa-x86_64` for direct execution and add
+`--features smir-jit,debug` for JIT and debugger coverage. The public
 `rax::isa::x86_64::instruction_metadata` path remains available.
 
 ## x86-64 CPU
 
-Paths below are relative to `src/isa/x86_64/`. The public CPU type remains
+Paths below are relative to `crates/isa/x86_64/src/`. The public CPU type remains
 `rax::isa::x86_64::X86_64Vcpu`.
 
 | Original | Current |
@@ -326,8 +338,8 @@ Paths below are relative to `src/isa/x86_64/`. The public CPU type remains
 | `cpu_jit_*_tests.rs` | `cpu/jit/tests/` except paging, verification and segment-load faults, which stay with their owning modules |
 | Other `cpu_*.rs` | `cpu/` without the repeated prefix |
 
-Use the filter `isa::x86_64::cpu::jit::` for the native tier, or
-`isa::x86_64::cpu::` for both direct and native CPU tests.
+Run `cargo test -p rax-isa-x86_64 --features smir-jit --lib cpu:: -- --test-threads=1`
+for both tiers. Use the filter `cpu::jit::` for native execution alone.
 
 ## SMIR representation
 

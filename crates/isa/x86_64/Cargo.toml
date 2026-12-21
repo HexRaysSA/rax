@@ -1,6 +1,6 @@
 [package]
 name = "rax-isa-x86_64"
-description = "x86-64 instruction decoding and packed register operations"
+description = "x86-64 CPU execution, address translation and checkpoint state"
 version = "0.1.0"
 edition.workspace = true
 repository.workspace = true
@@ -8,6 +8,39 @@ license = "MIT"
 publish = false
 include = ["/src/**/*.rs", "/Cargo.toml"]
 
+[features]
+debug = ["rax-contracts/debug", "rax-memory/debug"]
+profiling = ["rax-observability/profiling"]
+trace = ["rax-observability/trace"]
+smir-jit = [
+    "rax-smir/jit",
+    "rax-smir-interpreter/jit",
+    "rax-smir-x86_64/smir-jit",
+]
+
 [dependencies]
+rax-checkpoint.workspace = true
+rax-config.workspace = true
+rax-contracts.workspace = true
 rax-core.workspace = true
+rax-devices-core.workspace = true
+rax-devices-pc.workspace = true
+rax-host.workspace = true
+rax-memory.workspace = true
 rax-model-x86_64.workspace = true
+rax-observability.workspace = true
+rax-smir.workspace = true
+rax-smir-interpreter.workspace = true
+rax-smir-x86_64 = { workspace = true, optional = true }
+rax-state.workspace = true
+serde.workspace = true
+tracing.workspace = true
+vm-memory.workspace = true
+
+[target.'cfg(unix)'.dependencies]
+libc.workspace = true
+
+[dev-dependencies]
+rax-checkpoint = { workspace = true, features = ["compression"] }
+rax-host = { workspace = true, features = ["test-instrumentation"] }
+serde_json.workspace = true

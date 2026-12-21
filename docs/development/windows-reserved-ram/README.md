@@ -17,7 +17,7 @@ or compare a checkpoint. Ordinary mappings retain the existing read path.
 The x86 MMU's cached physical, typed and bulk pointers admit their complete byte
 range through the Windows mapping accessor before dereference. Bounds, MMIO
 routing, guest translation and other hosts retain their existing contracts.
-These methods live in `src/isa/x86_64/memory/ram.rs`; their public method paths
+These methods live in `crates/isa/x86_64/src/memory/ram.rs`; their public method paths
 remain unchanged. Raw external aliases retain the mapping constructor's range
 admission and lifetime requirements.
 

@@ -1543,8 +1543,23 @@ dependencies = [
 name = "rax-isa-x86_64"
 version = "0.1.0"
 dependencies = [
+ "libc",
+ "rax-checkpoint",
+ "rax-config",
+ "rax-contracts",
  "rax-core",
+ "rax-devices-core",
+ "rax-devices-pc",
+ "rax-host",
+ "rax-memory",
  "rax-model-x86_64",
+ "rax-observability",
+ "rax-smir",
+ "rax-smir-interpreter",
+ "rax-state",
+ "serde",
+ "tracing",
+ "vm-memory",
 ]
 
 [[package]]
@@ -1604,6 +1619,7 @@ version = "0.1.0"
 dependencies = [
  "rax-core",
  "rax-state",
+ "serde",
 ]
 
 [[package]]

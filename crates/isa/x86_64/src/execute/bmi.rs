@@ -1,0 +1,281 @@
+//! BMI1/BMI2 and related bit-manipulation instruction implementations.
+//!
+//! BMI1: ANDN, BEXTR, BLSI, BLSMSK, BLSR, TZCNT, LZCNT
+//! BMI2: BZHI, MULX, PDEP, PEXT, RORX, SARX, SHRX, SHLX
+//! TBM: BEXTR, BLCFILL, BLCI, BLCIC, BLCMSK, BLCS, BLSFILL, BLSIC,
+//! T1MSKC, TZMSK (AMD)
+
+use super::bmi1::Operation as Bmi1;
+use super::bmi2::Operation as Bmi2;
+use rax_contracts::VcpuExit;
+use rax_core::error::Result;
+
+use crate::cpu::{InsnContext, X86_64Vcpu};
+use crate::flags;
+
+// =============================================================================
+// BMI1 Instructions
+// =============================================================================
+
+/// ANDN - Logical AND NOT (VEX.LZ.0F38 F2 /r)
+pub fn andn(vcpu: &mut X86_64Vcpu, ctx: &mut InsnContext, vvvv: u8) -> Result<Option<VcpuExit>> {
+    let (dest, rm, memory, addr, _) = vcpu.decode_modrm(ctx)?;
+    let other = vcpu.get_reg(vvvv, ctx.op_size);
+    let source = bmi_source(vcpu, ctx, rm, memory, addr)?;
+    finish_bmi1(vcpu, ctx, dest, Bmi1::AndNot, source, other)
+}
+
+/// BLSI, BLSMSK, BLSR group (VEX.LZ.0F38 F3 /1, /2, /3)
+pub fn blsi_blsmsk_blsr(
+    vcpu: &mut X86_64Vcpu,
+    ctx: &mut InsnContext,
+    vvvv: u8,
+) -> Result<Option<VcpuExit>> {
+    let group = (ctx.peek_u8()? >> 3) & 7;
+    let (_, rm, memory, addr, _) = vcpu.decode_modrm(ctx)?;
+    let source = bmi_source(vcpu, ctx, rm, memory, addr)?;
+    let operation = match group {
+        1 => Bmi1::ResetLowest,
+        2 => Bmi1::MaskThroughLowest,
+        3 => Bmi1::IsolateLowest,
+        _ => return vcpu.inject_undefined_instruction(),
+    };
+    finish_bmi1(vcpu, ctx, vvvv, operation, source, 0)
+}
+
+/// BEXTR - Bit Field Extract (VEX.LZ.0F38 F7 /r)
+pub fn bextr(vcpu: &mut X86_64Vcpu, ctx: &mut InsnContext, vvvv: u8) -> Result<Option<VcpuExit>> {
+    let (dest, rm, memory, addr, _) = vcpu.decode_modrm(ctx)?;
+    let source = bmi_source(vcpu, ctx, rm, memory, addr)?;
+    let control = vcpu.get_reg(vvvv, ctx.op_size);
+    finish_bmi1(vcpu, ctx, dest, Bmi1::Extract, source, control)
+}
+
+fn bmi_source(
+    vcpu: &mut X86_64Vcpu,
+    ctx: &InsnContext,
+    register: u8,
+    memory: bool,
+    address: u64,
+) -> Result<u64> {
+    if memory {
+        vcpu.read_mem(address, ctx.op_size)
+    } else {
+        Ok(vcpu.get_reg(register, ctx.op_size))
+    }
+}
+
+fn finish_bmi1(
+    vcpu: &mut X86_64Vcpu,
+    ctx: &InsnContext,
+    destination: u8,
+    operation: Bmi1,
+    source: u64,
+    other: u64,
+) -> Result<Option<VcpuExit>> {
+    vcpu.materialize_flags();
+    let (result, flags) =
+        operation.apply(u32::from(ctx.op_size) * 8, source, other, vcpu.regs.rflags);
+    vcpu.set_reg(destination, result, ctx.op_size);
+    vcpu.regs.rflags = flags;
+    vcpu.clear_lazy_flags();
+    vcpu.regs.rip += ctx.cursor as u64;
+    Ok(None)
+}
+
+// =============================================================================
+// BMI2 Instructions
+// =============================================================================
+
+/// BZHI - Zero High Bits Starting with Specified Bit Position (VEX.LZ.0F38 F5 /r)
+pub fn bzhi(vcpu: &mut X86_64Vcpu, ctx: &mut InsnContext, vvvv: u8) -> Result<Option<VcpuExit>> {
+    execute_bmi2_read(vcpu, ctx, vvvv, Bmi2::ZeroHigh)
+}
+
+/// MULX - Unsigned Multiply Without Affecting Flags (VEX.LZ.F2.0F38 F6 /r)
+pub fn mulx(vcpu: &mut X86_64Vcpu, ctx: &mut InsnContext, vvvv: u8) -> Result<Option<VcpuExit>> {
+    let (high, rm, memory, address, _) = vcpu.decode_modrm(ctx)?;
+    let source = bmi_source(vcpu, ctx, rm, memory, address)?;
+    let (low_value, high_value) =
+        super::bmi2::multiply_halves(u32::from(ctx.op_size) * 8, vcpu.regs.rdx, source);
+    // The high half wins when the destinations alias.
+    vcpu.set_reg(vvvv, low_value, ctx.op_size);
+    vcpu.set_reg(high, high_value, ctx.op_size);
+    vcpu.regs.rip += ctx.cursor as u64;
+    Ok(None)
+}
+
+/// PDEP - Parallel Bits Deposit (VEX.LZ.F2.0F38 F5 /r)
+pub fn pdep(vcpu: &mut X86_64Vcpu, ctx: &mut InsnContext, vvvv: u8) -> Result<Option<VcpuExit>> {
+    execute_bmi2_read(vcpu, ctx, vvvv, Bmi2::Deposit)
+}
+
+/// PEXT - Parallel Bits Extract (VEX.LZ.F3.0F38 F5 /r)
+pub fn pext(vcpu: &mut X86_64Vcpu, ctx: &mut InsnContext, vvvv: u8) -> Result<Option<VcpuExit>> {
+    execute_bmi2_read(vcpu, ctx, vvvv, Bmi2::Extract)
+}
+
+fn execute_bmi2_read(
+    vcpu: &mut X86_64Vcpu,
+    ctx: &mut InsnContext,
+    vvvv: u8,
+    operation: Bmi2,
+) -> Result<Option<VcpuExit>> {
+    let (destination, rm, memory, address, _) = vcpu.decode_modrm(ctx)?;
+    let source = bmi_source(vcpu, ctx, rm, memory, address)?;
+    let other = vcpu.get_reg(vvvv, ctx.op_size);
+    finish_bmi2_read(vcpu, ctx, destination, operation, source, other)
+}
+
+fn finish_bmi2_read(
+    vcpu: &mut X86_64Vcpu,
+    ctx: &InsnContext,
+    destination: u8,
+    operation: Bmi2,
+    source: u64,
+    other: u64,
+) -> Result<Option<VcpuExit>> {
+    if operation.updates_flags() {
+        vcpu.materialize_flags();
+    }
+    let (value, flags) =
+        operation.apply(u32::from(ctx.op_size) * 8, source, other, vcpu.regs.rflags);
+    vcpu.set_reg(destination, value, ctx.op_size);
+    if operation.updates_flags() {
+        vcpu.regs.rflags = flags;
+        vcpu.clear_lazy_flags();
+    }
+    vcpu.regs.rip += ctx.cursor as u64;
+    Ok(None)
+}
+
+/// RORX - Rotate Right Logical Without Affecting Flags (VEX.LZ.F2.0F3A F0 /r ib)
+pub fn rorx(vcpu: &mut X86_64Vcpu, ctx: &mut InsnContext) -> Result<Option<VcpuExit>> {
+    let (destination, rm, memory, address, _) = vcpu.decode_modrm(ctx)?;
+    let source = bmi_source(vcpu, ctx, rm, memory, address)?;
+    let count = u64::from(ctx.consume_u8()?);
+    finish_bmi2_read(vcpu, ctx, destination, Bmi2::RotateRight, source, count)
+}
+
+/// SARX - Shift Arithmetic Right Without Affecting Flags (VEX.LZ.F3.0F38 F7 /r)
+pub fn sarx(vcpu: &mut X86_64Vcpu, ctx: &mut InsnContext, vvvv: u8) -> Result<Option<VcpuExit>> {
+    execute_bmi2_read(vcpu, ctx, vvvv, Bmi2::ShiftArithmeticRight)
+}
+
+/// SHRX - Shift Logical Right Without Affecting Flags (VEX.LZ.F2.0F38 F7 /r)
+pub fn shrx(vcpu: &mut X86_64Vcpu, ctx: &mut InsnContext, vvvv: u8) -> Result<Option<VcpuExit>> {
+    execute_bmi2_read(vcpu, ctx, vvvv, Bmi2::ShiftRight)
+}
+
+/// SHLX - Shift Logical Left Without Affecting Flags (VEX.LZ.66.0F38 F7 /r)
+pub fn shlx(vcpu: &mut X86_64Vcpu, ctx: &mut InsnContext, vvvv: u8) -> Result<Option<VcpuExit>> {
+    execute_bmi2_read(vcpu, ctx, vvvv, Bmi2::ShiftLeft)
+}
+
+// =============================================================================
+// TBM Instructions (AMD)
+// =============================================================================
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum TbmKind {
+    Blcfill,
+    Blci,
+    Blcic,
+    Blcmsk,
+    Blcs,
+    Blsfill,
+    Blsic,
+    T1mskc,
+    Tzmsk,
+}
+
+/// Execute an XOP map-9 scalar TBM operation.
+pub fn tbm(
+    vcpu: &mut X86_64Vcpu,
+    ctx: &mut InsnContext,
+    dst: u8,
+    kind: TbmKind,
+) -> Result<Option<VcpuExit>> {
+    let mask = if ctx.op_size == 8 {
+        !0u64
+    } else {
+        0xFFFF_FFFFu64
+    };
+    let (_, rm, is_memory, addr, _) = vcpu.decode_modrm(ctx)?;
+    let src = if is_memory {
+        vcpu.read_mem(addr, ctx.op_size)? & mask
+    } else {
+        vcpu.get_reg(rm, ctx.op_size) & mask
+    };
+    let incremented = src.wrapping_add(1) & mask;
+    let decremented = src.wrapping_sub(1) & mask;
+    let result = match kind {
+        TbmKind::Blcfill => src & incremented,
+        TbmKind::Blci => src | !incremented,
+        TbmKind::Blcic => !src & incremented,
+        TbmKind::Blcmsk => src ^ incremented,
+        TbmKind::Blcs => src | incremented,
+        TbmKind::Blsfill => src | decremented,
+        TbmKind::Blsic => !src | decremented,
+        TbmKind::T1mskc => !src | incremented,
+        TbmKind::Tzmsk => !src & decremented,
+    } & mask;
+    vcpu.set_reg(dst, result, ctx.op_size);
+
+    let carry = match kind {
+        TbmKind::Blsfill | TbmKind::Blsic | TbmKind::Tzmsk => src == 0,
+        _ => src == mask,
+    };
+    vcpu.materialize_flags();
+    vcpu.regs.rflags &= !(flags::bits::SF | flags::bits::ZF | flags::bits::OF | flags::bits::CF);
+    if carry {
+        vcpu.regs.rflags |= flags::bits::CF;
+    }
+    if result == 0 {
+        vcpu.regs.rflags |= flags::bits::ZF;
+    }
+    if result & (1_u64 << (u32::from(ctx.op_size) * 8 - 1)) != 0 {
+        vcpu.regs.rflags |= flags::bits::SF;
+    }
+    vcpu.clear_lazy_flags();
+    vcpu.regs.rip += ctx.cursor as u64;
+    Ok(None)
+}
+
+/// Immediate-control BEXTR (XOP.L0.0A.W{0,1} 10 /r id).
+pub fn tbm_bextr_imm(vcpu: &mut X86_64Vcpu, ctx: &mut InsnContext) -> Result<Option<VcpuExit>> {
+    let mask = if ctx.op_size == 8 {
+        u64::MAX
+    } else {
+        u64::from(u32::MAX)
+    };
+    let (dst, rm, is_memory, addr, _) = vcpu.decode_modrm(ctx)?;
+    let control = ctx.consume_u32()?;
+    let src = if is_memory {
+        vcpu.read_mem(addr, ctx.op_size)? & mask
+    } else {
+        vcpu.get_reg(rm, ctx.op_size) & mask
+    };
+    let start = control & 0xff;
+    let length = (control >> 8) & 0xff;
+    let bits = u32::from(ctx.op_size) * 8;
+    let result = if start >= bits || length == 0 {
+        0
+    } else {
+        let shifted = src >> start;
+        if length >= bits {
+            shifted
+        } else {
+            shifted & ((1_u64 << length) - 1)
+        }
+    };
+    vcpu.set_reg(dst, result, ctx.op_size);
+    vcpu.materialize_flags();
+    vcpu.regs.rflags &= !(flags::bits::ZF | flags::bits::OF | flags::bits::CF);
+    if result == 0 {
+        vcpu.regs.rflags |= flags::bits::ZF;
+    }
+    vcpu.clear_lazy_flags();
+    vcpu.regs.rip += ctx.cursor as u64;
+    Ok(None)
+}

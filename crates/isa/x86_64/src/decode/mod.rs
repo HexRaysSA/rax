@@ -1,6 +1,8 @@
 //! Prefix decoding and instruction metadata shared by execution and analysis.
 
+mod address;
 mod context;
+mod dispatch;
 pub mod metadata;
 
 pub use context::{DeferredFetchFault, EvexPrefix, InsnContext, MAX_INSN_LEN, Rex2Prefix};
