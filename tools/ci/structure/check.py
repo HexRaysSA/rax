@@ -97,8 +97,11 @@ def workspace_errors(metadata):
             if target in {"rax", "rax-capi"}:
                 yield f"{name}: engine crates cannot depend on {target}"
             if name.startswith("rax-user-") and target.startswith("rax-user-"):
+                personality = name in {"rax-user-darwin", "rax-user-linux", "rax-user-windows"}
+                if target == "rax-user-cpu" and personality:
+                    continue
                 if target != "rax-user-core":
-                    yield f"{name}: process personalities cannot depend on {target}"
+                    yield f"{name}: invalid process dependency on {target}"
 
             if name == "rax-smir-interpreter" and target.startswith("rax-isa-"):
                 if target != "rax-isa-hexagon" or not dependency.get("optional"):

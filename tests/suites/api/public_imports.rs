@@ -166,6 +166,7 @@ fn process_abis_preserve_public_types_and_guest_error_numbers() {
     same_type::<supplied_fs::Entry, rax_user_core::supplied_fs::Entry>();
     same_type::<supplied_fs::Error, rax_user_core::supplied_fs::Error>();
     same_type::<linux::abi::LinuxAbi, rax_user_linux::abi::LinuxAbi>();
+    same_type::<darwin::DarwinProcess, rax_user_darwin::DarwinProcess>();
     same_type::<darwin::abi::DarwinAbi, rax_user_darwin::abi::DarwinAbi>();
     same_type::<windows::WinArch, rax_user_windows::abi::arch::WinArch>();
 

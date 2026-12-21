@@ -681,6 +681,7 @@ when lowering an AArch64 instruction slice.
 
 | Former path under `src/` | Current path |
 |---|---|
+| `user/darwin/` | `crates/user/darwin/src/` including process control and GDB. Run `cargo test -p rax-user-darwin` for the library and `cargo test -p rax --test user_darwin` for integration. |
 | `user/{darwin,linux}/abi/` | `crates/user/{darwin,linux}/src/abi/`, with Linux compatibility tests in `compat/tests.rs` |
 | `user/windows/layout.rs`, `WinArch` in `user/windows/arch.rs` | `crates/user/windows/src/abi/{layout,arch}.rs` |
 | `Isa` in `user/cpu/mod.rs` | `crates/user/core/src/isa.rs` |

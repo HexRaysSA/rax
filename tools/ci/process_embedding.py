@@ -14,7 +14,6 @@ TARGETS = (
     ("--test", "user_windows_memory"),
     ("--lib", "user::mm::"),
     ("--lib", "user::linux::"),
-    ("--lib", "user::darwin::"),
     ("--lib", "user::readiness::"),
     ("-p", "rax-user-core", "--lib"),
     ("--lib", "user::cpu::"),

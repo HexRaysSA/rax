@@ -1,6 +1,6 @@
 [package]
 name = "rax-user-darwin"
-description = "Darwin process ABI for RAX user-mode emulation"
+description = "Darwin process personality for RAX user-mode emulation"
 version = "0.1.0"
 edition.workspace = true
 repository.workspace = true
@@ -9,7 +9,22 @@ publish = false
 include = ["/src/**/*.rs", "/Cargo.toml"]
 
 [dependencies]
+# The event reader bounds expanded binary plist references before building a tree.
+plist = { version = "=1.10.0", default-features = false, features = ["enable_unstable_features_that_may_break_with_minor_version_bumps"] }
+rax-core.workspace = true
+rax-isa-arm.workspace = true
+rax-isa-x86_64.workspace = true
+rax-model-arm.workspace = true
 rax-user-core.workspace = true
+rax-user-cpu = { workspace = true, features = ["guest-arm", "guest-x86_64"] }
+vm-memory.workspace = true
 
 [target.'cfg(unix)'.dependencies]
+getrandom.workspace = true
 libc.workspace = true
+
+[dev-dependencies]
+rax-contracts.workspace = true
+rax-state.workspace = true
+rax-user-core = { workspace = true, features = ["test-instrumentation"] }
+serde_json.workspace = true

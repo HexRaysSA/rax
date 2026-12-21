@@ -24,7 +24,7 @@ pub(crate) use rax_user_core::entropy;
 pub use rax_user_core::{clock, console, image, sched, trace};
 
 pub mod cpu;
-pub mod darwin;
+pub use rax_user_darwin as darwin;
 pub mod debug;
 pub mod linux;
 pub mod mm;

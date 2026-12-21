@@ -17,7 +17,7 @@ otherwise preprocesses for `/usr/bin/arch`, which is `i386` on an Intel host,
 where `!defined(__LP64__)` renames routines (mach_vm.defs'
 `_mach_make_memory_entry`).
 
-Output: src/user/darwin/mig/ids.rs (overwritten). With --check, nothing is
+Output: crates/user/darwin/src/mig/ids.rs (overwritten). With --check, nothing is
 written and the script fails if the file differs from what it would write.
 """
 
@@ -29,7 +29,7 @@ import tempfile
 
 ROOT = os.path.abspath(os.path.join(os.path.dirname(__file__), "..", "..", ".."))
 XNU = os.path.join(ROOT, "docs/specifications/darwin/xnu-12377.121.6")
-OUT = os.path.join(ROOT, "src/user/darwin/mig/ids.rs")
+OUT = os.path.join(ROOT, "crates/user/darwin/src/mig/ids.rs")
 
 # Any LP64 target gives the same table; arm64 and x86_64 both do.
 MIG_ARCH = "arm64"

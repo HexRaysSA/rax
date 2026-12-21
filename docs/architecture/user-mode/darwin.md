@@ -1911,7 +1911,7 @@ not identify a timer implementation difference; both timers delivered in
 the native and emulated runs.
 
 Library tests under
-`src/user/darwin/` cover the name space, message trailers, commpage and
+`crates/user/darwin/src/` cover the name space, message trailers, commpage and
 stack layout, slide info, sysctl walks, values, and copy-out, the
 host-information flavors, the host regions a service maps into the task
 and the memory entries of them,

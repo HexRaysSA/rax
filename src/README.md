@@ -76,8 +76,9 @@ implementation path:
 | `oracle/` | Static ISA decode/lift oracle output |
 | [rax-user-core](../crates/user/core/src/) | ELF, Mach-O and PE parsing, guest address spaces, frame arenas, mapping sources and supplied filesystems, descriptor readiness, scheduling, worker tracking, clock, entropy, console and trace services |
 | `crates/user/cpu/src/` | AArch32, AArch64, RV64 and x86 user-mode CPU adapters, storage interfaces and GDB register codecs |
+| `crates/user/darwin/src/` | Darwin process loading, BSD and Mach calls, scheduling and GDB |
 | `crates/user/{darwin,linux,windows}/src/abi/` | Darwin and Linux syscall tables, error numbers and type layouts, Windows architecture identifiers and process layouts |
-| `user/` | Process loading, memory ownership, CPU integration tests and Linux, Darwin and Windows personalities |
+| `user/` | Process loading, memory ownership, CPU integration tests and Linux and Windows personalities |
 | `debug/` | Interactive debugger protocols |
 | `observability/` | Re-exports [memory tracing, execution tracing and profiling](../crates/observability/src/) |
 | `host/` | Board control, [console and terminal](../crates/host/src/) exports and the host clock (`host::time`) |

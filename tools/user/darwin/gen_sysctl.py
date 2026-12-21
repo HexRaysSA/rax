@@ -7,7 +7,7 @@ sysctl-hw-machdep-arm64.tsv, written by tools/user/darwin/sysctl_dump.c: one
 node per line, tab-separated name, OID (comma-separated), kind (hex),
 format, and description, with `\\t`, `\\n`, and `\\\\` escapes.
 
-Output: src/user/darwin/syscall/bsd/sysctl/arm64.rs (overwritten): the
+Output: crates/user/darwin/src/syscall/bsd/sysctl/arm64.rs (overwritten): the
 nodes sorted by OID. With --check, nothing is written and the script fails
 if the file differs from what it would write.
 """
@@ -18,7 +18,7 @@ import sys
 
 ROOT = os.path.abspath(os.path.join(os.path.dirname(__file__), "..", "..", ".."))
 PROBE = "docs/specifications/darwin/macos-27.2-26B5091g/sysctl-hw-machdep-arm64.tsv"
-OUT = os.path.join(ROOT, "src/user/darwin/syscall/bsd/sysctl/arm64.rs")
+OUT = os.path.join(ROOT, "crates/user/darwin/src/syscall/bsd/sysctl/arm64.rs")
 
 
 def unescape(field):

@@ -266,10 +266,13 @@ owns guest address spaces, page tables, frame arenas and mapping sources.
 It supplies host services, descriptor readiness and scheduling
 to the process personalities. It defines the guest ISA and owns the
 [supplied filesystem](../../crates/user/core/src/supplied_fs/mod.rs), including
-immutable entries, selected host roots and writable session workspaces. Each crate translates those shared types into guest conventions
-without depending on another personality. CI rejects dependencies between
-personalities and dependencies from the shared core to a personality, including
-optional ones. The root package still owns process loading, process leases and the memory owner protocol.
+immutable entries, selected host roots and writable session workspaces.
+
+[Darwin](../../crates/user/darwin/src/lib.rs) owns Mach-O process loading,
+BSD and Mach calls, guest threads and debugging. It selects the Arm and x86
+CPU adapters. CI rejects dependencies between personalities, including
+optional ones. Neither the core nor the CPU adapters may import a personality.
+The root package retains process leases and the memory owner protocol.
 Linux and Darwin check the same worker counter before a host fork.
 
 [Process CPU adapters](../../crates/user/cpu/src/lib.rs) report architectural

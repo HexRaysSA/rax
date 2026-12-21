@@ -482,7 +482,6 @@ dependencies = [
  "goblin",
  "libc",
  "linux-loader",
- "plist",
  "rax-backend-emulator",
  "rax-checkpoint",
  "rax-config",
@@ -889,8 +888,16 @@ dependencies = [
 name = "rax-user-darwin"
 version = "0.1.0"
 dependencies = [
+ "getrandom",
  "libc",
+ "plist",
+ "rax-core",
+ "rax-isa-arm",
+ "rax-isa-x86_64",
+ "rax-model-arm",
  "rax-user-core",
+ "rax-user-cpu",
+ "vm-memory",
 ]
 
 [[package]]
