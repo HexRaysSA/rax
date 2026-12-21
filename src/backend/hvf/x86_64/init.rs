@@ -144,15 +144,11 @@ impl HvfCore {
         let mut initialized = before.clone();
         reset(&mut initialized, self.cpuid_config.cpuid(1, 0).0)?;
         let result = self
-            .apply_native(
-                &initialized,
-                true,
-                intel_checkpoint::ClockPublication::Rollback,
-            )
+            .apply_native(&initialized, true, checkpoint::ClockPublication::Rollback)
             .and_then(|()| self.finish_native(&initialized));
         if let Err(error) = result {
             if let Err(rollback) = self
-                .apply_native(&before, false, intel_checkpoint::ClockPublication::Rollback)
+                .apply_native(&before, false, checkpoint::ClockPublication::Rollback)
                 .and_then(|()| self.finish_native(&before))
             {
                 self._vm.poison(format!(

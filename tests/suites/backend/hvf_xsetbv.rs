@@ -1,5 +1,5 @@
 //! Host-independent execution of the actual HVF XSETBV decision/commit boundary.
-#[path = "../../../src/backend/hvf/xsetbv.rs"]
+#[path = "../../../src/backend/hvf/x86_64/xsetbv.rs"]
 mod xsetbv;
 use xsetbv::{XsetbvAccess, XsetbvFault, XsetbvInput, handle_xsetbv, xsetbv_value};
 

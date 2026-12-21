@@ -1,5 +1,5 @@
 //! Scalar port data conservation, exact framing and deferred host errors.
-#[path = "../../../src/backend/hvf/port_io.rs"]
+#[path = "../../../src/backend/hvf/x86_64/io/port_io.rs"]
 mod port_io;
 use port_io::{
     CompletionAccess, DecodeError, Direction, InputState, PendingInput, ScalarIo, decode,

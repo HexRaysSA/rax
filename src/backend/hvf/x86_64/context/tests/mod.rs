@@ -427,7 +427,6 @@ fn refresh(context: &mut Context) {
     context.emulator = emulator;
 }
 
-#[path = "intel_control_projection_tests.rs"]
 mod control_projection;
 
 #[test]

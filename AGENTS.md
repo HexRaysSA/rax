@@ -249,6 +249,7 @@ and callers before changing an interface.
 | `src/backend/emulator/` | Software-backend adapters; several are intentionally thin |
 | `src/backend/kvm/` | Linux x86-64 KVM backend |
 | `src/backend/hvf/` | macOS Hypervisor.framework backends |
+| `src/backend/hvf/x86_64/` | Intel VMX execution, worker ownership, exit dispatch and portable I/O plans in `io/` |
 | `src/backend/hvf/aarch64/` | Apple Silicon execution, portable checkpoint records in `context/` and PSCI state in `power/` |
 | `src/machine/` | Board selection, boot, address maps, and device wiring |
 | `crates/devices/core/src/` | I/O buses, PCI routing, block images and device checkpoint encoding |

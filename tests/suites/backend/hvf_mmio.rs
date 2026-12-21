@@ -3,18 +3,18 @@ use rax::{devices, isa, smir};
 #[allow(dead_code)]
 #[path = "../../../crates/isa/x86_64/model/src/crypto/aes.rs"]
 mod aes;
-#[path = "../../../src/backend/hvf/data_breakpoints.rs"]
+#[path = "../../../src/backend/hvf/x86_64/data_breakpoints.rs"]
 mod data_breakpoints;
 use rax_model_x86_64::inspection as guest_translation;
-#[path = "../../../src/backend/hvf/interrupt_shadow.rs"]
+#[path = "../../../src/backend/hvf/x86_64/interrupt_shadow.rs"]
 mod interrupt_shadow;
-#[path = "../../../src/backend/hvf/mmio.rs"]
+#[path = "../../../src/backend/hvf/x86_64/io/mmio/mod.rs"]
 mod mmio;
-#[path = "../../../src/backend/hvf/native_step.rs"]
+#[path = "../../../src/backend/hvf/x86_64/native_step.rs"]
 mod native_step;
-#[path = "../../../src/backend/hvf/output.rs"]
+#[path = "../../../src/backend/hvf/x86_64/output.rs"]
 mod output;
-#[path = "../../../src/backend/hvf/retirement.rs"]
+#[path = "../../../src/backend/hvf/x86_64/retirement.rs"]
 mod retirement;
 use guest_translation::{Paging, PhysicalMemory};
 use mmio::{Action, Context, ExitRecord, Extension, Input, RegisterPart, prepare};

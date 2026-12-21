@@ -40,7 +40,7 @@ impl HvfCore {
         // cannot establish its first resume epoch between these two samples.
         let anchor = match anchor {
             Some(anchor) => anchor,
-            None => intel_clock::Api::load()?.now(),
+            None => clock::Api::load()?.now(),
         };
         Ok((
             anchor,
@@ -56,7 +56,7 @@ impl HvfCore {
         let Some((saved, coordinated)) = self.pending_clock else {
             return Ok(());
         };
-        let api = intel_clock::Api::load()?;
+        let api = clock::Api::load()?;
         let base = if coordinated {
             let mut resumed = self
                 ._vm
@@ -79,7 +79,7 @@ impl HvfCore {
         Ok(binding.at(anchor))
     }
     pub(super) fn write_guest_tsc(&mut self, value: u64) -> Result<()> {
-        let api = intel_clock::Api::load()?;
+        let api = clock::Api::load()?;
         let offset = value.wrapping_sub(api.now()) as i64;
         api.set(self.vcpu_id, offset)?;
         self.tsc_offset = offset;
@@ -121,7 +121,7 @@ impl HvfCore {
                 })
             })
             .collect::<Result<Vec<_>>>()?;
-        let fp = intel_fp::read(self.vcpu_id, &profile.xsave)?;
+        let fp = fp::read(self.vcpu_id, &profile.xsave)?;
         let (tpr, priority_failure) = self.priority.checkpoint().map_err(Error::Emulator)?;
         let (enabled, completed, failure) =
             self.native_step.checkpoint().map_err(Error::Emulator)?;
@@ -191,7 +191,7 @@ impl HvfCore {
 
     pub(super) fn native_emulator_state(&self) -> Result<EmulatorState> {
         self.execution_ready()?;
-        let fp = intel_fp::read(self.vcpu_id, &self.native_profile()?.xsave)?;
+        let fp = fp::read(self.vcpu_id, &self.native_profile()?.xsave)?;
         let mut registers = crate::vm::vcpu::Registers::default();
         let mut emulator = self.native_profile()?.xsave.project(&fp, &mut registers)?;
         emulator.kernel_gs_base = native_msr::read(self.vcpu_id, wire::KERNEL_GS_BASE)?;
@@ -359,7 +359,7 @@ impl HvfCore {
             hv_x86_reg_t::HV_X86_XCR0,
             context.register(hv_x86_reg_t::HV_X86_XCR0 as u32)?,
         )?;
-        intel_fp::write(self.vcpu_id, &context.profile.xsave, &context.fp)?;
+        fp::write(self.vcpu_id, &context.profile.xsave, &context.fp)?;
         for register in &context.registers {
             if register.id == hv_x86_reg_t::HV_X86_XCR0 as u32 {
                 continue;
@@ -420,7 +420,7 @@ impl HvfCore {
             ClockPublication::RebaseCpu => Some((context.guest_tsc, false)),
             ClockPublication::RebaseVm => Some((context.guest_tsc, true)),
             ClockPublication::Rollback => {
-                intel_clock::Api::load()?.set(self.vcpu_id, context.clock.offset)?;
+                clock::Api::load()?.set(self.vcpu_id, context.clock.offset)?;
                 self.tsc_offset = context.clock.offset;
                 context.clock.pending
             }

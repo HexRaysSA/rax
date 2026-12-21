@@ -32,7 +32,7 @@ def main():
     if any(out.iterdir()) and (not owner.is_file() or owner.read_text() != 'version=1\n'):
         raise ValueError('Use an empty or owned version1 directory')
     owner.write_text('version=1\n')
-    module = (args.module or args.repo / 'src/backend/hvf/cr8.rs').resolve()
+    module = (args.module or args.repo / 'src/backend/hvf/x86_64/cr8.rs').resolve()
     guest = Path(__file__).with_name('cr8_guest.s')
     values = [*range(16), *[3 | (1 << bit) for bit in range(4, 64)], 0xffff, 0xffff_ffff, 0xffff_ffff_ffff_ffff]
     cases = [(0, 0, value & 0xffff_ffff, value >> 32) for value in values]

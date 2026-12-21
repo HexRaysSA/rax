@@ -16,7 +16,7 @@ on:
     branches: [master, main]
     paths:
       - "src/backend/kvm/**"
-      - "src/backend/hvf/intel_xsave*.rs"
+      - "src/backend/hvf/x86_64/xsave/**/*.rs"
       - "src/vm/**"
       - "tests/suites/backend/kvm/**"
       - ".github/workflows/kvm.yml"

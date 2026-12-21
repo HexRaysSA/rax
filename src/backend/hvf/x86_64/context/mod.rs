@@ -9,7 +9,6 @@ use crate::vm::vcpu::{CpuState, VcpuExit, X86_64CpuState};
 use serde::{Deserialize, Serialize};
 
 #[cfg(test)]
-#[path = "intel_context_tests.rs"]
 pub(crate) mod tests;
 
 const CPU_TAG: &[u8; 8] = b"RAXHVI02";

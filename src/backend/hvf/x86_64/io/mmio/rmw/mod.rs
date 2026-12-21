@@ -10,9 +10,7 @@ use super::{
 use crate::devices::bus::{MmioRmwOp, MmioShift};
 use crate::isa::x86_64::flags::{self, bits};
 
-#[path = "double_shift.rs"]
 mod double_shift;
-#[path = "shift.rs"]
 mod shift;
 
 #[derive(Clone, Copy, Debug, Serialize, Deserialize)]

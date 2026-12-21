@@ -2,10 +2,10 @@
 #[allow(unused_imports)]
 #[path = "../../../src/backend/hvf/bindings.rs"]
 mod bindings;
-#[path = "../../../src/backend/hvf/controls.rs"]
+#[path = "../../../src/backend/hvf/x86_64/controls.rs"]
 mod controls;
 #[allow(dead_code)]
-#[path = "../../../src/backend/hvf/run_loop.rs"]
+#[path = "../../../src/backend/hvf/x86_64/run_loop.rs"]
 mod run_loop;
 use bindings::*;
 use controls::{ControlAccess, ControlError, REQUESTS, initialize, value};
@@ -246,7 +246,7 @@ fn every_write_failure_preserves_prior_commits_and_stops_the_sequence() {
     }
 }
 
-#[path = "../../../src/backend/hvf/intel_cpuid_profile.rs"]
+#[path = "../../../src/backend/hvf/x86_64/fp/fingerprint.rs"]
 mod intel_cpuid_profile;
 
 #[test]

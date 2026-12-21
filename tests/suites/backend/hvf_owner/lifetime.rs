@@ -1,5 +1,5 @@
 //! Actual VM lease/lifetime policy with only SDK destruction substituted.
-#[path = "../../../../src/backend/hvf/intel_vm.rs"]
+#[path = "../../../../src/backend/hvf/x86_64/vm.rs"]
 mod intel_vm;
 use std::sync::{
     Arc, Mutex, RwLock,
@@ -10,7 +10,7 @@ use std::time::Duration;
 
 static SERIAL: Mutex<()> = Mutex::new(());
 static SDK: Mutex<(usize, bool)> = Mutex::new((0, false));
-mod intel_clock {
+mod clock {
     pub(super) struct Api;
     impl Api {
         pub(super) fn load() -> crate::error::Result<&'static Self> {

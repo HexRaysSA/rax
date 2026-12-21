@@ -22,8 +22,8 @@ def main():
     args.output.mkdir(parents=True, exist_ok=False)
     source = Path(__file__).with_suffix(".c")
     root = Path(__file__).resolve().parents[3]
-    context = root / "src/backend/hvf/intel_context_format.rs"
-    registers = root / "src/backend/hvf/intel_registers.rs"
+    context = root / "src/backend/hvf/x86_64/context/mod.rs"
+    registers = root / "src/backend/hvf/x86_64/registers.rs"
     result = {"scope": __doc__, "commands": [], "success": False, "error": None,
               "guest_execution_qualified": False, "observations": [],
               "source_sha256": sha(source), "script_sha256": sha(Path(__file__)),

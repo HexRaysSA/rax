@@ -50,7 +50,7 @@ impl Lifetime {
         self.ready()?;
         // A post can reserve an entry while holding a read lease after the first check.
         self.require_collected_entries()?;
-        let clock = super::intel_clock::Api::load()?;
+        let clock = super::clock::Api::load()?;
         Ok(CheckpointBoundary::held_with_native_clock(
             self.identity(),
             guard,

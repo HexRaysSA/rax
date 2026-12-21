@@ -10,7 +10,11 @@ pub use rax_isa_x86_64::{
 };
 pub(crate) use rax_model_x86_64::{MXCSR_SUPPORTED_MASK, apx, identity, mxcsr_value_is_valid};
 
-pub use rax_model_x86_64::{integer, simd::f16c};
+pub use rax_model_x86_64::{
+    crypto::clmul,
+    integer,
+    simd::{f16c, pcmpxstrx},
+};
 
 #[doc(hidden)]
 pub use rax_core::timing;

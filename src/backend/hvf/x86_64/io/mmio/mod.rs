@@ -3,12 +3,8 @@ use super::guest_translation::{Paging, PhysicalMemory};
 use crate::isa::x86_64::instruction_metadata::{
     self as metadata, Flow, Instruction, Operand, OperandKind,
 };
+use crate::isa::x86_64::{clmul, pcmpxstrx};
 use serde::{Deserialize, Serialize};
-
-#[path = "../../../crates/isa/x86_64/model/src/crypto/clmul.rs"]
-mod clmul;
-#[path = "../../../crates/isa/x86_64/model/src/simd/pcmpxstrx.rs"]
-mod pcmpxstrx;
 
 const EFER_LMA: u64 = 1 << 10;
 pub(crate) const MXCSR_BYTES: u8 = 4;
@@ -36,35 +32,22 @@ pub(crate) fn code_width(efer: u64, cs_long: bool, cs_default_big: bool) -> u32 
     }
 }
 
-#[path = "mmio/rmw.rs"]
 mod rmw;
 pub(crate) use rmw::RmwInput;
-#[path = "mmio/alu_read.rs"]
 mod alu_read;
 pub(crate) use alu_read::AluReadInput;
-#[path = "mmio/divide.rs"]
 mod divide;
 use divide::DivideInput;
-#[path = "mmio/f16c.rs"]
 pub(crate) mod f16c;
-#[path = "mmio/packed_convert.rs"]
 pub(crate) mod packed_convert;
-#[path = "mmio/scalar_convert.rs"]
 pub(crate) mod scalar_convert;
-#[path = "mmio/scalar_to_integer.rs"]
 pub(crate) mod scalar_to_integer;
-#[path = "mmio/string.rs"]
 mod string;
 pub(crate) use string::{Load as StringLoad, Progress as StringProgress};
-#[path = "mmio/packed_string.rs"]
 pub(crate) mod packed_string;
-#[path = "mmio/unary_vector.rs"]
 mod unary_vector;
-#[path = "mmio/vector_bit_test.rs"]
 pub(crate) mod vector_bit_test;
-#[path = "mmio/vector_logic.rs"]
 pub(crate) mod vector_logic;
-#[path = "mmio/xmm_lane.rs"]
 pub(crate) mod xmm_lane;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]

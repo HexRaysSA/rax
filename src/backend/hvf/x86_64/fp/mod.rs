@@ -1,8 +1,6 @@
 //! Owner-thread SDK transfer of the complete host-sized XSAVE image.
-#[path = "intel_cpuid_profile.rs"]
 mod fingerprint;
 
-#[path = "intel_mask_policy.rs"]
 mod mask_policy;
 
 use super::bindings::{

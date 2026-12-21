@@ -6,6 +6,16 @@ fn same_type<Legacy: ?Sized + 'static, Canonical: ?Sized + 'static>() {
     assert_eq!(TypeId::of::<Legacy>(), TypeId::of::<Canonical>());
 }
 
+#[cfg(all(feature = "hvf", target_os = "macos", target_arch = "x86_64"))]
+#[test]
+fn intel_hvf_exports_keep_their_public_types() {
+    use rax::backend::hvf::{self, x86_64};
+
+    same_type::<hvf::HvfBackend, x86_64::HvfBackend>();
+    same_type::<hvf::HvfVm, x86_64::HvfVm>();
+    same_type::<hvf::HvfVcpu, x86_64::HvfVcpu>();
+}
+
 #[cfg(all(feature = "hvf", target_os = "macos", target_arch = "aarch64"))]
 #[test]
 fn apple_silicon_backend_preserves_arm64_imports() {

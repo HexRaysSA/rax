@@ -2,17 +2,17 @@
 //! These are SDK fault-injection traces, not physical Intel qualification.
 #[path = "hvf_native_debug/data_breakpoints.rs"]
 mod data_breakpoint_tests;
-#[path = "../../../src/backend/hvf/data_breakpoints.rs"]
+#[path = "../../../src/backend/hvf/x86_64/data_breakpoints.rs"]
 mod data_breakpoints;
-#[path = "../../../src/backend/hvf/interrupt_shadow.rs"]
+#[path = "../../../src/backend/hvf/x86_64/interrupt_shadow.rs"]
 mod interrupt_shadow;
-#[path = "../../../src/backend/hvf/native_step.rs"]
+#[path = "../../../src/backend/hvf/x86_64/native_step.rs"]
 mod native_step;
-#[path = "../../../src/backend/hvf/output.rs"]
+#[path = "../../../src/backend/hvf/x86_64/output.rs"]
 mod output;
 #[path = "hvf_native_debug/port_breakpoints.rs"]
 mod port_breakpoint_tests;
-#[path = "../../../src/backend/hvf/retirement.rs"]
+#[path = "../../../src/backend/hvf/x86_64/retirement.rs"]
 mod retirement;
 
 use native_step::{Access, MONITOR_TRAP, State};

@@ -128,8 +128,8 @@ def main():
     assert pinned['tool_sha256'] == manifest['tool_sha256'] and pinned['guest_source_sha256'] == manifest['guest_source_sha256']
     if not args.reference_only:
         product_sources = [
-            'src/backend/hvf/mmio.rs',
-            'src/backend/hvf/guest_translation.rs',
+            'src/backend/hvf/x86_64/io/mmio/mod.rs',
+            'src/backend/hvf/x86_64/io/guest_translation.rs',
             'crates/isa/x86_64/model/src/inspection.rs',
             'crates/isa/x86_64/src/decode/mod.rs',
             'crates/isa/x86_64/src/decode/context.rs',

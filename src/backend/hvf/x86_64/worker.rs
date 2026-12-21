@@ -1,6 +1,6 @@
 //! Movable public interface; every SDK operation stays on its permanent owner.
-use super::intel_owner::{Owner, Pending, StartError};
-use super::intel_vm::Lifetime;
+use super::owner::{Owner, Pending, StartError};
+use super::vm::Lifetime;
 use super::*;
 
 struct IntelHvfKickBackend {
@@ -471,7 +471,7 @@ impl VCpu for HvfVcpu {
             core.apply_native(
                 &context,
                 true,
-                super::intel_checkpoint::ClockPublication::RebaseVm,
+                super::checkpoint::ClockPublication::RebaseVm,
             )
         })
     }
@@ -489,7 +489,7 @@ impl VCpu for HvfVcpu {
             core.apply_native(
                 &context,
                 false,
-                super::intel_checkpoint::ClockPublication::Rollback,
+                super::checkpoint::ClockPublication::Rollback,
             )
         })
     }

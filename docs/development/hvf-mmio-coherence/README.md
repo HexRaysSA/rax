@@ -3,8 +3,8 @@
 The native diagnostic tests whether an admitted guest page-table change can
 make the MMIO exit's physical address disagree with RAX's later software walk.
 The diagnostic initially left the production engine unchanged. Before the repair,
-`validate_memory` in `src/backend/hvf/mmio.rs` compared every operand byte against a fresh walk;
-`entry_result` in `src/backend/hvf/intel_run.rs` retains execution errors.
+`validate_memory` in `src/backend/hvf/x86_64/io/mmio/mod.rs` compared every operand byte against a fresh walk;
+`entry_result` in `src/backend/hvf/x86_64/run.rs` retains execution errors.
 A substituted-SDK characterization already
 shows that a supplied mismatch latches a permanent execution failure, but it
 does not prove that native guest execution can reach that state. This group's

@@ -32,7 +32,7 @@ def main():
     if any(out.iterdir()) and (not owner.is_file() or owner.read_text() != 'version=1\n'):
         raise ValueError('Use an empty or owned version1 directory')
     owner.write_text('version=1\n')
-    module = (args.module or args.repo / 'src/backend/hvf/xsetbv.rs').resolve()
+    module = (args.module or args.repo / 'src/backend/hvf/x86_64/xsetbv.rs').resolve()
     guest = Path(__file__).with_name('xsetbv_guest.s')
     values = [*range(16), 7 | (1 << 31), 7 | (1 << 32), 7 | (1 << 63)]
     cases = [(enabled << 18, index, value & 0xffff_ffff, value >> 32)

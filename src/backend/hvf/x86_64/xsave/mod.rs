@@ -15,7 +15,6 @@ const XMM_COUNT: u8 = 16;
 const XMM_BYTES: usize = 16;
 
 #[cfg(test)]
-#[path = "intel_xsave_tests.rs"]
 mod tests;
 
 fn invalid(message: impl std::fmt::Display) -> Error {

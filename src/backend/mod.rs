@@ -11,17 +11,17 @@ pub(crate) mod arm64_hvf_context;
 #[path = "hvf/aarch64/power/mod.rs"]
 pub(crate) mod arm64_hvf_power;
 
-#[path = "hvf/intel_context_format.rs"]
+#[path = "hvf/x86_64/context/mod.rs"]
 pub(crate) mod intel_hvf_context;
-#[path = "hvf/native_deadline.rs"]
+#[path = "hvf/x86_64/native_deadline.rs"]
 pub(crate) mod intel_hvf_deadline;
-#[path = "hvf/intel_io.rs"]
+#[path = "hvf/x86_64/io/mod.rs"]
 pub(crate) mod intel_hvf_io;
-#[path = "hvf/intel_projection.rs"]
+#[path = "hvf/x86_64/projection.rs"]
 pub(crate) mod intel_hvf_projection;
-#[path = "hvf/intel_registers.rs"]
+#[path = "hvf/x86_64/registers.rs"]
 pub(crate) mod intel_hvf_registers;
-#[path = "hvf/intel_xsave.rs"]
+#[path = "hvf/x86_64/xsave/mod.rs"]
 pub(crate) mod intel_hvf_xsave;
 
 #[cfg(all(feature = "kvm", target_os = "linux", target_arch = "x86_64"))]

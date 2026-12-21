@@ -1,5 +1,5 @@
 //! Actual native mapping policy with deterministic SDK failures.
-#[path = "../../../src/backend/hvf/memory_layout.rs"]
+#[path = "../../../src/backend/hvf/x86_64/memory_layout.rs"]
 mod memory_layout;
 use memory_layout::{Layout, MapAccess, Mapping, Span};
 use std::collections::BTreeSet;

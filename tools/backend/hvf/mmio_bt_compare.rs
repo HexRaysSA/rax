@@ -6,7 +6,7 @@ use std::collections::BTreeMap;
 mod aes;
 #[path = "../../../crates/isa/x86_64/model/src/inspection.rs"]
 mod guest_translation;
-#[path = "../../../src/backend/hvf/mmio.rs"]
+#[path = "../../../src/backend/hvf/x86_64/io/mmio/mod.rs"]
 mod mmio;
 
 struct Memory(BTreeMap<u64, u8>);

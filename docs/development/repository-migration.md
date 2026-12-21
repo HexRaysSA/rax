@@ -323,6 +323,23 @@ Run `cargo test -p rax-isa-x86_64` for direct execution and add
 `--features smir-jit,debug` for JIT and debugger coverage. The public
 `rax::isa::x86_64::instruction_metadata` path remains available.
 
+## Intel HVF
+
+The shared entry point remains `src/backend/hvf/mod.rs`. Intel VMX code
+moved to `src/backend/hvf/x86_64/`. The public `HvfBackend`, `HvfVm` and
+`HvfVcpu` names remain available through `rax::backend::hvf`.
+
+| Former file under `src/backend/hvf/` | Current location under `x86_64/` |
+|---|---|
+| Intel execution in `mod.rs` | `mod.rs` and `exits.rs` |
+| `intel_context_format.rs` and context tests | `context/mod.rs` and `context/tests/` |
+| `intel_fp.rs`, `intel_cpuid_profile.rs`, `intel_mask_policy.rs` | `fp/{mod,fingerprint,mask_policy}.rs` |
+| `intel_xsave.rs` and its tests | `xsave/{mod,tests}.rs` |
+| `intel_io.rs`, `guest_translation.rs`, `port_io.rs` | `io/{mod,guest_translation,port_io}.rs` |
+| `mmio.rs` and `mmio/` | `io/mmio/`, including `rmw/{mod,shift,double_shift}.rs` |
+| Other `intel_*.rs` files | Same filename without `intel_` |
+| Other VMX helpers | Same filename |
+
 ## Apple Silicon HVF
 
 `src/backend/hvf/arm64.rs` moved to `src/backend/hvf/aarch64/mod.rs`.

@@ -200,7 +200,7 @@ Rust program reports values, widths and alignments; Clang checks those results
 and function pointer types against the installed Intel SDK headers. A second
 Clang invocation checks the shared error and mapping constants against the Arm64
 SDK headers. The Mach timebase layout and field offsets, and both Mach clock function
-signatures, are extracted from `src/backend/hvf/native_deadline.rs` and checked for both SDK
+signatures, are extracted from `src/backend/hvf/x86_64/native_deadline.rs` and checked for both SDK
 targets. The work directory retains commands, compiler versions, header and
 source hashes, generated probes and diagnostics. A missing tool or compiler
 failure fails the check. The Cargo target is compiled only on macOS.

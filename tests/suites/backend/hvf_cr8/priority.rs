@@ -1,5 +1,5 @@
 //! Execute canonical TPR publication with explicit SDK failure traces.
-#[path = "../../../../src/backend/hvf/priority.rs"]
+#[path = "../../../../src/backend/hvf/x86_64/priority.rs"]
 mod priority;
 use priority::{Host, State};
 use std::sync::{

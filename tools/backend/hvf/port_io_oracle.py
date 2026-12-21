@@ -31,7 +31,7 @@ def main():
     if any(out.iterdir()) and (not owner.is_file() or owner.read_text() != 'version=1\n'):
         raise ValueError('Use an empty or owned version1 directory')
     owner.write_text('version=1\n')
-    module = (args.module or args.repo / 'src/backend/hvf/port_io.rs').resolve()
+    module = (args.module or args.repo / 'src/backend/hvf/x86_64/io/port_io.rs').resolve()
     guest = Path(__file__).with_name('port_io_guest.s')
     values = [0, 0xffffffffffffffff, 0x123456789abcdef0, 0x8000000000000000, 0x00000000ffffffff, 0xfedcba9876543210]
     cases = [(width, form, old) for width in [1, 2, 4] for form in [0, 1] for old in values]

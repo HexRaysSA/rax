@@ -48,7 +48,7 @@ pub const HV_MEMORY_READ: hv_memory_flags_t = 1 << 0;
 pub const HV_MEMORY_WRITE: hv_memory_flags_t = 1 << 1;
 pub const HV_MEMORY_EXEC: hv_memory_flags_t = 1 << 2;
 
-#[path = "intel_registers.rs"]
+#[path = "x86_64/registers.rs"]
 mod registers;
 pub use registers::{hv_vmx_vmcs_field_t, hv_x86_reg_t};
 pub(crate) use registers::{register_from_raw, vmcs_from_raw};
@@ -59,6 +59,7 @@ pub(crate) use registers::{register_from_raw, vmcs_from_raw};
 // VMCS field encodings for VMX (Intel-style, used by Rosetta)
 
 // VMX exit reasons; handled reasons are owned by the shared exit driver.
+#[cfg(target_arch = "x86_64")]
 pub use super::run_loop::reason::{
     VMX_EXIT_REASON_CPUID, VMX_EXIT_REASON_CR_ACCESS, VMX_EXIT_REASON_EPT_VIOLATION,
     VMX_EXIT_REASON_EXCEPTION_NMI, VMX_EXIT_REASON_EXT_INTERRUPT, VMX_EXIT_REASON_HLT,
