@@ -8,12 +8,10 @@ from __future__ import annotations
 import argparse
 import hashlib
 import json
-import os
 from pathlib import Path
 import random
-import shutil
 import struct
-from fp_system_oracle import source_fingerprint
+from fp_system_oracle import build_runner, source_fingerprint
 import subprocess
 import time
 
@@ -94,27 +92,13 @@ def main() -> int:
                 "independent_scope": "Common register fields only; raw Len/Stride and FPEXC.RES1 differences are retained, not treated as full profile equivalence."}
     manifest["source_fingerprint"] = source_fingerprint(args.repo.resolve())
     reference(out, here, args.llvm_bin.resolve(), args.qemu, manifest)
-    env = os.environ.copy()
-    env["CARGO_TARGET_DIR"] = str(args.target_dir.resolve())
-    env["CARGO_BUILD_JOBS"] = "1"
-    build = ["cargo", "+stable", "build", "--locked", "--offline", "--lib", "--no-default-features", "--features", "x86_64-suite,smir-jit"]
-    start = time.monotonic()
-    with (out / "rax-build.log").open("w") as log:
-        result = subprocess.run(build, cwd=args.repo.resolve(), env=env, stdout=log, stderr=subprocess.STDOUT, timeout=1200)
-    manifest["commands"].append({"name": "rax-build", "args": build, "code": result.returncode, "seconds": time.monotonic() - start})
-    (out / "manifest.json").write_text(json.dumps(manifest, indent=2) + "\n")
-    if result.returncode:
-        raise RuntimeError("RAX build failed")
-    library = args.target_dir.resolve() / "debug/librax.rlib"
-    before = digest(library)
-    shutil.copyfile(library, out / "librax.rlib")
-    assert digest(library) == digest(out / "librax.rlib") == before
-    manifest["rax_library_sha256"] = before
-    result = run(["rustc", "+stable", "--edition=2024", str(here / "fp_register_profile_compare.rs"),
-                  "--extern", "rax=" + str(out / "librax.rlib"), "-L", "dependency=" + str(library.parent / "deps"),
-                  "-o", str(out / "compare")], out, "runner-build", manifest)
-    if result.returncode:
-        raise RuntimeError("Comparator build failed")
+    build_runner(
+        out,
+        here / "fp_register_profile_compare.rs",
+        args.repo.resolve(),
+        args.target_dir.resolve(),
+        manifest,
+    )
     result = run([str(out / "compare"), str(out / "input.bin"), str(out / "results.bin")], out, "compare", manifest)
     report = json.loads(result.stdout)
     (out / "report.json").write_text(json.dumps(report, indent=2) + "\n")

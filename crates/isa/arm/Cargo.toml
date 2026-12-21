@@ -1,6 +1,6 @@
 [package]
 name = "rax-isa-arm"
-description = "Cortex-M execution and AArch32 floating-point operations"
+description = "AArch32, Thumb and Cortex-M execution"
 version = "0.1.0"
 edition.workspace = true
 repository.workspace = true

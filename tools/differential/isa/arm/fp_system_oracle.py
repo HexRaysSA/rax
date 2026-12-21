@@ -23,6 +23,9 @@ import tempfile
 import time
 
 sys.dont_write_bytecode = True
+sys.path.insert(0, str(Path(__file__).resolve().parents[3] / "build"))
+from cargo_artifacts import dependency_flags
+
 SEED = 0x71293E84C65A0FDB
 CASE_BYTES = 280
 RESULT_BYTES = 272
@@ -288,8 +291,14 @@ def digest(path: Path) -> str:
 def source_fingerprint(repo: Path) -> dict:
     state = hashlib.sha256()
     files = sorted((repo / "src").rglob("*.rs"))
-    files += [repo / name for name in ("Cargo.toml", "Cargo.lock", "build.rs")
-              if (repo / name).is_file()]
+    crates = repo / "crates"
+    files.extend(sorted(crates.rglob("*.rs")))
+    files.extend(sorted(crates.rglob("Cargo.toml")))
+    for name in ("Cargo.toml", "Cargo.lock", "build.rs"):
+        path = repo / name
+        if path.is_file():
+            files.append(path)
+
     for path in files:
         state.update(path.relative_to(repo).as_posix().encode() + b"\0")
         state.update(bytes.fromhex(digest(path)))
@@ -415,8 +424,14 @@ SECTIONS {
         raise ValueError(f"QEMU result length must be exactly {expected} bytes")
 
 
-def build_runner(work: Path, here: Path, repo: Path, target: Path,
-                 manifest: dict) -> Path:
+def build_runner(
+    work: Path,
+    source: Path,
+    repo: Path,
+    target: Path,
+    manifest: dict,
+) -> Path:
+    """Link an Arm comparison runner against the library from this Cargo invocation."""
     env = os.environ.copy()
     env["CARGO_TARGET_DIR"] = str(target)
     env.setdefault("CARGO_BUILD_JOBS", "1")
@@ -425,7 +440,7 @@ def build_runner(work: Path, here: Path, repo: Path, target: Path,
     build = command(["cargo", "+stable", "build", "--locked", "--offline", "--lib",
                      "--no-default-features", "--features", "x86_64-suite,smir-jit",
                      "--message-format=json-render-diagnostics"],
-                    work, "rax-build", manifest, env=env, cwd=repo)
+                    work, "rax-build", manifest, env=env, cwd=repo, timeout=1200)
     artifacts = []
     for line in build.splitlines():
         event = json.loads(line)
@@ -436,14 +451,21 @@ def build_runner(work: Path, here: Path, repo: Path, target: Path,
     if len(artifacts) != 1:
         raise ValueError("Cargo must identify exactly one rax library artifact")
     library = artifacts[0]
-    dependencies = library.parent if library.parent.name == "deps" else library.parent / "deps"
     library_hash = digest(library)
+    snapshot = work / "librax.rlib"
+    shutil.copyfile(library, snapshot)
     runner = work / "compare"
-    command(["rustc", "+stable", "--edition=2024", str(here / "fp_system_compare.rs"),
-             "--extern", "rax=" + str(library), "-L", "dependency=" + str(dependencies),
-             "-o", str(runner)], work, "runner-build", manifest, env=env)
-    if digest(library) != library_hash:
+    arguments = [
+        "rustc", "+stable", "--edition=2024", str(source),
+        "--extern", f"rax={snapshot}",
+        *dependency_flags(build),
+        "-o", str(runner),
+    ]
+    command(arguments, work, "runner-build", manifest, env=env)
+    if digest(library) != library_hash or digest(snapshot) != library_hash:
         raise ValueError("RAX library artifact changed while linking the runner")
+
+    manifest["comparison_source_sha256"] = digest(source)
     manifest["rax_library_sha256"] = library_hash
     return runner
 
@@ -514,7 +536,7 @@ def main() -> int:
             manifest[name] = command(cmd, work, name, manifest).strip()
         metadata = make_cases(work, llvm, manifest)
         run_guest(work, here, llvm, args.qemu, args.timeout, manifest)
-        runner = build_runner(work, here, repo, target, manifest)
+        runner = build_runner(work, here / "fp_system_compare.rs", repo, target, manifest)
         status = compare(work, runner, metadata, manifest)
         if source_fingerprint(repo) != manifest["source_fingerprint"]:
             raise ValueError("RAX sources changed during the oracle run")

@@ -3,7 +3,7 @@
 # AArch32 FP access controls
 
 The standalone AArch32 executor and the AArch32 view of an AArch64 PE share
-`src/isa/arm/aarch32/fp_controls.rs`. Classification and permission checks occur
+`crates/isa/arm/src/aarch32/fp_controls.rs`. Classification and permission checks occur
 after the instruction predicate passes and before register or memory effects.
 The enclosing PE supplies exception-level presence, security state, execution
 widths, and its actual controls. Standalone reset state is not substituted for

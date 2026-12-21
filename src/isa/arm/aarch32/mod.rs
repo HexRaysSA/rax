@@ -1,26 +1,10 @@
-//! AArch32 architectural state and instruction semantics.
+//! AArch32 compatibility exports and cross-component CPU tests.
 
-pub mod cp15;
-pub mod cpu;
-pub mod dcc;
-pub mod instructions;
+pub(crate) use rax_isa_arm::aarch32::{checkpoint, events, fp_controls, fp_traps};
+pub use rax_isa_arm::aarch32::{cp15, cpu, dcc, instructions, mmu_v5, mmu_v6, profile, tcm, vfp};
+
 pub mod jazelle;
-pub mod mmu_v5;
-pub mod mmu_v6;
-pub mod tcm;
 pub mod xscale;
-
-pub use rax_isa_arm::aarch32::vfp;
-pub use rax_model_arm::aarch32::profile;
-
-pub(crate) mod checkpoint;
-pub(crate) mod events;
-pub(crate) mod fp_controls;
-
-pub(crate) mod fp_admission;
-pub(crate) mod fp_traps;
-
-pub(crate) mod short_vectors;
 
 #[cfg(test)]
 mod armv5_sys_tests;

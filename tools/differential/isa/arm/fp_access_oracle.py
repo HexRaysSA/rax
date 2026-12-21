@@ -4,14 +4,12 @@ from __future__ import annotations
 import argparse
 import hashlib
 import json
-import os
 from pathlib import Path
 import re
-import shutil
 import struct
 import subprocess
 import time
-from fp_system_oracle import source_fingerprint
+from fp_system_oracle import build_runner, source_fingerprint
 
 
 def digest(path: Path) -> str:
@@ -171,25 +169,13 @@ def main() -> int:
                 "source_fingerprint": source_fingerprint(args.repo.resolve()),
                 "scope": "Actual CPACR0/1/3 access and Undefined delivery for four operations in A32/T32 and privileged/user modes. cp10=2 constrained-UNPREDICTABLE policy and other trap controls remain separate."}
     reference(out, here, args.llvm_bin.resolve(), args.qemu, manifest)
-    env = os.environ.copy()
-    env["CARGO_TARGET_DIR"] = str(args.target_dir.resolve())
-    env["CARGO_BUILD_JOBS"] = "1"
-    command = ["cargo", "+stable", "build", "--locked", "--offline", "--lib", "--no-default-features", "--features", "x86_64-suite,smir-jit"]
-    start = time.monotonic()
-    with (out / "rax-build.log").open("w") as log:
-        result = subprocess.run(command, cwd=args.repo.resolve(), env=env, stdout=log, stderr=subprocess.STDOUT, timeout=1200)
-    manifest["commands"].append({"name": "rax-build", "args": command, "code": result.returncode, "seconds": time.monotonic() - start})
-    (out / "manifest.json").write_text(json.dumps(manifest, indent=2) + "\n")
-    if result.returncode:
-        raise RuntimeError("RAX build failed")
-    library = args.target_dir.resolve() / "debug/librax.rlib"
-    before = digest(library)
-    shutil.copyfile(library, out / "librax.rlib")
-    assert before == digest(library) == digest(out / "librax.rlib")
-    manifest["rax_library_sha256"] = before
-    result = run(["rustc", "+stable", "--edition=2024", str(here / "fp_access_compare.rs"), "--extern", "rax=" + str(out / "librax.rlib"), "-L", "dependency=" + str(library.parent / "deps"), "-o", str(out / "compare")], out, "runner-build", manifest)
-    if result.returncode:
-        raise RuntimeError("Comparator build failed")
+    build_runner(
+        out,
+        here / "fp_access_compare.rs",
+        args.repo.resolve(),
+        args.target_dir.resolve(),
+        manifest,
+    )
     result = run([str(out / "compare"), str(out / "cases.bin")], out, "compare", manifest)
     report = json.loads(result.stdout)
     (out / "report.json").write_text(json.dumps(report, indent=2) + "\n")

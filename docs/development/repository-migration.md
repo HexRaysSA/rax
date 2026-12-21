@@ -13,6 +13,7 @@ checks. No source or guest paths move in this step.
 | `microkernel/` | `guests/microkernel/` |
 | `assets/ida.png` | `docs/assets/ida.png` |
 | `scripts/pgo-build.sh`, `tools/build-busybox-initrd.sh` | `tools/build/` |
+| `tools/backend/hvf/cargo_artifacts.py` | `tools/build/cargo_artifacts.py` for HVF and Arm comparison runners |
 | `rax.entitlements` | `tools/build/macos/rax.entitlements` |
 
 ## Developer tools
@@ -131,6 +132,12 @@ The Cortex-M CPU moved from `src/isa/arm/cortex_m/` to
 `crates/isa/arm/src/cortex_m/`. Its checkpoint and tests now live under
 `cpu/`, NVIC checkpoints under `nvic/` and instruction tests under
 `exec/tests.rs` and `exec/alu/tests.rs`.
+
+The AArch32 CPU, CP15, MMUs, Jazelle, XScale and instruction handlers
+moved from `src/isa/arm/aarch32/` to `crates/isa/arm/src/aarch32/`.
+Floating-point access checks live in `fp_admission/` and trap handling in
+`fp_traps/`. The former `instructions/misc.rs` is now `instructions/execution.rs`.
+Tests that use board or user-mode adapters stay with the root re-exports.
 
 The AArch32 VFP implementation moved from `src/isa/arm/aarch32/vfp.rs`
 and its sibling `vfp/` directory to `crates/isa/arm/src/aarch32/vfp/`.

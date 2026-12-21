@@ -4,6 +4,7 @@ from __future__ import annotations
 import argparse
 import hashlib
 import json
+import sys
 import os
 from pathlib import Path
 import shutil
@@ -11,6 +12,7 @@ import struct
 import subprocess
 import time
 
+sys.path.insert(0, str(Path(__file__).resolve().parents[2] / "build"))
 from cargo_artifacts import dependency_flags
 
 
@@ -62,7 +64,7 @@ def main():
         'tests/suites/backend/hvf_arm64_state.rs',
         'tools/backend/hvf/arm64_stack_guest.rs',
         'tools/backend/hvf/arm64_stack_oracle.py',
-        'tools/backend/hvf/cargo_artifacts.py',
+        'tools/build/cargo_artifacts.py',
     ]
     before = {n: sha(root / n) for n in names}
     e = os.environ.copy()

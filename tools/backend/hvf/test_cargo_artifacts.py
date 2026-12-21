@@ -1,8 +1,11 @@
 """Cargo output layouts used by the standalone HVF consumers."""
 
 import json
+import sys
 import unittest
+from pathlib import Path
 
+sys.path.insert(0, str(Path(__file__).resolve().parents[2] / "build"))
 from cargo_artifacts import dependency_flags
 
 

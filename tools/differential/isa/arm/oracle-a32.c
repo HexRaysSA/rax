@@ -3,8 +3,8 @@
  *
  * Built as a *static* 32-bit ARM ELF and executed under `qemu-arm` (user mode).
  * It is the reference against which the RAX AArch32 interpreter
- * (src/isa/arm/aarch32/cpu.rs +
- * src/isa/arm/decoder/{aarch32,thumb}.rs)
+ * (crates/isa/arm/src/aarch32/cpu.rs +
+ * crates/isa/arm/model/src/decoder/{aarch32/,thumb.rs})
  * is checked. Mirrors tools/differential/isa/arm/oracle.c (the AArch64 oracle).
  *
  * Protocol (little-endian binary, over stdin -> stdout):

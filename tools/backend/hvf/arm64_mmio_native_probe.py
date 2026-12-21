@@ -13,7 +13,7 @@ import time
 import tempfile
 from pathlib import Path
 
-
+sys.path.insert(0, str(Path(__file__).resolve().parents[2] / "build"))
 from cargo_artifacts import dependency_flags
 
 
@@ -136,7 +136,7 @@ def run_probe(a, temporary):
         'src/backend/hvf/mod.rs',
         'tools/backend/hvf/arm64_mmio_native_guest.rs',
         'tools/backend/hvf/arm64_mmio_native_probe.py',
-        'tools/backend/hvf/cargo_artifacts.py',
+        'tools/build/cargo_artifacts.py',
     ]
     before = {n: sha(root / n) for n in sources}
     env = os.environ.copy()

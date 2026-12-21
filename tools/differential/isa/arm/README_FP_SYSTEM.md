@@ -13,7 +13,9 @@ python3 tools/differential/isa/arm/fp_system_oracle.py \
 
 Cargo builds with stable Rust, `--locked --offline`, and
 `--no-default-features --features x86_64-suite,smir-jit`. The runner links the
-exact library artifact identified by Cargo. `--repo`, `--qemu` and `--timeout`
+exact library artifact identified by Cargo. The four floating-point runners
+use [Cargo artifact paths](../../../build/cargo_artifacts.py) for Rust dependencies
+and retain the compiler messages in `rax-build.stdout`. `--repo`, `--qemu` and `--timeout`
 are available; `--llvm-bin` can also be supplied through `LLVM_BIN` or PATH.
 
 Version4 executes231 instruction pairs in both states with32 operand samples
@@ -27,8 +29,9 @@ Every case must execute and match. Missing tools, timeouts, guest failure,
 missing completion markers, short output, source mutation or any mismatch fail
 the command. The work directory retains the ELF, input/reference records,
 per-instruction counts, mismatch details, command/version/timing records,
-source fingerprints, tool hashes and linked-library SHA. A version4 ownership
-marker prevents overwriting unrelated directories or older evidence.
+source fingerprints, tool hashes and linked-library SHA. The fingerprint covers
+Rust sources under `src/` and `crates/`, engine manifests, the root manifest,
+lockfile and any root build script. A version 4 ownership marker prevents overwriting unrelated directories or older evidence.
 
 The little-endian wire format is fixed:
 
@@ -157,9 +160,9 @@ are not claimed as separately executed independent hardware cases.
 ## ASEDIS and FPEXC access probe
 
 `fp_simd_access_oracle.py` uses the same repository, target, work-directory and
-LLVM arguments as the CPACR probe. It executes336 actual instructions in QEMU
-Cortex-A15 TCG:11 Advanced SIMD and10 VFP operations in A32/T32,
-User/Supervisor, ASEDIS0/1 and FPEXC.EN0/1. Each24-byte input record holds six
+LLVM arguments as the CPACR probe. It executes 336 actual instructions in QEMU
+Cortex-A15 TCG with 11 Advanced SIMD and 10 VFP operations in A32/T32,
+User/Supervisor, ASEDIS0/1 and FPEXC.EN0/1. Each 24-byte input record holds six
 little-endian u32 fields: Thumb, User, ASEDIS, FPEXC.EN, instruction word and
 observed Undefined outcome (8064 bytes total). The guest records336 outcome
 bytes and requires an exact completion marker. Time and host storage are O(N)

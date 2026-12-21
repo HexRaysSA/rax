@@ -10,14 +10,12 @@ from __future__ import annotations
 import argparse
 import hashlib
 import json
-import os
 from pathlib import Path
 import re
-import shutil
 import struct
 import subprocess
 import time
-from fp_system_oracle import source_fingerprint
+from fp_system_oracle import build_runner, source_fingerprint
 
 ADVSIMD = ['vadd.i8 q0,q1,q2', 'vadd.f32 q0,q1,q2', 'vmov.i8 q0,#0x7f',
            'vld1.8 {d0,d1},[r0]', 'vst1.8 {d0,d1},[r0]', 'vdup.8 q0,r1',
@@ -170,7 +168,7 @@ def main():
     parser.add_argument('--reference-only', action='store_true')
     args = parser.parse_args()
     args.repo = args.repo.resolve()
-    if not (args.repo/"src/isa/arm/aarch32/cp15.rs").is_file():
+    if not (args.repo/"crates/isa/arm/src/aarch32/cp15.rs").is_file():
         raise ValueError("--repo must name a RAX source checkout")
     out = args.work_dir.resolve()
     out.mkdir(parents=True, exist_ok=True)
@@ -247,17 +245,13 @@ def main():
     else:
         if args.target_dir is None:
             raise ValueError('--target-dir is required for product validation')
-        env = os.environ.copy()
-        env['CARGO_BUILD_JOBS'] = '1'
-        env['CARGO_TARGET_DIR'] = str(args.target_dir.resolve())
-        run('rax-build', ['cargo','+stable','build','--locked','--offline','--lib','--no-default-features','--features','x86_64-suite,smir-jit'], cwd=args.repo.resolve(), env=env, timeout=1200)
-        library = args.target_dir.resolve()/'debug/librax.rlib'
-        before = digest(library)
-        shutil.copyfile(library,out/'librax.rlib')
-        assert before == digest(library) == digest(out/'librax.rlib')
-        manifest['rax_library_sha256'] = before
-        manifest['comparison_source_sha256'] = digest(here/'fp_simd_access_compare.rs')
-        run('compare-build', ['rustc','+stable','--edition=2024',str(here/'fp_simd_access_compare.rs'),'--extern','rax='+str(out/'librax.rlib'),'-L','dependency='+str(library.parent/'deps'),'-o',str(out/'compare')])
+        build_runner(
+            out,
+            here / "fp_simd_access_compare.rs",
+            args.repo.resolve(),
+            args.target_dir.resolve(),
+            manifest,
+        )
         result = run('compare',[str(out/'compare'),str(out/'cases.bin')],expected=None)
         report = json.loads(result.stdout)
         manifest['report'] = report
