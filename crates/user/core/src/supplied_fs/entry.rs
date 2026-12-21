@@ -1,7 +1,7 @@
 //! Namespace entries, metadata and page sources with guest inode identities.
 
 use super::*;
-use crate::user::mm::{BytesSource, PageSource, SourceIdentity};
+use crate::mm::{BytesSource, PageSource, SourceIdentity};
 use workspace::Attributes;
 
 #[derive(Clone, Debug)]
@@ -28,14 +28,14 @@ pub enum Kind {
 }
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
-pub(crate) enum Device {
+pub enum Device {
     Null,
     Zero,
     Urandom,
 }
 
 impl Device {
-    pub(crate) fn read_constant(self, buffer: &mut [u8]) -> Option<usize> {
+    pub fn read_constant(self, buffer: &mut [u8]) -> Option<usize> {
         match self {
             Self::Null => Some(0),
             Self::Zero => {
@@ -63,7 +63,7 @@ impl Entry {
         )
     }
 
-    pub(crate) fn device(&self) -> Option<Device> {
+    pub fn device(&self) -> Option<Device> {
         match self.kind {
             Kind::NullDevice => Some(Device::Null),
             Kind::ZeroDevice => Some(Device::Zero),
@@ -72,28 +72,28 @@ impl Entry {
         }
     }
 
-    pub(crate) fn workspace_file(&self) -> Option<&WorkspaceFile> {
+    pub fn workspace_file(&self) -> Option<&WorkspaceFile> {
         match &self.kind {
             Kind::Workspace(file) => Some(file),
             _ => None,
         }
     }
 
-    pub(crate) fn workspace_socket(&self) -> Option<&WorkspaceSocket> {
+    pub fn workspace_socket(&self) -> Option<&WorkspaceSocket> {
         match &self.kind {
             Kind::WorkspaceSocket(socket) => Some(socket),
             _ => None,
         }
     }
 
-    pub(crate) fn workspace_directory(&self) -> Option<&Arc<WorkspaceDirectory>> {
+    pub fn workspace_directory(&self) -> Option<&Arc<WorkspaceDirectory>> {
         match &self.kind {
             Kind::WorkspaceDirectory(directory) => Some(directory),
             _ => None,
         }
     }
 
-    pub(crate) fn is_linux_shared_memory(&self) -> bool {
+    pub fn is_linux_shared_memory(&self) -> bool {
         let device = match &self.kind {
             Kind::WorkspaceDirectory(directory) => directory.device(),
             Kind::Workspace(file) => file.device(),
@@ -104,7 +104,7 @@ impl Entry {
         device == workspace::LINUX_SHM_DEVICE
     }
 
-    pub(crate) fn workspace_path(&self) -> Result<Option<String>, Error> {
+    pub fn workspace_path(&self) -> Result<Option<String>, Error> {
         match &self.kind {
             Kind::WorkspaceDirectory(directory) => directory.path().map(Some),
             Kind::Workspace(file) => file.path().map(Some),
@@ -124,11 +124,11 @@ impl Entry {
         }
     }
 
-    pub(crate) fn workspace_mode(&self) -> Option<u32> {
+    pub fn workspace_mode(&self) -> Option<u32> {
         self.workspace_attributes().map(Attributes::mode)
     }
 
-    pub(in crate::user) fn workspace_xattrs(
+    pub fn workspace_xattrs(
         &self,
         need: u32,
         ids: (u32, u32),
@@ -139,21 +139,21 @@ impl Entry {
             .xattrs(need, ids, groups)
     }
 
-    pub(in crate::user) fn workspace_xattrs_changed(&self) {
+    pub fn workspace_xattrs_changed(&self) {
         if let Some(attributes) = self.workspace_attributes() {
             attributes.xattrs_changed();
         }
     }
 
-    pub(crate) fn workspace_owner(&self) -> Option<(u32, u32)> {
+    pub fn workspace_owner(&self) -> Option<(u32, u32)> {
         self.workspace_attributes().map(Attributes::owner)
     }
 
-    pub(crate) fn workspace_timestamps(&self) -> Option<WorkspaceTimestamps> {
+    pub fn workspace_timestamps(&self) -> Option<WorkspaceTimestamps> {
         self.workspace_attributes().map(Attributes::timestamps)
     }
 
-    pub(crate) fn set_workspace_mode(
+    pub fn set_workspace_mode(
         &self,
         mode: u32,
         ids: (u32, u32),
@@ -164,7 +164,7 @@ impl Entry {
             .set_mode(mode, ids, groups)
     }
 
-    pub(in crate::user) fn set_workspace_times(
+    pub fn set_workspace_times(
         &self,
         update: WorkspaceTimeUpdate,
         ids: (u32, u32),
@@ -175,7 +175,7 @@ impl Entry {
             .set_times(update, ids, groups)
     }
 
-    pub(crate) fn link_target(&self) -> Option<&[u8]> {
+    pub fn link_target(&self) -> Option<&[u8]> {
         match &self.kind {
             Kind::Symlink(target) => Some(target),
             Kind::WorkspaceSymlink(link) => Some(link.target()),
@@ -183,7 +183,7 @@ impl Entry {
         }
     }
 
-    pub(crate) fn workspace_leaf_links(&self) -> Option<u32> {
+    pub fn workspace_leaf_links(&self) -> Option<u32> {
         match &self.kind {
             Kind::Workspace(file) => Some(file.link_count()),
             Kind::WorkspaceSocket(socket) => Some(socket.link_count()),
@@ -196,10 +196,7 @@ impl Entry {
         self.bytes_with_limit(64 << 20)
     }
 
-    pub(in crate::user) fn bytes_with_limit(
-        &self,
-        max_backed_bytes: u64,
-    ) -> Result<Arc<[u8]>, Error> {
+    pub fn bytes_with_limit(&self, max_backed_bytes: u64) -> Result<Arc<[u8]>, Error> {
         match &self.kind {
             Kind::File(bytes) => Ok(bytes.clone()),
             Kind::Workspace(file) => file.snapshot(),
@@ -261,7 +258,7 @@ impl Entry {
 
     /// Selected read-only handle for native runtime metadata operations.
     /// The guest descriptor table never publishes this host descriptor.
-    pub(crate) fn host_file(&self) -> Option<&std::fs::File> {
+    pub fn host_file(&self) -> Option<&std::fs::File> {
         match &self.kind {
             Kind::Backed(source) => Some(source.file()),
             _ => None,
@@ -269,7 +266,7 @@ impl Entry {
     }
 
     #[cfg(target_os = "macos")]
-    pub(crate) fn darwin_installed_file(&self) -> Option<&std::fs::File> {
+    pub fn darwin_installed_file(&self) -> Option<&std::fs::File> {
         match &self.kind {
             Kind::Backed(source) => source.darwin_installed_file(),
             _ => None,

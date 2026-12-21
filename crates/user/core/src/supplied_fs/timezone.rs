@@ -1,6 +1,6 @@
 //! Read-only selection of the host's default timezone for native POSIX guests.
 use super::{Error, Files};
-use crate::user::mm::HostFileSource;
+use crate::mm::HostFileSource;
 use std::{
     collections::BTreeMap,
     fs::{File, OpenOptions},
@@ -10,7 +10,7 @@ use std::{
 
 const LOCALTIME: &str = "/etc/localtime";
 
-pub(in crate::user) fn has_tzif_header(mut file: &File) -> io::Result<bool> {
+pub fn has_tzif_header(mut file: &File) -> io::Result<bool> {
     // RFC 9636 section 3.1. Guest libc interprets the remaining TZif bytes.
     let mut header = [0; 44];
     match file.read_exact(&mut header) {
@@ -38,7 +38,7 @@ fn open_localtime(path: &Path) -> io::Result<HostFileSource> {
     HostFileSource::new(file)
 }
 
-pub(in crate::user) fn select_default(files: Files, root: &Path) -> io::Result<Files> {
+pub fn select_default(files: Files, root: &Path) -> io::Result<Files> {
     if matches!(
         files.lookup_with_follow(LOCALTIME, false),
         Err(Error::NotFound)

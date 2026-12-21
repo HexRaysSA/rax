@@ -1,7 +1,7 @@
 //! Demand-read mounts of caller-selected library directories. The guest can
 //! only read regular files in these roots; it never receives host descriptors.
 use super::{Entry, Error, Kind, validate};
-use crate::user::mm::{HostFileSource, PageSource};
+use crate::mm::{HostFileSource, PageSource};
 use std::{
     collections::BTreeMap,
     ffi::OsStr,
@@ -38,7 +38,7 @@ impl Origin {
         max_directories: 0,
     };
 
-    #[cfg(any(target_os = "linux", test))]
+    #[cfg(any(target_os = "linux", test, feature = "test-instrumentation"))]
     pub(super) fn linux_installed(
         accept: Option<AcceptFile>,
         confined_mounts: &'static [&'static str],
@@ -57,7 +57,7 @@ impl Origin {
         }
     }
 
-    #[cfg(any(target_os = "macos", test))]
+    #[cfg(any(target_os = "macos", test, feature = "test-instrumentation"))]
     pub(super) fn darwin_installed(
         accept: Option<AcceptFile>,
         confined_mounts: &'static [&'static str],
@@ -430,7 +430,7 @@ impl Roots {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::user::supplied_fs::test_backing::TestFile;
+    use crate::supplied_fs::test_backing::TestFile;
 
     #[test]
     fn installed_darwin_directory_walk_can_exceed_the_file_budget() {

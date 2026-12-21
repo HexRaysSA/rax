@@ -2,7 +2,7 @@
 //! the last descriptor or mapping closes, so a later create gets a new inode.
 
 use super::Error;
-use crate::user::mm::{
+use crate::mm::{
     MappedFile, PageSource, SharedFileExtent, SharedObject, SourceIdentity, anonymous_file,
 };
 use std::collections::{BTreeMap, BTreeSet};
@@ -19,10 +19,8 @@ mod mapped_windows;
 mod metadata;
 mod xattr;
 pub(super) use metadata::Attributes;
-pub(in crate::user) use metadata::{SetTime, TimeUpdate, Timestamp, Timestamps};
-pub(in crate::user) use xattr::{
-    MAX_VALUE as MAX_XATTR_VALUE, RESOURCE_FORK, Set as SetXattr, Xattrs,
-};
+pub use metadata::{SetTime, TimeUpdate, Timestamp, Timestamps};
+pub use xattr::{MAX_VALUE as MAX_XATTR_VALUE, RESOURCE_FORK, Set as SetXattr, Xattrs};
 
 const MAX_BYTES: usize = 16 << 20;
 const MAX_NODES: usize = 1024;
@@ -47,7 +45,7 @@ const LINUX_SHM_INODE: u64 = ROOT_INODE - 3;
 // The installed Darwin dirhelper computes this component for the closed
 // guest's virtual UID when it has no directory-service identity.
 const DARWIN_USER_FOLDER: &str = "zyxvpxvq6csfxvn_n00003x00000z8";
-pub(in crate::user) const DARWIN_GUEST_OWNER: (u32, u32) = (1000, 1000);
+pub const DARWIN_GUEST_OWNER: (u32, u32) = (1000, 1000);
 
 #[derive(Debug)]
 pub(super) struct Workspace {
@@ -60,7 +58,7 @@ pub(super) struct Workspace {
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub(in crate::user) enum WorkspaceFlavor {
+pub enum WorkspaceFlavor {
     Linux,
     Darwin,
 }
@@ -72,7 +70,7 @@ struct Namespace {
     link_order: u64,
 }
 
-pub(in crate::user) struct Capacity {
+pub struct Capacity {
     pub bytes_total: u64,
     pub bytes_available: u64,
     pub nodes_total: u64,
@@ -170,7 +168,7 @@ impl Drop for Placement {
 
 /// A rename changes the entry's location while leaving its inode and children intact.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub(in crate::user) enum Rename {
+pub enum Rename {
     Replace,
     Exclusive,
     Exchange,
@@ -178,7 +176,7 @@ pub(in crate::user) enum Rename {
 
 /// Entry types returned by a committed workspace mutation.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub(in crate::user) enum EntryKind {
+pub enum EntryKind {
     File,
     Socket,
     Symlink,
@@ -229,7 +227,7 @@ impl Directory {
     }
 
     /// Return the current path, or the retained name of a detached directory.
-    pub(crate) fn path(&self) -> Result<String, Error> {
+    pub fn path(&self) -> Result<String, Error> {
         let namespace = self.namespace.upgrade().ok_or(Error::Io)?;
         let _namespace = namespace.lock().map_err(|_| Error::Io)?;
         match &self.location {
@@ -238,11 +236,11 @@ impl Directory {
         }
     }
 
-    pub(crate) fn linked(&self) -> bool {
+    pub fn linked(&self) -> bool {
         self.linked.load(Ordering::Relaxed)
     }
 
-    pub(crate) fn link_count(&self, flavor: WorkspaceFlavor) -> u32 {
+    pub fn link_count(&self, flavor: WorkspaceFlavor) -> u32 {
         if flavor == WorkspaceFlavor::Linux && !self.linked() {
             return 0;
         }
@@ -260,7 +258,7 @@ impl Directory {
         Ok(())
     }
 
-    pub(crate) fn permits(&self, need: u32, ids: (u32, u32), groups: &[u32]) -> bool {
+    pub fn permits(&self, need: u32, ids: (u32, u32), groups: &[u32]) -> bool {
         ids.0 == 0
             || permitted(
                 self.attributes.mode(),
@@ -295,7 +293,7 @@ pub struct WorkspaceSocket {
 }
 
 impl WorkspaceSocket {
-    pub(crate) fn ino(&self) -> u64 {
+    pub fn ino(&self) -> u64 {
         self.inode.ino
     }
 
@@ -315,7 +313,7 @@ impl WorkspaceSocket {
         self.inode.links.load(Ordering::Relaxed)
     }
 
-    pub(crate) fn permits(&self, need: u32, ids: (u32, u32), groups: &[u32]) -> bool {
+    pub fn permits(&self, need: u32, ids: (u32, u32), groups: &[u32]) -> bool {
         ids.0 == 0
             || permitted(
                 self.attributes().mode(),
@@ -350,7 +348,7 @@ struct RegularFile {
 /// of the inode share the same count. Descriptors and mappings may share a
 /// lease without retaining the open description and its record locks.
 #[derive(Debug)]
-pub(in crate::user) struct LinuxAccess {
+pub struct LinuxAccess {
     inode: Arc<RegularFile>,
     delta: i32,
 }
@@ -423,7 +421,7 @@ impl ByteContents {
         let block_bytes = match flavor {
             WorkspaceFlavor::Darwin if cfg!(target_os = "macos") => Some(DARWIN_BLOCK_BYTES),
             #[cfg(target_os = "linux")]
-            WorkspaceFlavor::Linux => Some(crate::user::mm::native_page_size() as usize),
+            WorkspaceFlavor::Linux => Some(crate::mm::native_page_size() as usize),
             _ => None,
         };
         let blocks = block_bytes.map(|bytes| MemoryBlocks {
@@ -565,7 +563,7 @@ impl SharedContents {
         // Hosts with smaller pages need real backing for every page of a
         // guest's partial final page. Equal or larger native pages already
         // supply that padding through the file mapping.
-        if guest_page > crate::user::mm::native_page_size() && guest_page > self.storage_page {
+        if guest_page > crate::mm::native_page_size() && guest_page > self.storage_page {
             let len = self.extent.len().div_ceil(guest_page) * guest_page;
             self.file.set_len(len)?;
             self.storage_page = guest_page;
@@ -596,7 +594,7 @@ impl SharedContents {
         // Native ftruncate clears tails when physical size changes. Clear
         // the surviving tail explicitly when the file has extra padding.
         if new < old && rounded > new {
-            let zeros = [0; crate::user::mm::PAGE_SIZE as usize];
+            let zeros = [0; crate::mm::PAGE_SIZE as usize];
             let mut offset = new;
             while offset < rounded {
                 let count = (rounded - offset).min(zeros.len() as u64);
@@ -1409,7 +1407,7 @@ impl WorkspaceFile {
 
     /// Path of a live Darwin executable text vnode. A lookup or rename can
     /// select another hard link. If that name was removed, use a surviving link.
-    pub(crate) fn executable_path(&self) -> Result<String, Error> {
+    pub fn executable_path(&self) -> Result<String, Error> {
         let namespace = self.placement.namespace.upgrade().ok_or(Error::Io)?;
         let namespace = namespace.lock().map_err(|_| Error::Io)?;
         let preferred = self
@@ -1451,7 +1449,7 @@ impl WorkspaceFile {
 
     /// Current aliases and whether the final name has been unlinked. An
     /// unlinked opened alias produces no notice while other aliases survive.
-    pub(in crate::user) fn notification_paths(&self) -> (Vec<String>, bool) {
+    pub fn notification_paths(&self) -> (Vec<String>, bool) {
         let Some(namespace) = self.placement.namespace.upgrade() else {
             return (Vec::new(), false);
         };
@@ -1479,7 +1477,7 @@ impl WorkspaceFile {
     }
 
     /// The last vnode unmap reports one name, without enumerating hard links.
-    pub(in crate::user) fn mapping_notification_path(&self) -> Option<(String, u32)> {
+    pub fn mapping_notification_path(&self) -> Option<(String, u32)> {
         let namespace = self.placement.namespace.upgrade()?;
         let _namespace = namespace.lock().unwrap();
         let placement = self.placement.location.lock().unwrap();
@@ -1496,7 +1494,7 @@ impl WorkspaceFile {
     }
 
     #[cfg(target_os = "linux")]
-    pub(in crate::user) fn linux_allocated_blocks(&self) -> Option<i64> {
+    pub fn linux_allocated_blocks(&self) -> Option<i64> {
         use std::os::unix::fs::MetadataExt;
         if self.inode.flavor != WorkspaceFlavor::Linux {
             return None;
@@ -1509,13 +1507,7 @@ impl WorkspaceFile {
     }
 
     #[cfg(target_os = "linux")]
-    pub(in crate::user) fn linux_allocate(
-        &self,
-        mode: i32,
-        offset: i64,
-        length: i64,
-        end: u64,
-    ) -> io::Result<()> {
+    pub fn linux_allocate(&self, mode: i32, offset: i64, length: i64, end: u64) -> io::Result<()> {
         let mut contents = self
             .inode
             .contents
@@ -1566,7 +1558,7 @@ impl WorkspaceFile {
         cfg!(target_os = "macos") && self.inode.flavor == WorkspaceFlavor::Darwin
     }
 
-    pub(in crate::user) fn darwin_data_allocated_blocks(&self) -> Result<Option<i64>, Error> {
+    pub fn darwin_data_allocated_blocks(&self) -> Result<Option<i64>, Error> {
         #[cfg(target_os = "macos")]
         if self.uses_darwin_backing() {
             use std::os::unix::fs::MetadataExt;
@@ -1581,7 +1573,7 @@ impl WorkspaceFile {
         Ok(None)
     }
 
-    pub(in crate::user) fn darwin_allocated_blocks(&self) -> Result<Option<i64>, Error> {
+    pub fn darwin_allocated_blocks(&self) -> Result<Option<i64>, Error> {
         #[cfg(target_os = "macos")]
         if let Some(blocks) = self.darwin_data_allocated_blocks()? {
             let fork_blocks = self
@@ -1597,11 +1589,7 @@ impl WorkspaceFile {
     /// charges a whole block per touched allocation unit. File growth uses
     /// that credit and a shrinking truncate releases it.
     #[cfg(target_os = "macos")]
-    pub(in crate::user) fn darwin_preallocate(
-        &self,
-        flags: u32,
-        length: u64,
-    ) -> (io::Result<()>, i64) {
+    pub fn darwin_preallocate(&self, flags: u32, length: u64) -> (io::Result<()>, i64) {
         let allocate = || {
             if !self.uses_darwin_backing() {
                 return Err(io::Error::from_raw_os_error(libc::ENOTSUP));
@@ -1628,12 +1616,12 @@ impl WorkspaceFile {
     }
 
     /// Linux `get_write_access`: an executing image precludes a writer.
-    pub(in crate::user) fn linux_write(&self) -> Option<Arc<LinuxAccess>> {
+    pub fn linux_write(&self) -> Option<Arc<LinuxAccess>> {
         self.linux_access(1)
     }
 
     /// Linux `deny_write_access`: an open writer precludes exec.
-    pub(in crate::user) fn linux_exec(&self) -> Option<Arc<LinuxAccess>> {
+    pub fn linux_exec(&self) -> Option<Arc<LinuxAccess>> {
         self.linux_access(-1)
     }
 
@@ -1656,37 +1644,34 @@ impl WorkspaceFile {
 
     /// A private mapping retains write access from its originating open
     /// description even if the guest closes its last descriptor.
-    pub(in crate::user) fn linux_source_keeping(
-        self: &Arc<Self>,
-        writer: Arc<LinuxAccess>,
-    ) -> Arc<dyn PageSource> {
+    pub fn linux_source_keeping(self: &Arc<Self>, writer: Arc<LinuxAccess>) -> Arc<dyn PageSource> {
         Arc::new(LinuxWorkspaceSource {
             file: self.clone(),
             _writer: writer,
         })
     }
 
-    pub(crate) fn is_tmpfile(&self) -> bool {
+    pub fn is_tmpfile(&self) -> bool {
         self.placement
             .location
             .lock()
             .is_ok_and(|location| matches!(*location, LeafLocation::Temporary(_)))
     }
 
-    pub(crate) fn path(&self) -> Result<String, Error> {
+    pub fn path(&self) -> Result<String, Error> {
         self.placement.path(false)
     }
 
     /// The pathname shown by a Linux procfs descriptor link.
-    pub(crate) fn proc_path(&self) -> Result<String, Error> {
+    pub fn proc_path(&self) -> Result<String, Error> {
         self.placement.path(true)
     }
 
-    pub(crate) fn mode(&self) -> u32 {
+    pub fn mode(&self) -> u32 {
         self.inode.metadata.attributes.mode()
     }
 
-    pub(crate) fn ownership(&self) -> (u32, u32) {
+    pub fn ownership(&self) -> (u32, u32) {
         self.inode.metadata.attributes.owner()
     }
 
@@ -1702,7 +1687,7 @@ impl WorkspaceFile {
         self.inode.metadata.links.load(Ordering::Relaxed)
     }
 
-    pub(crate) fn permits(&self, need: u32, ids: (u32, u32), groups: &[u32]) -> bool {
+    pub fn permits(&self, need: u32, ids: (u32, u32), groups: &[u32]) -> bool {
         if ids.0 == 0 {
             return need & 1 == 0 || self.mode() & 0o111 != 0;
         }
@@ -1716,11 +1701,11 @@ impl WorkspaceFile {
 
     /// The mapping retains this leaf and its quota after the last descriptor
     /// closes. The inode has a single backing even when accessed via aliases.
-    pub(in crate::user) fn shared_mapping_keeping(
+    pub fn shared_mapping_keeping(
         self: &Arc<Self>,
         writable: bool,
         guest_page: u64,
-        keep: Option<crate::user::mm::Keep>,
+        keep: Option<crate::mm::Keep>,
     ) -> Result<Arc<SharedObject>, Error> {
         let mut contents = self.inode.contents.lock().map_err(|_| Error::Io)?;
         let shared = contents.shared()?;
@@ -1729,7 +1714,7 @@ impl WorkspaceFile {
             .ensure_mapping_page(guest_page)
             .map_err(|_| Error::Io)?;
         let file = shared.file.try_clone().map_err(|_| Error::Io)?;
-        let owner: crate::user::mm::Keep = match keep {
+        let owner: crate::mm::Keep = match keep {
             Some(keep) => Arc::new((self.clone(), keep)),
             None => self.clone(),
         };
@@ -1744,9 +1729,9 @@ impl WorkspaceFile {
         )))
     }
 
-    pub(in crate::user) fn any_shared_mapping(
+    pub fn any_shared_mapping(
         &self,
-        predicate: impl Fn(&crate::user::mm::Vma) -> bool,
+        predicate: impl Fn(&crate::mm::Vma) -> bool,
     ) -> Result<bool, Error> {
         let extent = match &*self.inode.contents.lock().map_err(|_| Error::Io)? {
             Contents::Bytes(_) => return Ok(false),
@@ -1755,7 +1740,7 @@ impl WorkspaceFile {
         Ok(extent.any_mapping(self.identity(), predicate))
     }
 
-    pub(crate) fn resize(&self, len: u64) -> Result<(), Error> {
+    pub fn resize(&self, len: u64) -> Result<(), Error> {
         let len = usize::try_from(len).map_err(|_| Error::TooLarge)?;
         let mut bytes = self.inode.contents.lock().map_err(|_| Error::Io)?;
         self.resize_locked(&mut bytes, len)?;
@@ -1763,7 +1748,7 @@ impl WorkspaceFile {
         Ok(())
     }
 
-    pub(in crate::user) fn punch_hole(&self, start: u64, end: u64) -> Result<(), Error> {
+    pub fn punch_hole(&self, start: u64, end: u64) -> Result<(), Error> {
         let mut contents = self.inode.contents.lock().map_err(|_| Error::Io)?;
         let end = end.min(contents.len() as u64);
         if start >= end {
@@ -1839,7 +1824,7 @@ impl WorkspaceFile {
 
     /// Positional or append writes return the end offset. Selecting the end of
     /// file and writing happen under the same lock for distinct descriptions.
-    pub(crate) fn write(&self, offset: Option<u64>, input: &[u8]) -> Result<u64, Error> {
+    pub fn write(&self, offset: Option<u64>, input: &[u8]) -> Result<u64, Error> {
         let mut bytes = self.inode.contents.lock().map_err(|_| Error::Io)?;
         let offset = offset.unwrap_or(bytes.len() as u64);
         if input.is_empty() {
@@ -1975,175 +1960,4 @@ impl PageSource for WorkspaceFile {
 }
 
 #[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn hard_link_names_consume_entry_quota_and_share_data_until_last_close() {
-        let workspace = Workspace::new(WorkspaceFlavor::Linux);
-        let root = &workspace.root;
-        let owner = (101, 102);
-        let (original, _) = workspace
-            .create("source".into(), 0o600, owner, true, root)
-            .unwrap();
-        original.write(None, b"data").unwrap();
-        let source = Node::File(original.clone());
-        assert_eq!(
-            workspace.link(&source, root, "blocked".into(), (103, 102), &[]),
-            Err(Error::PermissionDenied)
-        );
-        workspace
-            .link(&source, root, "alias".into(), owner, &[])
-            .unwrap();
-        let Node::File(alias) = workspace.get(&workspace.root, "alias").unwrap().unwrap() else {
-            panic!("expected a file hard link");
-        };
-        assert_eq!(original.ino(), alias.ino());
-        assert_eq!(original.link_count(), 2);
-        assert_eq!(
-            workspace.capacity().unwrap().nodes_available,
-            MAX_NODES as u64 - 2
-        );
-        assert_eq!(
-            workspace.capacity().unwrap().bytes_available,
-            MAX_BYTES as u64 - 4
-        );
-        workspace.unlink("source", owner.0, root).unwrap();
-        alias.write(None, b"!").unwrap();
-        assert_eq!(original.snapshot().unwrap().as_ref(), b"data!");
-        assert_eq!(original.link_count(), 1);
-        drop(source);
-        drop(original);
-        workspace.unlink("alias", owner.0, root).unwrap();
-        assert_eq!(alias.link_count(), 0);
-        assert_eq!(
-            workspace.link(
-                &Node::File(alias.clone()),
-                root,
-                "revived".into(),
-                owner,
-                &[]
-            ),
-            Err(Error::NotFound)
-        );
-        assert_eq!(
-            workspace.capacity().unwrap().bytes_available,
-            MAX_BYTES as u64 - 5
-        );
-        drop(alias);
-        assert_eq!(
-            workspace.capacity().unwrap().nodes_available,
-            MAX_NODES as u64
-        );
-        assert_eq!(
-            workspace.capacity().unwrap().bytes_available,
-            MAX_BYTES as u64
-        );
-    }
-
-    #[test]
-    fn clone_reserves_quota_atomically_and_detaches_contents_on_write() {
-        let workspace = Workspace::new(WorkspaceFlavor::Darwin);
-        let root = &workspace.root;
-        let owner = (101, 102);
-        let (source, _) = workspace
-            .create("source".into(), 0o600, owner, true, root)
-            .unwrap();
-        let node = Node::File(source.clone());
-        let source_len = (3 * MAX_BYTES / 4) as u64;
-        source.resize(source_len).unwrap();
-        let before = workspace.capacity().unwrap();
-        assert_eq!(
-            workspace.clone_leaf(&node, root, "copy".into(), owner, false, false),
-            Err(Error::NoSpace)
-        );
-        assert!(workspace.get(&workspace.root, "copy").unwrap().is_none());
-        let after = workspace.capacity().unwrap();
-        assert_eq!(after.bytes_available, before.bytes_available);
-        assert_eq!(after.nodes_available, before.nodes_available);
-
-        source.resize(4).unwrap();
-        source.write(Some(0), b"data").unwrap();
-        workspace
-            .clone_leaf(&node, root, "copy".into(), owner, false, false)
-            .unwrap();
-        let Node::File(copy) = workspace.get(&workspace.root, "copy").unwrap().unwrap() else {
-            panic!("expected a file clone");
-        };
-        assert_ne!(source.ino(), copy.ino());
-        assert!(Arc::ptr_eq(
-            &source.inode.contents.lock().unwrap().snapshot().unwrap(),
-            &copy.inode.contents.lock().unwrap().snapshot().unwrap()
-        ));
-        source.write(Some(0), b"next").unwrap();
-        assert_eq!(copy.snapshot().unwrap().as_ref(), b"data");
-        assert_eq!(
-            workspace.capacity().unwrap().bytes_available,
-            MAX_BYTES as u64 - 8
-        );
-        source.resize(0).unwrap();
-        assert_eq!(copy.snapshot().unwrap().as_ref(), b"data");
-        assert_eq!(
-            workspace.capacity().unwrap().bytes_available,
-            MAX_BYTES as u64 - 4
-        );
-    }
-
-    #[test]
-    fn removed_storage_survives_recreation_until_the_last_descriptor_closes() {
-        let files = Workspace::new(WorkspaceFlavor::Linux);
-        let name = "value";
-        let (before, created) = files
-            .create(name.into(), 0o600, (101, 102), true, &files.root)
-            .unwrap();
-        assert!(created);
-        assert!(matches!(
-            files.create(name.into(), 0o600, (103, 104), true, &files.root),
-            Err(Error::Exists)
-        ));
-        let (existing, created) = files
-            .create(name.into(), 0, (103, 104), false, &files.root)
-            .unwrap();
-        assert!(!created);
-        assert!(Arc::ptr_eq(&existing, &before));
-        drop(existing);
-        assert_eq!(before.mode(), 0o600);
-        assert_eq!(before.write(Some(2), b"first").unwrap(), 7);
-        assert_eq!(before.write(None, b"!").unwrap(), 8);
-        assert_eq!(before.snapshot().unwrap().as_ref(), b"\0\0first!");
-        assert_eq!(before.ownership(), (101, 102));
-        assert!(before.permits(6, (101, 102), &[]));
-        assert!(!before.permits(4, (103, 102), &[]));
-        assert!(!before.permits(1, (0, 0), &[]));
-        assert!(matches!(
-            files.unlink(name, 103, &files.root),
-            Err(Error::PermissionDenied)
-        ));
-        files.unlink(name, 101, &files.root).unwrap();
-        assert_eq!(before.link_count(), 0);
-        assert!(files.get(&files.root, name).unwrap().is_none());
-        let (after, _) = files
-            .create(name.into(), 0o640, (103, 104), true, &files.root)
-            .unwrap();
-        assert_eq!(after.link_count(), 1);
-        assert!(after.permits(4, (101, 102), &[104]));
-        assert_ne!(before.ino(), after.ino());
-        assert_eq!(after.len(), 0);
-        assert_eq!(before.len(), 8);
-        assert_eq!(files.children(&files.root).unwrap(), [name]);
-        assert!(matches!(
-            after.resize(MAX_BYTES as u64),
-            Err(Error::NoSpace)
-        ));
-        drop(before);
-        after.resize(MAX_BYTES as u64).unwrap();
-        assert_eq!(after.len(), MAX_BYTES as u64);
-        after.resize(3).unwrap();
-        assert_eq!(after.snapshot().unwrap().as_ref(), b"\0\0\0");
-        assert!(matches!(
-            after.write(Some(u64::MAX), b"x"),
-            Err(Error::TooLarge)
-        ));
-        assert_eq!(after.len(), 3);
-    }
-}
+mod tests;

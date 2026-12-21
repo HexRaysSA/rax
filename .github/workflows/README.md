@@ -72,7 +72,7 @@ process-library receipt bound to a single binary. The thread sanitizer selects
 `sync::` in the core package and `atomic_ram::` and `code_pages::` in the
 memory package alongside `reservations::`. It selects `sched::` and the
 overlapping worker pool test in `rax-user-core`. The process embedding
-runner tests address spaces in `rax-user-core`, guest adapters in
+runner tests address spaces and supplied filesystems in `rax-user-core`, guest adapters in
 `rax-user-cpu`, CPU integration and process ownership in `rax` and the Linux, Darwin and Windows ABI crates directly. The debugger lane enables `rax-memory/debug` to cover scatter writes.
 
 - **Feature gating is per-platform and deliberate.** `kvm` is Linux/x86-only and

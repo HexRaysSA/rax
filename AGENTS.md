@@ -304,7 +304,7 @@ and callers before changing an interface.
 | `crates/smir/interpreter/src/runtime/` | AArch64 pointer authentication and floating-point and SIMD callbacks |
 | `crates/smir/src/ir/ops/x86_feature_guards.rs` | Exact APX and TBM guard checks for both host lowerers |
 | `src/oracle/` | Stateless decode/lift/analysis output |
-| `crates/user/core/src/` | Executable image parsing, guest address spaces, frame arenas and mapping sources, process clocks, consoles, entropy, readiness, worker tracking, scheduling and instruction tracing |
+| `crates/user/core/src/` | Executable image parsing, guest address spaces, frame arenas, mapping sources and supplied filesystems, process clocks, consoles, entropy, readiness, worker tracking, scheduling and instruction tracing |
 | `crates/user/cpu/src/` | AArch32, AArch64, RV64 and x86 user-mode CPU adapters and storage interfaces |
 | `crates/user/{darwin,linux,windows}/src/abi/` | Darwin and Linux syscall tables, error numbers and type layouts, Windows architecture identifiers and process layouts |
 | `src/user/` | Process loading, memory ownership, CPU integration tests and Linux, Darwin and Windows personalities |

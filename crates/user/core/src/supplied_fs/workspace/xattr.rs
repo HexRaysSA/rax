@@ -9,8 +9,8 @@ use std::{io, os::unix::fs::FileExt};
 #[cfg(target_os = "macos")]
 mod darwin_resource;
 
-pub(in crate::user) const MAX_VALUE: usize = MAX_BYTES;
-pub(in crate::user) const RESOURCE_FORK: &[u8] = b"com.apple.ResourceFork";
+pub const MAX_VALUE: usize = MAX_BYTES;
+pub const RESOURCE_FORK: &[u8] = b"com.apple.ResourceFork";
 
 pub(super) type Values = BTreeMap<Vec<u8>, Arc<[u8]>>;
 
@@ -66,7 +66,7 @@ struct State {
     resource_handles: usize,
 }
 
-pub(in crate::user) enum Set {
+pub enum Set {
     Upsert,
     Create,
     Replace,
@@ -74,7 +74,7 @@ pub(in crate::user) enum Set {
 }
 
 #[derive(Debug)]
-pub(in crate::user) struct Xattrs {
+pub struct Xattrs {
     state: Mutex<State>,
     budget: Arc<Mutex<Budget>>,
 }
@@ -116,7 +116,7 @@ impl Xattrs {
         }
     }
 
-    pub(in crate::user) fn get(&self, name: &[u8]) -> Result<Arc<[u8]>, Error> {
+    pub fn get(&self, name: &[u8]) -> Result<Arc<[u8]>, Error> {
         self.state
             .lock()
             .map_err(|_| Error::Io)?
@@ -127,7 +127,7 @@ impl Xattrs {
             .bytes()
     }
 
-    pub(in crate::user) fn list(&self) -> Result<Vec<u8>, Error> {
+    pub fn list(&self) -> Result<Vec<u8>, Error> {
         let state = self.state.lock().map_err(|_| Error::Io)?;
         let mut names = Vec::new();
         for (name, value) in &state.values {
@@ -139,7 +139,7 @@ impl Xattrs {
         Ok(names)
     }
 
-    pub(in crate::user) fn set(
+    pub fn set(
         &self,
         name: Vec<u8>,
         data: Option<Vec<u8>>,
@@ -171,7 +171,7 @@ impl Xattrs {
     }
 
     /// An empty named fork remains addressable, but has no visible xattr.
-    pub(in crate::user) fn resource_size(&self) -> Result<u64, Error> {
+    pub fn resource_size(&self) -> Result<u64, Error> {
         let state = self.state.lock().map_err(|_| Error::Io)?;
         state
             .values
@@ -180,7 +180,7 @@ impl Xattrs {
             .ok_or(Error::NotFound)
     }
 
-    pub(in crate::user) fn resource_stat(&self) -> Result<(u64, i64), Error> {
+    pub fn resource_stat(&self) -> Result<(u64, i64), Error> {
         let state = self.state.lock().map_err(|_| Error::Io)?;
         let value = state.values.get(RESOURCE_FORK).ok_or(Error::NotFound)?;
         let size = value.len() as u64;
@@ -196,11 +196,7 @@ impl Xattrs {
         Ok((size, blocks))
     }
 
-    pub(in crate::user) fn read_resource(
-        &self,
-        offset: u64,
-        out: &mut [u8],
-    ) -> Result<usize, Error> {
+    pub fn read_resource(&self, offset: u64, out: &mut [u8]) -> Result<usize, Error> {
         let state = self.state.lock().map_err(|_| Error::Io)?;
         let value = state.values.get(RESOURCE_FORK).ok_or(Error::NotFound)?;
         let len = value.len() as u64;
@@ -227,11 +223,7 @@ impl Xattrs {
     }
 
     #[cfg(target_os = "macos")]
-    pub(in crate::user) fn preallocate_resource(
-        &self,
-        flags: u32,
-        length: u64,
-    ) -> (io::Result<()>, i64) {
+    pub fn preallocate_resource(&self, flags: u32, length: u64) -> (io::Result<()>, i64) {
         let allocate = || {
             let mut state = self.state.lock().map_err(|_| io::Error::other(Error::Io))?;
             let entry = state
@@ -257,7 +249,7 @@ impl Xattrs {
         allocate().unwrap_or_else(|error| (Err(error), 0))
     }
 
-    pub(in crate::user) fn open_resource(
+    pub fn open_resource(
         &self,
         create: bool,
         exclusive: bool,
@@ -280,7 +272,7 @@ impl Xattrs {
         Ok(())
     }
 
-    pub(in crate::user) fn close_resource(&self) {
+    pub fn close_resource(&self) {
         let mut state = self
             .state
             .lock()
@@ -288,11 +280,7 @@ impl Xattrs {
         state.resource_handles -= 1;
     }
 
-    pub(in crate::user) fn write_resource(
-        &self,
-        offset: Option<u64>,
-        data: &[u8],
-    ) -> Result<u64, Error> {
+    pub fn write_resource(&self, offset: Option<u64>, data: &[u8]) -> Result<u64, Error> {
         let offset = offset
             .map(usize::try_from)
             .transpose()
@@ -308,7 +296,7 @@ impl Xattrs {
         .map(|end| end as u64)
     }
 
-    pub(in crate::user) fn resize_resource(&self, size: u64) -> Result<(), Error> {
+    pub fn resize_resource(&self, size: u64) -> Result<(), Error> {
         let size = usize::try_from(size).map_err(|_| Error::NoSpace)?;
         let mut state = self.state.lock().map_err(|_| Error::Io)?;
         self.resize_resource_locked(&mut state.values, size)
@@ -331,7 +319,7 @@ impl Xattrs {
         })
     }
 
-    pub(in crate::user) fn remove(&self, name: &[u8]) -> Result<(), Error> {
+    pub fn remove(&self, name: &[u8]) -> Result<(), Error> {
         let mut state = self.state.lock().map_err(|_| Error::Io)?;
         if name == RESOURCE_FORK {
             let value = state.values.get(name).ok_or(Error::NotFound)?;

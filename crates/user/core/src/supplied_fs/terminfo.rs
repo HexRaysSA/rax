@@ -5,7 +5,7 @@ use std::{
 
 /// Accept compiled ncurses entries filed under the name's first byte or
 /// its two-digit hexadecimal spelling.
-pub(in crate::user) fn accepts(path: &str, mut file: &File) -> io::Result<bool> {
+pub fn accepts(path: &str, mut file: &File) -> io::Result<bool> {
     let Some((bucket, name)) = path.split_once('/') else {
         return Ok(false);
     };

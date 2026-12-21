@@ -27,7 +27,6 @@ on:
       - 'src/user/linux/**'
       - 'src/user/mm/**'
       - 'src/user/supplied_fs.rs'
-      - 'src/user/supplied_fs/**'
   workflow_dispatch:
 
 permissions:

@@ -11,7 +11,7 @@ pub(super) struct Tail(BTreeSet<u64>);
 
 impl Tail {
     pub(super) fn reserve(&mut self, offset: u64, end: u64, length: usize) -> io::Result<()> {
-        let page = crate::user::mm::native_page_size();
+        let page = crate::mm::native_page_size();
         let first = (offset / page).max((length as u64).div_ceil(page));
         let last = end.div_ceil(page);
         if last.saturating_sub(first) > MAX_BYTES as u64 / page {
@@ -22,7 +22,7 @@ impl Tail {
     }
 
     pub(super) fn charge_after_resize(&self, old: usize, new: usize) -> usize {
-        let page = crate::user::mm::native_page_size();
+        let page = crate::mm::native_page_size();
         if new < old {
             0
         } else {
@@ -35,7 +35,7 @@ impl Tail {
         if new < old {
             self.0.clear();
         } else {
-            let first = (new as u64).div_ceil(crate::user::mm::native_page_size());
+            let first = (new as u64).div_ceil(crate::mm::native_page_size());
             self.0.retain(|&index| index >= first);
         }
     }

@@ -3,9 +3,9 @@ use std::sync::Mutex;
 use std::time::{SystemTime, UNIX_EPOCH};
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, PartialOrd, Ord)]
-pub(crate) struct Timestamp {
-    pub(crate) seconds: i64,
-    pub(crate) nanoseconds: i64,
+pub struct Timestamp {
+    pub seconds: i64,
+    pub nanoseconds: i64,
 }
 
 impl Timestamp {
@@ -32,24 +32,24 @@ impl Timestamp {
 }
 
 #[derive(Clone, Copy, Debug, Default)]
-pub(crate) struct Timestamps {
-    pub(crate) accessed: Timestamp,
-    pub(crate) modified: Timestamp,
-    pub(crate) changed: Timestamp,
-    pub(crate) created: Timestamp,
+pub struct Timestamps {
+    pub accessed: Timestamp,
+    pub modified: Timestamp,
+    pub changed: Timestamp,
+    pub created: Timestamp,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub(crate) enum SetTime {
+pub enum SetTime {
     Now,
     Omit,
     At(Timestamp),
 }
 
-pub(in crate::user) struct TimeUpdate {
-    pub(crate) times: [SetTime; 2],
-    pub(crate) allow_write: bool,
-    pub(in crate::user) flavor: WorkspaceFlavor,
+pub struct TimeUpdate {
+    pub times: [SetTime; 2],
+    pub allow_write: bool,
+    pub flavor: WorkspaceFlavor,
 }
 
 impl SetTime {
@@ -69,7 +69,7 @@ struct Values {
 }
 
 #[derive(Debug)]
-pub(in crate::user::supplied_fs) struct Attributes {
+pub(in crate::supplied_fs) struct Attributes {
     owner: (u32, u32),
     values: Mutex<Values>,
     xattrs: std::sync::Arc<super::Xattrs>,
@@ -119,11 +119,11 @@ impl Attributes {
         }
     }
 
-    pub(in crate::user::supplied_fs) fn owner(&self) -> (u32, u32) {
+    pub(in crate::supplied_fs) fn owner(&self) -> (u32, u32) {
         self.owner
     }
 
-    pub(in crate::user::supplied_fs) fn xattrs(
+    pub(in crate::supplied_fs) fn xattrs(
         &self,
         need: u32,
         ids: (u32, u32),
@@ -135,16 +135,16 @@ impl Attributes {
         Ok(&self.xattrs)
     }
 
-    pub(in crate::user::supplied_fs) fn xattrs_changed(&self) {
+    pub(in crate::supplied_fs) fn xattrs_changed(&self) {
         let mut values = self.values.lock().expect("workspace inode attributes");
         values.times.changed = Timestamp::now();
     }
 
-    pub(in crate::user::supplied_fs) fn mode(&self) -> u32 {
+    pub(in crate::supplied_fs) fn mode(&self) -> u32 {
         self.values.lock().expect("workspace inode attributes").mode
     }
 
-    pub(in crate::user::supplied_fs) fn timestamps(&self) -> Timestamps {
+    pub(in crate::supplied_fs) fn timestamps(&self) -> Timestamps {
         self.values
             .lock()
             .expect("workspace inode attributes")
@@ -155,7 +155,7 @@ impl Attributes {
         uid == 0 || uid == self.owner.0
     }
 
-    pub(in crate::user::supplied_fs) fn set_mode(
+    pub(in crate::supplied_fs) fn set_mode(
         &self,
         mode: u32,
         ids: (u32, u32),
@@ -172,7 +172,7 @@ impl Attributes {
         Ok(())
     }
 
-    pub(in crate::user::supplied_fs) fn set_times(
+    pub(in crate::supplied_fs) fn set_times(
         &self,
         update: TimeUpdate,
         ids: (u32, u32),

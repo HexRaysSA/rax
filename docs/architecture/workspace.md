@@ -264,8 +264,9 @@ keeps its private frame layout and calling convention together.
 [User-mode core](../../crates/user/core/src/lib.rs) parses executable images and
 owns guest address spaces, page tables, frame arenas and mapping sources.
 It supplies host services, descriptor readiness and scheduling
-to the process personalities. It defines the guest ISA and filesystem errors
-shared by the three ABI crates. Each crate translates those shared types into guest conventions
+to the process personalities. It defines the guest ISA and owns the
+[supplied filesystem](../../crates/user/core/src/supplied_fs/mod.rs), including
+immutable entries, selected host roots and writable session workspaces. Each crate translates those shared types into guest conventions
 without depending on another personality. CI rejects dependencies between
 personalities and dependencies from the shared core to a personality, including
 optional ones. The root package still owns process loading, process leases and the memory owner protocol.
