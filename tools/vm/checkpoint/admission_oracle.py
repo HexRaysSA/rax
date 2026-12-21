@@ -109,7 +109,7 @@ def main():
         'src/isa/x86_64/cpu/vcpu_impl/mod.rs',
         'src/isa/x86_64/cpu/emulator_state.rs',
         'crates/isa/riscv/src/cpu/state_transfer.rs',
-        'src/backend/emulator/riscv/cpu.rs',
+        'crates/backend/emulator/src/riscv/cpu/mod.rs',
         'src/backend/emulator/aarch64.rs',
         'tests/suites/vm/restore_admission.rs',
         'tools/vm/checkpoint/admission_guest.rs',

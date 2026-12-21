@@ -1,8 +1,8 @@
 use super::*;
-use crate::backend::emulator::riscv::cpu::*;
-use crate::isa::riscv::{Isa, RiscVConfig};
-use crate::vm::memory::FlatTranslation;
-use crate::vm::vcpu::VCpu;
+use crate::riscv::cpu::*;
+use rax_contracts::VCpu;
+use rax_isa_riscv::{Isa, RiscVConfig};
+use rax_memory::FlatTranslation;
 use std::sync::Arc;
 use vm_memory::{Bytes, GuestAddress, GuestMemoryMmap};
 
@@ -11,7 +11,7 @@ impl FlatTranslation for Identity {
     fn translate(
         &self,
         address: u64,
-        _access: crate::error::MemoryAccessKind,
+        _access: rax_core::error::MemoryAccessKind,
     ) -> std::result::Result<u64, GuestMemoryFault> {
         Ok(address)
     }
@@ -91,7 +91,7 @@ fn vector_source(stride: u64, count: u64) -> RiscVVcpu {
 fn vector_uart_events_remain_ordered_across_context_without_extra_retirement() {
     let mut source = vector_source(0, 4);
     assert!(
-        matches!(source.step_insn().unwrap(), Some(crate::vm::vcpu::VcpuExit::MmioWrite { data, .. }) if data == b"A")
+        matches!(source.step_insn().unwrap(), Some(rax_contracts::VcpuExit::MmioWrite { data, .. }) if data == b"A")
     );
     let raw = source.save_context().unwrap();
     let mut restored = vector_source(0, 4);
@@ -99,7 +99,7 @@ fn vector_uart_events_remain_ordered_across_context_without_extra_retirement() {
     for cpu in [&mut source, &mut restored] {
         for expected in b"BCD" {
             assert!(
-                matches!(cpu.step_insn().unwrap(), Some(crate::vm::vcpu::VcpuExit::MmioWrite { data, .. }) if data == [*expected])
+                matches!(cpu.step_insn().unwrap(), Some(rax_contracts::VcpuExit::MmioWrite { data, .. }) if data == [*expected])
             );
             assert_eq!(cpu.instruction_count(), 1);
             assert_eq!(cpu.current_pc(), 0x104);
@@ -121,7 +121,7 @@ fn vector_uart_events_remain_ordered_across_context_without_extra_retirement() {
 fn vector_store_fault_behind_uart_event_resumes_original_fault_and_halt() {
     let mut source = vector_source(0x100, 2);
     assert!(
-        matches!(source.step_insn().unwrap(), Some(crate::vm::vcpu::VcpuExit::MmioWrite { data, .. }) if data == b"A")
+        matches!(source.step_insn().unwrap(), Some(rax_contracts::VcpuExit::MmioWrite { data, .. }) if data == b"A")
     );
     let raw = source.save_context().unwrap();
     let mut restored = vector_source(0x100, 2);
@@ -129,13 +129,13 @@ fn vector_store_fault_behind_uart_event_resumes_original_fault_and_halt() {
     for cpu in [&mut source, &mut restored] {
         let event = cpu.step_insn().unwrap();
         assert!(
-            matches!(event, Some(crate::vm::vcpu::VcpuExit::Unknown(ref reason)) if reason.contains("cause=7") && reason.contains("tval=0x10000100")),
+            matches!(event, Some(rax_contracts::VcpuExit::Unknown(ref reason)) if reason.contains("cause=7") && reason.contains("tval=0x10000100")),
             "{event:?}"
         );
         assert_eq!(cpu.instruction_count(), 0);
         assert!(matches!(
             cpu.step_insn().unwrap(),
-            Some(crate::vm::vcpu::VcpuExit::Hlt)
+            Some(rax_contracts::VcpuExit::Hlt)
         ));
         let CpuState::RiscV(state) = cpu.get_state().unwrap() else {
             panic!()
@@ -147,7 +147,7 @@ fn vector_store_fault_behind_uart_event_resumes_original_fault_and_halt() {
     again.restore_context(&halted).unwrap();
     assert!(matches!(
         again.step_insn().unwrap(),
-        Some(crate::vm::vcpu::VcpuExit::Hlt)
+        Some(rax_contracts::VcpuExit::Hlt)
     ));
     assert_eq!(again.save_context().unwrap(), halted);
 }
@@ -163,7 +163,7 @@ fn failed_tohost_store_does_not_publish_shutdown() {
     state.regs.tohost_addr = Some(0x8000);
     cpu.set_state(&CpuState::RiscV(state)).unwrap();
     assert!(
-        matches!(cpu.step_insn().unwrap(), Some(crate::vm::vcpu::VcpuExit::Unknown(reason)) if reason.contains("cause=7"))
+        matches!(cpu.step_insn().unwrap(), Some(rax_contracts::VcpuExit::Unknown(reason)) if reason.contains("cause=7"))
     );
     assert_eq!(cpu.instruction_count(), 0);
 }
@@ -173,7 +173,7 @@ fn process_ecall_event_and_counter_are_retained_and_consumed_once() {
     let mut source = fixture(2, RiscVConfig::rv64gc(), &[0x0000_0073, 0x02a0_0293]);
     assert!(matches!(
         source.step_insn().unwrap(),
-        Some(crate::vm::vcpu::VcpuExit::SystemCall)
+        Some(rax_contracts::VcpuExit::SystemCall)
     ));
     let raw = source.save_context().unwrap();
     let mut restored = fixture(2, RiscVConfig::rv64gc(), &[0x0000_0073, 0x02a0_0293]);
@@ -209,7 +209,7 @@ fn profile_and_rv32_counter_high_halves_replace_target_configuration() {
     assert_eq!(restored.instruction_count(), 0x1234_ffff_ffff);
     for cpu in [&mut source, &mut restored] {
         assert!(
-            matches!(cpu.step_insn().unwrap(), Some(crate::vm::vcpu::VcpuExit::Unknown(reason)) if reason.contains("cause=2"))
+            matches!(cpu.step_insn().unwrap(), Some(rax_contracts::VcpuExit::Unknown(reason)) if reason.contains("cause=2"))
         );
     }
     assert_eq!(
@@ -362,7 +362,7 @@ fn expired_physical_reservations_are_not_resurrected_by_context_restore() {
         source.step_insn().unwrap();
         if peer_store {
             // Same-value tracked host/DMA store after LR.
-            crate::vm::memory::reservations::write(
+            rax_memory::reservations::write(
                 &source.physical_memory,
                 0x800,
                 &0x1234_5678u32.to_le_bytes(),
@@ -390,7 +390,7 @@ fn address_only_legacy_contexts_reject_active_reservations_and_accept_empty_ones
         let new = source.save_context().unwrap();
         let context = Context::decode(&new, &source).unwrap();
         let mut legacy = LEGACY_TAG.to_vec();
-        legacy.extend(crate::codec::serialize(&context).unwrap());
+        legacy.extend(rax_core::codec::serialize(&context).unwrap());
         let mut target = fixture(1, RiscVConfig::rv64gc(), &[0x1005_22af]);
         let before = target.save_context().unwrap();
         let result = target.restore_context(&legacy);

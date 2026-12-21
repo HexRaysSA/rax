@@ -1,8 +1,9 @@
 use super::*;
-use crate::backend::emulator::riscv::platform::{BASE, FREQUENCY_HZ, LEN, Platform};
-use crate::isa::riscv::memory::AtomicOp;
-use crate::vm::timing::{ClockMode, RETIREMENT_FREQUENCY_HZ, TimingContext};
-use crate::vm::vcpu::RetirementStop;
+use crate::riscv::platform::{BASE, FREQUENCY_HZ, LEN, Platform};
+use rax_contracts::RetirementStop;
+use rax_core::timing::{ClockMode, RETIREMENT_FREQUENCY_HZ, TimingContext};
+use rax_isa_riscv::memory::AtomicOp;
+use vm_memory::Bytes;
 
 fn fixture(architectural_traps: bool) -> (Arc<GuestMemoryMmap>, Arc<Platform>) {
     fixture_with_clock(architectural_traps, ClockMode::Retired)
@@ -201,7 +202,7 @@ fn configured_harts_share_msip_without_writing_shadow_ram() {
         RiscVVcpu::new_in_platform(
             0,
             mem.clone(),
-            RiscVConfig::rv32(crate::isa::riscv::Isa::rv64gc()),
+            RiscVConfig::rv32(rax_isa_riscv::Isa::rv64gc()),
             platform.clone()
         )
         .is_err()
@@ -289,9 +290,9 @@ fn raw_hart_restore_requires_matching_shared_platform_profile() {
 
 #[test]
 fn uart_reads_consume_input_without_fetch_or_invalid_access_side_effects() {
-    use crate::backend::emulator::riscv::platform::PLIC_BASE;
-    use crate::devices::bus::MmioDevice;
-    use crate::devices::serial::Serial16550;
+    use crate::riscv::platform::PLIC_BASE;
+    use rax_devices::interconnect::bus::MmioDevice;
+    use rax_devices::peripheral::serial::Serial16550;
 
     let (mem, platform) = fixture(false);
     let mut uart = Serial16550::new_mmio(UART_BASE);

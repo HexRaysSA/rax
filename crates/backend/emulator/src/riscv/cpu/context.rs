@@ -1,12 +1,12 @@
 //! RISC-V instruction-boundary state, including ordered unpublished events.
 use super::{PendingEvent, RiscVVcpu, RvUser, RvUserTrap};
-use crate::backend::emulator::riscv::platform::Signals;
-use crate::error::{Error, GuestMemoryFault, Result};
-use crate::isa::riscv::cpu::{Priv, checkpoint::CoreContext};
-use crate::vm::memory::checkpoint::{CheckpointBindings, CheckpointPublication, CpuPublication};
-use crate::vm::memory::reservations::Reservation;
-use crate::vm::snapshot::{BackendContext, RISCV_CONTEXT};
-use crate::vm::vcpu::CpuState;
+use crate::riscv::platform::Signals;
+use rax_checkpoint::{CheckpointBindings, CheckpointPublication, CpuPublication};
+use rax_contracts::backend_context::{BackendContext, RISCV_CONTEXT};
+use rax_core::error::{Error, GuestMemoryFault, Result};
+use rax_isa_riscv::cpu::{Priv, checkpoint::CoreContext};
+use rax_memory::reservations::Reservation;
+use rax_state::snapshot::CpuState;
 use serde::{Deserialize, Serialize};
 use std::collections::VecDeque;
 use std::sync::{
@@ -159,7 +159,7 @@ pub(super) fn checkpoint_profiles(raw: &[u8]) -> Result<([bool; 3], bool)> {
 
 impl Context {
     fn encode(&self) -> Result<Vec<u8>> {
-        let payload = crate::codec::serialize_limited(&(self.reservation, self), MAX_PAYLOAD)
+        let payload = rax_core::codec::serialize_limited(&(self.reservation, self), MAX_PAYLOAD)
             .map_err(invalid)?;
         let mut raw = if self.uart_write_issued {
             ISSUED_UART_TAG
@@ -266,12 +266,12 @@ impl Context {
         let payload = &raw[header.payload_offset..];
         let mut context = if header.has_reservation_record {
             let (reservation, mut context): (Option<Reservation>, Self) =
-                crate::codec::deserialize_limited::<_, MAX_PAYLOAD>(payload).map_err(invalid)?;
+                rax_core::codec::deserialize_limited::<_, MAX_PAYLOAD>(payload).map_err(invalid)?;
             context.reservation = reservation;
             context
         } else {
             let context: Self =
-                crate::codec::deserialize_limited::<_, MAX_PAYLOAD>(payload).map_err(invalid)?;
+                rax_core::codec::deserialize_limited::<_, MAX_PAYLOAD>(payload).map_err(invalid)?;
             if context.cpu.reservation_address().is_some() {
                 return Err(invalid(
                     "legacy active LR reservation lacks width and shared invalidation state",
@@ -297,7 +297,7 @@ impl Context {
 
 /// Project hart inputs from the shared checkpoint. The hart's last
 /// execution sample can precede the file's clock and device state.
-pub(crate) fn project_checkpoint_signals(
+pub fn project_checkpoint_signals(
     hart: usize,
     signals: Signals,
     private: Option<&BackendContext>,
@@ -328,17 +328,14 @@ pub(crate) fn project_checkpoint_signals(
 }
 
 impl RiscVVcpu {
-    pub(super) fn context_configuration(
-        &self,
-        raw: &[u8],
-    ) -> Result<crate::isa::riscv::RiscVConfig> {
+    pub(super) fn context_configuration(&self, raw: &[u8]) -> Result<rax_isa_riscv::RiscVConfig> {
         Ok(Context::decode(raw, self)?.cpu.configuration())
     }
 
     pub(super) fn validate_context_record(&self, state: &CpuState, raw: &[u8]) -> Result<()> {
         let context = Context::decode(raw, self)?;
-        if crate::codec::serialize(&context.cpu.public_state(context.tohost)).map_err(invalid)?
-            != crate::codec::serialize(state).map_err(invalid)?
+        if rax_core::codec::serialize(&context.cpu.public_state(context.tohost)).map_err(invalid)?
+            != rax_core::codec::serialize(state).map_err(invalid)?
         {
             return Err(invalid("public registers disagree with backend context"));
         }
@@ -594,5 +591,4 @@ impl RiscVVcpu {
 }
 
 #[cfg(test)]
-#[path = "cpu_context_tests.rs"]
 mod tests;

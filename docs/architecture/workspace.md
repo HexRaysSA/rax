@@ -95,8 +95,11 @@ feature for argument parsing. The model alone builds without Clap.
 [`rax-backend-emulator`](../../crates/backend/emulator/src/lib.rs) adapts
 software CPUs to `VCpu`. Its `guest-arm` feature includes the Cortex-M adapter
 and its checkpoint context. The `guest-ebpf` feature includes the eBPF and
-SBPF adapter. Both are enabled by default for standalone tests. The root
-selects them explicitly and retains the `rax::backend::emulator` imports.
+SBPF adapter. The `guest-riscv` feature includes the [RISC-V adapter](../../crates/backend/emulator/src/riscv/),
+its shared interrupt controllers and SBI handling. User-mode adapters take a
+[flat translation](../../crates/memory/src/translation.rs) from the process
+address space. All three guests are enabled by default for standalone tests.
+The root selects them explicitly and retains the `rax::backend::emulator` imports.
 
 [Arm execution](../../crates/isa/arm/src/lib.rs) separates the Cortex-M
 processor and exception controller from [AArch32 and Thumb execution](../../crates/isa/arm/src/aarch32/).

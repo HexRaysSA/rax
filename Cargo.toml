@@ -408,6 +408,7 @@ x86-suite = ["x86_64-suite"]
 # the Unix W^X exec-mmap runtime and vCPU integration. Disable x86 hot-region
 # promotion at runtime with RAX_NO_JIT=1.
 smir-jit = [
+    "rax-backend-emulator/smir-jit",
     "rax-isa-arm/smir-jit",
     "rax-isa-hexagon/smir-jit",
     "rax-isa-riscv/smir-jit",
@@ -422,7 +423,7 @@ warnings = "allow"
 all = "allow"
 
 [dependencies]
-rax-backend-emulator = { workspace = true, features = ["guest-arm", "guest-ebpf"] }
+rax-backend-emulator = { workspace = true, features = ["guest-arm", "guest-ebpf", "guest-riscv"] }
 rax-checkpoint = { workspace = true, features = ["compression"] }
 rax-config = { workspace = true, features = ["cli"] }
 rax-contracts.workspace = true

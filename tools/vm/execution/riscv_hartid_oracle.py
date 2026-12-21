@@ -60,7 +60,7 @@ def main():
     names = [
         'crates/isa/riscv/src/cpu/mod.rs',
         'crates/isa/riscv/src/cpu/identity.rs',
-        'src/backend/emulator/riscv/cpu.rs',
+        'crates/backend/emulator/src/riscv/cpu/mod.rs',
         'tests/suites/backend/riscv_hartid.rs',
         'tools/vm/execution/riscv_hartid_guest.rs',
         'tools/vm/execution/riscv_hartid_oracle.py',

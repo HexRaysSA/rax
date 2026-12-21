@@ -6,11 +6,12 @@ use vm_memory::{Bytes, GuestAddress, GuestMemoryMmap};
 
 use super::super::platform::{BASE as CLINT_BASE, LEN as CLINT_LEN, Platform, UART_BASE};
 use super::{RiscVVcpu, RvUserTrap};
-use crate::error::{Error, GuestMemoryFault, MemoryAccessKind};
-use crate::isa::riscv::RiscVConfig;
-use crate::vm::memory::FlatTranslation;
-use crate::vm::timing::{ClockMode, RETIREMENT_FREQUENCY_HZ, TimingContext};
-use crate::vm::vcpu::{CpuState, RetirementStop, VCpu, VcpuExit};
+use rax_contracts::{RetirementStop, VCpu, VcpuExit};
+use rax_core::error::{Error, GuestMemoryFault, MemoryAccessKind};
+use rax_core::timing::{ClockMode, RETIREMENT_FREQUENCY_HZ, TimingContext};
+use rax_isa_riscv::RiscVConfig;
+use rax_memory::FlatTranslation;
+use rax_state::snapshot::CpuState;
 
 fn write_words(mem: &GuestMemoryMmap, addr: u64, words: &[u32]) {
     for (idx, word) in words.iter().enumerate() {

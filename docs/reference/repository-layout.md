@@ -26,7 +26,7 @@ The repository is organized by responsibility, but it also contains generated in
 | `crates/isa/ebpf/` | direct eBPF/SBPF execution, SMIR memory adapters and the shared instruction model under `model/` |
 | `crates/isa/x86_64/src/decode/` | Instruction context, prefixes, LOCK validation and metadata |
 | `crates/isa/x86_64/model/` | x86-64 flags, read-only page walks, system and far transfer rules, SIMD estimates, packed strings and crypto operations |
-| `crates/memory/` | atomic RAM, code page tracking, reservations and Windows backing allocation |
+| `crates/memory/` | process address translation interface, atomic RAM, code page tracking, reservations and Windows backing allocation |
 | `docs/` | architecture, development, hardware, research, specifications, and this breakout documentation |
 | `examples/` | runnable examples and benchmarks; not automatically conformance tests |
 | `guests/microkernel/` | independent freestanding multi-architecture workload and build system |
@@ -50,7 +50,7 @@ The canonical source responsibility map is maintained in [`src/README.md`](../..
 |---|---|
 | `src/isa/` | guest instruction decoding and architectural semantics |
 | `src/machine/` | platform selection, loaders, boot state, address maps, and device wiring |
-| `crates/backend/emulator/` | Cortex-M and eBPF/SBPF software vCPU adapters |
+| `crates/backend/emulator/` | Cortex-M, RISC-V and eBPF/SBPF software vCPU adapters |
 | `src/backend/` | execution mechanisms and their `VCpu` adapters |
 | `crates/devices/src/` | device models, interrupt controllers and I/O buses |
 | `crates/devices/arm/src/` | Arm GICv3, its checkpoint format and Samsung S3C64xx devices |

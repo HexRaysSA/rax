@@ -615,10 +615,13 @@ name = "rax-backend-emulator"
 version = "0.1.0"
 dependencies = [
  "rax-checkpoint",
+ "rax-config",
  "rax-contracts",
  "rax-core",
+ "rax-devices",
  "rax-isa-arm",
  "rax-isa-ebpf",
+ "rax-isa-riscv",
  "rax-memory",
  "rax-model-arm",
  "rax-state",

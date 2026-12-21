@@ -5,3 +5,6 @@ pub mod arm;
 
 #[cfg(feature = "guest-ebpf")]
 pub mod ebpf;
+
+#[cfg(feature = "guest-riscv")]
+pub mod riscv;

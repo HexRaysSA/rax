@@ -7,7 +7,7 @@
 //! - **Timer (`0x54494D45` + legacy `0x00`)**: per-hart `mtimecmp` programming
 //!   and `STIP` clearing.
 //! - **sPI (`0x735049` + legacy `0x04`)**: cross-hart software IPI delivery
-//!   with immediate [`VcpuKick`](crate::vm::sync::VcpuKick) wakeup.
+//!   with immediate [`VcpuKick`](rax_core::sync::VcpuKick) wakeup.
 //! - **RFENCE (`0x52464E43` + legacy `0x05`/`0x06`)**: cross-hart remote
 //!   `FENCE.I` and `SFENCE.VMA` TLB/code-cache shootdowns.
 //! - **HSM (`0x48534D`)**: Hart State Management (`hart_start`, `hart_stop`,
@@ -15,8 +15,8 @@
 //! - **SRST (`0x53525354` + legacy `0x08`)**: system shutdown / reset.
 
 use super::platform::Platform;
-use crate::isa::riscv::RiscVCpu;
-use crate::isa::riscv::cpu::cause;
+use rax_isa_riscv::RiscVCpu;
+use rax_isa_riscv::cpu::cause;
 
 // ---- SBI Extension IDs (EID) ------------------------------------------------
 
@@ -36,12 +36,8 @@ pub const EID_SRST: u64 = 0x5352_5354; // "SRST"
 // ---- SBI Error Codes --------------------------------------------------------
 
 pub const SBI_SUCCESS: i64 = 0;
-pub const SBI_ERR_FAILED: i64 = -1;
 pub const SBI_ERR_NOT_SUPPORTED: i64 = -2;
 pub const SBI_ERR_INVALID_PARAM: i64 = -3;
-pub const SBI_ERR_DENIED: i64 = -4;
-pub const SBI_ERR_INVALID_ADDRESS: i64 = -5;
-pub const SBI_ERR_ALREADY_AVAILABLE: i64 = -6;
 pub const SBI_ERR_ALREADY_STARTED: i64 = -7;
 pub const SBI_ERR_ALREADY_STOPPED: i64 = -8;
 
@@ -58,10 +54,8 @@ pub enum HsmState {
     Started = 0,
     Stopped = 1,
     StartPending = 2,
-    StopPending = 3,
+    // The platform does not publish an intermediate StopPending state.
     Suspended = 4,
-    SuspendPending = 5,
-    ResumePending = 6,
 }
 
 /// Startup request queued by `sbi_hart_start` for a stopped secondary hart.
@@ -322,11 +316,11 @@ fn handle_hsm(
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::isa::riscv::RiscVConfig;
-    use crate::isa::riscv::cpu::Priv;
-    use crate::isa::riscv::memory::FlatMemory;
-    use crate::vm::sync::VcpuKick;
-    use crate::vm::timing::TimingContext;
+    use rax_core::sync::VcpuKick;
+    use rax_core::timing::TimingContext;
+    use rax_isa_riscv::RiscVConfig;
+    use rax_isa_riscv::cpu::Priv;
+    use rax_isa_riscv::memory::FlatMemory;
     use std::sync::Arc;
 
     #[test]

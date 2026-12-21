@@ -40,7 +40,7 @@ pub(super) enum AccessError {
 }
 
 fn targets<'de, D: serde::Deserializer<'de>>(d: D) -> Result<Vec<Target>, D::Error> {
-    crate::devices::checkpoint_serde::vector::<Target, D, MAX_CONTEXTS>(d)
+    rax_core::checkpoint_serde::vector::<Target, D, MAX_CONTEXTS>(d)
 }
 
 enum Register {
@@ -235,5 +235,4 @@ impl Plic {
 }
 
 #[cfg(test)]
-#[path = "plic_tests.rs"]
 mod tests;

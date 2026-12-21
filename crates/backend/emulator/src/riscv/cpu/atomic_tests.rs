@@ -1,6 +1,7 @@
 //! Actual shared backend harts must serialize the whole AMO, not two accesses.
 use super::*;
 use std::sync::Barrier;
+use vm_memory::Bytes;
 
 struct WriteAdmission(Barrier);
 
@@ -51,7 +52,7 @@ fn two_hart_increment(native: bool) {
                 ))]
                 if native {
                     assert_eq!(
-                        hart.cpu.step_jit(crate::smir::optimize::OptLevel::O0),
+                        hart.cpu.step_jit(rax_smir::optimize::OptLevel::O0),
                         RiscVExit::Continue
                     );
                     assert_eq!(hart.cpu.jit_stats().native_executions, 1);
@@ -102,14 +103,17 @@ impl FlatTranslation for Identity {
     }
 }
 
-fn modes() -> Vec<Option<u8>> {
-    let mut modes = vec![None];
-    #[cfg(all(
+fn modes() -> impl Iterator<Item = Option<u8>> {
+    let modes: &[Option<u8>] = if cfg!(all(
         feature = "smir-jit",
         any(target_arch = "aarch64", target_arch = "x86_64")
-    ))]
-    modes.extend([Some(0), Some(1), Some(2)]);
-    modes
+    )) {
+        &[None, Some(0), Some(1), Some(2)]
+    } else {
+        &[None]
+    };
+
+    modes.iter().copied()
 }
 
 fn step(hart: &mut RiscVVcpu, mode: Option<u8>) -> RiscVExit {
@@ -118,7 +122,7 @@ fn step(hart: &mut RiscVVcpu, mode: Option<u8>) -> RiscVExit {
         any(target_arch = "aarch64", target_arch = "x86_64")
     ))]
     if let Some(level) = mode {
-        use crate::smir::optimize::OptLevel;
+        use rax_smir::optimize::OptLevel;
         let before = hart.cpu.jit_stats().native_executions;
         let result = hart.cpu.step_jit(match level {
             0 => OptLevel::O0,
@@ -136,7 +140,7 @@ fn step(hart: &mut RiscVVcpu, mode: Option<u8>) -> RiscVExit {
 
 fn hart(memory: Arc<GuestMemoryMmap>, kind: u8, rv32: bool) -> RiscVVcpu {
     let config = if rv32 {
-        RiscVConfig::rv32(crate::isa::riscv::Isa::rv64gc())
+        RiscVConfig::rv32(rax_isa_riscv::Isa::rv64gc())
     } else {
         RiscVConfig::rv64gc()
     };
@@ -324,7 +328,7 @@ fn contended_cas_has_one_winner_at_every_width_including_rv32_pairs() {
 
 #[test]
 fn shared_same_value_rmw_and_cas_hit_invalidate_lr_but_cas_miss_omits_store() {
-    use crate::isa::riscv::memory::AtomicOp;
+    use rax_isa_riscv::memory::AtomicOp;
     for kind in 0..3 {
         let memory = Arc::new(GuestMemoryMmap::from_ranges(&[(GuestAddress(0), 4096)]).unwrap());
         let observer = MemoryDomain::for_memory(&memory).register();
@@ -358,7 +362,7 @@ fn shared_same_value_rmw_and_cas_hit_invalidate_lr_but_cas_miss_omits_store() {
 
 #[test]
 fn uart_atomic_rejection_and_htif_publication_preserve_effect_boundaries() {
-    use crate::isa::riscv::memory::AtomicOp;
+    use rax_isa_riscv::memory::AtomicOp;
     let memory = Arc::new(
         GuestMemoryMmap::from_ranges(&[(GuestAddress(0), 4096), (GuestAddress(UART_BASE), 4096)])
             .unwrap(),
@@ -442,7 +446,7 @@ impl FlatTranslation for AccessProfile {
                 address,
                 size: 1,
                 access,
-                kind: crate::error::MemoryFaultKind::Permission,
+                kind: rax_core::error::MemoryFaultKind::Permission,
             });
         }
         Ok(address - 0x1000
@@ -456,7 +460,7 @@ impl FlatTranslation for AccessProfile {
 
 #[test]
 fn translated_atomic_faults_retain_virtual_address_width_and_write_access() {
-    use crate::isa::riscv::memory::AtomicOp;
+    use rax_isa_riscv::memory::AtomicOp;
     for size in [4u8, 8, 16] {
         for (read, write, different_backing) in [
             (false, true, false),
@@ -495,9 +499,9 @@ fn translated_atomic_faults_retain_virtual_address_width_and_write_access() {
             assert_eq!(
                 fault.kind,
                 if different_backing {
-                    crate::error::MemoryFaultKind::Unmapped
+                    rax_core::error::MemoryFaultKind::Unmapped
                 } else {
-                    crate::error::MemoryFaultKind::Permission
+                    rax_core::error::MemoryFaultKind::Permission
                 }
             );
             assert_eq!(memory.read_obj::<u128>(GuestAddress(0x800)).unwrap(), 0);
@@ -508,7 +512,7 @@ fn translated_atomic_faults_retain_virtual_address_width_and_write_access() {
 
 #[test]
 fn last_aligned_atomic_operand_and_fragmented_backing_are_admitted_whole() {
-    use crate::isa::riscv::memory::AtomicOp;
+    use rax_isa_riscv::memory::AtomicOp;
     for fragmented in [false, true] {
         let ranges = if fragmented {
             vec![(GuestAddress(0), 4088), (GuestAddress(4088), 8)]

@@ -7,6 +7,9 @@ pub mod mmio;
 pub mod pc;
 pub mod reservations;
 pub mod riscv;
+mod translation;
+
+pub use translation::FlatTranslation;
 #[cfg(windows)]
 pub mod windows_backing;
 

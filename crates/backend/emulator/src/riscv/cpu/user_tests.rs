@@ -6,11 +6,12 @@ use std::sync::{Arc, Mutex};
 use vm_memory::{Bytes, GuestAddress, GuestMemoryMmap};
 
 use super::*;
-use crate::error::{GuestMemoryFault, MemoryAccessKind, MemoryFaultKind};
-use crate::isa::riscv::RiscVConfig;
-use crate::isa::riscv::cpu::{Priv, cause};
-use crate::vm::memory::FlatTranslation;
-use crate::vm::vcpu::{CpuState, MemAccess, VCpu, VcpuExit};
+use rax_contracts::{MemAccess, VCpu, VcpuExit};
+use rax_core::error::{GuestMemoryFault, MemoryAccessKind, MemoryFaultKind};
+use rax_isa_riscv::RiscVConfig;
+use rax_isa_riscv::cpu::{Priv, cause};
+use rax_memory::FlatTranslation;
+use rax_state::snapshot::CpuState;
 
 const R: u8 = 1;
 const W: u8 = 2;

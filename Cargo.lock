@@ -566,13 +566,18 @@ dependencies = [
 name = "rax-backend-emulator"
 version = "0.1.0"
 dependencies = [
+ "libc",
  "rax-checkpoint",
+ "rax-config",
  "rax-contracts",
  "rax-core",
+ "rax-devices",
  "rax-isa-arm",
  "rax-isa-ebpf",
+ "rax-isa-riscv",
  "rax-memory",
  "rax-model-arm",
+ "rax-smir",
  "rax-state",
  "serde",
  "serde_json",

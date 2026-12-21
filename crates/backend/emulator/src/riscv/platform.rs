@@ -8,12 +8,12 @@ use super::sbi::{
     HartStartRequest, HsmState, SBI_ERR_ALREADY_STARTED, SBI_ERR_ALREADY_STOPPED,
     SBI_ERR_INVALID_PARAM, SBI_SUCCESS,
 };
-use crate::devices::bus::MmioDevice;
-use crate::devices::serial::Serial16550;
-use crate::error::{Error, Result};
-use crate::isa::riscv::{MemError, MemResult};
-use crate::vm::sync::{VcpuKick, kick_bits};
-use crate::vm::timing::{CLOCK_EPOCH_QUANTA, ClockMode, RETIREMENT_FREQUENCY_HZ, TimingContext};
+use rax_core::error::{Error, Result};
+use rax_core::sync::{VcpuKick, kick_bits};
+use rax_core::timing::{CLOCK_EPOCH_QUANTA, ClockMode, RETIREMENT_FREQUENCY_HZ, TimingContext};
+use rax_devices::interconnect::bus::MmioDevice;
+use rax_devices::peripheral::serial::Serial16550;
+use rax_isa_riscv::{MemError, MemResult};
 use serde::{Deserialize, Serialize};
 use std::sync::{
     Arc, Mutex, OnceLock,
@@ -22,16 +22,16 @@ use std::sync::{
 
 mod plic;
 
-pub(crate) const BASE: u64 = 0x0200_0000;
-pub(crate) const LEN: u64 = 0x1_0000;
-pub(crate) const PLIC_BASE: u64 = plic::BASE;
-pub(crate) const PLIC_LEN: u64 = plic::LEN;
-pub(crate) const UART_BASE: u64 = 0x1000_0000;
-pub(crate) const UART_LEN: u64 = 8;
-pub(crate) const FINISHER_BASE: u64 = 0x0010_0000;
+pub const BASE: u64 = 0x0200_0000;
+pub const LEN: u64 = 0x1_0000;
+pub const PLIC_BASE: u64 = plic::BASE;
+pub const PLIC_LEN: u64 = plic::LEN;
+pub const UART_BASE: u64 = 0x1000_0000;
+pub const UART_LEN: u64 = 8;
+pub const FINISHER_BASE: u64 = 0x0010_0000;
 const FINISHER_LEN: u64 = 0x1000;
 const FINISHER_PASS: u32 = 0x5555;
-pub(crate) const FREQUENCY_HZ: u64 = 10_000_000;
+pub const FREQUENCY_HZ: u64 = 10_000_000;
 const COMPARE: u64 = 0x4000;
 const TIME: u64 = 0xbff8;
 const CLINT_PROFILE: u8 = 1;
@@ -47,7 +47,7 @@ const SV39_VERSION: u8 = 4;
 const FINISHER_VERSION: u8 = 5;
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
-pub(crate) struct PlatformCheckpoint {
+pub struct PlatformCheckpoint {
     version: u8,
     ram_end: u64,
     #[serde(deserialize_with = "saved_software")]
@@ -64,16 +64,16 @@ pub(crate) struct PlatformCheckpoint {
 fn saved_software<'de, D: serde::Deserializer<'de>>(
     d: D,
 ) -> std::result::Result<Vec<bool>, D::Error> {
-    crate::devices::checkpoint_serde::vector::<bool, D, { u8::MAX as usize }>(d)
+    rax_core::checkpoint_serde::vector::<bool, D, { u8::MAX as usize }>(d)
 }
 
 fn saved_compare<'de, D: serde::Deserializer<'de>>(
     d: D,
 ) -> std::result::Result<Vec<u64>, D::Error> {
-    crate::devices::checkpoint_serde::vector::<u64, D, { u8::MAX as usize }>(d)
+    rax_core::checkpoint_serde::vector::<u64, D, { u8::MAX as usize }>(d)
 }
 impl PlatformCheckpoint {
-    pub(crate) fn signals_at(&self, hart: usize, ticks: u64) -> Result<Signals> {
+    pub fn signals_at(&self, hart: usize, ticks: u64) -> Result<Signals> {
         let (software, compare) = self
             .msip
             .get(hart)
@@ -88,7 +88,7 @@ impl PlatformCheckpoint {
         })
     }
 
-    pub(crate) fn validate(&self, count: usize, ram_end: u64) -> Result<()> {
+    pub fn validate(&self, count: usize, ram_end: u64) -> Result<()> {
         if !matches!(
             (self.version, self.plic.is_some()),
             (CLINT_VERSION, false)
@@ -111,11 +111,11 @@ impl PlatformCheckpoint {
         Ok(())
     }
 
-    pub(crate) fn plic_enabled(&self) -> bool {
+    pub fn plic_enabled(&self) -> bool {
         self.plic.is_some()
     }
 
-    pub(crate) fn sv39_enabled(&self) -> bool {
+    pub fn sv39_enabled(&self) -> bool {
         matches!(self.version, SV39_VERSION | FINISHER_VERSION)
     }
 
@@ -139,7 +139,7 @@ impl PlatformCheckpoint {
         profile
     }
 
-    pub(crate) fn validate_uart(&self, serial: &Serial16550) -> Result<()> {
+    pub fn validate_uart(&self, serial: &Serial16550) -> Result<()> {
         if let Some(plic) = &self.plic
             && plic.uart_level() != serial.interrupt_output()
         {
@@ -150,33 +150,36 @@ impl PlatformCheckpoint {
         Ok(())
     }
 
-    pub(crate) fn encode(&self, limit: usize) -> Result<Vec<u8>> {
+    pub fn encode(&self, limit: usize) -> Result<Vec<u8>> {
         match &self.plic {
             Some(plic) if self.version == FINISHER_VERSION => {
-                crate::codec::serialize_limited(&(self, plic, self.shutdown), limit)
+                rax_core::codec::serialize_limited(&(self, plic, self.shutdown), limit)
             }
-            Some(plic) => crate::codec::serialize_limited(&(self, plic), limit),
-            None => crate::codec::serialize_limited(self, limit),
+            Some(plic) => rax_core::codec::serialize_limited(&(self, plic), limit),
+            None => rax_core::codec::serialize_limited(self, limit),
         }
         .map_err(|e| invalid(&e.to_string()))
     }
 
-    pub(crate) fn decode<const LIMIT: usize>(bytes: &[u8]) -> Result<Self> {
-        let invalid_payload = |e: uklad::error::DecodeError| invalid(&e.to_string());
+    pub fn decode<const LIMIT: usize>(bytes: &[u8]) -> Result<Self> {
+        fn invalid_payload(error: impl std::fmt::Display) -> Error {
+            invalid(&error.to_string())
+        }
+
         match bytes.first().copied() {
             Some(CLINT_VERSION) => {
-                crate::codec::deserialize_limited::<_, LIMIT>(bytes).map_err(invalid_payload)
+                rax_core::codec::deserialize_limited::<_, LIMIT>(bytes).map_err(invalid_payload)
             }
             Some(PLIC_VERSION | ARCHITECTURAL_TRAPS_VERSION | SV39_VERSION) => {
                 let (mut state, plic): (Self, plic::Plic) =
-                    crate::codec::deserialize_limited::<_, LIMIT>(bytes)
+                    rax_core::codec::deserialize_limited::<_, LIMIT>(bytes)
                         .map_err(invalid_payload)?;
                 state.plic = Some(plic);
                 Ok(state)
             }
             Some(FINISHER_VERSION) => {
                 let (mut state, plic, shutdown): (Self, plic::Plic, bool) =
-                    crate::codec::deserialize_limited::<_, LIMIT>(bytes)
+                    rax_core::codec::deserialize_limited::<_, LIMIT>(bytes)
                         .map_err(invalid_payload)?;
                 state.plic = Some(plic);
                 state.shutdown = shutdown;
@@ -200,7 +203,7 @@ struct HsmSlot {
 /// synchronous UART reads take the platform lock before the serial lock.
 /// The coordinator publishes a deferred UART write after releasing its
 /// bus and serial locks. No instruction runs between these operations.
-pub(crate) struct Platform {
+pub struct Platform {
     state: Mutex<State>,
     profile: AtomicU8,
     serial: OnceLock<Arc<Mutex<Serial16550>>>,
@@ -225,7 +228,7 @@ fn fault(address: u64, size: usize) -> MemError {
         size,
     }
 }
-pub(crate) fn overlapping_controller(address: u64, size: usize) -> Option<&'static str> {
+pub fn overlapping_controller(address: u64, size: usize) -> Option<&'static str> {
     if overlaps_clint(address, size) {
         Some("CLINT")
     } else if plic::overlaps(address, size) {
@@ -235,7 +238,7 @@ pub(crate) fn overlapping_controller(address: u64, size: usize) -> Option<&'stat
     }
 }
 
-pub(crate) fn overlaps_finisher(address: u64, size: usize) -> bool {
+pub fn overlaps_finisher(address: u64, size: usize) -> bool {
     size != 0
         && address < FINISHER_BASE + FINISHER_LEN
         && u128::from(address) + size as u128 > u128::from(FINISHER_BASE)
@@ -255,11 +258,11 @@ fn plic_fault(error: plic::AccessError, addr: u64, size: usize) -> MemError {
 }
 
 #[derive(Debug, PartialEq, Eq)]
-pub(crate) struct Signals {
-    pub(crate) time: u64,
-    pub(crate) software: bool,
-    pub(crate) timer: bool,
-    pub(crate) external: Option<(bool, bool)>,
+pub struct Signals {
+    pub time: u64,
+    pub software: bool,
+    pub timer: bool,
+    pub external: Option<(bool, bool)>,
 }
 enum Register {
     Software(usize),
@@ -308,7 +311,7 @@ fn register(address: u64, size: usize, count: usize) -> MemResult<Register> {
     Ok(Register::Reserved)
 }
 impl Platform {
-    pub(crate) fn new(
+    pub fn new(
         count: u8,
         ram_end: u64,
         clock: Arc<TimingContext>,
@@ -356,7 +359,7 @@ impl Platform {
         })
     }
 
-    pub(crate) fn register_kick(&self, hart_id: u32, kick: Arc<VcpuKick>) {
+    pub fn register_kick(&self, hart_id: u32, kick: Arc<VcpuKick>) {
         if let Some(slot) = self.kicks.get(hart_id as usize) {
             let _ = slot.set(kick);
         }
@@ -534,7 +537,7 @@ impl Platform {
         self.profile.fetch_or(SHUTDOWN, Ordering::Release);
         self.kick_all_harts(kick_bits::STOP);
     }
-    pub(crate) fn enabled(&self) -> bool {
+    pub fn enabled(&self) -> bool {
         self.profile.load(Ordering::Acquire) & CLINT_PROFILE != 0
     }
     /// The Sv39 firmware platform can wait on wall time. Restore checks the
@@ -546,19 +549,19 @@ impl Platform {
             ClockMode::RetiredWithIdle => true,
         }
     }
-    pub(crate) fn plic_enabled(&self) -> bool {
+    pub fn plic_enabled(&self) -> bool {
         self.profile.load(Ordering::Acquire) & PLIC_PROFILE != 0
     }
-    pub(crate) fn architectural_traps(&self) -> bool {
+    pub fn architectural_traps(&self) -> bool {
         self.profile.load(Ordering::Acquire) & ARCHITECTURAL_TRAPS_PROFILE != 0
     }
     pub(super) fn sv39_enabled(&self) -> bool {
         self.profile.load(Ordering::Acquire) & SV39_PROFILE != 0
     }
-    pub(crate) fn shutdown(&self) -> bool {
+    pub fn shutdown(&self) -> bool {
         self.profile.load(Ordering::Acquire) & SHUTDOWN != 0
     }
-    pub(crate) fn bind_serial(&self, serial: Arc<Mutex<Serial16550>>) -> Result<()> {
+    pub fn bind_serial(&self, serial: Arc<Mutex<Serial16550>>) -> Result<()> {
         self.serial
             .set(serial)
             .map_err(|_| invalid("serial already bound"))
@@ -566,7 +569,7 @@ impl Platform {
     pub(super) fn has_bound_serial(&self) -> bool {
         self.serial.get().is_some()
     }
-    pub(crate) fn set_irq_line(&self, source: u32, level: bool) -> Result<()> {
+    pub fn set_irq_line(&self, source: u32, level: bool) -> Result<()> {
         if source == plic::UART_SOURCE && self.serial.get().is_some() {
             return Err(invalid("the serial device owns its PLIC input"));
         }
@@ -627,13 +630,13 @@ impl Platform {
         self.with_serial(true, |serial| serial.read(addr, bytes))
             .map_err(|_| fault(addr, size))
     }
-    pub(crate) fn queue_uart_input(&self, bytes: &[u8]) -> Result<bool> {
+    pub fn queue_uart_input(&self, bytes: &[u8]) -> Result<bool> {
         self.with_serial(true, |serial| serial.queue_input(bytes))
     }
-    pub(crate) fn write_uart(&self, addr: u64, bytes: &[u8]) -> Result<bool> {
+    pub fn write_uart(&self, addr: u64, bytes: &[u8]) -> Result<bool> {
         self.with_serial(false, |serial| serial.write(addr, bytes))
     }
-    pub(crate) fn publish_uart_write(&self) -> Result<()> {
+    pub fn publish_uart_write(&self) -> Result<()> {
         self.with_serial(true, |_| ())?;
         Ok(())
     }
@@ -686,7 +689,7 @@ impl Platform {
         }
         register(address, size, self.count).map(|_| ())
     }
-    pub(crate) fn read(&self, address: u64, bytes: &mut [u8]) -> MemResult<()> {
+    pub fn read(&self, address: u64, bytes: &mut [u8]) -> MemResult<()> {
         if self.finisher_access(address, bytes.len())? {
             bytes.fill(0);
             return Ok(());
@@ -726,7 +729,7 @@ impl Platform {
         bytes.copy_from_slice(&value.to_le_bytes()[..bytes.len()]);
         Ok(())
     }
-    pub(crate) fn write(&self, address: u64, bytes: &[u8]) -> MemResult<()> {
+    pub fn write(&self, address: u64, bytes: &[u8]) -> MemResult<()> {
         if self.finisher_access(address, bytes.len())? {
             if address == FINISHER_BASE {
                 let mut raw = [0; 4];
@@ -809,7 +812,7 @@ impl Platform {
         }
         Ok(())
     }
-    pub(crate) fn signals(&self, id: u32) -> Result<Option<Signals>> {
+    pub fn signals(&self, id: u32) -> Result<Option<Signals>> {
         if !self.contains_hart(id) {
             return Err(invalid("hart outside topology"));
         }
@@ -856,10 +859,10 @@ impl Platform {
         let delay = asserted_at - clock.elapsed_quanta();
         Ok((delay < CLOCK_EPOCH_QUANTA).then_some(delay))
     }
-    pub(crate) fn checkpoint(&self) -> Result<Option<PlatformCheckpoint>> {
+    pub fn checkpoint(&self) -> Result<Option<PlatformCheckpoint>> {
         self.checkpoint_with(Ok)
     }
-    pub(crate) fn checkpoint_with<T>(
+    pub fn checkpoint_with<T>(
         &self,
         capture: impl FnOnce(Option<PlatformCheckpoint>) -> Result<T>,
     ) -> Result<T> {
@@ -869,13 +872,13 @@ impl Platform {
             .map_err(|_| invalid("capture lock poisoned"))?;
         capture(state.enabled.then(|| state.registers.clone()))
     }
-    pub(crate) fn validate_checkpoint(&self, saved: Option<&PlatformCheckpoint>) -> Result<()> {
+    pub fn validate_checkpoint(&self, saved: Option<&PlatformCheckpoint>) -> Result<()> {
         if let Some(saved) = saved {
             saved.validate(self.count, self.ram_end)?;
         }
         Ok(())
     }
-    pub(crate) fn restore_with<T>(
+    pub fn restore_with<T>(
         &self,
         saved: Option<PlatformCheckpoint>,
         commit: impl FnOnce() -> Result<T>,
@@ -900,5 +903,4 @@ impl Platform {
     }
 }
 #[cfg(test)]
-#[path = "platform_tests.rs"]
 mod tests;

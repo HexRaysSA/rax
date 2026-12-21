@@ -7,8 +7,9 @@ use std::sync::Arc;
 use vm_memory::{GuestAddress, GuestMemoryMmap};
 
 use super::*;
-use crate::isa::riscv::RiscVConfig;
-use crate::vm::vcpu::{CpuState, RiscVRegisters, VCpu};
+use rax_contracts::VCpu;
+use rax_isa_riscv::RiscVConfig;
+use rax_state::snapshot::{CpuState, RiscVRegisters};
 
 fn vcpu() -> RiscVVcpu {
     let mem = Arc::new(GuestMemoryMmap::<()>::from_ranges(&[(GuestAddress(0), 0x4000)]).unwrap());

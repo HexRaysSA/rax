@@ -1,4 +1,4 @@
-//! RISC-V vCPU: drives the [`crate::isa::riscv::RiscVCpu`] interpreter over guest
+//! RISC-V vCPU: drives the [`rax_isa_riscv::RiscVCpu`] interpreter over guest
 //! memory and maps its exits onto [`VcpuExit`].
 //!
 //! Guest memory is bridged through [`GuestBridge`], a [`Memory`] implementation
@@ -16,31 +16,28 @@
 //! [`Error::GuestEvent`] instead of entering the M-mode trap vector (see
 //! [`RvUserTrap`]).
 
+#[cfg(test)]
+mod atomic_tests;
+mod context;
+mod reservations;
+
 use std::collections::VecDeque;
 use std::sync::{Arc, Mutex};
 
-#[path = "cpu_context.rs"]
-mod context;
-pub(crate) use context::project_checkpoint_signals;
+use rax_contracts::budget::{self, ErrorRetirement};
+use rax_contracts::{ClockIdle, MemAccess, RetirementRun, RetirementStop, VCpu, VcpuExit};
+use rax_core::error::{Error, GuestMemoryFault, MemoryAccessKind, Result};
+use rax_isa_riscv::cpu::{Priv, cause};
+use rax_isa_riscv::{MemError, MemResult, Memory, RiscVConfig, RiscVCpu, RiscVExit};
+use rax_memory::FlatTranslation;
+use rax_memory::reservations::{MemoryDomain, Monitor};
+use rax_state::snapshot::CpuState;
+use vm_memory::{GuestAddress, GuestMemory, GuestMemoryMmap};
 
-use vm_memory::{Bytes, GuestAddress, GuestMemory, GuestMemoryMmap};
-
-use crate::error::{Error, GuestMemoryFault, MemoryAccessKind, Result};
-use crate::isa::riscv::cpu::{Priv, cause};
-use crate::isa::riscv::{MemError, MemResult, Memory, RiscVConfig, RiscVCpu, RiscVExit};
-use crate::vm::memory::FlatTranslation;
-use crate::vm::memory::reservations::{MemoryDomain, Monitor};
-#[cfg(test)]
-#[path = "cpu_atomic_tests.rs"]
-mod atomic_tests;
-#[path = "cpu_reservations.rs"]
-mod reservations;
 use super::platform::{UART_BASE, UART_LEN};
-use crate::vm::vcpu::budget::{self, ErrorRetirement};
-use crate::vm::vcpu::{
-    ClockIdle, CpuState, MemAccess, RetirementRun, RetirementStop, VCpu, VcpuExit,
-};
 use reservations::overlaps_uart;
+
+pub use context::project_checkpoint_signals;
 
 /// 16550 Line Status Register offset and the "ready to transmit" bits.
 const LSR_OFFSET: u64 = 5;
@@ -154,30 +151,24 @@ impl Memory for UserBridge {
         &mut self,
         address: u64,
         size: u8,
-        operation: crate::isa::riscv::memory::AtomicOp,
+        operation: rax_isa_riscv::memory::AtomicOp,
     ) -> MemResult<u128> {
         operation.validate(address, size)?;
         let physical = self.atomic_address(address, usize::from(size))?;
-        crate::isa::riscv::memory::shared::atomic(
-            &self.mem,
-            &self.exclusive,
-            physical,
-            size,
-            operation,
-        )
-        .map_err(|_| {
-            self.fail(
-                GuestMemoryFault::unmapped(address, usize::from(size), MemoryAccessKind::Write),
-                usize::from(size),
-            )
-        })
+        rax_isa_riscv::memory::shared::atomic(&self.mem, &self.exclusive, physical, size, operation)
+            .map_err(|_| {
+                self.fail(
+                    GuestMemoryFault::unmapped(address, usize::from(size), MemoryAccessKind::Write),
+                    usize::from(size),
+                )
+            })
     }
 
     fn load_reserved(&mut self, addr: u64, buf: &mut [u8]) -> MemResult<()> {
         let result = self
             .reserved_address(addr, buf.len(), MemoryAccessKind::Read)
             .and_then(|physical| {
-                crate::isa::riscv::memory::shared::load(&self.mem, &self.exclusive, physical, buf)
+                rax_isa_riscv::memory::shared::load(&self.mem, &self.exclusive, physical, buf)
             });
         if result.is_err() {
             self.exclusive.clear();
@@ -189,7 +180,7 @@ impl Memory for UserBridge {
         let result = self
             .reserved_address(addr, data.len(), MemoryAccessKind::Write)
             .and_then(|physical| {
-                crate::isa::riscv::memory::shared::store(
+                rax_isa_riscv::memory::shared::store(
                     &self.mem,
                     &self.exclusive,
                     physical,
@@ -237,18 +228,16 @@ impl Memory for UserBridge {
         self.probe(addr, data.len(), true)?;
         let len = data.len();
         self.pages(addr, len, MemoryAccessKind::Write, |target, range| {
-            crate::vm::memory::reservations::write(&self.mem, target, &data[range.clone()]).map_err(
-                |_| {
-                    self.fail(
-                        GuestMemoryFault::unmapped(
-                            target,
-                            range.end - range.start,
-                            MemoryAccessKind::Write,
-                        ),
-                        len - range.start,
-                    )
-                },
-            )
+            rax_memory::reservations::write(&self.mem, target, &data[range.clone()]).map_err(|_| {
+                self.fail(
+                    GuestMemoryFault::unmapped(
+                        target,
+                        range.end - range.start,
+                        MemoryAccessKind::Write,
+                    ),
+                    len - range.start,
+                )
+            })
         })
     }
 
@@ -355,7 +344,7 @@ impl GuestBridge {
 }
 impl Memory for GuestBridge {
     fn probe_cache_block(&self, address: u64, size: usize, zero: bool) -> MemResult<()> {
-        use crate::vm::memory::reservations::{preflight_read, preflight_write};
+        use rax_memory::reservations::{preflight_read, preflight_write};
         self.check_implicit_ram(address, size)?;
         let admission = if zero {
             preflight_write(&self.mem, address, size)
@@ -392,7 +381,7 @@ impl Memory for GuestBridge {
             &self.mem,
             address,
             8,
-            crate::isa::riscv::memory::AtomicOp::CompareExchange {
+            rax_isa_riscv::memory::AtomicOp::CompareExchange {
                 expected: expected.into(),
                 replacement: replacement.into(),
             },
@@ -416,7 +405,7 @@ impl Memory for GuestBridge {
         &mut self,
         address: u64,
         size: u8,
-        operation: crate::isa::riscv::memory::AtomicOp,
+        operation: rax_isa_riscv::memory::AtomicOp,
     ) -> MemResult<u128> {
         operation.validate(address, size)?;
         if (self.devices_enabled && overlaps_uart(address, usize::from(size)))
@@ -427,7 +416,7 @@ impl Memory for GuestBridge {
                 size: usize::from(size),
             });
         }
-        let old = crate::isa::riscv::memory::shared::atomic(
+        let old = rax_isa_riscv::memory::shared::atomic(
             &self.mem,
             &self.exclusive,
             address,
@@ -451,7 +440,7 @@ impl Memory for GuestBridge {
                 size: buf.len(),
             });
         }
-        crate::isa::riscv::memory::shared::load(&self.mem, &self.exclusive, addr, buf)
+        rax_isa_riscv::memory::shared::load(&self.mem, &self.exclusive, addr, buf)
     }
 
     fn store_conditional(&mut self, addr: u64, data: &[u8], eligible: bool) -> MemResult<bool> {
@@ -464,13 +453,8 @@ impl Memory for GuestBridge {
                 size: data.len(),
             });
         }
-        let stored = crate::isa::riscv::memory::shared::store(
-            &self.mem,
-            &self.exclusive,
-            addr,
-            data,
-            eligible,
-        )?;
+        let stored =
+            rax_isa_riscv::memory::shared::store(&self.mem, &self.exclusive, addr, data, eligible)?;
         if stored {
             self.publish_tohost(addr, data);
         }
@@ -551,7 +535,7 @@ impl Memory for GuestBridge {
                 });
             return Ok(());
         }
-        crate::vm::memory::reservations::write(&self.mem, addr, data).map_err(|_| {
+        rax_memory::reservations::write(&self.mem, addr, data).map_err(|_| {
             MemError::OutOfBounds {
                 addr,
                 size: data.len(),
@@ -598,7 +582,7 @@ pub struct RiscVVcpu {
         feature = "smir-jit",
         any(target_arch = "x86_64", target_arch = "aarch64")
     ))]
-    jit_opt_level: crate::smir::optimize::OptLevel,
+    jit_opt_level: rax_smir::optimize::OptLevel,
     /// Last observed remote TLB shootdown epoch from SBI RFENCE.
     last_remote_tlb_epoch: u64,
     /// Last observed remote I-cache/JIT shootdown epoch from SBI RFENCE.
@@ -660,13 +644,13 @@ impl RiscVVcpu {
         Self::build(id, mem, cfg, false, None)
     }
 
-    pub(crate) fn new_in_platform(
+    pub fn new_in_platform(
         id: u32,
         mem: Arc<GuestMemoryMmap>,
         cfg: RiscVConfig,
         platform: Arc<super::platform::Platform>,
     ) -> Result<Self> {
-        if cfg.xlen != crate::isa::riscv::Xlen::Rv64 || !platform.contains_hart(id) {
+        if cfg.xlen != rax_isa_riscv::Xlen::Rv64 || !platform.contains_hart(id) {
             return Err(Error::InvalidConfig(
                 "RISC-V hart outside configured topology".into(),
             ));
@@ -719,7 +703,7 @@ impl RiscVVcpu {
                 feature = "smir-jit",
                 any(target_arch = "x86_64", target_arch = "aarch64")
             ))]
-            jit_opt_level: crate::smir::optimize::OptLevel::O1,
+            jit_opt_level: rax_smir::optimize::OptLevel::O1,
             last_remote_tlb_epoch: 0,
             last_remote_icache_epoch: 0,
         }
@@ -774,7 +758,7 @@ impl RiscVVcpu {
                 feature = "smir-jit",
                 any(target_arch = "x86_64", target_arch = "aarch64")
             ))]
-            jit_opt_level: crate::smir::optimize::OptLevel::O1,
+            jit_opt_level: rax_smir::optimize::OptLevel::O1,
             last_remote_tlb_epoch: 0,
             last_remote_icache_epoch: 0,
             user: Some(RvUser {
@@ -827,7 +811,7 @@ impl RiscVVcpu {
         feature = "smir-jit",
         any(target_arch = "x86_64", target_arch = "aarch64")
     ))]
-    pub fn jit_stats(&self) -> crate::isa::riscv::RiscVJitStats {
+    pub fn jit_stats(&self) -> rax_isa_riscv::RiscVJitStats {
         self.cpu.jit_stats()
     }
 
@@ -1098,12 +1082,12 @@ impl RiscVVcpu {
     }
 }
 
-pub(crate) fn checkpoint_profiles(raw: &[u8]) -> Result<([bool; 3], bool)> {
+pub fn checkpoint_profiles(raw: &[u8]) -> Result<([bool; 3], bool)> {
     context::checkpoint_profiles(raw)
 }
 
 impl VCpu for RiscVVcpu {
-    fn kick_handle(&self) -> Option<std::sync::Arc<crate::vm::sync::VcpuKick>> {
+    fn kick_handle(&self) -> Option<std::sync::Arc<rax_core::sync::VcpuKick>> {
         Some(self.cpu.kick().clone())
     }
 
@@ -1168,23 +1152,23 @@ impl VCpu for RiscVVcpu {
     }
 
     fn required_private_checkpoint_kind(&self) -> Option<u32> {
-        Some(crate::vm::snapshot::RISCV_CONTEXT)
+        Some(rax_contracts::backend_context::RISCV_CONTEXT)
     }
 
     fn validate_checkpoint_for_machine(
         &self,
-        config: &crate::config::CheckpointConfig,
+        config: &rax_config::CheckpointConfig,
         state: &CpuState,
-        emulator: &crate::vm::snapshot::EmulatorState,
-        context: Option<&crate::vm::snapshot::BackendContext>,
+        emulator: &rax_state::x86_64::emulator::EmulatorState,
+        context: Option<&rax_contracts::backend_context::BackendContext>,
     ) -> Result<()> {
         self.validate_checkpoint_context(state, emulator, context)?;
         let profile = match context {
             Some(context) => self.context_configuration(&context.data)?,
             None => *self.cpu.config(),
         };
-        if config.arch != crate::config::ArchKind::Riscv64
-            || profile.xlen != crate::isa::riscv::Xlen::Rv64
+        if config.arch != rax_core::guest::ArchKind::Riscv64
+            || profile.xlen != rax_isa_riscv::Xlen::Rv64
         {
             return Err(Error::InvalidConfig(
                 "Riscv64 checkpoint requires an RV64 backend profile".into(),
@@ -1206,20 +1190,20 @@ impl VCpu for RiscVVcpu {
     fn capture_backend_context_for_mapping(
         &self,
         memory: &GuestMemoryMmap,
-    ) -> Result<Option<crate::vm::snapshot::BackendContext>> {
-        Ok(Some(crate::vm::snapshot::BackendContext {
-            kind: crate::vm::snapshot::RISCV_CONTEXT,
+    ) -> Result<Option<rax_contracts::backend_context::BackendContext>> {
+        Ok(Some(rax_contracts::backend_context::BackendContext {
+            kind: rax_contracts::backend_context::RISCV_CONTEXT,
             data: self.context_for_mapping(memory)?,
         }))
     }
 
-    fn mapping_reservation(&self) -> Option<crate::vm::memory::MappingReservation> {
+    fn mapping_reservation(&self) -> Option<rax_memory::reservations::MappingReservation> {
         Some(self.exclusive.mapping_witness())
     }
 
     fn reconcile_mapping_reservation(
         &mut self,
-        source: &crate::vm::memory::MappingReservation,
+        source: &rax_memory::reservations::MappingReservation,
     ) -> Result<()> {
         if !self.exclusive.retain_from(source) {
             self.cpu.clear_reservation();
@@ -1229,27 +1213,27 @@ impl VCpu for RiscVVcpu {
 
     fn capture_backend_context_in_scope(
         &self,
-        scope: &crate::vm::memory::checkpoint::CheckpointPublication<'_>,
-    ) -> Result<Option<crate::vm::snapshot::BackendContext>> {
-        Ok(Some(crate::vm::snapshot::BackendContext {
-            kind: crate::vm::snapshot::RISCV_CONTEXT,
+        scope: &rax_checkpoint::CheckpointPublication<'_>,
+    ) -> Result<Option<rax_contracts::backend_context::BackendContext>> {
+        Ok(Some(rax_contracts::backend_context::BackendContext {
+            kind: rax_contracts::backend_context::RISCV_CONTEXT,
             data: self.context_in_scope(scope)?,
         }))
     }
 
     fn prepare_checkpoint_publication<'scope, 'bindings>(
         &mut self,
-        scope: &'scope crate::vm::memory::checkpoint::CheckpointPublication<'bindings>,
-    ) -> Result<crate::vm::memory::checkpoint::CpuPublication<'scope, 'bindings>> {
+        scope: &'scope rax_checkpoint::CheckpointPublication<'bindings>,
+    ) -> Result<rax_checkpoint::CpuPublication<'scope, 'bindings>> {
         self.publication(scope)
     }
 
     fn prepare_checkpoint_replacement(
         &self,
         state: &CpuState,
-        emulator: &crate::vm::snapshot::EmulatorState,
-        context: Option<&crate::vm::snapshot::BackendContext>,
-        _resources: &crate::vm::snapshot::PreparedResources,
+        emulator: &rax_state::x86_64::emulator::EmulatorState,
+        context: Option<&rax_contracts::backend_context::BackendContext>,
+        _resources: &rax_checkpoint::resources::PreparedResources,
     ) -> Result<Option<Box<dyn VCpu>>> {
         self.validate_checkpoint_context(state, emulator, context)?;
         let candidate = match context {
@@ -1287,9 +1271,11 @@ impl VCpu for RiscVVcpu {
         Ok(Some(Box::new(candidate)))
     }
 
-    fn capture_backend_context(&self) -> Result<Option<crate::vm::snapshot::BackendContext>> {
-        Ok(Some(crate::vm::snapshot::BackendContext {
-            kind: crate::vm::snapshot::RISCV_CONTEXT,
+    fn capture_backend_context(
+        &self,
+    ) -> Result<Option<rax_contracts::backend_context::BackendContext>> {
+        Ok(Some(rax_contracts::backend_context::BackendContext {
+            kind: rax_contracts::backend_context::RISCV_CONTEXT,
             data: self.save_context()?,
         }))
     }
@@ -1297,12 +1283,12 @@ impl VCpu for RiscVVcpu {
     fn validate_checkpoint_context(
         &self,
         state: &CpuState,
-        emulator: &crate::vm::snapshot::EmulatorState,
-        context: Option<&crate::vm::snapshot::BackendContext>,
+        emulator: &rax_state::x86_64::emulator::EmulatorState,
+        context: Option<&rax_contracts::backend_context::BackendContext>,
     ) -> Result<()> {
         self.validate_checkpoint_state(state, emulator)?;
         if let Some(context) = context {
-            if context.kind != crate::vm::snapshot::RISCV_CONTEXT {
+            if context.kind != rax_contracts::backend_context::RISCV_CONTEXT {
                 return Err(Error::InvalidConfig(
                     "RISC-V checkpoint context producer differs from target backend".into(),
                 ));
@@ -1315,8 +1301,8 @@ impl VCpu for RiscVVcpu {
     fn restore_checkpoint_context(
         &mut self,
         state: &CpuState,
-        emulator: &crate::vm::snapshot::EmulatorState,
-        context: Option<&crate::vm::snapshot::BackendContext>,
+        emulator: &rax_state::x86_64::emulator::EmulatorState,
+        context: Option<&rax_contracts::backend_context::BackendContext>,
     ) -> Result<()> {
         self.validate_checkpoint_context(state, emulator, context)?;
         if let Some(context) = context {
@@ -1365,7 +1351,7 @@ impl VCpu for RiscVVcpu {
     fn validate_checkpoint_state(
         &self,
         state: &CpuState,
-        _emulator: &crate::vm::snapshot::EmulatorState,
+        _emulator: &rax_state::x86_64::emulator::EmulatorState,
     ) -> Result<()> {
         let CpuState::RiscV(state) = state else {
             return Err(Error::Emulator(
@@ -1403,14 +1389,17 @@ impl VCpu for RiscVVcpu {
         Ok(())
     }
 
-    fn get_emulator_state(&self) -> Option<crate::vm::snapshot::EmulatorState> {
-        (self.user.is_none() && self.halted).then(|| crate::vm::snapshot::EmulatorState {
+    fn get_emulator_state(&self) -> Option<rax_state::x86_64::emulator::EmulatorState> {
+        (self.user.is_none() && self.halted).then(|| rax_state::x86_64::emulator::EmulatorState {
             halted: true,
             ..Default::default()
         })
     }
 
-    fn set_emulator_state(&mut self, state: &crate::vm::snapshot::EmulatorState) -> Result<()> {
+    fn set_emulator_state(
+        &mut self,
+        state: &rax_state::x86_64::emulator::EmulatorState,
+    ) -> Result<()> {
         // Legacy checkpoints have a generic halt bit. A complete RISC-V
         // context carries the authoritative halt and interrupt-wait state.
         if self.user.is_none() {
@@ -1538,11 +1527,9 @@ impl VCpu for RiscVVcpu {
 }
 
 #[cfg(test)]
-#[path = "cpu_user_tests.rs"]
 mod user_tests;
 
 #[cfg(test)]
-#[path = "cpu_state_tests.rs"]
 mod state_tests;
 
 #[cfg(test)]
@@ -1552,7 +1539,7 @@ mod checkpoint_lock_tests {
     fn poisoned_tohost_rejects_restore_before_register_assignment() {
         let memory = Arc::new(GuestMemoryMmap::from_ranges(&[(GuestAddress(0), 4096)]).unwrap());
         let mut cpu = RiscVVcpu::new(0, memory);
-        let before = crate::codec::serialize(&cpu.get_state().unwrap()).unwrap();
+        let before = rax_core::codec::serialize(&cpu.get_state().unwrap()).unwrap();
         let mut state = cpu.get_state().unwrap();
         let CpuState::RiscV(regs) = &mut state else {
             unreachable!()
@@ -1576,18 +1563,16 @@ mod checkpoint_lock_tests {
         // state itself must be exactly as captured before the failed restore.
         cpu.tohost_addr.clear_poison();
         assert_eq!(
-            crate::codec::serialize(&cpu.get_state().unwrap()).unwrap(),
+            rax_core::codec::serialize(&cpu.get_state().unwrap()).unwrap(),
             before
         );
     }
 }
 
 #[cfg(test)]
-#[path = "cpu_reservation_tests.rs"]
 mod reservation_tests;
 
 #[cfg(test)]
-#[path = "cpu_platform_tests.rs"]
 mod platform_tests;
 
 #[cfg(all(
@@ -1595,5 +1580,4 @@ mod platform_tests;
     feature = "smir-jit",
     any(target_arch = "x86_64", target_arch = "aarch64")
 ))]
-#[path = "cpu_jit_tests.rs"]
 mod jit_tests;

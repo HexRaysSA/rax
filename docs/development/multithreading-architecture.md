@@ -126,7 +126,7 @@ using a **Dekker pair** per 4 KiB page hash bucket:
     (`0x800..=0x83F`), ACPI MADT, and HPET timers are wired for SMP guests.
   - **AArch64**: GICv2/v3 SGIs wake target vCPUs directly via `VcpuKick::IRQ`;
     PSCI `CPU_ON`/`CPU_OFF`/`SYSTEM_OFF` coordinate through `ArmCluster`.
-  - **RISC-V**: Full SBI v2.0 (`src/backend/emulator/riscv/sbi.rs`) supporting
+  - **RISC-V**: Full SBI v2.0 (`crates/backend/emulator/src/riscv/sbi.rs`) supporting
     `BASE`, `TIME`, `sPI`, `RFENCE`, `HSM`, and `SRST` with CLINT MSIP/MTIMECMP
     and cross-hart kicks.
   - **Hexagon**: Multi-VP `HvmCluster` (`crates/isa/hexagon/model/src/hvm/cluster.rs`) with

@@ -9,7 +9,7 @@ publish = false
 include = ["/src/**/*.rs", "/Cargo.toml"]
 
 [features]
-default = ["guest-arm", "guest-ebpf"]
+default = ["guest-arm", "guest-ebpf", "guest-riscv"]
 guest-arm = [
     "dep:rax-checkpoint",
     "dep:rax-isa-arm",
@@ -18,18 +18,34 @@ guest-arm = [
     "dep:serde",
 ]
 guest-ebpf = ["dep:rax-isa-ebpf"]
+guest-riscv = [
+    "dep:rax-checkpoint",
+    "dep:rax-config",
+    "dep:rax-devices",
+    "dep:rax-isa-riscv",
+    "dep:rax-memory",
+    "dep:serde",
+]
+smir-jit = ["dep:rax-smir", "rax-isa-riscv?/smir-jit"]
 
 [dependencies]
 rax-checkpoint = { workspace = true, optional = true }
+rax-config = { workspace = true, optional = true }
 rax-contracts.workspace = true
 rax-core.workspace = true
+rax-devices = { workspace = true, optional = true }
 rax-isa-arm = { workspace = true, optional = true }
 rax-isa-ebpf = { workspace = true, optional = true }
+rax-isa-riscv = { workspace = true, optional = true }
 rax-memory = { workspace = true, optional = true }
 rax-model-arm = { workspace = true, optional = true }
+rax-smir = { workspace = true, optional = true }
 rax-state.workspace = true
 serde = { workspace = true, optional = true }
 vm-memory.workspace = true
 
 [dev-dependencies]
 serde_json.workspace = true
+
+[target.'cfg(unix)'.dev-dependencies]
+libc.workspace = true

@@ -1,5 +1,5 @@
 use super::*;
-use crate::vm::timing::ClockMode;
+use rax_core::timing::ClockMode;
 
 fn fixture(count: u8) -> (Arc<TimingContext>, Platform) {
     let clock = Arc::new(TimingContext::with_mode(ClockMode::Retired));
@@ -348,7 +348,7 @@ fn plic_checkpoint_bounds_and_version_one_clint_only_mapping() {
     let mut legacy = saved.clone();
     legacy.version = 1;
     legacy.plic = None;
-    let old_wire = crate::codec::serialize(&legacy).unwrap();
+    let old_wire = rax_core::codec::serialize(&legacy).unwrap();
     assert_eq!(legacy.encode(4096).unwrap(), old_wire);
     let legacy = PlatformCheckpoint::decode::<LIMIT>(&old_wire).unwrap();
     platform.restore_with(Some(legacy), || Ok(())).unwrap();
