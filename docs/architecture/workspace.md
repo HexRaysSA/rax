@@ -33,6 +33,11 @@ register and descriptor operations for both direct execution and SMIR.
 The CPU retains operand fetches, fault delivery and state commits. Shared
 operation and memory widths live in [rax-core](../../crates/core/src/width.rs).
 
+The [x86-64 decoder](../../crates/isa/x86_64/src/decode/) supplies the
+same prefix state and LOCK checks to the CPU and the stateless instruction
+metadata API. The CPU still fetches instruction bytes and resolves effective
+addresses against live registers.
+
 The [Arm model](../../crates/isa/arm/model/src/lib.rs) defines shared
 profiles, memory interfaces, A64, A32 and Thumb decoders, AArch32 arithmetic,
 PSTATE validation and pointer authentication effects. CPU execution

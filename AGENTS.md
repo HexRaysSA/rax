@@ -249,7 +249,8 @@ and callers before changing an interface.
 | `src/machine/` | Board selection, boot, address maps, and device wiring |
 | `crates/devices/src/` | Device models, buses, MMIO, PIO, DMA, and interrupt-facing state |
 | `crates/isa/x86_64/model/src/` | Shared flags, APIC identity, system and far transfer rules, packed strings and crypto operations |
-| `src/isa/x86_64/` | Direct x86-64 decode, execute, CPU, memory, architectural helpers |
+| `crates/isa/x86_64/src/decode/` | Prefix decoding, instruction context, LOCK validation and instruction metadata |
+| `src/isa/x86_64/` | Effective addresses, instruction dispatch, CPU execution and memory |
 | `crates/isa/arm/model/src/` | Arm profiles, memory contracts, decoding, AArch32 arithmetic, PSTATE and pointer authentication planning |
 | `crates/isa/arm/src/` | Cortex-M CPU execution, exception handling and interrupt controllers, AArch32 VFP register state |
 | `src/isa/arm/` | AArch64 and AArch32/Thumb execution, Cortex-M compatibility exports |
@@ -372,8 +373,8 @@ from the ISA specification or an independent oracle.
 
 The direct path is distributed:
 
-- Prefix/ModR/M/SIB and map dispatch live under
-  `src/isa/x86_64/decode/`.
+- Prefix decoding and LOCK validation live in `crates/isa/x86_64/src/decode/`.
+- Effective address calculation and map dispatch live in `src/isa/x86_64/decode/`.
 - Category semantics live under `src/isa/x86_64/execute/`.
 - CPU integration and large architectural state surfaces remain in
   `src/isa/x86_64/cpu/mod.rs`, with memory and flag helpers in sibling files.
@@ -393,7 +394,7 @@ For legacy, REX, REX2, VEX, or EVEX work, test:
 - exact exception class and priority.
 
 The current direct decoder exposes APX state through `is_apx`, `apx_ndd`,
-`apx_nf`, and `apx_ndd_reg` in `src/isa/x86_64/cpu/mod.rs`. Use these
+`apx_nf`, and `apx_ndd_reg` in `crates/isa/x86_64/src/decode/context.rs`. Use these
 central accessors rather than re-decoding EVEX fields inside individual
 handlers.
 

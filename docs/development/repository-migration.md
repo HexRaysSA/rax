@@ -183,6 +183,17 @@ Paths in the right column are relative to `crates/isa/x86_64/model/src/`.
 `OpWidth` and `MemWidth` moved from `src/smir/ir/types.rs` to
 `crates/core/src/width.rs`. Their original SMIR imports remain available.
 
+## x86-64 decoding
+
+| Former location under `src/isa/x86_64/` | Current location under `crates/isa/x86_64/src/decode/` |
+|---|---|
+| Prefix parsing and LOCK validation in `decode/mod.rs` | `mod.rs` |
+| Instruction context in `cpu/mod.rs` and deferred faults in `cpu/fetch.rs` | `context.rs` |
+| `decode/metadata.rs`, `decode/metadata_legacy.rs`, `decode/metadata_vex.rs` | `metadata/{mod,legacy,vex}.rs` |
+
+Run `cargo test -p rax-isa-x86_64` for the standalone decoder. The public
+`rax::isa::x86_64::instruction_metadata` path remains available.
+
 ## x86-64 CPU
 
 Paths below are relative to `src/isa/x86_64/`. The public CPU type remains
@@ -190,7 +201,7 @@ Paths below are relative to `src/isa/x86_64/`. The public CPU type remains
 
 | Original | Current |
 |---|---|
-| `cpu.rs` | `cpu/mod.rs` for state and instruction context, with dispatch, lazy flags, registers, memory access, stack, port I/O and segments in sibling modules |
+| `cpu.rs` | `cpu/mod.rs` for state, with dispatch, lazy flags, registers, memory access, stack, port I/O and segments in sibling modules |
 | `cpu_fetch.rs`, `cpu_step.rs`, `cpu_run.rs` | `cpu/fetch.rs`, `cpu/stepping.rs`, `cpu/run_loop.rs` |
 | `cpu_context.rs` and `cpu_context/` | `cpu/checkpoint/` |
 | `cpu_vcpu.rs`, `cpu_startup.rs`, `cpu_vcpu_tests.rs` | `cpu/vcpu_impl/{mod,startup,tests}.rs` |

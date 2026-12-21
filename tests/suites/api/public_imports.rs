@@ -165,6 +165,10 @@ fn smir_operations_keep_their_public_types() {
 fn smir_and_x86_share_widths_and_flags() {
     use rax::smir::ir::types::{MemWidth, OpWidth};
 
+    same_type::<
+        rax::isa::x86_64::instruction_metadata::Instruction,
+        rax_isa_x86_64::decode::metadata::Instruction,
+    >();
     same_type::<OpWidth, rax_core::width::OpWidth>();
     same_type::<MemWidth, rax_core::width::MemWidth>();
     assert_eq!(

@@ -3,8 +3,7 @@
 //! Execution dispatch owns instruction semantics. This projection owns no CPU
 //! state and consumes only provided instruction bytes. Unknown encodings remain
 //! explicitly unsupported instead of acquiring fabricated lengths or mnemonics.
-use super::Decoder;
-use crate::isa::x86_64::cpu::InsnContext;
+use super::{Decoder, InsnContext};
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub enum Flow {
@@ -318,7 +317,7 @@ impl Instruction {
     /// Evaluate a legacy SETcc byte from a captured RFLAGS image.
     pub fn setcc_value(&self, rflags: u64) -> Option<u8> {
         let code = SETCC.iter().position(|name| *name == self.mnemonic)?;
-        Some(u8::from(crate::isa::x86_64::flags::condition_holds(
+        Some(u8::from(rax_model_x86_64::flags::condition_holds(
             rflags, code as u8,
         )))
     }
@@ -326,9 +325,7 @@ impl Instruction {
     /// Evaluate the register selection of a legacy CMOVcc. Its source is always read.
     pub fn cmov_condition(&self, rflags: u64) -> Option<bool> {
         let code = CMOV.iter().position(|name| *name == self.mnemonic)?;
-        Some(crate::isa::x86_64::flags::condition_holds(
-            rflags, code as u8,
-        ))
+        Some(rax_model_x86_64::flags::condition_holds(rflags, code as u8))
     }
 }
 const CMOV: [&str; 16] = [
@@ -400,7 +397,7 @@ fn decode_inner(bits: u32, pc: u64, bytes: &[u8], unsupported: &mut bool) -> Opt
             return None;
         }
     }
-    if lock && !super::X86_64Vcpu::lock_is_legal(&ctx, opcode) {
+    if lock && !Decoder::lock_is_legal(&ctx, opcode) {
         return None;
     }
     let mut out = Instruction {
@@ -761,9 +758,7 @@ fn decode_inner(bits: u32, pc: u64, bytes: &[u8], unsupported: &mut bool) -> Opt
     Some(out)
 }
 
-#[path = "metadata_legacy.rs"]
 mod legacy;
-#[path = "metadata_vex.rs"]
 mod vex;
 use legacy::{decode_0f, fixed_legacy};
 

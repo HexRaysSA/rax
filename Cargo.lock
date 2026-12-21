@@ -521,6 +521,7 @@ dependencies = [
  "rax-isa-ebpf",
  "rax-isa-hexagon",
  "rax-isa-riscv",
+ "rax-isa-x86_64",
  "rax-memory",
  "rax-model-arm",
  "rax-model-ebpf",
@@ -632,6 +633,14 @@ dependencies = [
  "rax-smir",
  "rax-state",
  "serde",
+]
+
+[[package]]
+name = "rax-isa-x86_64"
+version = "0.1.0"
+dependencies = [
+ "rax-core",
+ "rax-model-x86_64",
 ]
 
 [[package]]

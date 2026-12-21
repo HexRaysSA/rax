@@ -1,26 +1,9 @@
 //! Instruction-window acquisition. Speculative bytes do not fault until needed.
 use super::{MAX_INSN_LEN, X86_64Vcpu};
-use crate::error::{Error, GuestMemoryFault, MemoryAccessKind, Result};
+use crate::error::{Error, MemoryAccessKind, Result};
 
-#[derive(Clone, Copy, Debug)]
-pub(in crate::isa::x86_64) enum DeferredFetchFault {
-    Physical(GuestMemoryFault),
-    Page { address: u64, error_code: u64 },
-}
-impl DeferredFetchFault {
-    pub(in crate::isa::x86_64) fn error(self) -> Error {
-        match self {
-            Self::Physical(fault) => fault.into(),
-            Self::Page {
-                address,
-                error_code,
-            } => Error::PageFault {
-                vaddr: address,
-                error_code,
-            },
-        }
-    }
-}
+use rax_isa_x86_64::decode::DeferredFetchFault;
+
 type Window = ([u8; MAX_INSN_LEN], usize, bool, Option<DeferredFetchFault>);
 
 fn execution_fault(error: Error) -> Error {

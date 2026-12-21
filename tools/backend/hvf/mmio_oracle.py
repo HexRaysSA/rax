@@ -127,7 +127,16 @@ def main():
     pinned = json.loads((fixture/'manifest.json').read_text())
     assert pinned['tool_sha256'] == manifest['tool_sha256'] and pinned['guest_source_sha256'] == manifest['guest_source_sha256']
     if not args.reference_only:
-        product_sources = ['src/backend/hvf/mmio.rs','src/backend/hvf/guest_translation.rs','src/isa/x86_64/decode/metadata.rs','src/isa/x86_64/decode/metadata_legacy.rs','tests/suites/backend/hvf_mmio.rs']
+        product_sources = [
+            'src/backend/hvf/mmio.rs',
+            'src/backend/hvf/guest_translation.rs',
+            'crates/isa/x86_64/src/decode/mod.rs',
+            'crates/isa/x86_64/src/decode/context.rs',
+            'crates/isa/x86_64/src/decode/metadata/mod.rs',
+            'crates/isa/x86_64/src/decode/metadata/legacy.rs',
+            'crates/isa/x86_64/src/decode/metadata/vex.rs',
+            'tests/suites/backend/hvf_mmio.rs',
+        ]
         before = {name:sha(repo/name) for name in product_sources}
         result = run('product-owning', ['cargo','+stable','test','--locked','--offline','--no-default-features','--features','x86_64-suite,smir-jit,hvf','--test','hvf_mmio','--','--test-threads=4'], timeout=600)
         match = re.search(r'test result: ok\. (\d+) passed; 0 failed; 0 ignored; 0 measured; 0 filtered out;', result.stdout)
