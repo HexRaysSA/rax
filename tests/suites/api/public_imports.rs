@@ -202,7 +202,12 @@ fn x86_runtime_exports_keep_their_public_types() {
 #[test]
 fn arm_runtime_exports_keep_their_public_types() {
     use rax::smir::lower::runtime;
+    use rax_smir::abi::aarch32;
     use rax_smir_interpreter::runtime::Aarch64PauthRuntime;
+
+    same_type::<runtime::Aarch32GuestRegs, aarch32::Aarch32GuestRegs>();
+    same_type::<runtime::Aarch32NativeExit, aarch32::Aarch32NativeExit>();
+    same_type::<runtime::Aarch32MemHelpers, aarch32::Aarch32MemHelpers>();
 
     same_type::<runtime::Aarch64PauthRuntime<'static>, Aarch64PauthRuntime<'static>>();
 }

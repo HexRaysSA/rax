@@ -69,6 +69,7 @@ The canonical source responsibility map is maintained in [`src/README.md`](../..
 | `src/smir/` | Cross-component tests, host emitters and JIT runtime |
 | `src/smir/lower/aarch64/` | Host thread policy, compatibility exports and CPU-backed tests |
 | `crates/smir/src/lower/aarch64/` | AArch64 host encoding, integer, floating-point, SIMD and memory operations, instruction fusion |
+| `crates/smir/src/abi/aarch32.rs` | AArch32 native register conversion, memory callbacks and exits |
 | `crates/smir/src/abi/x86_64/` | x86-64 register file, port I/O and atomic helper contracts |
 | `crates/smir/src/runtime/x86_64/` | x86-64 entry assembly and XMM/YMM state transfer |
 | `crates/smir/src/runtime/cache.rs` | Shared and local code caches |

@@ -1,22 +1,10 @@
-//! Native execution runtime for SMIR-lowered blocks (the JIT back end's
-//! "executor"). This is the bridge that takes the x86-64 machine code produced
-//! by [`crate::smir::lower::x86_64::X86_64Lowerer`] and actually runs it on the
-//! host CPU, marshalling guest register state in and out.
+//! Native execution adapters for SMIR blocks.
 //!
-//! Gated behind the `smir-jit` feature. Two host backends are provided:
-//!  * x86-64: entry trampoline `rax_smir_enter_native` (hand-written x86-64
-//!    assembly) marshalling the x86 [`GuestRegs`] file in/out.
-//!  * aarch64: entry trampoline `rax_a64_enter_native` (AArch64 assembly)
-//!    marshalling the [`Aarch64GuestRegs`] file in/out.
-//!  * RISC-V on x86-64/AArch64: a state-backed native entry point that reads
-//!    and writes [`RiscVGuestRegs`] directly.
-//! The first two paths rely on the lowerer's 1:1 identity register map (guest
-//! GPR `N` ⇒ the same-named host GPR), so their only marshalling is once on
-//! entry and once on exit.
-//!
-//! The x86-64 path is validated bit-exact against KVM by the differential
-//! harness in `tests/suites/differential/x86_64/fuzz.rs` (`smir_native_*` tests). The AArch64 path is
-//! validated against the AArch64 interpreter.
+//! [`ExecMem`] delegates executable storage and host entry to `rax-smir`.
+//! The x86-64 and AArch64 identity trampolines transfer [`GuestRegs`] and
+//! [`Aarch64GuestRegs`] respectively. Both hosts use [`Aarch32GuestRegs`]
+//! to narrow AArch32 and Thumb state on return. RISC-V blocks access
+//! [`RiscVGuestRegs`] directly through the native calling convention.
 
 #![cfg(feature = "smir-jit")]
 
@@ -79,51 +67,7 @@ pub(crate) fn x86_native_unmasked_mxcsr_supported() -> bool {
     }
 }
 
-/// AArch32 scalar register file used by the A32-on-AArch64 identity JIT.
-///
-/// A32 r0-r15 map to host W0-W15 for admitted register-only regions.  CPSR is
-/// retained in its complete architectural representation; only NZCV (bits
-/// 31:28) is imported into host PSTATE and merged back after execution.  The
-/// remaining CPSR fields (Q, GE, endianness, interrupt masks, T, and mode) are
-/// stable across a scalar native region except that a validated interworking
-/// exit can explicitly replace T from the branch target's low bit.
-#[repr(C)]
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
-pub struct Aarch32GuestRegs {
-    /// A32 r0-r15, with r15 holding the dispatcher PC snapshot.
-    pub r: [u32; 16],
-    /// Complete AArch32 CPSR.
-    pub cpsr: u32,
-}
-
-/// Control-flow result from an A32-on-AArch64 native region.
-///
-/// `exited` distinguishes a valid exit to guest address zero from an ordinary
-/// SMIR `Return`; `pc` is the zero-extended 32-bit dispatcher target when an
-/// exit occurred.
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
-pub struct Aarch32NativeExit {
-    pub exited: bool,
-    pub pc: u64,
-}
-
-/// Runtime-helper configuration for an AArch32 region lowered through the
-/// AArch64 identity trampoline.
-///
-/// The callbacks use the same AAPCS64 contract as [`Aarch64GuestRegs`]. The
-/// load helper returns a `#[repr(C)] { value: u64, ok: u64 }`; the store helper
-/// returns non-zero on success. A zero `ok` value exits the region at the
-/// faulting SMIR operation without committing its destination or writeback.
-#[repr(C)]
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
-pub struct Aarch32MemHelpers {
-    /// Opaque helper context pointer.
-    pub ctx: u64,
-    /// Address of `extern "C" fn(ctx, addr, size, signed) -> (value, ok)`.
-    pub load_fn: u64,
-    /// Address of `extern "C" fn(ctx, addr, value, size) -> ok`.
-    pub store_fn: u64,
-}
+pub use rax_smir::abi::aarch32::{Aarch32GuestRegs, Aarch32MemHelpers, Aarch32NativeExit};
 
 pub use super::cross::riscv_x86_64_abi::{
     RISCV_FP_RESULT_INVALID, RiscVAtomicCasStatus, RiscVAtomicOpCode, RiscVFpOpCode,
@@ -284,7 +228,7 @@ impl ExecMem {
         entry_offset: usize,
         regs: &mut Aarch32GuestRegs,
     ) -> Aarch32NativeExit {
-        self.run_aarch32_identity_configured(entry_offset, regs, None)
+        self.run_aarch32_configured(entry_offset, regs, None)
     }
 
     /// Execute an admitted AArch32 region with MMU memory-helper call-outs.
@@ -300,45 +244,8 @@ impl ExecMem {
         regs: &mut Aarch32GuestRegs,
         helpers: Aarch32MemHelpers,
     ) -> u64 {
-        self.run_aarch32_identity_configured(entry_offset, regs, Some(helpers))
+        self.run_aarch32_configured(entry_offset, regs, Some(helpers))
             .pc
-    }
-
-    #[cfg(target_arch = "aarch64")]
-    fn run_aarch32_identity_configured(
-        &self,
-        entry_offset: usize,
-        regs: &mut Aarch32GuestRegs,
-        helpers: Option<Aarch32MemHelpers>,
-    ) -> Aarch32NativeExit {
-        const NZCV: u32 = 0xf000_0000;
-        const CPSR_T: u32 = 1 << 5;
-
-        let mut state = Aarch64GuestRegs::default();
-        for (dst, src) in state.x[..16].iter_mut().zip(regs.r) {
-            *dst = u64::from(src);
-        }
-        state.nzcv = u64::from(regs.cpsr & NZCV);
-        if let Some(helpers) = helpers {
-            state.ctx = helpers.ctx;
-            state.load_fn = helpers.load_fn;
-            state.store_fn = helpers.store_fn;
-        }
-        self.run_aarch64_identity(entry_offset, &mut state);
-        for (dst, src) in regs.r.iter_mut().zip(state.x[..16].iter()) {
-            *dst = *src as u32;
-        }
-        regs.cpsr = (regs.cpsr & !NZCV) | (state.nzcv as u32 & NZCV);
-        if state.exit_flags & Aarch64GuestRegs::EXIT_AARCH32_T_VALID != 0 {
-            regs.cpsr &= !CPSR_T;
-            if state.exit_flags & Aarch64GuestRegs::EXIT_AARCH32_T != 0 {
-                regs.cpsr |= CPSR_T;
-            }
-        }
-        Aarch32NativeExit {
-            exited: state.exit_flags & Aarch64GuestRegs::EXIT_VALID != 0,
-            pc: state.pc,
-        }
     }
 
     /// Execute an admitted register-only AArch32 / Thumb region on an x86-64 host.
@@ -395,41 +302,20 @@ impl ExecMem {
         self.run_aarch32_configured(entry_offset, regs, Some(helpers))
     }
 
-    #[cfg(target_arch = "x86_64")]
+    #[cfg(any(target_arch = "aarch64", target_arch = "x86_64"))]
     fn run_aarch32_configured(
         &self,
         entry_offset: usize,
         regs: &mut Aarch32GuestRegs,
         helpers: Option<Aarch32MemHelpers>,
     ) -> Aarch32NativeExit {
-        const NZCV: u32 = 0xf000_0000;
-        const CPSR_T: u32 = 1 << 5;
+        regs.with_native_state(helpers, |state| {
+            #[cfg(target_arch = "aarch64")]
+            self.run_aarch64_identity(entry_offset, state);
 
-        let mut state = Aarch64GuestRegs::default();
-        for (dst, src) in state.x[..16].iter_mut().zip(regs.r) {
-            *dst = u64::from(src);
-        }
-        state.nzcv = u64::from(regs.cpsr & NZCV);
-        if let Some(helpers) = helpers {
-            state.ctx = helpers.ctx;
-            state.load_fn = helpers.load_fn;
-            state.store_fn = helpers.store_fn;
-        }
-        self.run_aarch64(entry_offset, &mut state);
-        for (dst, src) in regs.r.iter_mut().zip(state.x[..16].iter()) {
-            *dst = *src as u32;
-        }
-        regs.cpsr = (regs.cpsr & !NZCV) | (state.nzcv as u32 & NZCV);
-        if state.exit_flags & Aarch64GuestRegs::EXIT_AARCH32_T_VALID != 0 {
-            regs.cpsr &= !CPSR_T;
-            if state.exit_flags & Aarch64GuestRegs::EXIT_AARCH32_T != 0 {
-                regs.cpsr |= CPSR_T;
-            }
-        }
-        Aarch32NativeExit {
-            exited: state.exit_flags & Aarch64GuestRegs::EXIT_VALID != 0,
-            pc: state.pc,
-        }
+            #[cfg(target_arch = "x86_64")]
+            self.run_aarch64(entry_offset, state);
+        })
     }
 
     /// As [`Self::run_aarch64_identity`] but for a region that uses scalar FP /

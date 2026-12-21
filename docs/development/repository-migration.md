@@ -439,6 +439,7 @@ instruction bytes without executing them.
 
 | Former path under `src/smir/lower/runtime/` | Current path under `crates/smir/src/` |
 |---|---|
+| AArch32 register and exit conversion in `mod.rs` | `abi/aarch32.rs` |
 | `x86_guest_regs.rs` | `abi/x86_64/registers.rs` |
 | `x86_atomic_rmw.rs` | `abi/x86_64/atomic.rs` |
 | `code_cache.rs` | `runtime/cache.rs` |

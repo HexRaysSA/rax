@@ -180,6 +180,11 @@ defines the memory helper results. Both build without JIT support.
 With `jit`, the [code cache](../../crates/smir/src/runtime/cache.rs)
 uses the memory crate's page directory to detect modified code.
 
+The [AArch32 native adapter](../../crates/smir/src/abi/aarch32.rs) transfers
+R0-R15 and NZCV through the common Arm register layout. Both hosts use the
+same exit flags to distinguish a branch to zero from an ordinary return
+and to update CPSR.T on interworking branches.
+
 The [AArch64 host lowerer](../../crates/smir/src/lower/aarch64/) takes guest
 register and callback offsets from `rax_smir::abi::aarch64::Aarch64GuestRegs`.
 The ABI tests compare the offsets with the field layout. The lowerer accepts
