@@ -455,5 +455,4 @@ impl PhysicalMemorySnapshot {
 }
 
 #[cfg(test)]
-#[path = "physical_cache_tests.rs"]
 mod cache_tests;

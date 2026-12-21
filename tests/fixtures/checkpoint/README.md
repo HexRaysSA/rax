@@ -1,5 +1,8 @@
 # Original version-8 checkpoint fixture
 
+The current reader lives in [the snapshot module](../../../src/vm/snapshot/mod.rs).
+The source paths and hashes below identify the original producer.
+
 `original-v8.rxc` was produced by the original untagged version-8 implementation,
 including its mandatory AArch64 keyed-state layout, before PCI configuration
 persistence and tagged sections were introduced.

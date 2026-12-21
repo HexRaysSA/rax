@@ -92,7 +92,7 @@ def main():
     out = a.work_dir.resolve()
     out.mkdir(parents=True, exist_ok=True)
     names = [
-        'src/vm/snapshot.rs',
+        'src/vm/snapshot/mod.rs',
         'crates/contracts/src/backend_context.rs',
         'crates/state/src/x86_64/emulator.rs',
         'src/vm/snapshot/clock.rs',
@@ -100,7 +100,7 @@ def main():
         'src/vm/snapshot/codec.rs',
         'crates/core/src/timing/context.rs',
         'crates/core/src/timing/retired.rs',
-        'src/vm/runtime.rs',
+        'src/vm/runtime/mod.rs',
         'crates/config/src/checkpoint.rs',
         'crates/config/src/kinds.rs',
         'crates/config/src/storage.rs',

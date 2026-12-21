@@ -490,5 +490,4 @@ impl PciDevices {
 }
 
 #[cfg(test)]
-#[path = "pci_state_checkpoint_tests.rs"]
 mod checkpoint_commit_tests;

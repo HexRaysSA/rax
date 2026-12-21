@@ -192,11 +192,8 @@ fn destruction_cancels_an_outstanding_continue_without_a_guest_entry() {
     disconnected(&mut stream);
 }
 
-#[path = "gdb_restore_tests.rs"]
 mod restore;
 
-#[path = "gdb_transport_tests.rs"]
 mod transport;
 
-#[path = "gdb_restore_admission_tests.rs"]
 mod restore_admission;

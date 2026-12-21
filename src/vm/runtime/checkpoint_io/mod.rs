@@ -119,5 +119,4 @@ impl Vmm {
 }
 
 #[cfg(all(test, feature = "kvm", target_os = "linux", target_arch = "x86_64"))]
-#[path = "checkpoint_io_tests.rs"]
 mod tests;

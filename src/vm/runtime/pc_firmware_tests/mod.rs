@@ -5,7 +5,6 @@ use std::path::PathBuf;
 use std::sync::atomic::{AtomicU64, Ordering};
 use vm_memory::GuestAddress;
 
-#[path = "pc_firmware_program.rs"]
 mod guest;
 
 static NEXT: AtomicU64 = AtomicU64::new(0);

@@ -14,27 +14,16 @@ const CODE: u64 = 0x4008_0000;
     feature = "smir-jit",
     any(target_arch = "aarch64", target_arch = "x86_64")
 ))]
-#[path = "aarch64_bounded_native_tests.rs"]
 mod bounded_native;
-#[path = "aarch64_counter_clock_tests.rs"]
 mod counter_clock;
-#[path = "aarch64_event_tests.rs"]
 mod events;
-#[path = "aarch64_fpexc32_tests.rs"]
 mod fpexc32;
-#[path = "aarch64_gic_discovery_tests.rs"]
 mod gic_discovery;
-#[path = "aarch64_gic_forwarding_tests.rs"]
 mod gic_forwarding;
-#[path = "aarch64_gic_interface_tests.rs"]
 mod gic_interface;
-#[path = "aarch64_gic_source_tests.rs"]
 mod gic_sources;
-#[path = "aarch64_psci_start_admission_tests.rs"]
 mod psci_start_admission;
-#[path = "aarch64_timer_output_tests.rs"]
 mod timer_outputs;
-#[path = "aarch64_undefined_tests.rs"]
 mod undefined;
 
 struct Fixture {
@@ -1285,5 +1274,4 @@ fn aarch32_cpu_on_keeps_data_endianness_through_pending_checkpoint() {
     }
 }
 
-#[path = "aarch64_sve_tests.rs"]
 mod sve_profile;

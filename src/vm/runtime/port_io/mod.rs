@@ -182,7 +182,6 @@ fn managed_pit_port(backend: BackendKind, port: u16) -> bool {
 }
 
 #[cfg(test)]
-#[path = "port_io_tests.rs"]
 mod tests;
 
 /// Return true only for the actual ACPI S5 output. Both normal dispatch and

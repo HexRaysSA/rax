@@ -14,9 +14,7 @@ const SVC: u32 = 0x13;
 const UNDEFINED: u32 = 0x1b;
 const FRAME: u64 = CODE + 0x100;
 
-#[path = "a32_guest_hyp_tests.rs"]
 mod guest_hyp;
-#[path = "a32_wait_event_tests.rs"]
 mod wait_event;
 
 fn registers(vm: &Vmm) -> Aarch32Registers {

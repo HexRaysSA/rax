@@ -6,11 +6,8 @@ use crate::vm::snapshot::{HVF_AARCH64_CONTEXT, SnapshotBundle};
 use std::sync::atomic::{AtomicU64, Ordering};
 use vm_memory::{Bytes, GuestAddress, GuestMemory};
 
-#[path = "native_parallel_round_tests.rs"]
 mod parallel_round;
-#[path = "native_timer_checkpoint_tests.rs"]
 mod timer;
-#[path = "native_checkpoint_uart_tests.rs"]
 mod uart;
 
 static NEXT: AtomicU64 = AtomicU64::new(0);
@@ -1444,14 +1441,10 @@ fn native_coordinator_yields_from_gic_handled_wfi_without_claiming_retirement() 
     assert!(start.elapsed() < std::time::Duration::from_secs(2));
 }
 
-#[path = "native_psci_tests.rs"]
 mod psci;
 
-#[path = "native_standalone_tests.rs"]
 mod standalone;
 
-#[path = "native_terminal_io_tests.rs"]
 mod terminal_io;
 
-#[path = "native_store_retirement_tests.rs"]
 mod store_retirement;

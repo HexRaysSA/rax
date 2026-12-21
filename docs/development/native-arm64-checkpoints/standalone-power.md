@@ -22,7 +22,7 @@ retained.
 `standalone-power-qualification.json` records the two signed physical-host
 baseline failures, corrected results, source hashes, signature verification and
 targeted regression/compiler gates. The host is Apple M4 Max, macOS 27.2.
-`src/vm/runtime/native_standalone_tests.rs` exercises one/two unconfigured CPUs,
+`src/vm/runtime/native_checkpoint_tests/standalone.rs` exercises one/two unconfigured CPUs,
 guest-driven SYSTEM_OFF, agreement of CPU/shared records at one stopped
 boundary, restoration into a fresh backend VM, blocked entry without register
 effects, explicit wake, and preservation of a restored pending CPU_OFF graph.

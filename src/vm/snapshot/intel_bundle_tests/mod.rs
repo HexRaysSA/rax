@@ -5,7 +5,6 @@ use crate::config::{ArchKind, BackendKind};
 use std::sync::atomic::{AtomicU64, Ordering};
 use vm_memory::{Bytes, GuestAddress, GuestMemoryMmap};
 
-#[path = "intel_bundle_tests/file_owners.rs"]
 mod file_owners;
 
 static NEXT: AtomicU64 = AtomicU64::new(0);

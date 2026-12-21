@@ -6,13 +6,9 @@ use std::path::PathBuf;
 use std::sync::atomic::{AtomicU64, Ordering};
 use vm_memory::{Bytes, GuestAddress};
 
-#[path = "a32_el2_profile_tests.rs"]
 mod el2_profile;
-#[path = "a32_fp_trap_tests.rs"]
 mod fp_traps;
-#[path = "a32_restricted_fp_tests.rs"]
 mod restricted_fp;
-#[path = "a32_v6t2_fp_tests.rs"]
 mod v6t2_fp;
 
 static NEXT: AtomicU64 = AtomicU64::new(0);
@@ -1392,5 +1388,4 @@ fn present_private_context_set_rejects_a_missing_software_x86_cpu() {
     assert_present_private_set_admits_no_missing_required_cpu(ArchKind::X86_64);
 }
 
-#[path = "backend_short_vector_tests.rs"]
 mod short_vectors;

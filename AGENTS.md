@@ -362,7 +362,7 @@ the exact guest frontier.
 | Hexagon semantics | `crates/isa/hexagon/src/semantics/`, `crates/isa/hexagon/model/src/`, `crates/isa/hexagon/src/cpu/` | `crates/smir/src/lift/hexagon/`, packet/HVX differential tests |
 | eBPF / Solana SBPF semantics | `crates/isa/ebpf/`, `crates/isa/ebpf/src/memory/` | `crates/smir/src/lift/ebpf/`, `tests/suites/smir/lift/ebpf.rs`, `tests/suites/differential/ebpf/main.rs` |
 | Backend contract | `crates/contracts/`, `src/backend/`, `src/vm/vcpu/` | state conversion, exits, snapshots, API consumers |
-| VM or boot flow | `src/vm/runtime.rs`, `src/machine/` | devices, fixtures, machine tests, README examples |
+| VM or boot flow | `src/vm/runtime/mod.rs`, `src/machine/` | devices, fixtures, machine tests, README examples |
 | Device | `crates/devices/src/` | machine maps/wiring, IRQ path, MMIO/PIO tests |
 | Linux user mode (`rax-user`) | `src/user/linux/` | `src/user/{mm,cpu}/`, `crates/user/core/src/image/`, `crates/isa/x86_64/src/user_mode.rs`, `tests/suites/user/linux/`, `tests/fixtures/user/linux/` |
 | Static analysis | `src/oracle/`, `src/bin/rax_isa_oracle.rs` | SMIR lifters, `tests/suites/api/isa_oracle.rs`, C API |

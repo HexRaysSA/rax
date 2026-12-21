@@ -1368,68 +1368,51 @@ impl Vmm {
 }
 
 #[cfg(test)]
-#[path = "runtime/storage_tests.rs"]
 mod storage_tests;
 
 #[cfg(test)]
-#[path = "runtime/checkpoint_tests.rs"]
 mod checkpoint_tests;
 
 #[cfg(test)]
-#[path = "runtime/backend_context_tests.rs"]
 mod backend_context_tests;
 
 #[cfg(test)]
-#[path = "runtime/cortex_m_context_tests.rs"]
 mod cortex_m_context_tests;
 
 #[cfg(test)]
-#[path = "runtime/hexagon_context_tests.rs"]
 mod hexagon_context_tests;
 
 #[cfg(test)]
-#[path = "runtime/gsc_bounded_tests.rs"]
 mod gsc_bounded_tests;
 
 #[cfg(test)]
-#[path = "runtime/gsc_context_tests.rs"]
 mod gsc_context_tests;
 
 #[cfg(test)]
-#[path = "runtime/riscv_context_tests.rs"]
 mod riscv_context_tests;
 
 #[cfg(test)]
-#[path = "runtime/x86_context_tests.rs"]
 mod x86_context_tests;
 
 #[cfg(test)]
-#[path = "runtime/bundle_tests.rs"]
 mod bundle_tests;
 
 #[cfg(test)]
-#[path = "runtime/resume_tests.rs"]
 mod resume_tests;
 
 #[cfg(test)]
-#[path = "runtime/cpu_set_tests.rs"]
 mod cpu_set_tests;
 
 #[cfg(test)]
-#[path = "runtime/lapic_tests.rs"]
 mod lapic_tests;
 
-#[path = "runtime/lapic.rs"]
 mod lapic;
 
-#[path = "runtime/pc_interrupts.rs"]
 mod pc_interrupts;
 
-#[path = "runtime/pc_firmware.rs"]
 mod pc_firmware;
 
 #[cfg(test)]
-#[path = "runtime/pc_firmware_tests.rs"]
 mod pc_firmware_tests;
 
 #[cfg(test)]
@@ -1441,24 +1424,19 @@ mod native_scheduling_tests;
 mod checkpoint_capture;
 mod coordinator;
 mod execution;
-#[path = "runtime/mmio.rs"]
 mod mmio;
 mod port_io;
 
 #[cfg(test)]
-#[path = "runtime/mmio_rmw_tests.rs"]
 mod mmio_rmw_tests;
 
 #[cfg(test)]
-#[path = "runtime/native_mmio_tests.rs"]
 mod native_mmio_tests;
 
 #[cfg(test)]
-#[path = "runtime/lapic_priority_tests.rs"]
 mod lapic_priority_tests;
 
 #[cfg(test)]
-#[path = "runtime/cpu_identity_tests.rs"]
 mod cpu_identity_tests;
 
 #[cfg(test)]
@@ -1474,7 +1452,6 @@ mod backend_transaction;
 mod checkpoint_restore;
 
 #[cfg(all(test, feature = "debug"))]
-#[path = "runtime/gdb_smp_tests.rs"]
 mod gdb_smp_tests;
 
 #[cfg(all(test, feature = "debug"))]
@@ -1505,38 +1482,30 @@ mod lapic_clock_tests;
 mod pc_owned_capture_tests;
 
 #[cfg(test)]
-#[path = "runtime/s5l_bounded_tests.rs"]
 mod s5l_bounded_tests;
 
 #[cfg(test)]
 mod s5l_context_tests;
 
 #[cfg(test)]
-#[path = "runtime/clock_tests.rs"]
 mod clock_tests;
 
-#[path = "runtime/clock.rs"]
 mod clock;
 
 #[cfg(test)]
-#[path = "runtime/rtc_clock_tests.rs"]
 mod rtc_clock_tests;
 
 #[cfg(test)]
-#[path = "runtime/riscv_startup_tests.rs"]
 mod riscv_startup_tests;
 
-#[path = "runtime/parallel.rs"]
 mod parallel;
 
-#[path = "runtime/riscv_startup.rs"]
 mod riscv_startup;
 
 #[cfg(test)]
 mod riscv_clint_tests;
 
 #[cfg(test)]
-#[path = "runtime/riscv_plic_tests.rs"]
 mod riscv_plic_tests;
 #[cfg(test)]
 mod riscv_supervisor_irq_tests;

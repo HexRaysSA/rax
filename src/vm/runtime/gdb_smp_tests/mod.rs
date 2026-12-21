@@ -263,7 +263,6 @@ fn rsp_description_chunks_respect_the_requested_byte_count() {
     assert_eq!(vm.packet("qXfer:features:read:target.xml:ffffffff,20"), "l");
 }
 
-#[path = "gdb_smp_client_tests.rs"]
 mod client;
 
 #[test]
@@ -308,5 +307,4 @@ fn rsp_stop_action_reports_its_selected_thread_without_retirement() {
     assert_eq!(vm.rax(2), 0x101);
 }
 
-#[path = "gdb_memory_tests.rs"]
 mod memory;

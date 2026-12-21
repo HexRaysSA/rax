@@ -499,8 +499,6 @@ fn actual_vmm_prepares_all_source_media_before_shared_uart_scope() {
     assert_eq!(captured.load(Ordering::Relaxed), 4);
 }
 
-#[path = "s5l_retired_clock_tests.rs"]
 mod retired_clock;
 
-#[path = "s5l_rtc_clock_tests.rs"]
 mod rtc_clock;

@@ -11,7 +11,6 @@ const MAX_RECORD: u64 = 16 * 1024 * 1024;
 const MAX_SECTION: u64 = 1024 * 1024 * 1024;
 
 #[cfg(test)]
-#[path = "cpu_coherence_tests.rs"]
 mod tests;
 fn invalid(message: impl std::fmt::Display) -> Error {
     Error::Emulator(format!("CPU checkpoint set: {message}"))

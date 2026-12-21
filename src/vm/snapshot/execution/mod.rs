@@ -26,13 +26,10 @@ const MAX_CONTROL: usize = 4096;
 const MAX_RISCV_CONTROL: usize = 16 * 1024;
 const MAX_REQUESTS: usize = 1_048_576;
 
-#[path = "execution_eoi.rs"]
 mod eoi;
 
-#[path = "execution_deadline.rs"]
 mod deadline;
 
-#[path = "execution_ipi.rs"]
 mod ipi;
 pub(crate) use ipi::PendingIpiDelivery;
 

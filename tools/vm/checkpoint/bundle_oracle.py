@@ -97,7 +97,7 @@ def main():
     root, out = args.repo.resolve(), args.work_dir.resolve()
     out.mkdir(parents=True, exist_ok=True)
     sources = [
-        'src/vm/snapshot.rs',
+        'src/vm/snapshot/mod.rs',
         'crates/contracts/src/backend_context.rs',
         'crates/state/src/x86_64/emulator.rs',
         'crates/checkpoint/src/resources/mod.rs',
@@ -112,7 +112,7 @@ def main():
         'crates/config/src/kinds.rs',
         'crates/config/src/storage.rs',
         'src/config/storage.rs',
-        'src/vm/runtime/pci_state.rs',
+        'src/vm/runtime/pci_state/mod.rs',
         'tests/suites/vm/checkpoint_pci.rs',
         'tools/vm/checkpoint/bundle_guest.rs',
         'tools/vm/checkpoint/bundle_oracle.py',

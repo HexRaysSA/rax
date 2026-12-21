@@ -86,10 +86,8 @@ pub const CHECKPOINT_EXT: &str = "rxc";
 /// `--snapshot-out` path is given.
 pub const DEFAULT_CHECKPOINT_FILE: &str = "checkpoint.rxc";
 
-#[path = "snapshot/codec.rs"]
 mod codec;
 mod config_v1;
-#[path = "snapshot/legacy.rs"]
 mod legacy;
 
 /// Stable base projection of PIC, PIT, UART and BSP local-controller models.
@@ -469,11 +467,9 @@ mod tests {
 }
 
 #[cfg(test)]
-#[path = "snapshot/pauth_tests.rs"]
 mod pauth_tests;
 
 #[cfg(test)]
-#[path = "snapshot/codec_tests.rs"]
 mod codec_tests;
 
 #[cfg(test)]

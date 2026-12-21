@@ -215,8 +215,8 @@ def main():
     root, out = args.repo.resolve(), args.work_dir.resolve()
     out.mkdir(parents=True, exist_ok=True)
     sources = [
-        'src/vm/runtime.rs',
-        'src/vm/runtime/pci_state.rs',
+        'src/vm/runtime/mod.rs',
+        'src/vm/runtime/pci_state/mod.rs',
         'crates/devices/core/src/bus/mod.rs',
         'crates/devices/core/src/pci/mod.rs',
         'crates/devices/core/src/pci/checkpoint.rs',

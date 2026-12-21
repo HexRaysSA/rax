@@ -76,7 +76,7 @@ contract remains unchanged.
 | Direct x86 attempts and retirement-aware fault delivery | `crates/isa/x86_64/src/cpu/stepping.rs` |
 | Local APIC registers and outgoing FIFO | `crates/devices/pc/src/lapic/mod.rs` |
 | Local APIC timer-age capture/restore | `crates/devices/pc/src/lapic/checkpoint.rs` |
-| Required execution checkpoint payload | `src/vm/snapshot/execution.rs` |
+| Required execution checkpoint payload | `src/vm/snapshot/execution/mod.rs` |
 
 Controller locks are released before interrupt or INIT/SIPI CPU callbacks.
 Snapshot restoration still requires the remaining full checkpoint transaction

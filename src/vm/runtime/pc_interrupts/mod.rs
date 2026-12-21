@@ -4,11 +4,9 @@
 use super::*;
 use crate::devices::rtc::RTC_IRQ;
 
-#[path = "pc_interrupts/routing.rs"]
 mod routing;
 
 #[cfg(test)]
-#[path = "pc_interrupts/tests.rs"]
 mod tests;
 
 impl Vmm {

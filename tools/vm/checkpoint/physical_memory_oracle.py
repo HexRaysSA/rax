@@ -113,10 +113,10 @@ def main():
     root, out = args.repo.resolve(), args.work_dir.resolve()
     out.mkdir(parents=True, exist_ok=True)
     sources = [
-        'src/vm/snapshot.rs',
+        'src/vm/snapshot/mod.rs',
         'crates/contracts/src/backend_context.rs',
         'crates/state/src/x86_64/emulator.rs',
-        'src/vm/snapshot/physical_memory.rs',
+        'src/vm/snapshot/physical_memory/mod.rs',
         'src/vm/snapshot/bundle.rs',
         'crates/checkpoint/src/stream.rs',
         'src/vm/snapshot/pci.rs',

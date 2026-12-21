@@ -10,10 +10,14 @@ fn native_guest_cpu_on_starts_secondaries_and_continues_after_real_file_restore(
         let mut vm = Vmm::new_resume(fixture.config(count)).unwrap();
         let code: &[u8] = match count {
             2 => {
-                include_bytes!("../../../docs/development/native-arm64-checkpoints/psci/boot-2.bin")
+                include_bytes!(
+                    "../../../../docs/development/native-arm64-checkpoints/psci/boot-2.bin"
+                )
             }
             4 => {
-                include_bytes!("../../../docs/development/native-arm64-checkpoints/psci/boot-4.bin")
+                include_bytes!(
+                    "../../../../docs/development/native-arm64-checkpoints/psci/boot-4.bin"
+                )
             }
             _ => unreachable!(),
         };
@@ -134,8 +138,12 @@ pub(super) fn boot_native_secondaries(vm: &mut Vmm) {
         return;
     }
     let code: &[u8] = match count {
-        2 => include_bytes!("../../../docs/development/native-arm64-checkpoints/psci/boot-2.bin"),
-        4 => include_bytes!("../../../docs/development/native-arm64-checkpoints/psci/boot-4.bin"),
+        2 => {
+            include_bytes!("../../../../docs/development/native-arm64-checkpoints/psci/boot-2.bin")
+        }
+        4 => {
+            include_bytes!("../../../../docs/development/native-arm64-checkpoints/psci/boot-4.bin")
+        }
         _ => panic!("unsupported native fixture count"),
     };
     vm.guest_mem
@@ -209,9 +217,9 @@ fn call(vm: &mut Vmm, function: u32, arguments: [u64; 3], smc: bool, big_endian:
 }
 fn load_boot(vm: &Vmm, count: u8) {
     let code: &[u8] = if count == 2 {
-        include_bytes!("../../../docs/development/native-arm64-checkpoints/psci/boot-2.bin")
+        include_bytes!("../../../../docs/development/native-arm64-checkpoints/psci/boot-2.bin")
     } else {
-        include_bytes!("../../../docs/development/native-arm64-checkpoints/psci/boot-4.bin")
+        include_bytes!("../../../../docs/development/native-arm64-checkpoints/psci/boot-4.bin")
     };
     vm.guest_mem
         .memory()

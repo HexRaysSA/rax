@@ -222,14 +222,14 @@ def main():
     root, out = a.repo.resolve(), a.work_dir.resolve()
     out.mkdir(parents=True, exist_ok=True)
     sources = [
-        'src/vm/snapshot.rs',
+        'src/vm/snapshot/mod.rs',
         'crates/contracts/src/backend_context.rs',
         'crates/state/src/x86_64/emulator.rs',
         'crates/state/src/snapshot.rs',
-        'src/vm/snapshot/cpus.rs',
+        'src/vm/snapshot/cpus/mod.rs',
         'src/vm/snapshot/bundle.rs',
         'src/vm/snapshot/codec.rs',
-        'src/vm/runtime.rs',
+        'src/vm/runtime/mod.rs',
         'tests/suites/vm/checkpoint_cpus.rs',
         'tools/vm/checkpoint/cpus_guest.rs',
         'tools/vm/checkpoint/cpus_oracle.py',

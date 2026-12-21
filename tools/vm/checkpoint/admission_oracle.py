@@ -99,10 +99,10 @@ def main():
     sources = [
         'crates/memory/src/layout.rs',
         'src/vm/memory.rs',
-        'src/vm/runtime.rs',
+        'src/vm/runtime/mod.rs',
         'crates/contracts/src/vcpu.rs',
         'crates/contracts/src/vm.rs',
-        'src/vm/snapshot.rs',
+        'src/vm/snapshot/mod.rs',
         'crates/contracts/src/backend_context.rs',
         'crates/state/src/x86_64/emulator.rs',
         'src/vm/snapshot/bundle.rs',

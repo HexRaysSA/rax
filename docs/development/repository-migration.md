@@ -323,6 +323,22 @@ Run `cargo test -p rax-isa-x86_64` for direct execution and add
 `--features smir-jit,debug` for JIT and debugger coverage. The public
 `rax::isa::x86_64::instruction_metadata` path remains available.
 
+## VM execution and snapshots
+
+The public modules and Rust test filters are unchanged. Paths below are
+relative to `src/vm/`. Each directory now follows its Rust module name.
+
+| Former path | Current path |
+|---|---|
+| `runtime.rs`, `snapshot.rs` | `runtime/mod.rs`, `snapshot/mod.rs` |
+| `runtime/checkpoint_io*.rs` | `runtime/checkpoint_io/` with device and timer cases in `tests/` |
+| `runtime/{pc_interrupts,pci_state,port_io}.rs` | Each module's own directory, including its tests |
+| `runtime/aarch64_*.rs` | `runtime/aarch64_cluster_tests/` |
+| `runtime/a32_*.rs` | `runtime/backend_context_tests/` |
+| Native checkpoint, debugger, PC firmware and S5L context tests | `runtime/{native_checkpoint_tests,gdb_lifecycle_tests,gdb_smp_tests,pc_firmware_tests,s5l_context_tests}/` |
+| `snapshot/execution*.rs` | `snapshot/execution/` with deadline, EOI and IPI records |
+| CPU coherence, Intel file owner and physical cache tests | `snapshot/{cpus,intel_bundle_tests,physical_memory}/` |
+
 ## Guest machines
 
 The following paths are relative to `src/machine/`. The family modules
