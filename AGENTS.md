@@ -258,9 +258,9 @@ and callers before changing an interface.
 | `crates/isa/arm/model/src/` | Arm profiles, memory contracts, decoding, AArch32 arithmetic and coprocessor state, PSTATE and pointer authentication planning |
 | `crates/isa/arm/src/` | Cortex-M CPU execution, exception handling and interrupt controllers, AArch32 and Thumb CPU, MMUs, coprocessors, VFP and NEON execution |
 | `crates/isa/arm/src/simd/` | Shared BF16 and cryptographic instruction helpers |
-| `src/isa/arm/aarch64/cpu/math/fp/` | AArch64 floating-point arithmetic, conversions, status and traps |
-| `crates/isa/arm/src/aarch64/` | Stage-1 MMU, exception routing, vector offsets and system control bits |
-| `src/isa/arm/` | AArch64 execution, AArch32 and Cortex-M compatibility exports and integration tests |
+| `crates/isa/arm/src/aarch64/cpu/math/fp/` | AArch64 floating-point arithmetic, conversions, status and traps |
+| `crates/isa/arm/src/aarch64/` | CPU, native execution, stage-1 MMU, exception routing, vector offsets and system control bits |
+| `src/isa/arm/` | Arm compatibility exports and integration tests |
 | `crates/isa/riscv/model/src/` | RISC-V decoding, memory, scalar and vector operations, crypto and CSR definitions |
 | `crates/isa/riscv/src/cpu/` | RISC-V hart state, execution, translation and JIT integration |
 | `crates/isa/hexagon/model/src/` | Hexagon packet decode, generated opcodes, shared scalar/HVX operations, Monitor and HVM state |
@@ -346,7 +346,7 @@ the exact guest frontier.
 | New SMIR operation | `crates/smir/src/ir/ops/kind.rs` | all `OpKind` matches, interpreter ops, optimizer, lowerers |
 | x86-64 host lowering | `src/smir/lower/x86_64/`, `src/smir/lower/x86_64/ops/` | `crates/smir/src/lower/x86_64/`, state, memory, JIT/runtime gate tests |
 | AArch64 host lowering | `crates/smir/src/lower/aarch64/`, including `encoding/`, `integer/` and `fusion/` | `src/smir/lower/runtime/{admission,trampolines}/`, host-specific tests |
-| AArch64 guest semantics | `crates/isa/arm/model/src/decoder/aarch64/`, `src/isa/arm/aarch64/cpu/` | `crates/smir/src/lift/arm/aarch64/`, ARM and differential tests |
+| AArch64 guest semantics | `crates/isa/arm/model/src/decoder/aarch64/`, `crates/isa/arm/src/aarch64/cpu/` | `crates/smir/src/lift/arm/aarch64/`, ARM and differential tests |
 | AArch32/Thumb semantics | `crates/isa/arm/src/aarch32/`, `crates/isa/arm/model/src/decoder/{aarch32/,thumb.rs}` | `crates/smir/src/lift/arm/{aarch32,thumb}/`, ARM differential tests |
 | RISC-V semantics | `crates/isa/riscv/model/src/`, `crates/isa/riscv/src/cpu/` | `crates/smir/src/lift/riscv/`, lift/differential/JIT tests |
 | Hexagon semantics | `crates/isa/hexagon/src/semantics/`, `crates/isa/hexagon/model/src/`, `crates/isa/hexagon/src/cpu/` | `crates/smir/src/lift/hexagon/`, packet/HVX differential tests |
@@ -692,7 +692,7 @@ Representative current trees:
 - `crates/smir/interpreter/src/interpret/ops/`
 - `src/smir/lower/x86_64/ops/`
 - `crates/smir/src/lower/aarch64/`
-- `src/isa/arm/aarch64/cpu/{simd,sve,math}/`
+- `crates/isa/arm/src/aarch64/cpu/{simd,sve,math}/`
 - `src/isa/x86_64/execute/`
 
 ### 9.2 Size thresholds

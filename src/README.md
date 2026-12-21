@@ -36,8 +36,8 @@ AArch32 arithmetic, Jazelle and XScale state, exception returns and pointer auth
 with SMIR. [Cortex-M](../crates/isa/arm/src/cortex_m/) and
 [AArch32 and Thumb execution](../crates/isa/arm/src/aarch32/) live in
 `rax-isa-arm` alongside [shared SIMD operations](../crates/isa/arm/src/simd/).
-The [AArch64 MMU and exception helpers](../crates/isa/arm/src/aarch64/) also live in the Arm crate.
-The [AArch64 CPU](isa/arm/aarch64/cpu/) and [AArch32 vCPU adapter](backend/emulator/aarch32.rs) remain here.
+The [AArch64 CPU](../crates/isa/arm/src/aarch64/cpu/) shares that crate with
+its MMU and exception helpers. [Board adapters](backend/emulator/) remain here.
 
 For eBPF and SBPF, start with the [instruction model](../crates/isa/ebpf/model/src/lib.rs)
 or [direct CPU](../crates/isa/ebpf/src/cpu.rs). The local `isa/ebpf/` module

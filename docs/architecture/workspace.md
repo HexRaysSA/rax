@@ -88,13 +88,15 @@ feature for argument parsing. The model alone builds without Clap.
 
 [Arm execution](../../crates/isa/arm/src/lib.rs) separates the Cortex-M
 processor and exception controller from [AArch32 and Thumb execution](../../crates/isa/arm/src/aarch32/).
-The [AArch64 modules](../../crates/isa/arm/src/aarch64/) handle stage-1 translation and exception routing.
+The [AArch64 modules](../../crates/isa/arm/src/aarch64/) own execution, stage-1 translation and exception routing.
 Both A-profiles use [shared SIMD helpers](../../crates/isa/arm/src/simd/)
 for BF16 conversion, dot products and cryptographic instructions.
 The VFP operations use the SMIR rounding modes and shared interpreter
 arithmetic directly. The Arm model remains independent of both crates.
-The root package supplies the board adapters and the AArch64 execution
-loop. Both use the same register types as the Arm crate.
+The root package supplies the board adapters. The Arm crate uses the GICv3
+interface directly and enables native execution with `smir-jit`.
+Root tests enable `rax-isa-arm/test-instrumentation` to prepare counter and
+identity fixtures and observe cache lifetimes without exposing cached code.
 
 The [eBPF model](../../crates/isa/ebpf/model/src/lib.rs) supplies instruction
 decoding, disassembly, verifier rules, faults, platform bindings and call

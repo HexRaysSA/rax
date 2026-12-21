@@ -172,12 +172,12 @@ fn memory_exit_retires_the_prefix_once_and_retries_the_faulting_instruction() {
 fn discard_native_code_releases_reusable_translations_before_child_execution() {
     // ADD X0,X0,#1; B CODE. Keep only a weak observer of the compiled region.
     let mut cpu = a64(&[0x9100_0400, 0x17ff_ffff]);
-    let region = cpu.core_mut().jit_compile_multi_block().unwrap();
-    let observed = std::sync::Arc::downgrade(&region);
-    drop(region);
-    assert!(observed.upgrade().is_some());
+    let region_is_live = cpu.core_mut().observe_test_region().unwrap();
+    assert!(region_is_live());
+
     cpu.discard_native_code();
-    assert!(observed.upgrade().is_none());
+    assert!(!region_is_live());
+
     assert_eq!(cpu.run_retired(800), (A64Exit::Yield, 800));
     assert_eq!(cpu.core().get_x(0), 400);
     assert!(cpu.core().bounded_native_runs() > 0);

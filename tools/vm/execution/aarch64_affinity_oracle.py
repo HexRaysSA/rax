@@ -54,9 +54,9 @@ def main():
     out = a.work_dir.resolve()
     out.mkdir(parents=True, exist_ok=True)
     names = [
-        'src/isa/arm/aarch64/cpu/mod.rs',
-        'src/isa/arm/aarch64/cpu/identity.rs',
-        'src/isa/arm/aarch64/cpu/state.rs',
+        'crates/isa/arm/src/aarch64/cpu/mod.rs',
+        'crates/isa/arm/src/aarch64/cpu/identity.rs',
+        'crates/isa/arm/src/aarch64/cpu/state.rs',
         'src/backend/emulator/aarch64.rs',
         'src/backend/hvf/arm64.rs',
         'tests/suites/backend/aarch64_affinity.rs',

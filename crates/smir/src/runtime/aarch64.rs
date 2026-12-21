@@ -10,6 +10,22 @@ type Entry = unsafe extern "sysv64" fn(*mut Aarch64GuestRegs);
 type Entry = unsafe extern "C" fn(*mut Aarch64GuestRegs);
 
 impl ExecutableMemory {
+    /// Execute code lowered for the extended AArch64 native slice ABI.
+    ///
+    /// # Safety
+    /// `entry_offset` must identify a slice entry in this mapping. Its
+    /// guard and memory callback pointers must stay valid for the call.
+    #[cfg(all(target_os = "linux", target_arch = "x86_64"))]
+    pub unsafe fn run_aarch64_slice(
+        &self,
+        entry_offset: usize,
+        context: &mut crate::lower::cross::arm::aarch64::x86_64::Aarch64NativeSlice,
+    ) {
+        let entry: unsafe extern "sysv64" fn(*mut _) =
+            unsafe { core::mem::transmute(self.as_ptr().add(entry_offset)) };
+        unsafe { entry(context) };
+    }
+
     /// Enter a state-backed AArch64 block through the host calling convention.
     ///
     /// # Safety

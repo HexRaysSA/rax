@@ -14,7 +14,7 @@ from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[3]
 SOURCE = ROOT / "docs/architecture/arm/opcodesDB/db/aarch64/fpsimd/encodings.pl"
-TABLE = ROOT / "src/isa/arm/aarch64/cpu/fp_profile/optional_encodings.rs"
+TABLE = ROOT / "crates/isa/arm/src/aarch64/cpu/fp_profile/optional_encodings.rs"
 CORPUS = ROOT / "docs/development/a64-optional-fp-profile/encodings.json"
 SOURCE_SHA256 = "ef2487bbb53af2681982b1a69e63524aa4147857385783dab1d9e91a975c438c"
 PREFIXES = {

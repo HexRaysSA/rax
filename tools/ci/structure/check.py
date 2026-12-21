@@ -10,8 +10,8 @@ from inventory import BYTE_LIMIT, LINE_LIMIT, output, source_inventory
 # Generated tables have generator-owned sizes. Keep path and naming checks active.
 GENERATED = {
     "crates/isa/hexagon/model/src/generated/opcodes.rs",
-    "src/isa/arm/aarch64/cpu/fp_profile/allocation_encodings.rs",
-    "src/isa/arm/aarch64/cpu/sve/profile_encodings.rs",
+    "crates/isa/arm/src/aarch64/cpu/fp_profile/allocation_encodings.rs",
+    "crates/isa/arm/src/aarch64/cpu/sve/profile_encodings.rs",
     "crates/user/darwin/src/abi/tables.rs",
     "crates/user/linux/src/abi/syscalls.rs",
 }

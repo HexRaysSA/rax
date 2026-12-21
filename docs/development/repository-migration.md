@@ -136,6 +136,10 @@ The Cortex-M CPU moved from `src/isa/arm/cortex_m/` to
 AArch64 `exceptions.rs`, `mmu.rs` and the control bits and vector offsets in
 `mod.rs` moved from `src/isa/arm/aarch64/` to `crates/isa/arm/src/aarch64/`.
 The original module re-exports these definitions alongside the CPU and GIC.
+The same move covers `cpu/` and `smir_memory.rs`. Linux EL0 register emulation
+tests remain in `src/isa/arm/aarch64/el0_id.rs`. Architectural fault tests
+run in the Arm crate, including native admission with
+`cargo test --locked -p rax-isa-arm --features smir-jit`.
 
 The AArch32 CPU, CP15, MMUs, Jazelle, XScale and instruction handlers
 moved from `src/isa/arm/aarch32/` to `crates/isa/arm/src/aarch32/`.
@@ -151,7 +155,7 @@ The original Rust module re-exports the complete VFP interface.
 Run `cargo test --locked -p rax-isa-arm` for the standalone CPU tests.
 
 The following paths were relative to `src/isa/arm/aarch64/cpu/math/`.
-Relative destinations remain under that directory.
+Their destinations are relative to `crates/isa/arm/src/aarch64/cpu/math/`.
 
 | Old path | New path |
 |---|---|

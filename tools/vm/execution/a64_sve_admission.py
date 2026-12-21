@@ -208,7 +208,7 @@ def main():
         from a64_sve_model import parse
 
         generated = outputs(rows, parse(rows, args.parser, args.ast))
-        paths = (ROOT / 'src/isa/arm/aarch64/cpu/sve/profile_encodings.rs',
+        paths = (ROOT / 'crates/isa/arm/src/aarch64/cpu/sve/profile_encodings.rs',
                  ROOT / 'docs/development/a64-sve-profile/encodings.json',
                  ROOT / 'docs/development/a64-sve-profile/admission-proof.json')
         for path, expected in zip(paths, generated):

@@ -6,7 +6,7 @@ The [Arm state modules](../../../crates/state/src/arm/) hold register files,
 system register encodings and shared feature identification. The
 [AArch64 snapshot](../../../crates/state/src/arm/aarch64/mod.rs) includes
 pointer authentication configuration and the register bank that stores the
-keys. The [CPU](../../../src/isa/arm/aarch64/cpu/) applies execution controls.
+keys. The [CPU](../../../crates/isa/arm/src/aarch64/cpu/) applies execution controls.
 
 The AArch64 CPU uses the [stage-1 MMU](../../../crates/isa/arm/src/aarch64/mmu.rs)
 for address translation and [exception helpers](../../../crates/isa/arm/src/aarch64/exceptions.rs)
@@ -20,7 +20,7 @@ vCPU scheduling and interrupt delivery.
 The [shared SIMD helpers](../../../crates/isa/arm/src/simd/) implement BF16
 conversion, BF16 dot products and cryptographic instructions for AArch32 and
 AArch64. AArch64 floating-point operations and trap status are grouped by
-operation under [math/fp](../../../src/isa/arm/aarch64/cpu/math/fp/).
+operation under [math/fp](../../../crates/isa/arm/src/aarch64/cpu/math/fp/).
 
 RAX supports the following Arm execution profiles.
 

@@ -53,7 +53,7 @@ The following Arm-authored system-register reference was retrieved on
 `26/03/2024 09:49; 67c0ae5282a7629ba0ea0ba7267b43cd4f7939f6`, independent
 of the instruction references above. It supports the CPACR_EL1.FPEN cache and
 precise-trap regression tests in
-`src/isa/arm/aarch64/cpu/tests/jit_permissions.rs`.
+`crates/isa/arm/src/aarch64/cpu/tests/jit_permissions.rs`.
 
 | File | Mirror source | SHA-256 |
 |---|---|---|

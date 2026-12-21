@@ -8,10 +8,21 @@ license = "MIT"
 publish = false
 include = ["/src/**/*.rs", "/Cargo.toml"]
 
+[features]
+test-instrumentation = []
+smir-jit = ["rax-smir/jit", "rax-smir-interpreter/jit"]
+
 [dependencies]
+rax-contracts.workspace = true
 rax-core.workspace = true
+rax-devices-arm.workspace = true
+rax-memory.workspace = true
 rax-model-arm.workspace = true
 rax-smir.workspace = true
 rax-smir-interpreter.workspace = true
 rax-state.workspace = true
 serde.workspace = true
+tracing.workspace = true
+
+[dev-dependencies]
+serde_json.workspace = true

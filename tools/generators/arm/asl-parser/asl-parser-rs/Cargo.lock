@@ -1436,12 +1436,16 @@ dependencies = [
 name = "rax-isa-arm"
 version = "0.1.0"
 dependencies = [
+ "rax-contracts",
  "rax-core",
+ "rax-devices-arm",
+ "rax-memory",
  "rax-model-arm",
  "rax-smir",
  "rax-smir-interpreter",
  "rax-state",
  "serde",
+ "tracing",
 ]
 
 [[package]]

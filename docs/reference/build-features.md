@@ -32,7 +32,7 @@ debug = ["rax-contracts/debug", "rax-isa-hexagon/debug", "rax-memory/debug"]
 profiling = []
 x86_64-suite = []
 x86-suite = ["x86_64-suite"]
-smir-jit = ["rax-isa-hexagon/smir-jit", "rax-isa-riscv/smir-jit", "rax-smir/jit", "rax-smir-interpreter/jit"]
+smir-jit = ["rax-isa-arm/smir-jit", "rax-isa-hexagon/smir-jit", "rax-isa-riscv/smir-jit", "rax-smir/jit", "rax-smir-interpreter/jit"]
 ```
 
 `autotests = false` means Cargo integration targets are the explicit `[[test]]` entries in `Cargo.toml`. Adding a `.rs` file under `tests/` does not automatically make it a standalone target.
@@ -78,7 +78,9 @@ Use on a supported Unix x86-64 or AArch64 host. JIT admission remains guest-, op
 The AArch64 emitter in `rax-smir` builds independently of executable memory.
 The root package uses `rax-smir/test-instrumentation` in its development
 dependencies to test lowering with individual host features enabled or disabled.
-This internal feature does not select a guest or enable the JIT.
+Root tests also enable `rax-isa-arm/test-instrumentation` to seed counters and
+processor identity and observe cached code lifetime. Neither test feature
+selects a guest or enables the JIT.
 
 ### Linux KVM without native JIT
 

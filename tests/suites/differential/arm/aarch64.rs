@@ -1,6 +1,6 @@
 //! AArch64 differential test harness: rax interpreter vs. an EL0 hardware oracle.
 //!
-//! The rax software interpreter (`src/isa/arm/aarch64/cpu.rs`) is checked against a
+//! The `rax-isa-arm` AArch64 interpreter is checked against a
 //! hardware-semantics reference produced by running each instruction through
 //! `tools/differential/isa/arm/oracle.c`. On aarch64 hosts this test builds that harness
 //! natively and executes it directly in EL0, using signal frames as the
@@ -74930,7 +74930,7 @@ fn diff_simd_three_same_fp_special_fpsr() {
 #[test]
 fn diff_fp_scalar_fpsr_fma_exact_zero() {
     // Targets the f64 exact-cancellation branch the commit added to
-    // fp64_fma_exact (src/isa/arm/aarch64/cpu.rs): when an FMA's addend exactly
+    // fp64_fma_exact (math/fp/classification.rs): when an FMA's addend exactly
     // cancels op1*op2 so the result is +0.0, signed_mant_exp(result) was None,
     // so the pre-fix path `return false` and fp_status_fma reported a spurious
     // FPSR_IXC. The new `if fp64_is_zero(result)` branch recognises the exact

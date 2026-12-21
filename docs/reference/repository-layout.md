@@ -20,7 +20,7 @@ The repository is organized by responsibility, but it also contains generated in
 | `crates/core/` | engine errors, wire codec, synchronization, host time and guest clocks |
 | `crates/state/` | guest register files, CPU snapshots and software emulator state |
 | `crates/isa/arm/` | Cortex-M, AArch32 and Thumb execution, including VFP and NEON |
-| `crates/isa/arm/src/aarch64/` | AArch64 stage-1 MMU and exception routing |
+| `crates/isa/arm/src/aarch64/` | AArch64 CPU, stage-1 MMU, exception routing and native execution |
 | `crates/isa/arm/src/simd/` | BF16 and cryptographic operations shared by AArch32 and AArch64 |
 | `crates/isa/arm/model/` | Arm profiles, A64, A32 and Thumb decoding, Jazelle and XScale state and common memory interfaces |
 | `crates/isa/ebpf/` | direct eBPF/SBPF execution, SMIR memory adapters and the shared instruction model under `model/` |
