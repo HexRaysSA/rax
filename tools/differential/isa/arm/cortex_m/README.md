@@ -3,8 +3,8 @@
 `qemu_oracle.py` runs the Thumb corpus of `corpus.py` on QEMU's Cortex-M4
 (`qemu-system-arm -M mps2-an386`) and records each case's post-state in
 `tests/generated/cortex_m/thumb_oracle.json`, which
-`src/backend/emulator/cortex_m_oracle_tests.rs` replays on the RAX Cortex-M
-vCPU (`cargo test --lib -- backend::emulator::cortex_m`).
+`crates/backend/emulator/src/arm/cortex_m/oracle_tests.rs` replays on the RAX Cortex-M
+vCPU (`cargo test -p rax-backend-emulator --lib arm::cortex_m`).
 
 Each corpus entry runs from three register/flag states. A case loads R0-R12,
 LR, APSR, SP, and 256-byte data and stack windows from known values, executes

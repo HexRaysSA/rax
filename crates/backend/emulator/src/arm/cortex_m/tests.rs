@@ -8,8 +8,8 @@ use std::sync::Arc;
 use vm_memory::{Bytes, GuestAddress, GuestMemoryMmap};
 
 use super::*;
-use crate::isa::arm::cortex_m::scb::{ccr, cfsr, hfsr, shcsr};
-use crate::vm::vcpu::{CortexMRegisters, CortexMSystemRegisters};
+use rax_isa_arm::cortex_m::scb::{ccr, cfsr, hfsr, shcsr};
+use rax_state::snapshot::{CortexMRegisters, CortexMSystemRegisters};
 
 const CODE: u64 = 0x1000;
 const DATA: u64 = 0x2000;

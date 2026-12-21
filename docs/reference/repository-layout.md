@@ -50,6 +50,7 @@ The canonical source responsibility map is maintained in [`src/README.md`](../..
 |---|---|
 | `src/isa/` | guest instruction decoding and architectural semantics |
 | `src/machine/` | platform selection, loaders, boot state, address maps, and device wiring |
+| `crates/backend/emulator/` | Cortex-M and eBPF/SBPF software vCPU adapters |
 | `src/backend/` | execution mechanisms and their `VCpu` adapters |
 | `crates/devices/src/` | device models, interrupt controllers and I/O buses |
 | `crates/devices/arm/src/` | Arm GICv3 and its checkpoint format |

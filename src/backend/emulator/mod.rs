@@ -7,13 +7,15 @@ pub mod aarch32;
 pub mod aarch64;
 pub mod armv6;
 mod checkpoint_machine;
-pub mod cortex_m;
 pub mod ebpf;
 pub mod gsc;
 pub mod hexagon;
 pub mod riscv;
 pub mod s5l8900;
 pub mod x86_64;
+
+pub use rax_backend_emulator::arm::cortex_m;
+
 use checkpoint_machine::MachineFamily;
 
 use std::any::Any;

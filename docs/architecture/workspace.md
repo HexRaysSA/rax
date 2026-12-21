@@ -90,6 +90,12 @@ PSTATE validation and pointer authentication effects. CPU execution
 and SMIR both use these definitions. The root enables the model's `cli`
 feature for argument parsing. The model alone builds without Clap.
 
+[`rax-backend-emulator`](../../crates/backend/emulator/src/lib.rs) adapts
+software CPUs to `VCpu`. Its `guest-arm` feature includes the Cortex-M adapter
+and its checkpoint context. The `guest-ebpf` feature includes the eBPF and
+SBPF adapter. Both are enabled by default for standalone tests. The root
+selects them explicitly and retains the `rax::backend::emulator` imports.
+
 [Arm execution](../../crates/isa/arm/src/lib.rs) separates the Cortex-M
 processor and exception controller from [AArch32 and Thumb execution](../../crates/isa/arm/src/aarch32/).
 The [AArch64 modules](../../crates/isa/arm/src/aarch64/) own execution, stage-1 translation and exception routing.
@@ -108,7 +114,7 @@ semantics to both the [interpreter](../../crates/isa/ebpf/src/lib.rs) and
 SMIR. It depends only on `rax-state`. The interpreter adds shared RAM
 access. Its `smir` feature implements `EbpfMemory` for flat SMIR memory
 and adds the segmented SBPF mapping. The root enables this feature and
-provides the `VCpu` adapter.
+re-exports the [software adapter](../../crates/backend/emulator/src/ebpf.rs).
 
 The [Hexagon model](../../crates/isa/hexagon/model/src/lib.rs) supplies packet
 rules, instruction decoding, floating point, HVX helpers, clocks and the

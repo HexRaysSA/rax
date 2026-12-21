@@ -2,6 +2,7 @@
 resolver = "3"
 members = [
     "capi",
+    "crates/backend/emulator",
     "crates/checkpoint",
     "crates/config",
     "crates/contracts",
@@ -30,6 +31,7 @@ members = [
 ]
 default-members = [
     ".",
+    "crates/backend/emulator",
     "crates/checkpoint",
     "crates/config",
     "crates/contracts",
@@ -70,6 +72,7 @@ edition = "2024"
 repository = "https://github.com/HexRaysSA/rax"
 
 [workspace.dependencies]
+rax-backend-emulator = { path = "crates/backend/emulator", default-features = false }
 rax-checkpoint = { path = "crates/checkpoint", default-features = false }
 rax-config = { path = "crates/config", default-features = false }
 rax-contracts = { path = "crates/contracts", default-features = false }
@@ -419,6 +422,7 @@ warnings = "allow"
 all = "allow"
 
 [dependencies]
+rax-backend-emulator = { workspace = true, features = ["guest-arm", "guest-ebpf"] }
 rax-checkpoint = { workspace = true, features = ["compression"] }
 rax-config = { workspace = true, features = ["cli"] }
 rax-contracts.workspace = true

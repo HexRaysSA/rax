@@ -245,6 +245,7 @@ and callers before changing an interface.
 | `src/cli/`, `src/config/` | CLI parsing, file/runtime configuration, validation |
 | `src/vm/` | Architecture-neutral runtime, memory, snapshots, timing, vCPU contracts |
 | `src/vm/vcpu/` | Compatibility exports for the shared vCPU trait, stepping adapter and CPU state |
+| `crates/backend/emulator/src/` | Cortex-M and eBPF/SBPF software vCPU adapters |
 | `src/backend/emulator/` | Software-backend adapters; several are intentionally thin |
 | `src/backend/kvm/` | Linux x86-64 KVM backend |
 | `src/backend/hvf/` | macOS Hypervisor.framework backends |

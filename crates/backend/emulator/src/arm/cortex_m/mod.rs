@@ -18,17 +18,17 @@
 
 use std::sync::{Arc, Mutex};
 
-use vm_memory::{Bytes, GuestAddress, GuestMemory, GuestMemoryMmap};
+use vm_memory::{GuestAddress, GuestMemory, GuestMemoryMmap};
 
-use crate::error::{Error, GuestMemoryFault, MemoryAccessKind, MemoryFaultKind, Result};
-use crate::isa::arm::cortex_m::exception::number;
-use crate::isa::arm::cortex_m::exec::Snapshot;
-use crate::isa::arm::cortex_m::{CortexMCpu, CortexMVariant, EntryError, Fault};
-use crate::isa::arm::cpu_trait::{AccessType, ArmCpu, CpuExit};
-use crate::isa::arm::memory::{ArmMemory, MemResult, MemoryError, MmioHandler};
-use crate::vm::vcpu::{CortexMCpuState, CpuState, VCpu, VcpuExit};
+use rax_contracts::{VCpu, VcpuExit};
+use rax_core::error::{Error, GuestMemoryFault, MemoryAccessKind, MemoryFaultKind, Result};
+use rax_isa_arm::cortex_m::exception::number;
+use rax_isa_arm::cortex_m::exec::Snapshot;
+use rax_isa_arm::cortex_m::{CortexMCpu, CortexMVariant, EntryError, Fault};
+use rax_model_arm::common::cpu::{AccessType, ArmCpu, CpuExit};
+use rax_model_arm::common::memory::{ArmMemory, MemResult, MemoryError, MmioHandler};
+use rax_state::snapshot::{CortexMCpuState, CpuState};
 
-#[path = "cortex_m/context.rs"]
 mod context;
 
 /// Guest memory with a local exclusive monitor. A failed access records the
@@ -37,7 +37,7 @@ mod context;
 struct Bridge {
     mem: Arc<GuestMemoryMmap>,
     fault: Arc<Mutex<Option<GuestMemoryFault>>>,
-    exclusive: crate::vm::memory::reservations::Monitor,
+    exclusive: rax_memory::reservations::Monitor,
 }
 
 impl Bridge {
@@ -69,7 +69,7 @@ impl Bridge {
 
     fn load(&self, addr: u64, buf: &mut [u8], access: MemoryAccessKind) -> MemResult<()> {
         let len = buf.len();
-        crate::vm::memory::atomic_ram::read_bytes_relaxed(&self.mem, addr, buf)
+        rax_memory::atomic_ram::read_bytes_relaxed(&self.mem, addr, buf)
             .map_err(|error| self.fail(addr, len, access, error))
     }
 }
@@ -82,7 +82,7 @@ impl ArmMemory for Bridge {
     fn write(&mut self, addr: u64, data: &[u8]) -> MemResult<()> {
         // Preflight range before writing, invalidate peer exclusive monitors,
         // and publish via data-race-free atomic_ram.
-        crate::vm::memory::reservations::write(&self.mem, addr, data)
+        rax_memory::reservations::write(&self.mem, addr, data)
             .map_err(|error| self.fail(addr, data.len(), MemoryAccessKind::Write, error))
     }
 
@@ -132,7 +132,7 @@ pub struct CortexMVcpu {
     cpu: CortexMCpu,
     fault: Arc<Mutex<Option<GuestMemoryFault>>>,
     memory: Arc<GuestMemoryMmap>,
-    exclusive: crate::vm::memory::reservations::Monitor,
+    exclusive: rax_memory::reservations::Monitor,
     checkpoint_publication: Option<Arc<std::sync::atomic::AtomicBool>>,
 }
 
@@ -146,7 +146,7 @@ impl CortexMVcpu {
     /// Creates a vCPU for `variant`.
     pub fn with_variant(id: u32, mem: Arc<GuestMemoryMmap>, variant: CortexMVariant) -> Self {
         let fault = Arc::new(Mutex::new(None));
-        let exclusive = crate::vm::memory::reservations::MemoryDomain::for_memory(&mem).register();
+        let exclusive = rax_memory::reservations::MemoryDomain::for_memory(&mem).register();
         let bridge = Bridge {
             mem: mem.clone(),
             fault: fault.clone(),
@@ -262,21 +262,23 @@ impl CortexMVcpu {
 
 impl VCpu for CortexMVcpu {
     fn required_private_checkpoint_kind(&self) -> Option<u32> {
-        Some(crate::vm::snapshot::CORTEX_M_CONTEXT)
+        Some(rax_contracts::backend_context::CORTEX_M_CONTEXT)
     }
-    fn capture_backend_context(&self) -> Result<Option<crate::vm::snapshot::BackendContext>> {
+    fn capture_backend_context(
+        &self,
+    ) -> Result<Option<rax_contracts::backend_context::BackendContext>> {
         self.capture_private().map(Some)
     }
     fn capture_backend_context_for_remap(
         &self,
-    ) -> Result<Option<crate::vm::snapshot::BackendContext>> {
+    ) -> Result<Option<rax_contracts::backend_context::BackendContext>> {
         self.capture_for_remap().map(Some)
     }
     fn validate_checkpoint_context(
         &self,
         state: &CpuState,
-        emulator: &crate::vm::snapshot::EmulatorState,
-        context: Option<&crate::vm::snapshot::BackendContext>,
+        emulator: &rax_state::x86_64::emulator::EmulatorState,
+        context: Option<&rax_contracts::backend_context::BackendContext>,
     ) -> Result<()> {
         self.validate_checkpoint_state(state, emulator)?;
         if let Some(raw) = context {
@@ -287,9 +289,9 @@ impl VCpu for CortexMVcpu {
     fn prepare_checkpoint_replacement(
         &self,
         state: &CpuState,
-        emulator: &crate::vm::snapshot::EmulatorState,
-        context: Option<&crate::vm::snapshot::BackendContext>,
-        _resources: &crate::vm::snapshot::PreparedResources,
+        emulator: &rax_state::x86_64::emulator::EmulatorState,
+        context: Option<&rax_contracts::backend_context::BackendContext>,
+        _resources: &rax_checkpoint::resources::PreparedResources,
     ) -> Result<Option<Box<dyn VCpu>>> {
         self.validate_checkpoint_state(state, emulator)?;
         context
@@ -302,15 +304,15 @@ impl VCpu for CortexMVcpu {
     }
     fn prepare_checkpoint_publication<'scope, 'bindings>(
         &mut self,
-        scope: &'scope crate::vm::memory::checkpoint::CheckpointPublication<'bindings>,
-    ) -> Result<crate::vm::memory::checkpoint::CpuPublication<'scope, 'bindings>> {
+        scope: &'scope rax_checkpoint::CheckpointPublication<'bindings>,
+    ) -> Result<rax_checkpoint::CpuPublication<'scope, 'bindings>> {
         self.publication(scope)
     }
     fn restore_checkpoint_context(
         &mut self,
         state: &CpuState,
-        emulator: &crate::vm::snapshot::EmulatorState,
-        context: Option<&crate::vm::snapshot::BackendContext>,
+        emulator: &rax_state::x86_64::emulator::EmulatorState,
+        context: Option<&rax_contracts::backend_context::BackendContext>,
     ) -> Result<()> {
         self.validate_checkpoint_context(state, emulator, context)?;
         match context {
@@ -382,9 +384,7 @@ impl VCpu for CortexMVcpu {
 }
 
 #[cfg(test)]
-#[path = "cortex_m_tests.rs"]
 mod tests;
 
 #[cfg(test)]
-#[path = "cortex_m_oracle_tests.rs"]
 mod oracle_tests;

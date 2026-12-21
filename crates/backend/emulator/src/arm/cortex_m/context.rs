@@ -1,13 +1,15 @@
 //! Versioned private Cortex-M context and detached CPU publication.
 use super::*;
-use crate::isa::arm::cortex_m::cpu::CoreCheckpoint;
-use crate::vm::memory::checkpoint::{CheckpointBindings, CheckpointPublication, CpuPublication};
-use crate::vm::snapshot::{BackendContext, CORTEX_M_CONTEXT, EmulatorState};
+use rax_checkpoint::{CheckpointBindings, CheckpointPublication, CpuPublication};
+use rax_contracts::backend_context::{BackendContext, CORTEX_M_CONTEXT};
+use rax_isa_arm::cortex_m::cpu::CoreCheckpoint;
+use rax_state::x86_64::emulator::EmulatorState;
 use serde::{Deserialize, Serialize};
 use std::sync::atomic::{AtomicBool, Ordering};
 
 const TAG: &[u8; 8] = b"RAXCM001";
 const MAX_PAYLOAD: usize = 16 * 1024 * 1024 - 8;
+
 #[derive(Serialize, Deserialize)]
 struct Context {
     id: u32,
@@ -15,9 +17,11 @@ struct Context {
     fault: Option<GuestMemoryFault>,
     exclusive: Option<(u64, u8)>,
 }
+
 fn invalid(message: impl std::fmt::Display) -> Error {
     Error::InvalidConfig(format!("Cortex-M checkpoint: {message}"))
 }
+
 impl CortexMVcpu {
     fn check_publication(&self) -> Result<()> {
         if self
@@ -70,7 +74,7 @@ impl CortexMVcpu {
             },
         };
         self.validate_exclusive(context.exclusive)?;
-        let payload = crate::codec::serialize_limited(&context, MAX_PAYLOAD).map_err(invalid)?;
+        let payload = rax_core::codec::serialize_limited(&context, MAX_PAYLOAD).map_err(invalid)?;
         let mut data = Vec::with_capacity(TAG.len() + payload.len());
         data.extend_from_slice(TAG);
         data.extend_from_slice(&payload);
@@ -91,7 +95,7 @@ impl CortexMVcpu {
             return Err(invalid("record exceeds budget"));
         }
         let image: Context =
-            crate::codec::deserialize_limited::<_, MAX_PAYLOAD>(payload).map_err(invalid)?;
+            rax_core::codec::deserialize_limited::<_, MAX_PAYLOAD>(payload).map_err(invalid)?;
         if image.id != self.id {
             return Err(invalid("CPU identity differs"));
         }
@@ -115,8 +119,8 @@ impl CortexMVcpu {
         } else {
             candidate.exclusive.clear();
         }
-        if crate::codec::serialize(&candidate.get_state()?).map_err(invalid)?
-            != crate::codec::serialize(state).map_err(invalid)?
+        if rax_core::codec::serialize(&candidate.get_state()?).map_err(invalid)?
+            != rax_core::codec::serialize(state).map_err(invalid)?
         {
             return Err(invalid("public registers disagree with private record"));
         }
@@ -129,8 +133,8 @@ impl CortexMVcpu {
         emulator: &EmulatorState,
         raw: &BackendContext,
     ) -> Result<()> {
-        if crate::codec::serialize(emulator).map_err(invalid)?
-            != crate::codec::serialize(&EmulatorState::default()).map_err(invalid)?
+        if rax_core::codec::serialize(emulator).map_err(invalid)?
+            != rax_core::codec::serialize(&EmulatorState::default()).map_err(invalid)?
         {
             return Err(invalid("legacy emulator projection disagrees"));
         }
@@ -158,5 +162,4 @@ impl CortexMVcpu {
 }
 
 #[cfg(test)]
-#[path = "checkpoint_tests.rs"]
-mod tests;
+mod checkpoint_tests;

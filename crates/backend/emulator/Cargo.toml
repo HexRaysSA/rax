@@ -1,0 +1,35 @@
+[package]
+name = "rax-backend-emulator"
+description = "Software CPU adapters for the RAX virtual machine"
+version = "0.1.0"
+edition.workspace = true
+repository.workspace = true
+license = "MIT"
+publish = false
+include = ["/src/**/*.rs", "/Cargo.toml"]
+
+[features]
+default = ["guest-arm", "guest-ebpf"]
+guest-arm = [
+    "dep:rax-checkpoint",
+    "dep:rax-isa-arm",
+    "dep:rax-memory",
+    "dep:rax-model-arm",
+    "dep:serde",
+]
+guest-ebpf = ["dep:rax-isa-ebpf"]
+
+[dependencies]
+rax-checkpoint = { workspace = true, optional = true }
+rax-contracts.workspace = true
+rax-core.workspace = true
+rax-isa-arm = { workspace = true, optional = true }
+rax-isa-ebpf = { workspace = true, optional = true }
+rax-memory = { workspace = true, optional = true }
+rax-model-arm = { workspace = true, optional = true }
+rax-state.workspace = true
+serde = { workspace = true, optional = true }
+vm-memory.workspace = true
+
+[dev-dependencies]
+serde_json.workspace = true

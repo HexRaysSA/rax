@@ -3,7 +3,7 @@
 
 Assembles every case of `corpus.py` into one firmware image with LLVM, runs
 it on QEMU's `mps2-an386` board (Cortex-M4), and writes the post-state of
-each case as JSON for `src/backend/emulator/cortex_m_oracle_tests.rs`.
+each case as JSON for `crates/backend/emulator/src/arm/cortex_m/oracle_tests.rs`.
 
 Each case loads R0-R12, LR, APSR, SP, a 256-byte data area and a 256-byte
 stack window from known values, executes its instructions, and reports the

@@ -14,10 +14,10 @@ use serde_json::Value;
 use vm_memory::{Bytes, GuestAddress, GuestMemoryMmap};
 
 use super::*;
-use crate::isa::arm::cortex_m::scb::{cfsr, hfsr};
-use crate::vm::vcpu::CortexMRegisters;
+use rax_isa_arm::cortex_m::scb::{cfsr, hfsr};
+use rax_state::snapshot::CortexMRegisters;
 
-const ORACLE: &str = include_str!("../../../tests/generated/cortex_m/thumb_oracle.json");
+const ORACLE: &str = include_str!("../../../../../../tests/generated/cortex_m/thumb_oracle.json");
 
 fn hex(s: &str) -> Vec<u8> {
     (0..s.len())

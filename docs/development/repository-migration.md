@@ -120,7 +120,8 @@ remain available. The following source paths were relative to `src/isa/ebpf/`.
 | `disasm.rs`, `platform.rs`, `verifier.rs`, `calls.rs` | Same filenames in `crates/isa/ebpf/model/src/` |
 | Config, traps and call frames from `cpu.rs`, faults from `memory.rs` | `crates/isa/ebpf/model/src/{config,fault,calls}.rs` |
 | Direct CPU in `cpu.rs` and arithmetic in `arith.rs` | `crates/isa/ebpf/src/{cpu,arith}.rs` |
-| `EbpfVcpu` in `cpu.rs` | `src/backend/emulator/ebpf.rs` |
+| `EbpfVcpu` in `cpu.rs` | `crates/backend/emulator/src/ebpf.rs` |
+| `src/backend/emulator/cortex_m*.rs` and `cortex_m/` | `crates/backend/emulator/src/arm/cortex_m/` |
 | Shared RAM access from `memory.rs` and `atomics.rs` | `crates/isa/ebpf/src/memory/{mod,atomic}.rs` |
 | SBPF mapping, layout and SMIR memory implementations | `crates/isa/ebpf/src/memory/smir/` |
 

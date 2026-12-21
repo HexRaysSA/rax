@@ -14,7 +14,7 @@
 //! - **SCB**: System Control Block for configuration and fault handling
 //!
 //! Instruction semantics are checked against QEMU's Cortex-M4 by
-//! `backend::emulator::cortex_m` (`tools/differential/isa/arm/cortex_m`).
+//! `rax_backend_emulator::arm::cortex_m` (`tools/differential/isa/arm/cortex_m`).
 //!
 //! # Processor variants
 //!

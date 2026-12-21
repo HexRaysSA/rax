@@ -39,12 +39,13 @@ with SMIR. [Cortex-M](../crates/isa/arm/src/cortex_m/) and
 [AArch32 and Thumb execution](../crates/isa/arm/src/aarch32/) live in
 `rax-isa-arm` alongside [shared SIMD operations](../crates/isa/arm/src/simd/).
 The [AArch64 CPU](../crates/isa/arm/src/aarch64/cpu/) shares that crate with
-its MMU and exception helpers. [Board adapters](backend/emulator/) remain here.
+its MMU and exception helpers. The [Cortex-M adapter](../crates/backend/emulator/src/arm/cortex_m/) owns vCPU checkpoints.
+[Board adapters](backend/emulator/) remain here.
 
 For eBPF and SBPF, start with the [instruction model](../crates/isa/ebpf/model/src/lib.rs)
 or [direct CPU](../crates/isa/ebpf/src/cpu.rs). The local `isa/ebpf/` module
 re-exports the CPU and [SMIR memory adapters](../crates/isa/ebpf/src/memory/smir/). The `VCpu` adapter
-lives in [backend/emulator/ebpf.rs](backend/emulator/ebpf.rs).
+lives in [the software backend](../crates/backend/emulator/src/ebpf.rs).
 
 RISC-V shares its [decoder, scalar and vector operations](../crates/isa/riscv/model/src/lib.rs)
 with SMIR. The [native lowerers](../crates/smir/src/lower/cross/riscv/) use a

@@ -1,6 +1,7 @@
 //! Preservation, admission and publication of represented Cortex-M state.
 use super::*;
-use crate::isa::arm::common::cpu::ArmException;
+use rax_model_arm::common::cpu::ArmException;
+use vm_memory::Bytes;
 
 fn cpu(variant: CortexMVariant) -> CortexMVcpu {
     let memory = Arc::new(GuestMemoryMmap::from_ranges(&[(GuestAddress(0), 0x4000)]).unwrap());
@@ -122,13 +123,13 @@ fn malformed_or_conflicting_records_do_not_mutate_target_or_ram() {
     let before = target.capture_private().unwrap().data;
     let state = source.get_state().unwrap();
     let raw = source.capture_private().unwrap();
-    let mut wrong_id: Context = crate::codec::deserialize(&raw.data[8..]).unwrap();
+    let mut wrong_id: Context = rax_core::codec::deserialize(&raw.data[8..]).unwrap();
     wrong_id.id += 1;
     let mut bad_id = raw.clone();
     bad_id.data.truncate(8);
     bad_id
         .data
-        .extend(crate::codec::serialize(&wrong_id).unwrap());
+        .extend(rax_core::codec::serialize(&wrong_id).unwrap());
     let mut bad_tag = raw.clone();
     bad_tag.data[0] ^= 1;
     let mut truncated = raw.clone();

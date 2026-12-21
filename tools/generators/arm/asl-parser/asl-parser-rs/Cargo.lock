@@ -1312,6 +1312,7 @@ dependencies = [
  "libc",
  "linux-loader",
  "plist",
+ "rax-backend-emulator",
  "rax-checkpoint",
  "rax-config",
  "rax-contracts",
@@ -1346,6 +1347,22 @@ dependencies = [
  "uklad",
  "vm-memory",
  "zstd",
+]
+
+[[package]]
+name = "rax-backend-emulator"
+version = "0.1.0"
+dependencies = [
+ "rax-checkpoint",
+ "rax-contracts",
+ "rax-core",
+ "rax-isa-arm",
+ "rax-isa-ebpf",
+ "rax-memory",
+ "rax-model-arm",
+ "rax-state",
+ "serde",
+ "vm-memory",
 ]
 
 [[package]]
