@@ -70,7 +70,7 @@ implementation path:
 | `isa/` | Guest instruction decoding and architectural semantics |
 | `machine/` | Guest platform selection, boot, address maps, and device wiring |
 | `backend/` | Execution mechanisms and their `VCpu` adapters |
-| `devices/` | Compatibility imports for [device models and buses](../docs/architecture/devices.md) in `rax-devices`, `rax-devices-core`, `rax-devices-arm` and `rax-devices-hexagon`. Arm GIC imports remain under `isa::arm::aarch64::gic`. |
+| `devices/` | Compatibility imports for [device models and buses](../docs/architecture/devices.md) in `rax-devices`, `rax-devices-core`, `rax-devices-arm`, `rax-devices-hexagon` and `rax-devices-pc`. Arm GIC imports remain under `isa::arm::aarch64::gic`. |
 | `vm/` | Architecture-neutral VM runtime, memory, snapshots, and vCPU contracts |
 | `smir/` | [Execution context](../crates/smir/interpreter/src/context/), [interpretation](../crates/smir/interpreter/src/interpret/), [x86-64 host lowering and admission](../crates/smir/x86_64/src/), [Arm guest admission](../crates/smir/src/runtime/admission/), [x86-64 admission on AArch64](../crates/smir/src/runtime/admission/x86_64_to_aarch64.rs) and JIT runtime. [rax-smir](../crates/smir/src/) owns the IR, memory, lifters for all five guest families, optimizer, guest ABI layouts, [native code caches](../crates/smir/src/runtime/cache.rs), [x86-64 entry routines](../crates/smir/src/runtime/x86_64/), common lowering code, the x86-64 emitter, [AArch64 host lowering](../crates/smir/src/lower/aarch64/), [Arm guest lowering for x86-64](../crates/smir/src/lower/cross/arm/), native Hexagon packets and executable memory. |
 | `oracle/` | Static ISA decode/lift oracle output |

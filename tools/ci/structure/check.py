@@ -51,7 +51,14 @@ def device_dependency_paths(packages):
         for package in packages
     }
 
-    isolated = {"rax-smir", "rax-smir-interpreter", "rax-smir-x86_64", "rax-checkpoint"}
+    isolated = {
+        "rax-checkpoint",
+        "rax-config",
+        "rax-contracts",
+        "rax-smir",
+        "rax-smir-interpreter",
+        "rax-smir-x86_64",
+    }
     for root in graph:
         if root not in isolated and not root.startswith(("rax-model-", "rax-isa-")):
             continue
@@ -65,10 +72,6 @@ def device_dependency_paths(packages):
                 break
 
             for target in graph.get(path[-1], ()):
-                # Hexagon still implements VCpu directly. Its trait signatures
-                # mention concrete device types from the general library.
-                if path[-1] == "rax-isa-hexagon" and target == "rax-contracts":
-                    continue
                 if target not in visited:
                     visited.add(target)
                     pending.append((*path, target))

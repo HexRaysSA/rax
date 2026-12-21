@@ -622,7 +622,9 @@ dependencies = [
  "rax-checkpoint",
  "rax-config",
  "rax-core",
- "rax-devices",
+ "rax-devices-arm",
+ "rax-devices-core",
+ "rax-devices-pc",
  "rax-memory",
  "rax-model-arm",
  "rax-model-riscv",
@@ -654,6 +656,7 @@ dependencies = [
  "rax-devices-arm",
  "rax-devices-core",
  "rax-devices-hexagon",
+ "rax-devices-pc",
  "rax-memory",
  "serde",
  "serde_json",
@@ -667,6 +670,7 @@ name = "rax-devices-arm"
 version = "0.1.0"
 dependencies = [
  "rax-core",
+ "rax-devices-core",
  "serde",
  "serde_json",
 ]
@@ -685,6 +689,17 @@ name = "rax-devices-hexagon"
 version = "0.1.0"
 dependencies = [
  "serde",
+]
+
+[[package]]
+name = "rax-devices-pc"
+version = "0.1.0"
+dependencies = [
+ "rax-core",
+ "rax-devices-core",
+ "serde",
+ "serde_json",
+ "tracing",
 ]
 
 [[package]]

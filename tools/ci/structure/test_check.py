@@ -135,7 +135,7 @@ class WorkspaceTests(unittest.TestCase):
             ],
         )
 
-    def test_only_hexagon_can_reach_device_types_through_vcpu(self):
+    def test_vcpu_contracts_cannot_reintroduce_the_device_library(self):
         packages = [
             {"name": "rax-isa-hexagon", "dependencies": [{"name": "rax-contracts"}]},
             {"name": "rax-isa-arm", "dependencies": [{"name": "rax-contracts"}]},
@@ -143,7 +143,11 @@ class WorkspaceTests(unittest.TestCase):
         ]
         self.assertEqual(
             list(device_dependency_paths(packages)),
-            ["rax-isa-arm -> rax-contracts -> rax-devices"],
+            [
+                "rax-isa-hexagon -> rax-contracts -> rax-devices",
+                "rax-isa-arm -> rax-contracts -> rax-devices",
+                "rax-contracts -> rax-devices",
+            ],
         )
 
         packages[0]["dependencies"].append({"name": "rax-devices"})

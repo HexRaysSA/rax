@@ -8,8 +8,8 @@
 //!
 //! MMIO region: 0xFEE00000 - 0xFEE00FFF (4KB)
 
-use crate::interconnect::bus::{MmioDevice, MmioRmwOp};
 use rax_core::time::Instant;
+use rax_devices_core::bus::{MmioDevice, MmioRmwOp};
 
 mod timer_clock;
 pub mod tsc_deadline;

@@ -184,7 +184,7 @@ impl PreparedIoApicCheckpoint {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::interconnect::bus::MmioDevice;
+    use rax_devices_core::bus::MmioDevice;
 
     #[test]
     fn all_registers_levels_and_delivery_order_survive_without_reassertion() {

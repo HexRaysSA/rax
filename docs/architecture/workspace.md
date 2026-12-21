@@ -77,7 +77,10 @@ these models and own their wiring and checkpoint coordination. The shared
 `rax-devices-arm` so Arm execution can use its CPU interface independently
 of the platform buses. Checkpoints use this controller and the
 [S3C64xx UART](../../crates/devices/arm/src/s3c64xx.rs) directly.
-`rax-devices` preserves the `interrupt::gic` and `soc::s3c64xx` imports.
+The [PC devices](../../crates/devices/pc/src/) provide the local APIC,
+I/O APIC and HPET. The vCPU contracts import these devices, the Arm
+controllers and the [PL011](../../crates/devices/arm/src/pl011.rs) directly.
+`rax-devices` re-exports them through the existing public paths.
 
 The [x86-64 model](../../crates/isa/x86_64/model/src/lib.rs) evaluates
 register and descriptor operations for both direct execution and SMIR.
@@ -148,10 +151,8 @@ Monitor and HVM state used by both execution paths. The model depends on the
 [Hexagon timers and interrupt controller](../../crates/devices/hexagon/src/lib.rs)
 directly. CI checks SMIR, its interpreter, guest models, ISA cores and
 checkpoint handling for paths to the general device library, including
-optional dependencies. One existing path remains. The Hexagon CPU implements
-`VCpu` directly, so `rax-isa-hexagon` reaches `rax-devices` through the concrete
-devices in `rax-contracts` trait signatures.
-The check skips the `rax-isa-hexagon` import of `rax-contracts`.
+optional dependencies. The same check applies to configuration and VM
+contracts, including the path from Hexagon through `VCpu`.
 Arm uses [idle and scheduling types](../../crates/core/src/scheduling.rs)
 from `rax-core` without importing the VM traits.
 

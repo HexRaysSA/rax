@@ -252,7 +252,8 @@ and callers before changing an interface.
 | `src/machine/` | Board selection, boot, address maps, and device wiring |
 | `crates/devices/core/src/` | I/O buses, PCI routing, block images and device checkpoint encoding |
 | `crates/devices/src/` | Device models, DMA and interrupt controllers |
-| `crates/devices/arm/src/` | Arm GICv3 distributor, redistributor, CPU interface, checkpoints and Samsung S3C64xx devices |
+| `crates/devices/arm/src/` | Arm GICv3 distributor, redistributor, CPU interface, checkpoints, PL011 and Samsung S3C64xx devices |
+| `crates/devices/pc/src/` | Local APIC, I/O APIC and HPET |
 | `crates/devices/hexagon/src/` | Hexagon Comet timer, interrupt controller, timers and MMIO constants |
 | `crates/host/src/` | Console input, raw terminal mode and signal cleanup |
 | `crates/isa/x86_64/model/src/` | Shared flags, APIC identity, read-only page walks, system and far transfer rules, SIMD estimates, packed strings and crypto operations |

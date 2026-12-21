@@ -27,8 +27,8 @@
 //! after calling [`HpetDevice::tick`], injects the appropriate interrupt, and
 //! the guest clears the level by writing the matching RW1C status bit.
 
-use crate::interconnect::bus::MmioDevice;
 use rax_core::time::Instant;
+use rax_devices_core::bus::MmioDevice;
 
 /// Standard MMIO base of the first HPET block (fixed by the IA-PC platform).
 pub const HPET_BASE: u64 = 0xFED0_0000;

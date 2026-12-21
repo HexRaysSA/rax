@@ -55,7 +55,8 @@ The canonical source responsibility map is maintained in [`src/README.md`](../..
 | `src/backend/` | execution mechanisms and their `VCpu` adapters |
 | `crates/devices/core/src/` | I/O buses, PCI routing, block images and checkpoint encoding |
 | `crates/devices/src/` | Device models and interrupt controllers |
-| `crates/devices/arm/src/` | Arm GICv3, its checkpoint format and Samsung S3C64xx devices |
+| `crates/devices/arm/src/` | Arm GICv3, its checkpoint format, PL011 and Samsung S3C64xx devices |
+| `crates/devices/pc/src/` | Local APIC, I/O APIC and HPET |
 | `crates/devices/hexagon/src/` | Hexagon Comet timer, interrupt and timer subsystem, board addresses |
 | `src/vm/` | architecture-neutral runtime, memory, snapshots, timing, and vCPU contracts |
 | `crates/smir/src/ir/` | SMIR functions, blocks, operations, register files, memory interfaces, instruction boundaries and x86 replay metadata |

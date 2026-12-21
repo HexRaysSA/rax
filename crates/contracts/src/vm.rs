@@ -4,7 +4,7 @@ use crate::backend_context::{BackendContext, BackendContexts};
 use crate::{CheckpointBoundary, CpuPowerRequest, VCpu};
 use rax_config::CheckpointConfig;
 use rax_core::error::{Error, Result};
-use rax_devices::interrupt::ioapic::IoApic;
+use rax_devices_pc::ioapic::IoApic;
 use std::any::Any;
 use std::sync::{Arc, Mutex};
 use vm_memory::GuestMemoryMmap;

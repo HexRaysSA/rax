@@ -1,0 +1,18 @@
+[package]
+name = "rax-devices-pc"
+description = "Local APIC, I/O APIC and HPET for PC guests"
+version = "0.1.0"
+edition.workspace = true
+repository.workspace = true
+license = "MIT"
+publish = false
+include = ["/src/**/*.rs", "/Cargo.toml"]
+
+[dependencies]
+rax-core.workspace = true
+rax-devices-core.workspace = true
+serde.workspace = true
+tracing.workspace = true
+
+[dev-dependencies]
+serde_json.workspace = true

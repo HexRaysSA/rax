@@ -19,12 +19,16 @@ reader and writer used by controllers.
 | `support/` | Checkpoint codecs, cryptography and asynchronous I/O |
 | `timer/` | Counters, interval timers and real-time clocks |
 
+[PC devices](../../crates/devices/pc/src/) supply the local APIC, I/O APIC
+and HPET. The [PL011](../../crates/devices/arm/src/pl011.rs) is shared by
+Arm machines and the vCPU interface.
+
 `rax-devices-arm` owns distributor, redistributor and CPU interface state. The AArch64
 backend wires the controller into the cluster and restores its checkpoint.
 Root tests enable `rax-devices/checkpoint-test-support` to construct older
 GIC records for compatibility checks.
 
-Run `cargo test --locked -p rax-devices -p rax-devices-arm` for the models in isolation. Bus and
+Run `cargo test --locked -p rax-devices -p rax-devices-arm -p rax-devices-pc` for the models in isolation. Bus and
 machine integration tests also run through the root package.
 
 Device documentation in `rax` must distinguish four levels:

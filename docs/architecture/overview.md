@@ -35,7 +35,9 @@ The source tree reflects those boundaries:
 | `src/machine/` | Machine selection, image loading, address maps, boot state, and device wiring |
 | `src/backend/` | Execution mechanisms and `VCpu` adapters |
 | `crates/devices/core/src/` | I/O buses, PCI, storage media and device checkpoint encoding |
-| `crates/devices/src/` | Device models |
+| `crates/devices/src/` | Device models and platform re-exports |
+| `crates/devices/pc/src/` | Local APIC, I/O APIC and HPET |
+| `crates/devices/arm/src/` | GICv3, PL011 and Samsung S3C64xx |
 | `src/vm/` | Architecture-neutral runtime, memory, checkpoints, and vCPU contracts |
 | `src/smir/` | Cross-ISA IR, lifting, interpretation, optimization, and native lowering |
 | `src/oracle/` | Static decode/lift oracle material |

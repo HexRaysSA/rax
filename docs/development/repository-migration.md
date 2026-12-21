@@ -113,6 +113,15 @@ It obtains the MMIO operations from the linked library. Pass the `rax` and
 `serde` rlibs from the same Cargo build to `rustc --extern` so their trait
 implementations match.
 
+## Platform devices
+
+| Former path under `crates/devices/src/` | Current path under `crates/devices/` |
+|---|---|
+| `interrupt/lapic/` | `pc/src/lapic/` |
+| `interrupt/ioapic/` | `pc/src/ioapic/` |
+| `timer/hpet.rs` | `pc/src/hpet.rs` |
+| `peripheral/pl011.rs` | `arm/src/pl011.rs` |
+
 ## Shared device interfaces
 
 | Former path under `crates/devices/src/` | Current path under `crates/devices/core/src/` |

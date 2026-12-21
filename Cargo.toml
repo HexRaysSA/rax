@@ -11,6 +11,7 @@ members = [
     "crates/devices/arm",
     "crates/devices/core",
     "crates/devices/hexagon",
+    "crates/devices/pc",
     "crates/host",
     "crates/isa/arm",
     "crates/isa/arm/model",
@@ -44,6 +45,7 @@ default-members = [
     "crates/devices/arm",
     "crates/devices/core",
     "crates/devices/hexagon",
+    "crates/devices/pc",
     "crates/host",
     "crates/isa/arm",
     "crates/isa/arm/model",
@@ -89,6 +91,7 @@ rax-devices = { path = "crates/devices", default-features = false }
 rax-devices-arm = { path = "crates/devices/arm", default-features = false }
 rax-devices-core = { path = "crates/devices/core", default-features = false }
 rax-devices-hexagon = { path = "crates/devices/hexagon", default-features = false }
+rax-devices-pc = { path = "crates/devices/pc", default-features = false }
 rax-host = { path = "crates/host", default-features = false }
 rax-isa-arm = { path = "crates/isa/arm", default-features = false }
 rax-isa-ebpf = { path = "crates/isa/ebpf", default-features = false }

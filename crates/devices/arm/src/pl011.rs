@@ -13,7 +13,7 @@ use std::collections::VecDeque;
 use std::io::{self, Write};
 use std::sync::{Arc, Mutex};
 
-use crate::interconnect::bus::{MmioDevice, MmioRmwOp};
+use rax_devices_core::bus::{MmioDevice, MmioRmwOp};
 
 // Register offsets (byte offsets from the 4KB APB window base).
 const UARTDR: u64 = 0x000;

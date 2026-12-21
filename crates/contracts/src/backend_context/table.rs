@@ -20,7 +20,7 @@ fn invalid(message: impl std::fmt::Display) -> Error {
 // The root snapshot adapter checks these wire limits against both HVF producers.
 pub const HVF_ARM64_MAX_BYTES: u64 = 128 * 1024 + 8;
 pub const HVF_INTEL_MAX_BYTES: u64 =
-    1024 * 1024 + 128 * 1024 + 8 + rax_devices::interrupt::lapic::tsc_deadline::Image::BYTES as u64;
+    1024 * 1024 + 128 * 1024 + 8 + rax_devices_pc::lapic::tsc_deadline::Image::BYTES as u64;
 
 fn record_limit(kind: u32) -> u64 {
     if kind == HVF_INTEL_CONTEXT {

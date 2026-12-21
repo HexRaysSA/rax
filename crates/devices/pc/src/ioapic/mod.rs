@@ -29,7 +29,7 @@
 //! - bit  16    mask (1 = masked)
 //! - bits 56-63 destination field
 
-use crate::interconnect::bus::MmioDevice;
+use rax_devices_core::bus::MmioDevice;
 
 /// Fixed MMIO base address of the I/O APIC.
 pub const IOAPIC_BASE: u64 = 0xFEC00000;
