@@ -2,7 +2,7 @@
 
 This page describes the current implementation. The
 [workspace guide](../docs/architecture/workspace.md) defines ownership
-for modules as they move into separate packages.
+and dependency rules for the engine packages.
 
 [`rax-core`](../crates/core/src/lib.rs) owns the implementations exposed
 through `rax::error`, `rax::codec`, `rax::vm::{sync, timing}` and `rax::host::time`.
@@ -67,7 +67,7 @@ implementation path:
 
 | Directory | Owns |
 |---|---|
-| `isa/` | Guest instruction decoding and architectural semantics |
+| `isa/` | Public imports for the five [ISA crates](../crates/isa/) and CPU integration tests |
 | `machine/` | Shared selection and FDT construction, with boards under `arm/`, `hexagon/`, `riscv/` and `x86_64/` |
 | `backend/` | Execution mechanisms and their `VCpu` adapters |
 | `devices/` | Compatibility imports for [device models and buses](../docs/architecture/devices.md) in `rax-devices`, `rax-devices-core`, `rax-devices-arm`, `rax-devices-hexagon` and `rax-devices-pc`. Arm GIC imports remain under `isa::arm::aarch64::gic`. |

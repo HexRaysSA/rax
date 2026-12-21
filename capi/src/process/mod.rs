@@ -1,11 +1,15 @@
 //! ABI 1.11: bounded PE/ELF/Mach-O full-process embedding on a dedicated owner thread.
 //! Guest filesystem access is disabled; all images and console bytes are copied.
+#[cfg(feature = "user-darwin")]
 mod darwin;
+#[cfg(feature = "user-linux")]
 mod linux;
-#[cfg(all(test, feature = "user-darwin"))]
+#[cfg(test)]
 pub(crate) mod macho_fixture;
 mod options;
 mod runtime;
+#[cfg(feature = "user-windows")]
+mod windows;
 
 use crate::{RaxStatus, guard};
 use runtime::{Command, Response, Work};

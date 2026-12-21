@@ -11,7 +11,7 @@ The repository is organized by responsibility, but it also contains generated in
 | `Cargo.toml` | root package, workspace membership, features, explicit integration-test targets, dependencies, release profile |
 | `.cargo/` | checked-in Cargo/compiler configuration, including host CPU baseline flags |
 | `.github/workflows/` | actual CI build/test/tool matrix |
-| `src/` | production Rust implementation for CLI, VM runtime, machines, backends, ISAs, devices, SMIR, Linux process emulation, debugging, and observability |
+| `src/` | Public Rust imports, CLI, machines, VM, hardware backends, debugger and oracle |
 | `tests/` | integration suites, fixtures, generated test data, and shared support |
 | `capi/` | workspace member exporting the C ABI and C++17 wrapper |
 | `crates/checkpoint/` | source-bound capture tokens, checkpoint resource bindings, compression and coordinated publication of memory, controller and CPU state |
@@ -19,14 +19,12 @@ The repository is organized by responsibility, but it also contains generated in
 | `crates/contracts/` | VM and vCPU interfaces, board commands, exits, memory and checkpoint records, backend exclusion, scheduling and retirement accounting |
 | `crates/core/` | engine errors, wire codec, synchronization, host time and guest clocks |
 | `crates/state/` | guest register files, CPU snapshots and software emulator state |
-| `crates/isa/arm/` | Cortex-M, AArch32 and Thumb execution, including VFP and NEON |
-| `crates/isa/arm/src/aarch64/` | AArch64 CPU, stage-1 MMU, exception routing and native execution |
-| `crates/isa/arm/src/simd/` | BF16 and cryptographic operations shared by AArch32 and AArch64 |
-| `crates/isa/arm/model/` | Arm profiles, A64, A32 and Thumb decoding, Jazelle and XScale state and common memory interfaces |
-| `crates/isa/ebpf/` | direct eBPF/SBPF execution, SMIR memory adapters and the shared instruction model under `model/` |
-| `crates/isa/x86_64/src/decode/` | Instruction context, prefixes, LOCK validation and metadata |
-| `crates/isa/x86_64/src/simd/` | Packed register operations, host feature detection and scalar fallbacks |
-| `crates/isa/x86_64/model/` | x86-64 flags, read-only page walks, system and far transfer rules, SIMD estimates, packed strings and crypto operations |
+| `crates/isa/` | Five CPU families, each with a shared instruction model under `model/` |
+| `crates/backend/emulator/` | Software vCPU adapters |
+| `crates/devices/` | Buses, device models and platform-specific controllers |
+| `crates/smir/` | IR, lifting, interpretation, optimization and native execution |
+| `crates/user/` | Shared process services, CPU adapters and separate Darwin, Linux and Windows personalities |
+| `crates/host/`, `crates/observability/` | Host console, terminal, tracing and profiling |
 | `crates/memory/` | PC and AArch64 virt address maps, process address translation interface, atomic RAM, code page tracking, reservations and Windows backing allocation |
 | `docs/` | architecture, development, hardware, research, specifications, and this breakout documentation |
 | `examples/` | runnable examples and benchmarks; not automatically conformance tests |
@@ -49,7 +47,7 @@ The canonical source responsibility map is maintained in [`src/README.md`](../..
 
 | Directory | Owns |
 |---|---|
-| `src/isa/` | guest instruction decoding and architectural semantics |
+| `src/isa/` | Public imports and cross-component CPU tests |
 | `src/machine/` | platform selection, loaders, boot state, address maps, and device wiring |
 | `crates/backend/emulator/` | AArch64, AArch32, Cortex-M, RISC-V and eBPF/SBPF software vCPU adapters |
 | `src/backend/` | execution mechanisms and their `VCpu` adapters |
@@ -71,7 +69,7 @@ The canonical source responsibility map is maintained in [`src/README.md`](../..
 | `crates/smir/src/runtime/executable_memory/` | Executable mappings, cache maintenance and slab allocation |
 | `crates/smir/interpreter/src/context/` | Execution state, Hexagon threads and guest register dispatch |
 | `crates/smir/interpreter/src/interpret/` | SMIR interpreter and arithmetic helpers |
-| `src/smir/` | Cross-component tests, host emitters and JIT runtime |
+| `src/smir/` | Compatibility imports, host thread policy and integration tests |
 | `crates/smir/x86_64/src/lower/` | x86-64 host instruction selection and emission |
 | `crates/smir/x86_64/src/admission/` | x86-64 native block validation |
 | `crates/smir/x86_64/src/lower/jit/` | x86-64 exits, memory helpers, fast TLB and native lowering by operation |
@@ -97,7 +95,7 @@ The canonical source responsibility map is maintained in [`src/README.md`](../..
 | `src/host/` | Board control and host compatibility exports |
 | `src/config/` | public configuration imports, file schema, defaults, detection, validation, and precedence |
 | `src/cli/` | command-line parsing and CLI-to-runtime wiring |
-| `src/bin/` | additional binaries: the ISA oracle and `rax-user` |
+| `src/bin/` | `rax-isa-oracle`, `rax-trace-map` and `rax-user` |
 
 The collaboration graph is approximately:
 
@@ -106,7 +104,7 @@ cli -> config -> vm/runtime -> machine -> devices
                          \-> backend -> isa
                                     \-> smir
 oracle ----------------------------> isa + smir
-rax-user -> user::linux ------------> user::{image,mm,cpu} -> isa
+rax-user -> user::{linux,darwin,windows} -> user::{image,mm,cpu} -> isa
 host/debug/observability ----------> runtime execution surfaces
 ```
 
@@ -149,10 +147,10 @@ Not every instruction requires every layer, but the change author should explici
 Architecture homes:
 
 - `crates/isa/x86_64/src/`
-- Arm-family directories under `src/isa/`
+- Arm profiles under `crates/isa/arm/src/{aarch32,aarch64,cortex_m}/`
 - Hexagon decoding and processor state under `crates/isa/hexagon/model/src/`, direct instructions under `crates/isa/hexagon/src/semantics/` and packet execution under `crates/isa/hexagon/src/cpu/`
 - RISC-V instruction and memory models under `crates/isa/riscv/model/src/`, with execution under `crates/isa/riscv/src/cpu/`
-- `src/isa/ebpf/`
+- `crates/isa/ebpf/src/` for eBPF and Solana SBPF
 
 Use the owning architecture’s existing category structure rather than creating a cross-ISA “miscellaneous instructions” directory.
 

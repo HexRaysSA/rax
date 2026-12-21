@@ -1,7 +1,10 @@
 # Workspace boundaries
 
 The [root manifest](../../Cargo.toml) selects resolver 3 and lists default
-members explicitly. The root package owns the CLI and most of the engine.
+members explicitly. The root package owns the CLI, public Rust imports,
+machine assembly, VM runtime, hardware backends and static oracle. The
+engine packages under [crates/](../../crates/) own CPU execution, devices,
+SMIR, process personalities and their shared services.
 [`rax-core`](../../crates/core/src/lib.rs) supplies shared error types,
 the wire codec, synchronization, host time and guest clocks.
 [`rax-host`](../../crates/host/src/) owns console input and terminal
@@ -307,6 +310,11 @@ for verification.
 | Oracle | Static analysis using selected decoders and SMIR. |
 | User mode | Shared image, memory and CPU adapters support independent Linux, Darwin and Windows packages. |
 | Root facade | Compose packages, expose stable imports and host the CLI. Dependencies point from the facade into the engine. |
+
+The [C process worker](../../capi/src/process/runtime.rs) dispatches through
+a shared process interface. Each enabled personality supplies its own
+context operations, status conversion and process metadata. Disabled OS
+packages are absent from an isolated SDK build.
 
 For [selective builds](../reference/build-features.md), select the root
 library with `-p rax --lib`. The workspace default members deliberately

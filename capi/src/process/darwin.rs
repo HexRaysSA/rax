@@ -46,7 +46,22 @@ impl Process {
             })
     }
 
-    pub(super) fn run_slice(&mut self, cancelled: &AtomicBool) -> Boundary {
+    fn context(&self, t: &Thread) -> Result<Vec<u8>> {
+        let (flavor, count) = context_flavor(self.0.proc.abi);
+        let view = thread_status::View {
+            cpu: &t.cpu,
+            entry: &t.sig.entry,
+            debug: &t.mach.debug_state,
+            ptrauth: rax_engine::user::darwin::signal::frame::uses_ptrauth(&self.0.proc),
+        };
+        thread_status::get(&view, flavor, count)
+            .map(|words| words.into_iter().flat_map(u32::to_le_bytes).collect())
+            .map_err(|e| internal(format!("Darwin thread-state read: {e}")))
+    }
+}
+
+impl super::runtime::GuestProcess for Process {
+    fn run_slice(&mut self, cancelled: &AtomicBool) -> Boundary {
         match self.0.run_slice(1, cancelled) {
             RunStatus::BudgetExhausted => Boundary::BudgetExhausted,
             RunStatus::Blocked => Boundary::Blocked,
@@ -61,30 +76,17 @@ impl Process {
         }
     }
 
-    pub(super) fn space(&self) -> &AddressSpace {
+    fn space(&self) -> &AddressSpace {
         &self.0.proc.space
     }
 
-    pub(super) fn invalidate_code(&mut self) {
+    fn invalidate_code(&mut self) {
         for t in self.0.proc.threads.values_mut() {
             t.cpu.discard_native_code();
         }
     }
 
-    fn context(&self, t: &Thread) -> Result<Vec<u8>> {
-        let (flavor, count) = context_flavor(self.0.proc.abi);
-        let view = thread_status::View {
-            cpu: &t.cpu,
-            entry: &t.sig.entry,
-            debug: &t.mach.debug_state,
-            ptrauth: rax_engine::user::darwin::signal::frame::uses_ptrauth(&self.0.proc),
-        };
-        thread_status::get(&view, flavor, count)
-            .map(|words| words.into_iter().flat_map(u32::to_le_bytes).collect())
-            .map_err(|e| internal(format!("Darwin thread-state read: {e}")))
-    }
-
-    pub(super) fn read_context(&self, tid: u32) -> Result<Vec<u8>> {
+    fn read_context(&self, tid: u32) -> Result<Vec<u8>> {
         let t = self
             .0
             .proc
@@ -94,7 +96,8 @@ impl Process {
         self.context(t)
     }
 
-    pub(super) fn write_context(&mut self, tid: u32, bytes: &[u8]) -> Result<()> {
+    fn write_context(&mut self, tid: u32, bytes: Vec<u8>) -> Result<()> {
+        let bytes = bytes.as_slice();
         let (_, count) = context_flavor(self.0.proc.abi);
         if bytes.len() != count as usize * 4 {
             return Err(bad("incorrect Darwin THREAD_STATE64 byte size"));
@@ -116,7 +119,7 @@ impl Process {
         Ok(())
     }
 
-    pub(super) fn info(&self) -> Result<Value> {
+    fn info(&self, _terminal: Option<&Termination>) -> Result<Value> {
         let p = &self.0.proc;
         let hx = |v: u64| format!("0x{v:x}");
         let (flavor, count) = context_flavor(p.abi);
@@ -161,6 +164,6 @@ impl Process {
     }
 }
 
-#[cfg(all(test, unix, feature = "user-darwin"))]
+#[cfg(all(test, unix))]
 #[path = "darwin_tests.rs"]
 mod tests;

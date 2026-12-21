@@ -27,9 +27,20 @@ impl Process {
                 Failure(status, e.to_string())
             })
     }
-    // The shared worker budget/cancellation loop uses this normalized outcome.
-    // Signal details remain in LinuxProcess::state.exit and the JSON inspection.
-    pub(super) fn run_slice(&mut self, cancelled: &AtomicBool) -> Boundary {
+
+    fn context(t: &Thread) -> Result<Vec<u8>> {
+        if t.cpu.abi() == LinuxAbi::Arm {
+            Ok(regs_a32::gregs(&t.cpu, t.syscall))
+        } else {
+            regs::get(&t.cpu, t.syscall, regs::NT_PRSTATUS)
+                .map_err(|e| internal(format!("Linux register read: {e}")))
+        }
+    }
+}
+
+impl super::runtime::GuestProcess for Process {
+    // The worker needs only the exit code. JSON inspection retains the signal details.
+    fn run_slice(&mut self, cancelled: &AtomicBool) -> Boundary {
         match self.0.run_slice(1, cancelled) {
             RunStatus::BudgetExhausted => Boundary::BudgetExhausted,
             RunStatus::Blocked => Boundary::Blocked,
@@ -43,23 +54,18 @@ impl Process {
             }),
         }
     }
-    pub(super) fn space(&self) -> &AddressSpace {
+
+    fn space(&self) -> &AddressSpace {
         self.0.space()
     }
-    pub(super) fn invalidate_code(&mut self) {
+
+    fn invalidate_code(&mut self) {
         for t in &mut self.0.threads {
             t.cpu.discard_native_code();
         }
     }
-    fn context(t: &Thread) -> Result<Vec<u8>> {
-        if t.cpu.abi() == LinuxAbi::Arm {
-            Ok(regs_a32::gregs(&t.cpu, t.syscall))
-        } else {
-            regs::get(&t.cpu, t.syscall, regs::NT_PRSTATUS)
-                .map_err(|e| internal(format!("Linux register read: {e}")))
-        }
-    }
-    pub(super) fn read_context(&self, tid: u32) -> Result<Vec<u8>> {
+
+    fn read_context(&self, tid: u32) -> Result<Vec<u8>> {
         let t = self
             .0
             .threads
@@ -68,7 +74,9 @@ impl Process {
             .ok_or_else(|| bad("unknown process thread"))?;
         Self::context(t)
     }
-    pub(super) fn write_context(&mut self, tid: u32, bytes: &[u8]) -> Result<()> {
+
+    fn write_context(&mut self, tid: u32, bytes: Vec<u8>) -> Result<()> {
+        let bytes = bytes.as_slice();
         let t = self
             .0
             .threads
@@ -93,7 +101,8 @@ impl Process {
         t.syscall = syscall;
         Ok(())
     }
-    pub(super) fn info(&self) -> Result<Value> {
+
+    fn info(&self, _terminal: Option<&Termination>) -> Result<Value> {
         let p = &self.0.state;
         let hx = |v: u64| format!("0x{v:x}");
         let mut threads = Vec::new();

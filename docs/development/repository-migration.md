@@ -727,7 +727,8 @@ to `capi/src/process/macho_fixture.rs` so standalone Darwin tests can use it.
 Run `python3 -B tools/ci/structure/selection.py` to compare each root selector
 with the CPU and personality packages Cargo resolves for a consumer. It uses
 normal dependencies so test instrumentation and other default workspace
-members cannot supply missing features.
+members cannot supply missing features. The same check verifies that an
+isolated `rax-capi` build omits unselected process personalities.
 
 Run `python3 -B tools/ci/structure/check.py HEAD^` to compare committed Rust
 sources with the parent and check Cargo metadata in the current checkout.

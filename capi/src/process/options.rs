@@ -1,6 +1,11 @@
 //! Strict and bounded process-open configuration, before any worker is started.
 use super::*;
-use rax_engine::user::{darwin::DarwinConfig, linux::LinuxConfig, windows::WindowsConfig};
+#[cfg(feature = "user-darwin")]
+use rax_engine::user::darwin::{DarwinConfig, abi::DarwinAbi};
+#[cfg(feature = "user-linux")]
+use rax_engine::user::linux::LinuxConfig;
+#[cfg(feature = "user-windows")]
+use rax_engine::user::windows::WindowsConfig;
 use serde_json::Value;
 use std::collections::BTreeMap;
 
@@ -41,12 +46,28 @@ pub(super) struct Config {
     pub(super) backend: Backend,
     pub(super) native_runtime: bool,
 }
+
 pub(super) enum Backend {
+    #[cfg(feature = "user-windows")]
     Windows(WindowsConfig),
+    #[cfg(feature = "user-linux")]
     Linux(LinuxConfig),
+    #[cfg(feature = "user-darwin")]
     Darwin(DarwinConfig),
 }
+
 impl Config {
+    pub(super) fn console(&self) -> rax_engine::user::console::Console {
+        match self.backend {
+            #[cfg(feature = "user-windows")]
+            Backend::Windows(ref config) => config.console.clone(),
+            #[cfg(feature = "user-linux")]
+            Backend::Linux(ref config) => config.console.clone(),
+            #[cfg(feature = "user-darwin")]
+            Backend::Darwin(ref config) => config.console.clone(),
+        }
+    }
+
     pub(super) fn supply(&mut self, files: BTreeMap<String, Arc<[u8]>>) -> Result<()> {
         let native = self.native_runtime;
         let runtime_error = |error: std::io::Error| {
@@ -59,9 +80,11 @@ impl Config {
                 error.to_string(),
             )
         };
-        match &mut self.backend {
-            Backend::Windows(c) => c.supplied_dlls = files,
-            Backend::Darwin(c) => {
+        match self.backend {
+            #[cfg(feature = "user-windows")]
+            Backend::Windows(ref mut c) => c.supplied_dlls = files,
+            #[cfg(feature = "user-darwin")]
+            Backend::Darwin(ref mut c) => {
                 let files = rax_engine::user::supplied_fs::Files::new(files)
                     .map_err(|e| bad(e.to_string()))?;
                 if native {
@@ -70,7 +93,8 @@ impl Config {
                     c.supplied_files = Some(files);
                 }
             }
-            Backend::Linux(c) => {
+            #[cfg(feature = "user-linux")]
+            Backend::Linux(ref mut c) => {
                 let files = rax_engine::user::supplied_fs::Files::new(files)
                     .map_err(|e| bad(e.to_string()))?;
                 if native {
@@ -126,15 +150,15 @@ pub(super) fn config(bytes: &[u8]) -> Result<Config> {
             "process personality must be windows, linux, or darwin".into(),
         ));
     }
-    let darwin_abi = if object.contains_key("architecture") {
+    let darwin_arch = if object.contains_key("architecture") {
         if personality != "darwin" {
             return Err(bad(
                 "architecture selection is only available for Darwin Mach-O images",
             ));
         }
         Some(match text(&value, "architecture", "")?.as_str() {
-            "x86_64" => rax_engine::user::darwin::abi::DarwinAbi::X86_64,
-            "aarch64" => rax_engine::user::darwin::abi::DarwinAbi::Arm64,
+            "x86_64" => rax_engine::config::ArchKind::X86_64,
+            "aarch64" => rax_engine::config::ArchKind::Aarch64,
             _ => return Err(bad("Darwin architecture must be x86_64 or aarch64")),
         })
     } else {
@@ -264,69 +288,8 @@ pub(super) fn config(bytes: &[u8]) -> Result<Config> {
     }
 
     // Validate the request before reporting an unavailable personality.
-    let enabled = match personality.as_str() {
-        "linux" => cfg!(feature = "user-linux"),
-        "darwin" => cfg!(feature = "user-darwin"),
-        "windows" => cfg!(feature = "user-windows"),
-        _ => false,
-    };
-    if !enabled {
-        return Err(Failure(
-            RaxStatus::Unsupported,
-            format!("{personality} process support is disabled in this build"),
-        ));
-    }
-
-    if personality != "windows" {
-        let mut argv = vec![guest_path.as_bytes().to_vec()];
-        argv.extend(arguments.into_iter().map(String::into_bytes));
-        let envp = pairs
-            .into_iter()
-            .map(|(k, v)| format!("{k}={v}").into_bytes())
-            .collect();
-        if personality == "darwin" {
-            let console = rax_engine::user::console::CapturedConsole::new(Vec::new(), capacity)
-                .map_err(|e| bad(e.to_string()))?;
-            let files = rax_engine::user::supplied_fs::Files::new(BTreeMap::new())
-                .map_err(|e| bad(e.to_string()))?;
-            let mut cfg = DarwinConfig::embedded(guest_path, argv, envp, files, console);
-            cfg.abi = darwin_abi.or_else(|| {
-                native_runtime.then_some(if cfg!(target_arch = "aarch64") {
-                    rax_engine::user::darwin::abi::DarwinAbi::Arm64
-                } else {
-                    rax_engine::user::darwin::abi::DarwinAbi::X86_64
-                })
-            });
-            cfg.cwd = cwd;
-            cfg.arena_bytes = memory;
-            cfg.slice_insns = slice;
-            cfg.seed = seed;
-            if let Some(mode) = threading_mode {
-                cfg.threading_mode = mode;
-            }
-            cfg.cpus = cpus;
-            return Ok(Config {
-                backend: Backend::Darwin(cfg),
-                native_runtime,
-            });
-        }
-        let mut cfg = LinuxConfig::embedded(guest_path, argv, envp, Vec::new(), capacity)
-            .map_err(|e| bad(e.to_string()))?;
-        cfg.cwd = cwd;
-        cfg.arena_bytes = memory;
-        cfg.slice_insns = slice;
-        cfg.seed = seed;
-        cfg.cpu.arm_isa = linux_arm_isa;
-        if let Some(mode) = threading_mode {
-            cfg.threading_mode = mode;
-        }
-        cfg.cpus = cpus;
-        rax_engine::user::linux::embedding::validate(&cfg).map_err(|e| bad(e.to_string()))?;
-        Ok(Config {
-            backend: Backend::Linux(cfg),
-            native_runtime,
-        })
-    } else {
+    #[cfg(feature = "user-windows")]
+    if personality == "windows" {
         let mut cfg = WindowsConfig::embedded(guest_path, arguments, Vec::new(), capacity)
             .map_err(|e| bad(e.to_string()))?;
         cfg.command_line = command_line;
@@ -342,11 +305,81 @@ pub(super) fn config(bytes: &[u8]) -> Result<Config> {
         if value.get("environment").is_some() {
             cfg.env = Some(pairs);
         }
-        Ok(Config {
+        return Ok(Config {
             backend: Backend::Windows(cfg),
             native_runtime,
-        })
+        });
     }
+
+    #[cfg(any(feature = "user-linux", feature = "user-darwin"))]
+    if personality != "windows" {
+        let mut argv = vec![guest_path.as_bytes().to_vec()];
+        argv.extend(arguments.into_iter().map(String::into_bytes));
+        let envp: Vec<_> = pairs
+            .into_iter()
+            .map(|(k, v)| format!("{k}={v}").into_bytes())
+            .collect();
+        #[cfg(feature = "user-darwin")]
+        if personality == "darwin" {
+            let console = rax_engine::user::console::CapturedConsole::new(Vec::new(), capacity)
+                .map_err(|e| bad(e.to_string()))?;
+            let files = rax_engine::user::supplied_fs::Files::new(BTreeMap::new())
+                .map_err(|e| bad(e.to_string()))?;
+            let mut cfg = DarwinConfig::embedded(guest_path, argv, envp, files, console);
+            cfg.abi = darwin_arch
+                .map(|arch| {
+                    if arch == rax_engine::config::ArchKind::Aarch64 {
+                        DarwinAbi::Arm64
+                    } else {
+                        DarwinAbi::X86_64
+                    }
+                })
+                .or_else(|| {
+                    native_runtime.then_some(if cfg!(target_arch = "aarch64") {
+                        DarwinAbi::Arm64
+                    } else {
+                        DarwinAbi::X86_64
+                    })
+                });
+            cfg.cwd = cwd;
+            cfg.arena_bytes = memory;
+            cfg.slice_insns = slice;
+            cfg.seed = seed;
+            if let Some(mode) = threading_mode {
+                cfg.threading_mode = mode;
+            }
+            cfg.cpus = cpus;
+            return Ok(Config {
+                backend: Backend::Darwin(cfg),
+                native_runtime,
+            });
+        }
+
+        #[cfg(feature = "user-linux")]
+        if personality == "linux" {
+            let mut cfg = LinuxConfig::embedded(guest_path, argv, envp, Vec::new(), capacity)
+                .map_err(|e| bad(e.to_string()))?;
+            cfg.cwd = cwd;
+            cfg.arena_bytes = memory;
+            cfg.slice_insns = slice;
+            cfg.seed = seed;
+            cfg.cpu.arm_isa = linux_arm_isa;
+            if let Some(mode) = threading_mode {
+                cfg.threading_mode = mode;
+            }
+            cfg.cpus = cpus;
+            rax_engine::user::linux::embedding::validate(&cfg).map_err(|e| bad(e.to_string()))?;
+            return Ok(Config {
+                backend: Backend::Linux(cfg),
+                native_runtime,
+            });
+        }
+    }
+
+    Err(Failure(
+        RaxStatus::Unsupported,
+        format!("{personality} process support is disabled in this build"),
+    ))
 }
 
 #[cfg(test)]

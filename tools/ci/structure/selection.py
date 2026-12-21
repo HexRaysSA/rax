@@ -11,15 +11,19 @@ PERSONALITIES = {
 }
 
 
-def check(features, guests, personalities=()):
+def dependencies(package, features):
     command = [
-        "cargo", "tree", "--locked", "-p", "rax",
+        "cargo", "tree", "--locked", "-p", package,
         "--edges", "normal", "--prefix", "none", "--no-default-features",
     ]
     if features:
         command.extend(["--features", features])
 
-    packages = {line.split()[0] for line in output(*command).splitlines() if line}
+    return {line.split()[0] for line in output(*command).splitlines() if line}
+
+
+def check(features, guests, personalities=()):
+    packages = dependencies("rax", features)
     selected = {
         name for name in packages
         if name.startswith(("rax-isa-", "rax-user-"))
@@ -35,7 +39,19 @@ def check(features, guests, personalities=()):
         )
 
 
+def check_sdk(features, personalities):
+    packages = dependencies("rax-capi", features)
+    selected = {name for name in PERSONALITIES if f"rax-user-{name}" in packages}
+    if selected != set(personalities):
+        raise SystemExit(
+            f"SDK {features or 'minimal'}: expected {sorted(personalities)}, "
+            f"found {sorted(selected)}"
+        )
+
+
 def main():
+    check_sdk("", [])
+    check_sdk("all-personalities", PERSONALITIES)
     check("", set())
     check("smir-jit,trace,debug,profiling", set())
     for guest in sorted(GUESTS):
@@ -43,6 +59,7 @@ def main():
 
     for name, guests in PERSONALITIES.items():
         check(f"user-{name}", guests, [name])
+        check_sdk(f"user-{name}", [name])
 
     check("guest-ebpf,user-darwin", {"ebpf", "arm", "x86_64"}, ["darwin"])
     check("all-guests", GUESTS)

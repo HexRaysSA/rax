@@ -35,12 +35,9 @@ name = "rax"
 crate-type = ["staticlib", "cdylib", "rlib"]
 
 [dependencies]
-# The ABI shares VM, oracle and process types across all entry points.
-# The package selectors below govern admission even if Cargo unifies dependencies.
-rax_engine = { path = "..", package = "rax", default-features = false, features = [
-    "all-guests",
-    "all-personalities",
-] }
+# VM and oracle entry points share the full set of architectural types.
+# Process implementations are selected independently below.
+rax_engine = { path = "..", package = "rax", default-features = false, features = ["all-guests"] }
 # Reads the JSON `serde_json::Value` returned by the engine's static decoder
 # (`rax_engine::isa_oracle::decode_to_json`) for `rax_decode`.
 serde_json.workspace = true

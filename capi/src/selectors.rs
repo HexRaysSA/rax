@@ -51,18 +51,19 @@ fn guest_selection_applies_to_execution_and_decode() {
 }
 
 #[test]
-fn excluded_personalities_are_rejected_before_image_loading() {
-    for (name, enabled) in [
-        ("linux", cfg!(feature = "user-linux")),
-        ("darwin", cfg!(feature = "user-darwin")),
-        ("windows", cfg!(feature = "user-windows")),
-    ] {
-        if enabled {
-            continue;
-        }
+fn only_selected_personalities_reach_the_image_loader() {
+    use rax_engine::user::image::macho::MH_EXECUTE;
 
+    let elf = include_bytes!("../../tests/fixtures/user/linux/bin/x86_64/hello");
+    let pe = include_bytes!("../../tests/fixtures/user/windows/bin/x64/smoke.exe");
+    let macho = crate::process::macho_fixture::image(false, &[0x90], false, MH_EXECUTE);
+
+    for (name, image, enabled) in [
+        ("linux", elf.as_slice(), cfg!(feature = "user-linux")),
+        ("darwin", macho.as_slice(), cfg!(feature = "user-darwin")),
+        ("windows", pe.as_slice(), cfg!(feature = "user-windows")),
+    ] {
         let options = format!(r#"{{"personality":"{name}"}}"#);
-        let image = [0u8; 4];
         let mut process = ptr::null_mut();
         let status = rax_process_open_image(
             image.as_ptr(),
@@ -73,8 +74,16 @@ fn excluded_personalities_are_rejected_before_image_loading() {
             0,
             &mut process,
         );
-        assert_eq!(status, RaxStatus::Unsupported, "{name}");
-        assert!(process.is_null());
+        let expected = if enabled {
+            RaxStatus::Ok
+        } else {
+            RaxStatus::Unsupported
+        };
+        assert_eq!(status, expected, "{name}");
+        assert_eq!(!process.is_null(), enabled);
+        if enabled {
+            assert_eq!(crate::rax_process_close(process), RaxStatus::Ok);
+        }
     }
 }
 

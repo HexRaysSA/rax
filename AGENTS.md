@@ -229,7 +229,7 @@ CLI/config -> VM runtime -> machine -> devices
                                   -> SMIR lift/interpret/optimize/lower/runtime
 static oracle -------------------> ISA decode + SMIR analysis
 C API ---------------------------> public engine and oracle surfaces
-rax-user -> user::linux ---------> user::{image,mm,cpu} -> ISA cores in user mode
+rax-user -> user::{linux,darwin,windows} -> user::{image,mm,cpu} -> ISA cores in user mode
 ```
 
 This is an ownership guide, not a strict dependency DAG. Inspect actual imports
@@ -1322,7 +1322,7 @@ when available. Primary repository references include:
 - eBPF (RFC 9669 / Linux kernel) and Solana SBPF specifications:
   `docs/specifications/ebpf/`
 - SMIR implementation contract:
-  current `src/smir/`, with derived documentation under
+  current `crates/smir/` and integration code in `src/smir/`, with derived documentation under
   `docs/specifications/smir/`
 
 Do not cite a document merely because its filename looks relevant. Verify the

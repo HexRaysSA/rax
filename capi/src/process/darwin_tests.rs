@@ -1,6 +1,7 @@
 //! Context commits use the personality's completed-return ownership.
 use super::*;
 use crate::process::macho_fixture::{ENTRY, image};
+use crate::process::runtime::GuestProcess;
 use rax_engine::user::darwin::abi::{Errno, tables::nr};
 use rax_engine::user::darwin::arch::Rv;
 use rax_engine::user::darwin::kevent::{Kev, Layout, ev, evfilt, kflag};
@@ -228,10 +229,10 @@ fn completed_pipe_context_writes_preserve_edits_and_identical_snapshots() {
             if mode == 3 {
                 let original = state.clone();
                 state.pop();
-                assert!(p.write_context(tid32, &state).is_err());
+                assert!(p.write_context(tid32, state).is_err());
                 assert_eq!(p.read_context(tid32).unwrap(), original);
             } else if mode != 0 {
-                p.write_context(tid32, &state).unwrap();
+                p.write_context(tid32, state).unwrap();
             }
             assert_eq!(
                 p.0.run_slice(1, &AtomicBool::new(false)),

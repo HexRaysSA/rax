@@ -306,9 +306,10 @@ The architecture-specific lifting and instruction metadata functions also
 return `RAX_ERR_UNSUPPORTED` for excluded guests. The existing C architecture
 enum has no eBPF entry.
 
-The SDK still links the shared engine implementations for its VM, oracle and
-process types. Selectors restrict API access even when other workspace members
-enable more engines. Use the Rust library for dependency pruning.
+The SDK omits unselected OS personality crates. Its VM and oracle entry
+points still share the full set of CPU implementations. Guest selectors
+restrict API access even when another package enables additional engines.
+Use `-p rax --lib` to prune CPU dependencies in a Rust build.
 
 | feature | effect |
 |---------|--------|
