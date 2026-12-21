@@ -13,6 +13,7 @@ mod apx;
 mod evex;
 mod leave;
 mod opmask;
+#[cfg(feature = "guest-riscv")]
 mod riscv;
 mod scalar;
 mod simd;

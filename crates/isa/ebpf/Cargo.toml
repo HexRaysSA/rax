@@ -16,7 +16,7 @@ smir = ["dep:rax-smir"]
 
 [dependencies]
 rax-memory.workspace = true
-rax-model-ebpf.workspace = true
+rax-model-ebpf = { workspace = true, features = ["decoder"] }
 rax-smir = { workspace = true, optional = true }
 rax-state.workspace = true
 vm-memory.workspace = true

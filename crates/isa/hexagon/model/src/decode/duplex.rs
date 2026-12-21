@@ -490,12 +490,6 @@ fn decode_subinsn(
     })
 }
 
-pub(super) fn duplex_iclass(word: u32) -> u8 {
-    let low = ((word >> 13) & 0x1) as u8;
-    let high = ((word >> 29) & 0x7) as u8;
-    (high << 1) | low
-}
-
 pub fn decode_duplex(word: u32, isa: HexagonIsa) -> Option<(DecodedSub, DecodedSub)> {
     decode_duplex_extended(word, isa, None)
 }

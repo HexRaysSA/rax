@@ -225,7 +225,10 @@ instruction bytes for replay classification and retirement checks.
 The [memory interface](../../crates/smir/src/ir/memory/) supports flat and
 shared RAM. The [lifting interface](../../crates/smir/src/lift/) reads executable
 bytes separately from data accesses. All five guest lifters use the guest
-models without linking the direct CPU implementations.
+models without linking the direct CPU implementations. The `guest-*` features
+of `rax-smir` select the lifters, the lowerers for other hosts and native
+admission, and enable `decoder` in the matching model crate. Operand types
+from every model remain available because the IR refers to them.
 The [optimizer](../../crates/smir/src/optimize/) uses the IR directly. Tests that
 also require a CPU or the interpreter stay in the root package. The lifters,
 optimizer and execution engines share
@@ -240,6 +243,9 @@ runtime code. Tests requiring a full CPU or native lowerer stay in
 `src/smir/interpret/tests/`. The root enables its `guest-hexagon` feature to attach a shared Monitor
 core to a thread. Without that feature the context builds against guest
 models, shared state, core services, Hexagon timers and `rax-smir`.
+Encoded Hexagon packets need `guest-hexagon` and RISC-V vector instructions
+need `guest-riscv`, since both decode the original instruction words. Without
+the feature those operations exit as unsupported.
 CI limits direct CPU dependencies in the interpreter to this optional
 Hexagon binding. The IR and lowerers remain independent of CPU crates.
 
@@ -302,7 +308,9 @@ keeps its private frame layout and calling convention together.
 [`rax-oracle`](../../crates/oracle/src/lib.rs) decodes and lifts supplied
 bytes and serializes the result as JSON. Seeded analysis evaluates the lifted
 operations with the SMIR interpreter. It uses the guest models directly and
-cannot link a CPU engine. The root exposes it as `rax::oracle` and
+cannot link a CPU engine. Its `guest-*` features select which guests it can
+decode. `missing_guest_feature` names the feature a request needs when the
+build excludes that guest. The root exposes it as `rax::oracle` and
 `rax::isa_oracle`. Run `cargo test -p rax-oracle` for its unit tests and
 `cargo test -p rax --test isa_oracle` for the public interface.
 

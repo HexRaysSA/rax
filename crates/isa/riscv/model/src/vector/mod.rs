@@ -6,7 +6,7 @@ mod conversion;
 mod mask;
 mod memory;
 mod permute;
-#[cfg(test)]
+#[cfg(all(test, feature = "decoder"))]
 mod tests;
 mod validation;
 

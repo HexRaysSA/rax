@@ -20,16 +20,22 @@
 //! let insn = decoder.decode(&[0x20, 0x00, 0x80, 0xd2]); // mov x0, #1
 //! ```
 
+#[cfg(feature = "decoder")]
 pub mod aarch32;
+#[cfg(feature = "decoder")]
 pub mod aarch64;
 pub mod operand;
+#[cfg(feature = "decoder")]
 pub mod thumb;
 
 use crate::ExecutionState;
 
+#[cfg(feature = "decoder")]
 pub use aarch32::Aarch32Decoder;
+#[cfg(feature = "decoder")]
 pub use aarch64::Aarch64Decoder;
 pub use operand::*;
+#[cfg(feature = "decoder")]
 pub use thumb::ThumbDecoder;
 
 /// Condition codes for conditional execution.
@@ -1271,10 +1277,12 @@ impl std::fmt::Display for Mnemonic {
 }
 
 /// Unified decoder that handles all ARM execution states.
+#[cfg(feature = "decoder")]
 pub struct Decoder {
     state: ExecutionState,
 }
 
+#[cfg(feature = "decoder")]
 impl Decoder {
     /// Create a new decoder for the specified execution state.
     pub fn new(state: ExecutionState) -> Self {
@@ -1414,7 +1422,7 @@ impl std::fmt::Display for DecodeError {
 
 impl std::error::Error for DecodeError {}
 
-#[cfg(test)]
+#[cfg(all(test, feature = "decoder"))]
 mod tests {
     use super::*;
 

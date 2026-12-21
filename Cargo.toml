@@ -472,6 +472,8 @@ guest-x86_64 = [
     "dep:rax-isa-x86_64",
     "dep:rax-model-x86_64",
     "dep:rax-user-core",
+    "rax-oracle?/guest-x86_64",
+    "rax-smir?/guest-x86_64",
     "rax-user-cpu/guest-x86_64",
 ]
 guest-arm = [
@@ -479,17 +481,24 @@ guest-arm = [
     "dep:rax-model-arm",
     "rax-backend-emulator/guest-arm",
     "dep:rax-user-core",
+    "rax-oracle?/guest-arm",
+    "rax-smir?/guest-arm",
     "rax-user-cpu/guest-arm",
 ]
 guest-riscv = [
     "dep:rax-isa-riscv",
     "rax-backend-emulator/guest-riscv",
     "dep:rax-user-core",
+    "rax-oracle?/guest-riscv",
+    "rax-smir?/guest-riscv",
+    "rax-smir-interpreter?/guest-riscv",
     "rax-user-cpu/guest-riscv",
 ]
 guest-hexagon = [
     "dep:rax-isa-hexagon",
     "dep:rax-model-hexagon",
+    "rax-oracle?/guest-hexagon",
+    "rax-smir?/guest-hexagon",
     "rax-smir-interpreter/guest-hexagon",
 ]
 guest-ebpf = [
@@ -499,6 +508,8 @@ guest-ebpf = [
     "dep:rax-isa-ebpf",
     "dep:rax-model-ebpf",
     "rax-backend-emulator/guest-ebpf",
+    "rax-oracle?/guest-ebpf",
+    "rax-smir/guest-ebpf",
 ]
 
 user-linux = [

@@ -12,8 +12,11 @@ include = ["/src/**/*.rs", "/Cargo.toml"]
 workspace = true
 
 [features]
+default = ["guest-hexagon", "guest-riscv"]
 jit = ["rax-smir/jit"]
-guest-hexagon = ["dep:rax-isa-hexagon"]
+# These guests decode instruction words that their SMIR operations carry.
+guest-hexagon = ["dep:rax-isa-hexagon", "rax-model-hexagon/decoder"]
+guest-riscv = ["rax-model-riscv/decoder"]
 
 [dependencies]
 rax-core.workspace = true
@@ -26,3 +29,6 @@ rax-model-riscv.workspace = true
 rax-model-x86_64.workspace = true
 rax-smir.workspace = true
 rax-state.workspace = true
+
+[dev-dependencies]
+rax-smir = { workspace = true, features = ["guest-x86_64"] }

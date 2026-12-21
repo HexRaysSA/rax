@@ -12,6 +12,9 @@ include = ["/src/**/*.rs", "/Cargo.toml"]
 workspace = true
 
 [features]
+default = ["decoder"]
+# Instruction decoding. SMIR needs only the operand types.
+decoder = []
 cli = ["dep:clap"]
 
 [dependencies]

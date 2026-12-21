@@ -19,16 +19,7 @@
 
 use serde_json::{Value, json};
 
-/// The default operand and address size of x86 code: the code segment's
-/// L and D bits (64-bit mode, 32-bit protected mode, or 16-bit real,
-/// virtual-8086, or protected mode).
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
-pub enum X86CodeSize {
-    Bits16,
-    Bits32,
-    #[default]
-    Bits64,
-}
+use super::X86CodeSize;
 
 /// Architectural limit on an instruction's length (SDM Vol. 2, 2.3.11).
 const MAX_LEN: usize = 15;

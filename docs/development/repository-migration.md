@@ -788,6 +788,20 @@ must link and run without relying on libraries pulled in by the root.
 `rax::oracle` and `rax::isa_oracle` remain available. Run
 `cargo test -p rax-oracle` and `cargo test -p rax --test isa_oracle`.
 
+The guest decoders are optional within the model crates, SMIR and the oracle.
+These files moved so each guest can be compiled out as a unit.
+
+| Previous path | Current path |
+|---|---|
+| `crates/isa/riscv/model/src/decode/{atomic,hypervisor,op_imm,zfa_moves,tests}.rs` | `decode/word/` |
+| 32-bit decoder in `crates/isa/riscv/model/src/decode/mod.rs` | `decode/word/mod.rs` |
+| Instruction types in `crates/isa/hexagon/model/src/decode/mod.rs` | `decode/instruction.rs` |
+| x86 decoding in `crates/oracle/src/lib.rs` | `x86.rs` |
+| RISC-V decoding in `crates/oracle/src/lib.rs` | `riscv.rs` |
+| Hexagon IR output in `crates/oracle/src/hexagon.rs` | `hexagon_ir.rs` |
+
+Public imports are unchanged.
+
 ## Build selection
 
 The [feature reference](../reference/build-features.md) lists the guest and OS

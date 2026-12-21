@@ -86,9 +86,16 @@ impl SystemOperationValidation for rax_model_hexagon::decode::SystemOperation<VR
             .all(|reg| matches!(reg, VReg::Arch(ArchReg::Hexagon(HexagonReg::R(0..=31)))))
     }
 
+    /// Without the packet decoder, only a solo operation can be validated.
+    #[cfg(not(feature = "guest-hexagon"))]
+    fn valid_alu_group(self, _ops: &[super::SmirOp], _index: usize) -> bool {
+        false
+    }
+
     /// A handwritten solo boundary does not authorize an arbitrary
     /// companion. Check the original packet with the ISA issue rules
     /// and require its final operation to match the supplied operands.
+    #[cfg(feature = "guest-hexagon")]
     fn valid_alu_group(self, ops: &[super::SmirOp], index: usize) -> bool {
         use super::OpKind as K;
         use crate::ir::types::{ArchReg, HexagonReg};

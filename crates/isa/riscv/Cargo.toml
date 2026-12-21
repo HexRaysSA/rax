@@ -16,7 +16,7 @@ smir-jit = ["dep:rax-smir", "rax-smir/jit"]
 
 [dependencies]
 rax-core.workspace = true
-rax-model-riscv.workspace = true
-rax-smir = { workspace = true, optional = true }
+rax-model-riscv = { workspace = true, features = ["decoder"] }
+rax-smir = { workspace = true, optional = true, features = ["guest-riscv"] }
 rax-state.workspace = true
 serde.workspace = true

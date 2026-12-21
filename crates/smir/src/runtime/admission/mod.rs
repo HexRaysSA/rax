@@ -1,20 +1,32 @@
 //! Native admission for Arm and x86-64 guest code on AArch64 and x86-64 hosts.
 
+#[cfg(feature = "guest-arm")]
 mod aarch32;
+#[cfg(feature = "guest-arm")]
 mod aarch32_to_aarch64;
+#[cfg(feature = "guest-arm")]
 mod aarch32_to_x86_64;
+#[cfg(feature = "guest-arm")]
 mod aarch64;
+#[cfg(feature = "guest-arm")]
 mod aarch64_to_x86_64;
+#[cfg(feature = "guest-x86_64")]
 pub mod x86_64;
+#[cfg(feature = "guest-x86_64")]
 mod x86_64_to_aarch64;
 
+#[cfg(feature = "guest-arm")]
 pub use aarch32_to_aarch64::*;
+#[cfg(feature = "guest-arm")]
 pub use aarch32_to_x86_64::*;
+#[cfg(feature = "guest-arm")]
 pub use aarch64::*;
+#[cfg(feature = "guest-arm")]
 pub use aarch64_to_x86_64::*;
+#[cfg(feature = "guest-x86_64")]
 pub use x86_64_to_aarch64::*;
 
-#[cfg(test)]
+#[cfg(all(test, feature = "guest-arm"))]
 mod tests {
     use super::*;
     use crate::ir::types::FunctionId;

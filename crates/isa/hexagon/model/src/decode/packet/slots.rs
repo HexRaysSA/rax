@@ -253,7 +253,7 @@ mod tests {
     }
 }
 
-#[cfg(test)]
+#[cfg(all(test, feature = "decoder"))]
 #[test]
 fn scalar_store_companions_match_the_decoded_instruction_classes() {
     // Check the schedule independently of the generated opcode names.
@@ -295,7 +295,7 @@ fn scalar_store_companions_match_the_decoded_instruction_classes() {
     assert_eq!(returns, 5);
 }
 
-#[cfg(test)]
+#[cfg(all(test, feature = "decoder"))]
 #[test]
 fn hvx_issue_classes_match_decoded_memory_ports_for_every_revision() {
     use HexagonIsa::*;

@@ -11,6 +11,14 @@ include = ["/src/**/*.rs", "/Cargo.toml"]
 [lints]
 workspace = true
 
+[features]
+default = ["guest-arm", "guest-ebpf", "guest-hexagon", "guest-riscv", "guest-x86_64"]
+guest-arm = ["rax-smir/guest-arm"]
+guest-ebpf = ["rax-smir/guest-ebpf"]
+guest-hexagon = ["rax-smir/guest-hexagon"]
+guest-riscv = ["rax-smir/guest-riscv", "rax-smir-interpreter/guest-riscv"]
+guest-x86_64 = ["rax-smir/guest-x86_64"]
+
 [dependencies]
 rax-core.workspace = true
 rax-model-arm.workspace = true

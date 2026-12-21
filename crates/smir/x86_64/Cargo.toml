@@ -16,9 +16,10 @@ smir-jit = ["rax-smir/jit"]
 
 [dependencies]
 rax-model-x86_64.workspace = true
-rax-smir.workspace = true
+rax-smir = { workspace = true, features = ["guest-x86_64"] }
 rax-smir-interpreter.workspace = true
 
 [dev-dependencies]
 rax-core.workspace = true
 rax-model-ebpf.workspace = true
+rax-smir = { workspace = true, features = ["guest-arm"] }

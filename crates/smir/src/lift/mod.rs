@@ -2,13 +2,20 @@
 //!
 //! This module provides traits and types for lifting machine code to SMIR.
 
+#[cfg(feature = "guest-arm")]
 pub mod arm;
+#[cfg(feature = "guest-ebpf")]
 pub mod ebpf;
+#[cfg(feature = "guest-hexagon")]
 pub mod hexagon;
+#[cfg(feature = "guest-riscv")]
 pub mod riscv;
+#[cfg(feature = "guest-x86_64")]
 pub mod x86_64;
 
+#[cfg(feature = "guest-arm")]
 pub use arm::{aarch32, aarch64, thumb};
+#[cfg(feature = "guest-x86_64")]
 pub use x86_64::avx10;
 
 use std::collections::HashMap;

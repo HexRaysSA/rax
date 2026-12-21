@@ -12,6 +12,7 @@ use std::fmt;
 
 use rax_state::Endian;
 
+#[cfg(feature = "decoder")]
 mod validation;
 
 /// Size in bytes of a basic eBPF instruction slot (64 bits).
@@ -493,6 +494,7 @@ impl fmt::Display for EbpfDecodeError {
 
 impl std::error::Error for EbpfDecodeError {}
 
+#[cfg(feature = "decoder")]
 #[inline]
 fn validate_reg(reg: u8) -> Result<u8, EbpfDecodeError> {
     if reg <= FRAME_PTR_REG {
@@ -503,6 +505,7 @@ fn validate_reg(reg: u8) -> Result<u8, EbpfDecodeError> {
 }
 
 /// Decode one eBPF or Solana SBPF instruction from `bytes`.
+#[cfg(feature = "decoder")]
 pub fn decode_insn(
     bytes: &[u8],
     dialect: EbpfDialect,
@@ -513,6 +516,7 @@ pub fn decode_insn(
     Ok(insn)
 }
 
+#[cfg(feature = "decoder")]
 fn decode_fields(
     bytes: &[u8],
     dialect: EbpfDialect,

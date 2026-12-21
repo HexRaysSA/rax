@@ -552,6 +552,7 @@ dependencies = [
  "rax-isa-riscv",
  "rax-memory",
  "rax-model-arm",
+ "rax-smir",
  "rax-state",
  "serde",
  "sha2",
@@ -918,6 +919,7 @@ dependencies = [
  "rax-memory",
  "rax-model-arm",
  "rax-observability",
+ "rax-smir",
  "rax-user-core",
  "vm-memory",
 ]

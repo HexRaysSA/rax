@@ -36,6 +36,14 @@ pub(super) fn check(hw: &HexagonHardware, body: &[SmirOp]) -> Result<(), BlockRe
         return Ok(());
     };
     let uses_hvx = match body[end].kind {
+        #[cfg(not(feature = "guest-hexagon"))]
+        OpKind::HexagonEncodedCommit { .. } => {
+            return Err(BlockResult::Exit(ExitReason::Unsupported {
+                addr: body[end].guest_pc,
+                operation: "encoded Hexagon packet without the guest-hexagon feature",
+            }));
+        }
+        #[cfg(feature = "guest-hexagon")]
         OpKind::HexagonEncodedCommit { isa, words } => {
             if hw.hvx_enabled() && hw.read(29) as u8 == HexagonHardware::revision(isa) {
                 return Ok(());

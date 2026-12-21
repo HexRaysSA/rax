@@ -167,7 +167,7 @@ impl SupervisorTransfer {
     }
 }
 
-#[cfg(test)]
+#[cfg(all(test, feature = "decoder"))]
 mod tests {
     use super::super::{HexagonIsa::*, packet_word};
     use super::*;

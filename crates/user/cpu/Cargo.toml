@@ -13,7 +13,7 @@ workspace = true
 
 [features]
 default = ["guest-arm", "guest-riscv", "guest-x86_64"]
-guest-arm = ["dep:rax-isa-arm", "dep:rax-model-arm"]
+guest-arm = ["dep:rax-isa-arm", "dep:rax-model-arm", "rax-smir?/guest-arm"]
 guest-riscv = ["dep:rax-isa-riscv"]
 guest-x86_64 = ["dep:rax-contracts", "dep:rax-isa-x86_64"]
 smir-jit = [

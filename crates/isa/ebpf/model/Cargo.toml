@@ -11,5 +11,11 @@ include = ["/src/**/*.rs", "/Cargo.toml"]
 [lints]
 workspace = true
 
+[features]
+default = ["decoder"]
+# Instruction decoding, disassembly and program verification. SMIR needs only
+# the operand types.
+decoder = []
+
 [dependencies]
 rax-state.workspace = true

@@ -8,7 +8,7 @@ use crate::abi::aarch64::Aarch64GuestRegs;
 use crate::abi::riscv::registers::RiscVGuestRegs;
 #[cfg(target_arch = "x86_64")]
 use crate::abi::x86_64::GuestRegs;
-#[cfg(all(target_os = "linux", target_arch = "x86_64"))]
+#[cfg(all(feature = "guest-arm", target_os = "linux", target_arch = "x86_64"))]
 use crate::lower::cross::arm::aarch32::x86_64::slice::Aarch32NativeSlice;
 
 /// Executable mapping with guest-specific entry points.
@@ -68,7 +68,7 @@ impl ExecMem {
     /// # Safety
     /// The entry must use the private slice ABI and its callbacks must remain
     /// valid for this synchronous invocation.
-    #[cfg(all(target_os = "linux", target_arch = "x86_64"))]
+    #[cfg(all(feature = "guest-arm", target_os = "linux", target_arch = "x86_64"))]
     pub unsafe fn run_aarch32_slice(&self, offset: usize, state: &mut Aarch32NativeSlice) {
         type Entry = unsafe extern "sysv64" fn(*mut Aarch32NativeSlice);
         // SAFETY: The caller guarantees that the code and state use this ABI.

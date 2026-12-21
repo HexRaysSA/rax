@@ -4,7 +4,9 @@
 //! constructing a CPU or a virtual machine.
 
 mod address;
+#[cfg(feature = "guest-arm")]
 mod arm;
+#[cfg(feature = "guest-arm")]
 mod arm_control_flow;
 mod arm_pauth;
 mod arm_registers;
@@ -12,30 +14,34 @@ mod arm_simd_resize;
 mod arm_simd_saturating;
 pub mod batch;
 mod call_target;
+#[cfg(feature = "guest-ebpf")]
 mod ebpf;
+#[cfg(feature = "guest-hexagon")]
 mod hexagon;
+mod hexagon_ir;
+mod lift;
+#[cfg(feature = "guest-riscv")]
+mod riscv;
+#[cfg(feature = "guest-x86_64")]
+mod x86;
 mod x86_fma;
 mod x86_frame;
+#[cfg(feature = "guest-x86_64")]
 mod x86_legacy;
 mod x86_opmask;
 
 pub use batch::{BatchDecodeInput, decode_batch_json, decode_batch_json_with_seed};
-pub use x86_legacy::X86CodeSize;
 
 use arm_registers::arm_reg_name;
 use call_target::call_target_json;
-use ebpf::{decode_ebpf, ebpf_endian};
-use hexagon::decode_hexagon_packet;
+use lift::lift_instruction;
 
 use rax_core::guest::{Aarch32Isa, Endianness, HexagonIsa};
 use rax_model_arm::ExecutionState;
-use rax_model_arm::decoder::{DecodedInsn as ArmInsn, Operand as ArmOperand};
 use rax_model_ebpf::EbpfConfig;
 use rax_model_ebpf::decode::{EbpfDialect, SbpfVersion};
-use rax_model_hexagon::decode::{self as hex_decode, DecodedInsn as HexInsn};
-use rax_model_hexagon::opcode as hex_opcode;
-use rax_model_riscv::decode as rv_decode;
-use rax_model_riscv::{Insn as RvInsn, Isa as RvIsa, Op as RvOp, Xlen};
+use rax_model_hexagon::decode as hex_decode;
+use rax_model_riscv::{Isa as RvIsa, Xlen};
 use rax_smir::ir::flags::{FlagSet, FlagUpdate};
 use rax_smir::ir::memory::{FlatMemory, SmirMemory};
 use rax_smir::ir::ops::{
@@ -61,12 +67,7 @@ use rax_smir::ir::types::{
     X86FmaKind, X86FmaOrder, X86FpBinaryOp, X86NarrowMode, X86Reg,
 };
 use rax_smir::ir::{CallTarget, SmirBlock, Terminator, TrapKind};
-use rax_smir::lift::aarch64::Aarch64Lifter;
-use rax_smir::lift::ebpf::EbpfLifter;
-use rax_smir::lift::hexagon::HexagonLifter;
-use rax_smir::lift::riscv::{RiscVExtensions, RiscVLifter};
-use rax_smir::lift::x86_64::X86_64Lifter;
-use rax_smir::lift::{ControlFlow, LiftContext, SmirLifter};
+use rax_smir::lift::{ControlFlow, LiftContext};
 use rax_smir_interpreter::context::SmirContext;
 use rax_smir_interpreter::interpret::SmirInterpreter;
 use serde_json::{Map, Value, json};
@@ -115,12 +116,15 @@ impl RiscVIsaProfile {
     }
 }
 
-fn riscv_extensions(profile: RiscVIsaProfile) -> RiscVExtensions {
-    match profile {
-        RiscVIsaProfile::Rv64Gc => RiscVExtensions::rv64gc(),
-        RiscVIsaProfile::Rv64I => RiscVExtensions::rv64i(),
-        RiscVIsaProfile::Rv64Imac => RiscVExtensions::rv64imac(),
-    }
+/// The default operand and address size of x86 code: the code segment's
+/// L and D bits (64-bit mode, 32-bit protected mode, or 16-bit real,
+/// virtual-8086, or protected mode).
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum X86CodeSize {
+    Bits16,
+    Bits32,
+    #[default]
+    Bits64,
 }
 
 #[derive(Clone, Copy, Debug)]
@@ -265,14 +269,40 @@ pub fn decode_to_json_with_seed(
     Ok(value)
 }
 
+/// Cargo feature needed for the guest selected by `opts`, if this build
+/// excludes it.
+pub fn missing_guest_feature(opts: &OracleOptions) -> Option<&'static str> {
+    lift::missing_guest_feature(match opts.isa {
+        OracleIsa::X86_64 => SourceArch::X86_64,
+        OracleIsa::Arm => SourceArch::Aarch64,
+        OracleIsa::Hexagon => SourceArch::Hexagon,
+        OracleIsa::RiscV => SourceArch::RiscV64,
+        OracleIsa::Ebpf => SourceArch::Ebpf,
+        OracleIsa::Smir => opts.smir_source,
+    })
+}
+
 fn decode_to_json_no_seed(bytes: &[u8], opts: &OracleOptions) -> Result<Value, String> {
+    if let Some(feature) = missing_guest_feature(opts) {
+        return Err(format!(
+            "this build does not include the selected guest (enable the {feature} feature)"
+        ));
+    }
     match opts.isa {
-        OracleIsa::X86_64 => decode_x86(bytes, opts),
+        #[cfg(feature = "guest-x86_64")]
+        OracleIsa::X86_64 => x86::decode_x86(bytes, opts),
+        #[cfg(feature = "guest-arm")]
         OracleIsa::Arm => arm::decode_arm(bytes, opts),
-        OracleIsa::Hexagon => decode_hexagon_packet(bytes, opts),
-        OracleIsa::RiscV => decode_riscv(bytes, opts),
-        OracleIsa::Ebpf => decode_ebpf(bytes, opts),
+        #[cfg(feature = "guest-hexagon")]
+        OracleIsa::Hexagon => hexagon::decode_hexagon_packet(bytes, opts),
+        #[cfg(feature = "guest-riscv")]
+        OracleIsa::RiscV => riscv::decode_riscv(bytes, opts),
+        #[cfg(feature = "guest-ebpf")]
+        OracleIsa::Ebpf => ebpf::decode_ebpf(bytes, opts),
         OracleIsa::Smir => Ok(decode_smir_only(bytes, opts)),
+        // The check above rejects every guest whose arm is compiled out.
+        #[allow(unreachable_patterns)]
+        isa => Err(format!("no decoder for {isa:?}")),
     }
 }
 
@@ -336,102 +366,6 @@ fn parse_u64ish(raw: &str) -> Result<u64, String> {
     } else {
         s.parse::<u64>().map_err(|e| e.to_string())
     }
-}
-
-fn decode_x86(bytes: &[u8], opts: &OracleOptions) -> Result<Value, String> {
-    match opts.x86_code_size {
-        X86CodeSize::Bits64 => Ok(decode_x86_64(bytes, opts)),
-        size => x86_legacy::decode_json(
-            bytes,
-            opts.pc,
-            size,
-            input_json(bytes),
-            side_effects_not_run(),
-        ),
-    }
-}
-
-fn decode_x86_64(bytes: &[u8], opts: &OracleOptions) -> Value {
-    let prefix = decode_x86_prefix_metadata(bytes);
-    let smir = if opts.include_smir {
-        lift_smir(SourceArch::X86_64, bytes, opts)
-    } else {
-        json!({"available": false, "reason": "disabled"})
-    };
-    let control_flow = smir
-        .get("control_flow")
-        .cloned()
-        .unwrap_or_else(|| json!({"kind": "unknown"}));
-
-    json!({
-        "isa": "x86_64",
-        "pc": hex_u64(opts.pc),
-        "input": input_json(bytes),
-        "decoded_ops": [prefix],
-        "packet_flags": null,
-        "control_flow": control_flow,
-        "smir": smir,
-        "side_effects": side_effects_not_run(),
-    })
-}
-
-fn decode_riscv(bytes: &[u8], opts: &OracleOptions) -> Result<Value, String> {
-    if bytes.len() < 2 {
-        return Err("RISC-V decode needs at least 2 bytes".to_string());
-    }
-
-    let isa = opts.riscv_isa.isa();
-    let compressed = bytes[0] & 0x03 != 0x03;
-    let insn = if compressed {
-        let half = u16::from_le_bytes([bytes[0], bytes[1]]);
-        rv_decode::decode_compressed(half, opts.riscv_xlen, &isa)
-    } else {
-        if bytes.len() < 4 {
-            return Err("RISC-V 32-bit instruction needs 4 bytes".to_string());
-        }
-        let word = u32::from_le_bytes([bytes[0], bytes[1], bytes[2], bytes[3]]);
-        rv_decode::decode(word, opts.riscv_xlen, &isa)
-    };
-    let consumed = insn.len as usize;
-    let control_flow = riscv_control_flow(&insn, opts.pc);
-    let smir_source = match opts.riscv_xlen {
-        Xlen::Rv32 => SourceArch::RiscV32,
-        Xlen::Rv64 => SourceArch::RiscV64,
-    };
-    let smir = if opts.include_smir {
-        lift_smir(smir_source, &bytes[..bytes.len().min(consumed)], opts)
-    } else {
-        json!({"available": false, "reason": "disabled"})
-    };
-
-    Ok(json!({
-        "isa": "riscv",
-        "xlen": opts.riscv_xlen.bits(),
-        "pc": hex_u64(opts.pc),
-        "input": input_json(bytes),
-        "decoded_ops": [{
-            "offset": 0,
-            "size": insn.len,
-            "raw": hex_u32(insn.raw),
-            "op": format!("{:?}", insn.op),
-            "disasm": insn.to_string(),
-            "rd": insn.rd,
-            "rs1": insn.rs1,
-            "rs2": insn.rs2,
-            "rs3": insn.rs3,
-            "imm": insn.imm,
-            "funct3": insn.funct3,
-            "csr": insn.csr,
-            "aq": insn.aq,
-            "rl": insn.rl,
-            "illegal": insn.is_illegal(),
-            "debug": format!("{insn:?}"),
-        }],
-        "packet_flags": null,
-        "control_flow": control_flow,
-        "smir": smir,
-        "side_effects": side_effects_not_run(),
-    }))
 }
 
 fn decode_smir_only(bytes: &[u8], opts: &OracleOptions) -> Value {
@@ -618,65 +552,23 @@ fn lift_side_effect_ops(
     opts: &OracleOptions,
 ) -> Result<(Vec<SmirOp>, usize), String> {
     let mut ctx = LiftContext::new(source);
-    let mut ops = Vec::new();
-    let consumed;
+    let result = lift_instruction(source, bytes, opts, &mut ctx)
+        .ok_or_else(|| format!("no SMIR side-effect lifter for {source:?}"))?
+        .map_err(|error| error.to_string())?;
 
-    match source {
-        SourceArch::X86_64 => {
-            let result = X86_64Lifter::new()
-                .lift_insn(opts.pc, bytes, &mut ctx)
-                .map_err(|e| e.to_string())?;
-            consumed = result.bytes_consumed;
-            ops = result.ops;
-        }
-        SourceArch::Aarch64 => {
-            let result = Aarch64Lifter::new()
-                .lift_insn(opts.pc, bytes, &mut ctx)
-                .map_err(|e| e.to_string())?;
-            consumed = result.bytes_consumed;
-            ops = result.ops;
-        }
-        SourceArch::Aarch32 | SourceArch::Thumb => {
-            let result =
-                arm::lift_arm32(source, bytes, opts, &mut ctx).map_err(|e| e.to_string())?;
-            consumed = result.bytes_consumed;
-            ops = result.ops;
-        }
-        SourceArch::Hexagon => {
-            let result =
-                hexagon::lift_packet(bytes, opts, &mut ctx).map_err(|error| error.to_string())?;
-            consumed = result.bytes_consumed;
-            ops = result.ops;
-        }
-        SourceArch::RiscV64 => {
-            let result = RiscVLifter::new_rv64(riscv_extensions(opts.riscv_isa))
-                .lift_insn(opts.pc, bytes, &mut ctx)
-                .map_err(|e| e.to_string())?;
-            consumed = result.bytes_consumed;
-            ops = result.ops;
-        }
-        SourceArch::RiscV32 => {
-            let result = RiscVLifter::new_rv32(riscv_extensions(opts.riscv_isa))
-                .lift_insn(opts.pc, bytes, &mut ctx)
-                .map_err(|e| e.to_string())?;
-            consumed = result.bytes_consumed;
-            ops = result.ops;
-        }
-        SourceArch::Ebpf => {
-            let result = EbpfLifter::new(opts.ebpf_dialect, ebpf_endian(opts.ebpf_endian))
-                .lift_insn(opts.pc, bytes, &mut ctx)
-                .map_err(|e| e.to_string())?;
-            consumed = result.bytes_consumed;
-            ops = result.ops;
-        }
-        other => return Err(format!("no SMIR side-effect lifter for {other:?}")),
-    }
-
+    let mut ops = result.ops;
     for (idx, op) in ops.iter_mut().enumerate() {
         op.id = OpId(idx as u16);
     }
 
-    Ok((ops, consumed))
+    Ok((ops, result.bytes_consumed))
+}
+
+fn ebpf_endian(endian: Endianness) -> Endian {
+    match endian {
+        Endianness::Little => Endian::Little,
+        Endianness::Big => Endian::Big,
+    }
 }
 
 fn smir_context(source: SourceArch) -> SmirContext {
@@ -757,7 +649,7 @@ fn parse_arch_reg(source: SourceArch, name: &str) -> Option<ArchReg> {
         SourceArch::Aarch64 | SourceArch::Aarch32 | SourceArch::Thumb => {
             parse_arm_reg(&lower, source != SourceArch::Aarch64).map(ArchReg::Arm)
         }
-        SourceArch::Hexagon => hexagon::parse_hexagon_reg(&lower).map(ArchReg::Hexagon),
+        SourceArch::Hexagon => hexagon_ir::parse_hexagon_reg(&lower).map(ArchReg::Hexagon),
         SourceArch::RiscV64 | SourceArch::RiscV32 => parse_riscv_reg(&lower).map(ArchReg::RiscV),
         SourceArch::Ebpf => parse_ebpf_reg(&lower).map(ArchReg::Ebpf),
         _ => None,
@@ -870,24 +762,12 @@ fn parse_riscv_reg(name: &str) -> Option<RiscVReg> {
 
 fn lift_smir(source: SourceArch, bytes: &[u8], opts: &OracleOptions) -> Value {
     let mut ctx = LiftContext::new(source);
-    let result = match source {
-        SourceArch::X86_64 => X86_64Lifter::new().lift_insn(opts.pc, bytes, &mut ctx),
-        SourceArch::Aarch64 => Aarch64Lifter::new().lift_insn(opts.pc, bytes, &mut ctx),
-        SourceArch::Aarch32 | SourceArch::Thumb => arm::lift_arm32(source, bytes, opts, &mut ctx),
-        SourceArch::Hexagon => hexagon::lift_packet(bytes, opts, &mut ctx),
-        SourceArch::RiscV64 => RiscVLifter::new_rv64(riscv_extensions(opts.riscv_isa))
-            .lift_insn(opts.pc, bytes, &mut ctx),
-        SourceArch::RiscV32 => RiscVLifter::new_rv32(riscv_extensions(opts.riscv_isa))
-            .lift_insn(opts.pc, bytes, &mut ctx),
-        SourceArch::Ebpf => EbpfLifter::new(opts.ebpf_dialect, ebpf_endian(opts.ebpf_endian))
-            .lift_insn(opts.pc, bytes, &mut ctx),
-        other => {
-            return json!({
-                "available": false,
-                "source_arch": format!("{other:?}"),
-                "reason": "no_lifter",
-            });
-        }
+    let Some(result) = lift_instruction(source, bytes, opts, &mut ctx) else {
+        return json!({
+            "available": false,
+            "source_arch": format!("{source:?}"),
+            "reason": "no_lifter",
+        });
     };
 
     match result {
@@ -1340,29 +1220,29 @@ fn smir_op_kind_json(kind: &OpKind) -> Value {
         OpKind::ArmPauth(..)
         | OpKind::ArmInstructionBegin { .. }
         | OpKind::ArmInstructionCommit { .. } => arm_pauth::operation_json(kind),
-        OpKind::HexagonSystem(op) => hexagon::system_json(*op),
-        OpKind::HexagonSupervisor(op) => hexagon::supervisor_json(*op),
+        OpKind::HexagonSystem(op) => hexagon_ir::system_json(*op),
+        OpKind::HexagonSupervisor(op) => hexagon_ir::supervisor_json(*op),
         OpKind::HexagonBreak => op_json!("hexagon_break"),
-        OpKind::HexagonTrace(trace) => hexagon::trace_json(*trace),
+        OpKind::HexagonTrace(trace) => hexagon_ir::trace_json(*trace),
         OpKind::HexagonCheckFrame { sp, limit } => op_json!("hexagon_check_frame", sp, limit),
-        OpKind::HexagonPacketBegin => hexagon::packet_boundary_json(true),
+        OpKind::HexagonPacketBegin => hexagon_ir::packet_boundary_json(true),
         OpKind::HexagonEncodedCommit { .. }
         | OpKind::HexagonPacketCommit
         | OpKind::HexagonCyclePacketCommit
-        | OpKind::HexagonLegacyPacketCommit => hexagon::packet_boundary_json(false),
+        | OpKind::HexagonLegacyPacketCommit => hexagon_ir::packet_boundary_json(false),
         OpKind::HexagonWritePacketCount { high, src } => {
             op_json!("hexagon_write_packet_count", high, src)
         }
         OpKind::HexagonGuestRead { index, dst } => op_json!("hexagon_guest_read", index, dst),
         OpKind::HexagonGuestWrite { index, src } => op_json!("hexagon_guest_write", index, src),
-        OpKind::HexagonCheckVectorWrites(claim) => hexagon::write_claim_json(
+        OpKind::HexagonCheckVectorWrites(claim) => hexagon_ir::write_claim_json(
             "hexagon_check_vector_writes",
             claim.mask,
             claim.condition(),
             claim.sense(),
         ),
         OpKind::HexagonCheckGprWrites { mask, cond, sense } => {
-            hexagon::write_claim_json("hexagon_check_gpr_writes", *mask, *cond, *sense)
+            hexagon_ir::write_claim_json("hexagon_check_gpr_writes", *mask, *cond, *sense)
         }
         OpKind::EbpfInstruction {
             dialect,
@@ -3351,10 +3231,10 @@ fn smir_op_kind_json(kind: &OpKind) -> Value {
         OpKind::VSwap { .. } => op_json!("vswap"),
         OpKind::VCondMove { .. } => op_json!("vcond_move"),
         OpKind::VPrefixSumQ { .. } => op_json!("vprefix_sum_q"),
-        OpKind::HvxArithmetic(op) => hexagon::hvx_arithmetic_json(*op),
-        OpKind::HvxConvert(op) => hexagon::hvx_convert_json(*op),
-        OpKind::HvxIndexed(access) => hexagon::hvx_indexed_json(access),
-        OpKind::HvxMemory(access) => hexagon::hvx_memory_json(access),
+        OpKind::HvxArithmetic(op) => hexagon_ir::hvx_arithmetic_json(*op),
+        OpKind::HvxConvert(op) => hexagon_ir::hvx_convert_json(*op),
+        OpKind::HvxIndexed(access) => hexagon_ir::hvx_indexed_json(access),
+        OpKind::HvxMemory(access) => hexagon_ir::hvx_memory_json(access),
         OpKind::VHist { .. } => op_json!("vhist"),
         OpKind::VHistReg {
             input,
@@ -4600,7 +4480,7 @@ fn arch_reg_json(reg: &ArchReg) -> Map<String, Value> {
         }
         ArchReg::Hexagon(reg) => {
             obj.insert("arch".to_string(), json!("hexagon"));
-            obj.insert("name".to_string(), json!(hexagon::hexagon_reg_name(reg)));
+            obj.insert("name".to_string(), json!(hexagon_ir::hexagon_reg_name(reg)));
         }
         ArchReg::RiscV(reg) => {
             obj.insert("arch".to_string(), json!("riscv"));
@@ -4687,117 +4567,6 @@ fn debug_name(value: &impl std::fmt::Debug) -> String {
     format!("{value:?}")
 }
 
-fn decode_x86_prefix_metadata(bytes: &[u8]) -> Value {
-    let mut cursor = 0usize;
-    let mut prefixes = Vec::new();
-    while cursor < bytes.len() {
-        let b = bytes[cursor];
-        let name = match b {
-            0x26 => "es",
-            0x2e => "cs",
-            0x36 => "ss",
-            0x3e => "ds",
-            0x64 => "fs",
-            0x65 => "gs",
-            0x66 => "operand_size",
-            0x67 => "address_size",
-            0xf0 => "lock",
-            0xf2 => "repne",
-            0xf3 => "rep",
-            0x40..=0x4f => "rex",
-            _ => break,
-        };
-        prefixes.push(json!({"byte": hex_u8(b), "name": name}));
-        cursor += 1;
-    }
-
-    let opcode = if cursor < bytes.len() {
-        let first = bytes[cursor];
-        if first == 0x0f && cursor + 1 < bytes.len() {
-            let second = bytes[cursor + 1];
-            if matches!(second, 0x38 | 0x3a) && cursor + 2 < bytes.len() {
-                vec![first, second, bytes[cursor + 2]]
-            } else {
-                vec![first, second]
-            }
-        } else if matches!(first, 0xc4 | 0xc5 | 0x62) {
-            let prefix_len = if first == 0xc5 {
-                2
-            } else if first == 0xc4 {
-                3
-            } else {
-                4
-            };
-            let opcode_idx = cursor + prefix_len;
-            if opcode_idx < bytes.len() {
-                bytes[cursor..=opcode_idx].to_vec()
-            } else {
-                bytes[cursor..].to_vec()
-            }
-        } else {
-            vec![first]
-        }
-    } else {
-        Vec::new()
-    };
-
-    json!({
-        "offset": 0,
-        "prefixes": prefixes,
-        "opcode_offset": cursor,
-        "opcode_bytes": opcode.iter().map(|b| hex_u8(*b)).collect::<Vec<_>>(),
-        "debug": "x86_64 prefix/opcode metadata; semantic decode is in smir",
-    })
-}
-
-fn direct_label_cf(kind: &str, insn: &ArmInsn, pc: u64, size: u8) -> Value {
-    let target = insn
-        .operands
-        .iter()
-        .find_map(label_operand)
-        .map(|offset| (pc as i64).wrapping_add(offset) as u64);
-    json!({
-        "kind": kind,
-        "target": target.map(hex_u64),
-        "fallthrough": if kind == "call" { Some(hex_u64(pc + size as u64)) } else { None },
-    })
-}
-
-fn label_operand(op: &ArmOperand) -> Option<i64> {
-    match op {
-        ArmOperand::Label(offset) => Some(*offset),
-        _ => None,
-    }
-}
-
-fn riscv_control_flow(insn: &RvInsn, pc: u64) -> Value {
-    match insn.op {
-        RvOp::Jal => json!({
-            "kind": if insn.rd == 1 || insn.rd == 5 { "call" } else { "branch" },
-            "target": hex_u64((pc as i64).wrapping_add(insn.imm) as u64),
-            "fallthrough": hex_u64(pc + insn.len as u64),
-        }),
-        RvOp::Jalr => json!({
-            "kind": if insn.rd == 1 || insn.rd == 5 { "indirect_call" } else { "indirect_branch" },
-            "base_reg": insn.rs1,
-            "offset": insn.imm,
-            "fallthrough": hex_u64(pc + insn.len as u64),
-        }),
-        RvOp::Beq | RvOp::Bne | RvOp::Blt | RvOp::Bge | RvOp::Bltu | RvOp::Bgeu => json!({
-            "kind": "cond_branch",
-            "condition": format!("{:?}", insn.op),
-            "target": hex_u64((pc as i64).wrapping_add(insn.imm) as u64),
-            "fallthrough": hex_u64(pc + insn.len as u64),
-        }),
-        RvOp::Ecall => json!({"kind": "syscall"}),
-        RvOp::Ebreak => json!({"kind": "trap", "trap": "breakpoint"}),
-        RvOp::Mret | RvOp::Sret => json!({"kind": "return"}),
-        RvOp::Wfi => json!({"kind": "halt"}),
-        RvOp::Illegal => json!({"kind": "trap", "trap": "illegal"}),
-        _ => fallthrough_json(pc + insn.len as u64),
-    }
-}
-
 fn control_flow_json(cf: &ControlFlow) -> Value {
     match cf {
         ControlFlow::Fallthrough | ControlFlow::NextInsn => json!({"kind": "fallthrough"}),
@@ -4855,39 +4624,6 @@ fn control_flow_json(cf: &ControlFlow) -> Value {
         }),
         ControlFlow::Syscall => json!({"kind": "syscall"}),
     }
-}
-
-fn hex_fields(word: u32) -> Value {
-    let Some(decoded) = hex_opcode::decode_word(word) else {
-        return Value::Array(Vec::new());
-    };
-    let fields = decoded
-        .fields
-        .iter()
-        .map(|field| {
-            let letter = char::from(field.letter).to_string();
-            let value = decoded.field(field.letter);
-            json!({
-                "letter": letter,
-                "bits": field.bits,
-                "value": value.map(|v| v.value),
-                "width": value.map(|v| v.bits),
-            })
-        })
-        .collect::<Vec<_>>();
-    Value::Array(fields)
-}
-
-fn word_from_bytes(bytes: &[u8], endian: Endianness) -> u32 {
-    let arr = [bytes[0], bytes[1], bytes[2], bytes[3]];
-    match endian {
-        Endianness::Little => u32::from_le_bytes(arr),
-        Endianness::Big => u32::from_be_bytes(arr),
-    }
-}
-
-fn is_fallthrough(cf: &Value) -> bool {
-    cf.get("kind").and_then(Value::as_str) == Some("fallthrough")
 }
 
 fn fallthrough_json(next_pc: u64) -> Value {

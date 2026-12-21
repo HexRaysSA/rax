@@ -1,8 +1,28 @@
 //! ARM control-flow summaries, including authenticated transfer metadata.
 
-use super::{direct_label_cf, fallthrough_json, hex_u64, label_operand};
-use rax_model_arm::decoder::{DecodedInsn, Mnemonic};
+use super::{fallthrough_json, hex_u64};
+use rax_model_arm::decoder::{DecodedInsn, Mnemonic, Operand};
 use serde_json::{Value, json};
+
+fn direct_label_cf(kind: &str, insn: &DecodedInsn, pc: u64, size: u8) -> Value {
+    let target = insn
+        .operands
+        .iter()
+        .find_map(label_operand)
+        .map(|offset| (pc as i64).wrapping_add(offset) as u64);
+    json!({
+        "kind": kind,
+        "target": target.map(hex_u64),
+        "fallthrough": if kind == "call" { Some(hex_u64(pc + size as u64)) } else { None },
+    })
+}
+
+fn label_operand(op: &Operand) -> Option<i64> {
+    match op {
+        Operand::Label(offset) => Some(*offset),
+        _ => None,
+    }
+}
 
 pub(super) fn arm_control_flow(insn: &DecodedInsn, pc: u64) -> Value {
     match insn.mnemonic {

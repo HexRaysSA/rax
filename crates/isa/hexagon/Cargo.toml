@@ -21,8 +21,8 @@ rax-contracts.workspace = true
 rax-core.workspace = true
 rax-devices-hexagon.workspace = true
 rax-memory.workspace = true
-rax-model-hexagon.workspace = true
-rax-smir = { workspace = true, optional = true }
+rax-model-hexagon = { workspace = true, features = ["decoder"] }
+rax-smir = { workspace = true, optional = true, features = ["guest-hexagon"] }
 rax-state.workspace = true
 serde.workspace = true
 uklad.workspace = true

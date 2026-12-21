@@ -28,7 +28,7 @@ pub fn readable(isa: HexagonIsa) -> u32 {
     writable(isa) | PFA
 }
 
-#[cfg(test)]
+#[cfg(all(test, feature = "decoder"))]
 mod tests {
     use crate::decode::{PacketRules, packet_word};
     use crate::opcode;

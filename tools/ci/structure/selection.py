@@ -22,6 +22,34 @@ def dependencies(package, features):
     return {line.split()[0] for line in output(*command).splitlines() if line}
 
 
+def decoders(package, features):
+    """Return the guests whose model crates compile their instruction decoder."""
+    command = [
+        "cargo", "tree", "--locked", "-p", package, "--edges", "normal",
+        "--prefix", "none", "--format", "{p}|{f}", "--no-default-features",
+    ]
+    if features:
+        command.extend(["--features", features])
+
+    selected = set()
+    for line in output(*command).splitlines():
+        crate, _, enabled = line.removesuffix(" (*)").partition("|")
+        if crate.startswith("rax-model-") and "decoder" in enabled.split(","):
+            selected.add(crate.split()[0].removeprefix("rax-model-"))
+    return selected
+
+
+def check_decoders(package, features, guests):
+    # The x86-64 decoder lives in its CPU crate, so its model has no selector.
+    expected = set(guests) - {"x86_64"}
+    selected = decoders(package, features)
+    if selected != expected:
+        raise SystemExit(
+            f"{package} {features or 'minimal'}: expected decoders "
+            f"{sorted(expected)}, found {sorted(selected)}"
+        )
+
+
 def check(features, guests, personalities=()):
     packages = dependencies("rax", features)
     selected = {
@@ -37,6 +65,7 @@ def check(features, guests, personalities=()):
             f"{features or 'minimal'}: missing {sorted(expected - selected)}, "
             f"unexpected {sorted(selected - expected)}"
         )
+    check_decoders("rax", features, guests)
 
 
 def check_sdk(features, personalities):
@@ -50,6 +79,11 @@ def check_sdk(features, personalities):
 
 
 def main():
+    for package in ("rax-smir", "rax-oracle"):
+        check_decoders(package, "", set())
+        for guest in sorted(GUESTS):
+            check_decoders(package, f"guest-{guest}", {guest})
+
     check_sdk("", [])
     check_sdk("all-personalities", PERSONALITIES)
     check("", set())

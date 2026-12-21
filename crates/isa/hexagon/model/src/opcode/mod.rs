@@ -80,6 +80,7 @@ pub fn opcode_name(opcode: Opcode) -> &'static str {
     OPCODE_NAMES[opcode as usize]
 }
 
+#[cfg(feature = "decoder")]
 pub fn decode_word(word: u32) -> Option<DecodedOp> {
     let iclass = (word >> 28) as usize;
     for enc in ENCODINGS_BY_ICLASS[iclass]
@@ -98,6 +99,7 @@ pub fn decode_word(word: u32) -> Option<DecodedOp> {
     None
 }
 
+#[cfg(feature = "decoder")]
 pub fn decode_sub(word: u16, class: EncClass) -> Option<DecodedOp> {
     let word = word as u32;
     let encs = match class {

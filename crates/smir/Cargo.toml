@@ -12,6 +12,14 @@ include = ["/src/**/*.rs", "/Cargo.toml"]
 workspace = true
 
 [features]
+# Each guest feature compiles its decoder, lifter, cross-host lowerers and
+# native admission. The IR and its operand types do not depend on the selection.
+default = ["guest-arm", "guest-ebpf", "guest-hexagon", "guest-riscv", "guest-x86_64"]
+guest-arm = ["rax-model-arm/decoder"]
+guest-ebpf = ["rax-model-ebpf/decoder"]
+guest-hexagon = ["rax-model-hexagon/decoder"]
+guest-riscv = ["rax-model-riscv/decoder"]
+guest-x86_64 = []
 jit = ["dep:libc"]
 test-instrumentation = []
 

@@ -15,7 +15,7 @@ impl ExecutableMemory {
     /// # Safety
     /// `entry_offset` must identify a slice entry in this mapping. Its
     /// guard and memory callback pointers must stay valid for the call.
-    #[cfg(all(target_os = "linux", target_arch = "x86_64"))]
+    #[cfg(all(feature = "guest-arm", target_os = "linux", target_arch = "x86_64"))]
     pub unsafe fn run_aarch64_slice(
         &self,
         entry_offset: usize,

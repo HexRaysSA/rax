@@ -1369,11 +1369,18 @@ impl SmirInterpreter {
                 }
             }
 
+            #[cfg(feature = "guest-riscv")]
             OpKind::RvVector {
                 insn, xlen, state, ..
             } => {
                 exec_rv_vector(ctx, memory, *insn, *xlen, op.guest_pc, state);
             }
+
+            #[cfg(not(feature = "guest-riscv"))]
+            OpKind::RvVector { .. } => ctx.request_exit(ExitReason::Unsupported {
+                addr: op.guest_pc,
+                operation: "RISC-V vector instruction without the guest-riscv feature",
+            }),
 
             _ => return self.execute_fp_conversion(ctx, memory, op),
         }

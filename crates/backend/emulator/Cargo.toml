@@ -29,6 +29,7 @@ guest-arm = [
     "dep:rax-model-arm",
     "dep:serde",
     "dep:sha2",
+    "rax-smir?/guest-arm",
 ]
 guest-ebpf = ["dep:rax-isa-ebpf"]
 guest-riscv = [

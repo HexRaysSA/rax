@@ -206,6 +206,7 @@ impl DecodedWord {
 
 /// Preserve the public single-word decoder's unknown result for unavailable
 /// opcodes. Packet execution and analysis also need the rejection reason.
+#[cfg(feature = "decoder")]
 pub fn decode(word: u32, immext: Option<u32>, isa: HexagonIsa) -> DecodedWord {
     match packet_word(word, immext, isa) {
         Ok((decoded, _)) if immext.is_none() || decoded.used_ext => decoded,
@@ -213,6 +214,7 @@ pub fn decode(word: u32, immext: Option<u32>, isa: HexagonIsa) -> DecodedWord {
     }
 }
 
+#[cfg(feature = "decoder")]
 pub fn packet_word(
     word: u32,
     immext: Option<u32>,
@@ -390,11 +392,7 @@ impl PacketRules {
         // companions. All other duplex classes include a load or store.
         self.iclass = if parse == 0 {
             self.issue.duplex();
-            if duplex::duplex_iclass(word) == 3 {
-                7
-            } else {
-                3
-            }
+            if duplex_iclass(word) == 3 { 7 } else { 3 }
         } else {
             (word >> 28) as u8
         };
@@ -593,7 +591,7 @@ pub fn loop_ends(first: Option<u32>, second: Option<u32>) -> (bool, bool) {
     (first == Some(2) && second.is_some(), second == Some(2))
 }
 
-#[cfg(test)]
+#[cfg(all(test, feature = "decoder"))]
 mod tests {
     use super::*;
 

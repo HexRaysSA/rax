@@ -32,6 +32,19 @@ library without guest execution or process personalities.
 | `all-guests` | All five families, VM, SMIR facade, `rax` and `rax-isa-oracle` |
 | `all-personalities` | All three process personalities and `rax-user` |
 
+Each guest selector also reaches `rax-smir`, `rax-oracle` and the guest's
+model crate. It compiles the instruction decoder, the lifter, the lowerers for
+other hosts and native admission. SMIR keeps the operand types of all five
+guests, so a saved or handwritten operation has the same Rust type in every
+build. Both crates accept the selectors directly.
+
+```sh
+cargo check -p rax-oracle --no-default-features --features guest-riscv
+```
+
+The oracle reports an excluded guest as an error that names the missing
+feature. The model crates call the selector `decoder`.
+
 The [C SDK](../../capi/README.md#optional-cargo-features) uses the same
 selectors for admission. Its default build keeps the interpreter and all
 guest and personality selectors enabled.
@@ -203,6 +216,7 @@ The root workspace has the following members.
 
 ```text
 .                         rax (default)
+crates/backend            rax-backend (default)
 crates/backend/emulator   rax-backend-emulator (default)
 crates/checkpoint         rax-checkpoint (default)
 crates/config             rax-config (default)
@@ -237,6 +251,7 @@ crates/user/cpu           rax-user-cpu (default)
 crates/user/darwin        rax-user-darwin (default)
 crates/user/linux         rax-user-linux (default)
 crates/user/windows       rax-user-windows (default)
+crates/vm                 rax-vm (default)
 capi                      rax-capi
 ```
 

@@ -19,8 +19,8 @@ smir-jit = ["rax-smir/jit", "rax-smir-interpreter/jit"]
 rax-core.workspace = true
 rax-devices-arm.workspace = true
 rax-memory.workspace = true
-rax-model-arm.workspace = true
-rax-smir.workspace = true
+rax-model-arm = { workspace = true, features = ["decoder"] }
+rax-smir = { workspace = true, features = ["guest-arm"] }
 rax-smir-interpreter.workspace = true
 rax-state.workspace = true
 serde.workspace = true

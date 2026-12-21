@@ -79,7 +79,7 @@ impl DecodedOp {
     }
 }
 
-#[cfg(test)]
+#[cfg(all(test, feature = "decoder"))]
 mod tests {
     use super::*;
     use HexagonIsa::*;

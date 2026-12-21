@@ -1258,5 +1258,7 @@ impl Default for SmirInterpreter {
     }
 }
 
+#[cfg(feature = "guest-riscv")]
 mod riscv_vector;
+#[cfg(feature = "guest-riscv")]
 use riscv_vector::exec_rv_vector;

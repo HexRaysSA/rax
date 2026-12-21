@@ -3,21 +3,13 @@
 use serde_json::{Value, json};
 
 use super::{
-    OracleOptions, fallthrough_json, hex_u8, hex_u32, hex_u64, input_json, lift_smir,
+    OracleOptions, ebpf_endian, fallthrough_json, hex_u8, hex_u32, hex_u64, input_json, lift_smir,
     side_effects_not_run,
 };
-use rax_core::guest::Endianness;
 use rax_model_ebpf::decode::{
     EbpfDialect, EbpfInsn, EbpfOp, INSN_SIZE as EBPF_INSN_SIZE, decode_insn as ebpf_decode_insn,
 };
-use rax_smir::ir::types::{Endian, SourceArch};
-
-pub(super) fn ebpf_endian(endian: Endianness) -> Endian {
-    match endian {
-        Endianness::Little => Endian::Little,
-        Endianness::Big => Endian::Big,
-    }
-}
+use rax_smir::ir::types::SourceArch;
 
 pub(super) fn decode_ebpf(bytes: &[u8], opts: &OracleOptions) -> Result<Value, String> {
     let endian = ebpf_endian(opts.ebpf_endian);

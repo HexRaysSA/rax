@@ -78,6 +78,12 @@ jobs:
         run: |
           python3 -B tools/ci/structure/selection.py
           cargo check --locked -p rax --lib --no-default-features
+          cargo check --locked -p rax-smir --no-default-features --features jit
+          cargo check --locked -p rax-oracle --all-targets --no-default-features
+          for guest in arm ebpf hexagon riscv x86_64; do
+            cargo check --locked -p rax-smir --no-default-features --features "jit,guest-$guest"
+            cargo check --locked -p rax-oracle --all-targets --no-default-features --features "guest-$guest"
+          done
       - name: rustfmt --check
         run: cargo fmt --all --check
       - name: clippy (all targets, default features)
