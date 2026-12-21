@@ -66,7 +66,13 @@ The root enables `rax-model-arm/cli` for Arm profile arguments and `rax-core/cli
 cargo build --release --no-default-features --features all-guests,all-personalities
 ```
 
-Includes the software engines and ordinary command-line VM code without KVM or the native tier. This is the minimum-dependency starting point for the bundled AArch64 guest.
+This builds the software engines and command-line tools without KVM or
+the native tier. To build just the VM executable for the bundled AArch64
+guest, omit the process personalities.
+
+```sh
+cargo build -p rax --release --no-default-features --features all-guests --bin rax
+```
 
 ### Software execution plus native SMIR
 
@@ -97,7 +103,9 @@ This selects the hardware backend without including the `smir-jit` default featu
 cargo build --release
 ```
 
-Equivalent to enabling `kvm,smir-jit` from the root package. Host target gates still determine whether KVM dependencies and code are active.
+The root defaults enable all guests and personalities plus `kvm` and
+`smir-jit`. Host target gates determine whether KVM dependencies and code
+are active.
 
 ### macOS HVF build
 
@@ -195,6 +203,7 @@ The root workspace has the following members.
 
 ```text
 .                         rax (default)
+crates/backend/emulator   rax-backend-emulator (default)
 crates/checkpoint         rax-checkpoint (default)
 crates/config             rax-config (default)
 crates/contracts          rax-contracts (default)
@@ -235,19 +244,23 @@ The excluded packages and directories include
 guests/microkernel
 tools/generators/arm/asl-parser/asl-parser-rs
 _ref
+vendor/vm-memory
 ```
 
-Therefore:
+Use `--workspace` to build the root package, all engine crates and the
+C API together. The microkernel and excluded tools build separately.
 
 ```sh
 cargo build --workspace --release
 ```
 
-builds the root package, shared core and C API. The microkernel and excluded tools build separately.
-
 ## C API features
 
-The `rax-capi` crate has its own forwarded feature names. The normative list is in [`capi/README.md`](../../capi/README.md). At present it documents:
+The [SDK](../../capi/README.md#optional-cargo-features) accepts the
+[root selectors](#root-package) and omits unselected OS personality crates.
+Its VM and oracle still compile all five CPU families. Requests for an
+excluded guest return `RAX_ERR_UNSUPPORTED`. The following features
+control the SDK's optional backends and tracing.
 
 | C API feature | Effect |
 |---|---|
