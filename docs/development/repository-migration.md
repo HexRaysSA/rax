@@ -771,6 +771,12 @@ normal dependencies so test instrumentation and other default workspace
 members cannot supply missing features. The same check verifies that an
 isolated `rax-capi` build omits unselected process personalities.
 
+Run `python3 -B tools/ci/structure/standalone.py` after changing an engine
+crate's dependencies. The eBPF verification tools and the ASL parser keep their
+own lockfiles, which go stale when the engine's package graph changes. For each
+one reported, run `cargo update --workspace --manifest-path <manifest>`. That
+updates the engine packages and leaves locked third-party versions alone.
+
 Run `python3 -B tools/ci/structure/check.py HEAD^` to compare committed Rust
 sources with the parent and check Cargo metadata in the current checkout.
 CI compares the whole push with its previous tip or the pull request merge

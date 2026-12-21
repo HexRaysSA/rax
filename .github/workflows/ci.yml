@@ -73,6 +73,7 @@ jobs:
           fi
           python3 -B -m unittest discover -s tools/ci/structure
           python3 -B tools/ci/structure/check.py "$base"
+          python3 -B tools/ci/structure/standalone.py
       - name: Check isolated guest and personality selection
         run: |
           python3 -B tools/ci/structure/selection.py

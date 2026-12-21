@@ -1311,6 +1311,7 @@ dependencies = [
  "goblin",
  "libc",
  "linux-loader",
+ "rax-backend",
  "rax-backend-emulator",
  "rax-checkpoint",
  "rax-config",
@@ -1330,6 +1331,8 @@ dependencies = [
  "rax-model-riscv",
  "rax-model-x86_64",
  "rax-observability",
+ "rax-oracle",
+ "rax-platform",
  "rax-smir",
  "rax-smir-interpreter",
  "rax-smir-x86_64",
@@ -1353,6 +1356,25 @@ dependencies = [
 ]
 
 [[package]]
+name = "rax-backend"
+version = "0.1.0"
+dependencies = [
+ "rax-backend-emulator",
+ "rax-config",
+ "rax-contracts",
+ "rax-core",
+ "rax-devices-hexagon",
+ "rax-devices-pc",
+ "rax-isa-arm",
+ "rax-isa-hexagon",
+ "rax-isa-x86_64",
+ "rax-model-hexagon",
+ "rax-model-riscv",
+ "rax-model-x86_64",
+ "vm-memory",
+]
+
+[[package]]
 name = "rax-backend-emulator"
 version = "0.1.0"
 dependencies = [
@@ -1368,6 +1390,7 @@ dependencies = [
  "rax-model-arm",
  "rax-state",
  "serde",
+ "sha2",
  "tracing",
  "vm-memory",
 ]
@@ -1629,6 +1652,28 @@ dependencies = [
  "rax-core",
  "rax-memory",
  "serde_json",
+]
+
+[[package]]
+name = "rax-oracle"
+version = "0.1.0"
+dependencies = [
+ "rax-core",
+ "rax-model-arm",
+ "rax-model-ebpf",
+ "rax-model-hexagon",
+ "rax-model-riscv",
+ "rax-smir",
+ "rax-smir-interpreter",
+ "serde_json",
+]
+
+[[package]]
+name = "rax-platform"
+version = "0.1.0"
+dependencies = [
+ "rax-core",
+ "vm-memory",
 ]
 
 [[package]]
