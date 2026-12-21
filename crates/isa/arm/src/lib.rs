@@ -2,3 +2,4 @@
 
 pub mod aarch32;
 pub mod cortex_m;
+pub mod simd;

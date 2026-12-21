@@ -139,6 +139,19 @@ live in `vfp/neon.rs`, with register and arithmetic tests in `vfp/tests.rs`.
 The original Rust module re-exports the complete VFP interface.
 Run `cargo test --locked -p rax-isa-arm` for the standalone CPU tests.
 
+The following paths were relative to `src/isa/arm/aarch64/cpu/math/`.
+Relative destinations remain under that directory.
+
+| Old path | New path |
+|---|---|
+| `crypto.rs`, S-boxes in `mod.rs` and polynomial multiplication in `misc.rs` | `crates/isa/arm/src/simd/crypto.rs` |
+| BF16 conversion and dot-product helpers in `bf16.rs` and `fp.rs` | `crates/isa/arm/src/simd/bfloat16.rs` |
+| Remaining `fp.rs` operations | `fp/{conversion,classification,status,arithmetic,estimates,scaling,half}.rs` |
+| `fp_trap_status.rs` | `fp/trap_status.rs` |
+| Remaining `misc.rs` helpers | `integer.rs` |
+
+Historical qualification records retain the original paths and source hashes.
+
 ## RISC-V
 
 Model paths below are relative to `crates/isa/riscv/model/src/`. The hart

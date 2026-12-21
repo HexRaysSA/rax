@@ -1,8 +1,8 @@
 //! AArch32 BF16 conversions and Advanced SIMD arithmetic.
 use super::*;
 use crate::isa::arm::aarch32::fp_traps::STATUS;
-use crate::isa::arm::aarch64::cpu::{bfdotadd_ebf0, f32_to_bf16_round};
 use crate::isa::arm::decoder::{Aarch32Decoder, aarch32::BfloatFields};
+use rax_isa_arm::simd::bfloat16::{bfdotadd_ebf0, f32_to_bf16_round};
 
 impl<M: ArmMemory> Executor<'_, M> {
     pub(crate) fn exec_bfloat(&mut self, insn: &DecodedInsn) -> ExecResult {

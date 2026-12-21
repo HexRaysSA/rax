@@ -1,7 +1,8 @@
-// Selected typed FPRound status producers and optional underflow collection.
-// Included in fp.rs to preserve existing helper paths and private names.
+//! Typed floating-point results and optional underflow trap collection.
 
-pub(super) fn controlled_half_binary(
+use super::*;
+
+pub(crate) fn controlled_half_binary(
     kind: FpKind,
     x: u16,
     y: u16,

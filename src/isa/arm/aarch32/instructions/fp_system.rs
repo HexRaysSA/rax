@@ -3,8 +3,8 @@ use super::*;
 use crate::config::Aarch32Isa;
 use crate::isa::arm::aarch32::fp_admission::{effective_id_isar5, effective_id_isar6};
 use crate::isa::arm::aarch32::fp_controls::{D32DIS, NSD32DIS};
-use crate::isa::arm::aarch64::aarch32_state::system_trap_rt;
 use crate::isa::arm::common::sysreg::Cp15Encoding;
+use rax_model_arm::aarch64::aarch32_state::system_trap_rt;
 
 const CPACR: (u8, u8, u8, u8) = (1, 0, 0, 2);
 const HCPTR: (u8, u8, u8, u8) = (1, 4, 1, 2);

@@ -8,7 +8,12 @@ system register encodings and shared feature identification. The
 pointer authentication configuration and the register bank that stores the
 keys. The [CPU](../../../src/isa/arm/aarch64/cpu/) applies execution controls.
 
-`rax` contains several Arm execution profiles rather than one monolithic “ARM backend”:
+The [shared SIMD helpers](../../../crates/isa/arm/src/simd/) implement BF16
+conversion, BF16 dot products and cryptographic instructions for AArch32 and
+AArch64. AArch64 floating-point operations and trap status are grouped by
+operation under [math/fp](../../../src/isa/arm/aarch64/cpu/math/fp/).
+
+RAX supports the following Arm execution profiles.
 
 - AArch64 application and system execution;
 - AArch32 and Thumb execution;

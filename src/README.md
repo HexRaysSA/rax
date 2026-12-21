@@ -35,7 +35,8 @@ Arm shares [profiles and decoding](../crates/isa/arm/model/src/lib.rs),
 AArch32 arithmetic, Jazelle and XScale state, exception returns and pointer authentication planning
 with SMIR. [Cortex-M](../crates/isa/arm/src/cortex_m/) and
 [AArch32 VFP state and operations](../crates/isa/arm/src/aarch32/vfp/) live in
-`rax-isa-arm`. The [A-profile execution loops](isa/arm/mod.rs) remain here.
+`rax-isa-arm` alongside [shared SIMD operations](../crates/isa/arm/src/simd/).
+The [A-profile execution loops](isa/arm/mod.rs) remain here.
 
 For eBPF and SBPF, start with the [instruction model](../crates/isa/ebpf/model/src/lib.rs)
 or [direct CPU](../crates/isa/ebpf/src/cpu.rs). The local `isa/ebpf/` module

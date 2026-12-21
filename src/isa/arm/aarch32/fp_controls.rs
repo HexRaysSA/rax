@@ -1,7 +1,7 @@
 //! Arm XML 2025-12 FP access policy shared by standalone and mixed-width PEs.
-use crate::isa::arm::aarch64::aarch32_state::system_trap_rt;
 use crate::isa::arm::common::sysreg::Cp15Encoding;
 use crate::isa::arm::decoder::{Aarch32Decoder, DecodedInsn, Mnemonic, ThumbDecoder};
+use rax_model_arm::aarch64::aarch32_state::system_trap_rt;
 
 #[derive(Clone, Copy, Debug)]
 pub(crate) struct FpAccessKind {

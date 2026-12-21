@@ -1,4 +1,4 @@
-//! math::bf16 tests
+//! AArch64 BF16 operations and FPCR handling.
 
 use super::*;
 use crate::isa::arm::aarch64::cpu::*;
@@ -27,26 +27,6 @@ pub(crate) fn f32_to_bf16(x: u32) -> u16 {
     let lsb = (x >> 16) & 1;
     let rounded = x.wrapping_add(0x7FFF + lsb);
     (rounded >> 16) as u16
-}
-pub(crate) fn f32_to_bf16_round(x: u32, rmode: u32) -> u16 {
-    if (x & 0x7F80_0000) == 0x7F80_0000 {
-        // Inf or NaN.
-        if (x & 0x007F_FFFF) != 0 {
-            return ((x >> 16) as u16) | 0x0040;
-        }
-        return (x >> 16) as u16;
-    }
-
-    let high = (x >> 16) as u16;
-    let low = x & 0xFFFF;
-    let sign = (x >> 31) & 1;
-    let increment = match rmode & 0x3 {
-        0 => low > 0x8000 || (low == 0x8000 && (high & 1) != 0), // nearest-even
-        1 => sign == 0 && low != 0,                              // +Inf
-        2 => sign != 0 && low != 0,                              // -Inf
-        _ => false,                                              // zero
-    };
-    high.wrapping_add(increment as u16)
 }
 pub(crate) fn f32_to_bf16_with_fpcr(x: u32, fpcr: u32) -> u16 {
     let x = if fpcr & FPCR_AH != 0 && fp32_is_tiny(x) {
@@ -140,52 +120,6 @@ pub(crate) fn f16_dotadd(sum: u32, e1: u32, e2: u32) -> u32 {
 #[inline]
 pub(crate) fn bf_odd_add(a: f64, b: f64) -> f64 {
     f32::from_bits(round_odd_f64_to_f32(a + b)) as f64
-}
-/// One f32 multiply for the EBF==0 BF16 dot path: flush-to-zero inputs, exact
-/// product in f64 (the widened bf16 operands have <=8-bit significands so the
-/// product is exact), round-to-odd-INF to f32, flush-to-zero result. Mirrors
-/// qemu float32_mul under the is_ebf(EBF=0) float_status.
-pub(crate) fn bf_f32_mul(a: u32, b: u32) -> u32 {
-    let af = f32::from_bits(ftz_f32_bits(a)) as f64;
-    let bf = f32::from_bits(ftz_f32_bits(b)) as f64;
-    ftz_f32_bits(round_odd_inf_f64_to_f32(af * bf))
-}
-/// One f32 add for the EBF==0 BF16 dot path: flush-to-zero inputs, EXACT sum via
-/// 2Sum, round-to-odd at f64, then round-to-odd-INF to f32, flush-to-zero
-/// result. The 2Sum + f64 round-to-odd captures the sticky bit even when the
-/// operands differ by more than f64 precision (where a plain f64 add would lose
-/// it), so the final f32 round-to-odd is exact. Mirrors qemu float32_add.
-pub(crate) fn bf_f32_add(a: u32, b: u32) -> u32 {
-    let af = f32::from_bits(ftz_f32_bits(a)) as f64;
-    let bf = f32::from_bits(ftz_f32_bits(b)) as f64;
-    let hi = af + bf;
-    if hi.is_nan() {
-        return 0x7FC0_0000;
-    }
-    if hi.is_infinite() {
-        return round_odd_inf_f64_to_f32(hi);
-    }
-    // Knuth 2Sum: lo is the exact rounding error, hi + lo == af + bf exactly.
-    let bb = hi - af;
-    let lo = (af - (hi - bb)) + (bf - bb);
-    let v64 = if lo == 0.0 {
-        hi
-    } else if hi.to_bits() & 1 == 1 {
-        hi // hi already has an odd mantissa LSB
-    } else {
-        nextafter_f64(hi, lo > 0.0)
-    };
-    ftz_f32_bits(round_odd_inf_f64_to_f32(v64))
-}
-/// BFloat16 2-way dot product accumulate (FPCR.EBF==0), the qemu-user default.
-/// Mirrors qemu bfdotadd: two products and two adds, each an f32 op under the
-/// round-to-odd-INF / flush-to-zero / default-NaN float_status. `e1`/`e2` are
-/// the 32-bit source slots (two bf16 each); `sum_bits` is the f32 accumulator.
-pub(crate) fn bfdotadd_ebf0(sum_bits: u32, e1: u32, e2: u32) -> u32 {
-    let t1 = bf_f32_mul(e1 << 16, e2 << 16);
-    let t2 = bf_f32_mul(e1 & 0xFFFF_0000, e2 & 0xFFFF_0000);
-    let t = bf_f32_add(t1, t2);
-    bf_f32_add(sum_bits, t)
 }
 #[inline]
 pub(crate) fn bf16_dot_result_with_fpcr(bits: u32, fpcr: u32) -> u32 {

@@ -1,11 +1,11 @@
 //! AArch32 crypto operands use the Advanced SIMD D register bank.
 use super::*;
-use crate::isa::arm::aarch64::cpu::{
+use crate::isa::arm::decoder::Aarch32Decoder;
+use rax_isa_arm::simd::crypto::{
     aes_mix_columns, aes_shift_rows, aes_sub_bytes, poly_mul_64, sha_choose, sha_majority,
     sha_parity, sha1_hash, sha1_schedule_0, sha1_schedule_1, sha256_hash, sha256_schedule_0,
     sha256_schedule_1,
 };
-use crate::isa::arm::decoder::Aarch32Decoder;
 
 impl<M: ArmMemory> Executor<'_, M> {
     pub(crate) fn exec_aarch32_crypto(&mut self, insn: &DecodedInsn) -> ExecResult {

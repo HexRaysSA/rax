@@ -1,4 +1,4 @@
-//! math::misc tests
+//! AArch64 integer, bit mask and saturation operations.
 
 use super::*;
 use crate::isa::arm::aarch64::cpu::*;
@@ -566,17 +566,6 @@ pub(crate) fn poly_mul_wide(a: u64, b: u64, bits: u32) -> u64 {
     for i in 0..bits {
         if (a >> i) & 1 != 0 {
             result ^= b << i;
-        }
-    }
-    result
-}
-/// 64x64 -> 128-bit polynomial (carry-less) multiply (PMULL.1Q).
-#[inline]
-pub(crate) fn poly_mul_64(a: u64, b: u64) -> u128 {
-    let mut result: u128 = 0;
-    for i in 0..64 {
-        if (a >> i) & 1 != 0 {
-            result ^= (b as u128) << i;
         }
     }
     result
