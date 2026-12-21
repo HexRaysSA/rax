@@ -7,6 +7,7 @@ members = [
     "crates/contracts",
     "crates/core",
     "crates/devices",
+    "crates/devices/arm",
     "crates/devices/hexagon",
     "crates/isa/arm",
     "crates/isa/arm/model",
@@ -34,6 +35,7 @@ default-members = [
     "crates/contracts",
     "crates/core",
     "crates/devices",
+    "crates/devices/arm",
     "crates/devices/hexagon",
     "crates/isa/arm",
     "crates/isa/arm/model",
@@ -73,6 +75,7 @@ rax-config = { path = "crates/config", default-features = false }
 rax-contracts = { path = "crates/contracts", default-features = false }
 rax-core = { path = "crates/core", default-features = false }
 rax-devices = { path = "crates/devices", default-features = false }
+rax-devices-arm = { path = "crates/devices/arm", default-features = false }
 rax-devices-hexagon = { path = "crates/devices/hexagon", default-features = false }
 rax-isa-arm = { path = "crates/isa/arm", default-features = false }
 rax-isa-ebpf = { path = "crates/isa/ebpf", default-features = false }

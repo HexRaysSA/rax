@@ -623,6 +623,7 @@ version = "0.1.0"
 dependencies = [
  "libc",
  "rax-core",
+ "rax-devices-arm",
  "rax-devices-hexagon",
  "rax-memory",
  "serde",
@@ -630,6 +631,15 @@ dependencies = [
  "sha2",
  "tracing",
  "vm-memory",
+]
+
+[[package]]
+name = "rax-devices-arm"
+version = "0.1.0"
+dependencies = [
+ "rax-core",
+ "serde",
+ "serde_json",
 ]
 
 [[package]]

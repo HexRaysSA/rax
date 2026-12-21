@@ -59,8 +59,10 @@ for Zstandard framing and bounded decompression. Run
 [`rax-devices`](../../crates/devices/src/lib.rs) owns [device models](devices.md)
 and bus callbacks. It uses `rax-core` for clocks and synchronization and
 `rax-memory` for fallback RAM transactions. The machine and VM depend on
-these models and own their wiring and checkpoint coordination. The AArch64
-CPU accesses the shared GIC through its interrupt controller interface.
+these models and own their wiring and checkpoint coordination. The shared
+[GICv3 controller](../../crates/devices/arm/src/lib.rs) lives in
+`rax-devices-arm` so Arm execution can use its CPU interface independently
+of the platform buses. `rax-devices` re-exports it as `interrupt::gic`.
 
 The [x86-64 model](../../crates/isa/x86_64/model/src/lib.rs) evaluates
 register and descriptor operations for both direct execution and SMIR.

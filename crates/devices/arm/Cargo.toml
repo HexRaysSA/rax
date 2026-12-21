@@ -1,0 +1,20 @@
+[package]
+name = "rax-devices-arm"
+description = "Arm GICv3 interrupt controller and checkpoint state"
+version = "0.1.0"
+edition.workspace = true
+repository.workspace = true
+license = "MIT"
+publish = false
+include = ["/src/**/*.rs", "/Cargo.toml"]
+
+[features]
+checkpoint-test-support = ["dep:serde_json"]
+
+[dependencies]
+rax-core.workspace = true
+serde.workspace = true
+serde_json = { workspace = true, optional = true }
+
+[dev-dependencies]
+serde_json.workspace = true

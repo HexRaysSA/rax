@@ -250,7 +250,7 @@ fn invalid_checkpoint_group_mask_is_rejected_without_publishing() {
 fn actual_parent_source_records_preserve_sources_and_migrate_recorded_control_readback() {
     let fixture: serde_json::Value = serde_json::from_str(include_str!(concat!(
         env!("CARGO_MANIFEST_DIR"),
-        "/../../docs/development/a64-gic-forwarding/legacy-source-fixtures.json"
+        "/../../../docs/development/a64-gic-forwarding/legacy-source-fixtures.json"
     )))
     .unwrap();
     for record in fixture["records"].as_array().unwrap() {
