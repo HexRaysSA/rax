@@ -11,8 +11,8 @@ use crate::error::{Error, Result};
 use crate::isa::arm::aarch64::cpu::AArch64Cpu;
 use crate::isa::arm::aarch64::gic::checkpoint::{GicCheckpoint, PreAprGicCheckpoint};
 use crate::isa::arm::aarch64::gic::{Gic, GicConfig};
-use crate::machine::arm_virt::{AARCH64_GICD_BASE, AARCH64_UART_IRQ, aarch64_redist_frame};
 use crate::vm::vcpu::{Aarch64SystemRegisters, CpuPowerRequest};
+use rax_memory::arm_virt::{AARCH64_GICD_BASE, AARCH64_UART_IRQ, aarch64_redist_frame};
 use vm_memory::{GuestAddress, GuestMemory, GuestMemoryMmap};
 
 use super::{GICD_SIZE, UART_BASE, UART_SIZE, in_window};
@@ -183,7 +183,7 @@ impl ArmCluster {
             coherency: Arc::new(crate::isa::arm::aarch64::cpu::Aarch64ClusterCoherency::new(
                 count,
             )),
-            high_redist_base: crate::machine::arm_virt::aarch64_redist_high_base(ram_end)?,
+            high_redist_base: rax_memory::arm_virt::aarch64_redist_high_base(ram_end)?,
         })
     }
 
@@ -805,10 +805,7 @@ impl ArmClusterCheckpoint {
     }
 
     pub(crate) fn validate(&self, online: &[bool]) -> Result<()> {
-        if self.high_redist_base < crate::machine::arm_virt::AARCH64_GICR_HIGH_BASE
-            || self.high_redist_base & 0x1_ffff != 0
-            || self.high_redist_base.checked_add(255 * 0x2_0000).is_none()
-        {
+        if !rax_memory::arm_virt::valid_high_redist_base(self.high_redist_base) {
             return Err(invalid("invalid high redistributor mapping"));
         }
         if self.control.states.len() != online.len() || online.is_empty() || online.len() > 255 {

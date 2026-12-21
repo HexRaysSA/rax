@@ -65,6 +65,7 @@ The [corpus manifest](../../tests/generated/manifest.toml) lists current command
 | `src/vm/memory/reservation*.rs` and `write_watch*.rs` | `crates/memory/src/reservations/` with the publication test in `crates/checkpoint/src/lib.rs` |
 | `src/vm/memory/windows_backing.rs` and its tests | `crates/memory/src/windows_backing/` with the wrapper size test in `src/vm/memory.rs` |
 | `src/devices/bus/{rmw,shift,double_shift}.rs` | `crates/memory/src/mmio/` with tests in `crates/devices/src/interconnect/bus/rmw_tests.rs` |
+| AArch64 address windows and redistributor placement in `src/machine/arm_virt.rs` | `crates/memory/src/arm_virt.rs` with public constants re-exported by the machine |
 | `src/machine/pc/ram.rs` and guest sizing in `src/vm/memory.rs` | `crates/memory/src/{pc,layout}.rs` |
 | `src/vm/snapshot/resources.rs`, `resources/tests.rs` and `stream.rs` | `crates/checkpoint/src/resources/` for bindings, `resources/wire/` for encoding and tests, and `crates/checkpoint/src/stream.rs` for bounded output |
 | `src/vm/memory/checkpoint.rs` and `checkpoint_s3c_tests.rs` | `crates/checkpoint/src/{lib,s3c_tests}.rs` |

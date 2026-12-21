@@ -26,7 +26,7 @@ The repository is organized by responsibility, but it also contains generated in
 | `crates/isa/ebpf/` | direct eBPF/SBPF execution, SMIR memory adapters and the shared instruction model under `model/` |
 | `crates/isa/x86_64/src/decode/` | Instruction context, prefixes, LOCK validation and metadata |
 | `crates/isa/x86_64/model/` | x86-64 flags, read-only page walks, system and far transfer rules, SIMD estimates, packed strings and crypto operations |
-| `crates/memory/` | process address translation interface, atomic RAM, code page tracking, reservations and Windows backing allocation |
+| `crates/memory/` | PC and AArch64 virt address maps, process address translation interface, atomic RAM, code page tracking, reservations and Windows backing allocation |
 | `docs/` | architecture, development, hardware, research, specifications, and this breakout documentation |
 | `examples/` | runnable examples and benchmarks; not automatically conformance tests |
 | `guests/microkernel/` | independent freestanding multi-architecture workload and build system |

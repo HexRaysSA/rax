@@ -37,17 +37,12 @@ use crate::error::{Error, GuestMemoryFault, MemoryAccessKind, MemoryFaultKind, R
 use crate::isa::arm::aarch64::{AArch64Config, AArch64Cpu, Gic};
 use crate::isa::arm::cpu_trait::{AccessType, ArmCpu, ArmError, CpuExit, ProcessorState};
 use crate::isa::arm::memory::{ArmMemory, MemResult, MemoryError, MmioHandler};
-use crate::machine::arm_virt::{AARCH64_GICD_BASE, AARCH64_GICR_BASE, AARCH64_UART_IRQ};
 use crate::vm::memory::FlatTranslation;
 use crate::vm::vcpu::{CpuState, MemAccess, MemRecord, VCpu, VcpuExit};
-
-/// GICv3 distributor frame size.
-const GICD_SIZE: u64 = 0x1_0000;
-/// GICv3 redistributor frame size (RD + SGI frames, one CPU).
-const GICR_SIZE: u64 = 0x2_0000;
-/// PL011 window.
-const UART_BASE: u64 = crate::machine::arm_virt::AARCH64_UART_BASE;
-const UART_SIZE: u64 = 0x1000;
+use rax_memory::arm_virt::{
+    AARCH64_GICD_BASE, AARCH64_UART_BASE as UART_BASE, AARCH64_UART_IRQ, GICD_SIZE,
+    GICR_SIZE_PER_CPU as GICR_SIZE, UART_SIZE,
+};
 
 /// Instructions executed per `run()` call before yielding to the VMM loop
 /// (console polling, checkpoint hotkeys). ~1-2ms of guest time.
@@ -301,11 +296,9 @@ impl GuestBridge {
     }
 
     fn read_redist(&self, gic: &Gic, address: u64) -> u32 {
-        let Some((cpu, offset)) = crate::machine::arm_virt::aarch64_redist_frame(
-            address,
-            self.gic_cpus,
-            self.gic_high_base,
-        ) else {
+        let Some((cpu, offset)) =
+            rax_memory::arm_virt::aarch64_redist_frame(address, self.gic_cpus, self.gic_high_base)
+        else {
             return 0;
         };
         let mut value = gic.read_redist(cpu, offset);
@@ -313,9 +306,9 @@ impl GuestBridge {
             // IHI0069H12.11.37: Last terminates each contiguous series of
             // redistributor pages. The board can split that series at UART.
             let low_frames =
-                crate::machine::arm_virt::aarch64_redist_regions(self.gic_cpus, self.gic_high_base)
-                    [0]
-                .1 / GICR_SIZE;
+                rax_memory::arm_virt::aarch64_redist_regions(self.gic_cpus, self.gic_high_base)[0]
+                    .1
+                    / GICR_SIZE;
             let last = cpu as u64 + 1 == low_frames || cpu + 1 == usize::from(self.gic_cpus);
             value = (value & !16) | (u32::from(last) << 4);
         }
@@ -374,7 +367,7 @@ impl GuestBridge {
             if dist {
                 gic.write_dist(reg_addr - AARCH64_GICD_BASE, value);
             } else {
-                if let Some((cpu, offset)) = crate::machine::arm_virt::aarch64_redist_frame(
+                if let Some((cpu, offset)) = rax_memory::arm_virt::aarch64_redist_frame(
                     reg_addr,
                     self.gic_cpus,
                     self.gic_high_base,
@@ -407,7 +400,7 @@ impl GuestBridge {
             |base: u64, size: u64| size != 0 && base < end && addr < base.saturating_add(size);
         overlaps(UART_BASE, UART_SIZE)
             || overlaps(AARCH64_GICD_BASE, GICD_SIZE)
-            || crate::machine::arm_virt::aarch64_redist_regions(self.gic_cpus, self.gic_high_base)
+            || rax_memory::arm_virt::aarch64_redist_regions(self.gic_cpus, self.gic_high_base)
                 .into_iter()
                 .any(|(base, size)| overlaps(base, size))
     }
@@ -425,7 +418,7 @@ impl GuestBridge {
         }
         if self.devices_enabled
             && (in_window(addr, AARCH64_GICD_BASE, GICD_SIZE)
-                || crate::machine::arm_virt::aarch64_redist_frame(
+                || rax_memory::arm_virt::aarch64_redist_frame(
                     addr,
                     self.gic_cpus,
                     self.gic_high_base,
@@ -488,7 +481,7 @@ impl ArmMemory for GuestBridge {
         }
         if self.devices_enabled
             && (in_window(addr, AARCH64_GICD_BASE, GICD_SIZE)
-                || crate::machine::arm_virt::aarch64_redist_frame(
+                || rax_memory::arm_virt::aarch64_redist_frame(
                     addr,
                     self.gic_cpus,
                     self.gic_high_base,
@@ -562,12 +555,9 @@ impl ArmMemory for GuestBridge {
                 |base: u64, size: u64| size != 0 && base < end && addr < base.saturating_add(size);
             if overlaps(UART_BASE, UART_SIZE)
                 || overlaps(AARCH64_GICD_BASE, GICD_SIZE)
-                || crate::machine::arm_virt::aarch64_redist_regions(
-                    self.gic_cpus,
-                    self.gic_high_base,
-                )
-                .into_iter()
-                .any(|(base, size)| overlaps(base, size))
+                || rax_memory::arm_virt::aarch64_redist_regions(self.gic_cpus, self.gic_high_base)
+                    .into_iter()
+                    .any(|(base, size)| overlaps(base, size))
             {
                 return false;
             }
@@ -592,12 +582,9 @@ impl ArmMemory for GuestBridge {
             };
             if overlaps(UART_BASE, UART_SIZE)
                 || overlaps(AARCH64_GICD_BASE, GICD_SIZE)
-                || crate::machine::arm_virt::aarch64_redist_regions(
-                    self.gic_cpus,
-                    self.gic_high_base,
-                )
-                .into_iter()
-                .any(|(base, size)| overlaps(base, size))
+                || rax_memory::arm_virt::aarch64_redist_regions(self.gic_cpus, self.gic_high_base)
+                    .into_iter()
+                    .any(|(base, size)| overlaps(base, size))
             {
                 return None;
             }
@@ -1010,7 +997,7 @@ impl Aarch64Vcpu {
         let monitor = crate::vm::memory::reservations::MemoryDomain::for_memory(&mem).register();
         let gic_cpus = binding.as_ref().map_or(1, |(cluster, _)| cluster.count());
         let gic_high_base = binding.as_ref().map_or(
-            crate::machine::arm_virt::AARCH64_GICR_HIGH_BASE,
+            rax_memory::arm_virt::AARCH64_GICR_HIGH_BASE,
             |(cluster, _)| cluster.high_redist_base,
         );
         let bridge = GuestBridge {

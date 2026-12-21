@@ -42,56 +42,13 @@ pub struct ArmBootInfo {
 // AArch64 virtual machine
 // =============================================================================
 
-/// UART base address for the PL011 (ARM PrimeCell UART)
-pub const AARCH64_UART_BASE: u64 = 0x0900_0000;
-/// PL011 interrupt: SPI 1 = GIC INTID 33
-pub const AARCH64_UART_IRQ: u32 = 33;
-/// GICv3 distributor base
-pub const AARCH64_GICD_BASE: u64 = 0x0800_0000;
-/// GICv3 redistributor region base
-pub const AARCH64_GICR_BASE: u64 = 0x080A_0000;
-
-/// Additional redistributors are outside RAM and the low UART/device aperture.
-pub const AARCH64_GICR_HIGH_BASE: u64 = 0x40_0000_0000;
-
-pub(crate) fn aarch64_redist_high_base(ram_end: u64) -> Result<u64> {
-    let base = ram_end.checked_add(0x1_ffff).ok_or_else(|| {
-        Error::InvalidConfig("AArch64 RAM end overflows redistributor alignment".into())
-    })? & !0x1_ffff;
-    let base = base.max(AARCH64_GICR_HIGH_BASE);
-    base.checked_add(255 * 0x2_0000)
-        .ok_or_else(|| Error::InvalidConfig("AArch64 high redistributor range overflows".into()))?;
-    Ok(base)
-}
-
-pub(crate) fn aarch64_redist_regions(count: u8, high_base: u64) -> [(u64, u64); 2] {
-    let stride = 0x2_0000;
-    let low_capacity = (AARCH64_UART_BASE - AARCH64_GICR_BASE) / stride;
-    let low = u64::from(count).min(low_capacity);
-    [
-        (AARCH64_GICR_BASE, low * stride),
-        (high_base, (u64::from(count) - low) * stride),
-    ]
-}
-
-pub(crate) fn aarch64_redist_frame(addr: u64, count: u8, high_base: u64) -> Option<(usize, u64)> {
-    let mut first_cpu = 0;
-    for (base, size) in aarch64_redist_regions(count, high_base) {
-        if addr >= base && addr - base < size {
-            let offset = addr - base;
-            return Some((first_cpu + (offset / 0x2_0000) as usize, offset % 0x2_0000));
-        }
-        first_cpu += (size / 0x2_0000) as usize;
-    }
-    None
-}
-/// RAM base address
-pub const AARCH64_RAM_BASE: u64 = 0x4000_0000;
-
-/// GICv3 distributor frame size advertised in the device tree.
-const GICD_SIZE: u64 = 0x1_0000;
-/// GICv3 redistributor frame size per CPU (RD + SGI frames).
-const GICR_SIZE_PER_CPU: u64 = 0x2_0000;
+pub use rax_memory::arm_virt::{
+    AARCH64_GICD_BASE, AARCH64_GICR_BASE, AARCH64_GICR_HIGH_BASE, AARCH64_RAM_BASE,
+    AARCH64_UART_BASE, AARCH64_UART_IRQ,
+};
+use rax_memory::arm_virt::{
+    GICD_SIZE, GICR_SIZE_PER_CPU, UART_SIZE, aarch64_redist_high_base, aarch64_redist_regions,
+};
 
 /// ARM64 `Image` header magic ("ARM\x64") at offset 56.
 pub const AARCH64_IMAGE_MAGIC: u32 = 0x644D_5241;
@@ -340,7 +297,7 @@ impl Aarch64VirtMachine {
                 (AARCH64_UART_BASE >> 32) as u32,
                 AARCH64_UART_BASE as u32,
                 0,
-                0x1000,
+                UART_SIZE as u32,
             ],
         );
         fdt.prop_cells(

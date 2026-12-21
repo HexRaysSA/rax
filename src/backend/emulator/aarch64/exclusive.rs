@@ -4,7 +4,7 @@ use super::for_each_user_page;
 use super::{GICD_SIZE, GuestBridge, UART_BASE, UART_SIZE};
 use crate::error::MemoryAccessKind;
 use crate::isa::arm::memory::{MemResult, MemoryError};
-use crate::machine::arm_virt::AARCH64_GICD_BASE;
+use rax_memory::arm_virt::AARCH64_GICD_BASE;
 
 impl GuestBridge {
     /// Resolve a complete exclusive access before entering the RAM domain.
@@ -38,7 +38,7 @@ impl GuestBridge {
                     && u128::from(base) < u128::from(physical) + size as u128
             };
             let redist =
-                crate::machine::arm_virt::aarch64_redist_regions(self.gic_cpus, self.gic_high_base);
+                rax_memory::arm_virt::aarch64_redist_regions(self.gic_cpus, self.gic_high_base);
             if overlaps(UART_BASE, UART_SIZE)
                 || overlaps(AARCH64_GICD_BASE, GICD_SIZE)
                 || redist.iter().any(|&(base, length)| overlaps(base, length))

@@ -106,7 +106,7 @@ The Linux software-machine path includes:
 - EL0/EL1 execution;
 - stage-1 address translation;
 - exception delivery;
-- GICv3 distributor, redistributor, and ICC system-register behavior;
+- GICv3 distributor, redistributor, and ICC system-register behavior with a shared [virt address map](../../../crates/memory/src/arm_virt.rs);
 - the Arm generic timer;
 - PL011 serial console;
 - PSCI boot/control interface;

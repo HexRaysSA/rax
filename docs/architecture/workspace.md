@@ -16,7 +16,10 @@ system register bank and pointer authentication configuration.
 and errors. It implements atomic RAM access, code page tracking, fixed-width
 MMIO transformations, RISC-V atomic operations, reservation tracking and
 Windows backing allocation. It also checks guest memory capacity and computes
-the PC RAM ranges on either side of the device window.
+the PC RAM ranges on either side of the device window. The
+[AArch64 virt map](../../crates/memory/src/arm_virt.rs) defines PL011
+and GICv3 placement for device-tree construction, software MMIO and
+checkpoint validation.
 
 [`rax-config`](../../crates/config/src/lib.rs) defines machine profiles,
 the saved configuration and storage attachments. It uses the device crate's

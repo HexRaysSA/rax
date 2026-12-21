@@ -1,5 +1,6 @@
 //! Shared memory operations used by CPUs, devices and the VM.
 
+pub mod arm_virt;
 pub mod atomic_ram;
 pub mod code_pages;
 pub mod layout;
