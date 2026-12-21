@@ -1,8 +1,8 @@
 //! Packet-local JIT. The cache has no guest memory pointers. Lookup follows
 //! checked fetch and admission, so permissions and every word are current.
 use super::*;
-use crate::smir::lower::cross::hexagon::{NativePacket, Outcome, PacketState};
-use crate::smir::optimize::OptLevel;
+use rax_smir::lower::cross::hexagon::{NativePacket, Outcome, PacketState};
+use rax_smir::optimize::OptLevel;
 use std::collections::HashMap;
 
 mod indexed;
@@ -112,7 +112,7 @@ impl HexagonVcpu {
         &mut self,
         pc: u32,
         words: &[Option<u32>; 4],
-        rules: &crate::isa::hexagon::decode::PacketRules,
+        rules: &crate::decode::PacketRules,
     ) -> Result<Option<Outcome>> {
         let Some(packet) = self.jit.lookup(self._isa, pc, words) else {
             return Ok(None);
@@ -127,7 +127,7 @@ impl HexagonVcpu {
                 .guest
                 .map(|access| (access, self.guest_inputs(access))),
             thread: match rules.machine {
-                Some(crate::isa::hexagon::decode::SystemOperation::Thread { command, mask }) => {
+                Some(crate::decode::SystemOperation::Thread { command, mask }) => {
                     Some((command, mask))
                 }
                 _ => None,
@@ -196,7 +196,7 @@ impl HexagonVcpu {
     /// wrapping page boundary.
     pub(super) fn invalidate_instruction_set(
         &mut self,
-        selection: crate::isa::hexagon::hardware::icache::Selection,
+        selection: crate::hardware::icache::Selection,
     ) {
         self.jit.entries.retain(|pc, entry| {
             !entry

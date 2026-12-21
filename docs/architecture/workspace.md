@@ -104,11 +104,12 @@ Monitor and HVM state used by both execution paths. The model depends on the
 directly. CI checks the SMIR and guest model dependency graphs for paths to
 the general device library, including optional dependencies.
 
-The [direct instruction handlers](../../crates/isa/hexagon/src/semantics/)
-in `rax-isa-hexagon` depend on the model, register state and shared guest
-configuration. The root CPU adds the
-`HexagonCore::vcpu` constructor around the shared Monitor state. SMIR still
-uses the root core handle for multi-threaded issue.
+The [Hexagon CPU](../../crates/isa/hexagon/src/cpu/) and
+[direct instruction handlers](../../crates/isa/hexagon/src/semantics/) live
+in `rax-isa-hexagon`. The CPU implements `rax_contracts::VCpu` and uses
+`rax-checkpoint` for packet restoration. Only `smir-jit` enables its SMIR
+dependency. The root interpreter uses the same `HexagonCore` handle for
+multi-threaded issue.
 
 The [RISC-V model](../../crates/isa/riscv/model/src/lib.rs) exposes the
 instruction set, privilege levels, traps and arithmetic to the CPU and SMIR.

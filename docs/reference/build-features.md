@@ -28,11 +28,11 @@ default = ["kvm", "smir-jit"]
 kvm = ["kvm-bindings", "kvm-ioctls", "zerocopy", "rax-core/kvm", "rax-devices/kvm"]
 hvf = ["rax-core/hvf"]
 trace = []
-debug = ["rax-contracts/debug", "rax-memory/debug"]
+debug = ["rax-contracts/debug", "rax-isa-hexagon/debug", "rax-memory/debug"]
 profiling = []
 x86_64-suite = []
 x86-suite = ["x86_64-suite"]
-smir-jit = ["rax-smir/jit"]
+smir-jit = ["rax-isa-hexagon/smir-jit", "rax-isa-riscv/smir-jit", "rax-smir/jit"]
 ```
 
 `autotests = false` means Cargo integration targets are the explicit `[[test]]` entries in `Cargo.toml`. Adding a `.rs` file under `tests/` does not automatically make it a standalone target.

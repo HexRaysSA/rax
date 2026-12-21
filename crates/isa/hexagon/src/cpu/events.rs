@@ -1,7 +1,7 @@
 //! Direct CPU boundary for HVM events. Slot exceptions arrive here after
 //! rollback. FP traps arrive after packet retirement, with the resolved PC.
 use super::*;
-use crate::isa::hexagon::hvm::events::{CallError, Event, Resume};
+use crate::hvm::events::{CallError, Event, Resume};
 
 impl HexagonVcpu {
     pub(super) fn invalid_packet(&self, pc: u32, diagnosis: String) -> Error {
@@ -17,10 +17,7 @@ impl HexagonVcpu {
 
     /// Called only after packet admission has checked the profile and G
     /// index. HVM virtual services and G4 share the same four-word record.
-    pub(super) fn guest_inputs(
-        &self,
-        access: crate::isa::hexagon::decode::GuestTransfer,
-    ) -> [u32; 2] {
+    pub(super) fn guest_inputs(&self, access: crate::decode::GuestTransfer) -> [u32; 2] {
         let mut words = [0; 2];
         if !access.to_guest {
             for half in 0..=u8::from(access.pair) {
@@ -37,7 +34,7 @@ impl HexagonVcpu {
 
     pub(super) fn guest_transfer(
         &mut self,
-        access: crate::isa::hexagon::decode::GuestTransfer,
+        access: crate::decode::GuestTransfer,
         outputs: &mut [Option<u32>; 32],
     ) {
         if access.to_guest {
@@ -65,7 +62,7 @@ impl HexagonVcpu {
                 // the immediate as the original cause in DIAG.
                 return Ok(Some(VcpuExit::Exception(number)));
             }
-            self.effects.hardware_trap = Some(crate::isa::hexagon::hardware::Event::Trap {
+            self.effects.hardware_trap = Some(crate::hardware::Event::Trap {
                 register: service,
                 number,
             });

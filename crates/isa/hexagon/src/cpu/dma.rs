@@ -1,13 +1,13 @@
 //! DMA bursts use the same physical reservation domain as CPU stores.
 //! Only DMLINK itself goes through the issuing packet's store buffer.
 use super::*;
-use crate::error::MemoryAccessKind::{Read, Write};
-use crate::isa::hexagon::{
+use crate::{
     HexagonDma,
     decode::DmaCommand,
     dma::{Issue, Port},
     memory_access::Target,
 };
+use rax_core::error::MemoryAccessKind::{Read, Write};
 
 struct Ram<'a>(&'a HexagonVcpu);
 

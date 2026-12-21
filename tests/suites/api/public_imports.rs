@@ -388,7 +388,10 @@ fn riscv_cpu_and_lifter_use_the_same_instruction_model() {
 #[test]
 fn hexagon_execution_uses_the_shared_packet_and_processor_types() {
     use rax::config::{Endianness, HexagonIsa};
-    use rax::isa::hexagon::{HexagonCore, HexagonHardware, decode};
+    use rax::isa::hexagon::{HexagonCore, HexagonHardware, HexagonVcpu, decode};
+
+    same_type::<HexagonCore, rax_isa_hexagon::HexagonCore>();
+    same_type::<HexagonVcpu, rax_isa_hexagon::HexagonVcpu>();
 
     same_type::<Endianness, rax_core::guest::Endianness>();
     same_type::<HexagonIsa, rax_core::guest::HexagonIsa>();

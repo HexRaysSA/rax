@@ -1,6 +1,6 @@
 //! Packet-entry HVX sources and checked, deferred scatter/gather effects.
 use super::*;
-use crate::isa::hexagon::indexed::{Indexed, Line, Region, VMEM_ADDRESS_ERROR};
+use crate::indexed::{Indexed, Line, Region, VMEM_ADDRESS_ERROR};
 
 impl HexagonVcpu {
     fn indexed_vector(&self, reg: u8) -> Line {

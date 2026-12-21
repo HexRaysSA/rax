@@ -5,7 +5,7 @@
 The Hexagon software CPU runs bare-metal programs and HVM guests on the Comet board. It models scalar instructions, packet execution, control flow, memory, floating point, and HVX vector state, with several differential suites using `qemu-hexagon` as the external reference.
 
 The [processor model](../../../crates/isa/hexagon/model/src/) owns decoding,
-packet rules, floating-point helpers and system state. The [software CPU](../../../src/isa/hexagon/)
+packet rules, floating-point helpers and system state. The [software CPU](../../../crates/isa/hexagon/src/cpu/)
 and [SMIR lifter](../../../crates/smir/src/lift/hexagon/) consume the same model.
 Run `cargo test --locked -p rax-model-hexagon` for the model tests alone.
 
@@ -566,7 +566,7 @@ The packet model includes work for:
 - control-flow effects at packet boundaries;
 - exception/fault behavior without leaking partial architectural commits.
 
-PC-relative branch, call, and loop targets use the packet-start address in both direct execution and SMIR, including ordinary and constant-extended encodings. Target arithmetic wraps in the 32-bit address space. Decoded instruction execution lives in `src/isa/hexagon/cpu/execute.rs`.
+PC-relative branch, call, and loop targets use the packet-start address in both direct execution and SMIR, including ordinary and constant-extended encodings. Target arithmetic wraps in the 32-bit address space. Decoded instruction execution lives in `crates/isa/hexagon/src/cpu/execute.rs`.
 
 An enabled write claims each destination GPR, including both halves of a pair, an address update, or the link register of a taken call. Two slots writing the same GPR cause precise exception `0x1d` even if they compute the same bits (V68 §§3.3.5 and 6.1.5). The packet retires no instructions and publishes no stores or register changes. The CPU and SMIR check unconditional and packet-entry predicate claims before data accesses. Forwarded predicates and competing jumps determine the remaining claims during execution. Canceled writes claim nothing.
 

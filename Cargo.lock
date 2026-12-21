@@ -663,9 +663,17 @@ dependencies = [
 name = "rax-isa-hexagon"
 version = "0.1.0"
 dependencies = [
+ "rax-checkpoint",
+ "rax-contracts",
  "rax-core",
+ "rax-devices-hexagon",
+ "rax-memory",
  "rax-model-hexagon",
+ "rax-smir",
  "rax-state",
+ "serde",
+ "uklad",
+ "vm-memory",
 ]
 
 [[package]]

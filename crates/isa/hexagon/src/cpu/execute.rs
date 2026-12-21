@@ -1,9 +1,9 @@
 //! Decoded scalar, control-flow, and vector instruction execution.
 
 use super::*;
-use crate::error::MemoryAccessKind::{Read, Write};
-use crate::isa::hexagon::decode::frames::{FRAME_OVERFLOW, has_frame_registers};
-use crate::isa::hexagon::semantics::merge_predicate;
+use crate::decode::frames::{FRAME_OVERFLOW, has_frame_registers};
+use crate::semantics::merge_predicate;
+use rax_core::error::MemoryAccessKind::{Read, Write};
 
 impl HexagonVcpu {
     /// V69 p.254 uses one read for the complete byte sequence. The first
@@ -543,8 +543,8 @@ impl HexagonVcpu {
             }
             DecodedInsn::JumpSet { dst, value, offset } => {
                 let val = match value {
-                    crate::isa::hexagon::decode::JumpSetSrc::Reg(reg) => self.regs.r[reg as usize],
-                    crate::isa::hexagon::decode::JumpSetSrc::Imm(imm) => imm,
+                    crate::decode::JumpSetSrc::Reg(reg) => self.regs.r[reg as usize],
+                    crate::decode::JumpSetSrc::Imm(imm) => imm,
                 };
                 new_r[dst as usize] = Some(val);
                 let target = packet_pc.wrapping_add(offset as u32) & !0x3;
@@ -568,7 +568,7 @@ impl HexagonVcpu {
                 new_value,
                 offset,
             } => {
-                use crate::isa::hexagon::decode::CmpJumpKind;
+                use crate::decode::CmpJumpKind;
                 // Resolution preserves the read mode: ordinary compares read
                 // packet-old inputs; only `_jumpnv` reads an in-flight GPR.
                 let a = if new_value {

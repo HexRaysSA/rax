@@ -66,13 +66,11 @@ impl HexagonCore {
 }
 
 impl HexagonVcpu {
-    pub(super) fn issued_hardware(&self) -> Option<&crate::isa::hexagon::HexagonHardware> {
+    pub(super) fn issued_hardware(&self) -> Option<&crate::HexagonHardware> {
         self.effects.issued.as_deref().or_else(|| self.hardware())
     }
 
-    pub(super) fn coherent_hardware(
-        &self,
-    ) -> Result<Option<Box<crate::isa::hexagon::HexagonHardware>>> {
+    pub(super) fn coherent_hardware(&self) -> Result<Option<Box<crate::HexagonHardware>>> {
         let Some(core) = &self.core else {
             return Ok(None);
         };
@@ -83,7 +81,7 @@ impl HexagonVcpu {
 
     /// Current system state, including peer updates since the last packet.
     /// Fails if a concurrent publication prevents a coherent read.
-    pub fn hardware_snapshot(&self) -> Result<Option<Box<crate::isa::hexagon::HexagonHardware>>> {
+    pub fn hardware_snapshot(&self) -> Result<Option<Box<crate::HexagonHardware>>> {
         if self.core.is_some() {
             self.coherent_hardware()
         } else {

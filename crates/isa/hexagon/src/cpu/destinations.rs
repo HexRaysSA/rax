@@ -5,7 +5,7 @@
 
 use super::super::{decode::scalar_write_predicate, opcode};
 use super::*;
-use crate::isa::hexagon::memory_access::{address_result, duplicate_write, scalar_memory_access};
+use crate::memory_access::{address_result, duplicate_write, scalar_memory_access};
 
 fn single(register: u8) -> u32 {
     1u32 << register

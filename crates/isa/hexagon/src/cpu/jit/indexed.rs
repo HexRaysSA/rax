@@ -2,7 +2,7 @@
 //! A scatter-add records its operand for the atomic commit path. No
 //! speculative read of the value being incremented is needed.
 use super::*;
-use crate::smir::lower::cross::hexagon::{IndexOp, IndexedIo};
+use rax_smir::lower::cross::hexagon::{IndexOp, IndexedIo};
 
 impl HexagonVcpu {
     pub(super) fn transfer_indexed(&self, io: IndexedIo<'_>, increments: &mut u8) -> Result<()> {

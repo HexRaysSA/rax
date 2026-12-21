@@ -5,7 +5,7 @@ use super::*;
 #[derive(Clone, Default)]
 pub(super) struct DebugState {
     isdb: bool,
-    pub(super) trace: crate::isa::hexagon::HexagonTracePorts,
+    pub(super) trace: crate::HexagonTracePorts,
     #[cfg(feature = "debug")]
     pub(super) attached: bool,
     #[cfg(feature = "debug")]
@@ -16,7 +16,7 @@ pub(super) struct DebugState {
 
 impl HexagonVcpu {
     /// Connect external trace destinations and set this thread's ETM permission.
-    pub fn set_trace_ports(&mut self, ports: crate::isa::hexagon::HexagonTracePorts) {
+    pub fn set_trace_ports(&mut self, ports: crate::HexagonTracePorts) {
         self.debugger.trace = ports;
     }
 
@@ -58,15 +58,15 @@ impl DebugState {
         Ok(address as u32)
     }
 
-    pub(super) fn controls(&self) -> crate::vm::vcpu::DebuggerControls {
-        crate::vm::vcpu::DebuggerControls {
+    pub(super) fn controls(&self) -> rax_contracts::DebuggerControls {
+        rax_contracts::DebuggerControls {
             active: self.attached,
             single_step: self.stepping,
             breakpoints: self.breakpoints.iter().copied().map(u64::from).collect(),
         }
     }
 
-    pub(super) fn bind(&mut self, controls: &crate::vm::vcpu::DebuggerControls) -> Result<()> {
+    pub(super) fn bind(&mut self, controls: &rax_contracts::DebuggerControls) -> Result<()> {
         let breakpoints = controls
             .breakpoints
             .iter()

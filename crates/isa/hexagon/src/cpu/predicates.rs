@@ -2,7 +2,7 @@
 //! the compare may be the high half of the terminal duplex while its ALU
 //! consumer is the first word. Only late inputs need an early evaluation.
 use super::*;
-use crate::isa::hexagon::decode::{new_predicate_source, predicate_producer};
+use crate::decode::{new_predicate_source, predicate_producer};
 
 #[derive(Default)]
 pub(super) struct Forwarding {
@@ -60,7 +60,7 @@ impl Forwarding {
                 }
                 DecodedInsn::Generated(op) => {
                     let mut inputs = cpu.semantic_inputs(prefix, &mut discard, &mut state.new_p);
-                    if crate::isa::hexagon::semantics::dispatch(&op, &mut inputs, &mut false) {
+                    if crate::semantics::dispatch(&op, &mut inputs, &mut false) {
                         continue;
                     }
                 }

@@ -184,10 +184,22 @@ Direct instruction handlers moved from `src/isa/hexagon/semantics/` to
 `crates/isa/hexagon/src/semantics/`. Scalar filenames are unchanged.
 The HVX dispatcher lives in `hvx/mod.rs` and former `hvx_<group>.rs` files
 are now `hvx/<group>.rs`. The former `hvx_misc.rs` is `hvx/transfers.rs`.
-Run `cargo test -p rax-isa-hexagon` for direct
-instruction tests.
 
-The CPU remains in `src/isa/hexagon/`. The public
+The CPU moved to `crates/isa/hexagon/src/cpu/`. Paths below are relative
+to the old Hexagon directory and the new CPU directory respectively.
+
+| Old path | New path |
+|---|---|
+| `cpu.rs` | `mod.rs` |
+| `cpu_vcpu.rs`, `cpu_vcpu_tests.rs` | `vcpu/mod.rs`, `vcpu/tests.rs` |
+| `cpu/jit.rs`, `cpu/transaction.rs` | `jit/mod.rs`, `transaction/mod.rs` |
+| `cpu/checkpoint.rs` | `transaction/checkpoint/mod.rs` |
+| `cpu/checkpoint_{bus,dma,hardware,tests}.rs` | `transaction/checkpoint/{bus,dma_envelope,monitor,tests}.rs` |
+| Other `cpu/` files | Unchanged relative to the CPU directory |
+
+Run `cargo test -p rax-isa-hexagon` for interpreter and checkpoint tests.
+Add `--features debug,smir-jit` to exercise the optional configuration.
+The public
 configuration imports for `Endianness` and `HexagonIsa` now refer to
 `crates/core/src/guest.rs`.
 

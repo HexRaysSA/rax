@@ -49,7 +49,7 @@ The [hart](../crates/isa/riscv/src/cpu/mod.rs) owns execution and privileged sta
 
 Hexagon splits [packet and processor models](../crates/isa/hexagon/model/src/lib.rs)
 from [direct instruction handlers](../crates/isa/hexagon/src/semantics/)
-and [packet execution](isa/hexagon/cpu.rs). Both the CPU and SMIR consume the
+and [packet execution](../crates/isa/hexagon/src/cpu/). Both the CPU and SMIR consume the
 model's decoder and packet rules.
 
 The source tree is organized by responsibility rather than by historical

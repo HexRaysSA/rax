@@ -1,10 +1,11 @@
 //! Private packet images, admitted before a detached CPU can execute.
 use super::*;
-use crate::isa::hexagon::HexagonTraceInstruction as Trace;
-use crate::isa::hexagon::fp;
-use crate::isa::hexagon::hardware::{Hardware, Transfer};
-use crate::vm::memory::checkpoint::{CheckpointBindings, CheckpointPublication, CpuPublication};
-use crate::vm::snapshot::{BackendContext, EmulatorState, HEXAGON_CONTEXT};
+use crate::HexagonTraceInstruction as Trace;
+use crate::fp;
+use crate::hardware::{Hardware, Transfer};
+use rax_checkpoint::{CheckpointBindings, CheckpointPublication, CpuPublication};
+use rax_contracts::backend_context::{BackendContext, HEXAGON_CONTEXT};
+use rax_state::x86_64::emulator::EmulatorState;
 use serde::{Deserialize, Serialize};
 use std::sync::atomic::{AtomicBool, Ordering};
 
@@ -50,11 +51,8 @@ const GLOBAL_TAG: &[u8; 8] = b"RAXHS009";
 const CORE_TAG: &[u8; 8] = b"RAXHS010";
 const VECTOR_TAG: &[u8; 8] = b"RAXHS011";
 const BOARD_TAG: &[u8; 8] = b"RAXHS012";
-#[path = "checkpoint_bus.rs"]
 mod bus;
-#[path = "checkpoint_dma.rs"]
 mod dma_envelope;
-#[path = "checkpoint_hardware.rs"]
 mod monitor;
 
 #[derive(Default)]
@@ -63,7 +61,7 @@ struct Retained {
     trace: Option<Trace>,
     count_write: [Option<u32>; 2],
     supervisor: Option<Transfer>,
-    guest: Option<crate::isa::hexagon::decode::GuestTransfer>,
+    guest: Option<crate::decode::GuestTransfer>,
     rte: bool,
 }
 const NO_SCALAR_RESULT: u8 = 0xff;
@@ -75,23 +73,23 @@ fn invalid(message: impl std::fmt::Display) -> Error {
     Error::InvalidConfig(format!("Hexagon checkpoint: {message}"))
 }
 fn bytes<'de, D: serde::Deserializer<'de>>(d: D) -> std::result::Result<Vec<u8>, D::Error> {
-    crate::devices::checkpoint_serde::vector::<u8, D, MAX_WRITE_BYTES>(d)
+    rax_core::checkpoint_serde::vector::<u8, D, MAX_WRITE_BYTES>(d)
 }
 fn output_bytes<'de, D: serde::Deserializer<'de>>(d: D) -> std::result::Result<Vec<u8>, D::Error> {
-    crate::devices::checkpoint_serde::vector::<u8, D, 4>(d)
+    rax_core::checkpoint_serde::vector::<u8, D, 4>(d)
 }
 fn writes<'de, D: serde::Deserializer<'de>>(
     d: D,
 ) -> std::result::Result<Vec<WriteImage>, D::Error> {
-    crate::devices::checkpoint_serde::vector::<WriteImage, D, MAX_WRITES>(d)
+    rax_core::checkpoint_serde::vector::<WriteImage, D, MAX_WRITES>(d)
 }
 fn outputs<'de, D: serde::Deserializer<'de>>(
     d: D,
 ) -> std::result::Result<Vec<OutputImage>, D::Error> {
-    crate::devices::checkpoint_serde::vector::<OutputImage, D, MAX_OUTPUTS>(d)
+    rax_core::checkpoint_serde::vector::<OutputImage, D, MAX_OUTPUTS>(d)
 }
 fn producers<'de, D: serde::Deserializer<'de>>(d: D) -> std::result::Result<Vec<u8>, D::Error> {
-    crate::devices::checkpoint_serde::vector::<u8, D, 4>(d)
+    rax_core::checkpoint_serde::vector::<u8, D, 4>(d)
 }
 #[derive(Serialize, Deserialize)]
 struct WriteImage {
@@ -163,25 +161,25 @@ struct CurrentImage {
 // Freeze the V3/V4 wire layout without skipping time in standalone
 // Hvm serialization. V5 appends both clocks after the V4 packet image.
 #[derive(Serialize, Deserialize)]
-#[serde(remote = "crate::isa::hexagon::hvm::Hvm")]
+#[serde(remote = "crate::hvm::Hvm")]
 struct HvmPrefix {
     endian: Endianness,
-    map: crate::isa::hexagon::hvm::mmu::AddressSpace,
+    map: crate::hvm::mmu::AddressSpace,
     user: bool,
-    events: crate::isa::hexagon::hvm::events::EventState,
-    interrupts: crate::isa::hexagon::hvm::interrupts::Interrupts,
+    events: crate::hvm::events::EventState,
+    interrupts: crate::hvm::interrupts::Interrupts,
     #[serde(skip)]
-    time: crate::isa::hexagon::hvm::time::Time,
+    time: crate::hvm::time::Time,
     #[serde(skip)]
     vp_id: u32,
     #[serde(skip)]
-    cluster: crate::isa::hexagon::hvm::cluster::ClusterHandle,
+    cluster: crate::hvm::cluster::ClusterHandle,
 }
 
 #[derive(Serialize, Deserialize)]
 struct HvmV5Image {
     previous: HvmV4Image,
-    time: crate::isa::hexagon::hvm::time::Time,
+    time: crate::hvm::time::Time,
 }
 
 /// Flat and HVM memory environments are not interchangeable. The HVM
@@ -190,7 +188,7 @@ struct HvmV5Image {
 #[derive(Serialize, Deserialize)]
 struct HvmImage {
     #[serde(with = "HvmPrefix")]
-    vm: crate::isa::hexagon::hvm::Hvm,
+    vm: crate::hvm::Hvm,
     cpu: CurrentImage,
 }
 
@@ -199,7 +197,7 @@ struct HvmImage {
 #[derive(Serialize, Deserialize)]
 struct HvmV4Image {
     previous: HvmImage,
-    guest_write: Option<crate::isa::hexagon::decode::GuestTransfer>,
+    guest_write: Option<crate::decode::GuestTransfer>,
 }
 
 impl HvmV4Image {
@@ -218,7 +216,7 @@ impl HvmV4Image {
             }
         }
         if let Some(word) = cpu.admitted[0] {
-            let insn = crate::isa::hexagon::decode::decode(word, None, cpu.core.isa).insn;
+            let insn = crate::decode::decode(word, None, cpu.core.isa).insn;
             let write = match insn {
                 DecodedInsn::GuestTransfer(access) => {
                     if vm.check_guest_register(access.guest).is_err() {
@@ -241,9 +239,9 @@ impl HvmV4Image {
 #[derive(Serialize, Deserialize)]
 struct HvmV2Image {
     endian: Endianness,
-    map: crate::isa::hexagon::hvm::mmu::AddressSpace,
+    map: crate::hvm::mmu::AddressSpace,
     user: bool,
-    events: crate::isa::hexagon::hvm::events::EventState,
+    events: crate::hvm::events::EventState,
     cpu: CurrentImage,
 }
 
@@ -251,7 +249,7 @@ struct HvmV2Image {
 #[derive(Serialize, Deserialize)]
 struct HvmV1Image {
     endian: Endianness,
-    map: crate::isa::hexagon::hvm::mmu::AddressSpace,
+    map: crate::hvm::mmu::AddressSpace,
     user: bool,
     cpu: CurrentImage,
 }
@@ -408,8 +406,8 @@ impl Image {
                         .device_extent(
                             write.physical(),
                             4,
-                            crate::isa::hexagon::memory_access::Target::ScalarWord,
-                            crate::error::MemoryAccessKind::Write,
+                            crate::memory_access::Target::ScalarWord,
+                            rax_core::error::MemoryAccessKind::Write,
                         )
                         .is_err()
                 {
@@ -522,9 +520,7 @@ impl Image {
         counting: bool,
         hardware: Option<&Hardware>,
     ) -> Result<Retained> {
-        use crate::isa::hexagon::decode::{
-            PacketRules, VectorSource, decode_duplex_extended, packet_word,
-        };
+        use crate::decode::{PacketRules, VectorSource, decode_duplex_extended, packet_word};
         let packet = self.packet.as_ref();
         if !tracing
             && !counting
@@ -974,10 +970,13 @@ impl HexagonVcpu {
             };
             (
                 HVM_TAG,
-                crate::codec::serialize_limited(&image, MAX_PAYLOAD),
+                rax_core::codec::serialize_limited(&image, MAX_PAYLOAD),
             )
         } else {
-            (TAG, crate::codec::serialize_limited(&current, MAX_PAYLOAD))
+            (
+                TAG,
+                rax_core::codec::serialize_limited(&current, MAX_PAYLOAD),
+            )
         };
         let payload = payload.map_err(invalid)?;
         let clock_image = self.hardware.is_some() || self.clocks != Default::default();
@@ -1041,14 +1040,16 @@ impl HexagonVcpu {
             data: dma_envelope::encode(self, data)?,
         })
     }
+
     /// Identify the saved execution profile before constructing the machine.
     /// Full payload validation still precedes publication of CPU or RAM state.
-    pub(crate) fn checkpoint_is_hardware(raw: &BackendContext) -> bool {
+    pub fn checkpoint_is_hardware(raw: &BackendContext) -> bool {
         raw.kind == HEXAGON_CONTEXT
             && dma_envelope::decode(&raw.data).is_ok_and(|(_, data)| monitor::image(data))
     }
 
-    pub(crate) fn checkpoint_is_hvm(raw: &BackendContext) -> Result<bool> {
+    /// Read the HVM profile marker before allocating the guest address space.
+    pub fn checkpoint_is_hvm(raw: &BackendContext) -> Result<bool> {
         if raw.kind != HEXAGON_CONTEXT {
             return Err(invalid("producer differs"));
         }
@@ -1098,8 +1099,8 @@ impl HexagonVcpu {
         raw: &BackendContext,
     ) -> Result<Self> {
         let virtual_image = Self::checkpoint_is_hvm(raw)?;
-        if crate::codec::serialize(emulator).map_err(invalid)?
-            != crate::codec::serialize(&EmulatorState::default()).map_err(invalid)?
+        if rax_core::codec::serialize(emulator).map_err(invalid)?
+            != rax_core::codec::serialize(&EmulatorState::default()).map_err(invalid)?
         {
             return Err(invalid("legacy emulator projection differs"));
         }
@@ -1126,7 +1127,7 @@ impl HexagonVcpu {
             let clocks = if hardware_image && *bytes == [0, 0] {
                 Default::default()
             } else {
-                crate::isa::hexagon::HexagonClockControls::decode(*bytes, self._isa)
+                crate::HexagonClockControls::decode(*bytes, self._isa)
                     .ok_or_else(|| invalid("invalid clock grants or Qtimer phase"))?
             };
             (rest, clocks)
@@ -1206,7 +1207,8 @@ impl HexagonVcpu {
                 // Older images stored the integer counter in S56:S57
                 // but carried no comparator, phase or interrupt router.
                 if cpu.core.writes.iter().any(|w| {
-                    crate::devices::hexagon::extent(w.physical(), w.data.len()) < w.data.len()
+                    rax_devices_hexagon::subsystem::extent(w.physical(), w.data.len())
+                        < w.data.len()
                 }) {
                     return Err(invalid("legacy RAM write overlaps Monitor peripheral"));
                 }
@@ -1225,21 +1227,23 @@ impl HexagonVcpu {
             let envelope: HvmImage = if tag == HVM_TAG || tag == HVM_V4_TAG {
                 let v4: HvmV4Image = if tag == HVM_TAG {
                     let mut v5: HvmV5Image =
-                        crate::codec::deserialize_limited::<_, MAX_PAYLOAD>(payload)
+                        rax_core::codec::deserialize_limited::<_, MAX_PAYLOAD>(payload)
                             .map_err(invalid)?;
                     v5.previous.previous.vm.time = v5.time;
                     v5.previous
                 } else {
-                    crate::codec::deserialize_limited::<_, MAX_PAYLOAD>(payload).map_err(invalid)?
+                    rax_core::codec::deserialize_limited::<_, MAX_PAYLOAD>(payload)
+                        .map_err(invalid)?
                 };
                 v4.validate()?;
                 guest_write = v4.guest_write;
                 v4.previous
             } else if tag == HVM_V1_TAG {
-                let v1: HvmV1Image = crate::codec::deserialize_limited::<_, MAX_PAYLOAD>(payload)
-                    .map_err(invalid)?;
+                let v1: HvmV1Image =
+                    rax_core::codec::deserialize_limited::<_, MAX_PAYLOAD>(payload)
+                        .map_err(invalid)?;
                 HvmImage {
-                    vm: crate::isa::hexagon::hvm::Hvm {
+                    vm: crate::hvm::Hvm {
                         endian: v1.endian,
                         map: v1.map,
                         user: v1.user,
@@ -1248,10 +1252,11 @@ impl HexagonVcpu {
                     cpu: v1.cpu,
                 }
             } else if tag == HVM_V2_TAG {
-                let v2: HvmV2Image = crate::codec::deserialize_limited::<_, MAX_PAYLOAD>(payload)
-                    .map_err(invalid)?;
+                let v2: HvmV2Image =
+                    rax_core::codec::deserialize_limited::<_, MAX_PAYLOAD>(payload)
+                        .map_err(invalid)?;
                 HvmImage {
-                    vm: crate::isa::hexagon::hvm::Hvm {
+                    vm: crate::hvm::Hvm {
                         endian: v2.endian,
                         map: v2.map,
                         user: v2.user,
@@ -1261,7 +1266,7 @@ impl HexagonVcpu {
                     cpu: v2.cpu,
                 }
             } else {
-                crate::codec::deserialize_limited::<_, MAX_PAYLOAD>(payload).map_err(invalid)?
+                rax_core::codec::deserialize_limited::<_, MAX_PAYLOAD>(payload).map_err(invalid)?
             };
             // An old packet could have targeted ordinary RAM in what
             // is now the Comet aperture. Never turn it into a device write.
@@ -1284,14 +1289,14 @@ impl HexagonVcpu {
             hvm = Some(envelope.vm);
             envelope.cpu
         } else if tag == TAG {
-            crate::codec::deserialize_limited::<_, MAX_PAYLOAD>(payload).map_err(invalid)?
+            rax_core::codec::deserialize_limited::<_, MAX_PAYLOAD>(payload).map_err(invalid)?
         } else if tag == V5_TAG {
             let V5Image {
                 core,
                 admitted,
                 floating_point,
                 reservation_size,
-            } = crate::codec::deserialize_limited::<_, MAX_PAYLOAD>(payload).map_err(invalid)?;
+            } = rax_core::codec::deserialize_limited::<_, MAX_PAYLOAD>(payload).map_err(invalid)?;
             CurrentImage {
                 core,
                 admitted,
@@ -1304,7 +1309,7 @@ impl HexagonVcpu {
                 core,
                 floating_point,
                 reservation_size,
-            } = crate::codec::deserialize_limited::<_, MAX_PAYLOAD>(payload).map_err(invalid)?;
+            } = rax_core::codec::deserialize_limited::<_, MAX_PAYLOAD>(payload).map_err(invalid)?;
             CurrentImage {
                 scatter_adds: 0,
                 core,
@@ -1316,7 +1321,7 @@ impl HexagonVcpu {
             let V3Image {
                 core,
                 floating_point,
-            } = crate::codec::deserialize_limited::<_, MAX_PAYLOAD>(payload).map_err(invalid)?;
+            } = rax_core::codec::deserialize_limited::<_, MAX_PAYLOAD>(payload).map_err(invalid)?;
             CurrentImage {
                 scatter_adds: 0,
                 admitted: [None; 4],
@@ -1326,7 +1331,7 @@ impl HexagonVcpu {
             }
         } else {
             let core: Box<Image> =
-                crate::codec::deserialize_limited::<_, MAX_PAYLOAD>(payload).map_err(invalid)?;
+                rax_core::codec::deserialize_limited::<_, MAX_PAYLOAD>(payload).map_err(invalid)?;
             // Old images did not record an FP operation before suspension.
             // Without a matching enable and sticky there is no pending trap
             // to lose. A later FP operation will mark the packet itself.
@@ -1445,8 +1450,8 @@ impl HexagonVcpu {
             return Err(invalid("redundant FP enable mask"));
         }
         candidate.fp_trap_enables = active;
-        if crate::codec::serialize(&candidate.get_state()?).map_err(invalid)?
-            != crate::codec::serialize(state).map_err(invalid)?
+        if rax_core::codec::serialize(&candidate.get_state()?).map_err(invalid)?
+            != rax_core::codec::serialize(state).map_err(invalid)?
         {
             return Err(invalid("public registers disagree with private record"));
         }
@@ -1494,5 +1499,4 @@ impl HexagonVcpu {
 }
 
 #[cfg(test)]
-#[path = "checkpoint_tests.rs"]
 mod tests;

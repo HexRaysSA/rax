@@ -261,7 +261,7 @@ and callers before changing an interface.
 | `crates/isa/riscv/src/cpu/` | RISC-V hart state, execution, translation and JIT integration |
 | `crates/isa/hexagon/model/src/` | Hexagon packet decode, generated opcodes, shared scalar/HVX operations, Monitor and HVM state |
 | `crates/isa/hexagon/src/semantics/` | Direct scalar and HVX instruction handlers |
-| `src/isa/hexagon/` | Direct CPU, packet execution and JIT integration |
+| `crates/isa/hexagon/src/cpu/` | Direct CPU, packet execution and JIT integration |
 | `crates/isa/ebpf/model/` | Shared eBPF/SBPF decode, disassembly, verification, calls and platform bindings |
 | `crates/isa/ebpf/src/` | Direct CPU, arithmetic, shared RAM, segmented SBPF memory and SMIR adapters |
 | `src/isa/ebpf/` | Compatibility imports and execution tests |
@@ -337,7 +337,7 @@ the exact guest frontier.
 | AArch64 guest semantics | `crates/isa/arm/model/src/decoder/aarch64/`, `src/isa/arm/aarch64/cpu/` | `crates/smir/src/lift/arm/aarch64/`, ARM and differential tests |
 | AArch32/Thumb semantics | `src/isa/arm/aarch32/`, `crates/isa/arm/model/src/decoder/{aarch32/,thumb.rs}` | `crates/smir/src/lift/arm/{aarch32,thumb}/`, ARM differential tests |
 | RISC-V semantics | `crates/isa/riscv/model/src/`, `crates/isa/riscv/src/cpu/` | `crates/smir/src/lift/riscv/`, lift/differential/JIT tests |
-| Hexagon semantics | `crates/isa/hexagon/src/semantics/`, `crates/isa/hexagon/model/src/`, `src/isa/hexagon/` | `crates/smir/src/lift/hexagon/`, packet/HVX differential tests |
+| Hexagon semantics | `crates/isa/hexagon/src/semantics/`, `crates/isa/hexagon/model/src/`, `crates/isa/hexagon/src/cpu/` | `crates/smir/src/lift/hexagon/`, packet/HVX differential tests |
 | eBPF / Solana SBPF semantics | `crates/isa/ebpf/`, `crates/isa/ebpf/src/memory/` | `crates/smir/src/lift/ebpf/`, `tests/suites/smir/lift/ebpf.rs`, `tests/suites/differential/ebpf/main.rs` |
 | Backend contract | `crates/contracts/`, `src/backend/`, `src/vm/vcpu/` | state conversion, exits, snapshots, API consumers |
 | VM or boot flow | `src/vm/runtime.rs`, `src/machine/` | devices, fixtures, machine tests, README examples |

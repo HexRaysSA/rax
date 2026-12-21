@@ -1,10 +1,10 @@
 //! Opt-in hardware reset, distinct from flat User or virtualized Guest.
 use super::*;
-use crate::isa::hexagon::decode::ThreadCommand;
-use crate::isa::hexagon::decode::{SupervisorTransfer, SystemOperation, physical_word_address};
-use crate::isa::hexagon::hardware::{Event, Hardware, ThreadState, Transfer};
+use crate::decode::ThreadCommand;
+use crate::decode::{SupervisorTransfer, SystemOperation, physical_word_address};
+use crate::hardware::{Event, Hardware, ThreadState, Transfer};
 
-pub(super) use crate::isa::hexagon::hardware::icache::Change as CacheAction;
+pub(super) use crate::hardware::icache::Change as CacheAction;
 
 impl HexagonVcpu {
     /// Start a single hardware thread in Monitor mode at the reset vector.
@@ -135,7 +135,7 @@ impl HexagonVcpu {
         }
         // A pending miss enters the handler before a new fetch or interrupt.
         if self.effects.initial.is_none() {
-            use crate::isa::hexagon::hardware::LockPoll;
+            use crate::hardware::LockPoll;
             match self
                 .hardware
                 .as_deref_mut()
@@ -188,7 +188,7 @@ impl HexagonVcpu {
     }
 
     /// Per-thread DMA state, including the Monitor configuration ports.
-    pub fn dma(&self) -> &crate::isa::hexagon::HexagonDma {
+    pub fn dma(&self) -> &crate::HexagonDma {
         &self.dma
     }
 
@@ -230,8 +230,8 @@ impl HexagonVcpu {
             hw.device_extent(
                 address,
                 4,
-                crate::isa::hexagon::memory_access::Target::ScalarWord,
-                crate::error::MemoryAccessKind::Read,
+                crate::memory_access::Target::ScalarWord,
+                rax_core::error::MemoryAccessKind::Read,
             )
             .map_err(|cause| Error::PageFault {
                 vaddr: address,
@@ -261,7 +261,7 @@ impl HexagonVcpu {
     ) -> Result<(u8, Option<CacheAction>)> {
         // The allocating port translates the EA even on a hit. It never
         // issues an ordinary guest-visible read to the corresponding PA.
-        let physical = self.logical_address(address, crate::error::MemoryAccessKind::Read)?;
+        let physical = self.logical_address(address, rax_core::error::MemoryAccessKind::Read)?;
         Ok(self
             .hardware()
             .expect("admitted L2 operation")
@@ -387,7 +387,7 @@ impl HexagonVcpu {
             .supervisor
             .filter(|s| s.access == access)
             .ok_or_else(|| Error::Emulator("Hexagon supervisor packet was not admitted".into()))?;
-        if let crate::isa::hexagon::decode::SupervisorOperation::Interrupt(op) = access.operation {
+        if let crate::decode::SupervisorOperation::Interrupt(op) = access.operation {
             if let Some(value) = transfer.interrupt(op, self.old_regs()) {
                 new_r[access.gpr as usize] = Some(value);
             }

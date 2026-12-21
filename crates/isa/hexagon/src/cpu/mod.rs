@@ -26,18 +26,19 @@ mod transaction;
 
 use std::sync::Arc;
 
-use vm_memory::{Bytes, GuestAddress, GuestMemoryMmap};
+use vm_memory::{GuestAddress, GuestMemoryMmap};
 
 use super::decode::{
     AddrMode, CmpKind, CombineOperand, DecodedInsn, ExtendKind, MemOpKind, MemOpSrc, MemSign,
     MemWidth, PredCond, ShiftKind, SpliceAmount, VLoadMode, decode_duplex, isa_supports_insn,
 };
 use super::opcode::Opcode;
-use crate::config::{Endianness, HexagonIsa};
-use crate::devices::comet_timer::CometTimer;
-use crate::error::{Error, Result};
-use crate::vm::memory::reservations::{self, MemoryDomain, Monitor, Reservation};
-use crate::vm::vcpu::{CpuState, HexagonRegisters, VCpu, VcpuExit};
+use rax_contracts::{VCpu, VcpuExit};
+use rax_core::error::{Error, Result};
+use rax_core::guest::{Endianness, HexagonIsa};
+use rax_devices_hexagon::comet_timer::CometTimer;
+use rax_memory::reservations::{self, MemoryDomain, Monitor, Reservation};
+use rax_state::snapshot::{CpuState, HexagonRegisters};
 
 use super::memory_access::external_limit;
 #[cfg(test)]
@@ -280,7 +281,7 @@ pub struct HexagonVcpu {
     packets: u64,
     checkpoint_publication: Option<PendingPublication>,
     /// Asynchronous wakeup/exit-request handle shared with VMM / HVM cluster.
-    kick: Arc<crate::vm::sync::VcpuKick>,
+    kick: Arc<rax_core::sync::VcpuKick>,
     /// Optional multi-VP HVM cluster shared across Hexagon VPs in SMP mode.
     hvm_cluster: Option<Arc<super::hvm::cluster::HvmCluster>>,
 }
@@ -326,13 +327,13 @@ impl HexagonVcpu {
             domain,
             packets: 0,
             checkpoint_publication: None,
-            kick: Arc::new(crate::vm::sync::VcpuKick::new()),
+            kick: Arc::new(rax_core::sync::VcpuKick::new()),
             hvm_cluster: None,
         }
     }
 
     /// Return the asynchronous wakeup handle for this Hexagon VP.
-    pub fn kick_handle(&self) -> Arc<crate::vm::sync::VcpuKick> {
+    pub fn kick_handle(&self) -> Arc<rax_core::sync::VcpuKick> {
         self.kick.clone()
     }
 
@@ -449,7 +450,7 @@ impl HexagonVcpu {
                 pc: pc as u64,
                 address: pc as u64,
                 alignment: 4,
-                access: crate::error::MemoryAccessKind::Fetch,
+                access: rax_core::error::MemoryAccessKind::Fetch,
             });
         }
         if self.hardware.is_some() {
@@ -458,7 +459,7 @@ impl HexagonVcpu {
         // Instruction words belong to the packet-entry image even when a
         // pending store overlaps a later word of this same packet.
         let mut bytes = [0; 4];
-        let logical = self.logical_address(pc, crate::error::MemoryAccessKind::Fetch)?;
+        let logical = self.logical_address(pc, rax_core::error::MemoryAccessKind::Fetch)?;
         self.read_packet_ram(logical, &mut bytes)?;
         Ok(match self.endian {
             Endianness::Little => u32::from_le_bytes(bytes),
@@ -753,7 +754,6 @@ impl HexagonVcpu {
     fn finish_packet(
         &mut self,
         pc: u32,
-        packet_pc: u32,
         new_r: [Option<u32>; 32],
         new_p: [Option<u8>; 4],
         branch: Option<BranchTarget>,
@@ -885,7 +885,6 @@ impl HexagonVcpu {
                     forwarded.observe(&low.insn, None);
                     claims.record(self, &high.insn);
                     claims.record(self, &low.insn);
-                    scan_pc = scan_pc.wrapping_add(4);
                     break;
                 }
                 let prefix = extension.take();
@@ -1030,7 +1029,7 @@ impl HexagonVcpu {
                 any(target_arch = "x86_64", target_arch = "aarch64")
             ))]
             if let Some(outcome) = self.try_native(state.packet_pc, &admitted_words, &rules)? {
-                if let crate::smir::lower::cross::hexagon::Outcome::Exception(cause) = outcome {
+                if let rax_smir::lower::cross::hexagon::Outcome::Exception(cause) = outcome {
                     return Ok(Some(VcpuExit::Exception(cause)));
                 }
                 self.effects.floating_point = rules.has_fp_operation();
@@ -1079,15 +1078,7 @@ impl HexagonVcpu {
                     &mut branch,
                 )? {
                     if matches!(exit, VcpuExit::Shutdown) {
-                        self.finish_packet(
-                            pc,
-                            packet_pc,
-                            new_r,
-                            new_p,
-                            branch,
-                            first_parse,
-                            second_parse,
-                        );
+                        self.finish_packet(pc, new_r, new_p, branch, first_parse, second_parse);
                         return Ok(Some(exit));
                     }
 
@@ -1108,15 +1099,7 @@ impl HexagonVcpu {
                 }
 
                 if pending_end {
-                    self.finish_packet(
-                        pc,
-                        packet_pc,
-                        new_r,
-                        new_p,
-                        branch,
-                        first_parse,
-                        second_parse,
-                    );
+                    self.finish_packet(pc, new_r, new_p, branch, first_parse, second_parse);
                     return Ok(None);
                 }
 
@@ -1164,7 +1147,6 @@ impl HexagonVcpu {
                     if matches!(exit, VcpuExit::Shutdown) {
                         self.finish_packet(
                             pc.wrapping_add(4),
-                            packet_pc,
                             new_r,
                             new_p,
                             branch,
@@ -1204,7 +1186,6 @@ impl HexagonVcpu {
                     if matches!(exit, VcpuExit::Shutdown) {
                         self.finish_packet(
                             pc.wrapping_add(4),
-                            packet_pc,
                             new_r,
                             new_p,
                             branch,
@@ -1233,7 +1214,6 @@ impl HexagonVcpu {
                 }
 
                 pc = pc.wrapping_add(4);
-                pending_end = true;
                 break;
             }
 
@@ -1283,7 +1263,6 @@ impl HexagonVcpu {
                         if matches!(exit, VcpuExit::Shutdown) {
                             self.finish_packet(
                                 pc.wrapping_add(4),
-                                packet_pc,
                                 new_r,
                                 new_p,
                                 branch,
@@ -1319,18 +1298,9 @@ impl HexagonVcpu {
             }
         }
 
-        self.finish_packet(
-            pc,
-            packet_pc,
-            new_r,
-            new_p,
-            branch,
-            first_parse,
-            second_parse,
-        );
+        self.finish_packet(pc, new_r, new_p, branch, first_parse, second_parse);
         Ok(None)
     }
 }
 
-#[path = "cpu_vcpu.rs"]
-mod vcpu_impl;
+mod vcpu;

@@ -1,6 +1,6 @@
 //! Hexagon differential test harness: rax interpreter vs. QEMU linux-user.
 //!
-//! The rax software interpreter (`src/isa/hexagon/`) is checked
+//! The rax software interpreter (`crates/isa/hexagon/src/cpu/`) is checked
 //! against a hardware-semantics reference produced by executing each instruction
 //! packet under `qemu-hexagon` (user mode). The reference harness is
 //! `tools/differential/isa/hexagon/oracle.s`, assembled+linked on demand into a static

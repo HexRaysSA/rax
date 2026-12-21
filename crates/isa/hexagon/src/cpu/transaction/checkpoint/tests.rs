@@ -1,5 +1,6 @@
 //! Actual packet continuation and admission, including private forwarding state.
 use super::*;
+use vm_memory::Bytes;
 
 fn cpu(words: &[u32], isa: HexagonIsa, endian: Endianness) -> HexagonVcpu {
     let mem = Arc::new(GuestMemoryMmap::from_ranges(&[(GuestAddress(0), 0x10000)]).unwrap());
@@ -241,7 +242,7 @@ fn private_projection_profile_and_phase_conflicts_reject_without_mutation() {
         if mutation == 0 {
             bad.data[0] ^= 1;
         } else {
-            let mut current: CurrentImage = crate::codec::deserialize(&bad.data[8..]).unwrap();
+            let mut current: CurrentImage = rax_core::codec::deserialize(&bad.data[8..]).unwrap();
             let image = &mut current.core;
             match mutation {
                 1 => image.id += 1,
@@ -251,7 +252,8 @@ fn private_projection_profile_and_phase_conflicts_reject_without_mutation() {
                 _ => unreachable!(),
             }
             bad.data.truncate(8);
-            bad.data.extend(crate::codec::serialize(&current).unwrap());
+            bad.data
+                .extend(rax_core::codec::serialize(&current).unwrap());
         }
         assert!(
             target
@@ -299,8 +301,8 @@ fn oversized_packet_collection_counts_reject_before_reading_elements() {
             2 => image.producers = vec![0; 5],
             _ => unreachable!(),
         }
-        let raw = crate::codec::serialize(&image).unwrap();
-        let error = crate::codec::deserialize_limited::<Image, MAX_PAYLOAD>(&raw)
+        let raw = rax_core::codec::serialize(&image).unwrap();
+        let error = rax_core::codec::deserialize_limited::<Image, MAX_PAYLOAD>(&raw)
             .err()
             .expect("oversized field decoded")
             .to_string();
@@ -322,12 +324,13 @@ fn non_duplex_parse_bits_reject_before_any_target_mutation() {
     let mut target = m(&[0x3020_1031]);
     let before = target.capture_private(false).unwrap().data;
     for parse in [1u32, 2, 3] {
-        let mut current: CurrentImage = crate::codec::deserialize(&raw.data[8..]).unwrap();
+        let mut current: CurrentImage = rax_core::codec::deserialize(&raw.data[8..]).unwrap();
         let image = &mut current.core;
         image.packet.as_mut().unwrap().pending_duplex = Some(0x3020_1031 | (parse << 14));
         let mut bad = raw.clone();
         bad.data.truncate(8);
-        bad.data.extend(crate::codec::serialize(&current).unwrap());
+        bad.data
+            .extend(rax_core::codec::serialize(&current).unwrap());
         let error = target
             .restore_private(&state, &EmulatorState::default(), &bad)
             .err()
@@ -402,7 +405,7 @@ fn scalar_history_preserves_nonwriters_and_data_destinations_at_mmio() {
         }
         let raw = source.capture_private(false).unwrap();
         assert_eq!(&raw.data[..8], b"RAXHX006");
-        let current: CurrentImage = crate::codec::deserialize(&raw.data[8..]).unwrap();
+        let current: CurrentImage = rax_core::codec::deserialize(&raw.data[8..]).unwrap();
         assert_eq!(current.core.producers, [NO_SCALAR_RESULT, 4]);
         let mut target = m(&words);
         restore(&source, &mut target);
@@ -428,7 +431,7 @@ fn legacy_checkpoint_admits_idle_state_but_rejects_ambiguous_forwarding() {
     legacy.data = LEGACY_TAG.to_vec();
     legacy
         .data
-        .extend(crate::codec::serialize(&Image::capture(&source).unwrap()).unwrap());
+        .extend(rax_core::codec::serialize(&Image::capture(&source).unwrap()).unwrap());
     target
         .restore_private(&source.get_state().unwrap(), &emulator, &legacy)
         .unwrap();
@@ -441,7 +444,9 @@ fn legacy_checkpoint_admits_idle_state_but_rejects_ambiguous_forwarding() {
     // A v1 writer selected the lower register number, R1, dropping R4.
     image.producers = vec![1];
     legacy.data.truncate(8);
-    legacy.data.extend(crate::codec::serialize(&image).unwrap());
+    legacy
+        .data
+        .extend(rax_core::codec::serialize(&image).unwrap());
     assert!(
         target
             .restore_private(&source.get_state().unwrap(), &emulator, &legacy)
@@ -502,10 +507,10 @@ fn checkpoint_validates_fp_phase_and_admits_unambiguous_v2() {
     let emulator = EmulatorState::default();
     let mut raw = source.capture_private(false).unwrap();
     let idle = target.capture_private(false).unwrap().data;
-    let mut image: CurrentImage = crate::codec::deserialize(&raw.data[8..]).unwrap();
+    let mut image: CurrentImage = rax_core::codec::deserialize(&raw.data[8..]).unwrap();
     image.floating_point = true;
     raw.data.truncate(8);
-    raw.data.extend(crate::codec::serialize(&image).unwrap());
+    raw.data.extend(rax_core::codec::serialize(&image).unwrap());
     assert!(
         target
             .restore_private(&source.get_state().unwrap(), &emulator, &raw)
@@ -514,7 +519,7 @@ fn checkpoint_validates_fp_phase_and_admits_unambiguous_v2() {
     assert_eq!(target.capture_private(false).unwrap().data, idle);
     raw.data = V2_TAG.to_vec();
     raw.data
-        .extend(crate::codec::serialize(&image.core).unwrap());
+        .extend(rax_core::codec::serialize(&image.core).unwrap());
     target
         .restore_private(&source.get_state().unwrap(), &emulator, &raw)
         .unwrap();
@@ -525,7 +530,7 @@ fn checkpoint_validates_fp_phase_and_admits_unambiguous_v2() {
     ));
     raw.data.truncate(8);
     raw.data
-        .extend(crate::codec::serialize(&Image::capture(&source).unwrap()).unwrap());
+        .extend(rax_core::codec::serialize(&Image::capture(&source).unwrap()).unwrap());
     let error = target
         .restore_private(&source.get_state().unwrap(), &emulator, &raw)
         .unwrap_err();
@@ -548,10 +553,10 @@ fn legacy_rights_with_ambiguous_size_cannot_be_promoted_on_restore() {
     let emulator = EmulatorState::default();
     let mut target = m(&words);
     let mut raw = source.capture_private(false).unwrap();
-    let idle: CurrentImage = crate::codec::deserialize(&raw.data[8..]).unwrap();
+    let idle: CurrentImage = rax_core::codec::deserialize(&raw.data[8..]).unwrap();
     raw.data = V3_TAG.to_vec();
     raw.data.extend(
-        crate::codec::serialize(&V3Image {
+        rax_core::codec::serialize(&V3Image {
             core: idle.core,
             floating_point: idle.floating_point,
         })
@@ -563,7 +568,7 @@ fn legacy_rights_with_ambiguous_size_cannot_be_promoted_on_restore() {
     let before = target.capture_private(false).unwrap().data;
     source.step_insn().unwrap();
     let live = source.capture_private(false).unwrap();
-    let mut image: CurrentImage = crate::codec::deserialize(&live.data[8..]).unwrap();
+    let mut image: CurrentImage = rax_core::codec::deserialize(&live.data[8..]).unwrap();
     assert_eq!(image.reservation_size, Some(8));
     assert_eq!(image.core.reservation, Some(0x2000));
     let state = source.get_state().unwrap();
@@ -577,7 +582,7 @@ fn legacy_rights_with_ambiguous_size_cannot_be_promoted_on_restore() {
         image.core.reservation = Some(address);
         let mut bad = live.clone();
         bad.data.truncate(8);
-        bad.data.extend(crate::codec::serialize(&image).unwrap());
+        bad.data.extend(rax_core::codec::serialize(&image).unwrap());
         assert!(target.restore_private(&state, &emulator, &bad).is_err());
         assert_eq!(target.capture_private(false).unwrap().data, before);
     }
@@ -586,9 +591,9 @@ fn legacy_rights_with_ambiguous_size_cannot_be_promoted_on_restore() {
         let mut old = live.clone();
         old.data = tag.to_vec();
         old.data
-            .extend(crate::codec::serialize(&image.core).unwrap());
+            .extend(rax_core::codec::serialize(&image.core).unwrap());
         if tag == V3_TAG {
-            old.data.extend(crate::codec::serialize(&false).unwrap());
+            old.data.extend(rax_core::codec::serialize(&false).unwrap());
         }
         assert!(target.restore_private(&state, &emulator, &old).is_err());
         assert_eq!(target.capture_private(false).unwrap().data, before);
@@ -623,7 +628,7 @@ fn interrupted_packet_cannot_resurrect_a_reservation_lost_during_mmio() {
     restore(&source, &mut target);
     for cpu in [&mut source, &mut target] {
         assert!(cpu.monitor.get().is_some());
-        crate::vm::memory::write_guest_memory(&cpu.mem, 0x2001, &[0]).unwrap();
+        rax_memory::reservations::write(&cpu.mem, 0x2001, &[0]).unwrap();
         cpu.complete_io_in(&[0; 4]);
         assert!(matches!(cpu.step_insn(), Err(Error::AlignmentFault { .. })));
         assert!(cpu.monitor.get().is_none());
@@ -651,7 +656,7 @@ fn suspended_vector_store_uses_admitted_words_and_selected_producer() {
     let raw = source.capture_private(false).unwrap();
     let before = target.capture_private(false).unwrap().data;
     for corruption in 0..6 {
-        let mut current: CurrentImage = crate::codec::deserialize(&raw.data[8..]).unwrap();
+        let mut current: CurrentImage = rax_core::codec::deserialize(&raw.data[8..]).unwrap();
         let mut bad = raw.clone();
         bad.data.truncate(8);
         match corruption {
@@ -665,7 +670,7 @@ fn suspended_vector_store_uses_admitted_words_and_selected_producer() {
         if corruption == 5 {
             bad.data = V4_TAG.to_vec();
             bad.data.extend(
-                crate::codec::serialize(&V4Image {
+                rax_core::codec::serialize(&V4Image {
                     core: current.core,
                     floating_point: false,
                     reservation_size: None,
@@ -673,7 +678,8 @@ fn suspended_vector_store_uses_admitted_words_and_selected_producer() {
                 .unwrap(),
             );
         } else {
-            bad.data.extend(crate::codec::serialize(&current).unwrap());
+            bad.data
+                .extend(rax_core::codec::serialize(&current).unwrap());
         }
         assert!(
             target
@@ -717,10 +723,11 @@ fn suspended_current_load_uses_the_single_forwarded_read_after_restore() {
     ));
     let mut target = m(&words);
     let mut raw = source.capture_private(false).unwrap();
-    let mut current: CurrentImage = crate::codec::deserialize(&raw.data[8..]).unwrap();
+    let mut current: CurrentImage = rax_core::codec::deserialize(&raw.data[8..]).unwrap();
     current.core.new_v_tmp[0] = None;
     raw.data.truncate(8);
-    raw.data.extend(crate::codec::serialize(&current).unwrap());
+    raw.data
+        .extend(rax_core::codec::serialize(&current).unwrap());
     assert!(
         target
             .restore_private(
@@ -755,7 +762,7 @@ fn previous_checkpoint_can_resume_a_final_mmio_word() {
     let mut raw = source.capture_private(false).unwrap();
     raw.data = V4_TAG.to_vec();
     raw.data.extend(
-        crate::codec::serialize(&V4Image {
+        rax_core::codec::serialize(&V4Image {
             core: Box::new(Image::capture(&source).unwrap()),
             floating_point: false,
             reservation_size: None,
@@ -794,7 +801,7 @@ fn scatter_add_after_mmio_restores_the_addend_and_uses_live_ram_once() {
     let raw = source.capture_private(false).unwrap();
     let state = source.get_state().unwrap();
     for corruption in 0..4 {
-        let mut current: CurrentImage = crate::codec::deserialize(&raw.data[8..]).unwrap();
+        let mut current: CurrentImage = rax_core::codec::deserialize(&raw.data[8..]).unwrap();
         assert_eq!(current.scatter_adds, 32);
         match corruption {
             0 => current.scatter_adds = 33,
@@ -804,7 +811,8 @@ fn scatter_add_after_mmio_restores_the_addend_and_uses_live_ram_once() {
         }
         let mut bad = raw.clone();
         bad.data.truncate(8);
-        bad.data.extend(crate::codec::serialize(&current).unwrap());
+        bad.data
+            .extend(rax_core::codec::serialize(&current).unwrap());
         assert!(
             target
                 .restore_private(&state, &EmulatorState::default(), &bad)
@@ -838,10 +846,10 @@ fn previous_word_image_restores_ordinary_stores_without_reinterpreting_data() {
         Some(VcpuExit::MmioWrite { .. })
     ));
     let mut raw = source.capture_private(false).unwrap();
-    let current: CurrentImage = crate::codec::deserialize(&raw.data[8..]).unwrap();
+    let current: CurrentImage = rax_core::codec::deserialize(&raw.data[8..]).unwrap();
     raw.data = V5_TAG.to_vec();
     raw.data.extend(
-        crate::codec::serialize(&V5Image {
+        rax_core::codec::serialize(&V5Image {
             core: current.core,
             admitted: current.admitted,
             floating_point: current.floating_point,
@@ -867,7 +875,7 @@ fn previous_word_image_restores_ordinary_stores_without_reinterpreting_data() {
 
 #[test]
 fn hvm_state_requires_the_same_profile_and_a_well_formed_root() {
-    use crate::isa::hexagon::hvm::{Hvm, mmu::AddressSpace};
+    use crate::hvm::{Hvm, mmu::AddressSpace};
     let mut source = m(&[0x5480_c10c, 0x7800_c6e8]);
     source.hvm = Some(Hvm::default());
     source.regs.r[0] = 0x2000;
@@ -880,7 +888,7 @@ fn hvm_state_requires_the_same_profile_and_a_well_formed_root() {
     let initial = target.capture_private(false).unwrap().data;
     for bad_endian in [false, true] {
         let mut bad = raw.clone();
-        let mut image: HvmV5Image = crate::codec::deserialize_strict(&bad.data[8..]).unwrap();
+        let mut image: HvmV5Image = rax_core::codec::deserialize_strict(&bad.data[8..]).unwrap();
         let vm = &mut image.previous.previous.vm;
         if bad_endian {
             vm.endian = Endianness::Big;
@@ -888,7 +896,7 @@ fn hvm_state_requires_the_same_profile_and_a_well_formed_root() {
             vm.map = AddressSpace::Linear(0x1001);
         }
         bad.data = HVM_TAG.to_vec();
-        bad.data.extend(crate::codec::serialize(&image).unwrap());
+        bad.data.extend(rax_core::codec::serialize(&image).unwrap());
         assert!(
             target
                 .restore_private(&state, &EmulatorState::default(), &bad)
@@ -915,9 +923,9 @@ fn hvm_state_requires_the_same_profile_and_a_well_formed_root() {
 fn hvm_user_mode_cannot_install_or_invalidate_address_maps() {
     for word in [0x5480_c108, 0x5480_c10c] {
         let mut user = m(&[word]);
-        let mut vm = crate::isa::hexagon::HexagonHvm::default();
+        let mut vm = crate::HexagonHvm::default();
         vm.user = true;
-        vm.map = crate::isa::hexagon::hvm::mmu::AddressSpace::Table(0x2000);
+        vm.map = crate::hvm::mmu::AddressSpace::Table(0x2000);
         // 4 MiB identity mapping with U and X, no data permission.
         user.mem
             .write_slice(&0x825u32.to_le_bytes(), GuestAddress(0x2000))
@@ -940,12 +948,12 @@ fn hvm_user_mode_cannot_install_or_invalidate_address_maps() {
 
 #[test]
 fn hvm_v1_map_migrates_with_disabled_interrupts_and_no_vector() {
-    use crate::isa::hexagon::hvm::{Hvm, mmu::AddressSpace};
+    use crate::hvm::{Hvm, mmu::AddressSpace};
     let mut source = m(&[0x5480_c010, 0x5400_c004]); // vmgetie, trap0(#1)
     source.hvm = Some(Hvm::default());
     source.regs.r[0] = 23;
     let mut raw = source.capture_private(false).unwrap();
-    let current: HvmV5Image = crate::codec::deserialize_strict(&raw.data[8..]).unwrap();
+    let current: HvmV5Image = rax_core::codec::deserialize_strict(&raw.data[8..]).unwrap();
     let image = current.previous.previous;
     let legacy = HvmV1Image {
         endian: Endianness::Little,
@@ -954,7 +962,8 @@ fn hvm_v1_map_migrates_with_disabled_interrupts_and_no_vector() {
         cpu: image.cpu,
     };
     raw.data = HVM_V1_TAG.to_vec();
-    raw.data.extend(crate::codec::serialize(&legacy).unwrap());
+    raw.data
+        .extend(rax_core::codec::serialize(&legacy).unwrap());
     let mut target = m(&[0x5480_c010, 0x5400_c004]);
     target.hvm = Some(Hvm::default());
     target
@@ -972,7 +981,7 @@ fn hvm_v1_map_migrates_with_disabled_interrupts_and_no_vector() {
 
 #[test]
 fn hvm_pre_vector_packet_error_changes_only_the_stop_state() {
-    use crate::isa::hexagon::hvm::Hvm;
+    use crate::hvm::Hvm;
     let mut source = m(&[0x7800_46e8, 0x5480_c10c]);
     source.hvm = Some(Hvm::default());
     source.regs.r[0] = 0x2000;
@@ -993,7 +1002,7 @@ fn hvm_pre_vector_packet_error_changes_only_the_stop_state() {
 
 #[test]
 fn hvm_v2_retains_the_vector_and_ie_but_starts_with_an_empty_controller() {
-    use crate::isa::hexagon::hvm::Hvm;
+    use crate::hvm::Hvm;
     let words = [0x5480_c008, 0x5480_c00c, 0x5480_c010, 0x5400_c004];
     let mut source = m(&words);
     source.hvm = Some(Hvm::default());
@@ -1002,7 +1011,7 @@ fn hvm_v2_retains_the_vector_and_ie_but_starts_with_an_empty_controller() {
     source.regs.r[0] = 1;
     source.step_insn().unwrap();
     let mut raw = source.capture_private(false).unwrap();
-    let current: HvmV5Image = crate::codec::deserialize_strict(&raw.data[8..]).unwrap();
+    let current: HvmV5Image = rax_core::codec::deserialize_strict(&raw.data[8..]).unwrap();
     let image = current.previous.previous;
     // V2 serialized the HVM fields as a nested record in this exact order.
     let old = (
@@ -1015,7 +1024,7 @@ fn hvm_v2_retains_the_vector_and_ie_but_starts_with_an_empty_controller() {
         image.cpu,
     );
     raw.data = HVM_V2_TAG.to_vec();
-    raw.data.extend(crate::codec::serialize(&old).unwrap());
+    raw.data.extend(rax_core::codec::serialize(&old).unwrap());
     let mut target = m(&words);
     target.hvm = Some(Hvm::default());
     assert!(target.post_hvm_interrupt(31));
@@ -1040,20 +1049,20 @@ fn hvm_v2_retains_the_vector_and_ie_but_starts_with_an_empty_controller() {
 
 #[test]
 fn interrupt_wait_cannot_coexist_with_a_user_or_stopped_cpu() {
-    use crate::isa::hexagon::hvm::Hvm;
+    use crate::hvm::Hvm;
     let mut target = m(&[0x5480_c200]);
     target.hvm = Some(Hvm::default());
     let raw = target.capture_private(false).unwrap();
     let state = target.get_state().unwrap();
     for user in [false, true] {
         let mut bad = raw.clone();
-        let mut image: HvmV5Image = crate::codec::deserialize_strict(&raw.data[8..]).unwrap();
+        let mut image: HvmV5Image = rax_core::codec::deserialize_strict(&raw.data[8..]).unwrap();
         let vm = &mut image.previous.previous.vm;
         vm.interrupts.waiting = true;
         vm.events.stopped = !user;
         vm.user = user;
         bad.data = HVM_TAG.to_vec();
-        bad.data.extend(crate::codec::serialize(&image).unwrap());
+        bad.data.extend(rax_core::codec::serialize(&image).unwrap());
         assert!(
             target
                 .restore_private(&state, &EmulatorState::default(), &bad)
@@ -1078,11 +1087,11 @@ fn suspended_packets_cannot_bypass_supervisor_privilege_at_restore() {
         Some(VcpuExit::MmioRead { size: 1, .. })
     ));
     let mut raw = source.capture_private(false).unwrap();
-    let mut image: CurrentImage = crate::codec::deserialize(&raw.data[8..]).unwrap();
+    let mut image: CurrentImage = rax_core::codec::deserialize(&raw.data[8..]).unwrap();
     assert_eq!(image.admitted[0], Some(words[0]));
     image.admitted[0] = Some(0x6e92_4001);
     raw.data.truncate(8);
-    raw.data.extend(crate::codec::serialize(&image).unwrap());
+    raw.data.extend(rax_core::codec::serialize(&image).unwrap());
     let mut target = m(&words);
     let before = target.capture_private(false).unwrap().data;
     let error = target
@@ -1116,11 +1125,12 @@ fn suspended_packets_recheck_predicate_dependencies_before_installation() {
     let mut target = m(&words);
     let before = target.capture_private(false).unwrap().data;
     for producer in [0xf201_4101, 0x6324_4004, 0xd202_6760] {
-        let mut current: CurrentImage = crate::codec::deserialize(&raw.data[8..]).unwrap();
+        let mut current: CurrentImage = rax_core::codec::deserialize(&raw.data[8..]).unwrap();
         current.admitted[0] = Some(producer);
         let mut bad = raw.clone();
         bad.data.truncate(8);
-        bad.data.extend(crate::codec::serialize(&current).unwrap());
+        bad.data
+            .extend(rax_core::codec::serialize(&current).unwrap());
         let error = target
             .restore_private(&state, &EmulatorState::default(), &bad)
             .unwrap_err();

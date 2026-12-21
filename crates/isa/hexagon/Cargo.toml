@@ -1,6 +1,6 @@
 [package]
 name = "rax-isa-hexagon"
-description = "Direct Hexagon scalar and HVX instruction execution"
+description = "Hexagon CPU, packet execution and optional native lowering"
 version = "0.1.0"
 edition.workspace = true
 repository.workspace = true
@@ -8,7 +8,19 @@ license = "MIT"
 publish = false
 include = ["/src/**/*.rs", "/Cargo.toml"]
 
+[features]
+debug = ["rax-contracts/debug"]
+smir-jit = ["dep:rax-smir", "rax-smir/jit"]
+
 [dependencies]
+rax-checkpoint.workspace = true
+rax-contracts.workspace = true
 rax-core.workspace = true
+rax-devices-hexagon.workspace = true
+rax-memory.workspace = true
 rax-model-hexagon.workspace = true
+rax-smir = { workspace = true, optional = true }
 rax-state.workspace = true
+serde.workspace = true
+uklad.workspace = true
+vm-memory.workspace = true

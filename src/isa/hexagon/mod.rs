@@ -1,18 +1,13 @@
-mod cpu;
-
-use rax_isa_hexagon::semantics;
 pub use rax_model_hexagon::{
     HexagonClockControls, HexagonDma, HexagonHardware, HexagonHvm, HexagonHvmCluster,
     HexagonHvmFault, HexagonPrivilege, HexagonThreadState, HexagonTraceEvent,
     HexagonTraceInstruction, HexagonTracePorts, decode,
 };
-pub(crate) use rax_model_hexagon::{
-    clocks, counters, dma, fp, hardware, hvm, indexed, memory_access, opcode, status,
-};
+pub(crate) use rax_model_hexagon::{hvm, opcode};
 
 #[cfg(all(
     feature = "smir-jit",
     any(target_arch = "x86_64", target_arch = "aarch64")
 ))]
-pub use cpu::HexagonJitStats;
-pub use cpu::{HexagonCore, HexagonVcpu};
+pub use rax_isa_hexagon::HexagonJitStats;
+pub use rax_isa_hexagon::{HexagonCore, HexagonVcpu};

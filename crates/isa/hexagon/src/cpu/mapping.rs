@@ -1,10 +1,10 @@
 //! Effective addresses are virtual until issue. Pending writes, MMIO exits
 //! and reservations are bound to their translated addresses until retirement.
 use super::*;
-use crate::error::MemoryAccessKind::{self, Fetch, Read, Write};
-use crate::isa::hexagon::hvm::{Hvm, mmu::Fault};
-use crate::isa::hexagon::indexed::VMEM_ADDRESS_ERROR;
-use crate::isa::hexagon::memory_access::Target;
+use crate::hvm::{Hvm, mmu::Fault};
+use crate::indexed::VMEM_ADDRESS_ERROR;
+use crate::memory_access::Target;
+use rax_core::error::MemoryAccessKind::{self, Fetch, Read, Write};
 use std::ops::Range;
 use vm_memory::GuestMemory;
 
@@ -65,7 +65,7 @@ impl HexagonVcpu {
                     self.old_regs().pc(),
                     target,
                     if force_user {
-                        crate::isa::hexagon::HexagonPrivilege::User
+                        crate::HexagonPrivilege::User
                     } else {
                         hw.privilege()
                     },
@@ -152,7 +152,7 @@ impl HexagonVcpu {
         match self.translated(address, Fetch, Target::InstructionProbe) {
             Ok(_) => Ok(Some(hardware::CacheAction::InstructionSet(address))),
             Err(Error::PageFault { vaddr, error_code }) => {
-                match crate::isa::hexagon::memory_access::icinva_fault(error_code as u8) {
+                match crate::memory_access::icinva_fault(error_code as u8) {
                     None => Ok(None),
                     Some(cause) => Err(Error::PageFault {
                         vaddr,
@@ -313,7 +313,7 @@ impl HexagonVcpu {
         };
         self.probe_virtual_write(address, bytes.len(), target)?;
         let mask = mask.unwrap_or(u128::MAX);
-        for span in crate::isa::hexagon::memory_access::vector_store_runs(mask) {
+        for span in crate::memory_access::vector_store_runs(mask) {
             self.write_virtual(address.wrapping_add(span.start as u32), &bytes[span])?;
         }
         Ok(())

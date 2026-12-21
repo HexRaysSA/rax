@@ -1,7 +1,7 @@
 //! Optional envelope around an otherwise unchanged CPU record. Reset
 //! controls use the original wire format, including older hardware images.
 use super::*;
-use crate::isa::hexagon::HexagonDma;
+use crate::HexagonDma;
 
 const DMA_TAG: &[u8; 8] = b"RAXHD001";
 const ACTIVE_TAG: &[u8; 8] = b"RAXHD002";

@@ -1,8 +1,8 @@
 //! Reuse normal translation and the packet's buffered store log.
 //! Resolve both active slots before either can require external MMIO.
 use super::*;
-use crate::isa::hexagon::memory_access::width_bytes;
-use crate::smir::lower::cross::hexagon::{Access, Action, Transfer, TransferKind, VectorIo};
+use crate::memory_access::width_bytes;
+use rax_smir::lower::cross::hexagon::{Access, Action, Transfer, TransferKind, VectorIo};
 
 /// A checked MEMOP mapping lives for this one call to NativePacket::compute.
 /// It never enters the executable cache or the guest register image.
@@ -19,9 +19,9 @@ pub(super) struct Service {
     // following store is the Vtmp.new destination in the same packet.
     gather: bool,
     pub(super) scatter_adds: u8,
-    pub(super) dma: Option<crate::isa::hexagon::HexagonDma>,
+    pub(super) dma: Option<crate::HexagonDma>,
     pub(super) cache: Option<hardware::CacheAction>,
-    pub(super) tlb: Option<crate::isa::hexagon::hardware::tlb::Change>,
+    pub(super) tlb: Option<crate::hardware::tlb::Change>,
     following: Option<(Access, Result<u64>)>,
 }
 
@@ -29,7 +29,7 @@ fn check_alignment(
     pc: u32,
     address: u32,
     width: MemWidth,
-    access: crate::error::MemoryAccessKind,
+    access: rax_core::error::MemoryAccessKind,
 ) -> Result<u32> {
     let alignment = width_bytes(width);
     if address % alignment != 0 {
@@ -91,7 +91,7 @@ impl HexagonVcpu {
         let mut bytes = [0; 128];
         match vector {
             VectorIo::Indexed(io) => {
-                use crate::smir::lower::cross::hexagon::IndexOp;
+                use rax_smir::lower::cross::hexagon::IndexOp;
                 service.gather = matches!(io.operation, IndexOp::Gather(_));
                 self.transfer_indexed(io, &mut service.scatter_adds)
             }
@@ -235,7 +235,7 @@ impl HexagonVcpu {
                 return Ok(Some(0));
             }
             TransferKind::LoadLocked(width) => {
-                check_alignment(pc, address, width, crate::error::MemoryAccessKind::Read)?;
+                check_alignment(pc, address, width, rax_core::error::MemoryAccessKind::Read)?;
                 return self.load_locked_value(address, width).map(Some);
             }
             TransferKind::StoreConditional(width) => {

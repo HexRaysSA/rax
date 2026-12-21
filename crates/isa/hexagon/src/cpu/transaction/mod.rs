@@ -1,10 +1,9 @@
 //! Packet-visible RAM, register, reservation and MMIO commit boundaries.
 
-#[path = "checkpoint.rs"]
 mod checkpoint;
 
 use super::*;
-use crate::isa::hexagon::{counters, fp, indexed::VMEM_ADDRESS_ERROR, status};
+use crate::{counters, fp, indexed::VMEM_ADDRESS_ERROR, status};
 use std::collections::VecDeque;
 use std::sync::Mutex;
 use vm_memory::GuestMemory;
@@ -31,16 +30,16 @@ pub(super) struct PacketEffects {
     /// ISDB stops are solo and cannot straddle a device request.
     pub(super) breakpoint: bool,
     /// The trace instruction reads the saved packet-entry image at commit.
-    pub(super) trace: Option<crate::isa::hexagon::HexagonTraceInstruction>,
+    pub(super) trace: Option<crate::HexagonTraceInstruction>,
     pub(super) rte: bool,
-    pub(super) hardware_trap: Option<crate::isa::hexagon::hardware::Event>,
-    pub(super) thread: Option<(crate::isa::hexagon::decode::ThreadCommand, Option<u32>)>,
-    pub(super) supervisor: Option<crate::isa::hexagon::hardware::Transfer>,
+    pub(super) hardware_trap: Option<crate::hardware::Event>,
+    pub(super) thread: Option<(crate::decode::ThreadCommand, Option<u32>)>,
+    pub(super) supervisor: Option<crate::hardware::Transfer>,
     pub(super) dma_retry: bool,
-    pub(super) dma: Option<crate::isa::hexagon::HexagonDma>,
+    pub(super) dma: Option<crate::HexagonDma>,
     pub(super) cache: Option<hardware::CacheAction>,
-    pub(super) tlb: Option<crate::isa::hexagon::hardware::tlb::Change>,
-    pub(super) guest_write: Option<(crate::isa::hexagon::decode::GuestTransfer, [u32; 2])>,
+    pub(super) tlb: Option<crate::hardware::tlb::Change>,
+    pub(super) guest_write: Option<(crate::decode::GuestTransfer, [u32; 2])>,
     /// A suspended packet must resume the same instructions that passed admission.
     pub(super) admitted_words: [Option<u32>; 4],
     pub(super) paired_gather: bool,
@@ -48,7 +47,7 @@ pub(super) struct PacketEffects {
     pub(super) scatter_adds: u8,
     pub(super) initial: Option<Box<HexagonRegisters>>,
     /// Shared S and translation inputs captured only on the first I/O suspension.
-    pub(super) issued: Option<Box<crate::isa::hexagon::HexagonHardware>>,
+    pub(super) issued: Option<Box<crate::HexagonHardware>>,
     writes: Mutex<Vec<MemoryWrite>>,
     pub(super) outputs: VecDeque<VcpuExit>,
     finished: Option<FinishedPacket>,
@@ -147,7 +146,7 @@ impl HexagonVcpu {
         let start = address;
         let end = start + size as u64;
         if self.hvm.is_some() {
-            let base = u64::from(crate::devices::comet_timer::BASE);
+            let base = u64::from(rax_devices_hexagon::comet_timer::BASE);
             if start < base + 0x1000 && end > base {
                 return Err(Error::Emulator("Comet timer is not RAM".into()));
             }
@@ -155,7 +154,7 @@ impl HexagonVcpu {
         if self
             .issued_hardware()
             .is_some_and(|hw| hw.devices.is_some())
-            && crate::devices::hexagon::extent(address, size) < size
+            && rax_devices_hexagon::subsystem::extent(address, size) < size
         {
             return Err(Error::Emulator("Monitor peripheral is not RAM".into()));
         }
@@ -212,11 +211,7 @@ impl HexagonVcpu {
 
     // A later slot sees the device's masked value and CLEAR side effects,
     // never a byte overlay of the raw store. Reads have no side effects.
-    pub(super) fn packet_device_read(
-        &self,
-        hw: &crate::isa::hexagon::HexagonHardware,
-        at: u64,
-    ) -> u32 {
+    pub(super) fn packet_device_read(&self, hw: &crate::HexagonHardware, at: u64) -> u32 {
         let writes = self.effects.writes.lock().expect("Hexagon store log");
         let mut shadow = None;
         for w in writes.iter().filter(|w| hw.device_word(w.address)) {
@@ -293,7 +288,7 @@ impl HexagonVcpu {
             &self.mem,
             write.address,
             write.data.len() as u8,
-            crate::devices::bus::MmioRmwOp::Add {
+            rax_memory::mmio::MmioRmwOp::Add {
                 value: u64::from_le_bytes(bytes),
                 carry: false,
             },
@@ -402,7 +397,7 @@ impl HexagonVcpu {
             self.clocks.advance_registers(
                 self._isa,
                 &mut self.regs.c,
-                crate::isa::hexagon::clocks::PACKET_CYCLES,
+                crate::clocks::PACKET_CYCLES,
             );
         }
         self.packets = self.packets.wrapping_add(1);
@@ -455,7 +450,7 @@ impl HexagonVcpu {
                 .as_deref_mut()
                 .is_some_and(|hw| hw.select_threads(command, mask))
         {
-            use crate::isa::hexagon::decode::ThreadCommand;
+            use crate::decode::ThreadCommand;
             // Software reset and NMI take precedence over a duplicate
             // translation. An exception prevents entering an idle state.
             let redirect = matches!(command, ThreadCommand::Start | ThreadCommand::Nmi);
@@ -480,7 +475,7 @@ impl HexagonVcpu {
         }
         if step {
             return Ok(Some(VcpuExit::Exception(
-                crate::isa::hexagon::hardware::Event::SINGLE_STEP,
+                crate::hardware::Event::SINGLE_STEP,
             )));
         }
         Ok(finished.exit)

@@ -1,7 +1,7 @@
 //! The architecture-neutral [`VCpu`] interface of the Hexagon vCPU.
 
 use super::*;
-use crate::isa::hexagon::fp::programmed_enables;
+use crate::fp::programmed_enables;
 
 /// Packets per `run` batch before the vCPU yields to its caller.
 const RUN_BATCH_PACKETS: u64 = 100_000;
@@ -51,7 +51,7 @@ impl HexagonVcpu {
 }
 
 impl VCpu for HexagonVcpu {
-    fn kick_handle(&self) -> Option<std::sync::Arc<crate::vm::sync::VcpuKick>> {
+    fn kick_handle(&self) -> Option<std::sync::Arc<rax_core::sync::VcpuKick>> {
         Some(self.kick_handle())
     }
 
@@ -68,14 +68,11 @@ impl VCpu for HexagonVcpu {
         self.debugger.attached = active;
     }
     #[cfg(feature = "debug")]
-    fn debugger_controls(&self) -> Option<crate::vm::vcpu::DebuggerControls> {
+    fn debugger_controls(&self) -> Option<rax_contracts::DebuggerControls> {
         Some(self.debugger.controls())
     }
     #[cfg(feature = "debug")]
-    fn bind_debugger_controls(
-        &mut self,
-        controls: &crate::vm::vcpu::DebuggerControls,
-    ) -> Result<()> {
+    fn bind_debugger_controls(&mut self, controls: &rax_contracts::DebuggerControls) -> Result<()> {
         self.debugger.bind(controls)
     }
     #[cfg(feature = "debug")]
@@ -111,27 +108,29 @@ impl VCpu for HexagonVcpu {
     }
 
     fn required_private_checkpoint_kind(&self) -> Option<u32> {
-        Some(crate::vm::snapshot::HEXAGON_CONTEXT)
+        Some(rax_contracts::backend_context::HEXAGON_CONTEXT)
     }
-    fn capture_backend_context(&self) -> Result<Option<crate::vm::snapshot::BackendContext>> {
+    fn capture_backend_context(
+        &self,
+    ) -> Result<Option<rax_contracts::backend_context::BackendContext>> {
         self.capture_private(false).map(Some)
     }
     fn capture_backend_context_in_scope(
         &self,
-        scope: &crate::vm::memory::checkpoint::CheckpointPublication<'_>,
-    ) -> Result<Option<crate::vm::snapshot::BackendContext>> {
+        scope: &rax_checkpoint::CheckpointPublication<'_>,
+    ) -> Result<Option<rax_contracts::backend_context::BackendContext>> {
         self.capture_with_reservation(scope.capture_reservation(&self.monitor)?)
             .map(Some)
     }
     fn capture_backend_context_for_remap(
         &self,
-    ) -> Result<Option<crate::vm::snapshot::BackendContext>> {
+    ) -> Result<Option<rax_contracts::backend_context::BackendContext>> {
         self.capture_private(true).map(Some)
     }
     fn capture_backend_context_for_mapping(
         &self,
         memory: &GuestMemoryMmap,
-    ) -> Result<Option<crate::vm::snapshot::BackendContext>> {
+    ) -> Result<Option<rax_contracts::backend_context::BackendContext>> {
         let right = self
             .monitor
             .get()
@@ -139,13 +138,13 @@ impl VCpu for HexagonVcpu {
         self.capture_with_reservation(right).map(Some)
     }
 
-    fn mapping_reservation(&self) -> Option<crate::vm::memory::MappingReservation> {
+    fn mapping_reservation(&self) -> Option<rax_memory::reservations::MappingReservation> {
         Some(self.monitor.mapping_witness())
     }
 
     fn reconcile_mapping_reservation(
         &mut self,
-        source: &crate::vm::memory::MappingReservation,
+        source: &rax_memory::reservations::MappingReservation,
     ) -> Result<()> {
         // A store between capture and reconstruction invalidates the source.
         // Rechecking under the allocation locks prevents resurrecting its LL.
@@ -156,8 +155,8 @@ impl VCpu for HexagonVcpu {
     fn validate_checkpoint_context(
         &self,
         state: &CpuState,
-        emulator: &crate::vm::snapshot::EmulatorState,
-        context: Option<&crate::vm::snapshot::BackendContext>,
+        emulator: &rax_state::x86_64::emulator::EmulatorState,
+        context: Option<&rax_contracts::backend_context::BackendContext>,
     ) -> Result<()> {
         self.validate_checkpoint_state(state, emulator)?;
         self.require_hvm_context(context.is_some())?;
@@ -169,9 +168,9 @@ impl VCpu for HexagonVcpu {
     fn prepare_checkpoint_replacement(
         &self,
         state: &CpuState,
-        emulator: &crate::vm::snapshot::EmulatorState,
-        context: Option<&crate::vm::snapshot::BackendContext>,
-        _resources: &crate::vm::snapshot::PreparedResources,
+        emulator: &rax_state::x86_64::emulator::EmulatorState,
+        context: Option<&rax_contracts::backend_context::BackendContext>,
+        _resources: &rax_checkpoint::resources::PreparedResources,
     ) -> Result<Option<Box<dyn VCpu>>> {
         self.validate_checkpoint_state(state, emulator)?;
         self.require_hvm_context(context.is_some())?;
@@ -184,8 +183,8 @@ impl VCpu for HexagonVcpu {
     }
     fn prepare_checkpoint_publication<'scope, 'bindings>(
         &mut self,
-        scope: &'scope crate::vm::memory::checkpoint::CheckpointPublication<'bindings>,
-    ) -> Result<crate::vm::memory::checkpoint::CpuPublication<'scope, 'bindings>> {
+        scope: &'scope rax_checkpoint::CheckpointPublication<'bindings>,
+    ) -> Result<rax_checkpoint::CpuPublication<'scope, 'bindings>> {
         if let Some(core) = &self.core {
             let shared = scope.hexagon_core(core);
             if !shared.matches(self.hardware().expect("Monitor thread"))? {
@@ -200,8 +199,8 @@ impl VCpu for HexagonVcpu {
     fn restore_checkpoint_context(
         &mut self,
         state: &CpuState,
-        emulator: &crate::vm::snapshot::EmulatorState,
-        context: Option<&crate::vm::snapshot::BackendContext>,
+        emulator: &rax_state::x86_64::emulator::EmulatorState,
+        context: Option<&rax_contracts::backend_context::BackendContext>,
     ) -> Result<()> {
         self.validate_checkpoint_state(state, emulator)?;
         self.require_hvm_context(context.is_some())?;
@@ -335,7 +334,7 @@ impl VCpu for HexagonVcpu {
         };
         if self.effects.initial.is_some() {
             let encode = |value: &HexagonRegisters| {
-                crate::codec::serialize(value)
+                rax_core::codec::serialize(value)
                     .map_err(|e| Error::InvalidConfig(format!("Hexagon register overlay: {e}")))
             };
             if encode(self.old_regs())? != encode(&state.regs)? {
@@ -403,5 +402,4 @@ impl VCpu for HexagonVcpu {
 }
 
 #[cfg(test)]
-#[path = "cpu_vcpu_tests.rs"]
 mod tests;

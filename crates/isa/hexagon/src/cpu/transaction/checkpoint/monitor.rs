@@ -7,7 +7,7 @@
 //! HS011 carries the four live HVX files and optional HS010 thread state.
 //! HS012 adds the attached Monitor peripherals, including the issued image.
 use super::*;
-use crate::isa::hexagon::hardware::{
+use crate::hardware::{
     SystemFile, ThreadFile, hvx,
     icache::{Array, Line},
 };
@@ -48,7 +48,7 @@ pub(super) fn encode(
         let old = issued.and_then(|v| v.devices.as_deref());
         (
             BOARD_TAG,
-            crate::codec::serialize_limited(
+            rax_core::codec::serialize_limited(
                 &(hw, hw.threads.as_deref(), entry, files, board, old, current),
                 MAX_PAYLOAD,
             ),
@@ -59,7 +59,7 @@ pub(super) fn encode(
         let files = hw.hvx.each_ref().map(Option::as_deref);
         (
             VECTOR_TAG,
-            crate::codec::serialize_limited(
+            rax_core::codec::serialize_limited(
                 &(hw, hw.threads.as_deref(), entry, files, current),
                 MAX_PAYLOAD,
             ),
@@ -69,7 +69,7 @@ pub(super) fn encode(
         // after another thread runs during a device continuation.
         (
             CORE_TAG,
-            crate::codec::serialize_limited(&(hw, threads, entry, current), MAX_PAYLOAD),
+            rax_core::codec::serialize_limited(&(hw, threads, entry, current), MAX_PAYLOAD),
         )
     } else if hw.global_active() || hw.tags.present() {
         (
@@ -78,12 +78,12 @@ pub(super) fn encode(
             } else {
                 CACHE_TAG
             },
-            crate::codec::serialize_limited(&(hw, current), MAX_PAYLOAD),
+            rax_core::codec::serialize_limited(&(hw, current), MAX_PAYLOAD),
         )
     } else if hw.idle() || hw.icache.has_demand(hw.read(29) as u8) {
         (
             if hw.idle() { IDLE_TAG } else { FETCH_TAG },
-            crate::codec::serialize_limited(
+            rax_core::codec::serialize_limited(
                 &(&hw.system, &hw.guest, &hw.icache, current),
                 MAX_PAYLOAD,
             ),
@@ -91,7 +91,7 @@ pub(super) fn encode(
     } else if hw.icache.present() {
         (
             ICACHE_TAG,
-            crate::codec::serialize_limited(
+            rax_core::codec::serialize_limited(
                 &(&hw.system, &hw.guest, &hw.icache.lines, current),
                 MAX_PAYLOAD,
             ),
@@ -99,12 +99,12 @@ pub(super) fn encode(
     } else if hw.guest != [0; 4] || pending_guest {
         (
             GUEST_TAG,
-            crate::codec::serialize_limited(&(&hw.system, &hw.guest, current), MAX_PAYLOAD),
+            rax_core::codec::serialize_limited(&(&hw.system, &hw.guest, current), MAX_PAYLOAD),
         )
     } else {
         (
             HARDWARE_TAG,
-            crate::codec::serialize_limited(&(&hw.system, current), MAX_PAYLOAD),
+            rax_core::codec::serialize_limited(&(&hw.system, current), MAX_PAYLOAD),
         )
     }
 }
@@ -117,15 +117,15 @@ pub(super) fn restore(
     let mut issued = None;
     let (mut hw, cpu): (Box<Hardware>, CurrentImage) = if tag == HARDWARE_V1_TAG {
         let (banks, cpu) =
-            crate::codec::deserialize_limited::<_, MAX_PAYLOAD>(payload).map_err(invalid)?;
+            rax_core::codec::deserialize_limited::<_, MAX_PAYLOAD>(payload).map_err(invalid)?;
         let hw = Hardware::from_registers(banks)
             .ok_or_else(|| invalid("locked legacy hardware image"))?;
         (Box::new(hw), cpu)
     } else if tag == CORE_TAG || tag == VECTOR_TAG || tag == BOARD_TAG {
         type Entry = Option<(Box<SystemFile>, Box<ThreadFile>)>;
         let mut issued_board = None;
-        let (mut hw, entry, cpu) = if tag == BOARD_TAG {
-            type Board = Box<crate::devices::hexagon::Subsystem>;
+        let (hw, entry, cpu) = if tag == BOARD_TAG {
+            type Board = Box<rax_devices_hexagon::subsystem::Subsystem>;
             let (mut hw, threads, entry, files, board, old, cpu): (
                 Box<Hardware>,
                 Option<Box<ThreadFile>>,
@@ -134,7 +134,7 @@ pub(super) fn restore(
                 Board,
                 Option<Board>,
                 CurrentImage,
-            ) = crate::codec::deserialize_limited::<_, MAX_PAYLOAD>(payload).map_err(invalid)?;
+            ) = rax_core::codec::deserialize_limited::<_, MAX_PAYLOAD>(payload).map_err(invalid)?;
             if entry.is_some() != old.is_some()
                 || files
                     .iter()
@@ -155,7 +155,7 @@ pub(super) fn restore(
                 Entry,
                 [Option<Box<hvx::Registers>>; hvx::CONTEXTS],
                 CurrentImage,
-            ) = crate::codec::deserialize_limited::<_, MAX_PAYLOAD>(payload).map_err(invalid)?;
+            ) = rax_core::codec::deserialize_limited::<_, MAX_PAYLOAD>(payload).map_err(invalid)?;
             if !hw.has_hvx()
                 || files
                     .iter()
@@ -174,7 +174,7 @@ pub(super) fn restore(
                 Box<ThreadFile>,
                 Entry,
                 CurrentImage,
-            ) = crate::codec::deserialize_limited::<_, MAX_PAYLOAD>(payload).map_err(invalid)?;
+            ) = rax_core::codec::deserialize_limited::<_, MAX_PAYLOAD>(payload).map_err(invalid)?;
             hw.threads = Some(threads);
             (hw, entry, cpu)
         };
@@ -204,10 +204,10 @@ pub(super) fn restore(
         }
         (hw, cpu)
     } else if tag == CACHE_TAG || tag == GLOBAL_TAG {
-        crate::codec::deserialize_limited::<_, MAX_PAYLOAD>(payload).map_err(invalid)?
+        rax_core::codec::deserialize_limited::<_, MAX_PAYLOAD>(payload).map_err(invalid)?
     } else if tag == FETCH_TAG || tag == IDLE_TAG {
         let (system, guest, icache, cpu): (Box<SystemFile>, [u32; 4], Array, CurrentImage) =
-            crate::codec::deserialize_limited::<_, MAX_PAYLOAD>(payload).map_err(invalid)?;
+            rax_core::codec::deserialize_limited::<_, MAX_PAYLOAD>(payload).map_err(invalid)?;
         (
             Box::new(Hardware {
                 threads: None,
@@ -223,14 +223,14 @@ pub(super) fn restore(
     } else {
         let (system, guest, lines, cpu): (Box<SystemFile>, [u32; 4], Vec<Line>, CurrentImage) =
             if tag == ICACHE_TAG {
-                crate::codec::deserialize_limited::<_, MAX_PAYLOAD>(payload).map_err(invalid)?
+                rax_core::codec::deserialize_limited::<_, MAX_PAYLOAD>(payload).map_err(invalid)?
             } else if tag == GUEST_TAG {
                 let (system, guest, cpu) =
-                    crate::codec::deserialize_limited::<_, MAX_PAYLOAD>(payload)
+                    rax_core::codec::deserialize_limited::<_, MAX_PAYLOAD>(payload)
                         .map_err(invalid)?;
                 (system, guest, Vec::new(), cpu)
             } else {
-                let (system, cpu) = crate::codec::deserialize_limited::<_, MAX_PAYLOAD>(payload)
+                let (system, cpu) = rax_core::codec::deserialize_limited::<_, MAX_PAYLOAD>(payload)
                     .map_err(invalid)?;
                 (system, [0; 4], Vec::new(), cpu)
             };

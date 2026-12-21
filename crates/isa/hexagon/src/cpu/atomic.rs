@@ -3,7 +3,7 @@
 //! exactly four or eight bytes, independent of the guest's data byte order.
 
 use super::*;
-use crate::isa::hexagon::memory_access::width_bytes;
+use crate::memory_access::width_bytes;
 
 impl HexagonVcpu {
     pub(super) fn load_locked(
@@ -25,7 +25,7 @@ impl HexagonVcpu {
     }
 
     pub(super) fn load_locked_value(&self, addr: u32, width: MemWidth) -> Result<u64> {
-        let addr = self.exclusive_address(addr, crate::error::MemoryAccessKind::Read)?;
+        let addr = self.exclusive_address(addr, rax_core::error::MemoryAccessKind::Read)?;
         let size = width_bytes(width) as usize;
         self.require_ram_span(addr, size)?;
         // A failed access must preserve the preceding LL. Validate the
@@ -74,7 +74,7 @@ impl HexagonVcpu {
             self.monitor.clear();
             return Ok(false);
         };
-        let address = self.exclusive_address(addr, crate::error::MemoryAccessKind::Write)?;
+        let address = self.exclusive_address(addr, rax_core::error::MemoryAccessKind::Write)?;
         if right.address != address {
             // A mismatched SC consumes the right without probing the address.
             self.monitor.clear();

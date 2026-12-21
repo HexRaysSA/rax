@@ -2,10 +2,10 @@
 
 use super::super::decode::MULTIPLE_REGISTER_WRITES;
 use super::*;
-use crate::error::MemoryAccessKind;
-use crate::isa::hexagon::memory_access::{
+use crate::memory_access::{
     ScalarMemoryAccess, duplicate_write, scalar_memory_access, width_bytes,
 };
+use rax_core::error::MemoryAccessKind;
 
 impl HexagonVcpu {
     pub(super) fn execute_aligned_insn(
