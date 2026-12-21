@@ -153,6 +153,42 @@ impl SnapshotBundle {
             .and_then(super::producer::kvm_irqchip)
     }
 
+    /// Lend the native KVM records and matching public state to the backend.
+    #[cfg(all(feature = "kvm", target_os = "linux", target_arch = "x86_64"))]
+    pub(crate) fn kvm_image(&self) -> Result<crate::backend::kvm::CheckpointImage> {
+        let missing = |record: &str| {
+            Error::InvalidConfig(format!("native KVM checkpoint has no {record} record"))
+        };
+        let execution = self.execution().ok_or_else(|| missing("execution"))?;
+        let cpus = self.cpus().ok_or_else(|| missing("CPU state"))?.entries();
+        if cpus.len() != usize::from(self.base.config.vcpus) {
+            return Err(Error::InvalidConfig(
+                "native KVM checkpoint CPU count differs from its configuration".into(),
+            ));
+        }
+        let i8042_irq_levels = execution
+            .pc
+            .as_ref()
+            .map(|pc| pc.i8042_irq_levels())
+            .transpose()?;
+        crate::backend::kvm::CheckpointImage::from_checkpoint_records(
+            &crate::backend::kvm::CheckpointRecords {
+                vm: self.vm_context().ok_or_else(|| missing("VM"))?,
+                contexts: self
+                    .backend_contexts()
+                    .ok_or_else(|| missing("native CPU"))?,
+                cpus,
+                local_apic_priorities: execution
+                    .local_apics
+                    .iter()
+                    .map(|apic| apic.registers.priority_handle().load())
+                    .collect(),
+                bootstrap_priority: self.base.devices.lapic.priority_handle().load(),
+                i8042_irq_levels,
+            },
+        )
+    }
+
     pub fn take_vm_context(&mut self) -> Option<super::BackendContext> {
         self.vm_context.take()
     }

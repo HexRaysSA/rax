@@ -367,13 +367,21 @@ re-export their previous default boards. Existing board imports remain valid.
 ## Linux KVM
 
 The implementation moved from `src/backend/kvm/` to
-`src/backend/kvm/x86_64/`. The original module re-exports the VM, backend,
-vCPU and file descriptor types. CPUID, APIC identity, I/O and terminal
-state tests live beside their modules. Checkpoint ownership, wire encoding
-and native device tests live under `checkpoint/owner/`.
+`crates/backend/src/kvm/x86_64/`. `rax::backend::kvm` re-exports the VM,
+backend, vCPU and file descriptor types. CPUID, APIC identity, I/O and
+terminal state tests live beside their modules. Checkpoint ownership, wire
+encoding and native device tests live under `checkpoint/owner/`. The XSAVE
+layout shared with HVF moved from `src/backend/hvf/x86_64/xsave/` to
+`crates/backend/src/checkpoint/xsave/`.
 
-Use `backend::kvm::x86_64::` for library test filters. The KVM workflow
-selects native state and checkpoint cases on a Linux host with `/dev/kvm`.
+`SnapshotBundle::kvm_image` replaces `CheckpointImage::from_checkpoint_bundle`.
+It passes the saved records to `CheckpointImage::from_checkpoint_records`.
+
+Run native tests with `cargo test -p rax-backend --features kvm --lib kvm:: --
+--include-ignored --test-threads=1`. The KVM workflow selects native state and
+checkpoint cases on a Linux host with `/dev/kvm`. On a CPU with different core
+types, pin the run to one type, for example with `taskset`. CPUID leaf 4 varies
+between core types and a checkpoint rejects the difference.
 
 ## Intel HVF
 

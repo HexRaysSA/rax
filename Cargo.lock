@@ -555,7 +555,6 @@ dependencies = [
  "tracing-subscriber",
  "uklad",
  "vm-memory",
- "zerocopy",
  "zstd",
 ]
 
@@ -563,20 +562,32 @@ dependencies = [
 name = "rax-backend"
 version = "0.1.0"
 dependencies = [
+ "kvm-bindings",
+ "kvm-ioctls",
+ "libc",
  "rax-backend-emulator",
+ "rax-checkpoint",
  "rax-config",
  "rax-contracts",
  "rax-core",
+ "rax-devices",
  "rax-devices-core",
  "rax-devices-hexagon",
  "rax-devices-pc",
  "rax-isa-arm",
  "rax-isa-hexagon",
  "rax-isa-x86_64",
+ "rax-memory",
  "rax-model-hexagon",
  "rax-model-riscv",
  "rax-model-x86_64",
+ "rax-platform",
+ "rax-state",
+ "serde",
+ "serde_json",
+ "tracing",
  "vm-memory",
+ "zerocopy",
 ]
 
 [[package]]

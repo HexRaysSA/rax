@@ -20,7 +20,9 @@ system register bank and pointer authentication configuration.
 [`rax-memory`](../../crates/memory/src/lib.rs) uses core synchronization
 and errors. It implements atomic RAM access, code page tracking, fixed-width
 MMIO transformations, RISC-V atomic operations, reservation tracking and
-Windows backing allocation. It also checks guest memory capacity and computes
+Windows backing allocation. It [allocates guest RAM](../../crates/memory/src/guest.rs)
+and, with its `kvm` feature, registers that RAM with a KVM virtual machine. It
+also checks guest memory capacity and computes
 the PC RAM ranges on either side of the device window. The
 [AArch64 virt map](../../crates/memory/src/arm_virt.rs) defines PL011
 and GICv3 placement for device-tree construction, software MMIO and
@@ -126,8 +128,13 @@ the [software VM](../../crates/backend/src/emulator/mod.rs). It selects a CPU an
 board from an explicit request, `RAX_MACHINE` or the saved CPU records. Its
 `guest-x86_64`, `guest-arm`, `guest-riscv` and `guest-hexagon` features each link
 one CPU implementation. Creating a VM for any other guest returns a configuration
-error that names the missing feature. The root still creates backends from
-`VmConfig` and owns the KVM and HVF implementations.
+error that names the missing feature. The `kvm` feature adds the
+[Linux x86-64 backend](../../crates/backend/src/kvm/x86_64/mod.rs). KVM and HVF
+both read the [XSAVE layout](../../crates/backend/src/checkpoint/xsave/mod.rs)
+kept outside either backend. For checkpoint restore, the VM lends KVM its saved
+records and the public state they must match, so the backend never sees a
+complete snapshot. The root still creates backends from `VmConfig` and owns the
+HVF implementation.
 
 [`rax-backend-emulator`](../../crates/backend/emulator/src/lib.rs) adapts
 software CPUs to `VCpu`. Its `guest-arm` feature includes the Cortex-M,

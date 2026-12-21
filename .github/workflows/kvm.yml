@@ -15,8 +15,10 @@ on:
   push:
     branches: [master, main]
     paths:
-      - "src/backend/kvm/**"
-      - "src/backend/hvf/x86_64/xsave/**/*.rs"
+      - "crates/backend/Cargo.toml"
+      - "crates/backend/src/checkpoint/**"
+      - "crates/backend/src/kvm/**"
+      - "crates/memory/src/guest.rs"
       - "src/vm/**"
       - "tests/suites/backend/kvm/**"
       - ".github/workflows/kvm.yml"
@@ -124,11 +126,20 @@ jobs:
 
       - name: Native RAX public-state, rollback, and RAM lifetime regressions
         run: |
-          cargo test --features x86_64-suite --lib backend::intel_hvf_xsave::tests:: -- --test-threads=1 --nocapture
-          cargo test --features x86_64-suite --lib backend::kvm::x86_64::state_tests:: -- --include-ignored --test-threads=1 --nocapture
-          cargo test --features x86_64-suite --lib backend::kvm::x86_64::checkpoint::owner::tests::exception_events:: -- --include-ignored --test-threads=1 --nocapture
-          cargo test --features x86_64-suite --lib backend::kvm::x86_64::checkpoint::owner::tests::managed_pit_edge_publishes_pic_ioapic_and_only_unmasked_watchdog_nmis -- --include-ignored --test-threads=1 --nocapture
-          cargo test --features x86_64-suite --lib backend::kvm::x86_64::checkpoint::owner::tests::tsc_deadline:: -- --include-ignored --test-threads=1 --nocapture
+          set -o pipefail
+          owner=kvm::x86_64::checkpoint::owner::tests
+          for tests in \
+            checkpoint::xsave::tests:: \
+            kvm::x86_64::state_tests:: \
+            $owner::exception_events:: \
+            $owner::managed_pit_edge_publishes_pic_ioapic_and_only_unmasked_watchdog_nmis \
+            $owner::tsc_deadline::; do
+            witness="$RUNNER_TEMP/rax-kvm-backend.out"
+            cargo test --locked -p rax-backend --features kvm --lib "$tests" -- \
+              --include-ignored --test-threads=1 --nocapture --color never | tee "$witness"
+            # A renamed module must not turn this into an empty selection.
+            grep -E '^test result: ok\. [1-9][0-9]* passed' "$witness"
+          done
 
       - name: Native future LAPIC deadline checkpoint
         run: |
@@ -147,8 +158,10 @@ jobs:
           cargo test --locked --features x86_64-suite --lib "$case_name" -- \
             --include-ignored --exact --test-threads=1 --nocapture --color never | tee "$witness"
           grep -F -x "test $case_name ... ok" "$witness"
-          cargo test --locked --features x86_64-suite --lib \
-            backend::kvm::x86_64::checkpoint::owner::tests::device_clock:: -- --include-ignored --test-threads=1
+          cargo test --locked -p rax-backend --features kvm --lib \
+            kvm::x86_64::checkpoint::owner::tests::device_clock:: -- \
+            --include-ignored --test-threads=1 --color never | tee "$witness"
+          grep -E '^test result: ok\. [1-9][0-9]* passed' "$witness"
 
       - name: Native UART output with userspace interrupt ownership
         run: |
@@ -208,6 +221,7 @@ jobs:
             --test kvm_minimal --test kvm_host_slices --test kvm_smp --test checkpoint_cpus --test realmode_boot \
             -- --include-ignored --test-threads=1 --format=terse
           cargo test --locked --features x86_64-suite,debug --lib -- --test-threads=1 --format=terse
+          cargo test --locked -p rax-backend --features kvm --lib -- --test-threads=1 --format=terse
 
       - name: cargo build --release (default features, fat LTO)
         run: cargo build --release

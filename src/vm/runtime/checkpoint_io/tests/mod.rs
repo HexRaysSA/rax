@@ -1285,7 +1285,7 @@ fn native_uart_irq4_runtime_leaves_delivered_edge_clear_while_held() {
 #[test]
 #[ignore = "requires the managed native KVM irqchip"]
 fn native_rtc_irq8_acknowledgement_updates_the_restored_kernel_line() {
-    use crate::backend::kvm::{CheckpointImage, KvmVm};
+    use crate::backend::kvm::KvmVm;
     use crate::vm::snapshot::SnapshotBundle;
 
     let mut source = Fixture::with_construction(
@@ -1303,7 +1303,8 @@ fn native_rtc_irq8_acknowledgement_updates_the_restored_kernel_line() {
     clock.set_resume_base(clock.elapsed_nanos() + 1_000_000);
     let snapshot = source.vm.take_snapshot_bundle(0).unwrap();
     assert_eq!(snapshot.saved_kvm_irqchip(), Some(true));
-    CheckpointImage::from_checkpoint_bundle(&snapshot)
+    snapshot
+        .kvm_image()
         .unwrap()
         .validate_rtc_irq_level(Some(true))
         .unwrap();

@@ -3,7 +3,11 @@
 //! A backend creates one [`Vm`], which creates its vCPUs and routes their
 //! interrupts. Machine selection and configuration belong to the caller.
 
+#[cfg(feature = "guest-x86_64")]
+pub mod checkpoint;
 pub mod emulator;
+#[cfg(all(feature = "kvm", target_os = "linux", target_arch = "x86_64"))]
+pub mod kvm;
 #[cfg(feature = "guest-x86_64")]
 pub mod software_irq;
 

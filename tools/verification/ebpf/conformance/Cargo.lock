@@ -531,6 +531,7 @@ name = "rax-backend"
 version = "0.1.0"
 dependencies = [
  "rax-backend-emulator",
+ "rax-checkpoint",
  "rax-config",
  "rax-contracts",
  "rax-core",
@@ -539,9 +540,13 @@ dependencies = [
  "rax-isa-arm",
  "rax-isa-hexagon",
  "rax-isa-x86_64",
+ "rax-memory",
  "rax-model-hexagon",
  "rax-model-riscv",
  "rax-model-x86_64",
+ "rax-state",
+ "serde",
+ "tracing",
  "vm-memory",
 ]
 

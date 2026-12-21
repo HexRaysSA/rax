@@ -21,11 +21,14 @@ pub(crate) mod intel_hvf_io;
 pub(crate) mod intel_hvf_projection;
 #[path = "hvf/x86_64/registers.rs"]
 pub(crate) mod intel_hvf_registers;
-#[path = "hvf/x86_64/xsave/mod.rs"]
-pub(crate) mod intel_hvf_xsave;
+pub(crate) use rax_backend::checkpoint::xsave as intel_hvf_xsave;
 
+/// Linux KVM backend.
 #[cfg(all(feature = "kvm", target_os = "linux", target_arch = "x86_64"))]
-pub mod kvm;
+pub mod kvm {
+    pub(crate) use rax_backend::kvm::{CheckpointImage, CheckpointRecords};
+    pub use rax_backend::kvm::{KvmBackend, KvmVcpu, KvmVm, NativeVcpuFd, OwnedVcpuFd, x86_64};
+}
 
 // HVF backend for macOS
 // - Intel Macs: x86_64 hardware virtualization

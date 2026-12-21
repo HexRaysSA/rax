@@ -3,7 +3,7 @@
 These are executed component experiments and candidate sources for the complete
 KVM checkpoint producer. They are not a production implementation. The current
 backend still lacks the required private/shared producer hooks; its
-[retained backlog witness](../../../src/backend/kvm/x86_64/checkpoint_backlog_tests.rs)
+[retained backlog witness](../../../crates/backend/src/kvm/x86_64/checkpoint_backlog_tests.rs)
 remains open. None of these records closes the original four audit findings.
 
 | Component | Verified native evidence | Remaining integration boundary |

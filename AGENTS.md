@@ -249,7 +249,8 @@ and callers before changing an interface.
 | `crates/backend/src/` | `Backend` trait, software VM with CPU and board selection by guest feature, and I/O APIC input for user-space PC controllers |
 | `crates/backend/emulator/src/` | AArch64, AArch32, Cortex-M, RISC-V and eBPF/SBPF software vCPU adapters, and the Arm and GSC board runtimes in `arm/boards/` and `riscv/boards/` |
 | `src/backend/emulator/` | Compatibility exports for software execution |
-| `src/backend/kvm/x86_64/` | Linux x86-64 KVM backend |
+| `crates/backend/src/kvm/x86_64/` | Linux x86-64 KVM backend, enabled by the `kvm` feature |
+| `crates/backend/src/checkpoint/` | XSAVE layout shared by KVM and HVF checkpoints |
 | `src/backend/hvf/` | macOS Hypervisor.framework backends |
 | `src/backend/hvf/x86_64/` | Intel VMX execution, worker ownership, exit dispatch and portable I/O plans in `io/` |
 | `src/backend/hvf/aarch64/` | Apple Silicon execution, portable checkpoint records in `context/` and PSCI state in `power/` |

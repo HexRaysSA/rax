@@ -523,7 +523,7 @@ user-windows = ["dep:rax-user-windows", "guest-x86_64", "guest-arm"]
 kvm = [
     "kvm-bindings",
     "kvm-ioctls",
-    "zerocopy",
+    "rax-backend?/kvm",
     "rax-core/kvm",
     "rax-devices?/kvm",
     "rax-memory?/kvm",
@@ -649,8 +649,6 @@ libc.workspace = true
 [target.'cfg(target_os = "linux")'.dependencies]
 kvm-bindings = { workspace = true, optional = true }
 kvm-ioctls = { workspace = true, optional = true }
-# Native checkpoint banks use compiler-checked SDK POD layouts.
-zerocopy = { version = "=0.8.23", optional = true, features = ["derive"] }
 
 [profile.release]
 lto = "fat"
@@ -679,6 +677,7 @@ rax-user-core = { workspace = true, features = ["test-instrumentation"] }
 rax-devices-core.workspace = true
 libc.workspace = true
 rax-contracts = { workspace = true, features = ["test-instrumentation"] }
+rax-backend = { workspace = true, features = ["test-instrumentation"] }
 rax-backend-emulator = { workspace = true, features = ["test-instrumentation"] }
 rax-host = { workspace = true, features = ["test-instrumentation"] }
 rax-isa-arm = { workspace = true, features = ["test-instrumentation"] }

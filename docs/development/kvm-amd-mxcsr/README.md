@@ -41,8 +41,8 @@ triggers on changes to its shared implementation/tests. Reproduce those checks
 on a Linux x86-64 host with usable KVM:
 
 ```sh
-cargo test --locked --features x86_64-suite --lib backend::intel_hvf_xsave::tests:: -- --test-threads=1
-cargo test --locked --features x86_64-suite --lib backend::kvm::state_tests:: -- --include-ignored --test-threads=1
+cargo test --locked -p rax-backend --features kvm --lib checkpoint::xsave::tests:: -- --test-threads=1
+cargo test --locked -p rax-backend --features kvm --lib kvm::x86_64::state_tests:: -- --include-ignored --test-threads=1
 ```
 
 | ID | Assumption | Basis | Dependent result | Stress/falsification probe | Status |
