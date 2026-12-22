@@ -1,8 +1,8 @@
 //! ELF boot contracts, independently specified by the retained gABI chapters.
+use super::programs::startup as program;
 use super::*;
 use vm_memory::{Bytes, GuestAddress};
-#[path = "../../../../../../tests/support/riscv_startup.rs"]
-mod program;
+
 fn memory() -> GuestMemoryMmap {
     GuestMemoryMmap::from_ranges(&[(GuestAddress(0), 65536)]).unwrap()
 }

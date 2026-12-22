@@ -37,7 +37,6 @@ mod resume;
 mod riscv_clint;
 mod riscv_context;
 mod riscv_plic;
-mod riscv_programs;
 mod riscv_startup;
 mod riscv_supervisor_irq;
 mod riscv_trap;

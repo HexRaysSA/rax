@@ -114,7 +114,7 @@ of the private records.
 The actual VMM guest in `tests/fixtures/riscv/vmm_clint.S` installs an M-mode trap
 handler and requires both software and timer work from every hart before the BSP
 can shut down successfully. Its LLVM-produced words are retained in
-`tests/support/riscv_clint.rs`. The independent public `riscv_boot` consumer and
+`crates/vm/src/machine/riscv/virt/programs/clint.rs`. The independent public `riscv_boot` consumer and
 library exercise one, two and four harts. The additional
 `vmm_clint_future_prefix.S` variant sets each comparator 64 ticks into the future;
 the Retired VMM must advance at least 19200 retirement units before completion.

@@ -110,4 +110,6 @@ impl Machine for RiscvVirtMachine {
 pub use RiscvVirtMachine as Riscv64Arch;
 
 #[cfg(test)]
+pub(crate) mod programs;
+#[cfg(test)]
 mod tests;

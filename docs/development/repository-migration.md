@@ -396,6 +396,7 @@ module name.
 | `runtime/{debugger,debugger_control,debugger_memory}.rs` | `runtime/debugger/{mod,control,memory}` |
 | `runtime/*_tests.rs`, `runtime/aarch64_*.rs`, `runtime/a32_*.rs` | `runtime/tests/`, one module per behavior or guest |
 | Shared x86 test VM in `runtime/execution_tests.rs` | `runtime/tests/fixture.rs` |
+| `tests/support/riscv_{startup,clint,plic_uart,supervisor_irq}.rs` | `machine/riscv/virt/programs/` |
 | `snapshot/execution*.rs` | `snapshot/execution/` with deadline, EOI and IPI records |
 | CPU coherence, Intel file owner and physical cache tests | `snapshot/{cpus,intel_bundle_tests,physical_memory}/` |
 

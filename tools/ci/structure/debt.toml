@@ -111,14 +111,6 @@ files = [
 ]
 
 [[path_overrides]]
-owner = "rax-vm"
-reason = "RISC-V board and runtime tests share guest programs with the root tests."
-files = [
-    ["crates/vm/src/machine/riscv/virt/tests.rs", 1],
-    ["crates/vm/src/runtime/tests/riscv_programs.rs", 4],
-]
-
-[[path_overrides]]
 owner = "rax"
 reason = "Root integration tests reuse fixtures from another test module."
 files = [

@@ -1,7 +1,7 @@
 //! Execute the real coordinator; no direct per-hart stepping supplies progress.
-use super::riscv_programs::image as program;
 use super::*;
 use crate::config::{CliConfig, MemorySize};
+use crate::machine::riscv::virt::programs::startup as program;
 use std::path::PathBuf;
 use std::sync::atomic::{AtomicU64, Ordering};
 use vm_memory::{Bytes, GuestAddress};

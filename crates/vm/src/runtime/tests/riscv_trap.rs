@@ -1,7 +1,7 @@
 //! Guest trap return and cross-process restoration of the virt firmware profile.
-use super::riscv_programs::image;
 use super::*;
 use crate::config::{CliConfig, MemorySize};
+use crate::machine::riscv::virt::programs::startup as image;
 use crate::snapshot::SnapshotBundle;
 use crate::timing::ClockMode;
 use crate::vcpu::RiscVRegisters;

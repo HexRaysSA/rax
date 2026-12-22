@@ -1,7 +1,7 @@
 //! Board UART output through both PLIC contexts and source-free file continuation.
-use super::riscv_programs::{image, plic_uart as payload};
 use super::*;
 use crate::config::{CliConfig, MemorySize};
+use crate::machine::riscv::virt::programs::{plic_uart as payload, startup as image};
 use crate::snapshot::SnapshotBundle;
 use crate::timing::ClockMode;
 use rax_backend_emulator::riscv::platform::PLIC_BASE;

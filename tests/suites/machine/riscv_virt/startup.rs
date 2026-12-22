@@ -4,7 +4,7 @@ use rax::vm::runtime::Vmm;
 use rax::vm::vcpu::CpuState;
 use std::sync::atomic::{AtomicU64, Ordering};
 
-#[path = "../../../support/riscv_startup.rs"]
+#[path = "../../../../crates/vm/src/machine/riscv/virt/programs/startup.rs"]
 mod program;
 pub(super) use program::elf;
 

@@ -1,7 +1,7 @@
 //! CLINT behavior through the public VMM and complete checkpoint pipeline.
-use super::riscv_programs::{clint as program, image};
 use super::*;
 use crate::config::{CliConfig, MemorySize};
+use crate::machine::riscv::virt::programs::{clint as program, startup as image};
 use crate::timing::ClockMode;
 use std::path::PathBuf;
 use std::sync::atomic::{AtomicU64, Ordering};

@@ -4,7 +4,7 @@ use rax::config::{ArchKind, BackendKind, CliConfig, MemorySize, VmConfig};
 use rax::vm::runtime::Vmm;
 use rax::vm::timing::ClockMode;
 use std::sync::atomic::{AtomicU64, Ordering};
-#[path = "../../../support/riscv_clint.rs"]
+#[path = "../../../../crates/vm/src/machine/riscv/virt/programs/clint.rs"]
 mod program;
 static NEXT: AtomicU64 = AtomicU64::new(0);
 #[test]
