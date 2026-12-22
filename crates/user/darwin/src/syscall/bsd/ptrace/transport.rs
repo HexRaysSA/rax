@@ -546,13 +546,24 @@ mod tests {
     const INHERITED_COPIES_CLOSE: Duration = Duration::from_secs(10);
 
     /// Wait for end of file, which a leaked descriptor would prevent.
+    ///
+    /// XNU rejects `SO_RCVTIMEO` with `EINVAL` once the other end has closed,
+    /// so this polls a nonblocking socket instead of setting a read timeout.
     fn assert_closed(peer: &mut UnixStream) {
-        peer.set_read_timeout(Some(INHERITED_COPIES_CLOSE)).unwrap();
-        assert_eq!(
-            peer.read(&mut [0])
-                .expect("a transferred descriptor leaked"),
-            0
-        );
+        peer.set_nonblocking(true).unwrap();
+        let deadline = Instant::now() + INHERITED_COPIES_CLOSE;
+        loop {
+            match peer.read(&mut [0]) {
+                Ok(count) => {
+                    assert_eq!(count, 0, "the peer received unexpected data");
+                    return;
+                }
+                Err(error) if error.kind() == io::ErrorKind::WouldBlock => {}
+                Err(error) => panic!("reading the closed connection failed: {error}"),
+            }
+            assert!(Instant::now() < deadline, "a transferred descriptor leaked");
+            std::thread::sleep(Duration::from_millis(1));
+        }
     }
 
     /// Collect frames until the sender closes or the connection fails.
