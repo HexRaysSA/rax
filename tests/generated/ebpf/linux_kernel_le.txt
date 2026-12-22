@@ -1,7 +1,7 @@
 # Linux kernel BPF_PROG_TEST_RUN results for the RFC 9669 campaign of
 # tests/support/ebpf_rfc_oracle.rs (scale 0, le).
 # Kernel: Linux 7.0.14-orbstack-00380-ga7e0a2dc9535 aarch64 (OrbStack), arm64 BPF JIT (CONFIG_BPF_JIT_ALWAYS_ON=y)
-# Generator: python3 tools/ebpf-conformance/run.py kernel-le --export
+# Generator: python3 tools/verification/ebpf/conformance/run.py kernel-le --export
 # Columns: program form cases retval digest(retval, context)
 0 add64_reg 141 80000000 13c3685d1aa0e615ceaa042e0d15339e
 1 add64_reg 141 00da457a 9c0739ae123e0e77c1cc6ee5f2dd5618

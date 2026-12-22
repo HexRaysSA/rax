@@ -853,5 +853,43 @@ line counts, byte sizes, path overrides and fragment names.
 
 The check rejects new `misc` and numbered `part` names, additional `#[path]`
 overrides and growth that reaches or exceeds 2,000 lines or 150,000 bytes.
-Only the five generated tables listed in `check.py` are exempt from the
-size check. Keep that list in sync with generator output paths.
+
+Two files record what the check accepts:
+
+- [`dependencies.toml`](../../tools/ci/structure/dependencies.toml) lists the
+  engine crates each package may use as required, optional and test-only
+  dependencies. Both new and removed edges need an update.
+- [`debt.toml`](../../tools/ci/structure/debt.toml) records the exact size or
+  count, owner and reason for each remaining violation. It also names the
+  generator of every generated engine source. Only those sources are exempt
+  from the size check. Lower or remove an entry when its source shrinks.
+
+`debt.toml` describes committed sources, so run the check after committing.
+The same command also checks that:
+
+- the repository root contains only its listed files and directories;
+- a Cargo target reaches every Rust source, apart from the dormant Arm suites
+  and one undeclared decoder in the register;
+- local links in maintained Markdown resolve;
+- each literal library test filter in a workflow selects a declared test;
+- engine manifests stay private and package their sources and notices.
+
+Links are not checked in imported references, dated reports or the evidence
+directories below `docs/development/`. The module scan does not expand macros
+or evaluate `cfg`. A workflow that builds a filter from a shell variable must
+check the number of tests it ran.
+
+To compare test names with the baseline, list both checkouts using the feature
+sets that select the same guests, then compare the results:
+
+```sh
+python3 -B tools/ci/structure/inventory.py tests --checkout "$BASELINE" \
+    --features x86_64-suite,smir-jit > before.json
+python3 -B tools/ci/structure/inventory.py tests \
+    --features all-guests,all-personalities,x86_64-suite,smir-jit > after.json
+python3 -B tools/ci/structure/inventory.py compare-tests before.json after.json
+```
+
+The comparison counts function names across all test binaries because module
+paths and packages changed. `inventory.py` lists one reviewed replacement and
+ten tests that integration binaries no longer compile a second time.

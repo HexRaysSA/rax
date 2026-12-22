@@ -4,7 +4,7 @@
 # suite's own parse_test_file/bpf_assembler; skips follow its runner at
 # --cpu_version v4 with the default conformance groups. Test sources are
 # MIT (Microsoft) and Apache-2.0 (Big Switch Networks); see that directory.
-# Generator: python3 tools/ebpf-conformance/run.py conformance --export
+# Generator: python3 tools/verification/ebpf/conformance/run.py conformance --export
 # Lines: run <name> <program> <memory|-> <expected r0> | skip <name> <reason>
 #        | reject <name> <program>
 run add.data b400000000000000b40100000200000004000000010000000c100000000000000c0000000000000004000000fdffffff9500000000000000 - 3

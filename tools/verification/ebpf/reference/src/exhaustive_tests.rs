@@ -267,7 +267,7 @@ fn corpus_streams_match_anza_and_the_checked_in_digests() {
     if std::env::var_os("RAX_SBPF_CORPUS_OUT").is_some() {
         let header = "# Pinned Anza solana-sbpf 0.25.0 (commit 3e1510b1eac344af15c99dcdb4c3b3e6dc2b3d7b)\n\
 # interpreter outcomes for the corpus streams of tests/support/ebpf_sbpf_oracle.rs.\n\
-# Generator: RAX_SBPF_CORPUS_OUT=1 python3 tools/ebpf-reference/run.py\n\
+# Generator: RAX_SBPF_CORPUS_OUT=1 python3 tools/verification/ebpf/reference/run.py\n\
 # Columns: version campaign programs executions digest\n";
         std::fs::write(corpus_path(), format!("{header}{body}")).expect("write corpus");
         eprintln!("wrote {}", corpus_path().display());

@@ -1,10 +1,12 @@
 """Print reproducible migration inventories without modifying source files."""
 
 import argparse
+from collections import Counter
 import json
 from pathlib import Path
 import re
 import subprocess
+import sys
 
 
 ROOT = Path(__file__).resolve().parents[3]
@@ -14,8 +16,34 @@ BYTE_LIMIT = 150_000
 FRAGMENT = re.compile(r"(?:^|[/_])(?:misc|part_?\d+)(?:[._/]|$)")
 
 
-def output(*command):
-    return subprocess.check_output(command, cwd=ROOT, text=True)
+# Reviewed replacements for baseline tests whose function name no longer exists.
+REPLACED_TESTS = {
+    # Worker tracking moved to rax-user-core. The new test also overlaps pools
+    # on separate threads.
+    "parallel_fork_guard_tracks_active_workers": "overlapping_pools",
+}
+
+# Baseline integration binaries compiled these sources again through #[path].
+# The crate that owns each source now runs its tests once.
+CONSOLIDATED_TESTS = {
+    # rax-backend: hvf::aarch64::context::output, previously also hvf_arm64_mmio
+    "deferred_output_retires_to_an_absolute_wrapping_frontier",
+    "failed_pc_publication_never_requests_a_second_device_dispatch",
+    "legacy_output_acknowledgement_performs_no_additional_pc_write",
+    # rax-devices-core: block_image, previously also virtio_indirect and virtio_ranges
+    "failed_host_write_preserves_exact_accepted_prefix_in_cache",
+    "immediate_host_failure_preserves_every_cached_byte",
+    "interrupted_and_short_host_writes_resume_without_duplication",
+    "zero_progress_after_prefix_is_an_error_without_false_remaining_bytes",
+    # rax-memory: pc, previously also hvf_memory
+    "capacity_is_conserved_across_the_device_window_and_at_the_configured_cap",
+    "extent_admission_distinguishes_ram_holes_padding_and_wrapping_addresses",
+    "page_rounding_and_unrepresentable_requests_use_the_memory_allocation_contract",
+}
+
+
+def output(*command, checkout=ROOT):
+    return subprocess.check_output(command, cwd=checkout, text=True)
 
 
 def source_inventory(revision):
@@ -124,7 +152,30 @@ def cli(directory):
     return probes
 
 
-def tests(features):
+def missing_tests(before, after, replaced, consolidated=frozenset()):
+    """List baseline tests without a counterpart of the same function name.
+
+    Extraction changes packages and module paths, so names are counted across
+    all binaries. A test duplicated at the baseline needs as many copies now.
+    """
+
+    def names(inventory):
+        return Counter(
+            case.removesuffix(": test").rpartition("::")[2]
+            for binary in inventory.values()
+            for case in binary["all"]
+        )
+
+    current = names(after)
+    for name, count in sorted((names(before) - current).items()):
+        if name in consolidated and current[name]:
+            continue
+        replacement = replaced.get(name)
+        if not replacement or not any(replacement in candidate for candidate in current):
+            yield name, count
+
+
+def tests(features, checkout=ROOT):
     command = [
         "cargo", "test", "--locked", "--no-run", "--message-format=json",
     ]
@@ -132,7 +183,7 @@ def tests(features):
         command.extend(["--no-default-features", "--features", features])
 
     inventory = {}
-    for line in output(*command).splitlines():
+    for line in output(*command, checkout=checkout).splitlines():
         artifact = json.loads(line)
         if artifact["reason"] != "compiler-artifact" or not artifact["profile"]["test"]:
             continue
@@ -141,7 +192,7 @@ def tests(features):
             continue
 
         target = artifact["target"]
-        package = Path(artifact["manifest_path"]).parent.relative_to(ROOT)
+        package = Path(artifact["manifest_path"]).parent.relative_to(checkout)
         key = f"{package.as_posix()}/{target['kind'][0]}/{target['name']}"
         if key in inventory:
             raise ValueError(f"Duplicate test binary {key}")
@@ -163,8 +214,20 @@ def main():
     commands.add_parser("cli").add_argument("directory", type=Path)
     for name in ("sources", "interfaces"):
         commands.add_parser(name).add_argument("revision", nargs="?", default=BASELINE)
-    commands.add_parser("tests").add_argument("--features")
+    listing = commands.add_parser("tests")
+    listing.add_argument("--features")
+    listing.add_argument("--checkout", type=Path, default=ROOT)
+    comparison = commands.add_parser("compare-tests")
+    comparison.add_argument("before", type=Path)
+    comparison.add_argument("after", type=Path)
     args = parser.parse_args()
+
+    if args.inventory == "compare-tests":
+        before, after = (json.loads(path.read_text()) for path in (args.before, args.after))
+        missing = list(missing_tests(before, after, REPLACED_TESTS, CONSOLIDATED_TESTS))
+        for name, count in missing:
+            print(f"{name}: {count} baseline test(s) without a counterpart", file=sys.stderr)
+        sys.exit(bool(missing))
 
     if args.inventory == "cli":
         result = cli(args.directory)
@@ -173,7 +236,7 @@ def main():
     elif args.inventory == "interfaces":
         result = interfaces(args.revision)
     elif args.inventory == "tests":
-        result = tests(args.features)
+        result = tests(args.features, args.checkout.resolve())
     else:
         result = targets()
     print(json.dumps(result, indent=2, sort_keys=True))

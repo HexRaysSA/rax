@@ -1,0 +1,283 @@
+# Structural debt accepted when the workspace migration introduced these checks.
+#
+# `check.py` measures committed sources and requires each entry to match exactly:
+# growth fails, and an entry must be lowered or removed once its source shrinks.
+# New files cannot be added to make a check pass; split or rename them instead.
+
+# Handwritten sources at or above 2,000 lines or 150,000 bytes: [path, lines, bytes]
+
+[[oversized]]
+owner = "rax-capi"
+reason = "Closed C ABI process cases share one native launcher and its fixtures."
+files = [["capi/src/tests/process/native_runtime.rs", 3709, 134079]]
+
+[[oversized]]
+owner = "rax-isa-arm"
+reason = "Moved unchanged with the AArch64 CPU. Split by operation class when next modified."
+files = [
+    ["crates/isa/arm/src/aarch64/cpu/simd/fp.rs", 2188, 97630],
+    ["crates/isa/arm/src/aarch64/cpu/sve/core.rs", 3007, 141099],
+]
+
+[[oversized]]
+owner = "rax-isa-x86_64"
+reason = "Moved unchanged with the x86-64 CPU. Split by instruction family when next modified."
+files = [
+    ["crates/isa/x86_64/src/execute/simd/avx512/mod.rs", 6165, 202244],
+    ["crates/isa/x86_64/src/execute/simd/sse.rs", 2465, 82112],
+]
+
+[[oversized]]
+owner = "rax-oracle"
+reason = "Moved unchanged with the static oracle. Split by guest when next modified."
+files = [["crates/oracle/src/lib.rs", 4674, 128790]]
+
+[[oversized]]
+owner = "rax-smir"
+reason = "One exhaustive operation enum with its metadata. Splitting it needs a new IR layout."
+files = [["crates/smir/src/ir/ops/kind.rs", 4391, 152507]]
+
+[[oversized]]
+owner = "rax-smir-x86_64"
+reason = "Moved unchanged with the x86-64 lowerer. Split by operation class when next modified."
+files = [
+    ["crates/smir/x86_64/src/admission/vector.rs", 6924, 238773],
+    ["crates/smir/x86_64/src/lower/control.rs", 2539, 107119],
+    ["crates/smir/x86_64/src/lower/memory.rs", 2440, 90718],
+    ["crates/smir/x86_64/src/lower/ops/comparisons.rs", 2406, 103474],
+    ["crates/smir/x86_64/src/lower/ops/memory.rs", 3399, 148259],
+    ["crates/smir/x86_64/src/lower/ops/x86_vec_direct.rs", 2847, 107272],
+    ["crates/smir/x86_64/src/lower/state.rs", 2229, 88563],
+]
+
+[[oversized]]
+owner = "rax-smir-x86_64"
+reason = "Lowering and admission tests moved unchanged with their implementation."
+files = [
+    ["crates/smir/x86_64/src/admission/tests/evex.rs", 3141, 111856],
+    ["crates/smir/x86_64/src/admission/tests/gate/memory.rs", 2834, 77960],
+    ["crates/smir/x86_64/src/admission/tests/gate/misc.rs", 3623, 110105],
+    ["crates/smir/x86_64/src/admission/tests/vector.rs", 3721, 108879],
+    ["crates/smir/x86_64/src/lower/tests/misc.rs", 5245, 155690],
+    ["crates/smir/x86_64/src/lower/tests/simd.rs", 4523, 144750],
+    ["crates/smir/x86_64/src/lower/tests/state/part2.rs", 2338, 78425],
+    ["crates/smir/x86_64/src/lower/tests/state/part3.rs", 2420, 78003],
+]
+
+[[oversized]]
+owner = "rax-vm"
+reason = "Runtime execution tests share one guest program fixture."
+files = [["crates/vm/src/runtime/execution_tests.rs", 2098, 75040]]
+
+[[oversized]]
+owner = "rax"
+reason = "Tests span lifting, optimization and execution, so they remain in the root package."
+files = [
+    ["src/smir/lift/x86_64/tests/evex/fp.rs", 4218, 136013],
+    ["src/smir/lift/x86_64/tests/scalar.rs", 3225, 95481],
+    ["src/smir/lift/x86_64/tests/sse.rs", 4910, 153943],
+    ["src/smir/lift/x86_64/tests/vex.rs", 3980, 130760],
+    ["src/smir/lower/aarch64/tests/apx.rs", 3943, 121941],
+    ["src/smir/lower/aarch64/tests/bit.rs", 5890, 177613],
+    ["src/smir/lower/aarch64/tests/fp.rs", 2406, 66730],
+    ["src/smir/lower/aarch64/tests/memory.rs", 2011, 62252],
+    ["src/smir/lower/aarch64/tests/misc.rs", 2465, 75637],
+    ["src/smir/lower/aarch64/tests/mod.rs", 5200, 153137],
+    ["src/smir/lower/aarch64/tests/shift.rs", 4153, 134850],
+    ["src/smir/lower/aarch64/tests/vector.rs", 2379, 72080],
+    ["src/smir/optimize/tests/scalar_merge.rs", 6755, 215104],
+]
+
+# Sources that place modules with #[path]: [path, count]
+
+[[path_overrides]]
+owner = "rax-capi"
+reason = "Host-specific process sources and tests predate the directory layout."
+files = [
+    ["capi/src/process/darwin.rs", 1],
+    ["capi/src/reg.rs", 1],
+    ["capi/src/tests.rs", 20],
+    ["capi/src/tests/process.rs", 3],
+    ["capi/src/tests/process/native_runtime.rs", 7],
+    ["capi/src/tests/user_mode.rs", 1],
+]
+
+[[path_overrides]]
+owner = "rax-smir"
+reason = "Hexagon transfer tests reuse the lowering test helpers."
+files = [["crates/smir/src/lower/cross/hexagon/tests/transfers.rs", 3]]
+
+[[path_overrides]]
+owner = "rax-smir-x86_64"
+reason = "Admission rules keep their previous module paths beside the lowerer."
+files = [
+    ["crates/smir/x86_64/src/admission/clobber.rs", 5],
+    ["crates/smir/x86_64/src/admission/vector_replay_features.rs", 9],
+]
+
+[[path_overrides]]
+owner = "rax-vm"
+reason = "RISC-V runtime tests share board programs between modules."
+files = [
+    ["crates/vm/src/machine/riscv/virt/tests.rs", 1],
+    ["crates/vm/src/runtime/riscv_clint_tests.rs", 2],
+    ["crates/vm/src/runtime/riscv_plic_tests.rs", 2],
+    ["crates/vm/src/runtime/riscv_startup_tests.rs", 1],
+    ["crates/vm/src/runtime/riscv_supervisor_irq_tests.rs", 2],
+    ["crates/vm/src/runtime/riscv_trap_tests.rs", 1],
+]
+
+[[path_overrides]]
+owner = "rax"
+reason = "Root integration tests reuse fixtures from another test module."
+files = [
+    ["src/isa/arm/aarch32/xscale/tests.rs", 1],
+    ["src/smir/lower/aarch64/tests/vector.rs", 1],
+    ["src/user/cpu/tests.rs", 2],
+]
+
+# Sources named `misc` or numbered as parts
+
+[[fragments]]
+owner = "rax-isa-x86_64"
+reason = "EVEX dispatch for opcodes without a shared instruction family."
+files = ["crates/isa/x86_64/src/decode/dispatch/evex/misc.rs"]
+
+[[fragments]]
+owner = "rax-smir"
+reason = "x86-64 lifter dispatch for opcodes without a shared instruction family."
+files = [
+    "crates/smir/src/lift/x86_64/dispatch/misc.rs",
+    "crates/smir/src/lift/x86_64/simd/evex/misc.rs",
+    "crates/smir/src/lift/x86_64/simd/sse/misc.rs",
+    "crates/smir/src/lift/x86_64/simd/vector/misc.rs",
+]
+
+[[fragments]]
+owner = "rax-smir-x86_64"
+reason = "Names predate the migration. Rename by behavior when next modified."
+files = [
+    "crates/smir/x86_64/src/admission/tests/gate/misc.rs",
+    "crates/smir/x86_64/src/lower/avx10/tests_part1.rs",
+    "crates/smir/x86_64/src/lower/avx10/tests_part2.rs",
+    "crates/smir/x86_64/src/lower/avx10/tests_part3.rs",
+    "crates/smir/x86_64/src/lower/misc.rs",
+    "crates/smir/x86_64/src/lower/ops/misc.rs",
+    "crates/smir/x86_64/src/lower/tests/misc.rs",
+    "crates/smir/x86_64/src/lower/tests/state/part1.rs",
+    "crates/smir/x86_64/src/lower/tests/state/part2.rs",
+    "crates/smir/x86_64/src/lower/tests/state/part3.rs",
+]
+
+[[fragments]]
+owner = "rax-user-darwin"
+reason = "BSD calls without a shared subsystem."
+files = ["crates/user/darwin/src/syscall/bsd/misc.rs"]
+
+[[fragments]]
+owner = "rax-user-linux"
+reason = "Tests for system calls without a shared subsystem."
+files = ["crates/user/linux/src/tests/misc.rs"]
+
+[[fragments]]
+owner = "rax"
+reason = "Name predates the migration. Rename by behavior when next modified."
+files = ["src/smir/lower/aarch64/tests/misc.rs"]
+
+# Rust sources no Cargo target compiles: files below `prefix`
+
+[[unreachable]]
+prefix = "crates/isa/arm/model/src/decoder/aarch32/vfp_memory.rs"
+files = 1
+owner = "rax-model-arm"
+reason = "Holds a stricter VFP pair-transfer check that no module declares. The active decoder reads some VLDR and VSTR encodings with negative offsets as undefined."
+
+[[unreachable]]
+prefix = "tests/suites/isa/arm/aarch32/vfp_memory.rs"
+files = 1
+owner = "rax-model-arm"
+reason = "Regression tests for the undeclared VFP decoder above."
+
+[[unreachable]]
+prefix = "tests/suites/isa/arm/a32/"
+files = 235
+owner = "rax-model-arm"
+reason = "Handwritten module graph without test functions. See tests/README.md."
+
+[[unreachable]]
+prefix = "tests/suites/isa/arm/a64/"
+files = 472
+owner = "rax-model-arm"
+reason = "Handwritten module graph with one active leaf. See tests/README.md."
+
+[[unreachable]]
+prefix = "tests/suites/isa/arm/legacy_aarch32_dormant/"
+files = 11
+owner = "rax-model-arm"
+reason = "Dormant AArch32 cases kept for review. See tests/README.md."
+
+[[unreachable]]
+prefix = "tests/suites/isa/arm/mod.rs"
+files = 1
+owner = "rax-model-arm"
+reason = "Root of the dormant handwritten module graph."
+
+[[unreachable]]
+prefix = "tests/generated/arm/"
+files = 52
+owner = "rax-model-arm"
+reason = "Dormant A32, T16, T32 and system register corpora. See tests/generated/manifest.toml."
+
+# Generated engine sources. Their headers must name the same generator.
+
+[[generated]]
+path = "crates/isa/arm/src/aarch64/cpu/fp_profile/allocation_encodings.rs"
+generator = "tools/vm/execution/a64_fpsimd_allocation.py"
+
+[[generated]]
+path = "crates/isa/arm/src/aarch64/cpu/fp_profile/fp16_encodings.rs"
+generator = "tools/vm/execution/a64_fp16_admission.py"
+
+[[generated]]
+path = "crates/isa/arm/src/aarch64/cpu/fp_profile/optional_encodings.rs"
+generator = "tools/vm/execution/a64_optional_fp_profile.py"
+
+[[generated]]
+path = "crates/isa/arm/src/aarch64/cpu/sve/profile_encodings.rs"
+generator = "tools/vm/execution/a64_sve_admission.py"
+
+[[generated]]
+path = "crates/isa/hexagon/model/src/generated/issue.rs"
+generator = "tools/generators/hexagon/gen_issue.py"
+
+[[generated]]
+path = "crates/isa/hexagon/model/src/generated/opcodes.rs"
+generator = "tools/generators/hexagon/gen_iset.py"
+
+[[generated]]
+path = "crates/user/darwin/src/abi/tables.rs"
+generator = "tools/user/darwin/gen_abi.py"
+
+[[generated]]
+path = "crates/user/darwin/src/mach/kr.rs"
+generator = "tools/user/darwin/gen_abi.py"
+
+[[generated]]
+path = "crates/user/darwin/src/mig/ids.rs"
+generator = "tools/user/darwin/gen_mig.py"
+
+[[generated]]
+path = "crates/user/darwin/src/syscall/bsd/sysctl/arm64.rs"
+generator = "tools/user/darwin/gen_sysctl.py"
+
+[[generated]]
+path = "crates/user/linux/src/abi/errno_table.rs"
+generator = "tools/user/linux/gen_syscalls.py"
+
+[[generated]]
+path = "crates/user/linux/src/abi/syscalls.rs"
+generator = "tools/user/linux/gen_syscalls.py"
+
+[[generated]]
+path = "crates/user/windows/src/dll/crt/startup/codepage/data.rs"
+generator = "tools/user/windows/generate_cp1252.rb"

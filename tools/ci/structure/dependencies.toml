@@ -1,0 +1,360 @@
+# Engine crates each workspace package may depend on directly.
+#
+# `check.py` compares this table with Cargo metadata in both directions, so a new
+# edge needs review here and a removed edge must leave the table. Third-party
+# dependencies are outside its scope. An `optional` edge must stay optional in the
+# manifest. `dev` lists test-only edges and cannot justify a production one.
+
+[rax]
+required = ["rax-core", "rax-host", "rax-observability"]
+optional = [
+    "rax-backend",
+    "rax-backend-emulator",
+    "rax-config",
+    "rax-contracts",
+    "rax-devices",
+    "rax-isa-arm",
+    "rax-isa-ebpf",
+    "rax-isa-hexagon",
+    "rax-isa-riscv",
+    "rax-isa-x86_64",
+    "rax-memory",
+    "rax-model-arm",
+    "rax-model-ebpf",
+    "rax-model-hexagon",
+    "rax-model-riscv",
+    "rax-model-x86_64",
+    "rax-oracle",
+    "rax-smir",
+    "rax-smir-interpreter",
+    "rax-smir-x86_64",
+    "rax-state",
+    "rax-user-core",
+    "rax-user-cpu",
+    "rax-user-darwin",
+    "rax-user-linux",
+    "rax-user-windows",
+    "rax-vm",
+]
+dev = [
+    "rax-backend",
+    "rax-backend-emulator",
+    "rax-checkpoint",
+    "rax-contracts",
+    "rax-devices",
+    "rax-devices-core",
+    "rax-host",
+    "rax-isa-arm",
+    "rax-memory",
+    "rax-smir",
+    "rax-user-core",
+]
+
+[rax-capi]
+required = ["rax", "rax-model-arm", "rax-model-riscv", "rax-state", "rax-user-core"]
+
+# Shared services
+
+[rax-core]
+
+[rax-host]
+
+[rax-state]
+
+[rax-memory]
+required = ["rax-core"]
+
+[rax-observability]
+required = ["rax-core", "rax-memory"]
+
+[rax-platform]
+required = ["rax-core"]
+
+[rax-config]
+required = ["rax-core", "rax-devices-core"]
+
+[rax-checkpoint]
+required = ["rax-core", "rax-devices-arm", "rax-memory", "rax-model-hexagon"]
+
+[rax-contracts]
+required = [
+    "rax-checkpoint",
+    "rax-config",
+    "rax-core",
+    "rax-devices-arm",
+    "rax-devices-core",
+    "rax-devices-pc",
+    "rax-memory",
+    "rax-model-arm",
+    "rax-model-riscv",
+    "rax-state",
+]
+optional = ["rax-model-x86_64"]
+
+# Devices
+
+[rax-devices-core]
+required = ["rax-core", "rax-memory"]
+
+[rax-devices-arm]
+required = ["rax-core", "rax-devices-core"]
+
+[rax-devices-hexagon]
+
+[rax-devices-pc]
+required = ["rax-core", "rax-devices-core"]
+
+[rax-devices]
+required = [
+    "rax-core",
+    "rax-devices-arm",
+    "rax-devices-core",
+    "rax-devices-hexagon",
+    "rax-devices-pc",
+    "rax-memory",
+]
+
+# Guest models
+
+[rax-model-arm]
+required = ["rax-core", "rax-memory", "rax-state"]
+
+[rax-model-ebpf]
+required = ["rax-state"]
+
+[rax-model-hexagon]
+required = ["rax-core", "rax-devices-hexagon", "rax-state"]
+
+[rax-model-riscv]
+required = ["rax-memory"]
+
+[rax-model-x86_64]
+required = ["rax-core", "rax-state"]
+
+# SMIR
+
+[rax-smir]
+required = [
+    "rax-core",
+    "rax-memory",
+    "rax-model-arm",
+    "rax-model-ebpf",
+    "rax-model-hexagon",
+    "rax-model-riscv",
+    "rax-model-x86_64",
+    "rax-state",
+]
+
+[rax-smir-interpreter]
+required = [
+    "rax-core",
+    "rax-devices-hexagon",
+    "rax-model-arm",
+    "rax-model-ebpf",
+    "rax-model-hexagon",
+    "rax-model-riscv",
+    "rax-model-x86_64",
+    "rax-smir",
+    "rax-state",
+]
+# Hexagon packets share the direct CPU's semantics when that guest is selected.
+optional = ["rax-isa-hexagon"]
+dev = ["rax-smir"]
+
+[rax-smir-x86_64]
+required = ["rax-model-x86_64", "rax-smir", "rax-smir-interpreter"]
+dev = ["rax-core", "rax-model-ebpf", "rax-smir"]
+
+[rax-oracle]
+required = [
+    "rax-core",
+    "rax-model-arm",
+    "rax-model-ebpf",
+    "rax-model-hexagon",
+    "rax-model-riscv",
+    "rax-smir",
+    "rax-smir-interpreter",
+]
+
+# Direct CPUs
+
+[rax-isa-arm]
+required = [
+    "rax-core",
+    "rax-devices-arm",
+    "rax-memory",
+    "rax-model-arm",
+    "rax-smir",
+    "rax-smir-interpreter",
+    "rax-state",
+]
+
+[rax-isa-ebpf]
+required = ["rax-memory", "rax-model-ebpf", "rax-state"]
+optional = ["rax-smir"]
+
+[rax-isa-hexagon]
+required = [
+    "rax-checkpoint",
+    "rax-contracts",
+    "rax-core",
+    "rax-devices-hexagon",
+    "rax-memory",
+    "rax-model-hexagon",
+    "rax-state",
+]
+optional = ["rax-smir"]
+
+[rax-isa-riscv]
+required = ["rax-core", "rax-model-riscv", "rax-state"]
+optional = ["rax-smir"]
+
+[rax-isa-x86_64]
+required = [
+    "rax-checkpoint",
+    "rax-config",
+    "rax-contracts",
+    "rax-core",
+    "rax-devices-core",
+    "rax-devices-pc",
+    "rax-host",
+    "rax-memory",
+    "rax-model-x86_64",
+    "rax-observability",
+    "rax-smir",
+    "rax-smir-interpreter",
+    "rax-state",
+]
+optional = ["rax-smir-x86_64"]
+dev = ["rax-checkpoint", "rax-host"]
+
+# Backends and the virtual machine
+
+[rax-backend-emulator]
+required = ["rax-contracts", "rax-core", "rax-state"]
+optional = [
+    "rax-checkpoint",
+    "rax-config",
+    "rax-devices",
+    "rax-isa-arm",
+    "rax-isa-ebpf",
+    "rax-isa-riscv",
+    "rax-memory",
+    "rax-model-arm",
+    "rax-smir",
+]
+dev = ["rax-contracts", "rax-devices", "rax-isa-arm"]
+
+[rax-backend]
+required = [
+    "rax-backend-emulator",
+    "rax-checkpoint",
+    "rax-config",
+    "rax-contracts",
+    "rax-core",
+    "rax-devices",
+    "rax-memory",
+    "rax-model-riscv",
+    "rax-state",
+]
+optional = [
+    "rax-devices-core",
+    "rax-devices-hexagon",
+    "rax-devices-pc",
+    "rax-isa-arm",
+    "rax-isa-hexagon",
+    "rax-isa-x86_64",
+    "rax-model-hexagon",
+    "rax-model-x86_64",
+    "rax-platform",
+    "rax-smir-interpreter",
+]
+dev = ["rax-devices-core"]
+
+[rax-vm]
+required = [
+    "rax-backend",
+    "rax-checkpoint",
+    "rax-config",
+    "rax-contracts",
+    "rax-core",
+    "rax-devices",
+    "rax-host",
+    "rax-memory",
+    "rax-model-arm",
+    "rax-model-x86_64",
+    "rax-observability",
+    "rax-platform",
+    "rax-smir",
+    "rax-state",
+]
+optional = ["rax-backend-emulator", "rax-isa-arm", "rax-isa-riscv", "rax-isa-x86_64"]
+dev = [
+    "rax-backend",
+    "rax-backend-emulator",
+    "rax-contracts",
+    "rax-devices",
+    "rax-devices-core",
+    "rax-host",
+    "rax-isa-arm",
+    "rax-isa-hexagon",
+    "rax-memory",
+]
+
+# Process personalities
+
+[rax-user-core]
+required = ["rax-core", "rax-memory"]
+
+[rax-user-cpu]
+required = ["rax-core", "rax-memory", "rax-observability", "rax-user-core"]
+optional = [
+    "rax-contracts",
+    "rax-isa-arm",
+    "rax-isa-riscv",
+    "rax-isa-x86_64",
+    "rax-model-arm",
+    "rax-smir",
+]
+
+[rax-user-darwin]
+required = [
+    "rax-core",
+    "rax-isa-arm",
+    "rax-isa-x86_64",
+    "rax-model-arm",
+    "rax-user-core",
+    "rax-user-cpu",
+]
+dev = ["rax-contracts", "rax-state", "rax-user-core"]
+
+[rax-user-linux]
+required = [
+    "rax-contracts",
+    "rax-core",
+    "rax-isa-arm",
+    "rax-isa-riscv",
+    "rax-isa-x86_64",
+    "rax-memory",
+    "rax-model-arm",
+    "rax-model-x86_64",
+    "rax-observability",
+    "rax-user-core",
+    "rax-user-cpu",
+]
+dev = ["rax-user-core"]
+
+[rax-user-windows]
+required = [
+    "rax-contracts",
+    "rax-core",
+    "rax-isa-x86_64",
+    "rax-memory",
+    "rax-model-arm",
+    "rax-model-x86_64",
+    "rax-smir-interpreter",
+    "rax-state",
+    "rax-user-core",
+    "rax-user-cpu",
+]
+dev = ["rax-isa-arm", "rax-user-core"]

@@ -2,7 +2,7 @@
 # tests/support/ebpf_rfc_oracle.rs (admission_candidates, le),
 # compared with the rax RFC 9669 decoder.
 # Kernel: Linux 7.0.14-orbstack-00380-ga7e0a2dc9535 aarch64 (OrbStack), BPF_PROG_TYPE_SYSCALL verifier
-# Generator: python3 tools/ebpf-conformance/run.py admission-le --export
+# Generator: python3 tools/verification/ebpf/conformance/run.py admission-le --export
 # `decoder` pins the digest of the rax verdicts the campaign compared;
 # `row` is one (rax verdict, kernel class, verifier message) class;
 # `disagree` lists each encoding where the two differ, with its reason.

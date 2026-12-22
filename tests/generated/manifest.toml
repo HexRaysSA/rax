@@ -79,7 +79,7 @@ reachability = "included by src/backend/emulator/cortex_m_oracle_tests.rs (libra
 
 [corpora.ebpf_bpf_conformance]
 output = "tests/generated/ebpf/bpf_conformance.txt"
-sha256 = "499ee96e47781f4abec4cdbe1266a6eced881487ef8273c7f607504c671938a1"
+sha256 = "eda0cedbe378e056a885409a83340f1c5155e1c8ab06b280cafbb5b0bac596ea"
 generator = "tools/verification/ebpf/conformance/conformance/export_corpus.cc linked with the suite's libbpf_conformance_core"
 generator_revision = "this file's commit"
 inputs = "docs/specifications/ebpf/bpf_conformance/bpf_conformance-698e3795.tar.gz (commit 698e379525f44cf422bc1dbd43efe8495a76ab87): tests/*.data and negative/unused-*.data"
@@ -88,7 +88,7 @@ reachability = "included by tests/suites/differential/ebpf/conformance_corpus.rs
 
 [corpora.ebpf_linux_kernel_le]
 output = "tests/generated/ebpf/linux_kernel_le.txt"
-sha256 = "69e431b515a496b531ffa5c5369270337b1ebe8fc2eddfe3a2b7f24cc696d909"
+sha256 = "a97e0ec2b0b989fc133772e3c878552241ee58724c96f21f1b158e37b00dd40f"
 generator = "tools/verification/ebpf/conformance (rax-ebpf-kernel-campaign export; kernel/harness.c)"
 generator_revision = "this file's commit"
 inputs = "tests/support/ebpf_rfc_oracle.rs scale 0; Linux 7.0.14-orbstack-00380-ga7e0a2dc9535 aarch64 arm64 BPF JIT via BPF_PROG_TEST_RUN"
@@ -97,7 +97,7 @@ reachability = "included by tests/suites/differential/ebpf/kernel_corpus.rs (ebp
 
 [corpora.ebpf_linux_kernel_be]
 output = "tests/generated/ebpf/linux_kernel_be.txt"
-sha256 = "c41f48c805bac2a6b4229d2ffe0d54b9a28d30ae7afd7900e3a952d945d58c59"
+sha256 = "81a370058697f3424255e41ee4eaf4d1bfc323dc3552b51b6497933b5a9c253f"
 generator = "tools/verification/ebpf/conformance (rax-ebpf-kernel-campaign export; kernel/harness.c as initramfs PID 1)"
 generator_revision = "this file's commit"
 inputs = "tests/support/ebpf_rfc_oracle.rs scale 0; Debian linux-image-6.12.107+deb13-s390x 6.12.107-1 (sha256 72f968758d4ffbb07ad0887d968beec650f961fdc9d3fabcf87a678626ddfd26) interpreter under QEMU 11.1.1 TCG"
@@ -106,7 +106,7 @@ reachability = "included by tests/suites/differential/ebpf/kernel_corpus.rs (ebp
 
 [corpora.ebpf_linux_kernel_admission_le]
 output = "tests/generated/ebpf/linux_kernel_admission_le.txt"
-sha256 = "809c4897ddc7d68d983fc861573e8fdf3f28908a746d883025dbd84f25fd7b0b"
+sha256 = "ff924eebe665c54fdd32a3fd87a06effa2e571ed4fa3ee77a3da1c396a2c97e1"
 generator = "tools/verification/ebpf/conformance (rax-ebpf-kernel-admission export; kernel/harness.c load-only mode)"
 generator_revision = "this file's commit"
 inputs = "tests/support/ebpf_rfc_oracle.rs admission_candidates (1,980,208 encodings); Linux 7.0.14-orbstack-00380-ga7e0a2dc9535 aarch64 BPF_PROG_TYPE_SYSCALL verifier"
@@ -115,7 +115,7 @@ reachability = "included by tests/suites/differential/ebpf/admission_corpus.rs (
 
 [corpora.ebpf_linux_kernel_admission_be]
 output = "tests/generated/ebpf/linux_kernel_admission_be.txt"
-sha256 = "749334f31576fe870e5684ee811565799e8b3f1c72998b13dcfd08b97abd4370"
+sha256 = "64a4ab770602dae2f78f76d90ba51ce30c3608b4c375772e03f042cc34a2d0c0"
 generator = "tools/verification/ebpf/conformance (rax-ebpf-kernel-admission export; kernel/harness.c load-only mode as initramfs PID 1)"
 generator_revision = "this file's commit"
 inputs = "tests/support/ebpf_rfc_oracle.rs admission_candidates (1,980,208 encodings); Debian linux-image-6.12.107+deb13-s390x 6.12.107-1 (sha256 72f968758d4ffbb07ad0887d968beec650f961fdc9d3fabcf87a678626ddfd26) BPF_PROG_TYPE_SYSCALL verifier under QEMU 11.1.1 TCG"
@@ -124,7 +124,7 @@ reachability = "included by tests/suites/differential/ebpf/admission_corpus.rs (
 
 [corpora.ebpf_anza_sbpf]
 output = "tests/generated/ebpf/anza_sbpf.txt"
-sha256 = "3e812301b475fe5f8be4c0f70b96967d50369e820e934fb6ba8d2a5652f3faad"
+sha256 = "88a39c340aef2e57677617c75f879edab5e3c9166e97e3d7f670c892ad46778a"
 generator = "tools/verification/ebpf/reference (corpus_streams_match_anza_and_the_checked_in_digests)"
 generator_revision = "this file's commit"
 inputs = "tests/support/ebpf_sbpf_oracle.rs corpus streams; Anza solana-sbpf 0.25.0 commit 3e1510b1eac344af15c99dcdb4c3b3e6dc2b3d7b interpreter (docs/specifications/ebpf/sbpf/upstream-3e1510b1.tar.gz)"

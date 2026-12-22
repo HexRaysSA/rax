@@ -736,7 +736,10 @@ For hand-maintained source:
 
 Run `python3 -B tools/ci/structure/check.py HEAD^` on committed changes.
 The [structural checks](docs/development/repository-migration.md#structural-checks)
-compare source debt per file and verify workspace boundaries.
+compare source debt per file and verify workspace boundaries. Update
+`tools/ci/structure/debt.toml` when a registered source changes size, and
+`tools/ci/structure/dependencies.toml` when an engine crate gains or loses an
+internal dependency. Do not register new debt to make the check pass.
 
 A mechanical split must preserve behavior and method coverage. Check for
 `include!`, `include_str!`, path attributes, tests that scan source text,

@@ -139,7 +139,7 @@ fn export(options: &Options, programs: &[Program]) -> Result<(), String> {
         "# Linux kernel BPF_PROG_TEST_RUN results for the RFC 9669 campaign of\n\
          # tests/support/ebpf_rfc_oracle.rs (scale {}, {endian}).\n\
          # Kernel: {kernel}\n\
-         # Generator: python3 tools/ebpf-conformance/run.py kernel-{endian} --export\n\
+         # Generator: python3 tools/verification/ebpf/conformance/run.py kernel-{endian} --export\n\
          # Columns: program form cases retval digest(retval, context)\n",
         options.scale
     );

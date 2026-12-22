@@ -242,7 +242,7 @@ fn main() -> ExitCode {
              # tests/support/ebpf_rfc_oracle.rs (admission_candidates, {endian_name}),\n\
              # compared with the rax RFC 9669 decoder.\n\
              # Kernel: {kernel}\n\
-             # Generator: python3 tools/ebpf-conformance/run.py admission-{endian_name} --export\n\
+             # Generator: python3 tools/verification/ebpf/conformance/run.py admission-{endian_name} --export\n\
              # `decoder` pins the digest of the rax verdicts the campaign compared;\n\
              # `row` is one (rax verdict, kernel class, verifier message) class;\n\
              # `disagree` lists each encoding where the two differ, with its reason.\n\

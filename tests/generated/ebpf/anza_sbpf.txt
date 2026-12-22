@@ -1,6 +1,6 @@
 # Pinned Anza solana-sbpf 0.25.0 (commit 3e1510b1eac344af15c99dcdb4c3b3e6dc2b3d7b)
 # interpreter outcomes for the corpus streams of tests/support/ebpf_sbpf_oracle.rs.
-# Generator: RAX_SBPF_CORPUS_OUT=1 python3 tools/ebpf-reference/run.py
+# Generator: RAX_SBPF_CORPUS_OUT=1 python3 tools/verification/ebpf/reference/run.py
 # Columns: version campaign programs executions digest
 V0 boundary 2044 14140 0cb2a23c5717d5f9fd0829e5498831a0
 V0 metered-syscall 120 960 bac0ea917865de850b165b065b6ba07d
