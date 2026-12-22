@@ -288,8 +288,14 @@ fn rsp_reconnect_discards_prior_events_and_restores_selected_step_control() {
 fn rsp_default_action_before_a_specific_action_takes_precedence() {
     let mut vm = Running::new(2);
     let ap = BSP + 256;
-    assert_eq!(vm.packet(&format!("M{ap:x},8:48ffc048ffc0ebf8")), "OK");
-    assert_eq!(vm.packet(&format!("Z0,{:x},1", ap + 6)), "OK");
+    // INC RAX; MOV BYTE [0x7000], 1; JMP back.
+    let bsp_code = format!("M{BSP:x},d:48ffc0c604250070000001ebf3");
+    assert_eq!(vm.packet(&bsp_code), "OK");
+    // The CPUs run on separate host threads, so the AP waits for the BSP's
+    // first increment: CMP BYTE [0x7000], 0; JE back; INC RAX; INC RAX; JMP.
+    let ap_code = format!("M{ap:x},12:803c25007000000074f648ffc048ffc0ebf8");
+    assert_eq!(vm.packet(&ap_code), "OK");
+    assert_eq!(vm.packet(&format!("Z0,{:x},1", ap + 16)), "OK");
     assert_eq!(vm.packet("vCont;c;s:2"), "T05thread:2;core:1;");
     assert_eq!(
         vm.rax(2),
