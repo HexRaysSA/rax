@@ -280,7 +280,7 @@ General logging is also controlled with `RUST_LOG`:
 
 ```sh
 RUST_LOG=debug ./target/release/rax ...
-RUST_LOG=rax::debug::gdb=trace ./target/release/rax ... --gdb 1234
+RUST_LOG=rax_vm::debug::gdb=trace ./target/release/rax ... --gdb 1234
 ```
 
 ## Snapshots and restore

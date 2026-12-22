@@ -12,8 +12,8 @@ Controls the `tracing_subscriber` filter used by the command-line binary.
 
 ```sh
 RUST_LOG=debug ./target/release/rax ...
-RUST_LOG=rax::vm=trace ./target/release/rax ...
-RUST_LOG=rax::debug::gdb=trace ./target/release/rax ... --gdb 1234
+RUST_LOG=rax_vm=trace ./target/release/rax ...
+RUST_LOG=rax_vm::debug::gdb=trace ./target/release/rax ... --gdb 1234
 ```
 
 Without a valid environment filter, the CLI uses an `info` default. `--gdb-trace` adds the debugger module’s trace directive to the effective filter.

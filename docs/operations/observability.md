@@ -188,7 +188,7 @@ Useful practices:
 ### Packet logging
 
 ```sh
-RUST_LOG=rax::debug::gdb=trace \
+RUST_LOG=rax_vm::debug::gdb=trace \
 ./target/release/rax ... --gdb 1234 --gdb-trace
 ```
 
@@ -229,8 +229,12 @@ Do not compare interpreter mnemonic counts with hardware backend wall time as th
 ```sh
 RUST_LOG=info ./target/release/rax ...
 RUST_LOG=debug ./target/release/rax ...
-RUST_LOG=rax::debug::gdb=trace ./target/release/rax ... --gdb 1234
+RUST_LOG=rax_vm::debug::gdb=trace ./target/release/rax ... --gdb 1234
 ```
+
+A module filter names the crate that defines the module, such as `rax_vm` or
+`rax_devices`, not its `rax::` import path. `RUST_LOG=rax=debug` covers every
+engine crate, because filters match target prefixes.
 
 Prefer module-specific filters for noisy subsystems. A bug report should include the filter used because debug logging can materially change timing.
 
