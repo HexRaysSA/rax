@@ -540,6 +540,35 @@ mod tests {
     use super::*;
     use std::io::{Read, Seek};
     use std::net::Shutdown;
+    use std::time::{Duration, Instant};
+
+    /// Children forked by parallel tests hold descriptor copies until they exec.
+    const INHERITED_COPIES_CLOSE: Duration = Duration::from_secs(10);
+
+    /// Wait for end of file, which a leaked descriptor would prevent.
+    fn assert_closed(peer: &mut UnixStream) {
+        peer.set_read_timeout(Some(INHERITED_COPIES_CLOSE)).unwrap();
+        assert_eq!(
+            peer.read(&mut [0])
+                .expect("a transferred descriptor leaked"),
+            0
+        );
+    }
+
+    /// Collect frames until the sender closes or the connection fails.
+    fn receive_until_closed(link: &mut Link) -> io::Result<Vec<Frame>> {
+        let deadline = Instant::now() + INHERITED_COPIES_CLOSE;
+        let mut received = Vec::new();
+        loop {
+            let (frames, closed) = link.receive_frames()?;
+            received.extend(frames);
+            if closed {
+                return Ok(received);
+            }
+            assert!(Instant::now() < deadline, "the sender remains open");
+            std::thread::sleep(Duration::from_millis(1));
+        }
+    }
 
     #[test]
     fn connection_identities_are_never_reused_and_exhaustion_does_not_wrap() {
@@ -665,11 +694,10 @@ mod tests {
         intermediate.flush().unwrap();
         assert!(!intermediate.wants_write());
         drop(intermediate);
-        let (mut frames, closed) = ancestor.receive_frames().unwrap();
+        let mut frames = receive_until_closed(&mut ancestor).unwrap();
         // Socket sender ownership survives through native receipt; the
         // intermediate carrier itself has already closed.
         drop(offered);
-        assert!(closed);
         assert_eq!(frames.len(), 1);
         assert_eq!(frames[0].payload, b"descendant");
         let fd = frames[0].fd.take().unwrap();
@@ -756,12 +784,11 @@ mod tests {
         assert_eq!(send_descriptor(&a.stream, &[0], &fd).unwrap(), 1);
         drop(a);
         assert_eq!(
-            b.receive_frames().unwrap_err().kind(),
+            receive_until_closed(&mut b).unwrap_err().kind(),
             io::ErrorKind::UnexpectedEof
         );
         drop(fd);
-        peer.set_nonblocking(true).unwrap();
-        assert_eq!(peer.read(&mut [0]).unwrap(), 0);
+        assert_closed(&mut peer);
     }
 
     #[test]
@@ -798,12 +825,7 @@ mod tests {
             io::ErrorKind::InvalidData
         );
         drop(fd);
-        peer.set_nonblocking(true).unwrap();
-        assert_eq!(
-            peer.read(&mut [0]).unwrap(),
-            0,
-            "received descriptors leaked"
-        );
+        assert_closed(&mut peer);
     }
 
     #[test]
@@ -820,8 +842,7 @@ mod tests {
         );
         drop(fd);
         drop(a);
-        peer.set_nonblocking(true).unwrap();
-        assert_eq!(peer.read(&mut [0]).unwrap(), 0);
+        assert_closed(&mut peer);
     }
 
     #[test]
