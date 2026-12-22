@@ -225,10 +225,11 @@ The `guests/microkernel/` package is independent of the root Cargo workspace and
 
 ### `RAX_BIN`
 
-Selects the `rax` executable used by the microkernel runner:
+Selects the `rax` executable used by the microkernel runner. A relative path
+starts at the repository root:
 
 ```sh
-RAX_BIN=../target/release/rax make -C microkernel run
+RAX_BIN=target/release/rax make -C guests/microkernel run
 ```
 
 ### `FORCE_BUILD`
@@ -236,7 +237,7 @@ RAX_BIN=../target/release/rax make -C microkernel run
 Forces rebuild behavior in the microkernel scripts where supported:
 
 ```sh
-FORCE_BUILD=1 make -C microkernel run
+FORCE_BUILD=1 make -C guests/microkernel run
 ```
 
 ### `MEM`
@@ -244,7 +245,7 @@ FORCE_BUILD=1 make -C microkernel run
 Controls the memory argument used by the microkernel runner:
 
 ```sh
-MEM=256M make -C microkernel run
+MEM=256M make -C guests/microkernel run
 ```
 
 This name is specific to the microkernel tooling; it is not the root VM CLI’s environment interface.
@@ -254,7 +255,7 @@ This name is specific to the microkernel tooling; it is not the root VM CLI’s 
 Selects the object-copy tool when constructing flat or architecture-specific artifacts:
 
 ```sh
-OBJCOPY=llvm-objcopy make -C microkernel
+OBJCOPY=llvm-objcopy make -C guests/microkernel
 ```
 
 ### `SDE_PATH`
@@ -262,7 +263,7 @@ OBJCOPY=llvm-objcopy make -C microkernel
 Selects the directory containing `sde64` for the hosted x86 comparison:
 
 ```sh
-SDE_PATH=/opt/sde make -C microkernel test-sde
+SDE_PATH=/opt/sde make -C guests/microkernel test-sde
 ```
 
 The microkernel Makefile invokes `$SDE_PATH/sde64`; alternatively, put `sde64` on `PATH`. Intel SDE is external and is not downloaded by the root build.

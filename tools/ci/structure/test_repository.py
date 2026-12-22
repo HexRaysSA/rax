@@ -34,7 +34,7 @@ class DependencyTests(unittest.TestCase):
         packages = [package("rax-isa-arm", "rax-isa-riscv"), package("rax-isa-riscv")]
         self.assertEqual(
             list(isolation_errors(packages)),
-            ["rax-isa-arm: reaches rax-isa-riscv without a feature"],
+            ["rax-isa-arm: reaches rax-isa-riscv"],
         )
 
     def test_smir_cannot_reach_a_cpu_through_a_model(self):
@@ -44,7 +44,7 @@ class DependencyTests(unittest.TestCase):
             package("rax-isa-arm"),
         ]
         self.assertIn(
-            "rax-smir: reaches rax-isa-arm without a feature",
+            "rax-smir: reaches rax-isa-arm",
             list(isolation_errors(packages)),
         )
 
@@ -52,16 +52,20 @@ class DependencyTests(unittest.TestCase):
         packages = [package("rax-user-darwin", "rax-user-linux"), package("rax-user-linux")]
         self.assertEqual(
             list(isolation_errors(packages)),
-            ["rax-user-darwin: reaches rax-user-linux without a feature"],
+            ["rax-user-darwin: reaches rax-user-linux"],
         )
 
-    def test_optional_and_dev_edges_are_left_to_the_feature_check(self):
+    def test_optional_edges_are_followed_and_dev_edges_are_not(self):
         packages = [
-            package("rax-smir", optional=["rax-isa-arm"], dev=["rax-isa-riscv"]),
-            package("rax-isa-arm"),
+            package("rax-isa-arm", optional=["rax-smir"]),
             package("rax-isa-riscv"),
+            package("rax-smir", optional=["rax-isa-hexagon"], dev=["rax-isa-riscv"]),
+            package("rax-isa-hexagon"),
         ]
-        self.assertEqual(list(isolation_errors(packages)), [])
+        self.assertEqual(
+            list(isolation_errors(packages)),
+            ["rax-isa-arm: reaches rax-isa-hexagon", "rax-smir: reaches rax-isa-hexagon"],
+        )
 
     def test_table_matches_every_kind_of_edge(self):
         packages = [package("rax-a", "rax-b", dev=["rax-c"]), package("rax-b"), package("rax-c")]

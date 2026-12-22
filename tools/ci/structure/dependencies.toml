@@ -157,8 +157,6 @@ required = [
     "rax-smir",
     "rax-state",
 ]
-# Hexagon packets share the direct CPU's semantics when that guest is selected.
-optional = ["rax-isa-hexagon"]
 dev = ["rax-smir"]
 
 [rax-smir-x86_64]

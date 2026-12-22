@@ -2,7 +2,7 @@
 //! faults until rollback, and overlapping matches until retirement.
 use super::*;
 use rax_core::error::MemoryAccessKind;
-use rax_model_hexagon::HexagonHardware;
+use rax_model_hexagon::{HexagonCore, HexagonHardware};
 use std::cell::Cell;
 
 #[derive(Default)]
@@ -311,11 +311,10 @@ impl PacketMemory<'_> {
     }
 }
 
-#[cfg(feature = "guest-hexagon")]
 impl SmirInterpreter {
     pub(super) fn execute_core_thread(
         &self,
-        core: &rax_isa_hexagon::HexagonCore,
+        core: &HexagonCore,
         context: &mut SmirContext,
         memory: &mut dyn SmirMemory,
         block: &SmirBlock,

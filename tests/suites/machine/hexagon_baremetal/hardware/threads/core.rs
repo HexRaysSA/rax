@@ -86,7 +86,7 @@ fn smir_keeps_the_reset_frontier_and_private_state_through_peer_wakeup() {
                 unreachable!()
             };
             h.hardware = Some(core.hardware(id as u32).unwrap());
-            h.core = Some(core.clone());
+            h.core = Some(core.clone().into());
         }
         let mut mem = FlatMemory::new(0x4000);
         let mut interpreter = SmirInterpreter::new();
@@ -342,7 +342,7 @@ fn queued_miss_latches_the_fault_before_a_peer_can_fill_the_page() {
                 unreachable!()
             };
             h.hardware = Some(shared.hardware(id as u32).unwrap());
-            h.core = Some(shared.clone());
+            h.core = Some(shared.clone().into());
         }
         let mut mem = FlatMemory::new(0x4000);
         mem.load(0x2000, &0xdead_beefu32.to_le_bytes());

@@ -46,11 +46,14 @@ cargo build -p rax --no-default-features --features user-linux --bin rax-user
 Integration tests and examples declare the selectors they need in
 `required-features`, so `--all-targets` works with any selection.
 
-Each guest selector also reaches `rax-vm`, `rax-backend`, `rax-smir`,
-`rax-oracle` and the guest's model crate. It compiles the instruction decoder, the lifter, the lowerers for
-other hosts, native admission, boards and boot loaders. SMIR keeps the operand types of all five
-guests, so a saved or handwritten operation has the same Rust type in every
-build. Both crates accept the selectors directly.
+Each guest selector also reaches `rax-smir`, `rax-oracle` and the guest's model
+crate. It compiles the instruction decoder, the lifter, the lowerers for other
+hosts and native admission. The x86-64, Arm, RISC-V and Hexagon selectors
+reach `rax-vm` and `rax-backend` too, for the boards and boot loaders.
+`guest-ebpf` has no board, so it selects only the software adapter in
+`rax-backend-emulator`. SMIR keeps the operand types of all five guests, so a
+saved or handwritten operation has the same Rust type in every build.
+`rax-smir` and `rax-oracle` accept all five selectors directly.
 
 ```sh
 cargo check -p rax-oracle --no-default-features --features guest-riscv

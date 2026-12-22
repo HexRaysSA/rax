@@ -93,7 +93,7 @@ the 1,666 integer and 396 memory entries used by `arm_diff32`.
 | `X86_64Config` in `src/isa/x86_64/cpu/checkpoint/mod.rs` | `crates/state/src/x86_64.rs` |
 | `src/backend/checkpoint.rs` | `crates/contracts/src/boundary.rs` |
 | `src/vm/vcpu/{exit,checkpoint_io,debugger,debug_memory,power}.rs` | `crates/contracts/src/` under the same filenames |
-| Scheduling and memory types in `src/vm/vcpu/mod.rs` | `crates/contracts/src/{scheduling,memory}.rs` |
+| Scheduling and memory types in `src/vm/vcpu/mod.rs` | `crates/core/src/scheduling.rs` and `crates/memory/src/access.rs`, both re-exported by `rax_contracts` |
 | Retirement loop in `src/vm/vcpu/budget.rs` | `crates/contracts/src/retirement.rs`. The adapter and error tests live under `crates/contracts/src/budget/`. |
 | Backend payload and producer identifiers in `src/vm/snapshot/backend_context.rs` | `crates/contracts/src/backend_context.rs`. The ordered table and framing checks live in `crates/contracts/src/backend_context/table.rs`. |
 | `EmulatorState`, `FpuSnapshot` and `LazyFlagsSnapshot` in `src/vm/snapshot.rs` | `crates/state/src/x86_64/emulator.rs` with the reset constants formerly in `crates/isa/x86_64/model/src/system/msr.rs` |
@@ -192,7 +192,7 @@ remain available. The following source paths were relative to `src/isa/ebpf/`.
 
 | Original | Current |
 |---|---|
-| `decode.rs`, `validation.rs` | `crates/isa/ebpf/model/src/decode/{mod,validation}.rs` |
+| `decode.rs`, `validation.rs` | `crates/isa/ebpf/model/src/decode/{mod,validation}.rs`, with `EbpfDialect` and `SbpfVersion` in `dialect.rs` |
 | `disasm.rs`, `platform.rs`, `verifier.rs`, `calls.rs` | Same filenames in `crates/isa/ebpf/model/src/` |
 | Config, traps and call frames from `cpu.rs`, faults from `memory.rs` | `crates/isa/ebpf/model/src/{config,fault,calls}.rs` |
 | Direct CPU in `cpu.rs` and arithmetic in `arith.rs` | `crates/isa/ebpf/src/{cpu,arith}.rs` |
@@ -274,7 +274,7 @@ The bounded checkpoint decoders moved from
 |---|---|
 | `mod.rs` ISA and register definitions | Model `lib.rs` |
 | `cpu.rs` configuration, privileges, traps and exit reasons | Model `config.rs` and `privilege.rs` |
-| `decode.rs` and `decode/` | Model `decode/` with instruction types in `instruction.rs` and unit tests in `tests.rs` |
+| `decode.rs` and `decode/` | Model `decode/` with instruction types in `instruction.rs` and unit tests in `word/tests.rs` |
 | `float.rs`, `memory.rs` and children | Model `float/` and `memory/`, with scalar FP evaluation in `float/scalar.rs` |
 | `compressed.rs`, `crypto.rs`, `csr.rs`, `disasm.rs` | Same filenames in the model |
 | `cpu/vector.rs` and `cpu/vector_*.rs` | Model `vector/` by operation family. Hart integration stays in `cpu/vector.rs` and tests in `cpu/vector_tests/`. |
@@ -507,7 +507,7 @@ for both tiers. Use the filter `cpu::jit::` for native execution alone.
 
 | Previous location | Current location |
 |---|---|
-| `src/smir/ir/mod.rs` | `crates/smir/src/ir/{function,block,tests}.rs`. Execution state and compatibility exports stay in the root. |
+| `src/smir/ir/mod.rs` | `crates/smir/src/ir/{function,block,tests}.rs`. The execution context is in `crates/smir/interpreter/src/context/`. Compatibility exports stay in the root. |
 | `src/smir/ir/{arm_instruction,x86_retirement}.rs` | `crates/smir/src/ir/`. Tests that use native lowerers remain in `src/smir/ir/x86_retirement_tests.rs`. |
 | `src/smir/ir/x86_native_replay{.rs,/}` | `crates/smir/src/ir/x86_native_replay/`, with `classifiers/` divided into `evex/`, `vex/`, `legacy/` and `multi_encoding/`. Tests that exercise lifters remain under `src/smir/ir/x86_native_replay_tests/`, grouped in `evex/`, `vex/`, `legacy/` and `multi_encoding/`. |
 | `src/smir/ir/{call,flags,trap,types}.rs` | `crates/smir/src/ir/` |
@@ -539,8 +539,13 @@ The old `misc.rs` and numbered test files under `interpret/tests/` are now
 grouped by operation within the existing scalar, SIMD, EVEX and x87 suites.
 Run `cargo test -p rax-smir-interpreter` for the portable tests and
 `cargo test -p rax --lib smir::interpret::` for CPU and native comparisons.
-The structural check allows only an optional Hexagon CPU dependency in the
-interpreter. The public imports under `rax::smir::interpret` are unchanged.
+The public imports under `rax::smir::interpret` are unchanged.
+
+The interpreter does not link any CPU crate. One public field changed its type
+to allow that. `HexagonRegState::core` holds `rax_model_hexagon::HexagonCore`,
+the processor state that both execution paths share. The handle that creates
+CPUs, `rax::isa::hexagon::HexagonCore`, converts into it. Replace
+`thread.core = Some(core)` with `thread.core = Some(core.into())`.
 
 ## SMIR optimizer
 

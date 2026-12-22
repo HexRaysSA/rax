@@ -536,7 +536,8 @@ fn hexagon_execution_uses_the_shared_packet_and_processor_types() {
         panic!("Hexagon context must expose a Hexagon register file");
     };
 
-    thread.core = Some(core);
+    // The SMIR context holds the shared model, so SMIR does not link the CPU.
+    thread.core = Some(core.into());
     assert_eq!(thread.core.as_ref().unwrap().thread_count(), 2);
 }
 

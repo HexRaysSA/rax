@@ -82,7 +82,7 @@ pairs architectural state with its emulator projection. The VM orders the
 records and checks them against the base snapshot.
 
 CPU backends can resolve [immutable resources](../../crates/checkpoint/src/resources/mod.rs)
-without a compression library. The root package enables `rax-checkpoint/compression`
+without a compression library. `rax-vm` enables `rax-checkpoint/compression`
 for Zstandard framing and bounded decompression. Run
 `cargo test -p rax-checkpoint --features compression` to include wire-format tests.
 
@@ -147,8 +147,8 @@ kept outside either backend. For checkpoint restore, the VM lends KVM its saved
 records and the public state they must match, so the backend never sees a
 complete snapshot. The [HVF module](../../crates/backend/src/hvf/mod.rs) keeps
 checkpoint records, power state and I/O planning available on every host. The
-`hvf` feature adds the `native` modules on macOS. The root still creates
-backends from `VmConfig`.
+`hvf` feature adds the `native` modules on macOS. `rax-vm` creates the backend
+that `VmConfig` selects.
 
 [`rax-backend-emulator`](../../crates/backend/emulator/src/lib.rs) adapts
 software CPUs to `VCpu`. Its `guest-arm` feature includes the Cortex-M,
@@ -158,8 +158,8 @@ instructions on x86-64 hosts. The [board runtimes](../../crates/backend/emulator
 combine that execution core with ARM926, S3C64xx or S5L8900 devices. The
 ARM926 runtime also accepts devices from an external `PlatformFactory`. Image
 loaders and board selection stay with the machine. The AArch64 adapter owns PSCI, cluster
-state and timer validation. Its root wrapper supplies CPU records, clock and
-cluster state from the VM snapshot. Root tests enable `test-instrumentation`
+state and timer validation. `rax-vm` supplies the CPU records, clock and
+cluster state from its snapshot. Root tests enable `test-instrumentation`
 for legacy checkpoint fixtures and native execution counts.
 The `guest-ebpf` feature includes the eBPF and
 SBPF adapter. The `guest-riscv` feature includes the [RISC-V adapter](../../crates/backend/emulator/src/riscv/),
@@ -206,8 +206,8 @@ The [Hexagon CPU](../../crates/isa/hexagon/src/cpu/) and
 [direct instruction handlers](../../crates/isa/hexagon/src/semantics/) live
 in `rax-isa-hexagon`. The CPU implements `rax_contracts::VCpu` and uses
 `rax-checkpoint` for packet restoration. Only `smir-jit` enables its SMIR
-dependency. The interpreter shares the same `HexagonCore` handle for
-multi-threaded issue.
+dependency. Both execution paths issue packets for multiple threads on the
+model's shared processor.
 
 The [RISC-V model](../../crates/isa/riscv/model/src/lib.rs) exposes the
 instruction set, privilege levels, traps and arithmetic to the CPU and SMIR.
@@ -247,14 +247,15 @@ the execution context and dispatches register accesses by guest architecture.
 The [interpreter](../../crates/smir/interpreter/src/interpret/) executes
 operations and exposes arithmetic helpers used by direct CPUs and native
 runtime code. Tests requiring a full CPU or native lowerer stay in
-`src/smir/interpret/tests/`. The root enables its `guest-hexagon` feature to attach a shared Monitor
-core to a thread. Without that feature the context builds against guest
-models, shared state, core services, Hexagon timers and `rax-smir`.
+`src/smir/interpret/tests/`. The context builds against guest
+models, shared state, core services, Hexagon timers and `rax-smir`. A Hexagon
+thread can join a shared Monitor core from the Hexagon model. The CPU's
+`HexagonCore` handle converts into that type.
 Encoded Hexagon packets need `guest-hexagon` and RISC-V vector instructions
 need `guest-riscv`, since both decode the original instruction words. Without
 the feature those operations exit as unsupported.
-CI limits direct CPU dependencies in the interpreter to this optional
-Hexagon binding. The IR and lowerers remain independent of CPU crates.
+CI rejects every CPU crate below the interpreter, the IR and the lowerers,
+including optional dependencies.
 
 The [APX and TBM guards](../../crates/smir/src/ir/ops/x86_feature_guards.rs)
 check the SMIR operation and reject encoding hints. Both host emitters and
@@ -287,7 +288,7 @@ which enables `rax-smir/test-instrumentation` as a development dependency
 to exercise specific host feature combinations.
 
 The [Arm guest lowerers](../../crates/smir/src/lower/cross/arm/) share
-the x86-64 emitter and native callback conventions with the root backend.
+the x86-64 emitter and native callback conventions with `rax-smir-x86_64`.
 The AArch64 helper descriptors live under `abi/aarch64/x86_64.rs`.
 
 Both [RISC-V lowerers](../../crates/smir/src/lower/cross/riscv/) are available

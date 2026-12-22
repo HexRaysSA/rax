@@ -116,15 +116,13 @@ def workspace_errors(metadata):
                 if target != "rax-user-core":
                     yield f"{name}: invalid process dependency on {target}"
 
-            if name == "rax-smir-interpreter" and target.startswith("rax-isa-"):
-                if target != "rax-isa-hexagon" or not dependency.get("optional"):
-                    yield f"{name}: only the optional Hexagon core may link a direct CPU"
+            if name.startswith("rax-isa-") and target.startswith("rax-isa-"):
+                yield f"{name}: CPU crates cannot depend on {target}"
 
             if name == "rax-platform" and target.startswith("rax-") and target != "rax-core":
                 yield f"{name}: firmware descriptions cannot depend on {target}"
 
-            stateless = {"rax-oracle", "rax-smir", "rax-smir-x86_64"}
-            if name in stateless or name.startswith("rax-model-"):
+            if name == "rax-oracle" or name.startswith(("rax-model-", "rax-smir")):
                 if target.startswith("rax-isa-"):
                     yield f"{name}: depend on the guest model instead of {target}"
 
@@ -158,15 +156,16 @@ def dependency_errors(allowed, packages):
 
 
 def isolation_errors(packages):
-    """Follow unconditional edges from CPUs, SMIR and process personalities.
+    """Follow required and optional edges from CPUs, SMIR and process personalities.
 
-    `selection.py` resolves features and covers the optional edges.
+    Development edges are not transitive. `workspace_errors` rejects a direct one
+    between CPUs, and the dependency table lists every other.
     """
     graph = {
         package["name"]: [
             dependency["name"]
             for dependency in package["dependencies"]
-            if dependency.get("kind") is None and not dependency.get("optional")
+            if dependency.get("kind") is None
         ]
         for package in packages
     }
@@ -188,7 +187,7 @@ def isolation_errors(packages):
                     reached.add(target)
                     pending.append(target)
         for target in sorted(reached & (forbidden - {root})):
-            yield f"{root}: reaches {target} without a feature"
+            yield f"{root}: reaches {target}"
 
 
 def measurements(debt):
