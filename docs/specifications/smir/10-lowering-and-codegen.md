@@ -61,6 +61,8 @@ The AArch64 backend emits native AArch64 instruction words. Runtime support exis
 
 `Aarch64X86_64Lowerer` lowers AArch64-lifted scalar SMIR to x86-64 SysV leaf functions. The host function receives `RDI = *mut Aarch64GuestRegs`. Guest architectural state is loaded from and stored to that struct. Virtual registers are stack slots. This is the implemented direct cross-target lowerer.
 
+Guest V registers stay in 16-byte state slots. An inline vector load reads guest memory in pieces of at most 8 bytes, then writes each slot with one 16-byte store, so that a following 16-byte read of the slot can forward from it. An inline vector store copies the slot through general-purpose registers in the same pieces.
+
 ## 10. AVX10 lowering component
 
 `Avx10Lowerer` emits EVEX-encoded x86 instructions for AVX10 operation variants. It is a specialized component rather than an entire function ABI. It is selected by host backends that can legally emit AVX10 code.
@@ -68,6 +70,8 @@ The AArch64 backend emits native AArch64 instruction words. Runtime support exis
 ## 11. Memory helper mode
 
 A lowerer may operate in memory-helper mode. In that mode, `Load` and `Store` become calls through runtime helper function pointers rather than direct host memory operations. Helper failure must bail to a precise native exit.
+
+Both lowerers for AArch64 guests extend this mode with `set_fast_tlb(true)`. Scalar and vector loads and stores, and register pairs, then probe the inline TLB of `Aarch64GuestRegs` and call the helper only on a miss. The helper calls are emitted out of line, after the function's blocks. Pairs need `set_atomic_pair_helpers(true)` for the inline form, and a V-register pair is rejected without it, because two separate callbacks could store one half before the other faults.
 
 ## 12. Call helper mode
 

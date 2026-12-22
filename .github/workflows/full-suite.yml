@@ -78,7 +78,7 @@ jobs:
           # Host-specific SMIR JIT binaries are cfg-gated internally: the x86
           # native/RISC-V-cross targets select their host backend internally;
           # AArch32/Thumb and x86-to-AArch64 targets run only on arm64.
-          - { name: smir-host, tests: "--test smir_jit_vcpu --test smir_jit_evex_masking --test riscv_smir_x86_jit --test riscv_smir_aarch64_jit --test smir_jit_aarch32_aarch64 --test smir_jit_thumb_aarch64 --test smir_jit_x86_aarch64 --test aarch64_smir_native", harness: "--include-ignored --test-threads=1 --nocapture" }
+          - { name: smir-host, tests: "--test smir_jit_vcpu --test smir_jit_evex_masking --test riscv_smir_x86_jit --test riscv_smir_aarch64_jit --test smir_jit_aarch32_aarch64 --test smir_jit_thumb_aarch64 --test smir_jit_x86_aarch64 --test aarch64_smir_native --test aarch64_x86_jit", harness: "--include-ignored --test-threads=1 --nocapture" }
     steps:
       - uses: actions/checkout@df4cb1c069e1874edd31b4311f1884172cec0e10 # v6
       - uses: ./.github/actions/setup-rust

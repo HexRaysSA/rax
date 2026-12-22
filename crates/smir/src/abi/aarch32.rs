@@ -116,9 +116,9 @@ mod tests {
     #[test]
     fn native_slice_layout_extends_the_register_file() {
         assert_eq!(offset_of!(Aarch32NativeSlice, regs), 0);
-        assert_eq!(Aarch32NativeSlice::REMAINING_OFFSET, 1104);
-        assert_eq!(Aarch32NativeSlice::LAST_SIZE_OFFSET, 1108);
-        assert_eq!(size_of::<Aarch32NativeSlice>(), 1112);
+        assert_eq!(Aarch32NativeSlice::REMAINING_OFFSET, 1120);
+        assert_eq!(Aarch32NativeSlice::LAST_SIZE_OFFSET, 1124);
+        assert_eq!(size_of::<Aarch32NativeSlice>(), 1128);
     }
 
     #[test]

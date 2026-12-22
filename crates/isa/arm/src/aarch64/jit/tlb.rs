@@ -10,15 +10,19 @@
 //!   (`SCTLR.A == 0`), no MTE tag checking, and no TBI tag stripping mismatch
 //!   (TBI-enabled ranges only cache untagged `top_byte == 0` pages where VA
 //!   bits `[63:56] == 0` match `vpage_tag` directly).
+//! - Pages with a Device memory type are never populated, even when RAM backs
+//!   them: a misaligned access to them faults, which the inline path does not
+//!   check.
 //! - Write-TLB entries are never populated for pages present in
-//!   `jit.code_pages`; adding a page to `code_pages` immediately evicts its
-//!   write-TLB slot so self-modifying writes always hit the slow helper and
-//!   journal SMC invalidation.
+//!   `jit.code_pages`; `jit_register_code_page` adds a page and immediately
+//!   evicts its write-TLB slot so self-modifying writes always hit the slow
+//!   helper and journal SMC invalidation.
 //! - The entire fast TLB is flushed on any MMU config change (`TTBR*`, `TCR`,
 //!   `SCTLR`, `MAIR`), `TLBI`, EL switch, exception entry/return, or
 //!   `clear_jit_cache`.
 
 use super::*;
+use crate::aarch64::memory::mmu::MemoryType;
 use rax_model_arm::aarch64::control::sctlr;
 use rax_smir::abi::aarch64::{A64_FAST_TLB_MASK, A64_FAST_TLB_SIZE, A64FastTlbEntry};
 
@@ -151,6 +155,25 @@ impl AArch64Cpu {
         self.jit.fast_tlb.invalidate_all();
     }
 
+    /// Track `va_page` as a page with compiled code, so that a store to it
+    /// invalidates that code. The page may hold data that native code has
+    /// already written, so its write-TLB entry must go at the same time.
+    pub(super) fn jit_register_code_page(&mut self, va_page: u64) {
+        self.jit.code_pages.insert(va_page);
+        self.jit.fast_tlb.invalidate_write_page(va_page);
+    }
+
+    /// Physical address of `va_page` for a data access, or `None` if the
+    /// translation faults or gives the page a Device memory type.
+    pub(super) fn jit_translate_normal_page(&self, va_page: u64, write: bool) -> Option<u64> {
+        let privileged = self.current_el > 0;
+        let (mapping, _) = self
+            .translate_address_span(va_page, write, false, privileged)
+            .ok()?;
+        let device = matches!(mapping.attributes.mem_type, MemoryType::Device(_));
+        (!device).then_some(mapping.pa)
+    }
+
     /// Populate one 4 KiB page into the fast read or write TLB after a verified
     /// slow-path helper access succeeded at `va`.
     pub(crate) fn populate_jit_fast_tlb(&mut self, va: u64, write: bool) {
@@ -167,10 +190,10 @@ impl AArch64Cpu {
         if write && self.jit.code_pages.contains(&va_page) {
             return;
         }
-        // Only cache a page when translating its page base succeeds cleanly
-        // and the underlying ArmMemory confirms a contiguous 4 KiB plain-RAM
-        // host pointer for that page.
-        let Ok(pa_page) = self.translate_address(va_page, write, false) else {
+        // Only cache a page when translating its page base succeeds cleanly to
+        // Normal memory and the underlying ArmMemory confirms a contiguous
+        // 4 KiB plain-RAM host pointer for that page.
+        let Some(pa_page) = self.jit_translate_normal_page(va_page, write) else {
             return;
         };
         if pa_page & 0xFFF != 0 {
@@ -220,8 +243,7 @@ mod tests {
         assert!(cpu.jit.fast_tlb.lookup_write(0x2000).is_some());
 
         // Marking 0x2000 as a compiled code page must evict and block write TLB.
-        cpu.jit.code_pages.insert(0x2000);
-        cpu.jit.fast_tlb.invalidate_write_page(0x2000);
+        cpu.jit_register_code_page(0x2000);
         assert!(cpu.jit.fast_tlb.lookup_write(0x2000).is_none());
         cpu.populate_jit_fast_tlb(0x2008, true);
         assert!(cpu.jit.fast_tlb.lookup_write(0x2000).is_none());

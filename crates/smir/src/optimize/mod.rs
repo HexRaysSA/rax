@@ -11,7 +11,7 @@ use crate::hash::{FastHashMap, FastHashSet};
 use crate::ir::flags::{FlagSet, FlagUpdate};
 use crate::ir::ops::{OpKind, SmirOp, X86OpHint};
 use crate::ir::types::{ArchReg, OpWidth, ShiftOp, SrcOperand, VReg, X86Reg};
-use crate::ir::{SmirBlock, SmirFunction, Terminator};
+use crate::ir::{FunctionAttrs, SmirBlock, SmirFunction, Terminator};
 
 mod cfg;
 mod liveness;
@@ -26,7 +26,7 @@ pub use liveness::terminator_reg_uses;
 pub use redundant_loads::redundant_load_elimination;
 pub use vector_alignment::vector_alignment_inference;
 
-use liveness::{compute_liveness, op_fully_defines, op_has_precise_deopt_edge};
+use liveness::{compute_liveness, op_exit_observes_state, op_fully_defines};
 
 // ============================================================================
 // Optimization Level
@@ -162,7 +162,7 @@ pub fn optimize_function_with_stats(func: &mut SmirFunction, level: OptLevel) ->
                 }
             };
 
-            let n = dead_flag_elimination_with(block, flag_out);
+            let n = dead_flag_elimination_in(block, flag_out, &func.attrs);
             stats.dead_flags_eliminated += n;
             round_changes += n;
 
@@ -184,7 +184,7 @@ pub fn optimize_function_with_stats(func: &mut SmirFunction, level: OptLevel) ->
                 round_changes += n;
             }
 
-            let n = dead_code_elimination_with(block, reg_out);
+            let n = dead_code_elimination_in(block, reg_out, &func.attrs);
             stats.dead_ops_eliminated += n;
             round_changes += n;
         }
@@ -248,6 +248,15 @@ pub fn dead_flag_elimination(block: &mut SmirBlock) -> usize {
 /// overwrites them before any read, or because they are not in `live_out`.
 /// Returns the number of flag updates eliminated.
 pub fn dead_flag_elimination_with(block: &mut SmirBlock, live_out: FlagSet) -> usize {
+    dead_flag_elimination_in(block, live_out, &FunctionAttrs::default())
+}
+
+/// [`dead_flag_elimination_with`] for a block of a function with `attrs`.
+fn dead_flag_elimination_in(
+    block: &mut SmirBlock,
+    live_out: FlagSet,
+    attrs: &FunctionAttrs,
+) -> usize {
     if block.ops.is_empty() {
         return 0;
     }
@@ -266,7 +275,7 @@ pub fn dead_flag_elimination_with(block: &mut SmirBlock, live_out: FlagSet) -> u
         // A conditional deoptimization observes the complete status image at
         // this exact boundary. A later definition on the enabled continuation
         // must not make any earlier flag definition dead on the exit edge.
-        if op_has_precise_deopt_edge(&op.kind) {
+        if op_exit_observes_state(&op.kind, attrs) {
             current_live = current_live.union(FlagSet::ALL_X86);
         }
     }
@@ -921,6 +930,15 @@ pub fn dead_code_elimination_with<S: BuildHasher>(
     block: &mut SmirBlock,
     live_out: &HashSet<VReg, S>,
 ) -> usize {
+    dead_code_elimination_in(block, live_out, &FunctionAttrs::default())
+}
+
+/// [`dead_code_elimination_with`] for a block of a function with `attrs`.
+fn dead_code_elimination_in<S: BuildHasher>(
+    block: &mut SmirBlock,
+    live_out: &HashSet<VReg, S>,
+    attrs: &FunctionAttrs,
+) -> usize {
     // Values used by something we must keep, seeded with the live-out set and
     // the terminator's own register uses.
     let mut used: FastHashSet<VReg> =
@@ -931,8 +949,16 @@ pub fn dead_code_elimination_with<S: BuildHasher>(
     }
 
     // Backward pass to find all used values.
+    let mut exit_follows = false;
     for op in block.ops.iter().rev() {
         let dests = op.kind.dests();
+        // An exit later in the block observes this definition, even if the
+        // operations after that exit overwrite it.
+        if exit_follows {
+            let architectural = |dest: &&VReg| matches!(dest, VReg::Arch(_));
+            used.extend(dests.iter().filter(architectural).copied());
+        }
+        exit_follows |= attrs.precise_memory_exits && op_exit_observes_state(&op.kind, attrs);
         // Destination-less operations are conservatively live unless their
         // variant is the explicitly side-effect-free Nop produced by earlier
         // simplification passes.

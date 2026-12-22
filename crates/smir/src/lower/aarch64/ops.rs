@@ -815,14 +815,14 @@ impl Aarch64Lowerer {
             } => self.lower_vbit_select(*dst, *mask, *src_true, *src_false, *width),
             OpKind::VLoad { dst, addr, width } => {
                 if self.mem_helpers {
-                    self.emit_jit_vload_op(op.guest_pc, *dst, addr, *width)
+                    self.lower_checked_vector_access(op.guest_pc, *dst, addr, *width, true)
                 } else {
                     self.lower_vload(*dst, addr, *width)
                 }
             }
             OpKind::VStore { src, addr, width } => {
                 if self.mem_helpers {
-                    self.emit_jit_vstore_op(op.guest_pc, *src, addr, *width)
+                    self.lower_checked_vector_access(op.guest_pc, *src, addr, *width, false)
                 } else {
                     self.lower_vstore(*src, addr, *width)
                 }
@@ -1051,11 +1051,7 @@ impl Aarch64Lowerer {
                 width,
             } => {
                 if self.mem_helpers {
-                    if self.atomic_pair_helpers {
-                        self.emit_jit_atomic_pair_load(op.guest_pc, *dst1, *dst2, addr, *width)
-                    } else {
-                        self.emit_jit_mem_load_pair_op(op.guest_pc, *dst1, *dst2, addr, *width)
-                    }
+                    self.lower_checked_pair_access(op.guest_pc, [*dst1, *dst2], addr, *width, true)
                 } else {
                     self.lower_load_pair(*dst1, *dst2, addr, *width)
                 }
@@ -1067,11 +1063,7 @@ impl Aarch64Lowerer {
                 width,
             } => {
                 if self.mem_helpers {
-                    if self.atomic_pair_helpers {
-                        self.emit_jit_atomic_pair_store(op.guest_pc, *src1, *src2, addr, *width)
-                    } else {
-                        self.emit_jit_mem_store_pair_op(op.guest_pc, *src1, *src2, addr, *width)
-                    }
+                    self.lower_checked_pair_access(op.guest_pc, [*src1, *src2], addr, *width, false)
                 } else {
                     self.lower_store_pair(*src1, *src2, addr, *width)
                 }

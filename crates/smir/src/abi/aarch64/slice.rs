@@ -29,9 +29,9 @@ mod tests {
     #[test]
     fn native_slice_layout_extends_the_register_file() {
         assert_eq!(offset_of!(Aarch64NativeSlice, regs), 0);
-        assert_eq!(Aarch64NativeSlice::REMAINING_OFFSET, 1104);
-        assert_eq!(Aarch64NativeSlice::GUARD_OFFSET, 1112);
-        assert_eq!(offset_of!(Aarch64NativeSlice, guard_context), 1120);
-        assert_eq!(size_of::<Aarch64NativeSlice>(), 1128);
+        assert_eq!(Aarch64NativeSlice::REMAINING_OFFSET, 1120);
+        assert_eq!(Aarch64NativeSlice::GUARD_OFFSET, 1128);
+        assert_eq!(offset_of!(Aarch64NativeSlice, guard_context), 1136);
+        assert_eq!(size_of::<Aarch64NativeSlice>(), 1144);
     }
 }

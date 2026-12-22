@@ -49,6 +49,13 @@ All memory ops use the `Address` enum. Lowerers must compute the same effective 
 
 `MemWidth` defines access size. Scalar loads carry `SignExtend::Zero` or `SignExtend::Sign`. Vector loads/stores carry `VecWidth` or architecture-specific sizes.
 
+`LoadPair` and `StorePair` transfer two adjacent elements of `MemWidth` bytes each, the first at the lower address. Both operands belong to one register class:
+
+- general-purpose registers with `B4` or `B8` elements;
+- AArch64 V registers with `B4`, `B8`, or `B16` elements (`LDP`/`STP` of S, D, or Q registers).
+
+A load reads both elements before it writes either destination. A V-register destination is zero-extended to 128 bits. A V-register store checks both elements for write access before it stores either. A V-register load needs two distinct destinations: the architecture makes equal ones CONSTRAINED UNPREDICTABLE, and the interpreter treats that encoding as undefined.
+
 ## 5. Atomics
 
 Atomic operations carry `MemoryOrder` and `AtomicOp`. Interpreters may implement sequential behavior in a single-threaded model; lowerers must respect architecture-required ordering if they emit native atomics.
@@ -59,7 +66,9 @@ AArch64 and RISC-style load-linked/store-conditional semantics are modeled throu
 
 ## 7. Memory helper lowering
 
-Native JIT memory operations may lower to helper functions rather than direct host memory accesses. The helper must report success/fault separately from the loaded value. x86 helper ABI uses value and ok in machine return registers; AArch64 helper ABI uses AAPCS64-compatible two-eightbyte returns for scalar loads and state-mediated helpers for vector load/store.
+Native JIT memory operations may lower to helper functions rather than direct host memory accesses. The helper must report success/fault separately from the loaded value. x86 helper ABI uses value and ok in machine return registers; AArch64 helper ABI uses AAPCS64-compatible two-eightbyte returns for scalar loads and state-mediated helpers for vector loads, stores, and V-register pairs.
+
+AArch64 guest regions may access plain RAM inline after a hit in the TLB that those helpers fill. The inline access must keep the single-copy atomicity of the guest instruction: each aligned element of up to 8 bytes moves in one host access. An access that crosses a 4 KiB page always uses the helper.
 
 ## 8. Self-modifying code
 

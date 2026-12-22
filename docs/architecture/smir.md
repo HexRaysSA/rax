@@ -145,7 +145,9 @@ This is a selective native tier, not full x86 dynamic translation on Arm.
 
 ## AArch64 guest execution
 
-AArch64 guest instructions can be lifted and lowered to AArch64 native code for the integrated/tested surface. Dedicated tests exercise scalar integer, scalar floating-point, NEON, and memory cases. An AArch64-to-x86 lowerer may be present as an emit-and-test foundation without being connected to an automatic live run loop; the two claims must remain separate.
+AArch64 guest instructions are lifted and lowered to native code on AArch64 and x86-64 hosts. Both hosts share one region compiler, `crates/isa/arm/src/aarch64/jit/compile.rs`. The software AArch64 vCPU and the `rax-user` CPU adapter promote hot loops and branch targets to multi-block regions automatically, and return to the interpreter at any instruction or access that a region cannot complete. Dedicated tests exercise scalar integer, scalar floating-point, NEON, and memory cases.
+
+Loads and stores of general-purpose, D, and Q registers, and `LDP`/`STP` of general-purpose, S, D, and Q registers, first probe a 1024-entry inline TLB of plain-RAM pages. One probe covers a whole register pair. A miss calls a checked helper, which completes the access and fills the TLB, or refuses it. A refused access exits at its own guest PC with registers, flags, and memory unchanged; the region compiler sets `FunctionAttrs::precise_memory_exits` so that the optimizer keeps every register and flag write that such an exit can observe. The TLB stays empty for MMIO, pages with a Device memory type, tagged addresses, big-endian data, alignment checking, and watchpoints. Its write half also excludes pages with compiled code, and is off for SMP clusters. A region that touches memory does not run while `SCTLR_ELx` stack-alignment checking is on, which is how Linux configures an AArch64 VM.
 
 ## RISC-V state-backed regions
 

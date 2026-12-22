@@ -37,6 +37,7 @@ mod simd;
 mod slice;
 #[cfg(test)]
 mod tests;
+mod vector_memory;
 
 use fast_tlb::DeferredA64X86SlowPath;
 use reg_cache::{CachedArmGpr, CachedGprMap};
@@ -71,6 +72,8 @@ const A64_EXCLUSIVE_SIZE_OFFSET: i32 = Aarch64GuestRegs::EXCLUSIVE_SIZE_OFFSET;
 const A64_EXCLUSIVE_VALID_OFFSET: i32 = Aarch64GuestRegs::EXCLUSIVE_VALID_OFFSET;
 const A64_VEC_LOAD_FN_OFFSET: i32 = Aarch64GuestRegs::VEC_LOAD_FN_OFFSET;
 const A64_VEC_STORE_FN_OFFSET: i32 = Aarch64GuestRegs::VEC_STORE_FN_OFFSET;
+const A64_VEC_PAIR_LOAD_FN_OFFSET: i32 = Aarch64GuestRegs::VEC_PAIR_LOAD_FN_OFFSET;
+const A64_VEC_PAIR_STORE_FN_OFFSET: i32 = Aarch64GuestRegs::VEC_PAIR_STORE_FN_OFFSET;
 const A64_EXIT_FLAGS_OFFSET: i32 = Aarch64GuestRegs::EXIT_FLAGS_OFFSET;
 const A64_ATOMIC_RMW_FN_OFFSET: i32 = Aarch64GuestRegs::ATOMIC_RMW_FN_OFFSET;
 const A64_CAS_FN_OFFSET: i32 = Aarch64GuestRegs::CAS_FN_OFFSET;

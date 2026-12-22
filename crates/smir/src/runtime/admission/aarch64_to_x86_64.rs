@@ -174,9 +174,12 @@ pub fn is_aarch64_x86_64_native_safe_with_fallbacks(
                 | OpKind::AtomicRmw { .. }
                 | OpKind::Cas { .. }
                 | OpKind::CasPair { .. } => allow_mem,
-                OpKind::LoadPair { .. }
-                | OpKind::StorePair { .. }
-                | OpKind::LoadExclusive { .. }
+                OpKind::LoadPair { .. } | OpKind::StorePair { .. } => {
+                    allow_mem
+                        && allow_pairs_and_calls
+                        && super::register_pair::aarch64_pair_shape_valid(&op.kind)
+                }
+                OpKind::LoadExclusive { .. }
                 | OpKind::StoreExclusive { .. }
                 | OpKind::ClearExclusive => allow_mem && allow_pairs_and_calls,
                 OpKind::FAdd { precision, .. }

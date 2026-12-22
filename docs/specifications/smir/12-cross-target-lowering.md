@@ -61,12 +61,13 @@ The implemented state-backed lowerer:
 4. uses `RDI` as `*mut Aarch64GuestRegs`;
 5. loads/stores X/SP/PC/NZCV/FP state through fixed offsets;
 6. emits x86 arithmetic, logic, branch, load/store, exclusive, and atomic sequences for supported scalar operations;
-7. updates `pc` at exits;
-8. rejects unsupported operations.
+7. emits SSE2 sequences or helper calls for supported FP and AdvSIMD operations, and inline loads, stores, and pairs of V registers;
+8. updates `pc` at exits;
+9. rejects unsupported operations.
 
 ## 6. AArch64 host identity lowering
 
-The AArch64 host path uses AArch64 native instruction emission and a trampoline that maps guest X registers and NZCV into host registers. The FP/SIMD trampoline additionally marshals V registers and FPCR/FPSR.
+The AArch64 host path uses AArch64 native instruction emission and a trampoline that maps guest X registers and NZCV into host registers. The FP/SIMD trampoline additionally marshals V registers and FPCR/FPSR. With the inline TLB enabled, a load, store, or register pair that hits becomes the host's own instruction of the same width.
 
 ## 7. x86 guest on AArch64 host
 

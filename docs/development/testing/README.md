@@ -56,6 +56,7 @@ its source. This table describes the domains of the main targets.
 |---|---|---|
 | `aarch64_smir_native` | `tests/suites/smir/lower/aarch64_native.rs` | SMIR native lowering |
 | `aarch64_smir_programs` | `tests/suites/smir/jit/aarch64_programs.rs` | A64 AdvSIMD, widening/narrowing, saturation/QC, scalar integer, comparison-zero, and scalar flag programs: direct, SMIR O0/O1/O2, native, and raw hardware |
+| `aarch64_x86_jit` | `tests/suites/smir/jit/aarch64_x86_64.rs` | AArch64 guest native x86-64 host JIT |
 | `arm` | `tests/suites/isa/arm/main.rs` | Arm ISA aggregate |
 | `arm_diff` | `tests/suites/differential/arm/aarch64.rs` | AArch64 differential |
 | `arm_diff32` | `tests/suites/differential/arm/aarch32.rs` | AArch32 differential |
@@ -131,6 +132,7 @@ This table is an interface: changing a target name breaks CI and developer comma
 | SMIR optimizer | `rax-smir`, `smir_components`, affected lift test plus native target | O0/O2 differential corpus and fallback counters |
 | native x86 lowerer | `smir_jit_vcpu`, relevant EVEX test | runtime `RAX_JIT_VERIFY=1`, benchmark and SMC cases |
 | native AArch64 lowerer | `smir_components`, `aarch64_smir_native` or cross-host target | run on actual AArch64 host; fallback/flags cases |
+| AArch64 guest regions | `aarch64_x86_jit` on x86-64; `cargo test -p rax-isa-arm --features smir-jit --lib` on either host | `aarch64_x86_jit` and `bench_jit` with `RAX_JIT_VERIFY=1`, which turns the inline TLB off and so cannot check that path; the crate's unit tests need the variable unset |
 | machine/device | matching machine target | guest integration, interrupt, checkpoint round trip |
 | Linux process emulation | `rax-user-linux`, `rax-user-cpu` and `user_linux` | matching-layout and compatibility conversions; interpreter/JIT modes; opt-in Docker oracle; i386 library cases separately |
 | CLI/config | unit/API tests plus representative launch | precedence and error-message tests |

@@ -33,7 +33,9 @@ impl Aarch64X86_64Lowerer {
         self.retirement_budget_checks = enable;
     }
 
-    /// Enable fault-atomic pair memory helpers (`pair_load_fn`/`pair_store_fn`).
+    /// Enable fault-atomic pair memory helpers (`pair_load_fn`/`pair_store_fn`,
+    /// and `vec_pair_load_fn`/`vec_pair_store_fn` for V registers). Pairs of V
+    /// registers are rejected without this setting.
     pub fn set_atomic_pair_helpers(&mut self, enable: bool) {
         self.atomic_pair_helpers = enable;
     }

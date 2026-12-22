@@ -559,7 +559,7 @@ impl AArch64Cpu {
         // Cross-TTBR/ASID reuse check first.
         if let Some(reused) = self.jit_match_translation(entry, mode) {
             for &(va_page, _) in &reused.source_pages {
-                self.jit.code_pages.insert(va_page);
+                self.jit_register_code_page(va_page);
             }
             return Some(reused);
         }
@@ -815,6 +815,7 @@ impl AArch64Cpu {
         let entry_block_id = get_block_id(entry, &mut pc_to_block, &mut next_block_id);
         let mut func = SmirFunction::new(FunctionId(entry as u32), entry_block_id, entry);
         func.attrs.preserve_interpreter_frontiers = true;
+        func.attrs.precise_memory_exits = true;
 
         let mut exits: HashMap<BlockId, u64> = HashMap::new();
         let mut fallback_blocks: HashMap<BlockId, A64FallbackBlock> = HashMap::new();
@@ -1172,9 +1173,7 @@ impl AArch64Cpu {
             .filter(|&(va_page, _)| va_page <= last_touched_page)
             .collect();
         for &(va_page, _) in &source_pages {
-            self.jit.code_pages.insert(va_page);
-            // Invalidate write fast-TLB entry for any newly registered code page.
-            self.jit.fast_tlb.invalidate_write_page(va_page);
+            self.jit_register_code_page(va_page);
         }
 
         let source_bytes: Box<[u8]> = window_bytes[..touched_len].into();

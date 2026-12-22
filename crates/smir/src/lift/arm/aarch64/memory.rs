@@ -5,7 +5,9 @@ use crate::lift::arm::aarch64::*;
 use crate::ir::ops::{OpKind, SmirOp};
 use crate::ir::types::*;
 use crate::lift::{LiftContext, LiftError};
-use rax_model_arm::decoder::{AddressingMode, DecodedInsn, Operand};
+use rax_model_arm::decoder::{
+    AddressingMode, DecodedInsn, FpRegSize, FpRegister, Operand, Register,
+};
 
 impl Aarch64Lifter {
     pub(crate) fn lift_load(
@@ -353,6 +355,29 @@ impl Aarch64Lifter {
         Ok(())
     }
 
+    /// Width of each register in a general-purpose pair access.
+    fn gpr_pair_width(first: &Register) -> MemWidth {
+        if first.is_64bit {
+            MemWidth::B8
+        } else {
+            MemWidth::B4
+        }
+    }
+
+    /// Width of each register in a SIMD&FP pair access. The encoding has S, D,
+    /// and Q forms only.
+    fn fp_pair_width(first: &FpRegister, pc: u64) -> Result<MemWidth, LiftError> {
+        match first.size {
+            FpRegSize::S => Ok(MemWidth::B4),
+            FpRegSize::D => Ok(MemWidth::B8),
+            FpRegSize::Q => Ok(MemWidth::B16),
+            other => Err(LiftError::Unsupported {
+                addr: pc,
+                mnemonic: format!("SIMD {other:?} register pair"),
+            }),
+        }
+    }
+
     pub(crate) fn lift_load_pair(
         &self,
         insn: &DecodedInsn,
@@ -361,23 +386,38 @@ impl Aarch64Lifter {
         ops: &mut Vec<SmirOp>,
         ctx: &mut LiftContext,
     ) -> Result<(), LiftError> {
-        let (rt1, rt2, mem) = match (
+        let (dst1, dst2, width, mem) = match (
             insn.operands.get(0),
             insn.operands.get(1),
             insn.operands.get(2),
         ) {
-            (Some(Operand::Reg(r1)), Some(Operand::Reg(r2)), Some(Operand::Mem(m))) => (r1, r2, m),
+            (Some(Operand::Reg(r1)), Some(Operand::Reg(r2)), Some(Operand::Mem(m))) => (
+                self.dst_reg(r1, ctx),
+                self.dst_reg(r2, ctx),
+                Self::gpr_pair_width(r1),
+                m,
+            ),
+            (Some(Operand::FpReg(r1)), Some(Operand::FpReg(r2)), Some(Operand::Mem(m)))
+                if extend == SignExtend::Zero =>
+            {
+                // `Rt == Rt2` is CONSTRAINED UNPREDICTABLE for a load, and the
+                // interpreter selects UNDEFINED. Leave it at the frontier.
+                if r1.num == r2.num {
+                    return Err(LiftError::Unsupported {
+                        addr: pc,
+                        mnemonic: format!("SIMD load pair with equal destinations V{}", r1.num),
+                    });
+                }
+                (
+                    Self::fp_vreg(r1),
+                    Self::fp_vreg(r2),
+                    Self::fp_pair_width(r1, pc)?,
+                    m,
+                )
+            }
             _ => return Err(LiftError::Internal("invalid LDP operands".to_string())),
         };
-
-        let dst1 = self.dst_reg(rt1, ctx);
-        let dst2 = self.dst_reg(rt2, ctx);
-        let width = if rt1.is_64bit {
-            MemWidth::B8
-        } else {
-            MemWidth::B4
-        };
-        let offset2 = if rt1.is_64bit { 8i64 } else { 4i64 };
+        let offset2 = i64::from(width.bytes());
 
         let (addr, pre_ops) = self.mem_to_addr(mem, ctx);
 
@@ -459,21 +499,24 @@ impl Aarch64Lifter {
         ops: &mut Vec<SmirOp>,
         ctx: &mut LiftContext,
     ) -> Result<(), LiftError> {
-        let (rt1, rt2, mem) = match (
+        let (src1, src2, width, mem) = match (
             insn.operands.get(0),
             insn.operands.get(1),
             insn.operands.get(2),
         ) {
-            (Some(Operand::Reg(r1)), Some(Operand::Reg(r2)), Some(Operand::Mem(m))) => (r1, r2, m),
+            (Some(Operand::Reg(r1)), Some(Operand::Reg(r2)), Some(Operand::Mem(m))) => (
+                self.arm_reg(r1),
+                self.arm_reg(r2),
+                Self::gpr_pair_width(r1),
+                m,
+            ),
+            (Some(Operand::FpReg(r1)), Some(Operand::FpReg(r2)), Some(Operand::Mem(m))) => (
+                Self::fp_vreg(r1),
+                Self::fp_vreg(r2),
+                Self::fp_pair_width(r1, pc)?,
+                m,
+            ),
             _ => return Err(LiftError::Internal("invalid STP operands".to_string())),
-        };
-
-        let src1 = self.arm_reg(rt1);
-        let src2 = self.arm_reg(rt2);
-        let width = if rt1.is_64bit {
-            MemWidth::B8
-        } else {
-            MemWidth::B4
         };
 
         let (addr, pre_ops) = self.mem_to_addr(mem, ctx);

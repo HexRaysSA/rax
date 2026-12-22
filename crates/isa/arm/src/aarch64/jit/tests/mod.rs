@@ -16,3 +16,4 @@ mod retirement;
 mod saturating;
 mod scalar_simd;
 mod system_entry;
+mod vector_memory;

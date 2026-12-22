@@ -8,6 +8,7 @@ mod dead_code;
 mod flags;
 mod function;
 mod loads_and_merging;
+mod memory_exits;
 mod saturating_convert;
 mod scalar_fp_convert;
 mod scalar_fp_to_int;

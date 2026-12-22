@@ -84,10 +84,22 @@ impl Aarch64Lowerer {
         Ok(None)
     }
 
+    /// Operands of a general-purpose register pair. A V-register pair has no
+    /// raw indexed form here and is not a fusion candidate.
     pub(in crate::lower::aarch64) fn pair_access_parts(
         kind: &OpKind,
     ) -> Result<Option<(u8, u8, &Address, MemWidth, bool)>, LowerError> {
         match kind {
+            OpKind::LoadPair {
+                dst1: first,
+                dst2: second,
+                ..
+            }
+            | OpKind::StorePair {
+                src1: first,
+                src2: second,
+                ..
+            } if Self::is_vector_register(*first) || Self::is_vector_register(*second) => Ok(None),
             OpKind::LoadPair {
                 dst1,
                 dst2,

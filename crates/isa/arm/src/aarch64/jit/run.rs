@@ -18,7 +18,9 @@ use super::fallback::{
 };
 use super::memory::{
     rax_a64_atomic_rmw, rax_a64_cas, rax_a64_cas_pair, rax_a64_mem_load, rax_a64_mem_store,
-    rax_a64_vec_load, rax_a64_vec_store,
+};
+use super::vector_memory::{
+    rax_a64_vec_load, rax_a64_vec_pair_load, rax_a64_vec_pair_store, rax_a64_vec_store,
 };
 use super::verify::jit_verify_enabled;
 use super::*;
@@ -144,6 +146,8 @@ impl AArch64Cpu {
         gr.insn_fallback_fn = rax_a64_exec_fallback_insn as usize as u64;
         gr.pair_load_fn = rax_a64_pair_load as usize as u64;
         gr.pair_store_fn = rax_a64_pair_store as usize as u64;
+        gr.vec_pair_load_fn = rax_a64_vec_pair_load as usize as u64;
+        gr.vec_pair_store_fn = rax_a64_vec_pair_store as usize as u64;
         gr.load_excl_fn = rax_a64_load_excl as usize as u64;
         gr.store_excl_fn = rax_a64_store_excl as usize as u64;
         gr.clear_excl_fn = rax_a64_clear_excl as usize as u64;

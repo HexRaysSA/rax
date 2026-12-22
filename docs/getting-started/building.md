@@ -119,7 +119,7 @@ make build          # cargo build --release
 make build-debug    # cargo build
 make test-quick     # cargo test --release
 make test           # release tests + x86_64-suite + ignored tests
-make bench          # host-native bench_loop and bench_mem
+make bench          # host-native bench_loop, bench_mem and bench_jit
 make pgo            # profile-guided, host-tuned release build
 make linux          # fetch and build an uncompressed x86-64 Linux kernel
 make run-linux      # invoke run.sh

@@ -3,6 +3,7 @@
 mod arm;
 mod memory_alignment;
 mod pauth;
+mod vector_pairs;
 
 use crate::smir::interpret::{BlockResult, SmirInterpreter};
 use crate::smir::ir::context::{ArchRegState, ExitReason, SmirContext};

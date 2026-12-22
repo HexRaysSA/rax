@@ -2,8 +2,8 @@
 
 use super::memory::{
     rax_a64_atomic_rmw, rax_a64_cas, rax_a64_cas_pair, rax_a64_mem_load, rax_a64_mem_store,
-    rax_a64_vec_load, rax_a64_vec_store,
 };
+use super::vector_memory::{rax_a64_vec_load, rax_a64_vec_store};
 use crate::aarch64::cpu::AArch64Cpu;
 use crate::aarch64::execute::math::{mask_fpcr, mask_fpsr};
 use crate::aarch64::{NUM_GPRS, NUM_SIMD_REGS};

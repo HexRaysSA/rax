@@ -344,8 +344,6 @@ pub fn is_aarch64_hybrid_native_safe_excluding(
                         | OpKind::Store { .. }
                         | OpKind::VLoad { .. }
                         | OpKind::VStore { .. }
-                        | OpKind::LoadPair { .. }
-                        | OpKind::StorePair { .. }
                         | OpKind::AtomicLoad { .. }
                         | OpKind::AtomicStore { .. }
                         | OpKind::AtomicRmw { .. }
@@ -355,6 +353,7 @@ pub fn is_aarch64_hybrid_native_safe_excluding(
                         | OpKind::StoreExclusive { .. }
                         | OpKind::ClearExclusive
                 );
+            let pair_ok = allow_mem && super::register_pair::aarch64_pair_shape_valid(&op.kind);
             let a64_ok = matches!(
                 op.kind,
                 OpKind::Nop
@@ -464,6 +463,7 @@ pub fn is_aarch64_hybrid_native_safe_excluding(
                 && !a64_resize_ok
                 && !a64_saturating_ok
                 && !mem_or_atomic_ok
+                && !pair_ok
             {
                 return false;
             }

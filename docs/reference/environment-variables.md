@@ -42,6 +42,8 @@ Enables runtime comparison for supported x86-64 compiled regions:
 RAX_JIT_VERIFY=1 ./target/release/rax ...
 ```
 
+Multi-block regions of AArch64 guests are compared too, on x86-64 and AArch64 hosts. The inline TLB is off during that comparison, so every access goes through its helper and the inline access path is not checked.
+
 Verification mode is itself scoped: it compares the state projection implemented by that path for regions that are admitted and executed. It is not formal proof and may alter performance substantially.
 
 ### `RAX_JIT_NO_CALL`

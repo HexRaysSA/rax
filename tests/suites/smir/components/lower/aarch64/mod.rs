@@ -21,6 +21,7 @@ mod shift;
 mod tbm;
 mod track3_expansions;
 mod vector;
+mod vector_memory;
 mod xchg;
 
 use fixtures::*;
@@ -89,12 +90,7 @@ fn try_lower_single_op(kind: OpKind) -> Result<Vec<u8>, LowerError> {
 }
 
 fn try_lower_ops(kinds: Vec<OpKind>) -> Result<Vec<u8>, LowerError> {
-    let mut builder = FunctionBuilder::new(FunctionId(0), 0);
-    for kind in kinds {
-        builder.push_op(0, kind);
-    }
-    builder.set_terminator(Terminator::Return { values: vec![] });
-    let func = builder.finish();
+    let func = func_with_ops(kinds);
 
     let mut lowerer = Aarch64Lowerer::new();
     lowerer.lower_function(&func)?;

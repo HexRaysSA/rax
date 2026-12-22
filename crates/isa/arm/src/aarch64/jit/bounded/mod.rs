@@ -83,7 +83,7 @@ impl AArch64Cpu {
         }
         self.jit.cache.insert(key, region.clone());
         if region.is_some() {
-            self.jit.code_pages.insert(self.pc & !0xfff);
+            self.jit_register_code_page(self.pc & !0xfff);
         }
         region.is_some_and(|region| self.jit_run_bounded_inner(&region, fetch))
     }

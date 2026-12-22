@@ -13,8 +13,9 @@ use rax_smir::abi::aarch64::Aarch64GuestRegs;
 
 impl AArch64Cpu {
     /// Return true iff `[addr, addr + size - 1]` maps cleanly to ordinary RAM
-    /// (never MMIO, never COW/exec write, never a compiled code page on write)
-    /// without mutating guest state or raising an exception.
+    /// (never MMIO, never a Device memory type, never COW/exec write, never a
+    /// compiled code page on write) without mutating guest state or raising an
+    /// exception.
     pub(crate) fn jit_range_is_plain_ram(&self, addr: u64, size: usize, is_write: bool) -> bool {
         if size == 0 {
             return true;
@@ -33,7 +34,7 @@ impl AArch64Cpu {
             if is_write && self.jit.code_pages.contains(&page) {
                 return false;
             }
-            let Ok(pa) = self.translate_address(page, is_write, false) else {
+            let Some(pa) = self.jit_translate_normal_page(page, is_write) else {
                 return false;
             };
             let pa_page = pa & !0xfff;

@@ -117,7 +117,7 @@ files = [
     ["tests/suites/smir/components/lower/aarch64/fp.rs", 2406, 66730],
     ["tests/suites/smir/components/lower/aarch64/memory.rs", 2011, 62252],
     ["tests/suites/smir/components/lower/aarch64/misc.rs", 2465, 75637],
-    ["tests/suites/smir/components/lower/aarch64/mod.rs", 5182, 152946],
+    ["tests/suites/smir/components/lower/aarch64/mod.rs", 5178, 152776],
     ["tests/suites/smir/components/lower/aarch64/shift.rs", 4153, 134850],
     ["tests/suites/smir/components/lower/aarch64/vector/mod.rs", 2378, 72048],
 ]

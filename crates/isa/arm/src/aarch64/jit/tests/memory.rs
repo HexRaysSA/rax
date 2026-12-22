@@ -1,7 +1,7 @@
 //! Translation and permission checks of the native memory callbacks.
 
 use super::*;
-use crate::aarch64::jit::memory::rax_a64_vec_load;
+use crate::aarch64::jit::vector_memory::rax_a64_vec_load;
 use rax_model_arm::aarch64::control::sctlr;
 use rax_smir::abi::aarch64::Aarch64GuestRegs;
 
@@ -23,7 +23,7 @@ fn issue_45_vector_helper_translates_each_page() {
     cpu.update_mmu_config();
 
     let mut regs = Aarch64GuestRegs::default();
-    regs.ctx = &cpu as *const AArch64Cpu as usize as u64;
+    regs.ctx = &mut cpu as *mut AArch64Cpu as usize as u64;
 
     // A vector load fully inside the mapped page succeeds.
     let ok = unsafe { rax_a64_vec_load(&mut regs, 0x1000, 0, 8) };

@@ -5,7 +5,7 @@ use crate::hash::{FastHashMap, FastHashSet};
 use crate::ir::flags::FlagSet;
 use crate::ir::ops::OpKind;
 use crate::ir::types::{BlockId, OpWidth, VReg, VecWidth};
-use crate::ir::{SmirFunction, Terminator};
+use crate::ir::{FunctionAttrs, SmirFunction, Terminator};
 
 /// Destination width of an integer op, when it has architecturally meaningful
 /// width (used for x86 partial-register liveness). `None` for ops without a
@@ -136,6 +136,13 @@ pub(super) fn op_has_precise_deopt_edge(kind: &OpKind) -> bool {
             | OpKind::StoreExclusive { .. }
             | OpKind::Fence { .. }
     )
+}
+
+/// Whether the interpreter can take over at `kind` in a function with `attrs`,
+/// and so observe the registers and flags defined before it.
+pub(super) fn op_exit_observes_state(kind: &OpKind, attrs: &FunctionAttrs) -> bool {
+    op_has_precise_deopt_edge(kind)
+        || (attrs.precise_memory_exits && (kind.reads_memory() || kind.writes_memory()))
 }
 
 /// Registers read by a terminator (used at the block's exit point).
@@ -293,7 +300,7 @@ pub(super) fn compute_liveness(func: &SmirFunction) -> FuncLiveness {
         let mut fk = FlagSet::EMPTY;
 
         for op in &block.ops {
-            if op_has_precise_deopt_edge(&op.kind) {
+            if op_exit_observes_state(&op.kind, &func.attrs) {
                 for w in 0..words {
                     rg[w] |= universe_bits[w] & !rk[w];
                 }

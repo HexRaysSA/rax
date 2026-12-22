@@ -212,10 +212,10 @@ pub struct Aarch64GuestRegs {
     /// Per-instruction direct-interpreter fallback callback:
     /// `extern "C" fn(state, guest_pc, next_pc, alt_pc, has_alt) -> u64`.
     pub insn_fallback_fn: u64,
-    /// Fault-atomic `LoadPair` helper:
-    /// `extern "C" fn(ctx, addr, size, signed, out_pair: *mut [u64; 2]) -> ok`.
+    /// Fault-atomic GPR `LoadPair` helper:
+    /// `extern "C" fn(ctx, addr, size, out1: *mut u64, out2: *mut u64) -> ok`.
     pub pair_load_fn: u64,
-    /// Fault-atomic `StorePair` helper (pre-validates both halves before writing):
+    /// Fault-atomic GPR `StorePair` helper (pre-validates both halves before writing):
     /// `extern "C" fn(ctx, addr, v1, v2, size) -> ok`.
     pub pair_store_fn: u64,
     /// Load-exclusive (`LDXR`/`LDAXR`) helper:
@@ -241,6 +241,15 @@ pub struct Aarch64GuestRegs {
     /// in standalone frames). Checked on budgeted backedges for instant async
     /// preemption. Append-only.
     pub exit_request_ptr: u64,
+    /// Fault-atomic V-register `LoadPair` helper:
+    /// `extern "C" fn(state, addr, idx1, idx2, size) -> ok`, where `size` is the
+    /// 4, 8, or 16 bytes of one register. Both halves are read before either
+    /// `v[2*idx..]` slot is written, and each slot is zero-extended to 128 bits.
+    pub vec_pair_load_fn: u64,
+    /// Fault-atomic V-register `StorePair` helper:
+    /// `extern "C" fn(state, addr, idx1, idx2, size) -> ok`. It checks both
+    /// halves before it stores the low `size` bytes of either `v[2*idx..]` slot.
+    pub vec_pair_store_fn: u64,
 }
 
 impl Default for Aarch64GuestRegs {
@@ -291,6 +300,8 @@ impl Default for Aarch64GuestRegs {
             x86_call_fn: 0,
             exit_reason: 0,
             exit_request_ptr: 0,
+            vec_pair_load_fn: 0,
+            vec_pair_store_fn: 0,
         }
     }
 }
@@ -342,6 +353,8 @@ impl Aarch64GuestRegs {
     pub const X86_CALL_FN_OFFSET: i32 = Self::X86_GS_BASE_OFFSET + 8;
     pub const EXIT_REASON_OFFSET: i32 = Self::X86_CALL_FN_OFFSET + 8;
     pub const EXIT_REQUEST_PTR_OFFSET: i32 = Self::EXIT_REASON_OFFSET + 8;
+    pub const VEC_PAIR_LOAD_FN_OFFSET: i32 = Self::EXIT_REQUEST_PTR_OFFSET + 8;
+    pub const VEC_PAIR_STORE_FN_OFFSET: i32 = Self::VEC_PAIR_LOAD_FN_OFFSET + 8;
 
     /// A native exit, rather than an ordinary `Return`, recorded `pc`.
     pub const EXIT_VALID: u64 = 1 << 0;
@@ -529,6 +542,14 @@ mod tests {
             offset_of!(Aarch64GuestRegs, exit_request_ptr) as i32,
             Aarch64GuestRegs::EXIT_REQUEST_PTR_OFFSET
         );
+        assert_eq!(
+            offset_of!(Aarch64GuestRegs, vec_pair_load_fn) as i32,
+            Aarch64GuestRegs::VEC_PAIR_LOAD_FN_OFFSET
+        );
+        assert_eq!(
+            offset_of!(Aarch64GuestRegs, vec_pair_store_fn) as i32,
+            Aarch64GuestRegs::VEC_PAIR_STORE_FN_OFFSET
+        );
     }
 
     #[test]
@@ -587,7 +608,9 @@ mod tests {
         assert_eq!(offset_of!(Aarch64GuestRegs, exit_reason), 1088);
         assert_eq!(Aarch64GuestRegs::EXIT_REQUEST_PTR_OFFSET, 1096);
         assert_eq!(offset_of!(Aarch64GuestRegs, exit_request_ptr), 1096);
-        assert_eq!(size_of::<Aarch64GuestRegs>(), 1104);
+        assert_eq!(Aarch64GuestRegs::VEC_PAIR_LOAD_FN_OFFSET, 1104);
+        assert_eq!(Aarch64GuestRegs::VEC_PAIR_STORE_FN_OFFSET, 1112);
+        assert_eq!(size_of::<Aarch64GuestRegs>(), 1120);
         assert_eq!(Aarch64GuestRegs::EXIT_VALID, 1);
         assert_eq!(Aarch64GuestRegs::EXIT_AARCH32_T, 2);
         assert_eq!(Aarch64GuestRegs::EXIT_AARCH32_T_VALID, 4);

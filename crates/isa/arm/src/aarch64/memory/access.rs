@@ -169,7 +169,7 @@ impl AArch64Cpu {
             })
     }
 
-    pub(super) fn translate_address_span(
+    pub(in crate::aarch64) fn translate_address_span(
         &self,
         va: u64,
         is_write: bool,

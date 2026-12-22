@@ -54,7 +54,7 @@ The lifter can run in strict mode and supports lift-through-calls with a block c
 
 The AArch64 lifter consumes the existing ARM decoder. It maps `SP` versus `XZR/WZR`, AArch64 conditions to SMIR `Condition`, shifts to `ShiftOp`, extends to `ExtendOp`, and supported system registers such as NZCV/FPCR/FPSR to `ArmReg` storage.
 
-MTE tag-clearing add/sub forms are represented by arithmetic plus masking. Memory operands are translated to `Address` plus pre-ops when an index calculation must be materialized.
+MTE tag-clearing add/sub forms are represented by arithmetic plus masking. Memory operands are translated to `Address` plus pre-ops when an index calculation must be materialized. `LDP`, `STP`, `LDNP`, and `STNP` lift to `LoadPair` or `StorePair` for W, X, S, D, and Q registers. A vector load pair with equal destinations is rejected, so it stays an interpreter frontier.
 
 With `LiftContext.aarch64_features` configured, all 46 pointer-authentication forms (signing, authentication, stripping, `PACGA`, authenticated branches and returns, and `LDRAA`/`LDRAB`) lift to a single typed `ArmPauth` operation framed by `ArmInstructionBegin`/`ArmInstructionCommit`; keys, algorithm, controls, `BTYPE`, and precise faults are read from guest state at execution time. Without a configured feature set the same forms are rejected explicitly in both lifter modes rather than approximated. The adjacent MTE forms (`SUBP`, `SUBPS`, `IRG`, `GMI`) retain explicit lift rejection. See `16-aarch64-pointer-authentication.md` for the support contract, frontiers, and validation obligations.
 

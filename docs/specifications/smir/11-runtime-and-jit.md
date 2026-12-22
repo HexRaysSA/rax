@@ -47,12 +47,51 @@ exclusive_valid
 vec_load_fn
 vec_store_fn
 exit_flags
+x86_apx_enabled
+x86_tbm_enabled
+x86_tbm_mode_valid
+pauth_context
+pauth_fn
+x86_retired_count
+host_fpcr
+atomic_rmw_fn
+cas_fn
+cas_pair_fn
+fp_op_fn
+simd_op_fn
+loop_budget
+retired_count
+retirement_budget
+read_tlb_ptr
+write_tlb_ptr
+insn_fallback_fn
+pair_load_fn
+pair_store_fn
+load_excl_fn
+store_excl_fn
+clear_excl_fn
+x86_flags_shadow
+x86_fs_base
+x86_gs_base
+x86_call_fn
+exit_reason
+exit_request_ptr
+vec_pair_load_fn
+vec_pair_store_fn
 ```
 
-The vector array stores V0-V31 as two `u64` words each. `exit_flags` is appended
-after every helper field so the pre-existing trampoline/helper offsets remain
-stable. Bit 0 distinguishes a recorded native exit from an ordinary return;
+The vector array stores V0-V31 as two `u64` words each. New fields are appended
+so that the existing trampoline and helper offsets remain stable. Bit 0 of
+`exit_flags` distinguishes a recorded native exit from an ordinary return;
 bits 1 and 2 encode an AArch32 CPSR.T value and its validity, respectively.
+
+`vec_load_fn` and `vec_store_fn` take `(state, addr, register, size)`.
+`vec_pair_load_fn` and `vec_pair_store_fn` take
+`(state, addr, first, second, size)`, where `size` is the 4, 8, or 16 bytes of
+one register. All four access the V slots in `state` and return 1, or return 0
+to refuse the access. A refused pair access has changed neither registers nor
+memory. `read_tlb_ptr` and `write_tlb_ptr` point to the 1024-entry inline TLB,
+and a null pointer sends every access of that kind to its helper.
 
 ### 4.1. AArch32GuestRegs
 

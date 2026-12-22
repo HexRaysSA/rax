@@ -309,6 +309,7 @@ Named Arm targets include:
 | `arm` | direct Arm ISA suites reachable through the explicit test target | internal expected semantics and generated material |
 | `arm_vfp_a32` | dedicated AArch32 VFP work | target-specific expected/reference path |
 | `aarch64_smir_native` | AArch64 lift and native AArch64 lowerer | AArch64 interpreter/state comparison on an AArch64 host |
+| `aarch64_x86_jit` | AArch64 guest regions on x86-64 hosts | AArch64 interpreter/state comparison on an x86-64 host |
 
 The native EL0 harness cannot exercise privileged system state as though it were an EL1 machine. QEMU user mode likewise validates user-visible instruction semantics rather than the complete Linux VM platform.
 
@@ -317,11 +318,11 @@ The native EL0 harness cannot exercise privileged system state as though it were
 AArch64 has lifters for scalar integer, control-flow, scalar floating-point, and a growing NEON surface. AArch64 native lowering is also a host backend for SMIR. Live paths currently include:
 
 - x86 guest regions lowered to AArch64 under conservative admission;
-- AArch64 guest regions executed natively on AArch64 hosts for the integrated surface;
+- AArch64 guest regions executed natively on AArch64 and x86-64 hosts, promoted automatically by the software vCPU and by `rax-user`;
 - RISC-V state-backed regions lowered to AArch64;
 - dedicated lift/lower tests for selected AArch64 scalar, FP, NEON, and memory cases.
 
-An AArch64-to-x86 lowerer can exist as an emit-and-test path without being wired into a production run loop. Documentation must distinguish lowerer implementation from automatic runtime promotion.
+Most loads, stores, and register pairs use an inline TLB in these regions; see [AArch64 guest execution](../smir.md#aarch64-guest-execution). Single loads and stores of B, H, and S registers, vector load pairs with equal destinations, and `FMOV` between general-purpose and FP registers are not lifted and run in the interpreter.
 
 ## Known limitations and non-claims
 

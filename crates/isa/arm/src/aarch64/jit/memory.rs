@@ -1,5 +1,6 @@
-//! Memory callbacks of native regions: scalar and vector accesses, LSE
-//! read-modify-write and compare-and-swap through the CPU's MMU.
+//! Memory callbacks of native regions: scalar accesses, LSE read-modify-write
+//! and compare-and-swap through the CPU's MMU. `vector_memory` holds the
+//! callbacks of vector registers.
 
 use crate::aarch64::cpu::AArch64Cpu;
 use rax_model_arm::common::cpu::{ArmError, MemoryFaultInfo, MemoryFaultType};
@@ -100,95 +101,6 @@ pub(super) unsafe extern "C" fn rax_a64_mem_store(
             0
         }
     }
-}
-
-/// JIT vector-load helper. Reads `size` bytes (8 or 16) from guest memory and
-/// writes them (zero-extended to 128 bits) into the destination V register's
-/// slot in the state struct (`state.v[2*dst_idx..]`); the lowered code then
-/// reloads that V register. `state` is `*mut Aarch64GuestRegs`; the vcpu is
-/// reached via `state.ctx`. Returns 0 on a fault (region bails).
-///
-/// # Safety
-/// `state` must be the live state struct the JIT installed for this run, with a
-/// valid `ctx`.
-pub(super) unsafe extern "C" fn rax_a64_vec_load(
-    state: *mut rax_smir::abi::aarch64::Aarch64GuestRegs,
-    addr: u64,
-    dst_idx: u32,
-    size: u32,
-) -> u64 {
-    let st = unsafe { &mut *state };
-    // SAFETY: the state and CPU are distinct exclusively owned objects in the
-    // synchronous native call. No framing callback retains a CPU borrow.
-    let cpu = unsafe { &mut *(st.ctx as *mut AArch64Cpu) };
-    let len = (size as usize).min(16);
-    if cpu.jit.multi_block_active && !cpu.jit_range_is_plain_ram(addr, len, false) {
-        return 0;
-    }
-    // Translate and permission-check each byte independently, exactly like the
-    // interpreter's SIMD load path. A single mem_read_u64 per 8-byte chunk would
-    // translate only the chunk's first byte, so a vector load straddling a guest
-    // page boundary would read the second page from adjacent PHYSICAL memory,
-    // bypassing that page's mapping/permissions. (#45)
-    let mut bytes = [0u8; 16];
-    for j in 0..(size as usize).min(16) {
-        match cpu.mem_read_u8(addr.wrapping_add(j as u64)) {
-            Ok(b) => bytes[j] = b,
-            Err(error) => {
-                if cpu.jit.bounded_active {
-                    cpu.execution.native_fault = Some(error);
-                }
-                return 0;
-            }
-        }
-    }
-    // bytes[8..16] stay zero for an 8-byte (D-register) load, zeroing the top half.
-    let lo = u64::from_le_bytes(bytes[0..8].try_into().unwrap());
-    let hi = u64::from_le_bytes(bytes[8..16].try_into().unwrap());
-    let i = (dst_idx as usize) * 2;
-    st.v[i] = lo;
-    st.v[i + 1] = hi;
-    1
-}
-
-/// JIT vector-store helper. Reads the source V register from its state slot
-/// (`state.v[2*src_idx..]`, which the lowered code has just published) and stores
-/// `size` bytes to guest memory. Returns 0 on a fault.
-///
-/// # Safety
-/// As [`rax_a64_vec_load`].
-pub(super) unsafe extern "C" fn rax_a64_vec_store(
-    state: *mut rax_smir::abi::aarch64::Aarch64GuestRegs,
-    addr: u64,
-    src_idx: u32,
-    size: u32,
-) -> u64 {
-    let st = unsafe { &*state };
-    let cpu = unsafe { &mut *(st.ctx as *mut AArch64Cpu) };
-    let len = (size as usize).min(16);
-    if cpu.jit.multi_block_active && !cpu.jit_range_is_plain_ram(addr, len, true) {
-        return 0;
-    }
-    if !cpu.jit_verify_log_write(addr, len) {
-        return 0;
-    }
-    let i = (src_idx as usize) * 2;
-    // Translate and permission-check each byte independently, like the
-    // interpreter's SIMD store path — a per-8-byte mem_write_u64 would translate
-    // only the first byte and let a page-straddling vector store overwrite the
-    // second page's adjacent physical memory, bypassing its mapping. (#45)
-    let mut bytes = [0u8; 16];
-    bytes[0..8].copy_from_slice(&st.v[i].to_le_bytes());
-    bytes[8..16].copy_from_slice(&st.v[i + 1].to_le_bytes());
-    for j in 0..(size as usize).min(16) {
-        if let Err(error) = cpu.mem_write_u8(addr.wrapping_add(j as u64), bytes[j]) {
-            if cpu.jit.bounded_active {
-                cpu.execution.native_fault = Some(error);
-            }
-            return 0;
-        }
-    }
-    1
 }
 
 /// JIT LSE atomic RMW helper (`LDADD`/`LDCLR`/`LDEOR`/`LDSET`/`LDSMAX`/

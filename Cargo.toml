@@ -196,6 +196,10 @@ name = "rax-trace-map"
 path = "src/bin/rax_trace_map.rs"
 
 [[example]]
+name = "bench_jit"
+required-features = ["user", "guest-arm", "smir-jit"]
+
+[[example]]
 name = "bench_loop"
 required-features = ["guest-x86_64"]
 

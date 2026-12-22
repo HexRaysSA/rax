@@ -1130,6 +1130,7 @@ changes.
 | SMIR IR/interpreter/optimizer | library tests, `smir_components`, affected ISA target | affected lift/JIT/roundtrip target and differential oracle |
 | x86-64 native JIT | `smir_jit_vcpu`, `smir_jit_evex_masking` | `differential`/verification mode on Linux x86-64 |
 | AArch64 host lowering | `smir_components`, `aarch64_smir_programs`, `aarch64_smir_native` as applicable | `smir_jit_x86_aarch64`, `smir_jit_aarch32_aarch64`, or `smir_jit_thumb_aarch64` on an AArch64 host |
+| AArch64 guest JIT regions | `aarch64_x86_jit` on x86-64, `cargo test -p rax-isa-arm --features smir-jit --lib` on either host | `bench_jit`; `aarch64_x86_jit` with `RAX_JIT_VERIFY=1`, which turns the inline TLB off and does not suit the crate's unit tests |
 | AArch64/AArch32 semantics | `arm`, `arm_vfp_a32` as applicable | `arm_diff`, `arm_diff32` with native/QEMU oracle |
 | RISC-V | `riscv_smir_lift`, affected library tests | `riscv_diff`, `riscv_vector`, `riscv_smir_x86_jit`, `riscv_smir_aarch64_jit`, `riscv_boot` |
 | Hexagon | `hexagon_smir_lift`, affected library tests | `hexagon_diff`, `hexagon_cf_diff`, `hexagon_float_diff`, `hexagon_mem_diff`, `hexagon_hvx_diff`, `hexagon_hvx_mem_diff` |
