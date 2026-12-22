@@ -27,6 +27,10 @@ listed below is declared explicitly with a `[[test]]` entry in the root
 `Cargo.toml`. Keeping the historical target names preserves existing
 `cargo test --test <name>` and CI interfaces.
 
+Each entry lists the guests or personalities it needs in `required-features`.
+Cargo skips a target when a feature is missing, and reports an error if you name
+that target with `--test`.
+
 The `isa_oracle` binary also compiles [public import checks](suites/api/public_imports.rs)
 as a downstream consumer. Compare [test inventories](../docs/development/repository-migration.md)
 when moving modules between crates.
@@ -85,6 +89,7 @@ when moving modules between crates.
 | `smir_jit_thumb_x86_64` | `suites/smir/jit/thumb_x86_64.rs` |
 | `user_darwin` | `suites/user/darwin/main.rs` |
 | `user_linux` | `suites/user/linux/main.rs` |
+| `user_selection` | `suites/user/selection.rs` |
 | `user_windows_cli` | `suites/user/windows/cli.rs` |
 | `user_windows` | `suites/user/windows/main.rs` |
 | `windows_directory_events` | `suites/user/windows/directory_events.rs` |
@@ -394,6 +399,10 @@ no-DMA restore, pending commands/completions, interrupt state, readonly media an
 transactional malformed-input rejection. The independent controller-state parser
 checks the published bytes and controlled continuation events. Admin queues have
 a separate 4096-entry bound from I/O MQES; the admission owner covers all AQA sizes.
+
+`user_selection` checks that `rax-user` exits with 126 and names the missing
+feature for a PE, Mach-O or ELF program whose personality the build leaves out.
+Run it with a single `user-*` feature to reach the refusals.
 
 `user_windows_cli` runs the actual Cargo-built CLI on Unix and Windows. It
 covers built-in PE execution for x86, x64, and ARM64, missing/invalid images,

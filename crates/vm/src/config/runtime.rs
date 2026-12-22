@@ -539,6 +539,7 @@ impl VmConfig {
         Ok(())
     }
     fn validate_inner(&self, check_files: bool, stored_media: bool) -> Result<()> {
+        crate::backend::emulator::require_guest(self.arch)?;
         self.storage.validate_metadata()?;
         if self.storage.has_images() && (self.arch != ArchKind::X86_64 || !self.pci_devices) {
             return Err(Error::InvalidConfig(

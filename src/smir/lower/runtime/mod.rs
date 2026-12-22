@@ -25,6 +25,7 @@ pub use rax_smir::abi::x86_64::{
     X86AtomicRmwFn, X86AtomicRmwOp, X86AtomicRmwRet,
 };
 pub use rax_smir::runtime::ExecMem;
+#[cfg(feature = "guest-x86_64")]
 pub(crate) use rax_smir::runtime::admission::x86_64::*;
 pub use rax_smir::runtime::admission::*;
 pub use rax_smir::runtime::cache as code_cache;
@@ -32,6 +33,7 @@ pub use rax_smir::runtime::executable_memory::ExecMemError;
 pub use rax_smir_interpreter::runtime::{
     Aarch64PauthRuntime, aarch64_x86_fp_helper, aarch64_x86_simd_helper,
 };
+#[cfg(feature = "guest-x86_64")]
 pub use rax_smir_x86_64::admission::*;
 
 pub use rax_smir::abi::aarch32::{Aarch32GuestRegs, Aarch32MemHelpers, Aarch32NativeExit};
@@ -70,7 +72,7 @@ pub const GS_BASE_OFFSET: i32 = X86_GUEST_GS_BASE_OFFSET;
 /// Byte offset of `GuestRegs.call_fn` (the lift-through-calls helper address).
 pub const CALL_FN_OFFSET: i32 = X86_GUEST_CALL_FN_OFFSET;
 
-#[cfg(all(test, target_arch = "x86_64"))]
+#[cfg(all(test, target_arch = "x86_64", feature = "guest-x86_64"))]
 mod tests {
     use super::*;
     use crate::smir::ir::flags::FlagUpdate;

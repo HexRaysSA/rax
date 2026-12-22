@@ -2,6 +2,7 @@
 use crate::arch::*;
 use crate::decode::*;
 use crate::{RaxStatus, guard};
+#[cfg(feature = "guest-x86_64")]
 use rax_engine::isa::x86_64::instruction_metadata::{self as metadata, Flow, OperandKind};
 use std::os::raw::{c_int, c_void};
 
@@ -62,6 +63,7 @@ impl Default for RaxInstructionInfo {
         }
     }
 }
+#[cfg(feature = "guest-x86_64")]
 fn text<const N: usize>(s: &str) -> [u8; N] {
     let mut out = [0; N];
     for (d, b) in out.iter_mut().take(N - 1).zip(s.bytes()) {
@@ -85,6 +87,13 @@ pub(crate) fn bitness(mode: u32) -> Option<u32> {
         _ => None,
     }
 }
+/// An undecoded record. Callers reject x86 requests before reaching it.
+#[cfg(not(feature = "guest-x86_64"))]
+pub(crate) fn decode_x86(_bits: u32, _pc: u64, _bytes: &[u8]) -> RaxInstructionInfo {
+    RaxInstructionInfo::default()
+}
+
+#[cfg(feature = "guest-x86_64")]
 pub(crate) fn decode_x86(bits: u32, pc: u64, bytes: &[u8]) -> RaxInstructionInfo {
     let mut out = RaxInstructionInfo::default();
     let decoded = metadata::decode(bits, pc, bytes);

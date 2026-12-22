@@ -2,5 +2,5 @@
 
 pub use rax_smir::optimize::*;
 
-#[cfg(test)]
+#[cfg(all(test, feature = "guest-x86_64"))]
 mod tests;

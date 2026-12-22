@@ -14,6 +14,8 @@ use std::os::raw::c_int;
 
 use rax_engine::cpu::{CpuState, Registers, Segment, SystemRegisters};
 use rax_engine::snapshot::EmulatorState;
+use rax_model_arm::aarch32::jazelle::{JMCR_MASK, JOSCR_MASK, JazelleState};
+use rax_model_arm::aarch32::xscale::{CPAR_MASK, XscaleState};
 
 use crate::arch::RaxArch;
 use crate::engine::{Engine, engine_mut, engine_ref};
@@ -676,8 +678,8 @@ fn arm32_ext_available(engine: &Engine, id: i32) -> bool {
 }
 
 fn arm32_prev6_ext_read(
-    jazelle: &rax_engine::isa::arm::aarch32::jazelle::JazelleState,
-    xscale: &rax_engine::isa::arm::aarch32::xscale::XscaleState,
+    jazelle: &JazelleState,
+    xscale: &XscaleState,
     id: i32,
     out: &mut [u8],
 ) -> Option<usize> {
@@ -708,13 +710,11 @@ fn arm32_prev6_ext_read(
 }
 
 fn arm32_prev6_ext_write(
-    jazelle: &mut rax_engine::isa::arm::aarch32::jazelle::JazelleState,
-    xscale: &mut rax_engine::isa::arm::aarch32::xscale::XscaleState,
+    jazelle: &mut JazelleState,
+    xscale: &mut XscaleState,
     id: i32,
     inp: &[u8],
 ) -> Option<usize> {
-    use rax_engine::isa::arm::aarch32::jazelle::{JMCR_MASK, JOSCR_MASK};
-    use rax_engine::isa::arm::aarch32::xscale::CPAR_MASK;
     let size = arm32_prev6_ext_size(id)?;
     match id {
         // JIDR and WCID are architectural read-only ID registers.
@@ -909,7 +909,7 @@ const RV_VREG: i32 = 0x0300;
 const RV_CSR: i32 = 0x1000;
 const RV_PRIV: i32 = 0x0024;
 /// Vector register length in bytes (VLEN / 8).
-const RV_VLENB: usize = rax_engine::isa::riscv::cpu::VLENB as usize;
+const RV_VLENB: usize = rax_model_riscv::vector::VLENB as usize;
 
 fn riscv_size(id: i32) -> Option<usize> {
     let fam = id & !0xFF;

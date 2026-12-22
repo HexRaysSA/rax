@@ -2,6 +2,7 @@
 use crate::Vmm;
 use crate::error::{Error, Result};
 pub use rax_contracts::board::Command;
+#[cfg(feature = "guest-arm")]
 use rax_isa_arm::aarch32::dcc::Dcc;
 use std::collections::VecDeque;
 use std::sync::{Arc, Mutex};
@@ -97,6 +98,7 @@ impl Host {
 
     /// The caller checkpoints pending RX bytes as part of the platform.
     /// Apply output backpressure by leaving a full TX latch untouched.
+    #[cfg(feature = "guest-arm")]
     pub fn service_dcc(&self, dcc: &mut Dcc, rx: &mut VecDeque<u8>) {
         if let Some(&byte) = rx.front()
             && dcc.offer_rx(byte.into())

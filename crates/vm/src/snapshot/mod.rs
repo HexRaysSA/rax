@@ -19,6 +19,7 @@ use std::path::Path;
 
 use serde::{Deserialize, Serialize};
 
+use crate::backend::emulator::{platform, require_guest};
 use crate::config::CheckpointConfig;
 use crate::devices::lapic::LocalApic;
 use crate::devices::pic::DualPic;
@@ -28,7 +29,7 @@ use crate::error::{Error, Result};
 mod bundle;
 mod clock;
 mod cpus;
-#[cfg(test)]
+#[cfg(all(test, feature = "all-guests"))]
 mod native_bundle_tests;
 mod producer;
 mod vm_context;
@@ -163,6 +164,7 @@ impl Snapshot {
     /// Decode bounded tagged v8 sections or the original v8 wire layout.
     pub fn load<P: AsRef<Path>>(path: P) -> Result<Self> {
         let snapshot = codec::load(path.as_ref())?;
+        require_guest(snapshot.config.arch)?;
         snapshot.validate_memory_metadata()?;
         snapshot.validate_cpu_state()?;
         Ok(snapshot)
@@ -184,8 +186,7 @@ impl Snapshot {
                     "AArch64 checkpoint has unknown feature bits".to_string(),
                 ));
             }
-            rax_isa_arm::aarch64::AArch64Cpu::validate_saved_state(state.regs.pstate, &state.sregs)
-                .map_err(|error| Error::Emulator(error.to_string()))?;
+            platform::validate_arm_saved_state(state)?;
         }
         Ok(())
     }
@@ -202,6 +203,7 @@ impl Snapshot {
                 self.version, CHECKPOINT_VERSION
             )));
         }
+        require_guest(self.config.arch)?;
         self.validate_base_lapic_projection()?;
         self.validate_memory_metadata()
     }
@@ -441,6 +443,32 @@ mod tests {
         assert!(err.to_string().contains("guest memory must not exceed"));
     }
 
+    /// The metadata of a missing guest still decodes, but cannot be restored.
+    #[test]
+    fn missing_guests_are_rejected_before_restore() {
+        use crate::backend::emulator::includes_guest;
+        use crate::config::ArchKind;
+
+        for arch in [
+            ArchKind::X86_64,
+            ArchKind::Hexagon,
+            ArchKind::Aarch64,
+            ArchKind::Armv7a,
+            ArchKind::Riscv64,
+        ] {
+            let mut snapshot = snapshot_with_memory_metadata(512 << 20, 512 << 20);
+            snapshot.config.arch = arch;
+            let raw = crate::codec::serialize(&snapshot).unwrap();
+            let snapshot: Snapshot = crate::codec::deserialize(&raw).unwrap();
+            assert_eq!(snapshot.config.arch, arch);
+
+            let error = snapshot.validate_for_restore().err();
+            let excluded =
+                error.is_some_and(|error| error.to_string().contains("not included in this build"));
+            assert_eq!(excluded, !includes_guest(arch), "{arch:?}");
+        }
+    }
+
     #[test]
     fn test_snapshot_config() {
         let mut config = SnapshotConfig::default();
@@ -456,13 +484,13 @@ mod tests {
     }
 }
 
-#[cfg(test)]
+#[cfg(all(test, feature = "all-guests"))]
 mod pauth_tests;
 
-#[cfg(test)]
+#[cfg(all(test, feature = "all-guests"))]
 mod codec_tests;
 
-#[cfg(test)]
+#[cfg(all(test, feature = "all-guests"))]
 mod intel_bundle_tests;
 
 pub(crate) use resources::PC_DEVICE_BYTES_RESOURCE;

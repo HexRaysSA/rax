@@ -12,14 +12,15 @@ pub mod kvm {
 /// AArch64 guests on Apple Silicon.
 #[cfg(all(feature = "hvf", target_os = "macos"))]
 pub mod hvf {
+    #[cfg(feature = "guest-x86_64")]
     pub use rax_backend::hvf::common::rosetta;
 
-    #[cfg(target_arch = "aarch64")]
+    #[cfg(all(feature = "guest-arm", target_arch = "aarch64"))]
     pub use rax_backend::hvf::aarch64 as arm64;
-    #[cfg(target_arch = "aarch64")]
+    #[cfg(all(feature = "guest-arm", target_arch = "aarch64"))]
     pub use rax_backend::hvf::aarch64::{self, HvfArm64Backend, HvfArm64Vcpu, HvfArm64Vm};
 
-    #[cfg(target_arch = "x86_64")]
+    #[cfg(all(feature = "guest-x86_64", target_arch = "x86_64"))]
     pub use rax_backend::hvf::x86_64::{self, HvfBackend, HvfVcpu, HvfVm};
 }
 

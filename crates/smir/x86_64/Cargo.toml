@@ -12,14 +12,15 @@ include = ["/src/**/*.rs", "/Cargo.toml"]
 workspace = true
 
 [features]
-smir-jit = ["rax-smir/jit"]
+# Native admission decodes the x86-64 guest instructions that a block came from.
+smir-jit = ["rax-smir/guest-x86_64", "rax-smir/jit"]
 
 [dependencies]
 rax-model-x86_64.workspace = true
-rax-smir = { workspace = true, features = ["guest-x86_64"] }
+rax-smir.workspace = true
 rax-smir-interpreter.workspace = true
 
 [dev-dependencies]
 rax-core.workspace = true
 rax-model-ebpf.workspace = true
-rax-smir = { workspace = true, features = ["guest-arm"] }
+rax-smir = { workspace = true, features = ["guest-arm", "guest-x86_64"] }

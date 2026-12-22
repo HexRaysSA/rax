@@ -5,6 +5,8 @@ use std::sync::{Arc, MutexGuard};
 use tracing::{debug, info};
 use vm_memory::Bytes;
 
+use crate::backend::emulator::EmulatorVm;
+use crate::backend::emulator::platform::{ArmCluster, RiscvPlatform};
 #[cfg(all(feature = "kvm", target_os = "linux", target_arch = "x86_64"))]
 use crate::backend::kvm::KvmVm;
 use crate::backend::{self, Vm};
@@ -82,8 +84,7 @@ fn null_boot_info(arch: ArchKind) -> BootInfo {
             initial_sp: None,
         }),
         ArchKind::X86_64 => {
-            let (tss_addr, identity_map_addr) =
-                crate::machine::pc::PcMachine::kvm_setup_addresses();
+            let (tss_addr, identity_map_addr) = crate::machine::pc::kvm_setup_addresses();
             BootInfo::X86_64(X86_64BootInfo {
                 entry_point: 0,
                 boot_params_addr: vm_memory::GuestAddress(0),
@@ -99,7 +100,18 @@ mod bus_owner;
 mod checkpoint_io;
 use bus_owner::BusOwner;
 
-#[cfg(test)]
+type CreateCpu = dyn Fn(
+    Arc<vm_memory::GuestMemoryMmap>,
+    Arc<crate::timing::TimingContext>,
+) -> Result<Box<dyn VCpu>>;
+
+/// A board from outside the machine factory, with the CPU wired to its devices.
+struct ExternalPlatform {
+    machine: Box<dyn Machine>,
+    create_cpu: Box<CreateCpu>,
+}
+
+#[cfg(all(test, feature = "all-guests"))]
 mod tests {
     use std::any::Any;
 
@@ -440,6 +452,7 @@ impl Vmm {
 
     /// Boot an external machine through the normal ARM926 execution coordinator.
     /// Register physical devices in the factory so restore can rebuild them.
+    #[cfg(feature = "guest-arm")]
     pub fn new_arm926(
         config: VmConfig,
         machine: Box<dyn Machine>,
@@ -459,12 +472,26 @@ impl Vmm {
         let mode = config
             .clock_mode
             .unwrap_or(crate::timing::ClockMode::RetiredWithIdle);
+        let create_cpu = Box::new(
+            move |memory: Arc<vm_memory::GuestMemoryMmap>,
+                  timing: Arc<crate::timing::TimingContext>| {
+                let cpu = machine::versatilepb::Arm926BoardVcpu::with_platform(
+                    memory,
+                    factory.clone(),
+                    timing,
+                )?;
+                Ok(Box::new(cpu) as Box<dyn VCpu>)
+            },
+        );
         Self::build_platform(
             config,
             ConstructionMode::Boot,
             None,
             mode,
-            Some((machine, factory)),
+            Some(ExternalPlatform {
+                machine,
+                create_cpu,
+            }),
         )
     }
 
@@ -473,11 +500,9 @@ impl Vmm {
         construction: ConstructionMode,
         contexts: Option<&crate::snapshot::BackendContexts>,
         clock_mode: crate::timing::ClockMode,
-        platform: Option<(
-            Box<dyn Machine>,
-            Arc<dyn machine::arm926_platform::PlatformFactory>,
-        )>,
+        platform: Option<ExternalPlatform>,
     ) -> Result<Self> {
+        backend::emulator::require_guest(config.arch)?;
         let resume = construction != ConstructionMode::Boot;
         let detached_media = matches!(construction, ConstructionMode::Checkpoint { .. });
         config.validate_clock_mode(clock_mode)?;
@@ -514,7 +539,7 @@ impl Vmm {
             && clock_mode == crate::timing::ClockMode::Wall
             && config.trace.is_none()
             && !config.profile
-            && let Some(emulator) = vm.as_any().downcast_ref::<backend::emulator::EmulatorVm>()
+            && let Some(emulator) = vm.as_any().downcast_ref::<EmulatorVm>()
         {
             // Only VMM-managed turns own all CPU and device activity on this
             // board. Standalone embedders retain instruction-granular entry.
@@ -546,8 +571,8 @@ impl Vmm {
         // Emulator accesses memory directly, no registration needed
 
         // Select the guest machine.
-        let (machine, factory) = match platform {
-            Some((machine, factory)) => (machine, Some(factory)),
+        let (machine, create_external_cpu) = match platform {
+            Some(platform) => (platform.machine, Some(platform.create_cpu)),
             None => (machine::from_config(&config), None),
         };
         vm.configure_cpu_topology(
@@ -562,7 +587,12 @@ impl Vmm {
 
         // ARM64 HVF: map only the platform RAM window into the guest so that
         // device MMIO below it (UART, ...) traps out as data aborts.
-        #[cfg(all(feature = "hvf", target_os = "macos", target_arch = "aarch64"))]
+        #[cfg(all(
+            feature = "guest-arm",
+            feature = "hvf",
+            target_os = "macos",
+            target_arch = "aarch64"
+        ))]
         if matches!(config.backend, BackendKind::Hvf) {
             use crate::backend::hvf::HvfArm64Vm;
             let hvf_vm = vm
@@ -649,7 +679,7 @@ impl Vmm {
         } else {
             None
         };
-        let arm926_rx = if config.arch == ArchKind::Armv5tej && factory.is_none() {
+        let arm926_rx = if config.arch == ArchKind::Armv5tej && create_external_cpu.is_none() {
             Some(Arc::new(std::sync::Mutex::new(Vec::new())))
         } else {
             None
@@ -663,8 +693,8 @@ impl Vmm {
         }
         if let Some(platform) = vm
             .as_any()
-            .downcast_ref::<crate::backend::emulator::EmulatorVm>()
-            .and_then(|vm| vm.riscv_platform())
+            .downcast_ref::<EmulatorVm>()
+            .and_then(EmulatorVm::riscv_platform)
         {
             platform.bind_serial(serial.clone())?;
         }
@@ -725,7 +755,12 @@ impl Vmm {
 
         // Intel EPT must reflect the actual fixed device windows and live BARs,
         // after device construction and before creating any native CPU.
-        #[cfg(all(feature = "hvf", target_os = "macos", target_arch = "x86_64"))]
+        #[cfg(all(
+            feature = "guest-x86_64",
+            feature = "hvf",
+            target_os = "macos",
+            target_arch = "x86_64"
+        ))]
         if matches!(config.backend, BackendKind::Hvf) {
             let hvf_vm = vm
                 .as_any()
@@ -746,6 +781,9 @@ impl Vmm {
             && boot_info
                 .as_x86_64()
                 .is_some_and(|boot| boot.real_mode.is_none() || config.vcpus > 1);
+        #[cfg(not(feature = "guest-x86_64"))]
+        let pc_boot_image: Option<std::ops::Range<u64>> = None;
+        #[cfg(feature = "guest-x86_64")]
         let pc_boot_image = if pc_discovery {
             boot_info
                 .as_x86_64()
@@ -792,12 +830,8 @@ impl Vmm {
         let mut local_apics = Vec::with_capacity(config.vcpus as usize);
         for cpu_id in 0..config.vcpus {
             debug!(cpu_id, "creating vCPU");
-            let mut vcpu: Box<dyn VCpu> = if let Some(factory) = &factory {
-                Box::new(machine::versatilepb::Arm926BoardVcpu::with_platform(
-                    mem_arc.clone(),
-                    factory.clone(),
-                    timing_context.clone(),
-                )?)
+            let mut vcpu: Box<dyn VCpu> = if let Some(create) = &create_external_cpu {
+                create(mem_arc.clone(), timing_context.clone())?
             } else {
                 vm.create_vcpu(cpu_id as u32, mem_arc.clone())?
             };
@@ -1161,12 +1195,8 @@ impl Vmm {
                 "PC S5 capture requires a complete snapshot bundle".into(),
             ));
         }
-        let emulator = self
-            .vm
-            .as_any()
-            .downcast_ref::<crate::backend::emulator::EmulatorVm>();
-        if emulator
-            .and_then(|vm| vm.riscv_platform())
+        if self
+            .riscv_platform()
             .is_some_and(|platform| platform.enabled())
         {
             return Err(Error::InvalidConfig(
@@ -1254,7 +1284,7 @@ impl Vmm {
                 let cpu_private = vcpu.get_emulator_state().unwrap_or_default();
                 self.with_legacy_device_state(|devices| capture_ram(state, cpu_private, devices))
             };
-            match emulator.and_then(|vm| vm.arm_cluster()) {
+            match self.arm_cluster() {
                 Some(cluster) => cluster.capture_legacy_with(capture_legacy),
                 None => capture_legacy(),
             }
@@ -1365,103 +1395,25 @@ impl Vmm {
     }
 }
 
-#[cfg(test)]
-mod storage_tests;
-
-#[cfg(test)]
-mod checkpoint_tests;
-
-#[cfg(test)]
-mod backend_context_tests;
-
-#[cfg(test)]
-mod cortex_m_context_tests;
-
-#[cfg(test)]
-mod hexagon_context_tests;
-
-#[cfg(test)]
-mod gsc_bounded_tests;
-
-#[cfg(test)]
-mod gsc_context_tests;
-
-#[cfg(test)]
-mod riscv_context_tests;
-
-#[cfg(test)]
-mod x86_context_tests;
-
-#[cfg(test)]
-mod bundle_tests;
-
-#[cfg(test)]
-mod resume_tests;
-
-#[cfg(test)]
-mod cpu_set_tests;
-
-#[cfg(test)]
-mod lapic_tests;
-
-mod lapic;
-
-mod pc_interrupts;
-
-mod pc_firmware;
-
-#[cfg(test)]
-mod pc_firmware_tests;
-
-#[cfg(test)]
-mod execution_tests;
-
-#[cfg(test)]
-mod native_scheduling_tests;
-
-mod checkpoint_capture;
-mod coordinator;
-mod execution;
-mod mmio;
-mod port_io;
-
-#[cfg(test)]
-mod mmio_rmw_tests;
-
-#[cfg(test)]
-mod native_mmio_tests;
-
-#[cfg(test)]
-mod lapic_priority_tests;
-
-#[cfg(test)]
-mod cpu_identity_tests;
-
-#[cfg(test)]
-mod aarch64_cluster_tests;
-
-#[cfg(all(test, feature = "hvf", target_os = "macos", target_arch = "aarch64"))]
-mod native_checkpoint_tests;
-
-#[cfg(all(test, feature = "hvf", target_os = "macos", target_arch = "x86_64"))]
-mod native_intel_checkpoint_tests;
-
 mod backend_transaction;
+mod checkpoint_capture;
 mod checkpoint_restore;
-
-#[cfg(all(test, feature = "debug"))]
-mod gdb_smp_tests;
-
-#[cfg(all(test, feature = "debug"))]
-mod gdb_lifecycle_tests;
-
+mod clock;
+mod coordinator;
 #[cfg(feature = "debug")]
 mod debugger;
 #[cfg(feature = "debug")]
 mod debugger_control;
-
 #[cfg(feature = "debug")]
 mod debugger_memory;
+mod execution;
+mod lapic;
+mod mmio;
+mod parallel;
+mod pc_firmware;
+mod pc_interrupts;
+mod port_io;
+mod riscv_startup;
 
 #[cfg(feature = "debug")]
 impl Drop for Vmm {
@@ -1473,39 +1425,88 @@ impl Drop for Vmm {
     }
 }
 
-#[cfg(test)]
-mod lapic_clock_tests;
-
-#[cfg(test)]
-mod pc_owned_capture_tests;
-
-#[cfg(test)]
-mod s5l_bounded_tests;
-
-#[cfg(test)]
-mod s5l_context_tests;
-
-#[cfg(test)]
+// These tests build machines or saved records for more than one guest.
+#[cfg(all(test, feature = "all-guests"))]
+mod aarch64_cluster_tests;
+#[cfg(all(test, feature = "all-guests"))]
+mod backend_context_tests;
+#[cfg(all(test, feature = "all-guests"))]
+mod bundle_tests;
+#[cfg(all(test, feature = "all-guests"))]
+mod checkpoint_tests;
+#[cfg(all(test, feature = "all-guests"))]
 mod clock_tests;
-
-mod clock;
-
-#[cfg(test)]
-mod rtc_clock_tests;
-
-#[cfg(test)]
-mod riscv_startup_tests;
-
-mod parallel;
-
-mod riscv_startup;
-
-#[cfg(test)]
+#[cfg(all(test, feature = "all-guests"))]
+mod cortex_m_context_tests;
+#[cfg(all(test, feature = "all-guests"))]
+mod cpu_identity_tests;
+#[cfg(all(test, feature = "all-guests"))]
+mod cpu_set_tests;
+#[cfg(all(test, feature = "all-guests"))]
+mod execution_tests;
+#[cfg(all(test, feature = "all-guests", feature = "debug"))]
+mod gdb_lifecycle_tests;
+#[cfg(all(test, feature = "all-guests", feature = "debug"))]
+mod gdb_smp_tests;
+#[cfg(all(test, feature = "all-guests"))]
+mod gsc_bounded_tests;
+#[cfg(all(test, feature = "all-guests"))]
+mod gsc_context_tests;
+#[cfg(all(test, feature = "all-guests"))]
+mod hexagon_context_tests;
+#[cfg(all(test, feature = "all-guests"))]
+mod lapic_clock_tests;
+#[cfg(all(test, feature = "all-guests"))]
+mod lapic_priority_tests;
+#[cfg(all(test, feature = "all-guests"))]
+mod lapic_tests;
+#[cfg(all(test, feature = "all-guests"))]
+mod mmio_rmw_tests;
+#[cfg(all(
+    test,
+    feature = "all-guests",
+    feature = "hvf",
+    target_os = "macos",
+    target_arch = "aarch64"
+))]
+mod native_checkpoint_tests;
+#[cfg(all(
+    test,
+    feature = "all-guests",
+    feature = "hvf",
+    target_os = "macos",
+    target_arch = "x86_64"
+))]
+mod native_intel_checkpoint_tests;
+#[cfg(all(test, feature = "all-guests"))]
+mod native_mmio_tests;
+#[cfg(all(test, feature = "all-guests"))]
+mod native_scheduling_tests;
+#[cfg(all(test, feature = "all-guests"))]
+mod pc_firmware_tests;
+#[cfg(all(test, feature = "all-guests"))]
+mod pc_owned_capture_tests;
+#[cfg(all(test, feature = "all-guests"))]
+mod resume_tests;
+#[cfg(all(test, feature = "all-guests"))]
 mod riscv_clint_tests;
-
-#[cfg(test)]
+#[cfg(all(test, feature = "all-guests"))]
+mod riscv_context_tests;
+#[cfg(all(test, feature = "all-guests"))]
 mod riscv_plic_tests;
-#[cfg(test)]
+#[cfg(all(test, feature = "all-guests"))]
+mod riscv_startup_tests;
+#[cfg(all(test, feature = "all-guests"))]
 mod riscv_supervisor_irq_tests;
-#[cfg(test)]
+#[cfg(all(test, feature = "all-guests"))]
 mod riscv_trap_tests;
+#[cfg(all(test, feature = "all-guests"))]
+mod rtc_clock_tests;
+#[cfg(all(test, feature = "all-guests"))]
+mod s5l_bounded_tests;
+#[cfg(all(test, feature = "all-guests"))]
+mod s5l_context_tests;
+#[cfg(all(test, feature = "all-guests"))]
+mod storage_tests;
+#[cfg(all(test, feature = "all-guests"))]
+mod x86_context_tests;

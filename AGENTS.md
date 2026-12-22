@@ -208,6 +208,8 @@ or update dependency/lock state incidentally.
 | Validation intent | Feature selection |
 |---|---|
 | Minimal library without guest CPUs | `-p rax --lib --no-default-features` |
+| VM, SMIR and oracle interfaces without a guest | `-p rax --no-default-features --features vm` |
+| One guest or personality | `-p rax --no-default-features --features guest-arm` (or another `guest-*` or `user-*`) |
 | Portable interpreter core / cross-build | `--no-default-features --features all-guests,all-personalities` |
 | Linux x86-64, Linux AArch64, or Apple-Silicon portable CI lane | `--no-default-features --features all-guests,all-personalities,x86_64-suite,smir-jit` |
 | Intel macOS portable CI lane | `--no-default-features --features all-guests,all-personalities,x86_64-suite` |
@@ -250,6 +252,8 @@ and callers before changing an interface.
 | `crates/vm/src/{backend,vcpu,tso}.rs` | Backend creation, vCPU contract exports and host memory ordering selection |
 | `src/vm/` | Compatibility exports |
 | `crates/backend/src/` | `Backend` trait, software VM with CPU and board selection by guest feature, and I/O APIC input for user-space PC controllers |
+| `crates/backend/src/emulator/excluded/` | Stand-ins for the CPUs of guests a build leaves out |
+| `crates/vm/src/machine/unavailable.rs` | Errors for boards whose guest a build leaves out |
 | `crates/backend/emulator/src/` | AArch64, AArch32, Cortex-M, RISC-V and eBPF/SBPF software vCPU adapters, and the Arm and GSC board runtimes in `arm/boards/` and `riscv/boards/` |
 | `src/backend/emulator/` | Compatibility exports for software execution |
 | `crates/backend/src/kvm/x86_64/` | Linux x86-64 KVM backend, enabled by the `kvm` feature |
@@ -304,7 +308,7 @@ and callers before changing an interface.
 | `crates/smir/src/runtime/entry/` | `ExecMem` guest register transfer and native entry points |
 | `crates/smir/src/runtime/executable_memory/` | Executable mapping lifetime and slab allocation under `rax-smir/jit` |
 | `crates/smir/src/lower/aarch64/` | AArch64 host emitter, fusion, register assignment and memory ordering |
-| `crates/smir/x86_64/src/` | x86-64 host lowering and admission checks |
+| `crates/smir/x86_64/src/` | x86-64 host lowering, and admission checks for x86-64 guests under `smir-jit` |
 | `src/smir/lower/` | Host thread policy, compatibility exports, CPU comparisons and JIT integration tests |
 | `crates/smir/src/runtime/admission/` | Arm guest admission on both hosts, x86-64 admission on AArch64 and shared scalar checks |
 | `crates/smir/src/runtime/x86_64/` | x86-64 native entry and XMM/YMM wrappers |

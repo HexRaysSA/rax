@@ -7,6 +7,11 @@
 #   make install    install headers, libraries, and pkg-config (PREFIX=/usr/local)
 #   make clean      remove built example binaries
 #
+# RAX_FEATURES adds comma-separated cargo features. RAX_DEFAULT_FEATURES=0
+# leaves out the guests and process personalities RAX_FEATURES does not name:
+#
+#   make RAX_DEFAULT_FEATURES=0 RAX_FEATURES=guest-arm,jit
+#
 # The cargo workspace places artifacts in ../target/{release,debug}.
 # ============================================================================
 
@@ -16,7 +21,18 @@ CC          ?= cc
 CXX         ?= c++
 PROFILE     ?= release
 
-HERE        := $(dir $(abspath $(lastword $(MAKEFILE_LIST))))
+RAX_DEFAULT_FEATURES ?= 1
+RAX_FEATURES         ?=
+
+FEATURE_FLAGS :=
+ifneq ($(filter 0 no off OFF false,$(RAX_DEFAULT_FEATURES)),)
+  FEATURE_FLAGS += --no-default-features
+endif
+ifneq ($(strip $(RAX_FEATURES)),)
+  FEATURE_FLAGS += --features "$(RAX_FEATURES)"
+endif
+
+HERE       := $(dir $(abspath $(lastword $(MAKEFILE_LIST))))
 TARGET_DIR  ?= $(HERE)../target
 INCDIR      := $(HERE)include
 PKG_VERSION := $(shell sed -n 's/^\#define RAX_API_[A-Z]* \([0-9]*\)u/\1/p' "$(INCDIR)/rax.h" | paste -sd. -)
@@ -62,13 +78,13 @@ CXXFLAGS    ?= -O2 -Wall -Wextra -std=c++17
 all: release
 
 release:
-	$(CARGO) build --locked --package rax-capi --release
+	$(CARGO) build --locked --package rax-capi --release $(FEATURE_FLAGS)
 
 debug:
-	$(CARGO) build --locked --package rax-capi
+	$(CARGO) build --locked --package rax-capi $(FEATURE_FLAGS)
 
 lib:
-	$(CARGO) build --locked --package rax-capi $(CARGO_FLAGS)
+	$(CARGO) build --locked --package rax-capi $(CARGO_FLAGS) $(FEATURE_FLAGS)
 
 # Build the library, compile all examples against the dynamic lib, run them.
 test: lib abi-test examples

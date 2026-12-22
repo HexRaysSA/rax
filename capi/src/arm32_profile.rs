@@ -5,7 +5,7 @@ use crate::arch::RaxArch;
 use crate::engine::{Engine, engine_mut, engine_ref};
 use crate::{RaxStatus, guard};
 use rax_engine::config::Aarch32Isa;
-use rax_engine::isa::arm::aarch32::profile::Aarch32CoreProfile;
+use rax_model_arm::aarch32::profile::Aarch32CoreProfile;
 
 pub const RAX_ARM32_PROFILE_DEFAULT: u32 = 0;
 pub const RAX_ARM32_PROFILE_V4: u32 = 1;

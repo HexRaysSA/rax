@@ -12,45 +12,58 @@ include = ["/src/**/*.rs", "/src/debug/gdb/target.xml", "/Cargo.toml"]
 workspace = true
 
 [features]
+# Each guest feature compiles its CPUs, boards and boot code. Configuration and
+# checkpoint types do not depend on the selection.
+default = ["all-guests"]
+# Tests that build machines or records for several guests need this feature.
+all-guests = ["guest-arm", "guest-hexagon", "guest-riscv", "guest-x86_64"]
 debug = [
     "rax-backend/debug",
     "rax-contracts/debug",
-    "rax-isa-hexagon/debug",
-    "rax-isa-x86_64/debug",
+    "rax-isa-x86_64?/debug",
     "rax-memory/debug",
 ]
+guest-arm = [
+    "dep:rax-backend-emulator",
+    "dep:rax-isa-arm",
+    "rax-backend-emulator/guest-arm",
+    "rax-backend/guest-arm",
+]
+guest-hexagon = ["rax-backend/guest-hexagon"]
+guest-riscv = [
+    "dep:rax-backend-emulator",
+    "dep:rax-isa-riscv",
+    "rax-backend-emulator/guest-riscv",
+    "rax-backend/guest-riscv",
+]
+guest-x86_64 = ["dep:linux-loader", "dep:rax-isa-x86_64", "rax-backend/guest-x86_64"]
 hvf = ["rax-backend/hvf", "rax-core/hvf"]
 kvm = [
+    "guest-x86_64",
     "dep:kvm-bindings",
     "rax-backend/kvm",
     "rax-core/kvm",
     "rax-devices/kvm",
     "rax-memory/kvm",
 ]
-profiling = ["rax-isa-x86_64/profiling", "rax-observability/profiling"]
-smir-jit = ["rax-backend/smir-jit", "rax-backend-emulator/smir-jit"]
-trace = ["rax-isa-x86_64/trace", "rax-observability/trace"]
+profiling = ["rax-isa-x86_64?/profiling", "rax-observability/profiling"]
+smir-jit = ["rax-backend/smir-jit"]
+trace = ["rax-isa-x86_64?/trace", "rax-observability/trace"]
 
 [dependencies]
 goblin.workspace = true
-linux-loader.workspace = true
-rax-backend = { workspace = true, features = [
-    "guest-arm",
-    "guest-hexagon",
-    "guest-riscv",
-    "guest-x86_64",
-] }
-rax-backend-emulator = { workspace = true, features = ["guest-arm", "guest-riscv"] }
+linux-loader = { workspace = true, optional = true }
+rax-backend.workspace = true
+rax-backend-emulator = { workspace = true, optional = true }
 rax-checkpoint = { workspace = true, features = ["compression"] }
 rax-config.workspace = true
 rax-contracts.workspace = true
 rax-core.workspace = true
 rax-devices.workspace = true
 rax-host.workspace = true
-rax-isa-arm.workspace = true
-rax-isa-hexagon.workspace = true
-rax-isa-riscv.workspace = true
-rax-isa-x86_64.workspace = true
+rax-isa-arm = { workspace = true, optional = true }
+rax-isa-riscv = { workspace = true, optional = true }
+rax-isa-x86_64 = { workspace = true, optional = true }
 rax-memory.workspace = true
 rax-model-arm.workspace = true
 rax-model-x86_64.workspace = true
@@ -80,5 +93,6 @@ rax-devices = { workspace = true, features = ["checkpoint-test-support"] }
 rax-devices-core.workspace = true
 rax-host = { workspace = true, features = ["test-instrumentation"] }
 rax-isa-arm = { workspace = true, features = ["test-instrumentation"] }
+rax-isa-hexagon.workspace = true
 rax-memory = { workspace = true, features = ["test-instrumentation"] }
 roxmltree.workspace = true

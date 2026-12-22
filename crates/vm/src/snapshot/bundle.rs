@@ -1,5 +1,6 @@
 //! Additive extension container without changing the public base Snapshot shape.
 use super::{CpuSnapshot, CpuSnapshots, PciSnapshot, PhysicalMemorySnapshot, Snapshot, codec};
+use crate::backend::emulator::platform;
 use crate::error::{Error, Result};
 use crate::runtime::pci_state::PciDeviceCheckpoint;
 use std::path::Path;
@@ -466,7 +467,7 @@ impl SnapshotBundle {
                     ));
                 }
                 vec![(
-                    crate::machine::arm_virt::AARCH64_RAM_BASE,
+                    rax_memory::arm_virt::AARCH64_RAM_BASE,
                     self.base.memory_size,
                 )]
             } else {
@@ -474,9 +475,7 @@ impl SnapshotBundle {
                     .vm_context
                     .as_ref()
                     .ok_or_else(|| Error::InvalidConfig("missing native Intel VM graph".into()))?;
-                let shared =
-                    rax_backend::hvf::x86_64::context::GlobalContext::decode(&shared.data)?;
-                shared.require_controller_owned_irqs()?;
+                let regions = super::producer::intel::mapped_ram(shared)?;
                 if self
                     .execution
                     .as_ref()
@@ -492,7 +491,7 @@ impl SnapshotBundle {
                         "native Intel checkpoint requires its PCI bridge image".into(),
                     ));
                 }
-                shared.regions
+                regions
             };
             for (base, size) in spans {
                 let end = base.checked_add(size).ok_or_else(|| {
@@ -516,7 +515,7 @@ impl SnapshotBundle {
             && self.backend_contexts.as_ref().is_some_and(|contexts| {
                 contexts.entries().iter().flatten().any(|context| {
                     context.kind == super::X86_64_CONTEXT
-                        && rax_isa_x86_64::X86_64Vcpu::context_requires_ioapic(&context.data)
+                        && platform::x86_context_requires_ioapic(&context.data)
                 })
             })
         {
@@ -560,7 +559,7 @@ impl SnapshotBundle {
         let execution = self.execution();
         let config = &self.base().config;
 
-        rax_backend_emulator::arm::aarch64::Aarch64Vcpu::validate_counter_clock_set(
+        platform::validate_arm_counter_clocks(
             config.arch,
             config.vcpus,
             self.backend_contexts(),
@@ -583,7 +582,7 @@ impl SnapshotBundle {
                     && record.kind == super::RISCV_CONTEXT
                 {
                     let ([uses_clint, uses_plic, uses_sv39], uart_write_issued) =
-                        rax_backend_emulator::riscv::checkpoint_profiles(&record.data)?;
+                        platform::riscv_checkpoint_profiles(&record.data)?;
                     platform_harts += usize::from(uses_clint);
                     plic_harts += usize::from(uses_plic);
                     sv39_harts += usize::from(uses_sv39);
@@ -721,26 +720,7 @@ impl SnapshotBundle {
                 let contexts = self.backend_contexts.as_ref().ok_or_else(|| {
                     Error::InvalidConfig("missing native Intel CPU contexts".into())
                 })?;
-                for (context, apic) in contexts.entries().iter().zip(&execution.local_apics) {
-                    let record = context.as_ref().ok_or_else(|| {
-                        Error::InvalidConfig("missing native Intel CPU producer".into())
-                    })?;
-                    let context = rax_backend::hvf::x86_64::context::Context::decode(&record.data)?;
-                    if context.tpr != apic.registers.priority_handle().load() {
-                        return Err(Error::InvalidConfig(
-                            "native Intel TPR and local APIC priority differ".into(),
-                        ));
-                    }
-                    let timer = apic.registers.deadline_handle().snapshot();
-                    if context
-                        .deadline
-                        .map_or(!timer.is_quiescent(), |saved| saved != timer)
-                    {
-                        return Err(Error::InvalidConfig(
-                            "native Intel deadline and local APIC timer differ".into(),
-                        ));
-                    }
-                }
+                super::producer::intel::validate_local_apics(contexts, &execution.local_apics)?;
             }
             if super::producer::is_native(&self.base.config)
                 && self.base.config.arch == crate::config::ArchKind::Aarch64
@@ -749,24 +729,7 @@ impl SnapshotBundle {
                     .vm_context
                     .as_ref()
                     .ok_or_else(|| Error::InvalidConfig("missing native power graph".into()))?;
-                let shared =
-                    rax_backend::hvf::aarch64::context::GlobalContext::decode(&shared.data)?;
-                shared.power.validate_online(&execution.online)?;
-                if let Some(uart) = &execution.pl011 {
-                    use crate::machine::arm_virt::AARCH64_UART_IRQ;
-
-                    // The native shadow starts low and records each successful
-                    // change to the physical line.
-                    let level = shared
-                        .irq_levels
-                        .binary_search_by_key(&AARCH64_UART_IRQ, |&(irq, _)| irq)
-                        .is_ok_and(|index| shared.irq_levels[index].1);
-                    if level != uart.irq_pending() {
-                        return Err(Error::InvalidConfig(
-                            "native GIC SPI level disagrees with PL011 output".into(),
-                        ));
-                    }
-                }
+                super::producer::arm64::validate_execution(shared, execution)?;
             }
         }
         if let Some(clock) = &self.clock {

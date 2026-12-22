@@ -113,6 +113,8 @@ Both library forms are installed by default. `RAX_BUILD_SHARED` and
 `RAX_BUILD_STATIC` select installed targets; Cargo still produces its declared
 crate types. `RAX_CARGO_TARGET` selects a Rust triple and must match the CMake
 C/C++ toolchain. `RAX_FEATURES` accepts a semicolon-separated feature list.
+Set `RAX_DEFAULT_FEATURES=OFF` to include only the [guests and
+personalities](#optional-cargo-features) listed there.
 Builds use `--locked` and rerun Cargo's freshness check for source changes.
 
 Downstream, no Rust installation or source checkout is required:
@@ -306,10 +308,17 @@ The architecture-specific lifting and instruction metadata functions also
 return `RAX_ERR_UNSUPPORTED` for excluded guests. The existing C architecture
 enum has no eBPF entry.
 
-The SDK omits unselected OS personality crates. Its VM and oracle entry
-points still share the full set of CPU implementations. Guest selectors
-restrict API access even when another package enables additional engines.
-Use `-p rax --lib` to prune CPU dependencies in a Rust build.
+A reduced library contains only the CPUs, decoders, lifters and OS
+personalities you select. The Makefile and CMake builds take the same names:
+
+```sh
+make -C capi RAX_DEFAULT_FEATURES=0 RAX_FEATURES=guest-arm,jit
+cmake -S capi -B build -DRAX_DEFAULT_FEATURES=OFF -DRAX_FEATURES="guest-arm;jit"
+```
+
+Without any guest the library still links, and every request for guest code
+returns `RAX_ERR_UNSUPPORTED`. Cargo unifies features between packages built
+together, so build `rax-capi` with `-p rax-capi` to keep the selection.
 
 | feature | effect |
 |---------|--------|

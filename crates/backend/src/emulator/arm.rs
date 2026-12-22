@@ -23,11 +23,14 @@ pub(super) struct Shared {
     coordinated_armv6_jit: OnceLock<()>,
 }
 
+impl Shared {
+    pub(super) fn coordinated_armv6_jit(&self) -> bool {
+        self.coordinated_armv6_jit.get().is_some()
+    }
+}
+
 impl EmulatorVm {
-    /// Allow native Armv6 regions while the VM coordinates its CPUs.
-    ///
-    /// CPUs read this once, so call it before creating them.
-    pub fn enable_coordinated_armv6_jit(&self) {
+    pub(super) fn allow_coordinated_armv6_jit(&self) {
         if cfg!(all(
             feature = "smir-jit",
             target_arch = "x86_64",
@@ -38,15 +41,6 @@ impl EmulatorVm {
         {
             let _ = self.arm.coordinated_armv6_jit.set(());
         }
-    }
-
-    pub fn supports_coordinated_armv6_jit(&self) -> bool {
-        self.arm.coordinated_armv6_jit.get().is_some()
-    }
-
-    /// AArch64 power and interrupt state, once the topology is configured.
-    pub fn arm_cluster(&self) -> Option<Arc<ArmCluster>> {
-        self.arm.cluster.get().cloned()
     }
 
     pub(super) fn configure_arm_cluster(&self, count: u8, ram_end: u64) -> Result<()> {

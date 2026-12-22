@@ -48,8 +48,11 @@ include(CMakePackageConfigHelpers)
 set(RAX_CARGO_PROFILE "release" CACHE STRING "cargo profile: release|dev")
 option(RAX_BUILD_SHARED "Build/expose the shared library target" ON)
 option(RAX_BUILD_STATIC "Build/expose the static library target" ON)
-# Optional cargo feature list, e.g. -DRAX_FEATURES="jit;hvf"
-set(RAX_FEATURES "" CACHE STRING "extra cargo features (semicolon-separated)")
+# Every guest and process personality is included by default. Turn this off and
+# name the wanted ones in RAX_FEATURES for a smaller library.
+option(RAX_DEFAULT_FEATURES "Include every guest and process personality" ON)
+# Cargo feature list, e.g. -DRAX_FEATURES="guest-arm;jit"
+set(RAX_FEATURES "" CACHE STRING "cargo features to enable (semicolon-separated)")
 set(RAX_CARGO_TARGET "" CACHE STRING "Rust target triple; must match the C/C++ toolchain")
 if(NOT RAX_BUILD_SHARED AND NOT RAX_BUILD_STATIC)
     message(FATAL_ERROR "Enable at least one of RAX_BUILD_SHARED/RAX_BUILD_STATIC")
@@ -111,9 +114,12 @@ endif()
 
 # Assemble cargo feature flags.
 set(_rax_feature_flags "")
+if(NOT RAX_DEFAULT_FEATURES)
+    list(APPEND _rax_feature_flags "--no-default-features")
+endif()
 if(RAX_FEATURES)
     string(REPLACE ";" "," _rax_feature_csv "${RAX_FEATURES}")
-    set(_rax_feature_flags "--features" "${_rax_feature_csv}")
+    list(APPEND _rax_feature_flags "--features" "${_rax_feature_csv}")
 endif()
 
 # ----------------------------------------------------------------------------

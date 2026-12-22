@@ -1,6 +1,5 @@
 //! Checkpoint target admission and coordinated component publication.
 use super::*;
-use rax_backend_emulator::riscv::{platform::FREQUENCY_HZ, project_checkpoint_signals};
 
 impl Vmm {
     pub(super) fn validate_legacy_checkpoint_cpu(
@@ -252,11 +251,7 @@ impl Vmm {
                 "AArch64 SMP checkpoint requires shared interrupt/power state".into(),
             ));
         }
-        let arm_cluster = self
-            .vm
-            .as_any()
-            .downcast_ref::<crate::backend::emulator::EmulatorVm>()
-            .and_then(|vm| vm.arm_cluster());
+        let arm_cluster = self.arm_cluster();
         let mut arm_restore = if let Some(saved) = bundle.execution()
             && let Some(state) = &saved.arm_cluster
         {
@@ -326,16 +321,13 @@ impl Vmm {
         let riscv_state = bundle
             .execution()
             .and_then(|state| state.riscv_platform.as_ref());
-        let riscv_frontier =
-            riscv_state.map(|platform| (platform, publication_clock.counter_ticks(FREQUENCY_HZ)));
         for (hart, (vcpu, (state, emulator, context))) in self.vcpus.iter().zip(&states).enumerate()
         {
             let projected;
-            let (state, context) = if let Some((platform, ticks)) = riscv_frontier {
+            let (state, context) = if let Some(platform) = riscv_state {
                 // The original pair has been validated. Rebuild cached inputs
                 // from the shared devices before publishing the replacement.
-                projected =
-                    project_checkpoint_signals(hart, platform.signals_at(hart, ticks)?, *context)?;
+                projected = platform.project_cpu(hart, &publication_clock, *context)?;
                 (&projected.0, Some(&projected.1))
             } else {
                 (*state, *context)
@@ -400,11 +392,7 @@ impl Vmm {
                 ))
             })
             .transpose()?;
-        let riscv_platform = self
-            .vm
-            .as_any()
-            .downcast_ref::<crate::backend::emulator::EmulatorVm>()
-            .and_then(|vm| vm.riscv_platform());
+        let riscv_platform = self.riscv_platform();
         if let Some(platform) = &riscv_platform {
             platform.validate_checkpoint(riscv_state)?;
         } else if riscv_state.is_some() {
@@ -425,7 +413,7 @@ impl Vmm {
             }
         }
         if let Some(state) = &mut arm_restore {
-            state.shutdown |= legacy_arm_shutdown;
+            state.include_shutdown(legacy_arm_shutdown);
         }
         let uart_state = bundle.execution().and_then(|state| state.pl011.clone());
         if uart_state.is_some() && self.pl011.is_none() {
@@ -702,12 +690,8 @@ impl Vmm {
         }
         let lock_err =
             |what: &str| Error::Emulator(format!("device {what} lock poisoned during restore"));
-        let emulator = self
-            .vm
-            .as_any()
-            .downcast_ref::<crate::backend::emulator::EmulatorVm>();
-        let platform = emulator.and_then(|vm| vm.riscv_platform());
-        let arm_cluster = emulator.and_then(|vm| vm.arm_cluster());
+        let platform = self.riscv_platform();
+        let arm_cluster = self.arm_cluster();
         let commit = || -> Result<()> {
             let mut pic = self.pic.lock().map_err(|_| lock_err("pic"))?;
             let mut pit = self.pit.lock().map_err(|_| lock_err("pit"))?;

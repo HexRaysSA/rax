@@ -131,7 +131,8 @@ The PGO target is explicitly host-tuned by default. Set `PGO_TARGET_CPU=x86-64-v
 
 ## Building Linux process emulation
 
-`rax-user` is a root-package binary with no additional feature requirement:
+`rax-user` is a root-package binary that needs at least one `user-*` feature.
+Use `user-linux` alone to [leave out the other personalities](../reference/build-features.md#root-package):
 
 ```sh
 cargo build --release --locked --no-default-features --features all-guests,all-personalities --bin rax-user

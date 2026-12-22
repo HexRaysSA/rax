@@ -5,7 +5,7 @@ use std::sync::{Arc, OnceLock};
 use rax_config::kinds::HexagonBoardKind;
 use rax_contracts::VCpu;
 use rax_contracts::backend_context::BackendContexts;
-use rax_core::guest::ArchKind;
+use rax_core::guest::{ArchKind, HexagonIsa};
 use rax_core::{Error, Result};
 use rax_devices_hexagon::comet_timer;
 use rax_isa_hexagon::{HexagonCore, HexagonVcpu};
@@ -135,6 +135,17 @@ pub fn resume_board(
         )));
     }
     Ok(Some(saved))
+}
+
+/// Check the thread count against the hardware threads of one processor.
+pub fn validate_monitor_topology(isa: HexagonIsa, count: u8) -> Result<()> {
+    let limit = HexagonCore::maximum_threads(isa);
+    if !(1..=limit).contains(&count) {
+        return Err(Error::InvalidConfig(format!(
+            "Hexagon Monitor requires 1 to {limit} threads"
+        )));
+    }
+    Ok(())
 }
 
 /// Check the fixed Comet processor count and memory map.

@@ -8,12 +8,16 @@ use super::sbi::{
     HartStartRequest, HsmState, SBI_ERR_ALREADY_STARTED, SBI_ERR_ALREADY_STOPPED,
     SBI_ERR_INVALID_PARAM, SBI_SUCCESS,
 };
+use rax_contracts::backend_context::BackendContext;
 use rax_core::error::{Error, Result};
 use rax_core::sync::{VcpuKick, kick_bits};
-use rax_core::timing::{CLOCK_EPOCH_QUANTA, ClockMode, RETIREMENT_FREQUENCY_HZ, TimingContext};
-use rax_devices::interconnect::bus::MmioDevice;
+use rax_core::timing::{
+    CLOCK_EPOCH_QUANTA, ClockMode, ClockState, RETIREMENT_FREQUENCY_HZ, TimingContext,
+};
+use rax_devices::interconnect::bus::{MmioDevice, MmioRange};
 use rax_devices::peripheral::serial::Serial16550;
 use rax_isa_riscv::{MemError, MemResult};
+use rax_state::snapshot::CpuState;
 use serde::{Deserialize, Serialize};
 use std::sync::{
     Arc, Mutex, OnceLock,
@@ -73,6 +77,17 @@ fn saved_compare<'de, D: serde::Deserializer<'de>>(
     rax_core::checkpoint_serde::vector::<u64, D, { u8::MAX as usize }>(d)
 }
 impl PlatformCheckpoint {
+    /// Rebuild a hart's cached inputs from the shared devices at `clock`.
+    pub fn project_cpu(
+        &self,
+        hart: usize,
+        clock: &ClockState,
+        private: Option<&BackendContext>,
+    ) -> Result<(CpuState, BackendContext)> {
+        let signals = self.signals_at(hart, clock.counter_ticks(FREQUENCY_HZ))?;
+        super::project_checkpoint_signals(hart, signals, private)
+    }
+
     pub fn signals_at(&self, hart: usize, ticks: u64) -> Result<Signals> {
         let (software, compare) = self
             .msip
@@ -636,6 +651,30 @@ impl Platform {
     pub fn write_uart(&self, addr: u64, bytes: &[u8]) -> Result<bool> {
         self.with_serial(false, |serial| serial.write(addr, bytes))
     }
+    /// Whether an access lies entirely within the UART registers.
+    pub fn owns_uart(&self, address: u64, size: usize) -> bool {
+        let end = UART_BASE + UART_LEN;
+        (UART_BASE..end).contains(&address) && size as u64 <= end - address
+    }
+
+    /// Controller windows that no hart can use as RAM.
+    pub fn controller_ranges(&self) -> Vec<MmioRange> {
+        let mut ranges = Vec::new();
+        if self.enabled() {
+            ranges.push(MmioRange {
+                base: BASE,
+                len: LEN,
+            });
+        }
+        if self.plic_enabled() {
+            ranges.push(MmioRange {
+                base: PLIC_BASE,
+                len: PLIC_LEN,
+            });
+        }
+        ranges
+    }
+
     pub fn publish_uart_write(&self) -> Result<()> {
         self.with_serial(true, |_| ())?;
         Ok(())

@@ -5,7 +5,7 @@ use super::{CpuState, RaxStatus, Reader, Writer};
 use crate::arch::RAX_MODE_THUMB;
 use crate::arm32_profile::{RaxArm32Config, decode, encode_profile};
 use crate::vcpu::Vcpu;
-use rax_engine::isa::arm::aarch32::{
+use rax_model_arm::aarch32::{
     jazelle::JazelleState, profile::Aarch32CoreProfile, xscale::XscaleState,
 };
 

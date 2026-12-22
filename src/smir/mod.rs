@@ -106,11 +106,17 @@ pub use ir::{
     x86_evex_scalar_fp16_arithmetic_replay_spans, x86_evex_scalar_fp16_fma_replay_spans,
     x86_evex_shared_count_shift_replay_spans,
 };
+#[cfg(feature = "guest-arm")]
 pub use lift::aarch64::Aarch64Lifter;
+#[cfg(feature = "guest-x86_64")]
 pub use lift::avx10::{Avx10Lifter, EvexPrefix};
+#[cfg(feature = "guest-ebpf")]
 pub use lift::ebpf::EbpfLifter;
+#[cfg(feature = "guest-hexagon")]
 pub use lift::hexagon::HexagonLifter;
+#[cfg(feature = "guest-riscv")]
 pub use lift::riscv::RiscVLifter;
+#[cfg(feature = "guest-x86_64")]
 pub use lift::x86_64::X86_64Lifter;
 pub use lift::{ControlFlow, LiftContext, LiftError, LiftResult, SmirLifter};
 pub use lower::avx10::{Avx10Lowerer, EvexEncoder};

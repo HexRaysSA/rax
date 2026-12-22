@@ -10,6 +10,7 @@ pub mod memory;
 pub mod ops;
 mod trap;
 pub mod types;
+mod x86_mode;
 mod x86_native_replay;
 mod x86_retirement;
 
@@ -21,6 +22,7 @@ pub use function::{
     SmirFunction, SmirModule,
 };
 pub use trap::{TrapKind, X86Segment, X86StringIoKind};
+pub use x86_mode::X86LiftMode;
 pub use x86_native_replay::*;
 pub use x86_retirement::{split_x86_retirement, validate_x86_retirement};
 

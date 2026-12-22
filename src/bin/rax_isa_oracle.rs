@@ -3,13 +3,13 @@ use std::path::PathBuf;
 
 use clap::{Parser, ValueEnum};
 use rax::config::{Aarch32Isa, Endianness, HexagonIsa};
-use rax::isa::ebpf::decode::{EbpfDialect, SbpfVersion};
-use rax::isa::riscv::Xlen;
 use rax::oracle::{
     ArmState, OracleIsa, OracleOptions, OracleSeed, RiscVIsaProfile, X86CodeSize, decode_to_json,
     decode_to_json_with_seed, parse_hex_bytes,
 };
 use rax::smir::SourceArch;
+use rax_model_ebpf::decode::{EbpfDialect, SbpfVersion};
+use rax_model_riscv::Xlen;
 
 #[derive(Parser, Debug)]
 #[command(about = "Decode ISA bytes with rax decoders and emit a JSON oracle record")]

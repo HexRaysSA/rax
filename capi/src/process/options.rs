@@ -6,6 +6,8 @@ use rax_engine::user::darwin::{DarwinConfig, abi::DarwinAbi};
 use rax_engine::user::linux::LinuxConfig;
 #[cfg(feature = "user-windows")]
 use rax_engine::user::windows::WindowsConfig;
+use rax_user_core::console::Console;
+use rax_user_core::sched::UserThreadingMode;
 use serde_json::Value;
 use std::collections::BTreeMap;
 
@@ -57,7 +59,7 @@ pub(super) enum Backend {
 }
 
 impl Config {
-    pub(super) fn console(&self) -> rax_engine::user::console::Console {
+    pub(super) fn console(&self) -> Console {
         match self.backend {
             #[cfg(feature = "user-windows")]
             Backend::Windows(ref config) => config.console.clone(),
@@ -246,9 +248,9 @@ pub(super) fn config(bytes: &[u8]) -> Result<Config> {
     let seed = Some(number(&value, "seed", 0, 0, u64::MAX)?);
     let threading_mode = if object.contains_key("threading_mode") {
         Some(match text(&value, "threading_mode", "")?.as_str() {
-            "auto" => rax_engine::user::sched::UserThreadingMode::Auto,
-            "parallel" => rax_engine::user::sched::UserThreadingMode::Parallel,
-            "deterministic" => rax_engine::user::sched::UserThreadingMode::Deterministic,
+            "auto" => UserThreadingMode::Auto,
+            "parallel" => UserThreadingMode::Parallel,
+            "deterministic" => UserThreadingMode::Deterministic,
             _ => {
                 return Err(bad(
                     "threading_mode must be auto, parallel, or deterministic",

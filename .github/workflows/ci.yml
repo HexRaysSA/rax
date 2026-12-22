@@ -83,6 +83,16 @@ jobs:
           for guest in arm ebpf hexagon riscv x86_64; do
             cargo check --locked -p rax-smir --no-default-features --features "jit,guest-$guest"
             cargo check --locked -p rax-oracle --all-targets --no-default-features --features "guest-$guest"
+            cargo check --locked -p rax --all-targets --no-default-features --features "guest-$guest,smir-jit"
+          done
+          cargo test --locked -p rax-capi --lib --no-default-features selectors::
+          for guest in arm hexagon riscv x86_64; do
+            cargo check --locked -p rax-backend --no-default-features --features "guest-$guest"
+            cargo check --locked -p rax-vm --all-targets --no-default-features --features "guest-$guest"
+            cargo test --locked -p rax-capi --lib --no-default-features --features "guest-$guest" selectors::
+          done
+          for personality in darwin linux windows; do
+            cargo test --locked -p rax --no-default-features --features "user-$personality" --test user_selection
           done
       - name: rustfmt --check
         run: cargo fmt --all --check

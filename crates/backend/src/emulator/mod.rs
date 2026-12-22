@@ -25,10 +25,16 @@ use checkpoint_machine::MachineFamily;
 #[cfg(feature = "guest-arm")]
 mod arm;
 mod checkpoint_machine;
+mod excluded;
+#[cfg(not(feature = "guest-hexagon"))]
+pub use excluded::hexagon;
 #[cfg(feature = "guest-hexagon")]
 pub mod hexagon;
+pub mod platform;
 #[cfg(feature = "guest-riscv")]
 mod riscv;
+
+use platform::{ArmCluster, RiscvPlatform};
 
 /// Software emulator backend.
 pub struct EmulatorBackend {
@@ -134,9 +140,9 @@ impl Backend for EmulatorBackend {
     }
 }
 
-/// Reject a guest whose CPU was left out of this build.
-fn require_guest(arch: ArchKind) -> Result<()> {
-    let (included, feature) = match arch {
+/// The feature that compiles a guest, and whether this build enables it.
+fn guest_feature(arch: ArchKind) -> (bool, &'static str) {
+    match arch {
         ArchKind::X86_64 => (cfg!(feature = "guest-x86_64"), "guest-x86_64"),
         ArchKind::Hexagon => (cfg!(feature = "guest-hexagon"), "guest-hexagon"),
         ArchKind::Riscv64 => (cfg!(feature = "guest-riscv"), "guest-riscv"),
@@ -146,13 +152,27 @@ fn require_guest(arch: ArchKind) -> Result<()> {
         | ArchKind::CortexM
         | ArchKind::CortexR
         | ArchKind::Armv5tej => (cfg!(feature = "guest-arm"), "guest-arm"),
-    };
-    if included {
+    }
+}
+
+pub fn includes_guest(arch: ArchKind) -> bool {
+    guest_feature(arch).0
+}
+
+/// Reject a guest whose CPU was left out of this build.
+pub fn require_guest(arch: ArchKind) -> Result<()> {
+    if includes_guest(arch) {
         return Ok(());
     }
-    Err(Error::InvalidConfig(format!(
+    Err(excluded_guest(arch))
+}
+
+/// The error for work that needs a guest this build leaves out.
+pub fn excluded_guest(arch: ArchKind) -> Error {
+    let (_, feature) = guest_feature(arch);
+    Error::InvalidConfig(format!(
         "{arch:?} guests are not included in this build (enable the {feature} feature)"
-    )))
+    ))
 }
 
 /// Emulated VM instance.
@@ -204,6 +224,37 @@ impl EmulatorVm {
             #[cfg(feature = "guest-x86_64")]
             software_ioapic: Default::default(),
         }
+    }
+
+    /// AArch64 power and interrupt state, once the topology is configured.
+    pub fn arm_cluster(&self) -> Option<Arc<ArmCluster>> {
+        #[cfg(feature = "guest-arm")]
+        return self.arm.cluster.get().cloned();
+        #[cfg(not(feature = "guest-arm"))]
+        None
+    }
+
+    /// CLINT, PLIC and firmware state, once the topology is configured.
+    pub fn riscv_platform(&self) -> Option<Arc<RiscvPlatform>> {
+        #[cfg(feature = "guest-riscv")]
+        return self.riscv.platform.get().cloned();
+        #[cfg(not(feature = "guest-riscv"))]
+        None
+    }
+
+    /// Allow native Armv6 regions while the VM coordinates its CPUs.
+    ///
+    /// CPUs read this once, so call it before creating them.
+    pub fn enable_coordinated_armv6_jit(&self) {
+        #[cfg(feature = "guest-arm")]
+        self.allow_coordinated_armv6_jit();
+    }
+
+    pub fn supports_coordinated_armv6_jit(&self) -> bool {
+        #[cfg(feature = "guest-arm")]
+        return self.arm.coordinated_armv6_jit();
+        #[cfg(not(feature = "guest-arm"))]
+        false
     }
 
     /// Only the generic RV64 bare-metal machine resets every configured hart.

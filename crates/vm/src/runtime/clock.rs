@@ -35,7 +35,12 @@ impl Vmm {
 
 impl Vmm {
     pub(super) fn resume_intel_checkpoint_clock(&mut self) -> Result<()> {
-        #[cfg(all(feature = "hvf", target_os = "macos", target_arch = "x86_64"))]
+        #[cfg(all(
+            feature = "guest-x86_64",
+            feature = "hvf",
+            target_os = "macos",
+            target_arch = "x86_64"
+        ))]
         if let Some(saved_nanos) = self.intel_resume_clock {
             let vm = self
                 .vm

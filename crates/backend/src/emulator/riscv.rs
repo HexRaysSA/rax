@@ -18,11 +18,6 @@ pub(super) struct Shared {
 }
 
 impl EmulatorVm {
-    /// CLINT, PLIC and firmware state, once the topology is configured.
-    pub fn riscv_platform(&self) -> Option<Arc<Platform>> {
-        self.riscv.platform.get().cloned()
-    }
-
     pub(super) fn configure_riscv_platform(&self, count: u8, ram_end: u64) -> Result<()> {
         self.require_new_cluster()?;
         let clock = TimingContext::current().unwrap_or_else(|| Arc::new(TimingContext::new()));

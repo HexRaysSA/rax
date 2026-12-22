@@ -141,18 +141,12 @@ impl Vmm {
                 })
                 .transpose()?,
             riscv_platform: self
-                .vm
-                .as_any()
-                .downcast_ref::<crate::backend::emulator::EmulatorVm>()
-                .and_then(|vm| vm.riscv_platform())
+                .riscv_platform()
                 .map(|platform| platform.checkpoint())
                 .transpose()?
                 .flatten(),
             arm_cluster: self
-                .vm
-                .as_any()
-                .downcast_ref::<crate::backend::emulator::EmulatorVm>()
-                .and_then(|vm| vm.arm_cluster())
+                .arm_cluster()
                 .map(|cluster| cluster.checkpoint())
                 .transpose()?,
         })
@@ -244,8 +238,8 @@ impl Vmm {
             && self
                 .vm
                 .as_any()
-                .downcast_ref::<crate::backend::emulator::EmulatorVm>()
-                .is_some_and(crate::backend::emulator::EmulatorVm::boots_all_riscv_harts);
+                .downcast_ref::<EmulatorVm>()
+                .is_some_and(EmulatorVm::boots_all_riscv_harts);
         #[cfg(feature = "debug")]
         let x86_single_step = self.vcpus[index].is_single_step();
         #[cfg(not(feature = "debug"))]
@@ -316,8 +310,8 @@ impl Vmm {
             && self
                 .vm
                 .as_any()
-                .downcast_ref::<crate::backend::emulator::EmulatorVm>()
-                .is_some_and(crate::backend::emulator::EmulatorVm::supports_coordinated_armv6_jit);
+                .downcast_ref::<EmulatorVm>()
+                .is_some_and(EmulatorVm::supports_coordinated_armv6_jit);
         let mut remaining = DEFAULT_RETIREMENT_QUANTUM;
         while remaining > 0 {
             let budget = if batch_riscv || batch_x86 || batch_aarch64 || batch_armv6 {

@@ -2,8 +2,8 @@
 
 use super::{CTX_VERSION_AARCH64, CTX_VERSION_AARCH64_PRIVATE, CpuState, Reader};
 use rax_engine::isa::arm::aarch64::AArch64Cpu;
-use rax_engine::isa::arm::common::features::ArmFeatures;
 use rax_engine::vm::vcpu::{Aarch64Registers, Aarch64SystemRegisters};
+use rax_model_arm::common::features::ArmFeatures;
 
 const CPU_STATE_AARCH64_VARIANT: u32 = 2;
 

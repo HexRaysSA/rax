@@ -1,5 +1,5 @@
 //! Static Mach-O images shared by process ABI and adapter regressions.
-use rax_engine::user::image::macho::*;
+use rax_user_core::image::macho::*;
 
 const BASE: u64 = 0x1_0000_0000;
 pub(crate) const ENTRY: u64 = BASE + 0x1000;

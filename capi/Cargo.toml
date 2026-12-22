@@ -35,9 +35,15 @@ name = "rax"
 crate-type = ["staticlib", "cdylib", "rlib"]
 
 [dependencies]
-# VM and oracle entry points share the full set of architectural types.
-# Process implementations are selected independently below.
-rax_engine = { path = "..", package = "rax", default-features = false, features = ["all-guests"] }
+# Every entry point is exported in every build, so the VM and oracle interfaces
+# are always present. The selectors below add guests and process personalities.
+rax_engine = { path = "..", package = "rax", default-features = false, features = ["vm"] }
+# Portable configuration, register and console types used in every build. They
+# contain no guest execution or process personality.
+rax-model-arm.workspace = true
+rax-model-riscv.workspace = true
+rax-state.workspace = true
+rax-user-core.workspace = true
 # Reads the JSON `serde_json::Value` returned by the engine's static decoder
 # (`rax_engine::isa_oracle::decode_to_json`) for `rax_decode`.
 serde_json.workspace = true
@@ -57,7 +63,7 @@ user-windows = ["rax_engine/user-windows", "guest-x86_64", "guest-arm"]
 # Forward optional engine capabilities so embedders can opt in without editing
 # the engine manifest. The pure-interpreter emulator is always available.
 jit = ["rax_engine/smir-jit"]
-kvm = ["rax_engine/kvm"]
+kvm = ["rax_engine/kvm", "guest-x86_64"]
 hvf = ["rax_engine/hvf"]
 trace = ["rax_engine/trace"]
 

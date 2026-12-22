@@ -63,16 +63,8 @@ impl Vmm {
         // owned S3C UARTs and GICs, then physical RAM. No guest callback runs
         // while the physical domain is held.
         let uart = self.lock_pl011_for_capture()?;
-        let cluster = self
-            .vm
-            .as_any()
-            .downcast_ref::<crate::backend::emulator::EmulatorVm>()
-            .and_then(|vm| vm.arm_cluster());
-        let riscv_platform = self
-            .vm
-            .as_any()
-            .downcast_ref::<crate::backend::emulator::EmulatorVm>()
-            .and_then(|vm| vm.riscv_platform());
+        let cluster = self.arm_cluster();
+        let riscv_platform = self.riscv_platform();
         let bindings = CheckpointBindings::new(
             self.guest_mem.memory(),
             self.vcpus
@@ -171,14 +163,6 @@ impl Vmm {
                         shared = Some(native.shared);
                     }
                     if shared.is_none() {
-                        use rax_backend_emulator::riscv::{
-                            platform::FREQUENCY_HZ, project_checkpoint_signals,
-                        };
-
-                        let riscv_frontier = execution
-                            .riscv_platform
-                            .as_ref()
-                            .map(|platform| (platform, clock.counter_ticks(FREQUENCY_HZ)));
                         for (hart, (cpu, prepared)) in self.vcpus.iter().zip(&prepared).enumerate()
                         {
                             let (mut public, mut private, cpu_resources) = cpu
@@ -187,12 +171,9 @@ impl Vmm {
                                     Some(&scope),
                                     prepared.as_ref(),
                                 )?;
-                            if let Some((platform, ticks)) = riscv_frontier {
-                                let (registers, context) = project_checkpoint_signals(
-                                    hart,
-                                    platform.signals_at(hart, ticks)?,
-                                    private.as_ref(),
-                                )?;
+                            if let Some(platform) = &execution.riscv_platform {
+                                let (registers, context) =
+                                    platform.project_cpu(hart, &clock, private.as_ref())?;
                                 public.state = registers;
                                 private = Some(context);
                             }

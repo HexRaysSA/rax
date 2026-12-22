@@ -4,20 +4,28 @@
 //! set semantics live in the `rax-isa-*` crates, while execution mechanisms live
 //! in `rax-backend`.
 
+#[cfg(feature = "guest-arm")]
 pub mod arm;
 pub mod common;
+#[cfg(feature = "guest-hexagon")]
 pub mod hexagon;
+#[cfg(feature = "guest-riscv")]
 pub mod riscv;
+mod unavailable;
 pub mod x86_64;
 
 // Preserve board imports used by embedders before the family split.
+#[cfg(feature = "guest-arm")]
 pub use arm::arm926::{boot as arm926_boot, platform as arm926_platform};
+#[cfg(feature = "guest-arm")]
 pub use arm::{
     gt_b2710, integrator_cp as integratorcp, s3c64xx, s5l8900, versatile_pb as versatilepb,
     virt as arm_virt,
 };
 pub use common::{atags, fdt};
+#[cfg(feature = "guest-hexagon")]
 pub use hexagon::{baremetal as hexagon_baremetal, comet as hexagon_comet};
+#[cfg(feature = "guest-riscv")]
 pub use riscv::{gsc, virt as riscv_virt};
 pub use x86_64::pc;
 
@@ -32,8 +40,20 @@ use crate::devices::bus::{IoBus, MmioBus};
 use crate::error::Result;
 use crate::vcpu::{CpuState, Registers, SystemRegisters};
 
-// Re-export ARM boot info
-pub use arm::virt::ArmBootInfo;
+/// Boot information for ARM platforms.
+#[derive(Clone, Debug)]
+pub struct ArmBootInfo {
+    /// Entry point address
+    pub entry_point: u64,
+    /// Load address of the image
+    pub load_addr: u64,
+    /// Size of the loaded image
+    pub image_size: u64,
+    /// Device tree blob address (if applicable)
+    pub dtb_addr: Option<u64>,
+    /// Initial stack pointer
+    pub initial_sp: Option<u64>,
+}
 
 /// Boot information for x86_64 kernel loading.
 pub struct X86_64BootInfo {
@@ -178,11 +198,13 @@ pub use Machine as Arch;
 
 /// Create a machine implementation honoring board-level selection in [`VmConfig`].
 pub fn from_config(config: &VmConfig) -> Box<dyn Machine> {
+    #[cfg(feature = "guest-hexagon")]
     if config.arch == ArchKind::Hexagon
         && config.hexagon_board == Some(crate::config::HexagonBoardKind::Comet)
     {
         return Box::new(hexagon_comet::CometMachine);
     }
+    #[cfg(feature = "guest-arm")]
     if config.arch == ArchKind::Armv5tej
         && let Some(board) = config.arm_board
     {
@@ -197,11 +219,32 @@ pub fn from_config(config: &VmConfig) -> Box<dyn Machine> {
 }
 
 /// Create a machine implementation from the legacy architecture selector.
+///
+/// A guest left out of this build gets a machine whose operations all fail
+/// with a configuration error.
 pub fn from_arch_kind(kind: ArchKind) -> Box<dyn Machine> {
     match kind {
+        #[cfg(feature = "guest-x86_64")]
         ArchKind::X86_64 => Box::new(x86_64::pc::PcMachine::new()),
+        #[cfg(feature = "guest-hexagon")]
         ArchKind::Hexagon => Box::new(hexagon::baremetal::HexagonBaremetalMachine::new()),
-        ArchKind::Aarch64 => Box::new(arm::virt::Aarch64VirtMachine::new()),
+        #[cfg(feature = "guest-riscv")]
+        ArchKind::Riscv64 => Box::new(riscv::virt::RiscvVirtMachine::new()),
+        #[cfg(feature = "guest-arm")]
+        ArchKind::Aarch64
+        | ArchKind::Armv5tej
+        | ArchKind::Armv7a
+        | ArchKind::Armv8a32
+        | ArchKind::CortexM
+        | ArchKind::CortexR => arm_machine(kind),
+        #[allow(unreachable_patterns)]
+        arch => Box::new(unavailable::UnavailableMachine { arch }),
+    }
+}
+
+#[cfg(feature = "guest-arm")]
+fn arm_machine(kind: ArchKind) -> Box<dyn Machine> {
+    match kind {
         ArchKind::Armv5tej => match std::env::var("RAX_MACHINE").as_deref() {
             Ok("integratorcp" | "integrator_cp") => {
                 Box::new(integratorcp::IntegratorCpMachine::new())
@@ -212,7 +255,8 @@ pub fn from_arch_kind(kind: ArchKind) -> Box<dyn Machine> {
         ArchKind::Armv8a32 => Box::new(arm::virt::Armv8a32VirtMachine::new()),
         ArchKind::CortexM => Box::new(arm::virt::CortexMMachine::new()),
         ArchKind::CortexR => Box::new(arm::virt::CortexRMachine::new()),
-        ArchKind::Riscv64 => Box::new(riscv::virt::RiscvVirtMachine::new()),
+        ArchKind::Aarch64 => Box::new(arm::virt::Aarch64VirtMachine::new()),
+        arch => Box::new(unavailable::UnavailableMachine { arch }),
     }
 }
 

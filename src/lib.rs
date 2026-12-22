@@ -7,16 +7,16 @@
     clippy::overly_complex_bool_expr
 )]
 
-#[cfg(feature = "all-guests")]
+#[cfg(feature = "vm")]
 pub mod backend;
-#[cfg(feature = "all-guests")]
+#[cfg(feature = "vm")]
 pub mod devices;
 pub mod host;
 pub mod isa;
 pub mod observability;
-#[cfg(feature = "all-guests")]
+#[cfg(feature = "vm")]
 pub use rax_oracle as oracle;
-#[cfg(feature = "all-guests")]
+#[cfg(feature = "vm")]
 pub mod smir;
 #[cfg(any(
     feature = "guest-arm",
@@ -24,9 +24,9 @@ pub mod smir;
     feature = "guest-x86_64"
 ))]
 pub mod user;
-#[cfg(feature = "all-guests")]
+#[cfg(feature = "vm")]
 pub mod vm;
-#[cfg(feature = "all-guests")]
+#[cfg(feature = "vm")]
 pub use rax_vm::{config, debug, machine};
 
 // Compatibility aliases for the pre-reorganization public module paths. New
@@ -36,18 +36,18 @@ pub use host::{console, terminal};
 pub use isa::arm;
 #[cfg(feature = "guest-riscv")]
 pub use isa::riscv;
-#[cfg(feature = "all-guests")]
+#[cfg(feature = "vm")]
 pub use machine as arch;
-#[cfg(feature = "all-guests")]
+#[cfg(feature = "vm")]
 pub use oracle as isa_oracle;
-#[cfg(feature = "all-guests")]
+#[cfg(feature = "vm")]
 pub use vm::runtime as vmm;
-#[cfg(feature = "all-guests")]
+#[cfg(feature = "vm")]
 pub use vm::vcpu as cpu;
-#[cfg(feature = "all-guests")]
+#[cfg(feature = "vm")]
 pub use vm::{memory, snapshot, timing};
 
-#[cfg(all(feature = "debug", feature = "all-guests"))]
+#[cfg(all(feature = "debug", feature = "vm"))]
 pub use debug::gdb;
 #[cfg(feature = "profiling")]
 pub use observability::profiling;

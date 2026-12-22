@@ -2,10 +2,14 @@
 use super::*;
 use crate::arch::RaxArch;
 use crate::{RAX_MODE_ARM, RAX_MODE_LITTLE_ENDIAN, RAX_MODE_THUMB};
+#[cfg(feature = "guest-arm")]
 use rax_engine::isa::arm::decoder::{Aarch32Decoder, Condition as ArmCondition, Mnemonic};
+#[cfg(feature = "guest-arm")]
 use rax_engine::smir::lift::{aarch32::Aarch32Lifter, aarch64::Aarch64Lifter, thumb::ThumbLifter};
+#[cfg(feature = "guest-arm")]
 mod a32_flags;
 
+#[cfg(feature = "guest-arm")]
 fn expand_source(
     source: &mut SrcOperand,
     width: OpWidth,
@@ -102,6 +106,16 @@ fn expand_source(
     Ok(())
 }
 
+#[cfg(not(feature = "guest-arm"))]
+fn lift_records(
+    _arch: SourceArch,
+    _pc: u64,
+    _bytes: &[u8],
+) -> Checked<(RaxSmirInstruction, Vec<RaxSmirOp>)> {
+    Err(())
+}
+
+#[cfg(feature = "guest-arm")]
 fn lift_records(
     arch: SourceArch,
     pc: u64,

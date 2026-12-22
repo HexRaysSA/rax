@@ -77,25 +77,8 @@ impl Vmm {
                 .as_any()
                 .is::<crate::backend::emulator::EmulatorVm>();
         let mut holes = self.mmio_bus.ranges()?;
-        if let Some(platform) = self
-            .vm
-            .as_any()
-            .downcast_ref::<crate::backend::emulator::EmulatorVm>()
-            .and_then(|vm| vm.riscv_platform())
-        {
-            use rax_backend_emulator::riscv::platform::{BASE, LEN, PLIC_BASE, PLIC_LEN};
-            if platform.enabled() {
-                holes.push(crate::devices::bus::MmioRange {
-                    base: BASE,
-                    len: LEN,
-                });
-            }
-            if platform.plic_enabled() {
-                holes.push(crate::devices::bus::MmioRange {
-                    base: PLIC_BASE,
-                    len: PLIC_LEN,
-                });
-            }
+        if let Some(platform) = self.riscv_platform() {
+            holes.extend(platform.controller_ranges());
         }
         if let Some(devices) = &self.pci_devices {
             // The software MMU diverts this entire aperture, including

@@ -181,7 +181,7 @@ fn managed_pit_port(backend: BackendKind, port: u16) -> bool {
     backend == BackendKind::Kvm && matches!(port, 0x40..=0x43 | 0x61)
 }
 
-#[cfg(test)]
+#[cfg(all(test, feature = "guest-x86_64"))]
 mod tests;
 
 /// Return true only for the actual ACPI S5 output. Both normal dispatch and

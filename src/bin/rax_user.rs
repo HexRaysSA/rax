@@ -16,7 +16,8 @@
 //! death by the same signal, or `128 + N` for a signal whose default action
 //! dumps core (so the host records no crash of the emulator) or that the
 //! host lacks; 125 for an emulator failure; 126 when the program cannot be
-//! executed; and 127 when it cannot be found. Asynchronous host signals
+//! executed, including when this build leaves out its personality; and 127
+//! when it cannot be found. Asynchronous host signals
 //! (terminal interrupts, `kill` from other processes, window changes, ...)
 //! are forwarded to Unix guests. Windows hosts preserve all 32 bits of a
 //! Windows guest exit code; Unix hosts report its low 8 bits.
@@ -26,10 +27,11 @@ mod cli {
     use std::path::PathBuf;
 
     use clap::Parser;
-    #[cfg(unix)]
+    #[cfg(all(unix, feature = "user-linux"))]
     use rax::user::linux::loader::ImageFile;
-    #[cfg(unix)]
+    #[cfg(all(unix, feature = "user-linux"))]
     use rax::user::linux::{ExitStatus, LinuxConfig, LinuxProcess};
+    #[cfg(feature = "user-windows")]
     use rax::user::windows::{WindowsConfig, WindowsProcess};
 
     #[derive(clap::ValueEnum, Clone, Copy, Debug)]
@@ -312,6 +314,20 @@ A #! script with a Mach-O interpreter runs that interpreter as execve would.",
         }
     }
 
+    /// Reports a program whose personality this build leaves out.
+    #[cfg(not(all(
+        feature = "user-darwin",
+        feature = "user-linux",
+        feature = "user-windows"
+    )))]
+    fn unavailable(program: &str, personality: &str, feature: &str) -> i32 {
+        eprintln!(
+            "rax-user: {program}: the {personality} personality is not included in this build \
+             (enable the {feature} feature)"
+        );
+        126
+    }
+
     pub fn main() -> i32 {
         let cli = Cli::parse();
         match cli.tso_policy {
@@ -352,9 +368,14 @@ A #! script with a Mach-O interpreter runs that interpreter as execve would.",
                 };
             }
         };
-        if matches!(cli.os, Personality::Windows)
-            || matches!(cli.os, Personality::Auto) && bytes.starts_with(b"MZ")
-        {
+        let windows = matches!(cli.os, Personality::Windows)
+            || matches!(cli.os, Personality::Auto) && bytes.starts_with(b"MZ");
+        #[cfg(not(feature = "user-windows"))]
+        if windows {
+            return unavailable(&program, "Windows", "user-windows");
+        }
+        #[cfg(feature = "user-windows")]
+        if windows {
             let native_libraries = match cli.windows_libraries {
                 WindowsLibraries::Auto => cfg!(windows) && !cli.windows_gameos,
                 WindowsLibraries::Builtin => false,
@@ -481,11 +502,12 @@ A #! script with a Mach-O interpreter runs that interpreter as execve would.",
         }
     }
 
-    #[cfg(windows)]
+    #[cfg(all(windows, feature = "user-windows"))]
     fn windows_drives() -> std::io::Result<rax::user::windows::fs::DriveMap> {
         rax::user::windows::fs::DriveMap::from_host()
     }
 
+    #[cfg(feature = "user-windows")]
     fn windows_exit_code(code: u32) -> i32 {
         #[cfg(windows)]
         {
@@ -505,12 +527,16 @@ A #! script with a Mach-O interpreter runs that interpreter as execve would.",
             .map(String::into_bytes)
             .collect();
         if !matches!(cli.os, Personality::Linux) && rax::user::image::macho::is_macho(&bytes) {
+            #[cfg(feature = "user-darwin")]
             return crate::darwin::run(cli, &program, argv, environment(cli));
+            #[cfg(not(feature = "user-darwin"))]
+            return unavailable(&program, "Darwin", "user-darwin");
         }
         // A `#!` script whose interpreter is a Mach-O program runs that
         // interpreter as execve does (exec_shell_imgact): the interpreter
         // line's words, the script's path, then the arguments after
         // argv[0].
+        #[cfg(feature = "user-darwin")]
         if !matches!(cli.os, Personality::Linux)
             && let Some(line) = rax::user::darwin::exec::image::shell_imgact(&bytes)
         {
@@ -532,6 +558,16 @@ A #! script with a Mach-O interpreter runs that interpreter as execve would.",
                 return crate::darwin::run(cli, &interp, argv, environment(cli));
             }
         }
+        run_linux(cli, program, argv, bytes)
+    }
+
+    #[cfg(all(unix, not(feature = "user-linux")))]
+    fn run_linux(_cli: &Cli, program: String, _argv: Vec<Vec<u8>>, _bytes: Vec<u8>) -> i32 {
+        unavailable(&program, "Linux", "user-linux")
+    }
+
+    #[cfg(all(unix, feature = "user-linux"))]
+    fn run_linux(cli: &Cli, program: String, argv: Vec<Vec<u8>>, bytes: Vec<u8>) -> i32 {
         let mut config = LinuxConfig::new(program.clone(), argv, environment(cli));
         config.sysroot = cli.sysroot.clone();
         if let Some(cwd) = &cli.cwd {
@@ -609,7 +645,7 @@ A #! script with a Mach-O interpreter runs that interpreter as execve would.",
 }
 
 /// The Darwin personality's front end.
-#[cfg(unix)]
+#[cfg(all(unix, feature = "user-darwin"))]
 mod darwin {
     use rax::user::darwin::abi::DarwinAbi;
     use rax::user::darwin::loader::ImageFile;

@@ -5,8 +5,9 @@ use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Arc, RwLock};
 
 use rax_engine::memory::vm::GuestMemoryMmap;
-use rax_engine::riscv::RiscVConfig;
 use rax_engine::vm::sync::{VcpuKick, kick_bits};
+use rax_model_arm::aarch32::profile::Aarch32CoreProfile;
+use rax_model_riscv::RiscVConfig;
 
 use crate::arch::{self, RaxArch};
 use crate::guard;
@@ -38,7 +39,7 @@ pub struct Engine {
     pub(crate) arch: RaxArch,
     pub(crate) mode: u32,
     pub(crate) riscv_config: Option<RiscVConfig>,
-    pub(crate) arm32_profile: Option<rax_engine::isa::arm::aarch32::profile::Aarch32CoreProfile>,
+    pub(crate) arm32_profile: Option<Aarch32CoreProfile>,
     pub(crate) arm32_board: u32,
     /// Mapped regions, kept sorted by base address and non-overlapping. The
     /// engine maintains the invariant that at least one region is always

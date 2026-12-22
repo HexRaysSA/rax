@@ -55,6 +55,7 @@ use std::sync::Arc;
 use rax_engine::cpu::{CpuState, RiscVRegisters};
 use rax_engine::memory::vm::GuestAddress;
 use rax_engine::snapshot::{EmulatorState, FpuSnapshot, LazyFlagsSnapshot};
+use rax_model_riscv::Xlen;
 
 use crate::arch::{self, RaxArch};
 use crate::engine::{Engine, engine_mut};
@@ -80,9 +81,19 @@ const CTX_VERSION_HEXAGON: u32 = 10;
 const CTX_VERSION_ARM_PROFILE: u32 = 11;
 const MAX_BACKEND_CONTEXT: usize = 16 * 1024 * 1024;
 
-#[path = "context/aarch64.rs"]
+#[cfg(feature = "guest-arm")]
 mod aarch64;
 mod arm32;
+
+#[cfg(feature = "guest-arm")]
+use aarch64::decode_state as decode_aarch64_state;
+
+/// No AArch64 engine exists to restore into without `guest-arm`.
+#[cfg(not(feature = "guest-arm"))]
+fn decode_aarch64_state(_bytes: &[u8], _version: u32) -> Option<CpuState> {
+    None
+}
+
 /// ABI 1.4 and earlier: binary64 x87 registers in the extended state.
 const CTX_VERSION_V1: u32 = 1;
 const FLAG_HAS_EMU: u32 = 1 << 0;
@@ -244,7 +255,7 @@ impl Engine {
     fn serialize_context(&self) -> Result<Vec<u8>, RaxStatus> {
         if self.arch == RaxArch::Riscv64
             && !matches!(self.vcpu.riscv_configuration(), Some(config)
-                if config.xlen == rax_engine::isa::riscv::Xlen::Rv64)
+                if config.xlen == Xlen::Rv64)
         {
             return Err(RaxStatus::Format);
         }
@@ -516,7 +527,7 @@ impl Engine {
             None => return self.fail(RaxStatus::Format, "truncated cpu state"),
         };
         let decoded = if self.arch == RaxArch::Arm64 {
-            aarch64::decode_state(cpu_bytes, version)
+            decode_aarch64_state(cpu_bytes, version)
         } else if has_backend || profiled {
             rax_engine::codec::deserialize_strict(cpu_bytes).ok()
         } else if version == CTX_VERSION_V1 && self.arch == RaxArch::Riscv64 {
@@ -807,7 +818,7 @@ impl Engine {
         if version == CTX_VERSION_RISCV {
             let configuration = vcpu.riscv_configuration();
             if !matches!(configuration, Some(config)
-                if config.xlen == rax_engine::isa::riscv::Xlen::Rv64)
+                if config.xlen == Xlen::Rv64)
             {
                 return self.fail(
                     RaxStatus::Format,

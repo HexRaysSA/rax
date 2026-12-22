@@ -8,8 +8,10 @@ shared services.
 
 [`rax-vm`](../../crates/vm/src/lib.rs) assembles a virtual machine. It resolves
 configuration, creates the backend, loads a board, coordinates vCPUs and
-devices, and owns checkpoint files and the machine debugger. Backends and
-devices cannot depend on it. The [structural check](../../tools/ci/structure/check.py)
+devices, and owns checkpoint files and the machine debugger. Its `guest-*`
+features select boards, boot loaders and checkpoint producers. An excluded
+board [reports the feature it needs](../../crates/vm/src/machine/unavailable.rs).
+Backends and devices cannot depend on it. The [structural check](../../tools/ci/structure/check.py)
 allows only the root package to use it.
 
 [`rax-core`](../../crates/core/src/lib.rs) supplies shared error types,
@@ -135,7 +137,10 @@ the [software VM](../../crates/backend/src/emulator/mod.rs). It selects a CPU an
 board from an explicit request, `RAX_MACHINE` or the saved CPU records. Its
 `guest-x86_64`, `guest-arm`, `guest-riscv` and `guest-hexagon` features each link
 one CPU implementation. Creating a VM for any other guest returns a configuration
-error that names the missing feature. The `kvm` feature adds the
+error that names the missing feature. Types with
+[no values](../../crates/backend/src/emulator/excluded/mod.rs) replace the CPUs of
+excluded guests, so callers keep one interface in every build. The `kvm`
+feature enables `guest-x86_64` and adds the
 [Linux x86-64 backend](../../crates/backend/src/kvm/x86_64/mod.rs). KVM and HVF
 both read the [XSAVE layout](../../crates/backend/src/checkpoint/xsave/mod.rs)
 kept outside either backend. For checkpoint restore, the VM lends KVM its saved
@@ -297,6 +302,8 @@ The root also enables `rax-smir-interpreter/jit` for the
 pointer authentication, floating-point and SIMD operations.
 [`rax-smir-x86_64`](../../crates/smir/x86_64/) owns host lowering and
 [admission](../../crates/smir/x86_64/src/admission/) for x86-64.
+Admission decodes the original guest instructions, so the crate's `smir-jit`
+feature enables the x86-64 lifter. Only the x86-64 CPU selects that feature.
 It uses the interpreter for AVX10, 3DNow! and random instruction helpers.
 The [JIT lowerer](../../crates/smir/x86_64/src/lower/jit/) groups native
 exits, fault handling and guest memory operations by instruction family.

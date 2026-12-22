@@ -178,67 +178,110 @@ include = [
 [[bin]]
 name = "rax"
 path = "src/main.rs"
-required-features = ["all-guests"]
+required-features = ["vm"]
 
 [[bin]]
 name = "rax-isa-oracle"
 path = "src/bin/rax_isa_oracle.rs"
-required-features = ["all-guests"]
+required-features = ["vm"]
 
 [[bin]]
 name = "rax-user"
 path = "src/bin/rax_user.rs"
-required-features = ["all-personalities"]
+required-features = ["user"]
 
 [[bin]]
 name = "rax-trace-map"
 path = "src/bin/rax_trace_map.rs"
+
+[[example]]
+name = "bench_loop"
+required-features = ["guest-x86_64"]
+
+[[example]]
+name = "bench_mem"
+required-features = ["guest-x86_64"]
+
+[[example]]
+name = "dec_test"
+required-features = ["guest-arm"]
+
+[[example]]
+name = "disasm"
+required-features = ["guest-arm"]
+
+[[example]]
+name = "gt_b2710"
+required-features = ["guest-arm"]
+
+[[example]]
+name = "k300i"
+required-features = ["guest-arm"]
+
+[[example]]
+name = "run_microkernel"
+required-features = ["guest-x86_64"]
+
+[[example]]
+name = "run_test"
+required-features = ["guest-x86_64"]
 
 # Integration tests live in semantic subdirectories. Explicit declarations
 # make build participation independent of filesystem accidents and keep
 # generated Rust data from becoming standalone test binaries.
 [[test]]
 name = "aarch64_smir_native"
+required-features = ["guest-arm"]
 path = "tests/suites/smir/lower/aarch64_native.rs"
 
 [[test]]
 name = "aarch64_smir_programs"
+required-features = ["guest-arm"]
 path = "tests/suites/smir/jit/aarch64_programs.rs"
 
 [[test]]
 name = "aarch64_x86_jit"
+required-features = ["guest-arm"]
 path = "tests/suites/smir/jit/aarch64_x86_64.rs"
 
 [[test]]
 name = "arm"
+required-features = ["guest-arm"]
 path = "tests/suites/isa/arm/main.rs"
 
 [[test]]
 name = "arm_diff"
+required-features = ["guest-arm"]
 path = "tests/suites/differential/arm/aarch64.rs"
 
 [[test]]
 name = "arm_diff32"
+required-features = ["guest-arm"]
 path = "tests/suites/differential/arm/aarch32.rs"
 
 [[test]]
 name = "arm_vfp_a32"
+required-features = ["guest-arm"]
 path = "tests/suites/isa/arm/aarch32/vfp.rs"
 
 [[test]]
 name = "arm926_boards"
+required-features = ["guest-arm"]
 path = "tests/suites/machine/arm926/boot.rs"
 
 [[test]]
 name = "aarch64_mmu"
+required-features = ["guest-arm"]
 path = "tests/suites/isa/arm/mmu_contract.rs"
 
 [[test]]
 name = "asm_instructions"
+required-features = ["guest-x86_64"]
 path = "tests/suites/isa/x86_64/assembly.rs"
 
 [[test]]
 name = "x86_64_paging"
+required-features = ["guest-x86_64"]
 path = "tests/suites/isa/x86_64/paging_contract.rs"
 
 [[test]]
@@ -247,70 +290,87 @@ path = "tests/suites/tooling/ci_actions_pinned.rs"
 
 [[test]]
 name = "diff_fuzz"
+required-features = ["guest-x86_64"]
 path = "tests/suites/differential/x86_64/fuzz.rs"
 
 [[test]]
 name = "differential"
+required-features = ["guest-x86_64"]
 path = "tests/suites/differential/x86_64/kvm.rs"
 
 [[test]]
 name = "ebpf_diff"
+required-features = ["guest-ebpf"]
 path = "tests/suites/differential/ebpf/main.rs"
 
 [[test]]
 name = "ebpf_smir_lift"
+required-features = ["guest-ebpf"]
 path = "tests/suites/smir/lift/ebpf.rs"
 
 [[test]]
 name = "hexagon_bare_metal"
+required-features = ["guest-hexagon"]
 path = "tests/suites/machine/hexagon_baremetal/boot.rs"
 
 [[test]]
 name = "hexagon_cf_diff"
+required-features = ["guest-hexagon"]
 path = "tests/suites/differential/hexagon/control_flow.rs"
 
 [[test]]
 name = "hexagon_diff"
+required-features = ["guest-hexagon"]
 path = "tests/suites/differential/hexagon/scalar.rs"
 
 [[test]]
 name = "hexagon_float_diff"
+required-features = ["guest-hexagon"]
 path = "tests/suites/differential/hexagon/float.rs"
 
 [[test]]
 name = "hexagon_hvx_diff"
+required-features = ["guest-hexagon"]
 path = "tests/suites/differential/hexagon/hvx.rs"
 
 [[test]]
 name = "hexagon_hvx_mem_diff"
+required-features = ["guest-hexagon"]
 path = "tests/suites/differential/hexagon/hvx_memory.rs"
 
 [[test]]
 name = "hexagon_mem_diff"
+required-features = ["guest-hexagon"]
 path = "tests/suites/differential/hexagon/memory.rs"
 
 [[test]]
 name = "hexagon_smir_lift"
+required-features = ["guest-hexagon"]
 path = "tests/suites/smir/lift/hexagon.rs"
 
 [[test]]
 name = "isa_oracle"
+required-features = ["all-guests", "all-personalities"]
 path = "tests/suites/api/isa_oracle.rs"
 
 [[test]]
 name = "kvm_minimal"
+required-features = ["guest-x86_64"]
 path = "tests/suites/backend/kvm/minimal.rs"
 
 [[test]]
 name = "kvm_host_slices"
+required-features = ["guest-x86_64"]
 path = "tests/suites/backend/kvm/host_slices.rs"
 
 [[test]]
 name = "kvm_smp"
+required-features = ["guest-x86_64"]
 path = "tests/suites/backend/kvm/smp.rs"
 
 [[test]]
 name = "microkernel_multiarch"
+required-features = ["all-guests"]
 path = "tests/suites/machine/microkernel/multiarch.rs"
 
 [[test]]
@@ -323,119 +383,153 @@ path = "tests/suites/tooling/pgo/safety.rs"
 
 [[test]]
 name = "realmode_boot"
+required-features = ["guest-x86_64"]
 path = "tests/suites/machine/pc/real_mode_boot.rs"
 
 [[test]]
 name = "riscv_boot"
+required-features = ["guest-riscv"]
 path = "tests/suites/machine/riscv_virt/boot.rs"
 
 [[test]]
 name = "riscv_diff"
+required-features = ["guest-riscv"]
 path = "tests/suites/differential/riscv/scalar.rs"
 
 [[test]]
 name = "riscv_smir_lift"
+required-features = ["guest-riscv"]
 path = "tests/suites/smir/lift/riscv.rs"
 
 [[test]]
 name = "riscv_smir_x86_jit"
+required-features = ["guest-arm", "guest-riscv"]
 path = "tests/suites/smir/jit/riscv_x86_64.rs"
 
 [[test]]
 name = "riscv_smir_aarch64_jit"
+required-features = ["guest-riscv"]
 path = "tests/suites/smir/jit/riscv_aarch64.rs"
 
 [[test]]
 name = "riscv_vector"
+required-features = ["guest-riscv"]
 path = "tests/suites/differential/riscv/vector.rs"
 
 [[test]]
 name = "smir_avx10_roundtrip"
+required-features = ["guest-x86_64"]
 path = "tests/suites/smir/roundtrip/avx10.rs"
 
 [[test]]
 name = "smir_jit_evex_masking"
+required-features = ["guest-x86_64"]
 path = "tests/suites/smir/jit/x86_64_evex_masking.rs"
 
 [[test]]
 name = "smir_jit_vcpu"
+required-features = ["guest-x86_64"]
 path = "tests/suites/smir/jit/x86_64.rs"
 
 [[test]]
 name = "smir_jit_x86_aarch64"
+required-features = ["guest-x86_64"]
 path = "tests/suites/smir/jit/x86_64_aarch64.rs"
 
 [[test]]
 name = "smir_jit_aarch32_aarch64"
+required-features = ["guest-arm"]
 path = "tests/suites/smir/jit/aarch32_aarch64.rs"
 
 [[test]]
 name = "smir_jit_aarch32_x86_64"
+required-features = ["guest-arm"]
 path = "tests/suites/smir/jit/aarch32_x86_64.rs"
 
 [[test]]
 name = "smir_jit_thumb_aarch64"
+required-features = ["guest-arm"]
 path = "tests/suites/smir/jit/thumb_aarch64.rs"
 
 [[test]]
 name = "smir_jit_thumb_x86_64"
+required-features = ["guest-arm"]
 path = "tests/suites/smir/jit/thumb_x86_64.rs"
 
 [[test]]
 name = "user_linux"
+required-features = ["user-linux"]
 path = "tests/suites/user/linux/main.rs"
 
 [[test]]
 name = "user_darwin"
+required-features = ["user-darwin"]
 path = "tests/suites/user/darwin/main.rs"
 
 [[test]]
+name = "user_selection"
+required-features = ["user"]
+path = "tests/suites/user/selection.rs"
+
+[[test]]
 name = "user_windows"
+# The suite shares the Linux suite's process launcher.
+required-features = ["user-linux", "user-windows"]
 path = "tests/suites/user/windows/main.rs"
 
 [[test]]
 name = "windows_directory_events"
+required-features = ["user-windows"]
 path = "tests/suites/user/windows/directory_events.rs"
 
 [[test]]
 name = "user_windows_cli"
+required-features = ["user-windows"]
 path = "tests/suites/user/windows/cli.rs"
 
 [[test]]
 name = "user_windows_memory"
+required-features = ["user-windows"]
 path = "tests/suites/user/windows_memory.rs"
 
 [[test]]
 name = "x86_64"
+required-features = ["guest-x86_64", "x86_64-suite"]
 path = "tests/suites/isa/x86_64/main.rs"
-required-features = ["x86_64-suite"]
 
 [[test]]
 name = "x86_64_apx_map4_qemu_diff"
+required-features = ["guest-x86_64"]
 path = "tests/suites/differential/x86_64/qemu_apx.rs"
 
 [[test]]
 name = "x86_64_avx512_inventory"
+required-features = ["guest-x86_64"]
 path = "tests/suites/coverage/x86_64/avx512_inventory.rs"
 
 [[test]]
 name = "x86_64_avx512_kvm_diff"
+required-features = ["guest-x86_64"]
 path = "tests/suites/differential/x86_64/kvm_avx512.rs"
 
 [[test]]
 name = "x86_64_evex_qemu_diff"
+required-features = ["guest-x86_64"]
 path = "tests/suites/differential/x86_64/qemu_evex.rs"
 
 [[test]]
 name = "x86_64_unimplemented_manifests"
+required-features = ["guest-x86_64"]
 path = "tests/suites/coverage/x86_64/unimplemented_manifests.rs"
 
 [[test]]
 name = "x86_64_unimplemented_qemu_diff"
+required-features = ["guest-x86_64"]
 path = "tests/suites/differential/x86_64/qemu_unimplemented.rs"
 
 [[test]]
 name = "x86_64_unimplemented_source_inventory"
+required-features = ["guest-x86_64"]
 path = "tests/suites/coverage/x86_64/unimplemented_source_inventory.rs"
 
 [features]
@@ -447,88 +541,99 @@ all-guests = [
     "guest-riscv",
     "guest-hexagon",
     "guest-ebpf",
-    "rax-backend/guest-arm",
-    "rax-backend/guest-hexagon",
-    "rax-backend/guest-riscv",
-    "rax-backend/guest-x86_64",
-    "dep:rax-contracts",
-    "dep:rax-state",
-    "dep:serde_json",
-    "dep:tracing-subscriber",
-    "dep:tracing",
-    "dep:ctrlc",
-    "dep:rax-memory",
-    "dep:rax-config",
-    "dep:rax-devices",
-    "dep:rax-model-riscv",
-    "dep:rax-oracle",
-    "dep:rax-smir",
-    "dep:rax-smir-x86_64",
-    "dep:rax-vm",
 ]
 all-personalities = ["user-linux", "user-darwin", "user-windows"]
 
+# Virtual machines, SMIR and the instruction oracle. Every guest selector
+# enables it. Without a guest it only rejects requests, which is what the C API
+# needs to export its complete ABI.
+vm = [
+    "dep:rax-backend",
+    "dep:rax-config",
+    "dep:rax-contracts",
+    "dep:rax-devices",
+    "dep:rax-memory",
+    "dep:rax-model-ebpf",
+    "dep:rax-model-riscv",
+    "dep:rax-oracle",
+    "dep:rax-smir",
+    "dep:rax-smir-interpreter",
+    "dep:rax-smir-x86_64",
+    "dep:rax-state",
+    "dep:rax-vm",
+    "dep:ctrlc",
+    "dep:serde_json",
+    "dep:tracing",
+    "dep:tracing-subscriber",
+]
+
 guest-x86_64 = [
+    "vm",
     "dep:rax-isa-x86_64",
     "dep:rax-model-x86_64",
     "dep:rax-user-core",
-    "rax-oracle?/guest-x86_64",
-    "rax-smir?/guest-x86_64",
+    "rax-backend/guest-x86_64",
+    "rax-oracle/guest-x86_64",
+    "rax-smir/guest-x86_64",
     "rax-user-cpu/guest-x86_64",
+    "rax-vm/guest-x86_64",
 ]
 guest-arm = [
+    "vm",
     "dep:rax-isa-arm",
     "dep:rax-model-arm",
-    "rax-backend-emulator/guest-arm",
     "dep:rax-user-core",
-    "rax-oracle?/guest-arm",
-    "rax-smir?/guest-arm",
+    "rax-backend/guest-arm",
+    "rax-backend-emulator/guest-arm",
+    "rax-oracle/guest-arm",
+    "rax-smir/guest-arm",
     "rax-user-cpu/guest-arm",
+    "rax-vm/guest-arm",
 ]
 guest-riscv = [
+    "vm",
     "dep:rax-isa-riscv",
-    "rax-backend-emulator/guest-riscv",
     "dep:rax-user-core",
-    "rax-oracle?/guest-riscv",
-    "rax-smir?/guest-riscv",
-    "rax-smir-interpreter?/guest-riscv",
+    "rax-backend/guest-riscv",
+    "rax-backend-emulator/guest-riscv",
+    "rax-oracle/guest-riscv",
+    "rax-smir/guest-riscv",
+    "rax-smir-interpreter/guest-riscv",
     "rax-user-cpu/guest-riscv",
+    "rax-vm/guest-riscv",
 ]
 guest-hexagon = [
+    "vm",
     "dep:rax-isa-hexagon",
     "dep:rax-model-hexagon",
-    "rax-oracle?/guest-hexagon",
-    "rax-smir?/guest-hexagon",
+    "rax-backend/guest-hexagon",
+    "rax-oracle/guest-hexagon",
+    "rax-smir/guest-hexagon",
     "rax-smir-interpreter/guest-hexagon",
+    "rax-vm/guest-hexagon",
 ]
 guest-ebpf = [
-    "dep:rax-state",
-    "dep:rax-contracts",
-    "dep:rax-smir",
+    "vm",
     "dep:rax-isa-ebpf",
-    "dep:rax-model-ebpf",
     "rax-backend-emulator/guest-ebpf",
-    "rax-oracle?/guest-ebpf",
+    "rax-oracle/guest-ebpf",
     "rax-smir/guest-ebpf",
 ]
 
-user-linux = [
-    "dep:rax-user-linux",
-    "dep:rax-memory",
-    "dep:rax-state",
-    "guest-x86_64",
-    "guest-arm",
-    "guest-riscv",
-]
-user-darwin = ["dep:rax-user-darwin", "guest-x86_64", "guest-arm"]
-user-windows = ["dep:rax-user-windows", "guest-x86_64", "guest-arm"]
+# Enabled by each process personality. It selects the `rax-user` executable.
+user = []
+user-linux = ["user", "dep:rax-user-linux", "guest-x86_64", "guest-arm", "guest-riscv"]
+user-darwin = ["user", "dep:rax-user-darwin", "guest-x86_64", "guest-arm"]
+user-windows = ["user", "dep:rax-user-windows", "guest-x86_64", "guest-arm"]
 
+# KVM runs x86-64 guests and shares the software CPU's instruction decoder.
 kvm = [
-    "rax-backend?/kvm",
+    "guest-x86_64",
+    "rax-backend/kvm",
     "rax-core/kvm",
-    "rax-devices?/kvm",
-    "rax-memory?/kvm",
-    "rax-vm?/kvm",
+    "rax-devices/kvm",
+    "rax-memory/kvm",
+    "rax-vm/kvm",
 ]
 hvf = ["rax-backend?/hvf", "rax-core/hvf", "rax-vm?/hvf"]
 trace = ["rax-isa-x86_64?/trace", "rax-observability/trace", "rax-vm?/trace"]
@@ -565,7 +670,6 @@ smir-jit = [
     "rax-isa-x86_64?/smir-jit",
     "rax-smir?/jit",
     "rax-smir-interpreter?/jit",
-    "rax-smir-x86_64?/smir-jit",
     "rax-user-cpu?/smir-jit",
     "rax-user-windows?/smir-jit",
     "rax-vm?/smir-jit",
@@ -703,142 +807,177 @@ linux-loader = { git = "https://github.com/19h/linux-loader", rev = "f745b555942
 
 [[test]]
 name = "hvf_sdk_abi"
+required-features = ["guest-x86_64"]
 path = "tests/suites/backend/hvf_sdk_abi.rs"
 
 [[test]]
 name = "hvf_xsetbv"
+required-features = ["guest-x86_64"]
 path = "tests/suites/backend/hvf_xsetbv.rs"
 
 [[test]]
 name = "hvf_run_loop"
+required-features = ["guest-x86_64"]
 path = "tests/suites/backend/hvf_run_loop.rs"
 
 [[test]]
 name = "hvf_native_debug"
+required-features = ["guest-x86_64"]
 path = "tests/suites/backend/hvf_native_debug.rs"
 
 [[test]]
 name = "hvf_intel_owner"
+required-features = ["guest-x86_64"]
 path = "tests/suites/backend/hvf_intel_owner.rs"
 
 [[test]]
 name = "hvf_owner"
+required-features = ["guest-x86_64"]
 path = "tests/suites/backend/hvf_owner.rs"
 
 [[test]]
 name = "hvf_cr8"
+required-features = ["guest-x86_64"]
 path = "tests/suites/backend/hvf_cr8.rs"
 
 [[test]]
 name = "hvf_apic_identity"
+required-features = ["guest-x86_64"]
 path = "tests/suites/backend/hvf_apic_identity.rs"
 
 [[test]]
 name = "hvf_sync_exits"
+required-features = ["guest-x86_64"]
 path = "tests/suites/backend/hvf_sync_exits.rs"
 
 [[test]]
 name = "hvf_event_injection"
+required-features = ["guest-x86_64"]
 path = "tests/suites/backend/hvf_event_injection.rs"
 
 [[test]]
 name = "hvf_interrupt_shadow"
+required-features = ["guest-x86_64"]
 path = "tests/suites/backend/hvf_interrupt_shadow.rs"
 
 [[test]]
 name = "hvf_port_io"
+required-features = ["guest-x86_64"]
 path = "tests/suites/backend/hvf_port_io.rs"
 
 [[test]]
 name = "hvf_guest_translation"
+required-features = ["guest-x86_64"]
 path = "tests/suites/backend/hvf_guest_translation.rs"
 
 [[test]]
 name = "hvf_mmio"
+required-features = ["guest-arm", "guest-x86_64"]
 path = "tests/suites/backend/hvf_mmio.rs"
 
 [[test]]
 name = "hvf_memory"
+required-features = ["guest-arm", "guest-x86_64"]
 path = "tests/suites/backend/hvf_memory.rs"
 
 [[test]]
 name = "controller_irq"
+required-features = ["vm"]
 path = "tests/suites/backend/controller_irq.rs"
 
 [[test]]
 name = "hvf_controls"
+required-features = ["guest-x86_64"]
 path = "tests/suites/backend/hvf_controls.rs"
 
 [[test]]
 name = "nvme_prp"
+required-features = ["vm"]
 path = "tests/suites/devices/nvme_prp.rs"
 
 [[test]]
 name = "nvme_sgl"
+required-features = ["vm"]
 path = "tests/suites/devices/nvme_sgl.rs"
 
 [[test]]
 name = "nvme_queues"
+required-features = ["vm"]
 path = "tests/suites/devices/nvme_queues.rs"
 
 [[test]]
 name = "nvme_admission"
+required-features = ["vm"]
 path = "tests/suites/devices/nvme_admission.rs"
 
 [[test]]
 name = "nvme_commands"
+required-features = ["vm"]
 path = "tests/suites/devices/nvme_commands.rs"
 
 [[test]]
 name = "virtio_indirect"
+required-features = ["vm"]
 path = "tests/suites/devices/virtio_indirect.rs"
 
 [[test]]
 name = "virtio_ranges"
+required-features = ["vm"]
 path = "tests/suites/devices/virtio_ranges.rs"
 
 [[test]]
 name = "checkpoint_config"
+required-features = ["all-guests"]
 path = "tests/suites/vm/checkpoint_config.rs"
 
 [[test]]
 name = "ahci_dma"
+required-features = ["vm"]
 path = "tests/suites/devices/ahci_dma.rs"
 
 [[test]]
 name = "storage_images"
+required-features = ["vm"]
 path = "tests/suites/devices/storage_images.rs"
 
 [[test]]
 name = "storage_config"
+required-features = ["all-guests"]
 path = "tests/suites/vm/storage_config.rs"
 
 [[test]]
 name = "controller_checkpoint"
+required-features = ["vm"]
 path = "tests/suites/devices/controller_checkpoint.rs"
 
 [[test]]
 name = "pci_checkpoint"
+required-features = ["vm"]
 path = "tests/suites/devices/pci_checkpoint.rs"
 
 [[test]]
 name = "pci_endpoint_checkpoint"
+required-features = ["vm"]
 path = "tests/suites/devices/pci_endpoint_checkpoint.rs"
 
 [[test]]
 name = "runtime_pci_checkpoint"
+required-features = ["all-guests"]
 path = "tests/suites/vm/runtime_pci_checkpoint.rs"
 
 [[test]]
 name = "checkpoint_pci"
+required-features = ["all-guests"]
 path = "tests/suites/vm/checkpoint_pci.rs"
 
 [[test]]
 name = "restore_admission"
+required-features = ["all-guests"]
 path = "tests/suites/vm/restore_admission.rs"
 
 [[test]]
 name = "checkpoint_physical_memory"
+required-features = ["all-guests"]
 path = "tests/suites/vm/checkpoint_physical_memory.rs"
 
 # Full-backing checkpoints hash GiB-scale memory. Keep SHA-256 practical in
@@ -850,100 +989,125 @@ overflow-checks = true
 
 [[test]]
 name="runtime_checkpoint_bundle"
-path="tests/suites/vm/runtime_checkpoint_bundle.rs"
+required-features = ["all-guests"]
+path = "tests/suites/vm/runtime_checkpoint_bundle.rs"
 
 [[test]]
 name="checkpoint_resume"
-path="tests/suites/vm/checkpoint_resume.rs"
+required-features = ["all-guests"]
+path = "tests/suites/vm/checkpoint_resume.rs"
 
 [[test]]
 name="checkpoint_cpus"
-path="tests/suites/vm/checkpoint_cpus.rs"
+required-features = ["all-guests"]
+path = "tests/suites/vm/checkpoint_cpus.rs"
 
 [[test]]
 name = "retirement_budget"
+required-features = ["all-guests"]
 path = "tests/suites/backend/retirement_budget.rs"
 
 [[test]]
 name = "vm_timing"
+required-features = ["all-guests"]
 path = "tests/suites/vm/vm_timing.rs"
 
 [[test]]
 name = "retired_clock"
+required-features = ["all-guests"]
 path = "tests/suites/vm/retired_clock.rs"
 
 [[test]]
 name = "checkpoint_clock"
+required-features = ["all-guests"]
 path = "tests/suites/vm/checkpoint_clock.rs"
 
 [[test]]
 name = "cortexm_dispatch"
+required-features = ["guest-arm"]
 path = "tests/suites/backend/cortexm_dispatch.rs"
 
 [[test]]
 name = "retirement_clock"
+required-features = ["all-guests"]
 path = "tests/suites/backend/retirement_clock.rs"
 
 [[test]]
 name = "x86_retired_tsc"
+required-features = ["guest-x86_64"]
 path = "tests/suites/backend/x86_retired_tsc.rs"
 
 [[test]]
 name = "aarch64_step_jit"
+required-features = ["guest-arm"]
 path = "tests/suites/backend/aarch64_step_jit.rs"
 
 [[test]]
 name = "counter_ticks"
+required-features = ["all-guests"]
 path = "tests/suites/vm/counter_ticks.rs"
 
 [[test]]
 name = "hvf_arm64_state"
+required-features = ["guest-arm"]
 path = "tests/suites/backend/hvf_arm64_state.rs"
 
 [[test]]
 name = "riscv_hartid"
+required-features = ["guest-riscv"]
 path = "tests/suites/backend/riscv_hartid.rs"
 
 [[test]]
 name = "aarch64_affinity"
+required-features = ["guest-arm"]
 path = "tests/suites/backend/aarch64_affinity.rs"
 
 [[test]]
 name = "a32_fp_controls"
+required-features = ["guest-arm"]
 path = "tests/suites/backend/a32_fp_controls.rs"
 
 [[test]]
 name = "a32_fp_pairs"
+required-features = ["guest-arm"]
 path = "tests/suites/backend/a32_fp_pairs.rs"
 
 [[test]]
 name = "x86_fault_retirement"
+required-features = ["guest-x86_64"]
 path = "tests/suites/backend/x86_fault_retirement.rs"
 
 [[test]]
 name = "hvf_arm64_mmio"
+required-features = ["guest-arm"]
 path = "tests/suites/backend/hvf_arm64_mmio.rs"
 
 [[test]]
 name = "aarch64_cluster"
+required-features = ["guest-arm"]
 path = "tests/suites/backend/aarch64_cluster.rs"
 
 [[test]]
 name = "concurrency_memory_model"
+required-features = ["all-guests", "all-personalities"]
 path = "tests/suites/concurrency/memory_model.rs"
 
 [[test]]
 name = "concurrency_smp_vm"
+required-features = ["all-guests", "all-personalities"]
 path = "tests/suites/concurrency/smp_vm.rs"
 
 [[test]]
 name = "concurrency_user_parallel"
+required-features = ["all-guests", "all-personalities"]
 path = "tests/suites/concurrency/user_parallel.rs"
 
 [[test]]
 name = "concurrency_gdb_parallel"
+required-features = ["all-guests", "all-personalities"]
 path = "tests/suites/concurrency/gdb_parallel.rs"
 
 [[test]]
 name = "concurrency_observability_oracle"
+required-features = ["all-guests", "all-personalities"]
 path = "tests/suites/concurrency/observability_oracle.rs"

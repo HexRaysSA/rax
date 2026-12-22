@@ -5,5 +5,5 @@ pub(crate) use rax_smir_interpreter::interpret::{
 };
 pub use rax_smir_interpreter::interpret::{BlockResult, SmirInterpreter};
 
-#[cfg(test)]
+#[cfg(all(test, feature = "all-guests"))]
 mod tests;

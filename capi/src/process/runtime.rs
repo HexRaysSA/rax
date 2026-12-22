@@ -1,6 +1,7 @@
 //! Dedicated owner-thread state. No personality state or Rc crosses a channel.
 use super::*;
-use rax_engine::user::console::{CapturedConsole, Console, OutputStream};
+use rax_user_core::console::{CapturedConsole, Console, OutputStream};
+use rax_user_core::mm::AddressSpace;
 use serde_json::json;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, mpsc};
@@ -40,7 +41,7 @@ pub(super) enum Boundary {
 /// non-Send handles, so construction and destruction both happen on the worker.
 pub(super) trait GuestProcess {
     fn run_slice(&mut self, cancelled: &AtomicBool) -> Boundary;
-    fn space(&self) -> &rax_engine::user::mm::AddressSpace;
+    fn space(&self) -> &AddressSpace;
     fn invalidate_code(&mut self);
     fn read_context(&self, tid: u32) -> Result<Vec<u8>>;
     fn write_context(&mut self, tid: u32, bytes: Vec<u8>) -> Result<()>;

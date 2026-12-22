@@ -493,5 +493,5 @@ impl PcCheckpoint {
     }
 }
 
-#[cfg(test)]
+#[cfg(all(test, feature = "guest-x86_64"))]
 mod tests;

@@ -806,18 +806,30 @@ Public imports are unchanged.
 
 The [feature reference](../reference/build-features.md) lists the guest and OS
 selectors. Existing portable commands now request `all-guests,all-personalities`.
-With defaults disabled, use `-p rax --lib` to build only selected guests.
+With defaults disabled, use `-p rax` to build only selected guests.
+The VM, backends, SMIR, oracle, executables and C library follow the same
+selectors. These files moved so a guest can be compiled out.
+
+| Previous path | Current path |
+|---|---|
+| `crates/vm/src/snapshot/producer.rs` | `crates/vm/src/snapshot/producer/{mod,arm64,intel}.rs` |
+| `crates/vm/src/machine/x86_64/pc/{mod,owned_setup}.rs` | `crates/vm/src/machine/x86_64/pc/machine/` |
+| `ArmUserVcpu` in `capi/src/arm_user.rs` | `capi/src/arm_user/cpu.rs` |
+| `X86LiftMode` in `crates/smir/src/lift/x86_64/mod.rs` | `crates/smir/src/ir/x86_mode.rs` |
+
 The C ABI keeps every symbol and checks capabilities on entry. The Mach-O
 fixture shared by process tests moved from `capi/src/tests/macho_fixture.rs`
 to `capi/src/process/macho_fixture.rs` so standalone Darwin tests can use it.
 
 ## Structural checks
 
-Run `python3 -B tools/ci/structure/selection.py` to compare each root selector
-with the CPU and personality packages Cargo resolves for a consumer. It uses
-normal dependencies so test instrumentation and other default workspace
-members cannot supply missing features. The same check verifies that an
-isolated `rax-capi` build omits unselected process personalities.
+Run `python3 -B tools/ci/structure/selection.py` to compare every combination
+of the eight selectors with the CPUs, decoders and personalities Cargo resolves
+for `rax` and `rax-capi`. It also checks that each selector reaches the VM,
+backend, SMIR and oracle, and that JIT, tracing and debugging add no guest. It
+uses normal dependencies so test instrumentation and other default workspace
+members cannot supply missing features. CI then compiles isolated guest and
+personality builds.
 
 Run `python3 -B tools/ci/structure/standalone.py` after changing an engine
 crate's dependencies. The eBPF verification tools and the ASL parser keep their

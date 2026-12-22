@@ -82,6 +82,7 @@ mod tests {
         );
     }
 
+    #[cfg(feature = "guest-x86_64")]
     #[test]
     fn from_checkpoint_rejects_oversized_embedded_memory() {
         let memory_bytes = crate::memory::MAX_GUEST_MEMORY_BYTES + crate::memory::PAGE_SIZE;
@@ -90,6 +91,7 @@ mod tests {
         assert!(err.to_string().contains("guest memory must not exceed"));
     }
 
+    #[cfg(feature = "guest-x86_64")]
     #[test]
     fn from_checkpoint_allows_cli_memory_override_after_metadata_match() {
         let cp = checkpoint_config(512 << 20);
@@ -140,6 +142,28 @@ mod tests {
         }
     }
 
+    #[test]
+    fn missing_guests_are_rejected_during_resolution() {
+        use crate::backend::emulator::includes_guest;
+
+        for arch in [
+            ArchKind::X86_64,
+            ArchKind::Hexagon,
+            ArchKind::Aarch64,
+            ArchKind::Armv7a,
+            ArchKind::Riscv64,
+        ] {
+            let mut checkpoint = checkpoint_config(128 << 20);
+            checkpoint.arch = arch;
+            let result = VmConfig::from_checkpoint(checkpoint, CliConfig::default(), 128 << 20);
+            let excluded = result
+                .err()
+                .is_some_and(|error| error.to_string().contains("not included in this build"));
+            assert_eq!(excluded, !includes_guest(arch), "{arch:?}");
+        }
+    }
+
+    #[cfg(feature = "guest-arm")]
     #[test]
     fn armv5tej_defaults_and_board_validation() {
         let mut cp = checkpoint_config(128 << 20);

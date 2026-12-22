@@ -5,7 +5,7 @@ use rax_engine::cpu::{
     Aarch32Registers, Aarch64Registers, CortexMRegisters, CpuState, HexagonRegisters, Registers,
     RiscVRegisters, SystemRegisters,
 };
-use rax_engine::riscv::RiscVConfig;
+use rax_model_riscv::RiscVConfig;
 
 use crate::vcpu::Vcpu;
 
@@ -222,20 +222,24 @@ pub(crate) fn build_vcpu_with_id(
             rax_engine::Error::InvalidConfig("user mode requires an address space".to_string())
         })?;
         return Ok(match arch {
+            #[cfg(feature = "guest-x86_64")]
             RaxArch::X86 => {
                 let mut core = rax_engine::isa::x86_64::X86_64Vcpu::new(id, mem);
                 core.enable_user_mode(translation);
                 core.set_user_compat(mode & RAX_MODE_32 != 0);
                 Vcpu::X86User(Box::new(core))
             }
+            #[cfg(feature = "guest-arm")]
             RaxArch::Arm64 => Vcpu::Arm64User(Box::new(
                 rax_engine::backend::emulator::aarch64::Aarch64Vcpu::new_user(id, mem, translation),
             )),
+            #[cfg(feature = "guest-arm")]
             RaxArch::Arm => Vcpu::ArmUser(Box::new(crate::arm_user::ArmUserVcpu::new(
                 mem,
                 translation,
                 mode & RAX_MODE_THUMB != 0,
             ))),
+            #[cfg(feature = "guest-riscv")]
             RaxArch::Riscv64 => Vcpu::RiscvUser(Box::new(
                 rax_engine::backend::emulator::riscv::RiscVVcpu::new_user(
                     id,
@@ -256,23 +260,39 @@ pub(crate) fn build_vcpu_with_id(
     // space is the embedder's memory. The choice depends only on `arch` and
     // `mode`, never on the process environment (`RAX_MACHINE` selects board
     // vCPUs for full-machine runs only).
-    use rax_engine::backend::emulator::{aarch32, aarch64, cortex_m, riscv};
+    #[cfg(feature = "guest-riscv")]
+    use rax_engine::backend::emulator::riscv;
+    #[cfg(feature = "guest-arm")]
+    use rax_engine::backend::emulator::{aarch32, aarch64, cortex_m};
     let vcpu: Box<dyn rax_engine::cpu::VCpu> = match arch {
+        #[cfg(feature = "guest-x86_64")]
         RaxArch::X86 => Box::new(rax_engine::isa::x86_64::X86_64Vcpu::new(id, mem)),
+        #[cfg(feature = "guest-arm")]
         RaxArch::Arm64 => Box::new(aarch64::Aarch64Vcpu::new_micro(id, mem)),
+        #[cfg(feature = "guest-arm")]
         RaxArch::Arm => Box::new(aarch32::Aarch32Vcpu::new(id, mem)),
+        #[cfg(feature = "guest-arm")]
         RaxArch::CortexM => Box::new(cortex_m::CortexMVcpu::new(id, mem)),
+        #[cfg(feature = "guest-riscv")]
         RaxArch::Riscv64 => Box::new(riscv::RiscVVcpu::new_embedded(
             id,
             mem,
             riscv_config.unwrap_or_else(RiscVConfig::rv64gc),
         )),
+        #[cfg(feature = "guest-hexagon")]
         RaxArch::Hexagon => Box::new(rax_engine::isa::hexagon::HexagonVcpu::new(
             id,
             mem,
             HexagonIsa::default(),
             endianness(mode),
         )),
+        // Every opener checks `RaxArch::enabled` first.
+        #[cfg(not(feature = "all-guests"))]
+        _ => {
+            return Err(rax_engine::Error::InvalidConfig(format!(
+                "{arch:?} guests are not included in this build"
+            )));
+        }
     };
     Ok(Vcpu::System(vcpu))
 }

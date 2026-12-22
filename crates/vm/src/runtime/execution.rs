@@ -49,13 +49,18 @@ impl TurnFailure {
 }
 
 impl Vmm {
-    pub(super) fn riscv_platform(
-        &self,
-    ) -> Option<Arc<rax_backend_emulator::riscv::platform::Platform>> {
-        self.vm
-            .as_any()
-            .downcast_ref::<crate::backend::emulator::EmulatorVm>()
-            .and_then(|vm| vm.riscv_platform())
+    fn emulator(&self) -> Option<&EmulatorVm> {
+        self.vm.as_any().downcast_ref()
+    }
+
+    /// CLINT, PLIC and firmware state of a software RISC-V machine.
+    pub(super) fn riscv_platform(&self) -> Option<Arc<RiscvPlatform>> {
+        self.emulator().and_then(EmulatorVm::riscv_platform)
+    }
+
+    /// GIC and PSCI state of a software AArch64 machine.
+    pub(super) fn arm_cluster(&self) -> Option<Arc<ArmCluster>> {
+        self.emulator().and_then(EmulatorVm::arm_cluster)
     }
 
     /// Publish bytes before handling the command that follows them on stdin.
@@ -159,9 +164,8 @@ impl Vmm {
     }
 
     fn publish_serial_mmio_irq(&self, addr: u64) -> Result<()> {
-        use rax_backend_emulator::riscv::platform::{UART_BASE, UART_LEN};
-        if (UART_BASE..UART_BASE + UART_LEN).contains(&addr)
-            && let Some(platform) = self.riscv_platform()
+        if let Some(platform) = self.riscv_platform()
+            && platform.owns_uart(addr, 1)
         {
             return platform.publish_uart_write();
         }
@@ -189,14 +193,9 @@ impl Vmm {
         addr: u64,
         data: &[u8],
     ) -> std::result::Result<(), TurnFailure> {
-        use rax_backend_emulator::riscv::platform::{UART_BASE, UART_LEN};
-        let uart_end = UART_BASE + UART_LEN;
-        let riscv_uart =
-            if (UART_BASE..uart_end).contains(&addr) && data.len() <= (uart_end - addr) as usize {
-                self.riscv_platform()
-            } else {
-                None
-            };
+        let riscv_uart = self
+            .riscv_platform()
+            .filter(|platform| platform.owns_uart(addr, data.len()));
         let vcpu = self
             .vcpus
             .get_mut(cpu_index)

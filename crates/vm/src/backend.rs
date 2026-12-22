@@ -10,9 +10,9 @@ pub(crate) use rax_backend::{Backend, CheckpointBoundary, Vm, emulator};
 /// Native macOS types for the host architecture.
 #[cfg(all(feature = "hvf", target_os = "macos"))]
 pub(crate) mod hvf {
-    #[cfg(target_arch = "aarch64")]
+    #[cfg(all(feature = "guest-arm", target_arch = "aarch64"))]
     pub(crate) use rax_backend::hvf::aarch64::{HvfArm64Backend, HvfArm64Vm};
-    #[cfg(target_arch = "x86_64")]
+    #[cfg(all(feature = "guest-x86_64", target_arch = "x86_64"))]
     pub(crate) use rax_backend::hvf::x86_64::{HvfBackend, HvfVm};
 }
 
@@ -36,6 +36,7 @@ pub(crate) fn create_for_checkpoint(
 
 /// Create a backend based on configuration.
 pub fn create(config: &VmConfig) -> Result<Box<dyn Backend>> {
+    emulator::require_guest(config.arch)?;
     match config.backend {
         #[cfg(all(feature = "kvm", target_os = "linux", target_arch = "x86_64"))]
         BackendKind::Kvm => {
@@ -64,11 +65,15 @@ pub fn create(config: &VmConfig) -> Result<Box<dyn Backend>> {
                     "HVF backend on Intel Mac only supports x86_64 guests".to_string(),
                 ));
             }
+            #[cfg(not(feature = "guest-x86_64"))]
+            return Err(emulator::excluded_guest(config.arch));
+            #[cfg(feature = "guest-x86_64")]
             Ok(Box::new(hvf::HvfBackend::new()?))
         }
         // Apple Silicon - HVF for ARM64 guests only
         #[cfg(all(feature = "hvf", target_os = "macos", target_arch = "aarch64"))]
         BackendKind::Hvf => match config.arch {
+            #[cfg(feature = "guest-arm")]
             ArchKind::Aarch64 => Ok(Box::new(hvf::HvfArm64Backend::new()?)),
             ArchKind::X86_64 => Err(Error::InvalidConfig(
                 "HVF backend cannot run x86_64 guests on Apple Silicon. \

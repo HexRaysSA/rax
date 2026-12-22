@@ -733,6 +733,11 @@ impl ArmClusterCheckpoint {
         self.gic.validate_timer_inputs(cpu, levels)
     }
 
+    /// Carry over a shutdown recorded only in an older private CPU record.
+    pub fn include_shutdown(&mut self, shutdown: bool) {
+        self.shutdown |= shutdown;
+    }
+
     pub fn validate_uart_irq(&self, level: bool) -> Result<()> {
         if self.gic.spi_level(AARCH64_UART_IRQ) != Some(level) {
             return Err(invalid(

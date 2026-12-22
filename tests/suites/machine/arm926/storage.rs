@@ -1,5 +1,24 @@
 use rax::devices::block::{BlockBackend, Qcow2, Raw};
+use std::io::ErrorKind;
+use std::path::Path;
 use std::process::Command;
+use std::time::{Duration, Instant};
+
+/// Reopens an overlay that this test has just closed.
+///
+/// Other tests in this binary start child processes. A child holds copies of
+/// every open descriptor, and so of the image lock, until it calls `exec`.
+fn reopen(overlay: &Path, raw: &Path) -> Qcow2 {
+    let deadline = Instant::now() + Duration::from_secs(10);
+    loop {
+        match Qcow2::open(overlay, raw) {
+            Err(error) if error.kind() == ErrorKind::WouldBlock && Instant::now() < deadline => {
+                std::thread::sleep(Duration::from_millis(1));
+            }
+            result => return result.unwrap(),
+        }
+    }
+}
 
 #[test]
 fn raw_and_persistent_overlay() {
@@ -18,7 +37,7 @@ fn raw_and_persistent_overlay() {
     image.write_at(65535, &[1, 2, 3]).unwrap();
     let digest = image.snapshot(&expected).unwrap();
     drop(image);
-    let mut image = Qcow2::open(&overlay, &raw).unwrap();
+    let mut image = reopen(&overlay, &raw);
     assert_eq!(image.identity().unwrap(), digest);
     let mut data = [0; 5];
     image.read_at(65534, &mut data).unwrap();

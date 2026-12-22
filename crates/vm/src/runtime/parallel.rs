@@ -168,8 +168,8 @@ struct SharedDispatch {
     pic: Arc<Mutex<DualPic>>,
     local_apics: Vec<Arc<Mutex<LocalApic>>>,
     pc_devices: Option<crate::machine::pc::PcDevices>,
-    riscv_platform: Option<Arc<rax_backend_emulator::riscv::platform::Platform>>,
-    arm_cluster: Option<Arc<rax_backend_emulator::arm::aarch64::cluster::ArmCluster>>,
+    riscv_platform: Option<Arc<RiscvPlatform>>,
+    arm_cluster: Option<Arc<ArmCluster>>,
 }
 
 impl SharedDispatch {
@@ -328,9 +328,8 @@ impl SharedDispatch {
     }
 
     fn publish_serial_mmio_irq(&self, addr: u64) -> Result<()> {
-        use rax_backend_emulator::riscv::platform::{UART_BASE, UART_LEN};
-        if (UART_BASE..UART_BASE + UART_LEN).contains(&addr)
-            && let Some(ref platform) = self.riscv_platform
+        if let Some(ref platform) = self.riscv_platform
+            && platform.owns_uart(addr, 1)
         {
             return platform.publish_uart_write();
         }
@@ -577,11 +576,8 @@ impl SharedDispatch {
                 Ok(false)
             }
             VcpuExit::MmioWrite { addr, data } => {
-                use rax_backend_emulator::riscv::platform::{UART_BASE, UART_LEN};
-                let uart_end = UART_BASE + UART_LEN;
-                if (UART_BASE..uart_end).contains(&addr)
-                    && data.len() <= (uart_end - addr) as usize
-                    && let Some(ref platform) = self.riscv_platform
+                if let Some(ref platform) = self.riscv_platform
+                    && platform.owns_uart(addr, data.len())
                     && platform.write_uart(addr, &data)?
                 {
                     vcpu.complete_io_out()?;
@@ -804,11 +800,7 @@ impl Vmm {
         });
 
         let riscv_platform = self.riscv_platform();
-        let arm_cluster = self
-            .vm
-            .as_any()
-            .downcast_ref::<crate::backend::emulator::EmulatorVm>()
-            .and_then(|vm| vm.arm_cluster());
+        let arm_cluster = self.arm_cluster();
 
         // In 1:1 host-parallel mode each vCPU runs on a dedicated OS thread
         // with asynchronous `VcpuKick` safepoints (no round-robin time-slicing),
@@ -1380,12 +1372,7 @@ fn has_pending_lifecycle_work(vmm: &Vmm) -> bool {
         }
     }
     if vmm.checkpoint_config.arch == ArchKind::Aarch64 {
-        if let Some(cluster) = vmm
-            .vm
-            .as_any()
-            .downcast_ref::<crate::backend::emulator::EmulatorVm>()
-            .and_then(|vm| vm.arm_cluster())
-        {
+        if let Some(cluster) = vmm.arm_cluster() {
             if cluster.has_pending_requests() {
                 return true;
             }

@@ -1,4 +1,4 @@
-//! Exercise the exported entry points even when the engine dependency has every guest.
+//! Exported entry points accept the selected guests and reject the others.
 
 use std::mem::MaybeUninit;
 use std::ptr;
@@ -52,7 +52,7 @@ fn guest_selection_applies_to_execution_and_decode() {
 
 #[test]
 fn only_selected_personalities_reach_the_image_loader() {
-    use rax_engine::user::image::macho::MH_EXECUTE;
+    use rax_user_core::image::macho::MH_EXECUTE;
 
     let elf = include_bytes!("../../tests/fixtures/user/linux/bin/x86_64/hello");
     let pe = include_bytes!("../../tests/fixtures/user/windows/bin/x64/smoke.exe");

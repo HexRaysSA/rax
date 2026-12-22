@@ -2,5 +2,5 @@
 
 pub use rax_core::time;
 pub use rax_host::{console, terminal};
-#[cfg(feature = "all-guests")]
+#[cfg(feature = "vm")]
 pub use rax_vm::host::board;

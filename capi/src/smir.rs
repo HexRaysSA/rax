@@ -7,7 +7,7 @@ use rax_engine::smir::{
         ops::{OpKind, SmirOp, X86OpHint},
         types::*,
     },
-    lift::{ControlFlow, LiftContext, SmirLifter, x86_64::X86_64Lifter},
+    lift::{ControlFlow, LiftContext, LiftResult, SmirLifter},
 };
 use std::{ffi::c_void, mem::size_of, slice};
 pub const RAX_SMIR_ABI_VERSION: u32 = 1;
@@ -803,6 +803,18 @@ fn flow(f: &ControlFlow, pc: u64, out: &mut RaxSmirInstruction) -> Checked<()> {
     }
     Ok(())
 }
+#[cfg(feature = "guest-x86_64")]
+fn lift_x86_64(pc: u64, bytes: &[u8], context: &mut LiftContext) -> Checked<LiftResult> {
+    rax_engine::smir::X86_64Lifter::strict()
+        .lift_insn(pc, bytes, context)
+        .map_err(|_| ())
+}
+
+#[cfg(not(feature = "guest-x86_64"))]
+fn lift_x86_64(_pc: u64, _bytes: &[u8], _context: &mut LiftContext) -> Checked<LiftResult> {
+    Err(())
+}
+
 /// Lift one AMD64 instruction. See rax.h for the caller buffer contract.
 #[unsafe(no_mangle)]
 pub extern "C" fn rax_smir_lift_x64(
@@ -840,9 +852,9 @@ pub extern "C" fn rax_smir_lift_x64(
         // SAFETY: len is bounded to 15 and the caller promises this readable extent.
         let input = unsafe { slice::from_raw_parts(bytes.cast::<u8>(), len) };
         let mut ctx = LiftContext::new(SourceArch::X86_64);
-        let lift = X86_64Lifter::strict().lift_insn(pc, input, &mut ctx);
+        let lift = lift_x86_64(pc, input, &mut ctx);
         let exported = (|| -> Checked<Vec<RaxSmirOp>> {
-            let lift = lift.map_err(|_| ())?;
+            let lift = lift?;
             if lift.bytes_consumed == 0 || lift.bytes_consumed > len {
                 return Err(());
             }

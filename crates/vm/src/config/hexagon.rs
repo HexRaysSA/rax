@@ -1,6 +1,8 @@
 //! Hexagon board selection for cold boot and checkpoint resume.
 use super::{ArchKind, HexagonBoardKind, VmConfig};
-use crate::backend::emulator::hexagon::{resume_board, validate_comet_topology};
+use crate::backend::emulator::hexagon::{
+    resume_board, validate_comet_topology, validate_monitor_topology,
+};
 use crate::error::{Error, Result};
 use crate::snapshot::SnapshotBundle;
 
@@ -21,12 +23,7 @@ impl VmConfig {
             ));
         }
         if board == Some(HexagonBoardKind::Monitor) {
-            let limit = rax_isa_hexagon::HexagonCore::maximum_threads(self.hexagon_isa);
-            if !(1..=limit).contains(&self.vcpus) {
-                return Err(Error::InvalidConfig(format!(
-                    "Hexagon Monitor requires 1 to {limit} threads"
-                )));
-            }
+            validate_monitor_topology(self.hexagon_isa, self.vcpus)?;
         }
         if board == Some(HexagonBoardKind::Comet) {
             validate_comet_topology(self.vcpus, self.memory.bytes())?;

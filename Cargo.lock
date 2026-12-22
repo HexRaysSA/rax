@@ -617,6 +617,10 @@ version = "0.1.2"
 dependencies = [
  "libc",
  "rax",
+ "rax-model-arm",
+ "rax-model-riscv",
+ "rax-state",
+ "rax-user-core",
  "serde_json",
  "tracing-subscriber",
 ]

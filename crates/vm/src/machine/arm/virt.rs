@@ -23,20 +23,7 @@ use crate::vcpu::CpuState;
 // ARM Boot Info
 // =============================================================================
 
-/// Boot information for ARM platforms.
-#[derive(Clone, Debug)]
-pub struct ArmBootInfo {
-    /// Entry point address
-    pub entry_point: u64,
-    /// Load address of the image
-    pub load_addr: u64,
-    /// Size of the loaded image
-    pub image_size: u64,
-    /// Device tree blob address (if applicable)
-    pub dtb_addr: Option<u64>,
-    /// Initial stack pointer
-    pub initial_sp: Option<u64>,
-}
+pub use crate::machine::ArmBootInfo;
 
 // =============================================================================
 // AArch64 virtual machine

@@ -3,9 +3,9 @@
 use crate::arch::RaxArch;
 use crate::engine::{Engine, engine_mut, engine_ref};
 use crate::{RaxStatus, guard};
-use rax_engine::isa::arm::aarch64::pauth::{PauthAlgorithm, PauthConfig, PauthProfile};
-use rax_engine::isa::arm::common::features::ArmFeatures;
 use rax_engine::vm::vcpu::CpuState;
+use rax_model_arm::common::features::ArmFeatures;
+use rax_state::arm::aarch64::pauth::{PauthAlgorithm, PauthConfig, PauthProfile};
 
 /// ABI 1.15 configuration. Its `size` includes the complete 32-byte prefix.
 #[repr(C)]

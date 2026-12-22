@@ -3,7 +3,7 @@
 use crate::arch::RaxArch;
 use crate::engine::{Engine, engine_mut, engine_ref};
 use crate::{RaxStatus, guard};
-use rax_engine::isa::arm::common::features::ArmFeatures;
+use rax_model_arm::common::features::ArmFeatures;
 
 pub const RAX_ARM64_FEATURE_FP16: u32 = 1 << 0;
 pub const RAX_ARM64_FEATURE_FHM: u32 = 1 << 1;

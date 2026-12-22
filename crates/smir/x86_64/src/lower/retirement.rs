@@ -103,7 +103,7 @@ impl X86_64Lowerer {
             return false;
         };
         let mut bytes = insn.as_slice();
-        if self.x86_lift_mode() == rax_smir::lift::x86_64::X86LiftMode::Mode64
+        if self.x86_lift_mode() == rax_smir::ir::X86LiftMode::Mode64
             && matches!(bytes.first(), Some(0x40..=0x4f))
         {
             bytes = &bytes[1..];

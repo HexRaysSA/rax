@@ -488,7 +488,7 @@ pub extern "C" fn rax_process_output_read(
     written: *mut usize,
 ) -> RaxStatus {
     ffi(|| {
-        use rax_engine::user::console::OutputStream;
+        use rax_user_core::console::OutputStream;
         let stream = match stream {
             RAX_PROCESS_STDOUT => OutputStream::Stdout,
             RAX_PROCESS_STDERR => OutputStream::Stderr,

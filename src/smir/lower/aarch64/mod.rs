@@ -11,9 +11,9 @@ pub mod tso {
 pub use rax_smir::lower::aarch64::*;
 pub use tso::TsoPolicy;
 
-#[cfg(test)]
+#[cfg(all(test, feature = "all-guests"))]
 mod fixtures;
-#[cfg(test)]
+#[cfg(all(test, feature = "all-guests"))]
 use fixtures::*;
-#[cfg(test)]
+#[cfg(all(test, feature = "all-guests"))]
 mod tests;

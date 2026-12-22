@@ -19,8 +19,7 @@ use rax_smir::ir::ops::OpKind;
 use rax_smir::ir::types::{
     Address, ArchReg, BlockId, GuestAddr, MemWidth, OpWidth, SignExtend, SrcOperand, VReg, X86Reg,
 };
-use rax_smir::ir::{SmirBlock, Terminator, X86InstructionBytes};
-use rax_smir::lift::x86_64::X86LiftMode;
+use rax_smir::ir::{SmirBlock, Terminator, X86InstructionBytes, X86LiftMode};
 
 use super::{X86_64Lowerer, X86Cond, X86Emitter, match_x86_stack_address};
 

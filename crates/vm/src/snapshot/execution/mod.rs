@@ -1,5 +1,6 @@
 //! Required scheduler/local-controller extension; the base v8 wire stays stable.
 use super::Snapshot;
+use crate::backend::emulator::platform::{ArmClusterCheckpoint, RiscvPlatformCheckpoint};
 use crate::devices::lapic::{IpiRequest, LapicCheckpoint, LocalApic};
 use crate::error::{Error, Result};
 use std::collections::VecDeque;
@@ -46,7 +47,7 @@ fn validate_snapshot_schedule(retired: u64, last_snapshot_insn: Option<u64>) -> 
     Ok(())
 }
 
-#[cfg(test)]
+#[cfg(all(test, feature = "all-guests"))]
 mod tests {
     use super::*;
 
@@ -406,9 +407,8 @@ pub struct ExecutionSnapshot {
     pub(crate) pending_ipi: Option<PendingIpiDelivery>,
     pub(crate) pc: Option<crate::machine::pc::PcCheckpoint>,
     pub(crate) pl011: Option<crate::devices::pl011::Pl011Checkpoint>,
-    pub(crate) riscv_platform: Option<rax_backend_emulator::riscv::platform::PlatformCheckpoint>,
-    pub(crate) arm_cluster:
-        Option<rax_backend_emulator::arm::aarch64::cluster::ArmClusterCheckpoint>,
+    pub(crate) riscv_platform: Option<RiscvPlatformCheckpoint>,
+    pub(crate) arm_cluster: Option<ArmClusterCheckpoint>,
 }
 
 impl ExecutionSnapshot {
@@ -745,21 +745,19 @@ impl ExecutionSnapshot {
             if length == 0 {
                 None
             } else {
-                let cluster: rax_backend_emulator::arm::aarch64::cluster::ArmClusterCheckpoint =
-                    if tag == ARM_TAG || tag == UART_TAG {
-                        rax_backend_emulator::arm::aarch64::cluster::ArmClusterCheckpoint::decode_legacy(reader.take(length)?)?
-                    } else if tag == PREVIOUS_SOURCE_ARM_TAG || tag == PREVIOUS_SOURCE_UART_TAG {
-                        rax_backend_emulator::arm::aarch64::cluster::ArmClusterCheckpoint::decode_previous_sources(reader.take(length)?)?
-                    } else if tag == SOURCE_ARM_TAG || tag == SOURCE_UART_TAG {
-                        rax_backend_emulator::arm::aarch64::cluster::ArmClusterCheckpoint::decode_without_terminal(reader.take(length)?)?
-                    } else if tag == PRE_APR_POWER_TAG || tag == PRE_APR_POWER_UART_TAG {
-                        rax_backend_emulator::arm::aarch64::cluster::ArmClusterCheckpoint::decode_pre_apr(reader.take(length)?)?
-                    } else {
-                        crate::codec::deserialize_limited::<_, { MAX_SECTION as usize }>(
-                            reader.take(length)?,
-                        )
+                let raw = reader.take(length)?;
+                let cluster: ArmClusterCheckpoint = if tag == ARM_TAG || tag == UART_TAG {
+                    ArmClusterCheckpoint::decode_legacy(raw)?
+                } else if tag == PREVIOUS_SOURCE_ARM_TAG || tag == PREVIOUS_SOURCE_UART_TAG {
+                    ArmClusterCheckpoint::decode_previous_sources(raw)?
+                } else if tag == SOURCE_ARM_TAG || tag == SOURCE_UART_TAG {
+                    ArmClusterCheckpoint::decode_without_terminal(raw)?
+                } else if tag == PRE_APR_POWER_TAG || tag == PRE_APR_POWER_UART_TAG {
+                    ArmClusterCheckpoint::decode_pre_apr(raw)?
+                } else {
+                    crate::codec::deserialize_limited::<_, { MAX_SECTION as usize }>(raw)
                         .map_err(invalid)?
-                    };
+                };
                 let suspend_frame = tag == ARM_SUSPEND_TAG || tag == ARM_SUSPEND_UART_TAG;
                 if suspend_frame != cluster.has_suspended_cpu() {
                     return Err(invalid(
@@ -809,11 +807,9 @@ impl ExecutionSnapshot {
             if length == 0 || length > MAX_RISCV_CONTROL {
                 return Err(invalid("bad RISC-V platform length"));
             }
-            Some(
-                rax_backend_emulator::riscv::platform::PlatformCheckpoint::decode::<
-                    MAX_RISCV_CONTROL,
-                >(reader.take(length)?)?,
-            )
+            Some(RiscvPlatformCheckpoint::decode::<MAX_RISCV_CONTROL>(
+                reader.take(length)?,
+            )?)
         } else {
             None
         };
@@ -844,7 +840,7 @@ impl ExecutionSnapshot {
     }
 }
 
-#[cfg(test)]
+#[cfg(all(test, feature = "all-guests"))]
 mod riscv_frame_tests {
     use super::*;
     #[test]

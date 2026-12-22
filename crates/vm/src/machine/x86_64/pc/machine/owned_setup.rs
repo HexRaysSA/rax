@@ -2,7 +2,7 @@
 use super::*;
 use std::fs::File;
 impl PcMachine {
-    pub(super) fn setup_pc_devices(
+    pub(in crate::machine::x86_64::pc) fn setup_pc_devices(
         &self,
         io_bus: &mut IoBus,
         mmio_bus: &mut MmioBus,
@@ -211,7 +211,7 @@ impl PcMachine {
                         .map_err(|_| Error::Emulator("IDE boot binding poisoned".into()))?
                         .attach_cdrom(cdrom.clone());
                 }
-                let (tss_addr, identity_map_addr) = Self::kvm_setup_addresses();
+                let (tss_addr, identity_map_addr) = kvm_setup_addresses();
                 return Ok(BootInfo::X86_64(X86_64BootInfo {
                     entry_point: 0x7C00,
                     boot_params_addr: GuestAddress(0),
@@ -229,7 +229,7 @@ impl PcMachine {
 
         // Use the configured memory size (what we report to the kernel via e820),
         // NOT the actual allocated size (which includes padding for per-CPU overflow).
-        let ram_layout = super::ram::Layout::new(config.memory.bytes())?;
+        let ram_layout = ram::Layout::new(config.memory.bytes())?;
         let mem_size = ram_layout.reported;
         if mem_size <= KERNEL_LOAD_ADDR + KVM_RESERVED_SIZE {
             return Err(Error::InvalidConfig(
@@ -245,7 +245,7 @@ impl PcMachine {
         // KVM's set_tss_address creates an internal memory slot, which fails
         // with EEXIST if it overlaps user-registered memory.
         // The memory registration leaves a gap at KVM_TSS_IDENTITY_GAP_START for this purpose.
-        let (tss_addr, identity_map_addr) = Self::kvm_setup_addresses();
+        let (tss_addr, identity_map_addr) = kvm_setup_addresses();
 
         let (loader_result, is_elf, elf_phys_entry, low_kernel_end) =
             Self::load_kernel_image(mem, config, ram_layout, reserved_start)?;

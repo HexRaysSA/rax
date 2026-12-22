@@ -29,12 +29,26 @@ library without guest execution or process personalities.
 | `user-linux` | Linux with x86-64, Arm and RISC-V |
 | `user-darwin` | Darwin with x86-64 and Arm |
 | `user-windows` | Windows with x86-64 and Arm |
-| `all-guests` | All five families, VM, SMIR facade, `rax` and `rax-isa-oracle` |
-| `all-personalities` | All three process personalities and `rax-user` |
+| `all-guests` | All five families |
+| `all-personalities` | All three process personalities |
 
-Each guest selector also reaches `rax-smir`, `rax-oracle` and the guest's
-model crate. It compiles the instruction decoder, the lifter, the lowerers for
-other hosts and native admission. SMIR keeps the operand types of all five
+Each guest selector enables `vm`, which adds the VM, SMIR and oracle interfaces
+and the `rax` and `rax-isa-oracle` executables. `vm` alone includes no guest,
+and every request for guest code fails with an error. Each personality enables
+the `user` marker, which adds the `rax-user` executable. `rax-user` exits with
+126 and names the missing feature when a program needs another personality.
+
+```sh
+cargo build -p rax --no-default-features --features guest-riscv --bin rax
+cargo build -p rax --no-default-features --features user-linux --bin rax-user
+```
+
+Integration tests and examples declare the selectors they need in
+`required-features`, so `--all-targets` works with any selection.
+
+Each guest selector also reaches `rax-vm`, `rax-backend`, `rax-smir`,
+`rax-oracle` and the guest's model crate. It compiles the instruction decoder, the lifter, the lowerers for
+other hosts, native admission, boards and boot loaders. SMIR keeps the operand types of all five
 guests, so a saved or handwritten operation has the same Rust type in every
 build. Both crates accept the selectors directly.
 
@@ -46,7 +60,7 @@ The oracle reports an excluded guest as an error that names the missing
 feature. The model crates call the selector `decoder`.
 
 The [C SDK](../../capi/README.md#optional-cargo-features) uses the same
-selectors for admission. Its default build keeps the interpreter and all
+selectors. Its default build keeps the interpreter and all
 guest and personality selectors enabled.
 
 `autotests = false` means Cargo integration targets are the explicit `[[test]]` entries in `Cargo.toml`. Adding a `.rs` file under `tests/` does not automatically make it a standalone target.
@@ -62,7 +76,7 @@ The root enables `rax-model-arm/cli` for Arm profile arguments and `rax-core/cli
 | Feature | Default | Adds to the build | Does not establish |
 |---|---:|---|---|
 | `default` | — | all guests and personalities, `kvm` and `smir-jit` | a portable host-independent build; use `--no-default-features --features all-guests,all-personalities` when either backend must be omitted |
-| `kvm` | yes | Linux-target KVM bindings, ioctls, backend code, and x86 hardware-backed execution paths | usable `/dev/kvm`, permission, virtualization firmware settings, guest compatibility, or instruction-level observability |
+| `kvm` | yes | `guest-x86_64`, Linux-target KVM bindings, ioctls, backend code, and x86 hardware-backed execution paths | usable `/dev/kvm`, permission, virtualization firmware settings, guest compatibility, or instruction-level observability |
 | `smir-jit` | yes | Executable mappings on Unix and Windows, hot-region integration, SMIR native lowerers for admitted host/guest combinations | that a region promoted, that every SMIR operation is lowerable, or that native execution is faster for a given workload |
 | `hvf` | no | Hypervisor.framework backend code | entitlement signing, runtime availability, or support for every host/guest architecture pair |
 | `trace` | no | instruction trace implementation | KVM/HVF per-instruction tracing or complete trace visibility outside the software retirement loop |
@@ -274,8 +288,8 @@ cargo build --workspace --release
 ## C API features
 
 The [SDK](../../capi/README.md#optional-cargo-features) accepts the
-[root selectors](#root-package) and omits unselected OS personality crates.
-Its VM and oracle still compile all five CPU families. Requests for an
+[root selectors](#root-package) and omits unselected CPUs, decoders and OS
+personalities. It exports the same symbols in every build. Requests for an
 excluded guest return `RAX_ERR_UNSUPPORTED`. The following features
 control the SDK's optional backends and tracing.
 

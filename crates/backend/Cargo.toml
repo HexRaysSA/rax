@@ -13,8 +13,8 @@ workspace = true
 
 [features]
 default = ["guest-arm", "guest-hexagon", "guest-riscv", "guest-x86_64"]
-debug = ["rax-contracts/debug", "rax-isa-x86_64?/debug"]
-guest-arm = ["dep:rax-isa-arm", "dep:serde", "rax-backend-emulator/guest-arm"]
+debug = ["rax-contracts/debug", "rax-isa-hexagon?/debug", "rax-isa-x86_64?/debug"]
+guest-arm = ["dep:rax-isa-arm", "rax-backend-emulator/guest-arm"]
 guest-hexagon = [
     "dep:rax-devices-hexagon",
     "dep:rax-isa-hexagon",
@@ -26,7 +26,6 @@ guest-x86_64 = [
     "dep:rax-isa-x86_64",
     "dep:rax-model-x86_64",
     "dep:rax-smir-interpreter",
-    "dep:serde",
 ]
 hvf = ["dep:libc", "dep:rax-devices-core", "rax-core/hvf"]
 kvm = [
@@ -34,7 +33,6 @@ kvm = [
     "dep:kvm-bindings",
     "dep:kvm-ioctls",
     "dep:libc",
-    "dep:rax-devices",
     "dep:rax-platform",
     "dep:zerocopy",
     "rax-core/kvm",
@@ -53,7 +51,7 @@ rax-checkpoint.workspace = true
 rax-config.workspace = true
 rax-contracts.workspace = true
 rax-core.workspace = true
-rax-devices = { workspace = true, optional = true }
+rax-devices.workspace = true
 rax-devices-core = { workspace = true, optional = true }
 rax-devices-hexagon = { workspace = true, optional = true }
 rax-devices-pc = { workspace = true, optional = true }
@@ -67,7 +65,7 @@ rax-model-x86_64 = { workspace = true, optional = true }
 rax-platform = { workspace = true, optional = true }
 rax-smir-interpreter = { workspace = true, optional = true }
 rax-state.workspace = true
-serde ={ workspace = true, optional = true }
+serde.workspace = true
 tracing.workspace = true
 vm-memory.workspace = true
 

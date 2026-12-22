@@ -18,8 +18,8 @@ use serde_json::Value;
 
 use rax_engine::config::Endianness;
 use rax_engine::isa_oracle::{ArmState, OracleIsa, OracleOptions, X86CodeSize, decode_to_json};
-use rax_engine::riscv::Xlen;
 use rax_engine::smir::SourceArch;
+use rax_model_riscv::Xlen;
 
 use crate::arch::{
     RAX_MODE_16, RAX_MODE_32, RAX_MODE_64, RAX_MODE_BIG_ENDIAN, RAX_MODE_THUMB, RaxArch,

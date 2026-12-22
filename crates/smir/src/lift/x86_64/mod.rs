@@ -16,6 +16,8 @@ use crate::ir::types::*;
 use crate::ir::{CallTarget, SmirBlock, SmirFunction, Terminator, TrapKind, X86InstructionBytes};
 use crate::lift::{ControlFlow, LiftContext, LiftError, LiftResult, MemoryReader, SmirLifter};
 
+pub use crate::ir::X86LiftMode;
+
 mod apx;
 pub mod avx10;
 mod common;
@@ -60,20 +62,6 @@ const APX_CCMP_FLAGS_MASK: i64 = 0x8D5; // CF, PF, AF, ZF, SF, OF
 // ============================================================================
 // x86_64 Lifter
 // ============================================================================
-
-/// Architectural execution mode for x86 instruction lifting.
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Default)]
-pub enum X86LiftMode {
-    /// 64-bit long mode (`CS.L = 1`).
-    #[default]
-    Mode64,
-    /// 32-bit compatibility or protected mode (`CR0.PE = 1`, `!CS.L`,
-    /// `CS.DB = 1`, `!RFLAGS.VM`).
-    Mode32,
-    /// 16-bit real mode (`CR0.PE = 0`, `!CS.L`) or 16-bit protected mode
-    /// (`CR0.PE = 1`, `!CS.L`, `!CS.DB`, `!RFLAGS.VM`).
-    Mode16,
-}
 
 /// x86_64 instruction lifter
 pub struct X86_64Lifter {

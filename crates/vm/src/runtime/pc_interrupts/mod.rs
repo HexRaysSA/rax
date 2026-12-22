@@ -7,7 +7,7 @@ use std::sync::Mutex;
 
 mod routing;
 
-#[cfg(test)]
+#[cfg(all(test, feature = "all-guests"))]
 mod tests;
 
 pub(super) fn route_ioapic_to_lapics(

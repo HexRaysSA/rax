@@ -20,8 +20,8 @@ use std::time::Instant;
 
 use rax_engine::cpu::VcpuExit;
 use rax_engine::memory::vm::{Bytes, GuestAddress, GuestMemoryMmap};
-use rax_engine::riscv::RiscVConfig;
 use rax_engine::vm::sync::{VcpuKick, kick_bits};
+use rax_model_riscv::RiscVConfig;
 
 use crate::arch::{self, RaxArch};
 use crate::engine::{DEFAULT_MEM_SIZE, PAGE, RAX_OPEN_NO_DEFAULT_STATE};
