@@ -48,6 +48,10 @@ REFERENCE_DOCUMENTS = re.compile(
 )
 FENCE = re.compile(r"```.*?```", re.DOTALL)
 LINK = re.compile(r"\]\(([^)\s]+)\)")
+# Paths from the repository root. `src/` and `tests/` are ambiguous in a crate README.
+CODE_PATH = re.compile(r"`((?:crates|tools)/[\w./-]+)`")
+# Lists former paths beside their replacements.
+MIGRATION_RECORD = "docs/development/repository-migration.md"
 GENERATED_HEADER = re.compile(r"[Gg]enerated by (tools/[\w./-]+\.\w+)")
 RUST_SOURCES = ("src/", "crates/", "capi/", "tests/", "examples/")
 
@@ -137,7 +141,7 @@ def reachability_errors(register, files, reached):
 
 
 def link_errors(read, files):
-    """Resolve local links in maintained Markdown."""
+    """Resolve local links and named engine or tool paths in maintained Markdown."""
     known = set(files)
     for path in files:
         parent = posixpath.dirname(path)
@@ -148,7 +152,11 @@ def link_errors(read, files):
     for path in sorted(files):
         if not path.endswith(".md") or REFERENCE_DOCUMENTS.search(path):
             continue
-        for link in LINK.findall(FENCE.sub("", read(path))):
+        prose = FENCE.sub("", read(path))
+        for named in sorted(set(CODE_PATH.findall(prose))):
+            if named.rstrip("/") not in known and path != MIGRATION_RECORD:
+                yield f"{path}: obsolete path {named}"
+        for link in LINK.findall(prose):
             if link.startswith("#") or re.match(r"[a-z]+:", link):
                 continue
             target = link.partition("#")[0]

@@ -923,7 +923,8 @@ The same command also checks that:
 - the repository root contains only its listed files and directories;
 - a Cargo target reaches every Rust source, apart from the dormant Arm suites
   and one undeclared decoder in the register;
-- local links in maintained Markdown resolve;
+- local links and code spans naming a path below `crates/` or `tools/`
+  resolve in maintained Markdown (this record may name former paths);
 - each literal library test filter in a workflow selects a declared test;
 - engine manifests stay private and package their sources and notices.
 

@@ -155,6 +155,22 @@ class LayoutTests(unittest.TestCase):
             ["docs/guide.md: broken link to gone.md"],
         )
 
+    def test_obsolete_code_paths_fail_only_in_maintained_documents(self):
+        documents = {
+            "docs/guide.md": "`crates/a/src/gone.rs` `crates/a/src/` `crates/a/src/{x,y}.rs`",
+            "crates/a/README.md": "`src/gone.rs` `tools/gone.py`",
+            "docs/report-2026-10-15.md": "`crates/a/src/gone.rs`",
+            repository.MIGRATION_RECORD: "`crates/a/src/gone.rs`",
+        }
+        files = [*documents, "crates/a/src/lib.rs"]
+        self.assertEqual(
+            list(repository.link_errors(documents.__getitem__, files)),
+            [
+                "crates/a/README.md: obsolete path tools/gone.py",
+                "docs/guide.md: obsolete path crates/a/src/gone.rs",
+            ],
+        )
+
     def test_manifests_keep_sources_and_notices(self):
         engine = {"name": "rax-core", "license": "MIT", "repository": "r", "description": "d"}
         manifests = {"rax-core": {"include": ["/src/**/*.rs", "/Cargo.toml"]}}
