@@ -9,7 +9,7 @@ const NAME: &str = "NtOpenProcessTokenEx";
 const NUMBER: u32 = 0x30;
 const SENTINEL: [u8; 16] = [0xa5; 16];
 const CAPTURE: &str = include_str!(concat!(
-    concat!(env!("CARGO_MANIFEST_DIR"), "/../../.."),
+    rax_user_core::repository_root!(),
     "/docs/specifications/windows/native-process-token-open/open-ex-29708-arm64.json"
 ));
 

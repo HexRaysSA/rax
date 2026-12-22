@@ -5,7 +5,7 @@ use rax_user_core::image::pe::hybrid::{CodeRange, EntryRange, Redirection};
 #[test]
 fn native_arm64_executes_arm64_instructions_in_an_arm64ec_tagged_range() {
     let image = include_bytes!(concat!(
-        concat!(env!("CARGO_MANIFEST_DIR"), "/../../.."),
+        rax_user_core::repository_root!(),
         "/tests/fixtures/user/windows/bin/arm64/smoke.exe"
     ));
     let mut config =
@@ -48,7 +48,7 @@ fn native_arm64_executes_arm64_instructions_in_an_arm64ec_tagged_range() {
 #[test]
 fn oversized_supplied_image_metadata_does_not_expand_before_arena_admission() {
     let mut bytes = include_bytes!(concat!(
-        concat!(env!("CARGO_MANIFEST_DIR"), "/../../.."),
+        rax_user_core::repository_root!(),
         "/tests/fixtures/user/windows/bin/x64/smoke.exe"
     ))
     .to_vec();
@@ -77,7 +77,7 @@ fn oversized_supplied_image_metadata_does_not_expand_before_arena_admission() {
 #[test]
 fn amd64_range_checks_preserve_native_execution_and_ignore_unloaded_modules() {
     let input = include_bytes!(concat!(
-        concat!(env!("CARGO_MANIFEST_DIR"), "/../../.."),
+        rax_user_core::repository_root!(),
         "/tests/fixtures/user/windows/bin/x64/smoke.exe"
     ));
     let config = WindowsConfig::embedded("C:\\hybrid-range.exe", vec![], vec![], 4096).unwrap();

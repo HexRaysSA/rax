@@ -5,15 +5,15 @@ use crate::objects::{CURRENT_PROCESS, CURRENT_THREAD, Object};
 fn corpus(arch: WinArch) -> &'static str {
     match arch {
         WinArch::Arm64 => include_str!(concat!(
-            concat!(env!("CARGO_MANIFEST_DIR"), "/../../.."),
+            rax_user_core::repository_root!(),
             "/docs/specifications/windows/native-thread-teb/arm64-boundary-native-v2.txt"
         )),
         WinArch::X64 => include_str!(concat!(
-            concat!(env!("CARGO_MANIFEST_DIR"), "/../../.."),
+            rax_user_core::repository_root!(),
             "/docs/specifications/windows/native-thread-teb/x64-boundary-native-v2.txt"
         )),
         WinArch::X86 => include_str!(concat!(
-            concat!(env!("CARGO_MANIFEST_DIR"), "/../../.."),
+            rax_user_core::repository_root!(),
             "/docs/specifications/windows/native-thread-teb/x86-boundary-native-v2.txt"
         )),
     }
@@ -22,15 +22,15 @@ fn corpus(arch: WinArch) -> &'static str {
 fn order_corpus(arch: WinArch) -> &'static str {
     match arch {
         WinArch::Arm64 => include_str!(concat!(
-            concat!(env!("CARGO_MANIFEST_DIR"), "/../../.."),
+            rax_user_core::repository_root!(),
             "/docs/specifications/windows/native-thread-teb/arm64-order-native-v3.txt"
         )),
         WinArch::X64 => include_str!(concat!(
-            concat!(env!("CARGO_MANIFEST_DIR"), "/../../.."),
+            rax_user_core::repository_root!(),
             "/docs/specifications/windows/native-thread-teb/x64-order-native-v3.txt"
         )),
         WinArch::X86 => include_str!(concat!(
-            concat!(env!("CARGO_MANIFEST_DIR"), "/../../.."),
+            rax_user_core::repository_root!(),
             "/docs/specifications/windows/native-thread-teb/x86-order-native-v3.txt"
         )),
     }
@@ -39,15 +39,15 @@ fn order_corpus(arch: WinArch) -> &'static str {
 fn short_corpus(arch: WinArch) -> &'static str {
     match arch {
         WinArch::Arm64 => include_str!(concat!(
-            concat!(env!("CARGO_MANIFEST_DIR"), "/../../.."),
+            rax_user_core::repository_root!(),
             "/docs/specifications/windows/native-thread-teb/arm64-short-native-v4.txt"
         )),
         WinArch::X64 => include_str!(concat!(
-            concat!(env!("CARGO_MANIFEST_DIR"), "/../../.."),
+            rax_user_core::repository_root!(),
             "/docs/specifications/windows/native-thread-teb/x64-short-native-v4.txt"
         )),
         WinArch::X86 => include_str!(concat!(
-            concat!(env!("CARGO_MANIFEST_DIR"), "/../../.."),
+            rax_user_core::repository_root!(),
             "/docs/specifications/windows/native-thread-teb/x86-short-native-v4.txt"
         )),
     }
@@ -55,15 +55,15 @@ fn short_corpus(arch: WinArch) -> &'static str {
 fn overflow_corpus(arch: WinArch) -> &'static str {
     match arch {
         WinArch::Arm64 => include_str!(concat!(
-            concat!(env!("CARGO_MANIFEST_DIR"), "/../../.."),
+            rax_user_core::repository_root!(),
             "/docs/specifications/windows/native-thread-teb/arm64-overflow-native-v5.txt"
         )),
         WinArch::X64 => include_str!(concat!(
-            concat!(env!("CARGO_MANIFEST_DIR"), "/../../.."),
+            rax_user_core::repository_root!(),
             "/docs/specifications/windows/native-thread-teb/x64-overflow-native-v5.txt"
         )),
         WinArch::X86 => include_str!(concat!(
-            concat!(env!("CARGO_MANIFEST_DIR"), "/../../.."),
+            rax_user_core::repository_root!(),
             "/docs/specifications/windows/native-thread-teb/x86-overflow-native-v5.txt"
         )),
     }

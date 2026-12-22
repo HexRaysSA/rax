@@ -20,7 +20,7 @@ fn decode(value: &str) -> Vec<u8> {
 #[test]
 fn region_queries_replay_1608_native_prefix_fault_guard_and_rights_observations() {
     let data: serde_json::Value = serde_json::from_str(include_str!(concat!(
-        concat!(env!("CARGO_MANIFEST_DIR"), "/../../.."),
+        rax_user_core::repository_root!(),
         "/docs/specifications/windows/native-region-information/modelled-query-cases.json"
     )))
     .unwrap();

@@ -18,15 +18,15 @@ fn nt_read_file_installed_native_and_wow64_nine_argument_leaves() {
     } {
         let image: &[u8] = match arch {
             WinArch::Arm64 => include_bytes!(concat!(
-                concat!(env!("CARGO_MANIFEST_DIR"), "/../../.."),
+                rax_user_core::repository_root!(),
                 "/tests/fixtures/user/windows/bin/arm64/smoke.exe"
             )),
             WinArch::X64 => include_bytes!(concat!(
-                concat!(env!("CARGO_MANIFEST_DIR"), "/../../.."),
+                rax_user_core::repository_root!(),
                 "/tests/fixtures/user/windows/bin/x64/smoke.exe"
             )),
             WinArch::X86 => include_bytes!(concat!(
-                concat!(env!("CARGO_MANIFEST_DIR"), "/../../.."),
+                rax_user_core::repository_root!(),
                 "/tests/fixtures/user/windows/bin/x86/smoke.exe"
             )),
         };

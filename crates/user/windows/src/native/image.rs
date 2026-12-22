@@ -268,7 +268,7 @@ mod tests {
 
     fn fixture(source: WinArch, target: WinArch) -> (PeImage, Arc<ImageTemplate>) {
         let mut bytes = include_bytes!(concat!(
-            concat!(env!("CARGO_MANIFEST_DIR"), "/../../.."),
+            rax_user_core::repository_root!(),
             "/tests/fixtures/user/windows/bin/arm64/smoke.exe"
         ))
         .to_vec();

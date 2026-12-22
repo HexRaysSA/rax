@@ -57,7 +57,7 @@ fn mapped_filename_native_retains_file_identity_across_close_rename_and_replacem
     } else {
         "x64"
     };
-    let source = std::path::Path::new(concat!(env!("CARGO_MANIFEST_DIR"), "/../../.."))
+    let source = std::path::Path::new(rax_user_core::repository_root!())
         .join("tests/fixtures/user/windows/native_cli/bin")
         .join(arch)
         .join("probe.exe");

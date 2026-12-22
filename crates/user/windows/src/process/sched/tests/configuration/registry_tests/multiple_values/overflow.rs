@@ -5,13 +5,13 @@ use crate::registry::SelectedKey;
 #[test]
 fn native_query_multiple_value_key_wraps_required_size_without_losing_overflow() {
     let retained: Json = serde_json::from_str(include_str!(concat!(
-        concat!(env!("CARGO_MANIFEST_DIR"), "/../../.."),
+        rax_user_core::repository_root!(),
         "/docs/specifications/windows/native-query-multiple-values/overflow/controls-v1.json"
     )))
     .unwrap();
     assert_eq!(replay(&retained), 15);
     let copied: Json = serde_json::from_str(include_str!(concat!(
-        concat!(env!("CARGO_MANIFEST_DIR"), "/../../.."),
+        rax_user_core::repository_root!(),
         "/docs/specifications/windows/native-query-multiple-values/overflow/controls-v2.json"
     )))
     .unwrap();

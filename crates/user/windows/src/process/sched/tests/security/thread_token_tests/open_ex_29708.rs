@@ -42,7 +42,7 @@ fn native_thread_token_ex_reproduces_arm64_absent_token_corpus() {
     use super::super::native_profile::kernel_profile;
 
     let source = include_str!(concat!(
-        concat!(env!("CARGO_MANIFEST_DIR"), "/../../.."),
+        rax_user_core::repository_root!(),
         "/docs/specifications/windows/native-thread-token-open/open-ex-29708-arm64.json"
     ));
     let corpus: Corpus = serde_json::from_str(source).unwrap();

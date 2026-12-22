@@ -37,7 +37,7 @@ fn replay(corpus: &serde_json::Value) -> usize {
 #[test]
 fn system_command_shared_key_reopen_profile_matches_all_native_parent_edges() {
     let corpus: serde_json::Value = serde_json::from_str(include_str!(concat!(
-        concat!(env!("CARGO_MANIFEST_DIR"), "/../../.."),
+        rax_user_core::repository_root!(),
         "/docs/specifications/windows/native-system-command-processor/controls-system-v1.json"
     )))
     .unwrap();

@@ -345,7 +345,7 @@ fn apphelp_executable_process_matches_installed_policy() {
     use std::sync::Arc;
 
     let captured: BTreeMap<String, Vec<u32>> = serde_json::from_str(include_str!(concat!(
-        concat!(env!("CARGO_MANIFEST_DIR"), "/../../.."),
+        rax_user_core::repository_root!(),
         "/docs/specifications/windows/native-apphelp-cache/installed-executable-policy-29708-arm64.json"
     )))
     .unwrap();

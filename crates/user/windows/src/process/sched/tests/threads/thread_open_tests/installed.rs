@@ -22,15 +22,15 @@ fn native_thread_open_installed_leaves_keep_guest_identity_grants_and_ret16() {
     for arch in archs {
         let image: &[u8] = match arch {
             WinArch::Arm64 => include_bytes!(concat!(
-                concat!(env!("CARGO_MANIFEST_DIR"), "/../../.."),
+                rax_user_core::repository_root!(),
                 "/tests/fixtures/user/windows/bin/arm64/smoke.exe"
             )),
             WinArch::X64 => include_bytes!(concat!(
-                concat!(env!("CARGO_MANIFEST_DIR"), "/../../.."),
+                rax_user_core::repository_root!(),
                 "/tests/fixtures/user/windows/bin/x64/smoke.exe"
             )),
             WinArch::X86 => include_bytes!(concat!(
-                concat!(env!("CARGO_MANIFEST_DIR"), "/../../.."),
+                rax_user_core::repository_root!(),
                 "/tests/fixtures/user/windows/bin/x86/smoke.exe"
             )),
         };

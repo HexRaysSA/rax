@@ -33,7 +33,7 @@ fn wide(text: &str) -> Vec<u16> {
 }
 fn corpus() -> Json {
     serde_json::from_str(include_str!(concat!(
-        concat!(env!("CARGO_MANIFEST_DIR"), "/../../.."),
+        rax_user_core::repository_root!(),
         "/docs/specifications/windows/native-command-processor/controls-v1.json"
     )))
     .unwrap()
@@ -41,7 +41,7 @@ fn corpus() -> Json {
 
 fn amd64_corpus() -> Json {
     serde_json::from_str(include_str!(concat!(
-        concat!(env!("CARGO_MANIFEST_DIR"), "/../../.."),
+        rax_user_core::repository_root!(),
         "/docs/specifications/windows/native-command-processor/controls-amd64-v1.json"
     )))
     .unwrap()

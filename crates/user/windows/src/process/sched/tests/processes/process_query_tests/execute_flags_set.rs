@@ -81,7 +81,7 @@ fn pointer(base: u64, role: u64) -> u64 {
 #[test]
 fn native_process_execute_flags_set_replays_all_5286_native_calls() {
     let data: serde_json::Value = serde_json::from_str(include_str!(concat!(
-        concat!(env!("CARGO_MANIFEST_DIR"), "/../../.."),
+        rax_user_core::repository_root!(),
         "/docs/specifications/windows/native-process-execute-flags-set/local-29695-v1.json"
     )))
     .unwrap();
@@ -255,15 +255,15 @@ fn installed_native_process_execute_flags_set_leaves_retain_policy_and_actual_re
     } {
         let image: &[u8] = match arch {
             WinArch::Arm64 => include_bytes!(concat!(
-                concat!(env!("CARGO_MANIFEST_DIR"), "/../../.."),
+                rax_user_core::repository_root!(),
                 "/tests/fixtures/user/windows/bin/arm64/smoke.exe"
             )),
             WinArch::X64 => include_bytes!(concat!(
-                concat!(env!("CARGO_MANIFEST_DIR"), "/../../.."),
+                rax_user_core::repository_root!(),
                 "/tests/fixtures/user/windows/bin/x64/smoke.exe"
             )),
             WinArch::X86 => include_bytes!(concat!(
-                concat!(env!("CARGO_MANIFEST_DIR"), "/../../.."),
+                rax_user_core::repository_root!(),
                 "/tests/fixtures/user/windows/bin/x86/smoke.exe"
             )),
         };

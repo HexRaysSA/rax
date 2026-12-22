@@ -7,7 +7,7 @@ use std::collections::{BTreeMap, HashMap, HashSet};
 const NAME: &str = "NtDuplicateToken";
 const NUMBER: u32 = 0x42;
 const CAPTURE: &str = include_str!(concat!(
-    concat!(env!("CARGO_MANIFEST_DIR"), "/../../.."),
+    rax_user_core::repository_root!(),
     "/docs/specifications/windows/native-token-duplicate/duplicate-29708-arm64.json"
 ));
 

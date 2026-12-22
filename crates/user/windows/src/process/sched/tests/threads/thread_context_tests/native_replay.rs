@@ -5,15 +5,15 @@ use crate::objects::Object;
 pub(super) fn corpus(arch: WinArch) -> &'static str {
     match arch {
         WinArch::Arm64 => include_str!(concat!(
-            concat!(env!("CARGO_MANIFEST_DIR"), "/../../.."),
+            rax_user_core::repository_root!(),
             "/docs/specifications/windows/native-thread-context/arm64-native-v21.txt"
         )),
         WinArch::X86 => include_str!(concat!(
-            concat!(env!("CARGO_MANIFEST_DIR"), "/../../.."),
+            rax_user_core::repository_root!(),
             "/docs/specifications/windows/native-thread-context/x86-native-v21.txt"
         )),
         WinArch::X64 => include_str!(concat!(
-            concat!(env!("CARGO_MANIFEST_DIR"), "/../../.."),
+            rax_user_core::repository_root!(),
             "/docs/specifications/windows/native-thread-context/x64-native-v21.txt"
         )),
     }

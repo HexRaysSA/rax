@@ -23,7 +23,7 @@ fn release(p: &mut Proc, t: &mut Thread, port: u64, message: u64) -> Outcome {
 #[test]
 fn native_cache_connection_reply_release_matches_native_and_cannot_consume_another_peer() {
     let capture: serde_json::Value = serde_json::from_str(include_str!(concat!(
-        concat!(env!("CARGO_MANIFEST_DIR"), "/../../.."),
+        rax_user_core::repository_root!(),
         "/docs/specifications/windows/native-alpc-connect-ex-cache/native-controls-v1.json"
     )))
     .unwrap();

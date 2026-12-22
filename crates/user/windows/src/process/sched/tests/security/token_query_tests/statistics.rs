@@ -173,14 +173,14 @@ fn corpus(label: &str) -> (String, Vec<u8>) {
         ($label:literal) => {
             (
                 include_str!(concat!(
-                    concat!(env!("CARGO_MANIFEST_DIR"), "/../../.."),
+                    rax_user_core::repository_root!(),
                     "/docs/specifications/windows/native-token-statistics/",
                     $label,
                     ".jsonl"
                 ))
                 .to_owned(),
                 include_bytes!(concat!(
-                    concat!(env!("CARGO_MANIFEST_DIR"), "/../../.."),
+                    rax_user_core::repository_root!(),
                     "/docs/specifications/windows/native-token-statistics/statistics-",
                     $label,
                     ".bin"
@@ -372,7 +372,7 @@ fn token_statistics_missing_capture_and_wrong_subject_type_remain_explicit() {
         );
         assert_eq!(p.space.bytes(base, 64).unwrap(), vec![0; 64]);
         let raw = include_bytes!(concat!(
-            concat!(env!("CARGO_MANIFEST_DIR"), "/../../.."),
+            rax_user_core::repository_root!(),
             "/docs/specifications/windows/native-token-statistics/statistics-arm64.bin"
         ));
         let subject = selected(&raw[56..]);

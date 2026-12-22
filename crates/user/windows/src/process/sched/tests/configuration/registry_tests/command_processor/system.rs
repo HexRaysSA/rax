@@ -3,7 +3,7 @@ use super::*;
 
 fn corpus() -> Json {
     serde_json::from_str(include_str!(concat!(
-        concat!(env!("CARGO_MANIFEST_DIR"), "/../../.."),
+        rax_user_core::repository_root!(),
         "/docs/specifications/windows/native-system-command-processor/controls-system-v1.json"
     )))
     .unwrap()

@@ -257,7 +257,7 @@ fn native_key_information_replays_complete_guarded_native_matrix_all_abis() {
         (
             WinArch::Arm64,
             include_bytes!(concat!(
-                concat!(env!("CARGO_MANIFEST_DIR"), "/../../.."),
+                rax_user_core::repository_root!(),
                 "/docs/specifications/windows/native-query-key/metadata/arm64-guards-v3.jsonl.zst"
             ))
             .as_slice(),
@@ -265,7 +265,7 @@ fn native_key_information_replays_complete_guarded_native_matrix_all_abis() {
         (
             WinArch::X64,
             include_bytes!(concat!(
-                concat!(env!("CARGO_MANIFEST_DIR"), "/../../.."),
+                rax_user_core::repository_root!(),
                 "/docs/specifications/windows/native-query-key/metadata/x64-guards-v3.jsonl.zst"
             ))
             .as_slice(),
@@ -273,7 +273,7 @@ fn native_key_information_replays_complete_guarded_native_matrix_all_abis() {
         (
             WinArch::X86,
             include_bytes!(concat!(
-                concat!(env!("CARGO_MANIFEST_DIR"), "/../../.."),
+                rax_user_core::repository_root!(),
                 "/docs/specifications/windows/native-query-key/metadata/x86-guards-v3.jsonl.zst"
             ))
             .as_slice(),

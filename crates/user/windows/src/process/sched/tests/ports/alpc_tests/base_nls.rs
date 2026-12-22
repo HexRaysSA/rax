@@ -2,21 +2,21 @@ use super::*;
 use crate::object_namespace::csr::{BASE_NLS_BYTES, BaseNlsReply, CsrMetadata};
 
 const NATIVE: &[u8; BASE_NLS_BYTES] = include_bytes!(concat!(
-    concat!(env!("CARGO_MANIFEST_DIR"), "/../../.."),
+    rax_user_core::repository_root!(),
     "/docs/specifications/windows/native-base-csr-nls/native-user-information-v1.bin"
 ));
 
 const SYSTEM: &[u8; BASE_NLS_BYTES] = include_bytes!(concat!(
-    concat!(env!("CARGO_MANIFEST_DIR"), "/../../.."),
+    rax_user_core::repository_root!(),
     "/docs/specifications/windows/native-base-csr-nls/native-system-information-v1.bin"
 ));
 
 const AMD64_20348: &[u8; BASE_NLS_BYTES] = include_bytes!(concat!(
-    concat!(env!("CARGO_MANIFEST_DIR"), "/../../.."),
+    rax_user_core::repository_root!(),
     "/docs/specifications/windows/native-base-csr-nls/native-amd64-20348-information-v1.bin"
 ));
 const AMD64_26100: &[u8; BASE_NLS_BYTES] = include_bytes!(concat!(
-    concat!(env!("CARGO_MANIFEST_DIR"), "/../../.."),
+    rax_user_core::repository_root!(),
     "/docs/specifications/windows/native-base-csr-nls/native-amd64-26100-information-v1.bin"
 ));
 

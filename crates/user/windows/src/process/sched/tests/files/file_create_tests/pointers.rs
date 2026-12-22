@@ -36,42 +36,42 @@ fn native_file_create_native_pointer_corpus_replays_all_bytes_protections_and_ow
         (
             WinArch::Arm64,
             include_str!(concat!(
-                concat!(env!("CARGO_MANIFEST_DIR"), "/../../.."),
+                rax_user_core::repository_root!(),
                 "/docs/specifications/windows/native-file-create/pointer-arm64-v1.json"
             )),
         ),
         (
             WinArch::X64,
             include_str!(concat!(
-                concat!(env!("CARGO_MANIFEST_DIR"), "/../../.."),
+                rax_user_core::repository_root!(),
                 "/docs/specifications/windows/native-file-create/pointer-x64-v1.json"
             )),
         ),
         (
             WinArch::X86,
             include_str!(concat!(
-                concat!(env!("CARGO_MANIFEST_DIR"), "/../../.."),
+                rax_user_core::repository_root!(),
                 "/docs/specifications/windows/native-file-create/pointer-x86-v1.json"
             )),
         ),
         (
             WinArch::X64,
             include_str!(concat!(
-                concat!(env!("CARGO_MANIFEST_DIR"), "/../../.."),
+                rax_user_core::repository_root!(),
                 "/docs/specifications/windows/native-file-create/mutating-pointer-x64-v1.json"
             )),
         ),
         (
             WinArch::Arm64,
             include_str!(concat!(
-                concat!(env!("CARGO_MANIFEST_DIR"), "/../../.."),
+                rax_user_core::repository_root!(),
                 "/docs/specifications/windows/native-file-create/mutating-pointer-arm64-v1.json"
             )),
         ),
         (
             WinArch::X86,
             include_str!(concat!(
-                concat!(env!("CARGO_MANIFEST_DIR"), "/../../.."),
+                rax_user_core::repository_root!(),
                 "/docs/specifications/windows/native-file-create/mutating-pointer-x86-v1.json"
             )),
         ),

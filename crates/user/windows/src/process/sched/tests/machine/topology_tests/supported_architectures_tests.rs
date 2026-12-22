@@ -4,11 +4,11 @@ use crate::native::{SYSTEM_SUPPORTED_PROCESSOR_ARCHITECTURES2, SupportedArchitec
 use serde_json::Value;
 
 const LENGTHS: &str = include_str!(concat!(
-    concat!(env!("CARGO_MANIFEST_DIR"), "/../../.."),
+    rax_user_core::repository_root!(),
     "/docs/specifications/windows/native-supported-processor-architectures/native-lengths-29708.json"
 ));
 const ORDER: &str = include_str!(concat!(
-    concat!(env!("CARGO_MANIFEST_DIR"), "/../../.."),
+    rax_user_core::repository_root!(),
     "/docs/specifications/windows/native-supported-processor-architectures/native-order-29708.json"
 ));
 const UNCHANGED: u32 = 0xA5A5_A5A5;
@@ -226,11 +226,11 @@ fn supported_architectures_requires_a_captured_profile() {
 }
 
 const THUNKS: &str = include_str!(concat!(
-    concat!(env!("CARGO_MANIFEST_DIR"), "/../../.."),
+    rax_user_core::repository_root!(),
     "/docs/specifications/windows/native-supported-processor-architectures/native-thunks-29708.json"
 ));
 const THUNK_ORDER: &str = include_str!(concat!(
-    concat!(env!("CARGO_MANIFEST_DIR"), "/../../.."),
+    rax_user_core::repository_root!(),
     "/docs/specifications/windows/native-supported-processor-architectures/native-thunk-order-29708.json"
 ));
 

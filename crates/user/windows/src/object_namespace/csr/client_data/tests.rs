@@ -5,19 +5,19 @@ use rax_user_core::mm::{AddressSpace, SpaceConfig};
 
 const LOGS: [&str; 4] = [
     include_str!(concat!(
-        concat!(env!("CARGO_MANIFEST_DIR"), "/../../.."),
+        rax_user_core::repository_root!(),
         "/docs/specifications/windows/native-alpc-csr/native/native-csr-client-connect-v6-four-views-arm64.log"
     )),
     include_str!(concat!(
-        concat!(env!("CARGO_MANIFEST_DIR"), "/../../.."),
+        rax_user_core::repository_root!(),
         "/docs/specifications/windows/native-alpc-csr/native/native-csr-client-connect-v6-four-views-x64.log"
     )),
     include_str!(concat!(
-        concat!(env!("CARGO_MANIFEST_DIR"), "/../../.."),
+        rax_user_core::repository_root!(),
         "/docs/specifications/windows/native-alpc-csr/native/native-csr-client-connect-v6-four-views-x86.log"
     )),
     include_str!(concat!(
-        concat!(env!("CARGO_MANIFEST_DIR"), "/../../.."),
+        rax_user_core::repository_root!(),
         "/docs/specifications/windows/native-alpc-csr/native/native-csr-client-connect-v6-four-views-x86-laa.log"
     )),
 ];
@@ -213,7 +213,7 @@ fn native_csr_client_data_preserves_amd64_shared_reserve_tail() {
 #[test]
 fn native_csr_client_data_replays_three_native_grown_geometries_without_relocating_views() {
     let geometry: serde_json::Value = serde_json::from_str(include_str!(concat!(
-        concat!(env!("CARGO_MANIFEST_DIR"), "/../../.."),
+        rax_user_core::repository_root!(),
         "/docs/specifications/windows/native-csr-client-data-geometry/geometry-29683-v1.json"
     )))
     .unwrap();

@@ -4,7 +4,7 @@ use rax_user_core::console::{Console, OutputStream};
 use std::sync::atomic::AtomicBool;
 
 fn fixtures(arch: &str) -> PathBuf {
-    PathBuf::from(concat!(env!("CARGO_MANIFEST_DIR"), "/../../.."))
+    PathBuf::from(rax_user_core::repository_root!())
         .join("tests/fixtures/user/windows/lifecycle/bin")
         .join(arch)
 }
@@ -27,7 +27,7 @@ fn native_console_owner_startup_has_detached_redirected_parameters_for_both_stre
             crate::arch::WinArch::X64 => "x64",
             crate::arch::WinArch::Arm64 => "arm64",
         };
-        let path = PathBuf::from(concat!(env!("CARGO_MANIFEST_DIR"), "/../../.."))
+        let path = PathBuf::from(rax_user_core::repository_root!())
             .join("tests/fixtures/user/windows/bin")
             .join(name)
             .join("smoke.exe");

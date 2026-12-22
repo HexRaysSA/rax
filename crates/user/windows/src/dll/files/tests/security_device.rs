@@ -34,7 +34,7 @@ fn valid_security_device_unknown_type_clears_last_error_all_abis() {
 #[test]
 fn native_security_device_wait_grants_and_last_error_all_abis() {
     let corpus: serde_json::Value = serde_json::from_str(include_str!(concat!(
-        concat!(env!("CARGO_MANIFEST_DIR"), "/../../.."),
+        rax_user_core::repository_root!(),
         "/docs/specifications/windows/native-ksecdd/native-open-controls-v3.json"
     )))
     .unwrap();

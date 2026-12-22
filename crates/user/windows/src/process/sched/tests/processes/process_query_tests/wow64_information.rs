@@ -87,7 +87,7 @@ fn rebased_projection(
 #[test]
 fn native_process_wow64_information_replays_all_2522_native_queries() {
     let data: serde_json::Value = serde_json::from_str(include_str!(concat!(
-        concat!(env!("CARGO_MANIFEST_DIR"), "/../../.."),
+        rax_user_core::repository_root!(),
         "/docs/specifications/windows/native-process-wow64-information/local-29695-v1.json"
     )))
     .unwrap();
@@ -278,15 +278,15 @@ fn installed_native_process_wow64_information_leaf_returns_guest_identity() {
     for arch in arches {
         let image: &[u8] = match arch {
             WinArch::X86 => include_bytes!(concat!(
-                concat!(env!("CARGO_MANIFEST_DIR"), "/../../.."),
+                rax_user_core::repository_root!(),
                 "/tests/fixtures/user/windows/bin/x86/smoke.exe"
             )),
             WinArch::X64 => include_bytes!(concat!(
-                concat!(env!("CARGO_MANIFEST_DIR"), "/../../.."),
+                rax_user_core::repository_root!(),
                 "/tests/fixtures/user/windows/bin/x64/smoke.exe"
             )),
             WinArch::Arm64 => include_bytes!(concat!(
-                concat!(env!("CARGO_MANIFEST_DIR"), "/../../.."),
+                rax_user_core::repository_root!(),
                 "/tests/fixtures/user/windows/bin/arm64/smoke.exe"
             )),
         };

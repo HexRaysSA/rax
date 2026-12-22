@@ -3,19 +3,19 @@ use crate::registry::{ERROR_MESSAGE_INSTRUMENT_KEY, TreeRoot};
 
 const LOGS: [&str; 4] = [
     include_str!(concat!(
-        concat!(env!("CARGO_MANIFEST_DIR"), "/../../.."),
+        rax_user_core::repository_root!(),
         "/docs/specifications/windows/native-error-message-instrument/native/native-error-message-instrument-20261021-v1-four-views-arm64.log"
     )),
     include_str!(concat!(
-        concat!(env!("CARGO_MANIFEST_DIR"), "/../../.."),
+        rax_user_core::repository_root!(),
         "/docs/specifications/windows/native-error-message-instrument/native/native-error-message-instrument-20261021-v1-four-views-x64.log"
     )),
     include_str!(concat!(
-        concat!(env!("CARGO_MANIFEST_DIR"), "/../../.."),
+        rax_user_core::repository_root!(),
         "/docs/specifications/windows/native-error-message-instrument/native/native-error-message-instrument-20261021-v1-four-views-x86.log"
     )),
     include_str!(concat!(
-        concat!(env!("CARGO_MANIFEST_DIR"), "/../../.."),
+        rax_user_core::repository_root!(),
         "/docs/specifications/windows/native-error-message-instrument/native/native-error-message-instrument-20261021-v1-four-views-x86-laa.log"
     )),
 ];

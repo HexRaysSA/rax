@@ -5,7 +5,7 @@ use std::collections::BTreeSet;
 #[test]
 fn mapped_filename_26200_wow64_replays_local_volume_copy_boundaries() {
     let corpus: serde_json::Value = serde_json::from_str(include_str!(concat!(
-        concat!(env!("CARGO_MANIFEST_DIR"), "/../../.."),
+        rax_user_core::repository_root!(),
         "/docs/specifications/windows/native-mapped-filename/profile-26200-wow64-local-v1.json"
     )))
     .unwrap();

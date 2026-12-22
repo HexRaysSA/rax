@@ -193,7 +193,7 @@ fn replay(corpus: &Json) -> usize {
 #[test]
 fn native_query_multiple_value_key_replays_all_retained_and_fresh_calls() {
     let retained: Json = serde_json::from_str(include_str!(concat!(
-        concat!(env!("CARGO_MANIFEST_DIR"), "/../../.."),
+        rax_user_core::repository_root!(),
         "/docs/specifications/windows/native-query-multiple-values/controls-v6.json"
     )))
     .unwrap();

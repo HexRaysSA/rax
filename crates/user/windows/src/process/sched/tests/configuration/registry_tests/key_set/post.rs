@@ -314,7 +314,7 @@ fn replay(corpus: &Json) -> usize {
 #[test]
 fn native_set_key_replays_relative_routing_names_grants_and_independent_empty_reopens() {
     let retained: Json = serde_json::from_str(include_str!(concat!(
-        concat!(env!("CARGO_MANIFEST_DIR"), "/../../.."),
+        rax_user_core::repository_root!(),
         "/docs/specifications/windows/native-key-set-information/post-controls-v1.json"
     )))
     .unwrap();
@@ -388,7 +388,7 @@ fn replay_hives(corpus: &Json) -> usize {
 #[test]
 fn native_set_key_replays_absolute_hive_spelling_before_relative_tag_inheritance() {
     let retained: Json = serde_json::from_str(include_str!(concat!(
-        concat!(env!("CARGO_MANIFEST_DIR"), "/../../.."),
+        rax_user_core::repository_root!(),
         "/docs/specifications/windows/native-key-set-information/post-controls-v1.json"
     )))
     .unwrap();

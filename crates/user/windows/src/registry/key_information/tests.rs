@@ -21,7 +21,7 @@ fn registry() -> Registry {
 }
 fn native_records() -> [Vec<u8>; 9] {
     let data: serde_json::Value = serde_json::from_str(include_str!(concat!(
-        concat!(env!("CARGO_MANIFEST_DIR"), "/../../.."),
+        rax_user_core::repository_root!(),
         "/docs/specifications/windows/native-query-key/metadata/records-v1.json"
     )))
     .unwrap();
@@ -311,17 +311,17 @@ fn fixture_corpus(encoded: &[u8]) {
 fn native_key_information_replays_unicode_nonempty_classes_partial_copies_and_aliases() {
     for encoded in [
         include_bytes!(concat!(
-            concat!(env!("CARGO_MANIFEST_DIR"), "/../../.."),
+            rax_user_core::repository_root!(),
             "/docs/specifications/windows/native-query-key/metadata/arm64-fixture-v2.jsonl.zst"
         ))
         .as_slice(),
         include_bytes!(concat!(
-            concat!(env!("CARGO_MANIFEST_DIR"), "/../../.."),
+            rax_user_core::repository_root!(),
             "/docs/specifications/windows/native-query-key/metadata/x64-fixture-v2.jsonl.zst"
         ))
         .as_slice(),
         include_bytes!(concat!(
-            concat!(env!("CARGO_MANIFEST_DIR"), "/../../.."),
+            rax_user_core::repository_root!(),
             "/docs/specifications/windows/native-query-key/metadata/x86-fixture-v2.jsonl.zst"
         ))
         .as_slice(),

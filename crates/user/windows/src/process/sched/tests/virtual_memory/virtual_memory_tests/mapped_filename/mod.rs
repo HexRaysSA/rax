@@ -31,7 +31,7 @@ fn captured_units(text: &str) -> Vec<u16> {
 #[test]
 fn mapped_filename_29698_replays_fresh_native_queries_with_independent_names() {
     let corpus: serde_json::Value = serde_json::from_str(include_str!(concat!(
-        concat!(env!("CARGO_MANIFEST_DIR"), "/../../.."),
+        rax_user_core::repository_root!(),
         "/docs/specifications/windows/native-mapped-filename/profile-29698-v1.json"
     )))
     .unwrap();
@@ -120,27 +120,27 @@ fn map(p: &mut Proc, kind: AllocKind, size: u64, name: Option<Vec<u16>>) -> u64 
 fn mapped_filename_replays_native_status_lengths_copy_and_fault_priority() {
     let sources = [
         include_str!(concat!(
-            concat!(env!("CARGO_MANIFEST_DIR"), "/../../.."),
+            rax_user_core::repository_root!(),
             "/docs/specifications/windows/native-mapped-filename/observations-v1.json"
         )),
         include_str!(concat!(
-            concat!(env!("CARGO_MANIFEST_DIR"), "/../../.."),
+            rax_user_core::repository_root!(),
             "/docs/specifications/windows/native-mapped-filename/observations-v2.json"
         )),
         include_str!(concat!(
-            concat!(env!("CARGO_MANIFEST_DIR"), "/../../.."),
+            rax_user_core::repository_root!(),
             "/docs/specifications/windows/native-mapped-filename/observations-v3.json"
         )),
         include_str!(concat!(
-            concat!(env!("CARGO_MANIFEST_DIR"), "/../../.."),
+            rax_user_core::repository_root!(),
             "/docs/specifications/windows/native-mapped-filename/observations-v4.json"
         )),
         include_str!(concat!(
-            concat!(env!("CARGO_MANIFEST_DIR"), "/../../.."),
+            rax_user_core::repository_root!(),
             "/docs/specifications/windows/native-mapped-filename/observations-v5.json"
         )),
         include_str!(concat!(
-            concat!(env!("CARGO_MANIFEST_DIR"), "/../../.."),
+            rax_user_core::repository_root!(),
             "/docs/specifications/windows/native-mapped-filename/observations-v6.json"
         )),
     ];
@@ -152,7 +152,7 @@ fn mapped_filename_replays_native_status_lengths_copy_and_fault_priority() {
     retained.push((
         7,
         serde_json::from_str(include_str!(concat!(
-            concat!(env!("CARGO_MANIFEST_DIR"), "/../../.."),
+            rax_user_core::repository_root!(),
             "/docs/specifications/windows/native-mapped-filename/observations-v8.json"
         )))
         .unwrap(),
@@ -160,14 +160,14 @@ fn mapped_filename_replays_native_status_lengths_copy_and_fault_priority() {
     retained.push((
         8,
         serde_json::from_str(include_str!(concat!(
-            concat!(env!("CARGO_MANIFEST_DIR"), "/../../.."),
+            rax_user_core::repository_root!(),
             "/docs/specifications/windows/native-mapped-filename/observations-v9.json"
         )))
         .unwrap(),
     ));
     replay(&retained, 3, 1359, 29695, 0xaa64, false);
     let amd64: serde_json::Value = serde_json::from_str(include_str!(concat!(
-        concat!(env!("CARGO_MANIFEST_DIR"), "/../../.."),
+        rax_user_core::repository_root!(),
         "/docs/specifications/windows/native-mapped-filename/amd64-26100-projected-v1.json"
     )))
     .unwrap();
@@ -180,7 +180,7 @@ fn mapped_filename_replays_native_status_lengths_copy_and_fault_priority() {
         .collect();
     replay(&amd64, 2, 266, 26100, 0x8664, false);
     let profiles: serde_json::Value = serde_json::from_str(include_str!(concat!(
-        concat!(env!("CARGO_MANIFEST_DIR"), "/../../.."),
+        rax_user_core::repository_root!(),
         "/docs/specifications/windows/native-mapped-filename/amd64-profiles-v2.json"
     )))
     .unwrap();
@@ -206,7 +206,7 @@ fn mapped_filename_replays_native_status_lengths_copy_and_fault_priority() {
         );
     }
     let short: serde_json::Value = serde_json::from_str(include_str!(concat!(
-        concat!(env!("CARGO_MANIFEST_DIR"), "/../../.."),
+        rax_user_core::repository_root!(),
         "/docs/specifications/windows/native-mapped-filename/amd64-short-profiles-v3.json"
     )))
     .unwrap();
@@ -216,7 +216,7 @@ fn mapped_filename_replays_native_status_lengths_copy_and_fault_priority() {
         // is irrelevant to these rows. Rebind its native file metadata to the
         // matching kernel's retained baseline before evaluating the subject.
         let baselines: serde_json::Value = serde_json::from_str(include_str!(concat!(
-            concat!(env!("CARGO_MANIFEST_DIR"), "/../../.."),
+            rax_user_core::repository_root!(),
             "/docs/specifications/windows/native-mapped-filename/amd64-profiles-v2.json"
         )))
         .unwrap();

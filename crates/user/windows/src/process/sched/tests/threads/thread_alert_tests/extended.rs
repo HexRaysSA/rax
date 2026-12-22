@@ -4,39 +4,39 @@ use super::*;
 fn corpus_ex(arch: WinArch, kind: u8) -> &'static str {
     match (arch, kind) {
         (WinArch::Arm64, 0) => include_str!(concat!(
-            concat!(env!("CARGO_MANIFEST_DIR"), "/../../.."),
+            rax_user_core::repository_root!(),
             "/docs/specifications/windows/native-thread-alert/arm64-native-ex-v1.txt"
         )),
         (WinArch::X64, 0) => include_str!(concat!(
-            concat!(env!("CARGO_MANIFEST_DIR"), "/../../.."),
+            rax_user_core::repository_root!(),
             "/docs/specifications/windows/native-thread-alert/x64-native-ex-v1.txt"
         )),
         (WinArch::X86, 0) => include_str!(concat!(
-            concat!(env!("CARGO_MANIFEST_DIR"), "/../../.."),
+            rax_user_core::repository_root!(),
             "/docs/specifications/windows/native-thread-alert/x86-native-ex-v1.txt"
         )),
         (WinArch::Arm64, 1) => include_str!(concat!(
-            concat!(env!("CARGO_MANIFEST_DIR"), "/../../.."),
+            rax_user_core::repository_root!(),
             "/docs/specifications/windows/native-thread-alert/arm64-native-ex-blocked-v2.txt"
         )),
         (WinArch::X64, 1) => include_str!(concat!(
-            concat!(env!("CARGO_MANIFEST_DIR"), "/../../.."),
+            rax_user_core::repository_root!(),
             "/docs/specifications/windows/native-thread-alert/x64-native-ex-blocked-v2.txt"
         )),
         (WinArch::X86, 1) => include_str!(concat!(
-            concat!(env!("CARGO_MANIFEST_DIR"), "/../../.."),
+            rax_user_core::repository_root!(),
             "/docs/specifications/windows/native-thread-alert/x86-native-ex-blocked-v2.txt"
         )),
         (WinArch::Arm64, 2) => include_str!(concat!(
-            concat!(env!("CARGO_MANIFEST_DIR"), "/../../.."),
+            rax_user_core::repository_root!(),
             "/docs/specifications/windows/native-thread-alert/arm64-native-ex-held-v1.txt"
         )),
         (WinArch::X64, 2) => include_str!(concat!(
-            concat!(env!("CARGO_MANIFEST_DIR"), "/../../.."),
+            rax_user_core::repository_root!(),
             "/docs/specifications/windows/native-thread-alert/x64-native-ex-held-v1.txt"
         )),
         (WinArch::X86, 2) => include_str!(concat!(
-            concat!(env!("CARGO_MANIFEST_DIR"), "/../../.."),
+            rax_user_core::repository_root!(),
             "/docs/specifications/windows/native-thread-alert/x86-native-ex-held-v1.txt"
         )),
         _ => unreachable!(),

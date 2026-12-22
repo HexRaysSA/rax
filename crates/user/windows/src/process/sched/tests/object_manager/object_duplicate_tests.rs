@@ -5,11 +5,11 @@ use crate::nt::status::*;
 use crate::objects::{CURRENT_PROCESS, CURRENT_THREAD, Object};
 
 const NATIVE: &str = include_str!(concat!(
-    concat!(env!("CARGO_MANIFEST_DIR"), "/../../.."),
+    rax_user_core::repository_root!(),
     "/docs/specifications/windows/native-object-duplicate/nonclosing-29704-v1.json"
 ));
 const INDIVIDUAL: &str = include_str!(concat!(
-    concat!(env!("CARGO_MANIFEST_DIR"), "/../../.."),
+    rax_user_core::repository_root!(),
     "/docs/specifications/windows/native-object-duplicate/individual-access-29704-v1.json"
 ));
 const ABIS: [WinArch; 3] = [WinArch::Arm64, WinArch::X64, WinArch::X86];

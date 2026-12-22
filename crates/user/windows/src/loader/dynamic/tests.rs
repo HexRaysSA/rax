@@ -29,7 +29,7 @@ fn fixtures() -> [(&'static str, &'static [u8]); 3] {
 }
 
 fn process(arch: &str, bytes: &[u8]) -> WindowsProcess {
-    let exe = PathBuf::from(concat!(env!("CARGO_MANIFEST_DIR"), "/../../.."))
+    let exe = PathBuf::from(rax_user_core::repository_root!())
         .join("tests/fixtures/user/windows/lifecycle/bin")
         .join(arch)
         .join("dynamic.exe");

@@ -7,15 +7,15 @@ use serde_json::Value;
 
 const REGISTRATION: [&str; 3] = [
     include_str!(concat!(
-        concat!(env!("CARGO_MANIFEST_DIR"), "/../../.."),
+        rax_user_core::repository_root!(),
         "/docs/specifications/windows/native-window-classes/registration-29708-v3.json"
     )),
     include_str!(concat!(
-        concat!(env!("CARGO_MANIFEST_DIR"), "/../../.."),
+        rax_user_core::repository_root!(),
         "/docs/specifications/windows/native-window-classes/registration-29708-v5.json"
     )),
     include_str!(concat!(
-        concat!(env!("CARGO_MANIFEST_DIR"), "/../../.."),
+        rax_user_core::repository_root!(),
         "/docs/specifications/windows/native-window-classes/function-id-precedence-29708.json"
     )),
 ];

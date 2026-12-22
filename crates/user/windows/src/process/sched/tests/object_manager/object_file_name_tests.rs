@@ -22,7 +22,7 @@ struct Capture {
 
 fn capture() -> Capture {
     let capture: Capture = serde_json::from_str(include_str!(concat!(
-        concat!(env!("CARGO_MANIFEST_DIR"), "/../../.."),
+        rax_user_core::repository_root!(),
         "/docs/specifications/windows/native-object-file-name/arm64-29708.json"
     )))
     .unwrap();

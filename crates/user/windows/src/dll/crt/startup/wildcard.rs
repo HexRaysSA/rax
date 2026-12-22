@@ -523,10 +523,8 @@ mod tests {
         crate::dll::crt::tests::run(|c| {
             let cfg = std::sync::Arc::make_mut(&mut c.p.cfg);
             cfg.host_filesystem = false;
-            cfg.drives.set(
-                'C',
-                Path::new(concat!(env!("CARGO_MANIFEST_DIR"), "/../../..")),
-            );
+            cfg.drives
+                .set('C', Path::new(rax_user_core::repository_root!()));
             c.p.cwd = wide("C:\\");
             let args = vec![
                 Argument {

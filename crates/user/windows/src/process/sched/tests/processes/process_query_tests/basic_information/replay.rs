@@ -10,7 +10,7 @@ type Row<'a> = BTreeMap<&'a str, &'a str>;
 macro_rules! capture {
     ($profile:literal) => {
         include_str!(concat!(
-            concat!(env!("CARGO_MANIFEST_DIR"), "/../../.."),
+            rax_user_core::repository_root!(),
             "/docs/specifications/windows/native-process-basic-information/native/",
             "native-process-basic-information-20261022-v6-four-views-",
             $profile,

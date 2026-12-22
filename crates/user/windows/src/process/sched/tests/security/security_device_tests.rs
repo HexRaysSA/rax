@@ -118,7 +118,7 @@ fn native_security_device_bcrypt_open_grants_measured_access_and_zero_iosb() {
 #[test]
 fn native_security_device_open_create_and_query_replay_all_abis() {
     let corpus: Value = serde_json::from_str(include_str!(concat!(
-        concat!(env!("CARGO_MANIFEST_DIR"), "/../../.."),
+        rax_user_core::repository_root!(),
         "/docs/specifications/windows/native-ksecdd/native-open-controls-v2.json"
     )))
     .unwrap();
@@ -289,7 +289,7 @@ fn native_security_device_open_create_and_query_replay_all_abis() {
 #[test]
 fn native_security_device_replays_29708_compatibility_identity() {
     let observed: Value = serde_json::from_str(include_str!(concat!(
-        concat!(env!("CARGO_MANIFEST_DIR"), "/../../.."),
+        rax_user_core::repository_root!(),
         "/docs/specifications/windows/native-ksecdd/identity-29708-arm64.json"
     )))
     .unwrap();
@@ -368,7 +368,7 @@ fn native_security_device_selection_rejects_changed_identity() {
 #[test]
 fn native_security_device_query_lengths_and_aliases_all_abis() {
     let corpus: Value = serde_json::from_str(include_str!(concat!(
-        concat!(env!("CARGO_MANIFEST_DIR"), "/../../.."),
+        rax_user_core::repository_root!(),
         "/docs/specifications/windows/native-ksecdd/native-query-boundaries-v1.json"
     )))
     .unwrap();
@@ -419,7 +419,7 @@ fn native_security_device_iosb_fault_prefixes_all_abis() {
     use rax_user_core::mm::PAGE_SIZE;
 
     let corpus: Value = serde_json::from_str(include_str!(concat!(
-        concat!(env!("CARGO_MANIFEST_DIR"), "/../../.."),
+        rax_user_core::repository_root!(),
         "/docs/specifications/windows/native-ksecdd/native-query-iosb-faults-v1.json"
     )))
     .unwrap();

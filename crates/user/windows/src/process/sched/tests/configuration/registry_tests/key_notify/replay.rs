@@ -12,23 +12,23 @@ pub(super) fn corpus() -> Json {
     } else {
         [
             include_str!(concat!(
-                concat!(env!("CARGO_MANIFEST_DIR"), "/../../.."),
+                rax_user_core::repository_root!(),
                 "/docs/specifications/windows/native-key-notify/controls-v1.json"
             )),
             include_str!(concat!(
-                concat!(env!("CARGO_MANIFEST_DIR"), "/../../.."),
+                rax_user_core::repository_root!(),
                 "/docs/specifications/windows/native-key-notify/controls-amd64-20348-v1.json"
             )),
             include_str!(concat!(
-                concat!(env!("CARGO_MANIFEST_DIR"), "/../../.."),
+                rax_user_core::repository_root!(),
                 "/docs/specifications/windows/native-key-notify/controls-amd64-26100-v1.json"
             )),
             include_str!(concat!(
-                concat!(env!("CARGO_MANIFEST_DIR"), "/../../.."),
+                rax_user_core::repository_root!(),
                 "/docs/specifications/windows/native-startup-build-29698/notify-v1.json"
             )),
             include_str!(concat!(
-                concat!(env!("CARGO_MANIFEST_DIR"), "/../../.."),
+                rax_user_core::repository_root!(),
                 "/docs/specifications/windows/native-key-notify/controls-arm64-29708-v1.json"
             )),
         ]

@@ -4,7 +4,7 @@ use super::*;
 #[test]
 fn mapped_filename_26200_replays_installed_local_image_queries() {
     let corpus: serde_json::Value = serde_json::from_str(include_str!(concat!(
-        concat!(env!("CARGO_MANIFEST_DIR"), "/../../.."),
+        rax_user_core::repository_root!(),
         "/docs/specifications/windows/native-mapped-filename/profile-26200-local-v1.json"
     )))
     .unwrap();

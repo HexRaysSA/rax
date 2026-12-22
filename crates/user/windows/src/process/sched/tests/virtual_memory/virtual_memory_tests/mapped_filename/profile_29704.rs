@@ -4,7 +4,7 @@ use super::*;
 #[test]
 fn mapped_filename_29704_replays_fresh_native_queries_with_independent_names() {
     let corpus: serde_json::Value = serde_json::from_str(include_str!(concat!(
-        concat!(env!("CARGO_MANIFEST_DIR"), "/../../.."),
+        rax_user_core::repository_root!(),
         "/docs/specifications/windows/native-mapped-filename/profile-29704-v1.json"
     )))
     .unwrap();
@@ -18,7 +18,7 @@ fn mapped_filename_29704_replays_fresh_native_queries_with_independent_names() {
 #[test]
 fn mapped_filename_29708_replays_native_queries_and_paired_volume_controls() {
     let corpus: serde_json::Value = serde_json::from_str(include_str!(concat!(
-        concat!(env!("CARGO_MANIFEST_DIR"), "/../../.."),
+        rax_user_core::repository_root!(),
         "/docs/specifications/windows/native-mapped-filename/profile-29708-v1.json"
     )))
     .unwrap();
@@ -50,7 +50,7 @@ fn replay_complete(corpus: &serde_json::Value, build: u32) {
 #[test]
 fn mapped_filename_29704_replays_paired_local_and_network_short_buffers() {
     let corpus: serde_json::Value = serde_json::from_str(include_str!(concat!(
-        concat!(env!("CARGO_MANIFEST_DIR"), "/../../.."),
+        rax_user_core::repository_root!(),
         "/docs/specifications/windows/native-mapped-filename/paired-29704-v1.json"
     )))
     .unwrap();

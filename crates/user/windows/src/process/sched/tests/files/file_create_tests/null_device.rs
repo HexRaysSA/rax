@@ -39,7 +39,7 @@ fn detached_console_alias_opens_return_invalid_handle() {
 #[test]
 fn native_null_device_opens_replay_all_46_observations_without_host_files() {
     let rows: serde_json::Value = serde_json::from_str(include_str!(concat!(
-        concat!(env!("CARGO_MANIFEST_DIR"), "/../../.."),
+        rax_user_core::repository_root!(),
         "/docs/specifications/windows/native-null-device/open-observations-v1.json"
     )))
     .unwrap();

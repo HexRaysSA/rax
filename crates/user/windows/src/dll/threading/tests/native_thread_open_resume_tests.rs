@@ -68,7 +68,7 @@ fn replay(text: &str, arch_count: usize) {
 fn native_thread_open_resume_only_and_generic_execute_match_native_consumers() {
     replay(
         include_str!(concat!(
-            concat!(env!("CARGO_MANIFEST_DIR"), "/../../.."),
+            rax_user_core::repository_root!(),
             "/docs/specifications/windows/native-open-thread/resume-observations-arm64-29695-v1.json"
         )),
         3,

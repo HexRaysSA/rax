@@ -46,15 +46,15 @@ fn file_information_names_replay_all_6048_independent_native_queries() {
     for arch in WinArch::ALL {
         let text = match arch {
             WinArch::Arm64 => include_str!(concat!(
-                concat!(env!("CARGO_MANIFEST_DIR"), "/../../.."),
+                rax_user_core::repository_root!(),
                 "/docs/specifications/windows/native-file-name-information/observations-arm64-compiled-29698-v3.json"
             )),
             WinArch::X64 => include_str!(concat!(
-                concat!(env!("CARGO_MANIFEST_DIR"), "/../../.."),
+                rax_user_core::repository_root!(),
                 "/docs/specifications/windows/native-file-name-information/observations-x64-compiled-29698-v3.json"
             )),
             WinArch::X86 => include_str!(concat!(
-                concat!(env!("CARGO_MANIFEST_DIR"), "/../../.."),
+                rax_user_core::repository_root!(),
                 "/docs/specifications/windows/native-file-name-information/observations-x86-managed-29698-v2.json"
             )),
         };

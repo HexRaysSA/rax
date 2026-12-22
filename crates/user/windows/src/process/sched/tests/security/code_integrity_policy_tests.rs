@@ -160,7 +160,7 @@ fn corpora() -> Vec<Corpus> {
             0xAA64,
             "arm64",
             include_str!(concat!(
-                concat!(env!("CARGO_MANIFEST_DIR"), "/../../.."),
+                rax_user_core::repository_root!(),
                 "/docs/specifications/windows/native-code-integrity-policy/arm64.jsonl"
             )),
         ),
@@ -169,7 +169,7 @@ fn corpora() -> Vec<Corpus> {
             0xAA64,
             "x64",
             include_str!(concat!(
-                concat!(env!("CARGO_MANIFEST_DIR"), "/../../.."),
+                rax_user_core::repository_root!(),
                 "/docs/specifications/windows/native-code-integrity-policy/x64.jsonl"
             )),
         ),
@@ -178,7 +178,7 @@ fn corpora() -> Vec<Corpus> {
             0xAA64,
             "x86",
             include_str!(concat!(
-                concat!(env!("CARGO_MANIFEST_DIR"), "/../../.."),
+                rax_user_core::repository_root!(),
                 "/docs/specifications/windows/native-code-integrity-policy/x86.jsonl"
             )),
         ),
@@ -187,7 +187,7 @@ fn corpora() -> Vec<Corpus> {
             0x8664,
             "x64",
             include_str!(concat!(
-                concat!(env!("CARGO_MANIFEST_DIR"), "/../../.."),
+                rax_user_core::repository_root!(),
                 "/docs/specifications/windows/native-code-integrity-policy/amd64-20348/x64.jsonl"
             )),
         ),
@@ -196,7 +196,7 @@ fn corpora() -> Vec<Corpus> {
             0x8664,
             "x86",
             include_str!(concat!(
-                concat!(env!("CARGO_MANIFEST_DIR"), "/../../.."),
+                rax_user_core::repository_root!(),
                 "/docs/specifications/windows/native-code-integrity-policy/amd64-20348/x86.jsonl"
             )),
         ),

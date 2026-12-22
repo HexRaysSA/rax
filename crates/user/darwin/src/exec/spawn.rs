@@ -1220,16 +1220,14 @@ mod tests {
             (
                 DarwinAbi::Arm64,
                 include_str!(concat!(
-                    env!("CARGO_MANIFEST_DIR"),
-                    "/../../..",
+                    rax_user_core::repository_root!(),
                     "/docs/specifications/darwin/native-guarded-fd/spawn-records-arm64-v5.json"
                 )),
             ),
             (
                 DarwinAbi::X86_64,
                 include_str!(concat!(
-                    env!("CARGO_MANIFEST_DIR"),
-                    "/../../..",
+                    rax_user_core::repository_root!(),
                     "/docs/specifications/darwin/native-guarded-fd/spawn-records-x86_64-v5.json"
                 )),
             ),

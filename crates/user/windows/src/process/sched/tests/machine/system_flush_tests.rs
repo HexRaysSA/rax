@@ -210,7 +210,7 @@ fn replay(text: &str, expected: usize) {
 fn system_flush_replays_all_2640_native_queries_without_output_rebasing() {
     replay(
         include_str!(concat!(
-            concat!(env!("CARGO_MANIFEST_DIR"), "/../../.."),
+            rax_user_core::repository_root!(),
             "/docs/specifications/windows/native-system-flush-information/replay.json"
         )),
         2640,
@@ -221,7 +221,7 @@ fn system_flush_replays_all_2640_native_queries_without_output_rebasing() {
 fn system_flush_replays_all_1056_build_29698_queries_without_output_rebasing() {
     replay(
         include_str!(concat!(
-            concat!(env!("CARGO_MANIFEST_DIR"), "/../../.."),
+            rax_user_core::repository_root!(),
             "/docs/specifications/windows/native-startup-build-29698/flush-v1.json"
         )),
         1056,

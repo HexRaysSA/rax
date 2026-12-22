@@ -126,11 +126,11 @@ fn group(id: &str) -> Option<String> {
 fn nt_directory_frozen_native_records_cursor_flags_and_partial_records_replay() {
     for text in [
         include_str!(concat!(
-            concat!(env!("CARGO_MANIFEST_DIR"), "/../../.."),
+            rax_user_core::repository_root!(),
             "/docs/specifications/windows/native-directory-enumeration/native-arm64-v5.json"
         )),
         include_str!(concat!(
-            concat!(env!("CARGO_MANIFEST_DIR"), "/../../.."),
+            rax_user_core::repository_root!(),
             "/docs/specifications/windows/native-directory-enumeration/native-x64-v5.json"
         )),
     ] {

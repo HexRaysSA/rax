@@ -177,19 +177,19 @@ fn native_nls_sorting_registry_absolute_children_serialize_raw_values_and_preser
 
 const NATIVE: [&str; 4] = [
     include_str!(concat!(
-        concat!(env!("CARGO_MANIFEST_DIR"), "/../../.."),
+        rax_user_core::repository_root!(),
         "/docs/specifications/windows/native-nls-sorting/native/native-nls-sorting-v1-four-views-arm64.log"
     )),
     include_str!(concat!(
-        concat!(env!("CARGO_MANIFEST_DIR"), "/../../.."),
+        rax_user_core::repository_root!(),
         "/docs/specifications/windows/native-nls-sorting/native/native-nls-sorting-v1-four-views-x64.log"
     )),
     include_str!(concat!(
-        concat!(env!("CARGO_MANIFEST_DIR"), "/../../.."),
+        rax_user_core::repository_root!(),
         "/docs/specifications/windows/native-nls-sorting/native/native-nls-sorting-v1-four-views-x86.log"
     )),
     include_str!(concat!(
-        concat!(env!("CARGO_MANIFEST_DIR"), "/../../.."),
+        rax_user_core::repository_root!(),
         "/docs/specifications/windows/native-nls-sorting/native/native-nls-sorting-v1-four-views-x86-laa.log"
     )),
 ];

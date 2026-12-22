@@ -129,7 +129,7 @@ fn complete_nls_native_boundaries_and_result_aliases_survive_snapshot_drop_all_a
             WinArch::Arm64,
             "arm64",
             include_bytes!(concat!(
-                concat!(env!("CARGO_MANIFEST_DIR"), "/../../.."),
+                rax_user_core::repository_root!(),
                 "/docs/specifications/windows/native-query-key/nls-tree/arm64-v1.jsonl.zst"
             ))
             .as_slice(),
@@ -138,7 +138,7 @@ fn complete_nls_native_boundaries_and_result_aliases_survive_snapshot_drop_all_a
             WinArch::X64,
             "x64",
             include_bytes!(concat!(
-                concat!(env!("CARGO_MANIFEST_DIR"), "/../../.."),
+                rax_user_core::repository_root!(),
                 "/docs/specifications/windows/native-query-key/nls-tree/x64-v1.jsonl.zst"
             ))
             .as_slice(),
@@ -147,7 +147,7 @@ fn complete_nls_native_boundaries_and_result_aliases_survive_snapshot_drop_all_a
             WinArch::X86,
             "x86",
             include_bytes!(concat!(
-                concat!(env!("CARGO_MANIFEST_DIR"), "/../../.."),
+                rax_user_core::repository_root!(),
                 "/docs/specifications/windows/native-query-key/nls-tree/x86-v1.jsonl.zst"
             ))
             .as_slice(),

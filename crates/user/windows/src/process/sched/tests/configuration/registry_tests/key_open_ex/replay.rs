@@ -444,7 +444,7 @@ fn native_open_key_ex_replays_frozen_order_bytes_guards_leaks_and_privileges() {
     macro_rules! replay {
         ($arch:expr,$label:literal) => {
             let order = corpus(include_bytes!(concat!(
-                concat!(env!("CARGO_MANIFEST_DIR"), "/../../.."),
+                rax_user_core::repository_root!(),
                 "/docs/specifications/windows/native-open-key-ex/",
                 $label,
                 "-29695-v3.jsonl.zst"
@@ -465,7 +465,7 @@ fn native_open_key_ex_replays_frozen_order_bytes_guards_leaks_and_privileges() {
             replay_order(
                 $arch,
                 &corpus(include_bytes!(concat!(
-                    concat!(env!("CARGO_MANIFEST_DIR"), "/../../.."),
+                    rax_user_core::repository_root!(),
                     "/docs/specifications/windows/native-open-key-ex/",
                     $label,
                     "-29695-v7.jsonl.zst"
@@ -482,7 +482,7 @@ fn native_open_key_ex_replays_frozen_order_bytes_guards_leaks_and_privileges() {
             replay_grants(
                 $arch,
                 &corpus(include_bytes!(concat!(
-                    concat!(env!("CARGO_MANIFEST_DIR"), "/../../.."),
+                    rax_user_core::repository_root!(),
                     "/docs/specifications/windows/native-open-key-ex/",
                     $label,
                     "-29695-v5.jsonl.zst"
@@ -501,7 +501,7 @@ fn native_open_key_ex_replays_independent_amd64_kernel_controls() {
     macro_rules! replay {
         ($build:literal, $arch:expr, $label:literal) => {
             let order = corpus(include_bytes!(concat!(
-                concat!(env!("CARGO_MANIFEST_DIR"), "/../../.."),
+                rax_user_core::repository_root!(),
                 "/docs/specifications/windows/native-open-key-ex/amd64-",
                 stringify!($build),
                 "-",
@@ -524,7 +524,7 @@ fn native_open_key_ex_replays_independent_amd64_kernel_controls() {
             replay_order(
                 $arch,
                 &corpus(include_bytes!(concat!(
-                    concat!(env!("CARGO_MANIFEST_DIR"), "/../../.."),
+                    rax_user_core::repository_root!(),
                     "/docs/specifications/windows/native-open-key-ex/amd64-",
                     stringify!($build),
                     "-",
@@ -543,7 +543,7 @@ fn native_open_key_ex_replays_independent_amd64_kernel_controls() {
             replay_grants(
                 $arch,
                 &corpus(include_bytes!(concat!(
-                    concat!(env!("CARGO_MANIFEST_DIR"), "/../../.."),
+                    rax_user_core::repository_root!(),
                     "/docs/specifications/windows/native-open-key-ex/amd64-",
                     stringify!($build),
                     "-",

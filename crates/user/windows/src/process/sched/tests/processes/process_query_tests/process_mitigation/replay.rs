@@ -2,35 +2,35 @@ use super::*;
 
 const NATIVE: [&str; 8] = [
     include_str!(concat!(
-        concat!(env!("CARGO_MANIFEST_DIR"), "/../../.."),
+        rax_user_core::repository_root!(),
         "/docs/specifications/windows/native-process-mitigation/native/native-process-mitigation-v2-four-views-arm64.log"
     )),
     include_str!(concat!(
-        concat!(env!("CARGO_MANIFEST_DIR"), "/../../.."),
+        rax_user_core::repository_root!(),
         "/docs/specifications/windows/native-process-mitigation/native/native-process-mitigation-v2-four-views-x64.log"
     )),
     include_str!(concat!(
-        concat!(env!("CARGO_MANIFEST_DIR"), "/../../.."),
+        rax_user_core::repository_root!(),
         "/docs/specifications/windows/native-process-mitigation/native/native-process-mitigation-v2-four-views-x86.log"
     )),
     include_str!(concat!(
-        concat!(env!("CARGO_MANIFEST_DIR"), "/../../.."),
+        rax_user_core::repository_root!(),
         "/docs/specifications/windows/native-process-mitigation/native/native-process-mitigation-v2-four-views-x86-laa.log"
     )),
     include_str!(concat!(
-        concat!(env!("CARGO_MANIFEST_DIR"), "/../../.."),
+        rax_user_core::repository_root!(),
         "/docs/specifications/windows/native-process-mitigation/native/native-process-mitigation-v4-four-views-arm64.log"
     )),
     include_str!(concat!(
-        concat!(env!("CARGO_MANIFEST_DIR"), "/../../.."),
+        rax_user_core::repository_root!(),
         "/docs/specifications/windows/native-process-mitigation/native/native-process-mitigation-v4-four-views-x64.log"
     )),
     include_str!(concat!(
-        concat!(env!("CARGO_MANIFEST_DIR"), "/../../.."),
+        rax_user_core::repository_root!(),
         "/docs/specifications/windows/native-process-mitigation/native/native-process-mitigation-v4-four-views-x86.log"
     )),
     include_str!(concat!(
-        concat!(env!("CARGO_MANIFEST_DIR"), "/../../.."),
+        rax_user_core::repository_root!(),
         "/docs/specifications/windows/native-process-mitigation/native/native-process-mitigation-v4-four-views-x86-laa.log"
     )),
 ];

@@ -1146,7 +1146,7 @@ fn native_file_open_server_2022_bcrypt_keeps_the_captured_device_guest_owned() {
     assert_eq!(p.space.u32(output).unwrap(), device.device_type);
     assert_eq!(p.space.u32(output + 4).unwrap(), device.characteristics);
     let observation: serde_json::Value = serde_json::from_str(include_str!(concat!(
-        concat!(env!("CARGO_MANIFEST_DIR"), "/../../.."),
+        rax_user_core::repository_root!(),
         "/docs/specifications/windows/native-ksecdd/bcrypt-sha256-arm64.json"
     )))
     .unwrap();

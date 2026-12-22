@@ -264,16 +264,14 @@ fn guarded_fd_replays_64_native_blocked_writes_cookie_vectors_and_close() {
         (
             DarwinAbi::Arm64,
             include_str!(concat!(
-                env!("CARGO_MANIFEST_DIR"),
-                "/../../..",
+                rax_user_core::repository_root!(),
                 "/docs/specifications/darwin/native-guarded-fd/blocked-write-records-arm64-v12.json"
             )),
         ),
         (
             DarwinAbi::X86_64,
             include_str!(concat!(
-                env!("CARGO_MANIFEST_DIR"),
-                "/../../..",
+                rax_user_core::repository_root!(),
                 "/docs/specifications/darwin/native-guarded-fd/blocked-write-records-x86_64-v12.json"
             )),
         ),
@@ -288,8 +286,7 @@ fn guarded_fd_replays_64_native_blocked_writes_cookie_vectors_and_close() {
 
 fn replay_signal_controls(suppressed: bool) {
     let corpus: serde_json::Value = serde_json::from_str(include_str!(concat!(
-        env!("CARGO_MANIFEST_DIR"),
-        "/../../..",
+        rax_user_core::repository_root!(),
         "/docs/specifications/darwin/native-pipe-close-write/native-signal-v1.json"
     )))
     .unwrap();

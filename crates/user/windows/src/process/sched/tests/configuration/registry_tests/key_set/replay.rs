@@ -290,7 +290,7 @@ fn replay(corpus: &Json, matrix: bool) {
 }
 fn corpora(matrix: bool) {
     let retained: Json = serde_json::from_str(include_str!(concat!(
-        concat!(env!("CARGO_MANIFEST_DIR"), "/../../.."),
+        rax_user_core::repository_root!(),
         "/docs/specifications/windows/native-key-set-information/controls-v1.json"
     )))
     .unwrap();

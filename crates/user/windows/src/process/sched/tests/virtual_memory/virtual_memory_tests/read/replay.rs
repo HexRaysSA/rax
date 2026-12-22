@@ -5,7 +5,7 @@ use serde_json::Value;
 macro_rules! capture {
     ($version:literal, $profile:literal) => {
         include_str!(concat!(
-            concat!(env!("CARGO_MANIFEST_DIR"), "/../../.."),
+            rax_user_core::repository_root!(),
             "/docs/specifications/windows/native-read-virtual-memory/native/",
             "native-read-virtual-memory-",
             $version,

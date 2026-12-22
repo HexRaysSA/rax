@@ -5,15 +5,15 @@ use crate::objects::{CURRENT_PROCESS, CURRENT_THREAD};
 fn rows(arch: WinArch) -> &'static str {
     match arch {
         WinArch::Arm64 => include_str!(concat!(
-            concat!(env!("CARGO_MANIFEST_DIR"), "/../../.."),
+            rax_user_core::repository_root!(),
             "/docs/specifications/windows/native-thread-creation-flags/arm64-hide-query-v2.txt"
         )),
         WinArch::X64 => include_str!(concat!(
-            concat!(env!("CARGO_MANIFEST_DIR"), "/../../.."),
+            rax_user_core::repository_root!(),
             "/docs/specifications/windows/native-thread-creation-flags/x64-hide-query-v2.txt"
         )),
         WinArch::X86 => include_str!(concat!(
-            concat!(env!("CARGO_MANIFEST_DIR"), "/../../.."),
+            rax_user_core::repository_root!(),
             "/docs/specifications/windows/native-thread-creation-flags/x86-hide-query-v2.txt"
         )),
     }

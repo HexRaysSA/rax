@@ -94,7 +94,7 @@ fn native_query_key_replays_later_page_copies_across_captured_kernels() {
             29695,
             0xAA64,
             include_str!(concat!(
-                concat!(env!("CARGO_MANIFEST_DIR"), "/../../.."),
+                rax_user_core::repository_root!(),
                 "/docs/specifications/windows/native-query-key/arm64-29695-x86-v5.jsonl"
             )),
         ),
@@ -102,7 +102,7 @@ fn native_query_key_replays_later_page_copies_across_captured_kernels() {
             29695,
             0xAA64,
             include_str!(concat!(
-                concat!(env!("CARGO_MANIFEST_DIR"), "/../../.."),
+                rax_user_core::repository_root!(),
                 "/docs/specifications/windows/native-query-key/arm64-29695-x86-laa-v5.jsonl"
             )),
         ),
@@ -110,7 +110,7 @@ fn native_query_key_replays_later_page_copies_across_captured_kernels() {
             20348,
             0x8664,
             include_str!(concat!(
-                concat!(env!("CARGO_MANIFEST_DIR"), "/../../.."),
+                rax_user_core::repository_root!(),
                 "/docs/specifications/windows/native-query-key/amd64-20348-x86-v5.jsonl"
             )),
         ),
@@ -118,7 +118,7 @@ fn native_query_key_replays_later_page_copies_across_captured_kernels() {
             20348,
             0x8664,
             include_str!(concat!(
-                concat!(env!("CARGO_MANIFEST_DIR"), "/../../.."),
+                rax_user_core::repository_root!(),
                 "/docs/specifications/windows/native-query-key/amd64-20348-x86-laa-v5.jsonl"
             )),
         ),
@@ -126,7 +126,7 @@ fn native_query_key_replays_later_page_copies_across_captured_kernels() {
             26100,
             0x8664,
             include_str!(concat!(
-                concat!(env!("CARGO_MANIFEST_DIR"), "/../../.."),
+                rax_user_core::repository_root!(),
                 "/docs/specifications/windows/native-query-key/amd64-26100-x86-v5.jsonl"
             )),
         ),
@@ -134,7 +134,7 @@ fn native_query_key_replays_later_page_copies_across_captured_kernels() {
             26100,
             0x8664,
             include_str!(concat!(
-                concat!(env!("CARGO_MANIFEST_DIR"), "/../../.."),
+                rax_user_core::repository_root!(),
                 "/docs/specifications/windows/native-query-key/amd64-26100-x86-laa-v5.jsonl"
             )),
         ),

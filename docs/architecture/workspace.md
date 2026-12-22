@@ -346,6 +346,12 @@ adapters. It owns PE loading, DLL services, process scheduling, registry
 state and exception delivery. Run `cargo test -p rax-user-windows --lib`
 to exercise this personality independently.
 
+Personality tests locate repository fixtures with
+`rax_user_core::repository_root!()`, a string literal accepted by
+`include_bytes!`, `include_str!` and `concat!`. The `test-instrumentation`
+feature of [`rax-user-core`](../../crates/user/core/src/lib.rs) provides it.
+Do not derive the root from `CARGO_MANIFEST_DIR` in these crates.
+
 [Process CPU adapters](../../crates/user/cpu/src/lib.rs) report architectural
 exits to the OS personalities. The `guest-arm`, `guest-riscv` and
 `guest-x86_64` features select the corresponding CPU crates. Both Arm

@@ -150,7 +150,7 @@ fn corpus(text: &str, arch_count: usize) {
 fn native_memory_prefetch_replays_822_independent_class0_and_invalid_class_rows() {
     corpus(
         include_str!(concat!(
-            concat!(env!("CARGO_MANIFEST_DIR"), "/../../.."),
+            rax_user_core::repository_root!(),
             "/docs/specifications/windows/native-memory-prefetch/observations-arm64-29695-v4.json"
         )),
         3,
@@ -161,7 +161,7 @@ fn native_memory_prefetch_replays_822_independent_class0_and_invalid_class_rows(
 fn native_memory_prefetch_replays_822_build_29698_rows() {
     corpus(
         include_str!(concat!(
-            concat!(env!("CARGO_MANIFEST_DIR"), "/../../.."),
+            rax_user_core::repository_root!(),
             "/docs/specifications/windows/native-startup-build-29698/prefetch-v1.json"
         )),
         3,
@@ -172,7 +172,7 @@ fn native_memory_prefetch_replays_822_build_29698_rows() {
 fn native_memory_prefetch_replays_822_build_29708_rows() {
     corpus(
         include_str!(concat!(
-            concat!(env!("CARGO_MANIFEST_DIR"), "/../../.."),
+            rax_user_core::repository_root!(),
             "/docs/specifications/windows/native-memory-prefetch/observations-arm64-29708-v4.json"
         )),
         3,
@@ -183,7 +183,7 @@ fn native_memory_prefetch_replays_822_build_29708_rows() {
 fn native_memory_prefetch_replays_548_native_amd64_20348_rows() {
     corpus(
         include_str!(concat!(
-            concat!(env!("CARGO_MANIFEST_DIR"), "/../../.."),
+            rax_user_core::repository_root!(),
             "/docs/specifications/windows/native-memory-prefetch/observations-amd64-20348-v4.json"
         )),
         2,
@@ -194,7 +194,7 @@ fn native_memory_prefetch_replays_548_native_amd64_20348_rows() {
 fn native_memory_prefetch_replays_548_native_amd64_26100_rows() {
     corpus(
         include_str!(concat!(
-            concat!(env!("CARGO_MANIFEST_DIR"), "/../../.."),
+            rax_user_core::repository_root!(),
             "/docs/specifications/windows/native-memory-prefetch/observations-amd64-26100-v4.json"
         )),
         2,
@@ -211,7 +211,7 @@ fn native_memory_prefetch_replays_fresh_amd64_kernel_observations_when_requested
         // the qualification workflow additionally supplies this fresh producer.
         corpus(
             include_str!(concat!(
-                concat!(env!("CARGO_MANIFEST_DIR"), "/../../.."),
+                rax_user_core::repository_root!(),
                 "/docs/specifications/windows/native-memory-prefetch/observations-arm64-29695-v4.json"
             )),
             3,

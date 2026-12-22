@@ -3,7 +3,7 @@ use serde::Deserialize;
 use std::collections::BTreeMap;
 
 const CAPTURE: &str = include_str!(concat!(
-    concat!(env!("CARGO_MANIFEST_DIR"), "/../../.."),
+    rax_user_core::repository_root!(),
     "/docs/specifications/windows/native-access-check/guest-duplicate-29708-arm64.json"
 ));
 const USER: [u8; 12] = [1, 1, 0, 0, 0, 0, 0, 5, 0xa8, 0x52, 0, 0];

@@ -125,15 +125,15 @@ fn section(
 fn session_windows_replays_all_96_native_directory_section_opens_and_identities() {
     let sources = [
         include_str!(concat!(
-            concat!(env!("CARGO_MANIFEST_DIR"), "/../../.."),
+            rax_user_core::repository_root!(),
             "/docs/specifications/windows/native-session-windows-directory/local-29695-v2.json"
         )),
         include_str!(concat!(
-            concat!(env!("CARGO_MANIFEST_DIR"), "/../../.."),
+            rax_user_core::repository_root!(),
             "/docs/specifications/windows/native-session-windows-directory/hosted-2022-v2.json"
         )),
         include_str!(concat!(
-            concat!(env!("CARGO_MANIFEST_DIR"), "/../../.."),
+            rax_user_core::repository_root!(),
             "/docs/specifications/windows/native-session-windows-directory/hosted-2025-v2.json"
         )),
     ];

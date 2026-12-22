@@ -4,15 +4,15 @@ use crate::layout::offsets;
 fn corpus(arch: WinArch) -> &'static str {
     match arch {
         WinArch::Arm64 => include_str!(concat!(
-            concat!(env!("CARGO_MANIFEST_DIR"), "/../../.."),
+            rax_user_core::repository_root!(),
             "/docs/specifications/windows/native-clear-event/arm64-native-v2.txt"
         )),
         WinArch::X64 => include_str!(concat!(
-            concat!(env!("CARGO_MANIFEST_DIR"), "/../../.."),
+            rax_user_core::repository_root!(),
             "/docs/specifications/windows/native-clear-event/x64-native-v2.txt"
         )),
         WinArch::X86 => include_str!(concat!(
-            concat!(env!("CARGO_MANIFEST_DIR"), "/../../.."),
+            rax_user_core::repository_root!(),
             "/docs/specifications/windows/native-clear-event/x86-native-v2.txt"
         )),
     }
@@ -222,15 +222,15 @@ fn clear_event_installed_leaf_returns_with_exact_one_argument_stack_cleanup() {
     for arch in arches {
         let image: &[u8] = match arch {
             WinArch::X86 => include_bytes!(concat!(
-                concat!(env!("CARGO_MANIFEST_DIR"), "/../../.."),
+                rax_user_core::repository_root!(),
                 "/tests/fixtures/user/windows/bin/x86/smoke.exe"
             )),
             WinArch::X64 => include_bytes!(concat!(
-                concat!(env!("CARGO_MANIFEST_DIR"), "/../../.."),
+                rax_user_core::repository_root!(),
                 "/tests/fixtures/user/windows/bin/x64/smoke.exe"
             )),
             WinArch::Arm64 => include_bytes!(concat!(
-                concat!(env!("CARGO_MANIFEST_DIR"), "/../../.."),
+                rax_user_core::repository_root!(),
                 "/tests/fixtures/user/windows/bin/arm64/smoke.exe"
             )),
         };

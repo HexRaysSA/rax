@@ -35,7 +35,7 @@ fn hex(bytes: &[u8]) -> String {
 #[test]
 fn nt_write_file_replays_native_pipe_status_publication_and_wow64_side_effects() {
     let corpus: serde_json::Value = serde_json::from_str(include_str!(concat!(
-        concat!(env!("CARGO_MANIFEST_DIR"), "/../../.."),
+        rax_user_core::repository_root!(),
         "/docs/specifications/windows/native-file-write/observations-v3.json"
     )))
     .unwrap();

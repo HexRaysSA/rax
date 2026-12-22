@@ -8,15 +8,15 @@ use crate::process::Proc;
 fn rows(arch: WinArch) -> &'static str {
     match arch {
         WinArch::Arm64 => include_str!(concat!(
-            concat!(env!("CARGO_MANIFEST_DIR"), "/../../.."),
+            rax_user_core::repository_root!(),
             "/docs/specifications/windows/native-object-handle-flags/arm64-native-v1.txt"
         )),
         WinArch::X64 => include_str!(concat!(
-            concat!(env!("CARGO_MANIFEST_DIR"), "/../../.."),
+            rax_user_core::repository_root!(),
             "/docs/specifications/windows/native-object-handle-flags/x64-native-v1.txt"
         )),
         WinArch::X86 => include_str!(concat!(
-            concat!(env!("CARGO_MANIFEST_DIR"), "/../../.."),
+            rax_user_core::repository_root!(),
             "/docs/specifications/windows/native-object-handle-flags/x86-native-v1.txt"
         )),
     }
@@ -426,7 +426,7 @@ fn object_basic_query_preserves_exact_size_probe_order_and_aliased_output() {
 fn object_basic_query_replays_60_native_guard_and_copyback_cases() {
     use rax_user_core::mm::PAGE_SIZE;
     const ROWS: &str = include_str!(concat!(
-        concat!(env!("CARGO_MANIFEST_DIR"), "/../../.."),
+        rax_user_core::repository_root!(),
         "/docs/specifications/windows/native-object-handle-flags/native-object-basic-guard-29708.txt"
     ));
     // Modes: 0 = writable, 2 = writable guard, 3 = read-only guard,

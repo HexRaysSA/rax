@@ -4,7 +4,7 @@ use super::*;
 #[test]
 fn native_query_key_invalid_classes_replay_observed_fault_priority() {
     let observations: serde_json::Value = serde_json::from_str(include_str!(concat!(
-        concat!(env!("CARGO_MANIFEST_DIR"), "/../../.."),
+        rax_user_core::repository_root!(),
         "/docs/specifications/windows/native-query-key/invalid-class/observations-v1.json"
     )))
     .unwrap();

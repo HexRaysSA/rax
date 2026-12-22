@@ -147,15 +147,15 @@ fn corpus(label: &str) -> (String, Vec<u8>) {
     }
     let rows = match label {
         "arm64" => include_str!(concat!(
-            concat!(env!("CARGO_MANIFEST_DIR"), "/../../.."),
+            rax_user_core::repository_root!(),
             "/docs/specifications/windows/native-code-integrity-policies/arm64.jsonl"
         )),
         "x64" => include_str!(concat!(
-            concat!(env!("CARGO_MANIFEST_DIR"), "/../../.."),
+            rax_user_core::repository_root!(),
             "/docs/specifications/windows/native-code-integrity-policies/x64.jsonl"
         )),
         "x86" => include_str!(concat!(
-            concat!(env!("CARGO_MANIFEST_DIR"), "/../../.."),
+            rax_user_core::repository_root!(),
             "/docs/specifications/windows/native-code-integrity-policies/x86.jsonl"
         )),
         _ => panic!("unknown native process ABI"),
@@ -163,7 +163,7 @@ fn corpus(label: &str) -> (String, Vec<u8>) {
     (
         rows.into(),
         include_bytes!(concat!(
-            concat!(env!("CARGO_MANIFEST_DIR"), "/../../.."),
+            rax_user_core::repository_root!(),
             "/docs/specifications/windows/native-code-integrity-policies/policies.bin"
         ))
         .to_vec(),

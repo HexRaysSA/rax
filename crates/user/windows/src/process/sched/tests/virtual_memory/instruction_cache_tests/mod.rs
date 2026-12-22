@@ -348,13 +348,13 @@ fn replay(capture: Capture) -> usize {
 #[test]
 fn native_instruction_cache_replays_all_independent_nt_and_win32_cases() {
     let retained = serde_json::from_str(include_str!(concat!(
-        concat!(env!("CARGO_MANIFEST_DIR"), "/../../.."),
+        rax_user_core::repository_root!(),
         "/docs/specifications/windows/native-instruction-cache/observations-v1.json"
     )))
     .unwrap();
     assert_eq!(replay(retained), 68400);
     let amd64 = serde_json::from_str(include_str!(concat!(
-        concat!(env!("CARGO_MANIFEST_DIR"), "/../../.."),
+        rax_user_core::repository_root!(),
         "/docs/specifications/windows/native-instruction-cache/observations-amd64-20348-v1.json"
     )))
     .unwrap();

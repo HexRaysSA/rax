@@ -13,7 +13,7 @@ fn bytes(text: &str) -> Vec<u8> {
 #[test]
 fn native_key_information_metadata_stays_immutable_when_duplicate_body_tags_change() {
     let corpus: serde_json::Value = serde_json::from_str(include_str!(concat!(
-        concat!(env!("CARGO_MANIFEST_DIR"), "/../../.."),
+        rax_user_core::repository_root!(),
         "/docs/specifications/windows/native-query-key/metadata/tags-v4/observations-v4.json"
     )))
     .unwrap();

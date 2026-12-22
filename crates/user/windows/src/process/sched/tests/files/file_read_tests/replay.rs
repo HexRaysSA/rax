@@ -156,7 +156,7 @@ fn fixture_with_resource(
 #[test]
 fn nt_read_file_replays_native_scalar_and_cached_cursor_observations() {
     let corpus: Value = serde_json::from_str(include_str!(concat!(
-        concat!(env!("CARGO_MANIFEST_DIR"), "/../../.."),
+        rax_user_core::repository_root!(),
         "/docs/specifications/windows/native-file-read/observations-v1.json"
     )))
     .unwrap();

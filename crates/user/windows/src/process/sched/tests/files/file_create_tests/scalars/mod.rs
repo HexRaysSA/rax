@@ -44,21 +44,21 @@ fn native_file_create_scalar_corpus_matches_grants_iosb_and_real_files_all_abis(
         (
             WinArch::Arm64,
             include_str!(concat!(
-                concat!(env!("CARGO_MANIFEST_DIR"), "/../../.."),
+                rax_user_core::repository_root!(),
                 "/docs/specifications/windows/native-file-create/scalar-arm64-v1.json"
             )),
         ),
         (
             WinArch::X64,
             include_str!(concat!(
-                concat!(env!("CARGO_MANIFEST_DIR"), "/../../.."),
+                rax_user_core::repository_root!(),
                 "/docs/specifications/windows/native-file-create/scalar-x64-v1.json"
             )),
         ),
         (
             WinArch::X86,
             include_str!(concat!(
-                concat!(env!("CARGO_MANIFEST_DIR"), "/../../.."),
+                rax_user_core::repository_root!(),
                 "/docs/specifications/windows/native-file-create/scalar-x86-v1.json"
             )),
         ),

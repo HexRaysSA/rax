@@ -23,7 +23,7 @@ fn bytes(value: &Value) -> Vec<u8> {
 #[test]
 fn portable_gameos_registers_a_guest_owned_ksecdd_provider_watch() {
     let observation: Value = serde_json::from_str(include_str!(concat!(
-        concat!(env!("CARGO_MANIFEST_DIR"), "/../../.."),
+        rax_user_core::repository_root!(),
         "/docs/specifications/windows/native-ksecdd/bcrypt-sha256-arm64.json"
     )))
     .unwrap();
@@ -113,7 +113,7 @@ fn portable_gameos_opens_guest_owned_cng_with_the_observed_amd64_grant() {
 #[test]
 fn native_security_provider_replays_arm64_bcrypt_configuration() {
     let observation: Value = serde_json::from_str(include_str!(concat!(
-        concat!(env!("CARGO_MANIFEST_DIR"), "/../../.."),
+        rax_user_core::repository_root!(),
         "/docs/specifications/windows/native-ksecdd/bcrypt-sha256-arm64.json"
     )))
     .unwrap();
@@ -267,7 +267,7 @@ fn native_security_provider_replays_arm64_bcrypt_configuration() {
 #[test]
 fn native_security_provider_replays_arm64_cng_entropy() {
     let observed: Value = serde_json::from_str(include_str!(concat!(
-        concat!(env!("CARGO_MANIFEST_DIR"), "/../../.."),
+        rax_user_core::repository_root!(),
         "/docs/specifications/windows/native-ksecdd/cng-entropy-arm64.json"
     )))
     .unwrap();

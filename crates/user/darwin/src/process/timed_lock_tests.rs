@@ -67,16 +67,14 @@ fn timed_lock_replays_272_native_unconfined_results_on_both_guest_abis() {
         (
             DarwinAbi::Arm64,
             include_str!(concat!(
-                env!("CARGO_MANIFEST_DIR"),
-                "/../../..",
+                rax_user_core::repository_root!(),
                 "/docs/specifications/darwin/native-timed-record-locks/timed-lock-records-arm64-v13.json"
             )),
         ),
         (
             DarwinAbi::X86_64,
             include_str!(concat!(
-                env!("CARGO_MANIFEST_DIR"),
-                "/../../..",
+                rax_user_core::repository_root!(),
                 "/docs/specifications/darwin/native-timed-record-locks/timed-lock-records-x86_64-v13.json"
             )),
         ),
@@ -170,16 +168,14 @@ fn timed_lock_replays_16_native_request_mutation_and_close_lifetimes() {
         (
             DarwinAbi::Arm64,
             include_str!(concat!(
-                env!("CARGO_MANIFEST_DIR"),
-                "/../../..",
+                rax_user_core::repository_root!(),
                 "/docs/specifications/darwin/native-timed-record-locks/timed-lock-lifetime-records-arm64-v14.json"
             )),
         ),
         (
             DarwinAbi::X86_64,
             include_str!(concat!(
-                env!("CARGO_MANIFEST_DIR"),
-                "/../../..",
+                rax_user_core::repository_root!(),
                 "/docs/specifications/darwin/native-timed-record-locks/timed-lock-lifetime-records-x86_64-v14.json"
             )),
         ),
@@ -382,8 +378,7 @@ fn timed_lock_signal_interruption_retires_entry_and_releases_fileproc() {
 #[test]
 fn timed_lock_retains_entry_offset_and_eof_after_host_changes() {
     let native: serde_json::Value = serde_json::from_str(include_str!(concat!(
-        env!("CARGO_MANIFEST_DIR"),
-        "/../../..",
+        rax_user_core::repository_root!(),
         "/docs/specifications/darwin/native-timed-record-locks/offset-native-v1.json"
     )))
     .unwrap();
@@ -491,8 +486,7 @@ fn timed_lock_retains_entry_offset_and_eof_after_host_changes() {
 #[test]
 fn timed_lock_replays_32_native_relative_range_boundaries() {
     let native: serde_json::Value = serde_json::from_str(include_str!(concat!(
-        env!("CARGO_MANIFEST_DIR"),
-        "/../../..",
+        rax_user_core::repository_root!(),
         "/docs/specifications/darwin/native-timed-record-locks/range-errors-native-v1.json"
     )))
     .unwrap();
@@ -557,8 +551,7 @@ fn timed_lock_replays_32_native_relative_range_boundaries() {
 #[test]
 fn timed_lock_replays_36_native_pid_and_error_precedence_results() {
     let native: serde_json::Value = serde_json::from_str(include_str!(concat!(
-        env!("CARGO_MANIFEST_DIR"),
-        "/../../..",
+        rax_user_core::repository_root!(),
         "/docs/specifications/darwin/native-timed-record-locks/field-precedence-native-v1.json"
     )))
     .unwrap();

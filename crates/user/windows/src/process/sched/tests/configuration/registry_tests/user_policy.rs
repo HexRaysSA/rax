@@ -9,7 +9,7 @@ fn native_primary_hive_replays_retained_and_fresh_read_opens_and_measured_absenc
         (
             "arm64-v3".to_owned(),
             include_str!(concat!(
-                concat!(env!("CARGO_MANIFEST_DIR"), "/../../.."),
+                rax_user_core::repository_root!(),
                 "/docs/specifications/windows/native-primary-user-hive/arm64-29695-v3.json"
             ))
             .to_owned(),
@@ -17,7 +17,7 @@ fn native_primary_hive_replays_retained_and_fresh_read_opens_and_measured_absenc
         (
             "arm64-v4".to_owned(),
             include_str!(concat!(
-                concat!(env!("CARGO_MANIFEST_DIR"), "/../../.."),
+                rax_user_core::repository_root!(),
                 "/docs/specifications/windows/native-primary-user-hive/arm64-29695-v4.json"
             ))
             .to_owned(),

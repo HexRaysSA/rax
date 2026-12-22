@@ -20,21 +20,21 @@ impl FixtureImage {
             WinArch::Arm64 => (
                 "arm64",
                 include_bytes!(concat!(
-                    concat!(env!("CARGO_MANIFEST_DIR"), "/../../.."),
+                    rax_user_core::repository_root!(),
                     "/tests/fixtures/user/windows/bin/arm64/smoke.exe"
                 )),
             ),
             WinArch::X64 => (
                 "x64",
                 include_bytes!(concat!(
-                    concat!(env!("CARGO_MANIFEST_DIR"), "/../../.."),
+                    rax_user_core::repository_root!(),
                     "/tests/fixtures/user/windows/bin/x64/smoke.exe"
                 )),
             ),
             WinArch::X86 => (
                 "x86",
                 include_bytes!(concat!(
-                    concat!(env!("CARGO_MANIFEST_DIR"), "/../../.."),
+                    rax_user_core::repository_root!(),
                     "/tests/fixtures/user/windows/bin/x86/smoke.exe"
                 )),
             ),

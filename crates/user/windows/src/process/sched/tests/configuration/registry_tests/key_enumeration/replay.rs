@@ -376,7 +376,7 @@ fn replay(corpus: &Json) -> (usize, usize) {
 #[test]
 fn native_enumerate_key_replays_all_14580_class_zero_selector_and_17028_fault_rows() {
     let corpus: Json = serde_json::from_str(include_str!(concat!(
-        concat!(env!("CARGO_MANIFEST_DIR"), "/../../.."),
+        rax_user_core::repository_root!(),
         "/docs/specifications/windows/native-key-enumeration/controls-v1.json"
     )))
     .unwrap();
@@ -405,7 +405,7 @@ fn native_enumerate_key_replays_explicitly_requested_fresh_controls() {
 #[test]
 fn native_enumerate_key_replays_arm64_26200_x86() {
     let corpus: Json = serde_json::from_str(include_str!(concat!(
-        concat!(env!("CARGO_MANIFEST_DIR"), "/../../.."),
+        rax_user_core::repository_root!(),
         "/docs/specifications/windows/native-key-enumeration/controls-26200-wow64-v1.json"
     )))
     .unwrap();

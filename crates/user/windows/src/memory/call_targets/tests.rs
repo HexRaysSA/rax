@@ -560,12 +560,12 @@ fn sparse_replacement_matches_independent_dense_state_and_coalesces() {
 #[test]
 fn retained_native_private_call_controls_match_guest_memory_state() {
     let controls: serde_json::Value = serde_json::from_str(include_str!(concat!(
-        concat!(env!("CARGO_MANIFEST_DIR"), "/../../.."),
+        rax_user_core::repository_root!(),
         "/docs/specifications/windows/native-cfg-private-code/memory-state-arm64-29698-v1.json"
     )))
     .unwrap();
     let producer = include_bytes!(concat!(
-        concat!(env!("CARGO_MANIFEST_DIR"), "/../../.."),
+        rax_user_core::repository_root!(),
         "/docs/specifications/windows/native-cfg-private-code/native-memory-state-v1.rs"
     ));
     assert_eq!(
@@ -777,9 +777,9 @@ fn retained_native_private_call_controls_match_guest_memory_state() {
 
 #[test]
 fn retained_native_repeated_transitions_replace_the_rejected_once_only_model() {
-    let controls: serde_json::Value = serde_json::from_str(include_str!(concat!(concat!(env!("CARGO_MANIFEST_DIR"), "/../../.."), "/docs/specifications/windows/native-cfg-private-code/repeated-protection-arm64-29698-v1.json"))).unwrap();
+    let controls: serde_json::Value = serde_json::from_str(include_str!(concat!(rax_user_core::repository_root!(), "/docs/specifications/windows/native-cfg-private-code/repeated-protection-arm64-29698-v1.json"))).unwrap();
     let producer = include_bytes!(concat!(
-        concat!(env!("CARGO_MANIFEST_DIR"), "/../../.."),
+        rax_user_core::repository_root!(),
         "/docs/specifications/windows/native-cfg-private-code/native-repeated-protection-v1.rs"
     ));
     assert_eq!(

@@ -549,7 +549,7 @@ fn corpus(text: &str, expected_archs: usize) {
 fn native_thread_open_replays_native_status_grants_guards_and_all_caller_bytes() {
     corpus(
         include_str!(concat!(
-            concat!(env!("CARGO_MANIFEST_DIR"), "/../../.."),
+            rax_user_core::repository_root!(),
             "/docs/specifications/windows/native-open-thread/observations-arm64-29695-v5.json"
         )),
         3,

@@ -169,7 +169,7 @@ fn replay(text: &str, expected_reports: usize) {
 fn cfg_target_native_capture_alignment_rights_and_output_guards() {
     replay_cases(
         include_str!(concat!(
-            concat!(env!("CARGO_MANIFEST_DIR"), "/../../.."),
+            rax_user_core::repository_root!(),
             "/docs/specifications/windows/native-cfg-target-records/capture-shapes-arm64-29698-v1.json"
         )),
         3,
@@ -182,7 +182,7 @@ fn cfg_target_native_capture_alignment_rights_and_output_guards() {
 fn cfg_target_native_arm64_kernel_replays_all_306_abi_cases() {
     replay(
         include_str!(concat!(
-            concat!(env!("CARGO_MANIFEST_DIR"), "/../../.."),
+            rax_user_core::repository_root!(),
             "/docs/specifications/windows/native-cfg-target-records/controls-arm64-29698-v1.json"
         )),
         3,
@@ -193,7 +193,7 @@ fn cfg_target_native_arm64_kernel_replays_all_306_abi_cases() {
 fn cfg_target_native_amd64_20348_replays_all_204_abi_cases() {
     replay(
         include_str!(concat!(
-            concat!(env!("CARGO_MANIFEST_DIR"), "/../../.."),
+            rax_user_core::repository_root!(),
             "/docs/specifications/windows/native-cfg-target-records/controls-amd64-20348-v1.json"
         )),
         2,
@@ -204,7 +204,7 @@ fn cfg_target_native_amd64_20348_replays_all_204_abi_cases() {
 fn cfg_target_native_amd64_26100_replays_all_204_abi_cases() {
     replay(
         include_str!(concat!(
-            concat!(env!("CARGO_MANIFEST_DIR"), "/../../.."),
+            rax_user_core::repository_root!(),
             "/docs/specifications/windows/native-cfg-target-records/controls-amd64-26100-v1.json"
         )),
         2,

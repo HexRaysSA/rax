@@ -194,21 +194,21 @@ fn native_open_event_replays_independent_fault_access_and_name_records_all_abis(
         (
             WinArch::Arm64,
             include_str!(concat!(
-                concat!(env!("CARGO_MANIFEST_DIR"), "/../../.."),
+                rax_user_core::repository_root!(),
                 "/docs/specifications/windows/native-open-event/arm64.jsonl"
             )),
         ),
         (
             WinArch::X64,
             include_str!(concat!(
-                concat!(env!("CARGO_MANIFEST_DIR"), "/../../.."),
+                rax_user_core::repository_root!(),
                 "/docs/specifications/windows/native-open-event/x64.jsonl"
             )),
         ),
         (
             WinArch::X86,
             include_str!(concat!(
-                concat!(env!("CARGO_MANIFEST_DIR"), "/../../.."),
+                rax_user_core::repository_root!(),
                 "/docs/specifications/windows/native-open-event/x86.jsonl"
             )),
         ),

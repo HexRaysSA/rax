@@ -149,7 +149,7 @@ fn view_corpus(arch: WinArch, rows: &[serde_json::Value]) {
 #[test]
 fn native_query_key_replays_retained_and_fresh_view_controls() {
     let retained: serde_json::Value = serde_json::from_str(include_str!(concat!(
-        concat!(env!("CARGO_MANIFEST_DIR"), "/../../.."),
+        rax_user_core::repository_root!(),
         "/docs/specifications/windows/native-query-key/view-controls-v4.json"
     )))
     .unwrap();

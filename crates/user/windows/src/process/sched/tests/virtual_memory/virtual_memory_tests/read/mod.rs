@@ -198,7 +198,7 @@ fn native_read_virtual_memory_preserves_all_prior_ntdll_ordinals_and_trap_rvas_a
 #[test]
 fn native_read_virtual_memory_status_translation_matches_all_original_views() {
     macro_rules! captured {
-        ($view:literal) => { include_str!(concat!(concat!(env!("CARGO_MANIFEST_DIR"), "/../../.."),
+        ($view:literal) => { include_str!(concat!(rax_user_core::repository_root!(),
             "/docs/specifications/windows/native-read-virtual-memory/native/native-read-virtual-memory-v5-four-views-",$view,".log")) };
     }
     for (view, text) in [

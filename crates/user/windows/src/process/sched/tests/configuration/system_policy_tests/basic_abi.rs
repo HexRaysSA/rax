@@ -19,27 +19,27 @@ fn system_policy_replays_native_lengths_alignment_versions_and_optional_return()
         (
             WinArch::Arm64,
             include_str!(concat!(
-                concat!(env!("CARGO_MANIFEST_DIR"), "/../../.."),
+                rax_user_core::repository_root!(),
                 "/docs/specifications/windows/native-system-policy/abi-arm64-v1.jsonl"
             )),
         ),
         (
             WinArch::X64,
             include_str!(concat!(
-                concat!(env!("CARGO_MANIFEST_DIR"), "/../../.."),
+                rax_user_core::repository_root!(),
                 "/docs/specifications/windows/native-system-policy/abi-x64-v1.jsonl"
             )),
         ),
         (
             WinArch::X86,
             include_str!(concat!(
-                concat!(env!("CARGO_MANIFEST_DIR"), "/../../.."),
+                rax_user_core::repository_root!(),
                 "/docs/specifications/windows/native-system-policy/abi-x86-v1.jsonl"
             )),
         ),
     ];
     let input = include_bytes!(concat!(
-        concat!(env!("CARGO_MANIFEST_DIR"), "/../../.."),
+        rax_user_core::repository_root!(),
         "/docs/specifications/windows/native-system-policy/abi-input-v1.bin"
     ));
     let mut count = 0;

@@ -159,7 +159,7 @@ fn replay(corpus: &Json, installed: bool) {
 #[test]
 fn machine_root_replays_retained_and_fresh_native_controls() {
     let retained: Json = serde_json::from_str(include_str!(concat!(
-        concat!(env!("CARGO_MANIFEST_DIR"), "/../../.."),
+        rax_user_core::repository_root!(),
         "/docs/specifications/windows/native-machine-hive/controls-v1.json"
     )))
     .unwrap();

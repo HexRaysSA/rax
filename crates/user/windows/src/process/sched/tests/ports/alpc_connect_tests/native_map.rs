@@ -9,7 +9,7 @@ fn number(row: &serde_json::Value, name: &str, radix: u32) -> u64 {
 #[test]
 fn native_cache_section_replays_all_36_direct_mapping_results_and_owned_view_lifetimes() {
     let capture: serde_json::Value = serde_json::from_str(include_str!(concat!(
-        concat!(env!("CARGO_MANIFEST_DIR"), "/../../.."),
+        rax_user_core::repository_root!(),
         "/docs/specifications/windows/native-alpc-connect-ex-cache/native-controls-v1.json"
     )))
     .unwrap();

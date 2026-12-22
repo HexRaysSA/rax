@@ -4,7 +4,7 @@ use serde::Deserialize;
 use std::collections::HashMap;
 
 const CAPTURE: &str = include_str!(concat!(
-    concat!(env!("CARGO_MANIFEST_DIR"), "/../../.."),
+    rax_user_core::repository_root!(),
     "/docs/specifications/windows/native-token-duplicate/query-kind-29708-arm64.json"
 ));
 const SERVICE: u32 = 0x21;

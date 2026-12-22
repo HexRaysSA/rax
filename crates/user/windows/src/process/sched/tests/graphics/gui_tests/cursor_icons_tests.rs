@@ -8,11 +8,11 @@ use std::collections::BTreeMap;
 use std::sync::Arc;
 
 const NATIVE_LOOKUP: &str = include_str!(concat!(
-    concat!(env!("CARGO_MANIFEST_DIR"), "/../../.."),
+    rax_user_core::repository_root!(),
     "/docs/specifications/windows/native-cursor-icon-cache/native-29708-v6.json"
 ));
 const NATIVE_BOUNDARIES: &str = include_str!(concat!(
-    concat!(env!("CARGO_MANIFEST_DIR"), "/../../.."),
+    rax_user_core::repository_root!(),
     "/docs/specifications/windows/native-cursor-icon-cache/native-29708-v7.json"
 ));
 const SERVICE: u32 = 0x1039;

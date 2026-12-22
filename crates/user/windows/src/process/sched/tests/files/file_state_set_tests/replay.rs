@@ -2,7 +2,7 @@ use super::*;
 
 fn corpus() -> Value {
     serde_json::from_str(include_str!(concat!(
-        concat!(env!("CARGO_MANIFEST_DIR"), "/../../.."),
+        rax_user_core::repository_root!(),
         "/docs/specifications/windows/native-file-state-set/observations-v1.json"
     )))
     .unwrap()

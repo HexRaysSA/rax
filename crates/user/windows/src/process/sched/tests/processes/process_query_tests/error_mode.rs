@@ -164,28 +164,28 @@ fn native_process_error_mode_replays_all_136_native_and_public_transitions() {
         (
             WinArch::Arm64,
             include_str!(concat!(
-                concat!(env!("CARGO_MANIFEST_DIR"), "/../../.."),
+                rax_user_core::repository_root!(),
                 "/docs/specifications/windows/native-process-error-mode/observations-arm64-29698-v1.log"
             )),
         ),
         (
             WinArch::X64,
             include_str!(concat!(
-                concat!(env!("CARGO_MANIFEST_DIR"), "/../../.."),
+                rax_user_core::repository_root!(),
                 "/docs/specifications/windows/native-process-error-mode/observations-x64-29698-v1.log"
             )),
         ),
         (
             WinArch::X86,
             include_str!(concat!(
-                concat!(env!("CARGO_MANIFEST_DIR"), "/../../.."),
+                rax_user_core::repository_root!(),
                 "/docs/specifications/windows/native-process-error-mode/observations-x86-29698-v1.log"
             )),
         ),
         (
             WinArch::X86,
             include_str!(concat!(
-                concat!(env!("CARGO_MANIFEST_DIR"), "/../../.."),
+                rax_user_core::repository_root!(),
                 "/docs/specifications/windows/native-process-error-mode/observations-x86-laa-29698-v1.log"
             )),
         ),

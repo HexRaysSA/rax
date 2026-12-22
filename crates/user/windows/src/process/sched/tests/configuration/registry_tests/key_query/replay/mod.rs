@@ -181,28 +181,28 @@ fn native_query_key_replays_status_output_alias_guard_and_wow64_copy_order() {
         (
             WinArch::Arm64,
             include_str!(concat!(
-                concat!(env!("CARGO_MANIFEST_DIR"), "/../../.."),
+                rax_user_core::repository_root!(),
                 "/docs/specifications/windows/native-query-key/arm64-29695-v2.jsonl"
             )),
         ),
         (
             WinArch::X64,
             include_str!(concat!(
-                concat!(env!("CARGO_MANIFEST_DIR"), "/../../.."),
+                rax_user_core::repository_root!(),
                 "/docs/specifications/windows/native-query-key/x64-29695-v2.jsonl"
             )),
         ),
         (
             WinArch::X86,
             include_str!(concat!(
-                concat!(env!("CARGO_MANIFEST_DIR"), "/../../.."),
+                rax_user_core::repository_root!(),
                 "/docs/specifications/windows/native-query-key/x86-29695-v2.jsonl"
             )),
         ),
         (
             WinArch::X86,
             include_str!(concat!(
-                concat!(env!("CARGO_MANIFEST_DIR"), "/../../.."),
+                rax_user_core::repository_root!(),
                 "/docs/specifications/windows/native-query-key/x86-laa-29695-v2.jsonl"
             )),
         ),
@@ -213,28 +213,28 @@ fn native_query_key_replays_status_output_alias_guard_and_wow64_copy_order() {
         (
             20348,
             include_str!(concat!(
-                concat!(env!("CARGO_MANIFEST_DIR"), "/../../.."),
+                rax_user_core::repository_root!(),
                 "/docs/specifications/windows/native-query-key/amd64-20348-x86-v2.jsonl"
             )),
         ),
         (
             20348,
             include_str!(concat!(
-                concat!(env!("CARGO_MANIFEST_DIR"), "/../../.."),
+                rax_user_core::repository_root!(),
                 "/docs/specifications/windows/native-query-key/amd64-20348-x86-laa-v2.jsonl"
             )),
         ),
         (
             26100,
             include_str!(concat!(
-                concat!(env!("CARGO_MANIFEST_DIR"), "/../../.."),
+                rax_user_core::repository_root!(),
                 "/docs/specifications/windows/native-query-key/amd64-26100-x86-v2.jsonl"
             )),
         ),
         (
             26100,
             include_str!(concat!(
-                concat!(env!("CARGO_MANIFEST_DIR"), "/../../.."),
+                rax_user_core::repository_root!(),
                 "/docs/specifications/windows/native-query-key/amd64-26100-x86-laa-v2.jsonl"
             )),
         ),

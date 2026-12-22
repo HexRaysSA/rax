@@ -19,7 +19,7 @@ fn decoded(row: &Value, key: &str, bytes: usize) -> Vec<u8> {
 #[test]
 fn file_information_names_replay_all_2163_native_fault_and_overlap_controls() {
     let corpus: Value = serde_json::from_str(include_str!(concat!(
-        concat!(env!("CARGO_MANIFEST_DIR"), "/../../.."),
+        rax_user_core::repository_root!(),
         "/docs/specifications/windows/native-file-name-information/fault-observations-v1.json"
     )))
     .unwrap();

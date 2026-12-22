@@ -45,7 +45,7 @@ fn invoke(p: &mut Proc, t: &mut Thread, output: u64, length: u32, returned: u64)
 #[test]
 fn native_secure_boot_policy_replays_sizes_probes_and_alias_order() {
     let oracle: Capture = serde_json::from_str(include_str!(concat!(
-        concat!(env!("CARGO_MANIFEST_DIR"), "/../../.."),
+        rax_user_core::repository_root!(),
         "/docs/specifications/windows/native-secure-boot-policy/arm64-29708.json"
     )))
     .unwrap();

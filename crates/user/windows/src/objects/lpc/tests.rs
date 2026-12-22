@@ -92,7 +92,7 @@ fn hex(value: &str) -> u64 {
 #[test]
 fn lpc_owned_views_replay_all_30_native_lifecycle_and_private_reuse_traces() {
     const ROOT: &str = concat!(
-        concat!(env!("CARGO_MANIFEST_DIR"), "/../../.."),
+        rax_user_core::repository_root!(),
         "/docs/specifications/windows/native-lpc-owned-views"
     );
     let mut count = 0;

@@ -5,7 +5,7 @@ use super::*;
 macro_rules! corpus {
     ($name:literal) => {
         include_str!(concat!(
-            concat!(env!("CARGO_MANIFEST_DIR"), "/../../.."),
+            rax_user_core::repository_root!(),
             "/docs/specifications/windows/native-file-data-section/validation/",
             $name
         ))

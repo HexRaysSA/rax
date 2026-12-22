@@ -29,7 +29,7 @@ fn decode(hex: &str) -> Vec<u8> {
 #[test]
 fn native_request_and_response_cipher_sweeps_replay_exact_defined_blocks() {
     let corpus: Corpus = serde_json::from_str(include_str!(concat!(
-        concat!(env!("CARGO_MANIFEST_DIR"), "/../../.."),
+        rax_user_core::repository_root!(),
         "/docs/specifications/windows/native-system-policy/cipher-controls-v1.json"
     )))
     .unwrap();
@@ -114,7 +114,7 @@ fn native_request_and_response_cipher_sweeps_replay_exact_defined_blocks() {
 #[test]
 fn packet_extents_and_checksum_are_checked_before_policy_lookup() {
     let corpus: Corpus = serde_json::from_str(include_str!(concat!(
-        concat!(env!("CARGO_MANIFEST_DIR"), "/../../.."),
+        rax_user_core::repository_root!(),
         "/docs/specifications/windows/native-system-policy/cipher-controls-v1.json"
     )))
     .unwrap();

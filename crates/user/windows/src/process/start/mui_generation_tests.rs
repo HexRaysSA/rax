@@ -10,7 +10,7 @@ fn installed_mui_generation_is_published_in_the_readonly_guest_shared_page() {
     } else {
         WinArch::X86
     };
-    let file = std::path::Path::new(concat!(env!("CARGO_MANIFEST_DIR"), "/../../.."))
+    let file = std::path::Path::new(rax_user_core::repository_root!())
         .join("tests/fixtures/user/windows/bin")
         .join(arch.name())
         .join("smoke.exe");

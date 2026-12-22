@@ -17,7 +17,7 @@ struct Observation {
 #[test]
 fn child_image_registry_replays_native_fixed_and_relative_opens() {
     let controls: Controls = serde_json::from_str(include_str!(concat!(
-        concat!(env!("CARGO_MANIFEST_DIR"), "/../../.."),
+        rax_user_core::repository_root!(),
         "/docs/specifications/windows/native-child-image-keys/arm64-29708.json"
     )))
     .unwrap();

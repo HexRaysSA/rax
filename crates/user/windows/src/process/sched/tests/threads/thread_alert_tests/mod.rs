@@ -10,27 +10,27 @@ use rax_core::time::Instant;
 fn corpus(arch: WinArch, timing: bool) -> &'static str {
     match (arch, timing) {
         (WinArch::Arm64, false) => include_str!(concat!(
-            concat!(env!("CARGO_MANIFEST_DIR"), "/../../.."),
+            rax_user_core::repository_root!(),
             "/docs/specifications/windows/native-thread-alert/arm64-native-v1.txt"
         )),
         (WinArch::X64, false) => include_str!(concat!(
-            concat!(env!("CARGO_MANIFEST_DIR"), "/../../.."),
+            rax_user_core::repository_root!(),
             "/docs/specifications/windows/native-thread-alert/x64-native-v1.txt"
         )),
         (WinArch::X86, false) => include_str!(concat!(
-            concat!(env!("CARGO_MANIFEST_DIR"), "/../../.."),
+            rax_user_core::repository_root!(),
             "/docs/specifications/windows/native-thread-alert/x86-native-v1.txt"
         )),
         (WinArch::Arm64, true) => include_str!(concat!(
-            concat!(env!("CARGO_MANIFEST_DIR"), "/../../.."),
+            rax_user_core::repository_root!(),
             "/docs/specifications/windows/native-thread-alert/arm64-native-timing-v1.txt"
         )),
         (WinArch::X64, true) => include_str!(concat!(
-            concat!(env!("CARGO_MANIFEST_DIR"), "/../../.."),
+            rax_user_core::repository_root!(),
             "/docs/specifications/windows/native-thread-alert/x64-native-timing-v1.txt"
         )),
         (WinArch::X86, true) => include_str!(concat!(
-            concat!(env!("CARGO_MANIFEST_DIR"), "/../../.."),
+            rax_user_core::repository_root!(),
             "/docs/specifications/windows/native-thread-alert/x86-native-timing-v1.txt"
         )),
     }

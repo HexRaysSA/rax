@@ -185,7 +185,7 @@ fn decode(value: &str) -> Vec<u8> {
 #[test]
 fn native_system_processor_replays_768_independent_copy_probe_and_guard_rows() {
     let capture: serde_json::Value = serde_json::from_str(include_str!(concat!(
-        concat!(env!("CARGO_MANIFEST_DIR"), "/../../.."),
+        rax_user_core::repository_root!(),
         "/docs/specifications/windows/native-system-processor-information/local-29683-v1.json"
     )))
     .unwrap();
@@ -356,7 +356,7 @@ fn native_system_processor_replays_768_independent_copy_probe_and_guard_rows() {
 #[test]
 fn native_system_processor_replays_135_successful_owned_alias_cases_and_retains_one_native_failure()
 {
-    let capture: serde_json::Value = serde_json::from_str(include_str!(concat!(concat!(env!("CARGO_MANIFEST_DIR"), "/../../.."),
+    let capture: serde_json::Value = serde_json::from_str(include_str!(concat!(rax_user_core::repository_root!(),
         "/docs/specifications/windows/native-system-processor-information/processor-alias-29683-v2.json"))).unwrap();
     let mut completed = 0;
     let mut native_failures = Vec::new();

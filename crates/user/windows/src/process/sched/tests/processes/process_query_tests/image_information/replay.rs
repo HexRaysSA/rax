@@ -18,15 +18,15 @@ const TRANSFER_ADDRESS: u64 = 0x1122_3344;
 pub(super) fn fixture_bytes(arch: WinArch) -> Vec<u8> {
     let image: &[u8] = match arch {
         WinArch::Arm64 => include_bytes!(concat!(
-            concat!(env!("CARGO_MANIFEST_DIR"), "/../../.."),
+            rax_user_core::repository_root!(),
             "/tests/fixtures/user/windows/bin/arm64/smoke.exe"
         )),
         WinArch::X64 => include_bytes!(concat!(
-            concat!(env!("CARGO_MANIFEST_DIR"), "/../../.."),
+            rax_user_core::repository_root!(),
             "/tests/fixtures/user/windows/bin/x64/smoke.exe"
         )),
         WinArch::X86 => include_bytes!(concat!(
-            concat!(env!("CARGO_MANIFEST_DIR"), "/../../.."),
+            rax_user_core::repository_root!(),
             "/tests/fixtures/user/windows/bin/x86/smoke.exe"
         )),
     };
@@ -215,23 +215,23 @@ fn verify_metadata(
 fn native_process_image_information_replays_measured_kernel_queries_and_metadata_profiles() {
     let captures = [
         include_str!(concat!(
-            concat!(env!("CARGO_MANIFEST_DIR"), "/../../.."),
+            rax_user_core::repository_root!(),
             "/docs/specifications/windows/native-process-image-information/local-29683-v9.json"
         )),
         include_str!(concat!(
-            concat!(env!("CARGO_MANIFEST_DIR"), "/../../.."),
+            rax_user_core::repository_root!(),
             "/docs/specifications/windows/native-process-image-information/hosted-20348-v9.json"
         )),
         include_str!(concat!(
-            concat!(env!("CARGO_MANIFEST_DIR"), "/../../.."),
+            rax_user_core::repository_root!(),
             "/docs/specifications/windows/native-process-image-information/hosted-26100-v9.json"
         )),
         include_str!(concat!(
-            concat!(env!("CARGO_MANIFEST_DIR"), "/../../.."),
+            rax_user_core::repository_root!(),
             "/docs/specifications/windows/native-process-image-information/local-29695-v1.json"
         )),
         include_str!(concat!(
-            concat!(env!("CARGO_MANIFEST_DIR"), "/../../.."),
+            rax_user_core::repository_root!(),
             "/docs/specifications/windows/native-process-image-information/local-29698-v1.json"
         )),
     ];
@@ -430,9 +430,9 @@ fn native_process_image_information_replays_measured_kernel_queries_and_metadata
 
 #[test]
 fn native_process_image_information_replays_suspended_child_metadata_profiles() {
-    let records: Value = serde_json::from_str(include_str!(concat!(concat!(env!("CARGO_MANIFEST_DIR"), "/../../.."), "/docs/specifications/windows/native-process-image-information/local-relocation-directory-29683-v1.json"))).unwrap();
-    let fresh: Value = serde_json::from_str(include_str!(concat!(concat!(env!("CARGO_MANIFEST_DIR"), "/../../.."), "/docs/specifications/windows/native-process-image-information/local-relocation-directory-29695-v1.json"))).unwrap();
-    let current: Value = serde_json::from_str(include_str!(concat!(concat!(env!("CARGO_MANIFEST_DIR"), "/../../.."), "/docs/specifications/windows/native-process-image-information/local-relocation-directory-29698-v1.json"))).unwrap();
+    let records: Value = serde_json::from_str(include_str!(concat!(rax_user_core::repository_root!(), "/docs/specifications/windows/native-process-image-information/local-relocation-directory-29683-v1.json"))).unwrap();
+    let fresh: Value = serde_json::from_str(include_str!(concat!(rax_user_core::repository_root!(), "/docs/specifications/windows/native-process-image-information/local-relocation-directory-29695-v1.json"))).unwrap();
+    let current: Value = serde_json::from_str(include_str!(concat!(rax_user_core::repository_root!(), "/docs/specifications/windows/native-process-image-information/local-relocation-directory-29698-v1.json"))).unwrap();
     let mut admitted = 0;
     let mut rejected = 0;
     for record in records

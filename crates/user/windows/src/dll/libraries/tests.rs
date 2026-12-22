@@ -21,7 +21,7 @@ fn process_for_profile(arch: WinArch, gameos: bool) -> WindowsProcess {
         WinArch::Arm64 => "arm64",
     };
     let mut config = WindowsConfig::new(
-        std::path::Path::new(concat!(env!("CARGO_MANIFEST_DIR"), "/../../.."))
+        std::path::Path::new(rax_user_core::repository_root!())
             .join(format!("tests/fixtures/user/windows/bin/{name}/smoke.exe")),
         Vec::new(),
     );
@@ -95,7 +95,7 @@ fn dynamic_process(arch: WinArch) -> WindowsProcess {
         WinArch::Arm64 => "arm64",
     };
     let mut config = WindowsConfig::new(
-        std::path::Path::new(concat!(env!("CARGO_MANIFEST_DIR"), "/../../..")).join(format!(
+        std::path::Path::new(rax_user_core::repository_root!()).join(format!(
             "tests/fixtures/user/windows/lifecycle/bin/{name}/dynamic.exe"
         )),
         Vec::new(),

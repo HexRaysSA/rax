@@ -17,7 +17,7 @@ fn decoded(row: &Value, key: &str, bytes: usize) -> Vec<u8> {
 #[test]
 fn file_information_replays_independent_native_stream_class_length_and_fault_controls() {
     let corpus: Value = serde_json::from_str(include_str!(concat!(
-        concat!(env!("CARGO_MANIFEST_DIR"), "/../../.."),
+        rax_user_core::repository_root!(),
         "/docs/specifications/windows/native-file-information/observations-v1.json"
     )))
     .unwrap();

@@ -18,7 +18,7 @@ fn native_units(text: &str) -> Vec<u16> {
 }
 pub(crate) fn observations() -> serde_json::Value {
     serde_json::from_str(include_str!(concat!(
-        concat!(env!("CARGO_MANIFEST_DIR"), "/../../.."),
+        rax_user_core::repository_root!(),
         "/docs/specifications/windows/native-query-key/nls-tree/records-v1.json"
     )))
     .unwrap()

@@ -34,7 +34,7 @@ struct NativeLayout {
 
 fn controls() -> NativeControls {
     serde_json::from_str(include_str!(concat!(
-        concat!(env!("CARGO_MANIFEST_DIR"), "/../../.."),
+        rax_user_core::repository_root!(),
         "/docs/specifications/windows/native-file-section/image-information-29708-arm64.json"
     )))
     .unwrap()
@@ -152,7 +152,7 @@ struct Wow64Observation {
 #[test]
 fn section_image_query_projects_x86_file_metadata_to_both_caller_widths() {
     let controls: Wow64Controls = serde_json::from_str(include_str!(concat!(
-        concat!(env!("CARGO_MANIFEST_DIR"), "/../../.."),
+        rax_user_core::repository_root!(),
         "/docs/specifications/windows/native-file-section/image-information-29708-wow64.json"
     )))
     .unwrap();

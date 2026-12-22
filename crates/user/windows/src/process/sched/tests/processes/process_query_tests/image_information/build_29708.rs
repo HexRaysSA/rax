@@ -22,7 +22,7 @@ fn native_process_image_information_build29708_replays_arm64_copy_groups() {
     replay(
         WinArch::Arm64,
         include_str!(concat!(
-            concat!(env!("CARGO_MANIFEST_DIR"), "/../../.."),
+            rax_user_core::repository_root!(),
             "/docs/specifications/windows/native-process-image-information/local-29708-arm64-copy.json"
         )),
         68,
@@ -34,7 +34,7 @@ fn native_process_image_information_build29708_replays_wow64_copy() {
     replay(
         WinArch::X86,
         include_str!(concat!(
-            concat!(env!("CARGO_MANIFEST_DIR"), "/../../.."),
+            rax_user_core::repository_root!(),
             "/docs/specifications/windows/native-process-image-information/local-29708-wow64-copy.json"
         )),
         85,

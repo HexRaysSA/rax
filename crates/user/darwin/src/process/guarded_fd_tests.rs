@@ -15,16 +15,14 @@ fn guarded_fd_replays_396_native_devfd_open_cases_on_both_guest_abis() {
         (
             DarwinAbi::Arm64,
             include_str!(concat!(
-                env!("CARGO_MANIFEST_DIR"),
-                "/../../..",
+                rax_user_core::repository_root!(),
                 "/docs/specifications/darwin/native-guarded-fd/devfd-records-arm64-v7.json"
             )),
         ),
         (
             DarwinAbi::X86_64,
             include_str!(concat!(
-                env!("CARGO_MANIFEST_DIR"),
-                "/../../..",
+                rax_user_core::repository_root!(),
                 "/docs/specifications/darwin/native-guarded-fd/devfd-records-x86_64-v7.json"
             )),
         ),
@@ -119,16 +117,14 @@ fn guarded_fd_replays_16_native_fork_inheritance_cases_on_both_guest_abis() {
         (
             DarwinAbi::Arm64,
             include_str!(concat!(
-                env!("CARGO_MANIFEST_DIR"),
-                "/../../..",
+                rax_user_core::repository_root!(),
                 "/docs/specifications/darwin/native-guarded-fd/inherit-records-arm64-v6.json"
             )),
         ),
         (
             DarwinAbi::X86_64,
             include_str!(concat!(
-                env!("CARGO_MANIFEST_DIR"),
-                "/../../..",
+                rax_user_core::repository_root!(),
                 "/docs/specifications/darwin/native-guarded-fd/inherit-records-x86_64-v6.json"
             )),
         ),
@@ -187,16 +183,14 @@ fn guarded_fd_replays_96_native_devfd_alias_cases_on_both_guest_abis() {
         (
             DarwinAbi::Arm64,
             include_str!(concat!(
-                env!("CARGO_MANIFEST_DIR"),
-                "/../../..",
+                rax_user_core::repository_root!(),
                 "/docs/specifications/darwin/native-guarded-fd/devfd-alias-records-arm64-v9.json"
             )),
         ),
         (
             DarwinAbi::X86_64,
             include_str!(concat!(
-                env!("CARGO_MANIFEST_DIR"),
-                "/../../..",
+                rax_user_core::repository_root!(),
                 "/docs/specifications/darwin/native-guarded-fd/devfd-alias-records-x86_64-v9.json"
             )),
         ),
@@ -309,16 +303,14 @@ fn guarded_fd_replays_64_native_file_and_kqueue_info_records_on_both_guest_abis(
         (
             DarwinAbi::Arm64,
             include_str!(concat!(
-                env!("CARGO_MANIFEST_DIR"),
-                "/../../..",
+                rax_user_core::repository_root!(),
                 "/docs/specifications/darwin/native-guarded-fd/fdinfo-records-arm64-v4.json"
             )),
         ),
         (
             DarwinAbi::X86_64,
             include_str!(concat!(
-                env!("CARGO_MANIFEST_DIR"),
-                "/../../..",
+                rax_user_core::repository_root!(),
                 "/docs/specifications/darwin/native-guarded-fd/fdinfo-records-x86_64-v4.json"
             )),
         ),
@@ -419,16 +411,14 @@ fn guarded_fd_replays_592_native_write_validation_cases_on_both_guest_abis() {
         (
             DarwinAbi::Arm64,
             include_str!(concat!(
-                env!("CARGO_MANIFEST_DIR"),
-                "/../../..",
+                rax_user_core::repository_root!(),
                 "/docs/specifications/darwin/native-guarded-fd/edge-records-arm64-v3.json"
             )),
         ),
         (
             DarwinAbi::X86_64,
             include_str!(concat!(
-                env!("CARGO_MANIFEST_DIR"),
-                "/../../..",
+                rax_user_core::repository_root!(),
                 "/docs/specifications/darwin/native-guarded-fd/edge-records-x86_64-v3.json"
             )),
         ),

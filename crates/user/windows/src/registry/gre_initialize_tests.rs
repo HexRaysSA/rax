@@ -122,19 +122,19 @@ fn native_gre_initialize_registry_selection_rejects_duplicates_and_excess_values
 
 pub(crate) const CAPTURES: [&str; 4] = [
     include_str!(concat!(
-        concat!(env!("CARGO_MANIFEST_DIR"), "/../../.."),
+        rax_user_core::repository_root!(),
         "/docs/specifications/windows/native-gre-initialize/native/native-gre-initialize-v1-four-views-arm64.log"
     )),
     include_str!(concat!(
-        concat!(env!("CARGO_MANIFEST_DIR"), "/../../.."),
+        rax_user_core::repository_root!(),
         "/docs/specifications/windows/native-gre-initialize/native/native-gre-initialize-v1-four-views-x64.log"
     )),
     include_str!(concat!(
-        concat!(env!("CARGO_MANIFEST_DIR"), "/../../.."),
+        rax_user_core::repository_root!(),
         "/docs/specifications/windows/native-gre-initialize/native/native-gre-initialize-v1-four-views-x86.log"
     )),
     include_str!(concat!(
-        concat!(env!("CARGO_MANIFEST_DIR"), "/../../.."),
+        rax_user_core::repository_root!(),
         "/docs/specifications/windows/native-gre-initialize/native/native-gre-initialize-v1-four-views-x86-laa.log"
     )),
 ];

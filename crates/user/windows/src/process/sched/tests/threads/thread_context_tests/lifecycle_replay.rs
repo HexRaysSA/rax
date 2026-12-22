@@ -7,7 +7,7 @@ use crate::sync::Wait;
 #[test]
 fn native_thread_context_replays_stopped_state_and_current_thread_information_flags() {
     let data: serde_json::Value = serde_json::from_str(include_str!(concat!(
-        concat!(env!("CARGO_MANIFEST_DIR"), "/../../.."),
+        rax_user_core::repository_root!(),
         "/docs/specifications/windows/native-thread-context/context-information-states-v1.json"
     )))
     .unwrap();
