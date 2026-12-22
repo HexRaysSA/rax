@@ -1,7 +1,7 @@
 //! Read-only REGF mount for a loose GameOS title's configuration.
 use super::{BasicChild, Key, KeyTree, Lookup, Registry, Value, invalid, tree};
 use crate::nt::error::{ERROR_FILE_NOT_FOUND, ERROR_INVALID_DATA, ERROR_UNSUPPORTED_TYPE};
-use sha2::{Digest, Sha256};
+use rax_digest::Sha256;
 use std::collections::{BTreeMap, BTreeSet};
 use std::fs::File;
 use std::io::{self, Read};

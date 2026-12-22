@@ -8,9 +8,9 @@ use rax_core::error::{Error, Result};
 use rax_devices::bus::{MmioBus, MmioDevice, MmioRange, SharedMmioDevice};
 use rax_devices::soc::qsc6270::{gpio, interrupts::Interrupts, panel};
 use rax_devices::storage::onenand::{self, Medium, OneNand};
+use rax_digest::{Sha256, hex};
 use rax_isa_arm::aarch32::system::dcc::Dcc;
 use serde::{Deserialize, Serialize};
-use sha2::{Digest, Sha256};
 use std::collections::{BTreeSet, VecDeque};
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex};
@@ -54,7 +54,7 @@ impl Machine {
                 "Samsung download package needs preparation before handoff".into(),
             ));
         }
-        let hash = format!("{:x}", Sha256::digest(&image));
+        let hash = hex(Sha256::digest(&image));
         if spec.sha256 != hash {
             return Err(Error::KernelLoad("AMSS SHA-256 mismatch".into()));
         }

@@ -22,7 +22,6 @@ path = "src/main.rs"
 logos = "0.14"
 
 # Error handling
-thiserror = "1.0"
 miette = { version = "7.2", features = ["fancy"] }
 
 # CLI
@@ -64,7 +63,6 @@ rax = { path = "../../../../..", default-features = false, features = ["all-gues
 # Standalone builds must use the same memory implementation as the engine.
 [patch.crates-io]
 vm-memory = { path = "../../../../../vendor/vm-memory" }
-linux-loader = { git = "https://github.com/19h/linux-loader", rev = "f745b555942c4e840a784bca61e6f3976d101960" }
 
 [dev-dependencies]
 pretty_assertions = "1.4"

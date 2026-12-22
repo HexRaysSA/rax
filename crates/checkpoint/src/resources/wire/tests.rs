@@ -175,6 +175,34 @@ fn complete_media_larger_than_cpu_context_limit_roundtrips() {
 }
 
 #[test]
+fn defects_are_reported_in_the_same_order_for_small_and_large_media() {
+    // The table row holds the size at 16, the digest at 24 and the payload
+    // length at 56. The larger medium is hashed on a second thread.
+    for size in [5, 6 * 1024 * 1024] {
+        let raw = wire(vec![medium(&vec![0x3c; size])]);
+        let with_size = |size: usize| {
+            let mut bad = raw.clone();
+            bad[16..24].copy_from_slice(&(size as u64).to_le_bytes());
+            bad[24] ^= 1;
+            bad
+        };
+        let mut trailing = with_size(size);
+        trailing.push(0);
+        let length = (trailing.len() - 64) as u64;
+        trailing[56..64].copy_from_slice(&length.to_le_bytes());
+        for (bad, expected) in [
+            (with_size(size), "resource size or SHA-256 mismatch"),
+            (with_size(size + 1), "resource size or SHA-256 mismatch"),
+            (with_size(size - 1), "resource exceeds declared size"),
+            (trailing, "trailing bytes or concatenated resource frames"),
+        ] {
+            let error = decode(&bad).unwrap_err();
+            assert!(error.to_string().contains(expected), "{size}: {error}");
+        }
+    }
+}
+
+#[test]
 fn pc_buffer_resources_round_trip_and_keep_interpretation_distinct_from_boot_media() {
     let boot = medium(b"same bytes");
     let bytes = CheckpointResource::pc_device_bytes(b"same bytes".to_vec()).unwrap();

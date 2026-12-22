@@ -11,10 +11,11 @@ use std::fs::File;
 use std::io::Read;
 use std::sync::{Arc, Mutex};
 
-use goblin::elf::Elf;
+use rax_elf::EM_AARCH64;
 use vm_memory::{Address, Bytes, GuestAddress, GuestMemory, GuestMemoryMmap};
 
 use crate::config::VmConfig;
+use crate::machine::common::elf;
 use crate::machine::{BoardDevices, BoardSetup, BootInfo, Machine, PL011_MMIO_LEN};
 use crate::vcpu::CpuState;
 use rax_core::error::{Error, Result};
@@ -78,28 +79,24 @@ impl Aarch64VirtMachine {
     }
 
     fn load_elf(mem: &GuestMemoryMmap, buf: &[u8]) -> Result<ArmBootInfo> {
-        let elf =
-            Elf::parse(buf).map_err(|e| Error::KernelLoad(format!("ELF parse error: {e}")))?;
+        let elf = elf::parse(buf)?;
 
-        if !elf.is_64 {
+        if !elf.is_64() {
             return Err(Error::KernelLoad("AArch64 ELF must be 64-bit".to_string()));
         }
 
         // Check for ARM64 machine type
-        if elf.header.e_machine != goblin::elf::header::EM_AARCH64 {
+        let machine = elf.header().e_machine;
+        if machine != EM_AARCH64 {
             return Err(Error::KernelLoad(format!(
-                "Expected AArch64 ELF (e_machine=183), got {}",
-                elf.header.e_machine
+                "Expected AArch64 ELF (e_machine=183), got {machine}"
             )));
         }
 
         let mut min_addr = u64::MAX;
         let mut max_addr = 0u64;
 
-        for ph in &elf.program_headers {
-            if ph.p_type != goblin::elf::program_header::PT_LOAD {
-                continue;
-            }
+        for ph in elf.load_segments() {
             let file_start = ph.p_offset as usize;
             let file_end = file_start
                 .checked_add(ph.p_filesz as usize)
@@ -120,7 +117,7 @@ impl Aarch64VirtMachine {
         }
 
         Ok(ArmBootInfo {
-            entry_point: elf.entry,
+            entry_point: elf.entry(),
             load_addr: min_addr,
             image_size: max_addr.saturating_sub(min_addr),
             dtb_addr: None,
@@ -911,3 +908,6 @@ pub use Armv7aVirtMachine as Armv7aArch;
 pub use Armv8a32VirtMachine as Armv8a32Arch;
 pub use CortexMMachine as CortexMArch;
 pub use CortexRMachine as CortexRArch;
+
+#[cfg(test)]
+mod tests;

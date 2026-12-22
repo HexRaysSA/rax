@@ -1,5 +1,5 @@
 use super::*;
-use sha2::{Digest, Sha256};
+use rax_digest::{Sha256, hex};
 
 #[path = "../../../../tools/backend/hvf/intel_mmio_register_blend.rs"]
 mod register_blend;
@@ -73,7 +73,7 @@ fn register_mask_blend_keeps_the_live_mask_across_pending_restore() {
         observations.update(result);
     }
     assert_eq!(
-        format!("{:x}", observations.finalize()),
+        hex(observations.finalize()),
         "1c0772b6b25e06c5bcc2b1117519d260025295a34e74fab84885fe9579f27405"
     );
 }

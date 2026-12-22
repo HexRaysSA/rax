@@ -108,17 +108,15 @@ fn gcc_compiled_iwmmxt2_dsp_kernel_runs_on_vcpu_and_roundtrips_raxa3207_snapshot
         let _ = std::fs::remove_file(&c_path);
         let _ = std::fs::remove_file(&elf_path);
 
-        let elf = goblin::elf::Elf::parse(&elf_bytes).unwrap();
+        let elf = rax_elf::ElfFile::parse(&elf_bytes).unwrap();
 
-        for ph in &elf.program_headers {
-            if ph.p_type == goblin::elf::program_header::PT_LOAD && ph.p_filesz > 0 {
-                let start = ph.p_offset as usize;
-                let end = start + (ph.p_filesz as usize);
-                mem.write_slice(&elf_bytes[start..end], GuestAddress(ph.p_vaddr))
-                    .unwrap();
-            }
+        for ph in elf.load_segments().filter(|ph| ph.p_filesz > 0) {
+            let start = ph.p_offset as usize;
+            let end = start + (ph.p_filesz as usize);
+            mem.write_slice(&elf_bytes[start..end], GuestAddress(ph.p_vaddr))
+                .unwrap();
         }
-        elf.entry
+        elf.entry()
     } else {
         eprintln!("Replaying Arm GCC 15.2.Rel1 iwMMXt2 kernel");
         for (index, word) in gnu_words::KERNEL.iter().enumerate() {

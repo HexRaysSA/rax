@@ -257,7 +257,7 @@ def main():
         'crates/devices/src/storage/nvme/checkpoint.rs',
         'crates/devices/src/storage/ahci/mod.rs',
         'crates/devices/src/storage/ahci/checkpoint.rs',
-        'crates/devices/core/src/block_image.rs',
+        'crates/devices/core/src/block_image/mod.rs',
         'crates/devices/core/src/checkpoint_wire.rs',
         'tests/suites/devices/controller_checkpoint.rs',
         'tools/vm/storage/controller_guest.rs',

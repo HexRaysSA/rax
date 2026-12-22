@@ -7,6 +7,9 @@
 mod tests {
     use std::collections::HashMap;
 
+    use rax_elf::ElfFile;
+    use rax_elf::metadata::SectionHeader;
+
     use crate::smir::ir::memory::SmirMemory;
     use crate::smir::ir::types::{BlockId, FunctionId, GuestAddr, SourceArch};
     use crate::smir::ir::{SmirBlock, SmirFunction, Terminator, X86InstructionBytes};
@@ -27,6 +30,20 @@ mod tests {
     /// Print op details
     fn print_op(op: &crate::smir::ir::ops::SmirOp) {
         println!("    [{:04}] {:?}", op.id.0, op.kind);
+    }
+
+    /// Find the `.text` section of an ELF image
+    fn find_text_section(image: &[u8]) -> Result<SectionHeader, String> {
+        let elf = ElfFile::parse(image).map_err(|e| format!("Could not parse ELF: {}", e))?;
+        let sections = elf
+            .sections()
+            .map_err(|e| format!("Could not read ELF sections: {}", e))?;
+        sections
+            .headers
+            .iter()
+            .copied()
+            .find(|section| sections.name(section) == Some(&b".text"[..]))
+            .ok_or_else(|| "No .text section found".to_string())
     }
 
     #[test]
@@ -323,26 +340,10 @@ mod tests {
             }
         };
 
-        // Parse ELF
-        let elf = match goblin::elf::Elf::parse(&kernel_bytes) {
-            Ok(elf) => elf,
+        let text_section = match find_text_section(&kernel_bytes) {
+            Ok(section) => section,
             Err(e) => {
-                println!("Could not parse ELF: {}", e);
-                return;
-            }
-        };
-
-        // Find .text section
-        let text_section = elf.section_headers.iter().find(|sh| {
-            elf.shdr_strtab
-                .get_at(sh.sh_name)
-                .map_or(false, |name| name == ".text")
-        });
-
-        let text_section = match text_section {
-            Some(s) => s,
-            None => {
-                println!("No .text section found");
+                println!("{}", e);
                 return;
             }
         };
@@ -484,24 +485,10 @@ mod tests {
             }
         };
 
-        let elf = match goblin::elf::Elf::parse(&kernel_bytes) {
-            Ok(elf) => elf,
+        let text_section = match find_text_section(&kernel_bytes) {
+            Ok(section) => section,
             Err(e) => {
-                println!("Could not parse ELF: {}", e);
-                return;
-            }
-        };
-
-        let text_section = elf.section_headers.iter().find(|sh| {
-            elf.shdr_strtab
-                .get_at(sh.sh_name)
-                .map_or(false, |name| name == ".text")
-        });
-
-        let text_section = match text_section {
-            Some(s) => s,
-            None => {
-                println!("No .text section found");
+                println!("{}", e);
                 return;
             }
         };

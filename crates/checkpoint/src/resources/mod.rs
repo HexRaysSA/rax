@@ -6,8 +6,8 @@ mod wire;
 pub use wire::{MAX_SECTION, ResourcesSnapshot};
 
 use rax_core::error::{Error, Result};
+use rax_digest::Sha256;
 use serde::{Deserialize, Serialize};
-use sha2::{Digest, Sha256};
 use std::collections::BTreeMap;
 use std::sync::Arc;
 
@@ -119,7 +119,7 @@ impl CheckpointResource {
         let key = ResourceKey {
             kind,
             size: bytes.len() as u64,
-            digest: Sha256::digest(bytes.as_slice()).into(),
+            digest: Sha256::digest(bytes.as_slice()),
         };
         key.validate()?;
         Ok(Self { key, bytes })

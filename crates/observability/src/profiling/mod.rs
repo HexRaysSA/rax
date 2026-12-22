@@ -32,11 +32,23 @@
 //! shutdown();
 //! ```
 
+/// Print a line to stderr like `eprintln!`, but carry on when that fails. The
+/// reader of stderr may have gone, for example with the Ctrl+C that also ended
+/// a `tee`, and `eprintln!` would then panic before the profile is complete.
+macro_rules! log_line {
+    ($($argument:tt)*) => {{
+        use std::io::Write as _;
+        let _ = writeln!(std::io::stderr(), $($argument)*);
+    }};
+}
+
 mod collector;
 pub mod memory;
 mod mnemonics;
 mod reporter;
 mod stats;
+#[cfg(all(test, not(target_family = "wasm")))]
+mod tests;
 
 // Re-export public types and functions
 pub use collector::{

@@ -119,7 +119,7 @@ def main():
         'crates/vm/src/snapshot/physical_memory/mod.rs',
         'crates/vm/src/snapshot/bundle.rs',
         'crates/checkpoint/src/stream.rs',
-        'crates/vm/src/snapshot/pci.rs',
+        'crates/vm/src/snapshot/pci/mod.rs',
         'crates/vm/src/snapshot/codec.rs',
         'tests/suites/vm/checkpoint_physical_memory.rs',
         'tools/vm/checkpoint/physical_memory_guest.rs',

@@ -13,6 +13,8 @@ members = [
     "crates/devices/core",
     "crates/devices/hexagon",
     "crates/devices/pc",
+    "crates/digest",
+    "crates/elf",
     "crates/host",
     "crates/isa/arm",
     "crates/isa/arm/model",
@@ -52,6 +54,8 @@ default-members = [
     "crates/devices/core",
     "crates/devices/hexagon",
     "crates/devices/pc",
+    "crates/digest",
+    "crates/elf",
     "crates/host",
     "crates/isa/arm",
     "crates/isa/arm/model",
@@ -111,6 +115,8 @@ rax-devices-arm = { path = "crates/devices/arm", default-features = false }
 rax-devices-core = { path = "crates/devices/core", default-features = false }
 rax-devices-hexagon = { path = "crates/devices/hexagon", default-features = false }
 rax-devices-pc = { path = "crates/devices/pc", default-features = false }
+rax-digest = { path = "crates/digest", default-features = false }
+rax-elf = { path = "crates/elf", default-features = false }
 rax-host = { path = "crates/host", default-features = false }
 rax-isa-arm = { path = "crates/isa/arm", default-features = false }
 rax-isa-ebpf = { path = "crates/isa/ebpf", default-features = false }
@@ -139,18 +145,13 @@ rax-vm = { path = "crates/vm", default-features = false }
 
 bitflags = "2.6"
 clap = { version = "4.5.53", features = ["derive"] }
-getrandom = "=0.4.3"
-goblin = "0.10.7"
 kvm-bindings = { version = "0.14.0", features = ["serde"] }
 kvm-ioctls = "0.25.1"
 libc = "0.2"
-linux-loader = { version = "0.13.2", features = ["bzimage", "elf"] }
 serde = { version = "1.0.228", features = ["derive"] }
 roxmltree = { version = "=0.21.2", default-features = false, features = ["std"] }
 serde_json = "1.0"
-sha2 = "=0.10.9"
 zstd = "0.14"
-thiserror = "2.0.17"
 toml = "1.1"
 tracing = "0.1.41"
 uklad = { version = "1.0.0", default-features = false, features = ["std", "serde"] }
@@ -566,7 +567,6 @@ vm = [
     "dep:rax-smir-x86_64",
     "dep:rax-state",
     "dep:rax-vm",
-    "dep:ctrlc",
     "dep:serde_json",
     "dep:tracing",
     "dep:tracing-subscriber",
@@ -722,29 +722,17 @@ tracing-subscriber = { version = "0.3.19", optional = true, features = ["env-fil
 # pulls in libc-only file-descriptor I/O helpers and hard-errors on Windows
 # (`compile_error!` in its lib.rs). RAX uses none of those helpers — only the
 # `backend-mmap` backend, which is fully cross-platform (vm-memory ships a
-# winapi Windows mmap implementation).
+# winapi Windows mmap implementation). Cargo cannot subtract a feature that
+# another crate requests, so no dependency may enable vm-memory's defaults.
 #
-# NOTE: this alone does not get RAX onto Windows. `linux-loader` depends on
-# vm-memory with default features ON (every published version does), so `rawfd`
-# is still force-enabled transitively. Cargo cannot subtract a feature a
-# transitive crate requests, so a Windows build additionally needs the
-# `[patch.crates-io]` below that stops linux-loader from pulling vm-memory's
-# defaults.
-#
-# The version is pinned EXACTLY (`=0.17.1`): linux-loader 0.13.2 caps vm-memory
-# at `<=0.17.1`, and 0.17.1 is yanked, so a caret `^0.17.1` lets this crate
-# drift to 0.17.2 (a facade for the renamed `vm-memory-new`) while linux-loader
-# falls back to 0.16.2 — splitting the graph across three incompatible
-# vm-memory versions that fail to build. Exact-pinning keeps a single 0.17.1.
+# The version is pinned EXACTLY (`=0.17.1`) because the `[patch.crates-io]`
+# entry below supplies that version. 0.17.1 is yanked, and a caret `^0.17.1`
+# would also accept 0.17.2, a facade for the renamed `vm-memory-new` that the
+# patch does not replace.
 vm-memory.workspace = true
 
 # Instruction oracle output.
 serde_json = { workspace = true, optional = true }
-
-# Ctrl+C handling for graceful shutdown. The crate has no wasm platform.
-[target.'cfg(not(target_family = "wasm"))'.dependencies]
-ctrlc = { version = "3.4", optional = true }
-
 
 [profile.release]
 lto = "fat"
@@ -769,17 +757,16 @@ strip = "none"
 strip = "none"
 
 [dev-dependencies]
-goblin.workspace = true
 libc.workspace = true
-linux-loader.workspace = true
 roxmltree.workspace = true
 serde.workspace = true
-sha2.workspace = true
 toml.workspace = true
 zstd.workspace = true
 rax-user-core = { workspace = true, features = ["test-instrumentation"] }
 rax-checkpoint = { workspace = true, features = ["compression"] }
 rax-devices-core.workspace = true
+rax-digest.workspace = true
+rax-elf.workspace = true
 rax-contracts = { workspace = true, features = ["test-instrumentation"] }
 rax-backend = { workspace = true, features = ["test-instrumentation"] }
 rax-backend-emulator = { workspace = true, features = ["test-instrumentation"] }
@@ -794,21 +781,12 @@ rax-smir = { workspace = true, features = ["test-instrumentation"] }
 kvm-bindings.workspace = true
 kvm-ioctls.workspace = true
 
-# linux-loader (every published version) depends on vm-memory with default
-# features ON, which force-enables the `rawfd` feature for the whole graph;
-# `rawfd` `compile_error!`s on Windows and cannot be unselected transitively.
-# This patch points linux-loader at a one-line fork that sets
-# `default-features = false` on its vm-memory dependency (the library only uses
-# vm-memory's backend-agnostic core traits), so nothing pulls `rawfd` and the
-# tree builds on Windows. Pinned to a commit for reproducibility; drop this once
-# the change is released upstream (rust-vmm/linux-loader).
 [patch.crates-io]
 # Exact upstream 0.17.1 plus a Windows external-allocation ownership constructor,
 # a non-Unix wasm anonymous-memory backend, and checked region offsets for the
 # wasm32 host (vendor/vm-memory/RAX-PATCHES.md). No upstream version, feature
 # default, or Unix mapping behavior changes.
 vm-memory = { path = "vendor/vm-memory" }
-linux-loader = { git = "https://github.com/19h/linux-loader", rev = "f745b555942c4e840a784bca61e6f3976d101960" }
 
 [[test]]
 name = "hvf_sdk_abi"
@@ -987,7 +965,7 @@ path = "tests/suites/vm/checkpoint_physical_memory.rs"
 
 # Full-backing checkpoints hash GiB-scale memory. Keep SHA-256 practical in
 # development/test builds while retaining their arithmetic/assertion checks.
-[profile.dev.package.sha2]
+[profile.dev.package.rax-digest]
 opt-level = 3
 debug-assertions = true
 overflow-checks = true

@@ -5,7 +5,7 @@ use std::cell::{Cell, RefCell};
 use std::collections::HashMap;
 use std::path::PathBuf;
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
-use std::sync::{Mutex, OnceLock};
+use std::sync::{Mutex, MutexGuard, OnceLock, PoisonError};
 
 use super::memory;
 use super::stats::{OpcodeKey, OpcodeStats};
@@ -43,11 +43,10 @@ impl ProfileShard {
             return;
         }
         if let Some(profiler) = PROFILER.get() {
-            if let Ok(mut profiler) = profiler.lock() {
-                for (idx, stats) in self.entries.drain() {
-                    if idx < OpcodeKey::MAX_INDEX {
-                        profiler.stats[idx].merge(&stats);
-                    }
+            let mut profiler = lock(profiler);
+            for (idx, stats) in self.entries.drain() {
+                if idx < OpcodeKey::MAX_INDEX {
+                    profiler.stats[idx].merge(&stats);
                 }
             }
         } else {
@@ -72,6 +71,12 @@ thread_local! {
 
 /// Global profiler instance.
 static PROFILER: OnceLock<Mutex<Profiler>> = OnceLock::new();
+
+/// Lock the profiler. Its samples are still good after a thread has panicked
+/// with the profiler locked.
+fn lock(profiler: &Mutex<Profiler>) -> MutexGuard<'_, Profiler> {
+    profiler.lock().unwrap_or_else(PoisonError::into_inner)
+}
 
 /// Flag indicating profiling is active (for fast path check).
 static PROFILING_ENABLED: AtomicBool = AtomicBool::new(false);
@@ -195,30 +200,37 @@ pub fn take_current_opcode_key() -> Option<OpcodeKey> {
 }
 
 /// Shutdown the profiler and export results if configured.
+///
+/// The JSON profile is written before anything is printed, and a failure to
+/// print is ignored. When several threads call this, one of them exports the
+/// results and the others return after it has finished.
 pub fn shutdown() {
-    if !is_enabled() {
+    let Some(profiler) = PROFILER.get() else {
+        return;
+    };
+    flush_current_thread();
+
+    // Held until the results are out.
+    let profiler = lock(profiler);
+    if !PROFILING_ENABLED.swap(false, Ordering::AcqRel) {
         return;
     }
 
-    flush_current_thread();
-    PROFILING_ENABLED.store(false, Ordering::Release);
+    let export = profiler
+        .config
+        .json_path
+        .as_deref()
+        .map(|path| (path, super::reporter::write_json(&profiler, path)));
 
-    if let Some(profiler) = PROFILER.get() {
-        let profiler = profiler.lock().unwrap();
-        let json_path = profiler.config.json_path.clone();
+    // Print final summary
+    super::reporter::print_summary(&profiler);
 
-        // Print final summary
-        super::reporter::print_summary(&profiler);
-
-        // Export JSON if configured
-        if let Some(path) = json_path {
-            drop(profiler); // Release lock before export
-            if let Err(e) = super::reporter::export_json(&path) {
-                eprintln!("[profiling] Error exporting JSON: {}", e);
-            } else {
-                eprintln!("[profiling] JSON report exported to: {}", path.display());
-            }
+    match export {
+        Some((path, Ok(()))) => {
+            log_line!("[profiling] JSON report exported to: {}", path.display());
         }
+        Some((_, Err(e))) => log_line!("[profiling] Error exporting JSON: {}", e),
+        None => {}
     }
 }
 
@@ -283,14 +295,15 @@ pub fn end_instruction(key: OpcodeKey, start: Instant) {
                 .is_ok()
         {
             flush_current_thread();
-            let json_path = PROFILER
-                .get()
-                .and_then(|p| p.lock().ok().and_then(|g| g.config.json_path.clone()));
             super::reporter::print_live_stats();
-            if let Some(path) = json_path {
-                if let Err(e) = super::reporter::export_json(&path) {
-                    eprintln!("[profiling] Error exporting JSON: {}", e);
-                }
+            let export = with_profiler(|profiler| match &profiler.config.json_path {
+                // After a shutdown, which clears the flag with the profiler
+                // locked, the process may end while the file is written.
+                Some(path) if is_enabled() => super::reporter::write_json(profiler, path),
+                _ => Ok(()),
+            });
+            if let Some(Err(e)) = export {
+                log_line!("[profiling] Error exporting JSON: {}", e);
             }
         }
     }
@@ -315,7 +328,7 @@ pub(super) fn with_profiler<F, R>(f: F) -> Option<R>
 where
     F: FnOnce(&Profiler) -> R,
 {
-    PROFILER.get().and_then(|p| p.lock().ok().map(|p| f(&p)))
+    PROFILER.get().map(|profiler| f(&lock(profiler)))
 }
 
 #[cfg(test)]

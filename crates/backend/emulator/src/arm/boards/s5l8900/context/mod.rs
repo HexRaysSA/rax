@@ -9,10 +9,10 @@ use rax_checkpoint::{CheckpointPublication, CpuPublication};
 use rax_contracts::backend_context::{BackendContext, S5L8900_CONTEXT};
 use rax_core::codec;
 use rax_core::timing::ClockEpoch;
+use rax_digest::Sha256;
 use rax_memory::reservations::Reservation;
 use rax_state::x86_64::emulator::EmulatorState;
 use serde::{Deserialize, Serialize};
-use sha2::{Digest, Sha256};
 use std::sync::atomic::{AtomicBool, Ordering};
 mod image;
 #[cfg(test)]
@@ -100,7 +100,7 @@ impl S5L8900Vcpu {
             .borrow()
             .nand
             .checkpoint_controller_state()?;
-        let digest: [u8; 32] = Sha256::digest(&control).into();
+        let digest: [u8; 32] = Sha256::digest(&control);
         codec::serialize_limited(&(self.id, &self.cpu, self.insn_count, digest), MAX_STATE)
             .map_err(invalid)
     }

@@ -16,7 +16,7 @@ use rax::isa::arm::ExecutionState;
 use rax::isa::arm::aarch32::cpu::{ArmMemory, Armv7Cpu, MemoryError};
 use rax::isa::arm::aarch32::instructions::{ExceptionType, ExecResult, Executor};
 use rax::isa::arm::decoder::Decoder;
-use sha2::{Digest, Sha256};
+use rax_digest::{Sha256, hex};
 
 const IMAGE_HASH: &str = "49c6dae557f34531eb0bbee6263f803025e9c856f0c8a41b8f321043a632da96";
 const FLASH: u32 = 0x4400_0000;
@@ -532,7 +532,7 @@ fn run() -> Result<(), String> {
         .nth(1)
         .ok_or("expected K300i R2AE033 .raw path")?;
     let image = std::fs::read(path).map_err(|error| error.to_string())?;
-    if format!("{:x}", Sha256::digest(&image)) != IMAGE_HASH {
+    if hex(Sha256::digest(&image)) != IMAGE_HASH {
         return Err(format!("expected R2AE033 raw SHA-256 {IMAGE_HASH}"));
     }
 

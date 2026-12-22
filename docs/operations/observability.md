@@ -211,6 +211,19 @@ The profiler counts instructions/mnemonics observed by the software path and can
 
 Profiler counts should be interpreted as software-path retirement counts. They are not hardware performance-counter events, cycles, or an exact KVM/HVF instruction count.
 
+In a `profiling` build, an interrupt ends the run and keeps the profile:
+
+- The first `SIGINT` restores the terminal, writes the JSON file, prints the
+  summary and exits with code 0. The file is also written when the reader of the
+  messages has ended or stalled, as in `rax --profile ... 2>&1 | tee log`.
+- Each vCPU thread adds its samples to the profile in batches of 256. The
+  per-instruction list can therefore miss up to 255 recent samples per thread,
+  which the total still counts.
+- Further interrupts within one second count as the same request. A later one
+  ends the process as an uncaught `SIGINT`, even if the export has not finished.
+- While the console is in raw mode, `Ctrl-C` is a guest key. Stop the run with
+  `Ctrl-A x`, or send the signal from another terminal with `kill -INT <PID>`.
+
 ### Profiling with the JIT
 
 A JIT can change where execution is accounted. For interpreter workload characterization, set `RAX_NO_JIT=1`. For JIT behavior, report both:

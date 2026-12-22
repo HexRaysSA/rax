@@ -17,11 +17,9 @@ test-instrumentation = []
 [dependencies]
 bitflags.workspace = true
 rax-core.workspace = true
+rax-elf.workspace = true
 rax-memory.workspace = true
 vm-memory.workspace = true
 
 [target.'cfg(unix)'.dependencies]
 libc.workspace = true
-
-[target.'cfg(not(all(target_family = "wasm", any(target_os = "unknown", target_os = "none"))))'.dependencies]
-getrandom.workspace = true

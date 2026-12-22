@@ -36,7 +36,7 @@ guest-riscv = [
     "rax-backend-emulator/guest-riscv",
     "rax-backend/guest-riscv",
 ]
-guest-x86_64 = ["dep:linux-loader", "dep:rax-isa-x86_64", "rax-backend/guest-x86_64"]
+guest-x86_64 = ["dep:rax-isa-x86_64", "rax-backend/guest-x86_64"]
 hvf = ["rax-backend/hvf", "rax-core/hvf"]
 kvm = [
     "guest-x86_64",
@@ -51,8 +51,6 @@ smir-jit = ["rax-backend/smir-jit"]
 trace = ["rax-isa-x86_64?/trace", "rax-observability/trace"]
 
 [dependencies]
-goblin.workspace = true
-linux-loader = { workspace = true, optional = true }
 rax-backend.workspace = true
 rax-backend-emulator = { workspace = true, optional = true }
 rax-checkpoint = { workspace = true, features = ["compression"] }
@@ -60,6 +58,8 @@ rax-config.workspace = true
 rax-contracts.workspace = true
 rax-core.workspace = true
 rax-devices.workspace = true
+rax-digest.workspace = true
+rax-elf.workspace = true
 rax-host.workspace = true
 rax-isa-arm = { workspace = true, optional = true }
 rax-isa-riscv = { workspace = true, optional = true }
@@ -73,7 +73,6 @@ rax-smir.workspace = true
 rax-state.workspace = true
 serde.workspace = true
 serde_json.workspace = true
-sha2.workspace = true
 toml.workspace = true
 tracing.workspace = true
 vm-memory.workspace = true

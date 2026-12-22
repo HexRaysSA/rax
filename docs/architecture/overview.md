@@ -46,7 +46,9 @@ The source tree reflects those boundaries:
 | `crates/user/` | Process-level address spaces, CPU adapters, and the Linux, Darwin and Windows personalities |
 | `crates/vm/src/debug/` | Interactive debugger protocols |
 | `crates/observability/src/` | Tracing and profiling |
-| `crates/host/src/` | Terminal lifecycle and console input |
+| `crates/host/src/` | Terminal lifecycle, console input and the Ctrl+C callback |
+| `crates/digest/src/` | SHA-256 for checkpoints, storage images and guest file identities |
+| `crates/elf/src/` | ELF decoding shared by machine loaders and process personalities |
 | `src/{backend,devices,host,isa,observability,smir,user,vm}/` | Compatibility exports |
 
 Machines may use a backend during initialization, but backends cannot depend on machines or the VM runtime. Address maps that both need live in `crates/memory/src/`. ISA semantics and device models remain owned by their respective directories.

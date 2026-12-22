@@ -4,13 +4,12 @@ use crate::lexer::TokenKind;
 use crate::span::Span;
 use miette::Diagnostic;
 use std::fmt;
-use thiserror::Error;
 
 /// Result type alias for parser operations.
 pub type Result<T> = std::result::Result<T, ParseError>;
 
 /// Parse error with rich diagnostic information.
-#[derive(Error, Debug, Clone)]
+#[derive(Debug, Clone)]
 pub struct ParseError {
     /// The kind of error
     pub kind: ParseErrorKind,
@@ -25,6 +24,8 @@ impl fmt::Display for ParseError {
         write!(f, "{}", self.kind)
     }
 }
+
+impl std::error::Error for ParseError {}
 
 impl Diagnostic for ParseError {
     fn help<'a>(&'a self) -> Option<Box<dyn fmt::Display + 'a>> {

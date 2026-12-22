@@ -11,7 +11,7 @@ use rax_devices::pci::PciCheckpoint;
 use rax_devices::storage::{ahci::AhciCheckpoint, nvme::NvmeCheckpoint};
 use rax_devices::usb::uhci::UhciCheckpoint;
 use rax_devices::virtio::block_image::ImageCheckpoint;
-use sha2::{Digest, Sha256};
+use rax_digest::{OverlappedSha256, digest_while};
 use std::io::{Read, Write};
 pub(super) const MAX_CONTROL: u64 = 65 * 1024 * 1024;
 const MAX_NETWORK: usize = 64 * 1024 * 1024;
@@ -50,19 +50,23 @@ impl MediaSnapshot {
         }
     }
     fn capture(image: ImageCheckpoint) -> Result<Self> {
-        let digest = Sha256::digest(&image.bytes).into();
-        let limit = usize::try_from(compressed_limit(image.bytes.len() as u64))
-            .map_err(|_| invalid("media does not fit host address size"))?;
-        let output = FallibleBytes {
-            bytes: Vec::new(),
-            limit,
-        };
-        let mut encoder =
-            zstd::stream::write::Encoder::new(output, 3).map_err(|e| invalid(e.to_string()))?;
-        encoder
-            .write_all(&image.bytes)
-            .map_err(|e| invalid(e.to_string()))?;
-        let data = encoder.finish().map_err(|e| invalid(e.to_string()))?.bytes;
+        let (digest, data) = digest_while(&image.bytes, || {
+            let limit = usize::try_from(compressed_limit(image.bytes.len() as u64))
+                .map_err(|_| invalid("media does not fit host address size"))?;
+            let output = FallibleBytes {
+                bytes: Vec::new(),
+                limit,
+            };
+            let mut encoder =
+                zstd::stream::write::Encoder::new(output, 3).map_err(|e| invalid(e.to_string()))?;
+            encoder
+                .write_all(&image.bytes)
+                .map_err(|e| invalid(e.to_string()))?;
+            encoder
+                .finish()
+                .map(|output| output.bytes)
+                .map_err(|e| invalid(e.to_string()))
+        })?;
         Ok(Self {
             size: image.bytes.len() as u64,
             read_only: image.read_only,
@@ -94,32 +98,34 @@ impl MediaSnapshot {
         }
         let mut decoder = zstd::stream::read::Decoder::new(self.data.as_slice())
             .map_err(|e| invalid(e.to_string()))?;
+        let mut digest = OverlappedSha256::new(self.size);
         let mut bytes = Vec::new();
-        let mut chunk = [0; 64 * 1024];
         loop {
             let remaining = self
                 .size
                 .checked_sub(bytes.len() as u64)
                 .ok_or_else(|| invalid("media exceeds declared size"))?;
-            let wanted = usize::try_from(remaining.min(chunk.len() as u64 - 1) + 1).unwrap();
-            let count = decoder
-                .read(&mut chunk[..wanted])
+            let chunk = digest
+                .fill(|buffer| {
+                    let wanted = remaining.min(buffer.len() as u64 - 1) as usize + 1;
+                    decoder.read(&mut buffer[..wanted])
+                })
                 .map_err(|e| invalid(e.to_string()))?;
-            if count == 0 {
+            if chunk.is_empty() {
                 break;
             }
-            if count as u64 > remaining {
+            if chunk.len() as u64 > remaining {
                 return Err(invalid("media exceeds declared size"));
             }
             bytes
-                .try_reserve(count)
+                .try_reserve(chunk.len())
                 .map_err(|e| invalid(e.to_string()))?;
-            bytes.extend_from_slice(&chunk[..count]);
+            bytes.extend_from_slice(chunk);
         }
         if bytes.len() as u64 != self.size {
             return Err(invalid("media size mismatch"));
         }
-        if <[u8; 32]>::from(Sha256::digest(&bytes)) != self.digest {
+        if digest.finalize() != self.digest {
             return Err(invalid("media SHA-256 mismatch"));
         }
         Ok(ImageCheckpoint {
@@ -481,3 +487,6 @@ impl<'a> Reader<'a> {
         })
     }
 }
+
+#[cfg(test)]
+mod media_tests;

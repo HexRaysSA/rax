@@ -43,6 +43,8 @@ dev = [
     "rax-contracts",
     "rax-devices",
     "rax-devices-core",
+    "rax-digest",
+    "rax-elf",
     "rax-host",
     "rax-isa-arm",
     "rax-memory",
@@ -56,6 +58,10 @@ required = ["rax", "rax-model-arm", "rax-model-riscv", "rax-state", "rax-user-co
 # Shared services
 
 [rax-core]
+
+[rax-digest]
+
+[rax-elf]
 
 [rax-host]
 
@@ -71,10 +77,10 @@ required = ["rax-core", "rax-memory"]
 required = ["rax-core"]
 
 [rax-config]
-required = ["rax-core", "rax-devices-core"]
+required = ["rax-core", "rax-devices-core", "rax-digest"]
 
 [rax-checkpoint]
-required = ["rax-core", "rax-devices-arm", "rax-memory", "rax-model-hexagon"]
+required = ["rax-core", "rax-devices-arm", "rax-digest", "rax-memory", "rax-model-hexagon"]
 
 [rax-contracts]
 required = [
@@ -111,6 +117,7 @@ required = [
     "rax-devices-core",
     "rax-devices-hexagon",
     "rax-devices-pc",
+    "rax-digest",
     "rax-memory",
 ]
 
@@ -187,6 +194,7 @@ required = [
     "rax-state",
 ]
 optional = ["rax-checkpoint", "rax-contracts"]
+dev = ["rax-elf"]
 
 [rax-isa-ebpf]
 required = ["rax-memory", "rax-model-ebpf", "rax-state"]
@@ -235,6 +243,7 @@ optional = [
     "rax-checkpoint",
     "rax-config",
     "rax-devices",
+    "rax-digest",
     "rax-isa-arm",
     "rax-isa-ebpf",
     "rax-isa-riscv",
@@ -278,6 +287,8 @@ required = [
     "rax-contracts",
     "rax-core",
     "rax-devices",
+    "rax-digest",
+    "rax-elf",
     "rax-host",
     "rax-memory",
     "rax-model-arm",
@@ -303,7 +314,7 @@ dev = [
 # Process personalities
 
 [rax-user-core]
-required = ["rax-core", "rax-memory"]
+required = ["rax-core", "rax-elf", "rax-memory"]
 
 [rax-user-cpu]
 required = ["rax-core", "rax-memory", "rax-observability", "rax-user-core"]
@@ -349,6 +360,7 @@ dev = ["rax-isa-arm", "rax-user-core"]
 required = [
     "rax-contracts",
     "rax-core",
+    "rax-digest",
     "rax-isa-x86_64",
     "rax-memory",
     "rax-model-arm",

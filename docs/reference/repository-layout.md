@@ -27,7 +27,8 @@ The repository is organized by responsibility, but it also contains generated in
 | `crates/oracle/` | Stateless instruction analysis over the guest models and SMIR |
 | `crates/platform/` | Device tree writer, PC ACPI and MP tables |
 | `crates/user/` | Shared process services, CPU adapters and separate Darwin, Linux and Windows personalities |
-| `crates/host/`, `crates/observability/` | Host console, terminal, tracing and profiling |
+| `crates/digest/`, `crates/elf/` | SHA-256 and ELF decoding, without dependencies |
+| `crates/host/`, `crates/observability/` | Host console, terminal, Ctrl+C handling, tracing and profiling |
 | `crates/memory/` | PC and AArch64 virt address maps, process address translation interface, atomic RAM, code page tracking, reservations and Windows backing allocation |
 | `docs/` | architecture, development, hardware, research, specifications, and this breakout documentation |
 | `examples/` | runnable examples and benchmarks; not automatically conformance tests |
@@ -93,7 +94,9 @@ The canonical source responsibility map is maintained in [`src/README.md`](../..
 | `crates/user/windows/src/` | Windows process loading, DLL services, registry, scheduling and exception handling |
 | `crates/vm/src/debug/` | interactive debugger protocols |
 | `crates/observability/src/` | trace and profiling implementation |
-| `crates/host/src/` | Console input, terminal settings and signal handlers |
+| `crates/digest/src/` | SHA-256 with x86 SHA, AVX2, AArch64 and portable compression functions, and a second thread for large messages |
+| `crates/elf/src/` | ELF headers, program headers, sections, symbols and damage reports |
+| `crates/host/src/` | Console input, terminal settings, the Ctrl+C callback and signal handlers |
 | `crates/vm/src/host/` | Board commands and the local control socket |
 | `src/{backend,devices,host,isa,observability,smir,user,vm}/` | Compatibility exports |
 | `crates/vm/src/config/` | public configuration imports, file schema, defaults, detection, validation, and precedence |

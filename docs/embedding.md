@@ -563,8 +563,8 @@ file APIs, wildcard enumeration of host directories, and host trace output.
 Unprovided dependencies fail instead of falling back to a host path. `spawn`
 rejects this profile; use `spawn_image`. A deterministic seed of zero is selected
 and can be replaced explicitly. Ordinary host-backed configurations retain their
-CLI behavior and obtain host entropy through `getrandom` on Windows, macOS, and
-Linux. Guest disk requests in the embedded profile return access denied; a
+CLI behavior and obtain host entropy from the operating system: `getrandom` on
+Linux, `getentropy` on macOS and `ProcessPrng` on Windows. Guest disk requests in the embedded profile return access denied; a
 mutable virtual disk filesystem is not implemented by this profile.
 
 `config.console` is a `Console::Captured(CapturedConsole)` in this profile.

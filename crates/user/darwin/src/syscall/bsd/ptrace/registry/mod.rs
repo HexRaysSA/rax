@@ -186,7 +186,7 @@ impl Root {
             Err(e) => return Err(e),
         }
         let mut instance = [0; 16];
-        getrandom::fill(&mut instance).map_err(|e| io::Error::other(e.to_string()))?;
+        rax_user_core::entropy::fill(&mut instance)?;
         if instance == [0; 16] {
             return Err(io::Error::other("zero registry instance"));
         }

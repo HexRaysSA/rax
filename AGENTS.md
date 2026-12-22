@@ -243,6 +243,8 @@ and callers before changing an interface.
 | `crates/config/src/` | Machine selectors, saved configuration and storage image identities |
 | `crates/contracts/src/` | `Vm` and `VCpu` traits, board commands, vCPU exits, backend checkpoint exclusion and records, power requests and retirement accounting |
 | `crates/core/src/` | Shared errors, wire codec, synchronization, scheduling, host time and guest clocks |
+| `crates/digest/src/` | SHA-256 for checkpoints, storage images and guest file identities, with x86 SHA, AVX2, AArch64 and portable compression functions, and hashing on a second thread beside compression, decoding or reading |
+| `crates/elf/src/` | ELF headers, program headers, sections and symbols without an admission policy |
 | `crates/state/src/` | CPU snapshots, emulator state, register files by guest family, Arm system registers and pointer authentication state |
 | `crates/memory/src/` | Process address translation interface, guest RAM allocation, KVM memory slots and capacity, PC and AArch64 virt layouts, atomic RAM, code pages, reservations, Windows backing allocation, MMIO and RISC-V memory operations |
 | `src/cli/` | CLI parsing |
@@ -271,7 +273,7 @@ and callers before changing an interface.
 | `crates/devices/arm/src/` | Arm GICv3 distributor, redistributor, CPU interface, checkpoints, PL011 and Samsung S3C64xx devices |
 | `crates/devices/pc/src/` | Local APIC, I/O APIC and HPET |
 | `crates/devices/hexagon/src/` | Hexagon Comet timer, interrupt controller, timers and MMIO constants |
-| `crates/host/src/` | Console input, raw terminal mode and signal cleanup |
+| `crates/host/src/` | Console input, raw terminal mode, Ctrl+C callbacks and signal cleanup |
 | `crates/isa/x86_64/model/src/` | Shared flags, APIC identity, read-only page walks, system and far transfer rules, SIMD estimates, packed strings and crypto operations |
 | `crates/isa/x86_64/src/decode/` | Prefix decoding, instruction context, LOCK validation and instruction metadata |
 | `crates/isa/x86_64/src/simd/` | Packed register operations, host feature detection and scalar fallbacks |
@@ -1030,10 +1032,9 @@ Because `autotests = false`:
 ### 10.5 Dependency and workflow pins
 
 - `Cargo.lock` is committed.
-- `Cargo.toml` exact-pins `vm-memory` and applies a commit-pinned
-  `linux-loader` patch. The adjacent manifest comments describe a
-  platform/version-resolution constraint; read and revalidate it before any
-  related dependency edit.
+- `Cargo.toml` exact-pins `vm-memory` and patches it with the copy in
+  `vendor/vm-memory`. The adjacent manifest comments explain the pin; read and
+  revalidate them before any related dependency edit.
 - Do not run broad `cargo update` as part of an unrelated task. For an
   authorized dependency change, inspect the resolved graph, feature unification,
   duplicate versions, target-specific dependencies, and cross-build effect.

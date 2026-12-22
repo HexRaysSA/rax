@@ -104,7 +104,7 @@ def main():
         'crates/checkpoint/src/resources/wire/mod.rs',
         'crates/checkpoint/src/stream.rs',
         'crates/vm/src/snapshot/bundle.rs',
-        'crates/vm/src/snapshot/pci.rs',
+        'crates/vm/src/snapshot/pci/mod.rs',
         'crates/vm/src/snapshot/codec.rs',
         'crates/vm/src/snapshot/config_v1.rs',
         'crates/vm/src/snapshot/legacy.rs',

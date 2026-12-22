@@ -18,9 +18,7 @@ kvm = ["dep:kvm-ioctls"]
 
 [dependencies]
 clap = { workspace = true, optional = true }
-linux-loader.workspace = true
 serde.workspace = true
-thiserror.workspace = true
 uklad.workspace = true
 vm-memory.workspace = true
 

@@ -221,7 +221,7 @@ def main():
         'crates/devices/core/src/pci/mod.rs',
         'crates/devices/core/src/pci/checkpoint.rs',
         'crates/devices/core/src/checkpoint_wire.rs',
-        'crates/devices/core/src/block_image.rs',
+        'crates/devices/core/src/block_image/mod.rs',
         'crates/config/src/checkpoint.rs',
         'crates/config/src/kinds.rs',
         'crates/config/src/storage.rs',

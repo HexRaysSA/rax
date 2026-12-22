@@ -100,6 +100,10 @@ jobs:
       # The parser is outside the workspace, so no other Cargo selection builds it.
       - name: Test the standalone ASL parser
         run: cargo test --locked --manifest-path tools/generators/arm/asl-parser/asl-parser-rs/Cargo.toml
+      - name: Check the profiling feature
+        run: |
+          cargo test --locked -p rax-observability --features profiling --lib
+          cargo check --locked -p rax --bin rax --no-default-features --features guest-x86_64,profiling
       - name: rustfmt --check
         run: cargo fmt --all --check
       - name: clippy (all targets, default features)

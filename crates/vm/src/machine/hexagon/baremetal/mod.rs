@@ -1,10 +1,10 @@
 use std::fs::File;
 use std::io::Read;
 
-use goblin::elf::Elf;
 use vm_memory::{Address, Bytes, GuestAddress, GuestMemory, GuestMemoryMmap};
 
 use crate::config::{Endianness, VmConfig};
+use crate::machine::common::elf;
 use crate::machine::{BootInfo, HexagonBootInfo, Machine};
 use crate::vcpu::{CpuState, HexagonRegisters};
 use rax_core::error::{Error, Result};
@@ -36,14 +36,13 @@ impl HexagonBaremetalMachine {
     }
 
     fn load_elf(mem: &GuestMemoryMmap, config: &VmConfig, buf: &[u8]) -> Result<HexagonBootInfo> {
-        let elf =
-            Elf::parse(buf).map_err(|e| Error::KernelLoad(format!("ELF parse error: {e}")))?;
+        let elf = elf::parse(buf)?;
 
-        if elf.is_64 {
+        if elf.is_64() {
             return Err(Error::KernelLoad("Hexagon ELF must be 32-bit".to_string()));
         }
 
-        let elf_little = elf.little_endian;
+        let elf_little = elf.little_endian();
         let config_little = config.hexagon_endian == Endianness::Little;
         if elf_little != config_little {
             return Err(Error::KernelLoad(format!(
@@ -55,10 +54,7 @@ impl HexagonBaremetalMachine {
 
         let mut min_addr = u64::MAX;
         let mut max_addr = 0u64;
-        for ph in &elf.program_headers {
-            if ph.p_type != goblin::elf::program_header::PT_LOAD {
-                continue;
-            }
+        for ph in elf.load_segments() {
             let file_start = ph.p_offset as usize;
             let file_end = file_start
                 .checked_add(ph.p_filesz as usize)
@@ -81,7 +77,7 @@ impl HexagonBaremetalMachine {
         let entry = config
             .hexagon_entry
             .map(|addr| addr.raw())
-            .unwrap_or(elf.entry);
+            .unwrap_or(elf.entry());
 
         Ok(HexagonBootInfo {
             entry_point: entry,
@@ -145,3 +141,6 @@ impl Machine for HexagonBaremetalMachine {
 
 // Compatibility name retained for the previous architecture terminology.
 pub use HexagonBaremetalMachine as HexagonArch;
+
+#[cfg(test)]
+mod tests;

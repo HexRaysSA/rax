@@ -54,7 +54,7 @@ def main():
         raise ValueError('Use empty or owned evidence directory')
     marker.write_text('version=1\n')
     sources = [
-        'crates/devices/core/src/block_image.rs',
+        'crates/devices/core/src/block_image/mod.rs',
         'tools/vm/storage/image_guest.rs',
         'tools/vm/storage/image_oracle.py',
     ]

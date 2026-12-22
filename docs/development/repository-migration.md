@@ -143,7 +143,7 @@ the search directories that `library_dependency_flags` in
 |---|---|
 | `interconnect/bus/` | `bus/` |
 | `interconnect/pci/` | `pci/` |
-| `interconnect/virtio/block_image.rs` | `block_image.rs` |
+| `interconnect/virtio/block_image.rs` | `block_image/mod.rs` |
 | `support/checkpoint_wire.rs` | `checkpoint_wire.rs` |
 
 The previous public paths remain available through re-exports. Run
@@ -510,11 +510,11 @@ re-export their previous default boards. Existing board imports remain valid.
 
 | Former path | Current path |
 |---|---|
-| `arm_virt.rs`, `atags.rs` | `arm/virt.rs`, `common/atags.rs` |
+| `arm_virt.rs`, `atags.rs` | `arm/virt/mod.rs`, `common/atags.rs` |
 | `arm926_boot.rs`, `arm926_platform.rs` | `arm/arm926/{boot,platform}.rs`. The ARM926 vCPU from `versatilepb/` and the platform traits moved again, to `crates/backend/emulator/src/arm/boards/arm926/`. Image loading, `Handoff` and reset state stay with the machine. |
 | `gt_b2710.rs` and panel and GPIO modules | `arm/gt_b2710/`. The panel, GPIO and interrupt models moved again, to `crates/devices/src/soc/qsc6270/`. |
 | `integratorcp/`, `versatilepb/`, `s3c64xx/`, `s5l8900/` | Same board names under `arm/`. S3C64xx and S5L8900 execution moved again, to `crates/backend/emulator/src/arm/boards/`, and each board's `runtime` path re-exports it. |
-| `hexagon_baremetal.rs`, `hexagon_comet.rs` | `hexagon/{baremetal,comet}.rs` |
+| `hexagon_baremetal.rs`, `hexagon_comet.rs` | `hexagon/baremetal/mod.rs`, `hexagon/comet.rs` |
 | `gsc/`, `riscv_virt.rs` and `riscv_virt/` | `riscv/gsc/` and `riscv/virt/`. GSC execution moved again, to `crates/backend/emulator/src/riscv/boards/gsc/`, and `rax::machine::gsc::runtime` re-exports it. |
 | `pc/` | `x86_64/pc/` |
 
@@ -996,7 +996,7 @@ when lowering an AArch64 instruction slice.
 | `user/mm/` address spaces, frame arenas, page tables and shared mappings | `crates/user/core/src/mm/`. Tests that run a CPU on them are in `crates/user/cpu/src/tests/address_space.rs`. |
 | `user/test_fork.rs`, `user/supplied_fs/test_backing.rs` | `crates/user/core/src/test_support/{fork,backing}.rs` |
 | `user/supplied_fs.rs`, `user/supplied_fs/` | `crates/user/core/src/supplied_fs/` with filesystem errors in `error.rs` and quota tests in `workspace/tests.rs`. The root module preserves existing imports. |
-| `user/image/{elf,macho,pe}/` | `crates/user/core/src/image/{elf,macho,pe}/` |
+| `user/image/{elf,macho,pe}/` | `crates/user/core/src/image/{elf,macho,pe}/`. ELF types and field decoding are in `crates/elf/src/`, which the machine loaders share. The Linux admission rules stay in `image/elf/`, and existing imports remain available. |
 | `user/readiness.rs`, `user/readiness/darwin_poll.rs` | `crates/user/core/src/readiness/` with Unix, Windows and unsupported-host modules |
 | `user/clock.rs`, `user/clock/darwin.rs` | `crates/user/core/src/clock/{mod,darwin}.rs` |
 | `user/{console,entropy,sched,trace}.rs` | Same filenames in `crates/user/core/src/` |

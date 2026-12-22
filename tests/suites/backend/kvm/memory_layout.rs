@@ -1,5 +1,4 @@
 //! Native RAM registration and PC firmware/layout regressions.
-use linux_loader::loader::bootparam::{boot_e820_entry, boot_params};
 use rax::backend::{
     Backend,
     kvm::{KvmBackend, KvmVm},
@@ -12,6 +11,14 @@ use std::io::Write;
 use std::path::PathBuf;
 use std::sync::atomic::{AtomicU64, Ordering};
 use vm_memory::{Bytes, GuestAddress};
+
+// Literal Linux x86 boot protocol layout, independent of RAX's definitions.
+const ZERO_PAGE: u64 = 0x7000;
+const E820_ENTRIES: u64 = ZERO_PAGE + 0x1e8;
+const RAMDISK_IMAGE: u64 = ZERO_PAGE + 0x218;
+const RAMDISK_SIZE: u64 = ZERO_PAGE + 0x21c;
+const E820_TABLE: u64 = ZERO_PAGE + 0x2d0;
+const E820_ENTRY_BYTES: u64 = 20;
 
 fn assert_access(name: &str, address: u64, store: bool, ram: bool) {
     let backend = KvmBackend::new().unwrap();
@@ -251,16 +258,8 @@ fn config(bytes: u64, kernel: &Input, initrd: &Input) -> VmConfig {
 
 fn assert_initrd(vm: &Vmm) {
     let memory = vm.guest_mem().memory();
-    let address: u32 = memory
-        .read_obj(GuestAddress(
-            0x7000 + std::mem::offset_of!(boot_params, hdr.ramdisk_image) as u64,
-        ))
-        .unwrap();
-    let size: u32 = memory
-        .read_obj(GuestAddress(
-            0x7000 + std::mem::offset_of!(boot_params, hdr.ramdisk_size) as u64,
-        ))
-        .unwrap();
+    let address: u32 = memory.read_obj(GuestAddress(RAMDISK_IMAGE)).unwrap();
+    let size: u32 = memory.read_obj(GuestAddress(RAMDISK_SIZE)).unwrap();
     assert_eq!(size, 64);
     assert!(u64::from(address) + u64::from(size) <= 0xc000_0000 - 0x4000);
     let mut data = [0; 64];
@@ -282,17 +281,11 @@ fn cold_elf_e820_and_initrd_match_the_registered_pc_ram_intervals() {
         let vm = Vmm::new(config(bytes, &kernel, &initrd)).unwrap();
         assert_initrd(&vm);
         let memory = vm.guest_mem().memory();
-        let count: u8 = memory
-            .read_obj(GuestAddress(
-                0x7000 + std::mem::offset_of!(boot_params, e820_entries) as u64,
-            ))
-            .unwrap();
+        let count: u8 = memory.read_obj(GuestAddress(E820_ENTRIES)).unwrap();
         assert!(count >= 4);
         let mut rows = Vec::new();
         for index in 0..u64::from(count) {
-            let at = 0x7000
-                + std::mem::offset_of!(boot_params, e820_table) as u64
-                + index * std::mem::size_of::<boot_e820_entry>() as u64;
+            let at = E820_TABLE + index * E820_ENTRY_BYTES;
             let address: u64 = memory.read_obj(GuestAddress(at)).unwrap();
             let size: u64 = memory.read_obj(GuestAddress(at + 8)).unwrap();
             let kind: u32 = memory.read_obj(GuestAddress(at + 16)).unwrap();

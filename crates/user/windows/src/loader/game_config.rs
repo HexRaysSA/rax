@@ -1,6 +1,6 @@
 //! GDK 250405 GameConfig imports in the offline analysis profile.
 
-use sha2::{Digest, Sha256};
+use rax_digest::Sha256;
 
 use super::{ExportDirectory, GuestImage, ModuleKind, PeImage, Proc, SymRef, WinArch};
 use crate::{
@@ -49,7 +49,7 @@ pub(super) fn uses_legacy_helper(
     matches!(exports.by_name(&image, CURRENT_CONFIG, None), Ok(Some(_)))
         && matches!(exports.by_name(&image, PARSE_STRING, None), Ok(None))
         && matches!(exports.by_name(&image, READ_FILE, None), Ok(None))
-        && <[u8; 32]>::from(Sha256::digest(pe.bytes())) == RUNTIME_SHA256
+        && Sha256::digest(pe.bytes()) == RUNTIME_SHA256
 }
 
 pub(super) fn import(symbol: &SymRef) -> Option<&'static Api> {

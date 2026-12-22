@@ -60,6 +60,6 @@ requirement; Cargo rejects registry archive creation for that manifest.
 Native SDK builds use the workspace dependency directly.
 
 Cargo removes workspace dependency patches when normalizing source packages.
-In particular, the engine's `linux-loader` patch is absent from its registry
+In particular, the engine's `vm-memory` patch is absent from its registry
 archive. Validate platform support using the unpacked package as well as the
 workspace build.

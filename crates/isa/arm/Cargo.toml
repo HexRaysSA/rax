@@ -34,5 +34,5 @@ tracing.workspace = true
 vm-memory = { workspace = true, optional = true }
 
 [dev-dependencies]
-goblin.workspace = true
+rax-elf.workspace = true
 serde_json.workspace = true

@@ -6,11 +6,7 @@
 /// El-Torito (BIOS CD) boot support for legacy/real-mode boot (e.g. TempleOS).
 #[cfg(feature = "guest-x86_64")]
 pub mod bios_boot;
-// On non-x86 hosts, use our local bootparam module
-#[cfg(all(
-    feature = "guest-x86_64",
-    not(any(target_arch = "x86", target_arch = "x86_64"))
-))]
+#[cfg(feature = "guest-x86_64")]
 mod bootparam;
 mod devices;
 #[cfg(feature = "guest-x86_64")]

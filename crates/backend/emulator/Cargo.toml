@@ -23,12 +23,12 @@ guest-arm = [
     "dep:rax-checkpoint",
     "dep:rax-config",
     "dep:rax-devices",
+    "dep:rax-digest",
     "dep:rax-isa-arm",
     "dep:tracing",
     "dep:rax-memory",
     "dep:rax-model-arm",
     "dep:serde",
-    "dep:sha2",
     "rax-smir?/guest-arm",
 ]
 guest-ebpf = ["dep:rax-isa-ebpf"]
@@ -53,6 +53,7 @@ rax-config = { workspace = true, optional = true }
 rax-contracts.workspace = true
 rax-core.workspace = true
 rax-devices = { workspace = true, optional = true }
+rax-digest = { workspace = true, optional = true }
 rax-isa-arm = { workspace = true, optional = true, features = ["vcpu"] }
 rax-isa-ebpf = { workspace = true, optional = true }
 rax-isa-riscv = { workspace = true, optional = true }
@@ -62,7 +63,6 @@ rax-smir = { workspace = true, optional = true }
 rax-state.workspace = true
 serde = { workspace = true, optional = true }
 serde_json = { workspace = true, optional = true }
-sha2 = { workspace = true, optional = true }
 tracing = { workspace = true, optional = true }
 vm-memory.workspace = true
 

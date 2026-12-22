@@ -42,6 +42,7 @@
 //! `VolatileSlice`, `VolatileRef`, or `VolatileArrayRef`.
 
 use std::convert::From;
+use std::fmt;
 use std::fs::File;
 use std::io;
 use std::iter::FusedIterator;
@@ -60,32 +61,60 @@ use crate::GuestMemoryRegion;
 
 /// Errors associated with handling guest memory accesses.
 #[allow(missing_docs)]
-#[derive(Debug, thiserror::Error)]
+#[derive(Debug)]
 pub enum Error {
     /// Failure in finding a guest address in any memory regions mapped by this guest.
-    #[error("Guest memory error: invalid guest address {}",.0.raw_value())]
     InvalidGuestAddress(GuestAddress),
     /// Couldn't read/write from the given source.
-    #[error("Guest memory error: {0}")]
     IOError(io::Error),
     /// Incomplete read or write.
-    #[error("Guest memory error: only used {completed} bytes in {expected} long buffer")]
     PartialBuffer { expected: usize, completed: usize },
     /// Requested backend address is out of range.
-    #[error("Guest memory error: invalid backend address")]
     InvalidBackendAddress,
     /// Host virtual address not available.
-    #[error("Guest memory error: host virtual address not available")]
     HostAddressNotAvailable,
     /// The length returned by the callback passed to `try_access` is outside the address range.
-    #[error(
-        "The length returned by the callback passed to `try_access` is outside the address range."
-    )]
     CallbackOutOfRange,
     /// The address to be read by `try_access` is outside the address range.
-    #[error("The address to be read by `try_access` is outside the address range")]
     GuestAddressOverflow,
 }
+
+impl fmt::Display for Error {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            Self::InvalidGuestAddress(address) => write!(
+                f,
+                "Guest memory error: invalid guest address {}",
+                address.raw_value()
+            ),
+            Self::IOError(error) => write!(f, "Guest memory error: {error}"),
+            Self::PartialBuffer {
+                expected,
+                completed,
+            } => write!(
+                f,
+                "Guest memory error: only used {completed} bytes in {expected} long buffer"
+            ),
+            Self::InvalidBackendAddress => {
+                write!(f, "Guest memory error: invalid backend address")
+            }
+            Self::HostAddressNotAvailable => {
+                write!(f, "Guest memory error: host virtual address not available")
+            }
+            Self::CallbackOutOfRange => write!(
+                f,
+                "The length returned by the callback passed to `try_access` is outside the address range."
+            ),
+            Self::GuestAddressOverflow => write!(
+                f,
+                "The address to be read by `try_access` is outside the address range"
+            ),
+        }
+    }
+}
+
+// The text of `IOError` is part of the message. It is not also a `source`.
+impl std::error::Error for Error {}
 
 impl From<volatile_memory::Error> for Error {
     fn from(e: volatile_memory::Error) -> Self {
@@ -732,6 +761,7 @@ mod tests {
     use crate::bytes::ByteValued;
     #[cfg(feature = "backend-mmap")]
     use crate::GuestAddress;
+    use std::error::Error as _;
     #[cfg(feature = "backend-mmap")]
     use std::time::{Duration, Instant};
 
@@ -747,6 +777,47 @@ mod tests {
             image.push(i);
         }
         image
+    }
+
+    #[test]
+    fn test_error_messages() {
+        let cases = [
+            (
+                Error::InvalidGuestAddress(GuestAddress(0x1000)),
+                "Guest memory error: invalid guest address 4096",
+            ),
+            (
+                Error::IOError(io::Error::other("disk failure")),
+                "Guest memory error: disk failure",
+            ),
+            (
+                Error::PartialBuffer {
+                    expected: 16,
+                    completed: 4,
+                },
+                "Guest memory error: only used 4 bytes in 16 long buffer",
+            ),
+            (
+                Error::InvalidBackendAddress,
+                "Guest memory error: invalid backend address",
+            ),
+            (
+                Error::HostAddressNotAvailable,
+                "Guest memory error: host virtual address not available",
+            ),
+            (
+                Error::CallbackOutOfRange,
+                "The length returned by the callback passed to `try_access` is outside the address range.",
+            ),
+            (
+                Error::GuestAddressOverflow,
+                "The address to be read by `try_access` is outside the address range",
+            ),
+        ];
+        for (error, message) in cases {
+            assert_eq!(error.to_string(), message);
+            assert!(error.source().is_none(), "{message}");
+        }
     }
 
     #[test]

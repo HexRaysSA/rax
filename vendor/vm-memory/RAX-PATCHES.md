@@ -3,7 +3,20 @@
 Upstream: rust-vmm/vm-memory, commit
 `75f3b2c96dc75920ae7e9171ee0eef4b0adb2d21`, crates.io version `0.17.1`.
 `UPSTREAM.json` records SHA-256 digests of the original distributed files.
-The upstream manifests, licenses, tests, and Unix implementation are retained.
+The upstream licenses, tests, and Unix mapping implementation are retained.
+`Cargo.toml.orig` is the unmodified upstream manifest. `Cargo.toml` differs from
+the distributed file only by the removed `thiserror` dependency described below.
+
+The seven error enums implement `Display`, `std::error::Error` and `From` by
+hand instead of deriving them with `thiserror`, which is no longer a
+dependency. They are in `src/region.rs`, `src/guest_memory.rs`,
+`src/volatile_memory.rs` and `src/mmap/{mod,unix,wasm,xen}.rs`. The messages,
+sources and conversions are the ones the derive generated: only
+`FromRangesError` has `From` implementations and reports a `source`. Variants
+that hold an `io::Error` or a Xen `FamError` print its text and report no
+source. A test next to each enum checks every variant. When updating to a newer
+upstream release, compare its `#[error]` and `#[from]` attributes with these
+implementations.
 
 The Windows `MmapRegion::from_raw_with_owner` constructor retains an external
 allocation owner. Its destructor delegates release to that owner instead of
