@@ -1,0 +1,44 @@
+//! VEX register replay tests.
+
+use super::*;
+
+mod alignr;
+mod chunk_extract;
+mod cross_lane_128;
+mod fma3;
+mod fma4;
+mod fp16_narrow;
+mod fp16_widen;
+mod fp32_fp64_convert;
+mod fp_dot_product;
+mod fp_flag_compare;
+mod fp_logic;
+mod fp_round;
+mod gfni;
+mod ifma52;
+mod immediate_blend;
+mod immediate_permute;
+mod integer_dot;
+mod integer_dot_ext;
+mod lane_shuffle;
+mod mov_mask_stack_destination;
+mod ne_convert;
+mod packed_extend;
+mod packed_move;
+mod packed_string;
+mod ptest;
+mod register_broadcast;
+mod scalar_extract;
+mod scalar_fp_convert;
+mod scalar_fp_to_int;
+mod scalar_insert;
+mod scalar_int_to_fp;
+mod scalar_l1_canonical;
+mod scalar_vmovq;
+mod unaligned_packed_fp_move;
+mod variable_blend;
+mod variable_permute;
+mod vpclmulqdq;
+mod vpermil2;
+mod widening_dword_multiply;
+mod zero;

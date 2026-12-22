@@ -1,0 +1,43 @@
+//! EVEX register replay tests.
+
+use super::*;
+
+mod bw_immediate;
+mod bw_shuffle_madd;
+mod chunk_extract;
+mod chunk_insert;
+mod chunk_shuffle;
+mod fma3_register;
+mod fp16_flag_compare;
+mod fp16_narrow;
+mod fp16_packed_arithmetic;
+mod fp16_scalar;
+mod fp16_widen;
+mod fp32_fp64_convert;
+mod fp32_fp64_flag_compare;
+mod fp_class;
+mod fp_compare;
+mod fp_sqrt;
+mod gfni;
+mod gpr_broadcast;
+mod high_low_move;
+mod int32_to_fp64_ignored_er;
+mod lane_shuffle;
+mod mask_blend;
+mod mask_broadcast;
+mod mask_to_vector;
+mod packed_compare;
+mod packed_extend;
+mod packed_move;
+mod packed_rotate;
+mod permute;
+mod scalar_fp_convert;
+mod scalar_fp_to_int;
+mod scalar_int_to_fp;
+mod scalar_integer_move;
+mod scalar_lane_transfer;
+mod scalar_move;
+mod vector_align;
+mod vector_to_mask;
+mod vp2intersect;
+mod vpclmulqdq;

@@ -660,8 +660,14 @@ The x86-64 host lowerer moved from `src/smir/lower/x86_64/` to
 `crates/smir/x86_64/src/lower/`. The host admission checks from
 `src/smir/lower/runtime/trampolines/` now live in
 `crates/smir/x86_64/src/admission/`. The `jit_gate_tests/` suite moved with
-them to `admission/tests/`. Its subprocess filters now start with
-`admission::tests::`. The CPU dispatch diagnostic from
+them to `admission/tests/`. The checks are grouped by encoding in `evex/`,
+`vex/` and `legacy/`, with `scalar/`, `vector/`, `clobber/` and `replay/`
+beside them. `evex_alignr_memory_source.rs` is now `evex/alignr.rs`, and
+the `vector_replay_features*` files are in `replay/`. The tests use the
+same groups plus `gate/`, `flags/`, `memory/` and `system/`, and split
+`evex/` and `vex/` into `memory/` and `replay/`. A subprocess filter such as
+`admission::tests::vex_fma3_replay::` is now
+`admission::tests::vex::replay::fma3::`. The CPU dispatch diagnostic from
 `src/isa/x86_64/cpu/jit/mod.rs` now lives beside the checks it describes
 in `crates/smir/x86_64/src/admission/diagnostics.rs`. Run
 `cargo test -p rax-smir-x86_64 --features smir-jit -- --test-threads=1`
@@ -723,7 +729,7 @@ filenames list the guest first and host second. The same directory owns
 `x86_64_to_aarch64.rs` and its `nzcv.rs` flag conversions. The `x86_64/`
 subtree contains flag liveness and scalar admission rules previously in
 `trampolines/{jit,misc,xchg}.rs`. Stack sequences live in
-`crates/smir/x86_64/src/admission/stack.rs` alongside x86-64 host checks.
+`crates/smir/x86_64/src/admission/scalar/stack.rs` alongside x86-64 host checks.
 
 The AArch64 entry trampolines moved from `src/smir/lower/runtime/mod.rs`
 to `crates/smir/src/runtime/aarch64.rs`. The interpreter crate owns the

@@ -1,0 +1,34 @@
+//! Feature accumulation for writemasked EVEX packed-move memory replays.
+
+use std::collections::HashMap;
+
+use rax_smir::ir::SmirBlock;
+use rax_smir::ir::types::VReg;
+
+use super::X86NativeReplayFeatureRequirements;
+
+pub(crate) fn accumulate_evex_packed_move_memory_requirements(
+    block: &SmirBlock,
+    index: usize,
+    function: &rax_smir::ir::SmirFunction,
+    virtual_definitions: &HashMap<VReg, usize>,
+    virtual_uses: &HashMap<VReg, usize>,
+    requirements: &mut X86NativeReplayFeatureRequirements,
+    all_spans_support_avx_ymm16: &mut bool,
+) -> Option<usize> {
+    let sequence = super::x86_jit_evex_packed_move_memory_sequence(
+        block,
+        index,
+        true,
+        &function.x86_instruction_bytes,
+        virtual_definitions,
+        virtual_uses,
+    )?;
+    requirements.any = true;
+    requirements.needs_avx = true;
+    requirements.needs_avx512vl |= sequence.encoding.needs_avx512vl;
+    requirements.needs_avx512bw |= sequence.encoding.needs_avx512bw;
+    requirements.has_k16_opmask_span |= sequence.encoding.width.lanes(sequence.encoding.elem) <= 16;
+    *all_spans_support_avx_ymm16 = false;
+    Some(sequence.consumed)
+}

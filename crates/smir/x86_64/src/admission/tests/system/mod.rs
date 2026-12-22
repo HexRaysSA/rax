@@ -1,0 +1,42 @@
+//! System, privilege, x87 control and far transfer tests.
+
+use super::*;
+
+mod ac;
+mod cli;
+mod clts;
+mod cpuid;
+mod descriptor_table;
+mod far_call;
+mod far_jump;
+mod far_return;
+mod fast_system_transfer;
+mod fsgsbase;
+mod invlpg;
+mod invpcid;
+mod io;
+mod lmsw;
+mod monitor_mwait;
+mod msr;
+mod mxcsr_store;
+mod pkru;
+mod pmc;
+mod read_control;
+mod read_debug;
+mod require_apx;
+mod reserved_nop;
+mod selector;
+mod selector_query;
+mod selector_verify;
+mod serialize;
+mod shift_group6;
+mod smsw;
+mod sti;
+mod swapgs;
+mod timing;
+mod trap;
+mod waitpkg;
+mod write_control;
+mod write_debug;
+mod x87_control;
+mod x87_transcendental;

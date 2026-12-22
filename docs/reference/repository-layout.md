@@ -75,7 +75,7 @@ The canonical source responsibility map is maintained in [`src/README.md`](../..
 | `crates/smir/interpreter/src/interpret/` | SMIR interpreter and arithmetic helpers |
 | `src/smir/` | Compatibility imports and integration tests |
 | `crates/smir/x86_64/src/lower/` | x86-64 host instruction selection and emission |
-| `crates/smir/x86_64/src/admission/` | x86-64 native block validation |
+| `crates/smir/x86_64/src/admission/` | x86-64 native block validation, grouped by encoding and purpose |
 | `crates/smir/x86_64/src/lower/jit/` | x86-64 exits, memory helpers, fast TLB and native lowering by operation |
 | `src/smir/lower/aarch64/` | Compatibility exports and CPU-backed tests |
 | `crates/smir/src/lower/aarch64/` | AArch64 host encoding, integer, floating-point, SIMD and memory operations, instruction fusion |

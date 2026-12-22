@@ -41,7 +41,7 @@ files = [["crates/smir/src/ir/ops/kind.rs", 4391, 152507]]
 owner = "rax-smir-x86_64"
 reason = "Moved unchanged with the x86-64 lowerer. Split by operation class when next modified."
 files = [
-    ["crates/smir/x86_64/src/admission/vector.rs", 6924, 238773],
+    ["crates/smir/x86_64/src/admission/vector/native_ops.rs", 6924, 238773],
     ["crates/smir/x86_64/src/lower/control.rs", 2539, 107119],
     ["crates/smir/x86_64/src/lower/memory.rs", 2440, 90718],
     ["crates/smir/x86_64/src/lower/ops/comparisons.rs", 2406, 103474],
@@ -54,10 +54,10 @@ files = [
 owner = "rax-smir-x86_64"
 reason = "Lowering and admission tests moved unchanged with their implementation."
 files = [
-    ["crates/smir/x86_64/src/admission/tests/evex.rs", 3141, 111856],
+    ["crates/smir/x86_64/src/admission/tests/evex/register.rs", 3141, 111856],
+    ["crates/smir/x86_64/src/admission/tests/gate/integer.rs", 3623, 110157],
     ["crates/smir/x86_64/src/admission/tests/gate/memory.rs", 2834, 77960],
-    ["crates/smir/x86_64/src/admission/tests/gate/misc.rs", 3623, 110105],
-    ["crates/smir/x86_64/src/admission/tests/vector.rs", 3721, 108879],
+    ["crates/smir/x86_64/src/admission/tests/vector/state.rs", 3721, 108879],
     ["crates/smir/x86_64/src/lower/tests/misc.rs", 5245, 155690],
     ["crates/smir/x86_64/src/lower/tests/simd.rs", 4523, 144750],
     ["crates/smir/x86_64/src/lower/tests/state/part2.rs", 2338, 78425],
@@ -103,14 +103,6 @@ reason = "Hexagon transfer tests reuse the lowering test helpers."
 files = [["crates/smir/src/lower/cross/hexagon/tests/transfers.rs", 3]]
 
 [[path_overrides]]
-owner = "rax-smir-x86_64"
-reason = "Admission rules keep their previous module paths beside the lowerer."
-files = [
-    ["crates/smir/x86_64/src/admission/clobber.rs", 5],
-    ["crates/smir/x86_64/src/admission/vector_replay_features.rs", 9],
-]
-
-[[path_overrides]]
 owner = "rax"
 reason = "Root integration tests reuse fixtures from another test module."
 files = [
@@ -140,7 +132,6 @@ files = [
 owner = "rax-smir-x86_64"
 reason = "Names predate the migration. Rename by behavior when next modified."
 files = [
-    "crates/smir/x86_64/src/admission/tests/gate/misc.rs",
     "crates/smir/x86_64/src/lower/avx10/tests_part1.rs",
     "crates/smir/x86_64/src/lower/avx10/tests_part2.rs",
     "crates/smir/x86_64/src/lower/avx10/tests_part3.rs",

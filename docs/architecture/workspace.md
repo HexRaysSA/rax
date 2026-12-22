@@ -302,6 +302,9 @@ The root also enables `rax-smir-interpreter/jit` for the
 pointer authentication, floating-point and SIMD operations.
 [`rax-smir-x86_64`](../../crates/smir/x86_64/) owns host lowering and
 [admission](../../crates/smir/x86_64/src/admission/) for x86-64.
+Admission checks are grouped by encoding (`evex/`, `vex/`, `legacy/`) and by
+purpose (`scalar/`, `vector/`, `clobber/`, `replay/`). Their tests use the
+same groups.
 Admission decodes the original guest instructions, so the crate's `smir-jit`
 feature enables the x86-64 lifter. Only the x86-64 CPU selects that feature.
 It uses the interpreter for AVX10, 3DNow! and random instruction helpers.
