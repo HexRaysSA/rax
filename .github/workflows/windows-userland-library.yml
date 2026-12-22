@@ -111,9 +111,14 @@ jobs:
           $receipt | ConvertTo-Json | Set-Content -LiteralPath $receiptPath -Encoding utf8
           if (!$receipt.ntdll_unchanged) { throw 'Native ntdll changed during validation' }
           exit $libraryExit
+      # Engine defaults include every guest, but neither KVM nor the JIT.
       - name: Test remaining engine libraries
-        run: cargo test --locked --no-default-features --workspace --exclude rax --exclude rax-capi --exclude rax-user-windows --lib
-      - name: Test the public facade and VM integration
+        run: cargo test --locked --workspace --exclude rax --exclude rax-capi --exclude rax-user-windows --exclude rax-vm --lib
+      # SMP guests in these tests wait for secondary CPUs with fixed delay loops.
+      # More parallel tests would starve those CPUs on a four-core runner.
+      - name: Test the VM library
+        run: cargo test --locked -p rax-vm --lib -- --test-threads=2
+      - name: Test the public facade
         run: cargo test --locked --no-default-features --features all-guests,all-personalities,x86_64-suite -p rax --lib -- --test-threads=2
       - name: Preserve the complete native log and source identity
         if: always()

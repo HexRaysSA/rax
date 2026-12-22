@@ -939,6 +939,26 @@ fn macos_library_partitions_share_filters_and_keep_integrations_unfiltered() {
 }
 
 #[test]
+fn windows_engine_libraries_keep_every_guest_and_limit_smp_tests() {
+    let dir = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join(".github/workflows");
+    let workflow = read_workflow(dir.join("windows-userland-library.yml")).unwrap();
+
+    let engines = workflow
+        .lines()
+        .find(|line| line.contains("--workspace"))
+        .expect("the engine library step selects the workspace");
+    assert!(
+        !engines.contains("--no-default-features"),
+        "engine crates select their guests through default features: {engines}"
+    );
+    assert!(engines.contains("--exclude rax-vm "), "{engines}");
+    assert!(
+        workflow.contains("cargo test --locked -p rax-vm --lib -- --test-threads=2"),
+        "SMP guests need the thread limit"
+    );
+}
+
+#[test]
 fn asan_partitions_only_the_library_and_preserves_core_integrations() {
     let dir = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join(".github/workflows");
     let workflow = read_workflow(dir.join("sanitizers.yml")).unwrap();
