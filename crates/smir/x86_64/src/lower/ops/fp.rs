@@ -1198,7 +1198,11 @@ impl X86_64Lowerer {
                 src1,
                 src2,
                 precision,
+                signaling,
             } => {
+                // COMISS/COMISD also raise Invalid for a quiet NaN; UCOMISS and
+                // UCOMISD do not.
+                let compare_opcode = if *signaling { 0x2F } else { 0x2E };
                 if *precision == FpPrecision::F16 {
                     let src1_reg = Self::require_legacy_xmm("FCmp", self.get_reg(*src1)?)?;
                     let src2_reg = Self::require_legacy_xmm("FCmp", self.get_reg(*src2)?)?;
@@ -1227,7 +1231,7 @@ impl X86_64Lowerer {
                     self.emit_f16_to_f32_xmm(t2, src2_reg);
                     {
                         let mut e = X86Emitter::new(&mut self.code);
-                        e.emit_sse_mov_rr(None, 0x2E, t1, t2); // ucomiss t1, t2 (sets flags!)
+                        e.emit_sse_mov_rr(None, compare_opcode, t1, t2); // sets the flags
                         e.emit_sse_mov_rm_disp(
                             Some(0xF3),
                             0x6F,
@@ -1253,7 +1257,7 @@ impl X86_64Lowerer {
                 let src2_reg = Self::require_legacy_xmm("FCmp", self.get_reg(*src2)?)?;
                 let prefix = if is_f64 { Some(0x66) } else { None };
                 let mut e = X86Emitter::new(&mut self.code);
-                e.emit_sse_mov_rr(prefix, 0x2E, src1_reg, src2_reg);
+                e.emit_sse_mov_rr(prefix, compare_opcode, src1_reg, src2_reg);
                 Ok(())
             }
 

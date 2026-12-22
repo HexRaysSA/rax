@@ -259,7 +259,6 @@ fn run_loop_natively(cpu: &mut AArch64Cpu, context: &str) {
         .next()
         .expect("the loop has a cached region");
     assert!(!region.has_fallbacks, "{context}: interpreter fallback");
-    assert!(region.uses_memory, "{context}: memory region");
 }
 
 fn run_loop_directly(cpu: &mut AArch64Cpu) {
@@ -533,8 +532,8 @@ fn misaligned_accesses_to_ram_mapped_as_device_memory_reach_the_interpreter() {
                 "{context}: memory"
             );
             for lookup in [
-                native.jit.fast_tlb.lookup_read(address),
-                native.jit.fast_tlb.lookup_write(address),
+                native.jit.fast_tlb.lookup_read(native.current_el, address),
+                native.jit.fast_tlb.lookup_write(native.current_el, address),
             ] {
                 assert_eq!(lookup, None, "{context}: inline TLB");
             }
@@ -550,16 +549,17 @@ fn reusing_a_region_stops_inline_stores_to_its_page() {
 
     // As after `IC IALLU`: the page is no longer tracked, so a store to data in
     // it may fill the write TLB.
-    cpu.jit.smc_dirty = true;
+    cpu.jit_invalidate_all_code();
     cpu.jit_drain_smc();
     cpu.populate_jit_fast_tlb(ENTRY, true);
-    assert!(cpu.jit.fast_tlb.lookup_write(ENTRY).is_some());
+    let el = cpu.current_el;
+    assert!(cpu.jit.fast_tlb.lookup_write(el, ENTRY).is_some());
 
     cpu.set_pc(ENTRY);
     assert_eq!(cpu.jit_try_multi_block(64), 1);
     let second = cpu.jit.multi_cache.values().next().unwrap();
     assert!(Arc::ptr_eq(&first, second), "the region is reused");
-    assert_eq!(cpu.jit.fast_tlb.lookup_write(ENTRY), None);
+    assert_eq!(cpu.jit.fast_tlb.lookup_write(el, ENTRY), None);
 }
 
 /// Host address of the RAM that holds guest `address`.

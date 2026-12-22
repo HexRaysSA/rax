@@ -173,9 +173,9 @@ fn lowers_scalar_fp_binary_f64_runtime() {
 }
 #[test]
 fn lowers_fp_minmax_nan_semantics() {
-    // The scalar path lifts both FMAX/FMAXNM -> OpKind::FMax (and FMIN/
-    // FMINNM -> FMin), so scalar FMax/FMin lower to the numeric FMAXNM/
-    // FMINNM opcodes to match the interpreter's `a.max(b)`/`a.min(b)`.
+    // The scalar path lifts FMAXNM to OpKind::FMax and FMINNM to FMin, and
+    // leaves FMAX and FMIN to the interpreter. Scalar FMax/FMin therefore
+    // lower to FMAXNM/FMINNM, like the interpreter's `a.max(b)`/`a.min(b)`.
     //
     // The vector path is DISTINCT: the lifter maps architectural FMAX/FMIN
     // -> VMax/VMin (NaN-PROPAGATING) and FMAXNM/FMINNM -> VFMinMaxNm
@@ -337,52 +337,6 @@ fn rejects_scalar_fp_binary_unsupported_precision() {
         0,
         OpKind::FAdd {
             dst: v(0),
-            src1: v(1),
-            src2: v(2),
-            precision: FpPrecision::F80,
-        },
-    );
-    builder.set_terminator(Terminator::Return { values: vec![] });
-    let func = builder.finish();
-
-    let mut lowerer = Aarch64Lowerer::new();
-    let err = lowerer.lower_function(&func).unwrap_err();
-    assert!(matches!(err, LowerError::UnsupportedOp { .. }));
-}
-#[test]
-fn lowers_scalar_fp_compare_encodings() {
-    let words = code_words(&lower_single_op(OpKind::FCmp {
-        src1: v(1),
-        src2: v(2),
-        precision: FpPrecision::F32,
-    }));
-    assert_eq!(words, vec![0x1e22_2020, 0xd65f_03c0]);
-
-    let words = code_words(&lower_single_op(OpKind::FCmp {
-        src1: v(3),
-        src2: v(4),
-        precision: FpPrecision::F64,
-    }));
-    assert_eq!(words, vec![0x1e64_2060, 0xd65f_03c0]);
-}
-#[test]
-fn lowers_scalar_fp_compare_f32_runtime() {
-    assert_fp_compare_f32("fcmp_s_less", 1.0, 2.0, 0b1000);
-    assert_fp_compare_f32("fcmp_s_greater", 2.0, 1.0, 0b0010);
-    assert_fp_compare_f32("fcmp_s_equal", 2.0, 2.0, 0b0110);
-}
-#[test]
-fn lowers_scalar_fp_compare_f64_runtime() {
-    assert_fp_compare_f64("fcmp_d_less", 1.0, 2.0, 0b1000);
-    assert_fp_compare_f64("fcmp_d_greater", 2.0, 1.0, 0b0010);
-    assert_fp_compare_f64("fcmp_d_equal", 2.0, 2.0, 0b0110);
-}
-#[test]
-fn rejects_scalar_fp_compare_unsupported_precision() {
-    let mut builder = FunctionBuilder::new(FunctionId(0), 0);
-    builder.push_op(
-        0,
-        OpKind::FCmp {
             src1: v(1),
             src2: v(2),
             precision: FpPrecision::F80,

@@ -554,13 +554,14 @@ impl AArch64Cpu {
         let sf = (insn >> 31) & 1;
         let opc = (insn >> 29) & 0x3;
         let n = (insn >> 22) & 1;
+        let o0 = (insn >> 21) & 1;
         let rm = ((insn >> 16) & 0x1F) as u8;
         let imms = ((insn >> 10) & 0x3F) as u32;
         let rn = ((insn >> 5) & 0x1F) as u8;
         let rd = (insn & 0x1F) as u8;
 
         let datasize = if sf != 0 { 64u32 } else { 32 };
-        if opc != 0 || (sf == 0 && (n != 0 || imms >= 32)) || (sf != 0 && n == 0) {
+        if opc != 0 || o0 != 0 || (sf == 0 && (n != 0 || imms >= 32)) || (sf != 0 && n == 0) {
             return Err(ArmError::UndefinedInstruction(insn));
         }
         let lsb = imms;

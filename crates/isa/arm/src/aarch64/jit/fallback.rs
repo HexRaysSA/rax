@@ -31,9 +31,6 @@ impl AArch64Cpu {
         let mut page = eff_start & !0xfff;
         let last_page = eff_last & !0xfff;
         loop {
-            if is_write && self.jit.code_pages.contains(&page) {
-                return false;
-            }
             let Some(pa) = self.jit_translate_normal_page(page, is_write) else {
                 return false;
             };
@@ -113,6 +110,7 @@ pub(crate) unsafe extern "C" fn rax_a64_exec_fallback_insn(
     let pre_a32 = cpu.aarch32.is_some();
     cpu.jit_publish_with_fp(gr, true);
     cpu.pc = guest_pc;
+    cpu.jit_count(|stats| stats.fallback_instructions += 1);
 
     // Suspend multi_block_active during direct interpreter step (preventing any
     // recursive JIT invocation) and execute strictly one instruction. Advance
@@ -160,7 +158,7 @@ pub(crate) unsafe extern "C" fn rax_a64_exec_fallback_insn(
             // leave the native region cleanly so the dispatcher re-validates.
             if cpu.current_el != pre_el
                 || cpu.aarch32.is_some() != pre_a32
-                || cpu.jit.smc_dirty
+                || cpu.jit.stale_code.is_pending()
                 || cpu.jit_mode_tag() != pre_mode
                 || cpu.il
                 || cpu.fp_traps_enabled()
@@ -330,6 +328,7 @@ pub(crate) unsafe extern "C" fn rax_a64_load_excl(
     }
     let eff_va = cpu.effective_data_address(addr, cpu.current_el);
     cpu.jit.fast_tlb.invalidate_write_page(eff_va);
+    cpu.jit_count(|stats| stats.exclusives += 1);
     let mut val = 0u64;
     for (i, &b) in bytes.iter().enumerate() {
         val |= u64::from(b) << (i * 8);
@@ -365,7 +364,7 @@ pub(crate) unsafe extern "C" fn rax_a64_store_excl(
     let raw = value.to_le_bytes();
     match cpu.memory.write_exclusive(pa, &raw[..sz]) {
         Ok(true) => {
-            cpu.jit_note_write(addr);
+            cpu.jit_note_write(pa, sz);
             A64LoadRet { value: 0, ok: 1 }
         }
         Ok(false) => A64LoadRet { value: 1, ok: 1 },

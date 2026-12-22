@@ -120,7 +120,7 @@ impl Aarch64Lowerer {
                 scale: 1 | 2 | 4 | 8,
                 ..
             } => base.is_none_or(ok_reg) && ok_reg(*index),
-            Address::Absolute(_) => true,
+            Address::Absolute(_) | Address::PcRel { base: Some(_), .. } => true,
             _ => false,
         }
     }
@@ -209,6 +209,14 @@ impl Aarch64Lowerer {
                 }
             }
             Address::Absolute(a) => self.emit_mov_imm(dst_phys, *a as i64, OpWidth::W64)?,
+            Address::PcRel {
+                offset,
+                base: Some(base),
+                ..
+            } => {
+                let target = base.wrapping_add_signed(*offset);
+                self.emit_mov_imm(dst_phys, target as i64, OpWidth::W64)?;
+            }
             other => {
                 return Err(LowerError::UnsupportedOp {
                     op: format!("AArch64 fast-TLB address {other:?}"),

@@ -2,16 +2,14 @@
 //! - Pooled `Box<Aarch64GuestRegs>` (all helper pointers initialized once)
 //! - Fast region chaining (up to 128 consecutive cached regions per burst
 //!   across `BL`/`BLR`/`BR`/`RET`/loops without re-marshalling)
-//! - Hotness sampling (backward edges & non-sequential forward targets) with
-//!   ineligible-head SMC-aware memoization
-//! - Cross-host (`x86_64` & `aarch64`), cross-OS (Linux/macOS/Windows) system
-//!   mode (`step_system_jit_burst`) and user mode (`run_user_jit_burst`) entry
-//!   points with exact instruction-budget and system-timer deadline clamping.
+//! - Cross-host (`x86_64` & `aarch64`), cross-OS (Linux/macOS/Windows) user-mode
+//!   entry (`run_user_jit_burst`) with an exact instruction budget. The
+//!   system-mode entry and the choice of region heads are in `entry`.
 
 use std::sync::atomic::Ordering;
 use std::sync::{Arc, OnceLock};
 
-use super::compile::{A64_JIT_INELIGIBLE_CAP, A64_JIT_MULTI_CACHE_CAP, MultiBlockRegion};
+use super::compile::MultiBlockRegion;
 use super::fallback::{
     rax_a64_clear_excl, rax_a64_exec_fallback_insn, rax_a64_load_excl, rax_a64_pair_load,
     rax_a64_pair_store, rax_a64_store_excl,
@@ -19,13 +17,13 @@ use super::fallback::{
 use super::memory::{
     rax_a64_atomic_rmw, rax_a64_cas, rax_a64_cas_pair, rax_a64_mem_load, rax_a64_mem_store,
 };
+use super::stats::JitActivity;
 use super::vector_memory::{
     rax_a64_vec_load, rax_a64_vec_pair_load, rax_a64_vec_pair_store, rax_a64_vec_store,
 };
 use super::verify::jit_verify_enabled;
 use super::*;
 use crate::aarch64::execute::math::{mask_fpcr, mask_fpsr};
-use crate::aarch64::system::SystemPreparation;
 use crate::aarch64::{NUM_GPRS, NUM_SIMD_REGS};
 use rax_smir::abi::aarch64::Aarch64GuestRegs;
 
@@ -33,8 +31,6 @@ use rax_smir::abi::aarch64::Aarch64GuestRegs;
 const A64_JIT_MAX_CHAIN_HOPS: u32 = 128;
 /// Maximum internal loop-backedge budget per region entry.
 const A64_JIT_MAX_LOOP_BUDGET: u64 = 4096;
-/// Promotion threshold for non-sequential forward jump/call targets.
-const A64_JIT_FORWARD_HOT_THRESHOLD: u32 = 16;
 
 impl MultiBlockRegion {
     fn enter(&self, registers: &mut Aarch64GuestRegs) {
@@ -61,24 +57,15 @@ pub struct JitBurstResult {
     pub retired: u64,
     /// Optional non-`Continue` exit or error produced by an inline fallback block.
     pub fallback_exit: Option<Result<CpuExit, ArmError>>,
+    /// Native code stopped before the instruction at the PC because it cannot
+    /// run it now: the access faults, or its address is not plain RAM.
+    pub gave_up: bool,
 }
 
 /// Process-global kill switch `RAX_NO_JIT` (cached once).
 pub(crate) fn a64_jit_globally_enabled() -> bool {
     static ENABLED: OnceLock<bool> = OnceLock::new();
     *ENABLED.get_or_init(|| std::env::var_os("RAX_NO_JIT").is_none())
-}
-
-fn a64_hot_threshold() -> u32 {
-    static THRESHOLD: OnceLock<u32> = OnceLock::new();
-    *THRESHOLD.get_or_init(|| {
-        std::env::var("RAX_A64_JIT_HOT_THRESHOLD")
-            .or_else(|_| std::env::var("RAX_A64_JIT_SLICE_HOT_THRESHOLD"))
-            .ok()
-            .and_then(|v| v.parse::<u32>().ok())
-            .filter(|&v| v != 0)
-            .unwrap_or(A64_JIT_HOT_THRESHOLD)
-    })
 }
 
 impl AArch64Cpu {
@@ -103,24 +90,8 @@ impl AArch64Cpu {
                 .as_ref()
                 .map(|c| c.ic_epoch_and_page())
                 .unwrap_or((ic_fast, u64::MAX));
-            let delta = ic.wrapping_sub(self.seen_ic_epoch);
-            self.seen_ic_epoch = ic;
-            // If exactly one targeted `IC IVAU` arrived for a page that holds
-            // no compiled regions on this PE, skip flushing our kernel JIT cache.
-            let skip_flush = delta == 1
-                && ic_page != u64::MAX
-                && !self.jit.code_pages.contains(&ic_page)
-                && !self
-                    .jit
-                    .code_pages
-                    .contains(&(self.effective_data_address(ic_page, self.current_el) & !0xFFF));
-            if !skip_flush {
-                self.jit.smc_dirty = true;
-                self.jit.multi_cache.clear();
-                self.jit.multi_hot.clear();
-                self.jit.ineligible.clear();
-                self.invalidate_jit_fast_tlb();
-            }
+            let seen = std::mem::replace(&mut self.seen_ic_epoch, ic);
+            self.jit_apply_remote_maintenance(seen, ic, ic_page);
         }
     }
 
@@ -155,14 +126,14 @@ impl AArch64Cpu {
     }
 
     /// Check whether `region`'s source pages still map to the same executable
-    /// physical frames. Uses an O(1) `mmu_gen` fast path when no translation
-    /// invalidation occurred since the last check. When `verify_bytes` is true
+    /// physical frames. Uses an O(1) fast path when no translation invalidation
+    /// occurred since the last check. When `verify_bytes` is true
     /// (user-mode slice re-entry), also compares `region.source_bytes` against
     /// live host RAM so out-of-band / shared-memory code writes without a local
     /// `code_epoch` bump are detected immediately.
     fn validate_multi_region_pages(&self, region: &MultiBlockRegion, verify_bytes: bool) -> bool {
-        let cur_gen = self.jit.mmu_gen;
-        if cur_gen != 0 && region.validated_mmu_gen.load(Ordering::Relaxed) == cur_gen {
+        let generation = self.jit.mapping_generation(region.entry_pc);
+        if region.validated_generation.load(Ordering::Relaxed) == generation {
             return true;
         }
         for &(va, pa) in &region.source_pages {
@@ -194,10 +165,18 @@ impl AArch64Cpu {
                 offset += chunk_len;
             }
         }
-        if cur_gen != 0 {
-            region.validated_mmu_gen.store(cur_gen, Ordering::Relaxed);
-        }
+        region
+            .validated_generation
+            .store(generation, Ordering::Relaxed);
         true
+    }
+
+    /// Whether `region` may run with the stack pointer `sp`. A misaligned SP
+    /// goes to the interpreter if the region accesses memory through it, so that
+    /// the access takes its SP alignment fault.
+    #[inline]
+    pub(super) fn jit_stack_allows(&self, region: &MultiBlockRegion, sp: u64) -> bool {
+        !region.uses_sp_memory || sp & 15 == 0 || !self.sp_alignment_enabled()
     }
 
     /// Look up a cached multi-block region for `(pc, current_mode)`.
@@ -218,83 +197,18 @@ impl AArch64Cpu {
         }
         if !region.fp_access.permitted(self.fp_access_controls())
             || !self.config.features.contains(region.fp_features)
-            || (region.uses_memory && self.sp_alignment_enabled())
+            || !self.jit_stack_allows(&region, self.current_sp())
         {
             return None;
         }
         if !self.validate_multi_region_pages(&region, verify_bytes) {
             self.jit.multi_cache.remove(&(pc, mode));
-            self.jit.translations.remove(&(pc, mode.policy_bits()));
+            if let Some(old) = self.jit.translations.remove(&(pc, mode.policy_bits())) {
+                self.jit.translation_bytes -= old.bytes;
+            }
             return None;
         }
         Some(region)
-    }
-
-    /// Sample a non-sequential branch or loop backedge and promote hot heads to
-    /// the multi-block native cache.
-    pub fn jit_sample_multi_target(&mut self, pc_before: u64) {
-        if !a64_jit_globally_enabled()
-            || self.execution.disabled
-            || self.aarch32.is_some()
-            || self.il
-            || self.fp_traps_enabled()
-            || self.instruction_debug_armed()
-        {
-            return;
-        }
-        let head = self.pc;
-        let threshold = if head <= pc_before {
-            a64_hot_threshold()
-        } else if head > pc_before.saturating_add(4) {
-            A64_JIT_FORWARD_HOT_THRESHOLD
-        } else {
-            return;
-        };
-        let mode = self.jit_mode_tag();
-        if self.jit.multi_cache.contains_key(&(head, mode)) {
-            return;
-        }
-        if let Some(&snap) = self.jit.ineligible.get(&(head, mode))
-            && self.jit_code_snapshot(head) == snap
-        {
-            return;
-        }
-        let count = {
-            if self.jit.multi_hot.len() >= A64_JIT_INELIGIBLE_CAP
-                && !self.jit.multi_hot.contains_key(&head)
-            {
-                self.jit.multi_hot.clear();
-            }
-            let c = self.jit.multi_hot.entry(head).or_insert(0);
-            *c = c.saturating_add(1);
-            *c
-        };
-        if count < threshold {
-            return;
-        }
-        self.jit.multi_hot.remove(&head);
-        self.jit_promote_head(head, mode);
-    }
-
-    /// Compile and cache (or memoize-ineligible) the multi-block region at `head`.
-    fn jit_promote_head(&mut self, head: u64, mode: JitModeTag) -> Option<Arc<MultiBlockRegion>> {
-        if let Some(region) = self.jit_compile_multi_block() {
-            if self.jit.multi_cache.len() >= A64_JIT_MULTI_CACHE_CAP {
-                self.jit.multi_cache.clear();
-            }
-            self.jit
-                .multi_cache
-                .insert((head, mode), Arc::clone(&region));
-            self.jit.ineligible.remove(&(head, mode));
-            Some(region)
-        } else {
-            if self.jit.ineligible.len() >= A64_JIT_INELIGIBLE_CAP {
-                self.jit.ineligible.clear();
-            }
-            let snap = self.jit_code_snapshot(head);
-            self.jit.ineligible.insert((head, mode), snap);
-            None
-        }
     }
 
     /// Directly try to compile & execute one multi-block region at `self.pc`
@@ -308,11 +222,11 @@ impl AArch64Cpu {
         let pc = self.pc;
         let region = self
             .jit_lookup_multi(pc, mode, false)
-            .or_else(|| self.jit_promote_head(pc, mode));
+            .or_else(|| self.jit_promote_head(mode));
         let Some(region) = region else {
             return 0;
         };
-        if budget < region.max_slice_insns {
+        if budget < region.max_slice_insns || !self.jit_stack_allows(&region, self.current_sp()) {
             return 0;
         }
         self.jit_run_fast_chain(region, budget, false).retired
@@ -343,26 +257,16 @@ impl AArch64Cpu {
         self.jit.multi_block_active = true;
         self.jit.multi_block_user_mode = user_mode;
         self.jit.fallback_exit = None;
-        if allow_fast_tlb && self.jit_fast_tlb_allowed() {
-            gr.read_tlb_ptr = self.jit.fast_tlb.read_ptr();
-            // In SMP clusters, route stores through `rax_a64_mem_store` so
-            // every write clears remote exclusive reservations and tracks SMC.
-            gr.write_tlb_ptr = if self.is_smp() {
-                0
-            } else {
-                self.jit.fast_tlb.write_ptr()
-            };
-        } else {
-            gr.read_tlb_ptr = 0;
-            gr.write_tlb_ptr = 0;
-        }
+        self.jit_arm_fast_tlb(&mut gr, allow_fast_tlb);
 
         region.enter(&mut gr);
+        self.jit_remove_branch_tag(&region, &mut gr);
 
         self.jit.multi_block_active = false;
         let fallback_exit = self.jit.fallback_exit.take();
         let mut retired = gr.retired_count;
-        if gr.exit_reason == Aarch64GuestRegs::EXIT_REASON_FAULT {
+        let gave_up = gr.exit_reason == Aarch64GuestRegs::EXIT_REASON_FAULT;
+        if gave_up {
             retired = retired.saturating_add(region.block_prefix_insns(gr.pc));
         }
 
@@ -370,6 +274,7 @@ impl AArch64Cpu {
         self.insn_count = self.insn_count.wrapping_add(retired);
         self.cycle_count = self.cycle_count.wrapping_add(retired);
         if retired > 0 {
+            self.btype = 0;
             self.jit.bounded_runs = self.jit.bounded_runs.wrapping_add(1);
         }
         self.jit.guest_regs_pool = Some(gr);
@@ -377,6 +282,7 @@ impl AArch64Cpu {
         JitBurstResult {
             retired,
             fallback_exit,
+            gave_up,
         }
     }
 
@@ -397,6 +303,16 @@ impl AArch64Cpu {
         }
     }
 
+    /// Remove an ignored top byte from the PC after `region`, as a branch to a
+    /// register does. Native code stores the register itself. Other exits stay
+    /// within reach of the region, whose address has no such byte.
+    #[inline]
+    fn jit_remove_branch_tag(&self, region: &MultiBlockRegion, gr: &mut Aarch64GuestRegs) {
+        if (gr.pc ^ region.entry_pc) >> 55 != 0 {
+            gr.pc = self.pauth_controls().branch_address(gr.pc);
+        }
+    }
+
     /// Fast region chaining executor: runs up to `A64_JIT_MAX_CHAIN_HOPS`
     /// consecutive cached multi-block regions in one marshalled burst without
     /// re-marshalling `Aarch64GuestRegs` between `BL`/`BLR`/`BR`/`RET`/branches.
@@ -410,6 +326,8 @@ impl AArch64Cpu {
             return self.jit_run_region_verified(&initial, user_mode);
         }
 
+        let burst_started = self.jit_timer();
+        let fallbacks_before = self.jit.stats.as_ref().map(|s| s.fallback_instructions);
         let mut gr = self
             .jit
             .guest_regs_pool
@@ -420,27 +338,13 @@ impl AArch64Cpu {
         gr.ctx = (self as *mut AArch64Cpu) as u64;
 
         let mode = self.jit_mode_tag();
-        let sp_align = self.sp_alignment_enabled();
         let fp_ctrls = self.fp_access_controls();
 
         self.jit.multi_block_active = true;
         self.jit.multi_block_user_mode = user_mode;
         self.jit.fallback_exit = None;
 
-        let tlb_ok = self.jit_fast_tlb_allowed();
-        if tlb_ok {
-            gr.read_tlb_ptr = self.jit.fast_tlb.read_ptr();
-            // In SMP clusters, route stores through `rax_a64_mem_store` so
-            // every write clears remote exclusive reservations and tracks SMC.
-            gr.write_tlb_ptr = if self.is_smp() {
-                0
-            } else {
-                self.jit.fast_tlb.write_ptr()
-            };
-        } else {
-            gr.read_tlb_ptr = 0;
-            gr.write_tlb_ptr = 0;
-        }
+        self.jit_arm_fast_tlb(&mut gr, true);
 
         let mut region = initial;
         let mut remaining = max_insns;
@@ -469,7 +373,10 @@ impl AArch64Cpu {
             gr.exit_flags = 0;
             gr.exit_reason = 0;
 
+            let entered = self.jit_timer();
             region.enter(&mut gr);
+            self.jit_charge(JitActivity::Native, entered);
+            self.jit_remove_branch_tag(&region, &mut gr);
 
             let mut retired = gr.retired_count;
             if gr.exit_reason == Aarch64GuestRegs::EXIT_REASON_FAULT {
@@ -483,7 +390,7 @@ impl AArch64Cpu {
 
             // Stop chaining on fault, fallback bail/exit, SMC, budget exhaustion,
             // zero forward progress, or hop limit.
-            if self.jit.smc_dirty
+            if self.jit.stale_code.is_pending()
                 || self.jit.fallback_exit.is_some()
                 || self.kick.is_pending()
                 || retired == 0
@@ -517,7 +424,7 @@ impl AArch64Cpu {
                 }
             }
             if remaining < next.max_slice_insns
-                || (next.uses_memory && sp_align)
+                || !self.jit_stack_allows(&next, gr.sp)
                 || !next.fp_access.permitted(fp_ctrls)
                 || !self.config.features.contains(next.fp_features)
                 || !self.validate_multi_region_pages(&next, user_mode)
@@ -529,125 +436,26 @@ impl AArch64Cpu {
 
         self.jit.multi_block_active = false;
         let fallback_exit = self.jit.fallback_exit.take();
+        let gave_up = gr.exit_reason == Aarch64GuestRegs::EXIT_REASON_FAULT;
         self.jit_publish_with_fp(&gr, fp_marshalled);
         if total_retired > 0 {
+            self.btype = 0;
             self.jit.bounded_runs = self.jit.bounded_runs.wrapping_add(1);
         }
         self.jit.guest_regs_pool = Some(gr);
+        self.jit_charge(JitActivity::Burst, burst_started);
+        self.jit_count(|stats| {
+            let fallbacks = stats.fallback_instructions - fallbacks_before.unwrap_or(0);
+            stats.native_instructions += total_retired.saturating_sub(fallbacks);
+            stats.bursts += 1;
+            stats.hops += u64::from(hops);
+        });
 
         JitBurstResult {
             retired: total_retired,
             fallback_exit,
+            gave_up,
         }
-    }
-
-    /// Maximum instructions before the next enabled local physical/virtual
-    /// timer deadline fires (for exact deterministic system timer clamping).
-    fn next_timer_budget_insns(&self) -> u64 {
-        if self.system_counter.is_some() {
-            return 4096;
-        }
-        let cntpct = self.sysregs.cntpct_el0;
-        let cntvoff = self.sysregs.cntvoff_el2;
-        let mut min_ticks = u64::MAX;
-        if (self.sysregs.cntp_ctl_el0 & 0x3) == 0x1 {
-            let delta = self.sysregs.cntp_cval_el0.saturating_sub(cntpct);
-            min_ticks = min_ticks.min(delta);
-        }
-        if (self.sysregs.cntv_ctl_el0 & 0x3) == 0x1 {
-            let phys = self.sysregs.cntv_cval_el0.wrapping_add(cntvoff);
-            let delta = phys.saturating_sub(cntpct);
-            min_ticks = min_ticks.min(delta);
-        }
-        if min_ticks == u64::MAX {
-            return 4096;
-        }
-        ((min_ticks.saturating_add(Self::TIMER_TICKS_PER_INSN - 1)) / Self::TIMER_TICKS_PER_INSN)
-            .max(1)
-    }
-
-    /// System-mode multi-instruction JIT burst entry called from `Aarch64Vcpu::run()`.
-    ///
-    /// Preserves exact IRQ, timer, WFI/WFE, HLT, and SMC semantics. Returns
-    /// `(step_result, attempts_retired)` where `attempts_retired >= 1`.
-    pub fn step_system_jit_burst(
-        &mut self,
-        budget: u64,
-        sampled_jump: bool,
-    ) -> (Result<CpuExit, ArmError>, u64) {
-        if budget == 0 {
-            return (Ok(CpuExit::Continue), 0);
-        }
-        self.sync_cluster_coherency();
-        let preparation = match self.prepare_system_instruction() {
-            Ok(p) => p,
-            Err(e) => return (Err(e), 1),
-        };
-        if !matches!(preparation, SystemPreparation::Ready) {
-            return (self.finish_system_preparation(preparation, false, false), 1);
-        }
-
-        if a64_jit_globally_enabled()
-            && !self.execution.disabled
-            && self.aarch32.is_none()
-            && !self.il
-            && !(self.btype != 0 && self.config.features.contains(ArmFeatures::BTI))
-            && !self.fp_traps_enabled()
-            && !self.instruction_debug_armed()
-            && budget > 1
-        {
-            let timer_cap = self.next_timer_budget_insns();
-            let burst_budget = budget.min(timer_cap);
-            let pc = self.pc;
-            let mode = self.jit_mode_tag();
-            let region = self.jit_lookup_multi(pc, mode, false).or_else(|| {
-                if sampled_jump {
-                    self.jit_sample_multi_target(pc);
-                    self.jit_lookup_multi(pc, mode, false)
-                } else {
-                    None
-                }
-            });
-            if let Some(region) = region
-                && burst_budget >= region.max_slice_insns
-            {
-                let res = self.jit_run_fast_chain(region, burst_budget, false);
-                if res.retired > 0 {
-                    // `prepare_system_instruction()` already ticked 1 instruction.
-                    if res.retired > 1
-                        && let Err(e) =
-                            self.tick_system((res.retired - 1) * Self::TIMER_TICKS_PER_INSN)
-                    {
-                        return (Err(e), res.retired);
-                    }
-                    let exit = match res.fallback_exit {
-                        Some(Ok(CpuExit::Undefined(insn))) => {
-                            self.deliver_fault(ArmError::UndefinedInstruction(insn))
-                        }
-                        Some(Ok(other)) => Ok(other),
-                        Some(Err(err)) => self.deliver_fault(err),
-                        None => Ok(CpuExit::Continue),
-                    };
-                    return (exit, res.retired);
-                }
-                if let Some(fb_res) = res.fallback_exit {
-                    let exit = match fb_res {
-                        Ok(other) => Ok(other),
-                        Err(err) => self.deliver_fault(err),
-                    };
-                    return (exit, 1);
-                }
-            }
-        }
-
-        // Fall back to 1 instruction (no double-tick since `prepare_system_instruction`
-        // already ran above).
-        let pc_before = self.pc;
-        let step = self.finish_system_preparation(SystemPreparation::Ready, false, false);
-        if matches!(step, Ok(CpuExit::Continue)) {
-            self.jit_sample_multi_target(pc_before);
-        }
-        (step, 1)
     }
 
     /// User-mode multi-instruction JIT burst entry called from `A64UserCpu::run_inner()`.
@@ -660,15 +468,7 @@ impl AArch64Cpu {
         budget: u64,
         sampled_jump: bool,
     ) -> Option<(u64, Option<Result<CpuExit, ArmError>>)> {
-        if budget <= 1
-            || !a64_jit_globally_enabled()
-            || self.execution.disabled
-            || self.aarch32.is_some()
-            || self.il
-            || (self.btype != 0 && self.config.features.contains(ArmFeatures::BTI))
-            || self.fp_traps_enabled()
-            || self.instruction_debug_armed()
-        {
+        if budget <= 1 || !a64_jit_globally_enabled() || !self.jit_state_allows_entry() {
             return None;
         }
         self.jit_drain_smc();

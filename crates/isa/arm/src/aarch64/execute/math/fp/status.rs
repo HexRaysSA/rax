@@ -61,13 +61,21 @@ pub(crate) fn fp_status_fma(esize: usize, addend: u64, op1: u64, op2: u64, resul
     }
 }
 
+/// Whether one factor is an infinity and the other a zero. FPMulAdd then returns
+/// the default NaN, even if the addend is a quiet NaN.
+pub(crate) fn fp_is_invalid_product(esize: usize, op1: u64, op2: u64) -> bool {
+    (fp_is_zero_bits(esize, op1) && fp_is_inf_bits(esize, op2))
+        || (fp_is_inf_bits(esize, op1) && fp_is_zero_bits(esize, op2))
+}
+
 pub(crate) fn fp_invalid_fma_default_nan(esize: usize, addend: u64, op1: u64, op2: u64) -> bool {
-    let invalid_product = (fp_is_zero_bits(esize, op1) && fp_is_inf_bits(esize, op2))
-        || (fp_is_inf_bits(esize, op1) && fp_is_zero_bits(esize, op2));
+    // A NaN factor propagates instead.
+    let infinite_product = (fp_is_inf_bits(esize, op1) && !fp_is_nan_bits(esize, op2))
+        || (fp_is_inf_bits(esize, op2) && !fp_is_nan_bits(esize, op1));
     let invalid_sum = fp_is_inf_bits(esize, addend)
-        && (fp_is_inf_bits(esize, op1) || fp_is_inf_bits(esize, op2))
+        && infinite_product
         && (fp_sign_bit(esize, addend) != (fp_sign_bit(esize, op1) ^ fp_sign_bit(esize, op2)));
-    invalid_product || invalid_sum
+    fp_is_invalid_product(esize, op1, op2) || invalid_sum
 }
 
 pub(crate) fn fp_status_mulx(esize: usize, a: u64, b: u64, result: u64) -> u32 {
@@ -713,20 +721,14 @@ pub(crate) fn fp_status_binop_f64(kind: FpKind, a: u64, b: u64, result: u64) -> 
         return FPSR_OFC | FPSR_IXC;
     }
 
-    if (fp64_is_tiny(result) || fp64_is_zero(result))
-        && !fp64_is_zero(a)
-        && !fp64_is_zero(b)
-        && matches!(kind, Div)
-    {
-        return FPSR_UFC | FPSR_IXC;
-    }
-
-    if matches!(kind, Div) && !fp64_div_exact(a, b) {
-        return FPSR_IXC;
-    }
-
-    if matches!(kind, Mul) {
-        if fp64_mul_exact_result(a, b, result) {
+    if matches!(kind, Mul | Div) {
+        // A quotient is exact if its product with the divisor is the dividend.
+        let exact = if matches!(kind, Mul) {
+            fp64_mul_exact_result(a, b, result)
+        } else {
+            fp64_mul_exact_result(result, b, a)
+        };
+        if exact {
             return 0;
         }
         let underflow = fp64_is_tiny(result) || fp64_is_zero(result);

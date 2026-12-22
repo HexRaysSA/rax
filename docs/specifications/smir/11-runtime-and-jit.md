@@ -90,8 +90,9 @@ bits 1 and 2 encode an AArch32 CPSR.T value and its validity, respectively.
 `(state, addr, first, second, size)`, where `size` is the 4, 8, or 16 bytes of
 one register. All four access the V slots in `state` and return 1, or return 0
 to refuse the access. A refused pair access has changed neither registers nor
-memory. `read_tlb_ptr` and `write_tlb_ptr` point to the 1024-entry inline TLB,
-and a null pointer sends every access of that kind to its helper.
+memory. `read_tlb_ptr` and `write_tlb_ptr` point to the 1024-entry inline TLB
+of the current exception level, and a null pointer sends every access of that
+kind to its helper.
 
 ### 4.1. AArch32GuestRegs
 

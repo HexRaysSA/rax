@@ -256,7 +256,8 @@ impl Aarch64Lowerer {
                 src1,
                 src2,
                 precision,
-            } => self.lower_fp_compare(*src1, *src2, *precision),
+                signaling,
+            } => self.lower_fp_compare(*src1, *src2, *precision, *signaling),
             OpKind::FConvert { dst, src, from, to } => {
                 self.lower_fp_convert(*dst, *src, *from, *to)
             }

@@ -63,20 +63,20 @@ impl AArch64Cpu {
         self.last_instruction_size
     }
 
+    /// Replace PSTATE from outside the CPU. This abandons a pending native
+    /// fault and all compiled code.
     pub fn set_pstate_bits(&mut self, value: u64) -> Result<(), ArmError> {
-        self.set_pstate_bits_from_native(value)?;
+        self.apply_pstate_bits(value)?;
         self.execution.native_fault = None;
         self.clear_jit_cache();
         Ok(())
     }
 
-    /// The native PAuth bridge changes PSTATE without changing compiled code
-    /// assumptions about keys/features/controls. Mode-tag lookup and checked
-    /// helper entry remain responsible for subsequent region admission.
-    pub(in crate::aarch64) fn set_pstate_bits_from_native(
-        &mut self,
-        value: u64,
-    ) -> Result<(), ArmError> {
+    /// Replace PSTATE as an instruction does. Exception returns and the native
+    /// PAuth bridge change it without changing what compiled code assumes about
+    /// keys, features and controls. The lookup by mode and the checks on entry
+    /// decide which regions may run afterwards.
+    pub(in crate::aarch64) fn apply_pstate_bits(&mut self, value: u64) -> Result<(), ArmError> {
         Self::validate_pstate_bits(value)?;
         if value & 16 != 0 {
             let state =

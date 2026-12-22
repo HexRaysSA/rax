@@ -1,5 +1,180 @@
 use super::*;
 
+fn add_or_subtract(
+    dst: VReg,
+    src1: VReg,
+    constant: i64,
+    subtract: bool,
+    flags: FlagUpdate,
+    width: OpWidth,
+) -> OpKind {
+    let src2 = SrcOperand::Imm(constant);
+    if subtract {
+        OpKind::Sub {
+            dst,
+            src1,
+            src2,
+            width,
+            flags,
+        }
+    } else {
+        OpKind::Add {
+            dst,
+            src1,
+            src2,
+            width,
+            flags,
+        }
+    }
+}
+
+/// `AddWithCarry` in `docs/architecture/arm/asl/arm_defs.asl` for ADD and SUB:
+/// the result and NZCV.
+fn add_with_carry(first: u64, second: u64, subtract: bool, width: OpWidth) -> (u64, u8) {
+    let mask = width_mask(width);
+    let sign_extend = |value: u64| match width {
+        OpWidth::W32 => i128::from(value as i32),
+        _ => i128::from(value as i64),
+    };
+    let operand = if subtract { !second } else { second };
+    let (first, second) = (first & mask, operand & mask);
+    let carry_in = u8::from(subtract);
+    let unsigned_sum = u128::from(first) + u128::from(second) + u128::from(carry_in);
+    let signed_sum = sign_extend(first) + sign_extend(second) + i128::from(carry_in);
+    let result = unsigned_sum as u64 & mask;
+    let nzcv = [
+        sign_extend(result) < 0,
+        result == 0,
+        u128::from(result) != unsigned_sum,
+        sign_extend(result) != signed_sum,
+    ];
+    let nzcv = nzcv
+        .into_iter()
+        .fold(0, |bits, flag| (bits << 1) | u8::from(flag));
+    (result, nzcv)
+}
+
+#[test]
+fn a_constant_without_an_immediate_encoding_is_built_in_a_register() {
+    const NONE: FlagUpdate = FlagUpdate::None;
+    const ALL: FlagUpdate = FlagUpdate::All;
+    let discarded = VReg::virt(0);
+    // Encodings from `llvm-mc -triple=aarch64`. The constant is built in the
+    // destination, or in a saved X16 when the destination is the base or XZR.
+    for (name, kind, host) in [
+        (
+            "movz x0, #0x1790; add x0, x1, x0",
+            add_or_subtract(x(0), x(1), 0x1790, false, NONE, OpWidth::W64),
+            vec![0xd282_f200, 0x8b00_0020],
+        ),
+        (
+            "movz x0, #0x1790; adds x0, x1, x0",
+            add_or_subtract(x(0), x(1), 0x1790, false, ALL, OpWidth::W64),
+            vec![0xd282_f200, 0xab00_0020],
+        ),
+        (
+            "movz w0, #0x1790; sub w0, w1, w0",
+            add_or_subtract(x(0), x(1), 0x1790, true, NONE, OpWidth::W32),
+            vec![0x5282_f200, 0x4b00_0020],
+        ),
+        (
+            "movn x0, #0x1001; add x0, x1, x0",
+            add_or_subtract(x(0), x(1), -0x1002, false, NONE, OpWidth::W64),
+            vec![0x9282_0020, 0x8b00_0020],
+        ),
+        (
+            "str x16, [sp, #-16]!; movz; movk; add x1, x1, x16; ldr x16, [sp], #16",
+            add_or_subtract(x(1), x(1), 0x1234_5678, false, NONE, OpWidth::W64),
+            vec![
+                0xf81f_0ff0,
+                0xd28a_cf10,
+                0xf2a2_4690,
+                0x8b10_0021,
+                0xf841_07f0,
+            ],
+        ),
+        (
+            "str x16, [sp, #-16]!; movz; movk; cmp x1, x16; ldr x16, [sp], #16",
+            add_or_subtract(discarded, x(1), 0x1234_5678, true, ALL, OpWidth::W64),
+            vec![
+                0xf81f_0ff0,
+                0xd28a_cf10,
+                0xf2a2_4690,
+                0xeb10_003f,
+                0xf841_07f0,
+            ],
+        ),
+    ] {
+        let expected = [host, vec![0xd65f_03c0]].concat();
+        assert_eq!(code_words(&lower_single_op(kind)), expected, "{name}");
+    }
+}
+
+#[test]
+fn additions_of_any_constant_match_the_specification_for_every_alias() {
+    const NZCV: u8 = 0b0110;
+    // Both sides of the 12-bit and the shifted 12-bit immediate, constants of
+    // one to four 16-bit parts, and the signed boundaries.
+    const CONSTANTS: [i64; 14] = [
+        0xfff,
+        0x1000,
+        0x1001,
+        0xff_f000,
+        0xff_f001,
+        0x100_0000,
+        0x1234_5678,
+        0x7fff_ffff,
+        0x8000_0001,
+        -0x1001,
+        -0xff_f001,
+        0x0123_4567_89ab_cdef,
+        i64::MIN,
+        i64::MAX,
+    ];
+    const BASES: [u64; 5] = [0, 1, i64::MAX as u64, 0x8000_0000_8000_0000, u64::MAX];
+    let discarded = VReg::virt(0);
+    for width in [OpWidth::W32, OpWidth::W64] {
+        for constant in CONSTANTS {
+            for (subtract, set_flags) in
+                [(false, false), (false, true), (true, false), (true, true)]
+            {
+                let flags = if set_flags {
+                    FlagUpdate::All
+                } else {
+                    FlagUpdate::None
+                };
+                for dst in [x(0), x(1), x(16), discarded] {
+                    if dst == discarded && !set_flags {
+                        continue;
+                    }
+                    let kind = add_or_subtract(dst, x(1), constant, subtract, flags, width);
+                    let case = format!("{kind:?}");
+                    let code = lower_single_op(kind);
+                    for base in BASES {
+                        let mut initial: [u64; 31] =
+                            std::array::from_fn(|index| 0xa5a5_0000_5a5a_0000 | index as u64);
+                        initial[1] = base;
+                        initial[30] = code.len() as u64;
+                        let registers: Vec<_> = (0u8..).zip(initial).collect();
+                        let (actual, nzcv, sp) = run_aarch64_code(&code, &registers, NZCV);
+
+                        let (result, new_nzcv) =
+                            add_with_carry(base, constant as u64, subtract, width);
+                        let mut expected = initial;
+                        if let VReg::Arch(ArchReg::Arm(ArmReg::X(index))) = dst {
+                            expected[usize::from(index)] = result;
+                        }
+                        let expected_nzcv = if set_flags { new_nzcv } else { NZCV };
+                        assert_eq!(actual, expected, "{case} from {base:#x}");
+                        assert_eq!(nzcv, expected_nzcv, "{case} from {base:#x}: NZCV");
+                        assert_eq!(sp, 0x8000, "{case} from {base:#x}: SP");
+                    }
+                }
+            }
+        }
+    }
+}
+
 // Regression for issue #9: the mem-offset fusion (Add + Load) must not collapse
 // `add x0, x1, x2; ldr x3, [x0]` to `ldr x3, [x1, x2]` when x0 is architectural —
 // the guest-visible ADD write to x0 must survive.

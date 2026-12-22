@@ -2180,7 +2180,7 @@ fn fuses_ldpsw_pair_sequence() {
         OpKind::Load {
             dst: x(0),
             addr: Address::Direct(x(1)),
-            width: MemWidth::B8,
+            width: MemWidth::B4,
             sign: SignExtend::Sign,
         },
     );
@@ -2190,10 +2190,10 @@ fn fuses_ldpsw_pair_sequence() {
             dst: x(2),
             addr: Address::BaseOffset {
                 base: x(1),
-                offset: 8,
+                offset: 4,
                 disp_size: DispSize::Auto,
             },
-            width: MemWidth::B8,
+            width: MemWidth::B4,
             sign: SignExtend::Sign,
         },
     );
@@ -2227,7 +2227,7 @@ fn fuses_ldpsw_pre_index_sequence() {
         OpKind::Load {
             dst: x(0),
             addr: Address::Direct(x(1)),
-            width: MemWidth::B8,
+            width: MemWidth::B4,
             sign: SignExtend::Sign,
         },
     );
@@ -2237,10 +2237,10 @@ fn fuses_ldpsw_pre_index_sequence() {
             dst: x(2),
             addr: Address::BaseOffset {
                 base: x(1),
-                offset: 8,
+                offset: 4,
                 disp_size: DispSize::Auto,
             },
-            width: MemWidth::B8,
+            width: MemWidth::B4,
             sign: SignExtend::Sign,
         },
     );
@@ -2264,7 +2264,7 @@ fn fuses_ldpsw_post_index_sequence() {
         OpKind::Load {
             dst: x(0),
             addr: Address::Direct(x(1)),
-            width: MemWidth::B8,
+            width: MemWidth::B4,
             sign: SignExtend::Sign,
         },
     );
@@ -2274,10 +2274,10 @@ fn fuses_ldpsw_post_index_sequence() {
             dst: x(2),
             addr: Address::BaseOffset {
                 base: x(1),
-                offset: 8,
+                offset: 4,
                 disp_size: DispSize::Auto,
             },
-            width: MemWidth::B8,
+            width: MemWidth::B4,
             sign: SignExtend::Sign,
         },
     );

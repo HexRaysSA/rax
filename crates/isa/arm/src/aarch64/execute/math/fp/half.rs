@@ -319,6 +319,9 @@ pub(crate) fn fp16_rsqrts_with_fpcr(a: u16, b: u16, fpcr: u32) -> u16 {
 }
 
 pub(crate) fn fp16_mla(acc: u16, a: u16, b: u16) -> u16 {
+    if !fp16_is_snan(acc) && fp_is_invalid_product(2, a.into(), b.into()) {
+        return 0x7e00;
+    }
     // ARM FPMulAdd processes NaNs in (addend, op1, op2) order.
     if let Some(n) = fp16_nan3(acc, a, b) {
         return n;
@@ -329,11 +332,7 @@ pub(crate) fn fp16_mla(acc: u16, a: u16, b: u16) -> u16 {
 pub(crate) fn fp16_mls(acc: u16, a: u16, b: u16) -> u16 {
     // FMLS = FPMulAdd(acc, FPNeg(a), b): the multiplicand is negated BEFORE NaN
     // processing, so a propagated NaN from `a` carries the flipped sign.
-    let na = a ^ 0x8000;
-    if let Some(n) = fp16_nan3(acc, na, b) {
-        return n;
-    }
-    fp16_round(fp16_to_f64(acc) + fp16_to_f64(na) * fp16_to_f64(b))
+    fp16_mla(acc, a ^ 0x8000, b)
 }
 
 /// FP16 comparisons returning an all-ones (true) / all-zeros (false) lane.

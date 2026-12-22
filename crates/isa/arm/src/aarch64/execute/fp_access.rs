@@ -30,22 +30,24 @@ impl AArch64Cpu {
 
     pub(in crate::aarch64) fn fp_access_controls(&self) -> FpAccessControls {
         let controls = self.pauth_controls();
-        let cptr = |op1| {
-            self.sysregs
-                .impl_defined
-                .get(&Aarch64SysRegEncoding::new(3, op1, 1, 1, 2).encode())
-                .copied()
-                .unwrap_or(0)
+        let el2_enabled = controls.el2_enabled();
+        let have_el3 = controls.implemented_els & 8 != 0;
+        // The trap registers of an absent exception level have no effect. Most
+        // CPUs have neither level, and every native dispatch comes here.
+        let cptr = |present: bool, op1| {
+            let encoding = Aarch64SysRegEncoding::new(3, op1, 1, 1, 2).encode();
+            let value = present.then(|| self.sysregs.impl_defined.get(&encoding));
+            value.flatten().copied().unwrap_or(0)
         };
         FpAccessControls {
             current_el: self.current_el,
-            el2_enabled: controls.el2_enabled(),
-            have_el3: controls.implemented_els & 8 != 0,
+            el2_enabled,
+            have_el3,
             vhe: controls.vhe,
             hcr: controls.hcr_el2,
             cpacr: self.sysregs.el1.cpacr,
-            cptr_el2: cptr(4),
-            cptr_el3: cptr(6),
+            cptr_el2: cptr(el2_enabled, 4),
+            cptr_el3: cptr(have_el3, 6),
         }
     }
 

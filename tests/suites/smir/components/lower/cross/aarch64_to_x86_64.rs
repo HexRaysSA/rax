@@ -1098,6 +1098,7 @@ mod exec_tests {
                 src1: v(1),
                 src2: v(2),
                 precision: FpPrecision::F64,
+                signaling: false,
             },
         );
         b.push_op(

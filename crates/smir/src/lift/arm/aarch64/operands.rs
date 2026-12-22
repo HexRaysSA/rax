@@ -122,6 +122,16 @@ impl Aarch64Lifter {
         }
     }
 
+    /// Address of a load (literal). The base is the instruction's own PC, which
+    /// differs from the PC at which its block was entered.
+    pub(super) fn literal_address(pc: u64, offset: i64) -> Address {
+        Address::PcRel {
+            offset,
+            disp_size: DispSize::Auto,
+            base: Some(pc),
+        }
+    }
+
     pub(super) fn push_lifted_op(ops: &mut Vec<SmirOp>, pc: u64, kind: OpKind) {
         ops.push(SmirOp::new(OpId(ops.len() as u16), pc, kind));
     }

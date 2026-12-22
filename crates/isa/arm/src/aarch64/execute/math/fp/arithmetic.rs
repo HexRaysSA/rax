@@ -135,6 +135,9 @@ pub(crate) fn fp_three_same_f32(kind: FpKind, a: u32, b: u32, d: u32) -> u32 {
     // propagates quieted; an invalid operation on non-NaN inputs yields the
     // default NaN 0x7FC00000 (native x86 arithmetic would give 0xFFC00000).
     match kind {
+        Mla | Mls if !is_snan32(d) && fp_is_invalid_product(4, a.into(), b.into()) => {
+            return 0x7FC0_0000;
+        }
         // FABD = FPAbs(FPSub(a,b)): a propagated NaN has its sign cleared.
         Abd => {
             if let Some(n) = fp32_nan2(a, b) {
@@ -582,6 +585,9 @@ pub(crate) fn fp_three_same_f64_with_fpcr(kind: FpKind, a: u64, b: u64, d: u64, 
 pub(crate) fn fp_three_same_f64(kind: FpKind, a: u64, b: u64, d: u64) -> u64 {
     use FpKind::*;
     match kind {
+        Mla | Mls if !is_snan64(d) && fp_is_invalid_product(8, a, b) => {
+            return 0x7FF8_0000_0000_0000;
+        }
         Abd => {
             if let Some(n) = fp64_nan2(a, b) {
                 return n & 0x7FFF_FFFF_FFFF_FFFF;

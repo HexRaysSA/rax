@@ -140,6 +140,62 @@ fn a_tlb_hit_uses_one_host_instruction_of_the_guest_width() {
 }
 
 #[test]
+fn a_literal_address_is_a_constant_in_the_probe_and_in_the_callback() {
+    const RD: u32 = 0x1f;
+    // Encodings from `llvm-mc -triple=aarch64` for 0x1234_5678 - 8.
+    const LOW_HALF: u32 = 0xd28a_ce00; // movz x0, #0x5670
+    const HIGH_HALF: u32 = 0xf2a2_4680; // movk x0, #0x1234, lsl #16
+    let addr = Address::PcRel {
+        offset: -8,
+        disp_size: DispSize::Auto,
+        base: Some(0x1234_5678),
+    };
+    let scalar = OpKind::Load {
+        dst: x(2),
+        addr: addr.clone(),
+        width: MemWidth::B8,
+        sign: SignExtend::Zero,
+    };
+    let vector = |width| OpKind::VLoad {
+        dst: v(2),
+        addr: addr.clone(),
+        width,
+    };
+    for (kind, access, name) in [
+        (scalar, 0xf940_0000, "ldr x"),
+        (vector(VecWidth::V64), 0xfd40_0002, "ldr d2"),
+        (vector(VecWidth::V128), 0x3dc0_0002, "ldr q2"),
+    ] {
+        let fast = lower(kind.clone(), true, true).unwrap();
+        let slow = lower(kind, false, true).unwrap();
+        // The inline form adds the probe and keeps the callback behind it.
+        for (words, addresses) in [(&fast, 2), (&slow, 1)] {
+            let built = words
+                .windows(2)
+                .filter(|pair| {
+                    pair[0] & !RD == LOW_HALF
+                        && pair[1] & !RD == HIGH_HALF
+                        && pair[0] & RD == pair[1] & RD
+                })
+                .count();
+            assert_eq!(built, addresses, "{name}: address constants");
+        }
+        // Other loads use X28 or SP as their base, or an offset.
+        let inline = |words: &[u32]| {
+            words
+                .iter()
+                .filter(|&&word| {
+                    let base = (word >> 5) & 0x1f;
+                    word & !(RN | RD) == access & !RD && !matches!(base, 28 | 31)
+                })
+                .count()
+        };
+        assert_eq!(inline(&slow), 0, "{name}: callback only");
+        assert_eq!(inline(&fast), 1, "{name}: inline access");
+    }
+}
+
+#[test]
 fn a_general_purpose_pair_hit_uses_scratch_registers_only() {
     const REGISTERS: u32 = RN | 0x1f | (0x1f << 10);
     for (kind, instruction, name) in [

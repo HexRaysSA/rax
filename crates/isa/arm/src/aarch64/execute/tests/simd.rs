@@ -451,6 +451,127 @@ fn simd_float_narrow_sets_fpsr_status() {
     assert_eq!(cpu.fpsr & (FPSR_OFC | FPSR_IXC), FPSR_OFC | FPSR_IXC);
 }
 #[test]
+fn double_division_reports_only_inexact_subnormal_quotients_as_underflow() {
+    // FPRound raises Underflow for a subnormal result only if it is inexact.
+    const ONE: u64 = 0x3ff0_0000_0000_0000;
+    const TWO: u64 = 0x4000_0000_0000_0000;
+    const THREE: u64 = 0x4008_0000_0000_0000;
+    const SIX: u64 = 0x4018_0000_0000_0000;
+    const LARGEST_SUBNORMAL: u64 = 0x000f_ffff_ffff_ffff;
+    const SMALLEST_NORMAL: u64 = 0x0010_0000_0000_0000;
+    for (dividend, divisor, quotient, status) in [
+        (LARGEST_SUBNORMAL, ONE, LARGEST_SUBNORMAL, 0),
+        (SMALLEST_NORMAL, TWO, 0x0008_0000_0000_0000, 0),
+        (3, TWO, 2, FPSR_UFC | FPSR_IXC),
+        (1, TWO, 0, FPSR_UFC | FPSR_IXC),
+        (SIX, THREE, TWO, 0),
+        (ONE, THREE, 0x3fd5_5555_5555_5555, FPSR_IXC),
+    ] {
+        for insn in [
+            0x1e62_1820, // FDIV D0, D1, D2
+            0x6e62_fc20, // FDIV V0.2D, V1.2D, V2.2D
+        ] {
+            let mut cpu = create_cpu_with_insn(insn);
+            cpu.sysregs.el1.cpacr |= 0b11 << 20; // FPEN
+            cpu.v[1] = u128::from(dividend);
+            cpu.v[2] = u128::from(divisor) | u128::from(TWO) << 64;
+            assert_eq!(cpu.step().unwrap(), CpuExit::Continue);
+            assert_eq!(cpu.v[0], u128::from(quotient), "{insn:#010x} {dividend:#x}");
+            assert_eq!(cpu.fpsr, status, "{insn:#010x} {dividend:#x} status");
+        }
+    }
+}
+/// Execute `insn` with the given V1 to V3 and return V0 and the FPSR.
+fn run_fp_insn(insn: u32, sources: [u64; 3]) -> (u128, u32) {
+    let mut cpu = create_cpu_with_insn(insn);
+    cpu.sysregs.el1.cpacr |= 0b11 << 20; // FPEN
+    for (register, source) in cpu.v[1..].iter_mut().zip(sources) {
+        *register = source.into();
+    }
+    assert_eq!(cpu.step().unwrap(), CpuExit::Continue);
+    (cpu.v[0], cpu.fpsr)
+}
+#[test]
+fn fused_multiply_add_handles_nan_and_infinity_as_fpmuladd() {
+    let fmadd_s = 0x1f02_0c20; // fmadd s0, s1, s2, s3
+    let fmadd_d = 0x1f42_0c20; // fmadd d0, d1, d2, d3
+    const S_INF: u64 = 0x7f80_0000;
+    const D_INF: u64 = 0x7ff0 << 48;
+    const S_DEFAULT: u64 = 0x7fc0_0000;
+    const D_DEFAULT: u64 = 0x7ff8 << 48;
+    const D_NAN: u64 = 0xfff8 << 48 | 0x34;
+    // Both factors and the addend, then the result and the FPSR.
+    for (insn, sources, result, status) in [
+        // Infinity times zero gives the default NaN, whatever quiet NaN is added.
+        (fmadd_s, [S_INF, 0, 0xffff_ffff], S_DEFAULT, FPSR_IOC),
+        (fmadd_s, [0, S_INF, 0x7fc0_0001], S_DEFAULT, FPSR_IOC),
+        (fmadd_d, [0, D_INF, D_NAN], D_DEFAULT, FPSR_IOC),
+        // A signaling NaN comes first.
+        (fmadd_s, [S_INF, 0, 0xff80_0001], 0xffc0_0001, FPSR_IOC),
+        (fmadd_d, [D_INF, 0, D_INF | 1], D_DEFAULT | 1, FPSR_IOC),
+        // A quiet NaN factor hides the infinities.
+        (fmadd_s, [S_INF, 0xffff_ffff, S_INF], 0xffff_ffff, 0),
+        (fmadd_d, [D_INF, D_NAN, D_INF], D_NAN, 0),
+        // Infinities of opposite sign.
+        (fmadd_s, [S_INF, 1, 0xff80_0000], S_DEFAULT, FPSR_IOC),
+    ] {
+        let expected = (u128::from(result), status);
+        assert_eq!(run_fp_insn(insn, sources), expected, "{sources:#x?}");
+    }
+}
+#[test]
+fn a_tiny_result_that_rounds_to_the_smallest_normal_number_underflows() {
+    const S_MIN: u64 = 0x0080_0000;
+    const D_MIN: u64 = 0x0010 << 48;
+    // The number before twice the smallest normal one. Half of it lies just
+    // below the result, and FPRound looks at the value before rounding.
+    const S_ODD: u64 = 0x00ff_ffff;
+    const D_ODD: u64 = 0x001f_ffff_ffff_ffff;
+    const S_HALF: u64 = 0x3f00_0000;
+    const D_HALF: u64 = 0x3fe0 << 48;
+    const S_TWO: u64 = 0x4000_0000;
+    const D_TWO: u64 = 0x4000 << 48;
+    const UNRELATED: u64 = 0xdead_beef << 32;
+    for (insn, sources, result) in [
+        (0x1e62_0820, [D_ODD, D_HALF, 0], D_MIN), // fmul d0, d1, d2
+        (0x1e22_0820, [S_ODD, S_HALF, 0], S_MIN), // fmul s0, s1, s2
+        (0x1e62_1820, [D_ODD, D_TWO, 0], D_MIN),  // fdiv d0, d1, d2
+        (0x1e22_1820, [S_ODD, S_TWO, 0], S_MIN),  // fdiv s0, s1, s2
+        (0x1f42_0c20, [D_ODD, D_HALF, 0], D_MIN), // fmadd d0, d1, d2, d3
+        (0x1f02_0c20, [S_ODD, S_HALF, 0], S_MIN), // fmadd s0, s1, s2, s3
+        (0x1e62_4020, [0x380f_ffff_ffff_ffff, 0, 0], S_MIN), // fcvt s0, d1
+        (0x1e63_c020, [0x3f0f_ffff_ffff_ffff, 0, 0], 0x0400), // fcvt h0, d1
+        // fcvt h0, s1 ignores the bits above its source.
+        (0x1e23_c020, [UNRELATED | 0x387f_ffff, 0, 0], 0x0400),
+    ] {
+        let expected = (u128::from(result), FPSR_UFC | FPSR_IXC);
+        assert_eq!(run_fp_insn(insn, sources), expected, "{insn:#010x}");
+    }
+    // An exact result does not underflow.
+    let exact = run_fp_insn(0x1e62_0820, [D_MIN << 1, D_HALF, 0]);
+    assert_eq!(exact, (u128::from(D_MIN), 0));
+}
+#[test]
+fn a_result_that_rounds_to_the_largest_number_does_not_overflow() {
+    const MAX: u64 = 0x7f7f_ffff;
+    const INFINITY: u64 = 0x7f80_0000;
+    const ONE: u64 = 0x3f80_0000;
+    let fmadd = 0x1f02_0c20; // fmadd s0, s1, s2, s3
+    let fcvt = 0x1e62_4020; // fcvt s0, d1
+    let overflow = FPSR_OFC | FPSR_IXC;
+    for (insn, sources, result, status) in [
+        (fmadd, [ONE, ONE, MAX], MAX, FPSR_IXC),
+        (fmadd, [MAX, ONE, MAX], INFINITY, overflow),
+        // The largest number plus just under and exactly half a unit in its
+        // last place.
+        (fcvt, [0x47ef_ffff_efff_ffff, 0, 0], MAX, FPSR_IXC),
+        (fcvt, [0x47ef_ffff_f000_0000, 0, 0], INFINITY, overflow),
+    ] {
+        let expected = (u128::from(result), status);
+        assert_eq!(run_fp_insn(insn, sources), expected, "{sources:#x?}");
+    }
+}
+#[test]
 fn simd_frintts_sets_fpsr_status() {
     let mut cpu = create_cpu_with_insn(0x0e21_e820); // FRINT32Z V0.2S, V1.2S
     cpu.config.features.insert(ArmFeatures::FRINTTS);

@@ -158,15 +158,15 @@ pub(super) unsafe extern "C" fn rax_a64_atomic_rmw(
     };
     if !cpu.memory.is_big_endian() && (addr & 0xFFF) + u64::from(size) <= 4096 {
         match cpu.translate_address(addr, true, false).and_then(|pa| {
-            cpu.memory
-                .atomic_rmw_le(
-                    pa,
-                    size as usize,
-                    ram_op,
-                    o,
-                    std::sync::atomic::Ordering::SeqCst,
-                )
-                .map_err(ArmError::from)
+            let old = cpu.memory.atomic_rmw_le(
+                pa,
+                size as usize,
+                ram_op,
+                o,
+                std::sync::atomic::Ordering::SeqCst,
+            )?;
+            cpu.jit_note_write(pa, size as usize);
+            Ok(old)
         }) {
             Ok(old) => {
                 return A64LoadRet {
@@ -244,17 +244,19 @@ pub(super) unsafe extern "C" fn rax_a64_cas(
     }
     if !cpu.memory.is_big_endian() && (addr & 0xFFF) + u64::from(size) <= 4096 {
         match cpu.translate_address(addr, true, false).and_then(|pa| {
-            cpu.memory
-                .atomic_cas_le(
-                    pa,
-                    size as usize,
-                    expected & mask,
-                    new_val & mask,
-                    std::sync::atomic::Ordering::SeqCst,
-                )
-                .map_err(ArmError::from)
+            let (old, matched) = cpu.memory.atomic_cas_le(
+                pa,
+                size as usize,
+                expected & mask,
+                new_val & mask,
+                std::sync::atomic::Ordering::SeqCst,
+            )?;
+            if matched {
+                cpu.jit_note_write(pa, size as usize);
+            }
+            Ok(old)
         }) {
-            Ok((old, _)) => {
+            Ok(old) => {
                 return A64LoadRet {
                     value: old & mask,
                     ok: 1,
@@ -342,16 +344,16 @@ pub(super) unsafe extern "C" fn rax_a64_cas_pair(
             && (addr & 0xFFF) + (total_pair_bytes as u64) <= 4096
         {
             let pa = cpu.translate_address(addr, true, false)?;
-            let ((lo, hi), matched) = cpu
-                .memory
-                .atomic_cas_pair_le(
-                    pa,
-                    a.size as usize,
-                    (a.expected_lo, a.expected_hi),
-                    (a.new_lo, a.new_hi),
-                    std::sync::atomic::Ordering::SeqCst,
-                )
-                .map_err(ArmError::from)?;
+            let ((lo, hi), matched) = cpu.memory.atomic_cas_pair_le(
+                pa,
+                a.size as usize,
+                (a.expected_lo, a.expected_hi),
+                (a.new_lo, a.new_hi),
+                std::sync::atomic::Ordering::SeqCst,
+            )?;
+            if matched {
+                cpu.jit_note_write(pa, total_pair_bytes);
+            }
             return Ok((lo, hi, matched));
         }
         match a.size {

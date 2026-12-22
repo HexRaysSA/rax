@@ -79,12 +79,12 @@ impl Aarch64ClusterCoherency {
     }
 
     /// Broadcast an instruction-cache invalidation (`IC IALLU*` when `page` is
-    /// `None`, or `IC IVAU` for a specific 4 KiB page `Some(va & !0xFFF)`).
+    /// `None`, or `IC IVAU` for the 4 KiB page at a physical address).
     pub(crate) fn broadcast_ic(&self, origin: usize, page: Option<u64>) {
         if self.cpu_count <= 1 {
             return;
         }
-        let encoded = page.map_or(u64::MAX, |va| va & !0xFFF);
+        let encoded = page.map_or(u64::MAX, |pa| pa & !0xFFF);
         {
             let mut guard = self.ic_state.lock().unwrap_or_else(|e| e.into_inner());
             let next_epoch = guard.0.wrapping_add(1);
@@ -108,6 +108,7 @@ impl AArch64Cpu {
         self.seen_tlbi_epoch = coherency.tlbi_epoch();
         self.seen_ic_epoch = coherency.ic_epoch();
         self.cluster_coherency = Some(coherency);
+        self.invalidate_cached_translations();
     }
 
     #[inline]

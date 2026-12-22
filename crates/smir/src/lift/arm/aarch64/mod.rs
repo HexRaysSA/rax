@@ -26,6 +26,11 @@ mod control;
 mod dispatch;
 mod flags;
 mod fp;
+mod fp_move;
+#[cfg(test)]
+mod fp_move_tests;
+#[cfg(test)]
+mod interpreted_forms_tests;
 mod memory;
 mod operands;
 mod pauth;
@@ -1212,20 +1217,6 @@ mod tests {
         match &ops[0].kind {
             OpKind::FCmp { precision, .. } => assert_eq!(*precision, FpPrecision::F32),
             other => panic!("expected FCmp, got {:?}", other),
-        }
-    }
-
-    #[test]
-    fn test_lift_fcsel_scalar() {
-        let (ops, _) = lift_single([0x20, 0x1c, 0x22, 0x1e]);
-        assert_eq!(ops.len(), 2);
-        match &ops[0].kind {
-            OpKind::Mov { width, .. } => assert_eq!(*width, OpWidth::W32),
-            other => panic!("expected Mov, got {:?}", other),
-        }
-        match &ops[1].kind {
-            OpKind::CMove { width, .. } => assert_eq!(*width, OpWidth::W32),
-            other => panic!("expected CMove, got {:?}", other),
         }
     }
 

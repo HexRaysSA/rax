@@ -104,6 +104,36 @@ jobs:
           fi
           cargo test $profile_flag ${{ matrix.platform.features }} ${{ matrix.shard.tests }} -- ${{ matrix.shard.harness }}
 
+  # The boot runs guest kernel code under translation, interrupts and exception
+  # returns, which no test binary does. It fails if no native code ran, so that
+  # a guest that silently falls back to the interpreter is noticed.
+  aarch64-linux-boot:
+    name: AArch64 Linux boot / ${{ matrix.platform.name }}
+    runs-on: ${{ matrix.platform.os }}
+    timeout-minutes: 90
+    strategy:
+      fail-fast: false
+      matrix:
+        platform:
+          - { name: linux-x64,   os: ubuntu-24.04 }
+          - { name: linux-arm64, os: ubuntu-24.04-arm }
+    env:
+      # Whole-program optimization needs more memory than the runners have.
+      CARGO_PROFILE_RELEASE_LTO: "false"
+      CARGO_PROFILE_RELEASE_CODEGEN_UNITS: "16"
+    steps:
+      - uses: actions/checkout@df4cb1c069e1874edd31b4311f1884172cec0e10 # v6
+      - uses: ./.github/actions/setup-rust
+        with:
+          toolchain: stable
+          cache-key: aarch64-linux-boot-${{ matrix.platform.name }}
+      - name: Build rax
+        run: cargo build --locked --release --bin rax --no-default-features --features all-guests,all-personalities,smir-jit
+      - name: Boot with one CPU
+        run: python3 tools/vm/execution/aarch64_linux_boot.py --vcpus 1 --repeat 1 --require-native
+      - name: Boot with four CPUs
+        run: python3 tools/vm/execution/aarch64_linux_boot.py --vcpus 4 --repeat 1 --require-native --timeout 1800
+
   # Doctests are not covered by the `--test <binary>` shards above.
   doctests:
     name: doctests

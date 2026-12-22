@@ -37,12 +37,12 @@ files = [
 [[oversized]]
 owner = "rax-oracle"
 reason = "Moved unchanged with the static oracle. Split by guest when next modified."
-files = [["crates/oracle/src/lib.rs", 4674, 128790]]
+files = [["crates/oracle/src/lib.rs", 4641, 127965]]
 
 [[oversized]]
 owner = "rax-smir"
 reason = "One exhaustive operation enum with its metadata. Splitting it needs a new IR layout."
-files = [["crates/smir/src/ir/ops/kind.rs", 4391, 152504]]
+files = [["crates/smir/src/ir/ops/kind.rs", 4391, 152499]]
 
 [[oversized]]
 owner = "rax-smir"
@@ -114,10 +114,10 @@ files = [
     ["tests/suites/smir/components/lift/x86_64/vex/instructions.rs", 3980, 130760],
     ["tests/suites/smir/components/lower/aarch64/apx.rs", 3943, 121941],
     ["tests/suites/smir/components/lower/aarch64/bit.rs", 5890, 177613],
-    ["tests/suites/smir/components/lower/aarch64/fp.rs", 2406, 66730],
+    ["tests/suites/smir/components/lower/aarch64/fp.rs", 2360, 65256],
     ["tests/suites/smir/components/lower/aarch64/memory.rs", 2011, 62252],
     ["tests/suites/smir/components/lower/aarch64/misc.rs", 2465, 75637],
-    ["tests/suites/smir/components/lower/aarch64/mod.rs", 5178, 152776],
+    ["tests/suites/smir/components/lower/aarch64/mod.rs", 5119, 151156],
     ["tests/suites/smir/components/lower/aarch64/shift.rs", 4153, 134850],
     ["tests/suites/smir/components/lower/aarch64/vector/mod.rs", 2378, 72048],
 ]

@@ -9,15 +9,21 @@ impl Aarch64Decoder {
             // Unconditional branch (immediate)
             0b000 | 0b100 => Self::decode_uncond_branch_imm(raw),
             // Compare and branch (bit 25 = 0) or Test and branch (bit 25 = 1)
-            0b001 | 0b011 | 0b101 | 0b111 => {
+            0b001 | 0b101 => {
                 if op_bit25 == 0 {
                     Self::decode_compare_branch(raw)
                 } else {
                     Self::decode_test_branch(raw)
                 }
             }
-            // Conditional branch
-            0b010 => Self::decode_cond_branch(raw),
+            // Conditional branch (bit 25 = 0)
+            0b010 if op_bit25 == 0 => Self::decode_cond_branch(raw),
+            0b010 | 0b011 | 0b111 => Ok(DecodedInsn::new(
+                Mnemonic::UNDEFINED,
+                ExecutionState::Aarch64,
+                raw,
+                4,
+            )),
             // System, exception, unconditional branch (register)
             0b110 => {
                 // Check bits [31:24] for instruction type
@@ -25,8 +31,8 @@ impl Aarch64Decoder {
                 match top8 {
                     // Exception generating: 1101 0100 xxx = 0xD4
                     0xD4 => Self::decode_exception(raw),
-                    // System: 1101 0101 0xx = 0xD5 with bit 22 = 0
-                    0xD5 if (raw >> 22) & 1 == 0 => Self::decode_system(raw),
+                    // System: 1101 0101 00x = 0xD5 with bits [23:22] = 0
+                    0xD5 if (raw >> 22) & 3 == 0 => Self::decode_system(raw),
                     // Unconditional branch (register): 1101 011x = 0xD6/0xD7
                     0xD6 | 0xD7 => Self::decode_uncond_branch_reg(raw),
                     _ => Ok(DecodedInsn::new(
@@ -177,6 +183,16 @@ impl Aarch64Decoder {
         let op2 = ((raw >> 5) & 0x7) as u8;
         let rt = (raw & 0x1F) as u8;
 
+        // No hint, barrier, wait or PSTATE instruction has L = 1.
+        if op0 == 0 && l == 1 {
+            return Ok(DecodedInsn::new(
+                Mnemonic::UNKNOWN,
+                ExecutionState::Aarch64,
+                raw,
+                4,
+            ));
+        }
+
         // Flag manipulation system instructions.
         if op0 == 0 && op1 == 0 && crn == 4 && crm == 0 && rt == 31 {
             let mnemonic = match op2 {
@@ -248,7 +264,7 @@ impl Aarch64Decoder {
             0b100 => Mnemonic::DSB,
             0b101 => Mnemonic::DMB,
             0b110 => Mnemonic::ISB,
-            0b111 => Mnemonic::SB,
+            0b111 if crm == 0 => Mnemonic::SB,
             _ => Mnemonic::UNKNOWN,
         };
 

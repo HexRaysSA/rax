@@ -15,6 +15,10 @@ use std::collections::{HashMap, HashSet};
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, OnceLock};
 
+use super::words::{
+    is_frontier_terminal_word, is_sp_based_access, is_unprivileged_access, is_unprivileged_pair,
+    keeps_sp_aligned, lifted_word, sets_branch_type,
+};
 use super::*;
 use rax_model_arm::common::fp_access::FpAccessRequirements;
 use rax_smir::abi::aarch64::A64FallbackBlock;
@@ -35,14 +39,8 @@ pub(super) const A64_JIT_WINDOW: usize = 4096;
 const A64_JIT_MAX_BLOCKS: usize = 64;
 /// Maximum guest instructions lifted per compiled multi-block region.
 const A64_JIT_MAX_INSNS: usize = 256;
-/// Cap on memoized ineligible heads before wholesale flush.
-pub(super) const A64_JIT_INELIGIBLE_CAP: usize = 4096;
-/// Cap on compiled multi-block regions per CPU before wholesale flush.
-pub(super) const A64_JIT_MULTI_CACHE_CAP: usize = 2048;
 /// Cap on cross-TTBR/ASID translation reuse cache bytes (32 MiB).
 const A64_JIT_TRANSLATION_BYTES_CAP: usize = 32 * 1024 * 1024;
-/// Number of bytes snapshotted for ineligible-head SMC change detection.
-pub(in super::super) const A64_JIT_INELIGIBLE_SNAP_LEN: usize = 32;
 
 /// Compiled multi-block AArch64 native region shared across x86-64 and AArch64 hosts.
 pub(crate) struct MultiBlockRegion {
@@ -52,11 +50,15 @@ pub(crate) struct MultiBlockRegion {
     pub(crate) uses_fp: bool,
     pub(crate) fp_access: FpAccessRequirements,
     pub(crate) fp_features: ArmFeatures,
-    pub(crate) uses_memory: bool,
+    /// A native instruction accesses memory through SP, so SP must be aligned on
+    /// entry when stack-alignment checking applies. No native instruction makes
+    /// an aligned SP misaligned: the compiler ends the region before those.
+    pub(crate) uses_sp_memory: bool,
     /// `(va_page, pa_page)` bindings for every 4 KiB frame covered by lifted code.
     pub(crate) source_pages: Vec<(u64, u64)>,
-    /// Last `Aarch64JitState::mmu_gen` at which `source_pages` were validated.
-    pub(crate) validated_mmu_gen: AtomicU64,
+    /// Last `Aarch64JitState::mapping_generation` at which `source_pages` were
+    /// validated.
+    pub(crate) validated_generation: AtomicU64,
     /// Worst-case guest instructions retired in a single acyclic pass (before
     /// taking any backedge or exiting). Guarantees exact budget safety:
     /// `remaining >= max_slice_insns => loop_budget = remaining / max_slice_insns`
@@ -67,6 +69,8 @@ pub(crate) struct MultiBlockRegion {
     pub(crate) block_ranges: Vec<(u64, u64)>,
     pub(crate) has_fallbacks: bool,
     pub(crate) source_bytes: Box<[u8]>,
+    /// Size of the guest and the native code.
+    pub(crate) bytes: usize,
 }
 
 impl MultiBlockRegion {
@@ -95,40 +99,13 @@ fn jit_strict_host() -> bool {
     *STRICT.get_or_init(|| std::env::var_os("RAX_JIT_STRICT_HOST").is_some())
 }
 
-/// Return true if a raw AArch64 instruction word is an unconditional terminal
-/// / privilege / synchronization / debug instruction that should end the block
-/// as a clean frontier exit rather than a per-instruction fallback.
-fn is_frontier_terminal_word(raw: u32) -> bool {
-    // SVC / HVC / SMC / BRK / HLT / DCPS* (exception generation group)
-    if (raw & 0xff00_0000) == 0xd400_0000 {
-        return true;
-    }
-    // System group (MSR/MRS/SYS/HINT/WFI/WFE/ISB/DSB/DMB/CLREX/ERET/PSTATE)
-    // Wait: DMB/DSB/CLREX/NOP/YIELD can stay native; keep MSR/MRS/SYS/WFI/WFE/ISB/ERET/UDF as frontiers.
-    if (raw & 0xffc0_0000) == 0xd500_0000 {
-        // Allow NOP (0xd503201f), YIELD (0xd503203f), DMB/DSB/CLREX (0xd5033*9f/bf/5f),
-        // and NZCV/FPCR/FPSR MRS/MSR; everything else (WFI/WFE/ISB/TLBI/IC/SCTLR/TTBR) is a frontier.
-        if raw == 0xd503_201f || raw == 0xd503_203f {
-            return false;
-        }
-        // DMB (crm, op2=5) / DSB (crm, op2=4) / CLREX (op2=2)
-        if (raw & 0xffff_f01f) == 0xd503_301f {
-            let op2 = (raw >> 5) & 7;
-            if matches!(op2, 2 | 4 | 5) {
-                return false;
-            }
-        }
-        return true;
-    }
-    // ERET / ERETAA / ERETAB / DRPS
-    if (raw & 0xffff_fc1f) == 0xd69f_03e0 {
-        return true;
-    }
-    // Permanently UNDEFINED (`UDF #imm16`)
-    if (raw & 0xffff_0000) == 0x0000_0000 {
-        return true;
-    }
-    false
+/// Whether one lifted instruction writes SP.
+fn writes_sp(ops: &[SmirOp]) -> bool {
+    ops.iter().any(|op| {
+        op.kind
+            .dests()
+            .contains(&VReg::Arch(ArchReg::Arm(ArmReg::Sp)))
+    })
 }
 
 /// Verify and (for the common pre-index pattern) rewrite one instruction's
@@ -439,72 +416,45 @@ fn compute_max_slice_insns(
 }
 
 impl AArch64Cpu {
-    /// Snapshot up to `A64_JIT_INELIGIBLE_SNAP_LEN` bytes at `pc` for
-    /// ineligible-head SMC change detection.
-    pub(super) fn jit_code_snapshot(&self, pc: u64) -> [u8; A64_JIT_INELIGIBLE_SNAP_LEN] {
-        let mut snap = [0u8; A64_JIT_INELIGIBLE_SNAP_LEN];
-        let mut cur = pc;
-        for chunk in snap.chunks_exact_mut(4) {
-            let Ok(pa) = self.translate_address(cur, false, true) else {
-                break;
-            };
-            if !self.memory.jit_ram_snapshot(pa, chunk) {
-                break;
-            }
-            cur = cur.wrapping_add(4);
-        }
-        snap
-    }
-
     /// Read a contiguous plain-RAM executable lift window of up to `A64_JIT_WINDOW`
     /// bytes starting at `entry`, recording all `(va_page, pa_page)` bindings.
     fn jit_read_multi_window(&self, entry: u64) -> Option<(Vec<u8>, Vec<(u64, u64)>)> {
         if (entry & 3) != 0 {
             return None;
         }
-        let mut bytes = Vec::with_capacity(512);
+        let mut bytes = Vec::with_capacity(A64_JIT_WINDOW);
         let mut pages: Vec<(u64, u64)> = Vec::with_capacity(2);
-        let mut cur = entry;
-        let mut cur_va_page = u64::MAX;
-        let mut cur_pa_page = 0u64;
+        let mut end = entry.saturating_add(A64_JIT_WINDOW as u64) & !3;
+        if let Some((lo, hi)) = self.pc_bounds {
+            if entry < lo {
+                return None;
+            }
+            end = end.min(hi & !3);
+        }
 
-        while bytes.len() + 4 <= A64_JIT_WINDOW {
-            if let Some((lo, hi)) = self.pc_bounds
-                && (cur < lo || cur.saturating_add(4) > hi)
-            {
-                break;
-            }
+        // One part per page.
+        let mut cur = entry;
+        while cur < end {
             let va_page = cur & !0xfff;
-            if va_page != cur_va_page {
-                let Ok(pa) = self.translate_address(va_page, false, true) else {
-                    break;
-                };
-                if self
-                    .memory
-                    .jit_ram_page_host_ptr(pa & !0xfff, false)
-                    .is_none()
-                {
-                    break;
-                }
-                cur_va_page = va_page;
-                cur_pa_page = pa & !0xfff;
-                pages.push((cur_va_page, cur_pa_page));
-            }
-            let pa_word = cur_pa_page | (cur & 0xfff);
-            let mut word = [0u8; 4];
-            if !self.memory.jit_ram_snapshot(pa_word, &mut word) {
-                break;
-            }
-            bytes.extend_from_slice(&word);
-            let Some(next) = cur.checked_add(4) else {
+            let Ok(pa) = self.translate_address(va_page, false, true) else {
                 break;
             };
+            let pa_page = pa & !0xfff;
+            if self.memory.jit_ram_page_host_ptr(pa_page, false).is_none() {
+                break;
+            }
+            let next = end.min(va_page.saturating_add(4096));
+            let start = bytes.len();
+            bytes.resize(start + (next - cur) as usize, 0);
+            let part = &mut bytes[start..];
+            if !self.memory.jit_ram_snapshot(pa_page | (cur & 0xfff), part) {
+                bytes.truncate(start);
+                break;
+            }
+            pages.push((va_page, pa_page));
             cur = next;
         }
-        if bytes.len() < 4 || pages.is_empty() {
-            return None;
-        }
-        Some((bytes, pages))
+        (!bytes.is_empty()).then_some((bytes, pages))
     }
 
     /// Look up a cached multi-block region in the cross-TTBR/ASID translation
@@ -523,16 +473,16 @@ impl AArch64Cpu {
         for expected in region.source_bytes.chunks_exact(4) {
             let va_page = cur & !0xfff;
             if va_page != cur_va_page {
-                let pa = self.translate_address(va_page, false, true).ok()?;
-                if self
-                    .memory
-                    .jit_ram_page_host_ptr(pa & !0xfff, false)
-                    .is_none()
+                let pa = self.translate_address(va_page, false, true).ok()? & !0xfff;
+                // Equal bytes in another frame need a region of their own: this
+                // one is validated and invalidated by the frames it came from.
+                if !region.source_pages.contains(&(va_page, pa))
+                    || self.memory.jit_ram_page_host_ptr(pa, false).is_none()
                 {
                     return None;
                 }
                 cur_va_page = va_page;
-                cur_pa_page = pa & !0xfff;
+                cur_pa_page = pa;
             }
             let mut actual = [0u8; 4];
             if !self
@@ -544,7 +494,7 @@ impl AArch64Cpu {
             }
             cur = cur.checked_add(4)?;
         }
-        region.validated_mmu_gen.store(0, Ordering::Relaxed);
+        region.validated_generation.store(0, Ordering::Relaxed);
         Some(region)
     }
 
@@ -558,9 +508,10 @@ impl AArch64Cpu {
 
         // Cross-TTBR/ASID reuse check first.
         if let Some(reused) = self.jit_match_translation(entry, mode) {
-            for &(va_page, _) in &reused.source_pages {
-                self.jit_register_code_page(va_page);
+            for &(_, page) in &reused.source_pages {
+                self.jit_register_code_page(page);
             }
+            self.jit_count(|stats| stats.reused_regions += 1);
             return Some(reused);
         }
 
@@ -589,6 +540,24 @@ impl AArch64Cpu {
             is_terminal_frontier: bool,
         }
 
+        impl LiftedInsn {
+            /// An instruction that native code never reaches: the region exits
+            /// to the interpreter at its address.
+            fn frontier(raw: u32) -> Self {
+                Self {
+                    raw,
+                    ops: Vec::new(),
+                    cf: ControlFlow::NextInsn,
+                    is_fallback: false,
+                    is_terminal_frontier: true,
+                }
+            }
+        }
+
+        let features = self.config.features;
+        // Native code neither sets nor checks PSTATE.BTYPE.
+        let branch_types = features.contains(ArmFeatures::BTI);
+        let sp_checked = self.sp_alignment_enabled();
         let mut lifter = Aarch64Lifter::new();
         let mut lctx = LiftContext::new(SourceArch::Aarch64);
         let mut lifted_insns: HashMap<u64, LiftedInsn> = HashMap::new();
@@ -610,18 +579,15 @@ impl AArch64Cpu {
                     max_pc_touched = pc;
                 }
 
-                // Terminal / privilege / barrier instructions end the block as a frontier.
-                if is_frontier_terminal_word(raw) || self.check_instruction_entry(raw).is_err() {
-                    lifted_insns.insert(
-                        pc,
-                        LiftedInsn {
-                            raw,
-                            ops: Vec::new(),
-                            cf: ControlFlow::NextInsn,
-                            is_fallback: false,
-                            is_terminal_frontier: true,
-                        },
-                    );
+                // Hints without effect on this CPU, such as the `PACIASP` that
+                // most kernel functions start with, are lifted as `NOP`.
+                let word = lifted_word(raw, features);
+                if is_frontier_terminal_word(word)
+                    || is_unprivileged_pair(raw)
+                    || (branch_types && sets_branch_type(raw))
+                    || self.check_instruction_entry(raw).is_err()
+                {
+                    lifted_insns.insert(pc, LiftedInsn::frontier(raw));
                     leaders.insert(pc);
                     break;
                 }
@@ -631,12 +597,18 @@ impl AArch64Cpu {
                     fp_features |= req;
                 }
 
-                let raw_bytes = raw.to_le_bytes();
-                let lifted = lifter.lift_insn(pc, &raw_bytes, &mut lctx);
+                let lifted = lifter.lift_insn(pc, &word.to_le_bytes(), &mut lctx);
                 match lifted {
+                    Ok(res) if sp_checked && writes_sp(&res.ops) && !keeps_sp_aligned(raw) => {
+                        // The check on entering the next region sees the new SP.
+                        lifted_insns.insert(pc, LiftedInsn::frontier(raw));
+                        leaders.insert(pc);
+                        break;
+                    }
                     Ok(mut res) => {
                         let fault_ok = ensure_fault_precise_ops(&mut res.ops, &mut lctx);
                         let host_ok = fault_ok
+                            && !is_unprivileged_access(raw, self.current_el)
                             && !matches!(
                                 res.control_flow,
                                 ControlFlow::Trap { .. }
@@ -744,32 +716,14 @@ impl AArch64Cpu {
                         } else {
                             // Frontier exit at this instruction.
                             leaders.insert(pc);
-                            lifted_insns.insert(
-                                pc,
-                                LiftedInsn {
-                                    raw,
-                                    ops: Vec::new(),
-                                    cf: ControlFlow::NextInsn,
-                                    is_fallback: false,
-                                    is_terminal_frontier: true,
-                                },
-                            );
+                            lifted_insns.insert(pc, LiftedInsn::frontier(raw));
                             break;
                         }
                     }
                     Err(_) => {
                         // Lift failure: frontier exit at this instruction.
                         leaders.insert(pc);
-                        lifted_insns.insert(
-                            pc,
-                            LiftedInsn {
-                                raw,
-                                ops: Vec::new(),
-                                cf: ControlFlow::NextInsn,
-                                is_fallback: false,
-                                is_terminal_frontier: true,
-                            },
-                        );
+                        lifted_insns.insert(pc, LiftedInsn::frontier(raw));
                         break;
                     }
                 }
@@ -821,7 +775,7 @@ impl AArch64Cpu {
         let mut fallback_blocks: HashMap<BlockId, A64FallbackBlock> = HashMap::new();
         let mut block_insn_counts: HashMap<BlockId, u64> = HashMap::new();
         let mut block_ranges: Vec<(u64, u64)> = Vec::new();
-        let mut uses_memory = false;
+        let mut uses_sp_memory = false;
 
         let ensure_exit = |target_pc: u64,
                            pc_map: &mut HashMap<u64, BlockId>,
@@ -900,10 +854,8 @@ impl AArch64Cpu {
                     break;
                 }
 
+                uses_sp_memory |= is_sp_based_access(insn.raw);
                 for op in &insn.ops {
-                    if op.kind.reads_memory() || op.kind.writes_memory() {
-                        uses_memory = true;
-                    }
                     let mut cloned = op.clone();
                     cloned.id = OpId(bb.ops.len() as u16);
                     bb.ops.push(cloned);
@@ -1172,8 +1124,8 @@ impl AArch64Cpu {
             .into_iter()
             .filter(|&(va_page, _)| va_page <= last_touched_page)
             .collect();
-        for &(va_page, _) in &source_pages {
-            self.jit_register_code_page(va_page);
+        for &(_, page) in &source_pages {
+            self.jit_register_code_page(page);
         }
 
         let source_bytes: Box<[u8]> = window_bytes[..touched_len].into();
@@ -1184,28 +1136,31 @@ impl AArch64Cpu {
             uses_fp,
             fp_access,
             fp_features,
-            uses_memory,
+            uses_sp_memory,
             source_pages,
-            validated_mmu_gen: AtomicU64::new(self.jit.mmu_gen),
+            validated_generation: AtomicU64::new(self.jit.mapping_generation(entry)),
             max_slice_insns,
             block_ranges,
             has_fallbacks: !fallback_blocks.is_empty(),
+            bytes: source_bytes.len() + code_bytes.len(),
             source_bytes,
         });
 
         // Insert into cross-TTBR/ASID reuse cache (bounded at 32 MiB).
-        let approx_size = region.source_bytes.len() + code_bytes.len();
-        if approx_size <= A64_JIT_TRANSLATION_BYTES_CAP {
-            if self.jit.translation_bytes + approx_size > A64_JIT_TRANSLATION_BYTES_CAP {
+        if region.bytes <= A64_JIT_TRANSLATION_BYTES_CAP {
+            if self.jit.translation_bytes + region.bytes > A64_JIT_TRANSLATION_BYTES_CAP {
                 self.jit.translations.clear();
                 self.jit.translation_bytes = 0;
             }
-            self.jit
+            let replaced = self
+                .jit
                 .translations
                 .insert((entry, mode.policy_bits()), Arc::clone(&region));
-            self.jit.translation_bytes += approx_size;
+            self.jit.translation_bytes += region.bytes;
+            self.jit.translation_bytes -= replaced.map_or(0, |old| old.bytes);
         }
 
+        self.jit_count(|stats| stats.compiled_regions += 1);
         Some(region)
     }
 

@@ -676,6 +676,7 @@ mod exec_tests {
                 src1: gpr(X86Reg::Xmm(0)),
                 src2: gpr(X86Reg::Xmm(1)),
                 precision: FpPrecision::F16,
+                signaling: false,
             },
         );
         fb.set_terminator(Terminator::Return { values: vec![] });

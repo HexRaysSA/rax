@@ -64,7 +64,9 @@ impl AArch64Cpu {
             // Arm permits arbitrary PC[63:32,1:0] on an illegal AArch32 return.
             target &= 0xffff_fffc;
         }
-        self.set_pstate_bits(restored)?;
+        // Compiled code stays valid. Its key holds the exception level and the
+        // controls it depends on, and this updates the translation regime.
+        self.apply_pstate_bits(restored)?;
         self.clear_exclusive_monitor();
         self.set_event();
         self.pc = if self.aarch32.is_some() {
@@ -72,7 +74,6 @@ impl AArch64Cpu {
         } else {
             self.pauth_controls().branch_address(target)
         };
-        self.update_mmu_config();
         Ok(CpuExit::Continue)
     }
 }

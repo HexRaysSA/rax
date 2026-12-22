@@ -135,9 +135,11 @@ SCTLR.A checks precede translation; Device mappings require natural alignment.
 An ordinary unaligned store may complete an earlier range before a later
 range faults. Stack-base alignment checks follow SCTLR.SA at EL1 and above
 and SCTLR.SA0 at EL0, and deliver the dedicated SP-alignment exception
-without changing FAR. With these checks enabled, memory instructions use
-the direct execution path; register-only regions remain eligible for native
-execution.
+without changing FAR. With the stack-base checks enabled, a native region that
+accesses memory through SP starts only with an aligned SP and ends before an
+instruction that could misalign it. The direct execution path raises the
+fault. SCTLR.A keeps memory instructions out of the inline TLB, and native
+code then calls a checked helper for each of them.
 
 Native lift windows use instruction-fetch permissions and instruction byte
 order. Cached regions revalidate both execute permissions and their physical
@@ -322,7 +324,7 @@ AArch64 has lifters for scalar integer, control-flow, scalar floating-point, and
 - RISC-V state-backed regions lowered to AArch64;
 - dedicated lift/lower tests for selected AArch64 scalar, FP, NEON, and memory cases.
 
-Most loads, stores, and register pairs use an inline TLB in these regions; see [AArch64 guest execution](../smir.md#aarch64-guest-execution). Single loads and stores of B, H, and S registers, vector load pairs with equal destinations, and `FMOV` between general-purpose and FP registers are not lifted and run in the interpreter.
+Most loads, stores, and register pairs use an inline TLB in these regions; see [AArch64 guest execution](../smir.md#aarch64-guest-execution). `FMOV` between general-purpose and FP registers, `FMOV` between FP registers, and `FCSEL` run natively in all sizes; the half-precision forms require the guest to have `FEAT_FP16`. `LDR` (literal) runs natively for W, X, D, and Q registers. Single loads and stores of B, H, and S registers, including `LDR` (literal) of an S register, are not lifted and run in the interpreter. So do load pairs with equal destinations, general-purpose loads into their writeback base, pre-indexed stores of their own base, scalar `FMAX`, `FMIN`, and `FRINTX`, and the scalar pairwise floating-point forms; see [AArch64 lifting](../../specifications/smir/07-lifting.md#6-aarch64-lifting).
 
 ## Known limitations and non-claims
 

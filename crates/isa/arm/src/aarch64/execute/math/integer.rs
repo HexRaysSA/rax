@@ -1023,14 +1023,6 @@ pub(crate) fn mask_fpcr(value: u32) -> u32 {
 pub(crate) fn mask_fpsr(value: u32) -> u32 {
     value & FPSR_ARCH_MASK
 }
-pub(crate) fn gcd_u64(mut a: u64, mut b: u64) -> u64 {
-    while b != 0 {
-        let r = a % b;
-        a = b;
-        b = r;
-    }
-    a
-}
 pub(crate) fn is_square_u64(n: u64) -> bool {
     let r = (n as f64).sqrt() as u64;
     r * r == n || r.saturating_add(1).saturating_mul(r.saturating_add(1)) == n

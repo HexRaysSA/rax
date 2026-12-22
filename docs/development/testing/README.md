@@ -55,7 +55,7 @@ its source. This table describes the domains of the main targets.
 | Cargo target | Source | Domain |
 |---|---|---|
 | `aarch64_smir_native` | `tests/suites/smir/lower/aarch64_native.rs` | SMIR native lowering |
-| `aarch64_smir_programs` | `tests/suites/smir/jit/aarch64_programs.rs` | A64 AdvSIMD, widening/narrowing, saturation/QC, scalar integer, comparison-zero, and scalar flag programs: direct, SMIR O0/O1/O2, native, and raw hardware |
+| `aarch64_smir_programs` | `tests/suites/smir/jit/aarch64_programs.rs` | A64 AdvSIMD, widening/narrowing, saturation/QC, scalar integer, comparison-zero, and scalar flag programs: direct, SMIR O0/O1/O2, native, and raw hardware. `FMOV`, `FCSEL`, literal loads, and `ADD`/`SUB` of constants: also lowered code on x86-64 hosts |
 | `aarch64_x86_jit` | `tests/suites/smir/jit/aarch64_x86_64.rs` | AArch64 guest native x86-64 host JIT |
 | `arm` | `tests/suites/isa/arm/main.rs` | Arm ISA aggregate |
 | `arm_diff` | `tests/suites/differential/arm/aarch64.rs` | AArch64 differential |
@@ -132,7 +132,7 @@ This table is an interface: changing a target name breaks CI and developer comma
 | SMIR optimizer | `rax-smir`, `smir_components`, affected lift test plus native target | O0/O2 differential corpus and fallback counters |
 | native x86 lowerer | `smir_jit_vcpu`, relevant EVEX test | runtime `RAX_JIT_VERIFY=1`, benchmark and SMC cases |
 | native AArch64 lowerer | `smir_components`, `aarch64_smir_native` or cross-host target | run on actual AArch64 host; fallback/flags cases |
-| AArch64 guest regions | `aarch64_x86_jit` on x86-64; `cargo test -p rax-isa-arm --features smir-jit --lib` on either host | `aarch64_x86_jit` and `bench_jit` with `RAX_JIT_VERIFY=1`, which turns the inline TLB off and so cannot check that path; the crate's unit tests need the variable unset |
+| AArch64 guest regions | `aarch64_x86_jit` on x86-64; `cargo test -p rax-isa-arm --features smir-jit --lib` on either host | `aarch64_x86_jit` and `bench_jit` with `RAX_JIT_VERIFY=1`, which turns the inline TLB off and so cannot check that path; the crate's unit tests need the variable unset; the [encoding sweep](#aarch64-encoding-sweep) with more words and several seeds; `python3 tools/vm/execution/aarch64_linux_boot.py --require-native`, with `--vcpus 1` and `--vcpus 4` |
 | machine/device | matching machine target | guest integration, interrupt, checkpoint round trip |
 | Linux process emulation | `rax-user-linux`, `rax-user-cpu` and `user_linux` | matching-layout and compatibility conversions; interpreter/JIT modes; opt-in Docker oracle; i386 library cases separately |
 | CLI/config | unit/API tests plus representative launch | precedence and error-message tests |
@@ -140,6 +140,37 @@ This table is an interface: changing a target name breaks CI and developer comma
 | generated tooling | tooling/inventory target | regenerate in clean tree and assert no unexplained diff |
 
 The table is a floor, not a substitute for impact analysis.
+
+### AArch64 encoding sweep
+
+Two tests in `crates/isa/arm/src/aarch64/jit/tests/regions/encodings.rs`
+run random words of every A64 encoding in Arm's ASL
+(`docs/architecture/arm/asl/`) as native code and in the interpreter. They
+compare the registers, the flags, the FP status and the data memory. Words that
+native code leaves to the interpreter must change nothing.
+
+- `native_code_matches_the_interpreter_for_every_encoding` compiles regions,
+  which the software vCPU and `rax-user` run.
+- `the_instruction_sized_tier_matches_the_interpreter_for_every_encoding`
+  compiles single instructions, which `step_system` runs.
+
+A normal test run tries a few words of each encoding. After a change to the
+decoder, the lifter or a lowerer, try more words with several seeds, on x86-64
+and on AArch64:
+
+```sh
+RAX_A64_JIT_SWEEP_WORDS=60 RAX_A64_JIT_SWEEP_SEED=1 \
+  cargo test --locked -p rax-isa-arm --features smir-jit --lib for_every_encoding
+```
+
+| Variable | Meaning | Default |
+|---|---|---|
+| `RAX_A64_JIT_SWEEP_WORDS` | Words tried per encoding, in decimal | 6 |
+| `RAX_A64_JIT_SWEEP_SEED` | Seed of the words and the register values, in decimal | 0 |
+
+A failure names the encoding, the first word that differs and the differing
+state. The same seed and word count repeat it. The tests set no FPCR controls
+but `FZ` and `FZ16`, because the interpreter does not follow the others exactly.
 
 ## Linux process coverage
 

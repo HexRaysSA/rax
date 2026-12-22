@@ -1,11 +1,15 @@
 //! Compiled regions, their cache key and the per-CPU native tier state.
 
-use super::compile::{A64_JIT_INELIGIBLE_SNAP_LEN, MultiBlockRegion};
+use super::compile::MultiBlockRegion;
+use super::entry::{ArrivalCounters, IneligibleHead, NextEntry};
+use super::invalidate::StaleCode;
 #[cfg(all(target_os = "linux", target_arch = "x86_64", feature = "smir-jit"))]
 use super::slice::SliceCache;
-use super::tlb::A64FastTlb;
+use super::stats::Aarch64JitStats;
+use super::tlb::{A64FastTlb, MissedPages};
 use rax_model_arm::common::cpu::{ArmError, CpuExit};
 use rax_model_arm::common::features::ArmFeatures;
+use rax_smir::hash::{FastHashMap, FastHashSet};
 
 /// Back-edge hits to a loop head before it is promoted (compiled).
 pub(in crate::aarch64) const A64_JIT_HOT_THRESHOLD: u32 = 64;
@@ -55,30 +59,34 @@ impl JitModeTag {
 /// Per-CPU JIT tier state.
 pub(crate) struct Aarch64JitState {
     /// Compiled single-instruction bounded regions keyed by `(pc, mode)`.
-    pub(in crate::aarch64) cache:
-        std::collections::HashMap<(u64, JitModeTag), Option<std::sync::Arc<JitRegion>>>,
+    pub(in crate::aarch64) cache: FastHashMap<(u64, JitModeTag), Option<std::sync::Arc<JitRegion>>>,
     /// Per-head hit counter for bounded single-instruction promotion.
-    pub(in crate::aarch64) hot: std::collections::HashMap<u64, u32>,
+    pub(in crate::aarch64) hot: FastHashMap<u64, u32>,
     /// Compiled multi-block CFG regions keyed by `(entry_pc, mode)`.
     pub(in crate::aarch64) multi_cache:
-        std::collections::HashMap<(u64, JitModeTag), std::sync::Arc<MultiBlockRegion>>,
-    /// Per-head backedge/forward-target hit counter for multi-block promotion.
-    pub(in crate::aarch64) multi_hot: std::collections::HashMap<u64, u32>,
-    /// Memoized ineligible heads with 32-byte code snapshot (survives unrelated SMC).
-    pub(in crate::aarch64) ineligible:
-        std::collections::HashMap<(u64, JitModeTag), [u8; A64_JIT_INELIGIBLE_SNAP_LEN]>,
+        FastHashMap<(u64, JitModeTag), std::sync::Arc<MultiBlockRegion>>,
+    /// How often possible multi-block region heads were reached.
+    pub(in crate::aarch64) arrivals: ArrivalCounters,
+    /// Heads without a region, because their first instruction is interpreted.
+    pub(in crate::aarch64) ineligible: FastHashMap<(u64, JitModeTag), IneligibleHead>,
+    /// Where the next system step looks for native code.
+    pub(in crate::aarch64) next_entry: NextEntry,
     /// Cross-TTBR/ASID translation reuse cache keyed by `(entry_pc, policy_bits)`.
-    pub(in crate::aarch64) translations:
-        std::collections::HashMap<(u64, u64), std::sync::Arc<MultiBlockRegion>>,
+    pub(in crate::aarch64) translations: FastHashMap<(u64, u64), std::sync::Arc<MultiBlockRegion>>,
+    /// Sum of `MultiBlockRegion::bytes` over `translations`.
     pub(in crate::aarch64) translation_bytes: usize,
-    /// Monotonic MMU/translation epoch for O(1) cached region validation.
-    pub(in crate::aarch64) mmu_gen: u64,
+    /// Generation of the mappings in the lower and in the upper half of the
+    /// address space, for O(1) cached region validation.
+    pub(in crate::aarch64) mapping_generations: [u64; 2],
+    /// Pages to add to the fast TLB after the current instruction.
+    pub(in crate::aarch64) missed_pages: MissedPages,
     /// Reusable pooled `Aarch64GuestRegs` frame with helper pointers initialized once.
     pub(in crate::aarch64) guest_regs_pool: Option<Box<rax_smir::abi::aarch64::Aarch64GuestRegs>>,
-    /// 4 KiB page bases covered by some cached region's guest code.
-    pub(in crate::aarch64) code_pages: std::collections::HashSet<u64>,
-    /// Set when a write hit a `code_pages` entry; drained at safe boundaries.
-    pub(in crate::aarch64) smc_dirty: bool,
+    /// Physical 4 KiB page bases that cached regions were read from.
+    pub(in crate::aarch64) code_pages: FastHashSet<u64>,
+    /// Code that a write or cache maintenance made stale; discarded at safe
+    /// boundaries.
+    pub(in crate::aarch64) stale_code: StaleCode,
     /// Synchronous bounded entry owns helper faults instead of replaying MMIO.
     pub(in crate::aarch64) bounded_active: bool,
     /// True while inside a multi-block native burst (`jit_run_fast_chain`).
@@ -94,8 +102,13 @@ pub(crate) struct Aarch64JitState {
     pub(in crate::aarch64) verify_fallback_dirty: bool,
     /// Derived diagnostic counter; compiled caches and entry counts are not state.
     pub(in crate::aarch64) bounded_runs: u64,
+    /// Counters attached by `RAX_JIT_STATS`; not reset with the caches.
+    pub(in crate::aarch64) stats: Option<Box<Aarch64JitStats>>,
     /// Direct-mapped 1024-entry read/write fast TLB for inline JIT plain-RAM hits.
     pub(in crate::aarch64) fast_tlb: A64FastTlb,
+    /// True during `step_system_accelerated`, whose interpreted instructions
+    /// also use `fast_tlb`.
+    pub(in crate::aarch64) interpreter_uses_tlb: bool,
     #[cfg(all(target_os = "linux", target_arch = "x86_64", feature = "smir-jit"))]
     pub(in crate::aarch64) slices: SliceCache,
 }
@@ -106,14 +119,16 @@ impl Default for Aarch64JitState {
             cache: Default::default(),
             hot: Default::default(),
             multi_cache: Default::default(),
-            multi_hot: Default::default(),
+            arrivals: Default::default(),
             ineligible: Default::default(),
+            next_entry: Default::default(),
             translations: Default::default(),
             translation_bytes: 0,
-            mmu_gen: 1,
+            mapping_generations: [1; 2],
+            missed_pages: Default::default(),
             guest_regs_pool: None,
             code_pages: Default::default(),
-            smc_dirty: false,
+            stale_code: Default::default(),
             bounded_active: false,
             multi_block_active: false,
             multi_block_user_mode: false,
@@ -121,7 +136,9 @@ impl Default for Aarch64JitState {
             verify_mem_undo: None,
             verify_fallback_dirty: false,
             bounded_runs: 0,
+            stats: Aarch64JitStats::from_environment(),
             fast_tlb: Default::default(),
+            interpreter_uses_tlb: false,
             #[cfg(all(target_os = "linux", target_arch = "x86_64", feature = "smir-jit"))]
             slices: Default::default(),
         }

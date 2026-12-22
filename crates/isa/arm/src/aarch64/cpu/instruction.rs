@@ -4,6 +4,15 @@ use super::{AArch64Cpu, ArmError, CpuExit};
 impl AArch64Cpu {
     /// Fetch instruction at PC.
     pub(crate) fn fetch_instruction(&self) -> Result<u32, ArmError> {
+        #[cfg(all(
+            feature = "smir-jit",
+            any(target_arch = "aarch64", target_arch = "x86_64")
+        ))]
+        if let Some(word) = self.tlb_fetch(self.pc) {
+            self.instruction_guarded
+                .store(false, std::sync::atomic::Ordering::Relaxed);
+            return Ok(word);
+        }
         self.read_instruction_word(self.pc)
     }
 

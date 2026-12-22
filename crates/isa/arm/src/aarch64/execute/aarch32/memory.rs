@@ -68,6 +68,14 @@ impl<'a> Aarch32Memory<'a> {
         let result = (|| {
             let mut cpu = self.cpu.borrow_mut();
             let pa = cpu.translate_address(u64::from(access.address), false, false)?;
+            // Later stores to the page have to reach the monitor.
+            #[cfg(all(
+                feature = "smir-jit",
+                any(target_arch = "aarch64", target_arch = "x86_64")
+            ))]
+            cpu.jit
+                .fast_tlb
+                .invalidate_write_page(u64::from(access.address));
             cpu.memory
                 .read_exclusive(pa, usize::from(access.size))
                 .map_err(ArmError::from)
@@ -105,7 +113,11 @@ impl<'a> Aarch32Memory<'a> {
             let result = (|| {
                 let mut cpu = self.cpu.borrow_mut();
                 let pa = cpu.translate_address(u64::from(access.address), true, false)?;
-                cpu.memory.write_exclusive(pa, data).map_err(ArmError::from)
+                let written = cpu.memory.write_exclusive(pa, data)?;
+                if written {
+                    cpu.note_physical_write(pa, data.len());
+                }
+                Ok(written)
             })();
             self.exclusive_failed = !self.result(access.address, result)?;
             self.write_complete = true;

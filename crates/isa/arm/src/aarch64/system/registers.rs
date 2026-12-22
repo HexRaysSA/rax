@@ -360,6 +360,7 @@ impl AArch64Cpu {
                 let el = if el == 0 { 1 } else { el };
                 self.sysregs.bank_mut(el).sctlr = value;
                 self.update_mmu_config();
+                self.invalidate_cached_translations();
                 return Ok(());
             }
             // TCR_ELx - update MMU config
@@ -368,6 +369,7 @@ impl AArch64Cpu {
                 let el = if el == 0 { 1 } else { el };
                 self.sysregs.bank_mut(el).tcr = value;
                 self.update_mmu_config();
+                self.invalidate_cached_translations();
                 return Ok(());
             }
             // TTBR0_ELx - update MMU config
@@ -497,6 +499,11 @@ impl AArch64Cpu {
         let granule0 = TranslationGranule::from_tg0(tg0).unwrap_or(TranslationGranule::Granule4KB);
         let granule1 = TranslationGranule::from_tg1(tg1).unwrap_or(TranslationGranule::Granule4KB);
 
+        #[cfg(all(
+            feature = "smir-jit",
+            any(target_arch = "aarch64", target_arch = "x86_64")
+        ))]
+        let before = self.mmu.config().clone();
         self.mmu.set_config(MmuConfig {
             enabled,
             pa_size,
@@ -513,7 +520,7 @@ impl AArch64Cpu {
             feature = "smir-jit",
             any(target_arch = "aarch64", target_arch = "x86_64")
         ))]
-        self.invalidate_jit_fast_tlb();
+        self.jit_translation_changed(&before);
     }
 
     pub(crate) fn exec_msr_mrs(&mut self, insn: u32) -> Result<CpuExit, ArmError> {

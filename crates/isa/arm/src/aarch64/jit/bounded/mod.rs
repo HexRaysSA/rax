@@ -4,6 +4,7 @@
 //! stubs. Entry checks precede native execution; register publication and exact
 //! retirement follow success. Optimization sees only this instruction.
 
+use super::words::{is_unprivileged_access, is_unprivileged_pair};
 use super::*;
 use rax_model_arm::aarch64::pauth_instruction::PauthInstruction;
 use rax_smir::ir::ops::{OpKind, SmirOp};
@@ -24,6 +25,9 @@ use rax_smir::runtime::admission::is_aarch64_native_clobber_safe_excluding;
 use rax_smir::runtime::admission::is_aarch64_x86_64_native_safe_excluding;
 use rax_smir::runtime::executable_memory::ExecutableMemory;
 use std::collections::HashMap;
+
+/// Cached one-instruction regions and refusals per CPU before all are dropped.
+const A64_JIT_BOUNDED_CACHE_CAP: usize = 16_384;
 
 pub(super) struct InstructionGraph {
     pub(super) function: SmirFunction,
@@ -78,14 +82,19 @@ impl AArch64Cpu {
         let region = fetch
             .and_then(|(raw, pa)| self.jit_compile_bounded_word(raw, pa))
             .map(std::sync::Arc::new);
-        if self.jit.cache.len() >= 16384 {
-            self.clear_jit_cache();
+        // Multi-block regions have their own limit and stay.
+        if self.jit.cache.len() >= A64_JIT_BOUNDED_CACHE_CAP {
+            self.jit.cache.clear();
+            self.jit.hot.clear();
         }
         self.jit.cache.insert(key, region.clone());
-        if region.is_some() {
-            self.jit_register_code_page(self.pc & !0xfff);
+        let Some(region) = region else {
+            return false;
+        };
+        for &(_, page) in &region.source_pages {
+            self.jit_register_code_page(page);
         }
-        region.is_some_and(|region| self.jit_run_bounded_inner(&region, fetch))
+        self.jit_run_bounded_inner(&region, fetch)
     }
 
     #[cfg(test)]
@@ -153,6 +162,9 @@ impl AArch64Cpu {
     }
 
     pub(super) fn lift_native_instruction(&self, pc: u64, raw: u32) -> Option<InstructionGraph> {
+        if is_unprivileged_access(raw, self.current_el) || is_unprivileged_pair(raw) {
+            return None;
+        }
         let mut context = LiftContext::new(SourceArch::Aarch64);
         context.aarch64_features = Some(self.config.features);
         let lifted = Aarch64Lifter::strict()
@@ -285,7 +297,9 @@ impl AArch64Cpu {
             self.read_instruction_word_with_pa(self.pc).ok()
         });
         let Some((_, pa)) = actual.filter(|(word, _)| *word == raw) else {
-            self.clear_jit_cache();
+            for &(_, page) in &region.source_pages {
+                self.jit_invalidate_code_page(page);
+            }
             return false;
         };
         if self.check_instruction_entry(raw).is_err() {

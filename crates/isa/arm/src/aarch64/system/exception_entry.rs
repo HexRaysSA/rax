@@ -47,6 +47,7 @@ impl AArch64Cpu {
         let vbar = self.sysregs.bank(target_el).vbar;
 
         // Switch to target EL
+        let old_regime = self.pauth_controls().regime_el();
         self.current_el = target_el;
         self.aarch32 = None;
         self.sp_sel = true; // Use SP_ELx
@@ -62,14 +63,12 @@ impl AArch64Cpu {
         // Set BTYPE to 0
         self.btype = 0;
 
-        // Branch to handler
+        // Branch to handler. Every exception level has its own cached
+        // translations, so none of them become stale here.
         self.pc = vbar.wrapping_add(offset);
-
-        #[cfg(all(
-            feature = "smir-jit",
-            any(target_arch = "aarch64", target_arch = "x86_64")
-        ))]
-        self.invalidate_jit_fast_tlb();
+        if self.pauth_controls().regime_el() != old_regime {
+            self.update_mmu_config();
+        }
 
         Ok(())
     }

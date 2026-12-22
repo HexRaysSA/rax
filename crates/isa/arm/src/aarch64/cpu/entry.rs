@@ -24,6 +24,10 @@ impl AArch64Cpu {
         // entry policy deliver IL without first decoding an absent extension.
         if !self.il {
             self.check_fp_instruction(instruction)?;
+            // What is left to check is the branch type.
+            if self.btype == 0 || !self.config.features.contains(ArmFeatures::BTI) {
+                return Ok(());
+            }
         }
         self.pauth_environment()
             .check_entry(

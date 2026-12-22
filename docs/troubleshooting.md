@@ -144,7 +144,7 @@ First confirm that `smir-jit` was compiled and `RAX_NO_JIT` is not set. Then con
 - self-modifying code invalidation;
 - host CPU feature gates for native vector operations.
 
-Use profiling or JIT counters in the relevant tests rather than assuming that a hot loop compiled.
+Use profiling or JIT counters in the relevant tests rather than assuming that a hot loop compiled. For AArch64 guests, [`RAX_JIT_STATS`](reference/environment-variables.md#rax_jit_stats) reports why instructions were interpreted.
 
 ## JIT and interpreter disagree
 

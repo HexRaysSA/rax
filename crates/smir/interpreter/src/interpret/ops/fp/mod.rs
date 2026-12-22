@@ -124,10 +124,13 @@ impl SmirInterpreter {
                 self.write_fp(ctx, *dst, a.max(b), *precision);
             }
 
+            // This path computes values only; it does not model the FP status
+            // that `signaling` affects.
             OpKind::FCmp {
                 src1,
                 src2,
                 precision,
+                signaling: _,
             } => {
                 let a = self.read_fp(ctx, *src1, *precision);
                 let b = self.read_fp(ctx, *src2, *precision);

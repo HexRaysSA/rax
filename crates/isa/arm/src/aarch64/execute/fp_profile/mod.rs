@@ -69,8 +69,13 @@ pub(super) fn fhm_encoding(insn: u32) -> Option<bool> {
 /// the selected profile and are handled by sve_instruction_selection instead.
 /// None denotes an encoding that this path must never promote.
 pub(in crate::aarch64) fn instruction_features(insn: u32) -> Option<ArmFeatures> {
-    if (insn >> 25) & 15 == 2 {
-        return None;
+    match (insn >> 25) & 15 {
+        2 => return None,
+        // Scalar FP and Advanced SIMD data processing.
+        7 | 15 => {}
+        // Every other class is available on every CPU. Each interpreted
+        // instruction comes here.
+        _ => return Some(ArmFeatures::empty()),
     }
     if !allocation::allocated(insn) || admission::reserved(insn) {
         return None;

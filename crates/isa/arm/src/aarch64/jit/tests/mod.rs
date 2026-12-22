@@ -11,6 +11,7 @@ mod fetch;
 mod memory;
 mod pauth;
 mod permissions;
+mod regions;
 mod resize;
 mod retirement;
 mod saturating;

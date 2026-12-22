@@ -65,6 +65,16 @@ impl AArch64Cpu {
                 "unsupported scalar read width".to_string(),
             ));
         }
+        #[cfg(all(
+            feature = "smir-jit",
+            any(target_arch = "aarch64", target_arch = "x86_64")
+        ))]
+        if self.tlb_serves_access(privileged) {
+            if let Some(value) = self.tlb_read(va, width) {
+                return Ok(value);
+            }
+            self.tlb_note_miss(va, false);
+        }
         // SCTLR.A applies before address translation (AArch64.CheckAlignment).
         self.check_data_alignment(va, width, false, false)?;
         let (mut mapping, mut span) = self.translate_address_span(va, false, false, privileged)?;
@@ -123,12 +133,24 @@ impl AArch64Cpu {
         };
         result
             .map_err(|error| self.physical_memory_error(error, va, pa, width, AccessType::Write))?;
+        self.note_physical_write(pa, width);
+        Ok(())
+    }
+
+    /// Note a completed write to RAM, which makes code compiled from the
+    /// written pages stale.
+    #[inline]
+    pub(in crate::aarch64) fn note_physical_write(&mut self, pa: u64, width: usize) {
         #[cfg(all(
             feature = "smir-jit",
             any(target_arch = "aarch64", target_arch = "x86_64")
         ))]
-        self.note_data_write(va, width);
-        Ok(())
+        self.jit_note_write(pa, width);
+        #[cfg(not(all(
+            feature = "smir-jit",
+            any(target_arch = "aarch64", target_arch = "x86_64")
+        )))]
+        let _ = (pa, width);
     }
 
     pub(super) fn write_data_value(
@@ -142,6 +164,16 @@ impl AArch64Cpu {
             return Err(ArmError::Internal(
                 "unsupported scalar write width".to_string(),
             ));
+        }
+        #[cfg(all(
+            feature = "smir-jit",
+            any(target_arch = "aarch64", target_arch = "x86_64")
+        ))]
+        if self.tlb_serves_access(privileged) {
+            if self.tlb_write(va, value, width) {
+                return Ok(());
+            }
+            self.tlb_note_miss(va, true);
         }
         self.check_data_alignment(va, width, false, true)?;
         let (mut mapping, mut span) = self.translate_address_span(va, true, false, privileged)?;
@@ -186,26 +218,9 @@ impl AArch64Cpu {
                 .map_err(|error| {
                     self.physical_memory_error(error, current, mapping.pa, count, AccessType::Write)
                 })?;
-            #[cfg(all(
-                feature = "smir-jit",
-                any(target_arch = "aarch64", target_arch = "x86_64")
-            ))]
-            self.note_data_write(current, count);
+            self.note_physical_write(mapping.pa, count);
             done += count;
         }
         Ok(())
-    }
-
-    #[cfg(all(
-        feature = "smir-jit",
-        any(target_arch = "aarch64", target_arch = "x86_64")
-    ))]
-    fn note_data_write(&mut self, va: u64, width: usize) {
-        let start = self.effective_data_address(va, self.current_el);
-        let end = self.effective_data_address(va.wrapping_add(width as u64 - 1), self.current_el);
-        self.jit_note_write(start);
-        if start >> 12 != end >> 12 {
-            self.jit_note_write(end);
-        }
     }
 }

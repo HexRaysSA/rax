@@ -26,7 +26,7 @@ These variables are developer controls rather than stable public configuration f
 
 ### `RAX_NO_JIT`
 
-Disables x86 hot-region promotion at runtime in a build that contains `smir-jit`:
+Disables x86 and AArch64 hot-region promotion at runtime in a build that contains `smir-jit`:
 
 ```sh
 RAX_NO_JIT=1 ./target/release/rax ...
@@ -65,6 +65,24 @@ RAX_JIT_NO_MEM=1 ./target/release/rax ...
 ```
 
 Use it to distinguish register/flag lowering from guest-memory helper behavior.
+
+### `RAX_A64_JIT_HOT_THRESHOLD`
+
+Sets how often an AArch64 guest reaches a possible region entry before the code there is compiled. The default is 16, and 1 compiles at the first arrival:
+
+```sh
+RAX_A64_JIT_HOT_THRESHOLD=1 ./target/release/rax ...
+```
+
+### `RAX_JIT_STATS`
+
+Counts what each AArch64 guest CPU did and prints the report to stderr when the CPU is destroyed, so the VM has to exit cleanly:
+
+```sh
+RAX_JIT_STATS=1 ./target/release/rax --arch aarch64 ...
+```
+
+Every line starts with `jit-stats:`. The report gives the instructions that ran in native code and those that were interpreted, by cause; the instruction words that most often kept code from being compiled; the compiled, reused, and rejected regions; the inline TLB fills and flushes; and the host time spent waiting, compiling, in native code, between regions, and interpreting. A value of 0 also enables it. A run with counters is slower than one without, so do not time it.
 
 These controls are not equivalent to Cargo features. `RAX_NO_JIT=1` changes runtime promotion; `--no-default-features --features all-guests,all-personalities` omits the native tier from the build.
 
@@ -294,6 +312,8 @@ RAX_NO_JIT=
 RAX_JIT_VERIFY=
 RAX_JIT_NO_CALL=
 RAX_JIT_NO_MEM=
+RAX_A64_JIT_HOT_THRESHOLD=
+RAX_JIT_STATS=
 RAX_USER_DOCKER_ORACLE=
 RAX_MACHINE=
 RAX_KERNEL=

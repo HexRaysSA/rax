@@ -148,46 +148,31 @@ impl AArch64Cpu {
         // CRm == 1 | 5) may synchronize self-modified instructions. In SMP clusters
         // broadcast the epoch bump and kick peer PEs out of any active JIT loop.
         if crn == 8 {
-            #[cfg(all(
-                feature = "smir-jit",
-                any(target_arch = "aarch64", target_arch = "x86_64")
-            ))]
-            self.invalidate_jit_fast_tlb();
+            self.invalidate_cached_translations();
             if let Some(ref coherency) = self.cluster_coherency {
                 coherency.broadcast_tlbi(self.gic_cpu_id);
             }
         } else if crn == 7 && matches!(crm, 1 | 5) {
-            // `IC IVAU` (op1=3, CRn=7, CRm=5, op2=1) targets a single VA page
-            // in X[rt]; avoid nuking the entire kernel JIT cache on unrelated
-            // pages (e.g. initramfs/file page cache invalidations).
-            let ic_ivau_page = (op1 == 3 && crm == 5 && op2 == 1).then(|| self.get_x(rt) & !0xFFF);
+            // Only `IC IVAU` (op1=3, CRn=7, CRm=5, op2=1) has an address operand.
             #[cfg(all(
                 feature = "smir-jit",
                 any(target_arch = "aarch64", target_arch = "x86_64")
             ))]
-            {
-                match ic_ivau_page {
-                    Some(page) => {
-                        let eff = self.effective_data_address(page, self.current_el) & !0xFFF;
-                        if self.jit.code_pages.contains(&page) || self.jit.code_pages.contains(&eff)
-                        {
-                            self.jit.smc_dirty = true;
-                            self.invalidate_jit_fast_tlb();
-                        }
-                    }
-                    None => {
-                        self.jit.smc_dirty = true;
-                        self.invalidate_jit_fast_tlb();
-                    }
-                }
-            }
+            let page = {
+                let by_address = (op1, crm, op2) == (3, 5, 1);
+                self.jit_maintain_code(by_address.then(|| self.get_x(rt)))
+            };
+            #[cfg(not(all(
+                feature = "smir-jit",
+                any(target_arch = "aarch64", target_arch = "x86_64")
+            )))]
+            let page = None;
             if let Some(ref coherency) = self.cluster_coherency {
-                coherency.broadcast_ic(self.gic_cpu_id, ic_ivau_page);
+                coherency.broadcast_ic(self.gic_cpu_id, page);
             }
         }
 
-        // Everything else (DC/IC/TLBI/...) is a no-op: there are no caches,
-        // and translations are walked on every access.
+        // Everything else, such as cleaning the data cache, is a no-op.
         Ok(CpuExit::Continue)
     }
 

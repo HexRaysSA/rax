@@ -183,7 +183,7 @@ fn aarch64_block_is_clobber_safe(block: &crate::ir::SmirBlock, allow_mem: bool) 
                 | OpKind::Bfi { .. }
                 // IEEE-exact / correctly-rounded scalar FP (run via the FP
                 // trampoline which marshals V0-V31 + FPCR/FPSR). Scalar FMin/FMax
-                // remain excluded because the lowerer emits FMINNM/FMAXNM.
+                // (FMINNM/FMAXNM) are not admitted.
                 | OpKind::FAdd { .. }
                 | OpKind::FSub { .. }
                 | OpKind::FMul { .. }

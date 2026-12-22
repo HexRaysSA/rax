@@ -92,6 +92,11 @@ impl AArch64Cpu {
         }
 
         if self.wfi {
+            #[cfg(all(
+                feature = "smir-jit",
+                any(target_arch = "aarch64", target_arch = "x86_64")
+            ))]
+            self.jit_count_idle(!interrupt.any());
             if interrupt.any() {
                 self.wfi = false;
             } else {
@@ -128,6 +133,7 @@ impl AArch64Cpu {
                 any(target_arch = "aarch64", target_arch = "x86_64")
             ))]
             if self.jit_step_bounded() {
+                self.jit_count(|stats| stats.bounded_instructions += 1);
                 return if let Some(error) = self.execution.native_fault.take() {
                     if fault_exit {
                         Err(error)
@@ -140,6 +146,11 @@ impl AArch64Cpu {
             }
         }
 
+        #[cfg(all(
+            feature = "smir-jit",
+            any(target_arch = "aarch64", target_arch = "x86_64")
+        ))]
+        self.jit_count_interpreted();
         self.pc_ring[self.pc_ring_idx] = self.pc;
         self.pc_ring_idx = (self.pc_ring_idx + 1) % self.pc_ring.len();
 

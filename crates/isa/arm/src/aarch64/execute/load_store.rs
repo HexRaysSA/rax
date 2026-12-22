@@ -312,9 +312,11 @@ impl AArch64Cpu {
             let newval = self.get_x(rt) & m;
             let old = if !self.memory.is_big_endian() && (addr & 0xFFF) + (width as u64) <= 4096 {
                 let pa = self.translate_address(addr, true, false)?;
-                self.memory
-                    .atomic_cas_le(pa, width, compare, newval, order)?
-                    .0
+                let (old, _) = self
+                    .memory
+                    .atomic_cas_le(pa, width, compare, newval, order)?;
+                self.note_physical_write(pa, width);
+                old
             } else {
                 let old = match size {
                     0 => self.mem_read_u8(addr)? as u64,
@@ -379,9 +381,11 @@ impl AArch64Cpu {
             let (lo, hi) =
                 if !self.memory.is_big_endian() && (addr & 0xFFF) + (total as u64) <= 4096 {
                     let pa = self.translate_address(addr, true, false)?;
-                    self.memory
-                        .atomic_cas_pair_le(pa, elsize, (s1, s2), (t1, t2), order)?
-                        .0
+                    let (old, _) =
+                        self.memory
+                            .atomic_cas_pair_le(pa, elsize, (s1, s2), (t1, t2), order)?;
+                    self.note_physical_write(pa, total);
+                    old
                 } else if sz == 0 {
                     let hi_addr = addr.wrapping_add(4);
                     let lo = self.mem_read_u32(addr)?;
@@ -470,6 +474,7 @@ impl AArch64Cpu {
                     }
                     std::sync::atomic::fence(std::sync::atomic::Ordering::SeqCst);
                 }
+                self.note_physical_write(pa, width);
             }
             return Ok(CpuExit::Continue);
         }
@@ -521,6 +526,15 @@ impl AArch64Cpu {
         }
         if is_load {
             let data = self.memory.read_exclusive(pa, datasize)?;
+            // Later stores to the page have to reach the monitor.
+            #[cfg(all(
+                feature = "smir-jit",
+                any(target_arch = "aarch64", target_arch = "x86_64")
+            ))]
+            {
+                let va = self.effective_data_address(address, self.current_el);
+                self.jit.fast_tlb.invalidate_write_page(va);
+            }
             for (index, bytes) in data.chunks_exact(elsize).enumerate() {
                 let mut word = [0; 8];
                 let value = if big_endian {
@@ -548,6 +562,9 @@ impl AArch64Cpu {
                 }
             }
             let written = self.memory.write_exclusive(pa, &data)?;
+            if written {
+                self.note_physical_write(pa, datasize);
+            }
             self.set_w(rs, u32::from(!written));
         }
         if is_ordered && is_load {
@@ -1064,8 +1081,11 @@ impl AArch64Cpu {
 
         let old = if !self.memory.is_big_endian() && (addr & 0xFFF) + (width as u64) <= 4096 {
             let pa = self.translate_address(addr, true, false)?;
-            self.memory
-                .atomic_rmw_le(pa, width, ram_op, operand, order)?
+            let old = self
+                .memory
+                .atomic_rmw_le(pa, width, ram_op, operand, order)?;
+            self.note_physical_write(pa, width);
+            old
         } else {
             let old = match size {
                 0 => self.mem_read_u8(addr)? as u64,

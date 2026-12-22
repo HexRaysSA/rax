@@ -656,6 +656,7 @@ mod exec_tests {
                 src1: gpr(X86Reg::Xmm(8)),
                 src2: gpr(X86Reg::Xmm(6)),
                 precision: FpPrecision::F64,
+                signaling: false,
             },
         );
         b.set_terminator(Terminator::Return { values: Vec::new() });
@@ -693,5 +694,45 @@ mod exec_tests {
         assert_eq!(regs.gpr[3], 26);
         // UCOMISD(-25.5, +25.5) => CF=1 (bit 0), PF=0 (bit 2), ZF=0 (bit 6)
         assert_eq!(regs.rflags & 0x45, 0x01);
+    }
+
+    #[test]
+    fn only_a_signaling_fcmp_raises_invalid_for_a_quiet_nan() {
+        const INVALID: u32 = 1;
+        let single = (1.0f32.to_bits().into(), f32::NAN.to_bits().into());
+        let double = (1.0f64.to_bits(), f64::NAN.to_bits());
+        for (precision, (one, quiet_nan)) in
+            [(FpPrecision::F32, single), (FpPrecision::F64, double)]
+        {
+            for signaling in [false, true] {
+                let mut b = FunctionBuilder::new(FunctionId(11), 0x6000);
+                b.push_op(
+                    0x6000,
+                    OpKind::FCmp {
+                        src1: gpr(X86Reg::Xmm(0)),
+                        src2: gpr(X86Reg::Xmm(1)),
+                        precision,
+                        signaling,
+                    },
+                );
+                b.set_terminator(Terminator::Return { values: Vec::new() });
+
+                let mut lowerer = X86_64Lowerer::new();
+                let lowered = lowerer.lower_function(&b.finish()).expect("lower FCmp");
+                let code = lowerer.finalize().expect("finalize");
+                let exec = ExecMem::new(&code).expect("ExecMem");
+                let mut regs = GuestRegs::default();
+                regs.rflags = 0x2;
+                regs.mxcsr = 0x1f80;
+                regs.vector_active = crate::admission::X86_VECTOR_STATE_YMM16;
+                regs.zmm[0][0] = one;
+                regs.zmm[1][0] = quiet_nan;
+                exec.run(lowered.entry_offset, &mut regs);
+
+                let case = format!("{precision:?}, signaling: {signaling}");
+                assert_eq!(regs.rflags & 0x45, 0x45, "{case}: unordered");
+                assert_eq!(regs.mxcsr & INVALID != 0, signaling, "{case}: Invalid");
+            }
+        }
     }
 }

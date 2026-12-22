@@ -46,12 +46,22 @@ mod cache;
     any(target_arch = "aarch64", target_arch = "x86_64")
 ))]
 mod compile;
+#[cfg(all(
+    feature = "smir-jit",
+    any(target_arch = "aarch64", target_arch = "x86_64")
+))]
+mod entry;
 mod execution;
 #[cfg(all(
     feature = "smir-jit",
     any(target_arch = "aarch64", target_arch = "x86_64")
 ))]
 mod fallback;
+#[cfg(all(
+    feature = "smir-jit",
+    any(target_arch = "aarch64", target_arch = "x86_64")
+))]
+mod invalidate;
 #[cfg(all(
     feature = "smir-jit",
     any(target_arch = "aarch64", target_arch = "x86_64")
@@ -87,6 +97,11 @@ mod slice;
 ))]
 mod state;
 #[cfg(all(
+    feature = "smir-jit",
+    any(target_arch = "aarch64", target_arch = "x86_64")
+))]
+mod stats;
+#[cfg(all(
     test,
     feature = "smir-jit",
     any(target_arch = "aarch64", target_arch = "x86_64")
@@ -107,6 +122,11 @@ mod vector_memory;
     any(target_arch = "aarch64", target_arch = "x86_64")
 ))]
 mod verify;
+#[cfg(all(
+    feature = "smir-jit",
+    any(target_arch = "aarch64", target_arch = "x86_64")
+))]
+mod words;
 
 pub(super) use execution::NativeExecution;
 #[cfg(all(

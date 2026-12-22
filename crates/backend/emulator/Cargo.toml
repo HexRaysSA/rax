@@ -13,6 +13,7 @@ workspace = true
 
 [features]
 default = ["guest-arm", "guest-ebpf", "guest-riscv"]
+debug = ["rax-contracts/debug"]
 test-instrumentation = [
     "dep:serde_json",
     "rax-contracts/test-instrumentation",

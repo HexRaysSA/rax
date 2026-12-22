@@ -269,30 +269,6 @@ pub(crate) fn fp64_mant_exp(bits: u64) -> Option<(u64, i32)> {
     }
 }
 
-pub(crate) fn fp64_div_exact(a: u64, b: u64) -> bool {
-    let Some((na, ea)) = fp64_mant_exp(a) else {
-        return true;
-    };
-    let Some((nb, eb)) = fp64_mant_exp(b) else {
-        return true;
-    };
-    if nb == 0 {
-        return true;
-    }
-    let g = gcd_u64(na, nb);
-    let mut numer = na / g;
-    let denom = nb / g;
-    if !denom.is_power_of_two() {
-        return false;
-    }
-    while numer & 1 == 0 {
-        numer >>= 1;
-    }
-    let exp = ea - eb - denom.trailing_zeros() as i32;
-    let sig_bits = 64 - numer.leading_zeros() as i32;
-    sig_bits <= 53 || exp + sig_bits <= -1021
-}
-
 pub(crate) fn fp64_sqrt_exact(bits: u64) -> bool {
     let Some((mut mant, mut exp)) = fp64_mant_exp(bits) else {
         return true;

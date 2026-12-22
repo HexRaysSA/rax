@@ -1,9 +1,86 @@
-//! Native integer lane arithmetic with independent boundary expectations.
+//! Native one-lane moves and integer lane arithmetic with independent boundary
+//! expectations.
 
 use crate::smir::ir::ops::OpKind;
-use crate::smir::ir::types::{VLaneOp, VecElementType};
+use crate::smir::ir::types::VecElementType::{self, I8, I16, I32, I64};
+use crate::smir::ir::types::{SignExtend, VLaneOp, VReg};
 
-use super::{lower_ops, run_aarch64_code_with_regs_and_simd, v};
+use super::{code_words, lower_ops, run_aarch64_code_with_regs_and_simd, v, x};
+
+const RET: u32 = 0xd65f_03c0;
+
+#[test]
+fn a_one_lane_broadcast_writes_its_element_and_clears_the_rest() {
+    const SCALAR: u64 = 0x8877_6655_4433_2211;
+    let zero = VReg::Imm(0);
+    // Encodings from `llvm-mc -triple=aarch64`. The narrow forms need no
+    // FEAT_FP16, so they are `movi v31.2d, #0` and `ins`.
+    for (elem, scalar, host, result) in [
+        (I8, x(1), vec![0x6f00_e41f, 0x4e01_1c3f], 0x11), // ins v31.b[0], w1
+        (I8, zero, vec![0x6f00_e41f, 0x4e01_1fff], 0),    // ins v31.b[0], wzr
+        (I16, x(1), vec![0x6f00_e41f, 0x4e02_1c3f], 0x2211), // ins v31.h[0], w1
+        (I16, zero, vec![0x6f00_e41f, 0x4e02_1fff], 0),   // ins v31.h[0], wzr
+        (I32, x(1), vec![0x1e27_003f], 0x4433_2211),      // fmov s31, w1
+        (I32, zero, vec![0x1e27_03ff], 0),                // fmov s31, wzr
+        (I64, x(1), vec![0x9e67_003f], SCALAR),           // fmov d31, x1
+        (I64, zero, vec![0x9e67_03ff], 0),                // fmov d31, xzr
+    ] {
+        let code = lower_ops(vec![OpKind::VBroadcast {
+            dst: v(31),
+            scalar,
+            elem,
+            lanes: 1,
+        }]);
+        let expected = [host, vec![RET]].concat();
+        assert_eq!(code_words(&code), expected, "{elem:?} from {scalar:?}");
+
+        let preset = [(31, u64::MAX, u64::MAX)];
+        let (_, simd, _) = run_aarch64_code_with_regs_and_simd(&code, &[(1, SCALAR)], &preset);
+        assert_eq!(simd[31], (result, 0), "{elem:?} from {scalar:?}");
+    }
+}
+
+#[test]
+fn a_copied_element_becomes_one_scalar_dup() {
+    const SOURCE: (u64, u64) = (0x8877_6655_4433_2211, 0xfeed_dccb_baa9_9887);
+    // Encodings from `llvm-mc -triple=aarch64`: the first and last lane.
+    for (elem, lane, instruction, result) in [
+        (I8, 0, 0x5e01_0420, 0x11),         // dup b0, v1.b[0]
+        (I8, 15, 0x5e1f_0420, 0xfe),        // dup b0, v1.b[15]
+        (I16, 0, 0x5e02_0420, 0x2211),      // dup h0, v1.h[0]
+        (I16, 7, 0x5e1e_0420, 0xfeed),      // dup h0, v1.h[7]
+        (I32, 0, 0x5e04_0420, 0x4433_2211), // dup s0, v1.s[0]
+        (I32, 3, 0x5e1c_0420, 0xfeed_dccb), // dup s0, v1.s[3]
+        (I64, 0, 0x5e08_0420, SOURCE.0),    // dup d0, v1.d[0]
+        (I64, 1, 0x5e18_0420, SOURCE.1),    // dup d0, v1.d[1]
+    ] {
+        let element = VReg::virt(0);
+        let code = lower_ops(vec![
+            OpKind::VExtractLane {
+                dst: element,
+                vec: v(1),
+                lane,
+                elem,
+                sign: SignExtend::Zero,
+            },
+            OpKind::VBroadcast {
+                dst: v(0),
+                scalar: element,
+                elem,
+                lanes: 1,
+            },
+        ]);
+        assert_eq!(code_words(&code), [instruction, RET], "{elem:?}[{lane}]");
+
+        let (_, simd, _) = run_aarch64_code_with_regs_and_simd(
+            &code,
+            &[],
+            &[(0, u64::MAX, u64::MAX), (1, SOURCE.0, SOURCE.1)],
+        );
+        assert_eq!(simd[0], (result, 0), "{elem:?}[{lane}]");
+        assert_eq!(simd[1], SOURCE, "{elem:?}[{lane}]: source");
+    }
+}
 
 #[test]
 fn lowers_vlane_integer_runtime() {

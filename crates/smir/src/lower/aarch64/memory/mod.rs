@@ -682,10 +682,11 @@ impl Aarch64Lowerer {
                     sign: SignExtend::Sign,
                 },
             ) if width == width2 => {
-                if *width != MemWidth::B8 {
+                // LDPSW sign-extends two adjacent words.
+                if *width != MemWidth::B4 {
                     return Ok(None);
                 }
-                if !Self::addr_plus_eq(addr1, addr2, 8) {
+                if !Self::addr_plus_eq(addr1, addr2, 4) {
                     return Ok(None);
                 }
                 Ok(Some((

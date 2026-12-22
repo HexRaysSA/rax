@@ -616,6 +616,7 @@ impl ArmCpu for AArch64Cpu {
             .any(|(a, s, k)| *a == addr && *s == size && *k == kind)
         {
             self.watchpoints.push((addr, size, kind));
+            self.invalidate_cached_translations();
         }
         Ok(())
     }

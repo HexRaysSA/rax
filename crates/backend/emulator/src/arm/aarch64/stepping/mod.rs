@@ -6,6 +6,12 @@ use super::*;
     feature = "smir-jit",
     any(target_arch = "aarch64", target_arch = "x86_64")
 ))]
+mod accelerated_tests;
+#[cfg(all(
+    test,
+    feature = "smir-jit",
+    any(target_arch = "aarch64", target_arch = "x86_64")
+))]
 mod bounded_jit_tests;
 #[cfg(test)]
 mod el0_id_tests;
@@ -40,6 +46,23 @@ impl Aarch64Vcpu {
         let delta = self.cpu.instruction_count().wrapping_sub(before);
         self.insn_count.fetch_add(delta, Ordering::Relaxed);
         result
+    }
+
+    /// Run at least one and up to `budget` instructions, in native code where
+    /// possible. Returns the outcome and the number of attempts.
+    #[cfg(all(
+        feature = "smir-jit",
+        any(target_arch = "x86_64", target_arch = "aarch64")
+    ))]
+    pub(super) fn step_system_accelerated(
+        &mut self,
+        budget: u64,
+    ) -> (core::result::Result<CpuExit, ArmError>, u64) {
+        let before = self.cpu.instruction_count();
+        let outcome = self.cpu.step_system_accelerated(budget);
+        let delta = self.cpu.instruction_count().wrapping_sub(before);
+        self.insn_count.fetch_add(delta, Ordering::Relaxed);
+        outcome
     }
 
     pub(super) fn step_micro(&mut self) -> Result<Option<VcpuExit>> {

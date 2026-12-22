@@ -6,10 +6,66 @@ use crate::ir::ops::{OpKind, SmirOp};
 use crate::ir::types::*;
 use crate::lift::{LiftContext, LiftError};
 use rax_model_arm::decoder::{
-    AddressingMode, DecodedInsn, FpRegSize, FpRegister, Operand, Register,
+    AddressingMode, DecodedInsn, FpRegSize, FpRegister, MemOperand, Operand, Register,
 };
 
 impl Aarch64Lifter {
+    /// Leave a general-purpose load that also writes back to a register it
+    /// loads to the interpreter. The result is CONSTRAINED UNPREDICTABLE, and
+    /// the interpreter keeps the loaded value.
+    fn check_load_writeback(
+        mem: &MemOperand,
+        destinations: &[&Register],
+        pc: u64,
+    ) -> Result<(), LiftError> {
+        // Register 31 is SP as the base and XZR as a destination.
+        let overwrites_base = mem.mode != AddressingMode::Offset
+            && mem.base.num != 31
+            && destinations
+                .iter()
+                .any(|destination| destination.num == mem.base.num);
+        if overwrites_base {
+            return Err(LiftError::Unsupported {
+                addr: pc,
+                mnemonic: format!("load into its writeback base X{}", mem.base.num),
+            });
+        }
+        Ok(())
+    }
+
+    /// Leave a pre-indexed store of its own base to the interpreter, which
+    /// stores the value from before the writeback. The lifted writeback comes
+    /// first, so the store would use the new value.
+    fn check_store_writeback(
+        mem: &MemOperand,
+        sources: &[&Register],
+        pc: u64,
+    ) -> Result<(), LiftError> {
+        // Register 31 is SP as the base and XZR as a source.
+        let stores_base = mem.mode == AddressingMode::PreIndex
+            && mem.base.num != 31
+            && sources.iter().any(|source| source.num == mem.base.num);
+        if stores_base {
+            return Err(LiftError::Unsupported {
+                addr: pc,
+                mnemonic: format!("pre-indexed store of its base X{}", mem.base.num),
+            });
+        }
+        Ok(())
+    }
+
+    /// `Rt == Rt2` is CONSTRAINED UNPREDICTABLE for a load pair, and the
+    /// interpreter selects UNDEFINED. Leave it at the frontier.
+    fn check_distinct_destinations(first: u8, second: u8, pc: u64) -> Result<(), LiftError> {
+        if first == second {
+            return Err(LiftError::Unsupported {
+                addr: pc,
+                mnemonic: format!("load pair with equal destinations {first}"),
+            });
+        }
+        Ok(())
+    }
+
     pub(crate) fn lift_load(
         &self,
         insn: &DecodedInsn,
@@ -34,11 +90,7 @@ impl Aarch64Lifter {
                     pc,
                     OpKind::Load {
                         dst: load_dst,
-                        addr: Address::PcRel {
-                            offset: *off,
-                            disp_size: DispSize::Auto,
-                            base: None,
-                        },
+                        addr: Self::literal_address(pc, *off),
                         width,
                         sign: extend,
                     },
@@ -59,6 +111,7 @@ impl Aarch64Lifter {
             }
             _ => return Err(LiftError::Internal("invalid load operands".to_string())),
         };
+        Self::check_load_writeback(mem, &[rd], pc)?;
 
         let dst = self.dst_reg(rd, ctx);
         let load_dst = if extend == SignExtend::Sign && !rd.is_64bit {
@@ -121,6 +174,7 @@ impl Aarch64Lifter {
             (Some(Operand::Reg(r)), Some(Operand::Mem(m))) => (r, m),
             _ => return Err(LiftError::Internal("invalid store operands".to_string())),
         };
+        Self::check_store_writeback(mem, &[rt], pc)?;
 
         let src = self.arm_reg(rt);
         let (addr, pre_ops) = self.mem_to_addr(mem, ctx);
@@ -391,23 +445,28 @@ impl Aarch64Lifter {
             insn.operands.get(1),
             insn.operands.get(2),
         ) {
-            (Some(Operand::Reg(r1)), Some(Operand::Reg(r2)), Some(Operand::Mem(m))) => (
-                self.dst_reg(r1, ctx),
-                self.dst_reg(r2, ctx),
-                Self::gpr_pair_width(r1),
-                m,
-            ),
+            (Some(Operand::Reg(r1)), Some(Operand::Reg(r2)), Some(Operand::Mem(m))) => {
+                Self::check_distinct_destinations(r1.num, r2.num, pc)?;
+                Self::check_load_writeback(m, &[r1, r2], pc)?;
+                let width = if extend == SignExtend::Sign {
+                    // LDPSW loads words into 64-bit registers with two loads.
+                    // The second would use the base the first replaced.
+                    if r1.num == m.base.num && r1.num != 31 {
+                        return Err(LiftError::Unsupported {
+                            addr: pc,
+                            mnemonic: format!("LDPSW into its base X{}", r1.num),
+                        });
+                    }
+                    MemWidth::B4
+                } else {
+                    Self::gpr_pair_width(r1)
+                };
+                (self.dst_reg(r1, ctx), self.dst_reg(r2, ctx), width, m)
+            }
             (Some(Operand::FpReg(r1)), Some(Operand::FpReg(r2)), Some(Operand::Mem(m)))
                 if extend == SignExtend::Zero =>
             {
-                // `Rt == Rt2` is CONSTRAINED UNPREDICTABLE for a load, and the
-                // interpreter selects UNDEFINED. Leave it at the frontier.
-                if r1.num == r2.num {
-                    return Err(LiftError::Unsupported {
-                        addr: pc,
-                        mnemonic: format!("SIMD load pair with equal destinations V{}", r1.num),
-                    });
-                }
+                Self::check_distinct_destinations(r1.num, r2.num, pc)?;
                 (
                     Self::fp_vreg(r1),
                     Self::fp_vreg(r2),
@@ -504,12 +563,15 @@ impl Aarch64Lifter {
             insn.operands.get(1),
             insn.operands.get(2),
         ) {
-            (Some(Operand::Reg(r1)), Some(Operand::Reg(r2)), Some(Operand::Mem(m))) => (
-                self.arm_reg(r1),
-                self.arm_reg(r2),
-                Self::gpr_pair_width(r1),
-                m,
-            ),
+            (Some(Operand::Reg(r1)), Some(Operand::Reg(r2)), Some(Operand::Mem(m))) => {
+                Self::check_store_writeback(m, &[r1, r2], pc)?;
+                (
+                    self.arm_reg(r1),
+                    self.arm_reg(r2),
+                    Self::gpr_pair_width(r1),
+                    m,
+                )
+            }
             (Some(Operand::FpReg(r1)), Some(Operand::FpReg(r2)), Some(Operand::Mem(m))) => (
                 Self::fp_vreg(r1),
                 Self::fp_vreg(r2),

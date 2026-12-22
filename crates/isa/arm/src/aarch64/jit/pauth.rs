@@ -153,10 +153,7 @@ impl AArch64Cpu {
         // Typed PAuth has no system-register writes. Preserve the live system
         // bank object (including timers and cache ownership); commit only the
         // GPR/SP/PSTATE/PC/event effects represented by this instruction.
-        if self
-            .set_pstate_bits_from_native(exported.regs.pstate)
-            .is_err()
-        {
+        if self.apply_pstate_bits(exported.regs.pstate).is_err() {
             return false;
         }
         self.x = state.x;

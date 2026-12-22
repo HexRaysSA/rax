@@ -109,6 +109,62 @@ fn a64_intra_slice_ldxr_str_stxr_invalidates_write_fast_tlb() {
 }
 
 #[test]
+fn a64_single_steps_see_mapping_changes_made_after_a_native_slice() {
+    // A slice of one instruction never runs native code, so nothing flushes the
+    // translations that the native slice before it cached.
+    let prog = [
+        0xf940_0022u32, // ldr  x2, [x1]
+        0xf900_0422,    // str  x2, [x1, #8]
+        0xf100_0484,    // subs x4, x4, #1
+        0x54ff_ffa1,    // b.ne -12
+        0xd400_0001,    // svc  #0
+    ];
+    let (load, store) = (CODE, CODE + 4);
+    let fault = |addr, access, kind, pc| {
+        A64Exit::Fault(AccessFault {
+            addr,
+            access,
+            kind,
+            pc,
+        })
+    };
+    let run_natively = || {
+        let mut cpu = A64UserCpu::new(&two_page_space(&words(&prog)));
+        cpu.core_mut().set_pc(CODE);
+        cpu.core_mut().set_x(1, DATA);
+        cpu.core_mut().set_x(4, 1000);
+        assert!(matches!(cpu.run(10_000), A64Exit::Svc { .. }));
+        cpu
+    };
+
+    let mut cpu = run_natively();
+    cpu.space().protect(DATA, 0x1000, Perms::READ).unwrap();
+    cpu.core_mut().set_pc(store);
+    let denied = AccessFaultKind::Permission;
+    assert_eq!(
+        cpu.run(1),
+        fault(DATA + 8, MemoryAccessKind::Write, denied, store)
+    );
+
+    let mut cpu = run_natively();
+    cpu.space().unmap(DATA, 0x1000).unwrap();
+    cpu.core_mut().set_pc(load);
+    let unmapped = AccessFaultKind::Unmapped;
+    assert_eq!(
+        cpu.run(1),
+        fault(DATA, MemoryAccessKind::Read, unmapped, load)
+    );
+
+    let mut cpu = run_natively();
+    cpu.space().unmap(CODE, 0x1000).unwrap();
+    cpu.core_mut().set_pc(load);
+    assert_eq!(
+        cpu.run(1),
+        fault(CODE, MemoryAccessKind::Fetch, unmapped, load)
+    );
+}
+
+#[test]
 fn rv64_intra_slice_lrd_sd_scd_invalidates_write_fast_tlb() {
     // Warm up write fast-TLB on page `DATA` (`sd a0, 128(a1)`), then in the SAME
     // slice execute `lr.d a2, (a1)`, plain `sd a3, 0(a1)`, and `sc.d a5, a6, (a1)`.

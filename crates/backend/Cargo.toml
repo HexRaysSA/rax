@@ -13,7 +13,12 @@ workspace = true
 
 [features]
 default = ["guest-arm", "guest-hexagon", "guest-riscv", "guest-x86_64"]
-debug = ["rax-contracts/debug", "rax-isa-hexagon?/debug", "rax-isa-x86_64?/debug"]
+debug = [
+    "rax-backend-emulator/debug",
+    "rax-contracts/debug",
+    "rax-isa-hexagon?/debug",
+    "rax-isa-x86_64?/debug",
+]
 guest-arm = ["dep:rax-isa-arm", "rax-backend-emulator/guest-arm"]
 guest-hexagon = [
     "dep:rax-devices-hexagon",

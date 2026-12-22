@@ -1456,17 +1456,17 @@ fn fuses_pair_memory_apx_egpr_value_operands() {
         OpKind::Load {
             dst: x86(X86Reg::R20),
             addr: Address::Direct(x(1)),
-            width: MemWidth::B8,
+            width: MemWidth::B4,
             sign: SignExtend::Sign,
         },
         OpKind::Load {
             dst: x86(X86Reg::R21),
             addr: Address::BaseOffset {
                 base: x(1),
-                offset: 8,
+                offset: 4,
                 disp_size: DispSize::Auto,
             },
-            width: MemWidth::B8,
+            width: MemWidth::B4,
             sign: SignExtend::Sign,
         },
     ]);

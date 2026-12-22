@@ -8,6 +8,7 @@ mod fence;
 mod fixtures;
 mod flags;
 mod fp;
+mod fp_compare;
 mod fp_execution;
 mod hybrid_jit;
 mod lane;
@@ -4610,66 +4611,6 @@ fn assert_fp_unary_f64(label: &str, kind: OpKind, src: f64, expected: f64) {
         out[1],
         (src_bits, 0x1111_1111_1111_1111),
         "{label}: src preserved",
-    );
-}
-
-fn assert_fp_compare_f32(label: &str, src1: f32, src2: f32, expected_nzcv: u8) {
-    let src1_bits = u64::from(src1.to_bits());
-    let src2_bits = u64::from(src2.to_bits());
-    let code = lower_single_op(OpKind::FCmp {
-        src1: v(1),
-        src2: v(2),
-        precision: FpPrecision::F32,
-    });
-    let (out, out_nzcv) = run_aarch64_code_with_simd_and_nzcv(
-        &code,
-        &[
-            (1, src1_bits, 0x1111_1111_1111_1111),
-            (2, src2_bits, 0x2222_2222_2222_2222),
-        ],
-        0b1111,
-    );
-
-    assert_eq!(out_nzcv, expected_nzcv, "{label}: nzcv");
-    assert_eq!(
-        out[1],
-        (src1_bits, 0x1111_1111_1111_1111),
-        "{label}: src1 preserved",
-    );
-    assert_eq!(
-        out[2],
-        (src2_bits, 0x2222_2222_2222_2222),
-        "{label}: src2 preserved",
-    );
-}
-
-fn assert_fp_compare_f64(label: &str, src1: f64, src2: f64, expected_nzcv: u8) {
-    let src1_bits = src1.to_bits();
-    let src2_bits = src2.to_bits();
-    let code = lower_single_op(OpKind::FCmp {
-        src1: v(1),
-        src2: v(2),
-        precision: FpPrecision::F64,
-    });
-    let (out, out_nzcv) = run_aarch64_code_with_simd_and_nzcv(
-        &code,
-        &[
-            (1, src1_bits, 0x1111_1111_1111_1111),
-            (2, src2_bits, 0x2222_2222_2222_2222),
-        ],
-        0b1111,
-    );
-
-    assert_eq!(out_nzcv, expected_nzcv, "{label}: nzcv");
-    assert_eq!(
-        out[1],
-        (src1_bits, 0x1111_1111_1111_1111),
-        "{label}: src1 preserved",
-    );
-    assert_eq!(
-        out[2],
-        (src2_bits, 0x2222_2222_2222_2222),
-        "{label}: src2 preserved",
     );
 }
 

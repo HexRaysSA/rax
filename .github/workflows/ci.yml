@@ -161,11 +161,14 @@ jobs:
         run: |
           cargo test --locked -p rax-memory --features debug --lib reservations:: -- --test-threads=1
           set -o pipefail
-          case_name=runtime::tests::checkpoint::debugger_cache_failure_prevents_every_checkpoint_capture_before_publication
-          witness="$RUNNER_TEMP/rax-vm-debugger-cache.out"
-          cargo test --locked -p rax-vm --features smir-jit,debug --lib "$case_name" -- \
-            --exact --test-threads=1 --color never | tee "$witness"
-          grep -F -x "test $case_name ... ok" "$witness"
+          for case_name in \
+            runtime::tests::checkpoint::debugger_cache_failure_prevents_every_checkpoint_capture_before_publication \
+            runtime::tests::aarch64_cluster::bounded_native::a_debugger_write_replaces_hot_code_on_every_cpu; do
+            witness="$RUNNER_TEMP/rax-vm-debugger-cache.out"
+            cargo test --locked -p rax-vm --features smir-jit,debug --lib "$case_name" -- \
+              --exact --test-threads=1 --color never | tee "$witness"
+            grep -F -x "test $case_name ... ok" "$witness"
+          done
           cargo test --locked --no-default-features --features all-guests,all-personalities,x86_64-suite,smir-jit,debug --test hvf_guest_translation --test hvf_mmio -- --test-threads=1
       - name: Independent two-CPU QEMU memory reference
         run: |
