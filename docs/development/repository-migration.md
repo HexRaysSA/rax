@@ -385,11 +385,17 @@ module name.
 | Former path | Current path |
 |---|---|
 | `runtime.rs`, `snapshot.rs` | `runtime/mod.rs`, `snapshot/mod.rs` |
-| `runtime/checkpoint_io*.rs` | `runtime/checkpoint_io/` with device and timer cases in `tests/` |
-| `runtime/{pc_interrupts,pci_state,port_io}.rs` | Each module's own directory, including its tests |
-| `runtime/aarch64_*.rs` | `runtime/aarch64_cluster_tests/` |
-| `runtime/a32_*.rs` | `runtime/backend_context_tests/` |
-| Native checkpoint, debugger, PC firmware and S5L context tests | `runtime/{native_checkpoint_tests,gdb_lifecycle_tests,gdb_smp_tests,pc_firmware_tests,s5l_context_tests}/` |
+| Machine construction in `runtime.rs` | `runtime/construction.rs` |
+| `runtime/clock.rs` | `runtime/timing.rs` |
+| CPU starts, stops and platform power-off | `runtime/power.rs` |
+| `runtime/{riscv_startup,pc_firmware}.rs` | `runtime/startup/{riscv,pc_firmware}.rs` |
+| `runtime/{bus_owner,mmio,port_io,pci_state}.rs` | `runtime/devices/{bus_owner,mmio,port_io,pci}`; `runtime::pci_state` still resolves |
+| `runtime/{lapic,pc_interrupts}.rs`, serial interrupts and interprocessor requests | `runtime/interrupts/{lapic,pc,serial,ipi}` |
+| `runtime/checkpoint_{capture,restore,io}.rs`, `runtime/backend_transaction.rs` | `runtime/checkpoint/{capture,restore,io,publication}` |
+| Base snapshot capture in `runtime.rs` | `runtime/checkpoint/base.rs` |
+| `runtime/{debugger,debugger_control,debugger_memory}.rs` | `runtime/debugger/{mod,control,memory}` |
+| `runtime/*_tests.rs`, `runtime/aarch64_*.rs`, `runtime/a32_*.rs` | `runtime/tests/`, one module per behavior or guest |
+| Shared x86 test VM in `runtime/execution_tests.rs` | `runtime/tests/fixture.rs` |
 | `snapshot/execution*.rs` | `snapshot/execution/` with deadline, EOI and IPI records |
 | CPU coherence, Intel file owner and physical cache tests | `snapshot/{cpus,intel_bundle_tests,physical_memory}/` |
 

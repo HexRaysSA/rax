@@ -72,6 +72,8 @@ contract remains unchanged.
 | --- | --- |
 | Online/startup states, selection cursor, aggregate retirements | `crates/vm/src/runtime/coordinator.rs` |
 | Host console, device servicing, selected-CPU exit completion | `crates/vm/src/runtime/execution.rs` |
+| Interprocessor interrupt delivery | `crates/vm/src/runtime/interrupts/ipi.rs` |
+| CPU starts, stops and platform power-off | `crates/vm/src/runtime/power.rs` |
 | x86 INIT register/private-state transition | `crates/isa/x86_64/src/cpu/vcpu_impl/startup.rs` |
 | Direct x86 attempts and retirement-aware fault delivery | `crates/isa/x86_64/src/cpu/stepping.rs` |
 | Local APIC registers and outgoing FIFO | `crates/devices/pc/src/lapic/mod.rs` |

@@ -56,8 +56,10 @@ def main():
     root, out = a.repo.resolve(), a.work_dir.resolve()
     out.mkdir(parents=True, exist_ok=True)
     sources = [
-        'crates/vm/src/runtime/mod.rs',
-        'crates/vm/src/runtime/pci_state/mod.rs',
+        'crates/vm/src/runtime/construction.rs',
+        'crates/vm/src/runtime/checkpoint/capture.rs',
+        'crates/vm/src/runtime/checkpoint/restore.rs',
+        'crates/vm/src/runtime/devices/pci/mod.rs',
         'crates/devices/core/src/pci/checkpoint.rs',
         'crates/vm/src/snapshot/pci.rs',
         'crates/vm/src/snapshot/physical_memory/mod.rs',

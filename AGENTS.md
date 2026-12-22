@@ -247,7 +247,9 @@ and callers before changing an interface.
 | `crates/memory/src/` | Process address translation interface, guest RAM allocation, KVM memory slots and capacity, PC and AArch64 virt layouts, atomic RAM, code pages, reservations, Windows backing allocation, MMIO and RISC-V memory operations |
 | `src/cli/` | CLI parsing |
 | `crates/vm/src/config/` | Configuration files, defaults, precedence and validation |
-| `crates/vm/src/runtime/` | Vmm coordination, execution, devices, checkpoints and debugger control |
+| `crates/vm/src/runtime/` | `Vmm`: machine construction, CPU selection and power, execution, and virtual time |
+| `crates/vm/src/runtime/{startup,devices,interrupts}/` | Boot state, device buses and PCI attachment, and interrupt routing |
+| `crates/vm/src/runtime/{checkpoint,debugger}/` | Checkpoint capture and restore, and debugger control and memory access |
 | `crates/vm/src/snapshot/` | Checkpoint file framing, validation and section records |
 | `crates/vm/src/{backend,vcpu,tso}.rs` | Backend creation, vCPU contract exports and host memory ordering selection |
 | `src/vm/` | Compatibility exports |
@@ -378,7 +380,7 @@ the exact guest frontier.
 | Hexagon semantics | `crates/isa/hexagon/src/semantics/`, `crates/isa/hexagon/model/src/`, `crates/isa/hexagon/src/cpu/` | `crates/smir/src/lift/hexagon/`, packet/HVX differential tests |
 | eBPF / Solana SBPF semantics | `crates/isa/ebpf/`, `crates/isa/ebpf/src/memory/` | `crates/smir/src/lift/ebpf/`, `tests/suites/smir/lift/ebpf.rs`, `tests/suites/differential/ebpf/main.rs` |
 | Backend contract | `crates/contracts/`, `crates/backend/`, `crates/vm/src/backend.rs` | state conversion, exits, snapshots, API consumers |
-| VM or boot flow | `crates/vm/src/runtime/mod.rs`, `crates/vm/src/machine/` | devices, fixtures, machine tests, README examples |
+| VM or boot flow | `crates/vm/src/runtime/construction.rs`, `crates/vm/src/runtime/startup/`, `crates/vm/src/machine/` | devices, fixtures, machine tests, README examples |
 | Device | `crates/devices/src/` | machine maps/wiring, IRQ path, MMIO/PIO tests |
 | Linux user mode (`rax-user`) | `crates/user/linux/src/` | `crates/user/cpu/src/`, `crates/user/core/src/{image,mm}/`, `crates/isa/x86_64/src/user_mode.rs`, `tests/suites/user/linux/`, `tests/fixtures/user/linux/` |
 | Static analysis | `crates/oracle/src/`, `src/bin/rax_isa_oracle.rs` | SMIR lifters, `tests/suites/api/isa_oracle.rs`, C API |

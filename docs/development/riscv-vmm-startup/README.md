@@ -106,7 +106,7 @@ Reproduce the owning cases with an isolated target directory:
 ```sh
 CARGO_TARGET_DIR=/absolute/owned/rax-build cargo test --locked \
   -p rax-vm --features smir-jit,hvf,debug --lib -- \
-  machine::riscv::virt::tests:: runtime::riscv_startup_tests:: \
+  machine::riscv::virt::tests:: runtime::tests::riscv_startup:: \
   --test-threads=1 --nocapture
 CARGO_TARGET_DIR=/absolute/owned/rax-build cargo test --locked \
   --no-default-features --features all-guests,smir-jit,hvf,debug \

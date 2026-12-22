@@ -65,11 +65,6 @@ files = [
 ]
 
 [[oversized]]
-owner = "rax-vm"
-reason = "Runtime execution tests share one guest program fixture."
-files = [["crates/vm/src/runtime/execution_tests.rs", 2098, 75040]]
-
-[[oversized]]
 owner = "rax"
 reason = "Tests span lifting, optimization and execution, so they remain in the root package."
 files = [
@@ -117,14 +112,10 @@ files = [
 
 [[path_overrides]]
 owner = "rax-vm"
-reason = "RISC-V runtime tests share board programs between modules."
+reason = "RISC-V board and runtime tests share guest programs with the root tests."
 files = [
     ["crates/vm/src/machine/riscv/virt/tests.rs", 1],
-    ["crates/vm/src/runtime/riscv_clint_tests.rs", 2],
-    ["crates/vm/src/runtime/riscv_plic_tests.rs", 2],
-    ["crates/vm/src/runtime/riscv_startup_tests.rs", 1],
-    ["crates/vm/src/runtime/riscv_supervisor_irq_tests.rs", 2],
-    ["crates/vm/src/runtime/riscv_trap_tests.rs", 1],
+    ["crates/vm/src/runtime/tests/riscv_programs.rs", 4],
 ]
 
 [[path_overrides]]

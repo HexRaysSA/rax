@@ -358,12 +358,8 @@ impl SharedDispatch {
         let Some(pc) = &self.pc_devices else {
             return Ok(());
         };
-        let delivered = super::pc_interrupts::route_ioapic_to_lapics(
-            &pc.ioapic,
-            &self.local_apics,
-            kicks,
-            None,
-        )?;
+        let delivered =
+            interrupts::pc::route_ioapic_to_lapics(&pc.ioapic, &self.local_apics, kicks, None)?;
         if !delivered {
             if let Ok(pic) = self.pic.lock()
                 && pic.has_pending()

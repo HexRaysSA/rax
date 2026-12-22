@@ -121,13 +121,13 @@ jobs:
         run: |
           set -o pipefail
           witness="$RUNNER_TEMP/rax-vm-gdb-smp.out"
-          cargo test --locked -p rax-vm --features smir-jit,debug --lib runtime::gdb_smp_tests:: -- \
+          cargo test --locked -p rax-vm --features smir-jit,debug --lib runtime::tests::gdb_smp:: -- \
             --include-ignored --test-threads=1 --nocapture | tee "$witness"
           grep -E '^test result: ok\. [1-9][0-9]* passed' "$witness"
       - name: Protocol, register banks and publication failures
         run: |
           set -o pipefail
-          for tests in debug::gdb:: runtime::debugger_control::; do
+          for tests in debug::gdb:: runtime::debugger::control::; do
             witness="$RUNNER_TEMP/rax-vm-debugger.out"
             cargo test --locked -p rax-vm --features smir-jit,debug --lib "$tests" -- \
               --test-threads=1 | tee "$witness"
@@ -137,7 +137,7 @@ jobs:
         run: |
           set -o pipefail
           witness="$RUNNER_TEMP/rax-vm-gdb-lifecycle.out"
-          cargo test --locked -p rax-vm --features smir-jit,debug --lib runtime::gdb_lifecycle_tests:: -- \
+          cargo test --locked -p rax-vm --features smir-jit,debug --lib runtime::tests::gdb_lifecycle:: -- \
             --test-threads=1 --nocapture | tee "$witness"
           grep -E '^test result: ok\. [1-9][0-9]* passed' "$witness"
           cargo test --locked -p rax-isa-x86_64 --no-default-features --features smir-jit,debug --lib cpu::checkpoint:: -- --test-threads=1
@@ -145,7 +145,7 @@ jobs:
         run: |
           cargo test --locked -p rax-memory --features debug --lib reservations:: -- --test-threads=1
           set -o pipefail
-          case_name=runtime::checkpoint_tests::debugger_cache_failure_prevents_every_checkpoint_capture_before_publication
+          case_name=runtime::tests::checkpoint::debugger_cache_failure_prevents_every_checkpoint_capture_before_publication
           witness="$RUNNER_TEMP/rax-vm-debugger-cache.out"
           cargo test --locked -p rax-vm --features smir-jit,debug --lib "$case_name" -- \
             --exact --test-threads=1 --color never | tee "$witness"

@@ -27,7 +27,7 @@ The preceding unpublished adapter used private sparse files. An immutable native
 Windows ARM64 image, SHA-256
 `7a8092b85c8847d1c66ae4f448d88783dcf5e9deca6c7f9abff316ad920c610d`,
 reproduced the failure in exactly
-`vm::runtime::aarch64_cluster_tests::complete_shared_platform_restores_and_missing_smp_state_rejects_before_mutation`
+`runtime::tests::aarch64_cluster::complete_shared_platform_restores_and_missing_smp_state_rejects_before_mutation`
 on kernel 10.0.29698.0. Its debugger observed first- and second-chance
 `STATUS_IN_PAGE_ERROR` (`0xC0000006`). The three exception parameters identified a
 read, address `0x0000024abb570000`, and underlying `STATUS_DISK_FULL`

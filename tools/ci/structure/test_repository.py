@@ -238,7 +238,7 @@ class InventoryTests(unittest.TestCase):
 
 
 class FilterTests(unittest.TestCase):
-    tests = {"rax": {"vm::a"}, "rax-vm": {"runtime::execution_tests::b"}, "rax-capi": {"c"}}
+    tests = {"rax": {"vm::a"}, "rax-vm": {"runtime::tests::execution::b"}, "rax-capi": {"c"}}
 
     def errors(self, command):
         workflows = {"ci.yml": f"        run: {command}\n"}

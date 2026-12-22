@@ -1,0 +1,154 @@
+//! A software x86 VM stopped at `BSP` in flat protected mode.
+use super::*;
+use crate::config::{CliConfig, MemorySize, ThreadingMode};
+use crate::timing::ClockMode;
+use crate::vcpu::Segment;
+use std::path::PathBuf;
+use std::sync::atomic::{AtomicU64, Ordering};
+use vm_memory::GuestAddress;
+
+static NEXT: AtomicU64 = AtomicU64::new(0);
+pub(in crate::runtime) const BSP: u64 = 0x8000;
+pub(in crate::runtime) const FLAGS: u64 = 0x7000;
+
+pub(in crate::runtime) struct Fixture {
+    pub(in crate::runtime) kernel: PathBuf,
+    pub(in crate::runtime) vm: Vmm,
+}
+
+impl Fixture {
+    pub(in crate::runtime) fn new(count: u8) -> Self {
+        Self::with_memory(count, 65536)
+    }
+
+    pub(in crate::runtime) fn with_memory(count: u8, bytes: u64) -> Self {
+        Self::with_devices(count, bytes, false, ClockMode::Wall)
+    }
+
+    pub(in crate::runtime) fn with_pci(count: u8) -> Self {
+        Self::with_devices(count, 65536, true, ClockMode::Wall)
+    }
+
+    pub(in crate::runtime) fn with_retired_clock() -> Self {
+        Self::with_retired_cpus(1)
+    }
+
+    pub(in crate::runtime) fn with_retired_cpus(count: u8) -> Self {
+        Self::with_devices(count, 128 << 20, false, ClockMode::Retired)
+    }
+
+    fn with_devices(count: u8, bytes: u64, pci_devices: bool, clock_mode: ClockMode) -> Self {
+        Self::with_schedule(count, bytes, pci_devices, clock_mode, ThreadingMode::Auto)
+    }
+
+    pub(in crate::runtime) fn deterministic(count: u8, bytes: u64) -> Self {
+        Self::with_schedule(
+            count,
+            bytes,
+            false,
+            ClockMode::Wall,
+            ThreadingMode::Deterministic,
+        )
+    }
+
+    fn with_schedule(
+        count: u8,
+        bytes: u64,
+        pci_devices: bool,
+        clock_mode: ClockMode,
+        threading_mode: ThreadingMode,
+    ) -> Self {
+        let kernel = std::env::temp_dir().join(format!(
+            "rax-coordinator-{}-{}",
+            std::process::id(),
+            NEXT.fetch_add(1, Ordering::Relaxed)
+        ));
+        std::fs::write(&kernel, [0; 64]).unwrap();
+        let mut config = VmConfig::from_sources(
+            CliConfig {
+                arch: Some(ArchKind::X86_64),
+                backend: Some(BackendKind::Emulator),
+                vcpus: Some(count),
+                threading_mode: Some(threading_mode),
+                kernel: Some(kernel.clone()),
+                ..Default::default()
+            },
+            None,
+        )
+        .unwrap();
+        config.memory = MemorySize(bytes);
+        config.pci_devices = pci_devices;
+        let mut vm =
+            Vmm::build_with_contexts(config, ConstructionMode::RestoreTarget, None, clock_mode)
+                .unwrap();
+        let mut state = vm.vcpus[0].get_state().unwrap();
+        let CpuState::X86_64(s) = &mut state else {
+            unreachable!()
+        };
+        s.regs.rip = BSP;
+        s.regs.rsp = 0xe000;
+        s.regs.rflags = 2;
+        s.sregs.cr0 = 0x11;
+        s.sregs.cr3 = 0;
+        s.sregs.cr4 = 0;
+        s.sregs.efer = 0;
+        s.sregs.cs = Segment {
+            selector: 8,
+            limit: u32::MAX,
+            type_: 11,
+            present: true,
+            s: true,
+            db: true,
+            g: true,
+            ..Default::default()
+        };
+        let data = Segment {
+            selector: 16,
+            limit: u32::MAX,
+            type_: 3,
+            present: true,
+            s: true,
+            db: true,
+            g: true,
+            ..Default::default()
+        };
+        s.sregs.ds = data.clone();
+        s.sregs.es = data.clone();
+        s.sregs.ss = data;
+        vm.vcpus[0].set_state(&state).unwrap();
+        let fixture = Self { kernel, vm };
+        fixture.write(0x7200, &[23, 0, 0, 0x73, 0, 0]);
+        let gdt: Vec<u8> = [0u64, 0x00cf_9a00_0000_ffff, 0x00cf_9200_0000_ffff]
+            .into_iter()
+            .flat_map(u64::to_le_bytes)
+            .collect();
+        fixture.write(0x7300, &gdt);
+        fixture
+    }
+
+    pub(in crate::runtime) fn write(&self, address: u64, bytes: &[u8]) {
+        self.vm
+            .guest_mem
+            .memory()
+            .write_slice(bytes, GuestAddress(address))
+            .unwrap();
+    }
+
+    pub(super) fn flag(&self, index: usize) -> u32 {
+        let mut value = [0; 4];
+        self.vm
+            .guest_mem
+            .memory()
+            .read_slice(&mut value, GuestAddress(FLAGS + 4 * index as u64))
+            .unwrap();
+        u32::from_le_bytes(value)
+    }
+}
+
+impl Drop for Fixture {
+    fn drop(&mut self) {
+        if !std::thread::panicking() {
+            std::fs::remove_file(&self.kernel).unwrap();
+        }
+    }
+}

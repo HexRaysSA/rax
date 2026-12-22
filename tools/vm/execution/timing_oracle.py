@@ -45,7 +45,8 @@ def main():
     names = [
         'crates/core/src/timing/mod.rs',
         'crates/core/src/timing/context.rs',
-        'crates/vm/src/runtime/mod.rs',
+        'crates/vm/src/runtime/construction.rs',
+        'crates/vm/src/runtime/timing.rs',
         'tests/suites/vm/vm_timing.rs',
         'tools/vm/execution/timing_guest.rs',
         'tools/vm/execution/timing_restore_guest.rs',

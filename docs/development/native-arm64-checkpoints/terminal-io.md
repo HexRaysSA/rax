@@ -46,7 +46,7 @@ orphaned errors, missing or wrongly sized replies, conflicting input/output requ
 projection inconsistencies and CPU/shared terminal-state disagreement. Portable
 negative controls exercise the retained reader and writer checks.
 
-The runtime test module is `crates/vm/src/runtime/native_checkpoint_tests/terminal_io.rs`. Build the
+The runtime test module is `crates/vm/src/runtime/tests/native_checkpoint/terminal_io.rs`. Build the
 library test executable with `cargo test --locked -p rax-vm --lib
 --features smir-jit,hvf --no-run --message-format=json`. Use Cargo's
 reported `executable` path, sign that exact file with `tools/build/macos/rax.entitlements`, verify

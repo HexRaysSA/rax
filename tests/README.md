@@ -388,7 +388,7 @@ with the library and both owning virtio binaries. See
 
 `storage_config` checks image-source precedence, size/content identity, relative
 TOML paths, admission, recorded metadata and the original tagged-v8 fixture.
-The `rax` binary owns CLI parser checks; the `rax-vm` module `runtime::storage_tests`
+The `rax` binary owns CLI parser checks; the `rax-vm` module `runtime::tests::storage`
 checks the actual PCI bridge/guest-memory DMA attachment, and snapshot tests
 cover section schemas and bounded metadata. Full library inventories remain
 required in addition to any filtered iteration runs.
@@ -421,12 +421,12 @@ remains a separate, incomplete capability.
 ### Software SMP debugger
 
 The `debug` feature adds actual TCP/RSP multi-CPU regressions under the `rax-vm`
-filter `runtime::gdb_smp_tests::`. The dedicated CI debugger job installs GDB
+filter `runtime::tests::gdb_smp::`. The dedicated CI debugger job installs GDB
 and explicitly includes its otherwise ignored external-client cases:
 
 ```sh
 RAX_GDB=gdb cargo test --locked -p rax-vm \
-  --features smir-jit,debug --lib runtime::gdb_smp_tests:: \
+  --features smir-jit,debug --lib runtime::tests::gdb_smp:: \
   -- --include-ignored --test-threads=1 --nocapture
 ```
 
@@ -435,7 +435,7 @@ assertion block, and target-description rejection or Python errors fail the test
 The wire cases use checksum-checked real TCP responses and the actual VMM loop.
 Native hardware debugger entry is a separate, unqualified execution profile.
 
-The same job runs `runtime::gdb_lifecycle_tests::` for production listener
+The same job runs `runtime::tests::gdb_lifecycle::` for production listener
 shutdown with no client, a blocked attach, an idle client and a pending continue;
 malformed Unicode packets; controller loss; terminal-owner retries; and current
 session binding during checkpoint import. A bounded parent explicitly executes

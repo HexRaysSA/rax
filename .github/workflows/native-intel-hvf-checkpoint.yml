@@ -57,7 +57,7 @@ jobs:
         run: |
           shasum -a 256 -c "$EVIDENCE/executable.sha256"
           binary="$(cat "$RUNNER_TEMP/rax-hvf-checkpoint-test-path")"
-          "$binary" runtime::native_intel_checkpoint_tests::restored_halted_bsp_wakes_at_its_tsc_deadline \
+          "$binary" runtime::tests::native_intel_checkpoint::restored_halted_bsp_wakes_at_its_tsc_deadline \
             --exact --ignored --nocapture --test-threads=1 2>&1 | tee "$EVIDENCE/restored-clock.log"
           grep -Eq '(^| \.\.\. )native restored halted BSP TSC deadline fired$' "$EVIDENCE/restored-clock.log"
           grep -F 'test result: ok. 1 passed;' "$EVIDENCE/restored-clock.log"
@@ -69,7 +69,7 @@ jobs:
         run: |
           shasum -a 256 -c "$EVIDENCE/executable.sha256"
           binary="$(cat "$RUNNER_TEMP/rax-hvf-checkpoint-test-path")"
-          "$binary" runtime::native_intel_checkpoint_tests::pending_xmm_lane_on_secondary_survives_file_and_dispatches_once \
+          "$binary" runtime::tests::native_intel_checkpoint::pending_xmm_lane_on_secondary_survives_file_and_dispatches_once \
             --exact --ignored --nocapture --test-threads=1 2>&1 | tee "$EVIDENCE/native.log"
           grep -Eq '(^| \.\.\. )native warm pending XMM passed count=2 ap=1 replaced_ap=1 read=true$' "$EVIDENCE/native.log"
           grep -Fx 'native warm pending XMM passed count=4 ap=3 replaced_ap=2 read=false' "$EVIDENCE/native.log"
@@ -83,7 +83,7 @@ jobs:
         run: |
           shasum -a 256 -c "$EVIDENCE/executable.sha256"
           binary="$(cat "$RUNNER_TEMP/rax-hvf-checkpoint-test-path")"
-          "$binary" runtime::native_intel_checkpoint_tests::legacy_pae_requires_private_paging_bank_and_resumes_from_it \
+          "$binary" runtime::tests::native_intel_checkpoint::legacy_pae_requires_private_paging_bank_and_resumes_from_it \
             --exact --ignored --nocapture --test-threads=1 2>&1 | tee "$EVIDENCE/legacy-pae.log"
           grep -F 'test result: ok. 1 passed;' "$EVIDENCE/legacy-pae.log"
       - name: Resume through the live GDB connection after a saved triple fault
@@ -95,7 +95,7 @@ jobs:
         run: |
           shasum -a 256 -c "$EVIDENCE/executable.sha256"
           binary="$(cat "$RUNNER_TEMP/rax-hvf-checkpoint-test-path")"
-          "$binary" runtime::native_intel_checkpoint_tests::gdb_resume_keeps_native_mmio_pending_after_a_saved_triple_fault \
+          "$binary" runtime::tests::native_intel_checkpoint::gdb_resume_keeps_native_mmio_pending_after_a_saved_triple_fault \
             --exact --ignored --nocapture --test-threads=1 2>&1 | tee "$EVIDENCE/gdb-terminal.log"
           grep -Eq '(^| \.\.\. )native GDB terminal precedence passed count=2 ap=1$' "$EVIDENCE/gdb-terminal.log"
           grep -F 'test result: ok. 1 passed;' "$EVIDENCE/gdb-terminal.log"
@@ -110,7 +110,7 @@ jobs:
         run: |
           shasum -a 256 -c "$EVIDENCE/executable.sha256"
           binary="$(cat "$RUNNER_TEMP/rax-hvf-checkpoint-test-path")"
-          "$binary" runtime::native_intel_checkpoint_tests::saved_init_waits_for_the_native_mmio_owner \
+          "$binary" runtime::tests::native_intel_checkpoint::saved_init_waits_for_the_native_mmio_owner \
             --exact --ignored --nocapture --test-threads=1 2>&1 | tee "$EVIDENCE/queued-init.log"
           grep -Eq '(^| \.\.\. )native queued INIT followed pending MMIO count=2 ap=1$' "$EVIDENCE/queued-init.log"
           grep -F 'test result: ok. 1 passed;' "$EVIDENCE/queued-init.log"
@@ -123,7 +123,7 @@ jobs:
         run: |
           shasum -a 256 -c "$EVIDENCE/executable.sha256"
           binary="$(cat "$RUNNER_TEMP/rax-hvf-checkpoint-test-path")"
-          "$binary" runtime::pc_firmware_tests::native_intel_el_torito_guest_discovers_and_starts_its_secondary_cpus \
+          "$binary" runtime::tests::pc_firmware::native_intel_el_torito_guest_discovers_and_starts_its_secondary_cpus \
             --exact --ignored --nocapture --test-threads=1 2>&1 | tee "$EVIDENCE/iso-smp.log"
           grep -F 'test result: ok. 1 passed;' "$EVIDENCE/iso-smp.log"
           for parallel in false true; do

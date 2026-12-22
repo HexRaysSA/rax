@@ -99,7 +99,8 @@ def main():
     sources = [
         'crates/memory/src/layout.rs',
         'crates/memory/src/guest.rs',
-        'crates/vm/src/runtime/mod.rs',
+        'crates/vm/src/runtime/construction.rs',
+        'crates/vm/src/runtime/checkpoint/restore.rs',
         'crates/contracts/src/vcpu.rs',
         'crates/contracts/src/vm.rs',
         'crates/vm/src/snapshot/mod.rs',
