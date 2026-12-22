@@ -7,9 +7,9 @@ use crate::devices::bus::{MmioBus, MmioDevice, MmioRange, SharedMmioDevice};
 use crate::devices::onenand::{self, Medium, OneNand};
 use crate::error::{Error, Result};
 use crate::host::board::{Command, Host};
+use rax_digest::{Sha256, hex};
 use rax_isa_arm::aarch32::dcc::Dcc;
 use serde::{Deserialize, Serialize};
-use sha2::{Digest, Sha256};
 use std::collections::{BTreeSet, VecDeque};
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex};
@@ -55,7 +55,7 @@ impl Machine {
                 "Samsung download package needs preparation before handoff".into(),
             ));
         }
-        let hash = format!("{:x}", Sha256::digest(&image));
+        let hash = hex(Sha256::digest(&image));
         if spec.sha256 != hash {
             return Err(Error::KernelLoad("AMSS SHA-256 mismatch".into()));
         }

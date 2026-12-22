@@ -101,7 +101,7 @@ fn aes_round_device_reads_match_independent_ram_after_restore() {
     }
     // Independent QEMU RAM results in Legacy, VEX.128, and VEX.256 order.
     assert_eq!(
-        observations.map(|digest| format!("{:x}", digest.finalize())),
+        observations.map(|digest| hex(digest.finalize())),
         [
             "9d04a7592cb6c0926f6ae0c912b986341c70018a9c750d772dfc06d46cb5209b",
             "193ede1511573b51b2e2dcfcfb3c5437fbda4d53786d9e42ebac755f39c817b3",

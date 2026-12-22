@@ -247,193 +247,82 @@ impl PcMachine {
         // The memory registration leaves a gap at KVM_TSS_IDENTITY_GAP_START for this purpose.
         let (tss_addr, identity_map_addr) = kvm_setup_addresses();
 
-        let (loader_result, is_elf, elf_phys_entry, low_kernel_end) =
-            Self::load_kernel_image(mem, config, ram_layout, reserved_start)?;
-
-        let kernel_end = loader_result.kernel_end as u64;
-        if low_kernel_end >= reserved_start {
+        let kernel = Self::load_kernel_image(mem, config, ram_layout, reserved_start)?;
+        if kernel.low_end >= reserved_start {
             return Err(Error::KernelLoad(
                 "kernel image overlaps reserved KVM region".to_string(),
             ));
         }
 
-        // Build command line
-        let cmdline = Self::build_cmdline(&config.cmdline)?;
-        info!(cmdline = %config.cmdline, "loading kernel command line");
-        load_cmdline(mem, GuestAddress(CMDLINE_ADDR), &cmdline).map_err(Error::from)?;
-        let cmdline_size = cmdline
-            .as_cstring()
-            .map_err(|e| Error::KernelLoad(format!("cmdline error: {e}")))?
-            .as_bytes_with_nul()
-            .len() as u32;
-        if CMDLINE_ADDR + cmdline_size as u64 >= BIOS_END {
+        let cmdline = Cmdline::new(&config.cmdline)?;
+        if CMDLINE_ADDR + u64::from(cmdline.size()) >= BIOS_END {
             return Err(Error::KernelLoad("cmdline exceeds low memory".to_string()));
         }
+        info!(cmdline = %config.cmdline, "loading kernel command line");
+        cmdline.write(mem, GuestAddress(CMDLINE_ADDR))?;
 
-        let entry_point = if is_elf {
-            // ELF kernel (vmlinux) - simpler boot process
-            // The loader resolves the ELF header entry to its physical segment.
-            let mut params = boot_params::default();
-
-            // Configure VGA text mode console (80x25, mode 3)
-            params.screen_info.orig_video_mode = 3; // Standard VGA text mode
-            params.screen_info.orig_video_cols = 80; // 80 columns
-            params.screen_info.orig_video_lines = 25; // 25 rows
-            params.screen_info.orig_video_isVGA = 1; // VGA detected
-            params.screen_info.orig_video_points = 16; // 16 scanlines per char
-
-            params.hdr.type_of_loader = 0xff;
-            params.hdr.loadflags = 0x1 | 0x40; // LOADED_HIGH + KEEP_SEGMENTS
-            params.hdr.cmd_line_ptr = CMDLINE_ADDR as u32;
-            params.hdr.cmdline_size = cmdline_size;
-
-            // Load initrd if specified
-            if let Some(initrd_path) = &config.initrd {
-                let initrd_max = reserved_start - 1;
-                let (initrd_addr, initrd_size) =
-                    Self::load_initrd(mem, initrd_path, initrd_max, low_kernel_end)?;
-                params.hdr.ramdisk_image = initrd_addr.raw_value() as u32;
-                params.hdr.ramdisk_size = initrd_size as u32;
-            }
-
-            // Build e820 memory map
-            let e820_entries = Self::build_e820(ram_layout, reserved_start);
-            debug!(entries = e820_entries.len(), "built e820 map");
-            params.e820_entries = e820_entries.len() as u8;
-            for (index, entry) in e820_entries.iter().enumerate() {
-                params.e820_table[index] = *entry;
-            }
-
-            let boot_params = BootParams::new(&params, GuestAddress(BOOT_PARAMS_ADDR));
-            LinuxBootConfigurator::write_bootparams(&boot_params, mem)?;
-
-            // The loader resolves the linked ELF entry to its loaded physical
-            // segment before entering through the bootstrap identity mapping.
-            let entry = elf_phys_entry.unwrap_or(loader_result.kernel_load.raw_value());
-            debug!(
-                entry = format!("{:#x}", entry),
-                kernel_end = format!("{:#x}", kernel_end),
-                "ELF kernel entry point"
-            );
-            entry
-        } else if let Some(setup_header) = loader_result.setup_header {
-            // bzImage kernel - needs decompression setup
-            // Note: Do NOT patch the bzImage - the compressed kernel data would be corrupted.
-            // Any patches should be applied after decompression by the kernel itself.
-
-            let hdr_version = { setup_header.version };
-            let hdr_loadflags = { setup_header.loadflags };
-            let hdr_code32_start = { setup_header.code32_start };
-            debug!(
-                version = format!("{:#x}", hdr_version),
-                loadflags = format!("{:#x}", hdr_loadflags),
-                code32_start = format!("{:#x}", hdr_code32_start),
-                "setup header"
-            );
-
-            let mut params = boot_params::default();
-
-            // Configure VGA text mode console (80x25, mode 3)
-            params.screen_info.orig_video_mode = 3; // Standard VGA text mode
-            params.screen_info.orig_video_cols = 80; // 80 columns
-            params.screen_info.orig_video_lines = 25; // 25 rows
-            params.screen_info.orig_video_isVGA = 1; // VGA detected
-            params.screen_info.orig_video_points = 16; // 16 scanlines per char
-
-            params.hdr = setup_header;
-            params.hdr.type_of_loader = 0xff;
-            params.hdr.loadflags |= 0x1 | 0x40;
-            params.hdr.cmd_line_ptr = CMDLINE_ADDR as u32;
-            params.hdr.cmdline_size = cmdline_size;
-            params.hdr.pref_address = 0x5076000;
-
-            let pref_addr = params.hdr.pref_address;
-            let init_sz = params.hdr.init_size;
-            debug!(
-                pref_address = format!("{:#x}", pref_addr),
-                init_size = format!("{:#x}", init_sz),
-                "set pref_address close to decompressor bp"
-            );
-
-            if let Some(initrd_path) = &config.initrd {
-                let initrd_addr_max = if params.hdr.initrd_addr_max == 0 {
-                    reserved_start - 1
-                } else {
-                    params.hdr.initrd_addr_max as u64
-                };
-                let initrd_max = initrd_addr_max.min(reserved_start - 1);
-                let (initrd_addr, initrd_size) =
-                    Self::load_initrd(mem, initrd_path, initrd_max, low_kernel_end)?;
-                params.hdr.ramdisk_image = initrd_addr.raw_value() as u32;
-                params.hdr.ramdisk_size = initrd_size as u32;
-            }
-
-            let e820_entries = Self::build_e820(ram_layout, reserved_start);
-            debug!(entries = e820_entries.len(), "built e820 map");
-            params.e820_entries = e820_entries.len() as u8;
-            for (index, entry) in e820_entries.iter().enumerate() {
-                params.e820_table[index] = *entry;
-            }
-
-            let boot_params = BootParams::new(&params, GuestAddress(BOOT_PARAMS_ADDR));
-            LinuxBootConfigurator::write_bootparams(&boot_params, mem)?;
-
-            // Verify kernel is loaded
-            let mut first_bytes = [0u8; 16];
-            mem.read_slice(
-                &mut first_bytes,
-                GuestAddress(loader_result.kernel_load.raw_value()),
-            )
-            .map_err(|e| Error::KernelLoad(format!("failed to read kernel: {e}")))?;
-            debug!(
-                entry = format!("{:#x}", loader_result.kernel_load.raw_value()),
-                kernel_end = format!("{:#x}", loader_result.kernel_end),
-                first_bytes = format!("{:02x?}", first_bytes),
-                "kernel loaded"
-            );
-
-            // For 64-bit boot, use startup_64 at offset 0x200 from the 32-bit entry
-            let entry_point_64 = loader_result.kernel_load.raw_value() + 0x200;
-
-            let mut entry64_bytes = [0u8; 16];
-            mem.read_slice(&mut entry64_bytes, GuestAddress(entry_point_64))
-                .map_err(|e| Error::KernelLoad(format!("failed to read entry64: {e}")))?;
-
-            debug!(
-                entry32 = format!("{:#x}", loader_result.kernel_load.raw_value()),
-                entry64 = format!("{:#x}", entry_point_64),
-                entry64_bytes = format!("{:02x?}", entry64_bytes),
-                "kernel entry points"
-            );
-
-            entry_point_64
-        } else {
-            // Raw binary - just load and jump to it
-            // Load initrd if specified (place it after the kernel)
-            if let Some(initrd_path) = &config.initrd {
-                let initrd_max = reserved_start - 1;
-                let (initrd_addr, initrd_size) =
-                    Self::load_initrd(mem, initrd_path, initrd_max, low_kernel_end)?;
-                info!(
-                    initrd_addr = format!("{:#x}", initrd_addr.raw_value()),
-                    initrd_size = initrd_size,
-                    "initrd loaded for raw binary"
-                );
-            }
-
-            info!(
-                entry = format!("{:#x}", loader_result.kernel_load.raw_value()),
-                "raw binary entry point"
-            );
-            loader_result.kernel_load.raw_value()
+        // The header limits where a Linux kernel accepts its initrd. Zero means
+        // that it states no limit.
+        let initrd_max = match kernel
+            .setup_header
+            .as_ref()
+            .map(SetupHeader::initrd_addr_max)
+        {
+            None | Some(0) => reserved_start - 1,
+            Some(limit) => u64::from(limit).min(reserved_start - 1),
+        };
+        let initrd = match &config.initrd {
+            Some(path) => Some(Self::load_initrd(mem, path, initrd_max, kernel.low_end)?),
+            None => None,
         };
 
+        match kernel.setup_header {
+            Some(header) => {
+                Self::write_zero_page(mem, header, &cmdline, initrd, ram_layout, reserved_start)?;
+            }
+            None => {
+                if let Some((address, size)) = initrd {
+                    info!(
+                        initrd_addr = format!("{:#x}", address.raw_value()),
+                        initrd_size = size,
+                        "initrd loaded for raw binary"
+                    );
+                }
+            }
+        }
+
         Ok(BootInfo::X86_64(X86_64BootInfo {
-            entry_point,
+            entry_point: kernel.entry,
             boot_params_addr: GuestAddress(BOOT_PARAMS_ADDR),
             tss_addr,
             identity_map_addr,
             real_mode: None,
         }))
+    }
+
+    /// Complete the kernel's setup header and publish the zero page.
+    fn write_zero_page(
+        mem: &GuestMemoryMmap,
+        mut header: SetupHeader,
+        cmdline: &Cmdline,
+        initrd: Option<(GuestAddress, u64)>,
+        ram_layout: ram::Layout,
+        reserved_start: u64,
+    ) -> Result<()> {
+        header.set_type_of_loader(LOADER_UNDEFINED);
+        header.set_loadflags(header.loadflags() | LOADED_HIGH | KEEP_SEGMENTS);
+        header.set_cmd_line_ptr(CMDLINE_ADDR as u32);
+        header.set_cmdline_size(cmdline.size());
+        if let Some((address, size)) = initrd {
+            // Both values fit: the initrd lies in RAM below 3 GiB.
+            header.set_ramdisk_image(address.raw_value() as u32);
+            header.set_ramdisk_size(size as u32);
+        }
+
+        let entries = Self::build_e820(ram_layout, reserved_start);
+        debug!(entries = entries.len(), "built e820 map");
+        let mut page = ZeroPage::new(&header);
+        page.set_e820(&entries)?;
+        page.write(mem, GuestAddress(BOOT_PARAMS_ADDR))
     }
 }

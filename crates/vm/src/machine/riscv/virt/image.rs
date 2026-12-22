@@ -2,8 +2,10 @@
 use super::RiscvVirtMachine;
 use crate::error::{Error, Result};
 use crate::machine::RiscVBootInfo;
+use crate::machine::common::elf;
 use crate::memory::reservations::{MemoryDomain, preflight_write};
-use goblin::elf::{Elf, header, program_header};
+use rax_elf::metadata::SHN_UNDEF;
+use rax_elf::{EM_RISCV, ET_DYN, ET_EXEC, EV_CURRENT, ElfFile, PT_DYNAMIC, PT_INTERP, PT_LOAD};
 use vm_memory::GuestMemoryMmap;
 
 struct Segment {
@@ -19,27 +21,28 @@ impl RiscvVirtMachine {
         bytes: &[u8],
         firmware: bool,
     ) -> Result<RiscVBootInfo> {
-        let elf = Elf::parse(bytes)
-            .map_err(|error| Error::KernelLoad(format!("ELF parse error: {error}")))?;
-        if !elf.is_64 {
+        let elf = elf::parse(bytes)?;
+        let header = elf.header();
+        let entry = elf.entry();
+        if !elf.is_64() {
             return Err(Error::KernelLoad("RISC-V ELF must be 64-bit".into()));
         }
-        if elf.header.e_machine != header::EM_RISCV {
+        if header.e_machine != EM_RISCV {
             return Err(Error::KernelLoad(format!(
                 "not a RISC-V ELF (e_machine={})",
-                elf.header.e_machine
+                header.e_machine
             )));
         }
-        if !elf.little_endian {
+        if !elf.little_endian() {
             return Err(Error::KernelLoad(
                 "RISC-V machine requires little-endian ELF".into(),
             ));
         }
-        if !matches!(elf.header.e_type, header::ET_EXEC | header::ET_DYN)
-            || elf.header.e_version != u32::from(header::EV_CURRENT)
-            || elf.header.e_ident[header::EI_VERSION] != header::EV_CURRENT
-            || elf.header.e_ehsize != 64
-            || elf.header.e_phentsize != 56
+        if !matches!(header.e_type, ET_EXEC | ET_DYN)
+            || header.e_version != EV_CURRENT
+            || u32::from(elf.ident_version()) != EV_CURRENT
+            || header.e_ehsize != 64
+            || header.e_phentsize != 56
         {
             return Err(Error::KernelLoad(
                 "unsupported RISC-V ELF type, version or header size".into(),
@@ -49,16 +52,13 @@ impl RiscvVirtMachine {
         let mut first = u64::MAX;
         let mut limit = 0;
         let mut executable_entry = false;
-        for ph in &elf.program_headers {
-            if matches!(
-                ph.p_type,
-                program_header::PT_INTERP | program_header::PT_DYNAMIC
-            ) {
+        for ph in elf.program_headers() {
+            if matches!(ph.p_type, PT_INTERP | PT_DYNAMIC) {
                 return Err(Error::KernelLoad(
                     "bare-metal ELF cannot require dynamic linking".into(),
                 ));
             }
-            if ph.p_type != program_header::PT_LOAD {
+            if ph.p_type != PT_LOAD {
                 continue;
             }
             if ph.p_filesz > ph.p_memsz {
@@ -103,8 +103,7 @@ impl RiscvVirtMachine {
                 )));
             }
             preflight_write(mem, address, memory_size)?;
-            executable_entry |=
-                ph.p_flags & program_header::PF_X != 0 && (address..end).contains(&elf.entry);
+            executable_entry |= ph.executable() && (address..end).contains(&entry);
             first = first.min(address);
             limit = limit.max(end);
             segments.push(Segment {
@@ -114,20 +113,12 @@ impl RiscvVirtMachine {
                 memory_size,
             });
         }
-        if segments.is_empty() || !executable_entry || elf.entry & 1 != 0 {
+        if segments.is_empty() || !executable_entry || entry & 1 != 0 {
             return Err(Error::KernelLoad(
                 "ELF entry is not aligned executable image memory".into(),
             ));
         }
-        let mut tohost = None;
-        for symbol in &elf.syms {
-            if symbol.st_shndx != 0 && elf.strtab.get_at(symbol.st_name) == Some("tohost") {
-                if tohost.is_some_and(|address| address != symbol.st_value) {
-                    return Err(Error::KernelLoad("ambiguous ELF tohost symbol".into()));
-                }
-                tohost = Some(symbol.st_value);
-            }
-        }
+        let tohost = tohost_address(&elf)?;
         // The caller quiesces CPUs during image loading. Admission above covers
         // every segment before the first store; tracked writes also withdraw
         // reservations retained by an embedder's previous image.
@@ -147,10 +138,35 @@ impl RiscvVirtMachine {
             }
         }
         Ok(RiscVBootInfo {
-            entry_point: elf.entry,
+            entry_point: entry,
             load_addr: first,
             image_size: limit - first,
             tohost_addr: tohost,
         })
     }
+}
+
+/// Finds the address through which a RISC-V test reports completion. The symbol
+/// is optional, so a damaged symbol table counts as an absent one.
+fn tohost_address(elf: &ElfFile<'_>) -> Result<Option<u64>> {
+    let symbols = match elf.symbols() {
+        Ok(Some(symbols)) => symbols,
+        Ok(None) => return Ok(None),
+        Err(defect) => {
+            tracing::warn!(%defect, "ignoring damaged ELF symbols; tohost is unavailable");
+            return Ok(None);
+        }
+    };
+
+    let mut tohost = None;
+    for symbol in symbols.named(b"tohost") {
+        if symbol.st_shndx == SHN_UNDEF {
+            continue;
+        }
+        if tohost.is_some_and(|address| address != symbol.st_value) {
+            return Err(Error::KernelLoad("ambiguous ELF tohost symbol".into()));
+        }
+        tohost = Some(symbol.st_value);
+    }
+    Ok(tohost)
 }

@@ -1,221 +1,273 @@
-//! Local boot parameter definitions for cross-platform x86_64 emulation.
+//! Linux x86 boot protocol data: the zero page, its setup header, the command
+//! line and the bzImage container.
 //!
-//! These structures match the Linux kernel boot protocol and are used
-//! when the `linux-loader` crate's x86 modules are not available on the host.
+//! Offsets follow the kernel's `Documentation/arch/x86/boot.rst` and
+//! `zero-page.rst`, and `struct screen_info` in `linux/screen_info.h`. Guest
+//! structures are byte arrays with little-endian accessors, so their layout
+//! does not depend on the host's byte order.
+
+mod bzimage;
+mod image;
+#[cfg(test)]
+pub(super) mod tests;
+
+pub use bzimage::BzImage;
+pub use image::BootImage;
 
 use vm_memory::{Address, Bytes, GuestAddress, GuestMemory, GuestMemoryMmap};
 
-/// E820 memory type: usable RAM
+use crate::error::{Error, Result};
+
+/// `loadflags` bit 0: the protected-mode kernel loads at 1 MiB or above.
+pub const LOADED_HIGH: u8 = 0x01;
+/// `loadflags` bit 6: the 32-bit entry point must not reload segment registers.
+pub const KEEP_SEGMENTS: u8 = 0x40;
+
+/// `setup_header` field offsets as the protocol lists them, from the start of a
+/// bzImage or of the zero page.
+mod field {
+    pub const SETUP_SECTS: usize = 0x1f1;
+    pub const HEADER: usize = 0x202;
+    pub const VERSION: usize = 0x206;
+    pub const TYPE_OF_LOADER: usize = 0x210;
+    pub const LOADFLAGS: usize = 0x211;
+    pub const CODE32_START: usize = 0x214;
+    pub const RAMDISK_IMAGE: usize = 0x218;
+    pub const RAMDISK_SIZE: usize = 0x21c;
+    pub const CMD_LINE_PTR: usize = 0x228;
+    pub const INITRD_ADDR_MAX: usize = 0x22c;
+    pub const CMDLINE_SIZE: usize = 0x238;
+    pub const PREF_ADDRESS: usize = 0x258;
+    pub const INIT_SIZE: usize = 0x260;
+}
+
+/// `struct setup_header`, which starts with `setup_sects`.
+#[derive(Clone)]
+pub struct SetupHeader([u8; SetupHeader::BYTES]);
+
+impl Default for SetupHeader {
+    fn default() -> Self {
+        Self([0; Self::BYTES])
+    }
+}
+
+impl SetupHeader {
+    pub const BYTES: usize = 123;
+
+    fn get<const N: usize>(&self, field: usize) -> [u8; N] {
+        let start = field - field::SETUP_SECTS;
+        let mut value = [0; N];
+        value.copy_from_slice(&self.0[start..start + N]);
+        value
+    }
+
+    fn set<const N: usize>(&mut self, field: usize, value: [u8; N]) {
+        let start = field - field::SETUP_SECTS;
+        self.0[start..start + N].copy_from_slice(&value);
+    }
+
+    pub fn setup_sects(&self) -> u8 {
+        u8::from_le_bytes(self.get(field::SETUP_SECTS))
+    }
+
+    /// The signature, `HdrS` in a bzImage.
+    pub fn header(&self) -> [u8; 4] {
+        self.get(field::HEADER)
+    }
+
+    pub fn version(&self) -> u16 {
+        u16::from_le_bytes(self.get(field::VERSION))
+    }
+
+    pub fn set_type_of_loader(&mut self, value: u8) {
+        self.set(field::TYPE_OF_LOADER, value.to_le_bytes());
+    }
+
+    pub fn loadflags(&self) -> u8 {
+        u8::from_le_bytes(self.get(field::LOADFLAGS))
+    }
+
+    pub fn set_loadflags(&mut self, value: u8) {
+        self.set(field::LOADFLAGS, value.to_le_bytes());
+    }
+
+    pub fn code32_start(&self) -> u32 {
+        u32::from_le_bytes(self.get(field::CODE32_START))
+    }
+
+    pub fn set_code32_start(&mut self, value: u32) {
+        self.set(field::CODE32_START, value.to_le_bytes());
+    }
+
+    pub fn set_ramdisk_image(&mut self, value: u32) {
+        self.set(field::RAMDISK_IMAGE, value.to_le_bytes());
+    }
+
+    pub fn set_ramdisk_size(&mut self, value: u32) {
+        self.set(field::RAMDISK_SIZE, value.to_le_bytes());
+    }
+
+    pub fn set_cmd_line_ptr(&mut self, value: u32) {
+        self.set(field::CMD_LINE_PTR, value.to_le_bytes());
+    }
+
+    /// Highest address the initrd may occupy; zero means no limit is given.
+    pub fn initrd_addr_max(&self) -> u32 {
+        u32::from_le_bytes(self.get(field::INITRD_ADDR_MAX))
+    }
+
+    pub fn set_cmdline_size(&mut self, value: u32) {
+        self.set(field::CMDLINE_SIZE, value.to_le_bytes());
+    }
+
+    pub fn set_pref_address(&mut self, value: u64) {
+        self.set(field::PREF_ADDRESS, value.to_le_bytes());
+    }
+
+    pub fn init_size(&self) -> u32 {
+        u32::from_le_bytes(self.get(field::INIT_SIZE))
+    }
+}
+
+/// E820 type of usable RAM.
 pub const E820_RAM: u32 = 1;
-/// E820 memory type: reserved
+/// E820 type of memory the guest must leave alone.
 pub const E820_RESERVED: u32 = 2;
 
-/// E820 memory map entry (matches Linux kernel struct boot_e820_entry)
-#[repr(C, packed)]
-#[derive(Clone, Copy, Debug, Default)]
-pub struct BootE820Entry {
+/// One range of the memory map in the zero page.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct E820Entry {
     pub addr: u64,
     pub size: u64,
     pub type_: u32,
 }
 
-/// Screen info structure (matches Linux kernel struct screen_info)
-#[repr(C, packed)]
-#[derive(Clone, Copy, Debug)]
-pub struct ScreenInfo {
-    pub orig_x: u8,
-    pub orig_y: u8,
-    pub ext_mem_k: u16,
-    pub orig_video_page: u16,
-    pub orig_video_mode: u8,
-    pub orig_video_cols: u8,
-    pub flags: u8,
-    pub unused2: u8,
-    pub orig_video_ega_bx: u16,
-    pub unused3: u16,
-    pub orig_video_lines: u8,
-    pub orig_video_isVGA: u8,
-    pub orig_video_points: u16,
-    // Additional fields truncated - we only use the ones above
-    // Linux screen_info is 0x40 bytes. Fields above total 18 bytes (0x12),
-    // so we need 46 bytes of padding to reach 0x40.
-    pub _pad: [u8; 46], // Padding to reach offset 0x40
-}
+/// `struct boot_params`, the page that `%rsi` names at the kernel's entry point.
+pub struct ZeroPage([u8; ZeroPage::BYTES]);
 
-impl Default for ScreenInfo {
-    fn default() -> Self {
-        // Safety: ScreenInfo is repr(C, packed) with all-zero being valid
-        unsafe { core::mem::zeroed() }
+impl ZeroPage {
+    pub const BYTES: usize = 4096;
+
+    // `struct screen_info` starts at offset 0.
+    const ORIG_VIDEO_MODE: usize = 0x06;
+    const ORIG_VIDEO_COLS: usize = 0x07;
+    const ORIG_VIDEO_LINES: usize = 0x0e;
+    const ORIG_VIDEO_IS_VGA: usize = 0x0f;
+    const ORIG_VIDEO_POINTS: usize = 0x10;
+
+    const E820_ENTRIES: usize = 0x1e8;
+    const SETUP_HEADER: usize = field::SETUP_SECTS;
+    const E820_TABLE: usize = 0x2d0;
+    const E820_ENTRY_BYTES: usize = 20;
+    const E820_MAX_ENTRIES: usize = 128;
+
+    /// A page that holds `header` and describes a VGA console in text mode 3:
+    /// 80 columns, 25 lines and 16 scan lines per character.
+    pub fn new(header: &SetupHeader) -> Self {
+        let mut page = [0; Self::BYTES];
+        page[Self::SETUP_HEADER..Self::SETUP_HEADER + SetupHeader::BYTES]
+            .copy_from_slice(&header.0);
+        page[Self::ORIG_VIDEO_MODE] = 3;
+        page[Self::ORIG_VIDEO_COLS] = 80;
+        page[Self::ORIG_VIDEO_LINES] = 25;
+        page[Self::ORIG_VIDEO_IS_VGA] = 1;
+        page[Self::ORIG_VIDEO_POINTS..Self::ORIG_VIDEO_POINTS + 2]
+            .copy_from_slice(&16u16.to_le_bytes());
+        Self(page)
+    }
+
+    pub fn set_e820(&mut self, entries: &[E820Entry]) -> Result<()> {
+        if entries.len() > Self::E820_MAX_ENTRIES {
+            return Err(Error::KernelLoad(format!(
+                "memory map has {} entries, but the zero page holds {}",
+                entries.len(),
+                Self::E820_MAX_ENTRIES
+            )));
+        }
+        self.0[Self::E820_ENTRIES] = entries.len() as u8;
+        let table = self.0[Self::E820_TABLE..].chunks_exact_mut(Self::E820_ENTRY_BYTES);
+        for (row, entry) in table.zip(entries) {
+            row[0..8].copy_from_slice(&entry.addr.to_le_bytes());
+            row[8..16].copy_from_slice(&entry.size.to_le_bytes());
+            row[16..20].copy_from_slice(&entry.type_.to_le_bytes());
+        }
+        Ok(())
+    }
+
+    /// Replaces the whole guest page, so no stale byte reaches the kernel.
+    pub fn write(&self, mem: &GuestMemoryMmap, address: GuestAddress) -> Result<()> {
+        write_ram(mem, address, &self.0, "zero page")
     }
 }
 
-/// Setup header (matches Linux kernel struct setup_header at offset 0x1f1)
-#[repr(C, packed)]
-#[derive(Clone, Copy, Debug, Default)]
-pub struct SetupHeader {
-    pub setup_sects: u8,
-    pub root_flags: u16,
-    pub syssize: u32,
-    pub ram_size: u16,
-    pub vid_mode: u16,
-    pub root_dev: u16,
-    pub boot_flag: u16,
-    pub jump: u16,
-    pub header: u32, // "HdrS" magic
-    pub version: u16,
-    pub realmode_swtch: u32,
-    pub start_sys_seg: u16,
-    pub kernel_version: u16,
-    pub type_of_loader: u8,
-    pub loadflags: u8,
-    pub setup_move_size: u16,
-    pub code32_start: u32,
-    pub ramdisk_image: u32,
-    pub ramdisk_size: u32,
-    pub bootsect_kludge: u32,
-    pub heap_end_ptr: u16,
-    pub ext_loader_ver: u8,
-    pub ext_loader_type: u8,
-    pub cmd_line_ptr: u32,
-    pub initrd_addr_max: u32,
-    pub kernel_alignment: u32,
-    pub relocatable_kernel: u8,
-    pub min_alignment: u8,
-    pub xloadflags: u16,
-    pub cmdline_size: u32,
-    pub hardware_subarch: u32,
-    pub hardware_subarch_data: u64,
-    pub payload_offset: u32,
-    pub payload_length: u32,
-    pub setup_data: u64,
-    pub pref_address: u64,
-    pub init_size: u32,
-    pub handover_offset: u32,
-    pub kernel_info_offset: u32,
-}
+/// A kernel command line with its terminating NUL.
+pub struct Cmdline(Vec<u8>);
 
-/// Boot parameters structure (matches Linux kernel struct boot_params)
-/// Layout based on Linux kernel's arch/x86/include/uapi/asm/bootparam.h
-#[repr(C)]
-#[derive(Clone, Copy)]
-pub struct BootParams {
-    pub screen_info: ScreenInfo,    // Offset 0x000, size 0x40
-    pub _pad1: [u8; 0x1e8 - 0x40],  // Padding from 0x40 to 0x1e8
-    pub e820_entries: u8,           // Offset 0x1e8
-    pub _pad2: [u8; 0x1f1 - 0x1e9], // Padding from 0x1e9 to 0x1f1
-    pub hdr: SetupHeader,           // Offset 0x1f1
-    pub _pad3: [u8; 0x2d0 - (0x1f1 + core::mem::size_of::<SetupHeader>())],
-    pub e820_table: [BootE820Entry; 128], // Offset 0x2d0
-}
+impl Cmdline {
+    /// Longest text, which leaves room for the NUL in a 4096-byte buffer.
+    pub const MAX_TEXT_BYTES: usize = 4095;
 
-impl Default for BootParams {
-    fn default() -> Self {
-        unsafe { core::mem::zeroed() }
+    /// Accepts printable ASCII, without the white space around it. The text is
+    /// not parsed: quotes and `--` pass through.
+    pub fn new(text: &str) -> Result<Self> {
+        let text = text.trim();
+        if let Some(rejected) = text.chars().find(|c| !matches!(c, ' '..='~')) {
+            return Err(Error::InvalidConfig(format!(
+                "kernel command line contains {rejected:?}, which is not printable ASCII"
+            )));
+        }
+        if text.len() > Self::MAX_TEXT_BYTES {
+            return Err(Error::InvalidConfig(format!(
+                "kernel command line has {} bytes, more than the limit of {}",
+                text.len(),
+                Self::MAX_TEXT_BYTES
+            )));
+        }
+        let mut bytes = Vec::with_capacity(text.len() + 1);
+        bytes.extend_from_slice(text.as_bytes());
+        bytes.push(0);
+        Ok(Self(bytes))
+    }
+
+    /// Size in guest memory, including the NUL.
+    pub fn size(&self) -> u32 {
+        self.0.len() as u32
+    }
+
+    pub fn write(&self, mem: &GuestMemoryMmap, address: GuestAddress) -> Result<()> {
+        write_ram(mem, address, &self.0, "kernel command line")
     }
 }
 
-impl core::fmt::Debug for BootParams {
-    fn fmt(&self, f: &mut core::fmt::Formatter<'_>) -> core::fmt::Result {
-        f.debug_struct("BootParams")
-            .field("e820_entries", &self.e820_entries)
-            .finish()
-    }
-}
-
-/// Result from kernel loading
-#[derive(Debug)]
-pub struct KernelLoaderResult {
-    pub kernel_load: GuestAddress,
-    pub kernel_end: u64,
-    pub setup_header: Option<SetupHeader>,
-    pub pvh_boot_cap: PvhBootCapability,
-}
-
-/// PVH boot capability (not used for standard Linux boot)
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum PvhBootCapability {
-    PvhEntryNotPresent,
-}
-
-/// Load command line to guest memory
-pub fn load_cmdline(
+/// Checks that all of `[address, address + len)` is RAM and returns `len` as a
+/// host size. Guest memory otherwise copies up to the first gap and then fails.
+fn require_ram(
     mem: &GuestMemoryMmap,
-    addr: GuestAddress,
-    cmdline: &str,
-) -> Result<(), crate::error::Error> {
-    let bytes = cmdline.as_bytes();
-    mem.write_slice(bytes, addr)?;
-    // Write null terminator
-    mem.write_obj(0u8, addr.checked_add(bytes.len() as u64).unwrap())?;
-    Ok(())
+    address: GuestAddress,
+    len: u64,
+    what: &str,
+) -> Result<usize> {
+    usize::try_from(len)
+        .ok()
+        .filter(|len| mem.check_range(address, *len))
+        .ok_or_else(|| {
+            Error::KernelLoad(format!(
+                "{what} ({len} bytes at {:#x}) does not fit in guest memory",
+                address.raw_value()
+            ))
+        })
 }
 
-/// Write boot parameters to guest memory
-pub fn write_boot_params(
+/// Copies `bytes` to `address` in one write, or leaves guest memory unchanged
+/// when they do not fit. `what` names the data in errors.
+pub fn write_ram(
     mem: &GuestMemoryMmap,
-    params: &BootParams,
-    addr: GuestAddress,
-) -> Result<(), crate::error::Error> {
-    let bytes = unsafe {
-        core::slice::from_raw_parts(
-            params as *const BootParams as *const u8,
-            core::mem::size_of::<BootParams>(),
-        )
-    };
-    mem.write_slice(bytes, addr)?;
-    Ok(())
-}
-
-/// Load a bzImage kernel from bytes
-pub fn load_bzimage_from_bytes(
-    mem: &GuestMemoryMmap,
-    data: &[u8],
-    kernel_start: GuestAddress,
-) -> Result<KernelLoaderResult, crate::error::Error> {
-    if data.len() < 0x250 {
-        return Err(crate::error::Error::KernelLoad("kernel too small".into()));
-    }
-
-    // Check for bzImage magic "HdrS" at offset 0x202
-    if &data[0x202..0x206] != b"HdrS" {
-        return Err(crate::error::Error::KernelLoad("not a bzImage".into()));
-    }
-
-    // Parse setup header
-    let setup_sects = if data[0x1f1] == 0 {
-        4
-    } else {
-        data[0x1f1] as usize
-    };
-    let setup_size = (setup_sects + 1) * 512;
-
-    if data.len() < setup_size {
-        return Err(crate::error::Error::KernelLoad("kernel truncated".into()));
-    }
-
-    // Extract setup header (starts at offset 0x1f1)
-    let hdr_bytes = &data[0x1f1..0x1f1 + core::mem::size_of::<SetupHeader>()];
-    let setup_header: SetupHeader =
-        unsafe { std::ptr::read_unaligned(hdr_bytes.as_ptr() as *const SetupHeader) };
-
-    // Load protected mode kernel (after setup)
-    let kernel_data = &data[setup_size..];
-    mem.write_slice(kernel_data, kernel_start)?;
-
-    Ok(KernelLoaderResult {
-        kernel_load: kernel_start,
-        kernel_end: kernel_start.raw_value() + kernel_data.len() as u64,
-        setup_header: Some(setup_header),
-        pvh_boot_cap: PvhBootCapability::PvhEntryNotPresent,
+    address: GuestAddress,
+    bytes: &[u8],
+    what: &str,
+) -> Result<()> {
+    require_ram(mem, address, bytes.len() as u64, what)?;
+    mem.write_slice(bytes, address).map_err(|error| {
+        Error::KernelLoad(format!("failed to write {what} to guest memory: {error}"))
     })
-}
-
-/// Load a bzImage kernel from a file path
-pub fn load_bzimage(
-    mem: &GuestMemoryMmap,
-    kernel_path: &std::path::Path,
-    kernel_start: GuestAddress,
-) -> Result<KernelLoaderResult, crate::error::Error> {
-    let data = std::fs::read(kernel_path)?;
-    load_bzimage_from_bytes(mem, &data, kernel_start)
 }

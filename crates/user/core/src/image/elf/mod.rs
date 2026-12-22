@@ -27,6 +27,8 @@ pub use types::*;
 
 use std::fmt;
 
+use rax_elf::decode::{self, HeaderError, Reader, Truncated};
+
 /// Reasons an image is rejected.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum ElfError {
@@ -83,6 +85,21 @@ impl fmt::Display for ElfError {
 
 impl std::error::Error for ElfError {}
 
+impl From<Truncated> for ElfError {
+    fn from(Truncated { needed, available }: Truncated) -> Self {
+        ElfError::Truncated { needed, available }
+    }
+}
+
+impl From<HeaderError> for ElfError {
+    fn from(error: HeaderError) -> Self {
+        match error {
+            HeaderError::Truncated(error) => error.into(),
+            HeaderError::BadMagic => ElfError::BadMagic,
+        }
+    }
+}
+
 /// The identification fields needed to choose a guest ABI before decoding.
 ///
 /// `e_type` and `e_machine` sit at the same offsets (16 and 18) in both
@@ -126,15 +143,7 @@ impl ElfIdent {
 
 /// Reads the identification fields of an ELF file.
 pub fn identify(bytes: &[u8]) -> Result<ElfIdent, ElfError> {
-    if bytes.len() < 4 {
-        return Err(ElfError::Truncated {
-            needed: 4,
-            available: bytes.len() as u64,
-        });
-    }
-    if bytes[..4] != ELF_MAGIC {
-        return Err(ElfError::BadMagic);
-    }
+    decode::check_magic(bytes)?;
     // The shortest header (Elf32_Ehdr) is 52 bytes; e_machine ends at 20.
     if bytes.len() < 20 {
         return Err(ElfError::Truncated {
@@ -172,107 +181,11 @@ pub struct ElfImage<'a> {
     interp: Option<Vec<u8>>,
 }
 
-/// Endian-aware field reader over a bounds-checked slice.
-#[derive(Clone, Copy)]
-struct Reader<'a> {
-    bytes: &'a [u8],
-    data: ElfData,
-}
-
-impl<'a> Reader<'a> {
-    fn slice(&self, off: u64, len: u64) -> Result<&'a [u8], ElfError> {
-        let available = self.bytes.len() as u64;
-        match off.checked_add(len) {
-            Some(end) if end <= available => Ok(&self.bytes[off as usize..end as usize]),
-            Some(end) => Err(ElfError::Truncated {
-                needed: end,
-                available,
-            }),
-            None => Err(ElfError::Truncated {
-                needed: u64::MAX,
-                available,
-            }),
-        }
-    }
-
-    fn u16(&self, off: u64) -> Result<u16, ElfError> {
-        let b: [u8; 2] = self.slice(off, 2)?.try_into().expect("length checked");
-        Ok(match self.data {
-            ElfData::Lsb => u16::from_le_bytes(b),
-            ElfData::Msb => u16::from_be_bytes(b),
-        })
-    }
-
-    fn u32(&self, off: u64) -> Result<u32, ElfError> {
-        let b: [u8; 4] = self.slice(off, 4)?.try_into().expect("length checked");
-        Ok(match self.data {
-            ElfData::Lsb => u32::from_le_bytes(b),
-            ElfData::Msb => u32::from_be_bytes(b),
-        })
-    }
-
-    fn u64(&self, off: u64) -> Result<u64, ElfError> {
-        let b: [u8; 8] = self.slice(off, 8)?.try_into().expect("length checked");
-        Ok(match self.data {
-            ElfData::Lsb => u64::from_le_bytes(b),
-            ElfData::Msb => u64::from_be_bytes(b),
-        })
-    }
-
-    /// Reads an `ElfN_Addr`/`ElfN_Off`-class field.
-    fn word(&self, class: ElfClass, off: u64) -> Result<u64, ElfError> {
-        match class {
-            ElfClass::Elf32 => self.u32(off).map(u64::from),
-            ElfClass::Elf64 => self.u64(off),
-        }
-    }
-}
-
-/// Decodes the file header in the given class and byte order.
-fn decode_header(bytes: &[u8], class: ElfClass, data: ElfData) -> Result<ElfHeader, ElfError> {
-    if bytes.len() < 4 {
-        return Err(ElfError::Truncated {
-            needed: 4,
-            available: bytes.len() as u64,
-        });
-    }
-    if bytes[..4] != ELF_MAGIC {
-        return Err(ElfError::BadMagic);
-    }
-    let r = Reader { bytes, data };
-    r.slice(0, class.header_size() as u64)?;
-    // Offsets of the class-dependent tail of ElfN_Ehdr (gABI figure 4-3).
-    let (entry, phoff, shoff, flags) = match class {
-        ElfClass::Elf32 => (24, 28, 32, 36),
-        ElfClass::Elf64 => (24, 32, 40, 48),
-    };
-    let tail = flags + 4;
-    Ok(ElfHeader {
-        class,
-        data,
-        osabi: bytes[EI_OSABI],
-        abi_version: bytes[EI_ABIVERSION],
-        e_type: r.u16(16)?,
-        e_machine: r.u16(18)?,
-        e_version: r.u32(20)?,
-        e_entry: r.word(class, entry)?,
-        e_phoff: r.word(class, phoff)?,
-        e_shoff: r.word(class, shoff)?,
-        e_flags: r.u32(flags)?,
-        e_ehsize: r.u16(tail)?,
-        e_phentsize: r.u16(tail + 2)?,
-        e_phnum: r.u16(tail + 4)?,
-        e_shentsize: r.u16(tail + 6)?,
-        e_shnum: r.u16(tail + 8)?,
-        e_shstrndx: r.u16(tail + 10)?,
-    })
-}
-
 impl<'a> ElfImage<'a> {
     /// Parses an executable in the guest ABI's native `class` and `data`
     /// encoding, applying Linux's acceptance checks.
     pub fn parse(bytes: &'a [u8], class: ElfClass, data: ElfData) -> Result<Self, ElfError> {
-        let header = decode_header(bytes, class, data)?;
+        let header = decode::file_header(bytes, class, data)?;
         if header.e_type != ET_EXEC && header.e_type != ET_DYN {
             return Err(ElfError::NotExecutable(header.e_type));
         }
@@ -281,47 +194,16 @@ impl<'a> ElfImage<'a> {
         if usize::from(header.e_phentsize) != class.phdr_size() {
             return Err(ElfError::BadPhentsize(header.e_phentsize));
         }
-        let phdr_size = class.phdr_size() as u64;
-        let table = u64::from(header.e_phnum) * phdr_size;
+        let table = u64::from(header.e_phnum) * class.phdr_size() as u64;
         if table == 0 || table > MAX_PHDR_TABLE_BYTES {
             return Err(ElfError::BadPhnum(header.e_phnum));
         }
-        let r = Reader { bytes, data };
-        if r.slice(header.e_phoff, table).is_err() {
-            return Err(ElfError::PhdrTableOutOfBounds {
+        let phdrs = decode::program_headers(bytes, &header).map_err(|_| {
+            ElfError::PhdrTableOutOfBounds {
                 offset: header.e_phoff,
                 size: table,
-            });
-        }
-
-        let mut phdrs = Vec::with_capacity(usize::from(header.e_phnum));
-        for i in 0..u64::from(header.e_phnum) {
-            let base = header.e_phoff + i * phdr_size;
-            phdrs.push(match class {
-                // Elf32_Phdr: type, offset, vaddr, paddr, filesz, memsz, flags, align.
-                ElfClass::Elf32 => ProgramHeader {
-                    p_type: r.u32(base)?,
-                    p_offset: u64::from(r.u32(base + 4)?),
-                    p_vaddr: u64::from(r.u32(base + 8)?),
-                    p_paddr: u64::from(r.u32(base + 12)?),
-                    p_filesz: u64::from(r.u32(base + 16)?),
-                    p_memsz: u64::from(r.u32(base + 20)?),
-                    p_flags: r.u32(base + 24)?,
-                    p_align: u64::from(r.u32(base + 28)?),
-                },
-                // Elf64_Phdr: type, flags, offset, vaddr, paddr, filesz, memsz, align.
-                ElfClass::Elf64 => ProgramHeader {
-                    p_type: r.u32(base)?,
-                    p_flags: r.u32(base + 4)?,
-                    p_offset: r.u64(base + 8)?,
-                    p_vaddr: r.u64(base + 16)?,
-                    p_paddr: r.u64(base + 24)?,
-                    p_filesz: r.u64(base + 32)?,
-                    p_memsz: r.u64(base + 40)?,
-                    p_align: r.u64(base + 48)?,
-                },
-            });
-        }
+            }
+        })?;
 
         // load_elf_binary() consults only the first PT_INTERP. The string is
         // used as a C string, so an embedded NUL truncates it.
@@ -330,12 +212,12 @@ impl<'a> ElfImage<'a> {
             if ph.p_filesz < 2 || ph.p_filesz > PATH_MAX {
                 return Err(ElfError::BadInterpreterSize(ph.p_filesz));
             }
-            let raw =
-                r.slice(ph.p_offset, ph.p_filesz)
-                    .map_err(|_| ElfError::InterpreterOutOfFile {
-                        offset: ph.p_offset,
-                        size: ph.p_filesz,
-                    })?;
+            let raw = Reader { bytes, data }
+                .slice(ph.p_offset, ph.p_filesz)
+                .map_err(|_| ElfError::InterpreterOutOfFile {
+                    offset: ph.p_offset,
+                    size: ph.p_filesz,
+                })?;
             if raw.last() != Some(&0) {
                 return Err(ElfError::InterpreterNotTerminated);
             }

@@ -1,7 +1,7 @@
 //! Complete mapped backing, separately framed and checked before restore.
 use super::stream::{FallibleBytes, compressed_limit};
 use crate::error::{Error, Result};
-use sha2::{Digest, Sha256};
+use rax_digest::{OverlappedSha256, Sha256, digest_while};
 use std::io::{Read, Write};
 use std::sync::OnceLock;
 #[cfg(test)]
@@ -9,7 +9,7 @@ use vm_memory::Bytes;
 use vm_memory::{Address, GuestAddress, GuestMemory, GuestMemoryMmap, GuestMemoryRegion};
 pub(super) const MAX_TOTAL: u64 = 68 * 1024 * 1024 * 1024;
 const MAX_REGIONS: usize = 128;
-const CHUNK: usize = 64 * 1024;
+const CHUNK: usize = OverlappedSha256::CHUNK;
 const TAG: &[u8; 8] = b"RAXRAM01";
 fn invalid(message: impl std::fmt::Display) -> Error {
     Error::Emulator(format!("physical memory checkpoint: {message}"))
@@ -40,11 +40,15 @@ struct ProjectionKey {
 /// Caller-controlled writers/mapping changes must stay quiescent until commit.
 pub(crate) struct PhysicalMemoryRestore<'a> {
     checkpoint: &'a PhysicalMemorySnapshot,
+    /// Fingerprint that `checkpoint` was verified with. The borrow keeps the
+    /// image unchanged until commit, so commit does not hash it again.
+    fingerprint: [u8; 32],
     target: &'a GuestMemoryMmap,
 }
 impl PhysicalMemoryRestore<'_> {
     pub(crate) fn commit(self) -> Result<()> {
-        self.checkpoint.write_verified(self.target)
+        self.checkpoint
+            .write_verified(self.fingerprint, self.target)
     }
     /// The caller retains the mapping and all writer/controller guards through
     /// publication. All compressed input and destination extents were admitted
@@ -54,7 +58,9 @@ impl PhysicalMemoryRestore<'_> {
         scope: &crate::memory::checkpoint::CheckpointPublication<'_>,
     ) -> Result<()> {
         self.checkpoint
-            .visit(|address, bytes| scope.write(address, bytes).map_err(invalid))
+            .visit_image(self.fingerprint, |address, bytes| {
+                scope.write(address, bytes).map_err(invalid)
+            })
     }
 }
 impl std::fmt::Debug for PhysicalMemorySnapshot {
@@ -130,20 +136,22 @@ impl PhysicalMemorySnapshot {
         let mut covered = 0u64;
         let mut regions = Vec::new();
         regions.try_reserve_exact(layout.len()).map_err(invalid)?;
-        let mut chunk = [0u8; CHUNK];
         for (start, size, _) in layout {
             let mut output = encoder(size)?;
-            let mut digest = Sha256::new();
+            let mut digest = OverlappedSha256::new(size);
             let mut offset = 0u64;
             while offset < size {
                 let n = (size - offset).min(CHUNK as u64) as usize;
                 let address = start
                     .checked_add(offset)
                     .ok_or_else(|| invalid("address overflow"))?;
-                crate::memory::read_checkpoint_memory(memory, address, &mut chunk[..n])
+                let chunk = digest
+                    .fill(|buffer| {
+                        crate::memory::read_checkpoint_memory(memory, address, &mut buffer[..n])
+                            .map(|()| n)
+                    })
                     .map_err(invalid)?;
-                output.write_all(&chunk[..n]).map_err(invalid)?;
-                digest.update(&chunk[..n]);
+                output.write_all(chunk).map_err(invalid)?;
                 if let (Some(reported), Some(projection)) = (reported, projection.as_mut()) {
                     if address < reported {
                         if address != covered {
@@ -159,7 +167,7 @@ impl PhysicalMemorySnapshot {
             regions.push(Region {
                 start,
                 size,
-                digest: digest.finalize().into(),
+                digest: digest.finalize(),
                 data: output.finish().map_err(invalid)?.bytes,
             });
         }
@@ -173,14 +181,12 @@ impl PhysicalMemorySnapshot {
         // Both encoders consumed the same successfully read chunks. Successful
         // finish produces complete frames; the captured digests cover their
         // uncompressed contents. Cache only after all construction checks pass.
-        let physical = snapshot.fingerprint();
-        let _ = snapshot.verified.set(physical);
         if let (Some(reported), Some(projection)) = (reported, projection.as_ref()) {
-            let _ = snapshot.verified_projection.set(ProjectionKey {
-                physical,
-                projection: Sha256::digest(projection).into(),
-                reported,
-            });
+            let key = snapshot.projection_key(projection, reported)?;
+            let _ = snapshot.verified.set(key.physical);
+            let _ = snapshot.verified_projection.set(key);
+        } else {
+            let _ = snapshot.verified.set(snapshot.fingerprint());
         }
         Ok((snapshot, projection))
     }
@@ -206,7 +212,18 @@ impl PhysicalMemorySnapshot {
             digest.update((region.data.len() as u64).to_le_bytes());
             digest.update(&region.data);
         }
-        digest.finalize().into()
+        digest.finalize()
+    }
+    /// Either image can be as large as guest RAM, so both are hashed at the same
+    /// time.
+    fn projection_key(&self, compressed: &[u8], reported: u64) -> Result<ProjectionKey> {
+        let (projection, physical) =
+            digest_while(compressed, || Ok::<_, Error>(self.fingerprint()))?;
+        Ok(ProjectionKey {
+            physical,
+            projection,
+            reported,
+        })
     }
     pub fn layout(&self) -> impl ExactSizeIterator<Item = (u64, u64)> + '_ {
         self.regions.iter().map(|r| (r.start, r.size))
@@ -228,44 +245,55 @@ impl PhysicalMemorySnapshot {
         }
         Ok(())
     }
-    fn visit(&self, mut visit: impl FnMut(u64, &[u8]) -> Result<()>) -> Result<()> {
-        self.validate_metadata(0)?;
-        let fingerprint = self.fingerprint();
+    /// Decode every region in order and pass its bytes to `visit`. Unless this
+    /// image was verified before, the regions are also compared with their
+    /// digests.
+    ///
+    /// The caller has validated the metadata and passes the fingerprint of this
+    /// image, so that a large image is not hashed twice. A fingerprint stays
+    /// valid as long as the image is borrowed.
+    fn visit_image(
+        &self,
+        fingerprint: [u8; 32],
+        mut visit: impl FnMut(u64, &[u8]) -> Result<()>,
+    ) -> Result<()> {
         let needs_digest = self.verified.get() != Some(&fingerprint);
         let mut chunk = [0u8; CHUNK];
         for region in &self.regions {
             let mut decoder =
                 zstd::stream::read::Decoder::new(region.data.as_slice()).map_err(invalid)?;
             decoder.window_log_max(27).map_err(invalid)?;
-            let mut digest = needs_digest.then(Sha256::new);
+            let mut digest = needs_digest.then(|| OverlappedSha256::new(region.size));
             let mut offset = 0u64;
             loop {
                 let remaining = region.size - offset;
                 let wanted = remaining.min(CHUNK as u64 - 1) as usize + 1;
-                let n = decoder.read(&mut chunk[..wanted]).map_err(invalid)?;
-                if n == 0 {
+                let mut read = |buffer: &mut [u8]| decoder.read(&mut buffer[..wanted]);
+                let bytes = match &mut digest {
+                    Some(digest) => digest.fill(read),
+                    None => read(&mut chunk).map(|n| &chunk[..n]),
+                }
+                .map_err(invalid)?;
+                if bytes.is_empty() {
                     break;
                 }
-                if n as u64 > remaining {
+                if bytes.len() as u64 > remaining {
                     return Err(invalid("region exceeds declared size"));
-                }
-                if let Some(digest) = &mut digest {
-                    digest.update(&chunk[..n]);
                 }
                 visit(
                     region
                         .start
                         .checked_add(offset)
                         .ok_or_else(|| invalid("address overflow"))?,
-                    &chunk[..n],
+                    bytes,
                 )?;
-                offset += n as u64;
+                offset += bytes.len() as u64;
             }
             if offset != region.size {
                 return Err(invalid("region size mismatch"));
             }
             if let Some(digest) = digest {
-                if <[u8; 32]>::from(digest.finalize()) != region.digest {
+                if digest.finalize() != region.digest {
                     return Err(invalid("region SHA-256 mismatch"));
                 }
             }
@@ -275,27 +303,30 @@ impl PhysicalMemorySnapshot {
     }
     /// Check all compressed bytes/digests without writing guest memory.
     pub fn verify(&self) -> Result<()> {
-        self.validate_metadata(0)?;
-        if self.verified.get() == Some(&self.fingerprint()) {
-            return Ok(());
-        }
-        self.visit(|_, _| Ok(()))
+        self.verify_image().map(|_| ())
     }
-    pub(super) fn verify_projection(&self, compressed: &[u8], reported: u64) -> Result<()> {
+    /// Verify the image and return its fingerprint.
+    fn verify_image(&self) -> Result<[u8; 32]> {
         self.validate_metadata(0)?;
-        let key = ProjectionKey {
-            physical: self.fingerprint(),
-            projection: Sha256::digest(compressed).into(),
-            reported,
-        };
+        let fingerprint = self.fingerprint();
+        if self.verified.get() != Some(&fingerprint) {
+            self.visit_image(fingerprint, |_, _| Ok(()))?;
+        }
+        Ok(fingerprint)
+    }
+    /// Verify the image and the reported projection. Return the fingerprint of
+    /// the image.
+    pub(super) fn verify_projection(&self, compressed: &[u8], reported: u64) -> Result<[u8; 32]> {
+        self.validate_metadata(0)?;
+        let key = self.projection_key(compressed, reported)?;
         if self.verified_projection.get() == Some(&key) {
-            return Ok(());
+            return Ok(key.physical);
         }
         let mut base = zstd::stream::read::Decoder::new(compressed).map_err(invalid)?;
         base.window_log_max(27).map_err(invalid)?;
         let mut expected = [0u8; CHUNK];
         let mut covered = 0u64;
-        self.visit(|address, bytes| {
+        self.visit_image(key.physical, |address, bytes| {
             if address < reported {
                 if address != covered {
                     return Err(invalid("reported projection has a hole"));
@@ -313,15 +344,15 @@ impl PhysicalMemorySnapshot {
             return Err(invalid("reported projection size mismatch"));
         }
         let _ = self.verified_projection.set(key);
-        Ok(())
+        Ok(key.physical)
     }
     /// All layout/content failures precede the first guest write. The immutable
     /// checkpoint is then decoded again with bounded scratch space. Independent
     /// writers and host mapping faults are outside this transaction contract.
     pub fn restore(&self, memory: &GuestMemoryMmap) -> Result<()> {
         self.validate_target(memory)?;
-        self.verify()?;
-        self.write_verified(memory)
+        let fingerprint = self.verify_image()?;
+        self.write_verified(fingerprint, memory)
     }
     pub(crate) fn prepare_with_projection<'a>(
         &'a self,
@@ -330,15 +361,17 @@ impl PhysicalMemorySnapshot {
         reported: u64,
     ) -> Result<PhysicalMemoryRestore<'a>> {
         self.validate_target(memory)?;
-        self.verify_projection(projection, reported)?;
+        let fingerprint = self.verify_projection(projection, reported)?;
         Ok(PhysicalMemoryRestore {
             checkpoint: self,
+            fingerprint,
             target: memory,
         })
     }
-    fn write_verified(&self, memory: &GuestMemoryMmap) -> Result<()> {
+    /// `fingerprint` is the result of verifying this image.
+    fn write_verified(&self, fingerprint: [u8; 32], memory: &GuestMemoryMmap) -> Result<()> {
         let mut previous = [0u8; CHUNK];
-        self.visit(|address, bytes| {
+        self.visit_image(fingerprint, |address, bytes| {
             // Equal bytes need no host write. This preserves sparse zero-backed
             // mappings without assuming that a fresh or reused target is zero.
             #[cfg(unix)]
@@ -456,3 +489,5 @@ impl PhysicalMemorySnapshot {
 
 #[cfg(test)]
 mod cache_tests;
+#[cfg(test)]
+mod digest_tests;

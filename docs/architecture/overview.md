@@ -46,7 +46,9 @@ The source tree reflects those boundaries:
 | `src/user/` | Process-level address spaces, CPU adapters, and the Linux personality |
 | `crates/vm/src/debug/` | Interactive debugger protocols |
 | `crates/observability/src/` | Tracing and profiling |
-| `crates/host/src/` | Terminal lifecycle and console input |
+| `crates/host/src/` | Terminal lifecycle, console input and the Ctrl+C callback |
+| `crates/digest/src/` | SHA-256 for checkpoints, storage images and guest file identities |
+| `crates/elf/src/` | ELF decoding shared by machine loaders and process personalities |
 | `src/{backend,devices,host,vm}/` | Compatibility exports |
 
 The bounded `machine ↔ backend` coupling is intentional: machine construction can expose backend hooks, while platform-specific backend adapters consume machine constants. ISA semantics and device models remain owned by their respective directories.

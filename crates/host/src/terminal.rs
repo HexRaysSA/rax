@@ -22,7 +22,9 @@
 //!   - install a panic hook that restores the terminal before printing, and
 //!   - install signal handlers (SIGINT/TERM/HUP/QUIT and the fatal
 //!     SIGSEGV/ABRT/BUS/ILL/FPE) that restore the terminal and then re-raise
-//!     the signal with its default disposition.
+//!     the signal with its default disposition. SIGINT is left out while
+//!     `crate::interrupt` has a callback for it, which restores the terminal
+//!     itself.
 //!
 //! The saved termios is kept in a signal-safe static (written once before any
 //! handler is installed) so the handlers — which may only call async-signal-safe
@@ -30,6 +32,8 @@
 
 #[cfg(unix)]
 use std::sync::atomic::{AtomicBool, Ordering};
+#[cfg(unix)]
+use std::sync::{Mutex, MutexGuard, PoisonError};
 
 /// Whether the terminal is currently in raw mode (and therefore needs
 /// restoring). Set once when raw mode is enabled.
@@ -41,6 +45,34 @@ static TTY_RAW: AtomicBool = AtomicBool::new(false);
 /// afterwards, which makes the unsynchronized access safe for signal handlers.
 #[cfg(unix)]
 static mut SAVED_TERMIOS: Option<libc::termios> = None;
+
+/// The callback that `crate::interrupt` runs for SIGINT.
+#[cfg(unix)]
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub(crate) enum InterruptCallback {
+    /// None. The restore hooks own SIGINT once raw mode has been entered.
+    Unregistered,
+    /// `crate::interrupt` owns SIGINT.
+    Registered,
+    /// `crate::interrupt` owns SIGINT, and the callback has started. It may
+    /// end the process at any time without dropping a [`RawTty`], so the
+    /// terminal stays in its original mode.
+    Running,
+}
+
+/// Locked for a whole registration and while a [`RawTty`] enters or leaves raw
+/// mode. SIGINT thus has exactly one owner in either order, and an interrupt
+/// neither starts the callback nor ends the process in the middle of a mode
+/// change. Signal handlers and the panic hook never take this lock.
+#[cfg(unix)]
+static INTERRUPT_CALLBACK: Mutex<InterruptCallback> = Mutex::new(InterruptCallback::Unregistered);
+
+#[cfg(unix)]
+pub(crate) fn interrupt_callback() -> MutexGuard<'static, InterruptCallback> {
+    INTERRUPT_CALLBACK
+        .lock()
+        .unwrap_or_else(PoisonError::into_inner)
+}
 
 /// RAII guard: enabling raw mode returns one of these; dropping it (on normal
 /// return) restores the terminal. The panic hook and signal handlers are the
@@ -54,10 +86,16 @@ pub struct RawTty {
 #[cfg(unix)]
 impl RawTty {
     /// Put stdin into raw-ish mode if it is a TTY. On a non-TTY (pipe, file,
-    /// CI) this is a no-op and the returned guard does nothing.
+    /// CI) and while an interrupt callback runs, this is a no-op and the
+    /// returned guard does nothing.
     pub fn enable() -> Self {
         // Not a terminal — nothing to do (piped stdin, tests, redirected input).
         if unsafe { libc::isatty(libc::STDIN_FILENO) } != 1 {
+            return RawTty { active: false };
+        }
+
+        let callback = interrupt_callback();
+        if *callback == InterruptCallback::Running {
             return RawTty { active: false };
         }
 
@@ -102,7 +140,7 @@ impl RawTty {
         }
 
         TTY_RAW.store(true, Ordering::SeqCst);
-        install_restore_hooks();
+        install_restore_hooks(*callback);
 
         RawTty { active: true }
     }
@@ -112,6 +150,9 @@ impl RawTty {
 impl Drop for RawTty {
     fn drop(&mut self) {
         if self.active {
+            // The lock keeps `crate::interrupt` from ending the process between
+            // the two steps of the restoration.
+            let _callback = interrupt_callback();
             restore_terminal();
         }
     }
@@ -143,9 +184,11 @@ pub fn assert_terminal_restored(cleanup: fn()) {
 }
 
 /// Install the panic hook + signal handlers that restore the terminal on an
-/// abnormal exit. Installed once, when raw mode is first enabled.
+/// abnormal exit. Installed once, when raw mode is first enabled. SIGINT keeps
+/// its handler if an interrupt `callback` is registered; one that is registered
+/// later replaces the handler installed here.
 #[cfg(unix)]
-fn install_restore_hooks() {
+fn install_restore_hooks(callback: InterruptCallback) {
     use std::sync::Once;
     static HOOKS: Once = Once::new();
     HOOKS.call_once(|| {
@@ -171,6 +214,9 @@ fn install_restore_hooks() {
             libc::SIGILL,
             libc::SIGFPE,
         ] {
+            if sig == libc::SIGINT && callback != InterruptCallback::Unregistered {
+                continue;
+            }
             unsafe {
                 libc::signal(sig, handle_fatal_signal as *const () as libc::sighandler_t);
             }
@@ -191,7 +237,7 @@ extern "C" fn handle_fatal_signal(sig: libc::c_int) {
 }
 
 #[cfg(all(test, any(target_os = "linux", target_os = "macos")))]
-mod pty;
+pub(crate) mod pty;
 
 #[cfg(test)]
 mod tests {

@@ -21,7 +21,6 @@ rand_chacha = "0.3.1"
 
 [patch.crates-io]
 vm-memory = { path = "../../../../vendor/vm-memory" }
-linux-loader = { git = "https://github.com/19h/linux-loader", rev = "f745b555942c4e840a784bca61e6f3976d101960" }
 
 [lints.rust]
 unexpected_cfgs = { level = "warn", check-cfg = ["cfg(kani)"] }

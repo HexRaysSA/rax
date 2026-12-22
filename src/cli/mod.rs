@@ -267,17 +267,23 @@ pub fn run() -> Result<()> {
         ));
     }
 
-    // Set up Ctrl+C handler for graceful shutdown. ctrlc has no wasm platform;
-    // a profiling build there still exports its summary on the normal exit path.
-    #[cfg(all(feature = "profiling", not(target_family = "wasm")))]
-    {
-        ctrlc::set_handler(move || {
-            eprintln!("\n[profiling] Caught SIGINT, shutting down...");
-            rax::observability::profiling::shutdown();
-            std::process::exit(0);
-        })
-        .expect("Error setting Ctrl+C handler");
-    }
+    // Export the profile when the user interrupts the run. The same Ctrl+C may
+    // have ended the reader of stderr, or the reader may have stalled, so the
+    // export comes first and a failure to print is ignored. wasm hosts have no
+    // interrupts; a profiling build there still exports its summary on the
+    // normal exit path.
+    #[cfg(all(feature = "profiling", any(unix, windows), not(target_family = "wasm")))]
+    rax_host::interrupt::on_interrupt(|| {
+        use std::io::Write as _;
+
+        rax::observability::profiling::shutdown();
+        let _ = writeln!(
+            std::io::stderr(),
+            "\n[profiling] Caught SIGINT, shutting down..."
+        );
+        std::process::exit(0);
+    })
+    .map_err(|error| std::io::Error::new(error.kind(), format!("cannot handle Ctrl+C: {error}")))?;
 
     let mut vmm = if resume_bare {
         let snapshot = restore.as_ref().ok_or_else(|| {

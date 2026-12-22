@@ -15,7 +15,7 @@ use crate::hle::{ApiErr, ApiResult, Ctx};
 use crate::memory::Mem;
 use crate::nt::status::*;
 use crate::objects::{FileObj, Object};
-use sha2::{Digest, Sha256};
+use rax_digest::Sha256;
 use std::io::{Read, Seek, SeekFrom};
 use std::sync::Arc;
 

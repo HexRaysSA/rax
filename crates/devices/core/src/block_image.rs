@@ -10,6 +10,8 @@ use std::path::{Path, PathBuf};
 
 /// Maximum explicitly permitted raw-image extent (64 GiB).
 pub const MAX_IMAGE_BYTES: u64 = 64 * 1024 * 1024 * 1024;
+/// Most bytes that loading an image reads at a time.
+const LOAD_CHUNK: u64 = 64 * 1024;
 /// Host effects selected when opening an image.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum ImageMode {
@@ -46,6 +48,21 @@ impl BlockImage {
     /// Open a nonempty, sector-aligned regular raw image within the caller's
     /// explicit byte budget. No file is created, truncated or resized.
     pub fn open(path: impl AsRef<Path>, mode: ImageMode, max_bytes: u64) -> io::Result<Self> {
+        Self::open_observed(path, mode, max_bytes, |_| {})
+    }
+    /// Open an image like [`open`](Self::open) and pass each chunk to `loaded`
+    /// as soon as it is in memory.
+    ///
+    /// The chunks are never empty, their sizes are unspecified, and together
+    /// they are the bytes of the image in order. Opening can still fail after
+    /// the last chunk, so the caller must not use what it derived from them
+    /// unless this returns an image.
+    pub fn open_observed(
+        path: impl AsRef<Path>,
+        mode: ImageMode,
+        max_bytes: u64,
+        loaded: impl FnMut(&[u8]),
+    ) -> io::Result<Self> {
         if max_bytes == 0 || max_bytes > MAX_IMAGE_BYTES {
             return Err(io::Error::new(
                 io::ErrorKind::InvalidInput,
@@ -76,18 +93,8 @@ impl BlockImage {
                 "image must be a nonempty sector-aligned regular file within its byte budget",
             ));
         }
-        let mut bytes = Vec::new();
-        let mut buffer = [0; 64 * 1024];
-        // Incremental bounded allocation avoids reserving a declared huge size
-        // before reading actual bytes. A changing length is rejected.
-        let mut remaining = size;
-        while remaining != 0 {
-            let count = (remaining.min(buffer.len() as u64)) as usize;
-            file.read_exact(&mut buffer[..count])?;
-            bytes.try_reserve(count).map_err(io::Error::other)?;
-            bytes.extend_from_slice(&buffer[..count]);
-            remaining -= count as u64;
-        }
+        let bytes = load(&file, size, loaded)?;
+        // A changing length is rejected.
         let mut extra = [0];
         if file.read(&mut extra)? != 0 || file.metadata()?.len() != size {
             return Err(io::Error::new(
@@ -191,6 +198,31 @@ impl BlockImage {
         Ok(())
     }
 }
+// Read exactly `size` bytes and pass each chunk to `loaded`.
+fn load(mut file: impl Read, size: u64, mut loaded: impl FnMut(&[u8])) -> io::Result<Vec<u8>> {
+    let mut bytes = Vec::new();
+    let mut remaining = size;
+    while remaining != 0 {
+        // Incremental bounded allocation avoids reserving a declared huge size
+        // before reading actual bytes.
+        let count = remaining.min(LOAD_CHUNK) as usize;
+        let start = bytes.len();
+        bytes.try_reserve(count).map_err(io::Error::other)?;
+        // Unlike `read_exact`, this reads into reserved memory that was not
+        // initialized before. The limit keeps it within the reservation.
+        let read = file.by_ref().take(count as u64).read_to_end(&mut bytes)?;
+        if read != count {
+            // The error of `read_exact` for a file that ends too early.
+            return Err(io::Error::new(
+                io::ErrorKind::UnexpectedEof,
+                "failed to fill whole buffer",
+            ));
+        }
+        loaded(&bytes[start..]);
+        remaining -= count as u64;
+    }
+    Ok(bytes)
+}
 // Update only bytes accepted by the host, including a prefix before failure.
 fn write_accepted(file: &mut impl Write, cache: &mut [u8], data: &[u8]) -> io::Result<()> {
     let mut done = 0;
@@ -219,6 +251,8 @@ impl Deref for BlockImage {
     }
 }
 
+#[cfg(test)]
+mod load_tests;
 #[cfg(test)]
 mod tests {
     use super::*;

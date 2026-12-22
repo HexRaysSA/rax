@@ -810,7 +810,7 @@ when lowering an AArch64 instruction slice.
 | `user/mm/` address spaces, frame arenas, page tables and shared mappings | `crates/user/core/src/mm/`. CPU integration tests remain in `src/user/mm/`. |
 | `user/test_fork.rs`, `user/supplied_fs/test_backing.rs` | `crates/user/core/src/test_support/{fork,backing}.rs` |
 | `user/supplied_fs.rs`, `user/supplied_fs/` | `crates/user/core/src/supplied_fs/` with filesystem errors in `error.rs` and quota tests in `workspace/tests.rs`. The root module preserves existing imports. |
-| `user/image/{elf,macho,pe}/` | `crates/user/core/src/image/{elf,macho,pe}/` |
+| `user/image/{elf,macho,pe}/` | `crates/user/core/src/image/{elf,macho,pe}/`. ELF types and field decoding are in `crates/elf/src/`, which the machine loaders share. The Linux admission rules stay in `image/elf/`, and existing imports remain available. |
 | `user/readiness.rs`, `user/readiness/darwin_poll.rs` | `crates/user/core/src/readiness/` with Unix, Windows and unsupported-host modules |
 | `user/clock.rs`, `user/clock/darwin.rs` | `crates/user/core/src/clock/{mod,darwin}.rs` |
 | `user/{console,entropy,sched,trace}.rs` | Same filenames in `crates/user/core/src/` |

@@ -105,7 +105,7 @@ fn carryless_product_device_reads_match_ram_after_restore() {
 
     // The wide reference combines two independently executed VEX.128 lanes.
     assert_eq!(
-        observations.map(|digest| format!("{:x}", digest.finalize())),
+        observations.map(|digest| hex(digest.finalize())),
         [
             "10cde6acbec40bf6276c4d179f3c3553b4e7ac3b73585ab0dae342b67105d415",
             "55e6b3a71c3e623c74e49867ac41305828a88cfc7bf4d27e167393a6068d0f92",

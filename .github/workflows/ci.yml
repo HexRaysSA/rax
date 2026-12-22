@@ -94,6 +94,10 @@ jobs:
           for personality in darwin linux windows; do
             cargo test --locked -p rax --no-default-features --features "user-$personality" --test user_selection
           done
+      - name: Check the profiling feature
+        run: |
+          cargo test --locked -p rax-observability --features profiling --lib
+          cargo check --locked -p rax --bin rax --no-default-features --features guest-x86_64,profiling
       - name: rustfmt --check
         run: cargo fmt --all --check
       - name: clippy (all targets, default features)

@@ -5,12 +5,13 @@
 use std::fs::File;
 use std::io::Read;
 
-use goblin::elf::{Elf, header::EM_ARM, program_header::PT_LOAD};
+use rax_elf::EM_ARM;
 use vm_memory::{Address, Bytes, GuestAddress, GuestMemory, GuestMemoryMmap};
 
 use crate::config::{Arm32BoardKind, VmConfig};
 use crate::error::{Error, Result};
 use crate::machine::arm::atags::{ATAGS_RAM_OFFSET, build_atags};
+use crate::machine::common::elf;
 use crate::machine::{ArmBootInfo, BootInfo};
 use crate::vcpu::{Aarch32Registers, Aarch32SystemRegisters, CpuState};
 use rax_platform::fdt::FdtBuilder;
@@ -253,14 +254,13 @@ pub fn load_arm926_board_image(
     // Validate the entire layout before exposing any of it to the guest.
     let mut segments = Vec::new();
     let entry = if buf.starts_with(b"\x7fELF") {
-        let elf =
-            Elf::parse(&buf).map_err(|e| Error::KernelLoad(format!("ELF parse error: {e}")))?;
-        if elf.is_64 || elf.header.e_machine != EM_ARM {
+        let elf = elf::parse(&buf)?;
+        if elf.is_64() || elf.header().e_machine != EM_ARM {
             return Err(Error::KernelLoad(
                 "ARM926 board requires a 32-bit EM_ARM ELF binary".into(),
             ));
         }
-        for ph in elf.program_headers.iter().filter(|ph| ph.p_type == PT_LOAD) {
+        for ph in elf.load_segments() {
             if ph.p_filesz > ph.p_memsz {
                 return Err(Error::KernelLoad("ELF filesz exceeds memsz".into()));
             }
@@ -284,7 +284,7 @@ pub fn load_arm926_board_image(
             };
             segments.push((dest..end, bytes));
         }
-        elf.entry
+        elf.entry()
     } else {
         let load = if is_arm_zimage(&buf) {
             config.arm_load_addr.map(|a| a.raw()).unwrap_or(0x0001_0000)
@@ -501,7 +501,60 @@ fn update_memory_node(dtb: &mut [u8], ram_size: u32) -> Result<()> {
 
 #[cfg(test)]
 mod tests {
+    use rax_elf::ElfClass;
+
     use super::*;
+    use crate::config::{ArchKind, BackendKind, CliConfig};
+    use crate::machine::common::elf::fixture::{self, Damage};
+
+    /// Removes the file when the test ends, including after a panic.
+    struct RemoveOnDrop<'a>(&'a std::path::Path);
+
+    impl Drop for RemoveOnDrop<'_> {
+        fn drop(&mut self) {
+            let _ = std::fs::remove_file(self.0);
+        }
+    }
+
+    #[test]
+    fn damaged_metadata_does_not_change_how_an_elf_loads() {
+        const ADDRESS: u64 = 0x2000;
+        let kernel =
+            std::env::temp_dir().join(format!("rax-arm926-damaged-{}.elf", std::process::id()));
+        let _cleanup = RemoveOnDrop(&kernel);
+        // Configuration requires an existing kernel.
+        std::fs::write(&kernel, []).unwrap();
+        let config = VmConfig::from_sources(
+            CliConfig {
+                arch: Some(ArchKind::Armv5tej),
+                backend: Some(BackendKind::Emulator),
+                kernel: Some(kernel.clone()),
+                ..Default::default()
+            },
+            None,
+        )
+        .unwrap();
+        for damage in [None].into_iter().chain(Damage::ALL.map(Some)) {
+            let image = fixture::image(ElfClass::Elf32, EM_ARM, ADDRESS, damage);
+            std::fs::write(&kernel, image).unwrap();
+            let mem = GuestMemoryMmap::from_ranges(&[(GuestAddress(0), 0x10000)]).unwrap();
+            mem.write_slice(&[0xa5; 0x1000], GuestAddress(ADDRESS))
+                .unwrap();
+            let loaded = load_arm926_board_image(Arm32BoardKind::VersatilePb, &mem, &config);
+            let info = loaded.unwrap_or_else(|error| panic!("{damage:?}: {error}"));
+            assert_eq!(info.entry_point, ADDRESS, "{damage:?}");
+            assert_eq!(info.load_addr, ADDRESS, "{damage:?}");
+            assert_eq!(info.image_size, fixture::MEMORY_SIZE, "{damage:?}");
+
+            let mut actual = [0; fixture::MEMORY_SIZE as usize + 1];
+            mem.read_slice(&mut actual, GuestAddress(ADDRESS)).unwrap();
+            let (contents, rest) = actual.split_at(fixture::CODE.len());
+            let (zeroed, beyond) = rest.split_at(rest.len() - 1);
+            assert_eq!(contents, fixture::CODE, "{damage:?}");
+            assert!(zeroed.iter().all(|&byte| byte == 0), "{damage:?}");
+            assert_eq!(beyond, [0xa5], "{damage:?}");
+        }
+    }
 
     #[test]
     fn arm926_rewrites_exactly_one_root_memory_bank_in_the_declared_cell_widths() {

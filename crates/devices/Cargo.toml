@@ -21,9 +21,9 @@ rax-devices-arm.workspace = true
 rax-devices-core.workspace = true
 rax-devices-hexagon.workspace = true
 rax-devices-pc.workspace = true
+rax-digest.workspace = true
 rax-memory.workspace = true
 serde.workspace = true
-sha2.workspace = true
 tracing.workspace = true
 vm-memory.workspace = true
 

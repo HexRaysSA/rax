@@ -1,5 +1,5 @@
 //! File-backed, byte-addressable board media. Offsets and capacities are bytes.
-use sha2::{Digest, Sha256};
+use rax_digest::Sha256;
 use std::fs::{File, OpenOptions};
 use std::io::{self, Read, Seek, SeekFrom, Write};
 use std::path::Path;
@@ -24,7 +24,7 @@ pub trait BlockBackend: Send {
             hash.update(&buf[..n]);
             pos += n as u64;
         }
-        Ok(hash.finalize().into())
+        Ok(hash.finalize())
     }
     /// Preserve a private raw generation for a stopped VM. Never overwrite.
     fn snapshot(&mut self, path: &Path) -> io::Result<[u8; 32]> {
@@ -41,7 +41,7 @@ pub trait BlockBackend: Send {
             pos += n as u64;
         }
         out.sync_all()?;
-        Ok(hash.finalize().into())
+        Ok(hash.finalize())
     }
 }
 

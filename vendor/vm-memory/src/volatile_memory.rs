@@ -27,6 +27,7 @@
 //! not reordered or elided the access.
 
 use std::cmp::min;
+use std::fmt;
 use std::io;
 use std::marker::PhantomData;
 use std::mem::{align_of, size_of};
@@ -50,27 +51,48 @@ use copy_slice_impl::{copy_from_volatile_slice, copy_to_volatile_slice};
 
 /// `VolatileMemory` related errors.
 #[allow(missing_docs)]
-#[derive(Debug, thiserror::Error)]
+#[derive(Debug)]
 pub enum Error {
     /// `addr` is out of bounds of the volatile memory slice.
-    #[error("address 0x{addr:x} is out of bounds")]
     OutOfBounds { addr: usize },
     /// Taking a slice at `base` with `offset` would overflow `usize`.
-    #[error("address 0x{base:x} offset by 0x{offset:x} would overflow")]
     Overflow { base: usize, offset: usize },
     /// Taking a slice whose size overflows `usize`.
-    #[error("{nelements:?} elements of size {size:?} would overflow a usize")]
     TooBig { nelements: usize, size: usize },
     /// Trying to obtain a misaligned reference.
-    #[error("address 0x{addr:x} is not aligned to {alignment:?}")]
     Misaligned { addr: usize, alignment: usize },
     /// Writing to memory failed
-    #[error("{0}")]
     IOError(io::Error),
     /// Incomplete read or write
-    #[error("only used {completed} bytes in {expected} long buffer")]
     PartialBuffer { expected: usize, completed: usize },
 }
+
+impl fmt::Display for Error {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            Self::OutOfBounds { addr } => write!(f, "address 0x{addr:x} is out of bounds"),
+            Self::Overflow { base, offset } => write!(
+                f,
+                "address 0x{base:x} offset by 0x{offset:x} would overflow"
+            ),
+            Self::TooBig { nelements, size } => write!(
+                f,
+                "{nelements} elements of size {size} would overflow a usize"
+            ),
+            Self::Misaligned { addr, alignment } => {
+                write!(f, "address 0x{addr:x} is not aligned to {alignment}")
+            }
+            Self::IOError(error) => write!(f, "{error}"),
+            Self::PartialBuffer {
+                expected,
+                completed,
+            } => write!(f, "only used {completed} bytes in {expected} long buffer"),
+        }
+    }
+}
+
+// The text of `IOError` is part of the message. It is not also a `source`.
+impl std::error::Error for Error {}
 
 /// Result of volatile memory operations.
 pub type Result<T> = result::Result<T, Error>;
@@ -1444,6 +1466,7 @@ mod tests {
 
     use super::*;
     use std::alloc::Layout;
+    use std::error::Error as _;
 
     #[cfg(feature = "rawfd")]
     use std::fs::File;
@@ -1470,6 +1493,52 @@ mod tests {
 
     #[cfg(feature = "backend-bitmap")]
     const DEFAULT_PAGE_SIZE: NonZeroUsize = NonZeroUsize::new(0x1000).unwrap();
+
+    #[test]
+    fn test_error_messages() {
+        let cases = [
+            (
+                Error::OutOfBounds { addr: 0xabc },
+                "address 0xabc is out of bounds",
+            ),
+            (
+                Error::Overflow {
+                    base: 0x1000,
+                    offset: 0x20,
+                },
+                "address 0x1000 offset by 0x20 would overflow",
+            ),
+            (
+                Error::TooBig {
+                    nelements: 12,
+                    size: 34,
+                },
+                "12 elements of size 34 would overflow a usize",
+            ),
+            (
+                Error::Misaligned {
+                    addr: 0x1f,
+                    alignment: 16,
+                },
+                "address 0x1f is not aligned to 16",
+            ),
+            (
+                Error::IOError(io::Error::other("disk failure")),
+                "disk failure",
+            ),
+            (
+                Error::PartialBuffer {
+                    expected: 16,
+                    completed: 4,
+                },
+                "only used 4 bytes in 16 long buffer",
+            ),
+        ];
+        for (error, message) in cases {
+            assert_eq!(error.to_string(), message);
+            assert!(error.source().is_none(), "{message}");
+        }
+    }
 
     #[test]
     fn test_compute_end_offset() {
