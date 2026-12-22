@@ -6,7 +6,7 @@ use crate::fd::{FileRef, OpenFile};
 use crate::syscall::{Ctx, bsd::file};
 use rax_core::time::Duration;
 use std::os::fd::{AsRawFd, OwnedFd};
-use std::sync::atomic::AtomicU64;
+use std::sync::atomic::{AtomicU64, Ordering};
 
 fn files() -> (std::fs::File, std::fs::File) {
     static NEXT: AtomicU64 = AtomicU64::new(0);

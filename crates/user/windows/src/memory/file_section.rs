@@ -17,7 +17,7 @@ pub(crate) struct FileViewOptions {
 }
 
 impl VirtualMemory {
-    pub(crate) fn has_file_section(&self, identity: &crate::fs::FileIdentity) -> bool {
+    pub(crate) fn has_file_section(&self, identity: &crate::filesystem::FileIdentity) -> bool {
         self.file_views
             .values()
             .any(|view| view.section.file_identity() == Some(identity))

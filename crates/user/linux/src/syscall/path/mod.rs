@@ -19,8 +19,10 @@ use super::super::abi::errno::Errno;
 use super::super::abi::errno_table::*;
 use super::super::abi::open::*;
 use super::super::abi::types::{MAX_NON_LFS, Stat, Timespec, mode};
-use super::super::fs::fd::{FileObject, FileType, OpenFile};
-use super::super::fs::{self, join_guest};
+use super::super::filesystem::fd::{FileObject, FileType, OpenFile};
+use super::super::filesystem::{PATH_MAX, Vfs, join_guest};
+#[cfg(unix)]
+use super::super::filesystem::{created_mode, file_type_of, identity, stat_from_metadata};
 use super::super::fsnotify::bits::{IN_ATTRIB, IN_MODIFY};
 use super::super::procfs::{self, Directory, MountTable, ProcEntry};
 use super::{Ctx, SysResult};
@@ -223,7 +225,7 @@ fn resolve_as(
     follow: bool,
     ids: (u32, u32),
 ) -> Result<Target, Errno> {
-    let raw = c.read_cstr_raw(path_addr, fs::PATH_MAX - 1)?;
+    let raw = c.read_cstr_raw(path_addr, PATH_MAX - 1)?;
     if raw.is_empty() {
         if flags & AT_EMPTY_PATH != 0 {
             if dirfd == AT_FDCWD {
@@ -233,7 +235,7 @@ fn resolve_as(
         }
         return Err(Errno(ENOENT));
     }
-    let path = fs::Vfs::path_str(&raw)?;
+    let path = Vfs::path_str(&raw)?;
     resolve_str_as(c, dirfd, &path, follow, ids)
 }
 
@@ -369,13 +371,13 @@ pub fn stat_open(file: &OpenFile, ids: (u32, u32)) -> Result<Stat, Errno> {
         }),
         FileObject::Mqueue(h) => Ok(super::mqueue::stat(&h.get()?)),
         #[cfg(unix)]
-        FileObject::Host(f) => Ok(fs::stat_from_metadata(&f.metadata()?)),
+        FileObject::Host(f) => Ok(stat_from_metadata(&f.metadata()?)),
         #[cfg(not(unix))]
         FileObject::Host(_) | FileObject::PathOnly => Err(Errno(EPERM)),
         #[cfg(unix)]
         FileObject::PathOnly => {
             let h = file.host_path.as_ref().ok_or(Errno(EBADF))?;
-            Ok(fs::stat_from_metadata(&std::fs::symlink_metadata(h)?))
+            Ok(stat_from_metadata(&std::fs::symlink_metadata(h)?))
         }
         FileObject::PipeRead(_) | FileObject::PipeWrite(_) | FileObject::GuestPipe(_) => {
             let (ino, (uid, gid)) = match &file.object {
@@ -395,7 +397,7 @@ pub fn stat_open(file: &OpenFile, ids: (u32, u32)) -> Result<Stat, Errno> {
         }
         // pidfs_init_inode: mode 0700 shown without a file type
         // (anon_inode_getattr), owned by root, one inode per task.
-        FileObject::Anon(super::super::fs::anon::Anon::Pid(t)) => Ok(Stat {
+        FileObject::Anon(super::super::filesystem::anon::Anon::Pid(t)) => Ok(Stat {
             dev_minor: super::pidfd::PIDFS_DEV_MINOR,
             ino: t.ino(),
             mode: 0o700,
@@ -405,7 +407,7 @@ pub fn stat_open(file: &OpenFile, ids: (u32, u32)) -> Result<Stat, Errno> {
         }),
         // anon_inode_create_getfile: an io_uring's own anon_inode_fs inode,
         // otherwise as below.
-        FileObject::Anon(super::super::fs::anon::Anon::Uring(r)) => Ok(Stat {
+        FileObject::Anon(super::super::filesystem::anon::Anon::Uring(r)) => Ok(Stat {
             dev_minor: 0x10,
             ino: r.ino,
             mode: 0o600,
@@ -494,7 +496,7 @@ pub(super) fn stat_target(c: &Ctx<'_>, t: &Target, follow: bool) -> Result<Stat,
             } else {
                 std::fs::symlink_metadata(host)?
             };
-            Ok(fs::stat_from_metadata(&m))
+            Ok(stat_from_metadata(&m))
         }
     }
 }
@@ -563,7 +565,7 @@ pub(super) fn open_target(
             let (bytes, descriptor) = super::super::ptrace::procfs::read(c, request)?;
             #[cfg(unix)]
             if let Some(descriptor) = descriptor {
-                return super::super::fs::reopen::adopt(descriptor, &bytes, status);
+                return super::super::filesystem::reopen::adopt(descriptor, &bytes, status);
             }
             open_target(
                 c,
@@ -946,7 +948,7 @@ pub(super) fn open_target(
                 } else {
                     std::fs::metadata(&host)?
                 };
-                let ftype = fs::file_type_of(&m);
+                let ftype = file_type_of(&m);
                 if flags & layout.directory != 0 && ftype != FileType::Directory {
                     return Err(Errno(ENOTDIR));
                 }
@@ -1011,10 +1013,10 @@ pub(super) fn open_target(
                 file.set_permissions(std::fs::Permissions::from_mode(bits))?;
             }
             if flags & O_TRUNC != 0 && file.metadata().is_ok_and(|m| m.is_file()) {
-                c.p.space.truncated(fs::identity(&file)?, 0);
+                c.p.space.truncated(identity(&file)?, 0);
             }
             let meta = file.metadata()?;
-            let ftype = fs::file_type_of(&meta);
+            let ftype = file_type_of(&meta);
             if flags & layout.directory != 0 && ftype != FileType::Directory {
                 return Err(Errno(ENOTDIR));
             }
@@ -1164,8 +1166,8 @@ pub(super) fn open_file(
 }
 
 fn supplied_path(c: &Ctx<'_>, dirfd: i32, address: u64) -> Result<String, Errno> {
-    let raw = c.read_cstr_raw(address, fs::PATH_MAX - 1)?;
-    let path = fs::Vfs::path_str(&raw)?;
+    let raw = c.read_cstr_raw(address, PATH_MAX - 1)?;
+    let path = Vfs::path_str(&raw)?;
     supplied_path_str(c, dirfd, &path)
 }
 
@@ -1535,7 +1537,7 @@ pub fn mkdirat(c: &mut Ctx<'_>, dirfd: i32, path: u64, perm: u32) -> SysResult {
     {
         let host = host_target(c, dirfd, path, false)?;
         std::fs::DirBuilder::new().mode(bits).create(&host)?;
-        fs::created_mode(&host, bits)?;
+        created_mode(&host, bits)?;
         super::notify::created(c, &host, true);
         Ok(0)
     }
@@ -1562,7 +1564,7 @@ pub fn mknodat(c: &mut Ctx<'_>, dirfd: i32, path: u64, perm: u32, dev: u32) -> S
         S_IFDIR => return Err(Errno(EPERM)),
         _ => return Err(Errno(EINVAL)),
     }
-    let raw = c.read_cstr_raw(path, fs::PATH_MAX - 1)?;
+    let raw = c.read_cstr_raw(path, PATH_MAX - 1)?;
     let host = host_target(c, dirfd, path, false)?;
     // The last component is looked up without its trailing slashes.
     let bare = host.to_string_lossy().trim_end_matches('/').to_string();
@@ -1613,7 +1615,7 @@ pub fn mknodat(c: &mut Ctx<'_>, dirfd: i32, path: u64, perm: u32, dev: u32) -> S
             super::super::host::mknod(&host, host_mode(t), major, minor)?;
         }
     }
-    fs::created_mode(&host, bits)?;
+    created_mode(&host, bits)?;
     super::notify::created(c, &host, false);
     Ok(0)
 }
@@ -1754,7 +1756,7 @@ pub fn linkat(
 
 /// `symlinkat` (and `symlink`). The target is stored verbatim.
 pub fn symlinkat(c: &mut Ctx<'_>, target: u64, newdir: i32, linkpath: u64) -> SysResult {
-    let raw = c.read_cstr_raw(target, fs::PATH_MAX - 1)?;
+    let raw = c.read_cstr_raw(target, PATH_MAX - 1)?;
     if raw.is_empty() {
         return Err(Errno(ENOENT));
     }
@@ -1766,7 +1768,7 @@ pub fn symlinkat(c: &mut Ctx<'_>, target: u64, newdir: i32, linkpath: u64) -> Sy
     }
     #[cfg(unix)]
     {
-        let target = fs::Vfs::path_str(&raw)?;
+        let target = Vfs::path_str(&raw)?;
         let link = host_target(c, newdir, linkpath, false)?;
         std::os::unix::fs::symlink(target, &link)?;
         super::notify::created(c, &link, false);

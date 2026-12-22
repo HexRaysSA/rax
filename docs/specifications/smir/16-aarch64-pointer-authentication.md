@@ -49,14 +49,14 @@ that does not advertise a wider architectural translation capability.
 | Plane | Implemented contract | Principal source |
 |---|---|---|
 | Shared decode | All explicit/HINT forms; SP modifiers; distinct authenticated loads; reserved-field checks | `crates/isa/arm/model/src/decoder/aarch64/pauth.rs` |
-| Direct execution | Keyed signing/authentication, stripping, MAC, branches, loads and exception return | `crates/isa/arm/src/aarch64/cpu/pauth.rs`, `crates/isa/arm/model/src/aarch64/pauth_execution.rs` |
+| Direct execution | Keyed signing/authentication, stripping, MAC, branches, loads and exception return | `crates/isa/arm/src/aarch64/execute/pauth.rs`, `crates/isa/arm/model/src/aarch64/pauth_execution.rs` |
 | State and permissions | Five keys, feature/profile selection, SCTLR/HCR/SCR use and key-access controls, BTYPE and complete modeled PSTATE | `crates/isa/arm/model/src/aarch64/{pauth_state,pstate}.rs`, `crates/isa/arm/src/aarch64/cpu/{state,entry}.rs` |
 | SMIR lift | Feature-bound typed ArmPauth with Begin/Commit instruction boundaries | `crates/smir/src/lift/arm/aarch64/pauth.rs` |
 | SMIR IR/interpreter | Explicit state effects and precise exceptions; shared framing validation and architectural planner | `crates/smir/src/ir/ops/arm_pauth.rs`, `crates/smir/interpreter/src/interpret/arm_pauth.rs` |
 | Optimizer | Architectural state remains observable at helper/fault boundaries; instruction frames survive optimization | `crates/smir/src/optimize/`, `crates/smir/src/ir/arm_instruction.rs` |
 | AArch64 native | Opt-in scoped helper ABI; guest GPR/NZCV/FP preservation; conditional branches retain retirement markers | `crates/smir/src/lower/aarch64/{pauth,blocks,branch}.rs` |
 | x86-64 native | State-backed opt-in helper lowering; cross-checks and supplementary translated execution pass; physical x86-64 execution pending | `crates/smir/src/lower/cross/arm/aarch64/x86_64/` |
-| CPU JIT | Exact one-instruction PAuth regions, dynamic state and code revalidation, precise dispatcher exits | `crates/isa/arm/src/aarch64/cpu/jit/{pauth,pauth_user}.rs` |
+| CPU JIT | Exact one-instruction PAuth regions, dynamic state and code revalidation, precise dispatcher exits | `crates/isa/arm/src/aarch64/jit/{pauth,pauth_user}.rs` |
 | Backend/persistence | Complete keyed/system state, banked SPs and execution width; validation precedes mutation | `crates/backend/emulator/src/arm/aarch64/mod.rs`, `crates/vm/src/snapshot/mod.rs` |
 | C/C++ ABI | Additive configuration and key/control registers; strict format-4 contexts and frozen legacy readers | `capi/src/pauth.rs`, `capi/src/context/aarch64.rs`, `capi/include/rax.h` |
 | Oracle | Explicit authenticated metadata and typed SMIR; default unconfigured lifting reports rejection | `crates/oracle/src/arm_pauth.rs`, `arm_control_flow.rs` |

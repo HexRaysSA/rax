@@ -37,9 +37,9 @@ use std::sync::Arc;
 use super::super::abi::errno::Errno;
 use super::super::abi::errno_table::*;
 use super::super::abi::open::O_RDWR;
-use super::super::fs::anon::Anon;
-use super::super::fs::fd::{FileObject, FileType, OpenFile};
-use super::super::posix_timers::{Base, instant_at};
+use super::super::filesystem::anon::Anon;
+use super::super::filesystem::fd::{FileObject, FileType, OpenFile};
+use super::super::time::posix_timers::{Base, instant_at};
 use super::super::uring::abi::{
     self, MAX_CQ_ENTRIES, MAX_ENTRIES, OP_NAMES, Params, enter, feat, off, rings, setup,
 };

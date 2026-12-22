@@ -357,7 +357,7 @@ fn lock_pi(
                 && p.children
                     .guest_task(owner)
                     .and_then(|task| task.guest_state())
-                    == Some(super::super::fs::pidfd::Task::Alive);
+                    == Some(super::super::filesystem::pidfd::Task::Alive);
             if !th.contains(owner) && !in_flight && !shared_guest_owner {
                 return Err(Errno(ESRCH));
             }

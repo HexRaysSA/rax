@@ -4,8 +4,9 @@
 //! owned/shared controller state and device publication belong to the adapter
 //! and coordinated VM transaction; this component cannot replace that boundary.
 
-use super::jit::execution::NativeExecution;
 use super::*;
+use crate::aarch64::gic::GicConfig;
+use crate::aarch64::memory::mmu::MmuConfig;
 use serde::{Deserialize, Serialize};
 use std::sync::atomic::Ordering;
 

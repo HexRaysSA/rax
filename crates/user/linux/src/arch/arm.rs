@@ -116,7 +116,7 @@ pub fn start<M: LinuxAddressSpace>(cpu: &mut A32UserCpu<M>, entry: u64, sp: u64)
     );
     core.cpsr.t = thumb_allowed && (entry & 1 != 0);
     core.vfp.dregs = [0; 32];
-    core.vfp.fpscr = rax_isa_arm::aarch32::vfp::Fpscr::from_bits(0);
+    core.vfp.fpscr = rax_isa_arm::aarch32::execute::vfp::Fpscr::from_bits(0);
     core.cp15.tpidrurw = 0;
     core.cp15.tpidruro = 0;
     cpu.set_pc(entry);

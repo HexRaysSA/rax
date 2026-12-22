@@ -405,8 +405,8 @@ impl Ctx<'_> {
     /// Reads a path argument (`getname`): `EFAULT` on a bad pointer,
     /// `ENAMETOOLONG` beyond `PATH_MAX`, `ENOENT` for an empty string.
     pub fn read_path(&self, addr: u64) -> Result<String, Errno> {
-        let bytes = self.read_cstr_raw(addr, super::fs::PATH_MAX - 1)?;
-        super::fs::Vfs::path_str(&bytes)
+        let bytes = self.read_cstr_raw(addr, super::filesystem::PATH_MAX - 1)?;
+        super::filesystem::Vfs::path_str(&bytes)
     }
 
     /// Reads a NUL-terminated string of at most `max` bytes.

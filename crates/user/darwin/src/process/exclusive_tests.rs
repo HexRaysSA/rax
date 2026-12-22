@@ -9,6 +9,7 @@ use rax_user_core::image::macho::{
 };
 use rax_user_core::mm::{Mapping, Perms};
 use rax_user_cpu::aarch64::A64Exit;
+use std::sync::atomic::AtomicBool;
 
 const TEXT: u64 = 0x1_0000_0000;
 const CODE: u64 = TEXT + 0x1000;

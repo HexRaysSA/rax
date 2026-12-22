@@ -47,7 +47,7 @@ The source tree reflects those boundaries:
 | `crates/vm/src/debug/` | Interactive debugger protocols |
 | `crates/observability/src/` | Tracing and profiling |
 | `crates/host/src/` | Terminal lifecycle and console input |
-| `src/user/` | User-mode GDB server and CPU integration tests |
+| `src/user/` | Compatibility exports and CPU integration tests |
 | `src/{isa,smir}/` | Compatibility exports and cross-component tests |
 | `src/{backend,devices,host,observability,vm}/` | Compatibility exports |
 

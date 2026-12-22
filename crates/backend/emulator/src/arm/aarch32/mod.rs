@@ -25,12 +25,14 @@ use rax_checkpoint::{CheckpointPublication, CpuPublication};
 use rax_contracts::{MemAccess, VCpu, VcpuExit};
 use rax_core::error::{Error, GuestMemoryFault, MemoryAccessKind, MemoryFaultKind, Result};
 use rax_isa_arm::aarch32::cpu::{ArmMemory, Armv7Cpu, MemoryError, ProcessorMode, Psr};
-use rax_isa_arm::aarch32::instructions::{ExceptionType, ExclusiveMonitor, ExecResult, Executor};
-use rax_isa_arm::aarch32::mmu_v5::{self, V5Access, V5Fault, V5MmuConfig, V5Translation};
-use rax_isa_arm::aarch32::mmu_v6::{self, V6Access, V6Fault, V6MmuConfig};
+use rax_isa_arm::aarch32::execute::instructions::{
+    ExceptionType, ExclusiveMonitor, ExecResult, Executor,
+};
+use rax_isa_arm::aarch32::execute::vfp::Fpscr;
+use rax_isa_arm::aarch32::memory::mmu_v5::{self, V5Access, V5Fault, V5MmuConfig, V5Translation};
+use rax_isa_arm::aarch32::memory::mmu_v6::{self, V6Access, V6Fault, V6MmuConfig};
+use rax_isa_arm::aarch32::memory::tcm::TcmState;
 use rax_isa_arm::aarch32::profile::Aarch32MmuModel;
-use rax_isa_arm::aarch32::tcm::TcmState;
-use rax_isa_arm::aarch32::vfp::Fpscr;
 use rax_memory::reservations::MappingReservation;
 use rax_memory::reservations::{self, MemoryDomain, Monitor};
 use rax_model_arm::common::isa::ExecutionState;
@@ -553,7 +555,7 @@ impl Aarch32Vcpu {
     }
 
     /// Access debugger-side word latches on an ARM926EJ-S core.
-    pub fn dcc(&mut self) -> Option<&mut rax_isa_arm::aarch32::dcc::Dcc> {
+    pub fn dcc(&mut self) -> Option<&mut rax_isa_arm::aarch32::system::dcc::Dcc> {
         self.cpu
             .core_profile()
             .has_jazelle_dbx()
@@ -724,7 +726,7 @@ impl Aarch32Vcpu {
             if has_tcm {
                 std::mem::swap(&mut self.cpu.tcm, &mut *self.bridge.tcm.borrow_mut());
             }
-            use rax_isa_arm::aarch32::jazelle::JazelleStepResult;
+            use rax_isa_arm::aarch32::execute::jazelle::JazelleStepResult;
             return match outcome {
                 JazelleStepResult::Continue(next_pc) | JazelleStepResult::TrapToArm(next_pc) => {
                     self.cpu.regs[15] = next_pc;
@@ -867,7 +869,9 @@ impl Aarch32Vcpu {
                 } else {
                     target
                 };
-                if advance_it && !rax_isa_arm::aarch32::instructions::thumb_restores_cpsr(&insn) {
+                if advance_it
+                    && !rax_isa_arm::aarch32::execute::instructions::thumb_restores_cpsr(&insn)
+                {
                     self.cpu.cpsr.advance_it_state();
                 }
                 None
@@ -1145,16 +1149,16 @@ impl VCpu for Aarch32Vcpu {
     fn aarch32_prev6_ext(
         &self,
     ) -> Option<(
-        rax_isa_arm::aarch32::jazelle::JazelleState,
-        rax_isa_arm::aarch32::xscale::XscaleState,
+        rax_isa_arm::aarch32::execute::jazelle::JazelleState,
+        rax_isa_arm::aarch32::execute::xscale::XscaleState,
     )> {
         Some((self.cpu.jazelle, self.cpu.xscale))
     }
 
     fn set_aarch32_prev6_ext(
         &mut self,
-        jazelle: rax_isa_arm::aarch32::jazelle::JazelleState,
-        xscale: rax_isa_arm::aarch32::xscale::XscaleState,
+        jazelle: rax_isa_arm::aarch32::execute::jazelle::JazelleState,
+        xscale: rax_isa_arm::aarch32::execute::xscale::XscaleState,
     ) -> Result<()> {
         self.cpu.jazelle = jazelle;
         self.cpu.xscale = xscale;
@@ -1204,7 +1208,7 @@ pub fn apply_public_state(cpu: &mut Armv7Cpu, state: &Aarch32CpuState) {
     apply_public_registers(cpu, state);
     let s = &state.sregs;
     let cp = &mut cpu.cp15;
-    cp.sctlr = rax_isa_arm::aarch32::cp15::Sctlr::from_bits(s.sctlr);
+    cp.sctlr = rax_isa_arm::aarch32::system::cp15::Sctlr::from_bits(s.sctlr);
     cp.ttbr0 = u64::from(s.ttbr0);
     cp.ttbr1 = u64::from(s.ttbr1);
     cp.ttbcr = s.ttbcr;

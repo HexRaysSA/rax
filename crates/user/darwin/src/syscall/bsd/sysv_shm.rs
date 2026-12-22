@@ -7,8 +7,8 @@ use super::sysv_ipc::{
 };
 use crate::abi::{Errno, tables::nr};
 use crate::arch::{Rv, SysResult};
+use crate::memory::{self, VM_INHERIT_SHARE, VM_PROT_READ, VM_PROT_WRITE, VmFlags};
 use crate::syscall::{Ctx, mem};
-use crate::vm::{self, VM_INHERIT_SHARE, VM_PROT_READ, VM_PROT_WRITE, VmFlags};
 use rax_user_core::mm::{AddressSpace, Backing, Mapping, SharedObject, anonymous_file};
 
 const SHM_RDONLY: i32 = 0o10000;
@@ -311,7 +311,7 @@ fn attach(
         Some(rounded)
     };
     let mapping = Mapping {
-        perms: vm::perms(prot),
+        perms: memory::perms(prot),
         backing: Backing::Shared {
             object: segment.backing.clone(),
             offset: 0,

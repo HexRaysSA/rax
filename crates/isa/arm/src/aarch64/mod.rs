@@ -1,24 +1,27 @@
 //! AArch64 execution, stage-1 translation and exception handling.
 
 pub mod cpu;
-pub mod exceptions;
-pub mod mmu;
-mod smir_memory;
+mod execute;
+mod jit;
+pub mod memory;
+pub mod system;
 
+pub use memory::mmu;
 pub use rax_devices_arm::gic;
 pub use rax_model_arm::aarch64::{
     aarch32_state, exception_return, pauth_execution, pauth_instruction,
 };
 pub use rax_state::arm::aarch64::{pauth, sysregs};
+pub use system::exceptions;
 
 pub use cpu::{AArch64Config, AArch64Cpu};
 pub use exceptions::{ExceptionClass, ExceptionType, SyndromeRegister};
 pub use gic::{Gic, GicConfig, GicVersion};
+pub use memory::Aarch64MemoryBridge;
 pub use mmu::{
     AddressDescriptor, Mmu, MmuConfig, PageTableEntry, TranslationFault, TranslationGranule,
     TranslationRegime,
 };
-pub use smir_memory::Aarch64MemoryBridge;
 pub use sysregs::{SystemRegisterBank, SystemRegisters};
 
 /// Number of general-purpose registers (X0-X30).

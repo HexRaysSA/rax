@@ -1155,8 +1155,8 @@ mod tests {
     #[test]
     fn spawn_descriptor_open_looks_up_the_caller_and_duplicates_the_child_slot() {
         use crate::abi::DarwinAbi;
+        use crate::filesystem::Vfs;
         use crate::io::{O_RDONLY, O_WRONLY};
-        use crate::vfs::Vfs;
         use rax_user_core::supplied_fs::Files;
 
         for abi in [DarwinAbi::Arm64, DarwinAbi::X86_64] {

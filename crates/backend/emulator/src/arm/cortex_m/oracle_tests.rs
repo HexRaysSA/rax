@@ -14,7 +14,7 @@ use serde_json::Value;
 use vm_memory::{Bytes, GuestAddress, GuestMemoryMmap};
 
 use super::*;
-use rax_isa_arm::cortex_m::scb::{cfsr, hfsr};
+use rax_isa_arm::cortex_m::system::scb::{cfsr, hfsr};
 use rax_state::snapshot::CortexMRegisters;
 
 const ORACLE: &str = include_str!("../../../../../../tests/generated/cortex_m/thumb_oracle.json");

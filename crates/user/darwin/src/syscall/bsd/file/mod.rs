@@ -1643,7 +1643,7 @@ pub fn fstatfs64(ctx: &mut Ctx<'_>, fd: i32, buf: u64) -> SysResult {
         if entry.is_none() && data.device_access().is_none() {
             return Err(Errno::EPERM);
         }
-        let volume = crate::vfs::ClosedVolume::for_entry(file.path.as_deref(), entry);
+        let volume = crate::filesystem::ClosedVolume::for_entry(file.path.as_deref(), entry);
         return super::path::write_closed_statfs(ctx, buf, volume);
     }
     let (_, h) = host_fd(ctx, fd)?;
@@ -1672,7 +1672,7 @@ pub fn getfsstat64(ctx: &mut Ctx<'_>, buf: u64, bufsize: i32, flags: i32) -> Sys
     use crate::abi::types::STATFS64_SIZE;
 
     if let Some(files) = ctx.proc.vfs.files() {
-        use crate::vfs::ClosedVolume;
+        use crate::filesystem::ClosedVolume;
         let preboot = files
             .lookup(ClosedVolume::PREBOOT_PATH)
             .is_ok_and(|(path, entry)| path == ClosedVolume::PREBOOT_PATH && entry.is_dir());

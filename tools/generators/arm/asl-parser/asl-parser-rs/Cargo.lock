@@ -1692,7 +1692,6 @@ version = "0.1.0"
 dependencies = [
  "rax-core",
  "rax-devices-hexagon",
- "rax-isa-hexagon",
  "rax-model-arm",
  "rax-model-ebpf",
  "rax-model-hexagon",

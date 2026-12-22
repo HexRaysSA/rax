@@ -78,7 +78,7 @@ jobs:
         run: |
           read -r -a tsan_tests <<< "$TSAN_TESTS"
           # Filters match substrings. Name the owning packages, because `sync::`
-          # and `sched::` also occur in the paths of slow Windows process tests.
+          # also occurs in the paths of slow Windows process tests.
           cargo +nightly test -Z build-std \
             --target x86_64-unknown-linux-gnu \
             --no-default-features -p rax-checkpoint -p rax-core -p rax-devices -p rax-memory \

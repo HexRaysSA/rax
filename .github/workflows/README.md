@@ -99,7 +99,8 @@ runner tests address spaces and supplied filesystems in `rax-user-core`, guest a
   `qemu-<arch>`, `llvm-mc`, `clang`/`cc`, etc. and skip when absent — that keeps
   `ci.yml` green without them. The scheduled Hexagon job sets
   `RAX_HEXAGON_REQUIRE_ORACLE=1` and fails on missing tools, bad guest replies,
-  rejected corpus cases, or unlifted test packets. For HVX floating point it
+  rejected corpus cases, or unlifted test packets. Every `differential.yml` job
+  fails when a selected test binary runs no test. For HVX floating point it
   builds [Qualcomm’s pinned QEMU](../../tools/differential/isa/hexagon/build_qcom.sh)
   and passes its path in `RAX_HEXAGON_QCOM_QEMU`. Monitor tests use its
   system emulator in `RAX_HEXAGON_QCOM_SYSTEM`. Guest vector tests use a
@@ -115,6 +116,8 @@ Both CI and Full suite call [macos-library.yml](macos-library.yml). On each
 macOS architecture, one job runs the most expensive VM checkpoint groups.
 A second job excludes those same groups with libtest `--skip` and runs the
 remaining library tests. Both jobs include ignored tests and run serially.
+Each job fails if it runs no test, and the first also fails if one of its groups
+matches none.
 The split keeps each job within the six-hour runner limit. Integration
 binaries retain their full selection in the calling workflow.
 

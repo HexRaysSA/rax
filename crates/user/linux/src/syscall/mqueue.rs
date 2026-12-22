@@ -36,7 +36,7 @@ use super::super::abi::errno::Errno;
 use super::super::abi::errno_table::*;
 use super::super::abi::open::*;
 use super::super::abi::types::{Stat, Timespec, mode};
-use super::super::fs::fd::{FileObject, FileType, OpenFile};
+use super::super::filesystem::fd::{FileObject, FileType, OpenFile};
 #[cfg(unix)]
 use super::super::host::SetTime;
 use super::super::host::{self, HostClock};
@@ -238,7 +238,7 @@ pub fn flush(h: &Handle, pid: i32) {
 
 /// `getname` of a queue name, then its look-up checks.
 fn queue_name(c: &Ctx<'_>, addr: u64) -> Result<Vec<u8>, Errno> {
-    let name = c.read_cstr_raw(addr, super::super::fs::PATH_MAX - 1)?;
+    let name = c.read_cstr_raw(addr, super::super::filesystem::PATH_MAX - 1)?;
     if name.is_empty() {
         return Err(Errno(ENOENT));
     }

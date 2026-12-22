@@ -417,7 +417,7 @@ fn spawn_image_file(
     }
     let mut images = BTreeMap::new();
     for (name, bytes) in std::mem::take(&mut config.supplied_dlls) {
-        let path = crate::fs::full_path(&name, "C:\\")
+        let path = crate::filesystem::full_path(&name, "C:\\")
             .filter(|_| {
                 name.as_bytes().get(1) == Some(&b':')
                     && matches!(name.as_bytes().get(2), Some(b'\\' | b'/'))
@@ -552,9 +552,9 @@ fn spawn_image_file(
     .map_err(memory)?;
     vm.commit(layout::KUSER_SHARED_DATA, 0x1000, prot::READONLY)
         .map_err(memory)?;
-    crate::system_time::map_shared_data(&space, native.is_some()).map_err(memory)?;
+    crate::time::system::map_shared_data(&space, native.is_some()).map_err(memory)?;
     let image_path = match &config.guest_image_path {
-        Some(path) => crate::fs::full_path(path, "C:\\")
+        Some(path) => crate::filesystem::full_path(path, "C:\\")
             .ok_or_else(|| SpawnError::BadImage("invalid guest image path".into()))?
             .to_string_path(),
         None => config.drives.to_windows(&config.exe_host_path),
@@ -570,7 +570,7 @@ fn spawn_image_file(
             .drives
             .to_windows(&std::env::current_dir().unwrap_or_default())
     });
-    let cwd = crate::fs::full_path(&cwd, "C:\\")
+    let cwd = crate::filesystem::full_path(&cwd, "C:\\")
         .ok_or_else(|| SpawnError::BadImage("invalid Windows current directory".into()))?
         .to_string_path();
     let cwd = if cwd.ends_with('\\') {
@@ -632,9 +632,8 @@ fn spawn_image_file(
                 .ok_or_else(|| memory("guest assigned-window-station handle allocation failed"))?;
         }
     }
-    let performance_clock =
-        super::super::performance_clock::PerformanceClock::select(native.is_some())
-            .map_err(SpawnError::Io)?;
+    let performance_clock = crate::time::performance::PerformanceClock::select(native.is_some())
+        .map_err(SpawnError::Io)?;
     let error_mode = super::error_mode::State::select(native.is_some()).map_err(SpawnError::Io)?;
     let quota_limits = super::quota::Limits::select(native.as_ref(), arch);
     let mut modules = loader::Modules::default();
@@ -965,7 +964,7 @@ fn spawn_image_file(
     });
     p.vm.poke(shared + kuser::PROCESSOR_FEATURES, &features)
         .map_err(|e| memory(format!("{e:?}")))?;
-    crate::system_time::publish(&p.space)
+    crate::time::system::publish(&p.space)
         .map_err(|error| memory(format!("Windows shared system time: {error}")))?;
     Ok(p)
 }

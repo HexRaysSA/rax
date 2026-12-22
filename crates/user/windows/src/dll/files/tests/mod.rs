@@ -115,7 +115,7 @@ impl Harness {
         cfg.seed = Some(1);
         cfg.arena_bytes = 64 << 20;
         cfg.cwd = Some("C:\\".into());
-        cfg.drives = crate::fs::DriveMap::empty();
+        cfg.drives = crate::filesystem::DriveMap::empty();
         cfg.drives.set('C', &directory.0);
         let mut process = WindowsProcess::spawn_image(cfg, image.to_vec()).unwrap();
         let p = process.state_mut();

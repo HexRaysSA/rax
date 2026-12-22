@@ -1,7 +1,7 @@
 //! Replay captured native buffers through the descriptor and real guest memory.
 use super::*;
 use crate::arch::WinArch;
-use crate::fs::{FileIdentity, FileLifetime};
+use crate::filesystem::{FileIdentity, FileLifetime};
 use crate::hle::{Flow, Value};
 use crate::memory::{mem, prot};
 use crate::objects::FileObj;

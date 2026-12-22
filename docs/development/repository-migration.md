@@ -213,39 +213,63 @@ The shared `Endian` type moved from `src/smir/ir/types.rs` to `crates/state/src/
 
 The Cortex-M CPU moved from `src/isa/arm/cortex_m/` to
 `crates/isa/arm/src/cortex_m/`. Its checkpoint and tests now live under
-`cpu/`, NVIC checkpoints under `nvic/` and instruction tests under
-`exec/tests.rs` and `exec/alu/tests.rs`.
+`cpu/`, NVIC checkpoints under `exception/nvic/` and instruction tests under
+`execute/tests.rs` and `execute/alu/tests.rs`.
 
 AArch64 `exceptions.rs`, `mmu.rs` and the control bits and vector offsets in
 `mod.rs` moved from `src/isa/arm/aarch64/` to `crates/isa/arm/src/aarch64/`.
 The original module re-exports these definitions alongside the CPU and GIC.
 The same move covers `cpu/` and `smir_memory.rs`. Linux EL0 register emulation
-tests remain in `src/isa/arm/aarch64/el0_id.rs`. Architectural fault tests
+tests are in `crates/user/linux/src/tests/el0_id.rs`. Architectural fault tests
 run in the Arm crate, including native admission with
 `cargo test --locked -p rax-isa-arm --features smir-jit`.
 
-Native execution is grouped in `cpu/jit/`. The former `cpu/jit_*.rs` files
+Inside the crate, sources are grouped by responsibility. The former module
+paths remain available as re-exports.
+
+| Former path under `crates/isa/arm/src/` | Current path |
+|---|---|
+| `aarch64/{mmu,smir_memory}.rs` and `aarch64/cpu/memory/` | `aarch64/memory/`, with load and store instructions in `aarch64/execute/load_store.rs` |
+| `aarch64/exceptions.rs`, `aarch64/cpu/system/` and `aarch64/cpu/registers.rs` | `aarch64/system/{exceptions,instructions,registers}.rs` |
+| `aarch64/cpu/{system_step/,system_counter.rs}` | `aarch64/system/{step/,counter.rs}` |
+| `aarch64/cpu/{aarch32,fp_profile,math,simd,sve}/`, `branch.rs`, `pauth.rs`, `fp_access.rs` and `fp_traps.rs` | Same names in `aarch64/execute/` |
+| `aarch64/cpu/exec.rs` | `aarch64/execute/integer.rs` |
+| `aarch64/cpu/jit/` and `aarch64/cpu/tests/jit_*.rs` | `aarch64/jit/` and `aarch64/jit/tests/` |
+| `aarch32/{cpu,events}.rs` and `aarch32/checkpoint/` | `aarch32/cpu/` |
+| `aarch32/{instructions,vfp,jazelle,xscale,fp_admission,fp_traps}/`, `fp_controls.rs` and `short_vectors.rs` | Same names in `aarch32/execute/` |
+| `aarch32/{mmu_v5,mmu_v6,tcm}.rs` | `aarch32/memory/` |
+| `aarch32/{cp15,dcc}.rs` | `aarch32/system/` |
+| `cortex_m/state.rs`, `exec/`, `exception.rs`, `nvic/` and `{scb,systick}.rs` | `cortex_m/cpu/state.rs`, `execute/`, `exception/mod.rs`, `exception/nvic/` and `system/` |
+
+Operations that AArch32 and AArch64 share stay in `simd/`, because
+`rax::isa::arm::common` already names the model's shared definitions. Arm and
+Thumb share one executor, so there is no separate Thumb directory.
+
+Native execution is grouped in `aarch64/jit/`. The former `cpu/jit_*.rs` files
 lost their prefix there. `slice_jit.rs`, `pauth_jit.rs` and `pauth_user_jit.rs`
 are `jit/{slice,pauth,pauth_user}.rs`, `native_admission.rs` and
 `native_execution.rs` are `jit/{admission,execution}.rs`, and `bounded_jit.rs`
 is `jit/bounded/mod.rs`. A filter such as `cpu::bounded_jit::` is now
-`cpu::jit::bounded::`.
+`aarch64::jit::bounded::`.
 
 The AArch32 CPU, CP15, MMUs, Jazelle, XScale and instruction handlers
 moved from `src/isa/arm/aarch32/` to `crates/isa/arm/src/aarch32/`.
-Floating-point access checks live in `fp_admission/` and trap handling in
-`fp_traps/`. The former `instructions/misc.rs` is now `instructions/execution.rs`.
-Tests that use board or user-mode adapters stay with the root re-exports.
+Floating-point access checks live in `execute/fp_admission/` and trap handling in
+`execute/fp_traps/`. The former `instructions/misc.rs` is now
+`execute/instructions/execution.rs`. The ARM926, Jazelle and XScale tests that
+use `Aarch32Vcpu` moved from `src/isa/arm/aarch32/` to
+`crates/backend/emulator/src/arm/aarch32/tests/`. The two Jazelle tests of the
+user-mode CPU are in `crates/user/cpu/src/aarch32/tests.rs`.
 
 The AArch32 VFP implementation moved from `src/isa/arm/aarch32/vfp.rs`
-and its sibling `vfp/` directory to `crates/isa/arm/src/aarch32/vfp/`.
+and its sibling `vfp/` directory to `crates/isa/arm/src/aarch32/execute/vfp/`.
 The former crate file `vfp.rs` is now `vfp/state.rs`. Integer NEON helpers
 live in `vfp/neon.rs`, with register and arithmetic tests in `vfp/tests.rs`.
 The original Rust module re-exports the complete VFP interface.
 Run `cargo test --locked -p rax-isa-arm` for the standalone CPU tests.
 
 The following paths were relative to `src/isa/arm/aarch64/cpu/math/`.
-Their destinations are relative to `crates/isa/arm/src/aarch64/cpu/math/`.
+Their destinations are relative to `crates/isa/arm/src/aarch64/execute/math/`.
 
 | Old path | New path |
 |---|---|
@@ -577,12 +601,12 @@ integration target names, four binaries and eight examples. The default
 member set contained `rax` and 32 engine packages. Only `rax-capi`
 required separate selection.
 
-The source inventory reads committed Git blobs in `src`, `crates` and
-`capi/src`, including generated implementations.
-The initial 5,444 Rust files include 476 candidates for review, of which 87
-reach 2,000 lines or 150,000 bytes. Counts include path overrides and
-fragment names. Review generated input provenance before classifying a file
-as handwritten debt.
+The source inventory reads committed Git blobs in the directories named under
+[structural checks](#structural-checks), including generated implementations.
+The initial 5,444 Rust files in `src`, `crates` and `capi/src` include 476
+candidates for review, of which 87 reach 2,000 lines or 150,000 bytes. Counts
+include path overrides and fragment names. Review generated input provenance
+before classifying a file as handwritten debt.
 
 Compare package features and required features
 alongside the targets. The test inventory builds the default members and
@@ -824,14 +848,23 @@ when lowering an AArch64 instruction slice.
 | Former path under `src/` | Current path |
 |---|---|
 | `user/linux/` | `crates/user/linux/src/`. Run `cargo test -p rax-user-linux` for library tests. Tests from `src/tests/` are grouped in `embedding/`, `filesystem/`, `io/`, `ipc/`, `memory/`, `network/`, `processes/`, `scheduling/` and `tracing/`. The `user_linux` integration target stays in the root package. |
-| `user/mm/process_lease*`, `user/mm/process_owner*` | `crates/user/linux/src/process/mm/{lease,owner}/` |
+| `user/linux/fs/`, `user/linux/sched.rs`, `user/linux/gdb.rs` | `crates/user/linux/src/{filesystem/,scheduling.rs,debug.rs}` |
+| `user/linux/process/mm/` | `crates/user/linux/src/memory/` |
+| `user/linux/{timers,posix_timers}.rs` | `crates/user/linux/src/time/{interval_timers,posix_timers}.rs` |
+| `user/mm/process_lease*`, `user/mm/process_owner*` | `crates/user/linux/src/memory/{lease,owner}/` |
 | `user/darwin/` | `crates/user/darwin/src/` including process control and GDB. The `remote_mach_*.rs` files are grouped in `syscall/bsd/ptrace/remote_mach/`, with callback installation, receipt and replies in `callback/`. Run `cargo test -p rax-user-darwin` for the library and `cargo test -p rax --test user_darwin` for integration. |
+| `user/darwin/{vfs,vm,gdb}.rs` | `crates/user/darwin/src/{filesystem,memory,debug}.rs` |
+| `user/darwin/process/embedding.rs` and the thread scheduler in `user/darwin/process/mod.rs` | `crates/user/darwin/src/embedding.rs` and `crates/user/darwin/src/scheduling/` |
 | `user/{darwin,linux}/abi/` | `crates/user/{darwin,linux}/src/abi/`, with Linux compatibility tests in `compat/tests.rs` |
-| `user/windows/` | `crates/user/windows/src/`. Module roots use `mod.rs` when they have children. Run `cargo test -p rax-user-windows --lib` and omit `user::windows::` from test filters. The native service tests from `process/sched/tests/services_tests/` are grouped beside it in `configuration/`, `files/`, `graphics/`, `machine/`, `notifications/`, `object_manager/`, `ports/`, `processes/`, `security/`, `synchronization/`, `threads/`, `timers/` and `virtual_memory/`. The shared fixtures stay in `services_tests/`. Archived evidence uses the paths and names at capture time. |
+| `user/windows/` | `crates/user/windows/src/`. Module roots use `mod.rs` when they have children. Run `cargo test -p rax-user-windows --lib` and omit `user::windows::` from test filters. The native service tests are grouped under `scheduling/tests/` in `configuration/`, `files/`, `graphics/`, `machine/`, `notifications/`, `object_manager/`, `ports/`, `processes/`, `security/`, `synchronization/`, `threads/`, `timers/` and `virtual_memory/`. The shared fixtures stay in `services_tests/`. Archived evidence uses the paths and names at capture time. |
 | `user/windows/layout.rs`, `WinArch` in `user/windows/arch.rs` | `crates/user/windows/src/abi/{layout,arch}.rs` |
+| `user/windows/fs/`, `user/windows/gdb.rs` | `crates/user/windows/src/{filesystem/,debug.rs}` |
+| `user/windows/process/{sched/,parallel.rs}` | `crates/user/windows/src/scheduling/`. Test filters start with `scheduling::tests::`. |
+| `user/windows/system_time.rs`, `user/windows/performance_clock/` | `crates/user/windows/src/time/{system.rs,performance/}` |
+| `WindowsConfig::embedded` in `user/windows/process/mod.rs` | `crates/user/windows/src/embedding/` |
 | `Isa` in `user/cpu/mod.rs` | `crates/user/core/src/isa.rs` |
 | `user/cpu/` adapters | `crates/user/cpu/src/` with `arm/` renamed to `aarch32/`. Cross-adapter tests and public aliases stay under `src/user/cpu/`. |
-| `user/debug/gdb.rs` | Server and XML stay in place. Register packets and the target trait move to `crates/user/cpu/src/debug/`, with process control in each personality's `gdb.rs`. |
+| `user/debug/gdb.rs` | Server in `crates/user/cpu/src/debug/server.rs` and target XML in `target_description.rs`, beside the register packets and the target trait. Process control is in each personality's `debug.rs`. |
 | Page sources in `user/mm/backing.rs` | `crates/user/core/src/mm/source.rs` |
 | `user/mm/{mapped_file,windows_file,windows_identity}.rs` | Same filenames in `crates/user/core/src/mm/`. |
 | `user/mm/` address spaces, frame arenas, page tables and shared mappings | `crates/user/core/src/mm/`. CPU integration tests remain in `src/user/mm/`. |
@@ -851,7 +884,9 @@ PE tests now live under `image/pe/tests/`. The `audit_tests.rs`,
 `hybrid_tests.rs` and `mapped_tests.rs` files became `audit.rs`, `hybrid.rs`
 and `mapped.rs` beside `mod.rs`.
 
-Existing Rust imports remain available. Run `cargo test -p rax-user-core`
+Existing Rust imports remain available, including `fs`, `sched`, `timers`,
+`posix_timers`, `vfs` and `vm` for the renamed personality modules and
+`rax::user::debug` for the GDB server. Run `cargo test -p rax-user-core`
 for shared service tests and `cargo test -p rax --test concurrency_user_parallel`
 for scheduling with guest address spaces.
 
@@ -901,6 +936,43 @@ The C ABI keeps every symbol and checks capabilities on entry. The Mach-O
 fixture shared by process tests moved from `capi/src/tests/macho_fixture.rs`
 to `capi/src/process/macho_fixture.rs` so standalone Darwin tests can use it.
 
+## Performance comparison
+
+Baseline `2fb910cee` and the current layout were built with Rust 1.100.1
+(LLVM 23.1.5), the same features and the release profile. Both ran on one
+performance core of an i9-13900KF under Linux 7.3. Runs alternated between the
+builds, ten each, on a machine with other load. Values are medians with the
+standard deviation. Final registers, checksums and program output were equal.
+
+| Workload | Baseline | Current |
+|---|---|---|
+| `bench_loop`, x86-64 `step` | 26.0 ± 0.9 MIPS | 26.0 ± 0.3 MIPS |
+| `bench_mem`, x86-64 `step` | 23.6 ± 2.7 MIPS | 23.9 ± 1.3 MIPS |
+| Register loop, x86-64 `run`, interpreter | 20.4 ± 0.9 MIPS | 20.6 ± 0.4 MIPS |
+| Memory loop, x86-64 `run`, interpreter | 18.5 ± 0.5 MIPS | 18.1 ± 0.7 MIPS |
+| Register loop, x86-64 `run`, native | 1,939 ± 153 MIPS | 1,946 ± 102 MIPS |
+| Memory loop, x86-64 `run`, native | 865 ± 91 MIPS | 869 ± 105 MIPS |
+| Microkernel boot, x86-64 | 119 ± 12 ms | 112 ± 13 ms |
+| Microkernel boot, Armv6 | 8.1 ± 0.4 s | 7.8 ± 0.5 s |
+| Microkernel boot, AArch64 | 3,932 ± 102 ms | 121 ± 6 ms |
+
+The AArch64 gain comes from `085ea382`, which clears a pending notification
+that ended each turn after one instruction. Its parent still needs 5 s.
+
+Elapsed time of short processes varied by up to 9% with the other load. User
+instructions counted by `perf stat` over five runs differ by at most 1.2%.
+
+| `rax-user` program | Baseline | Current |
+|---|---|---|
+| `hello`, x86-64 | 120.3 million | 120.4 million |
+| `memory`, x86-64 | 445.1 million | 445.1 million |
+| `hello`, AArch64 | 40.7 million | 40.2 million |
+| `hello`, RV64 | 21.9 million | 21.8 million |
+
+The bundled examples call `step`, which never enters native code. The `run`
+rows use a small driver without link-time optimization, so they would also show
+inlining lost at crate boundaries.
+
 ## Structural checks
 
 Run `python3 -B tools/ci/structure/selection.py` to compare every combination
@@ -927,13 +999,24 @@ At `0991611b`, the inventory listed 403 candidates among 5,596 Rust files.
 Of the 77 files at or above the size limits, five are generator-owned tables.
 At `0cac9d20`, 79 of 5,838 files still needed review. The inventory included
 42 oversized files (five generated), 23 files with path overrides and 21
-fragment names. These groups overlap.
+fragment names. These groups overlap. Both counts cover `src`, `crates` and
+`capi/src`. With the scope below and the wider name rules, `0c755328` has 126
+candidates among 8,291 files.
 Use `python3 tools/ci/structure/inventory.py sources HEAD` for current paths,
 line counts, byte sizes, path overrides and fragment names.
 
-The check rejects new `misc`, `extra` and numbered `part` names, additional
-`#[path]` overrides and growth that reaches or exceeds 2,000 lines or 150,000
-bytes.
+The check covers Rust sources in `src`, `crates`, `capi`, `examples`, `guests`,
+`tests` and `tools`, except the corpora in `tests/generated`. It rejects new
+`misc`, `miscellaneous` and `extra` names, numbered `part`, `chunk`, `split` and
+`section` names, and siblings that differ only in a trailing `_<number>`.
+Register widths and numbers of 100 or more may tell siblings apart. It also
+rejects growth that reaches or exceeds 2,000 lines or 150,000 bytes. Files that
+a source includes are measured whatever their suffix.
+
+In `src`, `crates` and `capi/src` the check rejects additional `#[path]`
+overrides, including those in `cfg_attr`. Test suites and tools use them to
+share fixtures. A handwritten source that a change takes past 1,500 lines prints
+a warning, which does not fail the check.
 
 Two files record what the check accepts:
 
@@ -942,8 +1025,10 @@ Two files record what the check accepts:
   dependencies. Both new and removed edges need an update.
 - [`debt.toml`](../../tools/ci/structure/debt.toml) records the exact size or
   count, owner and reason for each remaining violation. It also names the
-  generator of every generated engine source. Only those sources are exempt
-  from the size check. Lower or remove an entry when its source shrinks.
+  generator of every generated source in that scope. Only those sources are
+  exempt from the size check. Lower or remove an entry when its source shrinks.
+  Each `unreachable` group records the number of its files and a digest of their
+  sorted paths. The check prints both values when the paths change.
 
 `debt.toml` describes committed sources, so run the check after committing.
 The same command also checks that:
@@ -952,18 +1037,28 @@ The same command also checks that:
 - no `<module>.rs` sits beside a `<module>/` directory of Rust sources;
 - fewer than three files beside a directory repeat its name as a prefix, such
   as `jit_cache.rs` beside `jit/`;
+- fewer than 18 files in a directory share a prefix that has no directory yet.
+  The largest group is the 17 `apx_*.rs` files of the EVEX decoder;
 - a Cargo target reaches every Rust source, apart from the dormant Arm suites
   and one undeclared decoder in the register;
-- local links and code spans naming a path below `crates/` or `tools/`
-  resolve in maintained Markdown (this record may name former paths);
+- engine sources include only registered generated files and corpora;
+- `tests/generated/manifest.toml` lists every file beside it, and each of its
+  outputs exists;
+- local links and code spans naming a path below `crates/`, `src/`, `tests/` or
+  `tools/` resolve in maintained Markdown, for every alternative of a `{a,b}`
+  list (this record may name former paths). Below a directory with its own
+  `src/` or `tests/`, such a path is not checked;
 - maintained Markdown names no former root path such as `linux-aarch64/` or
   `rax.entitlements`, including in command blocks;
 - each source below `crates/` or `capi/` named by a script in `tools/` exists,
   since the oracles there hash the files they exercise;
-- each literal library test filter in a workflow or in
-  [`process_embedding.py`](../../tools/ci/process_embedding.py) selects a
-  declared test, including filters after `--` and `cargo +toolchain` commands;
-- a workflow or that script runs every integration target in the root
+- each test name in a workflow or in
+  [`process_embedding.py`](../../tools/ci/process_embedding.py) selects a test
+  declared by the chosen libraries or `--test` targets, including names from
+  variables with known values. With `--exact` it must be a full name;
+- a workflow step that takes test names from a variable checks the number of
+  tests it ran;
+- a test command of the root package runs every integration target in its
   manifest, unless `MANUAL_TARGETS` in
   [`repository.py`](../../tools/ci/structure/repository.py) gives a reason;
 - every workflow path filter matches a tracked file, and a filter on `src/**`
@@ -972,11 +1067,16 @@ The same command also checks that:
 
 Links are not checked in imported references, dated reports or the evidence
 directories below `docs/development/`. The Windows CRT validation records may
-name the root paths of their baseline commit. The module scan does not expand
-macros or evaluate `cfg`. A workflow that builds a filter from a shell variable
-must check the number of tests it ran. An integration target counts as run when
-a workflow names it with `--test`, or when a command without a target or test
-filter enables its required features.
+name the root, `src/` and `tests/` paths of their baseline commit. The module
+scan does not expand macros or evaluate `cfg`.
+
+After each command that takes test names from a variable, a workflow step must
+fail when no test ran, for example with
+`grep -E '^test result: ok\. [1-9][0-9]* passed'`. Comments and `echo` do not
+count. An integration target counts as run when a `cargo test` command that
+selects `rax` names it with `--test`, or enables its required features without
+choosing a target or test. Variables are followed through `env`, the job matrix,
+step outputs, arrays, assignments and loops.
 
 To compare test names with the baseline, list both checkouts using the feature
 sets that select the same guests, then compare the results:
@@ -993,3 +1093,18 @@ The comparison counts function names across all test binaries because module
 paths and packages changed. It fails when a baseline test has no counterpart or
 when its ignored status differs. `inventory.py` lists one reviewed replacement
 and ten tests that integration binaries no longer compile a second time.
+
+To compare CI jobs and requirements with the same baseline checkout, run:
+
+```sh
+python3 -B tools/ci/structure/ownership.py "$BASELINE"
+```
+
+[`ownership.py`](../../tools/ci/structure/ownership.py) reads manifests, sources
+and workflows without building. It fails when a root integration target is gone,
+or when a job no longer runs all tests of a target or package library that it
+ran before. Engine crates inherit the jobs that ran the `rax` library, which
+held their tests before. Test names, `--skip` and `--ignored` make a run
+partial. Changed skips, `required-features`, crate-level `#![cfg]` gates and
+ended partial library runs are listed for review. Workflow triggers and `cfg`
+gates inside a target are not compared.

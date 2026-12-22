@@ -5,7 +5,7 @@ use std::sync::Arc;
 
 use super::{MAX_AMD64_LEAF_BYTES, ServiceTable, stub_number};
 use crate::arch::WinArch;
-use crate::fs::FileIdentity;
+use crate::filesystem::FileIdentity;
 use crate::memory::{Mem, VirtualMemory};
 use crate::native::{NativeRuntime, read_image_file};
 use crate::object_namespace::ImageSection;

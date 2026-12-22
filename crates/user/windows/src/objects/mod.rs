@@ -78,7 +78,7 @@ pub struct FileObj {
     /// Granted file sharing mask.
     pub share: u32,
     /// Shared file identity and deferred-deletion lifetime.
-    pub lifetime: std::sync::Arc<crate::fs::FileLifetime>,
+    pub lifetime: std::sync::Arc<crate::filesystem::FileLifetime>,
     /// A CreateFile handle to the NUL device.
     pub null: bool,
     /// Opened with `FILE_APPEND_DATA` only: writes go to the end.
@@ -397,7 +397,7 @@ struct Entry {
     /// Per-open NT mode, shared by duplicate handles, separate from file identity.
     file_state: FileState,
     /// Naming belongs to this open, including its original mapped volume.
-    file_name_origin: Option<Result<super::fs::FileNameOrigin, String>>,
+    file_name_origin: Option<Result<super::filesystem::FileNameOrigin, String>>,
     directory_scan: Option<Box<DirectoryScan>>,
     refs: u32,
     name: Option<String>,

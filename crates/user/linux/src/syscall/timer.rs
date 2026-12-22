@@ -2,17 +2,17 @@
 //! `timer_gettime`, `timer_getoverrun`, and `timer_delete`
 //! (`kernel/time/posix-timers.c`, `kernel/time/posix-cpu-timers.c`,
 //! `kernel/time/alarmtimer.c`). The timers themselves are
-//! [`PosixTimers`](crate::posix_timers::PosixTimers).
+//! [`PosixTimers`](crate::time::posix_timers::PosixTimers).
 
 use super::super::abi::errno::Errno;
 use super::super::abi::errno_table::*;
 use super::super::abi::types::Timespec;
-use super::super::posix_timers::{
-    Base, Notify, SIGEV_NONE, SIGEV_SIGNAL, SIGEV_THREAD, SIGEV_THREAD_ID, Setting, TIMER_ABSTIME,
-};
 use super::super::process::usage::thread_cpu_usage;
 use super::super::signal::deliver;
 use super::super::signal::{NSIG, SIGALRM};
+use super::super::time::posix_timers::{
+    Base, Notify, SIGEV_NONE, SIGEV_SIGNAL, SIGEV_THREAD, SIGEV_THREAD_ID, Setting, TIMER_ABSTIME,
+};
 use super::{Ctx, SysResult};
 
 /// Linux clock IDs (`linux/time.h`).

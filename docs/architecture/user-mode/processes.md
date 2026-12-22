@@ -11,7 +11,7 @@ qualifications remain in [Status and limitations](../../reference/status-and-lim
 
 ## Threads and scheduling
 
-Implementation: `sched`.
+Implementation: `scheduling`.
 
 The local scheduler runs threads round-robin until each exhausts its slice,
 blocks, yields or exits. Deterministic mode stays on this path. In `auto`
@@ -84,7 +84,7 @@ what the point of no return does (`commit_exec`).
 
 ## Pidfds
 
-Implementation: `fs::pidfd`, `syscall::pidfd`.
+Implementation: `filesystem::pidfd`, `syscall::pidfd`.
 
 A pidfd is an anonymous-inode file of `pidfs` (mode `0700` without a file type,
 owned by root, one inode per task, `anon_inode:[pidfd]` in `/proc/<pid>/fd`) naming

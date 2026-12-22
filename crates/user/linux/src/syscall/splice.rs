@@ -22,7 +22,7 @@ use std::sync::Arc;
 use super::super::abi::errno::Errno;
 use super::super::abi::errno_table::*;
 use super::super::abi::open::{O_APPEND, O_NONBLOCK, O_PATH};
-use super::super::fs::fd::{FileObject, FileType, OpenFile};
+use super::super::filesystem::fd::{FileObject, FileType, OpenFile};
 use super::super::host;
 use super::super::wait::{Resume, Wait};
 use super::io::{MAX_RW_COUNT, iovec_room, scatter, wait_ready};
@@ -88,7 +88,7 @@ fn pipe_inode(f: &OpenFile) -> Option<(u64, u64)> {
     if !cfg!(target_os = "linux") && !matches!(f.object, FileObject::Host(_)) {
         return None;
     }
-    super::super::fs::locks::identity(raw_fd(f)?)
+    super::super::filesystem::locks::identity(raw_fd(f)?)
 }
 
 /// A terminal: opened by `nonseekable_open`.

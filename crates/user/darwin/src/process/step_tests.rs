@@ -3,6 +3,7 @@
 use super::*;
 use crate::mach::suspend::Hold;
 use crate::thread_status;
+use std::sync::atomic::AtomicBool;
 
 #[test]
 fn arm_instruction_debug_state_enters_mach_breakpoint_before_execution() {

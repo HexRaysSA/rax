@@ -8,8 +8,8 @@ including its mandatory AArch64 keyed-state layout, before PCI configuration
 persistence and tagged sections were introduced.
 
 - Source baseline: `eec3e1ccd2671d3dfd9f38f570403bd110f99a6a`, with later device-only audit overlays; config and snapshot sources were unchanged.
-- `src/config/runtime.rs` SHA-256: `f543da63dc8d425d780cd3e29d358a38e2686fb9e8691b6945b5000efe8ab83c`.
-- `src/vm/snapshot.rs` SHA-256: `f504c90e7647ae0e2a28c79d7f483652bdbacfea0706d51d65bb7ac0751bda86`.
+- `eec3e1ccd:src/config/runtime.rs` SHA-256: `f543da63dc8d425d780cd3e29d358a38e2686fb9e8691b6945b5000efe8ab83c`.
+- `eec3e1ccd:src/vm/snapshot.rs` SHA-256: `f504c90e7647ae0e2a28c79d7f483652bdbacfea0706d51d65bb7ac0751bda86`.
 - Actual original-library SHA-256: `3ebb38a1c1502d4ef18b4dbe6cffbd69431af48304385f0cd0830ef8180ade05`.
 - Capture date: 2026-10-25.
 - Fixture SHA-256: `985523c20acae5bd3438df306ff974dbe13ec720913492efce518efc30890cf5`.

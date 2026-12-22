@@ -757,7 +757,7 @@ fn close_preflight_failure_and_protected_handle_preserve_live_stream() {
 #[test]
 fn final_host_close_failure_still_closes_logical_stream_and_releases_buffer_once() {
     run(|c| {
-        use crate::fs::{FileIdentity, FileLifetime};
+        use crate::filesystem::{FileIdentity, FileLifetime};
         use crate::objects::FileObj;
         use std::sync::Arc;
         let candidate = fresh(c, RuntimeKind::Ucrt);

@@ -79,7 +79,7 @@ fn prepare(fixture: &Fixture, count: u8) -> Vmm {
         cpu.vfp.mvfr1 = 0x1111_1111; // Conversion-only half profile, full base controls.
         cpu.vfp.mvfr2 = 0;
         cpu.cp15.id_isar6 = 0;
-        cpu.cp15.cpacr = rax_isa_arm::aarch32::cp15::Cpacr::from_bits(0x00f0_0000);
+        cpu.cp15.cpacr = rax_isa_arm::aarch32::system::cp15::Cpacr::from_bits(0x00f0_0000);
         cpu.vfp.fpexc = 1 << 30;
         match id {
             0 => cpu.vfp.mvfr0 &= !(15 << 28),

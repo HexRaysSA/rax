@@ -591,6 +591,7 @@ dependencies = [
 name = "rax-backend-emulator"
 version = "0.1.0"
 dependencies = [
+ "goblin",
  "libc",
  "rax-checkpoint",
  "rax-config",

@@ -63,7 +63,7 @@ fn captured_descriptor_links_reopen_the_live_stream() {
     for abi in ABIS {
         let mut h = Harness::embedded(abi);
         let file = h.proc.state.fds.file(0).unwrap();
-        let crate::fs::fd::FileObject::Console { console, .. } = &file.object else {
+        let crate::filesystem::fd::FileObject::Console { console, .. } = &file.object else {
             panic!("expected captured stdin");
         };
         console.feed(b"input").unwrap();

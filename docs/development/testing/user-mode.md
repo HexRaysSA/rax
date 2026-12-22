@@ -102,6 +102,13 @@ discriminating on x86-64 hosts; the XSAVE-image tests compare with the
 `src/user/cpu/tests/` (23 declared tests across the three ISAs, including
 JIT/interpreter agreement on RISC-V and single-instruction adapter exits)
 
+### AArch64 identification registers
+
+`crates/user/linux/src/tests/el0_id.rs` (7 tests): Linux's emulation of EL0
+identification register reads, the filtered identity and feature values, the
+accesses it leaves to `SIGILL`, faults before emulation, and the exclusive
+reservation and instruction count it leaves behind
+
 ### Memory locking
 
 `crates/user/linux/src/tests/memory/mlock.rs` (6 tests, on every 64-bit ABI): `mlock`, `mlock2`,
@@ -150,7 +157,7 @@ functions; shared anonymous memory as a `shmem` object (its `/proc/self/maps` li
 mappings (write-back through `pread`/`pwrite`, `msync`, `MREMAP_DONTUNMAP`, pages
 dropped by `ftruncate`, `truncate`, and `O_TRUNC`); `memfd_create`'s flag and name
 checks, `MFD_HUGETLB`'s empty pool, and seals on `ftruncate` and `mmap`/`mprotect`.
-`crates/user/linux/src/fs/memfd.rs`: the seal rules of `shmem_write_begin` and
+`crates/user/linux/src/filesystem/memfd.rs`: the seal rules of `shmem_write_begin` and
 `shmem_setattr`
 
 ## ABI and loading
@@ -350,7 +357,7 @@ namespace requests), a thread's pidfd through its exit (a sleeping `ppoll` woken
 it, the exit status kept), `CLONE_PIDFD` for threads (the result word, `EFAULT` and
 `EMFILE` leaving no thread), `pidfd_send_signal`'s scope, record, and descriptor
 rules, `pidfd_getfd`, `waitid(P_PIDFD)` checks, and a host process watched to its
-end. `crates/user/linux/src/fs/pidfd.rs`: inode numbers and the registry
+end. `crates/user/linux/src/filesystem/pidfd.rs`: inode numbers and the registry
 
 ### Scheduling attributes
 
@@ -456,7 +463,7 @@ tests of delivery in `crates/user/linux/src/fsnotify/mod.rs` and of the queue in
 listing, and the `eventfd` (16-column count, ID, semaphore), `signalfd` (mask
 without `SIGKILL`), `timerfd`, `epoll` (events with `EPOLLERR | EPOLLHUP`, data,
 position, inode, device), and pidfd lines (`-1` once gone);
-`crates/user/linux/src/fs/anon.rs`: `eventfd` IDs as `ida_alloc` gives them
+`crates/user/linux/src/filesystem/anon.rs`: `eventfd` IDs as `ida_alloc` gives them
 
 ## Descriptor I/O
 

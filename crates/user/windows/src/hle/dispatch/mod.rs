@@ -99,7 +99,7 @@ pub(crate) fn prune_resumed_context(t: &mut Thread) {
     while t.frames.last().is_some_and(|frame| {
         frame.entry_sp == t.cpu.sp()
             && frame.callback_sp.is_some()
-            && crate::process::is_apc_dispatcher(frame.api)
+            && crate::scheduling::is_apc_dispatcher(frame.api)
     }) {
         t.frames.pop();
     }
@@ -808,7 +808,7 @@ fn resume_context(
     }
     prune_resumed_context(t);
     if alertable {
-        crate::process::continue_alertable(p, t)
+        crate::scheduling::continue_alertable(p, t)
     } else {
         Outcome::Continue
     }

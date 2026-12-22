@@ -19,7 +19,7 @@ impl Proc {
     }
 }
 
-pub(super) fn helper(p: &mut Proc, t: &mut Thread, index: u8) -> Outcome {
+pub(crate) fn helper(p: &mut Proc, t: &mut Thread, index: u8) -> Outcome {
     let mut run = || -> Result<(), String> {
         if !t.cpu.is_arm64ec() || t.cpu.instruction_arch() != WinArch::Arm64 {
             return Err("ARM64EC helper requires an active emulation-compatible context".into());

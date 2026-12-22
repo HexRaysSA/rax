@@ -23,14 +23,14 @@ use rax_core::guest::Aarch32Isa;
 use rax_core::time::Instant;
 use rax_core::{Error, Result};
 use rax_devices::soc::s3c64xx::{Pl192Vic, S3cPwmTimer, S3cSyscon, S3cUart};
+use rax_isa_arm::aarch32::cpu::events::EventGroup;
 use rax_isa_arm::aarch32::cpu::{ArmMemory, Armv7Cpu, MemoryError, ProcessorMode, Psr};
-use rax_isa_arm::aarch32::events::EventGroup;
-use rax_isa_arm::aarch32::instructions::{
+use rax_isa_arm::aarch32::execute::instructions::{
     ExceptionType, ExclusiveMonitor, ExecResult, Executor, thumb_restores_cpsr,
 };
-use rax_isa_arm::aarch32::mmu_v6::{self, V6Access, V6Fault, V6MmuConfig};
 #[cfg(test)]
-use rax_isa_arm::aarch32::vfp::Fpscr;
+use rax_isa_arm::aarch32::execute::vfp::Fpscr;
+use rax_isa_arm::aarch32::memory::mmu_v6::{self, V6Access, V6Fault, V6MmuConfig};
 use rax_memory::reservations::{self, MemoryDomain, Monitor};
 use rax_model_arm::common::isa::ExecutionState;
 use rax_model_arm::decoder::{DecodedInsn, Decoder, Mnemonic};
@@ -1180,7 +1180,7 @@ impl VCpu for Armv6Vcpu {
 mod tests {
     use super::*;
     use rax_contracts::RetirementStop;
-    use rax_isa_arm::aarch32::cp15::{Cpacr, Sctlr};
+    use rax_isa_arm::aarch32::system::cp15::{Cpacr, Sctlr};
 
     #[cfg(not(all(target_family = "wasm", any(target_os = "unknown", target_os = "none"))))]
     #[test]

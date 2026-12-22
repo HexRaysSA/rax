@@ -31,9 +31,9 @@ use super::{
 use crate::abi::LinuxAbi;
 use crate::abi::errno_table::EINTR;
 use crate::arch::GuestCpu;
-use crate::posix_timers::{Firing, Notify};
 use crate::process::usage::thread_cpu_usage;
 use crate::process::{ExitStatus, LinuxProcess, Peers, ProcState, Thread, Threads};
+use crate::time::posix_timers::{Firing, Notify};
 
 /// Kernel-internal restart codes (`include/linux/errno.h`), returned by
 /// interrupted system calls and resolved before the return to user mode.
@@ -431,7 +431,7 @@ pub fn collect_async(p: &mut ProcState, th: &mut Threads<'_>) {
     let guest_cpu = p.guest_cpu_usage();
     if p.itimers.next_deadline().is_some() || p.itimers.cpu_armed() {
         let fired = p.itimers.expire(rax_core::time::Instant::now(), || {
-            crate::timers::cpu_samples_for(guest_cpu)
+            crate::time::interval_timers::cpu_samples_for(guest_cpu)
         });
         for sig in fired {
             send_signal(p, th, SigInfo::kernel(sig), Dest::Process(leader), true);

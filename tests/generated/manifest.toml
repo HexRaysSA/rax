@@ -1,7 +1,7 @@
 schema_version = 1
 
 [corpora.arm_asl]
-outputs = "tests/generated/arm/{a32,a64,t16,t32,sysreg,test_helpers.rs,test_helpers_32.rs}"
+outputs = "tests/generated/arm/{a32,a64,t16,t32,sysreg,mod.rs,test_helpers.rs,test_helpers_32.rs}"
 generator = "asl-parser"
 generator_revision = "unknown"
 inputs = "ARM ASL specifications; exact input set/revision unknown"

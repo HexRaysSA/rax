@@ -1,6 +1,7 @@
 //! Scheduler regressions for entered calls and independently writable user state.
 use super::*;
 use crate::abi::tables::nr;
+use std::sync::atomic::AtomicBool;
 
 const ENTRY: u64 = 0x1_0000_1000;
 const SVC: u32 = 0xd400_1001;

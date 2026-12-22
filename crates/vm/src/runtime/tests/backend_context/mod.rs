@@ -733,7 +733,7 @@ fn select_profile(vm: &mut Vmm, index: usize, enabled: bool) {
     cpu.vfp.mvfr1 = 0x0211_1111 | if enabled { 1 << 28 } else { 0 };
     cpu.vfp.mvfr2 = if enabled { 0x43 } else { 0 };
     cpu.cp15.id_isar6 = 0;
-    cpu.cp15.cpacr = rax_isa_arm::aarch32::cp15::Cpacr::from_bits(0x00f0_0000);
+    cpu.cp15.cpacr = rax_isa_arm::aarch32::system::cp15::Cpacr::from_bits(0x00f0_0000);
     cpu.vfp.fpexc = 1 << 30;
     let mut data = context.data[..8].to_vec();
     data.extend(crate::codec::serialize(&(id, cpu)).unwrap());

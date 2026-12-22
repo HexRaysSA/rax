@@ -16,8 +16,8 @@ use std::sync::Arc;
 
 use crate::mach::ipc::Port;
 use crate::mach::kr::{self, KernReturn};
+use crate::memory::{self, VmFlags};
 use crate::syscall::Ctx;
-use crate::vm::{self, VmFlags};
 use rax_user_core::mm::{Backing, Mapping, SharedObject};
 
 /// `MAP_MEM_*` flags of a `mach_make_memory_entry` permission.
@@ -88,7 +88,7 @@ pub fn make(
     if perm & (ONLY | NAMED_REUSE) != 0 {
         return Err(kr::KERN_INVALID_ARGUMENT);
     }
-    let prot = perm as u32 & vm::VM_PROT_ALL;
+    let prot = perm as u32 & memory::VM_PROT_ALL;
     let page = ctx.proc.vm.page;
     let entry = if perm & NAMED_CREATE != 0 {
         let len = size
@@ -209,11 +209,11 @@ pub fn mapping(
         return Mapping {
             flags,
             backing: Backing::Anonymous,
-            ..Mapping::anonymous(vm::perms(cur))
+            ..Mapping::anonymous(memory::perms(cur))
         };
     }
     Mapping {
-        perms: vm::perms(cur),
+        perms: memory::perms(cur),
         backing: Backing::Shared {
             object: e.object.clone(),
             offset: e.offset + offset,

@@ -23,10 +23,12 @@ use rax_devices::soc::s5l8900::{
     S5lClock, S5lDmac, S5lGpio, S5lI2c, S5lLcd, S5lNand, S5lNandEcc, S5lSdio, S5lSpi, S5lSysic,
     S5lTimer, S5lUsb,
 };
+use rax_isa_arm::aarch32::cpu::events::EventGroup;
 use rax_isa_arm::aarch32::cpu::{ArmMemory, Armv7Cpu, MemoryError, ProcessorMode};
-use rax_isa_arm::aarch32::events::EventGroup;
-use rax_isa_arm::aarch32::instructions::{ExceptionType, ExclusiveMonitor, ExecResult, Executor};
-use rax_isa_arm::aarch32::mmu_v6::{self, V6Access, V6Fault, V6MmuConfig};
+use rax_isa_arm::aarch32::execute::instructions::{
+    ExceptionType, ExclusiveMonitor, ExecResult, Executor,
+};
+use rax_isa_arm::aarch32::memory::mmu_v6::{self, V6Access, V6Fault, V6MmuConfig};
 use rax_memory::layout::GUEST_MEMORY_PADDING;
 use rax_memory::reservations::{MemoryDomain, Monitor};
 use rax_model_arm::common::isa::ExecutionState;

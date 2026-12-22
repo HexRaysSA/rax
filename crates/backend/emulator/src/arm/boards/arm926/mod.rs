@@ -33,12 +33,14 @@ use rax_devices::soc::versatile::{BoardPl011, VersatileSic, VersatileSysRegs};
 use rax_devices::timer::pl031_rtc::Pl031Rtc;
 use rax_devices::timer::sp804_timer::Sp804DualTimer;
 use rax_isa_arm::aarch32::cpu::{ArmMemory, Armv7Cpu, MemoryError};
-use rax_isa_arm::aarch32::instructions::{ExceptionType, ExclusiveMonitor, ExecResult, Executor};
-use rax_isa_arm::aarch32::jazelle::{JazelleState, JazelleStepResult};
-use rax_isa_arm::aarch32::mmu_v5::{self, V5Access, V5Fault, V5MmuConfig, V5Translation};
+use rax_isa_arm::aarch32::execute::instructions::{
+    ExceptionType, ExclusiveMonitor, ExecResult, Executor,
+};
+use rax_isa_arm::aarch32::execute::jazelle::{JazelleState, JazelleStepResult};
+use rax_isa_arm::aarch32::execute::xscale::XscaleState;
+use rax_isa_arm::aarch32::memory::mmu_v5::{self, V5Access, V5Fault, V5MmuConfig, V5Translation};
+use rax_isa_arm::aarch32::memory::tcm::TcmState;
 use rax_isa_arm::aarch32::profile::{Aarch32CoreProfile, Aarch32MmuModel};
-use rax_isa_arm::aarch32::tcm::TcmState;
-use rax_isa_arm::aarch32::xscale::XscaleState;
 use rax_memory::reservations;
 use rax_model_arm::common::isa::ExecutionState;
 use rax_model_arm::decoder::{Decoder, Mnemonic};

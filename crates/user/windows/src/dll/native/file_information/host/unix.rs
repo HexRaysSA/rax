@@ -1,7 +1,7 @@
 //! POSIX metadata belongs to the mapped guest volume, never to a reopened path.
 use super::super::super::file_attributes::metadata;
 use super::super::super::named_object::Checked;
-use crate::fs::FileIdentity;
+use crate::filesystem::FileIdentity;
 use crate::hle::Ctx;
 use crate::objects::FileObj;
 use std::io::Seek;

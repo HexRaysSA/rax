@@ -1,11 +1,13 @@
 //! Entered FIFO reads keep the closing slot reserved until kernel I/O ends.
 use super::*;
 use crate::abi::{Errno, tables::nr};
+use crate::arch::Trap;
 use crate::fd::{FileRef, OpenFile};
 use crate::syscall::{Ctx, bsd::file};
 use std::ffi::CString;
 use std::os::fd::{FromRawFd, OwnedFd};
 use std::sync::Arc;
+use std::sync::atomic::{AtomicBool, Ordering};
 
 const ENTRY: u64 = 0x1_0000_1000;
 

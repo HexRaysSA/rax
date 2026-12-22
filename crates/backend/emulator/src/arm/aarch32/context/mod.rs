@@ -3,12 +3,12 @@
 use super::{Aarch32Vcpu, BridgeState};
 use rax_checkpoint::CheckpointBindings;
 use rax_core::error::{Error, Result};
+use rax_isa_arm::aarch32::cpu::events::EventState;
 use rax_isa_arm::aarch32::cpu::{Armv7Cpu, ProcessorMode};
-use rax_isa_arm::aarch32::events::EventState;
-use rax_isa_arm::aarch32::instructions::ExclusiveMonitor;
-use rax_isa_arm::aarch32::jazelle::JazelleState;
-use rax_isa_arm::aarch32::tcm::TcmState;
-use rax_isa_arm::aarch32::xscale::XscaleState;
+use rax_isa_arm::aarch32::execute::instructions::ExclusiveMonitor;
+use rax_isa_arm::aarch32::execute::jazelle::JazelleState;
+use rax_isa_arm::aarch32::execute::xscale::XscaleState;
+use rax_isa_arm::aarch32::memory::tcm::TcmState;
 use rax_memory::reservations::Reservation;
 use serde::{Deserialize, Serialize};
 use std::sync::{Arc, atomic::AtomicBool};
@@ -47,7 +47,7 @@ pub(super) struct PreparedExclusive {
     pub(super) completed: Arc<AtomicBool>,
 }
 
-impl Context<rax_isa_arm::aarch32::checkpoint::legacy::LegacyArmv7Cpu> {
+impl Context<rax_isa_arm::aarch32::cpu::checkpoint::legacy::LegacyArmv7Cpu> {
     fn into_current(self) -> Context {
         Context {
             id: self.id,
@@ -159,7 +159,7 @@ impl Context {
             );
             let ((mut context, hstr, physical, event, ext), (dcc, lockdown)): (
                 Body,
-                (rax_isa_arm::aarch32::dcc::Dcc, u32),
+                (rax_isa_arm::aarch32::system::dcc::Dcc, u32),
             ) = if raw.starts_with(DCC_TAG) {
                 rax_core::codec::deserialize_limited::<_, MAX_PREV6_PAYLOAD>(payload)
                     .map_err(invalid)?
@@ -225,7 +225,7 @@ impl Context {
                 0,
             ))
         } else if let Some(payload) = raw.strip_prefix(LEGACY_TAG) {
-            let old: Context<rax_isa_arm::aarch32::checkpoint::legacy::LegacyArmv7Cpu> =
+            let old: Context<rax_isa_arm::aarch32::cpu::checkpoint::legacy::LegacyArmv7Cpu> =
                 rax_core::codec::deserialize_limited::<_, MAX_PAYLOAD>(payload).map_err(invalid)?;
             Ok((old.into_current(), 0))
         } else {

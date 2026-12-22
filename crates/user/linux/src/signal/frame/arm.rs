@@ -34,7 +34,7 @@ use super::super::{AltStack, SIGSEGV, SigInfo, code, sa};
 use super::{Delivery, FaultState, FaultUpdate, FrameFault, SigreturnError, SigreturnState, put};
 use crate::abi::{AARCH32_VECTORS_BASE, MMAP_MIN_ADDR, PAGE_SIZE, vma_flags};
 use rax_isa_arm::aarch32::cpu::Psr;
-use rax_isa_arm::aarch32::vfp::Fpscr;
+use rax_isa_arm::aarch32::execute::vfp::Fpscr;
 use rax_user_core::mm::{AddressSpace, Mapping, MmError, Perms};
 use rax_user_cpu::aarch32::A32UserCpu;
 

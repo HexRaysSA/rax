@@ -15,12 +15,13 @@
 //! | [`loader`] | ELF image loading |
 //! | [`exec`] | Program images and the `execve` point of no return |
 //! | [`stack`] | Initial stack and auxiliary vector |
-//! | [`fs`] | Guest paths, the sysroot overlay, open files, descriptors |
+//! | `memory` | Mapping transactions, lock accounting, process leases, and memory ownership |
+//! | [`filesystem`] | Guest paths, the sysroot overlay, open files, descriptors |
 //! | [`fsnotify`] | File-system events and inotify instances |
 //! | [`procfs`] | Synthesized `/proc` and `/sys` entries |
 //! | [`fdinfo`] | `/proc/<pid>/fdinfo` |
 //! | [`process`] | Processes and threads |
-//! | [`sched`] | Running threads on the one emulated CPU |
+//! | [`scheduling`] | Running threads on the one emulated CPU |
 //! | [`priority`] | Tasks' scheduling attributes and I/O priorities |
 //! | [`rseq`] | Restartable sequences on the return to user mode |
 //! | [`ptrace`] | Process tracing between `rax-user` processes: links, messages, register sets, system-call stops, steps |
@@ -31,7 +32,7 @@
 //! | [`ipc`] | System V IPC objects and POSIX message queues, shared by the processes of a namespace |
 //! | [`aio`] | Linux AIO contexts: completion rings and request slots |
 //! | [`seccomp`] | System-call filters: strict mode and classic BPF |
-//! | [`timers`] | Interval timers |
+//! | [`time`] | Interval timers and POSIX timers |
 //! | [`wait`] | Sleeping in system calls on descriptors, deadlines, and signals |
 //! | [`host`] | The host services `std` does not expose |
 //! | [`sigmail`] | Senders of signals between `rax-user` processes |
@@ -44,27 +45,27 @@ pub mod abi;
 pub mod aio;
 pub mod arch;
 pub mod children;
+mod debug;
 pub mod embedding;
 pub mod exec;
 pub mod fdinfo;
-pub mod fs;
+pub mod filesystem;
 pub mod fsnotify;
 pub mod futex;
-mod gdb;
 pub mod host;
 pub mod ipc;
 pub mod loader;
+pub(crate) mod memory;
 #[cfg(unix)]
 pub mod net;
 pub(crate) mod parallel;
-pub mod posix_timers;
 pub mod priority;
 pub mod process;
 pub mod procfs;
 pub mod ptrace;
 pub mod rseq;
 pub mod runtime_files;
-pub mod sched;
+pub mod scheduling;
 pub mod seccomp;
 #[cfg(unix)]
 pub mod sigmail;
@@ -72,13 +73,15 @@ pub mod signal;
 mod socket_control;
 pub mod stack;
 pub mod syscall;
-pub mod timers;
+pub mod time;
 pub mod uring;
 pub mod wait;
 
 #[cfg(test)]
 mod tests;
 
+pub use filesystem as fs;
 pub use process::{ExitStatus, LinuxConfig, LinuxProcess, SpawnError};
-
-pub use sched::RunStatus;
+pub use scheduling as sched;
+pub use scheduling::RunStatus;
+pub use time::{interval_timers as timers, posix_timers};

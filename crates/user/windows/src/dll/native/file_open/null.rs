@@ -2,7 +2,7 @@
 use super::super::file_attributes::{attributes, path};
 use super::super::named_object::{Checked, status};
 use super::Request;
-use crate::fs::{FileIdentity, FileLifetime};
+use crate::filesystem::{FileIdentity, FileLifetime};
 use crate::hle::Ctx;
 use crate::nt::status::{
     STATUS_INSUFFICIENT_RESOURCES, STATUS_INVALID_HANDLE, STATUS_OBJECT_NAME_NOT_FOUND,
@@ -41,7 +41,7 @@ pub(super) fn open(
         } else if device == "NUL" && !component.is_empty() && !component.contains(&u16::from(b':'))
         {
             let text = String::from_utf16_lossy(component);
-            let other_device = crate::fs::dos_device(&text).filter(|device| {
+            let other_device = crate::filesystem::dos_device(&text).filter(|device| {
                 let units: Vec<u16> = device.encode_utf16().collect();
                 path::equal(c, component, &units)
             });

@@ -341,7 +341,7 @@ required = [
     "rax-user-core",
     "rax-user-cpu",
 ]
-dev = ["rax-user-core"]
+dev = ["rax-isa-arm", "rax-user-core"]
 
 [rax-user-windows]
 required = [

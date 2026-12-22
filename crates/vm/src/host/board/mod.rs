@@ -3,7 +3,7 @@ use crate::Vmm;
 use crate::error::{Error, Result};
 pub use rax_contracts::board::Command;
 #[cfg(feature = "guest-arm")]
-use rax_isa_arm::aarch32::dcc::Dcc;
+use rax_isa_arm::aarch32::system::dcc::Dcc;
 use std::collections::VecDeque;
 use std::sync::{Arc, Mutex};
 

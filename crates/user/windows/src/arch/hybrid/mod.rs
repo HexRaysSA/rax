@@ -593,7 +593,7 @@ impl WinCpu {
                 && lo <= cur_pc
                 && cur_pc < hi
             {
-                let refresh_insns = super::super::system_time::REFRESH_INSNS;
+                let refresh_insns = crate::time::system::REFRESH_INSNS;
                 let offset_in_epoch = ordinal % refresh_insns;
                 if offset_in_epoch == 0 {
                     let space = match self {
@@ -601,7 +601,7 @@ impl WinCpu {
                         Self::Arm64(cpu) => cpu.space(),
                         Self::Arm64Ec(cpu) => cpu.x64.space(),
                     };
-                    if let Err(error) = super::super::system_time::observe(0, space) {
+                    if let Err(error) = crate::time::system::observe(0, space) {
                         result = CpuStop::Internal(error);
                         break;
                     }
@@ -694,7 +694,7 @@ impl WinCpu {
 }
 
 fn step_x64(cpu: &mut X86UserCpu, ordinal: u64) -> CpuStop {
-    if let Err(error) = super::super::system_time::observe(ordinal, cpu.space()) {
+    if let Err(error) = crate::time::system::observe(ordinal, cpu.space()) {
         return CpuStop::Internal(error);
     }
     match cpu.step() {
@@ -708,7 +708,7 @@ fn step_x64(cpu: &mut X86UserCpu, ordinal: u64) -> CpuStop {
 
 fn step_arm64(cpu: &mut A64UserCpu, ordinal: u64) -> CpuStop {
     match cpu.run_observed_pc(1, |_, _, space| {
-        super::super::system_time::observe(ordinal, space)
+        crate::time::system::observe(ordinal, space)
     }) {
         A64Exit::Svc { imm, pc } => CpuStop::Svc { imm, pc },
         A64Exit::Brk { imm, pc } => CpuStop::Brk { imm, pc },

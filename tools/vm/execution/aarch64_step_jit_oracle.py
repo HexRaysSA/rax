@@ -65,8 +65,8 @@ def main():
     names = [
         'crates/backend/emulator/src/arm/aarch64/mod.rs',
         'crates/backend/emulator/src/arm/aarch64/stepping/mod.rs',
-        'crates/isa/arm/src/aarch64/cpu/system_step/mod.rs',
-        'crates/isa/arm/src/aarch64/cpu/system_step/tests/mod.rs',
+        'crates/isa/arm/src/aarch64/system/step/mod.rs',
+        'crates/isa/arm/src/aarch64/system/step/tests/mod.rs',
         'tests/suites/backend/aarch64_step_jit.rs',
         'tools/vm/execution/aarch64_step_jit_guest.rs',
         'tools/vm/execution/aarch64_step_jit_oracle.py',

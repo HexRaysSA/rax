@@ -4,13 +4,13 @@ Every check yields messages and changes nothing. Inputs are plain values so the
 tests can supply invalid repositories without creating files.
 """
 
-from itertools import chain
+import hashlib
 import os
 import posixpath
 import re
-import shlex
 
-from inventory import SOURCE_ROOTS
+from inventory import GENERATED_TESTS, SOURCE_ROOTS, is_measured
+from workflows import line_tests, selection, simple_commands, steps
 
 
 # Tracked entries at the repository root. Each one has a project-wide purpose.
@@ -51,8 +51,11 @@ REFERENCE_DOCUMENTS = re.compile(
 )
 FENCE = re.compile(r"```.*?```", re.DOTALL)
 LINK = re.compile(r"\]\(([^)\s]+)\)")
-# Paths from the repository root. `src/` and `tests/` are ambiguous in a crate README.
-CODE_PATH = re.compile(r"`((?:crates|tools)/[\w./-]+)`")
+# Paths from the repository root, which may list alternatives as `{a,b}`.
+CODE_PATH = re.compile(
+    r"`((?:crates|src|tests|tools)/(?:[\w./-]|\{(?:[^{}`]|\{[^{}`]*\})*\})+)`"
+)
+ALTERNATIVES = re.compile(r"\{([^{}]*,[^{}]*)\}")
 # A complete source path in a script, without a format field or wildcard.
 SCRIPT_SOURCE = re.compile(r"(?<![\w./{}-])((?:crates|capi)/[\w./-]+\.(?:c|h|hpp|rs|toml))\b")
 # Lists former paths beside their replacements.
@@ -64,12 +67,17 @@ FORMER_ROOT_PATH = re.compile(
     r"(?:initrd_root|linux-(?:aarch64|armv6|x86_64)|microkernel)/[\w./-]*"
     r"|(?:assets/ida\.png|initrd\.cpio\.gz|rax\.entitlements|scripts/pgo-build\.sh)(?![\w-]))"
 )
-# Validation records tied to a commit describe the paths of that revision.
+# Validation records tied to a commit describe the root paths of that revision.
 DATED_RECORDS = re.compile(r"^docs/architecture/user-mode/windows-crt-")
-GENERATED_HEADER = re.compile(r"[Gg]enerated by (tools/[\w./-]+\.\w+)")
+# Names a script directly or as the command `python3 tools/...`.
+GENERATED_HEADER = re.compile(r"[Gg]enerated by (?:`python3 )?(tools/[\w./-]+\.\w+)")
+LEADING_COMMENT = re.compile(r"(?:[ \t]*//.*\n|[ \t]*\n)*")
 RUST_SOURCES = ("src/", "crates/", "capi/", "tests/", "examples/")
 # This many files named `x_*.rs` beside `x/` belong in that directory.
 PREFIX_LIMIT = 3
+# This many belong in a directory `x/` that does not exist yet. The largest
+# group has 17 files: `apx_*.rs` in the EVEX decoder, one per instruction family.
+GROUP_LIMIT = 18
 
 # A `paths` list in a workflow trigger, and its entries.
 PATH_FILTER = re.compile(r"^ +paths(?:-ignore)?:\n((?: +- .*\n?| *(?:#.*)?\n)+)", re.MULTILINE)
@@ -77,15 +85,23 @@ PATH_PATTERN = re.compile(r"^ +- (['\"]?)([^'\"\s]+)\1", re.MULTILINE)
 
 # Runs the process regressions in ci.yml from its own list of targets.
 EMBEDDING = "tools/ci/process_embedding.py"
-NAMED_TARGET = re.compile(r"--test[ =]([\w-]+)")
-MATRIX_TARGET = re.compile(r"--test[ =]\$\{\{ *matrix\.(\w+) *\}\}")
-COMPILE_ONLY = re.compile(r"\bcargo(?:\s+\+\S+)?\s+(?:build|check|clippy)\b|--no-run\b")
+# Patterns that match only the output of at least one test: a nonzero summary
+# such as `test result: ok. [1-9][0-9]* passed`, or the line of a named test.
+PASSED = r"\^?test result: ok\\?\. (?:[1-9]\d*|\[1-9\]\[0-9\]\*) passed(?:;[\w ;]*)?"
+NAMED = r"\^?test \S+ \.\.\. ok\$?"
+EMPTY_RUN = re.compile(r"\s*if grep -q (['\"])\^running 0 tests\1 \S+; then exit [1-9]; fi\s*")
+FAILURE = r"[^{]*\{\s*(?:exit [1-9]|throw )"
+SELECTED = rf"Select-String\b[^\n]*'{PASSED}'"
+DIRECT_COUNT = re.compile(rf"!\({SELECTED}[^\n]*\){FAILURE}")
+RECORDED_COUNT = re.compile(rf"\.?(\w+) = {SELECTED}")
 # Integration targets that CI does not run, with the reason.
 MANUAL_TARGETS = {
     "arm926_boards": "Needs arm-none-eabi-gcc and qemu-system-arm, which no runner installs.",
     "pgo_build_script": "Reads tools/build/pgo-build.sh. Run it when that script changes.",
     "pgo_script_safe": "Reads tools/build/pgo-build.sh. Run it when that script changes.",
 }
+# Options that build or list the selected tests without running them.
+NOT_RUN = {"--list", "--no-run"}
 # Options that select other targets than all integration tests of the root package.
 OTHER_TARGETS = {
     "--lib", "--bin", "--bins", "--test", "--example", "--examples", "--bench",
@@ -112,11 +128,17 @@ def directories(files):
 
 
 def module_errors(files):
-    """Require `mod.rs` for modules with children, and no simulated directories."""
+    """Require `mod.rs` for modules with children, and no simulated directories.
+
+    An existing directory `x/` shows where files named `x_*.rs` belong, so
+    `PREFIX_LIMIT` is low. Without one, siblings may share the first word of an
+    instruction family, and only a group of `GROUP_LIMIT` files is reported.
+    """
     roots = tuple(f"{root}/" for root in SOURCE_ROOTS)
     sources = sorted(path for path in files if path.endswith(".rs") and path.startswith(roots))
     parents = directories(sources)
     prefixed = {}
+    grouped = {}
     for path in sources:
         module = path.removesuffix(".rs")
         if module in parents:
@@ -125,12 +147,23 @@ def module_errors(files):
         name = posixpath.basename(module)
         for separator in re.finditer("_", name):
             directory = module[:len(module) - len(name) + separator.start()]
-            if directory in parents:
-                prefixed.setdefault(directory, []).append(path)
+            groups = prefixed if directory in parents else grouped
+            groups.setdefault(directory, []).append(path)
 
     for directory, paths in sorted(prefixed.items()):
         if len(paths) >= PREFIX_LIMIT:
             yield f"{directory}/: {len(paths)} files beside it repeat its name, first {paths[0]}"
+
+    # `cpu_jit_*.rs` also match `cpu_*.rs`. Report them under the longer prefix.
+    reported = set()
+    for directory in sorted(grouped, key=lambda name: (-len(name), name)):
+        paths = [path for path in grouped[directory] if path not in reported]
+        if len(paths) >= GROUP_LIMIT:
+            reported.update(paths)
+            yield (
+                f"{directory}_*.rs: {len(paths)} files belong in {directory}/, "
+                f"first {paths[0]}"
+            )
 
 
 def register_errors(register, measured):
@@ -170,7 +203,7 @@ def register_errors(register, measured):
 
 
 def generated_errors(register, headers, files):
-    """`headers` maps each source to the generator named in its first lines."""
+    """`headers` maps each source to the generator named in its leading comment."""
     recorded = {entry["path"]: entry["generator"] for entry in register.get("generated", ())}
     for path in sorted(recorded.keys() | headers.keys()):
         if path not in recorded:
@@ -182,32 +215,115 @@ def generated_errors(register, headers, files):
 
 
 def generated_headers(read, files):
+    """Find the generator that the leading comment of a source names."""
     headers = {}
     for path in files:
-        if path.endswith(".rs") and path.startswith(("src/", "crates/", "capi/")):
-            match = GENERATED_HEADER.search("\n".join(read(path).split("\n", 3)[:3]))
+        if is_measured(path):
+            match = GENERATED_HEADER.search(LEADING_COMMENT.match(read(path))[0])
             if match:
                 headers[path] = match[1]
     return headers
 
 
+def manifest_errors(manifest, files):
+    """Require a provenance entry for every generated corpus file, and no stale entry.
+
+    The size and name limits skip these files. An output may be a directory.
+    """
+    path = f"{GENERATED_TESTS}manifest.toml"
+    described = {path, f"{GENERATED_TESTS}README.md"}
+    corpora = {name for name in files if name.startswith(GENERATED_TESTS)} - described
+    listed = set()
+    for corpus in manifest["corpora"].values():
+        for output in alternatives(corpus.get("output") or corpus["outputs"]):
+            matches = {name for name in corpora if f"{name}/".startswith(f"{output.rstrip('/')}/")}
+            if not matches:
+                yield f"{path}: {output} matches no file"
+            listed |= matches
+    for name in sorted(corpora - listed):
+        yield f"{name}: {path} has no entry for it"
+
+
+def include_errors(register, items):
+    """Reject handwritten sources that an engine source includes instead of declaring.
+
+    `items` maps each source to the declarations that `modules.items` found.
+    """
+    generated = {entry["path"] for entry in register.get("generated", ())}
+    engine = tuple(f"{root}/" for root in SOURCE_ROOTS)
+    for path, declarations in sorted(items.items()):
+        for kind, _, name, _ in declarations:
+            if kind != "include" or not path.startswith(engine):
+                continue
+            included = posixpath.normpath(posixpath.join(posixpath.dirname(path), name))
+            if not name:
+                yield f"{path}: include! names no literal file"
+            elif included not in generated and not included.startswith(GENERATED_TESTS):
+                yield (
+                    f"{path}: make {included} a module, "
+                    "only registered generated sources may be included"
+                )
+
+
+def path_digest(paths):
+    """Identify a list of paths, so the register need not repeat each one."""
+    return hashlib.sha256("\n".join(sorted(paths)).encode()).hexdigest()[:16]
+
+
 def reachability_errors(register, files, reached):
     """Require every Rust source to belong to a target or a registered group."""
     groups = register.get("unreachable", ())
-    counts = dict.fromkeys((group["prefix"] for group in groups), 0)
+    found = {group["prefix"]: [] for group in groups}
     for path in sorted(files):
         if not path.endswith(".rs") or not path.startswith(RUST_SOURCES) or path in reached:
             continue
-        prefix = next((prefix for prefix in counts if path.startswith(prefix)), None)
+        prefix = next((prefix for prefix in found if path.startswith(prefix)), None)
         if prefix is None:
             yield f"{path}: no Cargo target compiles this source"
         else:
-            counts[prefix] += 1
+            found[prefix].append(path)
 
     for group in groups:
-        if counts[group["prefix"]] != group["files"]:
-            found = counts[group["prefix"]]
-            yield f"{group['prefix']}: records {group['files']} unreachable files, found {found}"
+        if not group.get("owner") or not group.get("reason"):
+            yield "unreachable: every entry needs an owner and a reason"
+        paths = found[group["prefix"]]
+        digest = path_digest(paths)
+        if (group["files"], group.get("digest")) != (len(paths), digest):
+            yield (
+                f"{group['prefix']}: the unreachable sources changed, "
+                f'they are files = {len(paths)}, digest = "{digest}"'
+            )
+
+
+def alternatives(path):
+    """Expand the `{a,b}` lists of a path, the innermost one first."""
+    choice = ALTERNATIVES.search(path)
+    if not choice:
+        return [path]
+    before, after = path[:choice.start()], path[choice.end():]
+    return [
+        expanded
+        for part in choice[1].split(",")
+        for expanded in alternatives(f"{before}{part.strip()}{after}")
+    ]
+
+
+def named_paths(document, prose, known):
+    """List the repository paths that the code spans of a document name.
+
+    Below a directory with its own `src/` or `tests/`, such a path is ambiguous,
+    and in a dated record it belongs to the commit of that record.
+    `crates/{name}/` holds a placeholder instead of a list.
+    """
+    skipped = {
+        top
+        for top in ("src", "tests")
+        if DATED_RECORDS.search(document)
+        or any(f"{parent}/{top}" in known for parent in directories([document]))
+    }
+    for named in {path for span in CODE_PATH.findall(prose) for path in alternatives(span)}:
+        if "{" not in named and named.partition("/")[0] not in skipped:
+            yield named
 
 
 def link_errors(read, files):
@@ -229,7 +345,7 @@ def link_errors(read, files):
                     yield f"{path}: obsolete path {named}"
 
         prose = FENCE.sub("", document)
-        for named in sorted(set(CODE_PATH.findall(prose))):
+        for named in sorted(named_paths(path, prose, known)):
             if named.rstrip("/") not in known and path != MIGRATION_RECORD:
                 yield f"{path}: obsolete path {named}"
         for link in LINK.findall(prose):
@@ -281,103 +397,113 @@ def path_pattern(pattern):
     return re.compile("".join(wildcards.get(part, re.escape(part)) for part in parts))
 
 
-def shell_lines(workflow):
-    """Join continued shell lines and drop comments and step titles."""
-    joined = re.sub(r"[\\`]\n\s*", " ", workflow)
-    return [line for line in joined.splitlines() if not re.match(r"\s*(?:#|(?:- )?name:)", line)]
-
-
-def test_commands(workflow):
-    """Split each `cargo test` invocation, with or without a toolchain.
-
-    A shell array such as `asan=(cargo test ...)` holds only part of a command.
-    """
-    for line in shell_lines(workflow):
-        match = re.search(r"(?<!=\()\bcargo(?:\s+\+\S+)?\s+test\s+(-.*)", line)
-        if match and "matrix." not in line:
-            command = re.split(r"\s*;|\s(?:\||\d?>|&&)", match[1])[0]
-            try:
-                yield shlex.split(command)
-            except ValueError:
-                yield command.split()
+def runs_embedding(steps):
+    """Tell whether a step runs process_embedding.py, not only names it in a filter."""
+    return any(
+        any(word.endswith(EMBEDDING) for word in command) and "python" in command[0]
+        for step in steps
+        for line in step.lines
+        for command in simple_commands(line)
+    )
 
 
 def embedding_commands(targets):
     """Repeat the package that process_embedding.py adds to its targets."""
-    return [list(target) if "-p" in target else ["-p", "rax", *target] for target in targets]
+    return [
+        selection(target if "-p" in target else ["-p", "rax", *target]) for target in targets
+    ]
 
 
-def library_filter(arguments):
-    """Return packages, exclusions and filters unless other targets are named."""
-    valued = {
-        "-p", "--package", "--features", "--test", "--target", "--exclude",
-        "--manifest-path", "--profile", "--message-format", "-Z",
-    }
-    packages, excluded, filters = [], [], []
-    remaining = iter(arguments)
-    for argument in remaining:
-        if argument == "--":
-            break
-        if argument in {"--test", "--doc", "--no-run"}:
-            return [], [], []
-        if argument in valued:
-            value = next(remaining, "")
-            if argument in {"-p", "--package"}:
-                packages.append(value)
-            elif argument == "--exclude":
-                excluded.append(value)
-            elif argument == "--manifest-path" and value == "capi/Cargo.toml":
-                packages.append("rax-capi")
-        elif not argument.startswith("-"):
-            filters.append(argument)
-
-    # The test harness takes further filters after the separator.
-    for argument in remaining:
-        if argument in {"--skip", "--test-threads", "--format", "--color", "--logfile", "-Z"}:
-            next(remaining, "")
-        elif not argument.startswith("-"):
-            filters.append(argument)
-    return packages, excluded, filters
+def selected_packages(chosen, members, defaults):
+    every = members if chosen.options & {"--all", "--workspace"} else defaults
+    return set(chosen.packages or every) - set(chosen.excluded)
 
 
-def filter_errors(commands, tests, defaults):
-    """Require literal library filters to select at least one declared test.
+def filter_errors(commands, libraries, integration, defaults):
+    """Require known test names to select a test declared by the chosen targets.
 
-    `commands` maps each workflow or script to its `cargo test` arguments.
+    `commands` maps each workflow or script to its test selections. The scan
+    covers no standalone package below `tools/` or `guests/`.
     """
-    for path, invocations in sorted(commands.items()):
-        for arguments in invocations:
-            packages, excluded, filters = library_filter(arguments)
-            selected = set(packages or defaults) - set(excluded)
-            names = [name for package in selected for name in tests.get(package, ())]
-            for name in filters:
-                # The step that defines a shell variable also counts its tests.
-                if "$" in name:
+    unlisted = {"--bin", "--bins", "--example", "--examples", "--bench", "--benches", "--doc"}
+    for path, selections in sorted(commands.items()):
+        for chosen in selections:
+            packages = selected_packages(chosen, libraries, defaults)
+            unknown = any("$" in name for name in (*chosen.targets, *packages))
+            standalone = any(name.startswith(("tools/", "guests/")) for name in packages)
+            if unknown or standalone or chosen.options & (unlisted | NOT_RUN):
+                continue
+
+            every = not chosen.targets and "--lib" not in chosen.options
+            tests = set()
+            if every or "--lib" in chosen.options:
+                tests.update(*(libraries.get(package, ()) for package in packages))
+            for (package, target), names in integration.items():
+                if package in packages and (every or target in chosen.targets):
+                    tests |= names
+
+            places = [", ".join(sorted(chosen.packages)) or "the default members"]
+            if chosen.targets:
+                places = [f"--test {target}" for target in chosen.targets]
+            exact = "--exact" in chosen.options
+            for name in chosen.names:
+                if "$" in name or name in tests:
                     continue
-                if not any(name in candidate for candidate in names):
-                    where = ", ".join(sorted(packages)) or "the default members"
-                    yield f"{path}: `{name}` selects no library test in {where}"
+                if exact or not any(name in candidate for candidate in tests):
+                    yield f"{path}: `{name}` selects no test in {', '.join(places)}"
 
 
-def named_targets(workflow):
-    """Collect `--test` names from commands, variables and matrix values."""
-    found = set()
-    for line in shell_lines(workflow):
-        if COMPILE_ONLY.search(line):
-            continue
-        found.update(NAMED_TARGET.findall(line))
-        for key in MATRIX_TARGET.findall(line):
-            for values in re.findall(rf"^ +{key}: *\[(.*)\]", workflow, re.MULTILINE):
-                found.update(value.strip(" '\"") for value in values.split(","))
-    return found
+def is_count(line):
+    """Tell whether a shell line fails unless its log shows at least one test."""
+    if EMPTY_RUN.fullmatch(line):
+        return True
+    commands = simple_commands(line)
+    if len(commands) != 1 or re.search(r"[|&;]\s*$", line) or commands[0][0] != "grep":
+        return False
+    options = [word for word in commands[0][1:] if word.startswith("-")]
+    pattern, *logs = [word for word in commands[0][1:] if word not in options] or [""]
+    accepted = all(re.fullmatch(r"-[EFqx]+", option) for option in options)
+    return bool(logs) and accepted and bool(re.fullmatch(rf"{PASSED}|{NAMED}", pattern))
 
 
-def enabled_features(features, arguments):
+def counts_tests(lines):
+    """Look for a count in Bash or PowerShell lines that follow a test command.
+
+    PowerShell steps test `Select-String` in a condition that exits, either
+    directly or through a property that holds its result.
+    """
+    if any(map(is_count, lines)):
+        return True
+    script = "\n".join(lines)
+    recorded = RECORDED_COUNT.finditer(script)
+    return bool(DIRECT_COUNT.search(script)) or any(
+        re.search(rf"!\$[\w.]*\.{found[1]}\b{FAILURE}", script[found.end():])
+        for found in recorded
+    )
+
+
+def count_errors(workflows):
+    """Require a count after each command that takes test names from a variable."""
+    for path, workflow in sorted(workflows.items()):
+        for step in steps(workflow):
+            commands = [
+                (index, chosen)
+                for index, line in enumerate(step.lines)
+                for chosen in line_tests(step, line)
+            ]
+            starts = [index for index, _ in commands] + [len(step.lines)]
+            for (index, chosen), end in zip(commands, starts[1:], strict=True):
+                if chosen.options & NOT_RUN or counts_tests(step.lines[index + 1:end]):
+                    continue
+                for name in chosen.indirect:
+                    yield f"{path}: count the tests that `{name}` selects"
+
+
+def enabled_features(features, chosen):
     """Resolve the features of the root package that a command turns on."""
-    pending = [] if "--no-default-features" in arguments else ["default"]
-    for option, value in zip(arguments, arguments[1:]):
-        if option == "--features":
-            pending.extend(value.split(","))
+    pending = [] if "--no-default-features" in chosen.options else ["default"]
+    for value in chosen.features:
+        pending.extend(re.split(r"[ ,]+", value))
 
     enabled = set()
     while pending:
@@ -388,24 +514,20 @@ def enabled_features(features, arguments):
     return enabled
 
 
-def run_targets(targets, features, workflows, commands, defaults):
-    """Name the root integration targets that CI runs.
+def run_targets(targets, features, commands, defaults):
+    """Name the root integration targets that some test commands run.
 
     `targets` maps each name to its required features. A command that selects no
     particular target or test runs every target whose features it enables.
     """
     found = set()
-    for workflow in workflows.values():
-        found |= named_targets(workflow)
-
-    for arguments in chain.from_iterable(commands.values()):
-        if "--no-run" in arguments:
+    for chosen in commands:
+        root = "rax" in selected_packages(chosen, defaults, defaults)
+        if not root or chosen.options & NOT_RUN:
             continue
-        found.update(NAMED_TARGET.findall(" ".join(arguments)))
-        packages, excluded, filters = library_filter(arguments)
-        root = "rax" in set(packages or defaults) - set(excluded)
-        if root and not filters and not OTHER_TARGETS.intersection(arguments):
-            enabled = enabled_features(features, arguments)
+        found.update(target for target in chosen.targets if "$" not in target)
+        if not (chosen.names or chosen.variables or chosen.options & OTHER_TARGETS):
+            enabled = enabled_features(features, chosen)
             found.update(name for name, required in targets.items() if enabled.issuperset(required))
     return found
 

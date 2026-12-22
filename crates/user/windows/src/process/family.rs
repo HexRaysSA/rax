@@ -2,9 +2,10 @@
 //! The runnable queue is the only long-lived owner of each live child.
 //! Parent handles retain a small exit record after the address space is gone.
 
-use super::{ExitStatus, Proc, RunStatus, Thread, WindowsConfig, sched, start};
+use super::{ExitStatus, Proc, Thread, WindowsConfig, start};
 use crate::nt::status::*;
 use crate::objects::{CURRENT_PROCESS, CURRENT_THREAD, ObjId, Object, Objects};
+use crate::scheduling::{self, RunStatus, parallel};
 use std::collections::{BTreeMap, VecDeque};
 use std::fs::File;
 use std::sync::atomic::{AtomicBool, AtomicU32, AtomicU64, Ordering};
@@ -259,7 +260,7 @@ impl Prepared {
         let live = Arc::new(Mutex::new(Member {
             proc,
             primary_object,
-            scheduler: sched::Scheduler::default(),
+            scheduler: scheduling::Scheduler::default(),
             exit: Arc::clone(&exit),
         }));
         let record = Record {
@@ -416,7 +417,7 @@ impl Children {
 struct Member {
     proc: Proc,
     primary_object: ObjId,
-    scheduler: sched::Scheduler,
+    scheduler: scheduling::Scheduler,
     exit: Arc<Mutex<ExitCodes>>,
 }
 
@@ -439,7 +440,7 @@ impl Member {
 
 #[derive(Default)]
 pub(super) struct Scheduler {
-    pub(super) root: sched::Scheduler,
+    pub(super) root: scheduling::Scheduler,
     running: VecDeque<Live>,
     turns_to_root: usize,
     blocked: usize,
@@ -452,18 +453,18 @@ impl Scheduler {
         loop {
             if self.running.is_empty()
                 && root.children.newborn.is_empty()
-                && super::parallel::should_run_parallel(root)
+                && parallel::should_run_parallel(root)
             {
-                match super::parallel::run_parallel(root, &mut self.root, None) {
-                    super::parallel::ParallelExit::Complete(status) => {
+                match parallel::run_parallel(root, &mut self.root, None) {
+                    parallel::ParallelExit::Complete(status) => {
                         self.terminal = Some(status.clone());
                         return status;
                     }
-                    super::parallel::ParallelExit::HasChildren => {
+                    parallel::ParallelExit::HasChildren => {
                         self.running.extend(root.children.newborn.drain(..));
                         self.turns_to_root = self.running.len();
                     }
-                    super::parallel::ParallelExit::Cancelled => {
+                    parallel::ParallelExit::Cancelled => {
                         unreachable!("no cancellation flag")
                     }
                 }

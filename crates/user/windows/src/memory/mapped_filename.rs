@@ -1,6 +1,6 @@
 //! File-name metadata follows one allocation and is retired with that owner.
 use super::*;
-use crate::fs::FileIdentity;
+use crate::filesystem::FileIdentity;
 use crate::mapped_filename::Filename;
 use crate::nt::status::*;
 use crate::object_namespace::{FileSection, ImageSection};

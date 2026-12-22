@@ -5,6 +5,9 @@ use crate::arch::{Rv, SysResult};
 use crate::fd::DescriptorGuard;
 use crate::io;
 use crate::syscall::{Ctx, bsd};
+use std::sync::atomic::AtomicBool;
+#[cfg(target_os = "macos")]
+use std::sync::atomic::Ordering;
 
 const COOKIE: u64 = 0x1122_3344_5566_7788;
 const OTHER: u64 = 0x8877_6655_4433_2211;

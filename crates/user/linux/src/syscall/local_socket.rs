@@ -6,8 +6,8 @@ use super::super::abi::Sysno;
 use super::super::abi::errno::Errno;
 use super::super::abi::errno_table::*;
 use super::super::abi::open::O_NONBLOCK;
-use super::super::fs::Vfs;
-use super::super::fs::fd::{
+use super::super::filesystem::Vfs;
+use super::super::filesystem::fd::{
     FileObject, GuestSocket, LocalName, OpenFile, Rights, SOCKET_BUFFER_SIZE,
     SOCKET_MAX_PACKET_SIZE, SocketKind, SocketSender, SocketWait, UNIX_FAMILY,
 };

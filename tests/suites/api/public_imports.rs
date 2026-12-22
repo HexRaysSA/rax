@@ -191,6 +191,22 @@ fn process_abis_preserve_public_types_and_guest_error_numbers() {
 }
 
 #[test]
+fn personality_modules_keep_their_public_paths() {
+    use rax::user::{darwin, debug, linux, windows};
+    use rax_user_linux::time;
+
+    same_type::<linux::fs::fd::FileObject, rax_user_linux::filesystem::fd::FileObject>();
+    same_type::<linux::sched::RunStatus, rax_user_linux::scheduling::RunStatus>();
+    same_type::<linux::timers::Itimers, time::interval_timers::Itimers>();
+    same_type::<linux::posix_timers::Base, time::posix_timers::Base>();
+    same_type::<darwin::vfs::Vfs, rax_user_darwin::filesystem::Vfs>();
+    same_type::<darwin::vm::VmLayout, rax_user_darwin::memory::VmLayout>();
+    same_type::<windows::fs::DriveMap, rax_user_windows::filesystem::DriveMap>();
+    same_type::<debug::UserGdbServer, rax_user_cpu::debug::UserGdbServer>();
+    same_type::<debug::gdb::UserGdbServer, rax_user_cpu::debug::UserGdbServer>();
+}
+
+#[test]
 fn executable_images_preserve_their_public_types() {
     use rax::user::image::{elf, macho, pe};
     use rax_user_core::image;
@@ -395,16 +411,40 @@ fn arm_decoders_and_profiles_keep_their_public_paths() {
     same_type::<arm::AArch64Cpu, rax_isa_arm::aarch64::AArch64Cpu>();
     same_type::<arm::aarch64::cpu::AArch64Cpu, arm::AArch64Cpu>();
     same_type::<arm::AArch64Config, rax_isa_arm::aarch64::AArch64Config>();
-    same_type::<arm::aarch64::Mmu, rax_isa_arm::aarch64::mmu::Mmu>();
-    same_type::<arm::aarch64::ExceptionClass, rax_isa_arm::aarch64::exceptions::ExceptionClass>();
     same_type::<arm::CortexMCpu, rax_isa_arm::cortex_m::CortexMCpu>();
-    same_type::<arm::vfp::VfpState, rax_isa_arm::aarch32::vfp::VfpState>();
-    same_type::<arm::vfp::NeonSize, rax_isa_arm::aarch32::vfp::NeonSize>();
-    same_type::<arm::vfp::VfpDataType, rax_isa_arm::aarch32::vfp::VfpDataType>();
     same_type::<arm::profile::Aarch32CoreProfile, Aarch32CoreProfile>();
     same_type::<arm::aarch32::profile::Aarch32CoreProfile, Aarch32CoreProfile>();
     same_type::<decoder::Decoder, rax_model_arm::decoder::Decoder>();
     same_type::<arm::ExecutionState, rax_model_arm::ExecutionState>();
+}
+
+#[test]
+fn arm_cpu_modules_keep_their_public_paths() {
+    use rax::isa::arm::{self, aarch32, aarch64, cortex_m};
+    use rax_isa_arm::aarch32::{execute, memory, system};
+    use rax_isa_arm::{aarch64 as a64, cortex_m as m_profile};
+
+    same_type::<aarch64::Mmu, a64::memory::mmu::Mmu>();
+    same_type::<aarch64::mmu::Mmu, a64::memory::mmu::Mmu>();
+    same_type::<aarch64::ExceptionClass, a64::system::exceptions::ExceptionClass>();
+    same_type::<aarch64::exceptions::ExceptionClass, a64::system::exceptions::ExceptionClass>();
+    same_type::<arm::vfp::VfpState, execute::vfp::VfpState>();
+    same_type::<arm::vfp::NeonSize, execute::vfp::NeonSize>();
+    same_type::<arm::vfp::VfpDataType, execute::vfp::VfpDataType>();
+    same_type::<aarch32::vfp::VfpState, execute::vfp::VfpState>();
+    same_type::<arm::ExecResult, execute::instructions::ExecResult>();
+    same_type::<arm::instructions::ExecResult, execute::instructions::ExecResult>();
+    same_type::<aarch32::jazelle::JazelleState, execute::jazelle::JazelleState>();
+    same_type::<aarch32::xscale::XscaleState, execute::xscale::XscaleState>();
+    same_type::<arm::mmu_v5::V5MmuConfig, memory::mmu_v5::V5MmuConfig>();
+    same_type::<arm::mmu_v6::V6MmuConfig, memory::mmu_v6::V6MmuConfig>();
+    same_type::<arm::tcm::TcmState, memory::tcm::TcmState>();
+    same_type::<arm::cp15::Cp15State, system::cp15::Cp15State>();
+    same_type::<aarch32::dcc::Dcc, system::dcc::Dcc>();
+    same_type::<cortex_m::exec::Snapshot, m_profile::execute::Snapshot>();
+    same_type::<cortex_m::nvic::Nvic, m_profile::exception::nvic::Nvic>();
+    same_type::<cortex_m::scb::Scb, m_profile::system::scb::Scb>();
+    same_type::<cortex_m::systick::SysTick, m_profile::system::systick::SysTick>();
 }
 
 #[test]

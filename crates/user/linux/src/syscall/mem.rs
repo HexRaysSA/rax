@@ -9,7 +9,7 @@ use std::sync::Arc;
 use super::super::abi::errno::Errno;
 use super::super::abi::errno_table::*;
 use super::super::abi::{LinuxAbi, MMAP_MIN_ADDR, PAGE_SIZE, READ_IMPLIES_EXEC, vma_flags};
-use super::super::fs::fd::{FileObject, FileType};
+use super::super::filesystem::fd::{FileObject, FileType};
 use super::super::loader::prot_to_perms;
 use super::{Ctx, SysResult};
 use rax_user_core::mm::{
@@ -131,7 +131,7 @@ pub(crate) fn vm_read(vma: &rax_user_core::mm::Vma) -> bool {
 
 /// `brk`.
 pub fn brk(c: &mut Ctx<'_>, addr: u64) -> SysResult {
-    let policy = super::super::process::BrkPolicy::from(&*c.p);
+    let policy = super::super::memory::BrkPolicy::from(&*c.p);
     c.p.mm().change_brk(&c.p.space, policy, addr)
 }
 
@@ -166,7 +166,7 @@ pub fn mmap(
         }
         Some(file)
     };
-    let arguments = super::super::process::mm::MmapArgs {
+    let arguments = super::super::memory::MmapArgs {
         address: addr,
         length: len,
         protection: prot,
@@ -254,7 +254,7 @@ pub fn mmap(
             }
             // io_uring_mmap: the ring or SQE region itself, shared
             // (VM_DONTEXPAND, VM_MIXEDMAP).
-            (FileObject::Anon(super::super::fs::anon::Anon::Uring(r)), _) => {
+            (FileObject::Anon(super::super::filesystem::anon::Anon::Uring(r)), _) => {
                 let fixed = flags & (MAP_FIXED | MAP_FIXED_NOREPLACE) != 0;
                 backing = super::uring::mmap_region(r, addr, fixed, off, len)?;
                 name = Some("anon_inode:[io_uring]".into());
@@ -323,12 +323,12 @@ pub fn mmap(
         (backing, name) = shmem(len)?;
     }
 
-    let policy = super::super::process::mm::MmapPolicy::from(&*c.p);
+    let policy = super::super::memory::MmapPolicy::from(&*c.p);
     c.p.mm().map_prepared(
         &c.p.space,
         policy,
         arguments,
-        super::super::process::mm::PreparedMmap {
+        super::super::memory::PreparedMmap {
             backing,
             name,
             flags: vm_flags,
@@ -337,7 +337,7 @@ pub fn mmap(
 }
 
 fn memfd_mapping_flags(
-    file: &super::super::fs::fd::OpenFile,
+    file: &super::super::filesystem::fd::OpenFile,
     shared: bool,
     prot: u32,
 ) -> Result<u32, Errno> {
@@ -362,7 +362,7 @@ fn memfd_mapping_flags(
 /// Anonymous shared memory of `len` bytes (`shmem_zero_setup`): a new
 /// object, named as `/proc/<pid>/maps` shows it.
 fn shmem(len: u64) -> Result<(Backing, Option<Arc<str>>), Errno> {
-    super::super::process::mm::mapping::shared_anonymous(len)
+    super::super::memory::mapping::shared_anonymous(len)
 }
 
 /// `munmap`.
@@ -372,7 +372,7 @@ pub fn munmap(c: &mut Ctx<'_>, addr: u64, len: u64) -> SysResult {
 
 /// `mprotect`: earlier VMAs keep their changes if a later VMA refuses.
 pub fn mprotect(c: &mut Ctx<'_>, addr: u64, len: u64, prot: u32) -> SysResult {
-    let policy = super::super::process::mm::ProtectPolicy::from(&*c.p);
+    let policy = super::super::memory::ProtectPolicy::from(&*c.p);
     c.p.mm().protect_range(&c.p.space, policy, addr, len, prot)
 }
 
@@ -385,7 +385,7 @@ pub fn mremap(
     flags: u32,
     new_addr: u64,
 ) -> SysResult {
-    let policy = super::super::process::mm::LockPolicy::from(&*c.p);
+    let policy = super::super::memory::LockPolicy::from(&*c.p);
     let mut mm =
         c.p.mm
             .lock()
@@ -394,7 +394,7 @@ pub fn mremap(
         &c.p.space,
         &mut c.p.aio,
         policy,
-        super::super::process::mm::RemapArgs {
+        super::super::memory::RemapArgs {
             old_address: old,
             old_length: old_len,
             new_length: new_len,

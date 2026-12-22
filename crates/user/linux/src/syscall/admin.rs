@@ -324,7 +324,7 @@ fn searchable(c: &Ctx<'_>, t: Target) -> Result<(), Errno> {
         }
         Target::Proc(..) => Err(Errno(ENOTDIR)),
         Target::Fd(f) => {
-            if f.ftype == super::super::fs::fd::FileType::Directory {
+            if f.ftype == super::super::filesystem::fd::FileType::Directory {
                 Ok(())
             } else {
                 Err(Errno(ENOTDIR))

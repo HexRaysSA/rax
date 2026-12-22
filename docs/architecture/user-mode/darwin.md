@@ -1428,7 +1428,7 @@ the personality resets it, as XNU does on an Intel Mac.
 
 Mach VM calls and `mmap` share one VMA map with the Mach attributes (maximum
 protection, inheritance, user tag) in each VMA's personality flags
-(`vm::VmFlags`). `shared_region_map_and_slide_2_np` maps the dyld shared
+(`memory::VmFlags`). `shared_region_map_and_slide_2_np` maps the dyld shared
 cache from the host's cache files; slid mappings (slide info v2 and v5) are
 rebased page by page on first touch, as XNU's shared-region pager does.
 
@@ -1567,7 +1567,7 @@ that unmaps it frees the addresses, where XNU keeps an inaccessible region.
 
 ## Files and volumes
 
-Paths resolve through the root overlay (`vfs`) and the host performs the
+Paths resolve through the root overlay (`filesystem`) and the host performs the
 calls; results in guest layouts come from the host's.
 
 | Area | Module | Counterpart |

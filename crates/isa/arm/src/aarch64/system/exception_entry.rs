@@ -1,0 +1,89 @@
+//! Architectural exception entry to a target exception level.
+
+use crate::aarch64::cpu::AArch64Cpu;
+use crate::aarch64::system::exceptions::{ExceptionType, SyndromeRegister, vector_offset};
+use rax_model_arm::common::cpu::ArmError;
+
+impl AArch64Cpu {
+    /// Take an exception.
+    pub(crate) fn take_exception(
+        &mut self,
+        target_el: u8,
+        exc_type: ExceptionType,
+        syndrome: SyndromeRegister,
+    ) -> Result<(), ArmError> {
+        if crate::aarch64::exception_return::uses_aarch32(
+            self.pauth_controls(),
+            self.sysregs.id_aa64pfr0_el1,
+            target_el,
+        ) == Some(true)
+        {
+            return self.take_aarch32_exception(target_el, exc_type, syndrome);
+        }
+        // Build SPSR from current state
+        let saved_spsr = self.pstate_bits();
+        let from_aarch64 = self.aarch32.is_none();
+        self.clear_exclusive_monitor();
+
+        // Save state to target EL. Asynchronous exceptions (IRQ/FIQ) do not
+        // report a syndrome; leave ESR untouched for them.
+        self.sysregs.bank_mut(target_el).spsr = saved_spsr;
+        self.sysregs.bank_mut(target_el).elr = self.pc;
+        if !matches!(exc_type, ExceptionType::Irq | ExceptionType::Fiq) {
+            self.sysregs.bank_mut(target_el).esr = syndrome.value;
+        }
+
+        // Calculate vector offset
+        let offset = vector_offset(
+            exc_type,
+            self.current_el,
+            target_el,
+            from_aarch64,
+            self.sp_sel,
+        );
+
+        // Get VBAR
+        let vbar = self.sysregs.bank(target_el).vbar;
+
+        // Switch to target EL
+        self.current_el = target_el;
+        self.aarch32 = None;
+        self.sp_sel = true; // Use SP_ELx
+        self.daif = 0xF; // Mask all interrupts
+        self.uao = false;
+
+        // Clear single-step
+        self.ss = false;
+
+        // Clear IL
+        self.il = false;
+
+        // Set BTYPE to 0
+        self.btype = 0;
+
+        // Branch to handler
+        self.pc = vbar.wrapping_add(offset);
+
+        #[cfg(all(
+            feature = "smir-jit",
+            any(target_arch = "aarch64", target_arch = "x86_64")
+        ))]
+        self.invalidate_jit_fast_tlb();
+
+        Ok(())
+    }
+
+    /// Take a synchronous exception with the given syndrome (and FAR, for
+    /// aborts).
+    pub(crate) fn enter_sync_exception(
+        &mut self,
+        syndrome: SyndromeRegister,
+        far: Option<u64>,
+    ) -> Result<(), ArmError> {
+        let target = self.pauth_controls().local_exception_target();
+        if let Some(addr) = far {
+            self.sysregs.bank_mut(target).far = addr;
+        }
+        self.take_exception(target, ExceptionType::Synchronous, syndrome)
+    }
+}

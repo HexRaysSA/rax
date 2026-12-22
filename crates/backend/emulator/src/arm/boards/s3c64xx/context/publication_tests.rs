@@ -2,7 +2,7 @@
 use super::*;
 use rax_checkpoint::CheckpointBindings;
 use rax_contracts::RetirementStop;
-use rax_isa_arm::aarch32::events::EventGroup;
+use rax_isa_arm::aarch32::cpu::events::EventGroup;
 use vm_memory::{Bytes, GuestAddress, GuestMemoryMmap};
 
 #[test]

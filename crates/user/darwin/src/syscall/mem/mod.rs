@@ -8,7 +8,7 @@ use super::Ctx;
 use crate::abi::Errno;
 use crate::arch::{Rv, SysResult};
 use crate::io::{O_ACCMODE, O_RDONLY, O_RDWR, O_WRONLY};
-use crate::vm::{self, VmFlags};
+use crate::memory::{self, VmFlags};
 use rax_user_core::mm::{Backing, HostFileSource, Mapping, MmError, SharedObject};
 
 mod embedded;
@@ -109,7 +109,7 @@ pub fn map_at(
             let from_hint = (hint != 0)
                 .then(|| {
                     let h = vmx.round(hint)?;
-                    let l = crate::vm::VmLayout {
+                    let l = memory::VmLayout {
                         hint: h.max(vmx.min),
                         ..vmx
                     };
@@ -157,12 +157,12 @@ fn mmap_shm(
     if flags & MAP_SHARED == 0 {
         return Err(Errno::EINVAL);
     }
-    let mut maxprot = vm::VM_PROT_READ | vm::VM_PROT_WRITE;
+    let mut maxprot = memory::VM_PROT_READ | memory::VM_PROT_WRITE;
     if !writable {
-        if prot & vm::VM_PROT_WRITE != 0 {
+        if prot & memory::VM_PROT_WRITE != 0 {
             return Err(Errno::EPERM);
         }
-        maxprot &= !vm::VM_PROT_WRITE;
+        maxprot &= !memory::VM_PROT_WRITE;
     }
     let page = ctx.proc.vm.page;
     let check_range = |length: u64| {
@@ -194,14 +194,14 @@ fn mmap_shm(
         }
     };
     let mapping = Mapping {
-        perms: vm::perms(prot),
+        perms: memory::perms(prot),
         backing: Backing::Shared {
             object,
             offset: file_pos,
         },
         shared: true,
         name: None,
-        flags: VmFlags::new(maxprot, vm::VM_INHERIT_SHARE, 0).bits(),
+        flags: VmFlags::new(maxprot, memory::VM_INHERIT_SHARE, 0).bits(),
     };
     let a = map_at(ctx, fixed, addr, size, mapping)?;
     Ok(Rv::one(a + pageoff))
@@ -219,7 +219,7 @@ pub fn mmap(
 ) -> SysResult {
     let page = ctx.proc.vm.page;
     let mask = page - 1;
-    let mut prot = prot & vm::VM_PROT_ALL;
+    let mut prot = prot & memory::VM_PROT_ALL;
     // mmap_sanitize: the file range must not overflow.
     let expanded = len
         .checked_add(pos & mask)
@@ -241,8 +241,8 @@ pub fn mmap(
     } else {
         None
     };
-    if prot & (vm::VM_PROT_EXECUTE | vm::VM_PROT_WRITE) != 0 {
-        prot |= vm::VM_PROT_READ;
+    if prot & (memory::VM_PROT_EXECUTE | memory::VM_PROT_WRITE) != 0 {
+        prot |= memory::VM_PROT_READ;
     }
     if flags & !KNOWN_FLAGS != 0 {
         return Err(Errno::EINVAL);
@@ -265,9 +265,9 @@ pub fn mmap(
     }
     if flags & MAP_RESILIENT_CODESIGN != 0 {
         let reject = if flags & MAP_PRIVATE != 0 {
-            vm::VM_PROT_EXECUTE
+            memory::VM_PROT_EXECUTE
         } else {
-            vm::VM_PROT_WRITE | vm::VM_PROT_EXECUTE
+            memory::VM_PROT_WRITE | memory::VM_PROT_EXECUTE
         };
         if prot & reject != 0 {
             return Err(Errno::EPERM);
@@ -278,13 +278,15 @@ pub fn mmap(
     } else {
         flags
     };
-    if flags & MAP_TPRO != 0 && (prot & vm::VM_PROT_EXECUTE != 0 || prot & vm::VM_PROT_WRITE == 0) {
+    if flags & MAP_TPRO != 0
+        && (prot & memory::VM_PROT_EXECUTE != 0 || prot & memory::VM_PROT_WRITE == 0)
+    {
         return Err(Errno::EPERM);
     }
     let inherit = if flags & MAP_SHARED != 0 {
-        vm::VM_INHERIT_SHARE
+        memory::VM_INHERIT_SHARE
     } else {
-        vm::VM_INHERIT_COPY
+        memory::VM_INHERIT_COPY
     };
 
     if flags & MAP_ANON != 0 {
@@ -307,19 +309,19 @@ pub fn mmap(
         let mapping = if flags & MAP_SHARED != 0 {
             let obj = SharedObject::anonymous(size).map_err(Errno::from)?;
             Mapping {
-                perms: vm::perms(prot),
+                perms: memory::perms(prot),
                 backing: Backing::Shared {
                     object: Arc::new(obj),
                     offset: 0,
                 },
                 shared: true,
                 name: None,
-                flags: VmFlags::new(vm::VM_PROT_ALL, inherit, tag).bits(),
+                flags: VmFlags::new(memory::VM_PROT_ALL, inherit, tag).bits(),
             }
         } else {
             Mapping {
-                flags: VmFlags::new(vm::VM_PROT_ALL, inherit, tag).bits(),
-                ..Mapping::anonymous(vm::perms(prot))
+                flags: VmFlags::new(memory::VM_PROT_ALL, inherit, tag).bits(),
+                ..Mapping::anonymous(memory::perms(prot))
             }
         };
         let a = match map_at(ctx, fixed, addr, size, mapping.clone()) {
@@ -389,26 +391,26 @@ pub fn mmap(
         let acc = *file.flags.lock().unwrap() & O_ACCMODE;
         let readable = acc != O_WRONLY;
         let writable = acc == O_WRONLY || acc == O_RDWR;
-        let mut maxprot = vm::VM_PROT_EXECUTE;
+        let mut maxprot = memory::VM_PROT_EXECUTE;
         if readable {
-            maxprot |= vm::VM_PROT_READ;
-        } else if prot & vm::VM_PROT_READ != 0 {
+            maxprot |= memory::VM_PROT_READ;
+        } else if prot & memory::VM_PROT_READ != 0 {
             return Err(Errno::EACCES);
         }
         if flags & MAP_SHARED != 0 {
             if writable {
-                maxprot |= vm::VM_PROT_WRITE;
-            } else if prot & vm::VM_PROT_WRITE != 0 {
+                maxprot |= memory::VM_PROT_WRITE;
+            } else if prot & memory::VM_PROT_WRITE != 0 {
                 return Err(Errno::EACCES);
             }
         } else {
-            maxprot |= vm::VM_PROT_WRITE;
+            maxprot |= memory::VM_PROT_WRITE;
         }
         if size == 0 {
             return Ok(Rv::one(0));
         }
-        if maxprot & (vm::VM_PROT_EXECUTE | vm::VM_PROT_WRITE) != 0 {
-            maxprot |= vm::VM_PROT_READ;
+        if maxprot & (memory::VM_PROT_EXECUTE | memory::VM_PROT_WRITE) != 0 {
+            maxprot |= memory::VM_PROT_READ;
         }
         if flags & MAP_RESILIENT_CODESIGN != 0 {
             maxprot &= prot;
@@ -441,7 +443,7 @@ pub fn mmap(
             }
         };
         let mapping = Mapping {
-            perms: vm::perms(prot),
+            perms: memory::perms(prot),
             backing,
             shared: flags & MAP_SHARED != 0,
             name,
@@ -517,7 +519,7 @@ pub fn protect(ctx: &mut Ctx<'_>, addr: u64, len: u64, prot: u32) -> Result<(), 
     }
     ctx.proc
         .space
-        .protect(addr, len, vm::perms(prot))
+        .protect(addr, len, memory::perms(prot))
         .map_err(mm_errno)
 }
 
@@ -525,7 +527,7 @@ pub fn protect(ctx: &mut Ctx<'_>, addr: u64, len: u64, prot: u32) -> Result<(), 
 pub fn mprotect(ctx: &mut Ctx<'_>, addr: u64, len: u64, prot: u32) -> SysResult {
     // VM_PROT_* beyond read/write/execute: VM_PROT_COPY and the trusted and
     // strip bits are not accepted from mprotect.
-    if prot & !vm::VM_PROT_ALL != 0 {
+    if prot & !memory::VM_PROT_ALL != 0 {
         return Err(Errno::EINVAL);
     }
     let (addr, len) = range(ctx, addr, len)?;
@@ -533,8 +535,8 @@ pub fn mprotect(ctx: &mut Ctx<'_>, addr: u64, len: u64, prot: u32) -> SysResult 
         return Ok(Rv::one(0));
     }
     let mut prot = prot;
-    if prot & (vm::VM_PROT_EXECUTE | vm::VM_PROT_WRITE) != 0 {
-        prot |= vm::VM_PROT_READ;
+    if prot & (memory::VM_PROT_EXECUTE | memory::VM_PROT_WRITE) != 0 {
+        prot |= memory::VM_PROT_READ;
     }
     protect(ctx, addr, len, prot)?;
     Ok(Rv::one(0))

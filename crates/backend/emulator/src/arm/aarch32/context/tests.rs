@@ -1,6 +1,7 @@
 use super::*;
 use rax_contracts::{RetirementStop, VCpu, VcpuExit};
 use rax_isa_arm::aarch32::cpu::Psr;
+use rax_isa_arm::aarch32::execute::fp_controls::FpAccessContext;
 use rax_state::snapshot::CpuState;
 use std::sync::Arc;
 use vm_memory::{Bytes, GuestAddress, GuestMemoryMmap};
@@ -31,7 +32,7 @@ fn state(cpu: &Aarch32Vcpu) -> Vec<u8> {
 #[test]
 fn backend_context_trait_retains_controls_and_rejects_a_conflicting_projection() {
     let (mut source, memory) = fixture(&[]);
-    source.cpu.cp15.cpacr = rax_isa_arm::aarch32::cp15::Cpacr::from_bits(0x0050_0000);
+    source.cpu.cp15.cpacr = rax_isa_arm::aarch32::system::cp15::Cpacr::from_bits(0x0050_0000);
     source.cpu.vfp.fpexc = 0;
     source.cpu.regs_irq = [0xaabb_ccdd, 0x1122_3344];
     source.excl.address = Some(DATA);
@@ -140,7 +141,8 @@ fn detached_aarch32_checkpoint_replacement_keeps_configured_admission() {
             source.cpu.vfp.dregs[0] = 1.0f64.to_bits();
             source.cpu.vfp.dregs[16] = 3.0f64.to_bits();
             if isa == V7AVirt {
-                source.cpu.cp15.cpacr = rax_isa_arm::aarch32::cp15::Cpacr::from_bits(D32_DISABLE);
+                source.cpu.cp15.cpacr =
+                    rax_isa_arm::aarch32::system::cp15::Cpacr::from_bits(D32_DISABLE);
             } else {
                 source.cpu.cpsr.il = true;
             }
@@ -422,7 +424,7 @@ fn all_represented_cpu_fields_and_banked_modes_roundtrip() {
         *psr = Psr::from_u32(0xf80f_01d0 ^ ((index as u32) << 28));
     }
     live.cpu.vfp.dregs = std::array::from_fn(|i| 0x1234_5678_abcd_0000 + i as u64);
-    live.cpu.vfp.fpscr = rax_isa_arm::aarch32::vfp::Fpscr::from_bits(0xf7c8_009f);
+    live.cpu.vfp.fpscr = rax_isa_arm::aarch32::execute::vfp::Fpscr::from_bits(0xf7c8_009f);
     live.cpu.vfp.fpexc = 0x700;
     live.cpu.vfp.fpsid = 0x1234_5678;
     live.cpu.vfp.mvfr0 = 0x1357_9bdf;
@@ -557,7 +559,7 @@ fn restored_mmu_controls_replace_the_targets_cached_flat_view() {
     live.cpu.cp15.ttbcr = 0;
     live.cpu.cp15.dacr = 3;
     live.cpu.cp15.sctlr =
-        rax_isa_arm::aarch32::cp15::Sctlr::from_bits(live.cpu.cp15.sctlr.bits() | 1);
+        rax_isa_arm::aarch32::system::cp15::Sctlr::from_bits(live.cpu.cp15.sctlr.bits() | 1);
     live.cpu.regs[15] = virtual_code;
     let saved = state(&live);
     let mut resumed = Aarch32Vcpu::new(0, memory);
@@ -585,7 +587,7 @@ fn projected_enclosing_pe_context_is_rejected_before_mutation() {
     let (mut live, _) = fixture(&[]);
     let saved = state(&live);
     let mut context: Context = rax_core::codec::deserialize_strict(&saved[8..]).unwrap();
-    context.cpu.fp_access_context = Some(rax_isa_arm::aarch32::fp_controls::FpAccessContext {
+    context.cpu.fp_access_context = Some(FpAccessContext {
         current_el: 0,
         secure: false,
         have_el2: true,
@@ -700,9 +702,9 @@ fn disabled_fhm_profile_survives_private_context_restore() {
     let insn = rax_model_arm::decoder::Aarch32Decoder::decode(0xfc220813).unwrap();
     let mut memory = rax_isa_arm::aarch32::cpu::FlatMemory::new(4096, 0);
     assert!(matches!(
-        rax_isa_arm::aarch32::instructions::Executor::new(&mut target.cpu, &mut memory)
+        rax_isa_arm::aarch32::execute::instructions::Executor::new(&mut target.cpu, &mut memory)
             .execute(&insn),
-        rax_isa_arm::aarch32::instructions::ExecResult::Undefined
+        rax_isa_arm::aarch32::execute::instructions::ExecResult::Undefined
     ));
     assert_eq!(target.cpu.vfp.dregs, before);
 }

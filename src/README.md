@@ -40,7 +40,8 @@ with SMIR. [Cortex-M](../crates/isa/arm/src/cortex_m/) and
 [AArch32 and Thumb execution](../crates/isa/arm/src/aarch32/) live in
 `rax-isa-arm` alongside [shared SIMD operations](../crates/isa/arm/src/simd/).
 The [AArch64 CPU](../crates/isa/arm/src/aarch64/cpu/) shares that crate with
-its MMU and exception helpers. The [AArch64](../crates/backend/emulator/src/arm/aarch64/),
+its [instruction handlers](../crates/isa/arm/src/aarch64/execute/), MMU and
+exception helpers. The [AArch64](../crates/backend/emulator/src/arm/aarch64/),
 [AArch32](../crates/backend/emulator/src/arm/aarch32/) and
 [Cortex-M](../crates/backend/emulator/src/arm/cortex_m/) adapters own their vCPU checkpoints.
 [Board runtimes](../crates/backend/emulator/src/arm/boards/) build on the AArch32 adapter.
@@ -77,12 +78,12 @@ implementation path:
 | `smir/` | Compatibility imports and cross-component tests for the [execution context](../crates/smir/interpreter/src/context/), [interpretation](../crates/smir/interpreter/src/interpret/), [x86-64 host lowering and admission](../crates/smir/x86_64/src/), [Arm guest admission](../crates/smir/src/runtime/admission/), [x86-64 admission on AArch64](../crates/smir/src/runtime/admission/x86_64_to_aarch64/mod.rs) and JIT runtime. [rax-smir](../crates/smir/src/) owns the IR, memory, lifters for all five guest families, optimizer, guest ABI layouts, [native code caches](../crates/smir/src/runtime/cache.rs), [x86-64 entry routines](../crates/smir/src/runtime/x86_64/), common lowering code, the x86-64 emitter, [AArch64 host lowering](../crates/smir/src/lower/aarch64/), [Arm guest lowering for x86-64](../crates/smir/src/lower/cross/arm/), native Hexagon packets and executable memory. |
 | [rax-oracle](../crates/oracle/src/) | Stateless instruction decoding and SMIR analysis, exposed as `rax::oracle` |
 | [rax-user-core](../crates/user/core/src/) | ELF, Mach-O and PE parsing, guest address spaces, frame arenas, mapping sources and supplied filesystems, descriptor readiness, scheduling, worker tracking, clock, entropy, console and trace services |
-| `crates/user/cpu/src/` | AArch32, AArch64, RV64 and x86 user-mode CPU adapters, storage interfaces and GDB register codecs |
+| `crates/user/cpu/src/` | AArch32, AArch64, RV64 and x86 user-mode CPU adapters, storage interfaces, GDB server and register codecs |
 | `crates/user/darwin/src/` | Darwin process loading, BSD and Mach calls, scheduling and GDB |
 | `crates/user/linux/src/` | Linux process loading, syscalls, memory ownership, scheduling and GDB |
 | `crates/user/{darwin,linux,windows}/src/abi/` | Darwin and Linux syscall tables, error numbers and type layouts, Windows architecture identifiers and process layouts |
 | `crates/user/windows/src/` | Windows process loading, DLL services, registry, scheduling and exception handling |
-| `user/` | User-mode GDB server and CPU integration tests |
+| `user/` | Compatibility exports and CPU integration tests |
 | [`crates/vm/src/debug/`](../crates/vm/src/debug/) | Interactive debugger protocols, exposed as `rax::debug` |
 | `observability/` | Re-exports [memory tracing, execution tracing and profiling](../crates/observability/src/) |
 | `host/` | Compatibility imports for [board control](../crates/vm/src/host/), [console and terminal](../crates/host/src/) exports and the host clock (`host::time`) |

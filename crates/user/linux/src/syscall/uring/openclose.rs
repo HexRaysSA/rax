@@ -17,7 +17,7 @@ use super::super::super::abi::errno_table::*;
 use super::super::super::abi::open::{
     O_CLOEXEC, O_CREAT, O_NONBLOCK, O_PATH, O_TMPFILE_BIT, O_TRUNC,
 };
-use super::super::super::fs::fd::OpenFile;
+use super::super::super::filesystem::fd::OpenFile;
 use super::super::super::uring::abi::op;
 use super::super::super::uring::rsrc::FILE_INDEX_ALLOC;
 use super::super::super::uring::{Req, Ring, State, req_flags as rf};

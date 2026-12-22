@@ -38,7 +38,7 @@ fn entries() -> EntryPoints {
     }
 }
 
-pub(in crate::process) fn runtime(entries: Option<EntryPoints>) -> NativeRuntime {
+pub(crate) fn runtime(entries: Option<EntryPoints>) -> NativeRuntime {
     // Empty, valid version6 namespace; no host DLL/kernel acquisition.
     let schema: Vec<u8> = [6u32, 28, 0, 0, 28, 28, 0]
         .into_iter()
@@ -384,7 +384,7 @@ fn native_start_only_skip_loader_init_bypasses_the_initial_process_gate_all_abis
             p.native = Some(runtime(Some(entries())));
             p.threads.insert(tid, main);
             assert_eq!(
-                super::super::sched::test_startup_selection(p, tid),
+                crate::scheduling::test_startup_selection(p, tid),
                 Some(if flags & 0x20 != 0 { peer } else { tid }),
                 "{arch}/{flags:#x}"
             );
@@ -404,16 +404,13 @@ fn native_start_resume_releases_initial_process_gate_without_attaching_peers_all
         main.cpu.set_pc(entries().loader);
         p.native = Some(runtime(Some(entries())));
         p.threads.insert(tid, main);
-        assert_eq!(
-            super::super::sched::test_startup_selection(p, tid),
-            Some(tid)
-        );
+        assert_eq!(crate::scheduling::test_startup_selection(p, tid), Some(tid));
         let mut main = p.threads.remove(&tid).unwrap();
         main.cpu.set_pc(entries().thread);
         observe_resume(p, &mut main);
         p.threads.insert(tid, main);
         assert_eq!(
-            super::super::sched::test_startup_selection(p, tid),
+            crate::scheduling::test_startup_selection(p, tid),
             Some(peer)
         );
         assert!(!p.threads[&peer].attached);

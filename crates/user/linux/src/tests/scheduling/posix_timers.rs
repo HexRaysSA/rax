@@ -10,9 +10,9 @@
 use super::harness::{Harness, each_abi};
 use crate::abi::errno_table::*;
 use crate::abi::{LinuxAbi, Sysno};
-use crate::posix_timers::*;
 use crate::signal::pending::SigPending;
 use crate::signal::*;
+use crate::time::posix_timers::*;
 
 const MS: i64 = 1_000_000;
 

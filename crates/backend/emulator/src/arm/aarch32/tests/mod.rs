@@ -6,6 +6,11 @@ use vm_memory::{Bytes, GuestAddress, GuestMemoryMmap};
 
 use super::*;
 
+mod arm926_system;
+mod fp_access;
+mod jazelle;
+mod xscale;
+
 const CODE: u64 = 0x1000;
 const DATA: u64 = 0x2000;
 
@@ -207,7 +212,8 @@ fn unallocated_fp_instructions_enter_the_guest_undefined_handler() {
             };
             vcpu.cpu.configure_fp_profile(Aarch32Isa::V7A);
             if disable_d32 {
-                vcpu.cpu.cp15.cpacr = rax_isa_arm::aarch32::cp15::Cpacr::from_bits(0xc0f0_0000);
+                vcpu.cpu.cp15.cpacr =
+                    rax_isa_arm::aarch32::system::cp15::Cpacr::from_bits(0xc0f0_0000);
             }
             set_r(&mut vcpu, 0, DATA as u32);
             set_r(&mut vcpu, 2, 0x1234_5678);
@@ -386,8 +392,6 @@ fn thumb_wait_hints_halt() {
         assert_eq!(matches!(exit, Some(VcpuExit::Hlt)), waits, "{hint:x?}");
     }
 }
-
-mod fp_access;
 
 #[test]
 fn configured_v8_illegal_execution_preempts_an_unmapped_fetch() {

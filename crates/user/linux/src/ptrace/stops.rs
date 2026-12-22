@@ -28,7 +28,7 @@ use super::super::abi::errno_table::ENOSYS;
 use super::super::arch::GuestCpu;
 use super::super::children::{exited_status, signaled_status};
 use super::super::process::{ExitStatus, LinuxProcess, Peers, Thread, Threads};
-use super::super::sched::After;
+use super::super::scheduling::After;
 use super::super::signal::deliver::{Dest, SyscallEntry, send_signal};
 use super::super::signal::frame::FaultUpdate;
 use super::super::signal::{SIGKILL, SIGTRAP, SigInfo, code};

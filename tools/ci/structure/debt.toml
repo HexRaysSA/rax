@@ -1,8 +1,15 @@
-# Structural debt accepted when the workspace migration introduced these checks.
+# Structural debt accepted when each check was introduced.
 #
 # `check.py` measures committed sources and requires each entry to match exactly:
 # growth fails, and an entry must be lowered or removed once its source shrinks.
 # New files cannot be added to make a check pass; split or rename them instead.
+#
+# Scope: Rust sources below src/, crates/, capi/, examples/, guests/, tests/ and
+# tools/, and the files they include, whatever their suffix. Excluded are the
+# corpora in tests/generated/, whose manifest.toml has to list each file, and the
+# imported sources in docs/ and vendor/. Sizes and names are
+# checked everywhere, #[path] only in src/, crates/ and capi/src/ because suites
+# and tool guests use it to share fixtures.
 
 # Handwritten sources at or above 2,000 lines or 150,000 bytes: [path, lines, bytes]
 
@@ -15,8 +22,8 @@ files = [["capi/src/tests/process/native_runtime/mod.rs", 3702, 133754]]
 owner = "rax-isa-arm"
 reason = "Moved unchanged with the AArch64 CPU. Split by operation class when next modified."
 files = [
-    ["crates/isa/arm/src/aarch64/cpu/simd/fp.rs", 2188, 97630],
-    ["crates/isa/arm/src/aarch64/cpu/sve/core.rs", 3007, 141099],
+    ["crates/isa/arm/src/aarch64/execute/simd/fp.rs", 2188, 97728],
+    ["crates/isa/arm/src/aarch64/execute/sve/core.rs", 3007, 141175],
 ]
 
 [[oversized]]
@@ -83,6 +90,65 @@ files = [
     ["src/smir/optimize/tests/scalar_merge.rs", 6755, 215104],
 ]
 
+[[oversized]]
+owner = "rax-isa-arm"
+reason = "One harness and its case tables per suite. Split by instruction class when next modified."
+files = [
+    ["tests/suites/differential/arm/aarch64.rs", 74996, 2448396],
+    ["tests/suites/isa/arm/aarch32/vfp.rs", 7108, 218338],
+]
+
+[[oversized]]
+owner = "rax-isa-riscv"
+reason = "One harness and its case tables per suite. Split by extension when next modified."
+files = [
+    ["tests/suites/differential/riscv/scalar.rs", 3003, 100642],
+    ["tests/suites/differential/riscv/vector.rs", 2225, 83085],
+]
+
+[[oversized]]
+owner = "rax-isa-x86_64"
+reason = "One harness and its case tables per suite. Split by instruction family when next modified."
+files = [
+    ["tests/suites/coverage/x86_64/avx512_inventory.rs", 3147, 121003],
+    ["tests/suites/differential/x86_64/fuzz.rs", 6314, 213947],
+    ["tests/suites/differential/x86_64/kvm.rs", 60782, 2486690],
+    ["tests/suites/differential/x86_64/kvm_avx512.rs", 47401, 1617029],
+    ["tests/suites/differential/x86_64/qemu_evex.rs", 9748, 292601],
+    ["tests/suites/isa/x86_64/system/mmu.rs", 2022, 64717],
+]
+
+[[oversized]]
+owner = "rax-smir"
+reason = "Lifting and native execution cases share one harness. Split by operation class when next modified."
+files = [
+    ["tests/suites/smir/jit/riscv_x86_64.rs", 2751, 99758],
+    ["tests/suites/smir/jit/x86_64.rs", 15065, 533281],
+    ["tests/suites/smir/lift/hexagon.rs", 7084, 235000],
+    ["tests/suites/smir/lower/aarch64_native.rs", 20207, 696859],
+]
+
+[[oversized]]
+owner = "rax-user-darwin"
+reason = "One short test per C fixture. Split by syscall family when next modified."
+files = [["tests/suites/user/darwin/fixtures.rs", 2088, 49859]]
+
+[[oversized]]
+owner = "rax-backend"
+reason = "Native Intel HVF guests share one VM setup. Split by instruction family when next modified."
+files = [
+    ["tools/backend/hvf/intel_mmio_native_guest.rs", 2211, 87381],
+    ["tools/backend/hvf/intel_mmio_xmm.rs", 2120, 78264],
+]
+
+[[oversized]]
+owner = "asl-parser"
+reason = "Test generation of the standalone ASL parser. Split by instruction class when next modified."
+files = [
+    ["tools/generators/arm/asl-parser/asl-parser-rs/src/testgen/generator/execution.rs", 5016, 188397],
+    ["tools/generators/arm/asl-parser/asl-parser-rs/src/testgen/oracle/eval.rs", 2519, 85520],
+]
+
 # Sources that place modules with #[path]: [path, count]
 
 [[path_overrides]]
@@ -98,17 +164,46 @@ owner = "rax-smir"
 reason = "Hexagon transfer tests reuse the lowering test helpers."
 files = [["crates/smir/src/lower/cross/hexagon/tests/transfers.rs", 3]]
 
-[[path_overrides]]
-owner = "rax"
-reason = "Root integration tests reuse fixtures from another test module."
-files = [["src/isa/arm/aarch32/xscale/tests.rs", 1]]
-
-# Sources named `misc`, `extra` or numbered as parts
+# Sources named `misc` or `extra`, numbered as parts or chunks, or told apart from
+# their siblings only by a number
 
 [[fragments]]
 owner = "rax-isa-x86_64"
 reason = "EVEX dispatch for opcodes without a shared instruction family."
 files = ["crates/isa/x86_64/src/decode/dispatch/evex/misc.rs"]
+
+[[fragments]]
+owner = "rax-isa-x86_64"
+reason = "Directory name predates the migration. Move the suites by behavior when next modified."
+files = [
+    "tests/suites/isa/x86_64/miscellaneous/cldemote.rs",
+    "tests/suites/isa/x86_64/miscellaneous/clflush.rs",
+    "tests/suites/isa/x86_64/miscellaneous/clflush_extended.rs",
+    "tests/suites/isa/x86_64/miscellaneous/clwb.rs",
+    "tests/suites/isa/x86_64/miscellaneous/cpuid_extended.rs",
+    "tests/suites/isa/x86_64/miscellaneous/crc32.rs",
+    "tests/suites/isa/x86_64/miscellaneous/endbr32_endbr64.rs",
+    "tests/suites/isa/x86_64/miscellaneous/hlt.rs",
+    "tests/suites/isa/x86_64/miscellaneous/lahf_sahf_extended.rs",
+    "tests/suites/isa/x86_64/miscellaneous/legacy_instructions.rs",
+    "tests/suites/isa/x86_64/miscellaneous/lock.rs",
+    "tests/suites/isa/x86_64/miscellaneous/monitor_mwait.rs",
+    "tests/suites/isa/x86_64/miscellaneous/movbe_extended.rs",
+    "tests/suites/isa/x86_64/miscellaneous/movdir64b_extended.rs",
+    "tests/suites/isa/x86_64/miscellaneous/movdiri_extended.rs",
+    "tests/suites/isa/x86_64/miscellaneous/nop.rs",
+    "tests/suites/isa/x86_64/miscellaneous/nop_variants.rs",
+    "tests/suites/isa/x86_64/miscellaneous/pause.rs",
+    "tests/suites/isa/x86_64/miscellaneous/prefetchw_prefetchwt1.rs",
+    "tests/suites/isa/x86_64/miscellaneous/rdrand_extended.rs",
+    "tests/suites/isa/x86_64/miscellaneous/rdseed_extended.rs",
+    "tests/suites/isa/x86_64/miscellaneous/tpause_umonitor_umwait.rs",
+    "tests/suites/isa/x86_64/miscellaneous/ud.rs",
+    "tests/suites/isa/x86_64/miscellaneous/wait_fwait.rs",
+    "tests/suites/isa/x86_64/miscellaneous/xgetbv_xsetbv.rs",
+    "tests/suites/isa/x86_64/miscellaneous/xlat.rs",
+    "tests/suites/isa/x86_64/miscellaneous/xsave_xrstor.rs",
+]
 
 [[fragments]]
 owner = "rax-smir"
@@ -130,66 +225,115 @@ owner = "rax"
 reason = "Name predates the migration. Rename by behavior when next modified."
 files = ["src/smir/lower/aarch64/tests/misc.rs"]
 
-# Rust sources no Cargo target compiles: files below `prefix`
+[[fragments]]
+owner = "rax-isa-arm"
+reason = "Named after the Advanced SIMD `two registers, misc` class and the MVFR1 and MVFR2 feature registers."
+files = [
+    "tests/suites/backend/a32_fp_controls/misc_registers.rs",
+    "tests/suites/isa/arm/aarch32/fp_misc_admission.rs",
+]
+
+[[fragments]]
+owner = "rax-model-arm"
+reason = "Dormant handwritten A32 module graph, listed under `unreachable` below."
+files = [
+    "tests/suites/isa/arm/a32/scalar/arithmetic/add_subtract/immediate_extra/mod.rs",
+    "tests/suites/isa/arm/a32/scalar/arithmetic/add_subtract/register_extra/mod.rs",
+    "tests/suites/isa/arm/a32/scalar/arithmetic/add_subtract/register_shifted_extra/mod.rs",
+    "tests/suites/isa/arm/a32/scalar/arithmetic/multiply/long_signed_extra/mod.rs",
+    "tests/suites/isa/arm/a32/scalar/arithmetic/parallel/signed_basic_extra/mod.rs",
+    "tests/suites/isa/arm/a32/scalar/arithmetic/parallel/signed_halving_extra/mod.rs",
+    "tests/suites/isa/arm/a32/scalar/arithmetic/parallel/unsigned_halving_extra/mod.rs",
+    "tests/suites/isa/arm/a32/scalar/arithmetic/parallel/unsigned_saturating_extra/mod.rs",
+    "tests/suites/isa/arm/a32/scalar/arithmetic/saturating/parallel_extra/mod.rs",
+    "tests/suites/isa/arm/a32/scalar/logical/immediate_extra/mod.rs",
+    "tests/suites/isa/arm/a32/scalar/logical/register_extra/mod.rs",
+    "tests/suites/isa/arm/a32/scalar/logical/register_shifted_extra/mod.rs",
+    "tests/suites/isa/arm/a32/scalar/memory/load/unprivileged_extra/mod.rs",
+    "tests/suites/isa/arm/a32/system/misc/clear_exclusive/mod.rs",
+    "tests/suites/isa/arm/a32/system/misc/coprocessor_mem/mod.rs",
+    "tests/suites/isa/arm/a32/system/misc/crc/mod.rs",
+    "tests/suites/isa/arm/a32/system/misc/esb/mod.rs",
+    "tests/suites/isa/arm/a32/system/misc/mod.rs",
+    "tests/suites/isa/arm/a32/system/misc/return_from_exception/mod.rs",
+    "tests/suites/isa/arm/a32/system/misc/save_return_state/mod.rs",
+    "tests/suites/isa/arm/a32/system/misc/table_branch/mod.rs",
+    "tests/suites/isa/arm/a32/system/misc/undefined/mod.rs",
+    "tests/suites/isa/arm/a32/vector/arithmetic/integer/saturating_extra/mod.rs",
+    "tests/suites/isa/arm/a32/vector/comparison/immediate_zero_extra/mod.rs",
+    "tests/suites/isa/arm/a32/vector/crypto/sha1_extra/mod.rs",
+    "tests/suites/isa/arm/a32/vector/logical/register_extra/mod.rs",
+]
+
+# Rust sources no Cargo target compiles: files below `prefix`. The digest covers
+# their sorted paths. `check.py` prints both values when the paths change.
 
 [[unreachable]]
 prefix = "crates/isa/arm/model/src/decoder/aarch32/vfp_memory.rs"
 files = 1
+digest = "eb221e1300a2f365"
 owner = "rax-model-arm"
 reason = "Holds a stricter VFP pair-transfer check that no module declares. The active decoder reads some VLDR and VSTR encodings with negative offsets as undefined."
 
 [[unreachable]]
 prefix = "tests/suites/isa/arm/aarch32/vfp_memory.rs"
 files = 1
+digest = "3dc05db11728ed7a"
 owner = "rax-model-arm"
 reason = "Regression tests for the undeclared VFP decoder above."
 
 [[unreachable]]
 prefix = "tests/suites/isa/arm/a32/"
 files = 235
+digest = "834265e04148ec88"
 owner = "rax-model-arm"
 reason = "Handwritten module graph without test functions. See tests/README.md."
 
 [[unreachable]]
 prefix = "tests/suites/isa/arm/a64/"
 files = 472
+digest = "27190f148e934ede"
 owner = "rax-model-arm"
 reason = "Handwritten module graph with one active leaf. See tests/README.md."
 
 [[unreachable]]
 prefix = "tests/suites/isa/arm/legacy_aarch32_dormant/"
 files = 11
+digest = "23a7d46c87dc1c07"
 owner = "rax-model-arm"
 reason = "Dormant AArch32 cases kept for review. See tests/README.md."
 
 [[unreachable]]
 prefix = "tests/suites/isa/arm/mod.rs"
 files = 1
+digest = "ed7ec1f32cfa0512"
 owner = "rax-model-arm"
 reason = "Root of the dormant handwritten module graph."
 
 [[unreachable]]
 prefix = "tests/generated/arm/"
 files = 52
+digest = "ff3fd3ae9d02e8b1"
 owner = "rax-model-arm"
 reason = "Dormant A32, T16, T32 and system register corpora. See tests/generated/manifest.toml."
 
-# Generated engine sources. Their headers must name the same generator.
+# Generated sources outside tests/generated/. Their leading comment must name the
+# same generator. They are exempt from the size limits.
 
 [[generated]]
-path = "crates/isa/arm/src/aarch64/cpu/fp_profile/allocation_encodings.rs"
+path = "crates/isa/arm/src/aarch64/execute/fp_profile/allocation_encodings.rs"
 generator = "tools/vm/execution/a64_fpsimd_allocation.py"
 
 [[generated]]
-path = "crates/isa/arm/src/aarch64/cpu/fp_profile/fp16_encodings.rs"
+path = "crates/isa/arm/src/aarch64/execute/fp_profile/fp16_encodings.rs"
 generator = "tools/vm/execution/a64_fp16_admission.py"
 
 [[generated]]
-path = "crates/isa/arm/src/aarch64/cpu/fp_profile/optional_encodings.rs"
+path = "crates/isa/arm/src/aarch64/execute/fp_profile/optional_encodings.rs"
 generator = "tools/vm/execution/a64_optional_fp_profile.py"
 
 [[generated]]
-path = "crates/isa/arm/src/aarch64/cpu/sve/profile_encodings.rs"
+path = "crates/isa/arm/src/aarch64/execute/sve/profile_encodings.rs"
 generator = "tools/vm/execution/a64_sve_admission.py"
 
 [[generated]]
@@ -227,3 +371,15 @@ generator = "tools/user/linux/gen_syscalls.py"
 [[generated]]
 path = "crates/user/windows/src/dll/crt/startup/codepage/data.rs"
 generator = "tools/user/windows/generate_cp1252.rb"
+
+[[generated]]
+path = "tools/verification/ebpf/formal/src/proofs/opcodes.rs"
+generator = "tools/verification/ebpf/formal/gen_proofs.py"
+
+[[generated]]
+path = "tools/verification/ebpf/formal/src/registry.rs"
+generator = "tools/verification/ebpf/formal/gen_registry.py"
+
+[[generated]]
+path = "tools/verification/ebpf/formal/src/sbpf/opcodes.rs"
+generator = "tools/verification/ebpf/formal/gen_proofs.py"

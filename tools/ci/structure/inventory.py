@@ -4,18 +4,34 @@ import argparse
 from collections import Counter
 import json
 from pathlib import Path
+import posixpath
 import re
 import subprocess
 import sys
+
+import modules
 
 
 ROOT = Path(__file__).resolve().parents[3]
 BASELINE = "2fb910cee326b180f34e2a981c46cd85bb6a9bd9"
 LINE_LIMIT = 2_000
 BYTE_LIMIT = 150_000
-FRAGMENT = re.compile(r"(?:^|[/_])(?:(?:misc|extra)\d*|part_?\d+)(?:[._/]|$)")
-# Rust sources whose size, module layout and names the checks cover.
+# Handwritten sources that pass this length get a warning, not an error.
+REVIEW_LINES = 1_500
+# Generic collections, and pieces that a number tells apart.
+FRAGMENT = re.compile(
+    r"(?:^|[/_])(?:(?:misc(?:ellaneous)?|extras?)\d*"
+    r"|(?:parts?|chunks?|splits?|sections?)_?\d+)(?:[._/]|$)"
+)
+# A sibling number below 100. Larger ones name vector widths or Windows builds.
+SIBLING_NUMBER = re.compile(r"_(\d{1,2})$")
+REGISTER_WIDTHS = {8, 16, 32, 64}
+# Engine sources, whose module layout the checks also cover.
 SOURCE_ROOTS = ("src", "crates", "capi/src")
+# Directories of handwritten Rust. `docs/` and `vendor/` hold imported sources.
+MEASURED_ROOTS = ("src", "crates", "capi", "examples", "guests", "tests", "tools")
+# Generated corpora are described by tests/generated/manifest.toml.
+GENERATED_TESTS = "tests/generated/"
 
 
 # Reviewed replacements for baseline tests whose function name no longer exists.
@@ -48,45 +64,149 @@ def output(*command, checkout=ROOT):
     return subprocess.check_output(command, cwd=checkout, text=True)
 
 
-def source_inventory(revision):
-    """Measure committed blobs, including files moved out of the root crate."""
-    listing = output("git", "ls-tree", "-r", revision, "--", *SOURCE_ROOTS)
-    sources = {}
-    for entry in listing.splitlines():
-        metadata, path = entry.split("\t", 1)
-        if path.endswith(".rs"):
-            sources[path] = metadata.split()[2]
+def is_measured(path):
+    """Accept Rust sources that the size and naming limits cover."""
+    roots = tuple(f"{root}/" for root in MEASURED_ROOTS)
+    return path.endswith(".rs") and path.startswith(roots) and not path.startswith(GENERATED_TESTS)
 
-    debt = {}
+
+def listing(revision):
+    """Map each tracked file of a revision to its blob."""
+    blobs = {}
+    for entry in output("git", "ls-tree", "-r", "-z", revision).split("\0"):
+        if entry:
+            metadata, path = entry.split("\t", 1)
+            blobs[path] = metadata.split()[2]
+    return blobs
+
+
+def scan_blob(data):
+    """Count the lines and #[path] overrides of a source, and list what it includes."""
+    lines = data.count(b"\n") + int(bool(data) and not data.endswith(b"\n"))
+    overrides, includes = 0, []
+    # Few sources need the slower scan, which ignores comments and strings.
+    if re.search(rb"path\s*=", data) and re.search(rb"#\[\s*(?:path|cfg_attr)\b", data):
+        overrides = len(modules.OVERRIDE.findall(modules.strip(data.decode(errors="replace"))))
+    if b"include!" in data:
+        found = modules.items(data.decode(errors="replace"))
+        includes = [name for kind, _, name, _ in found if kind == "include" and name]
+    return {
+        "bytes": len(data), "lines": lines, "path_attributes": overrides, "includes": includes,
+    }
+
+
+def scan_blobs(digests):
+    found = {}
     with subprocess.Popen(
         ["git", "cat-file", "--batch"],
         cwd=ROOT,
         stdin=subprocess.PIPE,
         stdout=subprocess.PIPE,
     ) as reader:
-        for path, digest in sources.items():
+        for digest in digests:
             reader.stdin.write(f"{digest}\n".encode())
             reader.stdin.flush()
-            header = reader.stdout.readline().split()
-            size = int(header[2])
+            size = int(reader.stdout.readline().split()[2])
             data = reader.stdout.read(size)
             if len(data) != size or reader.stdout.read(1) != b"\n":
-                raise ValueError(f"Incomplete Git blob for {path}")
-
-            lines = data.count(b"\n") + int(bool(data) and not data.endswith(b"\n"))
-            overrides = len(re.findall(rb"(?m)^\s*#\[path\s*=", data))
-            fragment = bool(FRAGMENT.search(path))
-            if lines >= LINE_LIMIT or size >= BYTE_LIMIT or overrides or fragment:
-                debt[path] = {
-                    "bytes": size,
-                    "lines": lines,
-                    "path_attributes": overrides,
-                    "fragment": fragment,
-                }
+                raise ValueError(f"Incomplete Git blob {digest}")
+            found[digest] = scan_blob(data)
 
     if reader.returncode:
         raise RuntimeError("git cat-file failed")
-    return {"files": len(sources), "debt": debt}
+    return found
+
+
+def module_names(path):
+    """Yield the module path of a source and of each directory above it."""
+    name = posixpath.splitext(path)[0]
+    while name:
+        yield name
+        name = posixpath.dirname(name)
+
+
+def numbered_siblings(paths):
+    """Find modules that differ from a sibling only in a trailing `_<number>`.
+
+    `ops_1` and `ops_2` are pieces of one module, and so are `ops` and `ops_2`.
+    `load_32` and `load_64` name the width of a register instead.
+    """
+    modules_found = {name for path in paths for name in module_names(path)}
+    numbers = {}
+    for name in modules_found:
+        number = SIBLING_NUMBER.search(name)
+        if number:
+            numbers.setdefault(name[:number.start()], {})[name] = int(number[1])
+
+    found = set()
+    for stem, siblings in numbers.items():
+        several = len(siblings) > 1 or stem in modules_found
+        if several and not REGISTER_WIDTHS.issuperset(siblings.values()):
+            found.update(siblings)
+    return found
+
+
+def included_sources(tree, path, blob):
+    """List the tracked files that a source includes, whatever their suffix."""
+    here = posixpath.dirname(path)
+    included = {posixpath.normpath(posixpath.join(here, name)) for name in blob["includes"]}
+    return {name for name in included & tree.keys() if not name.startswith(GENERATED_TESTS)}
+
+
+def classify(path, blob, numbered=frozenset()):
+    """Apply the limits to one source.
+
+    Integration suites and tool guests share fixtures through #[path] by design,
+    so overrides count only in the engine.
+    """
+    engine = path.startswith(tuple(f"{root}/" for root in SOURCE_ROOTS))
+    return {
+        "bytes": blob["bytes"],
+        "lines": blob["lines"],
+        "path_attributes": blob["path_attributes"] if engine else 0,
+        "fragment": bool(FRAGMENT.search(path)) or not numbered.isdisjoint(module_names(path)),
+        "oversized": blob["lines"] >= LINE_LIMIT or blob["bytes"] >= BYTE_LIMIT,
+    }
+
+
+def measure(*revisions):
+    """Measure the committed sources of each revision and the files they include.
+
+    Neighbouring revisions share most blobs, which are read once.
+    """
+    trees = [listing(revision) for revision in revisions]
+    sources = [set(filter(is_measured, tree)) for tree in trees]
+    blobs = {}
+    while True:
+        wanted = {tree[path] for tree, paths in zip(trees, sources) for path in paths}
+        if wanted <= blobs.keys():
+            break
+        blobs |= scan_blobs(sorted(wanted - blobs.keys()))
+        for tree, paths in zip(trees, sources):
+            for path in sorted(paths):
+                paths |= included_sources(tree, path, blobs[tree[path]])
+
+    measured = []
+    for tree, paths in zip(trees, sources):
+        numbered = numbered_siblings(paths)
+        measured.append(
+            {path: classify(path, blobs[tree[path]], numbered) for path in sorted(paths)}
+        )
+    return measured
+
+
+def debt(sources):
+    """Select the sources that break a limit."""
+    return {
+        path: stats
+        for path, stats in sources.items()
+        if stats["oversized"] or stats["path_attributes"] or stats["fragment"]
+    }
+
+
+def source_inventory(revision):
+    [sources] = measure(revision)
+    return {"files": len(sources), "debt": debt(sources)}
 
 
 def targets():

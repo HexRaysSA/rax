@@ -11,7 +11,7 @@ The repository is organized by responsibility, but it also contains generated in
 | `Cargo.toml` | root package, workspace membership, features, explicit integration-test targets, dependencies, release profile |
 | `.cargo/` | checked-in Cargo/compiler configuration, including host CPU baseline flags |
 | `.github/workflows/` | actual CI build/test/tool matrix |
-| `src/` | Public Rust imports, executables, CLI, user-mode GDB server and cross-component tests |
+| `src/` | Public Rust imports, executables, CLI and cross-component tests |
 | `tests/` | integration suites, fixtures, generated test data, and shared support |
 | `capi/` | workspace member exporting the C ABI and C++17 wrapper |
 | `crates/checkpoint/` | source-bound capture tokens, checkpoint resource bindings, compression and coordinated publication of memory, controller and CPU state |
@@ -88,12 +88,12 @@ The canonical source responsibility map is maintained in [`src/README.md`](../..
 | `crates/smir/interpreter/src/runtime/` | Interpreter-backed AArch64 callbacks |
 | `crates/oracle/src/` | Stateless instruction decoding and SMIR analysis with JSON output |
 | `crates/user/core/` | ELF, Mach-O and PE parsing, guest address spaces, frame arenas, mapping sources and supplied filesystems, descriptor readiness, scheduling, worker tracking, clocks, consoles, entropy and instruction tracing |
-| `crates/user/cpu/src/` | AArch32, AArch64, RV64 and x86 user-mode CPU adapters, storage interfaces and GDB register codecs |
+| `crates/user/cpu/src/` | AArch32, AArch64, RV64 and x86 user-mode CPU adapters, storage interfaces, GDB server and register codecs |
 | `crates/user/darwin/src/` | Darwin process loading, BSD and Mach calls, scheduling and GDB |
 | `crates/user/linux/src/` | Linux process loading, syscalls, memory ownership, scheduling and GDB |
 | `crates/user/{darwin,linux,windows}/src/abi/` | Darwin and Linux syscall tables, error numbers and type layouts, Windows architecture identifiers and process layouts |
 | `crates/user/windows/src/` | Windows process loading, DLL services, registry, scheduling and exception handling |
-| `src/user/` | User-mode GDB server and CPU integration tests |
+| `src/user/` | Compatibility exports and CPU integration tests |
 | `crates/vm/src/debug/` | interactive debugger protocols |
 | `crates/observability/src/` | trace and profiling implementation |
 | `crates/host/src/` | Console input, terminal settings and signal handlers |

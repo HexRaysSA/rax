@@ -48,18 +48,21 @@ its own `crates/user/{linux,darwin,windows}/src/` directory.
 | CPU and thread state | `arch/` | `arch.rs`, `thread_state/` | `arch/`, `context/` |
 | Program loading | `loader.rs`, `exec.rs`, `stack.rs` | `loader.rs`, `exec/`, `stack.rs` | `loader/`, `process/start/` |
 | Processes | `process/`, `children/` | `process/`, `fork/` | `process/` |
-| Scheduling | `sched.rs`, `parallel.rs`, `futex.rs` | `process/mod.rs`, `parallel.rs`, `psynch/`, `workq/` | `process/sched/`, `process/parallel.rs`, `sync/` |
-| Memory | `process/mm/`, `syscall/mem.rs` | `vm.rs`, `syscall/mem/`, `syscall/mach/vm.rs` | `memory/`, `heap.rs` |
-| Filesystem | `fs/`, `procfs/`, `fsnotify/` | `vfs.rs`, `syscall/bsd/path/` | `fs/`, `dll/files/`, `dll/native/file_open/` |
+| Scheduling | `scheduling.rs`, `parallel.rs`, `futex.rs` | `scheduling/`, `parallel.rs`, `psynch/`, `workq/` | `scheduling/`, `sync/` |
+| Memory | `memory/`, `syscall/mem.rs` | `memory.rs`, `syscall/mem/`, `syscall/mach/vm.rs` | `memory/`, `heap.rs` |
+| Filesystem | `filesystem/`, `procfs/`, `fsnotify/` | `filesystem.rs`, `syscall/bsd/path/` | `filesystem/`, `dll/files/`, `dll/native/file_open/` |
 | I/O | `syscall/io.rs`, `aio/`, `uring/`, `net/` | `fd/`, `kevent/`, `syscall/bsd/file/`, `syscall/bsd/socket/` | `dll/files/io.rs`, `dll/native/file_read/`, `objects/pipe.rs` |
-| Time | `timers.rs`, `posix_timers.rs`, `syscall/time.rs` | `mig/clock.rs`, `signal/timer.rs`, `syscall/mach/timer.rs` | `system_time.rs`, `performance_clock/`, `objects/timers.rs` |
+| Time | `time/`, `syscall/time.rs` | `mig/clock.rs`, `signal/timer.rs`, `syscall/mach/timer.rs` | `time/`, `objects/timers.rs` |
 | Exceptions | `signal/` | `exception.rs`, `signal/` | `seh/` |
-| Debugging | `gdb.rs`, `ptrace/` | `gdb.rs`, `syscall/bsd/ptrace/` | `gdb.rs`, `context/debug.rs` |
-| Embedding | `embedding.rs` | `process/embedding.rs` | `process/mod.rs` (`WindowsConfig::embedded`) |
-| Unit tests | `tests/` and beside each module | `process/bounded_tests/` and beside each module | `process/sched/tests/` and beside each module |
+| Debugging | `debug.rs`, `ptrace/` | `debug.rs`, `syscall/bsd/ptrace/` | `debug.rs`, `context/debug.rs` |
+| Embedding | `embedding.rs` | `embedding.rs` | `embedding/` |
+| Unit tests | `tests/` and beside each module | `process/bounded_tests/` and beside each module | `scheduling/tests/` and beside each module |
 
-The names differ because most of these modules are public imports under
-`rax::user` and use the terms of the operating system they implement.
+Shared responsibilities have the same module name in each personality. Other
+modules use the terms of the operating system they implement. The imports
+`fs`, `sched`, `timers` and `posix_timers` under `rax::user::linux`, `vfs` and
+`vm` under `rax::user::darwin`, and `fs` under `rax::user::windows` remain
+available as aliases.
 
 ## Runtime topics
 

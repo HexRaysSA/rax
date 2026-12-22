@@ -8,13 +8,15 @@ import sys
 
 
 # Rustdoc reports the defining path for types in private modules, even
-# when only the containing public field or function is nameable.
+# when only the containing public field or function is nameable. The longest
+# matching prefix gives the former path of such a type.
 PRIVATE_OWNERS = {
     "rax_model_hexagon": "rax::isa::hexagon",
     "rax_observability": "rax::observability",
     "rax_user_core": "rax::user",
     "rax_user_darwin": "rax::user::darwin",
     "rax_user_linux": "rax::user::linux",
+    "rax_user_linux::filesystem": "rax::user::linux::fs",
     "rax_user_windows": "rax::user::windows",
 }
 
@@ -23,6 +25,15 @@ LEGACY_TYPES = {
     "Reservation": "rax::memory::reservations::Reservation",
     "ShiftCount": "rax::smir::lower::x86_64::ShiftCount",
 }
+
+
+def former_path(path):
+    """Return the facade path that held a private definition."""
+    for length in range(len(path), 0, -1):
+        owner = PRIVATE_OWNERS.get("::".join(path[:length]))
+        if owner is not None:
+            return (owner, *path[length:])
+    return tuple(path)
 
 
 class Library:
@@ -174,7 +185,7 @@ class PublicApi:
                     underlying = definition["type_alias"]["type"]
                     if "resolved_path" in underlying:
                         return self.normalize(owner, underlying["resolved_path"], preferred)
-                path = (PRIVATE_OWNERS.get(path[0], path[0]), *path[1:])
+                path = former_path(path)
             else:
                 # Private parameter types can lack a public definition.
                 path = (LEGACY_TYPES.get(value["path"], value["path"]),)

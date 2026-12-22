@@ -572,8 +572,8 @@ fn closed_workspace_shared_mappings_follow_darwin_guest_pages() {
     use crate::{
         abi::{Errno, tables::nr},
         io::{O_CREAT, O_RDONLY, O_RDWR, O_WRONLY},
+        memory,
         syscall::{Ctx, bsd, bsd::file, mem},
-        vm,
     };
     use rax_user_core::supplied_fs::WorkspaceFlavor;
 
@@ -610,7 +610,7 @@ fn closed_workspace_shared_mappings_follow_darwin_guest_pages() {
         let write_only = open(O_WRONLY);
         let page = ctx.proc.vm.page;
         file::ftruncate(&mut ctx, writer, (2 * page) as i64).unwrap();
-        let rw = vm::VM_PROT_READ | vm::VM_PROT_WRITE;
+        let rw = memory::VM_PROT_READ | memory::VM_PROT_WRITE;
         let shared = mem::MAP_SHARED | mem::MAP_UNIX03;
 
         assert_eq!(
@@ -618,15 +618,39 @@ fn closed_workspace_shared_mappings_follow_darwin_guest_pages() {
             Err(Errno::EACCES)
         );
         assert_eq!(
-            mem::mmap(&mut ctx, 0, page, vm::VM_PROT_READ, shared, write_only, 0),
+            mem::mmap(
+                &mut ctx,
+                0,
+                page,
+                memory::VM_PROT_READ,
+                shared,
+                write_only,
+                0
+            ),
             Err(Errno::EACCES)
         );
-        let alias = mem::mmap(&mut ctx, 0, 2 * page, vm::VM_PROT_READ, shared, reader, 0)
-            .unwrap()
-            .0;
-        let mapping = mem::mmap(&mut ctx, 0, 2 * page, vm::VM_PROT_READ, shared, writer, 0)
-            .unwrap()
-            .0;
+        let alias = mem::mmap(
+            &mut ctx,
+            0,
+            2 * page,
+            memory::VM_PROT_READ,
+            shared,
+            reader,
+            0,
+        )
+        .unwrap()
+        .0;
+        let mapping = mem::mmap(
+            &mut ctx,
+            0,
+            2 * page,
+            memory::VM_PROT_READ,
+            shared,
+            writer,
+            0,
+        )
+        .unwrap()
+        .0;
         assert_eq!(mem::mprotect(&mut ctx, alias, page, rw), Err(Errno::EACCES));
         mem::mprotect(&mut ctx, mapping, 2 * page, rw).unwrap();
 

@@ -2,7 +2,13 @@
 
 import unittest
 
-from check import GENERATED, device_dependency_paths, source_errors, workspace_errors
+from check import (
+    GENERATED,
+    device_dependency_paths,
+    review_warnings,
+    source_errors,
+    workspace_errors,
+)
 
 
 def file_stats(*, lines=10, size=100, overrides=0, fragment=False):
@@ -46,6 +52,37 @@ class SourceTests(unittest.TestCase):
         errors = list(source_errors({}, after, {}))
         self.assertEqual(len(errors), 1)
         self.assertIn("#[path]", errors[0])
+
+    def test_crossing_the_review_ceiling_only_warns(self):
+        before = {
+            "grown.rs": file_stats(lines=1499),
+            "large.rs": file_stats(lines=1500),
+            "old.rs": file_stats(lines=1600),
+            "split.rs": file_stats(lines=3000),
+        }
+        after = {
+            "below.rs": file_stats(lines=1499),
+            "grown.rs": file_stats(lines=1500),
+            "large.rs": file_stats(lines=1900),
+            "moved.rs": file_stats(lines=1700),
+            "new.rs": file_stats(lines=1999),
+            "split.rs": file_stats(lines=1600),
+            min(GENERATED): file_stats(lines=1800),
+        }
+        renamed = {"moved.rs": "old.rs"}
+        self.assertEqual(
+            list(review_warnings(before, after, renamed)),
+            [
+                "grown.rs: 1500 lines, previously 1499, passes the 1500 line review ceiling",
+                "new.rs: 1999 lines, previously 0, passes the 1500 line review ceiling",
+            ],
+        )
+        self.assertEqual(list(source_errors(before, after, renamed)), [])
+
+        # The hard limit already fails here.
+        after = {"grown.rs": file_stats(lines=2000)}
+        self.assertEqual(list(review_warnings(before, after, {})), [])
+        self.assertEqual(len(list(source_errors(before, after, {}))), 1)
 
 
 class WorkspaceTests(unittest.TestCase):

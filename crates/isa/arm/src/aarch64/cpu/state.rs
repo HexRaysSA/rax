@@ -1,8 +1,8 @@
 //! Complete exported architectural state and validated restore operations.
 
 use super::*;
-use crate::aarch64::exceptions::{build_spsr, parse_spsr};
-use rax_state::arm::aarch64::Aarch64ExecutionState;
+use crate::aarch64::system::exceptions::{build_spsr, parse_spsr};
+use rax_state::arm::aarch64::{Aarch64ExecutionState, Aarch64SystemRegisters};
 
 impl AArch64Cpu {
     /// Keep the modeled AArch64 startup mode consistent with lower-EL RW
@@ -73,7 +73,10 @@ impl AArch64Cpu {
     /// The native PAuth bridge changes PSTATE without changing compiled code
     /// assumptions about keys/features/controls. Mode-tag lookup and checked
     /// helper entry remain responsible for subsequent region admission.
-    pub(super) fn set_pstate_bits_from_native(&mut self, value: u64) -> Result<(), ArmError> {
+    pub(in crate::aarch64) fn set_pstate_bits_from_native(
+        &mut self,
+        value: u64,
+    ) -> Result<(), ArmError> {
         Self::validate_pstate_bits(value)?;
         if value & 16 != 0 {
             let state = super::super::aarch32_state::Aarch32Pstate::from_spsr(value)

@@ -19,8 +19,8 @@ use crate::abi::DarwinAbi;
 use crate::exception;
 use crate::mach::kr::{self, KernReturn};
 use crate::mach::task::Ring;
+use crate::memory::{self, VmFlags};
 use crate::syscall::Ctx;
-use crate::vm::{self, VmFlags};
 use rax_user_core::mm::{Mapping, Perms};
 
 /// `VM_MEMORY_VM_RECLAIM`.
@@ -267,12 +267,15 @@ pub fn allocate(ctx: &mut Ctx<'_>, len: u32, max_len: u32) -> Result<(u64, u64),
         .ok_or(kr::KERN_NO_SPACE)?;
     let taken = ctx.proc.task.reclaim.is_some();
     let (perms, max) = if taken {
-        (Perms::empty(), vm::VM_PROT_NONE)
+        (Perms::empty(), memory::VM_PROT_NONE)
     } else {
-        (vm::perms(vm::VM_PROT_DEFAULT), vm::VM_PROT_DEFAULT)
+        (
+            memory::perms(memory::VM_PROT_DEFAULT),
+            memory::VM_PROT_DEFAULT,
+        )
     };
     let mapping = Mapping {
-        flags: VmFlags::new(max, vm::VM_INHERIT_COPY, TAG).bits(),
+        flags: VmFlags::new(max, memory::VM_INHERIT_COPY, TAG).bits(),
         ..Mapping::anonymous(perms)
     };
     ctx.proc

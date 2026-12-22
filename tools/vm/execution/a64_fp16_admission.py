@@ -15,7 +15,7 @@ from pathlib import Path
 ROOT = Path(__file__).resolve().parents[3]
 SOURCE = ROOT / "docs/architecture/arm/asl/arm_instrs.asl"
 SOURCE_SHA256 = "3c91ece6d0509f7ce9e8b2d8fa623787d7c7acb4cb24040a75cec5aa2789e611"
-TABLE = ROOT / "crates/isa/arm/src/aarch64/cpu/fp_profile/fp16_encodings.rs"
+TABLE = ROOT / "crates/isa/arm/src/aarch64/execute/fp_profile/fp16_encodings.rs"
 CORPUS = ROOT / "docs/development/a64-half-admission/encodings.json"
 
 

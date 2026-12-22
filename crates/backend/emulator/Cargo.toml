@@ -67,6 +67,7 @@ tracing = { workspace = true, optional = true }
 vm-memory.workspace = true
 
 [dev-dependencies]
+goblin.workspace = true
 rax-contracts = { workspace = true, features = ["test-instrumentation"] }
 rax-devices = { workspace = true, features = ["checkpoint-test-support"] }
 rax-isa-arm = { workspace = true, features = ["test-instrumentation"] }

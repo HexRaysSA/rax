@@ -3,7 +3,8 @@
 use super::*;
 use crate::abi::DarwinAbi;
 use crate::mach::suspend::Hold;
-use crate::process::{DarwinProcess, RunStatus, bounded_tests::process};
+use crate::process::{DarwinProcess, bounded_tests::process};
+use crate::scheduling::RunStatus;
 use std::sync::atomic::AtomicBool;
 
 fn job(abi: DarwinAbi) -> (DarwinProcess, u64, transport::Link) {

@@ -8,7 +8,7 @@ impl AArch64Cpu {
     }
 
     /// Execute one instruction.
-    pub(super) fn execute_instruction(
+    pub(in crate::aarch64) fn execute_instruction(
         &mut self,
         honor_wait_controls: bool,
     ) -> Result<CpuExit, ArmError> {

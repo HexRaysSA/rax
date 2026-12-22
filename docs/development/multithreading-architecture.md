@@ -155,13 +155,13 @@ using a **Dekker pair** per 4 KiB page hash bucket:
   [Darwin](../../crates/user/darwin/src/fork/mod.rs) requests a restart when a pool
   is active. The counter tracks registered pools only. The Linux fork
   server remains in `crates/user/linux/src/syscall/child/fork_server.rs`.
-- **Darwin (`crates/user/darwin/src/parallel.rs`) & Windows (`crates/user/windows/src/process/parallel.rs`)**:
+- **Darwin (`crates/user/darwin/src/parallel.rs`) & Windows (`crates/user/windows/src/scheduling/parallel.rs`)**:
   Mirror the same 1:1 thread pool, `UserThreadingMode`, atomic `ulock`/wait
   objects, and quiesced `execve`/`TerminateProcess` lifecycle.
 
 ## 7. Parallel GDB, Observability, Batch Oracle & C/C++ ABI 1.20
 
-- **Parallel GDB (`crates/vm/src/debug/gdb/`, `crates/vm/src/runtime/parallel.rs`, `src/user/debug/gdb.rs`, `crates/user/cpu/src/debug/`)**:
+- **Parallel GDB (`crates/vm/src/debug/gdb/`, `crates/vm/src/runtime/parallel.rs`, `crates/user/cpu/src/debug/`)**:
   - Full-system VMM supports parallel **All-Stop** (via `VcpuKick::DEBUG` +
     `QuiesceBarrier`), **`QNonStop:0|1`** + async `%Stop:` notifications +
     `vStopped` drain queues, memory watchpoints (`Z2` write / `Z3` read / `Z4`

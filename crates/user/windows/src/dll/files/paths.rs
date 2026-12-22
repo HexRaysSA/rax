@@ -1,5 +1,5 @@
 use super::*;
-use crate::fs::FileIdentity;
+use crate::filesystem::FileIdentity;
 use crate::hle::Flow;
 use crate::objects::Object;
 

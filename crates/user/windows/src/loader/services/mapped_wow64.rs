@@ -6,7 +6,7 @@ use sha2::{Digest, Sha256};
 
 use crate::arch::WinArch;
 use crate::dll;
-use crate::fs::FileIdentity;
+use crate::filesystem::FileIdentity;
 use crate::hle::Api;
 use crate::memory::{Mem, VirtualMemory};
 use crate::native::{NativeRuntime, read_image_file};

@@ -8,10 +8,10 @@ use crate::abi::{self, tables::nr};
 use crate::arch::{DarwinCpu, Rv, SysResult};
 use crate::mach::ipc::{IpcSpace, KObject, Port, Right};
 use crate::mach::task::ThreadMach;
+use crate::memory::{VM_INHERIT_COPY, VM_INHERIT_SHARE, VM_PROT_WRITE, VmFlags};
 use crate::process::{Proc, Thread};
 use crate::signal::ThreadSig;
 use crate::syscall::{Ctx, bsd::pthread::tag};
-use crate::vm::{VM_INHERIT_COPY, VM_INHERIT_SHARE, VM_PROT_WRITE, VmFlags};
 use rax_core::time::Instant;
 use rax_user_core::mm::{Backing, Perms};
 
@@ -173,7 +173,6 @@ mod tests {
     use crate::abi::DarwinAbi;
     use crate::process::bounded_tests;
     use crate::syscall::bsd;
-    use crate::vm;
 
     fn map(proc: &mut Proc, thread: &mut Thread, shared: bool) -> u64 {
         let length = proc.vm.page;

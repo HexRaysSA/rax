@@ -989,7 +989,7 @@ fn convert(
     frame.enter(p, t, completion.unwrap_or(Completion::Value(value)), None)
 }
 
-pub(in crate::process) fn resume_posted_message(
+pub(crate) fn resume_posted_message(
     p: &mut Proc,
     t: &mut Thread,
     output: u64,

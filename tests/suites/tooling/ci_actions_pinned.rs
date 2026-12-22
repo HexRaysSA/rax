@@ -392,6 +392,8 @@ fn scheduled_differential_separates_oracles_diagnostics_and_assembler_capabiliti
         "--skip qemu_evex_unimplemented_avx512_corpus_matches_rax_when_enabled",
         "evex_generated_corpus_covers_supported_selectors_and_forms \\ -- --exact --nocapture",
         "skips=--skip evex_generated_corpus_covers_supported_selectors_and_forms --skip qemu_evex_generated_corpus_matches_rax",
+        "\"${evex_skips[@]}\" \\ --nocapture | tee \"$witness\"",
+        "if grep -q '^running 0 tests' \"$witness\"; then exit 1; fi",
     ] {
         assert!(
             normalized.contains(required),
@@ -936,6 +938,10 @@ fn macos_library_partitions_share_filters_and_keep_integrations_unfiltered() {
         "if [ \"${{ matrix.partition }}\" = \"remaining\" ]; then",
         "for group in \"${heavy[@]}\"; do filters+=(--skip \"$group\"); done",
         "--lib -- --include-ignored --test-threads=1 --nocapture \"${filters[@]}\"",
+        // Neither partition may pass after selecting no test.
+        "| tee \"$witness\"",
+        "grep -E '^test result: ok\\. [1-9][0-9]* passed' \"$witness\"",
+        "grep -q \"^test $group\" \"$witness\"",
     ] {
         assert!(workflow.contains(marker), "missing {marker}");
     }

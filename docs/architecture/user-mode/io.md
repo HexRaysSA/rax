@@ -10,7 +10,7 @@ qualifications remain in [Status and limitations](../../reference/status-and-lim
 
 ## Event, timer, and signal descriptors
 
-Implementation: `fs::anon`.
+Implementation: `filesystem::anon`.
 
 `eventfd`, `timerfd`, and `signalfd` are anonymous-inode files (mode `0600` without
 a file type, `anon_inode:[name]` in `/proc/<pid>/fd`, `O_RDWR` without
@@ -30,7 +30,7 @@ the signal is blocked (`signalfd_notify`).
 
 ## Readiness and `epoll`
 
-Implementation: `syscall::ready`, `fs::epoll`.
+Implementation: `syscall::ready`, `filesystem::epoll`.
 
 Each file reports the mask its `f_op->poll` computes (`pipe_poll` for pipes, with
 the queued bytes read by `FIONREAD`, since the host's `poll` reports pipes

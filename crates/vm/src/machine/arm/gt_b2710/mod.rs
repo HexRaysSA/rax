@@ -7,7 +7,7 @@ use crate::devices::bus::{MmioBus, MmioDevice, MmioRange, SharedMmioDevice};
 use crate::devices::onenand::{self, Medium, OneNand};
 use crate::error::{Error, Result};
 use crate::host::board::{Command, Host};
-use rax_isa_arm::aarch32::dcc::Dcc;
+use rax_isa_arm::aarch32::system::dcc::Dcc;
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
 use std::collections::{BTreeSet, VecDeque};

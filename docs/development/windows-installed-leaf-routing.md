@@ -6,7 +6,7 @@ it has no module or private-memory ISA classifier. Tests that jump from that
 cold state directly to an x64 installed NTDLL leaf must use the same routing
 boundary as the process scheduler.
 
-`process::sched::run_cpu` owns that boundary. It selects the existing routed,
+`scheduling::run_cpu` owns that boundary. It selects the existing routed,
 guarded or ordinary CPU entry without changing the scheduler's instruction
 budget. Process-scoped installed-leaf tests use it for their instruction
 slices. Direct architectural CPU tests retain their raw entry points.

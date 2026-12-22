@@ -3,7 +3,7 @@ use super::harness::{ARM_EABI5_HARD_FLOAT, CODE};
 use super::loader::{Seg, image, image32};
 use crate::abi::LinuxAbi;
 use crate::loader::{ImageFile, LoadError};
-use crate::sched::RunStatus;
+use crate::scheduling::RunStatus;
 use crate::{ExitStatus, LinuxConfig, LinuxProcess, SpawnError};
 use rax_user_core::image::elf::{
     EM_386, EM_AARCH64, EM_ARM, EM_RISCV, EM_X86_64, ET_DYN, ET_EXEC, PF_R, PF_X, PT_INTERP,

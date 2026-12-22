@@ -8,7 +8,7 @@ use std::sync::Arc;
 use vm_memory::{Bytes, GuestAddress, GuestMemoryMmap};
 
 use super::*;
-use rax_isa_arm::cortex_m::scb::{ccr, cfsr, hfsr, shcsr};
+use rax_isa_arm::cortex_m::system::scb::{ccr, cfsr, hfsr, shcsr};
 use rax_state::snapshot::{CortexMRegisters, CortexMSystemRegisters};
 
 const CODE: u64 = 0x1000;

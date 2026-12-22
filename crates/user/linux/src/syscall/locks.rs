@@ -1,22 +1,22 @@
 //! Linux advisory file locks (`fs/locks.c`, `fs/fcntl.c`). The private
 //! workspace owns its locks and wakes waiters when their inode's locks change.
 //!
-//! With host services, the call tries a host lock ([`fs::locks`]) without
+//! With host services, the call tries a host lock ([`filesystem::locks`]) without
 //! sleeping and retries blocking requests every [`RETRY`]. The host retry
 //! path does not detect POSIX deadlocks. In both modes a signal interrupts
 //! the wait with `-ERESTARTSYS` while other guest threads can keep running.
 //!
-//! [`fs::locks`]: super::super::fs::locks
+//! [`filesystem::locks`]: super::super::filesystem::locks
 
 use rax_core::time::{Duration, Instant};
 
 use super::super::abi::errno::Errno;
 use super::super::abi::errno_table::*;
 use super::super::abi::open::O_PATH;
-use super::super::fs::fd::{FileObject, OpenFile};
+use super::super::filesystem::fd::{FileObject, OpenFile};
 #[cfg(unix)]
-use super::super::fs::locks;
-use super::super::fs::locks::{
+use super::super::filesystem::locks;
+use super::super::filesystem::locks::{
     Conflict, F_RDLCK, F_UNLCK, F_WRLCK, OFFSET_MAX, Owner, Range, workspace,
 };
 use super::super::signal::deliver::restart::ERESTARTSYS;

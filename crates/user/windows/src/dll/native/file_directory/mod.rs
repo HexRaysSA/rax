@@ -7,7 +7,7 @@ mod records;
 use super::named_object::{Checked, finish_with, status};
 use super::query::probe_write;
 use crate::arch::WinArch;
-use crate::fs::FileIdentity;
+use crate::filesystem::FileIdentity;
 use crate::hle::{ApiResult, Ctx};
 use crate::memory::{Mem, MemFault};
 use crate::nt::status::*;

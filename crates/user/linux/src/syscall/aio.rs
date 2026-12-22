@@ -20,10 +20,10 @@ use std::sync::Arc;
 use super::super::abi::errno::Errno;
 use super::super::abi::errno_table::*;
 use super::super::aio::{Context, Event, Handle, PendingPoll};
-use super::super::fs::anon::Anon;
-use super::super::fs::fd::{FileObject, FileType, OpenFile};
+use super::super::filesystem::anon::Anon;
+use super::super::filesystem::fd::{FileObject, FileType, OpenFile};
+use super::super::memory::{AioRead, LockPolicy};
 use super::super::process::ProcState;
-use super::super::process::mm::{AioRead, LockPolicy};
 use super::super::signal::deliver::restart::{
     ERESTART_RESTARTBLOCK, ERESTARTNOHAND, ERESTARTNOINTR, ERESTARTSYS,
 };

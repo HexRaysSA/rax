@@ -15,8 +15,8 @@ mod timeout;
 use super::harness::{Harness, P, each_abi};
 use crate::abi::errno_table::*;
 use crate::abi::{LinuxAbi, Sysno};
-use crate::fs::anon::Anon;
-use crate::fs::fd::FileObject;
+use crate::filesystem::anon::Anon;
+use crate::filesystem::fd::FileObject;
 
 // IORING_SETUP_*.
 const CQSIZE: u32 = 1 << 3;

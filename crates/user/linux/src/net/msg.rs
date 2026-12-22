@@ -14,7 +14,7 @@ use std::collections::VecDeque;
 use std::os::fd::AsRawFd;
 use std::sync::{Arc, Mutex, Weak};
 
-use super::super::fs::fd::OpenFile;
+use super::super::filesystem::fd::OpenFile;
 pub use super::super::socket_control::{Cmsg, MAX_FDS, Out, from_compat, split};
 
 /// A host object's identity (`st_dev`, `st_ino`).

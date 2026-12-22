@@ -23,7 +23,7 @@ use vm_memory::{GuestAddress, GuestMemory, GuestMemoryMmap};
 use rax_contracts::{VCpu, VcpuExit};
 use rax_core::error::{Error, GuestMemoryFault, MemoryAccessKind, MemoryFaultKind, Result};
 use rax_isa_arm::cortex_m::exception::number;
-use rax_isa_arm::cortex_m::exec::Snapshot;
+use rax_isa_arm::cortex_m::execute::Snapshot;
 use rax_isa_arm::cortex_m::{CortexMCpu, CortexMVariant, EntryError, Fault};
 use rax_model_arm::common::cpu::{AccessType, ArmCpu, CpuExit};
 use rax_model_arm::common::memory::{ArmMemory, MemResult, MemoryError, MmioHandler};

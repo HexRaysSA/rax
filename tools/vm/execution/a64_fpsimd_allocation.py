@@ -22,7 +22,7 @@ SOURCE_SHA256 = '3c91ece6d0509f7ce9e8b2d8fa623787d7c7acb4cb24040a75cec5aa2789e61
 AST_SHA256 = 'ce6db4f519aee638657105850744fd62f51e833d5da02026eb08a26b7184fdb1'
 OPTIONAL = ROOT / 'docs/development/a64-optional-fp-profile/encodings.json'
 OPTIONAL_SHA256 = 'c65ab483ef449fc55f1e5348aa25ab30821092e98b5e44490c0627c030081ad8'
-TABLE = ROOT / 'crates/isa/arm/src/aarch64/cpu/fp_profile/allocation_encodings.rs'
+TABLE = ROOT / 'crates/isa/arm/src/aarch64/execute/fp_profile/allocation_encodings.rs'
 DOCUMENTS = ROOT / 'docs/development/a64-fpsimd-allocation'
 
 

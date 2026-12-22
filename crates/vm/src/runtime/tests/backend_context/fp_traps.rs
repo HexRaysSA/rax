@@ -49,7 +49,7 @@ fn prepare(fixture: &Fixture, count: u8) -> Vmm {
         let (cpu_id, mut cpu, end) = profile_cpu(&context);
         cpu.vfp.mvfr0 |= 1 << 12;
         cpu.vfp.fpexc = 1 << 30;
-        cpu.cp15.cpacr = rax_isa_arm::aarch32::cp15::Cpacr::from_bits(0x00f00000);
+        cpu.cp15.cpacr = rax_isa_arm::aarch32::system::cp15::Cpacr::from_bits(0x00f00000);
         let mut data = context.data[..8].to_vec();
         data.extend(crate::codec::serialize(&(cpu_id, cpu)).unwrap());
         data.extend_from_slice(&context.data[end..]);

@@ -6,16 +6,21 @@ The [Arm state modules](../../../crates/state/src/arm/) hold register files,
 system register encodings and shared feature identification. The
 [AArch64 snapshot](../../../crates/state/src/arm/aarch64/mod.rs) includes
 pointer authentication configuration and the register bank that stores the
-keys. The [CPU](../../../crates/isa/arm/src/aarch64/cpu/) applies execution controls.
+keys. The [CPU](../../../crates/isa/arm/src/aarch64/cpu/) holds processor state,
+and [instruction execution](../../../crates/isa/arm/src/aarch64/execute/) applies
+the execution controls.
 
-The AArch64 CPU uses the [stage-1 MMU](../../../crates/isa/arm/src/aarch64/mmu.rs)
-for address translation and [exception helpers](../../../crates/isa/arm/src/aarch64/exceptions.rs)
-to construct syndromes and select exception vectors. The
+The AArch64 CPU uses the [stage-1 MMU](../../../crates/isa/arm/src/aarch64/memory/mmu.rs)
+for address translation and [exception helpers](../../../crates/isa/arm/src/aarch64/system/exceptions.rs)
+to construct syndromes and select exception vectors.
+[System execution](../../../crates/isa/arm/src/aarch64/system/) covers registers,
+exception entry and return, interrupts and stepping, and
+[native execution](../../../crates/isa/arm/src/aarch64/jit/) needs `smir-jit`. The
 [AArch64 software backend](../../../crates/backend/emulator/src/arm/aarch64/)
 handles guest memory, PSCI, shared interrupts and instruction stepping.
 
-The [AArch32 CPU](../../../crates/isa/arm/src/aarch32/cpu.rs) executes
-[Arm and Thumb instructions](../../../crates/isa/arm/src/aarch32/instructions/).
+The [AArch32 CPU](../../../crates/isa/arm/src/aarch32/cpu/mod.rs) executes
+[Arm and Thumb instructions](../../../crates/isa/arm/src/aarch32/execute/instructions/).
 The [software backend](../../../crates/backend/emulator/src/arm/aarch32/) handles
 instruction stepping, memory access and checkpoint restoration. The
 [exclusive transfer helpers](../../../crates/backend/emulator/src/arm/aarch32/exclusive.rs)
@@ -25,7 +30,7 @@ accessing RAM or changing a reservation.
 The [shared SIMD helpers](../../../crates/isa/arm/src/simd/) implement BF16
 conversion, BF16 dot products and cryptographic instructions for AArch32 and
 AArch64. AArch64 floating-point operations and trap status are grouped by
-operation under [math/fp](../../../crates/isa/arm/src/aarch64/cpu/math/fp/).
+operation under [math/fp](../../../crates/isa/arm/src/aarch64/execute/math/fp/).
 
 RAX supports the following Arm execution profiles.
 

@@ -174,14 +174,18 @@ The root selects them explicitly and retains the `rax::backend::emulator` import
 [Arm execution](../../crates/isa/arm/src/lib.rs) separates the Cortex-M
 processor and exception controller from [AArch32 and Thumb execution](../../crates/isa/arm/src/aarch32/).
 The [AArch64 modules](../../crates/isa/arm/src/aarch64/) own execution, stage-1 translation and exception routing.
+Both A-profiles group processor state in `cpu/`, instructions in `execute/`,
+translation in `memory/` and system registers in `system/`. AArch64 native
+execution lives in `jit/`.
 Both A-profiles use [shared SIMD helpers](../../crates/isa/arm/src/simd/)
 for BF16 conversion, dot products and cryptographic instructions.
 The VFP operations use the SMIR rounding modes and shared interpreter
 arithmetic directly. The Arm model remains independent of both crates.
 The software backend supplies the board adapters. The Arm crate uses the GICv3
 interface directly and enables native execution with `smir-jit`.
-Root tests enable `rax-isa-arm/test-instrumentation` to prepare counter and
-identity fixtures and observe cache lifetimes without exposing cached code.
+Root and `rax-user-linux` tests enable `rax-isa-arm/test-instrumentation` to
+prepare counter and identity fixtures and observe cache lifetimes without
+exposing cached code.
 
 The [eBPF model](../../crates/isa/ebpf/model/src/lib.rs) supplies instruction
 decoding, disassembly, verifier rules, faults, platform bindings and call
@@ -340,7 +344,7 @@ BSD and Mach calls, guest threads and debugging. It selects the Arm and x86
 CPU adapters. CI rejects dependencies between personalities, including
 optional ones. Neither the core nor the CPU adapters may import a personality.
 [Linux](../../crates/user/linux/src/lib.rs) selects Arm, x86 and RISC-V
-adapters. Its [memory subsystem](../../crates/user/linux/src/process/mm/)
+adapters. Its [memory subsystem](../../crates/user/linux/src/memory/)
 owns the worker lease and memory owner protocol.
 Linux and Darwin check the same worker counter before a host fork.
 
@@ -360,9 +364,10 @@ exits to the OS personalities. The `guest-arm`, `guest-riscv` and
 `guest-x86_64` features select the corresponding CPU crates. Both Arm
 execution states share one selector. The storage interfaces live in
 `rax_user_cpu::memory` so non-Arm builds can use custom backing without
-linking the Arm CPU. The same crate owns the [GDB target trait and register
-codecs](../../crates/user/cpu/src/debug/). Each personality implements the
-trait beside its process state. The root package serves the remote protocol.
+linking the Arm CPU. The same crate owns the [GDB server, target trait,
+target descriptions and register codecs](../../crates/user/cpu/src/debug/).
+Each personality implements the trait beside its process state. The root
+package re-exports the server.
 
 The following boundaries guide extraction. See the [source map](../../src/README.md)
 for current locations and the [migration record](../development/repository-migration.md)

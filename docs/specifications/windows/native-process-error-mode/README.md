@@ -120,7 +120,7 @@ cargo +1.95.0 test --locked --offline --no-default-features -p rax-user-windows 
 ```
 
 The process-query regression filter is
-`process::sched::tests::processes::process_query_tests::`.
+`scheduling::tests::processes::process_query_tests::`.
 Focused tests do not establish complete installed-program execution or fix
 unrelated failures in earlier full-library runs.
 

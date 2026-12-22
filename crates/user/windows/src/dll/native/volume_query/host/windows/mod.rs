@@ -1,7 +1,7 @@
 //! Query the retained Windows file's actual volume through private native buffers.
 mod request;
 use super::{Error, Record};
-use crate::fs::FileIdentity;
+use crate::filesystem::FileIdentity;
 use crate::objects::FileObj;
 use std::os::windows::fs::OpenOptionsExt;
 

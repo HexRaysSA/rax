@@ -11,7 +11,7 @@ use rax_config::kinds::Arm32BoardKind;
 use rax_contracts::VCpu;
 use rax_core::guest::ArchKind;
 use rax_core::{Error, Result};
-use rax_isa_arm::aarch32::events::EventGroup;
+use rax_isa_arm::aarch32::cpu::events::EventGroup;
 use vm_memory::GuestMemoryMmap;
 
 use super::{EmulatorVm, MachineFamily};

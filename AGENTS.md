@@ -279,9 +279,12 @@ and callers before changing an interface.
 | `crates/isa/arm/model/src/` | Arm profiles, memory contracts, decoding, AArch32 arithmetic and coprocessor state, PSTATE and pointer authentication planning |
 | `crates/isa/arm/src/` | Cortex-M CPU execution, exception handling and interrupt controllers, AArch32 and Thumb CPU, MMUs, coprocessors, VFP and NEON execution |
 | `crates/isa/arm/src/simd/` | Shared BF16 and cryptographic instruction helpers |
-| `crates/isa/arm/src/aarch64/cpu/math/fp/` | AArch64 floating-point arithmetic, conversions, status and traps |
-| `crates/isa/arm/src/aarch64/` | CPU, native execution, stage-1 MMU, exception routing, vector offsets and system control bits |
-| `src/isa/arm/` | Arm compatibility exports and integration tests |
+| `crates/isa/arm/src/aarch64/{cpu,execute}/` | CPU state, configuration, checkpoints and stepping, and instruction dispatch and handlers |
+| `crates/isa/arm/src/aarch64/execute/math/fp/` | AArch64 floating-point arithmetic, conversions, status and traps |
+| `crates/isa/arm/src/aarch64/{memory,system,jit}/` | Stage-1 MMU and guest memory access, system registers and exception entry, and native execution |
+| `crates/isa/arm/src/aarch32/{cpu,execute,memory,system}/` | CPU state and checkpoints, Arm, Thumb, VFP, NEON, Jazelle and XScale instructions, MMUs and TCM, and CP15 and DCC |
+| `crates/isa/arm/src/cortex_m/{cpu,execute,exception,system}/` | CPU state, Thumb instructions, exception entry and NVIC, and SCB and SysTick |
+| `src/isa/arm/` | Arm compatibility exports |
 | `crates/isa/riscv/model/src/` | RISC-V decoding, memory, scalar and vector operations, crypto and CSR definitions |
 | `crates/isa/riscv/src/cpu/` | RISC-V hart state, execution, translation and JIT integration |
 | `crates/isa/hexagon/model/src/` | Hexagon packet decode, generated opcodes, shared scalar/HVX operations, Monitor and HVM state |
@@ -319,12 +322,12 @@ and callers before changing an interface.
 | `crates/smir/src/ir/ops/x86_feature_guards.rs` | Exact APX and TBM guard checks for both host lowerers |
 | `crates/oracle/src/` | Stateless decode/lift/analysis output |
 | `crates/user/core/src/` | Executable image parsing, guest address spaces, frame arenas, mapping sources and supplied filesystems, process clocks, consoles, entropy, readiness, worker tracking, scheduling and instruction tracing |
-| `crates/user/cpu/src/` | AArch32, AArch64, RV64 and x86 user-mode CPU adapters, storage interfaces and GDB register codecs |
+| `crates/user/cpu/src/` | AArch32, AArch64, RV64 and x86 user-mode CPU adapters, storage interfaces, GDB server and register codecs |
 | `crates/user/darwin/src/` | Darwin process loading, BSD and Mach calls, scheduling and GDB |
 | `crates/user/linux/src/` | Linux process loading, syscalls, memory ownership, scheduling and GDB |
 | `crates/user/{darwin,linux,windows}/src/abi/` | Darwin and Linux syscall tables, error numbers and type layouts, Windows architecture identifiers and process layouts |
 | `crates/user/windows/src/` | Windows process loading, DLL services, registry, scheduling and exception handling |
-| `src/user/` | User-mode GDB server and CPU integration tests |
+| `src/user/` | Compatibility exports and CPU integration tests |
 | `crates/vm/src/debug/` | GDB protocol and debugger behavior |
 | `crates/observability/src/` | Tracing and profiling |
 | `capi/` | Stable C ABI, C++ wrapper, packaging, ABI consumers |
@@ -374,8 +377,8 @@ the exact guest frontier.
 | New SMIR operation | `crates/smir/src/ir/ops/kind.rs` | all `OpKind` matches, interpreter ops, optimizer, lowerers |
 | x86-64 host lowering | `crates/smir/x86_64/src/lower/`, `crates/smir/x86_64/src/lower/{ops,jit}/` | `crates/smir/src/lower/x86_64/`, state, memory, JIT/runtime gate tests |
 | AArch64 host lowering | `crates/smir/src/lower/aarch64/`, including `encoding/`, `integer/` and `fusion/` | `crates/smir/src/runtime/admission/`, host-specific tests |
-| AArch64 guest semantics | `crates/isa/arm/model/src/decoder/aarch64/`, `crates/isa/arm/src/aarch64/cpu/` | `crates/smir/src/lift/arm/aarch64/`, ARM and differential tests |
-| AArch32/Thumb semantics | `crates/isa/arm/src/aarch32/`, `crates/isa/arm/model/src/decoder/{aarch32/,thumb.rs}` | `crates/smir/src/lift/arm/{aarch32,thumb}/`, ARM differential tests |
+| AArch64 guest semantics | `crates/isa/arm/model/src/decoder/aarch64/`, `crates/isa/arm/src/aarch64/{cpu,execute}/` | `crates/smir/src/lift/arm/aarch64/`, ARM and differential tests |
+| AArch32/Thumb semantics | `crates/isa/arm/src/aarch32/`, `crates/isa/arm/model/src/decoder/{aarch32,thumb}/` | `crates/smir/src/lift/arm/{aarch32,thumb}/`, ARM differential tests |
 | RISC-V semantics | `crates/isa/riscv/model/src/`, `crates/isa/riscv/src/cpu/` | `crates/smir/src/lift/riscv/`, lift/differential/JIT tests |
 | Hexagon semantics | `crates/isa/hexagon/src/semantics/`, `crates/isa/hexagon/model/src/`, `crates/isa/hexagon/src/cpu/` | `crates/smir/src/lift/hexagon/`, packet/HVX differential tests |
 | eBPF / Solana SBPF semantics | `crates/isa/ebpf/`, `crates/isa/ebpf/src/memory/` | `crates/smir/src/lift/ebpf/`, `tests/suites/smir/lift/ebpf.rs`, `tests/suites/differential/ebpf/main.rs` |
@@ -720,7 +723,7 @@ Representative current trees:
 - `crates/smir/interpreter/src/interpret/ops/`
 - `crates/smir/x86_64/src/lower/ops/`
 - `crates/smir/src/lower/aarch64/`
-- `crates/isa/arm/src/aarch64/cpu/{simd,sve,math}/`
+- `crates/isa/arm/src/aarch64/execute/{simd,sve,math}/`
 - `crates/isa/x86_64/src/execute/`
 
 ### 9.2 Size thresholds
@@ -738,8 +741,8 @@ For hand-maintained source:
 
 Run `python3 -B tools/ci/structure/check.py HEAD^` on committed changes.
 The [structural checks](docs/development/repository-migration.md#structural-checks)
-compare source debt per file and verify workspace boundaries. Update
-`tools/ci/structure/debt.toml` when a registered source changes size, and
+compare source debt per file, warn when a handwritten source passes 1,500 lines
+and verify workspace boundaries. Update `tools/ci/structure/debt.toml` when a registered source changes size, and
 `tools/ci/structure/dependencies.toml` when an engine crate gains or loses an
 internal dependency. Do not register new debt to make the check pass.
 

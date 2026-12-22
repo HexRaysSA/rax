@@ -3,6 +3,7 @@ use super::*;
 use crate::abi::tables::nr;
 use crate::arch::Rv;
 use crate::syscall::{Ctx, bsd::file};
+use std::sync::atomic::AtomicBool;
 
 const ENTRY: u64 = 0x1_0000_1000;
 

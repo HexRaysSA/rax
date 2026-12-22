@@ -1,6 +1,6 @@
 //! Architectural Undefined entry through the actual vCPU fetch/step path.
 use super::*;
-use rax_isa_arm::aarch32::cp15::{Cpacr, Sctlr};
+use rax_isa_arm::aarch32::system::cp15::{Cpacr, Sctlr};
 
 fn fp_vcpu(thumb: bool) -> Aarch32Vcpu {
     let raw = 0xee30_0a20u32;

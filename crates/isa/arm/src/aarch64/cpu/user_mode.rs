@@ -207,7 +207,7 @@ impl AArch64Cpu {
     /// PSTATE as `SPSR_ELx` records it for an exception taken from EL0:
     /// NZCV, TCO, DIT, UAO, PAN, SS, IL, SSBS, BTYPE, DAIF, and `M = EL0t`.
     pub fn el0_spsr(&self) -> u64 {
-        crate::aarch64::exceptions::build_spsr(
+        crate::aarch64::system::exceptions::build_spsr(
             self.nzcv, self.daif, 0, false, self.ssbs, self.pan, self.uao, self.dit, self.tco,
             self.btype, self.il, self.ss,
         )
@@ -221,7 +221,7 @@ impl AArch64Cpu {
             return false;
         }
         let (nzcv, daif, _, _, ssbs, pan, uao, dit, tco, btype, il, ss) =
-            crate::aarch64::exceptions::parse_spsr(spsr);
+            crate::aarch64::system::exceptions::parse_spsr(spsr);
         self.nzcv = nzcv;
         self.daif = daif;
         self.ssbs = ssbs;

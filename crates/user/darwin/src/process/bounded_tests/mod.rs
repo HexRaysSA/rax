@@ -1,6 +1,7 @@
 //! Static Mach-O fixtures exercise bounded execution without a host dyld.
 use super::*;
 use rax_user_core::image::macho::*;
+use std::sync::atomic::{AtomicBool, Ordering};
 
 mod closed_pipe_tests;
 mod closed_spawn_tests;
@@ -918,8 +919,8 @@ fn supplied_mmap_preserves_copy_on_write_eof_and_guest_page_granularity() {
     use crate::{
         abi::Errno,
         arch::Rv,
+        memory,
         syscall::{Ctx, bsd::file, mem},
-        vm,
     };
     for abi in [DarwinAbi::X86_64, DarwinAbi::Arm64] {
         let mut p = process(abi);
@@ -951,7 +952,7 @@ fn supplied_mmap_preserves_copy_on_write_eof_and_guest_page_granularity() {
             &mut ctx,
             0,
             2 * page,
-            vm::VM_PROT_WRITE,
+            memory::VM_PROT_WRITE,
             mem::MAP_PRIVATE | mem::MAP_UNIX03,
             fd,
             0,
@@ -966,7 +967,7 @@ fn supplied_mmap_preserves_copy_on_write_eof_and_guest_page_granularity() {
             &mut ctx,
             0,
             page,
-            vm::VM_PROT_READ,
+            memory::VM_PROT_READ,
             mem::MAP_SHARED | mem::MAP_UNIX03,
             fd,
             0,
@@ -976,7 +977,7 @@ fn supplied_mmap_preserves_copy_on_write_eof_and_guest_page_granularity() {
         assert_eq!(ctx.read(shared, 6).unwrap(), b"abcdef");
         assert_eq!(ctx.write(shared, b"x"), Err(Errno::EFAULT));
         assert_eq!(
-            mem::mprotect(&mut ctx, shared, page, vm::VM_PROT_WRITE),
+            mem::mprotect(&mut ctx, shared, page, memory::VM_PROT_WRITE),
             Err(Errno::EACCES)
         );
         assert_eq!(
@@ -984,7 +985,7 @@ fn supplied_mmap_preserves_copy_on_write_eof_and_guest_page_granularity() {
                 &mut ctx,
                 0,
                 page,
-                vm::VM_PROT_WRITE,
+                memory::VM_PROT_WRITE,
                 mem::MAP_SHARED | mem::MAP_UNIX03,
                 fd,
                 0
@@ -996,7 +997,7 @@ fn supplied_mmap_preserves_copy_on_write_eof_and_guest_page_granularity() {
                 &mut ctx,
                 0,
                 page,
-                vm::VM_PROT_READ,
+                memory::VM_PROT_READ,
                 mem::MAP_PRIVATE | mem::MAP_UNIX03,
                 fd,
                 1
@@ -1008,7 +1009,7 @@ fn supplied_mmap_preserves_copy_on_write_eof_and_guest_page_granularity() {
                 &mut ctx,
                 0,
                 u64::MAX,
-                vm::VM_PROT_READ,
+                memory::VM_PROT_READ,
                 mem::MAP_PRIVATE,
                 fd,
                 0
@@ -1685,8 +1686,8 @@ fn embedded_vm_queries_and_advice_reject_rounding_overflow() {
     use crate::{
         abi::{Errno, tables::nr},
         arch::Rv,
+        memory,
         syscall::{Ctx, bsd, mem},
-        vm,
     };
     for abi in [DarwinAbi::X86_64, DarwinAbi::Arm64] {
         let mut p = process_with_profile(abi, true);
@@ -1705,7 +1706,7 @@ fn embedded_vm_queries_and_advice_reject_rounding_overflow() {
             &[
                 0,
                 page,
-                u64::from(vm::VM_PROT_READ | vm::VM_PROT_WRITE),
+                u64::from(memory::VM_PROT_READ | memory::VM_PROT_WRITE),
                 u64::from(mem::MAP_PRIVATE | mem::MAP_ANON),
                 u64::MAX,
                 0,

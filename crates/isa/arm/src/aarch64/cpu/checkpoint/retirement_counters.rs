@@ -183,7 +183,7 @@ fn restored_hot_a64_counters_use_actual_native_entries_at_every_boundary() {
             );
             cpu.jit
                 .hot
-                .insert(ENTRY, super::super::A64_JIT_HOT_THRESHOLD - 1);
+                .insert(ENTRY, crate::aarch64::jit::A64_JIT_HOT_THRESHOLD - 1);
             assert!(matches!(cpu.step_system().unwrap(), CpuExit::Continue));
             assert_eq!(
                 cpu.jit.bounded_runs, 1,

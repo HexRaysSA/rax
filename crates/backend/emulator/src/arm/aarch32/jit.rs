@@ -5,7 +5,8 @@
 //! so external RAM writes or self-modifying code never execute stale native
 //! code. Multi-word transfers (`LDM`/`STM`/`PUSH`/`POP`), predicated data
 //! instructions, Thumb IT blocks, system/VFP/exclusive instructions, and
-//! unaligned `LDRD`/`STRD` stay on [`Executor`](rax_isa_arm::aarch32::instructions::Executor).
+//! unaligned `LDRD`/`STRD` stay on
+//! [`Executor`](rax_isa_arm::aarch32::execute::instructions::Executor).
 
 use std::collections::HashMap;
 

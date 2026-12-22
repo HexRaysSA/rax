@@ -11,7 +11,7 @@
 //! forms fail explicitly, without lossy Unicode conversion or guest writes.
 
 use super::{codepage, parse::Argument};
-use crate::fs::{DriveMap, WinPath, dos_device, full_path};
+use crate::filesystem::{DriveMap, WinPath, dos_device, full_path};
 use crate::hle::ApiErr;
 use crate::process::Proc;
 use std::path::{Path, PathBuf};

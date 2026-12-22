@@ -1100,7 +1100,7 @@ fn load_dll_from(p: &mut Proc, name: &str, parent: Option<&str>) -> Result<usize
                 .cfg
                 .exe_host_path
                 .parent()
-                .and_then(|dir| super::fs::find_case_insensitive(dir, &norm))
+                .and_then(|dir| crate::filesystem::find_case_insensitive(dir, &norm))
             {
                 return load_native(p, &file, &norm);
             }

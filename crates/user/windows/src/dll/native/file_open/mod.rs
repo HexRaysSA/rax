@@ -10,7 +10,7 @@ use super::file_attributes::{attributes, path};
 use super::named_object::{Checked, Failure, finish_with, status};
 use super::query::probe_write;
 use crate::arch::WinArch;
-use crate::fs::FileLifetime;
+use crate::filesystem::FileLifetime;
 use crate::hle::{ApiErr, ApiResult, Ctx};
 use crate::memory::Mem;
 use crate::nt::status::*;
@@ -172,7 +172,7 @@ fn sharing(access: u32) -> u32 {
 
 pub(in super::super) fn shared_lifetime(
     c: &Ctx,
-    identity: &crate::fs::FileIdentity,
+    identity: &crate::filesystem::FileIdentity,
     access: u32,
     share: u32,
 ) -> Checked<Option<Arc<FileLifetime>>> {
@@ -307,7 +307,7 @@ pub(super) fn kernel(
         .as_ref()
         .is_some_and(|request| matches!(request.disposition, 0 | 4 | 5))
         && let Ok(metadata) = std::fs::metadata(&resolved.host)
-        && let Ok(identity) = crate::fs::FileIdentity::of(&resolved.host, &metadata)
+        && let Ok(identity) = crate::filesystem::FileIdentity::of(&resolved.host, &metadata)
         && crate::object_namespace::file_data::is_live(c.p, &identity)
     {
         return Err(c
@@ -342,7 +342,7 @@ pub(super) fn kernel(
         // Use the canonical volume spelling used for the absolute open.
         // FILE_NAME_OPENED can otherwise retain a short or differently
         // cased drive mapping that is not a prefix of the opened path.
-        crate::fs::FileNameOrigin::capture(&resolved.base, Vec::new())
+        crate::filesystem::FileNameOrigin::capture(&resolved.base, Vec::new())
             .map_err(|e| format!("retained naming root: {e}"))
     } else {
         super::file_name_origin::nt(
