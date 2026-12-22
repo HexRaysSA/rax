@@ -70,7 +70,7 @@ impl PreparedSystemControlCheckpoint {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::interconnect::bus::IoDevice;
+    use crate::bus::IoDevice;
 
     #[test]
     fn copied_state_preserves_refresh_phase_gate_and_output() {

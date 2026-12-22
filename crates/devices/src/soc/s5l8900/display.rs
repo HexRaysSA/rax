@@ -7,8 +7,8 @@
 #[derive(Clone, serde::Serialize, serde::Deserialize)]
 pub struct S5lLcd {
     #[serde(
-        serialize_with = "crate::support::checkpoint_serde::serialize_array",
-        deserialize_with = "crate::support::checkpoint_serde::array::<u32, _, 1024>"
+        serialize_with = "crate::checkpoint::checkpoint_serde::serialize_array",
+        deserialize_with = "crate::checkpoint::checkpoint_serde::array::<u32, _, 1024>"
     )]
     pub(super) regs: [u32; 0x400],
     /// Periodic vsync/refresh interrupt level (raised by `tick`).

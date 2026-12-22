@@ -1,11 +1,14 @@
 //! Short names for the device models that boards and the runtime connect.
 
-pub(crate) use rax_devices::interconnect::{bus, dma, map, pci, virtio};
+pub(crate) use rax_devices::audio::ac97;
+pub(crate) use rax_devices::display::vga;
+pub(crate) use rax_devices::firmware::fw_cfg;
+pub(crate) use rax_devices::input::i8042;
 pub(crate) use rax_devices::interrupt::{ioapic, lapic, pic};
-pub(crate) use rax_devices::peripheral::{
-    ac97, debug, e1000, fw_cfg, i8042, pl011, serial, uhci, vga,
-};
+pub(crate) use rax_devices::network::e1000;
+pub(crate) use rax_devices::serial::{debug, pl011, uart16550 as serial};
 pub(crate) use rax_devices::soc::{s3c64xx, sysctl};
-pub(crate) use rax_devices::storage::{ahci, block, fdc, ide, nvme, onenand};
-pub(crate) use rax_devices::support::io_pool;
+pub(crate) use rax_devices::storage::{ahci, block, fdc, ide, io_pool, nvme, onenand};
 pub(crate) use rax_devices::timer::{hpet, pit, rtc};
+pub(crate) use rax_devices::usb::uhci;
+pub(crate) use rax_devices::{bus, dma, pci, virtio};

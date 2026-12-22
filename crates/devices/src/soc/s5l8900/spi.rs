@@ -260,8 +260,8 @@ pub(super) const SPI_RX_FIFO_MAX: usize = 0x10000;
 #[derive(Clone, serde::Serialize, serde::Deserialize)]
 pub struct S5lSpi {
     #[serde(
-        serialize_with = "crate::support::checkpoint_serde::serialize_array",
-        deserialize_with = "crate::support::checkpoint_serde::array::<u32, _, 64>"
+        serialize_with = "crate::checkpoint::checkpoint_serde::serialize_array",
+        deserialize_with = "crate::checkpoint::checkpoint_serde::array::<u32, _, 64>"
     )]
     pub(super) regs: [u32; 64],
     #[serde(deserialize_with = "super::context::queue")]

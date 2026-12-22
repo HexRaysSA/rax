@@ -31,7 +31,7 @@
 //! [`has_pending_interrupt`]: Rtc::has_pending_interrupt
 //! [`clear_interrupt`]: Rtc::clear_interrupt
 
-use crate::interconnect::bus::IoDevice;
+use crate::bus::IoDevice;
 
 /// CMOS/RTC index (address) port.
 pub const RTC_ADDRESS: u16 = 0x70;

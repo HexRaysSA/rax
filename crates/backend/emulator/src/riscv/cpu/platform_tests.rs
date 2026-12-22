@@ -291,8 +291,8 @@ fn raw_hart_restore_requires_matching_shared_platform_profile() {
 #[test]
 fn uart_reads_consume_input_without_fetch_or_invalid_access_side_effects() {
     use crate::riscv::platform::PLIC_BASE;
-    use rax_devices::interconnect::bus::MmioDevice;
-    use rax_devices::peripheral::serial::Serial16550;
+    use rax_devices::bus::MmioDevice;
+    use rax_devices::serial::uart16550::Serial16550;
 
     let (mem, platform) = fixture(false);
     let mut uart = Serial16550::new_mmio(UART_BASE);

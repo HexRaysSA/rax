@@ -15,7 +15,7 @@ fn key<'de, D: serde::Deserializer<'de>>(d: D) -> std::result::Result<Option<Vec
     #[derive(Deserialize)]
     struct Key(#[serde(deserialize_with = "bytes")] Vec<u8>);
     fn bytes<'de, D: serde::Deserializer<'de>>(d: D) -> std::result::Result<Vec<u8>, D::Error> {
-        rax_devices::support::checkpoint_serde::vector::<u8, D, 32>(d)
+        rax_devices::checkpoint::checkpoint_serde::vector::<u8, D, 32>(d)
     }
     Option::<Key>::deserialize(d).map(|v| v.map(|v| v.0))
 }

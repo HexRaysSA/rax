@@ -3,7 +3,7 @@
 //! 16-bit word indexes from Linux include/linux/mtd/onenand_regs.h.
 //! XEKC1 OSBL 0x034ba460 selects SA1, SA2, SA8 and a 2 KiB data buffer.
 use super::block::BlockBackend;
-use crate::interconnect::bus::MmioDevice;
+use crate::bus::MmioDevice;
 use rax_core::error::{Error, Result};
 use serde::{Deserialize, Serialize};
 use std::sync::{Arc, Mutex};

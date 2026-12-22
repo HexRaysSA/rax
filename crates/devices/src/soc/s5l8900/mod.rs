@@ -337,7 +337,7 @@ mod pl192_tests {
 #[cfg(test)]
 mod aes_engine_tests {
     use super::*;
-    use crate::support::crypto::{AesKey, aes_cbc_decrypt};
+    use crate::soc::crypto::{AesKey, aes_cbc_decrypt};
 
     fn hex(s: &str) -> Vec<u8> {
         (0..s.len())

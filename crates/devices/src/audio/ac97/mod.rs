@@ -64,7 +64,7 @@
 //! * Variable-rate audio (VRA) negotiation beyond storing the bits, S/PDIF, and
 //!   the AC'97 2.3 slot-mapping registers.
 
-use crate::interconnect::bus::IoDevice;
+use crate::bus::IoDevice;
 
 /// Abstraction over guest physical memory used by the bus-master DMA engine.
 ///

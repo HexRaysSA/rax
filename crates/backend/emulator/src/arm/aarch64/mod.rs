@@ -34,7 +34,7 @@ use vm_memory::{Bytes, GuestAddress, GuestMemory, GuestMemoryMmap, GuestMemoryRe
 
 use rax_contracts::{MemAccess, MemRecord, VCpu, VcpuExit};
 use rax_core::error::{Error, GuestMemoryFault, MemoryAccessKind, MemoryFaultKind, Result};
-use rax_devices::peripheral::pl011::{Pl011, Pl011MmioDevice};
+use rax_devices::serial::pl011::{Pl011, Pl011MmioDevice};
 use rax_isa_arm::aarch64::{AArch64Config, AArch64Cpu, Gic};
 use rax_memory::FlatTranslation;
 use rax_memory::arm_virt::{
@@ -410,7 +410,7 @@ impl GuestBridge {
         if self.devices_enabled && in_window(addr, UART_BASE, UART_SIZE) {
             if let Some(uart) = self.late.uart.get() {
                 let mut dev = Pl011MmioDevice::new(UART_BASE, uart.clone());
-                rax_devices::interconnect::bus::MmioDevice::read(&mut dev, addr, buf);
+                rax_devices::bus::MmioDevice::read(&mut dev, addr, buf);
             } else {
                 buf.fill(0);
             }
@@ -474,7 +474,7 @@ impl ArmMemory for GuestBridge {
         if self.devices_enabled && in_window(addr, UART_BASE, UART_SIZE) {
             if let Some(uart) = self.late.uart.get() {
                 let mut dev = Pl011MmioDevice::new(UART_BASE, uart.clone());
-                rax_devices::interconnect::bus::MmioDevice::write(&mut dev, addr, data);
+                rax_devices::bus::MmioDevice::write(&mut dev, addr, data);
             }
             self.sync_uart_irq();
             self.recorder.record(MemAccess::Write, addr, data);

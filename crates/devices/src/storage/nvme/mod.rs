@@ -67,8 +67,8 @@
 //! Native interrupt injection, extended queue admission, feature negotiation,
 //! and complete checkpoint/media integration remain separate work.
 
-use crate::interconnect::bus::MmioDevice;
-use crate::interconnect::virtio::block_image::BlockImage;
+use crate::bus::MmioDevice;
+use rax_devices_core::block_image::BlockImage;
 use std::sync::Arc;
 
 /// Callback invoked whenever the controller's aggregate interrupt line changes.
@@ -82,7 +82,7 @@ mod sgl;
 
 // Reuse the guest-memory DMA abstraction defined for the virtio transport so
 // the command path can be unit-tested against a plain byte buffer.
-pub use crate::interconnect::virtio::{Mem, VecMem};
+pub use crate::virtio::{Mem, VecMem};
 
 // ---- Controller register offsets -------------------------------------------
 
@@ -1179,7 +1179,7 @@ impl<M: Mem + Send> MmioDevice for NvmeController<M> {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::interconnect::bus::MmioDevice;
+    use crate::bus::MmioDevice;
 
     const BASE: u64 = 0xfeb0_0000;
 

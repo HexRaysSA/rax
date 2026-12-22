@@ -72,7 +72,7 @@ mod tests {
 }
 
 pub(super) fn files<'de, D: serde::Deserializer<'de>>(d: D) -> Result<Vec<FileEntry>, D::Error> {
-    crate::support::checkpoint_serde::vector::<FileEntry, D, 65504>(d)
+    crate::checkpoint::checkpoint_serde::vector::<FileEntry, D, 65504>(d)
 }
 
 pub(super) fn items<'de, D: serde::Deserializer<'de>>(
@@ -82,7 +82,7 @@ pub(super) fn items<'de, D: serde::Deserializer<'de>>(
     struct Bytes(Vec<u8>);
     impl<'de> Deserialize<'de> for Bytes {
         fn deserialize<D: Deserializer<'de>>(d: D) -> Result<Self, D::Error> {
-            crate::support::checkpoint_serde::vector::<u8, D, 62914560>(d).map(Self)
+            crate::checkpoint::checkpoint_serde::vector::<u8, D, 62914560>(d).map(Self)
         }
     }
     struct Items;

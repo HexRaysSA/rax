@@ -16,13 +16,13 @@ use std::sync::{Arc, Mutex, OnceLock};
 use rax_contracts::{VCpu, VcpuExit};
 use rax_core::guest::Aarch32Isa;
 use rax_core::{Error, Result};
+use rax_devices::soc::crypto::{AesKey, aes_cbc_decrypt, sha1};
 use rax_devices::soc::s3c64xx::S3cUart;
 use rax_devices::soc::s5l8900::{
     AES_UID_KEY, AesKeyType, GPIO_NUMINTGROUPS, NAND_BYTES_PER_SPARE, Pl192, S5lAes, S5lChipId,
     S5lClock, S5lDmac, S5lGpio, S5lI2c, S5lLcd, S5lNand, S5lNandEcc, S5lSdio, S5lSpi, S5lSysic,
     S5lTimer, S5lUsb,
 };
-use rax_devices::support::crypto::{AesKey, aes_cbc_decrypt, sha1};
 use rax_isa_arm::aarch32::cpu::{ArmMemory, Armv7Cpu, MemoryError, ProcessorMode};
 use rax_isa_arm::aarch32::events::EventGroup;
 use rax_isa_arm::aarch32::instructions::{ExceptionType, ExclusiveMonitor, ExecResult, Executor};

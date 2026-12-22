@@ -25,7 +25,7 @@ use rax_contracts::{ClockIdle, VCpu, VcpuExit};
 use rax_core::guest::Aarch32Isa;
 use rax_core::timing::TimingContext;
 use rax_core::{Error, Result, codec};
-use rax_devices::interrupt::pl190_vic::Pl190Vic;
+use rax_devices::interrupt::vic::Pl190Vic;
 use rax_devices::soc::integrator::{
     CM_CTRL_REMAP, IntegratorCmRegs, IntegratorCpCtrl, IntegratorPic, IntegratorTimers,
 };

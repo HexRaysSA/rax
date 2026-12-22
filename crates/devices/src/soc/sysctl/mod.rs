@@ -14,7 +14,7 @@
 
 use std::sync::{Arc, Mutex};
 
-use crate::interconnect::bus::IoDevice;
+use crate::bus::IoDevice;
 use crate::timer::pit::Pit;
 
 // ---- Port A (0x92) bit layout ------------------------------------------------

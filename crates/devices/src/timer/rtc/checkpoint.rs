@@ -148,7 +148,7 @@ mod cmos_bytes {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::interconnect::bus::IoDevice;
+    use crate::bus::IoDevice;
 
     #[test]
     fn all_writable_cmos_bytes_index_and_nmi_survive_prepared_publication() {

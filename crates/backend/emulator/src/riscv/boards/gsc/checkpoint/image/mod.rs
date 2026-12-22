@@ -7,27 +7,27 @@ const IMAGE_TAG: &[u8; 8] = b"RAXGSI02";
 const LEGACY_IMAGE_TAG: &[u8; 8] = b"RAXGSI01";
 const ROWS: usize = 65536;
 fn data<'de, D: serde::Deserializer<'de>>(d: D) -> std::result::Result<Vec<u8>, D::Error> {
-    rax_devices::support::checkpoint_serde::vector::<u8, D, MAX_STATE>(d)
+    rax_devices::checkpoint::checkpoint_serde::vector::<u8, D, MAX_STATE>(d)
 }
 fn spi<'de, D: serde::Deserializer<'de>>(d: D) -> std::result::Result<Vec<u8>, D::Error> {
-    rax_devices::support::checkpoint_serde::vector::<u8, D, AP_SPI_DATA_LEN>(d)
+    rax_devices::checkpoint::checkpoint_serde::vector::<u8, D, AP_SPI_DATA_LEN>(d)
 }
 fn fifo<'de, D: serde::Deserializer<'de>>(d: D) -> std::result::Result<Vec<u8>, D::Error> {
-    rax_devices::support::checkpoint_serde::vector::<u8, D, GSC_FIFO_RAM_LEN>(d)
+    rax_devices::checkpoint::checkpoint_serde::vector::<u8, D, GSC_FIFO_RAM_LEN>(d)
 }
 fn seen<'de, D: serde::Deserializer<'de>>(d: D) -> std::result::Result<Vec<u64>, D::Error> {
-    rax_devices::support::checkpoint_serde::vector::<u64, D, ROWS>(d)
+    rax_devices::checkpoint::checkpoint_serde::vector::<u64, D, ROWS>(d)
 }
 fn words<'de, D: serde::Deserializer<'de>>(d: D) -> std::result::Result<Vec<(u64, u32)>, D::Error> {
-    rax_devices::support::checkpoint_serde::vector::<(u64, u32), D, ROWS>(d)
+    rax_devices::checkpoint::checkpoint_serde::vector::<(u64, u32), D, ROWS>(d)
 }
 fn bits<'de, D: serde::Deserializer<'de>>(d: D) -> std::result::Result<Vec<(u64, bool)>, D::Error> {
-    rax_devices::support::checkpoint_serde::vector::<(u64, bool), D, ROWS>(d)
+    rax_devices::checkpoint::checkpoint_serde::vector::<(u64, bool), D, ROWS>(d)
 }
 fn commands<'de, D: serde::Deserializer<'de>>(d: D) -> std::result::Result<Vec<Vec<u8>>, D::Error> {
     #[derive(Deserialize)]
     struct Command(#[serde(deserialize_with = "data")] Vec<u8>);
-    rax_devices::support::checkpoint_serde::vector::<Command, D, ROWS>(d)
+    rax_devices::checkpoint::checkpoint_serde::vector::<Command, D, ROWS>(d)
         .map(|v| v.into_iter().map(|v| v.0).collect())
 }
 fn canonical<T>(v: &[(u64, T)]) -> bool {

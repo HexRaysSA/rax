@@ -1,9 +1,9 @@
 //! One classic CLINT and PLIC per generic RV64 VMM, shared by every hart.
 //!
-//! Register semantics follow the retained ACLINT 1.0-rc4 compatibility map.
-//! The platform supplies a 10 MHz clock; this is independent of CPU retirement
-//! frequency. Unimplemented slots read zero and ignore writes. Unsupported
-//! widths, alignment and boundary crossings fault before any state changes.
+//! `rax_devices` owns both register models. The platform supplies their 10 MHz
+//! clock, which is independent of CPU retirement frequency, routes their
+//! outputs to harts and saves them in one checkpoint. Unsupported widths,
+//! alignment and boundary crossings fault before any state changes.
 use super::sbi::{
     HartStartRequest, HsmState, SBI_ERR_ALREADY_STARTED, SBI_ERR_ALREADY_STOPPED,
     SBI_ERR_INVALID_PARAM, SBI_SUCCESS,
@@ -14,8 +14,11 @@ use rax_core::sync::{VcpuKick, kick_bits};
 use rax_core::timing::{
     CLOCK_EPOCH_QUANTA, ClockMode, ClockState, RETIREMENT_FREQUENCY_HZ, TimingContext,
 };
-use rax_devices::interconnect::bus::{MmioDevice, MmioRange};
-use rax_devices::peripheral::serial::Serial16550;
+use rax_devices::bus::{MmioDevice, MmioRange};
+use rax_devices::interrupt::plic;
+use rax_devices::register::AccessError;
+use rax_devices::serial::uart16550::Serial16550;
+use rax_devices::timer::clint::{self, Clint};
 use rax_isa_riscv::{MemError, MemResult};
 use rax_state::snapshot::CpuState;
 use serde::{Deserialize, Serialize};
@@ -24,10 +27,8 @@ use std::sync::{
     atomic::{AtomicU8, AtomicU64, Ordering},
 };
 
-mod plic;
-
-pub const BASE: u64 = 0x0200_0000;
-pub const LEN: u64 = 0x1_0000;
+pub const BASE: u64 = clint::BASE;
+pub const LEN: u64 = clint::LEN;
 pub const PLIC_BASE: u64 = plic::BASE;
 pub const PLIC_LEN: u64 = plic::LEN;
 pub const UART_BASE: u64 = 0x1000_0000;
@@ -35,9 +36,7 @@ pub const UART_LEN: u64 = 8;
 pub const FINISHER_BASE: u64 = 0x0010_0000;
 const FINISHER_LEN: u64 = 0x1000;
 const FINISHER_PASS: u32 = 0x5555;
-pub const FREQUENCY_HZ: u64 = 10_000_000;
-const COMPARE: u64 = 0x4000;
-const TIME: u64 = 0xbff8;
+pub const FREQUENCY_HZ: u64 = clint::FREQUENCY_HZ;
 const CLINT_PROFILE: u8 = 1;
 const PLIC_PROFILE: u8 = 2;
 const ARCHITECTURAL_TRAPS_PROFILE: u8 = 4;
@@ -54,28 +53,13 @@ const FINISHER_VERSION: u8 = 5;
 pub struct PlatformCheckpoint {
     version: u8,
     ram_end: u64,
-    #[serde(deserialize_with = "saved_software")]
-    msip: Vec<bool>,
-    #[serde(deserialize_with = "saved_compare")]
-    compare: Vec<u64>,
-    offset: u64,
+    clint: Clint,
     #[serde(skip)]
     plic: Option<plic::Plic>,
     #[serde(skip)]
     shutdown: bool,
 }
 
-fn saved_software<'de, D: serde::Deserializer<'de>>(
-    d: D,
-) -> std::result::Result<Vec<bool>, D::Error> {
-    rax_core::checkpoint_serde::vector::<bool, D, { u8::MAX as usize }>(d)
-}
-
-fn saved_compare<'de, D: serde::Deserializer<'de>>(
-    d: D,
-) -> std::result::Result<Vec<u64>, D::Error> {
-    rax_core::checkpoint_serde::vector::<u64, D, { u8::MAX as usize }>(d)
-}
 impl PlatformCheckpoint {
     /// Rebuild a hart's cached inputs from the shared devices at `clock`.
     pub fn project_cpu(
@@ -90,11 +74,12 @@ impl PlatformCheckpoint {
 
     pub fn signals_at(&self, hart: usize, ticks: u64) -> Result<Signals> {
         let (software, compare) = self
+            .clint
             .msip
             .get(hart)
-            .zip(self.compare.get(hart))
+            .zip(self.clint.compare.get(hart))
             .ok_or_else(|| invalid("hart outside topology"))?;
-        let time = ticks.wrapping_add(self.offset);
+        let time = self.clint.time(ticks);
         Ok(Signals {
             time,
             software: *software,
@@ -114,8 +99,7 @@ impl PlatformCheckpoint {
         ) || count == 0
             || count > 255
             || self.ram_end != ram_end
-            || self.msip.len() != count
-            || self.compare.len() != count
+            || !self.clint.matches_topology(count)
             || self.shutdown && self.version != FINISHER_VERSION
         {
             return Err(invalid("checkpoint topology or version differs"));
@@ -244,7 +228,7 @@ fn fault(address: u64, size: usize) -> MemError {
     }
 }
 pub fn overlapping_controller(address: u64, size: usize) -> Option<&'static str> {
-    if overlaps_clint(address, size) {
+    if clint::overlaps(address, size) {
         Some("CLINT")
     } else if plic::overlaps(address, size) {
         Some("PLIC")
@@ -259,16 +243,10 @@ pub fn overlaps_finisher(address: u64, size: usize) -> bool {
         && u128::from(address) + size as u128 > u128::from(FINISHER_BASE)
 }
 
-fn overlaps_clint(address: u64, size: usize) -> bool {
-    size != 0
-        && u128::from(address) < u128::from(BASE + LEN)
-        && u128::from(address) + size as u128 > u128::from(BASE)
-}
-
-fn plic_fault(error: plic::AccessError, addr: u64, size: usize) -> MemError {
+fn controller_fault(error: AccessError, addr: u64, size: usize) -> MemError {
     match error {
-        plic::AccessError::Range => fault(addr, size),
-        plic::AccessError::Alignment => MemError::Misaligned { addr, size },
+        AccessError::Range => fault(addr, size),
+        AccessError::Alignment => MemError::Misaligned { addr, size },
     }
 }
 
@@ -279,52 +257,7 @@ pub struct Signals {
     pub timer: bool,
     pub external: Option<(bool, bool)>,
 }
-enum Register {
-    Software(usize),
-    Compare(usize, u32),
-    Time(u32),
-    Reserved,
-}
-fn register(address: u64, size: usize, count: usize) -> MemResult<Register> {
-    if !matches!(size, 4 | 8)
-        || address < BASE
-        || address
-            .checked_add(size as u64)
-            .is_none_or(|end| end > BASE + LEN)
-    {
-        return Err(fault(address, size));
-    }
-    if address & (size as u64 - 1) != 0 {
-        return Err(MemError::Misaligned {
-            addr: address,
-            size,
-        });
-    }
-    let offset = address - BASE;
-    if offset < COMPARE {
-        if size != 4 {
-            return Err(fault(address, size));
-        }
-        let index = (offset / 4) as usize;
-        return Ok(if index < count {
-            Register::Software(index)
-        } else {
-            Register::Reserved
-        });
-    }
-    if (TIME..TIME + 8).contains(&offset) {
-        return Ok(Register::Time(((offset - TIME) * 8) as u32));
-    }
-    if offset < TIME {
-        let index = ((offset - COMPARE) / 8) as usize;
-        return Ok(if index < count {
-            Register::Compare(index, ((offset & 7) * 8) as u32)
-        } else {
-            Register::Reserved
-        });
-    }
-    Ok(Register::Reserved)
-}
+
 impl Platform {
     pub fn new(
         count: u8,
@@ -335,7 +268,6 @@ impl Platform {
         if count == 0 {
             return Err(invalid("empty hart topology"));
         }
-        let offset = clock.counter_ticks(FREQUENCY_HZ).wrapping_neg();
         let registers = PlatformCheckpoint {
             version: if architectural_traps {
                 FINISHER_VERSION
@@ -343,9 +275,7 @@ impl Platform {
                 PLIC_VERSION
             },
             ram_end,
-            msip: vec![false; usize::from(count)],
-            compare: vec![u64::MAX; usize::from(count)],
-            offset,
+            clint: Clint::new(count, clock.counter_ticks(FREQUENCY_HZ)),
             plic: Some(plic::Plic::new(count)),
             shutdown: false,
         };
@@ -408,7 +338,7 @@ impl Platform {
 
     pub(crate) fn sbi_set_timer(&self, hart_id: u32, stime_value: u64) {
         if let Ok(mut state) = self.state.lock() {
-            if let Some(slot) = state.registers.compare.get_mut(hart_id as usize) {
+            if let Some(slot) = state.registers.clint.compare.get_mut(hart_id as usize) {
                 *slot = stime_value;
             }
         }
@@ -434,7 +364,7 @@ impl Platform {
         }
         if let Ok(mut state) = self.state.lock() {
             for &hart in &targeted {
-                state.registers.msip[hart] = true;
+                state.registers.clint.msip[hart] = true;
             }
         }
         for hart in targeted {
@@ -684,7 +614,7 @@ impl Platform {
     }
     pub(crate) fn claims(&self, address: u64, size: usize) -> bool {
         let profile = self.profile.load(Ordering::Acquire);
-        profile & CLINT_PROFILE != 0 && overlaps_clint(address, size)
+        profile & CLINT_PROFILE != 0 && clint::overlaps(address, size)
             || profile & PLIC_PROFILE != 0 && plic::overlaps(address, size)
             || profile & FINISHER_PROFILE != 0 && overlaps_finisher(address, size)
     }
@@ -724,9 +654,10 @@ impl Platform {
                 .ok_or_else(|| fault(address, size))?;
             return plic
                 .probe(address, size)
-                .map_err(|error| plic_fault(error, address, size));
+                .map_err(|error| controller_fault(error, address, size));
         }
-        register(address, size, self.count).map(|_| ())
+        clint::probe(address, size, self.count)
+            .map_err(|error| controller_fault(error, address, size))
     }
     pub fn read(&self, address: u64, bytes: &mut [u8]) -> MemResult<()> {
         if self.finisher_access(address, bytes.len())? {
@@ -749,24 +680,21 @@ impl Platform {
             }
             let value = plic
                 .read(address)
-                .map_err(|error| plic_fault(error, address, size))?;
+                .map_err(|error| controller_fault(error, address, size))?;
             bytes.copy_from_slice(&value.to_le_bytes());
             return Ok(());
         }
-        let reg = register(address, bytes.len(), self.count)?;
+        let size = bytes.len();
         let ticks = self.clock.counter_ticks(FREQUENCY_HZ);
-        let state = self.state.lock().map_err(|_| fault(address, bytes.len()))?;
+        let state = self.state.lock().map_err(|_| fault(address, size))?;
         if !state.enabled {
-            return Err(fault(address, bytes.len()));
+            return Err(fault(address, size));
         }
-        let value = match reg {
-            Register::Software(id) => u64::from(state.registers.msip[id]),
-            Register::Compare(id, shift) => state.registers.compare[id] >> shift,
-            Register::Time(shift) => ticks.wrapping_add(state.registers.offset) >> shift,
-            Register::Reserved => 0,
-        };
-        bytes.copy_from_slice(&value.to_le_bytes()[..bytes.len()]);
-        Ok(())
+        state
+            .registers
+            .clint
+            .read(address, bytes, ticks)
+            .map_err(|error| controller_fault(error, address, size))
     }
     pub fn write(&self, address: u64, bytes: &[u8]) -> MemResult<()> {
         if self.finisher_access(address, bytes.len())? {
@@ -807,44 +735,19 @@ impl Platform {
             let raw = bytes.try_into().map_err(|_| fault(address, size))?;
             return plic
                 .write(address, u32::from_le_bytes(raw))
-                .map_err(|error| plic_fault(error, address, size));
+                .map_err(|error| controller_fault(error, address, size));
         }
-        let reg = register(address, bytes.len(), self.count)?;
+        let size = bytes.len();
         let ticks = self.clock.counter_ticks(FREQUENCY_HZ);
-        let mut state = self.state.lock().map_err(|_| fault(address, bytes.len()))?;
+        let mut state = self.state.lock().map_err(|_| fault(address, size))?;
         if !state.enabled {
-            return Err(fault(address, bytes.len()));
+            return Err(fault(address, size));
         }
-        let mut raw = [0; 8];
-        raw[..bytes.len()].copy_from_slice(bytes);
-        let value = u64::from_le_bytes(raw);
-        let merge = |old: u64, shift: u32| {
-            if bytes.len() == 8 {
-                value
-            } else {
-                let mask = u64::from(u32::MAX) << shift;
-                (old & !mask) | ((value << shift) & mask)
-            }
-        };
-        let mut kick_target = None;
-        match reg {
-            Register::Software(id) => {
-                let asserted = value & 1 != 0;
-                state.registers.msip[id] = asserted;
-                if asserted {
-                    kick_target = Some(id);
-                }
-            }
-            Register::Compare(id, shift) => {
-                state.registers.compare[id] = merge(state.registers.compare[id], shift);
-                kick_target = Some(id);
-            }
-            Register::Time(shift) => {
-                state.registers.offset =
-                    merge(ticks.wrapping_add(state.registers.offset), shift).wrapping_sub(ticks);
-            }
-            Register::Reserved => {}
-        }
+        let kick_target = state
+            .registers
+            .clint
+            .write(address, bytes, ticks)
+            .map_err(|error| controller_fault(error, address, size))?;
         drop(state);
         if let Some(id) = kick_target {
             self.kick_hart(id, kick_bits::IRQ);
@@ -876,13 +779,13 @@ impl Platform {
         if !state.enabled {
             return Ok(None);
         }
-        let compare = *state
-            .registers
+        let clint = &state.registers.clint;
+        let compare = *clint
             .compare
             .get(id as usize)
             .ok_or_else(|| invalid("hart outside topology"))?;
-        let offset = state.registers.offset;
-        let now = ticks.wrapping_add(offset);
+        let offset = clint.offset;
+        let now = clint.time(ticks);
         if now >= compare {
             return Ok(None);
         }

@@ -1,7 +1,7 @@
 //! Complete port/engine/fatal-task state plus detached logical media.
 use super::super::checkpoint_wire::{Reader, Writer, invalid};
 use super::*;
-use crate::interconnect::virtio::block_image::ImageCheckpoint;
+use rax_devices_core::block_image::ImageCheckpoint;
 use std::io;
 const TAG: &[u8; 8] = b"RAXAHC01";
 #[derive(Clone, Debug, PartialEq, Eq)]

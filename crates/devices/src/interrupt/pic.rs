@@ -23,7 +23,7 @@
 //!   interrupt is acknowledged but its IRR bit is no longer asserted; the
 //!   spurious vector is returned WITHOUT setting an ISR bit.
 
-use crate::interconnect::bus::IoDevice;
+use crate::bus::IoDevice;
 use serde::{Deserialize, Serialize};
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]

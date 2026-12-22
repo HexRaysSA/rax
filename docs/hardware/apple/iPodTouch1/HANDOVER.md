@@ -222,7 +222,7 @@ every ~2 s — the cheapest way to see roughly where the boot is.
 4. For item 3 end‑to‑end you'll need the in‑ROM decrypt hook (devos50 intercepts the
    jump to the missing bootrom decrypt routine and decrypts in emulator logic) plus
    the S5L8900 GID key. RAX already has a correct AES/SHA1 engine
-   (`crates/devices/src/support/crypto.rs`, `S5lAes`); wire it to whichever path iBoot actually
+   (`crates/devices/src/soc/crypto.rs`, `S5lAes`); wire it to whichever path iBoot actually
    uses.
 
 ## Key files
@@ -230,7 +230,7 @@ every ~2 s — the cheapest way to see roughly where the boot is.
   `service_adm`, `step`.
 - `crates/devices/src/soc/s5l8900/mod.rs` — device models: `S5lTimer`, `S5lDmac`, `S5lUsb`,
   `S5lNand`, `S5lNandEcc`, `S5lAes`, `S5lSpi`, `S5lLcd`, `Pl192`, etc.
-- `crates/devices/src/support/crypto.rs` — AES‑128/192/256 + SHA‑1 (unit‑tested vs NIST/FIPS).
+- `crates/devices/src/soc/crypto.rs` — AES‑128/192/256 + SHA‑1 (unit‑tested vs NIST/FIPS).
 - `src/arch/arm.rs` — `load_s5l8900_firmware` (iBoot@0x18000000, bootrom@0x20000000,
   NOR@0x24000000).
 - `docs/hardware/apple/iPodTouch1/s5l8900-qemu.diff` — **the reference port** (diff

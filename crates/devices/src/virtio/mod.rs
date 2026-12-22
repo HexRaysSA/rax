@@ -539,7 +539,7 @@ impl<M: Mem + Send> MmioDevice for VirtioMmio<M> {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::interconnect::bus::MmioDevice;
+    use crate::bus::MmioDevice;
 
     /// A minimal device for exercising the transport in isolation.
     struct DummyDevice;

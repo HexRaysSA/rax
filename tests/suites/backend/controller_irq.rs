@@ -1,5 +1,4 @@
 //! Execute the actual PIC source, including its complete existing unit suite.
-use rax::devices as interconnect;
 use rax::devices::bus;
 
 #[path = "../../../crates/devices/src/interrupt/pic.rs"]

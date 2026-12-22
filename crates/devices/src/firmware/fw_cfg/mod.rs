@@ -24,7 +24,7 @@
 
 use std::collections::BTreeMap;
 
-use crate::interconnect::bus::IoDevice;
+use crate::bus::IoDevice;
 
 /// Selector (control) port: a 16-bit write selects an item and resets offset.
 pub const FW_CFG_PORT_SEL: u16 = 0x510;
@@ -217,7 +217,7 @@ impl IoDevice for FwCfg {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::interconnect::bus::IoDevice;
+    use crate::bus::IoDevice;
 
     /// Write a 16-bit selector value the way the guest would (16-bit OUT to
     /// 0x510), which the byte-oriented bus splits into low byte at 0x510 and

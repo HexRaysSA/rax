@@ -1,8 +1,5 @@
 //! Execute the production NVMe device through MMIO queues and traced guest DMA.
-mod interconnect {
-    pub use rax::devices::{bus, virtio};
-}
-use interconnect::{bus, virtio};
+use rax::devices::{bus, virtio};
 use rax_devices_core::checkpoint_wire;
 
 #[allow(dead_code)]

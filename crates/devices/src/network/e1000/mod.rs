@@ -48,7 +48,7 @@
 //! * PHY/MDIO management registers (`MDIC`), the second EEPROM-shadowed receive
 //!   address pair beyond RAL0/RAH0, and the flash interface.
 
-use crate::interconnect::bus::MmioDevice;
+use crate::bus::MmioDevice;
 
 /// Abstraction over guest physical memory used by the descriptor-ring code.
 ///

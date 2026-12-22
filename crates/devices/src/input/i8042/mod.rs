@@ -13,13 +13,13 @@
 //! # Interrupt model
 //!
 //! Like the other devices in this crate (see [`crate::timer::pit`] and
-//! [`crate::peripheral::serial`]), the 8042 does not own an IRQ callback. The PC
+//! [`crate::serial::uart16550`]), the 8042 does not own an IRQ callback. The PC
 //! port service drives the IRQ for the current output latch and updates the
 //! line at the exact byte boundary, including while settling native I/O.
 
 use std::collections::VecDeque;
 
-use crate::interconnect::bus::IoDevice;
+use crate::bus::IoDevice;
 
 /// Data port (output buffer on read, input buffer on write).
 pub const DATA_PORT: u16 = 0x60;
@@ -823,7 +823,7 @@ impl IoDevice for I8042 {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::interconnect::bus::IoDevice;
+    use crate::bus::IoDevice;
 
     fn fresh() -> I8042 {
         I8042::new()

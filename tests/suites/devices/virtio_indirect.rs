@@ -1,10 +1,7 @@
 //! Exercise the owning split-ring and block transport implementation.
 pub use rax::devices::bus;
-#[path = "../../../crates/devices/src/interconnect/virtio/mod.rs"]
+#[path = "../../../crates/devices/src/virtio/mod.rs"]
 pub mod virtio;
-pub mod interconnect {
-    pub use super::{bus, virtio};
-}
 
 use bus::MmioDevice;
 use std::sync::{Arc, Mutex};

@@ -72,8 +72,8 @@
 //! staggered spin-up and physical persistence of Vec-backed media are absent.
 //! See `docs/development/ahci-dma.md` for primary sources and reference limits.
 
-use crate::interconnect::bus::MmioDevice;
-use crate::interconnect::virtio::block_image::BlockImage;
+use crate::bus::MmioDevice;
+use rax_devices_core::block_image::BlockImage;
 use std::sync::Arc;
 
 /// Callback invoked whenever the controller's aggregate interrupt line changes.
@@ -85,7 +85,7 @@ mod dma;
 
 // Reuse the guest-memory DMA abstraction defined for the virtio transport so
 // the command path can be unit-tested against a plain byte buffer.
-pub use crate::interconnect::virtio::{Mem, VecMem};
+pub use crate::virtio::{Mem, VecMem};
 
 // ---- Generic Host Control register offsets ---------------------------------
 
@@ -868,7 +868,7 @@ impl<M: Mem + Send> MmioDevice for AhciController<M> {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::interconnect::bus::MmioDevice;
+    use crate::bus::MmioDevice;
 
     const BASE: u64 = 0xfeb0_0000;
 

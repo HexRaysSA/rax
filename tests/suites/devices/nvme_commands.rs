@@ -1,9 +1,7 @@
 //! Execute optional NVM data commands and their fault/advertisement contracts.
 #[path = "nvme_prp.rs"]
 mod support;
-mod interconnect {
-    pub use rax::devices::{bus, virtio};
-}
+use rax::devices::{bus, virtio};
 use support::nvme::*;
 use support::{Host, sqe};
 // Independent NVMe 1.4c wire constants also admit the unchanged parent device

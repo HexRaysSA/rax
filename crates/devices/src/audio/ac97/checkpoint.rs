@@ -1,6 +1,6 @@
 //! AC'97 mixer, DMA channels and retained sink accounting.
 use super::*;
-use crate::support::checkpoint_wire::{Reader, Writer, invalid};
+use crate::checkpoint::checkpoint_wire::{Reader, Writer, invalid};
 use std::io;
 const TAG: &[u8; 8] = b"RAXAC901";
 #[derive(Clone, Debug, PartialEq, Eq)]

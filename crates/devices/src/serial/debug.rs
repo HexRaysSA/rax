@@ -1,4 +1,10 @@
-use crate::interconnect::bus::{IoDevice, MmioDevice};
+//! PC debug console port.
+
+use crate::bus::{IoDevice, MmioDevice};
+
+/// I/O port that firmware and guests write debug characters to.
+pub const PORT_BASE: u16 = 0x00e9;
+pub const PORT_LEN: u16 = 1;
 
 pub struct DebugPort;
 

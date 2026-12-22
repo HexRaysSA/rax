@@ -134,7 +134,7 @@ using a **Dekker pair** per 4 KiB page hash bucket:
 - **Concurrent Buses & Async DMA (`crates/devices/src/{interconnect,support,storage}/`)**:
   - `IoBus` and `MmioBus` dispatch `&self` reads/writes under a `RwLock` read
     guard with banked per-CPU LAPIC views and decoupled PCI config/BAR locks.
-  - `AsyncIoPool` (`crates/devices/src/support/io_pool.rs`) offloads NVMe/AHCI host file
+  - `AsyncIoPool` (`crates/devices/src/storage/io_pool.rs`) offloads NVMe/AHCI host file
     read/write/flush DMA commands onto a bounded worker pool, delivering PCI
     INTx/MSI completion interrupts via `PcPciIrqSink` and draining deterministically
     at `QuiesceBarrier` boundaries (such as live checkpoints).

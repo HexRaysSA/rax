@@ -6,8 +6,8 @@ use rax_contracts::backend_context::BackendContext;
 use rax_core::guest::ArchKind;
 use rax_core::timing::ClockState;
 use rax_core::{Error, Result};
-use rax_devices::interconnect::bus::MmioRange;
-use rax_devices::peripheral::serial::Serial16550;
+use rax_devices::bus::MmioRange;
+use rax_devices::serial::uart16550::Serial16550;
 use rax_state::snapshot::CpuState;
 
 use crate::emulator::excluded_guest;

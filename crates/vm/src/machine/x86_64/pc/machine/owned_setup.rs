@@ -25,8 +25,8 @@ impl PcMachine {
 
         io_bus.register(
             IoRange {
-                base: X86_DEBUG_PORT_BASE,
-                len: X86_DEBUG_PORT_LEN,
+                base: debug::PORT_BASE,
+                len: debug::PORT_LEN,
             },
             Box::new(DebugPort::new()),
         )?;

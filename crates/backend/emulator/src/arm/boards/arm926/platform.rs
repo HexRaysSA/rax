@@ -2,7 +2,7 @@
 //! bindings, while each instance owns its devices and guest-visible state.
 use rax_contracts::board::Command;
 use rax_core::{Error, Result};
-use rax_devices::interconnect::bus::MmioBus;
+use rax_devices::bus::MmioBus;
 use rax_isa_arm::aarch32::dcc::Dcc;
 use std::sync::Arc;
 use vm_memory::{Address, Bytes, GuestAddress, GuestMemory, GuestMemoryMmap};

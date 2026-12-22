@@ -184,7 +184,7 @@ impl VersatileSic {
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct BoardPl011 {
     #[serde(
-        deserialize_with = "crate::support::checkpoint_serde::byte_queue::<_, {16*1024*1024}>"
+        deserialize_with = "crate::checkpoint::checkpoint_serde::byte_queue::<_, {16*1024*1024}>"
     )]
     pub rx_queue: VecDeque<u8>,
     pub tx_log: Vec<u8>,

@@ -49,7 +49,7 @@
 
 use std::sync::Arc;
 
-use crate::interconnect::bus::IoDevice;
+use crate::bus::IoDevice;
 
 /// Logical sector size in bytes.
 pub const SECTOR_SIZE: usize = 512;

@@ -190,16 +190,8 @@ fn uart_boundary_and_guest_read_publish_physical_levels_without_clearing_softwar
     let uart = Arc::new(Mutex::new(Pl011::new()));
     assert!(source.late.uart.set(uart.clone()).is_ok());
     let mut device = Pl011MmioDevice::new(UART_BASE, uart.clone());
-    rax_devices::interconnect::bus::MmioDevice::write(
-        &mut device,
-        UART_BASE + 0x30,
-        &0x301u32.to_le_bytes(),
-    );
-    rax_devices::interconnect::bus::MmioDevice::write(
-        &mut device,
-        UART_BASE + 0x38,
-        &(1u32 << 4).to_le_bytes(),
-    );
+    rax_devices::bus::MmioDevice::write(&mut device, UART_BASE + 0x30, &0x301u32.to_le_bytes());
+    rax_devices::bus::MmioDevice::write(&mut device, UART_BASE + 0x38, &(1u32 << 4).to_le_bytes());
     uart.lock().unwrap().queue_input(b"Q");
     assert!(uart.lock().unwrap().irq_pending());
     source.sync_uart_irq();

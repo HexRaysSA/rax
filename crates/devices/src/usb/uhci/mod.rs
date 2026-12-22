@@ -4,7 +4,7 @@
 //! UHCI exposes its operational registers through a 32-byte I/O space (BAR4 on
 //! a real PIIX3/PIIX4 USB function). This module models that register file as
 //! an [`IoDevice`]: the controller is reachable through programmed I/O on a
-//! base port, and the [`IoBus`](crate::interconnect::bus::IoBus) dispatches accesses
+//! base port, and the [`IoBus`](crate::bus::IoBus) dispatches accesses
 //! one byte at a time, so all register decode here is byte-granular. The 16-bit
 //! registers (USBCMD, USBSTS, FRNUM, PORTSCx, ...) are reconstructed/split per
 //! byte exactly the way the AC'97 mixer model does it.
@@ -66,7 +66,7 @@
 //!   bulk / interrupt transfer-type distinctions, SOF generation timing, and
 //!   actual attached USB device (endpoint) emulation.
 
-use crate::interconnect::bus::IoDevice;
+use crate::bus::IoDevice;
 
 /// Abstraction over guest physical memory used by the schedule walker.
 ///

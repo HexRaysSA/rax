@@ -265,7 +265,7 @@ and callers before changing an interface.
 | `crates/vm/src/host/` | Board commands and the local control socket |
 | `crates/platform/src/` | Device tree writer, PC ACPI and MP tables shared by backends and machines |
 | `crates/devices/core/src/` | I/O buses, PCI routing, block images and device checkpoint encoding |
-| `crates/devices/src/` | Device models, DMA and interrupt controllers |
+| `crates/devices/src/` | Device models in modules named after their function, DMA, VirtIO and the CLINT, PLIC, PIC and PL190 controllers |
 | `crates/devices/arm/src/` | Arm GICv3 distributor, redistributor, CPU interface, checkpoints, PL011 and Samsung S3C64xx devices |
 | `crates/devices/pc/src/` | Local APIC, I/O APIC and HPET |
 | `crates/devices/hexagon/src/` | Hexagon Comet timer, interrupt controller, timers and MMIO constants |

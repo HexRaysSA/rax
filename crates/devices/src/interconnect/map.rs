@@ -1,6 +1,0 @@
-pub use rax_devices_hexagon::{
-    HEXAGON_DEBUG_MMIO_BASE, HEXAGON_DEBUG_MMIO_LEN, HEXAGON_UART_MMIO_BASE, HEXAGON_UART_MMIO_LEN,
-};
-
-pub const X86_DEBUG_PORT_BASE: u16 = 0x00e9;
-pub const X86_DEBUG_PORT_LEN: u16 = 1;

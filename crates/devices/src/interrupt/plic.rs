@@ -1,11 +1,14 @@
-//! Single-node virt PLIC register map and level-triggered gateways.
-//! The platform lock covers each operation and its resulting output levels.
+//! RISC-V platform-level interrupt controller with level-triggered gateways.
+//!
+//! The register map is the single-node one of the generic `virt` board. The
+//! owner holds its lock across each operation and the output levels it reads.
 
+use crate::register::{self, AccessError};
 use serde::{Deserialize, Serialize};
 
-pub(super) const BASE: u64 = 0x0c00_0000;
-pub(super) const LEN: u64 = 0x60_0000;
-pub(super) const UART_SOURCE: u32 = 10;
+pub const BASE: u64 = 0x0c00_0000;
+pub const LEN: u64 = 0x60_0000;
+pub const UART_SOURCE: u32 = 10;
 const SOURCE_COUNT: usize = 96;
 const SOURCE_MASK: u128 = ((1u128 << SOURCE_COUNT) - 1) & !1;
 const PRIORITY_MASK: u8 = 7;
@@ -24,19 +27,13 @@ struct Target {
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
-pub(super) struct Plic {
+pub struct Plic {
     priorities: [[u8; 32]; SOURCE_COUNT / 32],
     levels: u128,
     pending: u128,
     claimed: u128,
     #[serde(deserialize_with = "targets")]
     targets: Vec<Target>,
-}
-
-#[derive(Debug, PartialEq, Eq)]
-pub(super) enum AccessError {
-    Range,
-    Alignment,
 }
 
 fn targets<'de, D: serde::Deserializer<'de>>(d: D) -> Result<Vec<Target>, D::Error> {
@@ -52,12 +49,12 @@ enum Register {
     Reserved,
 }
 
-pub(super) fn overlaps(address: u64, size: usize) -> bool {
-    size != 0 && address < BASE + LEN && u128::from(address) + size as u128 > u128::from(BASE)
+pub fn overlaps(address: u64, size: usize) -> bool {
+    register::overlaps(BASE, LEN, address, size)
 }
 
 impl Plic {
-    pub(super) fn new(harts: u8) -> Self {
+    pub fn new(harts: u8) -> Self {
         Self {
             priorities: [[0; 32]; SOURCE_COUNT / 32],
             levels: 0,
@@ -67,7 +64,7 @@ impl Plic {
         }
     }
 
-    pub(super) fn validate(&self, harts: usize) -> Result<(), &'static str> {
+    pub fn validate(&self, harts: usize) -> Result<(), &'static str> {
         if harts == 0 || harts > MAX_CONTEXTS / 2 || self.targets.len() != harts * 2 {
             return Err("invalid context count");
         }
@@ -89,7 +86,7 @@ impl Plic {
         Ok(())
     }
 
-    pub(super) fn set_level(&mut self, source: u32, asserted: bool) -> Result<(), &'static str> {
+    pub fn set_level(&mut self, source: u32, asserted: bool) -> Result<(), &'static str> {
         if !(1..SOURCE_COUNT as u32).contains(&source) {
             return Err("invalid interrupt source");
         }
@@ -107,11 +104,11 @@ impl Plic {
         Ok(())
     }
 
-    pub(super) fn uart_level(&self) -> bool {
+    pub fn uart_level(&self) -> bool {
         self.levels & (1 << UART_SOURCE) != 0
     }
 
-    pub(super) fn hart_lines(&self, id: usize) -> (bool, bool) {
+    pub fn hart_lines(&self, id: usize) -> (bool, bool) {
         let machine = id * 2;
         (self.notification(machine), self.notification(machine + 1))
     }
@@ -142,7 +139,7 @@ impl Plic {
         selected
     }
 
-    pub(super) fn probe(&self, address: u64, size: usize) -> Result<(), AccessError> {
+    pub fn probe(&self, address: u64, size: usize) -> Result<(), AccessError> {
         self.register(address, size).map(|_| ())
     }
 
@@ -182,7 +179,7 @@ impl Plic {
         Ok(Register::Reserved)
     }
 
-    pub(super) fn read(&mut self, address: u64) -> Result<u32, AccessError> {
+    pub fn read(&mut self, address: u64) -> Result<u32, AccessError> {
         Ok(match self.register(address, 4)? {
             Register::Priority(source) => u32::from(self.priority(source)),
             Register::Pending(shift) => (self.pending >> shift) as u32,
@@ -201,7 +198,7 @@ impl Plic {
         })
     }
 
-    pub(super) fn write(&mut self, address: u64, value: u32) -> Result<(), AccessError> {
+    pub fn write(&mut self, address: u64, value: u32) -> Result<(), AccessError> {
         match self.register(address, 4)? {
             Register::Priority(source) => {
                 let source = source as usize;

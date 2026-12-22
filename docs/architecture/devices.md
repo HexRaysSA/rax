@@ -9,15 +9,30 @@ The [device core](../../crates/devices/core/src/) supplies I/O buses, PCI
 routing, the block image shared by VirtIO, NVMe and AHCI, and the checkpoint
 reader and writer used by controllers.
 
-| Directory | Models |
+| Module | Models |
 |---|---|
-| `interconnect/` | DMA, VirtIO, shared addresses and [bus and PCI exports](../../crates/devices/core/src/) |
-| `interrupt/` | PIC, local APIC, I/O APIC, PL190 and the [Arm GICv3](../../crates/devices/arm/src/gic/) re-export |
-| `peripheral/` | UARTs, audio, Ethernet, firmware configuration, keyboard, USB and display |
-| `soc/` | Board controllers, system control ports and the [S3C64xx](../../crates/devices/arm/src/s3c64xx.rs) re-export |
-| `storage/` | Block images, AHCI, floppy, IDE, NVMe and OneNAND |
-| `support/` | Checkpoint codecs, cryptography and asynchronous I/O |
-| `timer/` | Counters, interval timers and real-time clocks |
+| `audio` | AC'97 |
+| `bus`, `pci` | Re-exports of the [device core](../../crates/devices/core/src/) |
+| `checkpoint` | Bounded decoding for saved device state |
+| `display` | VGA text console |
+| `dma` | 8237 DMA controllers |
+| `firmware` | QEMU firmware configuration |
+| `input` | 8042 keyboard and mouse controller |
+| `interrupt` | PIC, PLIC, PL190 VIC, and re-exports of the APICs and the [Arm GICv3](../../crates/devices/arm/src/gic/) |
+| `network` | E1000 |
+| `register` | Access faults and address checks of the CLINT and PLIC |
+| `serial` | 16550 UART, debug port, Hexagon console addresses and the PL011 re-export |
+| `soc` | Integrator, Versatile, S5L8900 and PC system control, and re-exports of the [S3C64xx](../../crates/devices/arm/src/s3c64xx.rs) and Hexagon subsystem |
+| `storage` | Block images, AHCI, floppy, IDE, NVMe, OneNAND and the asynchronous I/O pool |
+| `timer` | CLINT, PIT, HPET, SP804 and Comet timers, and real-time clocks |
+| `usb` | UHCI |
+| `virtio` | VirtIO MMIO transport, queues and block device |
+
+The CLINT and PLIC models hold registers only. The RISC-V
+[platform](../../crates/backend/emulator/src/riscv/platform.rs) supplies their
+clock and lock, routes their outputs to harts and saves them in one record.
+The Cortex-M NVIC is part of the CPU and stays in
+[rax-isa-arm](../../crates/isa/arm/src/).
 
 [PC devices](../../crates/devices/pc/src/) supply the local APIC, I/O APIC
 and HPET. The [PL011](../../crates/devices/arm/src/pl011.rs) is shared by

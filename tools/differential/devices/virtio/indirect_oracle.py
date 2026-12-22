@@ -192,11 +192,11 @@ def validate_reference(index, case, frame, expected, disk, work, count):
 
 
 SOURCE_PATHS = [
-    'crates/devices/src/interconnect/virtio/mod.rs',
-    'crates/devices/src/interconnect/virtio/queue.rs',
-    'crates/devices/src/interconnect/virtio/blk.rs',
-    'crates/devices/src/interconnect/virtio/blk/request.rs',
-    'crates/devices/src/interconnect/virtio/blk/ranges.rs',
+    'crates/devices/src/virtio/mod.rs',
+    'crates/devices/src/virtio/queue.rs',
+    'crates/devices/src/virtio/blk.rs',
+    'crates/devices/src/virtio/blk/request.rs',
+    'crates/devices/src/virtio/blk/ranges.rs',
     'tests/suites/devices/virtio_indirect.rs',
     'tools/differential/devices/virtio/indirect_guest.s',
     'tools/differential/devices/virtio/indirect_compare.rs',

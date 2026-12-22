@@ -25,7 +25,7 @@
 //! (I/O address select) is set. The monochrome aliases (0x3Bx) are not exposed
 //! here.
 
-use crate::interconnect::bus::{IoDevice, MmioDevice};
+use crate::bus::{IoDevice, MmioDevice};
 
 /// Number of CRT Controller indexed registers (0x00..=0x18).
 pub const CRTC_REG_COUNT: usize = 0x19;

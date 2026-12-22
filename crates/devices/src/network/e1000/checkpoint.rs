@@ -1,6 +1,6 @@
 //! Lossless, bounded e1000 private state without replaying DMA or output.
 use super::*;
-use crate::support::checkpoint_wire::{Reader, Writer, invalid};
+use crate::checkpoint::checkpoint_wire::{Reader, Writer, invalid};
 use std::io;
 const TAG: &[u8; 8] = b"RAXE1K01";
 const MAX_BYTES: usize = 64 * 1024 * 1024;

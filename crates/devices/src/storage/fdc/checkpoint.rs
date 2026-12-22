@@ -61,15 +61,15 @@ mod tests {
 }
 
 pub(super) fn params<'de, D: serde::Deserializer<'de>>(d: D) -> Result<Vec<u8>, D::Error> {
-    crate::support::checkpoint_serde::vector::<u8, D, 8>(d)
+    crate::checkpoint::checkpoint_serde::vector::<u8, D, 8>(d)
 }
 
 pub(super) fn result<'de, D: serde::Deserializer<'de>>(d: D) -> Result<Vec<u8>, D::Error> {
-    crate::support::checkpoint_serde::vector::<u8, D, 16>(d)
+    crate::checkpoint::checkpoint_serde::vector::<u8, D, 16>(d)
 }
 
 pub(super) fn xfer<'de, D: serde::Deserializer<'de>>(d: D) -> Result<Vec<u8>, D::Error> {
-    crate::support::checkpoint_serde::vector::<u8, D, 1474560>(d)
+    crate::checkpoint::checkpoint_serde::vector::<u8, D, 1474560>(d)
 }
 
 #[cfg(test)]

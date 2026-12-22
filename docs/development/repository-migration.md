@@ -141,6 +141,33 @@ planner in the linked library. Pass its rlib as `rustc --extern rax_backend=`.
 The previous public paths remain available through re-exports. Run
 `cargo test -p rax-devices-core` for bus, PCI and raw media tests.
 
+## Device modules
+
+Modules of `rax-devices` are named after the function a device serves.
+Paths are relative to `crates/devices/src/`.
+
+| Former path | Current path |
+|---|---|
+| `interconnect/dma/` | `dma/` |
+| `interconnect/virtio/` | `virtio/` |
+| `interconnect/map.rs` | `serial/debug.rs` for the PC debug port |
+| `interrupt/pl190_vic.rs` | `interrupt/vic.rs` |
+| `peripheral/ac97/` | `audio/ac97/` |
+| `peripheral/debug.rs` | `serial/debug.rs` |
+| `peripheral/e1000/` | `network/e1000/` |
+| `peripheral/fw_cfg/` | `firmware/fw_cfg/` |
+| `peripheral/i8042/` | `input/i8042/` |
+| `peripheral/serial.rs` | `serial/uart16550.rs` |
+| `peripheral/uhci/` | `usb/uhci/` |
+| `peripheral/vga.rs` | `display/vga.rs` |
+| `support/crypto.rs` | `soc/crypto.rs` |
+| `support/io_pool.rs` | `storage/io_pool.rs` |
+
+`interrupt/plic.rs` moved from `crates/backend/emulator/src/riscv/platform/`.
+`timer/clint.rs` contains the CLINT registers that were part of the
+neighboring `platform.rs`. Checkpoint records are unchanged, and
+`rax::devices` keeps its former module names.
+
 ## Tracing and profiling
 
 | Former path | Current path |

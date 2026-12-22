@@ -6,7 +6,7 @@
 use std::collections::VecDeque;
 use std::io::{self, Write};
 
-use crate::interconnect::bus::{IoDevice, MmioDevice, MmioRmwOp};
+use crate::bus::{IoDevice, MmioDevice, MmioRmwOp};
 use serde::{Deserialize, Serialize};
 use std::sync::{Arc, Mutex};
 
@@ -842,7 +842,7 @@ impl MmioDevice for SerialMmioDevice {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::interconnect::bus::IoDevice;
+    use crate::bus::IoDevice;
 
     const BASE: u16 = 0x3F8;
     const THR: u16 = BASE;
@@ -1129,7 +1129,7 @@ mod tests {
 
     #[test]
     fn serial_mmio_basic() {
-        use crate::interconnect::bus::MmioDevice;
+        use crate::bus::MmioDevice;
         let mut serial = Serial16550::new_mmio(0x1000);
         MmioDevice::write(&mut serial, 0x1003, &[0x03]);
         let mut buf = [0u8; 1];
@@ -1139,7 +1139,7 @@ mod tests {
 
     #[test]
     fn serial_mmio_lsr() {
-        use crate::interconnect::bus::MmioDevice;
+        use crate::bus::MmioDevice;
         let mut serial = Serial16550::new_mmio(0x1000);
         let mut buf = [0u8; 1];
         MmioDevice::read(&mut serial, 0x1005, &mut buf);

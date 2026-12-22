@@ -80,5 +80,5 @@ mod tests {
 }
 
 pub(super) fn queue<'de, D: serde::Deserializer<'de>>(d: D) -> Result<VecDeque<u8>, D::Error> {
-    crate::support::checkpoint_serde::vector::<u8, D, DEVICE_QUEUE_CAPACITY>(d).map(Into::into)
+    crate::checkpoint::checkpoint_serde::vector::<u8, D, DEVICE_QUEUE_CAPACITY>(d).map(Into::into)
 }

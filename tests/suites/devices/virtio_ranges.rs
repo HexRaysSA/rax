@@ -2,12 +2,10 @@
 #[allow(dead_code, unused_imports)]
 #[path = "virtio_indirect.rs"]
 pub mod support;
-mod interconnect {
-    pub use super::support::{bus, virtio};
-}
 use support::bus::MmioDevice;
 use support::virtio::blk::VirtioBlk;
 use support::virtio::*;
+use support::{bus, virtio};
 const DISCARD: u32 = 11;
 const ZEROES: u32 = 13;
 const F_DISCARD: u64 = 1 << 13;

@@ -1,6 +1,6 @@
 //! UHCI register and port state; guest RAM and frame scheduling are external.
 use super::*;
-use crate::support::checkpoint_wire::{Reader, Writer, invalid};
+use crate::checkpoint::checkpoint_wire::{Reader, Writer, invalid};
 use std::io;
 const TAG: &[u8; 8] = b"RAXUHC01";
 #[derive(Clone, Debug, PartialEq, Eq)]

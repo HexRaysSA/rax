@@ -1,15 +1,12 @@
 //! Compile the owning AHCI controller with its existing shared bus/DMA contracts.
 pub use rax::devices::{bus, virtio};
-pub mod interconnect {
-    pub use super::{bus, virtio};
-}
 use rax_devices_core::checkpoint_wire;
 
 #[path = "../../../crates/devices/src/storage/ahci/mod.rs"]
 pub mod ahci;
 
 use ahci::*;
-use interconnect::bus::MmioDevice;
+use bus::MmioDevice;
 use std::sync::{Arc, Mutex};
 const BASE: u64 = 0x1000_0000;
 const CLB: u64 = 0x1000;

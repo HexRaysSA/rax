@@ -1,5 +1,6 @@
 use super::*;
 use rax_core::timing::ClockMode;
+use rax_devices::timer::clint::{COMPARE, TIME};
 
 fn fixture(count: u8) -> (Arc<TimingContext>, Platform) {
     let clock = Arc::new(TimingContext::with_mode(ClockMode::Retired));
@@ -196,7 +197,7 @@ fn idle_timer_deadline_handles_fractional_phase_and_clock_epoch_wrap() {
         (0, u64::MAX, None),
     ] {
         clock.restore_checkpoint_state(&saved).unwrap();
-        platform.state.lock().unwrap().registers.offset = offset;
+        platform.state.lock().unwrap().registers.clint.offset = offset;
         write(&platform, COMPARE, compare, 8);
         assert!(!clint_signals(&platform, 0).unwrap().2);
         assert_eq!(platform.next_timer_assertion(0).unwrap(), delay);
@@ -287,7 +288,7 @@ fn failed_publication_and_invalid_topology_leave_platform_intact() {
     assert!(platform.enabled());
     assert_eq!(platform.checkpoint().unwrap(), before);
     let mut malformed = before.clone().unwrap();
-    malformed.compare.pop();
+    malformed.clint.compare.pop();
     assert!(
         platform
             .restore_with(Some(malformed), || -> Result<()> {

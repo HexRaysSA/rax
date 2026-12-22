@@ -28,7 +28,7 @@
 //! sectors directly between the image and the FIFO (programmed-I/O style); DMA
 //! wiring is intentionally out of scope for this device model.
 
-use crate::interconnect::bus::IoDevice;
+use crate::bus::IoDevice;
 
 // --- I/O port layout (base 0x3F0) ----------------------------------------
 

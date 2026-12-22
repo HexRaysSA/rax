@@ -169,8 +169,8 @@ def main():
     root, out = args.repo.resolve(), args.work_dir.resolve()
     out.mkdir(parents=True, exist_ok=True)
     sources = [
-        f'crates/devices/src/peripheral/{name}/{source}'
-        for name in ['e1000', 'uhci', 'ac97']
+        f'crates/devices/src/{name}/{source}'
+        for name in ['network/e1000', 'usb/uhci', 'audio/ac97']
         for source in ['mod.rs', 'checkpoint.rs']
     ] + [
         'crates/devices/core/src/checkpoint_wire.rs',

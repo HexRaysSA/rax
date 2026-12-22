@@ -12,7 +12,7 @@ fn invalid(message: &str) -> Error {
 pub(super) fn bytes<'de, D: serde::Deserializer<'de>>(
     d: D,
 ) -> std::result::Result<Vec<u8>, D::Error> {
-    crate::support::checkpoint_serde::vector::<u8, D, MAX_BYTES>(d)
+    crate::checkpoint::checkpoint_serde::vector::<u8, D, MAX_BYTES>(d)
 }
 pub(super) fn queue<'de, D: serde::Deserializer<'de>>(
     d: D,
@@ -30,7 +30,7 @@ pub(super) fn serialize_map<S: serde::Serializer>(
 pub(super) fn map<'de, D: serde::Deserializer<'de>>(
     d: D,
 ) -> std::result::Result<HashMap<u32, u32>, D::Error> {
-    let rows = crate::support::checkpoint_serde::vector::<(u32, u32), D, ROWS>(d)?;
+    let rows = crate::checkpoint::checkpoint_serde::vector::<(u32, u32), D, ROWS>(d)?;
     if rows.windows(2).any(|pair| pair[0].0 >= pair[1].0) {
         return Err(serde::de::Error::custom(
             "S5L map keys are duplicated or unordered",

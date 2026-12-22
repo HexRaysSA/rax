@@ -232,8 +232,8 @@ impl Mem for &mut dyn Mem {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::interconnect::bus::MmioDevice;
-    use crate::interconnect::virtio::{
+    use crate::bus::MmioDevice;
+    use crate::virtio::{
         REG_CONFIG, REG_DEVICE_ID, VRING_DESC_F_NEXT, VRING_DESC_F_WRITE, VecMem, VirtioMmio,
     };
 
@@ -414,7 +414,7 @@ mod tests {
         // QueueNotify register, and confirm the disk write landed (read back
         // from guest memory), the status byte is OK, the used ring advanced,
         // and an interrupt is raised then cleared.
-        use crate::interconnect::virtio::{
+        use crate::virtio::{
             INT_USED_BUFFER, REG_INTERRUPT_ACK, REG_QUEUE_DESC_LOW, REG_QUEUE_DEVICE_LOW,
             REG_QUEUE_DRIVER_LOW, REG_QUEUE_NOTIFY, REG_QUEUE_NUM, REG_QUEUE_READY, REG_QUEUE_SEL,
         };

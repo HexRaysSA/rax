@@ -31,7 +31,7 @@
 use rax_core::timing;
 use serde::{Deserialize, Serialize};
 
-use crate::interconnect::bus::IoDevice;
+use crate::bus::IoDevice;
 
 mod periodic;
 #[cfg(test)]

@@ -5,8 +5,8 @@ use super::super::{
 };
 use super::*;
 use crate::arm::aarch32::context::validate_cpu;
+use rax_devices::checkpoint::checkpoint_serde;
 use rax_devices::soc::s5l8900;
-use rax_devices::support::checkpoint_serde;
 use rax_isa_arm::aarch32::events::EventState;
 use serde::{Deserialize, Serialize};
 const IMAGE_TAG: &[u8; 8] = b"RAXSLI02";
