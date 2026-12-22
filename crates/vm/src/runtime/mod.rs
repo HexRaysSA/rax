@@ -46,7 +46,9 @@ mod timing;
 
 pub use devices::pci as pci_state;
 
-use checkpoint::{CHECKPOINT_SIGNAL, sigusr1_handler};
+use checkpoint::CHECKPOINT_SIGNAL;
+#[cfg(unix)]
+use checkpoint::sigusr1_handler;
 use construction::ConstructionMode;
 use devices::bus_owner::BusOwner;
 use devices::pci::PciDevices;
