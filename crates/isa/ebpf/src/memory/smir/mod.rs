@@ -2,6 +2,8 @@
 
 mod atomics;
 mod layout;
+#[cfg(test)]
+mod tests;
 
 pub use crate::{EbpfMemFault, EbpfMemory};
 use rax_model_ebpf::decode::{AtomicKind, EbpfMemWidth};

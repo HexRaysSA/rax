@@ -19,13 +19,13 @@ use std::path::Path;
 
 use serde::{Deserialize, Serialize};
 
-use crate::backend::emulator::{platform, require_guest};
 use crate::config::CheckpointConfig;
-use crate::devices::lapic::LocalApic;
-use crate::devices::pic::DualPic;
-use crate::devices::pit::Pit;
-use crate::devices::serial::Serial16550;
-use crate::error::{Error, Result};
+use rax_backend::emulator::{platform, require_guest};
+use rax_core::error::{Error, Result};
+use rax_devices::interrupt::lapic::LocalApic;
+use rax_devices::interrupt::pic::DualPic;
+use rax_devices::serial::uart16550::Serial16550;
+use rax_devices::timer::pit::Pit;
 mod bundle;
 mod clock;
 mod cpus;
@@ -53,10 +53,7 @@ use rax_checkpoint::{resources, stream};
 pub use resources::{
     BOOT_CDROM_RESOURCE, CheckpointResource, PreparedResources, ResourceKey, ResourcesSnapshot,
 };
-pub(crate) use resources::{
-    GSC_AP_FLASH_RESOURCE, GSC_STATE_RESOURCE, MAX_GSC_STATE_BYTES, MAX_S5L_STATE_BYTES,
-    S5L_NAND_RESOURCE, S5L_STATE_RESOURCE,
-};
+pub(crate) use resources::{S5L_NAND_RESOURCE, S5L_STATE_RESOURCE};
 mod pci;
 use crate::memory::validate_guest_memory_size;
 use crate::vcpu::state::CpuState;
@@ -359,7 +356,7 @@ mod tests {
         config_memory_bytes: u64,
         memory_size: u64,
     ) -> Snapshot {
-        crate::timing::init();
+        rax_core::timing::init();
         Snapshot {
             version: CHECKPOINT_VERSION,
             config: checkpoint_config(config_memory_bytes),
@@ -380,27 +377,27 @@ mod tests {
 
     #[test]
     fn device_state_bincode_roundtrip() {
-        crate::timing::init();
+        rax_core::timing::init();
         let devices = DeviceState {
             pic: DualPic::new(),
             pit: Pit::new(),
             serial: Serial16550::new(0x3f8),
             lapic: LocalApic::new(0),
         };
-        let bytes = crate::codec::serialize(&devices).expect("serialize device state");
+        let bytes = rax_core::codec::serialize(&devices).expect("serialize device state");
         let back: DeviceState =
-            crate::codec::deserialize(&bytes).expect("deserialize device state");
+            rax_core::codec::deserialize(&bytes).expect("deserialize device state");
         // Re-serializing the round-tripped value must reproduce the same bytes:
         // proves every field (and the #[serde(skip)] LAPIC Instant) is stable.
-        let bytes2 = crate::codec::serialize(&back).expect("re-serialize device state");
+        let bytes2 = rax_core::codec::serialize(&back).expect("re-serialize device state");
         assert_eq!(bytes, bytes2);
     }
 
     #[test]
     fn checkpoint_config_bincode_roundtrip() {
         let cp = checkpoint_config(512 << 20);
-        let bytes = crate::codec::serialize(&cp).expect("serialize checkpoint config");
-        let back: CheckpointConfig = crate::codec::deserialize(&bytes).expect("deserialize");
+        let bytes = rax_core::codec::serialize(&cp).expect("serialize checkpoint config");
+        let back: CheckpointConfig = rax_core::codec::deserialize(&bytes).expect("deserialize");
         assert_eq!(back.memory_bytes, cp.memory_bytes);
         assert_eq!(back.cmdline, cp.cmdline);
         assert_eq!(back.arch, cp.arch);
@@ -416,9 +413,9 @@ mod tests {
             umwait_control: 0x0000_0000_0001_86A0,
             ..EmulatorState::default()
         };
-        let bytes = crate::codec::serialize(&state).expect("serialize emulator state");
+        let bytes = rax_core::codec::serialize(&state).expect("serialize emulator state");
         let back: EmulatorState =
-            crate::codec::deserialize(&bytes).expect("deserialize emulator state");
+            rax_core::codec::deserialize(&bytes).expect("deserialize emulator state");
         assert!(back.interrupt_inhibit);
         assert_eq!(back.misc_enable, state.misc_enable);
         assert_eq!(back.pat, state.pat);
@@ -446,8 +443,8 @@ mod tests {
     /// The metadata of a missing guest still decodes, but cannot be restored.
     #[test]
     fn missing_guests_are_rejected_before_restore() {
-        use crate::backend::emulator::includes_guest;
         use crate::config::ArchKind;
+        use rax_backend::emulator::includes_guest;
 
         for arch in [
             ArchKind::X86_64,
@@ -458,8 +455,8 @@ mod tests {
         ] {
             let mut snapshot = snapshot_with_memory_metadata(512 << 20, 512 << 20);
             snapshot.config.arch = arch;
-            let raw = crate::codec::serialize(&snapshot).unwrap();
-            let snapshot: Snapshot = crate::codec::deserialize(&raw).unwrap();
+            let raw = rax_core::codec::serialize(&snapshot).unwrap();
+            let snapshot: Snapshot = rax_core::codec::deserialize(&raw).unwrap();
             assert_eq!(snapshot.config.arch, arch);
 
             let error = snapshot.validate_for_restore().err();

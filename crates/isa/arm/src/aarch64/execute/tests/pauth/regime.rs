@@ -1,9 +1,9 @@
 //! PAC placement, translation, TBI/TBID and alignment use the same VHE regime.
 
 use super::*;
-use crate::aarch64::pauth::{PauthKey, PauthKeyKind};
 use crate::aarch64::sctlr;
 use rax_model_arm::common::cpu::AccessType;
+use rax_state::arm::aarch64::pauth::{PauthKey, PauthKeyKind};
 
 pub(in crate::aarch64) fn host_cpu(el: u8) -> AArch64Cpu {
     let mut memory = FlatMemory::new(0, 0x100000);

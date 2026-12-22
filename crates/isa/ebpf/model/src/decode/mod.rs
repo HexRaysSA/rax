@@ -12,6 +12,8 @@ use std::fmt;
 
 use rax_state::Endian;
 
+#[cfg(all(test, feature = "decoder"))]
+mod tests;
 #[cfg(feature = "decoder")]
 mod validation;
 

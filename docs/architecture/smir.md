@@ -184,8 +184,8 @@ native regions when executable pages are written, unmapped, replaced, or lose
 execute permission. CPU adapters apply the invalidation log before resuming.
 A guest process fork discards inherited compiled regions and recompiles them
 when hot; i386 compatibility code stays interpreted. These process contracts
-are covered by `user::` library tests and `user_linux` and are separate from
-whole-machine invalidation tests.
+are covered by the `rax-user-cpu` and `rax-user-linux` library tests and by
+`user_linux`. They are separate from whole-machine invalidation tests.
 
 Native code must be invalidated when guest code changes. The x86 software MMU records writes to executable pages and evicts affected compiled blocks. Cache keys for region-based paths include the instruction bytes/encodings used to build the region. SMC-heavy workloads can mark a region ineligible to avoid compile/evict thrashing.
 

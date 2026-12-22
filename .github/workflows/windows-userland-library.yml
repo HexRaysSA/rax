@@ -13,6 +13,7 @@ on:
       - src/isa/**
       - src/smir/**
       - tests/fixtures/user/windows/**
+      - tests/suites/smir/components/**
       - docs/specifications/windows/**
       - vendor/vm-memory/**
   pull_request:
@@ -26,6 +27,7 @@ on:
       - src/isa/**
       - src/smir/**
       - tests/fixtures/user/windows/**
+      - tests/suites/smir/components/**
       - docs/specifications/windows/**
       - vendor/vm-memory/**
   workflow_dispatch:
@@ -114,12 +116,15 @@ jobs:
       # Engine defaults include every guest, but neither KVM nor the JIT.
       - name: Test remaining engine libraries
         run: cargo test --locked --workspace --exclude rax --exclude rax-capi --exclude rax-user-windows --exclude rax-vm --lib
+      # Only the excluded root package enables this feature.
+      - name: Test the segmented SBPF memory
+        run: cargo test --locked -p rax-isa-ebpf --features smir --lib
       # SMP guests in these tests wait for secondary CPUs with fixed delay loops.
       # More parallel tests would starve those CPUs on a four-core runner.
       - name: Test the VM library
         run: cargo test --locked -p rax-vm --lib -- --test-threads=2
-      - name: Test the public facade
-        run: cargo test --locked --no-default-features --features all-guests,all-personalities,x86_64-suite -p rax --lib -- --test-threads=2
+      - name: Test the public facade and SMIR across components
+        run: cargo test --locked --no-default-features --features all-guests,all-personalities,x86_64-suite -p rax --lib --test smir_components -- --test-threads=2
       - name: Preserve the complete native log and source identity
         if: always()
         uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4

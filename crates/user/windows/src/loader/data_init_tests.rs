@@ -1,8 +1,8 @@
 //! Local data-install receipts versus process-pinned runtime ownership.
 
 use super::*;
+use crate::abi::layout::offsets;
 use crate::hle::{DataSize, Export, Item};
-use crate::layout::offsets;
 use crate::memory::mem;
 use crate::process::{WindowsConfig, WindowsProcess};
 use rax_core::error::MemoryAccessKind;

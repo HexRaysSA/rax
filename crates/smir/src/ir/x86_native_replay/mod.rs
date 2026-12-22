@@ -175,6 +175,8 @@ pub use classifiers::{
 };
 mod family_spans;
 mod grouping;
+#[cfg(all(test, feature = "guest-x86_64"))]
+mod tests;
 
 use grouping::x86_native_replay_spans_where;
 

@@ -739,3 +739,135 @@ impl EbpfCpu {
         }
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use vm_memory::{GuestAddress, GuestMemoryMmap};
+
+    /// One little-endian instruction slot.
+    fn encode_basic(opc: u8, dst: u8, src: u8, off: i16, imm: i32) -> [u8; 8] {
+        let off_b = off.to_le_bytes();
+        let imm_b = imm.to_le_bytes();
+        [
+            opc,
+            (src << 4) | (dst & 0x0f),
+            off_b[0],
+            off_b[1],
+            imm_b[0],
+            imm_b[1],
+            imm_b[2],
+            imm_b[3],
+        ]
+    }
+
+    /// 64 KiB of guest RAM with `program` at address zero.
+    fn memory(program: &[u8]) -> GuestMemoryMmap {
+        let mut ram = GuestMemoryMmap::from_ranges(&[(GuestAddress(0), 0x10000)]).unwrap();
+        ram.write_bytes(0, program).unwrap();
+        ram
+    }
+
+    #[test]
+    fn rfc9669_div_mod_sdiv_smod_edge_cases() {
+        let mut prog = Vec::new();
+        // r0 = 0x1_0000_0005 / 0 (div64 by 0 -> 0)
+        prog.extend_from_slice(&encode_basic(0x3f, 0, 1, 0, 0));
+        // r2 = 0x1_0000_0005 % 0 (mod64 by 0 -> unchanged)
+        prog.extend_from_slice(&encode_basic(0x9f, 2, 1, 0, 0));
+        // r3 = (u32)0x1_0000_0005 % 0 (mod32 by 0 -> zero-extended low 32 bits = 5)
+        prog.extend_from_slice(&encode_basic(0x9c, 3, 1, 0, 0));
+        // r4 = i64::MIN /s -1 (sdiv64 overflow -> i64::MIN)
+        prog.extend_from_slice(&encode_basic(0x37, 4, 0, 1, -1));
+        // r5 = i64::MIN %s -1 (smod64 overflow -> 0)
+        prog.extend_from_slice(&encode_basic(0x97, 5, 0, 1, -1));
+        // r6 = -13 /s 3 -> -4, r7 = -13 %s 3 -> -1
+        prog.extend_from_slice(&encode_basic(0x37, 6, 0, 1, 3));
+        prog.extend_from_slice(&encode_basic(0x97, 7, 0, 1, 3));
+        prog.extend_from_slice(&encode_basic(0x95, 0, 0, 0, 0));
+
+        let mut mem = memory(&prog);
+
+        let mut cpu = EbpfCpu::rfc9669();
+        cpu.regs.r[0] = 0x1_0000_0005;
+        cpu.regs.r[1] = 0;
+        cpu.regs.r[2] = 0x1_0000_0005;
+        cpu.regs.r[3] = 0x1_0000_0005;
+        cpu.regs.r[4] = i64::MIN as u64;
+        cpu.regs.r[5] = i64::MIN as u64;
+        cpu.regs.r[6] = (-13i64) as u64;
+        cpu.regs.r[7] = (-13i64) as u64;
+
+        let exit = cpu.run(&mut mem);
+        assert_eq!(exit, EbpfExit::Exit { r0: 0 });
+        assert_eq!(cpu.regs.r[2], 0x1_0000_0005);
+        assert_eq!(cpu.regs.r[3], 5);
+        assert_eq!(cpu.regs.r[4], i64::MIN as u64);
+        assert_eq!(cpu.regs.r[5], 0);
+        assert_eq!(cpu.regs.r[6], (-4i64) as u64);
+        assert_eq!(cpu.regs.r[7], (-1i64) as u64);
+    }
+
+    #[test]
+    fn solana_sbpf_v0_to_v4_dialect_differences() {
+        // 1. ADD32_IMM sign-extends in V0/V1/V3/V4, zero-extends in V2
+        let add32_neg1 = encode_basic(0x04, 1, 0, 0, -1);
+        let exit_insn = encode_basic(0x95, 0, 0, 0, 0);
+        let mut prog = Vec::new();
+        prog.extend_from_slice(&add32_neg1);
+        prog.extend_from_slice(&exit_insn);
+
+        for (ver, expected_r1) in [
+            (SbpfVersion::V0, u64::MAX),
+            (SbpfVersion::V1, u64::MAX),
+            (SbpfVersion::V2, u64::from(u32::MAX)),
+            (SbpfVersion::V3, u64::MAX),
+            (SbpfVersion::V4, u64::MAX),
+        ] {
+            let mut mem = memory(&prog);
+            let mut cpu = EbpfCpu::solana(ver);
+            cpu.regs.r[1] = 0;
+            cpu.run(&mut mem);
+            assert_eq!(cpu.regs.r[1], expected_r1, "ADD32_IMM mismatch on {ver:?}");
+        }
+
+        // 2. SUB64_IMM swaps operands in V2 (`dst = imm - dst`), normal in V0/V1/V3/V4 (`dst = dst - imm`)
+        let sub64_imm = encode_basic(0x17, 1, 0, 0, 100);
+        let mut prog_sub = Vec::new();
+        prog_sub.extend_from_slice(&sub64_imm);
+        prog_sub.extend_from_slice(&exit_insn);
+
+        for (ver, expected_r1) in [
+            (SbpfVersion::V1, 30u64.wrapping_sub(100)),
+            (SbpfVersion::V2, 100u64.wrapping_sub(30)),
+            (SbpfVersion::V3, 30u64.wrapping_sub(100)),
+        ] {
+            let mut mem = memory(&prog_sub);
+            let mut cpu = EbpfCpu::solana(ver);
+            cpu.regs.r[1] = 30;
+            cpu.run(&mut mem);
+            assert_eq!(cpu.regs.r[1], expected_r1, "SUB64_IMM mismatch on {ver:?}");
+        }
+
+        // 3. SBPF V2 PQR class (UHMUL64, SHMUL64, SDIV64 overflow trap)
+        let mut prog_v2 = Vec::new();
+        // HOR64_IMM r1, 0x1234_5678
+        prog_v2.extend_from_slice(&encode_basic(0xf7, 1, 0, 0, 0x1234_5678));
+        // UHMUL64_REG r2, r3
+        prog_v2.extend_from_slice(&encode_basic(0x3e, 2, 3, 0, 0));
+        // SHMUL64_IMM r4, -2
+        prog_v2.extend_from_slice(&encode_basic(0xb6, 4, 0, 0, -2));
+        prog_v2.extend_from_slice(&exit_insn);
+
+        let mut mem_v2 = memory(&prog_v2);
+        let mut cpu_v2 = EbpfCpu::solana(SbpfVersion::V2);
+        cpu_v2.regs.r[1] = 0x9abc_def0;
+        cpu_v2.regs.r[2] = u64::MAX;
+        cpu_v2.regs.r[3] = 2;
+        cpu_v2.regs.r[4] = i64::MIN as u64;
+        cpu_v2.run(&mut mem_v2);
+        assert_eq!(cpu_v2.regs.r[1], 0x1234_5678_9abc_def0);
+        assert_eq!(cpu_v2.regs.r[2], 1);
+        assert_eq!(cpu_v2.regs.r[4], 1);
+    }
+}

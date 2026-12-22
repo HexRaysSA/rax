@@ -8,6 +8,7 @@ use crate::{
     memory_access::Target,
 };
 use rax_core::error::MemoryAccessKind::{Read, Write};
+use rax_memory::reservations;
 
 struct Ram<'a>(&'a HexagonVcpu);
 
@@ -77,7 +78,7 @@ impl HexagonVcpu {
         }
     }
 
-    pub(super) fn issue_dma(
+    pub(crate) fn issue_dma(
         &self,
         command: DmaCommand,
         first: u32,

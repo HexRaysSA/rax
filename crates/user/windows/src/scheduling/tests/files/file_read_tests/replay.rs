@@ -197,7 +197,7 @@ fn nt_read_file_replays_native_scalar_and_cached_cursor_observations() {
                     p.space.w64(base + 128, offsets[which] as u64).unwrap();
                     base + 128
                 };
-                let last = t.teb + crate::layout::offsets(arch).teb_last_error;
+                let last = t.teb + crate::abi::layout::offsets(arch).teb_last_error;
                 p.space.w32(last, 0x6a1b_2c3d).unwrap();
                 let code = call(
                     p,

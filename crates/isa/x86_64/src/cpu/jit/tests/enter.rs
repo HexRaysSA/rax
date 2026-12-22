@@ -1,6 +1,7 @@
 //! Helper, native, fault-frontier, and direct differentials for x86 `ENTER`.
 
 use super::*;
+use crate::cpu::jit::verify::{JIT_VERIFY_MEM_LOG_LIMIT, JIT_VERIFY_MEM_TRACE_LIMIT};
 use rax_contracts::{MemAccess, VCpu};
 use rax_smir::abi::x86_64::GuestRegs;
 use std::sync::Arc;

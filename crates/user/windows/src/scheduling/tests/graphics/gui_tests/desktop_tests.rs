@@ -70,7 +70,7 @@ fn thread_desktop_cids_follow_retained_thread_object_lifetime_and_preserve_error
             exit_code: None,
         });
         let retained = p.objects.open(other, false);
-        let offset = crate::layout::offsets(arch);
+        let offset = crate::abi::layout::offsets(arch);
         p.space
             .w32(t.teb + offset.teb_last_error, 0x1234_5678)
             .unwrap();
@@ -124,7 +124,7 @@ fn thread_desktop_native_close_denies_attachment_without_a_protect_flag() {
         let index = p.modules.nt_services.as_ref().unwrap().0;
         p.modules.nt_services = Some((index, named_table(arch, "NtClose", 0x37)));
         assert_eq!(p.objects.flags(assigned), Some(0));
-        let error = t.teb + crate::layout::offsets(arch).teb_last_error;
+        let error = t.teb + crate::abi::layout::offsets(arch).teb_last_error;
         p.space.w32(error, 0x1234_5678).unwrap();
         arguments(p, &mut t, [assigned, 0, 0]);
         assert_eq!(

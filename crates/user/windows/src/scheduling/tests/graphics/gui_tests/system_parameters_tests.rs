@@ -1,6 +1,6 @@
 use super::*;
+use crate::abi::layout::offsets;
 use crate::gui::system_parameters::*;
-use crate::layout::offsets;
 use crate::memory::prot;
 use crate::nt::error::{ERROR_INVALID_PARAMETER, ERROR_NOACCESS};
 use crate::nt::status::{

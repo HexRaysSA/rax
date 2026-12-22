@@ -115,6 +115,29 @@ fn arm_coprocessors_share_the_checkpoint_register_types() {
 }
 
 #[test]
+fn arm_profiles_share_the_floating_point_register_types() {
+    use rax::isa::arm::aarch32::vfp;
+    use rax_model_arm::common::vfp as model;
+
+    same_type::<vfp::VfpState, model::VfpState>();
+    same_type::<vfp::Fpscr, model::Fpscr>();
+    same_type::<vfp::RoundingMode, model::RoundingMode>();
+}
+
+#[test]
+fn arm_vcpus_keep_their_backend_import_paths() {
+    use rax::backend::emulator::{aarch32, cortex_m};
+    use rax_backend_emulator::arm;
+    use rax_isa_arm::aarch32::adapter as a32;
+    use rax_isa_arm::cortex_m::adapter as m_profile;
+
+    same_type::<aarch32::Aarch32Vcpu, a32::Aarch32Vcpu>();
+    same_type::<arm::aarch32::Aarch32Vcpu, a32::Aarch32Vcpu>();
+    same_type::<cortex_m::CortexMVcpu, m_profile::CortexMVcpu>();
+    same_type::<arm::cortex_m::CortexMVcpu, m_profile::CortexMVcpu>();
+}
+
+#[test]
 fn resource_bindings_keep_the_snapshot_import_path() {
     use rax::vm::snapshot;
     use rax_checkpoint::resources;

@@ -3,7 +3,7 @@ use super::{Outcome, Proc, Thread, WinArch, fixture, handle_stop, stop};
 use crate::dll;
 use crate::hle::{Ctx, Flow, Value};
 use crate::memory::{Mem, mem, prot};
-use crate::{layout, nt};
+use crate::{abi::layout, nt};
 
 const SERVICE: u32 = 0x36; // Fixture-owned identity, not a host table lookup.
 const LAST_ERROR: u32 = 0x1234_5678;

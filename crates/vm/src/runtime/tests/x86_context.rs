@@ -174,7 +174,7 @@ fn malformed_final_cpu_and_missing_or_unreferenced_media_preserve_all_live_state
         .unwrap();
     target.serial.lock().unwrap().queue_input(&[0x7a]);
     let before = contexts(&target);
-    let devices = crate::codec::serialize(&target.capture_devices().unwrap()).unwrap();
+    let devices = rax_core::codec::serialize(&target.capture_devices().unwrap()).unwrap();
     let execution = target.coordinator.clone();
     let memory = target.guest_mem.try_read_all().unwrap();
     for mutation in 0..5 {
@@ -212,7 +212,7 @@ fn malformed_final_cpu_and_missing_or_unreferenced_media_preserve_all_live_state
         assert_eq!(contexts(&target), before);
         assert_eq!(target.guest_mem.try_read_all().unwrap(), memory);
         assert_eq!(
-            crate::codec::serialize(&target.capture_devices().unwrap()).unwrap(),
+            rax_core::codec::serialize(&target.capture_devices().unwrap()).unwrap(),
             devices
         );
         assert_eq!(target.coordinator, execution);

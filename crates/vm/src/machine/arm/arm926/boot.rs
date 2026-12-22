@@ -9,10 +9,10 @@ use goblin::elf::{Elf, header::EM_ARM, program_header::PT_LOAD};
 use vm_memory::{Address, Bytes, GuestAddress, GuestMemory, GuestMemoryMmap};
 
 use crate::config::{Arm32BoardKind, VmConfig};
-use crate::error::{Error, Result};
-use crate::machine::arm::atags::{ATAGS_RAM_OFFSET, build_atags};
+use crate::machine::common::atags::{ATAGS_RAM_OFFSET, build_atags};
 use crate::machine::{ArmBootInfo, BootInfo};
 use crate::vcpu::{Aarch32Registers, Aarch32SystemRegisters, CpuState};
+use rax_core::error::{Error, Result};
 use rax_platform::fdt::FdtBuilder;
 
 /// Linux ARM `zImage` magic number stored at byte offset `0x24`.

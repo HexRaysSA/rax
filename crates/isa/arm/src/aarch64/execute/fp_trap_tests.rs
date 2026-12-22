@@ -131,7 +131,7 @@ fn a64_combined_flags_preserve_unenabled_sticky_status_and_transfer_controls() {
 
 #[test]
 fn mixed_width_fp_status_and_enables_survive_a64_exception_delivery() {
-    use crate::aarch64::aarch32_state::Aarch32Pstate;
+    use rax_model_arm::aarch64::aarch32_state::Aarch32Pstate;
     for thumb in [false, true] {
         for tge in [false, true] {
             let mut cpu = configured(0, 0);

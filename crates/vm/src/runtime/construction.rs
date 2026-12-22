@@ -1,17 +1,30 @@
 //! Building a machine for boot or restore, before any processor runs.
-use super::devices::{PCI_MMIO_AP_END, PitDevice};
 use super::interrupts::pc::PcPciIrqSink;
 use super::startup::{pc_firmware, riscv};
 use super::*;
 use crate::backend;
-use crate::devices::bus::{IoRange, SharedIoDevice};
-use crate::devices::lapic::LapicDevice;
-use crate::devices::pci::{PCI_CONFIG_ADDRESS, PciStub};
-use crate::devices::pic::{MasterPicDevice, SlavePicDevice};
-use crate::devices::pl011::Pl011MmioDevice;
-use crate::devices::serial::SerialMmioDevice;
-use crate::machine::{ArmBootInfo, HexagonBootInfo, RiscVBootInfo, X86_64BootInfo};
+use crate::machine::{
+    ArmBootInfo, BoardDevices, BoardSetup, HexagonBootInfo, RiscVBootInfo, X86_64BootInfo,
+};
 use crate::snapshot::DEFAULT_CHECKPOINT_FILE;
+#[cfg(all(
+    feature = "guest-arm",
+    feature = "hvf",
+    target_os = "macos",
+    target_arch = "aarch64"
+))]
+use rax_backend::hvf::aarch64::HvfArm64Vm;
+#[cfg(all(
+    feature = "guest-x86_64",
+    feature = "hvf",
+    target_os = "macos",
+    target_arch = "x86_64"
+))]
+use rax_backend::hvf::x86_64::HvfVm;
+use rax_core::timing::ClockMode;
+use rax_devices::bus::MmioDevice;
+use rax_devices::interrupt::lapic::LapicDevice;
+use rax_devices::pci::PciIrqSink;
 
 /// A construction seed without a kernel entry state. Native PC reservation
 /// addresses still describe its fixed platform; guest CPU state comes from
@@ -42,7 +55,7 @@ fn null_boot_info(arch: ArchKind) -> BootInfo {
             initial_sp: None,
         }),
         ArchKind::X86_64 => {
-            let (tss_addr, identity_map_addr) = crate::machine::pc::kvm_setup_addresses();
+            let (tss_addr, identity_map_addr) = crate::machine::x86_64::pc::kvm_setup_addresses();
             BootInfo::X86_64(X86_64BootInfo {
                 entry_point: 0,
                 boot_params_addr: vm_memory::GuestAddress(0),
@@ -54,10 +67,8 @@ fn null_boot_info(arch: ArchKind) -> BootInfo {
     }
 }
 
-type CreateCpu = dyn Fn(
-    Arc<vm_memory::GuestMemoryMmap>,
-    Arc<crate::timing::TimingContext>,
-) -> Result<Box<dyn VCpu>>;
+type CreateCpu =
+    dyn Fn(Arc<vm_memory::GuestMemoryMmap>, Arc<TimingContext>) -> Result<Box<dyn VCpu>>;
 
 /// A board from outside the machine factory, with the CPU wired to its devices.
 struct ExternalPlatform {
@@ -109,9 +120,7 @@ impl Vmm {
                 "using captured media; writable disk changes are retained in memory and subsequent checkpoints"
             );
         }
-        let mode = bundle
-            .clock()
-            .map_or(crate::timing::ClockMode::Wall, |clock| clock.mode);
+        let mode = bundle.clock().map_or(ClockMode::Wall, |clock| clock.mode);
         let mut vm = Self::build_with_contexts(
             config,
             ConstructionMode::Checkpoint {
@@ -125,7 +134,7 @@ impl Vmm {
     }
 
     pub(super) fn build(config: VmConfig, construction: ConstructionMode) -> Result<Self> {
-        let mode = config.clock_mode.unwrap_or(crate::timing::ClockMode::Wall);
+        let mode = config.clock_mode.unwrap_or(ClockMode::Wall);
         Self::build_with_contexts(config, construction, None, mode)
     }
 
@@ -133,7 +142,7 @@ impl Vmm {
         config: VmConfig,
         construction: ConstructionMode,
         contexts: Option<&crate::snapshot::BackendContexts>,
-        clock_mode: crate::timing::ClockMode,
+        clock_mode: ClockMode,
     ) -> Result<Self> {
         Self::build_platform(config, construction, contexts, clock_mode, None)
     }
@@ -144,7 +153,7 @@ impl Vmm {
     pub fn new_arm926(
         config: VmConfig,
         machine: Box<dyn Machine>,
-        factory: Arc<dyn machine::arm926_platform::PlatformFactory>,
+        factory: Arc<dyn machine::arm::arm926::platform::PlatformFactory>,
     ) -> Result<Self> {
         if config.arch != ArchKind::Armv5tej
             || config.backend != BackendKind::Emulator
@@ -157,13 +166,10 @@ impl Vmm {
                 "expected one software ARM926 core with up to 256 MiB at zero".into(),
             ));
         }
-        let mode = config
-            .clock_mode
-            .unwrap_or(crate::timing::ClockMode::RetiredWithIdle);
+        let mode = config.clock_mode.unwrap_or(ClockMode::RetiredWithIdle);
         let create_cpu = Box::new(
-            move |memory: Arc<vm_memory::GuestMemoryMmap>,
-                  timing: Arc<crate::timing::TimingContext>| {
-                let cpu = machine::versatilepb::Arm926BoardVcpu::with_platform(
+            move |memory: Arc<vm_memory::GuestMemoryMmap>, timing: Arc<TimingContext>| {
+                let cpu = machine::arm::versatile_pb::Arm926BoardVcpu::with_platform(
                     memory,
                     factory.clone(),
                     timing,
@@ -187,14 +193,14 @@ impl Vmm {
         mut config: VmConfig,
         construction: ConstructionMode,
         contexts: Option<&crate::snapshot::BackendContexts>,
-        clock_mode: crate::timing::ClockMode,
+        clock_mode: ClockMode,
         platform: Option<ExternalPlatform>,
     ) -> Result<Self> {
-        backend::emulator::require_guest(config.arch)?;
+        rax_backend::emulator::require_guest(config.arch)?;
         let resume = construction != ConstructionMode::Boot;
         let detached_media = matches!(construction, ConstructionMode::Checkpoint { .. });
         config.validate_clock_mode(clock_mode)?;
-        let timing_context = Arc::new(crate::timing::TimingContext::with_mode(clock_mode));
+        let timing_context = Arc::new(TimingContext::with_mode(clock_mode));
         let _timing = timing_context.enter();
         info!(
             vcpus = config.vcpus,
@@ -224,7 +230,7 @@ impl Vmm {
         // Create VM
         let vm: Arc<dyn Vm> = Arc::from(backend.create_vm()?);
         if config.vcpus == 1
-            && clock_mode == crate::timing::ClockMode::Wall
+            && clock_mode == ClockMode::Wall
             && config.trace.is_none()
             && !config.profile
             && let Some(emulator) = vm.as_any().downcast_ref::<EmulatorVm>()
@@ -282,7 +288,6 @@ impl Vmm {
             target_arch = "aarch64"
         ))]
         if matches!(config.backend, BackendKind::Hvf) {
-            use crate::backend::hvf::HvfArm64Vm;
             let hvf_vm = vm
                 .as_any()
                 .downcast_ref::<HvfArm64Vm>()
@@ -302,84 +307,47 @@ impl Vmm {
             }
         }
 
-        // PCI host bridge (x86). Owned here so it can be shared with the
-        // emulator MMU for BAR-mapped MMIO routing. The bridge (config ports
-        // 0xCF8-0xCFF) is always present on x86; the optional device models are
-        // attached only with --pci-devices.
-        let mut pci_devices = None;
-        let pci_bridge: Option<Arc<std::sync::Mutex<PciStub>>> = if config.arch == ArchKind::X86_64
-        {
-            let pci = Arc::new(std::sync::Mutex::new(PciStub::new()));
-            if config.pci_devices {
+        // The VMM keeps the PCI host bridge of the board so it can share it with
+        // the emulator MMU for BAR-mapped MMIO routing. The optional device
+        // models are attached only with --pci-devices.
+        let pci_bridge = machine.setup_pci_bridge(&mut io_bus, &mut mmio_bus)?;
+        let pci_devices = match &pci_bridge {
+            Some(pci) => {
                 let memory = Arc::new(guest_mem.memory().clone());
-                pci_devices = Some(if detached_media {
-                    PciDevices::attach_detached(&pci, memory)?
+                Some(if !config.pci_devices {
+                    PciDevices::bridge_only(pci.clone(), memory)?
                 } else {
-                    PciDevices::attach(&pci, memory, &config.storage)?
-                });
-                info!("attached optional PCI devices (e1000, uhci, nvme, ahci, ac97)");
+                    let devices = if detached_media {
+                        PciDevices::attach_detached(pci, memory)?
+                    } else {
+                        PciDevices::attach(pci, memory, &config.storage)?
+                    };
+                    info!("attached optional PCI devices (e1000, uhci, nvme, ahci, ac97)");
+                    devices
+                })
             }
-            if pci_devices.is_none() {
-                pci_devices = Some(PciDevices::bridge_only(
-                    pci.clone(),
-                    Arc::new(guest_mem.memory().clone()),
-                )?);
-            }
-            io_bus.register(
-                IoRange {
-                    base: PCI_CONFIG_ADDRESS,
-                    len: 8,
-                },
-                Box::new(SharedIoDevice::new(pci.clone())),
-            )?;
-            // Dynamically-assigned PCI I/O BARs are reached via this fallback.
-            io_bus.set_pci(pci.clone());
-            mmio_bus.set_pci(pci.clone());
-            Some(pci)
-        } else {
-            None
+            None => None,
         };
 
         let serial_mmio_base = machine.serial_mmio_base();
         let serial_irq = machine.serial_irq();
-
-        // Create serial device with input enabled. AArch64 uses a PL011 at
-        // the platform UART base; everything else keeps the 16550.
-        let pl011 = if config.arch == ArchKind::Aarch64 {
-            let uart = Arc::new(std::sync::Mutex::new(Pl011::new()));
-            if let Some(base) = serial_mmio_base {
-                mmio_bus.register(
-                    MmioRange {
-                        base,
-                        len: PL011_MMIO_LEN,
-                    },
-                    Box::new(Pl011MmioDevice::new(base, uart.clone())),
-                )?;
-            }
-            Some(uart)
-        } else {
-            None
-        };
-
-        // ARMv6/S3C64xx console: the UART lives inside the vCPU's memory
-        // bridge; the VMM only feeds it host console input.
-        let s3c_uart = if config.arch == ArchKind::Armv7a {
-            Some(Arc::new(std::sync::Mutex::new(S3cUart::new())))
-        } else {
-            None
-        };
-        let arm926_rx = if config.arch == ArchKind::Armv5tej && create_external_cpu.is_none() {
-            Some(Arc::new(std::sync::Mutex::new(Vec::new())))
-        } else {
-            None
-        };
-
-        let serial = Arc::new(std::sync::Mutex::new(Serial16550::new(SERIAL_BASE)));
-        if let Ok(mut serial_guard) = serial.lock() {
-            if let Some(base) = serial_mmio_base {
-                serial_guard.set_mmio_base(base);
-            }
-        }
+        let BoardDevices {
+            serial,
+            pl011,
+            s3c_uart,
+            arm926_rx,
+            pit,
+            pic,
+            lapic,
+        } = machine.setup_board_devices(
+            &BoardSetup {
+                backend: config.backend,
+                external_cpu: create_external_cpu.is_some(),
+                pc: pc_devices.as_ref(),
+            },
+            &mut io_bus,
+            &mut mmio_bus,
+        )?;
         if let Some(platform) = vm
             .as_any()
             .downcast_ref::<EmulatorVm>()
@@ -387,60 +355,6 @@ impl Vmm {
         {
             platform.bind_serial(serial.clone())?;
         }
-        if pl011.is_none() && s3c_uart.is_none() && arm926_rx.is_none() {
-            if let Some(base) = serial_mmio_base {
-                mmio_bus.register(
-                    MmioRange { base, len: 8 },
-                    Box::new(SerialMmioDevice::new(serial.clone())),
-                )?;
-            }
-        }
-
-        // Create PIT (Programmable Interval Timer) at ports 0x40-0x43
-        let pit = Arc::new(std::sync::Mutex::new(
-            if config.backend == BackendKind::Kvm {
-                Pit::new_unprogrammed()
-            } else {
-                Pit::new()
-            },
-        ));
-        if let Some(pc) = &pc_devices {
-            pc.sysctl
-                .lock()
-                .map_err(|_| Error::Emulator("system control speaker lock poisoned".into()))?
-                .bind_speaker_pit(pit.clone(), config.backend == BackendKind::Kvm);
-        }
-
-        // Create PIC (Programmable Interrupt Controller)
-        let pic = Arc::new(std::sync::Mutex::new(DualPic::new()));
-
-        // Register PIT on I/O bus
-        io_bus.register(
-            IoRange { base: 0x40, len: 4 },
-            Box::new(PitDevice::new(pit.clone())),
-        )?;
-
-        // Register master PIC (0x20-0x21)
-        io_bus.register(
-            IoRange { base: 0x20, len: 2 },
-            Box::new(MasterPicDevice::new(pic.clone())),
-        )?;
-
-        // Register slave PIC (0xA0-0xA1)
-        io_bus.register(
-            IoRange { base: 0xA0, len: 2 },
-            Box::new(SlavePicDevice::new(pic.clone())),
-        )?;
-
-        // Create and register Local APIC at 0xFEE00000
-        let lapic = Arc::new(std::sync::Mutex::new(LocalApic::new(0)));
-        mmio_bus.register(
-            MmioRange {
-                base: LAPIC_BASE,
-                len: LAPIC_SIZE,
-            },
-            Box::new(LapicDevice::new(lapic.clone())),
-        )?;
 
         // Intel EPT must reflect the actual fixed device windows and live BARs,
         // after device construction and before creating any native CPU.
@@ -453,7 +367,7 @@ impl Vmm {
         if matches!(config.backend, BackendKind::Hvf) {
             let hvf_vm = vm
                 .as_any()
-                .downcast_ref::<crate::backend::hvf::HvfVm>()
+                .downcast_ref::<HvfVm>()
                 .ok_or_else(|| Error::InvalidConfig("expected HVF VM".into()))?;
             hvf_vm.register_memory_with_mmio(&guest_mem, &mmio_bus.ranges(), pci_bridge.clone())?;
             mmio_bus.set_ram_fallback(Arc::new(guest_mem.memory().clone()), guest_mem.size())?;
@@ -477,7 +391,7 @@ impl Vmm {
             boot_info
                 .as_x86_64()
                 .and_then(|boot| boot.real_mode.as_ref())
-                .map(|boot| crate::machine::pc::bios_boot::boot_image_range(&boot.cdrom))
+                .map(|boot| crate::machine::x86_64::pc::bios_boot::boot_image_range(&boot.cdrom))
                 .transpose()
                 .map_err(Error::KernelLoad)?
         } else {
@@ -600,12 +514,9 @@ impl Vmm {
         // Register per-CPU LAPIC bank so concurrent `&self` MMIO dispatch routes
         // every vCPU to its own LocalApic without mutating MmioBus.
         if config.arch == ArchKind::X86_64 && !local_apics.is_empty() {
-            let bank: Vec<Box<dyn crate::devices::bus::MmioDevice>> = local_apics
+            let bank: Vec<Box<dyn MmioDevice>> = local_apics
                 .iter()
-                .map(|apic| {
-                    Box::new(LapicDevice::new(apic.clone()))
-                        as Box<dyn crate::devices::bus::MmioDevice>
-                })
+                .map(|apic| Box::new(LapicDevice::new(apic.clone())) as Box<dyn MmioDevice>)
                 .collect();
             mmio_bus.register_per_cpu(
                 MmioRange {
@@ -667,33 +578,32 @@ impl Vmm {
             .unwrap_or_else(|| std::path::PathBuf::from(DEFAULT_CHECKPOINT_FILE));
 
         let use_async_io = config.io_threads > 0
-            && clock_mode == crate::timing::ClockMode::Wall
+            && clock_mode == ClockMode::Wall
             && config.threading_mode != crate::config::ThreadingMode::Deterministic;
         let io_pool = if use_async_io {
-            crate::devices::io_pool::AsyncIoPool::new(config.io_threads)?
+            AsyncIoPool::new(config.io_threads)?
         } else {
-            crate::devices::io_pool::AsyncIoPool::sync()
+            AsyncIoPool::sync()
         };
 
-        let vcpu_kicks: Vec<Arc<crate::sync::VcpuKick>> = vcpus
+        let vcpu_kicks: Vec<Arc<VcpuKick>> = vcpus
             .iter()
             .map(|cpu| {
                 cpu.kick_handle()
-                    .unwrap_or_else(|| Arc::new(crate::sync::VcpuKick::new()))
+                    .unwrap_or_else(|| Arc::new(VcpuKick::new()))
             })
             .collect();
 
         if let Some(pci_devs) = &pci_devices {
-            let irq_sink: Option<Arc<dyn crate::devices::pci::PciIrqSink>> =
-                pc_devices.as_ref().map(|pc| {
-                    Arc::new(PcPciIrqSink::new(
-                        vm.clone(),
-                        pc.ioapic.clone(),
-                        pic.clone(),
-                        local_apics.clone(),
-                        vcpu_kicks.clone(),
-                    )) as Arc<dyn crate::devices::pci::PciIrqSink>
-                });
+            let irq_sink: Option<Arc<dyn PciIrqSink>> = pc_devices.as_ref().map(|pc| {
+                Arc::new(PcPciIrqSink::new(
+                    vm.clone(),
+                    pc.ioapic.clone(),
+                    pic.clone(),
+                    local_apics.clone(),
+                    vcpu_kicks.clone(),
+                )) as Arc<dyn PciIrqSink>
+            });
             pci_devs.attach_runtime_services(io_pool.handle(), irq_sink);
         }
 

@@ -4,7 +4,7 @@ use super::*;
 #[test]
 fn native_emulation_basic_query_reports_guest_memory_bounds_cpu_and_preserves_wow64_padding_all_abis()
  {
-    use crate::layout::{self, kuser, offsets};
+    use crate::abi::layout::{self, kuser, offsets};
     for arch in WinArch::ALL {
         for output_offset in [0, 1, 4] {
             for returned_offset in [None, Some(96), Some(97)] {

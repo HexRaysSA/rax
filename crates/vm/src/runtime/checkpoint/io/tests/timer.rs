@@ -1,10 +1,10 @@
 //! An armed software LAPIC timer can wake a VM restored with every CPU halted.
 use super::Fixture;
 use crate::config::{CliConfig, VmConfig};
-use crate::devices::lapic::LAPIC_BASE;
 use crate::runtime::Vmm;
 use crate::snapshot::SnapshotBundle;
 use crate::vcpu::{CheckpointIoState, CpuState, VcpuExit};
+use rax_devices::interrupt::lapic::LAPIC_BASE;
 use std::time::{Duration, Instant};
 use vm_memory::{Bytes, GuestAddress};
 

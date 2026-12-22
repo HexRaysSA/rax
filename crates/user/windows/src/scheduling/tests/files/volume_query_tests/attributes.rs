@@ -257,7 +257,7 @@ fn native_volume_attributes_replays_11424_length_alignment_grant_and_mode_observ
             let out = base + PAGE_SIZE + 16 + row["offset"].as_u64().unwrap();
             let initial = hex(row["initial_iosb_hex"].as_str().unwrap());
             p.space.wr(io, &initial).unwrap();
-            let error = t.teb + crate::layout::offsets(arch).teb_last_error;
+            let error = t.teb + crate::abi::layout::offsets(arch).teb_last_error;
             p.space.w32(error, 0x1234_5678).unwrap();
             let expected = row["returned"].as_u64().unwrap() as u32;
             let actual = invoke(

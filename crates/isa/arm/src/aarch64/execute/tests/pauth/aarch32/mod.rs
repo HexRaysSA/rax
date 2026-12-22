@@ -2,7 +2,7 @@
 //! LookUpRIndex table; expectations below do not call the implementation map.
 
 use super::*;
-use crate::aarch64::pauth::{PauthAlgorithm, PauthKeyKind, PauthProfile};
+use rax_state::arm::aarch64::pauth::{PauthAlgorithm, PauthKeyKind, PauthProfile};
 
 mod smir;
 
@@ -545,7 +545,7 @@ fn pauth_eret_aarch32_saved_state_checks_width_controls_and_banked_sp() {
 
 #[test]
 fn pauth_eret_aarch32_it_restore_normalizes_reserved_and_itd_cases() {
-    use crate::aarch64::aarch32_state::{Aarch32Pstate, return_pstate};
+    use rax_model_arm::aarch64::aarch32_state::{Aarch32Pstate, return_pstate};
     let cpu = prepare(
         0xd69f_0bff,
         0x10,

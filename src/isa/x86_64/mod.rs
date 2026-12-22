@@ -8,8 +8,6 @@ pub use rax_isa_x86_64::{
     XrstorError, XsaveImage, bios, flags, gdt_entry, get_total_instruction_count,
     instruction_metadata,
 };
-pub(crate) use rax_model_x86_64::{MXCSR_SUPPORTED_MASK, apx, identity, mxcsr_value_is_valid};
-
 pub use rax_model_x86_64::{
     crypto::clmul,
     integer,

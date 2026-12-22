@@ -2,10 +2,10 @@
 //!
 //! Fourteen F32/F64 forms can iterate. Other specified scalar forms require
 //! zero controls. Invalid controls choose Undefined before FP access checks.
-use super::vfp::VfpState;
+use rax_model_arm::common::vfp::VfpState;
 use rax_model_arm::decoder::{Aarch32Decoder, DecodedInsn, Mnemonic, ThumbDecoder};
 
-pub(crate) use super::vfp::SHORT_VECTOR_CONTROL_MASK as CONTROL_MASK;
+pub(crate) use rax_model_arm::common::vfp::SHORT_VECTOR_CONTROL_MASK as CONTROL_MASK;
 #[derive(Clone, Copy)]
 enum Shape {
     Binary,

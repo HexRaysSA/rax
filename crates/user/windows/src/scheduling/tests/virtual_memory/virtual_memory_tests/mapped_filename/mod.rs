@@ -539,7 +539,7 @@ fn replay_with_baseline(
                     };
                     address = map(p, AllocKind::Image, PAGE_SIZE, Some(name));
                 }
-                let last_error = thread.teb + crate::layout::offsets(arch).teb_last_error;
+                let last_error = thread.teb + crate::abi::layout::offsets(arch).teb_last_error;
                 p.space.w32(last_error, 0x1234_5678).unwrap();
                 arguments(
                     p,

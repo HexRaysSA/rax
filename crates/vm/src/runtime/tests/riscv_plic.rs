@@ -3,8 +3,8 @@ use super::*;
 use crate::config::{CliConfig, MemorySize};
 use crate::machine::riscv::virt::programs::{plic_uart as payload, startup as image};
 use crate::snapshot::SnapshotBundle;
-use crate::timing::ClockMode;
 use rax_backend_emulator::riscv::platform::PLIC_BASE;
+use rax_core::timing::ClockMode;
 use std::path::PathBuf;
 use std::sync::atomic::{AtomicU64, Ordering};
 use vm_memory::{Bytes, GuestAddress};
@@ -69,7 +69,7 @@ fn assert_completed(vm: &Vmm, harts: u8) {
 fn platform(vm: &Vmm) -> Arc<rax_backend_emulator::riscv::platform::Platform> {
     vm.vm
         .as_any()
-        .downcast_ref::<crate::backend::emulator::EmulatorVm>()
+        .downcast_ref::<EmulatorVm>()
         .unwrap()
         .riscv_platform()
         .unwrap()

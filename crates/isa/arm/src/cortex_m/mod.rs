@@ -13,8 +13,8 @@
 //! - **SysTick**: System timer for periodic interrupts
 //! - **SCB**: System Control Block for configuration and fault handling
 //!
-//! Instruction semantics are checked against QEMU's Cortex-M4 by
-//! `rax_backend_emulator::arm::cortex_m` (`tools/differential/isa/arm/cortex_m`).
+//! The `adapter` tests check instruction semantics against QEMU's Cortex-M4
+//! (`tools/differential/isa/arm/cortex_m`).
 //!
 //! # Processor variants
 //!
@@ -78,6 +78,8 @@
 //! | TPIU | 0xE004_0000 - 0xE004_0FFF | Trace Port Interface |
 //! | ETM | 0xE004_1000 - 0xE004_1FFF | Embedded Trace Macrocell |
 
+#[cfg(feature = "vcpu")]
+pub mod adapter;
 pub mod cpu;
 pub mod exception;
 pub mod execute;

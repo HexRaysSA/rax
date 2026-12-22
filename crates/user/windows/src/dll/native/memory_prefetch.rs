@@ -130,7 +130,7 @@ fn checked(c: &mut Ctx) -> ApiResult {
     // WoW64 widens both fields before native validation. Its valid range can
     // exceed the 32-bit process limit; unavailable target pages remain advice
     // misses. No guest pointer or handle is forwarded to the host kernel.
-    let high = crate::layout::user_limit(WinArch::X64, true);
+    let high = crate::abi::layout::user_limit(WinArch::X64, true);
     for index in 0..count {
         let at = ranges + index * 2 * width;
         let address = c.read_ptr(at)?;

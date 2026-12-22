@@ -12,6 +12,7 @@ use crate::aarch32::execute::instructions::{
     ExceptionType, ExecResult, Executor, thumb_restores_cpsr,
 };
 use crate::aarch64::cpu::AArch64Cpu;
+use rax_model_arm::aarch64::{aarch32_state, exception_return};
 use rax_model_arm::common::cpu::{AccessType, ArmError, CpuExit, MemoryFaultInfo, MemoryFaultType};
 use rax_model_arm::common::isa::ExecutionState;
 use rax_model_arm::decoder::{Decoder, Mnemonic, ThumbDecoder};
@@ -33,7 +34,7 @@ impl AArch64Cpu {
             // AArch32_CheckIllegalState takes UNDEF at AArch32 EL1, while
             // AArch64 handlers and Hyp receive Exception_IllegalState.
             let undef = target == 1
-                && crate::aarch64::exception_return::uses_aarch32(
+                && exception_return::uses_aarch32(
                     self.pauth_controls(),
                     self.sysregs.id_aa64pfr0_el1,
                     1,
@@ -221,7 +222,7 @@ impl AArch64Cpu {
         if in_it && (!executes || !thumb_restores_cpsr(&decoded)) {
             state.cpsr.advance_it_state();
         }
-        let destination = crate::aarch64::aarch32_state::mode_el(state.cpsr.mode);
+        let destination = aarch32_state::mode_el(state.cpsr.mode);
         if destination.is_none_or(|el| el > self.current_el) || state.cpsr.mode == 0x16 {
             return Err(ArmError::UndefinedInstruction(raw));
         }

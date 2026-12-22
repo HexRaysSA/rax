@@ -2522,7 +2522,7 @@ pub enum OpKind {
     ///   0 = vhist   (8 lanes x 16 bytes -> uh bins, += 1)
     ///   1 = vwhist128 (64 halfwords -> uw bins, += weight)
     ///   2 = vwhist256 (64 halfwords -> uh bins, += weight)
-    /// See `crates/isa/hexagon/src/semantics/hvx/hist.rs` for pseudocode.
+    /// Pseudocode: `crates/isa/hexagon/src/execute/semantics/hvx/hist.rs`
     VHist {
         /// Effective address of the same-packet `.tmp` vmem load that supplies the
         /// 128 input bytes (base register + offset).

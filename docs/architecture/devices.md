@@ -22,7 +22,7 @@ reader and writer used by controllers.
 | `network` | E1000 |
 | `register` | Access faults and address checks of the CLINT and PLIC |
 | `serial` | 16550 UART, debug port, Hexagon console addresses and the PL011 re-export |
-| `soc` | Integrator, Versatile, S5L8900 and PC system control, and re-exports of the [S3C64xx](../../crates/devices/arm/src/s3c64xx.rs) and Hexagon subsystem |
+| `soc` | Integrator, Versatile, S5L8900, QSC6270 and PC system control, and re-exports of the [S3C64xx](../../crates/devices/arm/src/s3c64xx.rs) and Hexagon subsystem |
 | `storage` | Block images, AHCI, floppy, IDE, NVMe, OneNAND and the asynchronous I/O pool |
 | `timer` | CLINT, PIT, HPET, SP804 and Comet timers, and real-time clocks |
 | `usb` | UHCI |
@@ -33,6 +33,8 @@ The CLINT and PLIC models hold registers only. The RISC-V
 clock and lock, routes their outputs to harts and saves them in one record.
 The Cortex-M NVIC is part of the CPU and stays in
 [rax-isa-arm](../../crates/isa/arm/src/).
+The S5L8900 [NOR model](../../crates/devices/src/soc/s5l8900/nor.rs) holds the
+flash command state. Its board keeps the array contents in guest RAM.
 
 [PC devices](../../crates/devices/pc/src/) supply the local APIC, I/O APIC
 and HPET. The [PL011](../../crates/devices/arm/src/pl011.rs) is shared by
@@ -45,6 +47,12 @@ GIC records for compatibility checks.
 
 Run `cargo test --locked -p rax-devices -p rax-devices-arm -p rax-devices-pc` for the models in isolation. Bus and
 machine integration tests also run through the root package.
+
+`cargo test --locked -p rax-backend-emulator arm926::` includes
+[guest programs](../../crates/backend/emulator/src/arm/boards/arm926/interrupt_tests.rs)
+that take interrupts through the Versatile SIC and VIC and the Integrator PIC.
+The root target `arm926_boards` compares both boards with `qemu-system-arm`. It
+also needs `arm-none-eabi-gcc`, so CI does not run it.
 
 Device documentation in `rax` must distinguish four levels:
 

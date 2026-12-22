@@ -3,7 +3,7 @@ use super::vector_logic::Encoding;
 use super::{
     Action, Context, Effect, ExitRecord, PhysicalMemory, Plan, SimdFpWrite, validate_memory,
 };
-use rax_isa_x86_64::instruction_metadata::{Flow, Instruction, OperandKind};
+use rax_isa_x86_64::decode::metadata::{Flow, Instruction, OperandKind};
 use rax_model_x86_64::simd::f16c as convert;
 use serde::{Deserialize, Serialize};
 

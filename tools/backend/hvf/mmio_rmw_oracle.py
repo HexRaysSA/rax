@@ -100,7 +100,7 @@ def main():
     parser.add_argument('--out', required=True, type=Path, help='New evidence directory')
     parser.add_argument('--llvm-bin', required=True, type=Path)
     parser.add_argument('--qemu', default='qemu-system-x86_64')
-    parser.add_argument('--product-rlib', type=Path, help='librax_backend.rlib')
+    parser.add_argument('--product-rlib', type=Path, help='librax_backend.rlib, beside librax_model_x86_64.rlib')
     parser.add_argument('--capture', action='store_true', help='Create the absent immutable version1 fixture')
     args = parser.parse_args()
     repo = Path(__file__).resolve().parents[3]
@@ -180,9 +180,11 @@ def main():
     assert struct.unpack_from('<I', raw, 8)[0] == count and raw[-8:] == b'RM_DONE!'
     if args.product_rlib:
         library = args.product_rlib.resolve()
+        model = library.with_name('librax_model_x86_64.rlib')
         consumer = Path(__file__).with_name('mmio_rmw_compare.rs')
         run('compare-build', ['rustc', '+stable', '--edition', '2024', str(consumer), '--extern',
-                             'rax_backend=' + str(library), *library_dependency_flags(library),
+                             'rax_backend=' + str(library), '--extern',
+                             'rax_model_x86_64=' + str(model), *library_dependency_flags(library),
                              '-o', str(out / 'compare')])
         manifest['product_library_sha256'] = sha(library)
         manifest['consumer_sha256'] = sha(consumer)

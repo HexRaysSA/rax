@@ -28,7 +28,7 @@ fn graph(vm: &Vmm) -> Vec<u8> {
         .unwrap()
         .arm_cluster()
         .unwrap();
-    crate::codec::serialize(&cluster.checkpoint().unwrap()).unwrap()
+    rax_core::codec::serialize(&cluster.checkpoint().unwrap()).unwrap()
 }
 
 fn source(count: u8, software: bool, edge: bool, tail: &[u32]) -> (Fixture, u64) {

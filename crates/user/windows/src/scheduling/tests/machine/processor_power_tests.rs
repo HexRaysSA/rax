@@ -92,7 +92,7 @@ fn native_processor_power_replays_every_captured_buffer_case_on_all_guest_abis()
         let p = process.state_mut();
         let base = arena(p);
         let objects = (p.objects.handle_count(), p.objects.iter().count());
-        let last_error = thread.teb + crate::layout::offsets(arch).teb_last_error;
+        let last_error = thread.teb + crate::abi::layout::offsets(arch).teb_last_error;
         for (index, row) in capture.rows.iter().enumerate() {
             let [
                 input_kind,
@@ -196,7 +196,7 @@ fn native_processor_power_dispatch_matches_single_processor_topology() {
         let (mut process, mut thread) = fixture(arch, "NtPowerInformation", SERVICE);
         let p = process.state_mut();
         let base = arena(p);
-        let last_error = thread.teb + crate::layout::offsets(arch).teb_last_error;
+        let last_error = thread.teb + crate::abi::layout::offsets(arch).teb_last_error;
         for offset in 0..8u64 {
             for bytes in [0, 1, 23, 24, 25, 48] {
                 p.space.wr(base, &[0xa5; 128]).unwrap();

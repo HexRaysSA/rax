@@ -1,6 +1,6 @@
 //! Captured images must not retain a controller's independently selected clock.
 use super::*;
-use crate::timing::{ClockMode, TimingContext};
+use rax_core::timing::{ClockMode, TimingContext};
 
 #[test]
 fn both_base_and_complete_capture_detach_live_lapic_clock_identity() {

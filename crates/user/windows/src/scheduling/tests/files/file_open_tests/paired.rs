@@ -79,7 +79,7 @@ fn native_file_open_pairwise_capture_and_copyback_match_independent_native_runs(
                 prot::READWRITE | prot::GUARD,
             )
             .unwrap();
-            let error = h.thread.teb + crate::layout::offsets(arch).teb_last_error;
+            let error = h.thread.teb + crate::abi::layout::offsets(arch).teb_last_error;
             p.space.w32(error, 0x12345678).unwrap();
             let mut args = [h.base, 0x100021, h.attrs(), h.base + PAGE_SIZE, 5, 0x60];
             fault(&mut h, &mut args, row["left"].as_u64().unwrap());

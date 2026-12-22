@@ -5,11 +5,11 @@ pub(in super::super) mod unix;
 
 use super::super::named_object::{Checked, Failure, status};
 use super::attributes::Attributes;
+use crate::abi::layout::WOW64_TEB_FS_REDIRECTION;
 use crate::arch::WinArch;
 use crate::filesystem::FileIdentity;
 use crate::filesystem::find_case_insensitive;
 use crate::hle::Ctx;
-use crate::layout::WOW64_TEB_FS_REDIRECTION;
 use crate::memory::Mem;
 use crate::native::NativeRuntime;
 use crate::nt::status::{

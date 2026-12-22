@@ -177,7 +177,7 @@ fn actual_s5l_files_restore_unread_nand_fp_uart_and_prepared_scheduler_without_s
             assert_eq!(vm.coordinator.retired, 3 * u64::from(count));
             assert_eq!(vm.coordinator.online, vec![true; usize::from(count)]);
             let first = vm.vcpus[0].checkpoint_owned_s3c_uarts()[0].clone();
-            let uart_image = crate::codec::serialize(&*first.lock().unwrap()).unwrap();
+            let uart_image = rax_core::codec::serialize(&*first.lock().unwrap()).unwrap();
             assert!(uart_image.windows(10).any(|b| b == b"saved-uart"));
             for (id, cpu) in vm.vcpus.iter_mut().enumerate() {
                 assert_eq!(
@@ -247,12 +247,12 @@ fn final_s5l_record_failure_preserves_all_targets_uart_and_ram() {
         u32,
         crate::snapshot::ResourceKey,
         crate::snapshot::ResourceKey,
-    ) = crate::codec::deserialize_strict(&last.data[8..]).unwrap();
+    ) = rax_core::codec::deserialize_strict(&last.data[8..]).unwrap();
     let bad = crate::snapshot::CheckpointResource::s5l_state(b"RAXSLI01?".to_vec()).unwrap();
     let header = last.data[..8].to_vec();
     last.data = header;
     last.data
-        .extend_from_slice(&crate::codec::serialize(&(id, bad.key(), nand)).unwrap());
+        .extend_from_slice(&rax_core::codec::serialize(&(id, bad.key(), nand)).unwrap());
     let resources = bundle.resources().unwrap().prepare().unwrap();
     let mut bindings = Vec::new();
     for key in resources.keys().filter(|key| *key != old_state) {
@@ -280,11 +280,11 @@ fn final_s5l_record_failure_preserves_all_targets_uart_and_ram() {
         };
         state.regs.r[7] = id as u32 + 99;
         cpu.set_state(&CpuState::Aarch32(state)).unwrap();
-        before.push(crate::codec::serialize(&cpu.get_state().unwrap()).unwrap());
+        before.push(rax_core::codec::serialize(&cpu.get_state().unwrap()).unwrap());
     }
     let owner = target.vcpus[0].checkpoint_owned_s3c_uarts()[0].clone();
     owner.lock().unwrap().queue_input(b"target-only");
-    let uart_before = crate::codec::serialize(&*owner.lock().unwrap()).unwrap();
+    let uart_before = rax_core::codec::serialize(&*owner.lock().unwrap()).unwrap();
     target
         .guest_mem
         .memory()
@@ -297,7 +297,7 @@ fn final_s5l_record_failure_preserves_all_targets_uart_and_ram() {
     assert!(error.contains("S5L checkpoint"), "{error}");
     for (cpu, state) in target.vcpus.iter().zip(before) {
         assert_eq!(
-            crate::codec::serialize(&cpu.get_state().unwrap()).unwrap(),
+            rax_core::codec::serialize(&cpu.get_state().unwrap()).unwrap(),
             state
         );
     }
@@ -310,7 +310,7 @@ fn final_s5l_record_failure_preserves_all_targets_uart_and_ram() {
         0x12345678
     );
     assert_eq!(
-        crate::codec::serialize(&*owner.lock().unwrap()).unwrap(),
+        rax_core::codec::serialize(&*owner.lock().unwrap()).unwrap(),
         uart_before
     );
 }
@@ -341,13 +341,13 @@ fn s5l_ap_halt_conflict_is_rejected_before_warm_or_cold_publication() {
     let mut warm = Vmm::new_resume(config(&path, 2)).unwrap();
     let uart = warm.vcpus[0].checkpoint_owned_s3c_uarts()[0].clone();
     uart.lock().unwrap().queue_input(b"target-only");
-    let uart_before = crate::codec::serialize(&*uart.lock().unwrap()).unwrap();
+    let uart_before = rax_core::codec::serialize(&*uart.lock().unwrap()).unwrap();
     let cpu_image = |vm: &Vmm| {
         vm.vcpus
             .iter()
             .map(|cpu| {
                 (
-                    crate::codec::serialize(&cpu.get_state().unwrap()).unwrap(),
+                    rax_core::codec::serialize(&cpu.get_state().unwrap()).unwrap(),
                     cpu.get_emulator_state().is_some_and(|state| state.halted),
                     cpu.instruction_count(),
                 )
@@ -384,7 +384,7 @@ fn s5l_ap_halt_conflict_is_rejected_before_warm_or_cold_publication() {
         0x1234_5678
     );
     assert_eq!(
-        crate::codec::serialize(&*uart.lock().unwrap()).unwrap(),
+        rax_core::codec::serialize(&*uart.lock().unwrap()).unwrap(),
         uart_before
     );
 
@@ -431,9 +431,7 @@ impl VCpu for CaptureOrder {
     fn instruction_count(&self) -> u64 {
         self.cpu.instruction_count()
     }
-    fn checkpoint_owned_s3c_uarts(
-        &self,
-    ) -> Vec<Arc<std::sync::Mutex<crate::devices::s3c64xx::S3cUart>>> {
+    fn checkpoint_owned_s3c_uarts(&self) -> Vec<Arc<std::sync::Mutex<S3cUart>>> {
         self.cpu.checkpoint_owned_s3c_uarts()
     }
     fn prepare_checkpoint_capture(&self) -> Result<Option<crate::vcpu::PreparedCheckpointCapture>> {
@@ -450,7 +448,7 @@ impl VCpu for CaptureOrder {
     }
     fn capture_prepared_checkpoint_record(
         &self,
-        boundary: &crate::backend::CheckpointBoundary<'_>,
+        boundary: &rax_contracts::CheckpointBoundary<'_>,
         scope: Option<&crate::memory::checkpoint::CheckpointPublication<'_>>,
         prepared: Option<&crate::vcpu::PreparedCheckpointCapture>,
     ) -> Result<(

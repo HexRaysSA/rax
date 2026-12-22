@@ -259,7 +259,7 @@ fn code_integrity_policy_replays_native_queries() {
             .unwrap()
             .0;
         let sp = t.cpu.sp();
-        let offsets = crate::layout::offsets(arch);
+        let offsets = crate::abi::layout::offsets(arch);
         p.space
             .w32(t.teb + offsets.teb_last_error, 0x1234_5678)
             .unwrap();

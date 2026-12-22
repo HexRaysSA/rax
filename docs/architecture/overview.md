@@ -47,9 +47,7 @@ The source tree reflects those boundaries:
 | `crates/vm/src/debug/` | Interactive debugger protocols |
 | `crates/observability/src/` | Tracing and profiling |
 | `crates/host/src/` | Terminal lifecycle and console input |
-| `src/user/` | Compatibility exports and CPU integration tests |
-| `src/{isa,smir}/` | Compatibility exports and cross-component tests |
-| `src/{backend,devices,host,observability,vm}/` | Compatibility exports |
+| `src/{backend,devices,host,isa,observability,smir,user,vm}/` | Compatibility exports |
 
 Machines may use a backend during initialization, but backends cannot depend on machines or the VM runtime. Address maps that both need live in `crates/memory/src/`. ISA semantics and device models remain owned by their respective directories.
 

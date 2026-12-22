@@ -23,7 +23,7 @@ impl HexagonVcpu {
 
     /// Executes (or resumes) one packet, counting it once it commits. A packet
     /// suspended at an MMIO exit commits when it is resumed and completes.
-    pub(super) fn step_counted(&mut self) -> Result<Option<VcpuExit>> {
+    pub(crate) fn step_counted(&mut self) -> Result<Option<VcpuExit>> {
         #[cfg(feature = "debug")]
         if self.effects.initial.is_none()
             && self.hardware.is_none()

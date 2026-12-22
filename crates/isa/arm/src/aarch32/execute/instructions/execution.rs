@@ -2,7 +2,7 @@
 
 use crate::aarch32::cpu::{ArmMemory, Armv7Cpu, MemoryError, ProcessorMode, Psr, condition_passed};
 use crate::aarch32::execute::instructions::*;
-use crate::aarch32::execute::vfp::RoundingMode;
+use rax_model_arm::common::vfp::RoundingMode;
 use rax_model_arm::decoder::{Condition, DecodedInsn, Mnemonic, ThumbDecoder};
 
 impl<'a, M: ArmMemory> Executor<'a, M> {

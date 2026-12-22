@@ -55,7 +55,7 @@ fn native_thread_context_replays_stopped_state_and_current_thread_information_fl
                 p.space
                     .w32(scratch + offset, row["requested"].as_u64().unwrap() as u32)
                     .unwrap();
-                let error = current.teb + crate::layout::offsets(arch).teb_last_error;
+                let error = current.teb + crate::abi::layout::offsets(arch).teb_last_error;
                 p.space.w32(error, 0x7654_3210).unwrap();
                 assert_eq!(
                     status(p, &mut current, "NtGetContextThread", &[target, scratch]),

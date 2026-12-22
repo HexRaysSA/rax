@@ -198,7 +198,7 @@ fn native_process_error_mode_replays_all_136_native_and_public_transitions() {
             let value = number(row["value"]);
             let before = number(row["before"]);
             h.process.state_mut().error_mode.set_native(before);
-            let error = h.thread.teb + crate::layout::offsets(arch).teb_last_error;
+            let error = h.thread.teb + crate::abi::layout::offsets(arch).teb_last_error;
             h.process.state().space.w32(error, 0x12345678).unwrap();
             if row["api"] == "nt" {
                 h.process.state().space.w32(h.base, value).unwrap();

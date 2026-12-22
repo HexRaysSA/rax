@@ -1369,7 +1369,7 @@ fn native_file_open_admits_only_the_installed_main_image_and_its_config() {
 
 #[test]
 fn native_file_open_wow64_mui_uses_the_calling_threads_redirection_state() {
-    use crate::layout::WOW64_TEB_FS_REDIRECTION;
+    use crate::abi::layout::WOW64_TEB_FS_REDIRECTION;
     use crate::objects::Object;
     use crate::process::{thread, wow64};
 

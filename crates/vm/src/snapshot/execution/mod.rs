@@ -1,8 +1,9 @@
 //! Required scheduler/local-controller extension; the base v8 wire stays stable.
 use super::Snapshot;
-use crate::backend::emulator::platform::{ArmClusterCheckpoint, RiscvPlatformCheckpoint};
-use crate::devices::lapic::{IpiRequest, LapicCheckpoint, LocalApic};
-use crate::error::{Error, Result};
+use rax_backend::emulator::platform::{ArmClusterCheckpoint, RiscvPlatformCheckpoint};
+use rax_core::error::{Error, Result};
+use rax_devices::interrupt::lapic::{IpiRequest, LapicCheckpoint, LocalApic};
+use rax_devices::serial::pl011::Pl011Checkpoint;
 use std::collections::VecDeque;
 
 const TAG: &[u8; 8] = b"RAXEXE01";
@@ -50,6 +51,8 @@ fn validate_snapshot_schedule(retired: u64, last_snapshot_insn: Option<u64>) -> 
 #[cfg(all(test, feature = "all-guests"))]
 mod tests {
     use super::*;
+    use rax_devices::interrupt::lapic::IpiTarget;
+    use rax_devices::serial::pl011::Pl011;
 
     fn fixture() -> Vec<u8> {
         ExecutionSnapshot {
@@ -67,7 +70,7 @@ mod tests {
                 timer_age_nanos: None,
                 queued: VecDeque::from([IpiRequest::Fixed {
                     vector: 0x41,
-                    target: crate::devices::lapic::IpiTarget::Physical(1),
+                    target: IpiTarget::Physical(1),
                 }]),
                 eois: VecDeque::new(),
             }],
@@ -87,7 +90,7 @@ mod tests {
             state.local_apics[0].queued.front(),
             Some(IpiRequest::Fixed {
                 vector: 0x41,
-                target: crate::devices::lapic::IpiTarget::Physical(1)
+                target: IpiTarget::Physical(1)
             })
         ));
         assert_eq!(state.encoded().unwrap(), raw);
@@ -221,7 +224,7 @@ mod tests {
                 rax_backend_emulator::arm::aarch64::cluster::ArmCluster::new(1, 0x8000).unwrap();
             state.arm_cluster = Some(cluster.checkpoint().unwrap());
             if uart {
-                state.pl011 = Some(crate::devices::pl011::Pl011::new().checkpoint().unwrap());
+                state.pl011 = Some(Pl011::new().checkpoint().unwrap());
             }
             let expected = state.encoded().unwrap();
             let platform = state
@@ -238,7 +241,7 @@ mod tests {
             old.extend_from_slice(&(platform.len() as u32).to_le_bytes());
             old.extend_from_slice(&platform);
             if let Some(uart) = &state.pl011 {
-                let bytes = crate::codec::serialize(uart).unwrap();
+                let bytes = rax_core::codec::serialize(uart).unwrap();
                 old.extend_from_slice(&(bytes.len() as u32).to_le_bytes());
                 old.extend_from_slice(&bytes);
             }
@@ -263,7 +266,7 @@ mod tests {
                 rax_backend_emulator::arm::aarch64::cluster::ArmCluster::new(1, 0x8000).unwrap();
             state.arm_cluster = Some(cluster.checkpoint().unwrap());
             if uart {
-                state.pl011 = Some(crate::devices::pl011::Pl011::new().checkpoint().unwrap());
+                state.pl011 = Some(Pl011::new().checkpoint().unwrap());
             }
             let platform = state
                 .arm_cluster
@@ -279,7 +282,7 @@ mod tests {
             old.extend_from_slice(&(platform.len() as u32).to_le_bytes());
             old.extend_from_slice(&platform);
             if let Some(uart) = &state.pl011 {
-                let bytes = crate::codec::serialize(uart).unwrap();
+                let bytes = rax_core::codec::serialize(uart).unwrap();
                 old.extend_from_slice(&(bytes.len() as u32).to_le_bytes());
                 old.extend_from_slice(&bytes);
             }
@@ -310,7 +313,7 @@ mod tests {
             previous.extend_from_slice(&(platform.len() as u32).to_le_bytes());
             previous.extend_from_slice(&platform);
             if let Some(uart) = &state.pl011 {
-                let bytes = crate::codec::serialize(uart).unwrap();
+                let bytes = rax_core::codec::serialize(uart).unwrap();
                 previous.extend_from_slice(&(bytes.len() as u32).to_le_bytes());
                 previous.extend_from_slice(&bytes);
             }
@@ -335,7 +338,7 @@ mod tests {
                 rax_backend_emulator::arm::aarch64::cluster::ArmCluster::new(1, 0x8000).unwrap();
             state.arm_cluster = Some(cluster.checkpoint().unwrap());
             if uart {
-                state.pl011 = Some(crate::devices::pl011::Pl011::new().checkpoint().unwrap());
+                state.pl011 = Some(Pl011::new().checkpoint().unwrap());
             }
             let mut normal = state.encoded().unwrap();
             assert_eq!(&normal[..8], tag);
@@ -387,11 +390,11 @@ mod tests {
 }
 
 fn encode<T: serde::Serialize>(value: &T) -> Result<Vec<u8>> {
-    crate::codec::serialize_limited(value, MAX_CONTROL).map_err(invalid)
+    rax_core::codec::serialize_limited(value, MAX_CONTROL).map_err(invalid)
 }
 
 fn decode<T: serde::de::DeserializeOwned>(raw: &[u8]) -> Result<T> {
-    crate::codec::deserialize_limited::<T, MAX_CONTROL>(raw).map_err(invalid)
+    rax_core::codec::deserialize_limited::<T, MAX_CONTROL>(raw).map_err(invalid)
 }
 
 /// Coordinator cursor, online/startup states, all local controllers and outgoing
@@ -405,8 +408,8 @@ pub struct ExecutionSnapshot {
     pub(crate) online: Vec<bool>,
     pub(crate) local_apics: Vec<LapicCheckpoint>,
     pub(crate) pending_ipi: Option<PendingIpiDelivery>,
-    pub(crate) pc: Option<crate::machine::pc::PcCheckpoint>,
-    pub(crate) pl011: Option<crate::devices::pl011::Pl011Checkpoint>,
+    pub(crate) pc: Option<crate::machine::x86_64::pc::PcCheckpoint>,
+    pub(crate) pl011: Option<Pl011Checkpoint>,
     pub(crate) riscv_platform: Option<RiscvPlatformCheckpoint>,
     pub(crate) arm_cluster: Option<ArmClusterCheckpoint>,
 }
@@ -570,8 +573,8 @@ impl ExecutionSnapshot {
         }
         if let Some(cluster) = &self.arm_cluster {
             cluster.validate(&self.online)?;
-            let control =
-                crate::codec::serialize_limited(cluster, MAX_SECTION as usize).map_err(invalid)?;
+            let control = rax_core::codec::serialize_limited(cluster, MAX_SECTION as usize)
+                .map_err(invalid)?;
             if raw.len() as u64 + 4 + control.len() as u64 > MAX_SECTION {
                 return Err(invalid(
                     "ARM platform state exceeds execution section limit",
@@ -586,7 +589,7 @@ impl ExecutionSnapshot {
         if let Some(uart) = &self.pl011 {
             uart.validate()?;
             let control =
-                crate::codec::serialize_limited(uart, MAX_SECTION as usize).map_err(invalid)?;
+                rax_core::codec::serialize_limited(uart, MAX_SECTION as usize).map_err(invalid)?;
             if raw.len() as u64 + 4 + control.len() as u64 > MAX_SECTION {
                 return Err(invalid("UART state exceeds execution section limit"));
             }
@@ -755,7 +758,7 @@ impl ExecutionSnapshot {
                 } else if tag == PRE_APR_POWER_TAG || tag == PRE_APR_POWER_UART_TAG {
                     ArmClusterCheckpoint::decode_pre_apr(raw)?
                 } else {
-                    crate::codec::deserialize_limited::<_, { MAX_SECTION as usize }>(raw)
+                    rax_core::codec::deserialize_limited::<_, { MAX_SECTION as usize }>(raw)
                         .map_err(invalid)?
                 };
                 let suspend_frame = tag == ARM_SUSPEND_TAG || tag == ARM_SUSPEND_UART_TAG;
@@ -781,7 +784,7 @@ impl ExecutionSnapshot {
             if length == 0 || length > MAX_SECTION as usize {
                 return Err(invalid("bad UART length"));
             }
-            let uart: crate::devices::pl011::Pl011Checkpoint = crate::codec::deserialize_limited::<
+            let uart: Pl011Checkpoint = rax_core::codec::deserialize_limited::<
                 _,
                 { MAX_SECTION as usize },
             >(reader.take(length)?)
@@ -796,7 +799,7 @@ impl ExecutionSnapshot {
             if length == 0 || length as u64 > MAX_SECTION {
                 return Err(invalid("invalid PC control length"));
             }
-            Some(crate::machine::pc::PcCheckpoint::decode(
+            Some(crate::machine::x86_64::pc::PcCheckpoint::decode(
                 reader.take(length)?,
             )?)
         } else {
@@ -845,8 +848,8 @@ mod riscv_frame_tests {
     use super::*;
     #[test]
     fn clint_frame_is_bounded_required_and_rejects_every_truncated_prefix() {
-        let clock = std::sync::Arc::new(crate::timing::TimingContext::with_mode(
-            crate::timing::ClockMode::Retired,
+        let clock = std::sync::Arc::new(rax_core::timing::TimingContext::with_mode(
+            rax_core::timing::ClockMode::Retired,
         ));
         let platform =
             rax_backend_emulator::riscv::platform::Platform::new(1, 0x8000000, clock, false)

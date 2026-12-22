@@ -43,12 +43,26 @@ ROOT_FILES = {
     "run.sh",
 }
 
-# Imported references, dated reports and evidence bundles keep their own links.
+# Imported references and dated reports keep their own links.
 REFERENCE_DOCUMENTS = re.compile(
-    r"^(?:vendor/|docs/(?:specifications|research|hardware)/"
-    r"|docs/architecture/(?:arm|hexagon|riscv)/|docs/development/[^/]+/)"
+    r"^(?:vendor/|docs/(?:specifications|research|hardware)/)"
     r"|-\d{4}-\d{2}(?:-\d{2})?[^/]*\.md$|/audit-\d{4}"
 )
+# Pages beside the guides whose paths belong to another source tree, with the reason.
+REFERENCE_PAGES = {
+    "docs/development/capi-releases/references/github-workflow-syntax.md":
+        "Copy of the GitHub manual.",
+    "docs/development/emulation/qemu-x86-emulation-reference.md":
+        "Names QEMU sources.",
+    "docs/development/kvm-native-private-state/fixed-bank-wire/README.md":
+        "Names a source of the older revision whose digest it records.",
+    "docs/development/kvm-public-state/counterexamples/README.md":
+        "Names a directory of the older revision that it rebuilds.",
+    "docs/development/licensing/cargo-package-list.md":
+        "Names Cargo sources.",
+    "docs/development/macos-capi-linkedit/cargo-profiles.md":
+        "Copy of the Cargo manual.",
+}
 FENCE = re.compile(r"```.*?```", re.DOTALL)
 LINK = re.compile(r"\]\(([^)\s]+)\)")
 # Paths from the repository root, which may list alternatives as `{a,b}`.
@@ -127,22 +141,30 @@ def directories(files):
     return found
 
 
-def module_errors(files):
+def module_errors(files, test_roots=()):
     """Require `mod.rs` for modules with children, and no simulated directories.
+
+    `test_roots` lists the root sources of the integration tests. The manifest
+    names them by path, so they may sit beside the directory of their modules.
 
     An existing directory `x/` shows where files named `x_*.rs` belong, so
     `PREFIX_LIMIT` is low. Without one, siblings may share the first word of an
     instruction family, and only a group of `GROUP_LIMIT` files is reported.
+    Test suites may group files by prefix, because their targets need flat names.
     """
-    roots = tuple(f"{root}/" for root in SOURCE_ROOTS)
-    sources = sorted(path for path in files if path.endswith(".rs") and path.startswith(roots))
+    engine = tuple(f"{root}/" for root in SOURCE_ROOTS)
+    sources = sorted(
+        path for path in files if path.endswith(".rs") and path.startswith((*engine, "tests/"))
+    )
     parents = directories(sources)
     prefixed = {}
     grouped = {}
     for path in sources:
         module = path.removesuffix(".rs")
-        if module in parents:
+        if module in parents and path not in test_roots:
             yield f"{path}: a module with children belongs in {module}/mod.rs"
+        if not path.startswith(engine):
+            continue
 
         name = posixpath.basename(module)
         for separator in re.finditer("_", name):
@@ -326,35 +348,46 @@ def named_paths(document, prose, known):
             yield named
 
 
-def link_errors(read, files):
+def link_errors(read, files, pages=()):
     """Resolve local links and named paths in maintained Markdown.
 
-    Commands in fenced blocks also use former root paths, so those are searched
-    in the whole document.
+    `pages` lists single documents that name another source tree. Each of them
+    has to need its exemption.
     """
     known = set(files) | directories(files)
     for path in sorted(files):
-        if not path.endswith(".md") or REFERENCE_DOCUMENTS.search(path):
-            continue
-        document = read(path)
-        if path != MIGRATION_RECORD and not DATED_RECORDS.search(path):
-            for named in sorted(set(FORMER_ROOT_PATH.findall(document))):
-                # A README may name an entry relative to its own directory.
-                relative = posixpath.join(posixpath.dirname(path), named.rstrip("./"))
-                if relative not in known:
-                    yield f"{path}: obsolete path {named}"
+        if path.endswith(".md") and path not in pages and not REFERENCE_DOCUMENTS.search(path):
+            yield from document_errors(path, read(path), known)
 
-        prose = FENCE.sub("", document)
-        for named in sorted(named_paths(path, prose, known)):
-            if named.rstrip("/") not in known and path != MIGRATION_RECORD:
+    for path in sorted(pages):
+        if path not in known or not any(document_errors(path, read(path), known)):
+            yield f"{path}: remove the stale REFERENCE_PAGES entry"
+
+
+def document_errors(path, document, known):
+    """Check one document.
+
+    Commands in fenced blocks also use former root paths, so those are searched
+    in the whole text.
+    """
+    if path != MIGRATION_RECORD and not DATED_RECORDS.search(path):
+        for named in sorted(set(FORMER_ROOT_PATH.findall(document))):
+            # A README may name an entry relative to its own directory.
+            relative = posixpath.join(posixpath.dirname(path), named.rstrip("./"))
+            if relative not in known:
                 yield f"{path}: obsolete path {named}"
-        for link in LINK.findall(prose):
-            if link.startswith("#") or re.match(r"[a-z]+:", link):
-                continue
-            target = link.partition("#")[0]
-            resolved = posixpath.normpath(posixpath.join(posixpath.dirname(path), target))
-            if resolved not in known and resolved != ".":
-                yield f"{path}: broken link to {link}"
+
+    prose = FENCE.sub("", document)
+    for named in sorted(named_paths(path, prose, known)):
+        if named.rstrip("/") not in known and path != MIGRATION_RECORD:
+            yield f"{path}: obsolete path {named}"
+    for link in LINK.findall(prose):
+        if link.startswith("#") or re.match(r"[a-z]+:", link):
+            continue
+        target = link.partition("#")[0]
+        resolved = posixpath.normpath(posixpath.join(posixpath.dirname(path), target))
+        if resolved not in known and resolved != ".":
+            yield f"{path}: broken link to {link}"
 
 
 def script_errors(read, files):

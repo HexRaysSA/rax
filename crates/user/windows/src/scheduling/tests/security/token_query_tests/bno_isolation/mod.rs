@@ -107,7 +107,7 @@ fn native_token_bno_replays_all_66720_queries_and_isolated_children() {
             let token = handle(p, field("kind"), handles);
             let length = u32::from_str_radix(field("length"), 16).unwrap();
             let expected = u32::from_str_radix(field("status"), 16).unwrap();
-            let last_error = thread.teb + crate::layout::offsets(arch).teb_last_error;
+            let last_error = thread.teb + crate::abi::layout::offsets(arch).teb_last_error;
             p.space.w32(last_error, 0x7e11_abcd).unwrap();
             let (sp, rng, handles_before, objects) = (
                 thread.cpu.sp(),

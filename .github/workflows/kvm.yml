@@ -225,7 +225,7 @@ jobs:
           cargo test --locked --features x86_64-suite,debug \
             --test kvm_minimal --test kvm_host_slices --test kvm_smp --test checkpoint_cpus --test realmode_boot \
             -- --include-ignored --test-threads=1 --format=terse
-          cargo test --locked --features x86_64-suite,debug --lib -- --test-threads=1 --format=terse
+          cargo test --locked --features x86_64-suite,debug --lib --test smir_components -- --test-threads=1 --format=terse
           cargo test --locked -p rax-backend --features kvm --lib -- --test-threads=1 --format=terse
 
       - name: cargo build --release (default features, fat LTO)

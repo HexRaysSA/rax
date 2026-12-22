@@ -1,7 +1,7 @@
 //! FP controls owned by the enclosing PE, rather than standalone reset state.
 use crate::aarch32::execute::fp_controls::FpAccessContext;
 use crate::aarch64::cpu::AArch64Cpu;
-use crate::aarch64::exception_return::uses_aarch32;
+use rax_model_arm::aarch64::exception_return::uses_aarch32;
 use rax_model_arm::common::sysreg::Aarch64SysRegEncoding;
 
 impl AArch64Cpu {

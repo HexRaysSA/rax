@@ -1,5 +1,5 @@
 use super::*;
-use crate::aarch64::gic::GicConfig;
+use rax_devices_arm::gic::GicConfig;
 use rax_model_arm::common::cpu::{ArmCpu, CpuExit};
 use rax_model_arm::common::memory::FlatMemory;
 

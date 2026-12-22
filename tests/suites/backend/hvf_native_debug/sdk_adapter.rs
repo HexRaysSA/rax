@@ -1,6 +1,6 @@
 //! Execute the actual SDK bridge with only FFI calls substituted.
 use super::native_step;
-#[path = "../../../../crates/backend/src/hvf/x86_64/native/native_step_host.rs"]
+#[path = "../../../../crates/backend/src/hvf/x86_64/native/execution/native_step_host.rs"]
 mod bridge;
 use std::cell::RefCell;
 

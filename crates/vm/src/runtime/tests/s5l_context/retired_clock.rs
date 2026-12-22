@@ -1,6 +1,6 @@
 //! Actual guest MMIO and source-free files under selected retired elapsed clocks.
 use super::*;
-use crate::timing::ClockMode;
+use rax_core::timing::ClockMode;
 const LABEL: &str = "retired_clock::actual_elapsed_timer_files_preserve_owned_epochs_before_entry_and_after_guest_reads";
 const SEED: u64 = 3_000_001; // Explicit fixture epoch:1000000 ns,phase1.
 

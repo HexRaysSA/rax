@@ -1,16 +1,16 @@
 //! Width-preserving fixed-port reads for scalar and batched PIO input.
-use super::SERIAL_BASE;
-use crate::backend::Vm;
 use crate::config::BackendKind;
-use crate::devices::bus::{IoBus, IoDevice};
-use crate::devices::i8042::{DATA_PORT, I8042, STATUS_PORT};
-use crate::devices::pic::DualPic;
-use crate::devices::rtc::{RTC_ADDRESS, RTC_DATA};
-use crate::devices::serial::Serial16550;
-use crate::error::{Error, Result};
-use crate::machine::pc::PcDevices;
+use crate::machine::SERIAL_BASE;
+use crate::machine::x86_64::pc::PcDevices;
 use crate::runtime::interrupts::serial::publish_native_serial_irq;
 use crate::vcpu::VcpuExit;
+use rax_contracts::Vm;
+use rax_core::error::{Error, Result};
+use rax_devices::bus::{IoBus, IoDevice};
+use rax_devices::input::i8042::{DATA_PORT, I8042, STATUS_PORT};
+use rax_devices::interrupt::pic::DualPic;
+use rax_devices::serial::uart16550::Serial16550;
+use rax_devices::timer::rtc::{RTC_ADDRESS, RTC_DATA};
 use std::sync::{Arc, Mutex};
 
 pub(in crate::runtime) fn touches_rtc(exit: &VcpuExit) -> bool {
@@ -191,8 +191,8 @@ mod tests;
 pub(in crate::runtime) fn write(
     bus: &IoBus,
     serial: &Arc<Mutex<Serial16550>>,
-    pic: &Arc<Mutex<crate::devices::pic::DualPic>>,
-    vm: &dyn crate::backend::Vm,
+    pic: &Arc<Mutex<DualPic>>,
+    vm: &dyn Vm,
     backend: BackendKind,
     serial_irq: Option<u32>,
     keyboard: Option<&KeyboardIrqs<'_>>,

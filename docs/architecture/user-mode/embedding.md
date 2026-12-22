@@ -170,7 +170,7 @@ requests and u unique descriptors; native polling uses u entries.
 
 | ID | Assumption | Basis | Dependent result | Stress test | Falsification probe | Status |
 | --- | --- | --- | --- | --- | --- | --- |
-| RD1 | A manual-reset event and an unread socket byte provide the same persistent readable level. | Native API contracts and serialized transitions. | Eventfd and timer wakeups. | Both levels set/cleared independently, repeated probes, delayed wake, duplicate descriptors, 65 events, Unix fork. | `user::readiness::` loses a level, consumes it on probe, or misses the 65th event. | Confirmed on macOS; Windows/Linux native CI validation required. |
+| RD1 | A manual-reset event and an unread socket byte provide the same persistent readable level. | Native API contracts and serialized transitions. | Eventfd and timer wakeups. | Both levels set/cleared independently, repeated probes, delayed wake, duplicate descriptors, 65 events, Unix fork. | `cargo test -p rax-user-core readiness::` loses a level, consumes it on probe, or misses the 65th event. | Confirmed on macOS; Windows/Linux native CI validation required. |
 | RD2 | Native poll independently fills every duplicate request. | Previously inherited from the direct host poll wrapper. | Readiness of several guest waiters on one descriptor. | One ready descriptor occurs twice in the array. | Direct native poll leaves the first repeated entry unready. | Falsified on macOS; coalescing and per-request projection replace this assumption. |
 
 Medium-impact performance boundary: Windows waits over 64 events scan at a nominal

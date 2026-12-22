@@ -216,7 +216,7 @@ fn check_wow64_gui_initialization(profile: Wow64Gdi, arch: WinArch, build: u32, 
         Outcome::Continue
     );
     assert_eq!(thread.cpu.gpr(0), 192);
-    let last_error = thread.teb + crate::layout::offsets(WinArch::X86).teb_last_error;
+    let last_error = thread.teb + crate::abi::layout::offsets(WinArch::X86).teb_last_error;
     p.space.w32(last_error, 0x5aa5).unwrap();
     let handle_count = p.objects.handle_count();
     for _ in 0..2 {
@@ -277,7 +277,7 @@ fn check_wow64_gui_initialization(profile: Wow64Gdi, arch: WinArch, build: u32, 
             p.objects
                 .select_wnf_catalog(Catalog::default().with_queries(queries));
         };
-        let offsets = crate::layout::offsets(WinArch::X86);
+        let offsets = crate::abi::layout::offsets(WinArch::X86);
         let error = thread.teb + offsets.teb_last_error;
         let status = thread.teb + offsets.teb_last_status;
         p.space.w32(error, 0x1234_5678).unwrap();
@@ -329,7 +329,7 @@ fn no_active_kernel_callback_rejects_without_probing_output_or_changing_last_err
         let p = process.state_mut();
         let idx = p.modules.nt_services.as_ref().unwrap().0;
         p.modules.nt_services = Some((idx, named_table(arch, "NtCallbackReturn", 5)));
-        let error = t.teb + crate::layout::offsets(arch).teb_last_error;
+        let error = t.teb + crate::abi::layout::offsets(arch).teb_last_error;
         p.space.w32(error, 0x1234_5678).unwrap();
         let rng = p.rng;
         for buffer in [0, 1, u64::from(u32::MAX)] {
@@ -619,7 +619,7 @@ fn remote_connect_state_cold_conversion_restores_the_query_result_and_failure_ma
                 t.cpu.set_pc(resume);
                 t.cpu.set_gpr(3, 0x1122_3344_5566_7788);
                 let sp = t.cpu.sp();
-                let error = t.teb + crate::layout::offsets(arch).teb_last_error;
+                let error = t.teb + crate::abi::layout::offsets(arch).teb_last_error;
                 p.space.w32(error, 0x1234_5678).unwrap();
                 assert_eq!(
                     crate::process::services::dispatch(p, &mut t, 0x1528, resume - 4),
@@ -746,7 +746,7 @@ fn process_dpi_survives_cold_gui_conversion_and_warm_queries() {
         let resume = entry + 0x4000;
         t.cpu.set_pc(resume);
         let sp = t.cpu.sp();
-        let error = t.teb + crate::layout::offsets(arch).teb_last_error;
+        let error = t.teb + crate::abi::layout::offsets(arch).teb_last_error;
         p.space.w32(error, 0x1234_5678).unwrap();
         let dispatch = crate::process::services::dispatch;
         assert_eq!(
@@ -826,7 +826,7 @@ fn process_dpi_awareness_setter_preserves_session_zero_state_and_last_error() {
     let resume = entry + 0x4000;
     t.cpu.set_pc(resume);
     let sp = t.cpu.sp();
-    let offsets = crate::layout::offsets(arch);
+    let offsets = crate::abi::layout::offsets(arch);
     let error = t.teb + offsets.teb_last_error;
     let status = t.teb + offsets.teb_last_status;
     p.space.w32(error, 0x1234_5678).unwrap();

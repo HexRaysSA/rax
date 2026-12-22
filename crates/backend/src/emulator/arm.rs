@@ -6,12 +6,12 @@ use rax_backend_emulator::arm::aarch64::{Aarch64Vcpu, cluster::ArmCluster};
 use rax_backend_emulator::arm::boards::arm926::Arm926BoardVcpu;
 use rax_backend_emulator::arm::boards::s3c64xx::Armv6Vcpu;
 use rax_backend_emulator::arm::boards::s5l8900::S5L8900Vcpu;
-use rax_backend_emulator::arm::cortex_m::CortexMVcpu;
 use rax_config::kinds::Arm32BoardKind;
 use rax_contracts::VCpu;
 use rax_core::guest::ArchKind;
 use rax_core::{Error, Result};
 use rax_isa_arm::aarch32::cpu::events::EventGroup;
+use rax_isa_arm::cortex_m::adapter::CortexMVcpu;
 use vm_memory::GuestMemoryMmap;
 
 use super::{EmulatorVm, MachineFamily};

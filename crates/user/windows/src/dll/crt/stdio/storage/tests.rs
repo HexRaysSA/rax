@@ -159,7 +159,7 @@ fn real_legacy_data_writes_exact_array_preserves_adjacent_bytes_and_is_not_owned
 #[test]
 fn source_fault_and_bad_data_metadata_have_no_allocation_or_pin_effects() {
     run(|c| {
-        let field = c.p.peb + crate::layout::offsets(c.arch()).peb_process_parameters;
+        let field = c.p.peb + crate::abi::layout::offsets(c.arch()).peb_process_parameters;
         let saved = c.read_ptr(field).unwrap();
         let before = c.p.vm.committed_bytes();
         c.write_ptr(field, 1).unwrap();

@@ -60,7 +60,8 @@ The five owning integration binaries passed 47,743 tests on macOS arm64
 with Rust 1.100.0. Library Clippy passed with warnings denied.
 
 ```sh
-cargo +stable test --locked --no-default-features --features smir-jit,debug \
+cargo +stable test --locked --no-default-features \
+  --features all-guests,all-personalities,smir-jit,debug \
   --test a32_fp_controls --test a32_fp_pairs --test arm --test arm_vfp_a32 \
   --test isa_oracle -- --test-threads=2
 ```

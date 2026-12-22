@@ -1,17 +1,19 @@
 //! Typed PC ownership. Aliases retain the target VM's Arc identities.
 use super::COM1_IRQ;
-use crate::devices::{
-    dma::Dma,
-    fdc::Fdc,
-    fw_cfg::FwCfg,
-    i8042::{AUX_IRQ, I8042, KEYBOARD_IRQ},
-    ide::IdeController,
-    ioapic::IoApic,
-    rtc::{RTC_IRQ, RtcStub, RtcTimingCheckpoint},
-    sysctl::SystemControl,
-};
-use crate::error::{Error, Result};
 use crate::snapshot::{CheckpointResource, PreparedResources, ResourceKey};
+use rax_core::error::{Error, Result};
+use rax_devices::dma::Dma;
+use rax_devices::firmware::fw_cfg::FwCfg;
+use rax_devices::input::i8042::{AUX_IRQ, I8042, KEYBOARD_IRQ};
+use rax_devices::interrupt::ioapic::{IoApic, IoApicCheckpoint, PreparedIoApicCheckpoint};
+use rax_devices::soc::sysctl::{
+    PreparedSystemControlCheckpoint, SystemControl, SystemControlCheckpoint,
+};
+use rax_devices::storage::{fdc::Fdc, ide::IdeController};
+use rax_devices::timer::hpet::Hpet;
+use rax_devices::timer::rtc::{
+    PreparedRtcCheckpoint, RTC_IRQ, RtcCheckpoint, RtcStub, RtcTimingCheckpoint,
+};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex, MutexGuard};
 
@@ -35,7 +37,7 @@ pub struct PcDevices {
     pub(crate) ide_primary: Arc<Mutex<IdeController>>,
     pub(crate) ide_secondary: Arc<Mutex<IdeController>>,
     pub(crate) fdc: Arc<Mutex<Fdc>>,
-    pub(crate) hpet: Arc<Mutex<crate::devices::hpet::Hpet>>,
+    pub(crate) hpet: Arc<Mutex<Hpet>>,
 }
 
 /// Versioned private control image. Large immutable CDs live in the resource table.
@@ -51,11 +53,11 @@ pub(crate) struct PcCheckpoint {
 
 #[derive(serde::Serialize, serde::Deserialize)]
 struct State {
-    rtc: crate::devices::rtc::RtcCheckpoint,
+    rtc: RtcCheckpoint,
     fw_cfg: FwCfg,
-    ioapic: crate::devices::ioapic::IoApicCheckpoint,
+    ioapic: IoApicCheckpoint,
     dma: Dma,
-    sysctl: crate::devices::sysctl::SystemControlCheckpoint,
+    sysctl: SystemControlCheckpoint,
     i8042: I8042,
     ide_primary: IdeController,
     ide_secondary: IdeController,
@@ -68,11 +70,11 @@ struct State {
 pub(crate) struct PreparedPcCheckpoint {
     legacy_calendar: bool,
     powered_off: bool,
-    rtc: crate::devices::rtc::PreparedRtcCheckpoint,
+    rtc: PreparedRtcCheckpoint,
     rtc_timing: Option<RtcTimingCheckpoint>,
     software_pic_inputs: Option<[u8; 2]>,
-    ioapic: crate::devices::ioapic::PreparedIoApicCheckpoint,
-    sysctl: crate::devices::sysctl::PreparedSystemControlCheckpoint,
+    ioapic: PreparedIoApicCheckpoint,
+    sysctl: PreparedSystemControlCheckpoint,
     state: State,
 }
 
@@ -214,7 +216,7 @@ impl PcDevices {
             buffers,
         };
         state.validate(None, None)?;
-        let data = crate::codec::serialize_limited(&state, LIMIT).map_err(invalid)?;
+        let data = rax_core::codec::serialize_limited(&state, LIMIT).map_err(invalid)?;
         let result = capture(
             PcCheckpoint {
                 data,
@@ -357,7 +359,7 @@ impl PcCheckpoint {
             return Err(invalid("software PIC inputs require RTC timing"));
         }
         let state: State =
-            crate::codec::deserialize_limited::<_, LIMIT>(&self.data).map_err(invalid)?;
+            rax_core::codec::deserialize_limited::<_, LIMIT>(&self.data).map_err(invalid)?;
         if let Some(timing) = &self.rtc_timing {
             timing.validate()?;
             state.rtc.validate_irq_summary()?;
@@ -404,7 +406,7 @@ impl PcCheckpoint {
                     None if self.powered_off => POWER_OFF_TAG.to_vec(),
                     None => TAG.to_vec(),
                 };
-                bytes.extend_from_slice(&crate::codec::serialize(timing).map_err(invalid)?);
+                bytes.extend_from_slice(&rax_core::codec::serialize(timing).map_err(invalid)?);
                 bytes
             }
             None if self.legacy_calendar => LEGACY_TAG.to_vec(),
@@ -435,7 +437,7 @@ impl PcCheckpoint {
                 let (timing, data) = body
                     .split_at_checked(RtcTimingCheckpoint::WIRE_SIZE)
                     .ok_or_else(|| invalid("truncated RTC timing"))?;
-                let timing = crate::codec::deserialize_strict(timing).map_err(invalid)?;
+                let timing = rax_core::codec::deserialize_strict(timing).map_err(invalid)?;
                 (false, Some(timing), data)
             }
             CALENDAR_TAG => (false, None, body),

@@ -224,7 +224,7 @@ fn native_section_open_session_windows_leaves_keep_global_and_current_owners() {
         // Guest PEB fields cannot choose a different host capture or resource.
         p.space
             .w32(
-                p.peb + crate::layout::offsets(arch).peb_session_id,
+                p.peb + crate::abi::layout::offsets(arch).peb_session_id,
                 session ^ 0x8000_0000,
             )
             .unwrap();

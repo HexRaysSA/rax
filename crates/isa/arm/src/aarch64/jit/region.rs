@@ -3,6 +3,7 @@
 
 use super::JitRegion;
 use crate::aarch64::cpu::AArch64Cpu;
+use rax_model_arm::aarch64::pauth_instruction::PauthInstruction;
 use rax_model_arm::common::features::ArmFeatures;
 
 impl AArch64Cpu {
@@ -82,7 +83,7 @@ impl AArch64Cpu {
             return None;
         }
         let raw = self.fetch_instruction().ok()?;
-        if crate::aarch64::pauth_instruction::PauthInstruction::decode(raw).is_some() {
+        if PauthInstruction::decode(raw).is_some() {
             return self.jit_compile_pauth_instruction(raw);
         }
         use rax_smir::ir::Terminator;

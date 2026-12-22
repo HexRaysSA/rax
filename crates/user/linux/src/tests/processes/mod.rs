@@ -4,6 +4,7 @@ use super::{harness, loader};
 
 #[cfg(unix)]
 mod admin;
+mod cpu_rebinding;
 #[cfg(unix)]
 mod exec;
 #[cfg(unix)]

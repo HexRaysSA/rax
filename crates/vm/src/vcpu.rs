@@ -2,8 +2,6 @@
 //!
 //! This module provides backend-agnostic types and traits for CPU emulation.
 
-pub(crate) use rax_contracts::budget;
-
 pub use rax_checkpoint::capture::PreparedCheckpointCapture;
 pub use rax_contracts::{
     CheckpointIoReply, CheckpointIoState, ClockIdle, CpuPowerRequest, DEFAULT_HOST_SLICE,

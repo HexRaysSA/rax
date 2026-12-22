@@ -2,11 +2,11 @@
 //!
 //! MVFR1 conversion fields do not imply FEAT_FP16 data processing. See the
 //! archived Arm ASL guards and feature-admission reference provenance.
-use super::vfp::VfpState;
 use crate::aarch32::system::cp15::{
     ID_ISAR5_AES, ID_ISAR5_RDM, ID_ISAR5_SHA1, ID_ISAR5_SHA2, ID_ISAR5_VCMA, ID_ISAR6_BF16,
     ID_ISAR6_DP, ID_ISAR6_I8MM, ID_ISAR6_JSCVT,
 };
+use rax_model_arm::common::vfp::VfpState;
 use rax_model_arm::decoder::{
     Aarch32Decoder, DecodedInsn, Mnemonic, ThumbDecoder, aarch32::CryptoFeature,
 };

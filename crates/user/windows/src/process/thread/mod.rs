@@ -27,9 +27,9 @@ use std::collections::VecDeque;
 use std::sync::Arc;
 
 use super::Proc;
+use crate::abi::layout::{self, offsets};
 use crate::arch::{WinArch, WinCpu};
 use crate::hle::Frame;
-use crate::layout::{self, offsets};
 use crate::memory::{AllocKind, Mem, mem, prot};
 use crate::nt::status::*;
 use crate::objects::{ObjId, Object};

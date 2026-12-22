@@ -522,5 +522,71 @@ mod tests {
             offset_of!(Aarch64GuestRegs, exit_reason) as i32,
             Aarch64GuestRegs::EXIT_REASON_OFFSET
         );
+        assert_eq!(
+            offset_of!(Aarch64GuestRegs, exit_request_ptr) as i32,
+            Aarch64GuestRegs::EXIT_REQUEST_PTR_OFFSET
+        );
+    }
+
+    #[test]
+    fn aarch64_guest_state_layout_matches_native_exit_offsets() {
+        assert_eq!(
+            offset_of!(Aarch64GuestRegs, pc),
+            Aarch64GuestRegs::PC_OFFSET as usize
+        );
+        assert_eq!(
+            offset_of!(Aarch64GuestRegs, vec_store_fn),
+            Aarch64GuestRegs::VEC_STORE_FN_OFFSET as usize
+        );
+        assert_eq!(
+            offset_of!(Aarch64GuestRegs, exit_flags),
+            Aarch64GuestRegs::EXIT_FLAGS_OFFSET as usize
+        );
+        assert_eq!(
+            offset_of!(Aarch64GuestRegs, x86_apx_enabled),
+            Aarch64GuestRegs::X86_APX_ENABLED_OFFSET as usize
+        );
+        assert_eq!(
+            offset_of!(Aarch64GuestRegs, x86_tbm_enabled),
+            Aarch64GuestRegs::X86_TBM_ENABLED_OFFSET as usize
+        );
+        assert_eq!(
+            offset_of!(Aarch64GuestRegs, x86_tbm_mode_valid),
+            Aarch64GuestRegs::X86_TBM_MODE_VALID_OFFSET as usize
+        );
+        assert_eq!(Aarch64GuestRegs::EXIT_FLAGS_OFFSET, 864);
+        assert_eq!(Aarch64GuestRegs::X86_APX_ENABLED_OFFSET, 872);
+        assert_eq!(Aarch64GuestRegs::X86_TBM_ENABLED_OFFSET, 880);
+        assert_eq!(Aarch64GuestRegs::X86_TBM_MODE_VALID_OFFSET, 888);
+        assert_eq!(offset_of!(Aarch64GuestRegs, pauth_context), 896);
+        assert_eq!(offset_of!(Aarch64GuestRegs, pauth_fn), 904);
+        assert_eq!(Aarch64GuestRegs::PAUTH_CONTEXT_OFFSET, 896);
+        assert_eq!(Aarch64GuestRegs::PAUTH_FN_OFFSET, 904);
+        assert_eq!(offset_of!(Aarch64GuestRegs, x86_retired_count), 912);
+        assert_eq!(Aarch64GuestRegs::X86_RETIRED_COUNT_OFFSET, 912);
+        assert_eq!(offset_of!(Aarch64GuestRegs, host_fpcr), 920);
+        assert_eq!(offset_of!(Aarch64GuestRegs, atomic_rmw_fn), 928);
+        assert_eq!(offset_of!(Aarch64GuestRegs, cas_fn), 936);
+        assert_eq!(offset_of!(Aarch64GuestRegs, cas_pair_fn), 944);
+        assert_eq!(offset_of!(Aarch64GuestRegs, fp_op_fn), 952);
+        assert_eq!(offset_of!(Aarch64GuestRegs, simd_op_fn), 960);
+        assert_eq!(Aarch64GuestRegs::HOST_FPCR_OFFSET, 920);
+        assert_eq!(Aarch64GuestRegs::ATOMIC_RMW_FN_OFFSET, 928);
+        assert_eq!(Aarch64GuestRegs::CAS_FN_OFFSET, 936);
+        assert_eq!(Aarch64GuestRegs::CAS_PAIR_FN_OFFSET, 944);
+        assert_eq!(Aarch64GuestRegs::FP_OP_FN_OFFSET, 952);
+        assert_eq!(Aarch64GuestRegs::SIMD_OP_FN_OFFSET, 960);
+        // The multi-block ABI appends 17 u64 fields after the SIMD helper.
+        assert_eq!(Aarch64GuestRegs::LOOP_BUDGET_OFFSET, 968);
+        assert_eq!(Aarch64GuestRegs::RETIRED_COUNT_OFFSET, 976);
+        assert_eq!(Aarch64GuestRegs::INSN_FALLBACK_FN_OFFSET, 1008);
+        assert_eq!(Aarch64GuestRegs::EXIT_REASON_OFFSET, 1088);
+        assert_eq!(offset_of!(Aarch64GuestRegs, exit_reason), 1088);
+        assert_eq!(Aarch64GuestRegs::EXIT_REQUEST_PTR_OFFSET, 1096);
+        assert_eq!(offset_of!(Aarch64GuestRegs, exit_request_ptr), 1096);
+        assert_eq!(size_of::<Aarch64GuestRegs>(), 1104);
+        assert_eq!(Aarch64GuestRegs::EXIT_VALID, 1);
+        assert_eq!(Aarch64GuestRegs::EXIT_AARCH32_T, 2);
+        assert_eq!(Aarch64GuestRegs::EXIT_AARCH32_T_VALID, 4);
     }
 }

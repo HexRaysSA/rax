@@ -1,8 +1,8 @@
 //! Independent native class2 observations replay through all guest syscall ABIs.
 use super::memory_prefetch_tests::enter;
 use super::{Proc, WinArch, fixture};
+use crate::abi::layout;
 use crate::hle::dispatch::Outcome;
-use crate::layout;
 use crate::memory::{Mem, mem, prot};
 use crate::nt::status::*;
 use crate::objects::Object;

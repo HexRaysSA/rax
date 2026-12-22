@@ -8,8 +8,8 @@ mod thumb;
 
 use super::*;
 use crate::aarch32::cpu::{FlatMemory, MemoryError, Psr};
-use crate::aarch32::execute::vfp::Fpscr;
 use rax_model_arm::ExecutionState;
+use rax_model_arm::common::vfp::Fpscr;
 use rax_model_arm::decoder::Condition;
 
 fn make_cpu() -> Armv7Cpu {

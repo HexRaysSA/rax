@@ -6,9 +6,6 @@ pub mod cross;
 pub mod runtime;
 pub mod x86_64;
 
-#[cfg(all(test, feature = "guest-x86_64"))]
-mod validation;
-
 pub use rax_smir::abi::aarch64::*;
 pub use rax_smir::abi::riscv::{
     RV_FAST_TLB_BITS, RV_FAST_TLB_MASK, RV_FAST_TLB_SIZE, RvFastTlbEntry,

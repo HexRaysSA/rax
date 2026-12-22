@@ -59,8 +59,9 @@ def main():
     out.mkdir(parents=True, exist_ok=True)
     names = [
         'crates/backend/src/hvf/aarch64/native/mod.rs',
-        'crates/backend/src/hvf/aarch64/native/state.rs',
-        'crates/backend/src/hvf/aarch64/native/stack.rs',
+        'crates/backend/src/hvf/aarch64/native/registers/access.rs',
+        'crates/backend/src/hvf/aarch64/native/registers/state.rs',
+        'crates/backend/src/hvf/aarch64/native/registers/stack.rs',
         'tests/suites/backend/hvf_arm64_state.rs',
         'tools/backend/hvf/arm64_stack_guest.rs',
         'tools/backend/hvf/arm64_stack_oracle.py',

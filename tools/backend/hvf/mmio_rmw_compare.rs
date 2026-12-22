@@ -1,5 +1,6 @@
 //! Compare actual RMW planner/completion source with independent guest records.
-use rax_backend::hvf::x86_64::io::{guest_translation, mmio};
+use rax_backend::hvf::x86_64::io::mmio;
+use rax_model_x86_64::inspection::{Paging, PhysicalMemory};
 use std::collections::BTreeMap;
 
 struct Memory(BTreeMap<u64, u8>);
@@ -10,7 +11,7 @@ impl Memory {
         }
     }
 }
-impl guest_translation::PhysicalMemory for Memory {
+impl PhysicalMemory for Memory {
     fn contains_ram(&self, address: u64, size: usize) -> bool {
         (0..size).all(|offset| self.0.contains_key(&(address + offset as u64)))
     }
@@ -63,7 +64,7 @@ pub fn compare(cases: &[u8], records: &[u8]) -> (usize, usize) {
                 rip: 0x300000,
                 rflags: flags,
                 bit_count: mmio::BitCountDecoding::default(),
-                paging: guest_translation::Paging {
+                paging: Paging {
                     cr0: (1 << 31) | 1,
                     cr3: 0x1000,
                     cr4: 1 << 5,

@@ -27,9 +27,9 @@
 //! - Shift amount of 0 for LSR/ASR means shift by 32
 //! - Shift type 3 with imm5=0 means RRX, otherwise ROR
 
-use crate::aarch32::execute::vfp::VfpState;
 use rax_core::error::Error;
 use rax_core::guest::Aarch32Isa;
+use rax_model_arm::common::vfp::VfpState;
 use rax_model_arm::decoder::ShiftType;
 
 pub mod checkpoint;

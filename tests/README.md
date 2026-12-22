@@ -17,7 +17,7 @@ tests/
     ├── differential/ # RAX state compared with an external oracle
     ├── isa/        # Direct instruction-semantics tests
     ├── machine/    # Boot and platform integration
-    ├── smir/       # Lift, lower, JIT, and round-trip validation
+    ├── smir/       # Component, lift, lower, JIT, and round-trip validation
     ├── user/       # Linux, Darwin and Windows program, ABI, memory, and process checks
     ├── vm/         # Checkpoint, restore, storage and timing configuration
     └── tooling/    # Repository and build-tool invariants
@@ -81,6 +81,7 @@ when moving modules between crates.
 | `riscv_smir_x86_jit` | `suites/smir/jit/riscv_x86_64.rs` |
 | `riscv_vector` | `suites/differential/riscv/vector.rs` |
 | `smir_avx10_roundtrip` | `suites/smir/roundtrip/avx10.rs` |
+| `smir_components` | `suites/smir/components/main.rs` |
 | `smir_jit_evex_masking` | `suites/smir/jit/x86_64_evex_masking.rs` |
 | `smir_jit_vcpu` | `suites/smir/jit/x86_64.rs` |
 | `smir_jit_x86_aarch64` | `suites/smir/jit/x86_64_aarch64.rs` |
@@ -171,6 +172,12 @@ when moving modules between crates.
   activate or delete any tests.
 - `suites/isa/x86_64/main.rs` is the canonical x86-64 aggregate. It registers
   each semantic leaf directly; redundant nested `mod.rs` graphs are absent.
+- `suites/smir/components/main.rs` compares lifted, optimized and native SMIR
+  with a direct CPU. Its modules follow the SMIR stages. Tests that need one
+  engine crate belong in that crate.
+- A module with children is `<module>/mod.rs`. Only the root source of a target
+  in the table above may sit beside the directory of its modules, such as
+  `suites/backend/hvf_mmio.rs`, because `Cargo.toml` names it by path.
 - External-oracle suites self-gate according to their existing host/tool
   checks; directory placement does not imply that an oracle is installed.
 
@@ -331,8 +338,8 @@ mapped-volume expectations retain the frozen profiles. Native
 profiles and their kernel/architecture limits are recorded in
 [`native-directory-enumeration`](../docs/specifications/windows/native-directory-enumeration/README.md).
 
-The native C API CI job also runs the `rax-user-core` library and the root
-`user::mm::` tests on all three operating systems. Windows-only `windows_arena::tests` cover shared
+The native C API CI job also runs the `rax-user-core` and `rax-user-cpu`
+libraries on all three operating systems. Windows-only `windows_arena::tests` cover shared
 partial views, read-only upgrades, extent reuse, memory-owner lifetime, rollback,
 and revocation of checked access plus all CPU entry points after failed rollback.
 See `docs/development/windows-user-memory.md` for ownership and platform limits.

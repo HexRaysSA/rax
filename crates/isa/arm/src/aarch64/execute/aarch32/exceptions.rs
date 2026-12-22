@@ -1,9 +1,10 @@
 //! AArch32_EnterMode / AArch32_EnterHypMode, Arm XML 2025-12. AArch64
 //! handlers continue to use the enclosing PE's ordinary vector-entry path.
 
-use crate::aarch64::aarch32_state::{Aarch32Pstate, register_index};
 use crate::aarch64::cpu::AArch64Cpu;
 use crate::aarch64::system::exceptions::{ExceptionType, SyndromeRegister};
+use rax_model_arm::aarch64::aarch32_state::{Aarch32Pstate, register_index};
+use rax_model_arm::aarch64::exception_return::uses_aarch32;
 use rax_model_arm::common::cpu::{AccessType, ArmError, MemoryFaultInfo, MemoryFaultType};
 use rax_model_arm::common::features::ArmFeatures;
 use rax_model_arm::common::sysreg::Aarch64SysRegEncoding;
@@ -137,12 +138,7 @@ impl AArch64Cpu {
         fault: &MemoryFaultInfo,
         level: u8,
     ) -> Result<bool, ArmError> {
-        if crate::aarch64::exception_return::uses_aarch32(
-            self.pauth_controls(),
-            self.sysregs.id_aa64pfr0_el1,
-            target,
-        ) != Some(true)
-        {
+        if uses_aarch32(self.pauth_controls(), self.sysregs.id_aa64pfr0_el1, target) != Some(true) {
             return Ok(false);
         }
         let instruction = fault.access == AccessType::InstructionFetch;

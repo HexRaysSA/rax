@@ -1,5 +1,5 @@
 use super::*;
-use crate::layout::offsets;
+use crate::abi::layout::offsets;
 use crate::memory::prot;
 use crate::process::services::dispatch;
 use crate::registry::Registry;

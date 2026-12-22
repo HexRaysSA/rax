@@ -72,7 +72,7 @@ target directory and scratch directory, then run:
 
 ```sh
 cargo +stable test --locked --offline --lib --no-default-features \
-  --features x86_64-suite,smir-jit,hvf ::system_entry \
+  --features all-guests,x86_64-suite,smir-jit,hvf ::system_entry \
   -- --test-threads=1 --nocapture
 ```
 

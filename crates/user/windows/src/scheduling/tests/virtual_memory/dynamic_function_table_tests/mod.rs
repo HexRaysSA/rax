@@ -1,7 +1,7 @@
 //! Native process-range ownership, fault ordering and syscall transport.
 
 use super::{Outcome, Proc, Thread, WinArch, fixture, handle_stop, stop};
-use crate::layout;
+use crate::abi::layout;
 use crate::memory::{Mem, mem, prot};
 use crate::nt::{self, status::*};
 

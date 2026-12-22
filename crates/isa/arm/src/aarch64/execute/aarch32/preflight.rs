@@ -2,7 +2,7 @@
 //! particular, the standalone v7 CPU's reset CP15 values are not guest state.
 
 use crate::aarch64::cpu::AArch64Cpu;
-use crate::aarch64::exception_return::uses_aarch32;
+use rax_model_arm::aarch64::exception_return::uses_aarch32;
 use rax_model_arm::common::cpu::ArmError;
 use rax_model_arm::common::sysreg::Cp15Encoding;
 use rax_model_arm::decoder::{DecodedInsn, Mnemonic};

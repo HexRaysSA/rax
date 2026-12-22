@@ -7,7 +7,7 @@ use crate::security::{
     Subject,
     token::attributes::{Attribute, Attributes, Values},
 };
-use crate::{layout, wnf::Catalog};
+use crate::{abi::layout, wnf::Catalog};
 use serde_json::Value;
 
 pub(super) fn profile_fixture(

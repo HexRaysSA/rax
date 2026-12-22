@@ -1,7 +1,9 @@
 //! Keyed PAuth execution, permission checks, and precise fault state.
 
 use super::*;
-use crate::aarch64::pauth::{PauthAlgorithm, PauthConfig, PauthKey, PauthKeys, PauthProfile};
+use rax_state::arm::aarch64::pauth::{
+    PauthAlgorithm, PauthConfig, PauthKey, PauthKeyKind, PauthKeys, PauthProfile,
+};
 
 pub(in crate::aarch64) fn keyed_cpu(
     word: u32,
@@ -206,13 +208,7 @@ fn pauth_direct_auth_load_precedes_sp_alignment_and_does_not_writeback_on_fault(
     assert_eq!(cpu.current_sp(), 0x108);
     assert_eq!(cpu.get_x(6), 0xabcdef);
     let signed = cpu
-        .pauth_value(
-            0x108,
-            0,
-            crate::aarch64::pauth::PauthKeyKind::Da,
-            false,
-            false,
-        )
+        .pauth_value(0x108, 0, PauthKeyKind::Da, false, false)
         .unwrap();
     cpu.set_current_sp(signed);
     assert!(
@@ -231,13 +227,7 @@ fn pauth_direct_call_authenticates_aliased_link_register_before_update() {
     ); // BLRAA X30,SP
     cpu.set_current_sp(0x200);
     let signed = cpu
-        .pauth_value(
-            0x800,
-            0x200,
-            crate::aarch64::pauth::PauthKeyKind::Ia,
-            false,
-            false,
-        )
+        .pauth_value(0x800, 0x200, PauthKeyKind::Ia, false, false)
         .unwrap();
     cpu.set_x(30, signed);
     cpu.step().unwrap();
@@ -257,13 +247,7 @@ fn pauth_direct_exception_return_authenticates_before_restoring_saved_pstate() {
     cpu.sp_el[0] = 0x300;
     cpu.sysregs.el1.spsr = 0x2000_03c0; // EL0t, C=1, masked interrupts.
     let signed = cpu
-        .pauth_value(
-            0x800,
-            0x200,
-            crate::aarch64::pauth::PauthKeyKind::Ia,
-            false,
-            false,
-        )
+        .pauth_value(0x800, 0x200, PauthKeyKind::Ia, false, false)
         .unwrap();
     cpu.sysregs.el1.elr = signed ^ (1 << 48);
     let before = cpu.sysregs.el1.spsr;
@@ -315,13 +299,7 @@ fn pauth_direct_branch_removes_only_the_instruction_tag_after_authentication() {
     cpu.set_pauth_controls(controls).unwrap();
     let tagged = 0xab00_0000_0000_0800;
     let signed = cpu
-        .pauth_value(
-            tagged,
-            0,
-            crate::aarch64::pauth::PauthKeyKind::Ia,
-            false,
-            false,
-        )
+        .pauth_value(tagged, 0, PauthKeyKind::Ia, false, false)
         .unwrap();
     cpu.set_x(0, signed);
     cpu.step().unwrap();

@@ -55,7 +55,7 @@ rax-devices.workspace = true
 rax-devices-core = { workspace = true, optional = true }
 rax-devices-hexagon = { workspace = true, optional = true }
 rax-devices-pc = { workspace = true, optional = true }
-rax-isa-arm = { workspace = true, optional = true }
+rax-isa-arm = { workspace = true, optional = true, features = ["vcpu"] }
 rax-isa-hexagon = { workspace = true, optional = true }
 rax-isa-x86_64 = { workspace = true, optional = true }
 rax-memory.workspace = true

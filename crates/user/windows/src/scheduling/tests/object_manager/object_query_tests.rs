@@ -204,7 +204,7 @@ fn native_object_handle_flags_replay_all_852_status_copy_guard_and_alias_cases()
 fn object_handle_query_builtin_and_raw_service_share_one_abi_and_preserve_last_error() {
     use super::{Outcome, dispatch, fixture};
     use crate::hle::{Arg, Conv, Item};
-    use crate::{dll, layout};
+    use crate::{abi::layout, dll};
     for arch in WinArch::ALL {
         let exports: Vec<_> = dll::find("ntdll.dll")
             .unwrap()

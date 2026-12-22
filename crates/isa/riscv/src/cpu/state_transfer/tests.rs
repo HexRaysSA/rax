@@ -2,7 +2,7 @@
 //! privileged specification's WARL rules as the hart implements them.
 
 use super::super::*;
-use crate::FlatMemory;
+use crate::{FlatMemory, Isa};
 
 fn cpu(isa: Isa) -> RiscVCpu {
     RiscVCpu::new(

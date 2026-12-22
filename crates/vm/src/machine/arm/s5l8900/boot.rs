@@ -6,8 +6,8 @@ use std::io::Read;
 use vm_memory::{Bytes, GuestAddress, GuestMemoryMmap};
 
 use crate::config::VmConfig;
-use crate::error::{Error, Result};
 use crate::machine::{ArmBootInfo, BootInfo};
+use rax_core::error::{Error, Result};
 
 const IBOOT_BASE: u64 = 0x1800_0000;
 const VROM_BASE: u64 = 0x2000_0000;

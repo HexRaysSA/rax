@@ -17,7 +17,7 @@ fn lpk_registration_commits_full_dword_only_after_successful_cold_conversion() {
                 let resume = entry + 0x4000;
                 t.cpu.set_pc(resume);
                 let sp = t.cpu.sp();
-                let offset = crate::layout::offsets(arch);
+                let offset = crate::abi::layout::offsets(arch);
                 p.space
                     .w32(t.teb + offset.teb_last_error, 0x1234_5678)
                     .unwrap();

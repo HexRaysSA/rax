@@ -5,7 +5,7 @@ use crate::nt::status::{STATUS_BUFFER_TOO_SMALL, STATUS_DATATYPE_MISALIGNMENT};
 use crate::scheduling::run_cpu;
 use crate::security::token::attributes::Attributes;
 use crate::{
-    layout,
+    abi::layout,
     loader::{self, SymRef},
     process::{WindowsConfig, WindowsProcess},
 };

@@ -236,7 +236,7 @@ fn install_timer_guest(vm: &Vmm, timer: Timer) {
 }
 
 fn configure_timer_guest(vm: &mut Vmm, id: usize, delay_seconds: u64, ppi: u64) {
-    use crate::machine::arm_virt::{AARCH64_GICD_BASE, AARCH64_GICR_BASE};
+    use crate::machine::arm::virt::{AARCH64_GICD_BASE, AARCH64_GICR_BASE};
     let cpu = &mut vm.vcpus[id];
     let CpuState::Aarch64(mut state) = cpu.get_state().unwrap() else {
         unreachable!();

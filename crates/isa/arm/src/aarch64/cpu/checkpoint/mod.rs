@@ -5,8 +5,10 @@
 //! and coordinated VM transaction; this component cannot replace that boundary.
 
 use super::*;
-use crate::aarch64::gic::GicConfig;
 use crate::aarch64::memory::mmu::MmuConfig;
+use rax_devices_arm::gic::GicConfig;
+use rax_model_arm::aarch64::aarch32_state::Aarch32Pstate;
+use rax_state::arm::aarch64::pauth::PauthConfig;
 use serde::{Deserialize, Serialize};
 use std::sync::atomic::Ordering;
 
@@ -19,7 +21,7 @@ pub struct CoreCheckpoint {
     daif: u8,
     current_el: u8,
     sp_sel: bool,
-    aarch32: Option<crate::aarch64::aarch32_state::Aarch32Pstate>,
+    aarch32: Option<Aarch32Pstate>,
     pan: bool,
     uao: bool,
     dit: bool,
@@ -66,7 +68,7 @@ pub struct CoreCheckpoint {
 struct ConfigCheckpoint {
     version: ArmVersion,
     features: u64,
-    pauth: super::super::pauth::PauthConfig,
+    pauth: PauthConfig,
     initial_el: u8,
     gic_config: Option<GicConfig>,
     num_breakpoints: u8,

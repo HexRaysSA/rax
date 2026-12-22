@@ -129,7 +129,9 @@ The [Arm model](../../crates/isa/arm/model/src/lib.rs) defines shared
 profiles, memory interfaces, A64, A32 and Thumb decoders, AArch32 arithmetic,
 Jazelle and XScale register state and checkpoint validation,
 PSTATE validation and pointer authentication effects. CPU execution
-and SMIR both use these definitions. The root enables the model's `cli`
+and SMIR both use these definitions. The
+[floating-point registers](../../crates/isa/arm/model/src/common/vfp.rs) that
+AArch32 and Cortex-M share are there too, so neither profile imports the other. The root enables the model's `cli`
 feature for argument parsing. The model alone builds without Clap.
 
 [`rax-backend`](../../crates/backend/src/lib.rs) defines the `Backend` trait and
@@ -151,11 +153,11 @@ checkpoint records, power state and I/O planning available on every host. The
 that `VmConfig` selects.
 
 [`rax-backend-emulator`](../../crates/backend/emulator/src/lib.rs) adapts
-software CPUs to `VCpu`. Its `guest-arm` feature includes the Cortex-M,
-AArch32 and AArch64 [adapters](../../crates/backend/emulator/src/arm/) and their checkpoint
-contexts. With `smir-jit`, the AArch32 adapter can run hot A32 and Thumb
-instructions on x86-64 hosts. The [board runtimes](../../crates/backend/emulator/src/arm/boards/)
-combine that execution core with ARM926, S3C64xx or S5L8900 devices. The
+software CPUs to `VCpu`. Its `guest-arm` feature includes the
+[AArch64 adapter](../../crates/backend/emulator/src/arm/aarch64/) and its checkpoint
+contexts, which use the shared GICv3 state. It re-exports the AArch32 and
+Cortex-M adapters of `rax-isa-arm`. The [board runtimes](../../crates/backend/emulator/src/arm/boards/)
+combine the AArch32 CPU with ARM926, S3C64xx or S5L8900 devices. The
 ARM926 runtime also accepts devices from an external `PlatformFactory`. Image
 loaders and board selection stay with the machine. The AArch64 adapter owns PSCI, cluster
 state and timer validation. `rax-vm` supplies the CPU records, clock and
@@ -181,8 +183,12 @@ Both A-profiles use [shared SIMD helpers](../../crates/isa/arm/src/simd/)
 for BF16 conversion, dot products and cryptographic instructions.
 The VFP operations use the SMIR rounding modes and shared interpreter
 arithmetic directly. The Arm model remains independent of both crates.
-The software backend supplies the board adapters. The Arm crate uses the GICv3
-interface directly and enables native execution with `smir-jit`.
+The `vcpu` feature adds the [AArch32](../../crates/isa/arm/src/aarch32/adapter/)
+and [Cortex-M](../../crates/isa/arm/src/cortex_m/adapter/) implementations of
+`VCpu` with their checkpoint contexts. The user-mode crates leave it out, because
+they drive the CPUs directly. The software backend supplies the boards. The Arm crate uses the GICv3
+interface directly and enables native execution with `smir-jit`. The AArch32
+adapter then runs hot A32 and Thumb instructions natively on x86-64 hosts.
 Root and `rax-user-linux` tests enable `rax-isa-arm/test-instrumentation` to
 prepare counter and identity fixtures and observe cache lifetimes without
 exposing cached code.
@@ -203,11 +209,11 @@ directly. CI checks SMIR, its interpreter, guest models, ISA cores and
 checkpoint handling for paths to the general device library, including
 optional dependencies. The same check applies to configuration and VM
 contracts, including the path from Hexagon through `VCpu`.
-Arm uses [idle and scheduling types](../../crates/core/src/scheduling.rs)
-from `rax-core` without importing the VM traits.
+The Arm CPUs use [idle and scheduling types](../../crates/core/src/scheduling.rs)
+from `rax-core`. Only their `vcpu` adapters import the VM traits.
 
 The [Hexagon CPU](../../crates/isa/hexagon/src/cpu/) and
-[direct instruction handlers](../../crates/isa/hexagon/src/semantics/) live
+[direct instruction handlers](../../crates/isa/hexagon/src/execute/semantics/) live
 in `rax-isa-hexagon`. The CPU implements `rax_contracts::VCpu` and uses
 `rax-checkpoint` for packet restoration. Only `smir-jit` enables its SMIR
 dependency. Both execution paths issue packets for multiple threads on the
@@ -241,8 +247,9 @@ of `rax-smir` select the lifters, the lowerers for other hosts and native
 admission, and enable `decoder` in the matching model crate. Operand types
 from every model remain available because the IR refers to them.
 The [optimizer](../../crates/smir/src/optimize/) uses the IR directly. Tests that
-also require a CPU or the interpreter stay in the root package. The lifters,
-optimizer and execution engines share
+also require a CPU or the interpreter live in
+[`tests/suites/smir/components/`](../../tests/suites/smir/components/main.rs).
+The lifters, optimizer and execution engines share
 one definition of each operation's register reads and writes. The package
 uses guest models directly and builds without the root CLI or a CPU engine.
 
@@ -250,8 +257,8 @@ uses guest models directly and builds without the root CLI or a CPU engine.
 the execution context and dispatches register accesses by guest architecture.
 The [interpreter](../../crates/smir/interpreter/src/interpret/) executes
 operations and exposes arithmetic helpers used by direct CPUs and native
-runtime code. Tests requiring a full CPU or native lowerer stay in
-`src/smir/interpret/tests/`. The context builds against guest
+runtime code. Tests requiring a full CPU or native lowerer live in
+`tests/suites/smir/components/interpret/`. The context builds against guest
 models, shared state, core services, Hexagon timers and `rax-smir`. A Hexagon
 thread can join a shared Monitor core from the Hexagon model. The CPU's
 `HexagonCore` handle converts into that type.
@@ -275,6 +282,8 @@ execution still requires an appropriate host and runtime.
 The [x86-64 register file](../../crates/smir/src/abi/x86_64/registers.rs)
 defines the offsets used by emitters and the [atomic callback ABI](../../crates/smir/src/abi/x86_64/atomic.rs)
 defines the memory helper results. Both build without JIT support.
+The [layout tests](../../crates/smir/src/abi/x86_64/tests.rs) check every
+register file field against a fixed byte offset.
 With `jit`, the [code cache](../../crates/smir/src/runtime/cache.rs)
 uses the memory crate's page directory to detect modified code.
 
@@ -287,9 +296,10 @@ The [AArch64 host lowerer](../../crates/smir/src/lower/aarch64/) takes guest
 register and callback offsets from `rax_smir::abi::aarch64::Aarch64GuestRegs`.
 The ABI tests compare the offsets with the field layout. The lowerer accepts
 a resolved memory ordering strategy. The [VM policy](../../crates/vm/src/tso.rs)
-selects it on each worker thread. CPU comparisons stay in the root package,
-which enables `rax-smir/test-instrumentation` as a development dependency
-to exercise specific host feature combinations.
+selects it on each worker thread. CPU comparisons belong to the root
+`smir_components` test target. The root package enables
+`rax-smir/test-instrumentation` as a development dependency to exercise
+specific host feature combinations.
 
 The [Arm guest lowerers](../../crates/smir/src/lower/cross/arm/) share
 the x86-64 emitter and native callback conventions with `rax-smir-x86_64`.
@@ -406,7 +416,8 @@ which lints apply.
 ## Placement
 
 Use `lib.rs` for the package surface and `mod.rs` for directories with children.
-A `<module>.rs` file cannot sit beside a `<module>/` directory.
+A `<module>.rs` file cannot sit beside a `<module>/` directory. Only the root
+source of an integration test may, because `Cargo.toml` names it by path.
 Group implementation files by architectural operation or subsystem. Prefer
 `jit/admission/memory.rs` over repeating the parent names in a filename. The
 structural check rejects three files named `jit_*.rs` beside `jit/`, and new
@@ -420,19 +431,30 @@ facade and import the defining modules internally. A move alone does not
 require splitting legacy source. Split the affected semantic group when
 changing oversized implementations as described in [AGENTS.md](../../AGENTS.md).
 
-An ISA crate re-exports the shared definitions in its CPU interface. Engine
-crates that link the CPU may import these through it:
+A crate may re-export the shared definitions that its own interface uses. Engine
+crates that already depend on it may import these through it:
 
-| ISA crate | Re-exported definitions |
+| Crate | Re-exported definitions |
 |---|---|
+| `rax-config` | `kinds::{Aarch32Isa, ArchKind, Endianness, HexagonIsa, ThreadingMode}`, which the machine configuration holds |
+| `rax-contracts` | `MemAccess`, `MemRecord`, `ClockIdle` and `DEFAULT_HOST_SLICE`, which belong to the `VCpu` trait and its callers |
+| `rax-devices` | The buses, PCI, block images, and the Arm, PC and Hexagon controllers and timers of the other device crates |
+| `rax-devices-core` | `bus::{MmioRmwOp, MmioShift}`, which belong to the `MmioDevice` trait |
 | `rax-isa-arm` | `aarch32::{profile, jazelle, xscale}` and `aarch64::sysregs` |
 | `rax-isa-ebpf` | `EbpfConfig` |
 | `rax-isa-riscv` | `memory`, `Isa`, `Xlen`, `cpu::VLENB`, and the configuration, privilege, trap and exit types |
 | `rax-isa-x86_64` | `flags` |
+| `rax-model-arm` | `common::sysreg` |
+| `rax-smir` | `ir::types::{MemWidth, OpWidth, Endian}` in SMIR adapters, which use them with other IR types |
+| `rax-user-cpu` | `Isa`, which selects its adapters |
 
 Import everything else from the crate that defines it, including the GICv3
 controller from the device crates and pointer authentication state from
-`rax-state`.
+`rax-state`. Other re-exports keep a former path for users of the crates.
+Register such a path in [`aliases.toml`](../../tools/ci/structure/aliases.toml)
+when a move leaves it behind. The structural check then rejects it in every
+source below `crates/`. The check does not see an alias that a macro names or
+that is reached through an ordinary re-export of its crate or parent module.
 
 The [structural check](../development/repository-migration.md#structural-checks)
 verifies default membership and rejects direct dependencies from engine

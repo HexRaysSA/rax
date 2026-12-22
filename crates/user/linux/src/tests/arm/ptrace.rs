@@ -16,7 +16,7 @@ use crate::abi::LinuxAbi;
 use crate::abi::errno_table::*;
 use crate::arch::GuestCpu;
 use crate::ptrace::{Msg, regs, regs_a32, req};
-use rax_isa_arm::aarch32::execute::vfp::Fpscr;
+use rax_model_arm::common::vfp::Fpscr;
 
 fn e(errno: i32) -> i64 {
     -(errno as i64)

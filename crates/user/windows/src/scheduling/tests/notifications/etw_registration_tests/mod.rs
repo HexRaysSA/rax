@@ -458,7 +458,7 @@ fn native_etw_registration_replays_all_1152_duplicate_access_close_and_output_ro
             u64::MAX
         };
         let ptr_size = if arch == WinArch::X86 { 4 } else { 8 };
-        let error_at = t.teb + crate::layout::offsets(arch).teb_last_error;
+        let error_at = t.teb + crate::abi::layout::offsets(arch).teb_last_error;
         for row in rs {
             p.space.wr(b, &request).unwrap();
             check(p, &mut t, [15, b, 160, b + 512, 160, b + 1024], 0);
@@ -610,7 +610,7 @@ fn native_etw_registration_replays_all_640_duplicate_protection_guard_and_crossi
             u64::MAX
         };
         let ptr_size = if arch == WinArch::X86 { 4 } else { 8 };
-        let error_at = t.teb + crate::layout::offsets(arch).teb_last_error;
+        let error_at = t.teb + crate::abi::layout::offsets(arch).teb_last_error;
         for row in rs {
             p.vm.protect(b, 3 * PAGE_SIZE, prot::READWRITE).unwrap();
             p.space

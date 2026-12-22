@@ -1,7 +1,7 @@
 //! Arm IllegalExceptionReturn, SetPSTATEFromPSR, and ERET trap priority.
 
 use super::*;
-use crate::aarch64::exception_return::{ExceptionReturnMode, classify_exception_return};
+use rax_model_arm::aarch64::exception_return::{ExceptionReturnMode, classify_exception_return};
 
 #[test]
 fn pauth_eret_mode_classifier_covers_every_spsr_m_encoding() {

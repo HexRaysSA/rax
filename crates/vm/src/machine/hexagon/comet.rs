@@ -3,10 +3,10 @@
 //! the VM's existing serial bus.
 use super::baremetal::HexagonBaremetalMachine;
 use crate::config::VmConfig;
-use crate::devices::bus::{IoBus, MmioBus};
-use crate::error::{Error, Result};
 use crate::machine::{BootInfo, HexagonBootInfo, Machine};
 use crate::vcpu::{CpuState, HexagonRegisters};
+use rax_core::error::{Error, Result};
+use rax_devices::bus::{IoBus, MmioBus};
 use vm_memory::{Address, Bytes, GuestAddress, GuestMemory, GuestMemoryMmap};
 
 pub struct CometMachine;
@@ -81,7 +81,7 @@ impl Machine for CometMachine {
     }
 
     #[cfg(all(feature = "kvm", target_os = "linux", target_arch = "x86_64"))]
-    fn init_vm(&self, vm: &crate::backend::kvm::KvmVm, boot: &BootInfo) -> Result<()> {
+    fn init_vm(&self, vm: &rax_backend::kvm::KvmVm, boot: &BootInfo) -> Result<()> {
         HexagonBaremetalMachine.init_vm(vm, boot)
     }
 

@@ -1,7 +1,7 @@
 //! Execute installed leaves with missing GUI prerequisites and preserve state.
 use super::*;
 use crate::{
-    layout,
+    abi::layout,
     loader::{self, SymRef},
     process::{WindowsConfig, WindowsProcess},
 };

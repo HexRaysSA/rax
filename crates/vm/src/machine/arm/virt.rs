@@ -9,15 +9,18 @@
 
 use std::fs::File;
 use std::io::Read;
+use std::sync::{Arc, Mutex};
 
 use goblin::elf::Elf;
 use vm_memory::{Address, Bytes, GuestAddress, GuestMemory, GuestMemoryMmap};
 
 use crate::config::VmConfig;
-use crate::devices::bus::{IoBus, MmioBus};
-use crate::error::{Error, Result};
-use crate::machine::{BootInfo, Machine};
+use crate::machine::{BoardDevices, BoardSetup, BootInfo, Machine, PL011_MMIO_LEN};
 use crate::vcpu::CpuState;
+use rax_core::error::{Error, Result};
+use rax_devices::bus::{IoBus, MmioBus, MmioRange};
+use rax_devices::serial::pl011::{Pl011, Pl011MmioDevice};
+use rax_devices::soc::s3c64xx::S3cUart;
 
 // =============================================================================
 // ARM Boot Info
@@ -160,7 +163,7 @@ impl Aarch64VirtMachine {
         cpu_count: u8,
         high_base: u64,
     ) -> Vec<u8> {
-        use crate::machine::fdt::FdtBuilder;
+        use rax_platform::fdt::FdtBuilder;
 
         const PHANDLE_GIC: u32 = 1;
         const PHANDLE_CLK: u32 = 2;
@@ -311,6 +314,28 @@ impl Machine for Aarch64VirtMachine {
         Ok(())
     }
 
+    fn setup_board_devices(
+        &self,
+        setup: &BoardSetup<'_>,
+        io_bus: &mut IoBus,
+        mmio_bus: &mut MmioBus,
+    ) -> Result<BoardDevices> {
+        let base = AARCH64_UART_BASE;
+        let pl011 = Arc::new(Mutex::new(Pl011::new()));
+        mmio_bus.register(
+            MmioRange {
+                base,
+                len: PL011_MMIO_LEN,
+            },
+            Box::new(Pl011MmioDevice::new(base, pl011.clone())),
+        )?;
+        let devices = BoardDevices::with_other_console(Some(base), setup, io_bus, mmio_bus)?;
+        Ok(BoardDevices {
+            pl011: Some(pl011),
+            ..devices
+        })
+    }
+
     fn serial_mmio_base(&self) -> Option<u64> {
         Some(AARCH64_UART_BASE)
     }
@@ -396,7 +421,7 @@ impl Machine for Aarch64VirtMachine {
     }
 
     #[cfg(all(feature = "kvm", target_os = "linux", target_arch = "x86_64"))]
-    fn init_vm(&self, _vm: &crate::backend::kvm::KvmVm, _boot: &BootInfo) -> Result<()> {
+    fn init_vm(&self, _vm: &rax_backend::kvm::KvmVm, _boot: &BootInfo) -> Result<()> {
         // TODO: Initialize KVM for ARM
         Err(Error::InvalidConfig(
             "KVM for AArch64 not yet implemented".to_string(),
@@ -566,6 +591,23 @@ impl Machine for Armv7aVirtMachine {
         Ok(())
     }
 
+    fn setup_board_devices(
+        &self,
+        setup: &BoardSetup<'_>,
+        io_bus: &mut IoBus,
+        mmio_bus: &mut MmioBus,
+    ) -> Result<BoardDevices> {
+        // The vCPU's memory bridge serves the UART registers. The VMM only
+        // feeds the UART host console input.
+        let s3c_uart = Arc::new(Mutex::new(S3cUart::new()));
+        let devices =
+            BoardDevices::with_other_console(self.serial_mmio_base(), setup, io_bus, mmio_bus)?;
+        Ok(BoardDevices {
+            s3c_uart: Some(s3c_uart),
+            ..devices
+        })
+    }
+
     fn serial_mmio_base(&self) -> Option<u64> {
         // Samsung S3C64xx UART0 (served inside the vCPU's memory bridge).
         Some(0x7F00_5000)
@@ -654,7 +696,7 @@ impl Machine for Armv7aVirtMachine {
     }
 
     #[cfg(all(feature = "kvm", target_os = "linux", target_arch = "x86_64"))]
-    fn init_vm(&self, _vm: &crate::backend::kvm::KvmVm, _boot: &BootInfo) -> Result<()> {
+    fn init_vm(&self, _vm: &rax_backend::kvm::KvmVm, _boot: &BootInfo) -> Result<()> {
         Err(Error::InvalidConfig(
             "KVM for ARMv7-A not supported".to_string(),
         ))
@@ -721,7 +763,7 @@ impl Machine for Armv8a32VirtMachine {
     }
 
     #[cfg(all(feature = "kvm", target_os = "linux", target_arch = "x86_64"))]
-    fn init_vm(&self, _vm: &crate::backend::kvm::KvmVm, _boot: &BootInfo) -> Result<()> {
+    fn init_vm(&self, _vm: &rax_backend::kvm::KvmVm, _boot: &BootInfo) -> Result<()> {
         Err(Error::InvalidConfig(
             "KVM for ARMv8-A AArch32 not supported".to_string(),
         ))
@@ -793,7 +835,7 @@ impl Machine for CortexMMachine {
     }
 
     #[cfg(all(feature = "kvm", target_os = "linux", target_arch = "x86_64"))]
-    fn init_vm(&self, _vm: &crate::backend::kvm::KvmVm, _boot: &BootInfo) -> Result<()> {
+    fn init_vm(&self, _vm: &rax_backend::kvm::KvmVm, _boot: &BootInfo) -> Result<()> {
         Err(Error::InvalidConfig(
             "KVM for Cortex-M not supported".to_string(),
         ))
@@ -851,7 +893,7 @@ impl Machine for CortexRMachine {
     }
 
     #[cfg(all(feature = "kvm", target_os = "linux", target_arch = "x86_64"))]
-    fn init_vm(&self, _vm: &crate::backend::kvm::KvmVm, _boot: &BootInfo) -> Result<()> {
+    fn init_vm(&self, _vm: &rax_backend::kvm::KvmVm, _boot: &BootInfo) -> Result<()> {
         Err(Error::InvalidConfig(
             "KVM for Cortex-R not supported".to_string(),
         ))

@@ -39,7 +39,7 @@ pub(super) fn stop(arch: WinArch, number: u32) -> CpuStop {
 #[test]
 fn native_process_write_barrier_preserves_last_error_and_abi() {
     use crate::hle::Item;
-    use crate::{dll, layout};
+    use crate::{abi::layout, dll};
 
     const SERVICE: u32 = 0xf2;
     const GATE: u64 = 0x1234_0000;
@@ -318,7 +318,7 @@ fn wow64_close_consumes_only_its_internal_return_and_keeps_callee_cleanup_in_gue
 
 #[test]
 fn wow64_current_processor_returns_guest_cpu_and_preserves_the_caller() {
-    use crate::{dll, layout};
+    use crate::{abi::layout, dll};
 
     const NAME: &str = "NtWow64GetCurrentProcessorNumber";
     const SERVICE: u32 = 0x1fc;
@@ -551,7 +551,7 @@ fn native_closed_spawn_selects_installed_ntdll_and_guest_api_set_map() {
             .unwrap()
             .starts_with(&p.native.as_ref().unwrap().directory)
     );
-    let o = *crate::layout::offsets(arch);
+    let o = *crate::abi::layout::offsets(arch);
     let schema = p.space.ptr(p.peb + o.peb_api_set_map, o.ptr).unwrap();
     assert_eq!(p.space.u32(schema).unwrap(), 6);
     assert_eq!(
@@ -732,7 +732,7 @@ fn native_range_query_length_errors_and_unknown_classes_do_not_publish_output_al
 
 #[test]
 fn native_basic_query_reports_guest_memory_bounds_cpu_and_preserves_wow64_padding_all_abis() {
-    use crate::layout::{self, kuser, offsets};
+    use crate::abi::layout::{self, kuser, offsets};
     for arch in WinArch::ALL {
         for output_offset in [0, 1, 4] {
             for returned_offset in [None, Some(96), Some(97)] {

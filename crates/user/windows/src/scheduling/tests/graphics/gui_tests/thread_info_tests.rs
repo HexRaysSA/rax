@@ -23,7 +23,7 @@ fn keyboard_layout_query_uses_converted_threads_and_preserves_teb_status() {
         p.modules.win32u_services =
             Some((index, named_table(arch, "NtUserGetKeyboardLayout", number)));
         let resume = entry + 0x4000;
-        let offsets = crate::layout::offsets(arch);
+        let offsets = crate::abi::layout::offsets(arch);
 
         let invoke = |p: &mut Proc, t: &mut Thread, tid: u32| {
             let error = t.teb + offsets.teb_last_error;
@@ -82,7 +82,7 @@ fn gui_thread_information_preserves_native_precedence_and_output() {
             Some((index, named_table(arch, "NtUserGetGUIThreadInfo", number)));
         let output = entry + 0x5000;
         let own = u64::from(t.tid);
-        let layout = crate::layout::offsets(arch);
+        let layout = crate::abi::layout::offsets(arch);
         let error = t.teb + layout.teb_last_error;
         let status = t.teb + layout.teb_last_status;
         let sp = t.cpu.sp();

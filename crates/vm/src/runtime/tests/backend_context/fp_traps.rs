@@ -3,7 +3,7 @@ use super::*;
 
 fn prepare(fixture: &Fixture, count: u8) -> Vmm {
     let mut vm = Vmm::new_resume(fixture.config(count)).unwrap();
-    let ram = crate::machine::s3c64xx::runtime::S3C_RAM_BASE;
+    let ram = rax_backend_emulator::arm::boards::s3c64xx::S3C_RAM_BASE;
     let table = ram + 0x4000;
     for index in [0, ram >> 20] {
         vm.guest_mem
@@ -51,7 +51,7 @@ fn prepare(fixture: &Fixture, count: u8) -> Vmm {
         cpu.vfp.fpexc = 1 << 30;
         cpu.cp15.cpacr = rax_isa_arm::aarch32::system::cp15::Cpacr::from_bits(0x00f00000);
         let mut data = context.data[..8].to_vec();
-        data.extend(crate::codec::serialize(&(cpu_id, cpu)).unwrap());
+        data.extend(rax_core::codec::serialize(&(cpu_id, cpu)).unwrap());
         data.extend_from_slice(&context.data[end..]);
         context.data = data;
         let public = vm.vcpus[id].get_state().unwrap();

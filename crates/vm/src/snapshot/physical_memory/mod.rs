@@ -1,6 +1,6 @@
 //! Complete mapped backing, separately framed and checked before restore.
 use super::stream::{FallibleBytes, compressed_limit};
-use crate::error::{Error, Result};
+use rax_core::error::{Error, Result};
 use sha2::{Digest, Sha256};
 use std::io::{Read, Write};
 use std::sync::OnceLock;

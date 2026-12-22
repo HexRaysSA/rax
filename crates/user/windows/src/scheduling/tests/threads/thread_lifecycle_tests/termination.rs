@@ -1,6 +1,6 @@
 //! Native results precede implementation; guest calls use the raw NT service.
 use super::*;
-use crate::layout::offsets;
+use crate::abi::layout::offsets;
 use crate::objects::{CURRENT_PROCESS, Object};
 
 fn corpus(arch: WinArch) -> &'static str {

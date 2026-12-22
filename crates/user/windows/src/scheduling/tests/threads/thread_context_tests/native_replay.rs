@@ -1,5 +1,5 @@
 use super::*;
-use crate::layout::offsets;
+use crate::abi::layout::offsets;
 use crate::objects::Object;
 
 pub(super) fn corpus(arch: WinArch) -> &'static str {

@@ -27,7 +27,7 @@ fn native_gre_initialize_registry_open_replays_native_read_grants_all_abis() {
         let (mut process, mut thread, base) = setup(arch);
         let p = process.state_mut();
         let attrs = base + PAGE_SIZE * 2;
-        let error = thread.teb + crate::layout::offsets(arch).teb_last_error;
+        let error = thread.teb + crate::abi::layout::offsets(arch).teb_last_error;
         let initial = p.objects.handle_count();
         for log in CAPTURES {
             select(p, log);

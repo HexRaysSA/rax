@@ -1,8 +1,9 @@
 //! CPU selection and bounded native rounds.
 use super::*;
 use crate::snapshot::PendingIpiDelivery;
-use crate::timing::ClockMode;
 use crate::vcpu::{ClockIdle, DEFAULT_HOST_SLICE, DEFAULT_RETIREMENT_QUANTUM, RetirementStop};
+use rax_core::sync::kick_bits;
+use rax_core::timing::ClockMode;
 
 // A vCPU that reaches a device exit waits for its round peers. Bound that
 // delay independently of the single-vCPU host slice to keep x86 PIO responsive.
@@ -199,7 +200,7 @@ impl Vmm {
         }
         if !self.vcpus[index].supports_stepping() {
             if let Some(kick) = self.vcpu_kicks.get(index) {
-                kick.take(crate::sync::kick_bits::RUN_NOTIFICATIONS);
+                kick.take(kick_bits::RUN_NOTIFICATIONS);
             }
             // Native host yields carry no architectural exit or retirement.
             // Backends opt in separately; legacy entry remains unchanged for
@@ -262,7 +263,7 @@ impl Vmm {
             && !has_gdb
         {
             if let Some(kick) = self.vcpu_kicks.get(index) {
-                kick.take(crate::sync::kick_bits::RUN_NOTIFICATIONS);
+                kick.take(kick_bits::RUN_NOTIFICATIONS);
             }
             let before = self.vcpus[index].instruction_count();
             let exit = self.vcpus[index].run()?;
@@ -329,7 +330,7 @@ impl Vmm {
             // so sticky bits from prior turns do not break JIT chains or starve
             // newly started secondary CPUs (e.g. PSCI CPU_ON / IOAPIC / SBI).
             if let Some(kick) = self.vcpu_kicks.get(index) {
-                kick.take(crate::sync::kick_bits::RUN_NOTIFICATIONS);
+                kick.take(kick_bits::RUN_NOTIFICATIONS);
             }
             let result = self.vcpus[index].run_retirement_budget(budget)?;
             let (retired, wrapped) = self.coordinator.retired.overflowing_add(result.retired);
@@ -421,7 +422,7 @@ impl Vmm {
         let mut posted = 0;
         for turn in pending.iter() {
             if let Some(kick) = self.vcpu_kicks.get(turn.cpu_index) {
-                kick.take(crate::sync::kick_bits::RUN_NOTIFICATIONS);
+                kick.take(kick_bits::RUN_NOTIFICATIONS);
             }
             match self.vcpus[turn.cpu_index].post_coordinated_host_slice(
                 limit,

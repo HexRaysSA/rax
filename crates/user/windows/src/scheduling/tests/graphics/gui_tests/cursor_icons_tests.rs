@@ -1,6 +1,6 @@
 use super::*;
+use crate::abi::layout::offsets;
 use crate::gui::cursor_icons::{Catalog, Resource};
-use crate::layout::offsets;
 use crate::memory::prot;
 use crate::registry::Registry;
 use serde_json::Value;

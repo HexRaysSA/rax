@@ -1,6 +1,6 @@
 //! Lossless replay of independently measured native bulk registry queries.
 use super::*;
-use crate::layout;
+use crate::abi::layout;
 use serde_json::Value as Json;
 
 mod input;

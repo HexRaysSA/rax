@@ -1,11 +1,16 @@
 //! Typed optional PCI ownership and atomic device-set state replacement.
-use super::{Ac97NabmWindow, Ac97NamWindow, GuestDmaMem, PCI_MMIO_AP_BASE};
+use super::{Ac97NabmWindow, Ac97NamWindow, GuestDmaMem};
 use crate::config::StorageConfig;
-use crate::devices::bus::{MmioDevice, SharedIoDevice, SharedMmioDevice};
-use crate::devices::io_pool::IoPoolHandle;
-use crate::devices::pci::PciIrqSink;
-use crate::devices::{ac97, ahci, e1000, nvme, pci, uhci};
-use crate::error::{Error, Result};
+use crate::machine::x86_64::pc::PCI_MMIO_AP_BASE;
+use rax_core::error::{Error, Result};
+use rax_devices::audio::ac97;
+use rax_devices::bus::{MmioDevice, SharedIoDevice, SharedMmioDevice};
+use rax_devices::network::e1000;
+use rax_devices::pci::{self, PciIrqSink};
+use rax_devices::storage::io_pool::IoPoolHandle;
+use rax_devices::storage::{ahci, nvme};
+use rax_devices::usb::uhci;
+use rax_devices::virtio::block_image::BlockImage;
 use std::sync::{Arc, Mutex, MutexGuard};
 use vm_memory::GuestMemoryMmap;
 /// All represented optional endpoints. Guest RAM is captured separately.
@@ -324,7 +329,6 @@ impl PciDevices {
         mem: Arc<vm_memory::GuestMemoryMmap>,
         storage: &crate::config::StorageConfig,
     ) -> Result<Self> {
-        use crate::devices::virtio::block_image::BlockImage;
         let n = match &storage.nvme {
             Some(image) => image.open()?,
             None => BlockImage::from_bytes(Vec::new()),
@@ -341,7 +345,6 @@ impl PciDevices {
         pci: &Arc<Mutex<pci::PciStub>>,
         mem: Arc<GuestMemoryMmap>,
     ) -> Result<Self> {
-        use crate::devices::virtio::block_image::BlockImage;
         Self::attach_images(
             pci,
             mem,
@@ -352,10 +355,10 @@ impl PciDevices {
     fn attach_images(
         pci: &Arc<Mutex<pci::PciStub>>,
         mem: Arc<GuestMemoryMmap>,
-        nvme_image: crate::devices::virtio::block_image::BlockImage,
-        ahci_image: crate::devices::virtio::block_image::BlockImage,
+        nvme_image: BlockImage,
+        ahci_image: BlockImage,
     ) -> Result<Self> {
-        use crate::devices::pci::{Bar, ConfigSpace};
+        use rax_devices::pci::{Bar, ConfigSpace};
         let mut bridge = pci
             .lock()
             .map_err(|_| Error::Emulator("pci bridge lock poisoned".to_string()))?;
@@ -368,7 +371,7 @@ impl PciDevices {
         e1000_cfg.set_u32(0x10, PCI_MMIO_AP_BASE as u32);
         e1000_cfg.set_u16(0x04, 0x0006); // memory-space + bus-master enable
         e1000_cfg.set_u8(0x3d, 0x01); // interrupt pin INTA#
-        let e1000 = Arc::new(Mutex::new(crate::devices::e1000::E1000::new(mac)));
+        let e1000 = Arc::new(Mutex::new(e1000::E1000::new(mac)));
         bridge.attach_mmio(
             0,
             1,
@@ -384,7 +387,7 @@ impl PciDevices {
         uhci_cfg.set_bar(4, Bar::io(0x20));
         uhci_cfg.set_u32(0x10 + 4 * 4, 0x0000_C001); // I/O base 0xC000 (bit0 = I/O)
         uhci_cfg.set_u16(0x04, 0x0001); // I/O-space enable
-        let uhci = Arc::new(Mutex::new(crate::devices::uhci::Uhci::new(0)));
+        let uhci = Arc::new(Mutex::new(uhci::Uhci::new(0)));
         bridge.attach_pio(
             0,
             2,
@@ -399,13 +402,11 @@ impl PciDevices {
         // NVMe controller at 00:03.0 — BAR0 is an 8 KiB MMIO register block. The
         // controller DMAs its admin queues from guest RAM via the Mem adapter. With
         // no disk attached it enumerates with zero namespaces.
-        let nvme = Arc::new(Mutex::new(
-            crate::devices::nvme::NvmeController::with_image(
-                0,
-                GuestDmaMem(mem.clone()),
-                nvme_image,
-            ),
-        ));
+        let nvme = Arc::new(Mutex::new(nvme::NvmeController::with_image(
+            0,
+            GuestDmaMem(mem.clone()),
+            nvme_image,
+        )));
         let mut nvme_cfg = ConfigSpace::device(0x8086, 0x5845, 0x01_08_02, 0x00);
         nvme_cfg.set_bar(0, Bar::mem32(0x2000));
         nvme_cfg.set_u32(0x10, (PCI_MMIO_AP_BASE + 0x10_0000) as u32);
@@ -426,13 +427,11 @@ impl PciDevices {
 
         // AHCI SATA controller at 00:04.0 — ABAR (BAR5) is an 8 KiB MMIO block. No
         // SATA drive attached, so it enumerates with no ports populated.
-        let ahci = Arc::new(Mutex::new(
-            crate::devices::ahci::AhciController::with_image(
-                0,
-                GuestDmaMem(mem.clone()),
-                ahci_image,
-            ),
-        ));
+        let ahci = Arc::new(Mutex::new(ahci::AhciController::with_image(
+            0,
+            GuestDmaMem(mem.clone()),
+            ahci_image,
+        )));
         let mut ahci_cfg = ConfigSpace::device(0x8086, 0x2922, 0x01_06_01, 0x00);
         ahci_cfg.set_bar(5, Bar::mem32(0x2000));
         ahci_cfg.set_u32(0x10 + 5 * 4, (PCI_MMIO_AP_BASE + 0x20_0000) as u32);
@@ -454,7 +453,7 @@ impl PciDevices {
         // Intel ICH AC'97 audio at 00:05.0 — two I/O BARs: BAR0 = NAM (256-byte
         // codec mixer), BAR1 = NABM (64-byte bus-master). One shared device, two
         // window endpoints.
-        let ac97 = Arc::new(std::sync::Mutex::new(crate::devices::ac97::Ac97::new()));
+        let ac97 = Arc::new(Mutex::new(ac97::Ac97::new()));
         let mut ac97_cfg = ConfigSpace::device(0x8086, 0x2415, 0x04_01_00, 0x00);
         ac97_cfg.set_bar(0, Bar::io(0x100));
         ac97_cfg.set_bar(1, Bar::io(0x40));

@@ -1,5 +1,5 @@
 use super::*;
-use crate::layout::offsets;
+use crate::abi::layout::offsets;
 
 fn corpus(arch: WinArch) -> &'static str {
     match arch {

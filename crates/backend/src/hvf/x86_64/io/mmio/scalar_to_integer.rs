@@ -3,7 +3,7 @@ use super::vector_logic::read_element;
 use super::{
     Action, Context, Effect, ExitRecord, PhysicalMemory, Plan, RegisterPart, validate_memory,
 };
-use rax_isa_x86_64::instruction_metadata::{Flow, Instruction, OperandKind};
+use rax_isa_x86_64::decode::metadata::{Flow, Instruction, OperandKind};
 use rax_smir_interpreter::interpret::SmirInterpreter;
 use serde::{Deserialize, Serialize};
 

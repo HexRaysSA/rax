@@ -1,6 +1,6 @@
 //! Independent native status, RTL, span, alignment and guard observations.
 use super::{Outcome, Proc, Thread, WinArch, fixture, handle_stop, stop};
-use crate::layout;
+use crate::abi::layout;
 use crate::memory::{Mem, mem, prot};
 use crate::nt;
 

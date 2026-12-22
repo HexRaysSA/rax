@@ -1,8 +1,10 @@
 //! The public backend API also permits a VM without configured PSCI topology.
 use super::*;
-use crate::backend::{Backend, Vm};
 use crate::memory::GuestMemoryWrapper;
 use crate::vcpu::VCpu;
+use rax_backend::Backend;
+use rax_backend::hvf::aarch64::{HvfArm64Backend, HvfArm64Vm};
+use rax_contracts::Vm;
 
 fn state(cpu: &dyn VCpu) -> crate::vcpu::Aarch64CpuState {
     let CpuState::Aarch64(state) = cpu.get_state().unwrap() else {
@@ -12,11 +14,11 @@ fn state(cpu: &dyn VCpu) -> crate::vcpu::Aarch64CpuState {
 }
 
 fn standalone(count: u32) -> (Box<dyn Vm>, GuestMemoryWrapper, Vec<Box<dyn VCpu>>) {
-    let backend = crate::backend::hvf::HvfArm64Backend::new().unwrap();
+    let backend = HvfArm64Backend::new().unwrap();
     let vm = backend.create_vm().unwrap();
     let memory = GuestMemoryWrapper::new(128 << 20).unwrap();
     vm.as_any()
-        .downcast_ref::<crate::backend::hvf::HvfArm64Vm>()
+        .downcast_ref::<HvfArm64Vm>()
         .unwrap()
         .register_memory(&memory, 0x4000_0000, 128 << 20)
         .unwrap();

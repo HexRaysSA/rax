@@ -39,7 +39,6 @@ mod precision;
 mod reciprocal;
 mod rounding;
 mod selection;
-mod state;
 
 #[cfg(test)]
 mod tests;
@@ -53,10 +52,10 @@ pub use integer::*;
 pub use neon::*;
 pub use nonfused::*;
 pub use precision::{vcvt_f32_f64, vcvt_f64_f32, vcvt_f64_f32_with_fpscr};
+pub use rax_model_arm::common::vfp::{Fpscr, RoundingMode, SHORT_VECTOR_CONTROL_MASK, VfpState};
 pub use reciprocal::*;
 pub use rounding::{vrint_f32, vrint_f64};
 pub use selection::*;
-pub use state::{Fpscr, RoundingMode, SHORT_VECTOR_CONTROL_MASK, VfpState};
 
 /// VFP data type for operations.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]

@@ -1,6 +1,6 @@
 //! Native TokenUser data, fault order and copy progress, independent of HLE code.
 use super::*;
-use crate::layout;
+use crate::abi::layout;
 
 fn corpus() -> serde_json::Value {
     serde_json::from_str(include_str!(

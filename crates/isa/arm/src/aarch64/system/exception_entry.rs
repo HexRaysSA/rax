@@ -2,6 +2,7 @@
 
 use crate::aarch64::cpu::AArch64Cpu;
 use crate::aarch64::system::exceptions::{ExceptionType, SyndromeRegister, vector_offset};
+use rax_model_arm::aarch64::exception_return::uses_aarch32;
 use rax_model_arm::common::cpu::ArmError;
 
 impl AArch64Cpu {
@@ -12,7 +13,7 @@ impl AArch64Cpu {
         exc_type: ExceptionType,
         syndrome: SyndromeRegister,
     ) -> Result<(), ArmError> {
-        if crate::aarch64::exception_return::uses_aarch32(
+        if uses_aarch32(
             self.pauth_controls(),
             self.sysregs.id_aa64pfr0_el1,
             target_el,

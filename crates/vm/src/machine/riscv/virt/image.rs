@@ -1,9 +1,9 @@
 //! Admission and publication of a little-endian bare-metal ELF image.
 use super::RiscvVirtMachine;
-use crate::error::{Error, Result};
 use crate::machine::RiscVBootInfo;
 use crate::memory::reservations::{MemoryDomain, preflight_write};
 use goblin::elf::{Elf, header, program_header};
+use rax_core::error::{Error, Result};
 use vm_memory::GuestMemoryMmap;
 
 struct Segment {

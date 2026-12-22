@@ -45,7 +45,8 @@ uses a new output directory and automatically removes compiled guest/consumer
 artifacts:
 
 ```sh
-cargo +stable build --locked -p rax-backend --features guest-x86_64 --lib
+cargo +stable build --locked -p rax-backend -p rax-model-x86_64 \
+  --features rax-backend/guest-x86_64 --lib
 python3 -B tools/backend/hvf/mmio_alu_oracle.py \
   --out /path/to/new-evidence-directory --llvm-bin /path/to/llvm/bin \
   --product-rlib target/debug/librax_backend.rlib

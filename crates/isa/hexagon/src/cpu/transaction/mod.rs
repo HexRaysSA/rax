@@ -3,10 +3,12 @@
 mod checkpoint;
 
 use super::*;
-use crate::{counters, fp, indexed::VMEM_ADDRESS_ERROR, status};
+use crate::execute::semantics::merge_predicate;
+use crate::{counters, fp, indexed::VMEM_ADDRESS_ERROR, memory_access::external_limit, status};
+use rax_devices_hexagon::comet_timer::CometTimer;
+use rax_memory::reservations;
 use std::collections::VecDeque;
 use std::sync::Mutex;
-use vm_memory::GuestMemory;
 
 struct MemoryWrite {
     address: u64,
@@ -18,44 +20,44 @@ struct FinishedPacket {
 }
 
 #[derive(Default)]
-pub(super) struct PacketEffects {
+pub(crate) struct PacketEffects {
     /// An overlapping JTLB hit becomes visible only after a successful packet.
-    pub(super) multiple: std::sync::atomic::AtomicBool,
+    pub(crate) multiple: std::sync::atomic::AtomicBool,
     /// Retained across MMIO exits until every packet effect is published.
-    pub(super) floating_point: bool,
-    pub(super) packet_count_write: [Option<u32>; 2],
-    pub(super) software_trap: bool,
+    pub(crate) floating_point: bool,
+    pub(crate) packet_count_write: [Option<u32>; 2],
+    pub(crate) software_trap: bool,
     /// Solo instruction. No MMIO or other slot can suspend this packet.
-    pub(super) isync: bool,
+    pub(crate) isync: bool,
     /// ISDB stops are solo and cannot straddle a device request.
-    pub(super) breakpoint: bool,
+    pub(crate) breakpoint: bool,
     /// The trace instruction reads the saved packet-entry image at commit.
-    pub(super) trace: Option<crate::HexagonTraceInstruction>,
+    pub(crate) trace: Option<crate::HexagonTraceInstruction>,
     pub(super) rte: bool,
-    pub(super) hardware_trap: Option<crate::hardware::Event>,
-    pub(super) thread: Option<(crate::decode::ThreadCommand, Option<u32>)>,
-    pub(super) supervisor: Option<crate::hardware::Transfer>,
+    pub(crate) hardware_trap: Option<crate::hardware::Event>,
+    pub(crate) thread: Option<(crate::decode::ThreadCommand, Option<u32>)>,
+    pub(crate) supervisor: Option<crate::hardware::Transfer>,
     pub(super) dma_retry: bool,
-    pub(super) dma: Option<crate::HexagonDma>,
-    pub(super) cache: Option<hardware::CacheAction>,
-    pub(super) tlb: Option<crate::hardware::tlb::Change>,
-    pub(super) guest_write: Option<(crate::decode::GuestTransfer, [u32; 2])>,
+    pub(crate) dma: Option<crate::HexagonDma>,
+    pub(crate) cache: Option<hardware::CacheAction>,
+    pub(crate) tlb: Option<crate::hardware::tlb::Change>,
+    pub(crate) guest_write: Option<(crate::decode::GuestTransfer, [u32; 2])>,
     /// A suspended packet must resume the same instructions that passed admission.
     pub(super) admitted_words: [Option<u32>; 4],
-    pub(super) paired_gather: bool,
+    pub(crate) paired_gather: bool,
     /// Number of final writes that are deferred element additions.
-    pub(super) scatter_adds: u8,
-    pub(super) initial: Option<Box<HexagonRegisters>>,
+    pub(crate) scatter_adds: u8,
+    pub(crate) initial: Option<Box<HexagonRegisters>>,
     /// Shared S and translation inputs captured only on the first I/O suspension.
     pub(super) issued: Option<Box<crate::HexagonHardware>>,
     writes: Mutex<Vec<MemoryWrite>>,
-    pub(super) outputs: VecDeque<VcpuExit>,
+    pub(crate) outputs: VecDeque<VcpuExit>,
     finished: Option<FinishedPacket>,
 }
 
 impl HexagonVcpu {
     /// Ordinary reads and the public register API observe packet-entry state.
-    pub(super) fn old_regs(&self) -> &HexagonRegisters {
+    pub(crate) fn old_regs(&self) -> &HexagonRegisters {
         self.effects.initial.as_deref().unwrap_or(&self.regs)
     }
 
@@ -88,7 +90,7 @@ impl HexagonVcpu {
         Ok(())
     }
 
-    pub(super) fn packet_counter(&self) -> counters::Policy {
+    pub(crate) fn packet_counter(&self) -> counters::Policy {
         counters::Policy::new(
             self.hvm.as_ref(),
             self.hardware(),
@@ -96,7 +98,7 @@ impl HexagonVcpu {
         )
     }
 
-    pub(super) fn read_packet_control(&self, index: usize) -> u32 {
+    pub(crate) fn read_packet_control(&self, index: usize) -> u32 {
         if index == 8 {
             return self.old_regs().usr() & status::readable(self._isa);
         }
@@ -114,7 +116,7 @@ impl HexagonVcpu {
         self.old_regs().control(index)
     }
 
-    pub(super) fn write_packet_control(
+    pub(crate) fn write_packet_control(
         &mut self,
         index: usize,
         value: u32,
@@ -122,11 +124,7 @@ impl HexagonVcpu {
     ) {
         if index == 4 {
             for byte in 0..4 {
-                super::super::semantics::merge_predicate(
-                    predicates,
-                    byte as u8,
-                    (value >> (byte * 8)) as u8,
-                );
+                merge_predicate(predicates, byte as u8, (value >> (byte * 8)) as u8);
             }
         } else if index == 8 {
             self.regs.c[8] =
@@ -142,7 +140,7 @@ impl HexagonVcpu {
         }
     }
 
-    pub(super) fn require_ram_span(&self, address: u64, size: usize) -> Result<()> {
+    pub(crate) fn require_ram_span(&self, address: u64, size: usize) -> Result<()> {
         let start = address;
         let end = start + size as u64;
         if self.hvm.is_some() {
@@ -166,7 +164,7 @@ impl HexagonVcpu {
         Ok(())
     }
 
-    pub(super) fn read_packet_ram(&self, address: u64, data: &mut [u8]) -> Result<()> {
+    pub(crate) fn read_packet_ram(&self, address: u64, data: &mut [u8]) -> Result<()> {
         self.require_ram_span(address, data.len())?;
         self.monitor
             .read_protected(&self.mem, address, data)
@@ -176,7 +174,7 @@ impl HexagonVcpu {
     /// V68 section 5.5: a slot-0 load after a slot-1 store receives its
     /// overlapping bytes (:mem_noshuf). Scatter-add also sees prior increments.
     /// Ordinary load-before-store packets have no preceding writes to forward.
-    pub(super) fn read_packet_data(&self, address: u64, data: &mut [u8]) -> Result<()> {
+    pub(crate) fn read_packet_data(&self, address: u64, data: &mut [u8]) -> Result<()> {
         self.read_packet_ram(address, data)?;
         for write in self
             .effects
@@ -197,7 +195,7 @@ impl HexagonVcpu {
         Ok(())
     }
 
-    pub(super) fn stage_device(&self, address: u32, data: [u8; 4]) {
+    pub(crate) fn stage_device(&self, address: u32, data: [u8; 4]) {
         debug_assert!(self.effects.initial.is_some());
         self.effects
             .writes
@@ -211,7 +209,7 @@ impl HexagonVcpu {
 
     // A later slot sees the device's masked value and CLEAR side effects,
     // never a byte overlay of the raw store. Reads have no side effects.
-    pub(super) fn packet_device_read(&self, hw: &crate::HexagonHardware, at: u64) -> u32 {
+    pub(crate) fn packet_device_read(&self, hw: &crate::HexagonHardware, at: u64) -> u32 {
         let writes = self.effects.writes.lock().expect("Hexagon store log");
         let mut shadow = None;
         for w in writes.iter().filter(|w| hw.device_word(w.address)) {
@@ -228,7 +226,7 @@ impl HexagonVcpu {
             .expect("mapped Monitor port")
     }
 
-    pub(super) fn packet_timer(&self, mut timer: CometTimer) -> CometTimer {
+    pub(crate) fn packet_timer(&self, mut timer: CometTimer) -> CometTimer {
         for write in self
             .effects
             .writes
@@ -246,7 +244,7 @@ impl HexagonVcpu {
         timer
     }
 
-    pub(super) fn write_packet_memory(&self, address: u64, data: &[u8]) -> Result<()> {
+    pub(crate) fn write_packet_memory(&self, address: u64, data: &[u8]) -> Result<()> {
         self.require_ram_span(address, data.len())?;
         // A fault after an MMIO output would be too late to cancel it.
         reservations::preflight_write(&self.mem, address, data.len())?;
@@ -267,13 +265,13 @@ impl HexagonVcpu {
         Ok(())
     }
 
-    pub(super) fn stage_scatter_add(&mut self, address: u64, addend: &[u8]) -> Result<()> {
+    pub(crate) fn stage_scatter_add(&mut self, address: u64, addend: &[u8]) -> Result<()> {
         self.buffer_increment(address, addend)?;
         self.effects.scatter_adds += 1;
         Ok(())
     }
 
-    pub(super) fn buffer_increment(&self, address: u64, addend: &[u8]) -> Result<()> {
+    pub(crate) fn buffer_increment(&self, address: u64, addend: &[u8]) -> Result<()> {
         // Scatter is terminal. Its contributions form a suffix of the
         // write log and are applied to live RAM only at packet publication.
         self.require_ram_span(address, addend.len())?;
@@ -481,7 +479,7 @@ impl HexagonVcpu {
         Ok(finished.exit)
     }
 
-    pub(super) fn step_packet_atomic(&mut self) -> Result<Option<VcpuExit>> {
+    pub(crate) fn step_packet_atomic(&mut self) -> Result<Option<VcpuExit>> {
         if self.effects.finished.is_some() {
             return self.complete_packet_outputs();
         }

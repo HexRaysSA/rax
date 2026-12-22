@@ -1,5 +1,7 @@
 //! AArch32 and Thumb CPU, instruction execution and architectural state.
 
+#[cfg(feature = "vcpu")]
+pub mod adapter;
 pub mod cpu;
 pub mod execute;
 pub mod memory;

@@ -122,7 +122,7 @@ fn corpus(arch: WinArch, text: &str, build: u32, machine: u16) {
             15 => returned = output + 1,
             _ => assert_eq!(role, 0),
         }
-        let last_error = t.teb + crate::layout::offsets(arch).teb_last_error;
+        let last_error = t.teb + crate::abi::layout::offsets(arch).teb_last_error;
         p.space.w32(last_error, 0x12345678).unwrap();
         let actual = call(
             p,

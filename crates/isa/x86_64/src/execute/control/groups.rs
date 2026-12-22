@@ -8,7 +8,7 @@ use super::{X86FarCallLoadFault, X86FarJumpLoadFault};
 use crate::cpu::{InsnContext, X86_64Vcpu};
 use crate::execute::data::stack_op_size;
 use crate::execute::system::X86SystemDescriptorFault;
-use rax_smir::ir::types::OpWidth;
+use rax_core::width::OpWidth;
 
 /// Group 4: INC/DEC r/m8 (0xFE)
 pub fn group4(vcpu: &mut X86_64Vcpu, ctx: &mut InsnContext) -> Result<Option<VcpuExit>> {

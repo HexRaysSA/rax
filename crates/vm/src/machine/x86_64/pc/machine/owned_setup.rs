@@ -7,9 +7,8 @@ impl PcMachine {
         io_bus: &mut IoBus,
         mmio_bus: &mut MmioBus,
     ) -> Result<PcDevices> {
-        // The PCI host bridge (config ports 0xCF8-0xCFF) is created and owned by
-        // the VMM so it can be shared with the emulator MMU for BAR-mapped MMIO
-        // routing; it is no longer registered here.
+        // setup_pci_bridge connects the PCI host bridge at 0xCF8-0xCFF, because
+        // the VMM shares it with the emulator MMU for BAR-mapped MMIO routing.
 
         let rtc = Arc::new(Mutex::new(RtcStub::new()));
         let fw_cfg = Arc::new(Mutex::new(FwCfg::new()));
@@ -44,19 +43,19 @@ impl PcMachine {
         mmio_bus.register(
             MmioRange {
                 base: 0xFEC0_0000,
-                len: crate::devices::ioapic::IOAPIC_SIZE,
+                len: IOAPIC_SIZE,
             },
-            Box::new(crate::devices::bus::SharedMmioDevice::new(ioapic.clone())),
+            Box::new(SharedMmioDevice::new(ioapic.clone())),
         )?;
 
         // High Precision Event Timer (HPET) at 0xFED0_0000..0xFED0_0400.
-        let hpet = Arc::new(Mutex::new(crate::devices::hpet::Hpet::new()));
+        let hpet = Arc::new(Mutex::new(Hpet::new()));
         mmio_bus.register(
             MmioRange {
-                base: crate::devices::hpet::HPET_BASE,
-                len: crate::devices::hpet::HPET_SIZE,
+                base: HPET_BASE,
+                len: HPET_SIZE,
             },
-            Box::new(crate::devices::bus::SharedMmioDevice::new(hpet.clone())),
+            Box::new(SharedMmioDevice::new(hpet.clone())),
         )?;
 
         // ---------------------------------------------------------------------

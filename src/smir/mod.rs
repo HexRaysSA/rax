@@ -1,4 +1,4 @@
-//! Public paths for SMIR, the Sigma Machine IR, and tests that span its components.
+//! Public paths for SMIR, the Sigma Machine IR.
 //!
 //! The implementation lives in the engine crates:
 //!
@@ -8,16 +8,15 @@
 //! - `rax-smir-x86_64` holds x86-64 host lowering and native admission.
 //!
 //! The submodules re-export these crates. The `guest-*` features select the lifters, and
-//! `smir-jit` enables `lower::runtime`. Tests here need several components, such as a
-//! lifter and the interpreter, or compare SMIR and native execution with the direct CPUs.
+//! `smir-jit` enables `lower::runtime`. Tests that need several components, such as a
+//! lifter and the interpreter, or that compare SMIR and native execution with the direct
+//! CPUs, are in `tests/suites/smir/components/`.
 
 pub mod interpret;
 pub mod ir;
 pub mod lift;
 pub mod lower;
 pub mod optimize;
-
-pub(crate) use rax_smir::hash::{FastBuildHasher, FastHashMap, FastHashSet};
 
 // Compatibility module aliases. The canonical locations are under `ir/`, but
 // these preserve the existing public Rust paths while downstream users migrate.

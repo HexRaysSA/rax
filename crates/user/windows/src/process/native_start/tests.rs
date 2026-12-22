@@ -1,5 +1,5 @@
 use super::*;
-use crate::layout::offsets;
+use crate::abi::layout::offsets;
 use crate::loader::apiset_schema::ApiSetSchema;
 use crate::memory::prot;
 use crate::native::NativeRuntime;

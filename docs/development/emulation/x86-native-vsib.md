@@ -85,14 +85,14 @@ the exact graph and virtual-closure checks are
 emission is in `crates/smir/x86_64/src/lower/vector/vsib.rs` and
 `crates/smir/x86_64/src/lower/jit/scalar_memory.rs`.
 CPU verification and scalar store logging are separated into
-`crates/isa/x86_64/src/cpu/jit/verify/mod.rs` and
-`crates/isa/x86_64/src/cpu/jit/mem_store.rs`; the owning run loop is in
+`crates/isa/x86_64/src/cpu/jit/verify/replay.rs` and
+`crates/isa/x86_64/src/cpu/jit/memory/store.rs`; the owning run loop is in
 `crates/isa/x86_64/src/cpu/run_loop.rs`.
 
 Focused commands, followed by the full affected binaries and CI gates:
 
 ```sh
-cargo +stable test --locked --no-default-features --features guest-x86_64,x86_64-suite,smir-jit --lib vsib -- --nocapture
+cargo +stable test --locked --no-default-features --features guest-x86_64,x86_64-suite,smir-jit --lib --test smir_components vsib -- --nocapture
 cargo +stable test --locked --no-default-features --features guest-x86_64,x86_64-suite,smir-jit --test x86_64_avx512_inventory report_evex_spec_forms_ -- --ignored --nocapture
 ```
 

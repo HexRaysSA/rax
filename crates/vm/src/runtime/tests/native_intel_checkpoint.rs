@@ -1,12 +1,12 @@
 //! Signed Intel HVF integration tests for private CPU and in-flight state.
 use super::*;
 use crate::config::{CliConfig, MemorySize};
-use crate::devices::bus::MmioDevice;
 use crate::snapshot::{HVF_INTEL_CONTEXT, SnapshotBundle};
 use crate::vcpu::{Segment, X86_64CpuState};
 use rax_backend::hvf::x86_64::context::{Context, Packet};
 use rax_backend::hvf::x86_64::projection::Read;
 use rax_backend::hvf::x86_64::registers::hv_vmx_vmcs_field_t as Vmcs;
+use rax_devices::bus::MmioDevice;
 use std::path::PathBuf;
 use std::sync::Mutex;
 use vm_memory::{Bytes, GuestAddress};
@@ -570,8 +570,8 @@ fn pending_xmm_lane_on_secondary_survives_file_and_dispatches_once() {
                 assert_eq!(after.request, before.request);
                 assert_eq!(after.output, before.output);
                 assert_eq!(
-                    crate::codec::serialize(&after.public).unwrap(),
-                    crate::codec::serialize(&before.public).unwrap(),
+                    rax_core::codec::serialize(&after.public).unwrap(),
+                    rax_core::codec::serialize(&before.public).unwrap(),
                 );
                 assert_eq!(vm.coordinator, old_frontier);
                 assert_eq!(vm.guest_mem.memory().read_obj::<u8>(marker).unwrap(), 0x5a);

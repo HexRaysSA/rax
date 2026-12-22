@@ -17,7 +17,7 @@ build sweep over many more ISAs via cross-compilation.
 | [`kvm.yml`](kvm.yml) | push (kvm paths), nightly | Enables `/dev/kvm`, gates the **KVM backend** + release build, and retains host-dependent silicon differentials as nightly diagnostics. |
 | [`sanitizers.yml`](sanitizers.yml) | nightly, dispatch, workflow changes | **ASan/TSan** on a core slice + a **stable/beta/nightly** toolchain sweep. |
 | [`microkernel.yml`](microkernel.yml) | every push, PR | Builds the **bare-metal microkernel test suite** for **x86_64, AArch64, ARMv6 and ARMv5TEJ** (nightly + build-std) and **boots five machine configurations** with the emulator at optimization level 1, asserting `RESULT PASS` and an identical cross-arch n-body checksum. |
-| [`windows-userland-library.yml`](windows-userland-library.yml) | push, PR, dispatch | Runs the unfiltered `rax-user-windows` library on Windows Server 2022 and 2025. The receipt records the package, commit, test counts and ntdll identity. Separate steps exercise the other engine libraries, `rax-vm` with two test threads, and the root package. |
+| [`windows-userland-library.yml`](windows-userland-library.yml) | push, PR, dispatch | Runs the unfiltered `rax-user-windows` library on Windows Server 2022 and 2025. The receipt records the package, commit, test counts and ntdll identity. Separate steps exercise the other engine libraries, `rax-vm` with two test threads, and the root library with `smir_components`. |
 | [`windows-installed-process.yml`](windows-installed-process.yml) | push, PR, dispatch | Runs the installed `cmd.exe /d /c ver` through the closed C API on native Windows x64 and ARM64, and compares the exit status and both output streams to the native process. |
 | [`capi-release.yml`](capi-release.yml) | `v*` tags, packaging PRs, dispatch | Five mandatory native SDKs plus seven experimental candidates (Windows ARM64, two native musl, four GNU/Linux cross targets executed under QEMU). Publishes validated tags after mandatory lanes pass; only fully tested candidate artifacts are included. |
 
@@ -30,22 +30,23 @@ compilation. All-target builds have 150 minutes on macOS and 75 minutes
 on Linux.
 AddressSanitizer runs the entire `rax-user-windows` test library on one Linux runner.
 A second Linux runner runs the rest of the library, then the unfiltered
-x86-64, assembly and ARM integration binaries.
+x86-64, assembly, ARM and SMIR component integration binaries.
 
 ## Platform coverage
 
 RAX requires 64-bit targets, except wasm32. The patched memory dependency
 supports Windows; `capi-release.yml` builds and runs the interpreter C API on
-Windows MSVC. Windows x86-64 also builds with `smir-jit`, but executable
-memory is Unix-only (`ExecMem` reports `Unsupported`), so every native region
-falls back to interpretation, and the host-JIT tests assume a Unix host. The
-Windows lanes therefore use `--no-default-features --features all-guests,all-personalities`, and the broader ISA/JIT
-core matrix below remains Linux/macOS only.
+Windows MSVC. Windows x86-64 also builds with `smir-jit`, and `ExecMem` maps
+native code there with `VirtualAlloc` and `VirtualProtect`. Many host JIT tests
+assume a Unix host, though. The Windows lanes therefore use
+`--no-default-features --features all-guests,all-personalities`, and the broader
+ISA/JIT core matrix below remains Linux/macOS only.
 
 The patched memory dependency also has a wasm backend, the one 32-bit host it
 admits. `cross.yml` builds wasm32-wasip2 and wasm32-unknown-unknown without
-default features as experimental, build-only lanes. With `smir-jit`, native
-regions fall back to interpretation there too. The Linux personality refuses
+default features as experimental, build-only lanes. Wasm has no executable
+mappings (`ExecMem` reports `Unsupported`), so with `smir-jit` native regions
+fall back to interpretation. The Linux personality refuses
 to spawn on wasm. wasm32-unknown-unknown has no clock, so `rax::host::time`
 substitutes a logical clock for `std::time`, whose `now` panics there;
 `std::thread::sleep` and other blocking waits still panic on that target, so
@@ -76,7 +77,7 @@ package and the physical publication test in `rax-checkpoint`. A separate
 command selects `sched::` and the overlapping worker pool test in
 `rax-user-core`. The process embedding
 runner tests address spaces and supplied filesystems in `rax-user-core`, guest adapters in
-`rax-user-cpu`, CPU integration and process ownership in `rax` and all three OS personalities directly. The debugger lane enables `rax-memory/debug` to cover scatter writes.
+`rax-user-cpu` and all three OS personalities directly. The debugger lane enables `rax-memory/debug` to cover scatter writes.
 
 - **Feature gating is per-platform and deliberate.** `kvm` is Linux/x86-only and
   needs `/dev/kvm`; `smir-jit` pulls a `libc`-backed W^X runtime with x86_64 and
@@ -114,11 +115,11 @@ runner tests address spaces and supplied filesystems in `rax-user-core`, guest a
 
 Both CI and Full suite call [macos-library.yml](macos-library.yml). On each
 macOS architecture, one job runs the most expensive VM checkpoint groups.
-A second job excludes those same groups with libtest `--skip` and runs the
-remaining library tests. Both jobs include ignored tests and run serially.
+A second job excludes those same groups with libtest `--skip`, runs the
+remaining library tests and then the `smir_components` binary. Both jobs include ignored tests and run serially.
 Each job fails if it runs no test, and the first also fails if one of its groups
 matches none.
-The split keeps each job within the six-hour runner limit. Integration
+The split keeps each job within the six-hour runner limit. The other integration
 binaries retain their full selection in the calling workflow.
 
 ## Linux process validation

@@ -90,7 +90,7 @@ fn native_io_completion_create_preserves_unsigned_concurrency_and_guest_default_
         let p = process.state_mut();
         assert_eq!(
             p.space
-                .u32(p.peb + crate::layout::offsets(arch).peb_number_of_processors)
+                .u32(p.peb + crate::abi::layout::offsets(arch).peb_number_of_processors)
                 .unwrap(),
             1
         );

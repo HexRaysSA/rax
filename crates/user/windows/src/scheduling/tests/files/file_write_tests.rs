@@ -119,7 +119,7 @@ fn nt_write_file_replays_native_pipe_status_publication_and_wow64_side_effects()
             }
             _ => panic!("unknown native case {which}"),
         }
-        let last_error = thread.teb + crate::layout::offsets(arch).teb_last_error;
+        let last_error = thread.teb + crate::abi::layout::offsets(arch).teb_last_error;
         p.space.w32(last_error, 0x1234_5678).unwrap();
         let status = invoke(
             p,

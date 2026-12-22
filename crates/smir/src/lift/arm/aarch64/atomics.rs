@@ -1,6 +1,6 @@
 //! Atomic read-modify-write and compare-and-swap.
 
-use crate::lift::aarch64::*;
+use crate::lift::arm::aarch64::*;
 
 use crate::ir::ops::{OpKind, SmirOp};
 use crate::ir::types::*;

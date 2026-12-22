@@ -16,6 +16,20 @@ Whole-machine checkpoint restore starts from the configuration embedded in the c
 
 The public architecture selector chooses a CPU family; the image type and architecture-specific configuration choose the machine path. Reproducible commands should provide `--arch` and `--backend` even when image detection works.
 
+## Board devices
+
+A board implements the [`Machine`](../../crates/vm/src/machine/mod.rs) trait. The VM calls these methods in this order before it creates the CPUs:
+
+| Method | Devices |
+|---|---|
+| `setup_owned_devices` | The remaining devices of the board, such as the RTC, I/O APIC and HPET of the PC |
+| `setup_pci_bridge` | The PCI host bridge of the PC. The VM then attaches the optional PCI models to it. |
+| `setup_board_devices` | The console, the timer and the interrupt controllers |
+
+Every board creates a 16550, a PIT, a PIC pair and the local APIC of CPU 0 through [`devices.rs`](../../crates/vm/src/machine/devices.rs), and registers the PIT, PIC and local APIC at their PC addresses. Base checkpoints store these four devices for every guest, so boards whose hardware has none of them keep them too. The AArch64, S3C64xx, S5L8900 and ARM926 boards use their own console, and their 16550 has no MMIO window.
+
+The VM attaches the CPUs to these devices, gives each PC CPU its own local APIC and delivers interrupts.
+
 ## x86-64 direct Linux machine
 
 The direct Linux path bypasses legacy firmware and constructs the machine state expected by the 64-bit kernel entry path. The documented layout includes:

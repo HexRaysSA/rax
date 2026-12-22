@@ -121,9 +121,12 @@ The unit-test prefixes `vm::sync::`, `vm::timing::` and `host::time::` become
 module prefix. The public Rust paths remain available from the root package.
 
 The VM clock oracles hash the sources in `crates/core/src/timing/`.
-Rebuild `rax-backend` with `guest-x86_64` before running
-`tools/backend/hvf/mmio_{alu,bt,rmw,shift}_compare.rs`. They call the MMIO
-planner in the linked library. Pass its rlib as `rustc --extern rax_backend=`.
+The programs `tools/backend/hvf/mmio_{alu,bt,rmw,shift}_compare.rs` call the MMIO
+planner in the linked library. Rebuild it before running them with
+`cargo +stable build --locked -p rax-backend -p rax-model-x86_64 --features rax-backend/guest-x86_64 --lib`.
+Pass both rlibs as `rustc --extern rax_backend= --extern rax_model_x86_64=`, and
+the search directories that `library_dependency_flags` in
+[`cargo_artifacts.py`](../../tools/build/cargo_artifacts.py) lists.
 
 ## Platform devices
 
@@ -173,6 +176,12 @@ Paths are relative to `crates/devices/src/`.
 neighboring `platform.rs`. Checkpoint records are unchanged, and
 `rax::devices` keeps its former module names.
 
+`soc/qsc6270/` contains the GPIO, panel and interrupt models from
+`crates/vm/src/machine/arm/gt_b2710/`. `soc/s5l8900/nor.rs` contains the NOR
+command state from `crates/backend/emulator/src/arm/boards/s5l8900/mod.rs`.
+The boards keep their address windows, and the S5L8900 board keeps the NOR
+array in guest RAM. Checkpoint records are unchanged.
+
 ## Tracing and profiling
 
 | Former path | Current path |
@@ -200,14 +209,24 @@ remain available. The following source paths were relative to `src/isa/ebpf/`.
 | `src/backend/emulator/riscv/` | `crates/backend/emulator/src/riscv/` with CPU and platform tests alongside their modules |
 | `FlatTranslation` in `src/vm/memory.rs` | `crates/memory/src/translation.rs` |
 | `src/backend/emulator/aarch64*.rs` and `aarch64*/` | `crates/backend/emulator/src/arm/aarch64/` with `checkpoint/`, `stepping/` and `user_tests/` subtrees. `rax::backend::emulator::aarch64` re-exports `Aarch64Vcpu`, `A64UserTrap` and all three `A64_EC_*` constants. |
-| `src/backend/emulator/aarch32*.rs` and `aarch32/` | `crates/backend/emulator/src/arm/aarch32/` |
-| `src/backend/emulator/cortex_m*.rs` and `cortex_m/` | `crates/backend/emulator/src/arm/cortex_m/` |
+| `src/backend/emulator/aarch32*.rs` and `aarch32/` | `crates/isa/arm/src/aarch32/adapter/`. `rax_backend_emulator::arm::aarch32` re-exports it. |
+| `src/backend/emulator/cortex_m*.rs` and `cortex_m/` | `crates/isa/arm/src/cortex_m/adapter/`. `rax_backend_emulator::arm::cortex_m` re-exports it. |
 | `src/backend/emulator/{mod,hexagon,checkpoint_machine}.rs` | `crates/backend/src/emulator/`, with CPU creation split into `arm.rs`, `riscv.rs` and `hexagon.rs` |
 | `src/backend/software_irq.rs` and the `Backend` trait | `crates/backend/src/{software_irq,lib}.rs` |
 | Shared RAM access from `memory.rs` and `atomics.rs` | `crates/isa/ebpf/src/memory/{mod,atomic}.rs` |
 | SBPF mapping, layout and SMIR memory implementations | `crates/isa/ebpf/src/memory/smir/` |
 
 The shared `Endian` type moved from `src/smir/ir/types.rs` to `crates/state/src/lib.rs`.
+
+The tests from `src/isa/ebpf/mod.rs` run in the package that owns the code
+instead of the filter `isa::ebpf::tests::`.
+
+| Test | Current filter |
+|---|---|
+| Instruction encoding in both byte orders | `-p rax-model-ebpf decode::tests::` |
+| Division edge cases and SBPF dialect differences | `-p rax-isa-ebpf cpu::tests::` |
+| SBPF regions and permissions | `-p rax-isa-ebpf --features smir memory::smir::tests::` |
+| `EbpfVcpu` exits, resumption, traps and state | `-p rax-backend-emulator --features guest-ebpf ebpf::tests::` |
 
 ## Arm execution
 
@@ -258,12 +277,19 @@ Floating-point access checks live in `execute/fp_admission/` and trap handling i
 `execute/fp_traps/`. The former `instructions/misc.rs` is now
 `execute/instructions/execution.rs`. The ARM926, Jazelle and XScale tests that
 use `Aarch32Vcpu` moved from `src/isa/arm/aarch32/` to
-`crates/backend/emulator/src/arm/aarch32/tests/`. The two Jazelle tests of the
+`crates/isa/arm/src/aarch32/adapter/tests/`. The two Jazelle tests of the
 user-mode CPU are in `crates/user/cpu/src/aarch32/tests.rs`.
+
+The AArch32 and Cortex-M `VCpu` adapters were in
+`crates/backend/emulator/src/arm/{aarch32,cortex_m}/` between those moves. The
+default `vcpu` feature of `rax-isa-arm` includes them. A test filter such as
+`-p rax-backend-emulator --lib arm::cortex_m` is now
+`-p rax-isa-arm --lib cortex_m::adapter`.
 
 The AArch32 VFP implementation moved from `src/isa/arm/aarch32/vfp.rs`
 and its sibling `vfp/` directory to `crates/isa/arm/src/aarch32/execute/vfp/`.
-The former crate file `vfp.rs` is now `vfp/state.rs`. Integer NEON helpers
+The register state in the former crate file `vfp.rs` is now
+`crates/isa/arm/model/src/common/vfp.rs`, because Cortex-M shares it. Integer NEON helpers
 live in `vfp/neon.rs`, with register and arithmetic tests in `vfp/tests.rs`.
 The original Rust module re-exports the complete VFP interface.
 Run `cargo test --locked -p rax-isa-arm` for the standalone CPU tests.
@@ -301,8 +327,27 @@ The bounded checkpoint decoders moved from
 | `decode.rs` and `decode/` | Model `decode/` with instruction types in `instruction.rs` and unit tests in `word/tests.rs` |
 | `float.rs`, `memory.rs` and children | Model `float/` and `memory/`, with scalar FP evaluation in `float/scalar.rs` |
 | `compressed.rs`, `crypto.rs`, `csr.rs`, `disasm.rs` | Same filenames in the model |
-| `cpu/vector.rs` and `cpu/vector_*.rs` | Model `vector/` by operation family. Hart integration stays in `cpu/vector.rs` and tests in `cpu/vector_tests/`. |
-| Other `cpu.rs` code | `cpu/{mod,dispatch,integer,floating_point,vector,tests}.rs` |
+| `cpu/vector.rs` and `cpu/vector_*.rs` | Model `vector/` by operation family, with hart integration in `execute/vector/mod.rs` and tests in `execute/vector/tests/` |
+| Other `cpu.rs` code | `cpu/mod.rs` and the modules below |
+
+Inside the CPU crate, sources are grouped by responsibility. The public paths
+`cpu`, `cpu::checkpoint` and `memory` keep their items.
+
+| Former path under `crates/isa/riscv/src/cpu/` | Current path under `crates/isa/riscv/src/` |
+|---|---|
+| `execution.rs` | `cpu/stepping.rs` |
+| `dispatch.rs` | `execute/mod.rs`, with Andes and T-Head instructions in `execute/vendor.rs` and privileged ones in `exception/privileged/` |
+| `{integer,floating_point,fp_moves}.rs` and `atomics/` | Same names in `execute/` |
+| `csr_ops.rs` | `execute/csr.rs` |
+| `vector.rs` and `vector_tests/` | `execute/vector/{mod.rs,tests/}` |
+| `sv39.rs`, `translated_access.rs` and `sv39_tests.rs` | `memory/{sv39,access,tests}.rs` |
+| Trap entry in `mod.rs` and `interrupts.rs` | `exception/{mod,interrupts}.rs` |
+| `privileged_admission_tests.rs` | `exception/privileged/tests.rs`, which also takes the privileged tests from `csr_ops.rs` and `tests.rs` |
+| `tests.rs` | `execute/tests.rs`, with the trap tests in `exception/mod.rs` and the warm reset in `cpu/mod.rs` |
+| `jit/` | `jit/` |
+
+Test filters follow the paths, so `cpu::jit::` is now `jit::` and most of
+`cpu::tests::` is `execute::tests::`.
 
 The SMIR adapter moved from `src/smir/interpret/mod.rs` to `crates/smir/interpreter/src/interpret/riscv_vector.rs`.
 
@@ -325,7 +370,7 @@ relative to `crates/isa/hexagon/model/src/`.
 | `clocks.rs`, `counters.rs`, `indexed.rs`, `memory_access.rs`, `status.rs`, `trace.rs` | Same filenames |
 
 Direct instruction handlers moved from `src/isa/hexagon/semantics/` to
-`crates/isa/hexagon/src/semantics/`. Scalar filenames are unchanged except
+`crates/isa/hexagon/src/execute/semantics/`. Scalar filenames are unchanged except
 for `extra.rs` and `extra2.rs`. Their handlers moved to `alu.rs`, `alu_pred.rs`,
 `compare.rs` and `vecalu.rs`, and CABAC decoding is in `cabac.rs`.
 The HVX dispatcher lives in `hvx/mod.rs` and former `hvx_<group>.rs` files
@@ -338,10 +383,24 @@ to the old Hexagon directory and the new CPU directory respectively.
 |---|---|
 | `cpu.rs` | `mod.rs` |
 | `cpu_vcpu.rs`, `cpu_vcpu_tests.rs` | `vcpu/mod.rs`, `vcpu/tests.rs` |
-| `cpu/jit.rs`, `cpu/transaction.rs` | `jit/mod.rs`, `transaction/mod.rs` |
+| `cpu/transaction.rs` | `transaction/mod.rs` |
 | `cpu/checkpoint.rs` | `transaction/checkpoint/mod.rs` |
 | `cpu/checkpoint_{bus,dma,hardware,tests}.rs` | `transaction/checkpoint/{bus,dma_envelope,monitor,tests}.rs` |
-| Other `cpu/` files | Unchanged relative to the CPU directory |
+| `cpu/{cluster,debugger,dma,hardware}.rs` | Same filenames |
+
+The other sources of the crate are grouped by responsibility. The semantics
+handlers were in `crates/isa/hexagon/src/semantics/` before that, and
+`rax_isa_hexagon::semantics` still names them. A test filter such as
+`semantics::hvx::` matches both layouts.
+
+| Former path under `crates/isa/hexagon/src/cpu/` | Current path under `crates/isa/hexagon/src/` |
+|---|---|
+| `execute.rs` | `execute/mod.rs` |
+| `{copy,destinations,predicates}.rs` | Same names in `execute/` |
+| `{mapping,alignment,atomic,indexed}.rs` | Same names in `memory/` |
+| Guest memory access and addressing modes in `mod.rs` | `memory/{mod,addressing}.rs` |
+| `events.rs` | `exception/mod.rs` |
+| `jit/` | `jit/` |
 
 Run `cargo test -p rax-isa-hexagon` for interpreter and checkpoint tests.
 Add `--features debug,smir-jit` to exercise the optional configuration.
@@ -426,6 +485,7 @@ module name.
 |---|---|
 | `runtime.rs`, `snapshot.rs` | `runtime/mod.rs`, `snapshot/mod.rs` |
 | Machine construction in `runtime.rs` | `runtime/construction.rs` |
+| Console, PIT, PIC, local APIC and PCI bridge creation in `runtime.rs` | `machine/devices.rs` and the [`Machine` implementations](../architecture/machines.md#board-devices) |
 | `runtime/clock.rs` | `runtime/timing.rs` |
 | CPU starts, stops and platform power-off | `runtime/power.rs` |
 | `runtime/{riscv_startup,pc_firmware}.rs` | `runtime/startup/{riscv,pc_firmware}.rs` |
@@ -440,6 +500,9 @@ module name.
 | `snapshot/execution*.rs` | `snapshot/execution/` with deadline, EOI and IPI records |
 | CPU coherence, Intel file owner and physical cache tests | `snapshot/{cpus,intel_bundle_tests,physical_memory}/` |
 
+`rax_vm::{codec, error, sync, timing}` remain available as re-exports of
+`rax-core`. Sources of `rax-vm` import the crates that define an item.
+
 ## Guest machines
 
 The following paths are relative to `crates/vm/src/machine/`. The family modules
@@ -449,7 +512,7 @@ re-export their previous default boards. Existing board imports remain valid.
 |---|---|
 | `arm_virt.rs`, `atags.rs` | `arm/virt.rs`, `common/atags.rs` |
 | `arm926_boot.rs`, `arm926_platform.rs` | `arm/arm926/{boot,platform}.rs`. The ARM926 vCPU from `versatilepb/` and the platform traits moved again, to `crates/backend/emulator/src/arm/boards/arm926/`. Image loading, `Handoff` and reset state stay with the machine. |
-| `gt_b2710.rs` and panel and GPIO modules | `arm/gt_b2710/` |
+| `gt_b2710.rs` and panel and GPIO modules | `arm/gt_b2710/`. The panel, GPIO and interrupt models moved again, to `crates/devices/src/soc/qsc6270/`. |
 | `integratorcp/`, `versatilepb/`, `s3c64xx/`, `s5l8900/` | Same board names under `arm/`. S3C64xx and S5L8900 execution moved again, to `crates/backend/emulator/src/arm/boards/`, and each board's `runtime` path re-exports it. |
 | `hexagon_baremetal.rs`, `hexagon_comet.rs` | `hexagon/{baremetal,comet}.rs` |
 | `gsc/`, `riscv_virt.rs` and `riscv_virt/` | `riscv/gsc/` and `riscv/virt/`. GSC execution moved again, to `crates/backend/emulator/src/riscv/boards/gsc/`, and `rax::machine::gsc::runtime` re-exports it. |
@@ -484,17 +547,28 @@ Intel VMX code moved from `src/backend/hvf/` to
 
 | Former file under `src/backend/hvf/` | Current location under `crates/backend/src/hvf/` |
 |---|---|
-| Intel execution in `mod.rs` | `x86_64/native/{mod,exits}.rs` |
+| Intel execution in `mod.rs` | `x86_64/native/mod.rs` and the groups below |
 | `bindings.rs` | `x86_64/native/bindings.rs`, with status codes shared by both hosts in `common/status.rs` |
 | `rosetta.rs`, `native_deadline.rs` | `common/{rosetta,deadline}.rs` |
 | `intel_context_format.rs` and context tests | `x86_64/context/mod.rs` and `x86_64/context/tests/` |
-| `intel_fp.rs`, `intel_cpuid_profile.rs`, `intel_mask_policy.rs` | `x86_64/native/fp/{mod,fingerprint,mask_policy}.rs` |
+| `intel_fp.rs`, `intel_cpuid_profile.rs`, `intel_mask_policy.rs` | `x86_64/native/registers/fp/{mod,fingerprint,mask_policy}.rs` |
 | `intel_xsave.rs` and its tests | `crates/backend/src/checkpoint/xsave/` |
-| `intel_io.rs`, `guest_translation.rs`, `port_io.rs` | `x86_64/io/{mod,guest_translation,port_io}.rs` |
+| `intel_io.rs`, `port_io.rs` | `x86_64/io/{mod,port_io}.rs` |
+| `guest_translation.rs` | `rax_model_x86_64::inspection` in `crates/isa/x86_64/model/src/inspection.rs`. The old module was private to the crate and has no public alias. |
 | `mmio.rs` and `mmio/` | `x86_64/io/mmio/`, including `rmw/{mod,shift,double_shift}.rs` |
 | Register identifiers and the public state projection | `x86_64/{registers,projection}.rs` |
-| Other `intel_*.rs` files | `x86_64/native/`, without `intel_` |
-| Other VMX helpers | `x86_64/native/`, same filename |
+| Other `intel_*.rs` files and VMX helpers | One of the `x86_64/native/` groups below, without `intel_` |
+
+`native/mod.rs` declares `HvfBackend`, `HvfVm` and `HvfVcpu`. `bindings.rs`,
+`clock.rs`, `topology.rs` and `vm.rs` stay beside it. The groups are:
+
+| Group in `x86_64/native/` | Files |
+|---|---|
+| `execution/` | Entry, exit dispatch, retirement, stepping, breakpoints, the CPU worker and its owner. `device_io.rs` completes port I/O and MMIO and `advance.rs` moves the guest IP. |
+| `registers/` | State conversion, VMX controls, intercepts, MSRs, XSETBV, APIC identity and `fp/` |
+| `memory/` | `layout.rs` (was `memory_layout.rs`), `registration.rs` (`native_memory.rs`), `debug.rs` (`debug_memory.rs`) and MMIO planning in `mmio.rs` |
+| `interrupts/` | Delivery, event injection, interrupt shadow and window, CR8 and task priority |
+| `checkpoint/` | `cpu.rs` (was `checkpoint.rs`) and `vm.rs` (`vm_checkpoint.rs`) |
 
 Run the portable checkpoint, power and deadline tests with
 `cargo test -p rax-backend --features guest-x86_64,guest-arm --lib hvf::`. The
@@ -505,7 +579,12 @@ native policy files against a substitute SDK.
 
 `src/backend/hvf/arm64.rs` moved to
 `crates/backend/src/hvf/aarch64/native/mod.rs`. Sibling `arm64_*.rs` files
-moved beside it without the prefix. The portable checkpoint format, legacy
+moved below it without the prefix: `run`, `worker`, `slice` and `psci` into
+`execution/`, `state` and `stack` into `registers/`, `mmio` into `memory/`, and
+`checkpoint`, `checkpoint_api`, `restore` and `vm_checkpoint` into
+`checkpoint/{capture,api,restore,vm}.rs`. RAM registration, data aborts and
+register access from the old `arm64.rs` are in `memory/{registration,data_abort}.rs`
+and `registers/access.rs`. The portable checkpoint format, legacy
 decoder and pending output live in `aarch64/context/`. PSCI power state and its
 tests live in `aarch64/power/`. Both remain available on hosts without HVF. The Rust path `rax::backend::hvf::arm64` remains an alias.
 
@@ -520,7 +599,10 @@ Paths below are relative to `crates/isa/x86_64/src/`. The public CPU type remain
 | `cpu_fetch.rs`, `cpu_step.rs`, `cpu_run.rs` | `cpu/fetch.rs`, `cpu/stepping.rs`, `cpu/run_loop.rs` |
 | `cpu_context.rs` and `cpu_context/` | `cpu/checkpoint/` |
 | `cpu_vcpu.rs`, `cpu_startup.rs`, `cpu_vcpu_tests.rs` | `cpu/vcpu_impl/{mod,startup,tests}.rs` |
-| `cpu_jit_*.rs`, `cpu_invlpg.rs`, `cpu_descriptor_table.rs` | `cpu/jit/` with execution in `execution.rs`, state in `state/` and verification in `verify/` |
+| `cpu_jit_*.rs` | `cpu/jit/` with sampling and admission in `admission.rs`, region exits in `frontier.rs`, compilation in `compile.rs`, native entry in `execution.rs`, interpreter fallback in `fallback.rs`, bail logs, crash reports and dumps in `diagnostics.rs`, region state in `state/` and verification in `verify/` |
+| `cpu_jit_*.rs` callbacks | `cpu/jit/memory/` for loads, stores, atomics, vectors, strings and other memory operands, `cpu/jit/control_transfer/` for calls and far transfers, and `cpu/jit/system/` for system instructions |
+| `cpu_invlpg.rs`, `cpu_descriptor_table.rs` | Native callbacks in `cpu/jit/system/`, direct operand access in `execute/system/{invpcid,descriptor_table}.rs` |
+| Code cache invalidation in `cpu.rs` and `cpu_invlpg.rs` | `cpu/invalidation.rs`, which also builds without `smir-jit` |
 | `cpu_jit_*_tests.rs` | `cpu/jit/tests/` except paging, verification and segment-load faults, which stay with their owning modules |
 | Other `cpu_*.rs` | `cpu/` without the repeated prefix |
 
@@ -532,8 +614,8 @@ for both tiers. Use the filter `cpu::jit::` for native execution alone.
 | Previous location | Current location |
 |---|---|
 | `src/smir/ir/mod.rs` | `crates/smir/src/ir/{function,block,tests}.rs`. The execution context is in `crates/smir/interpreter/src/context/`. Compatibility exports stay in the root. |
-| `src/smir/ir/{arm_instruction,x86_retirement}.rs` | `crates/smir/src/ir/`. Tests that use native lowerers remain in `src/smir/ir/x86_retirement_tests.rs`. |
-| `src/smir/ir/x86_native_replay{.rs,/}` | `crates/smir/src/ir/x86_native_replay/`, with `classifiers/` divided into `evex/`, `vex/`, `legacy/` and `multi_encoding/`. Tests that exercise lifters remain under `src/smir/ir/x86_native_replay_tests/`, grouped in `evex/`, `vex/`, `legacy/` and `multi_encoding/`. |
+| `src/smir/ir/{arm_instruction,x86_retirement}.rs` | `crates/smir/src/ir/`. Tests that use native lowerers are in `tests/suites/smir/components/ir/x86_retirement.rs`. |
+| `src/smir/ir/x86_native_replay{.rs,/}` | `crates/smir/src/ir/x86_native_replay/`, with `classifiers/` and `tests/` divided into `evex/`, `vex/`, `legacy/` and `multi_encoding/` |
 | `src/smir/ir/{call,flags,trap,types}.rs` | `crates/smir/src/ir/` |
 | `src/smir/ir/ops.rs` | `crates/smir/src/ir/ops/mod.rs` for `SmirOp`, `kind.rs` for `OpKind` and `tests.rs` for operation tests |
 | `src/smir/ir/ops/` | `crates/smir/src/ir/ops/` |
@@ -552,7 +634,7 @@ matches. The tests, source analysis and operation helpers live in sibling files.
 |---|---|
 | `src/smir/ir/{memory,endian_atomic,packet_memory,shared_ram}.rs` | `crates/smir/src/ir/memory/` |
 | Register files and execution exits in `src/smir/ir/context.rs` | `crates/smir/src/ir/context/` |
-| `src/smir/interpret/` | `crates/smir/interpreter/src/interpret/` except CPU and native comparisons in `src/smir/interpret/tests/` |
+| `src/smir/interpret/` | `crates/smir/interpreter/src/interpret/`, with CPU and native comparisons in `tests/suites/smir/components/interpret/` |
 | Interpreter `x87.rs`, `simd.rs`, `hexagon_packets.rs` | `x87/`, `simd/`, `hexagon_packets/` |
 | Interpreter `ops/fp.rs`, `ops/simd.rs` | `ops/fp/`, `ops/simd/` |
 | Execution context and architecture dispatch in `src/smir/ir/context.rs` | `crates/smir/interpreter/src/context/mod.rs` and `hexagon.rs` |
@@ -562,7 +644,7 @@ matches. The tests, source analysis and operation helpers live in sibling files.
 The old `misc.rs` and numbered test files under `interpret/tests/` are now
 grouped by operation within the existing scalar, SIMD, EVEX and x87 suites.
 Run `cargo test -p rax-smir-interpreter` for the portable tests and
-`cargo test -p rax --lib smir::interpret::` for CPU and native comparisons.
+`cargo test --test smir_components interpret::` for CPU and native comparisons.
 The public imports under `rax::smir::interpret` are unchanged.
 
 The interpreter does not link any CPU crate. One public field changed its type
@@ -577,7 +659,30 @@ Optimization passes and unit tests moved from `src/smir/optimize/` to
 `crates/smir/src/optimize/`. The shared map and set types now live in
 `crates/smir/src/hash.rs`. Both `rax::smir::optimize` and `rax::smir::opt`
 retain their public paths. Run `cargo test -p rax-smir optimize::` for pass
-tests and `cargo test -p rax --lib smir::optimize::` for execution parity.
+tests and `cargo test --test smir_components optimize::` for execution parity.
+
+## SMIR component tests
+
+Tests that compare lifted, optimized or native code with a direct CPU build one
+root target, `smir_components`, from
+[`tests/suites/smir/components/`](../../tests/suites/smir/components/main.rs).
+Tests that need only one engine crate live beside it.
+
+| Former module in the root library | Current target and filter |
+|---|---|
+| `smir::ir::x86_native_replay_tests::` | `rax-smir`, `ir::x86_native_replay::tests::` |
+| `smir::ir::aarch64_state_tests::`, `smir::ir::x86_retirement_tests::` | `smir_components`, `ir::aarch64_state::` and `ir::x86_retirement::` |
+| `smir::interpret::tests::` | `smir_components`, `interpret::` |
+| `smir::lift::x86_64::tests::` | `smir_components`, `lift::x86_64::` |
+| `smir::lift::{armv5,riscv,hexagon}_tests::` | `smir_components`, `lift::armv5::`, `lift::riscv::` and `lift::hexagon::` |
+| `smir::optimize::tests::conditional_liveness::`, `smir::optimize::tests::vector_alignment::` | `smir_components`, `optimize::` |
+| Other `smir::optimize::tests::` | `rax-smir`, `optimize::tests::x86_64::` |
+| `smir::lower::aarch64::tests::`, `smir::lower::validation::tests::` | `smir_components`, `lower::aarch64::` and `lower::validation::tests::` |
+| `smir::lower::cross::aarch64_guest_to_x86_64_host::tests::` | `smir_components`, `lower::cross::aarch64_to_x86_64::` |
+| `smir::lower::cross::aarch32_guest_to_x86_64_host::tests::` | `rax-smir`, `lower::cross::arm::aarch32::x86_64::tests::native_execution::` |
+
+The target needs the `vm` feature. Each module selects the guests it uses, and
+native execution needs `smir-jit`.
 
 ## Compare inventories
 
@@ -664,19 +769,20 @@ binaries for help, version and invalid-option output, including exit codes.
 
 The public `rax::smir::lift` imports remain available. Run
 `cargo test -p rax-smir lift::` for standalone tests. Armv5 and RISC-V
-comparisons with direct execution stay in `src/smir/lift/{armv5,riscv}_tests.rs`
-and run with `cargo test -p rax --lib smir::lift::`.
+comparisons with direct execution are in
+`tests/suites/smir/components/lift/{armv5,riscv}.rs` and run with
+`cargo test --test smir_components lift::`.
 
 Hexagon packet construction for scalar coverage lives in
 `crates/smir/src/lift/hexagon/audit.rs`. The native audits moved from
 `src/smir/lift/hexagon/audit/native.rs` and its submodules to
-`src/smir/lift/hexagon_tests/native.rs` and its submodules. Run
-`cargo test -p rax --lib smir::lift::hexagon_tests -- --test-threads=1`
+`tests/suites/smir/components/lift/hexagon/native/`. Run
+`cargo test --test smir_components lift::hexagon:: -- --test-threads=1`
 on an AArch64 or x86-64 host with `smir-jit` enabled.
 
 The x86-64 decoder and snapshot tests live in
-`crates/smir/src/lift/x86_64/decode_tests.rs`. Execution comparisons remain in
-`src/smir/lift/x86_64/tests/`. They are grouped in `apx/`, `decode/`,
+`crates/smir/src/lift/x86_64/decode_tests.rs`. Execution comparisons are in
+`tests/suites/smir/components/lift/x86_64/`, grouped in `apx/`, `decode/`,
 `evex/`, `legacy/`, `scalar/`, `system/`, `vex/`, `x87/` and `xop/`. The EVEX
 mask tests are grouped by instruction family in place of `part1.rs` and
 `part2.rs`. Both
@@ -751,6 +857,18 @@ helpers used by both encodings are in `vector/vsib.rs`, and `misc.rs` is
 
 The root runtime re-exports these types and preserves the `code_cache` module.
 
+The register layout tests run with `cargo test -p rax-smir abi::`, which does
+not need `jit` or an x86-64 or AArch64 host.
+
+| Former test in `jit_gate_tests/` | Current module |
+|---|---|
+| `aarch64_guest_state_layout_matches_native_exit_offsets` | `abi::aarch64::tests::` |
+| `x86_vector_guest_state_layout_matches_trampoline_offsets` | `abi::x86_64::tests::` |
+| Offsets in `sse4a_state_detection_layout_and_o2_retention_are_exact` | `abi::x86_64::tests::x86_appended_state_layout_is_exact_and_zero_initialized` |
+
+The x86-64 tests compare every field with a fixed byte offset. Admission tests
+that check the slot of a single helper stay with the instruction that calls it.
+
 ### Executable memory
 
 | Former path under `src/smir/lower/runtime/` | Current path under `crates/smir/src/runtime/executable_memory/` |
@@ -769,10 +887,10 @@ the release once, after the outer destructor. Test the allocator separately with
 ### AArch64 host lowering
 
 The host emitter moved to `crates/smir/src/lower/aarch64/`. The original
-Rust imports, thread policy and CPU-backed tests remain under
-`src/smir/lower/aarch64/`. Memory helper address encoding tests now run
-in `rax-smir`. Root arithmetic and logic tests are grouped by operation
-under `tests/arithmetic/` and `tests/logic/`.
+Rust imports stay available. Memory helper address encoding tests now run
+in `rax-smir`. CPU comparisons are in
+`tests/suites/smir/components/lower/aarch64/`, with arithmetic and logic tests
+grouped by operation under `arithmetic/` and `logic/`.
 
 | Former file under `src/smir/lower/aarch64/` | Current location under `crates/smir/src/lower/aarch64/` |
 |---|---|
@@ -791,9 +909,17 @@ subtree contains flag liveness and scalar admission rules previously in
 `trampolines/{jit,misc,xchg}.rs`. Stack sequences live in
 `crates/smir/x86_64/src/admission/scalar/stack.rs` alongside x86-64 host checks.
 
-The Arm admission tests stay in `crates/smir/x86_64/src/admission/tests/`.
-They call checks from `rax-smir`, but use the same operand and gate helpers
-as the x86-64 tests in that crate.
+The admission tests for AArch64 hosts stay in
+`crates/smir/x86_64/src/admission/tests/`. They call checks from `rax-smir`,
+but use the same operand and gate helpers as the x86-64 tests in that crate.
+The former `aarch64.rs` is split by guest and host, so its
+`admission::tests::aarch64::` filter has three replacements.
+
+| Tests | Current filter |
+|---|---|
+| AArch32 guests on AArch64 | `admission::tests::arm::aarch32_to_aarch64::` |
+| AArch64 guests on AArch64 | `admission::tests::arm::aarch64::` |
+| x86-64 guests on AArch64 | `admission::tests::x86_64_to_aarch64::` |
 
 The AArch64 entry trampolines moved from `src/smir/lower/runtime/mod.rs`
 to `crates/smir/src/runtime/aarch64.rs`. The interpreter crate owns the
@@ -863,11 +989,11 @@ when lowering an AArch64 instruction slice.
 | `user/windows/system_time.rs`, `user/windows/performance_clock/` | `crates/user/windows/src/time/{system.rs,performance/}` |
 | `WindowsConfig::embedded` in `user/windows/process/mod.rs` | `crates/user/windows/src/embedding/` |
 | `Isa` in `user/cpu/mod.rs` | `crates/user/core/src/isa.rs` |
-| `user/cpu/` adapters | `crates/user/cpu/src/` with `arm/` renamed to `aarch32/`. Cross-adapter tests and public aliases stay under `src/user/cpu/`. |
+| `user/cpu/` adapters | `crates/user/cpu/src/` with `arm/` renamed to `aarch32/` and cross-adapter tests in `tests/`. Public aliases stay in the root package. The rebinding tests that need a Linux process are in `crates/user/linux/src/tests/processes/cpu_rebinding.rs`. |
 | `user/debug/gdb.rs` | Server in `crates/user/cpu/src/debug/server.rs` and target XML in `target_description.rs`, beside the register packets and the target trait. Process control is in each personality's `debug.rs`. |
 | Page sources in `user/mm/backing.rs` | `crates/user/core/src/mm/source.rs` |
 | `user/mm/{mapped_file,windows_file,windows_identity}.rs` | Same filenames in `crates/user/core/src/mm/`. |
-| `user/mm/` address spaces, frame arenas, page tables and shared mappings | `crates/user/core/src/mm/`. CPU integration tests remain in `src/user/mm/`. |
+| `user/mm/` address spaces, frame arenas, page tables and shared mappings | `crates/user/core/src/mm/`. Tests that run a CPU on them are in `crates/user/cpu/src/tests/address_space.rs`. |
 | `user/test_fork.rs`, `user/supplied_fs/test_backing.rs` | `crates/user/core/src/test_support/{fork,backing}.rs` |
 | `user/supplied_fs.rs`, `user/supplied_fs/` | `crates/user/core/src/supplied_fs/` with filesystem errors in `error.rs` and quota tests in `workspace/tests.rs`. The root module preserves existing imports. |
 | `user/image/{elf,macho,pe}/` | `crates/user/core/src/image/{elf,macho,pe}/` |
@@ -877,8 +1003,11 @@ when lowering an AArch64 instruction slice.
 | Worker count and guard in `user/linux/syscall/child/fork_server.rs` | `crates/user/core/src/fork.rs` |
 | `ThreadingMode` in `config/kinds.rs` | `crates/core/src/guest.rs` |
 
-The readiness tests remain in `src/user/readiness.rs` to share the root
-process isolation harness. Run `cargo test -p rax --lib user::readiness::`.
+The readiness tests are in `crates/user/core/src/readiness/tests.rs`. Run
+`cargo test -p rax-user-core readiness::`. The former root filters
+`user::cpu::tests::` and `user::mm::cpu_tests::` are now `tests::` and
+`tests::address_space::` in `rax-user-cpu`. The former `process_space::` tests
+are `tests::processes::cpu_rebinding::` in `rax-user-linux`.
 
 PE tests now live under `image/pe/tests/`. The `audit_tests.rs`,
 `hybrid_tests.rs` and `mapped_tests.rs` files became `audit.rs`, `hybrid.rs`
@@ -952,6 +1081,7 @@ standard deviation. Final registers, checksums and program output were equal.
 | Memory loop, x86-64 `run`, interpreter | 18.5 ± 0.5 MIPS | 18.1 ± 0.7 MIPS |
 | Register loop, x86-64 `run`, native | 1,939 ± 153 MIPS | 1,946 ± 102 MIPS |
 | Memory loop, x86-64 `run`, native | 865 ± 91 MIPS | 869 ± 105 MIPS |
+| JIT compilation, 641 x86-64 instructions | 2.77 ± 0.21 ms | 2.56 ± 0.19 ms |
 | Microkernel boot, x86-64 | 119 ± 12 ms | 112 ± 13 ms |
 | Microkernel boot, Armv6 | 8.1 ± 0.4 s | 7.8 ± 0.5 s |
 | Microkernel boot, AArch64 | 3,932 ± 102 ms | 121 ± 6 ms |
@@ -969,9 +1099,12 @@ instructions counted by `perf stat` over five runs differ by at most 1.2%.
 | `hello`, AArch64 | 40.7 million | 40.2 million |
 | `hello`, RV64 | 21.9 million | 21.8 million |
 
-The bundled examples call `step`, which never enters native code. The `run`
-rows use a small driver without link-time optimization, so they would also show
-inlining lost at crate boundaries.
+The bundled examples call `step`, which never enters native code. The `run` and
+compilation rows use small drivers without link-time optimization, so they would
+also show inlining lost at crate boundaries. Compilation lifts, optimizes at O2
+and lowers one guest function without running it. Both builds produce 1,080
+operations and 5,930 bytes. Lifting takes 11% of the time, optimization 50% and
+lowering 39%.
 
 ## Structural checks
 
@@ -1018,11 +1151,17 @@ overrides, including those in `cfg_attr`. Test suites and tools use them to
 share fixtures. A handwritten source that a change takes past 1,500 lines prints
 a warning, which does not fail the check.
 
-Two files record what the check accepts:
+Three files record what the check accepts:
 
 - [`dependencies.toml`](../../tools/ci/structure/dependencies.toml) lists the
   engine crates each package may use as required, optional and test-only
   dependencies. Both new and removed edges need an update.
+- [`aliases.toml`](../../tools/ci/structure/aliases.toml) lists the re-exports
+  kept for users of the crates. A source below `crates/` that names one of them
+  fails, and the error gives the path to import instead. The check follows
+  renamed and glob imports, but no macros and no ordinary re-export of the crate
+  or parent module. When a move leaves its old path as a re-export, add the path
+  here. Remove it with the re-export.
 - [`debt.toml`](../../tools/ci/structure/debt.toml) records the exact size or
   count, owner and reason for each remaining violation. It also names the
   generator of every generated source in that scope. Only those sources are
@@ -1034,9 +1173,11 @@ Two files record what the check accepts:
 The same command also checks that:
 
 - the repository root contains only its listed files and directories;
-- no `<module>.rs` sits beside a `<module>/` directory of Rust sources;
+- no `<module>.rs` in `src`, `crates`, `capi/src` or `tests` sits beside a
+  `<module>/` directory of Rust sources. The root source of an integration test
+  may, because the manifest names it by path;
 - fewer than three files beside a directory repeat its name as a prefix, such
-  as `jit_cache.rs` beside `jit/`;
+  as `jit_cache.rs` beside `jit/`. This rule and the next one leave out `tests`;
 - fewer than 18 files in a directory share a prefix that has no directory yet.
   The largest group is the 17 `apx_*.rs` files of the EVEX decoder;
 - a Cargo target reaches every Rust source, apart from the dormant Arm suites
@@ -1065,10 +1206,13 @@ The same command also checks that:
   also names `crates/**`;
 - engine manifests stay private and package their sources and notices.
 
-Links are not checked in imported references, dated reports or the evidence
-directories below `docs/development/`. The Windows CRT validation records may
-name the root, `src/` and `tests/` paths of their baseline commit. The module
-scan does not expand macros or evaluate `cfg`.
+Links are not checked below `vendor/`, `docs/specifications/`, `docs/research/`
+and `docs/hardware/`, or in dated reports. `REFERENCE_PAGES` in
+[`repository.py`](../../tools/ci/structure/repository.py) lists the few pages
+elsewhere that name paths of another source tree. A page must leave that list
+once its own paths resolve. The Windows CRT validation records may name the
+root, `src/` and `tests/` paths of their baseline commit. The module and alias
+scans do not expand macros or evaluate `cfg`.
 
 After each command that takes test names from a variable, a workflow step must
 fail when no test ran, for example with

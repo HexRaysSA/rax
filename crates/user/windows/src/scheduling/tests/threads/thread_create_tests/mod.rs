@@ -1,6 +1,6 @@
 //! Raw-service thread creation, independent of the built-in CreateThread shim.
 use super::{Outcome, Proc, Thread, WinArch, fixture, handle_stop, stop};
-use crate::layout::offsets;
+use crate::abi::layout::offsets;
 use crate::memory::{Mem, mem, prot};
 use crate::objects::Object;
 

@@ -16,9 +16,9 @@ use std::collections::BTreeMap;
 use std::sync::Arc;
 
 use super::{Proc, Thread};
+use crate::abi::layout::offsets;
 use crate::arch::{WinArch, WinCpu};
 use crate::hle::Frame;
-use crate::layout::offsets;
 use crate::memory::{AllocKind, Mem, prot};
 use crate::nt::status::*;
 use crate::tls::{FlsError, FlsKey};

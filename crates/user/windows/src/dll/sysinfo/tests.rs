@@ -223,7 +223,7 @@ fn system_info_uses_guest_abi_and_virtual_address_bounds() {
 
 #[test]
 fn legacy_processor_topology_reports_the_virtual_cpu_in_guest_layout() {
-    use crate::layout::offsets;
+    use crate::abi::layout::offsets;
     for arch in WinArch::ALL {
         let mut process = spawn(arch);
         let p = process.state_mut();
@@ -270,7 +270,7 @@ fn legacy_processor_topology_reports_the_virtual_cpu_in_guest_layout() {
 
 #[test]
 fn shared_processor_features_match_hle_api_for_each_guest_cpu() {
-    use crate::layout::{KUSER_SHARED_DATA, kuser};
+    use crate::abi::layout::{KUSER_SHARED_DATA, kuser};
     for arch in WinArch::ALL {
         let mut process = spawn(arch);
         let p = process.state_mut();

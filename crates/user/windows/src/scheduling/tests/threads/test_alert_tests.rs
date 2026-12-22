@@ -145,7 +145,7 @@ fn native_test_alert_consumes_alert_before_pending_callbacks_all_abis() {
 
 #[test]
 fn native_test_alert_delivery_restores_context_and_preserves_callback_teb_writes_all_abis() {
-    use crate::layout;
+    use crate::abi::layout;
     for arch in WinArch::ALL {
         let (mut process, mut t) = fixture(arch, "NtTestAlert", SERVICE);
         let p = process.state_mut();
@@ -267,7 +267,7 @@ fn finish_delivery(
     phase: u64,
     seen: &mut Vec<(u64, u64, u32)>,
 ) {
-    let error = t.teb + crate::layout::offsets(p.arch).teb_last_error;
+    let error = t.teb + crate::abi::layout::offsets(p.arch).teb_last_error;
     deliver_pending(p, t);
     loop {
         let argument = callback_argument(p, t);
@@ -311,7 +311,7 @@ fn native_test_alert_replays_152_native_checks_and_80_single_argument_callbacks_
             let (mut process, mut t) = fixture(arch, "NtTestAlert", SERVICE);
             let p = process.state_mut();
             let sp = t.cpu.sp();
-            let error = t.teb + crate::layout::offsets(arch).teb_last_error;
+            let error = t.teb + crate::abi::layout::offsets(arch).teb_last_error;
             t.user_alerted = matches!(case, 1 | 2 | 11);
             if matches!(case, 3 | 4 | 5 | 6 | 11) {
                 t.apcs.push_back((0x50000, 0x1111).into());

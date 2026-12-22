@@ -73,7 +73,7 @@ def run_probe(a, temporary):
     root, out = a.repo.resolve(), a.work_dir.resolve()
     out.mkdir(parents=True, exist_ok=True)
     names = [
-        'crates/backend/src/hvf/aarch64/native/mmio.rs',
+        'crates/backend/src/hvf/aarch64/native/memory/mmio.rs',
         'tests/suites/backend/hvf_arm64_mmio.rs',
         'tools/backend/hvf/arm64_mmio_guest.rs',
         'tools/backend/hvf/arm64_mmio_oracle.py',

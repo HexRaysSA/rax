@@ -46,7 +46,7 @@ fn native_delay_validates_before_consuming_alert_and_yields_only_to_eligible_pee
         let (mut process, mut t, data) = setup(arch);
         let p = process.state_mut();
         t.attached = true;
-        let last_error = t.teb + crate::layout::offsets(arch).teb_last_error;
+        let last_error = t.teb + crate::abi::layout::offsets(arch).teb_last_error;
         p.space.w32(last_error, 0x5aa5).unwrap();
         p.space.w64(data + 4, 0).unwrap();
         t.user_alerted = true;

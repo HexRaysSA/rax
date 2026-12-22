@@ -64,7 +64,7 @@ fn native_mui_commitment_returns_the_captured_wow64_status_without_stack_cleanup
     let (mut process, mut thread) = fixture(WinArch::X86, "NtIsUILanguageComitted", service);
     let p = process.state_mut();
     let sp = thread.cpu.sp();
-    let last_error = thread.teb + crate::layout::offsets(WinArch::X86).teb_last_error;
+    let last_error = thread.teb + crate::abi::layout::offsets(WinArch::X86).teb_last_error;
     p.space.w32(last_error, 0x1234).unwrap();
     arguments(p, &mut thread, &[]);
     thread.cpu.set_gpr(0, u64::from(service));
@@ -124,7 +124,7 @@ fn replay_wow64_installed_ui_language(
     let (mut process, mut thread) = fixture(WinArch::X86, "NtQueryInstallUILanguage", service);
     let p = process.state_mut();
     let sp = thread.cpu.sp();
-    let error = thread.teb + crate::layout::offsets(WinArch::X86).teb_last_error;
+    let error = thread.teb + crate::abi::layout::offsets(WinArch::X86).teb_last_error;
     let base =
         p.vm.allocate(
             None,
@@ -317,7 +317,7 @@ fn native_mui_query_replays_measured_builds_pointer_length_and_alias_rows() {
                 .with_mui(payload.clone())
                 .unwrap(),
         );
-        let error = thread.teb + crate::layout::offsets(arch).teb_last_error;
+        let error = thread.teb + crate::abi::layout::offsets(arch).teb_last_error;
         let mut count = 0;
         let call_sp = thread.cpu.sp();
         for line in raw.lines().filter(|line| line.starts_with("row ")) {

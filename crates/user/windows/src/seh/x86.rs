@@ -20,13 +20,13 @@
 //! with `ReturnValue` in EAX. Exit and collided unwinds reject explicitly.
 
 use super::{Records, disposition, handler_continue, unhandled};
+use crate::abi::layout::offsets;
 use crate::arch::WinArch;
 use crate::context::{
     EXCEPTION_NESTED_CALL, EXCEPTION_NONCONTINUABLE, EXCEPTION_STACK_INVALID, EXCEPTION_UNWINDING,
     ExceptionRecord, RegContext,
 };
 use crate::hle::{ApiErr, ApiResult, Ctx, Flow};
-use crate::layout::offsets;
 use crate::memory::{Mem, MemFault};
 use crate::nt::status::*;
 use crate::process::stack::{self, StackFault};

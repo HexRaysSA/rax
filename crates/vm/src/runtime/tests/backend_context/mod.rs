@@ -422,12 +422,12 @@ fn profile_cpu(context: &BackendContext) -> (u32, rax_isa_arm::aarch32::cpu::Arm
             | b"RAXS3C10"
     ));
     let mut reader = std::io::Cursor::new(&context.data[8..]);
-    let id: u32 = crate::codec::deserialize_from(&mut reader).unwrap();
+    let id: u32 = rax_core::codec::deserialize_from(&mut reader).unwrap();
     let cpu: rax_isa_arm::aarch32::cpu::Armv7Cpu =
-        crate::codec::deserialize_from(&mut reader).unwrap();
+        rax_core::codec::deserialize_from(&mut reader).unwrap();
     let length = reader.position() as usize;
     assert_eq!(
-        crate::codec::serialize(&(id, &cpu)).unwrap(),
+        rax_core::codec::serialize(&(id, &cpu)).unwrap(),
         &context.data[8..8 + length]
     );
     (id, cpu, 8 + length)
@@ -736,7 +736,7 @@ fn select_profile(vm: &mut Vmm, index: usize, enabled: bool) {
     cpu.cp15.cpacr = rax_isa_arm::aarch32::system::cp15::Cpacr::from_bits(0x00f0_0000);
     cpu.vfp.fpexc = 1 << 30;
     let mut data = context.data[..8].to_vec();
-    data.extend(crate::codec::serialize(&(id, cpu)).unwrap());
+    data.extend(rax_core::codec::serialize(&(id, cpu)).unwrap());
     data.extend_from_slice(&context.data[end..]);
     context.data = data;
     vcpu.restore_checkpoint_context(
@@ -1001,7 +1001,7 @@ impl VCpu for S3cCaptureBarrier {
     }
     fn capture_checkpoint_record(
         &self,
-        boundary: &crate::backend::CheckpointBoundary<'_>,
+        boundary: &rax_contracts::CheckpointBoundary<'_>,
         scope: Option<&crate::memory::checkpoint::CheckpointPublication<'_>>,
     ) -> Result<(crate::snapshot::CpuSnapshot, Option<BackendContext>)> {
         self.entered
@@ -1119,8 +1119,8 @@ fn absent_private_context_section_retains_explicit_s3c_projection_compatibility(
         target.restore_snapshot_bundle(&loaded).unwrap();
         for (id, cpu) in target.vcpus.iter().enumerate() {
             assert_eq!(
-                crate::codec::serialize(&cpu.get_state().unwrap()).unwrap(),
-                crate::codec::serialize(&loaded.cpus().unwrap().entries()[id].state).unwrap()
+                rax_core::codec::serialize(&cpu.get_state().unwrap()).unwrap(),
+                rax_core::codec::serialize(&loaded.cpus().unwrap().entries()[id].state).unwrap()
             );
             let private = cpu.capture_backend_context().unwrap().unwrap();
             assert_eq!(profile_cpu(&private).1.cp15.cpacr.bits(), 0x00f0_0000);
@@ -1301,22 +1301,22 @@ fn private_comparison(vm: &Vmm) -> PrivateComparison {
         let body_start = 17;
         let mut cursor = std::io::Cursor::new(&record.data[body_start..]);
         let prefix: (u32, rax_isa_arm::aarch64::cpu::CoreCheckpoint, u64, u64) =
-            crate::codec::deserialize_from(&mut cursor).unwrap();
+            rax_core::codec::deserialize_from(&mut cursor).unwrap();
         let start = body_start + cursor.position() as usize;
         assert_eq!(
-            crate::codec::serialize(&prefix).unwrap(),
+            rax_core::codec::serialize(&prefix).unwrap(),
             record.data[body_start..start]
         );
-        let age: std::time::Duration = crate::codec::deserialize_from(&mut cursor).unwrap();
+        let age: std::time::Duration = rax_core::codec::deserialize_from(&mut cursor).unwrap();
         let finish = body_start + cursor.position() as usize;
         assert_eq!(
-            crate::codec::serialize(&age).unwrap(),
+            rax_core::codec::serialize(&age).unwrap(),
             record.data[start..finish]
         );
         // Age advances during pure capture. Preserve every other byte and
         // separately require that both observations imply the same epoch.
         record.data[start..finish]
-            .copy_from_slice(&crate::codec::serialize(&std::time::Duration::ZERO).unwrap());
+            .copy_from_slice(&rax_core::codec::serialize(&std::time::Duration::ZERO).unwrap());
         heartbeat_epochs.push(Some((
             begin.checked_sub(age).unwrap(),
             end.checked_sub(age).unwrap(),

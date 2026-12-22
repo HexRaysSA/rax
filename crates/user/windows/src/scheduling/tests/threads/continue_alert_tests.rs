@@ -1,7 +1,7 @@
 //! Alertable context replacement uses the supplied target before APC delivery.
 use super::*;
 use crate::process::thread::UserApc;
-use crate::{context::RegContext, layout};
+use crate::{abi::layout, context::RegContext};
 
 const SERVICE: u32 = 0x78;
 

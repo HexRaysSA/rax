@@ -99,7 +99,7 @@ jobs:
             export RAX_JIT_BAIL=1
           fi
           if [ "${{ matrix.shard.name }}" = "unit" ] && [ "$RUNNER_OS" = "Linux" ]; then
-            cargo test $profile_flag ${{ matrix.platform.features }} --lib -- ${{ matrix.shard.harness }}
+            cargo test $profile_flag ${{ matrix.platform.features }} --lib --test smir_components -- ${{ matrix.shard.harness }}
           fi
           cargo test $profile_flag ${{ matrix.platform.features }} ${{ matrix.shard.tests }} -- ${{ matrix.shard.harness }}
 

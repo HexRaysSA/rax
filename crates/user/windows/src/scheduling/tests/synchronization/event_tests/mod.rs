@@ -668,9 +668,9 @@ fn installed_ntdll_event_leaves_create_modify_and_close_shared_objects() {
 #[test]
 fn native_event_interoperates_with_win32_waits_state_and_close_all_abis() {
     use crate::{
+        abi::layout,
         dll,
         hle::{Ctx, Flow, Item, Value},
-        layout,
         nt::error::WAIT_TIMEOUT,
     };
     fn win32(p: &mut Proc, t: &mut Thread, name: &str, args: &[u64]) -> u64 {

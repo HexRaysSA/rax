@@ -29,7 +29,7 @@ env:
   # The library and lib-test codegen peaks must fit on a single runner.
   CARGO_BUILD_JOBS: "1"
   # The library is selected separately so its ASan filters stay local.
-  CORE_INTEGRATIONS: "--test x86_64 --test asm_instructions --test arm"
+  CORE_INTEGRATIONS: "--test x86_64 --test asm_instructions --test arm --test smir_components"
   # Multithreading / concurrency suites run under ThreadSanitizer (no smir-jit).
   TSAN_TESTS: "--test concurrency_memory_model --test concurrency_smp_vm --test concurrency_user_parallel --test concurrency_gdb_parallel --test concurrency_observability_oracle"
 

@@ -1,13 +1,13 @@
 //! Admission of checkpoints written by the Apple Silicon backend.
 
 use super::invalid;
-use crate::error::{Error, Result};
 use crate::snapshot::vm_context;
 use crate::snapshot::{
     BackendContext, BackendContexts, CpuSnapshots, EmulatorState, ExecutionSnapshot,
     HVF_AARCH64_CONTEXT, Snapshot,
 };
 use rax_backend::hvf::aarch64::context::{Context, GlobalContext};
+use rax_core::error::{Error, Result};
 use rax_memory::arm_virt::{
     AARCH64_GICD_BASE, AARCH64_GICR_BASE, AARCH64_RAM_BASE, AARCH64_UART_IRQ,
 };
@@ -37,7 +37,7 @@ pub(super) fn validate(
         return Err(invalid("shared native topology differs from the machine"));
     }
     let encode_emulator = |state: &EmulatorState| {
-        crate::codec::serialize_limited(state, 4096)
+        rax_core::codec::serialize_limited(state, 4096)
             .map_err(|error| Error::Emulator(format!("native emulator projection: {error}")))
     };
     let default_emulator = encode_emulator(&EmulatorState::default())?;

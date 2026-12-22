@@ -1,14 +1,14 @@
 //! Direct pointer-authentication dispatch, controls, keys and ID registers.
 
 use crate::aarch64::cpu::AArch64Cpu;
-use crate::aarch64::pauth::{PauthConfig, PauthControls, PauthKeyKind, PauthKeys};
-use crate::aarch64::pauth_execution::{
+use rax_model_arm::aarch64::pauth_execution::{
     PauthEffect, PauthEnvironment, PauthExecutionError, PauthInputs,
 };
-use crate::aarch64::pauth_instruction::PauthInstruction;
+use rax_model_arm::aarch64::pauth_instruction::PauthInstruction;
 use rax_model_arm::common::cpu::{ArmError, CpuExit, MemoryFaultInfo, MemoryFaultType};
 use rax_model_arm::common::features::ArmFeatures;
 use rax_model_arm::common::sysreg::Aarch64SysRegEncoding;
+use rax_state::arm::aarch64::pauth::{PauthConfig, PauthControls, PauthKeyKind, PauthKeys};
 
 impl AArch64Cpu {
     pub(super) fn exec_pauth_dp1(
@@ -101,7 +101,7 @@ impl AArch64Cpu {
 
     pub(in crate::aarch64) fn update_pauth_id_registers(&mut self) {
         self.update_fp_id_registers();
-        use crate::aarch64::pauth::{PauthAlgorithm, PauthProfile};
+        use rax_state::arm::aarch64::pauth::{PauthAlgorithm, PauthProfile};
         self.sysregs.id_aa64isar1_el1 &= !((15 << 4) | (15 << 8) | (15 << 24) | (15 << 28));
         self.sysregs.id_aa64isar2_el1 &= !((15 << 8) | (15 << 12));
         let address = if self.config.features.contains(ArmFeatures::PACA) {

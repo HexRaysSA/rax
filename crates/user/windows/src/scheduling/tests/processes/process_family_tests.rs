@@ -1,6 +1,6 @@
 use super::{fixture, registry_tests::call};
+use crate::abi::layout::offsets;
 use crate::arch::WinArch;
-use crate::layout::offsets;
 use crate::memory::{Mem, mem, prot};
 use crate::nt::status::*;
 use crate::objects::{Object, PipeEnd};

@@ -2,6 +2,8 @@
 
 #[cfg(all(test, target_arch = "x86_64"))]
 mod paging_tests;
+#[cfg(target_arch = "x86_64")]
+mod x87;
 
 use super::X86_64Vcpu;
 use crate::flags;
@@ -1109,7 +1111,7 @@ mod tests {
     #[cfg(target_arch = "x86_64")]
     #[test]
     fn scalar_store_helper_deopts_when_only_the_last_byte_is_on_a_code_page() {
-        use super::super::rax_jit_mem_store;
+        use crate::cpu::jit::memory::rax_jit_mem_store;
 
         let (mut vcpu, memory) = test_vcpu();
         let addr = 0x2FFC;

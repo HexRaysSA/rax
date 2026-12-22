@@ -119,7 +119,7 @@ fn call(
     r: &Row<'_>,
     context: &str,
 ) {
-    let last_error = t.teb + crate::layout::offsets(p.arch).teb_last_error;
+    let last_error = t.teb + crate::abi::layout::offsets(p.arch).teb_last_error;
     p.space.w32(last_error, 0x1234_5678).unwrap();
     t.cpu.set_sp(sp);
     arguments(p, t, handle, 0, out, length, returned);

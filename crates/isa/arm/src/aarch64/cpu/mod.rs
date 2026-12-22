@@ -3,8 +3,7 @@
 use std::collections::HashSet;
 use std::fmt::Debug;
 
-use super::gic::Gic;
-use super::mmu::Mmu;
+use super::memory::mmu::Mmu;
 use super::sysregs::SystemRegisters;
 use super::{NUM_ELS, NUM_GPRS, NUM_SIMD_REGS};
 use crate::aarch64::execute::math::mask_fpsr;
@@ -16,6 +15,8 @@ use crate::aarch64::jit::Aarch64JitState;
 use crate::aarch64::jit::NativeExecution;
 use crate::aarch64::system::SystemCounterBinding;
 
+use rax_devices_arm::gic::Gic;
+use rax_model_arm::aarch64::aarch32_state;
 use rax_model_arm::common::cpu::{
     ArmCpu, ArmError, ArmException, ArmProfile, ArmVersion, CpuExit, ProcessorState, WatchpointKind,
 };
@@ -84,7 +85,7 @@ pub struct AArch64Cpu {
     pub(super) sp_sel: bool,
 
     /// Active AArch32-specific PSTATE fields; X/V registers remain shared.
-    pub(super) aarch32: Option<super::aarch32_state::Aarch32Pstate>,
+    pub(super) aarch32: Option<aarch32_state::Aarch32Pstate>,
     pub(super) aarch32_monitor: crate::aarch32::execute::instructions::ExclusiveMonitor,
 
     /// PAN (Privileged Access Never).
@@ -469,7 +470,7 @@ impl ArmCpu for AArch64Cpu {
 
     fn get_lr(&self) -> u64 {
         if let Some(state) = self.aarch32 {
-            let index = super::aarch32_state::register_index(14, state.mode)
+            let index = aarch32_state::register_index(14, state.mode)
                 .expect("validated AArch32 register bank");
             return u64::from(self.x[usize::from(index)] as u32);
         }
@@ -478,7 +479,7 @@ impl ArmCpu for AArch64Cpu {
 
     fn set_lr(&mut self, value: u64) {
         if let Some(state) = self.aarch32 {
-            let index = super::aarch32_state::register_index(14, state.mode)
+            let index = aarch32_state::register_index(14, state.mode)
                 .expect("validated AArch32 register bank");
             let register = &mut self.x[usize::from(index)];
             *register = (*register & 0xffff_ffff_0000_0000) | u64::from(value as u32);
@@ -510,14 +511,14 @@ impl ArmCpu for AArch64Cpu {
 
     fn set_pstate(&mut self, state: ProcessorState) {
         if state.mode & 16 != 0
-            && (state.mode == 0x16 || super::aarch32_state::mode_el(state.mode).is_none())
+            && (state.mode == 0x16 || aarch32_state::mode_el(state.mode).is_none())
         {
             return;
         }
         self.set_nzcv(state.n, state.z, state.c, state.v);
-        if let Some(mode) = super::aarch32_state::mode_el(state.mode) {
+        if let Some(mode) = aarch32_state::mode_el(state.mode) {
             if state.mode != 0x16 {
-                self.aarch32 = Some(super::aarch32_state::Aarch32Pstate {
+                self.aarch32 = Some(aarch32_state::Aarch32Pstate {
                     mode: state.mode,
                     q: state.q,
                     it: state.it_state,

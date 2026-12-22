@@ -1,7 +1,7 @@
 //! Host-only handles. No host synchronization primitive is part of guest state.
 use crate::Vmm;
-use crate::error::{Error, Result};
 pub use rax_contracts::board::Command;
+use rax_core::error::{Error, Result};
 #[cfg(feature = "guest-arm")]
 use rax_isa_arm::aarch32::system::dcc::Dcc;
 use std::collections::VecDeque;

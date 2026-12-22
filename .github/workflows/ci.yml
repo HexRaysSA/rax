@@ -230,7 +230,7 @@ jobs:
         with:
           toolchain: stable
           cache-key: test-core-${{ matrix.name }}
-      # The library target contains native replay differentials that map and
+      # smir_components contains native replay differentials that map and
       # execute raw host instructions. Serialize every selected test binary so
       # a native signal or state mismatch is attributable to its exact test;
       # nocapture preserves earlier assertion context if a later signal aborts
@@ -243,7 +243,7 @@ jobs:
         shell: bash
         run: |
           cargo test ${{ matrix.features }} \
-            ${{ runner.os == 'Linux' && '--lib' || '' }} \
+            ${{ runner.os == 'Linux' && '--lib --test smir_components' || '' }} \
             --test ci_actions_pinned \
             --test x86_64 \
             --test asm_instructions \

@@ -42,7 +42,7 @@ fn native_thread_context_replays_native_requested_flags_and_unselected_bytes() {
             } else {
                 "NtSetContextThread"
             };
-            let error = current.teb + crate::layout::offsets(arch).teb_last_error;
+            let error = current.teb + crate::abi::layout::offsets(arch).teb_last_error;
             p.space.w32(error, 0x7654_3210).unwrap();
             if get {
                 gets += 1;

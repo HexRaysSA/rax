@@ -28,7 +28,7 @@ fn win32u_named_init2_fails_without_success_or_guest_state_changes_and_keeps_ntd
     for arch in WinArch::ALL {
         let (mut process, mut t) = setup(arch, "NtGdiInit2", 0x12fd);
         let p = process.state_mut();
-        let error = t.teb + crate::layout::offsets(arch).teb_last_error;
+        let error = t.teb + crate::abi::layout::offsets(arch).teb_last_error;
         p.space.w32(error, 0x1234_5678).unwrap();
         let sp = t.cpu.sp();
         let rng = p.rng;

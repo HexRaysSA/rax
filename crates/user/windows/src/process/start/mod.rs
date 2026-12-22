@@ -7,8 +7,8 @@ use std::sync::Arc;
 use std::sync::atomic::{AtomicU32, Ordering};
 
 use super::{Proc, SpawnError, WindowsConfig, thread};
+use crate::abi::layout::{self, kuser, offsets};
 use crate::arch::WinArch;
-use crate::layout::{self, kuser, offsets};
 use crate::memory::{AllocKind, Mem, VirtualMemory, prot};
 use crate::objects::{Object, StdStream};
 use crate::{heap::Heaps, loader};

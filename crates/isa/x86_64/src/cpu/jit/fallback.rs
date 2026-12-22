@@ -17,9 +17,7 @@ use std::collections::{HashMap, HashSet};
 /// (`CS.L=0`), a single-instruction region containing only these ops fails
 /// closed, while a multi-instruction region delegates just the individual
 /// retirement block through `rax_jit_exec_fallback_insn`.
-pub(in super::super) fn is_x86_mode32_long_mode_only_system_op(
-    kind: &rax_smir::ir::ops::OpKind,
-) -> bool {
+pub(super) fn is_x86_mode32_long_mode_only_system_op(kind: &rax_smir::ir::ops::OpKind) -> bool {
     use rax_smir::ir::ops::OpKind;
     matches!(
         kind,
@@ -453,7 +451,7 @@ pub(in super::super) unsafe extern "C" fn rax_jit_exec_fallback_insn(
 /// 2. At least one non-exit, non-fallback block has genuine native ops
 ///    (`!block.ops.is_empty()`), so single-instruction unsupported blocks are
 ///    not wrapped in unnecessary JIT trampoline overhead.
-pub(in super::super) fn plan_x86_fallback_blocks(
+pub(super) fn plan_x86_fallback_blocks(
     func: &SmirFunction,
     exits: &HashMap<BlockId, u64>,
     allow_mem: bool,

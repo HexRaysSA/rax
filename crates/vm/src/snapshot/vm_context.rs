@@ -1,7 +1,7 @@
 //! Bounded shared backend state, distinct from per-CPU backend records.
 
 use super::BackendContext;
-use crate::error::{Error, Result};
+use rax_core::error::{Error, Result};
 use std::io::Read;
 
 const TAG: &[u8; 8] = b"RAXVMC01";

@@ -10,15 +10,15 @@ use crate::aarch32::execute::vfp::{
 use crate::aarch32::cpu::ArmMemory;
 use crate::aarch32::execute::instructions::neon::*;
 use crate::aarch32::execute::vfp::{
-    Fpscr, NeonSize, RoundingMode, vadd_f16_bits, vadd_f32, vcvt_f16_bits_f32, vcvt_f32_f64,
-    vcvt_f32_s32_with_fpscr, vcvt_f32_u32_with_fpscr, vcvt_f64_s32_with_fpscr,
-    vcvt_f64_u32_with_fpscr, vcvt_s32_f32, vcvt_s32_f32_round, vcvt_s32_f64, vcvt_s32_f64_round,
-    vcvt_u32_f32, vcvt_u32_f32_round, vcvt_u32_f64, vcvt_u32_f64_round, vcvtr_s32_f32,
-    vcvtr_s32_f64, vcvtr_u32_f32, vcvtr_u32_f64, vfma_f32, vfms_f32, vmla_f16_bits, vmla_f32,
-    vmls_f16_bits, vmls_f32, vmul_f16_bits, vmul_f32, vrint_f16_bits, vrint_f32, vrint_f64,
-    vsub_f16_bits, vsub_f32,
+    NeonSize, vadd_f16_bits, vadd_f32, vcvt_f16_bits_f32, vcvt_f32_f64, vcvt_f32_s32_with_fpscr,
+    vcvt_f32_u32_with_fpscr, vcvt_f64_s32_with_fpscr, vcvt_f64_u32_with_fpscr, vcvt_s32_f32,
+    vcvt_s32_f32_round, vcvt_s32_f64, vcvt_s32_f64_round, vcvt_u32_f32, vcvt_u32_f32_round,
+    vcvt_u32_f64, vcvt_u32_f64_round, vcvtr_s32_f32, vcvtr_s32_f64, vcvtr_u32_f32, vcvtr_u32_f64,
+    vfma_f32, vfms_f32, vmla_f16_bits, vmla_f32, vmls_f16_bits, vmls_f32, vmul_f16_bits, vmul_f32,
+    vrint_f16_bits, vrint_f32, vrint_f64, vsub_f16_bits, vsub_f32,
 };
 
+use rax_model_arm::common::vfp::{Fpscr, RoundingMode};
 use rax_model_arm::decoder::{DecodedInsn, Mnemonic};
 
 impl<'a, M: ArmMemory> Executor<'a, M> {

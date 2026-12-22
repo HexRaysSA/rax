@@ -1,7 +1,7 @@
 //! Live represented components are observed directly across bundle admission.
 use super::*;
 use crate::config::{CliConfig, ImageAccess, MemorySize};
-use crate::runtime::pci_state::PciDeviceCheckpoint;
+use crate::runtime::devices::pci::PciDeviceCheckpoint;
 use crate::snapshot::SnapshotBundle;
 use std::path::PathBuf;
 use std::sync::atomic::{AtomicU64, Ordering};
@@ -68,9 +68,9 @@ struct State {
 }
 fn state(vm: &Vmm) -> State {
     State {
-        cpu: crate::codec::serialize(&vm.vcpus[0].get_state().unwrap()).unwrap(),
-        private: crate::codec::serialize(&vm.vcpus[0].get_emulator_state()).unwrap(),
-        legacy: crate::codec::serialize(&devices(vm)).unwrap(),
+        cpu: rax_core::codec::serialize(&vm.vcpus[0].get_state().unwrap()).unwrap(),
+        private: rax_core::codec::serialize(&vm.vcpus[0].get_emulator_state()).unwrap(),
+        legacy: rax_core::codec::serialize(&devices(vm)).unwrap(),
         pci: vm.pci_devices.as_ref().unwrap().checkpoint().unwrap(),
         ram: vm.guest_mem.try_read_all().unwrap(),
     }
@@ -137,9 +137,9 @@ fn successful_bundle_publishes_exact_cpu_private_ram_legacy_and_pci() {
         let mut f = Fixture::new(enabled, false);
         let b = pending(&f.vm);
         let expected = State {
-            cpu: crate::codec::serialize(&b.base().cpu_state).unwrap(),
-            private: crate::codec::serialize(&Some(b.base().emulator_state.clone())).unwrap(),
-            legacy: crate::codec::serialize(&b.base().devices).unwrap(),
+            cpu: rax_core::codec::serialize(&b.base().cpu_state).unwrap(),
+            private: rax_core::codec::serialize(&Some(b.base().emulator_state.clone())).unwrap(),
+            legacy: rax_core::codec::serialize(&b.base().devices).unwrap(),
             pci: b.pci().unwrap().to_devices().unwrap(),
             ram: vec![0x33; 4096],
         };

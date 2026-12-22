@@ -378,7 +378,7 @@ equality of arbitrary binary output.
 ```sh
 cargo test --release --locked --no-default-features --features all-guests,all-personalities,smir-jit --test user_linux
 cargo test --locked -p rax-user-linux --lib
-cargo test --locked -p rax --no-default-features --features all-guests,all-personalities,smir-jit --lib user::
+cargo test --locked -p rax-user-cpu --features smir-jit --lib
 ```
 
 The ignored live Docker comparison requires Docker and explicit opt-in:

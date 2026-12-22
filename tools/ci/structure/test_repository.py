@@ -244,12 +244,28 @@ class LayoutTests(unittest.TestCase):
             "crates/a/src/memory/mod.rs",
             "crates/a/src/notes.rs",
             "crates/a/src/notes/README.md",
-            "tests/suites/cpu.rs",
-            "tests/suites/cpu/state.rs",
+            "examples/demo.rs",
+            "examples/demo/state.rs",
         ]
         self.assertEqual(
             list(repository.module_errors(files)),
             ["crates/a/src/cpu.rs: a module with children belongs in crates/a/src/cpu/mod.rs"],
+        )
+
+    def test_only_target_roots_sit_beside_their_modules_in_tests(self):
+        files = [
+            "tests/suites/cpu.rs",
+            "tests/suites/cpu/state.rs",
+            "tests/suites/cpu/state/flags.rs",
+        ]
+        nested = (
+            "tests/suites/cpu/state.rs: a module with children belongs in "
+            "tests/suites/cpu/state/mod.rs"
+        )
+        self.assertEqual(list(repository.module_errors(files, {"tests/suites/cpu.rs"})), [nested])
+        self.assertEqual(
+            list(repository.module_errors(files)),
+            ["tests/suites/cpu.rs: a module with children belongs in tests/suites/cpu/mod.rs", nested],
         )
 
     def test_repeated_prefixes_beside_a_directory_fail(self):
@@ -281,21 +297,45 @@ class LayoutTests(unittest.TestCase):
             ],
         )
 
-        # Suites and standalone tools keep their own layout.
-        outside = [path.replace("crates/a/src", "tests/suites") for path in files]
-        self.assertEqual(list(repository.module_errors(outside)), [])
+        # Suites may group files by prefix, and standalone tools keep their own layout.
+        for directory in ("tests/suites", "tools/demo/src"):
+            outside = [path.replace("crates/a/src", directory) for path in files]
+            self.assertEqual(list(repository.module_errors(outside)), [])
 
     def test_broken_links_fail_only_in_maintained_documents(self):
         documents = {
             "docs/guide.md": "[a](gone.md) [b](../src/) [c](#here) [d](https://x.y/z)",
+            "docs/architecture/arm/README.md": "[a](gone.md)",
+            "docs/development/testing/README.md": "[a](gone.md)",
             "docs/specifications/isa.md": "[a](gone.md)",
-            "docs/report-2026-10-15.md": "[a](gone.md)",
+            "docs/development/testing/report-2026-10-15.md": "[a](gone.md)",
             "docs/example.md": "```\n[a](gone.md)\n```",
         }
         files = [*documents, "src/lib.rs"]
         self.assertEqual(
             list(repository.link_errors(documents.__getitem__, files)),
-            ["docs/guide.md: broken link to gone.md"],
+            [
+                "docs/architecture/arm/README.md: broken link to gone.md",
+                "docs/development/testing/README.md: broken link to gone.md",
+                "docs/guide.md: broken link to gone.md",
+            ],
+        )
+
+    def test_reference_pages_have_to_need_their_exemption(self):
+        documents = {
+            "docs/development/emulation/qemu.md": "`tests/gone.c`",
+            "docs/development/emulation/README.md": "`tests/gone.c`",
+            "docs/development/emulation/repaired.md": "[a](qemu.md)",
+        }
+        pages = ["qemu.md", "repaired.md", "removed.md"]
+        pages = [f"docs/development/emulation/{name}" for name in pages]
+        self.assertEqual(
+            list(repository.link_errors(documents.__getitem__, documents, pages)),
+            [
+                "docs/development/emulation/README.md: obsolete path tests/gone.c",
+                "docs/development/emulation/removed.md: remove the stale REFERENCE_PAGES entry",
+                "docs/development/emulation/repaired.md: remove the stale REFERENCE_PAGES entry",
+            ],
         )
 
     def test_obsolete_code_paths_fail_only_in_maintained_documents(self):

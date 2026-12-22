@@ -551,13 +551,13 @@ impl<'a> Ctx<'a> {
 
     /// Sets the thread's last-error value (`TEB.LastErrorValue`).
     pub fn set_last_error(&mut self, error: u32) -> Result<(), MemFault> {
-        let off = super::layout::offsets(self.p.arch).teb_last_error;
+        let off = super::abi::layout::offsets(self.p.arch).teb_last_error;
         self.p.space.w32(self.t.teb + off, error)
     }
 
     /// The thread's last-error value.
     pub fn last_error(&self) -> Result<u32, MemFault> {
-        let off = super::layout::offsets(self.p.arch).teb_last_error;
+        let off = super::abi::layout::offsets(self.p.arch).teb_last_error;
         self.p.space.u32(self.t.teb + off)
     }
 

@@ -2,7 +2,7 @@
 use super::*;
 use crate::config::CliConfig;
 use crate::snapshot::SnapshotBundle;
-use crate::timing::{ClockMode, TimingContext};
+use rax_core::timing::{ClockMode, TimingContext};
 
 #[test]
 fn retired_file_constructor_must_honor_the_saved_clock_before_device_construction() {
@@ -26,7 +26,7 @@ fn retired_file_constructor_must_honor_the_saved_clock_before_device_constructio
 }
 
 use crate::config::{ArchKind, BackendKind, MemorySize};
-use crate::timing::ClockState;
+use rax_core::timing::ClockState;
 use std::path::PathBuf;
 use vm_memory::{Bytes, GuestAddress};
 
@@ -48,7 +48,7 @@ pub(super) fn configuration(count: u8) -> (VmConfig, CpuState) {
     (config, state) // The fixture removes its kernel before the caller runs.
 }
 fn image(vm: &Vmm) -> Vec<u8> {
-    crate::codec::serialize(
+    rax_core::codec::serialize(
         &vm.vcpus
             .iter()
             .map(|cpu| {

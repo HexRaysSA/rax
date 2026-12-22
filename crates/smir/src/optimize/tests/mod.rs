@@ -14,6 +14,8 @@ mod scalar_fp_to_int;
 mod scalar_int_to_fp;
 mod strength;
 mod vector;
+#[cfg(feature = "guest-x86_64")]
+mod x86_64;
 mod x86_fma;
 mod xop;
 

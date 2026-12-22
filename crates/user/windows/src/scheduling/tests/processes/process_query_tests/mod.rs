@@ -449,7 +449,7 @@ fn installed_native_cookie_leaf_and_pointer_encoding_execute_actual_ntdll_and_re
         if arch == WinArch::X86 {
             assert_eq!(
                 p.space
-                    .u32(t.teb + crate::layout::WOW64_TEB_TRANSITION)
+                    .u32(t.teb + crate::abi::layout::WOW64_TEB_TRANSITION)
                     .unwrap(),
                 p.traps.wow64_transition() as u32
             );

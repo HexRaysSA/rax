@@ -1,6 +1,6 @@
 //! TokenSessionId uses captured DWORDs and the independently measured probes.
 use super::*;
-use crate::{layout, security::Subject};
+use crate::{abi::layout, security::Subject};
 
 fn captured(p: &mut Proc, value: u32) {
     p.objects.select_wnf_catalog(

@@ -1,9 +1,9 @@
 //! Independent NT/Win32 controls replayed through the guest service boundary.
 use super::{Outcome, Proc, Thread, WinArch, fixture, handle_stop, stop};
+use crate::abi::layout;
 use crate::arch::CpuStop;
 use crate::dll::{self, BuiltinDll};
 use crate::hle::{Api, Ctx, Flow, Item, Value};
-use crate::layout;
 use crate::memory::{Mem, mem, prot};
 use crate::nt;
 use crate::objects::Object;

@@ -1,8 +1,8 @@
 //! Priority ownership across CPU state, guest instructions and native exits.
 use super::*;
 use crate::config::{CliConfig, MemorySize};
-use crate::devices::bus::MmioDevice;
-use crate::devices::lapic::LapicDevice;
+use rax_devices::bus::MmioDevice;
+use rax_devices::interrupt::lapic::LapicDevice;
 use std::collections::VecDeque;
 use std::sync::{Arc, Mutex};
 use vm_memory::{Bytes, GuestAddress};
@@ -241,7 +241,7 @@ fn mismatched_checkpoint_priority_rejects_before_cpu_ram_or_controller_publicati
         .memory()
         .write_slice(&[0x42], GuestAddress(128))
         .unwrap();
-    let before = crate::codec::serialize(&vm.vcpus[1].get_state().unwrap()).unwrap();
+    let before = rax_core::codec::serialize(&vm.vcpus[1].get_state().unwrap()).unwrap();
     let error = vm
         .restore_snapshot_bundle(&malformed)
         .unwrap_err()
@@ -254,7 +254,7 @@ fn mismatched_checkpoint_priority_rejects_before_cpu_ram_or_controller_publicati
         .unwrap();
     assert_eq!(byte, [0x42]);
     assert_eq!(
-        crate::codec::serialize(&vm.vcpus[1].get_state().unwrap()).unwrap(),
+        rax_core::codec::serialize(&vm.vcpus[1].get_state().unwrap()).unwrap(),
         before
     );
     assert_eq!(tpr(&vm, 1), 0);

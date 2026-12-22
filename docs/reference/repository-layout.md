@@ -11,7 +11,7 @@ The repository is organized by responsibility, but it also contains generated in
 | `Cargo.toml` | root package, workspace membership, features, explicit integration-test targets, dependencies, release profile |
 | `.cargo/` | checked-in Cargo/compiler configuration, including host CPU baseline flags |
 | `.github/workflows/` | actual CI build/test/tool matrix |
-| `src/` | Public Rust imports, executables, CLI and cross-component tests |
+| `src/` | Public Rust imports, executables and CLI |
 | `tests/` | integration suites, fixtures, generated test data, and shared support |
 | `capi/` | workspace member exporting the C ABI and C++17 wrapper |
 | `crates/checkpoint/` | source-bound capture tokens, checkpoint resource bindings, compression and coordinated publication of memory, controller and CPU state |
@@ -50,9 +50,9 @@ The canonical source responsibility map is maintained in [`src/README.md`](../..
 
 | Directory | Owns |
 |---|---|
-| `src/isa/` | Public imports and cross-component CPU tests |
 | `crates/vm/src/machine/` | platform selection, loaders, boot state, address maps, and device wiring |
-| `crates/backend/emulator/` | AArch64, AArch32, Cortex-M, RISC-V and eBPF/SBPF software vCPU adapters |
+| `crates/backend/emulator/` | AArch64, RISC-V and eBPF/SBPF software vCPU adapters, and the Arm and GSC board runtimes |
+| `crates/isa/arm/src/{aarch32,cortex_m}/adapter/` | AArch32 and Cortex-M software vCPU adapters |
 | `crates/backend/src/` | Software, KVM and HVF virtual machines |
 | `crates/devices/core/src/` | I/O buses, PCI routing, block images and checkpoint encoding |
 | `crates/devices/src/` | Device models and interrupt controllers |
@@ -74,11 +74,9 @@ The canonical source responsibility map is maintained in [`src/README.md`](../..
 | `crates/smir/src/runtime/executable_memory/` | Executable mappings, cache maintenance and slab allocation |
 | `crates/smir/interpreter/src/context/` | Execution state, Hexagon threads and guest register dispatch |
 | `crates/smir/interpreter/src/interpret/` | SMIR interpreter and arithmetic helpers |
-| `src/smir/` | Compatibility imports and integration tests |
 | `crates/smir/x86_64/src/lower/` | x86-64 host instruction selection and emission, grouped by encoding and instruction category |
 | `crates/smir/x86_64/src/admission/` | x86-64 native block validation, grouped by encoding and purpose |
 | `crates/smir/x86_64/src/lower/jit/` | x86-64 exits, memory helpers, fast TLB and native lowering by operation |
-| `src/smir/lower/aarch64/` | Compatibility exports and CPU-backed tests |
 | `crates/smir/src/lower/aarch64/` | AArch64 host encoding, integer, floating-point, SIMD and memory operations, instruction fusion |
 | `crates/smir/src/abi/aarch32.rs` | AArch32 native register conversion, memory callbacks and exits |
 | `crates/smir/src/abi/x86_64/` | x86-64 register file, port I/O and atomic helper contracts |
@@ -93,12 +91,11 @@ The canonical source responsibility map is maintained in [`src/README.md`](../..
 | `crates/user/linux/src/` | Linux process loading, syscalls, memory ownership, scheduling and GDB |
 | `crates/user/{darwin,linux,windows}/src/abi/` | Darwin and Linux syscall tables, error numbers and type layouts, Windows architecture identifiers and process layouts |
 | `crates/user/windows/src/` | Windows process loading, DLL services, registry, scheduling and exception handling |
-| `src/user/` | Compatibility exports and CPU integration tests |
 | `crates/vm/src/debug/` | interactive debugger protocols |
 | `crates/observability/src/` | trace and profiling implementation |
 | `crates/host/src/` | Console input, terminal settings and signal handlers |
 | `crates/vm/src/host/` | Board commands and the local control socket |
-| `src/{backend,devices,host,observability,vm}/` | Compatibility exports |
+| `src/{backend,devices,host,isa,observability,smir,user,vm}/` | Compatibility exports |
 | `crates/vm/src/config/` | public configuration imports, file schema, defaults, detection, validation, and precedence |
 | `src/cli/` | command-line parsing and CLI-to-runtime wiring |
 | `src/bin/` | `rax-isa-oracle`, `rax-trace-map` and `rax-user` |
@@ -154,8 +151,8 @@ Architecture homes:
 
 - `crates/isa/x86_64/src/`
 - Arm profiles under `crates/isa/arm/src/{aarch32,aarch64,cortex_m}/`
-- Hexagon decoding and processor state under `crates/isa/hexagon/model/src/`, direct instructions under `crates/isa/hexagon/src/semantics/` and packet execution under `crates/isa/hexagon/src/cpu/`
-- RISC-V instruction and memory models under `crates/isa/riscv/model/src/`, with execution under `crates/isa/riscv/src/cpu/`
+- Hexagon decoding and processor state under `crates/isa/hexagon/model/src/`, direct instructions under `crates/isa/hexagon/src/execute/` and packet stepping and commit under `crates/isa/hexagon/src/cpu/`
+- RISC-V instruction and memory models under `crates/isa/riscv/model/src/`, with hart state under `crates/isa/riscv/src/cpu/`, instructions under `execute/` and traps under `exception/`
 - `crates/isa/ebpf/src/` for eBPF and Solana SBPF
 
 Use the owning architecture’s existing category structure rather than creating a cross-ISA “miscellaneous instructions” directory.

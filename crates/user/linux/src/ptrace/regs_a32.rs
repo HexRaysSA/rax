@@ -23,7 +23,7 @@ use super::super::signal::deliver::SyscallEntry;
 use super::super::signal::frame::aarch64::valid_user_pstate;
 use super::super::signal::frame::arm::{FPSCR_CTRL_MASK, FPSCR_STAT_MASK, valid_user_psr};
 use rax_isa_arm::aarch32::cpu::Psr;
-use rax_isa_arm::aarch32::execute::vfp::Fpscr;
+use rax_model_arm::common::vfp::Fpscr;
 
 /// `NT_ARM_VFP`.
 pub const NT_ARM_VFP: u64 = 0x400;

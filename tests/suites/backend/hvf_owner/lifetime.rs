@@ -1,9 +1,10 @@
 //! Actual VM lease/lifetime policy with only SDK destruction substituted.
 #[path = "../../../../crates/backend/src/hvf/x86_64/native/vm.rs"]
 mod intel_vm;
+use memory::registration::Backing;
 use rax_backend::software_irq;
 use std::sync::{
-    Arc, Mutex, RwLock,
+    Arc, Mutex,
     atomic::{AtomicUsize, Ordering},
     mpsc,
 };
@@ -33,13 +34,17 @@ mod bindings {
         if sdk.1 { -1 } else { 0 }
     }
 }
-mod native_memory {
-    use super::*;
-    pub(super) type Shared = Arc<RwLock<Option<Arc<Backing>>>>;
-    pub(super) struct Backing(pub Arc<AtomicUsize>);
-    impl Drop for Backing {
-        fn drop(&mut self) {
-            self.0.fetch_add(1, Ordering::SeqCst);
+mod memory {
+    pub mod registration {
+        use std::sync::atomic::{AtomicUsize, Ordering};
+        use std::sync::{Arc, RwLock};
+
+        pub type Shared = Arc<RwLock<Option<Arc<Backing>>>>;
+        pub struct Backing(pub Arc<AtomicUsize>);
+        impl Drop for Backing {
+            fn drop(&mut self) {
+                self.0.fetch_add(1, Ordering::SeqCst);
+            }
         }
     }
 }
@@ -105,7 +110,7 @@ fn mapped_backing_survives_failed_sdk_vm_destruction() {
         *SDK.lock().unwrap() = (0, failed);
         let vm = intel_vm::Lifetime::default();
         let drops = Arc::new(AtomicUsize::new(0));
-        let backing = Arc::new(native_memory::Backing(drops.clone()));
+        let backing = Arc::new(Backing(drops.clone()));
         let weak = Arc::downgrade(&backing);
         *vm.memory_layout.write().unwrap() = Some(backing);
         drop(vm);

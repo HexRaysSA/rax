@@ -1,6 +1,5 @@
 //! Preflighted RAM inspection without guest MMU or device side effects.
 use super::*;
-use crate::runtime::devices::PCI_MMIO_AP_END;
 use crate::vcpu::DebugAddressSpace;
 use rax_model_x86_64::inspection::PhysicalMemory;
 use vm_memory::{GuestAddress, GuestMemory, GuestMemoryRegion};
@@ -10,7 +9,7 @@ const MAX_BYTES: usize = 0x4096 / 2;
 struct Ram<'a> {
     memory: &'a vm_memory::GuestMemoryMmap,
     reported: Option<u64>,
-    holes: Vec<crate::devices::bus::MmioRange>,
+    holes: Vec<MmioRange>,
 }
 impl Ram<'_> {
     fn preflight(&self, address: u64, size: usize, write: bool) -> Result<()> {
@@ -72,11 +71,8 @@ struct Piece {
 }
 impl Vmm {
     fn debug_ram(&self) -> Result<Ram<'_>> {
-        let software_x86 = self.checkpoint_config.arch == ArchKind::X86_64
-            && self
-                .vm
-                .as_any()
-                .is::<crate::backend::emulator::EmulatorVm>();
+        let software_x86 =
+            self.checkpoint_config.arch == ArchKind::X86_64 && self.vm.as_any().is::<EmulatorVm>();
         let mut holes = self.mmio_bus.ranges()?;
         if let Some(platform) = self.riscv_platform() {
             holes.extend(platform.controller_ranges());
@@ -85,7 +81,7 @@ impl Vmm {
             // The software MMU diverts this entire aperture, including
             // unassigned BAR space, from the modeled physical backing.
             if software_x86 && self.checkpoint_config.pci_devices {
-                holes.push(crate::devices::bus::MmioRange {
+                holes.push(MmioRange {
                     base: PCI_MMIO_AP_BASE,
                     len: PCI_MMIO_AP_END - PCI_MMIO_AP_BASE,
                 });

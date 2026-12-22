@@ -89,7 +89,7 @@ fn checked(c: &mut Ctx) -> ApiResult {
         return Flow::ret(STATUS_INFO_LENGTH_MISMATCH.into());
     }
     let query_high = if class == 10 {
-        crate::layout::user_limit(c.arch(), true)
+        crate::abi::layout::user_limit(c.arch(), true)
     } else {
         c.p.vm.high()
     };

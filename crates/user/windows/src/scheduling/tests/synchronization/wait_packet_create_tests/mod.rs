@@ -1,9 +1,9 @@
 //! Independently measured packet constructor and handle/wait lifecycle.
 use super::*;
 use crate::{
+    abi::layout,
     dll,
     hle::{Ctx, Flow, Item, Value},
-    layout,
 };
 
 mod replay_tests;

@@ -8,8 +8,8 @@
 //! the Windows loader allocates them.
 
 use super::LoadError;
+use crate::abi::layout::offsets;
 use crate::heap::HeapError;
-use crate::layout::offsets;
 use crate::memory::Mem;
 use crate::nt::status::{STATUS_ACCESS_VIOLATION, STATUS_INVALID_IMAGE_FORMAT, STATUS_NO_MEMORY};
 use crate::process::Proc;

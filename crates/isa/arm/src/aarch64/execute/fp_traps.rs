@@ -3,6 +3,7 @@ use crate::aarch32::execute::fp_traps::{ENABLES, STATUS};
 use crate::aarch64::cpu::AArch64Cpu;
 use rax_model_arm::common::cpu::{ArmError, CpuExit};
 use rax_model_arm::common::sysreg::Aarch64SysRegEncoding;
+use rax_model_arm::common::vfp::VfpState;
 use std::cell::Cell;
 
 #[derive(Clone, Copy)]
@@ -56,8 +57,8 @@ pub(super) fn collect_sve_underflow(esize: usize, result: u64, status: u32) -> u
 }
 
 impl AArch64Cpu {
-    fn aarch32_fpexc_view(&self) -> crate::aarch32::execute::vfp::VfpState {
-        let mut view = crate::aarch32::execute::vfp::VfpState::default();
+    fn aarch32_fpexc_view(&self) -> VfpState {
+        let mut view = VfpState::default();
         view.mvfr0 = self.sysregs.aarch32_fp_ids()[0];
         view.fpexc = self
             .sysregs

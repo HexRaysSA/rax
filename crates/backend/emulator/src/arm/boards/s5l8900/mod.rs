@@ -20,8 +20,8 @@ use rax_devices::soc::crypto::{AesKey, aes_cbc_decrypt, sha1};
 use rax_devices::soc::s3c64xx::S3cUart;
 use rax_devices::soc::s5l8900::{
     AES_UID_KEY, AesKeyType, GPIO_NUMINTGROUPS, NAND_BYTES_PER_SPARE, Pl192, S5lAes, S5lChipId,
-    S5lClock, S5lDmac, S5lGpio, S5lI2c, S5lLcd, S5lNand, S5lNandEcc, S5lSdio, S5lSpi, S5lSysic,
-    S5lTimer, S5lUsb,
+    S5lClock, S5lDmac, S5lGpio, S5lI2c, S5lLcd, S5lNand, S5lNandEcc, S5lNor, S5lSdio, S5lSpi,
+    S5lSysic, S5lTimer, S5lUsb,
 };
 use rax_isa_arm::aarch32::cpu::events::EventGroup;
 use rax_isa_arm::aarch32::cpu::{ArmMemory, Armv7Cpu, MemoryError, ProcessorMode};
@@ -89,8 +89,6 @@ const ENGINE_8900_BASE: u32 = 0x3F00_0000;
 const AES_BASE: u32 = 0x38C0_0000;
 const NOR_BASE: u32 = 0x2400_0000;
 const NOR_SIZE: u32 = 1024 * 1024;
-const NOR_MANUFACTURER_ID: u16 = 0x00bf;
-const NOR_DEVICE_ID: u16 = 0x273f;
 const ARM_LDR_PC_PC_0X18: u32 = 0xe59f_f018;
 const ARM_MOV_PC_R9: u32 = 0xe1a0_f009;
 
@@ -526,125 +524,6 @@ struct LastFault {
     fsr: u32,
     domain: u32,
     access: u32,
-}
-
-#[derive(Clone, Copy, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
-enum NorMode {
-    ReadArray,
-    Autoselect,
-    CfiQuery,
-}
-
-impl Default for NorMode {
-    fn default() -> Self {
-        NorMode::ReadArray
-    }
-}
-
-#[derive(Clone, Default, serde::Serialize, serde::Deserialize)]
-struct S5lNor {
-    mode: NorMode,
-    unlock_step: u8,
-}
-
-impl S5lNor {
-    fn read(
-        &self,
-        mem: &GuestMemoryMmap,
-        pa: u32,
-        buf: &mut [u8],
-    ) -> std::result::Result<(), MemoryError> {
-        match self.mode {
-            NorMode::ReadArray => mem
-                .read_slice(buf, GuestAddress(pa as u64))
-                .map_err(|_| MemoryError::BusError(pa)),
-            NorMode::Autoselect | NorMode::CfiQuery => {
-                let base = pa - NOR_BASE;
-                for (i, b) in buf.iter_mut().enumerate() {
-                    *b = match self.mode {
-                        NorMode::Autoselect => Self::autoselect_byte(base + i as u32),
-                        NorMode::CfiQuery => Self::cfi_query_byte(base + i as u32),
-                        NorMode::ReadArray => unreachable!(),
-                    };
-                }
-                Ok(())
-            }
-        }
-    }
-
-    fn write(&mut self, offset: u32, data: &[u8]) {
-        let mut raw = [0u8; 4];
-        let n = data.len().min(raw.len());
-        raw[..n].copy_from_slice(&data[..n]);
-        let value = u32::from_le_bytes(raw);
-        let command = (value & 0xff) as u8;
-        let offset = offset & !1;
-
-        if command == 0xf0 || value == 0xffff {
-            self.mode = NorMode::ReadArray;
-            self.unlock_step = 0;
-            return;
-        }
-
-        match self.unlock_step {
-            0 if Self::is_unlock0(offset) && command == 0xaa => {
-                self.unlock_step = 1;
-            }
-            1 if Self::is_unlock1(offset) && command == 0x55 => {
-                self.unlock_step = 2;
-            }
-            2 if Self::is_unlock0(offset) => {
-                self.mode = match command {
-                    0x90 => NorMode::Autoselect,
-                    0x98 => NorMode::CfiQuery,
-                    _ => NorMode::ReadArray,
-                };
-                self.unlock_step = 0;
-            }
-            _ => {
-                self.unlock_step = 0;
-            }
-        }
-    }
-
-    fn is_unlock0(offset: u32) -> bool {
-        matches!(offset, 0x0aaa | 0xaaaa)
-    }
-
-    fn is_unlock1(offset: u32) -> bool {
-        matches!(offset, 0x0554 | 0x5554)
-    }
-
-    fn autoselect_byte(offset: u32) -> u8 {
-        let halfword = match offset & !1 {
-            0x0 => NOR_MANUFACTURER_ID,
-            0x2 => NOR_DEVICE_ID,
-            0x4 => 0,
-            _ => 0xffff,
-        };
-        halfword.to_le_bytes()[(offset & 1) as usize]
-    }
-
-    fn cfi_query_byte(offset: u32) -> u8 {
-        let word_addr = offset >> 1;
-        let value = match word_addr {
-            0x10 => b'Q' as u16,
-            0x11 => b'R' as u16,
-            0x12 => b'Y' as u16,
-            0x13 => 0x0002, // AMD/Fujitsu command set.
-            0x14 => 0x0000,
-            0x15 => 0x0040, // Primary extended table address.
-            0x16 => 0x0000,
-            0x27 => 20, // 1 MiB device size.
-            0x2c => 0,  // One erase-region descriptor follows.
-            0x2d => 0xff,
-            0x2e => 0x00,
-            0x2f => 0x10, // 4 KiB sectors.
-            0x30 => 0x00,
-            _ => 0xffff,
-        };
-        value.to_le_bytes()[(offset & 1) as usize]
-    }
 }
 
 /// Mutable bridge internals (RefCell: the executor's read path is `&self`).

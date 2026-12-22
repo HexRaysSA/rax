@@ -1,9 +1,10 @@
 //! Complete represented hart state, independent of RAM and host code caches.
-use super::sv39::{SATP_MODE_SHIFT, SATP_MODE_SV39};
-use super::{MIP_MEIP, MIP_MSIP, MIP_MTIP, Priv, RiscVConfig, RiscVCpu, VLENB};
+use super::{Priv, RiscVConfig, RiscVCpu, VLENB};
 use crate::FlatMemory;
 use crate::Xlen;
 use crate::csr::SATP;
+use crate::exception::{IMPLEMENTED_INTERRUPT_MASK, MIP_MEIP, MIP_MSIP, MIP_MTIP};
+use crate::memory::{SATP_MODE_SHIFT, SATP_MODE_SV39};
 use rax_state::snapshot::{CpuState, RiscVRegisters};
 use serde::{Deserialize, Serialize};
 
@@ -109,7 +110,7 @@ impl CoreContext {
         if self.x[0] != 0 || self.fcsr & !0xff != 0 {
             return Err("invalid integer-zero register or FP status width".into());
         }
-        if self.mip & !super::IMPLEMENTED_INTERRUPT_MASK != 0 {
+        if self.mip & !IMPLEMENTED_INTERRUPT_MASK != 0 {
             return Err("pending interrupt exceeds the implemented cause mask".into());
         }
         if self.v.len() != 32 * VLENB as usize || self.vxrm > 3 || self.vxsat > 1 {

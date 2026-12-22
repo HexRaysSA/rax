@@ -1,5 +1,5 @@
 //! Saved-shadow completion, independent of native VMX availability.
-#[path = "../../../crates/backend/src/hvf/x86_64/native/interrupt_shadow.rs"]
+#[path = "../../../crates/backend/src/hvf/x86_64/native/interrupts/interrupt_shadow.rs"]
 mod interrupt_shadow;
 use interrupt_shadow::{Access, complete};
 

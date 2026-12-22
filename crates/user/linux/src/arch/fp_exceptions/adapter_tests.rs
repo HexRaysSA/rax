@@ -1,5 +1,5 @@
 use super::*;
-use rax_isa_arm::aarch32::execute::vfp::Fpscr;
+use rax_model_arm::common::vfp::Fpscr;
 use rax_user_core::mm::{AddressSpace, Mapping, PAGE_SIZE, Perms, SpaceConfig};
 use rax_user_cpu::aarch32::A32UserCpu;
 

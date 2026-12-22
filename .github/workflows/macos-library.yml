@@ -57,3 +57,9 @@ jobs:
           if [ "${{ matrix.partition }}" = "checkpoints" ]; then
             for group in "${heavy[@]}"; do grep -q "^test $group" "$witness"; done
           fi
+          # The heavy groups name library modules only, so one runner takes the
+          # whole SMIR component binary.
+          if [ "${{ matrix.partition }}" = "remaining" ]; then
+            cargo test --locked $profile_flag --no-default-features --features all-guests,all-personalities,"${{ matrix.platform.features }}" \
+              --test smir_components -- --include-ignored --test-threads=1 --nocapture
+          fi

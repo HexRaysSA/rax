@@ -32,6 +32,10 @@ use rax_devices::soc::integrator::{
 use rax_devices::soc::versatile::{BoardPl011, VersatileSic, VersatileSysRegs};
 use rax_devices::timer::pl031_rtc::Pl031Rtc;
 use rax_devices::timer::sp804_timer::Sp804DualTimer;
+use rax_isa_arm::aarch32::adapter::context::validate_checkpoint_halt;
+use rax_isa_arm::aarch32::adapter::{
+    apply_public_registers, apply_public_state, public_state, validate_platform_checkpoint_state,
+};
 use rax_isa_arm::aarch32::cpu::{ArmMemory, Armv7Cpu, MemoryError};
 use rax_isa_arm::aarch32::execute::instructions::{
     ExceptionType, ExclusiveMonitor, ExecResult, Executor,
@@ -48,11 +52,6 @@ use rax_state::snapshot::CpuState;
 use rax_state::x86_64::emulator::EmulatorState;
 use serde::{Deserialize, Serialize};
 use vm_memory::{Address, Bytes, GuestAddress, GuestMemory, GuestMemoryMmap};
-
-use crate::arm::aarch32::context::validate_checkpoint_halt;
-use crate::arm::aarch32::{
-    apply_public_registers, apply_public_state, public_state, validate_platform_checkpoint_state,
-};
 
 mod checkpoint;
 pub mod platform;
@@ -1368,6 +1367,9 @@ impl VCpu for Arm926BoardVcpu {
         self.insn_count
     }
 }
+
+#[cfg(test)]
+mod interrupt_tests;
 
 #[cfg(test)]
 mod tests {

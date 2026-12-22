@@ -220,7 +220,7 @@ fn replay_order(
         manual: true,
         signaled: 0,
     }) as u64;
-    let last_error = t.teb + crate::layout::offsets(arch).teb_last_error;
+    let last_error = t.teb + crate::abi::layout::offsets(arch).teb_last_error;
     let mut count = 0;
     let mut excluded = 0;
     let mut frontiers = 0;
@@ -395,7 +395,7 @@ fn replay_grants(arch: WinArch, rows: &[Json]) {
         let before = p.objects.handle_count();
         p.space
             .w32(
-                t.teb + crate::layout::offsets(arch).teb_last_error,
+                t.teb + crate::abi::layout::offsets(arch).teb_last_error,
                 0x1234_5678,
             )
             .unwrap();
@@ -430,7 +430,7 @@ fn replay_grants(arch: WinArch, rows: &[Json]) {
         assert_eq!(p.objects.handle_count(), before, "{context}");
         assert_eq!(
             p.space
-                .u32(t.teb + crate::layout::offsets(arch).teb_last_error)
+                .u32(t.teb + crate::abi::layout::offsets(arch).teb_last_error)
                 .unwrap() as u64,
             number(row, "last_error"),
             "{context}"

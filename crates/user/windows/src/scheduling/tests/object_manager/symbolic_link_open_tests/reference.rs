@@ -191,7 +191,7 @@ fn replay_duplicates(family: &str, expected_rows: usize) {
                 .unwrap();
             p.space
                 .w32(
-                    t.teb + crate::layout::offsets(arch).teb_last_error,
+                    t.teb + crate::abi::layout::offsets(arch).teb_last_error,
                     0xBADC0DE,
                 )
                 .unwrap();
@@ -208,7 +208,7 @@ fn replay_duplicates(family: &str, expected_rows: usize) {
             );
             assert_eq!(
                 p.space
-                    .u32(t.teb + crate::layout::offsets(arch).teb_last_error)
+                    .u32(t.teb + crate::abi::layout::offsets(arch).teb_last_error)
                     .unwrap() as u64,
                 field(&r, "error", 10),
                 "row={r:?}"
@@ -293,7 +293,7 @@ fn replay_duplicate_boundaries(family: &str, expected_rows: usize, protected: bo
             let pseudo = arch.ptr(u64::MAX);
             p.space
                 .w32(
-                    t.teb + crate::layout::offsets(arch).teb_last_error,
+                    t.teb + crate::abi::layout::offsets(arch).teb_last_error,
                     0xBADC0DE,
                 )
                 .unwrap();
@@ -316,7 +316,7 @@ fn replay_duplicate_boundaries(family: &str, expected_rows: usize, protected: bo
             );
             assert_eq!(
                 p.space
-                    .u32(t.teb + crate::layout::offsets(arch).teb_last_error)
+                    .u32(t.teb + crate::abi::layout::offsets(arch).teb_last_error)
                     .unwrap() as u64,
                 field(&r, "error", 10)
             );

@@ -46,7 +46,7 @@
 | `crates/smir/src/lower/regalloc.rs` | x86-oriented physical register model and allocator. |
 | `crates/smir/src/lower/x86_64/` | x86-64 instruction emitter. |
 | `crates/smir/x86_64/src/lower/` | x86-64 lowerer. |
-| `src/smir/lower/x86_64/mod.rs` | x86-64 lowerer and emitter re-exports. |
+| `src/smir/lower/x86_64.rs` | x86-64 lowerer and emitter re-exports. |
 | `crates/smir/src/lower/aarch64/` | native AArch64 lowerer. |
 | `crates/smir/src/lower/cross/riscv/` | RISC-V guest lowering for AArch64 and x86-64. |
 | `crates/smir/src/lower/cross/hexagon/` | Hexagon packet lowering and native entry on AArch64 and x86-64. |

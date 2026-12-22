@@ -73,7 +73,7 @@ impl HexagonCore {
 }
 
 impl HexagonVcpu {
-    pub(super) fn issued_hardware(&self) -> Option<&crate::HexagonHardware> {
+    pub(crate) fn issued_hardware(&self) -> Option<&crate::HexagonHardware> {
         self.effects.issued.as_deref().or_else(|| self.hardware())
     }
 

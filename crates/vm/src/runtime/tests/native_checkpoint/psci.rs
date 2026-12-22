@@ -271,7 +271,7 @@ fn native_pending_start_failure_retains_remaining_cpus_through_real_file() {
     }
     vm.vm
         .as_any()
-        .downcast_ref::<crate::backend::hvf::HvfArm64Vm>()
+        .downcast_ref::<rax_backend::hvf::aarch64::HvfArm64Vm>()
         .unwrap()
         .fail_next_gpr_writes(2, 0, 1);
     assert!(vm.route_interprocessor_requests().is_err());

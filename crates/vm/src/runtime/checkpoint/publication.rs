@@ -1,8 +1,8 @@
 //! A stopped hardware transaction with complete CPU, device and RAM rollback.
 use super::*;
-use crate::backend::CheckpointBoundary;
 use crate::memory::checkpoint::CheckpointPublication;
 use crate::snapshot::{PhysicalMemoryRestore, PhysicalMemorySnapshot, SnapshotBundle};
+use rax_contracts::CheckpointBoundary;
 use vm_memory::GuestMemoryMmap;
 
 pub(super) struct BackendRestore<'a, 'boundary, 'scope> {
@@ -12,7 +12,7 @@ pub(super) struct BackendRestore<'a, 'boundary, 'scope> {
     pub publication: &'a CheckpointPublication<'scope>,
     pub memory: &'a GuestMemoryMmap,
     pub bundle: &'a SnapshotBundle,
-    pub timing: &'a Arc<crate::timing::TimingContext>,
+    pub timing: &'a Arc<TimingContext>,
     pub disposable: bool,
     pub rtc_irq_level: Option<bool>,
     pub serial_irq: Option<u32>,
@@ -135,7 +135,6 @@ impl BackendRestore<'_, '_, '_> {
 
     #[cfg(all(feature = "kvm", target_os = "linux", target_arch = "x86_64"))]
     fn commit_kvm(self, physical: PhysicalMemoryRestore<'_>) -> Result<()> {
-        use crate::backend::kvm::KvmVm;
         let vm = self.vm.as_any().downcast_ref::<KvmVm>().ok_or_else(|| {
             Error::InvalidConfig("native KVM checkpoint requires its managed VM owner".into())
         })?;

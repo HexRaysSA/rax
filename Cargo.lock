@@ -591,7 +591,6 @@ dependencies = [
 name = "rax-backend-emulator"
 version = "0.1.0"
 dependencies = [
- "goblin",
  "libc",
  "rax-checkpoint",
  "rax-config",
@@ -750,6 +749,9 @@ dependencies = [
 name = "rax-isa-arm"
 version = "0.1.0"
 dependencies = [
+ "goblin",
+ "rax-checkpoint",
+ "rax-contracts",
  "rax-core",
  "rax-devices-arm",
  "rax-memory",
@@ -760,6 +762,7 @@ dependencies = [
  "serde",
  "serde_json",
  "tracing",
+ "vm-memory",
 ]
 
 [[package]]
@@ -994,6 +997,7 @@ dependencies = [
  "rax-model-arm",
  "rax-observability",
  "rax-smir",
+ "rax-state",
  "rax-user-core",
  "vm-memory",
 ]

@@ -2,8 +2,8 @@
 
 use super::*;
 use crate::aarch64::execute::tests::pauth::{host_cpu, keyed_cpu};
-use crate::aarch64::pauth::{PauthAlgorithm, PauthProfile};
 use rax_model_arm::common::memory::{MemResult, MmioHandler};
+use rax_state::arm::aarch64::pauth::{PauthAlgorithm, PauthProfile};
 
 fn forms() -> Vec<u32> {
     let mut words = vec![
@@ -310,7 +310,7 @@ fn pauth_jit_promotion_preserves_one_retirement_and_16_counter_ticks_per_system_
 
 #[test]
 fn pauth_jit_authenticated_call_preserves_an_aliased_guest_link_target() {
-    use crate::aarch64::pauth::PauthKeyKind;
+    use rax_state::arm::aarch64::pauth::PauthKeyKind;
     let make = || {
         let mut cpu = keyed_cpu(
             0xd73f_0bdf,
@@ -339,7 +339,7 @@ fn pauth_jit_authenticated_call_preserves_an_aliased_guest_link_target() {
 
 #[test]
 fn pauth_jit_vhe_tagged_load_fault_retains_far_stage_level_and_exception_target() {
-    use crate::aarch64::pauth::PauthKeyKind;
+    use rax_state::arm::aarch64::pauth::PauthKeyKind;
     for el in [0, 2] {
         for fault_exit in [false, true] {
             for pointer in [0xab00_0000_0000_1000, 0xabff_0000_0000_1000] {
@@ -432,7 +432,7 @@ impl ArmMemory for EventDuringLoad {
 
 #[test]
 fn pauth_native_load_preserves_a_peer_event_received_after_frame_export() {
-    use crate::aarch64::pauth::PauthKeyKind;
+    use rax_state::arm::aarch64::pauth::PauthKeyKind;
     use std::sync::Arc;
     use std::sync::atomic::{AtomicU64, Ordering};
     let raw = 0xf820_0fe6; // LDRAA X6,[SP,#0]!

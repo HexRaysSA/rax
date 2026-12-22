@@ -25,7 +25,7 @@ impl HexagonVcpu {
         self.hardware.as_deref()
     }
 
-    pub(super) fn fetch_hardware_word(&mut self, pc: u32) -> Result<u32> {
+    pub(crate) fn fetch_hardware_word(&mut self, pc: u32) -> Result<u32> {
         let request = self
             .hardware()
             .expect("hardware fetch")
@@ -213,7 +213,7 @@ impl HexagonVcpu {
         true
     }
 
-    pub(super) fn read_physical_word(&self, address: u64) -> Result<u32> {
+    pub(crate) fn read_physical_word(&self, address: u64) -> Result<u32> {
         let hw = self.hardware().filter(|hw| hw.monitor()).ok_or_else(|| {
             Error::Emulator("Hexagon physical load without monitor privilege".into())
         })?;
@@ -254,7 +254,7 @@ impl HexagonVcpu {
         })
     }
 
-    pub(super) fn l2_by_address(
+    pub(crate) fn l2_by_address(
         &self,
         address: u32,
         lock: bool,
@@ -268,7 +268,7 @@ impl HexagonVcpu {
             .l2_address(physical, lock))
     }
 
-    pub(super) fn system_result(
+    pub(crate) fn system_result(
         &mut self,
         op: SystemOperation<u8>,
         new_r: &mut [Option<u32>; 32],
@@ -377,7 +377,7 @@ impl HexagonVcpu {
         true
     }
 
-    pub(super) fn supervisor_result(
+    pub(crate) fn supervisor_result(
         &mut self,
         access: SupervisorTransfer,
         new_r: &mut [Option<u32>; 32],

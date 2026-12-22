@@ -5,6 +5,7 @@
 //! retirement follow success. Optimization sees only this instruction.
 
 use super::*;
+use rax_model_arm::aarch64::pauth_instruction::PauthInstruction;
 use rax_smir::ir::ops::{OpKind, SmirOp};
 use rax_smir::ir::types::{BlockId, FunctionId, SourceArch};
 use rax_smir::ir::{SmirBlock, SmirFunction, Terminator};
@@ -94,7 +95,7 @@ impl AArch64Cpu {
     }
 
     fn jit_compile_bounded_word(&mut self, raw: u32, pa: u64) -> Option<JitRegion> {
-        if crate::aarch64::pauth_instruction::PauthInstruction::decode(raw).is_some() {
+        if PauthInstruction::decode(raw).is_some() {
             return self.jit_compile_pauth_instruction(raw);
         }
         let InstructionGraph {

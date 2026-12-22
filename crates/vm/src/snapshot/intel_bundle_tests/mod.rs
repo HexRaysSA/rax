@@ -84,7 +84,7 @@ fn complete(count: u8) -> SnapshotBundle {
                 let apic = if id == 0 {
                     bundle.base.devices.lapic.clone()
                 } else {
-                    crate::devices::lapic::LocalApic::new(u32::from(id))
+                    LocalApic::new(u32::from(id))
                 };
                 apic.checkpoint_at(rax_core::time::Instant::now())
             })
@@ -94,7 +94,7 @@ fn complete(count: u8) -> SnapshotBundle {
         pc: None,
         pl011: None,
     };
-    let mut clock = crate::timing::TimingContext::default().checkpoint_state();
+    let mut clock = rax_core::timing::TimingContext::default().checkpoint_state();
     clock.elapsed_nanos = bundle.base.elapsed_nanos;
     let memory = GuestMemoryMmap::from_ranges(&[(GuestAddress(0), 4096)]).unwrap();
     memory.write_slice(&[0x51; 4096], GuestAddress(0)).unwrap();

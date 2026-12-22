@@ -45,6 +45,11 @@ reason = "One exhaustive operation enum with its metadata. Splitting it needs a 
 files = [["crates/smir/src/ir/ops/kind.rs", 4391, 152504]]
 
 [[oversized]]
+owner = "rax-smir"
+reason = "One table of merge-masked x86-64 forms. Split by operation class when next modified."
+files = [["crates/smir/src/optimize/tests/x86_64/scalar_merge.rs", 6755, 214888]]
+
+[[oversized]]
 owner = "rax-smir-x86_64"
 reason = "Moved unchanged with the x86-64 lowerer. Split by operation class when next modified."
 files = [
@@ -64,30 +69,11 @@ files = [
     ["crates/smir/x86_64/src/admission/tests/evex/register.rs", 3141, 111856],
     ["crates/smir/x86_64/src/admission/tests/gate/integer.rs", 3623, 110157],
     ["crates/smir/x86_64/src/admission/tests/gate/memory.rs", 2834, 77960],
-    ["crates/smir/x86_64/src/admission/tests/vector/state.rs", 3721, 108879],
+    ["crates/smir/x86_64/src/admission/tests/vector/state.rs", 3537, 103362],
     ["crates/smir/x86_64/src/lower/tests/encoding.rs", 5245, 155687],
     ["crates/smir/x86_64/src/lower/tests/state_backed/bits.rs", 2420, 77994],
     ["crates/smir/x86_64/src/lower/tests/state_backed/shifts.rs", 2338, 78418],
     ["crates/smir/x86_64/src/lower/tests/vector/simd.rs", 4523, 144750],
-]
-
-[[oversized]]
-owner = "rax"
-reason = "Tests span lifting, optimization and execution, so they remain in the root package."
-files = [
-    ["src/smir/lift/x86_64/tests/evex/fp.rs", 4218, 136013],
-    ["src/smir/lift/x86_64/tests/legacy/sse.rs", 4910, 153943],
-    ["src/smir/lift/x86_64/tests/scalar/integer.rs", 3225, 95481],
-    ["src/smir/lift/x86_64/tests/vex/instructions.rs", 3980, 130760],
-    ["src/smir/lower/aarch64/tests/apx.rs", 3943, 121941],
-    ["src/smir/lower/aarch64/tests/bit.rs", 5890, 177613],
-    ["src/smir/lower/aarch64/tests/fp.rs", 2406, 66730],
-    ["src/smir/lower/aarch64/tests/memory.rs", 2011, 62252],
-    ["src/smir/lower/aarch64/tests/misc.rs", 2465, 75637],
-    ["src/smir/lower/aarch64/tests/mod.rs", 5200, 153137],
-    ["src/smir/lower/aarch64/tests/shift.rs", 4153, 134850],
-    ["src/smir/lower/aarch64/tests/vector/mod.rs", 2378, 72048],
-    ["src/smir/optimize/tests/scalar_merge.rs", 6755, 215104],
 ]
 
 [[oversized]]
@@ -110,12 +96,30 @@ files = [
 owner = "rax-isa-x86_64"
 reason = "One harness and its case tables per suite. Split by instruction family when next modified."
 files = [
-    ["tests/suites/coverage/x86_64/avx512_inventory.rs", 3147, 121003],
+    ["tests/suites/coverage/x86_64/avx512_inventory.rs", 3147, 120998],
     ["tests/suites/differential/x86_64/fuzz.rs", 6314, 213947],
     ["tests/suites/differential/x86_64/kvm.rs", 60782, 2486690],
     ["tests/suites/differential/x86_64/kvm_avx512.rs", 47401, 1617029],
     ["tests/suites/differential/x86_64/qemu_evex.rs", 9748, 292601],
     ["tests/suites/isa/x86_64/system/mmu.rs", 2022, 64717],
+]
+
+[[oversized]]
+owner = "rax-smir"
+reason = "Tests span lifting, optimization and execution. Split by operation class when next modified."
+files = [
+    ["tests/suites/smir/components/lift/x86_64/evex/fp.rs", 4218, 136000],
+    ["tests/suites/smir/components/lift/x86_64/legacy/sse.rs", 4910, 153943],
+    ["tests/suites/smir/components/lift/x86_64/scalar/integer.rs", 3225, 95481],
+    ["tests/suites/smir/components/lift/x86_64/vex/instructions.rs", 3980, 130760],
+    ["tests/suites/smir/components/lower/aarch64/apx.rs", 3943, 121941],
+    ["tests/suites/smir/components/lower/aarch64/bit.rs", 5890, 177613],
+    ["tests/suites/smir/components/lower/aarch64/fp.rs", 2406, 66730],
+    ["tests/suites/smir/components/lower/aarch64/memory.rs", 2011, 62252],
+    ["tests/suites/smir/components/lower/aarch64/misc.rs", 2465, 75637],
+    ["tests/suites/smir/components/lower/aarch64/mod.rs", 5182, 152946],
+    ["tests/suites/smir/components/lower/aarch64/shift.rs", 4153, 134850],
+    ["tests/suites/smir/components/lower/aarch64/vector/mod.rs", 2378, 72048],
 ]
 
 [[oversized]]
@@ -221,9 +225,9 @@ reason = "BSD calls without a shared subsystem."
 files = ["crates/user/darwin/src/syscall/bsd/misc.rs"]
 
 [[fragments]]
-owner = "rax"
+owner = "rax-smir"
 reason = "Name predates the migration. Rename by behavior when next modified."
-files = ["src/smir/lower/aarch64/tests/misc.rs"]
+files = ["tests/suites/smir/components/lower/aarch64/misc.rs"]
 
 [[fragments]]
 owner = "rax-isa-arm"

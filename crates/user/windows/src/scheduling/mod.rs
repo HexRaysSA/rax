@@ -1002,7 +1002,7 @@ mod tests {
         let (teb, _) =
             p.vm.allocate(
                 None,
-                crate::layout::teb_stride(p.arch),
+                crate::abi::layout::teb_stride(p.arch),
                 mem::RESERVE | mem::COMMIT,
                 prot::READWRITE,
             )
@@ -1025,7 +1025,7 @@ mod tests {
             teb,
             teb_allocation: super::thread::teb::Allocation::single(
                 teb,
-                crate::layout::teb_stride(p.arch),
+                crate::abi::layout::teb_stride(p.arch),
             ),
             stack_base: stack + size,
             stack_limit: stack,
@@ -1649,7 +1649,7 @@ mod tests {
             t.stack_limit = limit;
             p.space
                 .wptr(
-                    t.teb + crate::layout::offsets(arch).teb_stack_limit,
+                    t.teb + crate::abi::layout::offsets(arch).teb_stack_limit,
                     arch.ptr_size(),
                     limit,
                 )

@@ -186,6 +186,7 @@ required = [
     "rax-smir-interpreter",
     "rax-state",
 ]
+optional = ["rax-checkpoint", "rax-contracts"]
 
 [rax-isa-ebpf]
 required = ["rax-memory", "rax-model-ebpf", "rax-state"]
@@ -314,6 +315,7 @@ optional = [
     "rax-model-arm",
     "rax-smir",
 ]
+dev = ["rax-isa-arm", "rax-state", "rax-user-core"]
 
 [rax-user-darwin]
 required = [

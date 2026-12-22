@@ -12,38 +12,32 @@ use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex, RwLock};
 
 use tracing::{debug, info, warn};
-use vm_memory::{Address, GuestAddress, GuestMemory, GuestMemoryMmap, GuestMemoryRegion};
+use vm_memory::GuestMemoryMmap;
 
-use super::context::{PendingWrite, Profile, Retirement};
+use super::context::{PendingWrite, Profile};
 use super::power::Power;
 use crate::hvf::common::status;
 use crate::{Backend, CheckpointBoundary, Vm};
 use rax_config::CheckpointConfig;
 use rax_config::kinds::{ArchKind, BackendKind};
 use rax_contracts::backend_context::{BackendContext, BackendContexts};
-use rax_contracts::{CpuPowerRequest, VCpu, VcpuExit};
+use rax_contracts::{CpuPowerRequest, VCpu};
 use rax_core::{Error, Result};
 use rax_isa_arm::aarch64::AArch64Cpu;
 use rax_memory::arm_virt::{AARCH64_GICD_BASE, AARCH64_GICR_BASE};
-use rax_memory::guest::GuestMemoryWrapper;
-use rax_state::snapshot::{Aarch64CpuState, Aarch64Registers, Aarch64SystemRegisters, CpuState};
+use rax_state::snapshot::CpuState;
 
 use bindings::*;
+use execution::slice;
+use memory::{mmio::PendingMmioRead, registration::RegisteredMemory};
 
 mod bindings;
 mod checkpoint;
-mod checkpoint_api;
-mod mmio;
-mod psci;
-mod restore;
-mod run;
-mod slice;
-mod stack;
-mod state;
-mod vm_checkpoint;
+mod execution;
+mod memory;
+mod registers;
 mod vtimer_clock;
-mod worker;
-pub use worker::HvfArm64Vcpu;
+pub use execution::worker::HvfArm64Vcpu;
 
 /// ARM64 HVF backend.
 pub struct HvfArm64Backend;
@@ -183,11 +177,6 @@ struct NativeTopology {
     configured: Option<(u8, u64)>,
     created: BTreeSet<u32>,
 }
-struct RegisteredMemory {
-    memory: GuestMemoryMmap,
-    ram_base: u64,
-    ram_size: u64,
-}
 struct OwnedHypervisorObject(*mut std::ffi::c_void);
 impl Drop for OwnedHypervisorObject {
     fn drop(&mut self) {
@@ -195,83 +184,6 @@ impl Drop for OwnedHypervisorObject {
             // SAFETY: SDK create returned one owned OS object reference.
             unsafe { os_release(self.0) };
         }
-    }
-}
-fn same_memory(left: &GuestMemoryMmap, right: &GuestMemoryMmap) -> bool {
-    let identity = |region: &vm_memory::GuestRegionMmap| {
-        (
-            region.start_addr().raw_value(),
-            region.len(),
-            region.as_ptr() as usize,
-        )
-    };
-    left.iter().map(identity).eq(right.iter().map(identity))
-}
-impl NativeVmLifetime {
-    fn admit_memory(&self, memory: &GuestMemoryMmap) -> Result<()> {
-        let mapping = self
-            .mapping
-            .lock()
-            .map_err(|_| Error::Emulator("native RAM mapping lock poisoned".into()))?;
-        if mapping
-            .as_ref()
-            .is_some_and(|mapped| !same_memory(&mapped.memory, memory))
-        {
-            return Err(Error::InvalidConfig(
-                "native vCPU memory differs from registered VM RAM".into(),
-            ));
-        }
-        Ok(())
-    }
-}
-
-fn checked_arm_ram_mapping(
-    region_start: u64,
-    region_len: u64,
-    ram_base: u64,
-    ram_size: u64,
-) -> Result<(u64, usize, usize)> {
-    let ram_end = ram_base.checked_add(ram_size).ok_or_else(|| {
-        Error::InvalidConfig(format!(
-            "ARM RAM window {:#x} + {:#x} overflows guest address space",
-            ram_base, ram_size
-        ))
-    })?;
-
-    if region_start != 0 || ram_end > region_len {
-        return Err(Error::InvalidConfig(format!(
-            "guest memory region (start {:#x}, len {:#x}) does not cover ARM RAM window {:#x}..{:#x}",
-            region_start, region_len, ram_base, ram_end
-        )));
-    }
-
-    let host_offset = usize::try_from(ram_base).map_err(|_| {
-        Error::InvalidConfig("ARM RAM base does not fit in host address size".to_string())
-    })?;
-    let map_size = usize::try_from(ram_size).map_err(|_| {
-        Error::InvalidConfig("ARM RAM size does not fit in host address size".to_string())
-    })?;
-
-    Ok((ram_end, host_offset, map_size))
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn checked_arm_ram_mapping_accepts_covered_window() {
-        let mapping = checked_arm_ram_mapping(0, 0x5000, 0x1000, 0x2000).unwrap();
-        assert_eq!(mapping, (0x3000, 0x1000, 0x2000));
-    }
-
-    #[test]
-    fn checked_arm_ram_mapping_rejects_overflowing_window() {
-        let err = checked_arm_ram_mapping(0, 0x1000, 0x800, u64::MAX).unwrap_err();
-        assert!(
-            err.to_string().contains("overflows guest address space"),
-            "{err}"
-        );
     }
 }
 
@@ -298,76 +210,6 @@ impl HvfArm64Vm {
             .lock()
             .unwrap()
             .insert(id, (reg, count));
-    }
-
-    /// Register guest RAM with the VM.
-    ///
-    /// Only the window `[ram_base, ram_base + ram_size)` of the flat backing
-    /// allocation is mapped into the guest: ARM platform RAM starts at
-    /// `ram_base` (0x4000_0000), and everything below must stay unmapped so
-    /// device MMIO (UART, ...) traps out as data aborts. The GIC frames are
-    /// claimed by the in-kernel GIC.
-    pub fn register_memory(
-        &self,
-        mem: &GuestMemoryWrapper,
-        ram_base: u64,
-        ram_size: u64,
-    ) -> Result<()> {
-        let _boundary = self.lifetime.stopped()?;
-        let mut mapping = self
-            .lifetime
-            .mapping
-            .lock()
-            .map_err(|_| Error::Emulator("native RAM mapping lock poisoned".into()))?;
-        if let Some(mapped) = mapping.as_ref() {
-            if mapped.ram_base == ram_base
-                && mapped.ram_size == ram_size
-                && same_memory(&mapped.memory, mem.memory())
-            {
-                return Ok(());
-            }
-            return Err(Error::InvalidConfig(
-                "native RAM is already registered with another backing/window".into(),
-            ));
-        }
-
-        let region = mem
-            .memory()
-            .iter()
-            .next()
-            .ok_or_else(|| Error::InvalidConfig("no guest memory region".to_string()))?;
-        let region_len = region.len();
-        let (_ram_end, host_offset, map_size) =
-            checked_arm_ram_mapping(region.start_addr().0, region_len, ram_base, ram_size)?;
-        let host_addr = unsafe { (region.as_ptr() as *mut std::ffi::c_void).add(host_offset) };
-
-        debug!(
-            guest_addr = format!("{:#x}", ram_base),
-            size = ram_size,
-            "Mapping guest RAM"
-        );
-
-        let flags = HV_MEMORY_READ | HV_MEMORY_WRITE | HV_MEMORY_EXEC;
-        let ret = unsafe { hv_vm_map(host_addr, ram_base, map_size, flags) };
-        if ret != HV_SUCCESS {
-            return Err(Error::Emulator(format!(
-                "Failed to map RAM at {:#x}: {}",
-                ram_base,
-                hv_error_string(ret)
-            )));
-        }
-
-        *mapping = Some(RegisteredMemory {
-            memory: mem.memory().clone(),
-            ram_base,
-            ram_size,
-        });
-        info!(
-            ram_base = format!("{:#x}", ram_base),
-            ram_size = ram_size,
-            "Mapped guest RAM to ARM64 HVF VM"
-        );
-        Ok(())
     }
 }
 
@@ -535,7 +377,7 @@ impl Vm for HvfArm64Vm {
             )));
         }
         let (mut base, mut count) = (0, 0);
-        checkpoint_api::check(
+        checkpoint::api::check(
             unsafe { hv_gic_get_spi_interrupt_range(&mut base, &mut count) },
             "query native SPI range",
         )?;
@@ -588,8 +430,6 @@ impl Drop for NativeVmLifetime {
         }
     }
 }
-
-use self::mmio::PendingMmioRead;
 
 /// Native state used only by its creating worker thread.
 struct HvfArm64Core {
@@ -686,304 +526,6 @@ impl HvfArm64Core {
         core.startup_sctlr = core.read_sys_reg(HV_SYS_REG_SCTLR_EL1)?;
         Ok(core)
     }
-
-    fn spawn_kick_thread(&self) -> std::io::Result<std::thread::JoinHandle<()>> {
-        #[cfg(any(test, feature = "test-instrumentation"))]
-        if self
-            ._vm
-            .test_kick_spawn_failure
-            .swap(false, Ordering::AcqRel)
-        {
-            return Err(std::io::Error::other("injected native kick spawn failure"));
-        }
-        // SDK WFI/timer handling can otherwise park the VMM loop indefinitely.
-        let stop = self.kick_stop.clone();
-        let cancellation = self._vm.cancellation.clone();
-        let vcpu = self.vcpu;
-        std::thread::Builder::new()
-            .name(format!("rax-hvf-arm64-kick-{}", self.id))
-            .spawn(move || {
-                let mut handle = vcpu;
-                while !stop.load(Ordering::Relaxed) {
-                    std::thread::sleep(slice::KICK_PERIOD);
-                    // SAFETY: the SDK accepts exit requests from another thread.
-                    // The one-element handle list is local and initialized. Core
-                    // joins this thread before destroying the handle or VM/backing.
-                    let result = unsafe { hv_vcpus_exit(&mut handle, 1) };
-                    cancellation.record(result);
-                }
-            })
-    }
-
-    /// Read a general-purpose register
-    fn read_gpr(&self, reg: hv_reg_t) -> Result<u64> {
-        let mut value: u64 = 0;
-        let ret = unsafe { hv_vcpu_get_reg(self.vcpu, reg, &mut value) };
-        if ret != HV_SUCCESS {
-            return Err(Error::Emulator(format!(
-                "Failed to read register {}: {}",
-                reg,
-                hv_error_string(ret)
-            )));
-        }
-        Ok(value)
-    }
-
-    /// Write a general-purpose register.
-    fn write_gpr(&self, reg: hv_reg_t, value: u64) -> Result<()> {
-        Self::write_gpr_for(&self._vm, self.id, self.vcpu, reg, value)
-    }
-
-    // Separate scalar SDK identity from the retained transaction's field borrow.
-    fn write_gpr_for(
-        _lifetime: &NativeVmLifetime,
-        _id: u32,
-        vcpu: hv_vcpu_t,
-        reg: hv_reg_t,
-        value: u64,
-    ) -> Result<()> {
-        #[cfg(any(test, feature = "test-instrumentation"))]
-        {
-            let mut failures = _lifetime.test_gpr_failures.lock().unwrap();
-            if let Some((selected, remaining)) = failures.get_mut(&_id) {
-                if *selected == reg && *remaining != 0 {
-                    *remaining -= 1;
-                    return Err(Error::Emulator("injected native GPR write failure".into()));
-                }
-            }
-        }
-        // SAFETY: the permanent owner supplies its retained live SDK handle;
-        // the enclosing request excludes entry/publication and these scalar
-        // arguments contain no borrowed FFI storage.
-        let ret = unsafe { hv_vcpu_set_reg(vcpu, reg, value) };
-        if ret != HV_SUCCESS {
-            return Err(Error::Emulator(format!(
-                "Failed to write register {}: {}",
-                reg,
-                hv_error_string(ret)
-            )));
-        }
-        #[cfg(any(test, feature = "test-instrumentation"))]
-        {
-            // Exercise a writer that publishes its architectural value before
-            // reporting failure. The real SDK setter above already succeeded;
-            // this is a test-wrapper fault, not an actual SDK error status.
-            let mut failures = _lifetime.test_gpr_after_failures.lock().unwrap();
-            if let Some((selected, remaining)) = failures.get_mut(&_id) {
-                if *selected == reg && *remaining != 0 {
-                    *remaining -= 1;
-                    return Err(Error::Emulator(
-                        "injected native GPR write failure after mutation".into(),
-                    ));
-                }
-            }
-        }
-        Ok(())
-    }
-
-    /// Read a system register
-    fn read_sys_reg(&self, reg: hv_sys_reg_t) -> Result<u64> {
-        let mut value: u64 = 0;
-        let ret = unsafe { hv_vcpu_get_sys_reg(self.vcpu, reg, &mut value) };
-        if ret != HV_SUCCESS {
-            return Err(Error::Emulator(format!(
-                "Failed to read system register {:#x}: {}",
-                reg,
-                hv_error_string(ret)
-            )));
-        }
-        Ok(value)
-    }
-
-    /// Write a system register
-    fn write_sys_reg(&self, reg: hv_sys_reg_t, value: u64) -> Result<()> {
-        let ret = unsafe { hv_vcpu_set_sys_reg(self.vcpu, reg, value) };
-        if ret != HV_SUCCESS {
-            return Err(Error::Emulator(format!(
-                "Failed to write system register {:#x}: {}",
-                reg,
-                hv_error_string(ret)
-            )));
-        }
-        Ok(())
-    }
-
-    /// Read a SIMD/FP register
-    fn read_simd_reg(&self, reg: hv_simd_fp_reg_t) -> Result<[u64; 2]> {
-        let mut value = hv_simd_fp_uchar16_t::default();
-        let ret = unsafe { hv_vcpu_get_simd_fp_reg(self.vcpu, reg, &mut value) };
-        if ret != HV_SUCCESS {
-            return Err(Error::Emulator(format!(
-                "Failed to read SIMD register {}: {}",
-                reg,
-                hv_error_string(ret)
-            )));
-        }
-        Ok(value.as_u64_pair())
-    }
-
-    /// Write a SIMD/FP register
-    fn write_simd_reg(&self, reg: hv_simd_fp_reg_t, value: [u64; 2]) -> Result<()> {
-        let value = hv_simd_fp_uchar16_t::from_u64_pair(value);
-        let ret = unsafe { hv_vcpu_set_simd_fp_reg(self.vcpu, reg, value) };
-        if ret != HV_SUCCESS {
-            return Err(Error::Emulator(format!(
-                "Failed to write SIMD register {}: {}",
-                reg,
-                hv_error_string(ret)
-            )));
-        }
-        Ok(())
-    }
-
-    /// Advance PC past the current instruction
-    fn advance_pc(&self, insn_len: u64) -> Result<()> {
-        let pc = self.read_gpr(HV_REG_PC)?;
-        self.write_gpr(HV_REG_PC, pc.wrapping_add(insn_len))
-    }
-
-    /// Handle a data abort exception: emulate the trapped load/store as an
-    /// MMIO transaction. A scalar read retains its faulting PC until complete
-    /// input is published by `complete_io_in`. A store retains its faulting PC
-    /// until the caller acknowledges successful output dispatch.
-    fn handle_data_abort(&mut self, exit_info: &hv_vcpu_exit) -> Result<VcpuExit> {
-        let exc = exit_info.exception;
-        let iss = exc.iss();
-        let addr = exc.physical_address;
-
-        // Without a valid instruction syndrome (ISV=0: LDP/STP, writeback
-        // forms, ...) the access cannot be reconstructed from the ESR alone.
-        if (iss >> 24) & 1 == 0 {
-            let pc = self.read_gpr(HV_REG_PC).unwrap_or(0);
-            return Ok(VcpuExit::Unknown(format!(
-                "data abort without ISV at {addr:#x} (pc={pc:#x}); \
-                 unsupported instruction form for MMIO"
-            )));
-        }
-
-        let size = 1u8 << exc.access_size();
-        let rt = exc.srt();
-
-        if exc.is_write() {
-            let data = if rt < 31 { self.read_gpr(rt)? } else { 0 };
-            let data_bytes = match size {
-                1 => vec![data as u8],
-                2 => (data as u16).to_le_bytes().to_vec(),
-                4 => (data as u32).to_le_bytes().to_vec(),
-                _ => data.to_le_bytes().to_vec(),
-            };
-            if exc.instruction_length() != 4 {
-                return Err(Error::Emulator(
-                    "native scalar MMIO store requires a four-byte AArch64 instruction".into(),
-                ));
-            }
-            let next_pc = self.read_gpr(HV_REG_PC)?.wrapping_add(4);
-            self.pending_mmio_write = Some(PendingWrite {
-                address: addr,
-                data: data_bytes.clone(),
-                retirement: Some(Retirement {
-                    next_pc,
-                    acknowledged: false,
-                }),
-            });
-            Ok(VcpuExit::MmioWrite {
-                addr,
-                data: data_bytes,
-            })
-        } else {
-            if exc.instruction_length() != 4 {
-                return Err(Error::Emulator(
-                    "native scalar MMIO read requires a four-byte AArch64 instruction".into(),
-                ));
-            }
-            let retire_pc = self.read_gpr(HV_REG_PC)?.wrapping_add(4);
-            self.pending_mmio_read = Some(PendingMmioRead {
-                addr,
-                rt,
-                sign_extend: exc.sign_extend(),
-                sixty_four: (iss >> 15) & 1 != 0,
-                size,
-                retire_pc: Some(retire_pc),
-            });
-            Ok(VcpuExit::MmioRead { addr, size })
-        }
-    }
-
-    /// Handle a PSCI call (SMCCC) made via HVC/SMC. Returns Some(exit) when
-    /// the call terminates the VM, None to continue with x0 set to the result.
-    fn handle_psci(&mut self) -> Result<Option<VcpuExit>> {
-        const PSCI_VERSION: u32 = 0x8400_0000;
-        const CPU_SUSPEND_32: u32 = 0x8400_0001;
-        const CPU_OFF: u32 = 0x8400_0002;
-        const CPU_ON_32: u32 = 0x8400_0003;
-        const CPU_ON_64: u32 = 0xC400_0003;
-        const MIGRATE_INFO_TYPE: u32 = 0x8400_0006;
-        const SYSTEM_OFF: u32 = 0x8400_0008;
-        const SYSTEM_RESET: u32 = 0x8400_0009;
-        const PSCI_FEATURES: u32 = 0x8400_000A;
-
-        const SUCCESS: u64 = 0;
-        const NOT_SUPPORTED: u64 = -1i64 as u64;
-
-        let func = self.read_gpr(HV_REG_X0)? as u32;
-        let result = match func {
-            PSCI_VERSION => 0x0001_0001, // PSCI 1.1
-            MIGRATE_INFO_TYPE => 2,      // no trusted OS
-            SYSTEM_OFF => {
-                info!("PSCI SYSTEM_OFF: guest requested power-off");
-                self.psci_system_shutdown()?;
-                self.shutdown = true;
-                return Ok(Some(VcpuExit::Shutdown));
-            }
-            SYSTEM_RESET => {
-                info!("PSCI SYSTEM_RESET: guest requested reset; shutting down");
-                self.psci_system_shutdown()?;
-                self.shutdown = true;
-                return Ok(Some(VcpuExit::Shutdown));
-            }
-            PSCI_FEATURES => {
-                let queried = self.read_gpr(HV_REG_X1)? as u32;
-                match queried {
-                    PSCI_VERSION | SYSTEM_OFF | SYSTEM_RESET | PSCI_FEATURES
-                    | MIGRATE_INFO_TYPE | CPU_ON_32 | CPU_ON_64 | CPU_OFF | 0x8400_0004
-                    | 0xc400_0004 => SUCCESS,
-                    _ => NOT_SUPPORTED,
-                }
-            }
-            CPU_ON_32 | CPU_ON_64 => self.psci_cpu_on(func == CPU_ON_64)?,
-            0x8400_0004 | 0xc400_0004 => self.psci_affinity_info(func == 0xc400_0004)?,
-            CPU_OFF => {
-                if self.psci_cpu_off()? {
-                    return Ok(Some(VcpuExit::Hlt));
-                }
-                NOT_SUPPORTED
-            }
-            CPU_SUSPEND_32 => NOT_SUPPORTED,
-            _ => {
-                debug!(func = format!("{func:#x}"), "unhandled SMCCC/PSCI call");
-                NOT_SUPPORTED
-            }
-        };
-        self.write_gpr(HV_REG_X0, result)?;
-        Ok(None)
-    }
-
-    /// RAZ/WI emulation for system registers HVF traps instead of handling
-    /// (PMU, OS lock, implementation-defined). Reads return 0, writes are
-    /// dropped.
-    fn handle_sysreg_trap(&mut self, exc: &hv_vcpu_exit_exception) -> Result<()> {
-        let iss = exc.iss();
-        let is_read = iss & 1 != 0;
-        let rt = (iss >> 5) & 0x1F;
-        debug!(
-            syndrome = format!("{:#x}", exc.syndrome),
-            is_read, rt, "Trapped system register access (RAZ/WI)"
-        );
-        if is_read && rt < 31 {
-            self.write_gpr(rt, 0)?;
-        }
-        self.advance_pc(4)
-    }
 }
 
 impl HvfArm64Core {
@@ -1001,62 +543,6 @@ impl HvfArm64Core {
         self.io_completion_error = None;
         self.shutdown = false;
         self.clear_system_shutdown()?;
-        Ok(())
-    }
-
-    fn complete_io_in(&mut self, data: &[u8]) {
-        let Some(pending) = self.pending_mmio_read else {
-            return;
-        };
-        if data.len() < usize::from(pending.size) {
-            return;
-        }
-        let input = &data[..usize::from(pending.size)];
-        if self
-            .pending_io_reply
-            .as_ref()
-            .is_some_and(|saved| saved != input)
-        {
-            self.io_completion_error = Some(Error::Emulator(
-                "native read already has a different staged reply".into(),
-            ));
-            return;
-        }
-        self.pending_io_reply = Some(input.to_vec());
-        if let Err(error) = self.finish_pending_read() {
-            self.io_completion_error = Some(error);
-        }
-    }
-
-    fn complete_io_out(&mut self) -> Result<()> {
-        let lifetime = &self._vm;
-        let id = self.id;
-        let vcpu = self.vcpu;
-        self.pending_mmio_write
-            .as_mut()
-            .ok_or_else(|| Error::Emulator("native output has no pending store".into()))?
-            .acknowledge(|pc| Self::write_gpr_for(lifetime, id, vcpu, HV_REG_PC, pc))?;
-        self.pending_mmio_write = None;
-        Ok(())
-    }
-
-    fn finish_pending_read(&mut self) -> Result<()> {
-        let pending = self
-            .pending_mmio_read
-            .ok_or_else(|| Error::Emulator("staged native reply has no request".into()))?;
-        let data = self
-            .pending_io_reply
-            .as_ref()
-            .ok_or_else(|| Error::Emulator("native reply data is absent".into()))?
-            .clone();
-        match pending.complete(&data, |rt, value| self.write_gpr(rt, value)) {
-            Ok(false) => return Err(Error::Emulator("native staged reply is incomplete".into())),
-            Err(error) => return Err(error),
-            Ok(true) => {}
-        }
-        self.pending_mmio_read = None;
-        self.pending_io_reply = None;
-        self.io_completion_error = None;
         Ok(())
     }
 

@@ -1,6 +1,6 @@
 //! Controller-only routing; native CPU callbacks occur after these locks drop.
-use crate::devices::{ioapic::IoApic, lapic::LocalApic};
-use crate::error::{Error, Result};
+use rax_core::error::{Error, Result};
+use rax_devices::interrupt::{ioapic::IoApic, lapic::LocalApic};
 
 pub(super) fn accepts_pic_on_lint0(apic: &LocalApic) -> bool {
     const LINT0: u64 = 0x350;
@@ -97,7 +97,7 @@ pub(super) fn route_messages(
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::devices::bus::MmioDevice;
+    use rax_devices::bus::MmioDevice;
     use std::sync::Mutex;
 
     fn program(
@@ -283,9 +283,9 @@ mod tests {
             assert_eq!(io.pending().len(), 1);
             assert_eq!(io.pending()[0].level_triggered, level);
             let image = io.checkpoint_state().unwrap();
-            let bytes = crate::codec::serialize(&image).unwrap();
-            let image: crate::devices::ioapic::IoApicCheckpoint =
-                crate::codec::deserialize_strict(&bytes).unwrap();
+            let bytes = rax_core::codec::serialize(&image).unwrap();
+            let image: rax_devices::interrupt::ioapic::IoApicCheckpoint =
+                rax_core::codec::deserialize_strict(&bytes).unwrap();
             let mut restored = IoApic::new();
             image.prepare().unwrap().commit(&mut restored);
 

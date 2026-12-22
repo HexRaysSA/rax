@@ -400,10 +400,10 @@ fn wow64_startup_teb_teardown_preserves_replacement_allocation() {
     let id = child(p);
     let thread = p.threads.remove(&id).unwrap();
     let teb = thread.teb;
-    p.vm.release(crate::layout::SYSTEM_AREA).unwrap();
+    p.vm.release(crate::abi::layout::SYSTEM_AREA).unwrap();
     p.vm.allocate(
-        Some(crate::layout::SYSTEM_AREA),
-        crate::layout::SYSTEM_AREA_END - crate::layout::SYSTEM_AREA,
+        Some(crate::abi::layout::SYSTEM_AREA),
+        crate::abi::layout::SYSTEM_AREA_END - crate::abi::layout::SYSTEM_AREA,
         mem::RESERVE | mem::COMMIT,
         prot::READWRITE,
     )

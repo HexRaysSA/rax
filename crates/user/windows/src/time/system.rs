@@ -3,7 +3,7 @@
 //! The page is updated on the executing guest's thread. No host updater races
 //! guest memory, and no guest pointer or value enters the native clock calls.
 
-use crate::layout::{KUSER_SHARED_DATA, kuser};
+use crate::abi::layout::{KUSER_SHARED_DATA, kuser};
 use rax_user_core::mm::{AddressSpace, Mapping, MmError, PAGE_SIZE, Perms};
 use std::io;
 

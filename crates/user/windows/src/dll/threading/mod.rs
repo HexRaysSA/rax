@@ -9,9 +9,9 @@ mod objects;
 mod tests;
 mod waits;
 
+use super::super::abi::layout::offsets;
 use super::super::arch::WinArch;
 use super::super::hle::{ApiResult, Arg::*, Conv::Stdcall, Ctx, Export, Flow};
-use super::super::layout::offsets;
 use super::super::memory::{Mem, MemFault};
 use super::super::nt::{error::*, status_to_error};
 use super::super::objects::{ObjId, Object};

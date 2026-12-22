@@ -4,10 +4,10 @@
 
 use super::named_object::{Checked, Failure, finish, status};
 use super::query::probe_write;
+use crate::abi::layout::offsets;
 use crate::arch::WinArch;
 use crate::filesystem::{self, FileIdentity, FileLifetime};
 use crate::hle::{ApiResult, Ctx};
-use crate::layout::offsets;
 use crate::memory::Mem;
 use crate::nt::status::*;
 use crate::object_namespace::{ImageSection, file_image};

@@ -4,7 +4,7 @@ use super::*;
 #[test]
 #[ignore = "requires physical Apple Silicon and com.apple.security.hypervisor entitlement"]
 fn native_live_uart_checkpoint_requires_matching_spi_level() {
-    use crate::machine::arm_virt::AARCH64_UART_IRQ;
+    use crate::machine::arm::virt::AARCH64_UART_IRQ;
 
     let fixture = Fixture::new();
     let mut vm = Vmm::new_resume(fixture.config(1)).unwrap();

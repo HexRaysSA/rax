@@ -7,6 +7,7 @@
 #[cfg(feature = "guest-arm")]
 pub mod arm;
 pub mod common;
+mod devices;
 #[cfg(feature = "guest-hexagon")]
 pub mod hexagon;
 #[cfg(feature = "guest-riscv")]
@@ -23,22 +24,25 @@ pub use arm::{
     virt as arm_virt,
 };
 pub use common::{atags, fdt};
+pub use devices::{BoardDevices, BoardSetup};
+pub(crate) use devices::{PL011_MMIO_LEN, SERIAL_BASE};
 #[cfg(feature = "guest-hexagon")]
 pub use hexagon::{baremetal as hexagon_baremetal, comet as hexagon_comet};
 #[cfg(feature = "guest-riscv")]
 pub use riscv::{gsc, virt as riscv_virt};
 pub use x86_64::pc;
 
-use std::sync::Arc;
+use std::sync::{Arc, Mutex};
 
 use vm_memory::{GuestAddress, GuestMemoryMmap};
 
-#[cfg(all(feature = "kvm", target_os = "linux", target_arch = "x86_64"))]
-use crate::backend::kvm::KvmVm;
 use crate::config::{ArchKind, VmConfig};
-use crate::devices::bus::{IoBus, MmioBus};
-use crate::error::Result;
 use crate::vcpu::{CpuState, Registers, SystemRegisters};
+#[cfg(all(feature = "kvm", target_os = "linux", target_arch = "x86_64"))]
+use rax_backend::kvm::KvmVm;
+use rax_core::error::Result;
+use rax_devices::bus::{IoBus, MmioBus};
+use rax_devices::pci::PciStub;
 
 /// Boot information for ARM platforms.
 #[derive(Clone, Debug)]
@@ -150,6 +154,30 @@ pub trait Machine: Send + Sync {
     ) -> Result<Option<x86_64::pc::PcDevices>> {
         self.setup_devices(io_bus, mmio_bus)?;
         Ok(None)
+    }
+
+    /// Create and connect the PCI host bridge of a board that has one.
+    ///
+    /// The VM calls this after `setup_owned_devices`. It attaches the optional
+    /// PCI models to the bridge before it calls `setup_board_devices`.
+    fn setup_pci_bridge(
+        &self,
+        _io_bus: &mut IoBus,
+        _mmio_bus: &mut MmioBus,
+    ) -> Result<Option<Arc<Mutex<PciStub>>>> {
+        Ok(None)
+    }
+
+    /// Create and connect the console, timer and interrupt controllers.
+    ///
+    /// By default the console is a 16550 at `serial_mmio_base`.
+    fn setup_board_devices(
+        &self,
+        setup: &BoardSetup<'_>,
+        io_bus: &mut IoBus,
+        mmio_bus: &mut MmioBus,
+    ) -> Result<BoardDevices> {
+        BoardDevices::with_uart(self.serial_mmio_base(), setup, io_bus, mmio_bus)
     }
 
     /// Load with the same machine-local devices returned by setup_owned_devices.

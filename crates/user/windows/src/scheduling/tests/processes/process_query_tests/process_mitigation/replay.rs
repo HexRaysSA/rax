@@ -88,7 +88,7 @@ fn native_process_mitigation_filter_replays_complete_native_fault_handle_and_ali
             });
             handles[index] = u64::from(p.objects.open_access(object, false, access).unwrap());
         }
-        let error = t.teb + crate::layout::offsets(arch).teb_last_error;
+        let error = t.teb + crate::abi::layout::offsets(arch).teb_last_error;
         p.space.w32(error, 0x1234_5678).unwrap();
         let before = (
             p.rng,

@@ -782,6 +782,8 @@ dependencies = [
 name = "rax-isa-arm"
 version = "0.1.0"
 dependencies = [
+ "rax-checkpoint",
+ "rax-contracts",
  "rax-core",
  "rax-devices-arm",
  "rax-memory",
@@ -791,6 +793,7 @@ dependencies = [
  "rax-state",
  "serde",
  "tracing",
+ "vm-memory",
 ]
 
 [[package]]

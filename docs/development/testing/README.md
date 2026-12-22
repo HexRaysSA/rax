@@ -88,6 +88,7 @@ its source. This table describes the domains of the main targets.
 | `riscv_smir_x86_jit` | `tests/suites/smir/jit/riscv_x86_64.rs` | RISC-V native x86-64 host |
 | `riscv_vector` | `tests/suites/differential/riscv/vector.rs` | RVV differential |
 | `smir_avx10_roundtrip` | `tests/suites/smir/roundtrip/avx10.rs` | x86/AVX10 lift round trip |
+| `smir_components` | `tests/suites/smir/components/main.rs` | Lifted, optimized and lowered SMIR compared with direct CPU execution |
 | `smir_jit_evex_masking` | `tests/suites/smir/jit/x86_64_evex_masking.rs` | EVEX mask lowering/JIT |
 | `smir_jit_vcpu` | `tests/suites/smir/jit/x86_64.rs` | x86 vCPU native x86-64 JIT |
 | `smir_jit_x86_aarch64` | `tests/suites/smir/jit/x86_64_aarch64.rs` | x86 vCPU native AArch64 JIT |
@@ -126,12 +127,12 @@ This table is an interface: changing a target name breaks CI and developer comma
 | Hexagon HVX | `hexagon_hvx_diff` and/or `hexagon_hvx_mem_diff` | packet/SMIR tests |
 | RISC-V scalar | `riscv_diff` | `riscv_boot`, `riscv_smir_lift`, host JIT target if admitted |
 | RVV | `riscv_vector` | lift and both host-JIT targets where supported |
-| eBPF / Solana SBPF | `ebpf_smir_lift`, `ebpf_diff` | `isa_oracle`, library `isa::ebpf` unit tests |
-| SMIR optimizer | affected lift test plus native target | O0/O2 differential corpus and fallback counters |
+| eBPF / Solana SBPF | `ebpf_smir_lift`, `ebpf_diff` | `isa_oracle`, unit tests of `rax-model-ebpf` and of `rax-isa-ebpf` with `smir`, `ebpf::` tests of `rax-backend-emulator` |
+| SMIR optimizer | `rax-smir`, `smir_components`, affected lift test plus native target | O0/O2 differential corpus and fallback counters |
 | native x86 lowerer | `smir_jit_vcpu`, relevant EVEX test | runtime `RAX_JIT_VERIFY=1`, benchmark and SMC cases |
-| native AArch64 lowerer | `aarch64_smir_native` or cross-host target | run on actual AArch64 host; fallback/flags cases |
+| native AArch64 lowerer | `smir_components`, `aarch64_smir_native` or cross-host target | run on actual AArch64 host; fallback/flags cases |
 | machine/device | matching machine target | guest integration, interrupt, checkpoint round trip |
-| Linux process emulation | `rax-user-linux`, root `user::` tests and `user_linux` | matching-layout and compatibility conversions; interpreter/JIT modes; opt-in Docker oracle; i386 library cases separately |
+| Linux process emulation | `rax-user-linux`, `rax-user-cpu` and `user_linux` | matching-layout and compatibility conversions; interpreter/JIT modes; opt-in Docker oracle; i386 library cases separately |
 | CLI/config | unit/API tests plus representative launch | precedence and error-message tests |
 | C API | `cargo test -p rax-capi` plus C/C++ examples | static/dynamic build, panic boundary, symbol/ABI check |
 | generated tooling | tooling/inventory target | regenerate in clean tree and assert no unexplained diff |
@@ -146,8 +147,7 @@ links the corresponding runtime descriptions.
 
 ```sh
 cargo test --locked -p rax-user-linux --lib
-cargo test --locked -p rax --no-default-features \
-  --features all-guests,all-personalities,smir-jit --lib user::
+cargo test --locked -p rax-user-cpu --features smir-jit --lib
 cargo test --release --locked --no-default-features \
   --features all-guests,all-personalities,smir-jit --test user_linux
 ```

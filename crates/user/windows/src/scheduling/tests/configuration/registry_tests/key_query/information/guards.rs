@@ -193,7 +193,7 @@ fn replay(arch: WinArch, encoded: &[u8]) {
                 .map_or(0, |record| record.len() as u64)
         };
         let defined_scratch = converted && writable(base, returned, 4, &flags) && length >= minimum;
-        let last_error = t.teb + crate::layout::offsets(arch).teb_last_error;
+        let last_error = t.teb + crate::abi::layout::offsets(arch).teb_last_error;
         p.space.w32(last_error, 0x12345678).unwrap();
         let actual = call(
             p,

@@ -1,8 +1,8 @@
 //! Exception, barrier, and system instruction execution
 
 use crate::aarch64::cpu::AArch64Cpu;
-use crate::aarch64::exception_return::uses_aarch32;
 use crate::aarch64::memory::{fsc_for_fault, translation_fault_type_of};
+use rax_model_arm::aarch64::exception_return::uses_aarch32;
 use rax_model_arm::common::cpu::{ArmError, CpuExit};
 use rax_model_arm::common::sysreg::Aarch64SysRegEncoding;
 

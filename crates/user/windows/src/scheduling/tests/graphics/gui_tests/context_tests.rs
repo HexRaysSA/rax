@@ -21,7 +21,7 @@ fn select(p: &mut Proc, arch: WinArch) {
 }
 
 fn sentinels(p: &Proc, t: &Thread) {
-    let offsets = crate::layout::offsets(p.arch);
+    let offsets = crate::abi::layout::offsets(p.arch);
     p.space
         .w32(t.teb + offsets.teb_last_error, ERROR_SENTINEL)
         .unwrap();
@@ -31,7 +31,7 @@ fn sentinels(p: &Proc, t: &Thread) {
 }
 
 fn errors(p: &Proc, t: &Thread) -> (u32, u32) {
-    let offsets = crate::layout::offsets(p.arch);
+    let offsets = crate::abi::layout::offsets(p.arch);
     (
         p.space.u32(t.teb + offsets.teb_last_error).unwrap(),
         p.space.u32(t.teb + offsets.teb_last_status).unwrap(),

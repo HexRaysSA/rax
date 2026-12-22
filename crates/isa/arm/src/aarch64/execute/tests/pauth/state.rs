@@ -1,8 +1,10 @@
 //! Persistent keyed state, full PSTATE, and malformed import boundaries.
 
 use super::*;
-use crate::aarch64::pauth::{PauthAlgorithm, PauthConfig, PauthKey, PauthKeys, PauthProfile};
 use rax_state::arm::aarch64::Aarch64SystemRegisters;
+use rax_state::arm::aarch64::pauth::{
+    PauthAlgorithm, PauthConfig, PauthKey, PauthKeys, PauthProfile,
+};
 
 #[test]
 fn pauth_state_every_configured_initial_el_has_a_valid_reset_pstate() {

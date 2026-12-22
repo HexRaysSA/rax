@@ -58,7 +58,7 @@ fn file_information_reduced_handle_grants_and_last_error_are_independent_of_shar
         let id = p.objects.create(Object::Console(StdStream::In));
         let all = p.objects.open_access(id, false, 0x12019f).unwrap();
         let attributes = p.objects.open_access(id, false, 0x80).unwrap();
-        let error = t.teb + crate::layout::offsets(arch).teb_last_error;
+        let error = t.teb + crate::abi::layout::offsets(arch).teb_last_error;
         p.space.w32(error, 0x12345678).unwrap();
         for (h, grant) in [(all, 0x12019f), (attributes, 0x80)] {
             assert_eq!(

@@ -61,7 +61,7 @@ fn native_volume_device_query_standard_objects_preserves_lengths_padding_and_las
                 ),
             };
             let handle = p.objects.insert(object);
-            let error = t.teb + crate::layout::offsets(arch).teb_last_error;
+            let error = t.teb + crate::abi::layout::offsets(arch).teb_last_error;
             p.space.w32(error, 0x1234_5678).unwrap();
             assert_eq!(
                 invoke(p, &mut t, &[u64::from(handle), base, base + 64, 8, 4]),

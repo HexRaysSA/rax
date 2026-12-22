@@ -71,6 +71,10 @@ guest and personality selectors enabled.
 The root enables `rax-isa-ebpf/smir` for flat and segmented SMIR memory.
 The direct eBPF engine builds separately without this feature.
 
+The root, `rax-backend` and `rax-backend-emulator` enable `rax-isa-arm/vcpu` for
+the AArch32 and Cortex-M implementations of `VCpu`. The user-mode crates build without this
+feature when compiled on their own.
+
 The root enables `rax-model-arm/cli` for Arm profile arguments and `rax-core/cli` to preserve command-line parsing for
 `ClockMode`. Building `rax-core` alone leaves out the CLI dependency.
 

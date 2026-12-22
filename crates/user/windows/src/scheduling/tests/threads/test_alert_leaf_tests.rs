@@ -2,7 +2,7 @@
 use super::*;
 use crate::process::thread::UserApc;
 use crate::{
-    layout,
+    abi::layout,
     loader::{self, SymRef},
     process::{WindowsConfig, WindowsProcess},
 };

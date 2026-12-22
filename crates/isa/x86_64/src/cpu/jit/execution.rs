@@ -1,3 +1,11 @@
+//! Entry into native regions: guest state transfer, region chaining and resume.
+
+#[cfg(target_arch = "x86_64")]
+use super::diagnostics::JIT_CRASH_SLOT;
+#[cfg(all(target_arch = "x86_64", unix))]
+use super::diagnostics::jit_install_crash_handler;
+#[cfg(target_arch = "aarch64")]
+use super::memory::{rax_x86_a64_mem_load, rax_x86_a64_mem_store};
 use super::*;
 
 impl X86_64Vcpu {
@@ -43,121 +51,6 @@ impl X86_64Vcpu {
             }
             None => Ok(false),
         }
-    }
-
-    /// Compile the hot region at the current RIP into a native [`JitRegion`], or
-    /// return `Ok(None)` if it is ineligible (see [`Self::jit_try_block`] for the
-    /// eligibility rules). This is the cacheable half — the returned region is
-    /// register-state-independent and may be re-run for any later entry to the
-    /// same RIP (until the underlying guest code changes; see SMC invalidation).
-    pub(crate) fn jit_compile_region(&mut self) -> Result<Option<JitRegion>> {
-        if self.jit_disabled_for_debugger() {
-            return Ok(None);
-        }
-
-        self.jit_compile_region_with_edge_exits(false)
-    }
-
-    /// Read the largest contiguous guest-code prefix, up to `max_len`, that is
-    /// currently accessible. JIT compilation must not require an entire fixed
-    /// lookahead window to be mapped: the lifter can terminate at the readable
-    /// boundary and return to the interpreter there.
-    ///
-    /// Guest prefix readability is monotonic in `len`, so binary search needs
-    /// O(log(max_len)) MMU probes and retains the bytes from the largest
-    /// successful probe without an additional read.
-    pub(super) fn jit_read_lift_window(&mut self, entry: u64, max_len: usize) -> Option<Vec<u8>> {
-        let mut readable = 0usize;
-        let mut unreadable = max_len;
-        let mut best = None;
-
-        // Compilation lookahead is not a retired guest data access. Suppress
-        // memory tracing for every probe, as the ordinary instruction-fetch
-        // path does around decoder lookahead.
-        #[cfg(target_arch = "x86_64")]
-        if let Some(bytes) = self.jit_read_plain_lift_window(entry, max_len) {
-            return Some(bytes);
-        }
-        self.mmu.set_fetch_active(true);
-        while readable < unreadable {
-            let len = readable + (unreadable - readable).div_ceil(2);
-            match self.read_bytes(entry, len) {
-                Ok(bytes) => {
-                    readable = len;
-                    best = Some(bytes);
-                }
-                Err(_) => unreadable = len - 1,
-            }
-        }
-        self.mmu.set_fetch_active(false);
-
-        best
-    }
-
-    pub(super) fn jit_backward_native_exit_edges(
-        func: &rax_smir::ir::SmirFunction,
-        exits: &std::collections::HashMap<BlockId, u64>,
-    ) -> std::collections::HashMap<(BlockId, BlockId), u64> {
-        use rax_smir::ir::Terminator;
-        use std::collections::HashMap;
-
-        let guest_pcs: HashMap<_, _> = func.blocks.iter().map(|b| (b.id, b.guest_pc)).collect();
-        let mut edge_exits = HashMap::new();
-
-        for block in &func.blocks {
-            if exits.contains_key(&block.id) {
-                continue;
-            }
-
-            // O2 may merge a forward setup block with a later loop body while
-            // retaining the setup block's original `guest_pc`. The terminator
-            // is then located after that entry address; classifying against the
-            // stale block start misses edges that are backward from the actual
-            // branch (and lets a yielded native slice run extra iterations).
-            // The final semantic op carries the terminator boundary PC emitted
-            // by the lifter and follows the terminator across block merging.
-            let terminator_pc = block
-                .ops
-                .last()
-                .map(|op| op.guest_pc)
-                .unwrap_or(block.guest_pc);
-            let mut add_backward_edge = |target| {
-                if exits.contains_key(&target) {
-                    return;
-                }
-                if let Some(&target_pc) = guest_pcs.get(&target) {
-                    // A distinct fallthrough block may start at the same guest
-                    // PC as the source block's final condition-materialization
-                    // op. Equality is backward only for a genuine self-loop.
-                    if target_pc < terminator_pc || target == block.id {
-                        edge_exits.insert((block.id, target), target_pc);
-                    }
-                }
-            };
-
-            match &block.terminator {
-                Terminator::Branch { target } => add_backward_edge(*target),
-                Terminator::CondBranch {
-                    true_target,
-                    false_target,
-                    ..
-                } => {
-                    add_backward_edge(*true_target);
-                    add_backward_edge(*false_target);
-                }
-                Terminator::Switch {
-                    targets, default, ..
-                } => {
-                    for &target in targets {
-                        add_backward_edge(target);
-                    }
-                    add_backward_edge(*default);
-                }
-                _ => {}
-            }
-        }
-
-        edge_exits
     }
 
     /// Execute a (possibly cached) compiled region with the current guest state,
@@ -895,69 +788,6 @@ impl X86_64Vcpu {
             merge_aarch64_nzcv_into_x86_rflags, x86_rflags_to_aarch64_nzcv,
         };
 
-        #[repr(C)]
-        struct X86A64LoadRet {
-            value: u64,
-            ok: u64,
-        }
-
-        unsafe extern "C" fn rax_x86_a64_mem_load(
-            ctx: *mut X86_64Vcpu,
-            addr: u64,
-            size: u32,
-            signed: u32,
-        ) -> X86A64LoadRet {
-            let vcpu = unsafe { &mut *ctx };
-            let addr = vcpu.jit_normalize_linear(addr);
-            if !matches!(size, 1 | 2 | 4 | 8) {
-                return X86A64LoadRet { value: 0, ok: 0 };
-            }
-            if !vcpu
-                .mmu
-                .read_range_is_plain_ram(addr, size as usize, &vcpu.sregs)
-            {
-                return X86A64LoadRet { value: 0, ok: 0 };
-            }
-            let val = match vcpu.read_mem(addr, size as u8) {
-                Ok(v) => v,
-                Err(_) => return X86A64LoadRet { value: 0, ok: 0 },
-            };
-            let value = if signed != 0 {
-                match size {
-                    1 => val as u8 as i8 as i64 as u64,
-                    2 => val as u16 as i16 as i64 as u64,
-                    4 => val as u32 as i32 as i64 as u64,
-                    _ => val,
-                }
-            } else {
-                val
-            };
-            X86A64LoadRet { value, ok: 1 }
-        }
-
-        unsafe extern "C" fn rax_x86_a64_mem_store(
-            ctx: *mut X86_64Vcpu,
-            addr: u64,
-            value: u64,
-            size: u32,
-        ) -> u64 {
-            let vcpu = unsafe { &mut *ctx };
-            let addr = vcpu.jit_normalize_linear(addr);
-            let Some(last) = (match size {
-                1 | 2 | 4 | 8 => addr.checked_add(u64::from(size) - 1),
-                _ => None,
-            }) else {
-                return 0;
-            };
-            if vcpu.mmu.is_code_page(addr) || vcpu.mmu.is_code_page(last) {
-                return 0;
-            }
-            match vcpu.write_mem(addr, value, size as u8) {
-                Ok(()) => 1,
-                Err(_) => 0,
-            }
-        }
-
         self.jit_enter_region(region);
 
         // The interpreter defers flag computation. Materialize before exporting
@@ -1006,131 +836,9 @@ impl X86_64Vcpu {
         self.jit_leave_region();
     }
 
-    /// Re-lift + optimize the region at `entry` and pretty-print its blocks/ops
-    /// for the verify-mode divergence dump.
-    pub fn jit_dump_region(&mut self, entry: u64) -> String {
-        use rax_smir::ir::memory::MemoryError;
-        use rax_smir::ir::types::SourceArch;
-        use rax_smir::lift::x86_64::X86_64Lifter;
-        use rax_smir::lift::{LiftContext, MemoryReader, SmirLifter};
-        use rax_smir::optimize::{OptLevel, optimize_function};
-
-        let Some(lift_mode) = self.jit_execution_mode() else {
-            return "<ineligible mode>".to_string();
-        };
-        let fetch_entry = if self.sregs.cs.l {
-            entry
-        } else {
-            self.segment_linear(self.sregs.cs.base, entry)
-        };
-        let bytes = match self.jit_read_lift_window(fetch_entry, JIT_LIFT_WINDOW) {
-            Some(bytes) => bytes,
-            None => return "<unreadable>".to_string(),
-        };
-        struct Win {
-            base: u64,
-            bytes: Vec<u8>,
-        }
-        impl MemoryReader for Win {
-            fn read(&self, addr: u64, size: usize) -> core::result::Result<Vec<u8>, MemoryError> {
-                let off = addr
-                    .checked_sub(self.base)
-                    .filter(|&o| (o as usize) < self.bytes.len())
-                    .ok_or(MemoryError::OutOfBounds { addr })? as usize;
-                let n = (self.bytes.len() - off).min(size);
-                Ok(self.bytes[off..off + n].to_vec())
-            }
-        }
-        let reader = Win { base: entry, bytes };
-        let mut lifter = X86_64Lifter::strict();
-        lifter.set_mode(lift_mode);
-        lifter.set_segmented_addressing(self.jit_needs_segmented_addressing());
-        lifter.set_stack_width_16(!self.sregs.cs.l && !self.sregs.ss.db);
-        lifter.set_interpreter_frontiers(true);
-        let mut lctx = LiftContext::new(SourceArch::X86_64);
-        let mut func = match lifter.lift_function(entry, &reader, &mut lctx) {
-            Ok(f) => f,
-            Err(e) => return format!("<lift error: {e:?}>"),
-        };
-        optimize_function(&mut func, OptLevel::O2);
-        let mut s = String::new();
-        for b in &func.blocks {
-            s.push_str(&format!("  block {:?} @ {:#x}:\n", b.id, b.guest_pc));
-            for op in &b.ops {
-                s.push_str(&format!("    {:#x}: {:?}\n", op.guest_pc, op.kind));
-            }
-            s.push_str(&format!("    term: {:?}\n", b.terminator));
-        }
-        s
-    }
-
-    /// Return whether an existing ineligible memo still applies. A clean key has
-    /// observed no overlapping code-page write and returns without touching the
-    /// MMU. A dirty key compares the exact lift-window snapshot once, eliminating
-    /// both the former 16-byte blind suffix and hash-collision false matches.
-    pub(in super::super) fn jit_ineligible_unchanged(&mut self, key: (u64, u64)) -> bool {
-        if !self.jit_ineligible.contains_key(&key) {
-            self.jit_ineligible_dirty.remove(&key);
-            return false;
-        }
-        if !self.jit_ineligible_dirty.remove(&key) {
-            return true;
-        }
-
-        let linear_entry = if (key.1 & 1) == 0 {
-            ((key.0 >> 32).wrapping_add(key.0 & 0xFFFF_FFFF)) & 0xFFFF_FFFF
-        } else {
-            key.0
-        };
-        let current = self.jit_code_snapshot(linear_entry);
-        if self
-            .jit_ineligible
-            .get(&key)
-            .is_some_and(|saved| saved == &current)
-        {
-            return true;
-        }
-
-        self.jit_ineligible.remove(&key);
-        false
-    }
-
-    /// Snapshot the exact largest readable prefix used for JIT lifting. An empty
-    /// vector is the stable representation of an unreadable entry address.
-    pub(in super::super) fn jit_code_snapshot(&mut self, head: u64) -> Vec<u8> {
-        self.jit_read_lift_window(head, JIT_LIFT_WINDOW)
-            .unwrap_or_default()
-    }
-
     /// Number of distinct regions the JIT has compiled (cache entries that
     /// produced runnable native code). For tests / diagnostics.
     pub fn jit_region_count(&self) -> usize {
         self.jit_cache.values().filter(|v| v.is_some()).count()
-    }
-
-    /// Enable/disable JIT of memory-touching regions (Load/Store via MMU helper
-    /// calls). For tests; production defaults on unless `RAX_JIT_NO_MEM` is set.
-    #[cfg(target_arch = "x86_64")]
-    pub fn set_jit_mem(&mut self, on: bool) {
-        self.jit_mem = on;
-    }
-
-    /// Enable lift-through-calls for tests. Callouts require the MMU helper path
-    /// for the guest return-address push, so enabling calls also enables memory
-    /// helpers.
-    #[cfg(target_arch = "x86_64")]
-    pub fn set_jit_call(&mut self, on: bool) {
-        self.jit_call = on;
-        if on {
-            self.jit_mem = true;
-        }
-    }
-
-    /// Require strict whole-region host ISA feature support (disabling
-    /// per-instruction runtime fallback helpers). Equivalent to
-    /// `RAX_JIT_STRICT_HOST=1`.
-    #[cfg(target_arch = "x86_64")]
-    pub fn set_jit_strict_host(&mut self, strict: bool) {
-        self.jit_strict_host = strict;
     }
 }

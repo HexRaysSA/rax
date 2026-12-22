@@ -2,10 +2,10 @@
 //!
 //! [`AArch64Cpu`]: super::AArch64Cpu
 
-use crate::aarch64::gic::GicConfig;
-use crate::aarch64::pauth::PauthConfig;
+use rax_devices_arm::gic::GicConfig;
 use rax_model_arm::common::cpu::ArmVersion;
 use rax_model_arm::common::features::ArmFeatures;
+use rax_state::arm::aarch64::pauth::PauthConfig;
 
 /// AArch64 CPU configuration.
 #[derive(Clone, Debug)]

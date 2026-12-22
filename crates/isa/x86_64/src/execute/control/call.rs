@@ -3,7 +3,7 @@
 use crate::execute::system::X86SystemDescriptorFault;
 use rax_contracts::VcpuExit;
 use rax_core::error::{Error, Result};
-use rax_smir::ir::types::OpWidth;
+use rax_core::width::OpWidth;
 
 use crate::cpu::{InsnContext, X86_64Vcpu};
 

@@ -2,8 +2,9 @@
 
 use crate::aarch32::cpu::{Armv7Cpu, ProcessorMode, Psr};
 use crate::aarch32::system::cp15::{Cpacr, Sctlr};
-use crate::aarch64::aarch32_state::{Aarch32Pstate, mode_el, register_index};
 use crate::aarch64::cpu::AArch64Cpu;
+use rax_model_arm::aarch64::aarch32_state::{Aarch32Pstate, mode_el, register_index};
+use rax_model_arm::aarch64::exception_return::uses_aarch32;
 use rax_model_arm::common::cpu::ArmError;
 use rax_model_arm::common::sysreg::Aarch64SysRegEncoding;
 
@@ -81,11 +82,8 @@ impl AArch64Cpu {
         }
         cpu.vfp
             .write_fpscr((self.fpcr & FPSCR_CONTROL_FIELDS) | (self.fpsr & FPSCR_STATUS_FIELDS));
-        let el1_aarch32 = crate::aarch64::exception_return::uses_aarch32(
-            self.pauth_controls(),
-            self.sysregs.id_aa64pfr0_el1,
-            1,
-        ) == Some(true);
+        let el1_aarch32 =
+            uses_aarch32(self.pauth_controls(), self.sysregs.id_aa64pfr0_el1, 1) == Some(true);
         cpu.vfp.fpexc = if self.current_el == 0 && !el1_aarch32 {
             1 << 30
         } else {

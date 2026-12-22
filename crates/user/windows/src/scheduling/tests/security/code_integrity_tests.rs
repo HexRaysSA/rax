@@ -33,7 +33,7 @@ fn setup(arch: WinArch) -> (crate::process::WindowsProcess, Thread, u64) {
         policy_catalog: Err("software policy not captured in this fixture".into()),
         code_integrity_policies: Err("code integrity policies not captured in this fixture".into()),
     });
-    let offsets = crate::layout::offsets(arch);
+    let offsets = crate::abi::layout::offsets(arch);
     p.space
         .w32(t.teb + offsets.teb_last_error, ERROR_SENTINEL)
         .unwrap();
@@ -44,7 +44,7 @@ fn setup(arch: WinArch) -> (crate::process::WindowsProcess, Thread, u64) {
 }
 
 fn errors_unchanged(p: &Proc, t: &Thread) {
-    let offsets = crate::layout::offsets(p.arch);
+    let offsets = crate::abi::layout::offsets(p.arch);
     assert_eq!(
         p.space.u32(t.teb + offsets.teb_last_error).unwrap(),
         ERROR_SENTINEL

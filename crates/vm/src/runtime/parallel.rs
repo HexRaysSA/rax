@@ -14,9 +14,9 @@
 
 use super::*;
 use crate::config::ThreadingMode;
-use crate::sync::{QuiesceBarrier, VcpuKick, kick_bits};
-use crate::timing::ClockMode;
 use crate::vcpu::{DEFAULT_HOST_SLICE, RetirementStop};
+use rax_core::sync::{QuiesceBarrier, VcpuKick, kick_bits};
+use rax_core::timing::ClockMode;
 use std::collections::{HashSet, VecDeque};
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Arc, Condvar, Mutex, RwLock};
@@ -154,7 +154,7 @@ impl ParallelState {
 /// Owned `Arc` view of VM-wide shared resources cloned into every vCPU worker
 /// thread, leaving the calling coordinator thread with exclusive `&mut Vmm`.
 struct SharedDispatch {
-    timing_context: Arc<crate::timing::TimingContext>,
+    timing_context: Arc<rax_core::timing::TimingContext>,
     vm: Arc<dyn Vm>,
     arch: ArchKind,
     backend_kind: BackendKind,
@@ -167,7 +167,7 @@ struct SharedDispatch {
     serial_irq: Option<u32>,
     pic: Arc<Mutex<DualPic>>,
     local_apics: Vec<Arc<Mutex<LocalApic>>>,
-    pc_devices: Option<crate::machine::pc::PcDevices>,
+    pc_devices: Option<crate::machine::x86_64::pc::PcDevices>,
     riscv_platform: Option<Arc<RiscvPlatform>>,
     arm_cluster: Option<Arc<ArmCluster>>,
 }
@@ -378,7 +378,7 @@ impl SharedDispatch {
         let Some(irq) = self.serial_irq else {
             return Ok(());
         };
-        if irq >= crate::devices::ioapic::IOAPIC_NUM_RTE as u32 {
+        if irq >= rax_devices::interrupt::ioapic::IOAPIC_NUM_RTE as u32 {
             return Err(Error::InvalidConfig(
                 "PC serial IRQ exceeds I/O APIC pins".into(),
             ));
@@ -419,7 +419,7 @@ impl SharedDispatch {
     }
 
     fn sync_pc_rtc_irq(&self, now: Option<u64>) -> Result<()> {
-        use crate::devices::rtc::RTC_IRQ;
+        use rax_devices::timer::rtc::RTC_IRQ;
         let Some(pc) = &self.pc_devices else {
             return Ok(());
         };
@@ -466,11 +466,7 @@ impl SharedDispatch {
             VcpuExit::Hlt => Ok(false),
             VcpuExit::Shutdown | VcpuExit::SystemEvent { .. } => {
                 #[cfg(all(feature = "kvm", target_os = "linux", target_arch = "x86_64"))]
-                if let Some(kvm) = self
-                    .vm
-                    .as_any()
-                    .downcast_ref::<crate::backend::kvm::KvmVm>()
-                {
+                if let Some(kvm) = self.vm.as_any().downcast_ref::<KvmVm>() {
                     let _ = kvm.power_off();
                 }
                 state.request_shutdown();
@@ -535,11 +531,7 @@ impl SharedDispatch {
                         pc.set_powered_off(true);
                     }
                     #[cfg(all(feature = "kvm", target_os = "linux", target_arch = "x86_64"))]
-                    if let Some(kvm) = self
-                        .vm
-                        .as_any()
-                        .downcast_ref::<crate::backend::kvm::KvmVm>()
-                    {
+                    if let Some(kvm) = self.vm.as_any().downcast_ref::<KvmVm>() {
                         let _ = kvm.power_off();
                     }
                 }
@@ -916,7 +908,7 @@ fn vcpu_worker_loop(
     shared: &SharedDispatch,
     state: &ParallelState,
     kick: &Arc<VcpuKick>,
-    participant: &mut crate::sync::QuiesceParticipant,
+    participant: &mut rax_core::sync::QuiesceParticipant,
 ) -> Result<()> {
     let native_kvm_irqchip =
         shared.backend_kind == BackendKind::Kvm && shared.vm.uses_native_x86_irqchip();

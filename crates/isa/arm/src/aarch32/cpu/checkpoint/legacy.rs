@@ -2,8 +2,8 @@
 //! Psr and VfpState keep their unchanged v1 layouts; their compatibility
 //! fixtures must remain readable if those nested types change in future.
 use crate::aarch32::cpu::{Armv7Cpu, Psr};
-use crate::aarch32::execute::vfp::VfpState;
 use crate::aarch32::system::cp15::{Cp15State, Cpacr, Sctlr};
+use rax_model_arm::common::vfp::VfpState;
 use serde::{Deserialize, Serialize};
 
 #[derive(Clone, Serialize, Deserialize)]

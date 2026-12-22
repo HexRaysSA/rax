@@ -518,7 +518,7 @@ fn native_system_processor_wow64_rejects_other_classes_before_visiting_pointers(
 #[test]
 fn native_system_processor_installed_wow64_leaf_uses_native_view_and_four_arguments() {
     use crate::{
-        layout::{KUSER_SHARED_DATA, kuser},
+        abi::layout::{KUSER_SHARED_DATA, kuser},
         loader::{self, SymRef},
         process::{WindowsConfig, WindowsProcess},
     };

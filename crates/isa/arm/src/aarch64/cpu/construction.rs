@@ -3,7 +3,6 @@
 use std::collections::HashSet;
 
 use super::{AArch64Config, AArch64Cpu};
-use crate::aarch64::gic::Gic;
 #[cfg(all(
     feature = "smir-jit",
     any(target_arch = "aarch64", target_arch = "x86_64")
@@ -13,6 +12,7 @@ use crate::aarch64::jit::NativeExecution;
 use crate::aarch64::memory::mmu::Mmu;
 use crate::aarch64::sysregs::SystemRegisters;
 use crate::aarch64::{NUM_ELS, NUM_GPRS, NUM_SIMD_REGS};
+use rax_devices_arm::gic::Gic;
 use rax_model_arm::common::memory::ArmMemory;
 
 impl AArch64Cpu {

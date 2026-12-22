@@ -68,7 +68,7 @@ fn nt_read_file_console_null_permissions_and_ninth_argument() {
             manual: true,
             signaled: 0,
         }));
-        let last = t.teb + crate::layout::offsets(arch).teb_last_error;
+        let last = t.teb + crate::abi::layout::offsets(arch).teb_last_error;
         p.space.w32(last, 0x6a1b_2c3d).unwrap();
         p.space.wr(base, &[0xa5; 256]).unwrap();
         let args = [input, event, 0, 0, base, base + 64, 2, 0, 0];

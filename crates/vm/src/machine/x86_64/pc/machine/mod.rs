@@ -24,16 +24,17 @@ mod native_imports {
     pub use linux_loader::cmdline::Cmdline;
 
     // Wrapper types to match linux-loader API
+    use rax_core::error::Error;
     use vm_memory::{GuestAddress, GuestMemoryMmap};
 
     pub fn load_cmdline(
         mem: &GuestMemoryMmap,
         addr: GuestAddress,
         cmdline: &Cmdline,
-    ) -> Result<(), crate::error::Error> {
+    ) -> Result<(), Error> {
         let s = cmdline
             .as_cstring()
-            .map_err(|e| crate::error::Error::KernelLoad(format!("cmdline error: {e}")))?;
+            .map_err(|e| Error::KernelLoad(format!("cmdline error: {e}")))?;
         super::bootparam::load_cmdline(mem, addr, s.to_str().unwrap_or(""))
     }
 
@@ -44,7 +45,7 @@ mod native_imports {
             kernel_offset: Option<GuestAddress>,
             kernel_file: &mut F,
             _highmem_start: Option<GuestAddress>,
-        ) -> Result<KernelLoaderResult, crate::error::Error> {
+        ) -> Result<KernelLoaderResult, Error> {
             use std::io::{Read, Seek, SeekFrom};
 
             let start = kernel_offset.unwrap_or(GuestAddress(0x1000000));
@@ -52,11 +53,11 @@ mod native_imports {
             // Read entire file
             kernel_file
                 .seek(SeekFrom::Start(0))
-                .map_err(|e| crate::error::Error::Io(e))?;
+                .map_err(|e| Error::Io(e))?;
             let mut data = Vec::new();
             kernel_file
                 .read_to_end(&mut data)
-                .map_err(|e| crate::error::Error::Io(e))?;
+                .map_err(|e| Error::Io(e))?;
 
             super::bootparam::load_bzimage_from_bytes(mem, &data, start)
         }
@@ -65,10 +66,7 @@ mod native_imports {
     // Wrapper for boot params writing
     pub struct LinuxBootConfigurator;
     impl LinuxBootConfigurator {
-        pub fn write_bootparams(
-            params: &BootParams,
-            mem: &GuestMemoryMmap,
-        ) -> Result<(), crate::error::Error> {
+        pub fn write_bootparams(params: &BootParams, mem: &GuestMemoryMmap) -> Result<(), Error> {
             super::bootparam::write_boot_params(mem, &params.params, params.addr)
         }
     }
@@ -94,23 +92,26 @@ use native_imports::*;
 use tracing::{debug, info};
 use vm_memory::{Address, Bytes, GuestAddress, GuestMemory, GuestMemoryMmap};
 
-#[cfg(all(feature = "kvm", target_os = "linux", target_arch = "x86_64"))]
-use crate::backend::kvm::KvmVm;
-use crate::config::VmConfig;
-use crate::devices::bus::{IoBus, IoRange, MmioBus, MmioRange, SharedIoDevice};
-use crate::devices::debug::{self, DebugPort};
-use crate::devices::dma::Dma;
-use crate::devices::fdc::Fdc;
-use crate::devices::fw_cfg::FwCfg;
-use crate::devices::i8042::I8042;
-use crate::devices::ide::IdeController;
-use crate::devices::ioapic::IoApic;
-use crate::devices::rtc::{RTC_ADDRESS, RtcStub};
-use crate::devices::sysctl::SystemControl;
-use crate::error::{Error, Result};
-use crate::machine::{BootInfo, Machine, X86_64BootInfo, X86_64RealModeBootInfo};
+use crate::config::{BackendKind, VmConfig};
+use crate::machine::{
+    BoardDevices, BoardSetup, BootInfo, Machine, X86_64BootInfo, X86_64RealModeBootInfo,
+};
 use crate::memory::{PAGE_SIZE, align_down};
 use crate::vcpu::{CpuState, DescriptorTable, Registers, Segment, SystemRegisters, X86_64CpuState};
+#[cfg(all(feature = "kvm", target_os = "linux", target_arch = "x86_64"))]
+use rax_backend::kvm::KvmVm;
+use rax_core::error::{Error, Result};
+use rax_devices::bus::{IoBus, IoRange, MmioBus, MmioRange, SharedIoDevice, SharedMmioDevice};
+use rax_devices::dma::Dma;
+use rax_devices::firmware::fw_cfg::FwCfg;
+use rax_devices::input::i8042::I8042;
+use rax_devices::interrupt::ioapic::{IOAPIC_SIZE, IoApic};
+use rax_devices::pci::{PCI_CONFIG_ADDRESS, PciStub};
+use rax_devices::serial::debug::{self, DebugPort};
+use rax_devices::soc::sysctl::SystemControl;
+use rax_devices::storage::{fdc::Fdc, ide::IdeController};
+use rax_devices::timer::hpet::{HPET_BASE, HPET_SIZE, Hpet};
+use rax_devices::timer::rtc::{RTC_ADDRESS, RtcStub};
 use std::sync::{Arc, Mutex};
 
 /// The primary IDE controller, stashed during device setup so the ISO boot path
@@ -662,6 +663,42 @@ impl Machine for PcMachine {
         mmio_bus: &mut MmioBus,
     ) -> Result<Option<PcDevices>> {
         self.setup_pc_devices(io_bus, mmio_bus).map(Some)
+    }
+
+    fn setup_pci_bridge(
+        &self,
+        io_bus: &mut IoBus,
+        mmio_bus: &mut MmioBus,
+    ) -> Result<Option<Arc<Mutex<PciStub>>>> {
+        let bridge = Arc::new(Mutex::new(PciStub::new()));
+        io_bus.register(
+            IoRange {
+                base: PCI_CONFIG_ADDRESS,
+                len: 8,
+            },
+            Box::new(SharedIoDevice::new(bridge.clone())),
+        )?;
+        // The buses pass accesses that no fixed range claims to the bridge,
+        // which knows the current addresses of the PCI BARs.
+        io_bus.set_pci(bridge.clone());
+        mmio_bus.set_pci(bridge.clone());
+        Ok(Some(bridge))
+    }
+
+    fn setup_board_devices(
+        &self,
+        setup: &BoardSetup<'_>,
+        io_bus: &mut IoBus,
+        mmio_bus: &mut MmioBus,
+    ) -> Result<BoardDevices> {
+        let devices = BoardDevices::with_uart(self.serial_mmio_base(), setup, io_bus, mmio_bus)?;
+        if let Some(pc) = setup.pc {
+            pc.sysctl
+                .lock()
+                .map_err(|_| Error::Emulator("system control speaker lock poisoned".into()))?
+                .bind_speaker_pit(devices.pit.clone(), setup.backend == BackendKind::Kvm);
+        }
+        Ok(devices)
     }
 
     fn load_kernel_with_devices(

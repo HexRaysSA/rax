@@ -79,11 +79,11 @@ impl AArch64Cpu {
     ) -> Result<(), ArmError> {
         Self::validate_pstate_bits(value)?;
         if value & 16 != 0 {
-            let state = super::super::aarch32_state::Aarch32Pstate::from_spsr(value)
-                .expect("validated AArch32 PSTATE");
+            let state =
+                aarch32_state::Aarch32Pstate::from_spsr(value).expect("validated AArch32 PSTATE");
             self.nzcv = ((value >> 28) & 15) as u8;
             self.daif = (self.daif & 8) | ((value >> 6) & 7) as u8;
-            self.current_el = super::super::aarch32_state::mode_el(state.mode).unwrap();
+            self.current_el = aarch32_state::mode_el(state.mode).unwrap();
             self.sp_sel = !matches!(state.mode, 0x10 | 0x1f);
             self.ssbs = value & (1 << 23) != 0;
             self.pan = value & (1 << 22) != 0;

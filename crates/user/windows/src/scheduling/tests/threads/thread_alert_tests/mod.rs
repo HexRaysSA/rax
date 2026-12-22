@@ -2,8 +2,8 @@
 mod extended;
 use super::event_tests::{call, setup, status};
 use super::*;
+use crate::abi::layout::offsets;
 use crate::hle::dispatch;
-use crate::layout::offsets;
 use crate::sync;
 use rax_core::time::Instant;
 

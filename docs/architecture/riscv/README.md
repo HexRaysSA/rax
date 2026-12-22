@@ -4,12 +4,16 @@
 
 The [instruction model](../../../crates/isa/riscv/model/src/lib.rs) supplies
 decoding, disassembly, scalar arithmetic, CSR definitions and the memory
-interface. The [CPU](../../../crates/isa/riscv/src/cpu/mod.rs) owns hart state.
-Fetch and retirement live in `execution.rs`, instruction dispatch in
-`dispatch.rs` and the hart's vector adapter in `vector.rs`. Both this adapter
+interface. The [CPU](../../../crates/isa/riscv/src/cpu/mod.rs) owns hart state,
+with fetch and retirement in `cpu/stepping.rs`.
+[Instruction dispatch](../../../crates/isa/riscv/src/execute/mod.rs) and the
+handlers live in `execute/`, including the hart's
+[vector adapter](../../../crates/isa/riscv/src/execute/vector/mod.rs). Both this adapter
 and the [SMIR interpreter](../../../crates/smir/interpreter/src/interpret/riscv_vector.rs)
 borrow register files and memory for the [shared vector unit](../../../crates/isa/riscv/model/src/vector/mod.rs).
-The CPU keeps Sv39 translation and precise memory faults in `translated_access.rs`.
+Sv39 translation and precise memory faults are in `memory/sv39.rs` and
+`memory/access.rs`. [Trap entry](../../../crates/isa/riscv/src/exception/mod.rs),
+interrupt selection and the privileged instructions share `exception/`.
 Run `cargo test --locked -p rax-model-riscv` for the standalone model.
 Run `cargo test --locked -p rax-isa-riscv` for direct execution and add
 `--features smir-jit` to exercise the native path on supported hosts.

@@ -94,7 +94,7 @@ fn native_section_open_replays_all_71040_duplicate_grants_flags_and_slot_reuse_r
             p.space
                 .wptr(b, arch.ptr_size(), arch.ptr(0xA5A5_A5A5_A5A5_A5A5))
                 .unwrap();
-            let error = t.teb + crate::layout::offsets(arch).teb_last_error;
+            let error = t.teb + crate::abi::layout::offsets(arch).teb_last_error;
             p.space.w32(error, 0xBADC0DE).unwrap();
             let pseudo = arch.ptr(u64::MAX);
             assert_eq!(

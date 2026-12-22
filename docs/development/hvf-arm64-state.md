@@ -15,8 +15,8 @@ to a presumed SDK rejection. The original failed rejection assumption and correc
 observations remain in the audit evidence.
 
 Native state-transfer methods live in
-`crates/backend/src/hvf/aarch64/native/state.rs`; the portable bank policy is
-isolated in `crates/backend/src/hvf/aarch64/native/stack.rs`. Public CPU structures and checkpoint field
+`crates/backend/src/hvf/aarch64/native/registers/state.rs`; the portable bank
+policy is isolated in `stack.rs` beside it. Public CPU structures and checkpoint field
 layouts are unchanged. Other register transfers and unbounded execution remain
 unchanged outside the explicit SP/mode changes.
 

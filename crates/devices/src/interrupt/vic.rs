@@ -187,3 +187,238 @@ impl Pl190Vic {
         }
     }
 }
+
+/// Expected values come from the register descriptions, "Interrupt priority
+/// logic" and "Vectored interrupt flow sequence" in ARM DDI 0181.
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    const IRQ_STATUS: u32 = 0x000;
+    const FIQ_STATUS: u32 = 0x004;
+    const RAW_INTR: u32 = 0x008;
+    const INT_SELECT: u32 = 0x00C;
+    const INT_ENABLE: u32 = 0x010;
+    const INT_EN_CLEAR: u32 = 0x014;
+    const SOFT_INT: u32 = 0x018;
+    const SOFT_INT_CLEAR: u32 = 0x01C;
+    const VECT_ADDR: u32 = 0x030;
+    const DEF_VECT_ADDR: u32 = 0x034;
+    const VECT_ADDR0: u32 = 0x100;
+    const VECT_CNTL0: u32 = 0x200;
+    const VECTOR_ENABLE: u32 = 1 << 5;
+
+    const DEFAULT_ISR: u32 = 0xDEF0_0000;
+
+    /// Enable `source` and give it the vector `slot` with the handler `isr`.
+    fn connect(vic: &mut Pl190Vic, slot: u32, source: u32, isr: u32) {
+        vic.write(VECT_ADDR0 + slot * 4, isr);
+        vic.write(VECT_CNTL0 + slot * 4, VECTOR_ENABLE | source);
+        vic.write(INT_ENABLE, 1 << source);
+    }
+
+    #[test]
+    fn enable_and_enable_clear_change_only_the_written_ones() {
+        let mut vic = Pl190Vic::new();
+        vic.set_raw_lines(0x8000_0021);
+        // Reset disables every source. The raw status shows requests before the mask.
+        assert_eq!(vic.read(INT_ENABLE), 0);
+        assert_eq!(vic.read(RAW_INTR), 0x8000_0021);
+        assert_eq!(vic.read(IRQ_STATUS), 0);
+        assert!(!vic.irq_pending());
+
+        vic.write(INT_ENABLE, 0x8000_0000);
+        vic.write(INT_ENABLE, 0x0000_0003);
+        assert_eq!(vic.read(INT_ENABLE), 0x8000_0003);
+        assert_eq!(vic.read(IRQ_STATUS), 0x8000_0001);
+        assert!(vic.irq_pending());
+
+        vic.write(INT_EN_CLEAR, 0x8000_0000);
+        assert_eq!(vic.read(INT_ENABLE), 0x0000_0003);
+        assert_eq!(vic.read(IRQ_STATUS), 0x0000_0001);
+        assert!(vic.irq_pending());
+
+        vic.write(INT_EN_CLEAR, 0x0000_0001);
+        assert_eq!(vic.read(INT_ENABLE), 0x0000_0002);
+        assert_eq!(vic.read(IRQ_STATUS), 0);
+        assert!(!vic.irq_pending());
+        assert_eq!(vic.read(RAW_INTR), 0x8000_0021);
+    }
+
+    #[test]
+    fn select_routes_each_source_to_irq_or_fiq() {
+        let mut vic = Pl190Vic::new();
+        connect(&mut vic, 0, 1, 0x1000);
+        vic.write(INT_ENABLE, 1 << 2);
+        vic.set_raw_lines(0b110);
+        assert_eq!((vic.read(IRQ_STATUS), vic.read(FIQ_STATUS)), (0b110, 0));
+        assert!(vic.irq_pending());
+        assert!(!vic.fiq_pending());
+
+        // The controller can raise both outputs at the same time.
+        vic.write(INT_SELECT, 0b010);
+        assert_eq!(vic.read(INT_SELECT), 0b010);
+        assert_eq!((vic.read(IRQ_STATUS), vic.read(FIQ_STATUS)), (0b100, 0b010));
+        assert!(vic.irq_pending());
+        assert!(vic.fiq_pending());
+
+        // A vector slot can only generate an IRQ, so its FIQ source raises none.
+        vic.set_irq_level(2, false);
+        assert!(!vic.irq_pending());
+        assert!(vic.fiq_pending());
+
+        vic.set_irq_level(1, false);
+        assert_eq!((vic.read(IRQ_STATUS), vic.read(FIQ_STATUS)), (0, 0));
+        assert!(!vic.fiq_pending());
+    }
+
+    #[test]
+    fn software_interrupts_are_requested_before_the_mask() {
+        let mut vic = Pl190Vic::new();
+        vic.set_irq_level(4, true);
+        vic.write(SOFT_INT, 1 << 4);
+        vic.write(SOFT_INT, 1 << 9);
+        assert_eq!(vic.read(SOFT_INT), (1 << 9) | (1 << 4));
+        assert_eq!(vic.read(RAW_INTR), (1 << 9) | (1 << 4));
+        assert_eq!(vic.read(IRQ_STATUS), 0);
+        assert!(!vic.irq_pending());
+
+        vic.write(INT_ENABLE, 1 << 9);
+        assert_eq!(vic.read(IRQ_STATUS), 1 << 9);
+        assert!(vic.irq_pending());
+        vic.write(SOFT_INT_CLEAR, 1 << 9);
+        assert_eq!(vic.read(SOFT_INT), 1 << 4);
+        assert!(!vic.irq_pending());
+
+        // The peripheral still requests source 4 without its software interrupt.
+        vic.write(SOFT_INT_CLEAR, 1 << 4);
+        assert_eq!(vic.read(SOFT_INT), 0);
+        assert_eq!(vic.read(RAW_INTR), 1 << 4);
+    }
+
+    #[test]
+    fn the_lowest_vector_slot_wins_whatever_its_source() {
+        let mut vic = Pl190Vic::new();
+        connect(&mut vic, 15, 0, 0x1500);
+        connect(&mut vic, 3, 31, 0x0300);
+        connect(&mut vic, 0, 17, 0x0100);
+        vic.set_raw_lines((1 << 0) | (1 << 17) | (1 << 31));
+
+        for (source, isr) in [(17, 0x0100), (31, 0x0300), (0, 0x1500)] {
+            assert!(vic.irq_pending(), "source={source}");
+            assert_eq!(vic.read(VECT_ADDR), isr, "source={source}");
+            vic.set_irq_level(source, false);
+            vic.write(VECT_ADDR, 0);
+        }
+        assert!(!vic.irq_pending());
+    }
+
+    #[test]
+    fn service_masks_equal_and_lower_priorities_until_the_end_write() {
+        const HIGH: u32 = 12;
+        const MIDDLE: u32 = 4;
+        const LOW: u32 = 20;
+
+        let mut vic = Pl190Vic::new();
+        connect(&mut vic, 2, HIGH, 0x0200);
+        connect(&mut vic, 5, MIDDLE, 0x0500);
+        connect(&mut vic, 9, LOW, 0x0900);
+
+        vic.set_irq_level(MIDDLE, true);
+        assert_eq!(vic.read(VECT_ADDR), 0x0500);
+        assert!(!vic.irq_pending());
+        vic.set_irq_level(LOW, true);
+        assert!(!vic.irq_pending());
+
+        // A higher priority interrupts the middle handler.
+        vic.set_irq_level(HIGH, true);
+        assert!(vic.irq_pending());
+        assert_eq!(vic.read(VECT_ADDR), 0x0200);
+        assert!(!vic.irq_pending());
+
+        // Its end write returns to the middle priority, which masks both others.
+        vic.set_irq_level(HIGH, false);
+        vic.write(VECT_ADDR, 0);
+        assert!(!vic.irq_pending());
+
+        vic.set_irq_level(MIDDLE, false);
+        vic.write(VECT_ADDR, 0);
+        assert!(vic.irq_pending());
+        assert_eq!(vic.read(VECT_ADDR), 0x0900);
+
+        // A source that is still active interrupts again after the end write.
+        assert!(!vic.irq_pending());
+        vic.write(VECT_ADDR, 0);
+        assert!(vic.irq_pending());
+        vic.set_irq_level(LOW, false);
+        assert!(!vic.irq_pending());
+    }
+
+    #[test]
+    fn nonvectored_sources_use_the_default_vector_after_every_slot() {
+        let mut vic = Pl190Vic::new();
+        vic.write(DEF_VECT_ADDR, DEFAULT_ISR);
+        assert_eq!(vic.read(DEF_VECT_ADDR), DEFAULT_ISR);
+        connect(&mut vic, 15, 7, 0x1500);
+        vic.write(INT_ENABLE, (1 << 6) | (1 << 8));
+
+        vic.set_raw_lines((1 << 6) | (1 << 7));
+        assert_eq!(vic.read(VECT_ADDR), 0x1500);
+        vic.set_irq_level(7, false);
+        assert!(!vic.irq_pending());
+        vic.write(VECT_ADDR, 0);
+        assert!(vic.irq_pending());
+        assert_eq!(vic.read(VECT_ADDR), DEFAULT_ISR);
+
+        // All nonvectored sources share the lowest priority.
+        vic.set_irq_level(8, true);
+        assert!(!vic.irq_pending());
+        vic.set_irq_level(6, false);
+        vic.write(VECT_ADDR, 0);
+        assert!(vic.irq_pending());
+        assert_eq!(vic.read(VECT_ADDR), DEFAULT_ISR);
+        vic.set_irq_level(8, false);
+        vic.write(VECT_ADDR, 0);
+        assert!(!vic.irq_pending());
+    }
+
+    #[test]
+    fn a_disabled_vector_slot_leaves_its_source_nonvectored() {
+        let mut vic = Pl190Vic::new();
+        vic.write(DEF_VECT_ADDR, DEFAULT_ISR);
+        connect(&mut vic, 0, 3, 0x0100);
+        vic.write(VECT_CNTL0, 3);
+        assert_eq!(vic.read(VECT_CNTL0), 3);
+        vic.set_irq_level(3, true);
+        assert!(vic.irq_pending());
+        assert_eq!(vic.read(VECT_ADDR), DEFAULT_ISR);
+    }
+
+    #[test]
+    fn outputs_fall_with_an_unacknowledged_request() {
+        for (select, outputs) in [(0, (true, false)), (1 << 3, (false, true))] {
+            let mut vic = Pl190Vic::new();
+            vic.write(INT_SELECT, select);
+            vic.write(INT_ENABLE, 1 << 3);
+            vic.set_irq_level(3, true);
+            assert_eq!((vic.irq_pending(), vic.fiq_pending()), outputs);
+            vic.set_irq_level(3, false);
+            assert_eq!((vic.irq_pending(), vic.fiq_pending()), (false, false));
+        }
+    }
+
+    #[test]
+    fn identification_registers_name_the_arm_vic() {
+        let mut vic = Pl190Vic::new();
+        // Each word register holds one byte of a 32-bit identification value.
+        let mut identification = |base: u32| {
+            let bytes = std::array::from_fn(|i| vic.read(base + i as u32 * 4) as u8);
+            u32::from_le_bytes(bytes)
+        };
+        let peripheral = identification(0xFE0);
+        assert_eq!(peripheral & 0xFFF, 0x190, "part number");
+        assert_eq!((peripheral >> 12) & 0xFF, u32::from(b'A'), "designer");
+        assert_eq!(peripheral >> 24, 0, "configuration");
+        assert_eq!(identification(0xFF0), 0xB105_F00D);
+    }
+}

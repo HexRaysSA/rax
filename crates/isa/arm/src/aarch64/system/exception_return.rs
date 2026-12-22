@@ -1,8 +1,9 @@
 //! Precise ERET/ERETAA/ERETAB control checks and architectural return commit.
 
 use crate::aarch64::cpu::AArch64Cpu;
-use crate::aarch64::exception_return::{
-    ExceptionReturnMode, aarch64_return_pstate, classify_exception_return,
+use rax_model_arm::aarch64::aarch32_state;
+use rax_model_arm::aarch64::exception_return::{
+    ExceptionReturnMode, aarch64_return_pstate, classify_exception_return, exception_return_ss,
 };
 use rax_model_arm::common::cpu::{ArmError, CpuExit};
 use rax_model_arm::common::features::ArmFeatures;
@@ -45,7 +46,7 @@ impl AArch64Cpu {
         let mut target = authenticated_target.unwrap_or(bank.elr);
         let mode =
             classify_exception_return(self.pauth_controls(), self.sysregs.id_aa64pfr0_el1, saved);
-        let ss = crate::aarch64::exception_return::exception_return_ss(
+        let ss = exception_return_ss(
             self.pauth_controls(),
             &self.sysregs,
             self.pstate_bits(),
@@ -54,7 +55,7 @@ impl AArch64Cpu {
         );
         let restored = match mode {
             ExceptionReturnMode::Aarch32 { .. } => {
-                super::super::aarch32_state::return_pstate(saved, ss, self.pauth_controls())
+                aarch32_state::return_pstate(saved, ss, self.pauth_controls())
             }
             _ => aarch64_return_pstate(self.pstate_bits(), saved, mode, ss),
         }
@@ -67,7 +68,7 @@ impl AArch64Cpu {
         self.clear_exclusive_monitor();
         self.set_event();
         self.pc = if self.aarch32.is_some() {
-            super::super::aarch32_state::return_address(target, restored)
+            aarch32_state::return_address(target, restored)
         } else {
             self.pauth_controls().branch_address(target)
         };

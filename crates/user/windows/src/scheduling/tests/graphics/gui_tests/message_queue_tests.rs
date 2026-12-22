@@ -1,5 +1,5 @@
 use super::*;
-use crate::layout::offsets;
+use crate::abi::layout::offsets;
 use crate::process::ThreadState;
 use crate::process::{services, thread};
 use crate::sync::{self, Wait};

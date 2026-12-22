@@ -3,6 +3,7 @@
 //! These structures match the Linux kernel boot protocol and are used
 //! when the `linux-loader` crate's x86 modules are not available on the host.
 
+use rax_core::error::Error;
 use vm_memory::{Address, Bytes, GuestAddress, GuestMemory, GuestMemoryMmap};
 
 /// E820 memory type: usable RAM
@@ -138,11 +139,7 @@ pub enum PvhBootCapability {
 }
 
 /// Load command line to guest memory
-pub fn load_cmdline(
-    mem: &GuestMemoryMmap,
-    addr: GuestAddress,
-    cmdline: &str,
-) -> Result<(), crate::error::Error> {
+pub fn load_cmdline(mem: &GuestMemoryMmap, addr: GuestAddress, cmdline: &str) -> Result<(), Error> {
     let bytes = cmdline.as_bytes();
     mem.write_slice(bytes, addr)?;
     // Write null terminator
@@ -155,7 +152,7 @@ pub fn write_boot_params(
     mem: &GuestMemoryMmap,
     params: &BootParams,
     addr: GuestAddress,
-) -> Result<(), crate::error::Error> {
+) -> Result<(), Error> {
     let bytes = unsafe {
         core::slice::from_raw_parts(
             params as *const BootParams as *const u8,
@@ -171,14 +168,14 @@ pub fn load_bzimage_from_bytes(
     mem: &GuestMemoryMmap,
     data: &[u8],
     kernel_start: GuestAddress,
-) -> Result<KernelLoaderResult, crate::error::Error> {
+) -> Result<KernelLoaderResult, Error> {
     if data.len() < 0x250 {
-        return Err(crate::error::Error::KernelLoad("kernel too small".into()));
+        return Err(Error::KernelLoad("kernel too small".into()));
     }
 
     // Check for bzImage magic "HdrS" at offset 0x202
     if &data[0x202..0x206] != b"HdrS" {
-        return Err(crate::error::Error::KernelLoad("not a bzImage".into()));
+        return Err(Error::KernelLoad("not a bzImage".into()));
     }
 
     // Parse setup header
@@ -190,7 +187,7 @@ pub fn load_bzimage_from_bytes(
     let setup_size = (setup_sects + 1) * 512;
 
     if data.len() < setup_size {
-        return Err(crate::error::Error::KernelLoad("kernel truncated".into()));
+        return Err(Error::KernelLoad("kernel truncated".into()));
     }
 
     // Extract setup header (starts at offset 0x1f1)
@@ -215,7 +212,7 @@ pub fn load_bzimage(
     mem: &GuestMemoryMmap,
     kernel_path: &std::path::Path,
     kernel_start: GuestAddress,
-) -> Result<KernelLoaderResult, crate::error::Error> {
+) -> Result<KernelLoaderResult, Error> {
     let data = std::fs::read(kernel_path)?;
     load_bzimage_from_bytes(mem, &data, kernel_start)
 }

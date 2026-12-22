@@ -1,7 +1,7 @@
 //! Timer output publication across architectural reset and controller failure.
 use crate::aarch64::cpu::{AArch64Config, AArch64Cpu, CoreCheckpoint};
-use crate::aarch64::gic::{Gic, GicConfig};
 use rax_core::timing::{ClockMode, TimingContext};
+use rax_devices_arm::gic::{Gic, GicConfig};
 use rax_model_arm::common::cpu::{ArmCpu, CpuExit};
 use rax_model_arm::common::memory::FlatMemory;
 use std::sync::{Arc, Mutex};

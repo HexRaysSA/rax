@@ -1,7 +1,8 @@
 //! Architectural state beyond the register files, for vCPU state transfer:
 //! the privilege level, the CSRs, and the vector unit.
 
-use super::{IMPLEMENTED_INTERRUPT_MASK, Priv, RiscVCpu};
+use super::{Priv, RiscVCpu};
+use crate::exception::IMPLEMENTED_INTERRUPT_MASK;
 use rax_state::snapshot::RiscVVectorState;
 
 /// The CSRs exported by number: machine trap setup and handling, the

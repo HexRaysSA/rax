@@ -1,6 +1,6 @@
 //! Capture CPU, platform, endpoint and RAM state under one writer boundary.
 use super::*;
-use crate::machine::pc::PcCheckpoint;
+use crate::machine::x86_64::pc::PcCheckpoint;
 use crate::memory::checkpoint::CheckpointBindings;
 use crate::snapshot::{ExecutionSnapshot, PhysicalMemorySnapshot, SnapshotBundle};
 
@@ -50,10 +50,7 @@ impl Vmm {
             prepared.push(cpu.prepare_checkpoint_capture()?);
         }
         #[cfg(all(feature = "kvm", target_os = "linux", target_arch = "x86_64"))]
-        let kvm = self
-            .vm
-            .as_any()
-            .downcast_ref::<crate::backend::kvm::KvmVm>();
+        let kvm = self.vm.as_any().downcast_ref::<KvmVm>();
         let retains_native_io = cfg!(all(
             feature = "kvm",
             target_os = "linux",

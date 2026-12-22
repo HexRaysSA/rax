@@ -1,6 +1,6 @@
 //! Operand conversion and register writeback.
 
-use crate::lift::aarch64::*;
+use crate::lift::arm::aarch64::*;
 
 use crate::ir::flags::FlagUpdate;
 use crate::ir::ops::{OpKind, SmirOp};

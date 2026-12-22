@@ -120,7 +120,7 @@ cargo test --release --locked --no-default-features \
 The ignored live Docker test additionally requires `RAX_USER_DOCKER_ORACLE=1`
 and a daemon able to run the three architectures. It still uses the declared
 oracle substitutions. Record ignored/self-skip output separately. Unit tests
-under `crates/user/*/src/` and `src/user/` exercise faults, layouts, scheduling,
+under `crates/user/*/src/` exercise faults, layouts, scheduling,
 signals, ABI conversion, and cache invalidation that stdout/status alone does
 not expose.
 The [user-mode validation inventory](testing/user-mode.md) maps those contracts

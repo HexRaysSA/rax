@@ -761,7 +761,8 @@ mod tests {
 
     #[test]
     fn windows_shared_time_advances_inside_one_cpu_run() {
-        let address = crate::layout::KUSER_SHARED_DATA + crate::layout::kuser::SYSTEM_TIME;
+        let address =
+            crate::abi::layout::KUSER_SHARED_DATA + crate::abi::layout::kuser::SYSTEM_TIME;
         for arch in WinArch::ALL {
             // Read a baseline inside the guest, then spin until another read
             // changes. Startup-only and once-per-run snapshots cannot exit.

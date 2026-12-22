@@ -41,7 +41,7 @@ fn file_state_set_replays_native_scalars_transitions_grants_and_duplicate_lifeti
             p.space.wr(base, &[0xA5; 128]).unwrap();
             let input = unhex(row["value"].as_str().unwrap());
             p.space.wr(base + 64, &input).unwrap();
-            let error = thread.teb + crate::layout::offsets(arch).teb_last_error;
+            let error = thread.teb + crate::abi::layout::offsets(arch).teb_last_error;
             p.space.w32(error, 0x12345678).unwrap();
             let result = invoke(
                 p,

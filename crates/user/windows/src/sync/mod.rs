@@ -23,7 +23,7 @@ use rax_core::time::Instant;
 use std::collections::{BTreeSet, HashMap, HashSet, VecDeque};
 use std::sync::{Arc, Mutex};
 
-use super::layout::offsets;
+use super::abi::layout::offsets;
 use super::memory::{Mem, MemFault};
 use super::nt::status::*;
 use super::objects::{ObjId, Object};

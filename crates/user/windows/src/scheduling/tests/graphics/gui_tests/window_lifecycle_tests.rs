@@ -31,7 +31,7 @@ fn service<const N: usize>(p: &mut Proc, t: &mut Thread, name: &str, values: [u6
 }
 
 fn assert_top_level(p: &mut Proc, t: &mut Thread, handle: u64, result: u64, last_error: u32) {
-    let offsets = crate::layout::offsets(p.arch);
+    let offsets = crate::abi::layout::offsets(p.arch);
     let error = t.teb + offsets.teb_last_error;
     let status = t.teb + offsets.teb_last_status;
     p.space.w32(error, 0x4567).unwrap();
@@ -43,7 +43,7 @@ fn assert_top_level(p: &mut Proc, t: &mut Thread, handle: u64, result: u64, last
 }
 
 fn assert_nonclient_dpi_disabled(p: &mut Proc, t: &mut Thread, handle: u64, last_error: u32) {
-    let offsets = crate::layout::offsets(p.arch);
+    let offsets = crate::abi::layout::offsets(p.arch);
     let error = t.teb + offsets.teb_last_error;
     let status = t.teb + offsets.teb_last_status;
     p.space.w32(error, 0x4567).unwrap();
@@ -62,7 +62,7 @@ fn assert_ancestor(
     value: u64,
     last_error: u32,
 ) {
-    let offsets = crate::layout::offsets(p.arch);
+    let offsets = crate::abi::layout::offsets(p.arch);
     let error = t.teb + offsets.teb_last_error;
     let status = t.teb + offsets.teb_last_status;
     p.space.w32(error, 0x4567).unwrap();
@@ -80,7 +80,7 @@ fn assert_ime_query<const N: usize>(
     arguments: [u64; N],
     last_error: u32,
 ) {
-    let offsets = crate::layout::offsets(p.arch);
+    let offsets = crate::abi::layout::offsets(p.arch);
     let error = t.teb + offsets.teb_last_error;
     let status = t.teb + offsets.teb_last_status;
     p.space.w32(error, 0x4567).unwrap();
@@ -99,7 +99,7 @@ fn assert_position(
     flags: u64,
     expected: (u64, u32),
 ) {
-    let offsets = crate::layout::offsets(p.arch);
+    let offsets = crate::abi::layout::offsets(p.arch);
     let error = t.teb + offsets.teb_last_error;
     let status = t.teb + offsets.teb_last_status;
     p.space.w32(error, 0x4567).unwrap();
@@ -123,7 +123,7 @@ fn assert_composition(
     descriptor: u64,
     expected: (u64, u32, u32),
 ) {
-    let offsets = crate::layout::offsets(p.arch);
+    let offsets = crate::abi::layout::offsets(p.arch);
     let error = t.teb + offsets.teb_last_error;
     let status = t.teb + offsets.teb_last_status;
     p.space.w32(error, 0x4567).unwrap();
@@ -256,7 +256,7 @@ fn default_input_context_is_typed_readonly_and_retires_with_its_thread() {
     let p = process.state_mut();
     let (csr, _, _) = setup_window(p, &mut t, base);
     let tid = t.tid;
-    let layout = crate::layout::offsets(p.arch);
+    let layout = crate::abi::layout::offsets(p.arch);
     let last_error = t.teb + layout.teb_last_error;
     let last_status = t.teb + layout.teb_last_status;
     service(p, &mut t, "NtUserGetThreadState", [4]);
@@ -454,9 +454,9 @@ fn message_only_window_callbacks_retain_class_and_release_destroyed_window() {
     assert_top_level(p, &mut t, hwnd | 0xffff_0000, 0, 0x4567);
     let view = t.teb + 0x840;
     assert_eq!(p.space.bytes(view, 16).unwrap(), [0; 16]);
-    let error = t.teb + crate::layout::offsets(WinArch::Arm64).teb_last_error;
+    let error = t.teb + crate::abi::layout::offsets(WinArch::Arm64).teb_last_error;
     p.space.w32(error, 0x5aa5).unwrap();
-    let status = t.teb + crate::layout::offsets(WinArch::Arm64).teb_last_status;
+    let status = t.teb + crate::abi::layout::offsets(WinArch::Arm64).teb_last_status;
     p.space.w32(status, 0xc0000034).unwrap();
     let theme_value = 0x1234_0000_0000_5678;
     let index = u64::from((-2i32) as u32);

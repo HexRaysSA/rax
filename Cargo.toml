@@ -422,6 +422,11 @@ required-features = ["guest-x86_64"]
 path = "tests/suites/smir/roundtrip/avx10.rs"
 
 [[test]]
+name = "smir_components"
+required-features = ["vm"]
+path = "tests/suites/smir/components/main.rs"
+
+[[test]]
 name = "smir_jit_evex_masking"
 required-features = ["guest-x86_64"]
 path = "tests/suites/smir/jit/x86_64_evex_masking.rs"
@@ -686,7 +691,7 @@ rax-contracts = { workspace = true, optional = true }
 rax-core = { workspace = true, features = ["cli"] }
 rax-devices = { workspace = true, optional = true }
 rax-host.workspace = true
-rax-isa-arm = { workspace = true, optional = true }
+rax-isa-arm = { workspace = true, optional = true, features = ["vcpu"] }
 rax-isa-ebpf = { workspace = true, optional = true, features = ["smir"] }
 rax-isa-hexagon = { workspace = true, optional = true }
 rax-isa-riscv = { workspace = true, optional = true }

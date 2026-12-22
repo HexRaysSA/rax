@@ -1,6 +1,6 @@
 //! Native compact TLS packets, caller stores and all three syscall transports.
 use super::*;
-use crate::layout;
+use crate::abi::layout;
 
 const SERVICE: u32 = 0x1c;
 

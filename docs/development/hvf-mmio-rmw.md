@@ -61,7 +61,8 @@ hashes and commands. Fresh generation uses a new evidence directory; capture
 refuses to overwrite an existing fixture.
 
 ```sh
-cargo +stable build --locked -p rax-backend --features guest-x86_64 --lib
+cargo +stable build --locked -p rax-backend -p rax-model-x86_64 \
+    --features rax-backend/guest-x86_64 --lib
 python3 tools/backend/hvf/mmio_rmw_oracle.py \
     --out /tmp/rax-hvf-rmw-new-run \
     --llvm-bin /path/to/llvm/bin \

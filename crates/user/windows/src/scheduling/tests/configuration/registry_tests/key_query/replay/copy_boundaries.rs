@@ -45,7 +45,7 @@ fn boundaries(arch: WinArch, text: &str, build: u32, machine: u16) {
         let output = base + PAGE_SIZE - prefix;
         let returned = base + PAGE_SIZE * 3;
         p.space.w32(returned, 0xA5A5_A5A5).unwrap();
-        let last_error = t.teb + crate::layout::offsets(arch).teb_last_error;
+        let last_error = t.teb + crate::abi::layout::offsets(arch).teb_last_error;
         p.space.w32(last_error, 0x12345678).unwrap();
         let actual = call(
             p,

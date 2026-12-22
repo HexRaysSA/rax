@@ -330,7 +330,7 @@ impl<M: CpuAddressSpace> CpuWithSpace<M> {
         {
             fetched += 1;
         }
-        let length = rax_isa_x86_64::instruction_metadata::decode(bits, pc, &bytes[..fetched])
+        let length = rax_isa_x86_64::decode::metadata::decode(bits, pc, &bytes[..fetched])
             .map_or(fetched, |instruction| instruction.size as usize)
             .min(fetched);
         let isa = if self.vcpu.user_compat() {

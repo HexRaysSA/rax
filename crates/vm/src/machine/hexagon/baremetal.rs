@@ -5,10 +5,10 @@ use goblin::elf::Elf;
 use vm_memory::{Address, Bytes, GuestAddress, GuestMemory, GuestMemoryMmap};
 
 use crate::config::{Endianness, VmConfig};
-use crate::devices::bus::{IoBus, MmioBus};
-use crate::error::{Error, Result};
 use crate::machine::{BootInfo, HexagonBootInfo, Machine};
 use crate::vcpu::{CpuState, HexagonRegisters};
+use rax_core::error::{Error, Result};
+use rax_devices::bus::{IoBus, MmioBus};
 
 const HEXAGON_UART_BASE: u64 = 0xf000_0000;
 
@@ -122,7 +122,7 @@ impl Machine for HexagonBaremetalMachine {
     }
 
     #[cfg(all(feature = "kvm", target_os = "linux", target_arch = "x86_64"))]
-    fn init_vm(&self, _vm: &crate::backend::kvm::KvmVm, _boot: &BootInfo) -> Result<()> {
+    fn init_vm(&self, _vm: &rax_backend::kvm::KvmVm, _boot: &BootInfo) -> Result<()> {
         Ok(())
     }
 

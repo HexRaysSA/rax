@@ -1,6 +1,6 @@
 //! Independently observed caller stores, grants and object identity/lifetime.
 use super::{Outcome, Proc, Thread, WinArch, fixture, handle_stop, stop};
-use crate::layout;
+use crate::abi::layout;
 use crate::memory::{Mem, mem, prot};
 use crate::nt::status::*;
 use crate::objects::Object;

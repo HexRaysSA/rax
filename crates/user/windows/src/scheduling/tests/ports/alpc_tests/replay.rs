@@ -310,7 +310,7 @@ fn one(arch: WinArch, case: usize, priority: u8, oracle: &str) {
             _ => panic!("unknown matrix case"),
         }
     }
-    let error_offset = crate::layout::offsets(arch).teb_last_error;
+    let error_offset = crate::abi::layout::offsets(arch).teb_last_error;
     p.space.w32(t.teb + error_offset, 0x12345678).unwrap();
     let mut original = vec![0; 12288];
     p.space.read_raw(base, &mut original).unwrap();

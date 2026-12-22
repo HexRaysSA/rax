@@ -10,8 +10,8 @@ use std::fmt::Write as _;
 
 use super::protocol::encode_hex;
 use crate::config::ArchKind;
-use crate::error::Result;
 use crate::vcpu::{CpuState, VCpu};
+use rax_core::error::Result;
 
 const X86_64_TARGET_XML: &str = include_str!("target.xml");
 

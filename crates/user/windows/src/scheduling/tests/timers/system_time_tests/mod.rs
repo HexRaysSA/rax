@@ -1,6 +1,6 @@
 //! ULONG alignment, atomic output, guard lifetime and native syscall transport.
 use super::*;
-use crate::layout;
+use crate::abi::layout;
 
 const SERVICE: u32 = 0x5a;
 #[cfg(windows)]

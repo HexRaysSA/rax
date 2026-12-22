@@ -1,6 +1,6 @@
 //! simd.rs
 
-use crate::lift::aarch64::*;
+use crate::lift::arm::aarch64::*;
 
 use crate::ir::ops::{OpKind, SmirOp};
 use crate::lift::{LiftContext, LiftError};

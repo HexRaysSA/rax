@@ -2,7 +2,7 @@
 use super::*;
 use crate::config::CliConfig;
 use crate::snapshot::SnapshotBundle;
-use crate::timing::{ClockMode, TimingContext};
+use rax_core::timing::{ClockMode, TimingContext};
 use vm_memory::{Bytes, GuestAddress};
 fn bytes(vm: &Vmm, count: u8, phase: u32) {
     for id in 0..count {
@@ -151,9 +151,9 @@ fn selected_cmos_guest_reads_continue_from_source_free_one_two_four_cpu_files() 
         let mut image = execution.pc.as_ref().unwrap().encoded().unwrap();
         assert_eq!(&image[..8], b"RAXPCD05");
         // Strip the S5 flag, PIC inputs and RTC timing prefix added since 01.
-        image.drain(8..11 + crate::devices::rtc::RtcTimingCheckpoint::WIRE_SIZE);
+        image.drain(8..11 + rax_devices::timer::rtc::RtcTimingCheckpoint::WIRE_SIZE);
         image[..8].copy_from_slice(b"RAXPCD01");
-        execution.pc = Some(crate::machine::pc::PcCheckpoint::decode(&image).unwrap());
+        execution.pc = Some(crate::machine::x86_64::pc::PcCheckpoint::decode(&image).unwrap());
         // Load a second complete bundle to preserve every unrelated section.
         bundle.save(&file).unwrap();
         let bad = SnapshotBundle::load(&file)

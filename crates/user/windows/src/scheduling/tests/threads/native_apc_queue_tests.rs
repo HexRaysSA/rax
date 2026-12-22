@@ -91,7 +91,7 @@ fn ordinary_native_apc_checks_handle_rights_and_thread_lifetime() {
         let object = state.threads[&tid].obj;
         let limited = u64::from(state.objects.open_access(object, false, 0x0800).unwrap());
         let granted = u64::from(state.objects.open_access(object, false, 0x0010).unwrap());
-        let last_error = current.teb + crate::layout::offsets(arch).teb_last_error;
+        let last_error = current.teb + crate::abi::layout::offsets(arch).teb_last_error;
         state.space.w32(last_error, 0x5aa5).unwrap();
         let queue = |state: &mut Proc, current: &mut Thread, handle| {
             call(state, current, FLAGS, &[handle, 0, 0, 0x50008, 1, 2, 3])

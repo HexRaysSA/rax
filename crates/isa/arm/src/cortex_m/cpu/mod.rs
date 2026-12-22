@@ -6,13 +6,13 @@
 use std::collections::HashSet;
 use std::fmt::Debug;
 
-use crate::aarch32::execute::vfp::VfpState;
 use rax_model_arm::common::cpu::{
     ArmCpu, ArmError, ArmException, ArmProfile, ArmVersion, CpuExit, MemoryFaultInfo,
     MemoryFaultType, ProcessorState, WatchpointKind,
 };
 use rax_model_arm::common::features::ArmFeatures;
 use rax_model_arm::common::memory::{ArmMemory, FlatMemory, StandardMemory};
+use rax_model_arm::common::vfp::{Fpscr, VfpState};
 
 use super::exception::number;
 use super::exception::nvic::Nvic;
@@ -806,7 +806,7 @@ impl ArmCpu for CortexMCpu {
 
     fn set_fpcr(&mut self, value: u32) -> Result<(), ArmError> {
         if let Some(ref mut vfp) = self.vfp {
-            vfp.fpscr = crate::aarch32::execute::vfp::Fpscr::from_bits(value);
+            vfp.fpscr = Fpscr::from_bits(value);
             Ok(())
         } else {
             Err(ArmError::Unimplemented("FPU not available".to_string()))
@@ -820,9 +820,7 @@ impl ArmCpu for CortexMCpu {
     fn set_fpsr(&mut self, value: u32) -> Result<(), ArmError> {
         if let Some(ref mut vfp) = self.vfp {
             let fpscr = vfp.fpscr.bits();
-            vfp.fpscr = crate::aarch32::execute::vfp::Fpscr::from_bits(
-                (fpscr & !0x0000_009F) | (value & 0x0000_009F),
-            );
+            vfp.fpscr = Fpscr::from_bits((fpscr & !0x0000_009F) | (value & 0x0000_009F));
             Ok(())
         } else {
             Err(ArmError::Unimplemented("FPU not available".to_string()))

@@ -326,7 +326,8 @@ witness covers retired-clock scheduling. Full native SMP interrupt ordering
 and bare-metal Intel HVF qualification remain open.
 
 ```sh
-cargo +stable test --locked --no-default-features --features x86_64-suite,smir-jit,debug \
+cargo +stable test --locked --no-default-features \
+  --features all-guests,all-personalities,x86_64-suite,smir-jit,debug \
   --lib --test x86_64 --test controller_checkpoint --test runtime_checkpoint_bundle \
   --test checkpoint_cpus --test checkpoint_resume --test restore_admission \
   --test x86_fault_retirement --test retirement_budget

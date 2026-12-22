@@ -1,8 +1,8 @@
 //! x64 compiler stack-probe entry point.
 
+use crate::abi::layout::offsets;
 use crate::context::ExceptionRecord;
 use crate::hle::{ApiErr, ApiResult, Archs, Conv::Custom, Ctx, Export, Flow};
-use crate::layout::offsets;
 use crate::memory::{Mem, MemFault};
 use crate::nt::status::STATUS_STACK_OVERFLOW;
 use crate::process::stack::{Growth, grow, prepare};

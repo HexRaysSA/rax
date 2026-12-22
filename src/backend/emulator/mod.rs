@@ -24,4 +24,4 @@ pub mod x86_64;
 
 pub use rax_backend::emulator::{EmulatorBackend, EmulatorVm};
 #[cfg(feature = "guest-arm")]
-pub use rax_backend_emulator::arm::cortex_m;
+pub use rax_isa_arm::cortex_m::adapter as cortex_m;

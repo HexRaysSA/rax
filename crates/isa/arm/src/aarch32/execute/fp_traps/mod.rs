@@ -2,9 +2,9 @@
 use super::{
     fp_controls::fp_access_kind,
     instructions::{ExceptionType, ExecResult},
-    vfp::{Fpscr, VfpState},
 };
 use crate::aarch32::cpu::Armv7Cpu;
+use rax_model_arm::common::vfp::{Fpscr, VfpState};
 use rax_model_arm::decoder::{DecodedInsn, Mnemonic};
 pub const STATUS: u32 = 0x9f;
 pub const ENABLES: u32 = STATUS << 8;

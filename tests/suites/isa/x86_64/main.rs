@@ -194,7 +194,7 @@ mod x86_64_control_flow_jcc_all;
 mod x86_64_control_flow_jecxz_jrcxz;
 #[path = "control_flow/jump/jmp.rs"]
 mod x86_64_control_flow_jump_jmp;
-#[path = "control_flow/loop.rs"]
+#[path = "control_flow/loop/variants.rs"]
 mod x86_64_control_flow_loop;
 #[path = "control_flow/loop/loop.rs"]
 mod x86_64_control_flow_loop_loop;
@@ -1606,7 +1606,7 @@ mod x86_64_sync_xchg_extended;
 mod x86_64_system_amx;
 #[path = "system/arpl.rs"]
 mod x86_64_system_arpl;
-#[path = "system/cache_invalidate.rs"]
+#[path = "system/cache_invalidate/mod.rs"]
 mod x86_64_system_cache_invalidate;
 #[path = "system/cet.rs"]
 mod x86_64_system_cet;

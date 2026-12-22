@@ -1,5 +1,5 @@
 use super::*;
-use crate::layout::offsets;
+use crate::abi::layout::offsets;
 use crate::nt::error::ERROR_INVALID_PARAMETER;
 use crate::nt::status::{STATUS_ACCESS_VIOLATION, STATUS_INVALID_HANDLE, STATUS_INVALID_PARAMETER};
 use crate::registry::Registry;

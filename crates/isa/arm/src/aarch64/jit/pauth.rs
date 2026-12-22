@@ -2,7 +2,7 @@
 
 use super::*;
 use crate::aarch64::Aarch64MemoryBridge;
-use crate::aarch64::pauth_instruction::PauthInstruction;
+use rax_model_arm::aarch64::pauth_instruction::PauthInstruction;
 use rax_smir::abi::aarch64::Aarch64GuestRegs;
 use rax_smir::ir::context::{Aarch64RegState, ExitReason};
 use rax_smir::ir::types::{BlockId, FunctionId, SourceArch};

@@ -3,9 +3,14 @@ use super::Snapshot;
 use super::stream::FallibleBytes;
 pub(super) use super::stream::compressed_limit;
 use crate::config::{ArchKind, CheckpointConfig, ImageAccess};
-use crate::devices::virtio::block_image::ImageCheckpoint;
-use crate::error::{Error, Result};
-use crate::runtime::pci_state::{PciDeviceCheckpoint, PciEndpointCheckpoint};
+use crate::runtime::devices::pci::{PciDeviceCheckpoint, PciEndpointCheckpoint};
+use rax_core::error::{Error, Result};
+use rax_devices::audio::ac97::Ac97Checkpoint;
+use rax_devices::network::e1000::E1000Checkpoint;
+use rax_devices::pci::PciCheckpoint;
+use rax_devices::storage::{ahci::AhciCheckpoint, nvme::NvmeCheckpoint};
+use rax_devices::usb::uhci::UhciCheckpoint;
+use rax_devices::virtio::block_image::ImageCheckpoint;
 use sha2::{Digest, Sha256};
 use std::io::{Read, Write};
 pub(super) const MAX_CONTROL: u64 = 65 * 1024 * 1024;
@@ -220,27 +225,27 @@ impl PciSnapshot {
         let endpoints = match &self.endpoints {
             None => None,
             Some(e) => Some(PciEndpointCheckpoint {
-                e1000: crate::devices::e1000::E1000Checkpoint {
+                e1000: E1000Checkpoint {
                     state: copy(&e.e1000)?,
                 },
-                uhci: crate::devices::uhci::UhciCheckpoint {
+                uhci: UhciCheckpoint {
                     state: copy(&e.uhci)?,
                 },
-                nvme: crate::devices::nvme::NvmeCheckpoint {
+                nvme: NvmeCheckpoint {
                     state: copy(&e.nvme)?,
                     media: e.nvme_media.decompress()?,
                 },
-                ahci: crate::devices::ahci::AhciCheckpoint {
+                ahci: AhciCheckpoint {
                     state: copy(&e.ahci)?,
                     media: e.ahci_media.decompress()?,
                 },
-                ac97: crate::devices::ac97::Ac97Checkpoint {
+                ac97: Ac97Checkpoint {
                     state: copy(&e.ac97)?,
                 },
             }),
         };
         Ok(PciDeviceCheckpoint {
-            bridge: crate::devices::pci::PciCheckpoint {
+            bridge: PciCheckpoint {
                 state: copy(&self.bridge)?,
             },
             endpoints,
@@ -252,21 +257,21 @@ impl PciSnapshot {
         let endpoints = match self.endpoints {
             None => None,
             Some(e) => Some(PciEndpointCheckpoint {
-                e1000: crate::devices::e1000::E1000Checkpoint { state: e.e1000 },
-                uhci: crate::devices::uhci::UhciCheckpoint { state: e.uhci },
-                nvme: crate::devices::nvme::NvmeCheckpoint {
+                e1000: E1000Checkpoint { state: e.e1000 },
+                uhci: UhciCheckpoint { state: e.uhci },
+                nvme: NvmeCheckpoint {
                     state: e.nvme,
                     media: e.nvme_media.decompress()?,
                 },
-                ahci: crate::devices::ahci::AhciCheckpoint {
+                ahci: AhciCheckpoint {
                     state: e.ahci,
                     media: e.ahci_media.decompress()?,
                 },
-                ac97: crate::devices::ac97::Ac97Checkpoint { state: e.ac97 },
+                ac97: Ac97Checkpoint { state: e.ac97 },
             }),
         };
         Ok(PciDeviceCheckpoint {
-            bridge: crate::devices::pci::PciCheckpoint { state: self.bridge },
+            bridge: PciCheckpoint { state: self.bridge },
             endpoints,
         })
     }

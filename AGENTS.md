@@ -256,14 +256,14 @@ and callers before changing an interface.
 | `crates/backend/src/` | `Backend` trait, software VM with CPU and board selection by guest feature, and I/O APIC input for user-space PC controllers |
 | `crates/backend/src/emulator/excluded/` | Stand-ins for the CPUs of guests a build leaves out |
 | `crates/vm/src/machine/unavailable.rs` | Errors for boards whose guest a build leaves out |
-| `crates/backend/emulator/src/` | AArch64, AArch32, Cortex-M, RISC-V and eBPF/SBPF software vCPU adapters, and the Arm and GSC board runtimes in `arm/boards/` and `riscv/boards/` |
+| `crates/backend/emulator/src/` | AArch64, RISC-V and eBPF/SBPF software vCPU adapters, and the Arm and GSC board runtimes in `arm/boards/` and `riscv/boards/` |
 | `src/backend/emulator/` | Compatibility exports for software execution |
 | `crates/backend/src/kvm/x86_64/` | Linux x86-64 KVM backend, enabled by the `kvm` feature |
 | `crates/backend/src/checkpoint/` | XSAVE layout shared by KVM and HVF checkpoints |
 | `crates/backend/src/hvf/common/` | Hypervisor.framework status codes, Rosetta detection and host deadlines |
-| `crates/backend/src/hvf/x86_64/` | Intel VMX execution in `native/`, checkpoint records in `context/` and portable I/O plans in `io/` |
-| `crates/backend/src/hvf/aarch64/` | Apple Silicon execution in `native/`, checkpoint records in `context/` and PSCI state in `power/` |
-| `crates/vm/src/machine/{arm,hexagon,riscv,x86_64}/` | Boards by guest family, boot, address maps and device wiring. Boot data shared by families lives in `common/` and board selection in `mod.rs`. |
+| `crates/backend/src/hvf/x86_64/` | Intel VMX adapter in `native/`, grouped into execution, registers, memory, interrupts and checkpoint. Checkpoint records are in `context/` and portable I/O plans in `io/`. |
+| `crates/backend/src/hvf/aarch64/` | Apple Silicon adapter in `native/`, grouped into execution, registers, memory and checkpoint. Checkpoint records are in `context/` and PSCI state in `power/`. |
+| `crates/vm/src/machine/{arm,hexagon,riscv,x86_64}/` | Boards by guest family, boot, address maps and device wiring. Boot data shared by families lives in `common/`, the console, timer and interrupt controllers of every board in `devices.rs`, and board selection in `mod.rs`. |
 | `crates/vm/src/host/` | Board commands and the local control socket |
 | `crates/platform/src/` | Device tree writer, PC ACPI and MP tables shared by backends and machines |
 | `crates/devices/core/src/` | I/O buses, PCI routing, block images and device checkpoint encoding |
@@ -276,7 +276,8 @@ and callers before changing an interface.
 | `crates/isa/x86_64/src/decode/` | Prefix decoding, instruction context, LOCK validation and instruction metadata |
 | `crates/isa/x86_64/src/simd/` | Packed register operations, host feature detection and scalar fallbacks |
 | `crates/isa/x86_64/src/` | Effective addresses, instruction dispatch, CPU execution and memory |
-| `crates/isa/arm/model/src/` | Arm profiles, memory contracts, decoding, AArch32 arithmetic and coprocessor state, PSTATE and pointer authentication planning |
+| `crates/isa/x86_64/src/cpu/jit/` | Native region admission, compilation, execution, runtime callbacks and verification. Code invalidation for both tiers is in `cpu/invalidation.rs`. |
+| `crates/isa/arm/model/src/` | Arm profiles, memory contracts, decoding, floating-point registers shared by AArch32 and Cortex-M, AArch32 arithmetic and coprocessor state, PSTATE and pointer authentication planning |
 | `crates/isa/arm/src/` | Cortex-M CPU execution, exception handling and interrupt controllers, AArch32 and Thumb CPU, MMUs, coprocessors, VFP and NEON execution |
 | `crates/isa/arm/src/simd/` | Shared BF16 and cryptographic instruction helpers |
 | `crates/isa/arm/src/aarch64/{cpu,execute}/` | CPU state, configuration, checkpoints and stepping, and instruction dispatch and handlers |
@@ -284,26 +285,26 @@ and callers before changing an interface.
 | `crates/isa/arm/src/aarch64/{memory,system,jit}/` | Stage-1 MMU and guest memory access, system registers and exception entry, and native execution |
 | `crates/isa/arm/src/aarch32/{cpu,execute,memory,system}/` | CPU state and checkpoints, Arm, Thumb, VFP, NEON, Jazelle and XScale instructions, MMUs and TCM, and CP15 and DCC |
 | `crates/isa/arm/src/cortex_m/{cpu,execute,exception,system}/` | CPU state, Thumb instructions, exception entry and NVIC, and SCB and SysTick |
+| `crates/isa/arm/src/{aarch32,cortex_m}/adapter/` | `VCpu` adapters and their checkpoint contexts under the `vcpu` feature, with A32 and Thumb native execution in `aarch32/adapter/jit.rs` |
 | `src/isa/arm/` | Arm compatibility exports |
 | `crates/isa/riscv/model/src/` | RISC-V decoding, memory, scalar and vector operations, crypto and CSR definitions |
-| `crates/isa/riscv/src/cpu/` | RISC-V hart state, execution, translation and JIT integration |
+| `crates/isa/riscv/src/{cpu,execute,memory,exception,jit}/` | RISC-V hart state, stepping and checkpoints, instruction handlers, Sv39 translation and translated access, traps, interrupts and privileged instructions, and native execution |
 | `crates/isa/hexagon/model/src/` | Hexagon packet decode, generated opcodes, shared scalar/HVX operations, Monitor and HVM state |
-| `crates/isa/hexagon/src/semantics/` | Direct scalar and HVX instruction handlers |
-| `crates/isa/hexagon/src/cpu/` | Direct CPU, packet execution and JIT integration |
+| `crates/isa/hexagon/src/cpu/` | Direct CPU state, packet stepping and commit, checkpoints, Monitor hardware, DMA and HVM clusters |
+| `crates/isa/hexagon/src/execute/` | Instruction execution within a packet, with scalar and HVX handlers in `semantics/` |
+| `crates/isa/hexagon/src/{memory,exception,jit}/` | Translated guest memory and addressing modes, Monitor and HVM events, and native execution |
 | `crates/isa/ebpf/model/` | Shared eBPF/SBPF decode, disassembly, verification, calls and platform bindings |
 | `crates/isa/ebpf/src/` | Direct CPU, arithmetic, shared RAM, segmented SBPF memory and SMIR adapters |
-| `src/isa/ebpf/` | Compatibility imports and execution tests |
+| `src/isa/ebpf/` | Compatibility exports |
 | `crates/smir/src/ir/` | Functions, blocks, operations, register and flag effects, instruction boundaries and x86 replay |
 | `crates/smir/src/ir/context/` | Guest register files, virtual values, execution exits and debug state |
 | `crates/smir/src/ir/memory/` | Memory contracts, flat and shared RAM, packet reservations and atomics |
 | `crates/smir/src/lift/` | Shared lifting interfaces and lifters for all five guest families |
 | `crates/smir/interpreter/src/context/` | SMIR execution context, Hexagon thread state and register dispatch |
-| `src/smir/ir/` | Compatibility exports and cross-component IR tests |
-| `src/smir/lift/` | Compatibility exports and tests spanning lifting and execution |
 | `crates/smir/interpreter/src/interpret/` | Canonical SMIR interpretation |
-| `src/smir/interpret/tests/` | CPU and native comparisons for Arm and memory alignment |
 | `crates/smir/src/optimize/` | SMIR optimization passes and register liveness |
-| `src/smir/optimize/` | Compatibility exports and tests spanning lifting, optimization and execution |
+| `src/smir/` | Compatibility exports |
+| `tests/suites/smir/components/` | Comparisons of lifted, optimized and native code with direct CPU execution |
 | `crates/smir/src/abi/` | Guest register layouts, helper arguments and fast TLB entries |
 | `crates/smir/src/runtime/cache.rs` | Shared and per-vCPU code caches with page epoch checks |
 | `crates/smir/src/lower/` | Native code buffers, relocations, lowerer contracts, register allocation and x86-64 emission |
@@ -314,7 +315,6 @@ and callers before changing an interface.
 | `crates/smir/src/runtime/executable_memory/` | Executable mapping lifetime and slab allocation under `rax-smir/jit` |
 | `crates/smir/src/lower/aarch64/` | AArch64 host emitter, fusion, register assignment and memory ordering |
 | `crates/smir/x86_64/src/` | x86-64 host lowering, and admission checks for x86-64 guests under `smir-jit` |
-| `src/smir/lower/` | Host thread policy, compatibility exports, CPU comparisons and JIT integration tests |
 | `crates/smir/src/runtime/admission/` | Arm guest admission on both hosts, x86-64 admission on AArch64 and shared scalar checks |
 | `crates/smir/src/runtime/x86_64/` | x86-64 native entry and XMM/YMM wrappers |
 | `crates/smir/src/runtime/aarch64.rs` | AArch64 guest entry and host trampolines |
@@ -327,7 +327,7 @@ and callers before changing an interface.
 | `crates/user/linux/src/` | Linux process loading, syscalls, memory ownership, scheduling and GDB |
 | `crates/user/{darwin,linux,windows}/src/abi/` | Darwin and Linux syscall tables, error numbers and type layouts, Windows architecture identifiers and process layouts |
 | `crates/user/windows/src/` | Windows process loading, DLL services, registry, scheduling and exception handling |
-| `src/user/` | Compatibility exports and CPU integration tests |
+| `src/user/` | Compatibility exports |
 | `crates/vm/src/debug/` | GDB protocol and debugger behavior |
 | `crates/observability/src/` | Tracing and profiling |
 | `capi/` | Stable C ABI, C++ wrapper, packaging, ABI consumers |
@@ -379,8 +379,8 @@ the exact guest frontier.
 | AArch64 host lowering | `crates/smir/src/lower/aarch64/`, including `encoding/`, `integer/` and `fusion/` | `crates/smir/src/runtime/admission/`, host-specific tests |
 | AArch64 guest semantics | `crates/isa/arm/model/src/decoder/aarch64/`, `crates/isa/arm/src/aarch64/{cpu,execute}/` | `crates/smir/src/lift/arm/aarch64/`, ARM and differential tests |
 | AArch32/Thumb semantics | `crates/isa/arm/src/aarch32/`, `crates/isa/arm/model/src/decoder/{aarch32,thumb}/` | `crates/smir/src/lift/arm/{aarch32,thumb}/`, ARM differential tests |
-| RISC-V semantics | `crates/isa/riscv/model/src/`, `crates/isa/riscv/src/cpu/` | `crates/smir/src/lift/riscv/`, lift/differential/JIT tests |
-| Hexagon semantics | `crates/isa/hexagon/src/semantics/`, `crates/isa/hexagon/model/src/`, `crates/isa/hexagon/src/cpu/` | `crates/smir/src/lift/hexagon/`, packet/HVX differential tests |
+| RISC-V semantics | `crates/isa/riscv/model/src/`, `crates/isa/riscv/src/{execute,exception}/` | `crates/smir/src/lift/riscv/`, lift/differential/JIT tests |
+| Hexagon semantics | `crates/isa/hexagon/src/execute/`, `crates/isa/hexagon/model/src/`, `crates/isa/hexagon/src/cpu/` | `crates/smir/src/lift/hexagon/`, packet/HVX differential tests |
 | eBPF / Solana SBPF semantics | `crates/isa/ebpf/`, `crates/isa/ebpf/src/memory/` | `crates/smir/src/lift/ebpf/`, `tests/suites/smir/lift/ebpf.rs`, `tests/suites/differential/ebpf/main.rs` |
 | Backend contract | `crates/contracts/`, `crates/backend/`, `crates/vm/src/backend.rs` | state conversion, exits, snapshots, API consumers |
 | VM or boot flow | `crates/vm/src/runtime/construction.rs`, `crates/vm/src/runtime/startup/`, `crates/vm/src/machine/` | devices, fixtures, machine tests, README examples |
@@ -744,7 +744,9 @@ The [structural checks](docs/development/repository-migration.md#structural-chec
 compare source debt per file, warn when a handwritten source passes 1,500 lines
 and verify workspace boundaries. Update `tools/ci/structure/debt.toml` when a registered source changes size, and
 `tools/ci/structure/dependencies.toml` when an engine crate gains or loses an
-internal dependency. Do not register new debt to make the check pass.
+internal dependency. When a move keeps an old path as a re-export, register that
+path in `tools/ci/structure/aliases.toml`; engine crates import the new one.
+Do not register new debt to make the check pass.
 
 A mechanical split must preserve behavior and method coverage. Check for
 `include!`, `include_str!`, path attributes, tests that scan source text,
@@ -1124,16 +1126,16 @@ changes.
 |---|---|---|
 | x86 direct decode/execute | `x86_64`, relevant library tests | `asm_instructions`, `differential`, `diff_fuzz` |
 | x86 AVX-512/AVX10/APX | `x86_64`, relevant SMIR tests | `x86_64_evex_qemu_diff`, `x86_64_apx_map4_qemu_diff`, `x86_64_avx512_kvm_diff` |
-| SMIR IR/interpreter/optimizer | library tests, affected ISA target | affected lift/JIT/roundtrip target and differential oracle |
+| SMIR IR/interpreter/optimizer | library tests, `smir_components`, affected ISA target | affected lift/JIT/roundtrip target and differential oracle |
 | x86-64 native JIT | `smir_jit_vcpu`, `smir_jit_evex_masking` | `differential`/verification mode on Linux x86-64 |
-| AArch64 host lowering | `aarch64_smir_programs`, `aarch64_smir_native` as applicable | `smir_jit_x86_aarch64`, `smir_jit_aarch32_aarch64`, or `smir_jit_thumb_aarch64` on an AArch64 host |
+| AArch64 host lowering | `smir_components`, `aarch64_smir_programs`, `aarch64_smir_native` as applicable | `smir_jit_x86_aarch64`, `smir_jit_aarch32_aarch64`, or `smir_jit_thumb_aarch64` on an AArch64 host |
 | AArch64/AArch32 semantics | `arm`, `arm_vfp_a32` as applicable | `arm_diff`, `arm_diff32` with native/QEMU oracle |
 | RISC-V | `riscv_smir_lift`, affected library tests | `riscv_diff`, `riscv_vector`, `riscv_smir_x86_jit`, `riscv_smir_aarch64_jit`, `riscv_boot` |
 | Hexagon | `hexagon_smir_lift`, affected library tests | `hexagon_diff`, `hexagon_cf_diff`, `hexagon_float_diff`, `hexagon_mem_diff`, `hexagon_hvx_diff`, `hexagon_hvx_mem_diff` |
 | eBPF / Solana SBPF | `ebpf_smir_lift`, `ebpf_diff`, affected library tests | `isa_oracle`, `python3 tools/verification/ebpf/conformance/run.py`, `python3 tools/verification/ebpf/reference/run.py`, `python3 tools/verification/ebpf/formal/run.py --harness <opcode>` |
 | KVM backend | `kvm_minimal` | `differential`, `diff_fuzz`, release build on Linux x86-64 with `/dev/kvm` |
 | PC/machine boot | `realmode_boot` or owning machine target | `microkernel_multiarch`, relevant boot fixture |
-| Linux user mode | `user_linux`, `cargo test -p rax-user-linux` | `user_linux -- --ignored` with `RAX_USER_DOCKER_ORACLE=1`; the x86-64 user-mode tests on an x86-64 host for JIT invalidation |
+| Linux user mode | `user_linux`, `cargo test -p rax-user-linux -p rax-user-cpu` | `user_linux -- --ignored` with `RAX_USER_DOCKER_ORACLE=1`; the x86-64 user-mode tests on an x86-64 host for JIT invalidation |
 | Stateless oracle | `isa_oracle` | C API analysis tests and ISA differential target |
 | CI/tooling | `ci_actions_pinned`, matching tooling target | run/parse the edited workflow or script |
 | C/C++ API | `cargo test -p rax-capi` | `make -C capi test` |
@@ -1157,7 +1159,7 @@ that dependency state must remain unchanged.
 ```bash
 git diff --check
 cargo +stable fmt --all --check
-cargo +stable test --no-default-features --features all-guests,all-personalities,x86_64-suite,smir-jit --lib
+cargo +stable test --no-default-features --features all-guests,all-personalities,x86_64-suite,smir-jit --lib --test smir_components
 ```
 
 The Intel macOS portable CI lane currently omits `smir-jit`; use its exact
@@ -1341,7 +1343,7 @@ when available. Primary repository references include:
 - eBPF (RFC 9669 / Linux kernel) and Solana SBPF specifications:
   `docs/specifications/ebpf/`
 - SMIR implementation contract:
-  current `crates/smir/` and integration code in `src/smir/`, with derived documentation under
+  current `crates/smir/` and `tests/suites/smir/components/`, with derived documentation under
   `docs/specifications/smir/`
 
 Do not cite a document merely because its filename looks relevant. Verify the

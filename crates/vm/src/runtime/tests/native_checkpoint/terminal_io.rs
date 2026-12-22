@@ -119,7 +119,7 @@ fn native_resume_finishes_issued_peer_io_before_bootstrap_shutdown() {
                 source
                     .vm
                     .as_any()
-                    .downcast_ref::<crate::backend::hvf::HvfArm64Vm>()
+                    .downcast_ref::<rax_backend::hvf::aarch64::HvfArm64Vm>()
                     .unwrap()
                     .fail_next_gpr_writes(1, 0, 1);
                 source.vcpus[1].complete_io_in(&data);
@@ -133,7 +133,7 @@ fn native_resume_finishes_issued_peer_io_before_bootstrap_shutdown() {
                 source
                     .vm
                     .as_any()
-                    .downcast_ref::<crate::backend::hvf::HvfArm64Vm>()
+                    .downcast_ref::<rax_backend::hvf::aarch64::HvfArm64Vm>()
                     .unwrap()
                     .fail_next_gpr_writes(1, 31, 1); // HV_REG_PC.
                 let error = source.vcpus[1].complete_io_out().unwrap_err().to_string();
@@ -269,7 +269,7 @@ fn exercise(phase: Phase, parallel: Option<ParallelOrder>) {
         source
             .vm
             .as_any()
-            .downcast_ref::<crate::backend::hvf::HvfArm64Vm>()
+            .downcast_ref::<rax_backend::hvf::aarch64::HvfArm64Vm>()
             .unwrap()
             .fail_next_gpr_writes(1, 0, 1);
         source.vcpus[1].complete_io_in(&data);

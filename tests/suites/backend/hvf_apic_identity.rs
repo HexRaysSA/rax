@@ -1,9 +1,9 @@
 //! Production identity projection and APIC_BASE publication with SDK substitution.
 #[path = "../../../crates/isa/x86_64/model/src/identity.rs"]
 mod apic_profile;
-#[path = "../../../crates/backend/src/hvf/x86_64/native/apic_identity.rs"]
+#[path = "../../../crates/backend/src/hvf/x86_64/native/registers/apic_identity.rs"]
 mod policy;
-#[path = "../../../crates/backend/src/hvf/x86_64/native/priority.rs"]
+#[path = "../../../crates/backend/src/hvf/x86_64/native/interrupts/priority.rs"]
 mod priority;
 use std::sync::atomic::{AtomicU32, Ordering};
 

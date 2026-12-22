@@ -372,7 +372,7 @@ impl Proc {
         if self.peb == 0 {
             return Ok(self.params);
         }
-        let o = super::layout::offsets(self.arch);
+        let o = super::abi::layout::offsets(self.arch);
         let address = self
             .peb
             .checked_add(o.peb_process_parameters)

@@ -1,7 +1,7 @@
 //! Actual VMM device-transaction and completion/checkpoint frontiers.
 use super::*;
 use crate::config::{CliConfig, MemorySize};
-use crate::devices::bus::{MmioDevice, MmioRmwOp};
+use rax_devices::bus::{MmioDevice, MmioRmwOp};
 use std::path::PathBuf;
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Mutex};
@@ -131,11 +131,11 @@ impl Fixture {
         }));
         vm.mmio_bus
             .register(
-                crate::devices::bus::MmioRange {
+                rax_devices::bus::MmioRange {
                     base: ADDRESS,
                     len: 4096,
                 },
-                Box::new(crate::devices::bus::SharedMmioDevice::new(device.clone())),
+                Box::new(rax_devices::bus::SharedMmioDevice::new(device.clone())),
             )
             .unwrap();
         vm.vcpus[origin] = Box::new(Cpu {

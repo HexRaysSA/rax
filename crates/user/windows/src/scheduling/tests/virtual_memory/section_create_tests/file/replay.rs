@@ -427,7 +427,7 @@ fn native_section_file_replays_1720_independent_win32_duplicate_grants_and_last_
             );
             let source = get(p, b);
             let id = p.objects.id(source).unwrap();
-            let error = t.teb + crate::layout::offsets(arch).teb_last_error;
+            let error = t.teb + crate::abi::layout::offsets(arch).teb_last_error;
             p.space.w32(error, 0xBADC0DE).unwrap();
             ptr(p, b, arch.ptr(u64::MAX - 2));
             let pseudo = arch.ptr(u64::MAX);

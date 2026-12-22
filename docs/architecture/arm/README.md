@@ -21,9 +21,9 @@ handles guest memory, PSCI, shared interrupts and instruction stepping.
 
 The [AArch32 CPU](../../../crates/isa/arm/src/aarch32/cpu/mod.rs) executes
 [Arm and Thumb instructions](../../../crates/isa/arm/src/aarch32/execute/instructions/).
-The [software backend](../../../crates/backend/emulator/src/arm/aarch32/) handles
+The [vCPU adapter](../../../crates/isa/arm/src/aarch32/adapter/) handles
 instruction stepping, memory access and checkpoint restoration. The
-[exclusive transfer helpers](../../../crates/backend/emulator/src/arm/aarch32/exclusive.rs)
+[exclusive transfer helpers](../../../crates/isa/arm/src/aarch32/adapter/exclusive.rs)
 accept widths of 1, 2, 4 and 8 bytes. They reject other widths before
 accessing RAM or changing a reservation.
 

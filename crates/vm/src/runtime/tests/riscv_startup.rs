@@ -44,7 +44,7 @@ impl Fixture {
         )
         .unwrap();
         let vm = if wait {
-            Vmm::new_with_clock(config, crate::timing::ClockMode::Retired).unwrap()
+            Vmm::new_with_clock(config, rax_core::timing::ClockMode::Retired).unwrap()
         } else {
             Vmm::new(config).unwrap()
         };

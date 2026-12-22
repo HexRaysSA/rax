@@ -37,7 +37,7 @@ fn native_error_message_instrument_registry_open_replays_all_execution_views() {
             .with_tree(TreeRoot::ErrorMessageInstrument, None)
             .unwrap();
         let attrs = base + PAGE_SIZE * 2;
-        let error = thread.teb + crate::layout::offsets(arch).teb_last_error;
+        let error = thread.teb + crate::abi::layout::offsets(arch).teb_last_error;
         let handles = p.objects.handle_count();
         let mut count = 0;
         for log in LOGS {

@@ -1,5 +1,5 @@
 //! Execute the actual CR8 transfer boundary without native VMX calls.
-#[path = "../../../crates/backend/src/hvf/x86_64/native/cr8.rs"]
+#[path = "../../../crates/backend/src/hvf/x86_64/native/interrupts/cr8.rs"]
 mod cr8;
 #[path = "hvf_cr8/priority.rs"]
 mod priority_tests;

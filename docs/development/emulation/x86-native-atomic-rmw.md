@@ -123,7 +123,7 @@ with the installed x86-64 Rust target and Rosetta:
 ```sh
 cargo +stable test --no-default-features --features x86_64-suite,smir-jit --target x86_64-apple-darwin --lib atomic_callback -- --test-threads=1 --nocapture
 cargo +stable test --no-default-features --features x86_64-suite,smir-jit --target x86_64-apple-darwin --lib alu_immediate -- --test-threads=1 --nocapture
-cargo +stable test --no-default-features --features all-guests,all-personalities,x86_64-suite,smir-jit --target x86_64-apple-darwin --lib atomic -- --test-threads=1 --nocapture
+cargo +stable test --no-default-features --features all-guests,all-personalities,x86_64-suite,smir-jit --target x86_64-apple-darwin --lib --test smir_components atomic -- --test-threads=1 --nocapture
 ```
 
 ## Assumption register

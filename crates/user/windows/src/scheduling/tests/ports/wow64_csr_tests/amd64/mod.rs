@@ -1,6 +1,6 @@
 //! Captured AMD64 identity admission and current-session CSR ownership.
 use super::*;
-use crate::layout::offsets;
+use crate::abi::layout::offsets;
 use crate::object_namespace::csr::{CsrMetadata, CsrServer};
 use crate::wnf;
 

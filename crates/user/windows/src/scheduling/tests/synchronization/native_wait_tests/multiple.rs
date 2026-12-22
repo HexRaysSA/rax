@@ -33,7 +33,7 @@ fn native_multiple_wait_capture_keeps_fault_order_and_last_error() {
         let (b, _) = event(p, 0);
         handles(p, data, &[a, b]);
         p.space.w64(timeout, 0).unwrap();
-        let last_error = t.teb + crate::layout::offsets(arch).teb_last_error;
+        let last_error = t.teb + crate::abi::layout::offsets(arch).teb_last_error;
 
         for (count, mode, want, array_guard, timeout_guard) in [
             (0, 2, STATUS_INVALID_PARAMETER_1, true, true),

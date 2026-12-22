@@ -73,8 +73,8 @@ fn process_window_station_preserves_attachment_and_object_information_boundaries
         assert_eq!(thread.cpu.sp(), original_sp);
         assert_eq!(thread.cpu.pc(), resume);
 
-        let last_error = thread.teb + crate::layout::offsets(arch).teb_last_error;
-        let status = thread.teb + crate::layout::offsets(arch).teb_last_status;
+        let last_error = thread.teb + crate::abi::layout::offsets(arch).teb_last_error;
+        let status = thread.teb + crate::abi::layout::offsets(arch).teb_last_status;
         let out = entry + 0x5000;
         let needed = out + 0x100;
         let text: Vec<_> = station

@@ -20,7 +20,7 @@ fn config() -> WindowsConfig {
 
 #[test]
 fn native_console_owner_startup_has_detached_redirected_parameters_for_both_stream_routes() {
-    use crate::layout::offsets;
+    use crate::abi::layout::offsets;
     use crate::memory::Mem;
     use crate::objects::{Object, StdStream};
     for arch in crate::arch::WinArch::ALL {

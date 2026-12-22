@@ -11,7 +11,7 @@ of the same files under their pre-reorganization names.
 
 | Area | Current status |
 |---|---|
-| Core IR | Implemented in `crates/smir/src/ir/` and re-exported by `src/smir/ir/mod.rs`. |
+| Core IR | Implemented in `crates/smir/src/ir/` and re-exported by `src/smir/ir.rs`. |
 | Source lifters | Implemented for x86-64, AArch64, Hexagon, RISC-V, and AVX10-visible operation families. |
 | Interpreter | Implemented in `crates/smir/interpreter/src/interpret/`; executes blocks from cache over `SmirContext` and `SmirMemory`. |
 | Optimizer | Implemented in `crates/smir/src/optimize/`; includes O0/O1/O2, frontier-aware liveness, dead-flag elimination, constant/copy/branch transforms. |

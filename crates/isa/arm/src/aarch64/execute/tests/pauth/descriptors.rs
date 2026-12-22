@@ -1,6 +1,6 @@
 //! Typed descriptor coherence with the public shared decoder, including reserved slots.
 
-use crate::aarch64::pauth_instruction::PauthInstruction;
+use rax_model_arm::aarch64::pauth_instruction::PauthInstruction;
 use rax_model_arm::decoder::{Mnemonic, aarch64::Aarch64Decoder};
 
 fn check(raw: u32) {

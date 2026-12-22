@@ -573,7 +573,7 @@ fn selected_user_client_data(p: &Proc) -> Result<Arc<CsrClientData>, Outcome> {
 }
 
 fn query_error(p: &Proc, t: &Thread, error: u32, status: Option<u32>) -> Result<u64, Outcome> {
-    let offsets = crate::layout::offsets(p.arch);
+    let offsets = crate::abi::layout::offsets(p.arch);
     p.space
         .w32(t.teb + offsets.teb_last_error, error)
         .map_err(|_| failure("GUI service cannot write the guest last error"))?;

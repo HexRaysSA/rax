@@ -2,6 +2,7 @@
 
 `debt.toml` registers existing structural debt and generated sources.
 `dependencies.toml` lists the engine crates each package may use.
+`aliases.toml` lists the re-exports that engine crates may not import.
 """
 
 import argparse
@@ -9,10 +10,12 @@ from itertools import chain
 import json
 import os
 from pathlib import Path
+import posixpath
 import runpy
 import sys
 import tomllib
 
+from aliases import alias_errors
 from inventory import (
     BYTE_LIMIT,
     GENERATED_TESTS,
@@ -228,14 +231,17 @@ def repository_errors(metadata, register, measured):
     names = {package["id"]: package["name"] for package in packages}
 
     scan = modules.Scan(read, files)
+    test_roots, engine = set(), {}
     for package in packages:
         for target in package["targets"]:
-            scan.target(
-                package["name"],
-                Path(target["src_path"]).relative_to(ROOT).as_posix(),
-                library=bool({"lib", "rlib"} & set(target["kind"])),
-                test=target["name"] if target["kind"] == ["test"] else None,
-            )
+            path = Path(target["src_path"]).relative_to(ROOT).as_posix()
+            library = bool({"lib", "rlib"} & set(target["kind"]))
+            test = target["name"] if target["kind"] == ["test"] else None
+            if test:
+                test_roots.add(path)
+            if library and path.startswith("crates/"):
+                engine[target["name"].replace("-", "_")] = posixpath.dirname(path)
+            scan.target(package["name"], path, library=library, test=test)
 
     workflows = {
         path: read(path)
@@ -263,14 +269,15 @@ def repository_errors(metadata, register, measured):
     corpora = tomllib.loads(read(f"{GENERATED_TESTS}manifest.toml"))
 
     yield from repository.root_errors(tracked)
-    yield from repository.module_errors(files)
+    yield from repository.module_errors(files, test_roots)
+    yield from alias_errors(load("aliases.toml"), read, files, engine)
     yield from repository.register_errors(register, measured)
     headers = repository.generated_headers(read, files)
     yield from repository.generated_errors(register, headers, set(files))
     yield from repository.manifest_errors(corpora, files)
     yield from repository.include_errors(register, scan.items)
     yield from repository.reachability_errors(register, files, scan.reached)
-    yield from repository.link_errors(read, files)
+    yield from repository.link_errors(read, files, repository.REFERENCE_PAGES)
     yield from repository.script_errors(read, files)
     yield from repository.filter_errors(commands, scan.libraries, scan.integration, defaults)
     yield from repository.count_errors(workflows)

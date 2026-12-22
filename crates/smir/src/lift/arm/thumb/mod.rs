@@ -37,7 +37,7 @@ use crate::ir::types::{
 use crate::ir::{
     CallTarget, CallingConv, FunctionAttrs, SmirBlock, SmirFunction, Terminator, TrapKind,
 };
-use crate::lift::aarch64::Aarch64Lifter;
+use crate::lift::arm::aarch64::Aarch64Lifter;
 use crate::lift::{ControlFlow, LiftContext, LiftError, LiftResult, MemoryReader, SmirLifter};
 use rax_core::guest::Aarch32Isa;
 use rax_model_arm::ExecutionState;
