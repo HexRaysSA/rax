@@ -45514,19 +45514,7 @@ fn avx512_kvm_bf16_edge_corpus() {
         tally.skipped_asm, 0,
         "AVX-512-BF16 edge corpus produced assembler-rejected cases"
     );
-    assert_eq!(
-        tally.skipped_feature, 0,
-        "AVX-512-BF16 edge cases should not feature-skip"
-    );
-    assert_eq!(
-        tally.ran_for(Feat::Bf16),
-        12,
-        "all AVX-512-BF16 edge cases should run"
-    );
-    assert_eq!(
-        tally.compared, 12,
-        "all AVX-512-BF16 edge cases should compare"
-    );
+    assert_supported_cases(&cases, &tally, &[(Feat::Bf16, 12)]);
 }
 
 #[test]
@@ -45556,19 +45544,7 @@ fn avx512_kvm_bf16_round_matrix_corpus() {
         tally.skipped_asm, 0,
         "AVX-512-BF16 round-matrix corpus produced assembler-rejected cases"
     );
-    assert_eq!(
-        tally.skipped_feature, 0,
-        "AVX-512-BF16 round-matrix cases should not feature-skip"
-    );
-    assert_eq!(
-        tally.ran_for(Feat::Bf16),
-        10,
-        "all AVX-512-BF16 round-matrix cases should run"
-    );
-    assert_eq!(
-        tally.compared, 10,
-        "all AVX-512-BF16 round-matrix cases should compare"
-    );
+    assert_supported_cases(&cases, &tally, &[(Feat::Bf16, 10)]);
 }
 
 #[test]
