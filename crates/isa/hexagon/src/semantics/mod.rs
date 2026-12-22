@@ -29,9 +29,8 @@ mod alu;
 mod alu_ext;
 mod alu_pred;
 mod bitmanip;
+mod cabac;
 mod compare;
-mod extra;
-mod extra2;
 mod float;
 mod float_ext;
 mod hvx;
@@ -327,8 +326,7 @@ pub fn dispatch(d: &DecodedOp, ctx: &mut SemCtx, packet_fp: &mut bool) -> bool {
         || mpy::exec(op, d, ctx)
         || shift::exec(op, d, ctx)
         || vecalu::exec(op, d, ctx)
-        || extra::exec(op, d, ctx)
-        || extra2::exec(op, d, ctx)
+        || cabac::exec(op, d, ctx)
         || hvx::dispatch(op, d, ctx)
         || mpy_ext::exec(op, d, ctx)
         || shift_ext::exec(op, d, ctx)

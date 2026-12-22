@@ -12,12 +12,15 @@ tests/
 └── suites/
     ├── api/            # public API contracts
     ├── backend/        # KVM/HVF/emulator integration
+    ├── concurrency/    # parallel scheduling, memory ordering, observability
     ├── coverage/       # source/specification inventories
+    ├── devices/        # DMA, queue, register and interrupt contracts
     ├── differential/   # rax versus an external reference
     ├── isa/            # direct instruction semantics
     ├── machine/        # boot and platform integration
     ├── smir/           # lift, lower, JIT, and round trip
-    ├── user/           # Linux programs, ABI tables, CLI, host signals, recordings
+    ├── user/           # Linux, Darwin and Windows programs, ABI tables, CLI, recordings
+    ├── vm/             # checkpoint, restore, storage and timing configuration
     └── tooling/        # repository/build invariants
 ```
 
@@ -44,7 +47,10 @@ cargo test --release --test differential case_name -- --exact --nocapture
 
 `make test` and `make test-quick` have different coverage. Read the Makefile before treating either as a universal validation command.
 
-## Complete explicit target map
+## Target domains
+
+[`tests/README.md`](../../../tests/README.md) lists every registered target and
+its source. This table describes the domains of the main targets.
 
 | Cargo target | Source | Domain |
 |---|---|---|
@@ -88,6 +94,7 @@ cargo test --release --test differential case_name -- --exact --nocapture
 | `smir_jit_aarch32_aarch64` | `tests/suites/smir/jit/aarch32_aarch64.rs` | AArch32 guest native AArch64-host JIT |
 | `smir_jit_thumb_aarch64` | `tests/suites/smir/jit/thumb_aarch64.rs` | Thumb guest native AArch64-host JIT |
 | `user_linux` | `tests/suites/user/linux/main.rs` | Linux ABI tables (including i386), syscall fixtures, morok whole programs, CLI, host signals, recorded-oracle provenance |
+| `user_selection` | `tests/suites/user/selection.rs` | `rax-user` refusal of programs whose personality the build leaves out |
 | `x86_64_paging` | `tests/suites/isa/x86_64/paging_contract.rs` | Four-level paging permissions, status bits, reserved descriptors, and CPU fetch faults |
 | `x86_64` | `tests/suites/isa/x86_64/main.rs` | x86 direct ISA aggregate |
 | `x86_64_apx_map4_qemu_diff` | `tests/suites/differential/x86_64/qemu_apx.rs` | APX staged QEMU differential |
@@ -217,7 +224,7 @@ Then inspect test-specific skip messages. A registered target compiling successf
 6. Record seeds and exact instruction bytes on failure.
 7. Compare only architecturally defined state or mask undefined bits.
 8. Add the target to CI/Makefile only when its prerequisites and runtime cost are understood.
-9. Update this map and the root documentation index.
+9. Update the target list in `tests/README.md`, this map and the root documentation index.
 
 ## Generated material
 

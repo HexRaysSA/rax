@@ -58,7 +58,7 @@ const A64_FAR_EL3: i32 = 0x0431;
 const A64_ELR_EL3: i32 = 0x0432;
 const A64_SPSR_EL3: i32 = 0x0433;
 
-fn arm64_sysreg(s: &mut rax_engine::cpu::Aarch64SystemRegisters, id: i32) -> Option<&mut u64> {
+fn arm64_sysreg(s: &mut rax_engine::vm::vcpu::Aarch64SystemRegisters, id: i32) -> Option<&mut u64> {
     Some(match id {
         A64_TPIDR_EL0 => &mut s.tpidr_el0,
         A64_TPIDRRO_EL0 => &mut s.tpidrro_el0,

@@ -53,7 +53,7 @@ choosing another `--output`; the runner refuses to overwrite it.
 The portable retained gate is:
 
 ```text
-cargo test --locked -p rax --no-default-features --lib registry_tests::key_enumeration:: -- --test-threads=1 --nocapture
+cargo test --locked -p rax-user-windows --no-default-features --lib registry_tests::key_enumeration:: -- --test-threads=1 --nocapture
 ```
 
 Without an explicit fresh corpus, that gate reports zero fresh rows and still

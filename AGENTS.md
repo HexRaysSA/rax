@@ -370,7 +370,7 @@ the exact guest frontier.
 | Task | Start here | Usually inspect next |
 |---|---|---|
 | x86 direct opcode/semantic change | `crates/isa/x86_64/src/decode/dispatch/`, `crates/isa/x86_64/src/execute/` | `crates/isa/x86_64/src/{cpu,memory}/mod.rs`, `crates/isa/x86_64/model/src/flags.rs`, matching tests |
-| x86 SMIR lift | `crates/smir/src/lift/x86_64/{decode,dispatch,scalar,simd}/`, `crates/smir/src/lift/x86_64/apx.rs` | IR ops, interpreter, lowerers, JIT gates |
+| x86 SMIR lift | `crates/smir/src/lift/x86_64/{apx,decode,dispatch,scalar,simd}/` | IR ops, interpreter, lowerers, JIT gates |
 | New SMIR operation | `crates/smir/src/ir/ops/kind.rs` | all `OpKind` matches, interpreter ops, optimizer, lowerers |
 | x86-64 host lowering | `crates/smir/x86_64/src/lower/`, `crates/smir/x86_64/src/lower/{ops,jit}/` | `crates/smir/src/lower/x86_64/`, state, memory, JIT/runtime gate tests |
 | AArch64 host lowering | `crates/smir/src/lower/aarch64/`, including `encoding/`, `integer/` and `fusion/` | `crates/smir/src/runtime/admission/`, host-specific tests |

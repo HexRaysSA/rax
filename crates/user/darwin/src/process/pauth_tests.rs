@@ -6,8 +6,8 @@ use crate::pauth::UserPauth;
 use crate::signal::{self, frame};
 use crate::thread_state as ts;
 use crate::thread_status;
-use rax_isa_arm::aarch64::pauth::PauthKeyKind;
 use rax_model_arm::common::cpu::ArmCpu;
+use rax_state::arm::aarch64::pauth::PauthKeyKind;
 
 const CODE: u64 = 0x1_0000_1000;
 const TRAMP: u64 = CODE + 0x100;

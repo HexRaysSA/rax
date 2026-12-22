@@ -131,7 +131,7 @@ using a **Dekker pair** per 4 KiB page hash bucket:
     and cross-hart kicks.
   - **Hexagon**: Multi-VP `HvmCluster` (`crates/isa/hexagon/model/src/hvm/cluster.rs`) with
     `START`/`STOP`/`YIELD`/`RESUME` and per-VP atomic state.
-- **Concurrent Buses & Async DMA (`crates/devices/src/{interconnect,support,storage}/`)**:
+- **Concurrent Buses & Async DMA (`crates/devices/core/src/{bus,pci}/`, `crates/devices/src/storage/`)**:
   - `IoBus` and `MmioBus` dispatch `&self` reads/writes under a `RwLock` read
     guard with banked per-CPU LAPIC views and decoupled PCI config/BAR locks.
   - `AsyncIoPool` (`crates/devices/src/storage/io_pool.rs`) offloads NVMe/AHCI host file
@@ -178,7 +178,7 @@ using a **Dekker pair** per 4 KiB page hash bucket:
     parallel merge formula.
   - Binary memory tracing (`memtrace/`) tags every 32-byte record with its
     32-bit `actor_id` (`vcpu_id`/`tid`) and isolates per-actor CFG edges in
-    `analysis.rs`.
+    `memtrace/analysis/mod.rs`.
 - **Parallel Batch Oracle (`crates/oracle/src/batch.rs`)**: Stateless
   `decode_batch_json` over `std::thread::scope` preserving exact input order.
 - **C/C++ ABI 1.20 (`capi/`)**:

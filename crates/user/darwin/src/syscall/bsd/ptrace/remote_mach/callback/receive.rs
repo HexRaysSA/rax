@@ -2,8 +2,8 @@
 
 use std::collections::BTreeMap;
 
-use super::super::callback_wire::{Message as Wire, Port as WirePort};
 use super::super::{Object, Peer, RemotePort, TARGET_INSTANCE_BIT};
+use super::wire::{Descriptor, Message as Wire, Port as WirePort};
 use crate::mach::{
     ipc::{KObject, Port, Right, disp},
     msg::{self, Item, Sender, bits, desc},
@@ -62,11 +62,11 @@ pub(in super::super) fn deliver(proc: &mut Proc, pid: i32, packet: Wire) -> Resu
         if !matches!(
             descriptors.as_slice(),
             [
-                super::super::callback_wire::Descriptor {
+                Descriptor {
                     offset: 4,
                     port: WirePort::Thread { .. }
                 },
-                super::super::callback_wire::Descriptor {
+                Descriptor {
                     offset: 16,
                     port: WirePort::Task { .. }
                 },

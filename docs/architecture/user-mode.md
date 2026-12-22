@@ -37,6 +37,30 @@ consult its worker count before retrying a host fork after quiescence.
 | `user::linux` | Linux loading, ABI conversion, syscalls, scheduling, and signals |
 | `user::darwin` | macOS loading, `fork`, `execve` and `posix_spawn`, BSD system calls, Mach traps and messages, MIG kernel servers, threads and psynch, kqueues, work queues and workloops, signals |
 
+## Personality modules
+
+Each personality implements the same responsibilities. Paths are relative to
+its own `crates/user/{linux,darwin,windows}/src/` directory.
+
+| Responsibility | Linux | Darwin | Windows |
+|---|---|---|---|
+| ABI definitions | `abi/` | `abi/` | `abi/`, `nt/` |
+| CPU and thread state | `arch/` | `arch.rs`, `thread_state/` | `arch/`, `context/` |
+| Program loading | `loader.rs`, `exec.rs`, `stack.rs` | `loader.rs`, `exec/`, `stack.rs` | `loader/`, `process/start/` |
+| Processes | `process/`, `children/` | `process/`, `fork/` | `process/` |
+| Scheduling | `sched.rs`, `parallel.rs`, `futex.rs` | `process/mod.rs`, `parallel.rs`, `psynch/`, `workq/` | `process/sched/`, `process/parallel.rs`, `sync/` |
+| Memory | `process/mm/`, `syscall/mem.rs` | `vm.rs`, `syscall/mem/`, `syscall/mach/vm.rs` | `memory/`, `heap.rs` |
+| Filesystem | `fs/`, `procfs/`, `fsnotify/` | `vfs.rs`, `syscall/bsd/path/` | `fs/`, `dll/files/`, `dll/native/file_open/` |
+| I/O | `syscall/io.rs`, `aio/`, `uring/`, `net/` | `fd/`, `kevent/`, `syscall/bsd/file/`, `syscall/bsd/socket/` | `dll/files/io.rs`, `dll/native/file_read/`, `objects/pipe.rs` |
+| Time | `timers.rs`, `posix_timers.rs`, `syscall/time.rs` | `mig/clock.rs`, `signal/timer.rs`, `syscall/mach/timer.rs` | `system_time.rs`, `performance_clock/`, `objects/timers.rs` |
+| Exceptions | `signal/` | `exception.rs`, `signal/` | `seh/` |
+| Debugging | `gdb.rs`, `ptrace/` | `gdb.rs`, `syscall/bsd/ptrace/` | `gdb.rs`, `context/debug.rs` |
+| Embedding | `embedding.rs` | `process/embedding.rs` | `process/mod.rs` (`WindowsConfig::embedded`) |
+| Unit tests | `tests/` and beside each module | `process/bounded_tests/` and beside each module | `process/sched/tests/` and beside each module |
+
+The names differ because most of these modules are public imports under
+`rax::user` and use the terms of the operating system they implement.
+
 ## Runtime topics
 
 | Topic | Detailed reference |

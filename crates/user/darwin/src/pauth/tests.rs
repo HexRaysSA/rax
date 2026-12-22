@@ -3,7 +3,7 @@
 use super::*;
 use crate::abi::DarwinAbi;
 use crate::thread_state::{self as ts, pauth as state_auth};
-use rax_isa_arm::aarch64::pauth::{PauthAlgorithm, PauthProfile};
+use rax_state::arm::aarch64::pauth::{PauthAlgorithm, PauthProfile};
 use rax_user_core::mm::{AddressSpace, SpaceConfig};
 
 pub(crate) fn cpu(algorithm: PauthAlgorithm, jop: bool) -> DarwinCpu {

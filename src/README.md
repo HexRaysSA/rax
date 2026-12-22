@@ -10,7 +10,7 @@ through `rax::error`, `rax::codec`, `rax::vm::{sync, timing}` and `rax::host::ti
 settings and storage attachments. [`rax-vm`](../crates/vm/src/config/) resolves input sources.
 [`rax-contracts`](../crates/contracts/src/lib.rs) defines `backend::Vm`, `vm::vcpu::VCpu`, board commands, execution events and
 retirement accounting through `vm::vcpu` and checkpoint exclusion through
-`backend::CheckpointBoundary`. Its [backend records](../crates/contracts/src/backend_context.rs)
+`backend::CheckpointBoundary`. Its [backend records](../crates/contracts/src/backend_context/mod.rs)
 are exposed through `vm::snapshot`. With `debug`, it also supplies the
 address-space view used by the VM debugger.
 [`rax-state`](../crates/state/src/lib.rs) owns guest register files and the
@@ -74,7 +74,7 @@ implementation path:
 | `devices/` | Compatibility imports for [device models and buses](../docs/architecture/devices.md) in `rax-devices`, `rax-devices-core`, `rax-devices-arm`, `rax-devices-hexagon` and `rax-devices-pc`. Arm GIC imports remain under `isa::arm::aarch64::gic`. |
 | `vm/` | Compatibility imports for the [runtime](../crates/vm/src/runtime/), [snapshots](../crates/vm/src/snapshot/), memory and vCPU contracts |
 | [`crates/vm/src/config/`](../crates/vm/src/config/) | Configuration files, defaults, precedence and validation, exposed as `rax::config` |
-| `smir/` | [Execution context](../crates/smir/interpreter/src/context/), [interpretation](../crates/smir/interpreter/src/interpret/), [x86-64 host lowering and admission](../crates/smir/x86_64/src/), [Arm guest admission](../crates/smir/src/runtime/admission/), [x86-64 admission on AArch64](../crates/smir/src/runtime/admission/x86_64_to_aarch64.rs) and JIT runtime. [rax-smir](../crates/smir/src/) owns the IR, memory, lifters for all five guest families, optimizer, guest ABI layouts, [native code caches](../crates/smir/src/runtime/cache.rs), [x86-64 entry routines](../crates/smir/src/runtime/x86_64/), common lowering code, the x86-64 emitter, [AArch64 host lowering](../crates/smir/src/lower/aarch64/), [Arm guest lowering for x86-64](../crates/smir/src/lower/cross/arm/), native Hexagon packets and executable memory. |
+| `smir/` | Compatibility imports and cross-component tests for the [execution context](../crates/smir/interpreter/src/context/), [interpretation](../crates/smir/interpreter/src/interpret/), [x86-64 host lowering and admission](../crates/smir/x86_64/src/), [Arm guest admission](../crates/smir/src/runtime/admission/), [x86-64 admission on AArch64](../crates/smir/src/runtime/admission/x86_64_to_aarch64/mod.rs) and JIT runtime. [rax-smir](../crates/smir/src/) owns the IR, memory, lifters for all five guest families, optimizer, guest ABI layouts, [native code caches](../crates/smir/src/runtime/cache.rs), [x86-64 entry routines](../crates/smir/src/runtime/x86_64/), common lowering code, the x86-64 emitter, [AArch64 host lowering](../crates/smir/src/lower/aarch64/), [Arm guest lowering for x86-64](../crates/smir/src/lower/cross/arm/), native Hexagon packets and executable memory. |
 | [rax-oracle](../crates/oracle/src/) | Stateless instruction decoding and SMIR analysis, exposed as `rax::oracle` |
 | [rax-user-core](../crates/user/core/src/) | ELF, Mach-O and PE parsing, guest address spaces, frame arenas, mapping sources and supplied filesystems, descriptor readiness, scheduling, worker tracking, clock, entropy, console and trace services |
 | `crates/user/cpu/src/` | AArch32, AArch64, RV64 and x86 user-mode CPU adapters, storage interfaces and GDB register codecs |
@@ -104,8 +104,8 @@ Compatibility re-exports in `lib.rs` and thin files under `backend/emulator/`
 preserve former public paths during the migration; they own no implementation.
 New code should use the canonical directories above.
 
-Device ownership is intentionally unchanged by this reorganization. Machine
-modules wire device models but do not duplicate or redistribute them.
+Device models live in the [device packages](../crates/devices/). Machine
+modules wire them but do not duplicate or redistribute them.
 
 The Linux personality's three primary 64-bit ABIs share subsystem handlers;
 `crates/user/linux/src/syscall/compat/` owns i386 conversions and rejection of calls

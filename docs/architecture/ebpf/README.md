@@ -40,7 +40,7 @@ For Solana workloads, [`SbpfMemoryMapping`](../../../crates/isa/ebpf/src/memory/
 | Heap | `0x3_0000_0000` | Read-write |
 | Input / Accounts | `0x4_0000_0000` | Read-write or read-only per region |
 
-## Stateless oracle (`rax_isa_oracle`)
+## Stateless oracle (`rax-isa-oracle`)
 
 The static oracle binary and library (`crates/oracle/src/`) accept `--arch ebpf` or `--arch sbpf` with mode flags:
 
@@ -48,7 +48,7 @@ The static oracle binary and library (`crates/oracle/src/`) accept `--arch ebpf`
 - Dialect: `rfc9669` (default for `ebpf`), `sbpf-v0`, `sbpf-v1`, `sbpf-v2`, `sbpf-v3` (default for `sbpf`), `sbpf-v4`
 
 ```sh
-cargo run --bin rax_isa_oracle -- --arch sbpf --mode le,sbpf-v2 --seeded-effects 36120000000000009500000000000000
+cargo run --bin rax-isa-oracle -- --arch sbpf --mode le,sbpf-v2 --seeded-effects 36120000000000009500000000000000
 ```
 
 ## Verification targets

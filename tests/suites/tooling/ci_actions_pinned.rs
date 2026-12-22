@@ -461,6 +461,9 @@ fn push_ci_runs_host_specific_scalar_and_evex_jit_regressions() {
 
     for target in [
         "--test smir_jit_vcpu",
+        "--test aarch64_x86_jit",
+        "--test smir_jit_aarch32_x86_64",
+        "--test smir_jit_thumb_x86_64",
         "--test smir_jit_aarch32_aarch64",
         "--test smir_jit_thumb_aarch64",
         "--test smir_jit_x86_aarch64",

@@ -1,4 +1,5 @@
-//! Vector (SIMD-within-register) sub-word ALU instructions (`A2_v*`, `A2_sv*`).
+//! Vector (SIMD-within-register) sub-word ALU instructions (`A2_v*`, `A2_sv*`)
+//! and vector add-compare-select (`A5_ACS`).
 //!
 //! Operands are split into byte (8b), halfword (16b) or word (32b) lanes; the
 //! per-lane operation is applied independently, with optional signed/unsigned
@@ -629,6 +630,33 @@ pub fn exec(op: Opcode, d: &DecodedOp, ctx: &mut SemCtx) -> bool {
                 seth(&mut r, i, (geth(b, i) - geth(a, i)) >> 1);
             }
             ctx.set_r(rd, r as u32);
+        }
+
+        // ---- vector add-compare-select: Rxx32,Pe4 = vacsh(Rss32,Rtt32) ----
+        //
+        //   for i in 0..4:
+        //     xv = (int)Rxx.h[i];  sv = (int)Rss.h[i];  tv = (int)Rtt.h[i];
+        //     xv = xv + tv;     // 17-bit datapath, no saturation here
+        //     sv = sv - tv;     // 17-bit datapath, no saturation here
+        //     Pe[2i]   = Pe[2i+1] = (xv > sv);
+        //     Rxx.h[i] = fSATH(fMAX(xv, sv));
+        Opcode::A5_ACS => {
+            let rx = fld(d, b'x');
+            let (x, a, b) = (ctx.rp(rx), ss(ctx), tt(ctx));
+            let mut r = 0u64;
+            let mut pe = 0u8;
+            for i in 0..4 {
+                let xv = geth(x, i) + geth(b, i);
+                let sv = geth(a, i) - geth(b, i);
+                if xv > sv {
+                    pe |= 0b11 << (i * 2);
+                }
+                // fSATH raises the sticky USR overflow bit when it clamps.
+                let v = ctx.sat_n(xv.max(sv), 16);
+                seth(&mut r, i, v);
+            }
+            ctx.set_rp(rx, r);
+            ctx.set_p(fld(d, b'e'), pe);
         }
 
         _ => return false,

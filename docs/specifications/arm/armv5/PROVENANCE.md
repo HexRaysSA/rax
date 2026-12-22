@@ -76,7 +76,7 @@ personality and its configured host services.
 
 ### Reproducing the ARM32 comparisons
 
-Run `A32DIFF_REQUIRE=1 cargo +stable test --locked --no-default-features --features x86_64-suite,smir-jit --test arm_diff32 -- --nocapture`
+Run `A32DIFF_REQUIRE=1 cargo +stable test --locked --no-default-features --features guest-arm,x86_64-suite,smir-jit --test arm_diff32 -- --nocapture`
 with `A32DIFF_FILTER` unset. The pre-v6 oracle compares the guest signal
 number on faults and checks registers, masked CPSR, relative PC and scratch
 memory on retirement.

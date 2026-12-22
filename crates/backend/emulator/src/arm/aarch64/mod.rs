@@ -34,8 +34,9 @@ use vm_memory::{Bytes, GuestAddress, GuestMemory, GuestMemoryMmap, GuestMemoryRe
 
 use rax_contracts::{MemAccess, MemRecord, VCpu, VcpuExit};
 use rax_core::error::{Error, GuestMemoryFault, MemoryAccessKind, MemoryFaultKind, Result};
+use rax_devices::interrupt::gic::Gic;
 use rax_devices::serial::pl011::{Pl011, Pl011MmioDevice};
-use rax_isa_arm::aarch64::{AArch64Config, AArch64Cpu, Gic};
+use rax_isa_arm::aarch64::{AArch64Config, AArch64Cpu};
 use rax_memory::FlatTranslation;
 use rax_memory::arm_virt::{
     AARCH64_GICD_BASE, AARCH64_UART_BASE as UART_BASE, AARCH64_UART_IRQ, GICD_SIZE,

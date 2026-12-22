@@ -9,7 +9,7 @@
 [[oversized]]
 owner = "rax-capi"
 reason = "Closed C ABI process cases share one native launcher and its fixtures."
-files = [["capi/src/tests/process/native_runtime.rs", 3709, 134079]]
+files = [["capi/src/tests/process/native_runtime/mod.rs", 3702, 133754]]
 
 [[oversized]]
 owner = "rax-isa-arm"
@@ -23,7 +23,7 @@ files = [
 owner = "rax-isa-x86_64"
 reason = "Moved unchanged with the x86-64 CPU. Split by instruction family when next modified."
 files = [
-    ["crates/isa/x86_64/src/execute/simd/avx512/mod.rs", 6165, 202244],
+    ["crates/isa/x86_64/src/execute/simd/avx512/mod.rs", 5927, 194769],
     ["crates/isa/x86_64/src/execute/simd/sse.rs", 2465, 82112],
 ]
 
@@ -35,7 +35,7 @@ files = [["crates/oracle/src/lib.rs", 4674, 128790]]
 [[oversized]]
 owner = "rax-smir"
 reason = "One exhaustive operation enum with its metadata. Splitting it needs a new IR layout."
-files = [["crates/smir/src/ir/ops/kind.rs", 4391, 152507]]
+files = [["crates/smir/src/ir/ops/kind.rs", 4391, 152504]]
 
 [[oversized]]
 owner = "rax-smir-x86_64"
@@ -79,7 +79,7 @@ files = [
     ["src/smir/lower/aarch64/tests/misc.rs", 2465, 75637],
     ["src/smir/lower/aarch64/tests/mod.rs", 5200, 153137],
     ["src/smir/lower/aarch64/tests/shift.rs", 4153, 134850],
-    ["src/smir/lower/aarch64/tests/vector.rs", 2378, 72048],
+    ["src/smir/lower/aarch64/tests/vector/mod.rs", 2378, 72048],
     ["src/smir/optimize/tests/scalar_merge.rs", 6755, 215104],
 ]
 
@@ -90,10 +90,6 @@ owner = "rax-capi"
 reason = "Host-specific process sources and tests predate the directory layout."
 files = [
     ["capi/src/process/darwin.rs", 1],
-    ["capi/src/reg.rs", 1],
-    ["capi/src/tests.rs", 20],
-    ["capi/src/tests/process.rs", 3],
-    ["capi/src/tests/process/native_runtime.rs", 7],
     ["capi/src/tests/user_mode.rs", 1],
 ]
 
@@ -105,12 +101,9 @@ files = [["crates/smir/src/lower/cross/hexagon/tests/transfers.rs", 3]]
 [[path_overrides]]
 owner = "rax"
 reason = "Root integration tests reuse fixtures from another test module."
-files = [
-    ["src/isa/arm/aarch32/xscale/tests.rs", 1],
-    ["src/user/cpu/tests.rs", 2],
-]
+files = [["src/isa/arm/aarch32/xscale/tests.rs", 1]]
 
-# Sources named `misc` or numbered as parts
+# Sources named `misc`, `extra` or numbered as parts
 
 [[fragments]]
 owner = "rax-isa-x86_64"

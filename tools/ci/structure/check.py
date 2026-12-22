@@ -7,10 +7,11 @@
 import argparse
 import json
 from pathlib import Path
+import runpy
 import sys
 import tomllib
 
-from inventory import BYTE_LIMIT, LINE_LIMIT, ROOT, output, source_inventory
+from inventory import BYTE_LIMIT, LINE_LIMIT, ROOT, SOURCE_ROOTS, output, source_inventory
 import modules
 import repository
 
@@ -31,7 +32,7 @@ def source_errors(before, after, renamed):
     for path, current in sorted(after.items()):
         previous = before.get(renamed.get(path, path), {})
         if current["fragment"] and not previous.get("fragment"):
-            yield f"{path}: use a semantic module name instead of misc or part numbers"
+            yield f"{path}: use a semantic module name instead of misc, extra or part numbers"
 
         if current["path_attributes"] > previous.get("path_attributes", 0):
             yield f"{path}: added #[path] overrides"
@@ -48,7 +49,7 @@ def source_errors(before, after, renamed):
 def renames(base):
     fields = output(
         "git", "diff", "--name-status", "-z", "--find-renames", "--diff-filter=R",
-        base, "HEAD", "--", "src", "crates", "capi/src",
+        base, "HEAD", "--", *SOURCE_ROOTS,
     ).split("\0")
     # Each rename consists of a similarity score, old path and new path.
     return {new: old for old, new in zip(fields[1::3], fields[2::3], strict=True)}
@@ -218,19 +219,34 @@ def repository_errors(metadata, register, debt):
         for path in files
         if path.startswith(".github/workflows/") and path.endswith((".yml", ".yaml"))
     }
+    commands = {path: list(repository.test_commands(text)) for path, text in workflows.items()}
+    embedding = runpy.run_path(str(ROOT / repository.EMBEDDING))["TARGETS"]
+    commands[repository.EMBEDDING] = repository.embedding_commands(embedding)
+
     defaults = [names[key] for key in metadata["workspace_default_members"]]
     manifests = {
         package["name"]: tomllib.loads(Path(package["manifest_path"]).read_text())["package"]
         for package in packages
     }
+    root = next(package for package in packages if package["name"] == "rax")
+    integration = {
+        target["name"]: target.get("required-features", [])
+        for target in root["targets"]
+        if target["kind"] == ["test"]
+    }
+    run = repository.run_targets(integration, root["features"], workflows, commands, defaults)
 
     yield from repository.root_errors(files)
+    yield from repository.module_errors(files)
     yield from repository.register_errors(register, measurements(debt))
     headers = repository.generated_headers(read, files)
     yield from repository.generated_errors(register, headers, set(files))
     yield from repository.reachability_errors(register, files, scan.reached)
     yield from repository.link_errors(read, files)
-    yield from repository.filter_errors(workflows, scan.tests, defaults)
+    yield from repository.script_errors(read, files)
+    yield from repository.filter_errors(commands, scan.tests, defaults)
+    yield from repository.target_errors(integration, run, repository.MANUAL_TARGETS)
+    yield from repository.path_filter_errors(workflows, files)
     yield from repository.packaging_errors(packages, manifests)
 
 

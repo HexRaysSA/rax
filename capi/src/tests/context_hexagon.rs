@@ -115,7 +115,7 @@ fn hexagon_c_context_keeps_pending_input_and_buffered_registers() {
     unsafe {
         assert!(matches!(
             (*source).vcpu.step_insn().unwrap(),
-            Some(rax_engine::cpu::VcpuExit::MmioRead { size: 4, .. })
+            Some(rax_engine::vm::vcpu::VcpuExit::MmioRead { size: 4, .. })
         ));
     }
     assert_eq!(unsafe { rd_u64(source, 0x0118) }, 0);
@@ -145,7 +145,7 @@ fn hexagon_c_context_keeps_deferred_ram_after_an_output_was_returned() {
     unsafe {
         assert!(matches!(
             (*source).vcpu.step_insn().unwrap(),
-            Some(rax_engine::cpu::VcpuExit::MmioWrite {
+            Some(rax_engine::vm::vcpu::VcpuExit::MmioWrite {
                 addr: 0xf000_0004,
                 ..
             })
@@ -276,7 +276,7 @@ fn hexagon_c_context_rejects_destructive_pending_edits_then_resumes_at_same_pc()
     unsafe {
         assert!(matches!(
             (*source).vcpu.step_insn().unwrap(),
-            Some(rax_engine::cpu::VcpuExit::MmioRead { .. })
+            Some(rax_engine::vm::vcpu::VcpuExit::MmioRead { .. })
         ));
     }
     restored(source, target);

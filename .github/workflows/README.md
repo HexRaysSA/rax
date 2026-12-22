@@ -9,7 +9,7 @@ build sweep over many more ISAs via cross-compilation.
 | Workflow | Trigger | What it does |
 |---|---|---|
 | [`licensing.yml`](licensing.yml) | push, PR, dispatch | Resolves locked Cargo dependencies, then checks crate contents, license/notice synchronization and packaging regressions on Linux/macOS/Windows. |
-| [`ci.yml`](ci.yml) | push, PR | Fast gate. Checks [source growth and workspace dependencies](../../docs/development/repository-migration.md#structural-checks), requires `rustfmt` + `clippy`, then **build all targets** and run a **core test slice**, including EVEX masking/JIT regressions, Linux process recordings, and Windows process fixtures, on the declared native platforms. |
+| [`ci.yml`](ci.yml) | push, PR | Fast gate. Checks [source growth and workspace dependencies](../../docs/development/repository-migration.md#structural-checks), compiles each guest, ISA package and personality alone, tests the standalone ASL parser, requires `rustfmt` + `clippy`, then **build all targets** and run a **core test slice**, including EVEX masking/JIT regressions, Arm guests on the x86-64 JIT, Linux process recordings, and Windows process fixtures, on the declared native platforms. |
 | [`full-suite.yml`](full-suite.yml) | nightly, dispatch | The registered suite, sharded by test binary across parallel jobs, on the declared Linux/macOS native platforms; runtime prerequisites can still cause self-skips. |
 | [`cross.yml`](cross.yml) | push, PR, nightly | **Cross-compile** the core to many CPU architectures (build-only) to guard portability. |
 | [`differential.yml`](differential.yml) | nightly, dispatch | Installs the **QEMU/llvm-mc/clang oracles** so the differential harnesses actually diff (they skip otherwise). One job per guest arch. |
@@ -70,9 +70,11 @@ one binary. Other workspace libraries can report zero matching tests for
 the same filter. The Windows
 owning-library lane tests internal crates separately from `rax` to keep the
 process-library receipt bound to a single binary. The thread sanitizer selects
-`sync::` in the core package and `atomic_ram::` and `code_pages::` in the
-memory package alongside `reservations::`. It selects `sched::` and the
-overlapping worker pool test in `rax-user-core`. The process embedding
+`sync::` in the core package, `atomic_ram::`, `code_pages::` and
+`reservations::` in the memory package, `storage::io_pool::` in the device
+package and the physical publication test in `rax-checkpoint`. A separate
+command selects `sched::` and the overlapping worker pool test in
+`rax-user-core`. The process embedding
 runner tests address spaces and supplied filesystems in `rax-user-core`, guest adapters in
 `rax-user-cpu`, CPU integration and process ownership in `rax` and all three OS personalities directly. The debugger lane enables `rax-memory/debug` to cover scatter writes.
 

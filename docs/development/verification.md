@@ -120,8 +120,9 @@ cargo test --release --locked --no-default-features \
 The ignored live Docker test additionally requires `RAX_USER_DOCKER_ORACLE=1`
 and a daemon able to run the three architectures. It still uses the declared
 oracle substitutions. Record ignored/self-skip output separately. Unit tests
-under `src/user/` exercise faults, layouts, scheduling, signals, ABI conversion,
-and cache invalidation that stdout/status alone does not expose.
+under `crates/user/*/src/` and `src/user/` exercise faults, layouts, scheduling,
+signals, ABI conversion, and cache invalidation that stdout/status alone does
+not expose.
 The [user-mode validation inventory](testing/user-mode.md) maps those contracts
 to their source tests and recordings.
 
@@ -274,4 +275,4 @@ first divergence, if any:
 artifacts (trace, bytes, initial/final state):
 ```
 
-See [Development and testing](testing/README.md) for the complete target map and [Generated suites](generated-suites.md) for provenance rules.
+See the [test tree](../../tests/README.md) for every target, [Development and testing](testing/README.md) for test selection and [Generated suites](generated-suites.md) for provenance rules.

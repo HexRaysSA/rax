@@ -29,7 +29,7 @@ reader and writer used by controllers.
 | `virtio` | VirtIO MMIO transport, queues and block device |
 
 The CLINT and PLIC models hold registers only. The RISC-V
-[platform](../../crates/backend/emulator/src/riscv/platform.rs) supplies their
+[platform](../../crates/backend/emulator/src/riscv/platform/mod.rs) supplies their
 clock and lock, routes their outputs to harts and saves them in one record.
 The Cortex-M NVIC is part of the CPU and stays in
 [rax-isa-arm](../../crates/isa/arm/src/).

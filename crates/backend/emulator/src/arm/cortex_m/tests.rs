@@ -1,7 +1,7 @@
 //! Instruction-level Cortex-M execution for embedders. Encodings are from
 //! LLVM 23 `llvm-mc -triple=thumbv7em`; expected exception state follows
 //! the Armv7-M ARM (DDI 0403E.e) B1.5 pseudocode. Instruction semantics are
-//! covered against QEMU by `cortex_m_oracle_tests.rs`.
+//! covered against QEMU by `oracle_tests.rs`.
 
 use std::sync::Arc;
 

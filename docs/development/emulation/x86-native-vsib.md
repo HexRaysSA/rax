@@ -78,19 +78,22 @@ frontier is reported as unverifiable instead of silently adopting that result.
 
 ## Ownership and validation
 
-The byte classifier is under `smir/ir/x86_native_replay/classifiers/`;
-the exact graph and virtual-closure checks are under
-`smir/lower/runtime/trampolines/`. Host emission is in
-`smir/lower/x86_64/evex_vsib_memory.rs` and `jit/scalar_memory.rs`.
+The byte classifier is
+`crates/smir/src/ir/x86_native_replay/classifiers/evex/vsib_memory.rs`;
+the exact graph and virtual-closure checks are
+`crates/smir/x86_64/src/admission/evex/{vsib,vsib_virtuals}.rs`. Host
+emission is in `crates/smir/x86_64/src/lower/vector/vsib.rs` and
+`crates/smir/x86_64/src/lower/jit/scalar_memory.rs`.
 CPU verification and scalar store logging are separated into
-`isa/x86_64/cpu/jit/verify/mod.rs` and `isa/x86_64/cpu/jit/mem_store.rs`; the owning run
-loop is in `isa/x86_64/cpu/run_loop.rs`.
+`crates/isa/x86_64/src/cpu/jit/verify/mod.rs` and
+`crates/isa/x86_64/src/cpu/jit/mem_store.rs`; the owning run loop is in
+`crates/isa/x86_64/src/cpu/run_loop.rs`.
 
 Focused commands, followed by the full affected binaries and CI gates:
 
 ```sh
-cargo +stable test --locked --no-default-features --features x86_64-suite,smir-jit --lib vsib -- --nocapture
-cargo +stable test --locked --no-default-features --features x86_64-suite,smir-jit --test x86_64_avx512_inventory report_evex_spec_forms_ -- --ignored --nocapture
+cargo +stable test --locked --no-default-features --features guest-x86_64,x86_64-suite,smir-jit --lib vsib -- --nocapture
+cargo +stable test --locked --no-default-features --features guest-x86_64,x86_64-suite,smir-jit --test x86_64_avx512_inventory report_evex_spec_forms_ -- --ignored --nocapture
 ```
 
 Native tests must run on a supporting x86-64 host. A cfg-empty target or an

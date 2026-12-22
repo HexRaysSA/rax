@@ -292,6 +292,20 @@ pub fn exec(op: Opcode, d: &DecodedOp, ctx: &mut SemCtx) -> bool {
             }
         }
 
+        // ---- conditional word combine : if(Pu) Rdd=combine(Rs,Rt) ----
+        Opcode::C2_ccombinewt => {
+            if cond_true(ctx) {
+                let v = ((s(ctx) as u64) << 32) | (t(ctx) as u64);
+                ctx.set_rp(rd, v);
+            }
+        }
+        Opcode::C2_ccombinewf => {
+            if !cond_true(ctx) {
+                let v = ((s(ctx) as u64) << 32) | (t(ctx) as u64);
+                ctx.set_rp(rd, v);
+            }
+        }
+
         // ---- combine register with immediate : Rdd=combine(...) (16:16 words) ----
         // A4_combineri: Rdd=combine(Rs,#s8) -> word1=Rs, word0=#s8 (sign-ext, ext'able)
         Opcode::A4_combineri => {

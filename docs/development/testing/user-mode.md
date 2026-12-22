@@ -93,13 +93,13 @@ overlapping
 
 ### x86-64 user-mode contract
 
-`crates/isa/x86_64/src/user_mode_tests.rs` (28 tests; the JIT-invalidation test is
+`crates/isa/x86_64/src/user_mode_tests/` (28 tests; the JIT-invalidation test is
 discriminating on x86-64 hosts; the XSAVE-image tests compare with the
 `XSAVE`/`XRSTOR` instructions, which also keep x87 tags across `FXRSTOR`/`XRSTOR`)
 
 ### Adapter contracts
 
-`src/user/cpu/tests.rs` (23 declared tests across the three ISAs, including
+`src/user/cpu/tests/` (23 declared tests across the three ISAs, including
 JIT/interpreter agreement on RISC-V and single-instruction adapter exits)
 
 ### Memory locking
@@ -210,7 +210,7 @@ wrappers' register pairs, the EABI `struct stat64` and `struct compat_flock64`,
 frames from `valid_compat_regs`), and tracing an AArch32 thread (a 32-bit
 tracer's `compat_arch_ptrace` requests, the AArch32 views' sets for a 32-bit
 and a 64-bit tracer, `valid_compat_regs` on writing, a 32-bit tracer's view of
-an AArch64 thread); `src/user/cpu/tests.rs`: the AArch32 adapter
+an AArch64 thread); `src/user/cpu/tests/`: the AArch32 adapter
 (User mode, `SVC`/`BKPT`/UNDEFINED reporting, precise faults, PL0 CP15 and FP
 system-register access, the exclusive monitor, interworking and IT blocks, and
 the PC's low bits, which the kernel keeps until the return to the thread);

@@ -19,7 +19,7 @@ mod remote_mach;
 #[cfg(unix)]
 mod sigwait;
 #[cfg(unix)]
-pub(crate) use remote_mach::callback_inherit::InheritedHandlers;
+pub(crate) use remote_mach::callback::inherit::InheritedHandlers;
 #[cfg(unix)]
 pub(crate) use remote_mach::callback_runtime::{
     callback_port_died, deliver_callback, release_callback_reply,

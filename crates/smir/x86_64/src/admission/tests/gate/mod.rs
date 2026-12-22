@@ -10,4 +10,5 @@ mod native;
 mod scalar;
 mod state;
 mod tsx;
+mod virtual_registers;
 mod xsetbv;

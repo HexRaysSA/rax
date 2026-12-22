@@ -80,7 +80,7 @@ and corrected by direct native tests. No green full-suite claim is made.
 
 ```sh
 python3 -B docs/specifications/windows/native-wnf-live-state/check_evidence.py --source .
-cargo +1.95.0 test --locked --offline --no-default-features --lib user::windows::wnf:: -- --nocapture --test-threads=1
+cargo +1.95.0 test --locked --offline --no-default-features -p rax-user-windows --lib wnf:: -- --nocapture --test-threads=1
 python3 -B -m unittest discover -s tools/ci
 ```
 

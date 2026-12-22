@@ -5,7 +5,7 @@ pub(super) const TAG: &[u8; 8] = b"RAXA6409";
 pub(super) const PRE_APR_TAG: &[u8; 8] = b"RAXA6407";
 const PREVIOUS_SOURCE_TAG: &[u8; 8] = b"RAXA6405";
 
-use rax_isa_arm::aarch64::gic::checkpoint::{
+use rax_devices::interrupt::gic::checkpoint::{
     LegacyGicCheckpoint, PreAprGicCheckpoint, SourceGicCheckpoint,
 };
 

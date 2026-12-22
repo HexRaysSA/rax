@@ -31,7 +31,7 @@ The source tree reflects those boundaries:
 
 | Directory | Owns |
 |---|---|
-| `src/isa/` | Guest instruction decoding, architectural state, and instruction semantics |
+| `crates/isa/` | Guest instruction decoding, architectural state, and instruction semantics |
 | `crates/platform/src/` | Device tree writer, PC ACPI and MP tables shared by backends and machines |
 | `crates/vm/src/machine/` | Shared machine selection, with loaders, address maps and device wiring grouped by guest family |
 | `crates/backend/src/` | Software, KVM and HVF virtual machines |
@@ -41,15 +41,17 @@ The source tree reflects those boundaries:
 | `crates/devices/pc/src/` | Local APIC, I/O APIC and HPET |
 | `crates/devices/arm/src/` | GICv3, PL011 and Samsung S3C64xx |
 | `crates/vm/src/` | Configuration, backend creation, runtime coordination and checkpoints |
-| `src/smir/` | Cross-ISA IR, lifting, interpretation, optimization, and native lowering |
+| `crates/smir/` | Cross-ISA IR, lifting, interpretation, optimization, and native lowering |
 | `crates/oracle/src/` | Stateless instruction decoding and SMIR analysis |
-| `src/user/` | Process-level address spaces, CPU adapters, and the Linux personality |
+| `crates/user/` | Process-level address spaces, CPU adapters, and the Linux, Darwin and Windows personalities |
 | `crates/vm/src/debug/` | Interactive debugger protocols |
 | `crates/observability/src/` | Tracing and profiling |
 | `crates/host/src/` | Terminal lifecycle and console input |
-| `src/{backend,devices,host,vm}/` | Compatibility exports |
+| `src/user/` | User-mode GDB server and CPU integration tests |
+| `src/{isa,smir}/` | Compatibility exports and cross-component tests |
+| `src/{backend,devices,host,observability,vm}/` | Compatibility exports |
 
-The bounded `machine ↔ backend` coupling is intentional: machine construction can expose backend hooks, while platform-specific backend adapters consume machine constants. ISA semantics and device models remain owned by their respective directories.
+Machines may use a backend during initialization, but backends cannot depend on machines or the VM runtime. Address maps that both need live in `crates/memory/src/`. ISA semantics and device models remain owned by their respective directories.
 
 ## Guest architecture selectors
 

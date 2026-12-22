@@ -78,10 +78,10 @@ directory, run from the repository root:
 
 ```sh
 cargo +stable test --locked --offline --lib --no-default-features \
-  --features x86_64-suite,smir-jit,hvf retirement_error_tests:: \
+  --features all-guests,x86_64-suite,smir-jit,hvf retirement_error_tests:: \
   -- --test-threads=1 --nocapture
 cargo +stable test --locked --offline --test retirement_budget \
-  --no-default-features --features x86_64-suite,smir-jit,hvf
+  --no-default-features --features all-guests,x86_64-suite,smir-jit,hvf
 ```
 
 Final acceptance requires complete owning library and integration binaries,

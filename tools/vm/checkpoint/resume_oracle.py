@@ -178,7 +178,7 @@ def main():
         'crates/state/src/snapshot.rs',
         'crates/vm/src/snapshot/cpus/mod.rs',
         'crates/vm/src/snapshot/clock.rs',
-        'crates/core/src/timing/context.rs',
+        'crates/core/src/timing/context/mod.rs',
         'crates/core/src/timing/retired.rs',
         'crates/vm/src/snapshot/bundle.rs',
         'crates/vm/src/snapshot/codec.rs',

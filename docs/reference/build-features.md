@@ -289,7 +289,7 @@ cargo build --workspace --release
 
 The [SDK](../../capi/README.md#optional-cargo-features) accepts the
 [root selectors](#root-package) and omits unselected CPUs, decoders and OS
-personalities. It exports the same symbols in every build. Requests for an
+personalities. It exports the same symbols in every build. Valid requests for an
 excluded guest return `RAX_ERR_UNSUPPORTED`. The following features
 control the SDK's optional backends and tracing.
 

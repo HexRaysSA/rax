@@ -1,61 +1,15 @@
-//! SMIR - Sigma Machine IR
+//! Public paths for SMIR, the Sigma Machine IR, and tests that span its components.
 //!
-//! This module provides a cross-platform intermediate representation for CPU emulation.
-//! It supports lifting from multiple architectures (x86-64, AArch64, Hexagon, RISC-V)
-//! and execution via interpretation or JIT compilation.
+//! The implementation lives in the engine crates:
 //!
-//! # Architecture
+//! - `rax-smir` holds the IR, guest lifters, optimizer, register layouts, AArch64 and
+//!   cross-ISA lowering, and the native runtime.
+//! - `rax-smir-interpreter` holds execution contexts, the interpreter and runtime callbacks.
+//! - `rax-smir-x86_64` holds x86-64 host lowering and native admission.
 //!
-//! ```text
-//! ┌────────────┐     ┌────────────┐     ┌────────────┐
-//! │  x86-64    │     │  AArch64   │     │  Hexagon   │
-//! │  Binary    │     │  Binary    │     │  Binary    │
-//! └─────┬──────┘     └─────┬──────┘     └─────┬──────┘
-//!       │                  │                  │
-//!       ▼                  ▼                  ▼
-//! ┌─────────────────────────────────────────────────┐
-//! │                    Lifters                       │
-//! │  (x86_lift, arm_lift, hexagon_lift, riscv_lift) │
-//! └─────────────────────────────────────────────────┘
-//!                         │
-//!                         ▼
-//! ┌─────────────────────────────────────────────────┐
-//! │                    SMIR IR                       │
-//! │  (SmirModule, SmirFunction, SmirBlock, SmirOp)  │
-//! └─────────────────────────────────────────────────┘
-//!                         │
-//!           ┌─────────────┼─────────────┐
-//!           ▼             ▼             ▼
-//!     ┌──────────┐  ┌──────────┐  ┌──────────┐
-//!     │Interpreter│  │   JIT    │  │ Analysis │
-//!     │(interpret)│ │ (future) │  │ (future) │
-//!     └──────────┘  └──────────┘  └──────────┘
-//! ```
-//!
-//! # Key Features
-//!
-//! - **Lazy flag evaluation**: Flags are computed on-demand, critical for x86 performance
-//! - **Virtual registers**: SSA-style unlimited registers
-//! - **Unified addressing**: Common address modes across architectures
-//! - **Memory model**: Support for atomics, exclusive monitors, fences
-//!
-//! # Example
-//!
-//! ```ignore
-//! use rax::smir::{SmirContext, SmirInterpreter, FlatMemory};
-//!
-//! // Create execution context
-//! let mut ctx = SmirContext::new_x86_64();
-//! let mut memory = FlatMemory::new(0x10000);
-//!
-//! // Load code into memory...
-//! memory.load(0, &code_bytes);
-//!
-//! // Create interpreter and run
-//! let mut interp = SmirInterpreter::new(SourceArch::X86_64);
-//! ctx.pc = 0x1000;
-//! let exit = interp.run(&mut ctx, &mut memory);
-//! ```
+//! The submodules re-export these crates. The `guest-*` features select the lifters, and
+//! `smir-jit` enables `lower::runtime`. Tests here need several components, such as a
+//! lifter and the interpreter, or compare SMIR and native execution with the direct CPUs.
 
 pub mod interpret;
 pub mod ir;

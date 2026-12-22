@@ -80,13 +80,16 @@ jobs:
           cargo check --locked -p rax --lib --no-default-features
           cargo check --locked -p rax-smir --no-default-features --features jit
           cargo check --locked -p rax-oracle --all-targets --no-default-features
+          cargo check --locked -p rax-isa-ebpf --no-default-features --features smir
           for guest in arm ebpf hexagon riscv x86_64; do
+            cargo check --locked -p "rax-isa-$guest" --no-default-features
             cargo check --locked -p rax-smir --no-default-features --features "jit,guest-$guest"
             cargo check --locked -p rax-oracle --all-targets --no-default-features --features "guest-$guest"
             cargo check --locked -p rax --all-targets --no-default-features --features "guest-$guest,smir-jit"
           done
           cargo test --locked -p rax-capi --lib --no-default-features selectors::
           for guest in arm hexagon riscv x86_64; do
+            cargo check --locked -p "rax-isa-$guest" --no-default-features --features smir-jit
             cargo check --locked -p rax-backend --no-default-features --features "guest-$guest"
             cargo check --locked -p rax-vm --all-targets --no-default-features --features "guest-$guest"
             cargo test --locked -p rax-capi --lib --no-default-features --features "guest-$guest" selectors::
@@ -94,6 +97,9 @@ jobs:
           for personality in darwin linux windows; do
             cargo test --locked -p rax --no-default-features --features "user-$personality" --test user_selection
           done
+      # The parser is outside the workspace, so no other Cargo selection builds it.
+      - name: Test the standalone ASL parser
+        run: cargo test --locked --manifest-path tools/generators/arm/asl-parser/asl-parser-rs/Cargo.toml
       - name: rustfmt --check
         run: cargo fmt --all --check
       - name: clippy (all targets, default features)
@@ -309,11 +315,11 @@ jobs:
             --test controller_checkpoint --test pci_checkpoint --test pci_endpoint_checkpoint --test runtime_pci_checkpoint --test checkpoint_pci --test restore_admission --test checkpoint_physical_memory --test runtime_checkpoint_bundle --test checkpoint_resume --test checkpoint_cpus --test retirement_budget --test vm_timing --test retired_clock --test checkpoint_clock --test cortexm_dispatch --test retirement_clock --test x86_retired_tsc --test aarch64_step_jit --test counter_ticks --test hvf_arm64_state --test hvf_arm64_mmio --test riscv_hartid --test x86_fault_retirement --test aarch64_affinity --test aarch64_cluster --test a32_fp_controls --test a32_fp_pairs \
             --bin rax \
             -- --test-threads=1 --nocapture
-      # The x86-64 JIT suite executes transient native mappings and intentionally
-      # exercises host feature-specific encodings. Run it serially so a native
+      # The x86-64 JIT suites execute transient native mappings and intentionally
+      # exercise host feature-specific encodings. Run them serially so a native
       # signal is attributable to one test and concurrent JIT executions cannot
       # interfere with this correctness gate. Other matrix hosts either compile
-      # this target in the build job or cfg it to an empty test binary.
+      # these targets in the build job or cfg them to empty test binaries.
       - name: cargo test (native x86-64 JIT, serial)
         if: matrix.name == 'linux-x64'
         shell: bash
@@ -324,6 +330,9 @@ jobs:
         run: |
           cargo test ${{ matrix.features }} \
             --test smir_jit_vcpu \
+            --test aarch64_x86_jit \
+            --test smir_jit_aarch32_x86_64 \
+            --test smir_jit_thumb_x86_64 \
             -- --include-ignored --test-threads=1 --nocapture
 
   # Every push must exercise the embedding API and installed C/C++ consumers
@@ -351,10 +360,15 @@ jobs:
         run: cargo test --locked --no-default-features --features all-guests,all-personalities --test windows_directory_events --test user_windows_cli
       - name: C API semantic regressions
         run: cargo test --locked -p rax-capi --no-default-features --features all-guests,all-personalities
-      - name: Check C ABI selection with Linux guests only
+      # Bash stops at the first failed command. PowerShell reports only the last one.
+      - name: Check C ABI selection with one guest or personality
+        shell: bash
         run: |
           cargo test --locked -p rax-capi --no-default-features --lib
           cargo test --locked -p rax-capi --no-default-features --features user-linux --lib
+          for selector in guest-ebpf user-darwin user-windows; do
+            cargo check --locked -p rax-capi --lib --no-default-features --features "$selector"
+          done
       - name: Installed i386 glibc through the closed C API
         if: matrix.name == 'linux-x64'
         shell: bash

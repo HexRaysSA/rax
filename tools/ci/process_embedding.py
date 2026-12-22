@@ -16,8 +16,6 @@ TARGETS = (
     ("-p", "rax-user-darwin", "--lib"),
     ("-p", "rax-user-linux", "--lib"),
     ("-p", "rax-user-windows", "--lib"),
-    ("--lib", "captured_"),
-    ("--lib", "closed_"),
 )
 
 

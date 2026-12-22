@@ -13,7 +13,9 @@ ROOT = Path(__file__).resolve().parents[3]
 BASELINE = "2fb910cee326b180f34e2a981c46cd85bb6a9bd9"
 LINE_LIMIT = 2_000
 BYTE_LIMIT = 150_000
-FRAGMENT = re.compile(r"(?:^|[/_])(?:misc|part_?\d+)(?:[._/]|$)")
+FRAGMENT = re.compile(r"(?:^|[/_])(?:(?:misc|extra)\d*|part_?\d+)(?:[._/]|$)")
+# Rust sources whose size, module layout and names the checks cover.
+SOURCE_ROOTS = ("src", "crates", "capi/src")
 
 
 # Reviewed replacements for baseline tests whose function name no longer exists.
@@ -48,7 +50,7 @@ def output(*command, checkout=ROOT):
 
 def source_inventory(revision):
     """Measure committed blobs, including files moved out of the root crate."""
-    listing = output("git", "ls-tree", "-r", revision, "--", "src", "crates", "capi/src")
+    listing = output("git", "ls-tree", "-r", revision, "--", *SOURCE_ROOTS)
     sources = {}
     for entry in listing.splitlines():
         metadata, path = entry.split("\t", 1)
@@ -152,27 +154,52 @@ def cli(directory):
     return probes
 
 
+def names(inventory, listing):
+    """Count tests by function name across all binaries.
+
+    Extraction changes packages and module paths, so neither can identify a test.
+    """
+    return Counter(
+        case.removesuffix(": test").rpartition("::")[2]
+        for binary in inventory.values()
+        for case in binary[listing]
+    )
+
+
 def missing_tests(before, after, replaced, consolidated=frozenset()):
     """List baseline tests without a counterpart of the same function name.
 
-    Extraction changes packages and module paths, so names are counted across
-    all binaries. A test duplicated at the baseline needs as many copies now.
+    A test duplicated at the baseline needs as many copies now.
     """
-
-    def names(inventory):
-        return Counter(
-            case.removesuffix(": test").rpartition("::")[2]
-            for binary in inventory.values()
-            for case in binary["all"]
-        )
-
-    current = names(after)
-    for name, count in sorted((names(before) - current).items()):
+    current = names(after, "all")
+    for name, count in sorted((names(before, "all") - current).items()):
         if name in consolidated and current[name]:
             continue
         replacement = replaced.get(name)
         if not replacement or not any(replacement in candidate for candidate in current):
             yield name, count
+
+
+def changed_ignores(before, after):
+    """List baseline tests that gained or lost `#[ignore]`.
+
+    Several tests can share a name. One changed state only if the name lost a
+    copy in the old state and gained a copy in the new one.
+    """
+
+    def states(inventory):
+        ignored = names(inventory, "ignored")
+        return names(inventory, "all") - ignored, ignored
+
+    active_before, ignored_before = states(before)
+    active, ignored = states(after)
+    for name in sorted(active_before.keys() | ignored_before.keys()):
+        lost = active_before[name] - active[name]
+        gained = ignored[name] - ignored_before[name]
+        if min(lost, gained) > 0:
+            yield name, min(lost, gained), "now ignored"
+        elif max(lost, gained) < 0:
+            yield name, min(-lost, -gained), "no longer ignored"
 
 
 def tests(features, checkout=ROOT):
@@ -227,7 +254,10 @@ def main():
         missing = list(missing_tests(before, after, REPLACED_TESTS, CONSOLIDATED_TESTS))
         for name, count in missing:
             print(f"{name}: {count} baseline test(s) without a counterpart", file=sys.stderr)
-        sys.exit(bool(missing))
+        changed = list(changed_ignores(before, after))
+        for name, count, state in changed:
+            print(f"{name}: {count} baseline test(s) {state}", file=sys.stderr)
+        sys.exit(bool(missing or changed))
 
     if args.inventory == "cli":
         result = cli(args.directory)

@@ -9,8 +9,12 @@ use std::sync::Arc;
 
 use crate::mach::ipc::{IpcSpace, KObject, Port, Right};
 
+pub(in super::super) mod inherit;
+pub(super) mod install;
 pub(super) mod receive;
+pub(super) mod reply;
 pub(super) mod target;
+pub(in super::super) mod wire;
 
 #[derive(Debug, Default)]
 pub(in super::super) struct State {

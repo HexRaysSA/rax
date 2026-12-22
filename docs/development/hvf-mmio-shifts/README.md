@@ -78,9 +78,9 @@ reproduce the owning gates on a new source candidate, use its declared target di
 
 ```sh
 cargo +stable test --locked --no-default-features \
-  --features x86_64-suite,smir-jit,kvm,debug,hvf --test hvf_mmio
+  --features all-guests,x86_64-suite,smir-jit,kvm,debug,hvf --test hvf_mmio
 cargo +stable test --locked --no-default-features \
-  --features x86_64-suite,smir-jit,kvm,debug,hvf --lib
+  --features all-guests,x86_64-suite,smir-jit,kvm,debug,hvf --lib
 ```
 
 Generate a fresh independent architectural reference on Linux x86-64 with KVM:

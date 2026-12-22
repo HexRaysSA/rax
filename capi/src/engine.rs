@@ -4,7 +4,7 @@ use std::os::raw::{c_char, c_int};
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Arc, RwLock};
 
-use rax_engine::memory::vm::GuestMemoryMmap;
+use rax_engine::vm::memory::vm::GuestMemoryMmap;
 use rax_engine::vm::sync::{VcpuKick, kick_bits};
 use rax_model_arm::aarch32::profile::Aarch32CoreProfile;
 use rax_model_riscv::RiscVConfig;
@@ -227,10 +227,6 @@ fn open_internal(
     flags: u32,
 ) -> Result<Box<Engine>, RaxStatus> {
     let mode = arch::normalize_mode(arch, mode).ok_or(RaxStatus::Mode)?;
-    if !arch.enabled() {
-        return Err(RaxStatus::Unsupported);
-    }
-
     if mem_size == 0 {
         return Err(RaxStatus::Arg);
     }
@@ -239,6 +235,10 @@ fn open_internal(
     }
     if mem_base.checked_add(mem_size).is_none() {
         return Err(RaxStatus::Bounds);
+    }
+    // Argument errors take precedence over an excluded guest.
+    if !arch.enabled() {
+        return Err(RaxStatus::Unsupported);
     }
     let perms = mem_perms & crate::mem::RAX_PROT_ALL;
 

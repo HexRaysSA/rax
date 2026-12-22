@@ -1,5 +1,6 @@
-//! Compare / predicate instructions (`C2_*`, `C4_*`): scalar & pair compares
-//! producing predicates, predicate logic, mux selection, and bit-test compares.
+//! Compare / predicate instructions (`C2_*`, `C4_*`, `A4_*`): scalar & pair
+//! compares producing predicates or registers, low-lane byte and halfword
+//! compares, TLB entry match, predicate logic, mux selection, and bit-test compares.
 //! Semantics taken verbatim from the Hexagon V68 spec (semantics_generated.pyinc,
 //! expanded via gen_semantics.c) and verified against the qemu-hexagon oracle.
 //!
@@ -23,6 +24,16 @@ pub fn exec(op: Opcode, d: &DecodedOp, ctx: &mut SemCtx) -> bool {
     let pu = |c: &SemCtx| c.p(fld(d, b'u'));
     let pd = fld(d, b'd');
     let rd = fld(d, b'd');
+
+    // Low-lane signed/unsigned byte and halfword accessors of Rs/Rt.
+    let sb = |c: &SemCtx| s(c) as i8 as i32;
+    let tb = |c: &SemCtx| t(c) as i8 as i32;
+    let sub = |c: &SemCtx| s(c) & 0xff;
+    let tub = |c: &SemCtx| t(c) & 0xff;
+    let sh = |c: &SemCtx| s(c) as i16 as i32;
+    let th = |c: &SemCtx| t(c) as i16 as i32;
+    let suh = |c: &SemCtx| s(c) & 0xffff;
+    let tuh = |c: &SemCtx| t(c) & 0xffff;
 
     // f8BITSOF(x): splat a boolean to all 8 predicate bits.
     let bits8 = |cond: bool| -> u8 { if cond { 0xff } else { 0x00 } };
@@ -99,6 +110,106 @@ pub fn exec(op: Opcode, d: &DecodedOp, ctx: &mut SemCtx) -> bool {
         Opcode::C4_cmplteui => {
             let imm = fimm_u(d, b'i', ctx.immext);
             let v = bits8(s(ctx) <= imm);
+            ctx.set_p(pd, v);
+        }
+
+        // ---- compare into register (Rd = cond ? 1 : 0) ----
+        Opcode::A4_rcmpeq => {
+            let v = (s(ctx) == t(ctx)) as u32;
+            ctx.set_r(rd, v);
+        }
+        Opcode::A4_rcmpneq => {
+            let v = (s(ctx) != t(ctx)) as u32;
+            ctx.set_r(rd, v);
+        }
+        Opcode::A4_rcmpeqi => {
+            let imm = fimm_s(d, b'i', ctx.immext) as u32;
+            let v = (s(ctx) == imm) as u32;
+            ctx.set_r(rd, v);
+        }
+        Opcode::A4_rcmpneqi => {
+            let imm = fimm_s(d, b'i', ctx.immext) as u32;
+            let v = (s(ctx) != imm) as u32;
+            ctx.set_r(rd, v);
+        }
+
+        // ---- low-lane byte compares (-> predicate) ----
+        Opcode::A4_cmpbeq => {
+            let v = bits8(sub(ctx) == tub(ctx));
+            ctx.set_p(pd, v);
+        }
+        Opcode::A4_cmpbgt => {
+            let v = bits8(sb(ctx) > tb(ctx));
+            ctx.set_p(pd, v);
+        }
+        Opcode::A4_cmpbgtu => {
+            let v = bits8(sub(ctx) > tub(ctx));
+            ctx.set_p(pd, v);
+        }
+        Opcode::A4_cmpbeqi => {
+            let imm = fimm_u(d, b'i', ctx.immext);
+            let v = bits8(sub(ctx) == imm);
+            ctx.set_p(pd, v);
+        }
+        Opcode::A4_cmpbgti => {
+            let imm = fimm_s(d, b'i', ctx.immext);
+            let v = bits8(sb(ctx) > imm);
+            ctx.set_p(pd, v);
+        }
+        Opcode::A4_cmpbgtui => {
+            let imm = fimm_u(d, b'i', ctx.immext);
+            let v = bits8(sub(ctx) > imm);
+            ctx.set_p(pd, v);
+        }
+
+        // ---- low-lane halfword compares (-> predicate) ----
+        Opcode::A4_cmpheq => {
+            let v = bits8(suh(ctx) == tuh(ctx));
+            ctx.set_p(pd, v);
+        }
+        Opcode::A4_cmphgt => {
+            let v = bits8(sh(ctx) > th(ctx));
+            ctx.set_p(pd, v);
+        }
+        Opcode::A4_cmphgtu => {
+            let v = bits8(suh(ctx) > tuh(ctx));
+            ctx.set_p(pd, v);
+        }
+        Opcode::A4_cmpheqi => {
+            let imm = fimm_s(d, b'i', ctx.immext);
+            let v = bits8(sh(ctx) == imm);
+            ctx.set_p(pd, v);
+        }
+        Opcode::A4_cmphgti => {
+            let imm = fimm_s(d, b'i', ctx.immext);
+            let v = bits8(sh(ctx) > imm);
+            ctx.set_p(pd, v);
+        }
+        Opcode::A4_cmphgtui => {
+            let imm = fimm_u(d, b'i', ctx.immext);
+            let v = bits8(suh(ctx) > imm);
+            ctx.set_p(pd, v);
+        }
+
+        // ---- TLB entry match: Pd4 = tlbmatch(Rss32,Rt32) ----
+        //
+        //   MASK  = 0x07ffffff
+        //   TLBLO = Rss.w0;  TLBHI = Rss.w1
+        //   SIZE  = min(6, cl1(~brev(TLBLO)))      // count leading ones of reverse(~TLBLO)
+        //   MASK &= 0xffffffff << (2*SIZE)
+        //   Pd = 8bitsof( bit31(TLBHI) && ((TLBHI & MASK) == (Rt & MASK)) )
+        Opcode::A4_tlbmatch => {
+            let rss = sp(ctx);
+            let rt = t(ctx);
+            let tlblo = rss as u32; // Rss.w0
+            let tlbhi = (rss >> 32) as u32; // Rss.w1
+            let mut mask: u32 = 0x07ff_ffff;
+            // cl1_4(~brev_4(TLBLO)) = leading ones of bit-reversed (~TLBLO).
+            let reversed = (!tlblo).reverse_bits();
+            let size = reversed.leading_ones().min(6);
+            mask &= 0xffff_ffffu32.wrapping_shl(2 * size);
+            let valid = (tlbhi >> 31) & 1 != 0;
+            let v = bits8(valid && ((tlbhi & mask) == (rt & mask)));
             ctx.set_p(pd, v);
         }
 

@@ -259,7 +259,7 @@ fn source_bearing_owned_frames_migrate_readback_and_keep_pending_sources_in_both
 
 #[test]
 fn owned_later_legacy_frames_restore_acknowledged_priorities_with_and_without_clock() {
-    use rax_isa_arm::aarch64::gic::checkpoint::PreAprGicCheckpoint;
+    use rax_devices::interrupt::gic::checkpoint::PreAprGicCheckpoint;
 
     for mode in [None, Some(ClockMode::Retired)] {
         let clock = mode.map(|mode| Arc::new(TimingContext::with_mode(mode)));

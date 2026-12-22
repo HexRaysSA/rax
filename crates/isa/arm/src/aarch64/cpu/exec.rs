@@ -75,7 +75,7 @@ impl AArch64Cpu {
             cycle_count: 0,
             el0_cycle_counter: None,
             pc_bounds: None,
-            execution: native_execution::NativeExecution::default(),
+            execution: jit::execution::NativeExecution::default(),
             #[cfg(all(
                 feature = "smir-jit",
                 any(target_arch = "aarch64", target_arch = "x86_64")

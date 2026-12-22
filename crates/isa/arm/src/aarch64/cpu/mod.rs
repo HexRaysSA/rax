@@ -19,40 +19,9 @@ use rax_model_arm::common::sysreg::Aarch64SysRegEncoding;
 use rax_state::arm::aarch64::Aarch64SystemRegisters;
 
 mod aarch32;
-#[cfg(all(
-    feature = "smir-jit",
-    any(target_arch = "aarch64", target_arch = "x86_64")
-))]
-mod bounded_jit;
 mod branch;
 mod checkpoint;
-#[cfg(all(
-    feature = "smir-jit",
-    any(target_arch = "aarch64", target_arch = "x86_64")
-))]
-mod jit_compile;
-#[cfg(all(
-    feature = "smir-jit",
-    any(target_arch = "aarch64", target_arch = "x86_64")
-))]
-mod jit_fallback;
-#[cfg(all(
-    feature = "smir-jit",
-    any(target_arch = "aarch64", target_arch = "x86_64")
-))]
-mod jit_run;
-#[cfg(all(
-    feature = "smir-jit",
-    any(target_arch = "aarch64", target_arch = "x86_64")
-))]
-mod jit_tlb;
-#[cfg(all(
-    feature = "smir-jit",
-    any(target_arch = "aarch64", target_arch = "x86_64")
-))]
-mod jit_verify;
-#[cfg(all(target_os = "linux", target_arch = "x86_64", feature = "smir-jit"))]
-mod slice_jit;
+mod jit;
 mod system_counter;
 
 #[cfg(feature = "test-instrumentation")]
@@ -84,12 +53,6 @@ mod interrupt_binding;
 mod interrupt_delivery;
 #[cfg(test)]
 mod interrupt_delivery_tests;
-#[cfg(all(
-    feature = "smir-jit",
-    any(target_arch = "aarch64", target_arch = "x86_64")
-))]
-mod native_admission;
-mod native_execution;
 mod psci_entry;
 #[cfg(test)]
 mod sve_profile_tests;
@@ -102,12 +65,6 @@ mod sve_admission_tests;
 pub use math::*;
 mod memory;
 mod pauth;
-#[cfg(all(
-    feature = "smir-jit",
-    any(target_arch = "aarch64", target_arch = "x86_64")
-))]
-mod pauth_jit;
-mod pauth_user_jit;
 mod registers;
 mod simd;
 mod state;
@@ -363,7 +320,7 @@ pub struct AArch64Cpu {
     pc_bounds: Option<(u64, u64)>,
 
     /// Portable native continuation and per-instance execution policy.
-    execution: native_execution::NativeExecution,
+    execution: jit::execution::NativeExecution,
 
     /// SMIR hot-block JIT tier state (region cache + hotness counters). Present
     /// on aarch64 and x86_64 hosts with the `smir-jit` feature.
@@ -574,18 +531,20 @@ pub(crate) struct Aarch64JitState {
     /// Per-head hit counter for bounded single-instruction promotion.
     hot: std::collections::HashMap<u64, u32>,
     /// Compiled multi-block CFG regions keyed by `(entry_pc, mode)`.
-    multi_cache:
-        std::collections::HashMap<(u64, JitModeTag), std::sync::Arc<jit_compile::MultiBlockRegion>>,
+    multi_cache: std::collections::HashMap<
+        (u64, JitModeTag),
+        std::sync::Arc<jit::compile::MultiBlockRegion>,
+    >,
     /// Per-head backedge/forward-target hit counter for multi-block promotion.
     multi_hot: std::collections::HashMap<u64, u32>,
     /// Memoized ineligible heads with 32-byte code snapshot (survives unrelated SMC).
     ineligible: std::collections::HashMap<
         (u64, JitModeTag),
-        [u8; jit_compile::A64_JIT_INELIGIBLE_SNAP_LEN],
+        [u8; jit::compile::A64_JIT_INELIGIBLE_SNAP_LEN],
     >,
     /// Cross-TTBR/ASID translation reuse cache keyed by `(entry_pc, policy_bits)`.
     translations:
-        std::collections::HashMap<(u64, u64), std::sync::Arc<jit_compile::MultiBlockRegion>>,
+        std::collections::HashMap<(u64, u64), std::sync::Arc<jit::compile::MultiBlockRegion>>,
     translation_bytes: usize,
     /// Monotonic MMU/translation epoch for O(1) cached region validation.
     mmu_gen: u64,
@@ -611,9 +570,9 @@ pub(crate) struct Aarch64JitState {
     /// Derived diagnostic counter; compiled caches and entry counts are not state.
     bounded_runs: u64,
     /// Direct-mapped 1024-entry read/write fast TLB for inline JIT plain-RAM hits.
-    fast_tlb: jit_tlb::A64FastTlb,
+    fast_tlb: jit::tlb::A64FastTlb,
     #[cfg(all(target_os = "linux", target_arch = "x86_64", feature = "smir-jit"))]
-    slices: slice_jit::SliceCache,
+    slices: jit::slice::SliceCache,
 }
 
 #[cfg(all(

@@ -61,7 +61,7 @@ Reproduction requires Linux x86-64 with `/dev/kvm`, GCC and LLVM tools:
 python3 -B tools/backend/hvf/mmio_bt_oracle.py \
   --out /path/to/new-evidence-directory --llvm-bin /path/to/llvm/bin
 cargo +stable test --locked --no-default-features \
-  --features x86_64-suite,smir-jit,hvf --test hvf_mmio
+  --features guest-arm,guest-x86_64,x86_64-suite,smir-jit,hvf --test hvf_mmio
 ```
 
 `--exhaustive-immediates` selects the larger external corpus. `--capture`

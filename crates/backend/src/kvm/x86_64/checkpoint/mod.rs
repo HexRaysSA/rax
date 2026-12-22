@@ -1,9 +1,14 @@
 //! Native banks composed under the real managed VM boundary.
+#[cfg(test)]
+mod backlog_tests;
 mod bank;
 mod bounded;
 mod clock;
 mod cpu;
 mod deferred;
+mod io;
+#[cfg(test)]
+mod io_tests;
 mod lapic_timer;
 mod msrs;
 mod nested;

@@ -119,7 +119,7 @@ corrupted-expected-register checks must fail verification.
 ```sh
 python3 tools/vm/execution/a32_short_vector_cases.py --llvm-mc /path/to/llvm-mc
 # Expected: 1064 semantic cases, 125 distinct encodings per instruction set; fixture verified
-cargo test --locked --no-default-features --features x86_64-suite,smir-jit --test arm_vfp_a32
+cargo test --locked --no-default-features --features guest-arm,x86_64-suite,smir-jit --test arm_vfp_a32
 # Use a dedicated CARGO_TARGET_DIR and TMPDIR, then remove only those owned roots.
 python3 tools/vm/execution/a32_short_vector_qemu.py \
   --cases docs/development/a32-short-vectors/cases.json \

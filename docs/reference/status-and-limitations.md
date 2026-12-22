@@ -150,7 +150,7 @@ TOML exposes profile selectors for AArch64, AArch32, Cortex-M, and Cortex-R. The
 - direct decoder (`crates/isa/ebpf/model/src/decode/mod.rs`), canonical disassembler (`crates/isa/ebpf/model/src/disasm.rs`), interpreter (`EbpfCpu`), `VCpu` adapter (`EbpfVcpu`), and Solana 4 GiB segmented virtual-memory mapping (`SbpfMemoryMapping`) are implemented across `EbpfDialect::Rfc9669` (little- and big-endian) and `EbpfDialect::Solana(SbpfVersion::V0..=V4)`;
 - `EbpfLifter` (`crates/smir/src/lift/ebpf/`) lifts RFC 9669 and Solana `SBPF` (`V0`–`V4`) instructions and functions into SMIR;
 - `ebpf_smir_lift` and `ebpf_diff` are registered integration-test targets verifying direct vs SMIR (`O0`/`O2`) vs specification reference evaluator parity and `llvm-mc -triple=bpfel` / `bpfeb` encoding/disassembly agreement;
-- `rax_isa_oracle` exposes `--arch ebpf` and `--arch sbpf` with mode flags `le`/`be` and `rfc9669`/`sbpf-v0..=sbpf-v4`.
+- `rax-isa-oracle` exposes `--arch ebpf` and `--arch sbpf` with mode flags `le`/`be` and `rfc9669`/`sbpf-v0..=sbpf-v4`.
 
 ### Required eBPF and Solana SBPF qualifications
 

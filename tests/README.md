@@ -18,7 +18,8 @@ tests/
     ├── isa/        # Direct instruction-semantics tests
     ├── machine/    # Boot and platform integration
     ├── smir/       # Lift, lower, JIT, and round-trip validation
-    ├── user/       # Linux and Windows program, ABI, memory, and process checks
+    ├── user/       # Linux, Darwin and Windows program, ABI, memory, and process checks
+    ├── vm/         # Checkpoint, restore, storage and timing configuration
     └── tooling/    # Repository and build-tool invariants
 ```
 
@@ -368,8 +369,8 @@ media and checked logical-block extents.
 
 `checkpoint_config` checks the public config capture, binary metadata and resume
 boundary. Checkpoint framing, legacy compatibility, keyed state, truncation,
-allocation bounds, decompression and atomic-publication tests live in the library
-under `vm::snapshot`; complete library gates retain those tests.
+allocation bounds, decompression and atomic-publication tests live in the `rax-vm`
+library under `snapshot::`; complete library gates retain those tests.
 
 
 `ahci_dma` executes the current AHCI controller and its checked DMA/completion,

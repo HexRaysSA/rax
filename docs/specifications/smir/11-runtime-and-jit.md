@@ -6,7 +6,7 @@
 
 ## 2. Runtime module
 
-`lower/runtime.rs` provides the executable-code bridge. It is gated by `smir-jit` and includes host-specific support for x86-64 and AArch64.
+`crates/smir/src/runtime/` provides the executable-code bridge. It is gated by the `rax-smir` feature `jit`, which `smir-jit` enables, and includes host-specific support for x86-64 and AArch64.
 
 ## 3. x86 GuestRegs
 

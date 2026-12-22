@@ -12,7 +12,7 @@
 use std::sync::RwLock;
 
 use rax_engine::error::{GuestMemoryFault, MemoryAccessKind, MemoryFaultKind};
-use rax_engine::memory::FlatTranslation;
+use rax_engine::vm::memory::FlatTranslation;
 
 use crate::engine::{Engine, engine_ref};
 use crate::mem::{RAX_PROT_EXEC, RAX_PROT_READ, RAX_PROT_WRITE};

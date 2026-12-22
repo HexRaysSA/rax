@@ -323,10 +323,11 @@ required = [
     "rax-isa-arm",
     "rax-isa-x86_64",
     "rax-model-arm",
+    "rax-state",
     "rax-user-core",
     "rax-user-cpu",
 ]
-dev = ["rax-contracts", "rax-state", "rax-user-core"]
+dev = ["rax-contracts", "rax-user-core"]
 
 [rax-user-linux]
 required = [

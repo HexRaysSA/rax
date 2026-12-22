@@ -16,8 +16,8 @@ not implement the complete WoW64 subsystem, its thunk DLLs, or its native NT
 service dispatch. The synthetic TEB selector does not establish WoW64 fidelity.
 
 ```sh
-cargo run --bin rax-user --no-default-features -- program.exe argument
-cargo run --bin rax-user --no-default-features -- --os windows --drive C=/guest --dll-path /guest/dll program.exe
+cargo run --bin rax-user --no-default-features --features user-windows -- program.exe argument
+cargo run --bin rax-user --no-default-features --features user-windows -- --os windows --drive C=/guest --dll-path /guest/dll program.exe
 ```
 
 Windows CLI drive mappings start with native drive roots; `--drive` overrides
@@ -634,7 +634,7 @@ interpreter-only stepping limits
 throughput; performance is unmeasured. These findings do not prevent validating
 the PE, ABI, virtual-memory and startup groups independently.
 
-Run `cargo +stable test --locked --no-default-features --test user_windows -- --test-threads=1`
+Run `cargo +stable test --locked --no-default-features --features all-guests,all-personalities --test user_windows -- --test-threads=1`
 for the compiled PE integration target. Run the complete library target for
 memory, ABI, scheduler and unwind unit coverage. Fixture provenance is in
 `tests/fixtures/user/windows/manifest.toml`; public structure probes are under

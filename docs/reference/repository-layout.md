@@ -11,7 +11,7 @@ The repository is organized by responsibility, but it also contains generated in
 | `Cargo.toml` | root package, workspace membership, features, explicit integration-test targets, dependencies, release profile |
 | `.cargo/` | checked-in Cargo/compiler configuration, including host CPU baseline flags |
 | `.github/workflows/` | actual CI build/test/tool matrix |
-| `src/` | Public Rust imports, CLI, machines, VM, hardware backends and debugger |
+| `src/` | Public Rust imports, executables, CLI, user-mode GDB server and cross-component tests |
 | `tests/` | integration suites, fixtures, generated test data, and shared support |
 | `capi/` | workspace member exporting the C ABI and C++17 wrapper |
 | `crates/checkpoint/` | source-bound capture tokens, checkpoint resource bindings, compression and coordinated publication of memory, controller and CPU state |
@@ -20,7 +20,8 @@ The repository is organized by responsibility, but it also contains generated in
 | `crates/core/` | engine errors, wire codec, synchronization, host time and guest clocks |
 | `crates/state/` | guest register files, CPU snapshots and software emulator state |
 | `crates/isa/` | Five CPU families, each with a shared instruction model under `model/` |
-| `crates/backend/emulator/` | Software vCPU adapters |
+| `crates/vm/` | Configuration, boards, VM runtime, checkpoint files and machine debugger |
+| `crates/backend/` | Software, KVM and HVF virtual machines, with software vCPU adapters under `emulator/` |
 | `crates/devices/` | Buses, device models and platform-specific controllers |
 | `crates/smir/` | IR, lifting, interpretation, optimization and native execution |
 | `crates/oracle/` | Stateless instruction analysis over the guest models and SMIR |
@@ -97,7 +98,7 @@ The canonical source responsibility map is maintained in [`src/README.md`](../..
 | `crates/observability/src/` | trace and profiling implementation |
 | `crates/host/src/` | Console input, terminal settings and signal handlers |
 | `crates/vm/src/host/` | Board commands and the local control socket |
-| `src/{backend,devices,host,vm}/` | Compatibility exports |
+| `src/{backend,devices,host,observability,vm}/` | Compatibility exports |
 | `crates/vm/src/config/` | public configuration imports, file schema, defaults, detection, validation, and precedence |
 | `src/cli/` | command-line parsing and CLI-to-runtime wiring |
 | `src/bin/` | `rax-isa-oracle`, `rax-trace-map` and `rax-user` |
@@ -113,7 +114,7 @@ rax-user -> user::{linux,darwin,windows} -> user::{image,mm,cpu} -> isa
 host/debug/observability ----------> runtime execution surfaces
 ```
 
-The graph is not a strict DAG. Machine initialization and backend adapters share bounded platform contracts. That does not move instruction semantics into machine code or device ownership into the backend.
+Cargo prevents dependency cycles between the engine crates. Machines may use a backend during initialization, but backends cannot import machines or the VM runtime. Both share the address maps in `crates/memory/` and the firmware tables in `crates/platform/`. That does not move instruction semantics into machine code or device ownership into the backend.
 
 ## Compatibility and canonical paths
 
@@ -240,11 +241,15 @@ tests/
 └── suites/
     ├── api/          public API contracts
     ├── backend/      backend integration
+    ├── concurrency/  parallel scheduling, memory ordering, and observability
     ├── coverage/     source/specification inventory assertions
+    ├── devices/      device DMA, queue, register, and interrupt contracts
     ├── differential/ state comparison with external references
     ├── isa/          direct instruction semantics
     ├── machine/      boot and platform integration
     ├── smir/         lift, interpreter, round-trip, and native/JIT tests
+    ├── user/         Linux, Darwin, and Windows process tests
+    ├── vm/           checkpoint, restore, storage, and timing configuration
     └── tooling/      CI, scripts, PGO, generation, and repository invariants
 ```
 

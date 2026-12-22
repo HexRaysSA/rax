@@ -1027,6 +1027,7 @@ dependencies = [
  "rax-isa-arm",
  "rax-isa-x86_64",
  "rax-model-arm",
+ "rax-state",
  "rax-user-core",
  "rax-user-cpu",
  "vm-memory",

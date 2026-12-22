@@ -139,7 +139,7 @@ impl VCpu for Aarch64Vcpu {
         self.cluster.is_some() && std::mem::take(&mut self.shutdown)
     }
 
-    fn checkpoint_owned_gics(&self) -> Vec<Arc<Mutex<rax_isa_arm::aarch64::gic::Gic>>> {
+    fn checkpoint_owned_gics(&self) -> Vec<Arc<Mutex<Gic>>> {
         self.cpu.owned_checkpoint_gic().into_iter().collect()
     }
 

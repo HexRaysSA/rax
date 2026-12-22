@@ -28,7 +28,7 @@ They do not establish a formal correctness guarantee.
 
 ## 1. Interpreter (`crates/isa/riscv/src/`)
 
-A foundational RV64 interpreter structured to parallel `src/isa/arm/`, intentionally
+A foundational RV64 interpreter structured to parallel `crates/isa/arm/src/`, intentionally
 decoupled from the VMM so the differential oracle drives it directly.
 
 ### Coverage

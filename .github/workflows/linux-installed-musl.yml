@@ -8,7 +8,7 @@ on:
       - 'Cargo.lock'
       - 'capi/Cargo.toml'
       - 'capi/src/process/**'
-      - 'capi/src/tests/process/native_runtime.rs'
+      - 'capi/src/tests/process/native_runtime/mod.rs'
       - 'capi/src/tests/process/native_runtime/posix.rs'
       - 'tests/fixtures/user/linux/src/closed_linux_proc_exe.c'
       - 'tests/fixtures/user/linux/src/closed_linux_priority.c'

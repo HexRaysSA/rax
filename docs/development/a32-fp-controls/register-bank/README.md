@@ -36,7 +36,7 @@ test target or CI shard is required.
 
 ```sh
 cargo test --locked --no-default-features \
-  --features x86_64-suite,smir-jit,hvf --test a32_fp_controls \
+  --features guest-arm,x86_64-suite,smir-jit,hvf --test a32_fp_controls \
   -- --test-threads=1 --nocapture
 ```
 

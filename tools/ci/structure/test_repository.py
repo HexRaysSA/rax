@@ -3,7 +3,7 @@
 import unittest
 
 from check import dependency_errors, isolation_errors
-from inventory import missing_tests
+from inventory import FRAGMENT, changed_ignores, missing_tests
 from modules import Scan
 import repository
 
@@ -142,6 +142,38 @@ class LayoutTests(unittest.TestCase):
             ],
         )
 
+    def test_modules_with_children_use_mod_rs(self):
+        files = [
+            "crates/a/src/lib.rs",
+            "crates/a/src/cpu.rs",
+            "crates/a/src/cpu/tests/state.rs",
+            "crates/a/src/memory/mod.rs",
+            "crates/a/src/notes.rs",
+            "crates/a/src/notes/README.md",
+            "tests/suites/cpu.rs",
+            "tests/suites/cpu/state.rs",
+        ]
+        self.assertEqual(
+            list(repository.module_errors(files)),
+            ["crates/a/src/cpu.rs: a module with children belongs in crates/a/src/cpu/mod.rs"],
+        )
+
+    def test_repeated_prefixes_beside_a_directory_fail(self):
+        files = [
+            "capi/src/jit/mod.rs",
+            "capi/src/jit_cache.rs",
+            "capi/src/jit_entry_tests.rs",
+            # These share a prefix with each other, not with a directory.
+            "capi/src/apx_adx.rs",
+            "capi/src/apx_ccmp.rs",
+            "capi/src/apx_push.rs",
+        ]
+        self.assertEqual(list(repository.module_errors(files)), [])
+        self.assertEqual(
+            list(repository.module_errors([*files, "capi/src/jit_verify.rs"])),
+            ["capi/src/jit/: 3 files beside it repeat its name, first capi/src/jit_cache.rs"],
+        )
+
     def test_broken_links_fail_only_in_maintained_documents(self):
         documents = {
             "docs/guide.md": "[a](gone.md) [b](../src/) [c](#here) [d](https://x.y/z)",
@@ -168,6 +200,49 @@ class LayoutTests(unittest.TestCase):
             [
                 "crates/a/README.md: obsolete path tools/gone.py",
                 "docs/guide.md: obsolete path crates/a/src/gone.rs",
+            ],
+        )
+
+    def test_former_root_paths_fail_inside_commands(self):
+        command = "```sh\nrax --kernel linux-aarch64/Image \\\n    --initrd ./initrd.cpio.gz\n```"
+        current = (
+            "```sh\nrax --kernel guests/linux/aarch64/Image --initrd=guests/initrd/initrd.cpio.gz\n"
+            "codesign --entitlements tools/build/macos/rax.entitlements rax\nscripts/config\n```"
+        )
+        documents = {
+            "docs/guide.md": f"{command}\n`rax.entitlements`",
+            "docs/current.md": current,
+            "guests/README.md": "[microkernel](microkernel/)",
+            "docs/report-2026-10-15.md": command,
+            "docs/architecture/user-mode/windows-crt-exit.md": command,
+            repository.MIGRATION_RECORD: command,
+        }
+        files = [*documents, "guests/microkernel/build.sh"]
+        self.assertEqual(
+            list(repository.link_errors(documents.__getitem__, files)),
+            [
+                "docs/guide.md: obsolete path initrd.cpio.gz",
+                "docs/guide.md: obsolete path linux-aarch64/Image",
+                "docs/guide.md: obsolete path rax.entitlements",
+            ],
+        )
+
+    def test_scripts_name_existing_engine_sources(self):
+        scripts = {
+            "tools/vm/oracle.py": (
+                "['crates/a/src/lib.rs', 'crates/a/src/gone.rs', '/tmp/crates/a/src/x.rs']\n"
+                "f'crates/a/src/{name}.rs', 'crates/a/src/*.rs', 'crates/a/src/'"
+            ),
+            "tools/vm/test_oracle.py": "'crates/a/src/gone.rs'",
+            "tools/user/gen.rb": "'capi/src/gone.rs'",
+            "tests/support/run.py": "'crates/a/src/gone.rs'",
+        }
+        files = [*scripts, "crates/a/src/lib.rs"]
+        self.assertEqual(
+            list(repository.script_errors(scripts.__getitem__, files)),
+            [
+                "tools/user/gen.rb: missing source capi/src/gone.rs",
+                "tools/vm/oracle.py: missing source crates/a/src/gone.rs",
             ],
         )
 
@@ -232,6 +307,14 @@ class ReachabilityTests(unittest.TestCase):
 
 
 class InventoryTests(unittest.TestCase):
+    def test_generic_and_numbered_names_are_fragments(self):
+        for name in ("misc.rs", "extra.rs", "extra2.rs", "vector_extra.rs", "part_3/mod.rs"):
+            with self.subTest(name=name):
+                self.assertTrue(FRAGMENT.search(f"crates/a/src/{name}"))
+        for name in ("chunk_extract.rs", "extract/mod.rs", "partial.rs"):
+            with self.subTest(name=name):
+                self.assertFalse(FRAGMENT.search(f"crates/a/src/{name}"))
+
     def test_moved_tests_match_by_name_and_count(self):
         before = {"./lib/rax": {"all": ["old::a: test", "old::same: test", "x::same: test"]}}
         after = {
@@ -252,13 +335,32 @@ class InventoryTests(unittest.TestCase):
         after["lib"]["all"] = []
         self.assertEqual(list(missing_tests(before, after, {}, {"same"})), [("same", 2)])
 
+    def test_ignored_status_must_not_change(self):
+        before = {"lib": {"all": ["a::slow: test", "a::fast: test"], "ignored": ["a::slow: test"]}}
+        after = {
+            "core": {"all": ["b::slow: test"], "ignored": ["b::slow: test"]},
+            # A new ignored test may reuse the name of a moved one.
+            "vm": {"all": ["b::fast: test", "c::fast: test"], "ignored": ["c::fast: test"]},
+        }
+        self.assertEqual(list(changed_ignores(before, after)), [])
+
+        after["vm"] = {"all": ["b::fast: test"], "ignored": ["b::fast: test"]}
+        after["core"]["ignored"] = []
+        self.assertEqual(
+            list(changed_ignores(before, after)),
+            [("fast", 1, "now ignored"), ("slow", 1, "no longer ignored")],
+        )
+
+        # A missing test has no counterpart to compare.
+        self.assertEqual(list(changed_ignores(before, {})), [])
+
 
 class FilterTests(unittest.TestCase):
     tests = {"rax": {"vm::a"}, "rax-vm": {"runtime::tests::execution::b"}, "rax-capi": {"c"}}
 
     def errors(self, command):
-        workflows = {"ci.yml": f"        run: {command}\n"}
-        return list(repository.filter_errors(workflows, self.tests, ["rax", "rax-vm"]))
+        commands = {"ci.yml": repository.test_commands(f"        run: {command}\n")}
+        return list(repository.filter_errors(commands, self.tests, ["rax", "rax-vm"]))
 
     def test_filters_must_select_a_test_in_the_named_package(self):
         selected = "cargo test --locked -p rax-vm --lib runtime:: -- --exact"
@@ -283,6 +385,121 @@ class FilterTests(unittest.TestCase):
     def test_shell_variables_and_other_targets_are_out_of_scope(self):
         self.assertEqual(self.errors('cargo test -p rax-vm --lib "$case_name" -- --exact'), [])
         self.assertEqual(self.errors("cargo test --test arm missing"), [])
+
+    def test_toolchain_commands_are_checked(self):
+        command = "cargo +nightly test -Z build-std --lib"
+        self.assertEqual(self.errors(f"{command} runtime::"), [])
+        self.assertEqual(
+            self.errors(f"{command} missing::"),
+            ["ci.yml: `missing::` selects no library test in the default members"],
+        )
+
+    def test_harness_filters_are_checked(self):
+        harness = "--exact --skip gone --test-threads 1 --format=terse"
+        self.assertEqual(self.errors(f"cargo test --lib -- runtime:: {harness}"), [])
+        self.assertEqual(
+            self.errors(f"cargo test --lib -- runtime:: missing:: {harness} | tee log"),
+            ["ci.yml: `missing::` selects no library test in the default members"],
+        )
+
+    def test_embedding_targets_are_checked(self):
+        targets = (
+            ("--test", "user_windows_memory"),
+            ("-p", "rax-vm", "--lib", "runtime::"),
+            ("--lib", "vm::"),
+            ("--lib", "runtime::"),
+        )
+        commands = {repository.EMBEDDING: repository.embedding_commands(targets)}
+        self.assertEqual(
+            list(repository.filter_errors(commands, self.tests, ["rax", "rax-vm"])),
+            [f"{repository.EMBEDDING}: `runtime::` selects no library test in rax"],
+        )
+
+
+class TargetTests(unittest.TestCase):
+    targets = {"boot": [], "fuzz": ["suite"], "jit": ["guest"], "tooling": []}
+    features = {"default": ["guest"], "guest": [], "suite": []}
+
+    def run_by(self, workflow, extra=()):
+        workflows = {"ci.yml": workflow}
+        commands = {"ci.yml": repository.test_commands(workflow), "extra": extra}
+        return repository.run_targets(
+            self.targets, self.features, workflows, commands, ["rax", "rax-vm"]
+        )
+
+    def test_names_come_from_commands_variables_and_matrices(self):
+        workflow = (
+            '  SUITES: "--test boot"\n'
+            "        test: [jit, fuzz]\n"
+            "      - name: cargo test --test tooling\n"
+            "        # cargo test --test tooling\n"
+            "        run: cargo test --test ${{ matrix.test }} -- --test-threads=1\n"
+            "        run: cargo build --test tooling\n"
+            "        run: cargo test --test tooling --no-run\n"
+        )
+        self.assertEqual(self.run_by(workflow), {"boot", "fuzz", "jit"})
+        self.assertEqual(self.run_by("", [["-p", "rax", "--test", "tooling"]]), {"tooling"})
+
+    def test_broad_selections_run_targets_with_enabled_features(self):
+        defaults = {"boot", "jit", "tooling"}
+        for arguments in ("--locked", "-p rax", "--workspace -- --skip slow"):
+            with self.subTest(arguments=arguments):
+                self.assertEqual(self.run_by(f"run: cargo test {arguments}\n"), defaults)
+
+        minimal = "run: cargo test -p rax --no-default-features --features suite\n"
+        self.assertEqual(self.run_by(minimal), {"boot", "fuzz", "tooling"})
+
+    def test_narrow_selections_run_no_other_target(self):
+        for command in (
+            "cargo test --lib",
+            "cargo test --locked boot",
+            "cargo test -p rax-vm",
+            "cargo test --workspace --exclude rax",
+            "cargo test --manifest-path tools/parser/Cargo.toml",
+            "cargo test --no-run",
+            "suite=(cargo test --locked",
+        ):
+            with self.subTest(command=command):
+                self.assertEqual(self.run_by(f"run: {command}\n"), set())
+
+    def test_unowned_and_stale_targets_fail(self):
+        manual = {"tooling": "reason", "boot": "reason", "gone": "reason"}
+        self.assertEqual(
+            list(repository.target_errors(self.targets, {"boot", "jit"}, manual)),
+            [
+                "fuzz: no workflow or CI script runs this test target",
+                "boot: CI runs this target, remove it from MANUAL_TARGETS",
+                "gone: MANUAL_TARGETS names an unknown test target",
+            ],
+        )
+
+
+class PathFilterTests(unittest.TestCase):
+    files = ["Cargo.toml", "crates/a/src/lib.rs", "src/lib.rs", "tests/support/ebpf_run.rs"]
+
+    def errors(self, *patterns):
+        items = "".join(f"      # Comment\n      - {pattern}\n" for pattern in patterns)
+        workflow = f"on:\n  push:\n    paths:\n{items}    branches: [master]\njobs:\n"
+        return list(repository.path_filter_errors({"ci.yml": workflow}, self.files))
+
+    def test_every_pattern_must_match_a_tracked_file(self):
+        self.assertEqual(
+            self.errors("Cargo.toml", "'crates/**'", '"tests/support/ebpf_*.rs"', "**/lib.rs"), []
+        )
+        self.assertEqual(
+            self.errors("Cargo.toml", "'src/vm/**'", "crates/*.rs"),
+            [
+                "ci.yml: path filter `crates/*.rs` matches no tracked file",
+                "ci.yml: path filter `src/vm/**` matches no tracked file",
+            ],
+        )
+
+    def test_root_sources_need_the_engine_crates(self):
+        self.assertEqual(self.errors("src/**", "crates/**"), [])
+        self.assertEqual(
+            self.errors("src/**", "crates/a/**"),
+            ["ci.yml: a path filter on `src/**` must also name `crates/**`"],
+        )
 
 
 if __name__ == "__main__":

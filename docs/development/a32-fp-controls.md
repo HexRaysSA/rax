@@ -919,7 +919,7 @@ Run locally on Linux with `qemu-arm`, `arm-linux-gnueabihf-gcc`, and the
 armhf C sysroot installed.
 
 ```sh
-A32DIFF_REQUIRE=1 cargo test --locked --no-default-features --test arm_diff32 -- --nocapture
+A32DIFF_REQUIRE=1 cargo test --locked --no-default-features --features guest-arm --test arm_diff32 -- --nocapture
 ```
 
 High-impact coverage stays open for the remaining optional FP profiles,

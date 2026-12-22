@@ -57,7 +57,7 @@ memory counts without updating latency statistics. The contracts crate re-export
 [`rax-contracts`](../../crates/contracts/src/lib.rs) owns the [VM](../../crates/contracts/src/vm.rs)
 and [vCPU](../../crates/contracts/src/vcpu.rs) traits, board commands, vCPU exits,
 power requests and checkpoint I/O replies. Its
-[backend records](../../crates/contracts/src/backend_context.rs) pair an opaque
+[backend records](../../crates/contracts/src/backend_context/) pair an opaque
 payload with a stable producer identifier. The [checkpoint boundary](../../crates/contracts/src/boundary.rs) borrows
 the producing backend's private exclusion lock for the lifetime of the lease.
 KVM and HVF verify lock identity before using the boundary. The shared [context table](../../crates/contracts/src/backend_context/table.rs)
@@ -217,7 +217,9 @@ collection decoders from `rax-core`, also used by device snapshots.
 The [vector unit](../../crates/isa/riscv/model/src/vector/mod.rs) borrows
 register files and memory for a single instruction. The hart supplies its
 address translation context. SMIR supplies its own memory callbacks and
-publishes partial progress on vector memory faults.
+publishes partial progress on vector memory faults. The unit takes memory as a
+trait object, so both callers share one compiled copy of the vector handlers.
+Only loads and stores make the indirect call.
 
 Build and test the SDK separately with `cargo test --locked -p rax-capi`.
 Both libraries use the name `rax`. The SDK imports the engine as `rax_engine`.
@@ -398,8 +400,11 @@ which lints apply.
 ## Placement
 
 Use `lib.rs` for the package surface and `mod.rs` for directories with children.
+A `<module>.rs` file cannot sit beside a `<module>/` directory.
 Group implementation files by architectural operation or subsystem. Prefer
-`jit/admission/memory.rs` over repeating the parent names in a filename.
+`jit/admission/memory.rs` over repeating the parent names in a filename. The
+structural check rejects three files named `jit_*.rs` beside `jit/`, and new
+files with generic names such as `misc.rs`, `extra.rs` or `part2.rs`.
 Use ordinary module declarations for new code. Keep the Arm profiles separate
 and share decode and system definitions within the family.
 
@@ -409,7 +414,23 @@ facade and import the defining modules internally. A move alone does not
 require splitting legacy source. Split the affected semantic group when
 changing oversized implementations as described in [AGENTS.md](../../AGENTS.md).
 
+An ISA crate re-exports the shared definitions in its CPU interface. Engine
+crates that link the CPU may import these through it:
+
+| ISA crate | Re-exported definitions |
+|---|---|
+| `rax-isa-arm` | `aarch32::{profile, jazelle, xscale}` and `aarch64::sysregs` |
+| `rax-isa-ebpf` | `EbpfConfig` |
+| `rax-isa-riscv` | `memory`, `Isa`, `Xlen`, `cpu::VLENB`, and the configuration, privilege, trap and exit types |
+| `rax-isa-x86_64` | `flags` |
+
+Import everything else from the crate that defines it, including the GICv3
+controller from the device crates and pointer authentication state from
+`rax-state`.
+
 The [structural check](../development/repository-migration.md#structural-checks)
 verifies default membership and rejects direct dependencies from engine
 packages to either facade, or from SMIR, the oracle and guest models to ISA engines.
-It checks declared dependencies even when their features are disabled.
+It checks declared dependencies even when their features are disabled. It also
+requires CI to run each integration target or record why not, and requires
+workflow path filters on `src/**` to include `crates/**`.

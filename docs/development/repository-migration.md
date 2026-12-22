@@ -4,6 +4,11 @@ The initial reference is Git commit `2fb910cee326b180f34e2a981c46cd85bb6a9bd9`.
 The first change makes workspace defaults explicit and adds compatibility
 checks. No source or guest paths move in this step.
 
+In `src`, `crates` and `capi/src`, a module with children is always
+`<module>/mod.rs`. The initial tree also stored such modules as `<module>.rs`
+beside `<module>/`, so a file named that way in a table below may now be the
+`mod.rs` of its directory. Rust module paths are the same for both layouts.
+
 ## Guest and build paths
 
 | Original | Current |
@@ -219,6 +224,13 @@ tests remain in `src/isa/arm/aarch64/el0_id.rs`. Architectural fault tests
 run in the Arm crate, including native admission with
 `cargo test --locked -p rax-isa-arm --features smir-jit`.
 
+Native execution is grouped in `cpu/jit/`. The former `cpu/jit_*.rs` files
+lost their prefix there. `slice_jit.rs`, `pauth_jit.rs` and `pauth_user_jit.rs`
+are `jit/{slice,pauth,pauth_user}.rs`, `native_admission.rs` and
+`native_execution.rs` are `jit/{admission,execution}.rs`, and `bounded_jit.rs`
+is `jit/bounded/mod.rs`. A filter such as `cpu::bounded_jit::` is now
+`cpu::jit::bounded::`.
+
 The AArch32 CPU, CP15, MMUs, Jazelle, XScale and instruction handlers
 moved from `src/isa/arm/aarch32/` to `crates/isa/arm/src/aarch32/`.
 Floating-point access checks live in `fp_admission/` and trap handling in
@@ -289,7 +301,9 @@ relative to `crates/isa/hexagon/model/src/`.
 | `clocks.rs`, `counters.rs`, `indexed.rs`, `memory_access.rs`, `status.rs`, `trace.rs` | Same filenames |
 
 Direct instruction handlers moved from `src/isa/hexagon/semantics/` to
-`crates/isa/hexagon/src/semantics/`. Scalar filenames are unchanged.
+`crates/isa/hexagon/src/semantics/`. Scalar filenames are unchanged except
+for `extra.rs` and `extra2.rs`. Their handlers moved to `alu.rs`, `alu_pred.rs`,
+`compare.rs` and `vecalu.rs`, and CABAC decoding is in `cabac.rs`.
 The HVX dispatcher lives in `hvx/mod.rs` and former `hvx_<group>.rs` files
 are now `hvx/<group>.rs`. The former `hvx_misc.rs` is `hvx/transfers.rs`.
 
@@ -351,9 +365,11 @@ lived in `src/isa/x86_64/execute/`.
 
 The x86-64 execution tree moved from `src/isa/x86_64/` to
 `crates/isa/x86_64/src/`. The root module re-exports the CPU and public types.
-Effective address decoding lives in `decode/address.rs`, virtual reads and writes
+Effective address decoding lives in `decode/address/`, virtual reads and writes
 in `memory/access.rs`, and page faults in `memory/fault.rs`. Linear addresses,
 the user GDT and extended state each have a module directory with tests.
+The `execute/simd/avx512_*.rs` files are in `execute/simd/avx512/` without the
+prefix. Operand and opmask access is in `avx512/operands.rs`.
 
 Run `cargo test -p rax-isa-x86_64` for direct execution and add
 `--features smir-jit,debug` for JIT and debugger coverage. The public
@@ -421,7 +437,8 @@ The implementation moved from `src/backend/kvm/` to
 `crates/backend/src/kvm/x86_64/`. `rax::backend::kvm` re-exports the VM,
 backend, vCPU and file descriptor types. CPUID, APIC identity, I/O and
 terminal state tests live beside their modules. Checkpoint ownership, wire
-encoding and native device tests live under `checkpoint/owner/`. The XSAVE
+encoding and native device tests live under `checkpoint/owner/`. Pending I/O
+and the open checkpoint cases are in `checkpoint/{io,backlog_tests}.rs`. The XSAVE
 layout shared with HVF moved from `src/backend/hvf/x86_64/xsave/` to
 `crates/backend/src/checkpoint/xsave/`.
 
@@ -557,7 +574,7 @@ required separate selection.
 
 The source inventory reads committed Git blobs in `src`, `crates` and
 `capi/src`, including generated implementations.
-The initial 5,444 Rust files include 473 candidates for review, of which 87
+The initial 5,444 Rust files include 476 candidates for review, of which 87
 reach 2,000 lines or 150,000 bytes. Counts include path overrides and
 fragment names. Review generated input provenance before classifying a file
 as handwritten debt.
@@ -733,6 +750,7 @@ under `tests/arithmetic/` and `tests/logic/`.
 | `arithmetic.rs` | `integer/` groups addition, subtraction, multiplication, division and subword operations |
 | `fp.rs` | Floating-point emission stays in `fp.rs`. Double shifts moved to `integer/double_shift.rs` and fused patterns to `fusion/sequences.rs` |
 | `misc.rs` | `encoding/` holds construction, operands, addresses and condition flags. Operation handlers live under `integer/`, `memory/` and `simd/` |
+| `vector_extra.rs` | `permute.rs`, with saturating arithmetic in `saturating.rs` and horizontal operations in `arithmetic_simd.rs` |
 
 ### Native admission
 
@@ -743,6 +761,10 @@ filenames list the guest first and host second. The same directory owns
 subtree contains flag liveness and scalar admission rules previously in
 `trampolines/{jit,misc,xchg}.rs`. Stack sequences live in
 `crates/smir/x86_64/src/admission/scalar/stack.rs` alongside x86-64 host checks.
+
+The Arm admission tests stay in `crates/smir/x86_64/src/admission/tests/`.
+They call checks from `rax-smir`, but use the same operand and gate helpers
+as the x86-64 tests in that crate.
 
 The AArch64 entry trampolines moved from `src/smir/lower/runtime/mod.rs`
 to `crates/smir/src/runtime/aarch64.rs`. The interpreter crate owns the
@@ -798,7 +820,7 @@ when lowering an AArch64 instruction slice.
 |---|---|
 | `user/linux/` | `crates/user/linux/src/`. Run `cargo test -p rax-user-linux` for library tests. Tests from `src/tests/` are grouped in `embedding/`, `filesystem/`, `io/`, `ipc/`, `memory/`, `network/`, `processes/`, `scheduling/` and `tracing/`. The `user_linux` integration target stays in the root package. |
 | `user/mm/process_lease*`, `user/mm/process_owner*` | `crates/user/linux/src/process/mm/{lease,owner}/` |
-| `user/darwin/` | `crates/user/darwin/src/` including process control and GDB. Run `cargo test -p rax-user-darwin` for the library and `cargo test -p rax --test user_darwin` for integration. |
+| `user/darwin/` | `crates/user/darwin/src/` including process control and GDB. The `remote_mach_*.rs` files are grouped in `syscall/bsd/ptrace/remote_mach/`, with callback installation, receipt and replies in `callback/`. Run `cargo test -p rax-user-darwin` for the library and `cargo test -p rax --test user_darwin` for integration. |
 | `user/{darwin,linux}/abi/` | `crates/user/{darwin,linux}/src/abi/`, with Linux compatibility tests in `compat/tests.rs` |
 | `user/windows/` | `crates/user/windows/src/`. Module roots use `mod.rs` when they have children. Run `cargo test -p rax-user-windows --lib` and omit `user::windows::` from test filters. The native service tests from `process/sched/tests/services_tests/` are grouped beside it in `configuration/`, `files/`, `graphics/`, `machine/`, `notifications/`, `object_manager/`, `ports/`, `processes/`, `security/`, `synchronization/`, `threads/`, `timers/` and `virtual_memory/`. The shared fixtures stay in `services_tests/`. Archived evidence uses the paths and names at capture time. |
 | `user/windows/layout.rs`, `WinArch` in `user/windows/arch.rs` | `crates/user/windows/src/abi/{layout,arch}.rs` |
@@ -896,16 +918,17 @@ CI compares the whole push with its previous tip or the pull request merge
 with its first parent. Git-detected renames retain their previous allowance.
 A reduction in another file cannot offset a new violation.
 
-At `0991611b`, the inventory listed 400 candidates among 5,596 Rust files.
+At `0991611b`, the inventory listed 403 candidates among 5,596 Rust files.
 Of the 77 files at or above the size limits, five are generator-owned tables.
-At `0cac9d20`, 76 of 5,838 files still needed review. The inventory included
-42 oversized files (five generated), 23 files with path overrides and 18
+At `0cac9d20`, 79 of 5,838 files still needed review. The inventory included
+42 oversized files (five generated), 23 files with path overrides and 21
 fragment names. These groups overlap.
 Use `python3 tools/ci/structure/inventory.py sources HEAD` for current paths,
 line counts, byte sizes, path overrides and fragment names.
 
-The check rejects new `misc` and numbered `part` names, additional `#[path]`
-overrides and growth that reaches or exceeds 2,000 lines or 150,000 bytes.
+The check rejects new `misc`, `extra` and numbered `part` names, additional
+`#[path]` overrides and growth that reaches or exceeds 2,000 lines or 150,000
+bytes.
 
 Two files record what the check accepts:
 
@@ -921,17 +944,34 @@ Two files record what the check accepts:
 The same command also checks that:
 
 - the repository root contains only its listed files and directories;
+- no `<module>.rs` sits beside a `<module>/` directory of Rust sources;
+- fewer than three files beside a directory repeat its name as a prefix, such
+  as `jit_cache.rs` beside `jit/`;
 - a Cargo target reaches every Rust source, apart from the dormant Arm suites
   and one undeclared decoder in the register;
 - local links and code spans naming a path below `crates/` or `tools/`
   resolve in maintained Markdown (this record may name former paths);
-- each literal library test filter in a workflow selects a declared test;
+- maintained Markdown names no former root path such as `linux-aarch64/` or
+  `rax.entitlements`, including in command blocks;
+- each source below `crates/` or `capi/` named by a script in `tools/` exists,
+  since the oracles there hash the files they exercise;
+- each literal library test filter in a workflow or in
+  [`process_embedding.py`](../../tools/ci/process_embedding.py) selects a
+  declared test, including filters after `--` and `cargo +toolchain` commands;
+- a workflow or that script runs every integration target in the root
+  manifest, unless `MANUAL_TARGETS` in
+  [`repository.py`](../../tools/ci/structure/repository.py) gives a reason;
+- every workflow path filter matches a tracked file, and a filter on `src/**`
+  also names `crates/**`;
 - engine manifests stay private and package their sources and notices.
 
 Links are not checked in imported references, dated reports or the evidence
-directories below `docs/development/`. The module scan does not expand macros
-or evaluate `cfg`. A workflow that builds a filter from a shell variable must
-check the number of tests it ran.
+directories below `docs/development/`. The Windows CRT validation records may
+name the root paths of their baseline commit. The module scan does not expand
+macros or evaluate `cfg`. A workflow that builds a filter from a shell variable
+must check the number of tests it ran. An integration target counts as run when
+a workflow names it with `--test`, or when a command without a target or test
+filter enables its required features.
 
 To compare test names with the baseline, list both checkouts using the feature
 sets that select the same guests, then compare the results:
@@ -945,5 +985,6 @@ python3 -B tools/ci/structure/inventory.py compare-tests before.json after.json
 ```
 
 The comparison counts function names across all test binaries because module
-paths and packages changed. `inventory.py` lists one reviewed replacement and
-ten tests that integration binaries no longer compile a second time.
+paths and packages changed. It fails when a baseline test has no counterpart or
+when its ignored status differs. `inventory.py` lists one reviewed replacement
+and ten tests that integration binaries no longer compile a second time.

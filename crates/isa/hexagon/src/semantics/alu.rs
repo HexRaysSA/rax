@@ -1,5 +1,6 @@
-//! Scalar/pair ALU instructions (`A2_*`, `A4_*`): add/sub/logical, min/max,
-//! abs/neg, saturate, sign-extend, combine. Semantics from the Hexagon V68 spec.
+//! Scalar/pair ALU instructions (`A2_*`, `A4_*`): nop, add/sub/logical, min/max,
+//! abs/neg, saturate, sign-extend, halfword shift and combine. Semantics from
+//! the Hexagon V68 spec.
 
 use super::{SemCtx, fimm_s, fld};
 use rax_model_hexagon::opcode::{DecodedOp, Opcode};
@@ -14,6 +15,8 @@ pub fn exec(op: Opcode, d: &DecodedOp, ctx: &mut SemCtx) -> bool {
     let rd = fld(d, b'd');
 
     match op {
+        Opcode::A2_nop => {}
+
         // ---- 64-bit pair add/sub/logical ----
         Opcode::A2_addp => {
             let v = sp(ctx).wrapping_add(tp(ctx));
@@ -42,6 +45,60 @@ pub fn exec(op: Opcode, d: &DecodedOp, ctx: &mut SemCtx) -> bool {
         Opcode::A2_notp => {
             let v = !sp(ctx);
             ctx.set_rp(rd, v);
+        }
+        Opcode::A4_andnp => {
+            let v = tp(ctx) & !sp(ctx); // and(Rtt,~Rss)
+            ctx.set_rp(rd, v);
+        }
+        Opcode::A4_ornp => {
+            let v = tp(ctx) | !sp(ctx); // or(Rtt,~Rss)
+            ctx.set_rp(rd, v);
+        }
+
+        // ---- 64-bit pair abs / min / max ----
+        Opcode::A2_absp => {
+            let v = (sp(ctx) as i64).wrapping_abs() as u64;
+            ctx.set_rp(rd, v);
+        }
+        Opcode::A2_maxp => {
+            let v = (sp(ctx) as i64).max(tp(ctx) as i64) as u64;
+            ctx.set_rp(rd, v);
+        }
+        Opcode::A2_minp => {
+            let v = (tp(ctx) as i64).min(sp(ctx) as i64) as u64; // min(Rtt,Rss)
+            ctx.set_rp(rd, v);
+        }
+        Opcode::A2_maxup => {
+            let v = sp(ctx).max(tp(ctx));
+            ctx.set_rp(rd, v);
+        }
+        Opcode::A2_minup => {
+            let v = tp(ctx).min(sp(ctx)); // minu(Rtt,Rss)
+            ctx.set_rp(rd, v);
+        }
+
+        // ---- 64-bit saturating add (fADDSAT64) ----
+        Opcode::A2_addpsat => {
+            let a = sp(ctx) as i64;
+            let b = tp(ctx) as i64;
+            let (sum, ovf) = a.overflowing_add(b);
+            let r = if ovf {
+                ctx.set_ovf();
+                if a < 0 { i64::MIN } else { i64::MAX }
+            } else {
+                sum
+            };
+            ctx.set_rp(rd, r as u64);
+        }
+
+        // ---- halfword shifts (32-bit) ----
+        Opcode::A2_aslh => {
+            let v = s(ctx) << 16;
+            ctx.set_r(rd, v);
+        }
+        Opcode::A2_asrh => {
+            let v = ((s(ctx) as i32) >> 16) as u32;
+            ctx.set_r(rd, v);
         }
 
         // ---- abs / neg (32-bit) ----
@@ -144,6 +201,24 @@ pub fn exec(op: Opcode, d: &DecodedOp, ctx: &mut SemCtx) -> bool {
             let hi = fimm_s(d, b'i', ctx.immext) as u32 as u64;
             let lo = fimm_s(d, b'I', None) as u32 as u64;
             ctx.set_rp(rd, (hi << 32) | lo);
+        }
+
+        // ---- halfword combine: Rd = (Rt.X << 16) | Rs.Y ----
+        Opcode::A2_combine_hh => {
+            let v = ((t(ctx) >> 16) << 16) | (s(ctx) >> 16);
+            ctx.set_r(rd, v);
+        }
+        Opcode::A2_combine_hl => {
+            let v = ((t(ctx) >> 16) << 16) | (s(ctx) & 0xffff);
+            ctx.set_r(rd, v);
+        }
+        Opcode::A2_combine_lh => {
+            let v = ((t(ctx) & 0xffff) << 16) | (s(ctx) >> 16);
+            ctx.set_r(rd, v);
+        }
+        Opcode::A2_combine_ll => {
+            let v = ((t(ctx) & 0xffff) << 16) | (s(ctx) & 0xffff);
+            ctx.set_r(rd, v);
         }
 
         _ => return false,

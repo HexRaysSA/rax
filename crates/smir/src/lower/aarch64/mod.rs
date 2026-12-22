@@ -47,6 +47,7 @@ mod memory;
 mod mov;
 mod ops;
 mod pauth;
+mod permute;
 mod require_apx;
 mod require_tbm;
 mod resize;
@@ -57,7 +58,6 @@ mod simd;
 mod state_regs;
 mod sysreg;
 pub mod tso;
-mod vector_extra;
 mod x86_bridge;
 
 #[cfg(test)]

@@ -14,8 +14,9 @@ invalid-mode probe, so mode admission is performed by RAX rather than delegated
 to a presumed SDK rejection. The original failed rejection assumption and corrected
 observations remain in the audit evidence.
 
-Native state-transfer methods now live in `arm64_state.rs`; the portable bank
-policy is isolated in `arm64_stack.rs`. Public CPU structures and checkpoint field
+Native state-transfer methods live in
+`crates/backend/src/hvf/aarch64/native/state.rs`; the portable bank policy is
+isolated in `crates/backend/src/hvf/aarch64/native/stack.rs`. Public CPU structures and checkpoint field
 layouts are unchanged. Other register transfers and unbounded execution remain
 unchanged outside the explicit SP/mode changes.
 

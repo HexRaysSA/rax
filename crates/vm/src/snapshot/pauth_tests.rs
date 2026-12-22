@@ -1,9 +1,9 @@
 //! Version-before-layout checks and mandatory keyed system-state persistence.
 
 use super::*;
-use rax_isa_arm::aarch64::pauth::{PauthAlgorithm, PauthConfig, PauthProfile};
 use rax_isa_arm::aarch64::{AArch64Config, AArch64Cpu};
 use rax_model_arm::common::memory::FlatMemory;
+use rax_state::arm::aarch64::pauth::{PauthAlgorithm, PauthConfig, PauthProfile};
 use std::sync::atomic::{AtomicU64, Ordering};
 
 static NEXT_FILE: AtomicU64 = AtomicU64::new(0);

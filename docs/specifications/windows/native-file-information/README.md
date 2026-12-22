@@ -85,7 +85,7 @@ Verify the frozen evidence and shared dispatcher tests:
 
 ```text
 python docs/specifications/windows/native-file-information/verify.py
-cargo +1.95.0 test --locked --no-default-features -p rax --lib --features x86_64-suite file_information_ -- --test-threads=1
+cargo +1.95.0 test --locked --no-default-features -p rax-user-windows --lib file_information_ -- --test-threads=1
 ```
 
 Build directories and compiler temporary paths must remain inside the current

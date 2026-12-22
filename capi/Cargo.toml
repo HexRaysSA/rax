@@ -45,7 +45,7 @@ rax-model-riscv.workspace = true
 rax-state.workspace = true
 rax-user-core.workspace = true
 # Reads the JSON `serde_json::Value` returned by the engine's static decoder
-# (`rax_engine::isa_oracle::decode_to_json`) for `rax_decode`.
+# (`rax_engine::oracle::decode_to_json`) for `rax_decode`.
 serde_json.workspace = true
 
 [features]
