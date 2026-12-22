@@ -69,9 +69,9 @@ owner = "rax"
 reason = "Tests span lifting, optimization and execution, so they remain in the root package."
 files = [
     ["src/smir/lift/x86_64/tests/evex/fp.rs", 4218, 136013],
-    ["src/smir/lift/x86_64/tests/scalar.rs", 3225, 95481],
-    ["src/smir/lift/x86_64/tests/sse.rs", 4910, 153943],
-    ["src/smir/lift/x86_64/tests/vex.rs", 3980, 130760],
+    ["src/smir/lift/x86_64/tests/legacy/sse.rs", 4910, 153943],
+    ["src/smir/lift/x86_64/tests/scalar/integer.rs", 3225, 95481],
+    ["src/smir/lift/x86_64/tests/vex/instructions.rs", 3980, 130760],
     ["src/smir/lower/aarch64/tests/apx.rs", 3943, 121941],
     ["src/smir/lower/aarch64/tests/bit.rs", 5890, 177613],
     ["src/smir/lower/aarch64/tests/fp.rs", 2406, 66730],
@@ -79,7 +79,7 @@ files = [
     ["src/smir/lower/aarch64/tests/misc.rs", 2465, 75637],
     ["src/smir/lower/aarch64/tests/mod.rs", 5200, 153137],
     ["src/smir/lower/aarch64/tests/shift.rs", 4153, 134850],
-    ["src/smir/lower/aarch64/tests/vector.rs", 2379, 72080],
+    ["src/smir/lower/aarch64/tests/vector.rs", 2378, 72048],
     ["src/smir/optimize/tests/scalar_merge.rs", 6755, 215104],
 ]
 
@@ -107,7 +107,6 @@ owner = "rax"
 reason = "Root integration tests reuse fixtures from another test module."
 files = [
     ["src/isa/arm/aarch32/xscale/tests.rs", 1],
-    ["src/smir/lower/aarch64/tests/vector.rs", 1],
     ["src/user/cpu/tests.rs", 2],
 ]
 

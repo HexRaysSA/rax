@@ -492,7 +492,7 @@ for both tiers. Use the filter `cpu::jit::` for native execution alone.
 |---|---|
 | `src/smir/ir/mod.rs` | `crates/smir/src/ir/{function,block,tests}.rs`. Execution state and compatibility exports stay in the root. |
 | `src/smir/ir/{arm_instruction,x86_retirement}.rs` | `crates/smir/src/ir/`. Tests that use native lowerers remain in `src/smir/ir/x86_retirement_tests.rs`. |
-| `src/smir/ir/x86_native_replay{.rs,/}` | `crates/smir/src/ir/x86_native_replay/`. Tests that exercise lifters remain under `src/smir/ir/x86_native_replay_tests/`. |
+| `src/smir/ir/x86_native_replay{.rs,/}` | `crates/smir/src/ir/x86_native_replay/`. Tests that exercise lifters remain under `src/smir/ir/x86_native_replay_tests/`, grouped in `evex/`, `vex/`, `legacy/` and `multi_encoding/`. |
 | `src/smir/ir/{call,flags,trap,types}.rs` | `crates/smir/src/ir/` |
 | `src/smir/ir/ops.rs` | `crates/smir/src/ir/ops/mod.rs` for `SmirOp`, `kind.rs` for `OpKind` and `tests.rs` for operation tests |
 | `src/smir/ir/ops/` | `crates/smir/src/ir/ops/` |
@@ -630,8 +630,10 @@ on an AArch64 or x86-64 host with `smir-jit` enabled.
 
 The x86-64 decoder and snapshot tests live in
 `crates/smir/src/lift/x86_64/decode_tests.rs`. Execution comparisons remain in
-`src/smir/lift/x86_64/tests/`. The EVEX mask tests there are grouped by
-instruction family in place of `part1.rs` and `part2.rs`. Both
+`src/smir/lift/x86_64/tests/`. They are grouped in `apx/`, `decode/`,
+`evex/`, `legacy/`, `scalar/`, `system/`, `vex/`, `x87/` and `xop/`. The EVEX
+mask tests are grouped by instruction family in place of `part1.rs` and
+`part2.rs`. Both
 `rax::smir::lift::avx10` and `rax::smir::lift::x86_64` remain available.
 
 ### Shared lowering contracts

@@ -4,7 +4,6 @@ use super::*;
 use crate::smir::ir::ops::X86SatFpFormat;
 use crate::smir::lower::aarch64::*;
 
-#[path = "vector_contracts.rs"]
 mod contracts;
 
 #[test]

@@ -1,4 +1,4 @@
-//! Track E unit tests: 64-bit direct-vs-lifter parity (`SYSRET`, `66h` near
+//! Unit tests: 64-bit direct-vs-lifter parity (`SYSRET`, `66h` near
 //! control flow, centralized `LOCK` legality, EVEX `B4`/`X4` register rejection)
 //! and 32-bit compatibility/flat-protected mode (`X86LiftMode::Mode32`).
 

@@ -28,6 +28,8 @@ mod logic_broadcast;
 #[cfg(test)]
 mod mask;
 #[cfg(test)]
+mod opmask;
+#[cfg(test)]
 mod ops;
 #[cfg(test)]
 mod packed_compare;
