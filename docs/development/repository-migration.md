@@ -1252,3 +1252,37 @@ held their tests before. Test names, `--skip` and `--ignored` make a run
 partial. Changed skips, `required-features`, crate-level `#![cfg]` gates and
 ended partial library runs are listed for review. Workflow triggers and `cfg`
 gates inside a target are not compared.
+
+## Native coverage
+
+These results are for `3ba61cdb6` on 2026-12-22, unless a row names another
+commit. Test counts come from the job logs. A cross-build only proves that the
+code compiles.
+
+| Environment | Executed | Skipped or unavailable |
+|---|---|---|
+| Linux x86-64 | [Core lane](https://github.com/HexRaysSA/rax/actions/runs/51151334270) with 94,201 tests and the C API. [Sanitizers and three toolchains](https://github.com/HexRaysSA/rax/actions/runs/51151334218). [KVM](https://github.com/HexRaysSA/rax/actions/runs/51151341636) with 2,069 comparisons, 42 fuzzer tests and 271 AVX-512 tests on hardware. [Microkernel boots](https://github.com/HexRaysSA/rax/actions/runs/51151334349), [installed processes](https://github.com/HexRaysSA/rax/actions/runs/51151334200) and [eBPF oracles](https://github.com/HexRaysSA/rax/actions/runs/51151334608) | See the differential oracles below |
+| Linux AArch64 | On `4ba4d0313` merged with a Linux-only pull request: [core lane with 92,835 tests](https://github.com/HexRaysSA/rax/actions/runs/51078430418), including the four suites that run generated Arm code | The core lane of `3ba61cdb6` takes four to five hours and was not finished. No KVM backend exists for this host |
+| Windows x64 | [Personality library](https://github.com/HexRaysSA/rax/actions/runs/51151334242) with 11,055 tests on Server 2022 and 2025. [C API](https://github.com/HexRaysSA/rax/actions/runs/51151334270) with 4,359 tests. [Installed processes](https://github.com/HexRaysSA/rax/actions/runs/51151334259), [exception entry](https://github.com/HexRaysSA/rax/actions/runs/51151334241) and [directory events](https://github.com/HexRaysSA/rax/actions/runs/51151334180) | The core lane does not run on Windows |
+| Windows ARM64 | [Installed processes](https://github.com/HexRaysSA/rax/actions/runs/51151334259) and [directory events](https://github.com/HexRaysSA/rax/actions/runs/51151334180) | Library and C API lanes |
+| Intel macOS | On `4ba4d0313` merged with a Linux-only pull request: [build, 78,674 core tests and 11,677 library tests](https://github.com/HexRaysSA/rax/actions/runs/51078430418), and [168 checkpoint tests](https://github.com/HexRaysSA/rax/actions/runs/51078433036) | The jobs of `3ba61cdb6` did not get a runner. The lane has no JIT |
+| Apple Silicon | On the same kind of merge: [build and 170 checkpoint tests](https://github.com/HexRaysSA/rax/actions/runs/51078430418), and [5,050 C API tests](https://github.com/HexRaysSA/rax/actions/runs/51078433780) | The core lane, the remaining library tests and the macOS 27 process tests did not get a runner. No local Apple Silicon host was available |
+| Cross targets and wasm | [Ten Linux targets and two wasm targets](https://github.com/HexRaysSA/rax/actions/runs/51151334438) build | The two Darwin builds did not get a runner. Local type checks pass for both |
+
+No CI runner creates a virtual machine through Hypervisor.framework. The HVF
+tests there cover the adapters without one, so native HVF execution is
+unverified.
+
+The [differential workflow](https://github.com/HexRaysSA/rax/actions/runs/51151347121)
+passes, but not every oracle runs there:
+
+| Oracle | In CI | On a Linux x86-64 host with QEMU 11.0.3 and LLVM 22 |
+|---|---|---|
+| AArch64, `arm_diff` | All comparisons skip, since the runner has no `aarch64-linux-gnu-gcc` | 528 tests pass and 370 fail |
+| RISC-V, `riscv_diff` and `riscv_vector` | All comparisons skip, since the runner has no `libc6-dev-riscv64-cross` to build the oracles | 61 of 63 tests pass. `diff_vsetvl` and `diff_v_reserved_encoding_validation` fail |
+| AArch32, `arm_diff32` | Runs, and must find its oracles | Passes |
+| Hexagon | Runs, and must find its oracles | Passes, but 35 control-flow cases need `qemu-system-hexagon` |
+| x86-64 APX Map 4 and generated EVEX forms | Skipped, since the LLVM of the runner can't assemble them | Passes |
+
+The baseline `2fb910cee` fails the same tests by name on that host. The workflow
+skipped as many comparisons at `ba7c9eaff`, before the baseline.
