@@ -2,7 +2,7 @@
 
 use super::*;
 use crate::aarch64::jit::memory::rax_a64_vec_load;
-use crate::aarch64::sctlr;
+use rax_model_arm::aarch64::control::sctlr;
 use rax_smir::abi::aarch64::Aarch64GuestRegs;
 
 // Regression for issue #45: the JIT vector load/store helpers must translate and

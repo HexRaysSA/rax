@@ -1,6 +1,8 @@
 //! Additive extension container without changing the public base Snapshot shape.
-use super::{CpuSnapshot, CpuSnapshots, PciSnapshot, PhysicalMemorySnapshot, Snapshot, codec};
-use crate::runtime::devices::pci::PciDeviceCheckpoint;
+use super::{
+    CpuSnapshot, CpuSnapshots, PciDeviceCheckpoint, PciSnapshot, PhysicalMemorySnapshot, Snapshot,
+    codec,
+};
 use rax_backend::emulator::platform;
 use rax_core::error::{Error, Result};
 use rax_core::timing::ClockState;
@@ -468,7 +470,7 @@ impl SnapshotBundle {
                     ));
                 }
                 vec![(
-                    rax_memory::arm_virt::AARCH64_RAM_BASE,
+                    rax_platform::arm_virt::AARCH64_RAM_BASE,
                     self.base.memory_size,
                 )]
             } else {

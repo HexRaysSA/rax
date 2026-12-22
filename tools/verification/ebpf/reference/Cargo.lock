@@ -505,6 +505,7 @@ dependencies = [
  "rax-isa-riscv",
  "rax-memory",
  "rax-model-arm",
+ "rax-platform",
  "rax-smir",
  "rax-state",
  "serde",

@@ -104,6 +104,12 @@ jobs:
         run: |
           cargo test --locked -p rax-observability --features profiling --lib
           cargo check --locked -p rax --bin rax --no-default-features --features guest-x86_64,profiling
+      # The portable lanes leave these features out, and with them the import
+      # checks of `rax::gdb`, `rax::profiling` and `rax::trace`.
+      - name: Check the optional root imports
+        run: |
+          cargo test --locked --no-default-features --features all-guests,all-personalities,debug,profiling,trace \
+            --test isa_oracle public_imports::
       - name: rustfmt --check
         run: cargo fmt --all --check
       - name: clippy (all targets, default features)

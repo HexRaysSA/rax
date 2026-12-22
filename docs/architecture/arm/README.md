@@ -12,7 +12,8 @@ the execution controls.
 
 The AArch64 CPU uses the [stage-1 MMU](../../../crates/isa/arm/src/aarch64/memory/mmu.rs)
 for address translation and [exception helpers](../../../crates/isa/arm/src/aarch64/system/exceptions.rs)
-to construct syndromes and select exception vectors.
+to construct syndromes and select exception vectors. The Arm model names the
+[control register bits and vector offsets](../../../crates/isa/arm/model/src/aarch64/control.rs).
 [System execution](../../../crates/isa/arm/src/aarch64/system/) covers registers,
 exception entry and return, interrupts and stepping, and
 [native execution](../../../crates/isa/arm/src/aarch64/jit/) needs `smir-jit`. The
@@ -113,7 +114,7 @@ The Linux software-machine path includes:
 - EL0/EL1 execution;
 - stage-1 address translation;
 - exception delivery;
-- GICv3 distributor, redistributor, and ICC system-register behavior with a shared [virt address map](../../../crates/memory/src/arm_virt.rs);
+- GICv3 distributor, redistributor, and ICC system-register behavior with a shared [virt address map](../../../crates/platform/src/arm_virt.rs);
 - the Arm generic timer;
 - PL011 serial console;
 - PSCI boot/control interface;
@@ -260,7 +261,7 @@ The [S3C64xx region compiler](../../../crates/backend/emulator/src/arm/boards/s3
 to guard fallthrough instructions with an explicit A32 predicate. The helper
 rejects AL and NV so the compiler cannot reinterpret either as a conditional guard.
 
-The source includes selected Armv6 machine paths. The high-level project documentation identifies S3C64xx and Apple S5L8900 work. The S5L8900 path is selected through `RAX_MACHINE=s5l8900` and includes models for platform components such as interrupt controllers, GPIO/system control, timers, I²C-attached devices, UART, AES, NAND/ECC, DMA/data mover, SPI-attached display/touch devices, LCD, USB OTG, and NOR flash.
+The source includes selected Armv6 machine paths. The high-level project documentation identifies S3C64xx and Apple S5L8900 work. The S5L8900 path is [selected](../machines.md#s5l8900-machine-selection) through `--arm-board s5l8900` or `RAX_MACHINE=s5l8900` and includes models for platform components such as interrupt controllers, GPIO/system control, timers, I²C-attached devices, UART, AES, NAND/ECC, DMA/data mover, SPI-attached display/touch devices, LCD, USB OTG, and NOR flash.
 
 The named milestone is booting real firmware components into early iOS/XNU/IOKit bring-up. That is not the same as a supported iPhone emulator or a complete reproduction of the SoC.
 

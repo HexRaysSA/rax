@@ -59,7 +59,8 @@ const SYSIC_BASE: u32 = 0x39A0_0000;
 const TIMER1_BASE: u32 = 0x3E20_0000;
 const GPIO_BASE: u32 = 0x3E40_0000;
 const CHIPID_BASE: u32 = 0x3E50_0000;
-const UART0_BASE: u32 = 0x3CC0_0000;
+/// The console of the board.
+pub const UART0_BASE: u32 = 0x3CC0_0000;
 const I2C0_BASE: u32 = 0x3C60_0000;
 const I2C1_BASE: u32 = 0x3C90_0000;
 const SPI0_BASE: u32 = 0x3C30_0000;
@@ -85,17 +86,18 @@ const WATCHDOG_BASE: u32 = 0x3E30_0000;
 const IIS0_BASE: u32 = 0x3D40_0000;
 const IIS1_BASE: u32 = 0x3CD0_0000;
 const IIS2_BASE: u32 = 0x3CA0_0000;
-const ENGINE_8900_BASE: u32 = 0x3F00_0000;
+pub const ENGINE_8900_BASE: u32 = 0x3F00_0000;
 const AES_BASE: u32 = 0x38C0_0000;
-const NOR_BASE: u32 = 0x2400_0000;
+pub const NOR_BASE: u32 = 0x2400_0000;
 const NOR_SIZE: u32 = 1024 * 1024;
 const ARM_LDR_PC_PC_0X18: u32 = 0xe59f_f018;
 const ARM_MOV_PC_R9: u32 = 0xe1a0_f009;
 
-const IBOOT_BASE: u32 = 0x1800_0000;
-const LLB_BASE: u32 = 0x2200_0000;
+/// iBoot runs here, and the CPU resets to it.
+pub const IBOOT_BASE: u32 = 0x1800_0000;
+pub const LLB_BASE: u32 = 0x2200_0000;
 /// The S5L8900 maps its 128 MiB DRAM window at 0x0800_0000, not at address zero.
-const S5L_RAM_BASE: u64 = 0x0800_0000;
+pub const S5L_RAM_BASE: u64 = 0x0800_0000;
 const S5L_8900_HEADER_LEN: usize = 2048;
 const S5L_8900_IMAGE_KEY: [u8; 16] = [
     0x18, 0x84, 0x58, 0xA6, 0xD1, 0x50, 0x34, 0xDF, 0xE3, 0x86, 0xF2, 0x3B, 0x61, 0xD4, 0x37, 0x74,

@@ -32,7 +32,7 @@ The source tree reflects those boundaries:
 | Directory | Owns |
 |---|---|
 | `crates/isa/` | Guest instruction decoding, architectural state, and instruction semantics |
-| `crates/platform/src/` | Device tree writer, PC ACPI and MP tables shared by backends and machines |
+| `crates/platform/src/` | AArch64 virt address map, device tree writer, PC ACPI and MP tables shared by backends and machines |
 | `crates/vm/src/machine/` | Shared machine selection, with loaders, address maps and device wiring grouped by guest family |
 | `crates/backend/src/` | Software, KVM and HVF virtual machines |
 | `crates/backend/emulator/src/` | Software `VCpu` adapters and board runtimes |
@@ -51,7 +51,7 @@ The source tree reflects those boundaries:
 | `crates/elf/src/` | ELF decoding shared by machine loaders and process personalities |
 | `src/{backend,devices,host,isa,observability,smir,user,vm}/` | Compatibility exports |
 
-Machines may use a backend during initialization, but backends cannot depend on machines or the VM runtime. Address maps that both need live in `crates/memory/src/`. ISA semantics and device models remain owned by their respective directories.
+Machines may use a backend during initialization, but backends cannot depend on machines or the VM runtime. Address maps that both need live in `crates/memory/src/` for PC RAM and in `crates/platform/src/` for the AArch64 virt board. ISA semantics and device models remain owned by their respective directories.
 
 ## Guest architecture selectors
 

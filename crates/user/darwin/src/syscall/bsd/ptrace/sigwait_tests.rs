@@ -4,8 +4,9 @@ use super::*;
 use crate::abi::DarwinAbi;
 use crate::mach::ipc::{KObject, Port};
 use crate::mach::suspend::Hold;
-use crate::process::{DarwinProcess, bounded_tests::process};
+use crate::process::DarwinProcess;
 use crate::scheduling::RunStatus;
+use crate::tests::harness::process;
 use std::sync::atomic::AtomicBool;
 
 fn stopped_pair(abi: DarwinAbi) -> (DarwinProcess, u64, u64, transport::Link) {
@@ -16,7 +17,7 @@ fn stopped_pair(abi: DarwinAbi) -> (DarwinProcess, u64, u64, transport::Link) {
     process.proc.tracing.family.parent = Some(child);
     let selected = *process.proc.threads.keys().next().unwrap();
     let worker = selected + 1;
-    let mut other = crate::process::bounded_tests::process(abi)
+    let mut other = crate::tests::harness::process(abi)
         .proc
         .threads
         .pop_first()

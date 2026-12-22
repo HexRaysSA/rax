@@ -1,7 +1,6 @@
 #![cfg(feature = "x86_64-suite")]
 
-// Aggregated test modules for x86_64 instruction suites.
-// Auto-generated - includes all test files
+// Aggregated test modules for x86_64 instruction suites. Declare each new file here.
 
 // Common utilities
 #[path = "../../../support/x86_64/common/mod.rs"]

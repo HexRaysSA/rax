@@ -1,8 +1,7 @@
 //! Live represented components are observed directly across bundle admission.
 use super::*;
 use crate::config::{CliConfig, ImageAccess, MemorySize};
-use crate::runtime::devices::pci::PciDeviceCheckpoint;
-use crate::snapshot::SnapshotBundle;
+use crate::snapshot::{PciDeviceCheckpoint, SnapshotBundle};
 use std::path::PathBuf;
 use std::sync::atomic::{AtomicU64, Ordering};
 static NEXT: AtomicU64 = AtomicU64::new(0);

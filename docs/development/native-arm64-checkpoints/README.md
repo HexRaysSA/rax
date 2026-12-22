@@ -109,7 +109,7 @@ can publish the bundle. The existing record layouts also admit older coherent
 files. The additional lookup uses constant auxiliary space. It takes constant
 time for the emulator and logarithmic time in the size of the sorted HVF line
 table. The SDK's serialized GIC state remains opaque.
-[Machine IRQ map](../../../crates/memory/src/arm_virt.rs),
+[Machine IRQ map](../../../crates/platform/src/arm_virt.rs),
 [SDK GIC state contract](../../specifications/apple/hypervisor-sdk-27.2/hv_gic_state.h),
 [original audit section 7.2](../audit-2026-10-source/audit_root_en.md#72-state-included-in-checkpoints).
 

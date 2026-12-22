@@ -28,6 +28,7 @@ guest-arm = [
     "dep:tracing",
     "dep:rax-memory",
     "dep:rax-model-arm",
+    "dep:rax-platform",
     "dep:serde",
     "rax-smir?/guest-arm",
 ]
@@ -59,6 +60,7 @@ rax-isa-ebpf = { workspace = true, optional = true }
 rax-isa-riscv = { workspace = true, optional = true }
 rax-memory = { workspace = true, optional = true }
 rax-model-arm = { workspace = true, optional = true }
+rax-platform = { workspace = true, optional = true }
 rax-smir = { workspace = true, optional = true }
 rax-state.workspace = true
 serde = { workspace = true, optional = true }

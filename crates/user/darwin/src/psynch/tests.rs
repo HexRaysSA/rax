@@ -6,8 +6,8 @@ const I: u32 = PTHRW_INC;
 fn closed_psynch_rejects_shared_flags_at_each_syscall_argument() {
     use crate::{
         abi::{DarwinAbi, tables::nr},
-        process::bounded_tests::process,
         syscall::bsd,
+        tests::harness::process,
     };
 
     let calls = [

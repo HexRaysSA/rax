@@ -11,9 +11,10 @@ use crate::abi::DarwinAbi;
 use crate::mach::ipc::{KObject, Port, Right, disp};
 use crate::mach::msg::{self, Item, Sender, bits};
 use crate::mig::ids;
-use crate::process::{DarwinProcess, bounded_tests::process};
+use crate::process::DarwinProcess;
 use crate::syscall::bsd::ptrace::{self, Child, ChildStop, SharedStatus};
 use crate::syscall::{Ctx, mach::kmsg};
+use crate::tests::harness::process;
 
 /// Sets up an already authorized capability for the remote RPC tests.
 /// The guest trap's policy and grant ownership are tested in `grant::tests`.

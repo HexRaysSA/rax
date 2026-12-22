@@ -6,8 +6,8 @@ use std::sync::Arc;
 
 use rax_isa_arm::aarch32::memory::mmu_v6::V6Access;
 use rax_model_arm::decoder::{DecodedInsn, Decoder};
+use rax_smir::abi::aarch32::Aarch32NativeSlice;
 use rax_smir::abi::aarch64::{A64LoadRet, Aarch64GuestRegs};
-use rax_smir::lower::cross::arm::aarch32::x86_64::slice::Aarch32NativeSlice;
 use vm_memory::{Bytes, GuestAddress};
 
 use super::{Armv6Vcpu, S3C_RAM_BASE, S3C_RAM_SIZE, S3cBridge, native};

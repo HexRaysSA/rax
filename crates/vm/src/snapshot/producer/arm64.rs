@@ -8,7 +8,7 @@ use crate::snapshot::{
 };
 use rax_backend::hvf::aarch64::context::{Context, GlobalContext};
 use rax_core::error::{Error, Result};
-use rax_memory::arm_virt::{
+use rax_platform::arm_virt::{
     AARCH64_GICD_BASE, AARCH64_GICR_BASE, AARCH64_RAM_BASE, AARCH64_UART_IRQ,
 };
 

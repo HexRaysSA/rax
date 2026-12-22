@@ -197,7 +197,7 @@ fn hcr_virtual_interrupts_enter_aarch32_el1_in_the_selected_mode() {
 
 #[test]
 fn hcr_virtual_serror_is_consumed_when_the_el1_handler_is_entered() {
-    use crate::aarch64::hcr;
+    use rax_model_arm::aarch64::control::hcr;
 
     for (el, sp_sel, vector) in [(0, false, 0x580), (1, false, 0x180), (1, true, 0x380)] {
         let mut cpu = virtual_interrupt_cpu(el, 0xd503_201f);
@@ -225,7 +225,7 @@ fn hcr_virtual_serror_is_consumed_when_the_el1_handler_is_entered() {
 
 #[test]
 fn hcr_virtual_serror_routing_mask_and_priority_preserve_pending_state() {
-    use crate::aarch64::hcr;
+    use rax_model_arm::aarch64::control::hcr;
 
     for (el, secure, masked, hcr, pc) in [
         (1, false, false, hcr::VSE, 4),
@@ -261,9 +261,9 @@ fn hcr_virtual_serror_routing_mask_and_priority_preserve_pending_state() {
 
 #[test]
 fn hcr_virtual_serror_wakes_wfi_while_masked_and_vectors_after_unmasking() {
-    use crate::aarch64::hcr;
     use rax_core::scheduling::ClockIdle;
     use rax_core::timing::{ClockMode, TimingContext};
+    use rax_model_arm::aarch64::control::hcr;
     use std::sync::Arc;
 
     for pending_before_wfi in [false, true] {
@@ -301,7 +301,7 @@ fn hcr_virtual_serror_wakes_wfi_while_masked_and_vectors_after_unmasking() {
 
 #[test]
 fn hcr_virtual_serror_reports_an_aarch32_asynchronous_external_abort() {
-    use crate::aarch64::hcr;
+    use rax_model_arm::aarch64::control::hcr;
 
     for (ttbcr, pstate, dfsr) in [(0, 0x13, 0x406), (1 << 31, 0x33, 0x211)] {
         let mut cpu = virtual_interrupt_cpu(1, 0xe320_f000);

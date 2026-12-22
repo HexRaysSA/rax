@@ -4,9 +4,11 @@
 //! ARM64 boot protocol: begin/end nodes, properties (raw bytes, u32/u64
 //! cells, strings, string lists), automatic string-table deduplication, and
 //! an empty memory reservation map. All multi-byte values are big-endian per
-//! the DTB specification.
+//! the DTB specification. [`fdt_set_initrd`] edits a blob supplied with a kernel.
 
 use std::collections::HashMap;
+
+use rax_core::error::{Error, Result};
 
 const FDT_MAGIC: u32 = 0xD00D_FEED;
 const FDT_VERSION: u32 = 17;
@@ -15,6 +17,7 @@ const FDT_LAST_COMP_VERSION: u32 = 16;
 const FDT_BEGIN_NODE: u32 = 0x1;
 const FDT_END_NODE: u32 = 0x2;
 const FDT_PROP: u32 = 0x3;
+const FDT_NOP: u32 = 0x4;
 const FDT_END: u32 = 0x9;
 
 const HEADER_LEN: usize = 40;
@@ -171,9 +174,165 @@ impl Default for FdtBuilder {
     }
 }
 
+/// Insert `linux,initrd-start`/`linux,initrd-end` into a flattened device
+/// tree's `/chosen` node (creating the node if absent), rebuilding the blob.
+pub fn fdt_set_initrd(dtb: &[u8], start: u32, end: u32) -> Result<Vec<u8>> {
+    let be32 = |off: usize| -> u32 { u32::from_be_bytes(dtb[off..off + 4].try_into().unwrap()) };
+    if dtb.len() < HEADER_LEN || be32(0) != FDT_MAGIC {
+        return Err(Error::KernelLoad("invalid device tree blob".to_string()));
+    }
+    let off_struct = be32(8) as usize;
+    let off_strings = be32(12) as usize;
+    let size_strings = be32(32) as usize;
+    let size_struct = be32(36) as usize;
+
+    let structure = &dtb[off_struct..off_struct + size_struct];
+    let strings = &dtb[off_strings..off_strings + size_strings];
+
+    // Locate `/chosen`: depth-1 BEGIN_NODE named "chosen". Token stream:
+    // BEGIN_NODE name..pad4 | END_NODE | PROP len nameoff data..pad4 | NOP | END.
+    let token =
+        |at: usize| -> u32 { u32::from_be_bytes(structure[at..at + 4].try_into().unwrap()) };
+    let mut at = 0usize;
+    let mut depth = 0usize;
+    let mut chosen_body: Option<usize> = None; // offset right after the node name
+    let mut root_body: Option<usize> = None;
+    while at + 4 <= structure.len() {
+        match token(at) {
+            FDT_BEGIN_NODE => {
+                let name_start = at + 4;
+                let name_end = name_start
+                    + structure[name_start..]
+                        .iter()
+                        .position(|&b| b == 0)
+                        .unwrap_or(0);
+                let name = &structure[name_start..name_end];
+                at = (name_end + 1 + 3) & !3;
+                if depth == 0 {
+                    root_body = Some(at);
+                } else if depth == 1 && name == b"chosen" {
+                    chosen_body = Some(at);
+                    break;
+                }
+                depth += 1;
+            }
+            FDT_END_NODE => {
+                depth = depth.saturating_sub(1);
+                at += 4;
+            }
+            FDT_PROP => {
+                let len = token(at + 4) as usize;
+                at = (at + 12 + len + 3) & !3;
+            }
+            FDT_NOP => at += 4,
+            _ => break, // END
+        }
+    }
+
+    // Property name strings appended to the strings block.
+    let mut new_strings = strings.to_vec();
+    let start_nameoff = new_strings.len() as u32;
+    new_strings.extend_from_slice(b"linux,initrd-start\0");
+    let end_nameoff = new_strings.len() as u32;
+    new_strings.extend_from_slice(b"linux,initrd-end\0");
+
+    let mut props = Vec::new();
+    for (nameoff, value) in [(start_nameoff, start), (end_nameoff, end)] {
+        props.extend_from_slice(&FDT_PROP.to_be_bytes());
+        props.extend_from_slice(&4u32.to_be_bytes());
+        props.extend_from_slice(&nameoff.to_be_bytes());
+        props.extend_from_slice(&value.to_be_bytes());
+    }
+
+    let mut new_struct = Vec::with_capacity(size_struct + 96);
+    match (chosen_body, root_body) {
+        (Some(body), _) => {
+            new_struct.extend_from_slice(&structure[..body]);
+            new_struct.extend_from_slice(&props);
+            new_struct.extend_from_slice(&structure[body..]);
+        }
+        (None, Some(body)) => {
+            new_struct.extend_from_slice(&structure[..body]);
+            new_struct.extend_from_slice(&FDT_BEGIN_NODE.to_be_bytes());
+            new_struct.extend_from_slice(b"chosen\0\0"); // name + pad to 4
+            new_struct.extend_from_slice(&props);
+            new_struct.extend_from_slice(&FDT_END_NODE.to_be_bytes());
+            new_struct.extend_from_slice(&structure[body..]);
+        }
+        _ => {
+            return Err(Error::KernelLoad(
+                "device tree has no root node".to_string(),
+            ));
+        }
+    }
+
+    // Reassemble: header | (everything between header and struct, i.e. the
+    // memory reservation map) | struct | strings.
+    let mut out = dtb[..off_struct].to_vec();
+    out.extend_from_slice(&new_struct);
+    let new_off_strings = out.len();
+    out.extend_from_slice(&new_strings);
+    let total = out.len();
+    out[4..8].copy_from_slice(&(total as u32).to_be_bytes());
+    out[12..16].copy_from_slice(&(new_off_strings as u32).to_be_bytes());
+    out[32..36].copy_from_slice(&(new_strings.len() as u32).to_be_bytes());
+    out[36..40].copy_from_slice(&(new_struct.len() as u32).to_be_bytes());
+    Ok(out)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// The body tokens of the node that starts at the first `chosen` name.
+    fn chosen_body(blob: &[u8]) -> &[u8] {
+        let name = blob.windows(8).position(|w| w == b"chosen\0\0").unwrap();
+        &blob[name + 8..]
+    }
+
+    /// One u32 property with its name offset resolved through the string table.
+    fn cell_property(blob: &[u8], body: &[u8]) -> (String, u32) {
+        let word = |bytes: &[u8]| u32::from_be_bytes(bytes[..4].try_into().unwrap());
+        assert_eq!((word(body), word(&body[4..])), (FDT_PROP, 4));
+        let name = &blob[(word(&blob[12..]) + word(&body[8..])) as usize..];
+        let length = name.iter().position(|&byte| byte == 0).unwrap();
+        let name = String::from_utf8(name[..length].to_vec()).unwrap();
+        (name, word(&body[12..]))
+    }
+
+    #[test]
+    fn initrd_range_goes_into_an_old_or_new_chosen_node() {
+        for has_chosen in [false, true] {
+            let mut fdt = FdtBuilder::new();
+            fdt.begin_node("");
+            fdt.prop_str("compatible", "test");
+            fdt.begin_node("memory@0");
+            fdt.end_node();
+            if has_chosen {
+                fdt.begin_node("chosen");
+                fdt.prop_u32("rng-seed", 7);
+                fdt.end_node();
+            }
+            fdt.end_node();
+            let blob = fdt_set_initrd(&fdt.finish(), 0x5400_0000, 0x5400_1234).unwrap();
+
+            let total = u32::from_be_bytes(blob[4..8].try_into().unwrap());
+            assert_eq!(total as usize, blob.len());
+            let body = chosen_body(&blob);
+            let start = ("linux,initrd-start".to_string(), 0x5400_0000);
+            let end = ("linux,initrd-end".to_string(), 0x5400_1234);
+            assert_eq!(cell_property(&blob, body), start);
+            assert_eq!(cell_property(&blob, &body[16..]), end);
+            // Existing properties follow the new ones.
+            if has_chosen {
+                let seed = ("rng-seed".to_string(), 7);
+                assert_eq!(cell_property(&blob, &body[32..]), seed);
+            } else {
+                assert_eq!(body[32..36], FDT_END_NODE.to_be_bytes());
+            }
+        }
+        assert!(fdt_set_initrd(&[0; HEADER_LEN], 0, 0).is_err());
+    }
 
     #[test]
     fn minimal_tree_layout() {

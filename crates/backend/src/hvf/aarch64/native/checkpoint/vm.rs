@@ -9,7 +9,7 @@ use crate::hvf::common::deadline::mach;
 use rax_contracts::backend_context::{BackendContext, HVF_AARCH64_CONTEXT};
 use rax_core::{Error, Result};
 use rax_isa_arm::aarch64::AArch64Cpu;
-use rax_memory::arm_virt::{AARCH64_GICD_BASE, AARCH64_GICR_BASE};
+use rax_platform::arm_virt::{AARCH64_GICD_BASE, AARCH64_GICR_BASE};
 use std::sync::atomic::Ordering;
 
 impl NativeVmLifetime {

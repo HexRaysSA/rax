@@ -1,4 +1,5 @@
 use super::*;
+use crate::abi::hexagon::PacketState;
 use crate::ir::flags::FlagUpdate;
 use crate::ir::ops::HexagonVectorClaim;
 use crate::ir::types::{ArchReg, HexagonReg, OpId, SrcOperand, VReg, VirtualId};

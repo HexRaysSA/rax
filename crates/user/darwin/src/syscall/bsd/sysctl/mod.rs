@@ -767,7 +767,7 @@ mod tests {
     #[test]
     fn closed_hostname_has_numeric_and_named_reads_without_host_access() {
         use crate::abi::DarwinAbi;
-        use crate::process::bounded_tests::process;
+        use crate::tests::harness::process;
 
         for abi in [DarwinAbi::Arm64, DarwinAbi::X86_64] {
             let mut process = process(abi);

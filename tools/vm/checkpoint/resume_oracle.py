@@ -187,6 +187,8 @@ def main():
         'crates/vm/src/runtime/checkpoint/capture.rs',
         'crates/vm/src/runtime/checkpoint/restore.rs',
         'crates/vm/src/runtime/devices/pci/mod.rs',
+        'crates/vm/src/machine/x86_64/pc/pci/mod.rs',
+        'crates/vm/src/machine/x86_64/pc/pci/windows.rs',
         'src/cli/mod.rs',
         'tests/suites/vm/checkpoint_resume.rs',
         'tools/vm/checkpoint/resume_guest.rs',

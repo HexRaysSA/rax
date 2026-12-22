@@ -18,6 +18,15 @@ This manifest records the authoritative architectural manuals and board specific
 | Intel XScale & Wireless MMX | *Intel XScale Core Developer's Manual* & *Intel Wireless MMX Technology Developer Guide* | Intel Corporation / Marvell | 273473-002 & 251793-002 (iwMMXt / iwMMXt2) | `CP15 (15, 0, 1, 0)` `CPAR` (`bits[13:0]`, CP0/CP1 gating); 40-bit DSP accumulator `acc0` (`MAR`, `MRA`, `MIA`, `MIAPH`, `MIA<x><y>`); 64-bit SIMD registers `wR0..wR15` and control registers `wCID`, `wCon`, `wCSSF`, `wCASF`, `wCGR0..wCGR3`; `WLDR*`/`WSTR*`, `TMCR`/`TMRC` (incl. `r15` NZCV transfer), `TMCRR`/`TMRRC`, `TINS*`, `TEXTRM*`, `TMOVMSK*`, `TBCST*`, `TMIA*`, and packed ALU/MAC/iwMMXt2 Q15 operations. |
 | Linux ARM Kernel ABI | *Linux Kernel ARM Booting, Kuser Helpers, & EABI/OABI Syscall Conventions* | Linux Kernel Project | `Documentation/arch/arm/booting.rst`, `arch/arm/kernel/entry-armv.S`, UAPI 6.19 | ATAG list (`0x5441_0001..0x5441_0009`) at `ram_base + 0x100` & DTB boot (`r0 = 0`, `r1 = mach_type`, `r2 = atags_or_dtb`); `[vectors]` `0xFFFF_0000` helpers (`__kuser_helper_version` = 5, `__kuser_get_tls` reading `0xFFFF_0FF0` on pre-v6K, `__kuser_cmpxchg`, `__kuser_dmb`, `__kuser_cmpxchg64`); EABI (`r7`, `SWI 0`) vs OABI (`SWI 0x900000 + nr`) syscall ABI; `AT_PLATFORM` (`"v4l"`, `"v5l"`) and `AT_HWCAP`. |
 
+The [SP804](../../../../crates/devices/src/timer/sp804_timer.rs) and
+[PL031](../../../../crates/devices/src/timer/pl031_rtc.rs) unit tests take their
+expected values from the PDFs below, retrieved from Arm on 2026-12-22.
+
+| Document | Source | SHA-256 |
+|---|---|---|
+| ARM DDI 0271D, 23 January 2004 | [Arm documentation service](https://documentation-service.arm.com/static/5e8e2102fd977155116a4aef) | `b7b3f8b472a9213dd59f4d96ca4c8e4ba9f36a2f5c82eeecce758109185894bf` |
+| ARM DDI 0224B, October 2001 | [Arm documentation service](https://documentation-service.arm.com/static/5fa133b9b209f547eebd2bc1) | `76acb1001858c426e4a1be347303ef0a53ca68486d3ba988c42a1a7fb1862e6d` |
+
 ---
 
 ## 2. Key Architectural Divergence Summary (Pre-v6 vs ARMv7-A)

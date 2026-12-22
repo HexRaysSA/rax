@@ -225,6 +225,9 @@ pub trait Machine: Send + Sync {
 pub use Machine as Arch;
 
 /// Create a machine implementation honoring board-level selection in [`VmConfig`].
+///
+/// `arm_board` has priority over `RAX_MACHINE`, as in the software backend. Both
+/// must select the same board, because the backend creates the vCPUs.
 pub fn from_config(config: &VmConfig) -> Box<dyn Machine> {
     #[cfg(feature = "guest-hexagon")]
     if config.arch == ArchKind::Hexagon
@@ -233,20 +236,31 @@ pub fn from_config(config: &VmConfig) -> Box<dyn Machine> {
         return Box::new(hexagon_comet::CometMachine);
     }
     #[cfg(feature = "guest-arm")]
-    if config.arch == ArchKind::Armv5tej
-        && let Some(board) = config.arm_board
-    {
-        return match board {
-            crate::config::Arm32BoardKind::IntegratorCp => {
-                Box::new(integratorcp::IntegratorCpMachine::new())
+    if let Some(board) = config.arm_board {
+        use crate::config::Arm32BoardKind;
+
+        // Config validation rejects a board of another architecture.
+        match (config.arch, board) {
+            (ArchKind::Armv5tej, Arm32BoardKind::IntegratorCp) => {
+                return Box::new(integratorcp::IntegratorCpMachine::new());
             }
-            _ => Box::new(versatilepb::VersatilePbMachine::new()),
-        };
+            (ArchKind::Armv5tej, _) => {
+                return Box::new(versatilepb::VersatilePbMachine::new());
+            }
+            (ArchKind::Armv7a, Arm32BoardKind::S5l8900) => {
+                return Box::new(arm::s5l8900::S5l8900Machine::new());
+            }
+            (ArchKind::Armv7a, Arm32BoardKind::S3c64xx) => {
+                return Box::new(arm::s3c64xx::S3c64xxMachine::new());
+            }
+            _ => {}
+        }
     }
     from_arch_kind(config.arch)
 }
 
-/// Create a machine implementation from the legacy architecture selector.
+/// Create a machine implementation from the legacy architecture selector and
+/// `RAX_MACHINE`.
 ///
 /// A guest left out of this build gets a machine whose operations all fail
 /// with a configuration error.
@@ -257,7 +271,10 @@ pub fn from_arch_kind(kind: ArchKind) -> Box<dyn Machine> {
         #[cfg(feature = "guest-hexagon")]
         ArchKind::Hexagon => Box::new(hexagon::baremetal::HexagonBaremetalMachine::new()),
         #[cfg(feature = "guest-riscv")]
-        ArchKind::Riscv64 => Box::new(riscv::virt::RiscvVirtMachine::new()),
+        ArchKind::Riscv64 => match std::env::var("RAX_MACHINE").as_deref() {
+            Ok("gsc") => Box::new(riscv::gsc::GscMachine::new()),
+            _ => Box::new(riscv::virt::RiscvVirtMachine::new()),
+        },
         #[cfg(feature = "guest-arm")]
         ArchKind::Aarch64
         | ArchKind::Armv5tej
@@ -279,7 +296,10 @@ fn arm_machine(kind: ArchKind) -> Box<dyn Machine> {
             }
             _ => Box::new(versatilepb::VersatilePbMachine::new()),
         },
-        ArchKind::Armv7a => Box::new(arm::virt::Armv7aVirtMachine::new()),
+        ArchKind::Armv7a => match std::env::var("RAX_MACHINE").as_deref() {
+            Ok("s5l8900") => Box::new(arm::s5l8900::S5l8900Machine::new()),
+            _ => Box::new(arm::s3c64xx::S3c64xxMachine::new()),
+        },
         ArchKind::Armv8a32 => Box::new(arm::virt::Armv8a32VirtMachine::new()),
         ArchKind::CortexM => Box::new(arm::virt::CortexMMachine::new()),
         ArchKind::CortexR => Box::new(arm::virt::CortexRMachine::new()),

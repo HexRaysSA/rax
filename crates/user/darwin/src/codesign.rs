@@ -872,7 +872,7 @@ mod tests {
     #[test]
     fn closed_trace_preparation_does_not_spawn_a_host_image() {
         use crate::abi::DarwinAbi;
-        use crate::process::bounded_tests::process;
+        use crate::tests::harness::process;
 
         let host_image = std::env::current_exe().unwrap();
         for abi in [DarwinAbi::Arm64, DarwinAbi::X86_64] {
@@ -894,8 +894,8 @@ mod tests {
     fn closed_dispatcher_copies_self_status_without_host_observation() {
         use crate::{
             abi::{DarwinAbi, tables::nr},
-            process::bounded_tests::process,
             syscall::bsd,
+            tests::harness::process,
         };
 
         for abi in [DarwinAbi::Arm64, DarwinAbi::X86_64] {
@@ -962,7 +962,7 @@ mod tests {
     #[test]
     fn closed_foreign_signing_query_stops_before_host_buffer_forwarding() {
         use crate::abi::DarwinAbi;
-        use crate::process::bounded_tests::process;
+        use crate::tests::harness::process;
 
         let mut guest = process(DarwinAbi::Arm64);
         guest.proc.pid = 1;
@@ -983,7 +983,7 @@ mod tests {
     #[test]
     fn trace_preparation_initializes_signing_without_replacing_existing_flags() {
         use crate::abi::DarwinAbi;
-        use crate::process::bounded_tests::process;
+        use crate::tests::harness::process;
 
         let mut guest = process(DarwinAbi::Arm64);
         let mut signature = Signature::fallback();
@@ -1064,7 +1064,7 @@ mod tests {
     #[test]
     fn native_trace_transitions_follow_the_observed_debugging_profile() {
         use crate::abi::DarwinAbi;
-        use crate::process::bounded_tests::process;
+        use crate::tests::harness::process;
 
         // Captured native CI transitions: hardened runtime, signature-restricted,
         // runtime-restricted ARM64, and runtime-restricted Rosetta x86-64.
@@ -1106,7 +1106,7 @@ mod tests {
     #[test]
     fn unrestricted_debugging_keeps_platform_and_closed_boundaries() {
         use crate::abi::DarwinAbi;
-        use crate::process::bounded_tests::process;
+        use crate::tests::harness::process;
 
         for closed in [false, true] {
             for platform in [false, true] {

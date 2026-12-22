@@ -71,13 +71,7 @@ impl Machine for RiscvVirtMachine {
         if buf.len() < 4 {
             return Err(Error::KernelLoad("image is too small".to_string()));
         }
-        let machine = std::env::var("RAX_MACHINE");
-        if machine.as_deref() == Ok("gsc") {
-            return Ok(BootInfo::RiscV(crate::machine::riscv::gsc::image::load(
-                mem, &buf,
-            )?));
-        }
-        let firmware = machine.as_deref() == Ok("riscv-virt");
+        let firmware = std::env::var("RAX_MACHINE").as_deref() == Ok("riscv-virt");
         let info = if buf.starts_with(b"\x7fELF") {
             Self::load_elf(mem, &buf, firmware)?
         } else {

@@ -186,6 +186,7 @@ A helper script may use a more restrictive x86 command line for the known softwa
 ## 32-bit Arm controls
 
 Select `--arm-board` from `versatile-pb`, `integrator-cp`, `s3c64xx` or `s5l8900`.
+It has priority over [`RAX_MACHINE`](environment-variables.md#rax_machine).
 Use `--arm-load-addr` for a raw image's load address and `--arm-entry` for
 the bare-metal entry point.
 

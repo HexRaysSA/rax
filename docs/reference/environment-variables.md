@@ -99,6 +99,7 @@ For RV64, `RAX_MACHINE=riscv-virt` selects the firmware platform used to
 [boot Linux through OpenSBI](../architecture/riscv/README.md#linux-through-opensbi).
 
 For 32-bit Arm, the S5L8900 machine can also be selected through the environment.
+[`--arm-board`](command-line.md#32-bit-arm-controls) has priority over the variable.
 
 ```sh
 RAX_MACHINE=s5l8900 ./target/release/rax ...

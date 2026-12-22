@@ -202,7 +202,7 @@ impl Context {
             gic_high_base: target
                 .cluster
                 .as_ref()
-                .map_or(rax_memory::arm_virt::AARCH64_GICR_HIGH_BASE, |cluster| {
+                .map_or(rax_platform::arm_virt::AARCH64_GICR_HIGH_BASE, |cluster| {
                     cluster.high_redist_base
                 }),
             translation: target.user.as_ref().map(|user| user.translation.clone()),

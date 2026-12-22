@@ -113,6 +113,8 @@ def main():
         'crates/config/src/storage.rs',
         'crates/vm/src/config/storage.rs',
         'crates/vm/src/runtime/devices/pci/mod.rs',
+        'crates/vm/src/machine/x86_64/pc/pci/mod.rs',
+        'crates/vm/src/machine/x86_64/pc/pci/windows.rs',
         'tests/suites/vm/checkpoint_pci.rs',
         'tools/vm/checkpoint/bundle_guest.rs',
         'tools/vm/checkpoint/bundle_oracle.py',

@@ -1,7 +1,7 @@
 //! PAC placement, translation, TBI/TBID and alignment use the same VHE regime.
 
 use super::*;
-use crate::aarch64::sctlr;
+use rax_model_arm::aarch64::control::sctlr;
 use rax_model_arm::common::cpu::AccessType;
 use rax_state::arm::aarch64::pauth::{PauthKey, PauthKeyKind};
 

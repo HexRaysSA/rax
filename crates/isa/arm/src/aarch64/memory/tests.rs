@@ -2,7 +2,7 @@
 
 use crate::aarch64::cpu::tests::*;
 use crate::aarch64::cpu::{AArch64Config, AArch64Cpu};
-use crate::aarch64::sctlr;
+use rax_model_arm::aarch64::control::sctlr;
 use rax_model_arm::common::cpu::{ArmCpu, ArmError, CpuExit, MemoryFaultInfo, MemoryFaultType};
 use rax_model_arm::common::features::ArmFeatures;
 

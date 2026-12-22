@@ -246,7 +246,8 @@ mod tests {
     use super::super::{peers::Incoming, registry::Record, remote_mach, transport};
     use super::*;
     use crate::abi::DarwinAbi;
-    use crate::process::{DarwinProcess, bounded_tests::process};
+    use crate::process::DarwinProcess;
+    use crate::tests::harness::process;
 
     fn connected() -> (DarwinProcess, Link, Link, ServerRoute) {
         let mut process = process(DarwinAbi::Arm64);

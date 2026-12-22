@@ -12,7 +12,10 @@ use rax_core::error::{Error, Result};
 use rax_devices::interrupt::gic::checkpoint::{GicCheckpoint, PreAprGicCheckpoint};
 use rax_devices::interrupt::gic::{Gic, GicConfig};
 use rax_isa_arm::aarch64::cpu::AArch64Cpu;
-use rax_memory::arm_virt::{AARCH64_GICD_BASE, AARCH64_UART_IRQ, aarch64_redist_frame};
+use rax_platform::arm_virt::{
+    AARCH64_GICD_BASE, AARCH64_UART_IRQ, aarch64_redist_frame, aarch64_redist_high_base,
+    valid_high_redist_base,
+};
 use rax_state::snapshot::Aarch64SystemRegisters;
 use vm_memory::{GuestAddress, GuestMemory, GuestMemoryMmap};
 
@@ -184,7 +187,7 @@ impl ArmCluster {
             coherency: Arc::new(rax_isa_arm::aarch64::cpu::Aarch64ClusterCoherency::new(
                 count,
             )),
-            high_redist_base: rax_memory::arm_virt::aarch64_redist_high_base(ram_end)?,
+            high_redist_base: aarch64_redist_high_base(ram_end)?,
         })
     }
 
@@ -811,7 +814,7 @@ impl ArmClusterCheckpoint {
     }
 
     pub fn validate(&self, online: &[bool]) -> Result<()> {
-        if !rax_memory::arm_virt::valid_high_redist_base(self.high_redist_base) {
+        if !valid_high_redist_base(self.high_redist_base) {
             return Err(invalid("invalid high redistributor mapping"));
         }
         if self.control.states.len() != online.len() || online.is_empty() || online.len() > 255 {

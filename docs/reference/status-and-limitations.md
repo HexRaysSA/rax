@@ -311,7 +311,7 @@ Do not collapse those stages into “supported.”
 ## Build and host support
 
 - Rust edition 2024 is used;
-- root defaults are `kvm` and `smir-jit`;
+- root defaults are `all-guests`, `all-personalities`, `kvm` and `smir-jit`;
 - KVM dependencies are Linux-target-gated;
 - Unix host code supplies terminal, signal, and executable-memory behavior;
 - dependency comments and patches aimed at Windows buildability do not establish a supported Windows runtime;

@@ -1,22 +1,36 @@
-//! Bounded PCI control framing and independently compressed logical media.
+//! PCI device records, their bounded control framing and independently
+//! compressed logical media.
 use super::Snapshot;
 use super::stream::FallibleBytes;
 pub(super) use super::stream::compressed_limit;
 use crate::config::{ArchKind, CheckpointConfig, ImageAccess};
-use crate::runtime::devices::pci::{PciDeviceCheckpoint, PciEndpointCheckpoint};
 use rax_core::error::{Error, Result};
 use rax_devices::audio::ac97::Ac97Checkpoint;
 use rax_devices::network::e1000::E1000Checkpoint;
 use rax_devices::pci::PciCheckpoint;
-use rax_devices::storage::{ahci::AhciCheckpoint, nvme::NvmeCheckpoint};
+use rax_devices::storage::{ahci::AhciCheckpoint, image::ImageCheckpoint, nvme::NvmeCheckpoint};
 use rax_devices::usb::uhci::UhciCheckpoint;
-use rax_devices::virtio::block_image::ImageCheckpoint;
 use rax_digest::{OverlappedSha256, digest_while};
 use std::io::{Read, Write};
 pub(super) const MAX_CONTROL: u64 = 65 * 1024 * 1024;
 const MAX_NETWORK: usize = 64 * 1024 * 1024;
 const MAX_TOTAL: u64 = 64 * 1024 * 1024 * 1024;
 const TAG: &[u8; 8] = b"RAXPCS01";
+/// All represented optional endpoints. Guest RAM is captured separately.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct PciEndpointCheckpoint {
+    pub e1000: E1000Checkpoint,
+    pub uhci: UhciCheckpoint,
+    pub nvme: NvmeCheckpoint,
+    pub ahci: AhciCheckpoint,
+    pub ac97: Ac97Checkpoint,
+}
+/// The bridge is present on x86 even when optional endpoints are disabled.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct PciDeviceCheckpoint {
+    pub bridge: PciCheckpoint,
+    pub endpoints: Option<PciEndpointCheckpoint>,
+}
 fn invalid(message: impl Into<String>) -> Error {
     Error::Emulator(format!("PCI checkpoint bundle: {}", message.into()))
 }

@@ -58,7 +58,8 @@ pub const S3C_RAM_SIZE: u32 = 0x0800_0000;
 const VIC0_BASE: u32 = 0x7120_0000;
 const VIC1_BASE: u32 = 0x7130_0000;
 const SYSCON_BASE: u32 = 0x7E00_F000;
-const UART0_BASE: u32 = 0x7F00_5000;
+/// The console of the board.
+pub const UART0_BASE: u32 = 0x7F00_5000;
 const PWM_BASE: u32 = 0x7F00_6000;
 
 /// Synthetic power-off port for bare-metal guests (NOT real S3C64xx hardware).

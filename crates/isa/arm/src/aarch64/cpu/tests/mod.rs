@@ -1,7 +1,7 @@
 //! CPU state tests, and the machines and encoders shared by the AArch64 tests.
 
 use super::*;
-use crate::aarch64::sctlr;
+use rax_model_arm::aarch64::control::sctlr;
 use rax_model_arm::common::cpu::MemoryFaultType;
 use rax_model_arm::common::memory::{FlatMemory, MemResult, MmioHandler};
 use rax_model_arm::common::sysreg::Aarch64SysRegEncoding;

@@ -9,6 +9,8 @@
 use std::collections::{HashMap, HashSet};
 
 use crate::abi::aarch64::Aarch64GuestRegs;
+#[cfg(all(target_os = "linux", target_arch = "x86_64", feature = "jit"))]
+pub use crate::abi::aarch64::slice::Aarch64NativeSlice;
 use crate::ir::ops::{OpKind, SmirOp};
 use crate::ir::types::{
     Address, ArchReg, ArmReg, BlockId, MemoryOrder, OpWidth, ShiftOp, SrcOperand, VReg, VirtualId,
@@ -30,13 +32,11 @@ mod memory_address;
 mod pauth;
 mod reg_cache;
 mod register_state;
+mod simd;
 #[cfg(all(target_os = "linux", target_arch = "x86_64", feature = "jit"))]
 mod slice;
 #[cfg(test)]
 mod tests;
-#[cfg(all(target_os = "linux", target_arch = "x86_64", feature = "jit"))]
-pub use slice::Aarch64NativeSlice;
-mod simd;
 
 use fast_tlb::DeferredA64X86SlowPath;
 use reg_cache::{CachedArmGpr, CachedGprMap};

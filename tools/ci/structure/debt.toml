@@ -322,68 +322,85 @@ owner = "rax-model-arm"
 reason = "Dormant A32, T16, T32 and system register corpora. See tests/generated/manifest.toml."
 
 # Generated sources outside tests/generated/. Their leading comment must name the
-# same generator. They are exempt from the size limits.
+# same generator. They are exempt from the size limits. The owner is the package
+# that holds the source and has to run the generator again when its input changes.
 
 [[generated]]
 path = "crates/isa/arm/src/aarch64/execute/fp_profile/allocation_encodings.rs"
 generator = "tools/vm/execution/a64_fpsimd_allocation.py"
+owner = "rax-isa-arm"
 
 [[generated]]
 path = "crates/isa/arm/src/aarch64/execute/fp_profile/fp16_encodings.rs"
 generator = "tools/vm/execution/a64_fp16_admission.py"
+owner = "rax-isa-arm"
 
 [[generated]]
 path = "crates/isa/arm/src/aarch64/execute/fp_profile/optional_encodings.rs"
 generator = "tools/vm/execution/a64_optional_fp_profile.py"
+owner = "rax-isa-arm"
 
 [[generated]]
 path = "crates/isa/arm/src/aarch64/execute/sve/profile_encodings.rs"
 generator = "tools/vm/execution/a64_sve_admission.py"
+owner = "rax-isa-arm"
 
 [[generated]]
 path = "crates/isa/hexagon/model/src/generated/issue.rs"
 generator = "tools/generators/hexagon/gen_issue.py"
+owner = "rax-model-hexagon"
 
 [[generated]]
 path = "crates/isa/hexagon/model/src/generated/opcodes.rs"
 generator = "tools/generators/hexagon/gen_iset.py"
+owner = "rax-model-hexagon"
 
 [[generated]]
 path = "crates/user/darwin/src/abi/tables.rs"
 generator = "tools/user/darwin/gen_abi.py"
+owner = "rax-user-darwin"
 
 [[generated]]
 path = "crates/user/darwin/src/mach/kr.rs"
 generator = "tools/user/darwin/gen_abi.py"
+owner = "rax-user-darwin"
 
 [[generated]]
 path = "crates/user/darwin/src/mig/ids.rs"
 generator = "tools/user/darwin/gen_mig.py"
+owner = "rax-user-darwin"
 
 [[generated]]
 path = "crates/user/darwin/src/syscall/bsd/sysctl/arm64.rs"
 generator = "tools/user/darwin/gen_sysctl.py"
+owner = "rax-user-darwin"
 
 [[generated]]
 path = "crates/user/linux/src/abi/errno_table.rs"
 generator = "tools/user/linux/gen_syscalls.py"
+owner = "rax-user-linux"
 
 [[generated]]
 path = "crates/user/linux/src/abi/syscalls.rs"
 generator = "tools/user/linux/gen_syscalls.py"
+owner = "rax-user-linux"
 
 [[generated]]
 path = "crates/user/windows/src/dll/crt/startup/codepage/data.rs"
 generator = "tools/user/windows/generate_cp1252.rb"
+owner = "rax-user-windows"
 
 [[generated]]
 path = "tools/verification/ebpf/formal/src/proofs/opcodes.rs"
 generator = "tools/verification/ebpf/formal/gen_proofs.py"
+owner = "rax-ebpf-formal"
 
 [[generated]]
 path = "tools/verification/ebpf/formal/src/registry.rs"
 generator = "tools/verification/ebpf/formal/gen_registry.py"
+owner = "rax-ebpf-formal"
 
 [[generated]]
 path = "tools/verification/ebpf/formal/src/sbpf/opcodes.rs"
 generator = "tools/verification/ebpf/formal/gen_proofs.py"
+owner = "rax-ebpf-formal"

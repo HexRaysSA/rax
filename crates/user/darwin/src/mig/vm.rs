@@ -825,7 +825,7 @@ fn submap_info(ctx: &Ctx<'_>, addr: u64, count: u32) -> Result<(Vma, Vec<u32>), 
 #[cfg(test)]
 mod attribute_tests {
     use super::*;
-    use crate::{abi::DarwinAbi, process::bounded_tests::process};
+    use crate::{abi::DarwinAbi, tests::harness::process};
 
     #[test]
     fn cache_attribute_validates_range_before_attribute_and_preserves_zero_size_fast_path() {

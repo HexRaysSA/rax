@@ -246,7 +246,7 @@ and callers before changing an interface.
 | `crates/digest/src/` | SHA-256 for checkpoints, storage images and guest file identities, with x86 SHA, AVX2, AArch64 and portable compression functions, and hashing on a second thread beside compression, decoding or reading |
 | `crates/elf/src/` | ELF headers, program headers, sections and symbols without an admission policy |
 | `crates/state/src/` | CPU snapshots, emulator state, register files by guest family, Arm system registers and pointer authentication state |
-| `crates/memory/src/` | Process address translation interface, guest RAM allocation, KVM memory slots and capacity, PC and AArch64 virt layouts, atomic RAM, code pages, reservations, Windows backing allocation, MMIO and RISC-V memory operations |
+| `crates/memory/src/` | Process address translation interface, guest RAM allocation, KVM memory slots and capacity, PC RAM layout, atomic RAM, code pages, reservations, Windows backing allocation, MMIO and RISC-V memory operations |
 | `src/cli/` | CLI parsing |
 | `crates/vm/src/config/` | Configuration files, defaults, precedence and validation |
 | `crates/vm/src/runtime/` | `Vmm`: machine construction, CPU selection and power, execution, and virtual time |
@@ -267,7 +267,7 @@ and callers before changing an interface.
 | `crates/backend/src/hvf/aarch64/` | Apple Silicon adapter in `native/`, grouped into execution, registers, memory and checkpoint. Checkpoint records are in `context/` and PSCI state in `power/`. |
 | `crates/vm/src/machine/{arm,hexagon,riscv,x86_64}/` | Boards by guest family, boot, address maps and device wiring. Boot data shared by families lives in `common/`, the console, timer and interrupt controllers of every board in `devices.rs`, and board selection in `mod.rs`. |
 | `crates/vm/src/host/` | Board commands and the local control socket |
-| `crates/platform/src/` | Device tree writer, PC ACPI and MP tables shared by backends and machines |
+| `crates/platform/src/` | AArch64 virt address map, device tree writer, PC ACPI and MP tables shared by backends and machines |
 | `crates/devices/core/src/` | I/O buses, PCI routing, block images and device checkpoint encoding |
 | `crates/devices/src/` | Device models in modules named after their function, DMA, VirtIO and the CLINT, PLIC, PIC and PL190 controllers |
 | `crates/devices/arm/src/` | Arm GICv3 distributor, redistributor, CPU interface, checkpoints, PL011 and Samsung S3C64xx devices |
@@ -279,7 +279,7 @@ and callers before changing an interface.
 | `crates/isa/x86_64/src/simd/` | Packed register operations, host feature detection and scalar fallbacks |
 | `crates/isa/x86_64/src/` | Effective addresses, instruction dispatch, CPU execution and memory |
 | `crates/isa/x86_64/src/cpu/jit/` | Native region admission, compilation, execution, runtime callbacks and verification. Code invalidation for both tiers is in `cpu/invalidation.rs`. |
-| `crates/isa/arm/model/src/` | Arm profiles, memory contracts, decoding, floating-point registers shared by AArch32 and Cortex-M, AArch32 arithmetic and coprocessor state, PSTATE and pointer authentication planning |
+| `crates/isa/arm/model/src/` | Arm profiles, memory contracts, decoding, floating-point registers shared by AArch32 and Cortex-M, AArch32 arithmetic and coprocessor state, AArch64 control register bits, PSTATE and pointer authentication planning |
 | `crates/isa/arm/src/` | Cortex-M CPU execution, exception handling and interrupt controllers, AArch32 and Thumb CPU, MMUs, coprocessors, VFP and NEON execution |
 | `crates/isa/arm/src/simd/` | Shared BF16 and cryptographic instruction helpers |
 | `crates/isa/arm/src/aarch64/{cpu,execute}/` | CPU state, configuration, checkpoints and stepping, and instruction dispatch and handlers |
@@ -307,7 +307,7 @@ and callers before changing an interface.
 | `crates/smir/src/optimize/` | SMIR optimization passes and register liveness |
 | `src/smir/` | Compatibility exports |
 | `tests/suites/smir/components/` | Comparisons of lifted, optimized and native code with direct CPU execution |
-| `crates/smir/src/abi/` | Guest register layouts, helper arguments and fast TLB entries |
+| `crates/smir/src/abi/` | Guest register layouts, Hexagon packet frame, bounded Arm slice state, helper arguments and fast TLB entries |
 | `crates/smir/src/runtime/cache.rs` | Shared and per-vCPU code caches with page epoch checks |
 | `crates/smir/src/lower/` | Native code buffers, relocations, lowerer contracts, register allocation and x86-64 emission |
 | `crates/smir/src/lower/cross/arm/` | AArch32, Thumb and AArch64 guest lowering for x86-64 hosts |

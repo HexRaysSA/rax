@@ -25,11 +25,11 @@ The repository is organized by responsibility, but it also contains generated in
 | `crates/devices/` | Buses, device models and platform-specific controllers |
 | `crates/smir/` | IR, lifting, interpretation, optimization and native execution |
 | `crates/oracle/` | Stateless instruction analysis over the guest models and SMIR |
-| `crates/platform/` | Device tree writer, PC ACPI and MP tables |
+| `crates/platform/` | AArch64 virt address map, device tree writer, PC ACPI and MP tables |
 | `crates/user/` | Shared process services, CPU adapters and separate Darwin, Linux and Windows personalities |
 | `crates/digest/`, `crates/elf/` | SHA-256 and ELF decoding, without dependencies |
 | `crates/host/`, `crates/observability/` | Host console, terminal, Ctrl+C handling, tracing and profiling |
-| `crates/memory/` | PC and AArch64 virt address maps, process address translation interface, atomic RAM, code page tracking, reservations and Windows backing allocation |
+| `crates/memory/` | PC RAM layout, process address translation interface, atomic RAM, code page tracking, reservations and Windows backing allocation |
 | `docs/` | architecture, development, hardware, research, specifications, and this breakout documentation |
 | `examples/` | runnable examples and benchmarks; not automatically conformance tests |
 | `guests/microkernel/` | independent freestanding multi-architecture workload and build system |
@@ -40,8 +40,11 @@ The repository is organized by responsibility, but it also contains generated in
 | `linux/` | local output from `make linux` |
 | `_ref/` | excluded reference or specialist material; not part of the root workspace build |
 | `docs/assets/` | README and documentation media |
+| `vendor/vm-memory/` | [patched](../../vendor/vm-memory/RAX-PATCHES.md) copy of the `vm-memory` crate |
 | `Makefile`, `run.sh` | common build/test/benchmark/Linux helper entrypoints |
 | `AGENTS.md` | engineering contract, truth hierarchy, validation discipline, and repository workflow guidance |
+| `CONTRIBUTING.md`, `SECURITY.md` | contribution steps and vulnerability reports |
+| `LICENSE`, `LICENSES/`, `THIRD_PARTY_NOTICES.md` | project license, third-party license texts and notices |
 
 Not every directory is part of the root Cargo workspace. `capi` is a member; `guests/microkernel`, `tools/generators/arm/asl-parser/asl-parser-rs`, and `_ref` are explicitly excluded and own independent builds.
 
@@ -79,7 +82,8 @@ The canonical source responsibility map is maintained in [`src/README.md`](../..
 | `crates/smir/x86_64/src/admission/` | x86-64 native block validation, grouped by encoding and purpose |
 | `crates/smir/x86_64/src/lower/jit/` | x86-64 exits, memory helpers, fast TLB and native lowering by operation |
 | `crates/smir/src/lower/aarch64/` | AArch64 host encoding, integer, floating-point, SIMD and memory operations, instruction fusion |
-| `crates/smir/src/abi/aarch32.rs` | AArch32 native register conversion, memory callbacks and exits |
+| `crates/smir/src/abi/aarch32.rs` | AArch32 native register conversion, bounded slice state, memory callbacks and exits |
+| `crates/smir/src/abi/hexagon/` | Fixed Hexagon packet frame cells and guest register transfer |
 | `crates/smir/src/abi/x86_64/` | x86-64 register file, port I/O and atomic helper contracts |
 | `crates/smir/src/runtime/x86_64/` | x86-64 entry assembly and XMM/YMM state transfer |
 | `crates/smir/src/runtime/cache.rs` | Shared and local code caches |
@@ -114,7 +118,7 @@ rax-user -> user::{linux,darwin,windows} -> user::{image,mm,cpu} -> isa
 host/debug/observability ----------> runtime execution surfaces
 ```
 
-Cargo prevents dependency cycles between the engine crates. Machines may use a backend during initialization, but backends cannot import machines or the VM runtime. Both share the address maps in `crates/memory/` and the firmware tables in `crates/platform/`. That does not move instruction semantics into machine code or device ownership into the backend.
+Cargo prevents dependency cycles between the engine crates. Machines may use a backend during initialization, but backends cannot import machines or the VM runtime. Both share the PC RAM layout in `crates/memory/` and the AArch64 virt map and firmware tables in `crates/platform/`. That does not move instruction semantics into machine code or device ownership into the backend.
 
 ## Compatibility and canonical paths
 
@@ -165,8 +169,10 @@ Use the owning architecture’s existing category structure rather than creating
 Select the guest family under `crates/vm/src/machine/` first. The Arm directory contains
 the virtual boards, ARM926 platforms, S3C64xx and S5L8900. RISC-V owns the
 virtual machine and GSC. Hexagon owns bare-metal and Comet boards, and
-x86-64 owns the PC. Shared selection stays at the top level. The device tree
-writer and PC firmware tables live in `crates/platform/src/`.
+x86-64 owns the PC, including the slots and addresses of its optional PCI
+endpoints. Shared selection stays at the top level. The AArch64 virt address
+map, the device tree writer and the PC firmware tables live in
+`crates/platform/src/`.
 
 Machine work belongs under `crates/vm/src/machine/` when it defines:
 
@@ -263,7 +269,7 @@ Generated files belong under `tests/generated/` and are included by registered t
 
 ## Documentation tree
 
-This overlay deliberately has no `docs/README.md`. The root [`README.md`](../../README.md) is the only complete index.
+`docs/` deliberately has no `README.md` of its own. The root [`README.md`](../../README.md) is the only complete index.
 
 Breakout ownership:
 

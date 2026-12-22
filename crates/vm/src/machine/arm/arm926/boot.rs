@@ -14,7 +14,7 @@ use crate::machine::common::elf;
 use crate::machine::{ArmBootInfo, BootInfo};
 use crate::vcpu::{Aarch32Registers, Aarch32SystemRegisters, CpuState};
 use rax_core::error::{Error, Result};
-use rax_platform::fdt::FdtBuilder;
+use rax_platform::fdt::{FdtBuilder, fdt_set_initrd};
 
 /// Linux ARM `zImage` magic number stored at byte offset `0x24`.
 pub const ARM_ZIMAGE_MAGIC: u32 = 0x016F_2818;
@@ -350,7 +350,7 @@ pub fn load_arm926_board_image(
         let mut dtb = std::fs::read(path)?;
         update_memory_node(&mut dtb, ram_bytes as u32)?;
         if let Some((start, size)) = initrd_info {
-            dtb = crate::machine::arm::virt::fdt_set_initrd(&dtb, start, start + size)?;
+            dtb = fdt_set_initrd(&dtb, start, start + size)?;
         }
         let limit = initrd_info.map_or(top, |(addr, _)| u64::from(addr));
         let addr = limit

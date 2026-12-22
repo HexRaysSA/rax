@@ -27,7 +27,7 @@ guest-x86_64 = [
     "dep:rax-model-x86_64",
     "dep:rax-smir-interpreter",
 ]
-hvf = ["dep:libc", "dep:rax-devices-core", "rax-core/hvf"]
+hvf = ["dep:libc", "dep:rax-devices-core", "dep:rax-platform", "rax-core/hvf"]
 kvm = [
     "guest-x86_64",
     "dep:kvm-bindings",

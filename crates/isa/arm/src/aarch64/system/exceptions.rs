@@ -6,7 +6,7 @@
 //! - Exception entry and return
 //! - Exception syndrome generation
 
-use crate::aarch64::{spsr, vector_offsets};
+use rax_model_arm::aarch64::control::{hcr, scr, spsr, vector_offsets};
 
 // =============================================================================
 // Exception Class (EC field of ESR_ELx)
@@ -784,8 +784,6 @@ pub fn exception_target_el(
     hcr_el2: u64,
     scr_el3: u64,
 ) -> u8 {
-    use crate::aarch64::{hcr, scr};
-
     match exc_type {
         ExceptionType::Synchronous => {
             // Synchronous exceptions go to current EL or higher

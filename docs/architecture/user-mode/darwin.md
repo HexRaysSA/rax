@@ -1807,6 +1807,13 @@ host-signal forwarding, and `kill(-1, sig)` signals only this process.
 
 ## Evidence
 
+`cargo test -p rax-user-darwin --lib` runs the library tests on any host. A few
+compare host descriptors and need Unix or macOS. Tests of a complete guest
+process are grouped by behavior in
+[`crates/user/darwin/src/tests/`](../../../crates/user/darwin/src/tests/) and
+start it from the static Mach-O images of `harness.rs`, so they need no `dyld`
+or SDK. Other unit tests stay beside their module.
+
 `cargo test --no-default-features --features all-guests,all-personalities,x86_64-suite,smir-jit --test user_darwin`
 
 - `fixtures`: the C programs in `tests/fixtures/user/darwin/src` are built

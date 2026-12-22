@@ -1,7 +1,7 @@
 //! Resolve per-PE physical and virtual interrupts before applying PSTATE masks.
 use super::exceptions::{ExceptionType, SyndromeRegister};
 use crate::aarch64::cpu::AArch64Cpu;
-use crate::aarch64::hcr;
+use rax_model_arm::aarch64::control::hcr;
 use rax_model_arm::common::cpu::{ArmError, CpuExit};
 
 pub(in crate::aarch64) enum InterruptDelivery {

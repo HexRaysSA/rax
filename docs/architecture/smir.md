@@ -86,6 +86,8 @@ An optimizer may remove an operation only when no architectural exit, exception,
 
 The source contains native host lowering for x86-64 and AArch64, plus host/guest-specific adapters. Lowering includes instruction selection, register allocation, runtime helpers, executable-memory management, entry/exit trampolines, and state synchronization.
 
+The [ABI modules](../../crates/smir/src/abi/) define the guest state layouts that native code reads. Lowerers and the [entry points](../../crates/smir/src/runtime/) take field offsets and records from there, so both sides use one definition. For a Hexagon packet the ABI fixes the cells for registers and requests, and the lowerer allocates the rest.
+
 Executable memory follows a W^X discipline in the documented runtime: code is emitted into writable storage and transitioned to executable use without maintaining a permanently writable-and-executable mapping.
 
 A lowerer supporting an operation does not automatically make that operation eligible in a production vCPU region. Admission also depends on:

@@ -341,12 +341,12 @@ fn set_qos(ctx: &mut Ctx<'_>, pp: u32, flags: u64, is_wq: bool) -> Option<Errno>
 mod tests {
     use super::*;
     use crate::abi::{DarwinAbi, tables::nr};
-    use crate::{commpage, process::bounded_tests};
+    use crate::tests::harness;
 
     #[test]
     fn closed_dispatch_reports_guest_qos_parallelism() {
         for abi in [DarwinAbi::Arm64, DarwinAbi::X86_64] {
-            let mut process = bounded_tests::process(abi);
+            let mut process = harness::process(abi);
             let (_, mut thread) = process.proc.threads.pop_first().unwrap();
             let mut ctx = Ctx {
                 proc: &mut process.proc,

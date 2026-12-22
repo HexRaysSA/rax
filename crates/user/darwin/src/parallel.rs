@@ -515,7 +515,7 @@ pub(super) fn run_parallel(
 mod tests {
     use super::*;
     use crate::abi::DarwinAbi;
-    use crate::process::bounded_tests::process;
+    use crate::tests::harness::process;
     use crate::wait::{Wait, WaitKey};
 
     #[test]

@@ -1,3 +1,5 @@
+[← Documentation home](../../README.md)
+
 # Repository migration record
 
 The initial reference is Git commit `2fb910cee326b180f34e2a981c46cd85bb6a9bd9`.
@@ -73,14 +75,14 @@ the 1,666 integer and 396 memory entries used by `arm_diff32`.
 | `src/host/time.rs` | `crates/core/src/time.rs` |
 | `src/vm/sync/` | `crates/core/src/sync/` |
 | `src/vm/memory/{atomic_ram,code_pages}.rs` | `crates/memory/src/{atomic_ram,code_pages}.rs` |
-| `src/vm/memory/reservation*.rs` and `write_watch*.rs` | `crates/memory/src/reservations/` with the publication test in `crates/checkpoint/src/lib.rs` |
+| `src/vm/memory/reservation*.rs` and `write_watch*.rs` | `crates/memory/src/reservations/` with the publication test in `crates/checkpoint/src/publication/tests.rs` |
 | `src/vm/memory/windows_backing.rs` and its tests | `crates/memory/src/windows_backing/` with the wrapper size test in `crates/memory/src/guest.rs` |
 | `GuestMemoryWrapper` in `src/vm/memory.rs` | `crates/memory/src/guest.rs`. `rax::vm::memory` re-exports it with the original constants and functions. |
 | `src/devices/bus/{rmw,shift,double_shift}.rs` | `crates/memory/src/mmio/` with tests in `crates/devices/core/src/bus/rmw_tests.rs` |
-| AArch64 address windows and redistributor placement in `src/machine/arm_virt.rs` | `crates/memory/src/arm_virt.rs` with public constants re-exported by the machine |
+| AArch64 address windows and redistributor placement in `src/machine/arm_virt.rs`, then `crates/memory/src/arm_virt.rs` | `crates/platform/src/arm_virt.rs` with public constants re-exported by the machine |
 | `src/machine/pc/ram.rs` and guest sizing in `src/vm/memory.rs` | `crates/memory/src/{pc,layout}.rs` |
 | `src/vm/snapshot/resources.rs`, `resources/tests.rs` and `stream.rs` | `crates/checkpoint/src/resources/` for bindings, `resources/wire/` for encoding and tests, and `crates/checkpoint/src/stream.rs` for bounded output |
-| `src/vm/memory/checkpoint.rs` and `checkpoint_s3c_tests.rs` | `crates/checkpoint/src/{lib,s3c_tests}.rs` |
+| `src/vm/memory/checkpoint.rs` and `checkpoint_s3c_tests.rs` | `crates/checkpoint/src/publication/{mod,tests,s3c_tests}.rs`. The crate root re-exports the types. |
 | `crates/contracts/src/scheduling.rs` | `crates/core/src/scheduling.rs` with the original `rax_contracts` exports |
 | `crates/devices/src/soc/s3c64xx.rs` | `crates/devices/arm/src/s3c64xx.rs` |
 | `src/isa/arm/aarch64/gic.rs` and `gic/` | `crates/devices/arm/src/gic/` via `crates/devices/src/interrupt/gic/`. Both the Arm and device imports remain available |
@@ -101,7 +103,7 @@ the 1,666 integer and 396 memory entries used by `arm_diff32`.
 | `src/vm/vcpu/checkpoint_capture.rs` | `crates/checkpoint/src/capture.rs` |
 | `src/vm/vcpu/state.rs` | `crates/state/src/snapshot.rs` combines the family register files, with separate Arm profiles in `crates/state/src/arm/` |
 | Backend, board and Arm ISA selectors in `src/config/kinds.rs` | `crates/config/src/kinds.rs`, including `TsoPolicy` |
-| `src/machine/fdt.rs` | `crates/platform/src/fdt.rs` |
+| `src/machine/fdt.rs`, `fdt_set_initrd` in `machine/arm/virt.rs` | `crates/platform/src/fdt.rs` |
 | `src/machine/x86_64/pc/{acpi.rs,multiprocessor/}` | Same names under `crates/platform/src/pc/`. `rax::machine::fdt` and `rax::machine::pc::acpi` remain available. |
 | `CheckpointConfig` in `src/config/runtime.rs` | `crates/config/src/checkpoint.rs` |
 | Image identity, attachment and storage types in `src/config/storage.rs` | `crates/config/src/storage.rs`. TOML input and override resolution moved to `crates/vm/src/config/storage.rs`. |
@@ -235,9 +237,11 @@ The Cortex-M CPU moved from `src/isa/arm/cortex_m/` to
 `cpu/`, NVIC checkpoints under `exception/nvic/` and instruction tests under
 `execute/tests.rs` and `execute/alu/tests.rs`.
 
-AArch64 `exceptions.rs`, `mmu.rs` and the control bits and vector offsets in
-`mod.rs` moved from `src/isa/arm/aarch64/` to `crates/isa/arm/src/aarch64/`.
-The original module re-exports these definitions alongside the CPU and GIC.
+AArch64 `exceptions.rs` and `mmu.rs` moved from `src/isa/arm/aarch64/` to
+`crates/isa/arm/src/aarch64/`. The control bits and vector offsets in `mod.rs`
+are in `crates/isa/arm/model/src/aarch64/control.rs`, because the model's
+exception return and floating-point access rules use them. Both former modules
+re-export these definitions alongside the CPU and GIC.
 The same move covers `cpu/` and `smir_memory.rs`. Linux EL0 register emulation
 tests are in `crates/user/linux/src/tests/el0_id.rs`. Architectural fault tests
 run in the Arm crate, including native admission with
@@ -322,7 +326,7 @@ The bounded checkpoint decoders moved from
 
 | Former path under `src/isa/riscv/` | Current location |
 |---|---|
-| `mod.rs` ISA and register definitions | Model `lib.rs` |
+| `mod.rs` ISA and register definitions | Model `isa.rs`, re-exported by the crate root |
 | `cpu.rs` configuration, privileges, traps and exit reasons | Model `config.rs` and `privilege.rs` |
 | `decode.rs` and `decode/` | Model `decode/` with instruction types in `instruction.rs` and unit tests in `word/tests.rs` |
 | `float.rs`, `memory.rs` and children | Model `float/` and `memory/`, with scalar FP evaluation in `float/scalar.rs` |
@@ -452,7 +456,10 @@ Effective address decoding lives in `decode/address/`, virtual reads and writes
 in `memory/access.rs`, and page faults in `memory/fault.rs`. Linear addresses,
 the user GDT and extended state each have a module directory with tests.
 The `execute/simd/avx512_*.rs` files are in `execute/simd/avx512/` without the
-prefix. Operand and opmask access is in `avx512/operands.rs`.
+prefix. Operand and opmask access is in `avx512/operands.rs`. The
+`decode/dispatch/evex/apx_*.rs` files are in `decode/dispatch/evex/apx/` in the
+same way, and `apx.rs` is its `mod.rs`. A test filter such as
+`evex::apx_count_tests::` is now `evex::apx::count_tests::`.
 
 Run `cargo test -p rax-isa-x86_64` for direct execution and add
 `--features smir-jit,debug` for JIT and debugger coverage. The public
@@ -490,6 +497,8 @@ module name.
 | CPU starts, stops and platform power-off | `runtime/power.rs` |
 | `runtime/{riscv_startup,pc_firmware}.rs` | `runtime/startup/{riscv,pc_firmware}.rs` |
 | `runtime/{bus_owner,mmio,port_io,pci_state}.rs` | `runtime/devices/{bus_owner,mmio,port_io,pci}`; `runtime::pci_state` still resolves |
+| Slots, BARs, ports, interrupt lines and BAR adapters of the optional PCI endpoints in `runtime/devices/` | `machine/x86_64/pc/pci/` |
+| `PciDeviceCheckpoint` and `PciEndpointCheckpoint` in `runtime/devices/pci/mod.rs` | `snapshot/pci/mod.rs`, re-exported at the old path |
 | `runtime/{lapic,pc_interrupts}.rs`, serial interrupts and interprocessor requests | `runtime/interrupts/{lapic,pc,serial,ipi}` |
 | `runtime/checkpoint_{capture,restore,io}.rs`, `runtime/backend_transaction.rs` | `runtime/checkpoint/{capture,restore,io,publication}` |
 | Base snapshot capture in `runtime.rs` | `runtime/checkpoint/base.rs` |
@@ -514,6 +523,8 @@ re-export their previous default boards. Existing board imports remain valid.
 | `arm926_boot.rs`, `arm926_platform.rs` | `arm/arm926/{boot,platform}.rs`. The ARM926 vCPU from `versatilepb/` and the platform traits moved again, to `crates/backend/emulator/src/arm/boards/arm926/`. Image loading, `Handoff` and reset state stay with the machine. |
 | `gt_b2710.rs` and panel and GPIO modules | `arm/gt_b2710/`. The panel, GPIO and interrupt models moved again, to `crates/devices/src/soc/qsc6270/`. |
 | `integratorcp/`, `versatilepb/`, `s3c64xx/`, `s5l8900/` | Same board names under `arm/`. S3C64xx and S5L8900 execution moved again, to `crates/backend/emulator/src/arm/boards/`, and each board's `runtime` path re-exports it. |
+| `Armv7aVirtMachine` and `ARMV7A_*` in `arm_virt.rs` | `S3c64xxMachine` in `arm/s3c64xx/` and `S5l8900Machine` in `arm/s5l8900/`. `arm/virt/mod.rs` re-exports the S3C64xx board under the old names. |
+| `RAX_MACHINE=gsc` image loading in `riscv/virt/mod.rs` | `GscMachine` in `riscv/gsc/` |
 | `hexagon_baremetal.rs`, `hexagon_comet.rs` | `hexagon/baremetal/mod.rs`, `hexagon/comet.rs` |
 | `gsc/`, `riscv_virt.rs` and `riscv_virt/` | `riscv/gsc/` and `riscv/virt/`. GSC execution moved again, to `crates/backend/emulator/src/riscv/boards/gsc/`, and `rax::machine::gsc::runtime` re-exports it. |
 | `pc/` | `x86_64/pc/` |
@@ -817,9 +828,11 @@ The x86-64 host lowerer moved from `src/smir/lower/x86_64/` to
 them to `admission/tests/`. The checks are grouped by encoding in `evex/`,
 `vex/` and `legacy/`, with `scalar/`, `vector/`, `clobber/` and `replay/`
 beside them. `evex_alignr_memory_source.rs` is now `evex/alignr.rs`, and
-the `vector_replay_features*` files are in `replay/`. The tests use the
-same groups plus `gate/`, `flags/`, `memory/` and `system/`, and split
-`evex/` and `vex/` into `memory/` and `replay/`. A subprocess filter such as
+the `vector_replay_features*` files are in `replay/`. The
+`vector_memory_source/vex_*.rs` files are in `vector/memory_source/` without
+the prefix. The tests use the same groups plus `gate/`, `flags/`, `memory/`
+and `system/`, and split `evex/` and `vex/` into `memory/` and `replay/`. A
+subprocess filter such as
 `admission::tests::vex_fma3_replay::` is now
 `admission::tests::vex::replay::fma3::`. The CPU dispatch diagnostic from
 `src/isa/x86_64/cpu/jit/mod.rs` now lives beside the checks it describes
@@ -932,12 +945,21 @@ are now methods of `SmirOp` in `crates/smir/src/ir/ops/x86_feature_guards.rs`.
 ### Hexagon packet lowering
 
 The packet compiler and its tests moved from `src/smir/lower/cross/hexagon/`
-to `crates/smir/src/lower/cross/hexagon/`. The private packet entry point
-moved with the compiler. The shared DECbin tables now live in
+to `crates/smir/src/lower/cross/hexagon/`. The shared DECbin tables now live in
 `crates/isa/hexagon/model/src/cabac.rs`.
 
-Run `cargo test -p rax-smir --features jit lower::cross::hexagon` on
-AArch64 or x86-64 to exercise the packet compiler.
+| Contents of the former directory | Current path under `crates/smir/src/` |
+|---|---|
+| Fixed frame cells in `mod.rs` and `memory.rs` | `abi/hexagon/frame.rs` |
+| Register transfer in `mod.rs` and `vectors.rs` | `abi/hexagon/{registers,vectors}.rs` |
+| `controls.rs` with `PacketState` | `abi/hexagon/controls.rs` |
+| Packet entry point in `mod.rs` | `runtime/hexagon.rs` |
+
+Temporaries and vector spans are allocated for each packet and stay in the
+lowerer, which re-exports `PacketState`. Run
+`cargo test -p rax-smir --features jit lower::cross::hexagon` on AArch64 or
+x86-64 to exercise the packet compiler. The frame and transfer tests run on any
+host with `cargo test -p rax-smir abi::hexagon`.
 
 ### RISC-V cross-lowering
 
@@ -962,6 +984,7 @@ native execution.
 | `cross/aarch32_guest_to_x86_64_host/` | `lower/cross/arm/aarch32/x86_64/` |
 | `cross/aarch64_guest_to_x86_64_host/` | `lower/cross/arm/aarch64/x86_64/` |
 | `cross/aarch64_x86_abi.rs` | `abi/aarch64/x86_64.rs` |
+| `Aarch32NativeSlice` and `Aarch64NativeSlice` in the lowerers' `slice.rs` | `abi/aarch32.rs` and `abi/aarch64/slice.rs`, re-exported by the lowerers |
 | Host call emission in `x86_64/helper_abi.rs` | `lower/x86_64/helper_abi.rs` |
 
 The root modules retain their Rust exports and tests that call the runtime.
@@ -978,7 +1001,7 @@ when lowering an AArch64 instruction slice.
 | `user/linux/process/mm/` | `crates/user/linux/src/memory/` |
 | `user/linux/{timers,posix_timers}.rs` | `crates/user/linux/src/time/{interval_timers,posix_timers}.rs` |
 | `user/mm/process_lease*`, `user/mm/process_owner*` | `crates/user/linux/src/memory/{lease,owner}/` |
-| `user/darwin/` | `crates/user/darwin/src/` including process control and GDB. The `remote_mach_*.rs` files are grouped in `syscall/bsd/ptrace/remote_mach/`, with callback installation, receipt and replies in `callback/`. Run `cargo test -p rax-user-darwin` for the library and `cargo test -p rax --test user_darwin` for integration. |
+| `user/darwin/` | `crates/user/darwin/src/` including process control and GDB. The `remote_mach_*.rs` files are grouped in `syscall/bsd/ptrace/remote_mach/`, with callback installation, receipt and replies in `callback/`. The test modules of `process/` are grouped in `src/tests/` under `filesystem/`, `io/`, `memory/`, `processes/`, `scheduling/` and `tracing/`, with the shared fixtures in `harness.rs`. Run `cargo test -p rax-user-darwin` for the library and `cargo test -p rax --test user_darwin` for integration. |
 | `user/darwin/{vfs,vm,gdb}.rs` | `crates/user/darwin/src/{filesystem,memory,debug}.rs` |
 | `user/darwin/process/embedding.rs` and the thread scheduler in `user/darwin/process/mod.rs` | `crates/user/darwin/src/embedding.rs` and `crates/user/darwin/src/scheduling/` |
 | `user/{darwin,linux}/abi/` | `crates/user/{darwin,linux}/src/abi/`, with Linux compatibility tests in `compat/tests.rs` |
@@ -1141,10 +1164,12 @@ line counts, byte sizes, path overrides and fragment names.
 The check covers Rust sources in `src`, `crates`, `capi`, `examples`, `guests`,
 `tests` and `tools`, except the corpora in `tests/generated`. It rejects new
 `misc`, `miscellaneous` and `extra` names, numbered `part`, `chunk`, `split` and
-`section` names, and siblings that differ only in a trailing `_<number>`.
-Register widths and numbers of 100 or more may tell siblings apart. It also
-rejects growth that reaches or exceeds 2,000 lines or 150,000 bytes. Files that
-a source includes are measured whatever their suffix.
+`section` names, and siblings that differ only in a trailing number, such as
+`ops2.rs` beside `ops.rs` or `ops_1.rs`. Register widths, numbers of 100 or more
+and the ISA and version names listed in `NUMBERED_NAMES` of
+[`inventory.py`](../../tools/ci/structure/inventory.py) may tell siblings apart.
+The check also rejects growth that reaches or exceeds 2,000 lines or 150,000
+bytes. Files that a source includes are measured whatever their suffix.
 
 In `src`, `crates` and `capi/src` the check rejects additional `#[path]`
 overrides, including those in `cfg_attr`. Test suites and tools use them to
@@ -1164,8 +1189,10 @@ Three files record what the check accepts:
   here. Remove it with the re-export.
 - [`debt.toml`](../../tools/ci/structure/debt.toml) records the exact size or
   count, owner and reason for each remaining violation. It also names the
-  generator of every generated source in that scope. Only those sources are
-  exempt from the size check. Lower or remove an entry when its source shrinks.
+  generator and owner of every generated source in that scope. Only those
+  sources are exempt from the size check. A source whose opening comment says
+  that it is generated or must not be edited needs such an entry, and the comment
+  has to name the script. Lower or remove an entry when its source shrinks.
   Each `unreachable` group records the number of its files and a digest of their
   sorted paths. The check prints both values when the paths change.
 
@@ -1173,24 +1200,32 @@ Three files record what the check accepts:
 The same command also checks that:
 
 - the repository root contains only its listed files and directories;
+- `src`, `crates` and `capi/src` hold only Rust sources, manifests and Markdown.
+  A JSON or XML table may stay beside the source that embeds it. Images,
+  fixtures and scripts belong in `guests/`, `tests/fixtures/` and `tools/`;
 - no `<module>.rs` in `src`, `crates`, `capi/src` or `tests` sits beside a
   `<module>/` directory of Rust sources. The root source of an integration test
   may, because the manifest names it by path;
 - fewer than three files beside a directory repeat its name as a prefix, such
   as `jit_cache.rs` beside `jit/`. This rule and the next one leave out `tests`;
-- fewer than 18 files in a directory share a prefix that has no directory yet.
-  The largest group is the 17 `apx_*.rs` files of the EVEX decoder;
+- fewer than 12 files in a directory share a prefix that has no directory yet.
+  The largest group is the 11 `packed_*.rs` files of the EVEX admission, one for
+  each instruction family;
 - a Cargo target reaches every Rust source, apart from the dormant Arm suites
   and one undeclared decoder in the register;
 - engine sources include only registered generated files and corpora;
 - `tests/generated/manifest.toml` lists every file beside it, and each of its
   outputs exists;
-- local links and code spans naming a path below `crates/`, `src/`, `tests/` or
-  `tools/` resolve in maintained Markdown, for every alternative of a `{a,b}`
-  list (this record may name former paths). Below a directory with its own
-  `src/` or `tests/`, such a path is not checked;
+- local links in maintained Markdown resolve, including titled and reference
+  links, HTML `src` and `href` attributes and the heading that a link into a
+  Markdown page names;
+- code spans and fenced blocks in maintained Markdown name existing paths. This
+  covers each path that starts with a directory of the repository root, and every
+  alternative of a `{a,b}` list. The path may also start at a directory above the
+  page, such as `src/` in the README of a crate. A wildcard or placeholder leaves
+  only the directory above it to check. This record may name former paths;
 - maintained Markdown names no former root path such as `linux-aarch64/` or
-  `rax.entitlements`, including in command blocks;
+  `rax.entitlements`;
 - each source below `crates/` or `capi/` named by a script in `tools/` exists,
   since the oracles there hash the files they exercise;
 - each test name in a workflow or in
@@ -1208,7 +1243,7 @@ The same command also checks that:
 
 Links are not checked below `vendor/`, `docs/specifications/`, `docs/research/`
 and `docs/hardware/`, or in dated reports. `REFERENCE_PAGES` in
-[`repository.py`](../../tools/ci/structure/repository.py) lists the few pages
+[`documents.py`](../../tools/ci/structure/documents.py) lists the few pages
 elsewhere that name paths of another source tree. A page must leave that list
 once its own paths resolve. The Windows CRT validation records may name the
 root, `src/` and `tests/` paths of their baseline commit. The module and alias
@@ -1266,12 +1301,18 @@ code compiles.
 | Windows x64 | [Personality library](https://github.com/HexRaysSA/rax/actions/runs/51151334242) with 11,055 tests on Server 2022 and 2025. [C API](https://github.com/HexRaysSA/rax/actions/runs/51151334270) with 4,359 tests. [Installed processes](https://github.com/HexRaysSA/rax/actions/runs/51151334259), [exception entry](https://github.com/HexRaysSA/rax/actions/runs/51151334241) and [directory events](https://github.com/HexRaysSA/rax/actions/runs/51151334180) | The core lane does not run on Windows |
 | Windows ARM64 | [Installed processes](https://github.com/HexRaysSA/rax/actions/runs/51151334259) and [directory events](https://github.com/HexRaysSA/rax/actions/runs/51151334180) | Library and C API lanes |
 | Intel macOS | On `4ba4d0313` merged with a Linux-only pull request: [build, 78,674 core tests and 11,677 library tests](https://github.com/HexRaysSA/rax/actions/runs/51078430418), and [168 checkpoint tests](https://github.com/HexRaysSA/rax/actions/runs/51078433036) | The jobs of `3ba61cdb6` did not get a runner. The lane has no JIT |
-| Apple Silicon | On the same kind of merge: [build and 170 checkpoint tests](https://github.com/HexRaysSA/rax/actions/runs/51078430418), and [5,050 C API tests](https://github.com/HexRaysSA/rax/actions/runs/51078433780) | The core lane, the remaining library tests and the macOS 27 process tests did not get a runner. No local Apple Silicon host was available |
+| Apple Silicon | On the same kind of merge: [build, 170 checkpoint tests and 425 process tests on macOS 27](https://github.com/HexRaysSA/rax/actions/runs/51078430418), and [5,050 C API tests](https://github.com/HexRaysSA/rax/actions/runs/51078433780). On `0d6670a67`: [core lane with 78,667 tests](https://github.com/HexRaysSA/rax/actions/runs/50984167864) | The remaining library tests failed on `0d6670a67` in three tests of the Darwin `ptrace` transport. `4ba4d0313` corrects these tests, and no runner has repeated them since. No local Apple Silicon host was available |
 | Cross targets and wasm | [Ten Linux targets and two wasm targets](https://github.com/HexRaysSA/rax/actions/runs/51151334438) build | The two Darwin builds did not get a runner. Local type checks pass for both |
 
-No CI runner creates a virtual machine through Hypervisor.framework. The HVF
-tests there cover the adapters without one, so native HVF execution is
-unverified.
+The push and nightly lanes cover the HVF adapters without creating a virtual
+machine. Two manual workflows run native guests on a hosted Intel Mac:
+[`native-intel-hvf-checkpoint.yml`](../../.github/workflows/native-intel-hvf-checkpoint.yml)
+last passed on [`fea2473f1`](https://github.com/HexRaysSA/rax/actions/runs/46275703753)
+and [`native-intel-hvf-mmio.yml`](../../.github/workflows/native-intel-hvf-mmio.yml)
+on [`cde6a2197`](https://github.com/HexRaysSA/rax/actions/runs/46332448679).
+Both commits are older than the baseline. No workflow runs the Apple Silicon
+adapter natively. Its results come from a
+[local machine](native-arm64-checkpoints/README.md).
 
 The [differential workflow](https://github.com/HexRaysSA/rax/actions/runs/51151347121)
 passes, but not every oracle runs there:

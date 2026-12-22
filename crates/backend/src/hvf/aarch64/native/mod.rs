@@ -24,7 +24,7 @@ use rax_contracts::backend_context::{BackendContext, BackendContexts};
 use rax_contracts::{CpuPowerRequest, VCpu};
 use rax_core::{Error, Result};
 use rax_isa_arm::aarch64::AArch64Cpu;
-use rax_memory::arm_virt::{AARCH64_GICD_BASE, AARCH64_GICR_BASE};
+use rax_platform::arm_virt::{AARCH64_GICD_BASE, AARCH64_GICR_BASE};
 use rax_state::snapshot::CpuState;
 
 use bindings::*;

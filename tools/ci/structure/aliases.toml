@@ -17,6 +17,7 @@ reason = "Core state belongs to the model, state and device crates or to a submo
 paths = [
     "rax_isa_arm::aarch64::{aarch32_state, exception_return, exceptions, gic, mmu}",
     "rax_isa_arm::aarch64::{pauth, pauth_execution, pauth_instruction}",
+    "rax_isa_arm::aarch64::{hcr, scr, sctlr, spsr, vector_offsets}",
 ]
 
 [[aliases]]
@@ -52,6 +53,14 @@ reason = "Lifters live below their guest family."
 paths = ["rax_smir::lift::{aarch32, aarch64, avx10, thumb}"]
 
 [[aliases]]
+reason = "Layouts shared with native code live in abi."
+paths = [
+    "rax_smir::lower::cross::arm::aarch32::x86_64::slice::Aarch32NativeSlice",
+    "rax_smir::lower::cross::arm::aarch64::x86_64::Aarch64NativeSlice",
+    "rax_smir::lower::cross::hexagon::PacketState",
+]
+
+[[aliases]]
 reason = "Boards live below their guest family, and shared boot data in common."
 paths = [
     "rax_vm::machine::{arm_virt, arm926_boot, arm926_platform, gt_b2710, integratorcp}",
@@ -65,8 +74,24 @@ reason = "The software backend owns the board runtimes."
 paths = ["rax_vm::machine::arm::{s3c64xx::runtime, s5l8900::runtime}"]
 
 [[aliases]]
+reason = "The S3C64xx board has its own module."
+paths = [
+    "rax_vm::machine::arm::virt::{Armv7aArch, Armv7aVirtMachine}",
+    "rax_vm::machine::arm::virt::{ARMV7A_DTB_ADDR, ARMV7A_INITRD_ADDR}",
+    "rax_vm::machine::arm::virt::{ARMV7A_RAM_BASE, ARMV7A_TEXT_OFFSET}",
+]
+
+[[aliases]]
 reason = "PCI state belongs to the device wiring."
 paths = ["rax_vm::runtime::pci_state"]
+
+[[aliases]]
+reason = "The PCI device records are part of the checkpoint format."
+paths = ["rax_vm::runtime::devices::pci::{PciDeviceCheckpoint, PciEndpointCheckpoint}"]
+
+[[aliases]]
+reason = "VirtIO, AHCI and NVMe share the block images."
+paths = ["rax_devices::virtio::block_image"]
 
 [[aliases]]
 reason = "rax-core defines the codec, errors, synchronization and clocks."

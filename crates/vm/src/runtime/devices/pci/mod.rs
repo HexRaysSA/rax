@@ -1,131 +1,23 @@
 //! Typed optional PCI ownership and atomic device-set state replacement.
-use super::{Ac97NabmWindow, Ac97NamWindow, GuestDmaMem};
+//!
+//! The PC board defines the endpoints and their addresses. This module opens
+//! their images, connects the I/O workers and the interrupt sink, and captures
+//! and restores the whole set.
 use crate::config::StorageConfig;
-use crate::machine::x86_64::pc::PCI_MMIO_AP_BASE;
+use crate::machine::x86_64::pc::pci::{AHCI_PCI_IRQ, Endpoints, GuestDmaMem, NVME_PCI_IRQ};
 use rax_core::error::{Error, Result};
 use rax_devices::audio::ac97;
-use rax_devices::bus::{MmioDevice, SharedIoDevice, SharedMmioDevice};
 use rax_devices::network::e1000;
 use rax_devices::pci::{self, PciIrqSink};
+use rax_devices::storage::image::BlockImage;
 use rax_devices::storage::io_pool::IoPoolHandle;
 use rax_devices::storage::{ahci, nvme};
 use rax_devices::usb::uhci;
-use rax_devices::virtio::block_image::BlockImage;
 use std::sync::{Arc, Mutex, MutexGuard};
 use vm_memory::GuestMemoryMmap;
-/// All represented optional endpoints. Guest RAM is captured separately.
-#[derive(Clone, Debug, PartialEq, Eq)]
-pub struct PciEndpointCheckpoint {
-    pub e1000: e1000::E1000Checkpoint,
-    pub uhci: uhci::UhciCheckpoint,
-    pub nvme: nvme::NvmeCheckpoint,
-    pub ahci: ahci::AhciCheckpoint,
-    pub ac97: ac97::Ac97Checkpoint,
-}
-/// The bridge is present on x86 even when optional endpoints are disabled.
-#[derive(Clone, Debug, PartialEq, Eq)]
-pub struct PciDeviceCheckpoint {
-    pub bridge: pci::PciCheckpoint,
-    pub endpoints: Option<PciEndpointCheckpoint>,
-}
-/// PCI INTx IRQ lines assigned to optional storage controllers.
-pub(in crate::runtime) const NVME_PCI_IRQ: u8 = 11;
-pub(in crate::runtime) const AHCI_PCI_IRQ: u8 = 10;
 
-struct AsyncNvmeMmio {
-    dev: Arc<Mutex<nvme::NvmeController<GuestDmaMem>>>,
-    io_pool: Arc<Mutex<Option<IoPoolHandle>>>,
-}
+pub use crate::snapshot::{PciDeviceCheckpoint, PciEndpointCheckpoint};
 
-impl MmioDevice for AsyncNvmeMmio {
-    fn read(&mut self, addr: u64, data: &mut [u8]) {
-        if let Ok(mut guard) = self.dev.lock() {
-            guard.read(addr, data);
-        }
-    }
-
-    fn write(&mut self, addr: u64, data: &[u8]) {
-        let pool = self
-            .io_pool
-            .lock()
-            .ok()
-            .and_then(|g| g.clone())
-            .filter(|p| p.is_parallel());
-        if let Some(pool) = pool {
-            if addr >= nvme::REG_DOORBELL_BASE && (addr & 3) == 0 && data.len() == 4 {
-                let value = u32::from_le_bytes([data[0], data[1], data[2], data[3]]);
-                let needs_run = match self.dev.lock() {
-                    Ok(mut guard) => guard.write_doorbell_deferred(addr, value),
-                    Err(_) => false,
-                };
-                if needs_run {
-                    let dev = self.dev.clone();
-                    pool.submit(move || {
-                        if let Ok(mut guard) = dev.lock() {
-                            guard.process_pending_queues();
-                        }
-                    });
-                }
-                return;
-            }
-        }
-        if let Ok(mut guard) = self.dev.lock() {
-            guard.write(addr, data);
-        }
-    }
-}
-
-struct AsyncAhciMmio {
-    dev: Arc<Mutex<ahci::AhciController<GuestDmaMem>>>,
-    io_pool: Arc<Mutex<Option<IoPoolHandle>>>,
-}
-
-impl MmioDevice for AsyncAhciMmio {
-    fn read(&mut self, addr: u64, data: &mut [u8]) {
-        if let Ok(mut guard) = self.dev.lock() {
-            guard.read(addr, data);
-        }
-    }
-
-    fn write(&mut self, addr: u64, data: &[u8]) {
-        let pool = self
-            .io_pool
-            .lock()
-            .ok()
-            .and_then(|g| g.clone())
-            .filter(|p| p.is_parallel());
-        if let Some(pool) = pool {
-            if addr == ahci::PORT_BASE + ahci::PX_CI && data.len() == 4 {
-                let value = u32::from_le_bytes([data[0], data[1], data[2], data[3]]);
-                let needs_run = match self.dev.lock() {
-                    Ok(mut guard) => guard.queue_port_ci(value),
-                    Err(_) => false,
-                };
-                if needs_run {
-                    let dev = self.dev.clone();
-                    pool.submit(move || {
-                        if let Ok(mut guard) = dev.lock() {
-                            guard.process_pending_commands();
-                        }
-                    });
-                }
-                return;
-            }
-        }
-        if let Ok(mut guard) = self.dev.lock() {
-            guard.write(addr, data);
-        }
-    }
-}
-
-struct Endpoints {
-    e1000: Arc<Mutex<e1000::E1000>>,
-    uhci: Arc<Mutex<uhci::Uhci>>,
-    nvme: Arc<Mutex<nvme::NvmeController<GuestDmaMem>>>,
-    ahci: Arc<Mutex<ahci::AhciController<GuestDmaMem>>>,
-    ac97: Arc<Mutex<ac97::Ac97>>,
-    io_pool: Arc<Mutex<Option<IoPoolHandle>>>,
-}
 /// Retains typed handles to exactly the models registered behind the bridge.
 /// Capture/restore hold the bridge lock before taking endpoint locks, matching
 /// MMIO/PIO dispatch. Callers must separately quiesce CPUs/RAM writers and must
@@ -358,135 +250,22 @@ impl PciDevices {
         nvme_image: BlockImage,
         ahci_image: BlockImage,
     ) -> Result<Self> {
-        use rax_devices::pci::{Bar, ConfigSpace};
         let mut bridge = pci
             .lock()
             .map_err(|_| Error::Emulator("pci bridge lock poisoned".to_string()))?;
-
-        // Intel 82540EM (e1000) NIC at 00:01.0 — BAR0 is a 128 KiB MMIO register
-        // block, pre-assigned at the base of the MMIO aperture.
-        let mac = [0x52, 0x54, 0x00, 0x12, 0x34, 0x56];
-        let mut e1000_cfg = ConfigSpace::device(0x8086, 0x100E, 0x02_00_00, 0x00);
-        e1000_cfg.set_bar(0, Bar::mem32(0x2_0000));
-        e1000_cfg.set_u32(0x10, PCI_MMIO_AP_BASE as u32);
-        e1000_cfg.set_u16(0x04, 0x0006); // memory-space + bus-master enable
-        e1000_cfg.set_u8(0x3d, 0x01); // interrupt pin INTA#
-        let e1000 = Arc::new(Mutex::new(e1000::E1000::new(mac)));
-        bridge.attach_mmio(
-            0,
-            1,
-            0,
-            e1000_cfg,
-            0,
-            Box::new(SharedMmioDevice::new(e1000.clone())),
-        );
-
-        // Intel PIIX-style UHCI USB controller at 00:02.0 — BAR4 is a 32-byte I/O
-        // window pre-assigned at port 0xC000, reached via the IoBus PCI fallback.
-        let mut uhci_cfg = ConfigSpace::device(0x8086, 0x7020, 0x0C_03_00, 0x00);
-        uhci_cfg.set_bar(4, Bar::io(0x20));
-        uhci_cfg.set_u32(0x10 + 4 * 4, 0x0000_C001); // I/O base 0xC000 (bit0 = I/O)
-        uhci_cfg.set_u16(0x04, 0x0001); // I/O-space enable
-        let uhci = Arc::new(Mutex::new(uhci::Uhci::new(0)));
-        bridge.attach_pio(
-            0,
-            2,
-            0,
-            uhci_cfg,
-            4,
-            Box::new(SharedIoDevice::new(uhci.clone())),
-        );
-
-        let io_pool: Arc<Mutex<Option<IoPoolHandle>>> = Arc::new(Mutex::new(None));
-
-        // NVMe controller at 00:03.0 — BAR0 is an 8 KiB MMIO register block. The
-        // controller DMAs its admin queues from guest RAM via the Mem adapter. With
-        // no disk attached it enumerates with zero namespaces.
-        let nvme = Arc::new(Mutex::new(nvme::NvmeController::with_image(
-            0,
-            GuestDmaMem(mem.clone()),
-            nvme_image,
-        )));
-        let mut nvme_cfg = ConfigSpace::device(0x8086, 0x5845, 0x01_08_02, 0x00);
-        nvme_cfg.set_bar(0, Bar::mem32(0x2000));
-        nvme_cfg.set_u32(0x10, (PCI_MMIO_AP_BASE + 0x10_0000) as u32);
-        nvme_cfg.set_u16(0x04, 0x0006); // memory-space + bus-master enable
-        nvme_cfg.set_u8(0x3c, NVME_PCI_IRQ);
-        nvme_cfg.set_u8(0x3d, 0x01); // INTA#
-        bridge.attach_mmio(
-            0,
-            3,
-            0,
-            nvme_cfg,
-            0,
-            Box::new(AsyncNvmeMmio {
-                dev: nvme.clone(),
-                io_pool: io_pool.clone(),
-            }),
-        );
-
-        // AHCI SATA controller at 00:04.0 — ABAR (BAR5) is an 8 KiB MMIO block. No
-        // SATA drive attached, so it enumerates with no ports populated.
-        let ahci = Arc::new(Mutex::new(ahci::AhciController::with_image(
-            0,
-            GuestDmaMem(mem.clone()),
-            ahci_image,
-        )));
-        let mut ahci_cfg = ConfigSpace::device(0x8086, 0x2922, 0x01_06_01, 0x00);
-        ahci_cfg.set_bar(5, Bar::mem32(0x2000));
-        ahci_cfg.set_u32(0x10 + 5 * 4, (PCI_MMIO_AP_BASE + 0x20_0000) as u32);
-        ahci_cfg.set_u16(0x04, 0x0006);
-        ahci_cfg.set_u8(0x3c, AHCI_PCI_IRQ);
-        ahci_cfg.set_u8(0x3d, 0x01); // INTA#
-        bridge.attach_mmio(
-            0,
-            4,
-            0,
-            ahci_cfg,
-            5,
-            Box::new(AsyncAhciMmio {
-                dev: ahci.clone(),
-                io_pool: io_pool.clone(),
-            }),
-        );
-
-        // Intel ICH AC'97 audio at 00:05.0 — two I/O BARs: BAR0 = NAM (256-byte
-        // codec mixer), BAR1 = NABM (64-byte bus-master). One shared device, two
-        // window endpoints.
-        let ac97 = Arc::new(Mutex::new(ac97::Ac97::new()));
-        let mut ac97_cfg = ConfigSpace::device(0x8086, 0x2415, 0x04_01_00, 0x00);
-        ac97_cfg.set_bar(0, Bar::io(0x100));
-        ac97_cfg.set_bar(1, Bar::io(0x40));
-        ac97_cfg.set_u32(0x10, 0x0000_D001); // NAM  @ I/O 0xD000
-        ac97_cfg.set_u32(0x14, 0x0000_D101); // NABM @ I/O 0xD100
-        ac97_cfg.set_u16(0x04, 0x0001); // I/O-space enable
-        bridge.attach_pio(
-            0,
-            5,
-            0,
-            ac97_cfg.clone(),
-            0,
-            Box::new(Ac97NamWindow(ac97.clone())),
-        );
-        bridge.attach_pio(0, 5, 0, ac97_cfg, 1, Box::new(Ac97NabmWindow(ac97.clone())));
-
+        let endpoints = Endpoints::attach(&mut bridge, &mem, nvme_image, ahci_image);
         let topology = bridge.checkpoint().map_err(state_error)?;
         drop(bridge);
         Ok(Self {
             bridge: pci.clone(),
             memory: mem,
             topology,
-            endpoints: Some(Endpoints {
-                e1000,
-                uhci,
-                nvme,
-                ahci,
-                ac97,
-                io_pool,
-            }),
+            endpoints: Some(endpoints),
         })
     }
 }
 
 #[cfg(test)]
 mod checkpoint_commit_tests;
+#[cfg(test)]
+mod topology_tests;

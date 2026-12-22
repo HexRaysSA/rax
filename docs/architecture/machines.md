@@ -23,12 +23,12 @@ A board implements the [`Machine`](../../crates/vm/src/machine/mod.rs) trait. Th
 | Method | Devices |
 |---|---|
 | `setup_owned_devices` | The remaining devices of the board, such as the RTC, I/O APIC and HPET of the PC |
-| `setup_pci_bridge` | The PCI host bridge of the PC. The VM then attaches the optional PCI models to it. |
+| `setup_pci_bridge` | The PCI host bridge of the PC. The VM then attaches the optional PCI models to it at the slots, BARs, ports and interrupt lines that the [PC board](../../crates/vm/src/machine/x86_64/pc/pci/mod.rs) assigns. |
 | `setup_board_devices` | The console, the timer and the interrupt controllers |
 
 Every board creates a 16550, a PIT, a PIC pair and the local APIC of CPU 0 through [`devices.rs`](../../crates/vm/src/machine/devices.rs), and registers the PIT, PIC and local APIC at their PC addresses. Base checkpoints store these four devices for every guest, so boards whose hardware has none of them keep them too. The AArch64, S3C64xx, S5L8900 and ARM926 boards use their own console, and their 16550 has no MMIO window.
 
-The VM attaches the CPUs to these devices, gives each PC CPU its own local APIC and delivers interrupts.
+The VM attaches the CPUs to these devices, gives each PC CPU its own local APIC and delivers interrupts. It also gives the PCI storage controllers their I/O workers and interrupt sink.
 
 ## x86-64 direct Linux machine
 
@@ -80,15 +80,19 @@ Both paths must agree on the guest-visible DTB and machine contract, but their o
 
 The repository includes an Armv7 DT-oriented path and selected Armv6/SoC/Cortex machine work. External DTB input is available through `--dtb` or the TOML `arm_dtb` field for the paths that consume it.
 
+`--arch armv7a` starts the [S3C64xx board](../../crates/vm/src/machine/arm/s3c64xx/mod.rs) unless the [S5L8900](#s5l8900-machine-selection) is selected. It loads a Linux image at `0x50008000`, the DTB at `0x53000000` and an initrd at `0x54000000`.
+
 Important boundary: the AArch32/Thumb instruction core and selected machine models exist, but no 32-bit Linux target is documented as reaching an interactive shell. A successful generated AArch32 differential suite is not machine-boot evidence.
 
 ## S5L8900 machine selection
 
-The Apple S5L8900 research machine is selected with:
+The Apple [S5L8900](../../crates/vm/src/machine/arm/s5l8900/mod.rs) research machine is selected with `--arm-board s5l8900` or its TOML field `arm_board`:
 
 ```sh
-RAX_MACHINE=s5l8900 ./target/release/rax ...
+./target/release/rax --arch armv7a --arm-board s5l8900 ...
 ```
+
+`RAX_MACHINE=s5l8900` selects it if the configuration names no board. A configured board has priority over the variable.
 
 It models a collection of SoC-specific devices and firmware storage sufficient for named early-boot experiments. It is not selected by the general `--arch` value alone, and it should not be described as a complete iPhone emulator.
 
@@ -102,6 +106,10 @@ trap delivery. Firmware can shut down the VM by storing 1 at its ELF `tohost`
 symbol.
 The machine supports bare-metal firmware within its implemented privileged
 and device profiles. [Platform and checkpoint details](../development/riscv-clint/README.md#synchronous-traps-in-the-virt-firmware-profile)
+
+`RAX_MACHINE=gsc` starts the [Google Security Chip board](../../crates/vm/src/machine/riscv/gsc/mod.rs)
+instead. It maps a signed firmware image at the base address in its header and
+enters the slot that the image selects.
 
 ## Hexagon machines
 

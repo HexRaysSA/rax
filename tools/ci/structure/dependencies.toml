@@ -249,6 +249,7 @@ optional = [
     "rax-isa-riscv",
     "rax-memory",
     "rax-model-arm",
+    "rax-platform",
     "rax-smir",
 ]
 dev = ["rax-contracts", "rax-devices", "rax-isa-arm"]

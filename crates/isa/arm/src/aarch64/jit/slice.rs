@@ -3,11 +3,12 @@
 use super::*;
 use crate::aarch64::system::SystemPreparation;
 use rax_model_arm::common::fp_access::FpAccessRequirements;
+use rax_smir::abi::aarch64::slice::Aarch64NativeSlice;
 use rax_smir::ir::ops::OpKind;
 use rax_smir::ir::types::{ArchReg, ArmReg, BlockId, FunctionId, VReg};
 use rax_smir::ir::{SmirBlock, SmirFunction, Terminator};
 use rax_smir::lower::SmirLowerer;
-use rax_smir::lower::cross::arm::aarch64::x86_64::{Aarch64NativeSlice, Aarch64X86_64Lowerer};
+use rax_smir::lower::cross::arm::aarch64::x86_64::Aarch64X86_64Lowerer;
 use rax_smir::runtime::admission::is_aarch64_x86_64_native_safe_excluding;
 use rax_smir::runtime::executable_memory::ExecutableMemory;
 use std::collections::HashMap;

@@ -3,8 +3,8 @@
 use crate::aarch64::cpu::AArch64Cpu;
 use crate::aarch64::execute::math::mask_fpsr;
 use crate::aarch64::memory::mmu::{MmuConfig, TranslationGranule};
-use crate::aarch64::sctlr;
 use crate::aarch64::sysregs::HSTR_EL2;
+use rax_model_arm::aarch64::control::sctlr;
 use rax_model_arm::common::cpu::{ArmCpu, ArmError, CpuExit};
 use rax_model_arm::common::features::ArmFeatures;
 use rax_model_arm::common::sysreg::Aarch64SysRegEncoding;

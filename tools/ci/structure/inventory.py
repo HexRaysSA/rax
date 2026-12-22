@@ -24,8 +24,14 @@ FRAGMENT = re.compile(
     r"|(?:parts?|chunks?|splits?|sections?)_?\d+)(?:[._/]|$)"
 )
 # A sibling number below 100. Larger ones name vector widths or Windows builds.
-SIBLING_NUMBER = re.compile(r"_(\d{1,2})$")
+SIBLING_NUMBER = re.compile(r"_?(?<!\d)(\d{1,2})$")
 REGISTER_WIDTHS = {8, 16, 32, 64}
+# Reviewed names of ISA extensions, opcode maps and groups, coprocessors and versions.
+# Add a name only if its number comes from a specification or a recorded format.
+NUMBERED_NAMES = re.compile(
+    r"(?:^|[/_])(?:avx(?:2|10)|bmi[12]|cp1[45]|fma[34]|fprem1|group(?:5|11|15)|map_?0f38"
+    r"|mmu_v[56]|sha(?:1|256)msg[12]|sm[34]|sse4|startup_diagnostics_v[12]|x86)$"
+)
 # Engine sources, whose module layout the checks also cover.
 SOURCE_ROOTS = ("src", "crates", "capi/src")
 # Directories of handwritten Rust. `docs/` and `vendor/` hold imported sources.
@@ -126,10 +132,11 @@ def module_names(path):
 
 
 def numbered_siblings(paths):
-    """Find modules that differ from a sibling only in a trailing `_<number>`.
+    """Find modules that differ from a sibling only in a trailing number.
 
-    `ops_1` and `ops_2` are pieces of one module, and so are `ops` and `ops_2`.
-    `load_32` and `load_64` name the width of a register instead.
+    `ops1` and `ops2` are pieces of one module, and so are `ops` and `ops_2`.
+    `load_32` and `load_64` name the width of a register instead. Reviewed
+    names pass, but still count as siblings of a number without a review.
     """
     modules_found = {name for path in paths for name in module_names(path)}
     numbers = {}
@@ -141,8 +148,11 @@ def numbered_siblings(paths):
     found = set()
     for stem, siblings in numbers.items():
         several = len(siblings) > 1 or stem in modules_found
-        if several and not REGISTER_WIDTHS.issuperset(siblings.values()):
-            found.update(siblings)
+        unreviewed = {
+            name: number for name, number in siblings.items() if not NUMBERED_NAMES.search(name)
+        }
+        if several and not REGISTER_WIDTHS.issuperset(unreviewed.values()):
+            found.update(unreviewed)
     return found
 
 

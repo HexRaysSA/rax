@@ -33,8 +33,11 @@ Cargo skips a target when a feature is missing, and reports an error if you name
 that target with `--test`.
 
 The `isa_oracle` binary also compiles [public import checks](suites/api/public_imports.rs)
-as a downstream consumer. Compare [test inventories](../docs/development/repository-migration.md)
-when moving modules between crates.
+as a downstream consumer. Name each new re-export of the root package there, unless
+another test uses it. The checks for `rax::gdb`, `rax::profiling` and `rax::trace` need
+the `debug`, `profiling` and `trace` features. Compare
+[test inventories](../docs/development/repository-migration.md) when moving modules
+between crates.
 
 | Cargo target | Source |
 |---|---|

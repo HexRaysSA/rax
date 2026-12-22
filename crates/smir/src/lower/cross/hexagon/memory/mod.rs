@@ -5,6 +5,9 @@
 use super::*;
 mod indexed;
 mod lines;
+pub(super) use crate::abi::hexagon::frame::{
+    ADDRESS, ENABLED, GUARD_ADDRESS, GUARD_ENABLED, VALUE,
+};
 use crate::ir::types::MemWidth as Width;
 pub(super) use indexed::{Direction as IndexDirection, Indexed};
 pub use indexed::{IndexedIo, Operation as IndexOp};
@@ -16,12 +19,6 @@ pub enum VectorIo<'a> {
     Store(&'a [u64; 16], Option<u128>),
     Indexed(IndexedIo<'a>),
 }
-
-pub(super) const GUARD_ADDRESS: usize = SCRATCH + 12;
-pub(super) const GUARD_ENABLED: usize = GUARD_ADDRESS + 1;
-pub(super) const ADDRESS: usize = GUARD_ENABLED + 1;
-pub(super) const ENABLED: usize = ADDRESS + 1;
-pub(super) const VALUE: usize = ENABLED + 1;
 
 pub(super) fn width(width: Width) -> Option<MemWidth> {
     Some(match width {

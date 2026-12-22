@@ -137,7 +137,7 @@ impl ProcessEntry {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::{abi::DarwinAbi, process::bounded_tests::process_with_profile};
+    use crate::{abi::DarwinAbi, tests::harness::process_with_profile};
 
     #[test]
     fn closed_bootstrap_service_starts_at_default_nice() {

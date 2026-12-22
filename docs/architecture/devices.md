@@ -50,9 +50,15 @@ machine integration tests also run through the root package.
 
 `cargo test --locked -p rax-backend-emulator arm926::` includes
 [guest programs](../../crates/backend/emulator/src/arm/boards/arm926/interrupt_tests.rs)
-that take interrupts through the Versatile SIC and VIC and the Integrator PIC.
+that take SIC, SP804 and PL031 interrupts through the Versatile VIC and a timer
+interrupt through the Integrator PIC.
 The root target `arm926_boards` compares both boards with `qemu-system-arm`. It
 also needs `arm-none-eabi-gcc`, so CI does not run it.
+
+Both timer models differ from their manuals. An SP804 period lasts one count more
+than `TimerXLoad`, and the raw interrupt status is set again on the count that
+leaves zero. A write can stop the PL031 clock, which should run until a reset, and
+only an increment of the clock is compared with `RTCMR`.
 
 Device documentation in `rax` must distinguish four levels:
 

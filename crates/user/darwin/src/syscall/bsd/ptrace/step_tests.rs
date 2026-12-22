@@ -2,8 +2,8 @@
 
 use super::*;
 use crate::abi::DarwinAbi;
-use crate::process::bounded_tests::process;
 use crate::scheduling::RunStatus;
+use crate::tests::harness::process;
 use crate::thread_status;
 use std::sync::atomic::AtomicBool;
 

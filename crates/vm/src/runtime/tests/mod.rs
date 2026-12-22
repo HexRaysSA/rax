@@ -7,6 +7,7 @@ use super::*;
 mod aarch64_cluster;
 mod backend_context;
 mod board_devices;
+mod board_selection;
 mod bundle;
 mod checkpoint;
 mod clock;

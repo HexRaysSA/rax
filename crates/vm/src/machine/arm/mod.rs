@@ -3,6 +3,7 @@
 pub mod arm926;
 pub mod gt_b2710;
 pub mod integrator_cp;
+mod reset;
 pub mod s3c64xx;
 pub mod s5l8900;
 pub mod versatile_pb;

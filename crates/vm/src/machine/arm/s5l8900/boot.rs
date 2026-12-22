@@ -7,13 +7,13 @@ use vm_memory::{Bytes, GuestAddress, GuestMemoryMmap};
 
 use crate::config::VmConfig;
 use crate::machine::{ArmBootInfo, BootInfo};
+use rax_backend_emulator::arm::boards::s5l8900::{self as board, ENGINE_8900_BASE};
 use rax_core::error::{Error, Result};
 
-const IBOOT_BASE: u64 = 0x1800_0000;
+const IBOOT_BASE: u64 = board::IBOOT_BASE as u64;
 const VROM_BASE: u64 = 0x2000_0000;
-const LLB_BASE: u64 = 0x2200_0000;
-const NOR_BASE: u64 = 0x2400_0000;
-const ENGINE_8900_BASE: u32 = 0x3F00_0000;
+const LLB_BASE: u64 = board::LLB_BASE as u64;
+const NOR_BASE: u64 = board::NOR_BASE as u64;
 
 /// Load the S5L8900 bootrom, iBoot, and NOR images, then patch the bootrom
 /// function table used by the machine runtime.
@@ -30,6 +30,9 @@ pub(crate) fn load_firmware(mem: &GuestMemoryMmap, config: &VmConfig) -> Result<
     };
 
     let iboot = read(iboot_path)?;
+    if iboot.len() < 4 {
+        return Err(Error::KernelLoad("image is too small".to_string()));
+    }
     mem.write_slice(&iboot, GuestAddress(IBOOT_BASE))?;
 
     let bootrom_path = directory.join("bootrom_s5l8900");

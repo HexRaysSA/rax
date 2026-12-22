@@ -1,5 +1,8 @@
 //! Stable-prefix AArch64 native register-state ABI.
 
+// The guard callback has a System V signature, which only x86-64 targets accept.
+#[cfg(target_arch = "x86_64")]
+pub mod slice;
 pub mod x86_64;
 
 /// Descriptor for one single-instruction block lowered through

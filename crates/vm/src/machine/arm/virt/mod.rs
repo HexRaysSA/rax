@@ -1,8 +1,7 @@
-//! ARM guest-machine support.
+//! ARM guest machines that model no particular hardware board.
 //!
 //! This module provides machine definitions for the ARM family:
 //! - AArch64 (64-bit ARMv8-A)
-//! - ARMv7-A (32-bit Cortex-A series)
 //! - ARMv8-A AArch32 (32-bit mode on ARMv8)
 //! - Cortex-M (Thumb-2 based microcontrollers)
 //! - Cortex-R (real-time processors)
@@ -12,16 +11,17 @@ use std::io::Read;
 use std::sync::{Arc, Mutex};
 
 use rax_elf::EM_AARCH64;
-use vm_memory::{Address, Bytes, GuestAddress, GuestMemory, GuestMemoryMmap};
+use vm_memory::{Bytes, GuestAddress, GuestMemoryMmap};
 
 use crate::config::VmConfig;
+use crate::machine::arm::reset::armv7a_initial_cpu_state;
+use crate::machine::arm::s3c64xx::boot::load_linux;
 use crate::machine::common::elf;
 use crate::machine::{BoardDevices, BoardSetup, BootInfo, Machine, PL011_MMIO_LEN};
 use crate::vcpu::CpuState;
 use rax_core::error::{Error, Result};
 use rax_devices::bus::{IoBus, MmioBus, MmioRange};
 use rax_devices::serial::pl011::{Pl011, Pl011MmioDevice};
-use rax_devices::soc::s3c64xx::S3cUart;
 
 // =============================================================================
 // ARM Boot Info
@@ -33,11 +33,11 @@ pub use crate::machine::ArmBootInfo;
 // AArch64 virtual machine
 // =============================================================================
 
-pub use rax_memory::arm_virt::{
+pub use rax_platform::arm_virt::{
     AARCH64_GICD_BASE, AARCH64_GICR_BASE, AARCH64_GICR_HIGH_BASE, AARCH64_RAM_BASE,
     AARCH64_UART_BASE, AARCH64_UART_IRQ,
 };
-use rax_memory::arm_virt::{
+use rax_platform::arm_virt::{
     GICD_SIZE, GICR_SIZE_PER_CPU, UART_SIZE, aarch64_redist_high_base, aarch64_redist_regions,
 };
 
@@ -449,289 +449,11 @@ impl Machine for Aarch64VirtMachine {
 }
 
 // =============================================================================
-// ARMv7-A virtual machine
-// =============================================================================
-
-/// Default UART base address for ARMv7-A platforms
-const ARMV7A_UART_BASE: u64 = 0x1010_0000; // Common for Versatile/RealView
-
-pub struct Armv7aVirtMachine;
-
-impl Armv7aVirtMachine {
-    pub fn new() -> Self {
-        Armv7aVirtMachine
-    }
-}
-
-/// Samsung S3C64xx physical RAM base (SMDK6410: 128MB at 0x50000000) — the
-/// platform the 32-bit ARMv6 machine models.
-pub const ARMV7A_RAM_BASE: u64 = 0x5000_0000;
-/// Kernel Image load offset (TEXT_OFFSET 0x8000 for 32-bit ARM).
-pub const ARMV7A_TEXT_OFFSET: u64 = 0x8000;
-/// Where the DTB is placed.
-pub const ARMV7A_DTB_ADDR: u64 = 0x5300_0000;
-/// Where the initrd/initramfs is placed.
-pub const ARMV7A_INITRD_ADDR: u64 = 0x5400_0000;
-
-/// Insert `linux,initrd-start`/`linux,initrd-end` into a flattened device
-/// tree's `/chosen` node (creating the node if absent), rebuilding the blob.
-pub(crate) fn fdt_set_initrd(dtb: &[u8], start: u32, end: u32) -> Result<Vec<u8>> {
-    let be32 = |off: usize| -> u32 { u32::from_be_bytes(dtb[off..off + 4].try_into().unwrap()) };
-    if dtb.len() < 40 || be32(0) != 0xD00D_FEED {
-        return Err(Error::KernelLoad("invalid device tree blob".to_string()));
-    }
-    let off_struct = be32(8) as usize;
-    let off_strings = be32(12) as usize;
-    let size_strings = be32(32) as usize;
-    let size_struct = be32(36) as usize;
-
-    let structure = &dtb[off_struct..off_struct + size_struct];
-    let strings = &dtb[off_strings..off_strings + size_strings];
-
-    // Locate `/chosen`: depth-1 BEGIN_NODE named "chosen". Token stream:
-    // BEGIN_NODE(1) name..pad4 | END_NODE(2) | PROP(3) len nameoff data..pad4
-    // | NOP(4) | END(9).
-    let tok = |p: usize| -> u32 { u32::from_be_bytes(structure[p..p + 4].try_into().unwrap()) };
-    let mut p = 0usize;
-    let mut depth = 0usize;
-    let mut chosen_body: Option<usize> = None; // offset right after the node name
-    let mut root_body: Option<usize> = None;
-    while p + 4 <= structure.len() {
-        match tok(p) {
-            1 => {
-                let name_start = p + 4;
-                let name_end = name_start
-                    + structure[name_start..]
-                        .iter()
-                        .position(|&b| b == 0)
-                        .unwrap_or(0);
-                let name = &structure[name_start..name_end];
-                p = (name_end + 1 + 3) & !3;
-                if depth == 0 {
-                    root_body = Some(p);
-                } else if depth == 1 && name == b"chosen" {
-                    chosen_body = Some(p);
-                    break;
-                }
-                depth += 1;
-            }
-            2 => {
-                depth = depth.saturating_sub(1);
-                p += 4;
-            }
-            3 => {
-                let len = tok(p + 4) as usize;
-                p = (p + 12 + len + 3) & !3;
-            }
-            4 => p += 4,
-            _ => break, // END
-        }
-    }
-
-    // Property name strings appended to the strings block.
-    let mut new_strings = strings.to_vec();
-    let start_nameoff = new_strings.len() as u32;
-    new_strings.extend_from_slice(b"linux,initrd-start\0");
-    let end_nameoff = new_strings.len() as u32;
-    new_strings.extend_from_slice(b"linux,initrd-end\0");
-
-    let mut props = Vec::new();
-    for (nameoff, value) in [(start_nameoff, start), (end_nameoff, end)] {
-        props.extend_from_slice(&3u32.to_be_bytes());
-        props.extend_from_slice(&4u32.to_be_bytes());
-        props.extend_from_slice(&nameoff.to_be_bytes());
-        props.extend_from_slice(&value.to_be_bytes());
-    }
-
-    let mut new_struct = Vec::with_capacity(size_struct + 96);
-    match (chosen_body, root_body) {
-        (Some(at), _) => {
-            new_struct.extend_from_slice(&structure[..at]);
-            new_struct.extend_from_slice(&props);
-            new_struct.extend_from_slice(&structure[at..]);
-        }
-        (None, Some(at)) => {
-            new_struct.extend_from_slice(&structure[..at]);
-            new_struct.extend_from_slice(&1u32.to_be_bytes());
-            new_struct.extend_from_slice(b"chosen\0\0"); // name + pad to 4
-            new_struct.extend_from_slice(&props);
-            new_struct.extend_from_slice(&2u32.to_be_bytes());
-            new_struct.extend_from_slice(&structure[at..]);
-        }
-        _ => {
-            return Err(Error::KernelLoad(
-                "device tree has no root node".to_string(),
-            ));
-        }
-    }
-
-    // Reassemble: header | (everything between header and struct, i.e. the
-    // memory reservation map) | struct | strings.
-    let mut out = dtb[..off_struct].to_vec();
-    out.extend_from_slice(&new_struct);
-    let new_off_strings = out.len();
-    out.extend_from_slice(&new_strings);
-    let total = out.len();
-    out[4..8].copy_from_slice(&(total as u32).to_be_bytes());
-    out[12..16].copy_from_slice(&(new_off_strings as u32).to_be_bytes());
-    out[32..36].copy_from_slice(&(new_strings.len() as u32).to_be_bytes());
-    out[36..40].copy_from_slice(&(new_struct.len() as u32).to_be_bytes());
-    Ok(out)
-}
-
-impl Machine for Armv7aVirtMachine {
-    fn name(&self) -> &'static str {
-        "armv7a"
-    }
-
-    fn setup_devices(&self, _io_bus: &mut IoBus, _mmio_bus: &mut MmioBus) -> Result<()> {
-        Ok(())
-    }
-
-    fn setup_board_devices(
-        &self,
-        setup: &BoardSetup<'_>,
-        io_bus: &mut IoBus,
-        mmio_bus: &mut MmioBus,
-    ) -> Result<BoardDevices> {
-        // The vCPU's memory bridge serves the UART registers. The VMM only
-        // feeds the UART host console input.
-        let s3c_uart = Arc::new(Mutex::new(S3cUart::new()));
-        let devices =
-            BoardDevices::with_other_console(self.serial_mmio_base(), setup, io_bus, mmio_bus)?;
-        Ok(BoardDevices {
-            s3c_uart: Some(s3c_uart),
-            ..devices
-        })
-    }
-
-    fn serial_mmio_base(&self) -> Option<u64> {
-        // Samsung S3C64xx UART0 (served inside the vCPU's memory bridge).
-        Some(0x7F00_5000)
-    }
-
-    fn ram_base(&self) -> u64 {
-        ARMV7A_RAM_BASE
-    }
-
-    fn load_kernel(&self, mem: &GuestMemoryMmap, config: &VmConfig) -> Result<BootInfo> {
-        let mut file = File::open(&config.kernel)?;
-        let mut buf = Vec::new();
-        file.read_to_end(&mut buf)?;
-
-        if buf.len() < 4 {
-            return Err(Error::KernelLoad("image is too small".to_string()));
-        }
-
-        // S5L8900 (iPod Touch 1G) firmware machine: load bootrom/iBoot/NOR and
-        // boot iBoot directly, instead of the Linux DT boot protocol.
-        if std::env::var("RAX_MACHINE").as_deref() == Ok("s5l8900") {
-            return crate::machine::arm::s5l8900::boot::load_firmware(mem, config);
-        }
-
-        // 32-bit ARM boot protocol (DT): uncompressed Image at RAM base +
-        // TEXT_OFFSET, device tree above it, r2 = DTB physical address.
-        let load_addr = ARMV7A_RAM_BASE + ARMV7A_TEXT_OFFSET;
-        mem.write_slice(&buf, GuestAddress(load_addr))?;
-
-        // The device tree: --dtb on the command line, with a fallback to a
-        // `dtbs/` directory next to the kernel image.
-        let dtb_path = match &config.arm_dtb {
-            Some(p) => p.clone(),
-            None => {
-                let fallback = config
-                    .kernel
-                    .parent()
-                    .map(|d| d.join("dtbs/s3c6410-smdk6410.dtb"))
-                    .filter(|p| p.exists());
-                fallback.ok_or_else(|| {
-                    Error::InvalidConfig(
-                        "armv7a DT boot requires --dtb <file> (no dtbs/s3c6410-smdk6410.dtb \
-                         found next to the kernel)"
-                            .to_string(),
-                    )
-                })?
-            }
-        };
-        let mut dtb = Vec::new();
-        File::open(&dtb_path)?.read_to_end(&mut dtb)?;
-
-        // Optional initramfs: loaded high in RAM and advertised through the
-        // /chosen node so the kernel picks it up.
-        let mut initrd_len = 0usize;
-        if let Some(initrd_path) = &config.initrd {
-            let mut initrd = Vec::new();
-            File::open(initrd_path)?.read_to_end(&mut initrd)?;
-            initrd_len = initrd.len();
-            mem.write_slice(&initrd, GuestAddress(ARMV7A_INITRD_ADDR))?;
-            dtb = fdt_set_initrd(
-                &dtb,
-                ARMV7A_INITRD_ADDR as u32,
-                (ARMV7A_INITRD_ADDR as usize + initrd_len) as u32,
-            )?;
-        }
-        mem.write_slice(&dtb, GuestAddress(ARMV7A_DTB_ADDR))?;
-
-        tracing::info!(
-            entry = format!("{:#x}", load_addr),
-            image_size = buf.len(),
-            dtb = %dtb_path.display(),
-            dtb_addr = format!("{:#x}", ARMV7A_DTB_ADDR),
-            initrd_len,
-            "ARMv6/ARMv7-A boot layout"
-        );
-
-        let info = ArmBootInfo {
-            entry_point: load_addr,
-            load_addr,
-            image_size: buf.len() as u64,
-            dtb_addr: Some(ARMV7A_DTB_ADDR),
-            initial_sp: None,
-        };
-
-        Ok(BootInfo::Arm(info))
-    }
-
-    #[cfg(all(feature = "kvm", target_os = "linux", target_arch = "x86_64"))]
-    fn init_vm(&self, _vm: &rax_backend::kvm::KvmVm, _boot: &BootInfo) -> Result<()> {
-        Err(Error::InvalidConfig(
-            "KVM for ARMv7-A not supported".to_string(),
-        ))
-    }
-
-    fn initial_cpu_state(&self, mem: &GuestMemoryMmap, boot: &BootInfo) -> Result<CpuState> {
-        use crate::vcpu::{Aarch32Registers, Aarch32SystemRegisters};
-
-        let boot = match boot {
-            BootInfo::Arm(info) => info,
-            _ => return Err(Error::InvalidConfig("expected ARM boot info".to_string())),
-        };
-
-        let mut regs = Aarch32Registers::default();
-        regs.pc = boot.entry_point as u32;
-
-        // Set up initial stack at end of memory
-        let mem_end = mem.last_addr().raw_value().saturating_add(1);
-        let sp = ((mem_end - 16) & !0x7) as u32; // 8-byte aligned
-        regs.sp = sp;
-
-        // R0 = 0 (unused), R1 = machine type, R2 = DTB address
-        regs.r[0] = 0;
-        regs.r[1] = 0xFFFF_FFFF; // Machine type (0xFFFFFFFF = use DTB)
-        regs.r[2] = boot.dtb_addr.unwrap_or(0) as u32;
-
-        // Supervisor mode, IRQ/FIQ masked, ARM state.
-        regs.cpsr = 0xD3;
-
-        let sregs = Aarch32SystemRegisters::default();
-
-        Ok(CpuState::aarch32(regs, sregs))
-    }
-}
-
-// =============================================================================
 // ARMv8-A AArch32 Mode
 // =============================================================================
+
+/// UART base address, common for Versatile/RealView
+const ARMV8A32_UART_BASE: u64 = 0x1010_0000;
 
 pub struct Armv8a32VirtMachine;
 
@@ -751,12 +473,12 @@ impl Machine for Armv8a32VirtMachine {
     }
 
     fn serial_mmio_base(&self) -> Option<u64> {
-        Some(ARMV7A_UART_BASE)
+        Some(ARMV8A32_UART_BASE)
     }
 
     fn load_kernel(&self, mem: &GuestMemoryMmap, config: &VmConfig) -> Result<BootInfo> {
-        // Same as ARMv7-A for now
-        Armv7aVirtMachine::new().load_kernel(mem, config)
+        // Same as the S3C64xx board for now
+        load_linux(mem, config)
     }
 
     #[cfg(all(feature = "kvm", target_os = "linux", target_arch = "x86_64"))]
@@ -767,8 +489,7 @@ impl Machine for Armv8a32VirtMachine {
     }
 
     fn initial_cpu_state(&self, mem: &GuestMemoryMmap, boot: &BootInfo) -> Result<CpuState> {
-        // Same as ARMv7-A for now
-        Armv7aVirtMachine::new().initial_cpu_state(mem, boot)
+        armv7a_initial_cpu_state(mem, boot)
     }
 }
 
@@ -885,8 +606,8 @@ impl Machine for CortexRMachine {
     }
 
     fn load_kernel(&self, mem: &GuestMemoryMmap, config: &VmConfig) -> Result<BootInfo> {
-        // Similar to ARMv7-A
-        Armv7aVirtMachine::new().load_kernel(mem, config)
+        // Same as the S3C64xx board for now
+        load_linux(mem, config)
     }
 
     #[cfg(all(feature = "kvm", target_os = "linux", target_arch = "x86_64"))]
@@ -898,13 +619,19 @@ impl Machine for CortexRMachine {
 
     fn initial_cpu_state(&self, mem: &GuestMemoryMmap, boot: &BootInfo) -> Result<CpuState> {
         // Cortex-R uses AArch32 state
-        Armv7aVirtMachine::new().initial_cpu_state(mem, boot)
+        armv7a_initial_cpu_state(mem, boot)
     }
 }
 
+// Names of the S3C64xx board from before it had its own module.
+pub use super::s3c64xx::boot::{
+    DTB_ADDR as ARMV7A_DTB_ADDR, INITRD_ADDR as ARMV7A_INITRD_ADDR, RAM_BASE as ARMV7A_RAM_BASE,
+    TEXT_OFFSET as ARMV7A_TEXT_OFFSET,
+};
+pub use super::s3c64xx::{S3c64xxMachine as Armv7aVirtMachine, S3c64xxMachine as Armv7aArch};
+
 // Compatibility names retained for the previous architecture terminology.
 pub use Aarch64VirtMachine as Aarch64Arch;
-pub use Armv7aVirtMachine as Armv7aArch;
 pub use Armv8a32VirtMachine as Armv8a32Arch;
 pub use CortexMMachine as CortexMArch;
 pub use CortexRMachine as CortexRArch;

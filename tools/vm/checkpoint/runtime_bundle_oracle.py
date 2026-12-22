@@ -60,6 +60,8 @@ def main():
         'crates/vm/src/runtime/checkpoint/capture.rs',
         'crates/vm/src/runtime/checkpoint/restore.rs',
         'crates/vm/src/runtime/devices/pci/mod.rs',
+        'crates/vm/src/machine/x86_64/pc/pci/mod.rs',
+        'crates/vm/src/machine/x86_64/pc/pci/windows.rs',
         'crates/devices/core/src/pci/checkpoint.rs',
         'crates/vm/src/snapshot/pci/mod.rs',
         'crates/vm/src/snapshot/physical_memory/mod.rs',

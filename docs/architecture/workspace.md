@@ -1,3 +1,5 @@
+[← Documentation home](../../README.md)
+
 # Workspace boundaries
 
 The [root manifest](../../Cargo.toml) selects resolver 3 and lists default
@@ -45,12 +47,13 @@ MMIO transformations, RISC-V atomic operations, reservation tracking and
 Windows backing allocation. It [allocates guest RAM](../../crates/memory/src/guest.rs)
 and, with its `kvm` feature, registers that RAM with a KVM virtual machine. It
 also checks guest memory capacity and computes
-the PC RAM ranges on either side of the device window. The
-[AArch64 virt map](../../crates/memory/src/arm_virt.rs) defines PL011
-and GICv3 placement for device-tree construction, software MMIO and
-checkpoint validation.
+the PC RAM ranges on either side of the device window.
 
-[`rax-platform`](../../crates/platform/src/lib.rs) writes flattened device
+[`rax-platform`](../../crates/platform/src/lib.rs) describes the platforms that
+backends and machines share. The
+[AArch64 virt map](../../crates/platform/src/arm_virt.rs) defines PL011
+and GICv3 placement for device-tree construction, software MMIO and
+checkpoint validation. The crate also writes flattened device
 trees and the PC's ACPI and MP tables. KVM and the VM publish the same tables
 with the interrupt controller identity each one reports. The crate depends
 only on `rax-core` and guest memory, and constructs no devices.
@@ -140,7 +143,8 @@ or a scalar implementation for each instruction family.
 
 The [Arm model](../../crates/isa/arm/model/src/lib.rs) defines shared
 profiles, memory interfaces, A64, A32 and Thumb decoders, AArch32 arithmetic,
-Jazelle and XScale register state and checkpoint validation,
+Jazelle and XScale register state and checkpoint validation, AArch64
+[control register bits](../../crates/isa/arm/model/src/aarch64/control.rs),
 PSTATE validation and pointer authentication effects. CPU execution
 and SMIR both use these definitions. The
 [floating-point registers](../../crates/isa/arm/model/src/common/vfp.rs) that
@@ -343,8 +347,10 @@ The [JIT lowerer](../../crates/smir/x86_64/src/lower/jit/) groups native
 exits, fault handling and guest memory operations by instruction family.
 SMIR owns the mapping lifetime, cache maintenance and [guest entry points](../../crates/smir/src/runtime/entry/mod.rs).
 The root runtime re-exports `ExecMem` for existing callers.
-The [packet lowerer](../../crates/smir/src/lower/cross/hexagon/)
-keeps its private frame layout and calling convention together.
+The [Hexagon ABI](../../crates/smir/src/abi/hexagon/) fixes the packet frame
+cells that hold registers, status and requests, and transfers guest registers.
+The [packet lowerer](../../crates/smir/src/lower/cross/hexagon/) allocates the
+remaining cells for each packet, because their number depends on its operations.
 
 [`rax-oracle`](../../crates/oracle/src/lib.rs) decodes and lifts supplied
 bytes and serializes the result as JSON. Seeded analysis evaluates the lifted

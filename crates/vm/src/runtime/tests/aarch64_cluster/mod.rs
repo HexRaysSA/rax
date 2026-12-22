@@ -1,6 +1,7 @@
 //! Shared platform restoration through the real VMM admission/commit path.
 use super::*;
 use crate::config::{CliConfig, MemorySize};
+use crate::machine::x86_64::pc::pci::GuestDmaMem;
 use crate::vcpu::Aarch64Registers;
 use rax_core::timing::ClockMode;
 use std::sync::atomic::{AtomicU64, Ordering};

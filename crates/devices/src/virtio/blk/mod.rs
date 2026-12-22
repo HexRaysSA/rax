@@ -25,7 +25,8 @@
 //! ranges are supported when negotiated; topology/geometry config fields are
 //! not implemented. Indirect descriptor tables are supported when negotiated.
 
-use super::block_image::BlockImage;
+use rax_devices_core::block_image::BlockImage;
+
 use super::{DescriptorChain, Mem, VIRTIO_F_VERSION_1, VirtQueue, VirtioDevice};
 
 /// virtio-blk DeviceID.

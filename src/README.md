@@ -16,8 +16,8 @@ address-space view used by the VM debugger.
 [`rax-state`](../crates/state/src/lib.rs) owns guest register files and the
 [CPU snapshot](../crates/state/src/snapshot.rs) exposed through `vm::vcpu::state`.
 It also owns the [emulator state](../crates/state/src/x86_64/emulator.rs) used by `vm::snapshot`.
-[`rax-checkpoint`](../crates/checkpoint/src/lib.rs) supplies the publication
-scope and per-CPU permits exposed through `vm::memory::checkpoint`, plus
+[`rax-checkpoint`](../crates/checkpoint/src/lib.rs) supplies the
+[publication scope and per-CPU permits](../crates/checkpoint/src/publication/mod.rs) exposed through `vm::memory::checkpoint`, plus
 `vm::vcpu::PreparedCheckpointCapture` for source-bound media. Its
 resource bindings and compressed records are exposed through `vm::snapshot`.
 [`rax-memory`](../crates/memory/src/lib.rs) supplies shared RAM, reservations,
@@ -75,7 +75,7 @@ implementation path:
 | Directory | Owns |
 |---|---|
 | `isa/` | Public imports for the five [ISA crates](../crates/isa/) |
-| [`crates/vm/src/machine/`](../crates/vm/src/machine/) | Board selection, with boards under `arm/`, `hexagon/`, `riscv/` and `x86_64/`. [rax-platform](../crates/platform/src/) owns the device tree writer and PC firmware tables. Exposed as `rax::machine`. |
+| [`crates/vm/src/machine/`](../crates/vm/src/machine/) | Board selection, with boards under `arm/`, `hexagon/`, `riscv/` and `x86_64/`. [rax-platform](../crates/platform/src/) owns the AArch64 virt address map, the device tree writer and PC firmware tables. Exposed as `rax::machine`. |
 | `backend/` | Compatibility imports for [software, KVM and HVF virtual machines](../crates/backend/src/) and their [software vCPU adapters](../crates/backend/emulator/src/) |
 | `devices/` | Compatibility imports for [device models and buses](../docs/architecture/devices.md) in `rax-devices`, `rax-devices-core`, `rax-devices-arm`, `rax-devices-hexagon` and `rax-devices-pc`. Arm GIC imports remain under `isa::arm::aarch64::gic`. |
 | `vm/` | Compatibility imports for the [runtime](../crates/vm/src/runtime/), [snapshots](../crates/vm/src/snapshot/), memory and vCPU contracts |

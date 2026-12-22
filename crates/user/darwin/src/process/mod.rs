@@ -32,25 +32,6 @@ pub use super::scheduling::RunStatus;
 pub(crate) mod family;
 pub(crate) mod usage;
 
-#[cfg(test)]
-pub(crate) mod bounded_tests;
-#[cfg(test)]
-mod continuation_tests;
-#[cfg(test)]
-mod exclusive_tests;
-#[cfg(all(test, unix))]
-mod fifo_lifetime_tests;
-#[cfg(test)]
-mod guarded_fd_tests;
-#[cfg(test)]
-mod pauth_tests;
-#[cfg(all(test, unix))]
-mod pipe_drain_tests;
-#[cfg(test)]
-mod step_tests;
-#[cfg(all(test, unix))]
-mod timed_lock_tests;
-
 /// Instructions per scheduling slice for arm64 threads (x86-64 threads
 /// yield on the core's own ~1 ms timer).
 pub const DEFAULT_SLICE_INSNS: u64 = 1 << 20;

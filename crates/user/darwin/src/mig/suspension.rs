@@ -109,7 +109,8 @@ mod tests {
             ipc::disp,
             msg::{self, Sender, bits},
         },
-        process::{DarwinProcess, RunStatus, bounded_tests::process},
+        process::{DarwinProcess, RunStatus},
+        tests::harness::process,
     };
 
     fn call(process: &mut DarwinProcess, id: i32, body: Vec<u8>) -> Vec<u8> {

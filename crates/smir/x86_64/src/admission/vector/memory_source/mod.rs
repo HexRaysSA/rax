@@ -1,26 +1,26 @@
 //! Fail-closed helper-backed VEX binary memory-source admission.
 
-mod vex_byte_shuffle;
-mod vex_fp_binary;
-mod vex_horizontal_integer;
-mod vex_ifma52;
-mod vex_integer_dot;
-mod vex_integer_dot_ext;
-mod vex_integer_minmax;
-mod vex_integer_multiply_add;
-mod vex_integer_pack;
-mod vex_interleave;
-mod vex_pmul_high_word;
-mod vex_pmul_low;
-mod vex_shared_count_shift;
-mod vex_variable_shift;
-mod vex_widening_dword_multiply;
+mod byte_shuffle;
+mod fp_binary;
+mod horizontal_integer;
+mod ifma52;
+mod integer_dot;
+mod integer_dot_ext;
+mod integer_minmax;
+mod integer_multiply_add;
+mod integer_pack;
+mod interleave;
+mod pmul_high_word;
+mod pmul_low;
+mod shared_count_shift;
+mod variable_shift;
+mod widening_dword_multiply;
 
-pub(crate) use vex_ifma52::{X86JitVexIfma52MemorySequence, x86_jit_vex_ifma52_memory_sequence};
-pub(crate) use vex_integer_dot::{
+pub(crate) use ifma52::{X86JitVexIfma52MemorySequence, x86_jit_vex_ifma52_memory_sequence};
+pub(crate) use integer_dot::{
     X86JitVexIntegerDotMemorySequence, x86_jit_vex_integer_dot_memory_sequence,
 };
-pub(crate) use vex_integer_dot_ext::{
+pub(crate) use integer_dot_ext::{
     X86JitVexIntegerDotExtMemorySequence, x86_jit_vex_integer_dot_ext_memory_sequence,
 };
 
@@ -958,7 +958,7 @@ pub(crate) fn x86_jit_vex_binary_memory_sequence(
     ) {
         return Some(sequence);
     }
-    if let Some(sequence) = vex_byte_shuffle::sequence(
+    if let Some(sequence) = byte_shuffle::sequence(
         block,
         index,
         instruction_bytes,
@@ -1015,7 +1015,7 @@ pub(crate) fn x86_jit_vex_binary_memory_sequence(
     ) {
         return Some(sequence.binary);
     }
-    if let Some(sequence) = vex_integer_multiply_add::sequence(
+    if let Some(sequence) = integer_multiply_add::sequence(
         block,
         index,
         instruction_bytes,
@@ -1024,7 +1024,7 @@ pub(crate) fn x86_jit_vex_binary_memory_sequence(
     ) {
         return Some(sequence);
     }
-    if let Some(sequence) = vex_interleave::sequence(
+    if let Some(sequence) = interleave::sequence(
         block,
         index,
         instruction_bytes,
@@ -1033,7 +1033,7 @@ pub(crate) fn x86_jit_vex_binary_memory_sequence(
     ) {
         return Some(sequence);
     }
-    if let Some(sequence) = vex_integer_pack::sequence(
+    if let Some(sequence) = integer_pack::sequence(
         block,
         index,
         instruction_bytes,
@@ -1042,7 +1042,7 @@ pub(crate) fn x86_jit_vex_binary_memory_sequence(
     ) {
         return Some(sequence);
     }
-    if let Some(sequence) = vex_shared_count_shift::sequence(
+    if let Some(sequence) = shared_count_shift::sequence(
         block,
         index,
         instruction_bytes,
@@ -1051,7 +1051,7 @@ pub(crate) fn x86_jit_vex_binary_memory_sequence(
     ) {
         return Some(sequence);
     }
-    if let Some(sequence) = vex_variable_shift::sequence(
+    if let Some(sequence) = variable_shift::sequence(
         block,
         index,
         instruction_bytes,
@@ -1060,7 +1060,7 @@ pub(crate) fn x86_jit_vex_binary_memory_sequence(
     ) {
         return Some(sequence);
     }
-    if let Some(sequence) = vex_integer_minmax::sequence(
+    if let Some(sequence) = integer_minmax::sequence(
         block,
         index,
         instruction_bytes,
@@ -1069,7 +1069,7 @@ pub(crate) fn x86_jit_vex_binary_memory_sequence(
     ) {
         return Some(sequence);
     }
-    if let Some(sequence) = vex_pmul_low::sequence(
+    if let Some(sequence) = pmul_low::sequence(
         block,
         index,
         instruction_bytes,
@@ -1078,7 +1078,7 @@ pub(crate) fn x86_jit_vex_binary_memory_sequence(
     ) {
         return Some(sequence);
     }
-    if let Some(sequence) = vex_pmul_high_word::sequence(
+    if let Some(sequence) = pmul_high_word::sequence(
         block,
         index,
         instruction_bytes,
@@ -1087,7 +1087,7 @@ pub(crate) fn x86_jit_vex_binary_memory_sequence(
     ) {
         return Some(sequence);
     }
-    if let Some(sequence) = vex_widening_dword_multiply::sequence(
+    if let Some(sequence) = widening_dword_multiply::sequence(
         block,
         index,
         instruction_bytes,
@@ -1096,7 +1096,7 @@ pub(crate) fn x86_jit_vex_binary_memory_sequence(
     ) {
         return Some(sequence);
     }
-    if let Some(sequence) = vex_horizontal_integer::sequence(
+    if let Some(sequence) = horizontal_integer::sequence(
         block,
         index,
         instruction_bytes,
@@ -1105,7 +1105,7 @@ pub(crate) fn x86_jit_vex_binary_memory_sequence(
     ) {
         return Some(sequence);
     }
-    if let Some(sequence) = vex_fp_binary::horizontal_addsub_sequence(
+    if let Some(sequence) = fp_binary::horizontal_addsub_sequence(
         block,
         index,
         instruction_bytes,
@@ -1322,12 +1322,7 @@ pub(crate) fn x86_jit_vex_binary_memory_sequence(
         }
         VexBinaryKind::FloatingPointArithmetic => {
             if load.x86_hint != Some(X86OpHint::VecAlign(X86VecAlign::Unaligned))
-                || !vex_fp_binary::packed_arithmetic_encoding_valid(
-                    &consumer.kind,
-                    map,
-                    prefix,
-                    opcode,
-                )
+                || !fp_binary::packed_arithmetic_encoding_valid(&consumer.kind, map, prefix, opcode)
             {
                 return None;
             }

@@ -19,7 +19,7 @@
 //!   `clear_jit_cache`.
 
 use super::*;
-use crate::aarch64::sctlr;
+use rax_model_arm::aarch64::control::sctlr;
 use rax_smir::abi::aarch64::{A64_FAST_TLB_MASK, A64_FAST_TLB_SIZE, A64FastTlbEntry};
 
 /// Direct-mapped read and write fast TLBs owned by [`Aarch64JitState`].

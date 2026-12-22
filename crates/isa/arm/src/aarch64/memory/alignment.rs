@@ -1,7 +1,7 @@
 //! Stack-pointer checks precede effective-address formation and data alignment.
 
 use crate::aarch64::cpu::AArch64Cpu;
-use crate::aarch64::sctlr;
+use rax_model_arm::aarch64::control::sctlr;
 use rax_model_arm::common::cpu::{AccessType, ArmError, MemoryFaultInfo, MemoryFaultType};
 
 impl AArch64Cpu {

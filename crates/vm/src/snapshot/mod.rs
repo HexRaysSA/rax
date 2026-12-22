@@ -58,7 +58,7 @@ mod pci;
 use crate::memory::validate_guest_memory_size;
 use crate::vcpu::state::CpuState;
 pub use bundle::SnapshotBundle;
-pub use pci::{MediaSnapshot, PciSnapshot};
+pub use pci::{MediaSnapshot, PciDeviceCheckpoint, PciEndpointCheckpoint, PciSnapshot};
 
 /// Magic number for checkpoint files: "RAXCKPT\0"
 const CHECKPOINT_MAGIC: [u8; 8] = *b"RAXCKPT\0";

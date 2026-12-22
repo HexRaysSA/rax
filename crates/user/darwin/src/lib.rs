@@ -82,3 +82,6 @@ pub use filesystem as vfs;
 pub use memory as vm;
 pub use process::{DarwinConfig, DarwinProcess, ExitStatus, SpawnError};
 pub use scheduling::RunStatus;
+
+#[cfg(test)]
+mod tests;

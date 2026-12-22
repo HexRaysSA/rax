@@ -24,20 +24,21 @@ def load(path):
 
 
 def bridge(index):
-    functions = [(0, 0x1237, 0x060000, 0, [], False)]
+    # The last field holds the interrupt line and pin.
+    functions = [(0, 0x1237, 0x060000, 0, [], (0, 0))]
     if index:
         functions += [
-            (1, 0x100E, 0x020000, 6, [(0, 0xFC000000, 0x20000, False)], True),
-            (2, 0x7020, 0x0C0300, 1, [(4, 0xC001, 32, True)], False),
+            (1, 0x100E, 0x020000, 6, [(0, 0xFC000000, 0x20000, False)], (0, 1)),
+            (2, 0x7020, 0x0C0300, 1, [(4, 0xC001, 32, True)], (0, 0)),
             (
                 3,
                 0x5845,
                 0x010802,
                 6,
                 [(0, 0xE0000000 if index == 3 else 0xFC100000, 8192, False)],
-                False,
+                (11, 1),
             ),
-            (4, 0x2922, 0x010601, 6, [(5, 0xFC200000, 8192, False)], False),
+            (4, 0x2922, 0x010601, 6, [(5, 0xFC200000, 8192, False)], (10, 1)),
             (
                 5,
                 0x2415,
@@ -47,7 +48,7 @@ def bridge(index):
                     (0, 0xE001 if index == 3 else 0xD001, 256, True),
                     (1, 0xE101 if index == 3 else 0xD101, 64, True),
                 ],
-                False,
+                (0, 0),
             ),
         ]
     out = bytearray(b'RAXPCI01') + struct.pack(
@@ -57,11 +58,11 @@ def bridge(index):
         6 if index else 0,
     )
     routes = []
-    for key, device, kind, command, bars, pin in functions:
+    for key, device, kind, command, bars, interrupt in functions:
         data = bytearray(256)
         struct.pack_into('<HHH', data, 0, 0x8086, device, command)
         data[9:12] = kind.to_bytes(3, 'little')
-        data[0x3D] = int(pin)
+        data[0x3C:0x3E] = bytes(interrupt)
         metadata = [bytes(8) for _ in range(6)]
         for slot, base, size, io in bars:
             struct.pack_into('<I', data, 0x10 + slot * 4, base)
@@ -217,6 +218,9 @@ def main():
     sources = [
         'crates/vm/src/runtime/construction.rs',
         'crates/vm/src/runtime/devices/pci/mod.rs',
+        'crates/vm/src/machine/x86_64/pc/pci/mod.rs',
+        'crates/vm/src/machine/x86_64/pc/pci/windows.rs',
+        'crates/vm/src/snapshot/pci/mod.rs',
         'crates/devices/core/src/bus/mod.rs',
         'crates/devices/core/src/pci/mod.rs',
         'crates/devices/core/src/pci/checkpoint.rs',
@@ -233,7 +237,9 @@ def main():
     ] + [
         f'crates/devices/src/{group}/{model}/{source}'
         for group, models in [
-            ('peripheral', ['e1000', 'uhci', 'ac97']),
+            ('network', ['e1000']),
+            ('usb', ['uhci']),
+            ('audio', ['ac97']),
             ('storage', ['nvme', 'ahci']),
         ]
         for model in models

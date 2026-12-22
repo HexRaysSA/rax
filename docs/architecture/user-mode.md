@@ -56,7 +56,7 @@ its own `crates/user/{linux,darwin,windows}/src/` directory.
 | Exceptions | `signal/` | `exception.rs`, `signal/` | `seh/` |
 | Debugging | `debug.rs`, `ptrace/` | `debug.rs`, `syscall/bsd/ptrace/` | `debug.rs`, `context/debug.rs` |
 | Embedding | `embedding.rs` | `embedding.rs` | `embedding/` |
-| Unit tests | `tests/` and beside each module | `process/bounded_tests/` and beside each module | `scheduling/tests/` and beside each module |
+| Unit tests | `tests/` and beside each module | `tests/` and beside each module | `scheduling/tests/` and beside each module |
 
 Shared responsibilities have the same module name in each personality. Other
 modules use the terms of the operating system they implement. The imports
