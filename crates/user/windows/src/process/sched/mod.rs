@@ -910,16 +910,25 @@ mod tests {
     use std::collections::{BTreeMap, VecDeque};
     use std::sync::Arc;
 
-    mod exit_tests;
-
-    mod monitor_tests;
-
     mod bounded_tests;
-
-    mod services_tests;
-
+    mod configuration;
     mod current_el_tests;
+    mod exit_tests;
+    mod files;
+    mod graphics;
     mod instruction_debug_tests;
+    mod machine;
+    mod monitor_tests;
+    mod notifications;
+    mod object_manager;
+    mod ports;
+    mod processes;
+    mod security;
+    mod services_tests;
+    mod synchronization;
+    mod threads;
+    mod timers;
+    mod virtual_memory;
 
     fn process(arch: WinArch) -> Proc {
         let space = AddressSpace::new(SpaceConfig {

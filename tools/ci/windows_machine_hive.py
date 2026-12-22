@@ -129,7 +129,7 @@ def main():
     environment["RAX_MACHINE_HIVE_CORPUS"] = str(corpus)
     try:
         run(["cargo", "test", "--locked", "-p", "rax-user-windows", "--no-default-features", "--lib",
-            "services_tests::registry_tests::machine_hive::", "--", "--test-threads=1", "--nocapture"],
+            "configuration::registry_tests::machine_hive::", "--", "--test-threads=1", "--nocapture"],
             root, environment, output / "guest-replay.log")
         require_tests(output / "guest-replay.log", 4)
         run(["cargo", "test", "--locked", "-p", "rax-user-windows", "--no-default-features", "--lib",

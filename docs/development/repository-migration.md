@@ -800,7 +800,7 @@ when lowering an AArch64 instruction slice.
 | `user/mm/process_lease*`, `user/mm/process_owner*` | `crates/user/linux/src/process/mm/{lease,owner}/` |
 | `user/darwin/` | `crates/user/darwin/src/` including process control and GDB. Run `cargo test -p rax-user-darwin` for the library and `cargo test -p rax --test user_darwin` for integration. |
 | `user/{darwin,linux}/abi/` | `crates/user/{darwin,linux}/src/abi/`, with Linux compatibility tests in `compat/tests.rs` |
-| `user/windows/` | `crates/user/windows/src/`. Module roots use `mod.rs` when they have children. Run `cargo test -p rax-user-windows --lib` and omit `user::windows::` from test filters. Archived evidence uses the paths and names at capture time. |
+| `user/windows/` | `crates/user/windows/src/`. Module roots use `mod.rs` when they have children. Run `cargo test -p rax-user-windows --lib` and omit `user::windows::` from test filters. The native service tests from `process/sched/tests/services_tests/` are grouped beside it in `configuration/`, `files/`, `graphics/`, `machine/`, `notifications/`, `object_manager/`, `ports/`, `processes/`, `security/`, `synchronization/`, `threads/`, `timers/` and `virtual_memory/`. The shared fixtures stay in `services_tests/`. Archived evidence uses the paths and names at capture time. |
 | `user/windows/layout.rs`, `WinArch` in `user/windows/arch.rs` | `crates/user/windows/src/abi/{layout,arch}.rs` |
 | `Isa` in `user/cpu/mod.rs` | `crates/user/core/src/isa.rs` |
 | `user/cpu/` adapters | `crates/user/cpu/src/` with `arm/` renamed to `aarch32/`. Cross-adapter tests and public aliases stay under `src/user/cpu/`. |

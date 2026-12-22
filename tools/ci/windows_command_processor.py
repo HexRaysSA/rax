@@ -227,7 +227,7 @@ def main():
         capture_trees(root, output, architectures, env, tree_normalized))
     try:
         for name, selection, minimum in [
-            ("guest-replay", "services_tests::registry_tests::command_processor::", 4),
+            ("guest-replay", "configuration::registry_tests::command_processor::", 4),
             ("native-acquisition", "registry::installed::command_processor::tests::", 3),
         ]:
             log = output / (name + ".log")

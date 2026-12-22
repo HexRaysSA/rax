@@ -568,7 +568,7 @@ jobs:
           cargo test --locked --no-default-features --features all-guests,all-personalities --lib mui
           cargo test --locked --no-default-features -p rax-user-windows --lib process::wow64::
           python -m unittest discover -s docs/specifications/windows/native-process-image-information
-          cargo test --locked --no-default-features -p rax-user-windows --lib process::sched::tests::services_tests::process_query_tests::
+          cargo test --locked --no-default-features -p rax-user-windows --lib process::sched::tests::processes::process_query_tests::
           cargo test --locked --no-default-features --features all-guests,all-personalities --lib mapped_filename -- --test-threads=1
       - name: Portable process, console, and supplied-file regressions
         run: python tools/ci/process_embedding.py

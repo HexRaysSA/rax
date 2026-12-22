@@ -1,217 +1,19 @@
+//! Native service dispatch tests and the fixtures shared by the behavior groups beside this module.
+
 use super::*;
-use crate::loader::services::tests::table;
 
-mod thread_context_tests;
-
-mod thread_alert_tests;
-
-mod native_profile;
-
-mod object_query_tests;
-
-mod object_security_tests;
-
-mod object_file_name_tests;
-
+pub(super) use super::configuration::{nls_tests, registry_tests};
+pub(super) use super::files::file_open_tests;
 #[cfg(windows)]
-mod native_host_profile;
-
-mod alpc_tests;
-
-mod alpc_connect_tests;
-
-mod file_read_tests;
-
-mod pipe_tests;
-
-mod file_directory_tests;
-
-mod file_write_tests;
-
-mod file_create_tests;
-mod file_open_tests;
-mod security_device_tests;
-mod security_provider_tests;
-
-mod file_attributes_tests;
-
-mod volume_query_tests;
-
-mod file_information_tests;
-
-mod file_state_set_tests;
-
-mod semaphore_replay_tests;
-
-mod semaphore_tests;
-
-mod secure_connect_tests;
-
-mod connect_csr_tests;
-
-mod wow64_csr_tests;
-
-mod apphelp_tests;
-
-mod process_query_tests;
-
-mod process_family_tests;
-
-mod license_tests;
-
-mod process_console_tests;
-
-mod process_tls_tests;
-
-mod performance_counter_tests;
-
-mod system_time_tests;
-
-mod dynamic_function_table_tests;
-
-mod scheduler_shared_tests;
-
-mod data_section_tests;
-
-mod private_namespace_tests;
-mod section_create_tests;
-
-mod section_map_tests;
-mod section_open_tests;
-
-mod thread_token_tests;
-
-mod process_token_open_tests;
-
-mod process_open_tests;
-
-mod thread_open_tests;
-
-mod thread_lifecycle_tests;
-
-mod object_duplicate_tests;
-
-mod thread_create_tests;
-
-mod thread_query_tests;
-
-mod trace_event_tests;
-
-mod signing_compare_tests;
-
-mod processor_power_tests;
-
-mod memory_usage_tests;
-
-mod instruction_cache_tests;
-
-mod memory_prefetch_tests;
-
-mod cfg_target_tests;
-
-mod access_check_tests;
-mod token_query_tests;
-
-mod scheduler_slot_tests;
-
-mod emulation_basic_tests;
-
-mod allocate_ex_tests;
-
-mod processor_feature_tests;
-
-mod system_processor_tests;
-
-mod topology_tests;
-
-mod hypervisor_page_tests;
-
-mod numa_map_tests;
-
-mod event_tests;
-
-mod mutant_tests;
-
-mod native_wait_tests;
-
-mod native_delay_tests;
-
-mod native_apc_queue_tests;
-
-mod native_wait_replay_tests;
-
-mod mutant_replay_tests;
-
-mod io_completion_create_tests;
-
-mod worker_factory_create_tests;
-
-mod worker_factory_set_tests;
-
-mod worker_factory_soft_maximum_tests;
-
-mod worker_factory_binding_tests;
-
-mod wnf_process_event_tests;
-
-mod wnf_subscription_tests;
-
-mod wnf_system_subscription_tests;
-
-mod etw_notification_tests;
-
-mod etw_registration_tests;
-
-mod timer2_create_tests;
-
-mod timer2_arm_tests;
-
-mod timer2_arm_replay_tests;
-
-#[cfg(windows)]
-mod timer2_arm_leaf_tests;
-
-mod wait_packet_create_tests;
-
-mod wait_packet_associate_tests;
-
-mod hotpatch_tests;
-
-mod registry_tests;
-
-mod symbolic_link_open_tests;
-
-mod directory_open_tests;
-
-mod nls_tests;
-
-mod nls_initialize_tests;
-
-mod virtual_memory_tests;
-
-mod win32u_tests;
-
-mod gui_tests;
-
-mod code_integrity_tests;
-
-mod code_integrity_policies_tests;
-mod code_integrity_policy_tests;
-
-mod secure_boot_policy_tests;
-
-mod system_policy_tests;
-
-mod system_flush_tests;
-
-mod system_time_zone_tests;
-
-mod mui_tests;
-
-#[cfg(windows)]
-mod win32u_leaf_tests;
-
-fn fixture(
+pub(super) use super::machine::native_host_profile;
+pub(super) use super::machine::{native_profile, system_processor_tests};
+pub(super) use super::ports::secure_connect_tests;
+pub(super) use super::synchronization::{event_tests, native_wait_tests, semaphore_tests};
+pub(super) use super::threads::thread_open_tests;
+pub(super) use super::virtual_memory::{section_map_tests, virtual_memory_tests};
+pub(super) use crate::loader::services::tests::table;
+
+pub(super) fn fixture(
     arch: WinArch,
     name: &str,
     number: u32,
@@ -221,7 +23,7 @@ fn fixture(
     (process, thread)
 }
 
-fn stop(arch: WinArch, number: u32) -> CpuStop {
+pub(super) fn stop(arch: WinArch, number: u32) -> CpuStop {
     match arch {
         WinArch::Arm64 => CpuStop::Svc {
             imm: number as u16,
@@ -783,7 +585,14 @@ fn native_closed_spawn_selects_installed_ntdll_and_guest_api_set_map() {
     );
 }
 
-fn query_arguments(p: &mut Proc, t: &mut Thread, class: u32, out: u64, len: u32, ret: u64) {
+pub(super) fn query_arguments(
+    p: &mut Proc,
+    t: &mut Thread,
+    class: u32,
+    out: u64,
+    len: u32,
+    ret: u64,
+) {
     let sp = t.cpu.sp();
     t.cpu.set_pc(0x1234_0004);
     match p.arch {
@@ -822,7 +631,7 @@ fn query_arguments(p: &mut Proc, t: &mut Thread, class: u32, out: u64, len: u32,
     }
 }
 
-fn dispatch_query(p: &mut Proc, t: &mut Thread) -> Outcome {
+pub(super) fn dispatch_query(p: &mut Proc, t: &mut Thread) -> Outcome {
     if p.arch == WinArch::X86 {
         super::super::super::services::wow64(p, t, 0x1234_0000)
     } else {
@@ -830,7 +639,7 @@ fn dispatch_query(p: &mut Proc, t: &mut Thread) -> Outcome {
     }
 }
 
-fn query_fixture(arch: WinArch) -> (super::super::super::WindowsProcess, Thread, u64) {
+pub(super) fn query_fixture(arch: WinArch) -> (super::super::super::WindowsProcess, Thread, u64) {
     let (mut process, t) = fixture(arch, "NtQuerySystemInformation", 0x36);
     let p = process.state_mut();
     let scratch =
@@ -1539,26 +1348,3 @@ fn installed_native_range_query_executes_the_selected_leaf_and_actual_return() {
         assert!(t.frames.is_empty());
     }
 }
-
-mod wnf_query_tests;
-
-mod worker_factory_flags_tests;
-
-mod worker_factory_idle_tests;
-
-mod token_security_attributes_tests;
-
-mod token_security_attributes_replay_tests;
-
-#[cfg(windows)]
-mod token_security_attributes_leaf_tests;
-
-mod test_alert_tests;
-
-#[cfg(windows)]
-mod test_alert_leaf_tests;
-
-mod continue_alert_tests;
-
-#[cfg(windows)]
-mod continue_alert_leaf_tests;
