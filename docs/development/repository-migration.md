@@ -492,7 +492,7 @@ for both tiers. Use the filter `cpu::jit::` for native execution alone.
 |---|---|
 | `src/smir/ir/mod.rs` | `crates/smir/src/ir/{function,block,tests}.rs`. Execution state and compatibility exports stay in the root. |
 | `src/smir/ir/{arm_instruction,x86_retirement}.rs` | `crates/smir/src/ir/`. Tests that use native lowerers remain in `src/smir/ir/x86_retirement_tests.rs`. |
-| `src/smir/ir/x86_native_replay{.rs,/}` | `crates/smir/src/ir/x86_native_replay/`. Tests that exercise lifters remain under `src/smir/ir/x86_native_replay_tests/`, grouped in `evex/`, `vex/`, `legacy/` and `multi_encoding/`. |
+| `src/smir/ir/x86_native_replay{.rs,/}` | `crates/smir/src/ir/x86_native_replay/`, with `classifiers/` divided into `evex/`, `vex/`, `legacy/` and `multi_encoding/`. Tests that exercise lifters remain under `src/smir/ir/x86_native_replay_tests/`, grouped in `evex/`, `vex/`, `legacy/` and `multi_encoding/`. |
 | `src/smir/ir/{call,flags,trap,types}.rs` | `crates/smir/src/ir/` |
 | `src/smir/ir/ops.rs` | `crates/smir/src/ir/ops/mod.rs` for `SmirOp`, `kind.rs` for `OpKind` and `tests.rs` for operation tests |
 | `src/smir/ir/ops/` | `crates/smir/src/ir/ops/` |

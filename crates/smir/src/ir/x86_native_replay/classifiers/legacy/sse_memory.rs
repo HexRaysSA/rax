@@ -12,7 +12,7 @@
 //! `PCLMULQDQ`, `PCMPxSTRx`, `MASKMOVDQU`, MMX) and invalid/reserved forms
 //! fail closed and return `None`.
 
-use super::super::X86InstructionBytes;
+use super::X86InstructionBytes;
 
 /// Opcode escape map for a legacy SSE memory instruction.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]

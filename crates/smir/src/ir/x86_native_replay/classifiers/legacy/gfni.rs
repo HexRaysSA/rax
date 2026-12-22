@@ -2,8 +2,8 @@
 
 use std::collections::{HashMap, HashSet};
 
-use super::super::X86VexGfniMemoryKind;
 use super::X86InstructionBytes;
+use crate::ir::X86VexGfniMemoryKind;
 use crate::ir::ops::{OpKind, SmirOp};
 use crate::ir::types::{
     ArchReg, OpWidth, ShiftOp, SignExtend, SrcOperand, VReg, VecElementType, VecWidth, X86Reg,

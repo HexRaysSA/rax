@@ -1,8 +1,8 @@
 //! Exact EVEX packed-logical scalar-broadcast memory classification.
 
 use super::X86InstructionBytes;
-use super::evex_logic_memory::X86EvexLogicMemoryKind;
 use super::evex_memory::{memory_operand_end, vector_legacy_prefix_len};
+use super::logic_memory::X86EvexLogicMemoryKind;
 use crate::ir::types::{MemWidth, VecElementType, VecWidth};
 
 /// One exact EVEX packed-logical scalar-broadcast memory encoding rewritten to

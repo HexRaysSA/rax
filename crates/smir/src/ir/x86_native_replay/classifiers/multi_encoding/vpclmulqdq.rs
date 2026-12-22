@@ -1,7 +1,7 @@
 //! VEX/EVEX VPCLMULQDQ replay classification.
 
-use super::super::X86VpclmulqdqMemoryEncoding;
 use super::X86InstructionBytes;
+use crate::ir::X86VpclmulqdqMemoryEncoding;
 use crate::ir::types::VecWidth;
 
 fn memory_operand_end(bytes: &[u8], modrm_index: usize) -> Option<usize> {

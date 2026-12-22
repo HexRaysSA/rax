@@ -1,8 +1,8 @@
 //! Exact register-only legacy SHA-NI replay classification and semantic graph
 //! validation.
 
-use super::super::X86LegacyShaMemoryEncoding;
 use super::X86InstructionBytes;
+use crate::ir::X86LegacyShaMemoryEncoding;
 use crate::ir::ops::{OpKind, SmirOp, X86Sha32Op};
 use crate::ir::types::{ArchReg, SignExtend, VReg, VecElementType, X86Reg};
 

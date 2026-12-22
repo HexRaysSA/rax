@@ -1,9 +1,9 @@
 //! VEX and EVEX GFNI replay classification.
 
-use super::super::{X86VexGfniMemoryEncoding, X86VexGfniMemoryKind};
 use super::X86InstructionBytes;
 use super::evex_memory::{memory_operand_end, vector_legacy_prefix_len};
 use crate::ir::types::VecWidth;
+use crate::ir::{X86VexGfniMemoryEncoding, X86VexGfniMemoryKind};
 
 /// Native replay strategy for one exact EVEX affine GFNI memory source.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]

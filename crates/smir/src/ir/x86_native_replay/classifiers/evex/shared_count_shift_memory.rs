@@ -22,16 +22,16 @@ pub struct X86EvexSharedCountShiftMemoryEncoding {
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub(super) struct X86EvexSharedCountShiftRegisterFields {
-    pub(super) width: VecWidth,
-    pub(super) elem: VecElementType,
-    pub(super) shift: ShiftOp,
-    pub(super) destination: u8,
-    pub(super) source: u8,
-    pub(super) count: u8,
-    pub(super) writemask: Option<u8>,
-    pub(super) zeroing: bool,
-    pub(super) w: bool,
+pub(crate) struct X86EvexSharedCountShiftRegisterFields {
+    pub(crate) width: VecWidth,
+    pub(crate) elem: VecElementType,
+    pub(crate) shift: ShiftOp,
+    pub(crate) destination: u8,
+    pub(crate) source: u8,
+    pub(crate) count: u8,
+    pub(crate) writemask: Option<u8>,
+    pub(crate) zeroing: bool,
+    pub(crate) w: bool,
 }
 
 fn shared_count_shift_kind(opcode: u8, w: bool) -> Option<(VecElementType, ShiftOp)> {
@@ -51,7 +51,7 @@ fn shared_count_shift_kind(opcode: u8, w: bool) -> Option<(VecElementType, Shift
 }
 
 impl X86InstructionBytes {
-    pub(super) fn evex_register_shared_count_shift_fields(
+    pub(crate) fn evex_register_shared_count_shift_fields(
         &self,
     ) -> Option<X86EvexSharedCountShiftRegisterFields> {
         let bytes = self.as_slice();
