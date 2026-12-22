@@ -34414,16 +34414,14 @@ fn unsupported_system_extension_cases() -> Vec<(&'static str, &'static [u8])> {
         ],
     ));
 
-    if !host_cpu_flag("hreset") {
-        cases.push((
-            "hreset_unsupported_imm0",
-            &[0xf3, 0x0f, 0x3a, 0xf0, 0xc0, 0x00],
-        ));
-        cases.push((
-            "hreset_unsupported_immff",
-            &[0xf3, 0x0f, 0x3a, 0xf0, 0xc0, 0xff],
-        ));
-    }
+    cases.push((
+        "hreset_unsupported_imm0",
+        &[0xf3, 0x0f, 0x3a, 0xf0, 0xc0, 0x00],
+    ));
+    cases.push((
+        "hreset_unsupported_immff",
+        &[0xf3, 0x0f, 0x3a, 0xf0, 0xc0, 0xff],
+    ));
 
     if !host_cpu_flag("pconfig") {
         cases.push(("pconfig_unsupported", &[0x0f, 0x01, 0xc5]));
@@ -38522,7 +38520,9 @@ fn run_exception_marker_cases(name: &str, cases: Vec<ExceptionMarkerCase>, expec
         let code = build_fault_probe_code(case.op);
         // AMD checks the noncanonical SYSRET target after switching CPL.
         // Our ring-0 #GP marker has no stack for that privilege transition.
-        if case.label == "sysretq_noncanonical_rcx" && profile::amd() {
+        let lacks_oracle = (case.label == "sysretq_noncanonical_rcx" && profile::amd())
+            || profile::executes_hreset(oracle, &case);
+        if lacks_oracle {
             let out = run_interp_with_exception_trap(&code, &input, case.vector).unwrap();
             assert_eq!(scratch_marker(&out.scratch), expected_marker);
             interpreter_only += 1;
@@ -39174,10 +39174,7 @@ fn avx512_kvm_undefined_opcode_ud_corpus() {
 #[test]
 fn avx512_kvm_unsupported_system_extension_ud_corpus() {
     let cases = unsupported_system_extension_cases();
-    let mut expected = 2;
-    if !host_cpu_flag("hreset") {
-        expected += 2;
-    }
+    let mut expected = 4;
     if !host_cpu_flag("pconfig") {
         expected += 2;
     }
