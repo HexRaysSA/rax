@@ -796,7 +796,7 @@ when lowering an AArch64 instruction slice.
 
 | Former path under `src/` | Current path |
 |---|---|
-| `user/linux/` | `crates/user/linux/src/`. Run `cargo test -p rax-user-linux` for library tests. The `user_linux` integration target stays in the root package. |
+| `user/linux/` | `crates/user/linux/src/`. Run `cargo test -p rax-user-linux` for library tests. Tests from `src/tests/` are grouped in `embedding/`, `filesystem/`, `io/`, `ipc/`, `memory/`, `network/`, `processes/`, `scheduling/` and `tracing/`. The `user_linux` integration target stays in the root package. |
 | `user/mm/process_lease*`, `user/mm/process_owner*` | `crates/user/linux/src/process/mm/{lease,owner}/` |
 | `user/darwin/` | `crates/user/darwin/src/` including process control and GDB. Run `cargo test -p rax-user-darwin` for the library and `cargo test -p rax --test user_darwin` for integration. |
 | `user/{darwin,linux}/abi/` | `crates/user/{darwin,linux}/src/abi/`, with Linux compatibility tests in `compat/tests.rs` |

@@ -21,8 +21,8 @@ use crate::ptrace::{Link, LinkId, Msg, StopKind, Traced, call, opt, regs, req};
 use crate::signal::{SIGSTOP, SIGTRAP, SIGUSR1, SigInfo, code, sa};
 
 /// The tracer's end of thread 0's link to it.
-pub(super) struct Tracer {
-    pub(super) link: Link,
+pub(crate) struct Tracer {
+    pub(crate) link: Link,
 }
 
 fn e(errno: i32) -> i64 {
@@ -31,7 +31,7 @@ fn e(errno: i32) -> i64 {
 
 /// Makes thread 0 traced along its parent link with `options`, stopped in
 /// a signal-delivery-stop (`SIGSTOP`) so that the tracer can resume it.
-pub(super) fn traced(h: &mut Harness, options: u64) -> Tracer {
+pub(crate) fn traced(h: &mut Harness, options: u64) -> Tracer {
     let (mine, theirs) = Link::pair().unwrap();
     h.proc.state.parent_link = Some(mine);
     let tracer = h.proc.state.ppid;
@@ -51,7 +51,7 @@ pub(super) fn traced(h: &mut Harness, options: u64) -> Tracer {
 }
 
 /// A request to thread 0 as its tracer makes it: the answer and its bytes.
-pub(super) fn ask(
+pub(crate) fn ask(
     h: &mut Harness,
     tr: &mut Tracer,
     request: u64,
@@ -64,7 +64,7 @@ pub(super) fn ask(
 }
 
 /// A request to thread `tid`.
-pub(super) fn ask_on(
+pub(crate) fn ask_on(
     h: &mut Harness,
     tr: &mut Tracer,
     tid: i32,
@@ -94,7 +94,7 @@ pub(super) fn ask_on(
 
 /// Resumes thread 0 with `request` and signal `sig`, and lets it take the
 /// stop's verdict (as it would on its way back to user mode).
-pub(super) fn resume(h: &mut Harness, tr: &mut Tracer, request: u64, sig: u64) -> i64 {
+pub(crate) fn resume(h: &mut Harness, tr: &mut Tracer, request: u64, sig: u64) -> i64 {
     let (ret, _) = ask(h, tr, request, 0, sig, &[]);
     if ret == 0 && !crate::ptrace::tracee::resumed_in_call(&h.proc.threads[0]) {
         h.proc.deliver_signals(0);
@@ -385,7 +385,7 @@ fn a_tracer_gone_at_a_syscall_stop_sends_sigtrap_unless_tracesysgood() {
     // while this test expects immediate EOF. Create its links only inside
     // the selected child test, outside the shared parallel test process.
     if rax_user_core::test_support::fork::isolated(
-        "tests::ptrace_stops::a_tracer_gone_at_a_syscall_stop_sends_sigtrap_unless_tracesysgood",
+        "tests::tracing::ptrace_stops::a_tracer_gone_at_a_syscall_stop_sends_sigtrap_unless_tracesysgood",
     ) {
         return;
     }

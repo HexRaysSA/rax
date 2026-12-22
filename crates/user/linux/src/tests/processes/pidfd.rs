@@ -529,7 +529,7 @@ impl Drop for HostChild {
 #[test]
 fn a_host_watch_sees_another_process_end() {
     if rax_user_core::test_support::fork::isolated(
-        "tests::pidfd::a_host_watch_sees_another_process_end",
+        "tests::processes::pidfd::a_host_watch_sees_another_process_end",
     ) {
         return;
     }
@@ -562,7 +562,7 @@ fn a_host_watch_sees_another_process_end() {
 #[test]
 fn another_process_is_seen_through_the_host() {
     if rax_user_core::test_support::fork::isolated(
-        "tests::pidfd::another_process_is_seen_through_the_host",
+        "tests::processes::pidfd::another_process_is_seen_through_the_host",
     ) {
         return;
     }

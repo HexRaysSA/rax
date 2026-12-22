@@ -133,11 +133,6 @@ reason = "BSD calls without a shared subsystem."
 files = ["crates/user/darwin/src/syscall/bsd/misc.rs"]
 
 [[fragments]]
-owner = "rax-user-linux"
-reason = "Tests for system calls without a shared subsystem."
-files = ["crates/user/linux/src/tests/misc.rs"]
-
-[[fragments]]
 owner = "rax"
 reason = "Name predates the migration. Rename by behavior when next modified."
 files = ["src/smir/lower/aarch64/tests/misc.rs"]

@@ -10,7 +10,7 @@
 //! side is the fixtures `ptrace`, `ptracestops`, and `ptraceregs`.
 
 use super::super::harness::Harness;
-use super::super::ptrace_stops::{Tracer, traced};
+use super::super::tracing::ptrace_stops::{Tracer, traced};
 use super::arm;
 use crate::abi::LinuxAbi;
 use crate::abi::errno_table::*;

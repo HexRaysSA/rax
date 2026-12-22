@@ -9,7 +9,7 @@
 //! the fixture `ptrace32`'s.
 
 use super::super::harness::Harness;
-use super::super::ptrace_stops::{Tracer, traced};
+use super::super::tracing::ptrace_stops::{Tracer, traced};
 use crate::abi::LinuxAbi;
 use crate::abi::errno_table::*;
 use crate::ptrace::{Msg, regs, req};
