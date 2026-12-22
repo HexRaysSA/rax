@@ -35,458 +35,58 @@ use super::{
     X86_GUEST_XGETBV1_OFFSET, X86_GUEST_ZMM_OFFSET, X86_HOST_MXCSR_OFFSET, X86_STATE_PTR_AT_RBP,
 };
 
-// ---- module tree (auto-split) ----
-mod ac;
-pub use ac::*;
-#[cfg(feature = "smir-jit")]
-mod ah_flags;
-mod alignment_ac;
-pub use alignment_ac::*;
-#[cfg(feature = "smir-jit")]
-mod aes_memory_source;
-mod alu;
-mod avx_ymm16_state;
-pub use alu::*;
-mod bit_offset;
-pub use bit_offset::*;
-mod common;
-pub use common::*;
-mod block_analysis;
-mod control;
-pub use block_analysis::{X86BlockAnalyses, X86BlockAnalysis};
-mod retirement;
-pub use control::*;
-mod cache_maintenance;
-mod clts;
-pub(crate) use cache_maintenance::x86_cache_maintenance_shape_valid;
-mod legacy_high_byte_replay;
-#[cfg(feature = "smir-jit")]
-mod legacy_sha_memory_source;
-#[cfg(feature = "smir-jit")]
-mod legacy_sse_memory_source;
-#[cfg(feature = "smir-jit")]
-mod narrow_vector_leaf;
-mod native_replay;
-pub use clts::*;
-mod cli;
-pub use cli::*;
-mod helper_ops;
-pub use helper_ops::*;
-mod insn_fallback;
-pub use insn_fallback::X86FallbackBlock;
-mod near_control;
-pub use near_control::*;
-mod scalar_software;
-pub use scalar_software::X86HostScalarCaps;
-mod cmpxchg;
-pub use cmpxchg::*;
-#[cfg(feature = "smir-jit")]
-mod cmpccxadd;
-#[cfg(feature = "smir-jit")]
-pub use cmpccxadd::*;
-#[cfg(feature = "smir-jit")]
-mod movdir64b;
-mod sti;
-pub use sti::*;
-#[cfg(feature = "smir-jit")]
-mod stack_flags;
-#[cfg(feature = "smir-jit")]
-pub(crate) use stack_flags::*;
-mod cpuid;
 use rax_smir::lower::x86_64::{BitTestRegOp, ShiftCount};
 pub use rax_smir::lower::x86_64::{X86Cond, X86Emitter, X86SegPrefix};
-mod state_backed_replay;
-mod state_vec_gpr;
-pub(crate) use state_vec_gpr::*;
-mod xadd;
-pub use cpuid::*;
-pub(crate) use xadd::*;
-mod descriptor_table;
-pub use descriptor_table::*;
-#[cfg(feature = "smir-jit")]
-mod enter;
-#[cfg(feature = "smir-jit")]
-pub(crate) use enter::*;
-#[cfg(feature = "smir-jit")]
-mod leave;
-#[cfg(feature = "smir-jit")]
-pub(crate) use leave::*;
-#[cfg(feature = "smir-jit")]
-mod evex_alignr_memory_source;
-#[cfg(feature = "smir-jit")]
-mod evex_bf16_memory_source;
-#[cfg(feature = "smir-jit")]
-mod evex_broadcast_interleave_memory_source;
-#[cfg(feature = "smir-jit")]
-mod evex_broadcast_logic_memory_source;
-#[cfg(feature = "smir-jit")]
-mod evex_broadcast_memory_source;
-#[cfg(feature = "smir-jit")]
-mod evex_bw_shuffle_madd_memory_source;
-#[cfg(feature = "smir-jit")]
-mod evex_chunk_insert_memory_source;
-#[cfg(feature = "smir-jit")]
-mod evex_chunk_shuffle_memory_source;
-#[cfg(feature = "smir-jit")]
-mod evex_compress_memory_destination;
-#[cfg(feature = "smir-jit")]
-mod evex_dbpsadbw_memory_source;
-#[cfg(feature = "smir-jit")]
-mod evex_duplicate_move_memory_source;
-#[cfg(feature = "smir-jit")]
-mod evex_expand_memory_source;
-#[cfg(feature = "smir-jit")]
-mod evex_extract_memory_destination;
-#[cfg(feature = "smir-jit")]
-mod evex_fixup_imm_memory_source;
-#[cfg(feature = "smir-jit")]
-mod evex_fma3_memory_source;
-#[cfg(feature = "smir-jit")]
-mod evex_four_dot_product_memory_source;
-#[cfg(feature = "smir-jit")]
-mod evex_four_fma_memory_source;
-#[cfg(feature = "smir-jit")]
-mod evex_fp16_arithmetic_memory_source;
-#[cfg(feature = "smir-jit")]
-mod evex_fp16_complex_memory_source;
-#[cfg(feature = "smir-jit")]
-mod evex_fp16_narrow_memory_destination;
-#[cfg(feature = "smir-jit")]
-mod evex_fp_arithmetic_memory_source;
-#[cfg(feature = "smir-jit")]
-mod evex_fp_class_memory_source;
-#[cfg(feature = "smir-jit")]
-mod evex_fp_compare_memory_source;
-#[cfg(feature = "smir-jit")]
-mod evex_fp_flag_compare_memory_source;
-#[cfg(feature = "smir-jit")]
-mod evex_fp_interleave_memory_source;
-#[cfg(feature = "smir-jit")]
-mod evex_fp_shuffle_memory_source;
-#[cfg(feature = "smir-jit")]
-mod evex_full_permute_memory_source;
-#[cfg(feature = "smir-jit")]
-mod evex_gfni_affine_memory_source;
-#[cfg(feature = "smir-jit")]
-mod evex_gfni_multiply_memory_source;
-#[cfg(feature = "smir-jit")]
-mod evex_half_move_memory_source;
-#[cfg(feature = "smir-jit")]
-mod evex_integer_arithmetic_memory_source;
-#[cfg(feature = "smir-jit")]
-mod evex_integer_interleave_memory_source;
-#[cfg(feature = "smir-jit")]
-mod evex_integer_mask_memory_source;
-#[cfg(feature = "smir-jit")]
-mod evex_integer_minmax_memory_source;
-#[cfg(feature = "smir-jit")]
-mod evex_integer_narrow_memory_destination;
-#[cfg(feature = "smir-jit")]
-mod evex_integer_pack_memory_source;
-#[cfg(feature = "smir-jit")]
-mod evex_integer_unary_memory_source;
-#[cfg(feature = "smir-jit")]
-mod evex_lane_shuffle_memory_source;
-#[cfg(feature = "smir-jit")]
-mod evex_logic_memory_source;
-#[cfg(feature = "smir-jit")]
-mod evex_mask_blend_memory_source;
-#[cfg(feature = "smir-jit")]
-mod evex_masked_logic_memory_source;
-#[cfg(feature = "smir-jit")]
-mod evex_movntdqa_memory_source;
-#[cfg(feature = "smir-jit")]
-mod evex_multishift_memory_source;
-#[cfg(feature = "smir-jit")]
-mod evex_packed_abs_memory_source;
-#[cfg(feature = "smir-jit")]
-mod evex_packed_convert_memory_source;
-#[cfg(feature = "smir-jit")]
-mod evex_packed_extend_memory_source;
-#[cfg(feature = "smir-jit")]
-mod evex_packed_fp16_convert_memory_source;
-#[cfg(feature = "smir-jit")]
-mod evex_packed_fp_unary_memory_source;
-#[cfg(feature = "smir-jit")]
-mod evex_packed_funnel_shift_memory_source;
-#[cfg(feature = "smir-jit")]
-mod evex_packed_move_memory_source;
-#[cfg(feature = "smir-jit")]
-mod evex_packed_rotate_memory_source;
-#[cfg(feature = "smir-jit")]
-mod evex_packed_shift_imm_memory_source;
-#[cfg(feature = "smir-jit")]
-mod evex_packed_variable_shift_memory_source;
-#[cfg(feature = "smir-jit")]
-mod evex_psadbw_memory_source;
-#[cfg(feature = "smir-jit")]
-mod evex_range_memory_source;
-#[cfg(feature = "smir-jit")]
-mod evex_scalar_fp_arithmetic_memory_source;
-#[cfg(feature = "smir-jit")]
-mod evex_scalar_fp_compare_memory_source;
-#[cfg(feature = "smir-jit")]
-mod evex_scalar_fp_convert_memory_source;
-#[cfg(feature = "smir-jit")]
-mod evex_scalar_fp_to_int_memory_source;
-#[cfg(feature = "smir-jit")]
-mod evex_scalar_fp_unary_memory_source;
-#[cfg(feature = "smir-jit")]
-mod evex_scalar_insert_memory_source;
-#[cfg(feature = "smir-jit")]
-mod evex_scalar_int_to_fp_memory_source;
-#[cfg(feature = "smir-jit")]
-mod evex_scalar_memory_source_common;
-#[cfg(feature = "smir-jit")]
-mod evex_scalar_move_memory_source;
-#[cfg(feature = "smir-jit")]
-mod evex_scale_f_memory_source;
-#[cfg(feature = "smir-jit")]
-mod evex_shared_count_shift_memory_source;
-#[cfg(feature = "smir-jit")]
-mod evex_ternary_logic_memory_source;
-#[cfg(feature = "smir-jit")]
-mod evex_two_table_permute_memory_source;
-#[cfg(feature = "smir-jit")]
-mod evex_variable_permute_memory_source;
-#[cfg(feature = "smir-jit")]
-mod evex_vector_align_memory_source;
-#[cfg(feature = "smir-jit")]
-mod evex_vp2intersect_memory_source;
-#[cfg(feature = "smir-jit")]
-mod evex_vpshufbitqmb_memory_source;
-mod evex_vsib_memory;
-mod invlpg;
-pub use invlpg::*;
-mod invpcid;
-pub use invpcid::*;
-#[cfg(feature = "smir-jit")]
-mod io;
-#[cfg(feature = "smir-jit")]
-pub(crate) use io::*;
+
+mod block_analysis;
+mod common;
+mod control;
 mod dispatch;
-pub use dispatch::*;
-mod fsgsbase;
-pub use fsgsbase::*;
-mod far_jump;
-pub use far_jump::*;
-mod far_call;
-pub use far_call::*;
-mod far_return;
-pub use far_return::*;
-mod flag_control;
-pub(crate) use flag_control::*;
-mod fast_system_transfer;
-pub use fast_system_transfer::*;
-mod monitor_mwait;
-pub use monitor_mwait::*;
-mod mmx_movd_q;
-pub use mmx_movd_q::*;
-mod mxcsr;
-pub use mxcsr::*;
-mod opmask;
-pub use opmask::*;
-mod opmask_software;
-mod three_dnow;
 #[cfg(feature = "smir-jit")]
-pub(crate) use three_dnow::x86_jit_three_dnow_memory_sequence_len;
-mod waitpkg;
-pub use waitpkg::*;
-mod msr;
-pub use msr::*;
-mod pkru;
-pub use pkru::*;
-mod require_apx;
-mod require_sse4a;
-pub use require_sse4a::*;
-mod require_tbm;
-mod require_xop;
-pub use require_xop::*;
-mod read_control;
-pub use read_control::*;
-mod read_debug;
-pub use read_debug::*;
-mod rdpid;
-pub(crate) use rdpid::*;
-mod write_debug;
-pub use write_debug::*;
-mod write_control;
-pub use write_control::*;
-mod serialize;
-pub use serialize::*;
-mod selector;
-pub use selector::*;
-mod shift_group6;
-pub(crate) use shift_group6::*;
-mod smsw;
-pub use smsw::*;
-mod swapgs;
-pub use swapgs::*;
-mod timing;
-pub use timing::*;
-mod ops;
-pub(crate) use ops::x86_x87_state_shape_valid;
+mod evex;
 pub(crate) mod helper_abi;
+mod helper_ops;
+mod insn_fallback;
 mod jit;
-pub(crate) use jit::{
-    make_x86_stack_address, match_x86_stack_address, x86_guest_segment_base_offset,
-};
-mod scalar_alu_immediate;
-pub(crate) use scalar_alu_immediate::{
-    X86ScalarAluImmediate, scalar_alu_immediate_is_encodable, x86_scalar_alu_immediate_candidate,
-    x86_scalar_alu_immediate_shape, x86_scalar_alu_immediate_valid,
-};
-mod lmsw;
-pub use lmsw::*;
-mod mem_state_compare;
-pub use mem_state_compare::*;
-#[cfg(feature = "smir-jit")]
-mod push_value;
-#[cfg(feature = "smir-jit")]
-pub use push_value::*;
+mod legacy;
+mod lowerer;
 mod memory;
-pub use memory::*;
-#[cfg(feature = "smir-jit")]
-mod movbe_memory;
-#[cfg(feature = "smir-jit")]
-pub use movbe_memory::*;
-#[cfg(feature = "smir-jit")]
-mod movrs_memory;
-#[cfg(feature = "smir-jit")]
-pub use movrs_memory::*;
-mod mmx_helpers;
-pub use mmx_helpers::*;
-#[cfg(feature = "smir-jit")]
-mod mmx_memory_source;
-#[cfg(feature = "smir-jit")]
-pub use mmx_memory_source::*;
-mod misc;
-pub use misc::*;
+mod native_replay;
 mod native_stack_safety;
-mod simd;
-pub use simd::*;
-mod sse4a;
-pub use sse4a::*;
-mod xop;
-pub use xop::*;
+mod near_control;
+mod ops;
+mod retirement;
+mod scalar;
 mod state;
-pub use state::*;
-mod state_extend;
-pub(crate) use state_extend::*;
-mod random;
-pub(crate) use random::*;
-mod state_tbm;
-mod state_xchg;
-pub use state_tbm::*;
-mod state_alu;
-pub use state_alu::*;
-mod state_lea;
-pub use state_lea::*;
-mod state_multiply;
-pub(crate) use state_multiply::*;
-mod state_mulx;
-pub use state_mulx::*;
-mod state_address;
-pub use state_address::*;
-mod vbit_select;
-mod vector_helpers;
-pub use vbit_select::*;
-mod vector_compare;
-pub use vector_compare::*;
-#[cfg(feature = "smir-jit")]
-mod vector_maskmov;
-#[cfg(feature = "smir-jit")]
-pub use vector_maskmov::*;
+mod state_backed;
+mod system;
 #[cfg(test)]
 pub(crate) mod test_support;
 #[cfg(test)]
 mod tests;
+mod vector;
 #[cfg(feature = "smir-jit")]
-mod vbit_select_memory_source;
-#[cfg(feature = "smir-jit")]
-mod vector_compare_memory_source;
-#[cfg(feature = "smir-jit")]
-mod vex_alignr_memory_source;
-#[cfg(feature = "smir-jit")]
-mod vex_binary_memory_source;
-#[cfg(feature = "smir-jit")]
-mod vex_broadcast_memory_source;
-#[cfg(feature = "smir-jit")]
-mod vex_cross_lane_128_memory_source;
-#[cfg(feature = "smir-jit")]
-mod vex_duplicate_move_memory_source;
-#[cfg(feature = "smir-jit")]
-mod vex_estimate_memory_source;
-#[cfg(feature = "smir-jit")]
-mod vex_extract_memory_destination;
-#[cfg(feature = "smir-jit")]
-mod vex_fma4_memory_source;
-#[cfg(feature = "smir-jit")]
-mod vex_fp16_narrow_memory_destination;
-#[cfg(feature = "smir-jit")]
-mod vex_fp_compare_memory_source;
-#[cfg(feature = "smir-jit")]
-mod vex_fp_dot_product_memory_source;
-#[cfg(feature = "smir-jit")]
-mod vex_fp_flag_compare_memory_source;
-#[cfg(feature = "smir-jit")]
-mod vex_fp_shuffle_memory_source;
-#[cfg(feature = "smir-jit")]
-mod vex_gfni_memory_source;
-#[cfg(feature = "smir-jit")]
-mod vex_half_move_memory_source;
-#[cfg(feature = "smir-jit")]
-mod vex_immediate_blend_memory_source;
-#[cfg(feature = "smir-jit")]
-mod vex_immediate_permute_memory_source;
-#[cfg(feature = "smir-jit")]
-mod vex_lane_shuffle_memory_source;
-#[cfg(feature = "smir-jit")]
-mod vex_masked_memory;
-#[cfg(feature = "smir-jit")]
-mod vex_movntdqa_memory_source;
-#[cfg(feature = "smir-jit")]
-mod vex_mpsadbw_memory_source;
-#[cfg(feature = "smir-jit")]
-mod vex_ne_convert_memory_source;
-#[cfg(feature = "smir-jit")]
-mod vex_packed_convert_memory_source;
-#[cfg(feature = "smir-jit")]
-mod vex_packed_extend_memory_source;
-#[cfg(feature = "smir-jit")]
-mod vex_packed_string_memory_source;
-#[cfg(feature = "smir-jit")]
-mod vex_ptest_memory_source;
-#[cfg(feature = "smir-jit")]
-mod vex_round_memory_source;
-#[cfg(feature = "smir-jit")]
-mod vex_scalar_convert_memory_source;
-#[cfg(feature = "smir-jit")]
-mod vex_scalar_fp_memory_source;
-#[cfg(feature = "smir-jit")]
-mod vex_scalar_insert_memory_source;
-#[cfg(feature = "smir-jit")]
-mod vex_scalar_integer_memory_source;
-#[cfg(feature = "smir-jit")]
-mod vex_sm3_sm4_memory_source;
-#[cfg(feature = "smir-jit")]
-mod vex_sqrt_memory_source;
-#[cfg(feature = "smir-jit")]
-mod vex_unary_memory_source;
-#[cfg(feature = "smir-jit")]
-mod vex_variable_blend_memory_source;
-#[cfg(feature = "smir-jit")]
-mod vex_variable_permute_memory_source;
-#[cfg(feature = "smir-jit")]
-mod vex_vpermil2_memory_source;
-#[cfg(feature = "smir-jit")]
-mod vex_vsib_memory;
-#[cfg(feature = "smir-jit")]
-mod vpclmulqdq_memory_source;
-#[cfg(feature = "smir-jit")]
-mod xop_memory_source;
-mod xsetbv;
-pub(crate) use xsetbv::*;
+mod vex;
+
+pub use block_analysis::{X86BlockAnalyses, X86BlockAnalysis};
+pub use common::*;
+pub use control::*;
+pub use dispatch::*;
+pub use helper_ops::*;
+pub use insn_fallback::X86FallbackBlock;
+pub(crate) use jit::{
+    make_x86_stack_address, match_x86_stack_address, x86_guest_segment_base_offset,
+};
+pub use legacy::*;
+pub use lowerer::*;
+pub use memory::*;
+pub use near_control::*;
+pub(crate) use ops::x86_x87_state_shape_valid;
+pub use scalar::*;
+pub use state::*;
+pub use state_backed::*;
+pub use system::*;
+pub use vector::*;
 
 fn x86_state_backed_arch_gpr(reg: &VReg) -> bool {
     matches!(reg, VReg::Arch(ArchReg::X86(x86)) if x86.gpr_index().is_some_and(|index| index >= 16 || matches!(index, 4 | 5)))

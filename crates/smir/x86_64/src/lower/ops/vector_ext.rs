@@ -1402,7 +1402,7 @@ impl X86_64Lowerer {
         self.lower_op_vshift_ext(dst_reg, src_reg, amount, shift, elem, lanes, true)
     }
 
-    /// Dispatch `VNavg` and `VShiftAcc` (called from `lower_op_misc`).
+    /// Dispatch `VNavg` and `VShiftAcc` (called from `lower_op_system`).
     pub(crate) fn try_lower_vector_ext(&mut self, op: &SmirOp) -> Result<bool, LowerError> {
         match &op.kind {
             OpKind::VNavg {

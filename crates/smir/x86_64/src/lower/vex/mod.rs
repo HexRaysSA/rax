@@ -1,0 +1,43 @@
+//! VEX instructions that access guest memory through JIT helpers.
+
+use super::*;
+
+mod alignr;
+mod binary;
+mod broadcast;
+mod cross_lane_128;
+mod duplicate_move;
+mod estimate;
+mod extract;
+mod fma4;
+mod fp16_narrow;
+mod fp_compare;
+mod fp_dot_product;
+mod fp_flag_compare;
+mod fp_shuffle;
+mod gfni;
+mod half_move;
+mod immediate_blend;
+mod immediate_permute;
+mod lane_shuffle;
+mod masked;
+mod movntdqa;
+mod mpsadbw;
+mod ne_convert;
+mod packed_convert;
+mod packed_extend;
+mod packed_string;
+mod ptest;
+mod round;
+mod scalar_convert;
+mod scalar_fp;
+mod scalar_insert;
+mod scalar_integer;
+mod sm3_sm4;
+mod sqrt;
+mod unary;
+mod variable_blend;
+mod variable_permute;
+mod vpclmulqdq;
+mod vpermil2;
+mod vsib;

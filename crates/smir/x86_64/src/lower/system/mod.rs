@@ -1,0 +1,76 @@
+//! Privileged, control register, segment, far transfer and I/O operations.
+
+use super::*;
+
+mod ac;
+mod alignment_ac;
+mod cache_maintenance;
+mod cli;
+mod clts;
+mod cpuid;
+mod descriptor_table;
+mod far_call;
+mod far_jump;
+mod far_return;
+mod fast_system_transfer;
+mod fsgsbase;
+mod invlpg;
+mod invpcid;
+#[cfg(feature = "smir-jit")]
+mod io;
+mod lmsw;
+mod monitor_mwait;
+mod msr;
+mod mxcsr;
+mod pkru;
+mod rdpid;
+mod read_control;
+mod read_debug;
+mod require_apx;
+mod selector;
+mod serialize;
+mod shift_group6;
+mod smsw;
+mod sti;
+mod swapgs;
+mod timing;
+mod waitpkg;
+mod write_control;
+mod write_debug;
+mod xsetbv;
+
+pub use ac::*;
+pub use alignment_ac::*;
+pub(crate) use cache_maintenance::x86_cache_maintenance_shape_valid;
+pub use cli::*;
+pub use clts::*;
+pub use cpuid::*;
+pub use descriptor_table::*;
+pub use far_call::*;
+pub use far_jump::*;
+pub use far_return::*;
+pub use fast_system_transfer::*;
+pub use fsgsbase::*;
+pub use invlpg::*;
+pub use invpcid::*;
+#[cfg(feature = "smir-jit")]
+pub(crate) use io::*;
+pub use lmsw::*;
+pub use monitor_mwait::*;
+pub use msr::*;
+pub use mxcsr::*;
+pub use pkru::*;
+pub(crate) use rdpid::*;
+pub use read_control::*;
+pub use read_debug::*;
+pub use selector::*;
+pub use serialize::*;
+pub(crate) use shift_group6::*;
+pub use smsw::*;
+pub use sti::*;
+pub use swapgs::*;
+pub use timing::*;
+pub use waitpkg::*;
+pub use write_control::*;
+pub use write_debug::*;
+pub(crate) use xsetbv::*;

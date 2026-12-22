@@ -1,0 +1,44 @@
+//! Privileged, control register, segment and far transfer lowering tests.
+
+use super::*;
+
+mod ac;
+mod cache_maintenance;
+mod cli;
+mod clts;
+mod cpuid;
+mod descriptor_table;
+mod far_call;
+mod far_jump;
+mod far_pointer_load;
+mod far_return;
+mod fast_system_transfer;
+mod fsgsbase;
+mod invlpg;
+mod invpcid;
+mod lmsw;
+mod monitor_mwait;
+mod msr;
+mod mxcsr;
+mod pkru;
+mod pmc;
+mod pop_segment;
+mod push_segment;
+mod rdpid;
+mod read_control;
+mod read_debug;
+mod require_apx;
+mod selector;
+mod selector_query;
+mod selector_verify;
+mod serialize;
+mod smsw;
+mod sti;
+mod swapgs;
+mod timing;
+mod tsx;
+mod waitpkg;
+mod write_control;
+mod write_debug;
+mod x87_control;
+mod xsetbv;

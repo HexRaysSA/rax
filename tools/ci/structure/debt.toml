@@ -58,10 +58,10 @@ files = [
     ["crates/smir/x86_64/src/admission/tests/gate/integer.rs", 3623, 110157],
     ["crates/smir/x86_64/src/admission/tests/gate/memory.rs", 2834, 77960],
     ["crates/smir/x86_64/src/admission/tests/vector/state.rs", 3721, 108879],
-    ["crates/smir/x86_64/src/lower/tests/misc.rs", 5245, 155690],
-    ["crates/smir/x86_64/src/lower/tests/simd.rs", 4523, 144750],
-    ["crates/smir/x86_64/src/lower/tests/state/part2.rs", 2338, 78425],
-    ["crates/smir/x86_64/src/lower/tests/state/part3.rs", 2420, 78003],
+    ["crates/smir/x86_64/src/lower/tests/encoding.rs", 5245, 155687],
+    ["crates/smir/x86_64/src/lower/tests/state_backed/bits.rs", 2420, 77994],
+    ["crates/smir/x86_64/src/lower/tests/state_backed/shifts.rs", 2338, 78418],
+    ["crates/smir/x86_64/src/lower/tests/vector/simd.rs", 4523, 144750],
 ]
 
 [[oversized]]
@@ -126,21 +126,6 @@ files = [
     "crates/smir/src/lift/x86_64/simd/evex/misc.rs",
     "crates/smir/src/lift/x86_64/simd/sse/misc.rs",
     "crates/smir/src/lift/x86_64/simd/vector/misc.rs",
-]
-
-[[fragments]]
-owner = "rax-smir-x86_64"
-reason = "Names predate the migration. Rename by behavior when next modified."
-files = [
-    "crates/smir/x86_64/src/lower/avx10/tests_part1.rs",
-    "crates/smir/x86_64/src/lower/avx10/tests_part2.rs",
-    "crates/smir/x86_64/src/lower/avx10/tests_part3.rs",
-    "crates/smir/x86_64/src/lower/misc.rs",
-    "crates/smir/x86_64/src/lower/ops/misc.rs",
-    "crates/smir/x86_64/src/lower/tests/misc.rs",
-    "crates/smir/x86_64/src/lower/tests/state/part1.rs",
-    "crates/smir/x86_64/src/lower/tests/state/part2.rs",
-    "crates/smir/x86_64/src/lower/tests/state/part3.rs",
 ]
 
 [[fragments]]

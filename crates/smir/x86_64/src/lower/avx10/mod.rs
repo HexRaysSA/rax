@@ -14,11 +14,7 @@ mod sw_bridge_codec;
 pub use sw_bridge::X86HostVectorCaps;
 pub(crate) use sw_bridge::{x86_avx10_sw_bridge_active_on_host, x86_avx10_sw_bridge_eligible};
 #[cfg(test)]
-mod tests_part1;
-#[cfg(test)]
-mod tests_part2;
-#[cfg(test)]
-mod tests_part3;
+mod tests;
 
 /// Result type for AVX10 lowering operations
 pub type Avx10LowerResult<T> = Result<T, LowerError>;

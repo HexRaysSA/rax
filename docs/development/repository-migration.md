@@ -679,6 +679,17 @@ read-modify-write sequences, conditional loads, division, bit operations
 and stack transfers each have a module. The former `jit_*.rs` siblings moved
 into the same directory without the repeated prefix.
 
+The remaining lowering files use the same groups as the admission checks:
+`evex/`, `vex/`, `legacy/`, `scalar/`, `vector/`, `system/` and
+`state_backed/`. Shared emission, control flow and memory addressing stay in
+`lower/`. The file names lose the group prefix and the `_memory_source` or
+`_memory_destination` suffix, so `evex_expand_memory_source.rs` is
+`evex/expand.rs` and `state_lea.rs` is `state_backed/lea.rs`. The VSIB lane
+helpers used by both encodings are in `vector/vsib.rs`, and `misc.rs` is
+`lowerer.rs`. The tests follow the same layout. `tests/misc.rs` is
+`tests/encoding.rs`, and the numbered `tests/state/` files are `moves.rs`,
+`shifts.rs` and `bits.rs` in `tests/state_backed/`.
+
 ### Native register state and caches
 
 | Former path under `src/smir/lower/runtime/` | Current path under `crates/smir/src/` |

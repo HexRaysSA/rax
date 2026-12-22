@@ -1,169 +1,18 @@
-//! tests.rs
+//! Lowering tests grouped by instruction category.
 
 use crate::lower::*;
 
-// ---- split test submodules ----
-#[cfg(test)]
-mod ac;
-#[cfg(test)]
 mod addr32_memory;
-#[cfg(all(test, feature = "smir-jit"))]
-mod ah_flags;
-#[cfg(test)]
-mod alu;
-#[cfg(test)]
-mod apx;
-#[cfg(all(test, feature = "smir-jit"))]
-mod atomic_rmw;
-#[cfg(all(test, feature = "smir-jit"))]
-mod bit_offset;
-mod cache_maintenance;
-#[cfg(test)]
 mod call_helpers;
-#[cfg(test)]
-mod cli;
-#[cfg(test)]
-mod clts;
-#[cfg(all(test, feature = "smir-jit"))]
-mod cmpxchg;
-#[cfg(test)]
-mod core_expansion;
-#[cfg(test)]
-mod cpuid;
-#[cfg(test)]
-mod descriptor_table;
-#[cfg(test)]
-mod far_call;
-#[cfg(test)]
-mod far_jump;
-#[cfg(test)]
-mod far_pointer_load;
-#[cfg(test)]
-mod far_return;
-#[cfg(test)]
-mod fast_system_transfer;
-#[cfg(test)]
-mod flag_control;
-#[cfg(test)]
-mod fp_binary;
-#[cfg(test)]
-mod fsgsbase;
-#[cfg(test)]
+mod encoding;
 mod helper_ops;
-#[cfg(test)]
-mod invlpg;
-#[cfg(test)]
-mod invpcid;
-#[cfg(test)]
 mod jit;
-#[cfg(test)]
-mod lmsw;
-#[cfg(all(test, feature = "smir-jit"))]
-mod mem_rmw_flagless;
-#[cfg(all(test, feature = "smir-jit"))]
-mod mem_state_compare;
-#[cfg(test)]
 mod memory;
-#[cfg(test)]
-mod misc;
-#[cfg(test)]
-mod mmx_helpers;
-#[cfg(all(test, feature = "smir-jit"))]
-mod mmx_memory_source;
-#[cfg(test)]
-mod mmx_xmm_transfer;
-#[cfg(test)]
-mod monitor_mwait;
-#[cfg(all(test, feature = "smir-jit"))]
-mod movbe_memory;
-#[cfg(test)]
-mod msr;
-#[cfg(test)]
-mod mxcsr;
-#[cfg(test)]
-mod opmask;
-#[cfg(test)]
-mod pkru;
-#[cfg(test)]
-mod pmc;
-#[cfg(test)]
-mod pop_segment;
-#[cfg(all(test, feature = "smir-jit"))]
-mod push_flags;
-#[cfg(test)]
-mod push_segment;
-#[cfg(all(test, feature = "smir-jit"))]
-mod push_value;
-#[cfg(test)]
-mod random;
-#[cfg(test)]
-mod rdpid;
-#[cfg(test)]
-mod read_control;
-#[cfg(test)]
-mod read_debug;
-#[cfg(test)]
-mod require_apx;
-#[cfg(test)]
-mod selector;
-#[cfg(test)]
-mod selector_query;
-#[cfg(test)]
-mod selector_verify;
-#[cfg(test)]
-mod serialize;
-#[cfg(test)]
-mod simd;
-#[cfg(test)]
-mod smsw;
-#[cfg(test)]
-mod sse4a;
-#[cfg(test)]
-mod state;
-#[cfg(test)]
-mod state_alu;
-#[cfg(test)]
-mod state_lea;
-#[cfg(test)]
-mod state_mem_load;
-#[cfg(test)]
-mod state_multiply;
-#[cfg(test)]
-mod sti;
-#[cfg(test)]
-mod swapgs;
-#[cfg(test)]
-mod tbm;
-#[cfg(test)]
-mod timing;
-#[cfg(test)]
-mod track4a_core_closure;
-#[cfg(test)]
-mod track4b_vector_closure;
-#[cfg(test)]
-mod tsx;
-#[cfg(test)]
-mod vbit_select;
-#[cfg(test)]
-mod vector_compare;
-#[cfg(all(test, feature = "smir-jit"))]
-mod vector_maskmov;
-#[cfg(test)]
-mod vector_tier1;
-#[cfg(test)]
-mod waitpkg;
-#[cfg(test)]
-mod write_control;
-#[cfg(test)]
-mod write_debug;
-#[cfg(test)]
-mod x87_control;
-#[cfg(test)]
-mod xadd;
-#[cfg(test)]
-mod xop;
-#[cfg(test)]
-mod xsetbv;
+mod scalar;
+mod state_backed;
+mod system;
+mod vector;
+
 use rax_smir::ir::flags::{FlagSet, FlagUpdate};
 use rax_smir::ir::memory::MemoryError;
 use rax_smir::ir::types::{

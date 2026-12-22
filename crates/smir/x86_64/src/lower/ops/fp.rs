@@ -1450,7 +1450,7 @@ impl X86_64Lowerer {
                 Ok(())
             }
 
-            _ => self.lower_op_misc(op),
+            _ => self.lower_op_system(op),
         }
     }
 }

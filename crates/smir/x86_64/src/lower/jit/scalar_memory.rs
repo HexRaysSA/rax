@@ -1,6 +1,6 @@
 //! Scalar guest-memory helper calls and precise fault boundaries.
 
-use super::super::evex_vsib_memory::X86JitVsibLane;
+use super::super::vector::vsib::X86JitVsibLane;
 use super::super::{X86_64Lowerer, X86Emitter};
 use super::fast_tlb::{DeferredMemSlowPath, FastTlbPatch};
 use crate::regalloc::PhysReg;
