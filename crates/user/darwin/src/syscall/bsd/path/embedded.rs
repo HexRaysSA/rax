@@ -54,7 +54,10 @@ fn path_with_workspace_base(
     ids: (u32, u32),
 ) -> Result<(String, Option<Entry>), Errno> {
     if directory.is_none() || path.is_empty() || path.starts_with(b"/") {
-        return Ok((crate::vfs::Vfs::absolute_guest_path(path, base)?, None));
+        return Ok((
+            crate::filesystem::Vfs::absolute_guest_path(path, base)?,
+            None,
+        ));
     }
     let path = std::str::from_utf8(path).map_err(|_| Errno::EINVAL)?;
     let base = std::str::from_utf8(base).map_err(|_| Errno::EINVAL)?;

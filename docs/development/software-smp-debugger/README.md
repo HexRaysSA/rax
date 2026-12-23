@@ -127,7 +127,8 @@ instructions. Debugger writes can modify an ordinary RAM page through a guest
 read-only mapping. The complete packet must translate and pass backing, host
 permission and device-hole checks before any byte is published. Writes invalidate
 all CPUs' derived x86 code/translation caches and use the shared tracked-writer
-boundary, including exclusive-monitor invalidation.
+boundary, including exclusive-monitor invalidation. On software AArch64, a write
+discards the compiled code of every CPU.
 
 The software view includes the emulator's modeled overflow RAM backing above
 the configured RAM size. A regression executes a guest load through that backing

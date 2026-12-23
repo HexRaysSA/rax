@@ -1,7 +1,7 @@
 //! Variable UTF-16 names retain the full required byte length on overflow.
 use super::super::named_object::{Checked, status};
 use super::records::{Publication, Record};
-use crate::fs::{FileIdentity, FileNameOrigin};
+use crate::filesystem::{FileIdentity, FileNameOrigin};
 use crate::hle::Ctx;
 use crate::nt::status::*;
 use crate::objects::Object;

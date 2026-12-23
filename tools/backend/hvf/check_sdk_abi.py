@@ -117,7 +117,7 @@ def main() -> int:
     vmcs_aliases = json.loads(alias_file.read_text())
     if not vmcs_fields or set(vmcs_aliases) - set(vmcs_fields):
         raise ValueError("Empty VMCS fields or stale SDK-name alias mapping")
-    event_source = backend / "x86_64/native/sync_exit.rs"
+    event_source = backend / "x86_64/native/execution/sync_exit.rs"
     event_text = event_source.read_text()
     event_constant = re.search(r"^pub\(crate\) const VM_EXIT_INTERRUPTION_INFO_FIELD: u32 = ([^;]+);", event_text, re.M)
     if not event_constant:

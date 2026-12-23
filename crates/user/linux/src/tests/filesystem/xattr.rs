@@ -156,7 +156,7 @@ fn namespaces_follow_xattr_permission_and_the_handlers() {
 fn only_linux_names_are_listed() {
     let mut h = Harness::new(LinuxAbi::X86_64);
     let f = File::new("host");
-    use crate::fs::xattr::{self, Obj};
+    use crate::filesystem::xattr::{self, Obj};
     xattr::set(Obj::Path(&f.0, true), b"com.example.host", b"x", 0).unwrap();
     xattr::set(Obj::Path(&f.0, true), b"user.mine", b"y", 0).unwrap();
     let path = cstr(&h, 0x100, f.path().as_bytes());

@@ -9,6 +9,7 @@ on:
       - Cargo.toml
       - Cargo.lock
       - capi/**
+      - crates/**
       - src/**
       - vendor/vm-memory/**
   pull_request:
@@ -18,6 +19,7 @@ on:
       - Cargo.toml
       - Cargo.lock
       - capi/**
+      - crates/**
       - src/**
       - vendor/vm-memory/**
   workflow_dispatch:

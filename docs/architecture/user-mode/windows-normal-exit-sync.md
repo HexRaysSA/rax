@@ -30,7 +30,7 @@ userland is still an active, incomplete objective.
 The retained [Microsoft `ExitProcess` page](../../specifications/windows/services/thread-sync/exitprocess.md)
 specifies termination/signaling of peers before `DLL_PROCESS_DETACH`, and
 explicitly notes that a peer-held lock can deadlock a detach callback. The
-current [scheduler](../../../crates/user/windows/src/process/sched/mod.rs) previously
+current [scheduler](../../../crates/user/windows/src/scheduling/mod.rs) previously
 called the terminal `sync::on_process_exit` at the start of normal exit; that
 erased initialized critical-section admission before the callbacks. The
 preserved pre-change CLI `/tmp/rax-bootstrap-cs-frontier.Et15f3/rax-user`
@@ -45,7 +45,7 @@ These are baseline failures, not passing postcondition tests.
 
 | ID | Assumption | Basis | Dependent result | Stress test | Falsification probe | Status |
 |---|---|---|---|---|---|---|
-| N1 | Guest threads in one process execute serially on one host scheduler thread | `process::sched::run` selects/runs one thread per slice | Host wait-map and ownership transition needs no host mutex | Multiple peers, completed polls, callback reentry | Observe simultaneous guest `run` calls mutating one `Proc` | Confirmed for current scheduler |
+| N1 | Guest threads in one process execute serially on one host scheduler thread | `scheduling::Scheduler` selects/runs one thread per slice | Host wait-map and ownership transition needs no host mutex | Multiple peers, completed polls, callback reentry | Observe simultaneous guest `run` calls mutating one `Proc` | Confirmed for current scheduler |
 | N2 | RAX's synthetic SRW/critical-section words are an internal profile, not a native Windows private layout | `sync.rs` encodes host ownership/waiters and validates its own SRW word | Exact old-word allowance and lazy reconciliation | Read-only/unmapped storage, hostile changed word, new shared acquirer | A claimed native-private-layout API exposes a conflicting required word | Retained; native word-layout equivalence unknown |
 | N3 | Peer-held lock ownership survives peer termination for detach callbacks | Microsoft `ExitProcess` deadlock remark and current guest storage contract | Do not unlock dead owners | Caller acquisition while terminated peer owns CS/SRW | Selected native reference shows required owner release | Confirmed contract; native private representation unknown |
 | N4 | The selected ordinary PE fixtures have genuine compiler-selected startup and unchanged binaries | Retained fixture producer/IAT/entry receipts and immutable image check | Ten integration acceptance cells | `main`/`wmain`, three ABIs, 1/4096 slices | Rebuild/IAT/entry differs or image bytes mutate | Confirmed producer/guest evidence; native Windows execution unknown |
@@ -61,7 +61,7 @@ scheduling and synthetic address-keyed synchronization are affected;
 guest-memory permissions are observed through existing checked access, not
 changed. The registered Windows integration runner and audit are affected.
 The touched scheduler test group was moved without changed assertions to
-[a 68-line sibling](../../../crates/user/windows/src/process/sched/tests/exit_tests.rs),
+[a 68-line sibling](../../../crates/user/windows/src/scheduling/tests/exit_tests.rs),
 bringing `sched.rs` to 1,494 lines below the approximate 1,500-line soft
 ceiling; both extracted test functions execute and pass.
 

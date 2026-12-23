@@ -59,7 +59,7 @@ fn prepare(fixture: &Fixture, count: u8) -> Vmm {
         let (cpu_id, mut cpu, end) = profile_cpu(&raw);
         cpu.vfp.mvfr0 |= 1 << 24;
         let mut data = raw.data[..8].to_vec();
-        data.extend(crate::codec::serialize(&(cpu_id, cpu)).unwrap());
+        data.extend(rax_core::codec::serialize(&(cpu_id, cpu)).unwrap());
         data.extend_from_slice(&raw.data[end..]);
         raw.data = data;
         let public = vm.vcpus[id].get_state().unwrap();

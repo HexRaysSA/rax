@@ -1,5 +1,5 @@
 use super::{ObjId, Objects};
-use crate::fs::FileNameOrigin;
+use crate::filesystem::FileNameOrigin;
 
 impl Objects {
     pub(crate) fn set_file_name_origin(

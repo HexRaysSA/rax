@@ -6,7 +6,7 @@ use std::os::unix::ffi::OsStrExt;
 
 use crate::abi::Errno;
 use crate::fd::FdTable;
-use crate::vfs::Vfs;
+use crate::filesystem::Vfs;
 
 /// A host call's result: `Err` with the translated `errno` when negative.
 pub fn check(r: libc::c_int) -> Result<libc::c_int, Errno> {

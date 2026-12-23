@@ -2,9 +2,9 @@
 //! Five stdcall arguments, including a scalar ULONG byte count. No request
 //! invokes host CSR: selected immutable bytes and two owned VMs supply it.
 use super::query::{probe_write, write_guard_result};
+use crate::abi::layout::offsets;
 use crate::arch::WinArch;
 use crate::hle::{ApiErr, ApiResult, Ctx, Flow};
-use crate::layout::offsets;
 use crate::memory::{Mem, VmError, prot};
 use crate::nt::status::*;
 use crate::object_namespace::LookupError;

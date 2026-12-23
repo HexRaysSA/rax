@@ -7,8 +7,8 @@ and unbound execution retain the previous elapsed-nanoseconds times three
 conversion. IA32_TSC_ADJUST remains a wrapping cycle offset.
 
 The helper is shared by direct RDTSC/RDTSCP, TSC MSR reads/writes, the existing
-legacy PMC profile and the x86 native JIT callback. It now lives in the focused
-`cpu_timing.rs` module. Instruction privilege, register-destination, AUX, MSR
+legacy PMC profile and the x86 native JIT callback. It lives in
+`crates/isa/x86_64/src/cpu/timing.rs`. Instruction privilege, register-destination, AUX, MSR
 validation and PMC-width logic are unchanged. The PMC profile remains independent
 of the per-vCPU TSC adjustment. This is a virtual clock policy; retirement units
 are not a claim about physical processor cycle counts.

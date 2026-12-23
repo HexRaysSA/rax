@@ -17,6 +17,9 @@ pub mod context;
 mod nand;
 pub use nand::{NAND_BYTES_PER_PAGE, NAND_BYTES_PER_SPARE, NAND_NUM_BANKS, S5lNand};
 
+mod nor;
+pub use nor::S5lNor;
+
 // =============================================================================
 // UART (Samsung-style, S5L layout — identical register offsets to s3c64xx)
 // =============================================================================

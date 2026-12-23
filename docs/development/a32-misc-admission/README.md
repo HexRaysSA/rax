@@ -29,9 +29,9 @@ all feature/security profiles or physical AArch32 execution.
 Run the complete owning targets from the repository root:
 
 ```sh
-cargo +stable test --locked --no-default-features --features x86_64-suite,smir-jit --test a32_fp_controls
-cargo +stable test --locked --no-default-features --features x86_64-suite,smir-jit --test arm_vfp_a32
-cargo +stable test --locked --no-default-features --features x86_64-suite,smir-jit --test arm
+cargo +stable test --locked --no-default-features --features guest-arm,x86_64-suite,smir-jit --test a32_fp_controls
+cargo +stable test --locked --no-default-features --features guest-arm,x86_64-suite,smir-jit --test arm_vfp_a32
+cargo +stable test --locked --no-default-features --features guest-arm,x86_64-suite,smir-jit --test arm
 ```
 
 The independent primary reference is Arm DDI0597 ID032025, retained at

@@ -1,7 +1,7 @@
 //! Fixed query-only native acquisition; guest flags and pointers never enter it.
 use super::super::mui::{MAX_MUI_BYTES, language_generation};
 use super::{invalid, invalid_status};
-use crate::layout::{KUSER_SHARED_DATA, kuser};
+use crate::abi::layout::{KUSER_SHARED_DATA, kuser};
 use std::ffi::{CStr, c_void};
 use std::io;
 use std::ptr::NonNull;

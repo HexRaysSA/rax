@@ -1,9 +1,9 @@
 //! Actual stopped VMM buses service native CPU frontiers without guest entry.
 use super::*;
 use crate::config::{CliConfig, MemorySize};
-use crate::devices::bus::{IoDevice, MmioDevice};
 use crate::runtime::interrupts::serial::drive_legacy_serial_irq;
 use crate::vcpu::CheckpointIoState;
+use rax_devices::bus::{IoDevice, MmioDevice};
 use std::sync::Mutex;
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::time::Duration;
@@ -80,8 +80,9 @@ fn runtime_native_legacy_restore_rejects_pending_peer_io() {
         fixture.exit(1),
         VcpuExit::IoInString { port: 0x3f8, .. } | VcpuExit::IoIn { port: 0x3f8, .. }
     ));
-    let cpu_image =
-        |vm: &Vmm, id: usize| crate::codec::serialize(&vm.vcpus[id].get_state().unwrap()).unwrap();
+    let cpu_image = |vm: &Vmm, id: usize| {
+        rax_core::codec::serialize(&vm.vcpus[id].get_state().unwrap()).unwrap()
+    };
     let live = [cpu_image(&fixture.vm, 0), cpu_image(&fixture.vm, 1)];
     let ram = fixture.vm.guest_mem.try_read_all().unwrap();
 
@@ -103,7 +104,7 @@ fn runtime_native_legacy_restore_rejects_pending_peer_io() {
     assert_eq!(cpu_image(&fixture.vm, 1), peer);
     assert_eq!(
         cpu_image(&fixture.vm, 0),
-        crate::codec::serialize(&snapshot.cpu_state).unwrap()
+        rax_core::codec::serialize(&snapshot.cpu_state).unwrap()
     );
     assert_eq!(
         fixture.vm.guest_mem.try_read_all().unwrap(),
@@ -140,7 +141,7 @@ fn runtime_native_pae_requires_the_complete_checkpoint() {
     // With a software producer label, only the native target's admission
     // can detect that publishing this state would omit the cached PDPTRs.
     projected.config.backend = BackendKind::Emulator;
-    let original = crate::codec::serialize(&projected.cpu_state).unwrap();
+    let original = rax_core::codec::serialize(&projected.cpu_state).unwrap();
     let CpuState::X86_64(cpu) = &mut projected.cpu_state else {
         unreachable!();
     };
@@ -154,7 +155,7 @@ fn runtime_native_pae_requires_the_complete_checkpoint() {
     let error = vm.restore_snapshot(&projected).unwrap_err();
     assert!(error.to_string().contains("cached PDPTRs"), "{error}");
     let live = vm.vcpus[0].get_state().unwrap();
-    assert_eq!(crate::codec::serialize(&live).unwrap(), original);
+    assert_eq!(rax_core::codec::serialize(&live).unwrap(), original);
     let memory = vm.guest_mem.memory();
     assert_eq!(
         memory.read_obj::<u64>(GuestAddress(0x2000)).unwrap(),
@@ -179,7 +180,7 @@ fn runtime_native_projected_cpu_rejection_rolls_back_the_entire_stopped_cpu_set(
     let encode = |entries: &[crate::snapshot::CpuSnapshot]| {
         entries
             .iter()
-            .map(|entry| crate::codec::serialize(&(&entry.state, &entry.emulator)).unwrap())
+            .map(|entry| rax_core::codec::serialize(&(&entry.state, &entry.emulator)).unwrap())
             .collect::<Vec<_>>()
     };
     for count in [2, 4] {
@@ -995,7 +996,7 @@ fn stopped_poweroff_quiesces_a_peer_already_inside_public_run() {
 #[test]
 #[ignore = "requires native Linux KVM; selected by KVM CI"]
 fn failed_second_cpu_setter_rolls_back_first_cpu_and_preserves_target_ram() {
-    use crate::backend::kvm::CheckpointImage;
+    use rax_backend::kvm::CheckpointImage;
 
     let mut source = Fixture::new(2);
     let mut target = Fixture::new(2);
@@ -1048,9 +1049,9 @@ fn failed_second_cpu_setter_rolls_back_first_cpu_and_preserves_target_ram() {
 #[test]
 #[ignore = "requires the managed native KVM irqchip"]
 fn native_uart_irq4_follows_the_saved_source_after_detached_restore() {
-    use crate::backend::kvm::KvmVm;
     use crate::snapshot::SnapshotBundle;
     use kvm_bindings::{KVM_IRQCHIP_PIC_MASTER, kvm_irqchip};
+    use rax_backend::kvm::KvmVm;
 
     let mut source = Fixture::with_construction(
         1,
@@ -1196,8 +1197,8 @@ fn native_uart_irq4_disagreement_rejects_before_publishing_the_vm() {
 #[test]
 #[ignore = "requires the managed native KVM irqchip"]
 fn native_uart_irq4_runtime_leaves_delivered_edge_clear_while_held() {
-    use crate::backend::kvm::KvmVm;
     use kvm_bindings::{KVM_IRQCHIP_IOAPIC, kvm_irqchip};
+    use rax_backend::kvm::KvmVm;
 
     let redelivered = |console_poll| {
         let mut fixture = Fixture::with_construction(
@@ -1286,8 +1287,8 @@ fn native_uart_irq4_runtime_leaves_delivered_edge_clear_while_held() {
 #[test]
 #[ignore = "requires the managed native KVM irqchip"]
 fn native_rtc_irq8_acknowledgement_updates_the_restored_kernel_line() {
-    use crate::backend::kvm::KvmVm;
     use crate::snapshot::SnapshotBundle;
+    use rax_backend::kvm::KvmVm;
 
     let mut source = Fixture::with_construction(
         1,

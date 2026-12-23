@@ -14,10 +14,10 @@
 use std::fmt::Write as _;
 
 use super::abi::open::O_CLOEXEC;
-use super::fs::anon::Anon;
-use super::fs::fd::{FileObject, FileType, OpenFile};
-use super::posix_timers::clock_now;
+use super::filesystem::anon::Anon;
+use super::filesystem::fd::{FileObject, FileType, OpenFile};
 use super::process::ProcState;
+use super::time::posix_timers::clock_now;
 
 /// Mount IDs by file system.
 pub(super) mod mnt {

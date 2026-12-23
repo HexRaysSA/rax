@@ -276,8 +276,8 @@ fn statfs_fills_compat_statfs_and_statfs64_checks_its_size() {
 
 /// A directory snapshot with controlled inode widths. Host-directory
 /// lookup is covered separately; this fixture isolates the compat layout.
-fn guest_directory(h: &mut Harness, entries: Vec<crate::fs::fd::DirEntry>) -> u64 {
-    use crate::fs::fd::{FileObject, FileType, NOFILE_HARD, OpenFile};
+fn guest_directory(h: &mut Harness, entries: Vec<crate::filesystem::fd::DirEntry>) -> u64 {
+    use crate::filesystem::fd::{FileObject, FileType, NOFILE_HARD, OpenFile};
     let file = OpenFile::new(
         FileObject::Synthetic(Vec::new().into()),
         FileType::Directory,
@@ -298,7 +298,7 @@ fn getdents_fills_compat_linux_dirent_and_readdir_one_entry() {
         [".", "..", "a", "bb", "ccc"]
             .into_iter()
             .enumerate()
-            .map(|(index, name)| crate::fs::fd::DirEntry {
+            .map(|(index, name)| crate::filesystem::fd::DirEntry {
                 ino: 100 + index as u64,
                 dtype: if name.starts_with('.') || name == "ccc" {
                     4
@@ -365,7 +365,7 @@ fn getdents_fills_compat_linux_dirent_and_readdir_one_entry() {
 
 #[test]
 fn compat_directory_inode_overflow_keeps_the_cursor_and_valid_prefix() {
-    use crate::fs::fd::DirEntry;
+    use crate::filesystem::fd::DirEntry;
     // ARM EABI has no old_readdir syscall entry; getdents/getdents64
     // remain available and exercise the same narrowing boundary.
     assert_eq!(LinuxAbi::Arm.number(Sysno::Readdir), None);

@@ -1,5 +1,5 @@
 //! VM lifetime and exclusion shared by every permanent Intel vCPU owner.
-use super::{bindings::*, native_memory, software_irq::SoftwareIoApic};
+use super::{bindings::*, memory::registration, software_irq::SoftwareIoApic};
 use rax_contracts::CheckpointBoundary;
 use rax_core::{Error, Result};
 use std::collections::BTreeSet;
@@ -9,7 +9,7 @@ use std::sync::{Mutex, RwLock};
 #[derive(Default)]
 pub(super) struct Lifetime {
     pub(super) quiescence: RwLock<()>,
-    pub(super) memory_layout: native_memory::Shared,
+    pub(super) memory_layout: registration::Shared,
     pub(super) software_ioapic: SoftwareIoApic,
     pub(super) cpus: Mutex<BTreeSet<u32>>,
     pub(super) configured: Mutex<Option<(u8, u64)>>,

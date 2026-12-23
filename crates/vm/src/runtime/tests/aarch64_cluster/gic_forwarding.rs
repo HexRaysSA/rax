@@ -27,7 +27,7 @@ fn same(source: &Vmm, target: &Vmm) {
             .unwrap()
             .arm_cluster()
             .unwrap();
-        crate::codec::serialize(&cluster.checkpoint().unwrap()).unwrap()
+        rax_core::codec::serialize(&cluster.checkpoint().unwrap()).unwrap()
     };
     assert_eq!(graph(source), graph(target));
     for id in 0..source.vcpus.len() {

@@ -27,7 +27,7 @@ use std::sync::Arc;
 
 use super::super::super::abi::errno::Errno;
 use super::super::super::abi::errno_table::*;
-use super::super::super::fs::fd::OpenFile;
+use super::super::super::filesystem::fd::OpenFile;
 use super::super::super::net::lx;
 use super::super::super::uring::abi::{cqe_flags, op};
 use super::super::super::uring::{Req, Ring, State, req_flags as rf};

@@ -3,7 +3,7 @@ use std::path::PathBuf;
 use std::sync::atomic::{AtomicU64, Ordering};
 
 use rax::user::windows::dll;
-use rax::user::windows::fs::DriveMap;
+use rax::user::windows::filesystem::DriveMap;
 use rax::user::windows::hle::{Api, Ctx, Flow, Item, Value};
 use rax::user::windows::memory::Mem;
 use rax::user::windows::objects::Object;

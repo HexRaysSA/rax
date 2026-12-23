@@ -407,7 +407,9 @@ impl S5L8900Vcpu {
                 } else {
                     self.cpu.regs[15] = target;
                 }
-                if advance_it && !rax_isa_arm::aarch32::instructions::thumb_restores_cpsr(&insn) {
+                if advance_it
+                    && !rax_isa_arm::aarch32::execute::instructions::thumb_restores_cpsr(&insn)
+                {
                     self.cpu.cpsr.advance_it_state();
                 }
                 StepOutcome::Progress

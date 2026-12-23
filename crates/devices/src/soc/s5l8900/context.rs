@@ -137,6 +137,14 @@ impl S5lLcd {
         Ok(())
     }
 }
+impl S5lNor {
+    pub fn validate_checkpoint(&self) -> Result<()> {
+        if self.unlock_step > 2 {
+            return Err(invalid("NOR unlock cycle out of range"));
+        }
+        Ok(())
+    }
+}
 
 #[cfg(test)]
 mod tests {
@@ -181,6 +189,11 @@ mod tests {
         let mut lcd = S5lLcd::new();
         lcd.tick_acc = 200_000;
         assert!(lcd.validate_checkpoint().is_err());
+        let mut nor = S5lNor::default();
+        nor.unlock_step = 2;
+        nor.validate_checkpoint().unwrap();
+        nor.unlock_step = 3;
+        assert!(nor.validate_checkpoint().is_err());
         let mut usb = S5lUsb::new();
         usb.fifos.pop();
         assert!(usb.validate_checkpoint().is_err());

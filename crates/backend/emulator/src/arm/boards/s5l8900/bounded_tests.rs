@@ -1,8 +1,8 @@
 //! Retirement frontiers through the actual S5L platform path.
 use super::*;
 use rax_contracts::RetirementStop;
-use rax_isa_arm::aarch32::cp15::Cpacr;
-use rax_isa_arm::aarch32::vfp::Fpscr;
+use rax_isa_arm::aarch32::system::cp15::Cpacr;
+use rax_model_arm::common::vfp::Fpscr;
 const CODE: u32 = 0x1000;
 fn fixture(words: &[u32]) -> S5L8900Vcpu {
     let mem = Arc::new(GuestMemoryMmap::from_ranges(&[(GuestAddress(0), 0x4000usize)]).unwrap());

@@ -37,6 +37,33 @@ consult its worker count before retrying a host fork after quiescence.
 | `user::linux` | Linux loading, ABI conversion, syscalls, scheduling, and signals |
 | `user::darwin` | macOS loading, `fork`, `execve` and `posix_spawn`, BSD system calls, Mach traps and messages, MIG kernel servers, threads and psynch, kqueues, work queues and workloops, signals |
 
+## Personality modules
+
+Each personality implements the same responsibilities. Paths are relative to
+its own `crates/user/{linux,darwin,windows}/src/` directory.
+
+| Responsibility | Linux | Darwin | Windows |
+|---|---|---|---|
+| ABI definitions | `abi/` | `abi/` | `abi/`, `nt/` |
+| CPU and thread state | `arch/` | `arch.rs`, `thread_state/` | `arch/`, `context/` |
+| Program loading | `loader.rs`, `exec.rs`, `stack.rs` | `loader.rs`, `exec/`, `stack.rs` | `loader/`, `process/start/` |
+| Processes | `process/`, `children/` | `process/`, `fork/` | `process/` |
+| Scheduling | `scheduling.rs`, `parallel.rs`, `futex.rs` | `scheduling/`, `parallel.rs`, `psynch/`, `workq/` | `scheduling/`, `sync/` |
+| Memory | `memory/`, `syscall/mem.rs` | `memory.rs`, `syscall/mem/`, `syscall/mach/vm.rs` | `memory/`, `heap.rs` |
+| Filesystem | `filesystem/`, `procfs/`, `fsnotify/` | `filesystem.rs`, `syscall/bsd/path/` | `filesystem/`, `dll/files/`, `dll/native/file_open/` |
+| I/O | `syscall/io.rs`, `aio/`, `uring/`, `net/` | `fd/`, `kevent/`, `syscall/bsd/file/`, `syscall/bsd/socket/` | `dll/files/io.rs`, `dll/native/file_read/`, `objects/pipe.rs` |
+| Time | `time/`, `syscall/time.rs` | `mig/clock.rs`, `signal/timer.rs`, `syscall/mach/timer.rs` | `time/`, `objects/timers.rs` |
+| Exceptions | `signal/` | `exception.rs`, `signal/` | `seh/` |
+| Debugging | `debug.rs`, `ptrace/` | `debug.rs`, `syscall/bsd/ptrace/` | `debug.rs`, `context/debug.rs` |
+| Embedding | `embedding.rs` | `embedding.rs` | `embedding/` |
+| Unit tests | `tests/` and beside each module | `tests/` and beside each module | `scheduling/tests/` and beside each module |
+
+Shared responsibilities have the same module name in each personality. Other
+modules use the terms of the operating system they implement. The imports
+`fs`, `sched`, `timers` and `posix_timers` under `rax::user::linux`, `vfs` and
+`vm` under `rax::user::darwin`, and `fs` under `rax::user::windows` remain
+available as aliases.
+
 ## Runtime topics
 
 | Topic | Detailed reference |

@@ -22,6 +22,7 @@ mod hexagon_ir;
 mod lift;
 #[cfg(feature = "guest-riscv")]
 mod riscv;
+mod scalar_fp;
 #[cfg(feature = "guest-x86_64")]
 mod x86;
 mod x86_fma;
@@ -1770,30 +1771,13 @@ fn smir_op_kind_json(kind: &OpKind) -> Value {
         OpKind::ClearExclusive => op_json!("clear_exclusive"),
         OpKind::Prefetch { addr, write } => op_json!("prefetch", addr, write),
         OpKind::Fence { kind } => op_json!("fence", kind),
-        OpKind::FAdd {
-            dst,
-            src1,
-            src2,
-            precision,
-        } => op_json!("fadd", dst, src1, src2, precision),
-        OpKind::FSub {
-            dst,
-            src1,
-            src2,
-            precision,
-        } => op_json!("fsub", dst, src1, src2, precision),
-        OpKind::FMul {
-            dst,
-            src1,
-            src2,
-            precision,
-        } => op_json!("fmul", dst, src1, src2, precision),
-        OpKind::FDiv {
-            dst,
-            src1,
-            src2,
-            precision,
-        } => op_json!("fdiv", dst, src1, src2, precision),
+        OpKind::FAdd { .. }
+        | OpKind::FSub { .. }
+        | OpKind::FMul { .. }
+        | OpKind::FDiv { .. }
+        | OpKind::FMin { .. }
+        | OpKind::FMax { .. }
+        | OpKind::FCmp { .. } => scalar_fp::operation_json(kind),
         OpKind::FFma {
             dst,
             src1,
@@ -1816,23 +1800,6 @@ fn smir_op_kind_json(kind: &OpKind) -> Value {
             src,
             precision,
         } => op_json!("fsqrt", dst, src, precision),
-        OpKind::FMin {
-            dst,
-            src1,
-            src2,
-            precision,
-        } => op_json!("fmin", dst, src1, src2, precision),
-        OpKind::FMax {
-            dst,
-            src1,
-            src2,
-            precision,
-        } => op_json!("fmax", dst, src1, src2, precision),
-        OpKind::FCmp {
-            src1,
-            src2,
-            precision,
-        } => op_json!("fcmp", src1, src2, precision),
         OpKind::X86FpCompare {
             src1,
             src2,

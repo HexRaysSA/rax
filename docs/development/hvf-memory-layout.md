@@ -17,13 +17,13 @@ model and `FF FF FF FF` through the hardware-exit MMIO bus.
 
 ## Ownership and publication
 
-`crates/backend/src/hvf/x86_64/native/memory_layout.rs` computes two interval
+`crates/backend/src/hvf/x86_64/native/memory/layout.rs` computes two interval
 sets: native page mappings and logical byte-level RAM. Padding belongs to neither. Ordinary RAM
 bytes sharing a page with a subpage device remain logical RAM, although that
 whole page must trap. Instruction and page-table inspection reads only logical
 RAM, while EPT classification uses the native mapping set.
 
-`native_memory.rs` retains backing and a VM-wide layout lock shared by all
+`memory/registration.rs` retains backing and a VM-wide layout lock shared by all
 CPUs. Before each SDK entry, it compares the exact live BAR decode with the
 published layout. Relocation, COMMAND memory-decode changes, size probing, and
 restored PCI state are reconciled before entry. Equal page layouts require no

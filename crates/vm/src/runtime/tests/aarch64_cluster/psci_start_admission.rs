@@ -1,6 +1,6 @@
 //! Admission of a pending guest PSCI CPU_ON before publishing a checkpoint.
 use super::*;
-use crate::machine::arm_virt::{AARCH64_GICD_BASE, AARCH64_UART_BASE};
+use crate::machine::arm::virt::{AARCH64_GICD_BASE, AARCH64_UART_BASE};
 use crate::snapshot::SnapshotBundle;
 
 const ENTRY: u64 = CODE + 0x100;

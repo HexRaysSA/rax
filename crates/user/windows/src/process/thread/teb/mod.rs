@@ -1,7 +1,7 @@
 //! Host-owned allocation identity for ordinary and companion TEB views.
 
+use crate::abi::layout;
 use crate::arch::WinArch;
-use crate::layout;
 use crate::memory::{Mem, mem, prot};
 use crate::nt::status::*;
 use crate::process::Proc;

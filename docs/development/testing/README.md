@@ -12,12 +12,15 @@ tests/
 └── suites/
     ├── api/            # public API contracts
     ├── backend/        # KVM/HVF/emulator integration
+    ├── concurrency/    # parallel scheduling, memory ordering, observability
     ├── coverage/       # source/specification inventories
+    ├── devices/        # DMA, queue, register and interrupt contracts
     ├── differential/   # rax versus an external reference
     ├── isa/            # direct instruction semantics
     ├── machine/        # boot and platform integration
     ├── smir/           # lift, lower, JIT, and round trip
-    ├── user/           # Linux programs, ABI tables, CLI, host signals, recordings
+    ├── user/           # Linux, Darwin and Windows programs, ABI tables, CLI, recordings
+    ├── vm/             # checkpoint, restore, storage and timing configuration
     └── tooling/        # repository/build invariants
 ```
 
@@ -44,12 +47,16 @@ cargo test --release --test differential case_name -- --exact --nocapture
 
 `make test` and `make test-quick` have different coverage. Read the Makefile before treating either as a universal validation command.
 
-## Complete explicit target map
+## Target domains
+
+[`tests/README.md`](../../../tests/README.md) lists every registered target and
+its source. This table describes the domains of the main targets.
 
 | Cargo target | Source | Domain |
 |---|---|---|
 | `aarch64_smir_native` | `tests/suites/smir/lower/aarch64_native.rs` | SMIR native lowering |
-| `aarch64_smir_programs` | `tests/suites/smir/jit/aarch64_programs.rs` | A64 AdvSIMD, widening/narrowing, saturation/QC, scalar integer, comparison-zero, and scalar flag programs: direct, SMIR O0/O1/O2, native, and raw hardware |
+| `aarch64_smir_programs` | `tests/suites/smir/jit/aarch64_programs.rs` | A64 AdvSIMD, widening/narrowing, saturation/QC, scalar integer, comparison-zero, and scalar flag programs: direct, SMIR O0/O1/O2, native, and raw hardware. `FMOV`, `FCSEL`, literal loads, and `ADD`/`SUB` of constants: also lowered code on x86-64 hosts |
+| `aarch64_x86_jit` | `tests/suites/smir/jit/aarch64_x86_64.rs` | AArch64 guest native x86-64 host JIT |
 | `arm` | `tests/suites/isa/arm/main.rs` | Arm ISA aggregate |
 | `arm_diff` | `tests/suites/differential/arm/aarch64.rs` | AArch64 differential |
 | `arm_diff32` | `tests/suites/differential/arm/aarch32.rs` | AArch32 differential |
@@ -82,12 +89,14 @@ cargo test --release --test differential case_name -- --exact --nocapture
 | `riscv_smir_x86_jit` | `tests/suites/smir/jit/riscv_x86_64.rs` | RISC-V native x86-64 host |
 | `riscv_vector` | `tests/suites/differential/riscv/vector.rs` | RVV differential |
 | `smir_avx10_roundtrip` | `tests/suites/smir/roundtrip/avx10.rs` | x86/AVX10 lift round trip |
+| `smir_components` | `tests/suites/smir/components/main.rs` | Lifted, optimized and lowered SMIR compared with direct CPU execution |
 | `smir_jit_evex_masking` | `tests/suites/smir/jit/x86_64_evex_masking.rs` | EVEX mask lowering/JIT |
 | `smir_jit_vcpu` | `tests/suites/smir/jit/x86_64.rs` | x86 vCPU native x86-64 JIT |
 | `smir_jit_x86_aarch64` | `tests/suites/smir/jit/x86_64_aarch64.rs` | x86 vCPU native AArch64 JIT |
 | `smir_jit_aarch32_aarch64` | `tests/suites/smir/jit/aarch32_aarch64.rs` | AArch32 guest native AArch64-host JIT |
 | `smir_jit_thumb_aarch64` | `tests/suites/smir/jit/thumb_aarch64.rs` | Thumb guest native AArch64-host JIT |
 | `user_linux` | `tests/suites/user/linux/main.rs` | Linux ABI tables (including i386), syscall fixtures, morok whole programs, CLI, host signals, recorded-oracle provenance |
+| `user_selection` | `tests/suites/user/selection.rs` | `rax-user` refusal of programs whose personality the build leaves out |
 | `x86_64_paging` | `tests/suites/isa/x86_64/paging_contract.rs` | Four-level paging permissions, status bits, reserved descriptors, and CPU fetch faults |
 | `x86_64` | `tests/suites/isa/x86_64/main.rs` | x86 direct ISA aggregate |
 | `x86_64_apx_map4_qemu_diff` | `tests/suites/differential/x86_64/qemu_apx.rs` | APX staged QEMU differential |
@@ -119,17 +128,49 @@ This table is an interface: changing a target name breaks CI and developer comma
 | Hexagon HVX | `hexagon_hvx_diff` and/or `hexagon_hvx_mem_diff` | packet/SMIR tests |
 | RISC-V scalar | `riscv_diff` | `riscv_boot`, `riscv_smir_lift`, host JIT target if admitted |
 | RVV | `riscv_vector` | lift and both host-JIT targets where supported |
-| eBPF / Solana SBPF | `ebpf_smir_lift`, `ebpf_diff` | `isa_oracle`, library `isa::ebpf` unit tests |
-| SMIR optimizer | affected lift test plus native target | O0/O2 differential corpus and fallback counters |
+| eBPF / Solana SBPF | `ebpf_smir_lift`, `ebpf_diff` | `isa_oracle`, unit tests of `rax-model-ebpf` and of `rax-isa-ebpf` with `smir`, `ebpf::` tests of `rax-backend-emulator` |
+| SMIR optimizer | `rax-smir`, `smir_components`, affected lift test plus native target | O0/O2 differential corpus and fallback counters |
 | native x86 lowerer | `smir_jit_vcpu`, relevant EVEX test | runtime `RAX_JIT_VERIFY=1`, benchmark and SMC cases |
-| native AArch64 lowerer | `aarch64_smir_native` or cross-host target | run on actual AArch64 host; fallback/flags cases |
+| native AArch64 lowerer | `smir_components`, `aarch64_smir_native` or cross-host target | run on actual AArch64 host; fallback/flags cases |
+| AArch64 guest regions | `aarch64_x86_jit` on x86-64; `cargo test -p rax-isa-arm --features smir-jit --lib` on either host | `aarch64_x86_jit` and `bench_jit` with `RAX_JIT_VERIFY=1`, which turns the inline TLB off and so cannot check that path; the crate's unit tests need the variable unset; the [encoding sweep](#aarch64-encoding-sweep) with more words and several seeds; `python3 tools/vm/execution/aarch64_linux_boot.py --require-native`, with `--vcpus 1` and `--vcpus 4` |
 | machine/device | matching machine target | guest integration, interrupt, checkpoint round trip |
-| Linux process emulation | `rax-user-linux`, root `user::` tests and `user_linux` | matching-layout and compatibility conversions; interpreter/JIT modes; opt-in Docker oracle; i386 library cases separately |
+| Linux process emulation | `rax-user-linux`, `rax-user-cpu` and `user_linux` | matching-layout and compatibility conversions; interpreter/JIT modes; opt-in Docker oracle; i386 library cases separately |
 | CLI/config | unit/API tests plus representative launch | precedence and error-message tests |
 | C API | `cargo test -p rax-capi` plus C/C++ examples | static/dynamic build, panic boundary, symbol/ABI check |
 | generated tooling | tooling/inventory target | regenerate in clean tree and assert no unexplained diff |
 
 The table is a floor, not a substitute for impact analysis.
+
+### AArch64 encoding sweep
+
+Two tests in `crates/isa/arm/src/aarch64/jit/tests/regions/encodings.rs`
+run random words of every A64 encoding in Arm's ASL
+(`docs/architecture/arm/asl/`) as native code and in the interpreter. They
+compare the registers, the flags, the FP status and the data memory. Words that
+native code leaves to the interpreter must change nothing.
+
+- `native_code_matches_the_interpreter_for_every_encoding` compiles regions,
+  which the software vCPU and `rax-user` run.
+- `the_instruction_sized_tier_matches_the_interpreter_for_every_encoding`
+  compiles single instructions, which `step_system` runs.
+
+A normal test run tries a few words of each encoding. After a change to the
+decoder, the lifter or a lowerer, try more words with several seeds, on x86-64
+and on AArch64:
+
+```sh
+RAX_A64_JIT_SWEEP_WORDS=60 RAX_A64_JIT_SWEEP_SEED=1 \
+  cargo test --locked -p rax-isa-arm --features smir-jit --lib for_every_encoding
+```
+
+| Variable | Meaning | Default |
+|---|---|---|
+| `RAX_A64_JIT_SWEEP_WORDS` | Words tried per encoding, in decimal | 6 |
+| `RAX_A64_JIT_SWEEP_SEED` | Seed of the words and the register values, in decimal | 0 |
+
+A failure names the encoding, the first word that differs and the differing
+state. The same seed and word count repeat it. The tests set no FPCR controls
+but `FZ` and `FZ16`, because the interpreter does not follow the others exactly.
 
 ## Linux process coverage
 
@@ -139,8 +180,7 @@ links the corresponding runtime descriptions.
 
 ```sh
 cargo test --locked -p rax-user-linux --lib
-cargo test --locked -p rax --no-default-features \
-  --features all-guests,all-personalities,smir-jit --lib user::
+cargo test --locked -p rax-user-cpu --features smir-jit --lib
 cargo test --release --locked --no-default-features \
   --features all-guests,all-personalities,smir-jit --test user_linux
 ```
@@ -217,7 +257,7 @@ Then inspect test-specific skip messages. A registered target compiling successf
 6. Record seeds and exact instruction bytes on failure.
 7. Compare only architecturally defined state or mask undefined bits.
 8. Add the target to CI/Makefile only when its prerequisites and runtime cost are understood.
-9. Update this map and the root documentation index.
+9. Update the target list in `tests/README.md`, this map and the root documentation index.
 
 ## Generated material
 

@@ -354,7 +354,7 @@ impl NativeRuntime {
         if name.is_empty() || name.contains(['\\', '/', ':', '\0']) || name == "." || name == ".." {
             return Err(invalid("native DLL selection requires a basename"));
         }
-        let Some(path) = super::fs::find_case_insensitive(&self.directory, name) else {
+        let Some(path) = crate::filesystem::find_case_insensitive(&self.directory, name) else {
             return Ok(None);
         };
         let canonical = path.canonicalize()?;

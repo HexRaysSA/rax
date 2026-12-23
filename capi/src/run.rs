@@ -9,7 +9,7 @@
 use std::os::raw::c_int;
 use std::time::Instant;
 
-use rax_engine::cpu::{MemAccess, MemRecord, VcpuExit};
+use rax_engine::vm::vcpu::{MemAccess, MemRecord, VcpuExit};
 
 use crate::arch::RaxArch;
 use crate::engine::{Engine, engine_mut};

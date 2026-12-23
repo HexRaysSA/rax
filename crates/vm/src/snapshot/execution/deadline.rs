@@ -1,7 +1,7 @@
 //! Complete per-CPU deadline/expiry ownership around the stable base frame.
 //! Canonical order is IPI -> deadline -> EOI -> base; reverse nesting is rejected.
 use super::*;
-use crate::devices::lapic::tsc_deadline::Image;
+use rax_devices::interrupt::lapic::tsc_deadline::Image;
 
 pub(super) const TAG: &[u8; 8] = b"RAXEXE11";
 

@@ -9,7 +9,7 @@
 use super::super::super::abi::errno::Errno;
 use super::super::super::abi::errno_table::*;
 use super::super::super::abi::types::MAX_NON_LFS;
-use super::super::super::fs::locks::Owner;
+use super::super::super::filesystem::locks::Owner;
 use super::super::copy::{self, SendfileOffset};
 use super::super::io;
 use super::super::locks::{self, FlockLayout};

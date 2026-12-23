@@ -21,7 +21,7 @@ fn word(name: &str) -> u32 {
 
 fn prepare(fixture: &Fixture, count: u8) -> Vmm {
     let mut vm = Vmm::new_resume(fixture.config(count)).unwrap();
-    let ram = crate::machine::s3c64xx::runtime::S3C_RAM_BASE;
+    let ram = rax_backend_emulator::arm::boards::s3c64xx::S3C_RAM_BASE;
     let table = ram + 0x4000;
     // The board's low physical addresses are open bus. Map the low vector
     // section to real RAM and retain an identity section for code/data/table.
@@ -79,7 +79,7 @@ fn prepare(fixture: &Fixture, count: u8) -> Vmm {
         cpu.vfp.mvfr1 = 0x1111_1111; // Conversion-only half profile, full base controls.
         cpu.vfp.mvfr2 = 0;
         cpu.cp15.id_isar6 = 0;
-        cpu.cp15.cpacr = rax_isa_arm::aarch32::cp15::Cpacr::from_bits(0x00f0_0000);
+        cpu.cp15.cpacr = rax_isa_arm::aarch32::system::cp15::Cpacr::from_bits(0x00f0_0000);
         cpu.vfp.fpexc = 1 << 30;
         match id {
             0 => cpu.vfp.mvfr0 &= !(15 << 28),
@@ -88,7 +88,7 @@ fn prepare(fixture: &Fixture, count: u8) -> Vmm {
             _ => (),
         }
         let mut data = context.data[..8].to_vec();
-        data.extend(crate::codec::serialize(&(cpu_id, cpu)).unwrap());
+        data.extend(rax_core::codec::serialize(&(cpu_id, cpu)).unwrap());
         data.extend_from_slice(&context.data[end..]);
         context.data = data;
         let public = vm.vcpus[id].get_state().unwrap();

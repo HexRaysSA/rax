@@ -33,13 +33,14 @@ impl Aarch64Decoder {
                 } else {
                     Self::decode_dp_1_source(raw)
                 }
-            } else if op2 == 0b0000 {
-                // Add/sub with carry
+            } else if op2 == 0b0000 && (raw >> 10) & 0x3F == 0 {
+                // Add/sub with carry. RMIF, SETF8 and SETF16 have other values in
+                // bits [15:10].
                 Self::decode_add_sub_carry(raw)
-            } else if op2 & 0xE == 0x2 {
+            } else if op2 == 0b0010 {
                 // Conditional compare
                 Self::decode_cond_compare(raw)
-            } else if op2 & 0xE == 0x4 {
+            } else if op2 == 0b0100 {
                 // Conditional select
                 Self::decode_cond_select(raw)
             } else if op2 & 0x8 == 0x8 {

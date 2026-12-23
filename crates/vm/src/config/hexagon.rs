@@ -1,10 +1,10 @@
 //! Hexagon board selection for cold boot and checkpoint resume.
 use super::{ArchKind, HexagonBoardKind, VmConfig};
-use crate::backend::emulator::hexagon::{
+use crate::snapshot::SnapshotBundle;
+use rax_backend::emulator::hexagon::{
     resume_board, validate_comet_topology, validate_monitor_topology,
 };
-use crate::error::{Error, Result};
-use crate::snapshot::SnapshotBundle;
+use rax_core::error::{Error, Result};
 
 impl VmConfig {
     pub(crate) fn resume_hexagon_board(

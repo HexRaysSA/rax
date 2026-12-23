@@ -3,7 +3,7 @@
 use super::*;
 use crate::arch::WinArch;
 use crate::dll::crt::tests::{area, int, invoke, run, void};
-use crate::fs::{FileIdentity, FileLifetime};
+use crate::filesystem::{FileIdentity, FileLifetime};
 use crate::hle::{ApiResult, Flow, Value};
 use crate::memory::{Mem, mem, prot};
 use crate::objects::{FileObj, Object};

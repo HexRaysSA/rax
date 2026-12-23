@@ -123,6 +123,14 @@ impl VCpu for Aarch64Vcpu {
         Ok(())
     }
 
+    /// The pages are guest virtual addresses, but compiled code is tracked by
+    /// physical page, so a debugger write discards all of it.
+    #[cfg(feature = "debug")]
+    fn debug_memory_changed(&mut self, _pages: &[u64]) -> Result<()> {
+        self.cpu.clear_jit_cache();
+        Ok(())
+    }
+
     #[cfg(all(
         any(test, feature = "test-instrumentation"),
         feature = "smir-jit",
@@ -139,7 +147,7 @@ impl VCpu for Aarch64Vcpu {
         self.cluster.is_some() && std::mem::take(&mut self.shutdown)
     }
 
-    fn checkpoint_owned_gics(&self) -> Vec<Arc<Mutex<rax_isa_arm::aarch64::gic::Gic>>> {
+    fn checkpoint_owned_gics(&self) -> Vec<Arc<Mutex<Gic>>> {
         self.cpu.owned_checkpoint_gic().into_iter().collect()
     }
 
@@ -277,11 +285,6 @@ impl VCpu for Aarch64Vcpu {
                 .cpu
                 .system_counter_state()
                 .is_none_or(|state| state.mode == rax_core::timing::ClockMode::Wall);
-        #[cfg(all(
-            feature = "smir-jit",
-            any(target_arch = "x86_64", target_arch = "aarch64")
-        ))]
-        let mut sampled_jump = false;
         while remaining != 0 {
             if let Some(exit) = self.stopped_exit() {
                 return Ok(exit);
@@ -290,26 +293,10 @@ impl VCpu for Aarch64Vcpu {
                 feature = "smir-jit",
                 any(target_arch = "x86_64", target_arch = "aarch64")
             ))]
-            let (step, attempts) = if use_jit_burst
-                && (sampled_jump || remaining == u64::from(BATCH))
-            {
-                let pc = self.cpu.get_pc();
-                let before = self.cpu.instruction_count();
-                let (step, attempts) = self.cpu.step_system_jit_burst(remaining, sampled_jump);
-                let after_pc = self.cpu.get_pc();
-                sampled_jump = after_pc <= pc || after_pc > pc.saturating_add(4);
-                let delta = self.cpu.instruction_count().wrapping_sub(before);
-                self.insn_count.fetch_add(delta, Ordering::Relaxed);
-                (step, attempts)
+            let (step, attempts) = if use_jit_burst {
+                self.step_system_accelerated(remaining)
             } else {
-                let pc = self.cpu.get_pc();
-                let step = self.step_system_cpu(false);
-                let after_pc = self.cpu.get_pc();
-                if use_jit_burst && matches!(step, Ok(CpuExit::Continue)) {
-                    self.cpu.jit_sample_multi_target(pc);
-                }
-                sampled_jump = use_jit_burst && (after_pc <= pc || after_pc > pc.saturating_add(4));
-                (step, 1)
+                (self.step_system_cpu(false), 1)
             };
             #[cfg(not(all(
                 feature = "smir-jit",
@@ -567,9 +554,9 @@ impl VCpu for Aarch64Vcpu {
             });
         }
         // Fast wall-clock system path: sync PL011->GIC once per quantum instead
-        // of once per instruction, and unlock multi-block `step_system_jit_burst`
-        // for both UP and SMP clusters (with cluster TLBI/IC coherency and
-        // `write_tlb_ptr = 0` under SMP). Retired-clock, user-mode, fault-exit,
+        // of once per instruction, and unlock `step_system_accelerated` for both
+        // UP and SMP clusters (with cluster TLBI/IC coherency, and without the
+        // inline TLB under SMP). Retired-clock, user-mode, fault-exit,
         // and memory-recording paths retain exact instruction-granular stepping.
         let fast_wall_system = budget > 1
             && self.user.is_none()
@@ -609,11 +596,6 @@ impl VCpu for Aarch64Vcpu {
                 any(target_arch = "x86_64", target_arch = "aarch64")
             ))]
             let use_jit_burst = rax_isa_arm::aarch64::AArch64Cpu::jit_burst_globally_enabled();
-            #[cfg(all(
-                feature = "smir-jit",
-                any(target_arch = "x86_64", target_arch = "aarch64")
-            ))]
-            let mut sampled_jump = false;
 
             while remaining > 0 {
                 if let Some(exit) = self.stopped_exit() {
@@ -627,25 +609,10 @@ impl VCpu for Aarch64Vcpu {
                     feature = "smir-jit",
                     any(target_arch = "x86_64", target_arch = "aarch64")
                 ))]
-                let (step, attempts) = if use_jit_burst && (sampled_jump || remaining == budget) {
-                    let pc = self.cpu.get_pc();
-                    let before = self.cpu.instruction_count();
-                    let (step, attempts) = self.cpu.step_system_jit_burst(remaining, sampled_jump);
-                    let after_pc = self.cpu.get_pc();
-                    sampled_jump = after_pc <= pc || after_pc > pc.saturating_add(4);
-                    let delta = self.cpu.instruction_count().wrapping_sub(before);
-                    self.insn_count.fetch_add(delta, Ordering::Relaxed);
-                    (step, attempts)
+                let (step, attempts) = if use_jit_burst {
+                    self.step_system_accelerated(remaining)
                 } else {
-                    let pc = self.cpu.get_pc();
-                    let step = self.step_system_cpu(false);
-                    let after_pc = self.cpu.get_pc();
-                    if use_jit_burst && matches!(step, Ok(CpuExit::Continue)) {
-                        self.cpu.jit_sample_multi_target(pc);
-                    }
-                    sampled_jump =
-                        use_jit_burst && (after_pc <= pc || after_pc > pc.saturating_add(4));
-                    (step, 1)
+                    (self.step_system_cpu(false), 1)
                 };
                 #[cfg(not(all(
                     feature = "smir-jit",
@@ -752,6 +719,8 @@ impl VCpu for Aarch64Vcpu {
 
     fn set_mem_recording(&mut self, on: bool) {
         self.recorder.set_enabled(on);
+        // Accesses through a cached translation do not reach the recorder.
+        self.cpu.invalidate_cached_translations();
     }
 
     fn drain_mem_records(&mut self, out: &mut Vec<MemRecord>) {

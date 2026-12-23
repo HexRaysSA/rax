@@ -108,7 +108,7 @@ any emulator response is an explicitly configured fault/profile policy.
 The relevant source surfaces are
 [`hle/mod.rs`](../../../../crates/user/windows/src/hle/mod.rs),
 [`hle/dispatch.rs`](../../../../crates/user/windows/src/hle/dispatch/mod.rs),
-[`process/sched.rs`](../../../../crates/user/windows/src/process/sched/mod.rs),
+[`scheduling/mod.rs`](../../../../crates/user/windows/src/scheduling/mod.rs),
 [`process/lifecycle.rs`](../../../../crates/user/windows/src/process/lifecycle/mod.rs),
 [`process/fls_exit.rs`](../../../../crates/user/windows/src/process/fls_exit.rs), and
 [`dll/crt.rs`](../../../../crates/user/windows/src/dll/crt/mod.rs).

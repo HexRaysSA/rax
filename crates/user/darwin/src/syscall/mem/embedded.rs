@@ -34,7 +34,7 @@ pub(super) fn mmap(
     let shared = flags & MAP_SHARED != 0;
     let workspace = object.workspace();
     let writable = workspace.is_some_and(|(_, access)| access == O_RDWR);
-    if shared && !writable && prot & vm::VM_PROT_WRITE != 0 {
+    if shared && !writable && prot & memory::VM_PROT_WRITE != 0 {
         return Err(Errno::EACCES);
     }
     if size == 0 {
@@ -42,9 +42,9 @@ pub(super) fn mmap(
     }
     let mask = ctx.proc.vm.page - 1;
     let mut maxprot = if shared && !writable {
-        vm::VM_PROT_READ | vm::VM_PROT_EXECUTE
+        memory::VM_PROT_READ | memory::VM_PROT_EXECUTE
     } else {
-        vm::VM_PROT_ALL
+        memory::VM_PROT_ALL
     };
     if flags & MAP_RESILIENT_CODESIGN != 0 {
         maxprot &= prot;
@@ -70,7 +70,7 @@ pub(super) fn mmap(
         },
     };
     let mapping = Mapping {
-        perms: vm::perms(prot),
+        perms: memory::perms(prot),
         backing,
         shared,
         name: file
@@ -87,7 +87,7 @@ pub(super) fn mmap(
     // of the vnode's mappings, even when the guest did not store any bytes.
     if let Some(mapped_file) = mapped_file
         && shared
-        && maxprot & vm::VM_PROT_WRITE != 0
+        && maxprot & memory::VM_PROT_WRITE != 0
     {
         mapped_file.mark_writable(entry);
     }

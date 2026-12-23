@@ -44,7 +44,6 @@ class ProcessEmbeddingRunner(unittest.TestCase):
         )
         self.assertIn(("-p", "rax-user-linux", "--lib"), process_embedding.TARGETS)
         self.assertIn(("-p", "rax-user-darwin", "--lib"), process_embedding.TARGETS)
-        self.assertIn(("--lib", "user::cpu::"), process_embedding.TARGETS)
         self.assertIn(
             ("-p", "rax-user-cpu", "--lib", "--features", "guest-arm,guest-riscv,guest-x86_64"),
             process_embedding.TARGETS,

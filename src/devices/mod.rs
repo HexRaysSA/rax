@@ -23,7 +23,3 @@ pub mod map {
         HEXAGON_UART_MMIO_LEN,
     };
 }
-
-pub(crate) use rax_devices::checkpoint::checkpoint_serde;
-pub(crate) use rax_devices::soc::hexagon;
-pub(crate) use rax_devices::timer::comet_timer;

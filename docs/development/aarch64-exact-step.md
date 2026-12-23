@@ -20,7 +20,8 @@ mode retains its existing single-instruction path, including framed one-instruct
 PAuth regions. Unbounded `run` retains its existing JIT policy. No persistent JIT
 flag is toggled and no cache is discarded for this boundary.
 
-The adapter's diagnostic stepping and exit translation live in `aarch64_step.rs`.
+The adapter's diagnostic stepping and exit translation live in
+`crates/backend/emulator/src/arm/aarch64/stepping/mod.rs`.
 Eight public regressions cover diagnostic/full-machine modes, crossing the hot
 threshold, direct stepping, 1,000-unit budgets, heterogeneous budgets, already
 warmed execution and diagnostic faults. A library regression installs a runnable

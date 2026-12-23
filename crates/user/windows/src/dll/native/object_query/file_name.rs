@@ -2,7 +2,7 @@
 use super::super::query::{probe_destinations, return_length};
 use super::super::unicode_name::write_inline;
 use crate::arch::WinArch;
-use crate::fs::FileNameOrigin;
+use crate::filesystem::FileNameOrigin;
 use crate::hle::{ApiErr, ApiResult, Ctx, Flow};
 use crate::nt::status::*;
 use crate::objects::{CURRENT_PROCESS, CURRENT_THREAD, Object};

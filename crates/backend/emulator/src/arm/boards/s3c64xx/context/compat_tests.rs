@@ -135,7 +135,7 @@ fn checkpoint_admits_only_the_versioned_spsr_projection() {
 
 #[test]
 fn platform_public_cp15_state_is_visible_to_guest_and_roundtrips() {
-    use rax_isa_arm::aarch32::cp15::Sctlr;
+    use rax_isa_arm::aarch32::system::cp15::Sctlr;
     use vm_memory::Bytes;
 
     const CODE: u32 = S3C_RAM_BASE + 0x100;

@@ -19,7 +19,7 @@ use std::sync::Arc;
 use super::super::abi::errno::{Errno, from_host};
 use super::super::abi::errno_table::*;
 use super::super::abi::open::*;
-use super::super::fs::fd::{FileObject, FileType, OpenFile};
+use super::super::filesystem::fd::{FileObject, FileType, OpenFile};
 use super::super::net::addr::{self, Addr, UnixName};
 use super::super::net::ifreq::{self, Shape};
 use super::super::net::sys::{self, HostAddr};
@@ -646,7 +646,7 @@ fn finish_connect(c: &mut Ctx<'_>, s: &Socket, w: SockWait, timeout: opts::Timeo
     Err(sleep(c, s, true, w, timeout, EINPROGRESS))
 }
 
-fn peer_addr(vfs: &super::super::fs::Vfs, s: &Socket, host: HostAddr) -> Addr {
+fn peer_addr(vfs: &super::super::filesystem::Vfs, s: &Socket, host: HostAddr) -> Addr {
     let guest = s
         .state
         .lock()

@@ -1,9 +1,9 @@
 //! Version-before-layout checks and mandatory keyed system-state persistence.
 
 use super::*;
-use rax_isa_arm::aarch64::pauth::{PauthAlgorithm, PauthConfig, PauthProfile};
 use rax_isa_arm::aarch64::{AArch64Config, AArch64Cpu};
 use rax_model_arm::common::memory::FlatMemory;
+use rax_state::arm::aarch64::pauth::{PauthAlgorithm, PauthConfig, PauthProfile};
 use std::sync::atomic::{AtomicU64, Ordering};
 
 static NEXT_FILE: AtomicU64 = AtomicU64::new(0);
@@ -56,8 +56,8 @@ fn pauth_checkpoint_roundtrip_retains_keys_profile_banks_and_pstate() {
     assert_eq!(&saved[8..12], &8u32.to_le_bytes());
     let restored = Snapshot::load(&file.0).unwrap();
     assert_eq!(
-        crate::codec::serialize(&restored.cpu_state).unwrap(),
-        crate::codec::serialize(&snapshot.cpu_state).unwrap()
+        rax_core::codec::serialize(&restored.cpu_state).unwrap(),
+        rax_core::codec::serialize(&snapshot.cpu_state).unwrap()
     );
 }
 
@@ -78,8 +78,8 @@ fn pauth_checkpoint_aarch32_state_roundtrip_and_width_validation() {
     snapshot.save(&file.0).unwrap();
     let restored = Snapshot::load(&file.0).unwrap();
     assert_eq!(
-        crate::codec::serialize(&restored.cpu_state).unwrap(),
-        crate::codec::serialize(&snapshot.cpu_state).unwrap()
+        rax_core::codec::serialize(&restored.cpu_state).unwrap(),
+        rax_core::codec::serialize(&snapshot.cpu_state).unwrap()
     );
     let CpuState::Aarch64(state) = &mut snapshot.cpu_state else {
         panic!("architecture");

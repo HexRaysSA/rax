@@ -223,7 +223,7 @@ def main():
     out.mkdir(parents=True, exist_ok=True)
     sources = [
         'crates/vm/src/snapshot/mod.rs',
-        'crates/contracts/src/backend_context.rs',
+        'crates/contracts/src/backend_context/mod.rs',
         'crates/state/src/x86_64/emulator.rs',
         'crates/state/src/snapshot.rs',
         'crates/vm/src/snapshot/cpus/mod.rs',

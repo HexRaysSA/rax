@@ -281,4 +281,71 @@ impl Aarch64Lowerer {
         self.emit_simd_across_lanes(rd, rn, q, u, size, opcode);
         Ok(())
     }
+
+    /// Lower `VHorizontalBin` (`block_lanes == lanes`, 8/16 bytes) via `ADDP`/`FADDP` or `UZP1`/`UZP2`.
+    pub(super) fn lower_vhorizontal_bin(
+        &mut self,
+        dst: VReg,
+        src1: VReg,
+        src2: VReg,
+        elem: VecElementType,
+        lanes: u8,
+        block_lanes: u8,
+        subtract: bool,
+        saturating: bool,
+    ) -> Result<(), LowerError> {
+        if block_lanes != lanes || block_lanes == 0 || !block_lanes.is_multiple_of(2) {
+            return Err(LowerError::UnsupportedOp {
+                op: format!(
+                    "AArch64 native VHorizontalBin {elem:?}x{lanes} block_lanes={block_lanes}"
+                ),
+            });
+        }
+        let rd = Self::fp_reg(dst)?;
+        let rn = Self::fp_reg(src1)?;
+        let rm = Self::fp_reg(src2)?;
+
+        if matches!(elem, VecElementType::F32 | VecElementType::F64) {
+            if saturating {
+                return Err(LowerError::UnsupportedOp {
+                    op: format!("AArch64 native saturating FP VHorizontalBin {elem:?}"),
+                });
+            }
+            let (q, sz) = Self::simd_float_shape(elem, lanes)?;
+            if !subtract {
+                // FADDP Vd, Vn, Vm
+                self.emit_simd_three_same(rd, rn, rm, q, 1, sz, 0b11010);
+                return Ok(());
+            }
+            let (even, odd) = Self::scratch_fp_reg_pair(&[rd, rn, rm])?;
+            let int_size = sz + 2;
+            self.emit_simd_scratch_save(&[even, odd]);
+            self.emit_simd_permute(even, rn, rm, q, int_size, 0b001); // UZP1
+            self.emit_simd_permute(odd, rn, rm, q, int_size, 0b101); // UZP2
+            // FSUB Vd, even, odd
+            self.emit_simd_three_same(rd, even, odd, q, 0, 0b10 | sz, 0b11010);
+            self.emit_simd_scratch_restore(&[even, odd]);
+            return Ok(());
+        }
+
+        let (q, size) = Self::simd_integer_shape(elem, lanes)?;
+        if !subtract && !saturating {
+            // ADDP Vd, Vn, Vm
+            self.emit_simd_three_same(rd, rn, rm, q, 0, size, 0b10111);
+            return Ok(());
+        }
+
+        let (even, odd) = Self::scratch_fp_reg_pair(&[rd, rn, rm])?;
+        self.emit_simd_scratch_save(&[even, odd]);
+        self.emit_simd_permute(even, rn, rm, q, size, 0b001); // UZP1
+        self.emit_simd_permute(odd, rn, rm, q, size, 0b101); // UZP2
+        match (subtract, saturating) {
+            (true, false) => self.emit_simd_three_same(rd, even, odd, q, 1, size, 0b10000), // SUB
+            (false, true) => self.emit_simd_three_same(rd, even, odd, q, 0, size, 0b00001), // SQADD
+            (true, true) => self.emit_simd_three_same(rd, even, odd, q, 0, size, 0b00101),  // SQSUB
+            (false, false) => unreachable!(),
+        }
+        self.emit_simd_scratch_restore(&[even, odd]);
+        Ok(())
+    }
 }

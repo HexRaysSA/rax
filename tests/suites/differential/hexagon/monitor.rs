@@ -989,7 +989,7 @@ fn check_coordinator(image: &[u8], expected: &[u8], stop_pc: u64) {
                 unreachable!()
             };
             h.hardware = Some(shared.hardware(id).unwrap());
-            h.core = Some(shared.clone());
+            h.core = Some(shared.clone().into());
             ctx
         });
         let mut mem = FlatMemory::new(size);

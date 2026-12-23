@@ -4,9 +4,9 @@ use super::{
 };
 use crate::abi::types::Stat;
 use crate::fd::DescriptorDirectoryBulk;
+use crate::filesystem::ClosedVolume;
 use crate::syscall::bsd::path::attributes::{self, FSOPT_ATTR_CMN_EXTENDED};
 use crate::syscall::bsd::path::embedded::{check_search, describe_descriptor, entry_stat};
-use crate::vfs::ClosedVolume;
 
 const RETURNED: u32 = 0x8000_0000;
 const NAME: u32 = 0x0000_0001;

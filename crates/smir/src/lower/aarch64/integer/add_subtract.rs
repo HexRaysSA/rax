@@ -434,11 +434,41 @@ impl Aarch64Lowerer {
                 self.emit_addsub_extended(dst, rn, rm, subtract, set_flags, option, amount, width)
             }
             SrcOperand::Imm(imm) | SrcOperand::Imm64(imm) => {
-                let (subtract, imm) =
-                    Self::canonical_addsub_imm(*imm, subtract, width).unwrap_or((subtract, *imm));
-                self.emit_addsub_imm(dst, rn, imm, subtract, set_flags, width)
+                match Self::canonical_addsub_imm(*imm, subtract, width) {
+                    Some((subtract, imm)) => {
+                        self.emit_addsub_imm(dst, rn, imm, subtract, set_flags, width)
+                    }
+                    None => self.emit_addsub_constant(dst, rn, *imm, subtract, set_flags, width),
+                }
             }
         }
+    }
+
+    /// Add or subtract a constant that has no immediate encoding, such as one
+    /// that constant propagation moved out of a register. The constant is built
+    /// in the destination, or in a saved scratch register when the destination
+    /// is also the base or is the zero register.
+    fn emit_addsub_constant(
+        &mut self,
+        dst: u8,
+        rn: u8,
+        constant: i64,
+        subtract: bool,
+        set_flags: bool,
+        width: OpWidth,
+    ) -> Result<(), LowerError> {
+        if dst != 31 && dst != rn {
+            self.emit_mov_imm_best(dst, constant, width)?;
+            return self.emit_addsub_reg(dst, rn, dst, subtract, set_flags, width);
+        }
+
+        let scratches = Self::scratch_regs(&[dst, rn], 1)?;
+        let rm = scratches[0];
+        self.emit_scratch_save(&scratches);
+        self.emit_mov_imm_best(rm, constant, width)?;
+        self.emit_addsub_reg(dst, rn, rm, subtract, set_flags, width)?;
+        self.emit_scratch_restore(&scratches);
+        Ok(())
     }
 
     pub(in crate::lower::aarch64) fn lower_addsub_materialized_ror_src2(

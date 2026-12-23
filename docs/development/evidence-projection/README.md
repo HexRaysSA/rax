@@ -18,6 +18,14 @@ assumption checks remain unchanged. Original private snapshots still validate
 under their recorded identities. Older topic checkers remain historical
 checkpoint tools; the command below audits their current public projections.
 
+Four Windows checkers load the adapter from its former path, which is
+`evidence/public_projection.py` below `tools/`: `native-file-attributes`,
+`native-namespace-diagnostics`, `native-region-information` and
+`native-session-directory-alias`. Evidence manifests record the hashes of these
+scripts, so they keep that path. Run each `check_validation.py` from a checkout
+of the commit that recorded it. `native-file-attributes` can also check such a
+checkout with `--source-root`.
+
 Run `python3 -B tools/vm/evidence/public_projection.py` from the repository root.
 It verifies all current projection bytes, excludes private Assist diagnostic
 records, requires retained compiler artifact records, rejects product-source

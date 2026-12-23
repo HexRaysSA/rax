@@ -377,8 +377,8 @@ mod tests {
     use super::*;
     use crate::{
         abi::{DarwinAbi, tables::nr},
-        process::bounded_tests::process_with_profile,
         syscall::bsd,
+        tests::harness::process_with_profile,
     };
 
     #[test]
@@ -432,8 +432,8 @@ mod closed_audit_tests {
     use super::*;
     use crate::{
         abi::{DarwinAbi, Errno, tables::nr},
-        process::bounded_tests::process,
         syscall::bsd,
+        tests::harness::process,
     };
 
     #[test]

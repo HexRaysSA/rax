@@ -438,7 +438,6 @@ impl SmirInterpreter {
         block: &SmirBlock,
         limit: u64,
     ) -> BlockResult {
-        #[cfg(feature = "guest-hexagon")]
         if let ArchRegState::Hexagon(h) = &context.arch_regs
             && let Some(core) = h.core.clone()
         {

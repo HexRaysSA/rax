@@ -47,6 +47,7 @@ mod memory;
 mod mov;
 mod ops;
 mod pauth;
+mod permute;
 mod require_apx;
 mod require_tbm;
 mod resize;
@@ -57,7 +58,7 @@ mod simd;
 mod state_regs;
 mod sysreg;
 pub mod tso;
-mod vector_extra;
+mod vector_memory;
 mod x86_bridge;
 
 #[cfg(test)]
@@ -188,7 +189,8 @@ pub struct Aarch64Lowerer {
     virtual_slots: HashMap<crate::ir::types::VirtualId, u32>,
     /// Total 16-byte-aligned stack frame reserved by the prologue.
     virtual_frame_size: u32,
-    /// Enable inline 1024-entry direct-mapped fast-TLB probes on scalar loads/stores.
+    /// Enable inline 1024-entry direct-mapped fast-TLB probes on scalar and vector
+    /// loads/stores and on register pairs.
     fast_tlb_enabled: bool,
     /// Cold helper slow paths emitted at the tail of `lower_function`.
     deferred_mem_slow_paths: Vec<fast_tlb::DeferredA64MemSlowPath>,
@@ -202,7 +204,9 @@ pub struct Aarch64Lowerer {
     enforce_retirement_budget: bool,
     /// Lower AArch64 `Call`/`TailCall`/`IndirectBranch` as native dispatcher exits.
     aarch64_control_exits: bool,
-    /// Use fault-atomic `pair_load_fn`/`pair_store_fn` for `LoadPair`/`StorePair`.
+    /// Use fault-atomic `pair_load_fn`/`pair_store_fn` for `LoadPair`/`StorePair`,
+    /// and `vec_pair_load_fn`/`vec_pair_store_fn` for V registers, which have no
+    /// other lowering.
     atomic_pair_helpers: bool,
     /// Require 4-byte alignment on `LoadPair`/`StorePair` (`LDRD`/`STRD`),
     /// exiting cleanly at `guest_pc` before touching memory if `addr & 3 != 0`.

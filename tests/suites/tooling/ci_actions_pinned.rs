@@ -392,6 +392,8 @@ fn scheduled_differential_separates_oracles_diagnostics_and_assembler_capabiliti
         "--skip qemu_evex_unimplemented_avx512_corpus_matches_rax_when_enabled",
         "evex_generated_corpus_covers_supported_selectors_and_forms \\ -- --exact --nocapture",
         "skips=--skip evex_generated_corpus_covers_supported_selectors_and_forms --skip qemu_evex_generated_corpus_matches_rax",
+        "\"${evex_skips[@]}\" \\ --nocapture | tee \"$witness\"",
+        "if grep -q '^running 0 tests' \"$witness\"; then exit 1; fi",
     ] {
         assert!(
             normalized.contains(required),
@@ -460,7 +462,11 @@ fn push_ci_runs_host_specific_scalar_and_evex_jit_regressions() {
         .unwrap_or_else(|err| panic!("failed to read {}: {err}", workflow.display()));
 
     for target in [
+        "--test smir_components",
         "--test smir_jit_vcpu",
+        "--test aarch64_x86_jit",
+        "--test smir_jit_aarch32_x86_64",
+        "--test smir_jit_thumb_x86_64",
         "--test smir_jit_aarch32_aarch64",
         "--test smir_jit_thumb_aarch64",
         "--test smir_jit_x86_aarch64",
@@ -933,6 +939,11 @@ fn macos_library_partitions_share_filters_and_keep_integrations_unfiltered() {
         "if [ \"${{ matrix.partition }}\" = \"remaining\" ]; then",
         "for group in \"${heavy[@]}\"; do filters+=(--skip \"$group\"); done",
         "--lib -- --include-ignored --test-threads=1 --nocapture \"${filters[@]}\"",
+        // Neither partition may pass after selecting no test.
+        "| tee \"$witness\"",
+        "grep -E '^test result: ok\\. [1-9][0-9]* passed' \"$witness\"",
+        "grep -q \"^test $group\" \"$witness\"",
+        "--test smir_components -- --include-ignored --test-threads=1 --nocapture\n",
     ] {
         assert!(workflow.contains(marker), "missing {marker}");
     }
@@ -969,7 +980,7 @@ fn asan_partitions_only_the_library_and_preserves_core_integrations() {
         r#"if [[ "$PARTITION" == address-windows-process ]]; then"#,
         r#""${asan[@]}" -p rax-user-windows --lib -- "${harness[@]}""#,
         r#""${asan[@]}" --workspace --exclude rax-user-windows --exclude rax-capi --features all-guests,all-personalities,x86_64-suite --lib -- "${harness[@]}""#,
-        r#"CORE_INTEGRATIONS: "--test x86_64 --test asm_instructions --test arm""#,
+        r#"CORE_INTEGRATIONS: "--test x86_64 --test asm_instructions --test arm --test smir_components""#,
         r#""${asan[@]}" -p rax --features all-guests,all-personalities,x86_64-suite "${integrations[@]}" -- "${harness[@]}""#,
         r#"--lib "${integrations[@]}" -- --include-ignored --test-threads=1"#,
     ] {

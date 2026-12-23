@@ -57,8 +57,8 @@ python3 tools/verification/arm/pauth/verify.py --cases 1024 --seed 0x5c0fed --kn
 This adds ten fixed input cases to the 2,048 random primitive cases: data=0,
 modifier=1, key pairs (Lo,Hi)=(1,2), (3,4), (5,6), (7,8), (9,10), under
 QARMA5 and QARMA3. The output labels algorithm 0 as QARMA5 and 1 as QARMA3.
-The execution regressions in `src/smir/interpret/tests/pauth/keys.rs` retain
-these QEMU MACs as constants, apply the specified 48-bit PAC field or PACGA
+The execution regressions in
+`tests/suites/smir/components/interpret/pauth/keys.rs` retain these QEMU MACs as constants, apply the specified 48-bit PAC field or PACGA
 selection, and check distinct IA/IB/DA/DB/GA routing in direct, SMIR and native
 execution. The oracle is not called back into RAX to generate expected values.
 

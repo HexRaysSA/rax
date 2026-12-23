@@ -572,8 +572,8 @@ pub(super) fn call(c: &mut Ctx<'_>, s: S, a: [u64; 6]) -> Result<Outcome, Errno>
 /// command has no 32-bit conversion here (`ENOTTY`, as for a file without
 /// `compat_ioctl`, such as a `timerfd`).
 fn ioctl(c: &mut Ctx<'_>, a: [u64; 6]) -> Result<Outcome, Errno> {
-    use super::super::fs::anon::Anon;
-    use super::super::fs::fd::FileObject;
+    use super::super::filesystem::anon::Anon;
+    use super::super::filesystem::fd::FileObject;
     let file = c.p.fds.file(a[0] as i32)?;
     let cmd = a[1] as u32;
     let native = SAME_LAYOUT_IOCTLS.contains(&cmd)

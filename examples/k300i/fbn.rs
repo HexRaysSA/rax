@@ -1,6 +1,6 @@
 //! Observed layout of K300 R2BA010 FS EMEA 6 RED36. This is deliberately
 //! image-specific. The digest identifies the fixture, it does not verify a signature.
-use sha2::{Digest, Sha256};
+use rax_digest::{Sha256, hex};
 
 const HASH: &str = "13056d7ff45548124a9cca31e2b7e21696f9ec802f5df6460681d43fc366cdd9";
 const START: usize = 0x3cd;
@@ -8,7 +8,7 @@ const SIZE: usize = 0x10000;
 const COUNT: usize = 76;
 
 pub(super) fn load(flash: &mut [u8], image: &[u8]) -> Result<(), String> {
-    if format!("{:x}", Sha256::digest(image)) != HASH {
+    if hex(Sha256::digest(image)) != HASH {
         return Err(format!(
             "expected K300 R2BA010 FS EMEA 6 RED36 FBN SHA-256 {HASH}"
         ));

@@ -11,7 +11,7 @@ The repository is organized by responsibility, but it also contains generated in
 | `Cargo.toml` | root package, workspace membership, features, explicit integration-test targets, dependencies, release profile |
 | `.cargo/` | checked-in Cargo/compiler configuration, including host CPU baseline flags |
 | `.github/workflows/` | actual CI build/test/tool matrix |
-| `src/` | Public Rust imports, CLI, machines, VM, hardware backends and debugger |
+| `src/` | Public Rust imports, executables and CLI |
 | `tests/` | integration suites, fixtures, generated test data, and shared support |
 | `capi/` | workspace member exporting the C ABI and C++17 wrapper |
 | `crates/checkpoint/` | source-bound capture tokens, checkpoint resource bindings, compression and coordinated publication of memory, controller and CPU state |
@@ -20,14 +20,16 @@ The repository is organized by responsibility, but it also contains generated in
 | `crates/core/` | engine errors, wire codec, synchronization, host time and guest clocks |
 | `crates/state/` | guest register files, CPU snapshots and software emulator state |
 | `crates/isa/` | Five CPU families, each with a shared instruction model under `model/` |
-| `crates/backend/emulator/` | Software vCPU adapters |
+| `crates/vm/` | Configuration, boards, VM runtime, checkpoint files and machine debugger |
+| `crates/backend/` | Software, KVM and HVF virtual machines, with software vCPU adapters under `emulator/` |
 | `crates/devices/` | Buses, device models and platform-specific controllers |
 | `crates/smir/` | IR, lifting, interpretation, optimization and native execution |
 | `crates/oracle/` | Stateless instruction analysis over the guest models and SMIR |
-| `crates/platform/` | Device tree writer, PC ACPI and MP tables |
+| `crates/platform/` | AArch64 virt address map, device tree writer, PC ACPI and MP tables |
 | `crates/user/` | Shared process services, CPU adapters and separate Darwin, Linux and Windows personalities |
-| `crates/host/`, `crates/observability/` | Host console, terminal, tracing and profiling |
-| `crates/memory/` | PC and AArch64 virt address maps, process address translation interface, atomic RAM, code page tracking, reservations and Windows backing allocation |
+| `crates/digest/`, `crates/elf/` | SHA-256 and ELF decoding, without dependencies |
+| `crates/host/`, `crates/observability/` | Host console, terminal, Ctrl+C handling, tracing and profiling |
+| `crates/memory/` | PC RAM layout, process address translation interface, atomic RAM, code page tracking, reservations and Windows backing allocation |
 | `docs/` | architecture, development, hardware, research, specifications, and this breakout documentation |
 | `examples/` | runnable examples and benchmarks; not automatically conformance tests |
 | `guests/microkernel/` | independent freestanding multi-architecture workload and build system |
@@ -38,8 +40,11 @@ The repository is organized by responsibility, but it also contains generated in
 | `linux/` | local output from `make linux` |
 | `_ref/` | excluded reference or specialist material; not part of the root workspace build |
 | `docs/assets/` | README and documentation media |
+| `vendor/vm-memory/` | [patched](../../vendor/vm-memory/RAX-PATCHES.md) copy of the `vm-memory` crate |
 | `Makefile`, `run.sh` | common build/test/benchmark/Linux helper entrypoints |
 | `AGENTS.md` | engineering contract, truth hierarchy, validation discipline, and repository workflow guidance |
+| `CONTRIBUTING.md`, `SECURITY.md` | contribution steps and vulnerability reports |
+| `LICENSE`, `LICENSES/`, `THIRD_PARTY_NOTICES.md` | project license, third-party license texts and notices |
 
 Not every directory is part of the root Cargo workspace. `capi` is a member; `guests/microkernel`, `tools/generators/arm/asl-parser/asl-parser-rs`, and `_ref` are explicitly excluded and own independent builds.
 
@@ -49,9 +54,9 @@ The canonical source responsibility map is maintained in [`src/README.md`](../..
 
 | Directory | Owns |
 |---|---|
-| `src/isa/` | Public imports and cross-component CPU tests |
 | `crates/vm/src/machine/` | platform selection, loaders, boot state, address maps, and device wiring |
-| `crates/backend/emulator/` | AArch64, AArch32, Cortex-M, RISC-V and eBPF/SBPF software vCPU adapters |
+| `crates/backend/emulator/` | AArch64, RISC-V and eBPF/SBPF software vCPU adapters, and the Arm and GSC board runtimes |
+| `crates/isa/arm/src/{aarch32,cortex_m}/adapter/` | AArch32 and Cortex-M software vCPU adapters |
 | `crates/backend/src/` | Software, KVM and HVF virtual machines |
 | `crates/devices/core/src/` | I/O buses, PCI routing, block images and checkpoint encoding |
 | `crates/devices/src/` | Device models and interrupt controllers |
@@ -73,13 +78,12 @@ The canonical source responsibility map is maintained in [`src/README.md`](../..
 | `crates/smir/src/runtime/executable_memory/` | Executable mappings, cache maintenance and slab allocation |
 | `crates/smir/interpreter/src/context/` | Execution state, Hexagon threads and guest register dispatch |
 | `crates/smir/interpreter/src/interpret/` | SMIR interpreter and arithmetic helpers |
-| `src/smir/` | Compatibility imports and integration tests |
 | `crates/smir/x86_64/src/lower/` | x86-64 host instruction selection and emission, grouped by encoding and instruction category |
 | `crates/smir/x86_64/src/admission/` | x86-64 native block validation, grouped by encoding and purpose |
 | `crates/smir/x86_64/src/lower/jit/` | x86-64 exits, memory helpers, fast TLB and native lowering by operation |
-| `src/smir/lower/aarch64/` | Compatibility exports and CPU-backed tests |
 | `crates/smir/src/lower/aarch64/` | AArch64 host encoding, integer, floating-point, SIMD and memory operations, instruction fusion |
-| `crates/smir/src/abi/aarch32.rs` | AArch32 native register conversion, memory callbacks and exits |
+| `crates/smir/src/abi/aarch32.rs` | AArch32 native register conversion, bounded slice state, memory callbacks and exits |
+| `crates/smir/src/abi/hexagon/` | Fixed Hexagon packet frame cells and guest register transfer |
 | `crates/smir/src/abi/x86_64/` | x86-64 register file, port I/O and atomic helper contracts |
 | `crates/smir/src/runtime/x86_64/` | x86-64 entry assembly and XMM/YMM state transfer |
 | `crates/smir/src/runtime/cache.rs` | Shared and local code caches |
@@ -87,17 +91,18 @@ The canonical source responsibility map is maintained in [`src/README.md`](../..
 | `crates/smir/interpreter/src/runtime/` | Interpreter-backed AArch64 callbacks |
 | `crates/oracle/src/` | Stateless instruction decoding and SMIR analysis with JSON output |
 | `crates/user/core/` | ELF, Mach-O and PE parsing, guest address spaces, frame arenas, mapping sources and supplied filesystems, descriptor readiness, scheduling, worker tracking, clocks, consoles, entropy and instruction tracing |
-| `crates/user/cpu/src/` | AArch32, AArch64, RV64 and x86 user-mode CPU adapters, storage interfaces and GDB register codecs |
+| `crates/user/cpu/src/` | AArch32, AArch64, RV64 and x86 user-mode CPU adapters, storage interfaces, GDB server and register codecs |
 | `crates/user/darwin/src/` | Darwin process loading, BSD and Mach calls, scheduling and GDB |
 | `crates/user/linux/src/` | Linux process loading, syscalls, memory ownership, scheduling and GDB |
 | `crates/user/{darwin,linux,windows}/src/abi/` | Darwin and Linux syscall tables, error numbers and type layouts, Windows architecture identifiers and process layouts |
 | `crates/user/windows/src/` | Windows process loading, DLL services, registry, scheduling and exception handling |
-| `src/user/` | User-mode GDB server and CPU integration tests |
 | `crates/vm/src/debug/` | interactive debugger protocols |
 | `crates/observability/src/` | trace and profiling implementation |
-| `crates/host/src/` | Console input, terminal settings and signal handlers |
+| `crates/digest/src/` | SHA-256 with x86 SHA, AVX2, AArch64 and portable compression functions, and a second thread for large messages |
+| `crates/elf/src/` | ELF headers, program headers, sections, symbols and damage reports |
+| `crates/host/src/` | Console input, terminal settings, the Ctrl+C callback and signal handlers |
 | `crates/vm/src/host/` | Board commands and the local control socket |
-| `src/{backend,devices,host,vm}/` | Compatibility exports |
+| `src/{backend,devices,host,isa,observability,smir,user,vm}/` | Compatibility exports |
 | `crates/vm/src/config/` | public configuration imports, file schema, defaults, detection, validation, and precedence |
 | `src/cli/` | command-line parsing and CLI-to-runtime wiring |
 | `src/bin/` | `rax-isa-oracle`, `rax-trace-map` and `rax-user` |
@@ -113,7 +118,7 @@ rax-user -> user::{linux,darwin,windows} -> user::{image,mm,cpu} -> isa
 host/debug/observability ----------> runtime execution surfaces
 ```
 
-The graph is not a strict DAG. Machine initialization and backend adapters share bounded platform contracts. That does not move instruction semantics into machine code or device ownership into the backend.
+Cargo prevents dependency cycles between the engine crates. Machines may use a backend during initialization, but backends cannot import machines or the VM runtime. Both share the PC RAM layout in `crates/memory/` and the AArch64 virt map and firmware tables in `crates/platform/`. That does not move instruction semantics into machine code or device ownership into the backend.
 
 ## Compatibility and canonical paths
 
@@ -153,8 +158,8 @@ Architecture homes:
 
 - `crates/isa/x86_64/src/`
 - Arm profiles under `crates/isa/arm/src/{aarch32,aarch64,cortex_m}/`
-- Hexagon decoding and processor state under `crates/isa/hexagon/model/src/`, direct instructions under `crates/isa/hexagon/src/semantics/` and packet execution under `crates/isa/hexagon/src/cpu/`
-- RISC-V instruction and memory models under `crates/isa/riscv/model/src/`, with execution under `crates/isa/riscv/src/cpu/`
+- Hexagon decoding and processor state under `crates/isa/hexagon/model/src/`, direct instructions under `crates/isa/hexagon/src/execute/` and packet stepping and commit under `crates/isa/hexagon/src/cpu/`
+- RISC-V instruction and memory models under `crates/isa/riscv/model/src/`, with hart state under `crates/isa/riscv/src/cpu/`, instructions under `execute/` and traps under `exception/`
 - `crates/isa/ebpf/src/` for eBPF and Solana SBPF
 
 Use the owning architecture’s existing category structure rather than creating a cross-ISA “miscellaneous instructions” directory.
@@ -164,8 +169,10 @@ Use the owning architecture’s existing category structure rather than creating
 Select the guest family under `crates/vm/src/machine/` first. The Arm directory contains
 the virtual boards, ARM926 platforms, S3C64xx and S5L8900. RISC-V owns the
 virtual machine and GSC. Hexagon owns bare-metal and Comet boards, and
-x86-64 owns the PC. Shared selection stays at the top level. The device tree
-writer and PC firmware tables live in `crates/platform/src/`.
+x86-64 owns the PC, including the slots and addresses of its optional PCI
+endpoints. Shared selection stays at the top level. The AArch64 virt address
+map, the device tree writer and the PC firmware tables live in
+`crates/platform/src/`.
 
 Machine work belongs under `crates/vm/src/machine/` when it defines:
 
@@ -240,11 +247,15 @@ tests/
 └── suites/
     ├── api/          public API contracts
     ├── backend/      backend integration
+    ├── concurrency/  parallel scheduling, memory ordering, and observability
     ├── coverage/     source/specification inventory assertions
+    ├── devices/      device DMA, queue, register, and interrupt contracts
     ├── differential/ state comparison with external references
     ├── isa/          direct instruction semantics
     ├── machine/      boot and platform integration
     ├── smir/         lift, interpreter, round-trip, and native/JIT tests
+    ├── user/         Linux, Darwin, and Windows process tests
+    ├── vm/           checkpoint, restore, storage, and timing configuration
     └── tooling/      CI, scripts, PGO, generation, and repository invariants
 ```
 
@@ -258,7 +269,7 @@ Generated files belong under `tests/generated/` and are included by registered t
 
 ## Documentation tree
 
-This overlay deliberately has no `docs/README.md`. The root [`README.md`](../../README.md) is the only complete index.
+`docs/` deliberately has no `README.md` of its own. The root [`README.md`](../../README.md) is the only complete index.
 
 Breakout ownership:
 

@@ -6,7 +6,7 @@ use crate::abi::{LinuxAbi, Sysno};
 use crate::arch::GuestCpu;
 use crate::process::Threads;
 use crate::ptrace::req;
-use crate::sched::clear_exclusive_on_switch;
+use crate::scheduling::clear_exclusive_on_switch;
 use crate::signal::deliver::{Dest, send_signal};
 use crate::signal::{SIGUSR1, SigInfo};
 use crate::syscall::thread::cf::*;
@@ -197,7 +197,7 @@ fn aarch64_ptrace_single_step_trap_clears_exclusive_after_budget_yield() {
 
 #[test]
 fn closed_linux_switching_sibling_processes_clears_aarch64_local_monitor() {
-    use crate::sched::RunStatus;
+    use crate::scheduling::RunStatus;
     use crate::signal::SIGCHLD;
     use std::sync::atomic::AtomicBool;
 

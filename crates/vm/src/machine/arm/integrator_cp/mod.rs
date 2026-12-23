@@ -4,15 +4,16 @@
 use vm_memory::GuestMemoryMmap;
 
 use crate::config::{Arm32BoardKind, VmConfig};
-use crate::devices::bus::{IoBus, MmioBus};
-#[cfg(all(feature = "kvm", target_os = "linux", target_arch = "x86_64"))]
-use crate::error::Error;
-use crate::error::Result;
+use crate::machine::arm::arm926;
 use crate::machine::arm::arm926::boot::{
     MACH_TYPE_INTEGRATOR_CP, arm926_initial_cpu_state, load_arm926_board_image,
 };
-use crate::machine::{BootInfo, Machine};
+use crate::machine::{BoardDevices, BoardSetup, BootInfo, Machine};
 use crate::vcpu::CpuState;
+#[cfg(all(feature = "kvm", target_os = "linux", target_arch = "x86_64"))]
+use rax_core::error::Error;
+use rax_core::error::Result;
+use rax_devices::bus::{IoBus, MmioBus};
 
 /// Integrator/CP primary console PL011 UART0 base (`0x1600_0000`).
 pub const INTEGRATORCP_UART0_BASE: u64 = 0x1600_0000;
@@ -42,6 +43,15 @@ impl Machine for IntegratorCpMachine {
         Ok(())
     }
 
+    fn setup_board_devices(
+        &self,
+        setup: &BoardSetup<'_>,
+        io_bus: &mut IoBus,
+        mmio_bus: &mut MmioBus,
+    ) -> Result<BoardDevices> {
+        arm926::setup_board_devices(INTEGRATORCP_UART0_BASE, setup, io_bus, mmio_bus)
+    }
+
     fn serial_mmio_base(&self) -> Option<u64> {
         Some(INTEGRATORCP_UART0_BASE)
     }
@@ -63,7 +73,7 @@ impl Machine for IntegratorCpMachine {
     }
 
     #[cfg(all(feature = "kvm", target_os = "linux", target_arch = "x86_64"))]
-    fn init_vm(&self, _vm: &crate::backend::kvm::KvmVm, _boot: &BootInfo) -> Result<()> {
+    fn init_vm(&self, _vm: &rax_backend::kvm::KvmVm, _boot: &BootInfo) -> Result<()> {
         Err(Error::InvalidConfig(
             "KVM is not supported for ARMv5TEJ Integrator/CP".into(),
         ))

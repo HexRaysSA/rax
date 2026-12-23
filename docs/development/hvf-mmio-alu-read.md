@@ -45,12 +45,13 @@ uses a new output directory and automatically removes compiled guest/consumer
 artifacts:
 
 ```sh
-cargo +stable build --locked -p rax-backend --features guest-x86_64 --lib
+cargo +stable build --locked -p rax-backend -p rax-model-x86_64 \
+  --features rax-backend/guest-x86_64 --lib
 python3 -B tools/backend/hvf/mmio_alu_oracle.py \
   --out /path/to/new-evidence-directory --llvm-bin /path/to/llvm/bin \
   --product-rlib target/debug/librax_backend.rlib
 cargo +stable test --locked --no-default-features \
-  --features x86_64-suite,smir-jit,hvf --test hvf_mmio
+  --features guest-arm,guest-x86_64,x86_64-suite,smir-jit,hvf --test hvf_mmio
 ```
 
 `--capture` requires an absent fixture and refuses to overwrite retained data.

@@ -9,7 +9,7 @@ boundary once native MSR bindings are installed. All five variants with full
 CR0/CR4 shadows then execute the RAM control to HLT; changing only masks or the
 write API does not do so.
 
-The [importer](../../../crates/backend/src/hvf/x86_64/native/convert.rs) now writes the supplied
+The [importer](../../../crates/backend/src/hvf/x86_64/native/registers/convert.rs) now writes the supplied
 logical CR0 and CR4 to their full SDK read-shadow fields before writing the
 guest control-register fields. The existing error path prohibits further CPU
 use if any SDK state write fails. This is constant work and storage. No private

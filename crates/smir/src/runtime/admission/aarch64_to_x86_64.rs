@@ -6,8 +6,7 @@
 /// [`crate::abi::aarch64::Aarch64GuestRegs`] and allocates 16-byte stack slots for `VReg::Virtual`,
 /// so `X18`/`X28`/`X30`/`SP` and virtual temporaries are safe. Operations that
 /// require unmarshalled CPU state (exclusive monitors, non-FP/NZCV sysregs,
-/// traps, pair memory ops that risk replay, scalar FMin/FMax whose lifter
-/// collapses FMIN/FMINNM, or x86-only ops) remain fail-closed.
+/// traps, pair memory ops that risk replay, or x86-only ops) remain fail-closed.
 pub fn is_aarch64_x86_64_native_safe_excluding(
     func: &crate::ir::SmirFunction,
     excluded: &std::collections::HashMap<crate::ir::types::BlockId, u64>,
@@ -25,9 +24,9 @@ pub fn is_aarch64_x86_64_native_safe_excluding(
 /// Extended admission gate for `Aarch64X86_64Lowerer` used by the unified
 /// multi-block AArch64 JIT runtime: skips `fallback_blocks` (lowered via
 /// `insn_fallback_fn`) and optionally admits `LoadPair`/`StorePair`,
-/// `LoadExclusive`/`StoreExclusive`/`ClearExclusive`, `FMin`/`FMax`, and
-/// `Call`/`TailCall` terminators (which exit cleanly with `EXIT_REASON_CALL`
-/// for fast region chaining).
+/// `LoadExclusive`/`StoreExclusive`/`ClearExclusive`, and `Call`/`TailCall`
+/// terminators (which exit cleanly with `EXIT_REASON_CALL` for fast region
+/// chaining).
 pub fn is_aarch64_x86_64_native_safe_with_fallbacks(
     func: &crate::ir::SmirFunction,
     excluded: &std::collections::HashMap<crate::ir::types::BlockId, u64>,
@@ -174,9 +173,12 @@ pub fn is_aarch64_x86_64_native_safe_with_fallbacks(
                 | OpKind::AtomicRmw { .. }
                 | OpKind::Cas { .. }
                 | OpKind::CasPair { .. } => allow_mem,
-                OpKind::LoadPair { .. }
-                | OpKind::StorePair { .. }
-                | OpKind::LoadExclusive { .. }
+                OpKind::LoadPair { .. } | OpKind::StorePair { .. } => {
+                    allow_mem
+                        && allow_pairs_and_calls
+                        && super::register_pair::aarch64_pair_shape_valid(&op.kind)
+                }
+                OpKind::LoadExclusive { .. }
                 | OpKind::StoreExclusive { .. }
                 | OpKind::ClearExclusive => allow_mem && allow_pairs_and_calls,
                 OpKind::FAdd { precision, .. }

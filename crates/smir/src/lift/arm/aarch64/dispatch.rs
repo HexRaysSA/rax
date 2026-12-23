@@ -1,6 +1,6 @@
 //! dispatch.rs
 
-use crate::lift::aarch64::*;
+use crate::lift::arm::aarch64::*;
 
 use crate::ir::flags::FlagUpdate;
 use crate::ir::ops::{OpKind, SmirOp};
@@ -1244,6 +1244,19 @@ impl Aarch64Lifter {
             Mnemonic::BLR => {
                 if let Some(Operand::Reg(rn)) = insn.operands.get(0) {
                     let ret_addr = pc + 4;
+                    let mut target = self.arm_reg(rn);
+
+                    // BLR X30 branches to the old X30, so read it before the link
+                    // register is written.
+                    if rn.num == 30 {
+                        let old_target = ctx.alloc_vreg();
+                        push_op!(OpKind::Mov {
+                            dst: old_target,
+                            src: SrcOperand::Reg(target),
+                            width: OpWidth::W64,
+                        });
+                        target = old_target;
+                    }
 
                     push_op!(OpKind::Mov {
                         dst: VReg::Arch(ArchReg::Arm(ArmReg::X(30))),
@@ -1252,7 +1265,7 @@ impl Aarch64Lifter {
                     });
 
                     control = ControlFlow::Call {
-                        target: CallTarget::Indirect(self.arm_reg(rn)),
+                        target: CallTarget::Indirect(target),
                     };
                 }
             }

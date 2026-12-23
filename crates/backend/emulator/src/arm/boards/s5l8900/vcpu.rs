@@ -1,11 +1,13 @@
 //! Public stepping, legacy batches and stable register projections.
 use super::*;
-use crate::arm::aarch32::{apply_public_state, public_state, validate_platform_checkpoint_state};
 use rax_checkpoint::capture::PreparedCheckpointCapture;
 use rax_checkpoint::resources::{CheckpointResource, PreparedResources, ResourceKey};
 use rax_checkpoint::{CheckpointPublication, CpuPublication};
 use rax_contracts::CheckpointBoundary;
 use rax_contracts::backend_context::{BackendContext, S5L8900_CONTEXT};
+use rax_isa_arm::aarch32::adapter::{
+    apply_public_state, public_state, validate_platform_checkpoint_state,
+};
 use rax_state::snapshot::CpuSnapshot;
 use rax_state::x86_64::emulator::EmulatorState;
 

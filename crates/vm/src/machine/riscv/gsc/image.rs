@@ -2,8 +2,8 @@
 
 use vm_memory::{Bytes, GuestAddress, GuestMemoryMmap};
 
-use crate::error::Result;
 use crate::machine::RiscVBootInfo;
+use rax_core::error::Result;
 
 /// Cr50/Ti50-family `SignedHeader` magic at file offset 0.
 const GSC_HEADER_MAGIC: u32 = 0xFFFF_FFFD;

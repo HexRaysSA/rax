@@ -9,8 +9,8 @@
 //! `mach_vm_map`) and maximum protection `VM_PROT_ALL`.
 
 use crate::mach::kr::{self, KernReturn};
+use crate::memory::{self, VmFlags};
 use crate::syscall::Ctx;
-use crate::vm::{self, VmFlags};
 use rax_user_core::mm::{Mapping, MmError};
 
 /// `VM_FLAGS_ANYWHERE`.
@@ -65,8 +65,8 @@ fn enter(
 ) -> Result<u64, KernReturn> {
     let tag = flags >> 24;
     let mapping = Mapping {
-        flags: VmFlags::new(vm::VM_PROT_ALL, vm::VM_INHERIT_COPY, tag).bits(),
-        ..Mapping::anonymous(vm::perms(cur))
+        flags: VmFlags::new(memory::VM_PROT_ALL, memory::VM_INHERIT_COPY, tag).bits(),
+        ..Mapping::anonymous(memory::perms(cur))
     };
     enter_mapping(ctx, addr, size, mask, flags, mapping)
 }
@@ -163,8 +163,8 @@ pub fn allocate_kernel(
         .find_free_bottom_up(size, vmx.page, vmx.min, vmx.max)
         .ok_or(kr::KERN_NO_SPACE)?;
     let mapping = Mapping {
-        flags: VmFlags::new(vm::VM_PROT_ALL, vm::VM_INHERIT_COPY, tag).bits(),
-        ..Mapping::anonymous(vm::perms(vm::VM_PROT_DEFAULT))
+        flags: VmFlags::new(memory::VM_PROT_ALL, memory::VM_INHERIT_COPY, tag).bits(),
+        ..Mapping::anonymous(memory::perms(memory::VM_PROT_DEFAULT))
     };
     proc.space.map(at, size, mapping).map_err(mm_kr)?;
     Ok(at)
@@ -197,8 +197,8 @@ pub fn map_anywhere(
         })
         .ok_or(kr::KERN_NO_SPACE)?;
     let mapping = Mapping {
-        flags: VmFlags::new(vm::VM_PROT_ALL, vm::VM_INHERIT_COPY, tag).bits(),
-        ..Mapping::anonymous(vm::perms(vm::VM_PROT_DEFAULT))
+        flags: VmFlags::new(memory::VM_PROT_ALL, memory::VM_INHERIT_COPY, tag).bits(),
+        ..Mapping::anonymous(memory::perms(memory::VM_PROT_DEFAULT))
     };
     proc.space.map(at, size, mapping).map_err(mm_kr)?;
     Ok(at)
@@ -220,7 +220,7 @@ pub fn allocate_at(ctx: &mut Ctx<'_>, addr: u64, size: u64, flags: u32) -> Resul
     } else {
         addr
     };
-    enter(ctx, hint, size, 0, flags, vm::VM_PROT_DEFAULT)
+    enter(ctx, hint, size, 0, flags, memory::VM_PROT_DEFAULT)
 }
 
 /// `_kernelrpc_mach_vm_allocate_trap(target, addr, size, flags)`.
@@ -249,7 +249,7 @@ pub fn map_at(
     if flags & !VM_FLAGS_USER_MAP != 0 {
         return Err(kr::KERN_INVALID_ARGUMENT);
     }
-    if cur & !vm::VM_PROT_ALL != 0 {
+    if cur & !memory::VM_PROT_ALL != 0 {
         return Err(kr::KERN_INVALID_ARGUMENT);
     }
     if size == 0 {
@@ -306,7 +306,7 @@ pub fn deallocate(ctx: &mut Ctx<'_>, addr: u64, size: u64) -> KernReturn {
 /// `_kernelrpc_mach_vm_protect_trap(target, address, size, set_maximum,
 /// new_protection)`.
 pub fn protect(ctx: &mut Ctx<'_>, addr: u64, size: u64, set_max: bool, prot: u32) -> KernReturn {
-    if prot & !(vm::VM_PROT_ALL | VM_PROT_COPY) != 0 {
+    if prot & !(memory::VM_PROT_ALL | VM_PROT_COPY) != 0 {
         return kr::KERN_INVALID_ARGUMENT;
     }
     if size == 0 {
@@ -319,7 +319,7 @@ pub fn protect(ctx: &mut Ctx<'_>, addr: u64, size: u64, set_max: bool, prot: u32
     if ctx.proc.space.first_unmapped(start, len).is_some() {
         return kr::KERN_INVALID_ADDRESS;
     }
-    let new = prot & vm::VM_PROT_ALL;
+    let new = prot & memory::VM_PROT_ALL;
     let vmas = ctx.proc.space.vmas_in(start, end);
     if !set_max && prot & VM_PROT_COPY == 0 {
         for v in &vmas {
@@ -334,7 +334,7 @@ pub fn protect(ctx: &mut Ctx<'_>, addr: u64, size: u64, set_max: bool, prot: u32
         let f = VmFlags::from_bits(v.flags);
         let (cur, max) = if set_max {
             // The current protection is limited by the new maximum.
-            (vm::prot(v.perms) & new, new)
+            (memory::prot(v.perms) & new, new)
         } else if prot & VM_PROT_COPY != 0 {
             // A private copy: the maximum grows to include the request.
             (new, f.max_prot() | new)
@@ -348,7 +348,7 @@ pub fn protect(ctx: &mut Ctx<'_>, addr: u64, size: u64, set_max: bool, prot: u32
         {
             return mm_kr(e);
         }
-        if let Err(e) = ctx.proc.space.protect(lo, hi - lo, vm::perms(cur)) {
+        if let Err(e) = ctx.proc.space.protect(lo, hi - lo, memory::perms(cur)) {
             return mm_kr(e);
         }
     }

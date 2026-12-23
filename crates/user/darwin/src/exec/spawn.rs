@@ -38,10 +38,8 @@ use crate::io::{O_CLOEXEC, O_CLOFORK, O_CREAT, O_EXLOCK, O_SHLOCK, O_TRUNC};
 use crate::mach::exception::Handler;
 use crate::mach::ipc::{MACH_PORT_DEAD, MACH_PORT_NULL, Port};
 use crate::mach::task::{EXC_TYPES_COUNT, PORT_REGISTER_MAX, TaskState, special};
-#[cfg(any(unix, test))]
-use crate::process;
 #[cfg(unix)]
-use crate::process::Proc;
+use crate::process::{self, Proc};
 use crate::signal::{self, SigAction};
 use crate::syscall::Ctx;
 use crate::syscall::bsd::path::embedded;
@@ -1151,16 +1149,17 @@ fn reap(pid: i32) {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::tests::harness;
 
     #[test]
     fn spawn_descriptor_open_looks_up_the_caller_and_duplicates_the_child_slot() {
         use crate::abi::DarwinAbi;
+        use crate::filesystem::Vfs;
         use crate::io::{O_RDONLY, O_WRONLY};
-        use crate::vfs::Vfs;
         use rax_user_core::supplied_fs::Files;
 
         for abi in [DarwinAbi::Arm64, DarwinAbi::X86_64] {
-            let mut process = process::bounded_tests::process(abi);
+            let mut process = harness::process(abi);
             process.proc.vfs =
                 Vfs::supplied(Files::default().with_darwin_descriptor_names().unwrap());
             let (_, mut thread) = process.proc.threads.pop_first().unwrap();
@@ -1234,7 +1233,7 @@ mod tests {
         ] {
             let records: serde_json::Value = serde_json::from_str(input).unwrap();
             assert_eq!(records.as_array().unwrap().len(), 32);
-            let mut process = process::bounded_tests::process(abi);
+            let mut process = harness::process(abi);
             let (_, mut thread) = process.proc.threads.pop_first().unwrap();
             let mut ctx = Ctx {
                 proc: &mut process.proc,

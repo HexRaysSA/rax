@@ -1,5 +1,5 @@
 use super::*;
-use crate::fs::{FileIdentity, FileLifetime};
+use crate::filesystem::{FileIdentity, FileLifetime};
 use crate::hle::Flow;
 use crate::objects::{FileObj, Object};
 use std::fs::{Metadata, OpenOptions};
@@ -18,7 +18,7 @@ pub(super) fn resolve(c: &Ctx, path: &str) -> Result<(String, PathBuf), NameErro
         return Err(NameError::Error(ERROR_INVALID_NAME));
     }
     let cwd = String::from_utf16(&c.p.cwd).map_err(|_| NameError::Error(ERROR_INVALID_NAME))?;
-    let full = crate::fs::full_path(path, &cwd)
+    let full = crate::filesystem::full_path(path, &cwd)
         .ok_or(NameError::Unsupported("UNC or device namespace pathname"))?;
     let verbatim = path.starts_with("\\\\?\\");
     if full
@@ -40,7 +40,7 @@ pub(super) fn resolve(c: &Ctx, path: &str) -> Result<(String, PathBuf), NameErro
     if full
         .parts
         .iter()
-        .any(|part| crate::fs::dos_device(part).is_some())
+        .any(|part| crate::filesystem::dos_device(part).is_some())
     {
         return Err(NameError::Unsupported(
             "DOS device component in disk pathname",
@@ -187,7 +187,7 @@ fn create(c: &mut Ctx, wide: bool) -> ApiResult {
             };
         }
     }
-    if let Some(device) = crate::fs::dos_device(&text) {
+    if let Some(device) = crate::filesystem::dos_device(&text) {
         if device != "NUL" {
             return Err(c.unsupported("opening console/communications DOS devices"));
         }

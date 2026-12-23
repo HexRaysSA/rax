@@ -9,9 +9,9 @@
 
 use std::sync::{Arc, Mutex};
 
+use crate::abi::layout::offsets;
 use crate::dll::BuiltinDll;
 use crate::hle::{DataSize, Item};
-use crate::layout::offsets;
 use crate::loader::{LoadError, builtin::BuiltinSym};
 use crate::memory::{AllocKind, Mem, MemFault, mem, prot};
 use crate::nt::status::{

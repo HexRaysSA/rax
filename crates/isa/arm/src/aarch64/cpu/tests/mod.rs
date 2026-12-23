@@ -1,84 +1,12 @@
-//! tests.rs
+//! CPU state tests, and the machines and encoders shared by the AArch64 tests.
 
 use super::*;
+use rax_model_arm::aarch64::control::sctlr;
+use rax_model_arm::common::cpu::MemoryFaultType;
+use rax_model_arm::common::memory::{FlatMemory, MemResult, MmioHandler};
+use rax_model_arm::common::sysreg::Aarch64SysRegEncoding;
 
-// ---- split submodules ----
-#[cfg(test)]
-mod branch;
-#[cfg(test)]
 mod core_state;
-#[cfg(test)]
-mod data;
-mod el0_id;
-#[cfg(all(
-    test,
-    feature = "smir-jit",
-    any(target_arch = "aarch64", target_arch = "x86_64")
-))]
-mod jit_comparisons;
-#[cfg(all(
-    test,
-    feature = "smir-jit",
-    any(target_arch = "aarch64", target_arch = "x86_64")
-))]
-mod jit_fetch;
-#[cfg(all(
-    test,
-    feature = "smir-jit",
-    any(target_arch = "aarch64", target_arch = "x86_64")
-))]
-mod jit_permissions;
-#[cfg(all(
-    test,
-    feature = "smir-jit",
-    any(target_arch = "aarch64", target_arch = "x86_64")
-))]
-mod jit_resize;
-#[cfg(all(
-    test,
-    feature = "smir-jit",
-    any(target_arch = "aarch64", target_arch = "x86_64")
-))]
-mod jit_saturating;
-#[cfg(all(
-    test,
-    feature = "smir-jit",
-    any(target_arch = "aarch64", target_arch = "x86_64")
-))]
-mod jit_scalar_simd;
-#[cfg(test)]
-mod memory;
-#[cfg(all(
-    feature = "smir-jit",
-    any(target_arch = "aarch64", target_arch = "x86_64")
-))]
-mod native_retirement;
-mod pauth;
-mod pauth_aarch32;
-mod pauth_descriptors;
-mod pauth_entry;
-mod pauth_eret;
-#[cfg(all(
-    feature = "smir-jit",
-    any(target_arch = "aarch64", target_arch = "x86_64")
-))]
-mod pauth_jit;
-mod pauth_keyed;
-mod pauth_regime;
-mod pauth_state;
-#[cfg(test)]
-mod simd;
-#[cfg(test)]
-mod sve;
-#[cfg(test)]
-mod system;
-#[cfg(all(
-    feature = "smir-jit",
-    any(target_arch = "aarch64", target_arch = "x86_64")
-))]
-mod system_entry;
-mod undefined;
-use rax_model_arm::common::memory::{ArmMemory, FlatMemory, MemResult, MmioHandler};
 
 #[derive(Debug)]
 struct WrappingMemory {
@@ -131,12 +59,12 @@ impl ArmMemory for WrappingMemory {
     fn unregister_mmio(&mut self, _base: u64) {}
 }
 
-fn create_test_cpu() -> AArch64Cpu {
+pub(in crate::aarch64) fn create_test_cpu() -> AArch64Cpu {
     let memory = FlatMemory::new(0, 0x1000_0000);
     AArch64Cpu::new(AArch64Config::default(), Box::new(memory))
 }
 
-fn create_wrapping_memory_cpu() -> AArch64Cpu {
+pub(in crate::aarch64) fn create_wrapping_memory_cpu() -> AArch64Cpu {
     AArch64Cpu::new(
         AArch64Config::default(),
         Box::new(WrappingMemory::with_pattern(64)),
@@ -148,7 +76,7 @@ fn create_wrapping_memory_cpu() -> AArch64Cpu {
 // =========================================================================
 
 /// Helper to create a CPU and write an instruction at PC
-fn create_cpu_with_insn(insn: u32) -> AArch64Cpu {
+pub(in crate::aarch64) fn create_cpu_with_insn(insn: u32) -> AArch64Cpu {
     let mut cpu = create_test_cpu();
     if (insn >> 25) & 15 == 2 {
         cpu.config.features.insert(ArmFeatures::SVE);
@@ -161,11 +89,11 @@ fn create_cpu_with_insn(insn: u32) -> AArch64Cpu {
 }
 
 /// Helper to write instruction at specific address
-fn write_insn(cpu: &mut AArch64Cpu, addr: u64, insn: u32) {
+pub(in crate::aarch64) fn write_insn(cpu: &mut AArch64Cpu, addr: u64, insn: u32) {
     cpu.write_memory(addr, &insn.to_le_bytes()).unwrap();
 }
 
-fn encode_casp(sz: u32, rn: u8, rs: u8, rt: u8) -> u32 {
+pub(in crate::aarch64) fn encode_casp(sz: u32, rn: u8, rs: u8, rt: u8) -> u32 {
     debug_assert!(sz <= 1);
     (sz << 30)
         | (0b001000 << 24)
@@ -176,12 +104,12 @@ fn encode_casp(sz: u32, rn: u8, rs: u8, rt: u8) -> u32 {
         | rt as u32
 }
 
-fn encode_mrs_rng(op2: u32, rt: u8) -> u32 {
+pub(in crate::aarch64) fn encode_mrs_rng(op2: u32, rt: u8) -> u32 {
     debug_assert!(op2 <= 1);
     0xd530_0000 | (1 << 19) | (3 << 16) | (2 << 12) | (4 << 8) | (op2 << 5) | rt as u32
 }
 
-fn encode_ld1_structure(q: u32, size: u32, rn: u8, rt: u8) -> u32 {
+pub(in crate::aarch64) fn encode_ld1_structure(q: u32, size: u32, rn: u8, rt: u8) -> u32 {
     debug_assert!(q <= 1);
     debug_assert!(size <= 3);
     (q << 30)
@@ -193,7 +121,7 @@ fn encode_ld1_structure(q: u32, size: u32, rn: u8, rt: u8) -> u32 {
         | rt as u32
 }
 
-fn encode_simd_two_reg_misc(
+pub(in crate::aarch64) fn encode_simd_two_reg_misc(
     scalar: bool,
     q: u32,
     u: u32,
@@ -219,18 +147,18 @@ fn encode_simd_two_reg_misc(
         | rd as u32
 }
 
-fn pack_h_lanes(lanes: [u16; 8]) -> u128 {
+pub(in crate::aarch64) fn pack_h_lanes(lanes: [u16; 8]) -> u128 {
     lanes
         .into_iter()
         .enumerate()
         .fold(0u128, |acc, (i, lane)| acc | ((lane as u128) << (i * 16)))
 }
 
-fn h_lane(value: u128, lane: usize) -> u16 {
+pub(in crate::aarch64) fn h_lane(value: u128, lane: usize) -> u16 {
     ((value >> (lane * 16)) & 0xffff) as u16
 }
 
-fn create_issue_39_cpu() -> (AArch64Cpu, u64) {
+pub(in crate::aarch64) fn create_issue_39_cpu() -> (AArch64Cpu, u64) {
     let mut cpu = create_test_cpu(); // EL1, flat memory, MMU initially disabled.
     cpu.sysregs.id_aa64mmfr2_el1 |= 1 << 4; // Advertise FEAT_UAO for override checks.
 
@@ -259,7 +187,7 @@ fn sttr_x0_x1_0() -> u32 {
     (0b11 << 30) | (0b111 << 27) | (0b00 << 22) | (0b10 << 10) | (1 << 5)
 }
 
-fn msr_imm_pstate(op1: u8, op2: u8, imm: u8) -> u32 {
+pub(in crate::aarch64) fn msr_imm_pstate(op1: u8, op2: u8, imm: u8) -> u32 {
     0xD500_401F | ((op1 as u32) << 16) | ((imm as u32) << 8) | ((op2 as u32) << 5)
 }
 
@@ -271,7 +199,7 @@ fn sttp_x0_x2_x1_0() -> u32 {
     (0b11 << 30) | (0b101 << 27) | (0b10 << 23) | (2 << 10) | (1 << 5)
 }
 
-fn is_permission_error<T>(result: Result<T, ArmError>) -> bool {
+pub(in crate::aarch64) fn is_permission_error<T>(result: Result<T, ArmError>) -> bool {
     matches!(
         result,
         Err(ArmError::MemoryError(info)) if info.fault_type == MemoryFaultType::Permission

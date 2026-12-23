@@ -195,7 +195,7 @@ impl LinuxAddressSpace for AddressSpace {
 }
 
 #[cfg(unix)]
-impl LinuxAddressSpace for crate::process::mm::owner::OwnerMemory {
+impl LinuxAddressSpace for crate::memory::owner::OwnerMemory {
     fn resident_accessible(&self, address: u64) -> Result<bool, String> {
         self.query_resident_accessible(address)
     }

@@ -5,8 +5,8 @@ use std::sync::atomic::{AtomicUsize, Ordering};
 
 use super::tests::{TEST_API, process};
 use super::*;
+use crate::abi::layout::offsets;
 use crate::context::EXCEPTION_NONCONTINUABLE;
-use crate::layout::offsets;
 use crate::memory::{mem, prot};
 use crate::nt::status::{
     STATUS_ACCESS_VIOLATION, STATUS_BAD_STACK, STATUS_GUARD_PAGE_VIOLATION, STATUS_STACK_OVERFLOW,

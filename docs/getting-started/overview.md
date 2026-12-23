@@ -126,7 +126,7 @@ A manual launch is:
     --initrd guests/initrd/initrd.cpio.gz
 ```
 
-Do not replace `vmlinux` with a bzImage on this path and assume equivalent behavior. The direct software boot path and the KVM path use different initial-state and image-loading contracts.
+Both backends load ELF and bzImage kernels through the same code, but a kernel that boots under KVM can still depend on CPU behavior that the software interpreter lacks. A bzImage also decompresses itself inside the guest, which makes the boot slower under the interpreter.
 
 ## KVM on Linux/x86-64
 

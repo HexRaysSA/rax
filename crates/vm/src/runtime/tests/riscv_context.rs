@@ -3,6 +3,7 @@
 use super::*;
 use crate::config::{CliConfig, MemorySize};
 use crate::snapshot::{BackendContext, RISCV_CONTEXT, SnapshotBundle};
+use rax_core::timing::ClockMode;
 use std::path::PathBuf;
 use std::sync::atomic::{AtomicU64, Ordering};
 use vm_memory::{Bytes, GuestAddress};
@@ -41,9 +42,7 @@ impl Fixture {
         .unwrap()
     }
     fn source(&self, count: u8) -> Vmm {
-        let mut vm =
-            Vmm::new_resume_with_clock(self.config(count), crate::timing::ClockMode::Retired)
-                .unwrap();
+        let mut vm = Vmm::new_resume_with_clock(self.config(count), ClockMode::Retired).unwrap();
         for (index, cpu) in vm.vcpus.iter_mut().enumerate() {
             let code = 0x1000 + index as u64 * 0x100;
             vm.guest_mem
@@ -103,8 +102,7 @@ fn riscv_file_replays_issued_uart_write_before_the_next_hart() {
         let fixture = Fixture::new();
         let config = fixture.config(count);
         let mut source =
-            Vmm::new_resume_with_clock(fixture.config(count), crate::timing::ClockMode::Retired)
-                .unwrap();
+            Vmm::new_resume_with_clock(fixture.config(count), ClockMode::Retired).unwrap();
         let code: Vec<_> = opcodes.into_iter().flat_map(u32::to_le_bytes).collect();
         source
             .guest_mem
@@ -158,7 +156,7 @@ fn riscv_clock_only_file_rejects_a_live_pending_uart_write() {
     // This source models the older platform without a CLINT image.
     vm.vm
         .as_any()
-        .downcast_ref::<crate::backend::emulator::EmulatorVm>()
+        .downcast_ref::<EmulatorVm>()
         .unwrap()
         .riscv_platform()
         .unwrap()
@@ -264,8 +262,7 @@ fn invalid_final_riscv_context_preserves_all_harts_and_ram() {
     let source = f.source(4);
     let original = contexts(&source);
     let mut bundle = source.take_snapshot_bundle(4).unwrap();
-    let mut target =
-        Vmm::new_resume_with_clock(f.config(4), crate::timing::ClockMode::Retired).unwrap();
+    let mut target = Vmm::new_resume_with_clock(f.config(4), ClockMode::Retired).unwrap();
     target
         .guest_mem
         .memory()
@@ -314,7 +311,7 @@ fn rv32_private_record_under_riscv64_machine_rejects_before_live_changes() {
     source
         .vm
         .as_any()
-        .downcast_ref::<crate::backend::emulator::EmulatorVm>()
+        .downcast_ref::<EmulatorVm>()
         .unwrap()
         .riscv_platform()
         .unwrap()

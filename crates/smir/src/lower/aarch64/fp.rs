@@ -69,20 +69,26 @@ impl Aarch64Lowerer {
         self.emit_fp_one_source_with_feat(rd, rn, opcode, precision, true)
     }
 
+    /// Emit FCMP, or FCMPE when `signaling`. Without `rm` the instruction
+    /// compares with positive zero.
     pub(super) fn emit_fp_compare(
         &mut self,
         rn: u8,
-        rm: u8,
+        rm: Option<u8>,
         precision: FpPrecision,
+        signaling: bool,
     ) -> Result<(), LowerError> {
         let fp_type = self.fp_type_for_op(precision, true)?;
+        let compares_with_zero = rm.is_none();
         self.emit(
             (0b00011110 << 24)
                 | (fp_type << 22)
                 | (1 << 21)
-                | ((rm as u32) << 16)
+                | (u32::from(rm.unwrap_or(0)) << 16)
                 | (0b1000 << 10)
-                | ((rn as u32) << 5),
+                | (u32::from(rn) << 5)
+                | (u32::from(signaling) << 4)
+                | (u32::from(compares_with_zero) << 3),
         );
         Ok(())
     }
@@ -236,10 +242,14 @@ impl Aarch64Lowerer {
         src1: VReg,
         src2: VReg,
         precision: FpPrecision,
+        signaling: bool,
     ) -> Result<(), LowerError> {
         let rn = Self::fp_reg(src1)?;
-        let rm = Self::fp_reg(src2)?;
-        self.emit_fp_compare(rn, rm, precision)
+        let rm = match src2 {
+            VReg::Imm(0) => None,
+            register => Some(Self::fp_reg(register)?),
+        };
+        self.emit_fp_compare(rn, rm, precision, signaling)
     }
 
     pub(super) fn lower_fp_convert(

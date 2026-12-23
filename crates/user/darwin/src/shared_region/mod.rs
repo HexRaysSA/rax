@@ -25,7 +25,7 @@ use std::fs::File;
 use std::sync::{Arc, Mutex};
 
 use super::pauth::{UserPauth, blend};
-use rax_isa_arm::aarch64::pauth::PauthKeyKind;
+use rax_state::arm::aarch64::pauth::PauthKeyKind;
 use rax_user_core::mm::{HostFileSource, PageSource, SourceIdentity};
 
 #[cfg(test)]

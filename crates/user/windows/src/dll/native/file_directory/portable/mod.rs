@@ -9,7 +9,7 @@ mod replay;
 mod snapshot;
 
 use super::{Checked, Completion, Ctx, Layout, Request};
-use crate::fs::FileIdentity;
+use crate::filesystem::FileIdentity;
 use crate::hle::ApiErr;
 use crate::nt::status::*;
 use crate::objects::{DirectoryScan, Object};

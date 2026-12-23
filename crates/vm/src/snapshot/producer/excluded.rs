@@ -4,12 +4,12 @@
 
 #[cfg(not(feature = "guest-arm"))]
 pub(in crate::snapshot) mod arm64 {
-    use crate::backend::emulator::excluded_guest;
     use crate::config::ArchKind;
-    use crate::error::Result;
     use crate::snapshot::{
         BackendContext, BackendContexts, CpuSnapshots, ExecutionSnapshot, Snapshot,
     };
+    use rax_backend::emulator::excluded_guest;
+    use rax_core::error::Result;
 
     pub(in crate::snapshot::producer) fn validate(
         _: &Snapshot,
@@ -30,11 +30,11 @@ pub(in crate::snapshot) mod arm64 {
 
 #[cfg(not(feature = "guest-x86_64"))]
 pub(in crate::snapshot) mod intel {
-    use crate::backend::emulator::excluded_guest;
     use crate::config::ArchKind;
-    use crate::devices::lapic::LapicCheckpoint;
-    use crate::error::Result;
     use crate::snapshot::{BackendContext, BackendContexts, CpuSnapshots, Snapshot};
+    use rax_backend::emulator::excluded_guest;
+    use rax_core::error::Result;
+    use rax_devices::interrupt::lapic::LapicCheckpoint;
 
     pub(in crate::snapshot::producer) fn validate(
         _: &Snapshot,

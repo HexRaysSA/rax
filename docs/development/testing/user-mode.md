@@ -23,16 +23,15 @@ a particular host. The runtime mechanisms are in the
 
 ```sh
 cargo test --locked -p rax-user-linux --lib
-cargo test --locked -p rax --no-default-features \
-  --features all-guests,all-personalities,smir-jit --lib user::
+cargo test --locked -p rax-user-cpu --features smir-jit --lib
 cargo test --release --locked --no-default-features \
   --features all-guests,all-personalities,smir-jit --test user_linux -- --test-threads=1
 cargo test --locked --no-default-features \
   --features all-guests,all-personalities,x86_64-suite,smir-jit --test user_darwin
 ```
 
-The first command runs Linux personality tests. The `user::` filter in the
-second command selects CPU and memory integration tests in the root package.
+The first command runs Linux personality tests. The second runs the CPU adapters
+over guest address spaces.
 The `user_linux` target uses recorded Linux results. The ignored live Docker
 comparison requires `RAX_USER_DOCKER_ORACLE=1`. Record test, ignored,
 filtered, and self-skip counts separately. See
@@ -93,14 +92,21 @@ overlapping
 
 ### x86-64 user-mode contract
 
-`crates/isa/x86_64/src/user_mode_tests.rs` (28 tests; the JIT-invalidation test is
+`crates/isa/x86_64/src/user_mode_tests/` (28 tests; the JIT-invalidation test is
 discriminating on x86-64 hosts; the XSAVE-image tests compare with the
 `XSAVE`/`XRSTOR` instructions, which also keep x87 tags across `FXRSTOR`/`XRSTOR`)
 
 ### Adapter contracts
 
-`src/user/cpu/tests.rs` (23 declared tests across the three ISAs, including
+`crates/user/cpu/src/tests/` (77 declared tests across the three ISAs, including
 JIT/interpreter agreement on RISC-V and single-instruction adapter exits)
+
+### AArch64 identification registers
+
+`crates/user/linux/src/tests/el0_id.rs` (7 tests): Linux's emulation of EL0
+identification register reads, the filtered identity and feature values, the
+accesses it leaves to `SIGILL`, faults before emulation, and the exclusive
+reservation and instruction count it leaves behind
 
 ### Memory locking
 
@@ -150,7 +156,7 @@ functions; shared anonymous memory as a `shmem` object (its `/proc/self/maps` li
 mappings (write-back through `pread`/`pwrite`, `msync`, `MREMAP_DONTUNMAP`, pages
 dropped by `ftruncate`, `truncate`, and `O_TRUNC`); `memfd_create`'s flag and name
 checks, `MFD_HUGETLB`'s empty pool, and seals on `ftruncate` and `mmap`/`mprotect`.
-`crates/user/linux/src/fs/memfd.rs`: the seal rules of `shmem_write_begin` and
+`crates/user/linux/src/filesystem/memfd.rs`: the seal rules of `shmem_write_begin` and
 `shmem_setattr`
 
 ## ABI and loading
@@ -210,7 +216,7 @@ wrappers' register pairs, the EABI `struct stat64` and `struct compat_flock64`,
 frames from `valid_compat_regs`), and tracing an AArch32 thread (a 32-bit
 tracer's `compat_arch_ptrace` requests, the AArch32 views' sets for a 32-bit
 and a 64-bit tracer, `valid_compat_regs` on writing, a 32-bit tracer's view of
-an AArch64 thread); `src/user/cpu/tests.rs`: the AArch32 adapter
+an AArch64 thread); `crates/user/cpu/src/tests/`: the AArch32 adapter
 (User mode, `SVC`/`BKPT`/UNDEFINED reporting, precise faults, PL0 CP15 and FP
 system-register access, the exclusive monitor, interworking and IT blocks, and
 the PC's low bits, which the kernel keeps until the return to the thread);
@@ -350,7 +356,7 @@ namespace requests), a thread's pidfd through its exit (a sleeping `ppoll` woken
 it, the exit status kept), `CLONE_PIDFD` for threads (the result word, `EFAULT` and
 `EMFILE` leaving no thread), `pidfd_send_signal`'s scope, record, and descriptor
 rules, `pidfd_getfd`, `waitid(P_PIDFD)` checks, and a host process watched to its
-end. `crates/user/linux/src/fs/pidfd.rs`: inode numbers and the registry
+end. `crates/user/linux/src/filesystem/pidfd.rs`: inode numbers and the registry
 
 ### Scheduling attributes
 
@@ -456,7 +462,7 @@ tests of delivery in `crates/user/linux/src/fsnotify/mod.rs` and of the queue in
 listing, and the `eventfd` (16-column count, ID, semaphore), `signalfd` (mask
 without `SIGKILL`), `timerfd`, `epoll` (events with `EPOLLERR | EPOLLHUP`, data,
 position, inode, device), and pidfd lines (`-1` once gone);
-`crates/user/linux/src/fs/anon.rs`: `eventfd` IDs as `ida_alloc` gives them
+`crates/user/linux/src/filesystem/anon.rs`: `eventfd` IDs as `ida_alloc` gives them
 
 ## Descriptor I/O
 

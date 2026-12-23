@@ -3,8 +3,8 @@ use super::*;
 use crate::config::{CliConfig, MemorySize};
 use crate::machine::riscv::virt::programs::startup as image;
 use crate::snapshot::SnapshotBundle;
-use crate::timing::ClockMode;
 use crate::vcpu::RiscVRegisters;
+use rax_core::timing::ClockMode;
 use std::path::{Path, PathBuf};
 use std::process::Command;
 

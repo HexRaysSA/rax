@@ -1,7 +1,7 @@
 //! Tagged ARM926 board records and their admission checks.
 use super::*;
-use crate::arm::aarch32::context::validate_cpu;
-use rax_isa_arm::aarch32::dcc::Dcc;
+use rax_isa_arm::aarch32::adapter::context::validate_cpu;
+use rax_isa_arm::aarch32::system::dcc::Dcc;
 
 impl Arm926BoardVcpu {
     pub fn save_board_context(&self) -> Result<Vec<u8>> {

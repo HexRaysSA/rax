@@ -48,8 +48,8 @@ has a fixed family count and inspects at most 15 instruction bytes per span.
 ## Verification
 
 ```sh
-cargo +stable test --locked --no-default-features --features x86_64-suite,smir-jit --lib mxcsr_replay_policy -- --test-threads=1
-cargo +stable test --locked --no-default-features --features x86_64-suite,smir-jit --target x86_64-apple-darwin --lib jit_unmasked_mxcsr_executes_exception_free_replay_and_rejects_fp_arithmetic -- --test-threads=1
+cargo +stable test --locked --no-default-features --features all-guests,all-personalities,x86_64-suite,smir-jit --lib mxcsr_replay_policy -- --test-threads=1
+cargo +stable test --locked --no-default-features --features all-guests,all-personalities,x86_64-suite,smir-jit --target x86_64-apple-darwin --lib jit_unmasked_mxcsr_executes_exception_free_replay_and_rejects_fp_arithmetic -- --test-threads=1
 ```
 
 The first command runs portable encoding and admission tests at O0/O1/O2.

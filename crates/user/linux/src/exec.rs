@@ -22,7 +22,7 @@ use super::abi::LinuxAbi;
 use super::abi::errno::Errno;
 use super::abi::errno_table::ETXTBSY;
 use super::arch::{CpuOptions, GuestCpu, arm_prev6};
-use super::fs::Vfs;
+use super::filesystem::Vfs;
 use super::loader::{ImageFile, LoadError, load_program_with_arm_isa};
 use super::process::{Entropy, LinuxProcess, MmState, SigAction, SpawnError};
 use super::signal::{AltStack, SIG_IGN};

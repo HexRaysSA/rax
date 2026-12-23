@@ -533,7 +533,7 @@ fn a_host_watch_sees_another_process_end() {
     ) {
         return;
     }
-    use crate::fs::pidfd::Target;
+    use crate::filesystem::pidfd::Target;
     let child = HostChild::new();
     let t = Target::new(child.pid, child.pid, true).unwrap();
     assert!(!t.exited());

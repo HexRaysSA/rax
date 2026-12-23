@@ -4,10 +4,10 @@
 
 use super::named_object::{Checked, Failure, finish, status};
 use super::query::probe_write;
+use crate::abi::layout::offsets;
 use crate::arch::WinArch;
-use crate::fs::{self, FileIdentity, FileLifetime};
+use crate::filesystem::{self, FileIdentity, FileLifetime};
 use crate::hle::{ApiResult, Ctx};
-use crate::layout::offsets;
 use crate::memory::Mem;
 use crate::nt::status::*;
 use crate::object_namespace::{ImageSection, file_image};
@@ -621,7 +621,7 @@ impl Parameters {
         if bytes.get(1) != Some(&b':') || !matches!(bytes.get(2), Some(b'\\' | b'/')) {
             return status(STATUS_OBJECT_PATH_SYNTAX_BAD);
         }
-        let mut path = fs::full_path(image, "C:\\")
+        let mut path = filesystem::full_path(image, "C:\\")
             .filter(|path| {
                 !path.parts.is_empty() && path.parts.iter().all(|part| !part.contains(':'))
             })
@@ -632,7 +632,7 @@ impl Parameters {
                     .as_ref()
                     .and_then(|runtime| wow64_child_alias(runtime, &path.to_string_path()))
         {
-            path = fs::full_path(&redirected, "C:\\")
+            path = filesystem::full_path(&redirected, "C:\\")
                 .ok_or(Failure::Status(STATUS_OBJECT_PATH_SYNTAX_BAD))?;
         }
         let host_image = if c.p.cfg.host_filesystem {

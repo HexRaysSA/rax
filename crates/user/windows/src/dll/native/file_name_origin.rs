@@ -1,5 +1,5 @@
 //! Open-time guest namespace selection is independent of host path mechanics.
-use crate::fs::{FileNameOrigin, full_path};
+use crate::filesystem::{FileNameOrigin, full_path};
 use crate::hle::Ctx;
 use crate::objects::Object;
 use std::path::Path;

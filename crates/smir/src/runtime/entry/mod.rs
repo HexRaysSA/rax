@@ -1,6 +1,8 @@
 //! Typed entry points for finalized native blocks.
 
 use super::executable_memory::{ExecMemError, ExecutableMemory};
+#[cfg(all(feature = "guest-arm", target_os = "linux", target_arch = "x86_64"))]
+use crate::abi::aarch32::Aarch32NativeSlice;
 #[cfg(any(target_arch = "aarch64", target_arch = "x86_64"))]
 use crate::abi::aarch32::{Aarch32GuestRegs, Aarch32MemHelpers, Aarch32NativeExit};
 use crate::abi::aarch64::Aarch64GuestRegs;
@@ -8,8 +10,6 @@ use crate::abi::aarch64::Aarch64GuestRegs;
 use crate::abi::riscv::registers::RiscVGuestRegs;
 #[cfg(target_arch = "x86_64")]
 use crate::abi::x86_64::GuestRegs;
-#[cfg(all(feature = "guest-arm", target_os = "linux", target_arch = "x86_64"))]
-use crate::lower::cross::arm::aarch32::x86_64::slice::Aarch32NativeSlice;
 
 /// Executable mapping with guest-specific entry points.
 pub struct ExecMem(ExecutableMemory);

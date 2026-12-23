@@ -1,6 +1,6 @@
 //! Immutable activation data for the selected installed system manifest.
 use super::super::DataSection;
-use crate::fs::FileIdentity;
+use crate::filesystem::FileIdentity;
 use crate::native::NativeRuntime;
 use std::io;
 use std::path::PathBuf;

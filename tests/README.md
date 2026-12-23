@@ -17,8 +17,9 @@ tests/
     ├── differential/ # RAX state compared with an external oracle
     ├── isa/        # Direct instruction-semantics tests
     ├── machine/    # Boot and platform integration
-    ├── smir/       # Lift, lower, JIT, and round-trip validation
-    ├── user/       # Linux and Windows program, ABI, memory, and process checks
+    ├── smir/       # Component, lift, lower, JIT, and round-trip validation
+    ├── user/       # Linux, Darwin and Windows program, ABI, memory, and process checks
+    ├── vm/         # Checkpoint, restore, storage and timing configuration
     └── tooling/    # Repository and build-tool invariants
 ```
 
@@ -32,8 +33,11 @@ Cargo skips a target when a feature is missing, and reports an error if you name
 that target with `--test`.
 
 The `isa_oracle` binary also compiles [public import checks](suites/api/public_imports.rs)
-as a downstream consumer. Compare [test inventories](../docs/development/repository-migration.md)
-when moving modules between crates.
+as a downstream consumer. Name each new re-export of the root package there, unless
+another test uses it. The checks for `rax::gdb`, `rax::profiling` and `rax::trace` need
+the `debug`, `profiling` and `trace` features. Compare
+[test inventories](../docs/development/repository-migration.md) when moving modules
+between crates.
 
 | Cargo target | Source |
 |---|---|
@@ -80,6 +84,7 @@ when moving modules between crates.
 | `riscv_smir_x86_jit` | `suites/smir/jit/riscv_x86_64.rs` |
 | `riscv_vector` | `suites/differential/riscv/vector.rs` |
 | `smir_avx10_roundtrip` | `suites/smir/roundtrip/avx10.rs` |
+| `smir_components` | `suites/smir/components/main.rs` |
 | `smir_jit_evex_masking` | `suites/smir/jit/x86_64_evex_masking.rs` |
 | `smir_jit_vcpu` | `suites/smir/jit/x86_64.rs` |
 | `smir_jit_x86_aarch64` | `suites/smir/jit/x86_64_aarch64.rs` |
@@ -170,6 +175,12 @@ when moving modules between crates.
   activate or delete any tests.
 - `suites/isa/x86_64/main.rs` is the canonical x86-64 aggregate. It registers
   each semantic leaf directly; redundant nested `mod.rs` graphs are absent.
+- `suites/smir/components/main.rs` compares lifted, optimized and native SMIR
+  with a direct CPU. Its modules follow the SMIR stages. Tests that need one
+  engine crate belong in that crate.
+- A module with children is `<module>/mod.rs`. Only the root source of a target
+  in the table above may sit beside the directory of its modules, such as
+  `suites/backend/hvf_mmio.rs`, because `Cargo.toml` names it by path.
 - External-oracle suites self-gate according to their existing host/tool
   checks; directory placement does not imply that an oracle is installed.
 
@@ -330,8 +341,8 @@ mapped-volume expectations retain the frozen profiles. Native
 profiles and their kernel/architecture limits are recorded in
 [`native-directory-enumeration`](../docs/specifications/windows/native-directory-enumeration/README.md).
 
-The native C API CI job also runs the `rax-user-core` library and the root
-`user::mm::` tests on all three operating systems. Windows-only `windows_arena::tests` cover shared
+The native C API CI job also runs the `rax-user-core` and `rax-user-cpu`
+libraries on all three operating systems. Windows-only `windows_arena::tests` cover shared
 partial views, read-only upgrades, extent reuse, memory-owner lifetime, rollback,
 and revocation of checked access plus all CPU entry points after failed rollback.
 See `docs/development/windows-user-memory.md` for ownership and platform limits.
@@ -368,8 +379,8 @@ media and checked logical-block extents.
 
 `checkpoint_config` checks the public config capture, binary metadata and resume
 boundary. Checkpoint framing, legacy compatibility, keyed state, truncation,
-allocation bounds, decompression and atomic-publication tests live in the library
-under `vm::snapshot`; complete library gates retain those tests.
+allocation bounds, decompression and atomic-publication tests live in the `rax-vm`
+library under `snapshot::`; complete library gates retain those tests.
 
 
 `ahci_dma` executes the current AHCI controller and its checked DMA/completion,

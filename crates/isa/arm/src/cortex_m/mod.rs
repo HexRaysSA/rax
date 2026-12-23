@@ -1,6 +1,6 @@
 //! Cortex-M processor implementation.
 //!
-//! - **CPU core** ([`cpu`], [`exec`]): the Armv7-M and Armv7E-M Thumb
+//! - **CPU core** ([`cpu`], [`execute`]): the Armv7-M and Armv7E-M Thumb
 //!   instruction set, integer and DSP, decoded per the Armv7-M ARM (DDI
 //!   0403E.e) chapter A5 tables; Armv6-M variants execute only its Thumb
 //!   subset. The Floating-point Extension and the Armv8-M additions
@@ -13,8 +13,8 @@
 //! - **SysTick**: System timer for periodic interrupts
 //! - **SCB**: System Control Block for configuration and fault handling
 //!
-//! Instruction semantics are checked against QEMU's Cortex-M4 by
-//! `rax_backend_emulator::arm::cortex_m` (`tools/differential/isa/arm/cortex_m`).
+//! The `adapter` tests check instruction semantics against QEMU's Cortex-M4
+//! (`tools/differential/isa/arm/cortex_m`).
 //!
 //! # Processor variants
 //!
@@ -78,17 +78,21 @@
 //! | TPIU | 0xE004_0000 - 0xE004_0FFF | Trace Port Interface |
 //! | ETM | 0xE004_1000 - 0xE004_1FFF | Embedded Trace Macrocell |
 
+#[cfg(feature = "vcpu")]
+pub mod adapter;
 pub mod cpu;
 pub mod exception;
-pub mod exec;
-pub mod nvic;
-pub mod scb;
-pub mod state;
-pub mod systick;
+pub mod execute;
+pub mod system;
+
+pub use cpu::state;
+pub use exception::nvic;
+pub use execute as exec;
+pub use system::{scb, systick};
 
 pub use cpu::CortexMCpu;
 pub use exception::EntryError;
-pub use exec::Fault;
+pub use execute::Fault;
 pub use nvic::Nvic;
 pub use scb::{CortexMVariant, Scb};
 pub use systick::SysTick;

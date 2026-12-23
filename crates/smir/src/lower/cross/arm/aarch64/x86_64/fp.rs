@@ -165,12 +165,13 @@ impl Aarch64X86_64Lowerer {
                 src1,
                 src2,
                 precision,
+                signaling,
             } => {
                 let prec_code =
                     encode_fp_precision(*precision).ok_or_else(|| LowerError::UnsupportedOp {
                         op: format!("AArch64 FCmp precision {precision:?}"),
                     })?;
-                let desc = pack_fp_desc(A64FpOpCode::FCmp, prec_code, 0, 0, false);
+                let desc = pack_fp_desc(A64FpOpCode::FCmp, prec_code, 0, 0, *signaling);
                 self.emit_fp_helper_call(guest_pc, desc, *src1, Some(*src2), None)
             }
             OpKind::FConvert { dst, src, from, to } => {

@@ -56,12 +56,26 @@ typed detached construction; see `checkpoint-resume.md`.
 
 For N physical bytes in R regions, capture, verification and each restore pass
 are O(N) time. The projection shares the capture read pass. Restore uses a full
-verification pass before its write pass. Scratch space is O(R + 65536) bytes,
-plus codec state and resident compressed output O(C). The decoder window is
-bounded to 2^27 bytes. Host allocation/mapping failures during the second pass
-are outside the content-validation transaction guarantee. The base compressed
-projection is retained separately for compatibility and contributes additional
-resident compressed bytes.
+verification pass before its write pass. An image that was verified before is
+recognized by its fingerprint, the SHA-256 of its metadata and compressed bytes,
+which takes O(C) time for C compressed bytes. Restore computes the fingerprint
+once and uses it for both passes, because the image is borrowed and cannot change
+between them. Host allocation/mapping failures during the second pass are outside
+the content-validation transaction guarantee.
+
+Scratch space is O(R) bytes, a fixed number of 64 KiB chunks, the codec state and
+the resident compressed output O(C). The decoder window is bounded to 2^27 bytes.
+Regions are processed one at a time, and hashing one takes these chunks:
+
+- A region of less than 4 MiB uses one chunk, and the calling thread hashes it.
+- A larger region uses four chunks and a second thread that hashes them. The
+  thread ends before the call returns, also after an error. On a host with one
+  CPU, or if no thread can be started, the calling thread hashes with one chunk.
+
+Decoding always has a chunk of its own for regions whose digests are already
+verified. The comparisons with the reported projection and with the target memory
+take one more each. The base compressed projection is retained separately for
+compatibility and contributes additional resident compressed bytes.
 
 Unix mappings are checked for readable capture and writable restore permissions
 before dereferencing their backing. During restore, readable target chunks are
@@ -72,14 +86,17 @@ assume fresh target memory is zero. Write-only Unix mappings use the write path
 without a comparison read. The byte transfer costs also include bounded region
 lookup work: O(N + ceil(N / 65536) log R), with R <= 128.
 
-The pinned SHA-256 dependency is compiled with optimization level 3 in development
-and inherited test profiles, with debug assertions and overflow checks retained.
-The initial unoptimized dependency hashed 67,108,864 zero bytes in 10.590170709 s
-on this host. Before/after probes retain the actual dependency hashes, compiler
-commands, elapsed times and the digest independently checked with Python's
-SHA-256. Full guest/backing byte domains, assertions and test timeouts remain
-required. This changes development hashing cost; release settings are unchanged.
+The digests come from the workspace crate [`rax-digest`](../../crates/digest/src/lib.rs).
+It is compiled with optimization level 3 in development and inherited test
+profiles, with debug assertions and overflow checks retained. Full guest/backing
+byte domains, assertions and test timeouts remain required. This changes
+development hashing cost; release settings are unchanged.
 
-The matching optimized-dependency observation was 0.123441542 s for the same
-67,108,864 zero bytes and independently matched digest. These are single host
-observations, not confidence bounds or a guaranteed throughput ratio.
+The setting was introduced for the external crate `sha2` 0.10.9, which
+`rax-digest` replaced. The following measurements of October 2026 used that crate
+and do not describe `rax-digest`. Without optimization it hashed 67,108,864 zero
+bytes in 10.590170709 s on the host of that time, and with optimization in
+0.123441542 s. Before/after probes retained the actual dependency hashes, compiler
+commands, elapsed times and the digest independently checked with Python's
+SHA-256. These are single host observations, not confidence bounds or a guaranteed
+throughput ratio.

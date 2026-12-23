@@ -22,17 +22,19 @@ reader and writer used by controllers.
 | `network` | E1000 |
 | `register` | Access faults and address checks of the CLINT and PLIC |
 | `serial` | 16550 UART, debug port, Hexagon console addresses and the PL011 re-export |
-| `soc` | Integrator, Versatile, S5L8900 and PC system control, and re-exports of the [S3C64xx](../../crates/devices/arm/src/s3c64xx.rs) and Hexagon subsystem |
+| `soc` | Integrator, Versatile, S5L8900, QSC6270 and PC system control, and re-exports of the [S3C64xx](../../crates/devices/arm/src/s3c64xx.rs) and Hexagon subsystem |
 | `storage` | Block images, AHCI, floppy, IDE, NVMe, OneNAND and the asynchronous I/O pool |
 | `timer` | CLINT, PIT, HPET, SP804 and Comet timers, and real-time clocks |
 | `usb` | UHCI |
 | `virtio` | VirtIO MMIO transport, queues and block device |
 
 The CLINT and PLIC models hold registers only. The RISC-V
-[platform](../../crates/backend/emulator/src/riscv/platform.rs) supplies their
+[platform](../../crates/backend/emulator/src/riscv/platform/mod.rs) supplies their
 clock and lock, routes their outputs to harts and saves them in one record.
 The Cortex-M NVIC is part of the CPU and stays in
 [rax-isa-arm](../../crates/isa/arm/src/).
+The S5L8900 [NOR model](../../crates/devices/src/soc/s5l8900/nor.rs) holds the
+flash command state. Its board keeps the array contents in guest RAM.
 
 [PC devices](../../crates/devices/pc/src/) supply the local APIC, I/O APIC
 and HPET. The [PL011](../../crates/devices/arm/src/pl011.rs) is shared by
@@ -45,6 +47,18 @@ GIC records for compatibility checks.
 
 Run `cargo test --locked -p rax-devices -p rax-devices-arm -p rax-devices-pc` for the models in isolation. Bus and
 machine integration tests also run through the root package.
+
+`cargo test --locked -p rax-backend-emulator arm926::` includes
+[guest programs](../../crates/backend/emulator/src/arm/boards/arm926/interrupt_tests.rs)
+that take SIC, SP804 and PL031 interrupts through the Versatile VIC and a timer
+interrupt through the Integrator PIC.
+The root target `arm926_boards` compares both boards with `qemu-system-arm`. It
+also needs `arm-none-eabi-gcc`, so CI does not run it.
+
+Both timer models differ from their manuals. An SP804 period lasts one count more
+than `TimerXLoad`, and the raw interrupt status is set again on the count that
+leaves zero. A write can stop the PL031 clock, which should run until a reset, and
+only an increment of the clock is compared with `RTCMR`.
 
 Device documentation in `rax` must distinguish four levels:
 

@@ -13,6 +13,7 @@
 //! This implementation is mmap-ing the memory of the guest into the current process.
 
 use std::borrow::Borrow;
+use std::fmt;
 use std::ops::Deref;
 use std::result;
 
@@ -186,17 +187,53 @@ impl<B: Bitmap> GuestMemoryRegionBytes for GuestRegionMmap<B> {}
 pub type GuestMemoryMmap<B = ()> = GuestRegionCollection<GuestRegionMmap<B>>;
 
 /// Errors that can happen during [`GuestMemoryMmap::from_ranges`] and related functions.
-#[derive(Debug, thiserror::Error)]
+#[derive(Debug)]
 pub enum FromRangesError {
     /// Error during construction of [`GuestMemoryMmap`]
-    #[error("Error constructing guest region collection: {0}")]
-    Collection(#[from] GuestRegionCollectionError),
+    Collection(GuestRegionCollectionError),
     /// Error while allocating raw mmap region
-    #[error("Error setting up raw memory for guest region: {0}")]
-    MmapRegion(#[from] MmapRegionError),
+    MmapRegion(MmapRegionError),
     /// A combination of region length and guest address would overflow.
-    #[error("Combination of guest address and region length invalid (would overflow)")]
     InvalidGuestRegion,
+}
+
+impl fmt::Display for FromRangesError {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            Self::Collection(error) => {
+                write!(f, "Error constructing guest region collection: {error}")
+            }
+            Self::MmapRegion(error) => {
+                write!(f, "Error setting up raw memory for guest region: {error}")
+            }
+            Self::InvalidGuestRegion => write!(
+                f,
+                "Combination of guest address and region length invalid (would overflow)"
+            ),
+        }
+    }
+}
+
+impl std::error::Error for FromRangesError {
+    fn source(&self) -> Option<&(dyn std::error::Error + 'static)> {
+        match self {
+            Self::Collection(error) => Some(error),
+            Self::MmapRegion(error) => Some(error),
+            Self::InvalidGuestRegion => None,
+        }
+    }
+}
+
+impl From<GuestRegionCollectionError> for FromRangesError {
+    fn from(error: GuestRegionCollectionError) -> Self {
+        Self::Collection(error)
+    }
+}
+
+impl From<MmapRegionError> for FromRangesError {
+    fn from(error: MmapRegionError) -> Self {
+        Self::MmapRegion(error)
+    }
 }
 
 impl<B: NewBitmap> GuestMemoryMmap<B> {
@@ -239,6 +276,7 @@ mod tests {
     use crate::bitmap::AtomicBitmap;
     use crate::{Bytes, GuestMemory, GuestMemoryError};
 
+    use std::error::Error;
     use std::io::Write;
     #[cfg(feature = "rawfd")]
     use std::{fs::File, path::Path};
@@ -249,6 +287,40 @@ mod tests {
     type GuestRegionMmap = super::GuestRegionMmap<()>;
     type GuestMemoryMmap = super::GuestRegionCollection<GuestRegionMmap>;
     type MmapRegion = super::MmapRegion<()>;
+
+    #[test]
+    fn test_from_ranges_error_messages() {
+        #[cfg(target_family = "windows")]
+        let mmap_error = std::io::Error::other("out of memory");
+        #[cfg(not(target_family = "windows"))]
+        let mmap_error = MmapRegionError::Mmap(std::io::Error::other("out of memory"));
+
+        let cases = [
+            (
+                FromRangesError::from(GuestRegionCollectionError::NoMemoryRegion),
+                "Error constructing guest region collection: No memory region found",
+                Some("No memory region found"),
+            ),
+            (
+                FromRangesError::from(mmap_error),
+                "Error setting up raw memory for guest region: out of memory",
+                Some("out of memory"),
+            ),
+            (
+                FromRangesError::InvalidGuestRegion,
+                "Combination of guest address and region length invalid (would overflow)",
+                None,
+            ),
+        ];
+        for (error, message, source) in cases {
+            assert_eq!(error.to_string(), message);
+            assert_eq!(
+                error.source().map(ToString::to_string).as_deref(),
+                source,
+                "{message}"
+            );
+        }
+    }
 
     #[test]
     fn basic_map() {

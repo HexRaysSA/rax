@@ -1,7 +1,7 @@
 //! Acknowledged native output never replays an external effect after PC failure.
 use super::*;
-use crate::backend::hvf::HvfArm64Vm;
-use crate::devices::bus::MmioDevice;
+use rax_backend::hvf::aarch64::HvfArm64Vm;
+use rax_devices::bus::MmioDevice;
 const OUTPUT: u64 = 0x0e00_0000;
 type Writes = Arc<std::sync::Mutex<Vec<(u64, Vec<u8>)>>>;
 struct ExternalOutput(Writes);

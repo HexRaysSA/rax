@@ -1,8 +1,8 @@
 //! Actual optional PCI attachments and guest-RAM DMA; no CPU/boot substitute.
 use super::*;
 use crate::config::{ImageAccess, ImageAttachment, StorageConfig};
-use crate::devices::pci::PciStub;
-use crate::devices::{ahci, nvme};
+use rax_devices::pci::PciStub;
+use rax_devices::storage::{ahci, nvme};
 use std::path::PathBuf;
 use std::sync::atomic::{AtomicU64, Ordering};
 use vm_memory::{Bytes, GuestAddress, GuestMemoryMmap};

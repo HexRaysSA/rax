@@ -1,5 +1,7 @@
 //! Checkpoint target admission and coordinated component publication.
 use super::*;
+use rax_core::timing::{ClockMode, set_resume_base};
+use rax_devices::timer::rtc::RTC_IRQ;
 
 impl Vmm {
     pub(in crate::runtime) fn validate_legacy_checkpoint_cpu(
@@ -237,11 +239,7 @@ impl Vmm {
         }
         if self.checkpoint_config.arch == ArchKind::Aarch64
             && self.checkpoint_config.vcpus > 1
-            && self
-                .vm
-                .as_any()
-                .downcast_ref::<crate::backend::emulator::EmulatorVm>()
-                .is_some()
+            && self.vm.as_any().downcast_ref::<EmulatorVm>().is_some()
             && bundle
                 .execution()
                 .and_then(|state| state.arm_cluster.as_ref())
@@ -288,8 +286,7 @@ impl Vmm {
             }
         }
         if let Some(image) = pc_image {
-            image
-                .admit_calendar(self.timing_context.mode() == crate::timing::ClockMode::Retired)?;
+            image.admit_calendar(self.timing_context.mode() == ClockMode::Retired)?;
             for key in image.references()? {
                 resources.resolve(key)?;
                 referenced.insert(key);
@@ -449,9 +446,7 @@ impl Vmm {
                     devices.pic.restore_irq_input_level(irq, level);
                 }
                 if let Some(level) = rtc_irq_level {
-                    devices
-                        .pic
-                        .restore_irq_input_level(crate::devices::rtc::RTC_IRQ, level);
+                    devices.pic.restore_irq_input_level(RTC_IRQ, level);
                 }
             }
         }
@@ -486,7 +481,7 @@ impl Vmm {
         let mut backend_publication = None;
         let vm = &*self.vm;
         #[cfg(all(feature = "kvm", target_os = "linux", target_arch = "x86_64"))]
-        let projected_kvm = vm.as_any().downcast_ref::<crate::backend::kvm::KvmVm>();
+        let projected_kvm = vm.as_any().downcast_ref::<KvmVm>();
         #[cfg(all(feature = "kvm", target_os = "linux", target_arch = "x86_64"))]
         let stopped_kvm_projection = projected_kvm.is_some();
         #[cfg(not(all(feature = "kvm", target_os = "linux", target_arch = "x86_64")))]
@@ -714,11 +709,7 @@ impl Vmm {
             #[cfg(all(feature = "kvm", target_os = "linux", target_arch = "x86_64"))]
             let bindings;
             #[cfg(all(feature = "kvm", target_os = "linux", target_arch = "x86_64"))]
-            let _publication = if let Some(kvm) = self
-                .vm
-                .as_any()
-                .downcast_ref::<crate::backend::kvm::KvmVm>()
-            {
+            let _publication = if let Some(kvm) = self.vm.as_any().downcast_ref::<KvmVm>() {
                 let boundary = kvm.checkpoint_boundary()?;
                 bindings = crate::memory::checkpoint::CheckpointBindings::new(
                     self.guest_mem.memory(),
@@ -746,7 +737,7 @@ impl Vmm {
             lapic.enable_coordinated_delivery();
             self.coordinator.retired = snapshot.instruction_count;
             self.last_snapshot_insn = snapshot.instruction_count;
-            crate::timing::set_resume_base(snapshot.elapsed_nanos);
+            set_resume_base(snapshot.elapsed_nanos);
             Ok(())
         };
         let commit = || match arm_cluster {

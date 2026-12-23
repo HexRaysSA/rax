@@ -116,11 +116,11 @@ creator capture against the native public getter without calling a host
 setter. Run with Rust 1.95.0:
 
 ```text
-cargo +1.95.0 test --locked --offline --no-default-features --features x86_64-suite -p rax --lib native_process_error_mode -- --test-threads=1
+cargo +1.95.0 test --locked --offline --no-default-features -p rax-user-windows --lib native_process_error_mode -- --test-threads=1
 ```
 
 The process-query regression filter is
-`user::windows::process::sched::tests::services_tests::process_query_tests::`.
+`scheduling::tests::processes::process_query_tests::`.
 Focused tests do not establish complete installed-program execution or fix
 unrelated failures in earlier full-library runs.
 

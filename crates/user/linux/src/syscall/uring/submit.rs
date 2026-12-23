@@ -15,8 +15,8 @@
 
 use super::super::super::abi::errno::Errno;
 use super::super::super::abi::errno_table::*;
-use super::super::super::fs::anon::Anon;
-use super::super::super::fs::fd::FileObject;
+use super::super::super::filesystem::anon::Anon;
+use super::super::super::filesystem::fd::FileObject;
 use super::super::super::uring::abi::{CQ_EVENTFD_DISABLED, OP_DEFS, op, rings, setup, sqe_flags};
 use super::super::super::uring::{Chain, Req, Ring, State, Work, req_flags as rf};
 use super::super::Ctx;

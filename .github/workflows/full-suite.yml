@@ -16,8 +16,9 @@
 # verifier replays, so their individual harnesses are serialized while the
 # matrix jobs remain parallel. (The genuinely heavy compiled test binaries —
 # arm_diff / diff_fuzz / differential / the EVEX diff — live in the
-# differential.yml and kvm.yml lanes; the big neon_gen / sve2_gen / arm32_gen
-# files are data tables `include!`d by arm_diff*.rs, not standalone tests.)
+# differential.yml and kvm.yml lanes; the big neon_sweep / sve2_sweep /
+# aarch32_sweep files are data tables `include!`d by the Arm differential
+# suites, not standalone tests.)
 #
 # Runs nightly and on demand (far too heavy for every push; ci.yml is the gate).
 name: Full suite
@@ -69,15 +70,15 @@ jobs:
           - { name: backend-devices, tests: "--features hvf --test hvf_sdk_abi --test hvf_xsetbv --test hvf_run_loop --test hvf_cr8 --test hvf_apic_identity --test hvf_sync_exits --test hvf_event_injection --test hvf_interrupt_shadow --test hvf_port_io --test hvf_guest_translation --test hvf_mmio --test hvf_memory --test controller_irq --test hvf_controls --test nvme_prp --test nvme_sgl --test nvme_queues --test nvme_admission --test nvme_commands --test virtio_indirect --test virtio_ranges --test checkpoint_config --test ahci_dma --test storage_images --test storage_config --test controller_checkpoint --test pci_checkpoint --test pci_endpoint_checkpoint --test runtime_pci_checkpoint --test checkpoint_pci --test restore_admission --test checkpoint_physical_memory --test runtime_checkpoint_bundle --test checkpoint_resume --test checkpoint_cpus --test retirement_budget --test vm_timing --test retired_clock --test checkpoint_clock --test cortexm_dispatch --test retirement_clock --test x86_retired_tsc --test aarch64_step_jit --test counter_ticks --test hvf_arm64_state --test hvf_arm64_mmio --test riscv_hartid --test aarch64_affinity --test aarch64_cluster --test a32_fp_controls --test a32_fp_pairs --test x86_fault_retirement --bin rax", harness: "--test-threads=1 --nocapture" }
           # x86_64 instruction suite (host-independent: the emulator runs x86 on any host).
           - { name: x86_64,    tests: "--test x86_64 --test x86_64_paging --test x86_64_unimplemented_manifests", harness: "--include-ignored" }
-          # AArch32 / generic ARM corpora. NOTE: neon_gen.rs / sve2_gen.rs /
-          # arm32_gen.rs are pure data tables (`pub static ..._SWEEP`) with no
-          # #[test] of their own — they are `include!`d by arm_diff*.rs and so are
-          # exercised in differential.yml, NOT selectable as standalone `--test`s.
+          # AArch32 / generic ARM corpora. NOTE: neon_sweep.rs / sve2_sweep.rs /
+          # aarch32_sweep.rs are pure data tables (`pub static ..._SWEEP`) with no
+          # #[test] of their own — the Arm differential suites `include!` them, so
+          # differential.yml exercises them, NOT standalone `--test`s.
           - { name: arm,       tests: "--test arm --test arm_vfp_a32 --test aarch64_mmu --test asm_instructions", harness: "--include-ignored" }
           # Host-specific SMIR JIT binaries are cfg-gated internally: the x86
           # native/RISC-V-cross targets select their host backend internally;
           # AArch32/Thumb and x86-to-AArch64 targets run only on arm64.
-          - { name: smir-host, tests: "--test smir_jit_vcpu --test smir_jit_evex_masking --test riscv_smir_x86_jit --test riscv_smir_aarch64_jit --test smir_jit_aarch32_aarch64 --test smir_jit_thumb_aarch64 --test smir_jit_x86_aarch64 --test aarch64_smir_native", harness: "--include-ignored --test-threads=1 --nocapture" }
+          - { name: smir-host, tests: "--test smir_jit_vcpu --test smir_jit_evex_masking --test riscv_smir_x86_jit --test riscv_smir_aarch64_jit --test smir_jit_aarch32_aarch64 --test smir_jit_thumb_aarch64 --test smir_jit_x86_aarch64 --test aarch64_smir_native --test aarch64_x86_jit", harness: "--include-ignored --test-threads=1 --nocapture" }
     steps:
       - uses: actions/checkout@df4cb1c069e1874edd31b4311f1884172cec0e10 # v6
       - uses: ./.github/actions/setup-rust
@@ -99,9 +100,39 @@ jobs:
             export RAX_JIT_BAIL=1
           fi
           if [ "${{ matrix.shard.name }}" = "unit" ] && [ "$RUNNER_OS" = "Linux" ]; then
-            cargo test $profile_flag ${{ matrix.platform.features }} --lib -- ${{ matrix.shard.harness }}
+            cargo test $profile_flag ${{ matrix.platform.features }} --lib --test smir_components -- ${{ matrix.shard.harness }}
           fi
           cargo test $profile_flag ${{ matrix.platform.features }} ${{ matrix.shard.tests }} -- ${{ matrix.shard.harness }}
+
+  # The boot runs guest kernel code under translation, interrupts and exception
+  # returns, which no test binary does. It fails if no native code ran, so that
+  # a guest that silently falls back to the interpreter is noticed.
+  aarch64-linux-boot:
+    name: AArch64 Linux boot / ${{ matrix.platform.name }}
+    runs-on: ${{ matrix.platform.os }}
+    timeout-minutes: 90
+    strategy:
+      fail-fast: false
+      matrix:
+        platform:
+          - { name: linux-x64,   os: ubuntu-24.04 }
+          - { name: linux-arm64, os: ubuntu-24.04-arm }
+    env:
+      # Whole-program optimization needs more memory than the runners have.
+      CARGO_PROFILE_RELEASE_LTO: "false"
+      CARGO_PROFILE_RELEASE_CODEGEN_UNITS: "16"
+    steps:
+      - uses: actions/checkout@df4cb1c069e1874edd31b4311f1884172cec0e10 # v6
+      - uses: ./.github/actions/setup-rust
+        with:
+          toolchain: stable
+          cache-key: aarch64-linux-boot-${{ matrix.platform.name }}
+      - name: Build rax
+        run: cargo build --locked --release --bin rax --no-default-features --features all-guests,all-personalities,smir-jit
+      - name: Boot with one CPU
+        run: python3 tools/vm/execution/aarch64_linux_boot.py --vcpus 1 --repeat 1 --require-native
+      - name: Boot with four CPUs
+        run: python3 tools/vm/execution/aarch64_linux_boot.py --vcpus 4 --repeat 1 --require-native --timeout 1800
 
   # Doctests are not covered by the `--test <binary>` shards above.
   doctests:

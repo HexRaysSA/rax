@@ -115,7 +115,7 @@ def main():
         'crates/vm/src/config/storage.rs',
         'crates/vm/src/snapshot/config_v1.rs',
         'crates/vm/src/snapshot/mod.rs',
-        'crates/contracts/src/backend_context.rs',
+        'crates/contracts/src/backend_context/mod.rs',
         'crates/state/src/x86_64/emulator.rs',
         'crates/vm/src/snapshot/codec.rs',
         'crates/vm/src/snapshot/legacy.rs',

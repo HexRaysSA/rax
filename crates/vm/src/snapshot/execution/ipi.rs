@@ -1,7 +1,7 @@
 //! A routed xAPIC message owns its unacknowledged destinations outside the LAPIC FIFO.
 //! Canonical wrapper order is IPI -> deadline -> EOI -> base.
 use super::*;
-use crate::devices::lapic::IpiTarget;
+use rax_devices::interrupt::lapic::IpiTarget;
 
 pub(super) const TAG: &[u8; 8] = b"RAXEXE12";
 const HEADER_LENGTH: usize = 12;

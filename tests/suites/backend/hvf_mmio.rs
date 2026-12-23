@@ -1,18 +1,18 @@
 //! Actual metadata decoder plus device-effect-free native MMIO planning.
 use rax::{devices, isa};
-use rax_backend::hvf::x86_64::io::{guest_translation, mmio};
-#[path = "../../../crates/backend/src/hvf/x86_64/native/data_breakpoints.rs"]
+use rax_backend::hvf::x86_64::io::mmio;
+#[path = "../../../crates/backend/src/hvf/x86_64/native/execution/data_breakpoints.rs"]
 mod data_breakpoints;
-#[path = "../../../crates/backend/src/hvf/x86_64/native/interrupt_shadow.rs"]
+#[path = "../../../crates/backend/src/hvf/x86_64/native/interrupts/interrupt_shadow.rs"]
 mod interrupt_shadow;
-#[path = "../../../crates/backend/src/hvf/x86_64/native/native_step.rs"]
+#[path = "../../../crates/backend/src/hvf/x86_64/native/execution/native_step.rs"]
 mod native_step;
-#[path = "../../../crates/backend/src/hvf/x86_64/native/output.rs"]
+#[path = "../../../crates/backend/src/hvf/x86_64/native/execution/output.rs"]
 mod output;
-#[path = "../../../crates/backend/src/hvf/x86_64/native/retirement.rs"]
+#[path = "../../../crates/backend/src/hvf/x86_64/native/execution/retirement.rs"]
 mod retirement;
-use guest_translation::{Paging, PhysicalMemory};
 use mmio::{Action, Context, ExitRecord, Extension, Input, RegisterPart, prepare};
+use rax_model_x86_64::inspection::{Paging, PhysicalMemory};
 use std::collections::BTreeMap;
 
 #[path = "hvf_mmio/alu_read.rs"]

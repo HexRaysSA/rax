@@ -2,7 +2,9 @@
 //! Lock order is PC I/O APIC -> all LAPICs in CPU order. No native CPU method,
 //! guest callback or bus transaction runs while these model locks are held.
 use super::*;
-use crate::devices::rtc::RTC_IRQ;
+use rax_core::sync::{VcpuKick, kick_bits};
+use rax_devices::interrupt::ioapic::{IOAPIC_NUM_RTE, IoApic};
+use rax_devices::timer::rtc::RTC_IRQ;
 use std::sync::Mutex;
 
 mod routing;
@@ -11,9 +13,9 @@ mod routing;
 mod tests;
 
 pub(in crate::runtime) fn route_ioapic_to_lapics(
-    ioapic_lock: &Mutex<crate::devices::ioapic::IoApic>,
-    local_apics: &[Arc<Mutex<crate::devices::lapic::LocalApic>>],
-    vcpu_kicks: &[Arc<crate::sync::VcpuKick>],
+    ioapic_lock: &Mutex<IoApic>,
+    local_apics: &[Arc<Mutex<LocalApic>>],
+    vcpu_kicks: &[Arc<VcpuKick>],
     serial: Option<(u8, bool)>,
 ) -> Result<bool> {
     let mut apics = Vec::new();
@@ -39,9 +41,9 @@ pub(in crate::runtime) fn route_ioapic_to_lapics(
     for (cpu_id, is_nmi) in delivered {
         if let Some(kick) = vcpu_kicks.get(cpu_id) {
             kick.raise(if is_nmi {
-                crate::sync::kick_bits::IPI
+                kick_bits::IPI
             } else {
-                crate::sync::kick_bits::IRQ
+                kick_bits::IRQ
             });
         }
     }
@@ -51,7 +53,7 @@ pub(in crate::runtime) fn route_ioapic_to_lapics(
 impl Vmm {
     pub(in crate::runtime) fn uses_retired_pc_interrupt_timing(&self) -> bool {
         self.checkpoint_config.arch == ArchKind::X86_64
-            && self.timing_context.mode() == crate::timing::ClockMode::Retired
+            && self.timing_context.mode() == rax_core::timing::ClockMode::Retired
     }
 
     /// Intel SDM 086 Vol. 3A, Table 7-2 gives NMIs priority over INTR.
@@ -160,7 +162,7 @@ impl Vmm {
             }
             let mask = hpet.pending_timers();
             let mut gsis = Vec::new();
-            for t in 0..crate::devices::hpet::NUM_TIMERS {
+            for t in 0..rax_devices::timer::hpet::NUM_TIMERS {
                 if (mask & (1 << t)) != 0 {
                     if let Some(gsi) = hpet.timer_gsi(t) {
                         gsis.push((gsi, hpet.legacy_routing() && t == 0));
@@ -204,7 +206,7 @@ impl Vmm {
         let Some(irq) = self.serial_irq else {
             return Ok(None);
         };
-        if irq >= crate::devices::ioapic::IOAPIC_NUM_RTE as u32 {
+        if irq >= IOAPIC_NUM_RTE as u32 {
             return Err(Error::InvalidConfig(
                 "PC serial IRQ exceeds I/O APIC pins".into(),
             ));
@@ -371,24 +373,24 @@ impl Vmm {
 }
 
 /// PCI INTx/MSI interrupt sink wired to the PC IOAPIC, legacy 8259 PIC,
-/// per-CPU LAPICs, and [`VcpuKick`](crate::sync::VcpuKick) handles.
+/// per-CPU LAPICs, and [`VcpuKick`] handles.
 pub(in crate::runtime) struct PcPciIrqSink {
     // Native mappings retain the PCI bridge, which retains this callback.
     // The callback must not keep the backend and its registered RAM alive.
     vm: std::sync::Weak<dyn Vm>,
-    ioapic: Arc<std::sync::Mutex<crate::devices::ioapic::IoApic>>,
+    ioapic: Arc<Mutex<IoApic>>,
     pic: Arc<std::sync::Mutex<DualPic>>,
     local_apics: Vec<Arc<std::sync::Mutex<LocalApic>>>,
-    vcpu_kicks: Vec<Arc<crate::sync::VcpuKick>>,
+    vcpu_kicks: Vec<Arc<VcpuKick>>,
 }
 
 impl PcPciIrqSink {
     pub(in crate::runtime) fn new(
         vm: Arc<dyn Vm>,
-        ioapic: Arc<std::sync::Mutex<crate::devices::ioapic::IoApic>>,
+        ioapic: Arc<Mutex<IoApic>>,
         pic: Arc<std::sync::Mutex<DualPic>>,
         local_apics: Vec<Arc<std::sync::Mutex<LocalApic>>>,
-        vcpu_kicks: Vec<Arc<crate::sync::VcpuKick>>,
+        vcpu_kicks: Vec<Arc<VcpuKick>>,
     ) -> Self {
         Self {
             vm: Arc::downgrade(&vm),
@@ -400,7 +402,7 @@ impl PcPciIrqSink {
     }
 }
 
-impl crate::devices::pci::PciIrqSink for PcPciIrqSink {
+impl rax_devices::pci::PciIrqSink for PcPciIrqSink {
     fn set_intx(&self, irq: u8, asserted: bool) {
         let Some(vm) = self.vm.upgrade() else {
             return;
@@ -431,12 +433,12 @@ impl crate::devices::pci::PciIrqSink for PcPciIrqSink {
         if !delivered.is_empty() {
             for (cpu, _) in delivered {
                 if let Some(kick) = self.vcpu_kicks.get(cpu) {
-                    kick.raise(crate::sync::kick_bits::IRQ);
+                    kick.raise(kick_bits::IRQ);
                 }
             }
         } else if asserted && irq < 16 {
             if let Some(kick) = self.vcpu_kicks.first() {
-                kick.raise(crate::sync::kick_bits::IRQ);
+                kick.raise(kick_bits::IRQ);
             }
         }
     }
@@ -494,7 +496,7 @@ impl crate::devices::pci::PciIrqSink for PcPciIrqSink {
         }
         for cpu in wake_cpus {
             if let Some(kick) = self.vcpu_kicks.get(cpu) {
-                kick.raise(crate::sync::kick_bits::IRQ);
+                kick.raise(kick_bits::IRQ);
             }
         }
     }

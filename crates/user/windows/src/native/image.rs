@@ -3,7 +3,7 @@ use super::*;
 use crate::object_namespace::{ImageSection, ImageTemplate};
 #[cfg(windows)]
 use crate::{
-    fs::{FileIdentity, FileLifetime},
+    filesystem::{FileIdentity, FileLifetime},
     nt::status::STATUS_OBJECT_NAME_NOT_FOUND,
     object_namespace::{LookupError, file_image},
 };
@@ -78,7 +78,7 @@ impl NativeRuntime {
         if !path.starts_with(&self.directory) || path == self.directory {
             return Err(io::Error::from(io::ErrorKind::PermissionDenied));
         }
-        let scope = crate::fs::FileNameOrigin::capture(&self.directory, Vec::new())?;
+        let scope = crate::filesystem::FileNameOrigin::capture(&self.directory, Vec::new())?;
         let file = File::open(&path)?;
         if !file.metadata()?.is_file() {
             return Ok(None);

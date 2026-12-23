@@ -1,4 +1,9 @@
 use super::*;
+use crate::cpu::jit::admission::jit_default_enabled;
+#[cfg(unix)]
+use crate::cpu::jit::diagnostics::jit_crash_cleanup;
+use crate::cpu::jit::verify::{JIT_VERIFY_MEM_LOG_LIMIT, JIT_VERIFY_MEM_TRACE_LIMIT};
+use rax_smir_x86_64::admission::classify_rejection as jit_classify_bail;
 use std::sync::Arc;
 use vm_memory::{Bytes, GuestAddress, GuestMemoryMmap};
 

@@ -101,11 +101,9 @@ mod integration_tests;
 
 mod blob;
 pub(super) mod callback;
-pub(super) mod callback_inherit;
-mod callback_install;
-mod callback_return;
 pub(super) mod callback_runtime;
-pub(super) mod callback_wire;
+// `wire` below encodes kernel-object calls, not callbacks.
+pub(super) use callback::wire as callback_wire;
 mod exception;
 pub(super) mod grant;
 mod queue;
@@ -432,7 +430,7 @@ pub(super) fn deliver(ctx: &mut crate::syscall::Ctx<'_>, mut request: crate::mac
             )]
         )
     {
-        callback_install::deliver(ctx, request, remote);
+        callback::install::deliver(ctx, request, remote);
         return;
     }
     let is_write = matches!(
@@ -857,7 +855,7 @@ fn receive_reply_with_handlers(
         ));
     } else if reply_bits & bits::COMPLEX != 0 && exception::has_port_reply(pending.request_id) {
         let ports = match handlers {
-            Some(handlers) => callback_return::restore(proc, pid, &body, &handlers),
+            Some(handlers) => callback::reply::restore(proc, pid, &body, &handlers),
             None => exception::reply(&body),
         };
         let Some(ports) = ports else {

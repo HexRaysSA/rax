@@ -2,8 +2,8 @@
 
 use super::super::named_object::{Checked, Failure, status};
 use super::{probe_write, return_length};
+use crate::abi::layout::offsets;
 use crate::hle::{ApiResult, Ctx, Flow};
-use crate::layout::offsets;
 use crate::memory::Mem;
 use crate::nt::status::*;
 use crate::objects::{CURRENT_PROCESS, CURRENT_THREAD, Object};

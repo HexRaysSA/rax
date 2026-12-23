@@ -20,7 +20,7 @@ use std::sync::Arc;
 
 use super::super::super::abi::errno::Errno;
 use super::super::super::abi::errno_table::*;
-use super::super::super::fs::fd::OpenFile;
+use super::super::super::filesystem::fd::OpenFile;
 use super::super::super::net::addr::{self, Addr, UnixName};
 use super::super::super::net::msg::Out;
 use super::super::super::net::name::{self, Place};

@@ -1,5 +1,7 @@
 //! Profiling report generation (console and JSON output).
 
+use std::fmt::Write as _;
+use std::io::Write as _;
 use std::path::Path;
 
 use serde::Serialize;
@@ -10,7 +12,11 @@ use super::stats::{InstructionReport, OpcodeKey};
 
 /// Print live statistics to stderr.
 pub fn print_live_stats() {
-    collector::with_profiler(|profiler| {
+    // The profiler is unlocked again before the text is written. When the
+    // reader of stderr has stalled, the write blocks, and `shutdown` must still
+    // be able to export the profile.
+    let report = collector::with_profiler(|profiler| {
+        let mut report = String::new();
         let elapsed = profiler.elapsed();
         let total = collector::total_instructions();
         let (cache_hits, cache_misses) = collector::cache_stats();
@@ -28,9 +34,9 @@ pub fn print_live_stats() {
             0.0
         };
 
-        eprintln!();
-        eprintln!(
-            "=== Profiling Stats ({:.2}s, {} insns, {:.2}M IPS) ===",
+        let _ = writeln!(
+            report,
+            "\n=== Profiling Stats ({:.2}s, {} insns, {:.2}M IPS) ===",
             elapsed.as_secs_f64(),
             format_count(total),
             ips / 1_000_000.0
@@ -45,13 +51,13 @@ pub fn print_live_stats() {
             .collect();
         top.sort_by(|a, b| b.1.count.cmp(&a.1.count));
 
-        eprintln!();
-        eprintln!("Top 10 Instructions by Count:");
-        eprintln!(
+        let _ = writeln!(report, "\nTop 10 Instructions by Count:");
+        let _ = writeln!(
+            report,
             "{:<12} {:<30} {:>12} {:>10} {:>10} {:>10}",
             "Opcode", "Mnemonic", "Count", "Mean(ns)", "StdDev", "P99(ns)"
         );
-        eprintln!("{}", "-".repeat(86));
+        let _ = writeln!(report, "{}", "-".repeat(86));
 
         for (idx, stats) in top.iter().take(10) {
             if let Some(key) = OpcodeKey::from_index(*idx) {
@@ -62,7 +68,8 @@ pub fn print_live_stats() {
                 } else {
                     mnemonic.to_string()
                 };
-                eprintln!(
+                let _ = writeln!(
+                    report,
                     "{:<12} {:<30} {:>12} {:>10.1} {:>10.1} {:>10}",
                     key.format(),
                     mnemonic_display,
@@ -78,21 +85,27 @@ pub fn print_live_stats() {
         let (total_reads, total_writes, total_bytes_read, total_bytes_written) =
             compute_memory_totals(profiler);
 
-        eprintln!();
-        eprintln!(
-            "Decode Cache: {:.2}% hit rate ({} hits, {} misses)",
+        let _ = writeln!(
+            report,
+            "\nDecode Cache: {:.2}% hit rate ({} hits, {} misses)",
             cache_hit_rate,
             format_count(cache_hits),
             format_count(cache_misses)
         );
-        eprintln!(
+        let _ = writeln!(
+            report,
             "Memory: {} reads ({}), {} writes ({})",
             format_count(total_reads),
             format_bytes(total_bytes_read),
             format_count(total_writes),
             format_bytes(total_bytes_written)
         );
+        report
     });
+
+    if let Some(report) = report {
+        let _ = std::io::stderr().write_all(report.as_bytes());
+    }
 }
 
 /// Print a full summary report (called at shutdown).
@@ -114,59 +127,59 @@ pub fn print_summary(profiler: &Profiler) {
         0.0
     };
 
-    eprintln!();
-    eprintln!("╔════════════════════════════════════════════════════════════════════════════════╗");
-    eprintln!("║                         PROFILING SUMMARY REPORT                               ║");
-    eprintln!("╠════════════════════════════════════════════════════════════════════════════════╣");
-    eprintln!(
+    log_line!();
+    log_line!("╔════════════════════════════════════════════════════════════════════════════════╗");
+    log_line!("║                         PROFILING SUMMARY REPORT                               ║");
+    log_line!("╠════════════════════════════════════════════════════════════════════════════════╣");
+    log_line!(
         "║ Duration: {:<15} Total Instructions: {:<20} ║",
         format!("{:.3}s", elapsed.as_secs_f64()),
         format_count(total)
     );
-    eprintln!(
+    log_line!(
         "║ IPS: {:<20} Decode Cache Hit Rate: {:<15} ║",
         format!("{:.2}M", ips / 1_000_000.0),
         format!("{:.2}%", cache_hit_rate)
     );
-    eprintln!("╠════════════════════════════════════════════════════════════════════════════════╣");
+    log_line!("╠════════════════════════════════════════════════════════════════════════════════╣");
 
     // Category breakdown
     let categories = compute_category_breakdown(profiler);
-    eprintln!("║                           INSTRUCTION CATEGORIES                               ║");
-    eprintln!("╠════════════════════════════════════════════════════════════════════════════════╣");
-    eprintln!(
+    log_line!("║                           INSTRUCTION CATEGORIES                               ║");
+    log_line!("╠════════════════════════════════════════════════════════════════════════════════╣");
+    log_line!(
         "║ Arithmetic: {:<12} Logic: {:<12} Data Movement: {:<12} ║",
         format_count(categories.arithmetic),
         format_count(categories.logic),
         format_count(categories.data_movement)
     );
-    eprintln!(
+    log_line!(
         "║ Control Flow: {:<10} SIMD: {:<13} FPU: {:<17} ║",
         format_count(categories.control_flow),
         format_count(categories.simd),
         format_count(categories.fpu)
     );
-    eprintln!(
+    log_line!(
         "║ System: {:<16} String: {:<12} I/O: {:<17} ║",
         format_count(categories.system),
         format_count(categories.string_ops),
         format_count(categories.io)
     );
-    eprintln!("╠════════════════════════════════════════════════════════════════════════════════╣");
+    log_line!("╠════════════════════════════════════════════════════════════════════════════════╣");
 
     // Memory stats
     let (total_reads, total_writes, total_bytes_read, total_bytes_written) =
         compute_memory_totals(profiler);
-    eprintln!("║                             MEMORY ACCESS                                      ║");
-    eprintln!("╠════════════════════════════════════════════════════════════════════════════════╣");
-    eprintln!(
+    log_line!("║                             MEMORY ACCESS                                      ║");
+    log_line!("╠════════════════════════════════════════════════════════════════════════════════╣");
+    log_line!(
         "║ Reads: {} ({})          Writes: {} ({})         ║",
         format_count(total_reads),
         format_bytes(total_bytes_read),
         format_count(total_writes),
         format_bytes(total_bytes_written)
     );
-    eprintln!("╠════════════════════════════════════════════════════════════════════════════════╣");
+    log_line!("╠════════════════════════════════════════════════════════════════════════════════╣");
 
     // Top 15 instructions
     let mut top: Vec<(usize, &super::stats::OpcodeStats)> = profiler
@@ -177,15 +190,25 @@ pub fn print_summary(profiler: &Profiler) {
         .collect();
     top.sort_by(|a, b| b.1.count.cmp(&a.1.count));
 
-    eprintln!("║                        TOP 15 INSTRUCTIONS BY COUNT                            ║");
-    eprintln!("╠════════════════════════════════════════════════════════════════════════════════╣");
-    eprintln!(
+    log_line!("║                        TOP 15 INSTRUCTIONS BY COUNT                            ║");
+    log_line!("╠════════════════════════════════════════════════════════════════════════════════╣");
+    log_line!(
         "║ {:<10} {:<25} {:>10} {:>8} {:>8} {:>8} ║",
-        "Opcode", "Mnemonic", "Count", "Mean", "StdDev", "P99"
+        "Opcode",
+        "Mnemonic",
+        "Count",
+        "Mean",
+        "StdDev",
+        "P99"
     );
-    eprintln!(
+    log_line!(
         "║ {:─<10} {:─<25} {:─>10} {:─>8} {:─>8} {:─>8} ║",
-        "", "", "", "", "", ""
+        "",
+        "",
+        "",
+        "",
+        "",
+        ""
     );
 
     for (idx, stats) in top.iter().take(15) {
@@ -196,7 +219,7 @@ pub fn print_summary(profiler: &Profiler) {
             } else {
                 mnemonic.to_string()
             };
-            eprintln!(
+            log_line!(
                 "║ {:<10} {:<25} {:>10} {:>8.0} {:>8.1} {:>8} ║",
                 key.format(),
                 mnemonic_display,
@@ -208,7 +231,7 @@ pub fn print_summary(profiler: &Profiler) {
         }
     }
 
-    eprintln!("╚════════════════════════════════════════════════════════════════════════════════╝");
+    log_line!("╚════════════════════════════════════════════════════════════════════════════════╝");
 }
 
 /// JSON report structure.
@@ -255,74 +278,73 @@ pub struct CategoryBreakdown {
 
 /// Export profiling data to a JSON file.
 pub fn export_json(path: &Path) -> std::io::Result<()> {
-    let report = collector::with_profiler(|profiler| {
-        let elapsed = profiler.elapsed();
-        let total = collector::total_instructions();
-        let (cache_hits, cache_misses) = collector::cache_stats();
+    collector::with_profiler(|profiler| write_json(profiler, path)).unwrap_or(Ok(()))
+}
 
-        let cache_total = cache_hits + cache_misses;
-        let cache_hit_rate = if cache_total > 0 {
-            cache_hits as f64 / cache_total as f64
-        } else {
-            0.0
-        };
+/// Write the JSON profile. The caller holds the profiler, so that two threads
+/// cannot write the file at the same time.
+pub(super) fn write_json(profiler: &Profiler, path: &Path) -> std::io::Result<()> {
+    let elapsed = profiler.elapsed();
+    let total = collector::total_instructions();
+    let (cache_hits, cache_misses) = collector::cache_stats();
 
-        let ips = if elapsed.as_secs_f64() > 0.0 {
-            total as f64 / elapsed.as_secs_f64()
-        } else {
-            0.0
-        };
+    let cache_total = cache_hits + cache_misses;
+    let cache_hit_rate = if cache_total > 0 {
+        cache_hits as f64 / cache_total as f64
+    } else {
+        0.0
+    };
 
-        let (total_reads, total_writes, total_bytes_read, total_bytes_written) =
-            compute_memory_totals(profiler);
+    let ips = if elapsed.as_secs_f64() > 0.0 {
+        total as f64 / elapsed.as_secs_f64()
+    } else {
+        0.0
+    };
 
-        let categories = compute_category_breakdown(profiler);
+    let (total_reads, total_writes, total_bytes_read, total_bytes_written) =
+        compute_memory_totals(profiler);
 
-        // Collect all instruction stats
-        let mut instructions: Vec<InstructionReport> = profiler
-            .stats()
-            .iter()
-            .enumerate()
-            .filter(|(_, s)| s.count > 0)
-            .filter_map(|(idx, stats)| {
-                OpcodeKey::from_index(idx).map(|key| {
-                    let mnemonic = mnemonics::get_mnemonic(&key);
-                    InstructionReport::from_stats(&key, stats, mnemonic)
-                })
+    let categories = compute_category_breakdown(profiler);
+
+    // Collect all instruction stats
+    let mut instructions: Vec<InstructionReport> = profiler
+        .stats()
+        .iter()
+        .enumerate()
+        .filter(|(_, s)| s.count > 0)
+        .filter_map(|(idx, stats)| {
+            OpcodeKey::from_index(idx).map(|key| {
+                let mnemonic = mnemonics::get_mnemonic(&key);
+                InstructionReport::from_stats(&key, stats, mnemonic)
             })
-            .collect();
+        })
+        .collect();
 
-        // Sort by count descending
-        instructions.sort_by(|a, b| b.count.cmp(&a.count));
+    // Sort by count descending
+    instructions.sort_by(|a, b| b.count.cmp(&a.count));
 
-        ProfileReport {
-            metadata: ReportMetadata {
-                timestamp: unix_timestamp(),
-                duration_secs: elapsed.as_secs_f64(),
-                total_instructions: total,
-            },
-            summary: SummaryStats {
-                instructions_per_second: ips,
-                decode_cache_hit_rate: cache_hit_rate,
-                decode_cache_hits: cache_hits,
-                decode_cache_misses: cache_misses,
-                memory_reads_total: total_reads,
-                memory_writes_total: total_writes,
-                bytes_read_total: total_bytes_read,
-                bytes_written_total: total_bytes_written,
-            },
-            categories,
-            instructions,
-        }
-    });
+    let report = ProfileReport {
+        metadata: ReportMetadata {
+            timestamp: unix_timestamp(),
+            duration_secs: elapsed.as_secs_f64(),
+            total_instructions: total,
+        },
+        summary: SummaryStats {
+            instructions_per_second: ips,
+            decode_cache_hit_rate: cache_hit_rate,
+            decode_cache_hits: cache_hits,
+            decode_cache_misses: cache_misses,
+            memory_reads_total: total_reads,
+            memory_writes_total: total_writes,
+            bytes_read_total: total_bytes_read,
+            bytes_written_total: total_bytes_written,
+        },
+        categories,
+        instructions,
+    };
 
-    match report {
-        Some(report) => {
-            let json = serde_json::to_string_pretty(&report)?;
-            std::fs::write(path, json)
-        }
-        None => Ok(()),
-    }
+    let json = serde_json::to_string_pretty(&report)?;
+    std::fs::write(path, json)
 }
 
 // Helper functions

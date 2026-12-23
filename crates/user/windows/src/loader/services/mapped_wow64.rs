@@ -2,11 +2,11 @@
 use std::fs::File;
 use std::sync::Arc;
 
-use sha2::{Digest, Sha256};
+use rax_digest::Sha256;
 
 use crate::arch::WinArch;
 use crate::dll;
-use crate::fs::FileIdentity;
+use crate::filesystem::FileIdentity;
 use crate::hle::Api;
 use crate::memory::{Mem, VirtualMemory};
 use crate::native::{NativeRuntime, read_image_file};
@@ -231,7 +231,7 @@ impl SelectedImage {
         let mut file = File::open(&path).ok()?;
         let identity = FileIdentity::of_open(&path, Some(&file), &file.metadata().ok()?).ok()?;
         let bytes = read_image_file(&mut file).ok()?;
-        let digest: [u8; 32] = Sha256::digest(bytes).into();
+        let digest: [u8; 32] = Sha256::digest(bytes);
         let profile = identify(digest)?;
         let name: Vec<_> = format!("\\KnownDlls32\\{library}").encode_utf16().collect();
         let known = runtime

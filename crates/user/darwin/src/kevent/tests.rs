@@ -50,8 +50,8 @@ fn closed_vnode_watch_preserves_event_only_descriptor_semantics() {
     use crate::arch::Rv;
     use crate::host::AT_FDCWD;
     use crate::io::{O_CLOEXEC, O_EVTONLY, O_NONBLOCK};
-    use crate::process::bounded_tests::process;
     use crate::syscall::bsd::{file, path};
+    use crate::tests::harness::process;
 
     for abi in [DarwinAbi::Arm64, DarwinAbi::X86_64] {
         let mut process = process(abi);

@@ -136,8 +136,36 @@ impl Aarch64Lowerer {
     ) -> Result<(), LowerError> {
         let rd = Self::fp_reg(dst)?;
         let rn = Self::gpr_arm_or_x86(scalar)?;
+        if lanes == 1 && !elem.is_float() {
+            return self.lower_single_lane_broadcast(rd, rn, elem);
+        }
         let (q, size) = Self::simd_broadcast_shape(elem, lanes)?;
         self.emit_simd_dup_general(rd, rn, q, size);
+        Ok(())
+    }
+
+    /// Write the low element of a vector register and clear the rest.
+    fn lower_single_lane_broadcast(
+        &mut self,
+        rd: u8,
+        rn: u8,
+        elem: VecElementType,
+    ) -> Result<(), LowerError> {
+        const FMOV_S_W: u32 = 0x1e27_0000;
+        const FMOV_D_X: u32 = 0x9e67_0000;
+        const MOVI_2D_ZERO: u32 = 0x6f00_e400;
+
+        let (_, imm5) = Self::simd_lane_imm5(elem, 0)?;
+        let operands = (u32::from(rn) << 5) | u32::from(rd);
+        match elem {
+            VecElementType::I32 => self.emit(FMOV_S_W | operands),
+            VecElementType::I64 => self.emit(FMOV_D_X | operands),
+            _ => {
+                // FMOV Hd, Wn would require FEAT_FP16 of the host.
+                self.emit(MOVI_2D_ZERO | u32::from(rd));
+                self.emit_simd_ins_general(rd, rn, imm5);
+            }
+        }
         Ok(())
     }
 

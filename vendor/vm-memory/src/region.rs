@@ -6,6 +6,7 @@ use crate::{
     Address, AtomicAccess, Bytes, FileOffset, GuestAddress, GuestMemory, GuestMemoryError,
     GuestUsize, MemoryRegionAddress, ReadVolatile, VolatileSlice, WriteVolatile,
 };
+use std::fmt;
 use std::sync::atomic::Ordering;
 use std::sync::Arc;
 
@@ -172,18 +173,31 @@ pub trait GuestMemoryRegion: Bytes<MemoryRegionAddress, E = GuestMemoryError> {
 }
 
 /// Errors that can occur when dealing with [`GuestRegionCollection`]s
-#[derive(Debug, thiserror::Error)]
+#[derive(Debug)]
 pub enum GuestRegionCollectionError {
     /// No memory region found.
-    #[error("No memory region found")]
     NoMemoryRegion,
     /// Some of the memory regions intersect with each other.
-    #[error("Some of the memory regions intersect with each other")]
     MemoryRegionOverlap,
     /// The provided memory regions haven't been sorted.
-    #[error("The provided memory regions haven't been sorted")]
     UnsortedMemoryRegions,
 }
+
+impl fmt::Display for GuestRegionCollectionError {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            Self::NoMemoryRegion => write!(f, "No memory region found"),
+            Self::MemoryRegionOverlap => {
+                write!(f, "Some of the memory regions intersect with each other")
+            }
+            Self::UnsortedMemoryRegions => {
+                write!(f, "The provided memory regions haven't been sorted")
+            }
+        }
+    }
+}
+
+impl std::error::Error for GuestRegionCollectionError {}
 
 /// [`GuestMemory`](trait.GuestMemory.html) implementation based on a homogeneous collection
 /// of [`GuestMemoryRegion`] implementations.
@@ -495,6 +509,7 @@ pub(crate) mod tests {
         Address, GuestAddress, GuestMemory, GuestMemoryRegion, GuestRegionCollection, GuestUsize,
     };
     use matches::assert_matches;
+    use std::error::Error;
     use std::sync::Arc;
 
     #[derive(Debug, PartialEq, Eq)]
@@ -788,5 +803,27 @@ pub(crate) mod tests {
             guest_mem.checked_offset(start_addr1, 0x400 - 1),
             Some(GuestAddress(0x400 - 1))
         );
+    }
+
+    #[test]
+    fn test_error_messages() {
+        let cases = [
+            (
+                GuestRegionCollectionError::NoMemoryRegion,
+                "No memory region found",
+            ),
+            (
+                GuestRegionCollectionError::MemoryRegionOverlap,
+                "Some of the memory regions intersect with each other",
+            ),
+            (
+                GuestRegionCollectionError::UnsortedMemoryRegions,
+                "The provided memory regions haven't been sorted",
+            ),
+        ];
+        for (error, message) in cases {
+            assert_eq!(error.to_string(), message);
+            assert!(error.source().is_none(), "{message}");
+        }
     }
 }

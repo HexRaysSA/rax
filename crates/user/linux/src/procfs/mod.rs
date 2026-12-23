@@ -12,7 +12,7 @@ use std::fmt::Write as _;
 use std::sync::Arc;
 
 use super::abi::LinuxAbi;
-use super::fs::fd::{DirEntry, FileObject, OpenFile, dt};
+use super::filesystem::fd::{DirEntry, FileObject, OpenFile, dt};
 use super::process::{ProcState, Thread};
 use rax_user_core::mm::{Backing, Perms};
 
@@ -150,7 +150,7 @@ fn directory_with_links(ino: u64, names: &[&str], links: &[&str]) -> ProcEntry {
             name: b"..".to_vec(),
         },
     ];
-    use super::fs::fd::dt::{DT_DIR, DT_LNK, DT_REG};
+    use super::filesystem::fd::dt::{DT_DIR, DT_LNK, DT_REG};
     for (i, n) in names.iter().enumerate() {
         let dtype = match *n {
             "fd" | "fdinfo" | "task" | "self" | "thread-self" | "sysvipc" => DT_DIR,
@@ -340,10 +340,10 @@ fn stat_entry(p: &ProcState, t: &Thread, threads: usize, group: bool) -> Vec<u8>
 
 /// The path of an open file (`d_path`), as `/proc/<pid>/fd/<fd>` links to
 /// it.
-pub fn file_path(p: &ProcState, f: &super::fs::fd::OpenFile) -> String {
+pub fn file_path(p: &ProcState, f: &super::filesystem::fd::OpenFile) -> String {
     match (&f.host_path, &f.object) {
         (Some(h), _) => p.vfs.guest_path_of(h),
-        (None, super::fs::fd::FileObject::Mqueue(q)) => super::syscall::mqueue::link(q),
+        (None, super::filesystem::fd::FileObject::Mqueue(q)) => super::syscall::mqueue::link(q),
         (None, FileObject::Supplied(entry)) => {
             let path = if let Some(file) = entry.workspace_file() {
                 file.proc_path().map(Some)
@@ -774,7 +774,7 @@ fn process_entry(p: &ProcState, t: &Thread, threads: &[&Thread], rest: &str) -> 
             seen.push(th.tid);
             v.push(DirEntry {
                 ino: PROC_INO + 0x10_0000 + th.tid as u64,
-                dtype: super::fs::fd::dt::DT_DIR,
+                dtype: super::filesystem::fd::dt::DT_DIR,
                 name: th.tid.to_string().into_bytes(),
             });
         }
@@ -784,7 +784,7 @@ fn process_entry(p: &ProcState, t: &Thread, threads: &[&Thread], rest: &str) -> 
                     seen.push(tid);
                     v.push(DirEntry {
                         ino: PROC_INO + 0x10_0000 + tid as u64,
-                        dtype: super::fs::fd::dt::DT_DIR,
+                        dtype: super::filesystem::fd::dt::DT_DIR,
                         name: tid.to_string().into_bytes(),
                     });
                 }
@@ -822,12 +822,12 @@ fn dot_entries() -> Vec<DirEntry> {
     vec![
         DirEntry {
             ino: PROC_INO,
-            dtype: super::fs::fd::dt::DT_DIR,
+            dtype: super::filesystem::fd::dt::DT_DIR,
             name: b".".to_vec(),
         },
         DirEntry {
             ino: PROC_INO,
-            dtype: super::fs::fd::dt::DT_DIR,
+            dtype: super::filesystem::fd::dt::DT_DIR,
             name: b"..".to_vec(),
         },
     ]

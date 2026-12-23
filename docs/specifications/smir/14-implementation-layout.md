@@ -15,7 +15,7 @@
 | `crates/smir/src/ir/{call,trap}.rs` | Call targets, runtime functions and traps. |
 | `crates/smir/src/ir/ops/` | `SmirOp`, `OpKind`, x86 hints, opcode metadata, JIT whitelist, source/destination analysis helpers. |
 | `crates/smir/src/ir/flags.rs` | Lazy flags, materialized flags, RFLAGS/NZCV conversion, condition materialization. |
-| `src/smir/ir/context.rs` | `SmirContext`, architecture dispatch and Hexagon thread state. |
+| `crates/smir/interpreter/src/context/` | `SmirContext`, architecture dispatch and Hexagon thread state. |
 | `crates/smir/src/ir/context/` | Register files, virtual values, exit and debug state. |
 | `crates/smir/src/ir/memory/` | `SmirMemory`, `MemoryReader`, flat memory, atomics, exclusive monitor, helper functions. |
 
@@ -35,7 +35,7 @@
 
 | File | Responsibility |
 |---|---|
-| `interpret.rs` | Direct interpreter over cached SMIR blocks. |
+| `crates/smir/interpreter/src/interpret/` | Direct interpreter over cached SMIR blocks. |
 | `crates/smir/src/optimize/` | Optimization levels and passes. |
 
 ## 5. Lowering
@@ -43,16 +43,22 @@
 | File | Responsibility |
 |---|---|
 | `crates/smir/src/lower/common.rs` | Lowerer trait, result, relocations, runtime-helper enum, code buffer, lower errors. |
+| `crates/smir/src/abi/` | Guest register layouts, helper arguments and fast TLB entries shared by lowerers and native entry points. |
+| `crates/smir/src/abi/hexagon/` | Fixed cells of the packet frame and transfer of general, predicate, control and vector registers. |
+| `crates/smir/src/abi/aarch32.rs`, `abi/aarch64/slice.rs` | State of bounded Arm slices on x86-64. |
 | `crates/smir/src/lower/regalloc.rs` | x86-oriented physical register model and allocator. |
 | `crates/smir/src/lower/x86_64/` | x86-64 instruction emitter. |
-| `src/smir/lower/x86_64/mod.rs` | x86-64 lowerer and emitter re-exports. |
-| `lower/aarch64/mod.rs` | native AArch64 lowerer. |
+| `crates/smir/x86_64/src/lower/` | x86-64 lowerer. |
+| `src/smir/lower/x86_64.rs` | x86-64 lowerer and emitter re-exports. |
+| `crates/smir/src/lower/aarch64/` | native AArch64 lowerer. |
 | `crates/smir/src/lower/cross/riscv/` | RISC-V guest lowering for AArch64 and x86-64. |
-| `crates/smir/src/lower/cross/hexagon/` | Hexagon packet lowering and native entry on AArch64 and x86-64. |
+| `crates/smir/src/lower/cross/hexagon/` | Hexagon packet lowering for AArch64 and x86-64, and transfers between its native leaves. |
 | `crates/smir/src/lower/cross/arm/` | State-backed AArch32, Thumb and AArch64 guest lowering for x86-64. |
-| `lower/x86_64/avx10.rs` | EVEX/AVX10 lowering component. |
+| `crates/smir/x86_64/src/lower/avx10/` | EVEX/AVX10 lowering component. |
 | `crates/smir/src/runtime/executable_memory/` | Executable mappings and slab allocation. |
-| `src/smir/lower/runtime/` | Native entry points, trampolines and safety gates. |
+| `crates/smir/src/runtime/` | Native entry points, trampolines and code caches. |
+| `crates/smir/src/runtime/admission/` | Safety gates for Arm guests on both hosts and x86-64 guests on AArch64. |
+| `crates/smir/x86_64/src/admission/` | Safety gates for x86-64 guests on x86-64. |
 
 ## 6. Integration outside `src/smir`
 
@@ -64,6 +70,7 @@ The x86-64 VM run loop, MMU, SMC dirty-page journal, and hot-region cache live o
 - `crates/smir/src/ir/ops/` owns opcode metadata and semantic names.
 - Interpreter owns canonical execution when no native proof exists.
 - Optimizer owns semantics-preserving transforms.
-- Lowerers own host-specific instruction selection and ABI.
+- `crates/smir/src/abi/` owns the memory layouts that native code shares with its callers.
+- Lowerers own host-specific instruction selection and allocate temporaries.
 - Runtime owns executable memory and entry/exit marshalling.
 - Machine backends own hotness, cache invalidation, MMU helper implementations, and fallback dispatch.

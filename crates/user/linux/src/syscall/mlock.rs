@@ -78,7 +78,7 @@ pub(crate) fn mapped_mm(mm: &mut MmState, flags: u32, len: u64) {
 
 /// `can_do_mlock`: a nonzero `RLIMIT_MEMLOCK`, or `CAP_IPC_LOCK`.
 pub fn can_do_mlock(p: &ProcState) -> bool {
-    super::super::process::mm::LockPolicy::from(p).can_lock()
+    super::super::memory::LockPolicy::from(p).can_lock()
 }
 
 /// `mlock_future_ok`: whether `bytes` more of a mapping with VMA flags
@@ -155,13 +155,13 @@ pub(crate) fn populate_space(
 
 /// `mlock`.
 pub fn mlock(c: &mut Ctx<'_>, start: u64, len: u64) -> SysResult {
-    let policy = super::super::process::mm::LockPolicy::from(&*c.p);
+    let policy = super::super::memory::LockPolicy::from(&*c.p);
     c.p.mm().lock_range(&c.p.space, policy, start, len, 0)
 }
 
 /// `mlock2`.
 pub fn mlock2(c: &mut Ctx<'_>, start: u64, len: u64, flags: u32) -> SysResult {
-    let policy = super::super::process::mm::LockPolicy::from(&*c.p);
+    let policy = super::super::memory::LockPolicy::from(&*c.p);
     c.p.mm().lock_range(&c.p.space, policy, start, len, flags)
 }
 
@@ -172,7 +172,7 @@ pub fn munlock(c: &mut Ctx<'_>, start: u64, len: u64) -> SysResult {
 
 /// `mlockall`.
 pub fn mlockall(c: &mut Ctx<'_>, flags: i32) -> SysResult {
-    let policy = super::super::process::mm::LockPolicy::from(&*c.p);
+    let policy = super::super::memory::LockPolicy::from(&*c.p);
     c.p.mm().lock_all(&c.p.space, policy, flags)
 }
 

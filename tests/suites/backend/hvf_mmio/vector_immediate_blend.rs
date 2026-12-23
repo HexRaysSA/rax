@@ -1,5 +1,5 @@
 use super::*;
-use sha2::{Digest, Sha256};
+use rax_digest::{Sha256, hex};
 
 #[path = "../../../../tools/backend/hvf/intel_mmio_packed_blend.rs"]
 mod packed_blend;
@@ -74,7 +74,7 @@ fn packed_immediate_blend_projects_device_reads_and_matches_every_ram_mask() {
     }
     // Concatenated YMM15 from the independent x86 RAM run, in form and mask order.
     assert_eq!(
-        format!("{:x}", observations.finalize()),
+        hex(observations.finalize()),
         "6a57bb9dc894bf9086023b04340cde3e586c52795b663ce5d4f8bf58a26483ad"
     );
 }

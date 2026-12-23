@@ -302,6 +302,15 @@ impl SmirInterpreter {
                 width,
             } => {
                 let effective_addr = self.compute_address(ctx, addr);
+                if Self::is_arm_vector_pair(*dst1, *dst2) {
+                    return Self::load_vector_pair(
+                        ctx,
+                        memory,
+                        effective_addr,
+                        [*dst1, *dst2],
+                        *width,
+                    );
+                }
                 let val1 = self.load_memory(memory, effective_addr, *width, SignExtend::Zero)?;
                 let val2 = self.load_memory(
                     memory,
@@ -320,6 +329,15 @@ impl SmirInterpreter {
                 width,
             } => {
                 let effective_addr = self.compute_address(ctx, addr);
+                if Self::is_arm_vector_pair(*src1, *src2) {
+                    return Self::store_vector_pair(
+                        ctx,
+                        memory,
+                        effective_addr,
+                        [*src1, *src2],
+                        *width,
+                    );
+                }
                 let val1 = ctx.read_vreg(*src1);
                 let val2 = ctx.read_vreg(*src2);
                 self.store_memory(memory, effective_addr, val1, *width)?;

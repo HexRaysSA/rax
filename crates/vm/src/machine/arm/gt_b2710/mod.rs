@@ -3,19 +3,18 @@
 use super::arm926::platform::*;
 use crate::Vmm;
 use crate::config::{ArchKind, BackendKind, CliConfig, MemorySize, VmConfig};
-use crate::devices::bus::{MmioBus, MmioDevice, MmioRange, SharedMmioDevice};
-use crate::devices::onenand::{self, Medium, OneNand};
-use crate::error::{Error, Result};
 use crate::host::board::{Command, Host};
-use rax_isa_arm::aarch32::dcc::Dcc;
+use rax_core::error::{Error, Result};
+use rax_devices::bus::{MmioBus, MmioDevice, MmioRange, SharedMmioDevice};
+use rax_devices::soc::qsc6270::{gpio, interrupts::Interrupts, panel};
+use rax_devices::storage::onenand::{self, Medium, OneNand};
+use rax_digest::{Sha256, hex};
+use rax_isa_arm::aarch32::system::dcc::Dcc;
 use serde::{Deserialize, Serialize};
-use sha2::{Digest, Sha256};
 use std::collections::{BTreeSet, VecDeque};
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex};
 
-mod gpio;
-mod panel;
 pub const RAM: u64 = 128 << 20;
 const MAX_SAVED: usize = 524288;
 // XEKC1 OSBL 0x034bb5a0 selects this window when bit 16 at 0x80028000 is clear.
@@ -55,7 +54,7 @@ impl Machine {
                 "Samsung download package needs preparation before handoff".into(),
             ));
         }
-        let hash = format!("{:x}", Sha256::digest(&image));
+        let hash = hex(Sha256::digest(&image));
         if spec.sha256 != hash {
             return Err(Error::KernelLoad("AMSS SHA-256 mismatch".into()));
         }
@@ -126,68 +125,6 @@ struct Saved {
 
 struct BootStrap;
 
-// OKL4 XEKC1 0xf000e108 and 0xf000e234 split the two enable/clear
-// banks at source 25. 0xf000e0a0 programs the trampoline priority word.
-#[derive(Default, Serialize, Deserialize)]
-struct Interrupts {
-    enabled: [u32; 2],
-    pending: [u32; 2],
-    priority: u32,
-    last_kick: u64,
-    timer_control: u32,
-    now: u64,
-}
-impl Interrupts {
-    fn irq(&self) -> bool {
-        self.pending
-            .iter()
-            .zip(self.enabled)
-            .any(|(p, mask)| *p & mask != 0)
-    }
-}
-impl MmioDevice for Interrupts {
-    fn read(&mut self, addr: u64, data: &mut [u8]) {
-        if self.try_read(addr, data).is_err() {
-            data.fill(0xff);
-        }
-    }
-    fn write(&mut self, addr: u64, data: &[u8]) {
-        let _ = self.try_write(addr, data);
-    }
-    fn try_read(&mut self, addr: u64, data: &mut [u8]) -> Result<()> {
-        if data.len() != 4 {
-            return Err(Error::Emulator("expected word".into()));
-        }
-        let value = match addr {
-            0x80006030 => self.enabled[0],
-            0x80006034 => self.enabled[1],
-            0x80006594 => self.priority,
-            0x80010034 => self.timer_control,
-            // Slow clock counter sampled twice at 0xf000e344.
-            0x80034008 => ((u128::from(self.now) * 32768) / 1_000_000_000) as u32,
-            _ => return Err(Error::Emulator("unmodeled QSC6270 register".into())),
-        };
-        data.copy_from_slice(&value.to_le_bytes());
-        Ok(())
-    }
-    fn try_write(&mut self, addr: u64, data: &[u8]) -> Result<()> {
-        let word = u32::from_le_bytes(
-            data.try_into()
-                .map_err(|_| Error::Emulator("expected word".into()))?,
-        );
-        match addr {
-            0x80006000 => self.pending[0] &= !word,
-            0x80006004 => self.pending[1] &= !word,
-            0x80006030 => self.enabled[0] = word,
-            0x80006034 => self.enabled[1] = word,
-            0x80006594 => self.priority = word,
-            0x80010034 => self.timer_control = word,
-            0x8003400c if word & 1 != 0 => self.last_kick = self.now,
-            _ => return Err(Error::Emulator("unmodeled QSC6270 register".into())),
-        }
-        Ok(())
-    }
-}
 impl MmioDevice for BootStrap {
     fn read(&mut self, _: u64, data: &mut [u8]) {
         data.fill(0);
@@ -209,7 +146,7 @@ impl PlatformFactory for Factory {
         saved: Option<&[u8]>,
     ) -> Result<Box<dyn Arm926Platform>> {
         let (state, inputs, digest, interrupts, panel, gpio) = if let Some(bytes) = saved {
-            let mut saved: Saved = crate::codec::deserialize_limited::<_, MAX_SAVED>(bytes)
+            let mut saved: Saved = rax_core::codec::deserialize_limited::<_, MAX_SAVED>(bytes)
                 .map_err(|e| Error::InvalidConfig(e.to_string()))?;
             saved.panel.prepare_restore()?;
             saved.gpio.validate()?;
@@ -334,7 +271,7 @@ impl Arm926Platform for Platform {
             .interrupts
             .lock()
             .map_err(|_| Error::Emulator("interrupt lock poisoned".into()))?;
-        pic.now = now;
+        pic.set_time(now);
         Ok(Lines {
             irq: pic.irq(),
             ..Default::default()
@@ -358,7 +295,7 @@ impl Arm926Platform for Platform {
             .gpio
             .lock()
             .map_err(|_| Error::Emulator("GPIO lock poisoned".into()))?;
-        crate::codec::serialize_limited(
+        rax_core::codec::serialize_limited(
             &(&*gpio, &*panel, &*pic, &flash.state, digest, &self.inputs),
             MAX_SAVED,
         )

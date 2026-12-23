@@ -69,11 +69,12 @@ directory and an existing scratch directory, the focused command is:
 
 ```sh
 cargo +stable test --locked --offline --lib --no-default-features \
-  --features x86_64-suite,smir-jit,hvf retirement_counters:: \
+  --features all-guests,x86_64-suite,smir-jit,hvf retirement_counters:: \
   -- --test-threads=1 --nocapture
 ```
 
-On the recorded AArch64 host with JIT enabled, 15 tests must execute. The
+On the recorded AArch64 host with JIT enabled, 15 tests must execute across the
+library binaries: 12 for the CPU core and three for its `VCpu` adapter. The
 overflow-enabled and overflow-disabled test configurations are qualified
 separately; the latter uses `CARGO_PROFILE_TEST_OVERFLOW_CHECKS=false`. This is
 an arithmetic-profile check, not a claim that a complete optimized release or

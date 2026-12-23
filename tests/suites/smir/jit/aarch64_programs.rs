@@ -5,6 +5,8 @@
 //! descriptions are under `docs/specifications/arm/a64-neon/`. Portable tests
 //! compare the direct interpreter with SMIR at O0, O1, and O2. AArch64 hosts
 //! with `smir-jit` additionally execute the original and lowered instructions.
+//! The FP move, constant operand and literal load tests also run lowered code on
+//! x86-64 hosts.
 
 use rax::isa::arm::{AArch64Config, AArch64Cpu, ArmCpu, CpuExit, FlatMemory};
 use rax::smir::interpret::{BlockResult, SmirInterpreter};
@@ -15,10 +17,13 @@ use rax::smir::lift::aarch64::Aarch64Lifter;
 use rax::smir::lift::{LiftContext, SmirLifter};
 use rax::smir::optimize::{OptLevel, optimize_function};
 
+#[cfg(all(
+    feature = "smir-jit",
+    any(target_arch = "aarch64", target_arch = "x86_64")
+))]
+use rax::smir::lower::runtime::Aarch64GuestRegs;
 #[cfg(all(feature = "smir-jit", target_arch = "aarch64"))]
-use rax::smir::lower::runtime::{
-    Aarch64GuestRegs, ExecMem, is_aarch64_native_clobber_safe_excluding,
-};
+use rax::smir::lower::runtime::{ExecMem, is_aarch64_native_clobber_safe_excluding};
 #[cfg(all(feature = "smir-jit", target_arch = "aarch64"))]
 use rax::smir::lower::{SmirLowerer, aarch64::Aarch64Lowerer};
 
@@ -28,8 +33,22 @@ const INSTRUCTION_BYTES: u64 = 4;
 
 #[path = "aarch64_programs/comparisons.rs"]
 mod comparisons;
+#[path = "aarch64_programs/constant_operands.rs"]
+mod constant_operands;
+#[path = "aarch64_programs/expected_states.rs"]
+mod expected_states;
+#[path = "aarch64_programs/fp_moves.rs"]
+mod fp_moves;
 #[path = "aarch64_programs/hybrid.rs"]
 mod hybrid;
+#[path = "aarch64_programs/literal_loads.rs"]
+mod literal_loads;
+#[cfg(all(
+    feature = "smir-jit",
+    any(target_arch = "aarch64", target_arch = "x86_64")
+))]
+#[path = "aarch64_programs/native_host.rs"]
+mod native_host;
 #[path = "aarch64_programs/resize.rs"]
 mod resize;
 #[path = "aarch64_programs/resize_contracts.rs"]
@@ -46,6 +65,7 @@ mod scalar_simd_contracts;
 #[derive(Clone, Debug, PartialEq, Eq)]
 struct ProgramState {
     x: [u64; 31],
+    sp: u64,
     v: [[u64; 2]; 32],
     nzcv: u32,
     fpsr: u32,
@@ -56,6 +76,7 @@ fn initial_state(pattern: u64) -> ProgramState {
         x: std::array::from_fn(|index| {
             pattern.rotate_left(index as u32).wrapping_add(index as u64)
         }),
+        sp: 0x8000,
         v: std::array::from_fn(|index| {
             [
                 pattern
@@ -105,25 +126,27 @@ fn lift_program(program: &[u32]) -> SmirFunction {
 }
 
 fn execute_direct(program: &[u32], state: &ProgramState) -> ProgramState {
-    let mut cpu = AArch64Cpu::new(
-        AArch64Config::default(),
-        Box::new(FlatMemory::new(0, MEMORY_SIZE)),
-    );
+    execute_direct_with(AArch64Config::default(), program, state)
+}
+
+fn execute_direct_with(
+    config: AArch64Config,
+    program: &[u32],
+    state: &ProgramState,
+) -> ProgramState {
+    let memory = FlatMemory::new(0, MEMORY_SIZE);
+    execute_direct_in(memory, config, program, state)
+}
+
+fn execute_direct_in(
+    memory: FlatMemory,
+    config: AArch64Config,
+    program: &[u32],
+    state: &ProgramState,
+) -> ProgramState {
+    let mut cpu = load_cpu(memory, config, program, state);
     #[cfg(all(feature = "smir-jit", target_arch = "aarch64"))]
     cpu.set_jit_enabled(false);
-
-    cpu.write_memory(CODE_ADDR, &program_bytes(program))
-        .unwrap();
-    cpu.set_pc(CODE_ADDR);
-    for (index, value) in state.x.iter().enumerate() {
-        cpu.set_x(index as u8, *value);
-    }
-    for (index, value) in state.v.iter().enumerate() {
-        let bits = u128::from(value[0]) | (u128::from(value[1]) << 64);
-        cpu.set_simd(index as u8, bits);
-    }
-    cpu.set_nzcv_bits((state.nzcv >> 28) as u8);
-    cpu.set_fpsr(state.fpsr).unwrap();
 
     for (index, word) in program.iter().enumerate() {
         let exit = cpu
@@ -134,8 +157,37 @@ fn execute_direct(program: &[u32], state: &ProgramState) -> ProgramState {
             "unexpected direct exit at instruction #{index} {word:#010x}: {exit:?}"
         );
     }
+    cpu_state(&cpu)
+}
+
+/// A CPU at the start of the program, with the given registers.
+fn load_cpu(
+    memory: FlatMemory,
+    config: AArch64Config,
+    program: &[u32],
+    state: &ProgramState,
+) -> AArch64Cpu {
+    let mut cpu = AArch64Cpu::new(config, Box::new(memory));
+    cpu.write_memory(CODE_ADDR, &program_bytes(program))
+        .unwrap();
+    cpu.set_pc(CODE_ADDR);
+    for (index, value) in state.x.iter().enumerate() {
+        cpu.set_x(index as u8, *value);
+    }
+    cpu.set_current_sp(state.sp);
+    for (index, value) in state.v.iter().enumerate() {
+        let bits = u128::from(value[0]) | (u128::from(value[1]) << 64);
+        cpu.set_simd(index as u8, bits);
+    }
+    cpu.set_nzcv_bits((state.nzcv >> 28) as u8);
+    cpu.set_fpsr(state.fpsr).unwrap();
+    cpu
+}
+
+fn cpu_state(cpu: &AArch64Cpu) -> ProgramState {
     ProgramState {
         x: std::array::from_fn(|index| cpu.get_x(index as u8)),
+        sp: cpu.get_sp(),
         v: std::array::from_fn(|index| {
             let bits = cpu.get_simd(index as u8);
             [bits as u64, (bits >> 64) as u64]
@@ -146,49 +198,80 @@ fn execute_direct(program: &[u32], state: &ProgramState) -> ProgramState {
 }
 
 fn execute_smir(function: &SmirFunction, state: &ProgramState) -> ProgramState {
+    let mut memory = rax::smir::ir::memory::FlatMemory::new(1);
+    let (result, state) = interpret_smir(function, state, &mut memory);
+    assert!(
+        matches!(result, BlockResult::Exit(ExitReason::Return { .. })),
+        "unexpected SMIR block exit: {result:?}"
+    );
+    state
+}
+
+/// Interprets the entry block and returns its exit and the final registers.
+fn interpret_smir(
+    function: &SmirFunction,
+    state: &ProgramState,
+    memory: &mut rax::smir::ir::memory::FlatMemory,
+) -> (BlockResult, ProgramState) {
     let mut context = SmirContext::new_aarch64();
     let ArchRegState::Aarch64(regs) = &mut context.arch_regs else {
         panic!("new_aarch64 created an unexpected register state");
     };
     regs.x = state.x;
+    regs.sp = state.sp;
     regs.v = state.v;
     regs.nzcv = state.nzcv;
     regs.fpsr = state.fpsr;
     context.flags.materialized = rax::smir::ir::flags::MaterializedFlags::from_nzcv(state.nzcv);
+    context.pc = CODE_ADDR;
 
-    let mut memory = rax::smir::ir::memory::FlatMemory::new(1);
-    let result =
-        SmirInterpreter::new().execute_block(&mut context, &mut memory, &function.blocks[0]);
-    assert!(
-        matches!(result, BlockResult::Exit(ExitReason::Return { .. })),
-        "unexpected SMIR block exit: {result:?}"
-    );
+    let result = SmirInterpreter::new().execute_block(&mut context, memory, &function.blocks[0]);
 
     let ArchRegState::Aarch64(regs) = context.arch_regs else {
         panic!("SMIR execution changed the register-state architecture");
     };
-    ProgramState {
+    let state = ProgramState {
         x: regs.x,
+        sp: regs.sp,
         v: regs.v,
         nzcv: regs.nzcv,
         fpsr: regs.fpsr,
-    }
+    };
+    (result, state)
 }
 
 #[cfg(all(feature = "smir-jit", target_arch = "aarch64"))]
 fn execute_native(code: &[u8], entry_offset: usize, state: &ProgramState) -> ProgramState {
+    let mut regs = native_registers(state);
+    let executable = ExecMem::new(code).unwrap();
+    executable.run_aarch64_identity_fp(entry_offset, &mut regs);
+    program_state(&regs)
+}
+
+#[cfg(all(
+    feature = "smir-jit",
+    any(target_arch = "aarch64", target_arch = "x86_64")
+))]
+fn native_registers(state: &ProgramState) -> Aarch64GuestRegs {
     let mut regs = Aarch64GuestRegs::default();
-    regs.x.copy_from_slice(&state.x);
+    regs.x = state.x;
+    regs.sp = state.sp;
     for (index, value) in state.v.iter().enumerate() {
         regs.v[2 * index..2 * index + 2].copy_from_slice(value);
     }
     regs.nzcv = u64::from(state.nzcv);
     regs.fpsr = u64::from(state.fpsr);
+    regs
+}
 
-    let executable = ExecMem::new(code).unwrap();
-    executable.run_aarch64_identity_fp(entry_offset, &mut regs);
+#[cfg(all(
+    feature = "smir-jit",
+    any(target_arch = "aarch64", target_arch = "x86_64")
+))]
+fn program_state(regs: &Aarch64GuestRegs) -> ProgramState {
     ProgramState {
         x: regs.x,
+        sp: regs.sp,
         v: std::array::from_fn(|index| [regs.v[2 * index], regs.v[2 * index + 1]]),
         nzcv: regs.nzcv as u32,
         fpsr: regs.fpsr as u32,

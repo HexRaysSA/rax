@@ -1,6 +1,7 @@
 //! Local APIC delivery never holds a controller lock across CPU callbacks.
 use crate::config::{ArchKind, BackendKind};
-use crate::error::{Error, Result};
+use rax_core::error::{Error, Result};
+use rax_devices::interrupt::lapic::LocalApic;
 
 use super::Vmm;
 
@@ -9,7 +10,7 @@ const PROCESSOR_PRIORITY_REGISTER: u64 = 0xa0;
 
 fn inject_local_nmi(
     cpu: &mut dyn crate::vcpu::VCpu,
-    controller: &std::sync::Mutex<crate::devices::lapic::LocalApic>,
+    controller: &std::sync::Mutex<LocalApic>,
 ) -> Result<bool> {
     let delivered = cpu.inject_nmi()?;
     if delivered {
@@ -21,7 +22,7 @@ fn inject_local_nmi(
     Ok(delivered)
 }
 
-fn deliverable_vector(lapic: &crate::devices::lapic::LocalApic) -> Option<u8> {
+fn deliverable_vector(lapic: &LocalApic) -> Option<u8> {
     let priority = lapic.read_register(PROCESSOR_PRIORITY_REGISTER) & 0xf0;
     lapic
         .get_pending_vector()

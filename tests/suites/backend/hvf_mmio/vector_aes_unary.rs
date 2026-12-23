@@ -99,7 +99,7 @@ fn aes_single_source_device_results_match_ram_after_restore() {
         }
     }
     assert_eq!(
-        observations.map(|value| format!("{:x}", value.finalize())),
+        observations.map(|value| hex(value.finalize())),
         [
             "a04cf238edb60f254621ae017fd6e6b5fc1b13e96a7c2d1309e6127978714c4f",
             "0f523ef2f2e9fcdcc94e933aa250dc5211e82b56f15bf2febb887db83c56dc6c",

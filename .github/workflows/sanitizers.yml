@@ -29,7 +29,7 @@ env:
   # The library and lib-test codegen peaks must fit on a single runner.
   CARGO_BUILD_JOBS: "1"
   # The library is selected separately so its ASan filters stay local.
-  CORE_INTEGRATIONS: "--test x86_64 --test asm_instructions --test arm"
+  CORE_INTEGRATIONS: "--test x86_64 --test asm_instructions --test arm --test smir_components"
   # Multithreading / concurrency suites run under ThreadSanitizer (no smir-jit).
   TSAN_TESTS: "--test concurrency_memory_model --test concurrency_smp_vm --test concurrency_user_parallel --test concurrency_gdb_parallel --test concurrency_observability_oracle"
 
@@ -77,10 +77,16 @@ jobs:
           RUSTDOCFLAGS: "-Zsanitizer=thread"
         run: |
           read -r -a tsan_tests <<< "$TSAN_TESTS"
+          # Filters match substrings. Name the owning packages, because `sync::`
+          # also occurs in the paths of slow Windows process tests.
           cargo +nightly test -Z build-std \
             --target x86_64-unknown-linux-gnu \
-            --no-default-features --features all-guests,all-personalities,x86_64-suite \
-            --lib -- sync:: atomic_ram:: code_pages:: reservations:: support::io_pool:: sched:: fork::tests::overlapping_pools
+            --no-default-features -p rax-checkpoint -p rax-core -p rax-devices -p rax-memory \
+            --lib -- sync:: atomic_ram:: code_pages:: reservations:: physical_publication_excludes_writers storage::io_pool::
+          cargo +nightly test -Z build-std \
+            --target x86_64-unknown-linux-gnu \
+            --no-default-features -p rax-user-core \
+            --lib -- sched:: fork::tests::overlapping_pools
           cargo +nightly test -Z build-std \
             --target x86_64-unknown-linux-gnu \
             --no-default-features --features all-guests,all-personalities,x86_64-suite \

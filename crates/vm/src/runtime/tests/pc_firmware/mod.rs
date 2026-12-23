@@ -57,7 +57,7 @@ fn cold_image(
 }
 
 fn el_torito(load_segment: u16, image: &[u8]) -> Vec<u8> {
-    use crate::machine::pc::bios_boot::CD_SECTOR;
+    use crate::machine::x86_64::pc::bios_boot::CD_SECTOR;
     let sectors = u16::try_from(image.len().div_ceil(512)).unwrap();
     let image_start = 21 * CD_SECTOR;
     let mut iso = vec![0; image_start + usize::from(sectors) * 512];
@@ -328,7 +328,7 @@ fn ioapic_private_policy_cannot_restore_without_its_controller_image() {
     saved.save(&checkpoint.0).unwrap();
     let valid_file = std::fs::read(&checkpoint.0).unwrap();
     saved.take_execution();
-    let before = crate::codec::serialize(&vm.vcpus[0].get_state().unwrap()).unwrap();
+    let before = rax_core::codec::serialize(&vm.vcpus[0].get_state().unwrap()).unwrap();
     vm.guest_mem()
         .memory()
         .write_obj(0xa55au32, GuestAddress(0x210004))
@@ -347,7 +347,7 @@ fn ioapic_private_policy_cannot_restore_without_its_controller_image() {
     assert_eq!(std::fs::read(&checkpoint.0).unwrap(), valid_file);
     assert_eq!(read(&vm, 0x210004), 0xa55a);
     assert_eq!(
-        crate::codec::serialize(&vm.vcpus[0].get_state().unwrap()).unwrap(),
+        rax_core::codec::serialize(&vm.vcpus[0].get_state().unwrap()).unwrap(),
         before
     );
 }

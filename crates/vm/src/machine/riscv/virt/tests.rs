@@ -1,6 +1,8 @@
 //! ELF boot contracts, independently specified by the retained gABI chapters.
 use super::programs::startup as program;
 use super::*;
+use crate::machine::common::elf::fixture::{self, Damage};
+use rax_elf::{EM_RISCV, ElfClass};
 use vm_memory::{Bytes, GuestAddress};
 
 fn memory() -> GuestMemoryMmap {
@@ -215,12 +217,55 @@ fn elf_symbols_do_not_replace_entry_and_defined_zero_tohost_is_retained() {
 fn conflicting_tohost_symbols_reject_before_image_publication() {
     let mem = memory();
     mem.write_slice(&[0xa5; 4], GuestAddress(0x1000)).unwrap();
-    let image = with_symbols(&[("tohost", 0x2000, 1), ("tohost", 0x2008, 1)]);
-    assert!(RiscvVirtMachine::load_elf(&mem, &image, false).is_err());
-    assert_eq!(
-        mem.read_obj::<u32>(GuestAddress(0x1000)).unwrap(),
-        0xa5a5a5a5
-    );
+    let mut image = with_symbols(&[("tohost", 0x2000, 1), ("tohost", 0x2008, 1)]);
+    // Damage elsewhere must not turn the conflict into a missing symbol.
+    for section_names in [0, 9] {
+        program::put16(&mut image, 62, section_names);
+        let error = RiscvVirtMachine::load_elf(&mem, &image, false)
+            .err()
+            .unwrap();
+        assert!(error.to_string().contains("ambiguous ELF tohost symbol"));
+        assert_eq!(
+            mem.read_obj::<u32>(GuestAddress(0x1000)).unwrap(),
+            0xa5a5a5a5
+        );
+    }
+}
+
+#[test]
+fn damaged_metadata_loads_without_tohost_and_logs_the_reason() {
+    for damage in [None].into_iter().chain(Damage::ALL.map(Some)) {
+        let image = fixture::image(ElfClass::Elf64, EM_RISCV, 0x1000, damage);
+        let mem = memory();
+        let (loaded, logged) =
+            fixture::warnings(|| RiscvVirtMachine::load_elf(&mem, &image, false));
+        // Every dynamic segment is refused, wherever its contents are.
+        if damage == Some(Damage::Dynamic) {
+            let error = loaded.err().unwrap();
+            assert!(error.to_string().contains("dynamic linking"));
+            continue;
+        }
+
+        let info = loaded.unwrap_or_else(|error| panic!("{damage:?}: {error}"));
+        assert_eq!(info.entry_point, 0x1000, "{damage:?}");
+        assert_eq!(info.load_addr, 0x1000, "{damage:?}");
+        assert_eq!(info.image_size, fixture::MEMORY_SIZE, "{damage:?}");
+        let mut actual = [0; fixture::CODE.len()];
+        mem.read_slice(&mut actual, GuestAddress(0x1000)).unwrap();
+        assert_eq!(actual, fixture::CODE, "{damage:?}");
+
+        // Finding the symbols takes neither the declared section header size
+        // nor the section names.
+        let intact_symbols = matches!(
+            damage,
+            None | Some(Damage::SectionHeaderSize | Damage::SectionNames)
+        );
+        let tohost = intact_symbols.then_some(fixture::TOHOST);
+        assert_eq!(info.tohost_addr, tohost, "{damage:?}");
+        assert_eq!(logged.is_empty(), damage.is_none(), "{damage:?}");
+        let explained = logged.iter().any(|warning| warning.contains("tohost"));
+        assert_eq!(explained, !intact_symbols, "{damage:?}: {logged:?}");
+    }
 }
 
 #[test]

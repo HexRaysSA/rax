@@ -7,11 +7,12 @@ use crate::mach::{
     msg::{self, Item, Sender, bits},
 };
 use crate::mig::ids;
-use crate::process::{DarwinProcess, bounded_tests::process};
+use crate::process::DarwinProcess;
 use crate::syscall::{
     Ctx,
     mach::{kmsg, port},
 };
+use crate::tests::harness::process;
 
 fn call(
     p: &mut DarwinProcess,

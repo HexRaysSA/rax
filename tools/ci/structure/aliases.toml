@@ -1,0 +1,103 @@
+# Re-exports that keep a former path for users of the crates.
+#
+# Engine crates import the definition behind each of them, and `check.py` rejects
+# the alias. `paths` uses the syntax of a Rust `use` tree. An entry must leave the
+# table together with its re-export. With `beside`, a file may use the alias if it
+# also uses another item below that path, or belongs to the packages of its crate.
+
+[[aliases]]
+reason = "AArch32 modules live in cpu, execute, memory and system."
+paths = [
+    "rax_isa_arm::aarch32::{checkpoint, events, fp_controls, fp_traps}",
+    "rax_isa_arm::aarch32::{instructions, vfp, mmu_v5, mmu_v6, tcm, cp15, dcc}",
+]
+
+[[aliases]]
+reason = "Core state belongs to the model, state and device crates or to a submodule."
+paths = [
+    "rax_isa_arm::aarch64::{aarch32_state, exception_return, exceptions, gic, mmu}",
+    "rax_isa_arm::aarch64::{pauth, pauth_execution, pauth_instruction}",
+    "rax_isa_arm::aarch64::{hcr, scr, sctlr, spsr, vector_offsets}",
+]
+
+[[aliases]]
+reason = "Cortex-M modules live in cpu, exception, execute and system."
+paths = ["rax_isa_arm::cortex_m::{exec, nvic, scb, state, systick}"]
+
+[[aliases]]
+reason = "The Arm CPU crate owns the vCPU adapters."
+paths = ["rax_backend_emulator::arm::{aarch32, cortex_m}"]
+
+[[aliases]]
+reason = "The compressed decoder has a descriptive name."
+paths = ["rax_isa_riscv::rvc", "rax_model_riscv::rvc"]
+
+[[aliases]]
+reason = "Hexagon instruction handlers are part of execute."
+paths = ["rax_isa_hexagon::semantics"]
+
+[[aliases]]
+reason = "Instruction metadata is part of the decoder."
+paths = ["rax_isa_x86_64::instruction_metadata"]
+
+[[aliases]]
+reason = "Personality modules live with the services that own them."
+paths = [
+    "rax_user_darwin::{vfs, vm}",
+    "rax_user_linux::{fs, posix_timers, sched, timers}",
+    "rax_user_windows::{fs, layout}",
+]
+
+[[aliases]]
+reason = "Lifters live below their guest family."
+paths = ["rax_smir::lift::{aarch32, aarch64, avx10, thumb}"]
+
+[[aliases]]
+reason = "Layouts shared with native code live in abi."
+paths = [
+    "rax_smir::lower::cross::arm::aarch32::x86_64::slice::Aarch32NativeSlice",
+    "rax_smir::lower::cross::arm::aarch64::x86_64::Aarch64NativeSlice",
+    "rax_smir::lower::cross::hexagon::PacketState",
+]
+
+[[aliases]]
+reason = "Boards live below their guest family, and shared boot data in common."
+paths = [
+    "rax_vm::machine::{arm_virt, arm926_boot, arm926_platform, gt_b2710, integratorcp}",
+    "rax_vm::machine::{s3c64xx, s5l8900, versatilepb, arm::{atags, integratorcp, versatilepb}}",
+    "rax_vm::machine::{gsc, hexagon_baremetal, hexagon_comet, pc, riscv_virt}",
+    "rax_vm::machine::{atags, fdt}",
+]
+
+[[aliases]]
+reason = "The software backend owns the board runtimes."
+paths = ["rax_vm::machine::arm::{s3c64xx::runtime, s5l8900::runtime}"]
+
+[[aliases]]
+reason = "The S3C64xx board has its own module."
+paths = [
+    "rax_vm::machine::arm::virt::{Armv7aArch, Armv7aVirtMachine}",
+    "rax_vm::machine::arm::virt::{ARMV7A_DTB_ADDR, ARMV7A_INITRD_ADDR}",
+    "rax_vm::machine::arm::virt::{ARMV7A_RAM_BASE, ARMV7A_TEXT_OFFSET}",
+]
+
+[[aliases]]
+reason = "PCI state belongs to the device wiring."
+paths = ["rax_vm::runtime::pci_state"]
+
+[[aliases]]
+reason = "The PCI device records are part of the checkpoint format."
+paths = ["rax_vm::runtime::devices::pci::{PciDeviceCheckpoint, PciEndpointCheckpoint}"]
+
+[[aliases]]
+reason = "VirtIO, AHCI and NVMe share the block images."
+paths = ["rax_devices::virtio::block_image"]
+
+[[aliases]]
+reason = "rax-core defines the codec, errors, synchronization and clocks."
+paths = ["rax_vm::{codec, error, sync, timing}"]
+
+[[aliases]]
+reason = "rax-core defines the widths. SMIR adapters may take them with other IR items."
+paths = ["rax_smir::ir::types::{MemWidth, OpWidth}"]
+beside = "rax_smir::ir"

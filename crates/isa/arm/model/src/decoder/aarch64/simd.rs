@@ -21,43 +21,54 @@ impl Aarch64Decoder {
             return Self::decode_simd_shift_immediate(raw, q, u);
         }
 
+        // Bit 31 is clear in every vector class below. With it set, the same
+        // bits belong to SHA-3, SHA-512, SM3 and SM4.
+        let is_vector = raw >> 31 == 0 && (raw >> 24) & 0x1F == 0b01110;
+
         // SIMD three-same: [31]=0, [30]=Q, [28:24]=01110, [21]=1,
         // [15:11]=opcode.
         // Encoding: 0_Q_U_01110_size_1_Rm_opcode_1_Rn_Rd
-        if (raw >> 24) & 0x1F == 0b01110 && (raw >> 21) & 1 == 1 && (raw >> 10) & 1 == 1 {
+        if is_vector && (raw >> 21) & 1 == 1 && (raw >> 10) & 1 == 1 {
             return Self::decode_simd_three_same(raw, q, u);
         }
 
         // SIMD two-reg misc: [31]=0, [30]=Q, [28:24]=01110,
-        // [21:17]=10000, [16:12]=opcode.
-        if (raw >> 24) & 0x1F == 0b01110 && (raw >> 17) & 0x1F == 0b10000 {
+        // [21:17]=10000, [16:12]=opcode, [11:10]=10.
+        if is_vector && (raw >> 17) & 0x1F == 0b10000 && (raw >> 10) & 0x3 == 0b10 {
             return Self::decode_simd_two_reg_misc(raw, q, u);
         }
 
-        // SIMD across lanes: [31]=0, [30]=Q, [28:24]=01110, [21:17]=11000.
-        if (raw >> 24) & 0x1F == 0b01110 && (raw >> 17) & 0x1F == 0b11000 {
+        // SIMD across lanes: [31]=0, [30]=Q, [28:24]=01110, [21:17]=11000,
+        // [11:10]=10.
+        if is_vector && (raw >> 17) & 0x1F == 0b11000 && (raw >> 10) & 0x3 == 0b10 {
             return Self::decode_simd_across_lanes(raw, q, u);
         }
 
-        // SIMD scalar pairwise: [31:30]=01, [28:24]=11110
-        if (raw >> 30) & 0x3 == 0b01 && (raw >> 24) & 0x1F == 0b11110 {
+        // SIMD scalar pairwise: [31:30]=01, [28:24]=11110, [21:17]=11000,
+        // [11:10]=10. The other scalar floating-point classes share the first
+        // two fields and are not modeled.
+        if raw & 0xdf3e_0c00 == 0x5e30_0800 {
             return Self::decode_simd_scalar_pairwise(raw);
         }
 
         // SIMD table lookup (TBL/TBX): [28:24]=01110, U=0, [23:22]=00, [21]=0,
-        // [11:10]=00. Must precede SIMD copy (also [21]=0) — copy has bit10=1.
-        if (raw >> 24) & 0x1F == 0b01110
+        // [15]=0, [11:10]=00. Must precede SIMD copy (also [21]=0) — copy has
+        // bit10=1.
+        if is_vector
             && u == 0
             && (raw >> 22) & 0x3 == 0b00
             && (raw >> 21) & 1 == 0
+            && (raw >> 15) & 1 == 0
             && (raw >> 10) & 0x3 == 0b00
         {
             return Self::decode_simd_table(raw, q);
         }
 
-        // SIMD permute (ZIP/UZP/TRN): [28:24]=01110, [21]=0, [15]=0, [11:10]=10.
-        // Must precede SIMD copy (also [21]=0) — copy has bit10=1.
-        if (raw >> 24) & 0x1F == 0b01110
+        // SIMD permute (ZIP/UZP/TRN): [28:24]=01110, U=0, [21]=0, [15]=0,
+        // [11:10]=10. With U=1 this is EXT. Must precede SIMD copy (also
+        // [21]=0) — copy has bit10=1.
+        if is_vector
+            && u == 0
             && (raw >> 21) & 1 == 0
             && (raw >> 15) & 1 == 0
             && (raw >> 10) & 0x3 == 0b10
@@ -70,15 +81,26 @@ impl Aarch64Decoder {
             return Self::decode_simd_copy(raw, q);
         }
 
-        // Advanced SIMD scalar three-same: [31:30]=01, [28:24]=11110
-        // Advanced SIMD scalar two-reg misc: similar encoding
-        if (raw >> 30) & 0x3 == 0b01 && (raw >> 24) & 0x1F == 0b11110 {
-            return Self::decode_simd_scalar_three(raw, u);
+        // Bit [29] is clear in every scalar FP class. With [31:30]=00 and
+        // [28:25]=1111, the other half of the space is unallocated.
+        if raw >> 25 == 0b001_1111 {
+            return Ok(DecodedInsn::new(
+                Mnemonic::UNDEFINED,
+                ExecutionState::Aarch64,
+                raw,
+                4,
+            ));
         }
 
         // Scalar FP 3-source: [31:30]=00, [28:24]=11111
         if (raw >> 30) & 0x3 == 0b00 && (raw >> 24) & 0x1F == 0b11111 {
             return Self::decode_scalar_fp_3source(raw);
+        }
+
+        // FMOV between general-purpose and FP registers. Bit 31 is sf here, so
+        // half of these forms are outside the data-processing class below.
+        if let Some(instruction) = Self::decode_fp_general_move(raw) {
+            return Ok(instruction);
         }
 
         // Scalar FP data-processing: [31:30]=00, [28:24]=11110. Subclasses
@@ -431,21 +453,17 @@ impl Aarch64Decoder {
     }
 
     /// Decode SIMD scalar pairwise instructions.
+    /// Encoding: `0 1 U 11110 size 11000 opcode 10 Rn Rd`. As in the across-lanes
+    /// group, bit 23 selects the minimum. U=0 selects half precision.
     fn decode_simd_scalar_pairwise(raw: u32) -> Result<DecodedInsn, DecodeError> {
         let u = (raw >> 29) & 1;
-        let size = (raw >> 22) & 0x3;
+        let a = (raw >> 23) & 1;
+        let sz = (raw >> 22) & 1;
         let opcode = (raw >> 12) & 0x1F;
         let rn = ((raw >> 5) & 0x1F) as u8;
         let rd = (raw & 0x1F) as u8;
 
-        let fp_size = if size & 1 == 0 {
-            FpRegSize::S
-        } else {
-            FpRegSize::D
-        };
-        let fp_reg = |num| Operand::FpReg(FpRegister { num, size: fp_size });
-
-        let mnemonic = match (u, opcode) {
+        let mnemonic = match (a, opcode) {
             (0, 0b01100) => Mnemonic::FMAXNM, // FMAXNMP
             (0, 0b01101) => Mnemonic::FADD,   // FADDP
             (0, 0b01111) => Mnemonic::FMAX,   // FMAXP
@@ -453,41 +471,24 @@ impl Aarch64Decoder {
             (1, 0b01111) => Mnemonic::FMIN,   // FMINP
             _ => Mnemonic::UNKNOWN,
         };
+        let fp_size = match (u, sz) {
+            (0, 0) => FpRegSize::H,
+            (1, 0) => FpRegSize::S,
+            (1, 1) => FpRegSize::D,
+            _ => {
+                return Ok(DecodedInsn::new(
+                    Mnemonic::UNDEFINED,
+                    ExecutionState::Aarch64,
+                    raw,
+                    4,
+                ));
+            }
+        };
+        let fp_reg = |num| Operand::FpReg(FpRegister { num, size: fp_size });
 
         Ok(DecodedInsn::new(mnemonic, ExecutionState::Aarch64, raw, 4)
             .with_operand(fp_reg(rd))
             .with_operand(fp_reg(rn)))
-    }
-
-    fn decode_simd_scalar_three(raw: u32, u: u32) -> Result<DecodedInsn, DecodeError> {
-        let size = (raw >> 22) & 0x3;
-        let opcode = (raw >> 11) & 0x1F;
-        let rm = ((raw >> 16) & 0x1F) as u8;
-        let rn = ((raw >> 5) & 0x1F) as u8;
-        let rd = (raw & 0x1F) as u8;
-
-        let fp_size = if size & 1 == 0 {
-            FpRegSize::S
-        } else {
-            FpRegSize::D
-        };
-        let fp_reg = |num| Operand::FpReg(FpRegister { num, size: fp_size });
-
-        let mnemonic = match (u, opcode) {
-            (0, 0b11010) => Mnemonic::FADD,
-            (0, 0b11011) => Mnemonic::FMUL,
-            (0, 0b11110) => Mnemonic::FMAX,
-            (0, 0b11111) => Mnemonic::FMIN,
-            (1, 0b11010) => Mnemonic::FSUB,
-            (1, 0b11101) => Mnemonic::FMUL,
-            (1, 0b11111) => Mnemonic::FDIV,
-            _ => Mnemonic::UNKNOWN,
-        };
-
-        Ok(DecodedInsn::new(mnemonic, ExecutionState::Aarch64, raw, 4)
-            .with_operand(fp_reg(rd))
-            .with_operand(fp_reg(rn))
-            .with_operand(fp_reg(rm)))
     }
 
     /// Copy operands retain register class and lane indices; register 31 is ZR.

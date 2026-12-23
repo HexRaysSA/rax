@@ -86,7 +86,7 @@ pub(crate) fn serve(
         if !threads.iter().any(|t| t.tid == tid) {
             return (-i64::from(ESRCH), Vec::new(), None);
         }
-        return match super::super::fs::reopen::export(p, fd, flags, creds) {
+        return match super::super::filesystem::reopen::export(p, fd, flags, creds) {
             Ok((file, bytes)) => (0, bytes, Some(file)),
             Err(Errno(errno)) => (-i64::from(errno), Vec::new(), None),
         };

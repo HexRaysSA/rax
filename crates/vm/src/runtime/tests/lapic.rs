@@ -1,9 +1,9 @@
 //! Guest LAPIC accesses and VMM interrupt/checkpoint ownership must agree.
 use super::*;
 use crate::config::{CliConfig, MemorySize};
-use crate::devices::bus::MmioDevice;
-use crate::devices::lapic::LapicDevice;
 use crate::vcpu::{DescriptorTable, Segment};
+use rax_devices::bus::MmioDevice;
+use rax_devices::interrupt::lapic::LapicDevice;
 use std::path::PathBuf;
 use std::sync::atomic::{AtomicU64, Ordering};
 use vm_memory::GuestAddress;

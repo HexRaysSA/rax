@@ -6,8 +6,8 @@ use std::sync::Arc;
 use super::super::abi::errno::Errno;
 use super::super::abi::errno_table::*;
 use super::super::abi::open::*;
-use super::super::fs;
-use super::super::fs::fd::{FileObject, FileType, OpenFile};
+use super::super::filesystem;
+use super::super::filesystem::fd::{FileObject, FileType, OpenFile};
 use super::super::host;
 use super::super::signal::deliver::restart::{ERESTART_RESTARTBLOCK, ERESTARTNOHAND, ERESTARTSYS};
 use super::super::wait::{Resume, Wait};
@@ -1558,7 +1558,7 @@ pub(super) fn sync_file_range_file(
             file.ftype,
             FileType::Regular | FileType::BlockDevice | FileType::Directory | FileType::Symlink
         ),
-        FileObject::Anon(super::super::fs::anon::Anon::Pid(_)) => true,
+        FileObject::Anon(super::super::filesystem::anon::Anon::Pid(_)) => true,
         _ => false,
     };
     if !data {
@@ -1614,7 +1614,7 @@ pub(super) fn ftruncate_file(c: &mut Ctx<'_>, file: &OpenFile, len: i64) -> SysR
                 m.check_resize(f.metadata()?.len(), len as u64)?;
             }
             f.set_len(len as u64)?;
-            c.p.space.truncated(fs::identity(f)?, len as u64);
+            c.p.space.truncated(filesystem::identity(f)?, len as u64);
             // do_truncate: ATTR_SIZE with the times.
             super::notify::changed_file(file, super::super::fsnotify::bits::IN_MODIFY);
             Ok(0)

@@ -239,7 +239,7 @@ A bug in any memory write instruction could cause writes to go to wrong addresse
 
 ### 6.2 Code Review Areas
 
-1. **`decode_modrm_addr` in `crates/isa/x86_64/src/decode/address.rs`**:
+1. **`decode_modrm_addr` in `crates/isa/x86_64/src/decode/address/mod.rs`**:
    - Verify RIP-relative address calculation when segment override is present
    - Check order of operations: RIP-relative first, then segment base
 
@@ -272,7 +272,7 @@ Debug instrumentation was added to these files (should be cleaned up):
 | File | Debug Added |
 |------|-------------|
 | `crates/isa/x86_64/src/cpu/mod.rs` | vpanic/stack_chk_fail detection, RIP history |
-| `crates/isa/x86_64/src/decode/address.rs` | GS prefix tracing (cleaned) |
+| `crates/isa/x86_64/src/decode/address/mod.rs` | GS prefix tracing (cleaned) |
 | `crates/isa/x86_64/src/execute/system/msr.rs` | WRMSR GS_BASE tracing (cleaned) |
 | `crates/isa/x86_64/src/execute/system/timing.rs` | RDTSC tracing (cleaned) |
 

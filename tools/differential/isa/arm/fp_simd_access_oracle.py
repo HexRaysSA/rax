@@ -168,7 +168,7 @@ def main():
     parser.add_argument('--reference-only', action='store_true')
     args = parser.parse_args()
     args.repo = args.repo.resolve()
-    if not (args.repo/"crates/isa/arm/src/aarch32/cp15.rs").is_file():
+    if not (args.repo/"crates/isa/arm/src/aarch32/system/cp15.rs").is_file():
         raise ValueError("--repo must name a RAX source checkout")
     out = args.work_dir.resolve()
     out.mkdir(parents=True, exist_ok=True)

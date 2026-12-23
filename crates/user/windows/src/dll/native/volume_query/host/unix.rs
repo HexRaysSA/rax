@@ -1,5 +1,5 @@
 //! A mapped Windows drive is a virtual mounted disk, not a Unix device code.
-use crate::fs::FileIdentity;
+use crate::filesystem::FileIdentity;
 use crate::objects::FileObj;
 
 pub(super) fn device(file: &FileObj) -> Result<(u32, u32), String> {

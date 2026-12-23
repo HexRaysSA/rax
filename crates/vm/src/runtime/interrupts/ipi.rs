@@ -1,6 +1,7 @@
 //! Routing and ordered delivery of x86 interprocessor interrupts.
 use super::*;
 use crate::snapshot::PendingIpiDelivery;
+use rax_core::sync::kick_bits;
 use std::collections::VecDeque;
 
 impl Vmm {
@@ -130,7 +131,7 @@ impl Vmm {
                         .map_err(|_| Error::Emulator("local APIC lock poisoned".into()))?
                         .receive_fixed_interrupt(*vector);
                     if let Some(kick) = self.vcpus[index].kick_handle() {
-                        kick.raise(crate::sync::kick_bits::IRQ);
+                        kick.raise(kick_bits::IRQ);
                     }
                 }
                 IpiRequest::Nmi { .. } => {
@@ -139,7 +140,7 @@ impl Vmm {
                         .map_err(|_| Error::Emulator("local APIC lock poisoned".into()))?
                         .set_pending_nmi();
                     if let Some(kick) = self.vcpus[index].kick_handle() {
-                        kick.raise(crate::sync::kick_bits::IPI);
+                        kick.raise(kick_bits::IPI);
                     }
                 }
                 IpiRequest::Init { .. } => {
@@ -153,13 +154,13 @@ impl Vmm {
                     }
                     self.initialize_x86_cpu(index)?;
                     if let Some(kick) = self.vcpus[index].kick_handle() {
-                        kick.raise(crate::sync::kick_bits::IPI);
+                        kick.raise(kick_bits::IPI);
                     }
                 }
                 IpiRequest::Sipi { vector, .. } => {
                     self.start_x86_cpu(index, *vector)?;
                     if let Some(kick) = self.vcpus[index].kick_handle() {
-                        kick.raise(crate::sync::kick_bits::IPI | crate::sync::kick_bits::WAKE);
+                        kick.raise(kick_bits::IPI | kick_bits::WAKE);
                     }
                 }
                 IpiRequest::Smi { .. } => {

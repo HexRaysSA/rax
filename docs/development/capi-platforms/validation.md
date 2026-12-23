@@ -115,7 +115,7 @@ unchanged. The platform SDK lanes provide the cross-target falsification probe.
 
 | Impact | Finding and evidence | Task effect |
 |---|---|---|
-| High | Pre-existing `rax_reg_read_u64` in `capi/src/reg.rs` calls `rax_reg_read` with an 8-byte buffer before checking whether the register width exceeds 8 bytes. The latter copies the natural register width. Passing an XMM register therefore exceeds that buffer before the later rejection. This is source-level evidence; no overflow execution was attempted. | Separate API defect, unchanged here. Valid scalar-register callers used by SDK tests do not trigger it; no new target qualification relies on wide-register use of this helper. |
+| High | Pre-existing `rax_reg_read_u64` in `capi/src/reg/mod.rs` calls `rax_reg_read` with an 8-byte buffer before checking whether the register width exceeds 8 bytes. The latter copies the natural register width. Passing an XMM register therefore exceeds that buffer before the later rejection. This is source-level evidence; no overflow execution was attempted. | Separate API defect, unchanged here. Valid scalar-register callers used by SDK tests do not trigger it; no new target qualification relies on wide-register use of this helper. |
 | Medium | QEMU user-space tests do not establish physical target CPU/kernel behavior, including host page-size differences. | Candidates remain experimental; not a blocker for the explicitly described evidence. |
 | Medium | 32-bit targets remain blocked by the pinned `vm-memory` compile-time 64-bit requirement. | Outside this expansion; no dependency fork or feature extraction attempted. |
 | Low | Candidate promotion remains a deliberate registry/workflow change rather than automatic after one successful run. | Prevents the mandatory artifact contract from changing implicitly. |
@@ -138,4 +138,4 @@ binaries and the ABI object were preserved by redirecting Make's output paths.
 Primary tooling documents are preserved under `references/`; `provenance.json`
 records issuing organization, source URL, retrieval date, revision limitations,
 and SHA-256 digest. C API byte-order provenance is `capi/include/rax.h`'s register
-contract and `capi/src/reg.rs`; no ISA semantics were inferred from a test result.
+contract and `capi/src/reg/mod.rs`; no ISA semantics were inferred from a test result.

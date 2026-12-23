@@ -4,9 +4,9 @@ use std::sync::Arc;
 
 use crate::abi::Errno;
 use crate::arch::{Rv, SysResult};
+use crate::memory::{self, VmFlags};
 use crate::shared_region::{SharedRegion, SlidSource, SlideInfo};
 use crate::syscall::Ctx;
-use crate::vm::{self, VmFlags};
 use rax_user_core::mm::{Backing, BytesSource, HostFileSource, Mapping, PageSource};
 
 /// `DYLD_VM_END_MWL`: disallow `map_with_linking_np` from now on.
@@ -231,19 +231,19 @@ fn map_region(
     if size == 0 {
         return Ok(());
     }
-    let init = m.init_prot & vm::VM_PROT_ALL;
-    let max = m.max_prot & vm::VM_PROT_ALL;
+    let init = m.init_prot & memory::VM_PROT_ALL;
+    let max = m.max_prot & memory::VM_PROT_ALL;
     ctx.proc
         .space
         .map(
             addr,
             size,
             Mapping {
-                perms: vm::perms(init),
+                perms: memory::perms(init),
                 backing,
                 shared: false,
                 name: Some(Arc::from("[shared region]")),
-                flags: VmFlags::new(max, vm::VM_INHERIT_SHARE, vm::VM_MEMORY_SHARED_PMAP)
+                flags: VmFlags::new(max, memory::VM_INHERIT_SHARE, memory::VM_MEMORY_SHARED_PMAP)
                     .in_shared_region()
                     .bits(),
             },

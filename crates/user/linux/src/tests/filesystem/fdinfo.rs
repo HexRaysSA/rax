@@ -64,7 +64,7 @@ fn fdinfo(h: &mut Harness, fd: u64) -> String {
 
 #[test]
 fn closed_linux_mount_tables_describe_the_guest_namespace() {
-    use crate::fs::fd::dt::{DT_LNK, DT_REG};
+    use crate::filesystem::fd::dt::{DT_LNK, DT_REG};
     use rax_user_core::supplied_fs::{Device, Files, WorkspaceFlavor};
 
     for abi in LinuxAbi::ALL
@@ -214,7 +214,7 @@ fn every_descriptor_shows_its_position_flags_mount_and_inode() {
 
 #[test]
 fn descriptor_directories_follow_live_slots_and_share_slot_cookies() {
-    use crate::fs::fd::dt::{DT_DIR, DT_LNK, DT_REG};
+    use crate::filesystem::fd::dt::{DT_DIR, DT_LNK, DT_REG};
 
     each_abi(|abi| {
         for (path, kind) in [

@@ -86,7 +86,7 @@ pub(super) fn initialize(p: &mut Proc) -> Result<(), u32> {
         xstate[at..at + 4].copy_from_slice(&offset.to_le_bytes());
         xstate[at + 4..at + 8].copy_from_slice(&size.to_le_bytes());
     }
-    p.vm.poke(crate::layout::KUSER_SHARED_DATA + 0x3d8, &xstate)
+    p.vm.poke(crate::abi::layout::KUSER_SHARED_DATA + 0x3d8, &xstate)
         .map_err(access_error)?;
     let mut bytes = [0; BYTES];
     bytes[4..6].copy_from_slice(&0xaa64u16.to_le_bytes());

@@ -1,16 +1,17 @@
-//! Fault-checked scalar and vector memory lowering for `Aarch64X86_64Lowerer`.
+//! Fault-checked scalar memory lowering for `Aarch64X86_64Lowerer`.
+//! `vector_memory` lowers accesses to V registers.
 
-use crate::ir::types::{Address, ArchReg, ArmReg, MemWidth, OpWidth, SignExtend, VReg, VecWidth};
+use crate::ir::types::{Address, MemWidth, OpWidth, SignExtend, VReg};
 use crate::lower::LowerError;
 use crate::lower::regalloc::PhysReg;
 use crate::lower::x86_64::{X86Cond, X86Emitter};
 
+use super::vector_memory::is_vector_register;
 use super::{
     A64_CLEAR_EXCL_FN_OFFSET, A64_CTX_OFFSET, A64_EXCLUSIVE_ADDR_OFFSET, A64_EXCLUSIVE_SIZE_OFFSET,
     A64_EXCLUSIVE_VALID_OFFSET, A64_LOAD_EXCL_FN_OFFSET, A64_LOAD_FN_OFFSET,
     A64_PAIR_LOAD_FN_OFFSET, A64_PAIR_STORE_FN_OFFSET, A64_STORE_EXCL_FN_OFFSET,
-    A64_STORE_FN_OFFSET, A64_VEC_LOAD_FN_OFFSET, A64_VEC_STORE_FN_OFFSET, ACC, ADDR,
-    Aarch64X86_64Lowerer, B0, B1, B3, HI, RHS, STATE,
+    A64_STORE_FN_OFFSET, ACC, ADDR, Aarch64X86_64Lowerer, B0, B1, B3, HI, RHS, STATE,
 };
 
 impl Aarch64X86_64Lowerer {
@@ -226,10 +227,77 @@ impl Aarch64X86_64Lowerer {
         }
     }
 
+    /// Call `pair_load_fn(ctx, ADDR, size, &out1, &out2) -> ok`, which checks
+    /// both halves before it reads either, leaving the values in `ACC` and `HI`.
+    /// Bails cleanly at `guest_pc` if `pair_load_fn == 0` or `ok == 0`.
+    pub(super) fn emit_checked_pair_load(
+        &mut self,
+        guest_pc: u64,
+        size: i64,
+    ) -> Result<(), LowerError> {
+        {
+            let mut e = X86Emitter::new(&mut self.code);
+            e.emit_mov_rm(B3, STATE, A64_PAIR_LOAD_FN_OFFSET, OpWidth::W64);
+            e.emit_test_rr(B3, B3, OpWidth::W64);
+        }
+        let null_fn = self.emit_jcc_placeholder(X86Cond::E);
+        {
+            let mut e = X86Emitter::new(&mut self.code);
+            e.emit_sub_ri(PhysReg::Rsp, 16, OpWidth::W64);
+            e.emit_mov_ri(HI, size, OpWidth::W64);
+            e.emit_mov_rr(RHS, PhysReg::Rsp, OpWidth::W64);
+            e.emit_mov_rr(B0, PhysReg::Rsp, OpWidth::W64);
+            e.emit_add_ri(B0, 8, OpWidth::W64);
+        }
+        self.emit_ctx_helper_call(B3, false);
+        {
+            let mut e = X86Emitter::new(&mut self.code);
+            e.emit_test_rr(ACC, ACC, OpWidth::W64);
+        }
+        let ok = self.emit_jcc_placeholder(X86Cond::Ne);
+        self.patch_rel32_to_current(null_fn)?;
+        self.emit_fault_bail(guest_pc);
+        self.patch_rel32_to_current(ok)?;
+        let mut e = X86Emitter::new(&mut self.code);
+        e.emit_mov_rm(ACC, PhysReg::Rsp, 0, OpWidth::W64);
+        e.emit_mov_rm(HI, PhysReg::Rsp, 8, OpWidth::W64);
+        e.emit_add_ri(PhysReg::Rsp, 16, OpWidth::W64);
+        Ok(())
+    }
+
+    /// Call `pair_store_fn(ctx, ADDR, HI, RHS, size) -> ok`, which checks both
+    /// halves before it writes either. Bails cleanly at `guest_pc` if
+    /// `pair_store_fn == 0` or `ok == 0`.
+    pub(super) fn emit_checked_pair_store(
+        &mut self,
+        guest_pc: u64,
+        size: i64,
+    ) -> Result<(), LowerError> {
+        {
+            let mut e = X86Emitter::new(&mut self.code);
+            e.emit_mov_rm(B3, STATE, A64_PAIR_STORE_FN_OFFSET, OpWidth::W64);
+            e.emit_test_rr(B3, B3, OpWidth::W64);
+        }
+        let null_fn = self.emit_jcc_placeholder(X86Cond::E);
+        {
+            let mut e = X86Emitter::new(&mut self.code);
+            e.emit_mov_ri(B0, size, OpWidth::W64);
+        }
+        self.emit_ctx_helper_call(B3, false);
+        {
+            let mut e = X86Emitter::new(&mut self.code);
+            e.emit_test_rr(ACC, ACC, OpWidth::W64);
+        }
+        let ok = self.emit_jcc_placeholder(X86Cond::Ne);
+        self.patch_rel32_to_current(null_fn)?;
+        self.emit_fault_bail(guest_pc);
+        self.patch_rel32_to_current(ok)
+    }
+
     /// Perform both loads before publishing either destination so a second-word
     /// fault preserves both `dst1` and `dst2`. When `atomic_pair_helpers` is
-    /// enabled and `pair_load_fn != 0`, delegates to `pair_load_fn(ctx, addr,
-    /// size, &out1, &out2) -> ok` so both halves are pre-checked atomically.
+    /// enabled, `pair_load_fn` checks both halves, and the fast TLB can serve
+    /// the pair inline.
     pub(super) fn lower_load_pair(
         &mut self,
         guest_pc: u64,
@@ -238,42 +306,18 @@ impl Aarch64X86_64Lowerer {
         addr: &Address,
         width: MemWidth,
     ) -> Result<(), LowerError> {
+        if is_vector_register(dst1) || is_vector_register(dst2) {
+            return self.lower_vector_load_pair(guest_pc, [dst1, dst2], addr, width);
+        }
         let (_op_width, size) = Self::scalar_mem_width(width)?;
         self.load_addr_to(addr, guest_pc, ADDR)?;
         if self.atomic_pair_helpers {
-            {
-                let mut e = X86Emitter::new(&mut self.code);
-                e.emit_mov_rm(B3, STATE, A64_PAIR_LOAD_FN_OFFSET, OpWidth::W64);
-                e.emit_test_rr(B3, B3, OpWidth::W64);
+            if self.fast_tlb_enabled && matches!(size, 4 | 8) {
+                self.emit_fast_tlb_pair_load(guest_pc, size);
+            } else {
+                self.emit_checked_pair_load(guest_pc, size)?;
             }
-            let null_fn = self.emit_jcc_placeholder(X86Cond::E);
-            {
-                let mut e = X86Emitter::new(&mut self.code);
-                e.emit_sub_ri(PhysReg::Rsp, 16, OpWidth::W64);
-                e.emit_mov_ri(HI, size, OpWidth::W64);
-                e.emit_mov_rr(RHS, PhysReg::Rsp, OpWidth::W64);
-                e.emit_mov_rr(B0, PhysReg::Rsp, OpWidth::W64);
-                e.emit_add_ri(B0, 8, OpWidth::W64);
-            }
-            self.emit_ctx_helper_call(B3, false);
-            {
-                let mut e = X86Emitter::new(&mut self.code);
-                e.emit_test_rr(ACC, ACC, OpWidth::W64);
-            }
-            let ok = self.emit_jcc_placeholder(X86Cond::Ne);
-            self.patch_rel32_to_current(null_fn)?;
-            self.emit_fault_bail(guest_pc);
-            self.patch_rel32_to_current(ok)?;
-            {
-                let mut e = X86Emitter::new(&mut self.code);
-                e.emit_mov_rm(ACC, PhysReg::Rsp, 8, OpWidth::W64);
-            }
-            self.store_reg_to(dst2, ACC, OpWidth::W64)?;
-            {
-                let mut e = X86Emitter::new(&mut self.code);
-                e.emit_mov_rm(ACC, PhysReg::Rsp, 0, OpWidth::W64);
-                e.emit_add_ri(PhysReg::Rsp, 16, OpWidth::W64);
-            }
+            self.store_reg_to(dst2, HI, OpWidth::W64)?;
             return self.store_reg_to(dst1, ACC, OpWidth::W64);
         }
         {
@@ -306,32 +350,19 @@ impl Aarch64X86_64Lowerer {
         addr: &Address,
         width: MemWidth,
     ) -> Result<(), LowerError> {
+        if is_vector_register(src1) || is_vector_register(src2) {
+            return self.lower_vector_store_pair(guest_pc, [src1, src2], addr, width);
+        }
         let (op_width, size) = Self::scalar_mem_width(width)?;
         self.load_addr_to(addr, guest_pc, ADDR)?;
         if self.atomic_pair_helpers {
-            // `pair_store_fn(ctx: RDI, addr: RSI, val1: RDX, val2: RCX, size: R8) -> ok: RAX`
-            // Pre-validates both halves so a second-half fault never commits the first store.
             self.load_vreg_to(src1, HI, op_width)?;
             self.load_vreg_to(src2, RHS, op_width)?;
-            {
-                let mut e = X86Emitter::new(&mut self.code);
-                e.emit_mov_rm(B3, STATE, A64_PAIR_STORE_FN_OFFSET, OpWidth::W64);
-                e.emit_test_rr(B3, B3, OpWidth::W64);
+            if self.fast_tlb_enabled && matches!(size, 4 | 8) {
+                self.emit_fast_tlb_pair_store(guest_pc, size);
+                return Ok(());
             }
-            let null_fn = self.emit_jcc_placeholder(X86Cond::E);
-            {
-                let mut e = X86Emitter::new(&mut self.code);
-                e.emit_mov_ri(B0, size, OpWidth::W64);
-            }
-            self.emit_ctx_helper_call(B3, false);
-            {
-                let mut e = X86Emitter::new(&mut self.code);
-                e.emit_test_rr(ACC, ACC, OpWidth::W64);
-            }
-            let ok = self.emit_jcc_placeholder(X86Cond::Ne);
-            self.patch_rel32_to_current(null_fn)?;
-            self.emit_fault_bail(guest_pc);
-            return self.patch_rel32_to_current(ok);
+            return self.emit_checked_pair_store(guest_pc, size);
         }
         {
             let mut e = X86Emitter::new(&mut self.code);
@@ -465,93 +496,5 @@ impl Aarch64X86_64Lowerer {
         }
         let _ = B1;
         Ok(())
-    }
-
-    fn vec_mem_bytes(width: VecWidth) -> Result<i64, LowerError> {
-        match width {
-            VecWidth::V64 => Ok(8),
-            VecWidth::V128 => Ok(16),
-            other => Err(LowerError::UnsupportedOp {
-                op: format!("AArch64 vector memory width {other:?}"),
-            }),
-        }
-    }
-
-    pub(super) fn lower_vload(
-        &mut self,
-        guest_pc: u64,
-        dst: VReg,
-        addr: &Address,
-        width: VecWidth,
-    ) -> Result<(), LowerError> {
-        let size = Self::vec_mem_bytes(width)?;
-        let VReg::Arch(ArchReg::Arm(ArmReg::V(idx))) = dst else {
-            return Err(LowerError::UnsupportedOp {
-                op: format!("AArch64 VLoad non-architectural destination {dst:?}"),
-            });
-        };
-        if idx >= 32 {
-            return Err(LowerError::InvalidRegister(format!("V{idx}")));
-        }
-        self.load_addr_to(addr, guest_pc, ADDR)?;
-        {
-            let mut e = X86Emitter::new(&mut self.code);
-            e.emit_mov_rm(B3, STATE, A64_VEC_LOAD_FN_OFFSET, OpWidth::W64);
-            e.emit_test_rr(B3, B3, OpWidth::W64);
-        }
-        let null_fn = self.emit_jcc_placeholder(X86Cond::E);
-        {
-            let mut e = X86Emitter::new(&mut self.code);
-            e.emit_mov_ri(HI, i64::from(idx), OpWidth::W64);
-            e.emit_mov_ri(RHS, size, OpWidth::W64);
-        }
-        self.emit_state_helper_call(B3, false);
-        {
-            let mut e = X86Emitter::new(&mut self.code);
-            e.emit_test_rr(ACC, ACC, OpWidth::W64);
-        }
-        let ok = self.emit_jcc_placeholder(X86Cond::Ne);
-        self.patch_rel32_to_current(null_fn)?;
-        self.emit_fault_bail(guest_pc);
-        self.patch_rel32_to_current(ok)
-    }
-
-    pub(super) fn lower_vstore(
-        &mut self,
-        guest_pc: u64,
-        src: VReg,
-        addr: &Address,
-        width: VecWidth,
-    ) -> Result<(), LowerError> {
-        let size = Self::vec_mem_bytes(width)?;
-        let VReg::Arch(ArchReg::Arm(ArmReg::V(idx))) = src else {
-            return Err(LowerError::UnsupportedOp {
-                op: format!("AArch64 VStore non-architectural source {src:?}"),
-            });
-        };
-        if idx >= 32 {
-            return Err(LowerError::InvalidRegister(format!("V{idx}")));
-        }
-        self.load_addr_to(addr, guest_pc, ADDR)?;
-        {
-            let mut e = X86Emitter::new(&mut self.code);
-            e.emit_mov_rm(B3, STATE, A64_VEC_STORE_FN_OFFSET, OpWidth::W64);
-            e.emit_test_rr(B3, B3, OpWidth::W64);
-        }
-        let null_fn = self.emit_jcc_placeholder(X86Cond::E);
-        {
-            let mut e = X86Emitter::new(&mut self.code);
-            e.emit_mov_ri(HI, i64::from(idx), OpWidth::W64);
-            e.emit_mov_ri(RHS, size, OpWidth::W64);
-        }
-        self.emit_state_helper_call(B3, false);
-        {
-            let mut e = X86Emitter::new(&mut self.code);
-            e.emit_test_rr(ACC, ACC, OpWidth::W64);
-        }
-        let ok = self.emit_jcc_placeholder(X86Cond::Ne);
-        self.patch_rel32_to_current(null_fn)?;
-        self.emit_fault_bail(guest_pc);
-        self.patch_rel32_to_current(ok)
     }
 }

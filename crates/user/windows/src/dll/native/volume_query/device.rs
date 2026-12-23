@@ -2,7 +2,7 @@
 use super::super::named_object::{Checked, status};
 use super::super::query::probe_write;
 use crate::arch::WinArch;
-use crate::fs::FileIdentity;
+use crate::filesystem::FileIdentity;
 use crate::hle::Ctx;
 use crate::memory::Mem;
 use crate::nt::status::*;

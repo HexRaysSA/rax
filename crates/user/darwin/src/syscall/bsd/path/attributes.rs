@@ -2,8 +2,8 @@
 use super::{Ctx, Errno, Rv, SysResult, embedded};
 use crate::abi::types::Stat;
 use crate::fd::FileKind;
+use crate::filesystem::ClosedVolume;
 use crate::host::{AT_SYMLINK_NOFOLLOW, AT_SYMLINK_NOFOLLOW_ANY};
-use crate::vfs::ClosedVolume;
 use rax_user_core::supplied_fs::{Entry, Error};
 
 const NAME: u32 = 0x0000_0001;

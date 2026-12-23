@@ -50,9 +50,6 @@ fn validate_items<'a>(items: &'a [RaxBatchItem]) -> Vec<ValidatedItem<'a>> {
             let Some(arch) = RaxArch::from_i32(it.arch) else {
                 return ValidatedItem::Err(RaxStatus::Arch);
             };
-            if !arch.enabled() {
-                return ValidatedItem::Err(RaxStatus::Unsupported);
-            }
 
             // SAFETY: caller contract guarantees `it.bytes[..it.len]` is readable
             // and immutable for the duration of the batch call.
@@ -107,6 +104,13 @@ pub extern "C" fn rax_decode_batch(
                          mut schunk: Option<&mut [RaxStatus]>| {
             for (i, item) in vchunk.iter().enumerate() {
                 match item {
+                    // `rax_analyze` applies the same check after the mode.
+                    ValidatedItem::Ok { arch, .. } if !arch.enabled() => {
+                        dchunk[i] = RaxDecoded::zeroed();
+                        if let Some(ref mut st) = schunk {
+                            st[i] = RaxStatus::Unsupported;
+                        }
+                    }
                     ValidatedItem::Ok {
                         slice,
                         pc,

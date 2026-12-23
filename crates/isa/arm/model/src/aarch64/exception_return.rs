@@ -4,6 +4,7 @@
 //! classified explicitly so an execution plane must perform a state handoff
 //! rather than interpreting the saved M field as an AArch64 mode.
 
+use super::control::{hcr, scr, spsr};
 use super::pauth::PauthControls;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -24,17 +25,17 @@ pub fn uses_aarch32(controls: PauthControls, pfr0: u64, el: u8) -> Option<bool> 
     // The modeled PE without EL3 is Non-secure. SCR_EL3 storage can still
     // exist in its context, but it does not select the lower-EL state.
     let have_el3 = controls.implemented_els & 8 != 0;
-    let secure = have_el3 && controls.scr_el3 & 1 == 0;
+    let secure = have_el3 && controls.scr_el3 & scr::NS == 0;
     if el == 3 || (el == 2 && secure) {
         return Some(false);
     }
-    let secure_el2 = controls.secure_el2 && controls.scr_el3 & (1 << 18) != 0;
+    let secure_el2 = controls.secure_el2 && controls.scr_el3 & scr::EEL2 != 0;
     // EffectiveSCR_EL3_RW forces AArch64 if neither lower privileged EL
     // supports AArch32, or if Non-secure EL2 is AArch64-only.
     let scr_can_select_aarch32 = has_aarch32(pfr0, 2) || (secure && has_aarch32(pfr0, 1));
     if have_el3
         && scr_can_select_aarch32
-        && controls.scr_el3 & (1 << 10) == 0
+        && controls.scr_el3 & scr::RW == 0
         && (!secure || !secure_el2)
     {
         return Some(true);
@@ -47,7 +48,7 @@ pub fn uses_aarch32(controls: PauthControls, pfr0: u64, el: u8) -> Option<bool> 
     let el0_is_host = el0.regime_el() == 2;
     if controls.implemented_els & 4 != 0
         && !el0_is_host
-        && controls.hcr_el2 & (1 << 31) == 0
+        && controls.hcr_el2 & hcr::RW == 0
         && (!secure || secure_el2)
     {
         return Some(true);
@@ -84,7 +85,7 @@ pub fn classify_exception_return(
         || el > controls.current_el
         || (el == 2 && !controls.el2_enabled())
         || (aarch32 && !has_aarch32(pfr0, el))
-        || (el == 1 && controls.el2_enabled() && controls.hcr_el2 & (1 << 27) != 0)
+        || (el == 1 && controls.el2_enabled() && controls.hcr_el2 & hcr::TGE != 0)
     {
         return ExceptionReturnMode::Illegal;
     }
@@ -103,9 +104,21 @@ pub fn classify_exception_return(
     }
 }
 
+const NZCV: u64 = spsr::N | spsr::Z | spsr::C | spsr::V;
+const DAIF: u64 = spsr::D | spsr::A | spsr::I | spsr::F;
+
 /// All PSTATE fields represented by the AArch64 core, in architectural positions.
-pub const MODELED_AARCH64_PSTATE: u64 =
-    0xf000_0000 | (0x3f << 20) | (1 << 12) | (3 << 10) | (15 << 6) | 15;
+pub const MODELED_AARCH64_PSTATE: u64 = NZCV
+    | spsr::TCO
+    | spsr::DIT
+    | spsr::UAO
+    | spsr::PAN
+    | spsr::SS
+    | spsr::IL
+    | spsr::SSBS
+    | spsr::BTYPE_MASK
+    | DAIF
+    | spsr::M_MASK;
 
 /// SetPSTATEFromPSR for an AArch64 result. On an illegal return the EL/SP
 /// remain unchanged, NZCV/DAIF/PAN are restored, IL is set, and the permitted
@@ -119,12 +132,12 @@ pub fn aarch64_return_pstate(
 ) -> Option<u64> {
     let value = match mode {
         ExceptionReturnMode::Illegal => {
-            (saved & (0xf000_0000 | (15 << 6) | (1 << 22))) | (current & 15) | (1 << 20)
+            (saved & (NZCV | DAIF | spsr::PAN)) | (current & spsr::M_MASK) | spsr::IL
         }
         ExceptionReturnMode::Aarch64 { .. } => saved & MODELED_AARCH64_PSTATE,
         ExceptionReturnMode::Aarch32 { .. } => return None,
     };
-    Some((value & !(1 << 21)) | (u64::from(ss) << 21))
+    Some((value & !spsr::SS) | if ss { spsr::SS } else { 0 })
 }
 
 /// DebugExceptionReturnSS for modeled debug controls. OS software lock and
@@ -144,18 +157,18 @@ pub fn exception_return_ss(
         ExceptionReturnMode::Aarch64 { el, .. } | ExceptionReturnMode::Aarch32 { el, .. } => el,
     };
     let debug_target = if controls.el2_enabled()
-        && (controls.hcr_el2 & (1 << 27) != 0 || sysregs.mdcr_el2 & (1 << 8) != 0)
+        && (controls.hcr_el2 & hcr::TGE != 0 || sysregs.mdcr_el2 & (1 << 8) != 0)
     {
         2
     } else {
         1
     };
-    let secure_enabled = controls.scr_el3 & 1 != 0 || sysregs.mdcr_el3 & (1 << 16) == 0;
+    let secure_enabled = controls.scr_el3 & scr::NS != 0 || sysregs.mdcr_el3 & (1 << 16) == 0;
     let kde = sysregs.mdscr_el1 & (1 << 13) != 0;
     let enabled = |el: u8, d: bool| {
         secure_enabled && (el < debug_target || (el == debug_target && kde && !d))
     };
-    saved & (1 << 21) != 0
-        && !enabled(controls.current_el, current & (1 << 9) != 0)
-        && enabled(destination, saved & (1 << 9) != 0)
+    saved & spsr::SS != 0
+        && !enabled(controls.current_el, current & spsr::D != 0)
+        && enabled(destination, saved & spsr::D != 0)
 }

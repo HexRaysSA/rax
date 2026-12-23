@@ -7,9 +7,9 @@
 //! Non-stack guards retain one-shot behavior.
 
 use super::{Proc, Thread};
+use crate::abi::layout::offsets;
 use crate::context::ExceptionRecord;
 use crate::hle::ApiErr;
-use crate::layout::offsets;
 use crate::memory::{Mem, MemFault, prot};
 use crate::nt::status::STATUS_STACK_OVERFLOW;
 use rax_core::error::MemoryAccessKind;

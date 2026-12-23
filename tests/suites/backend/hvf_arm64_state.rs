@@ -1,7 +1,7 @@
 //! Native ARM stack projection policy, independently executable on all hosts.
 #[path = "hvf_arm64_state/host_slice.rs"]
 mod host_slice;
-#[path = "../../../crates/backend/src/hvf/aarch64/native/stack.rs"]
+#[path = "../../../crates/backend/src/hvf/aarch64/native/registers/stack.rs"]
 mod stack;
 #[test]
 fn thread_modes_select_el0_stack() {

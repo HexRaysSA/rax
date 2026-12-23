@@ -51,7 +51,7 @@ fn smir_x86_scalar_shifts_apply_the_operand_count_mask() {
 }
 /// Pins a few known (input -> Rd, Pe) pairs for the reciprocal / inverse-sqrt
 /// seed + fixup family. The expected values were derived directly from the
-/// reference sem (`src/isa/hexagon/semantics/float_ext.rs`:
+/// reference sem (`crates/isa/hexagon/model/src/fp/reciprocal.rs`:
 /// `sf_recipa`/`sf_invsqrta`/`sf_recip_common`/`sf_invsqrt_common`), which is
 /// what the full diff harness (`tests/suites/smir/lift/hexagon.rs`) compares against.
 #[test]

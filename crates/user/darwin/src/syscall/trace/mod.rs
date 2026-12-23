@@ -24,7 +24,7 @@ use crate::abi::DarwinAbi;
 use crate::arch::DarwinCpu;
 use crate::pauth::UserPauth;
 use crate::process::{Proc, Thread};
-use rax_isa_arm::aarch64::pauth::PauthKeyKind;
+use rax_state::arm::aarch64::pauth::PauthKeyKind;
 use rax_user_core::mm::{AddressSpace, Perms};
 
 /// `RBP` in [`DarwinCpu::reg`] order.

@@ -156,19 +156,22 @@ struct Cli {
     profile_interval: Option<u64>,
 }
 
+/// Add the debugger's packet logs to `base` when `--gdb-trace` is set.
+fn log_filter(base: EnvFilter, gdb_trace: bool) -> EnvFilter {
+    if gdb_trace {
+        base.add_directive("rax_vm::debug::gdb=trace".parse().unwrap())
+    } else {
+        base
+    }
+}
+
 pub fn run() -> Result<()> {
     // Parse CLI first so we can check --gdb-trace
     let cli = Cli::parse();
 
-    // Build log filter, adding gdb trace if requested
     let base_filter = EnvFilter::try_from_default_env().unwrap_or_else(|_| EnvFilter::new("info"));
-    let filter = if cli.gdb_trace {
-        base_filter.add_directive("rax::debug::gdb=trace".parse().unwrap())
-    } else {
-        base_filter
-    };
     let _ = tracing_subscriber::fmt()
-        .with_env_filter(filter)
+        .with_env_filter(log_filter(base_filter, cli.gdb_trace))
         .with_writer(std::io::stderr)
         .try_init();
     let file_config = match cli.config.as_deref() {
@@ -267,17 +270,23 @@ pub fn run() -> Result<()> {
         ));
     }
 
-    // Set up Ctrl+C handler for graceful shutdown. ctrlc has no wasm platform;
-    // a profiling build there still exports its summary on the normal exit path.
-    #[cfg(all(feature = "profiling", not(target_family = "wasm")))]
-    {
-        ctrlc::set_handler(move || {
-            eprintln!("\n[profiling] Caught SIGINT, shutting down...");
-            rax::observability::profiling::shutdown();
-            std::process::exit(0);
-        })
-        .expect("Error setting Ctrl+C handler");
-    }
+    // Export the profile when the user interrupts the run. The same Ctrl+C may
+    // have ended the reader of stderr, or the reader may have stalled, so the
+    // export comes first and a failure to print is ignored. wasm hosts have no
+    // interrupts; a profiling build there still exports its summary on the
+    // normal exit path.
+    #[cfg(all(feature = "profiling", any(unix, windows), not(target_family = "wasm")))]
+    rax_host::interrupt::on_interrupt(|| {
+        use std::io::Write as _;
+
+        rax::observability::profiling::shutdown();
+        let _ = writeln!(
+            std::io::stderr(),
+            "\n[profiling] Caught SIGINT, shutting down..."
+        );
+        std::process::exit(0);
+    })
+    .map_err(|error| std::io::Error::new(error.kind(), format!("cannot handle Ctrl+C: {error}")))?;
 
     let mut vmm = if resume_bare {
         let snapshot = restore.as_ref().ok_or_else(|| {
@@ -359,6 +368,47 @@ mod storage_flag_tests {
                 && cli.ahci_image_mode.is_none()
                 && cli.ahci_image_limit.is_none()
         );
+    }
+}
+
+#[cfg(all(test, feature = "debug"))]
+mod gdb_trace_tests {
+    use super::*;
+    use std::io::{self, Write};
+    use std::sync::{Arc, Mutex};
+
+    #[derive(Clone, Default)]
+    struct Log(Arc<Mutex<Vec<u8>>>);
+
+    impl Write for Log {
+        fn write(&mut self, bytes: &[u8]) -> io::Result<usize> {
+            self.0.lock().unwrap().write(bytes)
+        }
+
+        fn flush(&mut self) -> io::Result<()> {
+            Ok(())
+        }
+    }
+
+    /// Send one debugger packet and return what the CLI's filter logged.
+    fn packet_log(gdb_trace: bool) -> String {
+        let log = Log::default();
+        let writer = log.clone();
+        let subscriber = tracing_subscriber::fmt()
+            .with_env_filter(log_filter(EnvFilter::new("info"), gdb_trace))
+            .with_writer(move || writer.clone())
+            .finish();
+        tracing::subscriber::with_default(subscriber, || {
+            rax::debug::gdb::send_packet(&mut Vec::new(), "OK").unwrap();
+        });
+        let bytes = log.0.lock().unwrap().clone();
+        String::from_utf8(bytes).unwrap()
+    }
+
+    #[test]
+    fn gdb_trace_logs_debugger_packets() {
+        assert_eq!(packet_log(false), "");
+        assert!(packet_log(true).contains("GDB TX"));
     }
 }
 

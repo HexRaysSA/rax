@@ -1,0 +1,50 @@
+{
+  "title": "Third-party code executed by RAX",
+  "origin": "Pseudocode written for RAX from the crate sources that Cargo.lock selected, supplied outside the repository as the directory dependency-pseudocode",
+  "retrieved": "2026-12-22",
+  "modified": "README.md has a status note below its title. The other files are unchanged.",
+  "crates": [
+    { "name": "ctrlc", "version": "3.5.2", "source": "https://crates.io/crates/ctrlc/3.5.2" },
+    { "name": "getrandom", "version": "0.4.3", "source": "https://crates.io/crates/getrandom/0.4.3" },
+    { "name": "goblin", "version": "0.10.7", "source": "https://crates.io/crates/goblin/0.10.7" },
+    {
+      "name": "linux-loader",
+      "version": "0.13.2",
+      "source": "https://github.com/19h/linux-loader",
+      "revision": "f745b555942c4e840a784bca61e6f3976d101960"
+    },
+    { "name": "sha2", "version": "0.10.9", "source": "https://crates.io/crates/sha2/0.10.9" },
+    { "name": "thiserror", "version": "2.0.20", "source": "https://crates.io/crates/thiserror/2.0.20" }
+  ],
+  "files": [
+    {
+      "file": "README.md",
+      "sha256": "cee7bce8f64d78bcb5787f8aa5e03b683596b5aed4f85190f686197da9c5ca08",
+      "supplied_sha256": "c5936f867e7aa78cfebfb3ac068299289957ee947c36e531a845110d77ebc7e1"
+    },
+    {
+      "file": "ctrlc.md",
+      "sha256": "61e4fa3cf33289da0d4f9e34532aaa6397581dc0c912c8bdcd41ae80028886ab"
+    },
+    {
+      "file": "getrandom.md",
+      "sha256": "aedb02747faf93718b8da0768a84183942d5979049fc189a4dc3900bd14c670a"
+    },
+    {
+      "file": "goblin.md",
+      "sha256": "95e6e6670431de2e2d986891938fa9986f9f00be0159f071fb093e791eb03865"
+    },
+    {
+      "file": "linux-loader.md",
+      "sha256": "d24afea605bf1fcdd1eac0cabac3a11701925f8bcf3d9dda40f16bf391c73fd0"
+    },
+    {
+      "file": "sha2.md",
+      "sha256": "e25259b1d07df88f2c0e054f92a1775ff9f5dd952993b769e04eb79bd4757f91"
+    },
+    {
+      "file": "thiserror.md",
+      "sha256": "40118c3c0a2d27324b3c2bfc2c0570944a651d548d9cd366add0d515f0bca63a"
+    }
+  ]
+}

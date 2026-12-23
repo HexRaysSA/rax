@@ -9,7 +9,7 @@ pub(in crate::runtime) fn publish(
     vm: &dyn Vm,
     memory: &GuestMemoryMmap,
     count: u8,
-    devices: Option<&crate::machine::pc::PcDevices>,
+    devices: Option<&crate::machine::x86_64::pc::PcDevices>,
     apics: &[Arc<Mutex<LocalApic>>],
     boot_image: Option<&Range<u64>>,
 ) -> Result<()> {
@@ -43,7 +43,7 @@ pub(in crate::runtime) fn publish(
         local_apic_version,
         io_apic_id,
         io_apic_version,
-        io_apic_address: crate::devices::ioapic::IOAPIC_BASE as u32,
+        io_apic_address: rax_devices::interrupt::ioapic::IOAPIC_BASE as u32,
         isa_irq0_pin: 2,
     };
     multiprocessor::publish(memory, count, &profile, boot_image)?;

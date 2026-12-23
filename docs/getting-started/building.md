@@ -119,7 +119,7 @@ make build          # cargo build --release
 make build-debug    # cargo build
 make test-quick     # cargo test --release
 make test           # release tests + x86_64-suite + ignored tests
-make bench          # host-native bench_loop and bench_mem
+make bench          # host-native bench_loop, bench_mem and bench_jit
 make pgo            # profile-guided, host-tuned release build
 make linux          # fetch and build an uncompressed x86-64 Linux kernel
 make run-linux      # invoke run.sh
@@ -192,6 +192,9 @@ The root manifest currently declares:
 
 | Feature | Default | Build effect | Runtime/validation note |
 |---|---:|---|---|
+| `all-guests` | yes | Includes the CPUs and lifters of all five guest families, and the boards of all but eBPF, which has none. | Select single ones with `guest-x86_64`, `guest-arm`, `guest-riscv`, `guest-hexagon` or `guest-ebpf`. |
+| `all-personalities` | yes | Includes Linux, macOS and Windows user mode with the guests each supports. | Select single ones with `user-linux`, `user-darwin` or `user-windows`. |
+| `vm` | yes, through the guests | Includes virtual machines, SMIR and the instruction oracle. | On its own it rejects every machine. [Cargo features](../reference/build-features.md) lists what each selection contains. |
 | `kvm` | yes | Enables `kvm-bindings` and `kvm-ioctls` on Linux targets. | The usable path is Linux/x86-64 and still requires `/dev/kvm`; a compiled feature is not evidence that KVM ran. |
 | `smir-jit` | yes | Includes the Unix W^X executable-memory runtime, native lowerers, and vCPU integration for supported host/guest paths. | Admission is partial and fail-safe; `RAX_NO_JIT=1` disables x86 hot-region promotion at runtime. |
 | `hvf` | no | Includes Hypervisor.framework support. | Requires macOS, a valid host/guest combination, entitlement signing, and explicit `--backend hvf`. |

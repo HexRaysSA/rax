@@ -1,7 +1,7 @@
 //! Concurrent read-shared device bus for parallel vCPU dispatch, with
 //! exclusive write access for construction and stopped checkpoint settling.
-use crate::devices::bus::{IoBus, MmioBus};
-use crate::error::{Error, Result};
+use rax_core::error::{Error, Result};
+use rax_devices::bus::{IoBus, IoDevice, IoRange, MmioBus, MmioDevice, MmioRange};
 use std::sync::{Arc, RwLock, RwLockReadGuard};
 
 pub(in crate::runtime) struct BusOwner<T> {
@@ -53,8 +53,8 @@ impl<T> BusOwner<T> {
 impl BusOwner<IoBus> {
     pub(in crate::runtime) fn register(
         &mut self,
-        range: crate::devices::bus::IoRange,
-        device: Box<dyn crate::devices::bus::IoDevice>,
+        range: IoRange,
+        device: Box<dyn IoDevice>,
     ) -> Result<()> {
         self.get_mut()?.register(range, device)
     }
@@ -70,13 +70,13 @@ impl BusOwner<IoBus> {
 impl BusOwner<MmioBus> {
     pub(in crate::runtime) fn register(
         &mut self,
-        range: crate::devices::bus::MmioRange,
-        device: Box<dyn crate::devices::bus::MmioDevice>,
+        range: MmioRange,
+        device: Box<dyn MmioDevice>,
     ) -> Result<()> {
         self.get_mut()?.register(range, device)
     }
 
-    pub(in crate::runtime) fn ranges(&self) -> Result<Vec<crate::devices::bus::MmioRange>> {
+    pub(in crate::runtime) fn ranges(&self) -> Result<Vec<MmioRange>> {
         self.with_stopped(|bus| Ok(bus.ranges()))
     }
 

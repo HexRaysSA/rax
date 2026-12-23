@@ -4,7 +4,7 @@ use super::{ARM_THREAD_STATE64_SIZE, arm64_thread_state, get32, get64, put32, pu
 use crate::pauth::{
     FP_DISCRIMINATOR, LR_DISCRIMINATOR, PC_DISCRIMINATOR, SP_DISCRIMINATOR, UserPauth, blend,
 };
-use rax_isa_arm::aarch64::pauth::PauthKeyKind;
+use rax_state::arm::aarch64::pauth::PauthKeyKind;
 use rax_user_cpu::aarch64::A64UserCpu;
 
 pub(crate) const NO_PTRAUTH: u32 = 1;

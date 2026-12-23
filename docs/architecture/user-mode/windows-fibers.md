@@ -144,7 +144,8 @@ on `aarch64-apple-darwin`:
 | `cargo +stable test --locked --no-default-features --doc --quiet` | 0 executed/passed, 5 ignored, 0 failed; not executable doctest coverage |
 
 The two ignored library cases are the optional full-microkernel lift/lower and
-exact-byte roundtrip tests in `src/smir/lower/validation.rs`. No Windows test
+exact-byte roundtrip tests, kept in
+`tests/suites/smir/components/lower/validation.rs`. No Windows test
 is ignored or internally skipped. The library includes 245 Windows units.
 The complete repository's other integration targets, native Windows oracle,
 KVM/HVF, Windows JIT admission, and C API runtime suites were not run for this

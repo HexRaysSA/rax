@@ -9,16 +9,25 @@ build sweep over many more ISAs via cross-compilation.
 | Workflow | Trigger | What it does |
 |---|---|---|
 | [`licensing.yml`](licensing.yml) | push, PR, dispatch | Resolves locked Cargo dependencies, then checks crate contents, license/notice synchronization and packaging regressions on Linux/macOS/Windows. |
-| [`ci.yml`](ci.yml) | push, PR | Fast gate. Checks [source growth and workspace dependencies](../../docs/development/repository-migration.md#structural-checks), requires `rustfmt` + `clippy`, then **build all targets** and run a **core test slice**, including EVEX masking/JIT regressions, Linux process recordings, and Windows process fixtures, on the declared native platforms. |
-| [`full-suite.yml`](full-suite.yml) | nightly, dispatch | The registered suite, sharded by test binary across parallel jobs, on the declared Linux/macOS native platforms; runtime prerequisites can still cause self-skips. |
+| [`ci.yml`](ci.yml) | push, PR | Fast gate. Checks [source growth and workspace dependencies](../../docs/development/repository-migration.md#structural-checks), compiles each guest, ISA package and personality alone, tests the standalone ASL parser, requires `rustfmt` + `clippy`, then **build all targets** and run a **core test slice**, including EVEX masking/JIT regressions, Arm guests on the x86-64 JIT, Linux process recordings, and Windows process fixtures, on the declared native platforms. |
+| [`full-suite.yml`](full-suite.yml) | nightly, dispatch | The registered suite, sharded by test binary across parallel jobs, on the declared Linux/macOS native platforms; runtime prerequisites can still cause self-skips. A separate job boots the bundled AArch64 Linux guest with one and four CPUs on x64 and arm64 Linux, and fails unless native code ran. |
 | [`cross.yml`](cross.yml) | push, PR, nightly | **Cross-compile** the core to many CPU architectures (build-only) to guard portability. |
-| [`differential.yml`](differential.yml) | nightly, dispatch | Installs the **QEMU/llvm-mc/clang oracles** so the differential harnesses actually diff (they skip otherwise). One job per guest arch. |
+| [`differential.yml`](differential.yml) | nightly, dispatch | Installs the **QEMU/llvm-mc/clang oracles** so the differential harnesses actually diff (they skip otherwise). One job per guest arch. The AArch64 and RISC-V comparisons still skip, because the [oracles can't be built](../../docs/development/repository-migration.md#native-coverage) with the installed packages. |
 | [`ebpf-validation.yml`](ebpf-validation.yml) | push/PR (eBPF paths), weekly, dispatch | Runs the **eBPF/SBPF oracles live** on every plane (`bpf_conformance`, pinned Anza `solana-sbpf`, the runner's arm64 kernel, the pinned s390x kernel under QEMU and its verifier) and discharges the **Kani proofs** in 14 shards; pull requests run the oracle jobs only. |
 | [`kvm.yml`](kvm.yml) | push (kvm paths), nightly | Enables `/dev/kvm`, gates the **KVM backend** + release build, and retains host-dependent silicon differentials as nightly diagnostics. |
 | [`sanitizers.yml`](sanitizers.yml) | nightly, dispatch, workflow changes | **ASan/TSan** on a core slice + a **stable/beta/nightly** toolchain sweep. |
 | [`microkernel.yml`](microkernel.yml) | every push, PR | Builds the **bare-metal microkernel test suite** for **x86_64, AArch64, ARMv6 and ARMv5TEJ** (nightly + build-std) and **boots five machine configurations** with the emulator at optimization level 1, asserting `RESULT PASS` and an identical cross-arch n-body checksum. |
-| [`windows-userland-library.yml`](windows-userland-library.yml) | push, PR, dispatch | Runs the unfiltered `rax-user-windows` library on Windows Server 2022 and 2025. The receipt records the package, commit, test counts and ntdll identity. Separate steps exercise the other engine libraries, `rax-vm` with two test threads, and the root package. |
+| [`windows-userland-library.yml`](windows-userland-library.yml) | push, PR, dispatch | Runs the unfiltered `rax-user-windows` library on Windows Server 2022 and 2025. The receipt records the package, commit, test counts and ntdll identity. Separate steps exercise the other engine libraries, `rax-vm` with two test threads, and the root library with `smir_components`. |
 | [`windows-installed-process.yml`](windows-installed-process.yml) | push, PR, dispatch | Runs the installed `cmd.exe /d /c ver` through the closed C API on native Windows x64 and ARM64, and compares the exit status and both output streams to the native process. |
+| [`linux-installed-musl.yml`](linux-installed-musl.yml) | push (process paths), dispatch | Runs installed Linux programs, including musl ones, through the closed process API on a native x86-64 runner. |
+| [`windows-directory-events.yml`](windows-directory-events.yml) | push, PR, dispatch | Compares directory change notifications with native Windows on x64 and ARM64. |
+| [`windows-exception-profile.yml`](windows-exception-profile.yml) | push, PR (service paths), dispatch | Observes exception entry, control flow guard and kernel services on native Windows Server 2022 and 2025, and compares the closed services with them. |
+| [`windows-clock-profile.yml`](windows-clock-profile.yml) | push, PR (profile paths), dispatch | Records the native clock profiles of Windows Server 2022 and 2025. |
+| [`darwin-trace-policy.yml`](darwin-trace-policy.yml) | push (policy paths), dispatch | Observes which processes macOS lets a debugger trace, and tests the parser of the observations. |
+| [`native-intel-hvf-checkpoint.yml`](native-intel-hvf-checkpoint.yml) | dispatch | Runs **native HVF guests** on a hosted Intel Mac: pending MMIO in checkpoints, private paging and a multiprocessor ISO boot. |
+| [`native-intel-hvf-mmio.yml`](native-intel-hvf-mmio.yml) | dispatch | Runs the Intel **HVF backend** natively with one selected MMIO, MSR or instruction profile. |
+| [`native-intel-hvf-availability.yml`](native-intel-hvf-availability.yml) | dispatch | Observes which Hypervisor.framework controls the hosted Intel Mac offers. It does not run the RAX backend. |
+| [`native-kvm-lapic-phase.yml`](native-kvm-lapic-phase.yml) | dispatch | Measures the native KVM timer count just before a one-shot LAPIC timer fires. |
 | [`capi-release.yml`](capi-release.yml) | `v*` tags, packaging PRs, dispatch | Five mandatory native SDKs plus seven experimental candidates (Windows ARM64, two native musl, four GNU/Linux cross targets executed under QEMU). Publishes validated tags after mandatory lanes pass; only fully tested candidate artifacts are included. |
 
 The all-target build, core test step and sanitizer workflow use one Cargo
@@ -30,22 +39,23 @@ compilation. All-target builds have 150 minutes on macOS and 75 minutes
 on Linux.
 AddressSanitizer runs the entire `rax-user-windows` test library on one Linux runner.
 A second Linux runner runs the rest of the library, then the unfiltered
-x86-64, assembly and ARM integration binaries.
+x86-64, assembly, ARM and SMIR component integration binaries.
 
 ## Platform coverage
 
 RAX requires 64-bit targets, except wasm32. The patched memory dependency
 supports Windows; `capi-release.yml` builds and runs the interpreter C API on
-Windows MSVC. Windows x86-64 also builds with `smir-jit`, but executable
-memory is Unix-only (`ExecMem` reports `Unsupported`), so every native region
-falls back to interpretation, and the host-JIT tests assume a Unix host. The
-Windows lanes therefore use `--no-default-features --features all-guests,all-personalities`, and the broader ISA/JIT
-core matrix below remains Linux/macOS only.
+Windows MSVC. Windows x86-64 also builds with `smir-jit`, and `ExecMem` maps
+native code there with `VirtualAlloc` and `VirtualProtect`. Many host JIT tests
+assume a Unix host, though. The Windows lanes therefore use
+`--no-default-features --features all-guests,all-personalities`, and the broader
+ISA/JIT core matrix below remains Linux/macOS only.
 
 The patched memory dependency also has a wasm backend, the one 32-bit host it
 admits. `cross.yml` builds wasm32-wasip2 and wasm32-unknown-unknown without
-default features as experimental, build-only lanes. With `smir-jit`, native
-regions fall back to interpretation there too. The Linux personality refuses
+default features as experimental, build-only lanes. Wasm has no executable
+mappings (`ExecMem` reports `Unsupported`), so with `smir-jit` native regions
+fall back to interpretation. The Linux personality refuses
 to spawn on wasm. wasm32-unknown-unknown has no clock, so `rax::host::time`
 substitutes a logical clock for `std::time`, whose `now` panics there;
 `std::thread::sleep` and other blocking waits still panic on that target, so
@@ -70,11 +80,13 @@ one binary. Other workspace libraries can report zero matching tests for
 the same filter. The Windows
 owning-library lane tests internal crates separately from `rax` to keep the
 process-library receipt bound to a single binary. The thread sanitizer selects
-`sync::` in the core package and `atomic_ram::` and `code_pages::` in the
-memory package alongside `reservations::`. It selects `sched::` and the
-overlapping worker pool test in `rax-user-core`. The process embedding
+`sync::` in the core package, `atomic_ram::`, `code_pages::` and
+`reservations::` in the memory package, `storage::io_pool::` in the device
+package and the physical publication test in `rax-checkpoint`. A separate
+command selects `sched::` and the overlapping worker pool test in
+`rax-user-core`. The process embedding
 runner tests address spaces and supplied filesystems in `rax-user-core`, guest adapters in
-`rax-user-cpu`, CPU integration and process ownership in `rax` and all three OS personalities directly. The debugger lane enables `rax-memory/debug` to cover scatter writes.
+`rax-user-cpu` and all three OS personalities directly. The debugger lane enables `rax-memory/debug` to cover scatter writes.
 
 - **Feature gating is per-platform and deliberate.** `kvm` is Linux/x86-only and
   needs `/dev/kvm`; `smir-jit` pulls a `libc`-backed W^X runtime with x86_64 and
@@ -87,9 +99,10 @@ runner tests address spaces and supplied filesystems in `rax-user-core`, guest a
   the workflows shard by explicitly registered integration-test binary with
   repeated `--test` flags. External differential targets — `arm_diff`,
   `differential`, `diff_fuzz`, and the EVEX diff — live in the `differential.yml` / `kvm.yml` lanes. Note that
-  `neon_gen.rs` / `sve2_gen.rs` / `arm32_gen.rs` are **data tables** (`pub static
-  ..._SWEEP`) `include!`d by `arm_diff*.rs`, not standalone tests, so they are
-  never selected with `--test`.
+  `neon_sweep.rs` / `sve2_sweep.rs` / `aarch32_sweep.rs` in
+  `tests/generated/arm/oracle_cases/` are **data tables** (`pub static
+  ..._SWEEP`) `include!`d by the Arm differential suites, not standalone tests,
+  so they are never selected with `--test`.
 - **Test builds stay on the dev profile.** The release profile's `lto = "fat"` /
   `codegen-units = 1` would blow compile time and RAM on the giant generated
   tables. The shared setup also drops debuginfo (`CARGO_PROFILE_*_DEBUG=0`).
@@ -97,7 +110,8 @@ runner tests address spaces and supplied filesystems in `rax-user-core`, guest a
   `qemu-<arch>`, `llvm-mc`, `clang`/`cc`, etc. and skip when absent — that keeps
   `ci.yml` green without them. The scheduled Hexagon job sets
   `RAX_HEXAGON_REQUIRE_ORACLE=1` and fails on missing tools, bad guest replies,
-  rejected corpus cases, or unlifted test packets. For HVX floating point it
+  rejected corpus cases, or unlifted test packets. Every `differential.yml` job
+  fails when a selected test binary runs no test. For HVX floating point it
   builds [Qualcomm’s pinned QEMU](../../tools/differential/isa/hexagon/build_qcom.sh)
   and passes its path in `RAX_HEXAGON_QCOM_QEMU`. Monitor tests use its
   system emulator in `RAX_HEXAGON_QCOM_SYSTEM`. Guest vector tests use a
@@ -111,9 +125,11 @@ runner tests address spaces and supplied filesystems in `rax-user-core`, guest a
 
 Both CI and Full suite call [macos-library.yml](macos-library.yml). On each
 macOS architecture, one job runs the most expensive VM checkpoint groups.
-A second job excludes those same groups with libtest `--skip` and runs the
-remaining library tests. Both jobs include ignored tests and run serially.
-The split keeps each job within the six-hour runner limit. Integration
+A second job excludes those same groups with libtest `--skip`, runs the
+remaining library tests and then the `smir_components` binary. Both jobs include ignored tests and run serially.
+Each job fails if it runs no test, and the first also fails if one of its groups
+matches none.
+The split keeps each job within the six-hour runner limit. The other integration
 binaries retain their full selection in the calling workflow.
 
 ## Linux process validation

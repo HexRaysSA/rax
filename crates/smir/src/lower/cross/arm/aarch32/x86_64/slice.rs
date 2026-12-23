@@ -1,24 +1,16 @@
-//! Private bounded ARM/Thumb slice ABI.
+//! Instruction budgeting for bounded ARM/Thumb slices.
 
 use std::collections::HashMap;
-use std::mem::offset_of;
 
-use crate::abi::aarch64::Aarch64GuestRegs;
+pub use crate::abi::aarch32::Aarch32NativeSlice;
 use crate::ir::types::{BlockId, Condition, DispSize, OpWidth};
 use crate::lower::LowerError;
 use crate::lower::x86_64::{X86Cond, X86Emitter};
 
 use super::{ACC, Aarch32X86_64Lowerer, STATE};
 
-#[repr(C)]
-pub struct Aarch32NativeSlice {
-    pub regs: Aarch64GuestRegs,
-    pub remaining: u32,
-    pub last_size: u32,
-}
-
-const REMAINING: i32 = offset_of!(Aarch32NativeSlice, remaining) as i32;
-const LAST_SIZE: i32 = offset_of!(Aarch32NativeSlice, last_size) as i32;
+const REMAINING: i32 = Aarch32NativeSlice::REMAINING_OFFSET;
+const LAST_SIZE: i32 = Aarch32NativeSlice::LAST_SIZE_OFFSET;
 
 #[derive(Clone, Copy)]
 pub struct Instruction {

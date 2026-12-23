@@ -11,11 +11,11 @@ use std::io::Read;
 use vm_memory::{Address, GuestMemory, GuestMemoryMmap};
 
 use crate::config::VmConfig;
-use crate::devices::bus::{IoBus, MmioBus};
-use crate::error::{Error, Result};
 use crate::machine::{BootInfo, Machine, RiscVBootInfo};
 use crate::vcpu::{CpuState, RiscVRegisters};
 use rax_backend_emulator::riscv::platform::{UART_BASE, overlapping_controller, overlaps_finisher};
+use rax_core::error::{Error, Result};
+use rax_devices::bus::{IoBus, MmioBus};
 
 mod image;
 pub(crate) mod startup;
@@ -71,13 +71,7 @@ impl Machine for RiscvVirtMachine {
         if buf.len() < 4 {
             return Err(Error::KernelLoad("image is too small".to_string()));
         }
-        let machine = std::env::var("RAX_MACHINE");
-        if machine.as_deref() == Ok("gsc") {
-            return Ok(BootInfo::RiscV(crate::machine::riscv::gsc::image::load(
-                mem, &buf,
-            )?));
-        }
-        let firmware = machine.as_deref() == Ok("riscv-virt");
+        let firmware = std::env::var("RAX_MACHINE").as_deref() == Ok("riscv-virt");
         let info = if buf.starts_with(b"\x7fELF") {
             Self::load_elf(mem, &buf, firmware)?
         } else {
@@ -87,7 +81,7 @@ impl Machine for RiscvVirtMachine {
     }
 
     #[cfg(all(feature = "kvm", target_os = "linux", target_arch = "x86_64"))]
-    fn init_vm(&self, _vm: &crate::backend::kvm::KvmVm, _boot: &BootInfo) -> Result<()> {
+    fn init_vm(&self, _vm: &rax_backend::kvm::KvmVm, _boot: &BootInfo) -> Result<()> {
         Ok(())
     }
 

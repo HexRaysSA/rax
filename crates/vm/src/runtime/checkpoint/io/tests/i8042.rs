@@ -1,7 +1,7 @@
 //! Native IRQ line admission against the saved PC output latch.
 use super::*;
-use crate::devices::i8042::{AUX_IRQ, DATA_PORT, KEYBOARD_IRQ, STATUS_PORT};
 use crate::vcpu::CheckpointIoReply;
+use rax_devices::input::i8042::{AUX_IRQ, DATA_PORT, KEYBOARD_IRQ, STATUS_PORT};
 
 fn native_pc() -> Fixture {
     let mut fixture = Fixture::with_construction(

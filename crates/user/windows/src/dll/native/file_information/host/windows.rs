@@ -1,6 +1,6 @@
 //! Fixed NT queries and setters use an owned handle and private stable buffers.
 use super::super::super::named_object::{Checked, status};
-use crate::fs::FileIdentity;
+use crate::filesystem::FileIdentity;
 use crate::hle::Ctx;
 use crate::nt::status::STATUS_BUFFER_OVERFLOW;
 use crate::objects::FileObj;

@@ -265,10 +265,7 @@ pub(crate) fn consume_exit(proc: &mut Proc, pid: i32) {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::{
-        abi::DarwinAbi,
-        process::{RunStatus, bounded_tests::process},
-    };
+    use crate::{abi::DarwinAbi, scheduling::RunStatus, tests::harness::process};
     use std::sync::atomic::AtomicBool;
 
     #[test]

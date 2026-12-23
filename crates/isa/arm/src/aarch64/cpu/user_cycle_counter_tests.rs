@@ -1,5 +1,6 @@
 //! The user cycle-counter binding is an explicit, read-only host policy.
 use super::*;
+use rax_model_arm::common::sysreg::Aarch64SysRegEncoding;
 use std::cell::Cell;
 
 const ENTRY: u64 = 0x100;

@@ -6,10 +6,10 @@
 //! Counted UTF-16 inputs retain raw units; malformed metadata rejection is a
 //! checked personality profile, not a native CRT error-status oracle.
 
+use crate::abi::layout::offsets;
 use crate::context::ExceptionRecord;
 use crate::dll::BuiltinDll;
 use crate::hle::{ApiErr, DataSize, Item};
-use crate::layout::offsets;
 use crate::loader::{LoadError, ModuleKind, builtin::BuiltinSym};
 use crate::memory::{AllocKind, Mem, MemFault, mem, prot};
 use crate::nt::status::{

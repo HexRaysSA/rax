@@ -1,8 +1,8 @@
 //! Win32 process, virtual-memory, heap, loader, console, and TLS services.
 
+use super::super::abi::layout::offsets;
 use super::super::heap::{HEAP_GENERATE_EXCEPTIONS, HeapError};
 use super::super::hle::{ApiErr, ApiResult, Archs, Arg::*, Conv::Stdcall, Ctx, Export, Flow};
-use super::super::layout::offsets;
 use super::super::memory::Mem;
 use super::super::nt::error::*;
 

@@ -1,6 +1,6 @@
 //! Physical device bridge, MMU translation and DMA.
 use super::*;
-use crate::arm::aarch32::exclusive;
+use rax_isa_arm::aarch32::adapter::exclusive;
 
 impl S5lBridge {
     pub(super) fn translate(
@@ -529,7 +529,13 @@ impl BridgeInner {
         buf: &mut [u8],
     ) -> std::result::Result<(), MemoryError> {
         if is_nor_range(pa, buf.len()) {
-            return self.nor.read(mem, pa, buf);
+            if self.nor.read_identification(pa - NOR_BASE, buf) {
+                return Ok(());
+            }
+            // Guest RAM at the NOR window holds the array contents.
+            return mem
+                .read_slice(buf, GuestAddress(pa as u64))
+                .map_err(|_| MemoryError::BusError(pa));
         }
 
         if buf.len() <= 4 && !is_memory(pa) {

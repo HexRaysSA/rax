@@ -2,8 +2,8 @@
 
 use super::{LoadError, ModuleKind, Proc, SlotKind, SymRef, WinArch, dynamic, load_dll_from};
 use crate::{
+    abi::layout::{KUSER_SHARED_DATA, kuser},
     hle::{Api, ApiResult, Arg::*, Conv::Stdcall, Ctx, Flow, Value},
-    layout::{KUSER_SHARED_DATA, kuser},
     memory::Mem,
     nt::status::STATUS_NO_MEMORY,
 };

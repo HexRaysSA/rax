@@ -10,6 +10,8 @@ mod aarch32_to_x86_64;
 mod aarch64;
 #[cfg(feature = "guest-arm")]
 mod aarch64_to_x86_64;
+#[cfg(feature = "guest-arm")]
+mod register_pair;
 #[cfg(feature = "guest-x86_64")]
 pub mod x86_64;
 #[cfg(feature = "guest-x86_64")]

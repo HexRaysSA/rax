@@ -43,7 +43,7 @@ pub struct ImageSection {
     pub(crate) no_execute: bool,
     pub(crate) information: Option<SectionImageInformation>,
     access: Access,
-    file: Option<Arc<crate::fs::FileLifetime>>,
+    file: Option<Arc<crate::filesystem::FileLifetime>>,
     pub(super) image: OnceLock<Result<Arc<ImageTemplate>, String>>,
     #[cfg(windows)]
     projected_x64: OnceLock<Result<Arc<ImageTemplate>, String>>,
@@ -51,7 +51,7 @@ pub struct ImageSection {
     pub(super) source: OnceLock<Arc<super::installed::image::Source>>,
 }
 impl ImageSection {
-    pub(crate) fn file_identity(&self) -> Option<&crate::fs::FileIdentity> {
+    pub(crate) fn file_identity(&self) -> Option<&crate::filesystem::FileIdentity> {
         self.file.as_ref().map(|file| &file.identity)
     }
 
@@ -135,7 +135,7 @@ impl ImageSection {
     }
     pub(crate) fn created(
         backing: super::file_image::Backing,
-        file: Arc<crate::fs::FileLifetime>,
+        file: Arc<crate::filesystem::FileLifetime>,
         system_security: Option<u32>,
     ) -> Arc<Self> {
         let template = backing.template;

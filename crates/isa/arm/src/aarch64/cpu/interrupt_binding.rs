@@ -1,6 +1,6 @@
 //! Target-owned per-PE binding to a VM-owned interrupt controller.
-use super::super::gic::Gic;
 use super::AArch64Cpu;
+use rax_devices_arm::gic::Gic;
 use std::sync::{Arc, Mutex, atomic::AtomicBool};
 
 impl AArch64Cpu {

@@ -1,6 +1,8 @@
-//! tests::misc tests
+//! CPU construction, architectural state, checkpoints and arithmetic helpers.
 
 use super::*;
+use crate::aarch64::execute::math::*;
+use rax_state::arm::aarch64::Aarch64SystemRegisters;
 
 #[test]
 fn test_cpu_creation() {

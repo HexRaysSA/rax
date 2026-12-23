@@ -180,8 +180,8 @@ mod tests {
     use crate::{
         abi::{DarwinAbi, tables::nr},
         arch::Rv,
-        process::bounded_tests::process_with_profile,
         syscall::bsd,
+        tests::harness::process_with_profile,
     };
 
     #[test]

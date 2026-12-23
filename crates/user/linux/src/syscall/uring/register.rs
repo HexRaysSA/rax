@@ -5,8 +5,8 @@
 
 use super::super::super::abi::errno::Errno;
 use super::super::super::abi::errno_table::*;
-use super::super::super::fs::anon::Anon;
-use super::super::super::fs::fd::FileObject;
+use super::super::super::filesystem::anon::Anon;
+use super::super::super::filesystem::fd::FileObject;
 use super::super::super::uring::abi::{RINGFD_REG_MAX, op};
 use super::super::super::uring::{EventFd, Personality, Ring};
 use super::super::{Ctx, SysResult};

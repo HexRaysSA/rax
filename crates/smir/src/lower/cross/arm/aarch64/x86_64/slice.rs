@@ -1,21 +1,11 @@
 //! Instruction budgeting and VM boundary checks for the private slice ABI.
 
 use super::*;
+use crate::abi::aarch64::slice::Aarch64NativeSlice;
 use crate::ir::types::{Condition, DispSize};
-use std::mem::offset_of;
 
-#[repr(C)]
-pub struct Aarch64NativeSlice {
-    // Existing memory helpers receive a pointer to this field and use its
-    // unchanged layout. Only slice-specific generated code reads the rest.
-    pub regs: Aarch64GuestRegs,
-    pub remaining: u64,
-    pub guard: Option<unsafe extern "sysv64" fn(*mut Self, u64, u32) -> u64>,
-    pub guard_context: *mut (),
-}
-
-const REMAINING: i32 = offset_of!(Aarch64NativeSlice, remaining) as i32;
-const GUARD: i32 = offset_of!(Aarch64NativeSlice, guard) as i32;
+const REMAINING: i32 = Aarch64NativeSlice::REMAINING_OFFSET;
+const GUARD: i32 = Aarch64NativeSlice::GUARD_OFFSET;
 
 impl Aarch64X86_64Lowerer {
     pub fn set_native_slice(&mut self, words: HashMap<BlockId, u32>, guarded: bool) {

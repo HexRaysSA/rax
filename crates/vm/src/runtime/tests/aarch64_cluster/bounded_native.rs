@@ -3,7 +3,11 @@ use super::*;
 use crate::vcpu::DEFAULT_RETIREMENT_QUANTUM;
 
 fn source(count: u8) -> Fixture {
-    let mut source = Fixture::with_clock(count, ClockMode::Retired);
+    source_with_clock(count, ClockMode::Retired)
+}
+
+fn source_with_clock(count: u8, clock: ClockMode) -> Fixture {
+    let mut source = Fixture::with_clock(count, clock);
     for id in 1..count {
         assert_eq!(
             source
@@ -42,6 +46,56 @@ fn assert_progress(vm: &Vmm, count: u8, rounds: u64, hot: bool) {
         if hot {
             assert!(cpu.bounded_native_test_count() > 0);
         }
+    }
+}
+
+/// Run a turn on every CPU and check what each iteration of the loop added.
+#[cfg(feature = "debug")]
+fn run_loops(vm: &mut Vmm, added_per_loop: u64, case: &str) {
+    let counters = |vm: &Vmm| {
+        let mut counters = Vec::new();
+        for cpu in &vm.vcpus {
+            let CpuState::Aarch64(state) = cpu.get_state().unwrap() else {
+                panic!()
+            };
+            assert_eq!(state.regs.pc, CODE, "{case}");
+            counters.push((state.regs.x[9], cpu.instruction_count()));
+        }
+        counters
+    };
+    let before = counters(vm);
+    for _ in &before {
+        assert!(vm.execute_turn().unwrap().is_none(), "{case}");
+    }
+    for ((sum, retired), (new_sum, new_retired)) in before.into_iter().zip(counters(vm)) {
+        let loops = (new_retired - retired) / 2;
+        assert!(loops > 0, "{case}");
+        assert_eq!(new_sum - sum, added_per_loop * loops, "{case}");
+    }
+}
+
+#[cfg(feature = "debug")]
+#[test]
+fn a_debugger_write_replaces_hot_code_on_every_cpu() {
+    // The two clocks use different native tiers. Only the one for the retired
+    // clock compares the code before each entry.
+    for (clock, count) in [
+        (ClockMode::Wall, 1),
+        (ClockMode::Wall, 2),
+        (ClockMode::Retired, 1),
+        (ClockMode::Retired, 2),
+    ] {
+        let case = format!("{clock:?}, {count} CPUs");
+        let mut source = source_with_clock(count, clock);
+        run_loops(&mut source.vm, 1, &case);
+        for cpu in &source.vm.vcpus {
+            assert!(cpu.bounded_native_test_count() > 0, "{case}");
+        }
+
+        // ADD X9,X9,#2
+        let word = 0x9100_0929u32.to_le_bytes();
+        assert!(source.vm.write_debug_memory(CODE, &word).unwrap());
+        run_loops(&mut source.vm, 2, &case);
     }
 }
 

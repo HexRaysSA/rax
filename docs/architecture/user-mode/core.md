@@ -45,7 +45,7 @@ of 0) by mapping the same object again. A file the guest truncates loses
 its pages past the new end in every mapping, so the next access is
 `SIGBUS`, as after `truncate_pagecache`.
 
-**`memfd`** (`fs::memfd`, `syscall::memfd`). A `memfd` is such a nameless
+**`memfd`** (`filesystem::memfd`, `syscall::memfd`). A `memfd` is such a nameless
 host object wrapped as a regular file, its seals a word of memory shared
 with forked processes (so `dup`s, children, and descriptions passed within
 the process all see them), enforced where `mm/shmem.c` enforces them:

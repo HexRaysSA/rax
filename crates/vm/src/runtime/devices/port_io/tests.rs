@@ -1,5 +1,5 @@
 use super::*;
-use crate::devices::bus::IoRange;
+use rax_devices::bus::IoRange;
 
 struct RecordingPort {
     reads: Arc<Mutex<Vec<u16>>>,
@@ -112,9 +112,9 @@ fn invalid_geometry_has_no_port_side_effects() {
 
 #[test]
 fn an_i8042_irq_reedge_failure_disables_native_guest_entry() {
-    use crate::devices::bus::MmioBus;
-    use crate::machine::{Machine, pc::PcMachine};
+    use crate::machine::{Machine, x86_64::pc::PcMachine};
     use crate::vcpu::VCpu;
+    use rax_devices::bus::MmioBus;
     use std::any::Any;
     use std::sync::atomic::{AtomicBool, Ordering};
     use vm_memory::GuestMemoryMmap;

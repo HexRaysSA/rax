@@ -6,7 +6,7 @@ use rax_core::error::{Error, Result};
 use super::call::{deliver_return_fault, validate_far_selector};
 use crate::cpu::{InsnContext, X86_64Vcpu};
 use crate::flags;
-use rax_smir::ir::types::OpWidth;
+use rax_core::width::OpWidth;
 
 fn pop_by_size(vcpu: &mut X86_64Vcpu, size: u8) -> Result<u64> {
     match size {

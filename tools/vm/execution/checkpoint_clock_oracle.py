@@ -93,12 +93,12 @@ def main():
     out.mkdir(parents=True, exist_ok=True)
     names = [
         'crates/vm/src/snapshot/mod.rs',
-        'crates/contracts/src/backend_context.rs',
+        'crates/contracts/src/backend_context/mod.rs',
         'crates/state/src/x86_64/emulator.rs',
         'crates/vm/src/snapshot/clock.rs',
         'crates/vm/src/snapshot/bundle.rs',
         'crates/vm/src/snapshot/codec.rs',
-        'crates/core/src/timing/context.rs',
+        'crates/core/src/timing/context/mod.rs',
         'crates/core/src/timing/retired.rs',
         'crates/vm/src/runtime/construction.rs',
         'crates/vm/src/runtime/timing.rs',

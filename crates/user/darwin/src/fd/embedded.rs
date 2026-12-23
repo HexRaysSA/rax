@@ -10,12 +10,12 @@ use std::sync::{
 use super::{FdTable, FileKind, OpenFile};
 use crate::abi::Errno;
 use crate::abi::types::{Stat, Timespec};
+use crate::filesystem::ClosedVolume;
 use crate::io::{
     O_ACCMODE, O_APPEND, O_CREAT, O_EVTONLY, O_EXCL, O_EXEC, O_RDONLY, O_STATUS_FLAGS, O_TRUNC,
     O_WRONLY,
 };
 use crate::process::family::{Member, WrittenFile};
-use crate::vfs::ClosedVolume;
 use rax_user_core::console::{CapturedConsole, Console, OutputStream};
 use rax_user_core::mm::{Keep, PageSource, SourceIdentity};
 use rax_user_core::supplied_fs::{

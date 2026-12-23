@@ -1,8 +1,11 @@
 //! Additive extension container without changing the public base Snapshot shape.
-use super::{CpuSnapshot, CpuSnapshots, PciSnapshot, PhysicalMemorySnapshot, Snapshot, codec};
-use crate::backend::emulator::platform;
-use crate::error::{Error, Result};
-use crate::runtime::pci_state::PciDeviceCheckpoint;
+use super::{
+    CpuSnapshot, CpuSnapshots, PciDeviceCheckpoint, PciSnapshot, PhysicalMemorySnapshot, Snapshot,
+    codec,
+};
+use rax_backend::emulator::platform;
+use rax_core::error::{Error, Result};
+use rax_core::timing::ClockState;
 use std::path::Path;
 
 // Metadata schema 2 requires the first four owners on every VMM capture.
@@ -14,7 +17,7 @@ pub struct SnapshotBundle {
     pub(super) backend_contexts: Option<super::BackendContexts>,
     pub(super) vm_context: Option<super::BackendContext>,
     pub(super) execution: Option<super::ExecutionSnapshot>,
-    pub(super) clock: Option<crate::timing::ClockState>,
+    pub(super) clock: Option<ClockState>,
     pub(super) base: Snapshot,
     pub(super) cpus: Option<CpuSnapshots>,
     pub(super) pci: Option<PciSnapshot>,
@@ -156,7 +159,7 @@ impl SnapshotBundle {
 
     /// Lend the native KVM records and matching public state to the backend.
     #[cfg(all(feature = "kvm", target_os = "linux", target_arch = "x86_64"))]
-    pub(crate) fn kvm_image(&self) -> Result<crate::backend::kvm::CheckpointImage> {
+    pub(crate) fn kvm_image(&self) -> Result<rax_backend::kvm::CheckpointImage> {
         let missing = |record: &str| {
             Error::InvalidConfig(format!("native KVM checkpoint has no {record} record"))
         };
@@ -172,8 +175,8 @@ impl SnapshotBundle {
             .as_ref()
             .map(|pc| pc.i8042_irq_levels())
             .transpose()?;
-        crate::backend::kvm::CheckpointImage::from_checkpoint_records(
-            &crate::backend::kvm::CheckpointRecords {
+        rax_backend::kvm::CheckpointImage::from_checkpoint_records(
+            &rax_backend::kvm::CheckpointRecords {
                 vm: self.vm_context().ok_or_else(|| missing("VM"))?,
                 contexts: self
                     .backend_contexts()
@@ -249,16 +252,16 @@ impl SnapshotBundle {
     pub fn take_execution(&mut self) -> Option<super::ExecutionSnapshot> {
         self.execution.take()
     }
-    pub fn clock(&self) -> Option<&crate::timing::ClockState> {
+    pub fn clock(&self) -> Option<&ClockState> {
         self.clock.as_ref()
     }
-    pub fn with_clock(mut self, state: crate::timing::ClockState) -> Result<Self> {
+    pub fn with_clock(mut self, state: ClockState) -> Result<Self> {
         self.validate_cpu_graph()?;
         super::clock::validate(&state, &self.base)?;
         self.clock = Some(state);
         Ok(self)
     }
-    pub fn take_clock(&mut self) -> Option<crate::timing::ClockState> {
+    pub fn take_clock(&mut self) -> Option<ClockState> {
         self.clock.take()
     }
     pub fn cpus(&self) -> Option<&CpuSnapshots> {
@@ -467,7 +470,7 @@ impl SnapshotBundle {
                     ));
                 }
                 vec![(
-                    rax_memory::arm_virt::AARCH64_RAM_BASE,
+                    rax_platform::arm_virt::AARCH64_RAM_BASE,
                     self.base.memory_size,
                 )]
             } else {

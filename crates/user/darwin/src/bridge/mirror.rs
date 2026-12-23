@@ -28,8 +28,8 @@ use std::collections::HashSet;
 use std::sync::{Arc, Mutex};
 
 use super::host::{self, Name};
+use crate::memory::{self, VmFlags};
 use crate::process::Proc;
-use crate::vm::{self, VmFlags};
 use rax_user_core::mm::{Backing, HostMemory, Mapping, SharedObject};
 
 /// The user tag of the host reservations (`VM_MEMORY_APPLICATION_SPECIFIC_16`).
@@ -86,7 +86,7 @@ fn shared_ranges(regions: &[host::Region]) -> HashSet<(u64, u64)> {
         .iter()
         .filter(|r| {
             !r.submap
-                && r.prot & vm::VM_PROT_READ != 0
+                && r.prot & memory::VM_PROT_READ != 0
                 && matches!(
                     r.share_mode,
                     host::share::SHARED
@@ -144,7 +144,7 @@ fn adopt(proc: &mut Proc, r: &host::Region) {
     }
     // An entry of the memory itself takes what the region allows now
     // (mach_make_memory_entry_share requires it of the current protection).
-    let prot = r.prot & (vm::VM_PROT_READ | vm::VM_PROT_WRITE);
+    let prot = r.prot & (memory::VM_PROT_READ | memory::VM_PROT_WRITE);
     let name = match host::share_entry(r.start, len, prot) {
         Ok(n) => n,
         Err(kr) => {
@@ -158,16 +158,16 @@ fn adopt(proc: &mut Proc, r: &host::Region) {
         }
     };
     let memory = Arc::new(HostEntry::new(name, r.start, len, prot));
-    let object = SharedObject::host_memory(memory, prot & vm::VM_PROT_WRITE != 0);
+    let object = SharedObject::host_memory(memory, prot & memory::VM_PROT_WRITE != 0);
     let mapping = Mapping {
-        perms: vm::perms(r.prot & vm::VM_PROT_ALL),
+        perms: memory::perms(r.prot & memory::VM_PROT_ALL),
         backing: Backing::Shared {
             object: Arc::new(object),
             offset: 0,
         },
         shared: true,
         name: None,
-        flags: VmFlags::new(r.max & vm::VM_PROT_ALL, r.inheritance, r.tag).bits(),
+        flags: VmFlags::new(r.max & memory::VM_PROT_ALL, r.inheritance, r.tag).bits(),
     };
     let done = proc.space.map(r.start, len, mapping);
     if strace {
@@ -306,7 +306,7 @@ pub fn map_service(
     if let Some(known) = &mut proc.bridge.mirror.known {
         known.insert((addr, addr + size));
     }
-    let prot = max & (vm::VM_PROT_READ | vm::VM_PROT_WRITE) | vm::VM_PROT_READ;
+    let prot = max & (memory::VM_PROT_READ | memory::VM_PROT_WRITE) | memory::VM_PROT_READ;
     let name = match host::share_entry(addr, size, prot) {
         Ok(n) => n,
         Err(kr) => {
@@ -316,7 +316,7 @@ pub fn map_service(
     };
     let mut memory = HostEntry::new(name, addr, size, prot);
     memory.anchor = true;
-    let object = SharedObject::host_memory(Arc::new(memory), prot & vm::VM_PROT_WRITE != 0);
+    let object = SharedObject::host_memory(Arc::new(memory), prot & memory::VM_PROT_WRITE != 0);
     Ok((Arc::new(object), cur, max))
 }
 
@@ -388,7 +388,7 @@ impl HostMemory for HostEntry {
         let prot = if writable {
             self.prot
         } else {
-            vm::VM_PROT_READ
+            memory::VM_PROT_READ
         };
         // SAFETY: as the caller promises of `[at, at + len)`.
         let kr = unsafe { host::map_entry_at(at as u64, name, offset, len, prot) };
@@ -457,7 +457,10 @@ mod tests {
             submap: false,
         };
         let before = shared_ranges(&[guard]);
-        for prot in [vm::VM_PROT_READ, vm::VM_PROT_READ | vm::VM_PROT_WRITE] {
+        for prot in [
+            memory::VM_PROT_READ,
+            memory::VM_PROT_READ | memory::VM_PROT_WRITE,
+        ] {
             let service = host::Region {
                 prot,
                 max: prot,

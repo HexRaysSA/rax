@@ -260,7 +260,7 @@ fn enter(p: &Proc, cpu: &mut WinCpu, main: bool, entries: EntryPoints) -> Result
 /// A parent may set debug registers after creation but before first resume.
 /// Publish that kernel-owned bank into the initial context consumed by native
 /// LdrInitializeThunk/NtContinue. Refresh only once, before any user instruction.
-pub(super) fn refresh_startup_debug(p: &Proc, t: &mut Thread) -> Result<(), u32> {
+pub(crate) fn refresh_startup_debug(p: &Proc, t: &mut Thread) -> Result<(), u32> {
     let Some(startup) = t.native_start_context else {
         return Ok(());
     };
@@ -289,7 +289,7 @@ pub(super) fn refresh_startup_debug(p: &Proc, t: &mut Thread) -> Result<(), u32>
 
 /// NtContinue resumes the saved native start entry before the next CPU slice.
 /// No host DLL/TLS callbacks are dispatched at this boundary.
-pub(super) fn observe_resume(p: &Proc, t: &mut Thread) {
+pub(crate) fn observe_resume(p: &Proc, t: &mut Thread) {
     if !t.attached
         && p.native
             .as_ref()
@@ -301,4 +301,4 @@ pub(super) fn observe_resume(p: &Proc, t: &mut Thread) {
 }
 
 #[cfg(test)]
-pub(super) mod tests;
+pub(crate) mod tests;

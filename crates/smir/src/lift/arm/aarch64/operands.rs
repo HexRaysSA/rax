@@ -1,6 +1,6 @@
 //! Operand conversion and register writeback.
 
-use crate::lift::aarch64::*;
+use crate::lift::arm::aarch64::*;
 
 use crate::ir::flags::FlagUpdate;
 use crate::ir::ops::{OpKind, SmirOp};
@@ -119,6 +119,16 @@ impl Aarch64Lifter {
             VReg::Arch(ArchReg::Arm(ArmReg::Sp))
         } else {
             VReg::Arch(ArchReg::Arm(ArmReg::X(reg.num)))
+        }
+    }
+
+    /// Address of a load (literal). The base is the instruction's own PC, which
+    /// differs from the PC at which its block was entered.
+    pub(super) fn literal_address(pc: u64, offset: i64) -> Address {
+        Address::PcRel {
+            offset,
+            disp_size: DispSize::Auto,
+            base: Some(pc),
         }
     }
 

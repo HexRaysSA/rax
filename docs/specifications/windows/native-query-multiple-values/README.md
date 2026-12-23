@@ -112,7 +112,7 @@ With Python 3.9 or newer, verify retained evidence on any supported host:
 
 ```sh
 python -B tools/ci/windows_query_multiple_values.py --verify-corpus
-cargo test --locked -p rax --no-default-features --lib native_query_multiple_value_key
+cargo test --locked -p rax-user-windows --no-default-features --lib native_query_multiple_value_key
 ```
 
 The verifier reports two primary producer inputs, three process ABIs, 148,956

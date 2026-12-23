@@ -4,7 +4,7 @@ use super::*;
 
 fn publish_kvm_shutdown(_vm: &dyn Vm) -> Result<()> {
     #[cfg(all(feature = "kvm", target_os = "linux", target_arch = "x86_64"))]
-    if let Some(kvm) = _vm.as_any().downcast_ref::<crate::backend::kvm::KvmVm>() {
+    if let Some(kvm) = _vm.as_any().downcast_ref::<KvmVm>() {
         kvm.power_off()?;
     }
     Ok(())

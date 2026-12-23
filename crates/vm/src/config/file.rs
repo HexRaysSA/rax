@@ -5,7 +5,7 @@ use super::kinds::{
     Endianness, HexagonBoardKind, HexagonIsa,
 };
 use super::values::{Address, MemorySize};
-use crate::error::{Error, Result};
+use rax_core::error::{Error, Result};
 use serde::Deserialize;
 use std::path::{Path, PathBuf};
 
@@ -20,7 +20,7 @@ pub struct FileConfig {
     pub tso_policy: Option<super::kinds::TsoPolicy>,
     pub io_threads: Option<usize>,
     pub quantum: Option<u64>,
-    pub clock_mode: Option<crate::timing::ClockMode>,
+    pub clock_mode: Option<rax_core::timing::ClockMode>,
     pub kernel: Option<PathBuf>,
     pub initrd: Option<PathBuf>,
     pub cmdline: Option<String>,

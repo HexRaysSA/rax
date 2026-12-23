@@ -6,15 +6,16 @@
 use vm_memory::GuestMemoryMmap;
 
 use crate::config::{Arm32BoardKind, VmConfig};
-use crate::devices::bus::{IoBus, MmioBus};
-#[cfg(all(feature = "kvm", target_os = "linux", target_arch = "x86_64"))]
-use crate::error::Error;
-use crate::error::Result;
+use crate::machine::arm::arm926;
 use crate::machine::arm::arm926::boot::{
     MACH_TYPE_VERSATILE_PB, arm926_initial_cpu_state, load_arm926_board_image,
 };
-use crate::machine::{BootInfo, Machine};
+use crate::machine::{BoardDevices, BoardSetup, BootInfo, Machine};
 use crate::vcpu::CpuState;
+#[cfg(all(feature = "kvm", target_os = "linux", target_arch = "x86_64"))]
+use rax_core::error::Error;
+use rax_core::error::Result;
+use rax_devices::bus::{IoBus, MmioBus};
 
 pub use rax_backend_emulator::arm::boards::arm926::{
     ARM926_POWEROFF_BASE, ARM926_POWEROFF_MAGIC, Arm926BoardVcpu, BoardPeripherals,
@@ -44,6 +45,15 @@ impl Machine for VersatilePbMachine {
         Ok(())
     }
 
+    fn setup_board_devices(
+        &self,
+        setup: &BoardSetup<'_>,
+        io_bus: &mut IoBus,
+        mmio_bus: &mut MmioBus,
+    ) -> Result<BoardDevices> {
+        arm926::setup_board_devices(VERSATILEPB_UART0_BASE, setup, io_bus, mmio_bus)
+    }
+
     fn serial_mmio_base(&self) -> Option<u64> {
         Some(VERSATILEPB_UART0_BASE)
     }
@@ -65,7 +75,7 @@ impl Machine for VersatilePbMachine {
     }
 
     #[cfg(all(feature = "kvm", target_os = "linux", target_arch = "x86_64"))]
-    fn init_vm(&self, _vm: &crate::backend::kvm::KvmVm, _boot: &BootInfo) -> Result<()> {
+    fn init_vm(&self, _vm: &rax_backend::kvm::KvmVm, _boot: &BootInfo) -> Result<()> {
         Err(Error::InvalidConfig(
             "KVM is not supported for ARMv5TEJ Versatile/PB".into(),
         ))

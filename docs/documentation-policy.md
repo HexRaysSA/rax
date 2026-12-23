@@ -8,7 +8,7 @@ This page defines how the rax documentation is organized and what a technical cl
 
 The repository root [`README.md`](../README.md) is the only complete documentation index.
 
-- Do not add `docs/README.md` or another full table of contents.
+- Do not add a `README.md` directly below `docs/` or another full table of contents.
 - Every maintained page below `docs/` begins with a link to the root README.
 - A detailed page may link to related pages, source, tests, or specifications, but it should not reproduce the entire documentation map.
 - The root README owns project identity, the first runnable command, the execution-path summary, the documentation map, and the top-level boundaries.

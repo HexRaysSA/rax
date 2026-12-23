@@ -14,11 +14,31 @@ RUSTFLAGS='-C target-cpu=native' \
 
 RUSTFLAGS='-C target-cpu=native' \
     cargo run --release --example bench_mem
+
+RUSTFLAGS='-C target-cpu=native' \
+    cargo run --release --example bench_jit
 ```
 
 The Makefile’s `bench` target runs the project-selected benchmark set. Read the current Makefile for the exact examples and feature flags.
 
-`bench_loop` is a tight register-oriented guest workload and is useful for interpreter dispatch and native-region overhead. It is not representative of a kernel, MMU-heavy program, device workload, or mixed unsupported JIT region.
+`bench_loop` is a tight register-oriented guest workload and is useful for interpreter dispatch overhead. It is not representative of a kernel, MMU-heavy program, device workload, or mixed unsupported JIT region.
+
+`bench_loop` and `bench_mem` call the CPU's `step()`, which is the interpreter. `bench_jit` runs small AArch64 kernels through the `rax-user` CPU adapter with native code enabled, and prints the native and interpreted MIPS of each. Its kernels cover scalar and vector loads and stores, `LDP`/`STP` copies, a `strlen` loop, and a vector store right after two narrower writes of the same register. It first checks that both paths produce the same registers, memory, and instruction count. An optional argument sets the milliseconds per sample, and a second selects kernels by name. The caches and the inline TLB are warm, so the figures are upper bounds for a loop of that shape and say nothing about compilation time or a whole program.
+
+## AArch64 Linux boot
+
+`tools/vm/execution/aarch64_linux_boot.py` boots the bundled AArch64 Linux guest and times it from the start of the process to the `booted to userspace` line:
+
+```sh
+cargo build --release
+python3 tools/vm/execution/aarch64_linux_boot.py
+```
+
+It prints one JSON line per boot and a summary with the median, minimum, and maximum of each milestone. `--rax OLD NEW` compares two builds and interleaves their boots. `--vcpus`, `--repeat`, `--pin`, and `--no-jit` select the configuration, and `--require-native` fails unless every CPU ran native code.
+
+The summary also has the CPU time of each milestone. On a host with other work the VM waits for a CPU, and only the CPU time is comparable between runs. Boots vary because the guest's timer interrupts follow the host clock. Use the median of at least five.
+
+To see where the time goes, boot once with [`RAX_JIT_STATS`](../reference/environment-variables.md#rax_jit_stats) and `--show-output`. This guest spends most of its boot in the kernel's cryptographic self-tests.
 
 ## The old 145 MIPS / 80× figures
 

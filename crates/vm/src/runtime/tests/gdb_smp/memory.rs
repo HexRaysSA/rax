@@ -206,7 +206,7 @@ fn debugger_write_invalidates_a_peers_cached_code_through_another_virtual_alias(
 
 #[test]
 fn debugger_rejects_device_backing_and_page_tables_without_device_callbacks() {
-    use crate::devices::bus::{MmioDevice, MmioRange};
+    use rax_devices::bus::{MmioDevice, MmioRange};
     use std::sync::{
         Arc,
         atomic::{AtomicUsize, Ordering},

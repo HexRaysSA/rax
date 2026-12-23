@@ -12,7 +12,7 @@
 //! only by the privileged, as `cap_inode_setxattr` requires), and none for
 //! other names (`EOPNOTSUPP`), `system.posix_acl_*` included. The
 //! attributes themselves live on the host object
-//! ([`fs::xattr`](super::super::fs::xattr)); the names a macOS host keeps
+//! ([`filesystem::xattr`](super::super::filesystem::xattr)); the names a macOS host keeps
 //! for itself are not shown. Private workspace inodes keep their `user.*`
 //! attributes in memory, with the same name and value rules.
 //! Pipes, anonymous inodes, and synthesized
@@ -32,10 +32,10 @@ use super::super::abi::errno::Errno;
 use super::super::abi::errno_table::*;
 use super::super::abi::open::O_PATH;
 use super::super::abi::types::mode;
-use super::super::fs::anon::Anon;
-use super::super::fs::fd::{FileObject, FileType, OpenFile};
+use super::super::filesystem::anon::Anon;
+use super::super::filesystem::fd::{FileObject, FileType, OpenFile};
 #[cfg(unix)]
-use super::super::fs::xattr::{self, Obj};
+use super::super::filesystem::xattr::{self, Obj};
 use super::super::procfs::ProcEntry;
 use super::path::{AT_EMPTY_PATH, AT_FDCWD, AT_SYMLINK_NOFOLLOW, Target, resolve, resolve_str};
 use super::{Ctx, SysResult};
@@ -227,7 +227,7 @@ fn file_node(file: Arc<OpenFile>, by_fd: bool) -> Result<Node, Errno> {
             pseudo(Pseudo::Pipe, mode::S_IFIFO | 0o600)
         }
         FileObject::GuestSocket(end) => {
-            let protocol = if end.kind() == super::super::fs::fd::SocketKind::Stream {
+            let protocol = if end.kind() == super::super::filesystem::fd::SocketKind::Stream {
                 "UNIX-STREAM"
             } else {
                 "UNIX"

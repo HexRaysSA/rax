@@ -5,7 +5,7 @@ pub(super) struct Temporary(PathBuf);
 impl Temporary {
     pub(super) fn new() -> Self {
         let mut token = [0u8; 8];
-        getrandom::fill(&mut token).unwrap();
+        rax_user_core::entropy::fill(&mut token).unwrap();
         let token: String = token.iter().map(|b| format!("{b:02x}")).collect();
         let path = PathBuf::from("/tmp").join(format!("rgr-{token}"));
         DirBuilder::new().mode(0o700).create(&path).unwrap();

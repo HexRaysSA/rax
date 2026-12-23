@@ -14,9 +14,9 @@
 use std::sync::Arc;
 
 use crate::mach::kr::{self, KernReturn};
+use crate::memory::{self, VmFlags};
 use crate::syscall::Ctx;
 use crate::syscall::mach::vm::{locate, mm_kr};
-use crate::vm::{self, VmFlags};
 use rax_user_core::mm::{Backing, Mapping, SharedObject, Vma};
 
 /// `VM_FLAGS_USER_REMAP`: `FIXED`, `ANYWHERE`, `RANDOM_ADDR`, `OVERWRITE`,
@@ -81,14 +81,14 @@ pub fn remap(
     let mut readable = false;
     if let Protections::New { cur, max } = prot {
         flags |= VM_FLAGS_RETURN_DATA_ADDR;
-        if cur & !vm::VM_PROT_ALL != 0 || max & !vm::VM_PROT_ALL != 0 || cur & !max != 0 {
+        if cur & !memory::VM_PROT_ALL != 0 || max & !memory::VM_PROT_ALL != 0 || cur & !max != 0 {
             return Err(kr::KERN_INVALID_ARGUMENT);
         }
-        let wx = vm::VM_PROT_WRITE | vm::VM_PROT_EXECUTE;
+        let wx = memory::VM_PROT_WRITE | memory::VM_PROT_EXECUTE;
         if max & wx == wx {
             return Err(kr::KERN_PROTECTION_FAILURE);
         }
-        readable = copy || max == vm::VM_PROT_READ || max == vm::VM_PROT_NONE;
+        readable = copy || max == memory::VM_PROT_READ || max == memory::VM_PROT_NONE;
     }
     match from {
         Source::Control => {}
@@ -96,7 +96,7 @@ pub fn remap(
         _ => return Err(kr::KERN_INVALID_ARGUMENT),
     }
     // vm_map_remap_sanitize: the inheritance, then the source range.
-    if inheritance > vm::VM_INHERIT_NONE || size == 0 {
+    if inheritance > memory::VM_INHERIT_NONE || size == 0 {
         return Err(kr::KERN_INVALID_ARGUMENT);
     }
     let page_mask = ctx.proc.vm.page - 1;
@@ -129,9 +129,12 @@ pub fn remap(
     if !covered {
         return Err(kr::KERN_INVALID_ADDRESS);
     }
-    let (mut cur_out, mut max_out) = (vm::VM_PROT_ALL, vm::VM_PROT_ALL);
+    let (mut cur_out, mut max_out) = (memory::VM_PROT_ALL, memory::VM_PROT_ALL);
     for v in &vmas {
-        let (p, m) = (vm::prot(v.perms), VmFlags::from_bits(v.flags).max_prot());
+        let (p, m) = (
+            memory::prot(v.perms),
+            VmFlags::from_bits(v.flags).max_prot(),
+        );
         match prot {
             Protections::Legacy => {
                 cur_out &= p;
@@ -139,7 +142,7 @@ pub fn remap(
             }
             Protections::New { cur, max } => {
                 let (need_cur, need_max) = if copy {
-                    (vm::VM_PROT_NONE, vm::VM_PROT_READ)
+                    (memory::VM_PROT_NONE, memory::VM_PROT_READ)
                 } else {
                     (cur, max)
                 };
@@ -175,7 +178,7 @@ pub fn remap(
         let flags = VmFlags::from_bits(v.flags);
         let (perms, max) = match prot {
             Protections::Legacy => (v.perms, flags.max_prot()),
-            Protections::New { cur, max } => (vm::perms(cur), max),
+            Protections::New { cur, max } => (memory::perms(cur), max),
         };
         let attrs = VmFlags::new(max, inheritance, flags.tag()).bits();
         let (backing, shared, data) = match source {

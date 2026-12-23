@@ -130,7 +130,6 @@ def main():
     if not args.reference_only:
         product_sources = [
             'crates/backend/src/hvf/x86_64/io/mmio/mod.rs',
-            'crates/backend/src/hvf/x86_64/io/guest_translation.rs',
             'crates/isa/x86_64/model/src/inspection.rs',
             'crates/isa/x86_64/src/decode/mod.rs',
             'crates/isa/x86_64/src/decode/context.rs',

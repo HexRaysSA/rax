@@ -12,8 +12,8 @@ Controls the `tracing_subscriber` filter used by the command-line binary.
 
 ```sh
 RUST_LOG=debug ./target/release/rax ...
-RUST_LOG=rax::vm=trace ./target/release/rax ...
-RUST_LOG=rax::debug::gdb=trace ./target/release/rax ... --gdb 1234
+RUST_LOG=rax_vm=trace ./target/release/rax ...
+RUST_LOG=rax_vm::debug::gdb=trace ./target/release/rax ... --gdb 1234
 ```
 
 Without a valid environment filter, the CLI uses an `info` default. `--gdb-trace` adds the debugger module’s trace directive to the effective filter.
@@ -26,7 +26,7 @@ These variables are developer controls rather than stable public configuration f
 
 ### `RAX_NO_JIT`
 
-Disables x86 hot-region promotion at runtime in a build that contains `smir-jit`:
+Disables x86 and AArch64 hot-region promotion at runtime in a build that contains `smir-jit`:
 
 ```sh
 RAX_NO_JIT=1 ./target/release/rax ...
@@ -41,6 +41,8 @@ Enables runtime comparison for supported x86-64 compiled regions:
 ```sh
 RAX_JIT_VERIFY=1 ./target/release/rax ...
 ```
+
+Multi-block regions of AArch64 guests are compared too, on x86-64 and AArch64 hosts. The inline TLB is off during that comparison, so every access goes through its helper and the inline access path is not checked.
 
 Verification mode is itself scoped: it compares the state projection implemented by that path for regions that are admitted and executed. It is not formal proof and may alter performance substantially.
 
@@ -63,6 +65,24 @@ RAX_JIT_NO_MEM=1 ./target/release/rax ...
 ```
 
 Use it to distinguish register/flag lowering from guest-memory helper behavior.
+
+### `RAX_A64_JIT_HOT_THRESHOLD`
+
+Sets how often an AArch64 guest reaches a possible region entry before the code there is compiled. The default is 16, and 1 compiles at the first arrival:
+
+```sh
+RAX_A64_JIT_HOT_THRESHOLD=1 ./target/release/rax ...
+```
+
+### `RAX_JIT_STATS`
+
+Counts what each AArch64 guest CPU did and prints the report to stderr when the CPU is destroyed, so the VM has to exit cleanly:
+
+```sh
+RAX_JIT_STATS=1 ./target/release/rax --arch aarch64 ...
+```
+
+Every line starts with `jit-stats:`. The report gives the instructions that ran in native code and those that were interpreted, by cause; the instruction words that most often kept code from being compiled; the compiled, reused, and rejected regions; the inline TLB fills and flushes; and the host time spent waiting, compiling, in native code, between regions, and interpreting. A value of 0 also enables it. A run with counters is slower than one without, so do not time it.
 
 These controls are not equivalent to Cargo features. `RAX_NO_JIT=1` changes runtime promotion; `--no-default-features --features all-guests,all-personalities` omits the native tier from the build.
 
@@ -99,6 +119,7 @@ For RV64, `RAX_MACHINE=riscv-virt` selects the firmware platform used to
 [boot Linux through OpenSBI](../architecture/riscv/README.md#linux-through-opensbi).
 
 For 32-bit Arm, the S5L8900 machine can also be selected through the environment.
+[`--arm-board`](command-line.md#32-bit-arm-controls) has priority over the variable.
 
 ```sh
 RAX_MACHINE=s5l8900 ./target/release/rax ...
@@ -225,10 +246,11 @@ The `guests/microkernel/` package is independent of the root Cargo workspace and
 
 ### `RAX_BIN`
 
-Selects the `rax` executable used by the microkernel runner:
+Selects the `rax` executable used by the microkernel runner. A relative path
+starts at the repository root:
 
 ```sh
-RAX_BIN=../target/release/rax make -C microkernel run
+RAX_BIN=target/release/rax make -C guests/microkernel run
 ```
 
 ### `FORCE_BUILD`
@@ -236,7 +258,7 @@ RAX_BIN=../target/release/rax make -C microkernel run
 Forces rebuild behavior in the microkernel scripts where supported:
 
 ```sh
-FORCE_BUILD=1 make -C microkernel run
+FORCE_BUILD=1 make -C guests/microkernel run
 ```
 
 ### `MEM`
@@ -244,7 +266,7 @@ FORCE_BUILD=1 make -C microkernel run
 Controls the memory argument used by the microkernel runner:
 
 ```sh
-MEM=256M make -C microkernel run
+MEM=256M make -C guests/microkernel run
 ```
 
 This name is specific to the microkernel tooling; it is not the root VM CLI’s environment interface.
@@ -254,7 +276,7 @@ This name is specific to the microkernel tooling; it is not the root VM CLI’s 
 Selects the object-copy tool when constructing flat or architecture-specific artifacts:
 
 ```sh
-OBJCOPY=llvm-objcopy make -C microkernel
+OBJCOPY=llvm-objcopy make -C guests/microkernel
 ```
 
 ### `SDE_PATH`
@@ -262,7 +284,7 @@ OBJCOPY=llvm-objcopy make -C microkernel
 Selects the directory containing `sde64` for the hosted x86 comparison:
 
 ```sh
-SDE_PATH=/opt/sde make -C microkernel test-sde
+SDE_PATH=/opt/sde make -C guests/microkernel test-sde
 ```
 
 The microkernel Makefile invokes `$SDE_PATH/sde64`; alternatively, put `sde64` on `PATH`. Intel SDE is external and is not downloaded by the root build.
@@ -290,6 +312,8 @@ RAX_NO_JIT=
 RAX_JIT_VERIFY=
 RAX_JIT_NO_CALL=
 RAX_JIT_NO_MEM=
+RAX_A64_JIT_HOT_THRESHOLD=
+RAX_JIT_STATS=
 RAX_USER_DOCKER_ORACLE=
 RAX_MACHINE=
 RAX_KERNEL=

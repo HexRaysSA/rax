@@ -1,8 +1,8 @@
 //! A software x86 VM stopped at `BSP` in flat protected mode.
 use super::*;
 use crate::config::{CliConfig, MemorySize, ThreadingMode};
-use crate::timing::ClockMode;
 use crate::vcpu::Segment;
+use rax_core::timing::ClockMode;
 use std::path::PathBuf;
 use std::sync::atomic::{AtomicU64, Ordering};
 use vm_memory::GuestAddress;

@@ -1,8 +1,8 @@
 //! Transfer an exception request to the process owning its handler.
 
 use super::super::super::channels::{self, ServerRoute};
-use super::super::callback_wire::{Descriptor, Message as Wire, Port as WirePort};
 use super::super::{Export, Object, queue_control_on};
+use super::wire::{Descriptor, Message as Wire, Port as WirePort};
 use crate::mach::{
     ipc::{KObject, Right, disp},
     msg::{self, Item, bits, desc},

@@ -2,7 +2,7 @@
 use super::*;
 use mmio::vector_logic::Encoding;
 use rax::isa::x86_64::instruction_metadata::{self, OperandKind};
-use sha2::{Digest, Sha256};
+use rax_digest::{Sha256, hex};
 
 #[path = "../../../../tools/backend/hvf/intel_mmio_packed_multiply.rs"]
 mod packed_multiply;
@@ -102,7 +102,7 @@ fn two_source_permute_halves_matches_every_ram_control_after_restore() {
         }
     }
     assert_eq!(
-        format!("{:x}", observations.finalize()),
+        hex(observations.finalize()),
         "c75e2212d0cf632e5e47c206b4f665aed25e4487ace402f51239aeb1a3500174"
     );
 }

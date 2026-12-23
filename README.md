@@ -164,7 +164,7 @@ a passing suite with no reference comparisons.
 - [Workspace boundaries](docs/architecture/workspace.md) and [migration checks](docs/development/repository-migration.md).
 - [`tests/README.md`](tests/README.md) — test layout and target mapping.
 - [`capi/README.md`](capi/README.md) — C and C++ API guide. [`rax.h`](capi/include/rax.h) defines the C ABI.
-- [`docs/specifications/smir/`](docs/specifications/smir/) — SMIR design notes. [`src/smir/`](src/smir/) defines current behavior.
+- [`docs/specifications/smir/`](docs/specifications/smir/) — SMIR design notes. [`crates/smir/`](crates/smir/) defines current behavior.
 - [`guests/microkernel/`](guests/microkernel/) — independent freestanding integration workload.
 - [`.github/workflows/`](.github/workflows/) — CI configurations and host matrices.
 - [`AGENTS.md`](AGENTS.md) — engineering truth hierarchy, validation rules, and false-green safeguards.

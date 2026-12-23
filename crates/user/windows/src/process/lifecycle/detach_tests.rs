@@ -5,7 +5,7 @@ use super::tests::{args, fixture, native, returned};
 use super::*;
 use crate::arch::WinArch;
 use crate::dll::crt::{STDIO_EXPORTS, UCRT_STDIO_EXPORTS};
-use crate::fs::{FileIdentity, FileLifetime};
+use crate::filesystem::{FileIdentity, FileLifetime};
 use crate::hle::{Item, Value};
 use crate::loader::{ModuleTls, SymRef};
 use crate::memory::{Mem, mem, prot};

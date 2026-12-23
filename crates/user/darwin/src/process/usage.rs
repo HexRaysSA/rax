@@ -39,7 +39,7 @@ impl Usage {
 }
 
 impl Proc {
-    pub(super) fn usage_cpu_ns(&self, current: Option<&Thread>) -> (u64, u64) {
+    pub(crate) fn usage_cpu_ns(&self, current: Option<&Thread>) -> (u64, u64) {
         let (dead_user, dead_system) = self.task.dead_times;
         let initial = (
             self.exec_cpu_ns.0.saturating_add(dead_user),

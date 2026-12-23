@@ -3,9 +3,9 @@
 use super::{Args, Out, canonical, host_self, pif, vnode_info};
 use crate::abi::{DarwinAbi, Errno};
 use crate::arch::{Rv, SysResult};
+use crate::memory::VmFlags;
 use crate::process::{Proc, Thread};
 use crate::syscall::Ctx;
-use crate::vm::VmFlags;
 use rax_user_core::mm::{Backing, Vma};
 
 /// `PROC_PID*` flavors.
@@ -716,7 +716,7 @@ fn region_vnode_info(ctx: &Ctx<'_>, v: &Vma) -> Option<Out> {
 fn regioninfo(ctx: &Ctx<'_>, v: &Vma, o: &mut Out, counts: bool) {
     use crate::mig::vm as mv;
     let fl = VmFlags::from_bits(v.flags);
-    o.u32(0, crate::vm::prot(v.perms))
+    o.u32(0, crate::memory::prot(v.perms))
         .u32(4, fl.max_prot())
         .u32(8, fl.inheritance())
         .u32(12, if v.shared { PROC_REGION_SHARED } else { 0 })

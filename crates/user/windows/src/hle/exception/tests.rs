@@ -4,9 +4,9 @@ use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex};
 
 use super::*;
+use crate::abi::layout::offsets;
 use crate::hle::dispatch::{self, CallSite, Outcome};
 use crate::hle::{Api, Flow, Frame};
-use crate::layout::offsets;
 use crate::memory::{Mem, mem, prot};
 use crate::nt::status::{STATUS_ACCESS_VIOLATION, STATUS_GUARD_PAGE_VIOLATION};
 use crate::process::{WindowsConfig, WindowsProcess};

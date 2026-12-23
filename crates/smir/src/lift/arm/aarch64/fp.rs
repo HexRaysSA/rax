@@ -30,6 +30,14 @@ impl Aarch64Lifter {
             | Mnemonic::FMIN
             | Mnemonic::FMAXNM
             | Mnemonic::FMINNM => {
+                // The scalar pairwise forms (bit 28 set) also have two operands
+                // and the marker below, but they combine two lanes, not four.
+                if insn.operands.get(2).is_none() && (insn.raw >> 28) & 1 == 1 {
+                    return Err(LiftError::Unsupported {
+                        addr: pc,
+                        mnemonic: format!("scalar pairwise {:?}", insn.mnemonic),
+                    });
+                }
                 // Across-lanes FP reductions FMAXV/FMINV/FMAXNMV/FMINNMV (across-
                 // lanes marker bits[21:17]==11000, scalar dst + vector src, so 2
                 // operands). Only the U=1 f32 (.4S) form is JIT'd here; the U=0
@@ -194,19 +202,26 @@ impl Aarch64Lifter {
                         src2: Self::fp_vreg(rm),
                         precision,
                     },
-                    Mnemonic::FMAX | Mnemonic::FMAXNM => OpKind::FMax {
+                    Mnemonic::FMAXNM => OpKind::FMax {
                         dst: Self::fp_vreg(rd),
                         src1: Self::fp_vreg(rn),
                         src2: Self::fp_vreg(rm),
                         precision,
                     },
-                    Mnemonic::FMIN | Mnemonic::FMINNM => OpKind::FMin {
+                    Mnemonic::FMINNM => OpKind::FMin {
                         dst: Self::fp_vreg(rd),
                         src1: Self::fp_vreg(rn),
                         src2: Self::fp_vreg(rm),
                         precision,
                     },
-                    _ => unreachable!(),
+                    // The scalar IR minimum and maximum return the number when
+                    // one input is a quiet NaN. FMAX and FMIN return the NaN.
+                    _ => {
+                        return Err(LiftError::Unsupported {
+                            addr: pc,
+                            mnemonic: format!("scalar {:?}", insn.mnemonic),
+                        });
+                    }
                 };
                 ops.push(SmirOp::new(OpId(ops.len() as u16), pc, kind));
             }
@@ -429,6 +444,10 @@ impl Aarch64Lifter {
                     ));
                     return Ok(Some(ops));
                 }
+                if insn.mnemonic == Mnemonic::FMOV {
+                    self.lift_fp_move(insn, pc, &mut ops, ctx)?;
+                    return Ok(Some(ops));
+                }
                 let rd = match insn.operands.get(0) {
                     Some(Operand::FpReg(r)) => r,
                     _ => return Err(LiftError::Internal("missing fp rd".to_string())),
@@ -439,15 +458,6 @@ impl Aarch64Lifter {
                 };
                 let precision = Self::fp_precision(&rd.size);
                 let kind = match insn.mnemonic {
-                    Mnemonic::FMOV => OpKind::Mov {
-                        dst: Self::fp_vreg(rd),
-                        src: SrcOperand::Reg(Self::fp_vreg(rn)),
-                        width: match precision {
-                            FpPrecision::F32 => OpWidth::W32,
-                            FpPrecision::F64 => OpWidth::W64,
-                            _ => OpWidth::W32,
-                        },
-                    },
                     Mnemonic::FABS => OpKind::FAbs {
                         dst: Self::fp_vreg(rd),
                         src: Self::fp_vreg(rn),
@@ -505,31 +515,7 @@ impl Aarch64Lifter {
                         src1: Self::fp_vreg(rn),
                         src2,
                         precision,
-                    },
-                );
-            }
-
-            Mnemonic::FCCMP | Mnemonic::FCCMPE => {
-                let rn = match insn.operands.get(0) {
-                    Some(Operand::FpReg(r)) => r,
-                    _ => return Err(LiftError::Internal("missing fp rn".to_string())),
-                };
-                let rm = match insn.operands.get(1) {
-                    Some(Operand::FpReg(r)) => r,
-                    _ => return Err(LiftError::Internal("missing fp rm".to_string())),
-                };
-                let _nzcv_imm = match insn.operands.get(2) {
-                    Some(Operand::Imm(imm)) => imm.effective_value(),
-                    _ => return Err(LiftError::Internal("missing FCCMP nzcv".to_string())),
-                };
-                let precision = Self::fp_precision(&rn.size);
-                Self::push_lifted_op(
-                    &mut ops,
-                    pc,
-                    OpKind::FCmp {
-                        src1: Self::fp_vreg(rn),
-                        src2: Self::fp_vreg(rm),
-                        precision,
+                        signaling: insn.mnemonic == Mnemonic::FCMPE,
                     },
                 );
             }
@@ -665,9 +651,15 @@ impl Aarch64Lifter {
                     Mnemonic::FRINTM => FpRoundMode::RoundDown,
                     Mnemonic::FRINTZ => FpRoundMode::RoundTowardZero,
                     Mnemonic::FRINTA => FpRoundMode::RoundNearestTiesAway,
-                    Mnemonic::FRINTX => FpRoundMode::Dynamic,
                     Mnemonic::FRINTI => FpRoundMode::Dynamic,
-                    _ => unreachable!(),
+                    // FRINTX also sets FPSR.IXC when the value changes, which
+                    // the IR operation cannot request.
+                    _ => {
+                        return Err(LiftError::Unsupported {
+                            addr: pc,
+                            mnemonic: format!("scalar {:?}", insn.mnemonic),
+                        });
+                    }
                 };
                 Self::push_lifted_op(
                     &mut ops,
@@ -684,49 +676,7 @@ impl Aarch64Lifter {
             // =================================================================
             // Scalar FP - Conditional Select
             // =================================================================
-            Mnemonic::FCSEL => {
-                let rd = match insn.operands.get(0) {
-                    Some(Operand::FpReg(r)) => r,
-                    _ => return Err(LiftError::Internal("missing fp rd".to_string())),
-                };
-                let rn = match insn.operands.get(1) {
-                    Some(Operand::FpReg(r)) => r,
-                    _ => return Err(LiftError::Internal("missing fp rn".to_string())),
-                };
-                let rm = match insn.operands.get(2) {
-                    Some(Operand::FpReg(r)) => r,
-                    _ => return Err(LiftError::Internal("missing fp rm".to_string())),
-                };
-                let cond = match insn.operands.get(3) {
-                    Some(Operand::Cond(c)) => self.arm_cond(*c),
-                    _ => return Err(LiftError::Internal("missing FCSEL cond".to_string())),
-                };
-                let width = match Self::fp_precision(&rd.size) {
-                    FpPrecision::F32 => OpWidth::W32,
-                    FpPrecision::F64 => OpWidth::W64,
-                    FpPrecision::F16 => OpWidth::W16,
-                    _ => OpWidth::W32,
-                };
-                Self::push_lifted_op(
-                    &mut ops,
-                    pc,
-                    OpKind::Mov {
-                        dst: Self::fp_vreg(rd),
-                        src: SrcOperand::Reg(Self::fp_vreg(rm)),
-                        width,
-                    },
-                );
-                Self::push_lifted_op(
-                    &mut ops,
-                    pc,
-                    OpKind::CMove {
-                        dst: Self::fp_vreg(rd),
-                        src: Self::fp_vreg(rn),
-                        cond,
-                        width,
-                    },
-                );
-            }
+            Mnemonic::FCSEL => self.lift_fp_conditional_select(insn, pc, &mut ops, ctx)?,
 
             _ => return Ok(None),
         }

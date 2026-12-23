@@ -7,10 +7,10 @@
 
 use super::arch::DarwinCpu;
 use super::process::Entropy;
-use rax_isa_arm::aarch64::pauth::{
+use rax_model_arm::common::cpu::ArmCpu;
+use rax_state::arm::aarch64::pauth::{
     PauthConfig, PauthControls, PauthFailure, PauthKey, PauthKeyKind, PauthKeys,
 };
-use rax_model_arm::common::cpu::ArmCpu;
 use rax_user_cpu::aarch64::A64UserCpu;
 
 #[cfg(test)]

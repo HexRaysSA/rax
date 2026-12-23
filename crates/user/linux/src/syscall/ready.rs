@@ -23,7 +23,7 @@
 #[cfg(unix)]
 use std::os::fd::AsRawFd;
 
-use super::super::fs::fd::{FileObject, FileType, OpenFile};
+use super::super::filesystem::fd::{FileObject, FileType, OpenFile};
 use super::super::host;
 use super::super::wait::Wait;
 use super::Ctx;

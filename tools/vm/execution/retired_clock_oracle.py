@@ -50,7 +50,7 @@ def main():
     out.mkdir(parents=True, exist_ok=True)
     names = [
         'crates/core/src/timing/mod.rs',
-        'crates/core/src/timing/context.rs',
+        'crates/core/src/timing/context/mod.rs',
         'crates/core/src/timing/retired.rs',
         'tests/suites/vm/retired_clock.rs',
         'tools/vm/execution/retired_clock_guest.rs',

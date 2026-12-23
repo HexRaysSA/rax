@@ -2,7 +2,7 @@
 //! file resource; no pathname is reopened and no guest pointer reaches the host.
 use super::SectionGrantError;
 use super::file_image::Error;
-use crate::fs::{FileIdentity, FileLifetime};
+use crate::filesystem::{FileIdentity, FileLifetime};
 use crate::nt::status::*;
 use rax_user_core::mm::SharedObject;
 use std::fs::File;
@@ -42,7 +42,7 @@ impl FileSection {
         protection: u32,
         security: Option<u32>,
     ) -> Result<Arc<Self>, Error> {
-        let length = crate::fs::retained_len(file).map_err(io_error)?;
+        let length = crate::filesystem::retained_len(file).map_err(io_error)?;
         let size = if maximum == 0 { length } else { maximum };
         if size == 0 {
             return Err(Error::Status(STATUS_MAPPED_FILE_SIZE_ZERO));

@@ -54,7 +54,7 @@ fn prepare(h: &mut Harness) -> u64 {
     for (i, d) in core.vfp.dregs.iter_mut().enumerate() {
         *d = 0x0101_0101_0101_0101 * (i as u64 + 1);
     }
-    core.vfp.fpscr = rax_isa_arm::aarch32::vfp::Fpscr::from_bits(FPSCR);
+    core.vfp.fpscr = rax_model_arm::common::vfp::Fpscr::from_bits(FPSCR);
     arm(h).set_pc(CODE + 0x40);
     sp
 }

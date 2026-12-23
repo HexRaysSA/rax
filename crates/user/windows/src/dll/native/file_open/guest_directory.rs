@@ -2,7 +2,7 @@
 use super::super::file_attributes::{attributes, path};
 use super::super::named_object::{Checked, status};
 use super::{Request, host, mapped_access, shared_lifetime};
-use crate::fs::{FileIdentity, FileLifetime};
+use crate::filesystem::{FileIdentity, FileLifetime};
 use crate::hle::Ctx;
 use crate::nt::status::*;
 use crate::objects::{FileObj, Object};

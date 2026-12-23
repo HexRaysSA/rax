@@ -246,3 +246,104 @@ impl IntegratorCpCtrl {
         }
     }
 }
+
+/// Offsets and source bits come from "Primary interrupt controller" in ARM DUI
+/// 0159B. ARM DUI 0138E, "Core module interrupt registers", defines the set and
+/// clear locations and the status as raw status AND enable.
+#[cfg(test)]
+mod pic_tests {
+    use super::*;
+
+    const IRQ_STATUS: u32 = 0x00;
+    const IRQ_RAWSTAT: u32 = 0x04;
+    const IRQ_ENABLESET: u32 = 0x08;
+    const IRQ_ENABLECLR: u32 = 0x0C;
+    const INT_SOFTSET: u32 = 0x10;
+    const INT_SOFTCLR: u32 = 0x14;
+    const FIQ_STATUS: u32 = 0x20;
+    const FIQ_RAWSTAT: u32 = 0x24;
+    const FIQ_ENABLESET: u32 = 0x28;
+    const FIQ_ENABLECLR: u32 = 0x2C;
+
+    const SOFTINT: u32 = 1 << 0;
+    const UARTINT0: u32 = 1 << 1;
+    const TIMERINT0: u32 = 1 << 5;
+    const RTCINT: u32 = 1 << 8;
+
+    #[test]
+    fn each_enable_bank_gates_only_its_own_output() {
+        for (status, raw, set, clear, outputs) in [
+            (
+                IRQ_STATUS,
+                IRQ_RAWSTAT,
+                IRQ_ENABLESET,
+                IRQ_ENABLECLR,
+                (true, false),
+            ),
+            (
+                FIQ_STATUS,
+                FIQ_RAWSTAT,
+                FIQ_ENABLESET,
+                FIQ_ENABLECLR,
+                (false, true),
+            ),
+        ] {
+            let mut pic = IntegratorPic::new();
+            pic.set_raw_lines(UARTINT0 | RTCINT);
+            assert_eq!(pic.read(set), 0);
+            assert_eq!(pic.read(raw), UARTINT0 | RTCINT);
+            assert_eq!(pic.read(status), 0);
+            assert_eq!((pic.irq_pending(), pic.fiq_pending()), (false, false));
+
+            pic.write(set, UARTINT0);
+            pic.write(set, TIMERINT0);
+            assert_eq!(pic.read(set), UARTINT0 | TIMERINT0);
+            assert_eq!(pic.read(status), UARTINT0);
+            assert_eq!((pic.irq_pending(), pic.fiq_pending()), outputs);
+
+            pic.write(clear, UARTINT0);
+            assert_eq!(pic.read(set), TIMERINT0);
+            assert_eq!(pic.read(status), 0);
+            assert_eq!((pic.irq_pending(), pic.fiq_pending()), (false, false));
+            assert_eq!(pic.read(raw), UARTINT0 | RTCINT);
+        }
+    }
+
+    #[test]
+    fn one_source_can_raise_both_outputs_and_deassert_them() {
+        let mut pic = IntegratorPic::new();
+        pic.write(IRQ_ENABLESET, TIMERINT0);
+        pic.write(FIQ_ENABLESET, TIMERINT0);
+        pic.set_raw_lines(TIMERINT0);
+        assert_eq!((pic.irq_pending(), pic.fiq_pending()), (true, true));
+        assert_eq!(pic.read(IRQ_STATUS), TIMERINT0);
+        assert_eq!(pic.read(FIQ_STATUS), TIMERINT0);
+
+        pic.set_raw_lines(0);
+        assert_eq!((pic.irq_pending(), pic.fiq_pending()), (false, false));
+        assert_eq!((pic.read(IRQ_RAWSTAT), pic.read(FIQ_RAWSTAT)), (0, 0));
+    }
+
+    #[test]
+    fn software_interrupt_is_raw_status_bit_zero() {
+        let mut pic = IntegratorPic::new();
+        pic.set_raw_lines(UARTINT0);
+        pic.write(INT_SOFTSET, SOFTINT);
+        pic.write(INT_SOFTSET, 0);
+        assert_eq!(pic.read(INT_SOFTSET), SOFTINT);
+        assert_eq!(pic.read(IRQ_RAWSTAT), UARTINT0 | SOFTINT);
+        assert_eq!(pic.read(FIQ_RAWSTAT), UARTINT0 | SOFTINT);
+        assert!(!pic.irq_pending());
+
+        pic.write(IRQ_ENABLESET, SOFTINT);
+        assert_eq!(pic.read(IRQ_STATUS), SOFTINT);
+        assert!(pic.irq_pending());
+
+        pic.write(INT_SOFTCLR, 0);
+        assert!(pic.irq_pending());
+        pic.write(INT_SOFTCLR, SOFTINT);
+        assert_eq!(pic.read(INT_SOFTSET), 0);
+        assert_eq!(pic.read(IRQ_RAWSTAT), UARTINT0);
+        assert!(!pic.irq_pending());
+    }
+}

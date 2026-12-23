@@ -7,8 +7,8 @@ use std::io::IsTerminal;
 use super::super::abi::errno::Errno;
 use super::super::abi::errno_table::*;
 use super::super::abi::open::*;
-use super::super::fs::fd::{FileObject, FileType, OpenFile};
-use super::super::fs::locks::Owner;
+use super::super::filesystem::fd::{FileObject, FileType, OpenFile};
+use super::super::filesystem::locks::Owner;
 use super::super::host;
 use super::io::nofile;
 use super::locks::FlockLayout;
@@ -231,13 +231,13 @@ pub fn ioctl(c: &mut Ctx<'_>, fd: i32, req: u32, arg: u64) -> SysResult {
     }
     // do_vfs_ioctl handles these for every file; FIONREAD only for regular
     // files, which a pidfd is not to it.
-    if let FileObject::Anon(super::super::fs::anon::Anon::Pid(t)) = &file.object
+    if let FileObject::Anon(super::super::filesystem::anon::Anon::Pid(t)) = &file.object
         && !matches!(req, FIOCLEX | FIONCLEX | FIONBIO)
     {
         return super::pidfd::ioctl(c, t, req, arg);
     }
     #[cfg(unix)]
-    if let FileObject::Anon(super::super::fs::anon::Anon::Inotify(i)) = &file.object
+    if let FileObject::Anon(super::super::filesystem::anon::Anon::Inotify(i)) = &file.object
         && !matches!(req, FIOCLEX | FIONCLEX | FIONBIO)
     {
         return super::inotify::ioctl(c, i, req, arg);
@@ -291,7 +291,7 @@ pub fn ioctl(c: &mut Ctx<'_>, fd: i32, req: u32, arg: u64) -> SysResult {
         super::events::TFD_IOC_SET_TICKS
             if matches!(
                 file.object,
-                FileObject::Anon(super::super::fs::anon::Anon::Timer(_))
+                FileObject::Anon(super::super::filesystem::anon::Anon::Timer(_))
             ) =>
         {
             super::events::set_ticks(c, &file, arg)

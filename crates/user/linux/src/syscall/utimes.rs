@@ -15,8 +15,8 @@ use super::super::abi::errno_table::*;
 use super::super::abi::open::O_PATH;
 use super::super::abi::types::Timespec;
 #[cfg(unix)]
-use super::super::fs::fd::FileType;
-use super::super::fs::fd::{FileObject, OpenFile};
+use super::super::filesystem::fd::FileType;
+use super::super::filesystem::fd::{FileObject, OpenFile};
 #[cfg(unix)]
 use super::super::host;
 use super::super::procfs::ProcEntry;

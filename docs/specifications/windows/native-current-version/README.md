@@ -108,7 +108,7 @@ checks the stored immutable representation using the same acquisition helpers;
 the separate C programs provide the independent open/view controls.
 
 ```sh
-cargo +1.95.0 test --locked --no-default-features -p rax --lib --features x86_64-suite current_version_ -- --test-threads=1
+cargo +1.95.0 test --locked --no-default-features -p rax-user-windows --lib current_version_ -- --test-threads=1
 ```
 
 Installed acquisition tests run on Windows. Shared immutable-header and NT

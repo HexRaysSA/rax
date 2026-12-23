@@ -1,6 +1,7 @@
 //! Partial-frontier validation without executing any host vector instruction.
 
-use super::*;
+use crate::cpu::X86_64Vcpu;
+use crate::cpu::jit::state::JitRegion;
 use rax_smir::ir::X86InstructionBytes;
 use rax_smir::runtime::ExecMem;
 use std::sync::Arc;

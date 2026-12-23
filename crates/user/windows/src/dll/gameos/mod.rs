@@ -1849,7 +1849,7 @@ mod tests {
             0
         );
         assert_eq!(p.space.u64(output).unwrap(), 0x5a);
-        let offset = crate::layout::offsets(WinArch::X64).teb_last_error;
+        let offset = crate::abi::layout::offsets(WinArch::X64).teb_last_error;
         assert_eq!(
             p.space.u32(thread.teb + offset).unwrap(),
             ERROR_NOT_SUPPORTED
@@ -1902,7 +1902,7 @@ mod tests {
                 0
             );
             assert_eq!(p.space.u64(data).unwrap(), 0x5a);
-            let offset = crate::layout::offsets(WinArch::X64).teb_last_error;
+            let offset = crate::abi::layout::offsets(WinArch::X64).teb_last_error;
             assert_eq!(
                 p.space.u32(thread.teb + offset).unwrap(),
                 crate::nt::error::ERROR_NO_TOKEN

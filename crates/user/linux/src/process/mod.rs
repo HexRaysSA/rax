@@ -14,8 +14,8 @@ use std::sync::{Arc, Mutex, MutexGuard};
 use super::abi::errno::Errno;
 use super::abi::{DEFAULT_STACK_LIMIT, LinuxAbi};
 use super::arch::{CpuOptions, GuestCpu};
-use super::fs::Vfs;
-use super::fs::fd::{FdTable, FileObject, FileType, NOFILE_HARD, NOFILE_SOFT, OpenFile};
+use super::filesystem::Vfs;
+use super::filesystem::fd::{FdTable, FileObject, FileType, NOFILE_HARD, NOFILE_SOFT, OpenFile};
 use super::loader::{ImageFile, LoadError, LoadedProgram};
 use super::signal::deliver::SyscallEntry;
 use super::signal::frame::FaultState;
@@ -25,9 +25,7 @@ use super::syscall;
 use super::wait::Blocked;
 use rax_user_core::mm::AddressSpace;
 
-pub(crate) mod mm;
 pub(super) mod usage;
-pub(crate) use mm::BrkPolicy;
 
 /// Instructions per scheduling slice for cores whose run budget RAX sets
 /// (AArch64, RV64); the x86-64 core yields on its own ~1 ms timer.
@@ -109,7 +107,7 @@ impl LinuxConfig {
         &mut self,
         files: &rax_user_core::supplied_fs::Files,
     ) -> std::io::Result<()> {
-        let executable = super::fs::join_guest(&self.cwd, &self.exec_path);
+        let executable = super::filesystem::join_guest(&self.cwd, &self.exec_path);
         let selected = super::runtime_files::native_for_executable(files, &executable)?;
         #[cfg(target_os = "linux")]
         let selected = if self.host_services {
@@ -466,9 +464,9 @@ pub struct ProcState {
     /// and default-action signals do not kill it.
     pub unkillable: bool,
     /// Interval timers.
-    pub itimers: super::timers::Itimers,
+    pub itimers: super::time::interval_timers::Itimers,
     /// POSIX timers (`timer_create`).
-    pub timers: super::posix_timers::PosixTimers,
+    pub timers: super::time::posix_timers::PosixTimers,
     /// Futex wait queues for the current address space (64-shard concurrent table).
     pub futex: Arc<super::futex::FutexTable>,
     /// `signal->curr_target`: the thread where the search for one to take a
@@ -484,7 +482,7 @@ pub struct ProcState {
     /// Child processes.
     pub children: super::children::Children,
     /// The tasks this process's pidfds name.
-    pub pidfds: super::fs::pidfd::Registry,
+    pub pidfds: super::filesystem::pidfd::Registry,
     /// Set in a forked process: its end of the status pipe to its parent.
     pub forked: Option<super::children::ForkedSelf>,
     /// `self_exec_id`: how many times the process called `execve`.
@@ -943,7 +941,7 @@ pub struct LinuxProcess {
     pub state: ProcState,
     /// Live threads.
     pub threads: Vec<Thread>,
-    pub(super) scheduler: super::sched::Scheduler,
+    pub(super) scheduler: super::scheduling::Scheduler,
 }
 
 /// Wraps an inherited host descriptor as a guest standard stream with the
@@ -955,7 +953,7 @@ fn stdio(fd: i32, host: std::io::Result<std::os::fd::OwnedFd>) -> Option<Arc<Ope
     let file = std::fs::File::from(owned);
     let ftype = file
         .metadata()
-        .map(|m| super::fs::file_type_of(&m))
+        .map(|m| super::filesystem::file_type_of(&m))
         .unwrap_or(FileType::CharDevice);
     Some(OpenFile::new(
         FileObject::Host(file),
@@ -985,7 +983,7 @@ impl LinuxProcess {
                 ))
             })?;
         }
-        let exe_guest = super::fs::join_guest(&config.cwd, &config.exec_path);
+        let exe_guest = super::filesystem::join_guest(&config.cwd, &config.exec_path);
         let (vfs, exe_path, exe_host) = if let Some(files) = &config.supplied_files {
             if config.sysroot.is_some() {
                 return Err(SpawnError::Unsupported(

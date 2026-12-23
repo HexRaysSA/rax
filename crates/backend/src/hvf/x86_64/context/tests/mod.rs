@@ -2,7 +2,7 @@
 use super::fixture::{context, refresh};
 use super::*;
 use crate::checkpoint::xsave::{Component, Layout};
-use crate::hvf::x86_64::io::guest_translation::{Paging, PhysicalMemory};
+use rax_model_x86_64::inspection::{Paging, PhysicalMemory};
 
 #[test]
 fn active_vm_entry_event_must_match_its_checkpoint_state() {

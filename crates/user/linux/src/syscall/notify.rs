@@ -7,7 +7,7 @@
 use std::path::Path;
 use std::sync::Arc;
 
-use super::super::fs::fd::{FileType, OpenFile};
+use super::super::filesystem::fd::{FileType, OpenFile};
 use super::super::fsnotify::bits::*;
 #[cfg(unix)]
 use super::super::fsnotify::hub::Hub;
@@ -119,7 +119,7 @@ pub fn access(file: &OpenFile, n: u64, always: bool) {
 /// zero-length host `readv` of the description makes the host report it
 /// (the host read found nothing, and reports nothing).
 pub fn vectored_nothing(c: &Ctx<'_>, file: &OpenFile) {
-    use super::super::fs::fd::FileObject;
+    use super::super::filesystem::fd::FileObject;
     #[cfg(unix)]
     if c.p.fsnotify.is_some() {
         access(file, 0, true);
