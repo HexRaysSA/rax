@@ -32,10 +32,15 @@ work and temporary references for n configured CPUs, bounded by 255. Ordinary
 entry adds one constant-time pending-clock check.
 
 Register observations, invalid host durations, power-off returns, owned exit
-returns and parked userspace HLT polls do not consume the epoch. A halted CPU's
-immediate-exit interrupt-readiness sample also leaves it queued. Legacy public
-CPU checkpoint hooks reject a queued native epoch because their register
-projection cannot represent it. Public register overlays remain possible.
+returns and raw polls of a parked userspace HLT do not consume the epoch. A
+halted CPU's immediate-exit interrupt-readiness sample also leaves it queued.
+A turn of the round-robin scheduler on a CPU halted in userspace does consume
+it, so that a device timer can wake the CPU. By default, a VM with several vCPUs
+runs each of them on its own host thread. These threads check a halted CPU with
+raw polls, which do not consume it. The
+[device-clock page](device-clock.md) describes both cases. Legacy public CPU
+checkpoint hooks reject a queued native epoch because their register projection
+cannot represent it. Public register overlays remain possible.
 
 The worker upgrades every managed CPU owner and checks rates and in-flight
 ownership before setters. Losing a CPU or introducing unmanaged descriptors
@@ -53,12 +58,13 @@ lease is released before reader admission reopens.
 
 The complete selected owner namespace passes all 21 cases, including the four
 new first-entry controls, with zero failures or ignored tests. Other library
-namespaces are filtered in that focused invocation; the full-library gate
-remains required. The same candidate also passes the complete 15-case host-slice
+namespaces are filtered in that focused invocation. The full-library gate
+passed later, as the
+[owner page](../kvm-native-owner.md#remaining-full-checkpoint-work) records.
+The same candidate also passes the complete 15-case host-slice
 and 31-case SMP targets with zero ignored or filtered tests. Selected access,
 state, completion, CPUID and APIC namespaces pass 8, 16, 7, 4 and 4 cases,
-respectively. Minimal VM, workspace and full-library qualification remain
-pending. The preceding halt/CR8 candidate completed its native integration,
+respectively. The preceding halt/CR8 candidate completed its native integration,
 owner/state/completion, workspace Clippy/build, no-JIT and doctest gates. Its
 queued unfiltered library run was superseded while idle; those completed
 results remain separate from this changed candidate's required full gate.
@@ -78,15 +84,18 @@ delays the observation. These tests do not compare only an internal pending flag
 
 ## Remaining full producer work
 
-This is an internal composition facility. The complete public KVM private/shared
-producer is still inactive. Kernel PIT/LAPIC phase ownership, terminal/deferred
-state, complete rollback including the original destination epoch, all admitted
-profile integration and actual complete VM-file continuation remain required.
-The enclosing producer must also bind the software device clock and timer
-activation to this same native epoch; the internal native gate does not install
-that cross-domain binding by itself.
-Physical Intel macOS HVF qualification is also outstanding. The gate does not
-make raw LAPIC register images complete timer checkpoints.
+This is an internal composition facility. The
+[public VMM checkpoint producer](../kvm-native-owner.md#public-vmm-checkpoint-records),
+added in `799f0f2a8b`, uses it. That producer records terminal and deferred
+state, continues a VM from a file and rolls a failed in-place restore back to
+the original destination epoch. It binds the software device clock to the
+native epoch through `stage_resume_clock_with_timing`; the internal native gate
+does not install that cross-domain binding by itself.
+
+Capture still refuses reached TSC deadlines and programmed LAPIC countdowns.
+The gate does not make raw LAPIC register images complete timer checkpoints.
+Native profiles that admission rejects and physical Intel macOS HVF
+qualification also remain open.
 
 Primary behavior and measured clock bounds are documented in the retained
 [clock component evidence](../kvm-native-private-state/clock-rebase/README.md)

@@ -80,7 +80,11 @@ inputs. Its execution timeout is a harness bound, not an architectural bound.
 | A2: mask/expiry behavior is stable on this KVM profile | Input to the HVF implementation design | Twenty independent repetitions; any differing MSR/IRR tuple falsifies stability | Confirmed for these 20 runs |
 | A3: the corrected RAX implementation matches these control partitions | Native implementation qualification | Execute corresponding guests through RAX on the Intel macOS runner | Confirmed for native cases 130-140 in run 42010491792 |
 
-High-impact remaining work includes complete native multi-CPU startup,
-serialized whole-VM continuation and the separate KVM private timer-phase gap.
+High-impact remaining work includes the separate KVM private timer-phase gap.
 The native deadline controls use a frozen controller clone for the restored IRQ
 case; that result does not qualify serialized whole-VM continuation.
+
+As of December 2026: [multi-CPU startup](../hvf-native-startup/README.md) and
+serialized whole-VM continuation have passed on hosted Intel macOS. The
+[checkpoint workflow](../hvf-native-context.md#hosted-checkpoint-workflow) also
+wakes a halted CPU at a TSC deadline restored from a checkpoint.

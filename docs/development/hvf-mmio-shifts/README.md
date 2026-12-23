@@ -101,6 +101,12 @@ that platform result. Double shifts, wide atomic operations, strings, vectors,
 and TF/debug completion remain separate C-HVF requirements. This component does
 not close C-HVF or the four-finding goal.
 
+As of December 2026, [SHLD and SHRD](../hvf-mmio-double-shifts/README.md),
+[CMPXCHG8B and CMPXCHG16B](../hvf-mmio-cmpxchg8b/README.md) and
+[guest TF completion](../hvf-mmio-guest-debug/README.md) have their own records.
+The [HVF guide](../../../tools/backend/hvf/README.md) lists the accepted string and
+vector forms.
+
 The first complete Cargo check failed because the software CPU deferred-exit
 codec also enumerates every bus operation. Its new shift records now use tags
 12 through18, preserving tags0 through11 and the existing record fields.

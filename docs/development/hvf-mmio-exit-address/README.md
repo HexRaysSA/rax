@@ -32,6 +32,7 @@ physical range uses checked addition. The supported physical width remains
 32–52 bits. The scalar widths are 1, 2, 4, and 8 bytes. Aligned `CMPXCHG16B`
 admits a 16-byte range, which fits entirely in the first 4 KiB page.
 [Paired compare-exchange qualification](../hvf-mmio-cmpxchg8b/README.md)
+[Vector operands](../hvf-mmio-xmm.md) of up to 32 bytes use the same boundary.
 
 For a decoded linear start L, recorded physical start P and byte offset i:
 
@@ -67,8 +68,8 @@ standalone `coherence` profile retains its original sixteen-case ordering.
 
 | ID | Assumption | Basis / dependent result | Stress test | Falsification probe | Status |
 |---|---|---|---|---|---|
-| E1 | Qualified final translated data exits identify the access GPA | SDM086 29.2.1/Table29-7; first-page authority | Changed, absent and reserved current data PTEs | Exit qualifications do not establish a final translated data access | Primary and local gates confirmed; corrected native gate pending |
-| E2 | A minimum 4 KiB page preserves its low twelve address bits | Classic x86 page geometry; byte-range arithmetic | All represented widths, offset mismatch and physical-width endpoint | Accepted record changes page offset or exceeds represented physical width | Primary and local gates confirmed; corrected native gate pending |
+| E1 | Qualified final translated data exits identify the access GPA | SDM086 29.2.1/Table29-7; first-page authority | Changed, absent and reserved current data PTEs | Exit qualifications do not establish a final translated data access | Primary, local and [hosted native](#instrumented-native-qualification) gates confirmed |
+| E2 | A minimum 4 KiB page preserves its low twelve address bits | Classic x86 page geometry; byte-range arithmetic | All represented widths, offset mismatch and physical-width endpoint | Accepted record changes page offset or exceeds represented physical width | Primary, local and [hosted native](#instrumented-native-qualification) gates confirmed |
 | E3 | RAM/hole mappings remain stable throughout the public CPU request | VM lifetime read lease excludes mapping publication | Recorded GPA targets RAM while current data tables name a hole | A map writer can publish while the request owns its lease | Source and complete local regressions confirmed |
 | E4 | Completing the first MMIO access proves retained stale combined translations | Initial cache-warming interpretation | EPT invalidation rules and sequential controls | EPT violation invalidates the matching combined translation | Falsified as evidence; sequential modes remain controls |
 | E5 | Cargo uplifts its library by a hard link | Initial local consumer-builder selection assumption | Compare inode identity and exact SHA-256 | The uplift is a separate copy | Falsified; selecting the hashed library by exact SHA-256 succeeds |
@@ -81,11 +82,13 @@ access. The demonstrated failure is the concurrent guest writer changing tables
 between exit and software inspection.
 
 For transfer size n, admission is O(n) time and O(1) auxiliary space, with
-n in {1, 2, 4, 8, 16} bytes. First-page data admission uses the recorded GPA.
+n in {1, 2, 4, 8, 16, 32} bytes. First-page data admission uses the recorded GPA.
 
 High-impact remaining scope includes following-page and code coherence, other
-MMIO/control/interrupt profiles, complete backend/private/in-flight restoration,
-VMM startup, clocks and replay. Medium-impact validation scope: CPU tuples permit
+MMIO/control/interrupt profiles, complete backend/private/in-flight restoration
+and replay. [VMM startup](../hvf-native-startup/README.md) and the
+[guest TSC and deadline timer](../hvf-tsc-deadline/implementation.md) have their
+own hosted native results. Medium-impact validation scope: CPU tuples permit
 PC/failure verification but do not expose the failed hardware exit GPA. No
 low-impact adjacent change is required. A32-FP, C-STATE, C-SMP and C-HVF remain
 partial.
@@ -105,7 +108,8 @@ All-target build, Clippy and format pass; Clippy reports zero warning lines.
 Documentation executes zero examples and ignores five. The signed consumer
 compiles with warnings denied; the current read-only decoder correctly reads all
 sixteen baseline CPU records. `qualification.json` retains exact commands and
-the unrun C/C++ scope. Corrected native execution remains pending.
+the unrun C/C++ scope. The corrected code passed natively later, starting with the
+[instrumented run](#instrumented-native-qualification).
 
 The initial root library run kept
 opt-level0, debug assertions and overflow checks. Non-workspace dependencies
@@ -135,8 +139,8 @@ both full runs and their distinct profiles, without replacing the first failure.
 Run42189441259 compiled the exact corrected source, then exceeded the job limit
 without an execution artifact. It qualifies zero guest cases. The [command
 deadline postmortem](../hvf-command-deadline/README.md) retains build-only
-evidence and the separately reproduced supervisor cleanup defect. Corrected
-native execution remains pending.
+evidence and the separately reproduced supervisor cleanup defect. The later runs
+below passed.
 
 ## Native runner disconnect
 
@@ -162,7 +166,8 @@ constant number of messages per case, including when the peer loops.
 | T2 | Stage logging remains separate from result admission. | Verify consumer type wiring and run the existing observation admission tests. | Intel x86-64 typecheck and 53 Python harness tests pass. |
 | T3 | The runner loss identifies the failure inside the VMM. | Look for a completed execution artifact or a terminal guest error. | Neither is available. The cause below the runner is unknown. |
 
-High-impact remaining work is native verification of the concurrent case.
+The following sections record native verification of the concurrent case on hosted
+Intel macOS. High-impact remaining work is bare-metal Intel execution.
 The first peer log calls can alter host scheduling, which bounds how closely
 an instrumented run reproduces timing from the earlier run.
 [Runner receipt](native-coherence-runner-loss.json)
@@ -253,8 +258,9 @@ GPA `0x40200080`. The unchanged controls reported `0x40000080`.
 Verification matched the signed executable to both artifact archives and
 checked all 4,839 engine inputs against the published commit. The guest ran
 in a native Intel process on virtualized macOS 15.7.9 with SDK 15.5.
-This run covers the standalone coherence profile. Bare-metal Intel execution
-and the combined profile remain open.
+This run covers the standalone coherence profile. The combined profile passed
+later, in [run 45152339589](#passing-combined-repeat-with-live-log-backpressure-fix).
+Bare-metal Intel execution remains open.
 [Standalone run](https://github.com/HexRaysSA/rax/actions/runs/44550052955/job/135651033256)
 
 A standalone repeat at `073b92a644424b12b593a5cfe9ee62660c689776` retained a

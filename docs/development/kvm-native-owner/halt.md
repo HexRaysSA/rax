@@ -37,13 +37,13 @@ It avoids GET_MP_STATE during an owned I/O continuation because that ioctl
 can accept pending INIT/SIPI. Failure of the void public wake method is
 retained as a sticky CPU error and prevents subsequent guest entry.
 
-The internal CPU bank is version 2 and includes the latch. Its owner captures
-and reinstalls it under VM-wide exclusion. Version 1 and a userspace halt
+The internal CPU bank is version 4 and includes the latch. Its owner captures
+and reinstalls it under VM-wide exclusion. Versions 1 to 3 and a userspace halt
 latch attached to a kernel-controller record fail admission before setters.
-The incomplete public checkpoint hook rejects a halted userspace CPU rather
-than silently omitting its wait state. The complete private/shared/timer/RAM
-producer and rollback transaction remain unfinished; this guard does not
-establish complete checkpoint support.
+The standalone vCPU checkpoint hook rejects a halted userspace CPU rather
+than silently omitting its wait state. The
+[VMM snapshot bundle](../kvm-native-owner.md#public-vmm-checkpoint-records)
+records the latch in each CPU record.
 
 ## Evidence and qualification boundary
 
@@ -81,8 +81,8 @@ internal bank-owner, 16 state-bank and seven native completion controls also
 pass, with no failures or ignored cases in those selected library namespaces.
 The source-free owner control executes restored halt and CR8 state on 1, 2
 and 4 CPUs after JSON and binary decoding. These namespace runs filter other
-library tests; workspace and unfiltered full-library qualification remain
-required before publication.
+library tests. The workspace and unfiltered full-library gates passed later, as
+the [owner page](../kvm-native-owner.md#remaining-full-checkpoint-work) records.
 
 The first library build lacked the tracked Windows file-read observation
 fixture introduced by a concurrent master update. That missing include
@@ -103,7 +103,7 @@ VM, CPU and RAM owners, on 1, 2 and 4 CPUs. Both halted-to-awake and
 awake-to-halted destination replacement use the same saved RIP `0x1001`;
 RIP alone cannot explain the expected behavior. Separate controls reject
 legacy/controller-inconsistent records and check kernel wake against an
-uninitialized peer. Changed-candidate native qualification is pending.
+uninitialized peer.
 
 ## Assumption register
 
@@ -114,7 +114,7 @@ uninitialized peer. Changed-candidate native qualification is pending.
 | KH3 | MP_STATE cannot reconstruct the userspace wait state | Linux userspace halt branch leaves it runnable | Internal versioned CPU bank retains a separate Boolean | Identical RIP in awake and halted captures; opposite destination state | Restored CPU runs too early or remains halted after awake restore | Source-free 1/2/4-CPU JSON and binary controls pass |
 | KH4 | Native event acceptance is the wake boundary | Owned event API and native queue operations | Refused events do not resume execution | IF-clear IRQ refusal followed by NMI | Refusal clears the latch or accepted NMI leaves it set | Complete 15-case host-slice and 31-case SMP targets pass |
 | KH5 | Immediate-exit sampling refreshes the full readiness predicate without guest retirement | KVM API run-header contract and Linux `kvm_arch_vcpu_ioctl_run`/`post_kvm_run_save` | IRQ wake after a halted IF overlay | Nonzero CR8, unchanged full public state, parked PC and RAM canary | A changed register/canary, stale readiness or any successful native exit | Native control passes in the complete host-slice target; unsupported capability rejects before entry by source inspection |
-| KH6 | The run-header CR8 input must agree with a successfully imported special-register bank | Linux `kvm_arch_vcpu_ioctl_run` imports run.cr8; unchanged native baseline observes 3 becoming 0 | Ordinary execution after public/internal state import | Nonzero per-CPU CR8, source-free restore and actual guest entry | CR8 changes at the first post-import exit | Public import and source-free internal restoration controls pass; broad qualification remains pending |
+| KH6 | The run-header CR8 input must agree with a successfully imported special-register bank | Linux `kvm_arch_vcpu_ioctl_run` imports run.cr8; unchanged native baseline observes 3 becoming 0 | Ordinary execution after public/internal state import | Nonzero per-CPU CR8, source-free restore and actual guest entry | CR8 changes at the first post-import exit | Public import and source-free internal restoration controls pass |
 
 ## Sources and remaining scope
 
@@ -125,6 +125,8 @@ The retained [Linux x86 implementation](../kvm-native-private-state/references/l
 Adjacent provenance files identify these references. The public `VCpu::wake`
 contract defines explicit restart behavior.
 
-High impact, in scope and still incomplete: the complete coordinated native
-checkpoint producer, rollback, controller/timer phase and first-entry clock
-activation. These tests establish no physical Intel macOS/HVF behavior.
+High impact and still open: the LAPIC timer phases that capture refuses, which
+are reached TSC deadlines and programmed countdowns. The coordinated checkpoint
+producer, rollback and
+[first-entry clock activation](first-entry.md) exist. These tests establish no
+physical Intel macOS/HVF behavior.

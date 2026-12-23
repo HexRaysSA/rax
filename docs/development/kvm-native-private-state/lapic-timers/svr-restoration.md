@@ -55,8 +55,10 @@ error LVT entries before capture and compares every exported LAPIC byte.
 High impact. The sequence is qualified for expired x2APIC one-shots under
 the recorded conditions. xAPIC, running countdowns, periodic and deadline
 modes, capture at expiry, concurrent sources, and multi-vCPU coordination
-need separate evidence. Kernel PIT phase and the production checkpoint
-transaction remain open. This diagnostic is outside the runtime restore path.
+need separate evidence. This diagnostic is outside the runtime restore path. The
+[VMM checkpoint](../../kvm-native-owner.md#public-vmm-checkpoint-records) refuses
+expired and programmed LAPIC timers, so it does not use this sequence. The PC VMM
+creates no kernel PIT.
 
 ## Replay
 

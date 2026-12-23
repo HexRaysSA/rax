@@ -2,10 +2,12 @@
 
 # SDK-only RAM-entry control matrix
 
-The [native RAX diagnostic](native-entry-failure-41983036300.txt) now identifies
-failed entry `0x80000021`, with unchanged initial RIP and R10. The cause remains
-unknown. The [write-only SDK observer](sdk-control-writes.md) establishes
-pre-entry readbacks, which do not determine entry-time behavior.
+The [native RAX diagnostic](native-entry-failure-41983036300.txt) identifies
+failed entry `0x80000021`, with unchanged initial RIP and R10. This matrix traced
+the failure to stale CR0 and CR4 read shadows. The public state import now
+[writes both shadows](control-shadow-import.md), and native RAX entry passes. The
+[write-only SDK observer](sdk-control-writes.md) establishes pre-entry
+readbacks, which do not determine entry-time behavior.
 
 The [C observer](../../../tools/backend/hvf/intel_ram_entry_native.c) links only Apple's
 Hypervisor framework. It recreates the initial Rust consumer's 2097152-byte
@@ -126,8 +128,9 @@ HLT cases; it does not diagnose these entry failures by itself.
 | A1 | The original SDK-only baseline reproduces RAX's failed-entry boundary | Interpretation of the matrix | Compare SDK run status and exit/state with the native RAX failure | Falsified for the first matrix; native-MSR constructor subsets reproduce RAX's failed-entry reason and CR4/EFER changes |
 | A2 | Pre-entry equality proves equivalent entry behavior for the two write APIs | Choosing a production transfer implementation | Compare VMCS and register variants through actual guest entry | Unproven; no production API change made |
 
-High impact: native RAX entry remains unqualified; a positive SDK variant alone
-does not close C-HVF. Medium impact: the hosted Intel machine reports itself as
-a hypervisor guest, so its result does not establish bare-metal Intel behavior.
+High impact: a positive SDK variant alone does not qualify the RAX backend or
+close C-HVF. Native RAX entry passed later, in
+[run 42006230493](native-checkpoint-pass.md). Medium impact: the hosted Intel
+machine reports itself as a hypervisor guest, so its result does not establish bare-metal Intel behavior.
 The fixed variant inventory and bounded guest entries use constant time and space
 with respect to guest inputs. No other audit finding is marked complete here.

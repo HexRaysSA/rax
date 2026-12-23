@@ -70,11 +70,13 @@ Both references retain upstream notices and provenance/checksums alongside them.
 The [assumption register](qualification.json) confirms settled I/O and executable
 EOI, and falsifies sufficiency of the LAPIC register bank alone. High-impact
 remaining work is an owned timer-phase representation or canonicalization that
-preserves both pending and completed cases, integrated with the actual stopped
-boundary and first-entry gate. Unconditionally zeroing the initial count does
-not satisfy both controls. PIT phase/reinjection, periodic/deadline profiles,
-complete production rollback and physical Intel macOS remain separate required
-work. All four original audit findings remain open.
+preserves both pending and completed cases. Unconditionally zeroing the initial
+count does not satisfy both controls. Until it exists, the
+[VMM checkpoint](../../kvm-native-owner.md#public-vmm-checkpoint-records) refuses
+a CPU with an expired timer or a programmed one-shot or periodic countdown. It
+saves and restores a TSC deadline that is still in the future. The stopped
+boundary, the first-entry gate and the rollback exist, and the PC VMM owns its
+PIT and records the phase. Physical Intel macOS remains untested.
 
 The later [pending-materialization control](pending-materialization.md) tests a
 candidate capture prerequisite without executing the original guest. It leaves

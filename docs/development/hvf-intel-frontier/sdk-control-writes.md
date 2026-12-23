@@ -40,8 +40,10 @@ the six writes. The [native observation](sdk-write-observation-41984088353.json)
 41984088353 completed all six writes successfully. Raw readbacks exactly
 matched the requested values, including the requests missing reported
 mandatory bits. CR0/CR4 VMCS and register readback matched before guest entry.
-This SDK accepted these requests without normalization in this measurement;
-their VM-entry consequence remains unknown.
+This SDK accepted these requests without normalization in this measurement.
+The later [RAM-entry matrix](ram-entry-controls.md) shows their consequence at
+VM entry: the SDK normalizes both masks, and neither the masks nor the write
+interface causes the failed entry.
 
 The first probe emitted a synthetic unsupported status for the two mask rows,
 where no register read was attempted. Those two fields are not SDK error
@@ -53,14 +55,15 @@ check and pre-VM Apple Silicon refusal passed. The
 again completes all six writes and matching raw readbacks, with null status and
 value for the two unattempted register reads. No guest instructions run in
 either write-only measurement. The separate [RAM-entry matrix](ram-entry-controls.md)
-now investigates the entry-time consequence; API readback alone does not prove
+measures the entry-time consequence, because API readback alone does not prove
 equal execution behavior.
 
 | ID | Assumption | Dependent result | Stress test / falsification probe | Status |
 |---|---|---|---|---|
-| A1 | The earlier mask constraints apply to the current Intel SDK host | Candidate explanation for the first RAM-control failure | Capture current masks and compare both write interfaces with their readbacks; differing masks or normalization can disprove that explanation | Constraints confirmed on the new SDK host; failure-cause hypothesis remains unproven |
+| A1 | The earlier mask constraints apply to the current Intel SDK host | Candidate explanation for the first RAM-control failure | Capture current masks and compare both write interfaces with their readbacks; differing masks or normalization can disprove that explanation | Constraints confirmed on the new SDK host. The masks as the cause of the failure are falsified: stale read shadows caused it |
 
 High impact: this is a constraint/normalization investigation, not proof of the
-native failure's cause. The [first-frontier failure](README.md) remains open.
-The added six operations take constant time/storage; the existing complete
-probe remains linear in its field and MSR inventories.
+native failure's cause. The [first-frontier failure](README.md) was closed by the
+[read-shadow correction](control-shadow-import.md) and
+[run 42006230493](native-checkpoint-pass.md). The added six operations take
+constant time/storage; the existing complete probe remains linear in its field and MSR inventories.

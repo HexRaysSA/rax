@@ -6,9 +6,10 @@ the absolute next PC. A setter failure retains the obtained input and the saved
 PC, so retry neither reads the device again nor increments PC a second time.
 An XZR/WZR destination still requires complete input and PC retirement.
 
-Native private CPU records now use producer tag RAXHVA05 and store an optional
-absolute retirement PC. RAXHVA04 records remain readable through an explicit
-V4 schema: their PC was advanced at the original trap, so their imported pending
+This change introduced producer tag RAXHVA05 for native private CPU records. They
+store an optional absolute retirement PC. Current records use RAXHVA06, and
+RAXHVA05 records remain readable. RAXHVA04 records also remain readable through
+an explicit V4 schema: their PC was advanced at the original trap, so their imported pending
 read has no additional retirement write. Their public projection, staged input,
 saved error and other private fields are preserved. Unknown versions and
 trailing or truncated payloads remain rejected within the existing byte limit.
@@ -33,9 +34,10 @@ synthetic profile fixtures, not physical checkpoint captures. Their producer,
 hashes and exact commands appear in qualification.json.
 
 The native coordinator test helper also accepts None host turns while checking
-selection and peer memory conservation. Native stores still use the existing
-advance-before-dispatch convention; complete store acknowledgement retirement,
-native streaming FPSR, general IRQ/clock/replay, complete checkpoint profiles and
+selection and peer memory conservation. This change left native stores on the
+advance-before-dispatch convention. The later
+[store acknowledgement group](../arm-native-store-frontier/README.md) replaced it.
+Native streaming FPSR, general IRQ/clock/replay, complete checkpoint profiles and
 physical Intel qualification remain open.
 
 Primary contracts: retained Arm 2025-12

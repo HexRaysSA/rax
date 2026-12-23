@@ -61,8 +61,10 @@ controls, including fresh-owner private capture and continuation.
 | A1 | SDK mask constraints explain the stale private producer policy | Constructor correction | Compare pre/post-entry masks in the independent matrix; reproduce native capture failure in the owner model; rerun native RAX | Confirmed through the mask check and private continuation in run 42006230493 |
 | A2 | Finalization preserves existing owner and checkpoint behavior | State-transfer compatibility | Complete owner target, including rollback and checkpoint-file transactions; inject either query failure | Confirmed in 62 SDK-model tests |
 
-High-impact unresolved scope: physical CR4/EFER normalization, timer ownership
-and interrupt delivery remain separate gates beyond the 130-case continuation.
+High-impact unresolved scope: raw SDK CR4/EFER normalization remains a separate
+gate beyond the 130-case continuation. Timer ownership has since passed in the
+[deadline cases](../hvf-tsc-deadline/implementation.md), and maskable interrupt
+delivery in the [`entry-irq` and `irq-window` profiles](../hvf-interrupt-window/README.md).
 Medium impact: the hosted Intel process runs inside a hypervisor guest;
 bare-metal Intel behavior is unqualified. The full A32-FP, C-STATE, C-SMP and
 C-HVF findings remain open.

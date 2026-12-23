@@ -37,9 +37,9 @@ correction.
 
 The fixture runs actual RAX owner, entry, checkpoint and dispatch code against
 modeled SDK storage. It executes no Intel guest instruction and does not create
-a native Hypervisor VM. Physical Intel qualification, general interrupted-event
-reinjection, other native startup/IRQ profiles and deterministic replay remain
-open.
+a native Hypervisor VM. The later sections record native IRQ profiles on hosted
+Intel macOS. Bare-metal Intel qualification, general interrupted-event
+reinjection and deterministic replay remain open.
 
 ## Checkpoint with a queued CPU entry event
 
@@ -67,9 +67,11 @@ verification, and all 4,884 engine inputs matched the source revision.
 [Repeat native job](https://github.com/HexRaysSA/rax/actions/runs/45064920436/job/137338825983)
 
 This exercises the native CPU record and its relationship with the caller-owned
-LAPIC. The profile uses one CPU and in-memory records. Full VM checkpoint
-publication, concurrent interrupt sources and general interrupted-event
-reinjection remain open. The local build and workflow checks are recorded in
+LAPIC. The profile uses one CPU and in-memory records. Concurrent interrupt
+sources and general interrupted-event reinjection remain open. The
+[checkpoint workflow](../hvf-native-context.md#hosted-checkpoint-workflow)
+separately covers complete VM checkpoint files with two and four CPUs. The local
+build and workflow checks are recorded in
 [entry-irq-qualification.json](entry-irq-qualification.json).
 
 ## Sources
@@ -89,6 +91,14 @@ slot delays that request. VM exit reason 7 then yields to the coordinator
 before the next guest instruction. Normal PIC/LAPIC arbitration offers the
 vector on the following turn. The controller acknowledges it only after the
 entry slot accepts it.
+
+Only the coordinator asks for this watch, in its serial turns and in
+[posted rounds](../hvf-native-scheduling/README.md#parallel-intel-hvf-rounds).
+It runs VMs with one vCPU, and larger VMs with `--threading-mode deterministic`
+or snapshot triggers. By default each vCPU of a larger VM has its own host
+thread, and these threads do not ask for a watch. They check the controllers
+again before the next slice, so an interrupt that was blocked at entry waits
+until the current slice ends, normally within 10 ms.
 
 A watch set by the slice is cleared before it returns, including when the
 host deadline or a different guest exit wins. The CPU owner's quiescence
@@ -121,19 +131,22 @@ executable, and 4,846 source files.
 | Fresh vCPU with restored LAPIC | 1 | EOI accepted |
 
 The restored case uses a stopped CPU record, guest RAM, and a caller-held
-LAPIC image. Full coordinated file restore and native multi-CPU IRQ ordering
-remain open. Portable coordinator tests separately covered four CPU selections
-and the PIC and LAPIC priority gates.
+LAPIC image. The [checkpoint workflow](../hvf-native-context.md#hosted-checkpoint-workflow)
+covers coordinated file restore. Native multi-CPU IRQ ordering remains open.
+Portable coordinator tests separately covered four CPU selections and the PIC
+and LAPIC priority gates.
 
 ## Controller-owned NMIs
 
 The Intel VMX profile enables virtual NMIs when the SDK capability allows
 it. VM entry then blocks another NMI until the guest's IRET removes the
-block. The coordinator watches primary execution-control bit 22 for each
-selected CPU with a pending local APIC NMI. Exit reason 8 yields before the
-next instruction. The LAPIC retains the NMI until VM-entry injection accepts
-it. BSP arbitration offers an NMI the entry slot before a competing PIC IRQ.
-Guest IF and LAPIC processor priority govern maskable interrupts separately.
+block. In serial turns and posted rounds the coordinator watches primary
+execution-control bit 22 for each selected CPU with a pending local APIC NMI.
+Exit reason 8 yields before the next instruction. The default engine with one
+host thread per vCPU has no NMI watch. It offers a blocked NMI again before the
+next slice. In both cases the LAPIC retains the NMI until VM-entry injection
+accepts it. BSP arbitration offers an NMI the entry slot before a competing PIC
+IRQ. Guest IF and LAPIC processor priority govern maskable interrupts separately.
 
 The checkpoint records the guest interruptibility field and the VM-entry
 event slot. A legacy record can adopt the virtual-NMI policy when all other
@@ -540,9 +553,10 @@ The portable regression found 36 invalid admissions across the 80 cases
 before this change. All 21 Intel context unit tests and 76 tests across five
 portable integration targets passed with the new check. Under Rosetta, all
 102 Intel SDK model tests passed, including restore of a real-address
-`#GP` without an error code and a protected-mode `#GP` with one. A native
-Intel checkpoint taken during delivery of a protected-mode exception with
-an error code still needs a separate runtime witness.
+`#GP` without an error code and a protected-mode `#GP` with one. The two
+sections below add the native witness: checkpoints captured during delivery of
+`#GP(0x30)` resumed on a fresh owner in the `long-mode-events` and
+`long-mode-event-stack` profiles.
 
 ### Long-mode hardware and software event replay
 
@@ -577,8 +591,9 @@ with the original RSP. The archived executable has SHA-256
 `25ece56d60009a015a6df7caf89f240588c0da0541ccf63b0c65a38c7045d77a`.
 Other delivery boundaries and bare-metal Intel macOS remain open.
 
-The hosted receipt and raw observations are under
-`/Users/int/dev/rax-audit-work/four-findings-hvf-long-mode-events-2026-11-26/`.
+The signed consumer is in artifact `15133721345` of that run and the raw
+observations are in artifact `15133301936`. GitHub keeps both until
+2027-02-24.
 
 ### Exception error-code admission and delivery-stack replay
 

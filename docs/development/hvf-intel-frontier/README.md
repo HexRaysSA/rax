@@ -70,5 +70,11 @@ Run 42001141985 subsequently passes the mask check and reaches a different
 all 130 controls, including private native capture and fresh-owner continuation.
 The later [146-case run](../hvf-tsc-deadline/implementation.md) also passes native
 deadline mode, expiry, restored-arm, HLT interrupt delivery and TSC-domain
-controls. High impact: complete multi-CPU startup, other MMIO forms and the full
-audit findings remain unqualified.
+controls.
+
+As of December 2026: VMM startup with one, two and four CPUs has passed in the
+[149-case run](../hvf-native-startup/README.md), and further MMIO forms have
+their own profiles and pages, such as
+[vector transfers](../hvf-mmio-xmm.md) and
+[read-modify-write operands](../hvf-mmio-rmw.md). High impact: the full audit
+findings and bare-metal Intel execution remain unqualified.

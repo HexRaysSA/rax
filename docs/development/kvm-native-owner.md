@@ -25,18 +25,24 @@ that missing CPU or shared VM records leave the target RAM unchanged.
 The full library and eight integration results are recorded in
 [HVF memory layout validation](hvf-memory-layout.md#pci-bar-boundaries-and-dispatch-priority).
 
-All 15 opt-in tests now in `rax-vm` under `runtime::checkpoint::io::tests`
-passed on a physical Intel Xeon E5-1650 v3 with Linux 6.8.0-138-generic
-and `/dev/kvm`. The runtime cases exercised parallel UART continuation,
-in-flight MMIO read-modify-write, power-off quiescence, late CPU-setter
-rollback, deadline activation, timer wake from the all-halted state, and
-RTC and i8042 delivery. The KVM implementation and fixtures matched the
-tested `d5d3a441e` source. The selected native run log SHA-256 is
+The 15 opt-in checkpoint I/O tests that existed at `d5d3a441e` passed on a
+physical Intel Xeon E5-1650 v3 with Linux 6.8.0-138-generic and `/dev/kvm`.
+The runtime cases exercised parallel UART continuation, in-flight MMIO
+read-modify-write, power-off quiescence, late CPU-setter rollback, deadline
+activation, timer wake from the all-halted state, and RTC and i8042 delivery.
+The KVM implementation and fixtures matched the tested source. The selected
+native run log SHA-256 is
 `0867a9dd9266eed1ae21366c52bfdd2fdbf5b56d0df8901afdf3703aeea1bb50`.
+These tests are now in `rax-vm` under `runtime::checkpoint::io::tests`. The
+namespace has gained tests since then, which that run does not cover.
 
-Remaining gaps include expired timer phases hidden in KVM, broader kernel
-profiles and full cross-platform qualification. Standalone vCPU export
-retains its existing projection contract.
+Capture refuses a CPU whose TSC deadline has been reached but not yet
+delivered, whose LAPIC timer still holds a one-shot or periodic count, or whose
+LAPIC is disabled. A later attempt can succeed once KVM has delivered the timer
+interrupt, which clears the deadline, or once the guest has cleared the count or
+enabled the LAPIC again. Other gaps are broader kernel profiles and full
+cross-platform qualification. Standalone vCPU export retains its existing
+projection contract.
 
 Managed KVM CPU descriptors, run mappings and registered RAM now share one VM
 owner. The owner retains weak CPU membership; a checkpoint boundary upgrades
@@ -113,8 +119,8 @@ guest's handler. The RAX owner tests restore pending and injected #GP through
 fresh 1-, 2- and 4-CPU graphs and require exactly one handler invocation per
 CPU. A stopped #PF control preserves both the pending payload and the previous
 CR2 across capture and a public register overlay. The active L2 tests below
-cover one intercepted #GP. Complete native event capture and the public VMM
-checkpoint producer remain open.
+cover one intercepted #GP. The public VMM checkpoint producer, added in
+`799f0f2a8b`, records these event banks.
 
 ## Pending triple-fault shutdown
 
@@ -132,7 +138,9 @@ With precise shutdown capture, all 70 shut down before executing the handler
 or the instruction after the RDMSR. The managed-owner regression exercises the
 kernel-generated request on fresh 1-, 2- and 4-CPU graphs after source
 destruction. A separate active L2 control observes the resulting triple-fault
-exit to L1. The full public checkpoint transaction remains open.
+exit to L1. These controls predate the
+[public VMM checkpoint records](#public-vmm-checkpoint-records) and do not
+exercise a VM checkpoint file.
 
 ## Active nested VMX and SMM restore
 
@@ -225,8 +233,9 @@ unqueued SMI states. The source was destroyed before restoring into a new
 VM. The checks covered the exact nested header, the entire 2 MiB RAM image,
 the peer register canaries and the final `RSM`/`VMXOFF` continuation. The
 queued-SMI cases relocated SMBASE and verified exactly one additional handler
-entry. The complete public KVM checkpoint producer and in-place restore on
-hosts with the lossy setter remain open.
+entry. On a host with the lossy setter, the public VMM restore accepts such a
+record only into a new VM. An in-place restore is refused before any bank
+changes.
 
 The managed RAX regression reproduced the parent rejection and passed all
 12 fresh-destination cases with the fallback. It checked full RAM, saved SMM
@@ -300,8 +309,10 @@ LINT0 watchdog broadcasts to inputs configured for other delivery modes.
 The coordinator bounds native entry by the next PIT edge, with a 100 microsecond
 minimum slice to let guests make progress at short divisors. The public SDK
 `create_pit2` method still creates the kernel PIT. The managed VMM clock
-continues to use its existing checkpoint publication path. Native LAPIC
-timer conservation and the complete KVM private-state transaction remain open.
+continues to use its existing checkpoint publication path. The VMM bundle
+restore installs the private KVM state. Capture still refuses the LAPIC timer
+phases listed under
+[Public VMM checkpoint records](#public-vmm-checkpoint-records).
 
 The retained Linux v6.8 [KVM API](kvm-public-state/references/kvm-api-v6.8.rst)
 defines IRQ line publication and the separate kernel PIT2 API. The native
@@ -326,8 +337,8 @@ therefore latch a premature interrupt. See the retained Linux v6.8
 
 The managed-owner regression exercises an armed future deadline across
 source destruction, a paused recapture and guest entry on the selected vCPU.
-The complete public KVM checkpoint transaction and the expired and periodic
-LAPIC timer cases have additional ownership requirements.
+The expired and periodic LAPIC timer cases have additional ownership
+requirements.
 
 ## Public checkpoint admission of a future TSC deadline
 
@@ -372,9 +383,10 @@ High impact: raw LAPIC banks do not serialize all timer phase and pending-source
 state. The [native timer controls](kvm-native-private-state/lapic-timers/README.md)
 retain actual counterexamples. The experimental expired one-shot normalization
 uses an intermediate encoding without an established production contract.
-Native LAPIC timer conservation, all admitted profiles, terminal/deferred
-native state, complete rollback and coordinated first entry remain required.
-Native platform metadata for nondefault/bare construction also remains open.
+Expired and programmed LAPIC timer phases and native profiles that admission
+rejects remain open, and so does native platform metadata for nondefault or
+bare construction. The VMM bundle restore carries terminal and deferred native
+state, rolls back a failed in-place restore and coordinates first entry.
 
 The subsequent [halt, IRQ readiness and CR8 correction](kvm-native-owner/halt.md)
 passes the complete 15-case host-slice and 31-case SMP targets, plus selected
@@ -382,25 +394,27 @@ passes the complete 15-case host-slice and 31-case SMP targets, plus selected
 Its source-free internal bank controls retain halt and CR8 across 1/2/4 CPUs.
 The then-pending workspace and unfiltered library gates subsequently passed
 within the frozen-source boundaries recorded below. Those internal
-controls do not activate the complete public checkpoint producer described here.
+controls do not exercise the public checkpoint producer.
 
 The [common first-entry clock gate](kvm-native-owner/first-entry.md) now stages
 the saved native epoch until managed entry. Its four new native controls pass
 in the complete 21-case selected owner namespace, including source-free 1/2/4-CPU
-guest RDTSC continuations. Broader qualification, the software device-clock
-binding, timer phase and complete producer/rollback composition remain open.
+guest RDTSC continuations. The VMM bundle restore also binds the software
+[device clock](kvm-native-owner/device-clock.md) to that epoch and restores the
+original clocks when it rolls back. Of the timer state, only the LAPIC phases
+that capture refuses remain open.
 
 The later Linux frozen root passes 13330 tests with zero failures and 82 ignored;
 the Apple Silicon frozen root passes 12408 with zero failures and 36 ignored.
-The [SDK qualification](hvf-intel-sdk/sdk-model-qualification.json) retains their
-input hashes, executable results and per-file source comparison. These are
-frozen-source results for unchanged components, not a new whole-checkout run.
-They supersede the earlier pending broad-gate notes; the complete public native
-checkpoint producer and the kernel timer-phase boundary remain open.
+The [host fixture qualification](native-host-test-assumptions/qualification.json)
+retains both results with their source hashes. These are frozen-source results
+for unchanged components, not a new whole-checkout run. They supersede the
+earlier pending broad-gate notes.
 
 Physical Intel macOS HVF execution remains unverified. The owned-bank, RAM and
 construction changes do not close C-STATE, C-SMP, C-HVF or A32-FP. They provide
-the native ownership and admission boundary needed by the remaining producer.
+the native ownership and admission boundary that the VMM checkpoint producer
+uses.
 
 Primary sources retained in the repository include Linux v6.8
 [`x86.c`](kvm-native-private-state/references/linux-x86-v6.8.c),

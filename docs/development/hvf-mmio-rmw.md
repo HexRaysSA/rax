@@ -1,6 +1,13 @@
 # Scalar HVF MMIO read/modify/write
 
-[Scalar guest TF completion](hvf-mmio-guest-debug/README.md) supersedes the historical TF limit recorded below; data/I/O breakpoint synthesis remains open.
+Later work supersedes several limits recorded below:
+[scalar guest TF completion](hvf-mmio-guest-debug/README.md),
+[data breakpoints](hvf-mmio-data-breakpoints/README.md) and
+[I/O breakpoints](hvf-port-io-breakpoints/README.md). RMW transactions now also
+cover [shifts and rotations](hvf-mmio-shifts/README.md),
+[SHLD and SHRD](hvf-mmio-double-shifts/README.md) and
+[CMPXCHG8B and CMPXCHG16B](hvf-mmio-cmpxchg8b/README.md). The
+[HVF guide](../../tools/backend/hvf/README.md) lists every accepted form.
 
 The native x86 HVF exit planner decodes modifying scalar memory instructions
 before issuing device I/O. It captures source registers, incoming flags, operand
@@ -91,6 +98,12 @@ cover published CPU registers, not serialization of an arbitrary test device.
 | H5 | A physical Intel host is available for native validation | Identify an Intel host and run nonempty VMX/device guests | Host availability unknown; local software and cross-build checks do not establish physical Intel execution |
 
 ## Remaining full-goal boundaries
+
+This table is from the original change. The links at the top of the page name the
+instruction and debug parts that have been added since.
+[Native scheduling](hvf-native-scheduling/README.md) covers startup, host slices
+and hosted Intel runs, and [Intel HVF contexts](hvf-native-context.md) covers
+checkpoints.
 
 | Impact | Required follow-up |
 | --- | --- |

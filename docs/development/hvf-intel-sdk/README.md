@@ -25,21 +25,25 @@ It completed zero guest cases. Subsequent SDK-only sweeps observed:
 The corrected implementation excludes LINK_POINTER and IA32_PAT from its SDK
 field bank, retains the other two fields as optional, and stores architectural
 PAT in the existing EmulatorState field. Its SDK model rejects the same four
-VMCS IDs. New CPU records use RAXHVI02; the documented fixed-PAT legacy migration
+VMCS IDs. CPU records retain that PAT value since RAXHVI02. New records now use
+RAXHVI05, and the [checkpoint producer](../hvf-native-context.md) lists the older
+tags it still reads. The documented fixed-PAT migration of RAXHVI01 records
 preserves the prior producer's architectural reset value.
 
 | Assumption | Stress test and falsification probe | Status |
 |---|---|---|
-| The observed SDK access boundary applies to the tested native profile | Construct/capture/restore with those fields rejected; rerun actual native guests | SDK evidence confirmed; corrected native execution pending |
+| The observed SDK access boundary applies to the tested native profile | Construct/capture/restore with those fields rejected; rerun actual native guests | SDK evidence confirmed. Corrected native execution passed in [run 42006230493](../hvf-intel-frontier/native-checkpoint-pass.md) |
 | PAT readback and checkpoint state can be retained independently of the private SDK slot | All legal byte types, reserved types/bits, privilege faults, private restoration, and native guest readback | SDK-owner and portable codec regressions passed on the recorded source |
 
-High impact: TSC-deadline is advertised while its current MSR handler does not
-represent an armed timer. The reserved-MSR dispatch now injects #GP(0), with
+IA32_TSC_DEADLINE reads and writes now go to the
+[LAPIC deadline](../hvf-tsc-deadline/implementation.md), which arms, expires and
+is saved in checkpoints. The reserved-MSR dispatch injects #GP(0), with
 precise effects checked by SDK-model regressions and independent KVM controls.
-The native run stopped at its first RAM-only control; those faults remain
-unqualified through HVF. Physical cache-type behavior is also
-outside PAT readback evidence. This component does not close A32-FP, C-STATE,
-C-SMP, or C-HVF.
+The first native run stopped at its first RAM-only control. Delivery of those
+faults through HVF passed later, in cases 122-129 of
+[run 42006230493](../hvf-intel-frontier/native-checkpoint-pass.md). Physical
+cache-type behavior is outside PAT readback evidence. This component does not
+close A32-FP, C-STATE, C-SMP, or C-HVF.
 
 The [SDK-model qualification](sdk-model-qualification.json) records eight complete
 Cargo integration binaries: 200 passed, zero failed, ignored, or filtered. The
@@ -58,10 +62,12 @@ The later [SDK constructor matrix](../hvf-intel-frontier/ram-entry-controls.md)
 reproduces that failed-entry boundary and reaches HLT in five full-shadow
 variants. The [public-import correction](../hvf-intel-frontier/control-shadow-import.md)
 passes the complete 60-test owner binary, with no failures, ignored or filtered
-tests. Its compiled source and the current pending native foundation match.
-Actual RAX run 41992554080 has built, signed and retained the corrected 130-case
+tests. Its compiled source matched the native foundation that was pending then.
+Actual RAX run 41992554080 built, signed and retained the corrected 130-case
 consumer; independent local artifact checks confirm its source fingerprint,
-executable checksum and signature. Native guest execution remains pending.
+executable checksum and signature. It stopped after 118 passing guest cases, at
+the first private checkpoint. The later
+[run 42006230493](../hvf-intel-frontier/native-checkpoint-pass.md) passed all 130.
 
 ## CR0.NE backing and read shadow
 
