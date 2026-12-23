@@ -44,7 +44,11 @@ for prerequisites and other guests.
 | [Arm](docs/architecture/arm/README.md) | AArch64 Linux and 32-bit Arm board images |
 | [Hexagon](docs/architecture/hexagon/README.md) | Bare-metal ELF and [Comet HVM Linux](docs/architecture/hexagon/README.md#booting-comet-linux) |
 | [RISC-V RV64](docs/architecture/riscv/README.md) | Bare-metal ELF and [SMP Linux via OpenSBI](docs/architecture/riscv/README.md#linux-through-opensbi) |
-| [eBPF and Solana SBPF](docs/architecture/ebpf/README.md) | RFC 9669 bytecode and SBPF V0-V4 programs |
+| [eBPF and Solana SBPF](docs/architecture/ebpf/README.md) | RFC 9669 bytecode and SBPF V0-V4 programs, through the Rust library only |
+
+eBPF and SBPF programs run through the Rust module `rax::isa::ebpf`. The `rax`
+and `rax-user` commands and the C API cannot start them. The `rax-isa-oracle`
+command analyzes eBPF and SBPF instruction bytes, but it does not load programs.
 
 ### User-mode programs
 
@@ -83,6 +87,7 @@ for prerequisites and other guests.
 - [Microkernel harness](docs/development/microkernel.md)
 - [Repository layout and ownership](docs/reference/repository-layout.md)
 - [Documentation policy](docs/documentation-policy.md)
+- [Capability review (23 December 2026)](docs/development/capability-review-2026-12-23.md)
 - [Capability review (26 September 2026)](docs/development/capability-review-2026-09-26.md)
 
 ### Operate and measure
@@ -130,7 +135,7 @@ back to interpretation elsewhere.
 # Default release-mode suite.
 make test-quick
 
-# Broad release suite, including the generated x86 aggregate and ignored tests.
+# Broad release suite, including the x86-64 instruction aggregate and ignored tests.
 make test
 
 # x86-64 comparison against KVM on Linux.

@@ -51,10 +51,9 @@ Use nightly Rust, install `rust-src`, and provide `llvm-objcopy` or `objcopy`.
 
 - Confirm the file exists; normal configuration validation checks the kernel and initrd paths.
 - Pass `--arch` explicitly when the image lacks recognizable ELF or AArch64 `Image` metadata.
-- Use an uncompressed ELF `vmlinux` for the established x86 software Linux path.
-- Use a bzImage with KVM when following the hardware-backed path.
+- For x86-64 Linux, use an ELF `vmlinux` or a bzImage. The software backend and KVM load both formats. A bzImage starts more slowly in the emulator because it decompresses itself in the guest.
 - Use an ELF for the RV64 and Hexagon bare-metal loaders unless the specific machine documents a flat-binary path.
-- Use `--checkpoint` without a kernel only for a self-contained `.rxc` machine checkpoint; `--resume` is the older restore path and expects the machine to be rebuilt from normal configuration.
+- Use `--checkpoint` to restore a `.rxc` machine checkpoint without a kernel. `--resume` reads the same file but still needs a kernel and the other machine options.
 
 ## Guest starts but no console appears
 
@@ -84,6 +83,11 @@ cargo build --release --features trace,debug,profiling
 ```
 
 Then force the software backend. Hardware virtualization does not supply the same instruction-by-instruction step loop.
+
+The guest matters too:
+
+- `--trace` and `--profile` record only x86-64 guests on the software backend. In all other cases the trace file stays empty and the profile contains no instructions.
+- `--gdb` attaches to every guest, but single-step and breakpoints on the software backend work only for x86-64 and Hexagon guests. With other guests you can stop, continue, and read or write registers and memory.
 
 `rax-user --trace FILE` is a separate userland facility and needs no `trace` feature.
 
@@ -126,7 +130,7 @@ Confirm the exact user-mode binary required by the architecture:
 - `qemu-arm`;
 - `qemu-hexagon`;
 - `qemu-riscv64`;
-- `qemu-x86_64` for selected generated x86 corpora.
+- `qemu-x86_64` for the APX, EVEX and unimplemented-instruction comparisons. These targets also need `--features x86_64-suite`. Without it they run zero tests, print no skip message and pass.
 
 Also check the required cross-compiler or assembler. APX comparison remains special: the staged QEMU path skips until the installed QEMU supports the required encodings, while LLVM is used for encoding provenance.
 
@@ -136,8 +140,7 @@ First confirm that `smir-jit` was compiled and `RAX_NO_JIT` is not set. Then con
 
 - unsupported SMIR operation;
 - memory, FP/SIMD, APX register, virtual-temporary, or flag-contract restrictions on x86-on-AArch64;
-- locked/RMW operations;
-- double-width division;
+- locked/RMW operations and double-width division of x86-64 guests on AArch64 hosts (x86-64 hosts compile both);
 - replay-sensitive, fence, memory, or control-flow boundaries on RV64;
 - a frontier-less spin loop;
 - a region previously memoized as ineligible;
@@ -148,20 +151,21 @@ Use profiling or JIT counters in the relevant tests rather than assuming that a 
 
 ## JIT and interpreter disagree
 
-On supported x86-64-host paths, enable:
+Compare native regions with the interpreter at run time:
 
 ```sh
 RAX_JIT_VERIFY=1 ./target/release/rax ...
 ```
+
+In `rax`, this checks AArch64 guests on x86-64 and AArch64 hosts, and x86-64 guests on x86-64 hosts. In `rax-user` it also checks RISC-V and 32-bit Arm programs. RISC-V, Hexagon and 32-bit Arm machines are not checked. For them, compare a run with `RAX_NO_JIT=1`. See [`RAX_JIT_VERIFY`](reference/environment-variables.md#rax_jit_verify).
 
 Then reduce the guest to the smallest region and run the corresponding SMIR/JIT integration target. A mismatch can originate in lifting, optimization, register allocation, lowering, helper calls, state import/export, or the direct interpreter reference; do not assume the lowerer is the only candidate.
 
 ## Checkpoint will not resume
 
 - Use `--checkpoint file.rxc` for the self-contained whole-machine format.
-- Do not change memory size unless you understand the embedded configuration and snapshot-size check.
-- CLI options override embedded values, even when the resulting combination is nonsensical.
-- Use `--resume` only for the legacy path that rebuilds a machine from the supplied kernel/configuration.
+- CLI options override embedded values, but a checkpoint is rejected if the backend, architecture, memory size, CPU count, PCI device set, or disk images differ from the saved ones. Leave out those options to use the embedded values.
+- `--resume file.rxc` restores the state of the same file into a machine built from the supplied kernel and configuration. It rejects a machine that differs from the saved one. Neither option reads old `.snap` files.
 - A normal run validates kernel and initrd files; a checkpoint run intentionally does not require those files because RAM and machine state come from the checkpoint.
 
 ## Terminal remains in raw mode
@@ -181,7 +185,8 @@ find the failing guest syscall. A missing interpreter/library needs the
 appropriate `--sysroot`; a path absent from the overlay falls back to the host.
 An i386 or ARM EABI `ENOSYS` can indicate a missing compatibility conversion
 even when the 64-bit handler exists. `INT 0x80` from a 64-bit process remains `ENOSYS`.
-Machine GDB/checkpoint options do not apply to this binary. Compare with the
+`rax-user` has its own `--gdb PORT` option, which needs no `debug` feature.
+`--wait-gdb`, `--gdb-trace` and checkpoints exist only in `rax`. Compare with the
 checked-in fixture using the same ELF, inputs, and execution mode; see
 [Linux programs](getting-started/linux-programs.md) for the ABI boundary.
 

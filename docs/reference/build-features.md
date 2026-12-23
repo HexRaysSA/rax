@@ -60,7 +60,9 @@ cargo check -p rax-oracle --no-default-features --features guest-riscv
 ```
 
 The oracle reports an excluded guest as an error that names the missing
-feature. The model crates call the selector `decoder`.
+feature. The Arm, eBPF, Hexagon and RISC-V model crates call the selector
+`decoder`. The x86-64 model crate has no selector, because the x86-64 decoder
+is in `rax-isa-x86_64`.
 
 The [C SDK](../../capi/README.md#optional-cargo-features) uses the same
 selectors. Its default build keeps the interpreter and all
@@ -86,10 +88,10 @@ The root enables `rax-model-arm/cli` for Arm profile arguments and `rax-core/cli
 | `kvm` | yes | `guest-x86_64`, Linux-target KVM bindings, ioctls, backend code, and x86 hardware-backed execution paths | usable `/dev/kvm`, permission, virtualization firmware settings, guest compatibility, or instruction-level observability |
 | `smir-jit` | yes | Executable mappings on Unix and Windows, hot-region integration, SMIR native lowerers for admitted host/guest combinations | that a region promoted, that every SMIR operation is lowerable, or that native execution is faster for a given workload |
 | `hvf` | no | Hypervisor.framework backend code | entitlement signing, runtime availability, or support for every host/guest architecture pair |
-| `trace` | no | instruction trace implementation | KVM/HVF per-instruction tracing or complete trace visibility outside the software retirement loop |
-| `debug` | no | GDB Remote Serial Protocol server | correctness of every GDB packet or stepping support for every backend |
-| `profiling` | no | per-mnemonic counters, live output, and JSON export | host performance measurement or visibility into instructions executed outside the instrumented path |
-| `x86_64-suite` | no | generated aggregate x86-64 integration-test target | production runtime capability; this is a test-selection feature |
+| `trace` | no | instruction trace of x86-64 guests on the software backend | a trace of other guests or of KVM/HVF execution |
+| `debug` | no | GDB Remote Serial Protocol server | correctness of every GDB packet or [stepping support](#observability) for every guest and backend |
+| `profiling` | no | per-mnemonic counters, live output, and JSON export for x86-64 guests on the software backend | host performance measurement, or counts for other guests or for KVM/HVF execution |
+| `x86_64-suite` | no | [x86-64 instruction test aggregate](#x86-64-instruction-test-aggregate), three QEMU comparisons and three x86-64 inventories. Without the feature, Cargo refuses `--test x86_64`, and a broad test run leaves the aggregate out. The other six targets run zero tests and pass. | production runtime capability; this is a test-selection feature |
 | `x86-suite` | no | compatibility alias for `x86_64-suite` | an independent test corpus |
 
 ## Recommended combinations
@@ -114,7 +116,7 @@ cargo build -p rax --release --no-default-features --features all-guests --bin r
 cargo build --release --no-default-features --features all-guests,all-personalities,smir-jit
 ```
 
-Use on a supported Unix x86-64 or AArch64 host. JIT admission remains guest-, operation-, state-, and host-feature-dependent.
+Use on a Unix or Windows host with an x86-64 or AArch64 CPU. JIT admission remains guest-, operation-, state-, and host-feature-dependent.
 
 The AArch64 emitter in `rax-smir` builds independently of executable memory.
 The root package uses `rax-smir/test-instrumentation` in its development
@@ -163,7 +165,7 @@ cargo build --release --no-default-features --features all-guests,all-personalit
 
 Remove `smir-jit` when debugging the interpreter or when a native region would complicate reproduction.
 
-### Generated x86 aggregate
+### x86-64 instruction test aggregate
 
 ```sh
 cargo test --release --features x86_64-suite --test x86_64
@@ -191,11 +193,13 @@ HVF is a macOS backend. The host architecture constrains the guest path. Apple S
 
 ### SMIR JIT
 
-The root manifest describes a Unix W^X runtime and native lowering on x86-64 and AArch64 hosts. Admission is fail-safe: unsupported register, flag, memory, call, width, feature, or control-flow contracts leave execution in the interpreter. The exact eligible set differs by host/guest combination.
+The runtime provides W^X mappings on Unix and Windows, with native lowering on x86-64 and AArch64 hosts. Admission is fail-safe: unsupported register, flag, memory, call, width, feature, or control-flow contracts leave execution in the interpreter. The exact eligible set differs by host/guest combination.
 
 ### Observability
 
-Trace, GDB, profiling, and instruction-count snapshots are most complete where the software backend owns retirement. A compiled feature does not turn a hardware backend into an interpreter-equivalent event source.
+Trace and profiling cover only x86-64 guests on the software backend. GDB can stop every guest and read its registers and memory. Single-step and breakpoints work only for x86-64 and Hexagon guests on the software backend. Intel HVF also supports single-step. Automatic snapshots by instruction count need a software CPU. See the [backend capability matrix](../operations/observability.md#backend-capability-matrix).
+
+A compiled feature does not turn a hardware backend into an interpreter-equivalent event source.
 
 ## Release profile
 
@@ -211,6 +215,8 @@ strip = true
 [profile.release.build-override]
 opt-level = 3
 ```
+
+`rax-capi` overrides this with `strip = "none"`, because SDK packaging separates the debug information itself.
 
 `panic = "unwind"` is part of the C ABI safety contract. `rax-capi` catches engine panics and reports `RAX_ERR_INTERNAL`; a root release profile that aborts would prevent containment.
 
@@ -300,14 +306,14 @@ The [SDK](../../capi/README.md#optional-cargo-features) accepts the
 [root selectors](#root-package) and omits unselected CPUs, decoders and OS
 personalities. It exports the same symbols in every build. Valid requests for an
 excluded guest return `RAX_ERR_UNSUPPORTED`. The following features
-control the SDK's optional backends and tracing.
+add optional engine code.
 
 | C API feature | Effect |
 |---|---|
 | `jit` | native hot-block JIT support exposed to the embedding library |
-| `kvm` | builds KVM capability, although the C backend selector does not yet expose the KVM route |
-| `hvf` | Hypervisor.framework support |
-| `trace` | verbose trace support |
+| `kvm` | builds the KVM code, but the C backend selector offers only the software emulator |
+| `hvf` | builds the Hypervisor.framework code, but the C backend selector offers only the software emulator |
+| `trace` | builds the engine's x86-64 instruction trace, but the C API has no call to start it |
 
 Example:
 

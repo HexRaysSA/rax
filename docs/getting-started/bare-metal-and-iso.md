@@ -88,7 +88,7 @@ Additional controls:
 --hexagon-load-addr 0x10000
 ```
 
-Prefer the ELF’s own entry and program headers. Use explicit entry/load overrides for flat or intentionally relocated inputs, and document why the override is required. Endianness is part of the execution contract; do not assume that changing a flag makes an arbitrary image valid in the other byte order.
+Prefer the ELF’s own entry and program headers. `--hexagon-load-addr` applies only to flat images. An ELF always loads at the addresses in its program headers, so relink it to move it. `--hexagon-entry` works for both formats. Document why an override is required. Endianness is part of the execution contract; do not assume that changing a flag makes an arbitrary image valid in the other byte order.
 
 Hexagon execution is packet-aware. A valid test must consider:
 
@@ -134,7 +134,7 @@ The runner expects each guest to emit a pass marker and compares the N-body chec
 - UART/console output;
 - a nontrivial deterministic workload.
 
-It does not prove that the three architecture implementations are equivalent in general. The same checksum can coexist with untested exception, vector, memory-ordering, or device bugs.
+It does not prove that the four architecture implementations are equivalent in general. The same checksum can coexist with untested exception, vector, memory-ordering, or device bugs.
 
 The root repository also registers:
 
@@ -158,11 +158,11 @@ cargo build --release --no-default-features --features all-guests,all-personalit
     --memory 512M
 ```
 
-Historical project demonstrations include TempleOS V5.03 progressing from real mode into its 64-bit environment and accessing its CD. Treat that as a named image/configuration result, not a general guarantee that every BIOS-bootable ISO or PC operating system will boot.
+An earlier version booted TempleOS V5.03 from real mode into its 64-bit environment, with access to its CD. In the current version, the tested TempleOS image prints `Loading TempleOS...` and then stops with a triple fault. See [Machines and boot](../architecture/machines.md#x86-legacy-firmware-and-iso-path) for details. Neither result says how another BIOS-bootable ISO or PC operating system behaves.
 
 The ISO route exercises a different integration surface than direct Linux loading:
 
-- reset-vector and real-mode execution;
+- real-mode execution from the boot image at `0x7c00` (there is no firmware, so no reset vector runs);
 - BIOS interrupt behavior;
 - mode transitions;
 - El Torito catalog handling;
@@ -172,13 +172,16 @@ The ISO route exercises a different integration surface than direct Linux loadin
 
 The current platform is serial-oriented and does not provide a generally usable VGA console. An ISO that requires graphical output, a specific keyboard controller behavior, or unimplemented BIOS services may appear to hang despite continued execution.
 
-The registered machine-level test for the real-mode path is:
+Two test commands cover this path:
 
 ```sh
+# Real-mode CPU behavior and the INT 13h disk service on a single vCPU.
 cargo test --release --test realmode_boot
+# El Torito boot through the PC machine.
+cargo test --release -p rax-vm --lib el_torito
 ```
 
-That test’s observed milestone defines its scope. It should not be summarized as universal BIOS compatibility.
+`realmode_boot` does not construct a machine or load an ISO, and it runs no tests on hosts other than x86-64. Neither command shows universal BIOS compatibility.
 
 ## 32-bit Arm and machine-specific images
 
@@ -194,10 +197,17 @@ cortex-m
 cortex-r
 ```
 
+The command line accepts all five names, but only `armv5tej`, `armv7a` and
+`cortex-m` can run. `armv8a32` and `cortex-r` stop with `Unsupported architecture`.
+
 For 32-bit Arm, select the board with `--arm-board` and the ISA profile
-with `--aarch32-isa`. Use `--arm-load-addr` for raw images, `--arm-entry`
-for the entry point and `--dtb` for an external device tree. See the
+with `--aarch32-isa`. Use `--dtb` for an external device tree. See the
 [CLI reference](../reference/command-line.md#32-bit-arm-controls).
+
+`--arm-load-addr` sets the load address of a raw image and `--arm-entry` sets
+the entry point, but only on the ARM926 boards (`--arch armv5tej`). The
+S3C64xx, S5L8900 and Cortex-M machines use fixed load addresses and ignore both
+options without a message.
 
 Before publishing a launch command for one of these machines, state:
 
@@ -209,7 +219,7 @@ Before publishing a launch command for one of these machines, state:
 - expected UART or boot milestone;
 - whether the result is source-presence, unit-test, machine-test, or manual boot evidence.
 
-The broad AArch32 semantic implementation must not be converted into a claim that a 32-bit Linux guest reaches a shell. That milestone is not currently established by the root project documentation.
+The bundled ARMv6 Linux image reaches a BusyBox shell on the S3C64xx board; [32-bit Arm paths](../architecture/machines.md#32-bit-arm-paths) has the command. This does not show that other 32-bit Arm boards or images boot, and neither does the broad AArch32 semantic implementation.
 
 ## Choosing a stop condition
 
@@ -237,6 +247,9 @@ Then use one of:
 ./target/release/rax ... --trace baremetal.trace
 ./target/release/rax ... --gdb 1234 --wait-gdb
 ```
+
+- `--trace` records only x86-64 images on the software backend. For RISC-V, Hexagon and Arm images the file stays empty, so use `--gdb`.
+- `--gdb` attaches to every image. Single-step and breakpoints work only for x86-64 and Hexagon images. For Arm and RISC-V images you can stop, continue, and read or write registers and memory.
 
 For an unexplained first-instruction failure, inspect:
 

@@ -194,8 +194,10 @@ Verify these facts when changing their owning files:
   target-gated to Linux x86-64.
 - Optional features are `hvf`, `trace`, `debug`, `profiling`,
   `x86_64-suite`, and the compatibility alias `x86-suite`.
-- There is no tracked root `rust-toolchain` file. CI uses stable Rust for the
-  main crate and nightly only for sanitizer/build-std or bare-metal lanes.
+- There is no tracked root `rust-toolchain` file. The gating CI lanes use stable
+  Rust. Sanitizers, build-std cross builds and the microkernel use nightly, a
+  scheduled sweep also tests beta and nightly, and four Windows workflows pin
+  Rust 1.95.0.
 - `.cargo/config.toml` selects `target-cpu=x86-64-v3` only on x86-64 hosts.
 - The crate and Clippy lint tables allow warnings. A quiet build or green Clippy
   run is not proof that warning-prone code was reviewed.
@@ -340,7 +342,10 @@ and callers before changing an interface.
 | `guests/microkernel/` | Standalone multi-architecture bare-metal test payload |
 
 `src/lib.rs` retains compatibility re-exports such as `rax::cpu`; new code
-must use canonical ownership paths such as `rax::vm::vcpu`.
+must use canonical ownership paths. Engine crates cannot depend on the root
+package and import an item from the crate that defines it, for example
+`rax_contracts::VCpu`. Code that uses the root package imports through paths
+such as `rax::vm::vcpu`.
 
 ## 6. Change-surface map
 
@@ -424,8 +429,10 @@ The direct path is distributed:
 - Prefix decoding and LOCK validation live in `crates/isa/x86_64/src/decode/`.
 - Effective address calculation and map dispatch live in `crates/isa/x86_64/src/decode/`.
 - Category semantics live under `crates/isa/x86_64/src/execute/`.
-- CPU integration and large architectural state surfaces remain in
-  `crates/isa/x86_64/src/cpu/mod.rs`, with memory helpers in `memory/` and flags in the model.
+- CPU state types live in `crates/isa/x86_64/src/cpu/mod.rs` and the `VCpu`
+  implementation in `cpu/vcpu_impl/`. The run loop, dispatch, registers,
+  segments, stack, data accesses and lazy flags are in sibling files under
+  `cpu/`. Paging and RAM access live in `memory/`, and flag rules in the model.
 
 For legacy, REX, REX2, VEX, or EVEX work, test:
 
@@ -510,10 +517,12 @@ Native code is an optional optimization, never the semantic fallback.
 - Test rejection/fallback for unsupported operations and widths.
 - Cross-ISA tests must distinguish guest ISA from host ISA explicitly.
 - Run host-native JIT tests serially when the existing CI lane does so.
-- Use `RAX_NO_JIT=1` to isolate interpreter behavior,
-  `RAX_JIT_VERIFY=1` for x86-64 runtime differential verification, and
-  `RAX_JIT_TRACE=1` for native-region crash attribution. These variables are
-  presence switches; inspect source before assuming value parsing.
+- Use `RAX_NO_JIT=1` to isolate interpreter behavior and `RAX_JIT_VERIFY=1` to
+  compare native regions with the interpreter. Verification covers x86-64 guests
+  on x86-64 hosts, AArch64 guests on both hosts, and RISC-V and AArch32 programs
+  in `rax-user`. Use `RAX_JIT_TRACE=1` for native-region crash attribution of
+  x86-64 guests on x86-64 hosts. These variables are presence switches; inspect
+  source before assuming value parsing.
 
 ### 8.6 Floating point and vectors
 
@@ -642,11 +651,15 @@ A-profile implementation merely because both execute Thumb encodings.
   `SbpfVersion::V0`, `V3`, `V4`, while allowing dynamic stack frame adjustments
   (`ADD64_IMM r10, imm`) in `SbpfVersion::V1` and `V2`.
 - Distinguish `Rfc9669` untyped division/modulo semantics (division by zero sets
-  `dst = 0`, modulo by zero leaves `dst` unchanged, signed `MIN / -1` wraps to
-  `MIN` and `MIN % -1` produces `0` without trapping) from Solana `SBPF`
-  trapping division/remainder semantics (`DivisionByZero`, `DivideOverflow`).
-- Preserve Solana `SBPF` version-gated behavior: `V0`/`V1` 32-bit `ALU32`
-  sign-extension vs zero-extension rules, `V2` swapped `SUB_IMM` operand order
+  `dst = 0`, 64-bit modulo by zero leaves `dst` unchanged, 32-bit modulo by zero
+  keeps the low 32 bits of `dst` and clears the upper 32 bits, signed `MIN / -1`
+  wraps to `MIN` and `MIN % -1` produces `0` without trapping) from Solana `SBPF`
+  trapping division/remainder semantics (`DivideByZero`, `DivideOverflow`).
+  `DivisionByZero` is the `verify_sbpf` error for a zero immediate divisor.
+- Preserve Solana `SBPF` version-gated behavior: `ALU32` extension rules (in
+  `V0`, `V1`, `V3` and `V4`, `ADD32`, `SUB32` and `MUL32` sign-extend their
+  result and `MOV32_REG` zero-extends; in `V2`, `ADD32` and `SUB32` zero-extend
+  and `MOV32_REG` sign-extends), `V2` swapped `SUB_IMM` operand order
   (`dst = imm - dst`), `V2` `PQR` class (`LMUL32/64`, `UHMUL64`, `SHMUL64`,
   `UDIV32/64`, `UREM32/64`, `SDIV32/64`, `SREM32/64`), `V2` relocated load/store
   opcodes (`0xXC` loads, `0xX7` immediate stores, `0xXF` register stores),
@@ -666,10 +679,13 @@ A-profile implementation merely because both execute Thumb encodings.
   (lifter and CPU must carry the same bindings), `code_addr` is the
   instruction `imm + 1` slots after the LDDW, and BTF helpers use their own
   registry and `EbpfExit::BtfHelper` / `EbpfHelperKey::Btf` exit namespace.
-- Model `SbpfMemoryMapping` 4 GiB segmented regions (`0x100000000` program/RODATA,
+- Model `SbpfMemoryMapping` 4 GiB segmented regions (`0x100000000` program text,
+  with RODATA in the same segment for V0-V2 and in segment 0 for V3 and V4,
   `0x200000000` stack with optional V0 4 KiB frame gaps vs V1+ contiguous stack,
-  `0x300000000` heap, `0x400000000` input) and test unmapped, read-only, and
-  unaligned fault paths.
+  `0x300000000` heap, `0x400000000` input) and test unmapped, read-only,
+  region-end and V0 stack-gap fault paths. Also test that unaligned loads and
+  stores succeed: only call and branch targets and atomics on shared guest RAM
+  are checked for alignment.
 
 ### 8.12 Devices and VM runtime
 
@@ -1055,7 +1071,7 @@ Because `autotests = false`:
 - A refactor requires behavior-preservation tests or existing coverage shown to
   exercise every moved dispatch group.
 - Documentation-only changes require path/link/command validation appropriate to
-  the text; they do not require an unrelated 124k-test run.
+  the text; they do not require an unrelated run of the whole suite.
 
 Establish the pre-fix failure by a captured baseline, a temporary local reversal,
 an isolated parent revision, or a minimal reproducer. Do not claim red-green
@@ -1098,9 +1114,11 @@ Use the strongest independent oracle available:
   JIT little-endian, s390x interpreter big-endian) and the eBPF Foundation
   `bpf_conformance` suite (`tools/verification/ebpf/conformance/run.py`); the pinned Anza
   `solana-sbpf` interpreter and verifier (`tools/verification/ebpf/reference/run.py`); and
-  LLVM MC (`llvm-mc -triple=bpfel` / `bpfeb`) for encoding. Their results are
-  checked in under `tests/generated/ebpf/` and replayed by `ebpf_diff`. The
-  Kani proofs in `tools/verification/ebpf/formal/run.py` check, over all field, register,
+  LLVM MC (`llvm-mc -triple=bpfel` / `bpfeb`) for encoding. The results of the
+  kernel, `bpf_conformance` and Anza oracles are checked in under
+  `tests/generated/ebpf/` and replayed by `ebpf_diff`; its LLVM MC comparison
+  runs live and needs an installed `llvm-mc`. The Kani proofs in
+  `tools/verification/ebpf/formal/run.py` check, over all field, register,
   and memory values, RFC 9669 admission and direct execution of every opcode
   against an independent specification, and SBPF admission of every opcode
   against the pinned Anza verifier source. Its SMIR and SBPF-execution
@@ -1131,7 +1149,7 @@ changes.
 | x86-64 native JIT | `smir_jit_vcpu`, `smir_jit_evex_masking` | `differential`/verification mode on Linux x86-64 |
 | AArch64 host lowering | `smir_components`, `aarch64_smir_programs`, `aarch64_smir_native` as applicable | `smir_jit_x86_aarch64`, `smir_jit_aarch32_aarch64`, or `smir_jit_thumb_aarch64` on an AArch64 host |
 | AArch64 guest JIT regions | `aarch64_x86_jit` on x86-64, `cargo test -p rax-isa-arm --features smir-jit --lib` on either host | `bench_jit`; `aarch64_x86_jit` with `RAX_JIT_VERIFY=1`, which turns the inline TLB off and does not suit the crate's unit tests |
-| AArch64/AArch32 semantics | `arm`, `arm_vfp_a32` as applicable | `arm_diff`, `arm_diff32` with native/QEMU oracle |
+| AArch64/AArch32 semantics | `arm`, `arm_vfp_a32` as applicable | `arm_diff`, `arm_diff32` with native/QEMU oracle; `smir_jit_aarch32_x86_64` and `smir_jit_thumb_x86_64` on an x86-64 host for AArch32 and Thumb |
 | RISC-V | `riscv_smir_lift`, affected library tests | `riscv_diff`, `riscv_vector`, `riscv_smir_x86_jit`, `riscv_smir_aarch64_jit`, `riscv_boot` |
 | Hexagon | `hexagon_smir_lift`, affected library tests | `hexagon_diff`, `hexagon_cf_diff`, `hexagon_float_diff`, `hexagon_mem_diff`, `hexagon_hvx_diff`, `hexagon_hvx_mem_diff` |
 | eBPF / Solana SBPF | `ebpf_smir_lift`, `ebpf_diff`, affected library tests | `isa_oracle`, `python3 tools/verification/ebpf/conformance/run.py`, `python3 tools/verification/ebpf/reference/run.py`, `python3 tools/verification/ebpf/formal/run.py --harness <opcode>` |
@@ -1335,7 +1353,10 @@ when available. Primary repository references include:
 - Intel SDM:
   `docs/specifications/x86_64/325462-sdm-vol-1-2abcd-3abcd-4-1.pdf`
 - Intel AVX10 specifications:
-  `docs/specifications/x86_64/355989-intel-avx10*.pdf`
+  `docs/specifications/x86_64/355989-intel-avx10*.pdf` and, for AVX10.2,
+  `docs/specifications/x86_64/361050-intel-avx10.2-spec.pdf`
+- Intel APX specification:
+  `docs/specifications/x86_64/355828-007-intel-apx-spec.pdf`
 - ARM ASL sources:
   `docs/architecture/arm/asl/`
 - RISC-V specifications:
