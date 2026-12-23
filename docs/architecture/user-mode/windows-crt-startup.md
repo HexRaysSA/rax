@@ -97,13 +97,13 @@ These are exact integer sizes, without measurement uncertainty.
 
 | Impact | Evidence / boundary | Blocks this group? |
 |---|---|---|
-| High | Ordinary linked `main`/`wmain` still requires real stdio, exit/onexit, locale and floating-point initialization services | No; blocks whole-goal completion |
+| High | Later groups added the stdio, exit/onexit, locale and floating-point services that ordinary MinGW `main` and `wmain` programs need; these programs [start and exit](windows-normal-exit-sync.md) on all three ABIs. x86 MSVC startup [stops at `_controlfp_s`](../../../tests/fixtures/user/windows/README.md#ordinary-msvc-startup-check) | No; blocks whole-goal completion |
 | Medium | Native private startup timing, repeated-call identity, wildcard ordering/8.3 aliases and surrogate replacement cardinality are unknown | No; explicit profiles and falsification probes above |
 | Medium | Wildcard directory lookup follows host directory symlinks and enumeration is not an atomic namespace snapshot; Windows reparse-point equivalence or drive confinement is not claimed | No; preserves the existing mapped-host filesystem boundary; immutable controlled inputs are verified by the runner |
 | Medium | Existing loader failure consumes monotonic address cursor/history; abort removes live payload/image/traps, not historical indices | No; preserved existing contract |
 | Medium | If LDR unlink cleanup itself fails, existing chained image release can retain mappings with a fatal `p.fail` diagnostic; resource recovery is not unconditional | No; successful-cleanup rollback is tested, corrupted-cleanup recovery is not claimed |
 | High | Guest commitment OOM is handled, but infallible host Vec parsing/conversion/clone paths do not establish complete host-global OOM containment | No; host-memory pressure beyond tested guest admission remains unknown and requires subsequent resource-policy work |
-| Medium | Existing `kernel::command_line_a` explicitly rejects non-ASCII conversion; the new best-fit table is currently used only by CRT startup, not every ANSI API | No for this dependency group; broader Windows ANSI coverage remains incomplete, without a fabricated successful conversion |
+| Medium | `GetCommandLineA` converts with the same Windows-1252 best-fit table as CRT startup. Not every ANSI API does: [file](windows-files.md) and [named-object](windows-threading.md) functions accept ASCII only | No for this dependency group; broader Windows ANSI coverage remains incomplete, without a fabricated successful conversion |
 
 ## Provenance and verification
 
@@ -138,6 +138,13 @@ or C-ABI file is changed.
 Host: AArch64 macOS, `aarch64-apple-darwin`; stable Rust 1.98.1
 (`48a229ceaefd4985c50990b14116b6d856af0985`, LLVM 22.1.8).
 Commands below use `cargo +stable` and `--locked` unless noted.
+
+Since December 2026: the `user_windows` commands below also need
+`--features all-guests,all-personalities`. The Windows library tests are in the
+`rax-user-windows` package, so `--lib user::windows::dll::crt` in the root package
+selects none of them. Run them with
+`cargo +stable test --locked -p rax-user-windows --lib dll::crt -- --test-threads=1`.
+The commands are listed as they ran.
 
 | Gate | Result |
 |---|---|
@@ -221,6 +228,8 @@ are not converted into architectural facts.
 
 Publication is verified separately against actual Git state after this record
 is committed; no self-referential commit hash or premature push claim is stored.
-The whole Windows userland goal remains active. Ordinary linked CRT startup,
-stdio/termination, locale/FP and broader ANSI services remain required; native
-Windows equivalence is not claimed.
+The whole Windows userland goal remains active. Ordinary MinGW `main` and `wmain`
+programs now start and exit on all three ABIs, and
+[byte stream I/O](windows-crt-stdio.md) is implemented.
+[Windows CRT foundation](windows-crt.md) lists what is still missing. Broader ANSI
+services remain incomplete, and native Windows equivalence is not claimed.

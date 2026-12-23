@@ -98,6 +98,7 @@ shared extents, memfd seals, memory controls, and process-memory access.
 | x86-64 | CPL 3 | `SYSCALL` |
 | i386 compatibility | CPL 3, IA-32e compatibility mode | `INT 0x80` |
 | AArch64 | EL0t | `SVC` |
+| ARM EABI compatibility | AArch32 User mode | `SVC` |
 | RV64 | U-mode | `ECALL` |
 
 The Darwin personality uses the x86-64 and AArch64 adapters with XNU's
@@ -121,21 +122,30 @@ The i386 conversion table is a separate, partial ABI.
 
 Linux guest threads can run on separate host threads. Use
 [`--threading-mode deterministic`](../getting-started/linux-programs.md)
-to schedule them on a single host thread. Guest child processes run as
-host processes.
+to schedule them on a single host thread. With host services, as in
+`rax-user`, a guest child process is a host process. In the
+[closed embedding profile](user-mode/embedding.md) it is a guest process
+inside the same emulator.
+
 Files, sockets, and IPC can use host resources, and `--sysroot` is a path
 overlay. Host and ABI limits are listed in
 [Status and limitations](../reference/status-and-limitations.md#required-user-mode-qualifications).
 
 The [ABI reference](user-mode/linux-abi.md) describes program construction and
 syscall conversion. The runtime topics above describe each subsystem's state
-and transitions. The Linux personality is separate from the C engine ABI.
+and transitions.
+
+An `rax_engine` handle of the C API has no Linux personality. Since ABI 1.9 the C
+process API (`rax_process_open_image`) runs Linux programs in the closed profile.
+See [Embedding](../embedding.md).
 
 ## Darwin personality
 
 The behavior reference is the vendored
-[XNU 12377.121.6 source](../specifications/darwin/xnu-12377.121.6.provenance.md);
-programs run against the host's macOS user space. The
+[XNU 12377.121.6 source](../specifications/darwin/xnu-12377.121.6.provenance.md).
+With host services, programs use the host's macOS libraries or a guest root given
+with `--sysroot`. The closed profile uses supplied files and also runs on Windows
+and Linux hosts. The
 [Darwin reference](user-mode/darwin.md) describes process construction,
 `fork`, `execve`, and `posix_spawn`, kernel entry, Mach IPC and the MIG
 servers, the shared region, sockets, process information, the emulated

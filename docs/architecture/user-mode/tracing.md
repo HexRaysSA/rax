@@ -13,11 +13,13 @@ qualifications remain in [Status and limitations](../../reference/status-and-lim
 Implementation: `ptrace`: the tracee's side in `ptrace::tracee`, the tracer's
 requests in `syscall::ptrace`.
 
-A tracer and its tracee are separate host processes, joined by the link each `fork`
-makes between parent and child (an `AF_UNIX` stream pair carrying framed messages):
-a process traces its children or its parent along them, and the processes its
-tracees fork along links passed to it, and any other process is out of reach
-(`EPERM`).
+A tracer and its tracee are separate host processes, joined by a link (an `AF_UNIX`
+stream pair carrying framed messages). Each `fork` links the child to its parent and to
+every other live ancestor, so a process can trace any of its ancestors and descendants,
+also after a process between them has exited. The processes a tracee forks are traced
+along links passed to the tracer. Any other process is out of reach (`EPERM`).
+
+The [closed profile](embedding.md) denies process tracing.
 
 ### Memory and register requests
 
@@ -72,8 +74,8 @@ entering a handler stops before its first instruction. RISC-V has neither
 
 ### Block-step
 
-x86-64 alone block-steps (`PTRACE_SINGLEBLOCK`, `EIO` elsewhere): the thread still
-runs one instruction at a time, and traps only after one that branches, as
+Only x86-64 and i386 tracees block-step (`PTRACE_SINGLEBLOCK`, `EIO` elsewhere): the
+thread still runs one instruction at a time, and traps only after one that branches, as
 `DEBUGCTL.BTF` makes the processor do. Before each instruction its bytes and the
 state before it decide (`user::cpu::x86_64::branch`): `JMP`, `CALL`, `RET`, `IRET`,
 the `FF /2`..`/5` forms, and APX `JMPABS` always branch; `Jcc`, `LOOP*`, and `JRCXZ`
@@ -93,6 +95,11 @@ and shadow-stack pointer (`NT_X86_SHSTK`: `ENODEV`) have no contents here, as
 `ioperm` is refused and the CPU has no user shadow stacks. A read's error comes
 before its copy out, and a write's refusal before its buffer counts, where
 `copy_regset_to_user` and `copy_regset_from_user` put them.
+
+A tracer sets execution breakpoints through the debug registers: x86-64's `u_debugreg`
+words of `struct user` (`PEEKUSR` and `POKEUSR`), and AArch64's `NT_ARM_HW_BREAK`. Data
+watchpoints are not implemented. A write to `u_debugreg` can select one without an
+error, but it never stops the tracee. AArch64's `NT_ARM_HW_WATCH` returns `EINVAL`.
 
 ### Pending signals and rseq queries
 

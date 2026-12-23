@@ -99,8 +99,14 @@ older than the target (a reused PID) or than two seconds (a duplicate a pending
 signal absorbed) are ignored. A signal from another process keeps the host's report.
 
 Signals that report an emulator failure (`SIGSEGV`, `SIGBUS`, `SIGILL`, `SIGFPE`,
-`SIGTRAP`, `SIGABRT`) keep their host dispositions. A guest killed by a signal
-without a core dump ends `rax-user` with the same host signal.
+`SIGTRAP`, `SIGABRT`) keep their host dispositions.
+
+When a signal kills the guest, `rax-user` normally ends with the same host signal. In
+these cases, it exits with status 128 + N instead:
+
+- the signal's default action dumps core
+- the signal is `SIGSTKFLT`, `SIGPWR`, or a real-time signal
+- `rax-user` runs with `--no-signal-forwarding`
 
 ## Timers and restarts
 
@@ -118,9 +124,11 @@ back the time left and `revents` as `poll_select_finish` and `do_sys_poll` do.
 Implementation: `time::posix_timers`.
 
 The state machine of `kernel/time/posix-timers.c` and `posix-cpu-timers.c` over
-expiries in nanoseconds on a base clock (host wall-clock or monotonic time, or the
-emulator's CPU time); relative `CLOCK_REALTIME` settings count on monotonic time, as
-`common_hrtimer_arm` makes them. Expiry is found lazily: the scheduler passes the
+expiries in nanoseconds on a base clock (host wall-clock or monotonic time, or CPU
+time); relative `CLOCK_REALTIME` settings count on monotonic time, as
+`common_hrtimer_arm` makes them. With host services, CPU-time timers count the
+emulator's CPU time. In a closed process, they count the CPU time of the guest process
+or thread. Expiry is found lazily: the scheduler passes the
 time between slices (and sleeps no longer than the next wall-clock or monotonic
 expiry), and an expired timer queues its one preallocated signal record, tagged with
 the timer in the pending queue (`SIGQUEUE_PREALLOC`).

@@ -95,6 +95,33 @@ tool and binary hashes. The
 [retained Microsoft references](../../../../docs/specifications/windows/services/slist/README.md)
 define the public API surface; native Windows execution remains unknown.
 
+## Notes on the pinned CRT fixture pages
+
+The manifests of `crt_bootstrap`, `crt_exit`, `crt_onexit`, `crt_startup`,
+`crt_stdio` and `crt_termination` pin their READMEs, which keep their original
+text. As of December 2026:
+
+- Those pages call ordinary compiler startup unproved. `crt_normal_exit` now runs
+  the six ordinary `main` and `wmain` programs of `crt_stdio`, built with
+  MinGW-w64 or Zig, on x86, x64 and ARM64. They must exit with 0 and write
+  nothing. x86 programs built with MSVC still stop during startup; see
+  [Ordinary MSVC startup check](#ordinary-msvc-startup-check).
+- The x87 defect that the `crt_bootstrap` page calls unknown was the decoding of
+  a 32-bit absolute operand as RIP-relative in compatibility mode. It is fixed;
+  see [x87 compatibility-mode addressing](../../../../docs/architecture/user-mode/windows-x87-compat-address.md).
+- `build.rb` in `crt_bootstrap`, `crt_exit` and `crt_termination` does not search
+  `PATH`. Set `CLANG_BIN`, `LLD_LINK_BIN`, `LLVM_DLLTOOL_BIN` and
+  `LLVM_READOBJ_BIN` to absolute paths, and also `LLVM_OBJDUMP_BIN` for
+  `crt_bootstrap`.
+- `crt_stdio/build.sh` looks for the two GCC compilers in a Homebrew directory.
+  Set `GCC_X86_BIN` and `GCC_X64_BIN` to use others.
+- `crt_exit/baseline.rb` needs the path of the preserved `rax-user` whose SHA-256
+  is `executable_sha256` in `baseline.json`. The path on that page was a temporary
+  directory.
+- The `descriptors` program of `crt_stdio` calls `_wfdopen` only. The MSVCRT and
+  UCRTBASE builds of the programs that open streams through `common.h` cover
+  `_fdopen`.
+
 ## Ordinary MSVC startup check
 
 [`msvc-startup-check.sh`](msvc-startup-check.sh) is the only file this check

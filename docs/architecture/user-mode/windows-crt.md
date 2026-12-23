@@ -10,11 +10,24 @@ the continuing Windows userland objective, not a complete C/C++ runtime.
 
 The authoritative export lists are in `crates/user/windows/src/dll/crt/`. Unsupported
 functions retain the loader's explicit missing-export execution diagnostic.
-Normal compiler CRT startup,
-onexit tables, standard I/O, formatted I/O, locale, math, C++ exceptions, debug
-CRT and over-aligned allocation remain required subsequent groups. No success
-stub substitutes for them. In particular, a custom-entry PE testing CRT imports
-is not evidence that a normal MSVC or MinGW startup graph runs.
+Later groups added onexit tables, byte I/O on existing streams, descriptors and
+handles, formatting into buffers, the C locale, scalar math, aligned allocation
+and ordinary MinGW `main`/`wmain` startup. The C locale, scalar math and aligned
+allocation are in `ucrtbase.dll` only.
+
+These parts are still missing: C++ exceptions, `__C_specific_handler`, the debug
+CRT, opening files by name (`fopen`, `_open`), seeking, line and character I/O,
+Unicode text modes, printf-style output to streams, locales other than C, process
+termination functions in `msvcrt.dll` and x86 MSVC startup. The list is not
+complete; check the export lists for a given function. A program can open a file
+with `CreateFileW` and turn the handle into a stream with `_open_osfhandle` and
+`_fdopen`; see [streams and descriptors](windows-crt-stdio.md).
+
+No success stub substitutes for the missing parts. In particular, a
+custom-entry PE testing CRT imports is not evidence that a normal MSVC or MinGW
+startup graph runs; see [normal-exit synchronization](windows-normal-exit-sync.md)
+and the [MSVC startup check](../../../tests/fixtures/user/windows/README.md#ordinary-msvc-startup-check)
+for that evidence.
 
 Constructor-table traversal is implemented separately in
 [windows-crt-initializers.md](windows-crt-initializers.md). The foundation-only
@@ -71,13 +84,13 @@ pre-existing untracked files are outside ownership.
 
 | ID | Assumption | Basis | Dependent result | Stress test | Falsification probe | Status |
 |---|---|---|---|---|---|---|
-| C1 | Guest mappings cannot change concurrently during one checked HLE operation | Serialized scheduler and existing AddressSpace contract | Guest-memory probing/copy and allocator publication | Last-page protection/guard or commitment failure | Concurrent mapping mutation through a retained AddressSpace clone | Retained execution prerequisite |
+| C1 | Guest mappings cannot change concurrently during one checked HLE operation | Every service holds the process mutex. When guest threads run in parallel, a CRT service also stops all other guest threads of the process before it runs, so they cannot change guest bytes during the call | Guest-memory probing/copy and allocator publication | Last-page protection/guard or commitment failure | Concurrent mapping mutation through a retained AddressSpace clone | Confirmed by source for guest threads; retained execution prerequisite for other holders of the AddressSpace |
 | C2 | Runtime identity is the live built-in module containing the entered trap slot | Ctx.entry_pc and module registry, not caller-selected guest metadata | Separate CRT heap/error/handler namespaces | Dynamic loading and nested calls to both runtimes | Cross-runtime fixture observes shared errno address or handler | Confirmed by source, units and three-ABI compiled runtime-isolation probes |
 | C3 | Public thread-local error/handler contracts select guest thread identity | Microsoft CRT documentation | Error state across threads and fibers | Fiber migration and thread termination/reuse | Native probe showing specified storage follows a fiber rather than the calling thread | Retained public-contract profile; private native storage unknown |
 | C4 | Checked guest access is the fault authority; exact native CRT partial-write/fault order is not established | Existing checked memory APIs; native oracle unavailable | Memory/string fault behavior | NUL at a page end, read-only destination and skipped guard | Native trace of identical faulting CRT invocation | Retained; native ordering unknown |
 | C5 | Synthetic CRT images implement only named admitted exports, not a particular binary build's complete ordinal/layout ABI | Synthetic PE builder, named import fixtures and documentation-only `_invalid_parameter` admission | Registry and API-set host selection | Missing export and unknown contract version | Native DLL export/ordinal comparison for a pinned Windows build | Confirmed admitted surface; retained version/ordinal profile, native `_invalid_parameter` availability unknown |
 | C6 | CRT routines run with their default new-handler mode unless genuine mode APIs are implemented | Microsoft allocation documentation and explicit missing-export diagnostics | OOM returns and callback scope | Attempt to call unsupported new-mode export | A mode-changing API succeeds without actual handler/retry behavior | Retained default-mode scope |
-| C7 | Normal CRT startup and I/O cannot be inferred from custom-entry fixture success | Actual startup dependency audit and fixture source entry points | Full-objective completion boundary | Link a normal MSVC/MinGW main program | Inspect final imports and execute its unmodified startup graph | Confirmed boundary; full startup remains incomplete |
+| C7 | Normal CRT startup and I/O cannot be inferred from custom-entry fixture success | Actual startup dependency audit and fixture source entry points | Full-objective completion boundary | Link a normal MSVC/MinGW main program | Inspect final imports and execute its unmodified startup graph | Confirmed boundary; ordinary MinGW startup is tested separately, x86 MSVC startup remains incomplete |
 | C8 | Zero-count memory/bounded-copy operations perform no access, while string append still finds/writes its terminator | Explicit personality policy; Microsoft strncpy page contains inconsistent return/error statements | Hostile zero-count pointer tests | NULL and unmapped pointers, count 0, unbounded scan | Pinned native invocation and callback/errno/fault trace | Retained policy; native zero/NULL ordering unknown |
 | C9 | Installed import-library IAT evidence selects an admitted legacy subset, not the complete native Windows 11 export inventory | MinGW legacy native imports versus static compatibility members; Microsoft get-errno YAML lists msvcrt.dll among locations | Separate common/UCRT tables | Dynamic lookup of excluded legacy helpers and direct UCRT imports | Export-table capture from a pinned native msvcrt.dll build | Retained conservative admission; full native inventory unknown |
 | C10 | Numeric allocation ceiling and private allocation geometry use the retained SDK/shared-heap profile | MinGW `_HEAP_MAXREQ` excerpt and existing checked heap implementation | SIZE_MAX rejection, requested-size `_msize`, non-LFH `_expand` and zero-allocation geometry | Maximum-width request, failed in-place growth and zero-size shrink | Probe the identical calls against a pinned native CRT DLL and heap configuration | Retained profile; exact native geometry unknown |
@@ -146,12 +159,12 @@ Secure, locale, multibyte and C++/stdio aliases are not supplied as success stub
 | Direct execute | Unchanged semantics; exercised by actual PE execution |
 | CPU state | Existing scalar Cdecl/Win64/ARM64 argument and continuation state reused; no architectural state layout change |
 | Memory/MMU | Affected at the personality layer: checked CRT spans, heap ownership, per-thread storage and teardown |
-| SMIR lift | Unaffected: Windows guests step direct interpreters |
+| SMIR lift | Unaffected: no lifter change |
 | SMIR IR | Unaffected: no operation added |
 | SMIR interpreter | Unaffected: no new IR behavior |
 | Optimizer | Unaffected: no optimization/admission changes |
-| Native lowering | Unaffected: no native CRT/JIT code generation |
-| JIT runtime | Unaffected: no native Windows admission |
+| Native lowering | Unaffected: no lowering change |
+| JIT runtime | Unaffected: the CRT services do not depend on the JIT. Windows guest code can run [as native code](windows.md) when `smir-jit` is built in, unless `RAX_NO_JIT` is set |
 | Backend | Unaffected: no KVM/HVF/software adapter state interface changes |
 | Machine/device | Unaffected: process personality, not guest kernel or board |
 | Oracle/analysis | Unaffected: static instruction analysis interfaces unchanged |
@@ -215,8 +228,9 @@ private native capacity; `_expand` uses the shared non-LFH in-place geometry
 [C10]. Normal allocation OOM reports ENOMEM (12); EINVAL is 22. Win32 LastError
 and `_doserrno` are not overwritten to emulate errno.
 
-Each runtime's thread cell occupies 8 bytes: a 32-bit errno followed by a
-32-bit Windows unsigned-long `_doserrno`, independently of pointer width.
+Each runtime's thread cell block occupies 12 bytes on x86 and 16 bytes on x64 and
+ARM64: a 32-bit errno, a 32-bit Windows unsigned-long `_doserrno` and a
+pointer-width [exception slot](windows-crt-bootstrap.md).
 Existing read-only cells remain readable by accessors; allocator mutation
 preflights the errno write before resizing/publication [C4]. Lazy establishment
 failure uses C11. Malformed, freed, private-cell and foreign-runtime block
@@ -253,8 +267,10 @@ unwinding, poisoned shadow-space behavior or ordinary compiler CRT startup.
 
 ## Bounded findings
 
-High — Complete Windows userland remains unimplemented, including raw numeric
-NT service tables, full CRT startup/I/O/C++ and GUI/network/registry services.
+High — The Windows userland is incomplete. CRT and registry services are partly
+implemented; C++ exceptions and complete GUI and network services are missing. Raw
+NT service numbers work only with installed libraries, because RAX decodes them from
+the selected NTDLL and Win32u; without installed libraries they are rejected.
 This blocks declaring the full objective achieved, not this semantic group's
 validation. Native Windows oracle execution and private modern layout fidelity
 remain unknown.
@@ -275,8 +291,9 @@ need a separate stack state-machine group. Existing fiber growth does not prove
 ordinary-thread stack fidelity. These issues do not block named CRT foundation
 tests but remain relevant to full Windows compatibility.
 
-Medium — A long host-side CRT scan/copy occupies one serialized HLE call; guest
-instruction-slice fairness does not preempt it. This group must not introduce a
+Medium — A long host-side CRT scan/copy occupies one HLE call. It holds the process
+mutex and keeps all other guest threads of the process stopped until it returns.
+Guest instruction-slice fairness does not preempt it. This group must not introduce a
 silent string-length ceiling to hide that scheduling limitation.
 
 Medium — Workspace all-target builds emit the existing `librax.rlib` output
@@ -332,6 +349,12 @@ CLI: all failed with `0xC0000135`, shell exit 53, with zero timeouts. This is
 old-RAX regression evidence, not native Windows execution. The integrity test
 checks receipt identity, configuration, complete two-slice matrix and input
 hashes against the final manifest, not merely the existence of a receipt file.
+
+Since December 2026: the `user_windows` commands below also need
+`--features all-guests,all-personalities`, and the CRT unit tests are in the
+`rax-user-windows` package. Run them with
+`cargo +stable test --locked -p rax-user-windows --lib dll::crt -- --test-threads=1`.
+The commands are listed as they ran.
 
 Commands, from repository root:
 

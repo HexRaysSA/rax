@@ -13,9 +13,7 @@ runs in parallel must not see each other's queues and identifiers.
 
 The execution matrix is x86-64, AArch64, and RV64 for every case, and
 i386 for the cases whose programs `build.sh` builds for it: those that run
-as compatibility tasks (the rest have 64-bit-only code, take a branch meant
-for another architecture, or check what the oracle kernel's configuration
-changes; `build.sh` names each), and the cases of `cases-i386.txt`, whose
+as compatibility tasks, and the cases of `cases-i386.txt`, whose
 programs are built for i386 alone (`sigframes`: the i386 signal frames, printed
 relative to a fixed alternate stack; `futex32`: the 32-bit robust list and
 futex timeouts; `ipc32`: System V IPC's direct calls, the `ipc`
@@ -28,9 +26,14 @@ structures, the i386 register view, and a stop ended by `SIGKILL`). The i386
 results come from
 Linux 6.19 for x86-64 itself (see [Provenance](#provenance)); the
 library tests under `crates/user/linux/src/tests/i386/` cover the conversions
-call by call. ARM EABI (hard-float, A32 code) runs the cases whose programs
-`build.sh` builds for it, as compatibility tasks of Linux 6.19 for arm64,
-which recorded them, and the cases of `cases-arm.txt`, whose programs are
+call by call. `build.sh` explains why `iovec`, `ptrace`, `ptracestops`,
+`ptraceregs`, `ptraceblock`, `sockets`, and `fdinfo` have no i386 build.
+`process`, `timers`, `hostsig`, `events`, `seccomp`, `admin`, `kcmp`, and
+`rseq` have none either, and no reason is recorded for them.
+
+ARM EABI (hard-float, A32 code) runs the cases whose programs `build.sh`
+builds for it, as compatibility tasks of Linux 6.19 for arm64, which recorded
+them, and the cases of `cases-arm.txt`, whose programs are
 built for ARM alone (`armframes`: the AArch32 signal frames, printed
 relative to a fixed alternate stack, the frame, or the `[sigpage]`, with
 their VFP record, return code, edited context, and fault records, the
@@ -43,6 +46,7 @@ boots.
 | Path | Content |
 |---|---|
 | `src/*.c` | Self-checking C sources. Each check prints `ok <name>` or `FAIL <name>: ...`. |
+| `src/closed_linux_*.c`, `src/installed_pipe.c`, `src/installed_spawn.c` | Sources for the C API process tests. `build.sh` does not build them, and they have no recorded case. |
 | `build.sh` | Rebuilds `bin/` and `manifest.toml`. |
 | `bin/<arch>/<program>` | Static, stripped executables for `x86_64`, `aarch64`, and `riscv64`, and for `i386`, `arm`, and `thumb` (subsets). |
 | `manifest.toml` | Toolchain, flags, and SHA-256 of every binary (checked by the test). |
@@ -138,9 +142,9 @@ boots.
 - The build is reproducible: running `build.sh` twice produces identical
   `manifest.toml` hashes, and adding a program leaves the others' hashes
   unchanged.
-- Size: 318 binaries (56 programs × 3 architectures, 49 for i386, eight
-  of them i386-only, 51 for ARM, one of them ARM-only, and 50 for
-  Thumb-2), 11,824 KiB in total (`du -k`); each
+- Size: 348 binaries (61 programs × 3 architectures, 54 for i386, eight
+  of them i386-only, 56 for ARM, one of them ARM-only, and 55 for
+  Thumb-2), about 14,000 KiB in total (`du -k`); each
   is stripped and statically linked so that no guest sysroot is needed.
 - The expected results were recorded with `record-expected.sh` on the
   Linux kernel named in `expected/ORACLE` (OrbStack Linux 7.0.14, arm64).
@@ -249,8 +253,10 @@ boots.
   `expected/ORACLE-kernel-x86_64`; RV64's copied from AArch64): io_uring
   changed after 6.19 (the Docker kernel, 7.0, reports other ring offsets
   and puts a failed NOP's error in its CQE), and neither the x86-64 nor the
-  RV64 binfmt handler translates its calls (`ENOSYS`). All five of each
-  case's recordings (the native two, i386, ARM, and Thumb-2) are identical.
+  RV64 binfmt handler translates its calls (`ENOSYS`). The five recordings
+  (the native two, i386, ARM, and Thumb-2) are identical for each case except
+  `uringtimeout`. There, the 32-bit recordings check that a 32-bit caller's
+  `tv_nsec` is its low word, and the 64-bit ones check a negative `tv_nsec`.
 - The Thumb-2 results were recorded in the same boots of a rebuilt kernel
   (same script and configuration; `expected/ORACLE-thumb`), which
   reproduced every ARM recording byte for byte; four recordings in a row

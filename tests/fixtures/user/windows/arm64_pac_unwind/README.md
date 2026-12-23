@@ -51,10 +51,11 @@ reversible and changed no fixture bytes.
 | P1 | Windows `WinCpu::new(Arm64)` continues to select the non-PAuth ARMv8.2 CPU. | `A64UserCpu::new` and `ArmFeatures::armv8_2_base`; a unit directly inspects the resulting Windows CPU. | PAC unwind markers are counted hints, not authentication. | Enable PACA/PACG in the Windows CPU and rerun the profile assertion; feature state must then reach the unwinder or the feature must be rejected. | confirmed for current source |
 | P2 | The LLVM-produced metadata is stable for the pinned toolchain. | Exact binary and tool hashes plus `llvm-readobj` observation. | Full and packed integration coverage. | Rebuild twice, compare hashes, inspect both `.pdata` entries. | confirmed for recorded toolchain |
 
-High-impact boundary: actual PAuth signing/authentication and key state are
-unimplemented; enabling PAuth without extending this unwind contract would
-invalidate the selected profile. ARM64 SVE and custom-stack unwind records
-remain deliberately rejected. The fixture adds no native Windows oracle and
-no ARM64EC or raw Windows SVC service-table claim. Generation takes O(B) time
-and O(B) output space for B PE bytes; the selected unwind operations take O(U)
-time and O(U) decoded space for U unwind bytes.
+High-impact boundary: the RAX AArch64 CPU implements PAuth signing, authentication
+and keys, but the Windows guest CPU has PAuth off and the unwinder does not
+authenticate return addresses. Enabling PAuth for Windows without extending this
+unwind contract would invalidate the selected profile. ARM64 SVE and custom-stack
+unwind records remain deliberately rejected. The fixture adds no native Windows
+oracle and no ARM64EC or raw Windows SVC service-table claim. Generation takes
+O(B) time and O(B) output space for B PE bytes; the selected unwind operations
+take O(U) time and O(U) decoded space for U unwind bytes.

@@ -46,7 +46,7 @@ userland compatibility remains an active, incomplete objective.
 |---|---|---|---|---|---|---|
 | E1 | SDK 10.0.26100.0 retail dynamic, unmanaged desktop, application-default state is the selected runtime profile | Exact publisher source/member receipts and genuine three-ABI DLL exports | Cleanup modes, normal OS exit, terminating DLL flush | Six APIs, returning repeats, recursive registration, raw/forced OS exit | Run identical probes under the pinned DLLs with different link/process policy | Retained; native equivalence unknown |
 | E2 | The selected modern x86/x64 target has processor feature 23, PF_FASTFAIL_AVAILABLE | SDK abort branch; ARM64 is unconditional | Default abort forced status `0xC0000409` | Handler return/fault, enabled/disabled report-fault flag | A selected target without PF23 would require the report-fault fallback | Retained profile; pre-fast-fail hosts unsupported |
-| E3 | Single scheduler execution serializes one host metadata operation | Existing process scheduler contract | Global signal action snapshot/reset and builtin publication | Reentrant handlers and callbacks; loader publication failure | Concurrent unsynchronized mutation of the retained process/address space | Confirmed for admitted execution |
+| E3 | The process mutex serializes one host metadata operation | Every built-in service holds the process mutex, also when guest threads run on separate host threads | Global signal action snapshot/reset and builtin publication | Reentrant handlers and callbacks; loader publication failure | Concurrent unsynchronized mutation of the retained process/address space | Confirmed for admitted execution |
 | E4 | Successful builtin publication models its initialization completion | Transactional data initialization occurs before trap publication | Reverse-ready UCRT detach position | Native DLL dependencies, late builtin load, failed publication | Identified native loader-order witness contradicts this position | Retained personality profile; native exact order unknown |
 | E5 | CRT-private allocation and callback storage ownership preconditions remain valid | Prior global queue register G4/G5 and stdio S2/S3 | Registry drains, flush identity checks | Raw-free/foreign close, equal-address ABA, repair-time reconfiguration | Allocation/HANDLE generation oracle | Retained; non-ABA failures explicit, identical metadata ABA unknown |
 | E6 | Synthetic frame boundaries represent HLE ownership, not guest image unwind metadata | Checked callback entry SP and original caller state are captured by the dispatcher | Filter search position, available cleanup pass and transparent outer search | Nested exact/any filters, inner guest search/unwind handlers, VEH repair, fibers/pruning, terminal cleanup-data fault | A scope crosses before an inner handler, consumes the caller's cleanup, or an unmatched bridge fabricates a callback return | Confirmed for the admitted implementation; native language-personality equivalence unknown |
@@ -147,6 +147,13 @@ byte-roundtrip checks requiring the absent `microkernel/microkernel.bin`.
 They are outside the affected Windows planes. No skipped or filtered cases
 are counted as behavioral evidence for this group.
 
+Since December 2026: the `user_windows` commands below also need
+`--features all-guests,all-personalities`. The Windows library tests are in the
+`rax-user-windows` package, so `--lib user::windows::` in the root package selects
+none of them. Run them with
+`cargo +stable test --locked -p rax-user-windows --lib -- --test-threads=1`.
+The commands are listed as they ran.
+
 Commands for the build, library and integration gates:
 
 ```sh
@@ -197,10 +204,13 @@ NuGet signature authentication and native Windows execution remain unknown;
 raw SDK members are excluded from the tracked archive. All three new Ruby
 retrieval/producer/observation scripts pass syntax checks.
 
-The ordinary unmodified main fixtures still stop at `_set_app_type` on all
-three guest ABIs in the current engine (status 125). That separate startup
+When this group was validated, the ordinary unmodified main fixtures stopped at
+`_set_app_type` on all three guest ABIs (status 125). That separate startup
 frontier and the additional imported language-personality/formatted-I/O/locale
-dependencies are not implemented by this termination group.
+dependencies are not implemented by this termination group. The
+[startup policy group](windows-crt-bootstrap.md) later added `_set_app_type`.
+Since the [normal-exit correction](windows-normal-exit-sync.md), ordinary `main`
+and `wmain` programs exit with 0 on all three ABIs.
 
 ## Acceptance audit and self-red-team
 
@@ -217,7 +227,7 @@ last rejection test for unwind dispositions 0/2/3.
 |---|---|
 | 1–2: exports, ABI, cleanup state/order | `termination/{exit,fatal,signal}.rs`, exit tests; PE modes 0–7 and 14–15 |
 | 3: retained ownership/fault/lock behavior | Checked calls, lock guards, HLE continuations, detach phase receipts; library setup/target/repair/reentry and terminal-disposal tests |
-| 4: search then selected cleanup/containment | `hle/exception.rs`, x86/table unwind support, all 14 boundary tests; PE modes 16–20 including actual second-pass U trace |
+| 4: search then selected cleanup/containment | `crates/user/windows/src/hle/exception/mod.rs`, x86/table unwind support, all 14 boundary tests; PE modes 16–20 including actual second-pass U trace |
 | 5: actual terminate/abort/TLS duplication | Fatal/signal implementation and PTD failure tests; PE modes 8–15 |
 | 6: dynamic DLL-detach flush | Stdio detach phases, transactional ready ledger, lifecycle filtering; 13 tests and every PE pending-byte/detach observation |
 | 7: independent corpus and gates | Exact fixture/source/IAT integrity, byte-identical builds, preserved-CLI replay, provenance replay and the gate counts above |

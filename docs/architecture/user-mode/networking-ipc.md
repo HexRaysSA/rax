@@ -13,6 +13,10 @@ qualifications remain in [Status and limitations](../../reference/status-and-lim
 
 Implementation: `net`, `syscall::net`.
 
+This section describes the host-services profile. A closed process has only
+[private `AF_UNIX` sockets](processes.md#private-unix-sockets) between its own guest
+processes; other families fail with `EPERM`.
+
 `AF_UNIX`, `AF_INET`, and `AF_INET6` sockets are host sockets, always non-blocking
 on the host; the personality keeps what Linux has and the host lacks (the name a
 Unix socket was bound to, the timeouts, Linux's reported buffer sizes, the listening
@@ -22,16 +26,18 @@ A call that would block sleeps on the socket (`Resume::Socket` records the bytes
 transferred, the timeout's end, and a batch position), so
 `SO_RCVTIMEO`/`SO_SNDTIMEO` end it with `EAGAIN` and a signal with `-ERESTARTSYS`,
 or `EINTR` once a timeout is set (`sock_intr_errno`). Unix paths resolve through the
-VFS to absolute host paths; a host path longer than the host's `sun_path` is reached
-through its directory (a `/proc/self/fd` link on Linux, a short-lived symbolic link
-on macOS). The abstract namespace is the host's on Linux; on macOS an abstract name
+VFS to absolute host paths. On a Linux host without a sysroot, a relative `bind` keeps
+the name the guest gave, so peers see that name. A host path longer than the host's
+`sun_path` is reached through its directory (a `/proc/self/fd` link on Linux, a
+short-lived symbolic link on macOS). The abstract namespace is the host's on Linux; on macOS an abstract name
 is a socket file in a per-user directory named by a hash, with the name recorded
 beside it and a lock file the binding socket holds, so a name is taken exactly while
 its socket lives. `SCM_RIGHTS` descriptors travel as host descriptors, so they reach
 other processes; each send also records the description by its host object's
 identity, so a receiver in the same process gets the same description (shared status
-flags), and a description without a host descriptor travels as a stand-in socket
-only that record resolves. Readiness is `sock_poll`'s: the host's mask on Linux; on
+flags), except for IP sockets on macOS hosts, which arrive as new descriptions. A
+description without a host descriptor travels as a stand-in socket only that record
+resolves. Readiness is `sock_poll`'s: the host's mask on Linux; on
 macOS, whose masks differ (no `POLLRDHUP`, `POLLHUP` after one shutdown, no
 `POLLOUT` after a shutdown, nothing for a new stream socket), it is derived from the
 `unix_poll`/`tcp_poll`/`datagram_poll` rules and the socket's state (`net::poll`).
@@ -60,10 +66,14 @@ queue.
 Implementation: `net::ifreq`.
 
 The socket `ioctl`s about interfaces (`SIOCGIFCONF`, `SIOCGIFINDEX`, `SIOCGIFNAME`,
-`SIOCGIFFLAGS`, `SIOCGIFHWADDR`, `SIOCGIFADDR`, and the rest) pass through to a
-Linux host with their `struct ifreq` bytes (every guest ABI is LP64, so the layout
-is the host's; `SIOCGIFCONF`'s buffer goes through a host copy). Elsewhere they are
-answered from the same view of the host's interfaces as netlink, routed by the
+`SIOCGIFFLAGS`, `SIOCGIFHWADDR`, `SIOCGIFADDR`, and others that fit in `struct ifreq`)
+pass through to a Linux host. The 64-bit ABIs use the host's layout; requests from i386
+and ARM EABI guests use `struct compat_ifreq` (32 bytes) and are converted.
+`SIOCGIFCONF`'s buffer goes through a host copy. Requests whose `ifr_data` points to
+more data (`SIOCETHTOOL`, `SIOCWANDEV`, the hardware timestamp and private driver
+requests) return `EOPNOTSUPP`.
+
+On other hosts, the requests are answered from the same view of the host's interfaces as netlink, routed by the
 socket's family as `sock_ioctl` routes them (`inet_ioctl` takes the IPv4 address
 requests, other families reach `dev_ioctl`, which does not know them), with the
 kernel's name handling (an alias's `:` suffix, the 16th byte cleared) and the
