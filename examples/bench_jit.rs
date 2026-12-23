@@ -2,8 +2,8 @@
 //!
 //! Runs small AArch64 kernels through `A64UserCpu` with native code enabled and
 //! reports sustained MIPS (million guest instructions per second) next to the
-//! interpreter's rate. The other examples only call `step()`, so they measure
-//! the interpreter.
+//! interpreter's rate. `bench_loop` and `bench_mem` call `step()`, so they
+//! measure the interpreter.
 //!
 //! Every kernel first runs once natively and once in the interpreter from the
 //! same state. A register, memory, or instruction-count difference is an error.

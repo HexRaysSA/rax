@@ -1,6 +1,8 @@
-# Exhaustive validation of every SELF-CONTAINED test (no external oracle needed),
+# Broad validation of the SELF-CONTAINED tests (no external oracle needed),
 # sharded by test binary across parallel jobs, on every unix native platform
-# (x64 + arm64 Linux, Intel + Apple-Silicon macOS).
+# (x64 + arm64 Linux, Intel + Apple-Silicon macOS). A few self-contained
+# binaries run only in ci.yml; README.md in this directory names the targets
+# that no workflow runs.
 #
 # Taxonomy (so no job is a silent no-op):
 #   * full-suite.yml (here)   - binaries that run with nothing installed, on all
@@ -10,7 +12,7 @@
 #   * kvm.yml                 - binaries gated on `kvm` + /dev/kvm.
 #
 # Why shard by binary instead of cargo-nextest: nextest runs each test in its own
-# process, and at ~124k tests the per-test spawn overhead dominates. Plain
+# process, and in a suite this large the per-test spawn overhead dominates. Plain
 # `cargo test` retains in-process parallelism for the host-independent corpus
 # shards. The unit and SMIR-host shards execute raw native JIT mappings and
 # verifier replays, so their individual harnesses are serialized while the
@@ -61,7 +63,7 @@ jobs:
           - { name: linux-x64,   os: ubuntu-24.04,     features: "--no-default-features --features all-guests,all-personalities,x86_64-suite,smir-jit" }
           - { name: linux-arm64, os: ubuntu-24.04-arm, features: "--no-default-features --features all-guests,all-personalities,x86_64-suite,smir-jit" }
           - { name: macos-arm64, os: macos-15,         features: "--no-default-features --features all-guests,all-personalities,x86_64-suite,smir-jit" }
-          # macos-intel drops smir-jit: its x86_64 trampoline uses GNU-as directives Apple's assembler rejects.
+          # macos-intel omits smir-jit. The trampoline has a Mach-O variant, but no lane of this suite covers it.
           - { name: macos-intel, os: macos-15-intel,   features: "--no-default-features --features all-guests,all-personalities,x86_64-suite" }
         shard:
           # unit tests + the self-contained boot / roundtrip / oracle binaries.

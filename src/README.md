@@ -114,6 +114,6 @@ Device models live in the [device packages](../crates/devices/). Machine
 modules wire them but do not duplicate or redistribute them.
 
 The Linux personality's three primary 64-bit ABIs share subsystem handlers;
-`crates/user/linux/src/syscall/compat/` owns i386 conversions and rejection of calls
-without a supported 32-bit layout. These process APIs do not construct a
+`crates/user/linux/src/syscall/compat/` owns the i386 and ARM EABI conversions and
+rejects calls without a supported 32-bit layout. These process APIs do not construct a
 machine or expose the complete personality through the C engine ABI.

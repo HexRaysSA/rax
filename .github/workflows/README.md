@@ -9,18 +9,18 @@ build sweep over many more ISAs via cross-compilation.
 | Workflow | Trigger | What it does |
 |---|---|---|
 | [`licensing.yml`](licensing.yml) | push, PR, dispatch | Resolves locked Cargo dependencies, then checks crate contents, license/notice synchronization and packaging regressions on Linux/macOS/Windows. |
-| [`ci.yml`](ci.yml) | push, PR | Fast gate. Checks [source growth and workspace dependencies](../../docs/development/repository-migration.md#structural-checks), compiles each guest, ISA package and personality alone, tests the standalone ASL parser, requires `rustfmt` + `clippy`, then **build all targets** and run a **core test slice**, including EVEX masking/JIT regressions, Arm guests on the x86-64 JIT, Linux process recordings, and Windows process fixtures, on the declared native platforms. |
-| [`full-suite.yml`](full-suite.yml) | nightly, dispatch | The registered suite, sharded by test binary across parallel jobs, on the declared Linux/macOS native platforms; runtime prerequisites can still cause self-skips. A separate job boots the bundled AArch64 Linux guest with one and four CPUs on x64 and arm64 Linux, and fails unless native code ran. |
-| [`cross.yml`](cross.yml) | push, PR, nightly | **Cross-compile** the core to many CPU architectures (build-only) to guard portability. |
+| [`ci.yml`](ci.yml) | push, PR, dispatch | Fast gate. Checks [source growth and workspace dependencies](../../docs/development/repository-migration.md#structural-checks), compiles each guest, ISA package and personality alone, tests the standalone ASL parser, requires `rustfmt` + `clippy`, then **build all targets** and run a **core test slice**, including EVEX masking/JIT regressions, Arm guests on the x86-64 JIT, Linux process recordings, and Windows process fixtures, on the declared native platforms. |
+| [`full-suite.yml`](full-suite.yml) | nightly, dispatch | Most registered test targets that need no external oracle, sharded by test binary across parallel jobs, on the declared Linux/macOS native platforms; runtime prerequisites can still cause self-skips. The other targets run in `ci.yml`, `differential.yml`, `kvm.yml` or `microkernel.yml`. No workflow runs `arm926_boards`, `pgo_build_script` or `pgo_script_safe`; the [CI check](../../tools/ci/structure/repository.py) records the reasons. A separate job boots the bundled AArch64 Linux guest with one and four CPUs on x64 and arm64 Linux, and fails unless native code ran. |
+| [`cross.yml`](cross.yml) | push, PR, nightly, dispatch | **Cross-compile** the core to many CPU architectures (build-only) to guard portability. |
 | [`differential.yml`](differential.yml) | nightly, dispatch | Installs the **QEMU/llvm-mc/clang oracles** so the differential harnesses actually diff (they skip otherwise). One job per guest arch. The AArch64 and RISC-V comparisons still skip, because the [oracles can't be built](../../docs/development/repository-migration.md#native-coverage) with the installed packages. |
-| [`ebpf-validation.yml`](ebpf-validation.yml) | push/PR (eBPF paths), weekly, dispatch | Runs the **eBPF/SBPF oracles live** on every plane (`bpf_conformance`, pinned Anza `solana-sbpf`, the runner's arm64 kernel, the pinned s390x kernel under QEMU and its verifier) and discharges the **Kani proofs** in 14 shards; pull requests run the oracle jobs only. |
-| [`kvm.yml`](kvm.yml) | push (kvm paths), nightly | Enables `/dev/kvm`, gates the **KVM backend** + release build, and retains host-dependent silicon differentials as nightly diagnostics. |
+| [`ebpf-validation.yml`](ebpf-validation.yml) | push/PR (eBPF paths), weekly, dispatch | Runs the **eBPF/SBPF oracles live** on every plane (`bpf_conformance`, pinned Anza `solana-sbpf`, the runner's arm64 kernel, the pinned s390x kernel under QEMU and its verifier) and discharges the **Kani proofs** in 14 shards. Pull requests run the conformance, Anza and kernel execution jobs; the kernel verifier job and the Kani proofs run only on pushes, weekly and on dispatch. |
+| [`kvm.yml`](kvm.yml) | push (kvm paths), nightly, dispatch | Enables `/dev/kvm`, gates the **KVM backend** + release build, and retains host-dependent silicon differentials as nightly diagnostics. |
 | [`sanitizers.yml`](sanitizers.yml) | nightly, dispatch, workflow changes | **ASan/TSan** on a core slice + a **stable/beta/nightly** toolchain sweep. |
-| [`microkernel.yml`](microkernel.yml) | every push, PR | Builds the **bare-metal microkernel test suite** for **x86_64, AArch64, ARMv6 and ARMv5TEJ** (nightly + build-std) and **boots five machine configurations** with the emulator at optimization level 1, asserting `RESULT PASS` and an identical cross-arch n-body checksum. |
-| [`windows-userland-library.yml`](windows-userland-library.yml) | push, PR, dispatch | Runs the unfiltered `rax-user-windows` library on Windows Server 2022 and 2025. The receipt records the package, commit, test counts and ntdll identity. Separate steps exercise the other engine libraries, `rax-vm` with two test threads, and the root library with `smir_components`. |
-| [`windows-installed-process.yml`](windows-installed-process.yml) | push, PR, dispatch | Runs the installed `cmd.exe /d /c ver` through the closed C API on native Windows x64 and ARM64, and compares the exit status and both output streams to the native process. |
+| [`microkernel.yml`](microkernel.yml) | every push, PR, dispatch | Builds the **bare-metal microkernel test suite** for **x86_64, AArch64, ARMv6 and ARMv5TEJ** (nightly + build-std) and **boots five machine configurations** with the emulator at optimization level 1, asserting `RESULT PASS` and an identical cross-arch n-body checksum. |
+| [`windows-userland-library.yml`](windows-userland-library.yml) | push, PR (source paths), dispatch | Runs the unfiltered `rax-user-windows` library on Windows Server 2022 and 2025. The receipt records the package, commit, test counts and ntdll identity. Separate steps exercise the other engine libraries, `rax-vm` with two test threads, and the root library with `smir_components`. |
+| [`windows-installed-process.yml`](windows-installed-process.yml) | push, PR (source paths), dispatch | Runs the installed `cmd.exe /d /c ver` through the closed C API on native Windows x64 and ARM64, and compares the exit status and both output streams to the native process. |
 | [`linux-installed-musl.yml`](linux-installed-musl.yml) | push (process paths), dispatch | Runs installed Linux programs, including musl ones, through the closed process API on a native x86-64 runner. |
-| [`windows-directory-events.yml`](windows-directory-events.yml) | push, PR, dispatch | Compares directory change notifications with native Windows on x64 and ARM64. |
+| [`windows-directory-events.yml`](windows-directory-events.yml) | push, PR, dispatch | Compares directory queries that signal an event on completion with native Windows on x64 and ARM64. It does not test change notifications. |
 | [`windows-exception-profile.yml`](windows-exception-profile.yml) | push, PR (service paths), dispatch | Observes exception entry, control flow guard and kernel services on native Windows Server 2022 and 2025, and compares the closed services with them. |
 | [`windows-clock-profile.yml`](windows-clock-profile.yml) | push, PR (profile paths), dispatch | Records the native clock profiles of Windows Server 2022 and 2025. |
 | [`darwin-trace-policy.yml`](darwin-trace-policy.yml) | push (policy paths), dispatch | Observes which processes macOS lets a debugger trace, and tests the parser of the observations. |
@@ -28,7 +28,7 @@ build sweep over many more ISAs via cross-compilation.
 | [`native-intel-hvf-mmio.yml`](native-intel-hvf-mmio.yml) | dispatch | Runs the Intel **HVF backend** natively with one selected MMIO, MSR or instruction profile. |
 | [`native-intel-hvf-availability.yml`](native-intel-hvf-availability.yml) | dispatch | Observes which Hypervisor.framework controls the hosted Intel Mac offers. It does not run the RAX backend. |
 | [`native-kvm-lapic-phase.yml`](native-kvm-lapic-phase.yml) | dispatch | Measures the native KVM timer count just before a one-shot LAPIC timer fires. |
-| [`capi-release.yml`](capi-release.yml) | `v*` tags, packaging PRs, dispatch | Five mandatory native SDKs plus seven experimental candidates (Windows ARM64, two native musl, four GNU/Linux cross targets executed under QEMU). Publishes validated tags after mandatory lanes pass; only fully tested candidate artifacts are included. |
+| [`capi-release.yml`](capi-release.yml) | `v*` tags, PR (engine, C API and packaging paths), dispatch | Five mandatory native SDKs plus seven experimental candidates (Windows ARM64, two native musl, four GNU/Linux cross targets executed under QEMU). Publishes validated tags after mandatory lanes pass; only fully tested candidate artifacts are included. |
 
 The all-target build, core test step and sanitizer workflow use one Cargo
 build job to keep library and test compilation from peaking together. The
@@ -75,22 +75,23 @@ Experimental build-only wasm: wasm32-wasip2 and wasm32-unknown-unknown.
 ## Design notes
 
 The default workspace test set includes the engine libraries. Windows native
-probe scripts select `cargo test -p rax --lib` so their test counts come from
-one binary. Other workspace libraries can report zero matching tests for
-the same filter. The Windows
-owning-library lane tests internal crates separately from `rax` to keep the
-process-library receipt bound to a single binary. The thread sanitizer selects
+probe scripts select `cargo test -p rax-user-windows --no-default-features --lib`
+so their test counts come from one binary. Other workspace libraries can report
+zero matching tests for the same filter. The Windows
+owning-library lane tests `rax-user-windows` in its own step and the other
+crates in later steps, which binds the receipt to a single binary. The thread sanitizer selects
 `sync::` in the core package, `atomic_ram::`, `code_pages::` and
 `reservations::` in the memory package, `storage::io_pool::` in the device
 package and the physical publication test in `rax-checkpoint`. A separate
 command selects `sched::` and the overlapping worker pool test in
-`rax-user-core`. The process embedding
+`rax-user-core`. A third command runs the `concurrency_*` integration targets
+serially. The process embedding
 runner tests address spaces and supplied filesystems in `rax-user-core`, guest adapters in
 `rax-user-cpu` and all three OS personalities directly. The debugger lane enables `rax-memory/debug` to cover scatter writes.
 
 - **Feature gating is per-platform and deliberate.** `kvm` is Linux/x86-only and
-  needs `/dev/kvm`; `smir-jit` pulls a `libc`-backed W^X runtime with x86_64 and
-  AArch64 host backends. Linux and Apple Silicon portable lanes enable
+  needs `/dev/kvm`; `smir-jit` adds a W^X runtime for Unix and Windows with
+  x86-64 and AArch64 host backends. Linux and Apple Silicon portable lanes enable
   `smir-jit`; Intel macOS portable lanes omit it. `x86_64-suite` is enabled
   throughout this core matrix so the gated x86-64 binaries compile. The
   workflow matrices define the exact feature selections.
@@ -117,7 +118,9 @@ runner tests address spaces and supplied filesystems in `rax-user-core`, guest a
   system emulator in `RAX_HEXAGON_QCOM_SYSTEM`. Guest vector tests use a
   separate [upstream build](https://github.com/qemu/qemu/tree/20c0565dea3cafee2ac9f1e9e28b4ee2b1df7746/target/hexagon)
   in `RAX_HEXAGON_UPSTREAM_SYSTEM` for the corrected privilege and trap
-  routing. Other user-mode fixtures use the distribution’s `qemu-hexagon`.
+  routing. Scalar floating-point cases, the scalar spec corpus and V66 packets
+  use the `qemu-hexagon` of that build through `RAX_HEXAGON_UPSTREAM_QEMU`. The
+  remaining user-mode fixtures use the distribution’s `qemu-hexagon`.
 - **Shared setup** lives in [`../actions/setup-rust`](../actions/setup-rust):
   toolchain install + `Swatinem/rust-cache` + CI build defaults.
 
@@ -136,9 +139,10 @@ binaries retain their full selection in the calling workflow.
 
 `ci.yml` selects `user_linux` in the serial core slice, and `full-suite.yml`
 selects it in the serial unit shard on Linux and macOS. Its syscall
-fixtures and morok whole programs compare recorded Linux output and exit
-status for x86-64, AArch64, and RV64. The output projection, translator
-substitutions, and i386 library-test boundary are described in the
+fixtures compare recorded Linux output and exit status for x86-64, AArch64
+and RV64 and, for a subset of the cases, i386, ARM and Thumb-2. The morok
+whole programs cover the three 64-bit architectures only. The output projection
+and translator substitutions are described in the
 [verification reference](../../docs/development/verification.md#linux-process-and-whole-program-comparisons).
 
 Both workflows request ignored tests, but the live Docker comparison
@@ -162,9 +166,12 @@ no Windows SDK, CRT, or native Windows runner is required. It checks startup,
 TEB/PEB state, calling conventions, heap and virtual-memory behavior, CLI
 selection, and malformed-image rejection. Fixture provenance and the
 specification-derived expectations are documented in the
-[fixture reference](../../tests/fixtures/user/windows/README.md); native
-Windows oracle coverage remains unavailable. The `ci_actions_pinned` contract
-checks Cargo registration and selection in both workflow commands.
+[fixture reference](../../tests/fixtures/user/windows/README.md). These
+fixtures have no native Windows recordings. Other workflows compare the
+personality with native Windows, for example `windows-installed-process.yml`,
+`windows-directory-events.yml` and the native replay steps of `ci.yml`. The
+`ci_actions_pinned` contract checks Cargo registration and selection in both
+workflow commands.
 
 ## Darwin process validation
 

@@ -1,6 +1,12 @@
-//! Microkernel runner - loads and runs the bare-metal microkernel example.
+//! Microkernel runner - loads and starts the bare-metal x86_64 microkernel.
 //!
-//! This demonstrates running a complete bare-metal Rust binary in the emulator.
+//! This example is out of date and cannot run the current microkernel. It loads
+//! the image at 0x100000 in 16 MiB of RAM. `guests/microkernel/linker/x86_64.ld`
+//! links the image at 0x1000000 and ends its heap at 0x1700000, so the absolute
+//! addresses in the image are outside guest RAM.
+//!
+//! Use `make test-microkernel`, or boot the image with the `rax` executable:
+//!   rax --backend emulator --arch x86-64 --kernel guests/microkernel/microkernel-x86_64.bin
 
 use std::sync::Arc;
 
@@ -54,7 +60,7 @@ fn main() {
     // Set up initial CPU state for 64-bit long mode
     let mut regs = Registers::default();
     regs.rip = LOAD_ADDR;
-    regs.rsp = 0x110000; // Stack at 0x110000 (per linker script)
+    regs.rsp = 0x110000; // Stack top relative to LOAD_ADDR (linked at 0x1010000)
     regs.rflags = 0x2; // Reserved bit must be 1
 
     let mut sregs = SystemRegisters::default();
