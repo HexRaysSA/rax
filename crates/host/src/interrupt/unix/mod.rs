@@ -82,6 +82,9 @@ pub(super) fn register(callback: impl FnOnce() + Send + 'static) -> io::Result<(
     // The handler may run until the process ends, so the descriptor stays open.
     let _ = wake.into_raw_fd();
     *stage = InterruptCallback::Registered;
+    drop(stage);
+
+    take_pending_interrupt();
     Ok(())
 }
 
@@ -183,16 +186,34 @@ fn wait(mut interrupts: PipeReader, start: SyncSender<()>) {
     }
 }
 
-/// Let this thread receive SIGINT. A process can be started with the signal
-/// blocked, and then every other thread has inherited that.
-fn accept_interrupts() {
-    // SAFETY: the calls initialize one signal set, and change only the mask of
-    // this thread.
+/// Let this thread receive SIGINT, and return the mask it had. A process can be
+/// started with the signal blocked, and then every other thread has inherited
+/// that.
+fn accept_interrupts() -> libc::sigset_t {
+    // SAFETY: the calls initialize both signal sets, and change only the mask
+    // of this thread.
     unsafe {
         let mut interrupt: libc::sigset_t = std::mem::zeroed();
+        let mut previous: libc::sigset_t = std::mem::zeroed();
         libc::sigemptyset(&mut interrupt);
         libc::sigaddset(&mut interrupt, libc::SIGINT);
-        libc::pthread_sigmask(libc::SIG_UNBLOCK, &interrupt, std::ptr::null_mut());
+        libc::pthread_sigmask(libc::SIG_UNBLOCK, &interrupt, &mut previous);
+        previous
+    }
+}
+
+/// Handle a blocked SIGINT that is pending for this thread alone, which the
+/// thread in [`wait`] cannot receive. macOS queues a signal for the process that
+/// way: if every thread blocks it, only the main thread can take it later
+/// (`get_signalthread` in XNU's `bsd/kern/kern_sig.c`).
+fn take_pending_interrupt() {
+    // POSIX delivers a pending signal before the call that unblocks it returns.
+    let previous = accept_interrupts();
+
+    // SAFETY: `previous` is the mask that this thread had, and only its mask
+    // changes.
+    unsafe {
+        libc::pthread_sigmask(libc::SIG_SETMASK, &previous, std::ptr::null_mut());
     }
 }
 
