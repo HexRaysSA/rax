@@ -151,12 +151,13 @@ cc app.c $(pkg-config --cflags --libs rax) -o app
 ```
 
 The `.pc` and CMake package paths are relative to their installed location, so
-SDKs can be moved. Static Unix linking requires platform system libraries:
+SDKs can be moved. Static linking requires platform system libraries:
 macOS CoreFoundation/Security/SystemConfiguration, iconv, objc and pthread;
-Linux pthread, dl, m, rt and util. `pkg-config --static --libs rax` supplies
-these dependencies; use the explicit `librax.a` path when both library forms
-are present and static linking is required. CMake's `rax::rax_static` selects
-the archive unambiguously. Shared libraries still depend on OS libraries.
+Linux pthread, dl, m, rt and util; Windows ws2_32, userenv, ntdll, bcrypt,
+advapi32 and synchronization. `pkg-config --static --libs rax` supplies these
+dependencies; use the explicit `librax.a` path when both library forms are
+present and static linking is required. CMake's `rax::rax_static` selects the
+archive unambiguously. Shared libraries still depend on OS libraries.
 
 `make -C capi test` builds the library and compiles/runs the examples.
 
