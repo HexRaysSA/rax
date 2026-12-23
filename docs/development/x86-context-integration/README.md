@@ -125,11 +125,12 @@ and Windows-native execution remain unqualified by these controls.
 | ID | Assumption and dependent result | Stress test / falsification probe | Status |
 | --- | --- | --- | --- |
 | I1 | The integration worktree is task-owned; main is committed input. | Compare primary HEAD/index/diff/untracked-name hashes before and after the group; reject unexpected task input. | Confirmed before merge and during qualification; recheck at commit. |
-| I2 | Context capture occurs between synchronous CPU/native invocations. | Existing active-native checkpoint rejection and pending-exit continuation tests; concurrent raw memory aliases remain outside this boundary. | Retained; whole-VM quiescence remains open. |
+| I2 | Context capture occurs between synchronous CPU/native invocations. | Existing active-native checkpoint rejection and pending-exit continuation tests; concurrent raw memory aliases remain outside this boundary. | Retained. The VM runtime now parks all vCPUs before it captures or publishes a checkpoint. |
 
-High impact: whole-VM coordinated publication and other complete backend contexts
-remain open audit requirements. This integration control establishes neither
-physical Intel HVF execution nor complete SMP scheduling.
+Whole-VM coordinated publication, contexts for the
+[other backends](../backend-contexts.md) and parallel vCPU scheduling were added
+after this integration. The control on this page exercises none of them.
+Execution on physical Intel macOS remains unverified.
 
 ## Executed integration validation
 
@@ -154,5 +155,5 @@ the unchanged AArch64 exclusive-reservation guest, while QEMU and uninterrupted
 RAX emitted `0`. That historical checkpoint had no backend context. The later
 [AArch64 private-checkpoint implementation](../aarch64-checkpoints/README.md)
 retests the identical guest and frontier: QEMU, uninterrupted RAX and fresh file
-restore all emit `0`. Full C-STATE closure still requires the remaining native,
-in-flight and whole-VM transaction work.
+restore all emit `0`. Full C-STATE closure still required the native, in-flight
+and whole-VM transaction work at that point.

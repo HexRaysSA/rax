@@ -3,16 +3,28 @@
 # Software x86 checkpoint contexts
 
 Software x86 CPUs export producer kind 4 in required checkpoint section 14.
-The versioned `RAXX8602` record carries their represented CPU, private execution,
-MMU, and user-mode state. Complete immutable boot media are stored once in
-required section 15, independently of the 16 MiB per-CPU record limit.
-The original `RAXX8601` decoder remains available. Version 2 preserves the
-original base layout and adds the user-mode consumed DR6 snapshot; the optional
-snapshot must match the presence of a user binding. Attempt-local trace
-suppression is reconstructed as false. See the frozen
+A versioned record carries their represented CPU, private execution, MMU, and
+user-mode state. Its tag names the state that was live at capture:
+
+| Tag without / with the PC I/O APIC bound | Written when |
+| --- | --- |
+| `RAXX8603` / `RAXX8604` | None of the states below is live |
+| `RAXX8605` / `RAXX8606` | A MOV/POP SS instruction-breakpoint shadow is pending |
+| `RAXX8607` / `RAXX8608` | NMIs are blocked |
+| `RAXX8609` / `RAXX8610` | A port input has been issued |
+| `RAXX8611` / `RAXX8612` | A port input reply has been received but not yet fully written to memory |
+
+If several states are live, the last matching row applies. The record still
+contains the other states. `RAXX8601` and `RAXX8602` are only read. Version 2
+preserves the original base layout and adds the user-mode consumed DR6 snapshot;
+the optional snapshot must match the presence of a user binding. Attempt-local
+trace suppression is reconstructed as false. See the frozen
 [pre-integration control](x86-context-integration/README.md) for wire provenance
-and rejection tests. The C API outer format remains 7 and the VM producer kind
-remains 4.
+and rejection tests.
+
+Complete immutable boot media are stored once in required section 15,
+independently of the 16 MiB per-CPU record limit. The C API outer format remains
+7 and the VM producer kind remains 4.
 
 ## State and bindings
 
@@ -35,7 +47,8 @@ remains 4.
 CPU and MMU capture use exhaustive Rust destructuring so a newly added field
 requires an explicit classification. This does not replace behavioral tests.
 The safe ownership boundary is between synchronous CPU/native invocations;
-independent shared writers still require coordinated quiescence.
+independent shared writers must be stopped by the caller, which the VM runtime
+does for its own vCPUs and devices.
 
 ## Native retirement and deferred exits
 
@@ -60,8 +73,9 @@ before replay and compares the resulting retirement count.
 
 A pending native I/O exit is captured after its instruction has retired.
 Delivery and input completion consume that existing state without another
-retirement. This accounting does not establish a per-invocation native execution
-budget or complete SMP scheduling.
+retirement. `run_retirement_budget` uses this counter to bound a turn, including
+its native regions, and the VM runtime uses such turns to schedule several
+software vCPUs.
 
 Software-x86 records `RAXX8609` and `RAXX8610` append the issued input port and
 preserve the NMI block flag. `RAXX8610` also requires the PC I/O APIC binding.
@@ -95,13 +109,16 @@ has no padding:
 | Each table row: kind, logical byte length, SHA-256, compressed byte length | 4 + 8 + 32 + 8 |
 | Resource frames in table order | Explicit lengths |
 
-Kind 1 identifies a complete boot CD medium. Kind 2 carries immutable PC
-checkpoint byte images copied into mutable device owners before publication
-(see [PC device checkpoints](pc-machine-checkpoint/README.md)). A present empty medium differs
-from an absent binding. Keys are strictly ordered and unique. The format admits
-at most 1024 resources and 68,719,476,736 logical bytes in aggregate. Each medium
-uses exactly one regular Zstandard frame with at most 8,388,608 bytes of decoder
-history. Full decompressed length and SHA-256 must match before any binding is
+x86 machines use kinds 1 and 2. Kind 1 identifies a complete boot CD medium.
+Kind 2 carries immutable PC checkpoint byte images copied into mutable device
+owners before publication (see
+[PC device checkpoints](pc-machine-checkpoint/README.md)). Kinds 3 to 6 carry
+GSC state, GSC AP flash, S5L8900 state and S5L8900 NAND. A present empty medium
+differs from an absent binding. Keys are strictly ordered and unique.
+
+The format admits at most 1024 resources and 68,719,476,736 logical bytes in
+aggregate. Each medium uses exactly one regular Zstandard frame with at most
+8,388,608 bytes of decoder history. Full decompressed length and SHA-256 must match before any binding is
 published. Truncated, concatenated, skippable, trailing, duplicate and unordered
 frames or table rows reject. Required-section aliases and extraction through
 the base-only snapshot API also reject.
@@ -176,8 +193,11 @@ from a preserved restart field.
 
 ## Remaining full-audit requirements
 
-High-impact requirements remain: other backend/platform/private/in-flight
-contexts, all-writer quiescence, whole-VM recovery from late publication failure,
-architectural secondary startup, bounded JIT/native scheduling, remaining A32
-admission controls and physical Intel HVF MMIO/interrupt validation. Preparing
-software x86 replacements does not establish complete VM transactions.
+The other backends have [their own contexts](backend-contexts.md). The VM runtime
+parks all vCPUs before a checkpoint, starts secondary CPUs through INIT and SIPI,
+and bounds JIT turns by retirement. If a KVM or HVF restore fails late, the VM
+rolls its CPUs, shared state and RAM back.
+
+The remaining A32 admission controls and MMIO and interrupt validation of Intel
+HVF on bare-metal Intel macOS are still open. Preparing software x86 replacements
+does not by itself establish complete VM transactions.

@@ -166,8 +166,8 @@ between crates.
 
 ## Reachability rules
 
-- Files below `generated/` are included by suite runners and are not
-  standalone integration-test targets.
+- Files below `generated/` run only where a suite runner or a crate unit test
+  includes them. They are not standalone integration-test targets.
 - `suites/isa/arm/main.rs` preserves the previous ARM reachability: one
   handwritten AArch64 leaf and the generated AArch64 suite are active.
 - The handwritten ARM module graph and
@@ -188,11 +188,13 @@ between crates.
 
 `user_linux` reaches its ABI-table, CLI, host-signal, syscall-fixture, and
 whole-program modules through `suites/user/linux/main.rs`. Its execution
-matrices cover x86-64, AArch64, and RV64, and the syscall fixtures also an
-i386 subset recorded on an x86-64 Linux kernel under `qemu-system-x86_64`
-(`fixtures/user/linux/oracle/`); i386 numbering is checked there, and the
-compatibility conversions have library tests under
-`crates/user/linux/src/tests/i386/`. The ignored live Docker comparison requires
+matrices cover x86-64, AArch64, and RV64. The syscall fixtures also cover an
+i386 subset recorded on an x86-64 Linux kernel under `qemu-system-x86_64`, and
+ARM EABI subsets in A32 and Thumb-2 code recorded on an arm64 Linux kernel under
+`qemu-system-aarch64` (`fixtures/user/linux/oracle/`). The target also checks
+i386 numbering, and the compatibility conversions have library tests under
+`crates/user/linux/src/tests/i386/` and `crates/user/linux/src/tests/arm/`. The
+ignored live Docker comparison requires
 `RAX_USER_DOCKER_ORACLE=1`; checked-in recordings need no live oracle.
 
 `user_darwin` compares `rax-user` runs of the C fixtures in
@@ -214,8 +216,10 @@ through `suites/user/windows/main.rs`. It validates process startup, TEB/PEB
 state, calling conventions, heap behavior, virtual memory transitions, fixture
 hashes and imports, CLI personality selection, supplied-byte process loading,
 and rejection of malformed or unsupported process images and startup sizes.
-Its fixtures are rebuilt with `bash tests/fixtures/user/windows/build.sh` and
-require no Windows SDK or CRT. Expectations derive from Microsoft
+Rebuild the smoke fixture with `bash tests/fixtures/user/windows/build.sh` and
+the guest services fixture with
+`bash tests/fixtures/user/windows/build-services.sh`. They require no Windows
+SDK or CRT. Expectations derive from Microsoft
 specifications; no native Windows oracle recording is available. Run with
 `cargo +stable test --locked --no-default-features --features all-guests,all-personalities --test user_windows -- --test-threads=1`.
 
@@ -278,8 +282,9 @@ storage, descriptor/HANDLE ownership, actual caller/automatic buffers, bounded
 binary/ANSI-text byte I/O, flush/close, sticky status and captured VEH repair
 across x86, x64 and ARM64. MSVCRT, UCRTBASE and the stdio API-set retain their
 genuine producer binding differences. Sixty semantic PEs run at both scheduling
-slices; six unmodified ordinary main/wmain PEs preserve the remaining startup
-import graph as separate observations, not ordinary-startup success evidence.
+slices; this suite keeps six unmodified ordinary main/wmain PEs as observations
+of the startup import graph. `suites/user/windows/crt_normal_exit.rs` runs the
+same six files at both slices and requires exit status 0 with empty output.
 Native Windows differential behavior and complete CRT termination/Unicode
 stdio remain unproven. Primary provenance and exact private profiles are
 recorded in `docs/architecture/user-mode/windows-crt-stdio.md`.
@@ -342,16 +347,21 @@ profiles and their kernel/architecture limits are recorded in
 [`native-directory-enumeration`](../docs/specifications/windows/native-directory-enumeration/README.md).
 
 The native C API CI job also runs the `rax-user-core` and `rax-user-cpu`
-libraries on all three operating systems. Windows-only `windows_arena::tests` cover shared
-partial views, read-only upgrades, extent reuse, memory-owner lifetime, rollback,
-and revocation of checked access plus all CPU entry points after failed rollback.
-See `docs/development/windows-user-memory.md` for ownership and platform limits.
+libraries on all three operating systems. The Windows-only `windows_arena::tests`
+in `rax-user-core` cover shared partial views, read-only upgrades, extent reuse,
+memory-owner lifetime, rollback, and revocation of checked access after a failed
+rollback. The `rax-user-cpu` test
+`failed_rollback_blocks_checked_access_and_every_cpu_entry` covers the CPU entry
+points after the same failure. See `docs/development/windows-user-memory.md` for
+ownership and platform limits.
 
 ## Backend and storage remediation targets
 
-The twenty-four backend/device targets above execute in the core CI matrix's
-`backend and storage regressions` step and the scheduled suite's
-`backend-devices` shard. Both enable `hvf`, compiling the native adapter on
+The backend, device and VM targets from `hvf_sdk_abi` to `x86_fault_retirement`
+in the table above execute in the core CI matrix's
+`backend and storage regressions` step. The scheduled suite's `backend-devices`
+shard runs them too, except `hvf_native_debug`, `hvf_owner` and
+`hvf_intel_owner`. Both enable `hvf`, compiling the native adapter on
 macOS, and execute every selected owning binary without a test-name filter.
 The device drivers compile current production sources, including their existing
 unit tests. `nvme_sgl`, `nvme_queues`, `nvme_admission` and `nvme_commands` also include the PRP

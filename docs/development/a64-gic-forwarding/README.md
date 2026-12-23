@@ -18,13 +18,17 @@ Reserved and unsupported control fields read zero. This does not add a legacy
 GICC interface, extended interrupts or multiple Security states, or establish
 complete GICv2/v4 conformance.
 
-| Record | Current | Previous source-bearing | Older aggregate |
+| Record | Record of this change | Previous source-bearing | Older aggregate |
 | --- | --- | --- | --- |
 | Owned GIC, unbound counter | RAXA6407 | RAXA6405 | RAXA6401/02/03 |
 | Owned GIC, VM counter | RAXA6408 | RAXA6406 | RAXA6404 |
 | Shared GIC, no UART | RAXEXE13 | RAXEXE07 and RAXEXE05 | RAXEXE02 |
 | Shared GIC with UART | RAXEXE14 | RAXEXE08 and RAXEXE06 | GIC-bearing RAXEXE03 |
 | No owned/shared GIC | Existing frames | Unchanged | Unchanged |
+
+RAX still reads all of these records. It now writes `RAXA6409` or `RAXA6410`
+for an owned GIC and `RAXEXE15` to `RAXEXE18` for a shared one; see
+[physical active-priority registers](../a64-gic-interface/README.md#physical-active-priority-registers).
 
 Unframed derived `GicCheckpoint` serialization changes layout; the versioned
 private/shared readers are the compatibility boundary. External consumers of

@@ -15,6 +15,8 @@ This is an explicit processing-element subarchitecture selected from Arm
 DDI0406C.d A2.7 and B1.11.4. It preserves the existing guest FPSCR read/write
 view. Capability values alone do not force control bits to read-as-one or
 read-as-zero. The default full-control profile keeps its existing behavior.
+The ARM11 and ARM926EJ-S (VFP9-S) profiles are exempt from these checks. Their
+MVFR1 value is zero, but they support every DN and FZ setting.
 Defined restricted profiles expose FPSID.Subarchitecture=0x40, the private RAX
 support-code interface. Arm DDI0406C.d B4.1.59 requires bit22=1 for a non-Arm
 subarchitecture designer; value 3 would incorrectly promise that no support

@@ -53,6 +53,11 @@ existing host capability checks.
 
 ## Versioned private records
 
+These are the tags at the time of this change. Current records use the tags listed
+for [standalone A32](../a32-context/README.md),
+[S3C64xx](../s3c-uart-publication/README.md) and
+[AArch64](../aarch64-checkpoints/README.md).
+
 | Producer | New inner tag | Retained decoder |
 | --- | --- | --- |
 | Standalone A32 | RAXA3202 | RAXA3201, frozen positional CPU/CP15 layout |

@@ -7,8 +7,8 @@ and compares exact state with RAX. It requires Python3.10+, stable Rust, LLVM
 ```sh
 python3 tools/differential/isa/arm/fp_system_oracle.py \
     --llvm-bin /path/to/llvm/bin \
-    --work-dir /Users/int/dev/rax-audit-work/rax-a32-fp-system-v4 \
-    --target-dir /Users/int/dev/rax-audit-work/rax-a32-fp-system-target
+    --work-dir /path/to/empty/fp-system-evidence \
+    --target-dir /path/to/cargo-target
 ```
 
 Cargo builds with stable Rust, `--locked --offline`, and
@@ -66,7 +66,7 @@ A separate probe checks the default non-trapping FPSCR register contract:
 ```sh
 python3 tools/differential/isa/arm/fpscr_profile_oracle.py \
     --llvm-bin /path/to/llvm/bin \
-    --work-dir /Users/int/dev/rax-audit-work/rax-fpscr-register-oracle
+    --work-dir /path/to/empty/fpscr-register-evidence
 ```
 
 It independently checks MVFR0.FPTrap=0 and all32768 combinations of A32/T32
@@ -144,17 +144,20 @@ privilege restrictions on non-FPSCR system registers retain their separate check
 `Armv7Cpu::new()` preserves its effective enabled-FP software default by enabling
 CPACR.cp10/cp11 alongside FPEXC.EN. `Cp15State::new()` retains reset permission
 bits0. This is a software-context default, not a hardware reset claim. The
-control probe does not establish NSACR/HCPTR/CPTR_EL3, unmodelled Hyp state,
-CPACR.ASEDIS/D32DIS or every reserved coprocessor encoding.
+control probe does not cover NSACR, HCPTR, CPTR_EL3, Hyp mode, CPACR.ASEDIS,
+CPACR.D32DIS or every reserved coprocessor encoding. RAX models these controls;
+see [AArch32 FP access controls](../../../../docs/development/a32-fp-controls.md).
+The `a32_fp_controls` test target covers NSACR, HCPTR, CPTR_EL3 and Hyp mode,
+library tests of `rax-isa-arm` cover D32DIS, and the next probe covers ASEDIS.
 
 The AArch32 vCPU backend delivers architectural Undefined faults through the
 guest vector without retiring the faulting instruction. SPSR preserves the old
 CPSR; LR uses A32+4/T32+2, and handler state applies SCTLR.TE/EE while clearing
-IT. Explicit unsupported decoded results retain their `InvalidInstruction` host
-error. Local backend regressions cover24 permission/enable cases and48 complete
-frames; the independent48-case probe covers actual default-handler exception
-delivery. Handler TE/EE variants rely on the pinned Arm EnterMode contract and
-are not claimed as separately executed independent hardware cases.
+IT. On Armv6 and later profiles, explicit unsupported decoded results retain
+their `InvalidInstruction` host error. Local backend regressions cover24
+permission/enable cases and48 complete frames; the independent48-case probe
+covers actual default-handler exception delivery. Handler TE/EE variants rely on
+the pinned Arm EnterMode contract and are not claimed as separately executed independent hardware cases.
 
 
 ## ASEDIS and FPEXC access probe
@@ -184,5 +187,6 @@ other controls allow them. The raw `Cpacr` utility remains unmasked. This is a
 selected FP-register profile, not an identification of the whole CPU model.
 Local tests additionally cover FP16/FHM, failed predicates, memory denial before
 any access and the reserved-bit mask. The Cortex-A15 probe cannot confirm the
-modern D32DIS policy or FP16/FHM execution. NSACR, virtualization/security traps,
-unmodelled Hyp state and physical A32 execution remain separate requirements.
+modern D32DIS policy or FP16/FHM execution. This probe does not exercise the
+NSACR clamps, HCPTR traps or Hyp mode. RAX implements them, and the
+`a32_fp_controls` target covers them. Physical A32 execution remains unverified.

@@ -56,13 +56,15 @@ PC firmware and PC owned-capture test modules.
 
 ## Private CPU and machine records
 
-Complete standalone AArch32 and S3C64xx CPU records use `RAXA3204` and
-`RAXS3C04`, respectively. These records always carry HSTR and require the
-public halt flag to agree with the private CPU before warm or cold restore.
-Older files could omit the public flag for a halted CPU. For those versions,
-the private halt state supplies the missing value. A set public flag against
-a runnable private CPU is rejected in every version. The standalone raw
-context API still writes `RAXA3202` or `RAXA3203`.
+Complete standalone AArch32 and S3C64xx CPU records always carry HSTR and
+require the public halt flag to agree with the private CPU before warm or cold
+restore. Older files could omit the public flag for a halted CPU. For those
+versions, the private halt state supplies the missing value. A set public flag
+against a runnable private CPU is rejected in every version. The tag of a
+record depends on the state that is live at capture, also in the standalone raw
+context API. See [AArch32 contexts](a32-context/README.md) for the AArch32 tags
+and [platform HSTR](a32-fp-controls.md#configured-armv7-a-el2-and-platform-hstr)
+for the S3C64xx tags. Older tags are read only.
 The S3C64xx records hold the represented `Armv7Cpu`, CP15 and banked
 registers, exclusive reservation, instruction count,
 halt/shutdown state, last bridge fault, power-off latch, both VICs, PWM counter
@@ -163,11 +165,13 @@ hardware fidelity for those models.
 
 ## C API system-mode AArch32 contexts
 
-The exported C functions now write context format 5 for system-mode AArch32.
-After the unchanged public/emulator records, a u32 producer kind and u64 payload
-length precede the complete standalone context. Legacy formats 1/2 remain
-readable with their original projection-only state. AArch32 user mode retains
-format 3 and AArch64 retains format 4. New private records are bounded to 16 MiB
+The exported C functions write context format 5 for system-mode AArch32 without
+an explicit profile. After the unchanged public/emulator records, a u32 producer
+kind and u64 payload length precede the complete standalone context. Legacy
+formats 1/2 remain readable with their original projection-only state. AArch32
+user mode without an explicit profile writes format 3. An explicit profile
+selects format 11 in both modes. AArch64 writes format 8 and reads format 4.
+New private records are bounded to 16 MiB
 and validated against the public projection before the candidate CPU/memory is
 published. Region counts are admitted against the remaining frame before table
 allocation. Unknown kinds, invalid lengths, corrupt records, and every truncated
@@ -193,26 +197,30 @@ The first whole-suite run passed 193 tests and failed an older system-format
 assertion; that assertion now expects format 5 while the user-context behavior
 remains exercised. Exact validation receipts are recorded in the audit ledger.
 
-RISC-V producer kind 3 (`RAXRV002`; inactive legacy `RAXRV001` import) adds the configured interpreter profile,
+RISC-V producer kind 3 adds the configured interpreter profile,
 physical reservation width/validity, raw counters, complete represented hart state and ordered pending
 adapter events. See [RISC-V backend contexts](riscv-backend-context.md) for its
-binding, admission, C API format-6 compatibility and validation boundaries.
+tags, binding, admission, C API format-6 compatibility and validation boundaries.
 
-Software x86 producer kind 4 (`RAXX8602`, with `RAXX8601` import) retains CPU/MMU private state, XCR0,
+Software x86 producer kind 4 retains CPU/MMU private state, XCR0,
 ISA configuration, pending input/native exits, private user descriptors/traps,
 consumed debug status, and complete BIOS bindings. Required section 15 carries deduplicated immutable
-media. Software x86 replacements are prepared before VMM publication; other
-backends and whole-VM late-failure transactions retain separate requirements.
-See [software x86 contexts](x86-backend-context.md) for format 7, resource
+media. Software x86 replacements are prepared before VMM publication. The
+[KVM](kvm-native-owner.md) and [Intel HVF](hvf-native-context.md) pages describe
+restoration on those backends.
+See [software x86 contexts](x86-backend-context.md) for the tags, format 7, resource
 framing, map/reset behavior and the actual file/ABI verification boundaries.
 
 
-Software AArch64 shared interrupt and power state is now a VM-owned RAXEXE02
-execution payload, captured once instead of duplicated into CPU projections.
-It retains controller interfaces, queued power requests and target-owned IRQ
-handle identities across restoration. This complements the CPU projection;
-full core/bridge private context and exclusive reservation closure remain open.
-See [AArch64 cluster ownership](aarch64-cluster.md).
+Software AArch64 shared interrupt and power state is a VM-owned execution
+payload, captured once instead of duplicated into CPU projections. It retains
+controller interfaces, queued power requests and target-owned IRQ handle
+identities across restoration. See
+[AArch64 cluster ownership](aarch64-cluster.md#shared-platform-checkpoint) for
+its tags. Producer kind 5 saves the private CPU context and the exclusive
+reservation of each CPU. See
+[AArch64 private checkpoints](aarch64-checkpoints/README.md) for its tags and
+the remaining limits.
 
 
 Cortex-M producer kind 8 (`RAXCM001`) carries represented core, internal

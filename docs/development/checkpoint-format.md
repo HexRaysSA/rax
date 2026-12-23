@@ -4,9 +4,12 @@
 
 The checkpoint writer preserves the optional PCI-device setting and publishes a
 bounded, tagged version-8 container. The loader also reads the original
-untagged version-8 representation and the first tagged config schema. This is a container and configuration change;
-additional CPU instances, optional-device internals, platform state and
-scheduler/private-engine state still require capture/restore integration.
+untagged version-8 representation and the first tagged config schema.
+
+Sections 1 to 6 are the base format. Complete VMM captures also carry physical
+RAM, the CPU set, the clock, execution state, private CPU contexts, resources,
+shared backend state and PCI state in
+[sections 7 to 16](#required-sections-in-vmm-captures).
 
 ## Framing
 
@@ -25,12 +28,16 @@ Each section has a 16-byte header: kind (`u32`), schema (`u32`) and payload leng
 
 | Kind | Schema | Payload | Limit |
 |---|---|---|---|
-| 1 | 2 (also reads 1) | `CheckpointConfig`, including PCI and image attachment identity | 1,048,576 bytes |
+| 1 | 2, or 3 for native KVM (also reads 1) | `CheckpointConfig`, including PCI and image attachment identity | 1,048,576 bytes |
 | 2 | 1–2 | Three `u64` values for instruction count, elapsed ns and uncompressed RAM bytes, followed by a `u8` section mask in schema 2 | 16,777,216 bytes |
 | 3 | 1 | Current version-8 `CpuState` representation | 16,777,216 bytes |
 | 4 | 1 | `EmulatorState` | 16,777,216 bytes |
 | 5 | 1–6 | Represented PIC/PIT/UART/local-APIC state | 16,777,216 bytes |
 | 6 | 1 | Raw zstd-compressed RAM bytes | Declared RAM bytes + floor(RAM bytes / 128) + 1,048,576 |
+
+Configuration schema 3 has the payload of schema 2. It marks a bundle that must
+contain the native KVM CPU and VM records, and only `SnapshotBundle::load`
+accepts it.
 
 Typed metadata uses bincode's fixed-integer encoding and rejects trailing payload
 bytes. The compressed RAM section contains the zstd frame directly; it does not
@@ -104,13 +111,16 @@ config-only bincode payloads is not used to guess field presence. Existing confi
 method signatures and the C API layout are unchanged. Image metadata extends the
 configuration payload to schema 2; schema 1 has an explicit frozen decoder with
 empty image attachments. It is never inferred from payload length. Old schema-1
-readers reject schema 2. Unknown configuration schema 3 remains an early error.
+readers reject schema 2. Schema 3 marks a native KVM bundle. Configuration
+schemas from 4 on are an early error.
 The [captured tagged-schema-1 fixture](../../tests/fixtures/checkpoint/README.md)
 retains PCI=true and loads without its original kernel path. Schema 2 records
 canonical image paths, access modes, byte budgets, source lengths and SHA-256
-identities. Recorded PCI images require x86 PCI topology. Runtime image-backed
-capture/restore remains rejected until complete device/media state is available;
-recording an attachment path alone cannot preserve COW modifications.
+identities. Recorded PCI images require x86 PCI topology. An attachment path
+alone cannot preserve COW modifications, so the base-only `take_snapshot` and
+`restore_snapshot` calls reject image-backed machines. Use
+`take_snapshot_bundle` and `restore_snapshot_bundle`, which save and restore the
+modified media.
 
 ## PIT read-back state
 
@@ -225,13 +235,21 @@ and library hashes are checked before and after the probe.
 | K3 | File payload lengths are untrusted | Allocation and optional-seek bounds | `u64::MAX`, truncated prefixes, oversized config/RAM and excessive section count | Bounded checks precede allocation |
 | K4 | Declared guest RAM is bounded by the existing guest-memory limit | Compressed-input and decompressed-output budgets | Oversized metadata, short output and compressed expansion beyond r | Existing limit retained; output stops at r + 1 |
 | K5 | Rename publishes within the selected directory's filesystem | Existing target preservation | Invalid serialization, repeated replacement and directory target | Local filesystem behavior tested; no whole-storage durability claim |
-| K6 | Config persistence does not imply optional-device private-state persistence | Finding classification and scope | Resume with outstanding DMA, additional CPUs and platform devices | Full state closure remains open |
+| K6 | Config persistence does not imply optional-device private-state persistence | Finding classification and scope | Resume with outstanding DMA, additional CPUs and platform devices | Complete bundles carry this state in their own sections. Known gaps are the HPET of the PC and the SBI hart state of RV64 machines |
 
 QG1: no normative assessment is needed. QG2: K1-K6 include dependencies and probes.
 QG3: container/config coverage is explicit. QG4: widths, byte limits and RAM
 budgets are specified. QG5: absent legacy information and remaining state closure
 are explicit. QG6: original implementation, captured fixture, source-bound probe
-and executable results provide provenance. QG7: quiescence, additional device/CPU
-state, replay identity and native boot remain bounded follow-on requirements.
+and executable results provide provenance. QG7: complete bundles cover additional
+CPUs and device state. Quiescence of external writers and replay identity remain
+follow-on requirements. There are two known gaps:
 
-The additive [PCI/media bundle extension](checkpoint-pci-format.md) preserves the base Snapshot API and six-section wire writer while defining required control/media sections 7--9 for SnapshotBundle. This container extension is separate from complete VM capture/resume integration.
+- The [HPET of the PC](pc-machine-checkpoint/README.md) is not saved.
+- The hart state (stopped, suspended or start pending) of the
+  [built-in SBI](riscv-clint/README.md#synchronous-traps-in-the-virt-firmware-profile)
+  of RV64 machines is not saved. In the default machine profile with a wall clock,
+  capture fails while such a hart is parked. With OpenSBI as firmware, the hart
+  state is in guest memory, so the checkpoint contains it.
+
+The additive [PCI/media bundle extension](checkpoint-pci-format.md) preserves the base Snapshot API and six-section wire writer while defining required control/media sections 7--9 for SnapshotBundle. Complete VM captures of PCI machines use these sections.

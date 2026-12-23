@@ -23,13 +23,13 @@ These roles should not be conflated. An encoding corpus proves neither reachabil
 tests/generated/
 ```
 
-contains checked-in generated Rust or data. Those files are not Cargo integration-test roots. They execute only when an explicitly registered suite includes them.
+contains checked-in generated Rust or data. Those files are not Cargo integration-test roots. They execute only when a registered suite or a crate unit test includes them. For example, the unit tests of `rax-isa-arm` read the Cortex-M4 corpus.
 
 A generated file is therefore described by two edges:
 
 ```text
 source corpus/specification → generator → generated artifact
-registered suite → include/module edge → generated artifact
+registered suite or crate unit test → include/module edge → generated artifact
 ```
 
 Both must exist.
@@ -54,9 +54,9 @@ Register-only generated sweeps must state that they do not cover memory, privile
 
 ## x86 Intel corpus and generated inventories
 
-The x86 generated system uses a checked-in instruction/intrinsics corpus and source inventory checks to track modern SIMD/EVEX/AVX-512 families and the set still marked unimplemented. The `x86_64-suite` Cargo feature enables the generated aggregate.
+The x86 generated system uses a checked-in instruction/intrinsics corpus and source inventory checks to track modern SIMD/EVEX/AVX-512 families and the set still marked unimplemented. The `x86_64-suite` Cargo feature enables the maintained x86-64 instruction aggregate (`x86_64`), which includes no generated module, and the inventory and QEMU targets below. All of them read the generated tables except `x86_64_apx_map4_qemu_diff`, which defines its cases in its own source file and needs `llvm-mc` to assemble them when it runs.
 
-Relevant target families include:
+These targets are:
 
 - `x86_64_avx512_inventory`;
 - `x86_64_unimplemented_manifests`;

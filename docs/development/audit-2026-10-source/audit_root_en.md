@@ -68,7 +68,7 @@ The repository contains **30,330 tracked files**. The following counts were obta
 
 | Implementation area | Rust files | Newlines | Principal responsibilities |
 |---|---:|---:|---|
-| `crates/isa/x86_64/src` | 323 | 127,978 | x86 decoding and execution, FP/SIMD, system state, MMU, JIT integration |
+| `src/isa/x86_64` | 323 | 127,978 | x86 decoding and execution, FP/SIMD, system state, MMU, JIT integration |
 | `src/isa/arm` | 116 | 82,924 | A64/A32, ARM/Thumb, VFP/NEON, M/R profiles, MMU/MPU |
 | `src/isa/riscv` | 26 | 21,494 | RV64 scalar/vector operations, CSRs, privilege, memory |
 | `src/isa/hexagon` | 43 | 38,721 | Packet decoding, slots/`.new`, scalar/HVX, memory, branches |
@@ -140,7 +140,7 @@ All result values below are 32-bit IEEE binary32 bit patterns. Native execution 
 
 Each cell is **result / MXCSR**. The binary32 ULP at `1.0` is `2^-23`. The addend `2^-24` is exactly half an ULP: nearest-even remains at `1.0`, whereas rounding toward +infinity must select the next representable value, `0x3f800001`. The inexact result sets PE, bit 5: `0x5f80 | 0x20 = 0x5fa0`. Division `1 / 0` sets ZE, bit 2: `0x1f80 | 0x04 = 0x1f84`.
 
-The examined RAX scalar paths use host Rust `f32/f64` arithmetic instead of applying guest MXCSR. They omit updates to guest MXCSR sticky flags; changes to host MXCSR were also observed in this experiment. This finding is not generalized to every x86 FP instruction or every SMIR/native path. x87, packed SIMD, EVEX SAE/rounding, and FMA have separate helpers and execution paths. [Scalar SSE dispatch](https://github.com/HexRaysSA/rax/blob/2ca3e35c54bcf4b64be63f524505a1a3e6b69b8b/crates/isa/x86_64/src/decode/dispatch/twobyte/sse.rs), [arithmetic helpers](https://github.com/HexRaysSA/rax/blob/2ca3e35c54bcf4b64be63f524505a1a3e6b69b8b/crates/isa/x86_64/src/execute/simd/arith.rs)
+The examined RAX scalar paths use host Rust `f32/f64` arithmetic instead of applying guest MXCSR. They omit updates to guest MXCSR sticky flags; changes to host MXCSR were also observed in this experiment. This finding is not generalized to every x86 FP instruction or every SMIR/native path. x87, packed SIMD, EVEX SAE/rounding, and FMA have separate helpers and execution paths. [Scalar SSE dispatch](https://github.com/HexRaysSA/rax/blob/2ca3e35c54bcf4b64be63f524505a1a3e6b69b8b/src/isa/x86_64/decode/dispatch/twobyte/sse.rs), [arithmetic helpers](https://github.com/HexRaysSA/rax/blob/2ca3e35c54bcf4b64be63f524505a1a3e6b69b8b/src/isa/x86_64/execute/simd/arith.rs)
 
 Here, **RAX and Unicorn agree on exception flags while both disagree with native execution.** Consequently, `RAX == Unicorn` is not a sufficient correctness criterion. QEMU's agreement in these three cases does not establish that QEMU is correct for all instructions.
 
@@ -208,7 +208,7 @@ The presence of a lowerer does not imply native execution if runtime admission r
 
 ### 6.4 What `RAX_JIT_VERIFY` establishes
 
-The verification path saves registers, FPU state, lazy flags, MXCSR, and system state before native execution. It records memory writes, undoes them, and replays execution in the interpreter. Overlapping stores are undone in reverse order. Special handling exists for cases such as partial VSIB lane prefixes. This is useful for detecting regressions in native lowering. [Verification implementation](https://github.com/HexRaysSA/rax/blob/2ca3e35c54bcf4b64be63f524505a1a3e6b69b8b/crates/isa/x86_64/src/cpu_jit_verify.rs)
+The verification path saves registers, FPU state, lazy flags, MXCSR, and system state before native execution. It records memory writes, undoes them, and replays execution in the interpreter. Overlapping stores are undone in reverse order. Special handling exists for cases such as partial VSIB lane prefixes. This is useful for detecting regressions in native lowering. [Verification implementation](https://github.com/HexRaysSA/rax/blob/2ca3e35c54bcf4b64be63f524505a1a3e6b69b8b/src/isa/x86_64/cpu_jit_verify.rs)
 
 The source also contains these limits:
 
@@ -248,7 +248,7 @@ The Linux user-personality scheduler explicitly runs threads round-robin on one 
 
 ### 7.4 Time and microarchitecture
 
-The main x86 guest RDTSC path uses `elapsed_nanos * 3 + tsc_adjust`: three ticks per nanosecond, or a virtual 3 GHz clock. Legacy helpers or older comments referring to instruction-count-based TSC behavior were distinguished from this active path. [RDTSC source path](https://github.com/HexRaysSA/rax/blob/2ca3e35c54bcf4b64be63f524505a1a3e6b69b8b/crates/isa/x86_64/src/cpu.rs)
+The main x86 guest RDTSC path uses `elapsed_nanos * 3 + tsc_adjust`: three ticks per nanosecond, or a virtual 3 GHz clock. Legacy helpers or older comments referring to instruction-count-based TSC behavior were distinguished from this active path. [RDTSC source path](https://github.com/HexRaysSA/rax/blob/2ca3e35c54bcf4b64be63f524505a1a3e6b69b8b/src/isa/x86_64/cpu.rs)
 
 This is not a cycle model of a processor's cache hits/misses, speculative execution, reorder buffer, branch predictor, or memory-controller latency. Equality of instruction results and equality of cycle timing require separate claims. QEMU's official documentation likewise does not describe `icount` as cycle-accurate execution. [QEMU icount](https://www.qemu.org/docs/master/devel/tcg-icount.html)
 

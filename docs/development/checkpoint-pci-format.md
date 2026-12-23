@@ -5,7 +5,8 @@
 `SnapshotBundle` adds PCI state and media while preserving the existing public
 `Snapshot` fields and base-only six-section writer. The bundle is an extensible
 container; it does not by itself establish full CPU/platform state or VM-wide
-quiescence. Runtime capture/resume integration remains separate.
+quiescence. Complete VM captures of PCI machines write the sections below, and
+[restore](runtime-checkpoint-bundles.md) reads them.
 
 | Section | Schema | Contents |
 |---|---|---|
@@ -43,8 +44,11 @@ must fail through returned errors rather than trust file length prefixes.
 | B5 | File publication preserves an existing target on failure. | Invalid metadata, encode/decode errors, temporary cleanup and preserved file bytes/permissions. | Locally tested; final gates required. |
 | B6 | Container parsing is not live VM restore. | Explicit device import and VM quiescence requirements; base-only image guards retained; typed runtime/file integration is described in `checkpoint-resume.md`. | Locally tested; final gates required. |
 
-High impact: all-CPU/private/platform closure, VM-wide quiescence, replay effects,
-remain open. Represented runtime/CLI resume is described in
+Complete bundles also carry all CPUs, their private contexts and platform state,
+see [required sections](checkpoint-format.md#required-sections-in-vmm-captures).
+The [assumption register](checkpoint-format.md#assumption-register) names the
+known gaps. High impact: quiescence of external writers and replay effects remain open.
+Represented runtime/CLI resume is described in
 `runtime-checkpoint-bundles.md` and `checkpoint-resume.md`. Medium impact: the explicit 64 GiB
 aggregate bundle budget can reject a combination of individually admitted
 images/RAM; no payload may be silently omitted. Low impact: future record kinds
@@ -66,8 +70,9 @@ serialization/restore-boundary controls, not guest CPU or hardware execution.
 
 `SnapshotBundle` has private fields and accessors/builders. The public base
 `Snapshot` field declarations remain byte-identical to their predecessor. Its
-existing six-section output remains byte-identical on base roundtrip. Runtime
-image-backed capture/restore guards remain in place pending full integration.
+existing six-section output remains byte-identical on base roundtrip. The base-only
+`take_snapshot` and `restore_snapshot` calls reject image-backed machines.
+Complete bundles save and restore the image media.
 
 For b total uncompressed media bytes and c control bytes, compression/digest and
 decompression/checking take O(b+c) time and O(b+c) additional space at the fixed

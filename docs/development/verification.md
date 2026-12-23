@@ -67,7 +67,7 @@ Generated A32/Thumb cases use `qemu-arm` for the user-visible projection. Machin
 
 ### Hexagon and RISC-V: QEMU user mode
 
-Small reference harnesses under `tools/` serialize initial state, execute the instruction/sequence under the matching QEMU user-mode target, and serialize the result. These are appropriate for user-level instruction semantics. They do not validate an operating-system machine that the current bare-metal targets do not implement.
+Small reference harnesses under `tools/` serialize initial state, execute the instruction/sequence under the matching QEMU user-mode target, and serialize the result. These are appropriate for user-level instruction semantics. They do not validate the Hexagon Comet and RISC-V virt machines, which can boot Linux. The Monitor and guest-mode Hexagon cases in `hexagon_cf_diff` use `qemu-system-hexagon` instead.
 
 ### Intel APX: assembler and documented semantics
 
@@ -89,14 +89,17 @@ Machine-readable specifications and checked-in instruction corpora can define a 
 The `user_linux` target compares guest stdout text and exit status with
 checked-in Linux recordings. It has two inputs: syscall fixtures under
 `tests/fixtures/user/linux/` and the morok corpus under its `programs/`
-subdirectory. The runners enumerate x86-64, AArch64, and RV64; ELF32 i386
-compatibility currently has library tests, not the same recorded matrix.
+subdirectory. The fixture runner replays recordings for x86-64, AArch64, and
+RV64, and for a subset of the cases built for i386, ARM, and Thumb-2. The
+whole-program corpus covers only the three 64-bit ISAs.
 
 Each corpus's `expected/ORACLE` identifies the actual recording kernel,
 container engine, native architecture, translator, and overrides. The
-personality models vendored Linux 6.19 sources; the checked-in recordings
-identify a Linux 7.0.14 OrbStack kernel on AArch64. They are distinct evidence
-sources. An expectation borrowed from another ABI or derived from kernel
+personality models vendored Linux 6.19 sources. The Docker recordings identify
+a Linux 7.0.14 OrbStack kernel on AArch64. The i386, ARM, and Thumb-2
+recordings and the `io_uring` cases come from Linux 6.19.0 under QEMU system
+emulation, as the `ORACLE-*` files beside `ORACLE` state. They are distinct
+evidence sources. An expectation borrowed from another ABI or derived from kernel
 source is labeled in `oracle-overrides.txt`; it is not execution of that
 syscall on native silicon for the borrowed ABI.
 
@@ -107,8 +110,9 @@ outputs. Filters may normalize addresses/numbers, mask or drop lines, or
 ignore stdout while retaining exit-status comparison. Its
 `known-divergences.txt` must match observed failures exactly; a listed failure
 is an expected divergence, not successful equivalence. Fixture/program mode
-labels also do not prove native admission: the x86 JIT is host-specific and
-the RV64 `--riscv-jit` path can fall back.
+labels also do not prove native admission: the x86 JIT is host-specific,
+and RV64 code runs in the JIT by default, with or without `--riscv-jit`, and can
+fall back to the interpreter.
 
 The ordinary target verifies binaries and recordings without Docker:
 

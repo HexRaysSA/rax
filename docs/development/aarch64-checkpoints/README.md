@@ -2,9 +2,19 @@
 
 # AArch64 private checkpoints
 
-The software adapter emits backend kind `5`, inner tag `RAXA6402` (with `RAXA6401` legacy import). The core
-record retains raw integer/SP banks, modeled PSTATE and mixed-width state,
-SIMD/FP/SVE state, complete system-register and MMU configuration, counters,
+The software adapter emits backend kind `5` with one of these inner tags:
+
+| Tag | Written for |
+| --- | --- |
+| `RAXA6403` | A CPU with neither a VM clock nor an owned GIC |
+| `RAXA6404` | A VM clock |
+| `RAXA6409` | An owned GIC |
+| `RAXA6410` | An owned GIC and a VM clock |
+
+It also reads the older tags `RAXA6401`, `RAXA6402` and `RAXA6405` to `RAXA6408`.
+
+The core record retains raw integer/SP banks, modeled PSTATE and mixed-width
+state, SIMD/FP/SVE state, complete system-register and MMU configuration, counters,
 wait/event/pending-exception state, debug state, and pending native faults and
 JIT policy/history. Host memory, translation, UART, controller and IRQ-line
 identities remain target bindings. Compiled code, hot counters and code-page
@@ -23,8 +33,10 @@ the RAM boundary remains held until outer shared-controller and PCI publication
 has finished. A detached replacement rejects execution until publication.
 Capture uses the corresponding controller/endpoint/RAM boundary.
 
-Execution extension `RAXEXE03` adds the PL011 receive FIFO and all represented
-controls. `RAXEXE01` and `RAXEXE02` retain their original encodings and decoders.
+A software VM stores the PL011 receive FIFO and all represented controls in
+execution extension `RAXEXE16`, or `RAXEXE18` while PSCI powerdown suspends a
+CPU. The Apple Silicon HVF backend writes them in `RAXEXE03`. `RAXEXE01` to
+`RAXEXE03` remain readable.
 Software VMM files with kind `5` private CPU records require the PL011 image
 for save, load, and restore. Both records were introduced by the same VMM
 producer. Legacy projections without private CPU records retain their existing

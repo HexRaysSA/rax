@@ -45,7 +45,8 @@ checks on Linux, macOS and Windows.
 
 ## Source records
 
-`sources.json` records retrieval URLs, dates and hashes for the license texts.
+`sources.json` records retrieval URLs, dates and hashes for the GPL-2.0 and
+LGPL-2.1 texts. `LICENSES/MIT-arm-js.txt` has no source record there.
 Source and generator records for test corpora are in
 `tests/generated/manifest.toml`.
 
@@ -59,7 +60,8 @@ The C API currently uses a path-only engine dependency without a version
 requirement; Cargo rejects registry archive creation for that manifest.
 Native SDK builds use the workspace dependency directly.
 
-Cargo removes workspace dependency patches when normalizing source packages.
-In particular, the engine's `vm-memory` patch is absent from its registry
-archive. Validate platform support using the unpacked package as well as the
-workspace build.
+The engine has no registry archive for the same reason: its internal crates are
+path-only dependencies, and their manifests set `publish = false`. An archive
+would also lack the `vm-memory` patch, because Cargo removes workspace
+dependency patches when it normalizes a source package. Validate platform
+support with the workspace build.

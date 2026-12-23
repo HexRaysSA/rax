@@ -7,6 +7,13 @@ The controller supplies machine software interrupts, machine timer interrupts,
 and a shared 10 MHz time source. GSC, standalone interpreter adapters and
 user-mode harts retain their existing memory providers.
 
+The later sections record the work in the order in which it was done. Several
+of them report wall-clock Debian boots that timed out. A later run completed the
+[four-hart boot on the default clock](#protected-physical-reads-and-the-four-hart-default-clock-boot).
+
+Since December 2026, two or more wall-clock harts run on separate host threads
+by default; see [RV64 retirement batches](#rv64-retirement-batches).
+
 | Address | Register | Supported access |
 |---|---|---|
 | `0x02000000 + 4*h` | MSIP for hart h | naturally aligned 4-byte read/write; bit 0 |
@@ -21,10 +28,13 @@ admission and stopped debugger RAM access exclude the aperture as well.
 
 The primary register definitions are the retained RISC-V ACLINT 1.0-rc4 draft,
 chapters "Backward Compatibility With SiFive CLINT", "MTIMER", and "MSWI".
-This is an explicitly selected classic CLINT profile; it does not claim
-supervisor ACLINT, PLIC, AIA, SBI, a DTB or Linux boot qualification. QEMU's
-retained `riscv_aclint.c` supplies an independent implementation comparison;
-its unsupported-slot behavior does not define every RAX fault policy.
+This is an explicitly selected classic CLINT profile. It does not cover
+supervisor ACLINT or AIA, and RAX supplies no device tree for RV64. The PLIC
+and the Linux boot results are described in later sections, and
+[`sbi.rs`](../../../crates/backend/emulator/src/riscv/sbi.rs) implements the
+built-in SBI calls. QEMU's retained `riscv_aclint.c` supplies an independent
+implementation comparison; its unsupported-slot behavior does not define every
+RAX fault policy.
 
 MSIP resets to zero. RAX chooses `UINT64_MAX` for the architecturally unspecified
 MTIMECMP reset value. MTIME resets to zero at controller construction. The
@@ -43,8 +53,19 @@ time. These are platform clock policies, not a physical CPU cycle model.
 
 ## Checkpoint profile and publication
 
-New CPU-private records use `RAXRV003`, followed by one profile byte (0 for the
-legacy memory provider, 1 for CLINT), then the reservation/core/adapter payload.
+New [CPU-private records](../../../crates/backend/emulator/src/riscv/cpu/context/mod.rs)
+start with one of four tags:
+
+| Tag | Hart |
+|---|---|
+| `RAXRV005` | Running, without the Sv39 firmware profile |
+| `RAXRV006` | Waiting for an interrupt, without the Sv39 firmware profile |
+| `RAXRV007` | Sv39 firmware profile |
+| `RAXRV008` | Has an [issued UART write](#issued-uart-writes-in-checkpoints) |
+
+One profile byte follows: 0 for the legacy memory provider, 1 for CLINT, 3 for
+CLINT and PLIC, and 7 for Sv39, plus 8 while an Sv39 hart waits. The next byte
+is the external SEIP level, and then comes the reservation/core/adapter payload.
 Other profile values are rejected. `RAXRV001` and `RAXRV002` import explicitly as
 legacy ordinary-RAM providers. Their former RAM contents are never inferred to
 be software-interrupt registers. A standalone single-hart context import requires
@@ -169,8 +190,10 @@ compared at the final coordinator, clock and private hart boundaries.
 
 QEMU 11.1.2 completed the ordinary-run guest with one, two and four harts
 using the same position-independent code. The detached file continuation
-is qualified by the RAX VMM tests. Synchronous supervisor traps and PLIC
-device delivery remain open.
+is qualified by the RAX VMM tests. PLIC device delivery and synchronous
+supervisor traps came later: see
+[UART interrupts through the virt PLIC](#uart-interrupts-through-the-virt-plic) and
+[Synchronous trap delegation in the core](#synchronous-trap-delegation-in-the-core).
 
 The Apple Silicon integration projection over `c0121da24` passed 160 tests
 across the ISA oracle, RISC-V boot and hart identity, and RISC-V lift and
@@ -233,14 +256,16 @@ gateway, which immediately re-pends a level that remains asserted.
 [RISC-V PLIC specification](https://docs.riscv.org/reference/plic/v1.0.0/index.html)
 
 Host console input and destructive guest UART reads update the shared UART
-output under the platform lock. The VMM publishes writes after dispatching
-the ordered MMIO exit and before admitting the next hart. Checkpoints
+output under the platform lock. The round-robin coordinator publishes a write
+after dispatching the ordered MMIO exit and before admitting the next hart.
+With parallel hart threads the write is published before the issuing hart
+continues, while the other harts keep running. Checkpoints
 capture the UART and PLIC together. They validate the saved UART level
 against serial state and require every private hart to agree with the
 shared platform profile before restore. Version 2 controller records
 retain priorities, per-context enables and thresholds, level, pending
 and claim state. Version 1 keeps the CLINT-only mapping, and the private
-hart reader accepts saved versions 1 through 4.
+hart reader accepts saved versions 1 through 8.
 
 The old CLI failed the same guest code on one, two and four harts. The
 fixture checks M- and S-mode cause, resume PC and claim on every hart.
@@ -299,10 +324,12 @@ RAX_MACHINE=riscv-virt rax --arch riscv64 --backend emulator --memory 128M --ker
 ```
 
 In this profile each hart delivers `ECALL` and `EBREAK` (including
-`C.EBREAK`) to its guest trap handler. A synchronous fault that the core
-has already delivered resumes at the selected guest vector. Trap entry
-retires zero instructions and returns control to the coordinator so a
-peer hart can run. The ELF `tohost` symbol remains available for shutdown.
+`C.EBREAK`) to its guest trap handler. The exception is an `ECALL` from
+S-mode while `mtvec` is zero, which the built-in SBI services answer. With
+firmware that sets `mtvec`, every `ECALL` reaches the guest handler. A
+synchronous fault that the core has already delivered resumes at the selected
+guest vector. Trap entry retires zero instructions and returns control to the
+coordinator so a peer hart can run. The ELF `tohost` symbol remains available for shutdown.
 
 Fresh default firmware harts clear `misa.H`. Version 3 of the firmware
 profile provided M/S/U harts with Bare translation. Software uses `misa.H`
@@ -319,8 +346,10 @@ QEMU 11.1.2 passed the same firmware, payload and supplied device tree with H
 and PMP disabled. The RAX runs exercised the software coordinator and the
 CLINT software-interrupt wakeup path. [SBI HSM v2.0](https://github.com/riscv-non-isa/riscv-sbi-doc/blob/v2.0/src/ext-hsm.adoc)
 
-The default bare-metal profile keeps the existing host exits for `ECALL`,
-`EBREAK` and other synchronous faults. Version 3 of the shared platform
+The default bare-metal profile keeps the host exits for `EBREAK`, other
+synchronous faults, and `ECALL` from M or U mode. An S-mode `ECALL` while
+`mtvec` is zero is answered by the built-in SBI v2.0 services instead; with a
+nonzero `mtvec` it is a host exit too. Version 3 of the shared platform
 record saves the firmware selection together with the CLINT and PLIC.
 Restoring a full checkpoint recovers the saved selection across all harts,
 regardless of the launch environment. Versions 1 and 2 and a missing
@@ -376,12 +405,14 @@ bits before retirement or any destination register or CSR write.
 The table assumes the instruction's extensions are present.
 `HINVAL.VVMA` and `HINVAL.GVMA` require both H and Svinval. For the
 standard flat-memory core, `satp` is fixed at Bare with zero ASID and
-PPN. Admitted fences need no translation-cache work. An admitted `WFI`
+PPN. Admitted fences need no translation-cache work in the interpreter. In a
+build with the JIT, `SFENCE.VMA`, `SINVAL.VMA`, `HFENCE.GVMA` and `HINVAL.GVMA`
+drop the hart's native code. An admitted `WFI`
 still completes as a hint, and locally enabled pending interrupts can
 resume it while global delivery is masked. TVM and TW already travel in
 the hart's `mstatus` checkpoint field. Xsoteria preserves the sparse
 register at address `0x180` separately from the standard `satp` path.
-[RISC-V Privileged Architecture 20250508, §§3.1.6.6, 3.3.3, 12.1.11, 12.2.1, 13 and 21.3](../../specifications/riscv/riscv/riscv-privileged.txt)
+[RISC-V Privileged Architecture 20250508, §§3.1.6.6, 3.3.3, 12.1.11, 12.2.1, 15 and 21.3](../../specifications/riscv/riscv/riscv-privileged.txt)
 
 | Assumption | Falsification probe | Result |
 |---|---|---|
@@ -447,8 +478,9 @@ memory map. LR/SC reservations use the translated physical address.
 [RISC-V Privileged Architecture 20250508, §§3.1.6.4, 12.1.11, 12.3.2 and 12.4](../../specifications/riscv/riscv/riscv-privileged.txt)
 
 The native JIT entry uses the interpreter for instructions with active
-fetch or data translation. There is no translation cache to flush at
-`SFENCE.VMA`. Hart record `RAXRV007` and shared virt platform record v4
+fetch or data translation. Sv39 walks are not cached. In a build with the JIT,
+`SFENCE.VMA` drops the hart's native code and the fast TLB that native code
+uses for untranslated addresses. Hart record `RAXRV007` and shared virt platform record v4
 identify Sv39 support. Restore validates the capability across the
 platform and every hart before publishing replacement CPUs. Older virt
 records retain Bare behavior. RV32, GSC and process memory bindings keep
@@ -506,8 +538,8 @@ Each hart in the timing guest verifies its arithmetic result and publishes
 a distinct bit. The boot hart prints the pass marker after all four bits
 are set. QEMU 11.1.2 also passed the same guest. The timed builds used the
 same optimized Cargo profile on Apple Silicon. This benchmark exercises
-four harts in supervisor mode. Complete Debian wall-clock boot qualification
-remains open.
+four harts in supervisor mode. The complete Debian wall-clock boot was still
+open at this step and [succeeded later](#protected-physical-reads-and-the-four-hart-default-clock-boot).
 
 The guest and executable hashes, raw sampling traces, commands and
 per-run results are in
@@ -581,8 +613,9 @@ power-off. RAX used the public `Vmm::new_with_clock` entry point with
 
 The earlier RAX wall-clock control with the same guest options timed out
 at two harts before any PID 1 affinity marker. This result qualifies the
-retired-clock software profile. Default wall-clock and other backend
-qualification remain open. The successful four-run comparison is in
+retired-clock software profile. A later run completed the
+[four-hart boot on the default wall clock](#protected-physical-reads-and-the-four-hart-default-clock-boot).
+Other backends remain open. The successful four-run comparison is in
 `final-linux-comparison.json` beside the raw logs and runner source.
 [Linux RISC-V boot requirements](https://docs.kernel.org/arch/riscv/boot.html)
 
@@ -611,7 +644,8 @@ markers. A revised four-hart run captured at approximately 135 s recorded
 all three secondary harts parked immediately after the OpenSBI `WFI`,
 with about 1.17 million retirements per secondary. The revised wall-clock
 two- and four-hart runs both reached the 420 s host limit before PID 1
-reported affinity. The full wall-clock Linux boot remains unqualified.
+reported affinity, so the full wall-clock Linux boot stayed unqualified at this
+step. It [succeeded later](#protected-physical-reads-and-the-four-hart-default-clock-boot).
 An 8 s host profile of a separate revised four-hart run recorded 1,041 of
 2,892 main-thread samples in the coordinator's vCPU clock polling call.
 [OpenSBI v1.8.1 HSM wait](https://github.com/riscv-software-src/opensbi/blob/v1.8.1/lib/sbi/sbi_hsm.c#L148-L178)
@@ -630,6 +664,12 @@ Commands, the guest assembly and raw results are under
 `/Users/int/dev/rax-audit-work/four-findings-rv64-wall-clock-2026-11-26/`.
 
 ### RV64 retirement batches
+
+Since December 2026, this section applies only to runs with one hart, with
+`--threading-mode deterministic`, with a retired clock or with a checkpoint
+schedule. With two or more harts on the wall clock and no checkpoint schedule,
+each hart runs by default [on its own host thread](../../../crates/vm/src/runtime/parallel.rs)
+and polls only its own inputs.
 
 The coordinator gives a generic RV64 hart a bounded retirement batch.
 The executing hart samples CLINT and PLIC inputs at every instruction.
@@ -675,8 +715,9 @@ run showed both harts executing kernel cryptographic self-tests.
 A separate wall-clock diagnostic appended only
 `initcall_blacklist=jent_mod_init` to the two-hart guest. It reached its
 420 s host limit and reported an X.509 load timeout. QEMU booted that
-diagnostic guest through PID 1 and powered off. The wall-clock Linux boot
-remains unqualified.
+diagnostic guest through PID 1 and powered off. The wall-clock Linux boot was
+not qualified by these runs. It
+[succeeded later](#protected-physical-reads-and-the-four-hart-default-clock-boot).
 
 #### Timer publication at the end of a retirement budget
 
@@ -861,10 +902,11 @@ task-state evidence directory under `trace-init-disabled*`.
 #### Protected physical reads and the four-hart default-clock boot
 
 An RV64 page-table read or translated instruction fetch that fits one RAM
-mapping finds and checks that mapping once. The copy runs under the same
-reservation-domain lock as an ordinary guest-memory read. A multi-mapping
-read uses the full preflight before copying. Device and inaccessible RAM
-continue to reject the request without writing any destination bytes.
+mapping finds and checks that mapping once. The copy uses relaxed atomic
+reads, like an ordinary guest-memory read, and takes no reservation-domain
+lock. A multi-mapping read uses the full preflight before copying. Device and
+inaccessible RAM continue to reject the request without writing any
+destination bytes.
 
 | Assumption | Falsification probe | Result |
 | --- | --- | --- |

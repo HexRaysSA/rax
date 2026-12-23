@@ -25,10 +25,11 @@ clears their local latch while preserving the platform handle.
 
 ## Classic A64 wait traps
 
-For A64 `WFE` with an empty event latch and `WFI` without a pending modeled
-physical or HCR_EL2 virtual IRQ or FIQ, the software CPU checks the effective
-EL0 SCTLR, then eligible HCR_EL2 controls, then SCR_EL3. HCR_EL2.TGE redirects an EL0 trap
-from EL1 to EL2 when EL2 is enabled. VHE host EL0 uses SCTLR_EL2. The trap
+For A64 `WFE` with an empty event latch and `WFI` without a pending interrupt,
+the software CPU checks the effective EL0 SCTLR, then eligible HCR_EL2 controls,
+then SCR_EL3. A physical IRQ or FIQ, or an HCR_EL2 virtual IRQ, FIQ or SError,
+completes WFI without a trap when it is pending. HCR_EL2.TGE redirects an EL0
+trap from EL1 to EL2 when EL2 is enabled. VHE host EL0 uses SCTLR_EL2. The trap
 records EC 0x01 and the WFx selector in ESR, records the instruction address in
 ELR, and leaves retirement and the wait latch unchanged. A ready wakeup
 allows the hint to retire. A ready WFI still yields to the coordinator and
@@ -62,8 +63,10 @@ ignored. All 12 interrupt-delivery unit tests passed, including IRQ and FIQ
 arrival before or after WFI. The library compiled with and without SMIR JIT.
 
 High impact coverage still open includes timed WFxT, delayed WFE trapping,
-EL3 halting-debug priority, virtual GIC wake sources, and mixed-state
-AArch32 trap routing. This change qualifies the software path for these
+EL3 halting-debug priority and virtual GIC wake sources. Trap routing for
+AArch32 state is described in
+[mixed-width WFI and WFE control routing](../a32-fp-controls.md#mixed-width-wfi-and-wfe-control-routing).
+This change qualifies the software path for these
 classic A64 instructions. The HCR_EL2 cases have a separate
 [qualification](../a64-gic-interface/README.md#hcr_el2-software-virtual-interrupts).
 

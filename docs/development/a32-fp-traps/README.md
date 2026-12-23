@@ -9,6 +9,10 @@ whole-instruction FP exception collection. It uses the private support-code
 FPSID subarchitecture `0x41`; the restricted nontrapping profile uses `0x40`.
 These identifiers do not assert a physical vendor assignment.
 
+The built-in ARM11 profile (`aarch32_isa` values `v6`, `v6_k` and `v6_t2`) and
+the ARM926EJ-S VFP9-S profile also select trapping. ARM11 reports
+subarchitecture `0x41`. ARM926EJ-S keeps its FPSID `0x41011090`.
+
 The controls are represented by existing CPU/context fields; no serialized
 register field or public C record layout is added. Architectural and complete
 private checkpoint APIs retain their existing distinction.
@@ -19,7 +23,7 @@ private checkpoint APIs retain their existing distinction.
 | FPEXC writable bits | `0x6000009f` | `0x40000000` |
 | FPEXC TFV | status/WI; RAO/WI without short vectors | RAZ/WI |
 | FPEXC fixed bits | `0x00000700` RES1 | `0x00000700` RES1 |
-| FPSID subarchitecture | private `0x41` | existing profile-dependent view |
+| FPSID subarchitecture | private `0x41`; unchanged on ARM926EJ-S | existing profile-dependent view |
 | A64 FPCR enables | retained for selected profile | existing RES0 view |
 
 ## Instruction boundary
@@ -71,9 +75,12 @@ permitted zero choice for architecturally UNKNOWN bits. EL1/TGE delivery targets
 EL2; exceptions at EL2/EL3 remain at that EL. Fault PC and IT are not retired.
 
 The mixed-width state bridge preserves enables and unenabled cumulative status.
-Native compilation and every cached/native entry reject execution while the
-selected profile has active enables; interpretation supplies the trap semantics.
-This deliberately also rejects integer-only regions in that selected context.
+On an AArch64 CPU, including a mixed-width one, native compilation and every
+cached/native entry reject execution while the selected profile has active
+enables; interpretation supplies the trap semantics. This deliberately also
+rejects integer-only regions in that selected context. The native tiers for
+AArch32 CPUs still run integer and memory instructions while trap enables are
+set. They leave FP instructions to the interpreter.
 No native optional-trap execution claim follows from this fallback.
 
 The Linux personality models arm64 and its A32 CONFIG_COMPAT ABI. Both adapters
