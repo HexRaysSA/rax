@@ -8,7 +8,7 @@ use super::super::abi::types::Timespec;
 use super::super::host::{self, HostClock};
 use super::super::process::usage::thread_cpu_usage;
 use super::super::signal::deliver::restart::{ERESTART_RESTARTBLOCK, ERESTARTNOHAND};
-use super::super::timers::{
+use super::super::time::interval_timers::{
     ITIMER_PROF, ITIMER_REAL, ITIMER_VIRTUAL, ItimerSpec, cpu_samples, cpu_samples_for,
 };
 use super::super::wait::{Resume, Wait};

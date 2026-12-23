@@ -532,7 +532,7 @@ fn open_checked(ctx: &Ctx<'_>, guest: &[u8], dir: Dir) -> Result<ImageFile, Errn
 /// Reads the whole executable.
 #[cfg(unix)]
 fn read_image(
-    vfs: &crate::vfs::Vfs,
+    vfs: &crate::filesystem::Vfs,
     guest: &[u8],
     cpath: &CString,
     dir: Dir,

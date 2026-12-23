@@ -1,7 +1,7 @@
 schema_version = 1
 
 [corpora.arm_asl]
-outputs = "tests/generated/arm/{a32,a64,t16,t32,sysreg,test_helpers.rs,test_helpers_32.rs}"
+outputs = "tests/generated/arm/{a32,a64,t16,t32,sysreg,mod.rs,test_helpers.rs,test_helpers_32.rs}"
 generator = "asl-parser"
 generator_revision = "unknown"
 inputs = "ARM ASL specifications; exact input set/revision unknown"
@@ -75,7 +75,7 @@ generator = "tools/differential/isa/arm/cortex_m/qemu_oracle.py"
 generator_revision = "this file's commit"
 inputs = "tools/differential/isa/arm/cortex_m/corpus.py; QEMU 11.1.1 qemu-system-arm -M mps2-an386 -cpu cortex-m4; LLVM 23.1.1 llvm-mc/llvm-objcopy/llvm-nm"
 command = "python3 tools/differential/isa/arm/cortex_m/qemu_oracle.py tests/generated/cortex_m/thumb_oracle.json"
-reachability = "included by src/backend/emulator/cortex_m_oracle_tests.rs (library unit tests)"
+reachability = "included by crates/isa/arm/src/cortex_m/adapter/oracle_tests.rs (library unit tests)"
 
 [corpora.ebpf_bpf_conformance]
 output = "tests/generated/ebpf/bpf_conformance.txt"

@@ -1,6 +1,6 @@
 //! Complete represented core/controller state, excluding memory and host debug controls.
 use super::*;
-use crate::cortex_m::exec::Snapshot;
+use crate::cortex_m::execute::Snapshot;
 use rax_core::error::{Error, Result};
 use serde::{Deserialize, Serialize};
 

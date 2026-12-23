@@ -243,7 +243,7 @@ pub fn call(ctx: &mut Ctx<'_>, number: u32, a: &[u64; 8]) -> SysResult {
                         || matches!(&file.kind, FileKind::Embedded(object) if object.device_access().is_some() || object.workspace().is_some() || object.resource().is_some())
                 }) =>
             {}
-            _ if !crate::process::embedding::bsd_allowed(number) => {
+            _ if !crate::embedding::bsd_allowed(number) => {
                 return Err(Errno::EPERM);
             }
             _ => {}

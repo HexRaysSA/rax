@@ -20,49 +20,12 @@ use crate::flags;
 
 // ---- module tree (auto-split) ----
 mod apx;
-mod apx_conditional;
-mod apx_count;
-mod apx_crc32;
-mod apx_invpcid;
-mod apx_movbe;
-mod apx_movdir;
-mod apx_movrs;
 mod fp;
 mod map0f;
 mod map0f38;
 mod map0f3a;
 mod map5;
 mod misc;
-
-#[cfg(test)]
-mod apx_crc32_tests;
-
-#[cfg(test)]
-mod apx_count_tests;
-
-#[cfg(test)]
-mod apx_cet_tests;
-
-#[cfg(test)]
-mod apx_movbe_tests;
-
-#[cfg(test)]
-mod apx_movrs_tests;
-
-#[cfg(test)]
-mod apx_group3_tests;
-
-#[cfg(test)]
-mod apx_invpcid_tests;
-
-#[cfg(test)]
-mod apx_movdir_tests;
-
-#[cfg(test)]
-mod apx_nf_tests;
-
-#[cfg(test)]
-mod apx_reserved_tests;
 
 #[cfg(test)]
 mod amx_disabled_tests;

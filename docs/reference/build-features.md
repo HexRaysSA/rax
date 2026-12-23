@@ -46,11 +46,14 @@ cargo build -p rax --no-default-features --features user-linux --bin rax-user
 Integration tests and examples declare the selectors they need in
 `required-features`, so `--all-targets` works with any selection.
 
-Each guest selector also reaches `rax-vm`, `rax-backend`, `rax-smir`,
-`rax-oracle` and the guest's model crate. It compiles the instruction decoder, the lifter, the lowerers for
-other hosts, native admission, boards and boot loaders. SMIR keeps the operand types of all five
-guests, so a saved or handwritten operation has the same Rust type in every
-build. Both crates accept the selectors directly.
+Each guest selector also reaches `rax-smir`, `rax-oracle` and the guest's model
+crate. It compiles the instruction decoder, the lifter, the lowerers for other
+hosts and native admission. The x86-64, Arm, RISC-V and Hexagon selectors
+reach `rax-vm` and `rax-backend` too, for the boards and boot loaders.
+`guest-ebpf` has no board, so it selects only the software adapter in
+`rax-backend-emulator`. SMIR keeps the operand types of all five guests, so a
+saved or handwritten operation has the same Rust type in every build.
+`rax-smir` and `rax-oracle` accept all five selectors directly.
 
 ```sh
 cargo check -p rax-oracle --no-default-features --features guest-riscv
@@ -67,6 +70,10 @@ guest and personality selectors enabled.
 
 The root enables `rax-isa-ebpf/smir` for flat and segmented SMIR memory.
 The direct eBPF engine builds separately without this feature.
+
+The root, `rax-backend` and `rax-backend-emulator` enable `rax-isa-arm/vcpu` for
+the AArch32 and Cortex-M implementations of `VCpu`. The user-mode crates build without this
+feature when compiled on their own.
 
 The root enables `rax-model-arm/cli` for Arm profile arguments and `rax-core/cli` to preserve command-line parsing for
 `ClockMode`. Building `rax-core` alone leaves out the CLI dependency.
@@ -241,6 +248,8 @@ crates/devices/arm        rax-devices-arm (default)
 crates/devices/core       rax-devices-core (default)
 crates/devices/hexagon    rax-devices-hexagon (default)
 crates/devices/pc         rax-devices-pc (default)
+crates/digest             rax-digest (default)
+crates/elf                rax-elf (default)
 crates/host               rax-host (default)
 crates/isa/arm            rax-isa-arm (default)
 crates/isa/arm/model      rax-model-arm (default)
@@ -289,7 +298,7 @@ cargo build --workspace --release
 
 The [SDK](../../capi/README.md#optional-cargo-features) accepts the
 [root selectors](#root-package) and omits unselected CPUs, decoders and OS
-personalities. It exports the same symbols in every build. Requests for an
+personalities. It exports the same symbols in every build. Valid requests for an
 excluded guest return `RAX_ERR_UNSUPPORTED`. The following features
 control the SDK's optional backends and tracing.
 

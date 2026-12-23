@@ -2,7 +2,6 @@
 
 mod access;
 mod checkpoint;
-mod checkpoint_io;
 mod clock_gate;
 mod convert;
 mod cpuid;
@@ -24,10 +23,6 @@ pub use owned_vcpu::OwnedVcpuFd;
 
 #[cfg(test)]
 mod access_tests;
-#[cfg(test)]
-mod checkpoint_backlog_tests;
-#[cfg(test)]
-mod checkpoint_io_tests;
 #[cfg(test)]
 mod cpuid_native_tests;
 #[cfg(test)]

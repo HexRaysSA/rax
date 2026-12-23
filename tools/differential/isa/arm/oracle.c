@@ -3,7 +3,7 @@
  *
  * Built as a *static* AArch64 ELF and executed under `qemu-aarch64` (user mode)
  * on an x86 host. It is the hardware-semantics reference against which the rax
- * software interpreter (src/isa/arm/aarch64/cpu.rs) is checked.
+ * software interpreter (crates/isa/arm/src/aarch64/{cpu,execute}/) is checked.
  *
  * Protocol (little-endian binary, over stdin -> stdout):
  *   stdin:  u32 magic 'A','R','M','1' (0x314d5241)

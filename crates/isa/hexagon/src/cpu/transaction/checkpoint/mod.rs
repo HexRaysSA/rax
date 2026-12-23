@@ -1,13 +1,16 @@
 //! Private packet images, admitted before a detached CPU can execute.
 use super::*;
 use crate::HexagonTraceInstruction as Trace;
+use crate::decode::{MemSign, MemWidth};
 use crate::fp;
 use crate::hardware::{Hardware, Transfer};
+use crate::memory::{bytes_to_vec, vec_to_bytes};
 use rax_checkpoint::{CheckpointBindings, CheckpointPublication, CpuPublication};
 use rax_contracts::backend_context::{BackendContext, HEXAGON_CONTEXT};
 use rax_state::x86_64::emulator::EmulatorState;
 use serde::{Deserialize, Serialize};
 use std::sync::atomic::{AtomicBool, Ordering};
+use vm_memory::{GuestAddress, GuestMemory};
 
 const LEGACY_TAG: &[u8; 8] = b"RAXHX001";
 const V2_TAG: &[u8; 8] = b"RAXHX002";

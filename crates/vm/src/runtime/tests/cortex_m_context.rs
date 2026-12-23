@@ -218,8 +218,8 @@ fn absent_cortex_m_private_section_retains_legacy_projection_contract() {
         let target = Vmm::new_resume_bundle(f.config(count), &loaded).unwrap();
         for (id, cpu) in target.vcpus.iter().enumerate() {
             assert_eq!(
-                crate::codec::serialize(&cpu.get_state().unwrap()).unwrap(),
-                crate::codec::serialize(&loaded.cpus().unwrap().entries()[id].state).unwrap()
+                rax_core::codec::serialize(&cpu.get_state().unwrap()).unwrap(),
+                rax_core::codec::serialize(&loaded.cpus().unwrap().entries()[id].state).unwrap()
             );
             assert_eq!(
                 cpu.instruction_count(),

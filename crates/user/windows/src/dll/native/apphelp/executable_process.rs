@@ -228,7 +228,7 @@ fn query_installed(
     flags: u32,
 ) -> Result<crate::appcompat::ExecutableReply, crate::hle::ApiErr> {
     use crate::appcompat::query_executable;
-    use crate::fs::FileNameOrigin;
+    use crate::filesystem::FileNameOrigin;
 
     let invalid_file =
         || c.unsupported("AppHelp handle does not name the selected installed executable");

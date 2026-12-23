@@ -52,9 +52,9 @@ impl Aarch64X86_64Lowerer {
             }
             Address::Absolute(addr) => self.emit_mov_imm(dst, *addr as i64, OpWidth::W64),
             Address::PcRel { offset, base, .. } => {
-                // `Aarch64Lifter` emits `PcRel { offset, base: None }` for
-                // PC-relative literal loads (`LDR Xt, label`), where `guest_pc`
-                // of the SMIR op is the architectural instruction PC.
+                // `Aarch64Lifter` names the instruction's own PC as the base of a
+                // load (literal). Without a base, `guest_pc` of the SMIR op is
+                // that PC.
                 let addr = base.unwrap_or(guest_pc).wrapping_add(*offset as u64);
                 self.emit_mov_imm(dst, addr as i64, OpWidth::W64);
             }

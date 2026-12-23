@@ -4,7 +4,7 @@ use crate::cpu::X86_64Vcpu;
 use crate::execute::system::X86SystemDescriptorFault;
 use crate::execute::system::is_canonical_48;
 use rax_core::error::Error;
-use rax_smir::ir::types::OpWidth;
+use rax_core::width::OpWidth;
 
 pub(super) use rax_model_x86_64::control::far::selector_error_code;
 

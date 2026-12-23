@@ -116,7 +116,7 @@ mod tests {
             (7, ArchKind::Riscv64),
             (8, ArchKind::Armv5tej),
         ] {
-            let bytes = crate::codec::serialize(&arch).unwrap();
+            let bytes = rax_core::codec::serialize(&arch).unwrap();
             assert_eq!(bytes, idx.to_le_bytes(), "ArchKind::{arch:?}");
         }
 
@@ -137,14 +137,14 @@ mod tests {
             (13, Aarch32Isa::Iwmmxt),
             (14, Aarch32Isa::Iwmmxt2),
         ] {
-            let bytes = crate::codec::serialize(&isa).unwrap();
+            let bytes = rax_core::codec::serialize(&isa).unwrap();
             assert_eq!(bytes, idx.to_le_bytes(), "Aarch32Isa::{isa:?}");
         }
     }
 
     #[test]
     fn missing_guests_are_rejected_during_resolution() {
-        use crate::backend::emulator::includes_guest;
+        use rax_backend::emulator::includes_guest;
 
         for arch in [
             ArchKind::X86_64,

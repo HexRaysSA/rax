@@ -12,12 +12,12 @@ use std::cell::Cell;
 use super::harness::{Harness, each_abi};
 use crate::abi::errno_table::*;
 use crate::abi::{LinuxAbi, Sysno};
-use crate::fs::anon::{EventFd, TimerFd};
+use crate::filesystem::anon::{EventFd, TimerFd};
 use crate::host;
-use crate::posix_timers::{Base, Setting};
 use crate::signal::info::Layout;
 use crate::signal::*;
 use crate::syscall::events::signalfd_record;
+use crate::time::posix_timers::{Base, Setting};
 
 const O_NONBLOCK: u64 = 0o4000;
 const O_CLOEXEC: u64 = 0o2000000;
@@ -135,7 +135,9 @@ fn a_blocking_eventfd_read_sleeps_on_the_level() {
     let buf = h.scratch;
     assert_eq!(h.start(0, Sysno::Read, &[e, buf, 8]), None);
     let file = h.proc.state.fds.file(e as i32).unwrap();
-    let crate::fs::fd::FileObject::Anon(crate::fs::anon::Anon::Event(ev)) = &file.object else {
+    let crate::filesystem::fd::FileObject::Anon(crate::filesystem::anon::Anon::Event(ev)) =
+        &file.object
+    else {
         unreachable!()
     };
     let b = h.proc.threads[0].blocked.take().unwrap();
@@ -370,7 +372,8 @@ fn signalfd_calls_check_in_the_kernel_order() {
         // SIGKILL and SIGSTOP are dropped from the mask.
         let all = signalfd(&mut h, u64::MAX, 0);
         let file = h.proc.state.fds.file(all as i32).unwrap();
-        let crate::fs::fd::FileObject::Anon(crate::fs::anon::Anon::Signal(sf)) = &file.object
+        let crate::filesystem::fd::FileObject::Anon(crate::filesystem::anon::Anon::Signal(sf)) =
+            &file.object
         else {
             unreachable!()
         };

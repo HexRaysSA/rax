@@ -15,7 +15,7 @@ validation found and fixed the unrelated-register import/subclass loss above.
 
 ## Ownership and checkpoint publication
 
-`devices/lapic/priority.rs` provides an explicit shared priority handle. CPU
+`crates/devices/pc/src/lapic/priority.rs` provides an explicit shared priority handle. CPU
 getters read it without reacquiring the LAPIC mutex: coordinated capture already
 holds every controller lock. Ordinary snapshot clones freeze the current value;
 only explicit handle clones share identity. Serialization remains one `u32`,

@@ -494,9 +494,10 @@ impl<M: CpuAddressSpace> CpuWithSpace<M> {
             ) {
                 self.discard_native_code();
             } else {
-                // Flush inline fast-TLB entries and bump `mmu_gen` across
-                // syscall / thread-yield boundaries so data mmap/munmap/mprotect/
-                // COW updates and out-of-band code writes are observed immediately.
+                // Flush inline fast-TLB entries and have every region checked
+                // again across syscall / thread-yield boundaries so data mmap/
+                // munmap/mprotect/COW updates and out-of-band code writes are
+                // observed immediately.
                 self.cpu.invalidate_jit_fast_tlb();
             }
         }

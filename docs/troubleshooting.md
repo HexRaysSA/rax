@@ -11,8 +11,8 @@ cargo build --release --no-default-features --features all-guests,all-personalit
 
 ./target/release/rax \
     --backend emulator \
-    --kernel linux-aarch64/Image \
-    --initrd linux-aarch64/initramfs.cpio
+    --kernel guests/linux/aarch64/Image \
+    --initrd guests/linux/aarch64/initramfs.cpio
 ```
 
 This checks the command-line binary, software backend, checked-in AArch64 kernel/initramfs pair, architecture detection, virtual platform, and terminal console without KVM, HVF, the JIT, or external tools.
@@ -34,7 +34,7 @@ cargo build --release --no-default-features --features all-guests,all-personalit
 ### HVF reports an entitlement or permission error
 
 ```sh
-codesign -s - -f --entitlements rax.entitlements target/release/rax
+codesign -s - -f --entitlements tools/build/macos/rax.entitlements target/release/rax
 ```
 
 Run this after the final build. Rebuilding replaces the signed binary.
@@ -93,7 +93,7 @@ For GDB:
 ./target/release/rax ... --backend emulator --gdb 1234 --wait-gdb
 ```
 
-Use `--gdb-trace` or `RUST_LOG=rax::debug::gdb=trace` when packet exchange itself is the problem.
+Use `--gdb-trace` or `RUST_LOG=rax_vm::debug::gdb=trace` when packet exchange itself is the problem.
 
 ## A test command is green but no comparison ran
 
@@ -144,7 +144,7 @@ First confirm that `smir-jit` was compiled and `RAX_NO_JIT` is not set. Then con
 - self-modifying code invalidation;
 - host CPU feature gates for native vector operations.
 
-Use profiling or JIT counters in the relevant tests rather than assuming that a hot loop compiled.
+Use profiling or JIT counters in the relevant tests rather than assuming that a hot loop compiled. For AArch64 guests, [`RAX_JIT_STATS`](reference/environment-variables.md#rax_jit_stats) reports why instructions were interpreted.
 
 ## JIT and interpreter disagree
 

@@ -1,21 +1,14 @@
 //! AArch32 and Thumb CPU, instruction execution and architectural state.
 
-pub mod checkpoint;
-pub mod cp15;
+#[cfg(feature = "vcpu")]
+pub mod adapter;
 pub mod cpu;
-pub mod dcc;
-pub mod events;
-pub mod fp_controls;
-pub mod fp_traps;
-pub mod instructions;
-pub mod jazelle;
-pub mod mmu_v5;
-pub mod mmu_v6;
-pub mod tcm;
-pub mod vfp;
-pub mod xscale;
+pub mod execute;
+pub mod memory;
+pub mod system;
 
-mod fp_admission;
-mod short_vectors;
-
+pub use cpu::{checkpoint, events};
+pub use execute::{fp_controls, fp_traps, instructions, jazelle, vfp, xscale};
+pub use memory::{mmu_v5, mmu_v6, tcm};
 pub use rax_model_arm::aarch32::profile;
+pub use system::{cp15, dcc};

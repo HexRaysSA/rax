@@ -16,7 +16,7 @@ pub(super) fn load(p: &mut Proc, name: &str, explicit: bool) -> Option<Result<us
         vec![format!("{app}\\{name}"), format!("{cwd}\\{name}")]
     };
     for candidate in candidates {
-        let Some(path) = super::super::fs::full_path(&candidate, &cwd) else {
+        let Some(path) = crate::filesystem::full_path(&candidate, &cwd) else {
             continue;
         };
         let path = path.to_string_path();

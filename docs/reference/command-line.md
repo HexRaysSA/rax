@@ -176,11 +176,17 @@ Built-in defaults are architecture-specific:
 - x86-oriented default: `console=ttyS0 earlyprintk=serial,ttyS0,115200 nokaslr tsc=reliable nohz=off clocksource=tsc`
 - AArch64-oriented default: `console=ttyAMA0 earlycon=pl011,mmio32,0x09000000`
 
+On x86-64, `rax` removes white space around the command line. The rest must be
+printable ASCII and at most 4095 bytes long, or the kernel is not loaded. The
+kernel can have a lower limit, which `rax` does not check: x86-64 Linux takes
+2047 bytes and can crash early in the boot with a longer line.
+
 A helper script may use a more restrictive x86 command line for the known software-boot path.
 
 ## 32-bit Arm controls
 
 Select `--arm-board` from `versatile-pb`, `integrator-cp`, `s3c64xx` or `s5l8900`.
+It has priority over [`RAX_MACHINE`](environment-variables.md#rax_machine).
 Use `--arm-load-addr` for a raw image's load address and `--arm-entry` for
 the bare-metal entry point.
 
@@ -280,7 +286,7 @@ General logging is also controlled with `RUST_LOG`:
 
 ```sh
 RUST_LOG=debug ./target/release/rax ...
-RUST_LOG=rax::debug::gdb=trace ./target/release/rax ... --gdb 1234
+RUST_LOG=rax_vm::debug::gdb=trace ./target/release/rax ... --gdb 1234
 ```
 
 ## Snapshots and restore
@@ -388,7 +394,9 @@ cargo build --release --features profiling
 ./target/release/rax ... --backend emulator --profile
 ```
 
-The executable reports an error if profiling was not compiled.
+The executable reports an error if profiling was not compiled. Interrupting the
+run with `SIGINT` [keeps the profile](../operations/observability.md#profiling)
+and exits with code 0.
 
 ### `--profile-output <FILE>`
 

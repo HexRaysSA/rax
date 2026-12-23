@@ -1,8 +1,8 @@
 //! Complete exported architectural state and validated restore operations.
 
 use super::*;
-use crate::aarch64::exceptions::{build_spsr, parse_spsr};
-use rax_state::arm::aarch64::Aarch64ExecutionState;
+use crate::aarch64::system::exceptions::{build_spsr, parse_spsr};
+use rax_state::arm::aarch64::{Aarch64ExecutionState, Aarch64SystemRegisters};
 
 impl AArch64Cpu {
     /// Keep the modeled AArch64 startup mode consistent with lower-EL RW
@@ -63,24 +63,27 @@ impl AArch64Cpu {
         self.last_instruction_size
     }
 
+    /// Replace PSTATE from outside the CPU. This abandons a pending native
+    /// fault and all compiled code.
     pub fn set_pstate_bits(&mut self, value: u64) -> Result<(), ArmError> {
-        self.set_pstate_bits_from_native(value)?;
+        self.apply_pstate_bits(value)?;
         self.execution.native_fault = None;
         self.clear_jit_cache();
         Ok(())
     }
 
-    /// The native PAuth bridge changes PSTATE without changing compiled code
-    /// assumptions about keys/features/controls. Mode-tag lookup and checked
-    /// helper entry remain responsible for subsequent region admission.
-    pub(super) fn set_pstate_bits_from_native(&mut self, value: u64) -> Result<(), ArmError> {
+    /// Replace PSTATE as an instruction does. Exception returns and the native
+    /// PAuth bridge change it without changing what compiled code assumes about
+    /// keys, features and controls. The lookup by mode and the checks on entry
+    /// decide which regions may run afterwards.
+    pub(in crate::aarch64) fn apply_pstate_bits(&mut self, value: u64) -> Result<(), ArmError> {
         Self::validate_pstate_bits(value)?;
         if value & 16 != 0 {
-            let state = super::super::aarch32_state::Aarch32Pstate::from_spsr(value)
-                .expect("validated AArch32 PSTATE");
+            let state =
+                aarch32_state::Aarch32Pstate::from_spsr(value).expect("validated AArch32 PSTATE");
             self.nzcv = ((value >> 28) & 15) as u8;
             self.daif = (self.daif & 8) | ((value >> 6) & 7) as u8;
-            self.current_el = super::super::aarch32_state::mode_el(state.mode).unwrap();
+            self.current_el = aarch32_state::mode_el(state.mode).unwrap();
             self.sp_sel = !matches!(state.mode, 0x10 | 0x1f);
             self.ssbs = value & (1 << 23) != 0;
             self.pan = value & (1 << 22) != 0;

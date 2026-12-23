@@ -12,10 +12,16 @@ include = ["/src/**/*.rs", "/Cargo.toml"]
 workspace = true
 
 [features]
+default = ["vcpu"]
+# The AArch32 and Cortex-M implementations of `rax_contracts::VCpu`. Process
+# emulation drives the CPUs directly and leaves this out.
+vcpu = ["dep:rax-checkpoint", "dep:rax-contracts", "dep:vm-memory"]
 test-instrumentation = []
 smir-jit = ["rax-smir/jit", "rax-smir-interpreter/jit"]
 
 [dependencies]
+rax-checkpoint = { workspace = true, optional = true }
+rax-contracts = { workspace = true, optional = true }
 rax-core.workspace = true
 rax-devices-arm.workspace = true
 rax-memory.workspace = true
@@ -25,6 +31,8 @@ rax-smir-interpreter.workspace = true
 rax-state.workspace = true
 serde.workspace = true
 tracing.workspace = true
+vm-memory = { workspace = true, optional = true }
 
 [dev-dependencies]
+rax-elf.workspace = true
 serde_json.workspace = true

@@ -4,14 +4,16 @@ use std::collections::BTreeMap;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex, Weak};
 
-use super::{DarwinProcess, ExitStatus, Proc, RunStatus, usage::Usage, wait};
+use super::{DarwinProcess, ExitStatus, Proc, usage::Usage};
 use crate::abi::Errno;
+use crate::filesystem::ClosedVolume;
 use crate::kevent::filters::deliver_vnode;
+use crate::scheduling::{RunStatus, clear_exclusive_on_switch};
 use crate::signal::{self, frame::code};
 use crate::syscall::bsd::{msg, sem, shm, sysv_sem, sysv_shm};
 use crate::syscall::mach::fsevents;
 use crate::syscall::mach::kmsg::PortWake;
-use crate::vfs::ClosedVolume;
+use crate::wait;
 use crate::workspace_locks::Locks;
 use rax_user_core::mm::WeakAddressSpace;
 use rax_user_core::supplied_fs::{Entry, Kind, WorkspaceFile};
@@ -725,7 +727,7 @@ impl Member {
         );
     }
 
-    pub(super) fn suspend_startup(&mut self) {
+    pub(crate) fn suspend_startup(&mut self) {
         self.stopped = true;
         // START_SUSPENDED reports a stop with status zero, without sending
         // SIGCHLD or waking a wait already blocked on a SETEXEC child.
@@ -860,7 +862,7 @@ impl Member {
         Ok(self.pid)
     }
 
-    pub(super) fn mark_execed(&self, proc: &Proc) {
+    pub(crate) fn mark_execed(&self, proc: &Proc) {
         let executable = ProcessExecutable::from_proc(proc);
         let mut registry = self.registry.lock().unwrap();
         let entry = if self.pid == ROOT_PID {
@@ -947,14 +949,14 @@ impl Report {
 }
 
 #[derive(Default)]
-pub(super) struct Scheduler {
+pub(crate) struct Scheduler {
     active: BTreeMap<i32, DarwinProcess>,
     last: i32,
     blocked: usize,
 }
 
 impl Scheduler {
-    pub(super) fn drive(
+    pub(crate) fn drive(
         &mut self,
         root: &mut DarwinProcess,
         turns: Option<u64>,
@@ -981,7 +983,7 @@ impl Scheduler {
             if self.last != pid
                 && let Some(thread) = process.proc.threads.get_mut(&process.last)
             {
-                super::clear_exclusive_on_switch(0, thread.tid, &mut thread.cpu);
+                clear_exclusive_on_switch(0, thread.tid, &mut thread.cpu);
             }
             self.last = pid;
             let outcome = process.drive(Some(1), cancelled);

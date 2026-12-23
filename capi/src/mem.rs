@@ -9,8 +9,10 @@
 use std::os::raw::c_int;
 use std::sync::Arc;
 
-use rax_engine::cpu::MemAccess;
-use rax_engine::memory::vm::{Bytes, GuestAddress, GuestMemoryMmap, GuestRegionMmap, MmapRegion};
+use rax_engine::vm::memory::vm::{
+    Bytes, GuestAddress, GuestMemoryMmap, GuestRegionMmap, MmapRegion,
+};
+use rax_engine::vm::vcpu::MemAccess;
 
 use crate::engine::{Engine, PAGE, engine_mut, engine_ref};
 use crate::guard;
@@ -264,7 +266,7 @@ impl Engine {
         let resources = match self
             .vcpu
             .capture_checkpoint_resources()
-            .and_then(rax_engine::snapshot::PreparedResources::from_bindings)
+            .and_then(rax_engine::vm::snapshot::PreparedResources::from_bindings)
         {
             Ok(resources) => resources,
             Err(error) => return self.fail_engine(&error),

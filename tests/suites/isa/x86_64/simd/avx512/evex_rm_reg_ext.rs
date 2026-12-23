@@ -69,7 +69,7 @@ fn run_one(op: &[u8], regs: Registers) -> Registers {
 /// module, so the source-text anti-regression checks below scan every child.
 const EVEX_DISPATCH_SRC: &str = concat!(
     include_str!("../../../../../../crates/isa/x86_64/src/decode/dispatch/evex/mod.rs"),
-    include_str!("../../../../../../crates/isa/x86_64/src/decode/dispatch/evex/apx.rs"),
+    include_str!("../../../../../../crates/isa/x86_64/src/decode/dispatch/evex/apx/mod.rs"),
     include_str!("../../../../../../crates/isa/x86_64/src/decode/dispatch/evex/fp.rs"),
     include_str!("../../../../../../crates/isa/x86_64/src/decode/dispatch/evex/map0f.rs"),
     include_str!("../../../../../../crates/isa/x86_64/src/decode/dispatch/evex/map0f38.rs"),

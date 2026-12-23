@@ -18,16 +18,15 @@ rax-core.workspace = true
 rax-isa-arm.workspace = true
 rax-isa-x86_64.workspace = true
 rax-model-arm.workspace = true
+rax-state.workspace = true
 rax-user-core.workspace = true
 rax-user-cpu = { workspace = true, features = ["guest-arm", "guest-x86_64"] }
 vm-memory.workspace = true
 
 [target.'cfg(unix)'.dependencies]
-getrandom.workspace = true
 libc.workspace = true
 
 [dev-dependencies]
 rax-contracts.workspace = true
-rax-state.workspace = true
 rax-user-core = { workspace = true, features = ["test-instrumentation"] }
 serde_json.workspace = true

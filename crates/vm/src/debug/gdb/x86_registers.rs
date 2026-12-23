@@ -1,9 +1,9 @@
 //! GDB's mandatory amd64 core bank: integer registers and exact x87 state.
 use super::protocol::{decode_hex, encode_hex};
 use super::registers::{REGISTER_DATA_SIZE, pack_registers, unpack_registers};
-use crate::error::{Error, Result};
 use crate::snapshot::FpuSnapshot;
 use crate::vcpu::VCpu;
+use rax_core::error::{Error, Result};
 const FULL_SIZE: usize = REGISTER_DATA_SIZE + 8 * 10 + 8 * 4;
 
 pub(super) fn location(index: usize) -> Option<(usize, usize)> {

@@ -1,8 +1,8 @@
 //! Select the VM clock before any device or vCPU retains its timing identity.
 use super::{ConstructionMode, Vmm};
 use crate::config::VmConfig;
-use crate::error::{Error, Result};
-use crate::timing::ClockMode;
+use rax_core::error::{Error, Result};
+use rax_core::timing::ClockMode;
 
 impl Vmm {
     /// Build a fresh machine using an explicitly selected clock.
@@ -45,7 +45,7 @@ impl Vmm {
             let vm = self
                 .vm
                 .as_any()
-                .downcast_ref::<crate::backend::hvf::HvfVm>()
+                .downcast_ref::<rax_backend::hvf::x86_64::HvfVm>()
                 .ok_or_else(|| Error::Emulator("missing Intel HVF clock owner".into()))?;
             vm.resume_managed_checkpoint_clock(&self.timing_context, saved_nanos)?;
             self.intel_resume_clock = None;

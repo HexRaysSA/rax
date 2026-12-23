@@ -11,8 +11,8 @@ fn pci_setting_survives_binary_config_roundtrip_and_default_resume() {
         )
         .unwrap();
         initial.pci_devices = enabled;
-        let raw = crate::codec::serialize(&initial.to_checkpoint()).unwrap();
-        let cp: CheckpointConfig = crate::codec::deserialize(&raw).unwrap();
+        let raw = rax_core::codec::serialize(&initial.to_checkpoint()).unwrap();
+        let cp: CheckpointConfig = rax_core::codec::deserialize(&raw).unwrap();
         let restored = crate::config::VmConfig::from_checkpoint(
             cp,
             crate::config::CliConfig::default(),
@@ -68,8 +68,8 @@ fn sample() -> Snapshot {
 fn software_arm_uart_checkpoint_requires_shared_gic_and_psci() {
     use crate::config::{ArchKind, BackendKind, CliConfig, MemorySize, VmConfig};
     use crate::runtime::Vmm;
-    use crate::timing::ClockMode;
     use crate::vcpu::state::CpuState;
+    use rax_core::timing::ClockMode;
     use vm_memory::{Bytes, GuestAddress};
 
     for count in [1, 2, 4] {
@@ -90,7 +90,7 @@ fn software_arm_uart_checkpoint_requires_shared_gic_and_psci() {
         let source = Vmm::new_resume_with_clock(config.clone(), ClockMode::Retired).unwrap();
         let mut complete = source.take_snapshot_bundle(0).unwrap();
         let execution = complete.execution.as_mut().unwrap();
-        let mut uart = crate::devices::pl011::Pl011::new();
+        let mut uart = rax_devices::serial::pl011::Pl011::new();
         uart.queue_input(b"s");
         execution.pl011 = Some(uart.checkpoint().unwrap());
         execution.arm_cluster.as_mut().unwrap().shutdown = true;
@@ -120,7 +120,7 @@ fn software_arm_uart_checkpoint_requires_shared_gic_and_psci() {
         drop(restored);
 
         let mut target = Vmm::new_resume_with_clock(config.clone(), ClockMode::Retired).unwrap();
-        let address = GuestAddress(crate::machine::arm_virt::AARCH64_RAM_BASE);
+        let address = GuestAddress(crate::machine::arm::virt::AARCH64_RAM_BASE);
         target
             .guest_mem()
             .memory()
@@ -360,9 +360,10 @@ fn projection_only_resource_bundles_enforce_ram_media_budget_before_payloads() {
     for part in &mut parts {
         match u32::from_le_bytes(part[..4].try_into().unwrap()) {
             1 => {
-                let mut config: CheckpointConfig = crate::codec::deserialize(&part[16..]).unwrap();
+                let mut config: CheckpointConfig =
+                    rax_core::codec::deserialize(&part[16..]).unwrap();
                 config.memory_bytes = limit;
-                let raw = crate::codec::serialize(&config).unwrap();
+                let raw = rax_core::codec::serialize(&config).unwrap();
                 assert_eq!(raw.len(), part.len() - 16);
                 part[16..].copy_from_slice(&raw);
             }
@@ -378,7 +379,7 @@ fn projection_only_resource_bundles_enforce_ram_media_budget_before_payloads() {
 #[test]
 fn pci_resource_aggregate_rejects_before_later_storage_payloads() {
     use crate::config::{ImageAccess, ImageAttachment, StorageConfig};
-    use crate::runtime::pci_state::PciDevices;
+    use crate::runtime::devices::pci::PciDevices;
     use vm_memory::{GuestAddress, GuestMemoryMmap};
     let base = sample();
     let cpu = CpuSnapshot {
@@ -419,9 +420,10 @@ fn pci_resource_aggregate_rejects_before_later_storage_payloads() {
     for part in &mut parts {
         match u32::from_le_bytes(part[..4].try_into().unwrap()) {
             1 => {
-                let mut config: CheckpointConfig = crate::codec::deserialize(&part[16..]).unwrap();
+                let mut config: CheckpointConfig =
+                    rax_core::codec::deserialize(&part[16..]).unwrap();
                 config.memory_bytes = declared;
-                part[16..].copy_from_slice(&crate::codec::serialize(&config).unwrap());
+                part[16..].copy_from_slice(&rax_core::codec::serialize(&config).unwrap());
             }
             2 => part[32..40].copy_from_slice(&declared.to_le_bytes()),
             _ => (),
@@ -547,7 +549,7 @@ fn legacy(snapshot: &Snapshot) -> Vec<u8> {
     // A bincode tuple has the original struct's field sequence, with no tuple
     // header. This layout predates tagged sections and the PCI config field.
     raw.extend(
-        crate::codec::serialize(&(
+        rax_core::codec::serialize(&(
             8u32,
             old,
             snapshot.instruction_count,
@@ -572,14 +574,14 @@ fn tagged_checkpoint_roundtrip_preserves_config_registers_devices_and_memory() {
     let back = read(&raw).unwrap();
     assert!(back.config.pci_devices);
     assert_eq!(
-        crate::codec::serialize(&back).unwrap(),
-        crate::codec::serialize(&s).unwrap()
+        rax_core::codec::serialize(&back).unwrap(),
+        rax_core::codec::serialize(&s).unwrap()
     );
     assert_eq!(back.decompress_memory().unwrap(), [0xa5; 4096]);
 }
 #[test]
 fn pending_pit_status_requires_new_device_section_schema() {
-    use crate::devices::bus::IoDevice;
+    use rax_devices::bus::IoDevice;
 
     let mut snapshot = sample();
     // A power-on channel uses the historical mode 2 record.
@@ -606,7 +608,7 @@ fn pending_pit_status_requires_new_device_section_schema() {
 }
 #[test]
 fn a_live_pit_high_byte_behind_the_count_latch_requires_device_schema_three() {
-    use crate::devices::bus::IoDevice;
+    use rax_devices::bus::IoDevice;
     let mut snapshot = sample();
     assert_eq!(snapshot.devices.pit.read(0x42), 0x9c);
     snapshot.devices.pit.write(0x43, 0xd8); // Count only, leaving live byte behind it.
@@ -643,14 +645,14 @@ fn original_v8_wire_still_loads_with_absent_pci_defaulting_false() {
     assert_eq!(back.elapsed_nanos, s.elapsed_nanos);
     assert_eq!(back.decompress_memory().unwrap(), [0xa5; 4096]);
     assert_eq!(
-        crate::codec::serialize(&back.cpu_state).unwrap(),
-        crate::codec::serialize(&s.cpu_state).unwrap()
+        rax_core::codec::serialize(&back.cpu_state).unwrap(),
+        rax_core::codec::serialize(&s.cpu_state).unwrap()
     );
 }
 
 #[test]
 fn armed_pit_gate_trigger_requires_device_schema_four() {
-    use crate::devices::bus::IoDevice;
+    use rax_devices::bus::IoDevice;
 
     let mut snapshot = sample();
     snapshot.devices.pit.write(0x43, 0x9a);
@@ -675,7 +677,7 @@ fn armed_pit_gate_trigger_requires_device_schema_four() {
 
 #[test]
 fn pending_pit_software_load_requires_device_schema_five() {
-    use crate::devices::bus::IoDevice;
+    use rax_devices::bus::IoDevice;
 
     let mut snapshot = sample();
     snapshot.devices.pit.write(0x43, 0x90);
@@ -696,8 +698,8 @@ fn pending_pit_software_load_requires_device_schema_five() {
 
 #[test]
 fn programmed_periodic_pit_requires_device_schema_six() {
-    use crate::devices::bus::IoDevice;
-    use crate::timing::{ClockMode, TimingContext};
+    use rax_core::timing::{ClockMode, TimingContext};
+    use rax_devices::bus::IoDevice;
     use std::sync::Arc;
 
     let clock = Arc::new(TimingContext::with_mode(ClockMode::Retired));
@@ -742,8 +744,8 @@ fn unknown_optional_section_is_bounded_and_skipped() {
     parts.insert(1, extra(0x80000055, 99, &[1, 2, 3]));
     let back = read(&assemble(&parts)).unwrap();
     assert_eq!(
-        crate::codec::serialize(&back).unwrap(),
-        crate::codec::serialize(&s).unwrap()
+        rax_core::codec::serialize(&back).unwrap(),
+        rax_core::codec::serialize(&s).unwrap()
     );
 }
 #[test]
@@ -930,10 +932,13 @@ fn all_current_cpu_payload_variants_roundtrip_through_both_v8_encodings() {
     for cpu in variants {
         let mut snapshot = sample();
         snapshot.cpu_state = cpu;
-        let expected = crate::codec::serialize(&snapshot.cpu_state).unwrap();
+        let expected = rax_core::codec::serialize(&snapshot.cpu_state).unwrap();
         for raw in [encoded(&snapshot), legacy(&snapshot)] {
             let back = read(&raw).unwrap();
-            assert_eq!(crate::codec::serialize(&back.cpu_state).unwrap(), expected);
+            assert_eq!(
+                rax_core::codec::serialize(&back.cpu_state).unwrap(),
+                expected
+            );
         }
     }
 }
@@ -978,6 +983,6 @@ fn tagged_config_schema_two_checks_recorded_image_metadata_before_ram() {
         },
     });
     let mut parts = sections(&encoded(&sample()));
-    parts[0] = extra(1, 2, &crate::codec::serialize(&snapshot.config).unwrap());
+    parts[0] = extra(1, 2, &rax_core::codec::serialize(&snapshot.config).unwrap());
     assert!(error(&assemble(&parts)).contains("recorded storage image metadata"));
 }

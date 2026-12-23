@@ -1,6 +1,6 @@
 use super::*;
 use crate::kevent::{Knote, KqKind, kn};
-use crate::{abi::DarwinAbi, process::bounded_tests::process};
+use crate::{abi::DarwinAbi, tests::harness::process};
 
 fn note(id: u64, pid: i32, interest: u32, disabled: bool) -> Knote {
     Knote {

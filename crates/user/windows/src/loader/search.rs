@@ -38,7 +38,7 @@ pub(super) fn native(p: &Proc, name: &str) -> Option<PathBuf> {
         if p.native.is_none() && i >= app_only && dll::find(&lower).is_some() {
             return None;
         }
-        if let Some(found) = super::super::fs::find_case_insensitive(dir, name) {
+        if let Some(found) = crate::filesystem::find_case_insensitive(dir, name) {
             return Some(found);
         }
     }

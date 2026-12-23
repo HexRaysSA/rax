@@ -2,6 +2,8 @@
 //! Data: pinned Arm XML 2025-12 CheckFPEnabled/Trap and AdvSIMDFPAccessTrap.
 //! System: Arm 102530_0002_05_en FPCR/FPSR accessibility (normal execution).
 
+use crate::aarch64::control::hcr;
+
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum FpAccessClass {
     Data,
@@ -30,14 +32,14 @@ pub struct FpAccessControls {
 
 impl FpAccessControls {
     fn host_el2(self) -> bool {
-        self.el2_enabled && self.vhe && self.hcr & (1 << 34) != 0
+        self.el2_enabled && self.vhe && self.hcr & hcr::E2H != 0
     }
 
     /// AArch32 ID accesses can take an EL2 trap before checking EL3.TFP.
     pub fn higher_el2_fault(self) -> Option<FpAccessTrap> {
         if self.current_el <= 2 && self.el2_enabled {
             let disabled = if self.host_el2() {
-                let tge = self.hcr & (1 << 27) != 0;
+                let tge = self.hcr & hcr::TGE != 0;
                 match (self.cptr_el2 >> 20) & 3 {
                     0 | 2 => true,
                     1 => self.current_el == 0 && tge,
@@ -76,7 +78,7 @@ impl FpAccessControls {
         let shift = if sme { 24 } else { 16 };
         let trap_bit = if sme { 12 } else { 8 };
         let ec = if sme { 0x1d } else { 0x19 };
-        let tge = self.el2_enabled && self.hcr & (1 << 27) != 0;
+        let tge = self.el2_enabled && self.hcr & hcr::TGE != 0;
         let host = self.host_el2() && (self.current_el == 2 || (self.current_el == 0 && tge));
         let disabled = |field: u64, el0: bool| field & 1 == 0 || (el0 && field != 3);
         if self.current_el <= 1 && !host {
@@ -133,7 +135,7 @@ impl FpAccessControls {
 
     pub fn fault(self, class: FpAccessClass) -> Option<FpAccessTrap> {
         let fpen = (self.cpacr >> 20) & 3;
-        let tge = self.el2_enabled && self.hcr & (1 << 27) != 0;
+        let tge = self.el2_enabled && self.hcr & hcr::TGE != 0;
         let in_host = self.host_el2() && (self.current_el == 2 || (self.current_el == 0 && tge));
         let disabled = match class {
             FpAccessClass::Sve | FpAccessClass::Sme => return self.scalable_fault(class),

@@ -63,6 +63,9 @@ Atomic operations carry `MemoryOrder`. `LoadExclusive`/`StoreExclusive` use the 
 
 Generic scalar FP variants exist for common arithmetic and conversions. For source ISAs whose behavior depends on exact flags, dynamic rounding, NaN-boxing, or non-native rounding, lifters may emit architecture-exact variants instead of generic `FAdd`/`FMul` forms.
 
+- `FMin`/`FMax` return the number if one input is a quiet NaN, as AArch64 `FMINNM`/`FMAXNM` do. The AArch64 lifter leaves scalar `FMIN`/`FMAX`, which return the NaN, to the interpreter.
+- `FCmp` with `signaling` set raises Invalid Operation for a quiet NaN too, as `FCMPE` does. Native code honors it. The SMIR interpreter computes only the flags and does not model the FP status of this operation.
+
 ## 10. Vector and SIMD
 
 Generic vector forms cover common packed arithmetic/logical/compare/move/shuffle semantics. Architecture-specific vector forms are used for HVX and AVX10 where exact semantics need additional structure.

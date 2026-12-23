@@ -192,7 +192,7 @@ fn native_aarch64_failed_mmio_reply_preserves_peer_fifo_progress() {
 
         vm.vm
             .as_any()
-            .downcast_ref::<crate::backend::hvf::HvfArm64Vm>()
+            .downcast_ref::<rax_backend::hvf::aarch64::HvfArm64Vm>()
             .unwrap()
             .fail_next_gpr_writes(0, 0, 1);
         let failure = vm.apply_native_round(&mut turns).unwrap_err();

@@ -1,10 +1,10 @@
 //! Resolve configured image paths and overrides from TOML, CLI and saved metadata.
 
 use super::{CliConfig, FileConfig, MemorySize};
-use crate::error::{Error, Result};
 pub use rax_config::storage::{
     DEFAULT_IMAGE_BYTES, ImageAccess, ImageAttachment, ImageIdentity, StorageConfig,
 };
+use rax_core::error::{Error, Result};
 use serde::Deserialize;
 use std::path::{Path, PathBuf};
 

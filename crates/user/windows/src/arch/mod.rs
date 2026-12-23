@@ -360,10 +360,10 @@ impl WinCpu {
             WinCpu::X86(cpu, _) => {
                 let mut remaining = budget;
                 while remaining > 0 {
-                    if let Err(error) = super::system_time::observe(0, cpu.space()) {
+                    if let Err(error) = crate::time::system::observe(0, cpu.space()) {
                         return CpuStop::Internal(error);
                     }
-                    let chunk = remaining.min(super::system_time::REFRESH_INSNS);
+                    let chunk = remaining.min(crate::time::system::REFRESH_INSNS);
                     let (exit, retired) = cpu.run_budget_retired(chunk);
                     let stop = map_x86_exit(exit);
                     if !matches!(stop, CpuStop::Yield) {
@@ -379,10 +379,10 @@ impl WinCpu {
             WinCpu::Arm64(cpu) => {
                 let mut remaining = budget;
                 while remaining > 0 {
-                    if let Err(error) = super::system_time::observe(0, cpu.space()) {
+                    if let Err(error) = crate::time::system::observe(0, cpu.space()) {
                         return CpuStop::Internal(error);
                     }
-                    let chunk = remaining.min(super::system_time::REFRESH_INSNS);
+                    let chunk = remaining.min(crate::time::system::REFRESH_INSNS);
                     let (exit, retired) = cpu.run_retired(chunk);
                     let stop = map_a64_exit(exit);
                     if !matches!(stop, CpuStop::Yield) {
@@ -415,7 +415,7 @@ impl WinCpu {
                     if let Err(error) = guard(cpu.pc()) {
                         return CpuStop::Internal(error);
                     }
-                    if let Err(error) = super::system_time::observe(ordinal, cpu.space()) {
+                    if let Err(error) = crate::time::system::observe(ordinal, cpu.space()) {
                         return CpuStop::Internal(error);
                     }
                     let stop = map_x86_exit(cpu.step());
@@ -428,7 +428,7 @@ impl WinCpu {
             WinCpu::Arm64(cpu) => {
                 map_a64_exit(cpu.run_observed_pc(budget, |ordinal, pc, space| {
                     guard(pc)?;
-                    super::system_time::observe(ordinal, space)
+                    crate::time::system::observe(ordinal, space)
                 }))
             }
             WinCpu::Arm64Ec(_) => self.run_routed(budget, |pc, _, _| {
@@ -459,10 +459,10 @@ impl WinCpu {
                             return CpuStop::Yield;
                         }
                     }
-                    if let Err(error) = super::system_time::observe(0, cpu.space()) {
+                    if let Err(error) = crate::time::system::observe(0, cpu.space()) {
                         return CpuStop::Internal(error);
                     }
-                    let chunk = remaining.min(super::system_time::REFRESH_INSNS);
+                    let chunk = remaining.min(crate::time::system::REFRESH_INSNS);
                     let (exit, retired) = cpu.run_budget_retired(chunk);
                     let stop = map_x86_exit(exit);
                     if !matches!(stop, CpuStop::Yield) {
@@ -487,10 +487,10 @@ impl WinCpu {
                             return CpuStop::Yield;
                         }
                     }
-                    if let Err(error) = super::system_time::observe(0, cpu.space()) {
+                    if let Err(error) = crate::time::system::observe(0, cpu.space()) {
                         return CpuStop::Internal(error);
                     }
-                    let chunk = remaining.min(super::system_time::REFRESH_INSNS);
+                    let chunk = remaining.min(crate::time::system::REFRESH_INSNS);
                     let (exit, retired) = cpu.run_retired(chunk);
                     let stop = map_a64_exit(exit);
                     if !matches!(stop, CpuStop::Yield) {
@@ -761,7 +761,8 @@ mod tests {
 
     #[test]
     fn windows_shared_time_advances_inside_one_cpu_run() {
-        let address = crate::layout::KUSER_SHARED_DATA + crate::layout::kuser::SYSTEM_TIME;
+        let address =
+            crate::abi::layout::KUSER_SHARED_DATA + crate::abi::layout::kuser::SYSTEM_TIME;
         for arch in WinArch::ALL {
             // Read a baseline inside the guest, then spin until another read
             // changes. Startup-only and once-per-run snapshots cannot exit.
@@ -798,7 +799,7 @@ mod tests {
                 }
             }
             let space = space(&code);
-            crate::system_time::map_shared_data(&space, false).unwrap();
+            crate::time::system::map_shared_data(&space, false).unwrap();
             space.write_raw(address, &[0xa5; 12]).unwrap();
             let mut cpu = WinCpu::new(arch, &space);
             cpu.set_pc(CODE);

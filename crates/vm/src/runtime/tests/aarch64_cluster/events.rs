@@ -338,7 +338,7 @@ fn hcr_virtual_interrupts_resume_on_the_correct_pe_after_detached_file_restore()
 
 #[test]
 fn hcr_virtual_serror_survives_detached_file_restore_and_is_delivered_once_per_pe() {
-    use rax_isa_arm::aarch64::hcr;
+    use rax_model_arm::aarch64::control::hcr;
 
     const MEMORY_BYTES: u64 = 8 * 1024 * 1024;
     const HCR_ROUTING: u64 = hcr::RW | hcr::AMO;

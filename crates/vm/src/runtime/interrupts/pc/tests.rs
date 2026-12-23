@@ -26,8 +26,8 @@ impl Drop for RemoveFile {
 
 #[test]
 fn triggered_pit_modes_continue_from_a_detached_file() {
-    let at_tick = |clock: &crate::timing::TimingContext, tick: u64| {
-        clock.set_resume_base((tick * 1_000_000_000).div_ceil(crate::timing::PIT_FREQUENCY_HZ));
+    let at_tick = |clock: &rax_core::timing::TimingContext, tick: u64| {
+        clock.set_resume_base((tick * 1_000_000_000).div_ceil(rax_core::timing::PIT_FREQUENCY_HZ));
     };
     let read = |vm: &mut Vmm, port| {
         let mut byte = [0];
@@ -99,7 +99,7 @@ fn speaker_gate_and_counter_phase_survive_a_detached_checkpoint() {
         if legacy {
             // Historical PC records stored the port latch while the PIT was disconnected.
             *source.pc_devices.as_ref().unwrap().sysctl.lock().unwrap() =
-                crate::devices::sysctl::SystemControl::new();
+                rax_devices::soc::sysctl::SystemControl::new();
         }
         let port_b = |vm: &mut Vmm| {
             let mut data = [0];
@@ -144,8 +144,8 @@ fn mode0_resumes_a_partial_reload_from_a_detached_file() {
     let source = &mut fixture.vm;
     let clock = source.timing_context.clone();
     let scope = clock.enter();
-    let at_tick = |clock: &crate::timing::TimingContext, tick: u64| {
-        clock.set_resume_base((tick * 1_000_000_000).div_ceil(crate::timing::PIT_FREQUENCY_HZ));
+    let at_tick = |clock: &rax_core::timing::TimingContext, tick: u64| {
+        clock.set_resume_base((tick * 1_000_000_000).div_ceil(rax_core::timing::PIT_FREQUENCY_HZ));
     };
     let read = |vm: &mut Vmm, port| {
         let mut byte = [0];
@@ -310,7 +310,7 @@ fn program_retired_pit_edge(vm: &mut Vmm) {
     // Mode 0 loads at oscillator tick 1 and expires at tick 3.
     vm.io_bus.write(0x43, &[0x10]).unwrap();
     vm.io_bus.write(0x40, &[2]).unwrap();
-    let edge = 3_000_000_000u64.div_ceil(crate::timing::PIT_FREQUENCY_HZ);
+    let edge = 3_000_000_000u64.div_ceil(rax_core::timing::PIT_FREQUENCY_HZ);
     vm.timing_context.set_resume_base(edge - 2);
 }
 
@@ -857,7 +857,8 @@ fn expired_pit_irq0_precedes_pending_pic_irq5_at_bsp_entry() {
 
 #[test]
 fn detached_periodic_pit_keeps_the_active_cycle_and_replacement_irq_deadline() {
-    let nanos_at = |ticks: u64| (ticks * 1_000_000_000).div_ceil(crate::timing::PIT_FREQUENCY_HZ);
+    let nanos_at =
+        |ticks: u64| (ticks * 1_000_000_000).div_ceil(rax_core::timing::PIT_FREQUENCY_HZ);
     let read_counter = |vm: &mut Vmm| {
         let mut byte = [0];
         vm.io_bus.read(0x40, &mut byte).unwrap();
@@ -943,7 +944,8 @@ fn software_pit_strobe_rising_edge_is_delivered_once_after_detached_restore() {
     program(source, 2, 0x53, 0, false);
     source.io_bus.write(0x43, &[0x18]).unwrap(); // Channel 0, LSB, mode 4.
     source.io_bus.write(0x40, &[10]).unwrap();
-    let nanos_at = |ticks: u64| (ticks * 1_000_000_000).div_ceil(crate::timing::PIT_FREQUENCY_HZ);
+    let nanos_at =
+        |ticks: u64| (ticks * 1_000_000_000).div_ceil(rax_core::timing::PIT_FREQUENCY_HZ);
     clock.set_resume_base(nanos_at(11)); // OUT is low; the rising edge is still pending.
     source.poll_pc_pit().unwrap();
     source.route_pc_interrupts().unwrap();
@@ -1291,8 +1293,8 @@ fn i8042_irq1_tracks_the_command_gate_while_the_output_latch_stays_full() {
 #[test]
 fn rtc_guest_acknowledgement_releases_irq8_before_the_next_period() {
     use crate::runtime::coordinator::ExecutionTurn;
-    use crate::timing::TimingContext;
     use crate::vcpu::VCpu;
+    use rax_core::timing::TimingContext;
 
     struct TimedReply {
         clock: Arc<TimingContext>,
@@ -1425,8 +1427,8 @@ fn rtc_guest_rate_write_samples_the_old_clock_before_changing_the_divisor() {
 
 #[test]
 fn failed_native_rtc_acknowledgement_disables_guest_entry() {
-    use crate::backend::Vm;
     use crate::vcpu::VCpu;
+    use rax_contracts::Vm;
     use std::any::Any;
     use std::sync::Mutex;
     use std::sync::atomic::AtomicBool;
@@ -1697,7 +1699,7 @@ fn retained_pci_irq_sink_does_not_keep_the_vm_alive() {
     let bridge = fixture.vm.pci_devices.as_ref().unwrap().bridge();
     let sink = bridge.lock().unwrap().irq_sink().unwrap();
     let kick = fixture.vm.vcpu_kicks[0].clone();
-    let irq = crate::sync::kick_bits::IRQ;
+    let irq = kick_bits::IRQ;
     kick.take(irq);
     sink.set_intx(5, true);
     assert_eq!(kick.take(irq), irq);

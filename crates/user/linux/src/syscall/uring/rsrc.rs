@@ -14,7 +14,7 @@ use std::sync::Arc;
 
 use super::super::super::abi::errno::Errno;
 use super::super::super::abi::errno_table::*;
-use super::super::super::fs::fd::OpenFile;
+use super::super::super::filesystem::fd::OpenFile;
 use super::super::super::uring::rsrc::{
     FILE_INDEX_ALLOC, FILES_SKIP, Imu, MAX_FIXED_FILES, MAX_REG_BUFFERS, NodeId, Rsrc,
 };

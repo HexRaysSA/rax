@@ -28,7 +28,7 @@ They do not establish a formal correctness guarantee.
 
 ## 1. Interpreter (`crates/isa/riscv/src/`)
 
-A foundational RV64 interpreter structured to parallel `src/isa/arm/`, intentionally
+A foundational RV64 interpreter structured to parallel `crates/isa/arm/src/`, intentionally
 decoupled from the VMM so the differential oracle drives it directly.
 
 ### Coverage
@@ -101,7 +101,8 @@ Test inventory (all green; self-skip without qemu + `riscv64-linux-gnu-gcc`):
   8/16/32/64, vv/vx/vi/vf forms, masked/unmasked, all rounding modes; compares
   the full x/f/v register file + vl/vtype/fcsr/vcsr/scratch window.
 - `tests/suites/machine/riscv_virt/boot.rs` — end-to-end VMM boot (UART @ `0x10000000`, `ecall`→halt).
-- `cargo test --lib riscv::` — ~45 unit tests.
+- `cargo test -p rax-model-riscv -p rax-isa-riscv --lib` — unit tests of the shared
+  instruction model and the CPU.
 
 ### VMM integration
 

@@ -104,7 +104,7 @@ without a core dump ends `rax-user` with the same host signal.
 
 ## Timers and restarts
 
-Implementation: `timers`.
+Implementation: `time::interval_timers`.
 
 `ITIMER_REAL` follows `kernel/time/itimer.c`: it re-arms only when its `SIGALRM` is
 dequeued, at the next interval multiple after the last expiry, so a blocked
@@ -115,7 +115,7 @@ back the time left and `revents` as `poll_select_finish` and `do_sys_poll` do.
 
 ## POSIX timers
 
-Implementation: `posix_timers`.
+Implementation: `time::posix_timers`.
 
 The state machine of `kernel/time/posix-timers.c` and `posix-cpu-timers.c` over
 expiries in nanoseconds on a base clock (host wall-clock or monotonic time, or the

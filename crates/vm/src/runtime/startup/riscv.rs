@@ -1,8 +1,8 @@
 //! Machine-specific initial participation in the execution coordinator.
-use crate::backend::Vm;
-use crate::error::Result;
 use crate::machine::{BootInfo, Machine};
 use crate::vcpu::{CpuState, VCpu};
+use rax_contracts::Vm;
+use rax_core::error::Result;
 use vm_memory::GuestMemoryMmap;
 
 pub(in crate::runtime) fn boot_state(
@@ -34,7 +34,7 @@ fn hart_state(
     cpu: &dyn VCpu,
     count: u8,
 ) -> Result<CpuState> {
-    use crate::error::Error;
+    use rax_core::error::Error;
     use rax_isa_riscv::Xlen;
 
     let config = cpu.riscv_configuration().ok_or_else(|| {
@@ -45,5 +45,5 @@ fn hart_state(
             "RV64 machine requires RV64 boot harts".into(),
         ));
     }
-    crate::machine::riscv_virt::startup::hart_state(memory, boot, cpu.id(), count)
+    crate::machine::riscv::virt::startup::hart_state(memory, boot, cpu.id(), count)
 }

@@ -1,7 +1,8 @@
 //! VMEM uses private 16-cell spans. Only the addressed line is lent to
 //! the vCPU, which handles guest translation and the packet write log.
 use super::VectorIo;
-use super::vectors::{Span, pack_mask};
+use super::vectors::Span;
+use crate::abi::hexagon::vectors::pack_mask;
 
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum Direction {

@@ -25,7 +25,7 @@ use std::sync::{Arc, Mutex, Weak};
 
 use super::super::abi::errno::Errno;
 use super::super::abi::errno_table::*;
-use super::super::fs::{Vfs, join_guest};
+use super::super::filesystem::{Vfs, join_guest};
 use super::Socket;
 use super::addr::{Addr, UnixName};
 use super::sys::{self, HostAddr};

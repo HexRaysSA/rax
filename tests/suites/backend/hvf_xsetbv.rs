@@ -1,5 +1,5 @@
 //! Host-independent execution of the actual HVF XSETBV decision/commit boundary.
-#[path = "../../../crates/backend/src/hvf/x86_64/native/xsetbv.rs"]
+#[path = "../../../crates/backend/src/hvf/x86_64/native/registers/xsetbv.rs"]
 mod xsetbv;
 use xsetbv::{XsetbvAccess, XsetbvFault, XsetbvInput, handle_xsetbv, xsetbv_value};
 

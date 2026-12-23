@@ -6,6 +6,7 @@ use super::{harness, loader};
 mod admin;
 #[cfg(unix)]
 mod capget;
+mod cpu_rebinding;
 #[cfg(unix)]
 mod exec;
 #[cfg(unix)]

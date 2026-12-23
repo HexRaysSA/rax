@@ -21,7 +21,7 @@ fn thread_update_pair() -> (
     u64,
 ) {
     use crate::abi::DarwinAbi;
-    use crate::process::bounded_tests::process;
+    use crate::tests::harness::process;
 
     let mut tracer = process(DarwinAbi::Arm64);
     let mut tracee = process(DarwinAbi::Arm64);
@@ -199,8 +199,8 @@ fn reserved_thread_update_rejects_a_competing_resume() {
 fn trace_metadata_is_visible_even_when_control_output_is_blocked() {
     use crate::abi::DarwinAbi;
     use crate::arch::Rv;
-    use crate::process::bounded_tests::process;
     use crate::syscall::Ctx;
+    use crate::tests::harness::process;
 
     let mut parent = State::default();
     let mut tracee = process(DarwinAbi::Arm64);
@@ -323,8 +323,8 @@ fn child_signing_status_changes_and_exec_invalidates_the_old_image() {
 #[test]
 fn restricted_trace_me_rejects_without_publishing_a_relationship() {
     use crate::abi::DarwinAbi;
-    use crate::process::bounded_tests::process;
     use crate::syscall::Ctx;
+    use crate::tests::harness::process;
 
     let mut parent = State::default();
     let mut tracee = process(DarwinAbi::Arm64);
@@ -357,8 +357,8 @@ fn restricted_trace_me_rejects_without_publishing_a_relationship() {
 #[test]
 fn failed_trace_me_does_not_publish_shared_trace_state() {
     use crate::abi::DarwinAbi;
-    use crate::process::bounded_tests::process;
     use crate::syscall::Ctx;
+    use crate::tests::harness::process;
 
     let mut tracee = process(DarwinAbi::Arm64);
     tracee.proc.ppid = 1001;

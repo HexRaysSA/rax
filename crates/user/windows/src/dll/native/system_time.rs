@@ -12,15 +12,15 @@ pub(super) fn query(c: &mut Ctx) -> ApiResult {
 fn checked(c: &mut Ctx) -> ApiResult {
     let output = c.ptr(0)?;
     let installed = c.p.cfg.native_libraries;
-    let alignment = crate::system_time::output_alignment(installed)
+    let alignment = crate::time::system::output_alignment(installed)
         .map_err(|error| ApiErr::Internal(format!("NtQuerySystemTime profile: {error}")))?;
     if output % alignment != 0 {
         return Flow::ret(STATUS_DATATYPE_MISALIGNMENT.into());
     }
     let ticks = if installed {
-        crate::system_time::now()
+        crate::time::system::now()
     } else {
-        crate::system_time::wall_time()
+        crate::time::system::wall_time()
     }
     .map_err(|error| ApiErr::Internal(format!("NtQuerySystemTime: {error}")))?;
     c.mem().w64(output, ticks)?;

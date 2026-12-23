@@ -1,11 +1,13 @@
 //! Linux personality unit tests.
 //!
 //! Host-service fixtures require the Unix host profile. The closed embedding,
-//! scheduler, syscall-entry, resource limits, sealing, restartable sequences,
-//! ELF-loader, and stack contracts run on every host.
+//! scheduler, syscall-entry, EL0 identification register, resource limits,
+//! sealing, restartable sequences, ELF-loader, and stack contracts run on every
+//! host.
 
 #[cfg(unix)]
 mod arm;
+mod el0_id;
 mod embedding;
 mod entry;
 mod filesystem;

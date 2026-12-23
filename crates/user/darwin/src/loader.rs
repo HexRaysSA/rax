@@ -15,9 +15,9 @@ use std::sync::Arc;
 
 use super::abi::DarwinAbi;
 use super::commpage::{self, MachineInfo};
+use super::filesystem::Vfs;
+use super::memory::{self, VmFlags};
 use super::stack::{self, StackError, StackStrings};
-use super::vfs::Vfs;
-use super::vm::{self, VmFlags};
 use rax_user_core::image::macho::{
     self, EntryCommand, ImageRole, LoadOptions, MachOError, MachOImage, ThreadState,
 };
@@ -115,7 +115,8 @@ impl ImageFile {
 
     pub(super) fn from_entry(path: String, entry: Entry) -> std::io::Result<Self> {
         let device =
-            super::vfs::ClosedVolume::for_entry(Some(path.as_bytes()), Some(&entry)).device();
+            super::filesystem::ClosedVolume::for_entry(Some(path.as_bytes()), Some(&entry))
+                .device();
         #[cfg(target_os = "macos")]
         let bytes = if entry.darwin_installed_file().is_some() {
             entry.bytes_with_limit(MAX_INSTALLED_IMAGE_BYTES)
@@ -368,14 +369,14 @@ fn map_segments(
 ) -> Result<(), LoadError> {
     let source = Arc::new(BytesSource::new(file.bytes.clone()));
     for m in &img.mappings {
-        let flags = VmFlags::new(m.maxprot, vm::VM_INHERIT_COPY, 0).bits();
+        let flags = VmFlags::new(m.maxprot, memory::VM_INHERIT_COPY, 0).bits();
         let name: Arc<str> = Arc::from(file.vnode_path.as_str());
         if m.file_len > 0 {
             space.map(
                 m.vm_start,
                 m.file_len,
                 Mapping {
-                    perms: vm::perms(m.initprot),
+                    perms: memory::perms(m.initprot),
                     backing: Backing::Source {
                         source: source.clone(),
                         offset: slice_offset + m.file_start,
@@ -392,7 +393,7 @@ fn map_segments(
                 m.zero_len,
                 Mapping {
                     flags,
-                    ..Mapping::anonymous(vm::perms(m.initprot)).named(name)
+                    ..Mapping::anonymous(memory::perms(m.initprot)).named(name)
                 },
             )?;
         }
@@ -498,9 +499,9 @@ pub fn load(
             top - base,
             Mapping {
                 flags: VmFlags::new(
-                    vm::VM_PROT_DEFAULT,
-                    vm::VM_INHERIT_COPY,
-                    vm::VM_MEMORY_STACK,
+                    memory::VM_PROT_DEFAULT,
+                    memory::VM_INHERIT_COPY,
+                    memory::VM_MEMORY_STACK,
                 )
                 .bits(),
                 ..Mapping::anonymous(Perms::READ | Perms::WRITE).named("[stack]")
@@ -539,11 +540,11 @@ pub fn load(
                 name: Some(Arc::from("[commpage]")),
                 flags: VmFlags::new(
                     if p.exec {
-                        vm::VM_PROT_READ | vm::VM_PROT_EXECUTE
+                        memory::VM_PROT_READ | memory::VM_PROT_EXECUTE
                     } else {
-                        vm::VM_PROT_READ
+                        memory::VM_PROT_READ
                     },
-                    vm::VM_INHERIT_SHARE,
+                    memory::VM_INHERIT_SHARE,
                     0,
                 )
                 .bits(),

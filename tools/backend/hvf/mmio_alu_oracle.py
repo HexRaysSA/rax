@@ -67,7 +67,7 @@ def main():
     parser.add_argument('--out', required=True, type=Path)
     parser.add_argument('--llvm-bin', required=True, type=Path)
     parser.add_argument('--qemu', default='qemu-system-x86_64')
-    parser.add_argument('--product-rlib', type=Path, help='librax_backend.rlib')
+    parser.add_argument('--product-rlib', type=Path, help='librax_backend.rlib, beside librax_model_x86_64.rlib')
     parser.add_argument('--capture', action='store_true')
     args = parser.parse_args()
     out = args.out.resolve()
@@ -119,8 +119,9 @@ def main():
             assert struct.unpack_from('<I', records, 8)[0] == count
             if args.product_rlib:
                 library = args.product_rlib.resolve()
+                model = library.with_name('librax_model_x86_64.rlib')
                 consumer = Path(__file__).with_name('mmio_alu_compare.rs')
-                run('compare-build', ['rustc', '+stable', '--edition', '2024', str(consumer), '--extern', 'rax_backend=' + str(library), *library_dependency_flags(library), '-o', str(scratch / 'compare')])
+                run('compare-build', ['rustc', '+stable', '--edition', '2024', str(consumer), '--extern', 'rax_backend=' + str(library), '--extern', 'rax_model_x86_64=' + str(model), *library_dependency_flags(library), '-o', str(scratch / 'compare')])
                 run('compare', [str(scratch / 'compare'), str(out / 'cases.bin'), str(out / 'records.bin')])
                 manifest['product_library_sha256'] = sha(library)
                 manifest['consumer_sha256'] = sha(consumer)

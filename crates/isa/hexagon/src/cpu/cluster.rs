@@ -14,6 +14,13 @@ impl From<SharedCore> for HexagonCore {
     }
 }
 
+/// A SMIR context joins the same processor through the shared model.
+impl From<HexagonCore> for SharedCore {
+    fn from(core: HexagonCore) -> Self {
+        core.0
+    }
+}
+
 impl std::ops::Deref for HexagonCore {
     type Target = SharedCore;
 
@@ -66,7 +73,7 @@ impl HexagonCore {
 }
 
 impl HexagonVcpu {
-    pub(super) fn issued_hardware(&self) -> Option<&crate::HexagonHardware> {
+    pub(crate) fn issued_hardware(&self) -> Option<&crate::HexagonHardware> {
         self.effects.issued.as_deref().or_else(|| self.hardware())
     }
 

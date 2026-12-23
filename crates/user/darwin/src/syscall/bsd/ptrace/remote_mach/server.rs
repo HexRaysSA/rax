@@ -366,7 +366,7 @@ fn serve_inner(
     let mut valid = true;
     let unbacked_reply = exception::has_port_reply(id) && exception::normalize_reply(&mut reply);
     if exception::has_port_reply(id) && !unbacked_reply {
-        if let Some(packet) = super::callback_return::encode_on(proc, route, sequence, &reply) {
+        if let Some(packet) = super::callback::reply::encode_on(proc, route, sequence, &reply) {
             return Response::Ports {
                 packet,
                 held: reply,

@@ -61,7 +61,7 @@ TMP="$PWD/target/timed-lock-validation/tmp" \
 TEMP="$PWD/target/timed-lock-validation/tmp" \
 CARGO_TARGET_DIR="$PWD/target/timed-lock-validation" \
 cargo +1.95.0 test --locked --offline --no-default-features \
-  -p rax --lib --features x86_64-suite timed_lock_ -- --test-threads=1
+  -p rax-user-darwin --lib timed_lock_ -- --test-threads=1
 ```
 
 The native descriptor adapter executes on macOS and Linux. Linux maps the OFD

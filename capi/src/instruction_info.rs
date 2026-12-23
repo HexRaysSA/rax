@@ -112,7 +112,7 @@ pub(crate) fn decode_x86(bits: u32, pc: u64, bytes: &[u8]) -> RaxInstructionInfo
                 _ => RAX_MODE_64,
             };
             let opts = crate::decode::oracle_options(RaxArch::X86, mode, pc);
-            if let Ok(value) = rax_engine::isa_oracle::decode_to_json(bytes, &opts) {
+            if let Ok(value) = rax_engine::oracle::decode_to_json(bytes, &opts) {
                 crate::decode::fill_from_json(&value, &mut out.decoded);
                 if out.decoded.size as usize > bytes.len() || out.decoded.size > 15 {
                     out.decoded = RaxDecoded::zeroed();

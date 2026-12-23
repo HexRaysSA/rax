@@ -46,7 +46,9 @@ impl Aarch64Lowerer {
     }
 
     /// Enable fault-atomic `pair_load_fn`/`pair_store_fn` lowering for
-    /// `LoadPair`/`StorePair` when `mem_helpers` is enabled.
+    /// `LoadPair`/`StorePair` when `mem_helpers` is enabled. Pairs of V
+    /// registers use `vec_pair_load_fn`/`vec_pair_store_fn` and are rejected
+    /// without this setting.
     pub fn set_atomic_pair_helpers(&mut self, enable: bool) {
         self.atomic_pair_helpers = enable;
     }

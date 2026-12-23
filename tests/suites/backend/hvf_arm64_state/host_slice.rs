@@ -1,4 +1,4 @@
-#[path = "../../../../crates/backend/src/hvf/aarch64/native/slice.rs"]
+#[path = "../../../../crates/backend/src/hvf/aarch64/native/execution/slice.rs"]
 mod policy;
 
 use policy::{Cancellation, KICK_PERIOD, validate_interval};

@@ -7,6 +7,7 @@
 #[cfg(feature = "guest-arm")]
 pub mod arm;
 pub mod common;
+mod devices;
 #[cfg(feature = "guest-hexagon")]
 pub mod hexagon;
 #[cfg(feature = "guest-riscv")]
@@ -23,22 +24,25 @@ pub use arm::{
     virt as arm_virt,
 };
 pub use common::{atags, fdt};
+pub use devices::{BoardDevices, BoardSetup};
+pub(crate) use devices::{PL011_MMIO_LEN, SERIAL_BASE};
 #[cfg(feature = "guest-hexagon")]
 pub use hexagon::{baremetal as hexagon_baremetal, comet as hexagon_comet};
 #[cfg(feature = "guest-riscv")]
 pub use riscv::{gsc, virt as riscv_virt};
 pub use x86_64::pc;
 
-use std::sync::Arc;
+use std::sync::{Arc, Mutex};
 
 use vm_memory::{GuestAddress, GuestMemoryMmap};
 
-#[cfg(all(feature = "kvm", target_os = "linux", target_arch = "x86_64"))]
-use crate::backend::kvm::KvmVm;
 use crate::config::{ArchKind, VmConfig};
-use crate::devices::bus::{IoBus, MmioBus};
-use crate::error::Result;
 use crate::vcpu::{CpuState, Registers, SystemRegisters};
+#[cfg(all(feature = "kvm", target_os = "linux", target_arch = "x86_64"))]
+use rax_backend::kvm::KvmVm;
+use rax_core::error::Result;
+use rax_devices::bus::{IoBus, MmioBus};
+use rax_devices::pci::PciStub;
 
 /// Boot information for ARM platforms.
 #[derive(Clone, Debug)]
@@ -152,6 +156,30 @@ pub trait Machine: Send + Sync {
         Ok(None)
     }
 
+    /// Create and connect the PCI host bridge of a board that has one.
+    ///
+    /// The VM calls this after `setup_owned_devices`. It attaches the optional
+    /// PCI models to the bridge before it calls `setup_board_devices`.
+    fn setup_pci_bridge(
+        &self,
+        _io_bus: &mut IoBus,
+        _mmio_bus: &mut MmioBus,
+    ) -> Result<Option<Arc<Mutex<PciStub>>>> {
+        Ok(None)
+    }
+
+    /// Create and connect the console, timer and interrupt controllers.
+    ///
+    /// By default the console is a 16550 at `serial_mmio_base`.
+    fn setup_board_devices(
+        &self,
+        setup: &BoardSetup<'_>,
+        io_bus: &mut IoBus,
+        mmio_bus: &mut MmioBus,
+    ) -> Result<BoardDevices> {
+        BoardDevices::with_uart(self.serial_mmio_base(), setup, io_bus, mmio_bus)
+    }
+
     /// Load with the same machine-local devices returned by setup_owned_devices.
     fn load_kernel_with_devices(
         &self,
@@ -197,6 +225,9 @@ pub trait Machine: Send + Sync {
 pub use Machine as Arch;
 
 /// Create a machine implementation honoring board-level selection in [`VmConfig`].
+///
+/// `arm_board` has priority over `RAX_MACHINE`, as in the software backend. Both
+/// must select the same board, because the backend creates the vCPUs.
 pub fn from_config(config: &VmConfig) -> Box<dyn Machine> {
     #[cfg(feature = "guest-hexagon")]
     if config.arch == ArchKind::Hexagon
@@ -205,20 +236,31 @@ pub fn from_config(config: &VmConfig) -> Box<dyn Machine> {
         return Box::new(hexagon_comet::CometMachine);
     }
     #[cfg(feature = "guest-arm")]
-    if config.arch == ArchKind::Armv5tej
-        && let Some(board) = config.arm_board
-    {
-        return match board {
-            crate::config::Arm32BoardKind::IntegratorCp => {
-                Box::new(integratorcp::IntegratorCpMachine::new())
+    if let Some(board) = config.arm_board {
+        use crate::config::Arm32BoardKind;
+
+        // Config validation rejects a board of another architecture.
+        match (config.arch, board) {
+            (ArchKind::Armv5tej, Arm32BoardKind::IntegratorCp) => {
+                return Box::new(integratorcp::IntegratorCpMachine::new());
             }
-            _ => Box::new(versatilepb::VersatilePbMachine::new()),
-        };
+            (ArchKind::Armv5tej, _) => {
+                return Box::new(versatilepb::VersatilePbMachine::new());
+            }
+            (ArchKind::Armv7a, Arm32BoardKind::S5l8900) => {
+                return Box::new(arm::s5l8900::S5l8900Machine::new());
+            }
+            (ArchKind::Armv7a, Arm32BoardKind::S3c64xx) => {
+                return Box::new(arm::s3c64xx::S3c64xxMachine::new());
+            }
+            _ => {}
+        }
     }
     from_arch_kind(config.arch)
 }
 
-/// Create a machine implementation from the legacy architecture selector.
+/// Create a machine implementation from the legacy architecture selector and
+/// `RAX_MACHINE`.
 ///
 /// A guest left out of this build gets a machine whose operations all fail
 /// with a configuration error.
@@ -229,7 +271,10 @@ pub fn from_arch_kind(kind: ArchKind) -> Box<dyn Machine> {
         #[cfg(feature = "guest-hexagon")]
         ArchKind::Hexagon => Box::new(hexagon::baremetal::HexagonBaremetalMachine::new()),
         #[cfg(feature = "guest-riscv")]
-        ArchKind::Riscv64 => Box::new(riscv::virt::RiscvVirtMachine::new()),
+        ArchKind::Riscv64 => match std::env::var("RAX_MACHINE").as_deref() {
+            Ok("gsc") => Box::new(riscv::gsc::GscMachine::new()),
+            _ => Box::new(riscv::virt::RiscvVirtMachine::new()),
+        },
         #[cfg(feature = "guest-arm")]
         ArchKind::Aarch64
         | ArchKind::Armv5tej
@@ -251,7 +296,10 @@ fn arm_machine(kind: ArchKind) -> Box<dyn Machine> {
             }
             _ => Box::new(versatilepb::VersatilePbMachine::new()),
         },
-        ArchKind::Armv7a => Box::new(arm::virt::Armv7aVirtMachine::new()),
+        ArchKind::Armv7a => match std::env::var("RAX_MACHINE").as_deref() {
+            Ok("s5l8900") => Box::new(arm::s5l8900::S5l8900Machine::new()),
+            _ => Box::new(arm::s3c64xx::S3c64xxMachine::new()),
+        },
         ArchKind::Armv8a32 => Box::new(arm::virt::Armv8a32VirtMachine::new()),
         ArchKind::CortexM => Box::new(arm::virt::CortexMMachine::new()),
         ArchKind::CortexR => Box::new(arm::virt::CortexRMachine::new()),

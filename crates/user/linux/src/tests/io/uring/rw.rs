@@ -98,7 +98,7 @@ fn write(h: &mut Harness, fd: u64, b: &[u8]) {
 fn size(h: &Harness, fd: u64) -> u64 {
     let file = h.proc.state.fds.file(fd as i32).unwrap();
     match &file.object {
-        crate::fs::fd::FileObject::Host(f) => f.metadata().unwrap().len(),
+        crate::filesystem::fd::FileObject::Host(f) => f.metadata().unwrap().len(),
         _ => panic!("not a host file"),
     }
 }

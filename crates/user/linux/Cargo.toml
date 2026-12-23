@@ -31,4 +31,5 @@ vm-memory.workspace = true
 libc.workspace = true
 
 [dev-dependencies]
+rax-isa-arm = { workspace = true, features = ["test-instrumentation"] }
 rax-user-core = { workspace = true, features = ["test-instrumentation"] }

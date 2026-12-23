@@ -2,8 +2,8 @@
 use super::*;
 use crate::arch::{RAX_MODE_16, RAX_MODE_32, RAX_MODE_USER};
 use crate::context::{rax_context_restore, rax_context_save};
-use rax_engine::cpu::CpuState;
 use rax_engine::isa::x86_64::{X86_64Config, gdt_entry};
+use rax_engine::vm::vcpu::CpuState;
 use std::sync::Arc;
 
 fn open(mode: u32) -> *mut Engine {

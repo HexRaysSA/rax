@@ -8,16 +8,11 @@ import subprocess
 
 TARGETS = (
     ("--test", "user_windows_memory"),
-    ("--lib", "user::mm::"),
-    ("--lib", "user::readiness::"),
     ("-p", "rax-user-core", "--lib"),
-    ("--lib", "user::cpu::"),
     ("-p", "rax-user-cpu", "--lib", "--features", "guest-arm,guest-riscv,guest-x86_64"),
     ("-p", "rax-user-darwin", "--lib"),
     ("-p", "rax-user-linux", "--lib"),
     ("-p", "rax-user-windows", "--lib"),
-    ("--lib", "captured_"),
-    ("--lib", "closed_"),
 )
 
 

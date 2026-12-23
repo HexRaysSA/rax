@@ -1,4 +1,5 @@
-//! Process debugger interfaces and GDB register packet codecs.
+//! Process debugger interfaces, GDB server, target descriptions and register
+//! packet codecs.
 
 use std::collections::HashSet;
 use std::sync::atomic::AtomicBool;
@@ -10,8 +11,13 @@ use rax_user_core::mm::AddressSpace;
 pub mod arm;
 #[cfg(feature = "guest-riscv")]
 pub mod riscv64;
+mod server;
+mod target_description;
 #[cfg(feature = "guest-x86_64")]
 pub mod x86_64;
+
+pub use server::UserGdbServer;
+pub use target_description::user_target_xml;
 
 /// Outcome of advancing a user-mode debug target.
 #[derive(Clone, Debug, PartialEq, Eq)]

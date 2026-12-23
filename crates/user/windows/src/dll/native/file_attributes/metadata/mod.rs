@@ -7,7 +7,7 @@ mod windows;
 
 use super::super::named_object::{Checked, status};
 use super::path::Resolved;
-use crate::fs::FileIdentity;
+use crate::filesystem::FileIdentity;
 use crate::hle::Ctx;
 use crate::nt::status::{
     STATUS_ACCESS_DENIED, STATUS_INSUFFICIENT_RESOURCES, STATUS_NOT_A_DIRECTORY,

@@ -1,9 +1,9 @@
 //! Shared platform restoration through the real VMM admission/commit path.
 use super::*;
-use crate::backend::emulator::EmulatorVm;
 use crate::config::{CliConfig, MemorySize};
-use crate::timing::ClockMode;
+use crate::machine::x86_64::pc::pci::GuestDmaMem;
 use crate::vcpu::Aarch64Registers;
+use rax_core::timing::ClockMode;
 use std::sync::atomic::{AtomicU64, Ordering};
 use vm_memory::GuestAddress;
 
@@ -84,7 +84,7 @@ impl Fixture {
     }
 
     fn graph(&self) -> Vec<u8> {
-        crate::codec::serialize_limited(&self.cluster().checkpoint().unwrap(), 16 * 1024 * 1024)
+        rax_core::codec::serialize_limited(&self.cluster().checkpoint().unwrap(), 16 * 1024 * 1024)
             .unwrap()
     }
 }
@@ -256,8 +256,8 @@ fn arm_cluster_bundle_requires_every_private_cpu_record() {
 
 #[test]
 fn dma_writes_invalidate_only_reservations_in_the_written_granule() {
-    use crate::devices::virtio::Mem;
     use rax_backend_emulator::arm::aarch64::Aarch64Vcpu;
+    use rax_devices::virtio::Mem;
     for (address, valid, status) in [(0x80, true, 1), (0xc0, true, 0), (0x1000, false, 0)] {
         let memory = Arc::new(
             vm_memory::GuestMemoryMmap::from_ranges(&[(GuestAddress(0), 0x1000)]).unwrap(),
@@ -370,7 +370,7 @@ fn aarch64_file_restore_retains_exclusive_frontier_and_pl011_fifo() {
 
 #[test]
 fn aarch64_legacy_capture_requires_reset_pl011() {
-    use crate::machine::arm_virt::AARCH64_UART_BASE;
+    use crate::machine::arm::virt::AARCH64_UART_BASE;
     use crate::snapshot::SnapshotBundle;
 
     let registers: [(u64, u32, u32); 7] = [
@@ -516,7 +516,7 @@ fn aarch64_private_checkpoint_requires_the_pl011_endpoint() {
 
 #[test]
 fn aarch64_uart_checkpoint_requires_matching_spi_level() {
-    use crate::machine::arm_virt::{AARCH64_UART_BASE, AARCH64_UART_IRQ};
+    use crate::machine::arm::virt::{AARCH64_UART_BASE, AARCH64_UART_IRQ};
 
     let mut source = Fixture::new(2);
     let mut accepted = Vec::new();
@@ -545,7 +545,7 @@ fn aarch64_uart_checkpoint_requires_matching_spi_level() {
 
 #[test]
 fn aarch64_uart_checkpoint_keeps_software_pending_when_the_wire_is_low() {
-    use crate::machine::arm_virt::{AARCH64_GICD_BASE, AARCH64_UART_IRQ};
+    use crate::machine::arm::virt::{AARCH64_GICD_BASE, AARCH64_UART_IRQ};
     use crate::snapshot::SnapshotBundle;
 
     let mut source = Fixture::new(1);
@@ -665,9 +665,9 @@ fn capture_rejects_private_cpu_power_disagreement_with_psci_graph() {
 
 #[test]
 fn psci_publication_keeps_a_checkpointable_frontier_when_shutdown_intervenes() {
-    use crate::backend::Vm;
     use crate::vcpu::CpuPowerRequest;
     use rax_backend_emulator::arm::aarch64::cluster::ArmCluster;
+    use rax_contracts::Vm;
 
     // Shutdown occurs at the split acknowledgement boundary. Use the real
     // cluster and vCPUs; only the timing of shutdown is substituted here.
@@ -800,7 +800,7 @@ fn legacy_checkpoint_cannot_cross_a_parked_bootstrap_cpu() {
             vm.route_interprocessor_requests().unwrap();
         }
         vm.serial.lock().unwrap().queue_input(b"p");
-        let before = crate::codec::serialize(&vm.vcpus[0].get_state().unwrap()).unwrap();
+        let before = rax_core::codec::serialize(&vm.vcpus[0].get_state().unwrap()).unwrap();
         let pending = vm.vm.take_cpu_power_requests().unwrap();
         assert_eq!(pending.is_empty(), acknowledge);
         let cluster = vm
@@ -810,7 +810,7 @@ fn legacy_checkpoint_cannot_cross_a_parked_bootstrap_cpu() {
             .unwrap()
             .arm_cluster()
             .unwrap();
-        let graph = || crate::codec::serialize(&cluster.checkpoint().unwrap()).unwrap();
+        let graph = || rax_core::codec::serialize(&cluster.checkpoint().unwrap()).unwrap();
         let before_graph = graph();
 
         let captured = vm.take_snapshot(11).err();
@@ -830,7 +830,7 @@ fn legacy_checkpoint_cannot_cross_a_parked_bootstrap_cpu() {
         assert_eq!(vm.last_snapshot_insn, 0);
         assert_eq!(graph(), before_graph);
         assert_eq!(
-            crate::codec::serialize(&vm.vcpus[0].get_state().unwrap()).unwrap(),
+            rax_core::codec::serialize(&vm.vcpus[0].get_state().unwrap()).unwrap(),
             before
         );
         assert_eq!(

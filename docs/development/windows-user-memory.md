@@ -78,8 +78,8 @@ Remote-file cross-machine coherence is not supplied by Windows file mapping.
 
 ## Verification ownership
 
-The C API CI job runs the `rax-user-core` library and the root `user::mm::`
-tests on Windows, macOS and Linux. Windows-only tests exercise partial file views, cross-arena
+The C API CI job runs the `rax-user-core` and `rax-user-cpu` libraries
+on Windows, macOS and Linux. Windows-only tests exercise partial file views, cross-arena
 coherence, read-only upgrade, extent reuse, retained memory ownership, successful
 rollback, and quarantine at all CPU entry points. A cross-build or a non-Windows
 run does not establish native placeholder behavior. The separate four-test

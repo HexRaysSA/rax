@@ -8,26 +8,30 @@ use std::sync::{Arc, MutexGuard};
 use tracing::{debug, info};
 use vm_memory::Bytes;
 
-use crate::backend::Vm;
-use crate::backend::emulator::EmulatorVm;
-use crate::backend::emulator::platform::{ArmCluster, RiscvPlatform};
-#[cfg(all(feature = "kvm", target_os = "linux", target_arch = "x86_64"))]
-use crate::backend::kvm::KvmVm;
 use crate::config::{ArchKind, BackendKind, CheckpointConfig, VmConfig};
 #[cfg(feature = "debug")]
 use crate::debug::gdb::{self, GdbCommand, GdbResponse, VmmGdbChannels};
-use crate::devices::bus::{IoBus, IoDevice, MmioBus, MmioRange};
-use crate::devices::lapic::{IpiRequest, IpiTarget, LAPIC_BASE, LAPIC_SIZE, LocalApic};
-use crate::devices::pic::DualPic;
-use crate::devices::pit::Pit;
-use crate::devices::pl011::Pl011;
-use crate::devices::s3c64xx::S3cUart;
-use crate::devices::serial::Serial16550;
-use crate::error::{Error, Result};
-use crate::machine::{self, BootInfo, Machine};
+use crate::machine::x86_64::pc::{PCI_MMIO_AP_BASE, PCI_MMIO_AP_END};
+use crate::machine::{self, BootInfo, Machine, PL011_MMIO_LEN, SERIAL_BASE};
 use crate::memory::GuestMemoryWrapper;
 use crate::snapshot::{DeviceState, Snapshot, SnapshotConfig};
 use crate::vcpu::{CpuState, VCpu, VcpuExit};
+use rax_backend::emulator::EmulatorVm;
+use rax_backend::emulator::platform::{ArmCluster, RiscvPlatform};
+#[cfg(all(feature = "kvm", target_os = "linux", target_arch = "x86_64"))]
+use rax_backend::kvm::KvmVm;
+use rax_contracts::Vm;
+use rax_core::error::{Error, Result};
+use rax_core::sync::VcpuKick;
+use rax_core::timing::TimingContext;
+use rax_devices::bus::{IoBus, IoDevice, MmioBus, MmioRange};
+use rax_devices::interrupt::lapic::{IpiRequest, IpiTarget, LAPIC_BASE, LAPIC_SIZE, LocalApic};
+use rax_devices::interrupt::pic::DualPic;
+use rax_devices::serial::pl011::Pl011;
+use rax_devices::serial::uart16550::Serial16550;
+use rax_devices::soc::s3c64xx::S3cUart;
+use rax_devices::storage::io_pool::AsyncIoPool;
+use rax_devices::timer::pit::Pit;
 use rax_host::console::{Console, ConsoleAction, ESCAPE_HELP};
 use rax_host::terminal::RawTty;
 
@@ -36,7 +40,7 @@ mod construction;
 mod coordinator;
 #[cfg(feature = "debug")]
 mod debugger;
-mod devices;
+pub(crate) mod devices;
 mod execution;
 mod interrupts;
 mod parallel;
@@ -52,23 +56,23 @@ use checkpoint::sigusr1_handler;
 use construction::ConstructionMode;
 use devices::bus_owner::BusOwner;
 use devices::pci::PciDevices;
-use devices::{PCI_MMIO_AP_BASE, PL011_MMIO_LEN, SERIAL_BASE, mmio, port_io};
+use devices::{mmio, port_io};
 use interrupts::serial::publish_native_serial_irq;
 
 pub struct Vmm {
-    timing_context: Arc<crate::timing::TimingContext>,
+    timing_context: Arc<TimingContext>,
     #[cfg(all(feature = "hvf", target_os = "macos", target_arch = "x86_64"))]
     intel_resume_clock: Option<u64>,
     /// Typed ownership of the x86 bridge and every optional endpoint.
     pci_devices: Option<PciDevices>,
-    pc_devices: Option<crate::machine::pc::PcDevices>,
+    pc_devices: Option<crate::machine::x86_64::pc::PcDevices>,
     vm: Arc<dyn Vm>,
     backend_kind: BackendKind,
     hvf_parallel_vcpus: bool,
     threading_mode: crate::config::ThreadingMode,
     tso_policy: crate::config::TsoPolicy,
     quantum: u64,
-    io_pool: crate::devices::io_pool::AsyncIoPool,
+    io_pool: AsyncIoPool,
     guest_mem: GuestMemoryWrapper,
     io_bus: BusOwner<IoBus>,
     mmio_bus: BusOwner<MmioBus>,
@@ -85,7 +89,7 @@ pub struct Vmm {
     /// One owner per configured CPU; element zero aliases the legacy BSP view.
     local_apics: Vec<Arc<std::sync::Mutex<LocalApic>>>,
     /// Per-vCPU asynchronous wakeup handles (retained across parallel runs).
-    vcpu_kicks: Vec<Arc<crate::sync::VcpuKick>>,
+    vcpu_kicks: Vec<Arc<VcpuKick>>,
     vcpus: Vec<Box<dyn VCpu>>,
     coordinator: coordinator::ExecutionCoordinator,
     machine: Box<dyn Machine>,
@@ -125,7 +129,7 @@ pub struct Vmm {
 impl Vmm {
     /// Bind this VM's timing domain in explicitly managed worker threads.
     /// Worker contexts are not inherited implicitly across thread creation.
-    pub fn timing_context(&self) -> &Arc<crate::timing::TimingContext> {
+    pub fn timing_context(&self) -> &Arc<TimingContext> {
         &self.timing_context
     }
 

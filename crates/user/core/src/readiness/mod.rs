@@ -9,6 +9,8 @@ use std::io;
 
 #[cfg(target_vendor = "apple")]
 mod darwin_poll;
+#[cfg(test)]
+mod tests;
 
 #[cfg(unix)]
 mod unix;

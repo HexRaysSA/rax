@@ -8,10 +8,10 @@ use crate::abi::{self, tables::nr};
 use crate::arch::{DarwinCpu, Rv, SysResult};
 use crate::mach::ipc::{IpcSpace, KObject, Port, Right};
 use crate::mach::task::ThreadMach;
+use crate::memory::{VM_INHERIT_COPY, VM_INHERIT_SHARE, VM_PROT_WRITE, VmFlags};
 use crate::process::{Proc, Thread};
 use crate::signal::ThreadSig;
 use crate::syscall::{Ctx, bsd::pthread::tag};
-use crate::vm::{VM_INHERIT_COPY, VM_INHERIT_SHARE, VM_PROT_WRITE, VmFlags};
 use rax_core::time::Instant;
 use rax_user_core::mm::{Backing, Perms};
 
@@ -171,9 +171,8 @@ mod tests {
 
     use super::*;
     use crate::abi::DarwinAbi;
-    use crate::process::bounded_tests;
     use crate::syscall::bsd;
-    use crate::vm;
+    use crate::tests::harness;
 
     fn map(proc: &mut Proc, thread: &mut Thread, shared: bool) -> u64 {
         let length = proc.vm.page;
@@ -196,7 +195,7 @@ mod tests {
     #[test]
     fn fork_copies_private_pages_preserves_shared_pages_and_omits_none() {
         for abi in [DarwinAbi::Arm64, DarwinAbi::X86_64] {
-            let mut process = bounded_tests::process(abi);
+            let mut process = harness::process(abi);
             let (_, mut current) = process.proc.threads.pop_first().unwrap();
             let proc = &mut process.proc;
             let private = map(proc, &mut current, false);

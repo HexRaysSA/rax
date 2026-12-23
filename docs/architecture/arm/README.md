@@ -6,26 +6,32 @@ The [Arm state modules](../../../crates/state/src/arm/) hold register files,
 system register encodings and shared feature identification. The
 [AArch64 snapshot](../../../crates/state/src/arm/aarch64/mod.rs) includes
 pointer authentication configuration and the register bank that stores the
-keys. The [CPU](../../../crates/isa/arm/src/aarch64/cpu/) applies execution controls.
+keys. The [CPU](../../../crates/isa/arm/src/aarch64/cpu/) holds processor state,
+and [instruction execution](../../../crates/isa/arm/src/aarch64/execute/) applies
+the execution controls.
 
-The AArch64 CPU uses the [stage-1 MMU](../../../crates/isa/arm/src/aarch64/mmu.rs)
-for address translation and [exception helpers](../../../crates/isa/arm/src/aarch64/exceptions.rs)
-to construct syndromes and select exception vectors. The
+The AArch64 CPU uses the [stage-1 MMU](../../../crates/isa/arm/src/aarch64/memory/mmu.rs)
+for address translation and [exception helpers](../../../crates/isa/arm/src/aarch64/system/exceptions.rs)
+to construct syndromes and select exception vectors. The Arm model names the
+[control register bits and vector offsets](../../../crates/isa/arm/model/src/aarch64/control.rs).
+[System execution](../../../crates/isa/arm/src/aarch64/system/) covers registers,
+exception entry and return, interrupts and stepping, and
+[native execution](../../../crates/isa/arm/src/aarch64/jit/) needs `smir-jit`. The
 [AArch64 software backend](../../../crates/backend/emulator/src/arm/aarch64/)
 handles guest memory, PSCI, shared interrupts and instruction stepping.
 
-The [AArch32 CPU](../../../crates/isa/arm/src/aarch32/cpu.rs) executes
-[Arm and Thumb instructions](../../../crates/isa/arm/src/aarch32/instructions/).
-The [software backend](../../../crates/backend/emulator/src/arm/aarch32/) handles
+The [AArch32 CPU](../../../crates/isa/arm/src/aarch32/cpu/mod.rs) executes
+[Arm and Thumb instructions](../../../crates/isa/arm/src/aarch32/execute/instructions/).
+The [vCPU adapter](../../../crates/isa/arm/src/aarch32/adapter/) handles
 instruction stepping, memory access and checkpoint restoration. The
-[exclusive transfer helpers](../../../crates/backend/emulator/src/arm/aarch32/exclusive.rs)
+[exclusive transfer helpers](../../../crates/isa/arm/src/aarch32/adapter/exclusive.rs)
 accept widths of 1, 2, 4 and 8 bytes. They reject other widths before
 accessing RAM or changing a reservation.
 
 The [shared SIMD helpers](../../../crates/isa/arm/src/simd/) implement BF16
 conversion, BF16 dot products and cryptographic instructions for AArch32 and
 AArch64. AArch64 floating-point operations and trap status are grouped by
-operation under [math/fp](../../../crates/isa/arm/src/aarch64/cpu/math/fp/).
+operation under [math/fp](../../../crates/isa/arm/src/aarch64/execute/math/fp/).
 
 RAX supports the following Arm execution profiles.
 
@@ -108,7 +114,7 @@ The Linux software-machine path includes:
 - EL0/EL1 execution;
 - stage-1 address translation;
 - exception delivery;
-- GICv3 distributor, redistributor, and ICC system-register behavior with a shared [virt address map](../../../crates/memory/src/arm_virt.rs);
+- GICv3 distributor, redistributor, and ICC system-register behavior with a shared [virt address map](../../../crates/platform/src/arm_virt.rs);
 - the Arm generic timer;
 - PL011 serial console;
 - PSCI boot/control interface;
@@ -129,9 +135,11 @@ SCTLR.A checks precede translation; Device mappings require natural alignment.
 An ordinary unaligned store may complete an earlier range before a later
 range faults. Stack-base alignment checks follow SCTLR.SA at EL1 and above
 and SCTLR.SA0 at EL0, and deliver the dedicated SP-alignment exception
-without changing FAR. With these checks enabled, memory instructions use
-the direct execution path; register-only regions remain eligible for native
-execution.
+without changing FAR. With the stack-base checks enabled, a native region that
+accesses memory through SP starts only with an aligned SP and ends before an
+instruction that could misalign it. The direct execution path raises the
+fault. SCTLR.A keeps memory instructions out of the inline TLB, and native
+code then calls a checked helper for each of them.
 
 Native lift windows use instruction-fetch permissions and instruction byte
 order. Cached regions revalidate both execute permissions and their physical
@@ -255,7 +263,7 @@ The [S3C64xx region compiler](../../../crates/backend/emulator/src/arm/boards/s3
 to guard fallthrough instructions with an explicit A32 predicate. The helper
 rejects AL and NV so the compiler cannot reinterpret either as a conditional guard.
 
-The source includes selected Armv6 machine paths. The high-level project documentation identifies S3C64xx and Apple S5L8900 work. The S5L8900 path is selected through `RAX_MACHINE=s5l8900` and includes models for platform components such as interrupt controllers, GPIO/system control, timers, I²C-attached devices, UART, AES, NAND/ECC, DMA/data mover, SPI-attached display/touch devices, LCD, USB OTG, and NOR flash.
+The source includes selected Armv6 machine paths. The high-level project documentation identifies S3C64xx and Apple S5L8900 work. The S5L8900 path is [selected](../machines.md#s5l8900-machine-selection) through `--arm-board s5l8900` or `RAX_MACHINE=s5l8900` and includes models for platform components such as interrupt controllers, GPIO/system control, timers, I²C-attached devices, UART, AES, NAND/ECC, DMA/data mover, SPI-attached display/touch devices, LCD, USB OTG, and NOR flash.
 
 The named milestone is booting real firmware components into early iOS/XNU/IOKit bring-up. That is not the same as a supported iPhone emulator or a complete reproduction of the SoC.
 
@@ -303,6 +311,7 @@ Named Arm targets include:
 | `arm` | direct Arm ISA suites reachable through the explicit test target | internal expected semantics and generated material |
 | `arm_vfp_a32` | dedicated AArch32 VFP work | target-specific expected/reference path |
 | `aarch64_smir_native` | AArch64 lift and native AArch64 lowerer | AArch64 interpreter/state comparison on an AArch64 host |
+| `aarch64_x86_jit` | AArch64 guest regions on x86-64 hosts | AArch64 interpreter/state comparison on an x86-64 host |
 
 The native EL0 harness cannot exercise privileged system state as though it were an EL1 machine. QEMU user mode likewise validates user-visible instruction semantics rather than the complete Linux VM platform.
 
@@ -311,11 +320,11 @@ The native EL0 harness cannot exercise privileged system state as though it were
 AArch64 has lifters for scalar integer, control-flow, scalar floating-point, and a growing NEON surface. AArch64 native lowering is also a host backend for SMIR. Live paths currently include:
 
 - x86 guest regions lowered to AArch64 under conservative admission;
-- AArch64 guest regions executed natively on AArch64 hosts for the integrated surface;
+- AArch64 guest regions executed natively on AArch64 and x86-64 hosts, promoted automatically by the software vCPU and by `rax-user`;
 - RISC-V state-backed regions lowered to AArch64;
 - dedicated lift/lower tests for selected AArch64 scalar, FP, NEON, and memory cases.
 
-An AArch64-to-x86 lowerer can exist as an emit-and-test path without being wired into a production run loop. Documentation must distinguish lowerer implementation from automatic runtime promotion.
+Most loads, stores, and register pairs use an inline TLB in these regions; see [AArch64 guest execution](../smir.md#aarch64-guest-execution). `FMOV` between general-purpose and FP registers, `FMOV` between FP registers, and `FCSEL` run natively in all sizes; the half-precision forms require the guest to have `FEAT_FP16`. `LDR` (literal) runs natively for W, X, D, and Q registers. Single loads and stores of B, H, and S registers, including `LDR` (literal) of an S register, are not lifted and run in the interpreter. So do load pairs with equal destinations, general-purpose loads into their writeback base, pre-indexed stores of their own base, scalar `FMAX`, `FMIN`, and `FRINTX`, and the scalar pairwise floating-point forms; see [AArch64 lifting](../../specifications/smir/07-lifting.md#6-aarch64-lifting).
 
 ## Known limitations and non-claims
 

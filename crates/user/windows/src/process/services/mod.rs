@@ -16,13 +16,13 @@ mod gui;
 mod kernel_context;
 mod wait;
 
-pub(super) use gui::resume_posted_message;
+pub(crate) use gui::resume_posted_message;
 
-pub(super) fn dispatch(p: &mut Proc, t: &mut Thread, number: u32, pc: u64) -> Option<Outcome> {
+pub(crate) fn dispatch(p: &mut Proc, t: &mut Thread, number: u32, pc: u64) -> Option<Outcome> {
     enter(p, t, number, pc, t.cpu.sp(), t.cpu.pc(), false)
 }
 
-pub(super) fn wow64(p: &mut Proc, t: &mut Thread, pc: u64) -> Outcome {
+pub(crate) fn wow64(p: &mut Proc, t: &mut Thread, pc: u64) -> Outcome {
     if p.arch != WinArch::X86 {
         return Outcome::Fail("WoW64 transition requires an x86 guest".into());
     }
@@ -473,7 +473,7 @@ fn resume_context(
     }
     prune_resumed_context(t);
     if alertable {
-        super::continue_alertable(p, t)
+        crate::scheduling::continue_alertable(p, t)
     } else {
         Outcome::Continue
     }

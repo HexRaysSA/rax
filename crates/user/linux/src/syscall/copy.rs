@@ -6,7 +6,7 @@ use super::super::abi::errno::Errno;
 use super::super::abi::errno_table::*;
 use super::super::abi::open::{O_APPEND, O_PATH};
 use super::super::abi::types::MAX_NON_LFS;
-use super::super::fs::fd::{FileObject, FileType, OpenFile};
+use super::super::filesystem::fd::{FileObject, FileType, OpenFile};
 use super::super::signal::SIGXFSZ;
 use super::super::signal::deliver::restart::ERESTARTSYS;
 use super::super::wait::Resume;

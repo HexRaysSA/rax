@@ -129,15 +129,11 @@ impl Vmm {
                     emulator_state,
                     devices,
                     memory,
-                    crate::timing::elapsed_nanos(),
+                    rax_core::timing::elapsed_nanos(),
                 ))
             };
             #[cfg(all(feature = "kvm", target_os = "linux", target_arch = "x86_64"))]
-            if let Some(kvm) = self
-                .vm
-                .as_any()
-                .downcast_ref::<crate::backend::kvm::KvmVm>()
-            {
+            if let Some(kvm) = self.vm.as_any().downcast_ref::<KvmVm>() {
                 return self.with_legacy_device_state(|devices| {
                     // Match complete checkpoints: devices, native VM, RAM, CPUs.
                     let boundary = kvm.checkpoint_boundary()?;

@@ -367,7 +367,7 @@ fn private_message_headers_use_the_guest_abi() {
 #[test]
 fn private_blocked_sendmsg_keeps_the_imported_open_description() {
     use crate::abi::LinuxAbi;
-    use crate::fs::fd::{FileObject, SOCKET_MAX_PACKET_SIZE};
+    use crate::filesystem::fd::{FileObject, SOCKET_MAX_PACKET_SIZE};
 
     let mut h = Harness::embedded(LinuxAbi::Aarch64);
     let sv = h.scratch;

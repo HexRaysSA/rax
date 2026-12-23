@@ -201,6 +201,11 @@ pub struct FunctionAttrs {
     /// the frontier to the predecessor and make the native runtime reject or
     /// re-execute otherwise valid work.
     pub preserve_interpreter_frontiers: bool,
+    /// A memory access that faults or is refused leaves native code at its own
+    /// guest PC, and the interpreter continues there. The exit observes every
+    /// architectural register and flag, so a definition before the access is
+    /// live even when a later one in the same function overwrites it.
+    pub precise_memory_exits: bool,
     /// Each executable block represents exactly one original x86 instruction.
     /// Native execution charges it after successful completion. Block merging
     /// must preserve these observable retirement boundaries, including NOPs.

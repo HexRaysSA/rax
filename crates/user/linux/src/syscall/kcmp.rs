@@ -17,8 +17,8 @@ use std::sync::Arc;
 
 use super::super::abi::errno::Errno;
 use super::super::abi::errno_table::*;
-use super::super::fs::anon::Anon;
-use super::super::fs::fd::{FileObject, OpenFile};
+use super::super::filesystem::anon::Anon;
+use super::super::filesystem::fd::{FileObject, OpenFile};
 use super::task::{self, Task};
 use super::{Ctx, SysResult};
 

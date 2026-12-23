@@ -1,9 +1,7 @@
 //! Decoded scalar MMIO plans. Device effects occur only after this validation.
-use super::guest_translation::{Paging, PhysicalMemory};
-use rax_isa_x86_64::instruction_metadata::{
-    self as metadata, Flow, Instruction, Operand, OperandKind,
-};
+use rax_isa_x86_64::decode::metadata::{self, Flow, Instruction, Operand, OperandKind};
 use rax_memory::mmio::MmioRmwOp;
+use rax_model_x86_64::inspection::{Paging, PhysicalMemory};
 use rax_model_x86_64::{crypto::clmul, simd::pcmpxstrx};
 use serde::{Deserialize, Serialize};
 

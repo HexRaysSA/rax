@@ -693,7 +693,7 @@ fn create_thread(proc: &mut Proc) -> Option<u64> {
     let stackaddr =
         super::syscall::mach::vm::map_anywhere(proc, hint, size, page - 1, VM_MEMORY_STACK).ok()?;
     // The guard page is at the lowest address.
-    let _ = proc.space.protect(stackaddr, page, super::vm::perms(0));
+    let _ = proc.space.protect(stackaddr, page, super::memory::perms(0));
     let tid = proc.next_tid;
     proc.next_tid += 1;
     let kport = Port::new(KObject::Thread(tid));

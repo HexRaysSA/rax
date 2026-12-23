@@ -2,7 +2,7 @@
 
 use crate::ir::ops::SmirOp;
 use crate::lift::riscv::*;
-use rax_model_riscv::{Op as RvOp, rvc::decode_rvc as rv_decode_rvc};
+use rax_model_riscv::{Op as RvOp, compressed::decode_rvc as rv_decode_rvc};
 
 use crate::lift::{ControlFlow, LiftContext, LiftError};
 

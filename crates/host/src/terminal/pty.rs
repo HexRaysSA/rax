@@ -1,30 +1,48 @@
 //! Exercise the real terminal guard without changing the test runner's stdin.
 
 use super::{RawTty, restore_terminal};
-use std::os::fd::{FromRawFd, OwnedFd};
+use std::os::fd::{AsRawFd, FromRawFd, OwnedFd};
 use std::process::Command;
 
-fn settings() -> libc::termios {
-    let mut value = std::mem::MaybeUninit::uninit();
+/// The local flags that raw mode clears and an interactive terminal has set.
+const COOKED: libc::tcflag_t = libc::ICANON | libc::ECHO | libc::ISIG;
 
-    // SAFETY: A successful tcgetattr initializes the supplied termios.
+/// Open a new pseudoterminal and return its master and slave ends.
+pub(crate) fn open() -> (OwnedFd, OwnedFd) {
+    let mut master = -1;
+    let mut slave = -1;
+
+    // SAFETY: openpty receives distinct output slots. On success each new
+    // descriptor is transferred to exactly one owner.
     unsafe {
-        assert_eq!(libc::tcgetattr(libc::STDIN_FILENO, value.as_mut_ptr()), 0);
-        value.assume_init()
+        let status = libc::openpty(
+            &mut master,
+            &mut slave,
+            std::ptr::null_mut(),
+            std::ptr::null_mut(),
+            std::ptr::null_mut(),
+        );
+        assert_eq!(status, 0, "{}", std::io::Error::last_os_error());
+        (OwnedFd::from_raw_fd(master), OwnedFd::from_raw_fd(slave))
     }
 }
 
-fn check_restore() {
-    let original = settings();
-    let guard = RawTty::enable();
-    let raw = settings();
-    let mask = libc::ICANON | libc::ECHO | libc::ISIG;
+pub(crate) fn settings(terminal: &impl AsRawFd) -> libc::termios {
+    // SAFETY: termios holds only integers, for which zero is valid. It must
+    // start as zero, because musl has room for more control characters than
+    // the kernel stores and leaves the others alone.
+    unsafe {
+        let mut value: libc::termios = std::mem::zeroed();
+        assert_eq!(libc::tcgetattr(terminal.as_raw_fd(), &mut value), 0);
+        value
+    }
+}
 
-    assert_ne!(original.c_lflag & mask, 0);
-    assert_eq!(raw.c_lflag & mask, 0);
+pub(crate) fn is_raw(settings: &libc::termios) -> bool {
+    settings.c_lflag & COOKED == 0
+}
 
-    restore_terminal();
-    let restored = settings();
+pub(crate) fn assert_restored(restored: &libc::termios, original: &libc::termios) {
     // macOS may set PENDIN when canonical input resumes. It reports
     // pending input state and is independent of the saved mode settings.
     #[cfg(target_os = "macos")]
@@ -32,12 +50,24 @@ fn check_restore() {
     #[cfg(target_os = "linux")]
     let mode_mask = libc::tcflag_t::MAX;
 
+    assert_ne!(original.c_lflag & COOKED, 0);
     assert_eq!(restored.c_lflag & mode_mask, original.c_lflag & mode_mask);
     assert_eq!(restored.c_iflag, original.c_iflag);
     assert_eq!(restored.c_cc, original.c_cc);
+}
+
+fn check_restore() {
+    let stdin = std::io::stdin();
+    let original = settings(&stdin);
+    let guard = RawTty::enable();
+    assert!(is_raw(&settings(&stdin)));
+
+    restore_terminal();
+    let restored = settings(&stdin);
+    assert_restored(&restored, &original);
 
     drop(guard);
-    assert_eq!(settings().c_lflag, restored.c_lflag);
+    assert_eq!(settings(&stdin).c_lflag, restored.c_lflag);
 }
 
 #[test]
@@ -49,23 +79,7 @@ fn restores_pseudoterminal_before_guard_drop() {
         return;
     }
 
-    let mut master = -1;
-    let mut slave = -1;
-
-    // SAFETY: openpty receives distinct output slots. On success each new
-    // descriptor is transferred to exactly one owner.
-    let (_master, slave) = unsafe {
-        let status = libc::openpty(
-            &mut master,
-            &mut slave,
-            std::ptr::null_mut(),
-            std::ptr::null_mut(),
-            std::ptr::null_mut(),
-        );
-        assert_eq!(status, 0, "{}", std::io::Error::last_os_error());
-        (OwnedFd::from_raw_fd(master), OwnedFd::from_raw_fd(slave))
-    };
-
+    let (_master, slave) = open();
     let output = Command::new(std::env::current_exe().unwrap())
         .arg("--exact")
         .arg("terminal::pty::restores_pseudoterminal_before_guard_drop")

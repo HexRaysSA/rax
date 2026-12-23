@@ -2,7 +2,7 @@
 //! guest fixtures separately exercise the actual x86/x64/ARM64 callback ABIs.
 
 use super::*;
-use crate::layout::offsets;
+use crate::abi::layout::offsets;
 use crate::process::{WindowsConfig, WindowsProcess};
 
 fn fixtures() -> [(&'static str, &'static [u8]); 3] {

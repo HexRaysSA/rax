@@ -9,6 +9,8 @@
 use std::collections::{HashMap, HashSet};
 
 use crate::abi::aarch64::Aarch64GuestRegs;
+#[cfg(all(target_os = "linux", target_arch = "x86_64", feature = "jit"))]
+pub use crate::abi::aarch64::slice::Aarch64NativeSlice;
 use crate::ir::ops::{OpKind, SmirOp};
 use crate::ir::types::{
     Address, ArchReg, ArmReg, BlockId, MemoryOrder, OpWidth, ShiftOp, SrcOperand, VReg, VirtualId,
@@ -30,13 +32,12 @@ mod memory_address;
 mod pauth;
 mod reg_cache;
 mod register_state;
+mod simd;
 #[cfg(all(target_os = "linux", target_arch = "x86_64", feature = "jit"))]
 mod slice;
 #[cfg(test)]
 mod tests;
-#[cfg(all(target_os = "linux", target_arch = "x86_64", feature = "jit"))]
-pub use slice::Aarch64NativeSlice;
-mod simd;
+mod vector_memory;
 
 use fast_tlb::DeferredA64X86SlowPath;
 use reg_cache::{CachedArmGpr, CachedGprMap};
@@ -71,6 +72,8 @@ const A64_EXCLUSIVE_SIZE_OFFSET: i32 = Aarch64GuestRegs::EXCLUSIVE_SIZE_OFFSET;
 const A64_EXCLUSIVE_VALID_OFFSET: i32 = Aarch64GuestRegs::EXCLUSIVE_VALID_OFFSET;
 const A64_VEC_LOAD_FN_OFFSET: i32 = Aarch64GuestRegs::VEC_LOAD_FN_OFFSET;
 const A64_VEC_STORE_FN_OFFSET: i32 = Aarch64GuestRegs::VEC_STORE_FN_OFFSET;
+const A64_VEC_PAIR_LOAD_FN_OFFSET: i32 = Aarch64GuestRegs::VEC_PAIR_LOAD_FN_OFFSET;
+const A64_VEC_PAIR_STORE_FN_OFFSET: i32 = Aarch64GuestRegs::VEC_PAIR_STORE_FN_OFFSET;
 const A64_EXIT_FLAGS_OFFSET: i32 = Aarch64GuestRegs::EXIT_FLAGS_OFFSET;
 const A64_ATOMIC_RMW_FN_OFFSET: i32 = Aarch64GuestRegs::ATOMIC_RMW_FN_OFFSET;
 const A64_CAS_FN_OFFSET: i32 = Aarch64GuestRegs::CAS_FN_OFFSET;

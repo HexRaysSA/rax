@@ -197,26 +197,11 @@ impl X86_64Vcpu {
         self.mmu.set_data_access_state(self.regs.rflags, self.pkru);
         self.xcr0 = 1;
         self.xgetbv1_value = 0;
-        self.decode_cache.iter_mut().for_each(|e| {
-            e.rip = 0;
-            e.bytes_len = 0;
-        });
+        self.invalidate_translation_dependent_caches();
         #[cfg(all(
             feature = "smir-jit",
             any(target_arch = "x86_64", target_arch = "aarch64")
         ))]
-        {
-            self.jit_cache.clear();
-            self.jit_hot.clear();
-            self.jit_ineligible.clear();
-            self.jit_ineligible_dirty.clear();
-            self.jit_active_source_range = None;
-            self.jit_active_region_stale = false;
-            self.jit_active_frames.clear();
-            #[cfg(target_arch = "x86_64")]
-            {
-                self.jit_call_depth = 0;
-            }
-        }
+        self.reset_active_jit_regions();
     }
 }

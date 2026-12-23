@@ -92,7 +92,7 @@ pub struct Waiting {
 /// or `_ASYNC` for those that complete away from a submission).
 #[derive(Debug)]
 pub struct EventFd {
-    pub file: Arc<super::fs::fd::OpenFile>,
+    pub file: Arc<super::filesystem::fd::OpenFile>,
     pub async_only: bool,
 }
 
@@ -165,7 +165,7 @@ pub struct Req {
     pub how: [u64; 4],
     pub timer: Timer,
     pub net: Net,
-    pub file: Option<Arc<super::fs::fd::OpenFile>>,
+    pub file: Option<Arc<super::filesystem::fd::OpenFile>>,
     pub file_node: Option<rsrc::NodeId>,
     pub buf_node: Option<rsrc::NodeId>,
     pub ltimeout: u64,
@@ -392,7 +392,7 @@ pub struct Poll {
     /// Its key, which also orders the entries by when they were armed.
     pub id: u64,
     pub chain: Chain,
-    pub file: Arc<super::fs::fd::OpenFile>,
+    pub file: Arc<super::filesystem::fd::OpenFile>,
     /// `poll->events`: the events it waits for, with `IO_POLL_UNMASK`
     /// (`EPOLLERR | EPOLLHUP | EPOLLNVAL | EPOLLRDHUP`) and the behaviour
     /// bits `EPOLLONESHOT`, `EPOLLET`, and `EPOLLEXCLUSIVE`.

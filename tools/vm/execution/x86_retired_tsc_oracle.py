@@ -50,7 +50,7 @@ def main():
         'crates/core/src/timing/mod.rs',
         'crates/isa/x86_64/src/cpu/mod.rs',
         'crates/isa/x86_64/src/cpu/timing.rs',
-        'crates/isa/x86_64/src/cpu/jit/tsc.rs',
+        'crates/isa/x86_64/src/cpu/jit/system/tsc.rs',
         'crates/isa/x86_64/model/src/system/timing.rs',
         'crates/isa/x86_64/model/src/system/msr.rs',
         'crates/isa/x86_64/src/execute/system/timing.rs',

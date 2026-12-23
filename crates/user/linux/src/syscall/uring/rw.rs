@@ -20,7 +20,7 @@ use std::sync::Arc;
 
 use super::super::super::abi::errno::Errno;
 use super::super::super::abi::errno_table::*;
-use super::super::super::fs::fd::{FileObject, FileType, OpenFile};
+use super::super::super::filesystem::fd::{FileObject, FileType, OpenFile};
 use super::super::super::signal::deliver::restart::{ERESTARTNOHAND, ERESTARTNOINTR, ERESTARTSYS};
 use super::super::super::uring::abi::cqe_flags;
 use super::super::super::uring::abi::op;

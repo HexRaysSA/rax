@@ -1,7 +1,7 @@
 //! Frame-record walks over hand-built stacks, and the report layout.
 
 use super::*;
-use rax_isa_arm::aarch64::pauth::PauthAlgorithm;
+use rax_state::arm::aarch64::pauth::PauthAlgorithm;
 use rax_user_core::mm::{Mapping, SpaceConfig};
 
 /// The program's text.

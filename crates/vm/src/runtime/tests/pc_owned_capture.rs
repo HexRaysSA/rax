@@ -158,8 +158,8 @@ fn missing_pc_component_is_rejected_before_cpu_ram_or_cmos_changes() {
         .to_string();
     assert!(error.contains("PC component"), "{error}");
     assert_eq!(
-        crate::codec::serialize(&state).unwrap(),
-        crate::codec::serialize(&fixture.vm.vcpus[0].get_state().unwrap()).unwrap()
+        rax_core::codec::serialize(&state).unwrap(),
+        rax_core::codec::serialize(&fixture.vm.vcpus[0].get_state().unwrap()).unwrap()
     );
     let mut byte = [0];
     fixture

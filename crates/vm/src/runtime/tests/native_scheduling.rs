@@ -2,7 +2,7 @@
 //! Native-style faults are injected through a model that makes no SDK calls.
 use super::fixture::Fixture;
 use super::*;
-use crate::devices::pic::MasterPicDevice;
+use rax_devices::interrupt::pic::MasterPicDevice;
 use std::sync::Mutex;
 use std::time::Duration;
 
@@ -252,7 +252,7 @@ fn fixture(count: u8, prepared_input: bool) -> (Fixture, Arc<Mutex<Calls>>) {
 fn public_states(vm: &Vmm) -> Vec<Vec<u8>> {
     vm.vcpus
         .iter()
-        .map(|cpu| crate::codec::serialize(&cpu.get_state().unwrap()).unwrap())
+        .map(|cpu| rax_core::codec::serialize(&cpu.get_state().unwrap()).unwrap())
         .collect()
 }
 

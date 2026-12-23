@@ -3,7 +3,7 @@
 from pathlib import Path
 import unittest
 
-from public_api import PublicApi
+from public_api import PublicApi, former_path
 
 
 def item(name, kind, data):
@@ -68,6 +68,17 @@ class PublicApiTests(unittest.TestCase):
         missing = old.inventory(set()) - new.inventory(set())
         self.assertEqual(len(missing), 2)
         self.assertTrue(all("u32" in signature for signature in missing))
+
+    def test_private_definitions_map_to_their_former_modules(self):
+        cases = {
+            "rax_user_linux::filesystem::locks::Waiting": "rax::user::linux::fs::locks::Waiting",
+            "rax_user_linux::process::State": "rax::user::linux::process::State",
+            "rax_user_linux::filesystems::Mount": "rax::user::linux::filesystems::Mount",
+            "rax_state::snapshot::CpuState": "rax_state::snapshot::CpuState",
+        }
+        for current, former in cases.items():
+            with self.subTest(current=current):
+                self.assertEqual("::".join(former_path(current.split("::"))), former)
 
     def test_unresolved_alias_fails_closed(self):
         api = facade()

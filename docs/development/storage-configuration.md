@@ -48,10 +48,12 @@ max_bytes = "4GiB"
 
 Source capture canonicalizes the path and checks a nonempty regular file with a
 512-byte-aligned length within its configured limit. It hashes bytes incrementally
-with pinned SHA-256 under a shared file lock. The resolved record contains source
-length, digest, access mode and byte budget. Runtime attachment opens the selected
-medium, then hashes the loaded bytes and compares both size and content before
-exposing a controller. Same-size replacement is detected. Persistent attachment
+with SHA-256 from the workspace crate [`rax-digest`](../../crates/digest/src/lib.rs)
+under a shared file lock. The resolved record contains source length, digest,
+access mode and byte budget. Runtime attachment hashes the selected medium while
+it loads, and compares both size and content before exposing a controller. An
+error of the load is reported before a changed identity. Same-size replacement is
+detected. Persistent attachment
 also retains its exclusive file lock. Arbitrary host writers that ignore advisory
 locks remain outside the file-consistency contract.
 
@@ -60,7 +62,10 @@ and shares the VM's guest-RAM DMA mapping. Distinct NVMe/AHCI paths stay distinc
 absent attachments retain the original empty-controller behavior. File aliases
 that conflict with a persistent attachment fail before guest execution. Source
 hashing takes O(n) input work and 64 KiB scratch; runtime image loading remains
-O(n) resident storage. Total resident data includes RAM and all loaded images.
+O(n) resident storage. Attaching an image recorded with 4 MiB or more hashes it on
+a second thread, which takes four 64 KiB chunks and ends before the attachment
+returns. On a host with one CPU, or if no thread can be started, the calling thread
+hashes the image. Total resident data includes RAM and all loaded images.
 
 ## Checkpoint boundary
 

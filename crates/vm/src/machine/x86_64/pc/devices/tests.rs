@@ -1,7 +1,7 @@
 //! Component boundaries and source-to-target isolation without a guest backend.
 use super::*;
-use crate::devices::bus::{IoBus, IoDevice, MmioBus};
 use crate::machine::x86_64::pc::PcMachine;
+use rax_devices::bus::{IoBus, IoDevice, MmioBus};
 use std::sync::atomic::{AtomicBool, Ordering};
 fn device_set() -> (PcDevices, IoBus, MmioBus) {
     let mut io = IoBus::new();
@@ -111,7 +111,7 @@ fn poisoned_last_device_lock_rejects_before_callback_and_prefix_mutation() {
     let (image, resources) = capture(&source);
     let resources = PreparedResources::from_bindings(resources).unwrap();
     let (target, _, _) = device_set();
-    let rtc = crate::codec::serialize(&target.rtc.lock().unwrap().checkpoint_state()).unwrap();
+    let rtc = rax_core::codec::serialize(&target.rtc.lock().unwrap().checkpoint_state()).unwrap();
     let fdc = target.fdc.clone();
     assert!(
         std::thread::spawn(move || {
@@ -133,7 +133,7 @@ fn poisoned_last_device_lock_rejects_before_callback_and_prefix_mutation() {
     assert!(!called.load(Ordering::SeqCst));
     assert_eq!(
         rtc,
-        crate::codec::serialize(&target.rtc.lock().unwrap().checkpoint_state()).unwrap()
+        rax_core::codec::serialize(&target.rtc.lock().unwrap().checkpoint_state()).unwrap()
     );
 }
 #[test]
@@ -450,7 +450,7 @@ fn software_pic_wire_preserves_both_banks_and_s5_with_strict_admission() {
 
 #[test]
 fn software_pic_wire_validates_rtc_routes_and_restores_legacy_inputs() {
-    use crate::devices::rtc::RTC_IRQ;
+    use rax_devices::timer::rtc::RTC_IRQ;
 
     for asserted in [false, true] {
         let (source, mut io, _) = device_set();
@@ -494,7 +494,7 @@ fn software_pic_wire_validates_rtc_routes_and_restores_legacy_inputs() {
 
 #[test]
 fn legacy_calendar_tags_reencode_and_wall_restore_but_retired_denies_before_publish() {
-    use crate::timing::{ClockMode, TimingContext};
+    use rax_core::timing::{ClockMode, TimingContext};
     let (source, _, _) = device_set();
     let (mut image, resources) = capture(&source);
     assert_eq!(&image.encoded().unwrap()[..8], b"RAXPCD03");
@@ -515,7 +515,8 @@ fn legacy_calendar_tags_reencode_and_wall_restore_but_retired_denies_before_publ
     let clock = Arc::new(TimingContext::with_mode(ClockMode::Retired));
     let _scope = clock.enter();
     let (target, _, _) = device_set();
-    let before = crate::codec::serialize(&target.rtc.lock().unwrap().checkpoint_state()).unwrap();
+    let before =
+        rax_core::codec::serialize(&target.rtc.lock().unwrap().checkpoint_state()).unwrap();
     let entered = AtomicBool::new(false);
     assert!(
         target
@@ -527,7 +528,7 @@ fn legacy_calendar_tags_reencode_and_wall_restore_but_retired_denies_before_publ
     );
     assert!(!entered.load(Ordering::Relaxed));
     assert_eq!(
-        crate::codec::serialize(&target.rtc.lock().unwrap().checkpoint_state()).unwrap(),
+        rax_core::codec::serialize(&target.rtc.lock().unwrap().checkpoint_state()).unwrap(),
         before
     );
     target

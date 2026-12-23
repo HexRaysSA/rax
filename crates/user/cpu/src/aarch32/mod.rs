@@ -30,6 +30,8 @@
 //! `code_epoch` invalidation and per-slice source-byte validation.
 
 mod jit;
+#[cfg(test)]
+mod tests;
 
 use std::cell::Cell;
 
@@ -37,8 +39,8 @@ use super::{AccessFault, AccessFaultKind, Isa};
 use rax_core::error::{GuestMemoryFault, MemoryAccessKind, MemoryFaultKind};
 use rax_isa_arm::aarch32::cpu::{ArmMemory, MemoryError};
 use rax_isa_arm::aarch32::cpu::{Armv7Cpu, ProcessorMode, Psr};
-use rax_isa_arm::aarch32::instructions::ExclusiveMonitor;
-use rax_isa_arm::aarch32::instructions::{ExceptionType, ExecResult, Executor};
+use rax_isa_arm::aarch32::execute::instructions::ExclusiveMonitor;
+use rax_isa_arm::aarch32::execute::instructions::{ExceptionType, ExecResult, Executor};
 use rax_model_arm::common::isa::ExecutionState;
 use rax_model_arm::decoder::ThumbDecoder;
 use rax_model_arm::decoder::{Decoder, Mnemonic};
@@ -352,10 +354,10 @@ impl<M: A32AddressSpace> A32UserCpu<M> {
         cpu.cpsr = Psr::from_u32(ProcessorMode::User as u32);
         cpu.regs = [0; 16];
         cpu.vfp.fpexc = 1 << 30;
-        cpu.cp15.sctlr = rax_isa_arm::aarch32::cp15::Sctlr::from_bits(0);
+        cpu.cp15.sctlr = rax_isa_arm::aarch32::system::cp15::Sctlr::from_bits(0);
         // arch_counter_set_user_access: EL0 reads the virtual counter (and
         // CNTFRQ), not the physical one.
-        cpu.cp15.cntkctl = rax_isa_arm::aarch32::cp15::CNTKCTL_PL0VCTEN;
+        cpu.cp15.cntkctl = rax_isa_arm::aarch32::system::cp15::CNTKCTL_PL0VCTEN;
         cpu.cp15.cntfrq = COUNTER_HZ;
         let code_epoch = space.a32_code_epoch();
         A32UserCpu {
@@ -400,8 +402,8 @@ impl<M: A32AddressSpace> A32UserCpu<M> {
         self.cpu.configure_core_profile(profile);
         self.cpu.cp15.sctlr.set_a(false);
         if isa.is_pre_v6() && self.cpu.core_profile().has_xscale_acc0() {
-            self.cpu.xscale.cpar =
-                rax_isa_arm::aarch32::xscale::CPAR_CP0 | rax_isa_arm::aarch32::xscale::CPAR_CP1;
+            self.cpu.xscale.cpar = rax_isa_arm::aarch32::execute::xscale::CPAR_CP0
+                | rax_isa_arm::aarch32::execute::xscale::CPAR_CP1;
         }
         if self.cpu.core_profile().has_vfp() {
             self.cpu.cp15.cpacr.enable_vfp();
@@ -761,7 +763,7 @@ impl<M: A32AddressSpace> A32UserCpu<M> {
                 self.monitor = std::mem::take(&mut exec.exclusive_monitor);
                 res
             };
-            use rax_isa_arm::aarch32::jazelle::JazelleStepResult;
+            use rax_isa_arm::aarch32::execute::jazelle::JazelleStepResult;
             return match outcome {
                 JazelleStepResult::Continue(next_pc) | JazelleStepResult::TrapToArm(next_pc) => {
                     self.cpu.regs[15] = next_pc;

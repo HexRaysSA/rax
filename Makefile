@@ -38,11 +38,12 @@ build-debug:
 pgo:
 	@bash tools/build/pgo-build.sh
 
-# Build + run the interpreter throughput benchmarks (MIPS).
+# Build + run the interpreter and AArch64 JIT throughput benchmarks (MIPS).
 bench:
-	RUSTFLAGS="-C target-cpu=native" cargo build --release --example bench_loop --example bench_mem
+	RUSTFLAGS="-C target-cpu=native" cargo build --release --example bench_loop --example bench_mem --example bench_jit
 	./target/release/examples/bench_loop
 	./target/release/examples/bench_mem
+	./target/release/examples/bench_jit
 
 # Run all tests (unit tests, integration tests, hexagon tests, and x86_64-suite)
 test:

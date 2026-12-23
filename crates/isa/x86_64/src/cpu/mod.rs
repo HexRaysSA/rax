@@ -47,11 +47,6 @@ use super::execute;
 use super::mmu::Mmu;
 use crate::flags;
 use rax_contracts::{VCpu, VcpuExit};
-#[cfg(all(
-    feature = "smir-jit",
-    any(target_arch = "x86_64", target_arch = "aarch64")
-))]
-use rax_smir::ir::types::BlockId;
 use rax_state::snapshot::{CpuState, Registers, SystemRegisters, X86_64CpuState};
 
 /// Byte offset of each GPR field within `Registers`, indexed by x86 register
@@ -871,6 +866,7 @@ mod dispatch;
 mod emulator_state;
 pub(super) mod fetch;
 mod initialization;
+mod invalidation;
 mod jit;
 mod lazy_flags;
 mod memory_access;

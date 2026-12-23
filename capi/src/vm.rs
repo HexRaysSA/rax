@@ -18,9 +18,9 @@ use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Arc, RwLock};
 use std::time::Instant;
 
-use rax_engine::cpu::VcpuExit;
-use rax_engine::memory::vm::{Bytes, GuestAddress, GuestMemoryMmap};
+use rax_engine::vm::memory::vm::{Bytes, GuestAddress, GuestMemoryMmap};
 use rax_engine::vm::sync::{VcpuKick, kick_bits};
+use rax_engine::vm::vcpu::VcpuExit;
 use rax_model_riscv::RiscVConfig;
 
 use crate::arch::{self, RaxArch};
@@ -551,10 +551,6 @@ pub extern "C" fn rax_vm_open(cfg: *const RaxVmConfig, out: *mut *mut RaxVm) -> 
         let Some(mode) = arch::normalize_mode(arch, raw.mode) else {
             return RaxStatus::Mode;
         };
-        if !arch.enabled() {
-            return RaxStatus::Unsupported;
-        }
-
         let riscv_config = if raw.riscv_ext == 0 {
             None
         } else if arch == RaxArch::Riscv64 {
@@ -576,6 +572,10 @@ pub extern "C" fn rax_vm_open(cfg: *const RaxVmConfig, out: *mut *mut RaxVm) -> 
         }
         if raw.mem_base.checked_add(mem_size).is_none() {
             return RaxStatus::Bounds;
+        }
+        // Argument errors take precedence over an excluded guest.
+        if !arch.enabled() {
+            return RaxStatus::Unsupported;
         }
         let perms = if raw.mem_perms == 0 {
             RAX_PROT_ALL

@@ -3,8 +3,8 @@
 use super::for_each_user_page;
 use super::{GICD_SIZE, GuestBridge, UART_BASE, UART_SIZE};
 use rax_core::error::MemoryAccessKind;
-use rax_memory::arm_virt::AARCH64_GICD_BASE;
 use rax_model_arm::common::memory::{MemResult, MemoryError};
+use rax_platform::arm_virt::{AARCH64_GICD_BASE, aarch64_redist_regions};
 
 impl GuestBridge {
     /// Resolve a complete exclusive access before entering the RAM domain.
@@ -37,8 +37,7 @@ impl GuestBridge {
                 u128::from(physical) < u128::from(base) + u128::from(length)
                     && u128::from(base) < u128::from(physical) + size as u128
             };
-            let redist =
-                rax_memory::arm_virt::aarch64_redist_regions(self.gic_cpus, self.gic_high_base);
+            let redist = aarch64_redist_regions(self.gic_cpus, self.gic_high_base);
             if overlaps(UART_BASE, UART_SIZE)
                 || overlaps(AARCH64_GICD_BASE, GICD_SIZE)
                 || redist.iter().any(|&(base, length)| overlaps(base, length))

@@ -1,6 +1,6 @@
 //! Guest I2C/PMU reads before and after fresh source-free selected-clock files.
 use super::*;
-use crate::timing::ClockMode;
+use rax_core::timing::ClockMode;
 const LABEL: &str =
     "rtc_clock::selected_pmu_unread_calendar_files_restore_before_and_after_guest_reads";
 const ADDED: u64 = 183_000_000_000; // Explicit prior epoch fixture:61 seconds.

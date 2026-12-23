@@ -247,7 +247,7 @@ fn fork_host(c: &mut Ctx<'_>, args: ForkArgs) -> Result<Outcome, Errno> {
 #[cfg(unix)]
 fn become_child(c: &mut Ctx<'_>, args: &ForkArgs) -> Result<(), rax_user_core::mm::MmError> {
     let inheritance = if args.flags & CLONE_VM == 0 {
-        super::super::process::mm::prepare_fork_inheritance(&c.p.space)
+        super::super::memory::prepare_fork_inheritance(&c.p.space)
     } else {
         Ok(())
     };
@@ -255,7 +255,7 @@ fn become_child(c: &mut Ctx<'_>, args: &ForkArgs) -> Result<(), rax_user_core::m
     c.p.pidfds.forked(pid);
     // copy_process: POSIX locks are not inherited.
     #[cfg(unix)]
-    super::super::fs::locks::forked();
+    super::super::filesystem::locks::forked();
     // Emulated netlink sockets get readiness levels of their own.
     #[cfg(unix)]
     super::super::net::netlink::forked();

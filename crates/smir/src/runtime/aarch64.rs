@@ -2,6 +2,8 @@
 
 use super::executable_memory::ExecutableMemory;
 use crate::abi::aarch64::Aarch64GuestRegs;
+#[cfg(all(feature = "guest-arm", target_os = "linux", target_arch = "x86_64"))]
+use crate::abi::aarch64::slice::Aarch64NativeSlice;
 
 #[cfg(target_arch = "x86_64")]
 type Entry = unsafe extern "sysv64" fn(*mut Aarch64GuestRegs);
@@ -16,11 +18,7 @@ impl ExecutableMemory {
     /// `entry_offset` must identify a slice entry in this mapping. Its
     /// guard and memory callback pointers must stay valid for the call.
     #[cfg(all(feature = "guest-arm", target_os = "linux", target_arch = "x86_64"))]
-    pub unsafe fn run_aarch64_slice(
-        &self,
-        entry_offset: usize,
-        context: &mut crate::lower::cross::arm::aarch64::x86_64::Aarch64NativeSlice,
-    ) {
+    pub unsafe fn run_aarch64_slice(&self, entry_offset: usize, context: &mut Aarch64NativeSlice) {
         let entry: unsafe extern "sysv64" fn(*mut _) =
             unsafe { core::mem::transmute(self.as_ptr().add(entry_offset)) };
         unsafe { entry(context) };

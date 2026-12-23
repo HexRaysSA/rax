@@ -241,8 +241,8 @@ fn software_uart_irq4_checkpoint_rebinds_a_held_legacy_pic_input() {
 }
 
 fn queue_i8042_irq(vm: &Vmm, irq: u8, byte: u8) {
-    use crate::devices::i8042::{AUX_IRQ, DATA_PORT, STATUS_PORT};
     use crate::vcpu::CheckpointIoReply;
+    use rax_devices::input::i8042::{AUX_IRQ, DATA_PORT, STATUS_PORT};
 
     let mut sequence = vec![(STATUS_PORT, 0x60), (DATA_PORT, 1)];
     if irq == AUX_IRQ {
@@ -266,7 +266,7 @@ fn queue_i8042_irq(vm: &Vmm, irq: u8, byte: u8) {
 
 #[test]
 fn software_i8042_checkpoint_rejects_inconsistent_routes() {
-    use crate::devices::i8042::{AUX_IRQ, KEYBOARD_IRQ};
+    use rax_devices::input::i8042::{AUX_IRQ, KEYBOARD_IRQ};
 
     for irq in [KEYBOARD_IRQ, AUX_IRQ] {
         let fixture = Fixture::new();
@@ -298,8 +298,8 @@ fn software_i8042_checkpoint_rejects_inconsistent_routes() {
 
 #[test]
 fn software_i8042_checkpoint_rebinds_held_inputs_without_replaying_edges() {
-    use crate::devices::i8042::{AUX_IRQ, DATA_PORT, KEYBOARD_IRQ};
     use crate::vcpu::CheckpointIoReply;
+    use rax_devices::input::i8042::{AUX_IRQ, DATA_PORT, KEYBOARD_IRQ};
 
     for (irq, output) in [(KEYBOARD_IRQ, 0xfa), (AUX_IRQ, 0x69)] {
         let mut source = Fixture::new();
@@ -355,9 +355,9 @@ fn software_i8042_checkpoint_rebinds_held_inputs_without_replaying_edges() {
 
 #[test]
 fn software_i8042_checkpoint_recovers_the_legacy_output_without_an_edge() {
-    use crate::devices::bus::MmioDevice;
-    use crate::devices::i8042::AUX_IRQ;
-    use crate::devices::ioapic::IOAPIC_BASE;
+    use rax_devices::bus::MmioDevice;
+    use rax_devices::input::i8042::AUX_IRQ;
+    use rax_devices::interrupt::ioapic::IOAPIC_BASE;
 
     for level_triggered in [false, true] {
         let mut source = Fixture::new();
@@ -417,14 +417,14 @@ fn checkpoint_capture_rejects_a_stale_pic_rtc_input() {
     vm.pic
         .lock()
         .unwrap()
-        .set_irq(crate::devices::rtc::RTC_IRQ, true);
+        .set_irq(rax_devices::timer::rtc::RTC_IRQ, true);
     assert!(
         matches!(vm.take_snapshot_bundle(0), Err(Error::InvalidConfig(message)) if message.contains("PIC RTC line differs from Register C"))
     );
     vm.pic
         .lock()
         .unwrap()
-        .set_irq(crate::devices::rtc::RTC_IRQ, false);
+        .set_irq(rax_devices::timer::rtc::RTC_IRQ, false);
     assert!(vm.take_snapshot_bundle(0).is_ok());
 }
 
@@ -551,9 +551,9 @@ fn every_poisoned_legacy_device_lock_rejects_before_any_assignment() {
         let mut fixture = Fixture::new();
         let vm = &mut fixture.vm;
         vm.guest_mem.write_all(&[0xa5; 4096]).unwrap();
-        let before_cpu = crate::codec::serialize(&vm.vcpus[0].get_state().unwrap()).unwrap();
-        let before_private = crate::codec::serialize(&vm.vcpus[0].get_emulator_state()).unwrap();
-        let before_devices = crate::codec::serialize(&devices(vm)).unwrap();
+        let before_cpu = rax_core::codec::serialize(&vm.vcpus[0].get_state().unwrap()).unwrap();
+        let before_private = rax_core::codec::serialize(&vm.vcpus[0].get_emulator_state()).unwrap();
+        let before_devices = rax_core::codec::serialize(&devices(vm)).unwrap();
         let mut snapshot = vm.take_snapshot(41).unwrap();
         let CpuState::X86_64(cpu) = &mut snapshot.cpu_state else {
             unreachable!()
@@ -571,15 +571,15 @@ fn every_poisoned_legacy_device_lock_rejects_before_any_assignment() {
         }
         assert!(vm.restore_snapshot(&snapshot).is_err());
         assert_eq!(
-            crate::codec::serialize(&vm.vcpus[0].get_state().unwrap()).unwrap(),
+            rax_core::codec::serialize(&vm.vcpus[0].get_state().unwrap()).unwrap(),
             before_cpu
         );
         assert_eq!(
-            crate::codec::serialize(&vm.vcpus[0].get_emulator_state()).unwrap(),
+            rax_core::codec::serialize(&vm.vcpus[0].get_emulator_state()).unwrap(),
             before_private
         );
         assert_eq!(
-            crate::codec::serialize(&devices(vm)).unwrap(),
+            rax_core::codec::serialize(&devices(vm)).unwrap(),
             before_devices
         );
         assert_eq!(vm.guest_mem.try_read_all().unwrap(), vec![0xa5; 4096]);
@@ -614,9 +614,9 @@ fn legacy_restore_checks_all_ram_permissions_before_publication() {
     let before_ram = vm.guest_mem.try_read_all().unwrap();
     assert_eq!(&before_ram[..PAGE], &[0xa5; PAGE]);
     assert_eq!(&before_ram[PAGE..], &[0; PAGE]);
-    let before_cpu = crate::codec::serialize(&vm.vcpus[0].get_state().unwrap()).unwrap();
-    let before_private = crate::codec::serialize(&vm.vcpus[0].get_emulator_state()).unwrap();
-    let before_devices = crate::codec::serialize(&devices(vm)).unwrap();
+    let before_cpu = rax_core::codec::serialize(&vm.vcpus[0].get_state().unwrap()).unwrap();
+    let before_private = rax_core::codec::serialize(&vm.vcpus[0].get_emulator_state()).unwrap();
+    let before_devices = rax_core::codec::serialize(&devices(vm)).unwrap();
     let before_retired = vm.coordinator.retired;
     let before_last_snapshot = vm.last_snapshot_insn;
     let mut snapshot = vm.take_snapshot(41).unwrap();
@@ -637,15 +637,15 @@ fn legacy_restore_checks_all_ram_permissions_before_publication() {
             vm.restore_snapshot(bundle.base()).unwrap_err()
         };
         assert!(
-            crate::codec::serialize(&vm.vcpus[0].get_state().unwrap()).unwrap() == before_cpu,
+            rax_core::codec::serialize(&vm.vcpus[0].get_state().unwrap()).unwrap() == before_cpu,
             "CPU state changed after rejected restore: {error}"
         );
         assert_eq!(
-            crate::codec::serialize(&vm.vcpus[0].get_emulator_state()).unwrap(),
+            rax_core::codec::serialize(&vm.vcpus[0].get_emulator_state()).unwrap(),
             before_private
         );
         assert_eq!(
-            crate::codec::serialize(&devices(vm)).unwrap(),
+            rax_core::codec::serialize(&devices(vm)).unwrap(),
             before_devices
         );
         assert_eq!(vm.guest_mem.try_read_all().unwrap(), before_ram);

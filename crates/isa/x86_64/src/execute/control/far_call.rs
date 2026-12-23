@@ -3,7 +3,7 @@
 use crate::cpu::X86_64Vcpu;
 use crate::execute::system::{X86SystemDescriptorFault, is_canonical_48};
 use rax_core::error::Error;
-use rax_smir::ir::types::OpWidth;
+use rax_core::width::OpWidth;
 use rax_state::snapshot::{Segment, SystemRegisters};
 
 use super::{

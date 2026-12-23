@@ -21,7 +21,7 @@ use rax_user_core::supplied_fs::Entry;
 use super::super::abi::errno::Errno;
 use super::super::abi::errno_table::*;
 use super::super::exec::{self, BINPRM_BUF_SIZE, ImageRequest, ScriptError};
-use super::super::fs::PATH_MAX;
+use super::super::filesystem::PATH_MAX;
 use super::super::fsnotify::bits::IN_ACCESS;
 use super::super::process::SpawnError;
 use super::super::procfs::ProcEntry;
@@ -92,7 +92,7 @@ fn open_target(c: &Ctx<'_>, target: Target, follow: bool, depth: u32) -> Result<
         }
         Target::Proc(ProcEntry::WorkspaceExecutable { .. }, _) => Err(Errno(ELOOP)),
         Target::Proc(ProcEntry::Descriptor { file, .. }, _) if follow => {
-            if file.ftype != super::super::fs::fd::FileType::Regular {
+            if file.ftype != super::super::filesystem::fd::FileType::Regular {
                 return Err(Errno(EACCES));
             }
             open_target(c, Target::Fd(file), true, depth)
@@ -102,8 +102,8 @@ fn open_target(c: &Ctx<'_>, target: Target, follow: bool, depth: u32) -> Result<
         // Synthesized proc files are not executable.
         Target::Proc(..) => Err(Errno(EACCES)),
         Target::Fd(file) => {
-            if let super::super::fs::fd::FileObject::Supplied(entry) = &file.object {
-                if file.ftype != super::super::fs::fd::FileType::Regular {
+            if let super::super::filesystem::fd::FileObject::Supplied(entry) = &file.object {
+                if file.ftype != super::super::filesystem::fd::FileType::Regular {
                     return Err(Errno(EACCES));
                 }
                 return supplied_executable(
@@ -113,10 +113,10 @@ fn open_target(c: &Ctx<'_>, target: Target, follow: bool, depth: u32) -> Result<
                 );
             }
             if file.supplied_stat.is_some() {
-                if file.ftype != super::super::fs::fd::FileType::Regular {
+                if file.ftype != super::super::filesystem::fd::FileType::Regular {
                     return Err(Errno(EACCES));
                 }
-                if let super::super::fs::fd::FileObject::Synthetic(bytes) = &file.object {
+                if let super::super::filesystem::fd::FileObject::Synthetic(bytes) = &file.object {
                     return Ok(ExecFile {
                         host: None,
                         bytes: Some(bytes.clone()),

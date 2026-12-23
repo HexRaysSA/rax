@@ -1,6 +1,7 @@
 //! AArch64 control state, authenticated transfers and exception returns.
 
 pub mod aarch32_state;
+pub mod control;
 pub mod exception_return;
 pub mod pauth_execution;
 pub mod pauth_instruction;

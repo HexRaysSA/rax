@@ -39,7 +39,7 @@ pub(super) fn read_end(c: &Ctx, address: u64, output: u64) -> Result<Input, ApiE
     }
     // A non-LAA x86 image's allocation ceiling does not narrow the kernel's
     // cap validation. The native WoW64 oracle accepts a span to 0xffff0000.
-    let high = crate::layout::user_limit(c.arch(), true);
+    let high = crate::abi::layout::user_limit(c.arch(), true);
     Ok(address
         .checked_add(cap)
         .filter(|&end| end <= high)
@@ -55,7 +55,7 @@ pub(super) fn information(c: &Ctx, address: u64, end: u64) -> RegionInfo {
         debug_assert_eq!(c.arch(), WinArch::X86);
         debug_assert_eq!(
             c.p.vm.high(),
-            crate::layout::user_limit(WinArch::X86, false)
+            crate::abi::layout::user_limit(WinArch::X86, false)
         );
         let base = address & !(rax_user_core::mm::PAGE_SIZE - 1);
         return RegionInfo {

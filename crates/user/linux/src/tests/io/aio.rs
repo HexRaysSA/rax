@@ -14,8 +14,8 @@ use super::harness::{Harness, P, each_abi};
 use crate::abi::errno_table::*;
 use crate::abi::{Sysno, vma_flags};
 use crate::aio::RING_MAGIC;
-use crate::fs::anon::{Anon, EventFd};
-use crate::fs::fd::FileObject;
+use crate::filesystem::anon::{Anon, EventFd};
+use crate::filesystem::fd::FileObject;
 use crate::signal::deliver::restart::ERESTARTNOHAND;
 use crate::signal::{SIGPIPE, SIGUSR1, SIGUSR2, SigPending, sa, sigmask};
 use crate::wait::Resume;
@@ -243,7 +243,7 @@ fn write(h: &mut Harness, fd: u64, b: &[u8]) {
     );
 }
 
-fn eventfd(h: &Harness, fd: u64) -> std::sync::Arc<crate::fs::fd::OpenFile> {
+fn eventfd(h: &Harness, fd: u64) -> std::sync::Arc<crate::filesystem::fd::OpenFile> {
     h.proc.state.fds.file(fd as i32).unwrap()
 }
 

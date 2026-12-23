@@ -55,7 +55,7 @@ pub(super) fn lift_instruction(
         }
         #[cfg(feature = "guest-arm")]
         SourceArch::Aarch64 => {
-            rax_smir::lift::aarch64::Aarch64Lifter::new().lift_insn(opts.pc, bytes, ctx)
+            rax_smir::lift::arm::aarch64::Aarch64Lifter::new().lift_insn(opts.pc, bytes, ctx)
         }
         #[cfg(feature = "guest-arm")]
         SourceArch::Aarch32 | SourceArch::Thumb => super::arm::lift_arm32(source, bytes, opts, ctx),

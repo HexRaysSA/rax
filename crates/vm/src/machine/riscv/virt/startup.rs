@@ -1,8 +1,8 @@
 //! RAX's generic RV64 bare-metal reset convention; not a Linux/SBI boot ABI.
 use super::RiscvVirtMachine;
-use crate::error::{Error, Result};
 use crate::machine::{BootInfo, Machine};
 use crate::vcpu::CpuState;
+use rax_core::error::{Error, Result};
 use vm_memory::{Address, GuestAddress, GuestMemory, GuestMemoryMmap};
 
 const STACK_PAGE: u128 = 4096;

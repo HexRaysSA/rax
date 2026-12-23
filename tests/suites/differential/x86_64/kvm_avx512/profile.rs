@@ -14,6 +14,17 @@ pub(super) fn amd() -> bool {
     leaf(0).is_some_and(|e| (e.ebx, e.edx, e.ecx) == (0x68747541, 0x69746e65, 0x444d4163))
 }
 
+/// Whether the KVM CPU implements HRESET, which the RAX profile does not.
+///
+/// Linux omits HRESET from `/proc/cpuinfo`, so ask the CPU. The probe leaves
+/// `SCRATCH_ADDR` in EAX, which selects a reserved history component. Intel SDM
+/// Vol. 2A, HRESET: that raises #GP(0) where the instruction exists, and #UD
+/// where it does not.
+pub(super) fn executes_hreset(oracle: &KvmOracle, case: &ExceptionMarkerCase) -> bool {
+    case.label.starts_with("hreset_unsupported_")
+        && kvm_reaches_exception_marker(oracle, case.op, GP_VECTOR)
+}
+
 pub(super) fn supported(host: &HostFeatures, case: &Case) -> bool {
     if !host.supports(case.feat) {
         return false;

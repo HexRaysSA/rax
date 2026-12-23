@@ -32,11 +32,11 @@ pub struct Wait {
     /// (`(fd, readable, writable)`).
     pub fds: Vec<(Descriptor, bool, bool)>,
     /// Changes to guest-owned pipes observed since this call slept.
-    pub(crate) pipes: Vec<super::fs::fd::PipeWait>,
+    pub(crate) pipes: Vec<super::filesystem::fd::PipeWait>,
     /// Changes to private stream endpoints observed since this call slept.
-    pub(crate) sockets: Vec<super::fs::fd::SocketWait>,
+    pub(crate) sockets: Vec<super::filesystem::fd::SocketWait>,
     /// Guest task exits that make pidfds readable.
-    pub(crate) guest_pidfds: Vec<super::fs::pidfd::GuestWait>,
+    pub(crate) guest_pidfds: Vec<super::filesystem::pidfd::GuestWait>,
     /// When the call's timeout expires.
     pub deadline: Option<Instant>,
     /// A signal ends the wait (`TASK_INTERRUPTIBLE`); otherwise only the
@@ -124,7 +124,7 @@ pub enum Resume {
     /// Nothing beyond the arguments: evaluate the call again.
     Retry,
     /// An entered call waiting on a private workspace file lock.
-    WorkspaceFileLock(super::fs::locks::workspace::Waiting),
+    WorkspaceFileLock(super::filesystem::locks::workspace::Waiting),
     /// A sleep, `poll`, or `select` ending at the instant (never if `None`)
     /// whose temporary signal mask, if any, is already installed.
     Until(Option<Instant>),
@@ -174,7 +174,7 @@ pub enum Resume {
         /// Credentials explicitly attached by the sender.
         credentials: Option<super::socket_control::Credentials>,
         /// The open descriptions not yet placed in the receive queue.
-        rights: super::fs::fd::Rights,
+        rights: super::filesystem::fd::Rights,
     },
     /// A private MSG_WAITALL read preserves the identity of the bytes
     /// it has already copied, even if another process writes during the wait.

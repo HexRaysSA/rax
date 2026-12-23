@@ -15,13 +15,12 @@ workspace = true
 default = ["guest-hexagon", "guest-riscv"]
 jit = ["rax-smir/jit"]
 # These guests decode instruction words that their SMIR operations carry.
-guest-hexagon = ["dep:rax-isa-hexagon", "rax-model-hexagon/decoder"]
+guest-hexagon = ["rax-model-hexagon/decoder"]
 guest-riscv = ["rax-model-riscv/decoder"]
 
 [dependencies]
 rax-core.workspace = true
 rax-devices-hexagon.workspace = true
-rax-isa-hexagon = { workspace = true, optional = true }
 rax-model-arm.workspace = true
 rax-model-ebpf.workspace = true
 rax-model-hexagon.workspace = true

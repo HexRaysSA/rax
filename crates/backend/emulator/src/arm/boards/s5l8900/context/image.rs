@@ -4,10 +4,10 @@ use super::super::{
     time::{ElapsedClock, ElapsedImage},
 };
 use super::*;
-use crate::arm::aarch32::context::validate_cpu;
 use rax_devices::checkpoint::checkpoint_serde;
 use rax_devices::soc::s5l8900;
-use rax_isa_arm::aarch32::events::EventState;
+use rax_isa_arm::aarch32::adapter::context::validate_cpu;
+use rax_isa_arm::aarch32::cpu::events::EventState;
 use serde::{Deserialize, Serialize};
 const IMAGE_TAG: &[u8; 8] = b"RAXSLI02";
 const LEGACY_TAG: &[u8; 8] = b"RAXSLI01";
@@ -561,7 +561,7 @@ impl Image {
                 !matches!(r.excl.size, 1 | 2 | 4 | 8) || address % u32::from(r.excl.size) != 0
             })
             || self.bridge.mmu.ttbcr_n > 7
-            || self.bridge.nor.unlock_step > 2
+            || self.bridge.nor.validate_checkpoint().is_err()
         {
             return Err(invalid("core/profile/cursor shape differs"));
         }
@@ -1158,7 +1158,10 @@ mod tests {
                 1 => image.runtime.cpu.instruction_size = 3,
                 2 => image.runtime.cpu.cp15.midr = 0,
                 3 => image.bridge.mmu.ttbcr_n = 8,
-                4 => image.bridge.nor.unlock_step = 3,
+                4 => {
+                    // The record holds the mode as four bytes, then the unlock step.
+                    image.bridge.nor = codec::deserialize_strict(&[0, 0, 0, 0, 3]).unwrap();
+                }
                 5 => {
                     image.runtime.excl.address = Some(4);
                     image.runtime.excl.size = 3;

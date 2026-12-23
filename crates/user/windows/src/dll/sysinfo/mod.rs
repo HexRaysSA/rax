@@ -9,9 +9,9 @@
 //! counters sample the host's clocks; the process seed does not make clocks
 //! deterministic.
 
+use super::super::abi::layout::{KUSER_SHARED_DATA, kuser};
 use super::super::arch::{WinArch, WinCpu};
 use super::super::hle::{ApiErr, ApiResult, Arg::*, Conv::Stdcall, Ctx, Export, Flow};
-use super::super::layout::{KUSER_SHARED_DATA, kuser};
 use super::super::memory::{ALLOCATION_GRANULARITY, Mem};
 use super::super::nt::error::{
     ERROR_INSUFFICIENT_BUFFER, ERROR_INVALID_PARAMETER, ERROR_MORE_DATA, ERROR_NOACCESS,

@@ -1,9 +1,7 @@
 //! Register and processor state for one Hexagon thread.
 
+use rax_model_hexagon::HexagonCore;
 use rax_smir::ir::context::VecValue;
-
-#[cfg(feature = "guest-hexagon")]
-use rax_isa_hexagon::HexagonCore;
 
 /// Hexagon register state
 #[derive(Clone, Debug, Default)]
@@ -17,7 +15,6 @@ pub struct HexagonRegState {
     /// Hardware Monitor state and virtualized HVM state are mutually exclusive.
     pub hardware: Option<Box<rax_model_hexagon::HexagonHardware>>,
     /// Optional shared Monitor processor, paired with a hardware thread file.
-    #[cfg(feature = "guest-hexagon")]
     pub core: Option<HexagonCore>,
     /// The DMA engine belongs to this Hexagon thread.
     pub dma: rax_model_hexagon::HexagonDma,

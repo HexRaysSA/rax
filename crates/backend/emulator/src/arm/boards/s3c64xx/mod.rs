@@ -23,16 +23,20 @@ use rax_core::guest::Aarch32Isa;
 use rax_core::time::Instant;
 use rax_core::{Error, Result};
 use rax_devices::soc::s3c64xx::{Pl192Vic, S3cPwmTimer, S3cSyscon, S3cUart};
+use rax_isa_arm::aarch32::adapter::{
+    apply_public_registers, apply_public_state, exclusive, public_state,
+    validate_platform_checkpoint_state,
+};
+use rax_isa_arm::aarch32::cpu::events::EventGroup;
 use rax_isa_arm::aarch32::cpu::{ArmMemory, Armv7Cpu, MemoryError, ProcessorMode, Psr};
-use rax_isa_arm::aarch32::events::EventGroup;
-use rax_isa_arm::aarch32::instructions::{
+use rax_isa_arm::aarch32::execute::instructions::{
     ExceptionType, ExclusiveMonitor, ExecResult, Executor, thumb_restores_cpsr,
 };
-use rax_isa_arm::aarch32::mmu_v6::{self, V6Access, V6Fault, V6MmuConfig};
-#[cfg(test)]
-use rax_isa_arm::aarch32::vfp::Fpscr;
+use rax_isa_arm::aarch32::memory::mmu_v6::{self, V6Access, V6Fault, V6MmuConfig};
 use rax_memory::reservations::{self, MemoryDomain, Monitor};
 use rax_model_arm::common::isa::ExecutionState;
+#[cfg(test)]
+use rax_model_arm::common::vfp::Fpscr;
 use rax_model_arm::decoder::{DecodedInsn, Decoder, Mnemonic};
 #[cfg(test)]
 use rax_state::snapshot::Aarch32CpuState;
@@ -40,11 +44,6 @@ use rax_state::snapshot::CpuState;
 use rax_state::x86_64::emulator::EmulatorState;
 use tracing::debug;
 use vm_memory::{Bytes, GuestAddress, GuestMemoryMmap};
-
-use crate::arm::aarch32::{
-    apply_public_registers, apply_public_state, exclusive, public_state,
-    validate_platform_checkpoint_state,
-};
 
 mod context;
 #[cfg(all(feature = "smir-jit", target_arch = "x86_64", target_os = "linux"))]
@@ -59,7 +58,8 @@ pub const S3C_RAM_SIZE: u32 = 0x0800_0000;
 const VIC0_BASE: u32 = 0x7120_0000;
 const VIC1_BASE: u32 = 0x7130_0000;
 const SYSCON_BASE: u32 = 0x7E00_F000;
-const UART0_BASE: u32 = 0x7F00_5000;
+/// The console of the board.
+pub const UART0_BASE: u32 = 0x7F00_5000;
 const PWM_BASE: u32 = 0x7F00_6000;
 
 /// Synthetic power-off port for bare-metal guests (NOT real S3C64xx hardware).
@@ -1180,7 +1180,7 @@ impl VCpu for Armv6Vcpu {
 mod tests {
     use super::*;
     use rax_contracts::RetirementStop;
-    use rax_isa_arm::aarch32::cp15::{Cpacr, Sctlr};
+    use rax_isa_arm::aarch32::system::cp15::{Cpacr, Sctlr};
 
     #[cfg(not(all(target_family = "wasm", any(target_os = "unknown", target_os = "none"))))]
     #[test]

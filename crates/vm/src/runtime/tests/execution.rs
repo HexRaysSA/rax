@@ -291,10 +291,13 @@ fn actual_saved_two_and_four_cpu_guests_resume_the_same_interleaving() {
         }
         for (left, right) in fixture.vm.vcpus.iter().zip(&resumed.vcpus) {
             assert_eq!(
-                crate::codec::serialize(&(left.get_state().unwrap(), left.get_emulator_state()))
+                rax_core::codec::serialize(&(left.get_state().unwrap(), left.get_emulator_state()))
                     .unwrap(),
-                crate::codec::serialize(&(right.get_state().unwrap(), right.get_emulator_state()))
-                    .unwrap()
+                rax_core::codec::serialize(&(
+                    right.get_state().unwrap(),
+                    right.get_emulator_state()
+                ))
+                .unwrap()
             );
         }
         std::fs::remove_file(path).unwrap();
@@ -741,7 +744,7 @@ fn check_legacy_lapic_frontier(source: usize, eoi: bool, diagnostic: &str) {
         vm.capture_cpu_states()
             .unwrap()
             .into_iter()
-            .map(|cpu| crate::codec::serialize(&(cpu.state, cpu.emulator)).unwrap())
+            .map(|cpu| rax_core::codec::serialize(&(cpu.state, cpu.emulator)).unwrap())
             .collect::<Vec<_>>()
     };
     let before = state(vm);
@@ -928,7 +931,7 @@ fn second_sipi_does_not_restart_an_online_application_cpu() {
     fixture.write(AP, &ap_program());
     fixture.vm.execute_turn().unwrap();
     fixture.vm.execute_turn().unwrap();
-    let before = crate::codec::serialize(&fixture.vm.vcpus[1].get_state().unwrap()).unwrap();
+    let before = rax_core::codec::serialize(&fixture.vm.vcpus[1].get_state().unwrap()).unwrap();
     {
         let mut bsp = fixture.vm.local_apics[0].lock().unwrap();
         bsp.write_register(0x310, 1 << 24);
@@ -936,7 +939,7 @@ fn second_sipi_does_not_restart_an_online_application_cpu() {
     }
     fixture.vm.route_interprocessor_requests().unwrap();
     assert_eq!(
-        crate::codec::serialize(&fixture.vm.vcpus[1].get_state().unwrap()).unwrap(),
+        rax_core::codec::serialize(&fixture.vm.vcpus[1].get_state().unwrap()).unwrap(),
         before
     );
 }

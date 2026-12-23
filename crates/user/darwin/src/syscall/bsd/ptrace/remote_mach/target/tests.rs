@@ -5,8 +5,9 @@ use crate::{
     abi::DarwinAbi,
     mach::{ipc::KObject, kr},
     mig::ids,
-    process::{DarwinProcess, bounded_tests::process},
+    process::DarwinProcess,
     syscall::bsd::ptrace::{channels, peers, registry, transport},
+    tests::harness::process,
 };
 
 fn controllers() -> (

@@ -1,6 +1,6 @@
 //! simd.rs
 
-use crate::lift::aarch64::*;
+use crate::lift::arm::aarch64::*;
 
 use crate::ir::ops::{OpKind, SmirOp};
 use crate::lift::{LiftContext, LiftError};
@@ -180,6 +180,7 @@ impl Aarch64Lifter {
     /// Lift a SIMD/FP register load/store (LDR/STR whose Rt the decoder resolved
     /// to an FP register) into a VLoad/VStore. Only Q (128-bit) and D (64-bit)
     /// map to a VecWidth; smaller scalar-FP widths bail so the region deopts.
+    /// A label operand is the PC-relative form, which only loads have.
     pub(crate) fn lift_vector_mem(
         &self,
         insn: &DecodedInsn,
@@ -188,13 +189,9 @@ impl Aarch64Lifter {
         ops: &mut Vec<SmirOp>,
         ctx: &mut LiftContext,
     ) -> Result<(), LiftError> {
-        let (rt, mem) = match (insn.operands.get(0), insn.operands.get(1)) {
-            (Some(Operand::FpReg(r)), Some(Operand::Mem(m))) => (r, m),
-            _ => {
-                return Err(LiftError::Internal(
-                    "invalid vector mem operands".to_string(),
-                ));
-            }
+        let invalid = || LiftError::Internal("invalid vector mem operands".to_string());
+        let Some(Operand::FpReg(rt)) = insn.operands.first() else {
+            return Err(invalid());
         };
         let width = match rt.size {
             FpRegSize::Q => VecWidth::V128,
@@ -207,6 +204,19 @@ impl Aarch64Lifter {
             }
         };
         let vreg = Self::fp_vreg(rt);
+        let mem = match insn.operands.get(1) {
+            Some(Operand::Mem(mem)) => mem,
+            Some(Operand::Label(offset)) if is_load => {
+                let kind = OpKind::VLoad {
+                    dst: vreg,
+                    addr: Self::literal_address(pc, *offset),
+                    width,
+                };
+                Self::push_lifted_op(ops, pc, kind);
+                return Ok(());
+            }
+            _ => return Err(invalid()),
+        };
         let (addr, pre_ops) = self.mem_to_addr(mem, ctx);
         for mut op in pre_ops {
             op.id = OpId(ops.len() as u16);

@@ -2,10 +2,10 @@
 #[allow(unused_imports)]
 #[path = "../../../crates/backend/src/hvf/x86_64/native/bindings.rs"]
 mod bindings;
-#[path = "../../../crates/backend/src/hvf/x86_64/native/controls.rs"]
+#[path = "../../../crates/backend/src/hvf/x86_64/native/registers/controls.rs"]
 mod controls;
 #[allow(dead_code)]
-#[path = "../../../crates/backend/src/hvf/x86_64/native/run_loop.rs"]
+#[path = "../../../crates/backend/src/hvf/x86_64/native/execution/run_loop.rs"]
 mod run_loop;
 use bindings::*;
 use controls::{ControlAccess, ControlError, REQUESTS, initialize, value};
@@ -247,7 +247,7 @@ fn every_write_failure_preserves_prior_commits_and_stops_the_sequence() {
     }
 }
 
-#[path = "../../../crates/backend/src/hvf/x86_64/native/fp/fingerprint.rs"]
+#[path = "../../../crates/backend/src/hvf/x86_64/native/registers/fp/fingerprint.rs"]
 mod intel_cpuid_profile;
 
 #[test]

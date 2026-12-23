@@ -14,7 +14,7 @@ fn physical(include_native_ram: bool) -> PhysicalMemorySnapshot {
     let mut ranges = vec![(GuestAddress(0), 4096)];
     if include_native_ram {
         ranges.push((
-            GuestAddress(crate::machine::arm_virt::AARCH64_RAM_BASE),
+            GuestAddress(crate::machine::arm::virt::AARCH64_RAM_BASE),
             4096,
         ));
     }
@@ -37,7 +37,7 @@ fn complete_file(count: u8) -> SnapshotBundle {
                 let apic = if id == 0 {
                     saved.base.devices.lapic.clone()
                 } else {
-                    crate::devices::lapic::LocalApic::new(u32::from(id))
+                    LocalApic::new(u32::from(id))
                 };
                 apic.checkpoint_at(rax_core::time::Instant::now())
             })
@@ -47,7 +47,7 @@ fn complete_file(count: u8) -> SnapshotBundle {
         pc: None,
         pl011: Some(captured_uart()),
     };
-    let mut clock = crate::timing::TimingContext::default().checkpoint_state();
+    let mut clock = rax_core::timing::TimingContext::default().checkpoint_state();
     clock.elapsed_nanos = saved.base.elapsed_nanos;
     saved
         .with_execution(execution)
@@ -58,11 +58,11 @@ fn complete_file(count: u8) -> SnapshotBundle {
         .unwrap()
 }
 
-fn captured_uart() -> crate::devices::pl011::Pl011Checkpoint {
-    use crate::devices::bus::MmioDevice;
-    use crate::devices::pl011::{Pl011, Pl011MmioDevice};
+fn captured_uart() -> rax_devices::serial::pl011::Pl011Checkpoint {
+    use rax_devices::bus::MmioDevice;
+    use rax_devices::serial::pl011::{Pl011, Pl011MmioDevice};
     let uart = Arc::new(std::sync::Mutex::new(Pl011::new()));
-    let base = crate::machine::arm_virt::AARCH64_UART_BASE;
+    let base = crate::machine::arm::virt::AARCH64_UART_BASE;
     let mut port = Pl011MmioDevice::new(base, uart.clone());
     port.write(base + 0x30, &0x301u32.to_le_bytes());
     port.write(base + 0x38, &16u32.to_le_bytes());
@@ -74,8 +74,8 @@ fn captured_uart() -> crate::devices::pl011::Pl011Checkpoint {
 
 #[test]
 fn native_uart_files_preserve_the_destroyed_sources_fifo_and_controls() {
-    use crate::devices::bus::MmioDevice;
-    use crate::devices::pl011::{Pl011, Pl011MmioDevice};
+    use rax_devices::bus::MmioDevice;
+    use rax_devices::serial::pl011::{Pl011, Pl011MmioDevice};
     for count in [1, 2, 4] {
         let saved = complete_file(count);
         let expected = saved.execution().unwrap().pl011.clone().unwrap();
@@ -87,7 +87,7 @@ fn native_uart_files_preserve_the_destroyed_sources_fifo_and_controls() {
         assert_eq!(actual, expected);
         let uart = Arc::new(std::sync::Mutex::new(Pl011::new()));
         uart.lock().unwrap().restore_checkpoint(actual);
-        let base = crate::machine::arm_virt::AARCH64_UART_BASE;
+        let base = crate::machine::arm::virt::AARCH64_UART_BASE;
         let mut port = Pl011MmioDevice::new(base, uart.clone());
         assert!(uart.lock().unwrap().irq_pending());
         for byte in [0xab, 0xcd, 0xef] {
@@ -148,8 +148,8 @@ fn native_reader_rejects_a_framed_file_without_its_uart_owner() {
 
 #[test]
 fn native_uart_checkpoint_requires_matching_spi_level() {
-    use crate::devices::pl011::Pl011;
-    use crate::machine::arm_virt::AARCH64_UART_IRQ;
+    use crate::machine::arm::virt::AARCH64_UART_IRQ;
+    use rax_devices::serial::pl011::Pl011;
 
     let mut accepted = Vec::new();
     for count in [1, 2, 4] {
@@ -282,10 +282,10 @@ fn shared(count: u8) -> BackendContext {
         data: GlobalContext {
             cpus: count,
             power: rax_backend::hvf::aarch64::power::Power::new(count),
-            ram_base: crate::machine::arm_virt::AARCH64_RAM_BASE,
+            ram_base: crate::machine::arm::virt::AARCH64_RAM_BASE,
             ram_size: 4096,
-            distributor_base: crate::machine::arm_virt::AARCH64_GICD_BASE,
-            redistributor_base: crate::machine::arm_virt::AARCH64_GICR_BASE,
+            distributor_base: crate::machine::arm::virt::AARCH64_GICD_BASE,
+            redistributor_base: crate::machine::arm::virt::AARCH64_GICR_BASE,
             spi_base: 32,
             spi_count: 224,
             affinities: (0..u32::from(count))

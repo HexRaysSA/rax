@@ -1,7 +1,7 @@
 //! Built-in completion is published only after data and LDR installation.
 
 use super::*;
-use crate::layout::offsets;
+use crate::abi::layout::offsets;
 use crate::memory::{Mem, mem};
 use crate::process::{WindowsConfig, WindowsProcess};
 use rax_user_core::mm::PAGE_SIZE;

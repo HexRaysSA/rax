@@ -1,7 +1,7 @@
 //! Fixed-size required clock state, independent of Rust layout/serde defaults.
 use super::Snapshot;
-use crate::error::{Error, Result};
-use crate::timing::{ClockMode, ClockState, RETIREMENT_FREQUENCY_HZ};
+use rax_core::error::{Error, Result};
+use rax_core::timing::{ClockMode, ClockState, RETIREMENT_FREQUENCY_HZ};
 use std::io::Read;
 pub(super) const SIZE: u64 = 44;
 const TAG: &[u8; 8] = b"RAXCLK01";

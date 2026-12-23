@@ -3,7 +3,6 @@ pub use rax_model_hexagon::{
     HexagonHvmFault, HexagonPrivilege, HexagonThreadState, HexagonTraceEvent,
     HexagonTraceInstruction, HexagonTracePorts, decode,
 };
-pub(crate) use rax_model_hexagon::{hvm, opcode};
 
 #[cfg(all(
     feature = "smir-jit",

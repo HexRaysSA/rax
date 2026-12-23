@@ -467,8 +467,9 @@ impl Aarch64Decoder {
         let rd = (raw & 0x1F) as u8;
 
         let is_64bit = sf == 1;
+        let o0 = (raw >> 21) & 1;
 
-        if opc != 0 {
+        if opc != 0 || o0 != 0 {
             return Ok(DecodedInsn::new(
                 Mnemonic::UNDEFINED,
                 ExecutionState::Aarch64,

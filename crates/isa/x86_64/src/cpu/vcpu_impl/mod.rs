@@ -236,20 +236,7 @@ impl VCpu for X86_64Vcpu {
         // Injecting CPU state is a serializing event: drop the decode cache so we
         // re-decode from (possibly externally rewritten) code memory. Not hot -
         // set_state is only called at init / snapshot restore / GDB, never in run().
-        self.decode_cache.iter_mut().for_each(|e| {
-            e.rip = 0;
-            e.bytes_len = 0;
-        });
-        #[cfg(all(
-            feature = "smir-jit",
-            any(target_arch = "x86_64", target_arch = "aarch64")
-        ))]
-        {
-            self.jit_cache.clear();
-            self.jit_hot.clear();
-            self.jit_ineligible.clear();
-            self.jit_ineligible_dirty.clear();
-        }
+        self.invalidate_translation_dependent_caches();
         Ok(())
     }
 
@@ -518,8 +505,7 @@ impl VCpu for X86_64Vcpu {
             any(target_arch = "x86_64", target_arch = "aarch64")
         ))]
         if active {
-            self.jit_cache.clear();
-            self.jit_hot.clear();
+            self.discard_jit_regions_for_debugger();
         }
     }
 
@@ -587,12 +573,7 @@ impl VCpu for X86_64Vcpu {
             feature = "smir-jit",
             any(target_arch = "x86_64", target_arch = "aarch64")
         ))]
-        {
-            self.jit_active_region_stale = true;
-            for &mut (_, ref mut stale) in &mut self.jit_active_frames {
-                *stale = true;
-            }
-        }
+        self.mark_active_jit_regions_stale();
         Ok(())
     }
     #[cfg(feature = "debug")]

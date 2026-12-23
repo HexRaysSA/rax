@@ -16,8 +16,8 @@ use super::super::abi::errno::Errno;
 use super::super::abi::errno_table::*;
 use super::super::abi::open::*;
 use super::super::abi::vma_flags;
-use super::super::fs::fd::{FileObject, FileType, OpenFile};
-use super::super::fs::memfd::{Memfd, seal};
+use super::super::filesystem::fd::{FileObject, FileType, OpenFile};
+use super::super::filesystem::memfd::{Memfd, seal};
 use super::{Ctx, SysResult};
 use rax_user_core::mm::{Backing, PageSource, SourceIdentity};
 
@@ -106,7 +106,7 @@ fn host_backing(mode: u32) -> Result<(FileObject, SourceIdentity), Errno> {
     use std::os::unix::fs::PermissionsExt;
     let file = rax_user_core::mm::anonymous_file().map_err(|_| Errno(ENOMEM))?;
     file.set_permissions(std::fs::Permissions::from_mode(mode))?;
-    let identity = super::super::fs::identity(&file)?;
+    let identity = super::super::filesystem::identity(&file)?;
     Ok((FileObject::Host(file), identity))
 }
 

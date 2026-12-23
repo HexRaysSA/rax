@@ -1,9 +1,16 @@
-//! Native Hexagon packets use one private array of 64-bit cells. The first
-//! 32 are GPRs, the next four are predicate bytes. No guest address is ever
-//! a host pointer. The vCPU owns fetch, precise rollback and retirement.
+//! Native Hexagon packets use one private array of 64-bit cells. The
+//! [ABI module](crate::abi::hexagon) fixes the cells that hold registers and
+//! requests. This module allocates the rest for each packet. No guest address
+//! is ever a host pointer. The vCPU owns fetch, precise rollback and retirement.
 //!
 //! Only the complete result of the Hexagon lifter enters this target gate.
 //! The generic hot-block gate deliberately rejects packet operations.
+pub use crate::abi::hexagon::PacketState;
+use crate::abi::hexagon::frame::{
+    CLAIMS, CONFLICT, FIRST_TEMP, FRAME_FAULT, NEXT_PC, OLD_PRED, P3_SELECTED, PRED, RETURN_PC,
+    SCRATCH, STICKY, SYSTEM_OUT,
+};
+use crate::abi::hexagon::{Controls, registers as packet_registers};
 use crate::ir::ops::{OpKind, SmirOp};
 use crate::ir::types::VReg;
 use crate::ir::types::{Condition, FunctionId, OpWidth, SourceArch};
@@ -19,36 +26,15 @@ use rax_state::hexagon::HexagonRegisters;
 
 #[cfg(any(test, target_arch = "aarch64"))]
 mod aarch64;
-mod controls;
 mod flow;
 mod memory;
 pub use memory::{Access, Action, IndexOp, IndexedIo, Transfer, TransferKind, VectorIo};
 mod scalar;
-mod vectors;
-pub use controls::PacketState;
 #[cfg(test)]
 mod tests;
+mod vectors;
 #[cfg(any(test, target_arch = "x86_64"))]
 mod x86_64;
-
-const PRED: usize = 32;
-const OLD_PRED: usize = 36;
-const CLAIMS: usize = 40;
-const CONFLICT: usize = 41;
-const NEXT_PC: usize = 42;
-const STICKY: usize = 43;
-// Scratch slots are private to a single operation. Every read follows
-// a write in that operation, even when reusing the vCPU's frame.
-const CONTROL: usize = 44;
-const P3_SELECTED: usize = CONTROL + 32;
-const SCRATCH: usize = P3_SELECTED + 1;
-const FRAME_FAULT: usize = memory::VALUE + 1;
-const SYSTEM_IN: usize = FRAME_FAULT + 1;
-// Slot 3 owns either a register pair or one cell per hardware thread.
-const MAX_THREADS: usize = rax_model_hexagon::hardware::MAX_THREADS;
-const SYSTEM_OUT: usize = SYSTEM_IN + MAX_THREADS;
-const RETURN_PC: usize = SYSTEM_OUT + MAX_THREADS;
-const FIRST_TEMP: usize = RETURN_PC + 1;
 
 /// A checked store can precede a precise frame exception. A rejected
 /// packet has no outcome and must use the direct engine instead.
@@ -128,7 +114,7 @@ trait Host {
 struct Layout {
     cells: usize,
     cabac: bool,
-    controls: controls::Controls,
+    controls: Controls,
     vectors: vectors::Plan,
     transfers: Vec<memory::Boundary>,
     constant_pc: Option<u32>,
@@ -193,26 +179,6 @@ fn lift(
     let mut fun = builder.finish();
     optimize_function(&mut fun, level);
     Some(fun)
-}
-
-impl ExecutableMemory {
-    /// Invoke a single Hexagon packet leaf at offset zero.
-    ///
-    /// # Safety
-    /// The caller must own the output of the current host's Hexagon
-    /// lowerer and supply its entire initialized slot array. No entry
-    /// offsets, guest pointers or runtime call targets are accepted.
-    #[cfg(any(target_arch = "x86_64", target_arch = "aarch64"))]
-    unsafe fn run_hexagon(&self, slots: &mut [u64]) {
-        #[cfg(target_arch = "x86_64")]
-        type Entry = unsafe extern "sysv64" fn(*mut u64);
-        #[cfg(target_arch = "aarch64")]
-        type Entry = unsafe extern "C" fn(*mut u64);
-        // SAFETY: the owner verifies the code and frame as a pair before
-        // mapping. Neither emitter saves the pointer beyond this call.
-        let entry: Entry = unsafe { core::mem::transmute(self.as_ptr()) };
-        unsafe { entry(slots.as_mut_ptr()) };
-    }
 }
 
 pub struct NativePacket {
@@ -305,22 +271,11 @@ impl NativePacket {
         }
         let (frame, scratch) = frame.split_at_mut(cells);
         self.layout.vectors.load(registers, frame);
-        for (slot, value) in frame[..PRED].iter_mut().zip(registers.r) {
-            *slot = u64::from(value);
-        }
-        for (index, value) in registers.p.into_iter().enumerate() {
-            frame[PRED + index] = u64::from(value);
-            frame[OLD_PRED + index] = u64::from(value);
-        }
-        frame[CLAIMS] = 0;
-        frame[CONFLICT] = 0;
-        frame[FRAME_FAULT] = 0;
-        frame[P3_SELECTED] = 0;
+        packet_registers::load(registers, frame);
         if !self.layout.controls.load_supervisor(state, frame) {
             return Ok(None);
         }
         self.layout.controls.load(registers, state, frame);
-        frame[STICKY] = 0;
         if self.layout.cabac {
             frame[FIRST_TEMP..FIRST_TEMP + CABAC_ROWS].copy_from_slice(&scalar::CABAC_TABLE);
         }
@@ -350,23 +305,6 @@ impl NativePacket {
                 .constant_pc
                 .unwrap_or_else(|| frame[NEXT_PC] as u32),
         );
-        // OVF and the five FP exception flags become visible together.
-        // Ordinary USR reads within the packet still use its entry value.
-        if frame[STICKY] != 0 {
-            registers.set_usr(registers.usr() | (frame[STICKY] as u32 & 0x3f));
-        }
-        for (slot, value) in registers.r.iter_mut().zip(&frame[..PRED]) {
-            *slot = *value as u32;
-        }
-        // A read-only predicate may have temporary old/new SMIR writes.
-        // Only actual packet writes may update the packed C4 backing word.
-        for i in 0..4 {
-            let pipeline = i == 3
-                && state.inner_end
-                && (frame[P3_SELECTED] != 0 || registers.p[3] != frame[PRED + 3] as u8);
-            if pipeline || state.predicates & (1 << i) != 0 {
-                registers.set_predicate(i, frame[PRED + i] as u8);
-            }
-        }
+        packet_registers::publish(registers, state, frame);
     }
 }

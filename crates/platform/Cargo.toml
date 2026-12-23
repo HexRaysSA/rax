@@ -1,6 +1,6 @@
 [package]
 name = "rax-platform"
-description = "Firmware tables and device tree construction shared by RAX backends and machines"
+description = "Address maps, firmware tables and device trees shared by RAX backends and machines"
 version = "0.1.0"
 edition.workspace = true
 repository.workspace = true

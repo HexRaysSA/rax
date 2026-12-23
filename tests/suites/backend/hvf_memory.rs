@@ -1,7 +1,7 @@
 //! Actual native mapping policy with deterministic SDK failures.
-#[path = "../../../crates/backend/src/hvf/x86_64/native/memory_layout.rs"]
-mod memory_layout;
-use memory_layout::{Layout, MapAccess, Mapping, Span};
+#[path = "../../../crates/backend/src/hvf/x86_64/native/memory/layout.rs"]
+mod layout;
+use layout::{Layout, MapAccess, Mapping, Span};
 use std::collections::BTreeSet;
 
 // The adapter tests replace only the SDK. They do not execute

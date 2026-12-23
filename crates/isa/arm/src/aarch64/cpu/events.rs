@@ -12,7 +12,7 @@ impl AArch64Cpu {
         self.event_register.load(Ordering::Acquire)
     }
 
-    pub(super) fn set_event(&self) {
+    pub(in crate::aarch64) fn set_event(&self) {
         self.event_register.store(true, Ordering::Release);
     }
 
@@ -20,7 +20,7 @@ impl AArch64Cpu {
         self.event_register.store(false, Ordering::Release);
     }
 
-    pub(super) fn take_event(&self) -> bool {
+    pub(in crate::aarch64) fn take_event(&self) -> bool {
         self.event_register.swap(false, Ordering::AcqRel)
     }
 

@@ -1,7 +1,7 @@
 //! Architecture and CPU-mode mapping between the C ABI and the engine.
 
 use rax_engine::config::{ArchKind, Endianness, HexagonIsa};
-use rax_engine::cpu::{
+use rax_engine::vm::vcpu::{
     Aarch32Registers, Aarch64Registers, CortexMRegisters, CpuState, HexagonRegisters, Registers,
     RiscVRegisters, SystemRegisters,
 };
@@ -200,7 +200,7 @@ pub fn riscv_config_from_ext(ext: u64) -> Option<RiscVConfig> {
 pub(crate) fn build_vcpu(
     arch: RaxArch,
     mode: u32,
-    mem: std::sync::Arc<rax_engine::memory::vm::GuestMemoryMmap>,
+    mem: std::sync::Arc<rax_engine::vm::memory::vm::GuestMemoryMmap>,
     riscv_config: Option<RiscVConfig>,
     translation: Option<&std::sync::Arc<crate::user::RegionTranslation>>,
 ) -> rax_engine::Result<Vcpu> {
@@ -213,7 +213,7 @@ pub(crate) fn build_vcpu_with_id(
     id: u32,
     arch: RaxArch,
     mode: u32,
-    mem: std::sync::Arc<rax_engine::memory::vm::GuestMemoryMmap>,
+    mem: std::sync::Arc<rax_engine::vm::memory::vm::GuestMemoryMmap>,
     riscv_config: Option<RiscVConfig>,
     translation: Option<&std::sync::Arc<crate::user::RegionTranslation>>,
 ) -> rax_engine::Result<Vcpu> {
@@ -264,7 +264,7 @@ pub(crate) fn build_vcpu_with_id(
     use rax_engine::backend::emulator::riscv;
     #[cfg(feature = "guest-arm")]
     use rax_engine::backend::emulator::{aarch32, aarch64, cortex_m};
-    let vcpu: Box<dyn rax_engine::cpu::VCpu> = match arch {
+    let vcpu: Box<dyn rax_engine::vm::vcpu::VCpu> = match arch {
         #[cfg(feature = "guest-x86_64")]
         RaxArch::X86 => Box::new(rax_engine::isa::x86_64::X86_64Vcpu::new(id, mem)),
         #[cfg(feature = "guest-arm")]
@@ -327,7 +327,7 @@ fn default_aarch32_regs(mode: u32) -> Aarch32Registers {
 
 /// Flat-model x86 system registers for the requested bitness.
 fn default_x86_sregs(mode: u32) -> SystemRegisters {
-    use rax_engine::cpu::Segment;
+    use rax_engine::vm::vcpu::Segment;
     let mut s = SystemRegisters::default();
 
     let flat_data = |selector: u16, db: bool| Segment {

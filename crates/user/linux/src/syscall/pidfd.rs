@@ -12,7 +12,7 @@
 //! as it exits).
 //!
 //! What a pidfd knows of its task depends on where the task lives (see
-//! [`fs::pidfd`](super::super::fs::pidfd)): a thread of the calling
+//! [`filesystem::pidfd`](super::super::filesystem::pidfd)): a thread of the calling
 //! process and a child of it are known exactly; any other process is seen
 //! ending through a host watch, and is then gone, even while its parent
 //! has not reaped it (only the parent's records know that zombie). Beyond
@@ -35,10 +35,10 @@ use std::sync::Arc;
 use super::super::abi::errno::Errno;
 use super::super::abi::errno_table::*;
 use super::super::abi::open::{O_NONBLOCK, O_RDWR};
-use super::super::fs::anon::Anon;
-use super::super::fs::fd::{FileObject, FileType, OpenFile};
-pub use super::super::fs::pidfd::Task;
-use super::super::fs::pidfd::{GuestWait, PIDFD_THREAD, Target};
+use super::super::filesystem::anon::Anon;
+use super::super::filesystem::fd::{FileObject, FileType, OpenFile};
+pub use super::super::filesystem::pidfd::Task;
+use super::super::filesystem::pidfd::{GuestWait, PIDFD_THREAD, Target};
 use super::super::host;
 use super::super::process::ProcState;
 use super::super::signal::{SigInfo, code, valid_signal};

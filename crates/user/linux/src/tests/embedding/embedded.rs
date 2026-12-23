@@ -2,7 +2,7 @@
 use super::harness::Harness;
 use crate::abi::errno_table::*;
 use crate::abi::{LinuxAbi, Sysno};
-use crate::sched::RunStatus;
+use crate::scheduling::RunStatus;
 use crate::{LinuxConfig, LinuxProcess};
 use std::sync::atomic::AtomicBool;
 const ABIS: [LinuxAbi; 5] = [
@@ -542,7 +542,7 @@ fn closed_linux_copy_ranges_preserve_inode_and_offset_semantics_on_all_abis() {
 #[test]
 fn closed_linux_memfds_reopen_and_share_seals_across_address_spaces() {
     use crate::abi::open::{O_PATH, O_RDWR, O_TRUNC};
-    use crate::fs::memfd::seal;
+    use crate::filesystem::memfd::seal;
     use rax_user_core::mm::PAGE_SIZE;
     use rax_user_core::supplied_fs::{Files, WorkspaceFlavor};
 
@@ -1109,8 +1109,8 @@ fn closed_linux_threads_and_futex_continuations_remain_guest_local() {
 
 #[test]
 fn closed_linux_eventfd_wakes_every_reader_of_the_same_level_all_abis() {
-    use crate::fs::anon::Anon;
-    use crate::fs::fd::FileObject;
+    use crate::filesystem::anon::Anon;
+    use crate::filesystem::fd::FileObject;
     use crate::syscall::thread::cf::*;
     for abi in ABIS {
         let mut h = Harness::embedded(abi);

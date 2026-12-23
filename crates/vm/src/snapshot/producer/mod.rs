@@ -2,7 +2,7 @@
 
 use super::{BackendContext, BackendContexts, CpuSnapshots, Snapshot};
 use crate::config::{ArchKind, BackendKind, CheckpointConfig};
-use crate::error::{Error, Result};
+use rax_core::error::{Error, Result};
 
 #[cfg(feature = "guest-arm")]
 pub(super) mod arm64;

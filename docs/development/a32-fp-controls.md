@@ -3,7 +3,7 @@
 # AArch32 FP access controls
 
 The standalone AArch32 executor and the AArch32 view of an AArch64 PE share
-`crates/isa/arm/src/aarch32/fp_controls.rs`. Classification and permission checks occur
+`crates/isa/arm/src/aarch32/execute/fp_controls.rs`. Classification and permission checks occur
 after the instruction predicate passes and before register or memory effects.
 The enclosing PE supplies exception-level presence, security state, execution
 widths, and its actual controls. Standalone reset state is not substituted for
@@ -919,7 +919,7 @@ Run locally on Linux with `qemu-arm`, `arm-linux-gnueabihf-gcc`, and the
 armhf C sysroot installed.
 
 ```sh
-A32DIFF_REQUIRE=1 cargo test --locked --no-default-features --test arm_diff32 -- --nocapture
+A32DIFF_REQUIRE=1 cargo test --locked --no-default-features --features guest-arm --test arm_diff32 -- --nocapture
 ```
 
 High-impact coverage stays open for the remaining optional FP profiles,

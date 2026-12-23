@@ -54,7 +54,20 @@ The lifter can run in strict mode and supports lift-through-calls with a block c
 
 The AArch64 lifter consumes the existing ARM decoder. It maps `SP` versus `XZR/WZR`, AArch64 conditions to SMIR `Condition`, shifts to `ShiftOp`, extends to `ExtendOp`, and supported system registers such as NZCV/FPCR/FPSR to `ArmReg` storage.
 
-MTE tag-clearing add/sub forms are represented by arithmetic plus masking. Memory operands are translated to `Address` plus pre-ops when an index calculation must be materialized.
+MTE tag-clearing add/sub forms are represented by arithmetic plus masking. Memory operands are translated to `Address` plus pre-ops when an index calculation must be materialized. `LDP`, `STP`, `LDNP`, and `STNP` lift to `LoadPair` or `StorePair` for W, X, S, D, and Q registers. `LDPSW` lifts to two sign-extending word loads.
+
+The lifter rejects the following forms, so they stay interpreter frontiers. Apart from the last three, their results are CONSTRAINED UNPREDICTABLE, and only the interpreter implements the choice that RAX makes.
+
+- A load pair with equal destinations, of general-purpose or vector registers.
+- A general-purpose load or load pair that writes back to a register it loads.
+- A pre-indexed general-purpose store or store pair of its own base register. The interpreter stores the value from before the writeback.
+- `LDPSW` whose first destination is its base register, because the second load would use the new base.
+- Scalar `FMAX` and `FMIN`, which return the NaN where `FMax` and `FMin` return the number, and `FRINTX`, which reports Inexact.
+- The scalar pairwise forms of `FADD`, `FMAX`, `FMIN`, `FMAXNM`, and `FMINNM`.
+
+`LDR` (literal) lifts to one `Load` for W and X registers and one `VLoad` for D and Q registers. The address is `PcRel` with the instruction's own PC as `base`, because the SMIR interpreter resolves a `PcRel` without a base against the PC at which the block was entered. Single loads and stores of B, H, and S registers are rejected in every addressing form.
+
+`FMOV` between registers and `FCSEL` copy bits, so they lift to lane operations rather than to `Mov` or `CMove` on a V register, which do not describe the upper half of the destination. A read of an FP register is a zero-extending `VExtractLane`, and a write is a one-lane `VBroadcast`, which clears the rest of the register. `FMOV Vd.D[1], Xn` is a `VInsertLane` that keeps bits [63:0]. `FCSEL` reads both sources into temporaries before it writes, so the destination may name either source; `AL` and `NV` read only the first one. The lifter does not check `FEAT_FP16` for the half-precision forms: the region compiler does so for each instruction word.
 
 With `LiftContext.aarch64_features` configured, all 46 pointer-authentication forms (signing, authentication, stripping, `PACGA`, authenticated branches and returns, and `LDRAA`/`LDRAB`) lift to a single typed `ArmPauth` operation framed by `ArmInstructionBegin`/`ArmInstructionCommit`; keys, algorithm, controls, `BTYPE`, and precise faults are read from guest state at execution time. Without a configured feature set the same forms are rejected explicitly in both lifter modes rather than approximated. The adjacent MTE forms (`SUBP`, `SUBPS`, `IRG`, `GMI`) retain explicit lift rejection. See `16-aarch64-pointer-authentication.md` for the support contract, frontiers, and validation obligations.
 

@@ -162,10 +162,12 @@ jobs:
           APX_TESTS: ${{ steps.apx.outputs.tests }}
           EVEX_SKIPS: ${{ steps.evex.outputs.skips }}
         run: |
+          set -o pipefail
           read -r -a features <<< "$FEATURES"
           read -r -a matrix_tests <<< "$MATRIX_TESTS"
           read -r -a apx_tests <<< "$APX_TESTS"
           read -r -a evex_skips <<< "$EVEX_SKIPS"
+          witness="$RUNNER_TEMP/rax-differential.out"
           # These ignored inventories intentionally assert transitional backlog
           # states; they are developer reports, not oracle differential tests.
           cargo test "${features[@]}" "${matrix_tests[@]}" "${apx_tests[@]}" -- \
@@ -174,4 +176,6 @@ jobs:
             --skip report_evex_spec_forms_accepted_by_lifter_but_rejected_by_lowerer \
             --skip qemu_evex_unimplemented_avx512_corpus_matches_rax_when_enabled \
             "${evex_skips[@]}" \
-            --nocapture
+            --nocapture | tee "$witness"
+          # The skips must leave every selected binary at least one test.
+          if grep -q '^running 0 tests' "$witness"; then exit 1; fi

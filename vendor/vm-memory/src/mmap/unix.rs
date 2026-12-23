@@ -10,6 +10,7 @@
 
 //! Helper structure for working with mmaped memory regions in Unix.
 
+use std::fmt;
 use std::io;
 use std::os::unix::io::AsRawFd;
 use std::ptr::null_mut;
@@ -20,27 +21,49 @@ use crate::guest_memory::FileOffset;
 use crate::volatile_memory::{self, VolatileMemory, VolatileSlice};
 
 /// Error conditions that may arise when creating a new `MmapRegion` object.
-#[derive(Debug, thiserror::Error)]
+#[derive(Debug)]
 pub enum Error {
     /// The specified file offset and length cause overflow when added.
-    #[error("The specified file offset and length cause overflow when added")]
     InvalidOffsetLength,
     /// The specified pointer to the mapping is not page-aligned.
-    #[error("The specified pointer to the mapping is not page-aligned")]
     InvalidPointer,
     /// The forbidden `MAP_FIXED` flag was specified.
-    #[error("The forbidden `MAP_FIXED` flag was specified")]
     MapFixed,
     /// Mappings using the same fd overlap in terms of file offset and length.
-    #[error("Mappings using the same fd overlap in terms of file offset and length")]
     MappingOverlap,
     /// A mapping with offset + length > EOF was attempted.
-    #[error("The specified file offset and length is greater then file length")]
     MappingPastEof,
     /// The `mmap` call returned an error.
-    #[error("{0}")]
     Mmap(io::Error),
 }
+
+impl fmt::Display for Error {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            Self::InvalidOffsetLength => write!(
+                f,
+                "The specified file offset and length cause overflow when added"
+            ),
+            Self::InvalidPointer => write!(
+                f,
+                "The specified pointer to the mapping is not page-aligned"
+            ),
+            Self::MapFixed => write!(f, "The forbidden `MAP_FIXED` flag was specified"),
+            Self::MappingOverlap => write!(
+                f,
+                "Mappings using the same fd overlap in terms of file offset and length"
+            ),
+            Self::MappingPastEof => write!(
+                f,
+                "The specified file offset and length is greater then file length"
+            ),
+            Self::Mmap(error) => write!(f, "{error}"),
+        }
+    }
+}
+
+// The text of `Mmap` is the whole message. It is not also a `source`.
+impl std::error::Error for Error {}
 
 pub type Result<T> = result::Result<T, Error>;
 
@@ -437,6 +460,7 @@ mod tests {
     #![allow(clippy::undocumented_unsafe_blocks)]
     use super::*;
 
+    use std::error::Error as _;
     use std::io::Write;
     use std::slice;
     use std::sync::Arc;
@@ -458,6 +482,40 @@ mod tests {
                 Error::Mmap(e) => e.raw_os_error().unwrap(),
                 _ => i32::MIN,
             }
+        }
+    }
+
+    #[test]
+    fn test_error_messages() {
+        let cases = [
+            (
+                Error::InvalidOffsetLength,
+                "The specified file offset and length cause overflow when added",
+            ),
+            (
+                Error::InvalidPointer,
+                "The specified pointer to the mapping is not page-aligned",
+            ),
+            (
+                Error::MapFixed,
+                "The forbidden `MAP_FIXED` flag was specified",
+            ),
+            (
+                Error::MappingOverlap,
+                "Mappings using the same fd overlap in terms of file offset and length",
+            ),
+            (
+                Error::MappingPastEof,
+                "The specified file offset and length is greater then file length",
+            ),
+            (
+                Error::Mmap(io::Error::other("out of memory")),
+                "out of memory",
+            ),
+        ];
+        for (error, message) in cases {
+            assert_eq!(error.to_string(), message);
+            assert!(error.source().is_none(), "{message}");
         }
     }
 

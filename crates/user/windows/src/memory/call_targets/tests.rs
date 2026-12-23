@@ -3,7 +3,7 @@ use rax_core::error::MemoryAccessKind;
 use rax_user_core::mm::{AddressSpace, PAGE_SIZE, SpaceConfig};
 
 use super::{BITMAP_COVERAGE, Runs, TargetState};
-use sha2::{Digest, Sha256};
+use rax_digest::{Sha256, hex};
 
 fn vm() -> VirtualMemory {
     let space = AddressSpace::new(SpaceConfig {
@@ -569,7 +569,7 @@ fn retained_native_private_call_controls_match_guest_memory_state() {
         "/docs/specifications/windows/native-cfg-private-code/native-memory-state-v1.rs"
     ));
     assert_eq!(
-        format!("{:x}", Sha256::digest(producer)),
+        hex(Sha256::digest(producer)),
         controls["source_sha256"].as_str().unwrap()
     );
     let mut count = 0;
@@ -783,7 +783,7 @@ fn retained_native_repeated_transitions_replace_the_rejected_once_only_model() {
         "/docs/specifications/windows/native-cfg-private-code/native-repeated-protection-v1.rs"
     ));
     assert_eq!(
-        format!("{:x}", Sha256::digest(producer)),
+        hex(Sha256::digest(producer)),
         controls["source_sha256"].as_str().unwrap()
     );
     let mut count = 0;

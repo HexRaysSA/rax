@@ -64,13 +64,13 @@ interpreter lookup, mappings, descriptor lifetime and output bounds.
 This change is Rust Linux-personality policy and lifecycle work. CPU encodings,
 C ABI, Assist tool schemas and package inputs are unchanged. The current Linux
 personality is compiled on Unix hosts; native Linux/macOS CI exercises this
-profile through the existing `closed_` regression filter. Windows-host Linux
+profile through the complete `rax-user-linux` library tests. Windows-host Linux
 runtime portability is still required before cross-platform C API exposure;
 a Windows build of the portable modules does not validate this personality.
 
 | ID | Assumption | Basis | Dependent result | Stress test | Falsification probe | Status |
 | --- | --- | --- | --- | --- | --- | --- |
-| LE1 | Every permitted call stays within supplied or process-local objects. | Explicit syscall set, captured descriptors, no host namespace or process creation, no host signal collection. | Closed profile dispatch and lifecycle. | Five ABIs, legacy socket/IPC multiplexers, AIO/io_uring, invalid pointers to denied services, repeated stop/continue/kill. | Run `cargo test -p rax-user-linux --lib tests::embedded::`; a host-backed descriptor/path, external operation, inherited identity or host stop falsifies the boundary. | Confirmed on macOS by the five-ABI tests; native Linux evidence tracked separately. |
+| LE1 | Every permitted call stays within supplied or process-local objects. | Explicit syscall set, captured descriptors, no host namespace or process creation, no host signal collection. | Closed profile dispatch and lifecycle. | Five ABIs, legacy socket/IPC multiplexers, AIO/io_uring, invalid pointers to denied services, repeated stop/continue/kill. | Run `cargo test -p rax-user-linux --lib tests::embedding::embedded::`; a host-backed descriptor/path, external operation, inherited identity or host stop falsifies the boundary. | Confirmed on macOS by the five-ABI tests; native Linux evidence tracked separately. |
 | LE2 | Guest threading and bounded execution survive removal of external services. | Existing shared scheduler, emulated clone and futex machinery. | Usable process execution rather than only denied syscalls. | Real exit instructions on five ISAs; two-thread round-robin; indefinite futex wait. | The embedded execution tests must reach cached exit 37 or `Blocked` without losing threads or continuations. | Confirmed on macOS by execution, threading and futex tests. |
 
 High-impact remaining scope: Windows-host Linux execution and Darwin's closed
@@ -99,7 +99,7 @@ sharing contract survives the extraction; it does not claim Windows fork support
 
 | ID | Assumption | Basis | Dependent result | Stress test | Falsification probe | Status |
 | --- | --- | --- | --- | --- | --- | --- |
-| SW1 | The mapping remains alive after closing its Windows section handle. | Microsoft documents that mapped views retain internal references and that view and handle can be closed in either order. | Atomic word lifetime. | Writes from four threads after handle closure, followed by destruction. | Native Windows `user::mm::shared_words::` tests fail or fault. | Confirmed by native Windows CI, run `36745388401`, job `109990658327`. |
+| SW1 | The mapping remains alive after closing its Windows section handle. | Microsoft documents that mapped views retain internal references and that view and handle can be closed in either order. | Atomic word lifetime. | Writes from four threads after handle closure, followed by destruction. | Native Windows `mm::shared_words::` tests in `rax-user-core` fail or fault. | Confirmed by native Windows CI, run `36745388401`, job `109990658327`. |
 | SW2 | Extracting allocation leaves Unix fork sharing intact. | Same anonymous shared mmap flags; all consumers retain atomic access. | Linux open-description state after fork. | Child stores a word, parent waits and observes the store. | `unix_mapping_remains_shared_after_fork` fails. | Confirmed by native Linux/macOS CI, run `36745388401`, jobs `109990658203` and `109990658438`. |
 
 High-impact remaining requirement: this adapter alone does not provide the Linux
@@ -170,7 +170,7 @@ requests and u unique descriptors; native polling uses u entries.
 
 | ID | Assumption | Basis | Dependent result | Stress test | Falsification probe | Status |
 | --- | --- | --- | --- | --- | --- | --- |
-| RD1 | A manual-reset event and an unread socket byte provide the same persistent readable level. | Native API contracts and serialized transitions. | Eventfd and timer wakeups. | Both levels set/cleared independently, repeated probes, delayed wake, duplicate descriptors, 65 events, Unix fork. | `user::readiness::` loses a level, consumes it on probe, or misses the 65th event. | Confirmed on macOS; Windows/Linux native CI validation required. |
+| RD1 | A manual-reset event and an unread socket byte provide the same persistent readable level. | Native API contracts and serialized transitions. | Eventfd and timer wakeups. | Both levels set/cleared independently, repeated probes, delayed wake, duplicate descriptors, 65 events, Unix fork. | `cargo test -p rax-user-core readiness::` loses a level, consumes it on probe, or misses the 65th event. | Confirmed on macOS; Windows/Linux native CI validation required. |
 | RD2 | Native poll independently fills every duplicate request. | Previously inherited from the direct host poll wrapper. | Readiness of several guest waiters on one descriptor. | One ready descriptor occurs twice in the array. | Direct native poll leaves the first repeated entry unready. | Falsified on macOS; coalescing and per-request projection replace this assumption. |
 
 Medium-impact performance boundary: Windows waits over 64 events scan at a nominal

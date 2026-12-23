@@ -1,11 +1,11 @@
 //! Admission of checkpoints written by the Intel Hypervisor.framework backend.
 
 use super::invalid;
-use crate::devices::lapic::LapicCheckpoint;
-use crate::error::{Error, Result};
 use crate::snapshot::vm_context;
 use crate::snapshot::{BackendContext, BackendContexts, CpuSnapshots, HVF_INTEL_CONTEXT, Snapshot};
 use rax_backend::hvf::x86_64::context::{Context, GlobalContext};
+use rax_core::error::{Error, Result};
+use rax_devices::interrupt::lapic::LapicCheckpoint;
 
 /// Decode and admit the complete Intel producer before any destination writes.
 /// SDK/host compatibility is checked again against the destination owner.

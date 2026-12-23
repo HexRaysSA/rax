@@ -34,7 +34,7 @@ class PrimaryAdmission(unittest.TestCase):
             self.assertEqual(flags[rust], bit, primary)
 
     def test_emitted_rust_buckets_exactly_partition_the_generated_clauses(self):
-        source = (ROOT / 'crates/isa/arm/src/aarch64/cpu/sve/profile_encodings.rs').read_text()
+        source = (ROOT / 'crates/isa/arm/src/aarch64/execute/sve/profile_encodings.rs').read_text()
         raw_offsets = source.split('const PROFILE_OFFSETS:', 1)[1].split('= &[', 1)[1]
         offsets = [int(value) for value in re.findall(r'\b\d+\b', raw_offsets.split('];', 1)[0])]
         entries = [tuple(int(value.replace('_', ''), 0) for value in values)

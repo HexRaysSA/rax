@@ -6,13 +6,13 @@
 use vm_memory::GuestMemoryMmap;
 
 use super::{BootInfo, Machine};
-use crate::backend::emulator::excluded_guest;
-#[cfg(all(feature = "kvm", target_os = "linux", target_arch = "x86_64"))]
-use crate::backend::kvm::KvmVm;
 use crate::config::{ArchKind, VmConfig};
-use crate::devices::bus::{IoBus, MmioBus};
-use crate::error::Result;
 use crate::vcpu::CpuState;
+use rax_backend::emulator::excluded_guest;
+#[cfg(all(feature = "kvm", target_os = "linux", target_arch = "x86_64"))]
+use rax_backend::kvm::KvmVm;
+use rax_core::error::Result;
+use rax_devices::bus::{IoBus, MmioBus};
 
 pub(super) struct UnavailableMachine {
     pub(super) arch: ArchKind,
@@ -44,8 +44,8 @@ impl Machine for UnavailableMachine {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::backend::emulator::includes_guest;
     use crate::machine::from_arch_kind;
+    use rax_backend::emulator::includes_guest;
 
     /// The factory returns a real board exactly for the guests in this build.
     #[test]

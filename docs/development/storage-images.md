@@ -68,6 +68,9 @@ writes, NSATTR, persistent command completion, COW guest writes and host FLUSH
 failures. Four shared media-module fault tests check accepted prefixes, immediate
 errors, interrupted/short writes and zero progress. They also execute in the
 library and both owning virtio binaries (46 indirect tests and 66 range tests).
+[Loader tests](../../crates/devices/core/src/block_image/load_tests.rs) check
+that `BlockImage::open_observed` passes on every byte in order and rejects a
+length that changes during the load.
 The combined core backend/device and CLI selection contains 24 owners plus the
 complete `rax` parser binary: 575 tests on the two local macOS architectures.
 

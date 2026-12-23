@@ -40,8 +40,8 @@ use std::sync::Arc;
 use super::super::abi::errno::Errno;
 use super::super::abi::errno_table::*;
 use super::super::abi::open::{O_CLOEXEC, O_PATH};
-use super::super::fs::fd::{FileObject, OpenFile};
-use super::super::fs::{self, PATH_MAX};
+use super::super::filesystem::fd::{FileObject, OpenFile};
+use super::super::filesystem::{self, PATH_MAX};
 use super::super::procfs::ProcEntry;
 use super::admin::{capability, refused};
 use super::path::{self, AT_EMPTY_PATH, AT_FDCWD, AT_NO_AUTOMOUNT, AT_SYMLINK_NOFOLLOW, Target};
@@ -300,7 +300,7 @@ fn path_file(c: &mut Ctx<'_>, target: Target, follow: bool) -> Result<Arc<OpenFi
             };
             Ok(OpenFile::new(
                 FileObject::PathOnly,
-                fs::file_type_of(&m),
+                filesystem::file_type_of(&m),
                 guest,
                 Some(host),
                 O_PATH,

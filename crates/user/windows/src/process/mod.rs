@@ -14,24 +14,22 @@
 mod chpe;
 pub(crate) mod family;
 pub(crate) mod fiber;
-mod fls_exit;
-mod hybrid;
+pub(crate) mod fls_exit;
+pub(crate) mod hybrid;
 pub(crate) mod image_information;
-mod lifecycle;
+pub(crate) mod lifecycle;
 pub(crate) mod native_start;
-mod parallel;
 pub(crate) mod processor;
-mod sched;
-mod services;
+pub(crate) mod services;
 pub(crate) mod stack;
 mod start;
 pub(crate) mod thread;
 pub(crate) mod wow64;
 
 pub use super::dll::libraries::LoaderState;
+pub use super::embedding::DEFAULT_EMBEDDED_ARENA_BYTES;
+pub use super::scheduling::RunStatus;
 pub use fiber::FiberState;
-pub use sched::RunStatus;
-pub(crate) use sched::{continue_alertable, is_apc_dispatcher};
 pub(crate) mod error_mode;
 pub(crate) mod quota;
 pub(crate) mod registry_notify;
@@ -45,7 +43,7 @@ use std::sync::atomic::{AtomicU32, Ordering};
 
 use super::arch::WinArch;
 use super::dll::crt::CrtState;
-use super::fs::DriveMap;
+use super::filesystem::DriveMap;
 use super::heap::Heaps;
 use super::loader::Modules;
 use super::memory::VirtualMemory;
@@ -60,8 +58,6 @@ use rax_user_core::mm::AddressSpace;
 pub const DEFAULT_SLICE_INSNS: u64 = 1 << 20;
 /// Default guest-memory arena: 16 GiB, committed as pages are touched.
 pub const DEFAULT_ARENA_BYTES: u64 = 16 << 30;
-/// Default embedding arena: 128 MiB; independent of the CLI arena default.
-pub const DEFAULT_EMBEDDED_ARENA_BYTES: u64 = 128 << 20;
 
 /// The Windows version the process observes.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -156,33 +152,6 @@ pub struct WindowsConfig {
 }
 
 impl WindowsConfig {
-    /// Creates an embedding configuration with no host filesystem access,
-    /// finite captured input, bounded output, and a deterministic seed of zero.
-    /// Start it with `spawn_image`; DLL bytes may be added to `supplied_dlls`.
-    /// The caller can retain a clone of `console` to feed/drain it between runs.
-    pub fn embedded(
-        guest_image_path: impl Into<String>,
-        args: Vec<String>,
-        input: Vec<u8>,
-        console_capacity: usize,
-    ) -> Result<Self, SpawnError> {
-        let path = guest_image_path.into();
-        let mut config = Self::new(PathBuf::new(), args);
-        config.guest_image_path = Some(path);
-        config.host_filesystem = false;
-        config.arena_bytes = DEFAULT_EMBEDDED_ARENA_BYTES;
-        config.console = rax_user_core::console::Console::Captured(
-            rax_user_core::console::CapturedConsole::new(input, console_capacity)
-                .map_err(SpawnError::Io)?,
-        );
-        config.drives = DriveMap::empty();
-        config.cwd = Some("C:\\".into());
-        config.seed = Some(0);
-        config.threading_mode = rax_user_core::sched::UserThreadingMode::Deterministic;
-        config.cpus = Some(1);
-        Ok(config)
-    }
-
     /// A configuration for the executable at `exe` with `args`.
     pub fn new(exe: impl Into<PathBuf>, args: Vec<String>) -> Self {
         WindowsConfig {
@@ -367,7 +336,7 @@ pub struct Proc {
     /// Process start time.
     pub start_time: Instant,
     /// Counter units and epoch shared by native/public performance timing.
-    pub(crate) performance_clock: super::performance_clock::PerformanceClock,
+    pub(crate) performance_clock: super::time::performance::PerformanceClock,
     /// Deterministic pseudo-random state.
     pub rng: u64,
     /// Seed-derived opaque ProcessCookie value, stable across queries/threads.
@@ -403,7 +372,7 @@ impl Proc {
         if self.peb == 0 {
             return Ok(self.params);
         }
-        let o = super::layout::offsets(self.arch);
+        let o = super::abi::layout::offsets(self.arch);
         let address = self
             .peb
             .checked_add(o.peb_process_parameters)
@@ -467,7 +436,7 @@ impl Proc {
     /// Milliseconds in the process profile's Win32 tick clock.
     pub fn uptime_ms(&self) -> u64 {
         if self.native.is_some()
-            && let Some(ticks) = super::system_time::boot_milliseconds()
+            && let Some(ticks) = super::time::system::boot_milliseconds()
         {
             return ticks;
         }
@@ -479,6 +448,22 @@ impl Proc {
 pub struct WindowsProcess {
     proc: Proc,
     scheduler: family::Scheduler,
+}
+
+#[cfg(test)]
+impl WindowsProcess {
+    /// Wraps process state that a scheduler test prepared.
+    pub(crate) fn from_state(proc: Proc) -> Self {
+        Self {
+            proc,
+            scheduler: Default::default(),
+        }
+    }
+
+    /// The scheduler of the root process.
+    pub(crate) fn root_scheduler(&self) -> &crate::scheduling::Scheduler {
+        &self.scheduler.root
+    }
 }
 
 fn init_instruction_trace(config: &WindowsConfig) -> Result<(), SpawnError> {
@@ -554,6 +539,3 @@ impl WindowsProcess {
         &mut self.proc
     }
 }
-
-#[cfg(test)]
-mod embedded_tests;

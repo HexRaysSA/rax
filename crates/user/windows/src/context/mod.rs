@@ -2,7 +2,7 @@
 //!
 //! [`RegContext`] holds a `CONTEXT` image in the guest architecture's
 //! layout (winnt.h; offsets verified against the mingw-w64 headers, see
-//! [`super::layout`]), so it copies to and from guest memory unchanged.
+//! [`crate::abi::layout`]), so it copies to and from guest memory unchanged.
 //! [`RegContext::capture`] fills it from a thread's CPU and
 //! [`RegContext::apply`] loads it back, honoring `ContextFlags` as
 //! `SetThreadContext` documents: only the selected register groups change,

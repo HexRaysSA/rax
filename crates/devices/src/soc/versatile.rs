@@ -299,3 +299,90 @@ impl BoardPl011 {
         }
     }
 }
+
+/// Offsets, access types and source bits come from "Secondary interrupt
+/// controller" in the PB926EJ-S user guide, ARM DUI 0224.
+#[cfg(test)]
+mod sic_tests {
+    use super::*;
+
+    const STATUS: u32 = 0x00;
+    const RAWSTAT: u32 = 0x04;
+    const ENABLE: u32 = 0x08;
+    const ENCLR: u32 = 0x0C;
+    const SOFTINTSET: u32 = 0x10;
+    const SOFTINTCLR: u32 = 0x14;
+    const PICENABLE: u32 = 0x20;
+    const PICENCLR: u32 = 0x24;
+
+    const SOFTINT: u32 = 1 << 0;
+    const UART3: u32 = 1 << 6;
+    const ETHERNET: u32 = 1 << 25;
+
+    #[test]
+    fn enable_mask_gates_the_status_and_the_output() {
+        let mut sic = VersatileSic::new();
+        sic.raw_stat = UART3 | ETHERNET;
+        assert_eq!(sic.read(ENABLE), 0);
+        assert_eq!(sic.read(RAWSTAT), UART3 | ETHERNET);
+        assert_eq!(sic.read(STATUS), 0);
+        assert!(!sic.irq_pending());
+
+        sic.write(ENABLE, SOFTINT);
+        sic.write(ENABLE, ETHERNET);
+        assert_eq!(sic.read(ENABLE), ETHERNET | SOFTINT);
+        assert_eq!(sic.read(STATUS), ETHERNET);
+        assert!(sic.irq_pending());
+
+        sic.write(ENCLR, ETHERNET);
+        assert_eq!(sic.read(ENABLE), SOFTINT);
+        assert_eq!(sic.read(STATUS), 0);
+        assert!(!sic.irq_pending());
+        assert_eq!(sic.read(RAWSTAT), UART3 | ETHERNET);
+    }
+
+    #[test]
+    fn output_falls_with_the_last_enabled_source() {
+        let mut sic = VersatileSic::new();
+        sic.write(ENABLE, UART3 | ETHERNET);
+        sic.raw_stat = UART3 | ETHERNET;
+        assert!(sic.irq_pending());
+        sic.raw_stat = UART3;
+        assert_eq!(sic.read(STATUS), UART3);
+        assert!(sic.irq_pending());
+        sic.raw_stat = 0;
+        assert_eq!(sic.read(STATUS), 0);
+        assert!(!sic.irq_pending());
+    }
+
+    #[test]
+    fn software_interrupt_is_raw_status_bit_zero() {
+        let mut sic = VersatileSic::new();
+        sic.raw_stat = UART3;
+        sic.write(SOFTINTSET, SOFTINT);
+        assert_eq!(sic.read(SOFTINTSET), SOFTINT);
+        assert_eq!(sic.read(RAWSTAT), UART3 | SOFTINT);
+        assert!(!sic.irq_pending());
+
+        sic.write(ENABLE, SOFTINT);
+        assert_eq!(sic.read(STATUS), SOFTINT);
+        assert!(sic.irq_pending());
+
+        sic.write(SOFTINTCLR, SOFTINT);
+        assert_eq!(sic.read(SOFTINTSET), 0);
+        assert_eq!(sic.read(RAWSTAT), UART3);
+        assert!(!sic.irq_pending());
+    }
+
+    #[test]
+    fn pass_through_mask_has_set_and_clear_locations() {
+        let mut sic = VersatileSic::new();
+        assert_eq!(sic.read(PICENABLE), 0);
+        sic.write(PICENABLE, ETHERNET);
+        sic.write(PICENABLE, 1 << 21);
+        assert_eq!(sic.read(PICENABLE), ETHERNET | (1 << 21));
+        sic.write(PICENCLR, ETHERNET);
+        assert_eq!(sic.read(PICENABLE), 1 << 21);
+        assert_eq!(sic.read(ENABLE), 0);
+    }
+}

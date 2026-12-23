@@ -1,5 +1,5 @@
 //! AArch64 load completion policy: complete data, width and sign handling.
-#[path = "../../../crates/backend/src/hvf/aarch64/native/mmio.rs"]
+#[path = "../../../crates/backend/src/hvf/aarch64/native/memory/mmio.rs"]
 mod policy;
 use policy::PendingMmioRead;
 

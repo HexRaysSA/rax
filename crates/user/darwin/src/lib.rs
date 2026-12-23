@@ -21,16 +21,17 @@
 //! | [`commpage`] | The commpage |
 //! | [`codesign`] | The executable's code signature as `csops` reports it |
 //! | [`shared_region`] | The dyld shared cache |
-//! | [`vm`] | Mach VM attributes and address selection |
-//! | [`vfs`] | Guest paths and the root overlay |
+//! | [`memory`] | Mach VM attributes and address selection |
+//! | [`filesystem`] | Guest paths and the root overlay |
 //! | [`fd`] | Descriptor tables |
 //! | [`host`] | The host side of file and descriptor calls |
 //! | [`io`] | Open-file flags |
 //! | [`kevent`] | kqueues, knotes, and filters |
 //! | [`mach`] | Ports, messages, and kernel objects |
 //! | [`mig`] | The kernel's MIG servers (host, task, thread, port, VM, clock) |
-//! | [`process`] | Processes, threads, and scheduling |
+//! | [`process`] | Processes, threads, and process families |
 //! | [`psynch`] | Kernel wait queues of pthread mutexes, condition variables, and read-write locks |
+//! | [`scheduling`] | Thread slices, image swaps, waits, and bounded execution |
 //! | [`signal`] | Signals |
 //! | [`syscall`] | System calls and Mach traps |
 //! | [`thread_state`] | Machine thread state in the kernel's exported layouts |
@@ -47,32 +48,40 @@ pub mod arch;
 pub mod bridge;
 pub mod codesign;
 pub mod commpage;
+mod debug;
+pub(crate) mod embedding;
 pub mod exception;
 pub mod exec;
 pub mod fd;
+pub mod filesystem;
 pub mod fork;
-mod gdb;
 pub mod host;
 pub mod io;
 pub mod kevent;
 pub mod loader;
 pub mod mach;
+pub mod memory;
 pub mod mig;
 pub(crate) mod parallel;
 pub(crate) mod pauth;
 pub mod process;
 pub mod psynch;
 pub mod runtime_files;
+pub mod scheduling;
 pub mod shared_region;
 pub mod signal;
 pub mod stack;
 pub mod syscall;
 pub mod thread_state;
 pub mod thread_status;
-pub mod vfs;
-pub mod vm;
 pub mod wait;
 pub mod workq;
 mod workspace_locks;
 
-pub use process::{DarwinConfig, DarwinProcess, ExitStatus, RunStatus, SpawnError};
+pub use filesystem as vfs;
+pub use memory as vm;
+pub use process::{DarwinConfig, DarwinProcess, ExitStatus, SpawnError};
+pub use scheduling::RunStatus;
+
+#[cfg(test)]
+mod tests;

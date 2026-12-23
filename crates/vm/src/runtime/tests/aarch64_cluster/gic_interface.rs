@@ -17,7 +17,7 @@ fn same(source: &Vmm, target: &Vmm) {
         target.timing_context.checkpoint_state()
     );
     let graph = |vm: &Vmm| {
-        crate::codec::serialize(
+        rax_core::codec::serialize(
             &vm.vm
                 .as_any()
                 .downcast_ref::<EmulatorVm>()

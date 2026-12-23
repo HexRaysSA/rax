@@ -31,7 +31,7 @@ use std::sync::{Arc, Condvar, Mutex};
 use super::arch::CpuEvent;
 use super::futex::Wake;
 use super::process::{ExitStatus, LinuxProcess, Thread};
-use super::sched::After;
+use super::scheduling::After;
 use super::signal::SigInfo;
 use super::signal::deliver::recalc_sigpending;
 use super::wait::{self, Resume};

@@ -2,7 +2,7 @@
 //! (`fs/eventfd.c`), `timerfd_create`/`timerfd_settime`/`timerfd_gettime`
 //! (`fs/timerfd.c`), and `signalfd`/`signalfd4` (`fs/signalfd.c`), with
 //! their `read`, `write`, `poll`, and `ioctl` behavior. The objects are in
-//! [`anon`](crate::fs::anon).
+//! [`anon`](crate::filesystem::anon).
 //!
 //! As in the kernel, the file operations see the whole transfer: a read
 //! shorter than one record is `EINVAL` even with a zero count, and a
@@ -13,14 +13,14 @@ use std::sync::Arc;
 use super::super::abi::errno::Errno;
 use super::super::abi::errno_table::*;
 use super::super::abi::open::{O_CLOEXEC, O_NONBLOCK, O_RDWR};
-use super::super::fs::anon::{
+use super::super::filesystem::anon::{
     Anon, EFD_SEMAPHORE, EventFd, SignalFd, TFD_TIMER_ABSTIME, TFD_TIMER_CANCEL_ON_SET, TimerFd,
 };
-use super::super::fs::fd::{FileObject, FileType, OpenFile};
-use super::super::posix_timers::{Setting, clock_now};
+use super::super::filesystem::fd::{FileObject, FileType, OpenFile};
 use super::super::signal::deliver::restart::ERESTARTSYS;
 use super::super::signal::info::Layout;
 use super::super::signal::{KERNEL_ONLY_MASK, SigInfo, deliver};
+use super::super::time::posix_timers::{Setting, clock_now};
 use super::super::wait::{Resume, Wait};
 use super::io::install;
 use super::ready::Polled;

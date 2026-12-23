@@ -34,6 +34,7 @@ def main():
             "dll::native::query::processor::tests",
             "shared_time",
             "system_time",
+            "time::system::tests::",
             "a64_observation",
             "a64_exclusive_monitor",
             "windows_instruction_budget",

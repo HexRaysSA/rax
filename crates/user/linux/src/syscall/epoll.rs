@@ -13,11 +13,11 @@ use std::sync::Arc;
 use super::super::abi::errno::Errno;
 use super::super::abi::errno_table::*;
 use super::super::abi::open::{O_CLOEXEC, O_RDWR};
-use super::super::fs::anon::Anon;
-use super::super::fs::epoll::{
+use super::super::filesystem::anon::Anon;
+use super::super::filesystem::epoll::{
     EP_PRIVATE_BITS, EPOLLET, EPOLLEXCLUSIVE, EPOLLWAKEUP, Epoll, is_epoll,
 };
-use super::super::fs::fd::{FileObject, FileType, OpenFile};
+use super::super::filesystem::fd::{FileObject, FileType, OpenFile};
 use super::super::wait::{Resume, Wait};
 use super::ready::{Polled, earlier, ev, poll_files};
 use super::{Ctx, Outcome, SysResult};

@@ -132,8 +132,10 @@ Built with `make CC=clang LD=ld.lld vmlinux`. (An earlier partial workaround —
 advertising IBT in CPUID, commit `3d4424f` — let a FineIBT kernel resolve
 `cfi_mode=CFI_FINEIBT`, but disabling the self-patching wholesale is cleaner.)
 
-The ELF `vmlinux` boot path works; the **bzImage** (real-mode/setup entry
-`0x1000200`) path does **not** — that is a separate, open bug.
+The ELF `vmlinux` boot path works. At the time of this report the **bzImage**
+(64-bit entry `0x1000200`) path did not. As of 2026-12-22 the bzImage
+`guests/linux/x86_64/Image` (Linux 6.19.0-rc3) reaches the same prompt with
+`--backend emulator` and with `--backend kvm`.
 
 ---
 
@@ -220,7 +222,6 @@ All session debug instrumentation (corruption-trace probe, `RAX_NO_TIMER` /
 ---
 
 ## 8. Open items / next steps
-- **bzImage boot** hangs at the real-mode/setup entry — separate from the ELF path.
 - **Clocksource skew** (§5) — make the timer tick and TSC share one sampled clock
   so strict kernels keep the `tsc` clocksource instead of falling back.
 - **VMOVDQA** should raise `#GP(0)` on a genuinely-unaligned operand rather than

@@ -21,6 +21,10 @@ MRET byte pattern, `test_entry`, or `test_N` symbols. It scans ordinary defined
 `tohost` symbols independently of test labels, retains a defined value of zero,
 and rejects conflicting addresses.
 
+Damaged section, string or symbol metadata is logged as a warning and otherwise
+ignored. An image with a damaged symbol table loads as one without `tohost`: it
+cannot stop the VM that way, and conflicting addresses are not detected.
+
 The selected profile is little-endian ELF64 `EM_RISCV`, `ET_EXEC` or `ET_DYN`
 without `PT_INTERP` or `PT_DYNAMIC`. Header versions/sizes, segment file bounds,
 `p_filesz <= p_memsz`, alignment, checked physical ranges, Unix writable backing, and

@@ -104,8 +104,6 @@ pub(crate) fn status_from_engine_error(e: &rax_engine::Error) -> RaxStatus {
         E::GuestMemory(_) => RaxStatus::Map,
         E::GuestMemoryCreate(_) => RaxStatus::Map,
         E::KernelLoad(_) => RaxStatus::Io,
-        E::LinuxLoader(_) => RaxStatus::Io,
-        E::LinuxBoot(_) => RaxStatus::Io,
         E::DeviceOverlap { .. } => RaxStatus::Map,
         E::MmioOverlap { .. } => RaxStatus::Map,
         E::DeviceNotFound { .. } => RaxStatus::Backend,

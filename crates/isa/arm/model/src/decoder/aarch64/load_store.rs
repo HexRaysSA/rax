@@ -23,8 +23,13 @@ impl Aarch64Decoder {
         let bit26 = (raw >> 26) & 1;
         let bit24 = (raw >> 24) & 1;
 
-        if op_cat == 0b011 && bit26 == 0 && bit24 == 1 && matches!((raw >> 21) & 0x7, 0 | 2 | 4 | 6)
-        {
+        // Bits [11:10] select other instructions, such as the memory copies.
+        let is_ordered_unscaled = op_cat == 0b011
+            && bit26 == 0
+            && bit24 == 1
+            && (raw >> 21) & 1 == 0
+            && (raw >> 10) & 0x3 == 0;
+        if is_ordered_unscaled {
             return Self::decode_ordered_unscaled(raw);
         }
 
@@ -34,7 +39,7 @@ impl Aarch64Decoder {
                 Self::decode_load_store_exclusive(raw)
             }
             // 0b011: Load register literal
-            0b011 => Self::decode_ldr_literal(raw),
+            0b011 if bit24 == 0 => Self::decode_ldr_literal(raw),
             // 0b100, 0b110: Load/store register variants
             0b100 | 0b110 => Self::decode_load_store_register(raw),
             // 0b111: Load/store register unsigned offset
@@ -124,6 +129,18 @@ impl Aarch64Decoder {
         let is_ordered_non_exclusive = o2 == 1;
         let is_ordered_exclusive = o0 == 1;
 
+        // CAS and CASP require Rt2 = 31. The other encodings in their space are
+        // unallocated: exclusive pairs exist for words and doublewords only.
+        let is_compare_and_swap = o1 == 1 && (o2 == 1 || size & 0b10 == 0);
+        if is_compare_and_swap && rt2 != 31 {
+            return Ok(DecodedInsn::new(
+                Mnemonic::UNDEFINED,
+                ExecutionState::Aarch64,
+                raw,
+                4,
+            ));
+        }
+
         if o2 == 1 && o1 == 1 {
             let mnemonic = match (l, o0) {
                 (0, 0) => Mnemonic::CAS,
@@ -138,7 +155,7 @@ impl Aarch64Decoder {
                 .with_operand(Operand::Mem(MemOperand::base(Register::with_sp(rn, true)))));
         }
 
-        if o2 == 0 && o1 == 1 && (raw >> 31) & 1 == 0 && rt2 == 31 {
+        if is_compare_and_swap {
             let mnemonic = match (l, o0) {
                 (0, 0) => Mnemonic::CASP,
                 (1, 0) => Mnemonic::CASPA,
@@ -405,6 +422,18 @@ impl Aarch64Decoder {
                     .with_operand(Operand::Prfop(PrefetchOp::from_bits(rt)))
                     .with_operand(Operand::Mem(mem)),
             );
+        }
+
+        // Bit 21 and bits [11:10] = 10 together select the register offset. One
+        // without the other is unallocated here: the atomic, unprivileged and
+        // authenticated forms were handled above and have no vector variant.
+        if !is_unsigned_imm && (bit21 == 1) != (op2 == 0b10) {
+            return Ok(DecodedInsn::new(
+                Mnemonic::UNDEFINED,
+                ExecutionState::Aarch64,
+                raw,
+                4,
+            ));
         }
 
         let (mnemonic, is_64bit) = match (size, v, opc) {
@@ -695,18 +724,28 @@ impl Aarch64Decoder {
             );
         }
 
-        let (mnemonic, is_64bit) = match (opc, v) {
-            (0b00, 0) => (Mnemonic::LDR, false),  // LDR Wt
-            (0b01, 0) => (Mnemonic::LDR, true),   // LDR Xt
-            (0b10, 0) => (Mnemonic::LDRSW, true), // LDRSW
-            (0b00, 1) => (Mnemonic::LDR, false),  // LDR St (SIMD)
-            (0b01, 1) => (Mnemonic::LDR, true),   // LDR Dt (SIMD)
-            (0b10, 1) => (Mnemonic::LDR, true),   // LDR Qt (SIMD)
-            _ => (Mnemonic::UNKNOWN, true),
+        let general = |is_64bit| Operand::Reg(Register::with_zr(rt, is_64bit));
+        let fp_reg = |size| Operand::FpReg(FpRegister { num: rt, size });
+        let (mnemonic, destination) = match (opc, v) {
+            (0b00, 0) => (Mnemonic::LDR, general(false)),  // LDR Wt
+            (0b01, 0) => (Mnemonic::LDR, general(true)),   // LDR Xt
+            (0b10, 0) => (Mnemonic::LDRSW, general(true)), // LDRSW Xt
+            (0b00, 1) => (Mnemonic::LDR, fp_reg(FpRegSize::S)),
+            (0b01, 1) => (Mnemonic::LDR, fp_reg(FpRegSize::D)),
+            (0b10, 1) => (Mnemonic::LDR, fp_reg(FpRegSize::Q)),
+            // opc == 0b11 with V == 1 is unallocated.
+            _ => {
+                return Ok(DecodedInsn::new(
+                    Mnemonic::UNDEFINED,
+                    ExecutionState::Aarch64,
+                    raw,
+                    4,
+                ));
+            }
         };
 
         Ok(DecodedInsn::new(mnemonic, ExecutionState::Aarch64, raw, 4)
-            .with_operand(Operand::Reg(Register::with_zr(rt, is_64bit)))
+            .with_operand(destination)
             .with_operand(Operand::Label(offset)))
     }
 }

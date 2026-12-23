@@ -4,7 +4,7 @@ Version: **2.0-source-synchronised**
 Source baseline: `HexRaysSA/rax` `master` commit `7ff6953e9919916632e4c321a64a14fb1fac1f73`  
 Generated: `2026-06-14`
 
-This folder replaces the older SMIR v0.1 specification. The prior specification described a planned three-tier execution stack and marked JIT tiers as future. The current implementation has moved materially beyond that: `smir-jit` is a default feature, native lowering infrastructure exists, x86-64 and AArch64 runtime trampolines exist in `lower/runtime.rs`, the opcode set has expanded substantially, RISC-V and Hexagon lifters include architecture-specific exact semantic escape operations, and the optimizer contains frontier-aware region liveness.
+This folder replaces the older SMIR v0.1 specification. The prior specification described a planned three-tier execution stack and marked JIT tiers as future. The current implementation has moved materially beyond that: `smir-jit` is a default feature, native lowering infrastructure exists, x86-64 and AArch64 runtime trampolines exist in `crates/smir/src/runtime/`, the opcode set has expanded substantially, RISC-V and Hexagon lifters include architecture-specific exact semantic escape operations, and the optimizer contains frontier-aware region liveness.
 
 ## Normative source order
 

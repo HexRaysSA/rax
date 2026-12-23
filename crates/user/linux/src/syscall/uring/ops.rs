@@ -8,7 +8,7 @@ use std::sync::Arc;
 
 use super::super::super::abi::errno::Errno;
 use super::super::super::abi::errno_table::*;
-use super::super::super::fs::fd::{FileObject, OpenFile};
+use super::super::super::filesystem::fd::{FileObject, OpenFile};
 use super::super::super::uring::abi::{nop, op, setup};
 use super::super::super::uring::{Req, Ring, State, req_flags as rf};
 use super::super::Ctx;
@@ -145,7 +145,7 @@ pub(super) fn prep(c: &Ctx<'_>, ring: &Ring, st: &mut State, req: &mut Req) -> R
 /// the issue: `EFAULT`, `ENAMETOOLONG` past `PATH_MAX - 1` bytes, `ENOENT`
 /// if empty unless `empty`.
 pub(super) fn getname(c: &Ctx<'_>, req: &mut Req, addr: u64, empty: bool) -> Result<(), Errno> {
-    let raw = c.read_cstr_raw(addr, super::super::super::fs::PATH_MAX - 1)?;
+    let raw = c.read_cstr_raw(addr, super::super::super::filesystem::PATH_MAX - 1)?;
     if raw.is_empty() && !empty {
         return Err(Errno(ENOENT));
     }

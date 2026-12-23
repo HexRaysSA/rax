@@ -13,4 +13,3 @@ rax = { path = "../../../..", default-features = false, features = ["all-guests"
 
 [patch.crates-io]
 vm-memory = { path = "../../../../vendor/vm-memory" }
-linux-loader = { git = "https://github.com/19h/linux-loader", rev = "f745b555942c4e840a784bca61e6f3976d101960" }

@@ -16,7 +16,8 @@ use std::collections::{HashMap, HashSet};
 use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::sync::{Arc, Condvar, Mutex};
 
-use super::process::{DarwinProcess, ExitStatus, Thread, UserSlice};
+use super::process::{DarwinProcess, ExitStatus, Thread};
+use super::scheduling::UserSlice;
 use super::signal;
 use super::syscall;
 use rax_core::sync::{QuiesceBarrier, VcpuKick, kick_bits};
@@ -514,7 +515,7 @@ pub(super) fn run_parallel(
 mod tests {
     use super::*;
     use crate::abi::DarwinAbi;
-    use crate::process::bounded_tests::process;
+    use crate::tests::harness::process;
     use crate::wait::{Wait, WaitKey};
 
     #[test]

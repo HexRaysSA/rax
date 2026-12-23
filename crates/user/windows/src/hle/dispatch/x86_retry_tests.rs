@@ -4,7 +4,7 @@ use std::sync::Arc;
 use std::sync::atomic::{AtomicUsize, Ordering};
 
 use super::*;
-use crate::layout::offsets;
+use crate::abi::layout::offsets;
 use crate::memory::{mem, prot};
 use rax_user_core::mm::PAGE_SIZE;
 

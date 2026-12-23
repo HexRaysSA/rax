@@ -13,6 +13,7 @@ use crate::abi::Errno;
 use crate::abi::types::Stat;
 use crate::arch::{Rv, SysResult};
 use crate::fd::OpenFile;
+use crate::filesystem::ClosedVolume;
 #[cfg(unix)]
 use crate::host::check;
 use crate::host::{self, AT_FDCWD, AT_SYMLINK_NOFOLLOW};
@@ -20,7 +21,6 @@ use crate::io::{O_CLOEXEC, O_CLOFORK};
 #[cfg(not(target_os = "macos"))]
 use crate::io::{O_EXLOCK, O_SHLOCK};
 use crate::syscall::Ctx;
-use crate::vfs::ClosedVolume;
 use rax_user_core::supplied_fs::{Entry, Kind, NAME_MAX};
 
 pub(super) mod attributes;

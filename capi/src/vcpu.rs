@@ -11,9 +11,9 @@ use std::ops::{Deref, DerefMut};
 use rax_engine::backend::emulator::aarch64::{A64_EC_BKPT32, A64_EC_BRK, A64UserTrap, Aarch64Vcpu};
 #[cfg(feature = "guest-riscv")]
 use rax_engine::backend::emulator::riscv::{RiscVVcpu, RvUserTrap};
-use rax_engine::cpu::VCpu;
 #[cfg(feature = "guest-x86_64")]
 use rax_engine::isa::x86_64::{X86_64Vcpu, X86EventSource, X86SyscallInsn, X86UserTrap};
+use rax_engine::vm::vcpu::VCpu;
 #[cfg(feature = "guest-riscv")]
 use rax_model_riscv::cause;
 
@@ -70,10 +70,10 @@ impl Vcpu {
     /// concrete user variant so trap access remains available after restore.
     pub(crate) fn restore_backend_context(
         &mut self,
-        state: &rax_engine::cpu::CpuState,
-        emulator: &rax_engine::snapshot::EmulatorState,
-        context: &rax_engine::snapshot::BackendContext,
-        resources: &rax_engine::snapshot::PreparedResources,
+        state: &rax_engine::vm::vcpu::CpuState,
+        emulator: &rax_engine::vm::snapshot::EmulatorState,
+        context: &rax_engine::vm::snapshot::BackendContext,
+        resources: &rax_engine::vm::snapshot::PreparedResources,
     ) -> rax_engine::Result<()> {
         self.validate_checkpoint_context(state, emulator, Some(context))?;
         let mut required = std::collections::BTreeSet::new();
@@ -94,11 +94,11 @@ impl Vcpu {
                 // These backends restore directly and publish their memory rights here.
                 if matches!(
                     context.kind,
-                    rax_engine::snapshot::AARCH32_CONTEXT
-                        | rax_engine::snapshot::AARCH64_CONTEXT
-                        | rax_engine::snapshot::CORTEX_M_CONTEXT
-                        | rax_engine::snapshot::HEXAGON_CONTEXT
-                        | rax_engine::snapshot::RISCV_CONTEXT
+                    rax_engine::vm::snapshot::AARCH32_CONTEXT
+                        | rax_engine::vm::snapshot::AARCH64_CONTEXT
+                        | rax_engine::vm::snapshot::CORTEX_M_CONTEXT
+                        | rax_engine::vm::snapshot::HEXAGON_CONTEXT
+                        | rax_engine::vm::snapshot::RISCV_CONTEXT
                 ) {
                     return core.restore_checkpoint_context(state, emulator, Some(context));
                 }

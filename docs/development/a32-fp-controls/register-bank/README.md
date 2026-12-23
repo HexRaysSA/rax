@@ -36,7 +36,7 @@ test target or CI shard is required.
 
 ```sh
 cargo test --locked --no-default-features \
-  --features x86_64-suite,smir-jit,hvf --test a32_fp_controls \
+  --features guest-arm,x86_64-suite,smir-jit,hvf --test a32_fp_controls \
   -- --test-threads=1 --nocapture
 ```
 
@@ -78,7 +78,8 @@ zero failures or ignores. The final log SHA-256 is
 `4ac6a0e85de366c0db6816ade0505f5fdb7dd1ccfa16a26961c6eee8438bc278`.
 
 ```sh
-cargo test --locked --no-default-features --features hvf,debug \
+cargo test --locked --no-default-features \
+  --features all-guests,all-personalities,hvf,debug \
   --test arm_vfp_a32 --test a32_fp_controls --test a32_fp_pairs \
   --test arm --test isa_oracle -- --test-threads=4
 ```

@@ -23,7 +23,7 @@ use rax_core::time::{Duration, Instant};
 
 use super::super::super::abi::errno::Errno;
 use super::super::super::abi::errno_table::*;
-use super::super::super::posix_timers::{Base, clock_now};
+use super::super::super::time::posix_timers::{Base, clock_now};
 use super::super::super::uring::abi::cqe_flags;
 use super::super::super::uring::abi::op;
 use super::super::super::uring::{

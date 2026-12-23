@@ -920,5 +920,5 @@ harts, the next hart reads `IIR=0x04` before the issuing hart executes again.
 The fixture prepares the peers directly and uses the retirement clock.
 
 ```sh
-cargo +stable test --locked --no-default-features --lib riscv_file_replays_issued_uart_write_before_the_next_hart
+cargo +stable test --locked -p rax-vm --lib riscv_file_replays_issued_uart_write_before_the_next_hart
 ```

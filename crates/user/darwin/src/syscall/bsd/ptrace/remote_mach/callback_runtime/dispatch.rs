@@ -58,9 +58,7 @@ pub(in super::super::super) fn from_controller(
     packet: Message,
 ) {
     match packet {
-        Message::Install { .. } => {
-            super::super::callback_install::serve_on(proc, route, running, packet)
-        }
+        Message::Install { .. } => callback::install::serve_on(proc, route, running, packet),
         Message::Reply { .. } | Message::Cancel { .. } => {
             callback::target::complete_on(proc, route, packet)
         }
@@ -81,7 +79,7 @@ pub(in super::super::super) fn from_controller(
 
 pub(in super::super::super) fn from_child(proc: &mut Proc, pid: i32, packet: Message) {
     match packet {
-        Message::PortsReply { .. } => super::super::callback_return::receive(proc, pid, packet),
+        Message::PortsReply { .. } => callback::reply::receive(proc, pid, packet),
         Message::Deliver { .. } => {
             if let Err(packet) = callback::receive::deliver(proc, pid, packet) {
                 discard_delivery(proc, pid, packet);

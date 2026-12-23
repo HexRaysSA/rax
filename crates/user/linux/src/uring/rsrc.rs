@@ -22,7 +22,7 @@ use std::sync::atomic::{AtomicU64, Ordering};
 
 use super::super::abi::errno::Errno;
 use super::super::abi::errno_table::*;
-use super::super::fs::fd::OpenFile;
+use super::super::filesystem::fd::OpenFile;
 
 /// `IORING_MAX_FIXED_FILES`.
 pub const MAX_FIXED_FILES: u32 = 1 << 20;

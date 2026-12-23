@@ -205,7 +205,7 @@ fn unmap_uninherited(proc: &mut Proc) {
         .space
         .vmas_in(0, limit)
         .iter()
-        .filter(|v| super::vm::VmFlags::from_bits(v.flags).inheritance() == VM_INHERIT_NONE)
+        .filter(|v| super::memory::VmFlags::from_bits(v.flags).inheritance() == VM_INHERIT_NONE)
         .map(|v| (v.start, v.end - v.start))
         .collect();
     for (start, len) in none {

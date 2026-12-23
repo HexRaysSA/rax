@@ -44,15 +44,18 @@ fn neon_copy_fusion(first: &OpKind, second: &OpKind) -> Option<(u32, VReg)> {
             if scalar != temporary || broadcast_elem != elem {
                 return None;
             }
-            let (q, size) = neon_integer_shape(*elem, *lanes)?;
-            if u32::from(*source_lane) >= (16 >> size) {
-                return None;
-            }
+            // DUP (element). The scalar form clears the vector above its lane.
+            let opcode = if *lanes == 1 {
+                0x5e00_0400
+            } else {
+                let (q, _) = neon_integer_shape(*elem, *lanes)?;
+                0x0e00_0400 | (q << 30)
+            };
+            let (_, imm5) = Aarch64Lowerer::simd_lane_imm5(*elem, *source_lane).ok()?;
 
             let rd = neon_vector_register(*dst)?;
             let rn = neon_vector_register(*source)?;
-            let imm5 = (u32::from(*source_lane) << (size + 1)) | (1 << size);
-            let instruction = 0x0e00_0400 | (q << 30) | (imm5 << 16) | (rn << 5) | rd;
+            let instruction = opcode | (imm5 << 16) | (rn << 5) | rd;
             Some((instruction, *temporary))
         }
         OpKind::VInsertLane {

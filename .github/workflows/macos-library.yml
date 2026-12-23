@@ -49,5 +49,17 @@ jobs:
             filters=()
             for group in "${heavy[@]}"; do filters+=(--skip "$group"); done
           fi
+          witness="$RUNNER_TEMP/rax-library.out"
           cargo test --locked $profile_flag --no-default-features --features all-guests,all-personalities,"${{ matrix.platform.features }}" \
-            --lib -- --include-ignored --test-threads=1 --nocapture "${filters[@]}"
+            --lib -- --include-ignored --test-threads=1 --nocapture "${filters[@]}" | tee "$witness"
+          grep -E '^test result: ok\. [1-9][0-9]* passed' "$witness"
+          # A renamed module would otherwise move its tests to the other runner.
+          if [ "${{ matrix.partition }}" = "checkpoints" ]; then
+            for group in "${heavy[@]}"; do grep -q "^test $group" "$witness"; done
+          fi
+          # The heavy groups name library modules only, so one runner takes the
+          # whole SMIR component binary.
+          if [ "${{ matrix.partition }}" = "remaining" ]; then
+            cargo test --locked $profile_flag --no-default-features --features all-guests,all-personalities,"${{ matrix.platform.features }}" \
+              --test smir_components -- --include-ignored --test-threads=1 --nocapture
+          fi

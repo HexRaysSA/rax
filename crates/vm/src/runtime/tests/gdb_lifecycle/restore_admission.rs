@@ -9,7 +9,7 @@ fn cpu_records(vm: &Vmm) -> Vec<(Vec<u8>, Option<BackendContext>)> {
         .iter()
         .map(|cpu| {
             (
-                crate::codec::serialize(&cpu.get_state().unwrap()).unwrap(),
+                rax_core::codec::serialize(&cpu.get_state().unwrap()).unwrap(),
                 cpu.capture_backend_context().unwrap(),
             )
         })
@@ -177,7 +177,7 @@ fn first_and_last_candidate_binding_failures_leave_the_live_vm_unchanged() {
         let memory = vm.guest_mem.try_read_all().unwrap();
         let coordinator = vm.coordinator.clone();
         let session = format!("{:?}", vm.debugger);
-        let devices = crate::codec::serialize(&(
+        let devices = rax_core::codec::serialize(&(
             vm.pic.lock().unwrap().clone(),
             vm.pit.lock().unwrap().clone(),
             vm.serial.lock().unwrap().clone(),
@@ -196,7 +196,7 @@ fn first_and_last_candidate_binding_failures_leave_the_live_vm_unchanged() {
         assert_eq!(vm.coordinator, coordinator);
         assert_eq!(format!("{:?}", vm.debugger), session);
         assert_eq!(
-            crate::codec::serialize(&(
+            rax_core::codec::serialize(&(
                 vm.pic.lock().unwrap().clone(),
                 vm.pit.lock().unwrap().clone(),
                 vm.serial.lock().unwrap().clone(),

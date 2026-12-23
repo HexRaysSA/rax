@@ -34,15 +34,17 @@ use vm_memory::{Bytes, GuestAddress, GuestMemory, GuestMemoryMmap, GuestMemoryRe
 
 use rax_contracts::{MemAccess, MemRecord, VCpu, VcpuExit};
 use rax_core::error::{Error, GuestMemoryFault, MemoryAccessKind, MemoryFaultKind, Result};
+use rax_devices::interrupt::gic::Gic;
 use rax_devices::serial::pl011::{Pl011, Pl011MmioDevice};
-use rax_isa_arm::aarch64::{AArch64Config, AArch64Cpu, Gic};
+use rax_isa_arm::aarch64::{AArch64Config, AArch64Cpu};
 use rax_memory::FlatTranslation;
-use rax_memory::arm_virt::{
-    AARCH64_GICD_BASE, AARCH64_UART_BASE as UART_BASE, AARCH64_UART_IRQ, GICD_SIZE,
-    GICR_SIZE_PER_CPU as GICR_SIZE, UART_SIZE,
-};
 use rax_model_arm::common::cpu::{AccessType, ArmCpu, ArmError, CpuExit};
 use rax_model_arm::common::memory::{ArmMemory, MemResult, MemoryError, MmioHandler};
+use rax_platform::arm_virt::{
+    AARCH64_GICD_BASE, AARCH64_GICR_HIGH_BASE, AARCH64_UART_BASE as UART_BASE, AARCH64_UART_IRQ,
+    GICD_SIZE, GICR_SIZE_PER_CPU as GICR_SIZE, UART_SIZE, aarch64_redist_frame,
+    aarch64_redist_regions,
+};
 use rax_state::snapshot::CpuState;
 
 /// Instructions executed per `run()` call before yielding to the VMM loop
@@ -297,8 +299,7 @@ impl GuestBridge {
     }
 
     fn read_redist(&self, gic: &Gic, address: u64) -> u32 {
-        let Some((cpu, offset)) =
-            rax_memory::arm_virt::aarch64_redist_frame(address, self.gic_cpus, self.gic_high_base)
+        let Some((cpu, offset)) = aarch64_redist_frame(address, self.gic_cpus, self.gic_high_base)
         else {
             return 0;
         };
@@ -307,9 +308,7 @@ impl GuestBridge {
             // IHI0069H12.11.37: Last terminates each contiguous series of
             // redistributor pages. The board can split that series at UART.
             let low_frames =
-                rax_memory::arm_virt::aarch64_redist_regions(self.gic_cpus, self.gic_high_base)[0]
-                    .1
-                    / GICR_SIZE;
+                aarch64_redist_regions(self.gic_cpus, self.gic_high_base)[0].1 / GICR_SIZE;
             let last = cpu as u64 + 1 == low_frames || cpu + 1 == usize::from(self.gic_cpus);
             value = (value & !16) | (u32::from(last) << 4);
         }
@@ -368,11 +367,9 @@ impl GuestBridge {
             if dist {
                 gic.write_dist(reg_addr - AARCH64_GICD_BASE, value);
             } else {
-                if let Some((cpu, offset)) = rax_memory::arm_virt::aarch64_redist_frame(
-                    reg_addr,
-                    self.gic_cpus,
-                    self.gic_high_base,
-                ) {
+                if let Some((cpu, offset)) =
+                    aarch64_redist_frame(reg_addr, self.gic_cpus, self.gic_high_base)
+                {
                     gic.write_redist(cpu, offset, value);
                 }
             }
@@ -401,7 +398,7 @@ impl GuestBridge {
             |base: u64, size: u64| size != 0 && base < end && addr < base.saturating_add(size);
         overlaps(UART_BASE, UART_SIZE)
             || overlaps(AARCH64_GICD_BASE, GICD_SIZE)
-            || rax_memory::arm_virt::aarch64_redist_regions(self.gic_cpus, self.gic_high_base)
+            || aarch64_redist_regions(self.gic_cpus, self.gic_high_base)
                 .into_iter()
                 .any(|(base, size)| overlaps(base, size))
     }
@@ -419,12 +416,7 @@ impl GuestBridge {
         }
         if self.devices_enabled
             && (in_window(addr, AARCH64_GICD_BASE, GICD_SIZE)
-                || rax_memory::arm_virt::aarch64_redist_frame(
-                    addr,
-                    self.gic_cpus,
-                    self.gic_high_base,
-                )
-                .is_some())
+                || aarch64_redist_frame(addr, self.gic_cpus, self.gic_high_base).is_some())
         {
             self.gic_read(addr, buf);
             return Ok(());
@@ -482,12 +474,7 @@ impl ArmMemory for GuestBridge {
         }
         if self.devices_enabled
             && (in_window(addr, AARCH64_GICD_BASE, GICD_SIZE)
-                || rax_memory::arm_virt::aarch64_redist_frame(
-                    addr,
-                    self.gic_cpus,
-                    self.gic_high_base,
-                )
-                .is_some())
+                || aarch64_redist_frame(addr, self.gic_cpus, self.gic_high_base).is_some())
         {
             self.gic_write(addr, data);
             self.recorder.record(MemAccess::Write, addr, data);
@@ -556,7 +543,7 @@ impl ArmMemory for GuestBridge {
                 |base: u64, size: u64| size != 0 && base < end && addr < base.saturating_add(size);
             if overlaps(UART_BASE, UART_SIZE)
                 || overlaps(AARCH64_GICD_BASE, GICD_SIZE)
-                || rax_memory::arm_virt::aarch64_redist_regions(self.gic_cpus, self.gic_high_base)
+                || aarch64_redist_regions(self.gic_cpus, self.gic_high_base)
                     .into_iter()
                     .any(|(base, size)| overlaps(base, size))
             {
@@ -583,7 +570,7 @@ impl ArmMemory for GuestBridge {
             };
             if overlaps(UART_BASE, UART_SIZE)
                 || overlaps(AARCH64_GICD_BASE, GICD_SIZE)
-                || rax_memory::arm_virt::aarch64_redist_regions(self.gic_cpus, self.gic_high_base)
+                || aarch64_redist_regions(self.gic_cpus, self.gic_high_base)
                     .into_iter()
                     .any(|(base, size)| overlaps(base, size))
             {
@@ -990,10 +977,11 @@ impl Aarch64Vcpu {
         let physical_memory = mem.clone();
         let monitor = rax_memory::reservations::MemoryDomain::for_memory(&mem).register();
         let gic_cpus = binding.as_ref().map_or(1, |(cluster, _)| cluster.count());
-        let gic_high_base = binding.as_ref().map_or(
-            rax_memory::arm_virt::AARCH64_GICR_HIGH_BASE,
-            |(cluster, _)| cluster.high_redist_base,
-        );
+        let gic_high_base = binding
+            .as_ref()
+            .map_or(AARCH64_GICR_HIGH_BASE, |(cluster, _)| {
+                cluster.high_redist_base
+            });
         let bridge = GuestBridge {
             code_pages: rax_memory::code_pages::CodePageDirectory::for_memory(&mem),
             cluster: binding.as_ref().map(|(cluster, _)| cluster.clone()),

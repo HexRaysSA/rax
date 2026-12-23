@@ -770,9 +770,9 @@ pub fn finish_exe(p: &mut Proc, pe: &PeImage) -> Result<(), LoadError> {
 /// The base address for the next built-in image of `size` bytes.
 fn builtin_base(p: &mut Proc, size: u64) -> Result<u64, LoadError> {
     if p.modules.next_builtin == 0 {
-        p.modules.next_builtin = super::layout::builtin_dll_base(p.arch);
+        p.modules.next_builtin = super::abi::layout::builtin_dll_base(p.arch);
     }
-    let limit = super::layout::builtin_dll_limit(p.arch);
+    let limit = super::abi::layout::builtin_dll_limit(p.arch);
     let mut at = p.modules.next_builtin;
     while at + size <= limit {
         if p.vm.is_free(at, size) {
@@ -1100,7 +1100,7 @@ fn load_dll_from(p: &mut Proc, name: &str, parent: Option<&str>) -> Result<usize
                 .cfg
                 .exe_host_path
                 .parent()
-                .and_then(|dir| super::fs::find_case_insensitive(dir, &norm))
+                .and_then(|dir| crate::filesystem::find_case_insensitive(dir, &norm))
             {
                 return load_native(p, &file, &norm);
             }

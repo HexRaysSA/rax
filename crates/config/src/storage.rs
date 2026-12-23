@@ -2,8 +2,9 @@
 
 use rax_core::error::{Error, Result};
 use rax_devices_core::block_image::{BlockImage, ImageMode, MAX_IMAGE_BYTES};
+use rax_digest::{OverlappedSha256, Sha256};
 use serde::{Deserialize, Serialize};
-use sha2::{Digest, Sha256};
+use std::convert::Infallible;
 use std::io::Read;
 use std::path::{Path, PathBuf};
 
@@ -106,7 +107,7 @@ impl ImageAttachment {
             max_bytes,
             identity: ImageIdentity {
                 bytes,
-                sha256: hasher.finalize().into(),
+                sha256: hasher.finalize(),
             },
         })
     }
@@ -128,15 +129,63 @@ impl ImageAttachment {
     /// Bind the loaded bytes to the captured identity before exposing a device.
     pub fn open(&self) -> Result<BlockImage> {
         self.validate_metadata()?;
-        let image = BlockImage::open(&self.path, self.mode.into(), self.max_bytes)?;
-        let digest: [u8; 32] = Sha256::digest(&*image).into();
-        if image.len() as u64 != self.identity.bytes || digest != self.identity.sha256 {
+        let mut hasher = LoadHasher::new(self.identity.bytes);
+        let image =
+            BlockImage::open_observed(&self.path, self.mode.into(), self.max_bytes, |chunk| {
+                hasher.update(chunk);
+            })?;
+        if image.len() as u64 != self.identity.bytes || hasher.finalize() != self.identity.sha256 {
             return Err(invalid(format!(
                 "storage image identity changed: {}",
                 self.path.display()
             )));
         }
         Ok(image)
+    }
+}
+
+/// Hashes an image while it loads.
+enum LoadHasher {
+    /// Hashes the loaded bytes in place.
+    Caller(Sha256),
+    /// Copies the loaded bytes, so that a second thread can hash them while the
+    /// load goes on.
+    Overlapped(OverlappedSha256),
+}
+
+impl LoadHasher {
+    /// Shortest image in bytes that is copied for a second thread. For shorter
+    /// messages [`OverlappedSha256`] does not start one.
+    const MIN_OVERLAPPED_BYTES: u64 = 4 * 1024 * 1024;
+
+    /// `image_bytes` is the expected length of the image.
+    fn new(image_bytes: u64) -> Self {
+        if image_bytes < Self::MIN_OVERLAPPED_BYTES {
+            Self::Caller(Sha256::new())
+        } else {
+            Self::Overlapped(OverlappedSha256::new(image_bytes))
+        }
+    }
+
+    fn update(&mut self, bytes: &[u8]) {
+        match self {
+            Self::Caller(hasher) => hasher.update(bytes),
+            Self::Overlapped(hasher) => {
+                for chunk in bytes.chunks(OverlappedSha256::CHUNK) {
+                    let Ok(_) = hasher.fill(|buffer| {
+                        buffer[..chunk.len()].copy_from_slice(chunk);
+                        Ok::<_, Infallible>(chunk.len())
+                    });
+                }
+            }
+        }
+    }
+
+    fn finalize(self) -> [u8; 32] {
+        match self {
+            Self::Caller(hasher) => hasher.finalize(),
+            Self::Overlapped(hasher) => hasher.finalize(),
+        }
     }
 }
 
@@ -157,6 +206,7 @@ impl StorageConfig {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use std::sync::atomic::{AtomicU64, Ordering};
 
     #[test]
     fn saved_image_length_must_fit_the_budget_in_whole_sectors() {
@@ -175,5 +225,141 @@ mod tests {
             image.identity.bytes = bytes;
             assert!(image.validate_metadata().is_err());
         }
+    }
+
+    /// One sector, several chunks, and enough bytes to be hashed on a second
+    /// thread. The last two end with a partial chunk.
+    const LENGTHS: [usize; 3] = [512, 3 * 64 * 1024 + 512, 5 * 1024 * 1024 + 512];
+
+    struct Source {
+        path: PathBuf,
+        bytes: Vec<u8>,
+    }
+
+    impl Source {
+        fn new(length: usize) -> Self {
+            static NEXT: AtomicU64 = AtomicU64::new(0);
+            let path = std::env::temp_dir().join(format!(
+                "rax-attachment-{}-{}",
+                std::process::id(),
+                NEXT.fetch_add(1, Ordering::Relaxed)
+            ));
+            let bytes = (0..length)
+                .map(|i| (i as u8).wrapping_mul(37) ^ (i >> 9) as u8 ^ (i >> 16) as u8)
+                .collect();
+            std::fs::write(&path, &bytes).unwrap();
+            Self { path, bytes }
+        }
+
+        /// Records the present contents with room for another megabyte.
+        fn capture(&self) -> ImageAttachment {
+            let budget = self.bytes.len() as u64 + 1024 * 1024;
+            ImageAttachment::capture(&self.path, ImageAccess::ReadOnly, budget).unwrap()
+        }
+
+        fn rejection(&self, attachment: &ImageAttachment) -> String {
+            attachment.open().unwrap_err().to_string()
+        }
+    }
+
+    impl Drop for Source {
+        fn drop(&mut self) {
+            std::fs::remove_file(&self.path).unwrap();
+        }
+    }
+
+    #[test]
+    fn an_unchanged_image_opens_with_its_bytes_in_every_mode() {
+        for length in LENGTHS {
+            let source = Source::new(length);
+            let mut attachment = source.capture();
+            assert_eq!(attachment.identity.sha256, Sha256::digest(&source.bytes));
+            for (access, mode) in [
+                (ImageAccess::ReadOnly, ImageMode::ReadOnly),
+                (ImageAccess::ReadWrite, ImageMode::ReadWrite),
+                (ImageAccess::CopyOnWrite, ImageMode::CopyOnWrite),
+            ] {
+                attachment.mode = access;
+                let image = attachment.open().unwrap();
+                assert!(*image == *source.bytes, "{length} bytes, {access:?}");
+                assert_eq!(image.mode(), mode);
+            }
+        }
+    }
+
+    #[test]
+    fn one_changed_byte_in_any_chunk_changes_the_identity() {
+        for length in LENGTHS {
+            let source = Source::new(length);
+            let attachment = source.capture();
+            for at in [0, length / 2, length - 1] {
+                let mut changed = source.bytes.clone();
+                changed[at] ^= 1;
+                std::fs::write(&source.path, &changed).unwrap();
+                let error = source.rejection(&attachment);
+                assert!(
+                    error.contains("storage image identity changed"),
+                    "byte {at} of {length}: {error}"
+                );
+            }
+            std::fs::write(&source.path, &source.bytes).unwrap();
+            attachment.open().unwrap();
+        }
+    }
+
+    #[test]
+    fn a_shorter_or_longer_image_changes_the_identity() {
+        for length in LENGTHS {
+            let source = Source::new(length);
+            let mut attachment = source.capture();
+
+            let longer = [source.bytes.as_slice(), &[0; 512]].concat();
+            std::fs::write(&source.path, &longer).unwrap();
+            let error = source.rejection(&attachment);
+            assert!(error.contains("storage image identity changed"), "{error}");
+
+            // The digest alone does not suffice: the lengths must agree too.
+            attachment.identity.sha256 = Sha256::digest(&longer);
+            let error = source.rejection(&attachment);
+            assert!(error.contains("storage image identity changed"), "{error}");
+
+            if length > 512 {
+                std::fs::write(&source.path, &source.bytes[..length - 512]).unwrap();
+                let error = source.rejection(&attachment);
+                assert!(error.contains("storage image identity changed"), "{error}");
+            }
+        }
+    }
+
+    #[test]
+    fn errors_of_the_load_precede_a_changed_identity() {
+        let source = Source::new(LENGTHS[2]);
+        let mut attachment = source.capture();
+        attachment.identity.sha256 = [0; 32];
+        let error = source.rejection(&attachment);
+        assert!(error.contains("storage image identity changed"), "{error}");
+
+        let holder = BlockImage::open(&source.path, ImageMode::ReadWrite, MAX_IMAGE_BYTES).unwrap();
+        let locked = BlockImage::open(&source.path, ImageMode::ReadOnly, MAX_IMAGE_BYTES);
+        assert_eq!(
+            source.rejection(&attachment),
+            Error::from(locked.unwrap_err()).to_string()
+        );
+        drop(holder);
+
+        for length in [0, 1000, attachment.max_bytes as usize + 512] {
+            std::fs::write(&source.path, vec![0; length]).unwrap();
+            let error = source.rejection(&attachment);
+            assert!(
+                error.contains("image must be a nonempty sector-aligned regular file"),
+                "{length} bytes: {error}"
+            );
+        }
+
+        attachment.path.set_extension("absent");
+        let Error::Io(error) = attachment.open().unwrap_err() else {
+            panic!("a missing image is an I/O error");
+        };
+        assert_eq!(error.kind(), std::io::ErrorKind::NotFound);
     }
 }

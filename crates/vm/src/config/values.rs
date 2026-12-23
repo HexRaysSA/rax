@@ -1,6 +1,6 @@
 //! Parsed scalar configuration values.
 
-use crate::error::{Error, Result};
+use rax_core::error::{Error, Result};
 use serde::Deserialize;
 use serde::de::{self, Visitor};
 use std::fmt;

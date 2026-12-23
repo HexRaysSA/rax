@@ -4,6 +4,7 @@ mod cache;
 mod control_regs;
 mod cpuid;
 mod descriptor;
+mod descriptor_table;
 mod fence;
 mod flags;
 mod invpcid;

@@ -38,6 +38,14 @@ pub mod riscv64;
 #[cfg(feature = "guest-x86_64")]
 pub mod x86_64;
 
+#[cfg(all(
+    test,
+    feature = "guest-arm",
+    feature = "guest-riscv",
+    feature = "guest-x86_64"
+))]
+mod tests;
+
 use rax_core::error::{GuestMemoryFault, MemoryAccessKind, MemoryFaultKind};
 use rax_user_core::mm::CodeChanges;
 #[cfg(feature = "guest-arm")]

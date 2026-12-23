@@ -9,7 +9,7 @@ fn malformed_unicode_packets_are_rejected_without_losing_the_connection() {
     let mut stream = connect(fixture.address);
     fixture.handle(fixture.receive());
     let state =
-        crate::codec::serialize(&fixture.vm.as_ref().unwrap().vcpus[0].get_state().unwrap())
+        rax_core::codec::serialize(&fixture.vm.as_ref().unwrap().vcpus[0].get_state().unwrap())
             .unwrap();
     for (request, expected) in [
         ("G💩", "E01"),
@@ -38,7 +38,7 @@ fn malformed_unicode_packets_are_rejected_without_losing_the_connection() {
         assert_eq!(packet(&mut stream), "QC1");
     }
     assert_eq!(
-        crate::codec::serialize(&fixture.vm.as_ref().unwrap().vcpus[0].get_state().unwrap(),)
+        rax_core::codec::serialize(&fixture.vm.as_ref().unwrap().vcpus[0].get_state().unwrap(),)
             .unwrap(),
         state
     );

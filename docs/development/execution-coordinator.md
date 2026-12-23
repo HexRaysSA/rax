@@ -326,7 +326,8 @@ witness covers retired-clock scheduling. Full native SMP interrupt ordering
 and bare-metal Intel HVF qualification remain open.
 
 ```sh
-cargo +stable test --locked --no-default-features --features x86_64-suite,smir-jit,debug \
+cargo +stable test --locked --no-default-features \
+  --features all-guests,all-personalities,x86_64-suite,smir-jit,debug \
   --lib --test x86_64 --test controller_checkpoint --test runtime_checkpoint_bundle \
   --test checkpoint_cpus --test checkpoint_resume --test restore_admission \
   --test x86_fault_retirement --test retirement_budget
@@ -371,7 +372,8 @@ zero filtered cases. The feature-minimal library check, Linux x86-64 KVM
 cross-check, and Intel macOS HVF consumer cross-link passed.
 
 ```sh
-cargo test --locked --no-default-features --features x86_64-suite,smir-jit,debug \
+cargo test --locked --no-default-features \
+    --features all-guests,all-personalities,x86_64-suite,smir-jit,debug \
     --no-fail-fast --lib --test x86_64 --test controller_checkpoint \
     --test vm_timing --test retired_clock --test checkpoint_clock \
     --test checkpoint_resume --test runtime_checkpoint_bundle \

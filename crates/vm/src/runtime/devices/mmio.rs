@@ -1,7 +1,7 @@
 //! Concurrent `&self` MMIO routing with per-CPU LAPIC banks and legacy override compatibility.
 use super::*;
-use crate::devices::bus::MmioRmwOp;
-use crate::devices::lapic::LapicDevice;
+use rax_devices::bus::MmioRmwOp;
+use rax_devices::interrupt::lapic::LapicDevice;
 
 /// Concurrent `&self` MMIO read routed through `per_cpu_devices` (LAPIC) when registered.
 pub(in crate::runtime) fn read_shared(

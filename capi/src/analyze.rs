@@ -11,7 +11,7 @@ use std::slice;
 
 use serde_json::Value;
 
-use rax_engine::isa_oracle::decode_to_json;
+use rax_engine::oracle::decode_to_json;
 
 use crate::arch::{RAX_MODE_64, RaxArch, normalize_mode};
 use crate::decode::{RaxDecoded, fill_from_json, oracle_options};

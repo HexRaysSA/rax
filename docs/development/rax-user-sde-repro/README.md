@@ -147,27 +147,22 @@ docker run --rm --user "$(id -u):$(id -g)" --cap-drop=ALL --security-opt seccomp
 rax-user /tmp/rax-sde-oracle/ptracefamily
 ```
 
-## Owned files and installed release
+## Sources and installed release
 
-The task owns the following source paths; pre-existing changes elsewhere are
-excluded:
+These sources hold the change, its tests and its references:
 
 ```text
-crates/isa/x86_64/src/
-  decode/dispatch/mod.rs
-  decode/dispatch/twobyte/dispatch/{primary,escape_3a}.rs
-  user_mode_tests.rs
-  user_mode_tests/rip_relative.rs
-crates/user/linux/src/
-  process/mod.rs, procfs/mod.rs, wait.rs
-  fs/{mod,fd,reopen}.rs
-  ptrace/{mod,family,procfs,tracee}.rs
-  syscall/{child,path}/mod.rs, syscall/{fcntl,process,ptrace}.rs
-  tests/{mod,ptrace,ptrace_fork,ptrace_jobctl}.rs
-docs/
-  development/rax-user-sde-repro/{README.md,generate_pin_pointer.py,ptracefamily.c,remotememfd.c}
-  reference/status-and-limitations.md
-  specifications/linux/kernel-6.19/security/yama/{SOURCE.md,yama_lsm.c}
+crates/isa/x86_64/src/decode/dispatch/mod.rs
+crates/isa/x86_64/src/decode/dispatch/twobyte/dispatch/{primary,escape_3a}.rs
+crates/isa/x86_64/src/user_mode_tests/{mod,rip_relative}.rs
+crates/user/linux/src/{process/mod,procfs/mod,wait}.rs
+crates/user/linux/src/filesystem/{mod,fd/mod,reopen}.rs
+crates/user/linux/src/ptrace/{mod,family,procfs,tracee}.rs
+crates/user/linux/src/syscall/{child/mod,path/mod,fcntl,process,ptrace}.rs
+crates/user/linux/src/tests/tracing/{mod,ptrace,ptrace_fork,ptrace_jobctl}.rs
+docs/development/rax-user-sde-repro/{README.md,generate_pin_pointer.py,ptracefamily.c,remotememfd.c}
+docs/reference/status-and-limitations.md
+docs/specifications/linux/kernel-6.19/security/yama/{SOURCE.md,yama_lsm.c}
 ```
 
 The final executable was built with normal release settings, including the

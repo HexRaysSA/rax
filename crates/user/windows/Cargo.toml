@@ -17,6 +17,7 @@ smir-jit = ["rax-user-cpu/smir-jit"]
 [dependencies]
 rax-contracts.workspace = true
 rax-core.workspace = true
+rax-digest.workspace = true
 rax-isa-x86_64.workspace = true
 rax-memory.workspace = true
 rax-model-arm.workspace = true
@@ -28,7 +29,6 @@ rax-user-cpu = { workspace = true, features = ["guest-arm", "guest-x86_64"] }
 roxmltree.workspace = true
 serde.workspace = true
 serde_json.workspace = true
-sha2.workspace = true
 tracing.workspace = true
 vm-memory.workspace = true
 

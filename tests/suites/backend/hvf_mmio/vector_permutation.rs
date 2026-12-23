@@ -101,7 +101,7 @@ fn full_permutations_resume_with_the_captured_indices() {
         }
     }
     assert_eq!(
-        format!("{:x}", observed.finalize()),
+        hex(observed.finalize()),
         "5e5e6dc2ef8139990934f98c94c891fa306d605f5f98a275d22cc3a2defeab01"
     );
 }
@@ -302,7 +302,7 @@ fn lane_permutations_retain_both_control_forms_after_restore() {
         }
     }
     assert_eq!(
-        format!("{:x}", observed.finalize()),
+        hex(observed.finalize()),
         "0e7f55ac725f1c315ce5d2e77e35597c8d19c4eee27a67da9b6658fae0c88032"
     );
 }

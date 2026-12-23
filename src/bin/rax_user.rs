@@ -503,8 +503,8 @@ A #! script with a Mach-O interpreter runs that interpreter as execve would.",
     }
 
     #[cfg(all(windows, feature = "user-windows"))]
-    fn windows_drives() -> std::io::Result<rax::user::windows::fs::DriveMap> {
-        rax::user::windows::fs::DriveMap::from_host()
+    fn windows_drives() -> std::io::Result<rax::user::windows::filesystem::DriveMap> {
+        rax::user::windows::filesystem::DriveMap::from_host()
     }
 
     #[cfg(feature = "user-windows")]
@@ -677,7 +677,7 @@ mod darwin {
             }
             _ => std::path::PathBuf::from(program),
         };
-        let vfs = rax::user::darwin::vfs::Vfs::new(cli.sysroot.clone());
+        let vfs = rax::user::darwin::filesystem::Vfs::new(cli.sysroot.clone());
         let image = match ImageFile::read(program, &host, &vfs) {
             Ok(i) => i,
             Err(e) => {

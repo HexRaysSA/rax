@@ -220,7 +220,7 @@ fn compatibility_creation_publishes_native_xstate_configuration_only_after_valid
     ))
     .unwrap();
     for (build, native) in [(29704, historical), (29708, current["xstate"].clone())] {
-        use crate::layout::KUSER_SHARED_DATA;
+        use crate::abi::layout::KUSER_SHARED_DATA;
         let mut process = fixture(WinArch::X64);
         let p = process.state_mut();
         p.native = Some(runtime(Some(0xaa64), (10, 0, build)));

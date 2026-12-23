@@ -1,5 +1,6 @@
 //! Actual packet continuation and admission, including private forwarding state.
 use super::*;
+use crate::memory_access::{DEBUG_MMIO_BASE, SERIAL_MMIO_BASE};
 use vm_memory::Bytes;
 
 fn cpu(words: &[u32], isa: HexagonIsa, endian: Endianness) -> HexagonVcpu {

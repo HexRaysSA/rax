@@ -1,9 +1,9 @@
 //! Materialized native Intel files require the target PC's complete owners.
 use super::*;
 use crate::config::StorageConfig;
-use crate::devices::bus::{IoBus, MmioBus};
-use crate::machine::{Machine, pc::PcMachine};
-use crate::runtime::pci_state::PciDevices;
+use crate::machine::{Machine, x86_64::pc::PcMachine};
+use crate::runtime::devices::pci::PciDevices;
+use rax_devices::bus::{IoBus, MmioBus};
 use std::sync::Arc;
 
 pub(super) fn with_owned_devices(mut bundle: SnapshotBundle) -> SnapshotBundle {

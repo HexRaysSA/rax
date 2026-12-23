@@ -26,6 +26,11 @@ mod control;
 mod dispatch;
 mod flags;
 mod fp;
+mod fp_move;
+#[cfg(test)]
+mod fp_move_tests;
+#[cfg(test)]
+mod interpreted_forms_tests;
 mod memory;
 mod operands;
 mod pauth;
@@ -511,6 +516,61 @@ mod tests {
             )),
             "STTP must lift as a 64-bit StorePair"
         );
+    }
+
+    #[test]
+    fn test_lift_simd_pair_forms() {
+        fn v(n: u8) -> VReg {
+            VReg::Arch(ArchReg::Arm(ArmReg::V(n)))
+        }
+
+        // LDP/LDNP Vt1, Vt2 of S, D, and Q registers.
+        for (word, dsts, expected) in [
+            (0x2d40_0420_u32, [0, 1], MemWidth::B4), // LDP S0, S1, [X1]
+            (0x6dc1_0c22, [2, 3], MemWidth::B8),     // LDP D2, D3, [X1, #16]!
+            (0xac41_17e4, [4, 5], MemWidth::B16),    // LDNP Q4, Q5, [SP, #32]
+        ] {
+            let (ops, _) = lift_single(word.to_le_bytes());
+            let pairs: Vec<_> = ops
+                .iter()
+                .filter_map(|op| match op.kind {
+                    OpKind::LoadPair {
+                        dst1, dst2, width, ..
+                    } => Some((dst1, dst2, width)),
+                    _ => None,
+                })
+                .collect();
+            assert_eq!(pairs, [(v(dsts[0]), v(dsts[1]), expected)], "{word:#010x}");
+        }
+
+        // STP/STNP Vt1, Vt2; the two source registers may be equal.
+        for (word, srcs, expected) in [
+            (0x2c81_0c83_u32, [3, 3], MemWidth::B4), // STP S3, S3, [X4], #8
+            (0x6c00_0821, [1, 2], MemWidth::B8),     // STNP D1, D2, [X1]
+            (0xacbf_1826, [6, 6], MemWidth::B16),    // STP Q6, Q6, [X1], #-32
+        ] {
+            let (ops, _) = lift_single(word.to_le_bytes());
+            let pairs: Vec<_> = ops
+                .iter()
+                .filter_map(|op| match op.kind {
+                    OpKind::StorePair {
+                        src1, src2, width, ..
+                    } => Some((src1, src2, width)),
+                    _ => None,
+                })
+                .collect();
+            assert_eq!(pairs, [(v(srcs[0]), v(srcs[1]), expected)], "{word:#010x}");
+        }
+
+        // A load pair with equal destinations stays an interpreter frontier.
+        for word in [0x2d40_0c23_u32, 0x6d40_0c23, 0xad40_0c23] {
+            let mut ctx = LiftContext::new(SourceArch::Aarch64);
+            let result = Aarch64Lifter::new().lift_insn(0x1000, &word.to_le_bytes(), &mut ctx);
+            assert!(
+                matches!(result, Err(LiftError::Unsupported { addr: 0x1000, .. })),
+                "{word:#010x}"
+            );
+        }
     }
 
     #[test]
@@ -1157,20 +1217,6 @@ mod tests {
         match &ops[0].kind {
             OpKind::FCmp { precision, .. } => assert_eq!(*precision, FpPrecision::F32),
             other => panic!("expected FCmp, got {:?}", other),
-        }
-    }
-
-    #[test]
-    fn test_lift_fcsel_scalar() {
-        let (ops, _) = lift_single([0x20, 0x1c, 0x22, 0x1e]);
-        assert_eq!(ops.len(), 2);
-        match &ops[0].kind {
-            OpKind::Mov { width, .. } => assert_eq!(*width, OpWidth::W32),
-            other => panic!("expected Mov, got {:?}", other),
-        }
-        match &ops[1].kind {
-            OpKind::CMove { width, .. } => assert_eq!(*width, OpWidth::W32),
-            other => panic!("expected CMove, got {:?}", other),
         }
     }
 

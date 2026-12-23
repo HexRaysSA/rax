@@ -17,8 +17,8 @@ use crate::arch::DarwinCpu;
 use crate::commpage;
 use crate::process::{MEMSIZE, memsize_usable};
 use crate::syscall::Ctx;
-use rax_isa_arm::aarch64::pauth::PauthProfile;
 use rax_model_arm::common::features::ArmFeatures;
+use rax_state::arm::aarch64::pauth::PauthProfile;
 
 /// The arm64 features the emulated CPU has (`hw.optional.arm.*`): the
 /// `apple_arm64_config` profile.

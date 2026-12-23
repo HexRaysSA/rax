@@ -1,0 +1,12 @@
+[package]
+name = "rax-elf"
+description = "ELF file decoding shared by RAX firmware loaders and process personalities"
+version = "0.1.0"
+edition.workspace = true
+repository.workspace = true
+license = "MIT"
+publish = false
+include = ["/src/**/*.rs", "/Cargo.toml"]
+
+[lints]
+workspace = true

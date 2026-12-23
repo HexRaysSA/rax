@@ -2,7 +2,13 @@
 
 import unittest
 
-from check import GENERATED, device_dependency_paths, source_errors, workspace_errors
+from check import (
+    GENERATED,
+    device_dependency_paths,
+    review_warnings,
+    source_errors,
+    workspace_errors,
+)
 
 
 def file_stats(*, lines=10, size=100, overrides=0, fragment=False):
@@ -46,6 +52,37 @@ class SourceTests(unittest.TestCase):
         errors = list(source_errors({}, after, {}))
         self.assertEqual(len(errors), 1)
         self.assertIn("#[path]", errors[0])
+
+    def test_crossing_the_review_ceiling_only_warns(self):
+        before = {
+            "grown.rs": file_stats(lines=1499),
+            "large.rs": file_stats(lines=1500),
+            "old.rs": file_stats(lines=1600),
+            "split.rs": file_stats(lines=3000),
+        }
+        after = {
+            "below.rs": file_stats(lines=1499),
+            "grown.rs": file_stats(lines=1500),
+            "large.rs": file_stats(lines=1900),
+            "moved.rs": file_stats(lines=1700),
+            "new.rs": file_stats(lines=1999),
+            "split.rs": file_stats(lines=1600),
+            min(GENERATED): file_stats(lines=1800),
+        }
+        renamed = {"moved.rs": "old.rs"}
+        self.assertEqual(
+            list(review_warnings(before, after, renamed)),
+            [
+                "grown.rs: 1500 lines, previously 1499, passes the 1500 line review ceiling",
+                "new.rs: 1999 lines, previously 0, passes the 1500 line review ceiling",
+            ],
+        )
+        self.assertEqual(list(source_errors(before, after, renamed)), [])
+
+        # The hard limit already fails here.
+        after = {"grown.rs": file_stats(lines=2000)}
+        self.assertEqual(list(review_warnings(before, after, {})), [])
+        self.assertEqual(len(list(source_errors(before, after, {}))), 1)
 
 
 class WorkspaceTests(unittest.TestCase):
@@ -95,19 +132,29 @@ class WorkspaceTests(unittest.TestCase):
             ["rax-platform: firmware descriptions cannot depend on rax-devices"],
         )
 
-    def test_interpreter_keeps_direct_cpu_support_optional(self):
+    def test_interpreter_cannot_link_a_direct_cpu(self):
         name = "rax-smir-interpreter"
-        core = {"name": "rax-isa-hexagon", "optional": True}
-        package = {"id": name, "name": name, "dependencies": [core]}
+        package = {"id": name, "name": name, "dependencies": [{"name": "rax-model-hexagon"}]}
         self.metadata["packages"].append(package)
         self.metadata["workspace_members"].append(name)
         self.metadata["workspace_default_members"].append(name)
-
         self.assertEqual(list(workspace_errors(self.metadata)), [])
 
-        core["optional"] = False
-        package["dependencies"].append({"name": "rax-isa-arm", "optional": True})
-        self.assertEqual(len(list(workspace_errors(self.metadata))), 2)
+        package["dependencies"].append({"name": "rax-isa-hexagon", "optional": True})
+        self.assertEqual(
+            list(workspace_errors(self.metadata)),
+            [f"{name}: depend on the guest model instead of rax-isa-hexagon"],
+        )
+
+    def test_cpus_cannot_link_each_other_through_any_dependency_kind(self):
+        arm = self.metadata["packages"][2]
+        arm["name"] = "rax-isa-arm"
+        for edge in ({}, {"optional": True}, {"kind": "dev"}, {"kind": "build"}):
+            arm["dependencies"] = [{"name": "rax-isa-riscv", **edge}]
+            self.assertEqual(
+                list(workspace_errors(self.metadata)),
+                ["rax-isa-arm: CPU crates cannot depend on rax-isa-riscv"],
+            )
 
     def test_only_c_api_is_separate(self):
         self.assertEqual(list(workspace_errors(self.metadata)), [])
@@ -137,12 +184,8 @@ class WorkspaceTests(unittest.TestCase):
     def test_checkpoint_cannot_pull_platform_buses_into_cpu_execution(self):
         packages = [
             {
-                "name": "rax-smir-interpreter",
-                "dependencies": [{"name": "rax-isa-hexagon", "optional": True}],
-            },
-            {
                 "name": "rax-isa-hexagon",
-                "dependencies": [{"name": "rax-checkpoint"}],
+                "dependencies": [{"name": "rax-checkpoint", "optional": True}],
             },
             {
                 "name": "rax-checkpoint",
@@ -155,7 +198,6 @@ class WorkspaceTests(unittest.TestCase):
         self.assertCountEqual(
             device_dependency_paths(packages),
             [
-                "rax-smir-interpreter -> rax-isa-hexagon -> rax-checkpoint -> rax-devices",
                 "rax-isa-hexagon -> rax-checkpoint -> rax-devices",
                 "rax-checkpoint -> rax-devices",
             ],

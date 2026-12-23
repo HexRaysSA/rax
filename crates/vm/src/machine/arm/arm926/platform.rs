@@ -5,10 +5,10 @@ use vm_memory::{Address, Bytes, GuestAddress, GuestMemory, GuestMemoryMmap};
 
 use super::boot::arm926_initial_cpu_state;
 use crate::config::VmConfig;
-use crate::devices::bus::{IoBus, MmioBus};
-use crate::error::{Error, Result};
 use crate::machine::{ArmBootInfo, BootInfo, Machine};
 use crate::vcpu::CpuState;
+use rax_core::error::{Error, Result};
+use rax_devices::bus::{IoBus, MmioBus};
 
 pub use rax_backend_emulator::arm::boards::arm926::platform::{
     Arm926Platform, DmaMemory, Lines, PlatformFactory,
@@ -59,7 +59,7 @@ impl Machine for Handoff {
     }
 
     #[cfg(all(feature = "kvm", target_os = "linux", target_arch = "x86_64"))]
-    fn init_vm(&self, _: &crate::backend::kvm::KvmVm, _: &BootInfo) -> Result<()> {
+    fn init_vm(&self, _: &rax_backend::kvm::KvmVm, _: &BootInfo) -> Result<()> {
         Err(Error::InvalidConfig(
             "ARM926 requires software execution".into(),
         ))

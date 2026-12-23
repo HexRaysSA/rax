@@ -131,8 +131,8 @@ The focused portable regressions run without an x86 host or host vector
 feature requirement:
 
 ```sh
-cargo +stable test --locked --no-default-features --features x86_64-suite,smir-jit --lib mxcsr_restore -- --nocapture
-cargo +stable test --locked --no-default-features --features x86_64-suite,smir-jit --lib fxsave_restore -- --nocapture
+cargo +stable test --locked --no-default-features --features all-guests,all-personalities,x86_64-suite,smir-jit --lib mxcsr_restore -- --nocapture
+cargo +stable test --locked --no-default-features --features all-guests,all-personalities,x86_64-suite,smir-jit --lib fxsave_restore -- --nocapture
 ```
 
 Before publication, follow the focused run with the complete affected library

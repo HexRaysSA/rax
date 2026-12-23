@@ -8,7 +8,7 @@ use crate::hle::{ApiErr, ApiResult, Ctx, Flow};
 use crate::nt::status::*;
 use crate::objects::{CURRENT_PROCESS, CURRENT_THREAD, Object};
 use crate::process::{Proc, wow64::wide_process_memory};
-use crate::{layout, memory::Mem};
+use crate::{abi::layout, memory::Mem};
 
 const PROCESS_VM_READ: u32 = 0x10;
 const PROCESS_VM_WRITE: u32 = 0x20;

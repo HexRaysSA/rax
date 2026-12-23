@@ -9,7 +9,7 @@
 
 use bitflags::bitflags;
 use libc::{c_int, c_void, MAP_SHARED, _SC_PAGESIZE};
-use std::{io, mem::size_of, os::raw::c_ulong, os::unix::io::AsRawFd, ptr::null_mut, result};
+use std::{fmt, io, mem::size_of, os::raw::c_ulong, os::unix::io::AsRawFd, ptr::null_mut, result};
 
 use vmm_sys_util::{
     fam::{Error as FamError, FamStruct, FamStructWrapper},
@@ -29,36 +29,53 @@ use crate::guest_memory::{FileOffset, GuestAddress};
 use crate::volatile_memory::{self, VolatileMemory, VolatileSlice};
 
 /// Error conditions that may arise when creating a new `MmapRegion` object.
-#[derive(Debug, thiserror::Error)]
+#[derive(Debug)]
 pub enum Error {
     /// The specified file offset and length cause overflow when added.
-    #[error("The specified file offset and length cause overflow when added")]
     InvalidOffsetLength,
     /// The forbidden `MAP_FIXED` flag was specified.
-    #[error("The forbidden `MAP_FIXED` flag was specified")]
     MapFixed,
     /// A mapping with offset + length > EOF was attempted.
-    #[error("The specified file offset and length is greater then file length")]
     MappingPastEof,
     /// The `mmap` call returned an error.
-    #[error("{0}")]
     Mmap(io::Error),
     /// Invalid file offset.
-    #[error("Invalid file offset")]
     InvalidFileOffset,
     /// Memory mapped in advance.
-    #[error("Memory mapped in advance")]
     MappedInAdvance,
     /// Invalid Xen mmap flags.
-    #[error("Invalid Xen Mmap flags: {0:x}")]
     MmapFlags(u32),
     /// Fam error.
-    #[error("Fam error: {0}")]
     Fam(FamError),
     /// Unexpected error.
-    #[error("Unexpected error")]
     UnexpectedError,
 }
+
+impl fmt::Display for Error {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            Self::InvalidOffsetLength => write!(
+                f,
+                "The specified file offset and length cause overflow when added"
+            ),
+            Self::MapFixed => write!(f, "The forbidden `MAP_FIXED` flag was specified"),
+            Self::MappingPastEof => write!(
+                f,
+                "The specified file offset and length is greater then file length"
+            ),
+            Self::Mmap(error) => write!(f, "{error}"),
+            Self::InvalidFileOffset => write!(f, "Invalid file offset"),
+            Self::MappedInAdvance => write!(f, "Memory mapped in advance"),
+            Self::MmapFlags(flags) => write!(f, "Invalid Xen Mmap flags: {flags:x}"),
+            Self::Fam(error) => write!(f, "Fam error: {error}"),
+            Self::UnexpectedError => write!(f, "Unexpected error"),
+        }
+    }
+}
+
+// The messages of `Mmap` and `Fam` contain the inner text. Neither inner error
+// is also a `source`.
+impl std::error::Error for Error {}
 
 type Result<T> = result::Result<T, Error>;
 
@@ -1021,6 +1038,7 @@ mod tests {
 
     use super::*;
     use matches::assert_matches;
+    use std::error::Error as _;
     use vmm_sys_util::tempfile::TempFile;
 
     // Adding a helper method to extract the errno within an Error::Mmap(e), or return a
@@ -1060,6 +1078,41 @@ mod tests {
         pub fn new(size: usize) -> Result<Self> {
             let range = MmapRange::new_unix(size, None, GuestAddress(0));
             Self::from_range(range)
+        }
+    }
+
+    #[test]
+    fn test_error_messages() {
+        let fam_message = format!("Fam error: {}", FamError::SizeLimitExceeded);
+        let cases = [
+            (
+                Error::InvalidOffsetLength,
+                "The specified file offset and length cause overflow when added",
+            ),
+            (
+                Error::MapFixed,
+                "The forbidden `MAP_FIXED` flag was specified",
+            ),
+            (
+                Error::MappingPastEof,
+                "The specified file offset and length is greater then file length",
+            ),
+            (
+                Error::Mmap(io::Error::other("out of memory")),
+                "out of memory",
+            ),
+            (Error::InvalidFileOffset, "Invalid file offset"),
+            (Error::MappedInAdvance, "Memory mapped in advance"),
+            (Error::MmapFlags(0x1f), "Invalid Xen Mmap flags: 1f"),
+            (
+                Error::Fam(FamError::SizeLimitExceeded),
+                fam_message.as_str(),
+            ),
+            (Error::UnexpectedError, "Unexpected error"),
+        ];
+        for (error, message) in cases {
+            assert_eq!(error.to_string(), message);
+            assert!(error.source().is_none(), "{message}");
         }
     }
 

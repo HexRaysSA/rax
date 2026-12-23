@@ -22,7 +22,7 @@ operations.
 
 The [shared page sources](../../../crates/user/core/src/mm/source.rs) read
 immutable bytes or a retained host file at a guest mapping's offset. The
-[descriptor owner](../../../crates/user/core/src/mm/mapped_file.rs) keeps the
+[descriptor owner](../../../crates/user/core/src/mm/mapped_file/mod.rs) keeps the
 file identity and calls the registered retirement hook on drop. Private and
 shared mappings use the same owner so that closing a mapping can respect
 guest record locks. The [runtime](../../../crates/user/core/src/mm/backing.rs) decides
@@ -102,7 +102,7 @@ separate work. No C ABI, packaging format, or Assist tool schema changes here.
 
 | ID | Assumption | Basis | Dependent result | Stress test | Falsification probe | Status |
 | --- | --- | --- | --- | --- | --- | --- |
-| SF1 | A closed filesystem can resolve every image and file solely from supplied immutable bytes. | ELF/image and descriptor layers already accept shared byte sources. | Linux supplied namespace and loader route. | Host and supplied files with the same path; a valid host ELF interpreter omitted from supplied inputs; `..` after regular/missing components; scripts and private/shared mappings. | Run `cargo test -p rax-user-core supplied_fs::` and `cargo test -p rax-user-linux --lib tests::supplied::`; host bytes returned, a host interpreter loaded, or supplied bytes changed falsify the invariant. | Confirmed on macOS; native CI validation tracked separately. |
+| SF1 | A closed filesystem can resolve every image and file solely from supplied immutable bytes. | ELF/image and descriptor layers already accept shared byte sources. | Linux supplied namespace and loader route. | Host and supplied files with the same path; a valid host ELF interpreter omitted from supplied inputs; `..` after regular/missing components; scripts and private/shared mappings. | Run `cargo test -p rax-user-core supplied_fs::` and `cargo test -p rax-user-linux --lib tests::filesystem::supplied::`; host bytes returned, a host interpreter loaded, or supplied bytes changed falsify the invariant. | Confirmed on macOS; native CI validation tracked separately. |
 | SF2 | Existing synthetic mmap permission checks already match read-only host file checks. | Previously inferred from the common mmap handler. | Immutable supplied mappings. | Request `MAP_SHARED | PROT_WRITE`, then attempt upgrading a read-only shared mapping. | The initial supplied-file test returned a mapping instead of `EACCES`. | Falsified and fixed: synthetic mappings now check descriptor readability and preserve `DENY_WRITE`. |
 
 High-impact boundary: this filesystem alone does not restrict unrelated host

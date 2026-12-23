@@ -1,8 +1,8 @@
 //! Scalable access faults and handlers across real multi-CPU file restoration.
 use super::{CODE, Fixture};
 use crate::runtime::Vmm;
-use crate::timing::ClockMode;
 use crate::vcpu::{CpuState, VcpuExit};
+use rax_core::timing::ClockMode;
 use rax_model_arm::common::features::ArmFeatures;
 use rax_model_arm::common::sysreg::Aarch64SysRegEncoding;
 use vm_memory::{Bytes, GuestAddress};
@@ -142,8 +142,8 @@ fn assert_same_cpus(left: &mut Vmm, right: &mut Vmm) {
             "CPU{id}"
         );
         assert_eq!(
-            crate::codec::serialize_limited(&left.emulator, 16 * 1024 * 1024).unwrap(),
-            crate::codec::serialize_limited(&right.emulator, 16 * 1024 * 1024).unwrap(),
+            rax_core::codec::serialize_limited(&left.emulator, 16 * 1024 * 1024).unwrap(),
+            rax_core::codec::serialize_limited(&right.emulator, 16 * 1024 * 1024).unwrap(),
             "CPU{id} base-private state"
         );
     }

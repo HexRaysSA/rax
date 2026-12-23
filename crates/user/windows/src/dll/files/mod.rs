@@ -11,8 +11,8 @@ mod paths;
 #[cfg(test)]
 mod tests;
 
+use crate::abi::layout::offsets;
 use crate::hle::{ApiResult, Arg::*, Conv::Stdcall, Ctx, Export};
-use crate::layout::offsets;
 use crate::memory::{Mem, MemFault};
 use crate::nt::error::*;
 use rax_core::error::MemoryAccessKind;

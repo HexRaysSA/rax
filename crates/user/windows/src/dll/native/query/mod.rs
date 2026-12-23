@@ -130,7 +130,7 @@ fn query_wow64_native(c: &mut Ctx) -> ApiResult {
 fn native_user_limit(c: &Ctx) -> Result<u64, ApiErr> {
     let arch = crate::process::processor::native_arch(c.p)
         .map_err(|status| c.unsupported(format!("native system architecture: {status:#x}")))?;
-    Ok(crate::layout::user_limit(arch, true))
+    Ok(crate::abi::layout::user_limit(arch, true))
 }
 
 pub(super) fn guard_result(c: &mut Ctx, result: ApiResult) -> ApiResult {

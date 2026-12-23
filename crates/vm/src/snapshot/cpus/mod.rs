@@ -1,7 +1,7 @@
 //! Ordered represented public/base-private contexts for every configured vCPU.
 use super::{EmulatorState, Snapshot};
-use crate::error::{Error, Result};
 use crate::vcpu::state::CpuState;
+use rax_core::error::{Error, Result};
 pub use rax_state::snapshot::CpuSnapshot;
 use serde::{Serialize, de::DeserializeOwned};
 use std::io::Read;
@@ -16,10 +16,10 @@ fn invalid(message: impl std::fmt::Display) -> Error {
     Error::Emulator(format!("CPU checkpoint set: {message}"))
 }
 fn encode<T: Serialize>(value: &T) -> Result<Vec<u8>> {
-    crate::codec::serialize_limited(value, MAX_RECORD as usize).map_err(invalid)
+    rax_core::codec::serialize_limited(value, MAX_RECORD as usize).map_err(invalid)
 }
 fn decode<T: DeserializeOwned>(raw: &[u8]) -> Result<T> {
-    crate::codec::deserialize_limited::<T, { MAX_RECORD as usize }>(raw).map_err(invalid)
+    rax_core::codec::deserialize_limited::<T, { MAX_RECORD as usize }>(raw).map_err(invalid)
 }
 
 #[derive(Clone, Debug)]

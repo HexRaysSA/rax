@@ -66,6 +66,11 @@ Input SHA-256 hashes:
 | Zig-bundled MinGW 13.0.0 `winnt.h` | `1bffc405c3dff7133fbb03d5902b384d31db8e76d6a6dffa89f495a2e2728828` |
 | Zig-bundled MinGW 13.0.0 `winternl.h` | `f66418638586233a872c3ff6dd850a1dfad27a47a96ce84e065835f4a5111e6b` |
 
+The header comments of `public.c` and `kuser.c` name the RAX sources by the
+paths they had at capture, since an edit would change the recorded hashes. The
+offsets are now used by `crates/user/windows/src/abi/layout.rs` and
+`crates/user/windows/src/context/`.
+
 The non-public modern PEB/TEB/LDR/process-parameter fields in
 `crates/user/windows/src/abi/layout.rs` are not validated by these probes. Their
 claimed Windows public-symbol build/PDB provenance is unknown unless

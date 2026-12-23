@@ -461,7 +461,7 @@ fn native_failed_restore_and_failed_rollback_disable_all_further_entry() {
     target
         .vm
         .as_any()
-        .downcast_ref::<crate::backend::hvf::HvfArm64Vm>()
+        .downcast_ref::<rax_backend::hvf::aarch64::HvfArm64Vm>()
         .unwrap()
         .fail_next_gpr_writes(0, 0, 2);
     let error = target.restore_snapshot_bundle(&saved).unwrap_err();
@@ -777,7 +777,7 @@ fn native_register_overlay_preserves_each_pending_io_phase() {
         if phase == "consumed reply" {
             vm.vm
                 .as_any()
-                .downcast_ref::<crate::backend::hvf::HvfArm64Vm>()
+                .downcast_ref::<rax_backend::hvf::aarch64::HvfArm64Vm>()
                 .unwrap()
                 .fail_next_gpr_writes(0, 0, 1);
             vm.vcpus[0].complete_io_in(&0xface_cafe_1234_5678u64.to_le_bytes());
@@ -1045,7 +1045,7 @@ fn failed_native_reply_file_retries_saved_data_without_a_second_device_read() {
     source
         .vm
         .as_any()
-        .downcast_ref::<crate::backend::hvf::HvfArm64Vm>()
+        .downcast_ref::<rax_backend::hvf::aarch64::HvfArm64Vm>()
         .unwrap()
         .fail_next_gpr_writes(0, 0, 1);
     source.vcpus[0].complete_io_in(&data);
@@ -1194,7 +1194,7 @@ fn native_kick_spawn_failure_unwinds_sdk_owner_and_allows_identity_reuse() {
     drop(vm.vcpus.pop().unwrap());
     vm.vm
         .as_any()
-        .downcast_ref::<crate::backend::hvf::HvfArm64Vm>()
+        .downcast_ref::<rax_backend::hvf::aarch64::HvfArm64Vm>()
         .unwrap()
         .fail_next_kick_spawn();
     let result = vm

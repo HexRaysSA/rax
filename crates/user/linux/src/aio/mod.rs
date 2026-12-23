@@ -68,10 +68,10 @@ pub struct PendingPoll {
     pub obj: u64,
     pub data: u64,
     /// The file and the events asked for (with `EPOLLERR | EPOLLHUP`).
-    pub file: Arc<super::fs::fd::OpenFile>,
+    pub file: Arc<super::filesystem::fd::OpenFile>,
     pub events: u32,
     /// The `eventfd` to signal (`IOCB_FLAG_RESFD`).
-    pub resfd: Option<Arc<super::fs::fd::OpenFile>>,
+    pub resfd: Option<Arc<super::filesystem::fd::OpenFile>>,
 }
 
 /// A context as a sleeping call holds it (`percpu_ref_get`): its slot in

@@ -12,7 +12,7 @@ use std::time::Duration;
 use super::harness::{Harness, each_abi};
 use crate::abi::errno_table::*;
 use crate::abi::{LinuxAbi, Sysno};
-use crate::fs::locks;
+use crate::filesystem::locks;
 
 const AT_FDCWD: u64 = -100i64 as u64;
 const O_RDONLY: u64 = 0;

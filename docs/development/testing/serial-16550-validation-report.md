@@ -1,8 +1,8 @@
 # Serial 16550 UART Validation Report
 
-This document validates `/models/dev/rax/src/devices/serial.rs` against:
-1. UART 16550 datasheet (`docs/uart-serial-16550.txt`)
-2. OpenCores Verilog reference implementation (`docs/uart16550/rtl/verilog/`)
+This document validates `crates/devices/src/serial/uart16550.rs` against:
+1. UART 16550 datasheet (`docs/hardware/uart-serial-16550.txt`)
+2. OpenCores Verilog reference implementation (`docs/hardware/uart16550/rtl/verilog/`)
 
 ## Summary
 

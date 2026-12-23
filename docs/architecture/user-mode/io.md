@@ -10,7 +10,7 @@ qualifications remain in [Status and limitations](../../reference/status-and-lim
 
 ## Event, timer, and signal descriptors
 
-Implementation: `fs::anon`.
+Implementation: `filesystem::anon`.
 
 `eventfd`, `timerfd`, and `signalfd` are anonymous-inode files (mode `0600` without
 a file type, `anon_inode:[name]` in `/proc/<pid>/fd`, `O_RDWR` without
@@ -30,7 +30,7 @@ the signal is blocked (`signalfd_notify`).
 
 ## Readiness and `epoll`
 
-Implementation: `syscall::ready`, `fs::epoll`.
+Implementation: `syscall::ready`, `filesystem::epoll`.
 
 Each file reports the mask its `f_op->poll` computes (`pipe_poll` for pipes, with
 the queued bytes read by `FIONREAD`, since the host's `poll` reports pipes
@@ -137,7 +137,7 @@ remain separate embedding work. No C ABI or Assist interface changes here.
 
 | ID | Assumption | Basis | Dependent result | Stress test | Falsification probe | Status |
 | --- | --- | --- | --- | --- | --- | --- |
-| LC1 | Finite captured input and immediate bounded-output errors need no host descriptor or blocking wait. | `CapturedConsole` owns in-memory queues; `FileObject::Console` has no native handle. | Linux standard-stream routing and readiness. | Empty/refilled input, full/zero capacity, bad guest pointers, duplicates, closure, partial vectored/chunked output on all five guest ABIs. | Run `cargo test --locked -p rax-user-linux --lib tests::console::`; any host handle, lost bytes, blocked readiness, or incorrect prefix falsifies this contract. | Confirmed by adapter tests on macOS; native Linux validation tracked separately. |
+| LC1 | Finite captured input and immediate bounded-output errors need no host descriptor or blocking wait. | `CapturedConsole` owns in-memory queues; `FileObject::Console` has no native handle. | Linux standard-stream routing and readiness. | Empty/refilled input, full/zero capacity, bad guest pointers, duplicates, closure, partial vectored/chunked output on all five guest ABIs. | Run `cargo test --locked -p rax-user-linux --lib tests::io::console::`; any host handle, lost bytes, blocked readiness, or incorrect prefix falsifies this contract. | Confirmed by adapter tests on macOS; native Linux validation tracked separately. |
 
 High-impact scope boundary: console capture alone is not host isolation.
 Startup, paths, process services, and asynchronous operations still require the

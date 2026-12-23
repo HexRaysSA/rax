@@ -4,9 +4,9 @@
 //! All addresses and thread changes stay in the emulated process.
 
 use super::query::probe_write;
+use crate::abi::layout;
 use crate::arch::WinArch;
 use crate::hle::{ApiErr, ApiResult, Ctx, Flow};
-use crate::layout;
 use crate::memory::{Mem, MemFault};
 use crate::nt::status::*;
 use rax_core::error::MemoryAccessKind;

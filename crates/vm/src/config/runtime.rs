@@ -7,10 +7,10 @@ use super::kinds::{
 };
 use super::values::{Address, MemorySize};
 use super::{ImageAccess, StorageConfig};
-use crate::error::{Error, Result};
 use crate::memory::validate_guest_memory_size;
-use crate::timing::ClockMode;
 pub use rax_config::CheckpointConfig;
+use rax_core::error::{Error, Result};
+use rax_core::timing::ClockMode;
 use std::path::{Path, PathBuf};
 
 const MIN_MEM_MIB: u64 = 128;
@@ -345,7 +345,7 @@ impl VmConfig {
         let base = bundle.base();
         bundle.validate_complete()?;
         let mut cli = cli;
-        cli.hexagon_board = crate::backend::emulator::hexagon::resume_board(
+        cli.hexagon_board = rax_backend::emulator::hexagon::resume_board(
             base.config.arch,
             cli.hexagon_board,
             bundle.backend_contexts(),
@@ -539,7 +539,7 @@ impl VmConfig {
         Ok(())
     }
     fn validate_inner(&self, check_files: bool, stored_media: bool) -> Result<()> {
-        crate::backend::emulator::require_guest(self.arch)?;
+        rax_backend::emulator::require_guest(self.arch)?;
         self.storage.validate_metadata()?;
         if self.storage.has_images() && (self.arch != ArchKind::X86_64 || !self.pci_devices) {
             return Err(Error::InvalidConfig(

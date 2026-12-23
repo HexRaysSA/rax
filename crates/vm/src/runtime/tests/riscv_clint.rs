@@ -2,7 +2,7 @@
 use super::*;
 use crate::config::{CliConfig, MemorySize};
 use crate::machine::riscv::virt::programs::{clint as program, startup as image};
-use crate::timing::ClockMode;
+use rax_core::timing::ClockMode;
 use std::path::PathBuf;
 use std::sync::atomic::{AtomicU64, Ordering};
 use vm_memory::{Bytes, GuestAddress};
@@ -282,7 +282,7 @@ fn legacy_riscv_file_rebinds_cached_hart_inputs_before_publication() {
 fn platform(vm: &Vmm) -> Arc<rax_backend_emulator::riscv::platform::Platform> {
     vm.vm
         .as_any()
-        .downcast_ref::<crate::backend::emulator::EmulatorVm>()
+        .downcast_ref::<EmulatorVm>()
         .unwrap()
         .riscv_platform()
         .unwrap()

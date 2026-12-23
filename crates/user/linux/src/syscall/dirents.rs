@@ -10,7 +10,9 @@ use std::borrow::Cow;
 use super::super::abi::errno::Errno;
 use super::super::abi::errno_table::*;
 use super::super::abi::open::O_PATH;
-use super::super::fs::fd::{DirEntry, FileObject, FileState, FileType, OpenFile, ProcFdSlots, dt};
+use super::super::filesystem::fd::{
+    DirEntry, FileObject, FileState, FileType, OpenFile, ProcFdSlots, dt,
+};
 use super::super::procfs::DescriptorDirectory;
 use super::{Ctx, SysResult};
 use rax_user_core::supplied_fs::{Entry, Files, Kind};
@@ -127,7 +129,7 @@ fn directory(c: &Ctx<'_>, fd: i32) -> Result<std::sync::Arc<OpenFile>, Errno> {
                 supplied_entries(files, &file.path, entry)?
             }
             #[cfg(unix)]
-            (_, Some(h)) => super::super::fs::read_directory(h)?,
+            (_, Some(h)) => super::super::filesystem::read_directory(h)?,
             #[cfg(not(unix))]
             (_, Some(_)) => return Err(Errno(EPERM)),
             (_, None) => Vec::new(),

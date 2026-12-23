@@ -1,5 +1,5 @@
 //! Execute actual VM-exit retirement and event-source boundaries using host fixtures.
-#[path = "../../../crates/backend/src/hvf/x86_64/native/sync_exit.rs"]
+#[path = "../../../crates/backend/src/hvf/x86_64/native/execution/sync_exit.rs"]
 mod sync_exit;
 use sync_exit::{
     AdvanceError, ExceptionAccess, HaltAccess, code_width, exception_vector, halt, next_ip,

@@ -421,7 +421,7 @@ fn short_vector_overlaps_use_encoded_element_order_without_snapshotting_operands
 
 #[test]
 fn recorded_short_vector_oracle_retains_every_deviation_and_matches_input_fingerprints() {
-    use sha2::{Digest, Sha256};
+    use rax_digest::Sha256;
     let reference: serde_json::Value = serde_json::from_str(include_str!(concat!(
         env!("CARGO_MANIFEST_DIR"),
         "/docs/development/a32-short-vectors/qemu-reference.json"

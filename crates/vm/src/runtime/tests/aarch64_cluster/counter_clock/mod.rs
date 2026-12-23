@@ -1,7 +1,7 @@
 //! Architectural counter observations through the real software VMM adapters.
 use super::*;
-use crate::timing::{ClockMode, TimingContext};
 use crate::vcpu::{RetirementStop, VcpuExit};
+use rax_core::timing::{ClockMode, TimingContext};
 
 mod idle_clock;
 
@@ -381,7 +381,7 @@ fn final_counter_binding_rejection_preserves_cpu_clock_coordinator_gic_and_ram()
         .unwrap()
         .arm_cluster()
         .unwrap();
-    let graph = crate::codec::serialize(&cluster.checkpoint().unwrap()).unwrap();
+    let graph = rax_core::codec::serialize(&cluster.checkpoint().unwrap()).unwrap();
     let execution = target.coordinator.clone();
     assert!(
         target
@@ -394,7 +394,7 @@ fn final_counter_binding_rejection_preserves_cpu_clock_coordinator_gic_and_ram()
     assert_eq!(cpu_image(&target), before);
     assert_eq!(target.coordinator, execution);
     assert_eq!(
-        crate::codec::serialize(&cluster.checkpoint().unwrap()).unwrap(),
+        rax_core::codec::serialize(&cluster.checkpoint().unwrap()).unwrap(),
         graph
     );
     let mut raw = [0; 4];
@@ -407,7 +407,7 @@ fn final_counter_binding_rejection_preserves_cpu_clock_coordinator_gic_and_ram()
 }
 
 fn cpu_image(vm: &Vmm) -> Vec<u8> {
-    crate::codec::serialize(
+    rax_core::codec::serialize(
         &vm.vcpus
             .iter()
             .map(|cpu| (cpu.get_state().unwrap(), cpu.instruction_count()))

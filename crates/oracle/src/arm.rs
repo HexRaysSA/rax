@@ -6,8 +6,8 @@ use rax_model_arm::ExecutionState;
 use rax_model_arm::aarch32::profile::Aarch32CoreProfile;
 use rax_model_arm::decoder::{DecodedInsn, Decoder as ArmDecoder, Mnemonic, ThumbDecoder};
 use rax_smir::ir::types::SourceArch;
-use rax_smir::lift::aarch32::Aarch32Lifter;
-use rax_smir::lift::thumb::ThumbLifter;
+use rax_smir::lift::arm::aarch32::Aarch32Lifter;
+use rax_smir::lift::arm::thumb::ThumbLifter;
 use rax_smir::lift::{LiftContext, LiftError, LiftResult, SmirLifter};
 use serde_json::{Value, json};
 

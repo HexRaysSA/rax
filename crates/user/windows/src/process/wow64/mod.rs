@@ -8,8 +8,8 @@
 use std::sync::Arc;
 
 use super::Proc;
+use crate::abi::layout::offsets;
 use crate::arch::WinArch;
-use crate::layout::offsets;
 use crate::memory::{Mem, SharedViewOwner, mem, prot};
 use crate::nt::status::*;
 use crate::objects::Object;

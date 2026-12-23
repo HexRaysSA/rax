@@ -547,8 +547,8 @@ state is published.
 
 ## Packet semantics
 
-The [direct instruction handlers](../../../crates/isa/hexagon/src/semantics/)
-read packet inputs and buffer writes. The [HVX dispatcher](../../../crates/isa/hexagon/src/semantics/hvx/mod.rs)
+The [direct instruction handlers](../../../crates/isa/hexagon/src/execute/semantics/)
+read packet inputs and buffer writes. The [HVX dispatcher](../../../crates/isa/hexagon/src/execute/semantics/hvx/mod.rs)
 selects the vector operation. The vCPU commits the packet.
 
 Hexagon is packetized. Instructions grouped into a packet conceptually observe the packet’s old architectural state and commit their effects at packet completion. Correct implementation therefore requires more than executing encodings one after another.
@@ -566,7 +566,7 @@ The packet model includes work for:
 - control-flow effects at packet boundaries;
 - exception/fault behavior without leaking partial architectural commits.
 
-PC-relative branch, call, and loop targets use the packet-start address in both direct execution and SMIR, including ordinary and constant-extended encodings. Target arithmetic wraps in the 32-bit address space. Decoded instruction execution lives in `crates/isa/hexagon/src/cpu/execute.rs`.
+PC-relative branch, call, and loop targets use the packet-start address in both direct execution and SMIR, including ordinary and constant-extended encodings. Target arithmetic wraps in the 32-bit address space. Decoded instruction execution lives in `crates/isa/hexagon/src/execute/mod.rs`.
 
 An enabled write claims each destination GPR, including both halves of a pair, an address update, or the link register of a taken call. Two slots writing the same GPR cause precise exception `0x1d` even if they compute the same bits (V68 §§3.3.5 and 6.1.5). The packet retires no instructions and publishes no stores or register changes. The CPU and SMIR check unconditional and packet-entry predicate claims before data accesses. Forwarded predicates and competing jumps determine the remaining claims during execution. Canceled writes claim nothing.
 
@@ -1527,7 +1527,7 @@ enabled. It uses the checked-in LLVM revision inventories in
 [`hvx_versions.txt`](../../../tools/generators/hexagon/hvx_versions.txt).
 
 ```sh
-cargo test --locked --no-default-features --features all-guests,all-personalities,smir-jit --lib \
+cargo test --locked --no-default-features --features all-guests,all-personalities,smir-jit --test smir_components \
   admission_matches_every_public_revision -- --nocapture
 ```
 

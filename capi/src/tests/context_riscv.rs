@@ -200,9 +200,9 @@ fn riscv_context_rejects_truncation_corruption_and_public_private_disagreement()
 #[test]
 fn riscv64_header_rejects_a_consistent_rv32_private_profile_without_publication() {
     use rax_engine::backend::emulator::riscv::RiscVVcpu;
-    use rax_engine::cpu::VCpu;
     use rax_engine::isa::riscv::{Isa, RiscVConfig};
-    use rax_engine::memory::vm::{GuestAddress, GuestMemoryMmap};
+    use rax_engine::vm::memory::vm::{GuestAddress, GuestMemoryMmap};
+    use rax_engine::vm::vcpu::VCpu;
     use std::sync::Arc;
     let source = open(0, 0);
     let target = open(0, 0);
@@ -218,7 +218,7 @@ fn riscv64_header_rejects_a_consistent_rv32_private_profile_without_publication(
     forged.extend_from_slice(&(cpu.len() as u64).to_le_bytes());
     forged.extend_from_slice(&cpu);
     forged.extend_from_slice(&0u64.to_le_bytes());
-    forged.extend_from_slice(&rax_engine::snapshot::RISCV_CONTEXT.to_le_bytes());
+    forged.extend_from_slice(&rax_engine::vm::snapshot::RISCV_CONTEXT.to_le_bytes());
     forged.extend_from_slice(&(backend.len() as u64).to_le_bytes());
     forged.extend_from_slice(&backend);
     forged.extend_from_slice(&raw[regions..]);

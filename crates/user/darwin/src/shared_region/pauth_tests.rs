@@ -2,7 +2,7 @@
 
 use super::*;
 use crate::arch::DarwinCpu;
-use rax_isa_arm::aarch64::pauth::PauthAlgorithm;
+use rax_state::arm::aarch64::pauth::PauthAlgorithm;
 use rax_user_core::mm::BytesSource;
 
 const BASE: u64 = 0x1_8000_0000;

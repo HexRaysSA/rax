@@ -44,7 +44,7 @@ def main():
     out.mkdir(parents=True, exist_ok=True)
     names = [
         'crates/core/src/timing/mod.rs',
-        'crates/core/src/timing/context.rs',
+        'crates/core/src/timing/context/mod.rs',
         'crates/vm/src/runtime/construction.rs',
         'crates/vm/src/runtime/timing.rs',
         'tests/suites/vm/vm_timing.rs',

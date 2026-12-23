@@ -134,7 +134,7 @@ fn armv7_private_context_retains_its_saved_fp_capabilities() {
     saved.cp15.id_isar6 = 1 << 8;
     private
         .data
-        .splice(8..end, crate::codec::serialize(&(id, &saved)).unwrap());
+        .splice(8..end, rax_core::codec::serialize(&(id, &saved)).unwrap());
     cpu.restore_checkpoint_context(&public, &emulator, Some(&private))
         .unwrap();
     assert_eq!(step(&mut vm, 0xeef6_2a10, false, true).r[2], 0x1321_1111);
@@ -336,7 +336,7 @@ fn configured_armv7_a_disables_el2_fp_controls_and_hyp_admission() {
     let (id, mut saved, end) = profile_cpu(&old);
     saved.cp15.id_pfr1 |= 1 << 12;
     old.data
-        .splice(8..end, crate::codec::serialize(&(id, &saved)).unwrap());
+        .splice(8..end, rax_core::codec::serialize(&(id, &saved)).unwrap());
     vm.vcpus[0]
         .restore_checkpoint_context(&public, &Default::default(), Some(&old))
         .unwrap();
@@ -351,7 +351,7 @@ fn configured_armv7_a_disables_el2_fp_controls_and_hyp_admission() {
     let before = contexts(&vm);
     saved.cp15.hcr = 1 << 27;
     old.data
-        .splice(8..end, crate::codec::serialize(&(id, &saved)).unwrap());
+        .splice(8..end, rax_core::codec::serialize(&(id, &saved)).unwrap());
     assert!(
         vm.vcpus[0]
             .restore_checkpoint_context(&public, &Default::default(), Some(&old))

@@ -1156,17 +1156,17 @@ pub enum OpKind {
         precision: FpPrecision,
     },
 
-    /// FP compare
+    /// FP compare. `signaling` also raises Invalid for a quiet NaN.
     FCmp {
         src1: VReg,
         src2: VReg,
         precision: FpPrecision,
+        signaling: bool,
     },
 
-    /// x86 COMIS*/UCOMIS* scalar floating-point comparison. Writes the x86
-    /// arithmetic flags with the architectural unordered/equal/less/greater
-    /// truth table. `signaling` distinguishes COMI from UCOMI invalid-exception
-    /// policy; `suppress_exceptions` models EVEX SAE.
+    /// x86 COMIS*/UCOMIS* scalar comparison. Sets the flags from the architectural
+    /// unordered/equal/less/greater truth table. `signaling` selects COMIS*;
+    /// `suppress_exceptions` models EVEX SAE.
     X86FpCompare {
         src1: VReg,
         src2: VReg,
@@ -2522,7 +2522,7 @@ pub enum OpKind {
     ///   0 = vhist   (8 lanes x 16 bytes -> uh bins, += 1)
     ///   1 = vwhist128 (64 halfwords -> uw bins, += weight)
     ///   2 = vwhist256 (64 halfwords -> uh bins, += weight)
-    /// See `src/isa/hexagon/semantics/hvx_hist.rs` for the exact pseudocode.
+    /// Pseudocode: `crates/isa/hexagon/src/execute/semantics/hvx/hist.rs`
     VHist {
         /// Effective address of the same-packet `.tmp` vmem load that supplies the
         /// 128 input bytes (base register + offset).

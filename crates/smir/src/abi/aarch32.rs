@@ -1,6 +1,7 @@
 //! Scalar AArch32 and Thumb state shared by native host adapters.
 
 use super::aarch64::Aarch64GuestRegs;
+use std::mem::offset_of;
 
 /// AArch32 scalar register file used by the AArch64 and x86-64 JITs.
 ///
@@ -44,6 +45,25 @@ pub struct Aarch32MemHelpers {
     /// Address of `extern "C" fn(ctx, addr, value, size) -> ok`.
     pub store_fn: u64,
 }
+
+/// State of a bounded ARM or Thumb slice on x86-64.
+///
+/// The slice receives a pointer to this record and reads `regs` through it,
+/// so `regs` stays at offset zero.
+#[repr(C)]
+pub struct Aarch32NativeSlice {
+    pub regs: Aarch64GuestRegs,
+    /// Instructions that may still retire.
+    pub remaining: u32,
+    /// Byte size of the last retired instruction.
+    pub last_size: u32,
+}
+
+impl Aarch32NativeSlice {
+    pub const REMAINING_OFFSET: i32 = offset_of!(Self, remaining) as i32;
+    pub const LAST_SIZE_OFFSET: i32 = offset_of!(Self, last_size) as i32;
+}
+
 impl Aarch32GuestRegs {
     const NZCV: u32 = 0xf000_0000;
     const CPSR_T: u32 = 1 << 5;
@@ -91,6 +111,15 @@ impl Aarch32GuestRegs {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use std::mem::size_of;
+
+    #[test]
+    fn native_slice_layout_extends_the_register_file() {
+        assert_eq!(offset_of!(Aarch32NativeSlice, regs), 0);
+        assert_eq!(Aarch32NativeSlice::REMAINING_OFFSET, 1120);
+        assert_eq!(Aarch32NativeSlice::LAST_SIZE_OFFSET, 1124);
+        assert_eq!(size_of::<Aarch32NativeSlice>(), 1128);
+    }
 
     #[test]
     fn native_return_preserves_mode_and_ignores_unqualified_thumb_changes() {

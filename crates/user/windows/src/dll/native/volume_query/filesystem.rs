@@ -3,7 +3,7 @@ use super::super::named_object::{Checked, Failure, status};
 use super::super::query::{probe_write, write_guard_result};
 use super::host::{self, Error, Record};
 use crate::arch::WinArch;
-use crate::fs::FileIdentity;
+use crate::filesystem::FileIdentity;
 use crate::hle::{ApiErr, Ctx};
 use crate::memory::{Mem, MemFault};
 use crate::nt::status::*;

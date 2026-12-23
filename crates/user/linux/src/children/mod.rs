@@ -26,7 +26,7 @@ use std::sync::{Arc, Mutex};
 use self::groups::GroupMember;
 use super::abi::errno::Errno;
 use super::abi::errno_table::{EAGAIN, EEXIST};
-use super::fs::pidfd::Target;
+use super::filesystem::pidfd::Target;
 use super::priority::Sched;
 use super::process::{ExitStatus, LinuxProcess};
 

@@ -378,7 +378,7 @@ pub(crate) fn finalize(state: &mut super::State) {
 mod tests {
     use super::*;
     use crate::abi::DarwinAbi;
-    use crate::process::bounded_tests::process;
+    use crate::tests::harness::process;
 
     #[test]
     fn a_registered_target_has_an_owned_connection_and_separate_process_instance() {

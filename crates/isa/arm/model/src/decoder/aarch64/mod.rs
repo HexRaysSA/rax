@@ -23,6 +23,10 @@ mod simd_scalar;
 mod sve;
 
 #[cfg(test)]
+mod encoding_space_tests;
+#[cfg(test)]
+mod fp_move_tests;
+#[cfg(test)]
 mod tests;
 
 impl Aarch64Decoder {

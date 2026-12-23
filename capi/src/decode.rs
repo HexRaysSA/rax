@@ -2,7 +2,7 @@
 //!
 //! This is a pure disassembly of one instruction — no engine, no memory map,
 //! no execution, no side effects. It wraps the engine's JSON decode oracle
-//! [`rax_engine::isa_oracle::decode_to_json`] and projects the rich per-arch
+//! [`rax_engine::oracle::decode_to_json`] and projects the rich per-arch
 //! JSON down to the small, ABI-stable [`RaxDecoded`] control-flow summary.
 //!
 //! The oracle emits a top-level `control_flow` object whose `kind` string is
@@ -17,7 +17,7 @@ use std::slice;
 use serde_json::Value;
 
 use rax_engine::config::Endianness;
-use rax_engine::isa_oracle::{ArmState, OracleIsa, OracleOptions, X86CodeSize, decode_to_json};
+use rax_engine::oracle::{ArmState, OracleIsa, OracleOptions, X86CodeSize, decode_to_json};
 use rax_engine::smir::SourceArch;
 use rax_model_riscv::Xlen;
 

@@ -45,8 +45,9 @@ tables are unchanged, and pin-2 tables differ only in the PIT destination and
 checksum.
 
 The primary source is Intel's *MultiProcessor Specification*, version 1.4,
-May 1997, order 242016-006, sections 4.1-4.3. The local reference is
-`docs/specifications/x86_64/multiprocessor-1.4/24201606.pdf`, SHA-256
+May 1997, order 242016-006, sections 4.1-4.3. The
+[reference page](../../specifications/x86_64/multiprocessor-1.4/README.md) tells
+how to download `24201606.pdf`, which is not in Git. Its SHA-256 is
 `2d030e6045895b3e1fb0fee5775a8025a1f76d7c97b29437fe4783d9ef4981cc`.
 The BIOS window is reserved by the existing E820 map. The PC ELF loader rejects
 load segments below `0x100000`.

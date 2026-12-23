@@ -61,7 +61,7 @@ def main():
     out = a.work_dir.resolve()
     out.mkdir(parents=True, exist_ok=True)
     names = [
-        'crates/core/src/timing/context.rs',
+        'crates/core/src/timing/context/mod.rs',
         'crates/core/src/timing/retired.rs',
         'tests/suites/vm/counter_ticks.rs',
         'tools/vm/execution/counter_ticks_guest.rs',

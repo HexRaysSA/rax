@@ -51,6 +51,8 @@ DCE must preserve:
 - helper calls;
 - exact semantic escape operations.
 
+An operation inside a block can also end native execution, and the interpreter then observes everything defined before it. Atomic, exclusive, and guard operations always count as such exits for flags and for liveness between blocks. Other memory accesses count only when `FunctionAttrs::precise_memory_exits` is set, as it is for multi-block AArch64 regions. With that attribute, dead-flag elimination and DCE also keep a definition that a later operation in the same block, or every successor block, overwrites after an exit.
+
 ## 8. Branch folding
 
 Branch folding may remove unreachable blocks only when terminator condition semantics are known and all removed blocks are not externally reachable region exits.

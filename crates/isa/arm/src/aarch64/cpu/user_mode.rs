@@ -180,18 +180,31 @@ impl AArch64Cpu {
             // matching guest byte snapshot must not revive those regions.
             self.jit.translations.clear();
             self.jit.translation_bytes = 0;
-            self.jit.multi_hot.clear();
+            self.jit.arrivals.clear();
             self.jit.ineligible.clear();
+            self.jit.next_entry = Default::default();
             self.jit.code_pages.clear();
-            self.jit.smc_dirty = false;
+            self.jit.stale_code = Default::default();
             self.jit.bounded_runs = 0;
             self.jit.fast_tlb.invalidate_all();
-            self.jit.mmu_gen = self.jit.mmu_gen.wrapping_add(1).max(1);
+            self.jit.mapping_changed(true);
             #[cfg(all(target_os = "linux", target_arch = "x86_64", feature = "smir-jit"))]
             {
                 self.jit.slices = Default::default();
             }
         }
+    }
+
+    /// Drop every cached address translation, so that the next access walks the
+    /// translation tables and applies the current controls. The caches also hold
+    /// host addresses, so a host that starts to observe memory accesses calls
+    /// this first.
+    pub fn invalidate_cached_translations(&mut self) {
+        #[cfg(all(
+            feature = "smir-jit",
+            any(target_arch = "aarch64", target_arch = "x86_64")
+        ))]
+        self.invalidate_jit_fast_tlb();
     }
 
     /// NZCV as the four-bit field of PSTATE (N in bit 3).
@@ -207,7 +220,7 @@ impl AArch64Cpu {
     /// PSTATE as `SPSR_ELx` records it for an exception taken from EL0:
     /// NZCV, TCO, DIT, UAO, PAN, SS, IL, SSBS, BTYPE, DAIF, and `M = EL0t`.
     pub fn el0_spsr(&self) -> u64 {
-        crate::aarch64::exceptions::build_spsr(
+        crate::aarch64::system::exceptions::build_spsr(
             self.nzcv, self.daif, 0, false, self.ssbs, self.pan, self.uao, self.dit, self.tco,
             self.btype, self.il, self.ss,
         )
@@ -221,7 +234,7 @@ impl AArch64Cpu {
             return false;
         }
         let (nzcv, daif, _, _, ssbs, pan, uao, dit, tco, btype, il, ss) =
-            crate::aarch64::exceptions::parse_spsr(spsr);
+            crate::aarch64::system::exceptions::parse_spsr(spsr);
         self.nzcv = nzcv;
         self.daif = daif;
         self.ssbs = ssbs;

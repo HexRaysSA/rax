@@ -35,3 +35,8 @@ rax-observability.workspace = true
 rax-smir = { workspace = true, optional = true }
 rax-user-core.workspace = true
 vm-memory.workspace = true
+
+[dev-dependencies]
+rax-isa-arm = { workspace = true, features = ["test-instrumentation"] }
+rax-state.workspace = true
+rax-user-core = { workspace = true, features = ["test-instrumentation"] }

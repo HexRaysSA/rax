@@ -181,7 +181,7 @@ pub(super) fn size(c: &mut Ctx) -> ApiResult {
             );
             if file.host.is_none()
                 && metadata.as_ref().is_ok_and(|metadata| {
-                    crate::fs::FileIdentity::of(&file.host_path, metadata)
+                    crate::filesystem::FileIdentity::of(&file.host_path, metadata)
                         .is_ok_and(|identity| identity != file.lifetime.identity)
                 })
             {

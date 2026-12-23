@@ -79,10 +79,10 @@ fn check_older_profile_rejection(vm: &mut Vmm, mut bundle: SnapshotBundle) {
     imported.cp15.id_pfr1 = former.cp15.id_pfr1;
     first
         .data
-        .splice(8..end, crate::codec::serialize(&(id, imported)).unwrap());
+        .splice(8..end, rax_core::codec::serialize(&(id, imported)).unwrap());
     let legacy = bundle.with_backend_contexts(contexts).unwrap();
     let config = VmConfig::from_checkpoint_bundle(&legacy, CliConfig::default()).unwrap();
-    let before = crate::codec::serialize(&vm.vcpus[0].get_state().unwrap()).unwrap();
+    let before = rax_core::codec::serialize(&vm.vcpus[0].get_state().unwrap()).unwrap();
     let retired = vm.vcpus[0].instruction_count();
     for result in [
         vm.restore_snapshot_bundle(&legacy),
@@ -93,7 +93,7 @@ fn check_older_profile_rejection(vm: &mut Vmm, mut bundle: SnapshotBundle) {
     }
     assert_eq!(
         before,
-        crate::codec::serialize(&vm.vcpus[0].get_state().unwrap()).unwrap()
+        rax_core::codec::serialize(&vm.vcpus[0].get_state().unwrap()).unwrap()
     );
     assert_eq!(vm.vcpus[0].instruction_count(), retired);
 }

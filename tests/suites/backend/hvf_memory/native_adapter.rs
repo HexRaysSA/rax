@@ -1,6 +1,6 @@
-use super::memory_layout;
-#[path = "../../../../crates/backend/src/hvf/x86_64/native/native_memory.rs"]
-mod native_memory;
+use super::layout;
+#[path = "../../../../crates/backend/src/hvf/x86_64/native/memory/registration.rs"]
+mod registration;
 use rax::devices::bus::{IoDevice, MmioDevice, MmioRange};
 use rax::devices::pci::{Bar, ConfigSpace, PciStub};
 use rax::vm::memory::GuestMemoryWrapper;
@@ -137,15 +137,15 @@ fn config_write(pci: &Arc<Mutex<PciStub>>, offset: u8, value: u32) {
 fn real_adapter_registers_reported_ram_and_rejects_changed_registration() {
     let _serial = SERIAL.lock().unwrap();
     let memory = backing();
-    let shared = native_memory::Shared::default();
-    assert!(native_memory::validate_cpu_backing(&shared, memory.memory()).is_err());
-    native_memory::register(&shared, &memory, &[], None).unwrap();
-    native_memory::validate_cpu_backing(&shared, memory.memory()).unwrap();
+    let shared = registration::Shared::default();
+    assert!(registration::validate_cpu_backing(&shared, memory.memory()).is_err());
+    registration::register(&shared, &memory, &[], None).unwrap();
+    registration::validate_cpu_backing(&shared, memory.memory()).unwrap();
     assert_eq!(SDK.lock().unwrap().pages.len(), 16);
-    native_memory::register(&shared, &memory, &[], None).unwrap();
+    registration::register(&shared, &memory, &[], None).unwrap();
     assert_eq!(SDK.lock().unwrap().calls, 1);
     assert!(
-        native_memory::register(
+        registration::register(
             &shared,
             &memory,
             &[MmioRange {
@@ -157,7 +157,7 @@ fn real_adapter_registers_reported_ram_and_rejects_changed_registration() {
         .is_err()
     );
     let other = GuestMemoryWrapper::new(0x10000).unwrap();
-    assert!(native_memory::validate_cpu_backing(&shared, other.memory()).is_err());
+    assert!(registration::validate_cpu_backing(&shared, other.memory()).is_err());
     assert!(
         !shared
             .read()
@@ -166,8 +166,8 @@ fn real_adapter_registers_reported_ram_and_rejects_changed_registration() {
             .unwrap()
             .matches_backing(other.memory())
     );
-    assert!(native_memory::register(&shared, &other, &[], None).is_err());
-    native_memory::enter(&shared, || bindings::hv_vcpu_run(7)).unwrap();
+    assert!(registration::register(&shared, &other, &[], None).is_err());
+    registration::enter(&shared, || bindings::hv_vcpu_run(7)).unwrap();
     assert_eq!(SDK.lock().unwrap().entries[0].0, 7);
 }
 
@@ -175,15 +175,15 @@ fn real_adapter_registers_reported_ram_and_rejects_changed_registration() {
 fn real_entry_adapter_reconciles_bar_relocation_disable_and_checkpoint_restore() {
     let _serial = SERIAL.lock().unwrap();
     let memory = backing();
-    let shared = native_memory::Shared::default();
+    let shared = registration::Shared::default();
     let pci = bridge();
     let checkpoint = pci.lock().unwrap().checkpoint().unwrap();
-    native_memory::register(&shared, &memory, &[], Some(pci.clone())).unwrap();
-    native_memory::enter(&shared, || bindings::hv_vcpu_run(0)).unwrap();
+    registration::register(&shared, &memory, &[], Some(pci.clone())).unwrap();
+    registration::enter(&shared, || bindings::hv_vcpu_run(0)).unwrap();
     assert!(!SDK.lock().unwrap().pages.contains(&0x2000));
     let calls = SDK.lock().unwrap().calls;
     config_write(&pci, 0x10, 0x2040);
-    native_memory::enter(&shared, || bindings::hv_vcpu_run(0)).unwrap();
+    registration::enter(&shared, || bindings::hv_vcpu_run(0)).unwrap();
     assert_eq!(
         SDK.lock().unwrap().calls,
         calls,
@@ -210,14 +210,14 @@ fn real_entry_adapter_reconciles_bar_relocation_disable_and_checkpoint_restore()
             .contains_logical(0x2040, 1)
     );
     config_write(&pci, 0x10, 0x7020);
-    native_memory::enter(&shared, || bindings::hv_vcpu_run(1)).unwrap();
+    registration::enter(&shared, || bindings::hv_vcpu_run(1)).unwrap();
     assert!(SDK.lock().unwrap().pages.contains(&0x2000));
     assert!(!SDK.lock().unwrap().pages.contains(&0x7000));
     config_write(&pci, 4, 0);
-    native_memory::enter(&shared, || bindings::hv_vcpu_run(0)).unwrap();
+    registration::enter(&shared, || bindings::hv_vcpu_run(0)).unwrap();
     assert_eq!(SDK.lock().unwrap().pages.len(), 16);
     pci.lock().unwrap().restore_checkpoint(checkpoint).unwrap();
-    native_memory::enter(&shared, || bindings::hv_vcpu_run(1)).unwrap();
+    registration::enter(&shared, || bindings::hv_vcpu_run(1)).unwrap();
     assert!(!SDK.lock().unwrap().pages.contains(&0x2000));
     assert!(SDK.lock().unwrap().pages.contains(&0x7000));
     assert_eq!(SDK.lock().unwrap().entries.len(), 5);
@@ -227,22 +227,22 @@ fn real_entry_adapter_reconciles_bar_relocation_disable_and_checkpoint_restore()
 fn live_bar_map_failure_rolls_back_and_blocks_all_subsequent_entries() {
     let _serial = SERIAL.lock().unwrap();
     let memory = backing();
-    let shared = native_memory::Shared::default();
+    let shared = registration::Shared::default();
     let pci = bridge();
-    native_memory::register(&shared, &memory, &[], Some(pci.clone())).unwrap();
-    native_memory::enter(&shared, || bindings::hv_vcpu_run(0)).unwrap();
+    registration::register(&shared, &memory, &[], Some(pci.clone())).unwrap();
+    registration::enter(&shared, || bindings::hv_vcpu_run(0)).unwrap();
     let old = SDK.lock().unwrap().pages.clone();
     config_write(&pci, 0x10, 0x7020);
     {
         let mut sdk = SDK.lock().unwrap();
         sdk.fail = Some(sdk.calls + 2);
     }
-    assert!(native_memory::enter(&shared, || bindings::hv_vcpu_run(1)).is_err());
+    assert!(registration::enter(&shared, || bindings::hv_vcpu_run(1)).is_err());
     assert_eq!(SDK.lock().unwrap().pages, old);
     let calls = SDK.lock().unwrap().calls;
-    assert!(native_memory::enter(&shared, || bindings::hv_vcpu_run(0)).is_err());
+    assert!(registration::enter(&shared, || bindings::hv_vcpu_run(0)).is_err());
     let retained = shared.read().unwrap().as_ref().unwrap().backing.clone();
-    assert!(native_memory::validate_cpu_backing(&shared, &retained).is_err());
+    assert!(registration::validate_cpu_backing(&shared, &retained).is_err());
     assert_eq!(SDK.lock().unwrap().calls, calls);
     assert_eq!(SDK.lock().unwrap().entries.len(), 1);
 }
@@ -251,10 +251,10 @@ fn live_bar_map_failure_rolls_back_and_blocks_all_subsequent_entries() {
 fn real_adapter_retains_backing_and_blocks_entry_after_native_map_error() {
     let _serial = SERIAL.lock().unwrap();
     let memory = backing();
-    let shared = native_memory::Shared::default();
+    let shared = registration::Shared::default();
     SDK.lock().unwrap().fail = Some(2);
     assert!(
-        native_memory::register(
+        registration::register(
             &shared,
             &memory,
             &[MmioRange {
@@ -277,7 +277,7 @@ fn real_adapter_retains_backing_and_blocks_entry_after_native_map_error() {
             .next()
             .is_some()
     );
-    assert!(native_memory::enter(&shared, || bindings::hv_vcpu_run(0)).is_err());
+    assert!(registration::enter(&shared, || bindings::hv_vcpu_run(0)).is_err());
     assert!(SDK.lock().unwrap().entries.is_empty());
 }
 
@@ -285,7 +285,7 @@ fn real_adapter_retains_backing_and_blocks_entry_after_native_map_error() {
 fn rejected_pci_layout_never_publishes_registration_or_turns_retry_into_success() {
     let _serial = SERIAL.lock().unwrap();
     let memory = backing();
-    let shared = native_memory::Shared::default();
+    let shared = registration::Shared::default();
     let pci = bridge();
     let other = pci.clone();
     assert!(
@@ -297,10 +297,10 @@ fn rejected_pci_layout_never_publishes_registration_or_turns_retry_into_success(
         .is_err()
     );
     for _ in 0..2 {
-        assert!(native_memory::register(&shared, &memory, &[], Some(pci.clone())).is_err());
+        assert!(registration::register(&shared, &memory, &[], Some(pci.clone())).is_err());
         assert!(shared.read().unwrap().is_none());
         assert_eq!(SDK.lock().unwrap().calls, 0);
-        assert!(native_memory::validate_cpu_backing(&shared, memory.memory()).is_err());
+        assert!(registration::validate_cpu_backing(&shared, memory.memory()).is_err());
     }
 }
 
@@ -308,14 +308,14 @@ fn rejected_pci_layout_never_publishes_registration_or_turns_retry_into_success(
 fn real_adapter_holds_shared_mapping_guard_for_the_entire_native_entry() {
     let _serial = SERIAL.lock().unwrap();
     let memory = backing();
-    let shared = native_memory::Shared::default();
-    native_memory::register(&shared, &memory, &[], None).unwrap();
+    let shared = registration::Shared::default();
+    registration::register(&shared, &memory, &[], None).unwrap();
     let (entered_tx, entered_rx) = mpsc::channel();
     let (release_tx, release_rx) = mpsc::channel();
     SDK.lock().unwrap().pause = Some((entered_tx, release_rx));
     let other = shared.clone();
     let entry =
-        std::thread::spawn(move || native_memory::enter(&other, || bindings::hv_vcpu_run(3)));
+        std::thread::spawn(move || registration::enter(&other, || bindings::hv_vcpu_run(3)));
     entered_rx
         .recv_timeout(std::time::Duration::from_secs(5))
         .unwrap();

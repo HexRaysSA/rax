@@ -12,7 +12,7 @@ use std::os::fd::AsRawFd;
 use super::harness::{Harness, each_abi};
 use crate::abi::errno_table::*;
 use crate::abi::{LinuxAbi, Sysno};
-use crate::fs::fd::FileObject;
+use crate::filesystem::fd::FileObject;
 use crate::signal::*;
 
 const ADD: u64 = 1;

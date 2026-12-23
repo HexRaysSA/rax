@@ -316,8 +316,8 @@ make -C capi RAX_DEFAULT_FEATURES=0 RAX_FEATURES=guest-arm,jit
 cmake -S capi -B build -DRAX_DEFAULT_FEATURES=OFF -DRAX_FEATURES="guest-arm;jit"
 ```
 
-Without any guest the library still links, and every request for guest code
-returns `RAX_ERR_UNSUPPORTED`. Cargo unifies features between packages built
+Without any guest the library still links, and every valid request for guest
+code returns `RAX_ERR_UNSUPPORTED`. Cargo unifies features between packages built
 together, so build `rax-capi` with `-p rax-capi` to keep the selection.
 
 | feature | effect |

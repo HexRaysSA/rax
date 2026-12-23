@@ -2,7 +2,7 @@
 use super::*;
 use crate::config::{CliConfig, MemorySize};
 use crate::machine::riscv::virt::programs::{startup as image, supervisor_irq as program};
-use crate::timing::ClockMode;
+use rax_core::timing::ClockMode;
 use std::path::PathBuf;
 use std::sync::atomic::{AtomicU64, Ordering};
 use vm_memory::{Bytes, GuestAddress};

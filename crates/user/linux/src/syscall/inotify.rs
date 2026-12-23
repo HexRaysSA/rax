@@ -13,8 +13,8 @@ use std::sync::Arc;
 use super::super::abi::errno::Errno;
 use super::super::abi::errno_table::*;
 use super::super::abi::open::*;
-use super::super::fs::anon::Anon;
-use super::super::fs::fd::{FileObject, FileType, OpenFile};
+use super::super::filesystem::anon::Anon;
+use super::super::filesystem::fd::{FileObject, FileType, OpenFile};
 use super::super::fsnotify::bits::*;
 use super::super::fsnotify::hub::Read;
 use super::super::fsnotify::{Instance, Key, Obj};
@@ -365,7 +365,7 @@ pub fn fdinfo(inst: &Instance) -> String {
         Instance::Emulated(h) => {
             let mut s = String::new();
             for (wd, key, mask) in h.watches().unwrap_or_default() {
-                let (major, minor) = super::super::fs::host_dev(key.dev);
+                let (major, minor) = super::super::filesystem::host_dev(key.dev);
                 let sdev = if key.dev == PROC_DEV {
                     PROC_DEV as u32
                 } else {

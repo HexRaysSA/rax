@@ -276,8 +276,8 @@ installed ARM64/WoW64 calls only on Windows. C API and shipping-product gates
 remain separate evidence.
 
 The model checks are reproducible with `cargo test --locked
---no-default-features --lib` and selectors
-`user::windows::dll::native::raise::tests::`,
+--no-default-features -p rax-user-windows --lib` and selectors
+`dll::native::raise::tests::`,
 `native_second_chance_exception_bypasses_handlers_and_terminates`,
 `native_raise_exception_`, and `system_time`, each with `--test-threads=1`.
 The native control accepts `--architectures arm64 x64 x86` on ARM64 Windows.

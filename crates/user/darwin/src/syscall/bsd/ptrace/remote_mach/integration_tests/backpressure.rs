@@ -254,7 +254,7 @@ fn exercise_trace_reply_backpressure(
         assert!(!ptrace::wait_fds(&tracee.proc.tracing)[0].1);
     }
     if ordinary_exit {
-        use crate::process::{ExitStatus, RunStatus};
+        use crate::{process::ExitStatus, scheduling::RunStatus};
         tracee.proc.exit = Some(ExitStatus::Exited(42));
         assert_eq!(
             tracee.run_slice(1, &std::sync::atomic::AtomicBool::new(false)),
@@ -279,7 +279,7 @@ fn exercise_trace_reply_backpressure(
         if ordinary_exit {
             assert_eq!(
                 tracee.run_slice(1, &std::sync::atomic::AtomicBool::new(false)),
-                crate::process::RunStatus::Complete(crate::process::ExitStatus::Exited(42))
+                crate::scheduling::RunStatus::Complete(crate::process::ExitStatus::Exited(42))
             );
             assert!(!tracee.proc.tracing.output_barrier);
             return;
@@ -348,7 +348,7 @@ fn exercise_trace_reply_backpressure(
     } else if ordinary_exit {
         assert_eq!(
             tracee.run_slice(1, &std::sync::atomic::AtomicBool::new(false)),
-            crate::process::RunStatus::Blocked
+            crate::scheduling::RunStatus::Blocked
         );
         // A traced exit remains a guest zombie after its control reply has
         // drained. Dropping the tracer completes the dead-parent reap.
@@ -358,11 +358,11 @@ fn exercise_trace_reply_backpressure(
         let deadline = std::time::Instant::now() + std::time::Duration::from_secs(2);
         loop {
             match tracee.run_slice(1, &std::sync::atomic::AtomicBool::new(false)) {
-                crate::process::RunStatus::Complete(status) => {
+                crate::scheduling::RunStatus::Complete(status) => {
                     assert_eq!(status, crate::process::ExitStatus::Exited(42));
                     break;
                 }
-                crate::process::RunStatus::Blocked => {
+                crate::scheduling::RunStatus::Blocked => {
                     assert!(
                         std::time::Instant::now() < deadline,
                         "closed tracer was not reaped"
@@ -444,7 +444,7 @@ fn disconnected_tracer_does_not_strand_ordinary_exit() {
 
 #[test]
 fn ordinary_exit_flushes_queued_mach_reply() {
-    use crate::process::{ExitStatus, RunStatus};
+    use crate::{process::ExitStatus, scheduling::RunStatus};
     let (mut tracer, mut tracee, _) = pair();
     let link = tracee.proc.tracing.family.parent.as_mut().unwrap();
     for _ in 0..3 {
@@ -493,7 +493,7 @@ fn ordinary_exit_flushes_queued_mach_reply() {
 
 #[test]
 fn trace_me_announcement_survives_backpressure_and_exit() {
-    use crate::process::{ExitStatus, RunStatus};
+    use crate::{process::ExitStatus, scheduling::RunStatus};
     let (mut tracer, mut tracee, tid) = pair();
     let link = tracee.proc.tracing.family.parent.as_mut().unwrap();
     for _ in 0..3 {

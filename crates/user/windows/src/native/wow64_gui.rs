@@ -2,7 +2,7 @@
 
 use super::{WinArch, WinVersion, invalid, read_image};
 use crate::gui::{WOW64_DESKTOP_SESSION_EXTENT, Wow64Gdi};
-use sha2::{Digest, Sha256};
+use rax_digest::{Sha256, hex};
 use std::io;
 use std::path::{Path, PathBuf};
 
@@ -127,7 +127,7 @@ fn companion_library(directory: &Path, name: &str) -> io::Result<PathBuf> {
 }
 
 fn check_hash(path: &Path, expected: &str) -> io::Result<()> {
-    if format!("{:x}", Sha256::digest(read_image(path)?)) != expected {
+    if hex(Sha256::digest(read_image(path)?)) != expected {
         return Err(invalid(
             "WoW64 GUI paired contexts require the measured installed images",
         ));

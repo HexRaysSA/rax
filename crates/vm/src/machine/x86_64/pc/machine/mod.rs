@@ -1,116 +1,40 @@
 //! The bootable PC: device wiring, image loading and initial CPU state.
 
+#[cfg(test)]
+mod linux_boot_tests;
 mod owned_setup;
 
-#[cfg(any(target_arch = "x86", target_arch = "x86_64"))]
-mod native_imports {
-    pub use linux_loader::cmdline::Cmdline;
-    pub use linux_loader::configurator::linux::LinuxBootConfigurator;
-    pub use linux_loader::configurator::{BootConfigurator, BootParams};
-    pub use linux_loader::loader::bootparam::{boot_e820_entry, boot_params};
-    pub use linux_loader::loader::elf::PvhBootCapability;
-    pub use linux_loader::loader::{BzImage, KernelLoader, KernelLoaderResult, load_cmdline};
-}
-
-#[cfg(not(any(target_arch = "x86", target_arch = "x86_64")))]
-use super::bootparam;
-
-#[cfg(not(any(target_arch = "x86", target_arch = "x86_64")))]
-mod native_imports {
-    pub use super::bootparam::{
-        BootE820Entry as boot_e820_entry, BootParams as boot_params, KernelLoaderResult,
-        PvhBootCapability, SetupHeader,
-    };
-    pub use linux_loader::cmdline::Cmdline;
-
-    // Wrapper types to match linux-loader API
-    use vm_memory::{GuestAddress, GuestMemoryMmap};
-
-    pub fn load_cmdline(
-        mem: &GuestMemoryMmap,
-        addr: GuestAddress,
-        cmdline: &Cmdline,
-    ) -> Result<(), crate::error::Error> {
-        let s = cmdline
-            .as_cstring()
-            .map_err(|e| crate::error::Error::KernelLoad(format!("cmdline error: {e}")))?;
-        super::bootparam::load_cmdline(mem, addr, s.to_str().unwrap_or(""))
-    }
-
-    pub struct BzImage;
-    impl BzImage {
-        pub fn load<F: std::io::Read + std::io::Seek>(
-            mem: &GuestMemoryMmap,
-            kernel_offset: Option<GuestAddress>,
-            kernel_file: &mut F,
-            _highmem_start: Option<GuestAddress>,
-        ) -> Result<KernelLoaderResult, crate::error::Error> {
-            use std::io::{Read, Seek, SeekFrom};
-
-            let start = kernel_offset.unwrap_or(GuestAddress(0x1000000));
-
-            // Read entire file
-            kernel_file
-                .seek(SeekFrom::Start(0))
-                .map_err(|e| crate::error::Error::Io(e))?;
-            let mut data = Vec::new();
-            kernel_file
-                .read_to_end(&mut data)
-                .map_err(|e| crate::error::Error::Io(e))?;
-
-            super::bootparam::load_bzimage_from_bytes(mem, &data, start)
-        }
-    }
-
-    // Wrapper for boot params writing
-    pub struct LinuxBootConfigurator;
-    impl LinuxBootConfigurator {
-        pub fn write_bootparams(
-            params: &BootParams,
-            mem: &GuestMemoryMmap,
-        ) -> Result<(), crate::error::Error> {
-            super::bootparam::write_boot_params(mem, &params.params, params.addr)
-        }
-    }
-
-    pub struct BootParams {
-        pub params: boot_params,
-        pub addr: GuestAddress,
-    }
-
-    impl BootParams {
-        pub fn new(params: &boot_params, addr: GuestAddress) -> Self {
-            Self {
-                params: *params,
-                addr,
-            }
-        }
-    }
-}
-
+use super::bootparam::{
+    BootImage, BzImage, Cmdline, E820_RAM, E820_RESERVED, E820Entry, KEEP_SEGMENTS, LOADED_HIGH,
+    SetupHeader, ZeroPage, write_ram,
+};
 use super::{COM1_IRQ, PcDevices, bios_boot, kvm_setup_addresses, ram};
-use goblin::elf::Elf as GoblinElf;
-use native_imports::*;
+use rax_elf::{ELF_MAGIC, ProgramHeader};
 use tracing::{debug, info};
-use vm_memory::{Address, Bytes, GuestAddress, GuestMemory, GuestMemoryMmap};
+use vm_memory::{Address, Bytes, GuestAddress, GuestMemoryMmap};
 
-#[cfg(all(feature = "kvm", target_os = "linux", target_arch = "x86_64"))]
-use crate::backend::kvm::KvmVm;
-use crate::config::VmConfig;
-use crate::devices::bus::{IoBus, IoRange, MmioBus, MmioRange, SharedIoDevice};
-use crate::devices::debug::{self, DebugPort};
-use crate::devices::dma::Dma;
-use crate::devices::fdc::Fdc;
-use crate::devices::fw_cfg::FwCfg;
-use crate::devices::i8042::I8042;
-use crate::devices::ide::IdeController;
-use crate::devices::ioapic::IoApic;
-use crate::devices::rtc::{RTC_ADDRESS, RtcStub};
-use crate::devices::sysctl::SystemControl;
-use crate::error::{Error, Result};
-use crate::machine::{BootInfo, Machine, X86_64BootInfo, X86_64RealModeBootInfo};
+use crate::config::{BackendKind, VmConfig};
+use crate::machine::{
+    BoardDevices, BoardSetup, BootInfo, Machine, X86_64BootInfo, X86_64RealModeBootInfo,
+};
 use crate::memory::{PAGE_SIZE, align_down};
 use crate::vcpu::{CpuState, DescriptorTable, Registers, Segment, SystemRegisters, X86_64CpuState};
+#[cfg(all(feature = "kvm", target_os = "linux", target_arch = "x86_64"))]
+use rax_backend::kvm::KvmVm;
+use rax_core::error::{Error, Result};
+use rax_devices::bus::{IoBus, IoRange, MmioBus, MmioRange, SharedIoDevice, SharedMmioDevice};
+use rax_devices::dma::Dma;
+use rax_devices::firmware::fw_cfg::FwCfg;
+use rax_devices::input::i8042::I8042;
+use rax_devices::interrupt::ioapic::{IOAPIC_SIZE, IoApic};
+use rax_devices::pci::{PCI_CONFIG_ADDRESS, PciStub};
+use rax_devices::serial::debug::{self, DebugPort};
+use rax_devices::soc::sysctl::SystemControl;
+use rax_devices::storage::{fdc::Fdc, ide::IdeController};
+use rax_devices::timer::hpet::{HPET_BASE, HPET_SIZE, Hpet};
+use rax_devices::timer::rtc::{RTC_ADDRESS, RtcStub};
+use std::io;
+use std::path::Path;
 use std::sync::{Arc, Mutex};
 
 /// The primary IDE controller, stashed during device setup so the ISO boot path
@@ -151,13 +75,37 @@ const X86_CR4_PAE: u64 = 1 << 5;
 const EFER_LME: u64 = 1 << 8;
 const EFER_LMA: u64 = 1 << 10;
 
-const E820_RAM: u32 = 1;
-const E820_RESERVED: u32 = 2;
-
 const LOW_MEM_END: u64 = 0x9fc00;
 const BIOS_END: u64 = 0x100000;
 
 const KVM_RESERVED_SIZE: u64 = 0x4000;
+
+/// `type_of_loader` of a boot loader without an assigned identifier.
+const LOADER_UNDEFINED: u8 = 0xff;
+/// Offset of the 64-bit entry point in a bzImage's protected-mode kernel.
+const BZIMAGE_ENTRY64: u64 = 0x200;
+/// Replaces a bzImage's preferred load address with one close to the
+/// decompressor's `bp`.
+const BZIMAGE_PREF_ADDRESS: u64 = 0x5076000;
+
+/// A kernel in guest memory and what the boot setup needs to enter it.
+struct LoadedKernel {
+    entry: u64,
+    /// End of the kernel's RAM below the device window. The initrd goes above
+    /// it, because its pointer has 32 bits. ELF segments above 4 GiB do not
+    /// count.
+    low_end: u64,
+    /// Header for the zero page. A raw image is not Linux and gets no zero page.
+    setup_header: Option<SetupHeader>,
+}
+
+/// Names the file in an I/O error and keeps the error's kind.
+fn unreadable(what: &str, path: &Path, error: io::Error) -> Error {
+    Error::Io(io::Error::new(
+        error.kind(),
+        format!("failed to read {what} {}: {error}", path.display()),
+    ))
+}
 
 pub struct PcMachine;
 
@@ -169,21 +117,9 @@ impl PcMachine {
         PcMachine
     }
 
-    fn build_cmdline(cmdline: &str) -> Result<Cmdline> {
-        let mut cmdline_builder = Cmdline::new(4096)
-            .map_err(|e| Error::InvalidConfig(format!("invalid cmdline: {e}")))?;
-        cmdline_builder
-            .insert_str(cmdline)
-            .map_err(|e| Error::InvalidConfig(format!("invalid cmdline: {e}")))?;
-        Ok(cmdline_builder)
-    }
-
     /// Resolve the linked entry into one admitted segment's physical address.
     /// Legacy images that already supply a physical entry retain that convention.
-    fn elf_physical_entry(
-        entry: u64,
-        segments: &[&goblin::elf::program_header::ProgramHeader],
-    ) -> Result<u64> {
+    fn elf_physical_entry(entry: u64, segments: &[&ProgramHeader]) -> Result<u64> {
         let mut physical = None;
         for header in segments {
             let end = header
@@ -218,138 +154,187 @@ impl PcMachine {
             })
     }
 
-    /// Load an admitted PC kernel and retain the occupied low-RAM endpoint
-    /// separately from high ELF segments, so a 32-bit initrd pointer stays low.
+    /// Load a bzImage, an ELF kernel or, for any other file, a raw image.
     fn load_kernel_image(
         mem: &GuestMemoryMmap,
         config: &VmConfig,
         layout: ram::Layout,
         reserved_start: u64,
-    ) -> Result<(KernelLoaderResult, bool, Option<u64>, u64)> {
-        let kernel_data = std::fs::read(&config.kernel)?;
-        let kernel_size = kernel_data.len() as u64;
-        let is_bzimage = kernel_data.get(0x202..0x206) == Some(b"HdrS");
-        if is_bzimage {
-            let mut image = std::io::Cursor::new(kernel_data.as_slice());
-            let result = BzImage::load(
-                mem,
-                Some(GuestAddress(KERNEL_LOAD_ADDR)),
-                &mut image,
-                Some(GuestAddress(0)),
-            )
-            .map_err(|error| Error::KernelLoad(format!("failed to load bzImage: {error}")))?;
-            let end = result.kernel_end as u64;
-            if end >= reserved_start {
-                return Err(Error::KernelLoad(
-                    "kernel image overlaps reserved low RAM".into(),
-                ));
-            }
-            return Ok((result, false, None, end));
+    ) -> Result<LoadedKernel> {
+        let unreadable = |error| unreadable("kernel", &config.kernel, error);
+        let image = BootImage::open(&config.kernel).map_err(unreadable)?;
+        if BzImage::detect(&image).map_err(unreadable)? {
+            return Self::load_bzimage(mem, &image, reserved_start);
         }
-        if kernel_data.starts_with(b"\x7fELF") {
-            let elf = GoblinElf::parse(&kernel_data)
-                .map_err(|error| Error::KernelLoad(format!("failed to parse ELF: {error}")))?;
-            let segments: Vec<_> = elf
-                .program_headers
-                .iter()
-                .filter(|header| header.p_type == goblin::elf::program_header::PT_LOAD)
-                .collect();
-            if segments.iter().all(|header| header.p_memsz == 0) {
+        if image.has_magic(0, ELF_MAGIC).map_err(unreadable)? {
+            let bytes = image.into_bytes().map_err(unreadable)?;
+            return Self::load_elf(mem, &bytes, layout, reserved_start);
+        }
+        Self::load_raw(mem, &image, layout, reserved_start)
+    }
+
+    fn load_bzimage(
+        mem: &GuestMemoryMmap,
+        image: &BootImage,
+        reserved_start: u64,
+    ) -> Result<LoadedKernel> {
+        let bzimage = BzImage::parse(image)?;
+        let end = KERNEL_LOAD_ADDR
+            .checked_add(bzimage.kernel_bytes())
+            .filter(|end| *end < reserved_start)
+            .ok_or_else(|| Error::KernelLoad("kernel image overlaps reserved low RAM".into()))?;
+
+        // The setup code and the compressed kernel are not patched: the
+        // decompressor reads its payload from the loaded image.
+        let mut header = bzimage.load(mem, GuestAddress(KERNEL_LOAD_ADDR))?;
+        header.set_pref_address(BZIMAGE_PREF_ADDRESS);
+
+        let entry = KERNEL_LOAD_ADDR + BZIMAGE_ENTRY64;
+        let mut entry_bytes = [0u8; 16];
+        mem.read_slice(&mut entry_bytes, GuestAddress(entry))
+            .map_err(|e| Error::KernelLoad(format!("failed to read bzImage entry point: {e}")))?;
+        debug!(
+            version = format!("{:#x}", header.version()),
+            loadflags = format!("{:#x}", header.loadflags()),
+            code32_start = format!("{:#x}", header.code32_start()),
+            init_size = format!("{:#x}", header.init_size()),
+            kernel_end = format!("{:#x}", end),
+            entry = format!("{:#x}", entry),
+            entry_bytes = format!("{:02x?}", entry_bytes),
+            "bzImage loaded"
+        );
+        Ok(LoadedKernel {
+            entry,
+            low_end: end,
+            setup_header: Some(header),
+        })
+    }
+
+    fn load_elf(
+        mem: &GuestMemoryMmap,
+        bytes: &[u8],
+        layout: ram::Layout,
+        reserved_start: u64,
+    ) -> Result<LoadedKernel> {
+        let elf = crate::machine::common::elf::parse(bytes)?;
+        let segments: Vec<_> = elf.load_segments().collect();
+        if segments.iter().all(|header| header.p_memsz == 0) {
+            return Err(Error::KernelLoad(
+                "ELF kernel has no loadable memory".into(),
+            ));
+        }
+        let mut kernel_end = KERNEL_LOAD_ADDR;
+        let mut low_end = KERNEL_LOAD_ADDR;
+        // Admit every segment before publishing any file or BSS bytes.
+        for header in &segments {
+            if header.p_filesz > header.p_memsz {
                 return Err(Error::KernelLoad(
-                    "ELF kernel has no loadable memory".into(),
+                    "ELF file extent exceeds its memory extent".into(),
                 ));
             }
-            let mut kernel_end = KERNEL_LOAD_ADDR;
-            let mut low_end = KERNEL_LOAD_ADDR;
-            // Admit every segment before publishing any file or BSS bytes.
-            for header in &segments {
-                if header.p_filesz > header.p_memsz {
-                    return Err(Error::KernelLoad(
-                        "ELF file extent exceeds its memory extent".into(),
-                    ));
-                }
-                if header.p_memsz == 0 {
-                    continue;
-                }
-                if header.p_filesz != 0 {
-                    header
-                        .p_offset
-                        .checked_add(header.p_filesz)
-                        .filter(|end| *end <= kernel_size)
-                        .ok_or_else(|| {
-                            Error::KernelLoad("ELF file extent is outside its input".into())
-                        })?;
-                }
-                if header.p_paddr < BIOS_END || !layout.contains(header.p_paddr, header.p_memsz) {
-                    return Err(Error::KernelLoad(
-                        "ELF segment is outside usable PC RAM".into(),
-                    ));
-                }
-                let end = header.p_paddr + header.p_memsz;
-                if header.p_paddr < ram::LOW_END {
-                    if end > reserved_start {
-                        return Err(Error::KernelLoad(
-                            "ELF segment overlaps reserved low RAM".into(),
-                        ));
-                    }
-                    low_end = low_end.max(end);
-                }
-                kernel_end = kernel_end.max(end);
+            if header.p_memsz == 0 {
+                continue;
             }
-            let entry = Self::elf_physical_entry(elf.header.e_entry, &segments)?;
-            for header in segments.into_iter().filter(|header| header.p_memsz != 0) {
+            if header.p_filesz != 0 {
+                header
+                    .p_offset
+                    .checked_add(header.p_filesz)
+                    .filter(|end| *end <= bytes.len() as u64)
+                    .ok_or_else(|| {
+                        Error::KernelLoad("ELF file extent is outside its input".into())
+                    })?;
+            }
+            if header.p_paddr < BIOS_END || !layout.contains(header.p_paddr, header.p_memsz) {
+                return Err(Error::KernelLoad(
+                    "ELF segment is outside usable PC RAM".into(),
+                ));
+            }
+            let end = header.p_paddr + header.p_memsz;
+            if header.p_paddr < ram::LOW_END {
+                if end > reserved_start {
+                    return Err(Error::KernelLoad(
+                        "ELF segment overlaps reserved low RAM".into(),
+                    ));
+                }
+                low_end = low_end.max(end);
+            }
+            kernel_end = kernel_end.max(end);
+        }
+        let entry = Self::elf_physical_entry(elf.entry(), &segments)?;
+        for header in segments.into_iter().filter(|header| header.p_memsz != 0) {
+            if header.p_filesz != 0 {
                 let begin = header.p_offset as usize;
                 let end = begin + header.p_filesz as usize;
-                if begin != end {
-                    mem.write_slice(&kernel_data[begin..end], GuestAddress(header.p_paddr))?;
-                }
-                // A large sparse BSS does not require an equally large host
-                // allocation. Every chunk stays in the admitted segment.
-                let zeros = [0u8; 64 * 1024];
-                let mut address = header.p_paddr + header.p_filesz;
-                let end = header.p_paddr + header.p_memsz;
-                while address < end {
-                    let count = (end - address).min(zeros.len() as u64) as usize;
-                    mem.write_slice(&zeros[..count], GuestAddress(address))?;
-                    address += count as u64;
-                }
+                write_ram(
+                    mem,
+                    GuestAddress(header.p_paddr),
+                    &bytes[begin..end],
+                    "ELF segment",
+                )?;
             }
-            let result = KernelLoaderResult {
-                kernel_load: GuestAddress(KERNEL_LOAD_ADDR),
-                kernel_end,
-                setup_header: None,
-                pvh_boot_cap: PvhBootCapability::PvhEntryNotPresent,
-            };
-            return Ok((result, true, Some(entry), low_end));
+            // A large sparse BSS does not require an equally large host
+            // allocation. Every chunk stays in the admitted segment.
+            let zeros = [0u8; 64 * 1024];
+            let mut address = header.p_paddr + header.p_filesz;
+            let end = header.p_paddr + header.p_memsz;
+            while address < end {
+                let count = (end - address).min(zeros.len() as u64) as usize;
+                write_ram(mem, GuestAddress(address), &zeros[..count], "ELF BSS")?;
+                address += count as u64;
+            }
         }
+        debug!(
+            entry = format!("{:#x}", entry),
+            kernel_end = format!("{:#x}", kernel_end),
+            "ELF kernel loaded"
+        );
+        Ok(LoadedKernel {
+            entry,
+            low_end,
+            // An ELF kernel supplies no header, so every field RAX does not set
+            // is zero.
+            setup_header: Some(SetupHeader::default()),
+        })
+    }
+
+    fn load_raw(
+        mem: &GuestMemoryMmap,
+        image: &BootImage,
+        layout: ram::Layout,
+        reserved_start: u64,
+    ) -> Result<LoadedKernel> {
+        let size = image.len();
         let end = KERNEL_LOAD_ADDR
-            .checked_add(kernel_size)
+            .checked_add(size)
             .filter(|end| *end < reserved_start)
             .ok_or_else(|| Error::KernelLoad("raw kernel overlaps reserved low RAM".into()))?;
-        if !layout.contains(KERNEL_LOAD_ADDR, kernel_size) {
+        if !layout.contains(KERNEL_LOAD_ADDR, size) {
             return Err(Error::KernelLoad(
                 "raw kernel is outside usable PC RAM".into(),
             ));
         }
-        mem.write_slice(&kernel_data, GuestAddress(KERNEL_LOAD_ADDR))?;
-        let result = KernelLoaderResult {
-            kernel_load: GuestAddress(KERNEL_LOAD_ADDR),
-            kernel_end: end,
+        image.copy_to_guest(0..size, mem, GuestAddress(KERNEL_LOAD_ADDR), "raw kernel")?;
+        info!(
+            entry = format!("{:#x}", KERNEL_LOAD_ADDR),
+            "raw binary entry point"
+        );
+        Ok(LoadedKernel {
+            entry: KERNEL_LOAD_ADDR,
+            low_end: end,
             setup_header: None,
-            pvh_boot_cap: PvhBootCapability::PvhEntryNotPresent,
-        };
-        Ok((result, false, None, end))
+        })
     }
 
     fn load_initrd(
         mem: &GuestMemoryMmap,
-        initrd_path: &std::path::Path,
+        initrd_path: &Path,
         max_addr: u64,
         kernel_end: u64,
     ) -> Result<(GuestAddress, u64)> {
         info!(path = %initrd_path.display(), "loading initrd");
-        let buf = std::fs::read(initrd_path)?;
-        let size = buf.len() as u64;
+        let image = BootImage::open(initrd_path)
+            .map_err(|error| unreadable("initrd", initrd_path, error))?;
+        let size = image.len();
         if size == 0 {
             return Err(Error::KernelLoad("initrd is empty".to_string()));
         }
@@ -364,28 +349,28 @@ impl PcMachine {
             ));
         }
         let start_addr = GuestAddress(start);
-        mem.write_slice(&buf, start_addr)?;
+        image.copy_to_guest(0..size, mem, start_addr, "initrd")?;
         Ok((start_addr, size))
     }
 
-    fn build_e820(layout: ram::Layout, reserved_start: u64) -> Vec<boot_e820_entry> {
+    fn build_e820(layout: ram::Layout, reserved_start: u64) -> Vec<E820Entry> {
         let mut entries = Vec::new();
         if LOW_MEM_END > 0 {
-            entries.push(boot_e820_entry {
+            entries.push(E820Entry {
                 addr: 0,
                 size: LOW_MEM_END,
                 type_: E820_RAM,
             });
         }
         if BIOS_END > LOW_MEM_END {
-            entries.push(boot_e820_entry {
+            entries.push(E820Entry {
                 addr: LOW_MEM_END,
                 size: BIOS_END - LOW_MEM_END,
                 type_: E820_RESERVED,
             });
         }
         if reserved_start > BIOS_END {
-            entries.push(boot_e820_entry {
+            entries.push(E820Entry {
                 addr: BIOS_END,
                 size: reserved_start - BIOS_END,
                 type_: E820_RAM,
@@ -397,14 +382,14 @@ impl PcMachine {
             } else {
                 layout.low_end
             };
-            entries.push(boot_e820_entry {
+            entries.push(E820Entry {
                 addr: reserved_start,
                 size: reserved_end - reserved_start,
                 type_: E820_RESERVED,
             });
         }
         if let Some(high) = layout.high() {
-            entries.push(boot_e820_entry {
+            entries.push(E820Entry {
                 addr: high.start,
                 size: high.end - high.start,
                 type_: E820_RAM,
@@ -664,6 +649,42 @@ impl Machine for PcMachine {
         self.setup_pc_devices(io_bus, mmio_bus).map(Some)
     }
 
+    fn setup_pci_bridge(
+        &self,
+        io_bus: &mut IoBus,
+        mmio_bus: &mut MmioBus,
+    ) -> Result<Option<Arc<Mutex<PciStub>>>> {
+        let bridge = Arc::new(Mutex::new(PciStub::new()));
+        io_bus.register(
+            IoRange {
+                base: PCI_CONFIG_ADDRESS,
+                len: 8,
+            },
+            Box::new(SharedIoDevice::new(bridge.clone())),
+        )?;
+        // The buses pass accesses that no fixed range claims to the bridge,
+        // which knows the current addresses of the PCI BARs.
+        io_bus.set_pci(bridge.clone());
+        mmio_bus.set_pci(bridge.clone());
+        Ok(Some(bridge))
+    }
+
+    fn setup_board_devices(
+        &self,
+        setup: &BoardSetup<'_>,
+        io_bus: &mut IoBus,
+        mmio_bus: &mut MmioBus,
+    ) -> Result<BoardDevices> {
+        let devices = BoardDevices::with_uart(self.serial_mmio_base(), setup, io_bus, mmio_bus)?;
+        if let Some(pc) = setup.pc {
+            pc.sysctl
+                .lock()
+                .map_err(|_| Error::Emulator("system control speaker lock poisoned".into()))?
+                .bind_speaker_pit(devices.pit.clone(), setup.backend == BackendKind::Kvm);
+        }
+        Ok(devices)
+    }
+
     fn load_kernel_with_devices(
         &self,
         mem: &GuestMemoryMmap,
@@ -850,8 +871,7 @@ mod tests {
         let entries =
             PcMachine::build_e820(ram::Layout::new(512 * 1024 * 1024).unwrap(), 0x1fffc000);
         assert!(entries.len() >= 3);
-        let first_type = unsafe { std::ptr::read_unaligned(std::ptr::addr_of!(entries[0].type_)) };
-        assert_eq!(first_type, E820_RAM);
+        assert_eq!(entries[0].type_, E820_RAM);
     }
 
     #[test]

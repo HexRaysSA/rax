@@ -4,8 +4,8 @@ use super::legacy::LegacyConfig;
 use super::{CHECKPOINT_MAGIC, CHECKPOINT_VERSION, DeviceState, EmulatorState, Snapshot};
 use super::{CpuSnapshots, PciSnapshot, PhysicalMemorySnapshot, SnapshotBundle};
 use crate::config::CheckpointConfig;
-use crate::error::{Error, Result};
 use crate::{memory::validate_guest_memory_size, vcpu::state::CpuState};
+use rax_core::error::{Error, Result};
 use serde::{Deserialize, Serialize, de::DeserializeOwned};
 use std::collections::BTreeSet;
 use std::fs::{File, OpenOptions};
@@ -52,26 +52,26 @@ fn io(error: std::io::Error) -> Error {
 fn encode<T: Serialize>(value: &T, limit: u64) -> Result<Vec<u8>> {
     let limit = usize::try_from(limit)
         .map_err(|_| invalid("checkpoint section limit exceeds host width"))?;
-    crate::codec::serialize_limited(value, limit)
+    rax_core::codec::serialize_limited(value, limit)
         .map_err(|e| invalid(format!("Failed to serialize checkpoint section: {e}")))
 }
 fn decode<T: DeserializeOwned>(bytes: &[u8], limit: u64) -> Result<T> {
     let decoded = match limit {
-        MAX_CONFIG => crate::codec::deserialize_limited::<T, { MAX_CONFIG as usize }>(bytes),
-        MAX_METADATA => crate::codec::deserialize_limited::<T, { MAX_METADATA as usize }>(bytes),
+        MAX_CONFIG => rax_core::codec::deserialize_limited::<T, { MAX_CONFIG as usize }>(bytes),
+        MAX_METADATA => rax_core::codec::deserialize_limited::<T, { MAX_METADATA as usize }>(bytes),
         _ => return Err(invalid("unknown checkpoint section limit")),
     };
     decoded.map_err(|e| invalid(format!("Failed to deserialize checkpoint section: {e}")))
 }
 fn legacy_value<T: DeserializeOwned, R: Read>(reader: &mut R, limit: u64) -> Result<T> {
     let decoded = match limit {
-        4 => crate::codec::deserialize_from_limited::<_, T, 4>(reader),
-        8 => crate::codec::deserialize_from_limited::<_, T, 8>(reader),
+        4 => rax_core::codec::deserialize_from_limited::<_, T, 4>(reader),
+        8 => rax_core::codec::deserialize_from_limited::<_, T, 8>(reader),
         MAX_CONFIG => {
-            crate::codec::deserialize_from_limited::<_, T, { MAX_CONFIG as usize }>(reader)
+            rax_core::codec::deserialize_from_limited::<_, T, { MAX_CONFIG as usize }>(reader)
         }
         MAX_METADATA => {
-            crate::codec::deserialize_from_limited::<_, T, { MAX_METADATA as usize }>(reader)
+            rax_core::codec::deserialize_from_limited::<_, T, { MAX_METADATA as usize }>(reader)
         }
         _ => return Err(invalid("unknown legacy checkpoint value limit")),
     };

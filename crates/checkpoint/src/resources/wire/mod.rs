@@ -2,6 +2,7 @@
 
 use super::*;
 use crate::stream::{FallibleBytes, compressed_limit};
+use rax_digest::OverlappedSha256;
 use std::io::{Cursor, Read, Write};
 use std::sync::OnceLock;
 
@@ -127,31 +128,33 @@ impl ResourcesSnapshot {
                     .map_err(invalid)?
                     .single_frame();
             decoder.window_log_max(WINDOW_LOG_MAX).map_err(invalid)?;
+            let mut digest = OverlappedSha256::new(record.key.size);
             let mut bytes = Vec::new();
-            let mut chunk = [0u8; 64 * 1024];
             loop {
                 let remaining = record
                     .key
                     .size
                     .checked_sub(bytes.len() as u64)
                     .ok_or_else(|| invalid("resource exceeds declared size"))?;
-                let wanted = usize::try_from(remaining.min(chunk.len() as u64 - 1) + 1).unwrap();
-                let count = decoder.read(&mut chunk[..wanted]).map_err(invalid)?;
-                if count == 0 {
+                let chunk = digest
+                    .fill(|buffer| {
+                        let wanted = remaining.min(buffer.len() as u64 - 1) as usize + 1;
+                        decoder.read(&mut buffer[..wanted])
+                    })
+                    .map_err(invalid)?;
+                if chunk.is_empty() {
                     break;
                 }
-                if count as u64 > remaining {
+                if chunk.len() as u64 > remaining {
                     return Err(invalid("resource exceeds declared size"));
                 }
-                bytes.try_reserve(count).map_err(invalid)?;
-                bytes.extend_from_slice(&chunk[..count]);
+                bytes.try_reserve(chunk.len()).map_err(invalid)?;
+                bytes.extend_from_slice(chunk);
             }
             if decoder.finish().position() != record.data.len() as u64 {
                 return Err(invalid("trailing bytes or concatenated resource frames"));
             }
-            if bytes.len() as u64 != record.key.size
-                || <[u8; 32]>::from(Sha256::digest(&bytes)) != record.key.digest
-            {
+            if bytes.len() as u64 != record.key.size || digest.finalize() != record.key.digest {
                 return Err(invalid("resource size or SHA-256 mismatch"));
             }
             entries.insert(record.key, Arc::new(bytes));

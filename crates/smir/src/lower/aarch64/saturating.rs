@@ -3,6 +3,7 @@
 use crate::ir::ops::{
     ArmSimdSaturatingForm, ArmSimdSaturatingKind, ArmSimdSaturatingOp, OpKind, SmirOp,
 };
+use crate::ir::types::{VReg, VecElementType};
 use crate::lower::LowerError;
 
 use super::Aarch64Lowerer;
@@ -102,6 +103,41 @@ impl Aarch64Lowerer {
             }
         };
         self.emit(instruction);
+        Ok(())
+    }
+
+    /// Lower signed/unsigned saturating packed integer add/sub (`SQADD`/`UQADD`/`SQSUB`/`UQSUB`).
+    pub(super) fn lower_vaddsub_sat(
+        &mut self,
+        dst: VReg,
+        src1: VReg,
+        src2: VReg,
+        elem: VecElementType,
+        lanes: u8,
+        subtract: bool,
+        signed: bool,
+    ) -> Result<(), LowerError> {
+        let rd = Self::fp_reg(dst)?;
+        let rn = Self::fp_reg(src1)?;
+        let rm = Self::fp_reg(src2)?;
+        if elem == VecElementType::I64 && lanes == 1 {
+            // Scalar SQADD/UQADD/SQSUB/UQSUB Dd, Dn, Dm.
+            let u = u32::from(!signed);
+            let opcode = if subtract { 0b00101 } else { 0b00001 };
+            self.emit(
+                0x5ee0_0400
+                    | (u << 29)
+                    | ((rm as u32) << 16)
+                    | (opcode << 11)
+                    | ((rn as u32) << 5)
+                    | (rd as u32),
+            );
+            return Ok(());
+        }
+        let (q, size) = Self::simd_integer_shape(elem, lanes)?;
+        let u = u32::from(!signed);
+        let opcode = if subtract { 0b00101 } else { 0b00001 };
+        self.emit_simd_three_same(rd, rn, rm, q, u, size, opcode);
         Ok(())
     }
 }

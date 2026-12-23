@@ -10,11 +10,11 @@ use std::sync::Arc;
 use super::{Buf, MigResult, Out, OutDesc, Req, ids, is_task, null_port};
 use crate::mach::ipc::{KObject, Right, disp};
 use crate::mach::kr::{self, KernReturn};
+use crate::memory::{self, VmFlags};
 use crate::syscall::Ctx;
 use crate::syscall::mach::entry;
 use crate::syscall::mach::reclaim;
 use crate::syscall::mach::vm as mvm;
-use crate::vm::{self, VmFlags};
 use rax_user_core::mm::{Backing, Mapping, Vma};
 
 /// vm_user.c's zero-size fast path and vm_map_machine_attribute's range,
@@ -141,8 +141,8 @@ pub fn serve(ctx: &mut Ctx<'_>, req: &mut Req) -> MigResult {
             // for anonymous memory).
             let (plain_cur, plain_max) =
                 (cur & !entry::VM_PROT_IS_MASK, max & !entry::VM_PROT_IS_MASK);
-            if plain_max & !vm::VM_PROT_ALL != 0
-                || plain_cur & !vm::VM_PROT_ALL != 0
+            if plain_max & !memory::VM_PROT_ALL != 0
+                || plain_cur & !memory::VM_PROT_ALL != 0
                 || inh > 2
                 || plain_cur & !plain_max != 0
             {
@@ -182,7 +182,7 @@ pub fn serve(ctx: &mut Ctx<'_>, req: &mut Req) -> MigResult {
                                 ctx.proc, h, size, offset, cur, max,
                             )?;
                             let mapping = Mapping {
-                                perms: vm::perms(cur),
+                                perms: memory::perms(cur),
                                 backing: Backing::Shared { object, offset: 0 },
                                 shared: true,
                                 name: None,
@@ -195,7 +195,7 @@ pub fn serve(ctx: &mut Ctx<'_>, req: &mut Req) -> MigResult {
                                 crate::bridge::map_object(h, size, offset, cur, max)?;
                             let mapping = Mapping {
                                 flags: VmFlags::new(max, inh, flags >> 24).bits(),
-                                ..Mapping::anonymous(vm::perms(cur))
+                                ..Mapping::anonymous(memory::perms(cur))
                             };
                             (mapping, Some(data))
                         }
@@ -461,7 +461,7 @@ fn read(ctx: &Ctx<'_>, addr: u64, size: u64) -> Result<Vec<u8>, KernReturn> {
         return Err(kr::KERN_INVALID_ADDRESS);
     }
     for v in ctx.proc.space.vmas_in(lo, hi) {
-        if vm::prot(v.perms) & vm::VM_PROT_READ == 0 {
+        if memory::prot(v.perms) & memory::VM_PROT_READ == 0 {
             return Err(kr::KERN_PROTECTION_FAILURE);
         }
     }
@@ -501,7 +501,7 @@ fn write(ctx: &Ctx<'_>, addr: u64, data: &[u8]) -> MigResult {
         return Err(kr::KERN_INVALID_ADDRESS);
     }
     for v in ctx.proc.space.vmas_in(lo, hi) {
-        if vm::prot(v.perms) & vm::VM_PROT_WRITE == 0 {
+        if memory::prot(v.perms) & memory::VM_PROT_WRITE == 0 {
             return Err(if data.len() <= small {
                 kr::KERN_INVALID_ADDRESS
             } else {
@@ -669,7 +669,7 @@ fn region_info(
 ) -> Result<(Vma, Vec<u32>), KernReturn> {
     let v = entry_at_or_after(ctx, addr)?;
     let f = VmFlags::from_bits(v.flags);
-    let prot = vm::prot(v.perms);
+    let prot = memory::prot(v.perms);
     let off = backing_offset(&v);
     let w = match fl {
         region::BASIC_INFO_64 => {
@@ -755,7 +755,7 @@ fn region_info(
 fn submap_info(ctx: &Ctx<'_>, addr: u64, count: u32) -> Result<(Vma, Vec<u32>), KernReturn> {
     let v = entry_at_or_after(ctx, addr)?;
     let f = VmFlags::from_bits(v.flags);
-    let prot = vm::prot(v.perms);
+    let prot = memory::prot(v.perms);
     let off = backing_offset(&v);
     let r = resident(ctx, &v);
     let smode = share_mode(&v, r);
@@ -825,7 +825,7 @@ fn submap_info(ctx: &Ctx<'_>, addr: u64, count: u32) -> Result<(Vma, Vec<u32>), 
 #[cfg(test)]
 mod attribute_tests {
     use super::*;
-    use crate::{abi::DarwinAbi, process::bounded_tests::process};
+    use crate::{abi::DarwinAbi, tests::harness::process};
 
     #[test]
     fn cache_attribute_validates_range_before_attribute_and_preserves_zero_size_fast_path() {

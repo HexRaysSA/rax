@@ -6,6 +6,7 @@ on:
   pull_request:
     paths:
       - 'capi/**'
+      - 'crates/**'
       - 'src/**'
       - 'vendor/vm-memory/**'
       - 'tools/capi/**'

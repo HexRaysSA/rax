@@ -2,7 +2,7 @@
 use super::*;
 use crate::config::{CliConfig, MemorySize};
 use crate::snapshot::SnapshotBundle;
-use crate::timing::ClockMode;
+use rax_core::timing::ClockMode;
 use std::path::PathBuf;
 use std::sync::atomic::{AtomicU64, Ordering};
 static NEXT: AtomicU64 = AtomicU64::new(0);
@@ -50,7 +50,7 @@ fn mark(vm: &mut Vmm) {
         let cluster = vm
             .vm
             .as_any()
-            .downcast_ref::<crate::backend::emulator::EmulatorVm>()
+            .downcast_ref::<EmulatorVm>()
             .unwrap()
             .arm_cluster()
             .unwrap();
@@ -77,7 +77,7 @@ fn bytes(vm: &Vmm) -> Vec<Vec<u8>> {
     vm.capture_cpu_states()
         .unwrap()
         .into_iter()
-        .map(|e| crate::codec::serialize(&(e.state, e.emulator)).unwrap())
+        .map(|e| rax_core::codec::serialize(&(e.state, e.emulator)).unwrap())
         .collect()
 }
 fn represented(vm: &Vmm) -> SnapshotBundle {
@@ -170,11 +170,11 @@ fn shared_arm_source_graph_rejects_an_absent_private_section_before_publication(
         let cluster = target
             .vm
             .as_any()
-            .downcast_ref::<crate::backend::emulator::EmulatorVm>()
+            .downcast_ref::<EmulatorVm>()
             .unwrap()
             .arm_cluster()
             .unwrap();
-        let controller = crate::codec::serialize(&cluster.checkpoint().unwrap()).unwrap();
+        let controller = rax_core::codec::serialize(&cluster.checkpoint().unwrap()).unwrap();
         let error = target
             .restore_snapshot_bundle(&incomplete)
             .unwrap_err()
@@ -187,7 +187,7 @@ fn shared_arm_source_graph_rejects_an_absent_private_section_before_publication(
         assert_eq!(bytes(&target), before);
         assert_eq!(target.coordinator, coordinator);
         assert_eq!(
-            crate::codec::serialize(&cluster.checkpoint().unwrap()).unwrap(),
+            rax_core::codec::serialize(&cluster.checkpoint().unwrap()).unwrap(),
             controller
         );
         assert_eq!(target.guest_mem.try_read_all().unwrap(), vec![0xa5; 4096]);

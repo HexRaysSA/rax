@@ -16,7 +16,7 @@ fn synthetic(_: &mut crate::hle::Ctx) -> ApiResult {
     Err(ApiErr::Internal("FLS exit requires an exit code".into()))
 }
 
-pub(super) fn begin(p: &mut Proc, t: &mut Thread, code: u32, process: bool) -> Outcome {
+pub(crate) fn begin(p: &mut Proc, t: &mut Thread, code: u32, process: bool) -> Outcome {
     let sp = t.cpu.sp();
     let site = CallSite {
         api: &EXIT,

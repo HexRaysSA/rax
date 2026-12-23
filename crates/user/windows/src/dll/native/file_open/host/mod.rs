@@ -5,7 +5,7 @@ mod unix;
 mod windows;
 use super::super::file_attributes::path::Resolved;
 use super::super::named_object::{Checked, status};
-use crate::fs::FileIdentity;
+use crate::filesystem::FileIdentity;
 use crate::hle::Ctx;
 use std::fs::File;
 

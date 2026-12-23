@@ -1,0 +1,355 @@
+//! What the native tiers need to know about an instruction word before lifting.
+//!
+//! These rules read the original encoding. After optimization the operands no
+//! longer show how the guest named them: SP and X29 are interchangeable once
+//! `mov x29, sp` has run, but only an access through SP is alignment-checked.
+
+use super::*;
+
+/// `NOP`.
+const NOP: u32 = 0xd503_201f;
+
+/// Register number that names SP as a base or as an address result.
+const SP: u32 = 31;
+
+/// Whether `raw` always ends a region, so that the interpreter executes it.
+///
+/// This covers exception generation and return, and the system instructions.
+/// `NOP`, `YIELD`, `DMB`, `DSB` and `CLREX` stay native, as do the hints that
+/// [`is_inert_hint`] accepts for the CPU's features.
+pub(super) fn is_frontier_terminal_word(raw: u32) -> bool {
+    // SVC, HVC, SMC, BRK, HLT and DCPS1-3.
+    if raw & 0xff00_0000 == 0xd400_0000 {
+        return true;
+    }
+    // System instructions: MSR, MRS, SYS, hints, barriers and PSTATE writes.
+    if raw & 0xffc0_0000 == 0xd500_0000 {
+        if raw == NOP || raw == 0xd503_203f {
+            return false;
+        }
+        // Barriers with CRn = 3: CLREX (op2 = 2), DSB (4) and DMB (5).
+        if raw & 0xffff_f01f == 0xd503_301f {
+            return !matches!((raw >> 5) & 7, 2 | 4 | 5);
+        }
+        return true;
+    }
+    // ERET, ERETAA and ERETAB, then DRPS.
+    if raw & 0xffff_f3e0 == 0xd69f_03e0 || raw == 0xd6bf_03e0 {
+        return true;
+    }
+    // UDF #imm16.
+    raw & 0xffff_0000 == 0
+}
+
+/// Whether `raw` is a hint that has no effect on a CPU with `features`.
+///
+/// The pointer-authentication hints are `NOP`s without `FEAT_PAuth`. A `BTI`
+/// checks PSTATE.BTYPE on entry, which is zero inside native code. The wait and
+/// event hints and `YIELD` act on the scheduler. Any hint not listed here stays
+/// with the interpreter.
+pub(super) fn is_inert_hint(raw: u32, features: ArmFeatures) -> bool {
+    if raw & 0xffff_f01f != NOP {
+        return false;
+    }
+    match (raw >> 5) & 0x7f {
+        // NOP, DGH, ESB, PSB CSYNC, TSB CSYNC, CSDB and CLRBHB.
+        0 | 6 | 16 | 17 | 18 | 20 | 22 => true,
+        // BTI, and its c, j and jc forms.
+        32 | 34 | 36 | 38 => true,
+        // XPACLRI and the PACxx/AUTxx forms with fixed operands.
+        7 | 8 | 10 | 12 | 14 | 24..=31 => !features.contains(ArmFeatures::PACA),
+        _ => false,
+    }
+}
+
+/// The word to lift in place of `raw`: `NOP` for a hint without effect.
+pub(super) fn lifted_word(raw: u32, features: ArmFeatures) -> u32 {
+    if is_inert_hint(raw, features) {
+        NOP
+    } else {
+        raw
+    }
+}
+
+/// Whether `raw` may only run in the interpreter at `current_el` because it
+/// accesses memory with other permissions than an ordinary load or store.
+///
+/// `LDTR*` and `STTR*` check EL0 permissions when executed at a higher level.
+pub(super) fn is_unprivileged_access(raw: u32, current_el: u8) -> bool {
+    current_el != 0 && raw & 0x3b20_0c00 == 0x3800_0800
+}
+
+/// Whether `raw` is one of the 64-bit unprivileged pairs `LDTP`, `STTP`,
+/// `LDTNP` and `STTNP`. They are UNDEFINED without their feature, which the
+/// lifter does not check, and the interpreter decides that at every level.
+pub(super) fn is_unprivileged_pair(raw: u32) -> bool {
+    raw & 0xfe00_0000 == 0xe800_0000
+}
+
+/// Whether `raw` is `BR` or `BLR`, which set PSTATE.BTYPE under `FEAT_BTI`.
+pub(super) fn sets_branch_type(raw: u32) -> bool {
+    raw & 0xffdf_fc1f == 0xd61f_0000
+}
+
+/// Whether `raw` is a load or store with SP as its base register, which makes
+/// it subject to the SP alignment check. Prefetches count too, although they
+/// are not checked: refusing native code for them is always safe.
+pub(super) fn is_sp_based_access(raw: u32) -> bool {
+    // The load and store class has op0 = x1x0. A literal load has no base
+    // register; its immediate covers that field.
+    let load_or_store = (raw >> 25) & 0b0101 == 0b0100;
+    let literal = raw & 0x3b00_0000 == 0x1800_0000;
+    load_or_store && !literal && (raw >> 5) & 0x1f == SP
+}
+
+/// Whether `raw`, which writes SP, leaves a 16-byte aligned SP aligned.
+///
+/// `false` is always a safe answer: the region then ends before `raw`, and the
+/// check on entering the next one sees the new SP.
+pub(super) fn keeps_sp_aligned(raw: u32) -> bool {
+    let rn = (raw >> 5) & 0x1f;
+    // ADD and SUB (immediate), 64-bit, without flags. Bit 22 shifts by 12.
+    if raw & 0xbf80_0000 == 0x9100_0000 {
+        let immediate = (raw >> 10) & 0xfff;
+        let shifted = raw & (1 << 22) != 0;
+        return rn == SP && (shifted || immediate % 16 == 0);
+    }
+    // AND (immediate), 64-bit: aligned if the mask clears bits [3:0].
+    if raw & 0xff80_0000 == 0x9200_0000 {
+        return bitmask_immediate(raw).is_some_and(|mask| mask & 0xf == 0);
+    }
+    if rn != SP {
+        return false;
+    }
+    // Load/store pair, post-indexed (01) or pre-indexed (11).
+    if raw & 0x3a80_0000 == 0x2880_0000 {
+        let opc = raw >> 30;
+        let vector = raw & (1 << 26) != 0;
+        let scale = match (vector, opc) {
+            (false, 0) => 2,
+            (false, 2) => 3,
+            (true, 0..=2) => 2 + opc,
+            // LDPSW, STGP and unallocated forms.
+            _ => return false,
+        };
+        let units = (raw >> 15) & 0x7f;
+        return (units << scale) % 16 == 0;
+    }
+    // Load/store register, post-indexed (01) or pre-indexed (11), imm9.
+    if raw & 0x3b20_0400 == 0x3800_0400 {
+        return (raw >> 12) & 0xf == 0;
+    }
+    false
+}
+
+/// The 64-bit mask of a logical-immediate instruction, or `None` if reserved.
+fn bitmask_immediate(raw: u32) -> Option<u64> {
+    let n = (raw >> 22) & 1;
+    let immr = (raw >> 16) & 0x3f;
+    let imms = (raw >> 10) & 0x3f;
+    // The element size is the highest set bit of N:NOT(imms).
+    let selector = (n << 6) | (!imms & 0x3f);
+    let size = 1u32 << selector.checked_ilog2()?;
+    let levels = size.checked_sub(1).filter(|&levels| levels != 0)?;
+    let ones = (imms & levels) + 1;
+    if ones == size {
+        return None;
+    }
+    let rotation = immr & levels;
+    let element = (1u64 << ones) - 1;
+    let low_bits = u64::MAX >> (64 - size);
+    let rotated = if rotation == 0 {
+        element
+    } else {
+        ((element >> rotation) | (element << (size - rotation))) & low_bits
+    };
+    // Repeat the element over 64 bits.
+    Some(rotated * (u64::MAX / low_bits))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn frontiers_are_exact() {
+        for (raw, name) in [
+            (0xd400_0001, "svc #0"),
+            (0xd420_0000, "brk #0"),
+            (0xd538_4108, "mrs x8, sp_el0"),
+            (0xd503_42df, "msr daifset, #2"),
+            (0xd503_3fdf, "isb"),
+            (0xd503_30ff, "sb"),
+            (0xd503_207f, "wfi"),
+            (0xd69f_03e0, "eret"),
+            (0xd69f_0bff, "eretaa"),
+            (0xd69f_0fff, "eretab"),
+            (0xd6bf_03e0, "drps"),
+            (0x0000_0000, "udf #0"),
+        ] {
+            assert!(is_frontier_terminal_word(raw), "{name}");
+        }
+        for (raw, name) in [
+            (0xd503_201f, "nop"),
+            (0xd503_203f, "yield"),
+            (0xd503_3bbf, "dmb ish"),
+            (0xd503_3b9f, "dsb ish"),
+            (0xd503_3f5f, "clrex"),
+            (0xd65f_03c0, "ret"),
+            (0xd61f_0000, "br x0"),
+            (0xd63f_0000, "blr x0"),
+        ] {
+            assert!(!is_frontier_terminal_word(raw), "{name}");
+        }
+    }
+
+    #[test]
+    fn hints_are_inert_only_without_their_feature() {
+        let none = ArmFeatures::empty();
+        for (raw, name) in [
+            (0xd503_245f, "bti c"),
+            (0xd503_249f, "bti j"),
+            (0xd503_24df, "bti jc"),
+            (0xd503_229f, "csdb"),
+            (0xd503_221f, "esb"),
+            (0xd503_20df, "dgh"),
+        ] {
+            assert!(is_inert_hint(raw, none), "{name}");
+            assert!(is_inert_hint(raw, ArmFeatures::PACA), "{name} with PAuth");
+        }
+        for (raw, name) in [
+            (0xd503_233f, "paciasp"),
+            (0xd503_23bf, "autiasp"),
+            (0xd503_237f, "pacibsp"),
+            (0xd503_20ff, "xpaclri"),
+            (0xd503_211f, "pacia1716"),
+        ] {
+            assert!(is_inert_hint(raw, none), "{name}");
+            assert!(!is_inert_hint(raw, ArmFeatures::PACA), "{name} with PAuth");
+            assert_eq!(lifted_word(raw, none), NOP, "{name}");
+            assert_eq!(lifted_word(raw, ArmFeatures::PACA), raw, "{name}");
+        }
+        for (raw, name) in [
+            (0xd503_203f, "yield"),
+            (0xd503_205f, "wfe"),
+            (0xd503_207f, "wfi"),
+            (0xd503_209f, "sev"),
+            (0xd503_20bf, "sevl"),
+            (0xd503_227f, "gcsb dsync"),
+            (0xd503_251f, "chkfeat x16"),
+            (0xd503_3f9f, "dsb sy"),
+        ] {
+            assert!(!is_inert_hint(raw, none), "{name}");
+        }
+    }
+
+    #[test]
+    fn unprivileged_accesses_are_recognized_above_el0() {
+        for (raw, name) in [
+            (0xf840_0820, "ldtr x0, [x1]"),
+            (0xb840_0820, "ldtr w0, [x1]"),
+            (0x3840_0820, "ldtrb w0, [x1]"),
+            (0x7880_0820, "ldtrsh x0, [x1]"),
+            (0xb880_0820, "ldtrsw x0, [x1]"),
+            (0xf800_0820, "sttr x0, [x1]"),
+            (0x781f_f820, "sttrh w0, [x1, #-1]"),
+        ] {
+            assert!(is_unprivileged_access(raw, 1), "{name}");
+            assert!(is_unprivileged_access(raw, 2), "{name}");
+            assert!(!is_unprivileged_access(raw, 0), "{name}");
+        }
+        for (raw, name) in [
+            (0xf840_0020, "ldur x0, [x1]"),
+            (0xf840_0420, "ldr x0, [x1], #0"),
+            (0xf840_0c20, "ldr x0, [x1, #0]!"),
+            (0xf940_0020, "ldr x0, [x1]"),
+            (0xf862_6820, "ldr x0, [x1, x2]"),
+        ] {
+            assert!(!is_unprivileged_access(raw, 1), "{name}");
+        }
+        for raw in [0xe940_0440, 0xe900_0440, 0xe840_0440, 0xe8c1_0440] {
+            assert!(is_unprivileged_pair(raw), "{raw:#010x}");
+        }
+        for raw in [0xa940_0440, 0x6940_0440, 0xad40_0440, 0xec40_0440] {
+            assert!(!is_unprivileged_pair(raw), "{raw:#010x}");
+        }
+    }
+
+    #[test]
+    fn only_br_and_blr_set_the_branch_type() {
+        assert!(sets_branch_type(0xd61f_0200)); // br x16
+        assert!(sets_branch_type(0xd63f_0060)); // blr x3
+        assert!(!sets_branch_type(0xd65f_03c0)); // ret
+        assert!(!sets_branch_type(0x9400_0000)); // bl
+    }
+
+    #[test]
+    fn sp_based_accesses_are_found_by_their_base_field() {
+        for (raw, name) in [
+            (0xf940_03e0, "ldr x0, [sp]"),
+            (0xf860_6be1, "ldr x1, [sp, x0]"),
+            (0xa9bf_7bfd, "stp x29, x30, [sp, #-16]!"),
+            (0x3dc0_03e0, "ldr q0, [sp]"),
+            (0xc85f_7fe0, "ldxr x0, [sp]"),
+            (0x4c40_7be0, "ld1 {v0.4s}, [sp]"),
+        ] {
+            assert!(is_sp_based_access(raw), "{name}");
+        }
+        for (raw, name) in [
+            (0xf940_03a0, "ldr x0, [x29]"),
+            (0xf940_001f, "ldr xzr, [x0]"),
+            (0x5800_03e0, "ldr x0, .+124"),
+            (0x9800_03e0, "ldrsw x0, .+124"),
+            (0x9c00_03e0, "ldr q0, .+124"),
+            (0xd100_43ff, "sub sp, sp, #16"),
+        ] {
+            assert!(!is_sp_based_access(raw), "{name}");
+        }
+    }
+
+    #[test]
+    fn alignment_preserving_sp_writes_are_exact() {
+        for (raw, name) in [
+            (0xd100_43ff, "sub sp, sp, #16"),
+            (0x9104_03ff, "add sp, sp, #256"),
+            (0xd140_07ff, "sub sp, sp, #1, lsl #12"),
+            (0xa9bf_7bfd, "stp x29, x30, [sp, #-16]!"),
+            (0xa8c2_7bfd, "ldp x29, x30, [sp], #32"),
+            (0x6dbf_23e9, "stp d9, d8, [sp, #-16]!"),
+            (0xadbf_07e0, "stp q0, q1, [sp, #-32]!"),
+            (0xf81f_0fe0, "str x0, [sp, #-16]!"),
+            (0xf841_07e0, "ldr x0, [sp], #16"),
+            (0x927c_ec1f, "and sp, x0, #0xfffffffffffffff0"),
+        ] {
+            assert!(keeps_sp_aligned(raw), "{name}");
+        }
+        for (raw, name) in [
+            (0x9100_001f, "mov sp, x0"),
+            (0x9100_03bf, "mov sp, x29"),
+            (0xd100_23ff, "sub sp, sp, #8"),
+            (0x1100_43ff, "add wsp, wsp, #16"),
+            (0xcb20_63ff, "sub sp, sp, x0"),
+            (0xf81f_8fe0, "str x0, [sp, #-8]!"),
+            (0xf840_87e0, "ldr x0, [sp], #8"),
+            (0x28c1_07e0, "ldp w0, w1, [sp], #8"),
+            (0xb200_001f, "orr sp, x0, #0x100000001"),
+            (0x927d_f01f, "and sp, x0, #0xfffffffffffffff8"),
+            (0x4cdf_7be0, "ld1 {v0.4s}, [sp], #16"),
+        ] {
+            assert!(!keeps_sp_aligned(raw), "{name}");
+        }
+    }
+
+    #[test]
+    fn bitmask_immediates_match_their_encodings() {
+        for (raw, mask) in [
+            (0x927c_ec1f, 0xffff_ffff_ffff_fff0), // N=1 immr=60 imms=59
+            (0x9240_0c00, 0xf),                   // N=1 immr=0 imms=3
+            (0x9200_c000, 0x0101_0101_0101_0101), // N=0 imms=110000
+            (0x9200_f000, 0x5555_5555_5555_5555), // N=0 imms=111100
+        ] {
+            assert_eq!(bitmask_immediate(raw), Some(mask), "{raw:#010x}");
+        }
+        assert_eq!(bitmask_immediate(0x9240_fc00), None); // all 64 bits set
+    }
+}

@@ -1,7 +1,9 @@
 //! One resume epoch for the SDK virtual counters of all native vCPUs.
-use super::*;
+use super::bindings::{hv_vcpu_get_vtimer_offset, hv_vcpu_set_vtimer_offset};
+use super::{HvfArm64Core, NativeVmLifetime, checkpoint};
 use crate::hvf::aarch64::context::VtimerSnapshot;
 use crate::hvf::common::deadline::mach;
+use rax_core::{Error, Result};
 
 #[derive(Default)]
 pub(super) enum VtimerClock {
@@ -58,7 +60,7 @@ impl HvfArm64Core {
     pub(super) fn checkpoint_vtimer_offset(&self) -> Result<u64> {
         let mut offset = 0;
         // SAFETY: the permanent owner retains the SDK CPU and output word.
-        checkpoint_api::check(
+        checkpoint::api::check(
             unsafe { hv_vcpu_get_vtimer_offset(self.vcpu, &mut offset) },
             "capture virtual timer offset",
         )?;
@@ -67,7 +69,7 @@ impl HvfArm64Core {
 
     pub(super) fn restore_vtimer_offset(&mut self, offset: u64) -> Result<()> {
         // SAFETY: the permanent owner retains the live SDK CPU.
-        checkpoint_api::check(
+        checkpoint::api::check(
             unsafe { hv_vcpu_set_vtimer_offset(self.vcpu, offset) },
             "restore virtual timer offset",
         )?;
@@ -91,7 +93,7 @@ impl HvfArm64Core {
         if self.vtimer_offset_adjustment != value {
             let offset = self.checkpoint_vtimer_offset()?.wrapping_add(value);
             // SAFETY: this owner holds its live SDK CPU under entry exclusion.
-            checkpoint_api::check(
+            checkpoint::api::check(
                 unsafe { hv_vcpu_set_vtimer_offset(self.vcpu, offset) },
                 "rebase virtual timer at first entry",
             )?;

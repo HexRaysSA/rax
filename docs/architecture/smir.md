@@ -86,6 +86,8 @@ An optimizer may remove an operation only when no architectural exit, exception,
 
 The source contains native host lowering for x86-64 and AArch64, plus host/guest-specific adapters. Lowering includes instruction selection, register allocation, runtime helpers, executable-memory management, entry/exit trampolines, and state synchronization.
 
+The [ABI modules](../../crates/smir/src/abi/) define the guest state layouts that native code reads. Lowerers and the [entry points](../../crates/smir/src/runtime/) take field offsets and records from there, so both sides use one definition. For a Hexagon packet the ABI fixes the cells for registers and requests, and the lowerer allocates the rest.
+
 Executable memory follows a W^X discipline in the documented runtime: code is emitted into writable storage and transitioned to executable use without maintaining a permanently writable-and-executable mapping.
 
 A lowerer supporting an operation does not automatically make that operation eligible in a production vCPU region. Admission also depends on:
@@ -143,7 +145,13 @@ This is a selective native tier, not full x86 dynamic translation on Arm.
 
 ## AArch64 guest execution
 
-AArch64 guest instructions can be lifted and lowered to AArch64 native code for the integrated/tested surface. Dedicated tests exercise scalar integer, scalar floating-point, NEON, and memory cases. An AArch64-to-x86 lowerer may be present as an emit-and-test foundation without being connected to an automatic live run loop; the two claims must remain separate.
+AArch64 guest instructions are lifted and lowered to native code on AArch64 and x86-64 hosts. Both hosts share one region compiler, `crates/isa/arm/src/aarch64/jit/compile.rs`. The software AArch64 vCPU and the `rax-user` CPU adapter promote hot loops and branch targets to multi-block regions automatically, and return to the interpreter at any instruction or access that a region cannot complete. Dedicated tests exercise scalar integer, scalar floating-point, NEON, and memory cases.
+
+Loads and stores of general-purpose, D, and Q registers, including `LDR` (literal), and `LDP`/`STP` of general-purpose, S, D, and Q registers, first probe a 1024-entry inline TLB of plain-RAM pages. One probe covers a whole register pair. A miss calls a checked helper, which completes the access and fills the TLB, or refuses it. A refused access exits at its own guest PC with registers, flags, and memory unchanged; the region compiler sets `FunctionAttrs::precise_memory_exits` so that the optimizer keeps every register and flag write that such an exit can observe. The TLB stays empty for MMIO, pages with a Device memory type, tagged addresses, big-endian data, alignment checking, and watchpoints. Its write half also excludes pages with compiled code. A CPU with peers uses neither half, because a peer may change a mapping while a region runs. Each exception level has its own TLB, so an exception and its return keep the entries. In a VM, the interpreter uses the same entries for the instructions between two regions, and has a third TLB for its fetches. `rax-user` changes mappings outside the CPU, so its interpreted instructions translate every access.
+
+`SCTLR_ELx` stack-alignment checking, which Linux enables, applies to accesses through SP only. A region that contains one starts only with a 16-byte aligned SP and ends before any instruction that could misalign it, so that the interpreter raises the fault.
+
+A region starts at the target of a jump, where native code stopped, or right after an instruction that only the interpreter can run. An address becomes a region after 16 arrivals. Exception generation and return, system register accesses, `ISB`, and the wait and event hints always run in the interpreter. `BTI`, `PACIASP`, `AUTIASP`, and the other pointer-authentication hints compile to nothing on a CPU without the feature. No region runs while an instruction breakpoint is set, whether the guest set it through the debug registers or the host through `ArmCpu::set_breakpoint`. Compiled code survives exceptions. It is discarded by stores to its physical pages, by instruction-cache maintenance of them through any mapping, by guest writes to `HCR_EL2` and `SCR_EL3`, and when the host changes the pointer-authentication or floating-point features of the CPU, resets it, or replaces its state.
 
 ## RISC-V state-backed regions
 
@@ -184,8 +192,8 @@ native regions when executable pages are written, unmapped, replaced, or lose
 execute permission. CPU adapters apply the invalidation log before resuming.
 A guest process fork discards inherited compiled regions and recompiles them
 when hot; i386 compatibility code stays interpreted. These process contracts
-are covered by `user::` library tests and `user_linux` and are separate from
-whole-machine invalidation tests.
+are covered by the `rax-user-cpu` and `rax-user-linux` library tests and by
+`user_linux`. They are separate from whole-machine invalidation tests.
 
 Native code must be invalidated when guest code changes. The x86 software MMU records writes to executable pages and evicts affected compiled blocks. Cache keys for region-based paths include the instruction bytes/encodings used to build the region. SMC-heavy workloads can mark a region ineligible to avoid compile/evict thrashing.
 

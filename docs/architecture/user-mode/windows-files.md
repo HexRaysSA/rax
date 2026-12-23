@@ -208,8 +208,8 @@ at its first error. Cursor arithmetic uses fixed-width `i128` intermediates.
 
 ## Validation and bounded scope
 
-`files/tests.rs` contains eleven semantic tests, each exercising x86, x64, and
-ARM64 argument layouts. Unix-specific deletion/identity tests are target-gated.
+The semantic tests in `crates/user/windows/src/dll/files/tests/` exercise x86,
+x64, and ARM64 argument layouts. Unix-specific deletion/identity tests are target-gated.
 They use uniquely created temporary directories and files, not shared host
 paths. Coverage includes every creation disposition; success last errors;
 write/read/EOF; seek holes, signed limits, and optional-output preflight;

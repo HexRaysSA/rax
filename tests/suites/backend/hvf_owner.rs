@@ -1,5 +1,5 @@
 //! Permanent-owner lifecycle, including a deliberately non-Send native core.
-#[path = "../../../crates/backend/src/hvf/x86_64/native/owner.rs"]
+#[path = "../../../crates/backend/src/hvf/x86_64/native/execution/owner.rs"]
 mod intel_owner;
 use intel_owner::{Failure, Owner, StartError};
 use std::rc::Rc;

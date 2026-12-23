@@ -6,7 +6,7 @@ use rax::devices::{
 use rax::host::board::{Command, Host};
 use rax::machine::gt_b2710::{FLASH, Machine, RAM};
 use rax::vm::vcpu::CpuState;
-use sha2::{Digest, Sha256};
+use rax_digest::{Sha256, hex};
 use std::sync::{Arc, Mutex};
 
 /// Private fixtures stay in the caller's build directory. This is a startup
@@ -184,7 +184,7 @@ fn handset_dcc_checkpoint_and_flash() {
         0x3801_e000,
     ]);
     let bytes: Vec<_> = words.into_iter().flat_map(u32::to_le_bytes).collect();
-    let hash = format!("{:x}", Sha256::digest(&bytes));
+    let hash = hex(Sha256::digest(&bytes));
     std::fs::write(&image, bytes).unwrap();
     std::fs::write(
         &manifest,

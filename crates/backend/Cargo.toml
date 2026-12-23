@@ -13,7 +13,12 @@ workspace = true
 
 [features]
 default = ["guest-arm", "guest-hexagon", "guest-riscv", "guest-x86_64"]
-debug = ["rax-contracts/debug", "rax-isa-hexagon?/debug", "rax-isa-x86_64?/debug"]
+debug = [
+    "rax-backend-emulator/debug",
+    "rax-contracts/debug",
+    "rax-isa-hexagon?/debug",
+    "rax-isa-x86_64?/debug",
+]
 guest-arm = ["dep:rax-isa-arm", "rax-backend-emulator/guest-arm"]
 guest-hexagon = [
     "dep:rax-devices-hexagon",
@@ -27,7 +32,7 @@ guest-x86_64 = [
     "dep:rax-model-x86_64",
     "dep:rax-smir-interpreter",
 ]
-hvf = ["dep:libc", "dep:rax-devices-core", "rax-core/hvf"]
+hvf = ["dep:libc", "dep:rax-devices-core", "dep:rax-platform", "rax-core/hvf"]
 kvm = [
     "guest-x86_64",
     "dep:kvm-bindings",
@@ -55,7 +60,7 @@ rax-devices.workspace = true
 rax-devices-core = { workspace = true, optional = true }
 rax-devices-hexagon = { workspace = true, optional = true }
 rax-devices-pc = { workspace = true, optional = true }
-rax-isa-arm = { workspace = true, optional = true }
+rax-isa-arm = { workspace = true, optional = true, features = ["vcpu"] }
 rax-isa-hexagon = { workspace = true, optional = true }
 rax-isa-x86_64 = { workspace = true, optional = true }
 rax-memory.workspace = true

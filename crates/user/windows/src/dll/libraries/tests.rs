@@ -37,7 +37,7 @@ fn gameos_peb_loader_lock_serializes_guest_and_loader_ownership() {
         let mut process = process_for_profile(arch, true);
         let p = process.state_mut();
         let mut t = p.threads.pop_first().unwrap().1;
-        let at = p.peb + crate::layout::offsets(arch).peb_loader_lock;
+        let at = p.peb + crate::abi::layout::offsets(arch).peb_loader_lock;
         let lock = p.space.ptr(at, arch.ptr_size()).unwrap();
         assert_eq!(p.loader.guest_lock, Some(lock));
 
@@ -155,7 +155,7 @@ fn process_id_to_session_id_reads_the_guest_peb_all_abis() {
         let mut t = p.threads.pop_first().unwrap().1;
         let pid = u64::from(p.pid);
         let output = t.cpu.sp() - 0x100;
-        let address = p.peb + crate::layout::offsets(arch).peb_session_id;
+        let address = p.peb + crate::abi::layout::offsets(arch).peb_session_id;
         p.space.w32(address, 17).unwrap();
         assert!(matches!(
             invoke(p, &mut t, "ProcessIdToSessionId", &[pid, output]).unwrap(),

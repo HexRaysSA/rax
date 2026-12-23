@@ -10,12 +10,48 @@ impl Aarch64Decoder {
         }
     }
 
+    /// Decode the ten FMOV forms between a general-purpose and an FP register.
+    ///
+    /// Only sf, type, rmode and opcode select a form, so the remaining fields
+    /// are matched exactly. Other combinations are conversions, FJCVTZS or
+    /// unallocated. Register 31 is WZR or XZR. The upper-half forms carry the
+    /// D element and its index in the same operands as INS and UMOV.
+    pub(super) fn decode_fp_general_move(raw: u32) -> Option<DecodedInsn> {
+        let rn = ((raw >> 5) & 0x1F) as u8;
+        let rd = (raw & 0x1F) as u8;
+        let general = |num, is_64bit| Operand::Reg(Register::with_zr(num, is_64bit));
+        let fp_reg = |num, size| Operand::FpReg(FpRegister { num, size });
+
+        let (destination, source, upper_half) = match raw & 0xFFFF_FC00 {
+            0x1E26_0000 => (general(rd, false), fp_reg(rn, FpRegSize::S), false),
+            0x1E27_0000 => (fp_reg(rd, FpRegSize::S), general(rn, false), false),
+            0x9E66_0000 => (general(rd, true), fp_reg(rn, FpRegSize::D), false),
+            0x9E67_0000 => (fp_reg(rd, FpRegSize::D), general(rn, true), false),
+            0x9EAE_0000 => (general(rd, true), fp_reg(rn, FpRegSize::D), true),
+            0x9EAF_0000 => (fp_reg(rd, FpRegSize::Q), general(rn, true), true),
+            0x1EE6_0000 => (general(rd, false), fp_reg(rn, FpRegSize::H), false),
+            0x1EE7_0000 => (fp_reg(rd, FpRegSize::H), general(rn, false), false),
+            0x9EE6_0000 => (general(rd, true), fp_reg(rn, FpRegSize::H), false),
+            0x9EE7_0000 => (fp_reg(rd, FpRegSize::H), general(rn, true), false),
+            _ => return None,
+        };
+
+        let insn = DecodedInsn::new(Mnemonic::FMOV, ExecutionState::Aarch64, raw, 4)
+            .with_operand(destination)
+            .with_operand(source);
+        Some(if upper_half {
+            insn.with_operand(Operand::Imm(Immediate::new(1)))
+        } else {
+            insn
+        })
+    }
+
     pub(super) fn decode_scalar_fp(raw: u32) -> Result<DecodedInsn, DecodeError> {
         // Bit 21 == 0 encodes conversion between floating-point and fixed-point
-        // (SCVTF/UCVTF/FCVTZS/FCVTZU with #fbits) when bit 29 == 0, and
-        // unallocated space when bit 29 == 1. It is never scalar FMOV (register)
-        // (which has bit 21 == 1 and bits [15:10] == 0b10000). Leave for direct
-        // execution / fallback instead of misdecoding as FMOV.
+        // (SCVTF/UCVTF/FCVTZS/FCVTZU with #fbits). It is never scalar FMOV
+        // (register) (which has bit 21 == 1 and bits [15:10] == 0b10000). Leave
+        // for direct execution / fallback instead of misdecoding as FMOV. The
+        // caller has already refused bit 29 == 1.
         if (raw >> 21) & 1 == 0 {
             return Ok(DecodedInsn::new(
                 Mnemonic::UNKNOWN,
