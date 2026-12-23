@@ -38,11 +38,12 @@ RAX supports the following Arm execution profiles.
 - AArch64 application and system execution;
 - AArch32 and Thumb execution;
 - Cortex-M profiles;
-- Cortex-R profiles;
 - an AArch64 Linux virtual machine;
 - AArch64 Linux ELF process execution through `rax-user` at EL0;
 - selected 32-bit machine and SoC paths;
 - SMIR lifting and AArch64 native lowering.
+
+Cortex-R has selectors but no CPU, so a virtual machine that selects it does not start.
 
 The existence of instruction semantics for a profile does not imply that every operating system or board for that profile boots.
 
@@ -54,7 +55,7 @@ core with [partial Arm EABI support](../../getting-started/linux-programs.md#arm
 
 ## Public selectors
 
-The architecture selector exposes:
+The TOML field `arch` accepts these Arm names:
 
 ```text
 aarch64
@@ -65,7 +66,9 @@ cortex_m
 cortex_r
 ```
 
-TOML additionally exposes profile selectors.
+`--arch` uses the same names, except for `cortex-m` and `cortex-r`. No CPU implements `armv8a32` and `cortex_r`. Both are accepted, but a virtual machine that selects one ends with `Unsupported architecture`.
+
+TOML additionally exposes profile selectors. Only `aarch32_isa` changes the emulated CPU, and only it has a command-line option, [`--aarch32-isa`](../../reference/command-line.md#32-bit-arm-controls). `aarch64_isa`, `cortexm_isa` and `cortexr_isa` are accepted and saved in checkpoints, but currently have no effect. On the software backend, AArch64 virtual machines always use the ARMv8.0-A feature set, and Cortex-M virtual machines always use a Cortex-M4 (ARMv7E-M).
 
 ### AArch64 profiles
 
@@ -103,7 +106,7 @@ v7_r, v8_r, v8_r64
 
 Default: `v7_r`.
 
-A selected profile controls architectural configuration. It is not a promise that every optional extension associated with that revision is reachable.
+A profile name is not a promise that every optional extension associated with that revision is reachable.
 
 ## AArch64 scalar and system execution
 
@@ -154,9 +157,9 @@ The generated allocated-encoding smoke tests enable `ArmFeatures::PACA`, as do
 both Rust-output templates and the generator's emulator characterization CPU.
 The primary ASL `aarch64_memory_single_general_immediate_signed_pac` decode in
 `asl/arm_instrs.asl` requires `HavePACExt()` and `size == 0b11`. The production
-CPU default remains ARMv8.0-A; dedicated `test_ldraa_needs_feat_pauth_and_an_aligned_sp`
-coverage checks rejection without the feature. These corpus checks characterize
-RAX behavior and do not establish independent architectural correctness.
+CPU default remains ARMv8.0-A. The library test
+`test_ldraa_requires_pauth_and_observes_sp_alignment_control` checks rejection
+without the feature. These corpus checks characterize RAX behavior and do not establish independent architectural correctness.
 
 Assumption PA1: the corpus configuration and generation-time characterization
 must expose the same features. The previous default-only helper violated this
@@ -186,6 +189,8 @@ The checked-in generated corpus and differential harnesses cover broad NEON/Adva
 - excluding memory/system interactions not represented by a register-only case.
 
 ## SVE, SVE2, and SVE2.1
+
+SVE instructions execute only on a CPU that code configures with an SVE or SME feature, as the tests do. No option or configuration key adds these features. In `rax`, the software CPU has the ARMv8.0-A feature set. `rax-user` uses ARMv8.2-A for Linux and Windows programs and an Apple ARMv8.5-A set for Darwin programs. None of these sets includes SVE, so SVE instructions are undefined there.
 
 The current high-level implementation inventory claims broad SVE, SVE2, and SVE2.1 register execution at vector length 128, including:
 
@@ -235,6 +240,8 @@ Source and tests include work for newer architectural facilities such as:
 - FP8 arithmetic work;
 - newer crypto and matrix-adjacent instruction families represented in generated cases.
 
+A program can use only the extensions in the [feature set of its CPU](#sve-sve2-and-sve21). For example, `rax` machines on the software backend have no pointer authentication, while Darwin programs in `rax-user` do.
+
 These facilities have different levels of machine integration. An instruction encoding being implemented does not imply a full system-level model of the surrounding security, memory-tagging, or privilege environment.
 
 ## AArch32 and Thumb
@@ -246,15 +253,18 @@ Machine-level status is more limited than instruction status:
 - the `armv7a` DT path exists;
 - selected Armv6 and SoC paths exist;
 - Cortex-M platform work exists;
-- no 32-bit target is documented as having reached an interactive Linux shell.
+- the bundled ARMv6 Linux image reaches a BusyBox shell on the S3C64xx board with `--aarch32-isa v6k` and its bundled device tree. [32-bit Arm paths](../machines.md#32-bit-arm-paths) has the command;
+- no shell boot is recorded for other 32-bit Linux images and boards.
 
-This is the central qualification for AArch32: the instruction core can be well tested while the Linux machine path remains unproven.
+This is the central qualification for AArch32: a well-tested instruction core does not show that another Linux image or board boots.
 
 ## Cortex-M and Cortex-R
 
-Cortex-M support spans the public profiles from ARMv6-M through ARMv8.1-M and includes the platform control blocks expected by microcontroller execution, such as NVIC, SysTick, SCB, and MPU behavior where implemented. Cortex-R has separate profile selection and execution state.
+The [Cortex-M CPU model](../../../crates/isa/arm/src/cortex_m/mod.rs) has variants from the Cortex-M0 (ARMv6-M) to the Cortex-M85 (ARMv8.1-M). `rax` always starts a Cortex-M4 (ARMv7E-M). The model includes the NVIC, SysTick, and SCB. It executes integer and DSP instructions up to ARMv7E-M. No variant has the Floating-point Extension, the ARMv8-M additions, or MPU enforcement.
 
-Board support must be documented independently. A generic Cortex-M or Cortex-R profile does not create peripherals, firmware layout, flash, or board-specific reset state by itself.
+Cortex-R has selectors and a machine definition, but no CPU. `rax --arch cortex-r` ends with `Unsupported architecture: CortexR`.
+
+Board support must be documented independently. A generic Cortex-M profile does not create peripherals, firmware layout, flash, or board-specific reset state by itself.
 
 ## S3C64xx and S5L8900 work
 
@@ -298,7 +308,9 @@ codesign -s - -f --entitlements tools/build/macos/rax.entitlements target/releas
     --initrd guests/linux/aarch64/initramfs.cpio
 ```
 
-The entitlement must be applied to the binary that is actually executed, after rebuilding. HVF does not provide the interpreter’s per-instruction trace, instruction-count profiler, or software snapshot semantics.
+The entitlement must be applied to the binary that is actually executed, after rebuilding.
+
+`--trace` and `--profile` record x86-64 guests only, so neither HVF nor the software backend traces or profiles an AArch64 machine. HVF also cannot take snapshots at instruction counts. The [backend capability matrix](../../operations/observability.md#backend-capability-matrix) lists what each backend provides.
 
 ## Differential verification
 
@@ -310,8 +322,10 @@ Named Arm targets include:
 | `arm_diff32` | AArch32 generated cases | `qemu-arm` |
 | `arm` | direct Arm ISA suites reachable through the explicit test target | internal expected semantics and generated material |
 | `arm_vfp_a32` | dedicated AArch32 VFP work | target-specific expected/reference path |
-| `aarch64_smir_native` | AArch64 lift and native AArch64 lowerer | AArch64 interpreter/state comparison on an AArch64 host |
+| `aarch64_smir_native` | AArch64 lift and native AArch64 lowerer | AArch64 interpreter/state comparison on a Linux AArch64 host with `smir-jit` |
 | `aarch64_x86_jit` | AArch64 guest regions on x86-64 hosts | AArch64 interpreter/state comparison on an x86-64 host |
+
+`arm_diff` and `arm_diff32` run only on Linux hosts. On macOS and Windows they contain no tests and pass, as `aarch64_smir_native` does on every host other than Linux AArch64. [Native coverage](../../development/repository-migration.md#native-coverage) records which comparisons ran and which failed.
 
 The native EL0 harness cannot exercise privileged system state as though it were an EL1 machine. QEMU user mode likewise validates user-visible instruction semantics rather than the complete Linux VM platform.
 
@@ -321,6 +335,8 @@ AArch64 has lifters for scalar integer, control-flow, scalar floating-point, and
 
 - x86 guest regions lowered to AArch64 under conservative admission;
 - AArch64 guest regions executed natively on AArch64 and x86-64 hosts, promoted automatically by the software vCPU and by `rax-user`;
+- A32 and Thumb-2 regions of 32-bit programs in `rax-user` on x86-64 and AArch64 hosts;
+- A32 and Thumb regions of up to 32 instructions on the S3C64xx board in `rax`, on Linux x86-64 hosts only and [under further conditions](../smir.md#guests-and-hosts). No other 32-bit Arm machine runs native code;
 - RISC-V state-backed regions lowered to AArch64;
 - dedicated lift/lower tests for selected AArch64 scalar, FP, NEON, and memory cases.
 
@@ -328,10 +344,10 @@ Most loads, stores, and register pairs use an inline TLB in these regions; see [
 
 ## Known limitations and non-claims
 
-- AArch32 Linux has not been demonstrated to an interactive shell.
+- AArch32 Linux has reached an interactive shell only with the bundled ARMv6 image on the S3C64xx board.
 - A profile selector does not imply every optional architectural extension is implemented.
 - Register-only generated sweeps do not validate every memory, exception, privilege, or machine interaction.
 - SME and other streaming/matrix facilities should not be inferred from SVE/SVE2 coverage.
 - SoC milestones are image- and machine-specific, not general product support.
 - HVF and the software interpreter have different observation, interruption, and checkpoint behavior.
-- AArch64 JIT/live verification is not identical to the x86-64 host live-verify mode.
+- [`RAX_JIT_VERIFY=1`](../../reference/environment-variables.md#rax_jit_verify) checks AArch64 guests on x86-64 and AArch64 hosts, but x86 guests only on x86-64 hosts. Native code of x86 guests on AArch64 hosts has no live verification.

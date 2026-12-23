@@ -6,6 +6,19 @@ Host: aarch64-apple-darwin (Darwin 27.2.0), stable Rust 1.98.1 (LLVM 22.1.8),
 LLVM tools 23.0.0git, QEMU 11.1.1, OrbStack Docker 29.4.0. Pre-existing
 untracked content in the shared worktree is outside this task's ownership.
 
+Since December 2026:
+
+- The tools named `tools/ebpf-conformance`, `tools/ebpf-reference` and
+  `tools/ebpf-formal` below are in `tools/verification/ebpf/conformance`,
+  `tools/verification/ebpf/reference` and `tools/verification/ebpf/formal`. For
+  example, run `python3 tools/verification/ebpf/formal/run.py --jobs 12`.
+- The commands with `--no-default-features` also need
+  `all-guests,all-personalities` in `--features`. Without them Cargo refuses to
+  run `ebpf_diff` and `ebpf_smir_lift`, and the all-target build leaves out the
+  targets that need a guest.
+- The eBPF unit tests are in the crates `rax-model-ebpf` and `rax-isa-ebpf`.
+  `--lib isa::ebpf` in the root package no longer selects them.
+
 ## Acceptance criteria
 
 The earlier record left full opcode-by-opcode conformance unknown. This task
@@ -42,7 +55,8 @@ replaces that unknown with exhaustive, independently authored evidence:
 
 Provenance, checksums, and licenses are in
 [PROVENANCE.md](../../specifications/ebpf/PROVENANCE.md). The drivers are
-`tools/ebpf-conformance/run.py` and `tools/ebpf-reference/run.py`.
+`tools/verification/ebpf/conformance/run.py` and
+`tools/verification/ebpf/reference/run.py`.
 
 ## Assumption register
 
@@ -54,7 +68,7 @@ Provenance, checksums, and licenses are in
 | B4 | `verify_sbpf` equals `RequisiteVerifier`, so SBPF streams filtered by either verifier are identical | 26,067,640-program differential | Engine-side Anza corpus replay | Every opcode x field partition, programs of every length class | A streamed program that upstream rejects | confirmed: 0 upstream rejections in every stream |
 | B5 | An embedder resolves unregistered syscall keys as the upstream loader does | The engine exits to the host for unregistered keys | SBPF `Unsupported` comparisons | V3/V4 unresolvable call kinds; random keys | A loader that resolves keys differently | retained (embedding contract) |
 | B6 | Digests (two FNV-1a 64 lanes) detect accidental differences | Order-sensitive digest of complete outcome images | Durable corpora | Five engine mutations | A mutation that survives | confirmed: 5 of 5 killed |
-| B7 | `tools/ebpf-formal/src/spec.rs` and the generated Table 18 registry render RFC 9669 sections 2-5 faithfully | Written from the RFC text; the registry is parsed from the checksummed RFC | Formal tier, RFC 9669 | The proofs found two spec errors: LDDW `next_imm` (section 3.1), and the MEMSX loads that section 5.2 defines but Table 18 omits (resolved for the normative section 5.2) | An RFC clause the spec contradicts, or a kernel or `bpf_conformance` case the proven engine fails | retained: the proven engine also agrees with both kernels and `bpf_conformance` on every corpus |
+| B7 | `tools/verification/ebpf/formal/src/spec.rs` and the generated Table 18 registry render RFC 9669 sections 2-5 faithfully | Written from the RFC text; the registry is parsed from the checksummed RFC | Formal tier, RFC 9669 | The proofs found two spec errors: LDDW `next_imm` (section 3.1), and the MEMSX loads that section 5.2 defines but Table 18 omits (resolved for the normative section 5.2) | An RFC clause the spec contradicts, or a kernel or `bpf_conformance` case the proven engine fails | retained: the proven engine also agrees with both kernels and `bpf_conformance` on every corpus |
 | B8 | Kani 0.68.0 / CBMC 6.11.0 are sound for these harnesses | Bit-precise model; unwinding assertions on; undefined-behavior checks on | Formal tier | Spec-error and harness-error counterexamples were reported precisely (LDDW, unwind bounds) | A known-false assertion reported as proved | retained |
 | B9 | The division and remainder primitives (`rax::isa::ebpf::arith`, `spec::ops`) are exactly the Rust operators, and the ALU computes every quotient and remainder through them | One-line bodies; the eight ALU sites call them | Formal tier, DIV/MOD/SDIV/SMOD | The uninterpreted operator over-approximates the real one and asserts its domain | An ALU division not routed through `arith` | confirmed by inspection of `cpu.rs` |
 | B10 | The engine reaches memory only through the `EbpfMemory`/`SmirMemory` methods the memory contract proves | `ProofMemory` decomposition; trap built from the operation, not the backend error | Formal tier, memory instructions | Contract proofs over every address, width, value, byte order | A trait method used by execution but not proven | confirmed |
@@ -73,11 +87,11 @@ Provenance, checksums, and licenses are in
 | SMIR IR | Affected: `TrapKind::Ebpf(EbpfTrap)`; `DivU`/`DivS` are side-effecting |
 | SMIR interpreter | Affected: fatal meter trap, precise memory-fault trap, fetch validation at guest markers |
 | Optimizer | Affected: block merging never consumes the function entry; DCE keeps trapping divisions (shared by every ISA) |
-| Native lowering / JIT | Unaffected: `TrapKind::Ebpf` is rejected by every lowerer's catch-all; eBPF native admission stays closed |
+| Native lowering / JIT | Unaffected: eBPF native admission stays closed, because no native gate admits the `OpKind::EbpfInstruction` marker that starts every lifted instruction. The gates also reject a block that ends in `TrapKind::Ebpf` |
 | Oracle/analysis | Unaffected interfaces; `isa_oracle` passes unchanged |
 | C ABI | Unaffected; `rax-capi` rerun |
 | Admission | Added: `rax::isa::ebpf::verify_sbpf` and `SbpfVerifierError` |
-| Tests/docs/CI | New corpora, replays, regression tests; `ebpf_diff` and `ebpf_smir_lift` added to CI; Kani harnesses in `tools/ebpf-formal` (outside the workspace and CI) |
+| Tests/docs/CI | New corpora, replays, regression tests; `ebpf_diff` and `ebpf_smir_lift` added to CI; Kani harnesses in `tools/verification/ebpf/formal`, outside the workspace. [`ebpf-validation.yml`](../../../.github/workflows/ebpf-validation.yml) runs them, except on pull requests |
 
 ## Defects found and corrected
 
@@ -132,7 +146,8 @@ widths and source kinds run over the full 40 x 40 (register) or 40 x 32
 operands. The remaining forms are `MOVSX` 8/16/32, NEG, all nine byte-order
 conversions, LDDW, aligned loads, sign-extending loads, and stores at every
 window offset, all ten atomic operations in both widths, and local and nested
-calls with stack-pointer arguments. A batch carries about 200 cases.
+calls with stack-pointer arguments. A batch carries at most 141 cases, and
+about 105 on average in the checked-in corpora.
 
 The candidates are every opcode crossed with register, offset, and immediate
 partitions (with five LDDW second-slot variants), plus every opcode crossed
@@ -240,8 +255,9 @@ bounded model checking where the toolchain can discharge it: a harness
 leaves every instruction field, every register, the meter, and the data
 memory symbolic, so a proof covers every value. Kani 0.68.0 with CBMC
 6.11.0 runs in a Linux arm64 container from a pinned image
-(`tools/ebpf-formal`, [README](../../../tools/ebpf-formal/README.md);
-`python3 tools/ebpf-formal/run.py`).
+(`tools/verification/ebpf/formal`,
+[README](../../../tools/verification/ebpf/formal/README.md);
+`python3 tools/verification/ebpf/formal/run.py`).
 
 | Family | Harnesses | Statement | Result |
 |---|---|---|---|
@@ -314,7 +330,7 @@ Not discharged:
   with a verification-only linear map under `cfg(kani)`. Hashbrown left the
   profile and, with admission concrete, the guard stayed at most 18 terms,
   but symbolic execution then advanced at about four calls per second at
-  7-18 GiB while constructing IR values (`OpKind` has 365 variants; the
+  7-18 GiB while constructing IR values (`OpKind` had 365 variants; the
   register and context types span every ISA). No probe finished lifting one
   instruction: the ALU, load, and branch probes at O0 ran 41 minutes, and
   the register-ALU and O2 probes were stopped after 10 minutes to bound
@@ -338,7 +354,7 @@ Anza.
 ## Validation record
 
 Run on the final tree on 2026-10-19, after the 32-bit `MUL` change. An
-unrelated commit by another contributor (`8a749768e`, x86-64 decode and
+unrelated commit by another contributor (`9ed7d3c5f`, x86-64 decode and
 Linux user mode) had landed under this uncommitted work. The broad
 cross-ISA gate ran on 2026-10-16, before the behavior-preserving `arith`
 and 32-bit `MUL` refactors and the V3/V4 call-kind coverage test, which
@@ -383,7 +399,10 @@ jobs in 44 minutes:
 The JIT gate test `ebpf_deferred_trap_is_interpreter_only` runs in the
 `--lib` set with `smir-jit`. Every native admission gate rejects a block that
 ends in `TrapKind::Ebpf` unless that block is excluded as an interpreter
-frontier, and the x86-64 and AArch64 lowerers both return `UnsupportedOp`.
+frontier. Behind the gates, the AArch64 lowerer returns `UnsupportedOp`. The
+x86-64 lowerer does the same, or leaves to the interpreter at the block's PC
+when deoptimization guards or native exits are active (since `ad5710c90`,
+2026-11-30).
 
 ### Quality gates
 
@@ -391,7 +410,7 @@ frontier, and the x86-64 and AArch64 lowerers both return `UnsupportedOp`.
 |---|---|
 | QG1 Assumptions | B1-B13 above. B5 is a retained embedding contract; B7 (spec fidelity) and B8 (prover soundness) are retained with the cross-checks stated; the rest are confirmed |
 | QG2 Requirements | Criteria 1-6 map to the kernel, `bpf_conformance`, admission, Anza, replay/CI, and defect sections; criterion 7 maps to the formal section, which names the planes it does not discharge and the measured reason |
-| QG3 Reproducibility | Generators, seeds (`seed_of` of the form name), kernel package checksums, archive checksums, and corpus SHA-256 values are in `tests/generated/manifest.toml` and PROVENANCE.md. The formal tier pins the base image digest (`tools/ebpf-formal/BASE_IMAGE`), Kani 0.68.0, and its own lockfile; `gen_registry.py --check` and `gen_proofs.py --check` regenerate the registry and harnesses |
+| QG3 Reproducibility | Generators, seeds (`seed_of` of the form name), kernel package checksums, archive checksums, and corpus SHA-256 values are in `tests/generated/manifest.toml` and PROVENANCE.md. The formal tier pins the base image digest (`tools/verification/ebpf/formal/BASE_IMAGE`), Kani 0.68.0, and its own lockfile; `gen_registry.py --check` and `gen_proofs.py --check` regenerate the registry and harnesses |
 | QG4 Edges | Every admission disagreement and every unexecuted line was classified; the boundaries table lists what is not claimed. The RFC 9669 inconsistency between section 5.2 and Table 18 (MEMSX loads) is resolved toward the normative section and recorded |
 | QG5 Provenance | RFC 9669, the pinned `bpf_conformance` and Anza archives, and the Debian kernel are recorded with checksums. Each RFC section cited in the conformance statement was checked against the checksummed `rfc9669.txt` |
 | QG6 Bounded expansion | Shared SMIR fixes (D3-D5) were required by the eBPF oracles and were checked on every ISA by the broad gate; other findings are recorded, not implemented |

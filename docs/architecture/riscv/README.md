@@ -20,15 +20,20 @@ Run `cargo test --locked -p rax-isa-riscv` for direct execution and add
 
 The `rax --arch riscv64` machine path connects RV64 software harts to a
 bare-metal board. It loads an ELF and exposes a 16550-compatible UART
-over MMIO. The default profile handles environment calls as host exits.
+over MMIO. The default profile turns environment calls into host exits,
+except an `ECALL` from S-mode while `mtvec` is zero. RAX answers that call
+with its own [SBI v2.0 services](../../../crates/backend/emulator/src/riscv/sbi.rs)
+for timers, IPIs, remote fences, hart state and shutdown.
 Set `RAX_MACHINE=riscv-virt` to deliver synchronous traps to firmware
 running in the guest. This profile supports Sv39 and has booted Debian Linux
 through OpenSBI on two and four harts.
 
 The separate `rax-user` path runs RV64 Linux ELF programs in U-mode without
 a kernel or board. It implements the Linux personality's processes, threads,
-signals, files, networking, IPC, and tracing; `--riscv-jit` selects eligible
-SMIR regions. See [Linux programs](../../getting-started/linux-programs.md)
+signals, files, networking, IPC, and tracing. In builds with `smir-jit` it
+runs eligible code through the SMIR JIT by default. `--riscv-jit` has no
+further effect; set `RAX_NO_JIT=1` to use the interpreter. See
+[Linux programs](../../getting-started/linux-programs.md)
 and [User-mode emulation](../user-mode.md) for syscall and tracing limits.
 
 ## Launching a bare-metal program
@@ -145,9 +150,12 @@ semantics. The firmware comparisons use QEMU system mode.
 
 ## SMIR and native execution
 
-The RISC-V lifter covers scalar, floating-point, vector, bit-manipulation/crypto, and CSR-related operations represented in the user-mode core. The state-backed JIT path groups cache-keyed straight-line regions, with a documented upper bound of 16 instructions in the current design.
+The RISC-V lifter covers scalar, floating-point, vector, bit-manipulation/crypto, and CSR-related operations represented in the user-mode core. The machine and `rax-user` build native regions differently:
 
-Region construction stops at boundaries where replay or state commit becomes difficult, including control flow, fences, selected memory operations, and helper-sensitive behavior. Supported scalar, atomic, crypto, floating, and memory-free vector operations can execute natively on x86-64 or AArch64 hosts. Unsupported RVV memory or other boundary operations stay in the interpreter.
+- On the `rax --arch riscv64` machine, the state-backed JIT groups [cache-keyed straight-line regions](../../../crates/isa/riscv/src/jit/mod.rs) of at most 16 instructions. Region construction stops at boundaries where replay or state commit becomes difficult, including control flow, fences, selected memory operations, and helper-sensitive behavior. While Sv39 translation is active, the machine uses the interpreter.
+- `rax-user` compiles [control-flow graphs](../../../crates/isa/riscv/src/jit/cfg.rs) of up to 64 blocks and 256 instructions, and chains up to 128 regions.
+
+Supported scalar, atomic, crypto, floating-point, and vector operations can execute natively on x86-64 or AArch64 hosts. Vector loads and stores also run from native regions, through a helper that uses the hart's memory and reports the exact fault. Unsupported operations stay in the interpreter.
 
 A faulting final operation must not commit effects from an instruction that did not retire. Region cache identity includes the instruction encodings used to construct the region so changed code cannot incorrectly reuse old native code.
 

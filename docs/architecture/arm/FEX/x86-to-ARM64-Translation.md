@@ -61,7 +61,7 @@ The OpcodeDispatcher is the core translation layer that converts decoded x86 ins
 ### What the OpcodeDispatcher Does
 
 1. **Semantic Translation**: Converts x86 opcode semantics to equivalent IR operations
-2. **Normalization**: Maps different encodings of the same operation to common IR ops
+2. **Generic Input**: Works on the generic form to which the frontend decodes different encodings of the same operation
 3. **Flag Handling**: Generates IR for x86 flag computations (ZF, CF, OF, SF, PF, AF)
 4. **Addressing Modes**: Translates complex x86 addressing to IR memory operations
 
@@ -74,7 +74,7 @@ x86 has multiple encodings for semantically identical operations:
 04 01    ; add al, 0x01
 ```
 
-Both instructions are simply "add", but they use different encoding schemes. The OpcodeDispatcher normalizes these to a common IR Add operation with appropriate source operands.
+Both instructions are simply "add", but they use different encoding schemes. The frontend decodes both to the same generic add with different source operands. The OpcodeDispatcher then translates that form to IR.
 
 ## Stage 3: Intermediate Representation (IR)
 
@@ -96,14 +96,18 @@ The IR uses explicitly sized variables matching x86's operand sizes:
 - Floating-point and integer operations are distinct
 
 #### Load/Store Operations
-Memory access is handled through explicit IR ops:
+Guest memory and the guest CPU context have separate IR ops, shown here in simplified form:
 
 ```
-LoadContext  $addr, size    ; Read from guest memory
-StoreContext $value, $addr, size  ; Write to guest memory
+LoadMem      $addr, size            ; Read from guest memory
+StoreMem     $value, $addr, size    ; Write to guest memory
+LoadContext  size, $offset          ; Read a field of the guest CPU context
+StoreContext size, $value, $offset  ; Write a field of the guest CPU context
 ```
 
-These operations translate guest virtual addresses to host virtual addresses by adding the guest's memory base offset.
+The `LoadMemTSO` and `StoreMemTSO` variants access guest memory with x86 memory ordering. The context operations take a constant offset instead of an address.
+
+The memory operations translate guest virtual addresses to host virtual addresses by adding the guest's memory base offset.
 
 #### Control Flow
 The IR supports:
@@ -125,9 +129,9 @@ IRHeader <function_entry>
 CodeBlock <block_start>, <block_end>, <next_block>
     BeginBlock
     %addr = Constant 0x4001000
-    %value = LoadContext %addr, 8
+    %value = LoadMem %addr, 8
     %result = Add %value, 1
-    StoreContext %result, %addr, 8
+    StoreMem %result, %addr, 8
     ExitFunction
     EndBlock
 ```
@@ -148,7 +152,7 @@ The final stage walks the IR and emits native ARM64 machine code using FEX's cus
 
 ### Register Mapping
 
-FEX uses static register allocation for x86 general-purpose registers. The mapping is defined in `FEXCore/Source/Interface/Core/JIT/Arm64/Arm64Emitter.cpp`:
+FEX uses static register allocation for x86 general-purpose registers. The mapping is defined in `FEXCore/Source/Interface/Core/ArchHelpers/Arm64Emitter.cpp`:
 
 **x86 to ARM64 Register Mapping (x64 mode):**
 
@@ -193,25 +197,22 @@ FEX handles this through (documented in `FEXCore/docs/MemoryModelEmulation.md`):
 - **Atomic load instructions**: Uses `ldapr`/`ldar` for TSO-compliant loads
 - **Atomic store instructions**: Uses `stlr` for TSO-compliant stores
 - **Half-barrier backpatching**: Initially uses atomic instructions, patches to barriers if unaligned access detected
-- **FEAT_LRCPC/LRCPC2/LRCPC3**: Leverages newer ARM features when available for better performance
+- **FEAT_LRCPC/LRCPC2**: Uses these ARM features when available for better performance. The FEX documentation says that the general-register instructions of FEAT_LRCPC3 are not implemented
 - **Vector barriers**: Uses `dmb` half-barriers for vector load/store operations
 
 ### Atomic Operations
 
-x86 provides atomic instructions like `lock cmpxchg`. On ARM64, FEX generates equivalent code:
+x86 provides atomic instructions like `lock cmpxchg`. On ARM64, FEX generates equivalent code. In simplified form:
 
 ```asm
-; x86: lock cmpxchg [rax], rcx
+; x86: lock cmpxchg [rbx], rcx   (RAX holds the expected value)
 ; ARM64 equivalent using LSE (Large System Extensions)
-    CMP     x0, x1        ; Compare expected value
-    B.NE    .fail
-    CASP    x0, x1, x2, x3, [x4]  ; Atomic compare-and-swap
-    CBZ     x0, .success
-.fail:
-    ; Handle failure
-.success:
-    ; Handle success
+    MOV     x0, x4          ; Copy the expected value (RAX)
+    CASAL   x0, x7, [x6]    ; If [RBX] == x0, store RCX; x0 = previous value
+    ; Compare RAX with x0 to set the x86 flags. On failure, RAX = x0
 ```
+
+`CASAL` compares and swaps one register, which fits a 64-bit `lock cmpxchg`. `CASPAL` works on a register pair and serves the pair forms such as `cmpxchg16b`.
 
 For older ARM64 without LSE, FEX uses LL/SC (load-linked/store-conditional) loops.
 
@@ -238,10 +239,10 @@ ret
 
 ### Stage 2: IR Generation
 ```
-%1 = GetRegister EAX
-%2 = GetRegister EBX
+%1 = LoadRegister EAX
+%2 = LoadRegister EBX
 %3 = Add %1, %2
-%4 = SetRegister EAX, %3
+%4 = StoreRegister EAX, %3
 ExitFunction
 ```
 
@@ -252,6 +253,8 @@ ADD     w4, w4, w6      ; x86 EAX = EAX + EBX (32-bit operation)
 ; Result stays in x4, state pointer in x28
 ; ... continue execution or exit to dispatcher
 ```
+
+The single `ADD` shows only the result. FEX also computes the x86 flags. Its instruction count test without FlagM and AFP lists six ARM64 instructions for `add ebx, ecx`; see the [test format example](FEX-Testing-Infrastructure.md#test-format).
 
 ## Performance Considerations
 
@@ -295,5 +298,5 @@ This separation allows FEX to focus on correctness and optimization at each stag
 | OpcodeDispatcher | `FEXCore/Source/Interface/Core/OpcodeDispatcher.cpp` |
 | IR Definition | `FEXCore/Source/Interface/IR/IR.json` |
 | Arm64 JIT | `FEXCore/Source/Interface/Core/JIT/` |
-| ARM Emitter | `FEXCore/Source/Interface/Core/JIT/Arm64/Arm64Emitter.cpp` |
+| ARM Emitter | `FEXCore/Source/Interface/Core/ArchHelpers/Arm64Emitter.cpp` |
 | Memory Model | `FEXCore/docs/MemoryModelEmulation.md` |

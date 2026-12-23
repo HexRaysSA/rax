@@ -4,6 +4,27 @@ Baseline: `7951b3b29d1f011999b32de797e7d12dee8501b8` (implementation introduced
 at `b6e098307b48d1ef5fb9e1e8f3838a5190a51776`). No tracked baseline changes;
 pre-existing untracked content is outside this task's ownership.
 
+The [2026-10-16 record](verification-2026-10-16.md) supersedes the
+[scope section](#verification-scope-and-remaining-boundaries) of this one. The
+newer campaign covers every RFC 9669 instruction form. Bindings for maps,
+platform variables and helpers by BTF ID now exist.
+
+Since December 2026:
+
+- The reference package is `tools/verification/ebpf/reference`. Run
+  `python3 tools/verification/ebpf/reference/run.py`, and use its `Cargo.toml` as
+  the manifest path for `cargo fmt`.
+- With `--no-default-features`, Cargo refuses the test targets below unless a
+  feature is given. `ebpf_smir_lift` and `ebpf_diff` need
+  `--features guest-ebpf`. `isa_oracle` needs
+  `--features all-guests,all-personalities`, which covers all three. Add the
+  same two features to the library, build and doctest commands to include every
+  guest.
+- The global lock for shared-memory atomics described in group 4 no longer
+  exists (`a3b9145b2`), which closes the opportunity recorded there. Shared
+  memory uses aligned host atomics, with a CAS loop for big-endian operations.
+  RAX does not exclude overlapping atomics of different widths.
+
 ## Acceptance criteria and source authority
 
 Verify all nine external-review findings, correct reproducible defects in direct

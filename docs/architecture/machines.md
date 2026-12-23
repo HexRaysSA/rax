@@ -43,15 +43,15 @@ The direct Linux path bypasses legacy firmware and constructs the machine state 
 - legacy PC interrupt/timer/console devices;
 - optional PCI controllers when requested.
 
-The software path expects an uncompressed ELF `vmlinux` for the maintained workflow. `make linux` builds the configured Linux release, and `make run-linux` starts it through `run.sh` with the repository’s tested command line.
+The software and KVM paths share one loader, which accepts a `bzImage` or an uncompressed ELF `vmlinux`. The maintained workflow uses the `vmlinux`: `make linux` builds the configured Linux release, and `make run-linux` starts it through `run.sh` with the repository’s tested command line.
 
-The KVM path can use the hardware backend and relevant Linux image form. Its machine/device behavior shares the VM platform where wired, but guest execution happens in hardware until an exit.
+The KVM path shares the machine and devices of the VM platform where wired, but guest execution happens in hardware until an exit.
 
 ## x86 legacy firmware and ISO path
 
 The legacy path starts in 16-bit real mode and supplies a small BIOS-like service surface rather than direct long-mode kernel state. The implementation includes selected interrupt services, an El Torito parser, and an ATAPI CD path. A boot image is placed at `0x7c00`, after which the guest is responsible for its own mode transitions.
 
-TempleOS V5.03 is the named end-to-end workload. The milestone demonstrates:
+TempleOS V5.03 was the end-to-end workload when this path was added in June 2026. That milestone demonstrated:
 
 - El Torito boot-image selection;
 - real-mode entry;
@@ -59,7 +59,9 @@ TempleOS V5.03 is the named end-to-end workload. The milestone demonstrates:
 - the guest’s CD/filesystem use;
 - execution of its 64-bit environment.
 
-It does not imply broad BIOS compatibility with arbitrary operating systems, VGA firmware, option ROMs, or all optical-media modes.
+TempleOS V5.03 does not start in the current version. In December 2026 the software backend loaded its boot image and then stopped with a triple fault right after `Loading TempleOS...`, with and without native code. A short KVM run showed no guest output. The `realmode_boot` test target checks real-mode segmentation and the BIOS disk services of this path.
+
+The milestone does not imply broad BIOS compatibility with arbitrary operating systems, VGA firmware, option ROMs, or all optical-media modes.
 
 ## AArch64 virtual machine
 
@@ -78,11 +80,23 @@ Both paths must agree on the guest-visible DTB and machine contract, but their o
 
 ## 32-bit Arm paths
 
-The repository includes an Armv7 DT-oriented path and selected Armv6/SoC/Cortex machine work. External DTB input is available through `--dtb` or the TOML `arm_dtb` field for the paths that consume it.
+The repository includes an Armv7 DT-oriented path and selected Armv6/SoC/Cortex machine work. The paths that consume a DTB take it from `--dtb` or the TOML `arm_dtb` field.
 
 `--arch armv7a` starts the [S3C64xx board](../../crates/vm/src/machine/arm/s3c64xx/mod.rs) unless the [S5L8900](#s5l8900-machine-selection) is selected. It loads a Linux image at `0x50008000`, the DTB at `0x53000000` and an initrd at `0x54000000`.
 
-Important boundary: the AArch32/Thumb instruction core and selected machine models exist, but no 32-bit Linux target is documented as reaching an interactive shell. A successful generated AArch32 differential suite is not machine-boot evidence.
+This board needs a device tree. Pass one with `--dtb`, or place `dtbs/s3c6410-smdk6410.dtb` next to the kernel. Startup fails without it.
+
+The bundled ARMv6 Linux image reaches a BusyBox shell on the S3C64xx board:
+
+```sh
+./target/release/rax --arch armv7a --arm-board s3c64xx --aarch32-isa v6k \
+    --backend emulator --memory 256M \
+    --kernel guests/linux/armv6/Image \
+    --dtb guests/linux/armv6/dtbs/s3c6410-smdk6410-initramfs.dtb \
+    --initrd guests/linux/armv6/initramfs.cpio
+```
+
+No shell boot is recorded for other 32-bit Linux images and boards. A successful generated AArch32 differential suite is not machine-boot evidence.
 
 ## S5L8900 machine selection
 
@@ -115,6 +129,8 @@ enters the slot that the image selects.
 
 The default Hexagon machine loads a bare-metal ELF or raw program with flat memory and UART/halt integration. Use `--hexagon-board comet` to select the [single-processor HVM board](hexagon/README.md#booting-comet-linux). Its raw boot image starts at logical address zero by default. RAM ends before the timer at `0xab00_0000`. The 16550A UART starts at `0xf000_0000`. A full checkpoint identifies the board by its private Hexagon CPU record.
 
+Use `--hexagon-board monitor` to run firmware in [Monitor mode](hexagon/monitor.md). It accepts several hardware threads through `--vcpus`: 1 to 6 for V68 and V69, and 1 to 4 for earlier revisions.
+
 ## Image detection
 
 Recognized inputs include:
@@ -128,7 +144,7 @@ Detection is convenience, not a substitute for machine compatibility. An ELF mac
 
 ## Memory configuration
 
-Guest memory accepts integer bytes or suffixed values such as `512M` and `2G`. The built-in default is 512 MiB, and values below 128 MiB are rejected by the current runtime validation.
+`--memory` accepts a byte count or a suffixed value such as `512M` or `2G`. In a TOML file the value must be a string, for example `memory = "512M"` or `memory = "536870912"`. The built-in default is 512 MiB, or 128 MiB for the Hexagon Comet board and `armv5tej` guests. Values below 128 MiB are rejected. See [`--memory`](../reference/command-line.md#--memory-size) for the maximum of each guest.
 
 Memory size affects:
 
@@ -163,6 +179,6 @@ For machine-level status, document the exact milestone:
 - “reaches Linux early console”;
 - “mounts initramfs and reaches BusyBox shell”;
 - “enumerates e1000 and creates `eth0`”;
-- “boots TempleOS V5.03 to its shell.”
+- “prints `Loading TempleOS...` and stops with a triple fault.”
 
 Avoid the unqualified word “boots” when the stopping point matters.

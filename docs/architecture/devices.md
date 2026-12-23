@@ -14,7 +14,7 @@ reader and writer used by controllers.
 | `audio` | AC'97 |
 | `bus`, `pci` | Re-exports of the [device core](../../crates/devices/core/src/) |
 | `checkpoint` | Bounded decoding for saved device state |
-| `display` | VGA text console |
+| `display` | VGA registers, palette and video memory, without output |
 | `dma` | 8237 DMA controllers |
 | `firmware` | QEMU firmware configuration |
 | `input` | 8042 keyboard and mouse controller |
@@ -91,16 +91,20 @@ The serial console is interrupt-driven in the documented path so host keyboard i
 
 ## PCI host bridge and optional devices
 
-The source contains a PCI host bridge with configuration access, BAR assignment/routing, and an MMIO aperture. The aggregate `--pci-devices` option (or `pci_devices = true`) attaches the optional device set for the supported PC path.
+The source contains a PCI host bridge with configuration access, BAR assignment/routing, and an MMIO aperture. The aggregate `--pci-devices` option (or `pci_devices = true`) attaches the optional device set for the supported PC path. `--nvme-image` and `--ahci-image` attach a raw disk image and turn the same set on.
+
+A Linux guest needs a kernel with `CONFIG_PCI` to use these devices. The bundled x86-64 image has no PCI support. The ACPI tables do not describe a PCI root bridge, so a kernel with ACPI finds the devices only with `pci=noacpi` on its command line.
 
 | Class | Model | Current documented milestone |
 |---|---|---|
 | Network | Intel e1000 / 82540EM-oriented model | Linux enumeration and `eth0` bring-up; Microwire EEPROM interaction through EECD is represented |
-| Storage | AHCI | controller enumeration/binding and SATA link-state behavior represented |
-| Storage | NVMe | PCI endpoint/controller enumeration and command-path work represented |
+| Storage | AHCI | controller enumeration and binding, SATA link state; [tests](../../crates/vm/src/runtime/tests/storage.rs) complete DMA reads and writes of an attached image |
+| Storage | NVMe | controller enumeration; the same tests complete DMA reads and writes of an attached image |
 | Storage | IDE | baseline IDE path, also used by legacy machine work |
 | USB | UHCI | PCI endpoint/controller enumeration represented |
 | Audio | AC97 | PCI endpoint enumeration represented |
+
+No recorded run shows a guest operating system reading or writing an AHCI or NVMe disk.
 
 “Enumerates” is not the same as sustained data-path validation. A documentation claim about networking, disk I/O, USB transfers, or audio playback should name the workload and result.
 
@@ -108,11 +112,11 @@ The source contains a PCI host bridge with configuration access, BAR assignment/
 
 The optional PCI set is not attached by default. This preserves the baseline machine layout and avoids routing every memory access through a populated MMIO bridge when the device set is irrelevant.
 
-A run using `--pci-devices` should record that flag in bug reports and benchmarks because it changes the machine’s address-space and polling behavior.
+A run using `--pci-devices` should record that flag in bug reports and benchmarks. The flag sends accesses to the PCI address window to the device models and connects NVMe and AHCI to interrupt lines 11 and 10.
 
 ## Interrupts
 
-The legacy and APIC interrupt models route timer, serial, and device events to the guest. Optional PCI interrupt delivery is currently described as limited/polled rather than a production-quality full interrupt architecture.
+The legacy and APIC interrupt models route timer, serial, and device events to the guest. Of the optional PCI devices, NVMe raises INTx line 11 and AHCI raises line 10 through these interrupt controllers. The e1000, UHCI and AC97 models do not deliver interrupts, so a driver can only poll their registers. No device sends MSI.
 
 When debugging a device, separate:
 
@@ -159,7 +163,7 @@ Selected Arm machine work includes platform-specific interrupt, timer, GPIO, sto
 - USB OTG;
 - NOR flash.
 
-These devices belong to that machine’s research path. They are not implied by `--arch armv7a`, `cortex_m`, or `cortex_r` generally.
+These devices belong to that machine’s research path. They are not implied by `--arch armv7a`, `cortex-m`, or `cortex-r`.
 
 ## RISC-V and Hexagon bare-metal devices
 
@@ -173,7 +177,9 @@ The bare-metal machines intentionally provide a small platform:
 
 - RAM and ELF loading;
 - UART output/input appropriate to the machine;
-- halt/environment control.
+- halt/environment control;
+- a CLINT and a PLIC on the RISC-V machine;
+- a timer and an L2 interrupt controller on the Hexagon Comet board.
 
 They do not claim a full standard board, PCI subsystem, storage stack, or production interrupt environment.
 

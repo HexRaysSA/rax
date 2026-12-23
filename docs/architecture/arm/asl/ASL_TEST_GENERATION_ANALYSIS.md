@@ -6,6 +6,10 @@ This document provides a comprehensive analysis of the ARM Architecture Specific
 
 **Conclusion:** These ASL files are **highly suitable** for automatic test generation, providing complete binary encoding information, operand specifications, validity constraints, and execution semantics.
 
+**Files in the repository:** This analysis was first written for the ASL files of commit `8f6cb2d0c`. Commit `95f22fad2` (January 2026) replaced them. Since then, `arch_decode.asl` is not in the repository and `support.asl` is empty. Sections 2.2, 2.5 and 8.3 describe the earlier files. To read them, run `git show 8f6cb2d0c:docs/arm/asl/arch_decode.asl` or `git show 8f6cb2d0c:docs/arm/asl/support.asl`.
+
+**Test generator:** RAX has a parser and test generator for these files in [asl-parser-rs](../../../../tools/generators/arm/asl-parser/asl-parser-rs/README.md).
+
 ---
 
 ## Table of Contents
@@ -32,24 +36,21 @@ This document provides a comprehensive analysis of the ARM Architecture Specific
 
 | File | Lines | Size | Purpose |
 |------|-------|------|---------|
-| `arm_instrs.asl` | 89,353 | ~3.5 MB | Instruction definitions with encodings and semantics |
-| `arch_decode.asl` | 8,547 | ~350 KB | Instruction decode tree |
-| `arm_defs.asl` | 16,707 | ~650 KB | Type definitions, constants, helper functions |
-| `arm_regs.asl` | 2,844 | ~150 KB | System register definitions |
-| `support.asl` | 805 | ~25 KB | Simulator support infrastructure |
-| **Total** | **118,256** | **~4.7 MB** | |
+| `arm_instrs.asl` | 87,920 | ~3.1 MB | Instruction definitions with encodings and semantics |
+| `arm_defs.asl` | 15,838 | ~645 KB | Type definitions, constants, helper functions |
+| `arm_regs.asl` | 2,839 | ~112 KB | System register definitions |
+| `support.asl` | 0 | 0 | Empty |
+| **Total** | **106,597** | **~3.8 MB** | |
 
 ### 1.2 Key Metrics
 
 | Metric | Count |
 |--------|-------|
-| Instruction definitions (`__instruction`) | 4,449 |
+| Instruction definitions (`__instruction`) | 1,604 |
 | Unique encodings (`__encoding`) | 2,845 |
 | Opcode patterns (`__opcode`) | 2,845 |
-| System register definitions | 924 |
+| System register definitions | 926 |
 | UNDEFINED conditions | 3,136 |
-| Unallocated encodings | 1,041 |
-| Unpredictable encodings | 232 |
 | Feature guard references | 1,505+ |
 
 ### 1.3 Instruction Set Coverage
@@ -253,11 +254,11 @@ __instruction UCVTF_Z.P.Z_H2FP16
 
 ### 2.2 arch_decode.asl - Decode Tree
 
-This file contains the instruction decode tree that maps binary patterns to specific instruction encodings.
+This file is not in the repository. This section describes the version in commit `8f6cb2d0c`, which contained the instruction decode tree that maps binary patterns to specific instruction encodings. In the current files, only the `__opcode` patterns and `__decode` blocks of `arm_instrs.asl` describe the encoding space.
 
 #### 2.2.1 Structure
 
-The decode tree uses hierarchical pattern matching:
+The decode tree used hierarchical pattern matching:
 
 ```asl
 __decode A64
@@ -281,9 +282,10 @@ __decode A64
 | Entry Point | Instruction Set | Description |
 |-------------|-----------------|-------------|
 | `__decode A64` | AArch64 | 64-bit ARM instruction decode |
+| `__decode T32` | AArch32 Thumb | 16-bit and 32-bit Thumb decode |
 | `__decode A32` | AArch32 ARM | 32-bit ARM mode decode |
-| `__decode T32` | AArch32 Thumb-2 | 32-bit Thumb mode decode |
-| `__decode T16` | AArch32 Thumb | 16-bit Thumb mode decode |
+
+There was no separate T16 entry point.
 
 #### 2.2.3 Pattern Matching Syntax
 
@@ -306,9 +308,13 @@ Where patterns can be:
 |--------|---------|---------------------|
 | `__encoding <name>` | Maps to instruction encoding | Valid test case |
 | `__UNALLOCATED` | Reserved/unassigned encoding space | Invalid encoding test |
-| `__UNPREDICTABLE` | Implementation-defined behavior | Edge case test |
+| `__UNPREDICTABLE` | UNPREDICTABLE behavior, which software must not rely on | Edge case test |
+
+`__UNALLOCATED` and `__UNPREDICTABLE` occurred only in this file. `arm_instrs.asl` uses `UNDEFINED` and `UNPREDICTABLE` statements instead.
 
 #### 2.2.5 Complete Decode Example
+
+This example is from the removed file:
 
 ```asl
 when (_, _, _, '00x', _, _, _) => // sve_int_bin_pred_arit_0
@@ -334,8 +340,6 @@ This file contains type definitions, constants, enumerations, and helper functio
 #### 2.3.1 Enumerations
 
 ```asl
-enumeration VFPNegMul {VFPNegMul_VNMLA, VFPNegMul_VNMLS, VFPNegMul_VNMUL};
-enumeration VBitOps {VBitOps_VBIF, VBitOps_VBIT, VBitOps_VBSL};
 enumeration MemType {MemType_Normal, MemType_Device};
 
 enumeration ArchVersion {
@@ -349,16 +353,22 @@ enumeration ArchVersion {
 
 enumeration AccType {
     AccType_NORMAL, AccType_VEC,        // Normal loads and stores
-    AccType_STREAM,                      // Streaming loads and stores
-    AccType_VECSTREAM,                   // Streaming with SIMD
-    AccType_ATOMIC,                      // Atomic operations
-    AccType_ORDERED,                     // Load-acquire/Store-release
+    AccType_STREAM, AccType_VECSTREAM,   // Streaming loads and stores
+    AccType_ATOMIC, AccType_ATOMICRW,    // Atomic loads and stores
+    AccType_ORDERED, AccType_ORDEREDRW,  // Load-acquire and store-release
+    AccType_ORDEREDATOMIC,               // Load-acquire and store-release with atomic access
+    AccType_ORDEREDATOMICRW,
     AccType_LIMITEDORDERED,              // Limited ordering
     AccType_UNPRIV,                      // Unprivileged access
     AccType_IFETCH,                      // Instruction fetch
     AccType_PTW,                         // Page table walk
-    AccType_DC,                          // Data cache operation
-    AccType_IC,                          // Instruction cache operation
+    AccType_NONFAULT,                    // Non-faulting loads
+    AccType_CNOTFIRST,                   // Contiguous first-fault load, not first element
+    AccType_NV2REGISTER,                 // MRS/MSR at EL1 converted to a memory access
+    AccType_DC,                          // Data cache maintenance
+    AccType_DC_UNPRIV,                   // Data cache maintenance at EL0
+    AccType_IC,                          // Instruction cache maintenance
+    AccType_DCZVA,                       // DC ZVA instructions
     AccType_AT                           // Address translation
 };
 
@@ -389,6 +399,8 @@ enumeration Constraint {
     // ... more constraint types ...
 };
 ```
+
+Some enumerations are local to one instruction and are declared in `arm_instrs.asl`, for example `VFPNegMul` and `VBitOps`.
 
 #### 2.3.2 Constants
 
@@ -500,17 +512,15 @@ __register 32 {
     29:29 C,        // Carry flag
     28:28 V,        // Overflow flag
     27:27 Q,        // Saturation flag
-    26:25 IT,       // IT block state (partial)
-    24:24 J,        // Jazelle bit
-    23:20 RES0,     // Reserved
+    23:23 SSBS,     // Speculative Store Bypass Safe
+    22:22 PAN,      // Privileged Access Never
+    21:21 DIT,      // Data Independent Timing
     19:16 GE,       // Greater than or Equal flags
-    15:10 IT,       // IT block state (partial)
     9:9 E,          // Endianness
     8:8 A,          // Asynchronous abort mask
     7:7 I,          // IRQ mask
     6:6 F,          // FIQ mask
-    5:5 T,          // Thumb state bit
-    4:0 M           // Mode bits
+    3:0 M           // Mode bits
 } CPSR;
 
 // Debug Watchpoint Value Registers (array of 64-bit registers)
@@ -575,7 +585,9 @@ __register 32 {
 
 ### 2.5 support.asl - Simulator Support
 
-This file contains implementation-specific functions and stubs required for a working simulator but not part of the formal ARM specification.
+This file is empty in the repository. In commit `8f6cb2d0c` it contained implementation-specific functions and stubs required for a working simulator but not part of the formal ARM specification. The examples in this section are from that version.
+
+In the current files, `arm_defs.asl` declares the AES and barrier functions, `ExecuteA64` and `ExecuteT32` without a body, and `ExecuteA32` and `ExecuteT16` are not declared. A simulator has to supply all of these. `arm_defs.asl` defines the feature functions of section 2.5.3, but their results depend on `IMPLEMENTATION_DEFINED` values that a simulator has to choose.
 
 #### 2.5.1 Stub Implementations
 
@@ -702,14 +714,14 @@ __field imm12 10 +: 12 // Bits [21:10] - 12-bit immediate
 
 ### 3.3 Guard Conditions
 
-The `__guard` directive specifies when an encoding is valid:
+The `__guard` directive specifies when an encoding is valid. The files use two forms:
 
 ```asl
-__guard TRUE                           // Always valid
-__guard cond == '1110'                 // Conditional
-__guard size != '11'                   // Constraint
-__guard HaveSVE() && size != '00'      // Feature + constraint
+__guard TRUE                           // No condition
+__guard cond != '1111'                 // Conditional A32 encodings
 ```
+
+Feature and size constraints are not guards. They are `UNDEFINED` checks in the `__decode` block.
 
 ### 3.4 Decode Logic Syntax
 
@@ -787,11 +799,11 @@ __execute
 | UNDEFINED conditions | `__decode` | Complete | Excellent - Invalid encodings |
 | Feature requirements | `__decode` | Complete | Good - Feature filtering |
 | Execution semantics | `__execute` | Complete | Good - Result verification |
-| Register types | `__field` names | Complete | Excellent - Register selection |
+| Register types | `V[]`, `Z[]`, `P[]`, `X[]` accesses in `__execute` | Complete | Excellent - Register selection |
 | Size variants | `size`, `Q` fields | Complete | Excellent - Size permutation |
-| Decode tree | `arch_decode.asl` | Complete | Excellent - Encoding space |
-| Unallocated space | `__UNALLOCATED` | Complete | Good - Invalid encoding tests |
-| Unpredictable cases | `__UNPREDICTABLE` | Complete | Good - Edge case tests |
+| Unpredictable cases | `UNPREDICTABLE` statements in `arm_instrs.asl` | Not measured | Good - Edge case tests |
+
+The repository no longer has a decode tree, so it does not list the unallocated encoding space.
 
 ### 4.2 Operand Field Types
 
@@ -799,8 +811,8 @@ Based on field naming conventions:
 
 | Field Pattern | Type | Register/Value Range |
 |---------------|------|---------------------|
-| `Rd`, `Rn`, `Rm`, `Rs`, `Rt` | GPR (64/32-bit) | X0-X30/W0-W30, SP |
-| `Vd`, `Vn`, `Vm` | SIMD register | V0-V31 |
+| `Rd`, `Rn`, `Rm`, `Rs`, `Rt` | GPR (64/32-bit), or SIMD register in A64 SIMD encodings | X0-X30/W0-W30, with 31 as SP or the zero register; or V0-V31 |
+| `Vd`, `Vn`, `Vm` | SIMD register in A32, T32 and some SVE encodings | Depends on the encoding |
 | `Zd`, `Zn`, `Zm`, `Za` | SVE Z register | Z0-Z31 |
 | `Pd`, `Pn`, `Pm`, `Pg` | SVE predicate | P0-P15 |
 | `imm*` | Immediate | Size-dependent |
@@ -811,6 +823,8 @@ Based on field naming conventions:
 | `shift` | Shift type/amount | LSL/LSR/ASR/ROR |
 | `cond` | Condition code | EQ/NE/CS/CC/... |
 
+A field name alone does not select the register file. Read it from the `V[]`, `Z[]` or `X[]` access in `__execute`. Whether 31 means SP or the zero register depends on the instruction.
+
 ### 4.3 UNDEFINED Condition Patterns
 
 Common patterns that trigger UNDEFINED:
@@ -819,7 +833,6 @@ Common patterns that trigger UNDEFINED:
 // Feature not available
 if !HaveSVE() then UNDEFINED;
 if !HaveFP16Ext() then UNDEFINED;
-if !HaveMTEExt() then UNDEFINED;
 
 // Invalid size combinations
 if size:Q == '110' then UNDEFINED;  // 64-bit element in 64-bit vector
@@ -827,11 +840,9 @@ if size == '11' then UNDEFINED;     // Reserved size
 if sz:Q == '10' then UNDEFINED;     // Invalid combination
 
 // Reserved register encodings
-if Rm == '11111' then UNDEFINED;    // SP not allowed
-if Rd == '11111' && !setflags then UNDEFINED;
+if Rm == '11111' then UNDEFINED;    // Register 31 not allowed
 
-// Reserved immediate values
-if imm == '000000' then UNDEFINED;
+// Reserved option values
 if option<1> == '0' then UNDEFINED;
 ```
 
@@ -839,14 +850,14 @@ if option<1> == '0' then UNDEFINED;
 
 | Feature Guard | Description | Instructions Affected |
 |---------------|-------------|----------------------|
-| `HaveSVE()` | Scalable Vector Extension | ~800 SVE instructions |
-| `HaveFP16Ext()` | FP16 support | ~150 FP16 instructions |
+| `HaveSVE()` | Scalable Vector Extension | 728 encodings in 451 definitions |
+| `HaveFP16Ext()` | FP16 support | 347 encodings in 204 definitions |
 | `HaveMTEExt()` | Memory Tagging Extension | Memory instructions |
 | `HaveBTIExt()` | Branch Target Identification | Branch instructions |
 | `HavePACExt()` | Pointer Authentication | PAC instructions |
 | `HaveNVExt()` | Nested Virtualization | System instructions |
 | `HaveRASExt()` | Reliability/Availability | Error handling |
-| `HaveDotProdExt()` | Dot product | SDOT, UDOT |
+| `HaveDOTPExt()` | Dot product | SDOT, UDOT |
 | `HaveFP16MulNoRoundingToFP32Ext()` | FP16 multiply | FMLAL, FMLSL |
 
 ---
@@ -863,7 +874,7 @@ if option<1> == '0' then UNDEFINED;
 | All register/immediate combinations | | | |
 | **UNDEFINED Tests** | Excellent | `__decode` guards | Medium |
 | Test invalid encodings trigger UNDEFINED | | | |
-| **Unallocated Encoding Tests** | Excellent | `__UNALLOCATED` | Low |
+| **Unallocated Encoding Tests** | Not possible from the current files alone | Decode tree of the removed `arch_decode.asl`, or another source | Low with a decode tree |
 | Reserved encoding space | | | |
 | **Size Variant Tests** | Good | `size`, `Q` fields | Medium |
 | All element size combinations | | | |
@@ -891,6 +902,8 @@ From `__opcode` pattern `'0x001110 xx0xxxxx 0x1110xx xxxxxxxx'`:
 # Pseudo-code for encoding generation
 def generate_encoding(opcode_pattern, fields):
     encoding = 0
+    # Remove the separators, so that each character is one bit
+    opcode_pattern = opcode_pattern.replace(' ', '').replace("'", '')
     # Set fixed bits
     for i, bit in enumerate(opcode_pattern):
         if bit == '1':
@@ -907,7 +920,7 @@ def generate_encoding(opcode_pattern, fields):
 #### 5.2.2 Operand Enumeration (High Confidence)
 
 For register fields:
-- GPR: 0-30 (+ SP where allowed)
+- GPR: 0-30, and 31 as SP or the zero register, depending on the instruction
 - SIMD: 0-31
 - SVE Z: 0-31
 - SVE P: 0-15
@@ -944,6 +957,15 @@ Generate test cases:
 
 ## 6. Implementation Strategy
 
+RAX has this tool in [asl-parser-rs](../../../../tools/generators/arm/asl-parser/asl-parser-rs/README.md). It does the following work:
+
+- parse the ASL files (`tools/generators/arm/asl-parser/asl-parser-rs/src/parser/`);
+- analyze decode blocks (`tools/generators/arm/asl-parser/asl-parser-rs/src/testgen/analysis/`);
+- generate encoding and execution tests (`tools/generators/arm/asl-parser/asl-parser-rs/src/testgen/generator/`);
+- compute expected results for selected instruction classes (`tools/generators/arm/asl-parser/asl-parser-rs/src/testgen/oracle/eval.rs`).
+
+The phases below are the original design and are kept as history. They are not a list of current features.
+
 ### 6.1 Recommended Phases
 
 #### Phase 1: Parser Development
@@ -971,7 +993,7 @@ Generate test cases:
 2. **Invalid Encoding Generator**
    - Parse UNDEFINED conditions
    - Generate encodings violating constraints
-   - Include unallocated space tests
+   - Include unallocated space tests (needs a decode tree)
 
 #### Phase 3: Constraint Analyzer
 
@@ -1068,14 +1090,14 @@ def parse_undefined_conditions(decode_block: str) -> list[str]:
   "instruction_set": "A64",
   "test_cases": [
     {
-      "binary": "0x4e402800",
+      "binary": "0x4e003800",
       "assembly": "ZIP1 V0.16B, V0.16B, V0.16B",
       "operands": {"Q": 1, "size": 0, "Rm": 0, "op": 0, "Rn": 0, "Rd": 0},
       "expected_valid": true
     },
     {
-      "binary": "0x0ec02800",
-      "assembly": "ZIP1 V0.2D, V0.2D, V0.2D",
+      "binary": "0x0ec03800",
+      "assembly": null,
       "operands": {"Q": 0, "size": 3, "Rm": 0, "op": 0, "Rn": 0, "Rd": 0},
       "expected_valid": false,
       "expected_exception": "UNDEFINED"
@@ -1083,6 +1105,8 @@ def parse_undefined_conditions(decode_block: str) -> list[str]:
   ]
 }
 ```
+
+The second case has no assembly text, because no valid instruction has this encoding.
 
 #### 6.3.2 Assembly Test Format
 
@@ -1095,7 +1119,7 @@ def parse_undefined_conditions(decode_block: str) -> list[str]:
 
 // Test: ZIP1 - invalid size:Q combination (should UNDEFINED)
 .test zip1_invalid_size
-    .word 0x0ec02800  // size=11, Q=0 -> UNDEFINED
+    .word 0x0ec03800  // size=11, Q=0 -> UNDEFINED
     // Expected: UNDEFINED exception
 .end
 ```
@@ -1161,8 +1185,8 @@ Some instructions depend on:
 
 Some instructions have special register requirements:
 ```asl
-if Rm == '11111' then UNDEFINED;  // SP not allowed
-if Rd == Rn then UNPREDICTABLE;   // Same register overlap
+if Rm == '11111' then UNDEFINED;          // Register 31 not allowed
+if wback && n == t then UNPREDICTABLE;    // Writeback to the transfer register
 ```
 
 #### 7.3.2 Immediate Constraints
@@ -1171,7 +1195,7 @@ Some immediates have complex encoding:
 ```asl
 // Logical immediate uses bitmask encoding
 // Not all 64-bit values are representable
-bits(64) imm = DecodeBitMasks(N, imms, immr, TRUE);
+(imm, -) = DecodeBitMasks(N, imms, immr, TRUE);
 ```
 
 #### 7.3.3 Alignment Requirements
@@ -1192,8 +1216,8 @@ if address != Align(address, 16) then
 
 ```asl
 __instruction aarch64_integer_arithmetic_add_sub_immediate
-    __encoding ADD_32_addsub_imm
-        __opcode '0x010001 xxxxxxxx xxxxxxxx xxxxxxxx'
+    __encoding aarch64_integer_arithmetic_add_sub_immediate
+        __opcode 'xxx10001 0xxxxxxx xxxxxxxx xxxxxxxx'
         __field sf 31 +: 1
         __field op 30 +: 1
         __field S 29 +: 1
@@ -1207,12 +1231,11 @@ __instruction aarch64_integer_arithmetic_add_sub_immediate
 
 ```asl
 __instruction aarch64_memory_single_general_immediate_signed_offset_normal
-    __encoding LDR_32_ldst_pos
-        __opcode '10111001 01xxxxxx xxxxxxxx xxxxxxxx'
+    __encoding aarch64_memory_single_general_immediate_signed_offset_normal
+        __opcode 'xx111000 xx0xxxxx xxxx00xx xxxxxxxx'
         __field size 30 +: 2
-        __field V 26 +: 1
         __field opc 22 +: 2
-        __field imm12 10 +: 12
+        __field imm9 12 +: 9
         __field Rn 5 +: 5
         __field Rt 0 +: 5
 ```
@@ -1221,7 +1244,7 @@ __instruction aarch64_memory_single_general_immediate_signed_offset_normal
 
 ```asl
 __instruction aarch64_vector_arithmetic_binary_uniform_add_fp16
-    __encoding FADD_asimdsame_only
+    __encoding aarch64_vector_arithmetic_binary_uniform_add_fp16
         __opcode '0xx01110 010xxxxx 000101xx xxxxxxxx'
         __field Q 30 +: 1
         __field U 29 +: 1
@@ -1242,13 +1265,15 @@ __instruction ADD_Z.P.ZZ__
         __field Zdn 0 +: 5
 ```
 
-### 8.2 Complete Feature Guard List
+### 8.2 Feature Guard List
+
+This list is a selection. The specification version in the repository ends at ARMv8.5 and has no BFloat16 or matrix multiply instructions.
 
 | Function | Feature |
 |----------|---------|
 | `HaveSVE()` | Scalable Vector Extension |
 | `HaveFP16Ext()` | Half-precision floating-point |
-| `HaveDotProdExt()` | Dot product extension |
+| `HaveDOTPExt()` | Dot product extension |
 | `HaveMTEExt()` | Memory Tagging Extension |
 | `HaveBTIExt()` | Branch Target Identification |
 | `HavePACExt()` | Pointer Authentication |
@@ -1261,20 +1286,16 @@ __instruction ADD_Z.P.ZZ__
 | `HaveSecureEL2Ext()` | Secure EL2 |
 | `HaveFlagFormatExt()` | Flag format conversion |
 | `HaveFrintExt()` | Floating-point round to integer |
-| `HaveBF16Ext()` | BFloat16 extension |
-| `HaveInt8MatMulExt()` | Int8 matrix multiply |
-| `HaveF32MatMulExt()` | FP32 matrix multiply |
-| `HaveF64MatMulExt()` | FP64 matrix multiply |
 
 ### 8.3 Decode Tree Statistics
 
-| Metric | A64 | A32 | T32 | T16 |
-|--------|-----|-----|-----|-----|
-| Top-level cases | 8 | 16 | 32 | 64 |
-| Max nesting depth | 12 | 10 | 11 | 6 |
-| Encoding references | 1,652 | 567 | 548 | 78 |
-| UNALLOCATED markers | ~600 | ~250 | ~150 | ~40 |
-| UNPREDICTABLE markers | ~100 | ~80 | ~40 | ~12 |
+These numbers are for `arch_decode.asl` in commit `8f6cb2d0c`, which is not in the current tree. Its T32 part also held the 16-bit Thumb encodings.
+
+| Metric | A64 | A32 | T32 |
+|--------|-----|-----|-----|
+| Encoding references | 2,263 | 663 | 742 |
+| `__UNALLOCATED` markers | 804 | 100 | 137 |
+| `__UNPREDICTABLE` markers | 154 | 48 | 30 |
 
 ### 8.4 Register Summary
 
@@ -1287,7 +1308,7 @@ __instruction ADD_Z.P.ZZ__
 | P (SVE predicate) | 16 | 16-256 bits | `P[n]` |
 | SP | 1 | 64 bits | `SP[]` |
 | PC | 1 | 64 bits | `PC` |
-| System registers | 924 | 32/64 bits | Various |
+| System registers | 926 | 32/64 bits | Various |
 
 ---
 
@@ -1301,9 +1322,9 @@ The ARM ASL files provide a comprehensive, machine-readable specification that i
 4. **Full execution semantics** - Pseudo-code for result verification
 5. **Structured format** - Consistent syntax amenable to parsing
 
-The recommended approach is to build parsers incrementally, starting with encoding generation and constraint testing, then optionally adding semantic verification for higher-confidence testing.
+RAX implements this approach in [asl-parser-rs](../../../../tools/generators/arm/asl-parser/asl-parser-rs/README.md): encoding generation and constraint tests, with computed results for selected instruction classes.
 
 ---
 
 *Document generated from analysis of ARM ASL specification files.*
-*Total specification size: 118,256 lines across 5 files.*
+*Total specification size: 106,597 lines in `arm_instrs.asl`, `arm_defs.asl` and `arm_regs.asl`.*

@@ -1,3 +1,5 @@
+[← Documentation home](../../../README.md)
+
 # Booting Linux to busybox in the rax x86-64 emulator
 
 **Status:** ✅ **Achieved (2026-06-02).** rax boots a Linux kernel through to an
@@ -20,6 +22,26 @@ and the known remaining issues.
 
 Source paths in this historical report are normalized to the current repository
 layout; the cited commits retain the original paths in Git history.
+
+Since December 2026: parts of this report describe an older state. At commit
+`efe7c845c` the following holds:
+
+- **Mitigations (§1, §4):** a stock Ubuntu 6.17.0-8 kernel that runs with its
+  retpoline mitigation reaches a shell on the software backend, as `vmlinux`
+  and as `bzImage`. Disabling the mitigations is optional for that kernel. No
+  FineIBT kernel has been retested.
+- **VMOVDQA (§3b):** an unaligned operand raises `#GP(0)` since commit
+  `ee0e82807` (2026-06-28).
+- **Clock (§5, §7):** the wall-clock TSC was committed as `492baf1b0`
+  (2026-06-02). Boots with the minimal command line kept the `tsc` clocksource
+  and did not fall back to `refined-jiffies`.
+- **Lazy flags (§3a, §8):** `POPF` and `SYSRET` also clear them.
+- **APIC and SMP (§8):** the software and KVM backends provide the local APIC,
+  the I/O APIC and secondary CPUs. `--vcpus` selects the count. The boot in
+  this report used one CPU in PIC mode.
+- **Files (§5–§7):** the `linux/` directory and its configuration files are not
+  in the repository, and the binary under `/tmp/busybox_proof` no longer exists.
+  [Section 6](#6-how-to-reproduce) has a command that uses tracked files.
 
 ---
 
@@ -171,6 +193,22 @@ and the TSC from the **same** sampled clock so they stay consistent.
 
 ## 6. How to reproduce
 
+Since December 2026: the commands below need files that are not in the
+repository. This one uses tracked files and reaches the same prompt with the
+same command line:
+
+```bash
+cargo build --release --bin rax
+./target/release/rax --arch x86-64 --backend emulator --memory 512M \
+    --kernel guests/linux/x86_64/Image \
+    --initrd guests/linux/x86_64/initramfs.cpio \
+    --cmdline "console=ttyS0 earlycon=uart,io,0x3f8 root=/dev/ram0 noapic nolapic nosmp mitigations=off"
+```
+
+The configuration of that kernel is `guests/linux/x86_64/config`. To build a
+kernel of your own, download a Linux source tree first and use its path in place
+of `linux/kernel/linux`.
+
 ### Kernel (one-time build)
 Vendored source at `linux/kernel/linux` (gitignored `vmlinux`). Disable the
 mitigations listed in §4, then:
@@ -222,6 +260,10 @@ All session debug instrumentation (corruption-trace probe, `RAX_NO_TIMER` /
 ---
 
 ## 8. Open items / next steps
+Since December 2026: the VMOVDQA, SMP / APIC and lazy-flag items are done, and
+the clocksource fallback did not appear in new boots. The note at the top of this
+page has the details.
+
 - **Clocksource skew** (§5) — make the timer tick and TSC share one sampled clock
   so strict kernels keep the `tsc` clocksource instead of falling back.
 - **VMOVDQA** should raise `#GP(0)` on a genuinely-unaligned operand rather than

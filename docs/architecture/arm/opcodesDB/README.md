@@ -16,3 +16,12 @@ Currently, it supports the following architectures:
 
 # How to use it ?
 you just need to run **x86.pl**, **aarch32.pl**, **aarch64.pl** and for each architecture, opcodesDB will generate a very big json file that contains all the architecture environment(instructions, registers, enums, tables, ...). All generated files (**x86.json**, **aarch32.json**, **aarch64.json**) are stored in the json folder.
+
+RAX does not include the generated files or the json folder. The scripts need the Perl modules `JSON::XS` and `Data::Dump`. Create the folder first, because the scripts write nothing without it. Run the scripts from this directory, with `-I.` so that current Perl versions find `core.pl`:
+
+```sh
+mkdir -p json
+perl -I. x86.pl
+perl -I. aarch32.pl
+perl -I. aarch64.pl
+```
