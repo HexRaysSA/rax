@@ -11,8 +11,9 @@
 //   e.start(0x1000);
 //   uint64_t result = e.regU64(RAX_X86_REG_RAX);
 //
-// Exceptions: fallible operations throw rax::Error (carrying a Status and a
-// message). The `*Status` variants return a Status and never throw.
+// Exceptions: most operations throw rax::Error (carrying a Status and a
+// message). startStatus() and interrupt() return a Status and never throw, so
+// check their results. Engine::lastExit() and Vm::stop() ignore errors.
 
 #ifndef RAX_HPP
 #define RAX_HPP
@@ -777,7 +778,8 @@ private:
     }
 };
 
-// Parallel batch static decode (ABI 1.20).
+// Parallel batch static decode (ABI 1.20). With threads = 0 or 1 the call runs on
+// the calling thread; pass a worker count above 1 for parallel work.
 inline std::vector<rax_decoded> decodeBatch(const std::vector<rax_batch_item>& items,
                                             uint32_t threads = 0,
                                             std::vector<rax_status>* statusesOut = nullptr) {
@@ -791,7 +793,8 @@ inline std::vector<rax_decoded> decodeBatch(const std::vector<rax_batch_item>& i
     return out;
 }
 
-// Parallel batch static analysis summaries (ABI 1.20).
+// Parallel batch static analysis summaries (ABI 1.20). The threads argument works
+// as in decodeBatch().
 inline std::vector<rax_analysis> analyzeBatch(const std::vector<rax_batch_item>& items,
                                               uint32_t threads = 0,
                                               std::vector<rax_status>* statusesOut = nullptr) {

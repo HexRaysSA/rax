@@ -7,13 +7,14 @@ then run, single‑step, or step a bounded number of instructions with complete
 control over stop conditions and a rich set of execution hooks.
 
 - **Stable ABI.** A single, hand‑authored header (`include/rax.h`) is the source
-  of truth. Status/enum values are frozen; structs are versioned or reserved for
-  forward‑compatible extension.
+  of truth. Status/enum values are frozen; most structs carry a size, a version
+  or reserved fields for forward‑compatible extension.
 - **Idiomatic C++.** `include/rax.hpp` is a header‑only C++17 RAII wrapper with
   typed register access, `std::function` (lambda) hooks, and exceptions.
-- **Embeddable.** No global state, no hidden threads, no required runtime files.
-  The library validates every argument and can never let a Rust panic cross the
-  FFI boundary. The crate intentionally rejects `panic=abort` builds because
+- **Embeddable.** No global state and no required runtime files. An `rax_engine`
+  starts no threads; [Threading & safety](#threading--safety) lists the
+  interfaces that do. The library validates every argument and can never let a
+  Rust panic cross the FFI boundary. The crate intentionally rejects `panic=abort` builds because
   they cannot uphold that containment contract.
 - **Cross‑platform.** Uses the portable software emulator backend, so the same
   code runs identically on Linux, macOS (Intel and Apple Silicon), etc.
@@ -23,8 +24,8 @@ control over stop conditions and a rich set of execution hooks.
 The examples below start with the CPU-engine ABI. `RAX_MODE_USER` (ABI 1.5)
 executes unprivileged code and returns system calls and exceptions to the
 embedder; see [User-mode execution](#user-mode-execution-abi-15). For complete
-processes, `rax_process_*` exports closed Windows PE and Linux ELF profiles;
-see [Full processes](#full-processes). The separate
+processes, `rax_process_*` exports closed Windows PE, Linux ELF and Darwin
+Mach-O profiles; see [Full processes](#full-processes). The separate
 `rax-user` CLI additionally provides Unix host-backed syscall services,
 sysroots, sockets, IPC and guest ptrace; those host services are not exported
 by this process ABI.
@@ -168,7 +169,7 @@ pushes. Tags must be exactly `v<version>` from `capi/Cargo.toml`, for example
 `v0.1.0`. To release a prerelease, use matching versions such as package
 `0.2.0-rc.1` and tag `v0.2.0-rc.1`; GitHub marks it as a prerelease. Mismatched
 or malformed tags fail before building. This does not change the independent
-C ABI version (currently 1.18.0).
+C ABI version (currently 1.20.0).
 
 | SDK triple | Build/runtime-test host | Compilation baseline |
 |---|---|---|
@@ -223,11 +224,14 @@ and contain:
 - `include/rax.h` and `include/rax.hpp`;
 - shared/static libraries under `lib/`, plus Windows `bin/rax.dll` and its import library;
 - `lib/cmake/rax/` and `lib/pkgconfig/rax.pc` metadata;
-- `README.md`, `build-info.json`, and an internal `SHA256SUMS` manifest.
+- `README.md`, `LICENSE` and `THIRD_PARTY_NOTICES.md`;
+- `build-info.json` and an internal `SHA256SUMS` manifest.
 
 An adjacent `.sha256` file checks the archive itself. Build metadata records
-the commit, package/ABI versions, target, toolchain, feature set, compiler flags,
-OS, dependency information and Cargo.lock checksum.
+the commit, package/ABI versions, target, toolchain, compiler flags,
+OS, dependency information and Cargo.lock checksum. Its `features` field is
+always empty, although the SDK is built with the default features (all guests
+and all personalities).
 
 ### Debug symbols
 
@@ -288,8 +292,15 @@ RUSTUP_TOOLCHAIN=stable python3 tools/capi/package.py \
   --work-dir /tmp/rax-sdk-build --output-dir /tmp/rax-sdk-dist
 ```
 
-This writes both the SDK and its `-debug` archive. The work directory must not
-already exist. Native builds require the target to match the Rust compiler host. The four registered GNU/Linux cross targets use
+This command currently stops at the test step and writes no archive. The C API
+suite contains ignored tests, and `package.py` rejects a test run that ignores
+any. The release workflow runs the same script and fails for the same reason. To
+install a local SDK, use [CMake](#cmake) or
+[the Makefile](#pkg-config--makefile-unix) instead.
+
+A complete run writes both the SDK and its `-debug` archive. The work directory
+must not already exist. Native builds require the target to match the Rust
+compiler host. The four registered GNU/Linux cross targets use
 `--cross-linux`, which requires a Linux build host, the matching cross GCC/G++
 toolchain and sysroot under `/usr/<toolchain-triple>`, and QEMU user emulation.
 The same execution command is used by Cargo, CTest, and pkg-config consumers.
@@ -323,10 +334,10 @@ together, so build `rax-capi` with `-p rax-capi` to keep the selection.
 
 | feature | effect |
 |---------|--------|
-| `jit`   | enables the SMIR native hot‑block JIT (x86‑64 host) |
+| `jit`   | enables the SMIR native hot‑block JIT (x86‑64 and AArch64 hosts) |
 | `kvm`   | KVM backend (x86‑64 Linux; not exposed via the C backend selector yet) |
-| `hvf`   | Hypervisor.framework backend (macOS) |
-| `trace` | verbose instruction tracing |
+| `hvf`   | Hypervisor.framework backend (macOS; not exposed via the C backend selector) |
+| `trace` | compiles the engine's x86‑64 instruction trace; no C function starts it, so it adds no output |
 
 ```sh
 cargo build -p rax-capi --release --features jit
@@ -342,13 +353,18 @@ cargo build -p rax-capi --release --features jit
 | Memory map | `rax_mem_map`, `rax_mem_unmap`, `rax_mem_protect`, `rax_mem_regions` |
 | Memory access | `rax_mem_read`/`write`, `rax_mem_read_virt`/`write_virt`, `rax_mem_translate` |
 | Registers | `rax_reg_size`, `rax_reg_read`/`write`, `rax_reg_read_u64`/`write_u64` |
-| Execution | `rax_emu_start`, `rax_emu_step`, `rax_emu_stop`, `rax_emu_last_exit`, `rax_emu_last_fault`, `rax_emu_last_exception`, `rax_emu_icount` |
-| Interrupts | `rax_interrupt`, `rax_nmi`, `rax_can_interrupt` |
+| Execution | `rax_emu_start`, `rax_emu_step`, `rax_emu_stop`, `rax_emu_last_exit`, `rax_emu_last_fault`, `rax_emu_last_exception`, `rax_emu_last_syscall`, `rax_emu_icount` |
+| Interrupts (effective on x86 engines only) | `rax_interrupt`, `rax_nmi`, `rax_can_interrupt` |
 | Hooks | `rax_hook_add_code`/`block`/`intr`/`io_in`/`io_out`/`mmio_read`/`mmio_write`/`invalid`/`mem`/`syscall`, `rax_hook_del` |
 | Context | `rax_context_save`, `rax_context_restore` |
-| User mode (ABI 1.5) | `RAX_MODE_USER`, `rax_hook_add_syscall`, `RAX_STOP_SYSCALL`, `rax_emu_last_exception` |
+| User mode (ABI 1.5) | `RAX_MODE_USER`, `rax_hook_add_syscall`, `RAX_STOP_SYSCALL`, `rax_emu_last_exception`, `rax_emu_last_syscall` |
+| ARM configuration | `rax_arm64_pauth_configure`/`get_config`, `rax_arm64_fp_configure`/`get_config`, `rax_arm32_configure`/`get_config` |
 | Stateless analysis | `rax_decode`, `rax_instruction_info`, `rax_analyze` (C++: `rax::decode`, `rax::instructionInfo`, `rax::analyze`) |
+| Batch analysis (ABI 1.20) | `rax_decode_batch`, `rax_analyze_batch` |
+| ARM system instructions | `rax_arm_system_info` |
 | Scalar SMIR lifting | `rax_smir_lift_x64`, `rax_smir_lift_arm` |
+| Full processes (ABI 1.8) | `rax_process_open_image`, `rax_process_close`, `rax_process_run`, `rax_process_set_cancelled`, `rax_process_stdin_feed`, `rax_process_output_read`, `rax_process_info_json`, `rax_process_mem_read`/`write`, `rax_process_context_read`/`write`, `rax_process_last_error` |
+| Multi‑vCPU VMs (ABI 1.20) | `rax_vm_open`, `rax_vm_close`, `rax_vm_run`, `rax_vm_stop`, `rax_vm_mem_map`, `rax_vm_mem_read`/`write`, `rax_vm_vcpu_count`, `rax_vm_vcpu_reg_read`/`write`, `rax_vm_vcpu_reg_read_u64`/`write_u64`, `rax_vm_vcpu_last_exit`, `rax_vm_vcpu_kick` |
 
 ### Stateless instruction analysis
 
@@ -364,7 +380,11 @@ earlier versions decoded all x86 as 64-bit code, so `40 90` was one 2-byte
 instruction rather than `inc eax`). 16- and 32-bit code decodes for length and
 control flow only: `pc` is the offset in the code segment, relative targets
 wrap to the operand size, far jumps and calls have no static target, and
-`rax_analyze` reports the effects as unsupported.
+`rax_analyze` reports the effects as unsupported. The decoder has one
+exception: with an operand-size prefix (`66`), it wraps `LOOP`, `LOOPcc` and
+`JCXZ`/`JECXZ` targets to the code size. The architecture wraps them to the
+operand size, so compute these targets from the instruction bytes if you need
+the architectural result.
 
 For Hexagon, the analysis of a packet with PKTCOUNT support includes
 the USR read and conditional reads and writes of `RAX_HEX_C(18)` and
@@ -386,8 +406,13 @@ Memory is a set of non‑overlapping, page‑aligned regions backed by demand‑
 anonymous mappings; you may map regions at **any 64‑bit address**. The opener
 pre‑maps one default region so the simplest programs "just work"; you can unmap
 or remap it (at least one region must always remain mapped). Host accesses
-(`rax_mem_read`/`write`) succeed for any mapped range regardless of permissions;
-virtual accesses translate through the guest's current paging state.
+(`rax_mem_read`/`write`) succeed for any mapped range regardless of permissions.
+
+Virtual accesses and `rax_mem_translate` follow the guest page tables on x86 and
+AArch32 engines. System‑mode AArch64 engines use the virtual address as the
+physical address, even when the guest MMU is on. To follow a guest mapping
+there, walk its page tables with `rax_mem_read`. RV64, Hexagon and Cortex‑M
+engines have no address translation.
 
 ### Registers
 
@@ -400,6 +425,11 @@ sub‑register writes follow architectural semantics (writing `EAX` zero‑exten
 into `RAX`; `AX`/`AL`/`AH` preserve the rest). Writing `RFLAGS`/`EFLAGS`/`FLAGS`
 replaces flags the core would otherwise still derive from the last ALU result.
 
+Hexagon V registers (`RAX_HEX_V(i)`, 128 bytes) can be written but not read:
+`rax_reg_read` and `rax_vm_vcpu_reg_read` return `RAX_ERR_INTERNAL`. To inspect
+one, let guest code store it to memory and read that memory with
+`rax_mem_read`.
+
 ABI 1.5 adds register ids for state the engine models but earlier versions did
 not expose:
 
@@ -410,7 +440,7 @@ not expose:
 | x86 | `RAX_X86_SEG_ATTR(i)`, `RAX_X86_REG_TR_ATTR`, `RAX_X86_REG_LDTR_ATTR` | VMX access‑rights layout (Intel SDM Vol. 3C, Table 26‑2); writing CS can select 64‑bit, compatibility, or legacy mode |
 | AArch64 | `RAX_ARM64_REG_TPIDR_EL0` … `RAX_ARM64_REG_CNTV_CVAL_EL0` | thread pointers, banked `SP_EL0`/`SP_EL1`, EL1 exception/translation registers, generic timers |
 | AArch32 | `RAX_ARM_D(i)` (D0–D31), `RAX_ARM_Q(i)` (Q0–Q15) | D0–D15 overlay S0–S31 |
-| RISC‑V | `RAX_RISCV_V(i)`, `RAX_RISCV_CSR(n)`, `RAX_RISCV_REG_PRIV` | V0–V31 (16 bytes, VLEN 128); CSR *n* as the hart implements it, written with its WARL rules (`vl`/`vtype` are writable here; use `mstatus`/`mie`/`mip` rather than the `sstatus`/`sie`/`sip` views; an unimplemented CSR reports `RAX_ERR_REG`); privilege 0, 1, or 3 (a user‑mode engine stays at 0); all saved in contexts |
+| RISC‑V | `RAX_RISCV_V(i)`, `RAX_RISCV_CSR(n)`, `RAX_RISCV_REG_PRIV` | V0–V31 (16 bytes, VLEN 128); CSR *n* as the hart implements it, written with its WARL rules (`vl`/`vtype` are writable here; use `mstatus`/`mie`/`mip` rather than the `sstatus`/`sie`/`sip` views; an unimplemented CSR reports `RAX_ERR_REG`; so do `stvec` and `sscratch` until the guest has written them, `scause` and `stval` until the guest or a trap into S‑mode has set them, and always `satp`, because RV64 engines have no address translation); privilege 0, 1, or 3 (a user‑mode engine stays at 0); all saved in contexts |
 | Cortex‑M | `RAX_CM_REG_SP`, `RAX_CM_REG_VTOR`, `CCR`, `SHCSR`, `CFSR`, `HFSR`, `BFAR`, `AIRCR`, `SHPR1`–`SHPR3` | SP is the active stack pointer; the System Control Block registers the core models (the System Control Space is not memory‑mapped) |
 
 ### Execution & stop reasons
@@ -435,7 +465,12 @@ selects board vCPUs for full‑machine runs, is ignored).
 
 ### Hooks
 
-Code and block hooks fire per instruction / per basic‑block entry and require a
+Code hooks fire before every instruction. Block hooks fire at the first
+instruction of a run and after the PC moves backward, or forward by more than 15
+bytes from the address of the last instruction. A shorter forward transfer and a
+jump to the same address do not start a new block. On Hexagon, falling through a
+full four‑word packet (16 bytes) does start one. The `size` argument of both
+is always 0; use `rax_decode` for the instruction length. Both require a
 stepping‑capable backend. Interrupt, port‑I/O, MMIO, and invalid‑instruction
 hooks service the corresponding exits and let execution continue (e.g. an
 `io_in` hook supplies the value the guest reads). **Per‑access memory hooks**
@@ -445,9 +480,9 @@ guest makes, reporting the address, size, and value — ideal for watchpoints an
 memory tracing. All callbacks receive the engine handle and may freely re‑enter
 the API, including `rax_emu_stop`: memory accesses are recorded during execution
 and dispatched at instruction boundaries, so no callback ever runs while the
-engine is internally borrowed. Memory hooks require a recording‑capable backend
-(x86‑64 and AArch64 today; query via the `RAX_ERR_UNSUPPORTED` result of
-`rax_hook_add_mem`). **System‑call hooks** (`rax_hook_add_syscall`) service
+engine is internally borrowed. Memory hooks work on x86, AArch64 and user‑mode
+AArch32 engines; on the others `rax_hook_add_mem` returns
+`RAX_ERR_UNSUPPORTED`. **System‑call hooks** (`rax_hook_add_syscall`) service
 the system calls of a user‑mode engine; see below.
 
 ## Architecture capability matrix
@@ -458,23 +493,28 @@ the system calls of a user‑mode engine; see below.
 | AArch64      | `ARM64`      | ✅                       | ✅                              | ✅ EL0                       |
 | RISC‑V (RV64)| `RISCV64`    | ✅                       | ✅                              | ✅ U‑mode                    |
 | AArch32 / ARMv7 | `ARM`     | ✅                       | ✅                              | ✅ ARM/Thumb EL0 (ABI 1.7)   |
-| Hexagon      | `HEXAGON`    | ✅                       | ✅ (per packet)                 | —                           |
+| Hexagon      | `HEXAGON`    | ✅ except V register reads | ✅ (per packet)               | —                           |
 | Cortex‑M     | `CORTEXM`    | ✅ Cortex‑M4, no FPU     | ✅                              | —                           |
 
 Every architecture supports the full register, memory, run, reset, and
-context API, and instruction‑granular control (`count`/`until`, code/block
-hooks, `rax_emu_step`; `rax_engine_supports_stepping` reports it). Hexagon
-steps whole packets.
+context API, except that [Hexagon V registers](#registers) cannot be read. Every
+architecture also supports instruction‑granular control (`count`/`until`,
+code/block hooks, `rax_emu_step`; `rax_engine_supports_stepping` reports it).
+Hexagon steps whole packets.
 
 The ARM engines take exceptions architecturally through the guest's vector
 table — AArch32 `SVC` and `BKPT` through SCTLR.V's vectors, Cortex‑M `SVC`,
 `BKPT` (escalated to HardFault), and the UsageFaults (`UNALIGNED`,
 `DIVBYZERO`, `INVSTATE`, and `INVPC` on a bad `EXC_RETURN`, escalated to
-HardFault while SHCSR leaves them disabled) through `VTOR` — while a memory
-fault or an UNDEFINED instruction is returned at the faulting instruction,
-which does not retire (`RAX_ERR_FAULT` with `rax_emu_last_fault`, or the
-invalid‑instruction hook). `WFI`/`WFE` stop with `RAX_STOP_HLT`, and a
-Cortex‑M lockup is an error.
+HardFault while SHCSR leaves them disabled) through `VTOR`. A memory fault is
+returned to the host at the faulting instruction, which does not retire
+(`RAX_ERR_FAULT` with `rax_emu_last_fault`, or the invalid‑instruction hook).
+So are AArch32 words that RAX cannot decode and every UNDEFINED Cortex‑M
+instruction. AArch32 `UDF` and refused FP/SIMD instructions enter the guest's
+Undefined vector instead. When `rax_arm32_configure` selects a pre‑ARMv6 core
+(`RAX_ARM32_PROFILE_V4` through `RAX_ARM32_PROFILE_IWMMXT2`), all other
+undefined AArch32 instructions enter that vector too. `WFI`/`WFE` stop with
+`RAX_STOP_HLT`, and a Cortex‑M lockup is an error.
 
 `RAX_ARCH_CORTEXM` (since ABI 1.5) is a Cortex‑M4: the Armv7E‑M Thumb
 instruction set with the DSP extension and the Armv7‑M exception model
@@ -490,8 +530,15 @@ semantics are checked against QEMU's Cortex‑M4 (`tools/differential/isa/arm/co
 ## Threading & safety
 
 An `rax_engine` handle is **not** thread‑safe: drive a single handle from one
-thread at a time. Distinct handles are independent and may run concurrently on
-different threads. The library never takes ownership of caller buffers; all data
+thread at a time. The exception is `rax_emu_stop`, which any thread may call
+during a run. Distinct handles are independent and may run concurrently on
+different threads.
+
+An `rax_engine` starts no threads. The library starts one thread for each
+process handle, one for each vCPU in a parallel `rax_vm_run`, and the workers of
+a batch call that asks for more than one.
+
+The library never takes ownership of caller buffers; all data
 is copied. Every entry point validates its arguments, and a panic in engine code
 is contained and reported as `RAX_ERR_INTERNAL` rather than crossing the FFI
 boundary.
@@ -595,8 +642,9 @@ rax_emu_start(e, 0x400000, RAX_NO_ADDR, 0, 0);
   writes are not privilege‑checked. Contexts record the mode, so a restored
   user‑mode context yields a user‑mode engine with its permissions.
 
-Context format: ABI 1.5 writes context format 2, whose x86 state keeps the x87
-registers in their exact 80‑bit encoding. Contexts written by ABI 1.4 and
+Context format: ABI 1.5 introduced context format 2, whose x86 state keeps the x87
+registers in their exact 80‑bit encoding. Current engines write the newer
+formats described below. Contexts written by ABI 1.4 and
 earlier (format 1, binary64 x87 registers) still restore, each register
 widened exactly; ABI 1.4 libraries cannot read format 2.
 
@@ -721,11 +769,11 @@ additional control and banked registers end at `RAX_ARM64_REG_SPSR_EL3`
 (`0x0433`). Existing identifiers and configuration structures are unchanged.
 `examples/pauth.c` checks QARMA5 PACIA/AUTIA/PACGA known values.
 
-With the `jit` feature on an AArch64 host, EL0 engines can promote a hot PAuth
-instruction into an exact one-instruction native helper region. The helper uses
+With the `jit` feature on an AArch64 or x86-64 host, EL0 engines can compile a
+hot PAuth instruction into a one-instruction native helper region. The helper uses
 the engine's guest keys and returns faults at the same PC with no retirement.
 Instruction-scoped memory recording retains direct stepping, including its
-access trace. Other hosts retain their existing execution path.
+access trace. Other hosts interpret these instructions.
 
 Legacy format 4 records mandatory keys, algorithm/profile, feature state, all modeled
 system-register banks, banked SPs, and full modeled PSTATE, including BTYPE.
@@ -822,9 +870,9 @@ fallback in the default supplied profile.
 
 Closed Linux supports anonymous `pipe` and `pipe2` descriptors, including
 packet mode, blocking and nonblocking I/O, close-on-exec, and readiness through
-`poll` and `epoll`. Buffers are guest-owned and reserve up to 64 MiB per guest
-process. Individual pipes default to 64 KiB and can be resized up to 1 MiB.
-Programs can reopen these pipes through procfs descriptor links and `/dev/fd`.
+`poll` and `epoll`. Buffers are guest-owned. A root process and its descendants
+together reserve at most 64 MiB. Individual pipes default to 64 KiB and can be
+resized up to 1 MiB. Programs can reopen these pipes through procfs descriptor links and `/dev/fd`.
 Each open takes its own access mode and status flags. The opens share queued
 bytes and see EOF or a broken pipe when the last relevant endpoint closes.
 
@@ -927,8 +975,8 @@ symlinks within each module root. Architecture-specific Perl extensions use
 the selected Linux library roots.
 
 Linux native runtime selection reads installed executable ELF images and
-scripts with valid shebangs under the distribution's `/bin` and
-`/usr/bin` for guest child execution. These read-only mounts resolve
+scripts with valid shebangs under the distribution's `/bin`, `/usr/bin`,
+`/sbin` and `/usr/sbin` for guest child execution. These read-only mounts resolve
 files within the selected directories. Script interpreters are loaded
 inside the guest. Explicit guest images retain precedence.
 
@@ -944,9 +992,9 @@ ARM64 and Rosetta x86-64 runs with the default gem startup, using no SDKROOT
 override.
 
 macOS native runtime selection exposes executable Mach-O images and scripts with
-valid shebangs from the installed `/bin` and `/usr/bin` directories through
-read-only mounts. Child programs and script interpreters execute inside the
-guest, and explicit guest images retain precedence.
+valid shebangs from the installed `/bin`, `/usr/bin`, `/sbin` and `/usr/sbin`
+directories through read-only mounts. Child programs and script interpreters
+execute inside the guest, and explicit guest images retain precedence.
 
 On Linux and Darwin, native-runtime sessions start with a private guest
 /tmp. A session can create named directories and create, read, append,
@@ -971,8 +1019,8 @@ session close. It holds up to 16 MiB of logical file data and link targets and
 the inode's data. Supplied files and selected runtime libraries stay
 read-only. Linux and Darwin report the private workspace's writable capacity
 through path and descriptor filesystem queries. Workspace operations use
-guest memory. Whiteouts and writable shared
-file mappings remain outside this profile.
+guest memory. Writable shared mappings of workspace files are coherent with
+descriptor I/O. Whiteouts are not supported.
 
 Windows associates a supplied main image with an installed backing file when
 its guest path identifies a file in the selected system directory and its bytes
@@ -1047,8 +1095,10 @@ Limits and defaults are specified beside the C declarations in `include/rax.h`.
 The guest memory bound excludes parser buffers, supplied image storage, runtime
 bookkeeping, and the owner thread's host stack. Loading is bounded by input sizes,
 not by the later run deadline. The full-process ABI assumes finite console input
-and immutable supplied dependencies (P1/P2 in `docs/embedding.md`); mutation of a
-virtual disk and persistent asynchronous console reads require additional APIs.
+and immutable supplied dependencies (P1/P2 in `docs/embedding.md`). Linux and
+Darwin sessions with `native_runtime` can write to a private workspace that is
+discarded on close. A persistent writable disk and persistent asynchronous
+console reads require additional APIs.
 
 ### Scalar SMIR export
 
@@ -1159,6 +1209,9 @@ capacity without publishing operations. C++ consumers can use `rax::liftArm`.
 The high auxiliary PC_RELATIVE bit records origin dependence verified by lifting
 at a second origin; it never changes concrete operands or addresses.
 
+Pass `RAX_ARCH_ARM` together with `RAX_MODE_THUMB`. The function does not check
+`arch` in that mode: it lifts the bytes as Thumb for every other value too.
+
 See `examples/arm_smir.c` and `examples/cpp_arm_smir.cpp` for compiled consumers.
 
 `rax_arm_system_info` is a separate, non-executable query for conservative GPR
@@ -1172,8 +1225,8 @@ instructions must state its system-context assumptions explicitly.
 
 ### Multithreading, Multi-vCPU VMs, and Parallel Batch Oracle (ABI 1.20)
 
-ABI 1.20 adds three thread-safe capabilities while preserving full binary
-compatibility with earlier 1.x consumers:
+ABI 1.20 adds three thread-safe capabilities and two process options while
+preserving full binary compatibility with earlier 1.x consumers:
 
 1. **Cross-thread `rax_emu_stop`**: `rax_emu_stop(engine)` is now explicitly
    thread-safe via atomic stop flags and `VcpuKick::STOP` signaling, allowing a
@@ -1185,11 +1238,18 @@ compatibility with earlier 1.x consumers:
    RAM and exclusive-monitor coherence). `rax_vm_run` executes all vCPUs
    concurrently on 1:1 OS threads (`RAX_THREADING_AUTO` / `RAX_THREADING_PARALLEL`)
    or deterministically round-robin (`RAX_THREADING_DETERMINISTIC`).
-   `rax_vm_stop` and `rax_vm_vcpu_kick` are thread-safe from any thread.
+   `rax_vm_stop` and `rax_vm_vcpu_kick` are thread-safe from any thread. A kick
+   does not restart a vCPU that halted during the current `rax_vm_run`, and it
+   delivers no interrupt.
 3. **Parallel batch oracle (`rax_decode_batch` / `rax_analyze_batch`)**:
    Stateless multi-threaded static decode and SMIR effect summary analysis over
-   disjoint caller buffers with exact input-order preservation (`threads == 0`
-   selects the host CPU count; `threads == 1` runs inline).
-4. **Process JSON options**: `rax_process_open_image` now accepts optional
+   disjoint caller buffers with exact input-order preservation. `threads == 0`
+   and `threads == 1` both run on the calling thread, so pass the worker count
+   explicitly for parallel work.
+4. **Process JSON options**: `rax_process_open_image` accepts optional
    `"threading_mode"` (`"auto"`, `"parallel"`, or `"deterministic"`) and
    `"cpus"` (`1..=64`) fields across Linux, Darwin, and Windows personalities.
+   A process session runs one guest thread at a time in every mode.
+   `threading_mode` (default `"deterministic"`) changes only the default CPU
+   count and, for Linux and Darwin, how an execution slice is bounded. `cpus`
+   sets the number of CPUs that the guest sees.
