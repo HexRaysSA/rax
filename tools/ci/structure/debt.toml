@@ -88,8 +88,8 @@ files = [
 owner = "rax-isa-riscv"
 reason = "One harness and its case tables per suite. Split by extension when next modified."
 files = [
-    ["tests/suites/differential/riscv/scalar.rs", 3003, 100642],
-    ["tests/suites/differential/riscv/vector.rs", 2225, 83085],
+    ["tests/suites/differential/riscv/scalar.rs", 3000, 100610],
+    ["tests/suites/differential/riscv/vector.rs", 2223, 83099],
 ]
 
 [[oversized]]
@@ -126,7 +126,7 @@ files = [
 owner = "rax-smir"
 reason = "Lifting and native execution cases share one harness. Split by operation class when next modified."
 files = [
-    ["tests/suites/smir/jit/riscv_x86_64.rs", 2751, 99758],
+    ["tests/suites/smir/jit/riscv_x86_64.rs", 2746, 99593],
     ["tests/suites/smir/jit/x86_64.rs", 15065, 533281],
     ["tests/suites/smir/lift/hexagon.rs", 7084, 235000],
     ["tests/suites/smir/lower/aarch64_native.rs", 20207, 696859],

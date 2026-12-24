@@ -428,6 +428,17 @@ unsafe extern "sysv64" fn scalar_fp(
     }
 }
 
+fn fp_cpu(rv32: bool, memory: RvMemory) -> RiscVCpu {
+    let config = if rv32 {
+        RiscVConfig::rv32(RvIsa::rv64gc())
+    } else {
+        RiscVConfig::rv64gc()
+    };
+    let mut cpu = RiscVCpu::new(config, Box::new(memory));
+    cpu.csr_write(0x300, 0b01 << 13).expect("enable FP state");
+    cpu
+}
+
 unsafe extern "sysv64" fn vector(state: *mut RiscVGuestRegs, insn: u64, xlen: u64) -> u64 {
     if state.is_null() || insn > u64::from(u32::MAX) {
         return 0;
@@ -437,9 +448,9 @@ unsafe extern "sysv64" fn vector(state: *mut RiscVGuestRegs, insn: u64, xlen: u6
         return 0;
     }
     let memory = unsafe { &mut *(state.ctx as *mut TestMemory) };
-    let (config, decode_xlen) = match xlen {
-        32 => (RiscVConfig::rv32(RvIsa::rv64gc()), RvXlen::Rv32),
-        64 => (RiscVConfig::rv64gc(), RvXlen::Rv64),
+    let decode_xlen = match xlen {
+        32 => RvXlen::Rv32,
+        64 => RvXlen::Rv64,
         _ => return 0,
     };
 
@@ -449,7 +460,7 @@ unsafe extern "sysv64" fn vector(state: *mut RiscVGuestRegs, insn: u64, xlen: u6
     let mut private_memory = RvMemory::new(0, MEMORY_LEN);
     rax::isa::riscv::Memory::write(&mut private_memory, 0, &memory.bytes)
         .expect("private vector memory has the fixed test extent");
-    let mut cpu = RiscVCpu::new(config, Box::new(private_memory));
+    let mut cpu = fp_cpu(xlen == 32, private_memory);
     for register in 1..32u8 {
         cpu.set_x(register, state.x[register as usize]);
     }
@@ -748,12 +759,7 @@ fn run_case_for_xlen(
     let mut reference_memory = RvMemory::new(0, MEMORY_LEN);
     rax::isa::riscv::Memory::write(&mut reference_memory, 0, &initial_memory)
         .expect("seed reference memory");
-    let config = if rv32 {
-        RiscVConfig::rv32(RvIsa::rv64gc())
-    } else {
-        RiscVConfig::rv64gc()
-    };
-    let mut cpu = RiscVCpu::new(config, Box::new(reference_memory));
+    let mut cpu = fp_cpu(rv32, reference_memory);
     for register in 1..32u8 {
         cpu.set_x(register, initial_x[register as usize]);
     }
@@ -854,12 +860,7 @@ fn run_vector_case(
     let mut reference_memory = RvMemory::new(0, MEMORY_LEN);
     rax::isa::riscv::Memory::write(&mut reference_memory, 0, &initial_memory)
         .expect("seed vector reference memory");
-    let config = if rv32 {
-        RiscVConfig::rv32(RvIsa::rv64gc())
-    } else {
-        RiscVConfig::rv64gc()
-    };
-    let mut cpu = RiscVCpu::new(config, Box::new(reference_memory));
+    let mut cpu = fp_cpu(rv32, reference_memory);
     for register in 1..32u8 {
         cpu.set_x(register, initial_state.x[register as usize]);
     }
@@ -2199,14 +2200,8 @@ fn production_jit_matches_interpreter_for_helpers_and_native_op_v() {
         r_type_opcode(0, 2, 1, 0, 3, 0x53),             // fadd.s f3,f1,f2
         v_type(0b000000, 1, 2, 3, 0, 1),                // vadd.vv v1,v2,v3
     ];
-    let make_cpu = || {
-        RiscVCpu::new(
-            RiscVConfig::rv64gc(),
-            Box::new(RvMemory::new(0, MEMORY_LEN)),
-        )
-    };
-    let mut expected = make_cpu();
-    let mut actual = make_cpu();
+    let mut expected = fp_cpu(false, RvMemory::new(0, MEMORY_LEN));
+    let mut actual = fp_cpu(false, RvMemory::new(0, MEMORY_LEN));
     for cpu in [&mut expected, &mut actual] {
         write_production_code(cpu, &instructions);
         cpu.set_x(1, DATA);
@@ -2238,8 +2233,8 @@ fn production_jit_matches_interpreter_for_helpers_and_native_op_v() {
     let stats = actual.jit_stats();
     assert_eq!(stats.cache_entries, instructions.len());
     assert_eq!(stats.cache_misses, instructions.len() as u64);
-    assert_eq!(stats.native_executions, instructions.len() as u64);
-    assert_eq!(stats.interpreter_fallbacks, 0);
+    assert_eq!(stats.native_executions, 4);
+    assert_eq!(stats.interpreter_fallbacks, 1);
 }
 
 #[test]

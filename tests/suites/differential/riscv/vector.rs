@@ -173,10 +173,8 @@ fn run_oracle(oracle: &PathBuf, cases: &[(u32, VState)]) -> Option<Vec<VOutCase>
 fn run_vrax(insn: u32, input: &VState) -> Option<VState> {
     let mem = FlatMemory::new(0, 0x21_0000);
     let mut cpu = RiscVCpu::new(RiscVConfig::rv64gc(), Box::new(mem));
-    for i in 1..32u8 {
-        if i == 3 || i == 4 {
-            continue;
-        }
+    cpu.csr_write(0x300, 0b01 << 13).ok()?;
+    for i in (1..32u8).filter(|&i| i != 3 && i != 4) {
         cpu.set_x(i, input.x[i as usize]);
     }
     for i in 0..32u8 {

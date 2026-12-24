@@ -273,6 +273,11 @@ impl<M: CpuAddressSpace> CpuWithSpace<M> {
             .expect("mcounteren is writable from the embedder");
         cpu.csr_write(0x106, SCOUNTEREN_TIME_ONLY)
             .expect("scounteren is writable from the embedder");
+        // User-mode emulation enters the process without a kernel to enable FP.
+        if config.isa.f {
+            cpu.csr_write(0x300, 1 << 13) // mstatus.FS = Initial
+                .expect("mstatus is writable from the embedder");
+        }
         cpu.set_privilege(Priv::User);
         CpuWithSpace {
             cpu,
