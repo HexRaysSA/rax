@@ -1388,6 +1388,8 @@ impl VectorUnit<'_> {
                 let overlaps = |a: u8, an: u8, b: u8, bn: u8| a < b + bn && b < a + an;
                 if !vm
                     || vstart != 0
+                    || !vd.is_multiple_of(emul)
+                    || !vs2.is_multiple_of(emul)
                     || overlaps(vd, emul, vs2, emul)
                     || overlaps(vd, emul, insn.rs1, 1)
                 {
