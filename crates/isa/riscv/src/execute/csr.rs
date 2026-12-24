@@ -325,6 +325,7 @@ impl RiscVCpu {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::exception::{MIP_MEIP, MIP_MSIP, MIP_MTIP};
     use rax_model_riscv::{FlatMemory, Isa, RiscVConfig, RiscVExit, Xlen, decode};
 
     fn cpu_with_xlen(xlen: Xlen, isa: Isa) -> RiscVCpu {
@@ -431,6 +432,37 @@ mod tests {
         rv32.csr_write(0x100, MSTATUS_FS_DIRTY | (1 << 31)).unwrap();
         assert_ne!(rv32.csr_read(0x300).unwrap() & (1 << 31), 0);
         assert_ne!(rv32.csr_read(0x100).unwrap() & (1 << 31), 0);
+    }
+
+    #[test]
+    fn mip_csr_writes_preserve_platform_machine_pending_bits() {
+        let machine_pending = MIP_MSIP | MIP_MTIP | MIP_MEIP;
+        let mut hart = cpu(Isa::rv64gc());
+
+        hart.csr_write(Csr::Mip as u16, machine_pending).unwrap();
+        assert_eq!(hart.csr_read(Csr::Mip as u16).unwrap() & machine_pending, 0);
+
+        hart.set_interrupt_pending(machine_pending, true);
+        hart.csr_write(Csr::Mip as u16, 0).unwrap();
+        assert_eq!(
+            hart.csr_read(Csr::Mip as u16).unwrap() & machine_pending,
+            machine_pending
+        );
+
+        hart.csr_write(Csr::Mip as u16, S_INTERRUPT_MASK).unwrap();
+        assert_eq!(
+            hart.csr_read(Csr::Mip as u16).unwrap() & S_INTERRUPT_MASK,
+            S_INTERRUPT_MASK
+        );
+        hart.csr_write(Csr::Mip as u16, 0).unwrap();
+        assert_eq!(
+            hart.csr_read(Csr::Mip as u16).unwrap() & S_INTERRUPT_MASK,
+            0
+        );
+        assert_eq!(
+            hart.csr_read(Csr::Mip as u16).unwrap() & machine_pending,
+            machine_pending
+        );
     }
 
     #[test]
