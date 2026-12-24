@@ -7,7 +7,9 @@ This component implements the explicit `MVFR0.ShortVectors=1` software profile:
 fourteen forms below execute every selected register-bank element in ARM and
 Thumb. The default `ShortVectors=0` profile retains its existing masked controls.
 This is a synthetic non-trapping profile, not a claim of a physical processor's
-complete feature set. All four original audit findings remain partial.
+complete feature set. The built-in ARM11 and ARM926EJ-S (VFP9-S) profiles select
+short vectors together with [FP exception trapping](../a32-fp-traps/README.md).
+All four original audit findings remain partial.
 
 | Forms | Operands |
 |---|---|
@@ -148,9 +150,10 @@ a fixture error: Thumb function symbols already carry bit0, so the corrected
 fixture uses OR, not addition. Compiler-only fixture errors are also excluded
 from behavioral regression evidence.
 
-Remaining original scope includes optional FP exception trapping, broader
-profile/security/debug controls, complete other backend/private/in-flight
-state, native interrupt/scheduling/clock/replay requirements and physical Intel
-validation. Physical AArch32 short-vector execution is unverified. Existing
+[Optional FP exception trapping](../a32-fp-traps/README.md) is implemented.
+Remaining original scope includes broader profile/security/debug controls,
+complete other backend/private/in-flight state, native
+interrupt/scheduling/clock/replay requirements and physical Intel validation.
+Physical AArch32 short-vector execution is unverified. Existing
 native ARM streaming-FPSR reentry remains separately open. See the audit ledger
 and the bounded-scope register in `qualification.json`.

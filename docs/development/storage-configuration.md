@@ -70,9 +70,10 @@ hashes the image. Total resident data includes RAM and all loaded images.
 ## Checkpoint boundary
 
 Configuration schema 2 in the tagged version-8 container records attachment
-metadata. The decoder separately supports the prior schema 1 and original
-untagged version-8 layout; it never guesses appended fields. Old schema-1 files
-default to no images, while preserving their PCI flag. Old untagged files retain
+metadata. Checkpoints of KVM machines use the same payload under
+[schema 3](checkpoint-format.md#framing). The decoder separately supports the
+prior schema 1 and original untagged version-8 layout; it never guesses appended
+fields. Old schema-1 files default to no images, while preserving their PCI flag. Old untagged files retain
 the original absent-PCI default. Image lengths/budgets/topology are validated
 before compressed RAM allocation.
 
@@ -99,8 +100,8 @@ These runtime tests do not execute a guest CPU or prove Linux boot.
 
 The independent checkpoint oracle parses ten published schema-2 files, six image
 identity records and the captured schema-1 file. Python hashes the actual source
-images; separate system zstd checks all 40,960 represented RAM bytes. The previous
-unsupported-schema test now probes schema 3, with schema 2 explicitly exercised.
+images; separate system zstd checks all 40,960 represented RAM bytes. The
+unsupported-schema test probes schema 4, and schema 2 is explicitly exercised.
 The original failed checkpoint-CLI-override test is retained in the evidence:
 it exposed missing automatic PCI enablement, which the implementation corrects.
 
@@ -111,11 +112,13 @@ it exposed missing automatic PCI enablement, which the implementation corrects.
 | C3 | Shared/exclusive locks coordinate cooperating image users. | Source replacement between capture and attachment; conflicting aliases through the actual runtime. Noncooperating host writers remain outside exclusion guarantees. | Bounded local evidence. |
 | C4 | PCI images require an x86 PCI topology. | Disabled PCI, CLI enablement, checkpoint CLI image override and non-x86 rejection. The initial override failure is retained. | Corrected and tested. |
 | C5 | Prior config schema 1 has a fixed field sequence. | Actual original-writer fixture, original kernel absent, preserved PCI=true and empty images. Config-only payload length is never used to infer schema. | Tested; full gates required. |
-| C6 | Image paths alone cannot restore COW/device state. | Explicit capture/restore and checkpoint-config guards; future complete media/queue/state integration. Any successful incomplete image-backed restore falsifies this boundary. | Integration remains open. |
+| C6 | Image paths alone cannot restore COW/device state. | Explicit capture/restore and checkpoint-config guards, and restore of complete media, queue and controller state. Any successful incomplete image-backed restore falsifies this boundary. | Integrated. Complete bundles restore image media and controller state. Base-only calls reject image-backed machines. |
 | C7 | PCI/DMA evidence is distinct from guest execution. | Full owning/library/CLI inventories, then separate boot/native-host gates. No PCI helper result is claimed as CPU or native-hypervisor evidence. | Scope explicit. |
 
-High impact: complete device/media checkpoints, replay suppression, Linux storage
-boot and native interrupt delivery remain integration requirements. Medium impact:
+Complete bundles save the state and media of both controllers. Their INTx outputs
+reach the software interrupt controllers or the in-kernel one. High impact: replay
+suppression of external writes is not implemented, and a Linux boot from these
+controllers is untested. Medium impact:
 configured virtio transport on non-PCI platforms, arbitrary noncooperating host
 writes and aggregate image/RAM admission remain separate. Low impact: COW is fully
 resident, and TOML paths now have an explicit directory-relative rule.

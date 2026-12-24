@@ -26,9 +26,12 @@ The exported state (`EbpfRegisters` / `EbpfCpuState`) consists of:
 
 - `R0`–`R9` general-purpose 64-bit registers (`R0` return value, `R1`–`R5` call arguments, `R6`–`R9` callee-saved);
 - `R10` frame/stack pointer (read-only in RFC 9669 and `SBPF` `V0`/`V3`/`V4`; adjustable by `ADD64_IMM` only in `SBPF` `V1`/`V2`);
-- `PC` byte address (8 bytes per slot; `LDDW` occupies 2 slots);
-- bounded internal call stack for BPF-to-BPF / SBPF internal calls;
-- compute-unit / instruction-meter budget.
+- `PC` byte address (8 bytes per slot; `LDDW` occupies 2 slots).
+
+The exported state holds nothing else, and `EbpfVcpu::get_state` returns only
+these registers. The bounded internal call stack for BPF-to-BPF / SBPF internal
+calls is `EbpfCpu::call_frames`. The instruction meter counts in
+`EbpfCpu::insn_count`, and its limit is `EbpfConfig::max_instructions`.
 
 For Solana workloads, [`SbpfMemoryMapping`](../../../crates/isa/ebpf/src/memory/smir/mod.rs) models the 4 GiB segmented virtual address layout:
 
@@ -42,14 +45,17 @@ For Solana workloads, [`SbpfMemoryMapping`](../../../crates/isa/ebpf/src/memory/
 
 ## Stateless oracle (`rax-isa-oracle`)
 
-The static oracle binary and library (`crates/oracle/src/`) accept `--arch ebpf` or `--arch sbpf` with mode flags:
+The static oracle binary takes the ISA (`ebpf` or `sbpf`) and the instruction bytes in hexadecimal as arguments. Two options select the encoding:
 
-- Endianness: `le` (default), `be`
-- Dialect: `rfc9669` (default for `ebpf`), `sbpf-v0`, `sbpf-v1`, `sbpf-v2`, `sbpf-v3` (default for `sbpf`), `sbpf-v4`
+- `--ebpf-endian`: `little` (default) or `big`
+- `--ebpf-dialect`: `rfc9669` (default for `ebpf`), `sbpf-v0`, `sbpf-v1`, `sbpf-v2`, `sbpf-v3` (default for `sbpf`) or `sbpf-v4`
 
 ```sh
-cargo run --bin rax-isa-oracle -- --arch sbpf --mode le,sbpf-v2 --seeded-effects 36120000000000009500000000000000
+cargo run --bin rax-isa-oracle -- sbpf 36120000000000009500000000000000 \
+    --ebpf-dialect sbpf-v2 --ebpf-endian little --pretty
 ```
+
+To include side effects, pass a JSON file with initial registers and memory: `--seed-json seed.json`. The library (`crates/oracle/src/`) takes the same choices in `OracleOptions` and `OracleSeed`.
 
 ## Verification targets
 
@@ -129,10 +135,10 @@ It does not assert that every byte inside a sparse range is an instruction.
 `EbpfMemory::atomic` is the indivisible transaction contract; byte-only custom
 backends reject it by default. Private FlatMemory and segmented mappings execute
 under exclusive mutable ownership. Shared GuestMemoryMmap transactions use checked
-32/64-bit host atomics and serialize overlapping mixed-width accesses. Host atomic
-users outside this interface must use a consistent width for an object. SMIR guest
-boundary metadata selects atomic byte order; big-endian arithmetic RMW uses a CAS
-loop, and compare-exchange converts both operands and the returned previous value.
+32- and 64-bit host atomics without a lock. RAX does not serialize overlapping
+accesses of different widths, so programs and other host atomic users must use a
+consistent width for an object. SMIR guest boundary metadata selects atomic byte
+order; big-endian arithmetic RMW uses a CAS loop, and compare-exchange converts both operands and the returned previous value.
 Failed comparisons still require writable memory. Shared host atomics require
 natural host alignment and reject unsupported/misaligned accesses before updates.
 

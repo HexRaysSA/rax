@@ -1,3 +1,5 @@
+[← Documentation home](../../../README.md)
+
 # Darwin AArch64 exclusive-monitor event boundaries
 
 Semantic integration group on `master` after rebasing the Windows/AArch64
@@ -64,6 +66,11 @@ fixtures are unchanged. Focused Darwin tests and two user-mode overview
 documents are the remaining affected planes. The switch check is O(1)
 time and O(1) auxiliary space per selected TID; signal entry adds one
 O(1) monitor-clear operation after the existing frame write.
+
+Since December 2026: two findings in this table are closed. The spawn and fork
+child paths now forget the host kqueues that the child does not inherit, so the
+IO-safety abort no longer has this cause. The root README describes the Linux,
+macOS, and Windows personalities of `rax-user`.
 
 | Impact | Evidence and boundary | Blocks this group? |
 |---|---|---|

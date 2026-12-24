@@ -79,7 +79,10 @@ Stateless SMIR operations remain abstract operations; the CPU builder owns the
 selected processing-element profile policy.
 
 No serialized field or public ABI changes. Native dependencies and cache keys
-are derived state; the software A64 private checkpoint tag stays `RAXA6402`.
+are derived state, so this change kept the software A64 private checkpoint tag
+`RAXA6402`. RAX now only reads that tag. It writes `RAXA6403`, `RAXA6404`,
+`RAXA6409` or `RAXA6410`; see
+[AArch64 private checkpoints](../aarch64-checkpoints/README.md).
 Backend tests save before/after the Undefined exception, restore the disabled
 profile, observe zero retirement, and resume the handler once. C API tests
 restore the stopped context, enable FP16 through the trusted host state path,

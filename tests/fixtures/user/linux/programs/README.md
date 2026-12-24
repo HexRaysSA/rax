@@ -7,7 +7,9 @@ module of the `user_linux` test target (`tests/suites/user/linux/programs.rs`)
 runs every program under `rax-user` in five execution modes (x86-64 with and
 without the SMIR JIT, AArch64, and RV64 with and without `--riscv-jit`) and
 requires the recorded exit status and decoded stdout text after the
-`noise.txt` filters. UTF-8 lossy decoding precedes those filters; arbitrary
+`noise.txt` filters. The two RV64 modes run the same way, because the RV64 JIT
+is on by default and `--riscv-jit` changes nothing. No mode runs RV64 with the
+interpreter alone. UTF-8 lossy decoding precedes those filters; arbitrary
 invalid UTF-8 byte sequences are outside that comparison contract.
 
 The programs cover integer, floating-point, and SIMD arithmetic, calling
@@ -62,9 +64,10 @@ execution; comparisons still exercise the interpreter/fallback path.
 
 The upstream programs are benchmarks and instruction-mix samples: many run
 for seconds natively, minutes under an emulator, and 62 of them print
-nothing. Two kinds of change make them a test corpus; each changed line
-carries a `rax:` comment, so `diff` against upstream shows exactly what
-changed.
+nothing. Two kinds of change make them a test corpus. Each change is marked
+with a `rax:` comment, but some added lines that belong to it have none (for
+example, `#include <stdio.h>`). Use `diff` against upstream to see every
+changed line.
 
 1. **Trimmed work** (`/* rax: was <upstream value> */`): loop counts, and
    where one iteration was already too long, data sizes, reduced so that a
@@ -94,10 +97,11 @@ changed.
    sink print it before returning from `main`, as `name=value` lines.
    Integers are printed in decimal or hexadecimal; floating-point results
    are printed as their raw IEEE 754 bits, so a formatting difference in the
-   C library cannot hide or fake a computation difference. The `syscall_*`
-   programs print only the deterministic part of their result
-   (`result_det`), subtracting descriptor numbers, process IDs, ports, and
-   socket buffer sizes, which differ between runs and systems. Programs
+   C library cannot hide or fake a computation difference. Four of the five
+   `syscall_*` programs print only the deterministic part of their result
+   (`result_det`), without descriptor numbers, process IDs, ports, and
+   socket buffer sizes, which differ between runs and systems.
+   `syscall_mmap` prints its whole `sink`. Programs
    whose only result mixes in cycle counters (`asm_arch_detect`) or that
    write undefined data (`asm_syscall_raw` on x86-64, whose inline
    `write` passes the length in the wrong register) are left silent.
@@ -117,23 +121,26 @@ changed.
   (x86-64 with SSE2 and nothing newer, AArch64 with NEON but without the
   cryptography extension, RV64GC), per the compiler's predefined macros.
 
-The 291 executables take 21 MiB (the 16 C++ programs link libc++
-statically, about 0.5 MiB each). They are committed rather than built by
-the test because the recorded results belong to these exact binaries (for
-example `cpp_rtti` prints addresses from them, and code generation differs
-between compiler versions), and because the test hosts need neither Zig nor
-cross toolchains.
+The 291 executables take 21 MiB. The 16 C++ programs statically link the parts
+of libc++ that they use: half of them take about 0.5 MiB each, and the others
+0.02 to 0.2 MiB. The executables are committed rather than built by the test
+because the recorded results belong to these exact binaries (for example
+`cpp_rtti` prints addresses from them, and code generation differs between
+compiler versions), and because the test hosts need neither Zig nor cross
+toolchains.
 
 ## Recording
 
 `record-expected.sh` runs every program twice per architecture in a
 container (`alpine:latest`) with `--init`, without Docker's default seccomp
-profile, on one CPU (`--cpuset-cpus 0`, because `rax-user` runs all guest
-threads on one host thread and reports one CPU, and `05_thread_pool` prints
-the CPU count), in a fresh working directory with standard input from
-`/dev/null`. AArch64 runs natively; x86-64 and RV64 run through the Docker
-host's `binfmt_misc` handlers (Rosetta and `qemu-riscv64`), and the x86-64
-results are cross-checked under `qemu-x86_64` user mode; `expected/ORACLE`
+profile, on one CPU (`--cpuset-cpus 0`), in a fresh working directory with
+standard input from `/dev/null`. The test runs `rax-user` with `--cpus 1` to
+match, because `05_thread_pool` prints the CPU count. Without `--cpus`,
+`rax-user` runs the threads of a multithreaded guest on host threads and
+reports the host's CPU count, up to 64.
+
+AArch64 runs natively; x86-64 and RV64 run through the Docker host's
+`binfmt_misc` handlers (Rosetta and `qemu-riscv64`), and the x86-64 results are cross-checked under `qemu-x86_64` user mode; `expected/ORACLE`
 names all of them and lists any disagreement. A program whose two runs
 differ outside its `noise.txt` filters is reported as nondeterministic.
 

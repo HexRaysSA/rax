@@ -62,9 +62,16 @@ lengths and oversized inputs without slicing inside UTF-8 code points. Public
 S5L register setters/getters now preserve FPSCR, S/D registers, SPSR and CP15
 fields through the shared AArch32 projection helpers.
 
-The versioned descriptor is private kind 11, `RAXS5L01`, followed by CPU identity
-and two complete resource keys. State kind 5 uses `RAXSLI02` when HSTR is zero
-and `RAXSLI03` when HSTR is active. Its size cap is 64 MiB.
+The versioned descriptor is private kind 11, `RAXS5L02`, followed by CPU identity
+and two complete resource keys. `RAXS5L01` descriptors are read only. A new state
+image of kind 5 uses the first tag in this list that applies:
+
+- `RAXSLI05` when event state is live
+- `RAXSLI04` when a physical reservation is live
+- `RAXSLI03` when HSTR is nonzero
+- `RAXSLI02` otherwise
+
+`RAXSLI04` and `RAXSLI05` also carry HSTR. The size cap of the image is 64 MiB.
 NAND kind 6 begins with `RAXNND01`. Resource keys include kind, size and
 SHA-256; existing bundle integrity and aggregate RAM/media admission apply.
 Framing rejects trailing/truncated bytes, noncanonical booleans/options,
@@ -115,6 +122,6 @@ private-producer group; current follow-up counts are recorded separately.
 
 The [selected-calendar follow-up](../rtc-selected-clock/README.md) adds retained
 PMU calendar ownership and source-free pre/post guest I2C read continuations.
-Legacy `RAXSLI01` imports retain Wall-only admission. `RAXSLI02` and
-`RAXSLI03` follow the complete saved VM clock. The earlier validation
+Legacy `RAXSLI01` imports retain Wall-only admission. `RAXSLI02` to
+`RAXSLI05` follow the complete saved VM clock. The earlier validation
 table is historical.

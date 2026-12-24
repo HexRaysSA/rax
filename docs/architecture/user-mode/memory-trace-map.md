@@ -30,16 +30,22 @@ those handlers share as distinct access patterns.
 ./target/debug/rax-trace-map program.raxtrace --progress
 ```
 
-`rax-user --mem-trace` prints a progress line every few seconds while a
-capture runs, and a final summary when it stops; `RAX_MEMTRACE_PROGRESS=0`
-silences the periodic lines. Parsing a multi-gigabyte capture takes minutes,
-so `rax-trace-map` reports how much it has read on the same schedule.
+`rax-user --mem-trace` prints a progress line every 5 seconds when stderr is a
+terminal, and a final summary when the capture stops. `RAX_MEMTRACE_PROGRESS=0`
+turns the periodic lines off, and `RAX_MEMTRACE_PROGRESS=1` prints them when
+stderr is not a terminal. Parsing a multi-gigabyte capture takes minutes, so
+`rax-trace-map` reports how much it has read every 2 seconds.
 
-`--mem-trace` covers x86-64 user-mode execution. It records the initial and
-final address-space snapshots, instruction fetches (decode-miss addresses),
-and data reads and writes with their width, value, and the address of the
-instruction that performed them. The trace is a compact binary file; it is
-written as execution proceeds, so a capture survives a guest crash.
+`--mem-trace` records only x86-64 and i386 programs. For AArch64, RV64 and ARM
+EABI programs, the file contains a header and no events. Use
+[`rax-user --trace`](../../operations/observability.md#user-mode-process-observability)
+to record the instructions of those programs.
+
+The capture records the initial and final address-space snapshots, instruction
+fetches (one each time an instruction runs), and data reads and writes with
+their width, value, and the address of the instruction that performed them. The
+trace is a compact binary file; it is written as execution proceeds, so a
+capture survives a guest crash.
 
 The native JIT is disabled while capture is active. Native regions perform
 their loads and stores inline, outside the MMU access stream, so a trace would
@@ -71,11 +77,12 @@ Below the profile the report ranks control flow and instruction fetch mass:
   branched-to entry stays a single address. `--page` repeats the per-instruction
   ranking for one page.
 
-Regions are contiguous groups of touched pages. For each region the report
-shows fetch, read, and write counts; store widths; zero-valued stores; the
-fraction of the region covered by writes; the first-write/first-fetch order;
-permissions from the first and final map snapshots; and the code pages that
-wrote it. The classifier names evidence, not facts:
+Regions are contiguous groups of touched pages. The region table shows fetch,
+read, and write counts, the pattern, and the code pages that wrote each region.
+Use `--region` for store widths, zero-valued stores, the fraction of the region
+covered by writes, the first-write/first-fetch order, and permissions from the
+first and final map snapshots. `--json` has these values for every region except
+the order. The classifier names evidence, not facts:
 
 | Report term | Evidence |
 |---|---|
@@ -102,9 +109,9 @@ time.
 ## Limits
 
 - The trace is per-access and can be large for memory-heavy programs.
-- Fetch records identify executed instructions, not execution frequency: the
-  decoder caches fetched instructions, so a hot loop appears once. The page is
-  still classified as code.
+- A fetch is recorded each time an instruction runs, so fetch counts closely
+  follow execution frequency. A hot loop therefore adds many fetch records to
+  the file.
 - The classifier is heuristic. A global written by two functions can be called
   a context; the report's counts and ordering are the primary evidence.
 - JIT-disabled execution does not exercise the native lowering path, so a

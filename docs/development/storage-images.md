@@ -66,8 +66,9 @@ They exercise all three modes, exact byte preservation, capacity/budget and rang
 boundaries, conflicting locks/aliases, changed host capacity, read-only reads and
 writes, NSATTR, persistent command completion, COW guest writes and host FLUSH
 failures. Four shared media-module fault tests check accepted prefixes, immediate
-errors, interrupted/short writes and zero progress. They also execute in the
-library and both owning virtio binaries (46 indirect tests and 66 range tests).
+errors, interrupted/short writes and zero progress. They run in the
+`rax-devices-core` library, not in the virtio binaries:
+`cargo test -p rax-devices-core --lib block_image`.
 [Loader tests](../../crates/devices/core/src/block_image/load_tests.rs) check
 that `BlockImage::open_observed` passes on every byte in order and rejects a
 length that changes during the load.
@@ -100,12 +101,13 @@ comparisons separately guard unchanged controller wire/data behavior.
 | I4 | Host writes can accept a prefix before failure. | Immediate/late error, short/interrupted writes and zero progress. Cache bytes beyond the accepted prefix must remain unchanged. | Fault-injection tests pass. |
 | I5 | Command success includes persistent synchronization. | Persistent writes visible without an extra guest FLUSH; NVMe FUA; all three FLUSH error paths; independent intermediate file records. | Locally tested; physical power-loss durability unknown. |
 | I6 | Device protection and error status follow their respective interfaces. | RO feature/NSATTR, guest reads, forbidden writes/zeroes/deallocation, host capacity failure. False success or bypass through `set_read_only(false)` fails. | Locally tested. |
-| I7 | File identity, image bytes and external effects require broader checkpoint/replay integration. | Future configured attachment, source identity, complete media snapshots and replay suppression. Public API tests alone cannot close these requirements. | Integration remains open. |
+| I7 | File identity, image bytes and external effects require broader checkpoint/replay integration. | Configured attachment, source identity, complete media snapshots and replay suppression. Public API tests alone cannot close these requirements. | Attachment, source identity and media snapshots are integrated. Replay suppression of external writes remains open. |
 
 Configured x86 NVMe/AHCI attachments and strong input identities are described
-in [storage configuration](storage-configuration.md). High impact: complete
-checkpoint media/private-device state, replay suppression of external writes and
-configured platform transport for virtio images remain integration work. Medium impact: the complete loaded image resides in memory;
+in [storage configuration](storage-configuration.md). Complete checkpoints include
+the media and private state of both controllers. High impact: replay suppression of
+external writes is not implemented, and no machine attaches the virtio block
+device. Medium impact: the complete loaded image resides in memory;
 large-image paging and persistent COW overlays are separate capabilities. Native
 Linux/Windows locking and boot validation remain independent gates. Low impact:
 Rust 1.89 is the minimum for this standard-library lock API.

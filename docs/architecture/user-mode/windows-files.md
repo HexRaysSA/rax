@@ -13,8 +13,10 @@ Native Windows execution-oracle results are **unknown**.
 
 `crates/user/windows/src/dll/files/` owns synchronous file exports. `open.rs` handles
 admission, creation, and sharing; `io.rs` handles transfers, position, size,
-flush, and final closure; `paths.rs` handles file deletion. `fs.rs` owns path
-translation, stable host identity, and shared deletion lifetime. The shared
+flush, and final closure; `paths.rs` handles file deletion, attribute queries, and
+final path lookup. `crates/user/windows/src/filesystem/mod.rs` owns path
+translation, stable host identity, and shared deletion lifetime, with the Windows
+host identity in `filesystem/windows.rs`. The shared
 object table and the separately implemented handle API retain per-handle
 grants, duplication, protection, and reference counts. Registration and
 process-exit cleanup are outside the file module.
@@ -90,8 +92,10 @@ An existing delete-on-close request additionally requires new delete sharing.
 Duplicate handles share one object and cursor; independent opens share the
 deletion lifetime but have separate host descriptors and cursors. Host Unix
 device/inode identity identifies hard-link aliases and symlink targets.
-Sharing is process-local, not a lock held against external host processes or
-other independently emulated processes.
+Windows hosts use the volume and the 128-bit file ID. On Unix hosts, sharing is
+local to the emulated process, not a lock held against external host processes or
+other independently emulated processes. On Windows hosts, the guest share mode
+also applies to the host handle.
 
 ## Memory, transfer, and arithmetic contract
 
@@ -147,13 +151,16 @@ selection, without filesystem canonicalization or symlink traversal.
 ASCII case-insensitive lookup is tested. The existing Unicode-lowercase host
 fallback is not established as Windows ordinal/upcase-table equivalence.
 UNC/device namespaces, alternate data streams, reparse-point-open requests,
-and verbatim dot components are unsupported. Invalid pathname characters and
-reserved DOS device components are rejected; reserved COM/LPT superscript
+and verbatim dot components are unsupported. The GameOS profile is the exception
+for some device names: it answers `\\.\XgsKmd10` and `\\.\XboxGIP` with
+`ERROR_FILE_NOT_FOUND`, and GameOS analysis opens `\\.\xvcmgmt` and `\\.\Scsi0:`.
+Invalid pathname characters and reserved DOS device components are rejected; reserved COM/LPT superscript
 digits ¹, ², and ³ follow [Naming a File](../../specifications/windows/services/file/naming-a-file.md).
 Only NUL can be newly opened as a DOS character device. Directories admit only
 `OPEN_EXISTING` plus `FILE_FLAG_BACKUP_SEMANTICS`, without deletion; data I/O
-on directory handles fails. No directory creation/removal, attribute mutation,
-rename, or additional path API is advertised by this group.
+on directory handles fails. `GetFileAttributesA/W` and
+`GetFinalPathNameByHandleW` are available. Directory creation and removal,
+attribute changes, and renaming are not.
 
 The admitted flags are zero, `FILE_ATTRIBUTE_NORMAL`,
 `FILE_FLAG_BACKUP_SEMANTICS`, and `FILE_FLAG_DELETE_ON_CLOSE`. Every other
@@ -174,8 +181,8 @@ Final close rechecks device/inode identity before unlink. A missing, renamed,
 or replaced recorded pathname fails without deleting the replacement. This
 is a fail-closed host-mutation profile, not native Windows rename/delete
 equivalence. Metadata-only handles similarly reject replacement rather than
-reporting a different file's size. Deferred deletion is explicitly unsupported
-on non-Unix hosts lacking the admitted stable identity implementation.
+reporting a different file's size. Deferred deletion is supported on Unix hosts
+only.
 
 The check and unlink are separate host operations: concurrent host replacement
 between them is **not** prevented. This is not a sandbox or a race-free Windows
@@ -218,7 +225,8 @@ grants and protected handles; duplicate versus independent cursors; append;
 NUL; zero-length console direction/grants; deferred deletion, symlink behavior,
 hard links, rename/replacement detection; process destruction; malformed
 security attributes; and invalid guest buffers/count/last-error storage.
-`fs.rs` adds lexical drive-selection and superscript-device recognition checks.
+`crates/user/windows/src/filesystem/mod.rs` adds lexical drive-selection and
+superscript-device recognition checks.
 
 Execution evidence belongs to the parent-coordinated combined-tree build and
 test record, not an isolated file-group build. The compiled freestanding service
@@ -229,11 +237,11 @@ record; source presence alone is not evidence of a passing runtime test.
 | Impact | Item | Evidence/boundary | Blocks admitted profile? |
 |---|---|---|---|
 | High | External host check/unlink race and rename equivalence | Separate `symlink_metadata`/identity check/`remove_file` operations | No; excluded external-mutation transaction semantics |
-| High | Cross-process shares and Windows ACLs | Object table is one emulated process; host principal backs permissions | No; explicitly not advertised |
+| High | Cross-process shares and Windows ACLs | Object table is one emulated process; Windows hosts also apply the guest share mode to the host handle; host principal backs permissions | No; ACLs are not modeled by these calls |
 | Medium | Unicode case tables, ANSI conversion, native console modes | Host lowercase fallback; non-ASCII A rejected; direct host streams | No; exact equivalence unknown and bounded |
 | Medium | Blocking host I/O and partial host effects | Synchronous standard-file/stream operations | No; no asynchronous cancellation or rollback claimed |
-| Medium | Non-Unix stable identity/deferred deletion | Canonical-path fallback lacks admitted inode identity | No; deferred mode explicitly unsupported |
-| Low | Directory/attribute/rename APIs | Not registered by this semantic group | No; optional scope not expanded |
+| Medium | Deferred deletion on hosts other than Unix | Windows hosts identify files by volume and 128-bit file ID; other hosts use the canonical path | No; deferred mode explicitly unsupported |
+| Low | Directory creation/removal, attribute changes and renaming | Only attribute queries and final path lookup are registered | No; optional scope not expanded |
 
 No native Windows oracle, external-host race freedom, arbitrary filesystem
 semantics, guest CRT coverage, or complete Win32 file API is claimed.

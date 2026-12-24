@@ -5,9 +5,9 @@
 # build/runtime coverage runs below and in capi-release.yml; the patched vm-memory
 # dependency supports Windows, but the full ISA/JIT suite is not admitted here.
 # Each core platform builds
-# *all* targets (lib, bins, examples, and every one of the ~34 integration-test
-# binaries, including the ~1 MB generated tables) and then runs a fast,
-# representative core slice. The exhaustive 124k-test run lives in
+# *all* targets (lib, bins, examples, and every registered integration-test
+# binary, including the ~1 MB generated tables) and then runs a fast,
+# representative core slice. The broad self-contained run lives in
 # full-suite.yml; the many-ISA build sweep in cross.yml.
 #
 # Feature gating is deliberate and load-bearing:

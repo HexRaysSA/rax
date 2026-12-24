@@ -6,6 +6,11 @@ backend still lacks the required private/shared producer hooks; its
 [retained backlog witness](../../../crates/backend/src/kvm/x86_64/checkpoint/backlog_tests.rs)
 remains open. None of these records closes the original four audit findings.
 
+Since `799f0f2a8b`, the backend has a whole-VMM producer, described in
+[native CPU ownership](../kvm-native-owner.md#public-vmm-checkpoint-records). The
+ignored witness still exercises a single vCPU without the VM-owned resources. The
+table below describes the experiments and the boundaries at that time.
+
 | Component | Verified native evidence | Remaining integration boundary |
 |---|---|---|
 | [Nested VMX envelope](nested-vmx/README.md) | Header-only 128-byte and active 4224-byte states; source-free VMXON/VMCS continuation and malformed-envelope controls | Complete profile/control admission and CPU/shared transaction composition |

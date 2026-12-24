@@ -68,8 +68,10 @@ Supplied files have no xattrs or inotify watch support.
 host filename exists. A missing supplied path returns `ENOENT`; it never falls
 back to the host. Existing synthesized `/proc` entries remain available from
 guest state when no supplied entry resolves the name. Main/interpreter image
-records carry no host path, and file metadata/bytes do not come from a host
-object. Default CLI configurations retain their original host/sysroot behavior.
+records carry no host path. The metadata and bytes of files supplied as bytes
+never come from a host object. Host files and runtime roots that the caller
+selects are read on demand from the retained host file. Default CLI
+configurations retain their original host/sysroot behavior.
 
 The closed namespace synthesizes each task's `/proc/<pid>/mountinfo` and
 `/proc/<pid>/mounts`; `/proc/mounts` is a relative link to `self/mounts`.
@@ -95,10 +97,9 @@ This is a filesystem component of embedding, not the closed process profile:
 console routing, host identity, signals, networking, process creation, IPC,
 notifications, and asynchronous syscall services require their separate gates
 in the [closed Linux profile](embedding.md).
-The portable CI lane runs the shared `supplied_fs` tests on Windows, macOS,
-and Linux; native validation is tracked separately. Linux process integration is currently
-Unix-host-only. Windows-host Linux execution and Darwin integration remain
-separate work. No C ABI, packaging format, or Assist tool schema changes here.
+The closed Linux and Darwin profiles use supplied files on Windows, macOS, and
+Linux hosts. CI runs their library tests and the shared `supplied_fs` tests on
+all three. Only the host-service profiles need a Unix host.
 
 | ID | Assumption | Basis | Dependent result | Stress test | Falsification probe | Status |
 | --- | --- | --- | --- | --- | --- | --- |
@@ -106,12 +107,13 @@ separate work. No C ABI, packaging format, or Assist tool schema changes here.
 | SF2 | Existing synthetic mmap permission checks already match read-only host file checks. | Previously inferred from the common mmap handler. | Immutable supplied mappings. | Request `MAP_SHARED | PROT_WRITE`, then attempt upgrading a read-only shared mapping. | The initial supplied-file test returned a mapping instead of `EACCES`. | Falsified and fixed: synthetic mappings now check descriptor readability and preserve `DENY_WRITE`. |
 
 High-impact boundary: this filesystem alone does not restrict unrelated host
-services. The supplied-file configuration is not exposed as a closed Linux
-process through the C API until those gates and portable runtime adapters exist.
+services. The C API exposes supplied files as part of the closed Linux process
+profile since ABI 1.9.
 
 ## Nodes, times, and the umask
 
-Implementation: `nodes`.
+Implementation: `syscall::path` (nodes and umask) and `syscall::utimes` (file
+times).
 
 `mknod` and `mknodat` follow `do_mknodat`: the type, then the name, then the
 privilege (device nodes need a privileged guest); FIFOs and device nodes are host
@@ -139,10 +141,12 @@ pipes, anonymous inodes, and synthesized `/proc` files have none.
 
 Implementation: `locks`.
 
-Guest processes are host processes and each open file description owns one host
-descriptor, so guest locks are host locks with Linux's owners: `flock` locks and OFD
-record locks belong to the description (shared by `dup` and `fork`), POSIX record
-locks to the process; they also exclude other host programs. `fs/locks.c`'s checks
+With host services, guest processes are host processes and each open file
+description owns one host descriptor, so guest locks are host locks with Linux's
+owners: `flock` locks and OFD record locks belong to the description (shared by `dup`
+and `fork`), POSIX record locks to the process; they also exclude other host programs.
+In the closed profile, workspace files use a private lock table shared by the guest
+process family. `fs/locks.c`'s checks
 come first (the command, the descriptor, then `flock64_to_posix_lock`'s range, the
 type, and the access mode).
 
@@ -155,12 +159,15 @@ open until then, since closing one would release the locks on the host while
 A conversion that would wait loses the old `flock` lock, as `flock_lock_inode`
 removes it first (a macOS host keeps it; it is removed there).
 
-A waiting call (`flock` without `LOCK_NB`, `F_SETLKW`, `F_OFD_SETLKW`) tries again
-every 2 ms while other guest threads run, and a signal ends it with `-ERESTARTSYS`.
+With host services, a waiting call (`flock` without `LOCK_NB`, `F_SETLKW`,
+`F_OFD_SETLKW`) tries again every 2 ms while other guest threads run. In the closed
+profile, a waiting call on a workspace file wakes when the locks of that file change.
+In both profiles, a signal ends the wait with `-ERESTARTSYS`.
 
 ## Groups, read-ahead, and range sync
 
-Implementation: `misc`.
+Implementation: `syscall::process` (groups) and `syscall::io` (`readahead`,
+`sync_file_range`).
 
 Supplementary groups start as the host's; `setgroups` needs a privileged guest and
 sorts them as `groups_sort` does, and `/proc/<pid>/status` lists them. `readahead`

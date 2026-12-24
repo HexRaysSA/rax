@@ -19,12 +19,12 @@ marshalling; pointer arguments are 32 bits on x86 and 64 bits on x64/ARM64.
 |---|---|---|
 | Thread creation | `CreateThread` | Local process; optional inheritable handle; checked stack-size arithmetic; `CREATE_SUSPENDED`; `STACK_SIZE_PARAM_IS_A_RESERVATION`; initial static TLS and serialized DLL/TLS startup |
 | Thread control | `GetExitCodeThread`, `SuspendThread`, `ResumeThread`, `TerminateThread` | Per-handle access checks; current-thread pseudo/real handles; bounded suspend count; asynchronous external termination; persistent signaled thread object and exit code |
-| Scheduling | `SwitchToThread`, `Sleep`, `SleepEx` | One guest processor; equal priorities; yield, finite millisecond deadlines, `INFINITE`, optional alertable APC completion |
+| Scheduling | `SwitchToThread`, `Sleep`, `SleepEx` | The guest sees the configured CPU count, up to 64. Without one, it sees one processor in deterministic mode or in automatic mode with a seed, and otherwise the host CPU count up to 64. Deterministic mode runs one guest thread at a time with any count. Equal priorities; yield, finite millisecond deadlines, `INFINITE`, optional alertable APC completion |
 | APC | `QueueUserAPC` | Local-thread queue; pointer-sized argument; FIFO delivery before initial entry or during an alertable wait; no routine execution in a nonalertable wait |
-| Events | `CreateEventA/W`, `OpenEventA/W`, `SetEvent`, `ResetEvent` | Manual/auto-reset state; existing-name property preservation; modify/synchronize access separation |
-| Mutexes | `CreateMutexA/W`, `OpenMutexA/W`, `ReleaseMutex` | Initial ownership, recursive acquisition/release, ownership checks, abandonment when the owner ends |
-| Semaphores | `CreateSemaphoreA/W`, `OpenSemaphoreA/W`, `ReleaseSemaphore` | Checked signed 32-bit counts; positive release; maximum enforcement; optional previous-count output |
-| Waits | `WaitForSingleObject`, `WaitForSingleObjectEx`, `WaitForMultipleObjects`, `WaitForMultipleObjectsEx` | Admitted event/mutex/semaphore/thread/process objects; wait-any lowest index; atomic wait-all; `SYNCHRONIZE` access; 1–64 objects; alertability, timeout, abandonment |
+| Events | `CreateEventA/W`, `CreateEventExW`, `OpenEventA/W`, `SetEvent`, `ResetEvent` | `CreateEventExW` grants the requested access; manual/auto-reset state; existing-name property preservation; modify/synchronize access separation |
+| Mutexes | `CreateMutexA/W`, `CreateMutexExW`, `OpenMutexA/W`, `ReleaseMutex` | `CreateMutexExW` grants the requested access; initial ownership, recursive acquisition/release, ownership checks, abandonment when the owner ends |
+| Semaphores | `CreateSemaphoreA/W`, `CreateSemaphoreExW`, `OpenSemaphoreA/W`, `ReleaseSemaphore` | `CreateSemaphoreExW` grants the requested access; checked signed 32-bit counts; positive release; maximum enforcement; optional previous-count output |
+| Waits | `WaitForSingleObject`, `WaitForSingleObjectEx`, `WaitForMultipleObjects`, `WaitForMultipleObjectsEx` | Event, mutex, semaphore, thread, process, timer and wait completion packet objects; wait-any lowest index; atomic wait-all; `SYNCHRONIZE` access; 1–64 objects; alertability, timeout, abandonment |
 
 Handle closure, duplication and inheritance/protection flags are provided by
 the separately owned handle API group. Closing a thread handle does not
@@ -66,8 +66,10 @@ is fabricated by `CreateThread`.
 The existing stack layout reserves a 64 KiB-granularity region, leaves its
 lowest 4096-byte page reserved, commits the next 4096-byte page as a terminal
 guard, and commits all higher pages read-write. Touching the terminal guard
-raises `STATUS_STACK_OVERFLOW`; demand commitment/growth is not implemented.
-This differs from the native reserve/initial-commit policy described in
+raises `STATUS_STACK_OVERFLOW`; demand commitment/growth is not implemented for
+`CreateThread` and the initial thread. Stacks created by `NtCreateThreadEx` and
+[fiber stacks](windows-fibers.md) grow on demand. This profile differs from the
+native reserve/initial-commit policy described in
 [Thread Stack Size](https://learn.microsoft.com/en-us/windows/win32/procthread/thread-stack-size).
 
 `dwStackSize == 0` uses the executable's reserve size (1 MiB fallback).
@@ -102,9 +104,10 @@ Global objects are not shared between independent `WindowsProcess` instances.
 The prefix keywords themselves are case sensitive, as specified by
 [Kernel object namespaces](https://learn.microsoft.com/en-us/windows/win32/termserv/kernel-object-namespaces).
 
-Names are bounded to 260 UTF-16 units excluding the terminator. `W` APIs accept
-valid Unicode scalar strings; unpaired UTF-16 surrogates are explicitly
-unsupported. `A` APIs accept ASCII only; no ANSI code-page conversion is
+Names are bounded to 260 UTF-16 units excluding the terminator. With the built-in
+libraries, `W` APIs accept valid Unicode scalar strings, and unpaired UTF-16
+surrogates are unsupported. With installed libraries, names keep their UTF-16
+units. `A` APIs accept ASCII only; no ANSI code-page conversion is
 invented. Empty names and empty/nested `Local\`/`Global\` remainders are
 rejected. Private/system namespaces and other backslash-containing names
 return `ERROR_NOT_SUPPORTED`. Inputs without a terminator within the bounded
@@ -115,7 +118,8 @@ Optional `SECURITY_ATTRIBUTES` supports the ABI-specific structure length and
 `bInheritHandle`. A non-NULL custom security descriptor is rejected with
 `ERROR_NOT_SUPPORTED` for new objects and threads. When a same-type named
 object already exists, Win32 ignores the descriptor and the original object's
-properties are preserved. No token-derived default DACL, ACL comparison, SACL
+properties are preserved. Opening an event or section that was created natively
+with an explicit DACL checks that DACL. No token-derived default DACL, SACL
 privilege, or protected-process security behavior is claimed.
 
 Within that restricted one-principal profile, create handles receive the
@@ -141,18 +145,21 @@ mutex, decrements a semaphore, or consumes an auto-reset event. Manual-reset
 events and exited thread/process objects remain signaled.
 
 The public Windows contract prohibits repeated handles and leaves closing a
-handle during a pending wait undefined. RAX additionally rejects distinct
-handle aliases to the same object with `ERROR_INVALID_PARAMETER`, and pins
-object references while parked. Closing the last guest handle therefore
-cannot destroy an object still referenced by a parked RAX wait. Shared
+handle during a pending wait undefined. Wait-all rejects two handles to one
+object with `ERROR_INVALID_PARAMETER`. Wait-any accepts them and consumes one
+signal. This follows
+[native observations](../../specifications/windows/native-wait-packet-create/README.md).
+RAX also pins object references while parked. Closing the last guest handle
+therefore cannot destroy an object still referenced by a parked RAX wait. Shared
 scheduler cleanup releases those references exactly once on completion,
-timeout, APC interruption, cancellation or process shutdown. This is a
-defined RAX profile extension, not a native Windows result for undefined input.
+timeout, APC interruption, cancellation or process shutdown. This pinning is a
+RAX choice, not a native Windows result for undefined input.
 
-Alertable object waits currently prefer an already-signaled object over an
-already-queued APC; alertable sleeps prefer APC completion over expiry. Exact
-native ordering for simultaneous readiness/APC/timeout is **unknown** from
-the consulted public contracts. Queued APCs are FIFO, delivered in guest
+In an alertable wait, a queued APC is delivered before a signaled object is
+consumed and before a zero timeout expires. Alertable sleeps also prefer APC
+completion over expiry. The
+[native single-wait evidence](../../specifications/windows/native-single-wait/README.md)
+records this order. Queued APCs are FIFO, delivered in guest
 context, and return `WAIT_IO_COMPLETION` after callback completion. Invalid
 APC targets fault when invoked, not when queued. A terminating or exited target
 rejects queuing with the documented `ERROR_GEN_FAILURE`.
@@ -183,10 +190,12 @@ termination skips those stages. The later feature records define that distinctio
 Suspend counts are bounded at the SDK's `MAXIMUM_SUSPEND_COUNT == 0x7F`.
 Attempts above it leave the count unchanged and return `(DWORD)-1`.
 `ERROR_SIGNAL_REFUSED` (156) is the RAX profile's failure code; the exact native
-Win32 error mapping for that boundary is **unknown**. Control of an already
-exited/terminating target is rejected with `ERROR_ACCESS_DENIED`; exact native
-repeat-termination behavior is **unknown**. Recursive mutex count overflow is
-an explicit diagnostic, not wraparound or a fabricated successful acquisition.
+Win32 error mapping for that boundary is **unknown**. The built-in
+`SuspendThread`, `ResumeThread` and `TerminateThread` reject an already exited or
+terminating target with `ERROR_ACCESS_DENIED`. A repeated `NtTerminateThread`
+succeeds and keeps the first exit code, as
+[measured on native Windows](../../specifications/windows/native-thread-termination/README.md).
+Recursive mutex count overflow is an explicit diagnostic, not wraparound or a fabricated successful acquisition.
 
 ## Fault and transaction boundaries
 
@@ -229,19 +238,19 @@ construction; cost depends on reservation pages and loaded TLS template bytes.
 |---|---|---|---|---|---|---|
 | A1 | Ordinary CreateThread retains the original eager usable-reservation commitment profile | Current thread creation; the later fiber group adds controlled guard growth for partially committed fiber stacks | CreateThread commitment/reservation behavior | Boundary requests `0xFF000`, `0x100000`, `u64::MAX` | Native query of initial stack commitment would disprove native equivalence, which is not claimed | Retained; scope revised to ordinary thread creation |
 | A2 | One host thread runs the cooperative scheduler | Deterministic mode | Yield and wait ordering | Suspended peers and loader initialization | Parallel workers can execute guest code during HLE | Restricted to cooperative execution |
-| A3 | One principal/session/process-local object table; no ACL/token state | Object table and absence of token/security implementation | Explicit access grants and namespace scope | Reduced-grant open/set/wait | Cross-instance named sharing or token/ACL APIs would falsify this scope | Retained; custom security rejected |
-| A4 | Undefined duplicate-alias/pending-close input can have an explicit RAX result | Public contracts prohibit repeated handles and leave pending closure undefined | Alias rejection and pinned references | Alias wait leaves state unchanged; close-last-handle while parked | Native results would characterize undefined/native-specific behavior, not prove RAX equivalence | Retained profile extension |
-| A5 | Consulted public contracts do not resolve simultaneous readiness or exact boundary-error values | No native Windows execution oracle used | Tie-breaking and suspend/repeat-termination errors | Explicit tests for the RAX branches | Native probes at those exact frontiers | Unknown native results labeled |
-| A6 | ASCII `A` and valid-scalar `W` names are the admitted encoding subset | No ACP or UTF-16-code-unit object-key model exists | Exact-case string keys | Non-ASCII byte and unpaired-surrogate rejection | Native ACP/UTF-16 probes plus a broader implementation | Retained; excluded encodings rejected |
+| A3 | Win32 object creation uses one principal/session/process-local object table without ACL or token state | Object table; Win32 creation rejects security descriptors, while the native services have token objects and DACL checks | Explicit access grants and namespace scope | Reduced-grant open/set/wait | Cross-instance named sharing or token/ACL APIs would falsify this scope | Retained; custom security rejected |
+| A4 | Undefined duplicate-alias/pending-close input can have an explicit RAX result | Public contracts prohibit repeated handles and leave pending closure undefined | Alias rejection in wait-all, and pinned references | Wait-all with aliases leaves state unchanged; close-last-handle while parked | Native results would characterize undefined/native-specific behavior, not prove RAX equivalence | Retained profile extension |
+| A5 | Consulted public contracts do not resolve simultaneous readiness or exact boundary-error values | Native recordings cover APC priority and repeated termination, but not the suspend limit | Tie-breaking and suspend/repeat-termination errors | Explicit tests for the RAX branches | Native probes at those exact frontiers | APC priority and repeated termination measured; the Win32 error for the suspend limit is unknown |
+| A6 | With the built-in libraries, ASCII `A` and valid-scalar `W` names are the admitted encoding subset | The built-in libraries have no ACP or UTF-16-code-unit object-key model | Exact-case string keys | Non-ASCII byte and unpaired-surrogate rejection | Native ACP/UTF-16 probes plus a broader implementation | Retained; excluded encodings rejected |
 
 High-impact retained limitations: eager commitment for ordinary thread creation
-and no custom ACL/token semantics. Later lifecycle/fiber groups provide normal
+and no custom ACL/token semantics in Win32 object creation. Later lifecycle/fiber groups provide normal
 DLL/FLS notifications and controlled fiber-stack growth with explicit profiles;
 their private state/ordering is not a native equivalence claim. These prevent
 claims of general Windows thread compatibility but do not prevent execution
 within the explicit profile. Medium-impact limitations: polling cost scales
 with all parked threads, host-clock timeout behavior, process-local Global
-namespace, and unknown native error/tie-breaking edges. No adjacent ISA/JIT
+namespace, and the unknown native error for the suspend limit. No adjacent ISA/JIT
 or cross-process implementation is included.
 
 ## Provenance and validation
@@ -259,11 +268,14 @@ distinguishes old Windows XP/Server 2003 behavior. RAX uses the modern
 TerminateThread behavior and frees the stack, with no native differential
 verification implied.
 
-The `dll::threading::tests` group contains 18 regression tests, 17 of which
-exercise all three guest ABIs; the remaining arithmetic test includes x64 and
-ARM64 overflow probes. They check publication rollback, security rejection,
+The `dll::threading::tests` group in the `rax-user-windows` package exercises all
+three guest ABIs. Its arithmetic test includes x64 and ARM64 overflow probes. The
+tests check publication rollback, security rejection,
 thread handles/state/APCs, names and restricted access, events/mutexes/semaphores,
 wait atomicity, hostile pointers, aliases and parked object-reference lifetime.
 Build/test commands and observed pass/skip counts are reported by the root
 agent for the combined shared worktree; source presence is not execution
-evidence. A native Windows differential oracle has not been run.
+evidence. The `scheduling::tests` group replays recorded native results of the NT
+services for single-object waits, APC delivery, thread creation, opening,
+suspension and termination, event opening and clearing, mutexes, semaphores and
+timers. The remaining Win32 behavior on this page has no native comparison.

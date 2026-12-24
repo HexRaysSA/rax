@@ -2,7 +2,8 @@
  * x86_64_hooks.c — code + block hooks and stopping from a hook.
  *
  * Runs a countdown loop and traces every executed instruction with a code hook.
- * A block hook reports basic-block entries. The code hook also demonstrates
+ * A block hook reports the first instruction and jumps, except short forward
+ * jumps and jumps to the same address. The code hook also demonstrates
  * cooperative stop: after a budget of instructions it calls rax_emu_stop().
  */
 #include "rax.h"

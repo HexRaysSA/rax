@@ -240,7 +240,7 @@ them over Mach:
 | Kernel objects of the host: IOKit's main port (`host_get_io_main`) is the host's, and the guest's sends to a proxy travel in the guest's own call class (`MACH64_SEND_KOBJECT_CALL` or `MACH64_SEND_MQ_CALL`), which the host kernel checks; a kernel object's call is sent and its reply received in one call, as the host requires of a call that names a reply port. The calls that name memory of the calling task (IOKit's property reads into a buffer, and `io_connect_method`'s out-of-line input and output) are given host buffers, copied from the guest's memory before the call and into it after as the reply says; mapping memory into a task or unmapping it is answered `kIOReturnUnsupported` without reaching the host. Rights to the emulator's own task or to the host that a service hands the guest are the guest's own | `bridge::kernel`, `bridge::translate`, `mig::host` | `ipc_validate_kmsg_dest_from_user`, `device.defs` |
 | Moved receive rights: a receive right the guest sends a host service is the export's (or a new host receive right), and the guest port then sends on to the host what the guest sends it or had queued on it; the right coming back makes it the guest port's again | `bridge::translate` | `ipc_right_copyin` (`MACH_MSG_TYPE_MOVE_RECEIVE`) |
 | Memory entries: an entry of the guest's memory (`mach_make_memory_entry`) is a host memory entry over a host file the range becomes a shared mapping of (its contents kept; `MAP_MEM_VM_COPY` makes one of a copy, `MAP_MEM_NAMED_CREATE` one of new memory), so a service that maps it shares it; `vm_map` of such an entry maps the file shared (or a copy), and of an entry a service made maps the service's memory itself (or, with `copy`, a copy of its contents): the guest's pages are the host memory, which the emulator maps too (a host child makes its own entry of that mapping); `VM_PROT_IS_MASK` asks for the protections the entry allows | `syscall::mach::entry`, `mig::vm`, `bridge::mirror` | `mach_make_memory_entry_internal`, `vm_map_enter_mem_object` |
-| Memory a service maps into the task: a service the guest hands its task control port or identity token may map memory into the task (`coreservicesd` maps the session's file-ID universe into a client "via identity-token", returns its address, and later maps segments whose addresses it publishes in that memory). The guest's task is the emulator's, so the memory lands in the emulator's address space: from the first such hand-over, what the guest maps is reserved on the host (inaccessible mappings) before each send, so the host picks addresses the guest leaves free, and after each message from the host a region that is new, accessible, shared with another task, and outside the frame arena is mapped at the same address in the guest as the same memory (through an entry of it, `MAP_MEM_VM_SHARE`, allowing what the region allows now) | `bridge::mirror` | `mach_make_memory_entry_share`, `vm_map_region_walk` (share modes) |
+| Memory a service maps into the task: a service the guest hands its task control port or identity token may map memory into the task (`coreservicesd` maps the session's file-ID universe into a client "via identity-token", returns its address, and later maps segments whose addresses it publishes in that memory). The guest's task is the emulator's, so the memory lands in the emulator's address space: from the first such hand-over, what the guest maps is reserved on the host (inaccessible mappings) before each send, so the host picks addresses the guest leaves free. The same ranges are also reserved before parallel workers start, with or without a hand-over, so that worker stacks stay out of them. After each message from the host a region that is new, accessible, shared with another task, and outside the frame arena is mapped at the same address in the guest as the same memory (through an entry of it, `MAP_MEM_VM_SHARE`, allowing what the region allows now) | `bridge::mirror` | `mach_make_memory_entry_share`, `vm_map_region_walk` (share modes) |
 | Policy calls (`__mac_syscall`): AMFI's dyld policy for an unrestricted process; the Sandbox policy's checks (`sandbox_check` and its variants) and container queries, the host's answers with the guest's strings, buffers, and filter blocks copied through; other calls of a registered policy `ENOTSUP`, an unregistered policy `ENOPOLICY` | `syscall::bsd::mac` | `mac_syscall` (`security/mac_base.c`) |
 | `gethostuuid`: the host's UUID (`EFAULT` for the timeout, `EWOULDBLOCK` without one) | `syscall::bsd::misc` | `gethostuuid` (`sys_generic.c`) |
 
@@ -273,7 +273,7 @@ is the child's copy of the host region, as the host fork gives it.
 | `bsdthread_register`: the main thread's QoS is the one the host kernel gave the emulator's own primordial thread at its exec (from the task's application type and QoS clamp, which fork and exec keep; a host fork's thread is not given it again), legacy when it has none | `syscall::bsd::thread` | libpthread `kern_support.c` (`_bsdthread_register`), `task_set_main_thread_qos` |
 | `bsdthread_create`: a thread with its own control port, the TSD base, and libpthread's `thread_start(pthread, kport, func, arg, stack, flags)` state; QoS requests validated; `PTHREAD_START_SUSPENDED` | `syscall::bsd::pthread` | libpthread `kern_support.c` |
 | `bsdthread_terminate`: the stack freed (the main thread's made inaccessible), the joiner's semaphore signalled or its ulock woken once the thread is gone, the control port dead | `syscall::bsd::pthread` | `pthread_shims.c`, `uthread_joiner_wake` |
-| Thread state by flavor (`thread_get_state`, `thread_set_state`): the flavors a 64-bit thread has and their counts, the flavor lists, the unified states with their headers, the exception state (set: accepted and ignored on arm64, refused on x86-64), NEON, VFP, float, and AVX state (a float state clears the upper YMM halves; no AVX-512 on the emulated Haswell); the debug registers are checked, masked, and kept, Arm SS controls stepping, and hardware breakpoint/watchpoint event generation remains unsupported; the saved-state, full-state, SME, and SVE flavors are refused | `thread_status`, `mig::thread` | `status.c`, `pcb.c`, `fpu.c`, `thread_act.c` |
+| Thread state by flavor (`thread_get_state`, `thread_set_state`): the flavors a 64-bit thread has and their counts, the flavor lists, the unified states with their headers, the exception state (set: accepted and ignored on arm64, refused on x86-64), NEON, VFP, float, and AVX state (a float state clears the upper YMM halves; no AVX-512 on the emulated Haswell); the debug registers are checked, masked, and kept, Arm SS controls stepping, and an instruction breakpoint set through the arm64 or x86-64 debug state stops the thread before the instruction executes, while watchpoint registers are stored but generate no event; the saved-state, full-state, SME, and SVE flavors are refused | `thread_status`, `mig::thread` | `status.c`, `pcb.c`, `fpu.c`, `thread_act.c` |
 | Cancellation: `__pthread_markcancel`, `__pthread_canceled`, `__disable_threadsignal`, and the calls that are cancellation points (`EINTR` when a cancellation is pending) | `syscall::bsd::pthread` | `kern_sig.c` |
 | psynch: kernel wait queues per object address for contended mutexes (first-fit and fair-share), condition variables (signals, broadcasts, directed signals, timed waits, preposts), and read-write locks (overlapping readers, writer hand-off) | `psynch` | libpthread `kern_synch.c` |
 
@@ -567,6 +567,9 @@ integration cases. The integration campaign required native oracles with
 `RAX_USER_DARWIN_RUNNER`, and ran serially. The runner was built with
 `--no-default-features --features x86_64-suite,smir-jit`; its SHA-256 was
 `d525691e54172b2128f345704d05bf910231c124879e51502923948fc2dca0e6`.
+Since December 2026 the runner and the test target also need the guest and
+personality features: build with `--no-default-features --features
+all-guests,all-personalities,x86_64-suite,smir-jit`.
 
 The actual SDK arm64 debugserver, launched independently from its RAX target,
 completed attach, a software breakpoint, single-step with a 4-byte PC advance,
@@ -619,13 +622,14 @@ not physical Intel runtime evidence:
 | ID | Assumption | Basis | Dependent result | Stress test | Falsification probe | Status |
 | --- | --- | --- | --- | --- | --- | --- |
 | S1 | Nonnegative signed 32-bit hold counts bound the modeled state. | Pinned XNU [`task.h`](https://raw.githubusercontent.com/apple-oss-distributions/xnu/xnu-12377.121.6/osfmk/kern/task.h) declares `integer_t` user and legacy counters; native overflow behavior is unknown. | Before either counter exceeds `i32::MAX`, the engine returns `KERN_RESOURCE_SHORTAGE` without mutation. | Either counter already at capacity; stale legacy credits exceeding the total. | Unit boundary cases disprove atomic accounting; an independent native overflow oracle would determine whether the engine bound matches XNU. | Retained engine bound. |
-| S2 | One family connection represents the immediate caller's physical resume send. | Remote task calls currently route only over connected parent-child links. | Hidden urefs coalesce per caller and target resume-port identity. | Multiple calls, last-send then reacquisition, queued reply at exec, full socket, disconnect. | Lifecycle tests or native comparison report a stranded hold, premature release, or a hidden uref in the target IPC space. | Retained scope restriction. |
+| S2 | One connection represents the immediate caller's physical resume send. | Remote task calls route over parent-child connections and over registry connections between independently launched processes. Each connection holds its own physical resume send. | Hidden urefs coalesce per caller and target resume-port identity. | Multiple calls, last-send then reacquisition, queued reply at exec, full socket, disconnect. | Lifecycle tests or native comparison report a stranded hold, premature release, or a hidden uref in the target IPC space. | Retained scope restriction. |
 | S3 | The exec task projection and connection-held exports enumerate the surviving resume sends. | `exec::carry` uses `exec_task`; pending old-image reply rights are released before resume counts are rebased. | Registered and special-port sends survive caller exec without retaining old IPC urefs. | A registered send with a late suspend reply or a borrowed invalid-handler send; owned versus borrowed kernel receive rights. | The registered-exec unit/native probes report a premature hold release, a dead retained port, or a count remaining after the final retained send is cleared. | Confirmed for the covered holders; adding another holder requires an ownership audit. |
 
-High-impact remaining scope includes capability routing outside the immediate
-family connection, complete task/tracing policy, and hardware
-breakpoint/watchpoint event generation. The hard-sigwait and job-stop interactions below are implemented;
-their covered additional-hold combinations are characterized independently.
+High-impact remaining scope includes relaying identity-bearing exceptions and
+resume sends through an intermediate process, complete task/tracing policy,
+and data watchpoint events. Instruction breakpoints and direct registry
+connections between unrelated processes work. The hard-sigwait and job-stop
+interactions below are implemented; their covered additional-hold combinations are characterized independently.
 These limits prevent a claim of complete Mach debugging support.
 `tools/user/darwin/ptrace_oob_resume_probe.c` isolates the corrected hard-sigwait case:
 a shared counter is visible before the stop, and its worker increment gate
@@ -850,7 +854,7 @@ layouts are unaffected.
 | ID | Assumption | Basis | Dependent result | Stress test | Falsification probe | Status |
 | --- | --- | --- | --- | --- | --- | --- |
 | TK1 | A token handoff represents one independently owned send-once reference, while its normal hold remains part of the task's global count. | Pinned `mach_types.defs`, `ipc_tt.c`, `task.c`, and `ipc_kobject.c`; arm64/Rosetta probes. | Separate use and abandonment paths; out-of-band resume may drain a hold before token use. | Independent tokens, stale token after legacy resume, malformed RPC, ignored reply, and mixed legacy holds. | Native or transport tests show double release, a leaked abandoned hold, or a malformed call releasing a hold. | Confirmed for the covered local and family-link operations. |
-| TK2 | The immediate family connection owns each represented foreign token until use, abandonment, or namespace teardown. | Existing ordered transport; send-once rights cannot be copied into registered send arrays. | Per-cookie exports and exec/disconnect cleanup, independent of the task-control name. | Full output queue, late offer at caller exec, token used as a reply right, shared-port send calls, final-send ordering, and target exec/death. | Lifecycle tests reveal an orphan export, premature release, a live stale name, or a stranded reply. | Retained routing bound; arbitrary interprocess right transfers require broader capability routing. |
+| TK2 | The connection to the target, whether a family or a registry connection, owns each represented foreign token until use, abandonment, or namespace teardown. | Existing ordered transport; send-once rights cannot be copied into registered send arrays. | Per-cookie exports and exec/disconnect cleanup, independent of the task-control name. | Full output queue, late offer at caller exec, token used as a reply right, shared-port send calls, final-send ordering, and target exec/death. | Lifecycle tests reveal an orphan export, premature release, a live stale name, or a stranded reply. | Retained routing bound; arbitrary interprocess right transfers require broader capability routing. |
 
 Task holds require O(1)
 accounting; proxy last-send and lifecycle scans take O(P) time for P retained
@@ -951,10 +955,13 @@ development-kernel option that hides the `kern.proc` traced flag is not
 modeled.
 
 Guest fork and spawn establish private parent-child control connections. An
-exec retains them, and reaping a child releases its parent endpoint. The
-connections carry only the traced task and thread proxies described above;
-they do not connect unrelated processes or preserve ancestor connections
-through an intermediate process's exit. Each new process
+exec retains them, and reaping a child releases its parent endpoint. These
+connections carry tracing requests, stop and exit reports, task and thread
+proxies, exception-handler sends, reply tokens, and suspension tokens. They do
+not preserve ancestor connections through an intermediate process's exit.
+Unrelated processes use the
+[registry connections](#independent-instances-parentage-and-exit-waits)
+instead. Each new process
 requires a host socket pair, so host descriptor exhaustion can fail fork or
 spawn even when the guest has descriptor capacity.
 
@@ -1119,8 +1126,9 @@ The exception fixture explicitly clears SS before replying, following the
 debugger workflow. An earlier native prototype without that explicit clear
 stalled after its first successful exception reply despite querying stored
 SS as 0; its cause is unknown. The fixture does not establish the behavior
-of every exception-return controller sequence. Breakpoint/watchpoint
-registers remain stored state without hardware event generation.
+of every exception-return controller sequence. Instruction breakpoints set
+through the arm64 or x86-64 debug state stop the thread before the instruction
+executes. Watchpoint registers are stored but generate no event.
 
 | ID | Assumption | Basis | Dependent result | Stress test | Falsification probe | Status |
 | --- | --- | --- | --- | --- | --- | --- |
@@ -1321,8 +1329,9 @@ tool and the earlier serial library counts below.
 
 A guest killed by a signal whose default action dumps core makes
 `rax-user` exit with status 128 + N rather than die by the signal (so the
-host records no crash of the emulator); a parent waiting for such a child
-sees an exit.
+host records no crash of the emulator). An emulated parent still sees the
+signal death from `wait4` and `waitid` (`CLD_KILLED`). Only a parent outside
+the emulator sees an exit.
 
 An exec happens inside the emulator: the host process keeps running
 `rax-user`, which swaps in the new guest image. Everything that can fail
@@ -1337,22 +1346,30 @@ descriptor is not valid after the host fork, so rebinding forgets it
 before the old image is dropped. Setting a spawned child's process group
 or session can still fail in the child; the child then reports the error
 through a pipe, the caller reaps it, and the host's `SIGCHLD` for it is
-dropped. The machine an image runs on follows the caller: an arm64 process
-may exec x86-64 images as well as arm64 ones (translated, as by Rosetta,
-which runs x86_64 slices but refuses x86_64h ones with `EBADARCH`; a fat file
-without an arm64 slice runs its x86_64 one), and an x86-64 process only
-x86-64 ones (preferring x86_64h). The slice activation chooses is the one
-loaded.
+dropped. With host services, the machine an image runs on follows the caller:
+an arm64 process may exec x86-64 images as well as arm64 ones (translated, as
+by Rosetta, which runs x86_64 slices but refuses x86_64h ones with
+`EBADARCH`; a fat file without an arm64 slice runs its x86_64 one), and an
+x86-64 process only x86-64 ones (preferring x86_64h). A closed guest with an
+installed Apple silicon runtime can exec arm64 and x86-64 images from either
+ABI, but not x86_64h ones. A closed guest with a supplied runtime can exec only
+images of its own ABI. The slice activation chooses is the one loaded.
 
 Host-level effects of a native exec are not reproduced. The host sees
 `rax-user` throughout, so a watcher of the host process gets no
-`NOTE_EXEC`, and `setpgid` on a child that has exec'd is not refused. A
-start-suspended child is stopped with `SIGSTOP` (as any stop is, with host
-job control), so its parent may get a `CLD_STOPPED` `SIGCHLD` and a stop
-status that XNU's suspended child does not produce. A child stopped by `SIGTSTP`, `SIGTTIN`, or `SIGTTOU` stops
-the host with `SIGSTOP` and is reported so. An exit status keeps only its
-low eight bits. Port actions set the new task's ports, but no Mach message
-crosses to another emulated process. Persona and credential attributes
+`NOTE_EXEC`, and `setpgid` on a child that has exec'd is not refused. With
+host services, a start-suspended child is held inside its emulator and
+reported to its emulated parent as a `SIGSTOP` stop, so the parent may get a
+`CLD_STOPPED` `SIGCHLD` and a stop status that XNU's suspended child does not
+produce. The closed profile suspends the child without a stop signal. With
+host services, a forked or spawned child stopped by `SIGTSTP`, `SIGTTIN`, or
+`SIGTTOU` also stops inside its emulator, and its emulated parent sees the
+original stop signal. Only a process with no emulated parent or tracer stops
+the host with `SIGSTOP`. An exit status keeps only its low eight bits. Port
+actions set the new task's ports, but messages to an ordinary port set this
+way stay in the sending process. Debugger task and thread calls, and exception
+messages to a connected tracer's handler, do cross between emulated processes.
+Persona and credential attributes
 (`EPERM`), coalitions (`EPERM`), and fileports (`EINVAL`) are refused as
 for an unprivileged, unentitled caller.
 
@@ -1402,7 +1419,7 @@ on an arm64 kernel, whose workqueue stacks carry the 12 KiB offset.
 | Interrupted sleeps: `EINTR`, or a restart after the handler for `SA_RESTART` (never for `select`, `poll`, `sigsuspend`, `__semwait_signal`); `MACH_RCV_INTERRUPTED`, `MACH_SEND_INTERRUPTED`, `KERN_ABORTED` | `syscall`, `syscall::mach` | `kern_synch.c`, `sys_generic.c`, `ipc_mqueue.c` |
 | `SIGPIPE` for a write to a broken pipe (unless `F_SETNOSIGPIPE`) | `syscall::bsd::file` | `dofilewrite` |
 | Interval timers: `ITIMER_REAL` deadlines, `ITIMER_VIRTUAL` and `ITIMER_PROF` charged per time slice | `signal::timer` | `realitexpire`, `itimerdecr`, `bsd_ast` |
-| Host signals: asynchronous host signals are the guest's (`rax-user` forwards them), a stop signal's default action stops the host process, and the state inherited across `exec` (ignored signals, action flags, mask) is the host process's. The host catches `SIGCONT` only while the guest does, and otherwise takes its default action as the guest would: a kernel need not report the continue of a process that catches `SIGCONT` to its parent's `waitid(WCONTINUED)` (macOS 27.0 reports none), so a handler the guest never installed would hide its continues; a guest at the default then keeps a blocked stop signal still pending across a continue | `signal::host` | `execsigs`, `psignal_internal` |
+| Host signals: asynchronous host signals are the guest's (`rax-user` forwards them), and the state inherited across `exec` (ignored signals, action flags, mask) is the host process's. A stop signal's default action stops the host process only when the guest has no emulated parent or tracer; a connected process is suspended inside its emulator, which then also catches the host's `SIGCONT`. Otherwise the host catches `SIGCONT` only while the guest does, and else takes its default action as the guest would: a kernel need not report the continue of a process that catches `SIGCONT` to its parent's `waitid(WCONTINUED)` (macOS 27.0 reports none), so a handler the guest never installed would hide its continues; a guest at the default then keeps a blocked stop signal still pending across a continue | `signal::host` | `execsigs`, `psignal_internal` |
 
 Pointer authentication uses RAX's configured QARMA algorithm and guest keys.
 Each arm64 image activation initializes five 128-bit keys from checked entropy;
@@ -1559,10 +1576,12 @@ region is unmapped (a hole anywhere in it reclaims nothing, the ring stays
 where it was, and the task dies only with `TASK_EXC_GUARD_VM_FATAL`); a freed
 one keeps its mapping and contents. A fault on the ring, a corrupted index,
 or an unknown action kills the task (`SIGKILL`, a virtual-memory guard
-exception). The accounting trap samples the ring at most every 10 s of the
-guest clock and trims its oldest entries when an idle minimum persists, as
-the kernel does without memory pressure, against the task's peak resident
-size as seen at the samples. The ring's mapping is not permanent: a program
+exception). At normal memory pressure, and always in the closed profile, the
+accounting trap samples the ring at most every 10 s of the guest clock. With
+host services, [warning pressure](#sampled-same-host-reclaim-pressure) shortens
+this to 1 s and critical pressure samples on every call. The trap trims the
+ring's oldest entries when an idle minimum persists, as the kernel does,
+against the task's peak resident size as seen at the samples. The ring's mapping is not permanent: a program
 that unmaps it frees the addresses, where XNU keeps an inaccessible region.
 
 ## Files and volumes
@@ -1626,9 +1645,13 @@ are queued immediately in the closed guest.
 | Descriptors in `SCM_RIGHTS`: sent, the guest's become the host's (in the host's order of checks: `EBADF` for one not open, `EINVAL` for one that cannot be sent, such as a kqueue); received, each is installed at the lowest free descriptor without close-on-exec, whether or not the caller's buffer can report it (as XNU leaves them), control data cut at the caller's buffer with `MSG_CTRUNC`, and `EMSGSIZE` when the table cannot hold them | `socket::control` | `unp_internalize`, `unp_externalize`, `copyout_control` |
 | Options (`setsockopt`: a NULL value with a size faults first; `getsockopt`: the size read only with a value buffer, the value cut to it) and `ioctl`: those whose argument points at more memory (`SIOCGIFCONF`, `SIOCGIFMEDIA`, `SIOCGIFXMEDIA`, `SIOCGDRVSPEC`, `SIOCSDRVSPEC`, `SIOCIFGCLONERS`) get the emulator's buffers; `FIOGETOWN` copies nothing out | `socket::opt`, `socket::ioctl` | `sosetoptlock`, `sogetoptlock`, `ioctl`, `ifconf` |
 
-A guest socket is a host socket, so the host kernel implements the
-protocols and the state other processes share (on a macOS host; elsewhere
-the socket calls are `ENOSYS`). A call that would block is made to the
+This section describes the host-services profile. In the closed profile,
+`socketpair(AF_UNIX, SOCK_STREAM, 0, ...)` makes private guest endpoints on
+every host and `shutdown` works on them; the other socket calls return `EPERM`.
+
+With host services, a guest socket is a host socket, so the host kernel
+implements the protocols and the state other processes share (on a macOS host;
+elsewhere the socket calls are `ENOSYS`). A call that would block is made to the
 host without blocking (`MSG_NBIO`; for `accept`, `connect`, and
 `connectx`, whose calls have no such flag, the socket is made
 non-blocking for the call, which another process sharing it could see),
@@ -1649,13 +1672,18 @@ the old `OSIOCGIFCONF`) are refused with `EOPNOTSUPP`, and
 
 ## Process information
 
+The `proc_info` rows describe the host-services profile. The closed profile
+answers process lists, executable paths, the caller's unique identifier and,
+on macOS hosts, the caller's task and thread information. Its other `proc_info`
+requests return `EPERM`.
+
 | Area | Module | Counterpart |
 |---|---|---|
 | `proc_info` and `proc_info_extended_id` about another process: the host kernel's answer (the guest's processes are host processes), with its checks in XNU's order; the host writes into a copy of the guest's buffer, so bytes it leaves alone stay as they were | `syscall::bsd::procinfo` | `proc_info_internal` |
 | `PROC_INFO_CALL_PIDINFO` about the calling process: the flavor and size checks (`EINVAL`, `ENOMEM`, `EOVERFLOW` for a path buffer over 4096 bytes) and the identifier checks of `proc_info_extended_id` (`ESRCH`), then the emulated process: its names (the executed path's last component), `PROC_FLAG_EXEC`, and descriptor-table size in the process record (the session, terminal, start time, and unique identifiers the host's); the executable's UUID, CPU type, and platform; the task's memory, CPU times in Mach units, counters, and threads; thread records by TSD base or identifier with the thread's name and run state, and the thread lists; memory regions and the files mapped; the working directory; the executable's path (the whole buffer written, 0 returned); descriptors and their types; knote user data; workloop identifiers; the work queue's threads (`ESRCH` before it exists) | `procinfo::pidinfo` | `proc_pidinfo` |
 | `PROC_INFO_CALL_PIDFDINFO` about the calling process's descriptors (`EBADF` for none, the flavor's error for another type): a file, pipe, or shared memory object is the host's record of the host descriptor with the descriptor's status the guest's (close-on-exec; shared when another guest descriptor, or as the host says another process, holds the open file); a kqueue is the emulated kqueue's state, pending events, event size, and knotes; descriptor -1 names the work queue's kqueue | `procinfo::fdinfo` | `proc_pidfdinfo`, `fill_kqueueinfo`, `pid_kqueue_extinfo` |
 | The calling process's controls: a thread's name (`PROC_SELFSET_THREADNAME`, at most 63 characters, `ENAMETOOLONG`; the name Mach `thread_info` reports too), the other controls the host's; dyld's image-information registration (`TASK_DYLD_INFO`: final once a registration replaces another, `EINVAL` after); resource usage the host's with the executable's UUID (a whole record whatever the buffer size); its fileports (none) and workloops (`PIDDYNKQUEUEINFO`) | `procinfo::selfctl` | `proc_setcontrol`, `proc_set_dyld_images`, `task_set_dyld_info` |
-| Code signing (`csops`, `csops_audittoken`) of the calling process: XNU's checks in order (a change to another process refused without root, `EPERM`; the audit token's pid and pid version, `ESRCH`), then what the host kernel concluded of the executable at exec (status flags, code-directory hash, slice offset, identity and team, entitlements in XML and DER, the signature blob, validation category), with each operation's size rules (the 8-byte header with the length and `ERANGE` for a short buffer) and `EINVAL` once the process is invalid; and the flags the process changes (invalid, hard, killable, restricted, those `CS_OPS_SET_STATUS` may set, the installer's and library validation's cleared as XNU allows), a killable process dying of `SIGKILL` when it becomes invalid. Foreign-process signing queries in the host-services profile use the host's answer; the closed profile returns `ESRCH` before forwarding buffers | `codesign` | `csops_internal`, `csops_copy_token` |
+| Code signing (`csops`, `csops_audittoken`) of the calling process: XNU's checks in order (a change to another process refused without root, `EPERM`; the audit token's pid and pid version, `ESRCH`), then what the host kernel concluded of the executable at exec (status flags, code-directory hash, slice offset, identity and team, entitlements in XML and DER, the signature blob, validation category), with each operation's size rules (the 8-byte header with the length and `ERANGE` for a short buffer) and `EINVAL` once the process is invalid; and the flags the process changes (invalid, hard, killable, restricted, those `CS_OPS_SET_STATUS` may set, the installer's and library validation's cleared as XNU allows), a killable process dying of `SIGKILL` when it becomes invalid. Foreign-process signing queries in the host-services profile use the host's answer. The closed profile serves only status and entitlement queries about the caller (`ENOTSUP` for entitlements when the image has some); those queries about another process return `ESRCH`, and all other operations return `EPERM` | `codesign` | `csops_internal`, `csops_copy_token` |
 
 In the host-services profile, the executable's signature is the host kernel's
 verdict: the first `csops` of an image spawns the executable (the slice the
@@ -1663,8 +1691,10 @@ emulator loaded) suspended on the host, asks it every question, and kills it
 before it runs; its `SIGCHLD` is not the guest's. Without a macOS host the process
 is an ad hoc, linker-signed program without entitlements. Closed supplied-file
 processes retain supplied signing state or that existing fallback; they never
-spawn a host executable for signature sampling. Their foreign-process signing
-queries return `ESRCH` before host buffer forwarding. The macOS 27
+spawn a host executable for signature sampling. Their status and entitlement
+queries about another process return `ESRCH` before host buffer forwarding.
+All their other signing operations, including the caller's own hash and
+identity, return `EPERM`. The macOS 27
 kernel refuses `CS_OPS_CDHASH_WITH_INFO` (`EINVAL`) at every size, so the
 emulated process does too. `CS_ENFORCEMENT` and library validation are
 reported, not enforced on the emulated process's memory and libraries.
@@ -1764,7 +1794,11 @@ services. Other host-owned nodes remain unavailable in the closed
 profile. Processes with host services keep the host's `kern.version`.
 
 Mach absolute time, uptime, and `kern.boottime` share one
-clock that starts with the emulator. Process identity (pid, credentials,
+clock that starts with the emulator.
+
+A closed process has its own PID, credentials, and audit token, and its
+persona, audit-control, assumed-identity, and `csrctl` calls return `EPERM`.
+With host services, process identity (pid, credentials,
 audit token) is the host process's, and so are its persona (`persona`,
 the host's operations with the guest's buffers copied through: none for a
 process started without one, `ESRCH`) and its audit state: `getauid`,
@@ -1783,8 +1817,8 @@ offers no service (`ENOTSUP`, `EINVAL` for an unknown namespace).
 
 ## Status
 
-Single-threaded programs linked against libSystem run on both
-architectures: `dyld` and libSystem initialization, file and path calls,
+Single-threaded and multi-threaded programs linked against libSystem run on
+both architectures: `dyld` and libSystem initialization, file and path calls,
 memory calls, `sysctl`, Mach messaging with the kernel servers above,
 semaphores and sleeping, signals, POSIX threads with their mutexes,
 condition variables, and read-write locks, kqueues, and work queues with
@@ -1802,13 +1836,18 @@ natively), and the code-signing queries (`codesign` signs and verifies).
 Calls not implemented are answered with `ENOSYS` (or `KERN_FAILURE` /
 `MIG_BAD_ID` for Mach) with a warning under `--strace` or
 `RAX_DARWIN_WARN`; among them are `map_with_linking_np` (dyld then applies
-its fixups itself) and `work_interval_ctl`. `kill` of the process group reaches this process only through
-host-signal forwarding, and `kill(-1, sig)` signals only this process.
+its fixups itself) and `work_interval_ctl`.
+
+With host services and signal forwarding, `kill` of the process group signals
+the host group and reaches this process through forwarding. Without forwarding
+it signals only this process. A closed guest signals the members of its own
+guest process group directly. `kill(-1, sig)` signals only the caller in both
+profiles.
 
 ## Evidence
 
-`cargo test -p rax-user-darwin --lib` runs the library tests on any host. A few
-compare host descriptors and need Unix or macOS. Tests of a complete guest
+`cargo test -p rax-user-darwin --lib` works on any host, but about half of the
+library tests need Unix and some need macOS. Tests of a complete guest
 process are grouped by behavior in
 [`crates/user/darwin/src/tests/`](../../../crates/user/darwin/src/tests/) and
 start it from the static Mach-O images of `harness.rs`, so they need no `dyld`
@@ -1956,8 +1995,9 @@ the full serial library run passed 8,778 tests with two existing ignores. Both
 platforms passed all 191 C API tests, all-target compilation, and four installed
 program comparisons (`true`, UTF-8 `printf`, a shell builtin, and a shell exec),
 with matching output, empty standard error, and exit status 0. These finite
-runs do not establish native x86-64 execution or resolve the separate macOS 27
-native-oracle failures for hardened-runtime and restricted trace admission.
+runs do not establish native x86-64 execution. The macOS 27 native-oracle
+failures for hardened-runtime and restricted trace admission were still open at
+the time of these runs; those fixtures now match the native macOS 27 results.
 The macOS transport selection also passes all 16 tests with Cargo's default
 features enabled. That selected run does not qualify the complete core suite
 under those features; Assist's embedded dependency keeps its defaults disabled.
@@ -2009,8 +2049,8 @@ The C ABI layout is unchanged.
 
 The close path matches the guest descriptor and its captured host readiness
 wait. The immutable terminal outcome is bounded to one record per entered
-thread; the drain step scans T process threads in O(T) time and uses O(1)
-additional space. Other descriptor cleanup retains its existing cost. Close
+thread; the drain step scans T process threads in O(T) time and uses O(K)
+temporary space for K entered operations on the closing descriptor. Other descriptor cleanup retains its existing cost. Close
 releases the original endpoint before returning, preserving the
 writer's subsequent `EPIPE` result when no read endpoint remains.
 
@@ -2025,12 +2065,12 @@ Apple's pinned
 is an architectural reference. Native observations establish the covered
 macOS 27.2 behavior; the reference revision is not the installed kernel.
 
-`fd_pipe_drain.c` supplies a compact 100-case matrix for each architecture:
-four read entry points, both close entry points, replacement, no-op duplication,
-descriptor aliases, two concurrent readers, and mixed alias ownership. It
-verifies entry from the exact waiting saved PC and syscall number before
-starting close, then checks return status, carry, retained buffer bytes, and
-writer behavior. Another 36 cases suspend the entered reader across close,
+`fd_pipe_drain.c` runs 100 cases for each architecture. In 64 of them it
+combines four read entry points and both close entry points with replacement,
+no-op duplication, descriptor aliases, two concurrent readers, and mixed alias
+ownership. It verifies entry from the exact waiting saved PC and syscall number
+before starting close, then checks return status, carry, retained buffer bytes,
+and writer behavior. The other 36 cases suspend the entered reader across close,
 noncancelable close, or replacement, then leave its state untouched, replace
 its return value and carry, or write back an identical general-state snapshot.
 The registered ARM64 and x86-64 tests compare the same
@@ -2077,5 +2117,10 @@ rewrites. Each case establishes the exact saved syscall successor and number
 before the competing operation. The registered tests compare the complete
 native and emulated transcripts from the same executable. Native observations
 cover macOS 27.2 ARM64 and Rosetta x86-64; physical Intel equivalence remains
-unknown. Other blocking object types and write-side operation ownership require
-their own native qualification.
+unknown.
+
+Closing a descriptor with an entered anonymous-pipe write completes the write
+with `EPIPE` and posts `SIGPIPE`, unless `F_SETNOSIGPIPE` is set. Closing a FIFO
+waits for the entered write. Both follow
+[recorded native controls](../../specifications/darwin/native-pipe-close-write/README.md).
+Other blocking object types still require their own native qualification.

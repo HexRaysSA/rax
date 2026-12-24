@@ -22,6 +22,7 @@ a particular host. The runtime mechanisms are in the
 ## Running the checks
 
 ```sh
+cargo test --locked -p rax-user-core --lib
 cargo test --locked -p rax-user-linux --lib
 cargo test --locked -p rax-user-cpu --features smir-jit --lib
 cargo test --release --locked --no-default-features \
@@ -30,8 +31,9 @@ cargo test --locked --no-default-features \
   --features all-guests,all-personalities,x86_64-suite,smir-jit --test user_darwin
 ```
 
-The first command runs Linux personality tests. The second runs the CPU adapters
-over guest address spaces.
+The first command tests the shared process services, such as image parsing and
+guest address spaces. The second runs Linux personality tests. The third runs the
+CPU adapters over guest address spaces.
 The `user_linux` target uses recorded Linux results. The ignored live Docker
 comparison requires `RAX_USER_DOCKER_ORACLE=1`. Record test, ignored,
 filtered, and self-skip counts separately. See
@@ -92,13 +94,13 @@ overlapping
 
 ### x86-64 user-mode contract
 
-`crates/isa/x86_64/src/user_mode_tests/` (28 tests; the JIT-invalidation test is
+`crates/isa/x86_64/src/user_mode_tests/` (72 tests; the JIT-invalidation test is
 discriminating on x86-64 hosts; the XSAVE-image tests compare with the
 `XSAVE`/`XRSTOR` instructions, which also keep x87 tags across `FXRSTOR`/`XRSTOR`)
 
 ### Adapter contracts
 
-`crates/user/cpu/src/tests/` (77 declared tests across the three ISAs, including
+`crates/user/cpu/src/tests/` (78 declared tests across the three ISAs, including
 JIT/interpreter agreement on RISC-V and single-instruction adapter exits)
 
 ### AArch64 identification registers
@@ -110,9 +112,9 @@ reservation and instruction count it leaves behind
 
 ### Memory locking
 
-`crates/user/linux/src/tests/memory/mlock.rs` (6 tests, on every 64-bit ABI): `mlock`, `mlock2`,
-and `munlock` (the right, the limit less what is already locked, whole pages, the
-kernel's length arithmetic, holes, `PROT_NONE`), populating or not, `madvise`'s
+`crates/user/linux/src/tests/memory/mlock.rs` (6 tests, 5 on every 64-bit ABI and the
+special-mapping test on AArch64 and RV64): `mlock`, `mlock2`, and `munlock` (the
+right, the limit less what is already locked, whole pages, the kernel's length arithmetic, holes, `PROT_NONE`), populating or not, `madvise`'s
 refusals, `mlockall` with `MCL_FUTURE` through `mmap`, `brk`, and `mremap`
 (`MREMAP_DONTUNMAP`'s count), the special `[vdso]` mapping, `VmLck`, and a new
 process
@@ -223,7 +225,7 @@ the PC's low bits, which the kernel keeps until the return to the thread);
 `crates/user/linux/src/tests/stack.rs`: the compat auxiliary vector's order;
 `user_linux` `abi_tables`: numbering against `unistd-eabi.h` and arm64's
 `syscall_32.tbl`. `user_linux` `fixtures` runs an ARM subset of the fixture
-programs (49 of 55, built for ARMv7-A with VFPv3-D16), the same programs
+programs (55 of 61, built for ARMv7-A with VFPv3-D16), the same programs
 built as Thumb-2 code (`thumb`), and the ARM-only `armframes` (the AArch32
 signal frames and signal calls, `cases-arm.txt`) against results recorded on
 Linux 6.19 for arm64, configured as the modelled compatibility task, under
@@ -360,7 +362,7 @@ end. `crates/user/linux/src/filesystem/pidfd.rs`: inode numbers and the registry
 
 ### Scheduling attributes
 
-`crates/user/linux/src/tests/scheduling/priority.rs` (9 tests, on every 64-bit ABI) and the unit tests
+`crates/user/linux/src/tests/scheduling/priority.rs` (10 tests, on every 64-bit ABI) and the unit tests
 of `crates/user/linux/src/priority.rs`: defaults, the priority ranges,
 `sched_setscheduler`'s checks in order and the permission rules, `sched_setattr`'s
 sizes, flags, slices, `SCHED_IDLE`, and kept policy or parameters, `sched_getattr`,
@@ -446,10 +448,10 @@ description
 
 ### inotify
 
-`crates/user/linux/src/tests/io/inotify.rs` (9 tests, on every 64-bit ABI and, on Linux hosts,
-with both backends, so that the host kernel checks the expectations): the calls'
-checks in order, descriptors, the events of each file call and their order, a file
-watching itself through removal and renames, merging, overflow, `read`'s records,
+`crates/user/linux/src/tests/io/inotify.rs` (9 tests; 8 run on every 64-bit ABI and, on
+Linux hosts, with both backends, so that the host kernel checks the expectations; the
+per-user limit test runs on AArch64 only): the calls' checks in order, descriptors,
+the events of each file call and their order, a file watching itself through removal and renames, merging, overflow, `read`'s records,
 `FIONREAD`, waiting readers, one-shot and `IN_EXCL_UNLINK` watches, closes at the
 last reference (a duplicate, a mapping), `fdinfo`, `poll`, and the limits; unit
 tests of delivery in `crates/user/linux/src/fsnotify/mod.rs` and of the queue in
@@ -577,7 +579,7 @@ ring geometry in `crates/user/linux/src/aio/mod.rs`; end to end, the `aio` fixtu
 
 ### Sockets
 
-`crates/user/linux/src/tests/network/sockets.rs` (15 tests on every 64-bit ABI): `__sock_create`
+`crates/user/linux/src/tests/network/sockets.rs` (18 tests on every 64-bit ABI): `__sock_create`
 and `inet_create` checks in order, `socketpair` writing its reserved descriptors
 first, Unix names (relative and over-long paths, node permissions, rebinding,
 abstract names in use and freed, autobind), `move_addr_to_user` copies, IP
@@ -639,9 +641,9 @@ publication in `crates/user/linux/src/ipc/`
 
 ### POSIX message queues
 
-`crates/user/linux/src/tests/ipc/mqueue.rs` (9 tests, on every 64-bit ABI): `mq_open`'s checks
-in order, the attributes, limits, `RLIMIT_MSGQUEUE` charge, and permissions,
-priorities, the status line and position, sizes, access, timeouts, a message taken
+`crates/user/linux/src/tests/ipc/mqueue.rs` (9 tests, 8 on every 64-bit ABI and the `poll`
+test on AArch64): `mq_open`'s checks in order, the attributes, limits,
+`RLIMIT_MSGQUEUE` charge, and permissions, priorities, the status line and position, sizes, access, timeouts, a message taken
 although its copy faults, waiting receivers handed messages and waiting senders
 given slots, a signal ending a wait, notifications (`SI_MESGQ`, once, `EBUSY`,
 removal by closing, none while a receiver waits, `SIGEV_THREAD`'s checks),
@@ -652,7 +654,7 @@ with a code and value
 
 ### Process tracing
 
-`crates/user/linux/src/tests/tracing/ptrace.rs` (9 tests, 8 on every 64-bit ABI): `ptrace`'s checks
+`crates/user/linux/src/tests/tracing/ptrace.rs` (10 tests, 9 on every 64-bit ABI): `ptrace`'s checks
 in order, `PTRACE_TRACEME` and `TracerPid`, each architecture's general registers
 (layout, writing back, PSTATE's check), x86-64's `struct user` (`putreg`'s selector,
 base, flag, and debug-register rules), the signal-delivery-stop and the tracer's
@@ -740,7 +742,9 @@ comparison requires `RAX_USER_DOCKER_ORACLE=1`.
 ### Whole programs
 
 `user_linux` `programs`: morok cases run in five modes (x86-64 default/no-JIT,
-AArch64, RV64 default/JIT) against recorded stdout/exit status. `noise.txt` defines
+AArch64, RV64 default/`--riscv-jit`) against recorded stdout/exit status. The two
+RV64 modes are the same: the JIT is on by default and `--riscv-jit` has no effect,
+so no mode runs RV64 with the interpreter alone. `noise.txt` defines
 masked or dropped output; `known-divergences.txt` must exactly match observed
 divergences. See the [corpus
 reference](../../../tests/fixtures/user/linux/programs/README.md). These matrices

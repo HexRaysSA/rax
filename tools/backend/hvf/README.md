@@ -38,8 +38,8 @@ compiler and SDK-model results are identified separately.
 The `vmm-startup` profile runs nine existing VMM cases independently of the
 other MMIO cases. It checks guest-directed INIT/SIPI and fixed IPIs, detached
 file continuation with new IPIs, and guest firmware discovery at one, two and
-four vCPUs. It uses the same fixtures and parallel Intel HVF path as the full
-MMIO profile. Run `intel_mmio_native_probe.py --profile vmm-startup --output <new-directory>`.
+four vCPUs. It uses the same fixtures and vCPU scheduling as the full MMIO
+profile. Run `intel_mmio_native_probe.py --profile vmm-startup --output <new-directory>`.
 The [hosted Intel qualification](../../../docs/development/hvf-native-scheduling/README.md#hosted-intel-guest-startup-and-detached-restore)
 records the verified coverage.
 
@@ -98,17 +98,20 @@ Scalar port and MMIO writes retain their output operands until
 run returns the same output and architectural-state capture is rejected.
 Acknowledgment retires the instruction and completes a pending host step. An
 SDK failure after device acknowledgment fences the CPU and prevents replaying
-the committed device effect. Inputs retain their existing completion-error
-latches; full input-request retry and serialized native private state remain
-separate requirements. Device callbacks that partially mutate before returning
-an error do not acquire rollback semantics from this CPU-side protocol.
+the committed device effect. A run before the reply to an input returns the same
+request again, and inputs retain their existing completion-error latches. The
+[native checkpoint record](../../../docs/development/hvf-native-context.md)
+saves the pending request with the private CPU state. Device callbacks that
+partially mutate before returning an error do not acquire rollback semantics from this CPU-side protocol.
 
 `hvf_native_debug` executes production control, retirement, output and SDK-bridge
 policies with injected host failures. It does not create a native VM. SDK ABI
-checks and Intel-target compilation provide separate evidence; physical Intel
-VMX execution remains required. Full guest data/I/O breakpoint synthesis for
-emulated accesses, other MMIO/intercept profiles, native checkpoint restoration,
-and native clock/retirement accounting remain open.
+checks and Intel-target compilation provide separate evidence. Hosted Intel macOS
+runs cover guest data and I/O breakpoints for emulated accesses,
+[native checkpoint restoration](../../../docs/development/hvf-native-context.md#hosted-checkpoint-workflow)
+and the [guest TSC](../../../docs/development/hvf-tsc-deadline/implementation.md).
+Bare-metal Intel execution remains open. HVF does not report retired
+instructions, so the backend's instruction count is always zero.
 
 Architectural sources are the retained December 2024 Intel SDM, Vol.3B
 19.3.1.1/19.3.1.4, Vol.3C 27.5.2, 28.3.1.5, 28.7.1–28.7.3, 29.3.3–29.3.4,
@@ -151,8 +154,9 @@ CARGO_TARGET_X86_64_APPLE_DARWIN_RUSTFLAGS="-C target-cpu=x86-64-v3 -C link-arg=
 These tests establish the listed Rust/SDK-boundary behavior, including moved
 front ends and held checkpoint leases. They do not establish physical Intel
 VMX execution, complete XSAVE/private context restoration, native scheduling,
-or interrupt-device conservation. The existing architectural register projection
-still omits SIMD/private state; complete native context support remains required.
+or interrupt-device conservation. The architectural register projection includes
+x87 and SIMD state. The [native context record](../../../docs/development/hvf-native-context.md)
+saves the complete private state.
 The exact SDK ownership and XSAVE API contracts are retained in
 `docs/specifications/apple/hypervisor-sdk-27.2/hv.h` with
 `intel-owner-provenance.json`.
@@ -170,9 +174,8 @@ SYSCALL in compatibility mode.
 The public STAR/LSTAR/CSTAR/FMASK fields read and write that SDK execution bank,
 including during architectural checkpoint projection. SDK errors propagate;
 failed register import or handled execution fences subsequent CPU entry and
-capture. Kernel-GS and TSC_AUX still require the complete native private record
-to participate in checkpoint restoration; their live SDK backing alone does not
-provide that serialization. Full XSAVE/private/in-flight state remains open.
+capture. Checkpoints save and restore Kernel-GS and TSC_AUX through the native
+private record, together with the XSAVE image and pending I/O.
 
 Run the complete `hvf_intel_owner` target with the Intel cross-running command
 above. Its `native_msr` cases substitute SDK functions and execute the actual
@@ -277,7 +280,7 @@ Bit31 of the VM-exit reason identifies VM-entry failure. It takes priority over
 the low16-bit basic reason and returns `VcpuExit::FailEntry` with the raw32-bit
 reason. It cannot become an ordinary exception, shutdown or MMIO dispatch.
 
-Eight host-independent tests execute the actual driver. They cover all65536
+The host-independent tests execute the actual driver. They cover all65536
 basic codes under four non-failure flag partitions,65536 entry-failure codes,
 every handled reason, MSR public/resume outcomes, preparation exits and all host
 error phases. One million internal exits complete on a65536-byte thread stack.
@@ -317,9 +320,9 @@ qualification -> recognized CR8 transfer -> GPR/TPR commit -> RIP advance
 ```
 
 Other control-register exit forms return an explicit host error with their raw
-qualification and leave RIP unchanged. CR0.NE mask/shadow semantics and optional
-CR3/CR4 intercepts still need implementation; this bounded group does not claim
-to implement them.
+qualification and leave RIP unchanged. Guest writes to masked CR0 and CR4 bits and
+optional CR3/CR4 intercepts still need implementation; this bounded group does
+not claim to implement them.
 
 The six original host-independent tests cover all16 GPRs, all256 TPR byte reads,
 all16 valid CR8 writes, every one of60 reserved CR8 bits, unrepresented control
@@ -340,15 +343,23 @@ reserved-bit exception behavior is primary-source validation, not a QEMU match.
 The installed reference permits precisely this known masking behavior or the
 correct architectural fault, and rejects other unexplained reference results.
 The product consumer additionally executes actual software guest MMIO and CR8
-instructions against the same controller, comparing all272 legal records:
+instructions against the same controller, comparing all272 legal records. Since
+Cargo 1.100, dependency libraries are no longer in `target/debug/deps`, so
+[cargo_artifacts.py](../../build/cargo_artifacts.py) lists the directories that
+`rustc` must search:
 
 ```sh
 cargo +stable build --locked --no-default-features --features all-guests,all-personalities,x86_64-suite,smir-jit,hvf --lib
+target="${CARGO_TARGET_DIR:-target}"
+PYTHONPATH=tools/build python3 -B -c 'import sys
+from pathlib import Path
+from cargo_artifacts import library_dependency_flags
+print(*library_dependency_flags(Path(sys.argv[1])), sep="\n")' \
+  "$target/debug/librax.rlib" > "$target/priority-compare.args"
 rustc +stable --edition=2024 tools/backend/hvf/priority_compare.rs \
-  --extern "rax=${CARGO_TARGET_DIR:-target}/debug/librax.rlib" \
-  -L "dependency=${CARGO_TARGET_DIR:-target}/debug/deps" \
-  -o "${CARGO_TARGET_DIR:-target}/priority-compare"
-"${CARGO_TARGET_DIR:-target}/priority-compare" target/hvf-cr8/cases.bin target/hvf-cr8/results.bin
+  --extern "rax=$target/debug/librax.rlib" "@$target/priority-compare.args" \
+  -o "$target/priority-compare"
+"$target/priority-compare" target/hvf-cr8/cases.bin target/hvf-cr8/results.bin
 ```
 
 Expected output reports `compared_legal:272`, `retained_reserved_primary_cases:63`
@@ -356,8 +367,11 @@ and `mismatches:0`. The63 reserved-bit records remain assessed separately by
 the original driver. Generated x86 JIT execution under Rosetta and substituted
 SDK tests do not prove physical Intel VMX/exception delivery. See
 [task-priority coherence](../../../docs/development/task-priority-coherence.md)
-for checkpoint bindings, PPR subclass behavior, evidence and the remaining
-APIC_BASE/x2APIC/interrupt-source/native scheduling gates.
+for checkpoint bindings, PPR subclass behavior and evidence. Disabling or
+relocating the APIC through `IA32_APIC_BASE` and x2APIC mode are not supported.
+[Native scheduling](../../../docs/development/hvf-native-scheduling/README.md) and
+[interrupt windows](../../../docs/development/hvf-interrupt-window/README.md) have
+their own pages.
 
 ## Per-CPU initial APIC identity and BSP state
 
@@ -402,14 +416,16 @@ canonical-address and fetch faults are separate from this arithmetic.
 Exception/NMI exits read0x4404 through the same shared field selector exercised
 by the boundary tests and checked against Apple SDK headers. They preserve the
 existing vector-only public exit shape. An invalid record reports a host error;
-it does not fabricate vector0 or substitute IDT-vectoring information. Full
-exception frames, error-code propagation and reinjection remain separate.
+it does not fabricate vector0 or substitute IDT-vectoring information. The
+[interrupt-window page](../../../docs/development/hvf-interrupt-window/README.md)
+describes error codes and the replay of an event whose delivery was interrupted.
 
 The SDK probe now validates85 declared VMCS field values,29 explicit SDK-name
 aliases and the actual shared runtime field selector. A wrong-selector mutation
-fails both boundary tests and SDK assertions. The nine complete owning tests
-cover full32/64-bit IP arithmetic, malformed lengths, all65536 exit/IDT vector
-pairs, invalid/error records and a halt/wake/halt sequence.
+fails both boundary tests and SDK assertions. The owning tests cover
+full32/64-bit IP arithmetic, malformed lengths, all65536 exit/IDT vector pairs,
+invalid/error records, a halt/wake/halt sequence and failed writes of the native
+activity state.
 
 The independent guest uses actual debug traps after CPUID in16-bit and32-bit
 protected code segments with4GiB limits. Twelve cases combine instruction lengths
@@ -420,9 +436,10 @@ The initial16-bit truncation hypothesis fails three cases; the legacy fixed
 length2 CPUID effect fails eight. The final helper matches all twelve.
 
 These are IP/halt/event-source checks, not complete native retirement proof.
-RF handling after EPT emulation, single-step traps and
-full event delivery, APIC/device coherence, remaining CR forms and MMIO need
-separate work. VM-entry arbitration is checked separately below. Native Intel VMX execution remains unverified on Apple Silicon.
+RF handling, single-step traps and MMIO are described in the sections on host
+stepping and decoded MMIO. VM-entry arbitration is checked separately below.
+Control-register exits other than CR8 transfers return a host error. Wider
+APIC/device coherence remains open. These tests run no native Intel VMX code.
 
 ## VM-entry event arbitration
 
@@ -526,8 +543,10 @@ advancing the complete instruction and expiring its interrupt shadow.
 
 The existing void completion API retains a terminal error on malformed data or
 host failure. Every later run reports that error before guest execution; it is
-not consumed after one report. A request must be completed before another run, CPU-state write or
-IRQ/NMI injection. Duplicate or unsolicited completion is an explicit error.
+not consumed after one report. A run before completion returns the same request
+without entering the guest. Until the request is complete, a CPU-state write is
+refused and an IRQ or NMI is not accepted. Duplicate or unsolicited completion is
+an explicit error.
 A failed advance after a successful RAX write can leave RAX modified; no atomic
 host rollback or automatic retry is claimed.
 
@@ -538,9 +557,11 @@ guest executes36 IN instructions across three widths, immediate/DX encodings
 and six initial RAX patterns. It compares full RAX and before/after flags;
 actual lower input bytes are retained, without assuming a device constant.
 The previous input effect fails20 records and six owning tests; two controls
-still pass. Native Intel VMX/device delivery and string I/O remain unverified.
-Pending input and terminal-error state must be included in the planned complete
-checkpoint format; the existing checkpoint schema is not extended here.
+still pass. Scalar port input and output have run natively on hosted Intel macOS
+in the [`port-debug` cases](../../../docs/development/hvf-port-io-breakpoints/README.md).
+String port I/O is not supported and returns the explicit error above. The
+[native checkpoint record](../../../docs/development/hvf-native-context.md)
+includes a pending input, its reply and the terminal error.
 
 ## Decoded scalar MMIO
 
@@ -569,7 +590,7 @@ paging with4KiB/2MiB/1GiB leaves. LA57 and malformed/nonpresent mappings stop
 before device access. The configured CPUID physical-address width is used.
 Legacy PAE inspection never reloads a changed guest PDPT from RAM.
 
-The transfer path requires a complete scalar MOV, MOVSX, MOVSXD or MOVZX memory operand.
+The transfer path accepts a complete scalar MOV, MOVSX, MOVSXD or MOVZX memory operand.
 [MOVSXD admission and native records](../../../docs/development/hvf-mmio-movsxd.md)
 cover all three operand-size forms without changing the checkpoint input format.
 Legacy [CMOVcc memory operands](../../../docs/development/hvf-mmio-cmov.md) use
@@ -578,7 +599,31 @@ captured register effects until the device responds.
 Additional [scalar ALU reads](../../../docs/development/hvf-mmio-alu-read.md) support
 ADD/ADC/SUB/SBB/AND/OR/XOR register results and CMP/TEST flag-only effects;
 [modifying scalar operands](../../../docs/development/hvf-mmio-rmw.md) use RMW
-transactions. The effective address, including active segment
+transactions, and so do [shifts and rotations](../../../docs/development/hvf-mmio-shifts/README.md),
+[SHLD and SHRD](../../../docs/development/hvf-mmio-double-shifts/README.md) and
+[CMPXCHG8B and CMPXCHG16B](../../../docs/development/hvf-mmio-cmpxchg8b/README.md).
+The path also accepts these memory operands:
+
+- [MOVBE](../../../docs/development/hvf-mmio-movbe/README.md) and
+  [MOVNTI](../../../docs/development/hvf-mmio-movnti/README.md);
+- [BT](../../../docs/development/hvf-mmio-bit-test/README.md), ADCX, ADOX and CRC32;
+- [POPCNT](../../../docs/development/hvf-mmio-alu-read.md#memory-source-popcnt),
+  [BSF, BSR](../../../docs/development/hvf-mmio-alu-read.md#memory-source-bsf-and-bsr),
+  [TZCNT and LZCNT](../../../docs/development/hvf-mmio-alu-read.md#f3-prefixed-bsf-and-bsr-aliases);
+- [ANDN, BEXTR, BLSI, BLSMSK and BLSR](../../../docs/development/hvf-mmio-alu-read.md#bmi1-device-reads);
+- [BZHI, PDEP and PEXT](../../../docs/development/hvf-mmio-alu-read.md#bmi2-bit-selection-device-reads),
+  [SHLX, SHRX, SARX and RORX](../../../docs/development/hvf-mmio-alu-read.md#bmi2-shift-and-rotate-device-reads)
+  and [MULX](../../../docs/development/hvf-mmio-alu-read.md#mulx-device-reads);
+- XLAT, LODS, STOS and SCAS;
+- [MUL and IMUL](../../../docs/development/hvf-mmio-multiply.md),
+  [DIV and IDIV](../../../docs/development/hvf-mmio-divide.md) and
+  [SETcc](../../../docs/development/hvf-mmio-setcc.md);
+- [x87 control words](../../../docs/development/hvf-mmio-x87-control.md) and
+  [MXCSR](../../../docs/development/hvf-mmio-mxcsr.md);
+- [SSE and AVX transfers, operations and conversions](../../../docs/development/hvf-mmio-xmm.md),
+  including F16C.
+
+The effective address, including active segment
 base and address-width wrapping, must match the exit GLA. Every byte must map
 to the reported contiguous GPA range outside RAM. Moffs metadata now retains
 all segment overrides. SDK GPR indices are shared with CR8 conversion.
@@ -602,13 +647,15 @@ VMX delivery. Re-running the oracle must reproduce the exact fixture bytes
 and pass the complete MMIO owning binary. Input is202272 bytes; output is
 183028 bytes including20 framing bytes; guest RAM is64MiB.
 
-Atomic forms outside the represented RMW table, string, vector,
-segment-register, APX-only and incomplete metadata forms remain unsupported.
+Atomic forms other than the RMW operations above, other string instructions,
+vector forms not described in the linked pages, segment-register, APX-only and
+incomplete metadata forms remain unsupported.
 Guest TF now uses the common scalar MMIO retirement boundary, with pending
 debug traps preceding IRQ/NMI injection; see
 [guest debug qualification](../../../docs/development/hvf-mmio-guest-debug/README.md).
-Data/I/O breakpoint synthesis, controller/device ordering, concurrent page-table
-changes and the complete checkpoint representation remain separate requirements.
+Guest page-table changes that race with the first page of an access
+[passed on hosted Intel macOS](../../../docs/development/hvf-native-scheduling/README.md#hosted-intel-first-page-mmio-coherence).
+Races on a following page and wider controller/device ordering remain open.
 
 
 ## Native Apple Silicon consumers
@@ -667,9 +714,9 @@ separate. Host capability errors include the bank and SDK error. VMCS write
 errors propagate with prior successful writes visible; constructor failure
 destroys the newly allocated vCPU. There is no atomic rollback claim.
 
-Seven tests cover all256 single-bit mask cells, a high requested bit,65536
-seeded valid32-bit masks, all128 inconsistent bank/bit cells, every12 requested
-control bits, all4 capability read failures and all10 write failure boundaries.
-The controlled prior behavior fails four tests and passes three controls.
+The tests cover all256 single-bit mask cells, a high requested bit,65536
+seeded valid32-bit masks, all128 inconsistent bank/bit cells, every requested
+control bit, all4 capability read failures and every write failure boundary.
+The controlled prior behavior failed four of the seven tests that existed then.
 These are software contract and SDK compilation checks. Native Intel capability
 queries, VM entry and hardware execution require separate validation.

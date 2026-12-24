@@ -2,13 +2,35 @@
 
 # Execution coordinator and checkpoint state
 
-The software VMM selects online CPUs in ID order, with a rotating cursor. Each
-turn admits at most 1,000 retired instructions or packets. A synchronous exit,
-nonretiring state transition, or error returns control earlier. Device I/O is
-completed against the CPU that produced the exit. Every software instruction
-boundary drains outgoing interprocessor requests before another instruction is
-entered. Each x86 CPU accesses its own shared local APIC. All CPUs receive the
-same PCI bridge when PCI devices are configured.
+Wall-clock VMs with several vCPUs run each vCPU on its own host thread by
+default. The coordinator on this page runs VMs with one vCPU, a retired clock or
+a checkpoint schedule, and VMs started with `--threading-mode deterministic`. It
+schedules software vCPUs in turns, one at a time. KVM vCPUs, and HVF vCPUs with
+`--hvf-parallel-vcpus`, still run at the same time within each round unless the
+GDB server is active. See
+[scheduling and time](../reference/command-line.md#scheduling-and-time) for the
+options.
+
+The coordinator selects online CPUs in ID order, with a rotating cursor. A turn
+of a software CPU admits at most 1,000 retired instructions or packets. A single
+wall-clock x86-64 vCPU without a debugger or checkpoint schedule runs without
+that limit. A synchronous exit, nonretiring state transition, or error returns
+control earlier. Device I/O is completed against the CPU that produced the exit.
+
+Interprocessor requests are routed after each batch. These CPUs run up to 1,000
+instructions per batch:
+
+- RISC-V harts, except on the Google security chip board
+  ([`RAX_MACHINE=gsc`](../reference/environment-variables.md#rax_machine));
+- wall-clock x86-64 vCPUs that are not single stepping;
+- wall-clock AArch64 vCPUs without an attached debugger;
+- a single wall-clock ARMv6 vCPU with native code, without a debugger or
+  checkpoint schedule.
+
+All other software CPUs use batches of one instruction or Hexagon packet. Examples
+are x86-64 and AArch64 on a retired clock, and Hexagon and Cortex-M on any clock.
+Each x86 CPU accesses its own shared local APIC. All CPUs receive the same PCI
+bridge when PCI devices are configured.
 
 The BSP begins online. x86 APs wait for startup. INIT resets architectural
 control flow and the local APIC, preserving the FP/vector, XCR0, PKRU, timestamp,
@@ -19,18 +41,23 @@ lowest-priority selection chooses the online, enabled recipient with the lowest
 processor priority, then APIC ID. The controller retains a FIFO of outgoing
 requests. Accepted maskable interrupts transfer IRR to ISR; guest EOI clears ISR.
 
-Native bounded execution, additional ARM profiles and RISC-V SBI startup, architectural topology
-enumeration, complete backend/private/in-flight CPU state, and full writer
-quiescence remain full-audit acceptance requirements. The current coordinator
-prototype and its software tests do not establish those requirements.
-The software coordinator uses instruction stepping. AArch64 now admits hot
-instructions through a separate bounded native cache: each entry returns after
-one original instruction, including a self-branch. Explicit access recording
-retains interpretation and its exact observation stream. See
-[AArch64 bounded native execution](a64-bounded-native/README.md) for native-entry,
-independent physical AArch64, and 2/4-CPU checkpoint tests. Hardware backend
-entries and other guest ISA native tiers remain separate SMP requirements.
-Public software AArch64 system steps also use this instruction-sized entry.
+KVM and HVF vCPUs run in finite host slices instead of instruction batches, and
+RISC-V harts can start through SBI HSM. Complete bundles carry private CPU
+contexts and pending exits, but not the
+[hart state of the built-in SBI](checkpoint-format.md#assumption-register).
+Complete in-flight state on every backend and full quiescence of external writers
+remain open.
+
+Software AArch64 stops after every instruction only where exact boundaries are
+needed, such as on a retired clock or with a debugger. With a wall clock, hot
+AArch64 code runs in native regions of several blocks, limited by the remaining
+batch budget. AArch64 single steps and batches of one instruction use a separate
+native cache. Each of its entries returns after one original instruction,
+including a self-branch.
+Explicit access recording retains interpretation and its exact observation
+stream. See [AArch64 bounded native execution](a64-bounded-native/README.md) for
+the one-instruction entry, independent physical AArch64, and 2/4-CPU checkpoint
+tests. Public software AArch64 system steps also use this instruction-sized entry.
 The adapter publishes retirement deltas before exits, preserves separately saved
 observation-counter phase, and bounds ordinary batches by their attempt count.
 See [AArch64 public system entry](a64-system-entry/README.md) for the contract,
@@ -39,11 +66,12 @@ Cold A64 and mixed ARM/Thumb private retirement counters use explicit wrapping
 addition, matching the native and budget contracts across restored maxima.
 See [private retirement counters](a64-retirement-counters/README.md) for
 instruction/cycle boundary, tagged-record, observation-phase and clock tests.
-Software AArch64 system budgets also retain completed retirement when host
-firmware completion returns an error. The original error is preserved; default
-charged-attempt meters keep their existing nonretiring fault policy. See
+Software AArch64 system budgets that step exactly also retain completed retirement
+when host firmware completion returns an error. Wall-clock batches return that
+error without the retired count. The original error is preserved in both cases;
+default charged-attempt meters keep their existing nonretiring fault policy. See
 [retirement before completion errors](retirement-errors/README.md) for the actual
-HVC/SMC reproduction, internal policy and remaining transaction boundaries.
+HVC/SMC reproduction, accounting policy and remaining transaction boundaries.
 
 Debugger commands are serviced before guest interrupt injection. A stopped CPU
 retains its registers, stack, and pending interrupt until execution resumes.
@@ -81,8 +109,8 @@ contract remains unchanged.
 | Required execution checkpoint payload | `crates/vm/src/snapshot/execution/mod.rs` |
 
 Controller locks are released before interrupt or INIT/SIPI CPU callbacks.
-Snapshot restoration still requires the remaining full checkpoint transaction
-and backend ownership work described in the audit ledger.
+[Checkpoint format](checkpoint-format.md#assumption-register) lists the state that
+snapshot restoration still omits.
 
 ## Required execution checkpoint section
 
@@ -113,6 +141,24 @@ The following record repeats once per CPU in ID order:
 | Controller registers, fixed-integer Bincode encoding | Explicit length |
 | Each IPI: one-byte length followed by typed Bincode payload | Explicit length |
 
+These tables show the base record. Machines with platform state write another tag
+in the header. They add a body after the CPU records, as a little-endian `u32`
+length and the encoded state:
+
+| Tag | Platform body |
+| --- | --- |
+| `RAXEXE01` | None |
+| `RAXEXE03` | PL011 of a machine without an Arm cluster, after an empty cluster body |
+| `RAXEXE04` | [PC devices](pc-machine-checkpoint/README.md) |
+| `RAXEXE09` | CLINT, PLIC and power-off state of the RISC-V platform |
+| `RAXEXE15`, `RAXEXE16` | Arm cluster, without and with a PL011 body |
+| `RAXEXE17`, `RAXEXE18` | The same bodies when a CPU of the cluster is suspended |
+
+`RAXEXE10`, `RAXEXE11` and `RAXEXE12` wrap such a record and add pending EOIs,
+TSC-deadline state and a pending IPI. An optional `RAXSCH01` trailer holds the
+instruction count of the last automatic checkpoint. The loader also reads
+`RAXEXE02`, `RAXEXE05` to `RAXEXE08`, `RAXEXE13` and `RAXEXE14` from older files.
+
 Limits are 255 CPUs, 4,096 bytes per controller, 1,048,576 queued IPIs per
 controller, 32 bytes per encoded IPI, and 64 MiB for the section. Decoding admits
 counts, flags, lengths, and remaining bytes before reserving event storage, and
@@ -139,8 +185,9 @@ Timer ages use unsigned 128-bit nanoseconds and a fresh monotonic anchor.
 Restoration rebases the anchor at publication, excluding load time from the
 captured age. The software LAPIC uses its existing modeled 1 GHz source and
 configured divisor. Its elapsed-time products use 128-bit arithmetic, and a
-periodic expiry retains the fractional period. Retirement-clock integration and
-TSC-deadline timer behavior remain separate acceptance requirements.
+periodic expiry retains the fractional period. When the VM uses a retired clock,
+the LAPIC timers follow it instead of host time. TSC-deadline mode is
+implemented, and `RAXEXE11` saves its deadlines.
 
 ## Evidence and assumptions
 
@@ -251,11 +298,12 @@ unverified.
 For C configured CPUs, K instruction boundaries in a turn, and Q outgoing IPIs,
 selection and routing take O(K*C + Q*C) time. Controller storage is O(C + Q).
 Execution-section encoding and decoding take O(B + C + Q) time and space for B
-encoded bytes, subject to the explicit format limits.
+encoded bytes, subject to the explicit format limits. A native entry requests a
+host slice of at most 10 ms and can be kicked earlier, so every online CPU gets a
+turn.
 
 | Impact | Remaining boundary |
 | --- | --- |
-| High | Native entry must yield or be interrupted without starving another CPU |
 | High | Full checkpoint completion requires all private/in-flight state and transactional writer quiescence |
 | High | Physical Intel HVF execution remains a required runtime validation gate |
 | Medium | External memory/device writers require coordination with the VMM owner |
@@ -275,24 +323,28 @@ Fault/trap classification and restart semantics use Volume 3A sections 7.5 and
 The configured software AArch64 cluster now shares one GIC, binds ICC/IRQ/timer
 state per PE, and routes asynchronous PSCI CPU_ON/CPU_OFF through the same
 coordinator. Its FDT describes each affinity and the actual redistributor regions.
-The execution extension uses RAXEXE02 when shared ARM power/GIC state is present;
-the bounded platform payload follows the existing CPU/controller records as a
-little-endian u32 byte length and codec body. Other producers retain RAXEXE01.
+Captures with shared ARM power/GIC state use `RAXEXE15`, or `RAXEXE16` with a
+PL011. When a CPU is suspended they use `RAXEXE17` or `RAXEXE18`. See the
+[execution section](#required-execution-checkpoint-section) for the layout.
 See [AArch64 cluster ownership](aarch64-cluster.md) for admission, implementation
-limits and actual 1/2/4-CPU validation. Full native scheduling and CPU/bridge
-private-state closure remain separate audit requirements.
+limits and actual 1/2/4-CPU validation. Bundles also carry a
+[private record for each PE](runtime-checkpoint-bundles.md#private-cpu-records-for-the-software-aarch64-cluster).
+The audit of checkpoint completeness across all backends remains open.
 
 Software ARM [event delivery](a64-events/README.md) now distinguishes SEV fanout
 from SEVL and consumes latches at CPU instruction boundaries. Cohort restoration
 publishes saved latch values only after admission and retains peer bindings.
-This does not extend the coordinator's existing spurious-wakeup policy into a
-complete WFE trap or timer event-stream model.
+WFE and WFI traps are implemented for A64, see
+[classic A64 wait traps](a64-events/README.md#classic-a64-wait-traps). Without a
+trap or an event, WFE completes after one yield. The timer event stream is not
+modeled.
 
-Intel HVF now exposes an optional finite host-slice contract. The coordinator
-selects it for opted-in non-stepping CPUs, preserving guest exit and
-retirement boundaries. See [Intel native host scheduling](hvf-native-scheduling/README.md)
-for separate coordinator/SDK-model evidence and physical/native-profile limits.
-KVM and native Arm retain their existing entry contract in this component.
+KVM, Intel HVF and Apple Silicon HVF run in finite host slices, which preserve
+guest exit and retirement boundaries. See
+[KVM host slices](kvm-host-slices/README.md),
+[Intel native host scheduling](hvf-native-scheduling/README.md) and
+[ARM64 native host scheduling](arm-native-host-scheduling/README.md) for the
+evidence and limits of each backend.
 
 ## Software x86 NMI blocking and checkpoint continuation
 
@@ -305,10 +357,12 @@ handler and faulting-IRET behavior in SDM revision 086, Volume 3A, section
 7.7.1. [Pinned Intel SDM provenance](../specifications/x86_64/325462-sdm-vol-1-2abcd-3abcd-4-1.provenance.md)
 
 The private context emits `RAXX8607` or `RAXX8608` when the CPU is blocked.
-Both reuse the existing `RAXX8605` body with its user-debug-shadow flag.
-`RAXX8608` also requires the I/O APIC policy and matching PC controller
-image. Existing tags and base projections import as unblocked. The LAPIC
-record already contains the queued NMI. A complete VMM file retains both
+A CPU with a pending port input or reply uses `RAXX8609` to `RAXX8612` instead,
+and their bodies store the block as a field.
+`RAXX8607` and `RAXX8608` reuse the existing `RAXX8605` body with its
+user-debug-shadow flag. `RAXX8608` also requires the I/O APIC policy and
+matching PC controller image. Existing tags and base projections import as
+unblocked. The LAPIC record already contains the queued NMI. A complete VMM file retains both
 owners alongside the handler's RAM and register state. The latch and its
 admission check cost O(1) space and time per vCPU.
 

@@ -52,6 +52,10 @@ generator_revision = "unknown"
 inputs = "Intel AVX-512 specification data; exact input set/revision unknown"
 command = "unknown"
 
+# The avx and avx10 digests below are from before commit ad34ca4ab (July 2026),
+# which changed both files. Their current SHA-256 digests are:
+#   avx=687032447f61fc95bb0d78ea0a6189ba3fc1b8750dbfa3a56ae30fdbc710c930
+#   avx10=ebc1360a793b87c0c28bc9ced29af4a1848baf9bcecfd2869611999a5962e44a
 [corpora.x86_64_unimplemented_mnemonics]
 outputs = "tests/generated/x86_64/inventories/{apx,avx,avx2,avx10,avx512}.txt"
 sha256 = "apx=06b5691ae8162e9c196e231603298420615824a721e35192151a088b48691c07; avx=386cd900dd6d700e9a4ab44bc909e64d831cb43ef424939d199a97407b0ce8ed; avx2=532f1d847f83655c0f8fb794cac3641d896714d13a185cea871fc2f278856ca7; avx10=343b120fede708306de544ccc4b8e0ff57298660dfd26de0f9b356dd3f781ae4; avx512=50768b08db39ffcefdefbb38ba036b72bea5731f8fa83bc84253e8514f690aa3"
@@ -60,6 +64,9 @@ generator_revision = "unknown"
 inputs = "docs/specifications/x86_64/intel-intrinsics-guide-3-6-9.xml plus local semantic coverage"
 command = "unknown"
 
+# The digest below is from before commit 1a3b59814 (December 2026), which
+# changed the file. Its current SHA-256 digest is:
+#   6956554af7bb3f2256ccba67de49d202c7a0f8daad84deb2691c15a4afaf2516
 [corpora.x86_64_unimplemented_source_sites]
 output = "tests/generated/x86_64/inventories/unimplemented_source_sites.txt"
 sha256 = "1940523fd33d81a769e321b8103728b0910d294124a2ef530d798a74024fab1c"

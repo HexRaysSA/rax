@@ -38,7 +38,6 @@ The repository is organized by responsibility, but it also contains generated in
 | `guests/linux/aarch64/` | checked-in AArch64 Linux image and initramfs used by the clean-checkout path |
 | `guests/linux/`, `guests/initrd/` | [Guest images and initramfs inputs](../../guests/README.md) |
 | `linux/` | local output from `make linux` |
-| `_ref/` | excluded reference or specialist material; not part of the root workspace build |
 | `docs/assets/` | README and documentation media |
 | `vendor/vm-memory/` | [patched](../../vendor/vm-memory/RAX-PATCHES.md) copy of the `vm-memory` crate |
 | `Makefile`, `run.sh` | common build/test/benchmark/Linux helper entrypoints |
@@ -46,7 +45,7 @@ The repository is organized by responsibility, but it also contains generated in
 | `CONTRIBUTING.md`, `SECURITY.md` | contribution steps and vulnerability reports |
 | `LICENSE`, `LICENSES/`, `THIRD_PARTY_NOTICES.md` | project license, third-party license texts and notices |
 
-Not every directory is part of the root Cargo workspace. `capi` is a member; `guests/microkernel`, `tools/generators/arm/asl-parser/asl-parser-rs`, and `_ref` are explicitly excluded and own independent builds.
+Not every directory is part of the root Cargo workspace. `capi` is a member. `guests/microkernel` and `tools/generators/arm/asl-parser/asl-parser-rs` are excluded and have independent builds. `vendor/vm-memory` is excluded too, and the root manifest uses it as a patched dependency. `Cargo.toml` also excludes `_ref`, an optional local directory that is not in the repository.
 
 ## Production source ownership
 
@@ -65,7 +64,7 @@ The canonical source responsibility map is maintained in [`src/README.md`](../..
 | `crates/devices/hexagon/src/` | Hexagon Comet timer, interrupt and timer subsystem, board addresses |
 | `crates/vm/src/runtime/` | Machine construction, vCPU coordination, power and virtual time, with `startup/`, `devices/`, `interrupts/`, `checkpoint/` and `debugger/` for each service |
 | `crates/vm/src/snapshot/` | Checkpoint file framing, validation and section records |
-| `crates/vm/src/tso.rs` | Memory ordering selection for the host thread |
+| `crates/vm/src/tso.rs` | Host memory ordering selection for x86-64 guests. The runtime does not use it, so [`--tso-policy`](command-line.md#scheduling-and-time) has no effect |
 | `crates/smir/src/ir/` | SMIR functions, blocks, operations, register files, memory interfaces, instruction boundaries and x86 replay metadata |
 | `crates/smir/src/lift/` | Shared interfaces, builder state and lifters for all five guest families |
 | `crates/smir/src/optimize/` | Control flow, liveness, optimization passes and tests |
@@ -269,7 +268,7 @@ Generated files belong under `tests/generated/` and are included by registered t
 
 ## Documentation tree
 
-`docs/` deliberately has no `README.md` of its own. The root [`README.md`](../../README.md) is the only complete index.
+`docs/` deliberately has no `README.md` of its own. The root [`README.md`](../../README.md) is the entry point and links the main guides. It does not list every page under `docs/development/` and `docs/architecture/`. Search those directories for specialist pages.
 
 Breakout ownership:
 

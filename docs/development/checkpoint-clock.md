@@ -34,10 +34,11 @@ allocates nothing and cannot return an admission error. It installs the fields
 alongside represented data publication. Independent writers must be quiescent;
 this does not establish native setter/resource rollback or full platform state.
 
-Current VMM constructors select wall mode. Typed construction rejects a retired
-clock file before construction until deterministic coordinator support is
-selected. The codec and standalone context APIs already preserve every retired
-phase and continue it exactly. Legacy files without this component retain their
+A new VM uses the wall clock unless `--clock-mode` or the configuration selects a
+retirement clock. Only the library function `Vmm::new_arm926` defaults to
+`retired-with-idle`. A VM built from a checkpoint uses the mode saved in the file.
+The codec and standalone context APIs preserve every retired phase and continue
+it exactly. Legacy files without this component retain their
 previous elapsed-base projection and unrepresented tick/notification behavior.
 
 | ID | Assumption and dependent result | Basis; stress and falsification probe |
@@ -48,7 +49,7 @@ previous elapsed-base projection and unrepresented tick/notification behavior.
 | K4 | The fixed record is bounded and explicit. | 44-byte manual encoding; malformed fields, huge/wrong lengths, aliases/schemas/order/duplicates and header-only reader cases. |
 | K5 | Full state survives file transport and continuation. | Five files cover wall/all retired phases/full-width fields; 220 exact wire bytes and 176 live continuation/notification bytes are independently modeled. |
 | K6 | Existing public base behavior remains available. | Original base writer/readers and old public API bodies remain; the prior full-file consumer is compared directly with current code. |
-| K7 | Independent writers remain quiescent. | Existing capture/restore contract and private-target fixtures; complete scheduler/native/replay integration remains separate. |
+| K7 | Independent writers remain quiescent. | Existing capture/restore contract and private-target fixtures; complete replay integration remains separate. The [execution coordinator](execution-coordinator.md) page describes the scheduler and native backends. |
 
 Initial prototype failures are retained: a mechanical condition edit routed a
 clock-only bundle to legacy restore and altered the independent secondary-CPU

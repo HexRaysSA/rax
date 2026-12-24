@@ -84,22 +84,26 @@ notification staging is tested as a profile, not inferred native ordering.
 
 ## Change-surface map
 
+The loader services do not depend on the JIT. Windows guest code can run
+[as native code](windows.md) when `smir-jit` is built in, unless `RAX_NO_JIT` is
+set.
+
 | Plane | Status and reason |
 |---|---|
 | Direct decode | Unaffected; no ISA encoding changes |
 | Direct execute | Existing software cores exercised; no instruction semantics changed |
 | CPU state | Affected through existing callback ABI marshalling/exit frontiers; no new architectural register fields |
 | Memory/MMU | Affected through checked image/TLS/LDR ownership, publication, protection and release; MMU algorithms unchanged |
-| SMIR lift | Unaffected; direct Windows CPU path |
+| SMIR lift | Unaffected; no lifter changes |
 | SMIR IR | Unaffected; no new operation |
 | SMIR interpreter | Unaffected; no new interpretation contract |
-| Optimizer | Unaffected; no optimized Windows admission |
+| Optimizer | Unaffected; no optimizer changes |
 | Native lowering | Unaffected; no lowerer changes |
-| JIT runtime | Unaffected; no admission or runtime gates changed |
+| JIT runtime | Unaffected; this group changed no admission or runtime gates |
 | Backend | Unaffected; no KVM/HVF/emulator adapter change |
 | Machine/device | Unaffected; process-only personality |
 | Oracle/analysis | Unaffected; no ISA analysis interface change |
-| C ABI | Unaffected; Windows personality not exposed through C API |
+| C ABI | Unaffected; this group added no C declaration. Programs that load DLLs can run through `rax_process_open_image` |
 | Public Rust | Proc gains loader state; Flow/Outcome gain explicit forced terminal variants; canonical ownership retained |
 | Tests/docs | Affected; existing declared user_windows target reaches new lifecycle module; fixture generator/provenance and retained sources |
 
@@ -136,6 +140,10 @@ explicit profile bound; internal loader wake key `1 << 65` is disjoint from u64 
 and condition-variable bit 64.
 
 ## Baseline and verification record
+
+Since December 2026: the `user_windows` commands below also need
+`--features all-guests,all-personalities`, and the Windows library tests are in
+the `rax-user-windows` package. The commands are listed as they ran.
 
 Before implementation, the previously built CLI with SHA-256
 `19c1d54fa8b35d2e5acd1b737a20d7881a8561f8ebfcb7025595c1c6be8bcdc3`
@@ -235,15 +243,19 @@ not run for this process-personality group.
 
 ## Bounded findings
 
-- High, full-goal boundary: raw NT numeric services, CRT/GUI/network/registry,
-  FLS callback teardown, demand stack growth and modern private Windows layouts
-  remain incomplete or unknown. This DLL group does not complete Windows emulation.
+- High, full-goal boundary: CRT, GUI, network, registry and NT services are partly
+  implemented, and raw NT service numbers need installed libraries.
+  [FLS callback teardown](windows-fibers.md) is implemented. Fiber and
+  `NtCreateThreadEx` stacks grow on demand; the initial thread and the built-in
+  `CreateThread` commit at creation. Modern private Windows layouts remain
+  unknown. This DLL group does not complete Windows emulation.
 - High, retained D2/D7 restrictions: guest recycling of private loader heap
   allocations and native exception containment need generation-aware ownership
   or a versioned native oracle; current diagnostic/profile limits are explicit.
 - High, adjacent preexisting limits: external host filesystem namespace mutation
-  is not an atomic Windows transaction; synchronous console input can block the
-  single guest scheduler. Neither is changed here.
+  is not an atomic Windows transaction. A blocking console read stops the
+  scheduler thread in cooperative mode; in parallel execution it holds the process
+  lock, so other threads cannot enter built-in services. Neither is changed here.
 - Medium, profile limits: finite historical module ceiling; no complete SxS,
   packaged-app or LoadLibraryEx search/flag policy; exact Unicode/code-page
   matching and native forwarder/cyclic ordering remain unknown.

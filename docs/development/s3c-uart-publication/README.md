@@ -1,7 +1,9 @@
 # S3C checkpoint publication
 
-Complete private S3C checkpoints retain `RAXS3C02` and the legacy `RAXS3C01`
-reader. Each CPU record still carries its represented UART image. Capture
+Complete private S3C checkpoints are written as `RAXS3C08`, `RAXS3C09` or
+`RAXS3C10`, [depending on the live state](../a32-fp-controls.md#configured-armv7-a-el2-and-platform-hstr).
+`RAXS3C01` to `RAXS3C07` are read only. Each CPU record carries its represented
+UART image. Capture
 locks each distinct UART owner before owned GICs and physical RAM, then reads
 all CPU images through that frozen scope. Controlled console writers cannot
 change the UART between CPU records.

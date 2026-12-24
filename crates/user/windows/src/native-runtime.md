@@ -1,5 +1,17 @@
 # Installed Windows runtime selection
 
+> **As of December 2026:** This page is a development record. Dated sections, and
+> the outcome sentences of the other sections, describe the state when that work
+> was done. Installed `cmd.exe`, a child `cmd.exe`, `findstr.exe` and `sort.exe`
+> now run to completion. Their output and exit status matched native execution on
+> Windows Server 2022, Windows Server 2025 and Windows 11 ARM64 in
+> [CI run 51405059396](https://github.com/HexRaysSA/rax/actions/runs/51405059396).
+> In the same run, installed x86 `cmd.exe` matched on the two Server hosts.
+> Completion of other Windows programs is not established: a program that needs an
+> NT service outside the implemented set stops with an unsupported diagnostic.
+> [Windows programs](../../../../docs/architecture/user-mode/windows.md) describes
+> the maintained interface.
+
 Mapped-file queries now retain the selected backing file or section identity
 through allocation lifetime. Class 2's native/WoW64 layouts, copy ordering and
 independent measurements are documented in
@@ -25,12 +37,20 @@ code is a separate capability. Native per-process controls and the bounded
 startup result are recorded in
 [native-x86-chpe-profile](../../../../docs/specifications/windows/native-x86-chpe-profile/README.md).
 
-`WindowsConfig::native_libraries = true` selects read-only installed DLLs,
-the installed version-6 API-set namespace, and an immutable snapshot of the
-fixed system NLS CodePage registry key and installed NLS section tables on a Windows host. Its default is
-false. `host_filesystem = false` still denies general guest host-file access;
-native library selection is a separate, explicit input grant. A different host
-OS or unmatched installed NTDLL architecture returns an error.
+`WindowsConfig::native_libraries = true` selects read-only installed DLLs and
+the installed version-6 API-set namespace on a Windows host. Before the guest
+runs, it also captures these read-only snapshots:
+
+- the installed NLS section tables, and a fixed set of system and current-user
+  registry keys;
+- the process token's subject, session and groups;
+- policy, code-integrity and WNF state;
+- the NT object namespace, AppCompat catalogs and GUI settings.
+
+The option's default is false. `host_filesystem = false` still denies general
+guest host-file access; native library selection is a separate, explicit input
+grant. A different host OS or unmatched installed NTDLL architecture returns an
+error.
 
 Native process construction enters the selected installed `LdrInitializeThunk`
 with a saved architecture `CONTEXT` for installed `RtlUserThreadStart`. Initial
@@ -114,18 +134,24 @@ initialized with a process-owned kernel frontier. With transition ESP = S,
 the internal return is at S, caller return at S+4, and argument zero at S+8.
 The kernel return consumes only 4 bytes; the installed DLL's actual `RET imm16`
 consumes its caller return and arguments. Unknown/hooked/partial encodings and
-unimplemented NT operations stop explicitly. Guest syscall arguments are never
-forwarded to host NT. Narrow native-input adapters acquire selected file and
-section metadata using only host-owned handles, views and buffers.
+unimplemented NT operations stop explicitly. Guest pointers and handles never
+reach host NT. For an admitted file, the host `NtOpenFile` or `NtCreateFile` call
+receives the validated access mask, share mode, options, attributes, disposition,
+allocation size and copied extended attributes, with host-owned handles and
+buffers. Narrow native-input adapters acquire selected file and section metadata
+using only host-owned handles, views and buffers.
 
 Supported kernel operations include checked NtClose, memory allocation/free/
 protection, context continuation, forced termination and bounded installed
-startup queries. The native dispatch/query source and the recorded semantic
-groups below own the implemented classes and their exact buffer contracts.
-Other query classes remain explicit unsupported operations.
-Unrecognized WoW64 encodings, remaining NT services required by RTL bootstrap,
-the broader NT object/file/section/query surface and ordinary Win32/CRT startup
-remain incomplete. Native-subsystem images load NTDLL without inventing the
+startup queries. They also cover files, sections, the registry, events and other
+waitable objects, tokens and access checks, threads and child processes.
+[`dll/native/mod.rs`](dll/native/mod.rs) registers the full set. The native
+dispatch/query source and the recorded semantic groups below own the implemented
+classes and their exact buffer contracts. Other query classes remain explicit
+unsupported operations, and unrecognized WoW64 encodings stop explicitly.
+RTL bootstrap and Win32 startup work for the tested installed console programs
+listed at the top of this page. The NT service surface for arbitrary programs is
+still incomplete. Native-subsystem images load NTDLL without inventing the
 Win32 KERNEL32/KERNELBASE roots; Win32 images select those installed DLLs too.
 
 Class 250 is the extended processor-feature bitmap: bit `k` means PF `64 + k`.
@@ -179,11 +205,21 @@ but leaves the buffer zero. Embedded NULs are rejected. The selector then
 checks `SysWOW64` under the API-derived Windows root, and validates its actual
 NTDLL machine before admission. It does not accept an unvalidated directory.
 
-High, blocking full process support: ordinary native Win32/CRT startup and the
-broader kernel surface remain incomplete. Medium: live API-set extensions and
-ARM64X/hybrid runtime selection require additional adapters. Medium: native
-evidence does not certify another Windows build, x64 Windows kernel or physical
-x86 hardware. These limitations do not change the existing built-in profile.
+High, blocking full process support: the broader kernel surface remains
+incomplete. The tested installed console programs start, run and exit like native
+ones, but a program that needs another NT service stops with an unsupported
+diagnostic. Medium: live API-set extensions require an additional adapter.
+
+On ARM64 builds 29704 and 29708, an x64 guest selects the AMD64 view of installed
+ARM64X images and runs their ARM64EC code on a paired ARM64 core. Complete startup
+of such a process [is not established](../../../../docs/specifications/windows/native-arm64ec-bridge/README.md).
+On other ARM64 builds, including 26200, an x64 guest with installed libraries does
+not start.
+
+Medium: native evidence covers build 29683, AMD64 Server builds 20348 and 26100,
+ARM64 build 26200 and the other builds that later sections name. Builds that this
+page does not name are untested. The x86 controls ran under WoW64, not on a 32-bit
+x86 kernel. These limitations do not change the existing built-in profile.
 
 ## Hash-identity correction validation
 
@@ -265,10 +301,10 @@ excluding address-space lookup and backing-page population costs.
 | Q2 | The guest's modern Windows profile uses the recorded 64-bit range and WoW64 conversion behavior, with x86 range selected by the PE large-address-aware flag. | Native ARM64/x64/x86 query probes, exact-length/alignment/fault-order measurements; existing x86 adapter models WoW64. | Shared class-50 ABI, including 32-bit partial publication and error ReturnLength. | Different version/kernel architecture, large-address-aware x86 image, overlapping outputs and read-only destinations. | Revised after the large-address-aware probe falsified a fixed x86 value; both PE flag states now use the owning guest address-space limit. Physical x86 and x64 Windows kernels unverified |
 | Q3 | Unimplemented system-query classes must remain distinguishable from completed queries. | The range-query revision admitted only class 50. | Caller diagnostics and bounded capability claims. | Classes 0, 1 and 0xFFFFFFFF, invalid buffers and unknown admitted service numbers. | At that revision, generic tests required explicit class-bearing failure; the basic-query section records class 0 support |
 
-High, still blocking ordinary startup: additional system/process queries, native
-RTL heap/bootstrap and the wider NT surface remain incomplete. At the range-query revision, all four tested
-Win32 images passed the range query and stopped explicitly at class 0, requesting
-64 bytes for SystemBasicInformation. Medium: native
+High at the range-query revision: additional system/process queries, native RTL
+heap/bootstrap and the wider NT surface were incomplete and blocked ordinary
+startup. All four tested Win32 images passed the range query and stopped
+explicitly at class 0, requesting 64 bytes for SystemBasicInformation. Medium: native
 query behavior is version/build-specific private evidence; guard handling for
 other NT services remains outside this query implementation.
 The existing default DLL profile, host access grant, C ABI and all three host
@@ -349,12 +385,17 @@ page count with `GlobalMemoryStatusEx`, and the timer field with the largest
 | Allocation granularity / +24 | 65,536 bytes | Same | `ALLOCATION_GRANULARITY` |
 | Minimum user address | +28 | +32 | `VirtualMemory::low()` |
 | Maximum user address | +32 | +40 | `VirtualMemory::high() - 1`, inclusive; x86 normal/LAA limits differ |
-| Affinity mask | +36 | +48 | 1, matching the single virtual processor |
-| Processor count | +40 | +56 | 1, matching PEB, KUSER_SHARED_DATA and guest environment |
+| Affinity mask | +36 | +48 | One bit per virtual processor; an x86 mask covers at most 32 |
+| Processor count | +40 | +56 | Virtual processor count, 1 to 64; PEB, KUSER_SHARED_DATA and the default `NUMBER_OF_PROCESSORS` variable report the same count |
+
+`WindowsConfig::cpus` sets the virtual processor count. Without it, the count is 1
+in deterministic mode, and in auto mode with a seed. Otherwise it follows host
+parallelism, up to 64.
 
 Processor classes 1/63 and the WoW64 native-query entry use distinct caller,
-kernel and legacy views. Class114 retains a native 64-byte basic record even
-for a WoW64 caller. See the [processor adapter contract](../../../../docs/specifications/windows/native-system-processor-information/adapter.md)
+kernel and legacy views. Through the WoW64 native-query entry, class114 returns a
+native 64-byte basic record to an x86 caller; the ordinary x86 query rejects the
+class. See the [processor adapter contract](../../../../docs/specifications/windows/native-system-processor-information/adapter.md)
 for the measured probing order, virtual CPU policy and validation boundaries.
 
 Process construction now writes the same usable page count into the existing
@@ -389,7 +430,7 @@ lookup and backing-page population retain their existing costs.
 | ID | Assumption | Basis | Dependent result | Stress test / falsification probe | Status |
 |---|---|---|---|---|---|
 | B1 | The modern native profile uses the recorded class-0 lengths, padding and write/fault order. | Native ARM64/x64/x86 length, pointer, guard and crossing-page probes. | Installed NTDLL basic-query path. | Repeat on another Windows build or physical x64/x86 kernel; test short/long, inaccessible padding and aliases. | Confirmed on the recorded ARM64 Windows installation; other kernels/builds unknown |
-| B2 | Query output describes the existing emulated machine. | Guest VM/page/commit bounds, PEB and KUSER single processor; tick multiplier uses milliseconds. | Resource/CPU values and KUSER page count. | Vary arena rounding, large-address-aware PE flag and reserved backing; compare output with owner state. | Retained profile; 1 ms reported timer granularity is a modeled value, not the native host interval |
+| B2 | Query output describes the existing emulated machine. | Guest VM/page/commit bounds, the PEB and KUSER virtual processor count; tick multiplier uses milliseconds. | Resource/CPU values and KUSER page count. | Vary arena rounding, large-address-aware PE flag and reserved backing; compare output with owner state. | Retained profile; 1 ms reported timer granularity is a modeled value, not the native host interval |
 | B3 | Completing this query does not establish broader Win32 startup support. | Explicit unsupported service/class dispatch and executable startup probes. | Capability and completion claims. | Run all four installed-DLL images to their next real boundary. | Retained; current startup outcome recorded below |
 
 Affected planes: Windows process construction/shared-data profile, checked guest
@@ -401,8 +442,11 @@ macOS, Linux and Windows; physical Windows behavior is checked on its native OS.
 Assist compiles the same embedded RAX archive on all three through its existing
 single-archive target; no host-specific source omission is introduced.
 
-High, blocking full process emulation: broader NT services, native RTL heap and
-loader bootstrap remain incomplete. Medium: private query behavior is bounded
+High at that revision: broader NT services, native RTL heap and loader bootstrap
+were incomplete and blocked full process emulation. The installed loader now
+creates the RTL heap and completes startup for the tested programs; see
+[Installed loader startup](#installed-loader-startup-and-private-hle-ownership).
+Medium: private query behavior is bounded
 to the recorded native build and its x86/x64 compatibility adapters. Neither
 an unfiltered full-suite failure nor a passing leaf test is hidden by a startup
 success claim. Non-blocking adjacent code is left unchanged.
@@ -558,11 +602,15 @@ is not redistributed.
 | C ABI / Assist products / packages | ABI stays 1.11.0; no new dependencies, lockfile changes, exported C prototypes, schema/default selection or package layout. Existing Rust archive membership compiles the same personality on Windows/macOS/Linux. |
 | Tests / provenance | Five shared cookie tests, combined system-fault regression, conditional admission corruption/truncation tests, native installed-leaf/pointer round-trip test and byte-exact Microsoft/native references. |
 
-High: wider NT/RTL heap, loader bootstrap and ordinary Win32/CRT startup remain
-incomplete and block the full native-runtime goal. Peer-process query support
-is explicitly unavailable, rather than publishing an invented peer cookie.
-Medium: private Windows query behavior remains build-specific; physical x64/x86
-kernels and other Windows builds have not supplied native oracle evidence.
+High at that revision: wider NT/RTL heap, loader bootstrap and ordinary Win32/CRT
+startup were incomplete and blocked the full native-runtime goal. Loader
+bootstrap and startup now work for the tested installed console programs.
+Peer-process query support is explicitly unavailable, rather than publishing an
+invented peer cookie. Medium: private Windows query behavior remains
+build-specific. Class 36 was measured on build 29683, and classes 19, 43 and 86 on
+build 29708. AMD64 kernels 20348 and 26100 supplied controls for the basic and
+[processor](../../../../docs/specifications/windows/native-system-processor-information/adapter.md)
+system queries. Other builds are untested.
 Native IDA plugin/CLI/Qt harness execution and packaging remain separate from
 pure Rust, C API, archive linkage and private Windows probes.
 
@@ -641,9 +689,13 @@ low BOOLEAN byte (including 2/255); wait readiness is nonzero, automatic reset
 stores 0, and setting/resetting stores 1/0. The Rust field type changes;
 C ABI 1.11.0 and the Assist process ABI remain unchanged.
 
-Only unnamed process-local events with null security/name/QoS inputs are
-admitted. Token/ACL/SACL privileges and named NT directory semantics remain
-explicit unsupported paths. The native invalid-event-type status differs
+This group admitted only unnamed process-local events with null
+security/name/QoS inputs. `NtCreateEvent` now also accepts a
+[classic DACL on an unnamed event](#classic-dacls-on-unnamed-events). With
+installed libraries it creates
+[named events](#named-events-in-the-installed-guest-namespace) in the guest's
+object directories; built-in DLL mode refuses names. Non-null QoS and other
+descriptor forms are unsupported. The native invalid-event-type status differs
 from the public DDI list; the recorded build29683 profile and exact supported
 partitions are documented in the linked record. No host NT event is used as
 an emulated kernel backend, and no native RTL/loader helper is intercepted.
@@ -720,9 +772,11 @@ application/package matrix remain incomplete; the full goal remains active.
 
 ## Snapshot-backed NLS key services, 2026-10-10
 
-The explicit selector reads only
-`HKLM\SYSTEM\CurrentControlSet\Control\Nls\CodePage`, with query-only
-access, after installed NTDLL architecture validation. Two matching enumerations
+This group added `HKLM\SYSTEM\CurrentControlSet\Control\Nls\CodePage`. The
+explicit selector reads it with query-only access, after installed NTDLL
+architecture validation. The selector now captures a fixed list of system and
+current-user keys, defined in
+[`registry/installed/mod.rs`](registry/installed/mod.rs). Two matching enumerations
 and unchanged metadata fence observed instability, with three bounded attempts.
 Raw names/types/data and the selected ordinal UTF-16 upcase table become private
 immutable records; the host HKEY closes before selection returns. The default
@@ -838,7 +892,8 @@ so every NT/Win32 caller receives the same section policy. NtProtectVirtualMemor
 reports PAGE_NOACCESS as old protection on its rejected NLS change. Interior
 unmap releases the whole owned view and returns commitment; private/absent
 addresses return STATUS_NOT_MAPPED_VIEW, with typed/access-checked process
-handles. Other mapped/image sections and other processes remain unsupported.
+handles. The service now also releases selected image, data, file and shared
+section views. Views in other processes remain unsupported.
 Public Rust VmError adds AlreadyCommitted and CannotDeleteSection; C ABI
 1.11.0/layouts are unchanged. The new NT-to-Win32 error mappings follow measured
 installed RtlNtStatusToDosError values rather than guessed defaults.
@@ -915,8 +970,9 @@ CFG/SCP extension, partial-map or no-execute flag. Host trust is not inherited.
 The current-process pseudo-handle or typed current-process handles with either
 PROCESS_QUERY_INFORMATION or PROCESS_QUERY_LIMITED_INFORMATION are admitted;
 VM_READ alone is insufficient. Closed, wrong-type, denied and upper-bound
-addresses return explicit statuses. Other processes and other declared classes
-remain explicit unsupported frontiers. No host syscall or IDA operation runs.
+addresses return explicit statuses. The service now also implements classes 2, 3,
+4, 7, 10 and 14. The remaining classes below 15 and queries of other processes are
+unsupported. No host syscall or IDA operation runs.
 
 Native 64-bit entry checks class/minimum length/address limit, requires 8-byte
 output alignment, probes the complete supplied extent then optional SIZE_T
@@ -997,8 +1053,10 @@ AddressSpace::is_resident reads PTE validity without translating or touching
 queried pages. Actual allocation/state-run protection determines valid records,
 resident guarded/no-access invalid-location records, and zero records for lazy,
 reserved, released or invalid addresses. Target guard and residency are retained.
-Current Windows mappings own private anonymous frames: image/NLS labels do not
-imply sharing. Normal priority5, node0 and absent locking/large-page/standby/
+Image and NLS mappings own private frames. Pagefile section views share pages, and
+file section views share the file's pages until a private first write. Class4 does
+not set the Shared bit or the share count for either kind of view.
+Normal priority5, node0 and absent locking/large-page/standby/
 graphics state follow the current closed guest memory model. WoW64 converted
 16-byte-record storage is logically bounded by guest backing capacity, returning
 STATUS_NO_MEMORY before input capture above that budget; the native host
@@ -1041,8 +1099,10 @@ wiring and all ISA/SMIR/JIT/other-guest implementations remain unchanged.
 
 ## 2026-10-10: Session Manager registry snapshot
 
-Native runtime selection now captures two fixed SYSTEM keys: NLS CodePage and
-Session Manager. Portable lookup shares one immutable 65,536-unit UTF-16 upcase
+This group added the fixed SYSTEM key Session Manager to the captured NLS CodePage
+key. Runtime selection now captures a larger fixed list of system and current-user
+keys, defined in [`registry/installed/mod.rs`](registry/installed/mod.rs).
+Portable lookup shares one immutable 65,536-unit UTF-16 upcase
 table. Keys retain raw value types/bytes and survive through typed guest handles
 when the namespace drops; codepage discovery is explicitly scoped to NLS.
 Unknown keys/subkeys remain unsupported. Capture opens query-only host HKEYs
@@ -1110,8 +1170,10 @@ enumerated child disappearing aborts acquisition. No cross-key transaction,
 parent replacement or restored-mutation exclusion is claimed [I3,I4].
 
 IFEO has <=1,024 keys including root, root-zero depth <=32, child components
-1..255 UTF-16 units and aggregate full-path bytes <=1 MiB. All roots share the
-4,096-value/16 MiB raw name/data budget, name <=16,383 units and data <=1 MiB.
+1..255 UTF-16 units and aggregate full-path bytes <=1 MiB. All roots except the
+current user's LocalSettings views share the 4,096-value/16 MiB raw name/data
+budget, name <=16,383 units and data <=1 MiB. LocalSettings has its own budget of
+16,384 keys, 65,536 values and 32 MiB.
 Pending siblings reserve the global key budget before enumeration. Constructor
 and acquisition reject collisions/exhaustion; retained values copy exact returned
 bytes. Known absent children/root return 0xC0000034; repeated/trailing backslashes
@@ -1213,9 +1275,12 @@ ARM64/compatibility x86/x64 and separate x86 LAA oracles confirm class0 equality
 on build29683, exact44/64-byte lengths, x86 three-byte untouched padding,
 4-byte native64 output alignment, ABI-specific fault/write order, one-shot
 guards and output-then-ReturnLength aliases. Guest VM backing/address limits and
-one virtual CPU govern returned values; no guest query reaches the host kernel.
-For64 MiB backing /4096-byte pages=16,384 pages; timer10,000*100 ns=1 ms.
-Class114 is a native comparison control and remains outside this implementation.
+the virtual processor count govern returned values; no guest query reaches the
+host kernel. For64 MiB backing /4096-byte pages=16,384 pages; timer10,000*100 ns=1 ms.
+Class114 was a native comparison control for this group. It is implemented now.
+64-bit callers get the 64-byte native basic record from `NtQuerySystemInformation`.
+An x86 caller gets that record only from `NtWow64GetNativeSystemInformation`; its
+ordinary query returns `STATUS_INVALID_INFO_CLASS`.
 Assumptions, complete planes, complexity, sources/licenses, original result bytes
 and exact source/gate hashes are in [emulation basic evidence](../../../../docs/specifications/windows/native-emulation-basic/README.md).
 
@@ -1312,8 +1377,9 @@ confirm exact offsets and zero defaults. The new registered regression checks
 all three guest architectures with two image names, arguments, environment and
 current directory; the clean old-extent baseline fails, and the correction
 passes on macOS/Linux/native Windows. Native aggregate Length/MaximumLength
-values include additional storage; RAX's separately allocated strings and
-header extent are explicitly distinguished.
+values include additional storage. RAX places the header and all strings in one
+block, and both lengths cover the whole block, because the installed RTL
+relocates MaximumLength bytes.
 
 Full library pass/fail/ignored/filtered counts are7558/0/2/0 on macOS,
 7551/1/2/0 on Linux and6947/5/2/0 on Windows. Linux retains a multishot-timeout
@@ -1339,12 +1405,16 @@ assumptions and quality gates are retained in
 ## Native processor-group query
 
 The six-argument `NtQuerySystemInformationEx` now implements class107 /
-RelationGroup4 through admitted NTDLL services. It projects the existing single
-guest CPU/group, count1 and mask1, with exact76/80-byte WoW64/native64 records.
+RelationGroup4 through admitted NTDLL services, with exact76/80-byte
+WoW64/native64 records. It always reports one group with one processor, count1 and
+mask1, even when the guest has more virtual processors. The result can then
+disagree with `GetSystemInfo` and the PEB; set `WindowsConfig::cpus` to 1 for a
+consistent topology.
 The four native profiles establish distinct alignment, span checks, partial
 field conversion, alias publication, ReturnLength ordering and guard behavior;
-all1490 observations and their hashes are retained. Other classes/relationships
-remain explicit unsupported stops, without host kernel forwarding.
+all1490 observations and their hashes are retained. Class107 relationships 1 and 6
+and classes 73 and 230 are now implemented too. Other classes/relationships stop
+as unsupported, without host kernel forwarding.
 
 Eleven portable regressions pass on macOS/Linux and, with the selected installed
 leaf test, twelve pass on Windows. Final full library pass/fail/ignored/filtered
@@ -1356,8 +1426,9 @@ one FP16 failures. These are distinct limits, rather than all-suite success.
 
 The byte-identical owning diagnostic now succeeds at the former group-query
 stop13286 and reaches class197 of NtQuerySystemInformation at turn33364:
-33364-13286=20078 additional scheduler calls, not instructions. Ordinary native
-startup still returns STATUS_ACCESS_VIOLATION. Full bootstrap remains incomplete.
+33364-13286=20078 additional scheduler calls, not instructions. At that revision
+ordinary native startup still returned STATUS_ACCESS_VIOLATION and full bootstrap
+was incomplete.
 Primary definitions, native originals, assumptions, replay and owning artifact
 identity are in [processor-group evidence](../../../../docs/specifications/windows/native-processor-groups/README.md).
 
@@ -1386,18 +1457,20 @@ fresh continuation uses the same owning build's feature-empty core artifact.
 
 The identical private cleared-heap/saved-context diagnostic now succeeds at
 class197 turn33364 and reaches unsupported NtQuerySystemInformation class55
-at33566:202 additional scheduler calls, not instructions. Ordinary smoke,
-MSVCRT/UCRT streams and whoami still return STATUS_ACCESS_VIOLATION; production
-bootstrap remains incomplete. No public ABI, dependency, permission, persistence,
-default or package change is introduced. Primary contracts, original native
+at33566:202 additional scheduler calls, not instructions. At that revision
+ordinary smoke, MSVCRT/UCRT streams and whoami still returned
+STATUS_ACCESS_VIOLATION, and production bootstrap was incomplete. Production
+startup now enters the installed loader. No public ABI, dependency, permission,
+persistence, default or package change is introduced. Primary contracts, original native
 observations, symbol identities, falsified initial expectation, source/artifact
 hashes, assumptions and final gates are retained in
 [hypervisor-page evidence](../../../../docs/specifications/windows/native-hypervisor-page/README.md).
 
 ## Native NUMA processor-map query
 
-NtQuerySystemInformation class55 now projects the existing node0/group0 and
-one guest processor, HighestNodeNumber0 and mask1. The full PHNT declarations
+NtQuerySystemInformation class55 reports node0/group0, HighestNodeNumber0 and
+affinity mask1, whatever the guest's virtual processor count is.
+The full PHNT declarations
 are264/1032 bytes, but selected native query output is variable: lengths4..23
 write only HighestNodeNumber and report4 bytes; lengths>=24 also write a16-byte
 affinity at+8 and report24 native bytes or20 WoW64 bytes. Reserved at+4 and
@@ -1434,9 +1507,9 @@ reaches unsupported class107/relationship6 at40500:6934 additional scheduler
 calls, not instructions. Four ordinary programs retain STATUS_ACCESS_VIOLATION.
 A separate observer leaves production startup/PEB/context unchanged and records
 the first exception at1459, NTDLL PC0x180026528: the0x10000 HLE heap handle leads
-to X8=0x80006 and a failing read at0x8000E. Terminal1500 is0xC0000005. Source
-publishes the HLE heap into PEB.ProcessHeap and uses synthetic RtlUserThreadStart;
-that bootstrap/heap contract remains a full-goal blocker, outside this query.
+to X8=0x80006 and a failing read at0x8000E. Terminal1500 is0xC0000005. At that
+revision the source published the HLE heap in PEB.ProcessHeap and used a synthetic
+RtlUserThreadStart. The next section describes the change that replaced both.
 The exact internal NTDLL routine name is unknown. The evidence checker verifies
 the final22 gates, exact retained failures, paired continuation and first fault.
 
@@ -1485,9 +1558,10 @@ relationship6 internal failure instead of the previous access violation. The
 byte-identical unmodified observer begins with ProcessHeap0, records no exception
 and reaches that stop at40500; before it faults at1459 and exits0xC0000005 at1500.
 40500-1500=39000 additional scheduler calls, not instructions. C API reason5 with
-exit_code0 is internal failure, not successful guest completion. Wider NT services,
-alertable continuation, applications and native-platform/package coverage remain
-full-userland blockers. No public ABI/default/dependency/persistence/schema or
+exit_code0 is internal failure, not successful guest completion. The tested
+installed console programs now complete. NT services for arbitrary programs and
+native-platform/package coverage remain incomplete.
+No public ABI/default/dependency/persistence/schema or
 package change is introduced. Source/capture/archive provenance,21 recorded gates,
 reconciled assumptions and positive/negative replay are in
 [bootstrap evidence](../../../../docs/specifications/windows/native-bootstrap/README.md).
@@ -1506,8 +1580,8 @@ declared-span probes retain the owning page-walk behavior.
 The installed x86 NTDLL service `NtWow64GetCurrentProcessorNumber` takes no
 arguments. On Windows ARM64 build 29708 it returned 0 and 1 when the caller was
 pinned to those CPUs, matching the Win32 processor queries and preserving last
-error. The emulated entry returns CPU 0 from the single-CPU guest topology
-without changing last error.
+error. The emulated entry always returns 0, whatever virtual processor the thread
+runs on, and does not change last error.
 
 Native64 retains DWORD alignment, whole-output probing and direct ReturnLength
 preprobe. WoW64 publishes node DWORD, reserved SIMD16/WORD, count WORD, zero
@@ -1553,8 +1627,9 @@ and exact ordinary observer pairing are in
 
 NtCreateIoCompletion now constructs a real reference-counted guest IoCompletion
 object with empty queue, measured access/inheritance and effective unsigned
-concurrency. Zero projects to the guest CPU count1; every nonzero ULONG is
-retained. Constructor and close do not forward a host completion port or imply
+concurrency. Zero is stored as a concurrency of 1, whatever the guest's virtual
+processor count is; every nonzero ULONG is retained.
+Constructor and close do not forward a host completion port or imply
 packet/dequeue/file-association/runnable-thread scheduling support. The observed
 port flag mask0x1EE2 rejects OBJ_PERMANENT, unlike event mask0x1EF2. Shared event
 capture/access/publication helpers retain event behavior and diagnostics.
@@ -1747,7 +1822,8 @@ authorization/case/metadata and measured native/WoW64 publication. Portable test
 replay22584 open and71040 duplication rows; final installed, platform, owning and
 ordinary evidence is separate in
 [section-open evidence](../../../../docs/specifications/windows/native-section-open/README.md).
-Guest section query/mapping and full ordinary exits remain unproven.
+`NtQuerySection` and `NtMapViewOfSection` are implemented now; the next section
+describes the mapping.
 
 ### Selected image-section mapping (2026-10-14)
 
@@ -1832,7 +1908,8 @@ profiles. A null handle in the measured live-file form returns
 opaque committed bytes, reserved runs and independent view lifetime. The
 [contract and native controls](../../../../docs/specifications/windows/native-shared-section/README.md) record532 native
 controls, startup allocation flags, platform evidence and remaining frontiers.
-Full ordinary Windows process completion remains an active requirement.
+The tested installed console programs complete. Completion of arbitrary Windows
+programs is not established.
 
 ### Unnamed pagefile-section construction (2026-10-15)
 
@@ -1858,9 +1935,10 @@ identities are retained with the corpus.
 Backing size is bounded at67,108,864bytes(64MiB), and positive maxima round up to
 4,096-byte pages without changing the caller's input. Same-process duplication
 retains the backing until the last handle closes; failed or unsupported calls
-publish no object. Named/file-backed/custom-security, privileged permanent,
-large-page/based/64K/no-change modes, larger backing requests, guest mapping and
-NtQuerySection remain explicit separate frontiers. Constructor completion is
+publish no object. File-backed sections, guest mapping, NtQuerySection and
+[named sections](#named-guest-pagefile-sections) with an optional explicit DACL
+are implemented now. Permanent, large-page, based, 64K-page and no-change modes
+and pagefile backing above 64 MiB are unsupported. Constructor completion is
 not ordinary process completion. See the native-section-create corpus for the
 assumption register, scope maps, primary reference and validation records.
 
@@ -1883,10 +1961,12 @@ the measured missing-port remote-view input is 24 bytes. Caller data is probed
 in fixed 4096-byte chunks with a 1048576-byte transient bound. Larger requests
 remain explicit unsupported boundaries and publish no output.
 
-Captured endpoint presence does not authorize success. Existing ALPC ports and
-unselected namespace branches require a selected guest server and owned shared
-views and remain explicit unsupported boundaries. This group does not advance
-the original CSR startup frontier or establish an ordinary Windows guest exit.
+Captured endpoint presence does not authorize success. `NtSecureConnectPort`
+connects to the matched CSR startup port through a guest server, as
+[a later section](#owned-lpc-views-and-selected-csr-connection-2026-10-15)
+describes. Other existing ports and unselected namespace branches are
+unsupported. This group did not advance the original CSR startup frontier or
+establish an ordinary Windows guest exit.
 See `docs/specifications/windows/native-secure-connect-capture` for producer
 identities, complete native captures, assumptions and validation records.
 
@@ -2059,8 +2139,9 @@ mapped views. Views remain guest-owned and budgeted until unmap or teardown.
 The declared unused outputs are not probed. Actual x86 NTDLL RET12 overrides the
 historical four-argument PHNT prototype: x86 exports and host FFI use three
 stdcall slots; native64 retains four declared slots. Strict native leaf SP
-assertions remain enabled. Other builds remain explicit unsupported; other
-patch revisions and physical x64 kernels are unverified.
+assertions remain enabled. The service now also supports build 29695, ARM64 builds
+26200, 29698, 29704 and 29708, and AMD64 Server builds 20348 and 26100. Other
+builds are unsupported, and other patch revisions are unverified.
 
 Primary evidence retains316 original calls,48 protection/free controls,12 actual
 installed-leaf byte captures and one original native startup. All four producer
@@ -2206,8 +2287,16 @@ AppContainer Boolean. Native WNF selection retains that property even for an
 empty catalog; absence of a capture remains explicit unsupported. Process and
 effective token pseudo-handles share the current no-impersonation subject.
 Guest-owned primary-token objects require TOKEN_QUERY (0x0008); they contain no
-host HANDLE. Other token information classes and general impersonation remain
-separate unsupported boundaries.
+host HANDLE. `NtQueryInformationToken` now also answers user, groups, privileges,
+statistics, session, integrity, claims and other captured classes, as later
+sections describe. Attaching a token to a thread remains unsupported.
+
+`NtDuplicateToken` creates an impersonation token from the primary token for ARM64
+guests on ARM64 builds 26200 and 29708 and for x64 guests on AMD64 builds 20348 and
+26100. Except on build 29708, it accepts one request form: access
+`TOKEN_QUERY | TOKEN_IMPERSONATE`, no object attribute flags, and a security quality
+of service at the impersonation level with dynamic tracking. Other guests, builds and
+kinds of duplicate stop with an unsupported diagnostic.
 
 Four native producers record 7,320 calls on one Windows 10.0.29683 ARM64 kernel.
 The shared adapter preserves the measured complete-span/ReturnLength probe
@@ -2588,8 +2677,8 @@ Windows7373/5/2; five existing Windows lowerer failures and two ignores remain.
 Focus5/5/6, C API168, all-target checks and scoped retained consumers pass.
 The final source binds5743 inputs and434 retained-owner inputs.
 
-Both ordinary programs still stop at NtCreateMutant; successful guest execution
-and private BNO subtree selection remain incomplete.
+At that revision both ordinary programs stopped at NtCreateMutant, which the next
+section adds. Private BNO subtree selection is still not implemented.
 
 [Contract and evidence](../../../../docs/specifications/windows/native-object-reparse/README.md).
 
@@ -2610,7 +2699,8 @@ and raw-name/Win32 identity cases. Selected source5762 is qualified by separatel
 verified native fixture/package restoration; retained-owner inputs456.
 
 Both unchanged ordinary programs create a guest mutant successfully and then stop at unimplemented NtWaitForSingleObject (0x4). Neither reaches a successful guest exit.
-Native wait services, private BNO, security and full execution remain incomplete.
+The next two sections add the native wait services. Private BNO directories and
+explicit security descriptors on mutants are still unsupported.
 Public ABI, defaults, dependency pins and package layouts are unchanged.
 
 [Contract and evidence](../../../../docs/specifications/windows/native-mutant/README.md).
@@ -3031,12 +3121,14 @@ Validation: twelve shared / thirteen Windows focused tests; 22656 independent na
 ### Owned native alert checks
 
 `NtTestAlert` consumes a pending guest user alert with STATUS_ALERTED before
-processing queued Win32 APCs. Otherwise it drains existing scheduler callbacks
+processing queued APCs. Otherwise it drains existing scheduler callbacks
 and returns STATUS_SUCCESS, preserving interrupted register/stack context and
-callback TEB writes. Native/Win32 queue arguments are not conflated: the current
-guest queue retains one argument, and native three-argument queue producers
-remain separate unsupported frontiers. `Thread.user_alerted` is owned Rust
-state initialized false; no guest call invokes a host alert operation.
+callback TEB writes. Native/Win32 queue arguments are not conflated: the guest
+queue holds one-argument Win32 APCs, and three-argument native APCs from
+`NtQueueApcThread`, `NtQueueApcThreadEx` and `NtQueueApcThreadEx2`. Reserve
+objects, special APCs and APC flags are still unsupported.
+`Thread.user_alerted` is owned Rust state initialized false; no guest call
+invokes a host alert operation.
 [Native observations, replay scope and validation](../../../../docs/specifications/windows/native-test-alert/README.md).
 
 ### Owned alertable context replacement
@@ -3046,8 +3138,8 @@ or queue state. `TestAlert` uses its low eight bits (`BOOLEAN`). False resumes
 without an alert check. True first applies the replacement context and removes
 abandoned continuations, then consumes an existing guest user alert before
 considering APCs. A consumed alert leaves the APC queue pending. Otherwise the
-existing scheduler captures the replacement context, drains FIFO and appended
-one-argument Win32 APCs, and restores that target. No synthetic wait or status
+existing scheduler captures the replacement context, drains queued and appended
+APCs in FIFO order, and restores that target. No synthetic wait or status
 return overwrites the supplied result registers. Callback writes to guest TEB
 memory remain observable. Both native-service and HLE context replacement use
 the same stack-height/frontier rule for abandoned continuations.
@@ -3061,8 +3153,9 @@ alert created inside the callback. The abandoned callback does not return.
 
 The public Rust `Flow` enum adds `ResumeAlertable`; the opaque C ABI and feature
 defaults are unchanged. No guest call invokes a host alert or continuation
-operation. Native three-argument APC queue and alert producers remain separate
-unsupported frontiers.
+operation. The `NtQueueApcThread` family queues three-argument native APCs. The
+native alert producers `NtAlertThread` and `NtAlertResumeThread` are still
+unsupported.
 [Native captured-context observations and validation](../../../../docs/specifications/windows/native-continue/README.md).
 
 
@@ -3077,10 +3170,11 @@ not reinterpret a captured symbolic link or case mismatch as a directory.
 The added work is confined to the error path and is linear in the bounded
 rendered UTF-16 extent. Public C ABI 1.14.0 and defaults are unchanged.
 
-Native x64 CI previously failed this check before guest execution. The exact
-host invariant remains unknown until the new diagnostic is captured there.
-The independent four-ABI case probe uses only query handles on fixed roots and
-closes its temporary private directory handles; it establishes canonical-name
+Native x64 CI previously failed this check before guest execution. The diagnostic
+later showed that the session BaseNamedObjects entry there is a symbolic link. The
+[verified alias projection](#verified-current-session-directory-alias-projection-2026-10-20)
+handles it. The independent four-ABI case probe uses only query handles on fixed
+roots and closes its temporary private directory handles; it establishes canonical-name
 behavior on the development kernel without replacing the failing-host evidence.
 
 
@@ -3142,8 +3236,10 @@ same underlying object as a separately opened directory, while the parent still
 enumerates SymbolicLink and OBJ_DONT_REPARSE returns 0xC000050B.
 
 Selection now retains the bounded fixed directory handles until identity checks
-finish. Only the current nonzero-session BaseNamedObjects alias may project to
-an independently captured `\BaseNamedObjects` object. NtCompareObjects must
+finish. Two links of the current session can project to an independently captured
+global directory: BaseNamedObjects to `\BaseNamedObjects`, only in a nonzero
+session, and Windows to `\Windows`, in any session including 0. Every other alias
+fails selection. NtCompareObjects must
 return success for the pinned pair and a refreshed alias open; captured link
 text/access must remain stable. The export is resolved only for this profile.
 Mismatch, unavailable evidence, or changed authorization/case metadata fails
@@ -3195,9 +3291,13 @@ object-manager device/UNC names, alternate data streams, NUL device metadata,
 and unrepresentable host pathnames remain explicit unsupported frontiers.
 
 `host_filesystem=false` still denies arbitrary mapped files. Native-library
-selection permits only read-only DLL metadata under the independently selected
-runtime directory, preserving the existing canonical-containment check. WoW64
-System32 requests use the selected 32-bit runtime view. No general host scope is
+selection permits read-only metadata for DLLs and their MUI files under the
+independently selected runtime directory, preserving the existing
+canonical-containment check. It also permits the main executable and its `.config`
+file, admitted child executables, the selected CLR files and `SortDefault.nls`.
+WoW64 System32 requests use the selected 32-bit runtime view. A WoW64 MUI request
+for System32 uses the native directory instead when the guest thread has disabled
+file system redirection on a qualified build. No general host scope is
 implied. The original selected basename spelling survives canonical validation
 so OBJ_DONT_REPARSE can reject a filesystem link. Mapped/selected roots are
 admitted namespace boundaries; host aliases used to choose them are outside the
@@ -3305,8 +3405,10 @@ return this record without a particular file access grant.
 
 ## CSR qualification on the updated ARM64 kernel
 
-The selected ARM64/session 0 CSR metadata, secure connection and USER exchange
-now admit Windows 10.0 builds 29683 and 29695 through one finite build predicate.
+One finite build predicate admits the selected ARM64 CSR metadata. This group
+covered Windows 10.0 builds 29683 and 29695 in session 0; the predicate now also
+admits builds 29698, 29704 and 29708. ARM64 build 26200 in session 2 and AMD64
+builds 20348 and 26100 have their own connection profiles.
 Frozen native observers on 29695 confirm the PEB/getter identities, full 1 MiB
 readonly SharedSection geometry, client USER views and request/reply layouts.
 The primary projections, arithmetic, assumption register and reproduction inputs
@@ -3317,8 +3419,12 @@ assertions and execution limits remain unchanged.
 
 ## NLS qualification on Windows 29695
 
-Initialization and query-only MUI now admit Windows 10.0 builds 29683 and
-29695 through one NLS-specific predicate shared by acquisition and dispatch.
+Initialization and query-only MUI admit Windows 10.0 builds 29683 and 29695
+through one NLS-specific predicate shared by acquisition and dispatch. That
+predicate now also admits ARM64 builds 29698, 29704 and 29708. Initialization
+additionally admits ARM64 build 26200 and AMD64 builds 20348 and 26100. MUI
+queries admit those three builds only for ARM64 guests on 26200 and for x64
+guests on 20348 and 26100.
 Independent native controls establish equivalent output, guard, mapping,
 protection and query behavior on the updated ARM64 kernel. Corrected x86
 controls use the observed three-slot `RET12` ABI; original producers remain
@@ -3343,7 +3449,9 @@ and the wider installed-library objective remain unproven.
 ## ProcessImageInformation on ARM64 kernel 29695
 
 The installed class 37 query admits captured ARM64 Windows 10.0.29695 alongside
-29683. Copy-group and guard policy still follows captured kernel identity,
+29683. It now also admits ARM64 build 29698 for every caller, 29708 for ARM64 and
+x86 callers, and 26200 for ARM64 callers.
+Copy-group and guard policy still follows captured kernel identity,
 not caller ISA or spoofed guest version. The AMD64 20348/26100 profiles and
 built-in policy are unchanged. Four native process views contribute 2800 new
 matrix calls and 45 image profiles; separate suspended-child controls qualify
@@ -3381,8 +3489,10 @@ x86 PEB publication follows it. First-call buffer faults retain two unmapped
 Section handles per attempt. Boolean faults preserve the connection and native
 PEB, and retries complete the pending x86 publication. An initial readonly
 buffer succeeds; a connected successful-size call requires buffer writeback.
-The bounded model admits ARM64 native kernel10.0.29695/session0 and BASE
-server1, and rejects unmeasured profiles explicitly.
+This group measured ARM64 native kernel10.0.29695/session0 and BASE server1. The
+bounded model now admits BASE server1 on ARM64 builds 29695, 29698 and 29704, on
+29708 in sessions 0 and 1, on 26200 in session 2, and on AMD64 builds 20348 and
+26100. It rejects other profiles explicitly.
 
 Independent native controls contribute 31 fresh/retry cases and 38 returns,
 plus 336 repeated calls across pure and CHPE process families. Sources,
@@ -3535,7 +3645,9 @@ marker. Its image retains SHA-256
 `d0f47e2d32ab33e593e5b49592d3dcfa3c8c5f9f9b345d512ef7269bca6b481a`.
 The final local CLI has SHA-256
 `ee734443d98cca3ab528e8b27af7f71f4ad02e0f14a74878a0cc513dfaa8feba`.
-Host `NtQueryKey` acquisition is distinct from the unimplemented guest service.
+Host `NtQueryKey` acquisition is separate from the guest `NtQueryKey` service. The
+guest service was added later and answers from captured records, as the next
+section describes.
 The existing selected-registry MAXIMUM_ALLOWED read cap also differs from native
 full grants; the specification retains that measured limitation. Public C API
 1.15.0 and its header are unchanged. Full process, installed Assist, GUI, real-IDB
@@ -3554,8 +3666,10 @@ The handler follows recorded output/result-length validation, nonzero-grant
 requirements, short-buffer statuses, aliases and one-shot guards. WoW64 converts
 outputs not aligned to eight bytes through initialized private scratch; copy-out
 uses the measured key-query store profile described below. No guest registry
-operation is forwarded to a host registry service. Other admitted `NtQueryKey` classes
-remain explicit metadata frontiers. This is not full CMD/process completion.
+operation is forwarded to a host registry service. `NtQueryKey` now also answers
+the other admitted classes for keys whose information records were captured at
+startup, and class3 for the MACHINE root. A key without a captured record still
+ends as an unsupported operation. This is not full CMD/process completion.
 
 The retained native captures, PE/hash proof, failed controls, fresh CI producer,
 portable replay and installed-NTDLL commands are documented in
@@ -3744,9 +3858,10 @@ qualification remain open.
 
 ### Sibling HKLM AppModel user selection (2026-10-28)
 
-The selected AppModel catalog now separates the fixed HKLM `machine` and `user`
-leaves in both Native64 and Wow32 views. All four immutable trees share the
-existing key/path and value budgets; no guest registry operation is forwarded
+This group separated the fixed HKLM `machine` and `user` leaves of the selected
+AppModel catalog in both Native64 and Wow32 views. The catalog now also holds the
+`Packages` leaf. All six immutable trees share the existing key/path and value
+budgets; no guest registry operation is forwarded
 to the host. Capture aborts on non-not-found errors in any slot. Handle-owned
 catalogs preserve the original leaf as well as its paired view through duplicate
 and relative opens after replacement. The leaf named `user` is not HKCU.
@@ -3820,9 +3935,9 @@ unchanged. Installed ARM64 CMD passed the MACHINE-root open and then stopped
 at the unselected relative `Software\Microsoft\Command Processor` key, before
 its expected echo output. Fresh AMD64-kernel controls, other-kernel and
 installed-product qualification remain separate gates.
-Present AppModel WoW64 body tags and key
-information classes other than the existing implemented class remain explicit
-boundaries; this change does not establish complete process execution.
+AppModel body tags for WoW64 remain unsupported. Key information classes other
+than 7 are answered only for keys with captured records, and class 3 also for the
+MACHINE root. This change does not establish complete process execution.
 
 ### Fixed Command Processor headers and retained paired views (2026-10-29)
 
@@ -3849,9 +3964,10 @@ adapter, fresh AMD64 corpus and actual CMD comparison are separate gates.
 
 ### Complete fixed Command Processor subtrees (2026-10-29)
 
-Installed acquisition now enumerates every bounded descendant of both fixed
-CMD roots and views. Each node owns its observed canonical identity, raw
-values, complete child map and access profile. Native parents close before
+Installed acquisition enumerates every bounded descendant of the fixed CMD roots.
+These are the machine, system and per-user `Command Processor` keys; the machine
+and per-user keys have both registry views. Each node owns its observed canonical
+identity, raw values, complete child map and access profile. Native parents close before
 descendant opens. Shared aggregate key, depth, path and value budgets also
 cover pending sibling names. Partial-header fixtures remain explicitly partial.
 Redirecting descendant aliases outside the captured parent fail acquisition.
@@ -3948,8 +4064,9 @@ identities, exact producer sources, payloads, raw records and executed-image
 hashes retain their separate provenance.
 
 This query does not establish complete CMD startup or policy enforcement.
-The six-argument extended selector and protected IFEO acquisition under an
-ordinary token remain separate boundaries.
+`NtQuerySystemInformationEx` does not serve class 189; it serves classes 73, 107
+and 230. Startup records IFEO children that an ordinary token cannot open as
+access denied.
 
 ### TokenStatistics publication
 
@@ -3993,8 +4110,9 @@ replay selection. Retained files, duplicate/independent cursors, cached EOF,
 console input, NUL and error statuses share one implementation across guest ABIs.
 Windows receives only retained owned descriptors and private aligned buffers;
 a private completion event keeps any host-pending request alive to completion.
-Asynchronous guest scheduling, pipe I/O, APC delivery and unqualified fault
-ordering remain active work. This source increment is not a whole-program
+Synchronous reads of anonymous guest pipes work too. Asynchronous reads, APC
+completion delivery and fault orders that were not measured are still
+unsupported. This source increment is not a whole-program
 success or complete userland-emulation claim.
 
 ### Relocatable process-parameter storage
@@ -4039,7 +4157,15 @@ matches under the supported desktop session on the same build.
 
 Installed process startup snapshots named values under the RPC configuration and
 policy keys, the active computer-name key, and the two setup progress flags.
-The capture also records the CCG service key's open result. Software views are
+It also captures these keys:
+
+- the network keys: Tcpip and Dnscache parameters, the two DNS client policy keys,
+  and the WinSock2 parameters with their catalogs;
+- the two `AppCompatFlags` keys and the .NET `StrongName` keys;
+- the `LoadAppInit_DLLs` value, only when it is a DWORD zero.
+
+[`registry/process_config/mod.rs`](registry/process_config/mod.rs) defines the full
+list. The capture also records the CCG service key's open result. Software views are
 opened separately with explicit native and WoW64 flags. The active control-set
 alias and native access grant are checked before the keys enter the immutable
 runtime. The Windows PowerShell installation key under
@@ -4182,7 +4308,7 @@ Capture checks presence without reading the settings' data. A configured
 value makes that registry view unavailable to the closed guest.
 
 The creator's primary hive additionally selects the fixed
-standard-user `Software\\Microsoft\\Fusion` key. For this key, capture records
+standard-user `Software\Microsoft\Fusion` key. For this key, capture records
 the observed missing-name, missing-path, or access-denied result. A
 configured key withholds access without reading settings. On Windows
 build 29708 ARM64, x86, and x64 controls returned the missing-name status
@@ -4198,7 +4324,7 @@ PowerShell startup can open the installed machine
 `SOFTWARE\Microsoft\NET Framework Setup\NDP\v4\Full` registration. The
 native and WoW registry views supply only the selected `Install`,
 `Release`, and `Version` values. Capture uses read-only registry handles.
-Both views of the fixed machine `SOFTWARE\\Microsoft\\.NETFramework` key
+Both views of the fixed machine `SOFTWARE\Microsoft\.NETFramework` key
 capture the CLR `DisableConfigCache` value at process creation, including
 its absence.
 The same selection admits `Enable64Bit` and `UseRyuJIT` as DWORDs.
@@ -4238,7 +4364,7 @@ control bit and trigger conversion of the resident header to 32-bit fields.
 ### Installed Windows account-lookup ALPC connection
 
 Build 29708's stock ARM64 account lookup client connects to the counted
-`\\RPC Control\\LSARPC_ENDPOINT` name with a synchronous request, a 4096-byte
+`\RPC Control\LSARPC_ENDPOINT` name with a synchronous request, a 4096-byte
 message limit, and the Local System server SID. The emulator admits the
 measured connection profile and gives it a typed, process-local LPC handle.
 An optional server SID must match the virtual server's identity. The native
@@ -4430,17 +4556,17 @@ The measured Windows 11 build 29708 session 0 exposes the same CSR
 SharedSection geometry to ARM64 and x86 processes. In both process PEBs,
 the statics pointer lies 1872 bytes from the section base. The section has
 a 20,480-byte read-only committed prefix and a 1,028,096-byte reserved
-tail. The installed `SysWOW64\\findstr.exe` uses the BASE connection
+tail. The installed `SysWOW64\findstr.exe` uses the BASE connection
 during ordinary process startup.
 
 The guest BASE connection admits this profile after binding the native
 kernel, architecture and session to the selected CSR server. It checks
 both guest PEB session fields, then publishes the owned connection and
-client views. The preview BASE NLS and child-start profiles use their
-session 1 admission checks. The bounded regression exercises
+client views. On this build child-process registration works in sessions 0 and 1.
+The BASE NLS reply is limited to session 1. The bounded regression exercises
 session 0 publication and rejection of an unmeasured session.
-The installed x86 `findstr.exe` comparison on session 0 advances from the
-BASE connection at turn 511 to the license-value query at turn 1064.
+The installed x86 `findstr.exe` completes in session 0; see
+[DPI bootstrap in session 0](#cold-native-arm64-process-dpi-bootstrap-in-session-0).
 The native ARM64 executable still matches stdout, stderr and exit status
 for both a matching and a nonmatching input.
 
@@ -4468,7 +4594,6 @@ read-only prefix, and a fully committed 32,768-byte shared allocation. The
 session. Its handle-table prefix measured 45,056 bytes. The guest uses the
 captured extent and requires its existing BASE connection and both matching
 PEB session fields before it maps the two views.
-Installed session-0 SysWOW64 findstr advances to the Win32u NtGdiInit2 leaf.
 The ARM64 controls in both sessions and the desktop-session WoW64 control
 match native stdout, stderr and exit status.
 
@@ -4512,9 +4637,7 @@ both views below 4 GiB. In both sessions the repeated GDI initialization
 returned the process value published in its own 64-bit PEB. RAX matches the
 desktop view extent to the selected session and uses the captured commitment
 boundary within that extent.
-Installed session-0 SysWOW64 findstr advances to the Win32u
-NtUserSetProcessDpiAwarenessContext leaf for both matching and nonmatching
-input. The installed ARM64 controls in both sessions and the SysWOW64
+The installed ARM64 controls in both sessions and the SysWOW64
 desktop controls match native stdout, stderr and exit status.
 
 The paired installed USER32 and Win32u images select the native snapshot.
@@ -4533,8 +4656,12 @@ in its upper half. The direct WoW64 leaves also work when the guest loader
 maps Win32u as an executable image section. The return address identifies
 the selected view and the exported leaf, with the complete instruction
 sequence, transition thunk, and live transition slot checked before dispatch.
-Additional GUI services and other installed-image pairs remain outside this
-measured profile.
+
+RAX also accepts the installed USER32 and Win32u pairs of builds 20348 and 26100
+on AMD64 and of build 26200 on ARM64, in sessions other than 0.
+[`process/services/mod.rs`](process/services/mod.rs) lists the Win32u services it
+handles, including window classes, windows and messages. Other image pairs and
+services are unsupported.
 
 ### Cold native ARM64 process DPI bootstrap in session 0
 
@@ -4690,7 +4817,8 @@ forms, projection fields, object handle flags, and mask mapping.
 
 `NtQuerySystemInformationEx` class 73 takes a two-byte aligned group ID.
 The closed guest exposes group 0 and returns logical CPU 0's package, core,
-and NUMA node, with affinity mask 1. The model includes no virtual cache
+and NUMA node, with affinity mask 1, even when the guest has more virtual
+processors. The model includes no virtual cache
 records. `NtQuerySystemInformation` class 73 returns the same topology on
 the 64-bit paths. The WoW64 ordinary entry returns `STATUS_INVALID_INFO_CLASS`.
 

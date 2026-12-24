@@ -126,3 +126,10 @@ High-impact remaining requirements include data/I/O breakpoint synthesis,
 unrepresented atomic/string/vector/segment/APX MMIO and PIO profiles, remaining
 interrupt/controller coherence, and the complete original state/SMP/FP findings.
 This component does not close any of the four original findings.
+
+As of December 2026: RAX delivers guest
+[data breakpoints](../hvf-mmio-data-breakpoints/README.md) and
+[port I/O breakpoints](../hvf-port-io-breakpoints/README.md) for emulated
+accesses. It also handles LODS, STOS, SCAS, [compare-exchange](../hvf-mmio-cmpxchg8b/README.md)
+and many [SSE and AVX](../hvf-mmio-xmm.md) MMIO operands. Segment-register loads,
+APX forms and wider controller coherence remain open.

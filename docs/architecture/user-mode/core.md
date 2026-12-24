@@ -74,7 +74,8 @@ page. Each adapter applies the log before it resumes guest code.
 |---|---|---|---|---|
 | i386 compatibility | `X86_64Vcpu` in IA-32e compatibility mode | CPL 3 (`__USER32_CS` 0x23) | `INT 0x80` exits to the i386 syscall table | Flat process translation with 32-bit linear-address wrapping |
 | x86-64 | `X86_64Vcpu` in user mode | CPL 3 (`__USER_CS` 0x33) | `SYSCALL` retires with RCX/R11 set and exits `VcpuExit::SystemCall` | `Mmu` flat translation through the address space; fetches checked as executes |
-| AArch64 | `AArch64Cpu` via `ArmCpu::step` | EL0t | `SVC` returns `CpuExit::Svc` | `ArmMemory` over the address space; no alignment requirement (SCTLR.A clear) |
+| AArch64 | `AArch64Cpu`: native SMIR regions where the host supports them, otherwise one `step_user_pauth` per instruction | EL0t | `SVC` returns `CpuExit::Svc` | `ArmMemory` over the address space; no alignment requirement (SCTLR.A clear) |
+| ARM EABI compatibility | `Armv7Cpu` | User mode | `SVC` ends the run as `A32Exit::Svc` | `UserA32Memory` over the address space |
 | RV64 | `RiscVCpu` | U-mode | `ECALL` returns `RiscVExit::Ecall` | `riscv::Memory` over the address space, with the `fetch_u16` hook for execute permission |
 
 The x86-64 user mode (`crates/isa/x86_64/src/user_mode.rs`) is a default-off
@@ -97,8 +98,8 @@ instruction bytes fetched through the address space and the ISA name. When a
 trace is active, the x86-64 slice runs through the precise single-instruction
 step and the RISC-V slice bypasses the SMIR JIT, so every retired instruction
 produces exactly one record in program order. The AArch64 and AArch32 adapters
-already decode and execute one instruction at a time. A forked guest child
-inherits the open file description and appends to the same trace. The sink is
+also leave native code while a trace is active and run one instruction at a
+time. A forked guest child inherits the open file description and appends to the same trace. The sink is
 separate from `observability::trace`, which serves the machine run loop and is
 gated by the `trace` Cargo feature.
 
@@ -109,9 +110,9 @@ Implementation: `syscall::task`, `syscall::procmem`, `syscall::kcmp`,
 
 A call naming a task by ID or pidfd finds the caller's threads, and its leader after
 that has exited while others run (without memory, tables, I/O context, or undo list;
-its signal handlers stay). Another process lives in another host process whose
-memory and tables this one cannot reach, so the right to inspect it fails as a
-denied `ptrace_may_access` does, for root too: `process_vm_readv` and
+its signal handlers stay). With host services, another process lives in another host
+process whose memory and tables this one cannot reach, so the right to inspect it
+fails as a denied `ptrace_may_access` does, for root too: `process_vm_readv` and
 `process_vm_writev` return `EPERM`, `process_madvise` `mm_access`'s `EACCES`, `kcmp`
 `EPERM`.
 

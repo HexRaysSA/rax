@@ -7,9 +7,10 @@ they omit the emulator instruction total, local reservations, forwarding, queued
 deferred RAM writes. Three actual parent VMM-file regressions observed counter
 reset, discarded input completion and lost modeled LL/SC rights. A controlled
 local reversal of the C writer reproduced three exported-ABI state losses.
-The intended writer was restored exactly before final validation. Raw evidence,
-source hashes and the reversal/restoration receipt are in
-[qualification.json](qualification.json).
+The intended writer was restored exactly before final validation.
+[qualification.json](qualification.json) records the results and source hashes.
+It names the raw evidence and reversal files, which are kept outside the
+repository.
 
 Producer kind 9 (`RAXHX006` through `RAXHX010` for flat guests) retains
 represented working and packet-entry
@@ -176,6 +177,11 @@ Doctests executed zero examples with five ignored.
 | High | All four original full findings remain open, including native in-flight/IRQ/clock/replay, SMP and physical Intel requirements |
 | High | Untracked raw aliases and physical Hexagon execution remain outside the software monitor tests |
 | High | Existing unsupported ordered MMIO write/read packets are not enabled by this checkpoint work |
+
+Since December 2026, V65 and later support packets that write to a device in
+slot 1 and read from a device in slot 0. A checkpoint after the write retains
+the pending input. See
+[Packet issue slots](../../architecture/hexagon/README.md#packet-issue-slots).
 
 Instruction words were checked with the installed LLVM 23 Hexagon assembler;
 state-preservation expectations compare actual modeled execution and

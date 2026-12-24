@@ -207,8 +207,9 @@ A #! script with a Mach-O interpreter runs that interpreter as execve would.",
             default_missing_value = "16"
         )]
         pub strace_stack: Option<usize>,
-        /// Write a binary instruction and memory-access trace to FILE
-        /// (inspect with `rax-trace-map FILE`).
+        /// Write a binary instruction and memory-access trace of an x86-64 or
+        /// i386 guest to FILE (inspect with `rax-trace-map FILE`). Other guests
+        /// write an empty trace; use --trace for them.
         #[arg(long, value_name = "FILE")]
         pub mem_trace: Option<PathBuf>,
         /// Write every executed guest instruction to FILE.
@@ -223,7 +224,8 @@ A #! script with a Mach-O interpreter runs that interpreter as execve would.",
         /// Guest memory arena size; committed on demand (default 16G).
         #[arg(long, value_name = "SIZE", value_parser = parse_size)]
         pub memory: Option<u64>,
-        /// Execute RISC-V guests through the SMIR JIT where available.
+        /// Accepted for compatibility. RISC-V guests use the SMIR JIT by default
+        /// where it is available; set RAX_NO_JIT=1 to turn it off.
         #[arg(long)]
         pub riscv_jit: bool,
         /// 32-bit ARM CPU/ISA profile for Linux ELF32 `EM_ARM` guests (`auto`,
@@ -234,7 +236,9 @@ A #! script with a Mach-O interpreter runs that interpreter as execve would.",
         /// Kernel release reported by uname (default 6.19.0).
         #[arg(long, value_name = "RELEASE")]
         pub kernel_release: Option<String>,
-        /// Instructions per scheduling slice for AArch64 and RV64 guests.
+        /// Instructions per scheduling slice (default 1,048,576). x86 guests of
+        /// the Linux and Darwin personalities use it only with
+        /// `--threading-mode deterministic`.
         #[arg(long, value_name = "N")]
         pub slice: Option<u64>,
         /// Architecture to run a universal (fat) Mach-O file as:
@@ -253,7 +257,8 @@ A #! script with a Mach-O interpreter runs that interpreter as execve would.",
         /// Number of virtual CPUs exposed to the guest (1..=64).
         #[arg(long, value_name = "N")]
         pub cpus: Option<u32>,
-        /// Cross-ISA TSO memory-ordering policy for x86 guests on weak hosts.
+        /// Reserved for the memory ordering of x86 guests on AArch64 hosts. The
+        /// value currently has no effect.
         #[arg(long, value_enum, default_value_t = CliTsoPolicy::Auto)]
         pub tso_policy: CliTsoPolicy,
         /// Start a GDB Remote Serial Protocol stub on TCP `127.0.0.1:<PORT>`

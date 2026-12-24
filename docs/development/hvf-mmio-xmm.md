@@ -2,6 +2,9 @@
 
 # XMM transfers through Intel HVF MMIO
 
+Paths below `/Users/int/dev/rax-audit-work/` on this page name evidence on the
+machine that recorded it. That evidence is not in the repository.
+
 ## Legacy SSE2
 
 Legacy SSE2 MOVD and MOVQ memory operands transfer 4 or 8 bytes. Loads
@@ -58,8 +61,9 @@ The hosted Intel run executed all 12 cases on macOS 15.7.9 with the
 real Hypervisor.framework backend. The runner verified the prepared
 consumer signature and reported six successes on a fresh vCPU and six
 after detached restoration. Its availability probe reported an
-untranslated Intel process in a hypervisor guest. Physical Intel macOS,
-wider vectors, and mixed RAM and device operands remain open.
+untranslated Intel process in a hypervisor guest. Physical Intel macOS
+and operands that mix RAM and device memory remain open. Later sections
+describe 16 B and 32 B transfers.
 
 [Hosted execution observations](https://github.com/HexRaysSA/rax/actions/runs/44711344124)
 
@@ -704,8 +708,9 @@ after guest shutdown.
 
 The whole-VMM pending-XMM run at `e41891df` reached the hosted 45-minute
 library build limit before guest entry. The artifact contains dependency
-build and HVF availability records. The checkpoint workflow now builds
-the same test harness with only the required `hvf` feature enabled.
+build and HVF availability records. The checkpoint workflow then built
+the same test harness with only the required `hvf` feature enabled. It now
+builds the `rax-vm` library tests with `hvf`, `debug` and the default guests.
 Cross-building on Apple Silicon produced a signed Intel macOS harness
 and listed the exact pending-XMM test. The cross-build Cargo log
 SHA-256 is `4d252cad70768fdd5a844ae92306d8e49c6deb8cface8247cd0d891ad64c3be1`.
@@ -1046,7 +1051,8 @@ require 16 B alignment and preserve the upper YMM half. VEX.128 clears
 that half and VEX.256 writes the full register. RFLAGS is preserved.
 The pending vector record appends the saturation operations after its
 existing values. Completion takes O(width) time and bounded storage for
-at most 32 B of device input. MMX and EVEX are separate profiles.
+at most 32 B of device input. Intel HVF does not support MMX or EVEX device
+operands of these instructions.
 [Intel SDM Volume 2B, PADDSB/PADDSW, PADDUSB/PADDUSW, PSUBSB/PSUBSW and PSUBUSB/PSUBUSW](../specifications/x86_64/325462-sdm-vol-1-2abcd-3abcd-4-1.pdf)
 
 | Assumption | Impact | Falsification probe |
@@ -1106,7 +1112,7 @@ upper YMM half. VEX.128 clears it and VEX.256 replaces the full
 register. The operations preserve RFLAGS. The pending record appends
 two operation values to retain the lane width and signedness. Completion
 uses O(width) time and bounded storage for at most 32 B of input.
-MMX and EVEX are separate profiles.
+Intel HVF does not support MMX or EVEX device operands of these instructions.
 [Intel SDM Volume 2B, sections PMAXSB through PMINUD, and Volume 2D, Table B-35](../specifications/x86_64/325462-sdm-vol-1-2abcd-3abcd-4-1.pdf)
 
 | Assumption | Impact | Falsification probe |
@@ -1220,7 +1226,8 @@ new operation follows the existing wire variants. The supported VEX
 encodings use map 0F38 with mandatory prefix 66. The public instruction
 metadata API reports all three operands and the encoded count width
 for both memory and register forms. Register forms use the ordinary
-execution path. EVEX uses a separate instruction profile.
+execution path. Intel HVF does not support EVEX device operands of these
+shifts.
 
 | Assumption | Dependent behavior | Validation probe |
 | --- | --- | --- |
@@ -2373,8 +2380,8 @@ those records retain their failed transaction and suppress replay.
 The predecessor admitted inconsistent MOVHPS, PADDB, PTEST, PCMPESTRI and
 PCMPISTRI records. The portable Intel checkpoint and XSAVE test selectors passed
 46 tests. The matching controls restored byte for byte, and each
-terminal completion still retained its failure. Hosted and bare-metal
-qualification of this specific change remains open.
+terminal completion still retained its failure. The next section records
+hosted qualification of this change. Bare-metal Intel remains open.
 
 #### Hosted Intel stopped-input qualification
 
@@ -2600,7 +2607,7 @@ exception. An unmasked Invalid stops the pack before Precision is detected.
 A delivered fault leaves the destination and RIP unchanged and discards the
 pending data-breakpoint causes. CR4.OSXMMEXCPT selects `#XM` or `#UD`.
 Completion takes O(n) time for n = 4 or 8 lanes and a fixed 32 B result buffer.
-[Intel SDM Vol. 1 §§11.4.1.5, 11.5.3.2–3 and Vol. 2A instruction entries](../specifications/x86_64/325462-sdm-vol-1-2abcd-3abcd-4-1.pdf)
+[Intel SDM Vol. 1 §§11.4.1.6, 11.5.3.2–3 and Vol. 2A instruction entries](../specifications/x86_64/325462-sdm-vol-1-2abcd-3abcd-4-1.pdf)
 
 The pending input retains the encoding, destination, length, MXCSR,
 exception control, and breakpoint causes. Restore checks those controls
@@ -2687,7 +2694,7 @@ under round-to-nearest-even and raises invalid. Truncation yields
 integer when masked. DAZ substitutes signed zero before conversion.
 Unmasked invalid suppresses the pack's precision stage. Completion takes
 O(n) time for n source lanes and uses a fixed 32 B result buffer.
-[Intel SDM Vol. 1 §§11.4.1.5, 11.5.3.2–3 and Vol. 2A CVTPD2DQ and CVTTPD2DQ](../specifications/x86_64/325462-sdm-vol-1-2abcd-3abcd-4-1.pdf)
+[Intel SDM Vol. 1 §§11.4.1.6, 11.5.3.2–3 and Vol. 2A CVTPD2DQ and CVTTPD2DQ](../specifications/x86_64/325462-sdm-vol-1-2abcd-3abcd-4-1.pdf)
 
 | Assumption | Impact | Falsification probe |
 | --- | --- | --- |
@@ -2883,5 +2890,6 @@ MXCSR-before-GPR write order.
 The baseline rejected `F3 0F 2D 07` at metadata admission. The
 `scalar-fp-to-integer` hosted profile compares 512 device observations against
 Intel guest RAM, including 256 reconstructed CPU owners. The profile uses
-64-bit code and unaligned 4 B and 8 B operands. EVEX and bare-metal Intel
-macOS qualification remain open.
+64-bit code and unaligned 4 B and 8 B operands. All 512 observations passed in
+[hosted run 46332448679](https://github.com/HexRaysSA/rax/actions/runs/46332448679)
+at `cde6a2197`. EVEX and bare-metal Intel macOS qualification remain open.

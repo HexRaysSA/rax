@@ -343,20 +343,44 @@ fn interrupts_blocked_at_the_start_reach_the_callback() {
         }
     }
 
-    if let Some(order) = variant() {
+    fn assert_blocked() {
         let blocked = change_mask(libc::SIG_BLOCK, None);
         // SAFETY: `blocked` is initialized.
         assert_eq!(unsafe { libc::sigismember(&blocked, libc::SIGINT) }, 1);
+    }
 
-        if order == "before registration" {
-            interrupt(process::id());
+    if let Some(order) = variant() {
+        assert_blocked();
+
+        match order.as_str() {
+            "pending for the thread" => {
+                // SAFETY: this thread is running, and the signal is valid.
+                let status = unsafe { libc::pthread_kill(libc::pthread_self(), libc::SIGINT) };
+                assert_eq!(status, 0);
+            }
+            "pending for the process" => interrupt(process::id()),
+            _ => {}
         }
         on_interrupt(|| process::exit(CALLED)).unwrap();
+        assert_blocked();
         report("ready");
         block();
     }
 
-    for order in ["before registration", "after registration"] {
+    // Where every thread blocks a signal for the process, macOS queues it for
+    // the main thread. That thread registers in RAX, but it only waits for the
+    // test here, so the first order alone covers macOS.
+    let orders: &[&str] = if cfg!(target_os = "macos") {
+        &["pending for the thread", "after registration"]
+    } else {
+        &[
+            "pending for the thread",
+            "pending for the process",
+            "after registration",
+        ]
+    };
+
+    for &order in orders {
         let mut case = Case::start_with(
             "interrupts_blocked_at_the_start_reach_the_callback",
             order,

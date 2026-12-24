@@ -206,9 +206,10 @@ and [Cortex-M](../../crates/isa/arm/src/cortex_m/adapter/) implementations of
 they drive the CPUs directly. The software backend supplies the boards. The Arm crate uses the GICv3
 interface directly and enables native execution with `smir-jit`. The AArch32
 adapter then runs hot A32 and Thumb instructions natively on x86-64 hosts.
-Root and `rax-user-linux` tests enable `rax-isa-arm/test-instrumentation` to
-prepare counter and identity fixtures and observe cache lifetimes without
-exposing cached code.
+The tests of the root package, `rax-vm`, `rax-backend-emulator`,
+`rax-user-cpu`, `rax-user-linux` and `rax-user-windows` enable
+`rax-isa-arm/test-instrumentation` to prepare counter and identity fixtures and
+observe cache lifetimes without exposing cached code.
 
 The [eBPF model](../../crates/isa/ebpf/model/src/lib.rs) supplies instruction
 decoding, disassembly, verifier rules, faults, platform bindings and call
@@ -312,9 +313,10 @@ and to update CPSR.T on interworking branches.
 The [AArch64 host lowerer](../../crates/smir/src/lower/aarch64/) takes guest
 register and callback offsets from `rax_smir::abi::aarch64::Aarch64GuestRegs`.
 The ABI tests compare the offsets with the field layout. The lowerer accepts
-a resolved memory ordering strategy. The [VM policy](../../crates/vm/src/tso.rs)
-selects it on each worker thread. CPU comparisons belong to the root
-`smir_components` test target. The root package enables
+a resolved memory ordering strategy, and the [VM policy](../../crates/vm/src/tso.rs)
+can resolve one. The x86-64 JIT does not pass a strategy yet, so its code on
+AArch64 hosts always uses the relaxed default and `--tso-policy` has no effect.
+CPU comparisons belong to the root `smir_components` test target. The root package enables
 `rax-smir/test-instrumentation` as a development dependency to exercise
 specific host feature combinations.
 

@@ -2,22 +2,24 @@
 
 # RISC-V (`rax::isa::riscv`) — Remaining Work
 
-This is an ISA/privileged-machine roadmap snapshot. Current runtime scope is
+This is an ISA/privileged-machine roadmap. Current runtime scope is
 maintained in [RISC-V architecture](README.md): `rax-user` runs RV64 Linux
-programs without a privileged Linux-capable machine. Completeness language
-below describes the named historical instruction corpora, not exhaustive
-architectural conformance or the Linux syscall personality.
+programs without a kernel, and the `RAX_MACHINE=riscv-virt` machine profile
+boots Linux through OpenSBI. Completeness language below describes the named
+instruction corpora, not exhaustive architectural conformance or the Linux
+syscall personality.
 
-Status snapshot for the self-contained RISC-V interpreter at `crates/isa/riscv/src/`. The
-**user-mode ISA is complete and differentially verified** against `qemu-riscv64`;
-what remains is privileged/system architecture, a few illegal-encoding fidelity
-gaps, and additional (mostly optional) extensions.
+The RISC-V interpreter lives at `crates/isa/riscv/src/`. The user-mode
+instructions listed below are implemented and have a differential corpus against
+`qemu-riscv64`. The privileged architecture needed to boot Linux is implemented
+too. What remains is a few privileged features, differential coverage of
+privileged and edge cases, and additional (mostly optional) extensions.
 
 ## Done (for context)
 
 - **RV64GC**: I, M, A (LR/SC + AMO), F + D, C (compressed).
 - **FP**: full IEEE-754 incl. **Zfh** (half), all 5 rounding modes, integer-significand
-  soft-float in `float.rs` generic over `Fmt = {F16, F32, F64}`.
+  soft-float in `crates/isa/riscv/model/src/float/` generic over `Fmt = {F16, F32, F64}`.
 - **Bit-manip / crypto**: Zba/Zbb/Zbc/Zbs, Zicond, Zfa, Zbkb, Zbkx, Zcb, and full
   **scalar crypto** (Zknh SHA-256/512, Zksh SM3, Zksed SM4, Zkne/Zknd AES-32/AES-64).
 - **Zicsr + Zifencei**, user-visible counters (cycle/time/instret read paths).
@@ -27,74 +29,96 @@ gaps, and additional (mostly optional) extensions.
   compress), widening/narrowing, all conversions (`vfcvt`/`vfwcvt`/`vfncvt` incl.
   rtz + round-to-odd), `vfrsqrt7`/`vfrec7`, and **all load/store addressing modes**
   (unit/strided/indexed/mask/whole-register/segment + `vleff`).
-- **Verification**: 29 scalar + 32 vector differential suites
+- **Vector encoding checks**: [`vector/validation.rs`](../../../crates/isa/riscv/model/src/vector/validation.rs)
+  rejects misaligned register groups, EMUL above 8 and reserved overlaps before
+  execution.
+- **Privileged architecture**: M, S and U modes with the supervisor CSRs, exception
+  and interrupt delegation through `medeleg` and `mideleg`, the `mstatus`
+  SUM/MXR/SPP/SPIE/TVM/TW/TSR rules, and an `SRET` separate from `MRET`
+  ([`exception/`](../../../crates/isa/riscv/src/exception/mod.rs),
+  [`execute/csr.rs`](../../../crates/isa/riscv/src/execute/csr.rs)).
+- **Sv39**: a three-level [page-table walk](../../../crates/isa/riscv/src/memory/sv39.rs)
+  with permission checks, A/D updates and precise page faults, in the
+  `RAX_MACHINE=riscv-virt` profile.
+- **Interrupt controllers**: a [CLINT and a PLIC](../../development/riscv-clint/README.md)
+  on every generic RV64 machine, with timer, software and external interrupts.
+- **SBI**: [built-in SBI v2.0 services](../../../crates/backend/emulator/src/riscv/sbi.rs)
+  for timers, IPIs, remote fences, hart state and system reset. They answer an
+  `ECALL` from S-mode while `mtvec` is zero. OpenSBI can run as guest firmware
+  instead.
+- **WFI and counter gating**: `WFI` parks the hart in the firmware profile on the
+  wall clock, and in every profile on the `RetiredWithIdle` clock. It is a hint
+  otherwise. `mcounteren`/`scounteren` gate the user-visible counters.
+- **Linux boot**: the `riscv-virt` profile has booted Debian
+  [through OpenSBI](README.md#linux-through-opensbi) on two and four harts.
+- **Native code**: with `smir-jit`, RISC-V regions compile to native code on x86-64
+  and AArch64 hosts. See [SMIR and native execution](README.md#smir-and-native-execution).
+- **Verification**: a scalar and a vector differential corpus
   (`tests/suites/differential/riscv/scalar.rs`,
-  `tests/suites/differential/riscv/vector.rs`) + ~45 lib unit tests, all green. Oracles:
+  `tests/suites/differential/riscv/vector.rs`), and the unit tests of
+  `rax-model-riscv` and `rax-isa-riscv`. Oracles:
   `tools/differential/isa/riscv/{oracle,voracle}.c` (static RV64 ELF run under qemu-user;
-  SIGTRAP handler captures the register/vector frame).
+  SIGTRAP handler captures the register/vector frame). With QEMU 11.0.3,
+  `diff_vsetvl` and `diff_v_reserved_encoding_validation` fail and the other tests
+  pass. In CI all of these comparisons skip. See
+  [Native coverage](../../development/repository-migration.md#native-coverage).
 
 ---
 
-## Tier 1 — Privileged architecture + MMU (needed to boot Linux)
+## Tier 1 — Privileged architecture
 
-This is the single largest remaining frontier. The current privileged support is a
-**minimal M-mode trap model only**: `mstatus/mtvec/mepc/mcause/mie/mip/medeleg/
-mscratch` exist, synchronous trap entry into M-mode works, and `mret` restores
-state. `sret` currently **aliases** `mret` (single-mode model — see
-`cpu.rs` "single-mode model: same restore path"). There is **no S-mode and no
-address translation**.
+These parts are missing:
 
-Concretely missing:
+- **Sv48 and Sv57**: `satp` accepts only Bare mode and Sv39.
+- **Translation cache**: each access under Sv39 walks the page table, so fences
+  have no cached translation to invalidate.
+- **Physical memory protection**: the `pmpcfg*` and `pmpaddr*` CSRs do not exist,
+  and no memory access is checked against a PMP region. Unmodified OpenSBI v1.8.1
+  [runs without PMP](../../development/riscv-clint/README.md#synchronous-traps-in-the-virt-firmware-profile).
+  To compare a guest with QEMU, turn PMP off there with `-cpu rv64,h=false,pmp=false`.
+- **M-mode counters**: the `mcycle`, `minstret`, `mhpmcounter*`, `mhpmevent*` and
+  `mcountinhibit` CSRs do not exist. M-mode can read `cycle` and `instret` instead.
+- **Environment configuration**: the `menvcfg` and `senvcfg` CSRs do not exist.
+- **SBI console**: the built-in SBI has no console extension. Guests can write to
+  the UART, or run OpenSBI.
 
-- **S-mode CSRs**: `sstatus, stvec, sepc, scause, stval, sscratch, sie, sip,
-  satp, scounteren` (none are in `csr.rs`). Proper `sret` distinct from `mret`.
-- **Trap delegation**: `mideleg` wiring, interrupt vs. exception routing to S-mode,
-  `mstatus` SUM/MXR/SPP/SPIE semantics, `mstatus.TVM/TW/TSR`.
-- **Sv39 (and Sv48/Sv57) page-table walk + TLB**: `satp` MODE/ASID/PPN, multi-level
-  walk, A/D bit updates, permission checks (R/W/X/U), page-fault causes
-  (12/13/15), and real TLB invalidation for `sfence.vma`/Svinval/HINVAL. The
-  invalidation opcodes decode and execute as flat-memory no-ops today.
-- **Interrupt controllers**: CLINT (mtime/mtimecmp/msip) and PLIC (external
-  interrupt claim/complete). Timer interrupts (`mip.MTIP/STIP`).
-- **SBI** (Supervisor Binary Interface): `ecall`-from-S handling for console,
-  timer, IPI, HSM, system-reset (enough for OpenSBI → Linux).
-- **WFI** beyond a nop; **counters** as real M-mode counters (`mcycle`/`minstret`
-  writable, `mcounteren`/`scounteren` gating).
+An access to one of these missing CSRs raises an illegal-instruction exception.
+Only the Xsoteria hart of the `RAX_MACHINE=gsc` board accepts them. It stores the
+value written and returns it on a read, with no other effect.
 
-**Verification problem (the hard part):** the qemu-*user* signal-frame trick that
-makes the current methodology "provable" does not exist for system mode. A
-qemu-*system* differential oracle is a separate infrastructure project — options:
-(a) gdbstub register/memory compare against `qemu-system-riscv64 -s -S` stepping a
-known ROM; (b) a custom bare-metal test program whose final state is compared; or
-(c) golden traces. None reuse the existing harness. Until one exists, privileged
-work can only be unit-tested, not oracle-verified.
+**Verification:** the qemu-*user* signal-frame method used for user-mode
+instructions does not exist for system mode. Two scripts,
+[`riscv_context_oracle.py`](../../../tools/vm/checkpoint/riscv_context_oracle.py) and
+[`riscv_hartid_oracle.py`](../../../tools/vm/execution/riscv_hartid_oracle.py),
+run purpose-built guests under qemu-*system* and compare the results. The
+[CLINT record](../../development/riscv-clint/README.md) lists further comparisons.
+There is no randomized per-instruction oracle for privileged state. Options are
+(a) a gdbstub register/memory compare against `qemu-system-riscv64 -s -S` stepping
+a known ROM, or (b) golden traces.
 
-See [[rax-kernel-boot]] for the analogous x86 boot blocker, and the existing
-end-to-end wiring in `tests/suites/machine/riscv_virt/boot.rs` (UART @ 0x10000000,
-`ecall` → shutdown).
+The end-to-end wiring is in `tests/suites/machine/riscv_virt/boot.rs` (UART @
+0x10000000, `ecall` → shutdown).
 
 ---
 
-## Tier 2 — ISA fidelity gaps (user-mode, illegal/edge encodings only)
+## Tier 2 — ISA fidelity gaps (user-mode edge cases)
 
-These don't affect any real (compiler-emitted) program; they're correctness only
-on malformed encodings or fault paths.
+The first item affects only unusual encodings. Valid programs can reach the other
+two: a vector `strlen` near an unmapped page trims `vl`, and a vector load or store
+restarted after a page fault begins with `vstart` above 0. RAX implements both.
 
-- **Vector register-group illegal-instruction traps** — `rax` executes some
-  encodings qemu rejects (widening/narrowing/gather/extension dest-vs-source
-  overlap, EMUL>1 group misalignment). **Investigated and intentionally not
-  shipped:** a `PROBE=1` sweep showed qemu enforces group *alignment* and even
-  *source-source different-EEW* overlap rules that go beyond the written spec, so a
-  spec-faithful checker both over- and under-traps. Matching qemu here is
-  implementation reverse-engineering; a half-correct checker was reverted. To do it
-  properly: build the checker against the qemu probe data, not the spec text.
-- **`vleff` fault-trim path** — the non-fault path is verified (identical to `vle`);
-  the "trim `vl` on a fault past element 0, suppress the trap" path is best-effort
-  and **not** differentially tested (the scratch window never faults). Needs a fault
-  injection point in the harness.
+- **Disagreements with QEMU on vector encodings** —
+  `diff_v_reserved_encoding_validation` compares the encoding checks with QEMU.
+  QEMU 11.0.3 rejects four of its control cases that RAX executes: `vwadd.vv` with
+  separate registers at SEW 16, LMUL 1/8 and at SEW 32, LMUL 1/4, and
+  `vwredsumu.vs` and `vfwredusum.vs` with `vs1` inside the `vs2` register group.
+- **`vleff` fault-trim path** — the non-fault path is compared with QEMU (identical
+  to `vle`). The "trim `vl` on a fault past element 0, suppress the trap" path has a
+  native-versus-interpreter test but no QEMU comparison, because the scratch window
+  never faults. That needs a fault injection point in the harness.
 - **`vstart` resumption** — mid-instruction restart (`vstart > 0`) is handled for
-  the simple loop forms but not exhaustively swept; non-zero `vstart` corner cases
-  (esp. for slides/gather/segment) are unverified.
+  the simple loop forms but not exhaustively swept; most non-zero `vstart` corner
+  cases (esp. for slides/gather/segment) are unverified.
 
 ---
 
@@ -116,8 +140,10 @@ Recently closed optional slices:
 - **Privileged/H decode parity slice** — `uret`, legacy `sfence.vm`,
   `sfence.vma`, Svinval (`sinval.vma`, `sfence.w.inval`, `sfence.inval.ir`),
   H fences/invalidation, and H virtual load/store encodings decode/disassemble.
-  In the current flat-memory model, fences/invalidation are no-ops and H
-  virtual loads/stores use ordinary flat memory.
+  Translations are not cached, so the interpreter has nothing to flush. With the
+  JIT, `sfence.vma`, `sinval.vma`, `hfence.gvma` and `hinval.gvma` drop the hart's
+  native code and its fast TLB. H virtual loads/stores use the hart's ordinary
+  memory access without a second translation stage.
 - **IDA compatibility `sltw`** — Hex-Rays/IDA decodes the non-standard RV64
   OP-32 `funct7=0, funct3=2` table entry as `sltw`. rax supports it behind the
   opt-in `xida_sltw` flag; it remains disabled in `rv64gc()` because standard
@@ -150,9 +176,9 @@ Remaining optional groups:
   encodings.
 - **Q execution** — quad-precision floating point execution. rax now has
   decode/disassembly parity for the comparison decoder's Q-format coverage, but
-  the FP register file is still 64-bit and `float.rs` only implements
-  F16/F32/F64. Real Q support needs 128-bit FP register storage plus binary128
-  soft-float.
+  the FP register file is still 64-bit and `crates/isa/riscv/model/src/float/`
+  only implements F16/F32/F64. Real Q support needs 128-bit FP register storage
+  plus binary128 soft-float.
 - **Vector crypto** (Zvbb, Zvbc, Zvkg, Zvkned, Zvknha/Zvknhb, Zvksed, Zvksh) —
   large family, mirrors the scalar crypto already in `crypto.rs`.
 - **BF16** (Zfbfmin scalar, Zvfbfmin/Zvfbfwma vector) — bfloat16 convert + dot.
@@ -160,8 +186,8 @@ Remaining optional groups:
   nested virtualization is ever a goal; large). Basic H opcodes are decoded as
   described above.
 - **Sstc** (`stimecmp`), **Svnapot/Svpbmt**, **Sscofpmf** — S-mode add-ons that
-  pair with Tier 1. Svinval opcodes decode now, but real address-translation
-  invalidation still depends on the Tier 1 MMU/TLB.
+  pair with Tier 1. Sv39 walks are not cached, so Svinval needs no further work
+  until RAX caches translations.
 
 ---
 
@@ -170,19 +196,20 @@ Remaining optional groups:
 - **RV32 oracle** — RV32 dual-width is unit-tested only; there is no
   `riscv32-linux-gnu` multilib in the environment, so `oracle32` can't build. The
   decode/exec already thread `Xlen::Rv32`; a 32-bit oracle would close it.
-- **qemu-system differential harness** — prerequisite for Tier 1 verification
-  (see above).
-- **Control-flow oracle coverage** — branch/jal/jalr/lui/auipc are unit-tested
-  (excluded from the PC-relative oracle); a PC-aware oracle variant could fold them
-  into the differential sweep.
-- **Performance** — the interpreter is correctness-first; no block/JIT path for
-  RISC-V (cf. the SMIR JIT used for x86). Not needed for the foundational goal.
+- **qemu-system differential harness** — extend the existing qemu-system
+  comparisons to the state of single privileged instructions (see Tier 1).
+- **Control-flow oracle coverage** — `diff_branches` compares the six conditional
+  branches with QEMU, and the compressed corpus includes `c.lui`. The 32-bit
+  `lui`, `auipc`, `jal` and `jalr` encodings are covered by unit tests only; a
+  PC-aware oracle variant could fold them into the differential sweep.
+- **Native code under Sv39** — while Sv39 translation is active, RISC-V code runs
+  in the interpreter. The JIT covers `rax-user` and untranslated machine code.
 
 ---
 
 ## Suggested order
 
-1. **qemu-system oracle harness** (unblocks everything in Tier 1).
-2. **S-mode CSRs + Sv39 walk + sret** → **CLINT/PLIC** → **SBI** → boot OpenSBI/Linux.
+1. **Privileged instruction oracle** based on qemu-system (see Tier 1).
+2. **`mcycle` and `minstret`**, then **Sv48 and Sv57**.
 3. Tier-3 extensions opportunistically (each is a self-contained, verifiable unit).
-4. Tier-2 fidelity gaps last (lowest real-world impact).
+4. Tier-2 fidelity gaps last.

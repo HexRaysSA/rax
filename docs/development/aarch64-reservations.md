@@ -50,8 +50,11 @@ mappings remain usable at those numeric addresses.
 The tracked writer preflights the complete range even when no reservation
 domain exists or the previous domain has expired. Every writer retains a
 per-backing domain through its checked copy, including before the first PE
-exists. A PE registering during that copy joins the same live domain and
-waits for its RAM lock. The registry is released before the copy begins;
+exists. A PE registering during that copy joins the same live domain.
+A write inside one 4096-byte page without a reservation raises a writer count
+for that page and takes no lock. A checkpoint waits for these writers before it
+accesses RAM. All other writes hold the locks of the affected backing during the
+copy. The registry is released before the copy begins;
 RAM copies for unrelated backings do not hold the process-wide registry.
 
 Lock order is domain then local slot; the registry is released before either
@@ -63,18 +66,27 @@ store.
 
 ## Boundaries still requiring audit closure
 
-This component does not serialize reservations. The preserved checkpoint guest
-that loses its outstanding reservation remains a required C-STATE control.
-Whole-VM capture/restore still needs complete private producer state and
-coordinated publication with RAM, devices and pending operations.
+[CPU checkpoints](aarch64-checkpoints/README.md) save the outstanding
+reservation and restore it after RAM, so a guest between `LDXR` and `STXR`
+continues correctly. Whole-VM capture includes the private CPU state. Restoring
+such a record on the software backend publishes RAM, controllers and CPUs
+together.
 
 Raw `GuestMemoryMmap` writes, direct host-pointer writes, independently mapped
 file aliases, external file modifications and mapping replacement do not pass
 through this helper. Their callers must coordinate them with guest execution;
 this domain does not establish all-writer quiescence. Independent process
 address spaces remain separate domains even when their virtual addresses match.
-Native code needs its own admission/ownership proof. This component does not
-close C-STATE, C-SMP, A32-FP or C-HVF.
+This component does not close C-STATE, C-SMP, A32-FP or C-HVF.
+
+Native code runs exclusives through the same monitor. It writes ordinary RAM
+directly through cached page addresses, and `LDXR` drops the cached write
+address of its page. In a VM, no new write address is cached while the page has
+a reservation. In `rax-user`, none is cached while threads run in parallel.
+Otherwise a later store can cache the address again, and native code then writes
+directly to a page that still has a reservation. Only one thread of the process
+runs at a time in that case, and a thread does not keep its reservation across a
+switch to another thread.
 
 ## Validation and assumptions
 
@@ -115,8 +127,8 @@ invalidation takes O(P). An
 exclusive transaction uses O(W) payload space for width W <= 16 bytes and
 O(P) monitor work on a successful write. No throughput claim is made.
 
-High-impact remaining work is private-state persistence and all-writer
-checkpoint coordination. Medium-impact remaining work is independent alias
+Private-state persistence and checkpoint coordination with tracked writers are
+implemented. Medium-impact remaining work is independent alias
 identity and mapping-generation ownership.
 
 Primary implementation reference: archived Arm ASL
@@ -134,8 +146,9 @@ all-target build and debug-feature check. Two existing library tests and the
 Docker/binfmt Linux oracle remained ignored; the Windows-host memory target
 ran zero cases on macOS. This establishes no physical Intel HVF or Windows
 native-runtime result. The final CLI reproduced the cross-PE fix, while fresh
-file restore still lost an outstanding reservation at PC 0x40080fa0 before
-STXR at 0x40081140. The qualification receipt retains exact commands/counts.
+file restore at that revision lost an outstanding reservation at PC 0x40080fa0
+before STXR at 0x40081140; the last paragraph of this page reports the fix. The
+qualification receipt retains exact commands/counts.
 
 The user-adapter binding was separately qualified with a captured parent failure
 (2 passing and 4 failing regressions), then 49 user-CPU tests, 10796 library
@@ -152,13 +165,15 @@ is inferred from these checks.
 The first-write publication change preserves O(R log(D + 2)) registry lookup
 and uses O(R) temporary identity space. Creating a domain additionally prunes
 O(D) registry entries; existing-domain lookup skips that scan. The O(B) checked
-copy and range preflight hold only the backing's domain lock, for B payload
+copy and range preflight hold at most the backing's domain lock, for B payload
 bytes. The original registry-held-copy implementation passed its tests but
 was superseded to avoid blocking unrelated backings during the copy. No
 throughput claim is made. The retained first-domain interleaving is a source-level argument,
 while prefix corruption and its correction were observed in executable tests.
-Whole-VM capture/restore still requires a coordinated transaction across CPU
-private state, RAM, controllers, devices, mappings and pending operations.
+For records with private CPU state, whole-VM restore of the software backend now
+commits that state, RAM, controllers and devices in one transaction. Legacy
+records and native CPU setters do not promise a whole-VM rollback when a restore
+fails. The caller remains responsible for host mapping changes.
 
 The final per-backing writer implementation passed seven reservation tests
 (the parent had five passes and two failures), 10799 library tests, 187

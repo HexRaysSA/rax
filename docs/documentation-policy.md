@@ -6,10 +6,10 @@ This page defines how the rax documentation is organized and what a technical cl
 
 ## One entry point
 
-The repository root [`README.md`](../README.md) is the only complete documentation index.
+The repository root [`README.md`](../README.md) is the only documentation index. It links the maintained guides. It does not list every development record or imported reference.
 
 - Do not add a `README.md` directly below `docs/` or another full table of contents.
-- Every maintained page below `docs/` begins with a link to the root README.
+- Guides linked from the root README begin with a link back to it. Development records do not have to.
 - A detailed page may link to related pages, source, tests, or specifications, but it should not reproduce the entire documentation map.
 - The root README owns project identity, the first runnable command, the execution-path summary, the documentation map, and the top-level boundaries.
 - Breakout pages own the detail required to build, operate, verify, modify, or embed one subsystem.

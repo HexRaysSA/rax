@@ -5,8 +5,9 @@
 The Intel HVF adapter previously inherited the unsupported `deliver_init`
 default. The actual coordinator therefore could not deliver an INIT request to
 a secondary CPU. The SDK-owner baseline reproduces that error before any native
-guest instruction executes. The pending implementation submits INIT to the
-permanent CPU owner and uses complete native publication and rollback.
+guest instruction executes. The implementation submits INIT to the permanent CPU
+owner and uses complete native publication and rollback. It ran natively in run
+42014912978 below.
 
 The architectural reset set follows Intel SDM086 Vol.3A Table11-1 and note2 in
 the [retained manual](../../specifications/x86_64/325462-sdm-vol-1-2abcd-3abcd-4-1.pdf).
@@ -32,8 +33,8 @@ does not execute that implementation. The
 [qualification](qualification.json) records these source boundaries and the
 initial harness failures.
 
-The [actual native consumer](../../../tools/backend/hvf/intel_mmio_native_guest.rs) now
-registers 149 cases. Its first 146 retain the previously qualified programs.
+For run 42014912978 the [actual native consumer](../../../tools/backend/hvf/intel_mmio_native_guest.rs)
+registered 149 cases. Its first 146 retain the previously qualified programs.
 Cases 146-148 create a complete `Vmm` with the HVF backend and 1, 2 or 4 CPUs.
 They reuse the guest bytes from the Linux KVM VMM startup control: a long-mode
 BSP copies a real-mode AP trampoline, sends INIT/SIPI, waits for every AP's RAM
@@ -73,11 +74,19 @@ temporary consumer directories were removed.
 | A1 | INIT preserves the native state outside its reset set | Correct secondary reset | 1/2/4 CPU matrix, full FP bytes, clock offset, syscall MSRs, debug ownership, rollback failures | Confirmed in focused SDK-owner controls |
 | A2 | The SDK admits real-mode startup and protected-mode interrupt continuation | Native SMP execution | Actual 1/2/4-CPU VMM guest programs, exact RAM markers, CPUID IDs and two EOIs per AP | Confirmed in native cases 146-148 of run 42014912978 |
 
-High-impact remaining gates: serialized multi-CPU checkpoint continuation,
-complete KVM private state and the remaining advertised native
-profiles. The startup program receives the CPU count through RAM; it does not
-qualify complete firmware or OS topology discovery. Medium impact: the hosted
-Intel runner is itself a hypervisor guest.
+High-impact remaining gates: complete KVM private state and the remaining
+advertised native profiles. The startup cases receive the CPU count through RAM;
+they do not qualify complete firmware or OS topology discovery. Medium impact:
+the hosted Intel runner is itself a hypervisor guest.
 INIT work and storage are linear in the bounded captured register and XSAVE
-images. The startup observer retains 64 MiB of guest RAM and a CPU-count-sized
+images. The startup observer retained 64 MiB of guest RAM and a CPU-count-sized
 set of markers for each of its three sequential VMs.
+
+As of December 2026: serialized multi-CPU checkpoint continuation has passed on
+hosted Intel macOS, see
+[detached restore](../hvf-native-scheduling/README.md#hosted-intel-guest-startup-and-detached-restore).
+The `mmio` profile of the consumer has 952 cases and keeps the startup cases at
+146-148. The `vmm-startup` profile runs nine cases alone: startup, checkpoint
+continuation and discovery of the CPUs from the firmware tables, each with one,
+two and four CPUs. Every VM now has 128 MiB of guest RAM. Discovery by an
+operating system is not covered.

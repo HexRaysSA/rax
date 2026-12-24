@@ -20,7 +20,9 @@
 //!
 //! Registration replaces what the process inherited for SIGINT. A process that
 //! starts with SIGINT ignored, such as a shell background job, or with SIGINT
-//! blocked therefore runs the callback as well.
+//! blocked therefore runs the callback as well. A blocked SIGINT that arrived
+//! before registration counts as the first interrupt. macOS keeps it for the
+//! main thread, so a program has to register there to see it.
 //!
 //! The callback belongs to the process that registered it. In a child that
 //! `fork` created without a following `exec`, SIGINT takes its default action

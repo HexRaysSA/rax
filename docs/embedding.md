@@ -54,10 +54,13 @@ do not establish a hard wall-clock deadline or remove host I/O.
 The Linux module provides a closed Rust embedding profile on Windows, macOS,
 and Linux. `LinuxConfig::embedded` selects supplied immutable files, captured
 console, seeded entropy, virtual process identity, and guest-local threads,
-signals, clocks, timers, futexes, and shared anonymous mappings. Known calls
-outside its reviewed allowlist return `EPERM`; unknown numbers return `ENOSYS`.
-Host process creation, sockets, filesystem mutation, ptrace, external IPC,
-notifications, and file resizing are not admitted by this profile on any host.
+child processes, signals, clocks, timers, futexes, and shared anonymous
+mappings. Pipes, epoll and event descriptors, pidfds, `AF_UNIX` sockets, and
+System V IPC are also local to the guest. Known calls outside its reviewed
+allowlist return `EPERM`; unknown numbers return `ENOSYS`. Host process creation,
+network sockets, host file changes, ptrace, external IPC, and notifications are
+not admitted by this profile on any host. Sessions with `native_runtime` can
+change files in their private workspace.
 The legacy Unix host-service profile remains available on Unix hosts and is
 explicitly rejected on Windows. Windows ELF startup also rejects missing
 placeholder mapping APIs before guest execution; private PE execution retains
@@ -85,16 +88,15 @@ file-backed mappings. The supplied namespace also resolves dyld and shared-cache
 images; missing inputs never fall back to host files. BSD calls outside the
 profile's audited allowlist return `EPERM` before reading arguments. External
 Mach forwarding is disabled. Host process creation, native descriptors,
-filesystem mutation, host signal/job control, and host credentials are excluded.
+host filesystem changes, host signal/job control, and host credentials are
+excluded. Sessions with `native_runtime` can create and change files in the
+private `/tmp` and `/var/folders` workspace.
 
-On macOS, `native_runtime` also admits Apple's installed Command Line
-Tools package at `/Library/Developer/CommandLineTools` when the initial
-guest environment selects it with `DEVELOPER_DIR` or the host's
-`xcode-select` symlink points there and the guest leaves the setting at its
-default. Tools and SDK resources are read-only and aliases stay inside the
-package. The standard `/Applications/Xcode.app` installation supports
-read-only bundle access when selected through the same setting or its
-`Contents/Developer` path. Bundle aliases remain within its contents.
+On macOS, `native_runtime` also mounts two developer packages read-only when
+they are installed at their standard paths: Apple's Command Line Tools at
+`/Library/Developer/CommandLineTools` and Xcode at `/Applications/Xcode.app`.
+The host's `xcode-select` link gives the default package, and each guest
+command can choose with `DEVELOPER_DIR`. Aliases stay inside each package.
 The installed Xcode 27.2 `xcrun` reaches `xcodebuild`, whose
 `@rpath` framework dependency is rejected by the guest loader policy.
 
@@ -143,9 +145,11 @@ captured streams, supplied mappings, and process-local synchronization.
 
 Boundary bookkeeping adds O(1) state and work per call, apart from cloning a
 terminal diagnostic. Existing per-turn costs (thread/wait polling and guest
-execution) remain unchanged. The closed profiles do not expose mutable guest
-disks, external native services, or whole-process checkpoints. These limitations
-are explicit capability boundaries, independent of the host operating system.
+execution) remain unchanged. The closed profiles have no persistent or
+host-backed writable disk, no external native services, and no whole-process
+checkpoints. The private workspace of a `native_runtime` session is discarded on
+close. These limitations are explicit capability boundaries, independent of the
+host operating system.
 
 ## Build
 
@@ -258,10 +262,13 @@ int main(void) {
     if (st == RAX_OK)
         st = rax_reg_read_u64(engine, RAX_X86_REG_RAX, &value);
 
-    if (st != RAX_OK)
-        fprintf(stderr, "engine: %s\n", rax_engine_errmsg(engine));
-    else
+    if (st != RAX_OK) {
+        char msg[256];
+        rax_engine_errmsg(engine, msg, sizeof(msg));
+        fprintf(stderr, "engine: %s\n", msg);
+    } else {
         printf("RAX = 0x%llx\n", (unsigned long long)value);
+    }
 
     rax_engine_close(engine);
     return st == RAX_OK ? 0 : 1;
@@ -279,8 +286,8 @@ Production code should check every status. A clean execution stop is reported th
 
 rax::Engine engine(rax::Arch::X86, RAX_MODE_64);
 engine.memWrite(0x1000, code);
-engine.hookCode([](rax::Engine&, std::uint64_t pc, std::uint32_t size) {
-    // Observe one instruction on a stepping-capable engine.
+engine.hookCode([](rax::Engine&, std::uint64_t pc, std::uint32_t) {
+    // Observe one instruction. The size argument is always 0.
 });
 engine.setReg(RAX_X86_REG_RSP, std::uint64_t{0x8000});
 engine.start(0x1000);
@@ -291,14 +298,14 @@ The wrapper improves lifetime and error handling; it does not make one engine sa
 
 ## Optional C API features
 
-The C API forwards selected engine features under names that differ from the root package:
+The C API forwards selected engine features. `jit` forwards to the root feature `smir-jit`; `kvm`, `hvf`, and `trace` have the same names as in the root package:
 
 | Feature | Current documented effect |
 |---|---|
 | `jit` | enables the native SMIR hot-block JIT for the supported embedding path |
 | `kvm` | builds KVM capability, but the C backend selector does not yet expose KVM |
-| `hvf` | builds Hypervisor.framework capability |
-| `trace` | enables verbose instruction tracing |
+| `hvf` | builds the Hypervisor.framework code, but the C backend selector does not expose HVF |
+| `trace` | compiles the engine's x86-64 instruction trace, but no C function starts it |
 
 Example:
 
@@ -313,7 +320,7 @@ Do not translate root `smir-jit` commands mechanically into `rax-capi`; inspect 
 The C interface is defined by `capi/include/rax.h` rather than generated from Rust layout. The current contract includes:
 
 - frozen status and enum values;
-- sized/versioned or reserved structures for extension;
+- a size, a version, or reserved fields in most structures for extension;
 - no Rust allocation or pointer escaping through returned analysis records;
 - caller-owned input/output buffers;
 - explicit two-call sizing for variable-length outputs;
@@ -331,7 +338,7 @@ The embedding API manages non-overlapping, page-aligned guest regions. The engin
 Important distinctions:
 
 - host API reads/writes operate on mapped guest storage according to the host-access contract;
-- guest virtual reads/writes and translation depend on guest paging state;
+- guest virtual reads, writes, and translation follow the guest page tables on x86 and AArch32 only; system-mode AArch64 engines return the same address even when the guest MMU is on, and RV64, Hexagon, and Cortex-M engines have no address translation;
 - permissions apply to guest execution/access semantics and are not identical to the host helper API;
 - regions can be placed at arbitrary 64-bit guest addresses, but mappings may not overlap;
 - at least one region must remain mapped under the current opener contract.
@@ -345,7 +352,7 @@ Each architecture owns a register-ID namespace. The header exposes:
 - family macros for indexed register sets;
 - named aliases for common registers;
 - natural-width query through `rax_reg_size`;
-- byte-array access for vector registers;
+- byte-array access for vector registers, except that [Hexagon V registers](../capi/README.md#registers) can be written but not read (`RAX_ERR_INTERNAL`);
 - convenience `u64` accessors for scalar values.
 
 Values are represented little-endian at the byte-buffer boundary. Architecture-specific subregister rules still apply—for example, x86 `EAX` writes zero-extend into `RAX`, while narrower writes preserve unaffected bits.
@@ -384,7 +391,7 @@ rather than assuming support from the architecture name.
 The API provides hooks for:
 
 - instruction/code entry;
-- basic-block entry;
+- block entry: the first instruction of a run, and the first instruction after the PC moves backward, or forward by more than 15 bytes from the last instruction (shorter forward transfers and jumps to the same address are not reported; on Hexagon, falling through a full 16-byte packet is reported);
 - interrupts;
 - port input/output;
 - MMIO reads/writes;
@@ -409,7 +416,7 @@ Use:
 
 Do not interchange their files or compatibility expectations.
 
-C API contexts are versioned. ABI 1.5 writes context format 2, which stores the x86 x87 registers in their exact 80-bit encoding, and still restores format 1 contexts from ABI 1.4 and earlier. An ABI 1.4 library cannot restore a format 2 context. ABI 1.7 uses format 3 only for AArch32 user engines, adding both thread-pointer registers and the local exclusive monitor; other engines continue writing format 2. Older libraries cannot restore format 3.
+C API contexts are versioned, and the format depends on the architecture. Current engines write format 7 (x86), 8 (AArch64), 5 (system-mode AArch32), 3 (user-mode AArch32), 11 (AArch32 with an explicit profile), 6 (RISC-V), 9 (Cortex-M), or 10 (Hexagon). Formats 1 and 2, and the older AArch64 format 4, can still be restored. Older libraries cannot restore the newer formats. The [C API README](../capi/README.md#user-mode-execution-abi-15) and the header describe what each format retains.
 
 ## User-mode execution
 
@@ -441,7 +448,7 @@ The C API README currently describes full memory/register/run/reset/context surf
 - AArch64;
 - RV64;
 - AArch32/ARMv7;
-- Hexagon;
+- Hexagon, except reads of the V registers;
 - Cortex-M (since ABI 1.5: a Cortex-M4 without the Floating-point Extension, whose System Control Space is reached through registers rather than memory).
 
 User mode is available for x86, AArch64, AArch32 (ABI 1.7), and RV64.
@@ -452,13 +459,13 @@ Query at runtime. Do not compile an architecture table into downstream logic wit
 
 ## Threading and lifetime
 
-One `rax_engine` handle is not thread-safe. Drive it from one thread at a time. Distinct handles have independent state and may run concurrently on different threads.
+One `rax_engine` handle is not thread-safe. Drive it from one thread at a time; only `rax_emu_stop` may be called from another thread during a run. Distinct handles have independent state and may run concurrently on different threads. Use `rax_vm_*` to run several vCPUs in parallel.
 
 The library:
 
 - owns the engine object until `rax_engine_close`;
 - copies caller data rather than retaining caller buffers under the documented APIs;
-- does not launch hidden worker threads;
+- starts no threads for an `rax_engine` (process handles, parallel `rax_vm_run` calls, and batch calls with more than one worker do start threads);
 - does not use process-global emulator state for normal engines;
 - validates arguments at the FFI boundary.
 
@@ -539,11 +546,11 @@ CPU execution costs. No mappings may be changed concurrently through retained
 address-space clones.
 
 The Windows personality is compiled on Windows as well as Unix hosts; native
-scheduler tests run on Linux, macOS, and Windows. Host file identity and deferred
-deletion on Windows still use the existing unsupported-path result where stable
-identity is unavailable; enabling the module does not establish host-filesystem
-semantic parity. This limitation must be resolved before exposing unrestricted
-host filesystem services through process embedding.
+scheduler tests run on Linux, macOS, and Windows. On Windows hosts, files have a
+stable volume and file identity, but deferred deletion is not available.
+Enabling the module does not establish host-filesystem semantic parity. This
+limitation must be resolved before exposing unrestricted host filesystem
+services through process embedding.
 
 ### Supplied PE images and captured console
 

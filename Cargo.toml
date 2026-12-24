@@ -166,7 +166,10 @@ description = "Multi-ISA emulator and virtual-machine monitor"
 license = "MIT AND BSD-3-Clause"
 repository.workspace = true
 readme = "README.md"
-# Ship engine source, not reference documents, guest images or local research.
+# These patterns select the executables and compatibility re-exports in src/, but
+# Cargo cannot make the package. `cargo package -p rax` is refused, because the
+# engine crates under crates/ are path dependencies without a version. Build rax
+# from the repository checkout.
 include = [
     "/src/**/*.rs",
     "/Cargo.toml",
@@ -663,13 +666,14 @@ x86_64-suite = []
 x86-suite = ["x86_64-suite"]
 # SMIR native hot-block JIT tier (x86-64 and AArch64 hosts). ON by default: it is
 # fail-safe: each host backend admits only operations covered by its register,
-# flag, memory, and feature gates, otherwise execution remains interpreted. The
-# x86-64 host supports helper-backed memory/call regions and verification mode;
-# the x86-on-AArch64 path is legacy-GPR scalar-only with an exact CF/ZF/SF/OF
-# bridge and architecture-specific width/flag-contract validation. RISC-V uses
-# a state-backed scalar/helper ABI on both x86-64 and AArch64 hosts. Brings in
-# the Unix W^X exec-mmap runtime and vCPU integration. Disable x86 hot-region
-# promotion at runtime with RAX_NO_JIT=1.
+# flag, memory, and feature gates, otherwise execution remains interpreted. Both
+# hosts compile x86, Arm, RISC-V and Hexagon guest code; docs/architecture/smir.md
+# lists the guests, hosts and machines. x86 guests on AArch64 hosts are limited
+# to scalar integer code with selected loads and stores, which run through
+# helpers. Their vector code, locked operations and divides stay interpreted.
+# The executable-memory runtime covers Unix and Windows. The CI test lanes use
+# this feature on Linux and Apple Silicon macOS only. RAX_NO_JIT disables native
+# code at runtime for every guest architecture. Any value counts, including 0.
 smir-jit = [
     "rax-backend?/smir-jit",
     "rax-backend-emulator?/smir-jit",
@@ -730,9 +734,8 @@ tracing-subscriber = { version = "0.3.19", optional = true, features = ["env-fil
 # another crate requests, so no dependency may enable vm-memory's defaults.
 #
 # The version is pinned EXACTLY (`=0.17.1`) because the `[patch.crates-io]`
-# entry below supplies that version. 0.17.1 is yanked, and a caret `^0.17.1`
-# would also accept 0.17.2, a facade for the renamed `vm-memory-new` that the
-# patch does not replace.
+# entry below supplies that version. A caret `^0.17.1` would also accept 0.17.2,
+# a facade for the renamed `vm-memory-new` that the patch does not replace.
 vm-memory.workspace = true
 
 # Instruction oracle output.
@@ -786,10 +789,13 @@ kvm-bindings.workspace = true
 kvm-ioctls.workspace = true
 
 [patch.crates-io]
-# Exact upstream 0.17.1 plus a Windows external-allocation ownership constructor,
-# a non-Unix wasm anonymous-memory backend, and checked region offsets for the
-# wasm32 host (vendor/vm-memory/RAX-PATCHES.md). No upstream version, feature
-# default, or Unix mapping behavior changes.
+# Upstream 0.17.1 with local changes: two Windows constructors for external
+# allocations (one with an owner, one with an access validator as well), a
+# non-Unix wasm anonymous-memory backend, checked region offsets for the wasm32
+# host, hand-written error traits in place of the thiserror dependency, and
+# explicit lifetimes in return types. vendor/vm-memory/RAX-PATCHES.md has the
+# full list. No upstream version, feature default, or Unix mapping behavior
+# changes.
 vm-memory = { path = "vendor/vm-memory" }
 
 [[test]]

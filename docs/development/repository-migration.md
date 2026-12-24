@@ -917,7 +917,7 @@ grouped by operation under `arithmetic/` and `logic/`.
 The original `trampolines/aarch64.rs` and `trampolines/aarch32_x86_64.rs`
 checks now live in `crates/smir/src/runtime/admission/`. Cross-target
 filenames list the guest first and host second. The same directory owns
-`x86_64_to_aarch64.rs` and its `nzcv.rs` flag conversions. The `x86_64/`
+`x86_64_to_aarch64/`, whose `nzcv.rs` holds the flag conversions. The `x86_64/`
 subtree contains flag liveness and scalar admission rules previously in
 `trampolines/{jit,misc,xchg}.rs`. Stack sequences live in
 `crates/smir/x86_64/src/admission/scalar/stack.rs` alongside x86-64 host checks.
@@ -1305,12 +1305,14 @@ code compiles.
 | Cross targets and wasm | [Ten Linux targets and two wasm targets](https://github.com/HexRaysSA/rax/actions/runs/51151334438) build | The two Darwin builds did not get a runner. Local type checks pass for both |
 
 The push and nightly lanes cover the HVF adapters without creating a virtual
-machine. Two manual workflows run native guests on a hosted Intel Mac:
+machine. Two manual workflows run native guests on a hosted Intel Mac.
+[`native-intel-hvf-mmio.yml`](../../.github/workflows/native-intel-hvf-mmio.yml)
+last passed on [`01bcb515b`](https://github.com/HexRaysSA/rax/actions/runs/51192071974),
+after the baseline.
 [`native-intel-hvf-checkpoint.yml`](../../.github/workflows/native-intel-hvf-checkpoint.yml)
-last passed on [`fea2473f1`](https://github.com/HexRaysSA/rax/actions/runs/46275703753)
-and [`native-intel-hvf-mmio.yml`](../../.github/workflows/native-intel-hvf-mmio.yml)
-on [`cde6a2197`](https://github.com/HexRaysSA/rax/actions/runs/46332448679).
-Both commits are older than the baseline. No workflow runs the Apple Silicon
+last passed on [`fea2473f1`](https://github.com/HexRaysSA/rax/actions/runs/46275703753),
+before the baseline, and [failed on `01bcb515b`](https://github.com/HexRaysSA/rax/actions/runs/51192067352).
+No workflow runs the Apple Silicon
 adapter natively. Its results come from a
 [local machine](native-arm64-checkpoints/README.md).
 
@@ -1322,8 +1324,8 @@ passes, but not every oracle runs there:
 | AArch64, `arm_diff` | All comparisons skip, since the runner has no `aarch64-linux-gnu-gcc` | 528 tests pass and 370 fail |
 | RISC-V, `riscv_diff` and `riscv_vector` | All comparisons skip, since the runner has no `libc6-dev-riscv64-cross` to build the oracles | 61 of 63 tests pass. `diff_vsetvl` and `diff_v_reserved_encoding_validation` fail |
 | AArch32, `arm_diff32` | Runs, and must find its oracles | Passes |
-| Hexagon | Runs, and must find its oracles | Passes, but 35 control-flow cases need `qemu-system-hexagon` |
-| x86-64 APX Map 4 and generated EVEX forms | Skipped, since the LLVM of the runner can't assemble them | Passes |
+| Hexagon | Runs, and must find its oracles | Passes, but skips 35 control-flow cases that need `qemu-system-hexagon` and eight HVX floating-point comparisons that need the Qualcomm `qemu-hexagon` named by `RAX_HEXAGON_QCOM_QEMU` |
+| x86-64 APX Map 4 and generated EVEX forms | Skipped, since the LLVM of the runner can't assemble them | The test targets pass, but no case is compared. QEMU 11.0.3 rejects all 93 APX Map 4 cases, and the EVEX oracle does not build, because the compilers reject the `-mvp2intersect` option that the test passes |
 
 The baseline `2fb910cee` fails the same tests by name on that host. The workflow
 skipped as many comparisons at `ba7c9eaff`, before the baseline.

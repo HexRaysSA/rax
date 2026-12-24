@@ -6,6 +6,9 @@
 //! memory traffic.
 //!
 //! Usage: cargo run --release --example bench_mem [iterations]
+//!   iterations defaults to 0x1000_0000. It is read as hexadecimal, with or
+//!   without 0x, so 1000 means 4,096. A value is read as decimal only if it does
+//!   not fit in 32 bits as hexadecimal.
 
 use std::sync::Arc;
 use std::time::Instant;

@@ -13,7 +13,7 @@ For an ordinary launch:
 CLI override > TOML value > image/host detection > built-in default
 ```
 
-For `--checkpoint`, the checkpoint’s embedded configuration is the starting point, followed by explicit CLI overrides.
+For `--checkpoint`, the checkpoint’s embedded configuration is the starting point, followed by explicit CLI overrides. A TOML file given together with `--checkpoint` is parsed, but its settings are ignored. Host settings such as the threading mode, quantum and I/O threads are not in the checkpoint. Set them [on the command line](command-line.md#--checkpoint-file).
 
 A configuration file does not prevent image detection from filling an omitted architecture. To eliminate ambiguity in reproducible scripts, specify both `arch` and `backend`.
 
@@ -44,7 +44,6 @@ memory = "512M"
 kernel = "guests/linux/aarch64/Image"
 initrd = "guests/linux/aarch64/initramfs.cpio"
 cmdline = "console=ttyAMA0 earlycon=pl011,mmio32,0x09000000"
-aarch64_isa = "v8_0"
 ```
 
 ### RISC-V bare-metal
@@ -85,7 +84,7 @@ cortex_r
 riscv64
 ```
 
-The architecture chooses a CPU family and influences machine selection. It does not promise that every architecture has a Linux-capable board.
+The architecture chooses a CPU family and influences machine selection. It does not promise that every architecture has a Linux-capable board. The file accepts `armv8a32` and `cortex_r`, but no backend can start them.
 
 ### `backend`
 
@@ -97,17 +96,19 @@ emulator
 hvf
 ```
 
-Host-aware defaults exist, but explicit configuration is preferable for reproducible use. Unsupported host/guest combinations fail validation or initialization rather than silently becoming equivalent to the requested backend.
+The [default](command-line.md#--backend-backend) depends on the host and the guest architecture, so explicit configuration is preferable for reproducible use. Unsupported host/guest combinations fail validation or initialization rather than silently becoming equivalent to the requested backend.
 
 ### `memory`
 
-Guest RAM as an integer byte count or suffixed string:
+Guest RAM as a quoted string with a byte count or a suffixed size:
 
 ```toml
-memory = "512M"  # Equivalent to 536870912 bytes
+memory = "512M"  # Equivalent to "536870912"
 ```
 
-The built-in default is 512 MiB. Values below 128 MiB are rejected.
+A bare TOML integer is rejected.
+
+The default is 512 MiB, or 128 MiB for `arch = "armv5tej"` and `hexagon_board = "comet"`. Values must be between 128 MiB and 64 GiB. `armv5tej` allows at most 256 MiB and Hexagon at most 4 GiB. Comet RAM must also end at or below `0xab000000`.
 
 ### `vcpus`
 
@@ -117,7 +118,7 @@ Configured virtual-CPU count:
 vcpus = 1
 ```
 
-The minimum is one. The runtime schedules online vCPUs. The machine and backend determine how secondary CPUs start and receive interrupts. See [VM SMP](status-and-limitations.md#vm-smp).
+The minimum is one, and Comet requires exactly one. The runtime schedules online vCPUs. The machine and backend determine how secondary CPUs start and receive interrupts. See [VM SMP](status-and-limitations.md#vm-smp).
 
 ### `kernel`
 
@@ -200,10 +201,10 @@ Default: `little`.
 Optional explicit entry address:
 
 ```toml
-hexagon_entry = "0x10000"  # Equivalent to 65536
+hexagon_entry = "0x10000"  # Equivalent to "65536"
 ```
 
-Use the representation accepted by the current address deserializer. Hexadecimal strings are the least ambiguous for documentation.
+Every address field takes a quoted string with a decimal or `0x` value. A bare TOML integer is rejected.
 
 ### `hexagon_load_addr`
 
@@ -217,7 +218,7 @@ Do not override ELF metadata without a machine-specific reason.
 
 ## Arm ISA selectors
 
-These fields configure architectural profiles used by their corresponding software cores. A profile name is not a blanket statement that every optional extension associated with that architecture revision is implemented.
+Only `aarch32_isa` changes the emulated CPU. `aarch64_isa`, `cortexm_isa` and `cortexr_isa` are accepted and saved in checkpoints, but currently have no effect. A profile name is not a blanket statement that every optional extension associated with that architecture revision is implemented.
 
 ### `aarch64_isa`
 
@@ -308,6 +309,8 @@ Default: `v7_r`.
 
 ## Arm load and platform fields
 
+`arm_entry` and `arm_load_addr` apply only to `arch = "armv5tej"`. The other Arm machines ignore them.
+
 ### `arm_entry`
 
 Optional Arm entry address:
@@ -326,20 +329,20 @@ arm_load_addr = "0x80000"
 
 ### `arm_dtb`
 
-Path to a device tree blob used by the selected Arm machine path:
+Path to a device tree blob for a 32-bit Arm Linux board:
 
 ```toml
 arm_dtb = "guests/microkernel/dtb/s3c6410-smdk6410.dtb"
 ```
 
-This is the TOML equivalent of the CLI `--dtb` input. The AArch64 virtual machine’s generated DTB path should not be confused with an arbitrary external DTB.
+This is the TOML equivalent of the CLI `--dtb` input. The S3C64xx board needs a device tree, either from this field or from `dtbs/s3c6410-smdk6410.dtb` next to the kernel. The ARMv5TEJ boards accept one. The AArch64 virtual machine generates its device tree and ignores the field.
 
 ## PCI storage
 
 Use `[storage.nvme]` or `[storage.ahci]` for an x86 raw disk image.
 Paths are relative to the configuration file. Each table requires `path`.
 The optional `mode` accepts `read_only`, `read_write` or `copy_on_write`.
-The example shows the default mode and size limit.
+The optional `max_bytes` takes a quoted size like `memory`. The example shows the default mode and size limit.
 
 ```toml
 [storage.nvme]
@@ -353,15 +356,15 @@ max_bytes = "4G"
 | Field | Type | Built-in behavior | CLI equivalent |
 |---|---|---|---|
 | `arch` | architecture enum | detected from known image metadata, otherwise x86-64 | `--arch` |
-| `backend` | backend enum | host-aware, then constrained by guest architecture | `--backend` |
-| `memory` | size | 512 MiB; minimum 128 MiB | `--memory` |
+| `backend` | backend enum | selected by [host and guest architecture](command-line.md#--backend-backend) | `--backend` |
+| `memory` | quoted size | 512 MiB, or 128 MiB for ARMv5TEJ and Comet. See [limits](#memory). | `--memory` |
 | `vcpus` | integer | 1 | `--vcpus` |
 | `threading_mode` | enum | `auto`, also accepts `parallel` and `deterministic` | `--threading-mode` |
 | `clock_mode` | enum | `wall` by default. See [scheduling restrictions](command-line.md#scheduling-and-time) for `retired` and `retired_with_idle`. | `--clock-mode` |
-| `quantum` | integer | 1,000 instructions or packets | `--quantum` |
+| `quantum` | integer | 32,768 instructions or packets for software vCPUs with their own host threads. A value of 1,000 also selects 32,768. The [round-robin scheduler](command-line.md#scheduling-and-time) ignores this value. | `--quantum` |
 | `hvf_parallel_vcpus` | boolean | false | `--hvf-parallel-vcpus` |
-| `io_threads` | integer | 2 workers, zero for inline I/O | `--io-threads` |
-| `tso_policy` | enum | `auto`, also accepts `strict` and `relaxed` | `--tso-policy` |
+| `io_threads` | integer | 2 workers for the NVMe and AHCI controllers. I/O runs inline with zero, with `deterministic` threading or with a retirement clock. | `--io-threads` |
+| `tso_policy` | enum | `auto`, also accepts `strict` and `relaxed`. The values currently have no effect. | `--tso-policy` |
 | `kernel` | path | required for ordinary launch | `--kernel` |
 | `initrd` | path | optional | `--initrd` |
 | `cmdline` | string | architecture-specific default | `--cmdline` |
@@ -370,14 +373,14 @@ max_bytes = "4G"
 | `hexagon_endian` | enum | little | `--hexagon-endian` |
 | `hexagon_entry` | address | image/machine-derived | `--hexagon-entry` |
 | `hexagon_load_addr` | address | image/machine-derived | `--hexagon-load-addr` |
-| `aarch64_isa` | enum | V8.0 | no direct CLI selector |
+| `aarch64_isa` | enum | V8.0, no effect | no direct CLI selector |
 | `aarch32_isa` | enum | `v7_a` or `v5_t_e_j` for ARMv5TEJ | `--aarch32-isa` |
 | `arm_board` | enum | `versatile_pb`, `integrator_cp`, `s3c64xx` or `s5l8900` | `--arm-board` |
-| `cortexm_isa` | enum | V7-M | no direct CLI selector |
-| `cortexr_isa` | enum | V7-R | no direct CLI selector |
-| `arm_entry` | address | image/machine-derived | `--arm-entry` |
-| `arm_load_addr` | address | image/machine-derived | `--arm-load-addr` |
-| `arm_dtb` | path | machine-generated or absent, depending on path | `--dtb` |
+| `cortexm_isa` | enum | V7-M, no effect | no direct CLI selector |
+| `cortexr_isa` | enum | V7-R, no effect | no direct CLI selector |
+| `arm_entry` | address | image/machine-derived, ARMv5TEJ only | `--arm-entry` |
+| `arm_load_addr` | address | image/machine-derived, ARMv5TEJ only | `--arm-load-addr` |
+| `arm_dtb` | path | [needed by S3C64xx](#arm_dtb), optional for ARMv5TEJ, ignored by AArch64 | `--dtb` |
 | `pci_devices` | boolean | enabled by an image attachment, otherwise false | `--pci-devices` |
 | `storage` | table | no images attached | [Raw disk images](command-line.md#raw-disk-images) |
 
@@ -392,12 +395,15 @@ Before an ordinary machine starts, configuration validates at least:
 - selected backend and guest architecture are not an explicitly unsupported combination;
 - architecture-specific values parse and belong to the exposed enum.
 
+Unknown top-level keys are ignored without a message, so a misspelled field keeps its default. Unknown keys in the `[storage]` tables are errors.
+
 The source currently constrains important combinations:
 
-- Hexagon uses the software emulator;
-- 32-bit Arm profiles use the software emulator;
-- AArch64 KVM is not the current backend path;
-- HVF depends on macOS host architecture and compiled feature support.
+- Hexagon and `riscv64` use the software emulator, and any other backend is rejected;
+- `armv7a`, `armv5tej` and `cortex_m` use the software emulator, and any other backend is rejected;
+- `armv8a32` and `cortex_r` have no working backend;
+- AArch64 with KVM is rejected;
+- HVF runs x86-64 guests on Intel macOS and AArch64 guests on Apple Silicon, in a build with the `hvf` feature.
 
 When a configuration fails, do not “fix” it by silently substituting another backend in documentation. State the supported combination.
 
@@ -433,7 +439,7 @@ The corresponding Cargo features must still be compiled.
 - Pin `arch` and `backend` rather than relying on host-aware defaults in automation.
 - Record the exact guest image hash; a filename is not provenance.
 - Keep architecture profile and machine model coherent.
-- Do not set `vcpus > 1` to imply SMP.
+- Check the [VM SMP](status-and-limitations.md#vm-smp) list before you set `vcpus` above 1. Only the machines in that list give the guest more than one running CPU.
 - Treat checkpoint-embedded configuration as revision-sensitive state.
 - Keep debugging and measurement switches in the invocation or test harness so persistent machine configuration remains reusable.
 

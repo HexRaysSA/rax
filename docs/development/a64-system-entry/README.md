@@ -5,16 +5,20 @@
 `AArch64Cpu::step_system` and `step_system_with_fault_exit` attempt at most one
 original instruction. A hot native instruction returns through the bounded
 entry described in [bounded native execution](../a64-bounded-native/README.md).
-They poll the existing interrupt/timer state on each attempt. A public call
-cannot enter an ordinary multi-instruction region or run a newly promoted loop
-after retiring an interpreted backedge.
+They poll the existing interrupt/timer state on each attempt. Neither function
+can enter an ordinary multi-instruction region or run a newly promoted loop
+after retiring an interpreted backedge. `AArch64Cpu::step_system_accelerated`
+takes an instruction budget and can run multi-block native regions within it.
 
-The software adapter shares one entry-selection and retirement-publication
-helper between `VCpu::run` and instruction stepping. A system batch permits at
-most 65,536 attempts; an exit can return earlier. Waits, exceptions and other
-nonretiring transitions need not consume a retirement, so attempts and retired
-instructions are different quantities. Access recording selects interpretation
-to preserve the existing fetch/data observation stream.
+On the wall clock, `VCpu::run` of the software adapter uses
+`step_system_accelerated` when native code is available and the embedder does
+not request fault exits. Instruction stepping, fault exits and the other paths
+use the one-instruction functions. Both routes publish retirement in the same
+way. A system batch permits at most 65,536 attempts; an exit can return earlier.
+Waits, exceptions and other nonretiring transitions need not consume a
+retirement, so attempts and retired instructions are different quantities.
+Access recording selects interpretation to preserve the existing fetch/data
+observation stream.
 
 ## Observation and checkpoint contract
 
@@ -31,13 +35,17 @@ observed_after = observed_before + delta (mod 2^64)
 
 This preserves restored observation phase and publishes instructions completed
 before shutdown. It does not add a wire field, change the C ABI, or serialize a
-native cache. The private AArch64 context remains `RAXA6403`; caches remain
-derived state and are reconstructed after restoration.
+native cache. Caches remain derived state and are reconstructed after
+restoration. The private AArch64 context uses `RAXA6404` with a VM clock,
+`RAXA6409` with an owned GIC and `RAXA6410` with both. `RAXA6403` is written only
+for a CPU with neither.
 
 The legacy multi-instruction compiler and generic region runner are compiled
 only into library tests. Existing lowering tests can invoke those helpers
-explicitly; ordinary production system entry cannot. The existing EL0 PAuth
-path calls its checked single-instruction executor directly.
+explicitly; ordinary production system entry cannot. For a call with a budget,
+production system entry compiles multi-block regions with a separate compiler,
+`crates/isa/arm/src/aarch64/jit/compile.rs`. The existing EL0 PAuth path calls
+its checked single-instruction executor directly.
 The existing [EL0 embedder regression](../../../crates/backend/emulator/src/arm/aarch64/user_tests/mod.rs),
 `pauth_user_native_frontier_preserves_single_step_memory_recording`, requires
 one actual native entry after recording is disabled and verifies exact fetch

@@ -13,15 +13,23 @@ behavior. Error status alone cannot distinguish those cases.
 
 ## Internal accounting contract
 
-The architecture-neutral budget helper has two internal error policies:
+The architecture-neutral budget helper has two error policies:
 
 | Policy | Failed-step accounting | Selected by |
 | --- | --- | --- |
-| `NoRetirement` | Return the original error with earlier successful retirements; preserve any charged backend meter. | Default `VCpu` implementation and AArch64 user-mode budgets. |
-| `CounterDelta` | Validate and publish the counter's completed-retirement delta before returning the original error. | AArch64 software system budgets. |
+| `NoRetirement` | Return the original error with earlier successful retirements; preserve any charged backend meter. | Default `VCpu` implementation (including the GSC board), AArch64 user-mode budgets, x86-64 stepping, the S3C64xx board, and user-mode and embedded RISC-V harts, which have no shared CLINT and PLIC. |
+| `CounterDelta` | Validate and publish the counter's completed-retirement delta before returning the original error. | AArch64 software system budgets that step exactly, and RV64 harts of the generic machine, which share a CLINT and PLIC. |
 
-The policy and helper remain crate-internal. Public trait signatures, C ABI,
-and serialized private fields are unchanged. The AArch64 system observation
+AArch64 system budgets step exactly when the budget is one instruction, on a
+retired clock, and with fault exits, access recording, `RAX_WATCH` or
+`RAX_TRACE_REG`. Wall-clock AArch64 budgets of more than one instruction use
+neither policy. They return an error of the firmware call without the retired
+count, and report a CPU error as an unknown exit with the retired count.
+
+The policy and helper are public items of the `rax-contracts` crate, in
+[`rax_contracts::budget`](../../../crates/contracts/src/budget/mod.rs). The CPU
+and backend crates call them. The C ABI and serialized private fields are
+unchanged. The AArch64 system observation
 count already records completed retirement; its publication precedes firmware
 completion. The previously qualified
 [system-entry](../a64-system-entry/README.md) and
@@ -96,10 +104,13 @@ Focused passing tests alone do not establish completion.
 | ER1 | Completed guest retirement precedes some host firmware errors and must remain in the budget and clock. | Actual HVC/SMC, prior work, wrapping observation phase, budget-edge errors and continuation. No prior CPU retirement, or divergent returned/clock units, falsifies it. | Confirmed within the recorded real-adapter host-error matrix. |
 | ER2 | A charged failed attempt is not necessarily a retirement. | Both internal policies and actual eBPF/SBPF meter regressions. Charging the failed unit to the clock or changing its error falsifies it. | Confirmed by both policy tests and actual eBPF/SBPF integration controls. |
 
-High impact: complete backend/private/in-flight state, pending completion frames,
-coordinated external writers, transactional late-failure restoration, hardware
-and other-ISA native entry, additional ARM/wait/event profiles, and physical
-Intel HVF remain separate requirements. The four full findings remain incomplete.
+Complete checkpoints now carry private CPU contexts, in-flight port transactions
+and pending completions. For software CPUs, restore prepares the replacements
+before it changes the VM. Complete KVM and HVF bundles are written into the
+existing vCPUs, and an in-place restore writes the previous state back if a step
+fails. Restoring an older file without these private and shared records does not
+guarantee a whole-VM rollback. High impact: that missing rollback, coordination of
+external writers and physical Intel HVF remain separate requirements.
 Medium impact: other backend completion-error classifications require their own
 evidence before adopting committed-counter accounting. The helper adds O(1)
 time and O(1) auxiliary space per attempt; a K-attempt budget remains O(K), apart

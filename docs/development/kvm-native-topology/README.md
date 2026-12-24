@@ -112,6 +112,8 @@ private/shared/in-flight checkpoint production, coordinated restore, full
 clocks/replay, remaining A32/HVF profiles and physical Intel HVF execution
 remain separate full requirements. AMD/Hygon
 field matrices are synthetic; no physical AMD/Hygon runtime result is claimed.
+Since `799f0f2a8b`, whole-VMM checkpoints record and restore the private, shared
+and pending I/O state; see [native CPU ownership](../kvm-native-owner.md#public-vmm-checkpoint-records).
 
 The current-source probe at `4b2bff02` used the same Linux
 `6.8.0-138-generic` guest image and a fresh CLI build. Linux reported

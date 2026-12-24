@@ -45,7 +45,7 @@ These are baseline failures, not passing postcondition tests.
 
 | ID | Assumption | Basis | Dependent result | Stress test | Falsification probe | Status |
 |---|---|---|---|---|---|---|
-| N1 | Guest threads in one process execute serially on one host scheduler thread | `scheduling::Scheduler` selects/runs one thread per slice | Host wait-map and ownership transition needs no host mutex | Multiple peers, completed polls, callback reentry | Observe simultaneous guest `run` calls mutating one `Proc` | Confirmed for current scheduler |
+| N1 | The process mutex serializes changes to the host wait map and lock ownership | Guest threads run on separate host threads by default, and `scheduling/parallel.rs` holds the process mutex for every service | Host wait-map and ownership transition needs no further host lock | Multiple peers, completed polls, callback reentry | Observe a service mutating one `Proc` without the process mutex | Confirmed by source |
 | N2 | RAX's synthetic SRW/critical-section words are an internal profile, not a native Windows private layout | `sync.rs` encodes host ownership/waiters and validates its own SRW word | Exact old-word allowance and lazy reconciliation | Read-only/unmapped storage, hostile changed word, new shared acquirer | A claimed native-private-layout API exposes a conflicting required word | Retained; native word-layout equivalence unknown |
 | N3 | Peer-held lock ownership survives peer termination for detach callbacks | Microsoft `ExitProcess` deadlock remark and current guest storage contract | Do not unlock dead owners | Caller acquisition while terminated peer owns CS/SRW | Selected native reference shows required owner release | Confirmed contract; native private representation unknown |
 | N4 | The selected ordinary PE fixtures have genuine compiler-selected startup and unchanged binaries | Retained fixture producer/IAT/entry receipts and immutable image check | Ten integration acceptance cells | `main`/`wmain`, three ABIs, 1/4096 slices | Rebuild/IAT/entry differs or image bytes mutate | Confirmed producer/guest evidence; native Windows execution unknown |
@@ -95,12 +95,12 @@ existing object-manager release costs.
 
 | Impact | Evidence and boundary | Blocks this group? |
 |---|---|---|
-| High | ARM64 user adapter clears the exclusive monitor on every budget yield, so ordinary startup's `LDAXR`/`STLXR` loop at slice 1 does not progress | No; distinct CPU/scheduler contract requiring direct CLREX and actual-switch tests |
-| High | Shared direct x87 decoder treats a 32-bit absolute ModR/M displacement as EIP-relative without checking `CS.L` | No; separate ISA correction; ordinary fixtures here do not depend on that addressing form |
+| High | The ARM64 user adapter cleared the exclusive monitor on every budget yield, so ordinary startup's `LDAXR`/`STLXR` loop at slice 1 did not progress. Fixed on 2026-09-28: a budget yield keeps the reservation, see [AArch64 exclusive monitor](windows-arm64-exclusive.md) | No; distinct CPU/scheduler contract |
+| High | The shared direct x87 decoder treated a 32-bit absolute ModR/M displacement as EIP-relative without checking `CS.L`. Fixed on 2026-09-28, see [x87 compatibility-mode addressing](windows-x87-compat-address.md) | No; separate ISA correction; ordinary fixtures here do not depend on that addressing form |
 | High | General Windows language personality, NLS/math delivery and full stdio are unfinished | No claim of full userland or arbitrary programs |
 | Medium | Detach-time `CreateThread` admission and native private lockword layout are unknown; freeing/remapping a live lock is unsupported aliasing | No; do not infer native behavior or enable fake lock operations |
 | Medium | Workspace all-target builds report the pre-existing engine/C API `librax.rlib` output-name collision | No; both builds pass, and no package/ABI rename belongs to this group |
-| Low | Historical CRT stdio fixture README/manifest retains pre-feature ordinary observation classifications | No; baseline receipts intentionally remain immutable; new acceptance runner is separate |
+| Low | The `crt_bootstrap`, `crt_startup` and `crt_stdio` fixture READMEs are pinned by their manifests and retain pre-feature classifications of ordinary startup | No; baseline receipts intentionally remain immutable; new acceptance runner is separate |
 
 ## Validation and self-red-team
 
@@ -111,7 +111,9 @@ actual compiler startup and normal exit. The latter comprise
 `3 ABIs × 2 entry forms = 6` slice-4096 executions and
 `2 ABIs × 2 entry forms = 4` slice-1 executions. Direct root CLI runs also
 returned shell status 0 for all six slice-4096 PEs and all four x86/x64
-slice-1 PEs, with empty output. ARM64 slice 1 is not counted as a pass.
+slice-1 PEs, with empty output. ARM64 slice 1 was not counted as a pass in this
+validation. The [runner](../../../tests/suites/user/windows/crt_normal_exit.rs) now
+also covers ARM64 `main` and `wmain` at slice 1, and both exit with 0.
 
 All completed Cargo gates used stable Rust with `--locked`, and actual test
 summaries—not just command exit status—were inspected:

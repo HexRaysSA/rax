@@ -477,9 +477,9 @@ historical register-only behavior. A complete checkpoint can restore
 an all-zero CP15 projection because its private record carries the full
 bank.
 
-New complete records use tags RAXS3C08 and RAXS3C09 and cross-check CP15
-before publishing any restored state. RAXS3C06 and RAXS3C07 keep their
-versioned SPSR rules. All older complete records take CP15 from their
+New complete records use tag RAXS3C08, RAXS3C09 with a live reservation or
+RAXS3C10 with event state. All three cross-check CP15 before publishing any
+restored state. RAXS3C06 and RAXS3C07 keep their versioned SPSR rules. All older complete records take CP15 from their
 private CPU state. This validation, projection, and overlay require
 constant time and storage per CPU.
 [ARM1176JZF-S TRM, ARM DDI 0301H, chapter 3](https://documentation-service.arm.com/static/5e8e294efd977155116a6ca3)

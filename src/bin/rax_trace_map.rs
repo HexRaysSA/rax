@@ -18,10 +18,9 @@ use rax::observability::memtrace::analysis::{self, Options};
     about = "Visualise memory access patterns in a rax-user instruction trace",
     long_about = "Reads the binary trace written by `rax-user --mem-trace FILE`. Regions are \
 grouped by contiguous access pattern and classified as code, self-modifying or unpacked code, \
-pointer/dispatch tables, multi-writer contexts, stack, heap, or data. For every region the \
-report shows fetch/read/write counts, store widths, write coverage, ordering evidence, and the \
-code pages that wrote it. Use --region or --page for a detailed view, or --json for \
-machine-readable output."
+pointer/dispatch tables, multi-writer contexts, stack, heap, or data. The region table shows \
+fetch/read/write counts and the code pages that wrote each region. Use --region or --page for \
+store widths, write coverage, and ordering evidence, or --json for machine-readable output."
 )]
 struct Cli {
     /// Trace file written by `rax-user --mem-trace`.

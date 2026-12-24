@@ -36,6 +36,8 @@ python3 tools/vm/execution/aarch64_linux_boot.py
 
 It prints one JSON line per boot and a summary with the median, minimum, and maximum of each milestone. `--rax OLD NEW` compares two builds and interleaves their boots. `--vcpus`, `--repeat`, `--pin`, and `--no-jit` select the configuration, and `--require-native` fails unless every CPU ran native code.
 
+The script needs a Linux host, because it reads the CPU time from `/proc`. `--pin` also needs `taskset`.
+
 The summary also has the CPU time of each milestone. On a host with other work the VM waits for a CPU, and only the CPU time is comparable between runs. Boots vary because the guest's timer interrupts follow the host clock. Use the median of at least five.
 
 To see where the time goes, boot once with [`RAX_JIT_STATS`](../reference/environment-variables.md#rax_jit_stats) and `--show-output`. This guest spends most of its boot in the kernel's cryptographic self-tests.
@@ -53,7 +55,7 @@ The former root README reported approximately 145 MIPS for one interpreter run a
 - elapsed-time distribution;
 - JIT warm-up and compilation policy.
 
-Without those conditions, the figures are anecdotes—not stable project properties. The rewritten root README therefore points to the benchmark command instead of advertising the numbers.
+Without those conditions, the figures are anecdotes—not stable project properties. The root README therefore links to this page instead of advertising the numbers.
 
 ## Build configurations
 

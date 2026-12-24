@@ -1,8 +1,9 @@
 # eBPF / Solana SBPF oracle and formal validation.
 #
-# ci.yml and full-suite.yml replay the checked-in oracle corpora (`ebpf_diff`)
-# on every push. This workflow runs the oracles themselves on every plane
-# (direct CPU, SMIR O0/O1/O2) and discharges the Kani proofs:
+# ci.yml replays the checked-in oracle corpora (`ebpf_diff`) on every push, and
+# full-suite.yml replays them in its nightly run. This workflow runs the oracles
+# themselves on every plane (direct CPU, SMIR O0/O1/O2) and discharges the Kani
+# proofs:
 #
 #   * bpf_conformance  - eBPF Foundation suite (pinned archive) + its negatives
 #   * anza             - pinned Anza solana-sbpf interpreter and verifier

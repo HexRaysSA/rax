@@ -38,7 +38,7 @@ The temporary consumer compiler directory was removed after verification.
 | ID | Assumption | Dependent result | Stress test / falsification probe | Status |
 |---|---|---|---|---|
 | A1 | The failing RAX RAM control is attributable to stale control read shadows | Native RAX entry correction | Reproduce the failed-entry reason in the SDK matrix; compare full-shadow and mask/API-only variants; rerun the actual RAX consumer | Confirmed through native RAM/MMIO entry in run 41992554080; later private capture fails independently |
-| A2 | Updating the two fields preserves raw checkpoint and owner behavior | State-transfer compatibility | Run the complete owner binary, including private bank restoration, rollback, debug/session state and 1/2/4-CPU file transactions | Confirmed within all 60 SDK-model owner tests; actual native continuation remains a separate gate |
+| A2 | Updating the two fields preserves raw checkpoint and owner behavior | State-transfer compatibility | Run the complete owner binary, including private bank restoration, rollback, debug/session state and 1/2/4-CPU file transactions | Confirmed within all 60 SDK-model owner tests. Native continuation later passed in [run 42006230493](native-checkpoint-pass.md) |
 
 High impact: raw SDK CR4/EFER normalization remains visible in the positive
 observations, so this correction does not establish every architectural

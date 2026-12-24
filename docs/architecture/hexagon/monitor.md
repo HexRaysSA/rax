@@ -137,9 +137,11 @@ For direct and JIT execution, create one `HexagonCore::new(isa, N)` and
 call `vcpu(id, ram.clone(), endian)` once per ID with one RAM allocation.
 `hardware()` returns the last local projection. `hardware_snapshot()`
 also observes changes published by peers. For SMIR set each context's
-`hardware` to `Some(core.hardware(id)?)` and `core` to `Some(core.clone())`.
-A block reserves the core during execution. Reentry from memory callbacks
-is rejected without holding a mutex across the callback.
+`hardware` to `Some(core.hardware(id)?)` and `core` to
+`Some(core.clone().into())`. The SMIR context stores the shared model type,
+`rax_model_hexagon::HexagonCore`. A block reserves the core during
+execution. Reentry from memory callbacks is rejected without holding a
+mutex across the callback.
 
 MODECTL bit `t` enables thread `t` and bit `16 + t` indicates Wait mode. `stop(Rs)` and `wait(Rs)` are solo
 slot 3 Monitor operations. Their encoded Rs fields are unused. Both
@@ -179,9 +181,10 @@ change it.
 These host requests return false during suspended device I/O.
 Complete that packet before retrying.
 
-Without attached peripherals or live vector files, a single waiting or stopped CPU uses checkpoint version `RAXHS007`. It carries
-the complete HS006 register and cache image, including empty arrays.
-Restore requires Monitor privilege, a valid MODECTL, a supported Wait
+Without attached peripherals, live vector files, tag rows or a pending L2
+completion, a single waiting or stopped CPU uses checkpoint version
+`RAXHS007`. It carries the complete HS006 register and cache image,
+including empty arrays. Restore requires Monitor privilege, a valid MODECTL, a supported Wait
 revision and no suspended I/O. Running threads retain their previous
 wire versions. With multiple threads each `RAXHS010` record carries
 the complete shared file, topology, queued resets, NMIs, lock requests,
@@ -567,10 +570,14 @@ and zero-valued maintenance on both. Nonzero tests use the bit fields in
 the [V69 PRM, pp. 315, 328 and 332](https://docs.qualcomm.com/doc/80-N2040-50/80-N2040-50_REV_AA_Qualcomm_Hexagon_V69_ProgrammerS_Reference_Manual.pdf)
 and the revision-specific layouts above.
 
-When either array contains nonzero entries, `RAXHS008` stores the
-full hardware state, including idle mode and instruction fetch origins.
-Two row counts of 64 bits each precede their respective arrays, L1 then
-L2. Each row has a 16-bit set × ways + way key and a 32-bit port value.
+A single thread without attached peripherals or live vector files, and
+with L2GCA clear, uses `RAXHS008` when either array contains nonzero
+entries. It stores the full hardware state, including idle mode and
+instruction fetch origins. The later formats carry the same arrays. A
+V66–V69 Monitor board always writes `RAXHS012`.
+
+In `RAXHS008`, two row counts of 64 bits each precede their respective
+arrays, L1 then L2. Each row has a 16-bit set × ways + way key and a 32-bit port value.
 Restore requires strictly increasing keys within the array, in-range
 selectors and canonical nonzero values. Earlier versions supply empty
 arrays.
@@ -636,8 +643,10 @@ timing model. Both pinned system simulators return zero immediately.
 The differential test therefore checks completion after a synchronization
 packet and the preservation of both source registers.
 
-A checkpoint taken while L2GCA is set uses `RAXHS009` with the full
-HS008 layout, even with no tag rows. The bit records an outstanding
+A checkpoint of a single thread without attached peripherals or live
+vector files uses `RAXHS009` while L2GCA is set. It has the full HS008
+layout, even with no tag rows. The later formats keep L2GCA in their own
+system register image. The bit records an outstanding
 completion indication. Restore never issues the operation a second time.
 Older versions require L2GCA to be clear.
 
@@ -680,9 +689,13 @@ Invalidation clears valid across the selected ways and preserves
 the remaining tag fields and data. A tag or data write also evicts
 matching native code.
 
-An array containing only maintenance data uses `RAXHS005`. The HS004 prefix and G file are
-followed by a little-endian 64-bit count and up to 1,024 ordered
-38-byte rows before the CPU payload. Each row holds a 16-bit set/way
+`RAXHS005` and `RAXHS006` apply to a running single thread without
+attached peripherals, live vector files, tag rows or a pending L2
+completion. The later formats carry the array and its origins too.
+
+An array containing only maintenance data uses `RAXHS005`. The HS004
+prefix and G file are followed by a little-endian 64-bit count and up to
+1,024 ordered 38-byte rows before the CPU payload. Each row holds a 16-bit set/way
 selector, a 32-bit read-format tag and eight 32-bit data words. Zero
 rows, duplicates, reserved bits and impossible selectors are rejected.
 An empty array uses the previous wire formats.

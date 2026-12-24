@@ -13,8 +13,9 @@ content remains user-owned. Final validation results are recorded below.
 The requested end state remains complete Windows userland emulation for x86,
 x64 and ARM64. This group implements a prerequisite, not that end state:
 real CRT stream storage, descriptor ownership, buffering and bounded byte I/O.
-Ordinary compiler-generated startup and termination must subsequently be
-executed and verified; custom-entry fixtures do not establish that closure.
+Custom-entry fixtures do not establish ordinary compiler-generated startup and
+termination. Those are tested separately in
+[normal-exit synchronization](windows-normal-exit-sync.md).
 
 Acceptance criteria:
 
@@ -42,10 +43,10 @@ Acceptance criteria:
 
 | ID | Assumption | Basis | Dependent result | Stress test | Falsification probe | Status |
 |---|---|---|---|---|---|---|
-| S1 | Initial stdin/stdout buffers use 4096 B, stderr is unbuffered; UCRT FILE shell stride is pointer size. These are explicit private profiles, not measured native layouts. | Public fread default-size contract; UCRT header exposes only an opaque placeholder; native Windows oracle unknown. | Private storage and fixture access restricted to documented accessors. | Three ABIs, caller buffers, allocation exhaustion, repeated accessors. | Compare with an identified native CRT build; test dependence on undocumented UCRT stride. | retained |
+| S1 | Initial stdin/stdout buffers use 4096 B, stderr is unbuffered; UCRT FILE shell stride is three pointers: 12 B on x86 and 24 B on x64/ARM64. These are explicit private profiles, not measured native layouts. | Public fread default-size contract; UCRT header exposes only an opaque placeholder; native Windows oracle unknown. | Private storage and fixture access restricted to documented accessors. | Three ABIs, caller buffers, allocation exhaustion, repeated accessors. | Compare with an identified native CRT build; test dependence on undocumented UCRT stride. | retained |
 | S2 | The caller does not externally CloseHandle a transferred CRT-owned HANDLE. | open_osfhandle/get_osfhandle/fdopen/fclose expressly prohibit that ownership violation. Objects has no HANDLE generation. | Exact ObjId+grant validation and close; same-object/same-grant recycled-HANDLE ABA remains unknown. | Recycle handle to different object and reduced grant. | Close and reopen the same numeric handle to the same ObjId with equal grant. | retained |
 | S3 | Private CRT VM storage is not externally freed/reallocated. | Opaque owned storage contract; VM allocation metadata has no generation identity. | Exact allocation validation and host-owned cleanup; identical-address/size ABA unknown. | Free without reuse; reuse with different metadata; caller buffers never released. | Raw-free/reallocate identical metadata at the same address. | retained |
-| S4 | Guest threads use one scheduler host thread; no guest protection change occurs between a successful preflight and synchronous guest copy. | Current scheduler/AddressSpace execution model. | Preflight-before-effect guarantees, not host filesystem atomicity. | Fault at next chunk, callback changes protection, abandoned continuation. | Introduce parallel guest execution or mutate VM from another host thread. | retained |
+| S4 | The process mutex protects preflight checks, guest copies and stream lock ownership; no guest protection change occurs between a successful preflight and synchronous guest copy. | Every built-in service holds the process mutex. Guest threads run on separate host threads by default. | Preflight-before-effect guarantees, not host filesystem atomicity. | Fault at next chunk, callback changes protection, abandoned continuation. | Mutate VM from a host thread that does not hold the process mutex. | retained |
 | S5 | Direct `_fmode` zero means the producer's default ANSI-text profile, distinct from invalid `_set_fmode(0)`. | Retained compiler startup initializes its local mode cell to zero before copying through the genuine accessor. | Ordinary-startup mode-cell interoperability. | Direct values 0/0x4000/0x8000 and setter zero. | Native producer trace disproving zero-as-default behavior. | retained |
 | S6 | `_open_osfhandle` access bits 0/1/2 select read/write/read-write and actual HANDLE grants additionally restrict every transfer. | Retained producer fcntl header; publisher lists selected flags but does not establish every accepted-bit combination. | Descriptor adoption and fixtures using explicit O_RDWR/O_WRONLY. | Reduced append-only and denied read/write grants; illegal access bits. | Identified native CRT flag-combination matrix differs. | retained; native complete flag acceptance unknown |
 | S7 | Text output CTRL+Z is excluded, terminates only the current request, and the return counts the preceding logical bytes/full items. | Publisher write contract says logical EOF/output terminator but does not specify marker inclusion or exact native count. | No false progress or later-chunk leakage; output bytes are scanned before enqueueing. | Marker first, at 255/256 B, partial 2-byte item, fresh subsequent request. | Native versioned marker/count probe disagrees. | retained; native marker inclusion unknown |
@@ -130,7 +131,7 @@ call's unaccepted tail before reporting fwrite's complete-item count.
 
 | Impact | Evidence and disposition | Blocks this group? |
 |---|---|---|
-| High | Ordinary compiler startup also requires actual CRT termination and structured-exception personality support. This stream group is not proof of ordinary main/wmain execution. | No; blocks full goal completion. |
+| High | At this group's commit, ordinary compiler startup still needed actual CRT termination, which [a later group](windows-crt-exit.md) added. Ordinary MinGW `main` and `wmain` programs now [start and exit](windows-normal-exit-sync.md). The x64 and ARM64 programs import `__C_specific_handler`, which is still missing, but do not call it on this path. This stream group is not proof of ordinary main/wmain execution. | No; blocks full goal completion. |
 | High | Unicode modes require UTF-16 byte-count validation and actual UTF-8/UTF-16 translation; successful ANSI substitution would be incorrect. | Unsupported before effects in this byte foundation; remains required for full goal. |
 | High | The publisher's `_write` ENOSPC no-flush statement is not established for the host filesystem's partially accepted writes. The backend retains accepted-prefix accounting instead of claiming atomic disk rollback. | No under the explicit partial-effect profile; blocks a native ENOSPC-equivalence claim. |
 | Medium | Same-object HANDLE ABA and identical-allocation VM ABA are undetectable without generation metadata when callers violate ownership (S2/S3). | No under explicit ownership preconditions. |
@@ -145,6 +146,14 @@ were clean at baseline. All Cargo commands used `+stable` and `--locked` except
 the non-building format check. Logs are retained locally under
 `/tmp/rax-crt-stdio-gates.3jpO59/`; elapsed times are test-run observations, not
 throughput measurements.
+
+Since December 2026: the `user_windows` commands below also need
+`--features all-guests,all-personalities`. The Windows library tests are in the
+`rax-user-windows` package, so `--lib user::windows::` in the root package selects
+none of them. Run them with
+`cargo +stable test --locked -p rax-user-windows --lib -- --test-threads=1`, and
+set the same check variables for the checked run. The commands are listed as they
+ran.
 
 | Gate | Observed result |
 |---|---|

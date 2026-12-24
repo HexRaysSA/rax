@@ -124,8 +124,9 @@ probe replaced every map and set on the eBPF lift and interpret path with a
 verification-only linear map under `cfg(kani)` (not kept): hashbrown left
 the profile and the guard stayed at most 18 terms, but symbolic execution
 then ran at about four calls per second at 7-18 GiB constructing IR values
-(`OpKind` has 365 variants; register and context types span every ISA), and
-no probe finished lifting one instruction (the longest ran 41 minutes).
+(`OpKind` had 365 variants at the time of the probe, and register and context
+types span every ISA), and no probe finished lifting one instruction (the
+longest ran 41 minutes).
 
 The SBPF execution harnesses fetch from a static text (`TEXT`, so both
 interpreters dispatch on a concrete opcode, with

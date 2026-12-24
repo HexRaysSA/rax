@@ -7,7 +7,7 @@
  * and AArch64 instructions and checks the classification, so `make test`
  * catches any regression in the decode surface.
  *
- * Build (from the repo root, after `cargo build -p rax-capi`):
+ * Build (from the repo root, after `cargo build -p rax-capi --release`):
  *   cc -std=c11 -I capi/include capi/examples/decode_flow.c \
  *      -L target/release -lrax -o decode_flow
  *   DYLD_LIBRARY_PATH=target/release ./decode_flow   # (LD_LIBRARY_PATH on Linux)

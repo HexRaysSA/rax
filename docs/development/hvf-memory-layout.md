@@ -2,7 +2,9 @@
 
 # Intel HVF memory and device routing
 
-[Scalar guest TF completion](hvf-mmio-guest-debug/README.md) now supersedes the historical TF rejection below; data/I/O breakpoint synthesis remains open.
+Emulated device accesses support [guest stepping with TF](hvf-mmio-guest-debug/README.md),
+[data breakpoints](hvf-mmio-data-breakpoints/README.md) and
+[I/O breakpoints](hvf-port-io-breakpoints/README.md).
 
 Intel HVF now maps reported RAM, excluding fixed MMIO pages and exact live PCI
 BAR windows rounded outward to 4096-byte pages. It retains the backing mmap for
@@ -44,9 +46,10 @@ The VMM constructs fixed devices before Intel registration. Its MMIO bus gives
 fixed mappings priority, then dispatches exact active PCI BARs, then collateral
 reported RAM, then open bus. Only Intel HVF enables the RAM fallback. PCI routing
 also serves other hardware-exit producers. Reads/writes preserve one callback
-per contiguous owner. RMW holds the bridge and endpoint transaction; collateral
-RAM RMW holds its physical memory domain across read, transform, invalidation,
-and write. Cross-owner RMW is rejected before any device callback or RAM write.
+per contiguous owner. RMW locks the bridge only to find the BAR, then holds the
+endpoint lock across the whole transaction. Collateral RAM RMW holds its physical
+memory domain across read, transform, invalidation, and write. Cross-owner RMW is
+rejected before any device callback or RAM write.
 
 ### Split MMIO admission
 
@@ -55,7 +58,13 @@ device callback. For collateral RAM spans it checks the backing and access
 permissions during admission. A failed admission leaves the caller's read
 buffer and any earlier device spans untouched. The transfer plan uses no
 heap storage for a single span and stores one routing entry per additional
-span. The VMM serializes PCI configuration and device dispatch.
+span.
+
+The VMM serializes PCI configuration and device dispatch only in its round-robin
+scheduler. By default each vCPU of a VM with several vCPUs has its own host
+thread and dispatches its own exits, as described under
+[Scheduling and time](../reference/command-line.md#scheduling-and-time). Each
+device then has its own lock, and the bridge is locked briefly to look up a BAR.
 
 | Assumption | Impact | Falsification probe |
 | --- | --- | --- |
@@ -69,7 +78,8 @@ runtime checkpoint restoration, and the running native KVM cases. The
 Linux test log SHA-256 is
 `688db0c51482b1b103aba89572ca8ff428f849ea942a03f21128697f67b11db9`.
 These checks cover pre-dispatch admission under the VMM's serialized
-device and bridge ownership.
+device and bridge ownership. They do not cover several vCPUs that dispatch
+device exits at the same time.
 
 The unfiltered macOS arm64 library run reported 13,314 passed, one failed
 and five ignored. The sole failure was the procfs TID-reuse assertion in
@@ -127,20 +137,25 @@ Assumptions and falsification probes:
 | ID | Assumption | Probe |
 |---|---|---|
 | M1 | Reported size defines native RAM; padding is backing only | Boundary tests and exact SDK map arguments |
-| M2 | Device/configuration callbacks are serialized between VMM turns | Runtime dispatch, relocation/restore tests; native entry guard test |
+| M2 | Device/configuration callbacks are serialized between VMM turns. This holds in the round-robin scheduler only. By default several vCPUs dispatch these exits at the same time | Runtime dispatch, relocation/restore tests; native entry guard test |
 | M3 | Intel HVF uses 4096-byte pages | Native Intel host/SDK qualification; portable rounding tests establish policy only |
 | M4 | A failed SDK call may have partial effects | Default terminal entry fence; simulated SDK failure tests |
 
-High-impact remaining gates include physical Intel SDK execution, complete
-native private/in-flight checkpoint state, interrupt-controller coherence,
-bounded multi-CPU native scheduling, and complete instruction profiles. The
-existing EPT decoder still rejects certain cross-page mixed RAM/MMIO operands,
-atomic forms outside its supported table, string/vector accesses, and TF cases.
-Native instruction or page-table fetch from a collateral unmapped RAM page also
-requires an execution/translation fallback that this scalar data-exit path does
-not provide.
+Hosted Intel macOS runs now cover SDK execution,
+[checkpoints with private and pending MMIO state](hvf-native-context.md) and
+[multi-CPU scheduling](hvf-native-scheduling/README.md). High-impact remaining
+gates include bare-metal Intel execution, wider interrupt-controller coherence
+and the remaining instruction forms. The EPT decoder accepts LODS, STOS, SCAS,
+many [XMM and YMM accesses](hvf-mmio-xmm.md) and guest TF. It still rejects
+operands that mix RAM and MMIO pages, and atomic, string and vector forms outside
+its tables. Native instruction or page-table fetch from a collateral unmapped RAM
+page also requires an execution/translation fallback that this data-exit path
+does not provide.
 This group does not establish their semantics. PC firmware/E820 consistency for
-large RAM and relocated BARs also needs independent validation. External bridge
-configuration mutations concurrent with hardware entry are outside the current
-single-owner VMM servicing contract. Source inspection and simulated calls do
-not establish native Intel behavior or complete C-HVF/C-STATE/C-SMP/A32-FP.
+large RAM and relocated BARs also needs independent validation.
+
+With one host thread per vCPU, a guest CPU can change PCI configuration while
+another vCPU runs guest code. The other vCPU keeps the old BAR layout until its
+next SDK entry, which compares the live BARs with the published mapping. Source
+inspection and simulated calls do not establish native Intel behavior or complete
+C-HVF/C-STATE/C-SMP/A32-FP.

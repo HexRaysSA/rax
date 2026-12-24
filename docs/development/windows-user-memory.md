@@ -39,7 +39,7 @@ no hash or truncated file ID can alias two live mapping objects.
 
 | ID | Assumption and basis | Dependent result | Stress test / falsification probe | Status |
 |---|---|---|---|---|
-| W1 | Mapping mutations and guest execution are serialized, as required by `mm/mod.rs` | Cached pointers remain usable between API calls | Concurrent mutation would violate the owning address-space contract; test every CPU entry after injected rollback failure | retained |
+| W1 | The VMA lock in `mm/mod.rs` serializes mapping changes. Other guest threads can execute at the same time | Cached pointers stay valid while a worker is in its pinned section, because the arena reuses a frame only after every worker that could still hold the old translation has left its section | Reusing a frame before those workers leave would violate the address-space contract; test every CPU entry after injected rollback failure | retained |
 | W2 | Placeholder replacement follows the archived API contracts plus the observed logical-length rounding described below | Stable addresses, rollback, cleanup | Native Windows partial-view, rollback, and lifetime tests in `windows_arena::tests` | 51/51 memory tests passed in [native run 72203e68](https://github.com/HexRaysSA/rax/actions/runs/36775887842/job/110094233345); other Linux-adapter tests in that job failed separately |
 | W3 | Mapping identity lasts while a mapping source retains its file | Extent deduplication and read-only upgrade | Full-width identity collision partitions, concurrent registration, last-owner removal, upgrade test | covered by executable tests |
 

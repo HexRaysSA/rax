@@ -49,8 +49,9 @@ from selected capability flags, preserving other ID fields. Unsupported levels
 are rejected before host-state mutation. FCMA half arithmetic independently
 requires FP16; an H destination alone does not make BFCVT require FP16.
 
-New private AArch64 contexts use `RAXA6403` with the existing payload shape.
-Actual `RAXA6401` and `RAXA6402` records remain decodable. The public C API
+New private AArch64 contexts use `RAXA6403` with the existing payload shape. Since
+then, CPUs with a VM clock or an owned GIC use
+[other tags](../aarch64-checkpoints/README.md). Actual `RAXA6401` and `RAXA6402` records remain decodable. The public C API
 uses outer context format 8 and reads legacy format 4. Libraries that do not
 recognize the new private payload tag reject these newer records. Restoration compares
 the original public/private images before migration. For supported old fields,
@@ -179,9 +180,9 @@ OP1 is confirmed for the represented legacy advertised contract. OP2 remains the
 
 ## Later owned-GIC source framing
 
-The [GIC source conservation followup](../a64-gic-sources/README.md) adds private
-RAXA6405/06 and shared RAXEXE05/06 frames when a GIC source bank is present.
-Private records without an owned GIC retain RAXA6403/04. Historical qualification
+The [GIC source conservation followup](../a64-gic-sources/README.md) added private
+RAXA6405/06 and shared RAXEXE05/06 frames when a GIC source bank is present. RAX
+now only reads these frames and writes the newer ones that the page names. Private records without an owned GIC retain RAXA6403/04. Historical qualification
 receipts and retained legacy FP fixtures above describe their captured revisions;
 the followup preserves their optional-profile migration rules and rejects
 ambiguous legacy GIC input sources.

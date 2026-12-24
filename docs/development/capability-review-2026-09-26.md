@@ -54,7 +54,7 @@ machine, device, and C API contracts remain the boundaries for their paths.
 | Networking, IPC, and inotify | [`net`](../../crates/user/linux/src/net/), [`ipc`](../../crates/user/linux/src/ipc/), [`fsnotify`](../../crates/user/linux/src/fsnotify/), matching library tests and fixtures | Linux and macOS paths are distinguished; the old netlink/interface absence claim is removed. Namespace and external-event limits remain. |
 | Guest ptrace and seccomp | [`ptrace`](../../crates/user/linux/src/ptrace/), [`seccomp`](../../crates/user/linux/src/seccomp/), matching syscall/test modules | Guest tracing, syscall editing, process/job-control events, and architecture-specific step support are described without implying a machine GDB server or arbitrary host-process access. |
 | AIO, splicing, and memory controls | [`aio`](../../crates/user/linux/src/syscall/aio.rs), [`splice`](../../crates/user/linux/src/syscall/splice.rs), [`mlock`](../../crates/user/linux/src/syscall/mlock.rs), [`mseal`](../../crates/user/linux/src/syscall/mseal.rs), [`rseq`](../../crates/user/linux/src/rseq.rs) | Current subsystem coverage is added to the program guide; host-pipe, scheduler-boundary, and supported-layout limitations are retained. Linux AIO is not an `io_uring` claim. |
-| Shared x87 data execution | [`direct x87 wrapper`](../../crates/isa/x86_64/src/execute/fpu/mod.rs), [`SMIR data semantics`](../../src/smir/interpret/x87/data.rs), [`X86X87State`](../../crates/smir/src/ir/context/x86_64.rs) | Raw 80-bit register storage replaces the obsolete binary64 description. Shared implementations are not independent oracles; transcendental approximations retain their own scope. |
+| Shared x87 data execution | [`direct x87 wrapper`](../../crates/isa/x86_64/src/execute/fpu/mod.rs), [`SMIR data semantics`](../../crates/smir/interpreter/src/interpret/x87/data.rs), [`X86X87State`](../../crates/smir/src/ir/context/x86_64.rs) | Raw 80-bit register storage replaces the obsolete binary64 description. Shared implementations are not independent oracles; transcendental approximations retain their own scope. |
 | Public C engine boundary | [`rax.h`](../../capi/include/rax.h), [`C API implementation`](../../capi/src/) | Linux process loading, syscall servicing, scheduling, and ptrace are not exported through the C engine ABI. |
 | Test registration and oracle scope | [`Cargo.toml`](../../Cargo.toml), [`CI`](../../.github/workflows/ci.yml), [`full suite`](../../.github/workflows/full-suite.yml), both corpus `expected/ORACLE` files | Both test maps list all 44 declared integration targets, including the formerly omitted AArch32/Thumb AArch64-host JIT targets. Recorded output comparisons and ignored live Docker execution are distinguished. |
 
@@ -130,6 +130,22 @@ cargo +stable test --release --locked --no-default-features --features smir-jit 
 cargo +stable test --locked --no-default-features --features smir-jit \
     --lib user:: -- --test-threads=1
 cargo +stable build --locked --no-default-features --features smir-jit --bin rax-user
+```
+
+Since December 2026: these commands apply only to the reviewed commit. The
+`user_linux` target and `rax-user` now need guest and personality features, and
+the user-mode library tests are in packages of their own. Current checkouts use:
+
+```sh
+cargo +stable test --release --locked --no-default-features \
+    --features all-guests,all-personalities,smir-jit \
+    --test user_linux -- --test-threads=1
+cargo +stable test --locked -p rax-user-core -p rax-user-linux \
+    --lib -- --test-threads=1
+cargo +stable test --locked -p rax-user-cpu --features smir-jit \
+    --lib -- --test-threads=1
+cargo +stable build --locked --no-default-features \
+    --features all-guests,all-personalities,smir-jit --bin rax-user
 ```
 
 The initial release-profile library compilation was stopped before test

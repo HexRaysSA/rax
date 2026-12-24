@@ -3,9 +3,9 @@
 # Windows CRT explicit on-exit tables
 
 Dependency group against baseline `3efe07a63ab935815d84ea4a48958282672a9059`.
-The entire Windows userland objective remains incomplete: ordinary compiler
-startup, full CRT termination/stdio, locale and floating-point dependencies
-require subsequent implementation and verification.
+The entire Windows userland objective remains incomplete. Later groups added
+ordinary compiler startup, UCRT termination and byte stream I/O;
+[Windows CRT foundation](windows-crt.md) lists what is still missing.
 
 ## Acceptance criteria
 
@@ -37,7 +37,7 @@ an explicit compatibility profile, not native reentrancy equivalence. See
 | O2 | Reverse order and NULL-slot skipping are selected | Retained MinGW implementation; public explicit-table page does not settle either | Drain order and NULL handling | Sparse table and lazy mutation | Pinned native UCRT order/NULL probe | Retained comparison profile |
 | O3 | Executing detaches/invalidate current generation; explicit reinitialize admits an independent generation | Public mandatory reinitialize rule, plus explicit engine reentrancy policy | Nested same-address execution and outer completion | New pending generation survives outer return | Pinned native reentrant table probe | Retained; native reentrancy unknown |
 | O4 | NULL/uninitialized/malformed ownership representation returns negative without freeing arbitrary pointers | Public success/failure convention plus opaque representation boundary | Safe invalid-input profile | Aliased/corrupt fields and guest-width overflow | Pinned native invalid-input probe | Retained; native invalid-input handling unknown |
-| O5 | Single host thread prevents mapping changes between preflight and checked publication without a guest callback | Existing checked heap/personality contract | Failure atomicity | Read-only/guard table, copy-source faults, first/growth OOM | All-ABI ledger/cell snapshots; concurrent mapping invalidation would falsify | Confirmed for serialized dispatch and tested faults; concurrent embedder invalidation outside this contract |
+| O5 | The process mutex prevents mapping changes between preflight and checked publication without a guest callback | Every built-in service holds the process mutex, also when guest threads run on separate host threads, as they do by default | Failure atomicity | Read-only/guard table, copy-source faults, first/growth OOM | All-ABI ledger/cell snapshots; concurrent mapping invalidation would falsify | Confirmed by source and for the tested faults; concurrent embedder invalidation outside this contract |
 | O6 | Caller does not externally free/resize/destroy CRT-owned private buffers | Public table representation is opaque, unlike caller-owned `__dllonexit` arrays | Private heap identity and cleanup | Raw HeapFree/destroy; same-address same-size reuse | Heap allocation-generation probe; present allocator has only address/size identity | Retained ownership precondition; non-ABA violation detected, ABA unknown |
 
 ## Layout and algorithms
@@ -85,8 +85,8 @@ but not for a suspended wait restored by an APC.
 
 | Impact | Evidence/boundary | Blocks this group? |
 |---|---|---|
-| High | Dormant public `CrtState.atexit` is not a module-local complete termination registry; real stdio/exit/unload integration remains absent | No; blocks whole-goal completion |
-| High | Read-only startup dependency review found no `__C_specific_handler` implementation/export in `src/user/windows`; generic guest language-handler invocation is not that personality | No; blocks ordinary compiler-image graphs that require this import |
+| High | Public `CrtState.atexit` is an unused compatibility field, not a termination registry. [Global registration](windows-crt-global-registration.md), [UCRT exit and the stream flush at DLL detach](windows-crt-exit.md) are implemented separately; explicit UCRT unload is not | No; blocks whole-goal completion |
+| High | `crates/user/windows/src/` has no `__C_specific_handler` export; generic guest language-handler invocation is not that personality | No; an image that imports it loads and runs, and stops with a diagnostic only if the function is called |
 | High | Original `Flow::Call` drops an unpublished continuation on setup fault | Addressed for checked on-exit calls; original contract retained for unrelated callers |
 | High | Equal-height `Flow::Resume` originally pruned retries but not waiting callbacks; ARM64 return leaves SP unchanged | Corrected waiting-frontier pruning; exact owner-drop regression |
 | High | Indiscriminate equal-height callback pruning discarded blocked waits restored after APC delivery | Checked-call discriminator preserves wait resumption; direct APC/wait and full services regressions required |
@@ -130,11 +130,11 @@ Windows differential execution.
 The baseline tracked tree and index were clean. This group owns 83 exact paths:
 11 existing tracked files and 72 new files. Existing ownership is confined to
 `docs/architecture/user-mode/windows.md`, `tests/README.md`,
-`src/user/windows/dll/{crt.rs,crt/tests.rs,mod.rs}`,
-`src/user/windows/hle/{dispatch.rs,mod.rs,retry_tests.rs}`,
-`src/user/windows/process/{sched.rs,fiber/tests.rs}` and
-`tests/suites/user/windows/main.rs`. New ownership is this audit, the four
-`crt/onexit/` Rust files, the five-file primary archive, the 61-file fixture
+`tests/suites/user/windows/main.rs` and eight Rust files. Those are now under
+`crates/user/windows/src/`: `dll/crt/mod.rs`, `dll/crt/tests.rs`, `dll/mod.rs`,
+`hle/dispatch/mod.rs`, `hle/mod.rs`, `hle/dispatch/retry_tests.rs`,
+`scheduling/mod.rs` and `process/fiber/tests.rs`. New ownership is this audit, the
+four `dll/crt/onexit/` Rust files, the five-file primary archive, the 61-file fixture
 bundle and the registered `tests/suites/user/windows/crt_onexit.rs` runner.
 The exact expanded list is used both for staging and the `red` invocation;
 the complete index must equal that set before committing. Neither command uses
@@ -144,8 +144,8 @@ All unrelated untracked content remains user-owned and untouched, including
 `.idea/`, `_ref/`, hardware inputs, `iboot/`, `linux-aarch64/vmlinux`, `rax/`,
 `tmp/`, `triage/`, `yolo.sh` and the other baseline untracked directories.
 No dependency, lockfile, workflow, feature default, toolchain or prior source
-archive is changed. The largest touched source is `process/sched.rs` at
-1495 lines; each new Rust file is below 2000 lines and 150 kB.
+archive is changed. The largest touched source was `process/sched.rs` (now
+`scheduling/mod.rs`) at 1495 lines; each new Rust file is below 2000 lines and 150 kB.
 
 ## Executed validation
 
@@ -154,6 +154,14 @@ Host: AArch64 macOS, Rust stable 1.98.1, host triple
 and exact executable hashes are separate and pinned in the fixture manifest.
 Commands below ran from the root with the unchanged lockfile. Local full
 receipts are in `/tmp/rax-crt-onexit-gates.ChHZBX/`.
+
+Since December 2026: the `user_windows` commands below also need
+`--features all-guests,all-personalities`. The Windows library tests are in the
+`rax-user-windows` package, so `--lib user::windows` in the root package selects
+none of them. Run them with
+`cargo +stable test --locked -p rax-user-windows --lib -- --test-threads=1`, and
+set the same check variables for the checked run. The commands are listed as they
+ran.
 
 | Command | Observed final result |
 |---|---|
@@ -216,8 +224,10 @@ compiled guest VEH tests repair the pending table slot. Neither is mislabeled
 as a native Windows stack-fault oracle. Opaque layout/order/reentrancy/invalid-
 input behavior remains explicitly profiled, with native falsification probes
 in the register. No new unsafe block, ISA semantic change, optimizer transform
-or native admission is introduced. Unsupported global CRT registration,
-termination and stdio exports remain unsupported.
+or native admission is introduced. This group adds no global CRT registration,
+termination or stdio exports. Later groups added
+[global registration](windows-crt-global-registration.md),
+[UCRT termination](windows-crt-exit.md) and [byte stream I/O](windows-crt-stdio.md).
 
 Artifact quality gates are satisfied: assumptions reconciled (QG1), acceptance
 coverage mapped (QG2), reproducible dimensions/inputs/commands (QG3), visible

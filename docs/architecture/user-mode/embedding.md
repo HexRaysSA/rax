@@ -17,16 +17,23 @@ The virtual process is PID 100, parent PID 1, UID/GID 0, with no supplementary
 groups, umask `0022`, and hostname `rax-embedded`. Each instance has its own
 process/thread namespace; guest IDs do not identify host processes.
 
-`crates/user/linux/src/embedding.rs::permits` is the explicit ABI-independent syscall
-set. All five Linux guest ABIs use the gate before their native or compatibility
-handler. Known calls outside it return `EPERM`; unknown numbers remain `ENOSYS`.
+`crates/user/linux/src/embedding.rs::permits` is the explicit ABI-independent base
+set of syscalls. When the supplied files have a writable workspace,
+`permits_workspace` adds file-changing calls such as `mkdir`, `rename`,
+`ftruncate`, `memfd_create` and `flock`. All five Linux guest ABIs use the gate
+before their native or compatibility handler. Known calls outside both sets return
+`EPERM`; unknown numbers remain `ENOSYS`.
+
 The closed profile supports supplied-file reads and metadata, private mappings,
 process-local memory, emulated threads and futex continuations, signal handlers,
-local signals, clocks/timers, and emulated event descriptors. Network endpoints,
-external tracing, System V/POSIX IPC namespaces, inotify, AIO/io_uring, host
-process creation and process-group mutation are denied. `clone` requests for a
-new process retain the existing `processes = false` result (`ENOSYS`); thread
-clones use the shared guest scheduler.
+local signals, clocks/timers, and emulated event descriptors. It also supports
+pipes, private `AF_UNIX` sockets, private System V IPC and guest process groups.
+Network sockets, `listen` and `accept`, POSIX message queues, external tracing,
+inotify, AIO, io_uring and host process creation are denied.
+
+`clone`, `clone3`, `fork` and `vfork` create guest child processes inside the same
+emulator. They do not fork the host process. Thread clones use the shared guest
+scheduler.
 
 Installed-runtime Linux sessions supply a private `/dev/shm` for libc's
 `shm_open` and named `sem_open`. It reports a tmpfs device distinct from
@@ -61,23 +68,24 @@ An AArch64 test checks guest thread round-robin ordering and futex blocking.
 The existing supplied-file and captured-console tests cover path collisions,
 interpreter lookup, mappings, descriptor lifetime and output bounds.
 
-This change is Rust Linux-personality policy and lifecycle work. CPU encodings,
-C ABI, Assist tool schemas and package inputs are unchanged. The current Linux
-personality is compiled on Unix hosts; native Linux/macOS CI exercises this
-profile through the complete `rax-user-linux` library tests. Windows-host Linux
-runtime portability is still required before cross-platform C API exposure;
-a Windows build of the portable modules does not validate this personality.
+The closed Linux profile runs on Windows, macOS and Linux hosts, and CI runs the
+`rax-user-linux` library tests on all three. Windows hosts need the placeholder
+mapping APIs (`VirtualAlloc2`, `MapViewOfFile3` and `UnmapViewOfFile2`); process
+creation fails without them. Only the host-service profile needs a Unix host.
+The profile is Linux-personality policy and lifecycle work and changes no CPU
+encodings.
 
 | ID | Assumption | Basis | Dependent result | Stress test | Falsification probe | Status |
 | --- | --- | --- | --- | --- | --- | --- |
 | LE1 | Every permitted call stays within supplied or process-local objects. | Explicit syscall set, captured descriptors, no host namespace or process creation, no host signal collection. | Closed profile dispatch and lifecycle. | Five ABIs, legacy socket/IPC multiplexers, AIO/io_uring, invalid pointers to denied services, repeated stop/continue/kill. | Run `cargo test -p rax-user-linux --lib tests::embedding::embedded::`; a host-backed descriptor/path, external operation, inherited identity or host stop falsifies the boundary. | Confirmed on macOS by the five-ABI tests; native Linux evidence tracked separately. |
 | LE2 | Guest threading and bounded execution survive removal of external services. | Existing shared scheduler, emulated clone and futex machinery. | Usable process execution rather than only denied syscalls. | Real exit instructions on five ISAs; two-thread round-robin; indefinite futex wait. | The embedded execution tests must reach cached exit 37 or `Blocked` without losing threads or continuations. | Confirmed on macOS by execution, threading and futex tests. |
 
-High-impact remaining scope: Windows-host Linux execution and Darwin's closed
-profile are not yet exposed through the C API. Medium-impact limitation: dynamic
-programs requiring writable files, pipes, child processes or denied services
-cannot complete under this immutable profile. Their denial is explicit; it is
-not reported as successful emulation.
+The [C API](../../../capi/README.md) exposes the closed Linux profile since ABI 1.9
+and the closed Darwin profile since ABI 1.10, on Windows, macOS and Linux hosts.
+
+Programs that need writable files require a session with a private workspace, such
+as a `native_runtime` session. Programs that need denied services still fail. Their
+denial is explicit; it is not reported as successful emulation.
 
 ## Portable atomic object storage
 
@@ -102,15 +110,16 @@ sharing contract survives the extraction; it does not claim Windows fork support
 | SW1 | The mapping remains alive after closing its Windows section handle. | Microsoft documents that mapped views retain internal references and that view and handle can be closed in either order. | Atomic word lifetime. | Writes from four threads after handle closure, followed by destruction. | Native Windows `mm::shared_words::` tests in `rax-user-core` fail or fault. | Confirmed by native Windows CI, run `36745388401`, job `109990658327`. |
 | SW2 | Extracting allocation leaves Unix fork sharing intact. | Same anonymous shared mmap flags; all consumers retain atomic access. | Linux open-description state after fork. | Child stores a word, parent waits and observes the store. | `unix_mapping_remains_shared_after_fork` fails. | Confirmed by native Linux/macOS CI, run `36745388401`, jobs `109990658203` and `109990658438`. |
 
-High-impact remaining requirement: this adapter alone does not provide the Linux
-personality on a Windows host. Descriptor readiness, external-service adapters and
-shared syscall compilation still require the broader port described above.
+On Windows hosts the closed Linux profile uses this adapter together with the
+clock and readiness adapters below and the shared syscall dispatch. Host services
+remain Unix-only.
 
 ## Portable host clocks
 
 [`user::clock::read`](../../../crates/user/core/src/clock/mod.rs) separates the four host clock domains needed by the Linux
 personality from the Unix service adapter. Unix uses the corresponding
-`clock_gettime` IDs. Windows uses `GetSystemTimePreciseAsFileTime` for realtime,
+`clock_gettime` IDs, except that macOS reads thread CPU time with Mach
+`thread_info`. Windows uses `GetSystemTimePreciseAsFileTime` for realtime,
 `QueryPerformanceCounter` with its boot-fixed frequency for monotonic time, and
 `GetProcessTimes`/`GetThreadTimes` for process/thread CPU time. Native errors are
 returned as `io::Error`; Linux's existing infallible host wrapper fails explicitly
@@ -136,8 +145,8 @@ Primary contracts:
 | CK2 | Integer conversion covers the entire native counter domains. | Widened arithmetic and positive-frequency validation. | Normalized timestamps without overflow or sign loss. | Both signed counter extrema, maximal FILETIME sums, fractional division and pre-epoch timestamps. | Conversion regressions fail or a result has nanoseconds outside `[0, 10⁹)`. | Covered by host-independent boundary tests. |
 
 The clock adapter changes no guest syscall IDs, guest time layouts, CPU execution,
-C ABI, persistence, or Assist tool schema. It is another dependency of the Windows
-host port, not a claim that the full Linux personality is available there.
+C ABI, persistence, or Assist tool schema. The closed Linux profile uses it on
+Windows hosts; the host-service profile is not available there.
 
 ## Portable readiness levels
 
@@ -170,10 +179,10 @@ requests and u unique descriptors; native polling uses u entries.
 
 | ID | Assumption | Basis | Dependent result | Stress test | Falsification probe | Status |
 | --- | --- | --- | --- | --- | --- | --- |
-| RD1 | A manual-reset event and an unread socket byte provide the same persistent readable level. | Native API contracts and serialized transitions. | Eventfd and timer wakeups. | Both levels set/cleared independently, repeated probes, delayed wake, duplicate descriptors, 65 events, Unix fork. | `cargo test -p rax-user-core readiness::` loses a level, consumes it on probe, or misses the 65th event. | Confirmed on macOS; Windows/Linux native CI validation required. |
+| RD1 | A manual-reset event and an unread socket byte provide the same persistent readable level. | Native API contracts and serialized transitions. | Eventfd and timer wakeups. | Both levels set/cleared independently, repeated probes, delayed wake, duplicate descriptors, 65 events, Unix fork. | `cargo test -p rax-user-core readiness::` loses a level, consumes it on probe, or misses the 65th event. | Confirmed by CI on Windows, macOS and Linux (`rax-user-core` library tests in `test-capi`). |
 | RD2 | Native poll independently fills every duplicate request. | Previously inherited from the direct host poll wrapper. | Readiness of several guest waiters on one descriptor. | One ready descriptor occurs twice in the array. | Direct native poll leaves the first repeated entry unready. | Falsified on macOS; coalescing and per-request projection replace this assumption. |
 
 Medium-impact performance boundary: Windows waits over 64 events scan at a nominal
 1 ms interval instead of registering per-event thread-pool callbacks. This does
-not block the embedding port; it bounds the current adapter's efficiency, not the
-number of supported events. Full Windows-host Linux dispatch remains required.
+not block closed Linux guests on Windows hosts; it bounds the current adapter's
+efficiency, not the number of supported events.

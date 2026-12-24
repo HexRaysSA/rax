@@ -12,7 +12,9 @@
  * ----------------------------------------------------------------------------
  * ABI & threading contract
  * ----------------------------------------------------------------------------
- *  - Every fallible function returns a `rax_status` (RAX_OK == 0).
+ *  - Most functions return a `rax_status` (RAX_OK == 0). rax_engine_close and
+ *    rax_vm_close return nothing and do nothing while a run is active. Query
+ *    functions that return a value report an error as 0 or a negative number.
  *  - Arguments are validated; NULL handles / bad arguments are reported, never
  *    dereferenced. A Rust panic can never cross this boundary (it becomes
  *    RAX_ERR_INTERNAL).
@@ -23,8 +25,10 @@
  *    concurrently. Multi-vCPU execution is exposed through `rax_vm_*` (ABI
  *    1.20), whose `rax_vm_stop` and `rax_vm_vcpu_kick` are thread-safe.
  *  - The library never takes ownership of caller buffers; data is copied in/out.
- *  - This ABI is stable: enum values are frozen and only ever appended to;
- *    structs carry a leading size or trailing reserved fields for extension.
+ *  - This ABI is stable: enum values are frozen and only ever appended to.
+ *    Most structs carry a leading size or trailing reserved fields for
+ *    extension. rax_process_image, rax_batch_item and the SMIR operand and
+ *    address records have a fixed layout.
  *
  * Numeric values here are the single source of truth, mirrored exactly by the
  * Rust implementation.
@@ -87,7 +91,7 @@ typedef enum rax_arch {
     RAX_ARCH_X86     = 1, /* x86 / x86-64 (bitness via RAX_MODE_16/32/64) */
     RAX_ARCH_ARM64   = 2, /* AArch64 (ARMv8-A 64-bit) */
     RAX_ARCH_ARM     = 3, /* AArch32 / ARMv7-A (ARM or Thumb) */
-    RAX_ARCH_RISCV64 = 4, /* RV64GC; optional extensions via rax_engine_config.riscv_ext */
+    RAX_ARCH_RISCV64 = 4, /* RV64GC, V and more; see RAX_RISCV_EXT_* below */
     RAX_ARCH_HEXAGON = 5, /* Qualcomm Hexagon */
     RAX_ARCH_CORTEXM = 6  /* ARM Cortex-M4 (Thumb-only, no FPU; since API 1.5) */
 } rax_arch;
@@ -96,25 +100,33 @@ typedef enum rax_arch {
 #define RAX_BACKEND_DEFAULT  0
 #define RAX_BACKEND_EMULATOR 1
 
-/* CPU mode flags (bitmask) passed to rax_engine_open / rax_engine_config. */
+/* CPU mode flags (bitmask) passed to rax_engine_open / rax_engine_config.
+ * Big-endian data applies to system-mode AArch32 and to Hexagon. ARM64 accepts
+ * RAX_MODE_BIG_ENDIAN but stays little-endian. x86 and RISC-V ignore it.
+ * Cortex-M and user-mode AArch32 reject it with RAX_ERR_MODE. */
 #define RAX_MODE_16            (1u << 0) /* x86 16-bit real mode */
 #define RAX_MODE_32            (1u << 1) /* x86 32-bit protected mode */
 #define RAX_MODE_64            (1u << 2) /* x86 64-bit long mode (default) */
 #define RAX_MODE_ARM           (1u << 3) /* AArch32 ARM state (default) */
 #define RAX_MODE_THUMB         (1u << 4) /* AArch32 Thumb state */
-#define RAX_MODE_BIG_ENDIAN    (1u << 5) /* big-endian (where applicable) */
+#define RAX_MODE_BIG_ENDIAN    (1u << 5) /* big-endian (see above) */
 #define RAX_MODE_LITTLE_ENDIAN (1u << 6) /* little-endian (default) */
 /* User-mode (process-level) execution, since API 1.5: x86 with RAX_MODE_64
  * (64-bit) or RAX_MODE_32 (32-bit compatibility mode), ARM64, or RISCV64.
  * Since API 1.7, ARM in ARM or Thumb state is supported (little-endian only).
- * See "User-mode execution" below. Other combinations return RAX_ERR_MODE. */
+ * See "User-mode execution" below. Hexagon and Cortex-M have no user mode and
+ * return RAX_ERR_MODE, as do x86 with RAX_MODE_16 and big-endian AArch32.
+ * RISC-V and ARM64 ignore the x86 and AArch32 mode bits. */
 #define RAX_MODE_USER          (1u << 7)
 
-/* Open flags. */
+/* Open flags. RAX_OPEN_NO_DEFAULT_STATE applies to open only:
+ * rax_engine_reset always installs the default state. */
 #define RAX_OPEN_NO_DEFAULT_STATE (1u << 0) /* do not install a default state */
 
 /* RISC-V extension flags for rax_engine_config.riscv_ext.
- * These opt into runtime extensions not enabled by the default RV64GC profile.
+ * The default profile is RV64GC plus V, H, Zfh, Zcb, scalar Zb and Zk
+ * extensions and other ratified extensions. These flags add extensions that the
+ * default profile leaves out.
  */
 #define RAX_RISCV_EXT_ZCMP      (1ull << 0) /* Zcmp compressed push/pop/move */
 #define RAX_RISCV_EXT_ZCMT      (1ull << 1) /* Zcmt compressed table jumps */
@@ -132,7 +144,8 @@ typedef enum rax_arch {
 /* AArch64 PAuth model configuration (ABI 1.15). Features remain disabled
  * until configured. Selecting features does not set SCTLR key-enable bits.
  * All keys/enables reset to zero; feature/algorithm/profile selection survives
- * rax_engine_reset. Context format 4 preserves the entire configured state.
+ * rax_engine_reset. Context format 8 preserves the entire configured state;
+ * format 4 contexts from earlier versions still restore.
  * DEFAULT algorithm/profile select QARMA5 and FPACCOMBINE respectively. */
 #define RAX_ARM64_PAUTH_PACA             (1u << 0)
 #define RAX_ARM64_PAUTH_PACG             (1u << 1)
@@ -180,6 +193,10 @@ typedef struct rax_arm64_fp_config {
  * coprocessor on RAX_ARM32_PROFILE_V5TEJ and is rejected on other profiles.
  * Selecting RAX_ARM32_PROFILE_V4 on an engine opened in RAX_MODE_THUMB returns
  * RAX_ERR_MODE. Selection survives reset and memory-map reconstruction.
+ * A board value requires the ARM926EJ-S core: with RAX_ARM32_PROFILE_DEFAULT it
+ * selects that core with VFP9-S, and any other profile except V5TEJ is
+ * rejected. The engine records the board but adds no board memory or devices;
+ * supply them through mappings and exits.
  * Configure/query require an idle RAX_ARCH_ARM engine and a 32-byte prefix. */
 #define RAX_ARM32_PROFILE_DEFAULT 0u
 #define RAX_ARM32_PROFILE_V4      1u
@@ -297,12 +314,15 @@ typedef struct rax_mem_region {
 /* Description of why execution stopped (rax_emu_last_exit).
  * For RAX_STOP_SYSCALL: `address` is the system-call instruction, `size` its
  * length, `port` its RAX_SYSCALL_INSN_* class, and `intno` its immediate
- * (AArch64 SVC; 0 otherwise). For RAX_STOP_EXCEPTION: `address` is the
- * raising instruction and `intno` the vector. */
+ * (every SVC form: 16 bits on AArch64, 24 in ARM state, 8 in Thumb state; 0
+ * for the other system-call instructions). For RAX_STOP_EXCEPTION: `address`
+ * is the raising instruction and `intno` the vector. For RAX_STOP_ERROR:
+ * `address` is the PC of the faulting instruction; rax_emu_last_fault reports
+ * the inaccessible address. */
 typedef struct rax_exit {
     int32_t  reason;    /* RAX_STOP_* */
     int32_t  status;    /* rax_status if reason == RAX_STOP_ERROR */
-    uint64_t address;   /* PC at stop, or fault/MMIO address */
+    uint64_t address;   /* PC at stop, or MMIO address */
     uint64_t value;     /* I/O/MMIO value; retired steps for control stops */
     uint32_t size;      /* access size in bytes (I/O / MMIO); insn length (SYSCALL) */
     uint32_t port;      /* I/O port (IO_IN / IO_OUT); RAX_SYSCALL_INSN_* (SYSCALL) */
@@ -398,6 +418,10 @@ RAX_API rax_status rax_emu_last_syscall(const rax_engine *engine, rax_syscall_in
  * Callbacks receive the engine handle and may call back into the API freely
  * (read/write registers and memory, request a stop via rax_emu_stop).
  * ======================================================================== */
+/* Code and block hook. `size` is always 0; use rax_decode for the length. A
+ * block hook is called at the first instruction of a run and after the PC moves
+ * backward or forward by more than 15 bytes. A shorter forward branch or a jump
+ * to the same address does not start a new block. */
 typedef void     (*rax_code_cb)(rax_engine *e, uint64_t address, uint32_t size, void *user);
 typedef void     (*rax_intr_cb)(rax_engine *e, uint32_t intno, void *user);
 typedef uint64_t (*rax_io_in_cb)(rax_engine *e, uint32_t port, uint32_t size, void *user);
@@ -412,7 +436,7 @@ typedef int      (*rax_invalid_cb)(rax_engine *e, uint64_t address, void *user);
  * later fault. A callback does not prove instruction retirement. */
 typedef void     (*rax_mem_cb)(rax_engine *e, int kind, uint64_t addr, uint32_t size, uint64_t value, void *user);
 /* User-mode system-call hook (API 1.5): `pc` is the system-call instruction,
- * `insn` its RAX_SYSCALL_INSN_* class, `imm` its immediate (AArch64 SVC; 0
+ * `insn` its RAX_SYSCALL_INSN_* class, `imm` its immediate (every SVC form; 0
  * otherwise). The PC already holds the resume address, so returning continues
  * after the call; read the call number/arguments and write results with the
  * register API, or call rax_emu_stop. */
@@ -475,11 +499,17 @@ RAX_API rax_status rax_mem_protect(rax_engine *engine, uint64_t addr, uint64_t s
 RAX_API rax_status rax_mem_write(rax_engine *engine, uint64_t addr, const void *bytes, size_t len);
 RAX_API rax_status rax_mem_read(rax_engine *engine, uint64_t addr, void *bytes, size_t len);
 
-/* Virtual access: translates through the current paging state, page by page. */
+/* Virtual access, page by page. x86 and AArch32 engines translate through the
+ * current guest page tables. System-mode AArch64 engines use the virtual address
+ * as the physical address, even when the guest MMU is on. RV64, Hexagon and
+ * Cortex-M engines have no address translation. */
 RAX_API rax_status rax_mem_write_virt(rax_engine *engine, uint64_t vaddr, const void *bytes, size_t len);
 RAX_API rax_status rax_mem_read_virt(rax_engine *engine, uint64_t vaddr, void *bytes, size_t len);
 
-/* Translate a virtual address (access: RAX_ACCESS_*) to physical, into *paddr. */
+/* Translate a virtual address (access: RAX_ACCESS_*) to physical, into *paddr.
+ * Only x86 and AArch32 engines walk the guest page tables. The others return the
+ * same address, as described for the virtual accessors. User-mode engines also
+ * check the region permissions (see "User-mode execution"). */
 RAX_API rax_status rax_mem_translate(rax_engine *engine, uint64_t vaddr, int access, uint64_t *paddr);
 
 /* Enumerate regions: if `out` is non-NULL, up to *count are written; *count is
@@ -490,7 +520,9 @@ RAX_API rax_status rax_mem_regions(const rax_engine *engine, rax_mem_region *out
  * Registers (see register id macros at the end of this header)
  * ======================================================================== */
 
-/* Natural byte width of a register for `arch`, or 0 if invalid. */
+/* Natural byte width of a register id for `arch`, or 0 for an id outside the
+ * register families. A nonzero width does not mean that the register exists:
+ * reading a missing one, such as CR1, returns RAX_ERR_REG. */
 RAX_API size_t     rax_reg_size(int arch, int regid);
 /* Read into `value` (>= rax_reg_size bytes); writes the count to *out_size. */
 RAX_API rax_status rax_reg_read(rax_engine *engine, int regid, void *value, size_t *out_size);
@@ -508,7 +540,7 @@ RAX_API rax_status rax_reg_write_u64(rax_engine *engine, int regid, uint64_t val
  *   - `count` instructions retired (0 = unlimited),
  *   - PC reaches `until` (RAX_NO_ADDR = none),
  *   - `timeout_us` microseconds elapse (0 = none),
- *   - rax_emu_stop() called from a hook,
+ *   - rax_emu_stop() called from a hook or from another thread,
  *   - the guest halts / an unhandled exit or fault occurs.
  * Returns RAX_OK for any clean stop (inspect rax_emu_last_exit), or an error
  * status for an unrecoverable fault.
@@ -524,7 +556,7 @@ RAX_API rax_status rax_emu_start(rax_engine *engine, uint64_t begin, uint64_t un
 /* Step `count` instructions from the current PC (0 treated as 1); writes the
  * number executed to *executed if non-NULL. */
 RAX_API rax_status rax_emu_step(rax_engine *engine, uint64_t count, uint64_t *executed);
-/* Request a stop at the next safe point (call from a hook). */
+/* Request a stop at the next safe point (from a hook or from another thread). */
 RAX_API rax_status rax_emu_stop(rax_engine *engine);
 /* Copy the most recent stop/exit descriptor into *out. */
 RAX_API rax_status rax_emu_last_exit(const rax_engine *engine, rax_exit *out);
@@ -532,8 +564,11 @@ RAX_API rax_status rax_emu_last_exit(const rax_engine *engine, rax_exit *out);
  * Cumulative across emulation calls and mapping changes. */
 RAX_API uint64_t   rax_emu_icount(const rax_engine *engine);
 
-/* Interrupts. User mode has no asynchronous interrupts: rax_interrupt and
- * rax_nmi return RAX_ERR_UNSUPPORTED and rax_can_interrupt returns 0. */
+/* Interrupts. Only system-mode x86 engines accept them. On the other
+ * system-mode engines rax_interrupt always returns RAX_ERR_STATE,
+ * rax_can_interrupt returns 0, and rax_nmi returns RAX_OK but delivers nothing.
+ * User mode has no asynchronous interrupts: rax_interrupt and rax_nmi return
+ * RAX_ERR_UNSUPPORTED and rax_can_interrupt returns 0. */
 RAX_API rax_status rax_interrupt(rax_engine *engine, uint32_t vector); /* RAX_ERR_STATE if masked */
 RAX_API rax_status rax_nmi(rax_engine *engine);
 RAX_API int        rax_can_interrupt(const rax_engine *engine);       /* 1/0 */
@@ -555,8 +590,9 @@ RAX_API rax_status rax_hook_add_mmio_read(rax_engine *engine, rax_mmio_read_cb c
 RAX_API rax_status rax_hook_add_mmio_write(rax_engine *engine, rax_mmio_write_cb cb, void *user, uint32_t *out_id);
 RAX_API rax_status rax_hook_add_invalid(rax_engine *engine, rax_invalid_cb cb, void *user, uint32_t *out_id);
 /* Per-access memory hook. `types` is a mask of RAX_HOOK_MEM_READ/WRITE/FETCH;
- * `[begin, end]` filters by address (begin > end ⇒ all). Requires a backend
- * that records memory accesses (x86-64 today). */
+ * `[begin, end]` filters by address (begin > end ⇒ all). Supported on x86,
+ * AArch64 and user-mode AArch32 engines. System-mode AArch32, Cortex-M, RV64
+ * and Hexagon engines return RAX_ERR_UNSUPPORTED. */
 RAX_API rax_status rax_hook_add_mem(rax_engine *engine, uint32_t types, uint64_t begin, uint64_t end,
                                     rax_mem_cb cb, void *user, uint32_t *out_id);
 /* User-mode system-call hook (API 1.5). The first registered hook services
@@ -576,10 +612,10 @@ RAX_API rax_status rax_hook_del(rax_engine *engine, uint32_t hook_id);
  * too small. */
 RAX_API rax_status rax_context_save(const rax_engine *engine, void *buf, size_t cap, size_t *out_len);
 /* Restore a context previously produced by rax_context_save. The engine
- * adopts the context's mode (including RAX_MODE_USER) and memory map. API 1.5
- * writes context format 2 (exact 80-bit x87 registers) and still restores
- * format 1 from API 1.4 and earlier; older libraries cannot read format 2.
- * API 1.7 writes format 3 only for AArch32 user-mode contexts, adding TLS
+ * adopts the context's mode (including RAX_MODE_USER) and memory map. Formats
+ * 1 and 2 (exact 80-bit x87 registers, API 1.5) and AArch64 format 4 are no
+ * longer written but still restore; older libraries cannot read newer formats.
+ * Format 3 is used only for AArch32 user-mode contexts and adds TLS
  * and the local exclusive monitor. Unconfigured system AArch32 uses format 5.
  * Configured ARM32 engines use format 11 to retain the profile, features,
  * board and implemented coprocessor banks across restore. Legacy records
@@ -947,15 +983,21 @@ RAX_API rax_status rax_context_restore(rax_engine *engine, const void *data, siz
  * marchid, mimpid, mhartid (read-only); cycle, time, instret; jvt; and the
  * vendor CSRs the hart keeps. Writes follow each CSR's WARL rules. The
  * sstatus, sie, and sip views are not addressable (use mstatus, mie, mip);
- * a CSR the hart does not implement reports RAX_ERR_REG. A user-mode engine
- * stays at privilege 0. */
+ * a CSR the hart does not implement reports RAX_ERR_REG. Reads and writes of
+ * stvec and sscratch also report RAX_ERR_REG until the guest has written them,
+ * and those of scause and stval until the guest or a trap into S-mode has set
+ * them. satp always reports RAX_ERR_REG, because these engines have no address
+ * translation. A user-mode engine stays at privilege 0. */
 #define RAX_RISCV_V(i)       (0x0300 + (i)) /* v0..v31 (16 bytes) */
 #define RAX_RISCV_CSR(n)     (0x1000 + (n)) /* CSR n, 0..0xFFF (8 bytes) */
 #define RAX_RISCV_REG_PRIV   0x0024         /* 0 (U), 1 (S), or 3 (M) (1 byte) */
 
 /* ---- Hexagon ------------------------------------------------------------- */
+/* V registers can be written but not read: rax_reg_read and
+ * rax_vm_vcpu_reg_read return RAX_ERR_INTERNAL for them. To inspect one, let
+ * guest code store it to memory and use rax_mem_read. */
 #define RAX_HEX_R(i)    (0x0100 + (i)) /* R0..R31 (4 bytes) */
-#define RAX_HEX_V(i)    (0x0200 + (i)) /* V0..V31 (128 bytes) */
+#define RAX_HEX_V(i)    (0x0200 + (i)) /* V0..V31 (128 bytes; write only) */
 #define RAX_HEX_C(i)    (0x0300 + (i)) /* control regs (4 bytes); PC = C9 */
 #define RAX_HEX_P(i)    (0x0400 + (i)) /* P0..P3 predicates (1 byte) */
 #define RAX_HEX_Q(i)    (0x0500 + (i)) /* Q0..Q3 vector predicates (16 bytes) */
@@ -1006,7 +1048,9 @@ typedef struct rax_decoded {
  * — since API 1.5; earlier versions decoded every x86 mode as 64-bit code.
  * In 16- and 32-bit code `pc` is the offset in the code segment, and branch
  * targets wrap to the operand size (16 or 32 bits); far jumps and calls have
- * no static target. */
+ * no static target. With an operand-size prefix (66), the decoder wraps the
+ * targets of LOOP, LOOPcc and JCXZ/JECXZ to the code size instead, which
+ * differs from the architecture. */
 RAX_API rax_status rax_decode(int arch, uint32_t mode, uint64_t pc,
                               const void *bytes, size_t len, rax_decoded *out);
 
@@ -1018,8 +1062,9 @@ RAX_API rax_status rax_decode(int arch, uint32_t mode, uint64_t pc,
  * Caller initializes struct_size and abi_version; too-small/version mismatch
  * returns ERR_ARG without touching output. Larger caller tails are untouched.
  * Operand metadata describes explicit operands, not complete semantic effects.
- * Memory displacement is unsigned two's-complement, reduced to address_bits;
- * for IP-relative memory, displacement is the resolved absolute address and
+ * Memory displacement is sign-extended to 64 bits, also when address_bits is 16
+ * or 32: the caller reduces the final address to address_bits.
+ * For IP-relative memory, displacement is the resolved absolute address and
  * base is empty. A segment base must still be added according to guest mode.
  */
 #define RAX_INSTRUCTION_INFO_VERSION 1u
@@ -1252,7 +1297,8 @@ typedef struct rax_process_result {
  *   argv[0] if used by the guest. Mutually exclusive with arguments. Maximum
  *   32766 UTF-16 code units excluding the terminating NUL. Independent of the
  *   executable image and guest_path. The guest receives the string verbatim.
- * environment: string-valued object (omitted: default Windows environment)
+ * environment: string-valued object, at most 256 entries (omitted: default
+ *   Windows environment)
  * current_directory: "C:\\" (default)
  * memory_bytes: 128 MiB (default), 8 MiB..1 GiB, multiple of 4096
  * slice_instructions: 4096 (default), 1..65536
@@ -1262,6 +1308,11 @@ typedef struct rax_process_result {
  *   runtime libraries for the matching host OS. General guest host filesystem
  *   and host services remain disabled. Caller-supplied files override selection.
  *   Without an explicit Darwin architecture, native mode selects the host CPU.
+ * threading_mode: "deterministic" (default), "auto" or "parallel" (ABI 1.20).
+ *   A session runs one guest thread at a time in every mode
+ * cpus: 1..64 (ABI 1.20), the number of CPUs that the guest sees. When omitted,
+ *   deterministic mode selects 1, and so does "auto" for Windows guests. All
+ *   other cases select the host CPU count, up to 64
  * Linux/Darwin defaults: guest_path="/program", current_directory="/", environment={};
  * argv[0] is guest_path. Their supplied paths are canonical absolute POSIX paths
  * (no empty, dot or dot-dot components, <=4095 bytes, <=255 per component).
@@ -1544,7 +1595,9 @@ RAX_API rax_status rax_arm_system_info(int arch, uint32_t mode, uint64_t pc,
 
 /* Lift one little-endian AArch64, ARM-state AArch32, or Thumb instruction.
  * arch is ARM64 or ARM; mode is 0/default or LITTLE_ENDIAN, plus ARM/THUMB
- * for AArch32. Other mode/architecture combinations fail explicitly.
+ * for AArch32. With THUMB the function does not check arch: it lifts the bytes
+ * as Thumb for every value, so pass ARM. Other combinations return
+ * RAX_ERR_MODE or RAX_ERR_ARCH.
  * len is 4 for A64/A32 and 2..4 for Thumb; PC alignment is 4/4/2 bytes.
  * A32/Thumb PC must fit 32 bits. The query/fill, no-prefix-on-failure,
  * ownership, alignment and disjoint-buffer contract matches the x64 export.
@@ -1629,7 +1682,8 @@ RAX_API rax_status rax_vm_run(rax_vm *vm, uint64_t max_insns_per_vcpu,
  * thread while rax_vm_run is executing. */
 RAX_API rax_status rax_vm_stop(rax_vm *vm);
 
-/* Thread-safe asynchronous wakeup/IPI kick for vcpu_id. */
+/* Mark vcpu_id as kicked. Thread-safe. This does not restart a vCPU that halted
+ * during the current rax_vm_run, and it delivers no interrupt. */
 RAX_API rax_status rax_vm_vcpu_kick(rax_vm *vm, uint32_t vcpu_id);
 
 /* Copy vcpu_id's most recent exit descriptor into *out. */
@@ -1646,13 +1700,15 @@ typedef struct rax_batch_item {
 } rax_batch_item;
 
 /* Decode count independent instructions in parallel across up to threads
- * workers (0 = host CPU count, 1 = inline). out_statuses may be NULL. */
+ * workers. 0 and 1 both run on the calling thread, so pass the worker count
+ * explicitly for parallel work. out_statuses may be NULL. */
 RAX_API rax_status rax_decode_batch(const rax_batch_item *items, size_t count,
                                     uint32_t threads, rax_decoded *out_decoded,
                                     rax_status *out_statuses);
 
 /* Analyze count independent instruction summaries in parallel across up to
- * threads workers (0 = host CPU count, 1 = inline). out_statuses may be NULL. */
+ * threads workers. 0 and 1 both run on the calling thread, as for
+ * rax_decode_batch. out_statuses may be NULL. */
 RAX_API rax_status rax_analyze_batch(const rax_batch_item *items, size_t count,
                                      uint32_t threads,
                                      rax_analysis *out_analyses,

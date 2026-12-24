@@ -68,11 +68,15 @@ before any slot mutation, including partial failure. The raw helper documents
 the caller's lifetime and access obligations. Managed CPU/VM ownership remains
 the normal safe path.
 
-Intel HVF shared records now use `RAXHVG02`. Explicit `RAXHVG01` input remains
-accepted through 3 GiB, where its historical flat physical geometry is
-identical. Larger legacy records reject rather than reinterpret their physical
-RAM positions. RAM versioning is independent of the accompanying software-PAT CPU format
-`RAXHVI02`.
+Intel HVF shared records use `RAXHVG03` for a VM with a configured CPU topology
+and `RAXHVG02` for one that keeps the
+[historical topology](../hvf-cpuid-topology/README.md). Both use this RAM
+geometry. Explicit `RAXHVG01` input remains accepted through 3 GiB, where its
+historical flat physical geometry is identical. Larger legacy records reject
+rather than reinterpret their physical RAM positions. RAM versioning is
+independent of the CPU record format. New CPU records use `RAXHVI05`. Restore
+still reads `RAXHVI01` to `RAXHVI04`, except for the
+[ambiguous pending-MMIO records](../hvf-mmio-legacy-debug/README.md).
 
 The original complete native library reproduces five failures in the expanded
 nine-case `kvm_minimal` owning target, with four controls passing. Separate
@@ -88,10 +92,11 @@ equality. The unchanged owning checkpoint target disproved that requirement;
 its 16 pass / 1 fail result remains recorded. With the corrected eight-case
 profile suite, the historical full library gives 3 pass / 5 fail. The strict
 intermediate PCI component gives 33 pass / 3 fail; the corrected component
-gives 36 pass / 0 fail, including all 17 unchanged owning cases. Complete
-production validation remains in progress. These are actual observations, with nested child summaries distinguished from owning
-target totals. Final combined native production, canonical Cargo and macOS SDK
-checks are tracked in `qualification.json`; physical Intel execution remains
+gives 36 pass / 0 fail, including all 17 unchanged owning cases. These are
+actual observations, with nested child summaries distinguished from owning
+target totals. The complete production validation passed later, as described
+below. Final combined native production, canonical Cargo and macOS SDK checks
+are tracked in `qualification.json`; physical Intel macOS execution remains
 separate.
 
 The earlier V5 source passed its first 14 canonical gates, but its unfiltered
@@ -113,6 +118,10 @@ I/O, quiescence and restore-construction changes. The final source identity and
 results are recorded in `qualification.json`.
 
 The same qualification file contains the assumption register, falsification
-probes and bounded findings. Full backend/private/in-flight checkpoint capture,
-coordinated restoration, clock/replay behavior, remaining A32/HVF profiles and
-physical Intel validation remain requirements of the original audit goal.
+probes and bounded findings. Private and in-flight checkpoint capture and
+coordinated restoration now exist for
+[KVM](../kvm-native-owner.md#public-vmm-checkpoint-records) and
+[Intel HVF](../hvf-native-context.md). KVM capture refuses reached TSC deadlines
+and programmed LAPIC countdowns. Clock and replay behavior, the remaining A32
+and HVF profiles and physical Intel macOS validation remain requirements of the
+original audit goal.

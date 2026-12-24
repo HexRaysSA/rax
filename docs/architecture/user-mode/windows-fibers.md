@@ -54,22 +54,26 @@ AMD64/ARM64 park whole CPU state for either flag; native flag effects are unknow
 
 ## Change-surface map
 
+The fiber services do not depend on the JIT. Windows guest code can run
+[as native code](windows.md) when `smir-jit` is built in, unless `RAX_NO_JIT` is
+set.
+
 | Plane | Status and reason |
 |---|---|
 | Direct decode | Unaffected; no new instruction encoding |
 | Direct execute | Existing CPU semantics exercised; no ISA semantic edits |
 | CPU state | Affected: retained whole CPU/FP state and current thread TEB rebinding |
 | Memory/MMU | Affected: stack commitment/guard frontier and checked TEB publication; translation algorithms unchanged |
-| SMIR lift | Unaffected; direct process CPU path |
+| SMIR lift | Unaffected; no lifter changes |
 | SMIR IR | Unaffected; no operation addition |
 | SMIR interpreter | Unaffected; no IR behavior change |
-| Optimizer | Unaffected; no Windows optimized admission |
+| Optimizer | Unaffected; no optimizer changes |
 | Native lowering | Unaffected; no lowerer changes |
 | JIT runtime | Unaffected; no new JIT gates |
 | Backend | Unaffected; no KVM/HVF/backend state conversion |
 | Machine/device | Unaffected; process-only services |
 | Oracle/analysis | Unaffected; no ISA analysis API change |
-| C ABI | Unaffected; Windows process personality not exported through it |
+| C ABI | Unaffected; this group added no C declaration. Programs that use fibers can run through `rax_process_open_image` |
 | Public Rust | Proc/Thread fields, canonical FiberState re-export, SwitchFiber Flow, checked stack helper; TlsState FLS helpers now use typed keys, Results and cleanup tickets instead of the raw per-tid map/immediate-free helpers |
 | Tests/docs | Affected: unit/integration registry, generated PE inputs and retained source manifests |
 
@@ -111,6 +115,10 @@ an API return. Separate loader receipts retain their checked cleanup contract.
 Nonterminal NtContinue/longjmp abandonment remains a diagnostic.
 
 ## Baseline and verification
+
+Since December 2026: the `user_windows` commands below also need
+`--features all-guests,all-personalities`, and the Windows library tests are in
+the `rax-user-windows` package. The commands are listed as they ran.
 
 The previously built baseline CLI was copied before rebuilding this group.
 Its SHA-256 is

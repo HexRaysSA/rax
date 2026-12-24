@@ -41,7 +41,7 @@ The ELF entry point and segment addresses should normally control loading. The o
 --hexagon-load-addr <ADDRESS>
 ```
 
-Use them for a raw or intentionally relocated workload, not as a default workaround for an incorrect ELF.
+`--hexagon-entry` overrides the entry point of an ELF or raw image. `--hexagon-load-addr` applies only to raw images. For an ELF it is ignored without a message; relink the ELF to move it. Do not use these options as a default workaround for an incorrect ELF.
 
 ## Architectural state
 
@@ -233,7 +233,11 @@ reports coprocessor presence, `0x34` reports four [HVX contexts](monitor.md#hvx-
 and `0x6c` reports log2 of the 128-byte vector length. The V66–V69 Monitor
 board also returns `0xfc90` at `0x08` and `0xd81e` at `0x28`. Shift
 each value left 16 bits for the [subsystem and fast interrupt ports](monitor.md#timer-and-interrupt-controller).
-The remaining words in that window read as zero. These are configuration reads for firmware startup.
+On the same boards `0x38`, `0x3c` and `0xb0` report the base, size and bank width
+field of the [vector tightly coupled memory](monitor.md#vector-tightly-coupled-memory).
+The bank width field is zero on V66 and V67. The remaining words in that window
+read as zero, and so do these five on standalone or earlier hardware.
+These are configuration reads for firmware startup.
 See [indexed instruction cache operations](monitor.md#indexed-instruction-cache-operations)
 for the Monitor array geometry. Configuration reads do not model timing.
 
@@ -452,7 +456,8 @@ files when the core has live vector state. Pre-HS011 formats seed the selected
 context from the saved CPU registers and leave the other files zero.
 `RAXHS012` adds [Monitor peripherals](monitor.md#timer-and-interrupt-controller)
 on V66–V69, even for one thread. It preserves live and packet-entry
-device state during a suspended write.
+device state during a suspended write. The writer uses the highest of these
+formats that applies, so a V66–V69 Monitor board always writes `RAXHS012`.
 
 ### Comet interrupts
 
@@ -893,8 +898,9 @@ The Monitor core follows the simulator's
 SYSCFG.PCYCLEEN is sampled at packet entry. SSR.CE controls reads of
 UPCYCLE, an alias of PCYCLE. Standalone `HexagonVcpu::new_hardware`
 has no ticking external Qtimer, so TIMER and UTIMER retain the initial host
-value. In `HexagonCore` and on the V66–V69 Monitor board, both counters
-read the [shared 56-bit Qtimer](monitor.md#timer-and-interrupt-controller).
+value. The same holds for `HexagonCore` before V66. In a V66–V69 `HexagonCore`
+and on the V66–V69 Monitor board, both counters read the
+[shared 56-bit Qtimer](monitor.md#timer-and-interrupt-controller).
 It runs independently of PCYCLEEN. At 600 MHz, 125 packets take 375 cycles
 and advance that timer by 12 ticks.
 

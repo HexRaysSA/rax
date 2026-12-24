@@ -29,8 +29,11 @@ The Makefile builds bare-metal images for:
 
 Both ARM926 boots use `microkernel-armv5tej.bin`. The startup code reads the
 machine ID from R1 and selects UART0 at `0x101f_1000` for Versatile/PB or
-`0x1600_0000` for Integrator/CP. Both the Cargo test and `make run` require
-all five boots to exit successfully and report the same checksum.
+`0x1600_0000` for Integrator/CP. `make run` builds missing images and requires
+all five boots to exit successfully and report the same checksum. The Cargo test
+has the same requirement, but it prints `SKIP` and passes when an image is
+missing. Build the images first and set `MICROKERNEL_REQUIRE=1` to make a
+missing image a failure.
 
 It also builds a hosted x86-64 Linux form for optional Intel SDE comparison.
 
@@ -118,9 +121,10 @@ The CLI accepts up to 255 vCPUs. At that setting RAX needs 255 host workers
 plus coordinator and support threads. The image still runs 1,024 guest threads.
 
 Compare parallel runs with at least two vCPUs to measure scaling. One vCPU
-always uses the execution coordinator. Deterministic AArch64 uses one
-instruction per retirement call, while parallel workers submit a full
-quantum and can batch device synchronization. Timing differences between
+always uses the execution coordinator. With the wall clock that the runner
+selects, deterministic AArch64 submits up to 1,000 instructions per retirement
+call. Parallel workers submit up to 32,768 by default and can batch device
+synchronization. Timing differences between
 these paths include both scheduling and batching effects. See
 `crates/vm/src/runtime/{coordinator,parallel}.rs` and
 `crates/backend/emulator/src/arm/aarch64/vcpu.rs`.
@@ -132,17 +136,18 @@ cd guests/microkernel
 make test-sde
 ```
 
-This executes the hosted x86-64 workload under Intel SDE when `SDE_PATH` is configured. The hosted build and bare-metal image do not have identical startup/device environments, so compare the deterministic computational result and intended instruction surface rather than raw full traces unless the harness defines them as equivalent.
+This executes the hosted x86-64 workload under Intel SDE when `sde64` is on `PATH` or `SDE_PATH` names its directory. The hosted build runs only the common tests and the N-body computation. It contains none of the x86-64 instruction probes, so SDE does not check them. Compare the N-body checksum and the common test results, not raw full traces: the hosted build and the bare-metal image have different startup and device environments.
 
 ## Environment variables
 
 | Variable | Purpose |
 |---|---|
-| `RAX_BIN` | Path to the `rax` executable used by run targets |
-| `FORCE_BUILD` | Force rebuilding `rax` or workload artifacts according to the Makefile path |
+| `RAX_BIN` | Path to the `rax` executable used by run targets. If it is unset, `make run` builds `rax`. |
+| `FORCE_BUILD` | `FORCE_BUILD=1` makes `make run` rebuild the four guest images even if they exist |
+| `MICROKERNEL_REQUIRE` | If it is set, the Cargo test fails instead of skipping when a guest image is missing |
 | `MEM` | Guest RAM for each launch. The default is 128 MiB. ARM926 supports 128 through 256 MiB. |
 | `OBJCOPY` | Override the object-copy tool |
-| `SDE_PATH` | Path to Intel SDE for the optional hosted comparison |
+| `SDE_PATH` | Directory that contains `sde64`, for the optional hosted comparison |
 
 Consult the current Makefile before relying on defaults; these are build-script controls, not the main runtime API.
 

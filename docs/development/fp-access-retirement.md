@@ -31,8 +31,10 @@ The C API preserves its existing distinction: user exceptions produce an
 `RAX_OK` stop with `RAX_STOP_EXCEPTION` and exception number 7; diagnostic
 system emulation reports an error. Both expose zero executed instructions and
 the retry PC. Checkpoint save/restore at that boundary retains the selected FP
-permission and allows exactly one retirement after access is enabled. The
-software A64 private tag remains `RAXA6402`.
+permission and allows exactly one retirement after access is enabled. This
+change kept the software A64 private tag at `RAXA6402`, which is now read only.
+See [AArch64 private checkpoints](aarch64-checkpoints/README.md) for the tags
+that current builds write.
 
 ## Evidence and reproduction
 

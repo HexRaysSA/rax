@@ -4,8 +4,8 @@
 
 `rax` exposes two restore concepts:
 
-- **whole-machine checkpoint** through `--checkpoint`, using a self-contained `.rxc` image;
-- **legacy restore** through `--resume`, restoring state into a machine rebuilt from current launch inputs.
+- **whole-machine checkpoint** through `--checkpoint`, which takes the configuration and the state from a self-contained `.rxc` file;
+- **legacy restore** through `--resume`, which takes only the state from the same `.rxc` format and restores it into a machine rebuilt from current launch inputs.
 
 They have different contracts and should not share documentation examples without explaining the distinction.
 
@@ -24,6 +24,11 @@ The documented whole-machine format contains enough state to reconstruct a live 
 - timing anchor/runtime state required by the VM;
 - format/version metadata needed by the loader.
 
+A checkpoint omits the following state:
+
+- The HPET of the PC. Capture does not refuse a guest that uses it. After a resume into a new VM, the HPET is reset and its timers are lost. See [PC device checkpoint state](../development/pc-machine-checkpoint/README.md).
+- The hart state (stopped, suspended or start pending) of the built-in SBI on RV64 machines. In the default machine profile with a wall clock, capture fails while such a hart is parked. With OpenSBI as firmware, this state is in guest memory and is saved with it. See [checkpoint format](../development/checkpoint-format.md#assumption-register).
+
 Restore:
 
 ```sh
@@ -38,10 +43,10 @@ No `--kernel` or `--config` is required for the ordinary self-contained path.
 ./target/release/rax \
     --kernel linux/vmlinux \
     --initrd guests/initrd/initrd.cpio.gz \
-    --resume old-state-file
+    --resume checkpoint.rxc
 ```
 
-This mode reconstructs the machine from the supplied current configuration and then loads legacy state. It is more sensitive to image, address-map, device, and version mismatches. Prefer `.rxc` whole-machine checkpoints for new workflows.
+This mode builds the machine from the command line and the TOML file, and then restores the state of a `.rxc` file into it. The configuration in the file does not set up the machine. It is only compared with the machine: the restore fails if the architecture, RAM size, vCPU count, PCI device set or attached disk images differ. Repeat the matching options yourself, or use `--checkpoint` to take the configuration from the file. Both options reject the older `.snap` files with an error.
 
 ## Snapshot triggers
 
@@ -118,10 +123,12 @@ CLI > TOML > detection > built-in defaults
 For whole-machine checkpoint restore:
 
 ```text
-checkpoint embedded configuration > permitted explicit CLI overrides
+explicit CLI options > configuration saved in the checkpoint
 ```
 
-An override must not silently create an incompatible machine. Output/logging controls are safer overrides than architecture, memory map, device set, or image identity.
+An override must not silently create an incompatible machine. Output/logging controls are safer overrides than architecture, memory map, device set, or image identity. A restore fails if the architecture, RAM size, vCPU count, PCI device set or attached disk images differ from the saved machine.
+
+A checkpoint can be restored only on the backend that wrote it. For example, a KVM checkpoint does not load in the software emulator, and a software checkpoint does not load in KVM. To debug a guest in the emulator, take the checkpoint there.
 
 ## Atomicity and safe points
 

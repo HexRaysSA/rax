@@ -6,17 +6,17 @@ This page describes the supported build shapes, their host dependencies, and the
 
 ## Prerequisites
 
-The root package uses Rust edition 2024. Install a current stable Rust toolchain for ordinary builds. Some repository tooling—most notably the three-architecture microkernel—requires nightly Rust with `rust-src`; that requirement does not apply to the normal `rax` binary.
+The root package uses Rust edition 2024. Install a current stable Rust toolchain for ordinary builds. Some repository tooling—most notably the four-architecture microkernel—requires nightly Rust with `rust-src`; that requirement does not apply to the normal `rax` binary.
 
 General prerequisites:
 
 - Git and Cargo.
-- A 64-bit Unix-like host for the currently exercised native runtime paths.
+- A 64-bit Linux or macOS host for VM consoles, KVM, HVF, and the JIT paths that CI tests.
 - A C toolchain and architecture-specific cross-tools for selected differential suites.
 - KVM access for hardware-backed x86-64 execution and KVM differential tests.
 - Apple code signing and the supplied entitlement for Hypervisor.framework.
 
-The dependency graph contains work intended to make portions of the tree buildable on Windows, but the current host I/O, loader, and tested runtime matrix should not be described as Windows support.
+Windows hosts are supported for `rax-user` with [Windows programs](../architecture/user-mode/windows.md) and for the [C API](../embedding.md). CI tests `rax-user` on Windows x64 and the C API on Windows x64 and ARM64. It does not run the full ISA and JIT suite on Windows.
 
 ## Build shapes
 
@@ -57,7 +57,7 @@ cargo build --release --features hvf
 codesign -s - -f --entitlements tools/build/macos/rax.entitlements target/release/rax
 ```
 
-The binary must be signed again after it changes. On Apple Silicon, AArch64 guests can use `--backend hvf`; the default backend for non-x86 guests remains the software emulator unless explicitly overridden. On Intel macOS, the backend selector can use HVF for x86-64.
+The binary must be signed again after it changes. On Apple Silicon, AArch64 guests can use `--backend hvf`; the default backend for non-x86 guests remains the software emulator unless explicitly overridden. On Intel macOS, HVF is the default backend for x86-64 guests, so a build without `hvf` needs `--backend emulator`.
 
 ### Observability build
 
@@ -71,7 +71,7 @@ This enables the implementation behind:
 - `--gdb`, `--wait-gdb`, and GDB packet tracing;
 - `--profile`, JSON profile output, and live profile intervals.
 
-The CLI options are parsed by the normal binary, but their useful behavior depends on the matching feature. Build the feature before documenting or testing the facility.
+The CLI options are parsed by the normal binary, but their useful behavior depends on the matching feature. Build the feature before documenting or testing the facility. `--trace` and `--profile` record only x86-64 guests on the software backend; see [Observability and debugging](../operations/observability.md#backend-capability-matrix).
 
 ### Complete development build
 
@@ -79,7 +79,7 @@ The CLI options are parsed by the normal binary, but their useful behavior depen
 cargo build --release --features trace,debug,profiling,x86_64-suite
 ```
 
-`x86_64-suite` primarily controls the generated x86-64 integration-test aggregate. It is not needed to boot a guest.
+`x86_64-suite` enables the maintained x86-64 instruction test aggregate, three QEMU comparisons, and three inventories. It is not needed to boot a guest.
 
 ## Host tuning
 
@@ -107,7 +107,7 @@ The root release profile uses:
 - fat LTO;
 - one codegen unit;
 - `panic = "unwind"`;
-- stripped output;
+- stripped output, except for `rax-capi`, which uses `strip = "none"` and is stripped later by the SDK packaging;
 - optimization level 3 for build dependencies.
 
 Unwinding is retained because the stable C ABI catches internal panics and converts them to `RAX_ERR_INTERNAL`. Changing the root release profile to `panic = "abort"` would invalidate that ABI contract.
@@ -121,11 +121,13 @@ make test-quick     # cargo test --release
 make test           # release tests + x86_64-suite + ignored tests
 make bench          # host-native bench_loop, bench_mem and bench_jit
 make pgo            # profile-guided, host-tuned release build
-make linux          # fetch and build an uncompressed x86-64 Linux kernel
-make run-linux      # invoke run.sh
+make linux          # fetch and build an uncompressed Linux kernel for the build host
+make run-linux      # invoke run.sh, which boots an x86-64 kernel
 make microkernel    # build all four bare-metal microkernels
 make test-microkernel
 ```
+
+`make linux` builds for the architecture of the build host, but `run.sh` needs an x86-64 kernel. On any other host, set `ARCH=x86_64` and `CROSS_COMPILE` for `make linux`.
 
 The PGO target is explicitly host-tuned by default. Set `PGO_TARGET_CPU=x86-64-v3` when a more portable PGO artifact is required.
 
@@ -136,16 +138,17 @@ Use `user-linux` alone to [leave out the other personalities](../reference/build
 
 ```sh
 cargo build --release --locked --no-default-features --features all-guests,all-personalities --bin rax-user
-# Include eligible x86-64 and opt-in RV64 native regions.
+# Include eligible x86-64, i386, AArch64, Arm EABI, and RV64 native regions.
 cargo build --release --locked --no-default-features --features all-guests,all-personalities,smir-jit --bin rax-user
 ```
 
 It runs Linux ELF programs on Linux or macOS and selects the ABI from the ELF
 header. Compatible Linux interpreters and libraries installed on the host
 are available by default. `--sysroot` supplies an optional filesystem overlay.
-The primary ABIs are x86-64, AArch64, and RV64; i386 compatibility is partial
-and interpreted. KVM/HVF, a kernel image, and machine configuration are not
-part of this execution path. See [Linux programs](linux-programs.md).
+The primary ABIs are x86-64, AArch64, and RV64; i386 and Arm EABI compatibility
+is partial. A build with `smir-jit` can use native code for all of them.
+KVM/HVF, a kernel image, and machine configuration are not part of this
+execution path. See [Linux programs](linux-programs.md).
 
 ## Building the C API
 
@@ -153,7 +156,7 @@ part of this execution path. See [Linux programs](linux-programs.md).
 cargo build -p rax-capi --release
 ```
 
-The workspace contains the `capi` member, while `guests/microkernel`, `tools/generators/arm/asl-parser/asl-parser-rs`, and `_ref` are deliberately excluded because they have independent build targets or scripts.
+The workspace contains the `capi` member. [Workspace and test discovery](#workspace-and-test-discovery) lists the directories that it excludes.
 
 See [Embedding rax](../embedding.md) and [`capi/README.md`](../../capi/README.md).
 
@@ -195,13 +198,13 @@ The root manifest currently declares:
 | `all-guests` | yes | Includes the CPUs and lifters of all five guest families, and the boards of all but eBPF, which has none. | Select single ones with `guest-x86_64`, `guest-arm`, `guest-riscv`, `guest-hexagon` or `guest-ebpf`. |
 | `all-personalities` | yes | Includes Linux, macOS and Windows user mode with the guests each supports. | Select single ones with `user-linux`, `user-darwin` or `user-windows`. |
 | `vm` | yes, through the guests | Includes virtual machines, SMIR and the instruction oracle. | On its own it rejects every machine. [Cargo features](../reference/build-features.md) lists what each selection contains. |
-| `kvm` | yes | Enables `kvm-bindings` and `kvm-ioctls` on Linux targets. | The usable path is Linux/x86-64 and still requires `/dev/kvm`; a compiled feature is not evidence that KVM ran. |
-| `smir-jit` | yes | Includes the Unix W^X executable-memory runtime, native lowerers, and vCPU integration for supported host/guest paths. | Admission is partial and fail-safe; `RAX_NO_JIT=1` disables x86 hot-region promotion at runtime. |
-| `hvf` | no | Includes Hypervisor.framework support. | Requires macOS, a valid host/guest combination, entitlement signing, and explicit `--backend hvf`. |
-| `trace` | no | Includes SDE-style instruction trace support. | Meaningful on software execution paths that retire through the instrumented step loop. |
+| `kvm` | yes | Enables `guest-x86_64` on every host, and `kvm-bindings` and `kvm-ioctls` on Linux targets. | A selective build with this feature always contains the x86-64 guest. The usable path is Linux/x86-64 and still requires `/dev/kvm`; a compiled feature is not evidence that KVM ran. |
+| `smir-jit` | yes | Includes the W^X executable-memory runtimes for Unix and Windows, native lowerers, and vCPU integration for supported host/guest paths. | Admission is partial and fail-safe; `RAX_NO_JIT=1` disables native execution for every guest family at runtime. CI runs the full JIT suites on Linux x86-64, Linux AArch64, and Apple Silicon macOS. The Intel macOS lanes omit this feature. |
+| `hvf` | no | Includes Hypervisor.framework support. | Requires macOS, a valid host/guest combination, and entitlement signing. Apple Silicon also needs an explicit `--backend hvf`. Intel macOS selects HVF by default for x86-64 guests. |
+| `trace` | no | Includes SDE-style instruction trace support. | `--trace` records only x86-64 guests on the software backend. For other guests and backends the file stays empty. |
 | `debug` | no | Includes the GDB Remote Serial Protocol server. | `--gdb`, `--wait-gdb`, and packet tracing require this code. |
-| `profiling` | no | Includes per-mnemonic profiling and JSON output. | The runtime reports a feature error when profiling is requested from a build without it. |
-| `x86_64-suite` | no | Includes the generated x86-64 integration-test aggregate. | Test/build feature, not a guest capability switch. |
+| `profiling` | no | Includes per-mnemonic profiling and JSON output. | Counts only x86-64 guests on the software backend. The runtime reports a feature error when profiling is requested from a build without it. |
+| `x86_64-suite` | no | Includes the x86-64 instruction aggregate, the APX, EVEX, and unimplemented-instruction QEMU comparisons, and three x86-64 inventories. | Test/build feature, not a guest capability switch. Without it Cargo refuses `--test x86_64` and leaves that target out of a broad `cargo test`. The three comparisons and three inventories run no tests and pass. |
 | `x86-suite` | no | Alias that enables `x86_64-suite`. | Retained for compatibility. |
 
 Useful explicit combinations:
@@ -220,7 +223,7 @@ cargo build --release --no-default-features --features all-guests,all-personalit
 cargo build --release --no-default-features --features all-guests,all-personalities \
   --features smir-jit,trace,debug,profiling
 
-# Run the generated x86 aggregate.
+# Run the x86-64 instruction aggregate.
 cargo test --features x86_64-suite --test x86_64
 ```
 
@@ -232,18 +235,23 @@ Default builds select `rax` and the engine crates. Select the SDK separately wit
 ```text
 guests/microkernel
 tools/generators/arm/asl-parser/asl-parser-rs
+vendor/vm-memory
 _ref
 ```
+
+The microkernel and the ASL parser have their own build targets or scripts.
+`vendor/vm-memory` is a patched copy of a dependency. `_ref` is reserved for
+local reference files and is not in the repository.
 
 The package sets `autotests = false`. Integration tests are therefore registered explicitly in `Cargo.toml`; a `.rs` file under `tests/` is not automatically an independently runnable Cargo target. See [Test target map](../development/testing/README.md).
 
 ## Release profile and ABI consequence
 
-The release profile uses fat LTO, one codegen unit, stripped output, and `panic = "unwind"`; build dependencies use optimization level 3. Unwinding is intentional: the C ABI wraps entry points in panic containment and promises to convert an internal panic to `RAX_ERR_INTERNAL`. Switching the release profile to `panic = "abort"` breaks that promise.
+The release profile uses fat LTO, one codegen unit, stripped output, and `panic = "unwind"`; build dependencies use optimization level 3. `rax-capi` is the exception for stripping: it is built with `strip = "none"`. Unwinding is intentional: the C ABI wraps entry points in panic containment and promises to convert an internal panic to `RAX_ERR_INTERNAL`. Switching the release profile to `panic = "abort"` breaks that promise.
 
 ## Dependency and host notes
 
-KVM dependencies are target-gated to Linux. Unix-specific host code supplies terminal handling, signal integration, and the executable-memory runtime used by the native tier. Comments and dependency patches aimed at future Windows buildability are engineering work, not a supported Windows runtime declaration.
+KVM dependencies are target-gated to Linux. Raw terminal mode exists only on Unix hosts. Interrupt handling and the executable-memory runtime used by the native tier have Unix and Windows implementations. [Prerequisites](#prerequisites) describes what is supported on Windows hosts.
 
 For the current native and cross-build matrix, inspect `.github/workflows/README.md` and the workflow YAML. A successful cross-compile does not establish runtime behavior for terminal control, signals, executable memory, hypervisor APIs, or external oracle programs.
 
