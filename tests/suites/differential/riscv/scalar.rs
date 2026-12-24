@@ -240,13 +240,10 @@ fn run_oracle(oracle: &PathBuf, cases: &[(u32, u32, RvState)]) -> Option<Vec<Out
 const INSN_ADDR: u64 = 0x1000;
 
 fn run_rax(insn: u32, len: u32, input: &RvState) -> Option<RvState> {
-    let mem = FlatMemory::new(0, 0x21_0000); // covers code @0x1000 and scratch @0x200000
+    let mem = FlatMemory::new(0, 0x21_0000);
     let mut cpu = RiscVCpu::new(RiscVConfig::rv64gc(), Box::new(mem));
-
-    for i in 1..32u8 {
-        if i == 3 || i == 4 {
-            continue;
-        }
+    cpu.csr_write(0x300, 0b01 << 13).ok()?;
+    for i in (1..32u8).filter(|&i| i != 3 && i != 4) {
         cpu.set_x(i, input.x[i as usize]);
     }
     for i in 0..32u8 {

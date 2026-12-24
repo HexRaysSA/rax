@@ -62,12 +62,28 @@ fn acc_fault(store: bool, addr: u64) -> Trap {
 }
 
 impl RiscVCpu {
+    #[inline]
+    pub(super) fn mark_fp_state_dirty(&mut self) {
+        self.mstatus = (self.mstatus & !(0b11 << 13)) | (0b11 << 13);
+    }
+
     pub(crate) fn execute(&mut self, insn: &Insn, pc: u64) -> Result<RiscVExit, Trap> {
         // Default fall-through PC; control-flow ops override.
         self.pc = pc.wrapping_add(insn.len as u64) & self.xmask();
 
+        let vector_fp = rax_model_riscv::vector::is_vector_fp_encoding(insn);
+        if (insn.op.is_fp() || vector_fp) && (self.mstatus >> 13) & 0b11 == 0 {
+            // priv spec v1.12 norm:mstatus_fs_op: with mstatus.FS=Off,
+            // attempts to execute instructions that access FP state raise an
+            // illegal-instruction exception in every privilege mode.
+            return Err(Trap::illegal(insn.raw));
+        }
         if insn.op.is_fp() {
-            return self.exec_fp(insn, pc);
+            let result = self.exec_fp(insn, pc);
+            if result.is_ok() {
+                self.mark_fp_state_dirty();
+            }
+            return result;
         }
 
         let rd = insn.rd;
@@ -717,6 +733,9 @@ impl RiscVCpu {
 
             // FP handled above via exec_fp.
             _ => return Err(Trap::illegal(insn.raw)),
+        }
+        if vector_fp {
+            self.mark_fp_state_dirty();
         }
         Ok(RiscVExit::Continue)
     }

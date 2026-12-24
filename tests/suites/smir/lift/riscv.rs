@@ -372,6 +372,7 @@ fn rand_state(rng: &mut Rng) -> State {
 fn run_ref(insn: &[u8], init: &State) -> Option<State> {
     let mem = RvMem::new(0, MEM_SIZE as usize);
     let mut cpu = RiscVCpu::new(RiscVConfig::rv64gc(), Box::new(mem));
+    cpu.csr_write(0x300, 0b01 << 13).ok()?; // mstatus.FS = Initial
     for i in 1..32u8 {
         cpu.set_x(i, init.x[i as usize]);
     }
