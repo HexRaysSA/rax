@@ -961,6 +961,21 @@ fn mask_reductions_reject_nonzero_vstart() {
 }
 
 #[test]
+fn vfmv_v_f_splats_scalar() {
+    let mut c = cpu_e8m1();
+    c.set_vl_vtype(4, 0x10);
+    c.csr_write(0x300, 0b01 << 13).unwrap();
+    c.set_f(2, 0xffff_ffff_3f80_0000);
+    assert!(matches!(
+        run_one(&mut c, op_v(0b010111, 1, 0, 2, 0b101, 1)),
+        RiscVExit::Continue
+    ));
+    for lane in c.vreg(1).chunks_exact(4) {
+        assert_eq!(lane, 1.0f32.to_le_bytes());
+    }
+}
+
+#[test]
 fn vmvr_rejects_reserved_encodings() {
     // vmv<nr>r.v: funct6=0b100111, funct3=0b011, OP-V (0x57). Only nr in
     // {1,2,4,8} (simm 0/1/3/7), unmasked, with vd/vs2 aligned to nr are
