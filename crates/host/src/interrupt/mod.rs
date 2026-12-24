@@ -56,7 +56,8 @@ const SAME_REQUEST: Duration = Duration::from_secs(1);
 const CALLBACK_PANICKED: i32 = 101;
 
 /// Run `callback` once when the user interrupts the process. If it panics, the
-/// process ends with exit code 101.
+/// process ends with exit code 101. Every interrupt that arrives after this
+/// function has returned is handled, whichever signals the other threads block.
 ///
 /// A process has one callback. A second registration fails with
 /// [`io::ErrorKind::AlreadyExists`], also after the first callback has run.

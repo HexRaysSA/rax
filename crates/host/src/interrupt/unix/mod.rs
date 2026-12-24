@@ -6,7 +6,7 @@
 use std::io::{self, PipeReader, PipeWriter, Read};
 use std::os::fd::{AsRawFd, IntoRawFd};
 use std::sync::atomic::{AtomicI32, Ordering};
-use std::sync::mpsc::SyncSender;
+use std::sync::mpsc::{self, SyncSender};
 use std::thread;
 use std::time::Instant;
 
@@ -67,9 +67,10 @@ pub(super) fn register(callback: impl FnOnce() + Send + 'static) -> io::Result<(
         callback();
         *terminal::interrupt_callback() = InterruptCallback::Registered;
     })?;
+    let (accepting, accepted) = mpsc::sync_channel(1);
     thread::Builder::new()
         .name("rax-sigint".into())
-        .spawn(move || wait(interrupts, start))?;
+        .spawn(move || wait(interrupts, start, accepting))?;
 
     // SAFETY: getpid takes nothing and always succeeds.
     OWNER.store(unsafe { libc::getpid() }, Ordering::Release);
@@ -84,6 +85,11 @@ pub(super) fn register(callback: impl FnOnce() + Send + 'static) -> io::Result<(
     *stage = InterruptCallback::Registered;
     drop(stage);
 
+    // Until the waiting thread accepts SIGINT, every thread may block it, and
+    // one that arrives becomes pending for the main thread on macOS. Taking it
+    // is therefore the last step. The thread always accepts here, because the
+    // registration is complete.
+    let _ = accepted.recv();
     take_pending_interrupt();
     Ok(())
 }
@@ -156,14 +162,16 @@ extern "C" fn on_sigint(_signal: libc::c_int) {
 }
 
 /// Start the callback for the first interrupt, and end the process for one
-/// that arrives after [`SAME_REQUEST`].
-fn wait(mut interrupts: PipeReader, start: SyncSender<()>) {
+/// that arrives after [`SAME_REQUEST`]. `accepting` gets one message as soon as
+/// this thread can receive SIGINT.
+fn wait(mut interrupts: PipeReader, start: SyncSender<()>, accepting: SyncSender<()>) {
     // `register` holds this lock until SIGINT is caught. A blocked SIGINT may
     // already be pending, and must not be delivered before that.
     if *terminal::interrupt_callback() == InterruptCallback::Unregistered {
         return;
     }
     accept_interrupts();
+    let _ = accepting.send(());
 
     if !next_interrupt(&mut interrupts) {
         return;

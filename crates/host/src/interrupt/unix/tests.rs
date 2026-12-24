@@ -349,8 +349,40 @@ fn interrupts_blocked_at_the_start_reach_the_callback() {
         assert_eq!(unsafe { libc::sigismember(&blocked, libc::SIGINT) }, 1);
     }
 
+    /// Keep this thread and those it starts on one processor. They then run only
+    /// when this one waits for them, so a missing wait shows every time.
+    #[cfg(target_os = "linux")]
+    fn share_one_processor() {
+        // SAFETY: the calls change and read one initialized set, and otherwise
+        // affect only the calling thread and those that it starts.
+        unsafe {
+            let mut processor: libc::cpu_set_t = std::mem::zeroed();
+            libc::CPU_SET(libc::sched_getcpu() as usize, &mut processor);
+            let status = libc::sched_setaffinity(0, size_of_val(&processor), &processor);
+            assert_eq!(status, 0, "{}", io::Error::last_os_error());
+        }
+    }
+
+    /// Linux keeps a signal that every thread blocks until one of them accepts
+    /// it, which hides a registration that returns too early. The masks show it.
+    #[cfg(target_os = "linux")]
+    fn assert_a_thread_accepts_interrupts() {
+        let interrupt = 1u64 << (libc::SIGINT - 1);
+        let accepts = std::fs::read_dir("/proc/self/task").unwrap().any(|task| {
+            let status = std::fs::read_to_string(task.unwrap().path().join("status")).unwrap();
+            let blocked = status
+                .lines()
+                .find_map(|line| line.strip_prefix("SigBlk:"))
+                .unwrap();
+            u64::from_str_radix(blocked.trim(), 16).unwrap() & interrupt == 0
+        });
+        assert!(accepts, "every thread blocks SIGINT");
+    }
+
     if let Some(order) = variant() {
         assert_blocked();
+        #[cfg(target_os = "linux")]
+        share_one_processor();
 
         match order.as_str() {
             "pending for the thread" => {
@@ -362,6 +394,11 @@ fn interrupts_blocked_at_the_start_reach_the_callback() {
             _ => {}
         }
         on_interrupt(|| process::exit(CALLED)).unwrap();
+        #[cfg(target_os = "linux")]
+        assert_a_thread_accepts_interrupts();
+        if order == "as registration returns" {
+            interrupt(process::id());
+        }
         assert_blocked();
         report("ready");
         block();
@@ -369,13 +406,18 @@ fn interrupts_blocked_at_the_start_reach_the_callback() {
 
     // Where every thread blocks a signal for the process, macOS queues it for
     // the main thread. That thread registers in RAX, but it only waits for the
-    // test here, so the first order alone covers macOS.
+    // test here, so a signal for the process cannot come first on macOS.
     let orders: &[&str] = if cfg!(target_os = "macos") {
-        &["pending for the thread", "after registration"]
+        &[
+            "pending for the thread",
+            "as registration returns",
+            "after registration",
+        ]
     } else {
         &[
             "pending for the thread",
             "pending for the process",
+            "as registration returns",
             "after registration",
         ]
     };
