@@ -196,6 +196,7 @@ impl RiscVCpu {
                 .map_err(|_| Access::Store.access_fault(address))
         } else {
             self.store_bytes(address & CACHE_BLOCK_MASK, &[0; CACHE_BLOCK_SIZE])
+                .map_err(|_| Access::Store.access_fault(address))
         }
     }
 
