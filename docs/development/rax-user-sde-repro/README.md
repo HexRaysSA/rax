@@ -211,7 +211,11 @@ rax-user --sysroot ~/dev/rax/sysroot /Users/int/Downloads/sde-external-10.8.0-20
 ## Final gates
 
 The complete macOS AArch64 run uses stable Rust 1.98.1 and
-`--locked --no-default-features --features x86_64-suite,smir-jit`:
+`--locked --no-default-features --features x86_64-suite,smir-jit`.
+
+Since December 2026: guests and personalities are Cargo features, and these two
+features no longer select any. To repeat the run, use
+`--locked --no-default-features --features all-guests,all-personalities,x86_64-suite,smir-jit`.
 
 | Gate | Result |
 |---|---|

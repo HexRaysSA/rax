@@ -98,4 +98,5 @@ the Intel HVF SDK mirror to the owning controller. Hardware MMIO exits select
 the originating CPU's controller. This avoids controller-lock re-entry during
 coordinated capture and retains live bindings through restoration. APIC_BASE,
 x2APIC, complete interrupt-source routing and physical Intel qualification
-remain outside that component's completed evidence.
+remain outside that component's completed evidence. Software x86 CPUs in a VM have
+since gained [x2APIC mode](x86-cpu-identity/README.md#current-state-and-init).

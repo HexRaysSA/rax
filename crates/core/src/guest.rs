@@ -7,14 +7,15 @@ use serde::{Deserialize, Serialize};
 #[cfg_attr(feature = "cli", derive(clap::ValueEnum))]
 #[serde(rename_all = "snake_case")]
 pub enum ThreadingMode {
-    /// Parallel 1:1 host threads when `ClockMode::Wall && vcpus > 1`;
-    /// deterministic single-threaded scheduling when `ClockMode::Retired` /
-    /// `RetiredWithIdle` or `vcpus == 1`.
+    /// One host thread per vCPU when the machine has several vCPUs, the wall
+    /// clock and no `--snapshot-at` or `--snapshot-interval`. Round-robin turns
+    /// otherwise.
     #[default]
     Auto,
-    /// Force 1:1 host-parallel vCPU threads (rejected under retired clock modes).
+    /// The same as `auto`, except that retired clock modes reject this value.
     Parallel,
-    /// Force deterministic single-threaded round-robin scheduling.
+    /// Round-robin turns on a single thread for software vCPUs. The vCPUs of a
+    /// KVM guest still run at the same time.
     Deterministic,
 }
 
@@ -64,13 +65,13 @@ pub enum ArchKind {
     Aarch64,
     /// ARM 32-bit ARMv7-A (Cortex-A series)
     Armv7a,
-    /// ARM 32-bit ARMv8-A (AArch32 mode)
+    /// ARM 32-bit ARMv8-A (AArch32 mode). Not implemented: no backend creates this CPU.
     Armv8a32,
-    /// ARM Cortex-M (Thumb-2, ARMv6-M/ARMv7-M/ARMv8-M)
+    /// ARM Cortex-M (Thumb-2). Machines use a Cortex-M4 (ARMv7E-M) without an FPU.
     CortexM,
-    /// ARM Cortex-R (real-time processors)
+    /// ARM Cortex-R (real-time processors). Not implemented: no backend creates this CPU.
     CortexR,
-    /// RISC-V 64-bit (RV64GC).
+    /// RISC-V 64-bit (RV64GCV with bit-manipulation and scalar crypto extensions).
     Riscv64,
     /// ARM 32-bit ARMv5TEJ / ARM926EJ-S (Versatile/PB & Integrator/CP).
     /// Note: Appended at index 8 to preserve existing bincode checkpoint discriminants 0..=7.
@@ -111,14 +112,14 @@ pub enum Aarch32Isa {
     /// ARMv7-A with LPAE: Large Physical Address Extension
     /// Features: 40-bit physical addresses, long descriptors
     V7ALpae,
-    /// ARMv8-A AArch32: Cortex-A32, A35 (32-bit only cores)
+    /// ARMv8-A AArch32: Cortex-A32 (32-bit only), Cortex-A35 in AArch32 state
     /// Features: Crypto extensions, CRC32, all v8 mandatory
     V8A32,
     /// ARMv4: StrongARM SA-110, SA-1100, SA-1110 (32-bit ARM only, no Thumb, no BX)
     V4,
-    /// ARMv4T: ARM7TDMI, ARM9TDMI, ARM920T, TI925T (Thumb-1 + BX-only interworking)
+    /// ARMv4T: ARM7TDMI, ARM9TDMI, ARM920T, ARM922T, TI925T (Thumb-1 + BX-only interworking)
     V4T,
-    /// ARMv5T: ARM922T, ARM1020T (adds BLX, CLZ, BKPT, *2 coproc, load-PC interworking)
+    /// ARMv5T: ARM1020T (adds BLX, CLZ, BKPT, *2 coproc, load-PC interworking)
     V5T,
     /// ARMv5TE: ARM946E-S, ARM966E-S (adds LDRD/STRD, PLD, MCRR/MRRC, EDSP, CPSR.Q)
     V5TE,
@@ -234,7 +235,8 @@ impl Aarch32Isa {
 
     /// Parse an ISA or CPU core alias (`v4`, `sa1100`, `v4t`, `arm7tdmi`, `ti925t`,
     /// `v5t`, `v5te`, `arm946e-s`, `v5tej`, `arm926ej-s`, `xscale`, `iwmmxt`, `iwmmxt2`,
-    /// `v6`, `v6k`, `v6t2`, `v7-a`, `v8-a32`).
+    /// `v6`, `v6k`, `v6t2`, `v7-a`, `v8-a32`). The alias `arm922t` selects `v5t`,
+    /// although that core implements ARMv4T; use `v4t` for its real profile.
     pub fn parse_name(raw: &str) -> Option<Self> {
         match raw.trim().to_ascii_lowercase().as_str() {
             "v4" | "armv4" | "sa1100" | "sa-1100" | "strongarm" => Some(Aarch32Isa::V4),

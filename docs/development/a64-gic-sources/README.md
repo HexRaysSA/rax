@@ -26,7 +26,7 @@ classify 992 ordinary SPIs as an architectural configuration.
 
 ## Framing and admission
 
-| Record | Current frame | Legacy treatment |
+| Record | Frame of this change | Legacy treatment |
 | --- | --- | --- |
 | Private CPU with an owned GIC, unbound counter | RAXA6405 | RAXA6401/02/03 use the frozen old GIC layout |
 | Private CPU with an owned GIC, VM counter | RAXA6406 | RAXA6404 retains its counter-domain header |
@@ -35,7 +35,11 @@ classify 992 ordinary SPIs as an architectural configuration.
 | Shared GIC with UART | RAXEXE06 | GIC-bearing RAXEXE03 uses the frozen old layout |
 | No shared GIC | Existing RAXEXE01/03/04 | Unchanged |
 
-Current records validate source topology, aggregate pending consistency and
+RAX still reads these frames. It now writes `RAXA6409` or `RAXA6410` for an owned
+GIC and `RAXEXE15` to `RAXEXE18` for a shared one; see
+[physical active-priority registers](../a64-gic-interface/README.md#physical-active-priority-registers).
+
+Source-bearing records validate source topology, aggregate pending consistency and
 reserved slots. Each private CPU's last-published virtual/physical timer output
 must match its GIC PPI27/PPI30 line state. Admission compares the publication cache,
 not the desired comparator level: a reset can retain a still-owed deassertion.
@@ -167,7 +171,7 @@ All-target build/check/Clippy, without-debug/without-JIT compilation, formatting
 
 The [group-forwarding followup](../a64-gic-forwarding/README.md) replaces the
 coalesced distributor enable with independent group controls. It introduced
-the RAXA6407/08 and RAXEXE07/08 frames. The 05/06 frames qualified above retain
-explicit source-bearing readers; their boolean control imports as its recorded
-readback,0 or3. Historical qualification records continue to describe their
+the RAXA6407/08 and RAXEXE07/08 frames, which RAX now also only reads. The 05/06
+frames qualified above retain explicit source-bearing readers; their boolean
+control imports as its recorded readback,0 or3. Historical qualification records continue to describe their
 captured source revisions.

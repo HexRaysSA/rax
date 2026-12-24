@@ -16,14 +16,32 @@ requires a new format revision before published contexts can use it.
 
 | Format field | Representation |
 | --- | --- |
-| Format/revision tag | Eight ASCII bytes `RAXA3202`; frozen `RAXA3201` decoder retained |
+| Format/revision tag | Eight ASCII bytes; `RAXA3202` when no newer field is live, otherwise a tag from the next table |
 | vCPU identity | Fixed little-endian u32 |
 | CPU state | Declared Serde field order of `Armv7Cpu` and its state types |
 | Exclusive address | Legacy-encoded `Option<u32>` |
 | Exclusive access width | u8, in bytes |
 | Retired instruction count | Fixed little-endian u64 |
+| Newer fields | Appended by the tags below |
 
-The body uses the canonical legacy codec and is limited to 65,536 bytes. Unknown
+`save_context` writes the highest tag that applies. The higher tags also carry
+the fields of the lower ones.
+
+| Tag | Written when |
+| --- | --- |
+| `RAXA3203` | HSTR is nonzero |
+| `RAXA3205` | An exclusive reservation is live |
+| `RAXA3206` | An event is pending or the CPU waits in WFE |
+| `RAXA3207` | TCM, Jazelle or XScale state of a pre-Armv6 core differs from reset |
+| `RAXA3208` | A Jazelle control register or a saved J bit is nonzero |
+| `RAXA3209` | The DCC status or the TLB lockdown register is nonzero |
+
+[Complete backend records](../a32-fp-controls.md#standalone-aarch32-hstr-and-checkpoint-ownership)
+use `RAXA3204` in place of `RAXA3202` and `RAXA3203`. `restore_context` reads
+every tag from `RAXA3201` to `RAXA3209`.
+
+The body uses the canonical legacy codec. It is limited to 65,536 bytes, or to
+4 MiB for `RAXA3207` to `RAXA3209`, which can carry TCM contents. Unknown
 feature bits, invalid current modes, oversized status fields, invalid instruction
 or active reservation widths, trailing data, and mismatched identities are
 rejected before mutation. Saved SPSRs may contain an uninitialized mode: merely

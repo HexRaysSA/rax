@@ -1,7 +1,11 @@
 # RISC-V backend contexts
 
 The RISC-V interpreter emits producer kind 3 in backend-context bundle section
-14. Its current inner tag is `RAXRV002`. This record preserves represented hart state
+14. New records start with inner tag `RAXRV005`, `RAXRV006` for a hart that waits
+for an interrupt, `RAXRV007` for the Sv39 firmware profile or `RAXRV008` for an
+issued UART write. `RAXRV001` to `RAXRV004` are read only. The
+[checkpoint profile](riscv-clint/README.md#checkpoint-profile-and-publication)
+describes the bytes after the tag. This record preserves represented hart state
 that the public register projection cannot express, including LR/SC reservation,
 raw 64-bit counters on RV32, ISA configuration, halt state, and ordered events.
 

@@ -43,7 +43,7 @@ substitute entry point or a claim of complete compiler startup.
 | B2 | Admitted x86 Windows user CPUs provide OS-enabled SSE2 and take the publisher availability>=1 path | CPUID leaf 1 EDX bit 26 is unconditionally advertised; user-mode CR4 enables OSFXSR/OSXMMEXCPT; source initialization mapping itself is unknown | MXCSR reset on the fixed admitted profile only | Compare CPUID/CR4 and poisoned MXCSR | A selected CPU lacks SSE2/OS support or identified publisher initialization contradicts the path | Confirmed current guest configuration; retained publisher-path inference; downlevel equivalence unknown |
 | B3 | Existing CRT PTD identity remains thread-keyed, and synthetic private storage need not reproduce native private PTD offsets | Existing error-cell/FLS personality boundary; genuine accessor exposes a pointer object, not a public full PTD layout | Locale and exception-slot lifetime/identity | Two threads, fibers, retirement, aliased runtime imports | Native FLS/private-layout witness requires a different admitted identity | Retained; native fiber/private-layout equivalence unknown |
 | B4 | Runtime application-default global-state selection is admitted | Existing CRT runtime namespace; publisher dual-state lookup bodies | Application/math/locale process state | API-set aliases, two runtime identities and reentrant callbacks | Identified application/system-isolation witness selects another state | Retained; alternate isolation unfinished |
-| B5 | Single scheduler execution serializes host metadata changes | Windows process scheduler explicitly runs all guest threads on one host thread | Policy mutation and selected phase capture | Reentrant invalid handlers, volatile formals and memory repair | Concurrent unsynchronized mutation of this process state | Confirmed current scheduler; adversarial callback/retry tests pass |
+| B5 | The process mutex serializes host metadata changes | Every built-in service holds the process mutex. With several guest threads, the default scheduler uses one host thread for each | Policy mutation and selected phase capture | Reentrant invalid handlers, volatile formals and memory repair | Concurrent unsynchronized mutation of this process state | Confirmed by source; adversarial callback/retry tests pass |
 
 ## Change-surface map
 
@@ -58,7 +58,7 @@ substitute entry point or a claim of complete compiler startup.
 | SMIR interpreter | Unaffected; existing x87 state representation retained |
 | Optimizer | Unaffected; no transform change |
 | Native lowering | Unaffected; no host opcode/admission added |
-| JIT runtime | Unaffected: WinCpu::run uses precise x86 interpreter stepping and the AArch64 user adapter explicitly does not use native JIT; no native admission or helper marshalling changed |
+| JIT runtime | Unaffected; no native admission or helper marshalling changed. Windows guest code can run [as native code](windows.md); the fixtures set `RAX_NO_JIT=1`, so they cover the interpreter only |
 | Backend | Unaffected; Windows process personality only |
 | Machine/device | Unaffected; no board or MMIO path |
 | Oracle/analysis | Unaffected; no analysis schema or instruction effects change |
@@ -76,9 +76,9 @@ substitute entry point or a claim of complete compiler startup.
 | High | Genuine C/C++ language-personality and formatted/Unicode stdio remain separate compatibility dependencies | No for this group; compiler entry/exit completion is observed separately below |
 | High | SDK raw-source redistribution permission and native source-to-binary equivalence are unknown | Keep raw SDK inputs outside tracked files; retain exact receipts and selected observations |
 | Medium | Native PTD/FLS fiber identity and opaque private field layout remain unknown | Preserve and label the existing thread-keyed personality |
-| High | Independent private assembly controls exposed valid x86 absolute-address FLDCW failure; shared direct x87 addressing helper treats mod=00,r/m=101 as relative without checking CS.L | No for these HLE bodies; affects general x87 memory operands and is a separate ISA correction. Successful fixture control uses register-indirect FLDCW and labels that distinction |
-| High | Genuine ordinary main/wmain images reach exit(0) at slice 4096 but normal exit erases initialized critical-section state before PROCESS_DETACH callbacks | No for this bootstrap group; blocks complete compiler entry/exit acceptance. Preserve the failed outcome, not a fabricated successful startup |
-| High | ARM64 ordinary main/wmain at slice 1 reach a 30 s watchdog; the user CPU adapter clears its exclusive monitor at every budget yield, so LDAXR/STLXR startup acquisition never succeeds | No for fixed bootstrap witnesses; separate slice-sensitive adapter contract. Existing tests explicitly encode that run-boundary policy, so correction must distinguish a pure budget yield from actual interruption/context switch |
+| High | Independent private assembly controls exposed a valid x86 absolute-address FLDCW failure: the shared direct x87 addressing helper treated mod=00,r/m=101 as relative without checking CS.L. Fixed on 2026-09-28, see [x87 compatibility-mode addressing](windows-x87-compat-address.md) | No for these HLE bodies; a separate ISA correction. Successful fixture control uses register-indirect FLDCW and labels that distinction |
+| High | Genuine ordinary main/wmain images reached exit(0) at slice 4096, but normal exit erased initialized critical-section state before PROCESS_DETACH callbacks. Fixed on 2026-09-28, see [normal-exit synchronization](windows-normal-exit-sync.md) | No for this bootstrap group; the failed outcome below is preserved as recorded |
+| High | ARM64 ordinary main/wmain at slice 1 reached a 30 s watchdog, because the user CPU adapter cleared its exclusive monitor at every budget yield. Fixed on 2026-09-28: a budget yield keeps the reservation, see [AArch64 exclusive monitor](windows-arm64-exclusive.md) | No for fixed bootstrap witnesses; a separate slice-sensitive adapter contract |
 | Medium | Workspace all-target builds report the pre-existing engine/C API `librax.rlib` output-name collision | No; all-target compilation passes. No unrelated package or ABI rename is authorized |
 
 ## Implemented contracts and instruction boundaries
@@ -147,9 +147,9 @@ mapping are explicitly test instrumentation, not native PAGE_* claims [B5].
 x64 changes only MXCSR. ARM64 changes only FPCR/FPSR, retaining all V0-V31,
 NZCV and integer/PC/SP state. The cross-ABI public-state tests and compiled
 post-reset scalar arithmetic witnesses observe the actual resumed CPU.
-Windows x86 runs precise interpreter steps; AArch64 user execution also
-explicitly bypasses native JIT. Feature compilation does not imply guest
-native execution coverage.
+The fixtures set `RAX_NO_JIT=1` and therefore cover the interpreter only.
+Otherwise Windows guest code can run [as native code](windows.md) when `smir-jit`
+is built in. Feature compilation does not imply guest native execution coverage.
 
 Reset/policy transitions and their retained continuation require O(1) time
 and auxiliary space for fixed architectural widths. Thread-map lookup is
@@ -192,6 +192,12 @@ checks independent literal results, exact PE imports/machines/hashes, complete
 baseline classifications, immutable inputs and repeatability receipts.
 
 ## Genuine ordinary-startup observations
+
+As of December 2026: both failures in this section are fixed. The ordinary `main`
+and `wmain` programs exit with 0 on x86, x64 and ARM64, at slices of 1 and 4,096
+instructions. See [normal-exit synchronization](windows-normal-exit-sync.md) and
+the [AArch64 exclusive monitor](windows-arm64-exclusive.md). The text below records
+the state before those corrections.
 
 The six existing [main/wmain sources](../../../tests/fixtures/user/windows/crt_stdio/src/ordinary.c)
 and compiler-selected entry/startup objects are unchanged. At slice 4096,
@@ -268,8 +274,10 @@ this precommit document. QG4: scalar widths, 4/32/36-byte offsets, masks,
 16-bit raw control-word handling and modulo-2^32 address arithmetic are
 covered by independent boundary witnesses. QG5: the x87 undefined C0-C3
 condition bits, AND read-modify-write restart and absolute-address fixture
-pitfall were checked explicitly; genuine ordinary-startup failures remain
-separate known defects rather than contradictory success claims. QG6:
+pitfall were checked explicitly; at this group's commit, the genuine
+ordinary-startup failures were separate known defects, not contradictory success
+claims. Both were fixed on 2026-09-28, see
+[the observations above](#genuine-ordinary-startup-observations). QG6:
 primary Microsoft/Intel evidence, retained hashes, publisher observations
 and source-version limits are recorded in the linked archive. QG7: bounded
 high/medium findings above are classified without modifying adjacent

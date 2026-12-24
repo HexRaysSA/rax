@@ -7,7 +7,8 @@ x64 and ARM64: MSVCRT `_initterm` (plus `_initterm_e` on ARM64), and UCRT
 `_initterm` / `_initterm_e` on all three ABIs.
 It does not establish ordinary MSVC/MinGW startup, C++ exception handling,
 argument/environment publication, onexit tables, termination or stream I/O.
-These remain requirements of the continuing Windows userland objective.
+Later groups added most of them; [Windows CRT foundation](windows-crt.md) lists
+what is still missing.
 
 ## Acceptance and ownership
 
@@ -39,8 +40,8 @@ index were clean. The pre-change CLI was preserved before any build at
 `8ab3fbeafd5f8cf379fcdf0f826ffd89eb573a3db00c97558df151c278253fc5`.
 It is a regression baseline, not an independent Windows oracle.
 
-Owned paths: `src/user/windows/dll/crt/initialize{,_tests}.rs`, the CRT facade,
-CRT test helpers and DLL registry; the registered runner
+Owned paths: `crates/user/windows/src/dll/crt/initialize/mod.rs` and its
+`tests.rs`, the CRT facade, CRT test helpers and DLL registry; the registered runner
 `tests/suites/user/windows/crt_init.rs` and fixture directory
 `tests/fixtures/user/windows/crt_init/`; this record, Windows/test/
 reference indexes, and `docs/specifications/windows/crt-initializers/`.
@@ -55,7 +56,7 @@ owned; scheduler/fiber test constructors add the new retry field mechanically.
 | I1 | Named admission follows retained import binding evidence, not every native DLL version's export inventory | Real IAT symbols versus MinGW static compatibility members and ARM DEF | MSVCRT/UCRT asymmetry and API-set fixture graph | Legacy `_initterm_e` absent on x86/x64 but admitted on ARM64 | Capture exports of a pinned native Windows DLL | Confirmed toolchain/fixture distinctions; retained native-version profile, complete native inventory unknown |
 | I2 | The checked HLE frontier defines fault behavior for malformed tables; exact native partial-completion and malformed-range policy are unknown | Existing checked memory/callback infrastructure, no native execution oracle | Width-overflow rejection, page faults and retained earlier effects | Last pointer crossing an inaccessible page; callback removes a future mapping | Execute identical hostile input on pinned native Windows | Confirmed units/guest AV+guard repair; retained explicit native-unverified personality profile |
 | I3 | Future pointer entries are read when reached, not snapshotted before the first callback | Retained initializer implementation and C table-walking startup pattern | Callback mutation/reentrant traversal | Replace a future entry from a nested callback | Native trace observes old rather than newly written entry | Confirmed units and compiled mutation/nesting probes; retained source-derived profile, native confirmation unknown |
-| I4 | Compiled custom-entry constructor probes do not prove ordinary compiler startup | Actual crt2/crtexe dependency audit contains argument, onexit, stdio and FP services not implemented here | Completion boundary | Link and execute unmodified ordinary main/wmain startup | Genuine compiler-startup executable reaches main and exits correctly | Confirmed boundary; ordinary startup incomplete |
+| I4 | Compiled custom-entry constructor probes do not prove ordinary compiler startup | Actual crt2/crtexe dependency audit contains argument, onexit, stdio and FP services not implemented here | Completion boundary | Link and execute unmodified ordinary main/wmain startup | Genuine compiler-startup executable reaches main and exits correctly | Confirmed boundary; ordinary startup is tested separately in [normal-exit synchronization](windows-normal-exit-sync.md) |
 
 Microsoft's combined `_initterm` / `_initterm_e` API-location list includes
 MSVCRT but does not distinguish function-level/version-specific availability.
@@ -126,8 +127,8 @@ consumers are unknown; their compatibility is not assumed.
 
 | Impact | Evidence and boundary | Blocks this group? |
 |---|---|---|
-| High | Ordinary startup's argument/environment, onexit/exit, stdio and FP dependency graph is still incomplete; actual installed crt2/crtexe inspection | No; blocks whole-objective completion |
-| High | Data-export initialization is currently an infallible no-op after loader publication; future CRT data publication requires checked initialization/rollback | No data exports added here |
+| High | Later groups completed the argument/environment, onexit/exit, stdio and FP dependencies of ordinary MinGW startup: `main` and `wmain` programs [start and exit](windows-normal-exit-sync.md) on all three ABIs. The [MSVC startup check](../../../tests/fixtures/user/windows/README.md#ordinary-msvc-startup-check) reports the same for x64 and ARM64; x86 MSVC startup stops at `_controlfp_s` | No; blocks whole-objective completion |
+| High | At this group's commit, data-export initialization was an infallible no-op after loader publication. The loader now prepares built-in data exports before publication and commits or rolls them back with the module; `init_data_exports` is a deprecated no-op | No data exports added here |
 | Medium | Native Windows execution and full version-specific DLL export inventory are unavailable | No; retained public/source-derived profile, not native equivalence |
 | Medium | Both workspace builds warn that engine and C API library targets share `target/debug/librax.rlib`; pre-existing package naming | No; no incidental package/dependency change |
 | Medium | Existing fiber machinery parks per-fiber HLE frames but rejects cross-thread migration while an ordinary API frame is live | No fiber contract changed; constructor migration is not claimed |
@@ -139,6 +140,12 @@ consumers are unknown; their compatibility is not assumed.
 Host: AArch64 macOS; stable Rust 1.98.1. Validation uses `--locked` and leaves
 Cargo/dependency/toolchain/default-feature state unchanged. Commands validate the
 combined task-owned tree, not an isolated individual agent's contribution.
+
+Since December 2026: the `user_windows` commands below also need
+`--features all-guests,all-personalities`, and the Windows library tests are in
+the `rax-user-windows` package. Run them with
+`cargo +stable test --locked -p rax-user-windows --lib -- --test-threads=1`.
+The commands are listed as they ran.
 
 Observed portable checks:
 
@@ -219,8 +226,8 @@ remain explicitly unexecuted, not counted as passes.
 | 6: regression/reproduction | 68 observed old-CLI failures and 68 current PE executions per integration selection, exact 14-source/34-artifact hash graph, double deterministic final builds, isolated immutable copied inputs |
 
 This audit covers the initializer group only. The original Windows userland
-objective remains active; the high-impact ordinary startup dependencies above
-are not satisfied by these tests.
+objective remains active; these tests do not exercise the ordinary startup
+dependencies above.
 
 ## Quality-gate closure for this semantic group
 

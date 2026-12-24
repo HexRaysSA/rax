@@ -11,14 +11,19 @@ emulators (`qemu-x86_64`, `qemu-aarch64`, `qemu-riscv64`).
 
 | Guest ABI | ELF `e_machine` | CPU core |
 |---|---|---|
-| i386 Linux compatibility (partial) | `EM_386` (3) or `EM_486` (6), ELFCLASS32 | RAX x86 core in IA-32e compatibility mode; interpreter only |
-| ARM EABI Linux compatibility (partial) | `EM_ARM` (40), ELFCLASS32, an EABI version in `e_flags` | RAX AArch32 core in User mode (A32 and T32); interpreter with optional `smir-jit` execution for eligible slices on x86-64 and AArch64 hosts |
-| x86-64 Linux | `EM_X86_64` (62) | RAX x86-64 interpreter with the SMIR JIT on x86-64 hosts |
-| AArch64 Linux | `EM_AARCH64` (183) | RAX AArch64 interpreter at EL0 |
-| RV64 Linux | `EM_RISCV` (243), ELFCLASS64 | RAX RISC-V interpreter in U-mode (optional SMIR JIT) |
+| i386 Linux compatibility (partial) | `EM_386` (3) or `EM_486` (6), ELFCLASS32 | RAX x86 core in IA-32e compatibility mode; interpreter with the SMIR JIT on x86-64 and AArch64 hosts |
+| ARM EABI Linux compatibility (partial) | `EM_ARM` (40), ELFCLASS32, an EABI version in `e_flags`; also [OABI images](#arm-eabi-compatibility-tasks) for cores older than ARMv6 | RAX AArch32 core in User mode (A32 and T32); interpreter with optional `smir-jit` execution for eligible slices on x86-64 and AArch64 hosts |
+| x86-64 Linux | `EM_X86_64` (62) | RAX x86-64 interpreter with the SMIR JIT on x86-64 and AArch64 hosts |
+| AArch64 Linux | `EM_AARCH64` (183) | RAX AArch64 interpreter at EL0 with the SMIR JIT on x86-64 and AArch64 hosts |
+| RV64 Linux | `EM_RISCV` (243), ELFCLASS64 | RAX RISC-V interpreter in U-mode with the SMIR JIT on x86-64 and AArch64 hosts |
 
-The host must be Unix (Linux or macOS). On other hosts the binary builds but
-reports that the host is unsupported.
+The JIT needs a build with `smir-jit`, such as the one below. It compiles the
+regions it supports, and the interpreter runs the rest. Set `RAX_NO_JIT=1` to
+use only the interpreter.
+
+Linux programs need a Unix host (Linux or macOS). On Windows, `rax-user` runs
+only [Windows programs](../architecture/user-mode/windows.md): `--os linux`
+ends with status 125, and an ELF file without that option ends with status 126.
 
 ## Build and run
 
@@ -52,7 +57,7 @@ and error are the host's. The exit status is the guest's:
 |---|---|
 | `0`–`255` | The program called `exit`/`exit_group` with this value (mod 256). |
 | `128 + N` | Signal `N` killed the program with a core-dumping default action (for example 139 for `SIGSEGV`, 134 for `SIGABRT`), or any signal with `--no-signal-forwarding`. A diagnostic line with the signal, `si_code`, the fault address or sending PID, and the PC goes to standard error. `rax-user` exits instead of re-raising the signal, so the host records no crash of the emulator. |
-| killed by `N` | Any other signal `N` killed the program: after the same diagnostic line, `rax-user` dies of the host's `N`, so its parent sees a signal death. A shell reports `128` plus the host's signal number, which on macOS differs from Linux's for some signals (`SIGUSR1` is 30, `SIGTSTP` 18). A signal the host lacks (for example `SIGPWR` on macOS, or a real-time signal) exits with `128 + N`. |
+| killed by `N` | Any other signal `N` killed the program: after the same diagnostic line, `rax-user` dies of the host's `N`, so its parent sees a signal death. A shell reports `128` plus the host's signal number, which on macOS differs from Linux's for some signals (`SIGUSR1` is 30, `SIGTSTP` 18). `SIGSTKFLT`, `SIGPWR` and real-time signals are the exception on every host, Linux included: `rax-user` exits with `128 + N` instead. |
 | `125` | The emulator could not continue (for example a deadlock with no runnable thread). |
 | `126` | The file is not an executable for a supported ABI, or loading it failed. |
 | `127` | The file does not exist. |
@@ -63,8 +68,13 @@ Options go before `PROGRAM`: everything after it is the program's
 arguments, including words that look like `rax-user` options
 (`rax-user prog --version` passes `--version` to `prog`).
 
+The table lists the options that affect Linux programs. The
+[Darwin](../architecture/user-mode/darwin.md) and
+[Windows](../architecture/user-mode/windows.md) pages describe the others.
+
 | Option | Effect |
 |---|---|
+| `--os OS` | Personality: `auto` (default) selects it from the file format, `linux` or `windows` forces it. |
 | `-L`, `--sysroot DIR` | Guest root overlay: an absolute guest path that exists under `DIR` resolves there, anything else resolves on the host (QEMU `-L` semantics). Symbolic links inside `DIR` resolve inside `DIR`. `/dev`, `/proc`, and `/sys` always resolve on the host or are synthesized. |
 | `-E`, `--env VAR=VALUE` | Set a guest environment variable (repeatable). |
 | `-U`, `--unset-env VAR` | Remove a guest environment variable (repeatable). |
@@ -72,14 +82,17 @@ arguments, including words that look like `rax-user` options
 | `-0`, `--argv0 NAME` | Pass `NAME` as `argv[0]`. |
 | `-C`, `--cwd DIR` | Guest working directory (default: the current directory). |
 | `--strace` | Log every system call as `[tid] name(args) = result` on standard error. |
-| `--mem-trace FILE` | Record instruction fetches and guest memory accesses to `FILE` and inspect it with `rax-trace-map` ([memory-access tracing](../architecture/user-mode/memory-trace-map.md)). |
+| `--mem-trace FILE` | Record instruction fetches and guest memory accesses to `FILE` and inspect it with `rax-trace-map` ([memory-access tracing](../architecture/user-mode/memory-trace-map.md)). Records only x86-64 and i386 programs. For the other ABIs the file contains a header and no accesses. |
 | `--trace FILE` | Write one line per executed guest instruction to `FILE`: address, ISA, and instruction bytes. |
 | `--seed N` | Deterministic `AT_RANDOM` bytes and `getrandom` output. |
 | `-s`, `--stack-size SIZE` | `RLIMIT_STACK` soft limit and `[stack]` mapping size (default `8M`). |
 | `--memory SIZE` | Guest memory arena (default `16G`, committed by the host only as touched). |
-| `--riscv-jit` | Execute RISC-V guests through the SMIR JIT where the host supports it. |
+| `--gdb PORT` | Start a GDB server on `127.0.0.1:PORT` and wait at the program entry for a debugger. It needs no Cargo feature. |
+| `--riscv-jit` | Has no effect and is kept for compatibility. The RISC-V JIT is on by default where the host supports it. Set `RAX_NO_JIT=1` to use the interpreter. |
+| `--arm-cpu CPU` | 32-bit Arm core for `EM_ARM` programs: `auto` (default), `v4`, `v4t`, `v5t`, `v5te`, `v5tej`, `xscale`, `iwmmxt`, `iwmmxt2`, `v6`, `v6k`, `v6t2`, `v7-a` or `v8-a32`. `auto` selects a core older than ARMv6 when the ELF attributes name one, and otherwise the core of an arm64 kernel's compatibility tasks. |
+| `--tso-policy POLICY` | Accepts `auto`, `strict` or `relaxed` for x86 memory ordering on AArch64 hosts, but currently has no effect. |
 | `--kernel-release R` | `uname -r` value (default `6.19.0`). |
-| `--slice N` | Instructions per scheduling slice for AArch64 and RV64 guests. |
+| `--slice N` | Instructions per scheduling slice for AArch64, ARM and RV64 guests, and for x86 guests in deterministic mode. |
 | `--threading-mode MODE` | Choose `auto` (default), `parallel` or `deterministic`. See [thread scheduling](../architecture/user-mode/processes.md#threads-and-scheduling). |
 | `--cpus N` | Expose 1 to 64 virtual CPUs. The default is one in deterministic mode and otherwise the available host parallelism, capped at 64. |
 | `--no-signal-forwarding` | Leave host signals at their host dispositions (Ctrl-C then ends `rax-user` directly) and report every signal death as `128 + N`. |
@@ -90,6 +103,7 @@ bytes, not host timing, I/O, or the complete thread interleaving.
 
 `--trace` traces the guest process tree: a forked guest child inherits the
 same trace file. Each line is `INS <address>  <isa> <instruction bytes>`.
+Lines written while guest threads run in parallel start with `[tid=N]`.
 Tracing executes one precise instruction at a time, so the record does not
 depend on native-region promotion. It is independent of the machine `rax`
 `--trace` option and its `trace` Cargo feature.
@@ -235,14 +249,18 @@ in the [user-mode topic references](../architecture/user-mode.md#runtime-topics)
 - **Seccomp and tracing.** Strict seccomp and classic BPF filters apply to
   guest syscall entry. Guest `ptrace` implements attach/seize, register and
   memory access, syscall stops and editing, job-control and process events,
-  and seccomp events/queries. It reaches linked parent/child processes and
-  descendants passed to the tracer. Single-step is implemented for x86-64
-  and AArch64; block-step is x86-64 only. RISC-V step requests are refused.
+  and seccomp events/queries. It can attach to any ancestor or descendant of
+  the caller that is a `rax-user` process, and it can follow the processes
+  that a tracee forks. An attach to any other process is refused with `EPERM`.
+  Single-step works for every ABI except RV64, which refuses it with `EIO`;
+  block-step works for x86-64 and i386 only.
 - **Splicing and asynchronous I/O.** `splice`, `vmsplice`, and Linux-host
   `tee` are implemented. Linux AIO (`io_setup`, `io_submit`, `io_getevents`,
   `io_pgetevents`, `io_cancel`, `io_destroy`) provides completion rings,
   file/vector transfers, syncs, poll requests, and eventfd notifications.
-  This is the Linux AIO interface; it does not imply `io_uring` support.
+  `io_uring_setup`, `io_uring_enter`, and `io_uring_register` are implemented
+  too. Setup refuses `SQPOLL`, `IOPOLL`, `HYBRID_IOPOLL`, `NO_MMAP`,
+  `REGISTERED_FD_ONLY`, and mixed-size entries with `EINVAL`.
 - **Administration.** Machine, clock, module, and mount calls perform guest
   argument/permission checks and refuse unsupported changes. They do not
   create a separate guest kernel, mount tree, or network namespace.
@@ -269,24 +287,29 @@ message and control structures, System V IPC the `ipc` multiplexer, and a
 32-bit tracer the compatibility `ptrace` requests and the i386 register sets.
 This is still a partial ABI: calls without a conversion return `ENOSYS`;
 unsupported compatibility `ioctl`s return `ENOTTY`. `SYSENTER` raises
-`SIGILL`, no 32-bit vDSO is provided, and compatibility code does not use the
-JIT. A 64-bit process's `INT 0x80` is still refused with `ENOSYS` after
-seccomp checks. An i386 subset of the fixture programs (and some i386-only
-ones) is recorded on a Linux 6.19 kernel; the whole-program corpus does not
-exercise i386.
+`SIGILL`, and no 32-bit vDSO is provided. Compatibility code runs in the SMIR
+JIT where the host supports it, and in the interpreter otherwise. A 64-bit
+process's `INT 0x80` is still refused with `ENOSYS` after seccomp checks. An
+i386 subset of the fixture programs (and some i386-only ones) is recorded on a
+Linux 6.19 kernel; the whole-program corpus does not exercise i386.
 
 ## ARM EABI compatibility tasks
 
-ELF32 `EM_ARM` programs with an EABI version run as an arm64 kernel runs
-AArch32 tasks (`CONFIG_COMPAT`): the AArch32 core in User mode, `SVC` with
-the number in R7 and arm64's `syscall_32.tbl` numbering, 32-bit stack words
-with `AT_PLATFORM=v8l` and the compat hardware capabilities (no
-`AT_MINSIGSTKSZ` and no vDSO). User addresses end at `0xFFFFF000`; the stack
+With the default core, ELF32 `EM_ARM` programs need an EABI version. They run
+as an arm64 kernel runs AArch32 tasks (`CONFIG_COMPAT`): the AArch32 core in
+User mode, `SVC` with the number in R7 and arm64's `syscall_32.tbl` numbering,
+32-bit stack words with `AT_PLATFORM=v8l` and the compat hardware capabilities
+(no `AT_MINSIGSTKSZ` and no vDSO). User addresses end at `0xFFFFF000`; the stack
 top and the `[vectors]` page of kuser helpers are at `0xFFFF0000`, a
 `[sigpage]` holds the signal return code, and a PIE starts at `0x400000`.
 The thread pointer is TPIDRURO (`set_tls`, `CLONE_SETTLS`). The kernel
 modelled is a distribution's: kuser helpers, no compat vDSO, and the A32 CP15
 barriers emulated (`CONFIG_CP15_BARRIER_EMULATION`).
+
+`--arm-cpu` selects another core. Without it, ELF attributes that name a core
+older than ARMv6 select that core. A selected ARMv4 to ARMv7 core reports
+`v4l`, `v5l`, `v6l` or `v7l` in `AT_PLATFORM`, with its own capabilities. On
+cores older than ARMv6, OABI programs (without an EABI version) run too.
 
 The ARM dispatcher ([`syscall::compat::arm`](../../crates/user/linux/src/syscall/compat/arm.rs))
 applies arm64's `aarch32_*` wrappers (64-bit arguments in register pairs,
@@ -303,16 +326,14 @@ through `compat_arch_ptrace`'s requests (`PTRACE_GETREGS`,
 the sets alone, the TLS word and the system-call number among them.
 
 Limitations: the hardware breakpoint requests and sets are not modelled,
-as in a kernel without `CONFIG_HAVE_HW_BREAKPOINT`; `SWP` and `SETEND`
-raise `SIGILL`, as on an arm64 CPU without mixed-endian EL0, and a
+as in a kernel without `CONFIG_HAVE_HW_BREAKPOINT`; `SETEND` raises `SIGILL`,
+as on an arm64 CPU without mixed-endian EL0; `SWP` raises `SIGILL` on the
+default core and with `--arm-cpu v8-a32`, but runs on the other cores; and a
 multi-word load or store (LDM, STM, LDRD, VLDR, ...) at an address that is
 not word-aligned raises `SIGBUS`, as without
-`CONFIG_COMPAT_ALIGNMENT_FIXUPS`. The AArch32 core's Thumb-2 decoder lacks
-the coprocessor and exclusive-access encodings, ARMv8's load-acquire and
-store-release ones among them (so T32 code that reads TLS with `MRC` does
-not run; A32 code has them all), and its NEON coverage has gaps. The
-recorded fixtures cover ARM EABI with A32 code for ARMv7-A and VFPv3-D16,
-without Advanced SIMD.
+`CONFIG_COMPAT_ALIGNMENT_FIXUPS`. The AArch32 core's NEON coverage has gaps.
+The recorded fixtures cover ARM EABI as A32 and as Thumb-2 code for ARMv7-A
+and VFPv3-D16, without Advanced SIMD.
 
 ## Current limitations
 
@@ -323,10 +344,12 @@ corresponding mechanisms. The operational boundaries are:
 
 - `--sysroot` is an overlay: paths absent from it fall back to the host.
   Files, pipes, locks, sockets, and guest child processes use host resources.
-- The standalone host-backed runner copies private memory for `CLONE_VM`
-  child processes, with no visibility of child stores. The closed embedding
-  runner supports shared memory, descriptor tables, and filesystem context
-  within a guest process family. With `CLONE_FS`, working-directory and
+- The standalone host-backed runner gives a `CLONE_VM | CLONE_VFORK` child
+  process a private copy of memory, so the parent does not see its stores. For
+  a new process, `CLONE_VM` without `CLONE_VFORK` returns `ENOSYS`, and
+  `CLONE_FILES`, `CLONE_FS`, or `CLONE_SIGHAND` returns `EINVAL`. The closed
+  embedding runner supports shared memory, descriptor tables, and filesystem
+  context within a guest process family. With `CLONE_FS`, working-directory and
   umask changes are visible to sharing processes across `execve`. A
   single-threaded process can detach its filesystem context with `unshare`.
   `CLONE_SIGHAND | CLONE_VM` shares signal dispositions between processes
@@ -343,8 +366,10 @@ corresponding mechanisms. The operational boundaries are:
 - Process-memory access and `kcmp` do not reach another process. Pidfds have
   restricted cross-process descriptor, thread, credential, and exit-state
   visibility; `PR_SET_PDEATHSIG` is recorded but not delivered.
-- Guest ptrace has no arbitrary same-user host-process attach, hardware
-  breakpoints, or SVE/vector regsets. Seccomp user notification is unsupported;
+- Guest ptrace supports hardware execution breakpoints for x86 tracees
+  (`u_debugreg`) and AArch64 tracees (`NT_ARM_HW_BREAK`). It has no data
+  watchpoints, no attach to unrelated host processes, and no SVE or RISC-V
+  vector register sets. Seccomp user notification is unsupported;
   logging actions do not produce logs, and capability checks use the guest's
   root/non-root model.
 - IPC namespaces are visible to `rax-user` processes, with resource-counting,
@@ -352,8 +377,11 @@ corresponding mechanisms. The operational boundaries are:
   netlink models have narrower event/query coverage than their Linux backends.
 - A private file page is copied on first touch; external file changes do not
   reach that copy. External truncation of an already touched shared file page
-  can fault the emulator itself. A memfd transferred to another process or
-  reopened through `/proc` loses seal tracking there.
+  can fault the emulator itself. A memfd passed to another process loses its
+  seals there. A process cannot open its own memfd through `/proc/self/fd`: the
+  call fails with `ENOENT`, so use `dup` instead. A linked process can reopen a
+  memfd through `/proc/<pid>/fd` only if it has `F_SEAL_SEAL`, and then keeps
+  the seals.
 - Splicing copies bytes through host pipes; it does not gift kernel pages.
   Linux AIO poll completion is detected at scheduler/syscall boundaries.
   OFD locks and `tee` are unavailable on macOS. Terminal attribute changes
@@ -370,8 +398,8 @@ corpus. Some expectations use an explicit architecture override when Rosetta
 or QEMU cannot exercise the kernel interface; `oracle-overrides.txt` records
 those cases. Whole-program output passes through declared noise filters, and
 `known-divergences.txt` is enforced exactly. Neither corpus is exhaustive
-Linux or ISA conformance; the whole-program corpus does not cover i386, and
-neither covers ARM EABI compatibility tasks.
+Linux or ISA conformance. The whole-program corpus covers neither i386 nor ARM
+EABI. The syscall fixtures cover both, with ARM EABI as A32 and as Thumb-2 code.
 Both runners use UTF-8 lossy decoding, so this evidence does not establish
 equality of arbitrary binary output.
 

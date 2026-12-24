@@ -129,12 +129,13 @@ on this toolchain reproduced the manifest and all 30 inputs byte for byte.
 
 The registered integration module has nine watchdog-backed execution tests
 (two slice sizes, 1 and 4,096 guest instructions, per architecture/program),
-one complete hash/PE/TLS/relocation/import/export metadata test, and one
-all-architecture embedding test of initial TLS layout. Every CLI invocation
-has a 30 s external watchdog and RAX_NO_JIT=1; it executes a unique copied
-bundle under a C: drive mapping. The watchdog reports timeout rather than
-allowing loader/wait hangs to block the test runner. No native/JIT admission
-expansion is implied.
+two embedding tests that check the error text for a missing static import and a
+missing forwarded export, one complete hash/PE/TLS/relocation/import/export
+metadata test, and one all-architecture embedding test of initial TLS layout.
+Every CLI invocation has a 30 s external watchdog and RAX_NO_JIT=1; it executes
+a unique copied bundle under a C: drive mapping. The watchdog reports timeout
+rather than allowing loader/wait hangs to block the test runner. No native/JIT
+admission expansion is implied.
 
 Baseline evidence at HEAD b6877559 used the parent's previously built CLI
 SHA-256 `19c1d54fa8b35d2e5acd1b737a20d7881a8561f8ebfcb7025595c1c6be8bcdc3`:

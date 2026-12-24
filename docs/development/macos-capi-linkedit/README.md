@@ -55,6 +55,12 @@ ARM64 artifact; native stripping must start from native-linker output.
 
 ## Reproduction
 
+Since December 2026: these commands reproduce the link failure only on parent
+`461abad02ebf1b12ac7f5b73508bcc77d4c7ebee`, so check out that commit first.
+Newer trees keep Cargo from stripping `rax-capi`, and their guests are Cargo
+features. There, add `--features guest-x86_64` to the build command; without it
+the client reports that x86 is unsupported and exits 1.
+
 Run from the repository root on macOS ARM64 with Rust 1.95.0 and Apple's
 command-line developer tools. Use an otherwise unused in-tree output directory:
 

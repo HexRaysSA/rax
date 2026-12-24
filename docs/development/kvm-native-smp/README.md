@@ -34,12 +34,17 @@ IDs0/1 and0/1/2/3, and all ten native I/O cases pass again. Source/library hashe
 and actual command/results are retained in the adjacent receipts.
 
 This host reports no populated topology level and no leaf1F. Conditional checks
-do not establish those unsupported profiles. Configured topology counts/cache
-sharing and AMD extended topology remain open; identity correction does not
-claim their reconciliation. Complete backend/private/in-flight restoration,
-coordinated native timers/IRQs/RAM, native source-free files, clocks/replay and
-physical Intel HVF remain full requirements. See `qualification.json` for the
-completed component qualification, assumptions and probes.
+do not establish those unsupported profiles. A later change projects the
+configured core counts, cache sharing, leaf 1F and AMD extended topology into
+the guest CPUID. See
+[Native CPU topology and KVM clock discovery](../kvm-native-topology/README.md).
+Unit tests cover the AMD leaves with synthetic host records.
+
+[KVM VM bundles](../kvm-native-owner.md#public-vmm-checkpoint-records) now
+restore CPUs, IRQ controllers, RAM and clocks from a file without the source
+kernel. Expired and programmed LAPIC timers, replay and physical Intel macOS HVF
+remain open. See `qualification.json` for the completed component qualification,
+assumptions and probes.
 
 The corrected combined production library also passes the independent pending
 INIT public-observation probe, all three complete SMP cases and all ten IO cases.

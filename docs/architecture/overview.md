@@ -55,7 +55,7 @@ Machines may use a backend during initialization, but backends cannot depend on 
 
 ## Guest architecture selectors
 
-The public configuration model currently exposes:
+A TOML configuration names the architecture with one of these values:
 
 ```text
 x86_64
@@ -69,16 +69,19 @@ cortex_r
 riscv64
 ```
 
+The `--arch` option uses the same names, except for `x86-64`, `cortex-m` and `cortex-r`. No CPU implements `armv8a32` and `cortex_r`. Both are accepted, but a VM that selects one does not start.
+
 Image detection can infer x86-64, AArch64, RISC-V, Hexagon, or 32-bit Arm from recognized ELF machine identifiers, and can recognize a Linux AArch64 `Image` through its header magic. Reproducible scripts should still set `arch` and `backend` explicitly.
 
 Architecture names describe a CPU family. They do not imply that every family has a Linux-capable machine:
 
 | Architecture family | Software execution | Hardware-assisted execution | Established machine-level use |
 |---|---:|---:|---|
-| x86-64 | yes | KVM on supported Linux hosts; HVF where implemented | direct Linux boot, PC devices, real-mode and ISO boot |
+| x86-64 | yes | KVM on Linux x86-64 hosts; HVF on Intel macOS | direct Linux boot, PC devices, real-mode and ISO boot |
 | AArch64 | yes | HVF on Apple Silicon | generated-DTB Linux virtual machine |
-| AArch32 / Thumb | yes | no general hardware backend documented | Armv7 DT path and selected SoC/Cortex profiles; no demonstrated Linux shell |
-| Cortex-M / Cortex-R | yes | no | microcontroller/profile-specific execution and platform work |
+| AArch32 / Thumb | yes | no | Armv7 device-tree path and selected SoC profiles; the [bundled ARMv6 Linux image](machines.md#32-bit-arm-paths) reaches a BusyBox shell on the S3C64xx board |
+| Cortex-M | yes | no | microcontroller/profile-specific execution and platform work |
+| Cortex-R | no; a run ends with `Unsupported architecture: CortexR` | no | none |
 | Hexagon | yes | no | bare-metal ELF and [Comet HVM Linux](hexagon/README.md#booting-comet-linux) |
 | RV64 | yes | no | bare-metal ELF and [Linux through OpenSBI](riscv/README.md#linux-through-opensbi) |
 
@@ -90,7 +93,14 @@ header and uses the software CPU adapters without machine or device construction
 
 ### Software emulator
 
-The software backend owns the architectural step loop. It can expose per-instruction tracing, GDB stepping, instruction-count snapshots, profiling, software MMUs, and SMIR hot-region promotion. Its behavior is inspectable because decode and execute occur in-process.
+The software backend owns the architectural step loop. Its behavior is inspectable because decode and execute occur in-process. What it exposes depends on the guest:
+
+- instruction tracing and profiling record x86-64 guests only;
+- GDB single-step and breakpoints work for x86-64 and Hexagon guests;
+- instruction-count snapshots and software MMUs also serve other guests;
+- x86-64, AArch64, RISC-V, Hexagon and some 32-bit Arm guests can run [native SMIR code](smir.md#guests-and-hosts).
+
+The [backend capability matrix](../operations/observability.md#backend-capability-matrix) compares the backends.
 
 ### KVM
 

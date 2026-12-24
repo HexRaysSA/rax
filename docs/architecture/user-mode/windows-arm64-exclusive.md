@@ -83,10 +83,10 @@ boundary checks are O(1) time and O(1) auxiliary space per selection/event.
 
 | Impact | Evidence and boundary | Blocks this group? |
 |---|---|---|
-| High | Shared direct x87 decoder's 32-bit absolute ModR/M displacement handling lacks a `CS.L` distinction | No; separate ISA semantic group |
+| High | Shared direct x87 decoder's 32-bit absolute ModR/M displacement handling lacked a `CS.L` distinction; fixed on 2026-09-28, see [x87 compatibility-mode addressing](windows-x87-compat-address.md) | No; separate ISA semantic group |
 | High | The broader Windows language/runtime personality and arbitrary PE execution remain incomplete | No claim of full userland |
 | Medium | Physical Arm hardware can fail a store-exclusive without an intervening write, while RAX's deterministic software reservation succeeds in that case | No; documented model distinction |
-| Medium | `UserArmMemory` stores a per-thread `(address, size)` tuple, not a shared write-version; a future out-of-scheduler host writer would need a shared invalidation contract | No; current guest CPU scheduling is serial and this group does not add an external writer |
+| Medium | Guest threads share one exclusive-monitor domain over physical memory. A tracked write anywhere in the 64-byte block that holds the reserved bytes clears the reservation, and guest threads can run in parallel. A host writer that bypasses tracked stores must provide its own invalidation | No; this group does not add an external writer |
 | Medium | Workspace all-target builds can report a pre-existing engine/C API `librax.rlib` output-name collision | No; compilation result must still be inspected |
 
 ## Validation and self-red-team

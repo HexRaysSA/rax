@@ -76,10 +76,13 @@ Intel VMX are distinct evidence classes. The QEMU reference retains its known
 reserved-CR8-bit masking discrepancy; legal transfers and primary-source
 reserved-bit requirements are assessed separately.
 
-This component assumes the hardware local APIC is enabled. Full APIC_BASE
-disable/relocation, advertised x2APIC/MSR behavior, interrupt source routing,
-native SDK thread ownership, bounded native scheduling, private/in-flight
-checkpoint state and physical Intel validation remain required work. The full
+This component assumes the hardware local APIC is enabled. APIC_BASE disable
+and relocation, x2APIC on Intel HVF and validation on bare-metal Intel macOS
+remain open. Software x86 VMs implement
+[x2APIC mode and its MSRs](x86-cpu-identity/README.md#current-state-and-init).
+Intel HVF has one owner thread per CPU, [bounded slices](hvf-native-scheduling/README.md),
+[private checkpoint records](hvf-native-context.md) and
+[I/O APIC routing](hvf-ioapic/README.md). The full
 A32-FP/C-STATE/C-SMP/C-HVF goal remains open.
 
 Primary source: Intel SDM revision 086, December 2024, Volume 3A sections 12.8.3.1

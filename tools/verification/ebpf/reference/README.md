@@ -33,7 +33,7 @@ input bytes, on the upstream interpreter, the direct CPU, and SMIR O0/O1/O2.
 | `boundary_operands_match_anza_for_every_verified_opcode` | 11,424 programs, 603,648 executions: the 32x32 boundary-operand cross product, aliased registers, every boundary immediate |
 | `random_programs_match_anza_execution` | 30,000 programs, 120,000 executions: calls of every kind, CALLX, syscalls, LDDW, backward branches, meter exhaustion, faults |
 | `sbpf_admission_matches_the_reference_verifier_exhaustively` | 26,067,640 programs: `verify_sbpf` equals `RequisiteVerifier` (verdict, variant, slot) |
-| `corpus_streams_match_anza_and_the_checked_in_digests` | The replayed corpus: 26,888 programs, 122,883 executions |
+| `corpus_streams_match_anza_and_the_checked_in_digests` | The replayed corpus: 26,393 programs, 127,683 executions |
 | Original four tests | 30 configurations: nested frames, versioned rodata, gaps, data aliases |
 
 The VM's register buffer does not contain final interpreted GPRs. The adapter

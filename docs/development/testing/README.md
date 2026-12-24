@@ -24,7 +24,7 @@ tests/
     └── tooling/        # repository/build invariants
 ```
 
-Cargo automatic integration-test discovery is disabled. Every runnable integration target is explicitly declared in the root `Cargo.toml`. Files under `tests/generated/` are included by suite runners and must not be treated as standalone targets.
+Cargo automatic integration-test discovery is disabled. Every runnable integration target is explicitly declared in the root `Cargo.toml`. Files under `tests/generated/` run only where a suite runner or a crate unit test includes them. They are not standalone targets.
 
 ## Standard commands
 
@@ -32,7 +32,8 @@ Cargo automatic integration-test discovery is disabled. Every runnable integrati
 # Release-mode local suite.
 make test-quick
 
-# Broad release-mode suite, generated x86 aggregate, and ignored cases.
+# Broad release-mode suite with the x86-64 instruction aggregate, its inventory
+# and QEMU targets, and ignored cases.
 make test
 
 # Ordinary Cargo selection.
@@ -67,7 +68,7 @@ its source. This table describes the domains of the main targets.
 | `diff_fuzz` | `tests/suites/differential/x86_64/fuzz.rs` | randomized x86/KVM/SMIR differential |
 | `differential` | `tests/suites/differential/x86_64/kvm.rs` | x86 KVM differential. Checks model-specific CPUID, SYSRET SS and zero-count REP results separately. AMD guests run the interpreter only for Intel m16:64 far transfers and long-mode SYSENTER/SYSEXIT. |
 | `ebpf_diff` | `tests/suites/differential/ebpf/main.rs` | eBPF (RFC 9669) and Solana SBPF (V0–V4) reference and `llvm-mc` differential |
-| `ebpf_smir_lift` | `tests/suites/smir/lift/ebpf.rs` | eBPF and Solana SBPF lift/IR interpretation (`O0` and `O2`) |
+| `ebpf_smir_lift` | `tests/suites/smir/lift/ebpf.rs` | eBPF and Solana SBPF lift/IR interpretation (`O0`, `O1` and `O2`) |
 | `hexagon_bare_metal` | `tests/suites/machine/hexagon_baremetal/boot.rs` | Hexagon machine boot |
 | `hexagon_cf_diff` | `tests/suites/differential/hexagon/control_flow.rs` | Hexagon control flow |
 | `hexagon_diff` | `tests/suites/differential/hexagon/scalar.rs` | Hexagon scalar differential |
@@ -94,8 +95,10 @@ its source. This table describes the domains of the main targets.
 | `smir_jit_vcpu` | `tests/suites/smir/jit/x86_64.rs` | x86 vCPU native x86-64 JIT |
 | `smir_jit_x86_aarch64` | `tests/suites/smir/jit/x86_64_aarch64.rs` | x86 vCPU native AArch64 JIT |
 | `smir_jit_aarch32_aarch64` | `tests/suites/smir/jit/aarch32_aarch64.rs` | AArch32 guest native AArch64-host JIT |
+| `smir_jit_aarch32_x86_64` | `tests/suites/smir/jit/aarch32_x86_64.rs` | AArch32 guest native x86-64-host JIT |
 | `smir_jit_thumb_aarch64` | `tests/suites/smir/jit/thumb_aarch64.rs` | Thumb guest native AArch64-host JIT |
-| `user_linux` | `tests/suites/user/linux/main.rs` | Linux ABI tables (including i386), syscall fixtures, morok whole programs, CLI, host signals, recorded-oracle provenance |
+| `smir_jit_thumb_x86_64` | `tests/suites/smir/jit/thumb_x86_64.rs` | Thumb guest native x86-64-host JIT |
+| `user_linux` | `tests/suites/user/linux/main.rs` | Linux ABI tables (including i386), syscall fixtures (also i386, ARM and Thumb-2 subsets), morok whole programs, CLI, host signals, recorded-oracle provenance |
 | `user_selection` | `tests/suites/user/selection.rs` | `rax-user` refusal of programs whose personality the build leaves out |
 | `x86_64_paging` | `tests/suites/isa/x86_64/paging_contract.rs` | Four-level paging permissions, status bits, reserved descriptors, and CPU fetch faults |
 | `x86_64` | `tests/suites/isa/x86_64/main.rs` | x86 direct ISA aggregate |
@@ -104,14 +107,14 @@ its source. This table describes the domains of the main targets.
 | `x86_64_avx512_kvm_diff` | `tests/suites/differential/x86_64/kvm_avx512.rs` | AVX-512 KVM differential |
 | `x86_64_evex_qemu_diff` | `tests/suites/differential/x86_64/qemu_evex.rs` | generated EVEX QEMU differential |
 | `x86_64_unimplemented_manifests` | `tests/suites/coverage/x86_64/unimplemented_manifests.rs` | generated unimplemented manifest consistency |
-| `x86_64_unimplemented_qemu_diff` | `tests/suites/differential/x86_64/qemu_unimplemented.rs` | rejection comparison with QEMU |
+| `x86_64_unimplemented_qemu_diff` | `tests/suites/differential/x86_64/qemu_unimplemented.rs` | rejection of unimplemented forms, and QEMU comparison of implemented VEX opmask, AVX load/broadcast and FP16 COMI forms |
 | `x86_64_unimplemented_source_inventory` | `tests/suites/coverage/x86_64/unimplemented_source_inventory.rs` | source/manifest coverage invariant |
 
 This table is an interface: changing a target name breaks CI and developer commands even when the underlying source merely moves.
 
 ## Reachability rules
 
-- `tests/generated/` files are included by a registered target and are never automatically runnable.
+- `tests/generated/` files run only where a registered target or a crate unit test includes them. No target includes the Arm `a32`, `t16`, `t32` and `sysreg` trees.
 - `tests/suites/isa/arm/main.rs` preserves the active Arm module graph. Moving a dormant file does not make it execute.
 - `tests/suites/isa/arm/legacy_aarch32_dormant/` remains dormant until explicitly included.
 - A test source under `tests/` that lacks a `[[test]]` entry and is not included by another target is unreachable.
@@ -123,7 +126,7 @@ This table is an interface: changing a target name breaks CI and developer comma
 | Change | Minimum focused tests | Additional validation |
 |---|---|---|
 | x86 decoder/semantics | `x86_64`, relevant inventory, `differential` | AVX-512/EVEX/APX target if affected; boot smoke test |
-| Arm semantics | `arm`, `arm_diff` or `arm_diff32` | generated-suite regeneration check; AArch64 boot if system state changed; AArch32/Thumb AArch64-host JIT targets if lowering changed |
+| Arm semantics | `arm`, `arm_diff` or `arm_diff32` | generated-suite regeneration check; AArch64 boot if system state changed; if AArch32 or Thumb lowering changed, `smir_jit_aarch32_x86_64` and `smir_jit_thumb_x86_64` on an x86-64 host, `smir_jit_aarch32_aarch64` and `smir_jit_thumb_aarch64` on an AArch64 host |
 | Hexagon scalar/packet | matching `hexagon_*_diff` | `hexagon_bare_metal`; `hexagon_smir_lift` if lift affected |
 | Hexagon HVX | `hexagon_hvx_diff` and/or `hexagon_hvx_mem_diff` | packet/SMIR tests |
 | RISC-V scalar | `riscv_diff` | `riscv_boot`, `riscv_smir_lift`, host JIT target if admitted |
@@ -134,7 +137,7 @@ This table is an interface: changing a target name breaks CI and developer comma
 | native AArch64 lowerer | `smir_components`, `aarch64_smir_native` or cross-host target | run on actual AArch64 host; fallback/flags cases |
 | AArch64 guest regions | `aarch64_x86_jit` on x86-64; `cargo test -p rax-isa-arm --features smir-jit --lib` on either host | `aarch64_x86_jit` and `bench_jit` with `RAX_JIT_VERIFY=1`, which turns the inline TLB off and so cannot check that path; the crate's unit tests need the variable unset; the [encoding sweep](#aarch64-encoding-sweep) with more words and several seeds; `python3 tools/vm/execution/aarch64_linux_boot.py --require-native`, with `--vcpus 1` and `--vcpus 4` |
 | machine/device | matching machine target | guest integration, interrupt, checkpoint round trip |
-| Linux process emulation | `rax-user-linux`, `rax-user-cpu` and `user_linux` | matching-layout and compatibility conversions; interpreter/JIT modes; opt-in Docker oracle; i386 library cases separately |
+| Linux process emulation | `rax-user-linux`, `rax-user-cpu` and `user_linux` | matching-layout and compatibility conversions; interpreter/JIT modes; opt-in Docker oracle. `user_linux` also replays recorded i386, ARM and Thumb-2 fixtures; the library tests cover the other 32-bit cases |
 | CLI/config | unit/API tests plus representative launch | precedence and error-message tests |
 | C API | `cargo test -p rax-capi` plus C/C++ examples | static/dynamic build, panic boundary, symbol/ABI check |
 | generated tooling | tooling/inventory target | regenerate in clean tree and assert no unexplained diff |
@@ -186,10 +189,10 @@ cargo test --release --locked --no-default-features \
 ```
 
 The integration target includes binary-hash, source-provenance, oracle-override,
-CLI, host-signal, fixture, and whole-program tests. Recorded execution matrices
-cover three 64-bit ISAs; the i386 numbering test does not establish i386
-whole-program coverage. The `programs` runner enforces noise filters and the
-exact known-divergence list. Read the corpus metadata before treating a green
+CLI, host-signal, fixture, and whole-program tests. The recorded fixtures cover
+three 64-bit ISAs and a subset of the cases built for i386, ARM and Thumb-2. The
+whole-program corpus covers only the 64-bit ISAs. The `programs` runner enforces
+noise filters and the exact known-divergence list. Read the corpus metadata before treating a green
 target as equivalence for all outputs or as host-native JIT evidence.
 
 `.github/workflows/ci.yml` includes `user_linux` in the portable core slice;
@@ -216,9 +219,21 @@ A test should either fail with an actionable missing-prerequisite message or pri
 
 On Linux, use the same strict mode as the scheduled Hexagon job. Put
 `qemu-hexagon`, `llvm-mc`, `llvm-nm`, `llvm-objcopy`, `ld.lld` and `python3` on
-`PATH`. The environment switch is enabled by its presence.
+`PATH`. The HVX floating-point and Monitor cases need two pinned QEMU builds,
+which [`build_qcom.sh`](../../../tools/differential/isa/hexagon/build_qcom.sh)
+downloads and compiles. Without them, strict mode fails and the ordinary mode
+skips these cases. Scalar floating-point cases, the scalar spec corpus and V66
+cases use the upstream build when `RAX_HEXAGON_UPSTREAM_QEMU` names it. The
+strict switch is enabled by its presence.
 
 ```bash
+oracles=$PWD/target/hexagon-oracles
+tools/differential/isa/hexagon/build_qcom.sh "$oracles/qcom"
+tools/differential/isa/hexagon/build_qcom.sh "$oracles/upstream" upstream
+export RAX_HEXAGON_QCOM_QEMU="$oracles/qcom/build/qemu-hexagon"
+export RAX_HEXAGON_QCOM_SYSTEM="$oracles/qcom/build/qemu-system-hexagon"
+export RAX_HEXAGON_UPSTREAM_QEMU="$oracles/upstream/build/qemu-hexagon"
+export RAX_HEXAGON_UPSTREAM_SYSTEM="$oracles/upstream/build/qemu-system-hexagon"
 RAX_HEXAGON_REQUIRE_ORACLE=1 cargo test --locked --no-default-features \
   --features all-guests,all-personalities,x86_64-suite,smir-jit --test hexagon_diff --test hexagon_cf_diff \
   --test hexagon_float_diff --test hexagon_mem_diff --test hexagon_hvx_diff \
@@ -226,15 +241,22 @@ RAX_HEXAGON_REQUIRE_ORACLE=1 cargo test --locked --no-default-features \
   --include-ignored --nocapture
 ```
 
-The runners select V68 for scalar, memory and flow cases and V69 for HVX
-register cases. The SMIR comparison uses V69 on both sides. Each guest rewrites
+The runners select V68 for scalar, flow and HVX memory cases and V69 for HVX
+register cases. Scalar memory cases that behave the same on every revision run
+on QEMU V66 through V69, and HVX floating-point cases on V68 and V69. The SMIR
+comparison uses the same revision as the direct one. Each guest rewrites
 its instruction slot. The harness limits QEMU to one packet per translation
 block and checks every reply, including the trap and validity fields.
 For scatter/gather, bounded cases run against QEMU and a byte model based on
 the V69 HVX manual. The mixed batch includes out-of-region offsets and checks
 the model independently because QEMU 11.0.3 can fault outside the guest arena.
-These comparisons cover user-mode instructions and flat memory. They do not
-establish hardware VTCM behavior or native JIT execution.
+With `smir-jit`, the runners also execute the flow, memory and HVX packets as
+native code at `O0`, `O1` and `O2` on x86-64 and AArch64 hosts. They compare
+native HVX register results with the oracle replies. They compare native flow,
+scalar memory and HVX memory results with the direct CPU, whose results they
+compare with the oracle. `hexagon_cf_diff` compares Monitor and guest-mode code
+with `qemu-system-hexagon`. The other targets cover user-mode instructions and
+flat memory. The comparisons do not establish hardware VTCM behavior.
 
 ## Reading Cargo output
 

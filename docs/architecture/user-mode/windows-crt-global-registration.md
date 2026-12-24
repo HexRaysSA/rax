@@ -40,7 +40,7 @@ describe the registration commit, not that later implementation.
 |---|---|---|---|---|---|---|
 | G1 | SDK 10.0.26100.0 application-global registry behavior is the selected UCRT comparison version | Verified publisher package and exact source receipts; real three-ABI exports | Queue algorithms and named bindings | NULL, duplicates, registration during scan, capacities over 1024 | Run identical witnesses under a pinned native UCRT | Retained version profile; native equivalence unknown |
 | G2 | Application-default registrar and explicit-table registration/execution select the same recursive exit lock; initialization is unlocked | SDK calls the same selector; retained lock code uses critical sections; initializer has no lock acquisition | Cross-thread wait and same-thread recursion | Nested independent table drains, independent initialization while worker registration parks | Native multi-thread witness or genuine MSVC internal_shared.h selector inspection | Retained; selector body/application-system isolation unknown |
-| G3 | Personality-controlled memory changes cannot interleave one host operation without a guest callback | Single-threaded scheduler/address-space contract | Checked copy/store publication | Read-only/guard slots, source-copy faults, formal clobber | Concurrent retained AddressSpace mutation would falsify this contract | Confirmed for admitted serialized execution |
+| G3 | Personality-controlled memory changes cannot interleave one host operation without a guest callback | Every built-in service holds the process mutex, which serializes these operations | Checked copy/store publication | Read-only/guard slots, source-copy faults, formal clobber | Concurrent retained AddressSpace mutation would falsify this contract | Confirmed for admitted serialized execution |
 | G4 | Callers do not raw-free or destroy CRT-private callback buffers | Global registry is private, not caller malloc storage | Allocation identity and cleanup | Raw HeapFree, HeapDestroy, equal-address reuse | Allocator allocation-generation probe | Retained ownership precondition; non-ABA violations detected, exact address/size ABA unknown |
 | G5 | Native SEH recovery from private registry faults and nested reset arithmetic are not established | SDK uses encoded private pointers and raw pointer arithmetic; no native recording | Checked recovery/reset profiles, not native status claims | Queue mutation after selected-slot fault, nested cleanup/reset | Pinned native private-fault/nested-reset probe | Retained explicit fail-closed/ownership-safe profiles |
 
@@ -96,8 +96,8 @@ thread exiting while owning a CRT critical section.
 | SMIR IR | Unaffected: no new operation |
 | SMIR interpreter | Unaffected: Windows personality uses existing ISA execution |
 | Optimizer | Unaffected: no new transformation |
-| Native lowering | Unaffected: no native Windows admission |
-| JIT runtime | Unaffected: witnesses explicitly set RAX_NO_JIT=1 |
+| Native lowering | Unaffected: no lowering change |
+| JIT runtime | Unaffected: no admission change; witnesses explicitly set RAX_NO_JIT=1 |
 | Backend | Unaffected: no KVM/HVF state or exit changes |
 | Machine/device | Unaffected: process-level personality only |
 | Oracle/analysis | Unaffected: no decode/effect changes |
@@ -154,6 +154,14 @@ Final source validation used stable Rust 1.98.1
 on `aarch64-apple-darwin`. All following final commands completed with status
 zero. Earlier development/nightly receipts are not substituted for this final
 stable cycle.
+
+Since December 2026: the `user_windows` commands below also need
+`--features all-guests,all-personalities`. The Windows library tests are in the
+`rax-user-windows` package, so `--lib user::windows` in the root package selects
+none of them. Run them with
+`cargo +stable test --locked -p rax-user-windows --lib -- --test-threads=1`, and
+set the same overflow-check variables for the checked run. The commands are listed
+as they ran.
 
 Portable selection is `--no-default-features`; feature selection is
 `--no-default-features --features x86_64-suite,smir-jit`. Each selection ran:

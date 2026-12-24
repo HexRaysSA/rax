@@ -98,12 +98,16 @@ QEMU execution is independent emulation evidence, not physical SATA execution.
 | A5 | COMRESET preserves CI/SACT; ST falling clears them. | Direct primary register/state tables and pending-bit/media regression. Initial clearing hypothesis was rejected by the primary source. | Corrected and tested. |
 | A6 | QEMU is an independent reference with a distinct device profile. | Raw records and explicit field/byte differences; independent payload/media model. Hidden normalization or a shared-result mismatch fails comparison. | Bounded evidence; no complete equivalence claim. |
 | A7 | Vec-backed FLUSH has no pending host writes. | Both FLUSH opcodes complete without PRDT/payload DMA and preserve media. | Tested; physical persistence unknown. |
-| A8 | Host controller consistency is separate from VM scheduling/checkpoint closure. | Future boot, PCI interrupt routing, outstanding DMA and snapshot tests. | Integration remains open. |
+| A8 | Host controller consistency is separate from VM scheduling/checkpoint closure. | PCI interrupt routing, outstanding DMA and [snapshot tests](../../tests/suites/vm/runtime_pci_checkpoint.rs), then a Linux boot from AHCI. | Interrupt routing and snapshots are integrated. A boot from AHCI is untested. |
 
 ## Bounded scope and quality gates
 
-High impact: full Linux AHCI boot, PCI interrupt routing, storage image durability
-and complete checkpoint device/media state remain integration requirements.
+The PC routes the controller's INTx output on IRQ 10. A `read-write` image
+synchronizes the host file before a write completes, and complete checkpoints
+save the controller and its media. See
+[storage configuration](storage-configuration.md).
+
+High impact: a Linux boot from AHCI is untested.
 Medium impact: NCQ/FPDMA, ATAPI, SATA wire timing, software-reset control FISes,
 hot-plug and staggered spin-up remain unsupported. Invalid software that posts CI
 with ST clear retains the pre-existing local queue-until-start behavior; the AHCI

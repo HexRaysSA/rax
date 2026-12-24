@@ -14,9 +14,8 @@
 # - with `--init`, so the program is not the namespace init;
 # - without Docker's default seccomp profile, which refuses some valid
 #   arguments with EPERM;
-# - on one CPU (`--cpuset-cpus 0`): rax-user runs every guest thread on one
-#   host thread and reports one CPU, and programs that size thread pools by
-#   the CPU count print it.
+# - on one CPU (`--cpuset-cpus 0`): programs that size thread pools by the CPU
+#   count print it, and the test runs rax-user with `--cpus 1` to match.
 #
 # Non-native architectures run through the Docker host's binfmt_misc handler
 # (recorded in expected/ORACLE). The x86-64 results are cross-checked under

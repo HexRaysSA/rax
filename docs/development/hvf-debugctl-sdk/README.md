@@ -59,7 +59,7 @@ RAX native consumer remains the C-HVF execution gate.
 | Assumption | Dependent result | Stress test / falsification probe | Status |
 |---|---|---|---|
 | The shared full-shadow setup can enter this SDK profile | Interpreting an exit as guest behavior | Record entry failure bit, SDK status and core state; compare the existing RAM control on the same runner | Confirmed on the recorded nested host |
-| DEBUGCTL access and BTF behavior may be SDK-managed | Whether RAX needs additional MSR dispatch or entry controls | Compare guest access and stepping through field, native and managed banks | Field access delegation confirmed; native/managed execution remains unverified |
+| DEBUGCTL access and BTF behavior may be SDK-managed | Whether RAX needs additional MSR dispatch or entry controls | Compare guest access and stepping through field, native and managed banks | Field access delegation confirmed. The [version 2 run](#version-2-native-binding-comparison) shows that native binding still delegates the accesses. The SDK rejected managed binding with READ and WRITE permissions before guest entry |
 
 ## Version 1 native observations
 
@@ -93,9 +93,8 @@ The three delegated MSR exits establish that this setup requires a userspace
 handler unless native MSR binding changes that behavior. Current RAX dispatch
 has no DEBUGCTL case; its default #GP path is a source-derived prediction,
 not an executed RAX result from this SDK-only probe. Native MSR enable/read/write
-is a separate SDK interface and remains to be compared before choosing the
-production execution bank. The existing RAX native consumer run is independent
-of these six observations.
+is a separate SDK interface, which version 2 compares below. The existing RAX
+native consumer run is independent of these six observations.
 
 ## Version 2 native binding comparison
 
@@ -120,9 +119,15 @@ a working alternate BTF execution bank on this nested host. The SDK and outer
 hypervisor contributions remain unknown. These results do not justify adding
 a production native binding as a branch-step fix.
 
-High impact, non-blocking for collecting observations: BTF, LBR/BTS and data/I/O
-breakpoint profiles still require production-path qualification. This probe
-does not close A32-FP, C-STATE, C-SMP or C-HVF.
+High impact, non-blocking for collecting observations: BTF, LBR and BTS still
+require production-path qualification. This probe does not close A32-FP,
+C-STATE, C-SMP or C-HVF.
+
+As of December 2026: guest [data breakpoints](../hvf-mmio-data-breakpoints/README.md)
+and [I/O breakpoints](../hvf-port-io-breakpoints/README.md) have passed through
+RAX on hosted Intel macOS, in the `mmio` and `port-debug` profiles of
+[run 45074482995](https://github.com/HexRaysSA/rax/actions/runs/45074482995) and
+[run 45086281007](https://github.com/HexRaysSA/rax/actions/runs/45086281007).
 
 Architectural provenance: the retained December 2024 Intel SDM
 `docs/specifications/x86_64/325462-sdm-vol-1-2abcd-3abcd-4-1.pdf`, SHA-256

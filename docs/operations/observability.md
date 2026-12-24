@@ -2,7 +2,7 @@
 
 # Observability and debugging
 
-The software interpreter is the observability path. It owns instruction fetch, decode, execution, state commit, exception delivery, and VM polling, so tracing, single-step debugging, instruction-count profiling, and instruction-count checkpoints can attach to the actual software execution loop.
+The software interpreter is the observability path. It owns instruction fetch, decode, execution, state commit, exception delivery, and VM polling, so instruction-level tools can attach to the actual software execution loop. Instruction-count checkpoints work for all software machines. Tracing and profiling record only x86-64 guests, and single-step debugging works only for x86-64 and Hexagon guests. The [capability matrix](#backend-capability-matrix) lists each facility by backend.
 
 KVM and HVF execute guest instructions in hardware between exits. They are useful for speed and reference comparisons, but they do not become per-instruction software tracers merely because the binary was built with observability features.
 
@@ -48,14 +48,18 @@ drop records. A forked guest child inherits the file description and appends
 to the same trace. This is separate from the machine instruction trace below:
 it is part of `rax::user`, not `observability::trace`.
 
-Guest `ptrace` supports linked parent/child and descendant processes, memory
-and register access, syscall stops/editing, job-control and process events,
-and seccomp inspection. Single-step is implemented for x86-64 and AArch64;
-block-step is x86-64 only. RISC-V stepping and i386 ptrace calls are refused.
+Guest `ptrace` works between a process and its ancestors and descendants. It
+supports memory and register access, syscall stops/editing, job-control and
+process events, and seccomp inspection. i386 and 32-bit Arm programs can make `ptrace` calls
+too. Single-step is refused with `EIO` only for RV64. Block-step works for
+x86-64 and i386 tracees.
 This is the emulated Linux syscall interface, with the reach and regset limits
 in [Process tracing and seccomp](../architecture/user-mode/tracing.md); it is separate from
-the machine GDB RSP server. `rax-user` has no `--gdb`, machine profiler, or
-`.rxc` checkpoint CLI options.
+the GDB servers.
+
+`rax-user --gdb PORT` starts its own GDB server on `127.0.0.1` and pauses the
+program at its entry. It needs no Cargo feature. `rax-user` has no machine
+profiler or `.rxc` checkpoint options.
 
 ## Build the required features
 
@@ -69,16 +73,18 @@ Feature requirements:
 |---|---|---|
 | Machine instruction trace | `trace` | `--trace <FILE>` on `rax` |
 | User-mode instruction trace | none | `--trace <FILE>` on `rax-user` |
-| GDB RSP server | `debug` | `--gdb <PORT>` |
+| Machine GDB RSP server | `debug` | `--gdb <PORT>` on `rax` |
+| User-mode GDB RSP server | none | `--gdb <PORT>` on `rax-user` |
 | Wait before execution | `debug` | `--wait-gdb` with `--gdb` |
 | GDB packet logging | `debug` | `--gdb-trace` with `--gdb` |
 | Instruction profiler | `profiling` | `--profile` |
 | JSON profile output | `profiling` | `--profile-output <FILE>` |
 | Periodic live profile | `profiling` | `--profile-interval <N>` |
 
-An option parsing successfully is not enough; use a build that includes the
-feature and the software backend for the machine instruction-level facilities.
-The `rax-user` instruction trace has no feature requirement.
+`--trace` and `--profile` record only x86-64 guests on the software backend. In
+a build with the features, other guests and backends accept the options but
+record no instructions. For a program of another architecture, use the
+`rax-user` instruction trace, which works for every guest.
 
 ## Host console
 
@@ -90,7 +96,7 @@ On an interactive TTY, the serial console enters raw mode and uses a `Ctrl-A` co
 
 Use the runtime help rather than assuming the command set is frozen. The terminal guard should restore termios on normal exit, panic, and handled signal paths. If a crash leaves the terminal unusable, `stty sane` is the ordinary recovery command.
 
-Redirected/non-TTY input does not necessarily use the same raw-mode multiplexer behavior.
+Redirected input skips raw mode, but the `Ctrl-A` commands still apply. In piped data, the byte `0x01` followed by `s`, `x`, `h` or `?` runs a host command. Send `0x01` twice to pass one to the guest.
 
 ## Instruction trace
 
@@ -107,14 +113,13 @@ cargo build --release --no-default-features --features all-guests,all-personalit
     --trace boot.trace
 ```
 
-The x86 trace format is intended to be comparable with Intel SDE-style instruction traces and can contain:
+The x86 trace format is intended to be comparable with Intel SDE-style instruction traces. The record of each instruction contains:
 
-- retired instruction address and disassembly;
-- changed registers/flags;
-- memory reads/writes where emitted;
-- vector-state changes where emitted.
+- the instruction address and the instruction bytes in hexadecimal, without disassembly;
+- the changed values of RAX, RCX, RDX, RBX, RSP, RBP, RSI, RDI and RFLAGS;
+- the changed registers of XMM0 to XMM15, one per line.
 
-A trace is not automatically complete for every architectural component. Before diffing against another tool, normalize:
+Changes of R8 to R15, memory accesses, upper YMM and ZMM state and opmasks are not written. Before diffing against another tool, normalize:
 
 - address-space relocation;
 - undefined flags;
@@ -207,7 +212,7 @@ cargo build --release --no-default-features --features all-guests,all-personalit
     --profile-interval 10000000
 ```
 
-The profiler counts instructions/mnemonics observed by the software path and can emit a hot-instruction summary plus JSON output. The default live interval is documented as 10 million instructions; `0` disables periodic live reports while retaining final output where supported.
+The profiler counts the instructions and mnemonics that the x86-64 software interpreter executes. Reports for other guests and backends contain no instruction counts. It can emit a hot-instruction summary plus JSON output. The default live interval is documented as 10 million instructions; `0` disables periodic live reports while retaining final output where supported.
 
 Profiler counts should be interpreted as software-path retirement counts. They are not hardware performance-counter events, cycles, or an exact KVM/HVF instruction count.
 
@@ -229,9 +234,11 @@ In a `profiling` build, an interrupt ends the run and keeps the profile:
 A JIT can change where execution is accounted. For interpreter workload characterization, set `RAX_NO_JIT=1`. For JIT behavior, report both:
 
 - guest instructions represented by promoted regions;
-- native/fallback/promotion counters exposed by the path;
+- native, fallback and promotion counts where the guest has them;
 - time spent compiling;
 - cache hits and invalidations where available.
+
+For AArch64 guests, [`RAX_JIT_STATS`](../reference/environment-variables.md#rax_jit_stats) reports these counters. x86 guests have none. For them, `RAX_JIT_LOG=1` prints each promotion and its result.
 
 Do not compare interpreter mnemonic counts with hardware backend wall time as though they measure the same layer.
 
@@ -268,14 +275,23 @@ It is less useful when the failure depends on nondeterministic host input or an 
 
 | Facility | Software emulator | KVM | HVF |
 |---|---:|---:|---:|
-| Per-instruction decode/execute trace | yes | no | no |
-| Software single-step through every guest instruction | yes | backend/debug dependent, not equivalent | backend/debug dependent, not equivalent |
-| GDB RSP through the software vCPU adapter | intended path | not the same path | not the same path |
-| Per-mnemonic software profiler | yes | no equivalent | no equivalent |
-| Instruction-count snapshot triggers | software path | not equivalent | not equivalent |
+| Per-instruction trace (`--trace`) | x86-64 guests only | no | no |
+| Per-mnemonic profiler (`--profile`) | x86-64 guests only | no | no |
+| GDB attach, stop, continue, registers and memory | yes | yes | yes; the recorded runs are on Intel macOS |
+| GDB single-step | x86-64 and Hexagon guests only; Hexagon steps one packet | no | x86-64 guests on Intel macOS only |
+| GDB breakpoints | x86-64 and Hexagon guests only | no | no |
+| GDB watchpoints | x86-64 and AArch64 guests, reliably only with several vCPUs on parallel threads | no | no |
+| Instruction-count snapshot triggers | yes | no | no |
 | Whole-machine state save/restore | configuration/device dependent | configuration/device dependent | configuration/device dependent |
 | External hardware-reference testing | not itself | yes, selected x86 tests | not the principal oracle described |
 
+The GDB rows describe `rax --gdb`. Where single-step or breakpoints are not
+available, GDB receives the error `E01` for `stepi` and for a breakpoint. A
+watchpoint request is always accepted, even where no watchpoint can stop the
+guest. To debug a single program, use `rax-user --gdb`, which has its own server.
+
 ## Security and operational caution
 
-The GDB server, trace files, profile output, logs, and checkpoints expose guest state. Bind the debugger only where intended, avoid untrusted networks, and handle artifacts as potentially sensitive. The repository does not currently present a hardened remote-debug security boundary.
+The GDB server, trace files, profile output, logs, and checkpoints expose guest state. Handle them as potentially sensitive.
+
+Both GDB servers listen on `127.0.0.1` only, and no option selects another address. They have no authentication, so any local user can connect. Remote access needs a tunnel: forward the port only to hosts that you trust. The repository does not currently present a hardened remote-debug security boundary.

@@ -36,6 +36,7 @@ For packaging or notice changes, see the
 
 ```sh
 python3 tools/licensing/check.py
+python3 -m unittest discover -s tools/licensing -p 'test_*.py' -v
 python3 -m unittest discover -s tools/capi -p 'test_*.py' -v
 ```
 

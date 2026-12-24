@@ -20,6 +20,12 @@ contains 24 observations from the physical Intel Linux host in
 | Initialized, relocated APIC base | Completed through EOI and IRET | 1 | 1 | 3 |
 | Initialized, relocated APIC base | Expired and materialized in IRR | 1 | 1 | 3 |
 
+December 2026: on Linux `7.3.0-15-generic` with an Intel i9-13900KF, the replay
+stops at its own assertion. A fresh target there also receives one delivery after
+a masked restoration of a completed phase, where the recorded kernel gave zero.
+The table keeps the original observations. This result does not weaken the
+conclusion of the page, because masking then fails on fresh targets as well.
+
 The source continuation requires zero deliveries for the completed phase and
 one for the pending phase. It produces no subsequent delivery in the bounded
 observation. Each source CPU, VM and RAM mapping is destroyed before its
@@ -80,6 +86,9 @@ On Linux x86-64 with GCC, pthreads and usable `/dev/kvm`:
 python3 docs/development/kvm-native-private-state/lapic-timers/masked-restore.py > masked-replay.json
 ```
 
+On a kernel that behaves differently, such as the one in the December 2026 note
+above, the script ends with an `AssertionError` that prints the observation.
+
 The default is three repetitions of eight cells. The wrapper verifies the
 counterexample, including the duplicate; successful replay is not a passing
 production restoration test. Each guest delivery observation is bounded by
@@ -88,8 +97,8 @@ are removed. For R repetitions and B copied RAM bytes, work is O(R * B) and
 working storage is O(B), excluding the retained O(R) observation records.
 
 High impact: the masked sequence is unsuitable as a general production fix.
-An owned timer-phase representation, a common stopped capture boundary and
-coordinated first entry remain required. This result does not activate the
-private producer or resolve periodic/deadline timers, PIT state, rollback,
-other profiles or physical Intel macOS validation. All four original audit
-findings remain open.
+An owned phase representation for expired timers is still missing, so the
+[VMM checkpoint](../../kvm-native-owner.md#public-vmm-checkpoint-records) refuses
+these timers. Its stopped capture boundary, first-entry gate, PIT state and
+rollback exist. This result does not resolve periodic timers, reached deadlines,
+other profiles or physical Intel macOS validation.

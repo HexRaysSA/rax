@@ -18,10 +18,12 @@ a file type, `anon_inode:[name]` in `/proc/<pid>/fd`, `O_RDWR` without
 
 Their state lives in anonymous memory shared with forked processes, so a description
 held by a parent and a child is one counter or timer, as on Linux; a lock word
-orders changes. A condition a sleeper waits for is mirrored as a *level*: one
-direction of a host socket pair holds exactly one byte while it is true (an
-`eventfd` readable or writable, a `timerfd` with ticks), so the scheduler's host
-`poll`, in any process, wakes on it without consuming it.
+orders changes. A condition a sleeper waits for (an `eventfd` readable or writable,
+a `timerfd` with ticks) is mirrored as a *level*. On Unix hosts, one direction of a
+host socket pair holds exactly one byte while the condition is true, so the
+scheduler's host `poll`, in any process, wakes on it without consuming it. On
+Windows hosts, a manual-reset event is signaled instead. See
+[portable readiness levels](embedding.md#portable-readiness-levels).
 
 A `timerfd` fires lazily too: one tick at its expiry, the missed periods counted
 when it is read or queried. A `signalfd` reports the reading thread's pending
@@ -130,15 +132,15 @@ descriptions. Regular read/write and vectored operations use the common Linux
 syscall paths, including guest-memory validation and native/compat ABI decoding.
 
 This console route does not close the Linux host filesystem or other host
-services. The Linux personality remains Unix-host-only; Windows process
-capture uses the same portable `CapturedConsole`, with its existing Win32
-adapter. Linux Windows-host support and the closed Linux/Darwin host profile
-remain separate embedding work. No C ABI or Assist interface changes here.
+services. The closed Linux and Darwin profiles run on Windows, macOS, and Linux
+hosts and always use a captured console. Only the host-service profiles need a
+Unix host. Windows process capture uses the same portable `CapturedConsole`,
+with its existing Win32 adapter.
 
 | ID | Assumption | Basis | Dependent result | Stress test | Falsification probe | Status |
 | --- | --- | --- | --- | --- | --- | --- |
 | LC1 | Finite captured input and immediate bounded-output errors need no host descriptor or blocking wait. | `CapturedConsole` owns in-memory queues; `FileObject::Console` has no native handle. | Linux standard-stream routing and readiness. | Empty/refilled input, full/zero capacity, bad guest pointers, duplicates, closure, partial vectored/chunked output on all five guest ABIs. | Run `cargo test --locked -p rax-user-linux --lib tests::io::console::`; any host handle, lost bytes, blocked readiness, or incorrect prefix falsifies this contract. | Confirmed by adapter tests on macOS; native Linux validation tracked separately. |
 
-High-impact scope boundary: console capture alone is not host isolation.
-Startup, paths, process services, and asynchronous operations still require the
-closed embedding profile before exposing Linux processes through the C API.
+High-impact scope boundary: console capture alone is not host isolation. The
+[closed embedding profile](embedding.md) closes startup, paths, process services,
+and asynchronous operations. The C API uses it for Linux processes since ABI 1.9.

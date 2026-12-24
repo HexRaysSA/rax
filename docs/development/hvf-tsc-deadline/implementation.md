@@ -19,9 +19,10 @@ follows the measured KVM profile: it clears the deadline and does not queue an
 interrupt that reappears on later unmasking. This masked-expiry choice is not
 presented as an additional guarantee from the SDM.
 
-New native CPU records use `RAXHVI03`, retaining the prior bounded body and a
-44-byte timer image: 4-byte LVT, 8-byte deadline and four 8-byte pending-vector
-words, all little-endian. Earlier records remain readable as unarmed producers.
+Native CPU records gained a timer image with `RAXHVI03`. It follows the prior
+bounded body and has 44 bytes: 4-byte LVT, 8-byte deadline and four 8-byte
+pending-vector words, all little-endian. New records use `RAXHVI05` and keep this
+image. Records without the image remain readable as unarmed producers.
 Complete execution frames add `RAXEXE11` only when a deadline or raised-vector
 bitmap is nonempty. Its canonical nesting is deadline, optional EOI, base;
 reverse and recursive nesting reject. An unarmed timer keeps the earlier
@@ -56,10 +57,11 @@ adapter and require their separate owner/native startup controls. All four
 complete companion binaries also pass: 11 control, 18 memory, 55 MMIO and
 14 owner tests, with no failures, ignores or filters.
 
-The [native consumer](../../../tools/backend/hvf/intel_mmio_native_guest.rs) now registers
-146 cases. Existing RAM/MMIO/PAT/reserved-MSR cases retain identifiers 0-129.
-The added guest programs execute CPL0 MSRs, ordered xAPIC MMIO and actual IRQ
-handlers, with this inventory:
+For run 42010491792 the [native consumer](../../../tools/backend/hvf/intel_mmio_native_guest.rs)
+registered 146 cases. Its `mmio` profile now has 952, with the same identifiers
+for these cases. Existing RAM/MMIO/PAT/reserved-MSR cases retain identifiers
+0-129. The added guest programs execute CPL0 MSRs, ordered xAPIC MMIO and actual
+IRQ handlers, with this inventory:
 
 | Case IDs | Controls |
 |---|---|
@@ -99,9 +101,11 @@ source identities and limits.
 | A2 | Masked expiry follows the selected measured KVM profile | Mask transition semantics | Independent KVM repetitions; native RAX cases 139/140 | Confirmed for the recorded KVM and native RAX cases |
 | A3 | SDK virtual TSC sampling agrees with guest TSC after rebasing | Deadline timing | Native case 145; ordered counter samples must enclose the emulated MSR read | Confirmed in this native control |
 
-High-impact remaining gates: native multi-CPU startup/scheduling, the complete
-KVM producer and the remaining
-A32-FP/MMIO profiles. Medium impact: the hosted Intel runner is itself a hypervisor
+High-impact remaining gates: LAPIC timer phases in the
+[KVM producer](../kvm-native-owner.md) and the remaining A32-FP/MMIO profiles.
+Native multi-CPU [startup](../hvf-native-startup/README.md) and
+[scheduling](../hvf-native-scheduling/README.md) have since passed on hosted
+Intel macOS. Medium impact: the hosted Intel runner is itself a hypervisor
 guest; no bare-metal qualification follows. Timer operations use constant
 storage and at most 256 vector transfers per poll. Execution framing uses time
 and storage linear in the CPU count plus its existing inner frame.

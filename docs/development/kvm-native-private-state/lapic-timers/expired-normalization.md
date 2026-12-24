@@ -60,8 +60,10 @@ source has not been independently matched to the archived upstream v6.8 files.
 High impact: NMI delivery in the timer LVT uses a raw intermediate encoding
 that guest LVT writes mask out. Successful ioctls and repeated native outcomes
 do not establish a stable cross-kernel contract. This remains experimental.
-The full producer still needs phase representation, common stopped capture,
-PIT handling, nondefault profiles, coordinated rollback and first-entry gating.
+The [VMM checkpoint producer](../../kvm-native-owner.md#public-vmm-checkpoint-records)
+provides common stopped capture, PIT state, coordinated rollback and first-entry
+gating. It still needs a phase representation for expired timers and support for
+nondefault profiles.
 
 Medium impact: x2APIC MSR writes require x2APIC mode. Switching an arbitrary
 xAPIC guest into x2APIC can change its ID/logical-destination state; that is not

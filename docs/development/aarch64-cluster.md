@@ -77,12 +77,15 @@ reset profile.
 
 ## Shared platform checkpoint
 
-A software ARM cluster adds `RAXEXE02` to the existing execution extension. Its
+A software ARM cluster stores its shared state in the execution extension. The
+tag is `RAXEXE15` without PL011 and `RAXEXE16` with it, or `RAXEXE17` and
+`RAXEXE18` while a CPU is suspended. `RAXEXE02` files remain readable. The
 bounded payload contains GIC configuration, distributor/SPI state, every PE's
 private interrupt and CPU interface state, the power state machine and queued
 requests, and the redistributor mapping. IRQ mirrors remain target-owned Arcs;
 restoration republishes their levels rather than replacing their identities.
-Other architectures retain the existing `RAXEXE01` encoding.
+Other architectures use `RAXEXE04` for the PC platform, `RAXEXE09` for the RV64
+platform and `RAXEXE01` when no platform record is needed.
 
 Admission checks topology, queue/state/online agreement and target mapping before
 publication. Both platform locks are acquired before the VMM CPU/RAM commit;
@@ -91,15 +94,21 @@ leaves the shared platform state unchanged. This does not make legacy fallible
 CPU imports or every other device a whole-VM transaction. Software AArch64 SMP
 restoration rejects records missing required shared interrupt/power state.
 
-The graph payload complements architectural CPU projections. Complete CPU and
-bridge private context, exclusive reservation persistence, all-writer
-quiescence, debugger/AP selection, deterministic clock/replay, other native
-tiers and hardware entries, and Intel Mac HVF qualification remain in the audit scope.
-This change does not establish full C-STATE or C-SMP completion.
+The graph payload complements architectural CPU projections. Checkpoints also
+save the private CPU context, exclusive reservations and the retired clock, and
+the debugger can select a CPU. Apple Silicon HVF CPUs enter the guest in
+[finite host slices](arm-native-host-scheduling/README.md). All-writer quiescence,
+full replay, other native tiers and physical Intel HVF qualification remain in the
+audit scope; see [AArch64 private checkpoints](aarch64-checkpoints/README.md) for the
+remaining checkpoint work. This change does not establish full C-STATE or C-SMP
+completion.
 
-The subsequent [bounded AArch64 native tier](a64-bounded-native/README.md)
-executes hot instructions through this software coordinator with one retirement
-per native entry. Its actual 2/4-CPU VMM test checks fair quanta, native entry on
+With the default wall clock, this coordinator runs compiled
+[multi-block regions](../architecture/smir.md#aarch64-guest-execution) that
+retire many instructions per native entry. The
+[one-instruction native tier](a64-bounded-native/README.md) serves retired
+clocks, a budget of one and embedders that request fault exits. Its actual
+2/4-CPU VMM test checks fair quanta, native entry on
 every CPU, cold-cache file restoration, and continuation against uninterrupted
 execution. This is software scheduling with native JIT execution on Apple
 Silicon; it does not qualify physical Intel virtualization.
@@ -121,7 +130,7 @@ execution evidence, not proof of every private CPU field or native scheduling.
 | ID | Assumption / basis / dependent result | Stress test and falsification probe | Status |
 | --- | --- | --- | --- |
 | S1 | The board uses flat affinities, matching existing MPIDR construction; PSCI, FDT and SGI routing must agree. | IDs 0/15/16/122/123/254, absent affinities and reserved bits. Any disagreement between CPU identity and target selection falsifies it. | Tested within the represented topology. |
-| S2 | The VMM coordinator owns guest instruction entry and power-request draining. | Pending startup, power-off and restoration at instruction boundaries. Any execution before entry installation falsifies it. | Software coordinator; native entry remains separate. |
+| S2 | The VMM coordinator owns guest instruction entry and power-request draining. | Pending startup, power-off and restoration at instruction boundaries. Any execution before entry installation falsifies it. | Confirmed for the software coordinator. Apple Silicon HVF has [its own record](arm-native-host-scheduling/README.md). |
 | S3 | A CPU reset does not reset a VM-owned GIC. | Preserve BSP distributor/priority state while starting and resetting secondaries. A changed BSP bank falsifies it. | Covered by adapter and guest controls. |
 
 CPU_ON target lookup takes O(1) time; queue insertion takes amortized O(1).
@@ -129,9 +138,9 @@ Aggregate affinity queries take O(N). Shared checkpoint time/storage is
 O(32N + I + A + L + Q), for N PEs, I SPIs, A active-priority entries, L queued LPI
 entries and Q power requests. No throughput claim is made.
 
-High-impact remaining work includes complete private/reservation state and native
-scheduling/runtime qualification. Medium-impact remaining work includes broader
-GIC security/legacy profiles and measured high-CPU-count performance.
+Private CPU state and reservations are saved in
+[checkpoints](aarch64-checkpoints/README.md). Medium-impact remaining work includes
+broader GIC security/legacy profiles and measured high-CPU-count performance.
 
 Primary references, archived under `docs/specifications/arm`, are Arm DEN0022D
 (PSCI1.1), sections 5.1.3–5.1.5, 5.2 and 5.5–5.7; Arm IHI0069H, affinity routing
@@ -139,8 +148,8 @@ and ICC/GICR register descriptions; and the Arm A32/T32 ISA v2025-03 HVC A1/T1
 entry. `cluster-provenance.json` records exact source URLs, hashes and notices.
 
 Software reservation coherence for tracked RAM writers is described in
-[aarch64-reservations.md](aarch64-reservations.md). Its writer and alias
-boundaries do not establish complete checkpoint persistence or quiescence.
+[aarch64-reservations.md](aarch64-reservations.md). Writers outside its tracked
+paths still need coordination by their owner, also during a checkpoint.
 
 The [event-latch repair](a64-events/README.md) adds synchronous SEV broadcast,
 local SEVL, atomic WFE consumption and conditional ARM/Thumb publication. It

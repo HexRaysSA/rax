@@ -45,8 +45,8 @@ cargo build --release --locked --no-default-features --features all-guests,all-p
 This fixture prints its argument/environment report and exits with 41 by
 design (`40 + argc`), exercising guest exit-status propagation.
 
-The ELF header selects x86-64, AArch64, RV64, or the partial i386
-compatibility ABI. On Linux, a dynamically linked program can use the
+The ELF header selects x86-64, AArch64, RV64, or the partial i386 and Arm EABI
+compatibility ABIs. On Linux, a dynamically linked program can use the
 host's installed interpreter and libraries when their paths and ABI match.
 Use `--sysroot` to overlay a different library tree. See
 [Linux programs](linux-programs.md) for processes, threads, signals,
@@ -114,7 +114,7 @@ make linux
 make run-linux
 ```
 
-`make linux` requires network access and Linux build dependencies. It produces `linux/vmlinux`. `make run-linux` invokes the checked-in `run.sh`, which uses the repository initramfs and the serial/timing command line maintained for this path.
+`make linux` requires network access and Linux build dependencies. It produces `linux/vmlinux` for the architecture of the build host, but `run.sh` needs an x86-64 kernel. Use an x86-64 Linux host, or set `ARCH=x86_64` and `CROSS_COMPILE` for `make linux`. `make run-linux` invokes the checked-in `run.sh`, which uses the repository initramfs and the serial/timing command line maintained for this path.
 
 A manual launch is:
 
@@ -209,6 +209,8 @@ Optional load and entry overrides accept decimal or hexadecimal addresses:
 --hexagon-entry 0x10000
 ```
 
+The load address applies only to flat images. An ELF ignores it and loads at the addresses in its program headers.
+
 The public selector currently exposes revisions from V4 through V69 and defaults to V68. The old root README’s unqualified V73 wording is documented as a version-interface conflict in the [Hexagon guide](../architecture/hexagon/README.md).
 
 ## Legacy x86 bootable ISO
@@ -221,7 +223,7 @@ The public selector currently exposes revisions from V4 through V69 and defaults
     --memory 512M
 ```
 
-This selects the real-mode mini-BIOS and El Torito/ATAPI route. The named TempleOS V5.03 milestone is one demonstrated integration path, not a claim of general PC BIOS compatibility.
+This selects the real-mode mini-BIOS and El Torito/ATAPI route. An earlier version booted TempleOS V5.03 this way. In the current version, the tested TempleOS image starts to load and then stops with a triple fault. See [Machines and boot](../architecture/machines.md#x86-legacy-firmware-and-iso-path). Neither result says how other PC operating systems behave.
 
 ## Enable observability features
 
@@ -264,7 +266,7 @@ Collect per-mnemonic counts:
     --profile-output profile.json
 ```
 
-These surfaces attach to software execution. See [Observability and debugging](../operations/observability.md).
+These surfaces attach to software execution. `--trace` and `--profile` record only x86-64 guests. See [Observability and debugging](../operations/observability.md).
 
 ## Run initial tests without mistaking skips for evidence
 

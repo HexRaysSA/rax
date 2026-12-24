@@ -190,9 +190,10 @@ the [QEMU GICv3 CPU interface](https://qemu.googlesource.com/qemu/%2B/108d99742a
 The checkpoint layout is unchanged. Restore derives the candidate's group
 from the saved interrupt state and rebuilds the IRQ level. Legacy records
 with BPR1 set to zero read back at the Non-secure minimum of one when CBPR
-is clear. Legacy raw active priorities resume at their stored value, with
-the current binary point applied for preemption and RPR bit 0 cleared for
-active interrupts. The older format provides no independent record of the
+is clear. Legacy raw active priorities are converted to
+[active-priority registers](#physical-active-priority-registers) and resume at
+the nearest even value at or below the stored one. The current binary point
+applies for preemption. The older format provides no independent record of the
 binary point at the time of acknowledgement.
 
 | Assumption | Falsification probe |
@@ -238,9 +239,10 @@ redistributor and distributor active bits belong to the interrupt itself.
 [Arm IHI0069H, §§4.8.4 and 12.2.1–2](../../specifications/arm/gic-ihi0069.pdf).
 
 The checkpoint stores all eight words per PE. Shared execution frames use
-`RAXEXE15`/`RAXEXE16`, and owned-controller records use
-`RAXA6409`/`RAXA6410`. Earlier tags remain readable. For old checkpoints,
-the reader derives APRs from recorded priorities and each interrupt's saved
+`RAXEXE15` without PL011 and `RAXEXE16` with it. While PSCI powerdown suspends
+a CPU, they use `RAXEXE17` and `RAXEXE18` instead. Owned-controller records use
+`RAXA6409`, or `RAXA6410` with a VM clock. Earlier tags remain readable. For old
+checkpoints, the reader derives APRs from recorded priorities and each interrupt's saved
 group. Older raw ranks are rounded down to the nearest even encoding.
 Record admission rejects a discrepancy between the derived RPR and the
 saved running priority, as well as an APR count that differs from the PE
@@ -273,8 +275,8 @@ RPR selection visits at most four 32-bit word pairs. APR writes reuse the
 physical router's O(P(32+S)) update to republish the IRQ line, where P is
 the PE count and S is the number of SPI entries. The per-PE wire payload
 adds 32 bytes of APR data and the vector adds one 8-byte count. Native
-controllers, AArch32 GIC CPU-system-register aliases, virtual or secure
-APR banks, and GICv3.3 NMI behavior remain outside this validation scope.
+controllers, virtual or secure APR banks, and GICv3.3 NMI behavior remain
+outside this validation scope. The next section covers the AArch32 aliases.
 
 ## AArch32 physical CPU interface aliases
 

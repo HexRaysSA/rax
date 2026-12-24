@@ -22,7 +22,7 @@ these tools.
 |---|---|---|
 | `conformance` | eBPF Foundation `bpf_conformance` runner (pinned archive under `docs/specifications/ebpf/bpf_conformance/`) with `rax-bpf-conformance-plugin --engine <plane>`, `--cpu_version v4`, default groups | `Passed 312 out of 312 tests` per plane; the 45 raw reserved-field negatives (which the runner skips because their error text is empty) must be rejected; the assembled vectors must equal `tests/generated/ebpf/bpf_conformance.txt` |
 | `kernel-le` | Linux arm64 BPF JIT, privileged Docker container (OrbStack Linux 7.0.14), `BPF_PROG_TYPE_SYSCALL` and `BPF_PROG_TEST_RUN` | 154 instruction forms; 147,698 cases at scale 0 and 190,738 at scale 400; complete context buffers and return values per program |
-| `kernel-be` | Debian 13 s390x Linux 6.12.107 booted under QEMU; no BPF JIT, so the generic kernel interpreter executes | The same 147,698 cases in big-endian encoding |
+| `kernel-be` | Debian 13 s390x Linux 6.12.107 booted under QEMU; no BPF JIT, so the generic kernel interpreter executes | The same cases in big-endian encoding: 147,698 at scale 0 and 190,738 at scale 400, the default |
 | `admission-le`, `admission-be` | The verifiers of both kernels in load-only mode | 1,980,208 encodings: every opcode x register, offset, and immediate partitions (and LDDW second slots), plus every opcode x all 16 x 16 register fields; each verdict is classified as accepted, syntactic, or semantic and compared with `decode_insn`; every disagreement must have a documented reason |
 
 Requirements: stable Rust, CMake, a C++20 compiler and Boost
@@ -46,7 +46,7 @@ another version reports a different, equally valid table.
 `kernel/harness.c` is a freestanding loader with no libc. In a container it
 reads `/work/input.bin`. As PID 1 of an initramfs it reads `/input.bin`,
 writes its results to a virtio-serial port, and powers off. Each program
-batches up to about 200 cases of one form. A case loads `r0..r9` and an
+batches up to 141 cases of one form. A case loads `r0..r9` and an
 optional 64-byte stack window from the context, executes the instruction under
 test, and stores the observable state back. Branch cases record their outcome
 on both paths before a join at which every register is dead, so the verifier

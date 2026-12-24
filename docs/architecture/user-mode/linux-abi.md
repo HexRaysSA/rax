@@ -38,14 +38,19 @@ emulated CPU state.
 ## System-call dispatch
 
 The 64-bit dispatcher covers descriptors and I/O (with splicing and asynchronous
-I/O), paths and metadata (with device and FIFO nodes, file times, and extended
-attributes), memory management (with `memfd_create`, locking, sealing, and access
+I/O and `io_uring`), paths and metadata (with device and FIFO nodes, file times, and
+extended attributes), memory management (with `memfd_create`, locking, sealing, and access
 through a task's ID), identity (with supplementary groups) and limits, scheduling
 attributes, clocks, signals, threads, futexes, processes (with pidfds), POSIX
 timers, event, timer, and signal descriptors, `epoll`, sockets, System V and POSIX
 IPC, seccomp, inotify, and machine administration and mounts, each validated in the
 kernel's order so the first failing check determines the `errno`. Host `errno`
 values are translated by name.
+
+`io_uring_setup` refuses these setup flags with `EINVAL`: `IORING_SETUP_SQPOLL`,
+`IORING_SETUP_IOPOLL`, `IORING_SETUP_HYBRID_IOPOLL`, `IORING_SETUP_NO_MMAP`,
+`IORING_SETUP_REGISTERED_FD_ONLY`, `IORING_SETUP_CQE_MIXED`, and
+`IORING_SETUP_SQE_MIXED`. The [closed profile](embedding.md) denies `io_uring`.
 
 ## i386 compatibility tasks
 
@@ -154,7 +159,9 @@ robust list a 32-bit call registers is a separate head of 12 bytes, released wit
 The [compatibility dispatcher](../../../crates/user/linux/src/syscall/compat/mod.rs)
 determines the exact supported call set, including wait and ID conversions. `SYSENTER` raises `SIGILL`; there is
 no ELF 32-bit vDSO (the `[vdso]` page holds only the signal-return trampolines).
-Compatibility-mode code stays in the interpreter, which decodes by mode.
+Where the host supports the SMIR JIT, hot regions of compatibility-mode code run
+natively. The interpreter runs the rest. The interpreter and the lifter both decode by
+mode.
 
 ## Machine administration and mounts
 

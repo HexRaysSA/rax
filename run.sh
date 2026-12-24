@@ -1,5 +1,8 @@
 #!/usr/bin/env bash
-# Build and boot the bundled Linux image on the software x86-64 emulator.
+# Build rax and boot a local x86-64 Linux kernel (RAX_KERNEL or linux/vmlinux) on
+# the software emulator with the included initrd. The repository includes no
+# vmlinux: run `make linux` on an x86-64 host first, or set RAX_KERNEL to another
+# x86-64 kernel.
 
 set -euo pipefail
 

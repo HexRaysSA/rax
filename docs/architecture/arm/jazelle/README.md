@@ -51,7 +51,7 @@ For `BXJ Rm` with `Rm != 15`, RAX applies these cases in order.
 |---|---|---|
 | `R0..R3` | Operand Stack Cache | 4-slot circular top-of-stack register cache holding 32-bit Java stack words (64-bit `long`/`double` occupy two slots: low word pushed/popped consistently with `R6` memory layout). |
 | `R4` | Stack Cache State | `bits[1:0]`: `top` index in `0..=3` (next free slot / modular cursor); `bits[4:2]`: `depth` in `0..=4` (number of valid cached words currently in `R0..R3`). |
-| `R5` | Handler Table Base | Points to a 256-entry table of 32-bit ARM handler addresses (`[R5 + opcode * 4]` for `opcode in 0x00..=0xFF`). Negative offsets hold special vectors: `[R5 - 4]` Configuration Invalid, `[R5 - 8]` NullPointerException (`NPE`), `[R5 - 12]` ArrayIndexOutOfBoundsException (`AIOOBE`). |
+| `R5` | Handler Table Base | Points to a 256-entry table of 32-bit ARM handler addresses (`[R5 + opcode * 4]` for `opcode in 0x00..=0xFF`). The Configuration Invalid vector is at `[R5 - 4]`. RAX also defines `[R5 - 8]` for NullPointerException (`NPE`) and `[R5 - 12]` for ArrayIndexOutOfBoundsException (`AIOOBE`), but never branches to them. Object and array bytecodes trap to their opcode handlers instead. |
 | `R6` | `JSP` (Java Stack Pointer) | Upward-growing pointer to spilled 32-bit Java operand stack words in memory (`*R6++` on cache spill when `depth == 4`; `*--R6` on cache fill when `depth == 0`). |
 | `R7` | `JVars` (Java Local Variables) | Base pointer to the current frame's 32-bit local variable array (`local[i]` lives at `[R7 + i * 4]`). |
 | `R8..R11` | VM Scratch / Context | Preserved untouched by hardware bytecode execution for the JVM runtime (`self`/`env`/constant-pool cache). |
@@ -63,7 +63,7 @@ For `BXJ Rm` with `Rm != 15`, RAX applies these cases in order.
 
 - Pushing a word `val`:
   - If `depth == 4`: spill oldest cached slot `R[top]` to `[R6]`, advance `R6 += 4`, write `R[top] = val`, advance `top = (top + 1) & 3` (`depth` stays `4`).
-  - Else (`depth < 4`): write `R[(top + depth) & 3] = val` (or keeping `top` as top-of-stack cursor: `R[top] = val; top = (top + 1) & 3; depth += 1`, where oldest is `(top + 4 - depth) & 3` and newest TOS is `(top + 3) & 3`).
+  - Else (`depth < 4`): write `R[top] = val`, advance `top = (top + 1) & 3`, `depth += 1`. The oldest cached word is then in slot `(top + 4 - depth) & 3` and the newest (TOS) in slot `(top + 3) & 3`.
 - Popping a word:
   - If `depth == 0`: read `val = Mem[R6 - 4]`, `R6 -= 4`, return `val`.
   - Else: `top = (top + 3) & 3`, `depth -= 1`, return `R[top]`.
@@ -79,10 +79,14 @@ For `BXJ Rm` with `Rm != 15`, RAX applies these cases in order.
 ### Saved state
 
 Standalone contexts carrying Jazelle controls or saved J bits use `RAXA3208`.
-Board contexts use `RAXVPB02` and `RAXICP02`. Their predecessors
-(`RAXA3207`, `RAXVPB01`, `RAXICP01`) are readable when both control registers
-and every saved J bit are zero. RAX rejects active legacy Jazelle saves before
-replacing the running CPU because bit 1 previously had incompatible meanings.
+Board contexts use `RAXVPB02` and `RAXICP02`. A context with a nonzero DCC
+status or TLB lockdown register uses `RAXA3209`, `RAXVPB03` or `RAXICP03`
+instead. ARM926 platform machines always use `RAXSOC01`.
+
+The older tags `RAXA3207`, `RAXVPB01` and `RAXICP01` are readable when both
+control registers and every saved J bit are zero. RAX rejects active legacy
+Jazelle saves before replacing the running CPU because bit 1 previously had
+incompatible meanings.
 
 ---
 
@@ -95,7 +99,8 @@ replacing the running CPU because bit 1 previously had incompatible meanings.
   - Integer ALU, shifts, bitwise, & conversions: `iadd` (`0x60`), `ladd` (`0x61`), `isub` (`0x64`), `lsub` (`0x65`), `imul` (`0x68`), `ineg` (`0x74`), `lneg` (`0x75`), `ishl` (`0x78`), `lshl` (`0x79`), `ishr` (`0x7A`), `lshr` (`0x7B`), `iushr` (`0x7C`), `lushr` (`0x7D`), `iand` (`0x7E`), `land` (`0x7F`), `ior` (`0x80`), `lor` (`0x81`), `ixor` (`0x82`), `lxor` (`0x83`), `i2l` (`0x85`), `l2i` (`0x88`), `i2b` (`0x91`), `i2c` (`0x92`), `i2s` (`0x93`), `lcmp` (`0x94`).
   - Control flow (big-endian signed 16-bit / 32-bit offsets relative to opcode `JPC`): `ifeq..ifle` (`0x99..0x9E`), `if_icmpeq..if_icmple` (`0x9F..0xA4`), `if_acmpeq..if_acmpne` (`0xA5..0xA6`), `goto` (`0xA7`), `tableswitch` (`0xAA`), `lookupswitch` (`0xAB`), `ifnull` (`0xC6`), `ifnonnull` (`0xC7`), `goto_w` (`0xC8`).
 - **Dispatched to `[R5 + opcode * 4]` ARM software handlers**:
-  - Division (`idiv`, `ldiv`, `irem`, `lrem`), `lmul`, FP arithmetic (`fadd..dcmpg`), constant pool & object/field/array/method/synchronization/return/throw opcodes (`ldc*`, `*aload`, `*astore`, `get*`, `put*`, `invoke*`, `*return`, `new*`, `athrow`, `checkcast`, `instanceof`, `monitorenter`/`exit`, `jsr*`, `ret`, `breakpoint`, `impdep1`, `impdep2`, and unassigned `0xCB..0xFD`).
+  - Every other opcode: division (`idiv`, `ldiv`, `irem`, `lrem`), `lmul`, FP arithmetic, conversions and comparisons, constant pool & object/field/array/method/synchronization/return/throw opcodes (`ldc*`, `*aload`, `*astore`, `arraylength`, `get*`, `put*`, `invoke*`, `*return`, `new*`, `athrow`, `checkcast`, `instanceof`, `monitorenter`/`exit`, `jsr*`, `ret`, `breakpoint`, `impdep1`, `impdep2`, and unassigned `0xCB..0xFD`).
+  - Some forms of the direct opcodes: `wide` with a sub-opcode that is not a load, a store or `iinc`, such as `wide ret`; `tableswitch` with `low > high`; and `lookupswitch` with a negative pair count.
 
 ---
 

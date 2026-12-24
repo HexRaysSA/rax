@@ -7,7 +7,9 @@ This page describes the public options exposed by the current `rax` command-line
 `rax-user` has a separate parser in `src/bin/rax_user.rs`. Its ELF-selected
 ABI, sysroot, syscall logging, environment, scheduling-slice, and host-signal
 options are documented in [Linux programs](../getting-started/linux-programs.md).
-Machine `--arch`, `--backend`, GDB, and checkpoint options do not apply to it.
+It has no `--backend` or checkpoint options. Its own `--gdb PORT` waits at the
+program entry and needs no Cargo feature. Its own `--arch` selects the
+architecture of a universal Mach-O file.
 
 ## Invocation model
 
@@ -62,6 +64,8 @@ riscv64
 
 Clap renders enum values in kebab-case on the CLI. TOML uses the snake-case spellings documented in [TOML configuration reference](configuration.md).
 
+The parser accepts `armv8a32` and `cortex-r`, but no backend can start them. The launch ends with `Unsupported architecture`.
+
 By default, `--arch riscv64` runs bare-metal images. For
 [Linux through OpenSBI](../architecture/riscv/README.md#linux-through-opensbi),
 set `RAX_MACHINE=riscv-virt` and supply the firmware ELF with its Linux payload.
@@ -80,6 +84,8 @@ hvf
 - `kvm` is the Linux hardware-virtualization backend. It is meaningful only on compatible hosts and guest paths.
 - `hvf` selects Hypervisor.framework on supported macOS host/guest combinations and requires the `hvf` Cargo feature.
 
+Without this option, x86-64 guests use `kvm` on Linux hosts, `hvf` on Intel macOS hosts and `emulator` elsewhere. This choice does not depend on the features in the build. All other guests use `emulator`. If the build or the host does not have the default backend, pass `--backend emulator`.
+
 Compiling a backend and selecting its name does not guarantee host availability. Runtime initialization still depends on host architecture, operating system, permissions, entitlements, and guest combination.
 
 ### `--memory <SIZE>`
@@ -92,7 +98,9 @@ Set guest RAM. The parser accepts a byte count or a binary suffix such as `K`, `
 --memory 2G
 ```
 
-The default is 512 MiB. Configuration rejects memory smaller than 128 MiB.
+The default is 512 MiB, or 128 MiB for `--arch armv5tej` and `--hexagon-board comet`.
+
+The minimum is 128 MiB and the maximum is 64 GiB. The maximum is lower for some guests: 256 MiB for `armv5tej` and 4 GiB for Hexagon. Comet RAM must also end at or below `0xab000000`.
 
 ### `--vcpus <COUNT>`
 
@@ -106,19 +114,23 @@ At least one vCPU is required. The runtime schedules online vCPUs. The machine a
 
 ### Scheduling and time
 
-Concurrent scheduling requires multiple vCPUs, a wall clock and no active
-snapshot configuration. Both retirement clocks require the software backend
-and reject `--threading-mode parallel`. Only `aarch64`, `armv5tej` and
-`riscv64` support `retired-with-idle`.
+Each vCPU runs on its own host thread when the machine has several vCPUs, a
+wall clock and no snapshot triggers (`--snapshot-interval` or `--snapshot-at`).
+In all other cases a round-robin scheduler gives each vCPU short turns. KVM
+vCPUs still run at the same time during these turns.
+
+Both retirement clocks require the software backend and reject
+`--threading-mode parallel`. Only `aarch64`, `armv5tej` and `riscv64` support
+`retired-with-idle`.
 
 | Option | Behavior |
 |---|---|
-| `--threading-mode` | `auto` can run multiple vCPUs concurrently with a wall clock. `parallel` requests one host thread per vCPU. `deterministic` uses single-threaded round-robin scheduling. |
+| `--threading-mode` | `auto` (default) and `parallel` behave the same: one host thread per vCPU when the conditions above are met. `deterministic` always uses the round-robin scheduler. Software vCPUs then run one at a time, but KVM vCPUs still run at the same time. |
 | `--clock-mode` | `wall` uses host time. `retired` advances with retired instructions or packets. `retired-with-idle` also advances to timer events while idle. |
-| `--quantum` | Instructions or Hexagon packets per scheduling slice (default 1,000). |
-| `--hvf-parallel-vcpus` | Run HVF vCPUs concurrently. Repeat on checkpoint resume. Use `=false` to override a file setting. |
-| `--io-threads` | Host workers for asynchronous DMA and storage (default 2). Zero runs I/O inline. |
-| `--tso-policy` | Select `auto`, `strict` or `relaxed` for x86-64 memory ordering on AArch64. `relaxed` disables the cross-ISA barriers. |
+| `--quantum` | Instructions or Hexagon packets in one slice of a software vCPU that has its own host thread. The default is 32,768, and a value of 1,000 also selects 32,768. The round-robin scheduler ignores this option. Its software vCPUs get turns of at most 1,000 instructions or packets. The exception is a machine with one x86-64 vCPU, a wall clock, no snapshot triggers and no debugger. That vCPU runs in slices of about 1 ms. |
+| `--hvf-parallel-vcpus` | Run HVF vCPUs at the same time during round-robin turns. This matters only with `--threading-mode deterministic` or with snapshot triggers, because HVF vCPUs otherwise have their own host threads. Repeat on checkpoint resume. Use `=false` to override a file setting. |
+| `--io-threads` | Host workers for the NVMe and AHCI controllers of the [optional PCI devices](#--pci-devices) (default 2). No other device uses them. I/O runs inline with a value of zero, with `--threading-mode deterministic` or with a retirement clock. |
+| `--tso-policy` | Accepts `auto`, `strict` or `relaxed` for x86-64 memory ordering on AArch64 hosts, but currently has no effect. Native code for x86-64 guests on AArch64 hosts never contains the ordering barriers, which corresponds to `relaxed`. |
 
 ## Guest image and boot input
 
@@ -130,8 +142,10 @@ Select the guest image. Depending on architecture and machine this may be:
 - a Linux bzImage for the appropriate x86 path;
 - an AArch64 Linux `Image`;
 - a bare-metal ELF;
-- a bootable x86 ISO;
+- a bootable x86 ISO, which needs `--backend emulator`;
 - a machine-specific firmware or flat-binary input where that path explicitly supports it.
+
+Only the software x86-64 CPU provides the BIOS services that an ISO's boot loader calls. On Linux the default backend for x86-64 guests is KVM, where the ISO loads but does not boot.
 
 A kernel/image is required for an ordinary launch. It is not required when `--checkpoint` restores a self-contained whole-machine snapshot.
 
@@ -139,7 +153,7 @@ A kernel/image is required for an ordinary launch. It is not required when `--ch
 --kernel linux/vmlinux
 --kernel guests/linux/aarch64/Image
 --kernel program.elf
---kernel /path/to/bootable.iso
+--kernel /path/to/bootable.iso --backend emulator
 ```
 
 ### `--initrd <PATH>`
@@ -155,13 +169,13 @@ The path is validated during ordinary configuration. Its format must match what 
 
 ### `--dtb <PATH>`
 
-Provide a device tree blob for an Arm machine path that consumes an external DTB.
+Provide a device tree blob for a 32-bit Arm Linux board. The S3C64xx board of `--arch armv7a` needs one, and the boards of `--arch armv5tej` accept one.
 
 ```sh
 --dtb guests/microkernel/dtb/s3c6410-smdk6410.dtb
 ```
 
-The established AArch64 Linux virtual machine can generate its platform DTB. Do not add `--dtb` to that path unless intentionally overriding the generated description and the implementation supports the combination.
+The AArch64 virtual machine always generates its device tree. It ignores `--dtb` without a message.
 
 ### `--cmdline <STRING>`
 
@@ -173,8 +187,11 @@ Override the guest kernel command line.
 
 Built-in defaults are architecture-specific:
 
-- x86-oriented default: `console=ttyS0 earlyprintk=serial,ttyS0,115200 nokaslr tsc=reliable nohz=off clocksource=tsc`
-- AArch64-oriented default: `console=ttyAMA0 earlycon=pl011,mmio32,0x09000000`
+- x86-64: `console=ttyS0 earlyprintk=serial,ttyS0,115200 nokaslr tsc=reliable nohz=off clocksource=tsc`
+- AArch64: `console=ttyAMA0 earlycon=pl011,mmio32,0x09000000`
+- `armv5tej`: `console=ttyAMA0,115200`
+- Hexagon Comet board: an empty line
+- all other guests: the x86-64 line, which their machines do not pass to the guest
 
 On x86-64, `rax` removes white space around the command line. The rest must be
 printable ASCII and at most 4095 bytes long, or the kernel is not loaded. The
@@ -187,8 +204,9 @@ A helper script may use a more restrictive x86 command line for the known softwa
 
 Select `--arm-board` from `versatile-pb`, `integrator-cp`, `s3c64xx` or `s5l8900`.
 It has priority over [`RAX_MACHINE`](environment-variables.md#rax_machine).
-Use `--arm-load-addr` for a raw image's load address and `--arm-entry` for
-the bare-metal entry point.
+With `--arch armv5tej`, use `--arm-load-addr` for a raw image's load address
+and `--arm-entry` for the bare-metal entry point. The other Arm machines
+ignore both options.
 
 `--aarch32-isa` accepts these CLI spellings.
 
@@ -238,11 +256,13 @@ Prefer ELF entry metadata unless the selected image and machine intentionally re
 
 ### `--hexagon-load-addr <ADDRESS>`
 
-Override the address at which a non-self-describing image is loaded:
+Override the address at which a flat image is loaded:
 
 ```sh
 --hexagon-load-addr 0x10000
 ```
+
+An ELF image is loaded at the addresses in its program headers. It ignores this option without a message. The Comet board (`--hexagon-board comet`) accepts only raw images and rejects an ELF file.
 
 Entry and load addresses are independent. Setting one does not necessarily set the other.
 
@@ -250,14 +270,14 @@ Entry and load addresses are independent. Setting one does not necessarily set t
 
 ### `--trace <FILE>`
 
-Write the instruction trace produced by the trace-enabled software path.
+Write an instruction trace of an x86-64 guest on the software emulator. For other guests and backends the file stays empty.
 
 ```sh
 cargo build --release --features trace
 ./target/release/rax ... --backend emulator --trace boot.trace
 ```
 
-The `trace` Cargo feature is required. The interpreter owns the instruction step loop; KVM/HVF do not become equivalent instruction-trace sources through this option.
+The `trace` Cargo feature is required. A build without it rejects the option.
 
 ### `--gdb <PORT>`
 
@@ -269,6 +289,8 @@ cargo build --release --features debug
 ```
 
 The `debug` feature is required.
+
+A debugger can stop and continue every guest and read its registers and memory. Single-step and breakpoints work only for x86-64 and Hexagon guests on the software backend. Intel HVF supports single-step without breakpoints, and KVM supports neither. See the [backend capability matrix](../operations/observability.md#backend-capability-matrix).
 
 ### `--wait-gdb`
 
@@ -320,10 +342,11 @@ early. The checkpoint records the next CPU in that schedule.
 Select the directory for interval and exact-count snapshots:
 
 ```sh
---snapshot-dir snapshots
+mkdir -p snapshots
+./target/release/rax ... --snapshot-interval 10000000 --snapshot-dir snapshots
 ```
 
-The current default is the working directory.
+The current default is the working directory. `rax` does not create the directory. If it is missing, the run ends with an error at the first snapshot.
 
 ### `--snapshot-out <FILE>`
 
@@ -343,17 +366,25 @@ Restore a self-contained whole-machine `.rxc` checkpoint:
 ./target/release/rax --checkpoint machine.rxc
 ```
 
-The checkpoint carries embedded machine configuration and state. A normal `--kernel` or `--config` is not required. Explicit CLI values are still overrides; an incompatible override can make a previously valid checkpoint unusable.
+The checkpoint carries embedded machine configuration and state, so `--kernel` is not needed. A `--config` file is parsed, but its settings are ignored.
+
+Command-line values have different effects on restore:
+
+- Host settings such as `--threading-mode`, `--io-threads` and the snapshot options apply. The threading mode, quantum, I/O threads and HVF scheduling are not saved in the checkpoint. They return to their defaults unless you repeat them.
+- `--kernel`, `--initrd`, `--cmdline` and `--clock-mode` have no effect.
+- The backend must be the one that wrote the checkpoint. A different architecture, RAM size, vCPU count or device set is also rejected.
+
+See [Checkpoints and restore](../operations/checkpoints.md).
 
 ### `--resume <FILE>`
 
-Use the legacy restore path:
+Restore only the state of a `.rxc` checkpoint, into a machine that you describe with the ordinary options:
 
 ```sh
 ./target/release/rax \
     --kernel linux/vmlinux \
     --initrd guests/initrd/initrd.cpio.gz \
-    --resume legacy-state-file
+    --resume checkpoint.rxc
 ```
 
 Unlike `--checkpoint`, this path rebuilds a machine from ordinary configuration and then restores state into it. Do not use the names interchangeably.
@@ -387,7 +418,7 @@ modes are `read-only` and `read-write`.
 
 ### `--profile`
 
-Enable instruction profiling:
+Count the instructions of an x86-64 guest on the software emulator. Other guests and backends produce an empty report.
 
 ```sh
 cargo build --release --features profiling
@@ -418,14 +449,14 @@ Use `0` to disable periodic reporting while retaining end-of-run profiling, wher
 
 ## Architecture detection and defaults
 
-When `--arch` is omitted, the configuration layer examines known image metadata:
+When neither `--arch` nor the `arch` field is given, `--hexagon-board` or the `hexagon_board` field selects a Hexagon guest. Without a Hexagon board, the configuration layer examines known image metadata:
 
 - AArch64 Linux `Image` magic;
 - ELF `e_machine` values for x86-64, Arm/AArch64, Hexagon, and RISC-V.
 
 Unknown images fall back to x86-64. A raw image or ISO may therefore need an explicit architecture even when the operator considers it obvious.
 
-Host-aware default backend selection is subsequently constrained by guest architecture and compiled features. Non-x86 guests normally select the software backend unless a supported HVF path is explicitly requested.
+The guest architecture and the host then select the [default backend](#--backend-backend). A default launch of an x86-64 guest on Linux fails with `KVM backend not available` in a build without `kvm`. Pass `--backend emulator` in that case.
 
 ## Complete examples
 
@@ -442,7 +473,10 @@ Host-aware default backend selection is subsequently constrained by guest archit
 
 ### Software x86 with trace and snapshots
 
+This example needs a build with the `trace` feature.
+
 ```sh
+mkdir -p snapshots
 ./target/release/rax \
     --arch x86-64 \
     --backend emulator \

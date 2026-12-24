@@ -3,13 +3,19 @@
 # Intel HVF checkpoint producer
 
 The Intel backend emits producer kind `7` (`HVF_INTEL_CONTEXT`) for CPU and
-shared VM records. Current inner tags distinguish `RAXHVI02` and `RAXHVG02`.
-The CPU tag versions software-owned architectural PAT state. Explicit
-`RAXHVI01` input migrates only when its field schema, disabled link pointer,
-valid raw PAT slot, and fixed reset-value architectural PAT are consistent;
-ambiguous or malformed records reject before SDK writes.
-The shared tag versions the PC RAM geometry: explicit `RAXHVG01` input remains
-compatible through 3 GiB; larger legacy flat layouts reject. See
+shared VM records. New CPU records use the inner tag `RAXHVI05`, which adds the
+TSC-deadline image and complete MMIO data-breakpoint causes. The reader also
+accepts `RAXHVI01` through `RAXHVI04`. New shared records use `RAXHVG03`, which
+marks a configured CPU topology. The reader also accepts `RAXHVG01` and
+`RAXHVG02`, and a VM restored from such a record keeps writing `RAXHVG02`.
+
+Since `RAXHVI02`, CPU records retain software-owned architectural PAT state.
+Explicit `RAXHVI01` input migrates only when its field schema, disabled link
+pointer, valid raw PAT slot, and fixed reset-value architectural PAT are
+consistent; ambiguous or malformed records reject before SDK writes.
+Since `RAXHVG02`, shared records use the split PC RAM geometry. Explicit
+`RAXHVG01` input remains compatible through 3 GiB; larger legacy flat layouts
+reject. See
 [native PC RAM layout](kvm-native-ram/README.md). The original qualification
 record retains the tag used by that earlier run.
 Files require both records, the ordered CPU projections, execution/clock state,
@@ -59,8 +65,8 @@ CPU identity, complete field banks, public/private projections, topology, and
 RAM/MMIO association must agree before publication. No host address is encoded.
 
 CPU payloads are bounded by 1,048,576 bytes of XSAVE state plus 131,072 bytes of
-metadata and the 8-byte tag. Shared payloads are bounded by 67,108,864 bytes plus
-their tag. Decoders reject unknown versions, truncated/trailing bytes, malformed
+metadata, the 8-byte tag and a 44-byte TSC-deadline image. Shared payloads are
+bounded by 67,108,864 bytes plus their tag. Decoders reject unknown versions, truncated/trailing bytes, malformed
 field banks, invalid XCR0, and inconsistent pending transactions. These limits
 are distinct from the outer checkpoint section limits.
 
@@ -224,9 +230,13 @@ managed scheduling turn the backend repeats the paired host-monotonic and TSC
 sample under its exclusive lease. It checks the saved wall phase before
 publishing the shared epoch and releasing the CPUs. Device timers can then
 advance during HLT, including TSC deadlines whose vCPU has yet to enter the SDK.
-The first scheduling turn follows console and debugger stop checks and the
-dispatch of pending checkpoint I/O. Terminal checkpoints can return without
-starting the clocks. This is a constant-time activation for the full CPU graph.
+In the round-robin scheduler, the first scheduling turn follows console and
+debugger stop checks and the dispatch of pending checkpoint I/O. The default
+engine for several vCPUs starts the clocks before it creates its worker threads
+and before it polls the console or GDB. It finishes pending checkpoint I/O
+before that, unless a GDB transport is attached. Terminal checkpoints can return
+without starting the clocks. This is a constant-time activation for the full CPU
+graph.
 
 At `fea2473f1331`, all 113 SDK-model owner tests, 14 timing tests, and eight
 portable Intel checkpoint-format tests passed. The model held the saved phase
@@ -266,10 +276,32 @@ injected partial SDK failures. It creates no physical Hypervisor VM and executes
 no native guest instruction. Portable library tests cover XSAVE projection and
 record admission without the native SDK.
 
-The native 149-case control covers its represented RAM/MMIO/MSR, deadline,
-startup and interrupt paths. Hosted Intel whole-file execution covers legacy
-PAE continuation and the pending XMM read and write.
-[Pending XMM evidence](hvf-mmio-xmm.md#pending-xmm-transfer-in-a-native-vmm-file)
-Injected rollback failures are covered by the SDK model. Other native
-intercept/MSR and MMIO profiles, IRQ/device conservation, and replay remain
-open. [Audit ledger](audit-remediation-2026-10.json)
+The hosted `mmio` profile covers its represented RAM/MMIO/MSR, deadline,
+startup and interrupt paths. Separate profiles cover other MMIO and interrupt
+forms. The [native consumer](../../tools/backend/hvf/README.md) selects them.
+Injected rollback failures are covered by the SDK model. IRQ/device
+conservation, replay and bare-metal Intel execution remain open.
+[Audit ledger](audit-remediation-2026-10.json)
+
+### Hosted checkpoint workflow
+
+[native-intel-hvf-checkpoint.yml](../../.github/workflows/native-intel-hvf-checkpoint.yml)
+saves and restores real checkpoint files with the `rax-vm` library tests on
+hosted Intel macOS. It is started by hand. The table compares
+[run 46275703753](https://github.com/HexRaysSA/rax/actions/runs/46275703753) at
+`fea2473f1331` with
+[run 51192067352](https://github.com/HexRaysSA/rax/actions/runs/51192067352) at
+`01bcb515b563`:
+
+| Test | 29 November 2026 | 23 December 2026 |
+| --- | --- | --- |
+| A halted BSP wakes at its restored TSC deadline | Passed | Passed |
+| [Pending XMM transfer](hvf-mmio-xmm.md#pending-xmm-transfer-in-a-native-vmm-file) with two and four vCPUs | Passed | Passed |
+| Legacy PAE with cached PDPTEs | Passed | Passed |
+| Resume through GDB after a saved triple fault | Passed | Failed: the device was accessed although the request had to stay pending |
+| Saved INIT waits for a pending MMIO request | Passed | Failed: the secondary CPU was still online at the end |
+| SMP ISO boot with two and four vCPUs | Passed | Passed |
+
+The cause of the two failures is unknown. The later run is the first one since
+several vCPUs run on [one host thread each](hvf-native-scheduling/README.md#default-engine)
+by default.

@@ -24,14 +24,16 @@ use tracing_subscriber::EnvFilter;
 #[command(
     name = "rax",
     version,
-    about = "Multi-architecture CPU emulator and hypervisor (x86-64, AArch64, Hexagon, RISC-V)",
+    about = "Multi-architecture CPU emulator and hypervisor (x86-64, AArch64, 32-bit Arm, \
+Cortex-M, Hexagon, RISC-V)",
     long_about = "rax is a multi-architecture CPU emulator and hypervisor. It boots Linux two \
 ways: on hardware virtualization (KVM on Linux, Hypervisor.framework on macOS), or on a \
 from-scratch software interpreter that covers the x86-64 ISA out to AVX-512, AVX10.2, and Intel \
-APX, with a native hot-block JIT (SMIR) on by default. Three more software CPUs ride alongside \
-(AArch64 with SVE2, Hexagon with HVX, RISC-V RV64GCV), each validated instruction-by-instruction \
-against a reference oracle: real silicon via KVM for x86-64, QEMU for the rest. The x86-64 \
-emulator also boots TempleOS from a bootable ISO through a real-mode mini-BIOS."
+APX, with a native hot-block JIT (SMIR) on by default. More software CPUs cover AArch64 with \
+SVE2, ARMv7-A, ARMv5TEJ, Cortex-M4, Hexagon with HVX, and RISC-V RV64GCV. The tests compare many \
+instructions with a reference: KVM for x86-64 instructions that the host CPU supports, and QEMU \
+for the other guests. APX has no executing reference; LLVM checks only its encodings. The x86-64 \
+emulator loads a bootable ISO through a real-mode mini-BIOS."
 )]
 struct Cli {
     #[arg(long)]
@@ -44,19 +46,25 @@ struct Cli {
     memory: Option<MemorySize>,
     #[arg(long)]
     vcpus: Option<u8>,
-    /// Run HVF vCPUs concurrently. Supply again when resuming a checkpoint.
+    /// Run HVF vCPUs at the same time during round-robin turns, which
+    /// `--threading-mode deterministic` and scheduled snapshots select.
+    /// Otherwise HVF vCPUs already run in parallel. Supply again when resuming
+    /// a checkpoint.
     #[arg(long, num_args = 0..=1, require_equals = true, default_missing_value = "true")]
     hvf_parallel_vcpus: Option<bool>,
     /// Multi-vCPU host threading mode (auto, parallel, deterministic).
     #[arg(long, value_enum)]
     threading_mode: Option<ThreadingMode>,
-    /// Cross-ISA x86-64 TSO enforcement on AArch64 hosts (auto, strict, relaxed).
+    /// Reserved for x86-64 memory ordering on AArch64 hosts (auto, strict,
+    /// relaxed). The value currently has no effect.
     #[arg(long, value_enum)]
     tso_policy: Option<TsoPolicy>,
     /// Async host I/O worker threads for DMA/storage devices (0 = inline sync).
     #[arg(long)]
     io_threads: Option<usize>,
-    /// Instruction/packet retirement quantum per scheduling slice.
+    /// Instructions or packets per slice of a software vCPU that has its own
+    /// host thread (default 32,768; 1,000 also selects the default).
+    /// Round-robin turns, KVM and HVF ignore this option.
     #[arg(long)]
     quantum: Option<u64>,
     /// VM clock source (wall, retired, retired-with-idle).
@@ -66,7 +74,7 @@ struct Cli {
     kernel: Option<PathBuf>,
     #[arg(long)]
     initrd: Option<PathBuf>,
-    /// Device tree blob for ARM DT boot (armv7a)
+    /// Device tree blob for 32-bit ARM Linux boot (armv7a on the s3c64xx board, armv5tej)
     #[arg(long)]
     dtb: Option<PathBuf>,
     #[arg(long)]
@@ -85,16 +93,18 @@ struct Cli {
     /// 32-bit ARM ISA profile (v4, v4t, v5t, v5te, v5tej, xscale, iwmmxt, iwmmxt2, v6..v8a32)
     #[arg(long, value_enum)]
     aarch32_isa: Option<Aarch32Isa>,
-    /// 32-bit ARM board model (versatile_pb, integrator_cp, s3c64xx, s5l8900)
+    /// 32-bit ARM board model (versatile-pb, integrator-cp, s3c64xx, s5l8900)
     #[arg(long, value_enum)]
     arm_board: Option<Arm32BoardKind>,
-    /// Explicit entry point address for bare-metal ARM images
+    /// Entry point address on the armv5tej boards. Other ARM guests ignore it.
     #[arg(long, value_parser = clap::value_parser!(Address))]
     arm_entry: Option<Address>,
-    /// Explicit load address for raw ARM images
+    /// Load address of a raw image on the armv5tej boards. Other ARM guests
+    /// ignore it.
     #[arg(long, value_parser = clap::value_parser!(Address))]
     arm_load_addr: Option<Address>,
-    /// Output instruction trace file (SDE-compatible format)
+    /// Write an instruction trace in an SDE-compatible format (requires
+    /// --features trace). Only x86-64 guests on the software backend are traced.
     #[arg(long)]
     trace: Option<PathBuf>,
     /// Enable GDB server on specified port (requires --features debug)
@@ -106,10 +116,12 @@ struct Cli {
     /// Enable GDB protocol tracing (shows all RX/TX packets)
     #[arg(long)]
     gdb_trace: bool,
-    /// Take snapshot every N instructions (0 = disabled)
+    /// Take a snapshot every N instructions (0 = disabled). Software CPUs only:
+    /// KVM and HVF do not count instructions, so they write no snapshot.
     #[arg(long, default_value = "0")]
     snapshot_interval: u64,
-    /// Take snapshot at specific instruction counts (comma-separated)
+    /// Take a snapshot at these instruction counts (comma-separated). Software
+    /// CPUs only.
     #[arg(long, value_delimiter = ',')]
     snapshot_at: Vec<u64>,
     /// Directory to save snapshots
@@ -119,8 +131,10 @@ struct Cli {
     #[arg(long)]
     resume: Option<PathBuf>,
     /// Resume the whole machine from a checkpoint (.rxc). The checkpoint's
-    /// embedded config is used, so no other flags are required; any flag you do
-    /// pass overrides the embedded value (even nonsensical ones).
+    /// embedded config is used, so no other flags are required. Host settings
+    /// such as --threading-mode still apply. A different backend, architecture,
+    /// RAM size, vCPU count, PCI device set or storage image is rejected.
+    /// --kernel, --initrd, --cmdline and --clock-mode have no effect.
     #[arg(long)]
     checkpoint: Option<PathBuf>,
     /// Output path for checkpoints triggered by the Ctrl-A s console hotkey or
@@ -145,7 +159,8 @@ struct Cli {
     ahci_image_mode: Option<rax::config::ImageAccess>,
     #[arg(long)]
     ahci_image_limit: Option<MemorySize>,
-    /// Enable instruction profiling (requires --features profiling)
+    /// Enable instruction profiling (requires --features profiling). Only
+    /// x86-64 guests on the software backend are profiled.
     #[arg(long)]
     profile: bool,
     /// JSON output path for profiling results
@@ -229,8 +244,10 @@ pub fn run() -> Result<()> {
 
     // Resolve the final config and any checkpoint to restore. With --checkpoint
     // the machine is rebuilt from the checkpoint's embedded config (no --kernel
-    // required) and CLI flags override the embedded values; otherwise we build
-    // from CLI + file config and optionally restore a legacy --resume file.
+    // required). CLI flags replace embedded values, but a different
+    // architecture, RAM size, vCPU count or device set is rejected. Otherwise
+    // we build from CLI + file config and optionally restore a legacy --resume
+    // file.
     let (config, restore, resume_bare): (VmConfig, Option<SnapshotBundle>, bool) =
         if let Some(ckpt_path) = cli.checkpoint.clone() {
             let snapshot = SnapshotBundle::load(&ckpt_path)?;

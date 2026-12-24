@@ -6,8 +6,9 @@ This internal composition extends the [first-entry gate](first-entry.md).
 `Image::stage_resume_clock_with_timing` admits a VM wall clock and its saved
 `ClockState` while the managed backend boundary excludes entry. It publishes
 the software clock in a stopped runtime state and retains its owner beside
-the canonical native clock image. The public native checkpoint producer
-remains inactive.
+the canonical native clock image. The
+[public VMM checkpoint restore](../kvm-native-owner.md#public-vmm-checkpoint-records)
+uses this function to install the saved clocks and to roll them back.
 
 The clock wire is unchanged. Stopped state belongs to the destination's
 publication protocol, rather than to the source clock's selectable mode.
@@ -31,11 +32,20 @@ native TSC offsets and KVM clock, then resumes the device clock from the host
 runtime. These host clocks are sampled independently; the native controls
 bound the observation interval instead of claiming an atomic sample.
 
-Readiness probes, owned I/O returns, deferred exits, powered-off calls and
-userspace HLT polling leave both clocks staged. The retained software owner
-cannot be detached or replaced by another clock while pending. A changed
+Readiness probes, owned I/O returns, deferred exits, powered-off calls and raw
+CPU polling of a userspace HLT leave both clocks staged. The retained software
+owner cannot be detached or replaced by another clock while pending. A changed
 software phase, lost CPU owner, incomplete setter sequence or failed worker
 cleanup fences the managed VM before another CPU can enter.
+
+A CPU [halts in userspace](halt.md) only when the VM has no in-kernel interrupt
+controller. When the round-robin scheduler takes a turn on such a CPU, both
+clocks start, so that a device timer can wake the CPU. By default, a VM with
+several vCPUs runs each of them on its own host thread instead. These threads
+use raw polling, so a halted CPU does not start the clocks. In this case, the
+clocks start when some CPU enters the guest. To use the round-robin scheduler,
+pass `--threading-mode deterministic`. See
+[Scheduling and time](../../reference/command-line.md#scheduling-and-time).
 
 ## Validation and scope
 
@@ -54,7 +64,8 @@ independent RDTSC observations, foreign-owner rejection, phase-change fencing
 and retention after outer handles are dropped. Their execution status must be
 reported from the qualification receipts, not inferred from test registration.
 
-High-impact work remains: the public producer, native controller/PIT phase,
-in-flight terminal state, and rollback of the original destination clock must
-be composed before this constitutes complete VM checkpoint restoration. This
+The VMM bundle restore now composes this gate with the native controller
+records, in-flight terminal state and rollback of the original destination
+clock. The VMM owns the PIT and saves its phase with the PC devices. Capture
+still refuses reached TSC deadlines and programmed LAPIC countdowns. This
 change establishes no Intel Hypervisor.framework execution evidence.

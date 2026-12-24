@@ -117,10 +117,11 @@ mov [r15 + 8 * 0], rax
 
 **Configuration Options:**
 - `RegData`: Expected register values after execution
-- `RegDataMask`: Bitmask of registers to compare (1 = compare, 0 = ignore)
-- `MemoryData`: Expected memory state
-- `Match`: "All" or "Partial" matching strategy
-- `Config`: Feature flags (TSO, multiblock, etc.)
+- `Match`, `Ignore`: Names of the registers to compare or to skip, with `All` as a shorthand
+- `MemoryRegions`, `MemoryData`: Memory to map and its contents at the start of the test
+- `HostFeatures`: CPU features that the test needs
+- `Mode`, `ABI`: 32-bit or 64-bit execution and the calling convention
+- `Env`: Environment variables for the test
 
 ### 1.5 Test Harness Runner
 
@@ -143,9 +144,10 @@ bool CompareStates(const CPUState& State1, const CPUState& State2,
 Compares:
 - RIP (program counter)
 - All general-purpose registers (RAX, RBX, RCX, RDX, RSI, RDI, R8-R15)
-- XMM/YMM/ZMM registers (SSE and AVX)
+- XMM registers, or YMM registers with AVX
 - Segment registers (FS, GS)
-- Flags (via register state)
+
+It does not compare flags or memory. A test has to load them into a register.
 
 ### 1.6 CI Integration
 
@@ -185,25 +187,24 @@ Two-byte opcode map tests:
 - MOVBE, CRC32, etc.
 
 #### VEX/AVX Instructions (`VEX/`)
-256 files covering:
-- **VEX_map1**: VEX-encoded instructions (0F)
-- **VEX_map2**: VEX-encoded instructions (0F 38)
-- **VEX_map3**: VEX-encoded instructions (0F 3A)
-- **AVX128**: 128-bit AVX operations
-- **AVX256**: 256-bit AVX operations
-- **FMA**: Fused multiply-add instructions
-- **FCMA**: Floating-point fused multiply-add
-- **AFP**: Additional floating-point operations
+Tests of VEX-encoded instructions. Most files are named after one instruction, such as `andn.asm` or `vaddps.asm`. They cover:
+- The opcode maps 0F, 0F 38 and 0F 3A
+- 128-bit and 256-bit AVX operations
+- Fused multiply-add instructions (FMA)
+
+The [instruction count tests](#22-instruction-count-tests) group VEX instructions by opcode map: `VEX_map1` (0F), `VEX_map2` (0F 38) and `VEX_map3` (0F 3A). Some of these files have variants for Arm host features, such as `FCMA` for complex-number arithmetic and `AFP` for alternate floating-point behavior.
 
 #### X87 FPU Tests (`X87/`, `X87_F64/`)
-Comprehensive x87 FPU coverage:
-- **D8-C0**: FLD (load real)
-- **D9-C0**: FST (store real)
-- **DA-C0**: FI integer operations
-- **DB-C0**: FCMOV/FCOMI
-- **DD-C0**: FLDENV/FSTENV/FSAVE
-- **DE-C0**: FPU arithmetic
-- **DF-C0**: FPU BCD operations
+Comprehensive x87 FPU coverage. A register form is named after its opcode and ModR/M byte:
+- **D8-C0**: FADD
+- **D9-C0**: FLD
+- **DA-C0**: FCMOVB
+- **DB-C0**: FCMOVNB
+- **DD-C0**: FFREE
+- **DE-C0**: FADDP
+- **DF-C0**: FFREEP
+
+FLDENV and FSTENV are memory forms of opcode D9, and FSAVE is a memory form of opcode DD.
 
 Total: ~11,000 lines of x87 tests
 
@@ -257,7 +258,7 @@ These JSON files validate that FEX generates the expected number of ARM64 instru
 | `x87.json` | x87 FPU instructions | ~11,000 lines |
 | `x87_f64.json` | x87 double-precision | ~8,900 lines |
 | `Crypto/` | AES-NI, SHA instructions | ~2,000 lines |
-| `AFP/` | Additional floating-point | ~3,000 lines |
+| `AFP/` | Alternate floating-point behavior | ~3,000 lines |
 | `FlagM/` | Flag manipulation tests | ~15,000 lines |
 | `FEXOpt/` | Optimization-specific tests | ~5,000 lines |
 
@@ -351,6 +352,7 @@ FEX uses a four-stage translation pipeline:
 │  - Decode x86 instruction bytes and extract metadata            │
 │  - Identify block boundaries                                    │
 │  - Control flow analysis for multiblock JIT                     │
+│  - Decode different encodings to one generic form               │
 │  Location: FEXCore/Source/Interface/Core/Frontend.cpp           │
 └────────────────────────────┬────────────────────────────────────┘
                              ↓
@@ -358,7 +360,6 @@ FEX uses a four-stage translation pipeline:
 │  STAGE 2: OPCODE DISPATCHER (x86 → IR Translation)              │
 │  - Translates decoded x86 opcodes to IR operations              │
 │  - Handles x86-specific semantics                               │
-│  - Normalizes different encodings to common IR ops              │
 │  Location: FEXCore/Source/Interface/Core/OpcodeDispatcher.cpp   │
 └────────────────────────────┬────────────────────────────────────┘
                              ↓
@@ -392,7 +393,7 @@ The frontend performs:
 
 1. **Instruction Decoding**
    - Handles complex x86 encoding variations
-   - Normalizes multiple encodings to single IR ops
+   - Normalizes multiple encodings to one generic form, which the OpcodeDispatcher translates to IR
    - Example: `00 C0` (add al, al) and `04 01` (add al, 1) both become generic ADD
 
 2. **Block Boundary Detection**
@@ -422,13 +423,15 @@ The frontend performs:
 
 **Explicitly Sized Variables:**
 - Scalar: 8, 16, 32, 64-bit integers
-- Vector: 128-bit (XMM), 256-bit (YMM), 512-bit (ZMM)
+- Vector: up to 256 bits, for XMM (128-bit) and YMM (256-bit)
 - Float vs integer operations clearly distinguished
 
-**Memory Operations:**
+**Memory and Context Operations** (simplified):
 ```ir
-LoadContext $addr, size    ; Read from guest memory
-StoreContext $value, $addr, size  ; Write to guest memory
+LoadMem $addr, size                ; Read from guest memory
+StoreMem $value, $addr, size       ; Write to guest memory
+LoadContext size, $offset          ; Read a field of the guest CPU context
+StoreContext size, $value, $offset ; Write a field of the guest CPU context
 ```
 
 **Control Flow:**
@@ -466,8 +469,8 @@ StoreContext $value, $addr, size  ; Write to guest memory
    - Barrier + store for TSO store
 
 4. **FEAT_LSE Support** (ARMv8.1+)
-   - `caspal`: Compare and swap pair
-   - `casal`: Compare and swap pair with acquire/release
+   - `casal`: Compare and swap one register with acquire/release
+   - `caspal`: Compare and swap a register pair with acquire/release
    - Native atomic memory operations
 
 5. **Backpatching**
@@ -479,7 +482,8 @@ StoreContext $value, $addr, size  ; Write to guest memory
 | Feature | Load | Store | Atomics |
 |---------|------|-------|---------|
 | Base ARMv8.0 | Register only | Register only | Register only |
-| +FEAT_LRCPC | Register + 9-bit imm | Register only | Register only |
+| +FEAT_LRCPC | Register only | Register only | Register only |
+| +FEAT_LRCPC2 | Register + signed 9-bit imm | Register + signed 9-bit imm | Register only |
 | +FEAT_LSE | Register only | Register only | Native atomic ops |
 
 ### 3.5 Register Mapping
@@ -514,7 +518,7 @@ StoreContext $value, $addr, size  ; Write to guest memory
 | Temporaries | x0-x3 (TMP1-TMP4) |
 
 **Flag Mapping:**
-- ARM NZCV flags map to x86 EFLAGS (NZ=ZF inverted, C=CF, V=OF)
+- ARM NZCV flags map to x86 EFLAGS: N to SF, Z to ZF, and V to OF. FEX normally keeps C as the inverse of CF
 - Explicit `mrs`/`msr` to read/write NZCV
 - PF and AF require explicit calculation (stored in x26, x27)
 - Flag computation embedded in instructions (adds vs add)
@@ -577,7 +581,7 @@ With multiblock: 1 JIT compilation
 **Strengths:**
 1. **Comprehensive coverage** - 1000+ x86 instructions tested
 2. **Expected output** - Shows exact ARM64 codegen
-3. **State validation** - Full register/memory comparison
+3. **State validation** - Comparison of the final registers. Memory and flags are compared only if the test loads them into a register
 4. **Multiple modes** - Tests 32-bit and 64-bit, various features
 
 **Limitations:**
@@ -622,7 +626,7 @@ For testing ARM codegen:
 | IR Dispatch | `FEXCore/Source/Interface/Core/OpcodeDispatcher.cpp` |
 | Arm64 JIT | `FEXCore/Source/Interface/Core/JIT/` |
 | X86 Tables | `FEXCore/Source/Interface/Core/X86Tables/` |
-| Memory Model | `FEXCore/Source/Interface/Core/Memory/` |
+| Memory Model | `FEXCore/Source/Interface/Core/JIT/`, described in `FEXCore/docs/MemoryModelEmulation.md` |
 
 ### 5.3 Tests
 

@@ -8,6 +8,12 @@ DMA, system control, i8042, two IDE channels and FDC. The VMM retains the same
 Arc owners registered behind their PIO/MMIO aliases. Restoration replaces model
 fields under those owners and does not replay register writes or host output.
 
+The PC image does not carry the HPET, and capture does not refuse an enabled
+HPET. A VM created from the file starts with a reset HPET. An in-place restore
+leaves the HPET of the target VM unchanged. A guest that programmed HPET timers
+before the capture therefore loses them on resume. A Linux guest does not use the
+HPET if its kernel command line contains `hpet=disable`.
+
 The additive Machine ownership and load hooks preserve existing implementers.
 The VMM uses an explicit per-machine IDE binding during ISO boot. The historical
 setup_devices/load_kernel pair retains its legacy global binding; this group
@@ -52,7 +58,7 @@ before publication; immutable CD Arcs are retained without mutating source owner
 
 | ID | Assumption | Stress/falsification probe | Status |
 | --- | --- | --- | --- |
-| PC-1 | Complete resume recovers modeled device state. | Mutate CMOS, FW cursor and IOAPIC after capture; restore same VM and actual file into a fresh VM. Retained target/default values falsify it. | Confirmed within the recorded model and host scope. |
+| PC-1 | Complete resume recovers the state of the nine devices in the PC image. The HPET is not captured. | Mutate CMOS, FW cursor and IOAPIC after capture; restore same VM and actual file into a fresh VM. Retained target/default values falsify it. | Confirmed within the recorded model and host scope. |
 | PC-2 | Aliased windows refer to one logical target device. | Continue DMA byte latch, keyboard command and floppy parameters through their aliases; check Arc identity and failed/poisoned publication. Divergence or prefix mutation falsifies it. | Confirmed within the recorded model and host scope. |
 | PC-3 | Media and transfer cursors are independent of source paths and mutable owners. | Resume partial ATA/ATAPI/floppy transfers; empty/missing CDs, shared immutable CDs, large buffers, separate writable disks and deleted source kernel. Cross-owner mutation or missing continuation falsifies it. | Confirmed within the recorded model and host scope. |
 
@@ -81,9 +87,12 @@ for commands, counts, feature selections, source hashes and limitations.
 - High: full C-STATE/C-SMP/C-HVF/A32-FP closure remains tracked in the audit ledger.
 - High: uncontrolled raw memory aliases and host mapping changes still require
   external coordination; this group does not supply that exclusion.
+- High: the HPET is not saved, so a guest loses its HPET timers after a resume into
+  a new VM.
 - Medium: Wall RTC reads retain host UTC. Retired calendars now follow the owning VM
-  clock from UTC2000; idle/periodic scheduling and full replay remain separate
-  requirements. See the selected-calendar follow-up below.
+  clock from UTC2000. Periodic IRQ8 follows the VM clock, and its phase is saved
+  from RAXPCD03 on. Idle time advancement for the PC and full replay remain
+  separate requirements. See the selected-calendar follow-up below.
 - Medium: IOAPIC queue transport is covered; complete interrupt routing,
   delivery-mode semantics and physical Intel execution are not established here.
 - Medium: interrupted and odd-byte ATAPI command behavior is transported as
@@ -441,7 +450,7 @@ SHA-256 is `38178076b55bf145eac53a32b2ef2e37c67e78acf65430f7f586dd1b8f58f25f`.
 
 ## Software PIT speaker wiring
 
-On PC VMMs using the software PIT, port `0x61` drives channel 2 GATE and
+On PC VMMs, port `0x61` drives channel 2 GATE and
 samples the live OUT signal from the model registered at ports `0x40`–`0x43`.
 The system-control model retains the speaker-enable latch and refresh phase.
 Current files retain the PIT countdown phase. If an older PC record saved a
@@ -453,8 +462,12 @@ The file-restore regression destroys the source VMM and exercises both cases
 with a retirement clock. A mode-0 countdown programmed for 100 ticks resumes
 after 74 ticks. A repeated GATE write leaves that phase intact. The legacy case
 starts the countdown at the incoming epoch. Both cases verify the next refresh
-phase and speaker-enable readback. Native KVM PC construction still selects the
-[kernel PIT and speaker](../kvm-pit-speaker/README.md).
+phase and speaker-enable readback. KVM-backed PCs use the same 8254 model and
+port `0x61`, see
+[managed PC PIT ownership](../kvm-native-owner.md#managed-pc-pit-ownership). Only
+the public `KvmVm::create_pit2` method creates the kernel PIT. The
+[kernel PIT and speaker](../kvm-pit-speaker/README.md) page records the earlier
+wiring with the kernel PIT.
 
 The unchanged software VMM returned `0x03` after the restored countdown had
 expired. The repaired VMM returned `0x23`. In a separate raw KVM UAPI replay on
@@ -527,8 +540,9 @@ edge. See the [device section encoding](../checkpoint-format.md#pit-gate-trigger
 | The VMM represents oscillator ticks at integer nanosecond boundaries. | The existing time conversion uses `floor(t_ns * 1,193,182 / 1,000,000,000)`. A GATE edge in tick `k` transfers in tick `k + 1`. | Latch a rising edge and drop GATE before the transfer. Compare OUT and count on both sides of that tick. | Retained. Sub-cycle pin setup and hold times are outside this model. |
 | A valid trigger requires a completed count write. | The Intel timing diagrams program the counter before asserting GATE. Pre-programming edges have no scheduled transfer. | Program with GATE already high and observe that it stays armed before a fresh rising edge. | Retained. |
 
-The native Linux KVM PIT still owns its countdown phase in kernel-managed PC
-machines. That is a high-impact boundary for native checkpoint continuation.
+KVM-backed PCs keep the PIT in the VMM, so the device section saves its countdown
+phase. The kernel PIT owns its phase only in library code that calls
+`KvmVm::create_pit2`.
 
 ## Software PIT modes 2 and 3
 

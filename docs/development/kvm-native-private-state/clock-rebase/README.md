@@ -4,7 +4,9 @@
 
 This component retains a VM clock sample, its host-TSC capture interval and
 bounded CPU identity/rate/offset records. It admits the original unscaled native
-TSC profile and matching destination rates. It is not integrated into the VMM.
+TSC profile and matching destination rates. This directory holds the qualified
+prototype. The VMM checkpoint path uses the same design in
+[`clock.rs`](../../../../crates/backend/src/kvm/x86_64/checkpoint/clock.rs).
 
 For each CPU, restoration applies the same unsigned 64-bit delta:
 
@@ -77,11 +79,12 @@ Expected output has six JSON records, totaling 28 exact phases and 228 rejected
 controls. Sources remain in the new scratch directory for inspection.
 
 The complete [assumption register](qualification.json) records each dependency,
-stress test, falsification probe and status. High-impact remaining work includes
-the real common first-entry gate, scaled/unstable profiles, advancing MSR-counter
-composition, full CPU/controller/in-flight records, and coordinated rollback
-with VM-wide entry poisoning. No guest enters in these probes. No complete VM
-file continuation or full C-STATE/C-SMP closure is established.
+stress test, falsification probe and status. Scaled and unstable TSC profiles and
+advancing MSR counters remain open. The common first-entry gate, the CPU,
+controller and in-flight records and the coordinated rollback with VM-wide entry
+poisoning now exist, as the [native owner page](../../kvm-native-owner.md)
+describes. No guest enters in these probes, and they establish no complete VM
+file continuation or full C-STATE/C-SMP closure.
 
 Capture, validation and publication take O(N) time and O(N) storage for N CPUs,
 bounded by the managed profile's 255-CPU limit.

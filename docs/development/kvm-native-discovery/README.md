@@ -14,12 +14,29 @@ CPUs. The I/O APIC ID/base come from the native IRQchip image. Kernel LAPIC and
 I/O APIC versions are compared against actual guest MMIO reads.
 
 The existing KVM default routing connects GSI numbers to the same-numbered
-I/O APIC inputs. IRQ0 is input0 here; no QEMU-style input2 mapping or unconnected
-I/O APIC ExtINT input is advertised. IRQ2 is the PIC cascade. The local records
-describe BSP LINT0 ExtINT and all-CPU LINT1 NMI in virtual wire mode, without an
-IMCR. Optional PCI interrupts retain their existing bus-specific discovery.
+I/O APIC inputs. IRQ0 is input0 in the MP table, which advertises no QEMU-style
+input2 mapping and no unconnected I/O APIC ExtINT input. IRQ2 is the PIC
+cascade. The local records describe BSP LINT0 ExtINT and all-CPU LINT1 NMI in
+virtual wire mode, without an IMCR. Optional PCI interrupts retain their existing
+bus-specific discovery.
 
-This path does not publish the unused ACPI builder's unwired PM/HPET devices.
+The same step now also publishes ACPI tables below `0x000f0000`, including FADT,
+MADT, HPET and MCFG. The PC machine provides the HPET at `0xfed00000`. The two
+descriptions differ for IRQ0: the MADT overrides it to GSI 2, while the MP table
+uses input 0 and the KVM timer pulses GSI 0. The observations on this page
+predate the ACPI tables.
+
+The PC machine does not implement some of the hardware that these tables name:
+
+- The FADT names a PM event block at port `0x600`, a PM timer at `0x608`, an SMI
+  command port at `0xb2` and a reset register at `0xcf9`. None of them works.
+  Port `0xcf9` is part of the PCI configuration address register, so a write
+  there does not reset the VM.
+- Of the PM control register at port `0x604`, only the shutdown request works. A
+  16-bit write of `0x2000` stops the VM.
+- The MCFG names a PCI configuration window at `0xb0000000`, but no device
+  answers there. Use ports `0xcf8` and `0xcfc` for PCI configuration.
+
 ISO BIOS boot and captured resume RAM retain their existing construction paths.
 The firmware bytes are ordinary captured RAM; this change does not introduce a
 new checkpoint wire format or implement the complete native checkpoint producer.
@@ -43,6 +60,9 @@ OS activation is qualified with the subsequent speaker-port repair.
 
 `qualification.json` records the current assumptions and required checks.
 Primary rules are pinned in the MP1.4 provenance directory and the adjacent
-unmodified Linux6.8 references. Native OS all-CPU startup, full virtual topology,
-complete native CPU/shared/in-flight restoration, common clocks/replay, remaining
-A32/HVF profiles and physical Intel HVF execution remain full requirements.
+unmodified Linux6.8 references. The projected guest topology and Linux bring-up
+of 1, 2 and 4 native CPUs came later and are recorded in
+[Native CPU topology](../kvm-native-topology/README.md). Coordinated
+[KVM checkpoint restoration](../kvm-native-owner.md) was also added later.
+Replay, the remaining A32/HVF profiles and physical Intel macOS HVF execution
+remain open.

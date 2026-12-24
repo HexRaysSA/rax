@@ -110,6 +110,11 @@ do not qualify complete RAX checkpoint restoration.
 
 ## Required remaining work
 
+This table is from the original change. Since then, the backend has gained
+[native startup and topology](../kvm-native-topology/README.md) for several CPUs
+and a [whole-VMM checkpoint producer](../kvm-native-owner.md#public-vmm-checkpoint-records),
+whose page lists what is still open.
+
 | Impact | Requirement | Blocks full goal |
 |---|---|---|
 | High | Actual VMM INIT/SIPI startup, APIC IDs/topology and scheduler/kernel MP-state coherence for1/2/4 native CPUs | Yes |

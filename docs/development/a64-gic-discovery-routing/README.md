@@ -88,12 +88,19 @@ retains the existing O(P * (32 + S)) controller recomputation for P PEs and S SP
 slots. No throughput benchmark is claimed.
 
 The full A32-FP, C-STATE, C-SMP and C-HVF findings remain incomplete. Full backend,
-private/in-flight and coordinated state, RISC-V cross-hart reservations and startup/controller/clock binding, remaining
-native profiles, streaming FPSR reentry and physical Intel qualification remain open.
-A separate strict two-case probe reproduces SC success after an observed peer
-store, including a same-value write; this remains required C-SMP/C-STATE work.
-Intel-labeled hosted runners are available; native Hypervisor.framework VM
-creation and guest execution remain unverified. The protected primary executable and
-guest processes remain outside the build roots. Historical ax.trace truncation
+private/in-flight and coordinated state, startup/controller binding, remaining
+native profiles, streaming FPSR reentry and wider physical Intel qualification
+remain open.
+
+RISC-V harts have shared [reservations](../riscv-shared-reservations/README.md)
+since 2026-11-03. SC fails after a peer store, also when the store writes the
+same value. The harts of an RV64 machine also share one
+[CLINT clock](../riscv-clint/README.md). The
+[Native Intel HVF MMIO and MSR](../../../.github/workflows/native-intel-hvf-mmio.yml)
+workflow creates VMs and runs guests with Hypervisor.framework on hosted Intel
+runners.
+
+The protected primary executable and guest processes remain outside the build
+roots. Historical ax.trace truncation
 remains unexplained; guarding its current bytes does not establish preservation
 of its original content. User files and other checkouts remain outside this group.

@@ -162,7 +162,10 @@ if(APPLE)
         "-lobjc"
         Threads::Threads)
 elseif(WIN32)
-    set(_rax_static_syslibs ws2_32 userenv ntdll bcrypt)
+    # Compare with `cargo rustc --crate-type staticlib -- --print native-static-libs`
+    # when a dependency changes. Rust's standard library needs synchronization
+    # for WaitOnAddress, and CMake alone adds advapi32 by default.
+    set(_rax_static_syslibs ws2_32 userenv ntdll bcrypt advapi32 synchronization)
 else() # Linux / other Unix
     set(_rax_static_syslibs Threads::Threads ${CMAKE_DL_LIBS} m rt util)
 endif()
@@ -236,7 +239,7 @@ set(PKG_VERSION "${PROJECT_VERSION}")
 if(APPLE)
     set(PKG_PRIVATE_LIBS "-framework CoreFoundation -framework Security -framework SystemConfiguration -liconv -lobjc -lpthread")
 elseif(WIN32)
-    set(PKG_PRIVATE_LIBS "-lws2_32 -luserenv -lntdll -lbcrypt")
+    set(PKG_PRIVATE_LIBS "-lws2_32 -luserenv -lntdll -lbcrypt -ladvapi32 -lsynchronization")
 else()
     set(PKG_PRIVATE_LIBS "-lpthread -ldl -lm -lrt -lutil")
 endif()

@@ -24,7 +24,8 @@ struct Cli {
     #[arg(long, default_value = "0x1000", value_parser = parse_u64)]
     pc: u64,
 
-    /// Read bytes from a file instead of the hex argument.
+    /// Read bytes from this file. The BYTES argument is then ignored but still
+    /// required, so pass a placeholder such as 00.
     #[arg(long)]
     bytes_file: Option<PathBuf>,
 
@@ -49,7 +50,8 @@ struct Cli {
     #[arg(long, value_enum, default_value = "rv64")]
     riscv_xlen: CliRiscvXlen,
 
-    /// RISC-V ISA profile.
+    /// RISC-V ISA profile. rv64gc also accepts V, H, Zfh, bit-manipulation and
+    /// scalar crypto instructions.
     #[arg(long, value_enum, default_value = "rv64gc")]
     riscv_isa: CliRiscvIsa,
 

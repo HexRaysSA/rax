@@ -2,9 +2,16 @@
 
 # Selected installed image-section mapping
 
-Implementation and final owning validation completed on 2026-10-14. Full same-host ordinary Windows completion remains
-unproved. The unchanged observer advances161784 ->168227 turns (+6443) and
+Implementation and final owning validation completed on 2026-10-14. On that date,
+full same-host ordinary Windows completion was unproved. The unchanged observer
+advances161784 ->168227 turns (+6443) and
 stops at NtQueryPerformanceCounter; all four ordinary runs remain Internal.
+
+As of December 2026: installed `cmd.exe`, a child process and `findstr.exe`
+complete and match native Windows in the
+[installed-process workflow](../../../.github/workflows/windows-installed-process.yml).
+Completion of arbitrary programs remains unproved.
+
 Captures and primary sources
 belong to [native-section-map](../../specifications/windows/native-section-map/).
 
@@ -13,7 +20,7 @@ records combined validation after the independent AArch64 expansion.
 
 ## Contract and ownership
 
-NtMapViewOfSection is appended after the existing 41 native exports. Its ten
+NtMapViewOfSection was appended to the native export table. Its ten
 Stdcall arguments are Section/process handles, base pointer, ZeroBits, commit
 size, optional signed 64-bit section offset, view-size pointer, 32-bit inheritance,
 allocation flags and page protection. ARM64 transports arguments 0-7 in X0-X7
@@ -111,9 +118,11 @@ returns 0xC0000021. Multiple views have independent writable guest frames and
 share immutable source identity.
 
 MemoryImageInformation reports logical image base, full Section extent and
-partial-view bit. Guest signing stays UNCHECKED. Host signing/CFG/SCP extension
-claims are not inherited. Native extension pages outside the Section extent are
-excluded from the template and are not claimed as implemented.
+partial-view bit. It also sets bit 0x02 for a non-executable image and bit 0x40
+when the view has an extension or a reserved tail. Guest signing stays UNCHECKED,
+and host signing state is not inherited. CFG and SCP extension pages outside the
+Section extent are captured with the template, mapped after full views, and
+reported by NtQueryVirtualMemory class 14. Partial and large-page views omit them.
 
 ## Evidence and limits
 
@@ -160,10 +169,10 @@ Execution-plane classification is in
 
 | Impact | Bounded finding | Blocks completion |
 |---|---|---|
-| High | AMD64 mapping projection is proved; mixed ARM64EC/x64 execution is a separate loader/CPU surface | Yes, for arbitrary x64-on-ARM64 process completion |
-| High | Ordinary Windows CRT/Win32 programs have no demonstrated guest exit | Yes, for the overall goal |
+| High | AMD64 mapping projection is proved; mixed x64 and ARM64EC execution is implemented for installed ARM64X libraries, but completion of arbitrary x64 programs on ARM64 is unproved | Yes, for arbitrary x64-on-ARM64 process completion |
+| High | Installed `cmd.exe`, a child process and `findstr.exe` complete and match native Windows in CI; arbitrary programs are unproved | Yes, for the overall goal |
 | Medium | Native large-page placement/fallback depends on process/kernel state | Exact addresses excluded; semantic outcome needs coverage |
-| Medium | Host CFG/SCP extension/trust is not guest execution evidence | Explicit limit outside selected template semantics |
+| Medium | Host signing trust is not guest execution evidence | Explicit limit outside selected template semantics |
 | Medium | Aggregate cached bytes can exceed the per-template limit | No 64 MiB aggregate claim; guest arena still bounds mapped backing |
 
 Primary sources under references/ retain URLs, retrieval dates, hashes and

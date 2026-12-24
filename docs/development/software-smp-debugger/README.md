@@ -49,8 +49,15 @@ prepared candidates are discarded. An import that would make a pending step's
 CPU offline, or leave a current running plan with no runnable CPU, is rejected
 before preparation. Guest TF and architectural registers remain
 part of the imported guest state. Raw CPU-context imports, including the C API,
-continue to import their represented debugger payload exactly. Native in-place
-restore and native guest-TF/host-step ownership remain separate requirements.
+continue to import their represented debugger payload exactly.
+
+On Intel HVF, an in-place VM restore also keeps the step and exception controls
+of the current session. Host stepping there uses the VMX monitor trap flag,
+separately from guest TF. The restore test uses a modeled SDK, not physical
+hardware. KVM and Apple Silicon HVF have no debugger stepping. To step an x86-64
+guest on Linux, start it with `--backend emulator`. The
+[capability matrix](../../operations/observability.md#backend-capability-matrix)
+lists the debugger functions of each backend.
 
 Private CPU records can also contain pending GDB stop notifications. Raw imports
 retain them, while session binding discards source `GdbStep`/`GdbBreakpoint`
@@ -182,10 +189,11 @@ fallible TLB invalidation must succeed before data publication. Target
 compilation does not qualify SDK execution. Software legacy PAE inspection
 requires cached state that its current runtime does not provide and returns an
 explicit error. Other CPU adapters retain their prior untranslated view.
-ROM/device debugging, other target descriptions, native GDB-session checkpoint
-binding, native overlays/SDK failures, positive guest-OS signals,
-clocks/replay and physical Intel qualification remain high-impact requirements
-within the original four-finding objective.
+The GDB server also sends target descriptions for AArch64, RV64, 32-bit Arm and
+Hexagon guests, defined in
+[`arch.rs`](../../../crates/vm/src/debug/gdb/arch.rs). ROM and device debugging,
+native breakpoint overlays and SDK failures, guest-OS signals, replay of external
+input and physical Intel qualification remain open.
 
 Primary references and retrieval hashes are retained in
 [references/provenance.json](references/provenance.json), including

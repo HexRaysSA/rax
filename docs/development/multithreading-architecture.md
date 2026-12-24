@@ -1,3 +1,5 @@
+[← Documentation home](../../README.md)
+
 # RAX Multithreading Architecture
 
 This document is the authoritative engineering reference for RAX's multi-threaded
@@ -12,13 +14,18 @@ RAX separates **wall-clock parallelism** from **deterministic reproducibility**:
 
 | Mode | CLI / API Value | Full-System VMM Behavior | User-Mode (`rax-user`) Behavior |
 |---|---|---|---|
-| **Auto** (default) | `--threading-mode auto` / `RAX_THREADING_AUTO` | 1:1 host OS threads when `ClockMode::Wall && vcpus > 1`; deterministic single-threaded when `ClockMode::Retired` / `RetiredWithIdle` or snapshot-driven | 1:1 host OS threads when `> 1` guest thread exists, `!seeded`, `!strace`, `!memtrace`, and not ptrace-traced; deterministic otherwise |
-| **Parallel** | `--threading-mode parallel` / `RAX_THREADING_PARALLEL` | 1:1 host OS threads whenever `vcpus > 1` and `ClockMode::Wall` | 1:1 host OS threads whenever `> 1` live guest thread exists (except active ptrace sessions) |
-| **Deterministic** | `--threading-mode deterministic` / `RAX_THREADING_DETERMINISTIC` | Single-threaded deterministic round-robin scheduler | Single-threaded cooperative round-robin scheduler (`drive_local`) |
+| **Auto** (default) | `--threading-mode auto` / `RAX_THREADING_AUTO` | Same rule as Parallel; with a retired clock (`ClockMode::Retired` / `RetiredWithIdle`) it uses the single-threaded scheduler | Same rule as Parallel, except that a Windows guest with `--seed` and without `--cpus` keeps one host thread |
+| **Parallel** | `--threading-mode parallel` / `RAX_THREADING_PARALLEL` | One host OS thread per vCPU when `vcpus > 1`, the clock is `ClockMode::Wall`, and neither `--snapshot-at` nor `--snapshot-interval` is set; retired clocks reject this mode | One host OS thread per guest thread when several guest threads exist and no child process or ptrace link needs local scheduling |
+| **Deterministic** | `--threading-mode deterministic` / `RAX_THREADING_DETERMINISTIC` | Single-threaded round-robin scheduler for software vCPUs. KVM vCPUs still run at the same time in short rounds, and HVF vCPUs do so with `--hvf-parallel-vcpus` | Single-threaded cooperative round-robin scheduler (`drive_local`) |
 
-Embedded C API processes (`rax_process_open_image`) default to deterministic
-mode unless `"threading_mode"` (`"auto"`, `"parallel"`, or `"deterministic"`)
-is explicitly supplied in the options JSON.
+`--seed` and `--strace` do not stop Linux and macOS guests from using several
+host threads. Use `--threading-mode deterministic` when you need a repeatable
+schedule.
+
+C API processes (`rax_process_open_image`) run one guest thread at a time in
+every mode. Their `"threading_mode"` option (`"auto"`, `"parallel"`, or
+`"deterministic"`, the default) changes only how a slice is bounded and the
+default CPU count.
 
 ## 2. Synchronization Primitives (`crates/core/src/sync/`)
 
@@ -56,14 +63,20 @@ All cross-plane concurrency is built on four small, TSAN-verified primitives:
   Load->Load, Load->Store ordering; `LOCK`-prefixed RMWs and `MFENCE` emit
   hardware `LOCK` / `MFENCE` (`SeqCst`).
 - **x86-64 guest on AArch64 host (policy in `crates/vm/src/tso.rs`, code generation in `crates/smir/src/lower/aarch64/tso.rs`)**:
-  Controlled by `--tso-policy auto|strict|relaxed` (or `RAX_TSO_POLICY`):
-  - `auto` (default): Uses relaxed `LDR`/`STR` while single-threaded; when
-    multi-threaded, picks runtime-verified Apple Silicon hardware TSO
-    (`kern.tso_enable` readback), else ARMv8.3 `FEAT_LRCPC` (`LDAPR`/`STLR`),
-    else ARMv8.0 `LDR + DMB ISHLD` / `DMB ISHST + STR`.
-  - `strict`: Always enforces software TSO (`LDAPR`/`STLR` or `DMB`), even when
-    single-threaded.
-  - `relaxed`: Plain `LDR`/`STR` with explicit barriers on fences/atomics only.
+  Native code always uses the relaxed setting: plain `LDR`/`STR`, with explicit
+  barriers on fences and atomics only. `--tso-policy auto|strict|relaxed` and
+  `RAX_TSO_POLICY` are accepted but currently have no effect. If a guest depends
+  on x86 ordering between threads, use `--threading-mode deterministic`, which
+  runs software vCPUs and guest threads on one host thread.
+
+  `resolve_tso_strategy` in `crates/vm/src/tso.rs` defines what each policy would
+  select, but only tests call it:
+  - `auto`: relaxed while single-threaded; when multi-threaded, runtime-verified
+    Apple Silicon hardware TSO (`kern.tso_enable` readback), else ARMv8.3
+    `FEAT_LRCPC` (`LDAPR`/`STLR`), else ARMv8.0 `LDR + DMB ISHLD` /
+    `DMB ISHST + STR`.
+  - `strict`: software TSO (`LDAPR`/`STLR` or `DMB`), even when single-threaded.
+  - `relaxed`: the setting that native code uses now.
 - **AArch64 / RISC-V / Hexagon / eBPF guests**: Acquire/Release/SeqCst atomics
   and fences (`DMB`/`DSB`/`ISB`, `FENCE`/`FENCE.TSO`, `BARRIER`/`SYNCHT`) lower
   directly to matching host Rust/machine orderings.
@@ -135,14 +148,19 @@ using a **Dekker pair** per 4 KiB page hash bucket:
   - `IoBus` and `MmioBus` dispatch `&self` reads/writes under a `RwLock` read
     guard with banked per-CPU LAPIC views and decoupled PCI config/BAR locks.
   - `AsyncIoPool` (`crates/devices/src/storage/io_pool.rs`) offloads NVMe/AHCI host file
-    read/write/flush DMA commands onto a bounded worker pool, delivering PCI
-    INTx/MSI completion interrupts via `PcPciIrqSink` and draining deterministically
-    at `QuiesceBarrier` boundaries (such as live checkpoints).
+    read/write/flush DMA commands onto a bounded worker pool and drains
+    deterministically at `QuiesceBarrier` boundaries (such as live checkpoints).
+    NVMe and AHCI completions raise INTx interrupts through `PcPciIrqSink`. The
+    sink can also deliver MSI, but no device model uses it.
 
 ## 6. Host-Parallel User-Mode Emulation (`rax-user`)
 
+Each guest thread runs on its own host thread, named `rax-linux-{tid}`,
+`rax-darwin-{tid}` or `rax-win-{tid}` by personality. The Windows ID is in
+hexadecimal.
+
 - **Linux (`crates/user/linux/src/parallel.rs`)**: Each guest `clone(CLONE_THREAD)`
-  runs on its own `rax-utid-{tid}` OS thread with an atomic `FutexTable`,
+  runs on its own OS thread with an atomic `FutexTable`,
   shared `AddressSpace` (with EBR-protected page tables for concurrent
   `mmap`/`munmap`/`mprotect`), `rseq` restart checking, and `QuiesceBarrier`
   for `execve`, `exit_group`, and signal-group stops. Processes with active
@@ -164,9 +182,14 @@ using a **Dekker pair** per 4 KiB page hash bucket:
 - **Parallel GDB (`crates/vm/src/debug/gdb/`, `crates/vm/src/runtime/parallel.rs`, `crates/user/cpu/src/debug/`)**:
   - Full-system VMM supports parallel **All-Stop** (via `VcpuKick::DEBUG` +
     `QuiesceBarrier`), **`QNonStop:0|1`** + async `%Stop:` notifications +
-    `vStopped` drain queues, memory watchpoints (`Z2` write / `Z3` read / `Z4`
-    access), and programmatic multi-arch `target.xml` (`x86_64`, `aarch64`,
-    `riscv64`, `arm32`, `cortexm`, `hexagon`).
+    `vStopped` drain queues, and programmatic multi-arch `target.xml` (`x86_64`,
+    `aarch64`, `riscv64`, `arm32`, `cortexm`, `hexagon`).
+  - Memory watchpoints (`Z2` write / `Z3` read / `Z4` access) work only for
+    software x86-64 and AArch64 guests with several vCPUs on parallel host
+    threads. With one vCPU or in deterministic mode they can be missed or
+    reported much later. Other guests, KVM and HVF accept the request but never
+    report a hit. See the capability matrix in
+    [Observability](../operations/observability.md).
   - `rax-user --gdb <PORT>` exposes every live guest thread (`TID`) across
     Linux, Darwin, and Windows personalities independently of the `debug` feature.
 - **Lock-Free Observability (`crates/observability/src/`, `crates/user/core/src/trace.rs`)**:

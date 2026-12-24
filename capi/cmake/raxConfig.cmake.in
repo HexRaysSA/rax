@@ -47,7 +47,7 @@ if(EXISTS "${_rax_static}" AND NOT TARGET rax::rax_static)
             "-framework CoreFoundation" "-framework Security"
             "-framework SystemConfiguration" "-liconv" "-lobjc" Threads::Threads)
     elseif(WIN32)
-        set(_rax_static_syslibs ws2_32 userenv ntdll bcrypt)
+        set(_rax_static_syslibs ws2_32 userenv ntdll bcrypt advapi32 synchronization)
     else()
         set(_rax_static_syslibs Threads::Threads ${CMAKE_DL_LIBS} m rt util)
     endif()

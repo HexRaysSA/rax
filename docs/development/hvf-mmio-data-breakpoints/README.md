@@ -112,6 +112,13 @@ DEBUGCTL/BTF execution boundary, and complete backend/private/platform state,
 startup, interrupt, clock and replay requirements. All four full findings remain
 partial.
 
+As of December 2026, some of this scope has its own records:
+[port-I/O breakpoints](../hvf-port-io-breakpoints/README.md),
+[startup and interrupts](../hvf-native-scheduling/README.md) and the
+[TSC deadline](../hvf-tsc-deadline/implementation.md). The
+[HVF guide](../../../tools/backend/hvf/README.md) lists the atomic, string and
+vector MMIO forms that are now accepted.
+
 Architectural primary source: retained Intel SDM086 (December 2024), SHA-256
 `6f6286056edad4ffdca8716e9039e9598e9e71ab029284facde6a786e1b65f73`,
 Vol.3B 19.2.1, 19.2.3-19.2.6 and 19.3.1.2; Vol.3C 26.4.2, 28.7.3 and 29.3.4.

@@ -249,8 +249,10 @@ VM exited and its kernel image was removed, the resumed guest consumed a UART
 byte, released its peers, emitted a second distinct byte per CPU, and powered
 off. Independent file inspection checked each saved PC and private CPU
 record, the online mask, the PL011 and shared native records, and the RAM
-markers for both phases. A simultaneous shutdown and peer MMIO exit and
-parallel deterministic replay remain unqualified.
+markers for both phases. The signed parallel tests in
+[terminal I/O](terminal-io.md#pending-peer-mmio-in-a-parallel-round) cover a
+shutdown that coincides with a peer MMIO exit. Parallel deterministic replay
+remains unqualified.
 
 ## Executed validation and limits
 
@@ -572,8 +574,10 @@ retirement, startup, debugger CPU selection, clocks/replay, entered-VM restore
 and full timer/interrupt/writer coherence remain open. Intel peers are still
 offline, with processor types unknown.
 
-The durable receipt is `coordinator-qualification-v31.json` under the native
-checkpoint evidence directory. Build and scratch directories are removed after
+The durable receipt is `coordinator-qualification-v31.json`. It and
+`coordinator-v30-source.json` are kept outside this repository;
+[audit-remediation-2026-10.json](../audit-remediation-2026-10.json) lists the
+path of the receipt. Build and scratch directories are removed after
 all phase processes terminate; source, raw failures and pinned tools remain.
 
 

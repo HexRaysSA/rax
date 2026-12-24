@@ -26,12 +26,16 @@ RAM publication lock is taken. Incoming rights are admitted before any live RAM
 changes and installed after RAM restoration under that same boundary. A
 cancelled preparation cannot enable the detached CPU.
 
-| Producer | Current record | Legacy policy |
+| Producer | Record of this change | Legacy policy |
 | --- | --- | --- |
 | Generic RISC-V kind 3 | `RAXRV002`: physical reservation plus frozen core/adapter body | `RAXRV001` without an active LR is accepted; an active address-only LR is rejected |
 | GSC state resource kind 3 | `RAXGSI02`: physical reservation plus frozen state image | `RAXGSI01` without an active LR is accepted; an active address-only LR is rejected |
 | GSC descriptor kind 10 | `RAXGSC01`, unchanged | Existing verified resource framing remains required |
 | C API envelope | Format 6, unchanged | Formats 1/2 retain their projection-only behavior |
+
+Later changes to the hart record have newer tags, and `RAXRV002` is now read
+only. See [RISC-V backend contexts](../riscv-backend-context.md) for the tags
+that current builds write.
 
 The old address-only records cannot distinguish a valid reservation from one
 invalidated by an observed same-value peer store and do not retain the LR width.

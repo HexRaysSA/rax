@@ -198,9 +198,12 @@ SCR.NS and reads zero when EL2 is absent. Eligible Non-secure lower modes
 use the HSTR selector for scalar and paired CP15 traps. A trapped transfer
 preserves its operand and retirement frontier.
 
-The standalone raw context API uses `RAXA3203` for an active value and
-`RAXA3202` for a reset value. Complete standalone backend records use
-`RAXA3204` and always store the four-byte HSTR field. Versions 1 and 2 import
+When no newer field is live, the standalone raw context API uses `RAXA3203`
+for an active HSTR value and `RAXA3202` for a reset value, and complete
+standalone backend records use `RAXA3204`, which always stores the four-byte
+HSTR field. A physical reservation, event state or pre-Armv6 state selects
+[`RAXA3205` to `RAXA3209`](a32-context/README.md) for both. Those records also
+carry HSTR. Versions 1 and 2 import
 with HSTR cleared. Restore rejects reserved bits before publishing CPU state.
 The enclosing AArch64 PE continues to own the mixed-width register.
 
@@ -241,9 +244,12 @@ constraint. Admission normalizes the old read-only virtualization field
 on an image with reset Hyp state. It rejects active Hyp state before
 publishing CPU state.
 
-S3C64xx stores HSTR as a four-byte little-endian field in `RAXS3C04` and
-also reads the field from earlier `RAXS3C03` files. S5L8900 uses `RAXSLI03`
-when HSTR is active and retains its preceding format when HSTR is zero.
+S3C64xx stores HSTR as a four-byte little-endian field in `RAXS3C08`, in
+`RAXS3C09` when a reservation is live, or in `RAXS3C10` when event state is
+live. It also reads the field from `RAXS3C03` to `RAXS3C07` files. S5L8900
+writes `RAXSLI05` for event state and `RAXSLI04` for a reservation, both with
+HSTR. Otherwise it uses `RAXSLI03` when HSTR is active and retains its
+preceding format when HSTR is zero.
 Records that omit the field import with HSTR cleared. Admission rejects
 reserved bits before publishing guest state.
 
@@ -304,8 +310,10 @@ Five focused tests passed on macOS Arm64, covering both standalone
 platforms and the return bank owned by an enclosing AArch64 PE.
 The unfiltered library and seven owning integration targets passed
 61,542 tests with zero failures and 49 ignored cases.
-The S3C64xx public register projection reports zero for SPSR, so the guest
-writes and reads SPSR directly to verify the private frame. The S5L8900
+The S3C64xx public register projection reported zero for SPSR when this test
+was written, so the guest writes and reads SPSR directly to verify the private
+frame. The projection now reports the SPSR of the current mode, or zero in a
+mode without one. The S5L8900
 fixture names an absent NAND source to avoid host-local media.
 The oracle scripts, raw observations and baseline log are under
 `/Users/int/dev/rax-audit-work/four-findings-a32-guest-hyp-2026-11-27/`.
@@ -1862,9 +1870,12 @@ IllegalExceptionReturn pseudocode for that case.
 | ITD selects the destination EL's system control register. | Seed opposite SCTLR and HSCTLR values. Return through T32 RFE and ERET with valid single- and multi-instruction IT fields, reserved fields and A32 target state. | High |
 | The local reservation has one backing registration. | Execute shareable LDREX, return and capture a checkpoint immediately. The next STREX must fail and leave RAM unchanged. | High |
 
-The mixed-width AArch64 path has separate admission. Exception-return
-local event signaling, debug exception catches, and physical Arm
-execution remain open.
+On profiles with an event register, the standalone path sets the
+[local event latch](#standalone-aarch32-event-waits) on an exception return.
+The mixed-width AArch64 path has separate admission. There an A64 ERET and an
+AArch32 ERET from Hyp mode set the latch. Other AArch32 exception returns do
+not set it. This gap, debug exception catches and physical Arm execution
+remain open.
 [Arm AArch32 exception return and shared pseudocode](../specifications/arm/pauth/shared_pseudocode-2025-12.xml#L4189)
 
 ### Standalone AArch32 WFI admission
@@ -1880,8 +1891,9 @@ The guest and embedder tests reproduce the previously accepted wait and verify
 the corrected trap, state restoration and lack of retirement. QEMU 11.1.2
 independently verified the trap, A32 syndrome, retry PC and false predicate for
 six cases using its cortex-a15 and max models. The composed owning selectors
-passed 120 tests. Standalone WFE event delivery, other wait instruction
-encodings and physical AArch32 remain open.
+passed 120 tests. WFE is covered by
+[standalone AArch32 event waits](#standalone-aarch32-event-waits). Other wait
+instruction encodings and physical AArch32 remain open.
 
 | Assumption | Falsification probe | Impact |
 | --- | --- | --- |
@@ -2046,8 +2058,10 @@ by HCPTR still takes its specific EC `0x07` trap.
 The direct instruction executor keeps its `ExecResult::Undefined`
 diagnostic for the same admission failures. Standalone conversion applies
 to explicit `UNDEFINED` decode results and to FP access admission. A
-decoder error, an `UNKNOWN` result, or a missing instruction implementation
-still reports a host diagnostic.
+decoder error reports a host diagnostic on every profile. An `UNKNOWN`
+result or a missing instruction implementation does so on Armv6 and later
+profiles. A configured pre-Armv6 profile enters the guest's Undefined
+handler for both.
 
 Revision `2bb7b7bdc` reported a host `InvalidInstruction` when an Armv7-A
 guest attempted the Armv8-A half-precision VADD. An independent QEMU
@@ -2078,7 +2092,8 @@ decode such as the unallocated scalar FP size in `0xee310802`. It evaluates
 the predicate first and leaves the rejected instruction unretired. The
 unconditional A32 decoder marks unhandled miscellaneous encodings such as
 `SETEND BE` as `UNKNOWN`. An allocated instruction with no executor
-implementation, such as `CDP2 p0`, also retains the host diagnostic.
+implementation, such as `CDP2 p0`, also retains the host diagnostic. Both
+diagnostics apply to Armv6 and later profiles.
 The Advanced SIMD immediate-shift decoder explicitly classifies selector
 `0b1011` as undefined when `L:imm6` selects the shift encoding.
 

@@ -5,7 +5,9 @@
 //! metric for hot-path interpreter optimizations.
 //!
 //! Usage: cargo run --release --example bench_loop [iterations]
-//!   iterations defaults to 0x1000_0000 (~1.34B guest instructions).
+//!   iterations defaults to 0x1000_0000 (~1.34B guest instructions). It is read
+//!   as hexadecimal, with or without 0x, so 1000 means 4,096. A value is read as
+//!   decimal only if it does not fit in 32 bits as hexadecimal.
 
 use std::sync::Arc;
 use std::time::Instant;

@@ -2,7 +2,10 @@
 
 # Selected PC and S5L RTC calendars
 
-Both modeled guest RTCs now retain the VM clock selected before construction.
+The PC CMOS clock and the S5L PMU retain the VM clock selected before
+construction. The PL031 of the VersatilePB and Integrator/CP boards does not: it
+starts at Unix time 1,700,000,000 and counts board timer cycles.
+
 With `ClockMode::Retired`, CMOS time/date and UIP, CMOS alarm comparisons and
 S5L PMU calendar reads use `2000-01-01T00:00:00Z` plus the owning VM's elapsed
 nanoseconds. Host delay, host timezone and another VM's timing scope cannot
@@ -30,8 +33,9 @@ returns to the origin on counter wrap. Before wrap, this origin spans years2000
 through2584. Existing PMU year formatting clamps to00..99; its weekday remains
 an existing zero-valued stub. Existing CMOS BCD/binary and12/24-hour formatting,
 SET/UIP policy, mutable CMOS/I2C data and polling-based interrupt policy remain.
-This change does not implement guest-programmable RTC offsets, precise periodic
-IRQ frequency/idle advancement, PMU alarms or a physical chip calendar model.
+Guest-programmable RTC offsets, idle advancement, PMU alarms and a physical chip
+calendar model are not implemented. Periodic IRQ8 of the PC follows the VM clock,
+see [RTC oscillator phase and IRQ8](../pc-machine-checkpoint/README.md#rtc-oscillator-phase-and-irq8).
 
 Runtime clock references never enter private payloads. CMOS prepared restore
 updates its existing owner; detached PMU restore explicitly rebinds to the
@@ -45,7 +49,7 @@ VM contract still requires independent writers to remain quiescent.
 | `RAXPCD05` | Same RTC timing as `RAXPCD03`, with an S5 flag and both software PIC input banks. |
 | `RAXPCD03` | Bundle-selected Wall or Retired calendar with PC RTC oscillator phase. |
 | `RAXPCD04` | Same RTC timing as `RAXPCD03`, with the PC in terminal S5. |
-| `RAXPCD02`, `RAXSLI02` | Bundle-selected Wall or Retired calendar. |
+| `RAXPCD02`, `RAXSLI02` to `RAXSLI05` | Bundle-selected Wall or Retired calendar. |
 | `RAXPCD01`, `RAXSLI01` | Existing Wall behavior only; Retired restoration rejects before publication. |
 
 The selected-calendar change preserved its original payload field layouts.
@@ -74,9 +78,8 @@ unfiltered root library. No ignored hardware test is counted as executed.
 Implementation-validation fixture corrections are excluded from parent-engine
 behavioral regression evidence.
 
-Default clock selection, deterministic idle/periodic-IRQ policy, external input
-and entropy replay, complete backend/private/native state and physical Intel
-qualification remain open. All four original audit findings remain partial.
+Idle advancement for the PC and the S5L board, replay of external input and
+entropy, and physical Intel qualification remain open.
 
 A post-validation constructor-documentation correction preserves every
 non-comment source line exactly. Its separate formatting/doctest build checks

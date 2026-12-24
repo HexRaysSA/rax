@@ -29,7 +29,8 @@ memo under the enabled key.
 Collecting requirements takes O(N) time over original IR operations and O(1) additional space.
 These permission requirements are derived native caches. No public API, ABI,
 or checkpoint wire layout changes. This original group's software A64 private
-tag was `RAXA6402`; later private-state work uses `RAXA6403`. Restored
+tag was `RAXA6402`. Current records use the tags listed under
+[AArch64 private checkpoints](../aarch64-checkpoints/README.md). Restored
 architectural controls determine access after restore.
 
 ## Primary provenance and source discrepancy

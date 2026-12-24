@@ -60,21 +60,25 @@ one thread's transfer never stops the others.
 
 Implementation: `children`, `exec`.
 
-A new process forks the host process: the child continues the guest child with a
-copy of the address space and descriptor table, one thread, and no pending signals
-or interval timers (`copy_process`). It reports to its parent through a status pipe
-— `E` when a `CLONE_VFORK` child calls `execve`, `X` with the Linux wait status when
-it ends, which the host's exit status cannot express — and ends the host process
-itself, so a forked child never returns to the embedder.
+A new process continues the guest child with a copy of the address space and
+descriptor table, one thread, and no pending signals or interval timers
+(`copy_process`). With host services, it forks the host process. The child reports to
+its parent through a status pipe — `E` when a `CLONE_VFORK` child calls `execve`, `X`
+with the Linux wait status when it ends, which the host's exit status cannot express —
+and ends the host process itself, so a forked child never returns to the caller of the
+library. In the closed profile, the child is a guest process inside the same emulator,
+and no host process is created.
 
-The parent watches its children through the host `SIGCHLD`, keeps exited ones as
+With host services, the parent watches its children through the host `SIGCHLD`. In the
+closed profile, the emulator records child exits itself. Both keep exited children as
 zombies for `wait4`/`waitid` (`wait_task_zombie`, `wait_task_stopped`,
-`wait_task_continued`), and generates the guest's `SIGCHLD` as `do_notify_parent`
-does.
+`wait_task_continued`), and generate the guest's `SIGCHLD` as `do_notify_parent`
+does. A child whose exit signal is `SIGCHLD` leaves no zombie if the parent ignores
+that signal or sets `SA_NOCLDWAIT`.
 
-The forwarded host signals stay blocked across the host `fork` until each process
-has set up its own records, so a signal sent to a child the moment it exists is not
-lost, and the child discards the compiled native code it inherited and compiles it
+With host services, the forwarded host signals stay blocked across the host `fork`
+until each process has set up its own records, so a signal sent to a child the moment
+it exists is not lost, and the child discards the compiled native code it inherited and compiles it
 again (on Apple-Silicon macOS hosts, JIT code inherited across the host `fork`
 intermittently faults on its first execution).
 
@@ -95,9 +99,13 @@ pidfd of it through the process's registry of its pidfds' tasks (as `pidfs_exit`
 does), with the wait status, and wake threads sleeping in `poll`, `select`, or
 `epoll`.
 
-Any other process is watched through the host from the moment the pidfd is made (a
-host pidfd on Linux, a kqueue with an `EVFILT_PROC` filter on macOS), so a PID the
-host reuses is never taken for it; it is gone once it exits, since only its parent's
+In the closed profile, pidfds use the guest process table and guest PIDs. An exited
+process stays a zombie until its parent reaps it. It is gone at once if the parent
+ignores `SIGCHLD`, sets `SA_NOCLDWAIT`, or has already exited.
+
+With host services, any other process is watched through the host from the moment the
+pidfd is made (a host pidfd on Linux, a kqueue with an `EVFILT_PROC` filter on
+macOS), so a PID the host reuses is never taken for it; it is gone once it exits, since only its parent's
 records know its zombie. A forked child watches the tasks of the pidfds it inherits
 the same way from the fork on (a kqueue does not survive `fork`), and a task that
 had the child's new PID is gone.
@@ -211,7 +219,10 @@ whose preceding word must be the signature; outside it `rseq_cs` is only cleared
 
 Signal delivery to an interrupted thread does the same before the handler's frame
 saves the instruction pointer. A bad descriptor, a fault, or a wrong signature
-forces `SIGSEGV`. The emulated CPU is CPU 0 of node 0.
+forces `SIGSEGV`.
+
+The node is always 0. The CPU is 0 in deterministic runs. In parallel runs, `getcpu`
+and rseq report the virtual CPU slot that the thread holds.
 
 ## Evidence and related contracts
 

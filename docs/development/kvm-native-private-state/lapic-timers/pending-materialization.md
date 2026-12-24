@@ -70,8 +70,11 @@ record identifies the current source hashes and its independent rerun. Original
 `.original.c` files match the initial raw records; active `.c` files expand error
 branches for readability and are rebuilt by the replay.
 
-High-impact remaining work is restoration that retains the original initial-count
-register without introducing another interrupt, plus masked/periodic/deadline
-timers, PIT phase, pending INIT/SIPI, nested state, coordinated peer preflight,
-rollback and the actual first-entry gate. Physical Intel macOS remains untested.
-None of the four original audit findings is closed by this control.
+High-impact remaining work is restoration of an expired one-shot that retains the
+original initial-count register without introducing another interrupt, and
+restoration of programmed one-shot and periodic countdowns. The
+[VMM checkpoint](../../kvm-native-owner.md#public-vmm-checkpoint-records) refuses
+these timers. It handles TSC deadlines that are still in the future, nested
+state, coordinated peer preflight, rollback and the first-entry gate, and the PC
+VMM owns the PIT. This control does not cover pending INIT/SIPI or masked timers.
+Physical Intel macOS remains untested.

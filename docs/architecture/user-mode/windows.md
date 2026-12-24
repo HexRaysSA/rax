@@ -12,13 +12,26 @@ the portable built-in services. No separate sysroot is required for installed
 Windows libraries. This selects the existing bounded native backend; it does
 not imply complete Windows loader or service equivalence.
 The x86 guest uses the x86 core's architectural compatibility mode; this does
-not implement the complete WoW64 subsystem, its thunk DLLs, or its native NT
-service dispatch. The synthetic TEB selector does not establish WoW64 fidelity.
+not implement the complete WoW64 subsystem or its thunk DLLs. With installed
+libraries, service calls of the x86 NTDLL are dispatched to the emulator's
+supported NT services. Built-in libraries do not use this path. The synthetic
+TEB selector does not establish WoW64 fidelity.
 
 ```sh
 cargo run --bin rax-user --no-default-features --features user-windows -- program.exe argument
 cargo run --bin rax-user --no-default-features --features user-windows -- --os windows --drive C=/guest --dll-path /guest/dll program.exe
 ```
+
+In builds with `smir-jit`, a default feature of the root package, x86, x64 and
+ARM64 guest code runs through the bounded native JIT of its CPU core, and the
+interpreter runs the rest. The commands above build without it; use
+`--features user-windows,smir-jit` to add it. `RAX_NO_JIT=1`, `--trace` and
+`--mem-trace` select the interpreter for every instruction. See
+[SMIR and native execution](../smir.md) for the coverage of each guest and host.
+
+By default, the guest command line is the program name followed by the quoted
+arguments. `--command-line TEXT` replaces all of it with the exact text, so the
+arguments after the program are then ignored.
 
 Windows CLI drive mappings start with native drive roots; `--drive` overrides
 individual letters. UNC and device paths retain the existing unsupported-path
@@ -177,9 +190,11 @@ The verified GameConfig adapter expects the x64 GDK 250405
 `129685488c964908fb347000acc26ab4efddfec4a5038916b4d2623ef8cfa2ec`.
 
 The legacy Win32 processor topology query reports one core, node and package.
-The cooperative scheduler stores the process priority-boost setting and uses
-cooperative time slices for runnable threads. `GetStartupInfoW` reads the live
-process parameters, including the startup flags and applicable standard handles.
+The process priority-boost setting is stored and returned but does not affect
+scheduling. Deterministic mode uses cooperative time slices. Parallel mode, and
+automatic mode with several threads, run guest threads on separate host threads.
+[Windows threads and waits](windows-threading.md) describes the mode selection.
+`GetStartupInfoW` reads the live process parameters, including the startup flags and applicable standard handles.
 XMem can create a partition-owned 64 KiB user-physical section and reserve
 address space against it without committing memory. Its graphics reservation
 and nonpaged reserve-and-commit requests preserve CPU permissions and the
@@ -204,8 +219,9 @@ The UCRT's bounded `_strnicmp` uses C-locale case folding. Its scalar math
 exports marshal arguments and results through the guest floating-point ABI.
 Its narrow and UTF-16 buffer formatters read guest variadic arguments for integer and
 string conversions and apply UCRT truncation and termination policies.
-Floating-point formatting, explicit locales and conversion from UTF-16 to a
-byte buffer require additional support.
+In a byte buffer, wide strings convert for U+0000 through U+00FF in the C locale,
+and other characters report `EILSEQ`. Floating-point formatting, explicit locales
+and wide-character arguments (`%C`, `%lc`) in byte buffers are not supported.
 The UCRT reads Unix epoch seconds from the host wall clock through `_time64`
 and uses the host entropy source for `rand_s`.
 The core CRT level-one API set uses the same built-in UCRT, including its raw
@@ -225,8 +241,10 @@ acquisition supports shared and recursive exclusive locking with scheduler
 waits. Native SRW lock calls use the Win32 scheduler implementation. The
 GameOS profile accepts image-initialized x64 critical sections when their
 static initialization flags and same-image debug record identify the lock.
-Win32 system information describes the guest address bounds and its virtual
-processor, with the structure laid out for the calling ABI.
+Win32 system information reports the guest address bounds and the configured
+number of virtual processors, with the structure laid out for the calling ABI.
+The legacy topology query still reports one core, so the two results differ when
+several virtual processors are configured.
 Module path queries use the guest loader's recorded names. DLLs supplied
 through a mapped system directory retain that guest directory in path
 comparisons during process attach.
@@ -268,9 +286,10 @@ the pointer in O(1) time without another guest allocation.
 granularity (65,536 bytes), page size (4,096 bytes), guard consumption,
 decommit/recommit zero filling, protection, and `MEMORY_BASIC_INFORMATION`
 layouts. Reserved-page metadata uses sparse state runs rather than one entry per
-virtual page. The scheduler executes one guest thread at a time so
-personality-controlled mapping changes cannot race an executing CPU. Embedders
-must not change mappings through retained address-space clones concurrently
+virtual page. Deterministic mode runs one guest thread at a time. In parallel
+execution, `VirtualAlloc`, `VirtualFree` and `VirtualProtect` do not stop the
+other guest threads, so a mapping can change while another thread executes.
+Embedders must not change mappings through retained address-space clones concurrently
 with execution; the underlying address-space contract forbids that operation.
 Commitment is charged against
 the configured guest arena, refunded on decommit/release, and checked before
@@ -285,10 +304,27 @@ implemented service profiles are recorded in
 [windows-threading.md](windows-threading.md), and
 [windows-files.md](windows-files.md), with checked dynamic DLL and notification
 profiles in [windows-dll-lifecycle.md](windows-dll-lifecycle.md). API names alone do not establish complete
-parameter coverage. Raw NT
-service-number tables, complete CRT/GUI/network/registry personalities, and modern
-LoadLibraryEx/search policies remain incomplete. ARM64EC is a distinct ABI and is not admitted as ARM64. Nonzero
-`NtContinue.TestAlert`, over-aligned static TLS, aggregate/vectorcall signatures,
+parameter coverage. Raw NT service numbers are resolved from installed libraries
+only. Complete CRT/GUI/network/registry personalities and modern
+LoadLibraryEx/search policies remain incomplete.
+
+With installed libraries, `cmd.exe`, a child `cmd.exe`, `findstr.exe` and
+`sort.exe` run to completion and match native Windows in the
+[installed-process workflow](../../../.github/workflows/windows-installed-process.yml).
+The [installed runtime record](../../../crates/user/windows/src/native-runtime.md)
+names the hosts and the CI run. Completion of other installed programs is not
+established.
+
+ARM64EC is a distinct ABI and is not admitted as an ARM64 process.
+With installed libraries on ARM64 builds 29704 and 29708, an x64 process can run
+the ARM64EC code ranges of its images. Complete startup of such a process
+[is not established](../../specifications/windows/native-arm64ec-bridge/README.md).
+On other ARM64 builds, an x64 program with installed libraries does not start.
+Built-in libraries do not run ARM64EC code.
+
+`NtContinue` replaces the context and
+then delivers pending alerts and user APCs when `TestAlert` is nonzero.
+Over-aligned static TLS, aggregate/vectorcall signatures,
 ARM64 authenticated-return behavior under FEAT_PAuth, SVE/custom unwind records,
 and x64 unwind versions other than 1 are explicitly outside the admitted
 implementation. API parameter branches must be checked individually; available
@@ -325,11 +361,14 @@ flushes initialized streams; forced termination does not. Synthetic HLE
 filters are offered after inner guest exception search; selected handlers
 run after available inner unwind handlers, with explicit diagnostic rejection
 of unsupported collided-unwind protocols.
-Ordinary compiler startup remains incomplete: application-type, locale, FP
-and language-personality dependencies remain, alongside formatted/Unicode
-stdio and separate legacy CRT registration/termination surfaces. Custom-entry
-probes do not establish ordinary startup. Native opaque-table private behavior
-remains unknown.
+Unmodified `main` and `wmain` test programs start and exit normally on all three
+architectures. The built-in libraries still lack the language exception handlers,
+such as `__C_specific_handler` and `__CxxFrameHandler3`, formatted output to
+streams, and process termination functions in MSVCRT.
+[Windows CRT foundation](windows-crt.md) lists the other missing parts, such as
+opening files by name and seeking.
+Custom-entry probes do not establish ordinary startup. Native opaque-table
+private behavior remains unknown.
 
 CFG enforcement and enabled mitigation-policy reporting are not implemented.
 An instrumented image may retain its own no-op CFG fallback; admitting that
@@ -504,12 +543,12 @@ Function-table binary search still requires sorted `.pdata` input.
 | ID | Assumption | Basis | Dependent result | Stress test | Falsification probe | Status |
 |---|---|---|---|---|---|---|
 | A1 | Classic x86/x64/ARM64 ABI machine types select separate guest modes; ARM64EC is outside these machine types | Microsoft PE/ABI references and `WinArch::from_machine` | CPU and scalar call ABI selection | Machine/header mismatch and reserved machine type | `user_windows` unsupported-image test and ABI register/stack unit tests | Confirmed within admitted scalar scope |
-| A2 | Guest instructions are interpreted, with no additional Windows native-JIT admission | `WinCpu::run` uses bounded stepping | Instruction frontier, code invalidation and scheduling | Self-modifying memory and budget 0/1 | CPU budget and executable-write epoch tests | Confirmed by source and unit execution |
-| A3 | RAX accepts its documented format-validation profile, not the unpublished Windows loader acceptance set | Microsoft PE Format, parser bounds | Image loading | Truncated headers/directories, hostile relocations | 49 PE parser tests; compare patched images under native Windows to test equivalence | Confirmed for parser suite; native equivalence unknown |
+| A2 | In builds with `smir-jit`, budgets above one instruction run through the bounded native JIT and the interpreter runs the rest; `RAX_NO_JIT=1` or a build without `smir-jit` interprets every instruction | `WinCpu::run` calls the bounded run of each CPU adapter | Instruction frontier, code invalidation and scheduling | Self-modifying memory and budget 0/1 | CPU budget and executable-write epoch tests | Confirmed by source and unit execution |
+| A3 | RAX accepts its documented format-validation profile, not the unpublished Windows loader acceptance set | Microsoft PE Format, parser bounds | Image loading | Truncated headers/directories, hostile relocations | The PE parser tests in `rax-user-core`; compare patched images under native Windows to test equivalence | Confirmed for parser suite; native equivalence unknown |
 | A4 | Private PEB/TEB fields use the supplied compatibility offsets | Existing layout tables; private Windows layouts are not fully documented | Guest-visible environment and TLS | Compiled FS/GS/X18 reads and memory structure sizes | Compare private fields against a specific Windows build's symbols; run public layout probes | Retained for private fields; public MinGW probes confirmed; native symbols unknown |
-| A5 | Reported Windows version is configuration, not proof of service-number compatibility | Version object and missing verified numeric service tables | Version fields and raw-syscall rejection | Direct SYSCALL/SVC for each guest | Scheduler raw-service diagnostic tests | Confirmed by explicit rejection |
+| A5 | Reported Windows version is configuration, not proof of service-number compatibility | Version object; x64 SYSCALL and ARM64 SVC numbers are resolved from the selected NTDLL and Win32u images, and built-in libraries have no such table | Version fields, and rejection of raw system calls with built-in libraries | Direct SYSCALL/SVC for each guest | Scheduler raw-service diagnostic tests | Confirmed by explicit rejection without a service table |
 | A6 | Malformed context groups, alignment, selectors, or MXCSR use a configured rejection policy, not a native NTSTATUS oracle | SetThreadContext documentation and checked ISA restoration APIs | NtContinue and continuation restoration | Late selector/FP rejection after integer changes | Context transaction tests and NtContinue unit test; native malformed-context run would falsify status equivalence | Confirmed transactionality; exact native status unknown |
-| A7 | Guest mappings remain stable through memory preflight and bounded-buffer initialization/copy | One-host-thread scheduler; AddressSpace::probe populates every checked page | Heap rollback and guest-byte preservation | Fault on last page; source/destination protections differ; partial commitment exhaustion | Heap adversarial tests; concurrent mapping mutation would falsify this contract | Confirmed within serialized process execution |
+| A7 | Guest mappings remain stable through memory preflight and bounded-buffer initialization/copy | Every service holds the process lock; AddressSpace::probe populates every checked page. In parallel execution, other guest threads keep running during a fixed list of services (such as waits, locks, heap, virtual memory, `ReadFile` and `WriteFile`) and can write the same memory; all other services stop them first | Heap rollback and guest-byte preservation | Fault on last page; source/destination protections differ; partial commitment exhaustion | Heap adversarial tests; concurrent mapping mutation would falsify this contract | Confirmed for mappings; memory contents are stable only while the other guest threads are stopped |
 | A8 | Compiler-profile TLS storage, IAT, SafeSEH, cookie and PE-owned unwind metadata/handler locations belong to the owning image; dynamically registered tables follow A14 instead | PE typed VA/RVA fields and explicit RAX admission policy | Restricted image acceptance, initialization and unwind reads | Foreign but mapped PEB/other-image pointers | Loader/unwind negatives; compare identical patched images under native Windows | Retained PE admission restriction; native cross-image acceptance unknown |
 | A9 | Exception function tables are sorted by function address as the PE Format requires | PE Format .pdata section and binary-search parser | Function-table absence and lookup | Reordered or overlapping entries in otherwise bounded directories | Full-table order validation or a reordered-table regression would falsify sorted-input conformance | Retained format prerequisite; global order validation is incomplete |
 | A10 | CI reachability checks consume the inspected indentation and simple shell forms | Current ci.yml/full-suite.yml commands | Workflow target-selection regression | Commented flags, harness arguments, unrelated jobs, --no-run | Matcher-negative tests; alternate workflow syntax requires re-audit | Confirmed current forms; retained syntax prerequisite |
@@ -536,7 +575,7 @@ Function-table binary search still requires sorted `.pdata` input.
 | Memory/MMU | Existing checked access and guard classification remain; `prepare_call` requests only actual stacked-argument/return write spans, and zero-byte ARM64 setup skips stack growth/probing, without changing the mapping model |
 | Windows loader/traps/scheduler | The existing private `ntdll` retry trap and scheduler route are reused; no new export in the checked-callback group |
 | Windows HLE/SEH | Affected: VEH/VCH/filter and x86 frame-search calls now use checked setup; the guest-call writer and preflight share `call_stack_layout`, while selected callbacks use the retained frame retry/count and exact nested-search bridge |
-| SMIR lift/IR/interpreter/optimizer/native lowering/JIT runtime | Unchanged: Windows CPU path steps existing direct interpreters |
+| SMIR lift/IR/interpreter/optimizer/native lowering/JIT runtime | Unchanged: this group changed no SMIR or JIT code; A2 describes how Windows guest code runs |
 | Backend/machine/device | Unaffected: no guest kernel, board, KVM/HVF backend or devices |
 | Oracle/analysis/C ABI | Unchanged: no ISA analysis or C ABI surface change |
 | Tests/docs | Affected: focused x86/x64 dispatcher guard-repair, x64 exact-write preflight and ARM64 zero-byte-preflight unit tests plus this architecture profile; no new compiled PE fixture in this group |
@@ -545,11 +584,11 @@ Function-table binary search still requires sorted `.pdata` input.
 
 | Plane | Status and reason |
 |---|---|
-| Direct decode/execute and CPU state | Unchanged: existing guest interpreters and register state implement the declared Windows scalar ABIs |
+| Direct decode/execute and CPU state | Unchanged: existing guest CPU cores and register state implement the declared Windows scalar ABIs |
 | Memory/MMU | Unchanged: callback dispatch continues through checked guest-memory and exception paths |
 | Windows loader/traps/scheduler | Affected: KERNEL32 and KERNELBASE append two public VCH exports; pre-existing synthetic ordinal and trap indices remain stable |
 | Windows HLE/SEH | Affected: shared VEH/VCH registration/removal uses checked pointer-width handles, family-specific removal, NULL-handler rejection and first/last list ordering; the existing VCH callback dispatcher is reused |
-| SMIR lift/IR/interpreter/optimizer/native lowering/JIT runtime; backend/machine/device | Unchanged: Windows user mode still steps the direct ISA interpreters and does not alter native admission or board devices |
+| SMIR lift/IR/interpreter/optimizer/native lowering/JIT runtime; backend/machine/device | Unchanged: this group changed no SMIR, JIT or device code; A2 describes how Windows guest code runs |
 | Oracle/analysis and host C ABI | Unchanged: no ISA analysis output or `rax-capi` surface change; the added ABI is guest-visible Win32 |
 | Tests/docs | Affected: focused registration units, a three-ABI compiled public-import VCH fixture and runner, retained primary references, fixture provenance and this profile |
 
@@ -557,7 +596,7 @@ Function-table binary search still requires sorted `.pdata` input.
 
 | Plane | Status and reason |
 |---|---|
-| Direct decode/execute and CPU state | Unchanged: the x86 interpreter and context representation are reused; the private retry PC/SP is existing HLE state |
+| Direct decode/execute and CPU state | Unchanged: the x86 CPU core and context representation are reused; the private retry PC/SP is existing HLE state |
 | Memory/MMU | Existing checked guard growth and one-shot classification are reused; the 4-byte dispatcher word's cursor is published only after preflight and zero write succeed |
 | Windows HLE/SEH/traps | Affected: `RetryFault` and a distinct overflow retry share the bounded owned dispatcher frontier with checked callbacks; x86 frame and selected-scope searches retain their post-selection continuation across word setup faults |
 | Loader/scheduler and SMIR/native/backend/device/oracle/C ABI | Unchanged: no new guest export, ISA operation, JIT admission, backend, device or host C ABI |
@@ -578,8 +617,9 @@ notifications now have the bounded, tested profile described in the lifecycle
 record; native callback ordering/exception containment and private-allocation
 generation identity remain unknown or restricted. High: host filesystem
 check/unlink is not an atomic Windows namespace transaction against external
-mutation. High: synchronous host console reads can block the sole guest
-scheduler thread. High: x86 exit/collided unwinds remain unsupported;
+mutation. High: a synchronous host console read blocks the whole process in
+deterministic mode. In parallel execution it holds the process lock, so other
+threads stop at their next service call. High: x86 exit/collided unwinds remain unsupported;
 dynamic callback/growable function tables, native dynamic-overlap precedence,
 and non-NULL `RtlLookupFunctionEntry` history tables are not implemented. High: ARM64
 authenticated-return handling remains unsupported if a PAuth-enabled CPU
@@ -630,12 +670,12 @@ registration scans live guest entries on every unwind lookup; its aggregate
 Medium: exact Unicode case folding, ANSI code-page conversion, and verbatim path edge cases
 are not a native path-resolution oracle. Host-to-guest parent components now
 normalize lexically; this does not establish symlink-resolution equivalence. Medium:
-interpreter-only stepping limits
-throughput; performance is unmeasured. These findings do not prevent validating
+this page records no performance measurement. These findings do not prevent validating
 the PE, ABI, virtual-memory and startup groups independently.
 
 Run `cargo +stable test --locked --no-default-features --features all-guests,all-personalities --test user_windows -- --test-threads=1`
-for the compiled PE integration target. Run the complete library target for
+for the compiled PE integration target. Run
+`cargo +stable test --locked -p rax-user-windows --lib` for
 memory, ABI, scheduler and unwind unit coverage. Fixture provenance is in
 `tests/fixtures/user/windows/manifest.toml`; public structure probes are under
 `tests/fixtures/user/windows/layout/`; primary source copies and content hashes
@@ -677,6 +717,11 @@ selector guarantee. These are exact integer calculations with no rounding-error
 interval beyond the specified page/granularity ceiling.
 
 ## Initial core verification record — 2026-09-27
+
+Since December 2026: the `user_windows` commands in this record and in the dated
+records below also need `--features all-guests,all-personalities`. The Windows
+library tests are now in the `rax-user-windows` package; run them with
+`cargo +stable test --locked -p rax-user-windows --lib`.
 
 Host: AArch64 macOS; Rust stable 1.98.1. The initial core group's combined run
 (semantic commit 77e09436),
@@ -907,7 +952,8 @@ guest handles after duplication and catalog replacement. Native acquisition
 selects the compile-time OLE path, closes its HKEYs, and never forwards guest
 registry arguments. [Independent controls and current validation scope](../../specifications/windows/native-ole-registry/README.md)
 record 15,572 native open cases across ARM64, x64 and x86 on build 29695;
-broader native profiles and full installed-process behavior remain separate.
+they do not cover other native profiles or the behavior of complete installed
+programs.
 
 `NtSetInformationKey` class 5 replaces the guest key body's 16-bit handle-tag
 field after capturing exactly four input bytes. Duplicate handles share this
@@ -968,8 +1014,9 @@ guard transitions and late faults. No guest pointer or length enters the host
 query, and no policy mutation is added. The returned metadata does not establish
 guest-loader signature enforcement.
 [Native policy controls](../../specifications/windows/native-code-integrity-policy/README.md)
-retain 8,748 cases across three process ABIs on one ARM64 kernel, with fresh
-native CI controls for the available Windows host architectures.
+retain 14,580 cases: 8,748 from ARM64, x64 and x86 processes on one ARM64 kernel,
+and 5,832 from x64 and x86 processes on one AMD64 kernel. CI adds fresh native
+controls for the available Windows host architectures.
 
 Class 189 (`SystemCodeIntegrityPoliciesFullInformation`) separately returns an
 opaque, variable-length policy payload. Bounded fixed-class host acquisition
@@ -981,7 +1028,7 @@ never enter a host query, and no guest-length-sized host workspace is allocated.
 [Full native policy controls](../../specifications/windows/native-code-integrity-policies/README.md)
 retain 9,840 complete-arena observations across three process ABIs on one ARM64
 kernel. These metadata queries do not implement policy mutation or signature
-enforcement, and do not establish complete installed-process startup.
+enforcement, and do not by themselves show that an installed program starts.
 
 ### Captured token statistics
 

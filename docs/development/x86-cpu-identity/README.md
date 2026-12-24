@@ -46,12 +46,17 @@ or fault injection fences further entry, including partial SDK failures; no SDK
 rollback is claimed. The previous model value survives a failed write. These
 failure paths are tested with SDK substitution and compiled for the Intel target.
 
-Global enable/disable, relocation and x2APIC mode/banks remain unimplemented
-profiles here. Such writes fault before retirement instead of reporting an inert
-success. Completing their actual architectural semantics remains part of the
-original goal. Existing native feature/topology dimensions, advertised x2APIC,
-full IRQ routing, native startup/thread ownership and complete Intel private
-checkpoint state also remain required work.
+Software x86 CPUs in a VM, which have an attached local APIC, advertise x2APIC in
+CPUID and implement x2APIC mode and its MSRs `0x800` to `0x83f`. Standalone CPUs
+and Intel HVF reject the switch to x2APIC mode. Clearing the global enable bit
+and relocating the APIC are not implemented. Such writes raise #GP(0) before
+retirement instead of reporting an inert success. A direct change from x2APIC to
+xAPIC mode also raises #GP(0) in the interpreter, but native x86 code accepts it.
+A checkpoint of a software CPU in x2APIC mode is refused.
+
+Intel HVF derives its [topology leaves](../hvf-cpuid-topology/README.md) from the
+configured CPU count, [starts secondary CPUs](../hvf-native-startup/README.md) on
+their own threads and has [private checkpoint records](../hvf-native-context.md).
 
 ## Private-context version boundary
 
@@ -118,11 +123,12 @@ QEMU implementation cross-check:
 | I2 | Current BSP flag determines software INIT startup role | Change both CPUs' flags, route INIT/SIPI through ICR and check execution/wait selection | Locally qualified |
 | I3 | Old contexts contain no mutable APIC-base state | Decode actual preceding-writer fixtures; compare exact old base bytes; verify explicit version-3 restoration | Locally qualified |
 | I4 | SDK publication failures may have partial effects | Mutate then fail each SDK completion; require permanent entry exclusion and unchanged model publication | Substituted SDK qualified; physical failure behavior unverified |
-| I5 | Capture occurs at the existing stopped publication boundary | Full bundle round-trip, malformed context rejection and preserved live controller bindings | Selected stopped software paths qualified; complete native/in-flight coverage remains open |
+| I5 | Capture occurs at the existing stopped publication boundary | Full bundle round-trip, malformed context rejection and preserved live controller bindings | Selected stopped software paths qualified; this change does not cover native contexts |
 
 Identity projection and BSP admission take O(1) time and storage. Per-CPU state
-storage is O(n) for n configured CPUs. High-impact remaining work comprises the
-full APIC modes/topology/IRQ/native-state requirements above and all unfinished
-A32-FP, C-STATE, C-SMP and C-HVF requirements. The original four-finding goal
-remains active. Exact current counts, source hashes and retained failures are in
+storage is O(n) for n configured CPUs. Still missing are clearing the APIC global
+enable bit, APIC relocation, x2APIC state in software checkpoints and runs on
+bare-metal Intel macOS. The unfinished A32-FP, C-STATE, C-SMP and C-HVF
+requirements of the original four-finding goal also remain. The counts, source
+hashes and retained failures of this change are in
 [qualification.json](qualification.json).

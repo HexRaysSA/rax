@@ -10,7 +10,7 @@ use std::collections::{HashMap, HashSet};
 
 use rax::smir::lower::SmirLowerer;
 #[cfg(target_arch = "aarch64")]
-use rax::smir::lower::aarch64::Aarch64Lowerer;
+use rax::smir::lower::aarch64::{Aarch64Lowerer, uses_aarch64_fp_trampoline};
 #[cfg(target_arch = "x86_64")]
 use rax::smir::lower::cross::aarch64_guest_to_x86_64_host::Aarch64X86_64Lowerer;
 #[cfg(target_arch = "aarch64")]
@@ -26,6 +26,11 @@ use super::{ProgramState, SmirFunction, native_registers, program_state};
 pub(super) struct NativeCode {
     memory: ExecMem,
     entry_offset: usize,
+    /// The code holds guest vectors in host registers. The lowerer saves them
+    /// around every callback only in such code, so other code has to use the
+    /// entry that leaves them in memory.
+    #[cfg(target_arch = "aarch64")]
+    uses_fp: bool,
 }
 
 impl NativeCode {
@@ -67,6 +72,8 @@ impl NativeCode {
         Self {
             memory: ExecMem::new(&code).unwrap(),
             entry_offset: lowered.entry_offset,
+            #[cfg(target_arch = "aarch64")]
+            uses_fp: uses_aarch64_fp_trampoline(function),
         }
     }
 
@@ -79,6 +86,7 @@ impl NativeCode {
         Self {
             memory: ExecMem::new(&code).unwrap(),
             entry_offset: 0,
+            uses_fp: true,
         }
     }
 
@@ -86,8 +94,13 @@ impl NativeCode {
         #[cfg(target_arch = "x86_64")]
         self.memory.run_aarch64(self.entry_offset, registers);
         #[cfg(target_arch = "aarch64")]
-        self.memory
-            .run_aarch64_identity_fp(self.entry_offset, registers);
+        if self.uses_fp {
+            self.memory
+                .run_aarch64_identity_fp(self.entry_offset, registers);
+        } else {
+            self.memory
+                .run_aarch64_identity(self.entry_offset, registers);
+        }
     }
 
     pub(super) fn execute(&self, state: &ProgramState) -> ProgramState {
