@@ -50,6 +50,22 @@ pub fn clock_getres(clock: HostClock) -> i64 {
     ts.tv_nsec as i64 + ts.tv_sec as i64 * 1_000_000_000
 }
 
+/// Dynamic PROF and VIRT clocks use the Linux scheduler tick.
+#[cfg(target_os = "linux")]
+pub fn cpu_tick_ns() -> u64 {
+    static TICK: std::sync::OnceLock<u64> = std::sync::OnceLock::new();
+    *TICK.get_or_init(|| {
+        let mut ts = libc::timespec {
+            tv_sec: 0,
+            tv_nsec: 0,
+        };
+        // SAFETY: ts is writable and the clock ID is a Linux constant.
+        let rc = unsafe { libc::clock_getres(libc::CLOCK_REALTIME_COARSE, &mut ts) };
+        assert_eq!(rc, 0, "Linux coarse clock resolution unavailable");
+        ts.tv_sec as u64 * 1_000_000_000 + ts.tv_nsec as u64
+    })
+}
+
 /// Real and effective user and group IDs of the emulator process.
 pub fn credentials() -> (u32, u32, u32, u32) {
     // SAFETY: these calls take no arguments and always succeed.
