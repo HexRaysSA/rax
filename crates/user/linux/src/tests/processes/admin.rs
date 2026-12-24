@@ -548,7 +548,26 @@ fn getrusage_counts_a_blocking_syscall_as_a_voluntary_switch() {
 }
 
 #[test]
-fn sched_yield_counts_a_runnable_switch_as_voluntary() {
+fn sched_yield_without_a_peer_does_not_count_a_switch() {
+    let mut h = Harness::new(LinuxAbi::Riscv64);
+    let entry = CODE + 0x1000;
+    h.proc.state.config.slice_insns = 1;
+    put(&h, entry, &0x0000_0073u32.to_le_bytes());
+    let nr = h.abi().number(Sysno::SchedYield).unwrap();
+    for _ in 0..2 {
+        h.proc.threads[0].cpu.set_pc(entry);
+        h.proc.threads[0].cpu.set_syscall_number(nr);
+        assert_eq!(
+            h.proc.run_slice(1, &AtomicBool::new(false)),
+            RunStatus::BudgetExhausted
+        );
+    }
+    assert_eq!(h.proc.state.nvcsw, 0);
+    assert_eq!(h.proc.state.nivcsw, 0);
+}
+
+#[test]
+fn sched_yield_counts_a_runnable_switch_as_involuntary() {
     let mut h = Harness::new(LinuxAbi::Riscv64);
     let entry = CODE + 0x1000;
     h.proc.state.config.slice_insns = 1;
@@ -579,13 +598,13 @@ fn sched_yield_counts_a_runnable_switch_as_voluntary() {
         h.proc.run_slice(1, &AtomicBool::new(false)),
         RunStatus::BudgetExhausted
     );
-    assert_eq!(h.proc.state.nvcsw, 1);
-    assert_eq!(h.proc.state.nivcsw, 0);
-    assert_eq!(h.proc.threads[0].nvcsw, 1);
-    assert_eq!(h.proc.threads[0].nivcsw, 0);
+    assert_eq!(h.proc.state.nvcsw, 0);
+    assert_eq!(h.proc.state.nivcsw, 1);
+    assert_eq!(h.proc.threads[0].nvcsw, 0);
+    assert_eq!(h.proc.threads[0].nivcsw, 1);
     h.ok(Sysno::Getrusage, &[0, h.scratch]);
-    assert_eq!(i64_at(&h, h.scratch + 128), 1);
-    assert_eq!(i64_at(&h, h.scratch + 136), 0);
+    assert_eq!(i64_at(&h, h.scratch + 128), 0);
+    assert_eq!(i64_at(&h, h.scratch + 136), 1);
 }
 
 #[test]
