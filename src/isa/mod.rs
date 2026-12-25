@@ -14,3 +14,4 @@ pub mod hexagon;
 pub mod riscv;
 #[cfg(feature = "guest-x86_64")]
 pub mod x86_64;
+pub mod xtensa;
