@@ -50,7 +50,10 @@ assembly with memory operands and declared vector scratch registers. Do not
 enable SSE-implying `#[target_feature]` attributes on these functions: current
 nightly rejects that combination with `x86_softfloat_sse`. The explicit probes
 still execute unconditionally, so their test guest must provide the named ISA
-features and corresponding vector state. The scalar comparison code continues
+features. The loader enters the kernel with only CR4.PAE set, and vector
+instructions raise #UD in that state. `early_init` therefore sets CR4.OSFXSR,
+CR4.OSXMMEXCPT and CR4.OSXSAVE and enables the x87, SSE, AVX and AVX-512
+components in XCR0 (`0xE7`) before the tests. The scalar comparison code continues
 to use the target's software arithmetic. See the [archived Rust compiler and
 inline-assembly references](microkernel-references/README.md) for provenance and
 the captured compilation regression.

@@ -39,6 +39,8 @@ pub fn early_init() {
             p += 1;
         }
     }
+    #[cfg(target_arch = "x86_64")]
+    imp::enable_vector_state();
 }
 
 #[cfg(not(feature = "usermode"))]
@@ -68,6 +70,34 @@ mod imp {
             "hlt",
             main = sym crate::kmain,
         )
+    }
+
+    /// Enable the register state of the SSE, AVX and AVX-512 probes.
+    ///
+    /// The loader enters with CR4.PAE alone. SSE instructions raise #UD while
+    /// CR4.OSFXSR is clear, and VEX and EVEX vector instructions raise #UD
+    /// until CR4.OSXSAVE and XCR0 enable their state.
+    pub fn enable_vector_state() {
+        const CR4_OSFXSR: u64 = 1 << 9;
+        const CR4_OSXMMEXCPT: u64 = 1 << 10;
+        const CR4_OSXSAVE: u64 = 1 << 18;
+        const CR4_VECTORS: u64 = CR4_OSFXSR | CR4_OSXMMEXCPT | CR4_OSXSAVE;
+        // x87, SSE, AVX, opmask, ZMM_Hi256 and Hi16_ZMM.
+        const XCR0_VECTORS: u32 = 0xE7;
+        // SAFETY: The kernel runs at CPL 0 on a guest with AVX-512F, so CR4
+        // accepts these bits and XCR0 accepts this combination of components.
+        // No vector register is live yet, and the asm touches no memory.
+        unsafe {
+            asm!(
+                "mov {cr4}, cr4",
+                "or {cr4}, {enable}",
+                "mov cr4, {cr4}",
+                "xsetbv",
+                cr4 = out(reg) _, enable = in(reg) CR4_VECTORS,
+                in("ecx") 0u32, in("eax") XCR0_VECTORS, in("edx") 0u32,
+                options(nostack, nomem),
+            );
+        }
     }
 
     #[inline]
