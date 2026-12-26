@@ -103,6 +103,8 @@ pub(super) fn fork(c: &mut Ctx<'_>, args: ForkArgs) -> Result<Outcome, Errno> {
         rlimits: p.rlimits,
         cpu_usage: Default::default(),
         exec_peak_rss_kib: 0,
+        nvcsw: 0,
+        nivcsw: 0,
         umask,
         sigactions,
         shared_sigactions,

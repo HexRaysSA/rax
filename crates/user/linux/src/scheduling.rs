@@ -69,6 +69,9 @@ pub(super) struct Scheduler {
     // A blocked syscall or ptrace continuation also selects a guest thread.
     // This differs from ProcState::last_user, which governs rseq transitions.
     last_selected: Option<i32>,
+    // Linux charges a switch from a runnable task to nivcsw, including
+    // sched_yield(). Do not charge a yield that reselects the same task.
+    yielded_tid: Option<i32>,
     terminal: Option<ExitStatus>,
 }
 
@@ -318,6 +321,13 @@ impl LinuxProcess {
                 continue;
             };
             let tid = self.threads[idx].tid;
+            if let Some(prev) = self.scheduler.yielded_tid.take()
+                && prev != tid
+                && let Some(thread) = self.threads.iter_mut().find(|t| t.tid == prev)
+            {
+                thread.nivcsw = thread.nivcsw.wrapping_add(1);
+                self.state.nivcsw = self.state.nivcsw.wrapping_add(1);
+            }
             if !self.state.config.host_services
                 && self.state.children.select_guest_process(self.state.pid)
             {
@@ -402,7 +412,10 @@ impl LinuxProcess {
                 }
                 CpuEvent::Signal(info, update) => self.trap_signal(idx, info, update),
                 CpuEvent::Yield if trap => self.step_trap(idx),
-                CpuEvent::Yield => self.scheduler.current = idx + 1,
+                CpuEvent::Yield => {
+                    self.scheduler.yielded_tid = Some(tid);
+                    self.scheduler.current = idx + 1;
+                }
                 CpuEvent::Internal(why) => {
                     let pc = self.threads[idx].cpu.pc();
                     self.state.exit = Some(ExitStatus::Internal(format!("{why} (pc {pc:#x})")));
@@ -560,6 +573,7 @@ impl LinuxProcess {
             Outcome::Yield(value) => {
                 self.threads[idx].cpu.set_syscall_result(value);
                 self.syscall_exit_work(idx);
+                self.scheduler.yielded_tid = Some(self.threads[idx].tid);
                 return After::Next;
             }
             Outcome::Unchanged => {
@@ -571,6 +585,8 @@ impl LinuxProcess {
                 }
             }
             Outcome::Block(wait, resume) => {
+                self.state.nvcsw = self.state.nvcsw.wrapping_add(1);
+                self.threads[idx].nvcsw = self.threads[idx].nvcsw.wrapping_add(1);
                 self.threads[idx].blocked = Some(Blocked {
                     nr,
                     args,
@@ -616,8 +632,14 @@ impl LinuxProcess {
                 return After::Gone;
             }
             Outcome::Forked(me) => {
-                // The new process has only the thread that forked.
-                let t = self.threads.swap_remove(idx);
+                // The new process has only the thread that forked, with
+                // counters starting at zero as they do after fork(2).
+                self.state.nvcsw = 0;
+                self.state.nivcsw = 0;
+                self.scheduler.yielded_tid = None;
+                let mut t = self.threads.swap_remove(idx);
+                t.nvcsw = 0;
+                t.nivcsw = 0;
                 self.threads.clear();
                 self.threads.push(t);
                 self.threads[0].cpu.set_syscall_result(0);
