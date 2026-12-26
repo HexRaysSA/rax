@@ -292,7 +292,7 @@ fn optimized_instructions_are_not_longer() {
 fn random_instructions(guest: &str) -> Vec<SmirFunction> {
     let (mut lifter, arch): (Box<dyn SmirLifter>, _) = if guest == "aarch64" {
         (
-            Box::new(crate::lift::aarch64::Aarch64Lifter::new()),
+            Box::new(crate::lift::arm::aarch64::Aarch64Lifter::new()),
             SourceArch::Aarch64,
         )
     } else {

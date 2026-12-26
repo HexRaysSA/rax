@@ -135,11 +135,8 @@ fn user_mode_is_validated_and_reported_in_the_mode() {
     }
 }
 
-#[path = "user_pages.rs"]
-mod user_pages;
-
-#[path = "user_arm.rs"]
 mod arm;
+mod user_pages;
 
 #[test]
 fn x86_syscall_stops_with_the_instruction_and_resumes_after_it() {

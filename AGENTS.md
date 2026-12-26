@@ -322,7 +322,7 @@ and callers before changing an interface.
 | `crates/smir/x86_64/src/` | x86-64 host lowering, and admission checks for x86-64 guests under `smir-jit` |
 | `crates/smir/src/runtime/admission/` | Arm guest admission on both hosts, x86-64 admission on AArch64 and shared scalar checks |
 | `crates/smir/src/runtime/x86_64/` | x86-64 native entry and XMM/YMM wrappers |
-| `crates/smir/src/runtime/aarch64.rs` | AArch64 guest entry and host trampolines |
+| `crates/smir/src/runtime/aarch64/` | AArch64 guest entry and host trampolines |
 | `crates/smir/interpreter/src/runtime/` | AArch64 pointer authentication and floating-point and SIMD callbacks |
 | `crates/smir/src/ir/ops/x86_feature_guards.rs` | Exact APX and TBM guard checks for both host lowerers |
 | `crates/oracle/src/` | Stateless decode/lift/analysis output |

@@ -6,7 +6,7 @@ use super::discover::{KnownCode, SITE_CAPACITY, discover};
 use super::verify::Trial;
 use super::{CodeChanges, PAGE_SIZE, RegionEnv, RegionStats, RunExit, StaleAddresses, Step};
 use crate::aarch32::cpu::{Armv7Cpu, Psr};
-use crate::aarch32::instructions::{ExecResult, Executor};
+use crate::aarch32::execute::instructions::{ExecResult, Executor};
 use rax_model_arm::common::vfp::Fpscr;
 use rax_smir::abi::aarch32::region::{
     A32_SERVICE_CONTINUE, A32_SERVICE_EXIT, A32_SERVICE_RETRY, A32_TLB_ENTRIES, A32EnterFn,

@@ -3,7 +3,7 @@
 
 use super::*;
 use crate::ir::types::{FpPrecision, SourceArch};
-use crate::lift::aarch64::Aarch64Lifter;
+use crate::lift::arm::aarch64::Aarch64Lifter;
 use crate::lift::{LiftContext, SmirLifter};
 
 /// Instructions that can set a cumulative bit of `FPSR` and that have SMIR

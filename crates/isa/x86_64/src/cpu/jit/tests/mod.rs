@@ -129,8 +129,6 @@ mod selector_query;
 mod selector_verify;
 #[cfg(target_arch = "x86_64")]
 mod smsw;
-#[cfg(target_arch = "x86_64")]
-#[path = "aarch64/source_changes.rs"]
 mod source_changes;
 #[cfg(target_arch = "x86_64")]
 mod split_blocks;

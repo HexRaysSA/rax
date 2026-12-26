@@ -2631,9 +2631,7 @@ fn production_jit_executes_zcmt_table_jumps_natively() {
             .expect("write out-of-range jvt base");
         cpu.set_x(1, 0xfeed_face);
     }
-    let expected_exit = expected.step();
-    let actual_exit = actual.step_jit(OptLevel::O2);
-    assert_eq!(actual_exit, expected_exit);
+    assert_eq!(actual.step_jit(OptLevel::O2), expected.step());
     assert_production_cpu_equivalent(&actual, &expected);
     assert_eq!(actual.csr_read(0x342), Ok(1));
     assert_eq!(actual.csr_read(0x343), Ok(MEMORY_LEN as u64 - 64 + 32 * 8));

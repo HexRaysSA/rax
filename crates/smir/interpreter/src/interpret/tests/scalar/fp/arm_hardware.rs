@@ -8,7 +8,7 @@ use std::arch::asm;
 
 use super::*;
 use rax_smir::ir::types::SourceArch;
-use rax_smir::lift::aarch64::Aarch64Lifter;
+use rax_smir::lift::arm::aarch64::Aarch64Lifter;
 use rax_smir::lift::{ControlFlow, LiftContext, SmirLifter};
 
 /// How often each instruction word runs.

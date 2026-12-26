@@ -10,7 +10,7 @@ use std::collections::HashMap;
 use super::config::TranslationKey;
 use super::{PAGE_SIZE, RegionEnv};
 use crate::aarch32::cpu::{ArmMemory, Armv7Cpu, MemoryError};
-use crate::aarch32::instructions::{ExclusiveMonitor, ExecResult, Executor};
+use crate::aarch32::execute::instructions::{ExclusiveMonitor, ExecResult, Executor};
 use rax_model_arm::ExecutionState;
 use rax_model_arm::decoder::{DecodedInsn, Decoder, Mnemonic, ThumbDecoder};
 

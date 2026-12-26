@@ -11,7 +11,7 @@ const PAGE_SIZE: u64 = 0x1000;
 struct Range {
     /// Position of the page in [`JitRegion::source_pages`].
     ///
-    /// [`JitRegion::source_pages`]: super::super::JitRegion::source_pages
+    /// [`JitRegion::source_pages`]: super::JitRegion::source_pages
     page: usize,
     /// Distance of the code from the start of the page.
     offset: u64,

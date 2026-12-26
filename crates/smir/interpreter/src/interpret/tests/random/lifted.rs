@@ -20,7 +20,7 @@ use rax_smir::ir::types::{
     RiscVReg, SourceArch, SrcOperand, VReg, X86Reg,
 };
 use rax_smir::ir::{SmirBlock, SmirFunction, Terminator};
-use rax_smir::lift::aarch64::Aarch64Lifter;
+use rax_smir::lift::arm::aarch64::Aarch64Lifter;
 use rax_smir::lift::hexagon::HexagonLifter;
 use rax_smir::lift::riscv::{RiscVExtensions, RiscVLifter};
 use rax_smir::lift::x86_64::X86_64Lifter;

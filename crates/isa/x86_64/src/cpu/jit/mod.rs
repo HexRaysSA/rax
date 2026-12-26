@@ -41,9 +41,11 @@ mod diagnostics;
     any(target_arch = "x86_64", target_arch = "aarch64")
 ))]
 mod execution;
-/// Encodings that this CPU can refuse, for both hosts.
-#[cfg(all(feature = "smir-jit", target_arch = "x86_64"))]
-#[path = "aarch64/extensions.rs"]
+/// Encodings that this CPU can refuse.
+#[cfg(all(
+    feature = "smir-jit",
+    any(target_arch = "x86_64", target_arch = "aarch64")
+))]
 mod extensions;
 #[cfg(all(feature = "smir-jit", target_arch = "x86_64"))]
 mod fallback;
@@ -61,9 +63,11 @@ mod privilege_transfer;
     any(target_arch = "x86_64", target_arch = "aarch64")
 ))]
 mod profile;
-/// Comparison of the guest code of a region with the memory, for both hosts.
-#[cfg(all(feature = "smir-jit", target_arch = "x86_64"))]
-#[path = "aarch64/source.rs"]
+/// Comparison of the guest code of a region with the memory.
+#[cfg(all(
+    feature = "smir-jit",
+    any(target_arch = "x86_64", target_arch = "aarch64")
+))]
 mod source;
 #[cfg(all(
     feature = "smir-jit",

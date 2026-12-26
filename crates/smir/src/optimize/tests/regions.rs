@@ -267,7 +267,7 @@ pub(super) fn corpus(guest: &str, names: &[&str]) -> Vec<SmirFunction> {
                 regions.extend(heads.iter().filter_map(|&head| x86_region(&program, head)));
             }
             "aarch64" => {
-                let mut lifter = crate::lift::aarch64::Aarch64Lifter::new();
+                let mut lifter = crate::lift::arm::aarch64::Aarch64Lifter::new();
                 let heads = program.loop_heads(&mut lifter, SourceArch::Aarch64, 4);
                 regions.extend(heads.iter().filter_map(|&head| {
                     block_region(&program, &mut lifter, SourceArch::Aarch64, head)
@@ -337,7 +337,7 @@ fn print_region() {
             base: 0x1000,
             code: words.collect(),
         };
-        let mut lifter = crate::lift::aarch64::Aarch64Lifter::new();
+        let mut lifter = crate::lift::arm::aarch64::Aarch64Lifter::new();
         block_region(&program, &mut lifter, SourceArch::Aarch64, program.base)
             .expect("the first instruction lifts")
     } else {

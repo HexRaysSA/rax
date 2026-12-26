@@ -151,11 +151,8 @@ pub enum OpKind {
         width: OpWidth,
     },
 
-    /// Unsigned divide: (quotient, remainder) = src1 / src2
-    ///
-    /// The guest decides what a divisor of zero does. x86 and SBPF raise their
-    /// exception, Arm has the quotient 0, and RISC-V has a quotient with all
-    /// bits set. The remainder of Arm and RISC-V is then `src1`.
+    /// Unsigned divide: (quotient, remainder) = src1 / src2. Zero divisors trap on
+    /// x86 and SBPF. Others keep `src1` as remainder: Arm has quotient 0, RISC-V -1.
     DivU {
         quot: VReg,
         rem: Option<VReg>,
@@ -165,11 +162,8 @@ pub enum OpKind {
         flags: FlagUpdate,
     },
 
-    /// Signed divide: (quotient, remainder) = src1 / src2
-    ///
-    /// A divisor of zero behaves as in `DivU`. The quotient of the least number
-    /// and -1 does not fit: x86 and SBPF raise their exception, Arm and RISC-V
-    /// have the least number as quotient and the remainder 0.
+    /// Signed divide, with zero divisors as in `DivU`. The least number divided by
+    /// -1 traps on x86 and SBPF. Others return it with remainder 0.
     DivS {
         quot: VReg,
         rem: Option<VReg>,
@@ -3816,18 +3810,15 @@ pub enum OpKind {
     /// the precise #UD or #NM without committing the following operation.
     X86RequireSse4a,
 
-    /// Require AMD TBM in protected mode outside virtual-8086 mode before the
-    /// remainder of the XOP instruction may execute. Native code also requires
-    /// the CS.L of the mode that the instruction was lifted for. The interpreter
-    /// does not know it and accepts 64-bit code only. Failure requests direct
-    /// replay at `SmirOp::guest_pc`, before any following memory access.
+    /// Require AMD TBM in protected mode outside virtual-8086 mode. Native code
+    /// also requires the CS.L of the lifted code, the interpreter 64-bit code.
+    /// Failure requests direct replay at `SmirOp::guest_pc`.
     X86RequireTbm,
 
     /// Require AMD XOP in protected mode outside virtual-8086 mode with
-    /// CR4.OSXSAVE=1 and XCR0[2:1]=11b. The code mode is checked as for
-    /// [`OpKind::X86RequireTbm`]. CR0.TS is checked after every #UD condition
-    /// and before address generation or memory access. Failure requests exact
-    /// direct replay at `SmirOp::guest_pc`.
+    /// CR4.OSXSAVE=1 and XCR0[2:1]=11b, and the code mode as for `X86RequireTbm`.
+    /// CR0.TS is checked after every #UD condition and before any memory access.
+    /// Failure requests direct replay at `SmirOp::guest_pc`.
     X86RequireXop,
 
     /// AMD SSE4A EXTRQ/INSERTQ over the low 64 bits of XMM registers. A pair of

@@ -42,7 +42,7 @@ files = [["crates/oracle/src/lib.rs", 4640, 127972]]
 [[oversized]]
 owner = "rax-smir"
 reason = "One exhaustive operation enum with its metadata. Splitting it needs a new IR layout."
-files = [["crates/smir/src/ir/ops/kind.rs", 4390, 152425]]
+files = [["crates/smir/src/ir/ops/kind.rs", 4389, 152408]]
 
 [[oversized]]
 owner = "rax-smir"
@@ -126,7 +126,7 @@ files = [
 owner = "rax-smir"
 reason = "Lifting and native execution cases share one harness. Split by operation class when next modified."
 files = [
-    ["tests/suites/smir/jit/riscv_x86_64.rs", 2751, 99758],
+    ["tests/suites/smir/jit/riscv_x86_64.rs", 2750, 99722],
     ["tests/suites/smir/jit/x86_64.rs", 15065, 533252],
     ["tests/suites/smir/lift/hexagon.rs", 7084, 235000],
     ["tests/suites/smir/lower/aarch64_native.rs", 20207, 696859],
@@ -157,11 +157,8 @@ files = [
 
 [[path_overrides]]
 owner = "rax-capi"
-reason = "Host-specific process sources and tests predate the directory layout."
-files = [
-    ["capi/src/process/darwin.rs", 1],
-    ["capi/src/tests/user_mode.rs", 1],
-]
+reason = "Host-specific process sources predate the directory layout."
+files = [["capi/src/process/darwin.rs", 1]]
 
 [[path_overrides]]
 owner = "rax-smir"

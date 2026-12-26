@@ -3,7 +3,7 @@
 use super::RegionEnv;
 use crate::aarch32::cpu::{ArmMemory, Armv7Cpu, MemoryError, ProcessorMode};
 use crate::aarch32::execute::fp_controls::FpAccessContext;
-use crate::aarch32::instructions::Executor;
+use crate::aarch32::execute::instructions::Executor;
 use rax_core::guest::Aarch32Isa;
 use rax_model_arm::aarch32::profile::Aarch32CoreProfile;
 use rax_model_arm::common::features::ArmFeatures;

@@ -17,7 +17,7 @@ of the same files under their pre-reorganization names.
 | Optimizer | Implemented in `crates/smir/src/optimize/`; includes O0/O1/O2, frontier-aware liveness, dead-flag elimination, constant/copy/branch transforms, scalar simplification, comparison removal, address folding and value numbering over the blocks of a region. |
 | Lowering framework | Implemented in `crates/smir/src/lower/common.rs`; lowerers emit machine-code bytes/words and return `LowerResult`. |
 | x86-64 native backend | Implemented in `crates/smir/x86_64/src/lower/`; used by the hot-block JIT path. |
-| AArch64 native backend | Implemented in `crates/smir/src/lower/aarch64/` and runtime trampoline support exists in `crates/smir/src/runtime/aarch64.rs`. Exact coverage is source-defined. |
+| AArch64 native backend | Implemented in `crates/smir/src/lower/aarch64/` and runtime trampoline support exists in `crates/smir/src/runtime/aarch64/`. Exact coverage is source-defined. |
 | AArch64 guest to x86-64 host | State-backed lowering in `crates/smir/src/lower/cross/arm/aarch64/x86_64/`. |
 | A32 and Thumb guests | [Region compiler](12-cross-target-lowering.md#12-a32-and-thumb-guests-on-both-hosts) for both hosts in `crates/smir/src/lower/cross/arm/aarch32/region/`. |
 | eBPF and Solana SBPF guests | Lifted in `crates/smir/src/lift/ebpf/` and lowered as whole programs for both hosts in `crates/smir/src/lower/cross/ebpf/`. |

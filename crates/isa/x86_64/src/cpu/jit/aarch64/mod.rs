@@ -11,12 +11,10 @@
 mod callout;
 mod compile;
 mod context;
-mod extensions;
 mod graph;
 mod jump_cache;
 mod memory;
 mod run;
-mod source;
 mod stats;
 mod system;
 mod transfer;
@@ -26,8 +24,9 @@ use std::sync::OnceLock;
 
 use rax_core::error::Error;
 
+pub(in crate::cpu) use super::source::RegionSource;
+use super::{extensions, source};
 use context::NativeContext;
-pub(in crate::cpu) use source::RegionSource;
 use stats::NativeStats;
 use verify::WriteLog;
 

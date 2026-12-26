@@ -302,7 +302,7 @@ for no register or memory commit; noncanonical statuses fail closed.
 The [differential tests](../../../crates/isa/riscv/src/jit/tests/differential.rs)
 compare every instruction of the decoder with direct execution on both hosts, for
 RV32 and RV64, once without and once with translations in the inline TLB.
-[`native_lowering`](../../../crates/isa/riscv/tests/native_lowering.rs) varies the
+[`native_lowering`](../../../crates/isa/riscv/tests/native_lowering/main.rs) varies the
 operands, the rounding modes, the vector types, lengths and masks of integer, FP,
 atomic and vector instructions, and lets accesses cross pages, wrap at the end of
 the address space and fault. Its random loops use more registers than the host has

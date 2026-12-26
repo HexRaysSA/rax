@@ -155,7 +155,7 @@ mod tests {
     use super::*;
     use crate::ir::FunctionBuilder;
     use crate::ir::types::{FunctionId, SourceArch};
-    use crate::lift::aarch64::Aarch64Lifter;
+    use crate::lift::arm::aarch64::Aarch64Lifter;
     use crate::lift::{LiftContext, SmirLifter};
     use crate::optimize::{OptLevel, optimize_function};
 

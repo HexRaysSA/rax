@@ -17,8 +17,6 @@ pub(super) mod encodings;
 #[cfg(target_arch = "x86_64")]
 mod limits;
 pub(super) mod machine;
-#[cfg(target_arch = "x86_64")]
-#[path = "../aarch64/undefined.rs"]
 mod undefined;
 
 use super::super::profile::InsnClass;

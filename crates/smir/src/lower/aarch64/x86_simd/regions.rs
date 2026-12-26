@@ -122,7 +122,10 @@ fn vector_loads(code: &[u32]) -> usize {
 fn a_register_is_cleared_once() {
     // VADDSD clears three parts, and VMOVAPS reads one of them.
     let again = added(&[VADDSD_XMM0_XMM0_XMM1], VADDSD_XMM0_XMM0_XMM1);
-    assert_eq!(again, added(&[ADDSD_XMM0_XMM1], ADDSD_XMM0_XMM1));
+    if host_has_afp() {
+        // On other hosts, ADDSD takes more instructions than VADDSD.
+        assert_eq!(again, added(&[ADDSD_XMM0_XMM1], ADDSD_XMM0_XMM1));
+    }
     assert!(added(&[ADDSD_XMM0_XMM1], VADDSD_XMM0_XMM0_XMM1) > again);
     let copy = added(&[VADDSD_XMM0_XMM0_XMM1], VMOVAPS_YMM2_YMM0);
     assert!(added(&[ADDSD_XMM0_XMM1], VMOVAPS_YMM2_YMM0) > copy);

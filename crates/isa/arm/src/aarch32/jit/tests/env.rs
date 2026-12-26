@@ -1,7 +1,7 @@
 //! A CPU with paged RAM for comparing native code with the interpreter.
 
 use crate::aarch32::cpu::{ArmMemory, Armv7Cpu, MemoryError, ProcessorMode, Psr};
-use crate::aarch32::instructions::{ExclusiveMonitor, ExecResult, Executor};
+use crate::aarch32::execute::instructions::{ExclusiveMonitor, ExecResult, Executor};
 use crate::aarch32::jit::rehearsal::RehearsedState;
 use crate::aarch32::jit::{CodeChanges, PAGE_SIZE, RegionEnv, Step};
 use rax_core::guest::Aarch32Isa;

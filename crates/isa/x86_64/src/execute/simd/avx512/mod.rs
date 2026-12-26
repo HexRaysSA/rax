@@ -2,7 +2,7 @@
 
 use rax_contracts::VcpuExit;
 use rax_core::error::{Error, Result};
-use rax_model_x86_64::simd::estimate14::{self, Format};
+use rax_model_x86_64::simd::reciprocal::{self, Format};
 use rax_smir_interpreter::interpret::SmirInterpreter;
 
 use super::gfni::gf_inv;
@@ -2916,13 +2916,13 @@ fn fp_unary_math_bits(op: FpUnaryMathOp, bits: u64, elem_size: usize, imm: u8, m
             let square_root = matches!(op, FpUnaryMathOp::Rsqrt);
             SmirInterpreter::x86_approx28(bits, elem_size == 8, square_root)
         }
-        (FpUnaryMathOp::Rcp14, 4) => estimate14::reciprocal(bits, Format::Binary32, mxcsr),
-        (FpUnaryMathOp::Rcp14, 8) => estimate14::reciprocal(bits, Format::Binary64, mxcsr),
+        (FpUnaryMathOp::Rcp14, 4) => reciprocal::reciprocal(bits, Format::Binary32, mxcsr),
+        (FpUnaryMathOp::Rcp14, 8) => reciprocal::reciprocal(bits, Format::Binary64, mxcsr),
         (FpUnaryMathOp::Rsqrt14, 4) => {
-            estimate14::reciprocal_square_root(bits, Format::Binary32, mxcsr)
+            reciprocal::reciprocal_square_root(bits, Format::Binary32, mxcsr)
         }
         (FpUnaryMathOp::Rsqrt14, 8) => {
-            estimate14::reciprocal_square_root(bits, Format::Binary64, mxcsr)
+            reciprocal::reciprocal_square_root(bits, Format::Binary64, mxcsr)
         }
         (FpUnaryMathOp::GetMant, _) => fp_getmant_bits(bits, elem_size, imm),
         (FpUnaryMathOp::Reduce, _) => fp_reduce::fp_reduce_bits(bits, elem_size, imm, mxcsr),

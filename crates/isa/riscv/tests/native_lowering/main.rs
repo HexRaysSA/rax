@@ -18,19 +18,12 @@ use rax_isa_riscv::{
 use rax_smir::optimize::OptLevel;
 
 #[cfg(target_arch = "x86_64")]
-#[path = "native_lowering/baseline.rs"]
 mod baseline;
-#[path = "native_lowering/edges.rs"]
 mod edges;
-#[path = "native_lowering/flags.rs"]
 mod flags;
-#[path = "native_lowering/pages.rs"]
 mod pages;
-#[path = "native_lowering/rounding.rs"]
 mod rounding;
-#[path = "native_lowering/sequences.rs"]
 mod sequences;
-#[path = "native_lowering/special_lanes.rs"]
 mod special_lanes;
 
 const CODE: u64 = 0x1000;

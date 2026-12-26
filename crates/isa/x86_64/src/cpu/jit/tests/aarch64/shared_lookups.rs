@@ -6,7 +6,7 @@ use vm_memory::{Bytes, GuestAddress};
 
 use super::super::census::differential::{Random, prepare};
 use super::super::census::machine::{Machine, Mode};
-use super::source_changes::{PAGE_TABLE, map_small_pages};
+use super::super::source_changes::{PAGE_TABLE, map_small_pages};
 use super::{Pair, region_at_rip};
 
 pub(super) const CODE: u64 = 0x10_0000;

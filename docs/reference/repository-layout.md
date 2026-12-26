@@ -83,7 +83,7 @@ The canonical source responsibility map is maintained in [`src/README.md`](../..
 | `crates/smir/x86_64/src/admission/` | x86-64 native block validation, grouped by encoding and purpose |
 | `crates/smir/x86_64/src/lower/jit/` | x86-64 exits, memory helpers, fast TLB and native lowering by operation |
 | `crates/smir/src/lower/aarch64/` | AArch64 host encoding, integer, floating-point, SIMD and memory operations, instruction fusion |
-| `crates/smir/src/abi/aarch32.rs` | AArch32 native register conversion, bounded slice state, memory callbacks and exits |
+| `crates/smir/src/abi/aarch32/` | AArch32 native register conversion, bounded slice state, memory callbacks and exits |
 | `crates/smir/src/abi/aarch32/region.rs` | State of A32 and Thumb regions with their translation and jump tables |
 | `crates/smir/src/abi/hexagon/` | Fixed Hexagon packet frame cells and guest register transfer |
 | `crates/smir/src/abi/x86_64/` | x86-64 register file, port I/O and atomic helper contracts |

@@ -124,7 +124,7 @@ SSE and VEX share one implementation of reciprocal and reciprocal square
 root estimates. Native replay uses the same MXCSR control word. On hosts
 other than x86-64, direct execution retains its floating-point division and
 square-root fallback.
-[Host arithmetic](../../crates/isa/x86_64/model/src/simd/ordinary.rs) on
+[Host arithmetic](../../crates/isa/x86_64/model/src/simd/ordinary/mod.rs) on
 operands and results that are zero or normal serves direct execution of the
 instructions that use MXCSR.
 The CPU retains operand fetches, fault delivery and state commits. Shared
@@ -314,7 +314,7 @@ register file field against a fixed byte offset.
 With `jit`, the [code cache](../../crates/smir/src/runtime/cache.rs)
 uses the memory crate's page directory to detect modified code.
 
-The [AArch32 native adapter](../../crates/smir/src/abi/aarch32.rs) transfers
+The [AArch32 native adapter](../../crates/smir/src/abi/aarch32/mod.rs) transfers
 R0-R15 and NZCV through the common Arm register layout. Both hosts use the
 same exit flags to distinguish a branch to zero from an ordinary return
 and to update CPSR.T on interworking branches. It serves blocks that the
@@ -345,7 +345,7 @@ without JIT execution. `engine/` compiles a region for either host, and
 The root `smir-jit` feature enables `rax-smir/jit` for executable memory,
 [x86-64 entry and vector wrappers](../../crates/smir/src/runtime/x86_64/),
 [Arm and x86-64 guest admission](../../crates/smir/src/runtime/admission/) and
-[AArch64 entry points](../../crates/smir/src/runtime/aarch64.rs).
+[AArch64 entry points](../../crates/smir/src/runtime/aarch64/mod.rs).
 Both hosts use the [x86-64 flag and operand checks](../../crates/smir/src/runtime/admission/x86_64/).
 The root also enables `rax-smir-interpreter/jit` for the
 [callbacks](../../crates/smir/interpreter/src/runtime/) that evaluate

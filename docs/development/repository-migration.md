@@ -861,7 +861,7 @@ helpers used by both encodings are in `vector/vsib.rs`, and `misc.rs` is
 
 | Former path under `src/smir/lower/runtime/` | Current path under `crates/smir/src/` |
 |---|---|
-| AArch32 register and exit conversion in `mod.rs` | `abi/aarch32.rs` |
+| AArch32 register and exit conversion in `mod.rs` | `abi/aarch32/mod.rs` |
 | `x86_guest_regs.rs` | `abi/x86_64/registers.rs` |
 | `x86_atomic_rmw.rs` | `abi/x86_64/atomic.rs` |
 | `code_cache.rs` | `runtime/cache.rs` |
@@ -935,7 +935,7 @@ The former `aarch64.rs` is split by guest and host, so its
 | x86-64 guests on AArch64 | `admission::tests::x86_64_to_aarch64::` |
 
 The AArch64 entry trampolines moved from `src/smir/lower/runtime/mod.rs`
-to `crates/smir/src/runtime/aarch64.rs`. The interpreter crate owns the
+to `crates/smir/src/runtime/aarch64/mod.rs`. The interpreter crate owns the
 callbacks previously in `aarch64_pauth.rs` and `aarch64_x86_helpers.rs`
 under `crates/smir/interpreter/src/runtime/{pauth,x86_64}.rs`.
 
@@ -984,7 +984,7 @@ native execution.
 | `cross/aarch32_guest_to_x86_64_host/` | `lower/cross/arm/aarch32/x86_64/` |
 | `cross/aarch64_guest_to_x86_64_host/` | `lower/cross/arm/aarch64/x86_64/` |
 | `cross/aarch64_x86_abi.rs` | `abi/aarch64/x86_64.rs` |
-| `Aarch32NativeSlice` and `Aarch64NativeSlice` in the lowerers' `slice.rs` | `abi/aarch32.rs` and `abi/aarch64/slice.rs`, re-exported by the lowerers |
+| `Aarch32NativeSlice` and `Aarch64NativeSlice` in the lowerers' `slice.rs` | `abi/aarch32/mod.rs` and `abi/aarch64/slice.rs`, re-exported by the lowerers |
 | Host call emission in `x86_64/helper_abi.rs` | `lower/x86_64/helper_abi.rs` |
 
 The root modules retain their Rust exports and tests that call the runtime.

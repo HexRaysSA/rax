@@ -51,7 +51,7 @@ pub struct X86ChainedReturn {
 
 /// Value of [`X86ChainedCall::slot_offset`] for `target`.
 pub const fn x86_chain_slot_offset(target: u64) -> u32 {
-    // The table has far less than 2^32 bytes.
-    const _: () = assert!(X86_CHAIN_ENTRIES * size_of::<X86ChainEntry>() < 1 << 32);
+    // Every offset fits, also where `usize` has more than 32 bits.
+    const _: () = assert!(X86_CHAIN_ENTRIES <= u32::MAX as usize / size_of::<X86ChainEntry>());
     (x86_chain_slot(target) * size_of::<X86ChainEntry>()) as u32
 }

@@ -15,9 +15,6 @@ use rax_memory::ordering::HostOrdering;
 use rax_memory::reservations::DeviceMemory;
 use vm_memory::{Bytes, GuestAddress, GuestMemory, GuestMemoryMmap};
 
-#[cfg(target_arch = "aarch64")]
-use super::super::census::machine::{Machine, Mode};
-#[cfg(target_arch = "x86_64")]
 use super::census::machine::{Machine, Mode};
 use super::*;
 
