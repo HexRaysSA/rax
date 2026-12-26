@@ -14,21 +14,29 @@ options.
 The coordinator selects online CPUs in ID order, with a rotating cursor. A turn
 of a software CPU admits at most 1,000 retired instructions or packets. A single
 wall-clock x86-64 vCPU without a debugger or checkpoint schedule runs without
-that limit. A synchronous exit, nonretiring state transition, or error returns
-control earlier. Device I/O is completed against the CPU that produced the exit.
+that limit. A turn of a single wall-clock AArch64, RISC-V or Hexagon vCPU admits
+32,768 instructions or packets under the same conditions. A synchronous exit,
+nonretiring state transition, or error returns control earlier. Device I/O is
+completed against the CPU that produced the exit.
 
 Interprocessor requests are routed after each batch. These CPUs run up to 1,000
-instructions per batch:
+instructions or packets per batch, or their whole turn:
 
-- RISC-V harts, except on the Google security chip board
-  ([`RAX_MACHINE=gsc`](../reference/environment-variables.md#rax_machine));
+- RISC-V harts. Those of the Google security chip board
+  ([`RAX_MACHINE=gsc`](../reference/environment-variables.md#rax_machine)) advance
+  their devices themselves. They use batches of one instruction with an attached
+  debugger;
 - wall-clock x86-64 vCPUs that are not single stepping;
 - wall-clock AArch64 vCPUs without an attached debugger;
-- a single wall-clock ARMv6 vCPU with native code, without a debugger or
-  checkpoint schedule.
+- vCPUs of the 32-bit Arm boards on any clock, if native code is enabled and
+  neither a debugger nor `--trace` or `--profile` is active. A batch also ends
+  at the instruction of a scheduled checkpoint;
+- Hexagon vCPUs on any clock without an attached debugger. Each of them owns
+  its clocks, timers and interrupts, so no device needs the coordinator between
+  two packets.
 
 All other software CPUs use batches of one instruction or Hexagon packet. Examples
-are x86-64 and AArch64 on a retired clock, and Hexagon and Cortex-M on any clock.
+are x86-64 and AArch64 on a retired clock, and Cortex-M on any clock.
 Each x86 CPU accesses its own shared local APIC. All CPUs receive the same PCI
 bridge when PCI devices are configured.
 

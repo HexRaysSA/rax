@@ -1049,8 +1049,8 @@ fn lower_helper_backed_memory_cmov_uses_staged_and_state_destinations() {
         assert!(
             lowered
                 .windows(5)
-                .any(|bytes| bytes == [0x48, 0x89, 0x44, 0x24, 0x10]),
-            "{name} helper must stage above saved flags and RAX: {lowered:02X?}"
+                .any(|bytes| bytes == [0x48, 0x89, 0x44, 0x24, 0x20]),
+            "{name} must stage the value above the frame of the probe: {lowered:02X?}"
         );
     }
 
@@ -1126,8 +1126,8 @@ fn lower_helper_backed_memory_extensions_use_staged_and_state_destinations() {
         assert!(
             lowered
                 .windows(5)
-                .any(|bytes| bytes == [0x48, 0x89, 0x44, 0x24, 0x10]),
-            "{name} helper must stage above saved flags and RAX: {lowered:02X?}"
+                .any(|bytes| bytes == [0x48, 0x89, 0x44, 0x24, 0x20]),
+            "{name} must stage the value above the frame of the probe: {lowered:02X?}"
         );
     }
 
@@ -1261,8 +1261,8 @@ fn lower_helper_backed_widening_multiply_uses_staged_memory_source() {
     assert!(
         lowered
             .windows(5)
-            .any(|bytes| bytes == [0x48, 0x89, 0x44, 0x24, 0x10]),
-        "load helper must stage the source above its saved flags and RAX: {lowered:02X?}"
+            .any(|bytes| bytes == [0x48, 0x89, 0x44, 0x24, 0x20]),
+        "the source must be staged above the frame of the probe: {lowered:02X?}"
     );
 }
 #[cfg(feature = "smir-jit")]

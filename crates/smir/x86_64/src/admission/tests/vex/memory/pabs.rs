@@ -265,6 +265,7 @@ fn all_cases() -> Vec<PackedAbsMemoryCase> {
 
 #[test]
 fn all_192_element_width_w_and_destination_cells_are_lifted_admitted_and_lowered() {
+    let _borrowed = crate::lower::BorrowedOperands::new();
     let cases = all_cases();
     assert_eq!(cases.len(), 3 * 2 * 16 * 2);
     let mut lowered = 0usize;
@@ -274,8 +275,7 @@ fn all_192_element_width_w_and_destination_cells_are_lifted_admitted_and_lowered
             assert_exact_pair(&function.blocks[0].ops, case);
             let (code, _) = lower(&function, case);
             assert!(
-                code.windows(5)
-                    .any(|window| window == [0xBA, 0x20, 0, 0, 0]),
+                code.windows(5).any(|window| window[..2] == [0xB8, 0x20]),
                 "{level:?} {case:?}: missing reserved vector index"
             );
             assert!(

@@ -26,8 +26,9 @@ and `STREX` does not separate its monitor check from its write. Doubleword
 AArch32 operations transfer the complete value once while preserving element
 order in both endiannesses.
 
-The VMM DMA adapter, debugger memory writes, RAM-wrapper restore writes,
-physical checkpoint writes, C API host writes, C API AArch32 user writes, and
+Bus-master devices participate through `DeviceMemory`. Debugger memory writes,
+RAM-wrapper restore writes, physical checkpoint writes, C API host writes
+(`rax_mem_write` and `rax_vm_mem_write`), C API AArch32 user writes, and
 process frame-arena writes participate through `write_guest_memory`.
 The process-level `UserArmMemory` also registers one physical monitor per CPU
 view. Its exclusive transactions translate the virtual address and check user

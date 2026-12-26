@@ -3,8 +3,13 @@
 use crate::decode::dispatch::evex::*;
 use rax_contracts::VcpuExit;
 use rax_core::error::Result;
+use rax_model_x86_64::simd::operand_size::w_sizes_general_operand;
 
 use crate::cpu::{InsnContext, X86_64Vcpu};
+use crate::decode::forms::evex::EvexForm;
+use crate::decode::forms::vector_state::evex_registers;
+use crate::execute::simd::lifted;
+use crate::execute::simd::ordinary::{self, Fields};
 use crate::{execute, flags};
 
 impl X86_64Vcpu {
@@ -26,6 +31,37 @@ impl X86_64Vcpu {
             rax_observability::profiling::OpcodeKey::Evex { map: mm, opcode },
         );
 
+        if !self.sregs.cs.l
+            && let Some(prefix) = ctx.evex.as_mut()
+            && w_sizes_general_operand(mm, prefix.pp, opcode)
+        {
+            prefix.w = false;
+        }
+        if let Some(form) = EvexForm::decode(ctx, mm, opcode, self.apx_enabled()) {
+            if form.is_reserved() {
+                return self.inject_undefined_instruction();
+            }
+            if let Some(prefix) = ctx.evex.as_mut()
+                && form.has_implied_512_bit_length()
+            {
+                prefix.ll = 2;
+            }
+        }
+        if let Some(fault) = self.refuse_vector_registers(ctx, || evex_registers(mm, opcode)) {
+            return fault;
+        }
+        if let Some(prefix) = &ctx.evex {
+            let fields = Fields::evex(prefix, mm, opcode);
+            if let Some(result) = ordinary::execute(self, ctx, fields) {
+                return result;
+            }
+        }
+        if lifted::evex_needs_operations(self, ctx, mm, opcode)
+            && let Some(result) = lifted::execute(self, ctx)
+        {
+            return result;
+        }
+
         match mm {
             1 => self.execute_evex_0f(ctx, opcode),
             2 => self.execute_evex_0f38(ctx, opcode),
@@ -36,6 +72,26 @@ impl X86_64Vcpu {
             6 => self.execute_evex_map6(ctx, opcode),
             _ => self.inject_undefined_instruction(),
         }
+    }
+
+    /// Execute an EVEX encoding that has no handler. Its lifted operations
+    /// perform the instruction, and an encoding without one raises #UD.
+    pub(super) fn execute_evex_without_handler(
+        &mut self,
+        ctx: &mut InsnContext,
+    ) -> Result<Option<VcpuExit>> {
+        #[cfg(test)]
+        if lifted::handlers_only() {
+            return Err(rax_core::error::Error::Emulator(
+                lifted::NO_HANDLER.to_string(),
+            ));
+        }
+        if lifted::has_extension(self, ctx)
+            && let Some(result) = lifted::execute(self, ctx)
+        {
+            return result;
+        }
+        self.inject_undefined_instruction()
     }
 
     /// Resolve the full 0-31 vector register index for an EVEX r/m register operand.
@@ -148,8 +204,8 @@ impl X86_64Vcpu {
     pub(crate) fn load_zmm_data(&mut self, addr: u64, vl: usize) -> Result<[u8; 64]> {
         let mut data = [0u8; 64];
         for i in 0..(vl / 8) {
-            let val = self.read_mem(addr + (i * 8) as u64, 8)?;
             let start = i * 8;
+            let val = self.read_mem(self.segment_linear(addr, start as u64), 8)?;
             data[start..start + 8].copy_from_slice(&val.to_le_bytes());
         }
         Ok(data)
@@ -365,7 +421,8 @@ impl X86_64Vcpu {
             let a1 = i16::from_le_bytes([src1[base + 2], src1[base + 3]]) as i32;
             let b1 = i16::from_le_bytes([src2[base + 2], src2[base + 3]]) as i32;
 
-            sum += (a0 * b0 + a1 * b1) as i64;
+            // The sum of two products can exceed 32 bits.
+            sum += i64::from(a0 * b0) + i64::from(a1 * b1);
 
             let result = if saturate {
                 sum.clamp(i32::MIN as i64, i32::MAX as i64) as i32
@@ -643,6 +700,27 @@ impl X86_64Vcpu {
     // AVX10.1 BF16 Instruction Implementations
     // ============================================================================
 
+    /// Load a full vector or a broadcast dword, whose disp8 scale differs.
+    fn load_dword_operand(
+        &mut self,
+        ctx: &InsnContext,
+        modrm_start: usize,
+        addr: u64,
+        vl: usize,
+    ) -> Result<[u8; 64]> {
+        if !ctx.evex_broadcast() {
+            let addr = execute::simd::evex_scaled_disp8_addr(ctx, modrm_start, addr, vl);
+            return self.load_zmm_data(addr, vl);
+        }
+        let addr = execute::simd::evex_scaled_disp8_addr(ctx, modrm_start, addr, 4);
+        let element = self.read_mem(addr, 4)?.to_le_bytes();
+        let mut data = [0u8; 64];
+        for lane in data[..vl].chunks_exact_mut(4) {
+            lane.copy_from_slice(&element[..4]);
+        }
+        Ok(data)
+    }
+
     /// VDPBF16PS - Dot Product of BF16 Pairs Accumulated into FP32
     pub(crate) fn execute_vdpbf16ps(&mut self, ctx: &mut InsnContext) -> Result<Option<VcpuExit>> {
         let evex = ctx.evex.unwrap();
@@ -662,25 +740,8 @@ impl X86_64Vcpu {
         };
 
         let num_floats = vl / 4;
-        let addr = if is_memory {
-            let scale = if evex.broadcast { 4 } else { vl };
-            execute::simd::evex_scaled_disp8_addr(ctx, modrm_start, addr, scale)
-        } else {
-            addr
-        };
-
         let src2 = if is_memory {
-            if evex.broadcast {
-                let elem = self.read_mem(addr, 4)?.to_le_bytes();
-                let mut data = [0u8; 64];
-                for lane in 0..num_floats {
-                    let base = lane * 4;
-                    data[base..base + 4].copy_from_slice(&elem[..4]);
-                }
-                data
-            } else {
-                self.load_zmm_data(addr, vl)?
-            }
+            self.load_dword_operand(ctx, modrm_start, addr, vl)?
         } else {
             let zmm_src2 = Self::evex_rm_vec_reg(&evex, rm);
             self.get_zmm_data(zmm_src2, vl)
@@ -698,19 +759,12 @@ impl X86_64Vcpu {
                 }
                 continue;
             }
-            let acc_bits =
-                u32::from_le_bytes([dst[base], dst[base + 1], dst[base + 2], dst[base + 3]]);
-            let acc = f32::from_bits(ftz_f32_bits(acc_bits));
-
-            // Two BF16 values per dword.
-            let a0 = bf16_to_f32(u16::from_le_bytes([src1[base], src1[base + 1]]));
-            let b0 = bf16_to_f32(u16::from_le_bytes([src2[base], src2[base + 1]]));
-            let a1 = bf16_to_f32(u16::from_le_bytes([src1[base + 2], src1[base + 3]]));
-            let b1 = bf16_to_f32(u16::from_le_bytes([src2[base + 2], src2[base + 3]]));
-
-            let result = acc + a0 * b0 + a1 * b1;
-            let bytes = ftz_f32_bits(result.to_bits()).to_le_bytes();
-            dst[base..base + 4].copy_from_slice(&bytes);
+            let lane = |data: &[u8; 64]| {
+                let bytes = std::array::from_fn(|index| data[base + index]);
+                u32::from_le_bytes(bytes)
+            };
+            let result = bf16_dot_product(lane(&dst), lane(&src1), lane(&src2));
+            dst[base..base + 4].copy_from_slice(&result.to_le_bytes());
         }
 
         self.set_zmm_data(zmm_dst, &dst[..vl], vl);
@@ -745,14 +799,8 @@ impl X86_64Vcpu {
             2 => 64,
             _ => 64,
         };
-        let addr = if is_memory {
-            execute::simd::evex_scaled_disp8_addr(ctx, modrm_start, addr, vl)
-        } else {
-            addr
-        };
-
         let src = if is_memory {
-            self.load_zmm_data(addr, vl)?
+            self.load_dword_operand(ctx, modrm_start, addr, vl)?
         } else {
             let zmm_src = Self::evex_rm_vec_reg(&evex, rm);
             self.get_zmm_data(zmm_src, vl)
@@ -819,14 +867,8 @@ impl X86_64Vcpu {
             2 => 64,
             _ => 64,
         };
-        let addr = if is_memory {
-            execute::simd::evex_scaled_disp8_addr(ctx, modrm_start, addr, vl)
-        } else {
-            addr
-        };
-
         let src2 = if is_memory {
-            self.load_zmm_data(addr, vl)?
+            self.load_dword_operand(ctx, modrm_start, addr, vl)?
         } else {
             let zmm_src2 = Self::evex_rm_vec_reg(&evex, rm);
             self.get_zmm_data(zmm_src2, vl)
@@ -1480,7 +1522,8 @@ impl X86_64Vcpu {
             let a1 = i16::from_le_bytes([src1[base + 2], src1[base + 3]]) as i32; // signed
             let b1 = u16::from_le_bytes([src2[base + 2], src2[base + 3]]) as i32; // unsigned
 
-            sum += (a0 * b0 + a1 * b1) as i64;
+            // The sum of two products can exceed 32 bits.
+            sum += i64::from(a0 * b0) + i64::from(a1 * b1);
 
             let result = if saturate {
                 sum.clamp(i32::MIN as i64, i32::MAX as i64) as i32
@@ -1550,7 +1593,8 @@ impl X86_64Vcpu {
             let a1 = u16::from_le_bytes([src1[base + 2], src1[base + 3]]) as i32; // unsigned
             let b1 = i16::from_le_bytes([src2[base + 2], src2[base + 3]]) as i32; // signed
 
-            sum += (a0 * b0 + a1 * b1) as i64;
+            // The sum of two products can exceed 32 bits.
+            sum += i64::from(a0 * b0) + i64::from(a1 * b1);
 
             let result = if saturate {
                 sum.clamp(i32::MIN as i64, i32::MAX as i64) as i32
@@ -1620,7 +1664,8 @@ impl X86_64Vcpu {
             let a1 = u16::from_le_bytes([src1[base + 2], src1[base + 3]]) as u32; // unsigned
             let b1 = u16::from_le_bytes([src2[base + 2], src2[base + 3]]) as u32; // unsigned
 
-            sum += (a0 * b0 + a1 * b1) as u64;
+            // The sum of two products can exceed 32 bits.
+            sum += u64::from(a0 * b0) + u64::from(a1 * b1);
 
             let result = if saturate {
                 sum.min(u32::MAX as u64) as u32
@@ -1784,15 +1829,22 @@ impl X86_64Vcpu {
                 (false, false) // Logical ops clear CF and OF
             }
         };
+        // AF - carry or borrow between bits 3 and 4. It is undefined after
+        // logical operations, which clear it here.
+        let logical = matches!(alu_op, ApxAluOp::And | ApxAluOp::Or | ApxAluOp::Xor);
+        let af = !logical && ((src1 ^ src2 ^ result) & 0x10) != 0;
 
         // Update RFLAGS
         let mut flags = self.regs.rflags;
-        flags &= !(0x8D5); // Clear CF, PF, ZF, SF, OF
+        flags &= !(0x8D5); // Clear CF, PF, AF, ZF, SF, OF
         if cf {
             flags |= 0x001;
         }
         if pf {
             flags |= 0x004;
+        }
+        if af {
+            flags |= 0x010;
         }
         if zf {
             flags |= 0x040;
@@ -1840,7 +1892,9 @@ impl X86_64Vcpu {
             } else {
                 count % (bits + 1)
             };
-            if rotate_count == 0 {
+            // A nonzero multiple of the operand size leaves the operand of ROL
+            // and ROR alone, but still copies a bit of it to CF.
+            if shift_type > 1 && rotate_count == 0 {
                 return;
             }
 
@@ -1909,10 +1963,11 @@ impl X86_64Vcpu {
             false // Undefined for count > 1, we clear it
         };
 
-        let mut flags = self.regs.rflags;
         // AF is architecturally undefined for shifts. Preserve its incoming
         // value as the deterministic policy shared by the legacy executor,
         // SMIR interpreter, and native JIT status merge.
+        self.materialize_flags();
+        let mut flags = self.regs.rflags;
         flags &= !0x8C5;
         if cf {
             flags |= 0x001;

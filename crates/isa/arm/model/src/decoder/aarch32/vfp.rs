@@ -18,9 +18,11 @@ pub struct VmovLaneTransfer {
 impl Aarch32Decoder {
     pub fn decode_vfp_pair_register_transfer(raw: u32) -> Option<DecodedInsn> {
         let coproc = (raw >> 8) & 0xF;
-        if ((raw >> 4) & 1) != 1
+        // Bit 24 distinguishes this class from VLDR and VSTR with a negative
+        // offset.
+        if raw & 0x0fe0_0000 != 0x0c40_0000
+            || ((raw >> 4) & 1) != 1
             || !matches!(coproc, 0b1010 | 0b1011)
-            || ((raw >> 21) & 0x7) != 0b010
             || (raw & 0xC0) != 0
         {
             return None;

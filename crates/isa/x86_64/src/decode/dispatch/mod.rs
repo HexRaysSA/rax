@@ -35,68 +35,69 @@ fn immediate_len(map: u8, opcode: u8) -> usize {
     }
 }
 
+/// Result of an arithmetic instruction that computes `result` from `a` and `b`.
+///
+/// Intel SDM Vol. 1, Table 4-7: the first NaN operand is returned quiet, and an
+/// invalid operation without a NaN operand returns the QNaN floating-point
+/// indefinite, which has its sign bit set. Hosts of other architectures choose
+/// and sign NaNs differently.
 #[inline(always)]
-fn f32_is_nan_bits(bits: u32) -> bool {
-    bits & 0x7fff_ffff > 0x7f80_0000
+fn x86_nan_f32(a: f32, b: f32, result: f32) -> f32 {
+    if !result.is_nan() {
+        return result;
+    }
+    match [a, b].into_iter().find(|operand| operand.is_nan()) {
+        Some(nan) => f32::from_bits(nan.to_bits() | 0x0040_0000),
+        None => f32::from_bits(0xFFC0_0000),
+    }
 }
 
+/// The `f64` counterpart of [`x86_nan_f32`].
 #[inline(always)]
-fn f64_is_nan_bits(bits: u64) -> bool {
-    bits & 0x7fff_ffff_ffff_ffff > 0x7ff0_0000_0000_0000
-}
-
-#[inline(always)]
-fn f32_quiet_nan_bits(bits: u32) -> u32 {
-    bits | 0x0040_0000
-}
-
-#[inline(always)]
-fn f64_quiet_nan_bits(bits: u64) -> u64 {
-    bits | 0x0008_0000_0000_0000
+fn x86_nan_f64(a: f64, b: f64, result: f64) -> f64 {
+    if !result.is_nan() {
+        return result;
+    }
+    match [a, b].into_iter().find(|operand| operand.is_nan()) {
+        Some(nan) => f64::from_bits(nan.to_bits() | 0x0008_0000_0000_0000),
+        None => f64::from_bits(0xFFF8_0000_0000_0000),
+    }
 }
 
 #[inline(always)]
 fn x86_mul_f32_bits(lhs: u32, rhs: u32) -> u32 {
-    if f32_is_nan_bits(lhs) {
-        f32_quiet_nan_bits(lhs)
-    } else if f32_is_nan_bits(rhs) {
-        f32_quiet_nan_bits(rhs)
-    } else {
-        (f32::from_bits(lhs) * f32::from_bits(rhs)).to_bits()
-    }
+    let [lhs, rhs] = [lhs, rhs].map(f32::from_bits);
+    x86_nan_f32(lhs, rhs, lhs * rhs).to_bits()
 }
 
 #[inline(always)]
 fn x86_mul_f64_bits(lhs: u64, rhs: u64) -> u64 {
-    if f64_is_nan_bits(lhs) {
-        f64_quiet_nan_bits(lhs)
-    } else if f64_is_nan_bits(rhs) {
-        f64_quiet_nan_bits(rhs)
-    } else {
-        (f64::from_bits(lhs) * f64::from_bits(rhs)).to_bits()
-    }
+    let [lhs, rhs] = [lhs, rhs].map(f64::from_bits);
+    x86_nan_f64(lhs, rhs, lhs * rhs).to_bits()
 }
 
 #[inline(always)]
 fn x86_add_f32_bits(lhs: u32, rhs: u32) -> u32 {
-    if f32_is_nan_bits(lhs) {
-        f32_quiet_nan_bits(lhs)
-    } else if f32_is_nan_bits(rhs) {
-        f32_quiet_nan_bits(rhs)
-    } else {
-        (f32::from_bits(lhs) + f32::from_bits(rhs)).to_bits()
-    }
+    let [lhs, rhs] = [lhs, rhs].map(f32::from_bits);
+    x86_nan_f32(lhs, rhs, lhs + rhs).to_bits()
 }
 
 #[inline(always)]
 fn x86_add_f64_bits(lhs: u64, rhs: u64) -> u64 {
-    if f64_is_nan_bits(lhs) {
-        f64_quiet_nan_bits(lhs)
-    } else if f64_is_nan_bits(rhs) {
-        f64_quiet_nan_bits(rhs)
-    } else {
-        (f64::from_bits(lhs) + f64::from_bits(rhs)).to_bits()
-    }
+    let [lhs, rhs] = [lhs, rhs].map(f64::from_bits);
+    x86_nan_f64(lhs, rhs, lhs + rhs).to_bits()
+}
+
+#[inline(always)]
+fn x86_sub_f32_bits(lhs: u32, rhs: u32) -> u32 {
+    let [lhs, rhs] = [lhs, rhs].map(f32::from_bits);
+    x86_nan_f32(lhs, rhs, lhs - rhs).to_bits()
+}
+
+#[inline(always)]
+fn x86_sub_f64_bits(lhs: u64, rhs: u64) -> u64 {
+    let [lhs, rhs] = [lhs, rhs].map(f64::from_bits);
+    x86_nan_f64(lhs, rhs, lhs - rhs).to_bits()
 }
 
 #[inline(always)]

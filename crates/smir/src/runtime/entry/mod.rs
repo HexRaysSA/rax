@@ -9,7 +9,7 @@ use crate::abi::aarch64::Aarch64GuestRegs;
 #[cfg(any(target_arch = "aarch64", target_arch = "x86_64"))]
 use crate::abi::riscv::registers::RiscVGuestRegs;
 #[cfg(target_arch = "x86_64")]
-use crate::abi::x86_64::GuestRegs;
+use crate::abi::x86_64::{GuestRegs, X86ChainEntry};
 
 /// Executable mapping with guest-specific entry points.
 pub struct ExecMem(ExecutableMemory);
@@ -29,7 +29,6 @@ impl ExecMem {
     }
 
     /// Return the executable address range for host PC lookup and cache accounting.
-    #[cfg(target_arch = "x86_64")]
     pub fn mapping_bounds(&self) -> (*const u8, usize) {
         self.0.mapping_bounds()
     }
@@ -52,12 +51,41 @@ impl ExecMem {
         unsafe { self.run_ptr(entry_offset, regs as *mut GuestRegs) }
     }
 
+    /// Enter the code that `GuestRegs::chain_table` has for `exit_pc`. Changes
+    /// nothing without an entry, or if `chain_limit` or `chain_stop` permits no
+    /// native code.
+    ///
+    /// # Safety
+    /// The contract of [`Self::run_ptr`] applies to all code in the table. The
+    /// table and that code must stay valid until the call returns.
+    #[cfg(target_arch = "x86_64")]
+    pub unsafe fn run_chain(regs: *mut GuestRegs) {
+        // SAFETY: The caller guarantees the native entry contract above.
+        unsafe { super::x86_64::enter_x86_chain(regs) }
+    }
+
+    /// Entry of `GuestRegs::chain_table` for native code that continues here
+    /// when it ends at `guest_pc`. `vector_state` is the value of
+    /// `GuestRegs::vector_active` that this code requires. Returns `None` if
+    /// only the trampoline can load the registers.
+    ///
+    /// The host needs LAHF and SAHF while `GuestRegs::chain_limit` is not zero.
+    #[cfg(target_arch = "x86_64")]
+    pub fn chain_entry(
+        &self,
+        guest_pc: u64,
+        entry_offset: usize,
+        vector_state: u64,
+    ) -> Option<X86ChainEntry> {
+        self.0.x86_chain_entry(guest_pc, entry_offset, vector_state)
+    }
+
     /// Execute a state-backed AArch64-on-x86 lowered block.
     ///
     /// # Safety
-    /// The mapped code must use the System V register-file ABI on x86-64
-    /// and preserve the host ABI. The AArch64 state-backed lowerer emits leaf
-    /// functions using only caller-saved registers plus an RBP frame.
+    /// The mapped code must follow the System V ABI on x86-64, as functions of
+    /// the state-backed AArch64 lowerer do. The callback pointers in `regs` that
+    /// it calls must be valid.
     pub fn run_aarch64(&self, entry_offset: usize, regs: &mut Aarch64GuestRegs) {
         // Forward the existing entry offset and register file under the caller's ABI contract.
         unsafe { self.0.run_aarch64(entry_offset, regs) };
@@ -240,6 +268,22 @@ impl ExecMem {
     pub fn run_aarch64_identity_fp(&self, entry_offset: usize, regs: &mut Aarch64GuestRegs) {
         // Forward the existing entry offset and register file under the caller's ABI contract.
         unsafe { self.0.run_aarch64_identity_fp(entry_offset, regs) };
+    }
+
+    /// Enter a region of an x86 guest, whose callbacks reach the register file
+    /// through their own pointers.
+    ///
+    /// # Safety
+    /// `entry_offset` must be the entry offset that
+    /// [`lower_x86_region`](crate::lower::aarch64::lower_x86_region) returned
+    /// with the code of this mapping. `regs` must be valid, followed by its
+    /// extension state, and hold pointers to callbacks and tables that stay
+    /// valid during the call. No reference to the register file may be live
+    /// during the call.
+    #[cfg(target_arch = "aarch64")]
+    pub unsafe fn run_x86_region(&self, entry_offset: usize, regs: *mut Aarch64GuestRegs) {
+        // SAFETY: the caller guarantees the entry contract.
+        unsafe { self.0.run_x86_region(entry_offset, regs) }
     }
 }
 

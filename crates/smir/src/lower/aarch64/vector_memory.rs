@@ -37,8 +37,9 @@ impl Aarch64Lowerer {
         } else {
             (0b11, 0b00)
         };
-        let probe = self.emit_fast_tlb_probe(addr, &[], bytes, is_load)?;
-        self.emit_simd_ldst_unsigned(rt, probe.host_addr(), size, opc | u32::from(is_load), 0);
+        let probe = self.emit_fast_tlb_probe(guest_pc, addr, &[], bytes, 1, is_load)?;
+        let opc = opc | u32::from(is_load);
+        self.emit_simd_ldst_unsigned(rt, probe.host_addr(), size, opc, probe.offset());
         let access = if is_load {
             FastTlbAccess::VectorLoad {
                 dst: register,
@@ -84,7 +85,7 @@ impl Aarch64Lowerer {
         }
     }
 
-    fn lower_checked_vector_pair(
+    pub(super) fn lower_checked_vector_pair(
         &mut self,
         guest_pc: u64,
         registers: [VReg; 2],
@@ -119,10 +120,11 @@ impl Aarch64Lowerer {
         if !self.wide_fast_tlb_supported(addr) {
             return self.emit_jit_vector_pair_op(guest_pc, registers, addr, width, is_load);
         }
-        let probe = self.emit_fast_tlb_probe(addr, &[], 2 * bytes, is_load)?;
+        let probe = self.emit_fast_tlb_probe(guest_pc, addr, &[], 2 * bytes, 2, is_load)?;
         self.emit(
             opcode
                 | (u32::from(is_load) << 22)
+                | (probe.offset() << 15)
                 | (u32::from(rt2) << 10)
                 | (u32::from(probe.host_addr()) << 5)
                 | u32::from(rt),

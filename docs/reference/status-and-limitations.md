@@ -24,10 +24,10 @@ This page consolidates the current project boundary. It is intentionally conserv
 |---|---|---|---|---|---|
 | x86-64 | interpreter plus admitted SMIR native regions | KVM on Linux x86-64; HVF on appropriate Intel macOS path | direct Linux boot, legacy real-mode/ISO path, PC platform | direct ISA tests, KVM/QEMU differential targets, generated inventories, JIT equivalence tests, machine tests | software Linux and JIT coverage are narrower than the architecture as a whole |
 | AArch64 | interpreter plus native-lowering paths | HVF on Apple Silicon | AArch64 Linux virtual machine | native EL0 or QEMU differential tests, generated Arm data, machine boot, SMIR tests | advanced extension breadth is not equivalent to full system/profile conformance |
-| AArch32/Thumb | software cores and profile-specific machines, with native regions in `rax-user` and on the S3C64xx board on Linux x86-64 | none | Armv6 Linux on the S3C6410 board, and machine-specific paths including Cortex-M and SoC work | direct ISA tests, QEMU/ASL-derived cases, microkernel | the checked-in Armv6 Linux image reaches a BusyBox shell; no other 32-bit Linux image has a recorded shell result |
+| AArch32/Thumb | software cores and profile-specific machines, with native regions on x86-64 and AArch64 hosts in `rax-user`, on the S3C64xx, ARM926 and S5L8900 boards, and for Cortex-M guests | none | Armv6 Linux on the S3C6410 board, and machine-specific paths including Cortex-M and SoC work | direct ISA tests, QEMU/ASL-derived cases, microkernel | the checked-in Armv6 Linux image reaches a BusyBox shell; no other 32-bit Linux image has a recorded shell result |
 | Hexagon | packet-aware software emulator plus native packets on x86-64 and AArch64 hosts | none | bare-metal ELF and Comet HVM Linux | scalar/control/float/memory/HVX differential targets plus bare-metal test | Comet uses one virtual processor |
 | RV64 | software emulator plus selected SMIR/native paths | none | bare-metal ELF and Linux via OpenSBI | scalar/vector QEMU comparisons, lift/JIT tests, bare-metal and Debian SMP boots | Linux tested with a prepared firmware ELF |
-| eBPF / Solana SBPF | software emulator (`EbpfCpu`, `EbpfVcpu`) plus SMIR lift/interpret (`EbpfLifter`) | none | standalone VM/contract and static oracle execution | `ebpf_diff` (reference evaluator, `llvm-mc` encodings when it is installed, and recorded Linux kernel, `bpf_conformance` and Anza SBPF results), `ebpf_smir_lift`, `isa_oracle`, library unit tests | interpreted and SMIR-evaluated (`O0`, `O1` and `O2`); native host JIT lowering is not enabled |
+| eBPF / Solana SBPF | software emulator (`EbpfCpu`, `EbpfVcpu`), native programs on x86-64 and AArch64 hosts (`EbpfJit`), and SMIR lift/interpret (`EbpfLifter`) | none | standalone VM/contract and static oracle execution | `ebpf_diff` (reference evaluator, `llvm-mc` encodings when it is installed, and recorded Linux kernel, `bpf_conformance` and Anza SBPF results), `ebpf_smir_lift`, `isa_oracle`, library unit tests | no loader and no board: programs run through the Rust library only |
 
 This matrix describes machines. [Linux process execution](#user-mode-linux-program-status)
 is a separate path for x86-64, AArch64, RV64, and partial i386 and ARM EABI compatibility;
@@ -51,8 +51,8 @@ delivery depend on the machine and backend.
 
 `--vcpus` accepts 1 to 255, but the machine decides how many CPUs run. Comet
 accepts exactly one. The 32-bit Arm boards accept more, but the additional CPUs
-never start. On the S3C64xx board they also turn native code off, so use one
-vCPU there.
+never start. They also make native code run every store in the interpreter, so
+use one vCPU there.
 
 Validation applies to the guest images, topologies, and checkpoint profiles
 in the linked results. Bare-metal Intel macOS qualification remains open.
@@ -111,7 +111,6 @@ TOML has profile selectors for AArch64, AArch32, Cortex-M, and Cortex-R. Only `a
 ### Required Arm qualifications
 
 - AArch64 Linux success does not imply AArch32 Linux success. The 32-bit shell result applies to the checked-in Armv6 image under `guests/linux/armv6/`.
-- The A-profile Thumb decoder rejects the halfword multiply-accumulate instructions `SMLALBB`, `SMLALBT`, `SMLALTB` and `SMLALTT`.
 - A selector such as `v9_4` is a configuration value, not proof of complete Armv9.4-A/SME2 system conformance.
 - QEMU or native EL0 user-mode comparisons do not exercise all privileged state, exception levels, MMU behavior, interrupts, or devices.
 - SVE/SVE2 implementation breadth must be stated with the tested vector lengths, operations, predicates, exception behavior, and reference.
@@ -158,14 +157,16 @@ TOML has profile selectors for AArch64, AArch32, Cortex-M, and Cortex-R. Only `a
 
 - direct decoder (`crates/isa/ebpf/model/src/decode/mod.rs`), canonical disassembler (`crates/isa/ebpf/model/src/disasm.rs`), interpreter (`EbpfCpu`), `VCpu` adapter (`EbpfVcpu`), and Solana 4 GiB segmented virtual-memory mapping (`SbpfMemoryMapping`) are implemented across `EbpfDialect::Rfc9669` (little- and big-endian) and `EbpfDialect::Solana(SbpfVersion::V0..=V4)`;
 - `EbpfLifter` (`crates/smir/src/lift/ebpf/`) lifts RFC 9669 and Solana `SBPF` (`V0`–`V4`) instructions and functions into SMIR;
-- `ebpf_smir_lift` and `ebpf_diff` are registered integration-test targets. They compare direct execution, SMIR (`O0`, `O1` and `O2`) and a reference evaluator written from the specification;
+- `EbpfJit` (`crates/isa/ebpf/src/jit/`) runs programs of every dialect and byte order as [native code](../architecture/ebpf/README.md#native-execution) on x86-64 and AArch64 hosts, with the exits, registers, frames and instruction count of `EbpfCpu`;
+- `ebpf_smir_lift` and `ebpf_diff` are registered integration-test targets. They compare direct execution, SMIR (`O0`, `O1` and `O2`), native code in builds with `smir-jit`, and a reference evaluator written from the specification;
 - `ebpf_diff` also compares RAX's encodings with the bytes that `llvm-mc` assembles for `bpfel` and `bpfeb`, and replays recorded results of the Linux kernel, the `bpf_conformance` suite and the Anza SBPF interpreter and verifier. It does not compare disassembly;
 - `rax-isa-oracle` takes `ebpf` or `sbpf` as its first argument and the instruction bytes as its second, with `--ebpf-dialect` (`rfc9669`, `sbpf-v0` to `sbpf-v4`) and `--ebpf-endian` (`little`, `big`).
 
 ### Required eBPF and Solana SBPF qualifications
 
 - The `llvm-mc` encoding comparison in `ebpf_diff` is skipped silently when `llvm-mc` is not on `PATH`, in `/opt/homebrew/bin` or in `/usr/bin`. The test output does not show this, so run `command -v llvm-mc` before the test.
-- Native host JIT lowering is not enabled for `SourceArch::Ebpf`.
+- The live oracles in `tools/verification/ebpf/` run the direct CPU and SMIR but no native code. Native code is compared with their recorded results in `ebpf_diff`.
+- On Windows hosts, every access of native code to shared RAM calls the runtime.
 - Legacy BPF packet-offset loads (`BPF_ABS`/`BPF_IND`) are rejected at decode time. RFC 9669 section 5.5 deprecates them.
 
 ## User-mode (Linux program) status
@@ -267,16 +268,17 @@ include recorded results for both Arm and Thumb executables.
 
 - shared IR data structures, lifters, interpreter, optimizer, native lowerers, executable-memory runtime, cache, and hot-region integration exist;
 - the root `smir-jit` feature is enabled by default;
-- x86-64, AArch64, RISC-V, and Hexagon guests have native regions on x86-64 and AArch64 hosts. The scope depends on the [guest and the host](../architecture/smir.md#guests-and-hosts);
-- 32-bit Arm guests have native regions in `rax-user` on both hosts, and in `rax` only on the S3C64xx board on Linux x86-64 with one vCPU;
-- eBPF, Cortex-M, the ARM926 boards, and the S5L8900 board have no native regions;
+- x86-64, AArch64, RISC-V, Hexagon, and eBPF guests have native regions on x86-64 and AArch64 hosts. The scope depends on the [guest and the host](../architecture/smir.md#guests-and-hosts);
+- [32-bit Arm guests](../architecture/arm/README.md#native-execution-of-a32-and-thumb-code) have native regions in `rax-user` and on the S3C64xx, ARM926 and S5L8900 boards on both hosts;
+- [Cortex-M guests](../architecture/arm/README.md#native-execution-of-cortex-m-code) have native regions on both hosts;
+- the engines and the `rax_vm` machines of the C API have [native code](../../capi/README.md) for every guest when they are built with `jit`;
 - architecture-specific lift and lower tests are present;
 - unsupported regions are intended to remain interpreted rather than being compiled speculatively.
 
 ### Required SMIR/JIT qualifications
 
 - JIT availability is not JIT admission.
-- Admission differs by host and guest. The x86-on-AArch64 route is materially narrower than x86-on-x86-64.
+- Admission differs by host and guest. The x86-on-AArch64 route has no admission gate: instructions without native code call the interpreter within the region.
 - Register, flag, memory, calls, helper ABI, width, host feature, exceptions, and control flow are independent correctness obligations.
 - Interpreter/JIT equality tests apply to the state projection and regions exercised.
 - Runtime verification changes performance and does not replace independent oracle comparison.

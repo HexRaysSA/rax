@@ -606,6 +606,8 @@ impl X86_64Lowerer {
             unreachable!("validated X86Cmpxchg8b16b shape")
         };
         let flags = u64::from(*wide) | (u64::from(*locked) << 1);
+        let performed = self.emit_inline_compare_exchange_pair(addr, *wide)?;
+        let helper_calls = self.helper_call_count;
 
         self.code.emit_u8(0x50); // push guest RAX
         self.emit_load_state_ptr_rax();
@@ -662,6 +664,11 @@ impl X86_64Lowerer {
         self.emit_native_exit(op.guest_pc);
 
         self.patch_rel32_to_current(done)?;
+        if let Some(performed) = performed {
+            self.patch_rel32_to_current(performed)?;
+            // Only a miss of the inline form calls the helper.
+            self.helper_call_count = helper_calls;
+        }
         Ok(())
     }
 

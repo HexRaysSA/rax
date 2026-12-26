@@ -9,10 +9,12 @@
 //! record [`rax_emu_last_exception`] returns, instead of being delivered
 //! through guest vector tables that user mode does not have.
 
-use std::sync::RwLock;
+use std::sync::{Arc, PoisonError, RwLock, RwLockReadGuard};
 
 use rax_engine::error::{GuestMemoryFault, MemoryAccessKind, MemoryFaultKind};
 use rax_engine::vm::memory::FlatTranslation;
+use rax_engine::vm::memory::atomic_ram::contiguous_host_ptr;
+use rax_engine::vm::memory::vm::GuestMemoryMmap;
 
 use crate::engine::{Engine, engine_ref};
 use crate::mem::{RAX_PROT_EXEC, RAX_PROT_READ, RAX_PROT_WRITE};
@@ -69,45 +71,64 @@ impl Default for RaxExceptionInfo {
     }
 }
 
+/// `(base, size, perms)` of a region.
+type RegionSpec = (u64, u64, u32);
+
 /// The user-mode address space: an identity mapping of the engine's regions
 /// that enforces their `RAX_PROT_*` permissions. Every user-mode core
 /// consults it one 4 KiB page at a time.
-#[derive(Debug, Default)]
+#[derive(Debug)]
 pub(crate) struct RegionTranslation {
-    /// `(base, size, perms)`, sorted by base and non-overlapping.
-    regions: RwLock<Vec<(u64, u64, u32)>>,
+    space: RwLock<RegionSpace>,
+}
+
+#[derive(Debug)]
+struct RegionSpace {
+    /// Sorted by base and non-overlapping.
+    regions: Vec<RegionSpec>,
+    memory: Arc<GuestMemoryMmap>,
+}
+
+impl RegionSpace {
+    fn new(mut regions: Vec<RegionSpec>, memory: Arc<GuestMemoryMmap>) -> Self {
+        regions.sort_by_key(|&(base, _, _)| base);
+        Self { regions, memory }
+    }
+
+    fn region(&self, address: u64) -> Option<RegionSpec> {
+        let next = self
+            .regions
+            .partition_point(|&(base, _, _)| base <= address);
+        let (base, size, perms) = self.regions[next.checked_sub(1)?];
+        (address - base < size).then_some((base, size, perms))
+    }
 }
 
 impl RegionTranslation {
-    pub(crate) fn new(specs: Vec<(u64, u64, u32)>) -> Self {
-        let translation = Self::default();
-        translation.set(specs);
-        translation
+    /// `regions` must be non-overlapping and part of `memory`.
+    pub(crate) fn new(regions: Vec<RegionSpec>, memory: Arc<GuestMemoryMmap>) -> Self {
+        Self {
+            space: RwLock::new(RegionSpace::new(regions, memory)),
+        }
     }
 
-    /// Replaces the mapping. `specs` must be non-overlapping.
-    pub(crate) fn set(&self, mut specs: Vec<(u64, u64, u32)>) {
-        specs.sort_by_key(|&(base, _, _)| base);
-        *self
-            .regions
-            .write()
-            .unwrap_or_else(|poisoned| poisoned.into_inner()) = specs;
+    /// Replaces the mapping by non-overlapping `regions` of `memory`. No core
+    /// executes at this time, and each drops its host pointers before it does.
+    pub(crate) fn set(&self, regions: Vec<RegionSpec>, memory: Arc<GuestMemoryMmap>) {
+        *self.space.write().unwrap_or_else(PoisonError::into_inner) =
+            RegionSpace::new(regions, memory);
+    }
+
+    fn space(&self) -> RwLockReadGuard<'_, RegionSpace> {
+        self.space.read().unwrap_or_else(PoisonError::into_inner)
     }
 }
 
 impl FlatTranslation for RegionTranslation {
     fn translate(&self, linear: u64, access: MemoryAccessKind) -> Result<u64, GuestMemoryFault> {
-        let regions = self
-            .regions
-            .read()
-            .unwrap_or_else(|poisoned| poisoned.into_inner());
-        let index = regions.partition_point(|&(base, _, _)| base <= linear);
-        let Some(&(base, size, perms)) = index.checked_sub(1).map(|i| &regions[i]) else {
+        let Some((_, _, perms)) = self.space().region(linear) else {
             return Err(GuestMemoryFault::unmapped(linear, 0, access));
         };
-        if linear - base >= size {
-            return Err(GuestMemoryFault::unmapped(linear, 0, access));
-        }
         let need = match access {
             MemoryAccessKind::Read => RAX_PROT_READ,
             MemoryAccessKind::Write => RAX_PROT_WRITE,
@@ -122,6 +143,24 @@ impl FlatTranslation for RegionTranslation {
             });
         }
         Ok(linear)
+    }
+
+    /// Regions have no private copies, so permission is all that matters. The
+    /// core itself keeps stores to pages with compiled code on its slow path.
+    fn jit_ram_page_host_ptr(&self, page: u64, write: bool) -> Option<*mut u8> {
+        const PAGE_SIZE: usize = 4096;
+        let space = self.space();
+        let (base, size, perms) = space.region(page)?;
+        let need = if write {
+            RAX_PROT_READ | RAX_PROT_WRITE
+        } else {
+            RAX_PROT_READ
+        };
+        let is_whole = page % PAGE_SIZE as u64 == 0 && size - (page - base) >= PAGE_SIZE as u64;
+        if perms & need != need || !is_whole {
+            return None;
+        }
+        contiguous_host_ptr(&space.memory, page, PAGE_SIZE)
     }
 }
 

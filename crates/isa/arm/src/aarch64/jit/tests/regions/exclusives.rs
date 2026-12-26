@@ -1,0 +1,447 @@
+//! Exclusive accesses in native code, where a CPU without peers has a monitor of
+//! its own on AArch64 hosts.
+
+use super::*;
+use crate::aarch64::jit::host::general_access;
+use rax_model_arm::common::memory::{MemResult, MmioHandler};
+
+const ADDRESS: u64 = USER_DATA + 0x80;
+/// Rounds of the loops. Slow paths may only execute a few of them.
+const ROUNDS: u64 = 60;
+/// The most instructions of a loop that the CPU executes for native code.
+const FEW: u64 = 4;
+
+const SUBS_X3_1: u32 = 0xf100_0463;
+const CLREX: u32 = 0xd503_3f5f;
+const LDXR_X9: u32 = 0xc85f_7c29; // ldxr x9, [x1]
+const STXR_X12: u32 = 0xc80b_7c2c; // stxr w11, x12, [x1]
+const STORE_X10: u32 = 0xf900_002a; // str x10, [x1]
+const ADD_X12_X9: u32 = 0x9100_052c; // add x12, x9, #1
+/// `add x13, x13, w11, uxtw` counts the stores that failed.
+const COUNT_FAILURES: u32 = 0x8b2b_41ad;
+
+/// Whether native code on this host has a monitor. Otherwise it calls the memory
+/// system.
+pub(super) fn has_native_monitor() -> bool {
+    general_access(LDXR_X9).is_some()
+}
+
+/// `b.ne` or, with a register, `cbnz` back over `distance` instructions.
+fn back(branch: u32, distance: usize) -> u32 {
+    branch | (distance.wrapping_neg() as u32 & 0x7_ffff) << 5
+}
+
+/// `body` in a loop that runs `ROUNDS` times and adds the status in W11 to X13.
+fn repeated(body: &[u32]) -> Vec<u32> {
+    let mut program = body.to_vec();
+    program.extend([COUNT_FAILURES, SUBS_X3_1]);
+    program.push(back(0x5400_0001, program.len()));
+    program
+}
+
+fn configure(cpu: &mut AArch64Cpu) {
+    cpu.set_x(1, ADDRESS);
+    cpu.set_x(2, ADDRESS + 0x20);
+    cpu.set_x(3, ROUNDS);
+    cpu.set_x(13, 0);
+}
+
+/// Instructions that the CPU executed for native code.
+fn slow_instructions(cpu: &AArch64Cpu) -> u64 {
+    cpu.jit.stats.as_ref().unwrap().fallback_instructions
+}
+
+/// Compares `program`, a loop, with the interpreter at both exception levels
+/// and checks that it hardly ever leaves native code.
+#[track_caller]
+fn compare_loop(name: &str, program: &[u32]) -> AArch64Cpu {
+    let [_, cpu] = [1, 0].map(|el| {
+        let context = format!("{name}, EL{el}");
+        let cpu = compare(&context, Setup::at(el), program, configure);
+        assert!(!took_exception(&cpu), "{context}: exception");
+        let slow = slow_instructions(&cpu);
+        assert!(slow <= FEW, "{context}: {slow} slow instructions");
+        cpu
+    });
+    cpu
+}
+
+#[test]
+fn atomic_increments_of_every_size_stay_in_native_code() {
+    for (size, bytes) in [(0, 1), (1, 2), (2, 4), (3, 8_u32)] {
+        for (order, name) in [(0, "relaxed"), (1 << 15, "ordered")] {
+            let program = repeated(&[
+                0x085f_7c29 | size << 30 | order, // ldxr x9, [x1]
+                ADD_X12_X9,
+                0x080b_7c2c | size << 30 | order, // stxr w11, x12, [x1]
+                back(0x3500_000b, 3),             // cbnz w11, ldxr
+            ]);
+            let cpu = compare_loop(&format!("{bytes} bytes, {name}"), &program);
+            let read = |memory: &dyn ArmMemory| {
+                let mut value = [0; 8];
+                let address = PHYSICAL + ADDRESS;
+                memory.read(address, &mut value[..bytes as usize]).unwrap();
+                u64::from_le_bytes(value)
+            };
+            let before = read(&*Setup::at(0).cpu(&[], false).memory);
+            let mask = u64::MAX >> (64 - 8 * bytes);
+            let expected = before.wrapping_add(ROUNDS) & mask;
+            assert_eq!(read(&*cpu.memory), expected, "{bytes} bytes, {name}");
+        }
+    }
+}
+
+#[test]
+fn exclusive_pairs_match_the_interpreter() {
+    for (name, body) in [
+        (
+            "doublewords",
+            [0xc87f_2829, 0x9100_0529, 0xc82b_2829], // stxp w11, x9, x10, [x1]
+        ),
+        (
+            "ordered doublewords",
+            [0xc87f_a829, 0x9100_0529, 0xc82b_a829], // stlxp w11, x9, x10, [x1]
+        ),
+        (
+            "swapped registers",
+            [0xc87f_2829, 0x9100_0529, 0xc82b_242a], // stxp w11, x10, x9, [x1]
+        ),
+        (
+            "zero register",
+            [0xc87f_7c29, 0x9100_0529, 0xc82b_7c29], // stxp w11, x9, xzr, [x1]
+        ),
+    ] {
+        compare_loop(name, &repeated(&body));
+    }
+    // Native code calls the CPU for a pair of words, which has the same monitor.
+    let program = repeated(&[0x887f_2829, 0x9100_0529, 0x882b_2829]);
+    let cpu = compare("words", Setup::at(0), &program, configure);
+    assert!(!took_exception(&cpu));
+}
+
+#[test]
+fn exclusive_accesses_use_any_register() {
+    for (name, body) in [
+        // The base register is the destination of the load and X30 the status.
+        (
+            "base and link register",
+            &[
+                0xaa01_03e5, // mov x5, x1
+                0xc85f_7ca5, // ldxr x5, [x5]
+                0x9100_04a5, // add x5, x5, #1
+                0xc81e_7c25, // stxr w30, x5, [x1]
+                0x2a1e_03eb, // mov w11, w30
+            ][..],
+        ),
+        (
+            "zero register",
+            &[0xc85f_7c3f, 0xc80b_7c3f], // ldxr xzr, [x1]; stxr w11, xzr, [x1]
+        ),
+        (
+            "ignored status",
+            &[
+                LDXR_X9,
+                ADD_X12_X9,
+                0xc81f_7c2c, // stxr wzr, x12, [x1]
+                0x5280_000b, // mov w11, #0
+            ],
+        ),
+        (
+            "stack",
+            &[
+                0xc85f_7ffe, // ldxr x30, [sp]
+                0x9100_07de, // add x30, x30, #1
+                0xc80b_7ffe, // stxr w11, x30, [sp]
+            ],
+        ),
+        (
+            "platform registers",
+            &[
+                0xc87f_703b, // ldxp x27, x28, [x1]
+                0x9100_0772, // add x18, x27, #1
+                0xc82b_703b, // stxp w11, x27, x28, [x1]
+                0x5280_000b, // mov w11, #0
+            ],
+        ),
+    ] {
+        compare_loop(name, &repeated(body));
+    }
+}
+
+#[test]
+fn a_store_exclusive_needs_the_address_and_the_size_of_the_load() {
+    for (name, body) in [
+        ("other address", &[LDXR_X9, 0xc80b_7c4c][..]), // stxr w11, x12, [x2]
+        ("CLREX", &[LDXR_X9, CLREX, STXR_X12]),
+        ("second store", &[LDXR_X9, 0xc81f_7c2c, STXR_X12]),
+    ] {
+        let program = repeated(body);
+        for el in [0, 1] {
+            let context = format!("{name}, EL{el}");
+            let cpu = compare(&context, Setup::at(el), &program, configure);
+            assert_eq!(cpu.get_x(13), ROUNDS, "{context}: failed stores");
+        }
+    }
+}
+
+#[test]
+fn a_store_exclusive_fails_after_a_store_of_another_value() {
+    let program = repeated(&[
+        LDXR_X9,
+        0x9100_052a, // add x10, x9, #1
+        STORE_X10,
+        STXR_X12,
+    ]);
+    let mut cpu = Setup::at(0).cpu(&program, true);
+    configure(&mut cpu);
+    cpu.set_x(12, 0);
+    let before = cpu.memory.read_u64(PHYSICAL + ADDRESS).unwrap();
+    let stop = CODE + 4 * program.len() as u64;
+    run_until(&mut cpu, stop, "changed value");
+    let after = cpu.memory.read_u64(PHYSICAL + ADDRESS).unwrap();
+    // The monitor of `FlatMemory` ignores the store.
+    if has_native_monitor() {
+        assert_eq!(cpu.get_x(13), ROUNDS, "failed stores");
+        assert_eq!(after, before.wrapping_add(ROUNDS));
+    }
+}
+
+#[test]
+fn callbacks_keep_the_monitor() {
+    for (name, word) in [
+        ("MRS that the CPU executes", 0xd53b_e020), // mrs x0, cntpct_el0
+        ("load that misses the TLB", 0xf940_0040),  // ldr x0, [x2]
+        ("barrier", 0xd503_3bbf),                   // dmb ish
+    ] {
+        let program = repeated(&[LDXR_X9, word, ADD_X12_X9, STXR_X12]);
+        let cpu = compare(name, Setup::at(1), &program, configure);
+        assert_eq!(cpu.get_x(13), 0, "{name}: failed stores");
+    }
+}
+
+/// The address of the store-exclusive in the program of [`cpu_at_the_store`],
+/// behind the end of the region with the load.
+const STORE: u64 = CODE + 12;
+const STORE_END: u64 = STORE + 4;
+
+/// A CPU whose last load-exclusive was one of native code from `address`, after
+/// a few complete sequences.
+fn cpu_at_the_store(address: u64) -> AArch64Cpu {
+    let program = [LDXR_X9, ADD_X12_X9, BRK, STXR_X12];
+    let mut cpu = Setup::at(1).cpu(&program, true);
+    cpu.set_x(1, address);
+    for _ in 0..3 {
+        run_until(&mut cpu, CODE + 8, "before the store");
+        cpu.set_pc(STORE);
+        cpu.step_system().unwrap();
+        cpu.set_pc(CODE);
+    }
+    run_until(&mut cpu, CODE + 8, "before the store");
+    cpu.set_pc(STORE);
+    assert_eq!(cpu.jit.monitor.size == 8, has_native_monitor());
+    cpu
+}
+
+/// Stores 0x55 exclusively to the address in X1, in native code or not.
+/// Returns the status and what the memory at `physical` contains.
+fn store_exclusive(cpu: &mut AArch64Cpu, native: bool, physical: u64) -> (u64, u64) {
+    cpu.set_x(12, 0x55);
+    if native {
+        run_until(cpu, STORE_END, "store");
+    } else {
+        cpu.step_system().unwrap();
+    }
+    (cpu.get_x(11), cpu.memory.read_u64(physical).unwrap())
+}
+
+#[test]
+fn the_interpreter_and_native_code_share_the_monitor() {
+    const DATA: u64 = PHYSICAL + ADDRESS;
+    type Change = fn(&mut AArch64Cpu);
+    // (name, change, whether the store succeeds with and without a monitor of
+    // native code)
+    let changes: [(&str, Change, [bool; 2]); 5] = [
+        ("no change", |_| {}, [true, true]),
+        (
+            "another value",
+            |cpu| cpu.memory.write_u64(DATA, 0x77).unwrap(),
+            // The monitor of `FlatMemory` ignores stores.
+            [false, true],
+        ),
+        (
+            "another address",
+            |cpu| cpu.set_x(1, ADDRESS + 8),
+            [false, false],
+        ),
+        (
+            "cleared monitor",
+            |cpu| cpu.clear_exclusive_monitor(),
+            [false, false],
+        ),
+        // The reservation of the memory system survives.
+        (
+            "removed regions",
+            |cpu| cpu.clear_jit_cache(),
+            [false, true],
+        ),
+    ];
+    for native in [false, true] {
+        for (name, change, succeeds) in changes {
+            let context = format!("{name}, native store {native}");
+            let mut cpu = cpu_at_the_store(ADDRESS);
+            change(&mut cpu);
+            let physical = PHYSICAL + cpu.get_x(1);
+            let before = cpu.memory.read_u64(physical).unwrap();
+            let succeeds = succeeds[usize::from(!has_native_monitor())];
+            let expected = if succeeds { (0, 0x55) } else { (1, before) };
+            let result = store_exclusive(&mut cpu, native, physical);
+            assert_eq!(result, expected, "{context}");
+            // The store has cleared the monitor.
+            cpu.set_pc(STORE);
+            let (status, _) = store_exclusive(&mut cpu, false, physical);
+            assert_eq!(status, 1, "{context}: second store");
+        }
+    }
+}
+
+#[test]
+fn the_monitor_belongs_to_a_physical_address() {
+    for native in [false, true] {
+        let mut cpu = cpu_at_the_store(TARGET + 0x80);
+        cpu.set_x(1, ALIAS + 0x80);
+        let result = store_exclusive(&mut cpu, native, PHYSICAL + TARGET + 0x80);
+        assert_eq!(result, (0, 0x55), "native store {native}");
+    }
+}
+
+#[test]
+fn native_code_uses_a_reservation_of_the_interpreter() {
+    let program = [LDXR_X9, ADD_X12_X9, STXR_X12];
+    for changed in [false, true] {
+        let mut cpu = Setup::at(1).cpu(&program, true);
+        configure(&mut cpu);
+        for _ in 0..2 {
+            cpu.step_system().unwrap();
+        }
+        if changed {
+            cpu.set_x(1, ADDRESS + 8);
+        }
+        run_until(&mut cpu, CODE + 12, "store");
+        assert_eq!(cpu.get_x(11), u64::from(changed), "changed {changed}");
+    }
+}
+
+/// Memory whose pages have no host pointer for stores while they contain a
+/// reservation, as in the emulator.
+#[derive(Debug)]
+struct ReservingMemory {
+    ram: Box<dyn ArmMemory>,
+    reserved: Option<u64>,
+}
+
+impl ArmMemory for ReservingMemory {
+    fn read(&self, address: u64, bytes: &mut [u8]) -> MemResult<()> {
+        self.ram.read(address, bytes)
+    }
+
+    fn write(&mut self, address: u64, bytes: &[u8]) -> MemResult<()> {
+        self.ram.write(address, bytes)
+    }
+
+    fn mark_exclusive(&mut self, address: u64, size: u8) {
+        self.reserved = Some(address & !0xfff);
+        self.ram.mark_exclusive(address, size);
+    }
+
+    fn check_exclusive(&mut self, address: u64, size: u8) -> bool {
+        self.reserved = None;
+        self.ram.check_exclusive(address, size)
+    }
+
+    fn clear_exclusive(&mut self) {
+        self.reserved = None;
+        self.ram.clear_exclusive();
+    }
+
+    fn has_unknown_writers(&self) -> bool {
+        true
+    }
+
+    fn requires_alignment(&self) -> bool {
+        self.ram.requires_alignment()
+    }
+
+    fn jit_ram_snapshot(&self, address: u64, bytes: &mut [u8]) -> bool {
+        self.ram.jit_ram_snapshot(address, bytes)
+    }
+
+    fn jit_ram_page_host_ptr(&self, page: u64, write: bool) -> Option<*mut u8> {
+        if write && self.reserved == Some(page) {
+            return None;
+        }
+        self.ram.jit_ram_page_host_ptr(page, write)
+    }
+
+    fn register_mmio(&mut self, base: u64, size: u64, handler: Box<dyn MmioHandler>) {
+        self.ram.register_mmio(base, size, handler);
+    }
+
+    fn unregister_mmio(&mut self, base: u64) {
+        self.ram.unregister_mmio(base);
+    }
+}
+
+#[test]
+fn reserved_pages_accept_the_store_exclusive_of_native_code() {
+    let program = repeated(&[
+        LDXR_X9,
+        ADD_X12_X9,
+        STXR_X12,
+        back(0x3500_000b, 3), // cbnz w11, ldxr
+    ]);
+    let cpu = compare("reserving memory", Setup::at(1), &program, |cpu| {
+        configure(cpu);
+        install_reserving_memory(cpu);
+    });
+    assert_eq!(cpu.get_x(13), 0, "failed stores");
+    let native = native_instructions(&cpu);
+    let all = cpu.instruction_count();
+    assert!(native + FEW >= all, "{native} of {all} instructions");
+}
+
+fn install_reserving_memory(cpu: &mut AArch64Cpu) {
+    let ram = std::mem::replace(&mut cpu.memory, Box::new(FlatMemory::new(0, 0)));
+    cpu.memory = Box::new(ReservingMemory {
+        ram,
+        reserved: None,
+    });
+}
+
+/// `RAX_JIT_VERIFY` runs a region a second time in the interpreter. The store of
+/// a load-exclusive that is not in the region succeeds only once.
+#[test]
+fn verification_accepts_a_region_between_exclusive_accesses() {
+    let program = [LDXR_X9, ADD_X12_X9, STXR_X12, ADD_X0_1];
+    for start in 0..3 {
+        for reserving in [false, true] {
+            let context = format!("start {start}, reserving memory {reserving}");
+            let mut cpu = Setup::at(1).cpu(&program, true);
+            configure(&mut cpu);
+            if reserving {
+                install_reserving_memory(&mut cpu);
+            }
+            let before = cpu.mem_read_u64(ADDRESS).unwrap();
+            for _ in 0..start {
+                cpu.step_system().unwrap();
+            }
+            compile_here(&mut cpu);
+            let mode = cpu.jit_mode_tag();
+            let region = cpu.jit_lookup_multi(cpu.get_pc(), mode, false).unwrap();
+            let retired = cpu.jit_run_region_verified(&region, false).retired;
+            assert_eq!(start + retired, 4, "{context}: instructions");
+            assert_eq!(cpu.get_x(11), 0, "{context}: status");
+            let after = cpu.mem_read_u64(ADDRESS).unwrap();
+            assert_eq!(after, before.wrapping_add(1), "{context}: value");
+        }
+    }
+}

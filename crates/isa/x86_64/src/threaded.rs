@@ -97,6 +97,8 @@ impl X86_64Vcpu {
                     evex: None,
                     opcode: cached.opcode,
                     has_lock: cached.has_lock,
+                    aligned_operand: false,
+                    narrow_address: None,
                     // Boundary-truncated instructions are never cached, so a hit
                     // always carries the full instruction.
                     boundary_gp: false,

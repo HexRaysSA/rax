@@ -66,8 +66,7 @@ pub fn movups_load(vcpu: &mut X86_64Vcpu, ctx: &mut InsnContext) -> Result<Optio
     } else {
         // MOVUPS/MOVUPD - move packed (unaligned OK)
         if is_memory {
-            vcpu.regs.xmm[xmm_dst][0] = vcpu.read_mem(addr, 8)?;
-            vcpu.regs.xmm[xmm_dst][1] = vcpu.read_mem(addr + 8, 8)?;
+            vcpu.regs.xmm[xmm_dst] = vcpu.load_words(addr)?;
         } else {
             let xmm_src = rm as usize;
             vcpu.regs.xmm[xmm_dst][0] = vcpu.regs.xmm[xmm_src][0];
@@ -105,8 +104,7 @@ pub fn movups_store(vcpu: &mut X86_64Vcpu, ctx: &mut InsnContext) -> Result<Opti
     } else {
         // MOVUPS/MOVUPD store
         if is_memory {
-            vcpu.write_mem(addr, vcpu.regs.xmm[xmm_src][0], 8)?;
-            vcpu.write_mem(addr + 8, vcpu.regs.xmm[xmm_src][1], 8)?;
+            vcpu.store_words(addr, vcpu.regs.xmm[xmm_src])?;
         } else {
             let xmm_dst = rm as usize;
             vcpu.regs.xmm[xmm_dst][0] = vcpu.regs.xmm[xmm_src][0];
@@ -1519,34 +1517,22 @@ pub fn pmovmskb(vcpu: &mut X86_64Vcpu, ctx: &mut InsnContext) -> Result<Option<V
         return vcpu.inject_undefined_instruction();
     }
 
-    let mut mask = 0u64;
-    if ctx.operand_size_override {
-        let src_lo = vcpu.regs.xmm[rm as usize][0];
-        let src_hi = vcpu.regs.xmm[rm as usize][1];
-
-        for i in 0..8 {
-            let byte = ((src_lo >> (i * 8)) & 0xFF) as u8;
-            if byte & 0x80 != 0 {
-                mask |= 1u64 << i;
-            }
-        }
-        for i in 0..8 {
-            let byte = ((src_hi >> (i * 8)) & 0xFF) as u8;
-            if byte & 0x80 != 0 {
-                mask |= 1u64 << (i + 8);
-            }
-        }
+    let sign_bits = |source: u64| -> u64 {
+        source
+            .to_le_bytes()
+            .iter()
+            .enumerate()
+            .map(|(i, byte)| u64::from(byte >> 7) << i)
+            .sum()
+    };
+    let mask = if ctx.operand_size_override {
+        let [low, high] = vcpu.regs.xmm[rm as usize];
+        sign_bits(low) | sign_bits(high) << 8
     } else {
-        let src = vcpu.regs.mm[(rm & 0x7) as usize];
-        for i in 0..8 {
-            let byte = ((src >> (i * 8)) & 0xFF) as u8;
-            if byte & 0x80 != 0 {
-                mask |= 1u64 << i;
-            }
-        }
-    }
+        sign_bits(vcpu.regs.mm[(rm & 0x7) as usize])
+    };
 
-    let dst_size = if ctx.rex_w() { 8 } else { 4 };
+    let dst_size = if ctx.any_rex_w() { 8 } else { 4 };
     vcpu.set_reg(reg, mask, dst_size);
     vcpu.regs.rip += ctx.cursor as u64;
     Ok(None)
@@ -1700,7 +1686,7 @@ pub fn movnti(vcpu: &mut X86_64Vcpu, ctx: &mut InsnContext) -> Result<Option<Vcp
     if !is_memory {
         return vcpu.inject_undefined_instruction();
     }
-    let size = if ctx.rex_w() { 8 } else { 4 };
+    let size = if ctx.any_rex_w() { 8 } else { 4 };
     let value = vcpu.get_reg(reg, size);
     vcpu.write_mem(addr, value, size)?;
     vcpu.regs.rip += ctx.cursor as u64;
@@ -1717,9 +1703,7 @@ pub fn lddqu(vcpu: &mut X86_64Vcpu, ctx: &mut InsnContext) -> Result<Option<Vcpu
     if !is_memory {
         return vcpu.inject_undefined_instruction();
     }
-    let xmm_dst = reg as usize;
-    vcpu.regs.xmm[xmm_dst][0] = vcpu.read_mem(addr, 8)?;
-    vcpu.regs.xmm[xmm_dst][1] = vcpu.read_mem(addr + 8, 8)?;
+    vcpu.regs.xmm[reg as usize] = vcpu.load_words(addr)?;
     vcpu.regs.rip += ctx.cursor as u64;
     Ok(None)
 }

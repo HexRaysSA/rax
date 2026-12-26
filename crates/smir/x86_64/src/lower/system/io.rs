@@ -7,7 +7,7 @@ use crate::{LowerError, X86_GUEST_IO_FN_OFFSET, X86_STATE_PTR_AT_RBP};
 use rax_smir::ir::ops::OpKind;
 use rax_smir::ir::types::{ArchReg, BlockId, MemWidth, OpWidth, VReg, X86Reg};
 use rax_smir::ir::{SmirBlock, X86InstructionBytes};
-use rax_smir::lift::x86_64::decode_prefixes;
+use rax_smir::lift::x86_64::{X86LiftMode, decode_prefixes_in_mode};
 
 use super::{X86_64Lowerer, X86Cond, X86Emitter};
 
@@ -25,13 +25,15 @@ pub(crate) struct X86IoEncoding {
     pub(crate) next_pc: u64,
 }
 
-/// Recover and validate the exact source encoding for one scalar `IN`/`OUT`.
-/// The source PC must own exactly one SMIR operation, preventing malformed IR
-/// from hiding guards or additional effects behind a terminal external exit.
+/// Recover and validate the exact source encoding for one scalar `IN`/`OUT` of
+/// `mode`. The source PC must own exactly one SMIR operation, preventing
+/// malformed IR from hiding guards or additional effects behind a terminal
+/// external exit.
 pub(crate) fn x86_io_encoding(
     block: &SmirBlock,
     op_index: usize,
     instruction_bytes: &HashMap<(BlockId, u64), X86InstructionBytes>,
+    mode: X86LiftMode,
 ) -> Option<X86IoEncoding> {
     let op = block.ops.get(op_index)?;
     if op.x86_hint.is_some()
@@ -46,7 +48,7 @@ pub(crate) fn x86_io_encoding(
     }
     let source = instruction_bytes.get(&(block.id, op.guest_pc))?;
     let bytes = source.as_slice();
-    let prefix = decode_prefixes(bytes).ok()?;
+    let prefix = decode_prefixes_in_mode(bytes, mode).ok()?;
     if prefix.lock || prefix.rex2.is_some() {
         return None;
     }
@@ -59,15 +61,9 @@ pub(crate) fn x86_io_encoding(
 
     let size = match opcode {
         0xE4 | 0xE6 | 0xEC | 0xEE => 1,
-        0xE5 | 0xE7 | 0xED | 0xEF => {
-            // REX.W overrides a preceding 0x66. Port I/O still has no 64-bit
-            // form, so the resulting architectural width is 32 bits.
-            if prefix.operand_size_override && !prefix.rex_w() {
-                2
-            } else {
-                4
-            }
-        }
+        // REX.W overrides a preceding 0x66. Port I/O still has no 64-bit form,
+        // so the resulting architectural width is 32 bits.
+        0xE5 | 0xE7 | 0xED | 0xEF => prefix.op_size().min(4),
         _ => return None,
     };
     let output = matches!(opcode, 0xE6 | 0xE7 | 0xEE | 0xEF);
@@ -145,15 +141,17 @@ impl X86_64Lowerer {
                 op: "scalar port I/O requires JIT fault-deoptimization guards".to_string(),
             });
         }
-        let encoding =
-            x86_io_encoding(block, op_index, &self.x86_instruction_bytes).ok_or_else(|| {
-                LowerError::InvalidOperand {
-                    op: "scalar port I/O".to_string(),
-                    operand:
-                        "requires exact E4-E7/EC-EF provenance and canonical RAX/DX SMIR shape"
-                            .to_string(),
-                }
-            })?;
+        let encoding = x86_io_encoding(
+            block,
+            op_index,
+            &self.x86_instruction_bytes,
+            self.x86_lift_mode(),
+        )
+        .ok_or_else(|| LowerError::InvalidOperand {
+            op: "scalar port I/O".to_string(),
+            operand: "requires exact E4-E7/EC-EF provenance and canonical RAX/DX SMIR shape"
+                .to_string(),
+        })?;
 
         self.code.emit_u8(0x50); // push guest RAX
         self.emit_load_state_ptr_rax();
@@ -162,7 +160,9 @@ impl X86_64Lowerer {
         self.emit_helper_call_state(PhysReg::Rax, true, self.preserve_vector_system_helpers);
 
         // SysV arguments: RDI=state, ESI=zero-extended port, EDX=size,
-        // ECX=output direction. Dynamic ports read the published low DX.
+        // ECX=output direction and instruction length. Dynamic ports read the
+        // published low DX.
+        let length = encoding.next_pc - block.ops[op_index].guest_pc;
         {
             let mut emitter = X86Emitter::new(&mut self.code);
             emitter.emit_mov_rr(PhysReg::Rdi, PhysReg::Rax, OpWidth::W64);
@@ -177,7 +177,7 @@ impl X86_64Lowerer {
             emitter.emit_mov_ri(PhysReg::Rdx, i64::from(encoding.size), OpWidth::W32);
             emitter.emit_mov_ri(
                 PhysReg::Rcx,
-                i64::from(u8::from(encoding.output)),
+                i64::from(u8::from(encoding.output)) | (length as i64) << 8,
                 OpWidth::W32,
             );
         }

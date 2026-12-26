@@ -1,9 +1,10 @@
 use super::*;
-use crate::riscv::platform::{BASE, FREQUENCY_HZ, LEN, Platform};
+use crate::riscv::platform::{BASE, FREQUENCY_HZ, LEN, Platform, UART_BASE};
 use rax_contracts::RetirementStop;
 use rax_core::timing::{ClockMode, RETIREMENT_FREQUENCY_HZ, TimingContext};
 use rax_isa_riscv::memory::AtomicOp;
-use vm_memory::Bytes;
+use rax_isa_riscv::{MemError, Memory, RiscVExit};
+use vm_memory::{Bytes, GuestAddress};
 
 fn fixture(architectural_traps: bool) -> (Arc<GuestMemoryMmap>, Arc<Platform>) {
     fixture_with_clock(architectural_traps, ClockMode::Retired)
@@ -167,15 +168,59 @@ fn machine_ecall_and_compressed_breakpoint_enter_the_selected_vector() {
         assert_eq!(hart.cpu.csr_read(tval).unwrap(), expected_tval);
     }
 }
-fn bridge(mem: Arc<GuestMemoryMmap>, platform: Option<Arc<Platform>>) -> GuestBridge {
-    GuestBridge {
-        exclusive: MemoryDomain::for_memory(&mem).register(),
-        mem,
-        pending: Arc::new(Mutex::new(VecDeque::new())),
-        tohost_addr: Arc::new(Mutex::new(None)),
-        devices_enabled: true,
-        platform,
+/// Harts of one machine store through host pointers. A reservation of one hart
+/// takes the pointers to its page from the other.
+#[test]
+fn a_reservation_takes_store_pointers_from_other_harts() {
+    use rax_core::sync::{VcpuKick, kick_bits};
+
+    const PAGE: u64 = 0x1000;
+    let (mem, platform) = fixture(false);
+    let mut writer = bridge(mem.clone(), Some(platform.clone()));
+    let mut reserver = bridge(mem, Some(platform));
+    let kick = Arc::new(VcpuKick::new());
+    assert_eq!(writer.jit_ram_page_host_ptr(PAGE, true), None);
+    writer.begin_direct_stores(&kick);
+    assert!(writer.jit_ram_page_host_ptr(PAGE, true).is_some());
+
+    let reservation = std::thread::spawn(move || {
+        let mut value = [0; 4];
+        reserver.load_reserved(PAGE + 8, &mut value).unwrap();
+        (reserver, value)
+    });
+    while kick.peek() & kick_bits::STORES == 0 {
+        std::thread::yield_now();
     }
+    // The writer can still use its pointer until it obeys.
+    assert!(!reservation.is_finished());
+    writer.write_u32(PAGE + 8, 7).unwrap();
+    assert!(writer.take_store_revocation());
+    let (mut reserver, value) = reservation.join().unwrap();
+    assert_eq!(u32::from_le_bytes(value), 7);
+    assert_eq!(writer.jit_ram_page_host_ptr(PAGE, true), None);
+    assert!(writer.jit_ram_page_host_ptr(0, true).is_some());
+
+    writer.write_u32(PAGE + 8, 7).unwrap();
+    assert!(!reserver.store_conditional(PAGE + 8, &[1; 4], true).unwrap());
+    // The page is written directly again after a time without reservations.
+    for value in 0..300 {
+        writer.write_u32(PAGE + 8, value).unwrap();
+    }
+    assert!(writer.jit_ram_page_host_ptr(PAGE, true).is_some());
+    writer.end_direct_stores();
+    assert_eq!(writer.jit_ram_page_host_ptr(PAGE, true), None);
+}
+
+fn bridge(mem: Arc<GuestMemoryMmap>, platform: Option<Arc<Platform>>) -> GuestBridge {
+    let exclusive = MemoryDomain::for_memory(&mem).register();
+    GuestBridge::new(
+        mem,
+        exclusive,
+        Arc::new(Mutex::new(VecDeque::new())),
+        Arc::new(Mutex::new(None)),
+        true,
+        platform,
+    )
 }
 #[test]
 fn configured_harts_share_msip_without_writing_shadow_ram() {

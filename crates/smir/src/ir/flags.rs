@@ -471,6 +471,14 @@ impl FlagState {
         self.lazy = Some(LazyFlags::logic(result, width));
     }
 
+    /// Install the lazy producer of an operation that leaves some status flags
+    /// unchanged. The pending producer may hold their values, so it is
+    /// evaluated first.
+    pub fn set_lazy_partial(&mut self, lazy: LazyFlags) {
+        self.materialize_all();
+        self.lazy = Some(lazy);
+    }
+
     /// Install a lazy producer while honoring a selective flag-write contract.
     ///
     /// A selective update must commit any preceding lazy producer before it is
@@ -480,7 +488,9 @@ impl FlagState {
     pub fn set_lazy_with_update(&mut self, lazy: LazyFlags, update: FlagUpdate) {
         match update {
             FlagUpdate::None => {}
-            FlagUpdate::All => self.lazy = Some(lazy),
+            FlagUpdate::All if lazy.op == LazyFlagOp::Logic => self.lazy = Some(lazy),
+            // Shifts and multiplies keep the flags that they leave undefined.
+            FlagUpdate::All => self.set_lazy_partial(lazy),
             FlagUpdate::Specific(set) => {
                 self.materialize_all();
                 let prior = self.materialized;

@@ -71,7 +71,9 @@ guest and personality selectors enabled.
 `autotests = false` means Cargo integration targets are the explicit `[[test]]` entries in `Cargo.toml`. Adding a `.rs` file under `tests/` does not automatically make it a standalone target.
 
 The root enables `rax-isa-ebpf/smir` for flat and segmented SMIR memory.
-The direct eBPF engine builds separately without this feature.
+The direct eBPF engine builds separately without this feature. With
+`smir-jit`, the root also enables `rax-isa-ebpf/smir-jit`, which runs eBPF
+and SBPF programs as native code.
 
 The root, `rax-backend` and `rax-backend-emulator` enable `rax-isa-arm/vcpu` for
 the AArch32 and Cortex-M implementations of `VCpu`. The user-mode crates build without this

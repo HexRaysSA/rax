@@ -16,7 +16,7 @@ use std::collections::{HashMap, HashSet};
 use crate::abi::aarch64::Aarch64GuestRegs;
 use crate::ir::flags::{FlagSet, FlagUpdate};
 use crate::ir::ops::{OpKind, SmirOp};
-use crate::ir::types::{ArchReg, ArmReg, BlockId, OpWidth, ShiftOp, VReg, VirtualId};
+use crate::ir::types::{ArchReg, ArmReg, BlockId, OpWidth, ShiftOp, SrcOperand, VReg, VirtualId};
 use crate::ir::{CallTarget, SmirBlock, SmirFunction, Terminator};
 use crate::lower::regalloc::PhysReg;
 use crate::lower::x86_64::{X86Cond, X86Emitter};
@@ -358,7 +358,11 @@ impl Aarch32X86_64Lowerer {
                 self.code.emit_bytes(&[0xF3, 0x90]); // PAUSE
             }
             OpKind::Mov { dst, src, width } => {
-                Self::ensure_w32("Mov", *width)?;
+                // The optimizer copies whole registers, which hold 32 bits here.
+                let is_register_copy = *width == OpWidth::W64 && matches!(src, SrcOperand::Reg(_));
+                if !is_register_copy {
+                    Self::ensure_w32("Mov", *width)?;
+                }
                 self.load_src_w32(src, ACC)?;
                 self.store_reg_w32(*dst, ACC)?;
             }

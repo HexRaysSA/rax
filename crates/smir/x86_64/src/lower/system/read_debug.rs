@@ -105,8 +105,9 @@ impl X86_64Lowerer {
         faults.push(self.emit_jcc_placeholder(X86Cond::Ne));
 
         {
+            let width = self.system_register_width();
             let mut emitter = X86Emitter::new(&mut self.code);
-            emitter.emit_mov_rm(PhysReg::Rdx, PhysReg::Rax, debug_offset, OpWidth::W64);
+            emitter.emit_mov_rm(PhysReg::Rdx, PhysReg::Rax, debug_offset, width);
         }
         self.emit_store_gpr_slot_from_reg(destination, PhysReg::Rdx, OpWidth::W64)?;
 

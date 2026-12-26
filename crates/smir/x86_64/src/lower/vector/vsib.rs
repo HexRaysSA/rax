@@ -2,15 +2,15 @@
 
 use std::collections::HashMap;
 
+use super::super::x86_guest_segment_base_offset;
 use super::{X86_64Lowerer, X86Cond, X86Emitter};
 use crate::regalloc::PhysReg;
 use crate::{
-    LowerError, X86_GUEST_CS_L_OFFSET, X86_GUEST_FS_BASE_OFFSET, X86_GUEST_GS_BASE_OFFSET,
-    X86_GUEST_K_OFFSET, X86_GUEST_VECTOR_SCRATCH_OFFSET, X86_GUEST_VSIB_INSTRUCTION_ORDINAL_OFFSET,
-    X86_GUEST_ZMM_OFFSET,
+    LowerError, X86_GUEST_K_OFFSET, X86_GUEST_VECTOR_SCRATCH_OFFSET,
+    X86_GUEST_VSIB_INSTRUCTION_ORDINAL_OFFSET, X86_GUEST_ZMM_OFFSET,
 };
 use rax_smir::ir::types::{
-    Address, DispSize, MemWidth, OpWidth, SignExtend, VReg, VecElementType, VecWidth, X86Reg,
+    Address, ArchReg, DispSize, MemWidth, OpWidth, SignExtend, VReg, VecElementType, VecWidth,
 };
 use rax_smir::ir::{SmirBlock, X86EvexVsibMemoryEncoding};
 
@@ -46,10 +46,9 @@ impl X86JitVsibLane {
             || self.lane >= encoding.lanes
             || !matches!(encoding.scale, 1 | 2 | 4 | 8)
             || encoding.base.is_some_and(|base| base >= 32)
-            || !matches!(
-                encoding.segment,
-                None | Some(X86Reg::FsBase | X86Reg::GsBase)
-            )
+            || encoding.segment.is_some_and(|segment| {
+                x86_guest_segment_base_offset(VReg::Arch(ArchReg::X86(segment))).is_none()
+            })
             || i32::try_from(encoding.displacement).is_err()
             || (!encoding.scatter && encoding.data_register == encoding.index_register)
         {
@@ -108,10 +107,22 @@ impl X86_64Lowerer {
         }
     }
 
-    /// The graph and byte classifier describe 64-bit code. Compatibility-mode
-    /// vector-register extensions and address-size defaults differ, so exit
-    /// at this instruction before even a zero-mask completion changes state.
-    pub(crate) fn emit_jit_vsib_long_mode_guard(
+    /// VSIB addresses have 32 bits outside 64-bit mode. An encoding without its
+    /// canonical prefix describes 64-bit code there.
+    pub(crate) fn check_vsib_address_size(&self, address_32: bool) -> Result<(), LowerError> {
+        if address_32 || self.lowers_mode64() {
+            return Ok(());
+        }
+        Err(LowerError::InvalidOperand {
+            op: "VSIB memory".to_string(),
+            operand: "64-bit address outside 64-bit mode".to_string(),
+        })
+    }
+
+    /// The graph describes the code of one processor mode. Register extensions
+    /// and address size defaults of another mode differ, so exit at this
+    /// instruction before even a zero-mask completion changes state.
+    pub(crate) fn emit_jit_vsib_mode_guard(
         &mut self,
         guest_pc: u64,
         increment_ordinal: bool,
@@ -119,10 +130,7 @@ impl X86_64Lowerer {
         self.code.emit_u8(0x9C); // pushfq
         self.code.emit_u8(0x50); // push guest RAX
         self.emit_load_state_ptr_rax();
-        self.code.emit_bytes(&[0x48, 0x83, 0xB8]); // cmp qword [rax+cs_l],0
-        self.code.emit_u32(X86_GUEST_CS_L_OFFSET as u32);
-        self.code.emit_u8(0);
-        let enabled = self.emit_jcc_placeholder(X86Cond::Ne);
+        let enabled = self.emit_jump_if_code_mode(true);
         self.code.emit_u8(0x58);
         self.code.emit_u8(0x9D);
         self.emit_native_exit(guest_pc);
@@ -146,11 +154,13 @@ impl X86_64Lowerer {
     /// offset = base + sign_extend(index[lane]) * scale + displacement;
     /// linear = zero_extend(offset mod 2^32) + segment_base for addr32,
     /// otherwise offset mod 2^64 + segment_base. Segment addition is last.
+    /// Outside 64-bit mode, the linear address has 32 bits.
     pub(crate) fn emit_jit_vsib_lane_address(
         &mut self,
         lane: X86JitVsibLane,
     ) -> Result<(), LowerError> {
         let encoding = lane.encoding;
+        let mode64 = self.lowers_mode64();
         let index_offset = X86_GUEST_ZMM_OFFSET
             + i32::from(encoding.index_register) * 64
             + i32::from(lane.lane) * encoding.index_elem.bytes() as i32;
@@ -188,18 +198,16 @@ impl X86_64Lowerer {
                 emitter.emit_mov_rr(PhysReg::Rsi, PhysReg::Rsi, OpWidth::W32);
             }
             if let Some(segment) = encoding.segment {
-                let offset = match segment {
-                    X86Reg::FsBase => X86_GUEST_FS_BASE_OFFSET,
-                    X86Reg::GsBase => X86_GUEST_GS_BASE_OFFSET,
-                    _ => {
-                        return Err(LowerError::InvalidOperand {
-                            op: "jit-mem VSIB segment".to_string(),
-                            operand: "non-FS/GS segment".to_string(),
-                        });
+                let segment = VReg::Arch(ArchReg::X86(segment));
+                let offset = x86_guest_segment_base_offset(segment).ok_or_else(|| {
+                    LowerError::InvalidOperand {
+                        op: "jit-mem VSIB segment".to_string(),
+                        operand: format!("{segment:?}"),
                     }
-                };
+                })?;
                 emitter.emit_mov_rm(PhysReg::Rdi, PhysReg::Rax, offset, OpWidth::W64);
-                emitter.emit_add_rr(PhysReg::Rsi, PhysReg::Rdi, OpWidth::W64);
+                let width = if mode64 { OpWidth::W64 } else { OpWidth::W32 };
+                emitter.emit_add_rr(PhysReg::Rsi, PhysReg::Rdi, width);
             }
         }
         Ok(())
@@ -396,7 +404,8 @@ impl X86_64Lowerer {
                         .to_string(),
             });
         }
-        self.emit_jit_vsib_long_mode_guard(block.ops[index].guest_pc, true)?;
+        self.check_vsib_address_size(sequence.encoding.address_32)?;
+        self.emit_jit_vsib_mode_guard(block.ops[index].guest_pc, true)?;
         for lane in 0..sequence.encoding.lanes {
             self.emit_guarded_jit_vsib_lane(
                 block.ops[index].guest_pc,

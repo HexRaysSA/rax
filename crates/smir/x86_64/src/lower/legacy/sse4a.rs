@@ -83,8 +83,22 @@ impl X86_64Lowerer {
         else {
             unreachable!("validated SSE4A bitfield operation changed kind");
         };
-        let dst_offset = X86_GUEST_ZMM_OFFSET + i32::from(low_xmm_index(*dst).unwrap()) * 64;
-        let source_offset = X86_GUEST_ZMM_OFFSET + i32::from(low_xmm_index(*source).unwrap()) * 64;
+        let dst_index = low_xmm_index(*dst).unwrap();
+        let source_index = low_xmm_index(*source).unwrap();
+        let dst_offset = X86_GUEST_ZMM_OFFSET + i32::from(dst_index) * 64;
+        let source_offset = X86_GUEST_ZMM_OFFSET + i32::from(source_index) * 64;
+
+        // The register file is in host registers when the region also contains
+        // native vector instructions. Only the destination bits below 64 change.
+        if self.native_vector_state_active {
+            self.code.emit_u8(0x50); // push guest rax
+            self.emit_load_state_ptr_rax();
+            self.emit_state_backed_xmm_sync(dst_index, true);
+            if source_index != dst_index {
+                self.emit_state_backed_xmm_sync(source_index, true);
+            }
+            self.code.emit_u8(0x58); // pop guest rax
+        }
 
         self.code.emit_u8(0x9C); // pushfq
         self.code.emit_bytes(&[
@@ -159,6 +173,12 @@ impl X86_64Lowerer {
             0x58, // pop rax
             0x9D, // popfq
         ]);
+        if self.native_vector_state_active {
+            self.code.emit_u8(0x50); // push guest rax
+            self.emit_load_state_ptr_rax();
+            self.emit_state_backed_xmm_sync(dst_index, false);
+            self.code.emit_u8(0x58); // pop guest rax
+        }
         Ok(())
     }
 }

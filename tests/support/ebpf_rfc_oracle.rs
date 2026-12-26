@@ -69,7 +69,7 @@ pub enum Engine {
 }
 
 impl Engine {
-    /// Every engine plane in a stable reporting order.
+    /// Every interpreting engine plane in a stable reporting order.
     pub const ALL: [Engine; 4] = [
         Engine::Direct,
         Engine::Smir(OptLevel::O0),
@@ -110,6 +110,18 @@ pub struct RunResult {
     pub input: Vec<u8>,
     /// Executed guest instructions (a wide `LDDW` counts once).
     pub instructions: u64,
+}
+
+impl RunResult {
+    /// A program that could not be started.
+    fn not_started(error: String, regs: [u64; 11], input: &[u8]) -> Self {
+        Self {
+            exit: Err(error),
+            regs,
+            input: input.to_vec(),
+            instructions: 0,
+        }
+    }
 }
 
 /// RFC 9669 engine configuration for the shared flat layout.
@@ -201,127 +213,137 @@ pub fn run_rfc9669(
     regs: [u64; 11],
     helpers: Helpers<'_>,
 ) -> RunResult {
+    match engine {
+        Engine::Direct => run_rfc9669_cpu(endian, program, input, regs, helpers, |cpu, memory| {
+            cpu.run(memory)
+        }),
+        Engine::Smir(level) => run_rfc9669_smir(level, endian, program, input, regs, helpers),
+    }
+}
+
+/// [`run_rfc9669`] on an [`EbpfCpu`] that `execute` runs until its next exit.
+pub fn run_rfc9669_cpu(
+    endian: Endian,
+    program: &[u8],
+    input: &[u8],
+    regs: [u64; 11],
+    helpers: Helpers<'_>,
+    mut execute: impl FnMut(&mut EbpfCpu, &mut FlatMemory) -> EbpfExit,
+) -> RunResult {
     let mut memory = match flat_memory(program, input) {
         Ok(memory) => memory,
-        Err(error) => {
-            return RunResult {
-                exit: Err(error),
-                regs,
-                input: input.to_vec(),
-                instructions: 0,
-            };
-        }
+        Err(error) => return RunResult::not_started(error, regs, input),
     };
-    let config = rfc9669_config(endian);
-    match engine {
-        Engine::Direct => {
-            let mut cpu = EbpfCpu::new(config);
-            cpu.regs.r = regs;
-            cpu.regs.pc = CODE_BASE;
-            let exit = loop {
-                match cpu.run(&mut memory) {
-                    EbpfExit::Exit { r0 } => break Ok(r0),
-                    EbpfExit::Syscall { key, next_pc } => {
-                        let args = [1, 2, 3, 4, 5].map(|index| cpu.regs.r[index]);
-                        match helpers(key, args) {
-                            Some(value) => cpu.regs.r[0] = value,
-                            None => {
-                                break Err(format!(
-                                    "undefined helper {key} at {:#x}",
-                                    next_pc.wrapping_sub(8)
-                                ));
-                            }
-                        }
-                    }
-                    EbpfExit::BtfHelper { id, next_pc } => {
+    let mut cpu = EbpfCpu::new(rfc9669_config(endian));
+    cpu.regs.r = regs;
+    cpu.regs.pc = CODE_BASE;
+    let exit = loop {
+        match execute(&mut cpu, &mut memory) {
+            EbpfExit::Exit { r0 } => break Ok(r0),
+            EbpfExit::Syscall { key, next_pc } => {
+                let args = [1, 2, 3, 4, 5].map(|index| cpu.regs.r[index]);
+                match helpers(key, args) {
+                    Some(value) => cpu.regs.r[0] = value,
+                    None => {
                         break Err(format!(
-                            "undefined BTF helper {id} at {:#x}",
+                            "undefined helper {key} at {:#x}",
                             next_pc.wrapping_sub(8)
                         ));
                     }
-                    EbpfExit::Trap(trap) => break Err(format!("{trap:?}")),
                 }
-            };
-            RunResult {
-                exit,
-                regs: cpu.regs.r,
-                input: read_input(&mut memory, input.len()),
-                instructions: cpu.insn_count,
             }
+            EbpfExit::BtfHelper { id, next_pc } => {
+                break Err(format!(
+                    "undefined BTF helper {id} at {:#x}",
+                    next_pc.wrapping_sub(8)
+                ));
+            }
+            EbpfExit::Trap(trap) => break Err(format!("{trap:?}")),
         }
-        Engine::Smir(level) => {
-            let mut lifter = EbpfLifter::new(EbpfDialect::Rfc9669, endian);
-            let mut lift_context = LiftContext::new(lifter.source_arch());
-            lift_context.endian = endian;
-            let functions =
-                match lifter.lift_program(CODE_BASE, &CodeReader(program), &mut lift_context) {
-                    Ok(functions) => functions,
-                    Err(error) => {
-                        return RunResult {
-                            exit: Err(format!("lift error: {error}")),
-                            regs,
-                            input: input.to_vec(),
-                            instructions: 0,
-                        };
-                    }
+    };
+    RunResult {
+        exit,
+        regs: cpu.regs.r,
+        input: read_input(&mut memory, input.len()),
+        instructions: cpu.insn_count,
+    }
+}
+
+/// [`run_rfc9669`] in the SMIR interpreter at one optimization level.
+fn run_rfc9669_smir(
+    level: OptLevel,
+    endian: Endian,
+    program: &[u8],
+    input: &[u8],
+    regs: [u64; 11],
+    helpers: Helpers<'_>,
+) -> RunResult {
+    let mut memory = match flat_memory(program, input) {
+        Ok(memory) => memory,
+        Err(error) => return RunResult::not_started(error, regs, input),
+    };
+    let mut lifter = EbpfLifter::new(EbpfDialect::Rfc9669, endian);
+    let mut lift_context = LiftContext::new(lifter.source_arch());
+    lift_context.endian = endian;
+    let functions = match lifter.lift_program(CODE_BASE, &CodeReader(program), &mut lift_context) {
+        Ok(functions) => functions,
+        Err(error) => {
+            return RunResult::not_started(format!("lift error: {error}"), regs, input);
+        }
+    };
+    let mut interpreter = SmirInterpreter::new();
+    interpreter.set_max_insns(INSTRUCTION_LIMIT);
+    for mut function in functions {
+        if level != OptLevel::O0 {
+            optimize_function(&mut function, level);
+        }
+        interpreter.add_function(function);
+    }
+    let mut context = SmirContext::new_ebpf_with_config(rfc9669_config(endian));
+    for (index, value) in regs.iter().enumerate() {
+        context.write_arch_reg(ArchReg::Ebpf(EbpfReg::R(index as u8)), *value);
+    }
+    context.pc = CODE_BASE;
+    let read_regs = |context: &SmirContext| {
+        let mut values = [0; 11];
+        for (index, slot) in values.iter_mut().enumerate() {
+            *slot = context.read_arch_reg(ArchReg::Ebpf(EbpfReg::R(index as u8)));
+        }
+        values
+    };
+    let reason = loop {
+        match interpreter.run(&mut context, &mut memory) {
+            ExitReason::Syscall { num, args } => {
+                let mut values = [0; 5];
+                for (slot, value) in values.iter_mut().zip(&args) {
+                    *slot = *value;
+                }
+                let EbpfHelperKey::Static(key) = EbpfHelperKey::from_smir(num) else {
+                    break ExitReason::Syscall { num, args };
                 };
-            let mut interpreter = SmirInterpreter::new();
-            interpreter.set_max_insns(INSTRUCTION_LIMIT);
-            for mut function in functions {
-                if level != OptLevel::O0 {
-                    optimize_function(&mut function, level);
+                match helpers(key, values) {
+                    Some(value) => context.write_arch_reg(ArchReg::Ebpf(EbpfReg::R(0)), value),
+                    None => break ExitReason::Syscall { num, args },
                 }
-                interpreter.add_function(function);
             }
-            let mut context = SmirContext::new_ebpf_with_config(config);
-            for (index, value) in regs.iter().enumerate() {
-                context.write_arch_reg(ArchReg::Ebpf(EbpfReg::R(index as u8)), *value);
-            }
-            context.pc = CODE_BASE;
-            let read_regs = |context: &SmirContext| {
-                let mut values = [0; 11];
-                for (index, slot) in values.iter_mut().enumerate() {
-                    *slot = context.read_arch_reg(ArchReg::Ebpf(EbpfReg::R(index as u8)));
-                }
-                values
-            };
-            let reason = loop {
-                match interpreter.run(&mut context, &mut memory) {
-                    ExitReason::Syscall { num, args } => {
-                        let mut values = [0; 5];
-                        for (slot, value) in values.iter_mut().zip(&args) {
-                            *slot = *value;
-                        }
-                        let EbpfHelperKey::Static(key) = EbpfHelperKey::from_smir(num) else {
-                            break ExitReason::Syscall { num, args };
-                        };
-                        match helpers(key, values) {
-                            Some(value) => {
-                                context.write_arch_reg(ArchReg::Ebpf(EbpfReg::R(0)), value)
-                            }
-                            None => break ExitReason::Syscall { num, args },
-                        }
-                    }
-                    other => break other,
-                }
-            };
-            let final_regs = read_regs(&context);
-            let exit = match reason {
-                ExitReason::Return { to } if to == final_regs[0] => Ok(to),
-                ExitReason::Return { to } => Err(format!(
-                    "return value {to:#x} differs from r0 {:#x}",
-                    final_regs[0]
-                )),
-                ExitReason::EbpfTrap(trap) => Err(format!("{trap:?}")),
-                other => Err(format!("{other:?}")),
-            };
-            RunResult {
-                exit,
-                regs: final_regs,
-                input: read_input(&mut memory, input.len()),
-                instructions: context.insn_count,
-            }
+            other => break other,
         }
+    };
+    let final_regs = read_regs(&context);
+    let exit = match reason {
+        ExitReason::Return { to } if to == final_regs[0] => Ok(to),
+        ExitReason::Return { to } => Err(format!(
+            "return value {to:#x} differs from r0 {:#x}",
+            final_regs[0]
+        )),
+        ExitReason::EbpfTrap(trap) => Err(format!("{trap:?}")),
+        other => Err(format!("{other:?}")),
+    };
+    RunResult {
+        exit,
+        regs: final_regs,
+        input: read_input(&mut memory, input.len()),
+        instructions: context.insn_count,
     }
 }
 

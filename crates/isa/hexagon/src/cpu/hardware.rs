@@ -414,6 +414,11 @@ impl HexagonVcpu {
         ))]
         if let Some(selection) = action.selection() {
             self.invalidate_instruction_set(selection);
+            // Each core of Monitor processors has a cache of its own, which
+            // `publish_cache` has changed.
+            if self.hardware.is_none() {
+                self.end_old_translations();
+            }
         }
     }
 

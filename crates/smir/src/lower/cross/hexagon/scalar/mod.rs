@@ -22,6 +22,16 @@ pub(super) fn lower(
     profile: Profile,
     target: VReg,
 ) -> Option<Layout> {
+    lower_in(host, ops, profile, target, Placement::default())
+}
+
+pub(super) fn lower_in(
+    host: &mut impl Host,
+    ops: &[SmirOp],
+    profile: Profile,
+    target: VReg,
+    placement: Placement,
+) -> Option<Layout> {
     let [first, body @ .., last] = ops else {
         return None;
     };
@@ -69,9 +79,11 @@ pub(super) fn lower(
         defined: Vec::new(),
         high_water: 0,
         controls: Controls::default(),
-        vectors: vectors::Allocator::default(),
+        vectors: vectors::Allocator::new(placement.lines),
         transfers: transfers::Transfers::default(),
-        first_temp: FIRST_TEMP + if cabac { CABAC_ROWS } else { 0 },
+        first_temp: placement
+            .temporaries
+            .unwrap_or(FIRST_TEMP + if cabac { CABAC_ROWS } else { 0 }),
         contested,
     };
     let mut iter = body.iter();

@@ -1,14 +1,18 @@
 //! Fault-precise guest CALL lowering for the lift-through-calls JIT path.
 
 use super::super::*;
+use super::callout::{GuestCall, GuestCallTarget};
+use super::chained_call::HELD_TARGET_BYTES;
+use super::shared::SharedCode;
 
-/// Validate the exact terminal encoding used by the 64-bit callout ABI.
+/// Validate the exact terminal encoding of a near CALL.
 ///
-/// The current direct interpreter treats a legacy `0x66` override as a
-/// 16-bit near CALL, while the callout ABI implements an 8-byte return-address
-/// push and 64-bit target. Reject that prefix until the direct and lifted width
-/// contracts are unified. Malformed provenance fails closed.
-fn jit_call_instruction_uses_64_bit_abi(instruction: &X86InstructionBytes) -> bool {
+/// The callout ABI pushes 8 bytes in 64-bit code and 4 bytes otherwise. The
+/// lifter emits `Terminator::Call` for those widths only: a 64-bit code segment
+/// forces 64 bits for every near CALL, also under a `0x66` prefix (Intel SDM
+/// Vol. 1 §6.4.7), and calls with a 16-bit operand size lift to explicit stack
+/// operations. Malformed provenance fails closed.
+fn jit_call_instruction_is_near_call(instruction: &X86InstructionBytes) -> bool {
     let bytes = instruction.as_slice();
     let mut cursor = 0usize;
     let mut lock = false;
@@ -17,12 +21,11 @@ fn jit_call_instruction_uses_64_bit_abi(instruction: &X86InstructionBytes) -> bo
             return false;
         };
         match byte {
-            0x66 => return false,
             0xF0 => {
                 lock = true;
                 cursor += 1;
             }
-            0xF2 | 0xF3 | 0x2E | 0x36 | 0x3E | 0x26 | 0x64 | 0x65 | 0x67 | 0x40..=0x4F => {
+            0x66 | 0xF2 | 0xF3 | 0x2E | 0x36 | 0x3E | 0x26 | 0x64 | 0x65 | 0x67 | 0x40..=0x4F => {
                 cursor += 1;
             }
             // APX REX2 is a two-byte prefix. Skip its already-decoded payload
@@ -55,13 +58,7 @@ impl X86_64Lowerer {
         source: BlockId,
         continuation: BlockId,
     ) -> Result<GuestAddr, LowerError> {
-        let return_pc =
-            *self
-                .block_guest_pcs
-                .get(&continuation)
-                .ok_or_else(|| LowerError::UnsupportedOp {
-                    op: "jit-call: continuation guest_pc unknown".to_string(),
-                })?;
+        let return_pc = self.call_return_pc(continuation)?;
         let mut candidates =
             self.x86_instruction_bytes
                 .iter()
@@ -83,7 +80,7 @@ impl X86_64Lowerer {
                 ),
             });
         }
-        if !jit_call_instruction_uses_64_bit_abi(instruction) {
+        if !jit_call_instruction_is_near_call(instruction) {
             return Err(LowerError::UnsupportedOp {
                 op: format!("jit-call: unsupported terminal encoding at {call_pc:#x}"),
             });
@@ -108,13 +105,7 @@ impl X86_64Lowerer {
         continuation: BlockId,
         call_pc: GuestAddr,
     ) -> Result<(), LowerError> {
-        let return_pc =
-            *self
-                .block_guest_pcs
-                .get(&continuation)
-                .ok_or_else(|| LowerError::UnsupportedOp {
-                    op: "jit-call: continuation guest_pc unknown".to_string(),
-                })?;
+        let return_pc = self.call_return_pc(continuation)?;
 
         enum TargetSource {
             Direct(u64),
@@ -122,71 +113,33 @@ impl X86_64Lowerer {
             Stack,
         }
 
-        let call_mem_width = if self.x86_mode32 || self.x86_mode16 {
-            MemWidth::B4
-        } else {
-            MemWidth::B8
-        };
+        let held = self.emit_memory_call_target(target, call_pc)?;
         let (target_source, caller_stack_bytes) = match target {
-            CallTarget::GuestAddr(address) => (TargetSource::Direct(*address), 0i32),
+            CallTarget::GuestAddr(address) => (TargetSource::Direct(*address), 0),
             CallTarget::Indirect(reg) => (TargetSource::Reg(self.jit_arch_enc(*reg)?), 0),
-            CallTarget::IndirectMem(addr)
-                if self.mem_helpers && addr.is_x86_state_backed_shape() =>
-            {
-                // Preserve flags and call alignment while reserving one complete
-                // 8-byte target plus 8 bytes of padding. emit_jit_mem_op's two
-                // pushes place the caller slot at [rsp+16]. Its fault path owns
-                // and releases this reservation before returning.
-                {
-                    let mut emitter = X86Emitter::new(&mut self.code);
-                    emitter.emit_lea(PhysReg::Rsp, PhysReg::Rsp, -16);
-                }
-                self.emit_jit_mem_op(
-                    call_pc,
-                    true,
-                    None,
-                    Some(16),
-                    None,
-                    None,
-                    None,
-                    addr,
-                    call_mem_width,
-                    SignExtend::Zero,
-                    16,
-                )?;
-                (TargetSource::Stack, 16)
-            }
-            CallTarget::X86IndirectMemAddr32(addr)
-                if self.mem_helpers && addr.is_x86_addr32_state_backed_shape() =>
-            {
-                // The target load has the same fault/stack contract as the
-                // ordinary memory form, but its effective offset is evaluated
-                // modulo 2^32 before an optional FS/GS base is added.
-                {
-                    let mut emitter = X86Emitter::new(&mut self.code);
-                    emitter.emit_lea(PhysReg::Rsp, PhysReg::Rsp, -16);
-                }
-                self.emit_jit_mem_op_addr32(
-                    call_pc,
-                    true,
-                    None,
-                    Some(16),
-                    None,
-                    None,
-                    None,
-                    addr,
-                    call_mem_width,
-                    SignExtend::Zero,
-                    16,
-                )?;
-                (TargetSource::Stack, 16)
-            }
             _ => {
-                return Err(LowerError::UnsupportedOp {
-                    op: format!("jit-call target {target:?}"),
-                });
+                debug_assert!(held, "every other target is in memory");
+                (TargetSource::Stack, HELD_TARGET_BYTES)
             }
         };
+
+        let shared_target = match target_source {
+            TargetSource::Direct(address) => (address >> 32 == return_pc >> 32)
+                .then_some((GuestCallTarget::Direct, address as u32)),
+            TargetSource::Reg(register) => Some((GuestCallTarget::Register, register.into())),
+            TargetSource::Stack => Some((GuestCallTarget::Stack, 0)),
+        };
+        if let Some((target, operand)) = shared_target
+            && self.try_emit_shared_guest_call(&GuestCall {
+                target,
+                operand,
+                return_pc,
+                call_pc,
+                continuation,
+            })?
+        {
+            return Ok(());
+        }
 
         // --- spill: push rax; rax=state ptr; pushfq; spill GPRs + RAX ---
         self.code.emit_u8(0x50);
@@ -195,20 +148,13 @@ impl X86_64Lowerer {
         self.code.emit_u8(0x45);
         self.code.emit_u8(X86_STATE_PTR_AT_RBP as u8);
         self.code.emit_u8(0x9C);
-        for enc in [1u8, 2, 3, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15] {
-            self.emit_struct_mov(PhysReg::Rax, enc, (enc as i32) * 8, true);
-        }
-        self.code.emit_u8(0x48);
-        self.code.emit_u8(0x8B);
-        self.code.emit_u8(0x4C);
-        self.code.emit_u8(0x24);
-        self.code.emit_u8(0x08);
-        self.emit_struct_mov(PhysReg::Rax, 1, 0, true);
+        self.emit_spill_legacy_gprs_to_state_from_rax(8);
         self.code.emit_u8(0x48);
         self.code.emit_u8(0x8B);
         self.code.emit_u8(0x0C);
         self.code.emit_u8(0x24);
         self.emit_struct_mov(PhysReg::Rax, 1, X86_GUEST_RFLAGS_OFFSET, true);
+        self.publish_retirement_for_helper(PhysReg::Rax);
 
         self.emit_helper_call_state(PhysReg::Rax, true, self.preserve_vector_call_helpers);
 
@@ -243,15 +189,10 @@ impl X86_64Lowerer {
         self.code.emit_u32(0);
 
         // --- success: restore post-callee state and resume continuation ---
-        self.emit_helper_call_state(PhysReg::Rcx, false, self.preserve_vector_call_helpers);
-        self.code.emit_u8(0xFF);
-        self.code.emit_u8(0xB1);
-        self.code.emit_u32(X86_GUEST_RFLAGS_OFFSET as u32);
-        self.code.emit_bytes(&[0x48, 0x81, 0x24, 0x24]);
-        self.code.emit_i32(-0x44101); // keep host TF/NT/AC clear
-        self.code.emit_u8(0x9D);
-        self.emit_sync_saved_rbp_from_state(PhysReg::Rcx);
-        self.emit_reload_all(PhysReg::Rcx);
+        let restore = SharedCode::RestoreState {
+            vectors: self.preserve_vector_call_helpers,
+        };
+        self.emit_shared_call(restore);
         {
             let mut emitter = X86Emitter::new(&mut self.code);
             emitter.emit_lea(PhysReg::Rsp, PhysReg::Rsp, 16 + caller_stack_bytes);
@@ -266,15 +207,7 @@ impl X86_64Lowerer {
         let bail = self.code.position();
         self.code
             .patch_i32(jz_pos, (bail as i64 - (jz_pos as i64 + 4)) as i32);
-        self.emit_helper_call_state(PhysReg::Rcx, false, self.preserve_vector_call_helpers);
-        self.code.emit_u8(0xFF);
-        self.code.emit_u8(0xB1);
-        self.code.emit_u32(X86_GUEST_RFLAGS_OFFSET as u32);
-        self.code.emit_bytes(&[0x48, 0x81, 0x24, 0x24]);
-        self.code.emit_i32(-0x44101); // keep host TF/NT/AC clear
-        self.code.emit_u8(0x9D);
-        self.emit_sync_saved_rbp_from_state(PhysReg::Rcx);
-        self.emit_reload_all(PhysReg::Rcx);
+        self.emit_shared_call(restore);
         {
             let mut emitter = X86Emitter::new(&mut self.code);
             emitter.emit_lea(PhysReg::Rsp, PhysReg::Rsp, 16 + caller_stack_bytes);

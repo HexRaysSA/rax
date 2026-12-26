@@ -1,0 +1,298 @@
+//! One guest instruction that an AArch64 host executes as several A64 ones.
+
+use crate::ir::types::{Address, ArchReg, ArmReg, VReg};
+
+use super::ArmCpuField;
+
+/// Number of general-purpose temporaries of a sequence.
+pub const ARM_SEQUENCE_TEMPORARIES: u8 = 3;
+/// The temporary that holds the host address of the memory that a sequence with
+/// an access uses.
+pub const ARM_SEQUENCE_ADDRESS: u8 = 2;
+
+/// One step of an [`ArmSequence`]. `general` is the number of a general-purpose
+/// temporary, `vector` that of a host vector register.
+#[derive(Clone, Debug, PartialEq)]
+pub enum ArmStep {
+    /// The A64 instruction `word`. Every general-purpose register field at a bit
+    /// in `general` has the number of a temporary. The sequence declares its
+    /// vector registers and whether it writes NZCV.
+    Instruction {
+        word: u32,
+        /// Bits of the word where these fields start: 0, 5 and 16.
+        general: u32,
+    },
+    /// Load all 128 bits of a vector register.
+    Constant { vector: u8, value: u128 },
+    /// Load a field of the CPU, zero-extended.
+    Load { general: u8, field: ArmCpuField },
+    /// Store the low bytes of a temporary to a field of the CPU. Sequences with
+    /// an access cannot.
+    Store { general: u8, field: ArmCpuField },
+    /// Copy a guest register or an immediate to a temporary.
+    Fetch { general: u8, register: VReg },
+    /// Copy a temporary to a guest register.
+    Deliver { general: u8, register: VReg },
+}
+
+/// The guest memory that a sequence uses.
+#[derive(Clone, Debug, PartialEq)]
+pub struct ArmSequenceAccess {
+    pub address: Address,
+    /// Size of the memory, 1 to 64.
+    pub bytes: u32,
+    pub stores: bool,
+}
+
+/// One guest instruction as a sequence of A64 instructions and of transfers from
+/// and to general-purpose temporaries.
+///
+/// The vector registers of the guest are in the host registers of the same name,
+/// and so are NZCV, FPCR and FPSR. The host has no other vector registers. The
+/// native code saves the ones in `vector_temporaries`, which the instruction
+/// does not name, and restores them after the last step.
+///
+/// The host has to implement the instructions, and the CPU with the fields that
+/// the sequence uses has to be in `Aarch64GuestRegs::ctx`. The lowerer for
+/// x86-64 hosts translates the steps that it knows and rejects the other
+/// sequences. The SMIR interpreter does not support the operation.
+#[derive(Clone, Debug, PartialEq)]
+pub struct ArmSequence {
+    /// The guest instruction.
+    pub raw: u32,
+    /// Runs before native code changes any guest state. If a temporary in
+    /// `requires_zero` is not zero then, the runtime executes the whole guest
+    /// instruction instead of `steps`. Needs an access, and uses no vector
+    /// temporary.
+    pub checks: Vec<ArmStep>,
+    pub requires_zero: Option<u8>,
+    pub steps: Vec<ArmStep>,
+    /// The runtime also executes the whole guest instruction if native code
+    /// cannot reach this memory.
+    pub access: Option<ArmSequenceAccess>,
+    /// One bit for each vector register that the steps read.
+    pub vector_sources: u32,
+    /// One bit for each vector register of the guest that the steps write.
+    pub vector_destinations: u32,
+    /// One bit for each vector register that the steps use for other values.
+    pub vector_temporaries: u32,
+    /// Whether the steps write all condition flags. Otherwise they keep them.
+    pub writes_flags: bool,
+}
+
+fn vectors(mask: u32) -> impl Iterator<Item = VReg> {
+    (0..32)
+        .filter(move |number| mask >> number & 1 != 0)
+        .map(|number| VReg::Arch(ArchReg::Arm(ArmReg::V(number))))
+}
+
+fn arm(register: ArmReg) -> VReg {
+    VReg::Arch(ArchReg::Arm(register))
+}
+
+impl ArmSequence {
+    fn all_steps(&self) -> impl Iterator<Item = &ArmStep> {
+        self.checks.iter().chain(&self.steps)
+    }
+
+    /// Whether the operation has a defined meaning. Whether the instructions
+    /// are allocated is left to the creator of the operation.
+    pub fn valid(&self) -> bool {
+        let first_reserved = match self.access {
+            Some(_) => ARM_SEQUENCE_ADDRESS,
+            None => ARM_SEQUENCE_TEMPORARIES,
+        };
+        let writable = |general: u8| general < first_reserved;
+        let guest_vectors = self.vector_sources | self.vector_destinations;
+        let used = guest_vectors | self.vector_temporaries;
+        let step_valid = |step: &ArmStep| match *step {
+            ArmStep::Instruction { word, general } => {
+                general & !(1 | 1 << 5 | 1 << 16) == 0
+                    && [0, 5, 16].into_iter().all(|shift| {
+                        general >> shift & 1 == 0
+                            || (word >> shift & 31) < u32::from(ARM_SEQUENCE_TEMPORARIES)
+                    })
+            }
+            ArmStep::Constant { vector, .. } => vector < 32 && used >> vector & 1 != 0,
+            ArmStep::Load { general, field } => writable(general) && field.valid(),
+            ArmStep::Store { general, field } => {
+                self.access.is_none() && writable(general) && field.valid()
+            }
+            ArmStep::Fetch { general, .. } => writable(general),
+            ArmStep::Deliver { general, register } => {
+                general < ARM_SEQUENCE_TEMPORARIES && !matches!(register, VReg::Imm(_))
+            }
+        };
+        let checks_change_nothing = self.checks.iter().all(|step| {
+            matches!(
+                step,
+                ArmStep::Instruction { .. } | ArmStep::Load { .. } | ArmStep::Fetch { .. }
+            )
+        });
+        let access_valid = |access: &ArmSequenceAccess| (1..=64).contains(&access.bytes);
+        self.all_steps().all(step_valid)
+            && checks_change_nothing
+            && self.requires_zero.is_none_or(writable)
+            && (self.access.is_some() || self.requires_zero.is_none())
+            && self.access.as_ref().is_none_or(access_valid)
+            && guest_vectors & self.vector_temporaries == 0
+    }
+
+    /// The guest registers that the steps copy from or to temporaries.
+    pub(crate) fn general_registers(&self) -> impl Iterator<Item = VReg> {
+        self.all_steps().filter_map(|step| match *step {
+            ArmStep::Fetch { register, .. } | ArmStep::Deliver { register, .. } => {
+                (!matches!(register, VReg::Imm(_))).then_some(register)
+            }
+            _ => None,
+        })
+    }
+
+    /// Registers that the steps may read. All vector destinations count, because
+    /// a step can keep a part of them.
+    pub(crate) fn sources(&self) -> Vec<VReg> {
+        let mut registers: Vec<VReg> = self
+            .all_steps()
+            .filter_map(|step| match *step {
+                ArmStep::Fetch { register, .. } => Some(register),
+                _ => None,
+            })
+            .filter(|register| !matches!(register, VReg::Imm(_)))
+            .collect();
+        if let Some(access) = &self.access {
+            registers.extend(access.address.regs());
+        }
+        registers.extend(vectors(self.vector_sources | self.vector_destinations));
+        registers.extend([arm(ArmReg::Fpcr), arm(ArmReg::Fpsr)]);
+        registers
+    }
+
+    /// Registers that the steps may write.
+    pub(crate) fn destinations(&self) -> Vec<VReg> {
+        let delivered = self.steps.iter().filter_map(|step| match *step {
+            ArmStep::Deliver { register, .. } => Some(register),
+            _ => None,
+        });
+        delivered
+            .chain(vectors(self.vector_destinations))
+            .chain([arm(ArmReg::Fpsr)])
+            .collect()
+    }
+
+    /// Whether the steps change a field of the CPU.
+    pub fn writes_fields(&self) -> bool {
+        self.steps
+            .iter()
+            .any(|step| matches!(step, ArmStep::Store { .. }))
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn x(number: u8) -> VReg {
+        arm(ArmReg::X(number))
+    }
+
+    fn field() -> ArmCpuField {
+        ArmCpuField {
+            offset: 12,
+            bytes: 4,
+        }
+    }
+
+    /// `v0 = v1`, with `x3` in V31 and a store of the first temporary.
+    fn sequence() -> ArmSequence {
+        ArmSequence {
+            raw: 0,
+            checks: Vec::new(),
+            requires_zero: None,
+            steps: vec![
+                ArmStep::Fetch {
+                    general: 1,
+                    register: x(3),
+                },
+                ArmStep::Instruction {
+                    word: 0x4e08_0c3f, // dup v31.2d, <1>
+                    general: 1 << 5,
+                },
+                ArmStep::Instruction {
+                    word: 0x4ea1_1c20, // mov v0.16b, v1.16b
+                    general: 0,
+                },
+                ArmStep::Store {
+                    general: 1,
+                    field: field(),
+                },
+                ArmStep::Deliver {
+                    general: 1,
+                    register: x(4),
+                },
+            ],
+            access: None,
+            vector_sources: 1 << 1,
+            vector_destinations: 1,
+            vector_temporaries: 1 << 31,
+            writes_flags: false,
+        }
+    }
+
+    #[test]
+    fn operands_are_guest_registers_only() {
+        let sequence = sequence();
+        assert!(sequence.valid() && sequence.writes_fields());
+        let v = |number| arm(ArmReg::V(number));
+        let (control, status) = (arm(ArmReg::Fpcr), arm(ArmReg::Fpsr));
+        assert_eq!(sequence.sources(), [x(3), v(0), v(1), control, status]);
+        assert_eq!(sequence.destinations(), [x(4), v(0), status]);
+    }
+
+    #[test]
+    fn undefined_sequences_are_invalid() {
+        let with = |change: &dyn Fn(&mut ArmSequence)| {
+            let mut sequence = sequence();
+            change(&mut sequence);
+            sequence.valid()
+        };
+        assert!(with(&|_| {}));
+        // A temporary that the guest uses.
+        assert!(!with(&|sequence| sequence.vector_temporaries |= 1 << 1));
+        // The address is not available without an access, nor can it change.
+        let access = |sequence: &mut ArmSequence| {
+            sequence.steps.clear();
+            sequence.access = Some(ArmSequenceAccess {
+                address: Address::Direct(x(5)),
+                bytes: 16,
+                stores: false,
+            });
+        };
+        let load = ArmStep::Load {
+            general: ARM_SEQUENCE_ADDRESS,
+            field: field(),
+        };
+        assert!(with(&|sequence| sequence.steps.push(load.clone())));
+        assert!(!with(&|sequence| {
+            access(sequence);
+            sequence.steps.push(load.clone());
+        }));
+        // Only an access has a slow path.
+        assert!(!with(&|sequence| sequence.requires_zero = Some(0)));
+        assert!(with(&|sequence| {
+            access(sequence);
+            sequence.requires_zero = Some(0);
+        }));
+        // Checks do not change the CPU.
+        assert!(!with(&|sequence| sequence.checks.push(ArmStep::Store {
+            general: 0,
+            field: field(),
+        })));
+        // A register field without a temporary.
+        assert!(!with(&|sequence| {
+            let word = 0x4e08_0c7f; // dup v31.2d, <3>
+            let general = 1 << 5;
+            let step = ArmStep::Instruction { word, general };
+            sequence.steps.push(step);
+        }));
+    }
+}

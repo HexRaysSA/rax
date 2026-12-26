@@ -1,8 +1,8 @@
 //! Versioned executable regions and fixed-frame virtual stack gaps.
 
 use super::{
-    EbpfMemFault, MM_BYTECODE_START, MM_HEAP_START, MM_INPUT_START, MM_REGION_SIZE, MM_STACK_START,
-    SbpfMemoryMapping, SbpfMemoryRegion,
+    EbpfMemFault, ExecutableText, MM_BYTECODE_START, MM_HEAP_START, MM_INPUT_START, MM_REGION_SIZE,
+    MM_STACK_START, SbpfMemoryMapping,
 };
 use rax_model_ebpf::EbpfConfig;
 
@@ -55,10 +55,7 @@ impl SbpfMemoryMapping {
         }
 
         let mut map = Self::new();
-        map.text = Some(SbpfMemoryRegion::new_readonly(
-            MM_BYTECODE_START,
-            bytecode.to_vec(),
-        ));
+        map.text = Some(ExecutableText::new(bytecode));
         let text_end = MM_BYTECODE_START + bytecode.len() as u64;
         let overlaps_text = !bytecode.is_empty()
             && !rodata.is_empty()

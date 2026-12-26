@@ -1,5 +1,6 @@
 use super::X86InstructionBytes;
 
+mod canonical;
 mod evex;
 mod evex_memory;
 mod legacy;
@@ -7,6 +8,7 @@ mod multi_encoding;
 mod non_memory_prefix;
 mod vex;
 
+pub(crate) use canonical::x86_repeat_prefix_selects_sse;
 pub use evex::*;
 pub use legacy::*;
 pub use multi_encoding::*;

@@ -191,6 +191,8 @@ impl MemoryDomain {
             pending: AtomicBool::new(false),
             invalid: AtomicBool::new(false),
         });
+        self.drain_direct_writes();
+        self.revoke_direct_stores();
         let mut guards = self.lock();
         for (index, allocation) in self.allocations.iter().enumerate() {
             if writes

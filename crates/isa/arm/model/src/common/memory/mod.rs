@@ -13,6 +13,9 @@ pub mod regions;
 
 use std::collections::BTreeMap;
 use std::fmt::Debug;
+use std::sync::Arc;
+
+use rax_core::sync::VcpuKick;
 
 use crate::common::cpu::{AccessType, ArmError, MemoryFaultInfo, MemoryFaultType};
 
@@ -370,6 +373,22 @@ pub trait ArmMemory: Send + Sync + Debug {
     /// Clear all exclusive monitors.
     fn clear_exclusive(&mut self);
 
+    /// Whether CPUs that the owner of this memory does not know can store to it
+    /// while the owner executes, such as the other threads of a process. Every
+    /// load-exclusive then has to reach [`Self::read_exclusive`], because only
+    /// the monitor behind it sees those stores.
+    #[doc(hidden)]
+    fn has_unknown_writers(&self) -> bool {
+        false
+    }
+
+    /// Whether such a CPU exists now. Only the owner of this memory can create
+    /// one while there is none, and not while it executes native code.
+    #[doc(hidden)]
+    fn has_concurrent_writers(&self) -> bool {
+        false
+    }
+
     // =========================================================================
     // Instruction Fetch
     // =========================================================================
@@ -396,6 +415,46 @@ pub trait ArmMemory: Send + Sync + Debug {
     #[doc(hidden)]
     fn jit_ram_page_host_ptr(&self, _phys_page: u64, _write: bool) -> Option<*mut u8> {
         None
+    }
+
+    /// As [`Self::jit_ram_page_host_ptr`] for the instructions in the page. A
+    /// memory with permissions of its own has to permit fetches there.
+    #[doc(hidden)]
+    fn jit_code_page_host_ptr(&self, phys_page: u64) -> Option<*mut u8> {
+        self.jit_ram_page_host_ptr(phys_page, false)
+    }
+
+    /// Whether an access to the `len` bytes at `addr` succeeds, for memory
+    /// without devices or other side effects. Native code can then access the
+    /// bytes through [`Self::read`] and [`Self::write`] even if they have no
+    /// host pointer. `None` limits it to pages with one.
+    #[doc(hidden)]
+    fn jit_admits_access(&self, _addr: u64, _len: usize, _write: bool) -> Option<bool> {
+        None
+    }
+
+    /// The CPU starts using host pointers from [`Self::jit_ram_page_host_ptr`]
+    /// for stores. Returns whether the ones from earlier are invalid.
+    ///
+    /// A memory that other CPUs use at the same time hands out store pointers
+    /// only until [`Self::end_direct_stores`]. When it needs them back, it
+    /// raises `kick_bits::STORES` in `kick` and waits for
+    /// [`Self::take_store_revocation`].
+    #[doc(hidden)]
+    fn begin_direct_stores(&mut self, _kick: &Arc<VcpuKick>) -> bool {
+        false
+    }
+
+    /// The CPU uses no store pointers until the next
+    /// [`Self::begin_direct_stores`].
+    #[doc(hidden)]
+    fn end_direct_stores(&mut self) {}
+
+    /// Whether all store pointers handed out earlier became invalid since the
+    /// last call. The caller does not use them again.
+    #[doc(hidden)]
+    fn take_store_revocation(&mut self) -> bool {
+        false
     }
 
     /// Fetch a 16-bit instruction (Thumb).
@@ -745,6 +804,30 @@ impl StandardMemory {
             .position(|r| addr >= r.base && addr < r.base + r.size)
     }
 
+    /// The `size` bytes at `addr` if every access to them only reads or writes
+    /// this RAM: one region holds them all, no device or other region overlaps
+    /// them, and the MPU is off.
+    fn plain_ram(&self, addr: u64, size: usize) -> Option<&[u8]> {
+        if self.mpu_enabled && self.mpu.is_some() {
+            return None;
+        }
+        let end = addr.checked_add(size as u64)?;
+        let (base, data) = self.find_ram(addr)?;
+        let overlaps_region = self
+            .ram
+            .range(addr..end)
+            .any(|(other_base, _)| other_base != base);
+        let overlaps_device = self
+            .mmio
+            .iter()
+            .any(|region| region.base < end && addr < region.base.saturating_add(region.size));
+        if overlaps_region || overlaps_device {
+            return None;
+        }
+        let offset = (addr - base) as usize;
+        data.get(offset..)?.get(..size)
+    }
+
     /// Perform MPU check if enabled.
     fn do_mpu_check(&self, addr: u64, size: usize, access: AccessType) -> MemResult<()> {
         if !self.mpu_enabled {
@@ -836,6 +919,23 @@ impl ArmMemory for StandardMemory {
 
     fn is_big_endian(&self) -> bool {
         self.big_endian
+    }
+
+    fn jit_ram_snapshot(&self, address: u64, bytes: &mut [u8]) -> bool {
+        let Some(source) = self.plain_ram(address, bytes.len()) else {
+            return false;
+        };
+        bytes.copy_from_slice(source);
+        true
+    }
+
+    fn jit_ram_page_host_ptr(&self, phys_page: u64, _write: bool) -> Option<*mut u8> {
+        // Native code accesses the page in the byte order of the host.
+        if phys_page & 0xFFF != 0 || self.big_endian {
+            return None;
+        }
+        self.plain_ram(phys_page, 4096)
+            .map(|page| page.as_ptr().cast_mut())
     }
 
     fn register_mmio(&mut self, base: u64, size: u64, handler: Box<dyn MmioHandler>) {
@@ -1064,5 +1164,77 @@ mod tests {
         mem.add_ram(0x0800_0000, 0x1000);
         mem.write_u32(0x0800_0000, 0xABCD1234).unwrap();
         assert_eq!(mem.read_u32(0x0800_0000).unwrap(), 0xABCD1234);
+    }
+
+    #[derive(Debug)]
+    struct Device;
+
+    impl MmioHandler for Device {
+        fn read(&mut self, _offset: u64, _size: usize) -> MemResult<u64> {
+            Ok(0)
+        }
+
+        fn write(&mut self, _offset: u64, _size: usize, _value: u64) -> MemResult<()> {
+            Ok(())
+        }
+
+        fn name(&self) -> &str {
+            "device"
+        }
+    }
+
+    /// Native code reaches only pages whose accesses have no other effect.
+    #[test]
+    fn standard_memory_gives_native_code_plain_ram() {
+        const PAGE: usize = 0x1000;
+        let mut mem = StandardMemory::with_ram(0x1000, 4 * PAGE + 0x800);
+        mem.write_u32(0x2FFC, 0x1234_5678).unwrap();
+
+        let page = mem.jit_ram_page_host_ptr(0x2000, true).unwrap();
+        // SAFETY: The page has 4096 bytes, which nothing changes meanwhile.
+        let word = unsafe { page.add(0xFFC).cast::<u32>().read_unaligned() };
+        assert_eq!(u32::from_le(word), 0x1234_5678);
+        let mut bytes = [0; 8];
+        assert!(mem.jit_ram_snapshot(0x2FFC, &mut bytes));
+        assert_eq!(bytes[..4], 0x1234_5678u32.to_le_bytes());
+
+        // Pages that are not aligned, not whole or not in memory.
+        for page in [0x2004, 0x5000, 0, 0x6000, u64::MAX & !0xFFF] {
+            assert!(
+                mem.jit_ram_page_host_ptr(page, false).is_none(),
+                "{page:#x}"
+            );
+        }
+        assert!(mem.jit_ram_snapshot(0x57F8, &mut bytes));
+        assert!(!mem.jit_ram_snapshot(0x57FC, &mut bytes));
+        assert!(!mem.jit_ram_snapshot(u64::MAX - 3, &mut bytes));
+
+        // Another region hides a part of the page at 0x3000, and a device is
+        // in the page at 0x4000.
+        mem.add_ram(0x3800, 0x10);
+        mem.register_mmio(0x4FFC, 4, Box::new(Device));
+        for (page, plain) in [
+            (0x1000, true),
+            (0x2000, true),
+            (0x3000, false),
+            (0x4000, false),
+        ] {
+            assert_eq!(mem.jit_ram_page_host_ptr(page, true).is_some(), plain);
+        }
+        assert!(!mem.jit_ram_snapshot(0x37FC, &mut bytes));
+        assert!(!mem.jit_ram_snapshot(0x4FF8, &mut bytes));
+
+        // Data in the other byte order needs the memory object.
+        mem.set_big_endian(true);
+        assert!(mem.jit_ram_page_host_ptr(0x2000, false).is_none());
+        assert!(mem.jit_ram_snapshot(0x2FFC, &mut bytes));
+        mem.set_big_endian(false);
+
+        // So does every access while the MPU checks them.
+        mem.init_mpu(MpuType::V7M8);
+        assert!(mem.jit_ram_page_host_ptr(0x2000, false).is_some());
+        mem.set_mpu_enabled(true);
+        assert!(mem.jit_ram_page_host_ptr(0x2000, false).is_none());
+        assert!(!mem.jit_ram_snapshot(0x2FFC, &mut bytes));
     }
 }

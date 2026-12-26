@@ -4,6 +4,11 @@
 pub use rax_isa_ebpf::memory::smir as memory;
 
 pub use rax_backend_emulator::ebpf::EbpfVcpu;
+#[cfg(all(
+    feature = "smir-jit",
+    any(target_arch = "aarch64", target_arch = "x86_64")
+))]
+pub use rax_isa_ebpf::jit;
 pub use rax_isa_ebpf::{EbpfCallFrame, EbpfConfig, EbpfCpu, EbpfExit, EbpfRegisters, EbpfTrap};
 pub use rax_model_ebpf::{decode, disasm, platform, verifier};
 

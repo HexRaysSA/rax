@@ -1,22 +1,28 @@
 //! Register and flag admission for x86-64 guests on AArch64.
+//!
+//! These gates belong to standalone functions that `Aarch64Lowerer` lowers
+//! without a CPU behind them. The CPU compiles its regions with
+//! `lower::aarch64::x86`, which has a form or an interpreter call for every
+//! instruction and needs no gate.
 
 mod nzcv;
 pub use nzcv::*;
 
 use super::x86_64::{
-    x86_adx_shape_valid, x86_bit_scan_shape_valid, x86_block_flag_live_out, x86_bmi_shape_valid,
-    x86_bswap_shape_valid, x86_carry_rotate_shape_valid, x86_count_shape_valid,
-    x86_cwd_shape_valid, x86_flag_defs, x86_flag_live_in, x86_flag_uses, x86_mulx_arch_shape_valid,
-    x86_ndd_double_shift_shape_valid, x86_word_full_mul_shape_valid, x86_xchg_shape_valid,
+    x86_adx_shape_valid, x86_bit_scan_shape_valid, x86_bmi_shape_valid, x86_bswap_shape_valid,
+    x86_carry_rotate_shape_valid, x86_count_shape_valid, x86_cwd_shape_valid, x86_flag_defs,
+    x86_flag_uses, x86_mulx_arch_shape_valid, x86_ndd_double_shift_shape_valid,
+    x86_word_full_mul_shape_valid, x86_xchg_shape_valid,
 };
+use crate::optimize::flags_observed_after;
 
 /// Decide whether x86-lifted SMIR can execute through the AArch64 identity-map
 /// trampoline without changing architectural meaning. This is intentionally a
 /// separate gate from [`super::is_aarch64_native_clobber_safe_excluding`], which models
 /// an AArch64 guest and therefore has different register and flag semantics.
 ///
-/// The initial production bridge is register-only and maps legacy x86 GPRs
-/// RAX..R15 to X0..X15. It admits only operations already in the scalar JIT
+/// It covers registers only and maps the legacy x86 GPRs RAX..R15 to X0..X15.
+/// It admits only operations already in the scalar JIT
 /// whitelist (plus validated BMI/ADX scalar forms), rejects virtual writes and
 /// non-legacy register operands, and applies an x86-specific flag-liveness pass:
 ///
@@ -47,7 +53,7 @@ pub fn is_x86_aarch64_native_clobber_safe_with_options(
     if !func.locals.is_empty() {
         return false;
     }
-    let flag_live_in = x86_flag_live_in(func, excluded);
+    let flags_after = flags_observed_after(func, |block| excluded.contains_key(&block));
     func.blocks
         .iter()
         .filter(|block| !excluded.contains_key(&block.id))
@@ -55,10 +61,9 @@ pub fn is_x86_aarch64_native_clobber_safe_with_options(
             if !block.phis.is_empty() {
                 return false;
             }
-            let flags_live_out = x86_block_flag_live_out(block, excluded, &flag_live_in);
             x86_aarch64_block_is_clobber_safe_with_options(
                 block,
-                flags_live_out,
+                flags_after[&block.id],
                 canonical_cf,
                 allow_mem,
             )

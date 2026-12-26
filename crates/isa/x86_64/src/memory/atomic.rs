@@ -65,8 +65,7 @@ impl Mmu {
                 };
                 let new = op.apply(old, operand, usize::from(size));
                 self.memory_domain.notify_host_write(ptr, usize::from(size));
-                self.code_pages
-                    .notify_write_host(ptr, usize::from(size), self.kick.as_ref());
+                self.notify_code_write(ptr, usize::from(size));
                 self.record(rax_contracts::MemAccess::Read, vaddr, size, old);
                 self.record(rax_contracts::MemAccess::Write, vaddr, size, new);
                 return Ok((old, new));
@@ -124,8 +123,7 @@ impl Mmu {
                 };
                 if ok {
                     self.memory_domain.notify_host_write(ptr, usize::from(size));
-                    self.code_pages
-                        .notify_write_host(ptr, usize::from(size), self.kick.as_ref());
+                    self.notify_code_write(ptr, usize::from(size));
                 }
                 self.record(rax_contracts::MemAccess::Read, vaddr, size, old);
                 if ok {
@@ -174,8 +172,7 @@ impl Mmu {
                 unsafe { atomic_ram::atomic_cas_128_le_ptr(ptr as *mut u8, expected, replacement) };
             if ok {
                 self.memory_domain.notify_host_write(ptr, 16);
-                self.code_pages
-                    .notify_write_host(ptr, 16, self.kick.as_ref());
+                self.notify_code_write(ptr, 16);
             }
             self.record(rax_contracts::MemAccess::Read, vaddr, 8, old.0);
             self.record(
@@ -238,8 +235,7 @@ impl Mmu {
                     )
                 };
                 self.memory_domain.notify_host_write(ptr, usize::from(size));
-                self.code_pages
-                    .notify_write_host(ptr, usize::from(size), self.kick.as_ref());
+                self.notify_code_write(ptr, usize::from(size));
                 let mask = if size == 8 {
                     u64::MAX
                 } else {

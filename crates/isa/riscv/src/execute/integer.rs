@@ -217,6 +217,11 @@ impl RiscVCpu {
             self.set_x(1, pc.wrapping_add(insn.len as u64));
         }
         self.pc = target & !1 & self.xmask();
+        #[cfg(all(
+            feature = "smir-jit",
+            any(target_arch = "x86_64", target_arch = "aarch64")
+        ))]
+        self.jit.observe_jump(insn, pc, self.pc);
         Ok(())
     }
 }

@@ -28,7 +28,7 @@ pub(crate) enum FpAccessFault {
     },
 }
 
-#[derive(Clone, Copy, Debug, serde::Serialize, serde::Deserialize)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub struct FpAccessContext {
     pub current_el: u8,
     pub secure: bool,

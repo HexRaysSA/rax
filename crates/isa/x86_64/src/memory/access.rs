@@ -203,6 +203,7 @@ impl Mmu {
             self.read_phys(paddr, &mut buf)?;
             buf[0]
         };
+        self.order_after_load();
         self.record(rax_contracts::MemAccess::Read, vaddr, 1, v as u64);
         Ok(v)
     }
@@ -224,6 +225,7 @@ impl Mmu {
                 self.read_phys(paddr, &mut buf)?;
                 u16::from_le_bytes(buf)
             };
+            self.order_after_load();
             self.record(rax_contracts::MemAccess::Read, vaddr, 2, v as u64);
             Ok(v)
         } else {
@@ -250,6 +252,7 @@ impl Mmu {
                 self.read_phys(paddr, &mut buf)?;
                 u32::from_le_bytes(buf)
             };
+            self.order_after_load();
             self.record(rax_contracts::MemAccess::Read, vaddr, 4, v as u64);
             Ok(v)
         } else {
@@ -276,6 +279,7 @@ impl Mmu {
                 self.read_phys(paddr, &mut buf)?;
                 u64::from_le_bytes(buf)
             };
+            self.order_after_load();
             self.record(rax_contracts::MemAccess::Read, vaddr, 8, v);
             Ok(v)
         } else {
@@ -333,10 +337,11 @@ impl Mmu {
 
         let paddr = self.translate(vaddr, AccessType::Write, sregs)?;
         if let Some(p) = self.ram_write_ptr::<1>(paddr) {
+            self.order_before_store();
             // SAFETY: ram_ptr verified [paddr, paddr+1) is in-RAM, non-MMIO.
             unsafe { atomic_ram::write_u8_relaxed_ptr(p as *mut u8, value) };
             self.memory_domain.notify_host_write(p, 1);
-            self.code_pages.notify_write_host(p, 1, self.kick.as_ref());
+            self.notify_code_write(p, 1);
         } else {
             self.write_phys(paddr, &[value])?;
         }
@@ -354,10 +359,11 @@ impl Mmu {
         if (vaddr & 0xFFF) <= 0xFFE {
             let paddr = self.translate(vaddr, AccessType::Write, sregs)?;
             if let Some(p) = self.ram_write_ptr::<2>(paddr) {
+                self.order_before_store();
                 // SAFETY: ram_ptr verified [paddr, paddr+2) is in-RAM, non-MMIO.
                 unsafe { atomic_ram::write_u16_le_relaxed_ptr(p as *mut u8, value) };
                 self.memory_domain.notify_host_write(p, 2);
-                self.code_pages.notify_write_host(p, 2, self.kick.as_ref());
+                self.notify_code_write(p, 2);
             } else {
                 self.write_phys(paddr, &value.to_le_bytes())?;
             }
@@ -378,10 +384,11 @@ impl Mmu {
         if (vaddr & 0xFFF) <= 0xFFC {
             let paddr = self.translate(vaddr, AccessType::Write, sregs)?;
             if let Some(p) = self.ram_write_ptr::<4>(paddr) {
+                self.order_before_store();
                 // SAFETY: ram_ptr verified [paddr, paddr+4) is in-RAM, non-MMIO.
                 unsafe { atomic_ram::write_u32_le_relaxed_ptr(p as *mut u8, value) };
                 self.memory_domain.notify_host_write(p, 4);
-                self.code_pages.notify_write_host(p, 4, self.kick.as_ref());
+                self.notify_code_write(p, 4);
             } else {
                 self.write_phys(paddr, &value.to_le_bytes())?;
             }
@@ -402,10 +409,11 @@ impl Mmu {
         if (vaddr & 0xFFF) <= 0xFF8 {
             let paddr = self.translate(vaddr, AccessType::Write, sregs)?;
             if let Some(p) = self.ram_write_ptr::<8>(paddr) {
+                self.order_before_store();
                 // SAFETY: ram_ptr verified [paddr, paddr+8) is in-RAM, non-MMIO.
                 unsafe { atomic_ram::write_u64_le_relaxed_ptr(p as *mut u8, value) };
                 self.memory_domain.notify_host_write(p, 8);
-                self.code_pages.notify_write_host(p, 8, self.kick.as_ref());
+                self.notify_code_write(p, 8);
             } else {
                 self.write_phys(paddr, &value.to_le_bytes())?;
             }

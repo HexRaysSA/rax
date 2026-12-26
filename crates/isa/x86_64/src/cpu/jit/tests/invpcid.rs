@@ -103,14 +103,15 @@ fn direct_invpcid_reads_exact_descriptor_and_flushes_translation_dependent_state
     configure_legacy(&mut vcpu, 0);
     let initial_flags = vcpu.regs.rflags;
     vcpu.jit_mem_trace = Some(Vec::new());
-    vcpu.jit_hot.insert(0x2000, 7);
+    let (translations, comparisons) = vcpu.mmu.code_generations();
 
     assert!(vcpu.step().expect("direct INVPCID").is_none());
 
     assert_eq!(vcpu.regs.rip, 5);
     assert_eq!(vcpu.regs.rflags, initial_flags);
     assert_eq!(observed_translation(&mut vcpu), NEW_PAGE);
-    assert!(vcpu.jit_hot.is_empty());
+    assert_ne!(vcpu.mmu.code_generations().0, translations);
+    assert_ne!(vcpu.mmu.code_generations().1, comparisons);
     assert_eq!(
         vcpu.jit_mem_trace.as_deref(),
         Some(
@@ -153,19 +154,19 @@ fn native_invpcid_matches_direct_for_legacy_and_apx_and_exits_at_the_handoff() {
         );
         let cache_key = (vcpu.regs.rip, vcpu.jit_mode_tag());
         vcpu.jit_cache.insert(cache_key, Some(region.clone()));
-        vcpu.jit_hot.insert(0x2000, 7);
-        vcpu.jit_ineligible.insert((0x3000, 0), vec![0xF4]);
-        vcpu.jit_ineligible_dirty.insert((0x3000, 0));
+        let (translations, comparisons) = vcpu.mmu.code_generations();
 
         vcpu.jit_run_region_native(&region);
 
         assert_eq!(vcpu.regs.rip, next_pc, "{name}");
         assert_eq!(vcpu.regs.rflags, initial_flags, "{name}");
         assert_eq!(observed_translation(&mut vcpu), NEW_PAGE, "{name}");
-        assert!(vcpu.jit_cache.is_empty(), "{name}");
-        assert!(vcpu.jit_hot.is_empty(), "{name}");
-        assert!(vcpu.jit_ineligible.is_empty(), "{name}");
-        assert!(vcpu.jit_ineligible_dirty.is_empty(), "{name}");
+        // The next entry checks the pages and the bytes of the region, which
+        // stays because its code is the same.
+        assert_ne!(vcpu.mmu.code_generations().0, translations, "{name}");
+        assert_ne!(vcpu.mmu.code_generations().1, comparisons, "{name}");
+        assert!(vcpu.jit_source_pages_accessible(&region), "{name}");
+        assert!(vcpu.jit_cache.contains_key(&cache_key), "{name}");
     }
 }
 
@@ -189,7 +190,8 @@ fn verified_invpcid_replays_the_same_descriptor_trace_and_exact_frontier() {
     assert_eq!(vcpu.regs.rip, 5);
     assert_eq!(vcpu.regs.rflags, initial_flags);
     assert_eq!(observed_translation(&mut vcpu), NEW_PAGE);
-    assert!(vcpu.jit_cache.is_empty());
+    // The verifier drops the regions if it finds a difference.
+    assert!(vcpu.jit_cache.contains_key(&cache_key));
 }
 
 #[test]
@@ -391,11 +393,15 @@ fn native_invpcid_dynamic_faults_replay_without_invalidation_or_partial_commit()
                 .unwrap();
         }
         let initial_flags = vcpu.regs.rflags;
+        // A CPU without APX does not admit the EVEX form. This region comes
+        // from a time when it had APX.
+        vcpu.set_apx_enabled(case.name == "APX");
         let region = Arc::new(
             vcpu.jit_compile_region()
                 .expect("compile dynamically guarded INVPCID")
                 .expect("dynamic INVPCID failure must not block native admission"),
         );
+        vcpu.set_apx_enabled(false);
         let cache_key = (vcpu.regs.rip, vcpu.jit_mode_tag());
         vcpu.jit_cache.insert(cache_key, Some(region.clone()));
         vcpu.jit_hot.insert(0x2000, 7);

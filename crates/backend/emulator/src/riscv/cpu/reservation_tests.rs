@@ -1,4 +1,5 @@
 use crate::riscv::RiscVVcpu;
+use crate::riscv::platform::UART_BASE;
 use rax_contracts::VCpu;
 use rax_isa_riscv::RiscVConfig;
 use rax_state::snapshot::CpuState;
@@ -238,22 +239,18 @@ fn uart_exclusives_fault_without_publishing_events() {
     use rax_isa_riscv::Memory;
     let mem = Arc::new(GuestMemoryMmap::from_ranges(&[(GuestAddress(0), 0x2000)]).unwrap());
     let mut cpu = shared_hart(mem.clone(), 0, 0, 4, false);
-    cpu.cpu.set_x(10, super::UART_BASE);
+    cpu.cpu.set_x(10, UART_BASE);
     assert!(matches!(cpu.cpu.step(), rax_isa_riscv::RiscVExit::Trap(_)));
     assert!(cpu.pending.lock().unwrap().is_empty());
-    let mut bridge = super::GuestBridge {
-        platform: None,
+    let mut bridge = super::GuestBridge::new(
         mem,
-        exclusive: cpu.exclusive.clone(),
-        pending: cpu.pending.clone(),
-        tohost_addr: cpu.tohost_addr.clone(),
-        devices_enabled: true,
-    };
-    assert!(
-        bridge
-            .store_conditional(super::UART_BASE, &[1; 4], false)
-            .is_err()
+        cpu.exclusive.clone(),
+        cpu.pending.clone(),
+        cpu.tohost_addr.clone(),
+        true,
+        None,
     );
+    assert!(bridge.store_conditional(UART_BASE, &[1; 4], false).is_err());
     assert!(cpu.pending.lock().unwrap().is_empty());
 }
 

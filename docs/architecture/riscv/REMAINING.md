@@ -24,7 +24,7 @@ privileged and edge cases, and additional (mostly optional) extensions.
   **scalar crypto** (Zknh SHA-256/512, Zksh SM3, Zksed SM4, Zkne/Zknd AES-32/AES-64).
 - **Zicsr + Zifencei**, user-visible counters (cycle/time/instret read paths).
 - **V (RVV 1.0) — the entire data path**: config (`vsetvl*`), all integer/FP
-  arithmetic, multiply/divide, FMA, reductions (incl. widening), fixed-point
+  arithmetic, multiply/divide, integer multiply-add, FMA, reductions (incl. widening), fixed-point
   (sat/avg/scaling/clip with `vxsat`/`vxrm`), mask ops, permutes (slide/gather/
   compress), widening/narrowing, all conversions (`vfcvt`/`vfwcvt`/`vfncvt` incl.
   rtz + round-to-odd), `vfrsqrt7`/`vfrec7`, and **all load/store addressing modes**
@@ -70,8 +70,9 @@ privileged and edge cases, and additional (mostly optional) extensions.
 These parts are missing:
 
 - **Sv48 and Sv57**: `satp` accepts only Bare mode and Sv39.
-- **Translation cache**: each access under Sv39 walks the page table, so fences
-  have no cached translation to invalidate.
+- **Translation cache of the interpreter**: each interpreted access under Sv39
+  walks the page table. Native code caches translations in its
+  [inline TLB](README.md#smir-and-native-execution).
 - **Physical memory protection**: the `pmpcfg*` and `pmpaddr*` CSRs do not exist,
   and no memory access is checked against a PMP region. Unmodified OpenSBI v1.8.1
   [runs without PMP](../../development/riscv-clint/README.md#synchronous-traps-in-the-virt-firmware-profile).
@@ -103,15 +104,18 @@ The end-to-end wiring is in `tests/suites/machine/riscv_virt/boot.rs` (UART @
 
 ## Tier 2 — ISA fidelity gaps (user-mode edge cases)
 
-The first item affects only unusual encodings. Valid programs can reach the other
-two: a vector `strlen` near an unmapped page trims `vl`, and a vector load or store
-restarted after a page fault begins with `vstart` above 0. RAX implements both.
+The first item affects only unusual encodings. Valid programs can reach the others.
+A vector `strlen` near an unmapped page trims `vl`, and a vector load or store
+restarted after a page fault begins with `vstart` above 0. RAX implements these two.
 
 - **Disagreements with QEMU on vector encodings** —
   `diff_v_reserved_encoding_validation` compares the encoding checks with QEMU.
   QEMU 11.0.3 rejects four of its control cases that RAX executes: `vwadd.vv` with
   separate registers at SEW 16, LMUL 1/8 and at SEW 32, LMUL 1/4, and
   `vwredsumu.vs` and `vfwredusum.vs` with `vs1` inside the `vs2` register group.
+- **Vector instructions without a QEMU comparison** — `vmacc`, `vnmsac`, `vmadd`,
+  `vnmsub`, `vfmv.v.f` and `vfmerge.vfm` have unit tests and native-versus-interpreter
+  tests, but `riscv_vector` has no cases for them.
 - **`vleff` fault-trim path** — the non-fault path is compared with QEMU (identical
   to `vle`). The "trim `vl` on a fault past element 0, suppress the trap" path has a
   native-versus-interpreter test but no QEMU comparison, because the scratch window
@@ -128,7 +132,8 @@ Recently closed optional slices:
 
 - **Zacas** — atomic compare-and-swap (`amocas.w/d/q`), including RV64
   register-pair `.q`.
-- **Zawrs** — wait-on-reservation (`wrs.nto`/`wrs.sto`) as single-hart no-ops.
+- **Zawrs** — wait-on-reservation (`wrs.nto`/`wrs.sto`). Both return at once, and
+  give the host thread away in a long wait loop.
 - **Zicboz / Zicbom / Zicbop** — cache-block zero/management/prefetch.
 - **Zihintpause** (`pause`) and **Zihintntl** (`ntl.*` compressed/uncompressed).
 - **Zbkb RV32 bit shuffles** — `zip`/`unzip` decode/disasm/execute as RV32-only
@@ -140,10 +145,11 @@ Recently closed optional slices:
 - **Privileged/H decode parity slice** — `uret`, legacy `sfence.vm`,
   `sfence.vma`, Svinval (`sinval.vma`, `sfence.w.inval`, `sfence.inval.ir`),
   H fences/invalidation, and H virtual load/store encodings decode/disassemble.
-  Translations are not cached, so the interpreter has nothing to flush. With the
-  JIT, `sfence.vma`, `sinval.vma`, `hfence.gvma` and `hinval.gvma` drop the hart's
-  native code and its fast TLB. H virtual loads/stores use the hart's ordinary
-  memory access without a second translation stage.
+  The interpreter caches no translations. With the JIT, `sfence.vma` and
+  `sinval.vma` drop the inline TLB entries of the address or address space that
+  they name, `hfence.gvma` and `hinval.gvma` drop all of them, and native code
+  checks its physical pages again before it runs. H virtual loads/stores use the
+  hart's ordinary memory access without a second translation stage.
 - **IDA compatibility `sltw`** — Hex-Rays/IDA decodes the non-standard RV64
   OP-32 `funct7=0, funct3=2` table entry as `sltw`. rax supports it behind the
   opt-in `xida_sltw` flag; it remains disabled in `rv64gc()` because standard
@@ -186,8 +192,9 @@ Remaining optional groups:
   nested virtualization is ever a goal; large). Basic H opcodes are decoded as
   described above.
 - **Sstc** (`stimecmp`), **Svnapot/Svpbmt**, **Sscofpmf** — S-mode add-ons that
-  pair with Tier 1. Sv39 walks are not cached, so Svinval needs no further work
-  until RAX caches translations.
+  pair with Tier 1. Svinval acts at once: `sinval.vma` invalidates like
+  `sfence.vma`, and `sfence.w.inval` and `sfence.inval.ir` have nothing left to
+  do.
 
 ---
 
@@ -202,8 +209,11 @@ Remaining optional groups:
   branches with QEMU, and the compressed corpus includes `c.lui`. The 32-bit
   `lui`, `auipc`, `jal` and `jalr` encodings are covered by unit tests only; a
   PC-aware oracle variant could fold them into the differential sweep.
-- **Native code under Sv39** — while Sv39 translation is active, RISC-V code runs
-  in the interpreter. The JIT covers `rax-user` and untranslated machine code.
+- **Device accesses in native code** — an access to the CLINT, the PLIC or the
+  UART leaves the region, and the interpreter repeats the instruction.
+- **Vector instructions without generated code** — the
+  [architecture page](README.md#smir-and-native-execution) lists the vector
+  instructions and configurations that call the interpreter's vector unit.
 
 ---
 

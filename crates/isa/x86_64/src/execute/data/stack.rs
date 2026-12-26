@@ -228,7 +228,7 @@ pub fn pop_sreg(
         _ => unreachable!("x86 stack-address width changed"),
     }
     if matches!(target, X86SegmentLoadTarget::Ss) {
-        vcpu.suppress_user_step();
+        vcpu.inhibit_events_after_stack_segment_load();
     }
     vcpu.regs.rip += ctx.cursor as u64;
     Ok(None)
@@ -377,14 +377,11 @@ pub fn pusha(vcpu: &mut X86_64Vcpu, ctx: &mut InsnContext) -> Result<Option<Vcpu
         let si = (vcpu.regs.rsi & 0xFFFF) as u16;
         let di = (vcpu.regs.rdi & 0xFFFF) as u16;
 
-        vcpu.push16(ax)?;
-        vcpu.push16(cx)?;
-        vcpu.push16(dx)?;
-        vcpu.push16(bx)?;
-        vcpu.push16(sp)?;
-        vcpu.push16(bp)?;
-        vcpu.push16(si)?;
-        vcpu.push16(di)?;
+        vcpu.with_restartable_stack(|vcpu| {
+            [ax, cx, dx, bx, sp, bp, si, di]
+                .into_iter()
+                .try_for_each(|value| vcpu.push16(value))
+        })?;
     } else {
         // PUSHAD - push 32-bit registers: EAX, ECX, EDX, EBX, ESP, EBP, ESI, EDI
         let eax = (vcpu.regs.rax & 0xFFFFFFFF) as u32;
@@ -396,14 +393,11 @@ pub fn pusha(vcpu: &mut X86_64Vcpu, ctx: &mut InsnContext) -> Result<Option<Vcpu
         let esi = (vcpu.regs.rsi & 0xFFFFFFFF) as u32;
         let edi = (vcpu.regs.rdi & 0xFFFFFFFF) as u32;
 
-        vcpu.push32(eax)?;
-        vcpu.push32(ecx)?;
-        vcpu.push32(edx)?;
-        vcpu.push32(ebx)?;
-        vcpu.push32(esp)?;
-        vcpu.push32(ebp)?;
-        vcpu.push32(esi)?;
-        vcpu.push32(edi)?;
+        vcpu.with_restartable_stack(|vcpu| {
+            [eax, ecx, edx, ebx, esp, ebp, esi, edi]
+                .into_iter()
+                .try_for_each(|value| vcpu.push32(value))
+        })?;
     }
 
     vcpu.regs.rip += ctx.cursor as u64;
@@ -430,14 +424,13 @@ pub fn popa(vcpu: &mut X86_64Vcpu, ctx: &mut InsnContext) -> Result<Option<VcpuE
 
     if is_16bit {
         // POPA - pop 16-bit registers: DI, SI, BP, skip SP, BX, DX, CX, AX
-        let di = vcpu.pop16()?;
-        let si = vcpu.pop16()?;
-        let bp = vcpu.pop16()?;
-        let _ = vcpu.pop16()?; // Skip SP value on stack
-        let bx = vcpu.pop16()?;
-        let dx = vcpu.pop16()?;
-        let cx = vcpu.pop16()?;
-        let ax = vcpu.pop16()?;
+        let mut values = [0; 8];
+        vcpu.with_restartable_stack(|vcpu| {
+            values
+                .iter_mut()
+                .try_for_each(|value| vcpu.pop16().map(|popped| *value = popped))
+        })?;
+        let [di, si, bp, _sp, bx, dx, cx, ax] = values;
 
         // Update only the lower 16 bits of registers
         vcpu.regs.rdi = (vcpu.regs.rdi & !0xFFFF) | (di as u64);
@@ -449,14 +442,13 @@ pub fn popa(vcpu: &mut X86_64Vcpu, ctx: &mut InsnContext) -> Result<Option<VcpuE
         vcpu.regs.rax = (vcpu.regs.rax & !0xFFFF) | (ax as u64);
     } else {
         // POPAD - pop 32-bit registers: EDI, ESI, EBP, skip ESP, EBX, EDX, ECX, EAX
-        let edi = vcpu.pop32()?;
-        let esi = vcpu.pop32()?;
-        let ebp = vcpu.pop32()?;
-        let _ = vcpu.pop32()?; // Skip ESP value on stack
-        let ebx = vcpu.pop32()?;
-        let edx = vcpu.pop32()?;
-        let ecx = vcpu.pop32()?;
-        let eax = vcpu.pop32()?;
+        let mut values = [0; 8];
+        vcpu.with_restartable_stack(|vcpu| {
+            values
+                .iter_mut()
+                .try_for_each(|value| vcpu.pop32().map(|popped| *value = popped))
+        })?;
+        let [edi, esi, ebp, _esp, ebx, edx, ecx, eax] = values;
 
         vcpu.regs.rdi = edi as u64;
         vcpu.regs.rsi = esi as u64;

@@ -12,11 +12,23 @@
 use super::CpuAddressSpace;
 use super::{AccessFault, AccessFaultKind, Isa, host_nanos, trace_instruction};
 use rax_core::error::{GuestMemoryFault, MemoryAccessKind, MemoryFaultKind};
+use rax_core::sync::VcpuKick;
+#[cfg(all(
+    feature = "smir-jit",
+    any(target_arch = "x86_64", target_arch = "aarch64")
+))]
+use rax_core::sync::kick_bits;
 use rax_isa_arm::aarch64::{AArch64Config, AArch64Cpu};
 use rax_memory::atomic_ram::{self, RamAtomicOp};
 use rax_model_arm::common::cpu::{AccessType, ArmCpu, ArmError, CpuExit, MemoryFaultType};
 use rax_model_arm::common::memory::{ArmMemory, MemResult, MemoryError, MmioHandler};
 use rax_user_core::mm::AddressSpace;
+#[cfg(all(
+    feature = "smir-jit",
+    any(target_arch = "x86_64", target_arch = "aarch64")
+))]
+use rax_user_core::mm::CodeChanges;
+use std::sync::Arc;
 use std::sync::atomic::Ordering;
 
 /// [`ArmMemory`] over a user address space, with a physical exclusive monitor
@@ -28,6 +40,8 @@ pub type UserArmMemory = MemoryWithSpace<AddressSpace>;
 pub struct MemoryWithSpace<M: CpuAddressSpace = AddressSpace> {
     space: M,
     exclusive: rax_memory::reservations::Monitor,
+    /// The monitor knows the kick of the core.
+    has_store_kick: bool,
 }
 
 impl UserArmMemory {
@@ -42,7 +56,11 @@ impl<M: CpuAddressSpace> MemoryWithSpace<M> {
     pub fn with_space(space: M) -> Self {
         let exclusive =
             rax_memory::reservations::MemoryDomain::for_memory(space.physical_memory()).register();
-        MemoryWithSpace { space, exclusive }
+        MemoryWithSpace {
+            space,
+            exclusive,
+            has_store_kick: false,
+        }
     }
 
     /// Natural alignment and a width of at most 16 bytes keep the transaction
@@ -123,7 +141,7 @@ impl<M: CpuAddressSpace> ArmMemory for MemoryWithSpace<M> {
 
     fn write(&mut self, addr: u64, data: &[u8]) -> MemResult<()> {
         self.space
-            .write(addr, data)
+            .store(addr, data, &self.exclusive)
             .map_err(|f| to_memory_error(f, data.len()))
     }
 
@@ -138,7 +156,42 @@ impl<M: CpuAddressSpace> ArmMemory for MemoryWithSpace<M> {
     }
 
     fn jit_ram_page_host_ptr(&self, phys_page: u64, write: bool) -> Option<*mut u8> {
-        self.space.jit_ram_page_host_ptr(phys_page, write)
+        // Inline atomics and accesses that share a translation load through
+        // write pointers. A page can be writable without being readable.
+        let readable = self.space.jit_ram_page_host_ptr(phys_page, false)?;
+        if write {
+            self.space.direct_store_page(phys_page, &self.exclusive)
+        } else {
+            Some(readable)
+        }
+    }
+
+    /// Accesses go through the page permissions and populate their pages, and
+    /// nothing else can observe them.
+    fn jit_admits_access(&self, addr: u64, len: usize, write: bool) -> Option<bool> {
+        let access = if write {
+            MemoryAccessKind::Write
+        } else {
+            MemoryAccessKind::Read
+        };
+        Some(self.space.probe(addr, len, access).is_ok())
+    }
+
+    fn begin_direct_stores(&mut self, kick: &Arc<VcpuKick>) -> bool {
+        if !self.has_store_kick {
+            // The memory belongs to one core for its whole life.
+            self.exclusive.set_store_kick(kick.clone());
+            self.has_store_kick = true;
+        }
+        self.exclusive.begin_direct_stores()
+    }
+
+    fn end_direct_stores(&mut self) {
+        self.exclusive.end_direct_stores();
+    }
+
+    fn take_store_revocation(&mut self) -> bool {
+        self.exclusive.take_revocation()
     }
 
     fn atomic_rmw_le(
@@ -236,6 +289,16 @@ impl<M: CpuAddressSpace> ArmMemory for MemoryWithSpace<M> {
         self.exclusive.clear();
     }
 
+    /// The threads of a process run in parallel, and a thread can be created
+    /// after native code was compiled for the first one.
+    fn has_unknown_writers(&self) -> bool {
+        true
+    }
+
+    fn has_concurrent_writers(&self) -> bool {
+        !self.exclusive.domain().has_single_monitor()
+    }
+
     fn requires_alignment(&self) -> bool {
         false
     }
@@ -294,6 +357,12 @@ pub struct CpuWithSpace<M: CpuAddressSpace = AddressSpace> {
         any(target_arch = "x86_64", target_arch = "aarch64")
     ))]
     code_epoch: u64,
+    /// [`CpuAddressSpace::mapping_epoch`] of the core's page pointers.
+    #[cfg(all(
+        feature = "smir-jit",
+        any(target_arch = "x86_64", target_arch = "aarch64")
+    ))]
+    mapping_epoch: Option<u64>,
 }
 
 impl A64UserCpu {
@@ -326,6 +395,7 @@ impl<M: CpuAddressSpace> CpuWithSpace<M> {
         };
         let mut cpu = AArch64Cpu::new(config, Box::new(MemoryWithSpace::with_space(space.clone())));
         cpu.enter_el0();
+        space.register_kick(cpu.kick());
         CpuWithSpace {
             cpu,
             space: space.clone(),
@@ -335,14 +405,22 @@ impl<M: CpuAddressSpace> CpuWithSpace<M> {
                 any(target_arch = "x86_64", target_arch = "aarch64")
             ))]
             code_epoch: space.code_epoch(),
+            #[cfg(all(
+                feature = "smir-jit",
+                any(target_arch = "x86_64", target_arch = "aarch64")
+            ))]
+            mapping_epoch: None,
         }
     }
 
     /// A new CPU for another thread of the same process with this CPU's
     /// register state (X0-X30, SP, PC, NZCV, V0-V31, FPCR, FPSR, TPIDR_EL0,
-    /// TPIDRRO_EL0), complete EL0 PSTATE, and architectural signing context.
+    /// TPIDRRO_EL0), complete EL0 PSTATE, and architectural signing context. Both
+    /// CPUs share the native code that they compile.
     pub fn clone_thread(&self) -> Self {
-        self.clone_to_space(&self.space)
+        let mut thread = self.clone_to_space(&self.space);
+        thread.cpu.share_native_code_with(&self.cpu);
+        thread
     }
 
     /// Copy user state into a fresh CPU over the selected address space.
@@ -381,6 +459,41 @@ impl<M: CpuAddressSpace> CpuWithSpace<M> {
     /// Discards the core's compiled native code.
     pub fn discard_native_code(&mut self) {
         self.cpu.clear_jit_cache();
+    }
+
+    /// Accounts for mappings or code that another thread changed. Native code
+    /// that did not change is kept.
+    pub fn refresh_native_code(&mut self) {
+        #[cfg(all(
+            feature = "smir-jit",
+            any(target_arch = "x86_64", target_arch = "aarch64")
+        ))]
+        self.synchronize_native_code();
+    }
+
+    /// Drops the page pointers and the compiled code that changes of the address
+    /// space made stale since the last call.
+    #[cfg(all(
+        feature = "smir-jit",
+        any(target_arch = "x86_64", target_arch = "aarch64")
+    ))]
+    fn synchronize_native_code(&mut self) {
+        // A change after this raises the kick again, which ends native code.
+        self.cpu.kick().take(kick_bits::TLB | kick_bits::SMC);
+        match super::take_code_changes(&self.space, &mut self.code_epoch) {
+            CodeChanges::None => {}
+            CodeChanges::Ranges(ranges) => {
+                for (start, len) in ranges {
+                    self.cpu.discard_native_code_in(start, len);
+                }
+            }
+            CodeChanges::All => self.discard_native_code(),
+        }
+        let current = self.space.mapping_epoch();
+        if current.is_none() || self.mapping_epoch != current {
+            self.cpu.forget_jit_data_pointers();
+            self.mapping_epoch = current;
+        }
     }
 
     /// Mutable access to the underlying core.
@@ -488,17 +601,9 @@ impl<M: CpuAddressSpace> CpuWithSpace<M> {
             any(target_arch = "x86_64", target_arch = "aarch64")
         ))]
         if native {
-            if !matches!(
-                super::take_code_changes(&self.space, &mut self.code_epoch),
-                rax_user_core::mm::CodeChanges::None
-            ) {
-                self.discard_native_code();
-            } else {
-                // Flush inline fast-TLB entries and have every region checked
-                // again across syscall / thread-yield boundaries so data mmap/
-                // munmap/mprotect/COW updates and out-of-band code writes are
-                // observed immediately.
-                self.cpu.invalidate_jit_fast_tlb();
+            self.synchronize_native_code();
+            if !self.space.reports_code_changes() {
+                self.cpu.recheck_native_code();
             }
         }
         // The system counter advances with host time: CNTFRQ_EL0 ticks per
@@ -559,6 +664,13 @@ impl<M: CpuAddressSpace> CpuWithSpace<M> {
                 return A64Exit::Internal(error);
             }
             let mut pc = self.cpu.get_pc();
+            #[cfg(all(
+                feature = "smir-jit",
+                any(target_arch = "x86_64", target_arch = "aarch64")
+            ))]
+            if native && self.cpu.kick().peek() & (kick_bits::TLB | kick_bits::SMC) != 0 {
+                self.synchronize_native_code();
+            }
             #[cfg(all(
                 feature = "smir-jit",
                 any(target_arch = "x86_64", target_arch = "aarch64")

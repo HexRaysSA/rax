@@ -2,8 +2,19 @@
 
 mod cluster;
 mod debugger;
+mod decoded;
 mod dma;
 mod hardware;
+#[cfg(all(
+    feature = "smir-jit",
+    any(target_arch = "x86_64", target_arch = "aarch64")
+))]
+mod regions;
+#[cfg(all(
+    feature = "smir-jit",
+    any(target_arch = "x86_64", target_arch = "aarch64")
+))]
+mod services;
 mod transaction;
 mod vcpu;
 
@@ -109,11 +120,15 @@ pub struct HexagonVcpu {
     pub(crate) hvm: Option<crate::hvm::Hvm>,
     pub(crate) hardware: Option<Box<crate::hardware::Hardware>>,
     core: Option<HexagonCore>,
+    /// The caller has the lock of `core`, and `hardware` is newer than it.
+    holds_core: bool,
     dma: crate::HexagonDma,
     pub(crate) halted: bool,
     pub(crate) pending_mmio: Option<MmioPending>,
     pending_packet: Option<PacketState>,
     pub(crate) effects: transaction::PacketEffects,
+    /// Allocation for the next image of the registers at a packet boundary.
+    spare_registers: Option<Box<HexagonRegisters>>,
     debugger: debugger::DebugState,
     #[cfg(all(
         feature = "smir-jit",
@@ -126,6 +141,7 @@ pub struct HexagonVcpu {
     pub(crate) clocks: crate::HexagonClockControls,
     // One entry per non-extender instruction, preserved across MMIO.
     packet_producers: Vec<Option<u8>>,
+    decoded_words: decoded::DecodedWords,
     pub(crate) _isa: HexagonIsa,
     pub(crate) endian: Endianness,
     /// In-flight HVX vector writes for the current packet (committed at packet
@@ -156,8 +172,6 @@ pub struct HexagonVcpu {
     checkpoint_publication: Option<PendingPublication>,
     /// Asynchronous wakeup/exit-request handle shared with VMM / HVM cluster.
     kick: Arc<rax_core::sync::VcpuKick>,
-    /// Optional multi-VP HVM cluster shared across Hexagon VPs in SMP mode.
-    hvm_cluster: Option<Arc<crate::hvm::cluster::HvmCluster>>,
 }
 
 struct PendingPublication {
@@ -175,11 +189,13 @@ impl HexagonVcpu {
             hvm: None,
             hardware: None,
             core: None,
+            holds_core: false,
             dma: Default::default(),
             halted: false,
             pending_mmio: None,
             pending_packet: None,
             effects: Default::default(),
+            spare_registers: None,
             debugger: Default::default(),
             #[cfg(all(
                 feature = "smir-jit",
@@ -190,6 +206,7 @@ impl HexagonVcpu {
             user_packet_count_access: None,
             clocks: Default::default(),
             packet_producers: Vec::new(),
+            decoded_words: Default::default(),
             _isa: isa,
             endian,
             new_v: [None; 32],
@@ -202,7 +219,6 @@ impl HexagonVcpu {
             packets: 0,
             checkpoint_publication: None,
             kick: Arc::new(rax_core::sync::VcpuKick::new()),
-            hvm_cluster: None,
         }
     }
 
@@ -217,9 +233,8 @@ impl HexagonVcpu {
             self.kick = kick;
         }
         if let Some(hvm) = &mut self.hvm {
-            hvm.attach_cluster(self.id, cluster.clone());
+            hvm.attach_cluster(self.id, cluster);
         }
-        self.hvm_cluster = Some(cluster);
     }
 
     fn ensure_isa_supports(
@@ -362,6 +377,10 @@ impl HexagonVcpu {
         self.set_pc(pc);
     }
 
+    fn malformed_packet(&self, pc: u32) -> Error {
+        self.invalid_packet(pc, format!("invalid Hexagon packet at {pc:#010x}"))
+    }
+
     fn step_packet(&mut self) -> Result<Option<VcpuExit>> {
         let resuming = self.pending_packet.is_some();
         let mut state = self
@@ -375,11 +394,7 @@ impl HexagonVcpu {
         // persist across an MMIO suspend/resume of the same packet).
         if !resuming {
             self.packet_producers.clear();
-            self.new_v = [None; 32];
-            self.new_q = [None; 4];
-            self.new_v_tmp = [None; 32];
-            self.gather_tmp = None;
-            self.vector_store_source = None;
+            self.clear_vector_writes();
             // Forwarded reads issue once, after admission. The value is
             // also retained if an intervening scalar slot suspends on MMIO.
             let mut vector_inputs = Vec::new();
@@ -392,14 +407,8 @@ impl HexagonVcpu {
                 let w = self.fetch_word(scan_pc)?;
                 *entry = Some(w);
                 let pb = (w >> 14) & 0x3;
-                let illegal = || {
-                    self.invalid_packet(
-                        state.packet_pc,
-                        format!("invalid Hexagon packet at {:#010x}", state.packet_pc),
-                    )
-                };
                 if !rules.word(w) {
-                    return Err(illegal());
+                    return Err(self.malformed_packet(state.packet_pc));
                 }
                 if pb == 0 {
                     let (high, low) = decode::decode_duplex_extended(w, self._isa, extension)
@@ -412,7 +421,7 @@ impl HexagonVcpu {
                     if !rules.accept(&high.insn, high.opcode, self._isa)
                         || !rules.accept(&low.insn, low.opcode, self._isa)
                     {
-                        return Err(illegal());
+                        return Err(self.malformed_packet(state.packet_pc));
                     }
                     forwarded.observe(&high.insn, extension);
                     forwarded.observe(&low.insn, None);
@@ -421,7 +430,8 @@ impl HexagonVcpu {
                     break;
                 }
                 let prefix = extension.take();
-                let (decoded, _) = decode::packet_word(w, prefix, self._isa).map_err(|why| {
+                let decoded = self.decoded_words.get(w, prefix, self._isa);
+                let (decoded, _) = decoded.map_err(|why| {
                     self.invalid_packet(
                         state.packet_pc,
                         format!("Hexagon {why} on {:?} at {scan_pc:#010x}", self._isa),
@@ -429,10 +439,10 @@ impl HexagonVcpu {
                 })?;
                 let insn = decoded.insn;
                 if self.hvm.is_some() && matches!(insn, DecodedInsn::Unknown(_)) {
-                    return Err(illegal());
+                    return Err(self.malformed_packet(state.packet_pc));
                 }
                 if !rules.accept(&insn, decoded.opcode, self._isa) {
-                    return Err(illegal());
+                    return Err(self.malformed_packet(state.packet_pc));
                 }
                 if scan_pc != state.packet_pc || pb != 0b11 {
                     forwarded.observe(&insn, prefix);
@@ -746,9 +756,11 @@ impl HexagonVcpu {
 
             let cur_immext = immext;
             let (decoded, result_gpr) =
-                decode::packet_word(word, immext, self._isa).map_err(|why| {
-                    Error::Emulator(format!("Hexagon {why} on {:?} at {pc:#010x}", self._isa))
-                })?;
+                self.decoded_words
+                    .get(word, immext, self._isa)
+                    .map_err(|why| {
+                        Error::Emulator(format!("Hexagon {why} on {:?} at {pc:#010x}", self._isa))
+                    })?;
             immext = None;
             self.ensure_isa_supports(word, &decoded.insn, decoded.opcode)?;
 

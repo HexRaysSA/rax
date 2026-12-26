@@ -459,6 +459,10 @@ pub struct Armv7Cpu {
     /// ARM926 c10 register shadow. VMSAv5 currently walks on every access.
     #[serde(skip)]
     pub tlb_lockdown: u32,
+    /// Counts CP15 writes that can change address translation, so that cached
+    /// translations of the native runtime can follow them.
+    #[serde(skip)]
+    pub(crate) translation_writes: u32,
     /// ARM926EJ-S CP14 (`opc1 = 7`) Jazelle DBX state (`JIDR`, `JOSCR`, `JMCR`).
     #[serde(skip)]
     pub jazelle: super::execute::jazelle::JazelleState,
@@ -508,8 +512,11 @@ pub struct Armv7Cpu {
     /// Whether CPU is halted (WFI)
     pub is_halted: bool,
 
-    // Shifter output (set by shift operations)
+    // Shifter output. Each instruction sets it before its use, and native code
+    // leaves it alone, so checkpoints do not record it.
+    #[serde(serialize_with = "serialize_temporary")]
     pub carry_out: bool,
+    #[serde(serialize_with = "serialize_temporary")]
     pub overflow: bool,
 
     /// VFP/NEON register file and FP system registers.
@@ -518,6 +525,14 @@ pub struct Armv7Cpu {
     /// CP15 system-control coprocessor (SCTLR/TTBR/DACR/FSR/FAR/...): the
     /// source of truth for MCR/MRC p15 and the v6 MMU configuration.
     pub cp15: crate::aarch32::system::cp15::Cp15State,
+}
+
+/// Writes the reset value of a flag that no later instruction reads.
+fn serialize_temporary<S: serde::Serializer>(
+    _flag: &bool,
+    serializer: S,
+) -> std::result::Result<S::Ok, S::Error> {
+    serializer.serialize_bool(false)
 }
 
 impl Default for Armv7Cpu {
@@ -540,6 +555,7 @@ impl Armv7Cpu {
             tcm: Default::default(),
             dcc: Default::default(),
             tlb_lockdown: 0,
+            translation_writes: 0,
             jazelle: Default::default(),
             xscale: Default::default(),
             instruction_size: 4,
@@ -862,6 +878,14 @@ impl Armv7Cpu {
     /// Check if current mode is privileged.
     pub fn is_privileged(&self) -> bool {
         self.cpsr.mode != ProcessorMode::User as u8
+    }
+
+    /// Whether data accesses are big-endian, which CPSR.E selects, and SCTLR.B
+    /// on cores before ARMv7.
+    pub fn has_big_endian_data(&self) -> bool {
+        let has_b_bit =
+            || self.core_profile().isa.arch_rank() < rax_core::guest::Aarch32Isa::V7A.arch_rank();
+        self.cpsr.e || (self.cp15.sctlr.b() && has_b_bit())
     }
 
     /// Check if in User or System mode (no SPSR).

@@ -122,6 +122,14 @@ impl X86_64Vcpu {
         Ok(None)
     }
 
+    /// Mask register of VBLENDVPS, VBLENDVPD and VPBLENDVB in bits 7:4 of the
+    /// immediate. Bit 7 has no effect outside 64-bit mode (Intel SDM Vol. 2,
+    /// BLENDVPD).
+    pub(crate) fn vex_immediate_register(&self, immediate: u8) -> usize {
+        let registers = if self.sregs.cs.l { 0x0F } else { 0x07 };
+        usize::from((immediate >> 4) & registers)
+    }
+
     pub(crate) fn execute_vex_blendv(
         &mut self,
         ctx: &mut InsnContext,
@@ -131,7 +139,7 @@ impl X86_64Vcpu {
     ) -> Result<Option<VcpuExit>> {
         let (reg, rm, is_memory, addr, _) = self.decode_modrm(ctx)?;
         let imm8 = ctx.consume_u8()?;
-        let mask_reg = ((imm8 >> 4) & 0x0F) as usize;
+        let mask_reg = self.vex_immediate_register(imm8);
         let xmm_dst = reg as usize;
         let xmm_src1 = vvvv as usize;
         let count = if vex_l == 1 { 8 } else { 4 };

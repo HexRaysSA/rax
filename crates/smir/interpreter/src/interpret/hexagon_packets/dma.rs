@@ -38,7 +38,7 @@ impl PacketMemory<'_> {
         if let ArchRegState::Hexagon(h) = &mut context.arch_regs
             && h.dma.running()
         {
-            h.dma.tick(&mut DmaPort(self));
+            h.dma.tick(context.insn_count, &mut DmaPort(self));
             // A stalled background request is not an exception of the
             // unrelated instruction about to issue. Retry on DMWait/Poll.
             self.hardware.fault.set(None);

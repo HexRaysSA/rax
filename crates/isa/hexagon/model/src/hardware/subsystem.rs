@@ -100,6 +100,17 @@ impl Hardware {
         self.latch(signal);
     }
 
+    /// Packets until a timer output can raise a line, at least one. The poll
+    /// before the packet after them can be the first to take the interrupt.
+    pub fn packets_until_timer(&self) -> u64 {
+        self.devices
+            .as_deref()
+            .and_then(|devices| devices.next_output(self.timer()))
+            .map_or(u64::MAX, |packets| {
+                u64::try_from(packets).unwrap_or(u64::MAX).max(1)
+            })
+    }
+
     pub(super) fn poll_wait_timer(&mut self, lines: u32) {
         if self.thread_state() != ThreadState::Waiting || lines == 0 {
             return;

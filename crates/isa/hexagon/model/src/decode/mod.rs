@@ -45,8 +45,9 @@ pub const SUPERVISOR_PRIVILEGE: u8 = 0x1b;
 use memory::*;
 pub use packet::frames;
 pub use packet::{
-    MULTIPLE_REGISTER_WRITES, PacketRules, check_opcode, loop_ends, new_predicate_source,
-    predicate_producer, scalar_new_field, scalar_new_source, scalar_write_predicate,
+    MULTIPLE_REGISTER_WRITES, OpcodeRestriction, PacketRules, check_opcode, loop_ends,
+    new_predicate_source, predicate_producer, scalar_new_field, scalar_new_source,
+    scalar_write_predicate,
 };
 #[cfg(feature = "decoder")]
 pub use packet::{decode, packet_word};

@@ -2,6 +2,7 @@
 
 use std::collections::HashMap;
 
+use super::super::jit::OperandResult;
 use super::X86_64Lowerer;
 use crate::regalloc::PhysReg;
 use crate::{LowerError, X86_GUEST_VECTOR_SCRATCH_OFFSET, X86_JIT_VECTOR_SCRATCH_INDEX};
@@ -39,6 +40,21 @@ impl X86_64Lowerer {
             OpKind::Load { addr, .. } => addr,
             _ => unreachable!("validated VEX scalar conversion starts with a scalar load"),
         };
+        let size = sequence.encoding.memory_size;
+        let destination = sequence.encoding.destination;
+        let emitted = match sequence.encoding.kind {
+            X86VexScalarConvertMemoryKind::FpToInt { .. } => {
+                let result = OperandResult::Register(destination);
+                self.try_emit_vex_operand(block, index, true, address, size, result)?
+            }
+            X86VexScalarConvertMemoryKind::FpConvert { .. }
+            | X86VexScalarConvertMemoryKind::IntToFp { .. } => {
+                self.try_emit_vex_source_operand(block, index, address, size, destination)?
+            }
+        };
+        if emitted {
+            return Ok(Some(sequence.consumed));
+        }
         self.emit_jit_vector_mem_helper(
             block.ops[index].guest_pc,
             true,

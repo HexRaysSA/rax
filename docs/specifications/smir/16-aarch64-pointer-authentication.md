@@ -31,6 +31,9 @@ Default CPU feature bits are unchanged. ID-register fields report the selected
 algorithm/profile only when its PAuth feature is enabled. Reset clears keys and
 SCTLR authentication enables while retaining the configured algorithm/profile.
 This is keyed execution; the previous FEAT_PACIMP identity model is removed.
+`crates/state/src/arm/aarch64/pauth/vector.rs` computes both algorithms with the
+byte table lookups of the host, SSSE3 on x86-64 and Advanced SIMD on AArch64.
+Other hosts compute cell by cell. The unit tests compare the two forms.
 
 Five independent 128-bit keys occupy the existing architectural system-register
 storage: APIA, APIB, APDA, APDB and APGA. PAC/AUT use the selected key and
@@ -56,7 +59,7 @@ that does not advertise a wider architectural translation capability.
 | Optimizer | Architectural state remains observable at helper/fault boundaries; instruction frames survive optimization | `crates/smir/src/optimize/`, `crates/smir/src/ir/arm_instruction.rs` |
 | AArch64 native | Opt-in scoped helper ABI; guest GPR/NZCV/FP preservation; conditional branches retain retirement markers | `crates/smir/src/lower/aarch64/{pauth,blocks,branch}.rs` |
 | x86-64 native | State-backed opt-in helper lowering; cross-checks and supplementary translated execution pass; physical x86-64 execution pending | `crates/smir/src/lower/cross/arm/aarch64/x86_64/` |
-| CPU JIT | Exact one-instruction PAuth regions, dynamic state and code revalidation, precise dispatcher exits | `crates/isa/arm/src/aarch64/jit/{pauth,pauth_user}.rs` |
+| CPU JIT | Exact one-instruction PAuth regions, dynamic state and code revalidation, precise dispatcher exits. Multi-block regions use recorded results of earlier executions with the same operands, keys and controls, and otherwise call the direct implementation. `ERETAA` and `ERETAB` end them | `crates/isa/arm/src/aarch64/jit/{pauth,pauth_user,pauth_results,helper}.rs` |
 | Backend/persistence | Complete keyed/system state, banked SPs and execution width; validation precedes mutation | `crates/backend/emulator/src/arm/aarch64/mod.rs`, `crates/vm/src/snapshot/mod.rs` |
 | C/C++ ABI | Additive configuration and key/control registers; strict format-4 contexts and frozen legacy readers | `capi/src/pauth.rs`, `capi/src/context/aarch64.rs`, `capi/include/rax.h` |
 | Oracle | Explicit authenticated metadata and typed SMIR; default unconfigured lifting reports rejection | `crates/oracle/src/arm_pauth.rs`, `arm_control_flow.rs` |

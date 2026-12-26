@@ -14,6 +14,20 @@ impl SmirInterpreter {
         }
     }
 
+    /// MXCSR for the computation of a result. SAE has the masked response, so FTZ
+    /// applies even if MXCSR.UM is clear.
+    pub(super) fn x86_masked_mxcsr(ctx: &SmirContext, suppress_exceptions: bool) -> u32 {
+        let mxcsr = match &ctx.arch_regs {
+            ArchRegState::X86_64(x86) => x86.mxcsr,
+            _ => 0x1F80,
+        };
+        if suppress_exceptions {
+            mxcsr | (0x3F << 7)
+        } else {
+            mxcsr
+        }
+    }
+
     /// Evaluate a binary32/binary64 conversion lane using the supplied MXCSR.
     /// The caller owns packed exception priority, guest state, and retirement.
     #[doc(hidden)]
@@ -106,10 +120,7 @@ impl SmirInterpreter {
         } else {
             Self::get_lane(&Self::read_vec(ctx, src), 0, from.bytes() * 8)
         };
-        let mxcsr = match &ctx.arch_regs {
-            ArchRegState::X86_64(x86) => x86.mxcsr,
-            _ => 0x1F80,
-        };
+        let mxcsr = Self::x86_masked_mxcsr(ctx, suppress_exceptions);
         let conversion_mxcsr = if to == VecElementType::F16 {
             // Scalar conversions to FP16 retain gradual-underflow results
             // independently of MXCSR.FTZ, like their packed counterparts.

@@ -298,10 +298,14 @@ mod tests {
                 assert_eq!(x.decoded.valid, 1);
                 assert_eq!(x.stack_pointer_increment, -width);
                 let narrow = decode(mode, &[0x66, 0xff, modrm]);
-                assert_eq!(
-                    narrow.stack_pointer_increment,
-                    if width == 2 { -4 } else { -2 }
-                );
+                let call = modrm & 0x38 == 0x10;
+                // 64-bit code forces the operand size of near branches.
+                let expected = match width {
+                    2 => -4,
+                    8 if call => -8,
+                    _ => -2,
+                };
+                assert_eq!(narrow.stack_pointer_increment, expected);
             }
         }
     }

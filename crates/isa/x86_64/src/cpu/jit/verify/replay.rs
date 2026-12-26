@@ -4,6 +4,7 @@ use super::JitVerifyVsibStop;
 use crate::cpu::X86_64Vcpu;
 use crate::cpu::jit::state::JitRegion;
 use crate::flags;
+use rax_smir::ir::X86InstructionBytes;
 
 impl X86_64Vcpu {
     /// Replay only the successful prefix of one terminal VSIB instruction.
@@ -32,17 +33,27 @@ impl X86_64Vcpu {
             .evex_vsib_memory_encoding()
             .ok_or_else(|| format!("invalid cached VSIB source at {pc:#x}"))?;
         let mask = self.regs.k[usize::from(encoding.writemask)];
-        if !self.sregs.cs.l
-            || (encoding.requires_apx && !self.apx_enabled())
+        if (encoding.requires_apx && !self.apx_enabled())
             || lane >= encoding.lanes
             || mask & (1u64 << lane) == 0
         {
             return Err(format!("inactive/out-of-range VSIB lane {lane} at {pc:#x}"));
         }
+        let mode = self
+            .jit_execution_mode()
+            .ok_or_else(|| format!("VSIB source at {pc:#x} outside the modes of native code"))?;
+        let address = if self.sregs.cs.l {
+            pc
+        } else {
+            self.sregs.cs.base.wrapping_add(pc) & 0xFFFF_FFFF
+        };
         let current = self
-            .read_bytes(pc, bytes.as_slice().len())
+            .read_bytes(address, bytes.guest_len())
             .map_err(|error| format!("unreadable VSIB source at {pc:#x}: {error}"))?;
-        if current != bytes.as_slice() {
+        // The region keeps the canonical form of its instructions.
+        let current = X86InstructionBytes::new(&current)
+            .map(|current| current.simd_canonical(mode).unwrap_or(current));
+        if current != Some(bytes) {
             return Err(format!("changed VSIB source at {pc:#x}"));
         }
         let prefix_len = (mask & ((1u64 << lane) - 1)).count_ones() as usize;

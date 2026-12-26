@@ -95,9 +95,7 @@ impl X86_64Vcpu {
             0x0F => self.inject_undefined_instruction(),
 
             // VCVTPS2PH: packed FP32-to-FP16 store-style conversion with imm8 rounding control.
-            0x1D if evex.pp == 1 && !evex.w => {
-                execute::simd::evex_packed_fp_convert_store(self, ctx, 4, 2)
-            }
+            0x1D if evex.pp == 1 && !evex.w => execute::simd::evex_vcvtps2ph(self, ctx),
 
             // VPEXTRB/W/D/Q and VEXTRACTPS.
             0x14 if evex.pp == 1 => execute::simd::evex_extract_scalar(self, ctx, 1, 4, true),
@@ -403,10 +401,7 @@ impl X86_64Vcpu {
             // VMINMAXSD (0x53) - Minimum/Maximum of Scalar Double-Precision Float
             0x53 if evex.pp == 1 && evex.w => self.execute_vminmax_sd(ctx),
 
-            _ => Err(Error::Emulator(format!(
-                "Unimplemented EVEX.0F3A opcode {:#04x} at RIP={:#x}",
-                opcode, self.regs.rip
-            ))),
+            _ => self.execute_evex_without_handler(ctx),
         }
     }
 }

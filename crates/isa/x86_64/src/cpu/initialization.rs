@@ -56,6 +56,7 @@ impl X86_64Vcpu {
             xeon_phi_avx512: false,
             vp2intersect: false,
             sse4a: false,
+            checks_vector_enables: false,
             tbm: false,
             xop: false,
             avx10_media: false,
@@ -78,10 +79,13 @@ impl X86_64Vcpu {
                 any(target_arch = "x86_64", target_arch = "aarch64")
             ))]
             jit_cache: JitHashMap::default(),
-            #[cfg(all(feature = "smir-jit", target_arch = "x86_64"))]
-            jit_translations: JitHashMap::default(),
-            #[cfg(all(feature = "smir-jit", target_arch = "x86_64"))]
-            jit_translation_bytes: 0,
+            #[cfg(all(
+                feature = "smir-jit",
+                any(target_arch = "x86_64", target_arch = "aarch64")
+            ))]
+            jit_translations: Default::default(),
+            #[cfg(all(feature = "smir-jit", target_arch = "aarch64"))]
+            jit_host: Default::default(),
             #[cfg(all(
                 feature = "smir-jit",
                 any(target_arch = "x86_64", target_arch = "aarch64")
@@ -121,9 +125,16 @@ impl X86_64Vcpu {
             jit_mem: {
                 #[cfg(all(feature = "smir-jit", target_arch = "x86_64"))]
                 {
-                    jit_mem_enabled() || jit_call_enabled()
+                    jit_mem_enabled()
                 }
-                #[cfg(not(all(feature = "smir-jit", target_arch = "x86_64")))]
+                #[cfg(all(feature = "smir-jit", target_arch = "aarch64"))]
+                {
+                    super::jit::native_memory_enabled()
+                }
+                #[cfg(not(all(
+                    feature = "smir-jit",
+                    any(target_arch = "x86_64", target_arch = "aarch64")
+                )))]
                 {
                     true
                 }
@@ -133,11 +144,22 @@ impl X86_64Vcpu {
                 {
                     jit_call_enabled()
                 }
-                #[cfg(not(all(feature = "smir-jit", target_arch = "x86_64")))]
+                #[cfg(all(feature = "smir-jit", target_arch = "aarch64"))]
+                {
+                    super::jit::native_calls_enabled()
+                }
+                #[cfg(not(all(
+                    feature = "smir-jit",
+                    any(target_arch = "x86_64", target_arch = "aarch64")
+                )))]
                 {
                     true
                 }
             },
+            #[cfg(all(feature = "smir-jit", target_arch = "x86_64"))]
+            jit_chained_calls: super::jit_chained_calls_enabled(),
+            #[cfg(all(feature = "smir-jit", target_arch = "x86_64"))]
+            jit_chain: Default::default(),
             jit_callout_exit: None,
             jit_strict_host: {
                 #[cfg(all(feature = "smir-jit", target_arch = "x86_64"))]
@@ -161,6 +183,10 @@ impl X86_64Vcpu {
             user: None,
             jit_disabled_by_embedder: false,
             jit_pc_bounds: None,
+            attempted_rip: 0,
+            exception_entries: 0,
+            #[cfg(test)]
+            interpreted: 0,
             kick,
         }
     }

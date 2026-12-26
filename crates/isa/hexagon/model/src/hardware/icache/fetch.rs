@@ -1,7 +1,7 @@
 //! Instruction-side state shared by vCPU issue and SMIR. Always check
 //! translation before consulting a line. A fill precedes instruction
 //! admission and survives an exception in the packet it supplied.
-use super::{Array, Hardware, IcacheCommand, Layout, VALID};
+use super::{Array, Hardware, IcacheCommand, Layout, VALID, Version};
 use crate::hardware::{SSR, SYSCFG};
 use crate::memory_access::Target;
 use rax_core::error::MemoryAccessKind;
@@ -23,6 +23,39 @@ pub struct Fill {
     tag: u32,
     physical: u64,
     words: [u32; 8],
+}
+
+/// Result of the translation of a fetch.
+#[derive(Clone, Copy)]
+struct Place {
+    physical: u64,
+    global: bool,
+    cacheable: bool,
+}
+
+enum Lookup<'a> {
+    Cached(&'a [u32; 8]),
+    Bypass,
+    Fill { key: u16, tag: u32 },
+}
+
+/// Translation of the fetches from a 4 KiB page. It is valid until a change
+/// of the translation buffer, SSR or SYSCFG.
+pub struct InstructionPage {
+    address: u32,
+    place: Place,
+}
+
+/// What fetches from a line of 32 bytes find.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum InstructionLine {
+    /// Words in the instruction cache.
+    Cached([u32; 8]),
+    /// The words at this physical address, which the cache does not hold and
+    /// a fetch does not fill.
+    Memory(u64),
+    /// The next fetch fills the line.
+    Absent,
 }
 
 impl Fetch {
@@ -103,7 +136,16 @@ impl Array {
     pub(super) fn remove_origin(&mut self, key: u16) {
         if let Ok(i) = self.origins.binary_search_by_key(&key, |row| row.0) {
             self.origins.remove(i);
+            self.version = Version::next();
         }
+    }
+
+    fn set_origin(&mut self, key: u16, physical: u64) {
+        match self.origins.binary_search_by_key(&key, |row| row.0) {
+            Ok(pos) => self.origins[pos].1 = physical,
+            Err(pos) => self.origins.insert(pos, (key, physical)),
+        }
+        self.version = Version::next();
     }
 
     pub fn has_demand(&self, revision: u8) -> bool {
@@ -159,30 +201,81 @@ impl Hardware {
     }
 
     pub fn instruction_fetch(&self, address: u32, packet_pc: u32) -> Result<Fetch, u8> {
-        let (physical, multiple, global, cacheable) = if self.mmu_enabled() {
-            let hit = self.translate(
-                address,
-                MemoryAccessKind::Fetch,
-                packet_pc,
-                Target::Ordinary,
-            )?;
-            (
-                hit.physical,
-                hit.multiple,
-                hit.global,
-                matches!(hit.cache, 0 | 1 | 5 | 7),
-            )
-        } else {
-            self.device_extent(address.into(), 4, Target::Ordinary, MemoryAccessKind::Fetch)?;
-            (u64::from(address), false, true, true)
+        let (place, multiple, _) = self.instruction_place(address, 4, packet_pc)?;
+        let source = match self.instruction_lookup(address, place) {
+            Lookup::Cached(words) => Source::Cached(words[((address >> 2) & 7) as usize]),
+            Lookup::Bypass => Source::Bypass,
+            Lookup::Fill { key, tag } => Source::Fill { key, tag },
         };
-        let mut fetch = Fetch {
-            physical,
+        Ok(Fetch {
             multiple,
-            source: Source::Bypass,
+            physical: place.physical,
+            source,
+        })
+    }
+
+    /// Translate all fetches from a 4 KiB page. None if one of them raises
+    /// an exception.
+    pub fn instruction_page(&self, address: u32) -> Option<InstructionPage> {
+        const BYTES: usize = 4096;
+        let address = address & !(BYTES as u32 - 1);
+        let (place, multiple, remaining) = self.instruction_place(address, BYTES, address).ok()?;
+        (!multiple && remaining >= BYTES).then_some(InstructionPage { address, place })
+    }
+
+    /// Source of the instructions in the line of `address`, which is in the
+    /// given page.
+    pub fn instruction_line(&self, address: u32, page: &InstructionPage) -> InstructionLine {
+        debug_assert_eq!(address & !0xfff, page.address);
+        let line = address & !31;
+        let place = Place {
+            physical: page.place.physical + u64::from(line - page.address),
+            ..page.place
         };
+        match self.instruction_lookup(line, place) {
+            Lookup::Cached(words) => InstructionLine::Cached(*words),
+            Lookup::Bypass => InstructionLine::Memory(place.physical),
+            Lookup::Fill { .. } => InstructionLine::Absent,
+        }
+    }
+
+    /// Translate a fetch of `bytes`. Also returns whether several entries
+    /// match, and the number of bytes with this translation.
+    fn instruction_place(
+        &self,
+        address: u32,
+        bytes: usize,
+        packet_pc: u32,
+    ) -> Result<(Place, bool, usize), u8> {
+        let access = MemoryAccessKind::Fetch;
+        if self.mmu_enabled() {
+            let hit = self.translate(address, access, packet_pc, Target::Ordinary)?;
+            let place = Place {
+                physical: hit.physical,
+                global: hit.global,
+                cacheable: matches!(hit.cache, 0 | 1 | 5 | 7),
+            };
+            Ok((place, hit.multiple, hit.remaining))
+        } else {
+            let physical = u64::from(address);
+            let remaining = self.device_extent(physical, bytes, Target::Ordinary, access)?;
+            let place = Place {
+                physical,
+                global: true,
+                cacheable: true,
+            };
+            Ok((place, false, remaining))
+        }
+    }
+
+    fn instruction_lookup(&self, address: u32, place: Place) -> Lookup<'_> {
+        let Place {
+            physical,
+            global,
+            cacheable,
+        } = place;
         if !cacheable || !self.instruction_cache_enabled() {
-            return Ok(fetch);
+            return Lookup::Bypass;
         }
         let layout = Layout(self.get(29) as u8);
         let asid = (self.get(SSR) >> 8) & 127;
@@ -211,8 +304,7 @@ impl Hardware {
                             .is_none_or(|pa| pa == physical & !31)
                 };
                 if matches {
-                    fetch.source = Source::Cached(line.data[((address >> 2) & 7) as usize]);
-                    return Ok(fetch);
+                    return Lookup::Cached(&line.data);
                 }
             }
             if tag & 1 == 0 {
@@ -224,10 +316,10 @@ impl Hardware {
         }
         // The board chooses the first unreserved invalid way, then the
         // first unreserved victim. An entirely reserved set bypasses.
-        if let Some(key) = empty.or(victim) {
-            fetch.source = Source::Fill { key, tag: wanted };
+        match empty.or(victim) {
+            Some(key) => Lookup::Fill { key, tag: wanted },
+            None => Lookup::Bypass,
         }
-        Ok(fetch)
     }
 
     pub fn publish_fill(&mut self, fill: Fill) {
@@ -235,10 +327,6 @@ impl Hardware {
             line.tag = fill.tag;
             line.data = fill.words;
         });
-        let origins = &mut self.icache.origins;
-        match origins.binary_search_by_key(&fill.key, |row| row.0) {
-            Ok(pos) => origins[pos].1 = fill.physical,
-            Err(pos) => origins.insert(pos, (fill.key, fill.physical)),
-        }
+        self.icache.set_origin(fill.key, fill.physical);
     }
 }

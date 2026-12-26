@@ -33,11 +33,11 @@ Operational caution: trace-level logs can contain addresses, register values, pr
 
 These variables are developer controls rather than stable public configuration fields. Keep source and tests authoritative.
 
-`RAX_NO_JIT`, `RAX_JIT_VERIFY`, `RAX_JIT_NO_CALL`, `RAX_JIT_NO_MEM`, `RAX_JIT_STATS` and `RAX_JIT_LOG` take effect whenever they are set, even to `0` or to an empty value. Unset them to turn them off.
+`RAX_NO_JIT`, `RAX_JIT_VERIFY`, `RAX_JIT_NO_CALL`, `RAX_JIT_NO_CHAIN`, `RAX_JIT_NO_MEM`, `RAX_JIT_STATS` and `RAX_JIT_LOG` take effect whenever they are set, even to `0` or to an empty value. Unset them to turn them off.
 
 ### `RAX_NO_JIT`
 
-Disables native code at runtime in a build that contains `smir-jit`. It works for all guests that have native code: x86, AArch64, 32-bit Arm, RISC-V and Hexagon:
+Disables native code at runtime in a build that contains `smir-jit`. It works for all guests that have native code: x86, AArch64, 32-bit Arm, Cortex-M, RISC-V, Hexagon and eBPF:
 
 ```sh
 RAX_NO_JIT=1 ./target/release/rax ...
@@ -53,43 +53,74 @@ Compares compiled regions with the interpreter at runtime:
 RAX_JIT_VERIFY=1 ./target/release/rax ...
 ```
 
-In `rax`, it checks x86 guests on x86-64 hosts and AArch64 guests on both hosts. In `rax-user`, it also checks RV64 and 32-bit Arm programs. X86 guests on AArch64 hosts, RISC-V machines, the 32-bit Arm S3C64xx board and Hexagon guests are not checked. For them, compare a run with `RAX_NO_JIT=1`.
+In `rax`, it checks x86, AArch64, 32-bit Arm, Cortex-M, RISC-V and Hexagon guests on both hosts, and in `rax-user` the programs of these architectures. AArch64 and Cortex-M machines with several vCPUs, RISC-V machines with several harts, and AArch64, RV64 and 32-bit Arm programs with several threads are not checked. Neither are x86 guests on AArch64 hosts while several threads run their CPUs. For them, compare a run with `RAX_NO_JIT=1`.
 
-For AArch64 guests, multi-block regions are compared. The inline TLB is off during that comparison, so every access goes through its helper and the inline access path is not checked.
+In programs that embed the Rust library, it also checks eBPF and SBPF programs on both hosts, with their inline memory accesses. Helpers run in the interpreter. The stores of native code are undone before the interpreter repeats them, so leave the variable unset while several threads run programs on the same shared RAM. See [native execution of eBPF](../architecture/ebpf/README.md#native-execution).
+
+For x86 guests on AArch64 hosts, native code runs for up to 4096 instructions, or for one pass through a longer region. The pages that it wrote to are then restored and the interpreter repeats the instructions. The comparison covers the registers, the x87, vector and control state with the exception flags, and the written pages. A difference ends the process with a report. Accesses use the inline TLB as they do without the variable. Native code stops before an instruction that only the interpreter can execute.
+
+For AArch64 guests, multi-block regions are compared. The inline TLB is off during that comparison, so every access goes through its helper and the inline access path is not checked. A run of a region that called the interpreter, for example for an SVE instruction or a load of several vector registers, or that wrote a system register is not compared, because its effects cannot be undone. Neither is a run with a store-exclusive whose load-exclusive came before the run, because the reservation is gone. The region tests of `rax-isa-arm` compare these cases.
+
+For 32-bit Arm guests, the interpreter first runs each block on a copy of the CPU, with its stores kept aside, and native code follows. The comparison covers the general-purpose registers, CPSR, FPSCR, the extension registers and the stored bytes. It takes place at the end of the block and before each instruction that native code leaves to the interpreter, such as a device access. The trial also ends at system register accesses, changes of the byte order of data and exclusive stores after another store. Accesses use the inline translations as they do without the variable. The check includes the 32-bit Arm boards and the AArch32 engines of the C API with one vCPU.
+
+For RISC-V guests, each region runs natively for at most 256 instructions. Its stores are then undone and the interpreter repeats the instructions. A difference in registers, CSRs, counters or stored bytes ends the process with a report. The inline TLB is off as well. Atomic memory operations and instructions that the interpreter executes inside a region cannot be undone, so native code stops before them. A comparison also ends before an instruction with several accesses, such as `cm.push`, of which one reaches a device.
+
+For Cortex-M guests, each region runs natively alone, for at most eight times the instructions of its longest path. Its stores are then undone and the interpreter repeats the instructions. The comparison covers the registers and the stored bytes. The interpreter executes all accesses outside of RAM and the exclusive accesses that [need the exclusive monitor](../architecture/arm/README.md#native-execution-of-cortex-m-code).
+
+For Hexagon guests, every packet of a [region](../architecture/hexagon/README.md#native-regions) runs natively alone. Its stores are then undone and the interpreter repeats the packet. The comparison covers the registers, including guest and supervisor registers, and all pages that the packet stored to. Accesses use the inline page table as they do without the variable. Packets that run outside of regions are not checked. Neither are CPUs that run on the same memory at the same time, such as the virtual processors of an HVM cluster. The threads of a Monitor core are, because they take turns.
 
 Verification mode is itself scoped: it compares the state projection implemented by that path for regions that are admitted and executed. It is not formal proof and may alter performance substantially.
 
 ### `RAX_JIT_NO_CALL`
 
-Ends native regions of x86 guests at guest calls. Without it, a region continues after the call. Only x86-64 hosts obey the variable:
+Keeps guest calls of x86 guests out of native code:
 
 ```sh
 RAX_JIT_NO_CALL=1 ./target/release/rax ...
 ```
 
+On x86-64 hosts a region then ends in front of a call. Without the variable, native code executes the call and continues in the region of the callee. On AArch64 hosts the interpreter executes calls, returns and indirect branches, and the region ends behind them.
+
 Use it when isolating helper ABI, call-clobber, or region-admission problems.
+
+### `RAX_JIT_NO_CHAIN`
+
+Changes how x86 guests on x86-64 hosts get from one region to the next:
+
+```sh
+RAX_JIT_NO_CHAIN=1 ./target/release/rax ...
+```
+
+Native code then returns to the CPU loop at the end of each region and calls the callee of a guest call through a function of the runtime. Without the variable, it [continues in the next region directly](../architecture/smir.md#x86-guest-on-x86-64-host). `RAX_JIT_VERIFY` and `RAX_JIT_TRACE` also run each region alone. The variable has no effect on AArch64 hosts.
+
+Use it when a difference shows only while regions follow each other.
 
 ### `RAX_JIT_NO_MEM`
 
-Rejects native regions with memory operations. For AArch64 guests the variable works alone:
+Keeps memory operations of AArch64 and x86 guests out of native code. It does not depend on `RAX_JIT_NO_CALL`:
 
 ```sh
 RAX_JIT_NO_MEM=1 ./target/release/rax --arch aarch64 ...
+RAX_JIT_NO_MEM=1 ./target/release/rax --arch x86-64 --backend emulator ...
 ```
 
-For x86 guests on x86-64 hosts it works only together with `RAX_JIT_NO_CALL`:
-
-```sh
-RAX_JIT_NO_CALL=1 RAX_JIT_NO_MEM=1 ./target/release/rax --arch x86-64 --backend emulator ...
-```
-
-X86 guests on AArch64 hosts and all other guests ignore it.
+AArch64 guests then have no regions with memory operations. A region of an x86 guest on an x86-64 host ends in front of an instruction that accesses memory or the stack. On an AArch64 host the interpreter executes every such instruction of an x86 guest, and the region continues behind it. All other guests ignore the variable.
 
 Use it to distinguish register/flag lowering from guest-memory helper behavior.
 
+### `RAX_TSO_POLICY`
+
+Selects the memory ordering of x86 programs on AArch64 hosts for `rax-user`. The option `--tso-policy` sets it to `strict` or `relaxed`. All other values mean `auto`:
+
+```sh
+RAX_TSO_POLICY=strict ./target/release/rax-user ...
+```
+
+See [memory ordering](../development/multithreading-architecture.md#31-cross-isa-memory-ordering--adaptive-tso). `rax` uses [`--tso-policy`](command-line.md#scheduling-and-time) instead.
+
 ### `RAX_A64_JIT_HOT_THRESHOLD`
 
-Sets how often an AArch64 guest reaches a possible region entry before the code there is compiled. The default is 16, and 1 compiles at the first arrival:
+Sets how often an AArch64 guest reaches a possible region entry before the code there is compiled. The default is 64, and 1 compiles at the first arrival:
 
 ```sh
 RAX_A64_JIT_HOT_THRESHOLD=1 ./target/release/rax ...
@@ -97,12 +128,23 @@ RAX_A64_JIT_HOT_THRESHOLD=1 ./target/release/rax ...
 
 ### `RAX_RV_JIT_HOT_THRESHOLD` and `RAX_A32_JIT_HOT_THRESHOLD`
 
-Set the same kind of threshold for RV64 and 32-bit Arm programs in `rax-user`. The defaults are 32 for backward jumps in RV64 code and 8 for 32-bit Arm code:
+Set the same kind of threshold for RISC-V guests and for A32 and Thumb code of 32-bit Arm guests, both in `rax` and in `rax-user`. The defaults are 16 for RISC-V code and 8 for 32-bit Arm code. Cortex-M guests do not use `RAX_A32_JIT_HOT_THRESHOLD`:
 
 ```sh
-RAX_RV_JIT_HOT_THRESHOLD=1 ./target/release/rax-user ...
+RAX_RV_JIT_HOT_THRESHOLD=1 ./target/release/rax --arch riscv64 ...
+RAX_A32_JIT_HOT_THRESHOLD=1 ./target/release/rax --arch armv5tej ...
 RAX_A32_JIT_HOT_THRESHOLD=1 ./target/release/rax-user ...
 ```
+
+### `RAX_JIT_HOST_BASELINE`
+
+Limits the x86-64 instructions in native code of AArch64, Cortex-M and RISC-V guests on x86-64 hosts. With `sse4.2`, the code uses no AVX, AVX2, BMI, LZCNT, FMA, F16C or SHA instructions, and with any other value only what every x86-64 processor has. RISC-V code has no form in between and uses only the latter with both:
+
+```sh
+RAX_JIT_HOST_BASELINE=sse4.2 ./target/release/rax --arch aarch64 --backend emulator ...
+```
+
+The results are the same, but more instructions call the interpreter. Use it to test code for older processors or to find a defect in one of the extensions.
 
 ### `RAX_JIT_LOG`
 
@@ -114,13 +156,15 @@ RAX_JIT_LOG=1 ./target/release/rax --arch x86-64 --backend emulator ...
 
 ### `RAX_JIT_STATS`
 
-Counts what each AArch64 guest CPU did and prints the report to stderr when the CPU is destroyed, so the VM has to exit cleanly:
+Counts what each AArch64 guest CPU did, and each x86 guest CPU on an AArch64 host. The report goes to stderr when the CPU is destroyed, so the VM has to exit cleanly:
 
 ```sh
 RAX_JIT_STATS=1 ./target/release/rax --arch aarch64 ...
 ```
 
-Every line starts with `jit-stats:`. The report gives the instructions that ran in native code and those that were interpreted, by cause; the instruction words that most often kept code from being compiled; the compiled, reused, and rejected regions; the inline TLB fills and flushes; and the host time spent waiting, compiling, in native code, between regions, and interpreting. A run with counters is slower than one without, so do not time it.
+Every line starts with `jit-stats:`. For x86 guests, the report gives the instructions that ran in native code, how many of them native code handed to the interpreter or to a function of the runtime, and those that were interpreted, by opcode. It also gives the compiled regions, those that returned without a new translation, how often native code asked the runtime for the next region, how many regions came back with their address space, the writes to pages with code, the reasons for which native code was entered and left, and the host time spent in native code, in these calls and compiling. `Runtime` calls are instructions that the runtime completed without the interpreter, such as `SYSCALL`. `Planned` calls are instructions without a native form, and `Operand` calls those whose operand native code cannot handle, for example one in device memory. `helper` lines name the vector and x87 instructions whose operations a helper executed.
+
+For AArch64 guests, the report gives the instructions that ran in native code, how many of them called the interpreter's implementation, and those that were interpreted, by cause; the instruction words that most often kept code from being compiled or called the interpreter's implementation; the addresses where native code most often returned, with the exit reason; the compiled, reused, and rejected regions; the inline TLB fills and flushes; and the host time spent waiting, compiling, in native code, between regions, and interpreting. A run with counters is slower than one without, so do not time it.
 
 These controls are not equivalent to Cargo features. `RAX_NO_JIT=1` changes runtime promotion; `--no-default-features --features all-guests,all-personalities` omits the native tier from the build.
 
@@ -376,6 +420,7 @@ RUSTFLAGS=
 RAX_NO_JIT=
 RAX_JIT_VERIFY=
 RAX_JIT_NO_CALL=
+RAX_JIT_NO_CHAIN=
 RAX_JIT_NO_MEM=
 RAX_A64_JIT_HOT_THRESHOLD=
 RAX_RV_JIT_HOT_THRESHOLD=

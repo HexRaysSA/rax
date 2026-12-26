@@ -8,6 +8,7 @@
 
 mod debug_step;
 mod instruction_debug;
+mod instruction_results;
 mod rip_relative;
 
 use std::collections::BTreeMap;
@@ -244,12 +245,16 @@ fn privileged_instructions_raise_gp0_at_cpl3() {
         &[0x0F, 0x07][..],       // sysret
     ] {
         let mut h = harness(code);
-        let e = run_event(&mut h);
-        assert_eq!(
-            (e.vector, e.error_code, e.return_rip),
-            (13, Some(0), CODE),
-            "{code:02x?}"
-        );
+        // The second attempt takes the instruction from the decode cache.
+        for _ in 0..2 {
+            h.vcpu.regs.rip = CODE;
+            let e = run_event(&mut h);
+            assert_eq!(
+                (e.vector, e.error_code, e.return_rip),
+                (13, Some(0), CODE),
+                "{code:02x?}"
+            );
+        }
     }
 }
 
@@ -729,6 +734,10 @@ fn xsave_image_matches_the_xsave_instruction() {
     fill_xstate(&mut h.vcpu);
     h.mem
         .write_slice(&[0xCC; 0x1000], GuestAddress(0x1000))
+        .unwrap();
+    // XSAVE keeps the XSTATE_BV bits of components that are not requested.
+    h.mem
+        .write_slice(&[0; 8], GuestAddress(0x1000 + 512))
         .unwrap();
     h.vcpu.regs.rdi = DATA;
     h.vcpu.regs.rax = 0xFFFF_FFFF;

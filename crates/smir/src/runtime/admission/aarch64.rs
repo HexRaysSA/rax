@@ -1,3 +1,184 @@
+/// [`is_aarch64_hybrid_native_safe_excluding`] for one guest instruction with the
+/// operations `ops`, before there is a function that contains it. `terminator`
+/// ends the block if the instruction does, and otherwise branches.
+pub fn is_aarch64_hybrid_native_safe_instruction(
+    ops: &[crate::ir::ops::SmirOp],
+    terminator: &crate::ir::Terminator,
+    allow_mem: bool,
+) -> bool {
+    crate::lower::aarch64::aarch64_instruction_fusions_are_private(ops, terminator)
+        && hybrid_operations_are_safe(ops, terminator, allow_mem)
+}
+
+/// The part of [`is_aarch64_hybrid_native_safe_excluding`] for one block.
+fn hybrid_operations_are_safe(
+    ops: &[crate::ir::ops::SmirOp],
+    terminator: &crate::ir::Terminator,
+    allow_mem: bool,
+) -> bool {
+    use crate::ir::Terminator;
+    use crate::ir::ops::OpKind;
+
+    if matches!(
+        terminator,
+        Terminator::Trap { .. } | Terminator::Unreachable | Terminator::IndirectBranchMem { .. }
+    ) {
+        return false;
+    }
+    if let Terminator::Call { args, .. } | Terminator::TailCall { args, .. } = terminator
+        && !args.is_empty()
+    {
+        return false;
+    }
+    let mut fusion_end = 0;
+    for (index, op) in ops.iter().enumerate() {
+        if index < fusion_end {
+            continue;
+        }
+        if let Some(fusion) = crate::lower::aarch64::aarch64_fusion(&ops[index..]) {
+            fusion_end = index + fusion.consumed;
+            continue;
+        }
+        if index + 1 == ops.len()
+            && let (Terminator::CondBranch { cond, .. }, OpKind::TestCondition { dst, .. }) =
+                (terminator, &op.kind)
+            && dst == cond
+        {
+            continue;
+        }
+        if !crate::lower::aarch64::integer_scalar_provenance_valid(op)
+            || !hybrid_operation_is_safe(op, allow_mem)
+        {
+            return false;
+        }
+    }
+    true
+}
+
+/// Whether the lowerer for hybrid functions has code for `op` on its own.
+fn hybrid_operation_is_safe(op: &crate::ir::ops::SmirOp, allow_mem: bool) -> bool {
+    use crate::ir::ops::OpKind;
+    use crate::ir::types::VLaneOp;
+
+    match &op.kind {
+        OpKind::Nop
+        | OpKind::SpinHint
+        | OpKind::ArmHost(_)
+        | OpKind::Mov { .. }
+        | OpKind::Add { .. }
+        | OpKind::Sub { .. }
+        | OpKind::Adc { .. }
+        | OpKind::Sbb { .. }
+        | OpKind::Neg { .. }
+        | OpKind::MulU { .. }
+        | OpKind::MulS { .. }
+        | OpKind::MulAdd { .. }
+        | OpKind::MulSub { .. }
+        | OpKind::DivU { .. }
+        | OpKind::DivS { .. }
+        | OpKind::And { .. }
+        | OpKind::AndNot { .. }
+        | OpKind::Or { .. }
+        | OpKind::Xor { .. }
+        | OpKind::Not { .. }
+        | OpKind::Cmp { .. }
+        | OpKind::Test { .. }
+        | OpKind::Shl { .. }
+        | OpKind::Shr { .. }
+        | OpKind::Sar { .. }
+        | OpKind::Rol { .. }
+        | OpKind::Ror { .. }
+        | OpKind::Select { .. }
+        | OpKind::CMove { .. }
+        | OpKind::SetCC { .. }
+        | OpKind::TestCondition { .. }
+        | OpKind::ZeroExtend { .. }
+        | OpKind::SignExtend { .. }
+        | OpKind::Truncate { .. }
+        | OpKind::Clz { .. }
+        | OpKind::Ctz { .. }
+        | OpKind::Popcnt { .. }
+        | OpKind::Rbit { .. }
+        | OpKind::Bswap { .. }
+        | OpKind::Bfx { .. }
+        | OpKind::Bfi { .. }
+        | OpKind::Crc32C { .. }
+        | OpKind::Fence { .. }
+        | OpKind::Prefetch { .. }
+        | OpKind::FAdd { .. }
+        | OpKind::FSub { .. }
+        | OpKind::FMul { .. }
+        | OpKind::FDiv { .. }
+        | OpKind::FFma { .. }
+        | OpKind::FSqrt { .. }
+        | OpKind::FAbs { .. }
+        | OpKind::FNeg { .. }
+        | OpKind::FCmp { .. }
+        | OpKind::FConvert { .. }
+        | OpKind::IntToFp { .. }
+        | OpKind::FpToInt { .. }
+        | OpKind::FRound { .. }
+        | OpKind::VAdd { .. }
+        | OpKind::VSub { .. }
+        | OpKind::VAddSubSat { .. }
+        | OpKind::VMul { .. }
+        | OpKind::VDiv { .. }
+        | OpKind::VUnary { .. }
+        | OpKind::VReduce { .. }
+        | OpKind::VFMinMaxNm { .. }
+        | OpKind::VPermute2 { .. }
+        | OpKind::VTableLookup { .. }
+        | OpKind::VInterleave { .. }
+        | OpKind::VShuffle { .. }
+        | OpKind::VByteShuffle { .. }
+        | OpKind::VHorizontalBin { .. }
+        | OpKind::VMax { .. }
+        | OpKind::VMin { .. }
+        | OpKind::VAnd { .. }
+        | OpKind::VAndNot { .. }
+        | OpKind::VOr { .. }
+        | OpKind::VXor { .. }
+        | OpKind::VBitSelect { .. }
+        | OpKind::VFma { .. }
+        | OpKind::VLane {
+            set_ovf: false,
+            op: VLaneOp::Avg | VLaneOp::AvgRnd | VLaneOp::Min | VLaneOp::Max | VLaneOp::AbsDiff,
+            ..
+        }
+        | OpKind::VNavg { .. }
+        | OpKind::VShift { .. }
+        | OpKind::VShiftAcc { .. }
+        | OpKind::VMov { .. }
+        | OpKind::VBroadcast { .. }
+        | OpKind::VInsertLane { .. }
+        | OpKind::VExtractLane { .. } => true,
+        OpKind::Load { .. }
+        | OpKind::Store { .. }
+        | OpKind::VLoad { .. }
+        | OpKind::VStore { .. }
+        | OpKind::AtomicLoad { .. }
+        | OpKind::AtomicStore { .. }
+        | OpKind::AtomicRmw { .. }
+        | OpKind::Cas { .. }
+        | OpKind::CasPair { .. }
+        | OpKind::LoadExclusive { .. }
+        | OpKind::StoreExclusive { .. }
+        | OpKind::ClearExclusive
+        | OpKind::ArmHostAccess(_) => allow_mem,
+        OpKind::ArmRuntime(operation) => {
+            operation.valid() && (allow_mem || !op.kind.reads_memory() && !op.kind.writes_memory())
+        }
+        kind => {
+            allow_mem && super::register_pair::aarch64_pair_shape_valid(kind)
+                || crate::lower::aarch64::aarch64_vcmp_shape_valid(op)
+                || crate::lower::aarch64::aarch64_neon_lane_shape_valid(op)
+                || crate::lower::aarch64::aarch64_hybrid_cmn_shape_valid(op)
+                || crate::lower::aarch64::aarch64_resize_shape_valid(op)
+                || crate::lower::aarch64::aarch64_saturating_shape_valid(op)
+        }
+    }
+}
+
 /// Check the blocks that will execute through the AArch64 identity trampoline.
 /// Blocks listed in `excluded` return to the dispatcher before their bodies run.
 ///
@@ -287,187 +468,17 @@ pub fn is_aarch64_hybrid_native_safe_excluding(
     allow_mem: bool,
     fallback_blocks: &std::collections::HashSet<crate::ir::types::BlockId>,
 ) -> bool {
-    use crate::ir::Terminator;
-    use crate::ir::ops::OpKind;
-
     if !func.locals.is_empty() {
         return false;
     }
     if !crate::lower::aarch64::aarch64_fusions_are_private(func) {
         return false;
     }
-    for block in func
-        .blocks
+    func.blocks
         .iter()
         .filter(|b| !excluded.contains_key(&b.id) && !fallback_blocks.contains(&b.id))
-    {
-        if !block.phis.is_empty() {
-            return false;
-        }
-        if matches!(
-            block.terminator,
-            Terminator::Trap { .. }
-                | Terminator::Unreachable
-                | Terminator::IndirectBranchMem { .. }
-        ) {
-            return false;
-        }
-        if let Terminator::Call { args, .. } | Terminator::TailCall { args, .. } = &block.terminator
-            && !args.is_empty()
-        {
-            return false;
-        }
-        let n = block.ops.len();
-        let mut fusion_end = 0;
-        for (i, op) in block.ops.iter().enumerate() {
-            if i < fusion_end {
-                continue;
-            }
-            if let Some(fusion) = crate::lower::aarch64::aarch64_fusion(&block.ops[i..]) {
-                fusion_end = i + fusion.consumed;
-                continue;
-            }
-            if i + 1 == n
-                && let (Terminator::CondBranch { cond, .. }, OpKind::TestCondition { dst, .. }) =
-                    (&block.terminator, &op.kind)
-                && dst == cond
-            {
-                continue;
-            }
-            if !crate::lower::aarch64::integer_scalar_provenance_valid(op) {
-                return false;
-            }
-            let mem_or_atomic_ok = allow_mem
-                && matches!(
-                    op.kind,
-                    OpKind::Load { .. }
-                        | OpKind::Store { .. }
-                        | OpKind::VLoad { .. }
-                        | OpKind::VStore { .. }
-                        | OpKind::AtomicLoad { .. }
-                        | OpKind::AtomicStore { .. }
-                        | OpKind::AtomicRmw { .. }
-                        | OpKind::Cas { .. }
-                        | OpKind::CasPair { .. }
-                        | OpKind::LoadExclusive { .. }
-                        | OpKind::StoreExclusive { .. }
-                        | OpKind::ClearExclusive
-                );
-            let pair_ok = allow_mem && super::register_pair::aarch64_pair_shape_valid(&op.kind);
-            let a64_ok = matches!(
-                op.kind,
-                OpKind::Nop
-                    | OpKind::SpinHint
-                    | OpKind::Mov { .. }
-                    | OpKind::Add { .. }
-                    | OpKind::Sub { .. }
-                    | OpKind::Adc { .. }
-                    | OpKind::Sbb { .. }
-                    | OpKind::Neg { .. }
-                    | OpKind::MulU { .. }
-                    | OpKind::MulS { .. }
-                    | OpKind::MulAdd { .. }
-                    | OpKind::MulSub { .. }
-                    | OpKind::DivU { .. }
-                    | OpKind::DivS { .. }
-                    | OpKind::And { .. }
-                    | OpKind::AndNot { .. }
-                    | OpKind::Or { .. }
-                    | OpKind::Xor { .. }
-                    | OpKind::Not { .. }
-                    | OpKind::Cmp { .. }
-                    | OpKind::Test { .. }
-                    | OpKind::Shl { .. }
-                    | OpKind::Shr { .. }
-                    | OpKind::Sar { .. }
-                    | OpKind::Rol { .. }
-                    | OpKind::Ror { .. }
-                    | OpKind::Select { .. }
-                    | OpKind::CMove { .. }
-                    | OpKind::SetCC { .. }
-                    | OpKind::TestCondition { .. }
-                    | OpKind::ZeroExtend { .. }
-                    | OpKind::SignExtend { .. }
-                    | OpKind::Truncate { .. }
-                    | OpKind::Clz { .. }
-                    | OpKind::Ctz { .. }
-                    | OpKind::Popcnt { .. }
-                    | OpKind::Rbit { .. }
-                    | OpKind::Bswap { .. }
-                    | OpKind::Bfx { .. }
-                    | OpKind::Bfi { .. }
-                    | OpKind::Crc32C { .. }
-                    | OpKind::Fence { .. }
-                    | OpKind::Prefetch { .. }
-                    | OpKind::FAdd { .. }
-                    | OpKind::FSub { .. }
-                    | OpKind::FMul { .. }
-                    | OpKind::FDiv { .. }
-                    | OpKind::FFma { .. }
-                    | OpKind::FSqrt { .. }
-                    | OpKind::FAbs { .. }
-                    | OpKind::FNeg { .. }
-                    | OpKind::FCmp { .. }
-                    | OpKind::FConvert { .. }
-                    | OpKind::IntToFp { .. }
-                    | OpKind::FpToInt { .. }
-                    | OpKind::FRound { .. }
-                    | OpKind::VAdd { .. }
-                    | OpKind::VSub { .. }
-                    | OpKind::VAddSubSat { .. }
-                    | OpKind::VMul { .. }
-                    | OpKind::VDiv { .. }
-                    | OpKind::VUnary { .. }
-                    | OpKind::VReduce { .. }
-                    | OpKind::VFMinMaxNm { .. }
-                    | OpKind::VPermute2 { .. }
-                    | OpKind::VTableLookup { .. }
-                    | OpKind::VInterleave { .. }
-                    | OpKind::VShuffle { .. }
-                    | OpKind::VByteShuffle { .. }
-                    | OpKind::VHorizontalBin { .. }
-                    | OpKind::VMax { .. }
-                    | OpKind::VMin { .. }
-                    | OpKind::VAnd { .. }
-                    | OpKind::VAndNot { .. }
-                    | OpKind::VOr { .. }
-                    | OpKind::VXor { .. }
-                    | OpKind::VBitSelect { .. }
-                    | OpKind::VFma { .. }
-                    | OpKind::VLane {
-                        set_ovf: false,
-                        op: crate::ir::types::VLaneOp::Avg
-                            | crate::ir::types::VLaneOp::AvgRnd
-                            | crate::ir::types::VLaneOp::Min
-                            | crate::ir::types::VLaneOp::Max
-                            | crate::ir::types::VLaneOp::AbsDiff,
-                        ..
-                    }
-                    | OpKind::VNavg { .. }
-                    | OpKind::VShift { .. }
-                    | OpKind::VShiftAcc { .. }
-                    | OpKind::VMov { .. }
-                    | OpKind::VBroadcast { .. }
-                    | OpKind::VInsertLane { .. }
-                    | OpKind::VExtractLane { .. }
-            );
-            let a64_vcmp_ok = crate::lower::aarch64::aarch64_vcmp_shape_valid(op);
-            let a64_lane_ok = crate::lower::aarch64::aarch64_neon_lane_shape_valid(op);
-            let a64_cmn_ok = crate::lower::aarch64::aarch64_cmn_shape_valid(op);
-            let a64_resize_ok = crate::lower::aarch64::aarch64_resize_shape_valid(op);
-            let a64_saturating_ok = crate::lower::aarch64::aarch64_saturating_shape_valid(op);
-            if !a64_ok
-                && !a64_vcmp_ok
-                && !a64_lane_ok
-                && !a64_cmn_ok
-                && !a64_resize_ok
-                && !a64_saturating_ok
-                && !mem_or_atomic_ok
-                && !pair_ok
-            {
-                return false;
-            }
-        }
-    }
-    true
+        .all(|block| {
+            block.phis.is_empty()
+                && hybrid_operations_are_safe(&block.ops, &block.terminator, allow_mem)
+        })
 }

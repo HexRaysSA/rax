@@ -18,6 +18,12 @@ pub enum OpKind {
     },
     /// Typed keyed PAuth operation; see `ArmPauthOp` for the state/fault contract.
     ArmPauth(ArmPauthOp),
+    /// A64 data processing that an AArch64 host executes as encoded; see `ArmHostOp`.
+    ArmHost(ArmHostOp),
+    /// A vector load or store that an AArch64 host executes; see `ArmHostAccess`.
+    ArmHostAccess(ArmHostAccess),
+    /// An A64 instruction that needs the CPU of native code; see `ArmRuntimeOp`.
+    ArmRuntime(ArmRuntimeOp),
     /// An observable eBPF guest instruction boundary. Preserved by optimization;
     /// carries the dialect/byte order and charges one guest instruction.
     EbpfInstruction {
@@ -146,6 +152,10 @@ pub enum OpKind {
     },
 
     /// Unsigned divide: (quotient, remainder) = src1 / src2
+    ///
+    /// The guest decides what a divisor of zero does. x86 and SBPF raise their
+    /// exception, Arm has the quotient 0, and RISC-V has a quotient with all
+    /// bits set. The remainder of Arm and RISC-V is then `src1`.
     DivU {
         quot: VReg,
         rem: Option<VReg>,
@@ -156,6 +166,10 @@ pub enum OpKind {
     },
 
     /// Signed divide: (quotient, remainder) = src1 / src2
+    ///
+    /// A divisor of zero behaves as in `DivU`. The quotient of the least number
+    /// and -1 does not fit: x86 and SBPF raise their exception, Arm and RISC-V
+    /// have the least number as quotient and the remainder 0.
     DivS {
         quot: VReg,
         rem: Option<VReg>,
@@ -295,17 +309,11 @@ pub enum OpKind {
         flags: FlagUpdate,
     },
 
-    /// AArch32 register-controlled shift/rotate.
-    ///
-    /// The effective count is the low 8 bits of `amount`, not the generic
-    /// SMIR/x86 six-bit count.  For W32 operands, LSL/LSR counts above 32
-    /// produce zero, ASR counts at or above 32 produce the sign fill, and ROR
-    /// uses the count modulo 32. A zero count preserves carry when C is
-    /// requested while N/Z are updated from the result. Current producers use
-    /// W32 and one of LSL/LSR/ASR/ROR. T16 uses a destructive destination and
-    /// `Specific(N|Z|C)`; T32 independently encodes all three registers and
-    /// selects either `Specific(N|Z|C)` or `None`. Optimization may erase the
-    /// flag update to `None` when all three outputs are dead.
+    /// AArch32 shift or rotate by the low 8 bits of `amount`, not by six bits.
+    /// For W32 operands, LSL and LSR counts above 32 produce zero, ASR counts of
+    /// 32 and more the sign fill, and ROR uses the count modulo 32. `flags` is
+    /// `Specific(N|Z|C)` or `None`. A zero count preserves C, and N and Z follow
+    /// the result.
     ArmRegShift {
         dst: VReg,
         src: VReg,
@@ -3808,19 +3816,18 @@ pub enum OpKind {
     /// the precise #UD or #NM without committing the following operation.
     X86RequireSse4a,
 
-    /// Require AMD TBM in protected, non-virtual-8086 64-bit mode before the
-    /// remainder of the XOP instruction may execute. Architectural TBM also
-    /// exists in 32-bit protected/compatibility mode, where XOP.W is ignored
-    /// and address-size defaults differ; the strict x86-64 lifter therefore
-    /// deoptimizes those modes to direct execution at `SmirOp::guest_pc`.
-    /// Failure occurs before any following memory address calculation or load
-    /// can fault.
+    /// Require AMD TBM in protected mode outside virtual-8086 mode before the
+    /// remainder of the XOP instruction may execute. Native code also requires
+    /// the CS.L of the mode that the instruction was lifted for. The interpreter
+    /// does not know it and accepts 64-bit code only. Failure requests direct
+    /// replay at `SmirOp::guest_pc`, before any following memory access.
     X86RequireTbm,
 
-    /// Require AMD XOP in protected, non-virtual-8086 64-bit mode with
-    /// CR4.OSXSAVE=1 and XCR0[2:1]=11b. CR0.TS is checked after every #UD
-    /// condition and before address generation or memory access. Failure
-    /// requests exact direct replay at `SmirOp::guest_pc`.
+    /// Require AMD XOP in protected mode outside virtual-8086 mode with
+    /// CR4.OSXSAVE=1 and XCR0[2:1]=11b. The code mode is checked as for
+    /// [`OpKind::X86RequireTbm`]. CR0.TS is checked after every #UD condition
+    /// and before address generation or memory access. Failure requests exact
+    /// direct replay at `SmirOp::guest_pc`.
     X86RequireXop,
 
     /// AMD SSE4A EXTRQ/INSERTQ over the low 64 bits of XMM registers. A pair of

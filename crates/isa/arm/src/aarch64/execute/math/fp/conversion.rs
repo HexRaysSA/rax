@@ -38,14 +38,6 @@ pub(crate) fn vfp_expand_imm_f64(imm8: u8) -> u64 {
     (sign << 63) | (exp << 52) | mant
 }
 
-pub(crate) fn fp_int_scaled_exact(abs_int: u128, precision_bits: u32) -> bool {
-    if abs_int == 0 {
-        return true;
-    }
-    let normalized = abs_int >> abs_int.trailing_zeros();
-    128 - normalized.leading_zeros() <= precision_bits
-}
-
 pub(crate) fn fp_to_int_status(scaled: f64, signed: bool, bits: u32) -> u32 {
     if scaled.is_nan() || scaled.is_infinite() {
         return FPSR_IOC;
@@ -93,24 +85,7 @@ pub(crate) fn fp_status_fjcvtzs_with_fpcr(bits: u64, fpcr: u32) -> u32 {
 }
 
 pub(crate) fn fp_status_int_to_fp_scaled(abs_int: u128, dst_prec: usize, result: u64) -> u32 {
-    let overflow = match dst_prec {
-        2 => fp16_is_inf(result as u16),
-        4 => fp32_is_inf(result as u32),
-        _ => fp64_is_inf(result),
-    };
-    if overflow {
-        return FPSR_OFC | FPSR_IXC;
-    }
-
-    let precision_bits = match dst_prec {
-        2 => 11,
-        4 => 24,
-        _ => 53,
-    };
-    if fp_int_scaled_exact(abs_int, precision_bits) {
-        return 0;
-    }
-    fp_status_assume_inexact(dst_prec, result)
+    fp_status_scaled_int_to_fp(abs_int, 0, dst_prec, result)
 }
 
 pub(crate) fn fp_scaled_int_exact(
@@ -134,20 +109,16 @@ pub(crate) fn fp_status_scaled_int_to_fp(
     dst_prec: usize,
     result: u64,
 ) -> u32 {
-    let overflow = match dst_prec {
-        2 => fp16_is_inf(result as u16),
-        4 => fp32_is_inf(result as u32),
-        _ => fp64_is_inf(result),
+    let (precision_bits, min_subnormal_exp, max_exp) = match dst_prec {
+        2 => (11, -24, 15),
+        4 => (24, -149, 127),
+        _ => (53, -1074, 1023),
     };
-    if overflow {
+    // Rounding towards zero turns an overflow into the largest finite number.
+    let value_bits = (128 - abs_int.leading_zeros()) as i32 - fbits as i32;
+    if fp_is_inf_bits(dst_prec, result) || value_bits > max_exp + 1 {
         return FPSR_OFC | FPSR_IXC;
     }
-
-    let (precision_bits, min_subnormal_exp) = match dst_prec {
-        2 => (11, -24),
-        4 => (24, -149),
-        _ => (53, -1074),
-    };
     if fp_scaled_int_exact(abs_int, fbits, precision_bits, min_subnormal_exp) {
         return 0;
     }
@@ -434,12 +405,12 @@ pub(crate) fn fp_three_same_decode(u: u32, a: u32, opcode: u32) -> Option<FpKind
     })
 }
 
-/// FMAX per ARM: NaN propagates; +0 is greater than -0.
-#[inline]
 /// One element of an FP precision conversion before any FPCR output flushing.
 /// `src_prec`/`dst_prec` are byte widths (2=f16, 4=f32, 8=f64). NaN goes through
 /// FPConvertNaN; `round_odd` selects FCVTX (f64->f32 round-to-odd, which carries
-/// its own NaN handling). Other narrowing conversions use FPCR rounding.
+/// its own NaN handling). Other narrowing conversions use FPCR rounding. FPCR.AHP
+/// selects the alternative half-precision format, which has neither NaNs nor
+/// infinities.
 pub(crate) fn fp_cvt_elem_raw(
     bits: u64,
     src_prec: usize,
@@ -449,15 +420,21 @@ pub(crate) fn fp_cvt_elem_raw(
 ) -> u64 {
     let bits = fp_cvt_input_bits_with_fpcr(bits, src_prec, dst_prec, fpcr);
     if round_odd {
-        return round_odd_f64_to_f32(f64::from_bits(bits)) as u64;
+        let result = round_odd_f64_to_f32(f64::from_bits(bits));
+        return fp_default_nan_with_fpcr(4, result.into(), fpcr);
     }
-    let is_nan = match src_prec {
-        4 => is_nan32(bits as u32),
-        8 => is_nan64(bits),
-        _ => (bits as u16) & 0x7C00 == 0x7C00 && (bits as u16) & 0x3FF != 0,
-    };
-    if is_nan {
-        return fp_convert_nan(bits, src_prec, dst_prec);
+    if alternative_half_conversion(src_prec, dst_prec, fpcr) {
+        let (result, _) = shared_conversion(bits, src_prec, dst_prec, fpcr & !FPCR_FZ);
+        // The shared code does not take the sign of the default NaN from FPCR.AH.
+        return if dst_prec == 2 {
+            result
+        } else {
+            fp_default_nan_with_fpcr(dst_prec, result, fpcr)
+        };
+    }
+    if fp_is_nan_bits(src_prec, bits) {
+        let nan = fp_convert_nan(bits, src_prec, dst_prec);
+        return fp_default_nan_with_fpcr(dst_prec, nan, fpcr);
     }
     let val = match src_prec {
         4 => f32::from_bits(bits as u32) as f64,
@@ -498,17 +475,28 @@ pub(crate) fn fp_cvt_elem(
     fp_flush_output_bits_with_fpcr(result, (dst_prec * 8) as u32, fpcr)
 }
 
+/// Round to an integral value: towards zero for FRINT32Z and FRINT64Z (`z`), and
+/// as FPCR.RMode says for FRINT32X and FRINT64X.
+fn frint_ts_round(x: f64, z: bool, fpcr: u32) -> f64 {
+    match (fpcr >> 22) & 0x3 {
+        _ if z => x.trunc(),
+        0 => x.round_ties_even(),
+        1 => x.ceil(),
+        2 => x.floor(),
+        _ => x.trunc(),
+    }
+}
+
 /// FRINT32/FRINT64 (FEAT_FRINTTS): round an f32 to an integral value within the
-/// signed `intsize`-bit range. `z`=round-toward-zero (FRINT*Z), else round per
-/// the current mode (FPCR default = ties-even). Out-of-range / NaN / Inf yield
-/// INT{intsize}_MIN as a float (qemu frint_s, vfp_helper.c).
-pub(crate) fn frint_ts_f32(bits: u32, intsize: u32, z: bool) -> u32 {
+/// signed `intsize`-bit range. Out-of-range / NaN / Inf yield INT{intsize}_MIN
+/// as a float (qemu frint_s, vfp_helper.c).
+fn frint_ts_f32(bits: u32, intsize: u32, z: bool, fpcr: u32) -> u32 {
     let overflow = (0x100 + 126 + intsize) << 23;
     if (bits >> 23) & 0xFF == 0xFF {
         return overflow; // NaN / Inf
     }
-    let x = f32::from_bits(bits);
-    let r = if z { x.trunc() } else { x.round_ties_even() };
+    // An integral value next to an f32 is an f32.
+    let r = frint_ts_round(f32::from_bits(bits).into(), z, fpcr) as f32;
     let rb = r.to_bits();
     let rexp = (rb >> 23) & 0xFF;
     if rexp < 126 + intsize {
@@ -521,18 +509,16 @@ pub(crate) fn frint_ts_f32(bits: u32, intsize: u32, z: bool) -> u32 {
 }
 
 pub(crate) fn frint_ts_f32_with_fpcr(bits: u32, intsize: u32, z: bool, fpcr: u32) -> u32 {
-    frint_ts_f32(fp32_flush_input_with_fpcr(bits, fpcr), intsize, z)
+    frint_ts_f32(fp32_flush_input_with_fpcr(bits, fpcr), intsize, z, fpcr)
 }
 
 /// FRINT32/FRINT64 for f64 (qemu frint_d).
-pub(crate) fn frint_ts_f64(bits: u64, intsize: u32, z: bool) -> u64 {
+fn frint_ts_f64(bits: u64, intsize: u32, z: bool, fpcr: u32) -> u64 {
     let overflow = (0x800u64 + 1022 + intsize as u64) << 52;
     if (bits >> 52) & 0x7FF == 0x7FF {
         return overflow; // NaN / Inf
     }
-    let x = f64::from_bits(bits);
-    let r = if z { x.trunc() } else { x.round_ties_even() };
-    let rb = r.to_bits();
+    let rb = frint_ts_round(f64::from_bits(bits), z, fpcr).to_bits();
     let rexp = ((rb >> 52) & 0x7FF) as u32;
     if rexp < 1022 + intsize {
         return rb;
@@ -544,15 +530,15 @@ pub(crate) fn frint_ts_f64(bits: u64, intsize: u32, z: bool) -> u64 {
 }
 
 pub(crate) fn frint_ts_f64_with_fpcr(bits: u64, intsize: u32, z: bool, fpcr: u32) -> u64 {
-    frint_ts_f64(fp64_flush_input_with_fpcr(bits, fpcr), intsize, z)
+    frint_ts_f64(fp64_flush_input_with_fpcr(bits, fpcr), intsize, z, fpcr)
 }
 
-pub(crate) fn fp_status_frint_ts_f32(bits: u32, intsize: u32, z: bool) -> u32 {
-    let x = f32::from_bits(bits);
-    if is_nan32(bits) || !x.is_finite() {
+/// FPSR bits of FRINT32/FRINT64 for `x`, which an f32 converts to exactly.
+fn fp_status_frint_ts(x: f64, intsize: u32, z: bool, fpcr: u32) -> u32 {
+    if !x.is_finite() {
         return FPSR_IOC;
     }
-    let rounded = if z { x.trunc() } else { x.round_ties_even() } as f64;
+    let rounded = frint_ts_round(x, z, fpcr);
     let limit = 2.0f64.powi((intsize - 1) as i32);
     if rounded < -limit || rounded >= limit {
         return FPSR_IOC;
@@ -566,20 +552,8 @@ pub(crate) fn fp_status_frint_ts_f32_with_fpcr(bits: u32, intsize: u32, z: bool,
     } else {
         fp_fz_input_status(4, bits as u64, fpcr)
     };
-    fp_status_frint_ts_f32(fp32_flush_input_with_fpcr(bits, fpcr), intsize, z) | input_status
-}
-
-pub(crate) fn fp_status_frint_ts_f64(bits: u64, intsize: u32, z: bool) -> u32 {
-    let x = f64::from_bits(bits);
-    if is_nan64(bits) || !x.is_finite() {
-        return FPSR_IOC;
-    }
-    let rounded = if z { x.trunc() } else { x.round_ties_even() };
-    let limit = 2.0f64.powi((intsize - 1) as i32);
-    if rounded < -limit || rounded >= limit {
-        return FPSR_IOC;
-    }
-    if x.fract() != 0.0 { FPSR_IXC } else { 0 }
+    let x = f32::from_bits(fp32_flush_input_with_fpcr(bits, fpcr));
+    fp_status_frint_ts(x.into(), intsize, z, fpcr) | input_status
 }
 
 pub(crate) fn fp_status_frint_ts_f64_with_fpcr(bits: u64, intsize: u32, z: bool, fpcr: u32) -> u32 {
@@ -588,7 +562,8 @@ pub(crate) fn fp_status_frint_ts_f64_with_fpcr(bits: u64, intsize: u32, z: bool,
     } else {
         fp_fz_input_status(8, bits, fpcr)
     };
-    fp_status_frint_ts_f64(fp64_flush_input_with_fpcr(bits, fpcr), intsize, z) | input_status
+    let x = f64::from_bits(fp64_flush_input_with_fpcr(bits, fpcr));
+    fp_status_frint_ts(x, intsize, z, fpcr) | input_status
 }
 
 pub(crate) fn fp_max_f32(a: f32, b: f32) -> f32 {
@@ -711,65 +686,14 @@ pub(crate) fn fp_two_reg_f32(kind: TwoRegFp, bits: u32) -> u32 {
 
 pub(crate) fn fp_two_reg_f32_with_fpcr(kind: TwoRegFp, bits: u32, fpcr: u32) -> u32 {
     use TwoRegFp::*;
-    let flush_input = fpcr & FPCR_FIZ != 0
-        || fpcr & FPCR_FZ != 0
-            && matches!(
-                kind,
-                CvtNS
-                    | CvtMS
-                    | CvtPS
-                    | CvtZS
-                    | CvtAS
-                    | CvtNU
-                    | CvtMU
-                    | CvtPU
-                    | CvtZU
-                    | CvtAU
-                    | Fsqrt
-                    | RintN
-                    | RintP
-                    | RintM
-                    | RintZ
-                    | RintA
-                    | RintX
-                    | RintI
-                    | CmGt
-                    | CmGe
-                    | CmEq
-                    | CmLe
-                    | CmLt
-            );
-    let flush_input = flush_input
-        && matches!(
-            kind,
-            RintN
-                | RintP
-                | RintM
-                | RintZ
-                | RintA
-                | RintX
-                | RintI
-                | CvtNS
-                | CvtMS
-                | CvtPS
-                | CvtZS
-                | CvtAS
-                | CvtNU
-                | CvtMU
-                | CvtPU
-                | CvtZU
-                | CvtAU
-                | CmGt
-                | CmGe
-                | CmEq
-                | CmLe
-                | CmLt
-        );
-    let bits = if flush_input {
-        fp32_flush_input_with_fpcr(bits, fpcr)
-    } else {
-        bits
+    let bits = match kind {
+        Fabs | Fneg | Fsqrt => bits, // the square root flushes its own operand
+        _ => fp32_flush_input_with_fpcr(bits, fpcr),
     };
+    if kind.propagates_nan() && is_nan32(bits) {
+        let quiet = u64::from(bits | 0x0040_0000);
+        return fp_default_nan_with_fpcr(4, quiet, fpcr) as u32;
+    }
     match kind {
         Fabs => fp_abs_bits_with_fpcr(bits as u64, 32, fpcr) as u32,
         Fsqrt => fp32_sqrt_with_fpcr(bits, fpcr),
@@ -863,65 +787,13 @@ pub(crate) fn fp_two_reg_f64(kind: TwoRegFp, bits: u64) -> u64 {
 
 pub(crate) fn fp_two_reg_f64_with_fpcr(kind: TwoRegFp, bits: u64, fpcr: u32) -> u64 {
     use TwoRegFp::*;
-    let flush_input = fpcr & FPCR_FIZ != 0
-        || fpcr & FPCR_FZ != 0
-            && matches!(
-                kind,
-                CvtNS
-                    | CvtMS
-                    | CvtPS
-                    | CvtZS
-                    | CvtAS
-                    | CvtNU
-                    | CvtMU
-                    | CvtPU
-                    | CvtZU
-                    | CvtAU
-                    | Fsqrt
-                    | RintN
-                    | RintP
-                    | RintM
-                    | RintZ
-                    | RintA
-                    | RintX
-                    | RintI
-                    | CmGt
-                    | CmGe
-                    | CmEq
-                    | CmLe
-                    | CmLt
-            );
-    let flush_input = flush_input
-        && matches!(
-            kind,
-            RintN
-                | RintP
-                | RintM
-                | RintZ
-                | RintA
-                | RintX
-                | RintI
-                | CvtNS
-                | CvtMS
-                | CvtPS
-                | CvtZS
-                | CvtAS
-                | CvtNU
-                | CvtMU
-                | CvtPU
-                | CvtZU
-                | CvtAU
-                | CmGt
-                | CmGe
-                | CmEq
-                | CmLe
-                | CmLt
-        );
-    let bits = if flush_input {
-        fp64_flush_input_with_fpcr(bits, fpcr)
-    } else {
-        bits
+    let bits = match kind {
+        Fabs | Fneg | Fsqrt => bits, // the square root flushes its own operand
+        _ => fp64_flush_input_with_fpcr(bits, fpcr),
     };
+    if kind.propagates_nan() && is_nan64(bits) {
+        return fp_default_nan_with_fpcr(8, bits | 0x0008_0000_0000_0000, fpcr);
+    }
     match kind {
         Fabs => fp_abs_bits_with_fpcr(bits, 64, fpcr),
         Fsqrt => fp64_sqrt_with_fpcr(bits, fpcr),

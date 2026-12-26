@@ -134,4 +134,19 @@ impl X86_64Vcpu {
         self.set_stack_pointer_offset(new_rsp);
         Ok(value)
     }
+
+    /// Run `access`, the stack accesses of an instruction with more than one of
+    /// them, and restore RSP when it fails. The instruction starts again after a
+    /// fault and needs the RSP from in front of its first access.
+    pub(crate) fn with_restartable_stack<T>(
+        &mut self,
+        access: impl FnOnce(&mut Self) -> Result<T>,
+    ) -> Result<T> {
+        let rsp = self.regs.rsp;
+        let result = access(self);
+        if result.is_err() {
+            self.regs.rsp = rsp;
+        }
+        result
+    }
 }

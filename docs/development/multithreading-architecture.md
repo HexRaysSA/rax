@@ -32,7 +32,7 @@ default CPU count.
 All cross-plane concurrency is built on four small, TSAN-verified primitives:
 
 1. **`VcpuKick`** (`crates/core/src/sync/kick.rs`): Lock-free atomic bitmask (`STOP`,
-   `IRQ`, `IPI`, `TLB`, `SMC`, `DEBUG`, `QUIESCE`, `WAKE`) paired with a
+   `IRQ`, `IPI`, `TLB`, `SMC`, `STORES`, `DEBUG`, `QUIESCE`, `WAKE`) paired with a
    condvar fallback (`wait_until`) and an optional backend signal callback (used
    by KVM `SIGUSR1` / `pthread_kill` and HVF `hv_vcpus_exit` to break out of
    blocking kernel VM-enter calls).
@@ -52,8 +52,22 @@ All cross-plane concurrency is built on four small, TSAN-verified primitives:
      split-lock table fallback elsewhere) directly on backing guest RAM without UB from
      non-atomic Rust references.
    - `CodePageDirectory` tracks translated 4 KiB physical code pages with a
-     4096-bucket hashed refcount + epoch table and cross-vCPU `kick_bits::TLB`/
-     `kick_bits::SMC` invalidation broadcasts.
+     refcount and an epoch for every page of the guest memory, and cross-vCPU
+     `kick_bits::TLB`/`kick_bits::SMC` invalidation broadcasts. No two pages of the
+     memory share an entry, so stores to data never look like changes of code.
+   - Device models store through `DeviceMemory`
+     (`crates/memory/src/reservations/device.rs`), and the VMM and the C API
+     through the write functions beside it. All of them end reservations, inform
+     write watches and report replaced code to the directory after the bytes are
+     in RAM. Without compiled code a report is a fence and one load of a counter.
+     The fence pairs with one in `mark_code_page`: a thread that compiles a page
+     marks it and then reads its bytes again, so either it reads the new bytes or
+     the thread that stores sees the mark.
+   - Known gap: native code of x86 vCPUs stores through host pointers of its
+     inline TLB, and `mark_code_page` does not wait until the other vCPUs have
+     dropped theirs. If one vCPU replaces code in the moment between the first
+     compilation of the page by another one and its own next backward branch, the
+     other vCPU can execute the old code even behind a serializing instruction.
 
 ## 3. Memory Model & Dekker-Linearizable LL/SC Coherence
 
@@ -62,21 +76,25 @@ All cross-plane concurrency is built on four small, TSAN-verified primitives:
 - **x86-64 guest on x86-64 host**: Native TSO preserves Store->Store,
   Load->Load, Load->Store ordering; `LOCK`-prefixed RMWs and `MFENCE` emit
   hardware `LOCK` / `MFENCE` (`SeqCst`).
-- **x86-64 guest on AArch64 host (policy in `crates/vm/src/tso.rs`, code generation in `crates/smir/src/lower/aarch64/tso.rs`)**:
-  Native code always uses the relaxed setting: plain `LDR`/`STR`, with explicit
-  barriers on fences and atomics only. `--tso-policy auto|strict|relaxed` and
-  `RAX_TSO_POLICY` are accepted but currently have no effect. If a guest depends
-  on x86 ordering between threads, use `--threading-mode deterministic`, which
-  runs software vCPUs and guest threads on one host thread.
+- **x86-64 guest on AArch64 host (policy in `crates/memory/src/ordering.rs`, code generation in `crates/smir/src/lower/aarch64/{tso.rs,x86/}`)**:
+  Every host thread that runs guest CPUs declares with `ordering::run_guest`
+  whether other threads run CPUs of the same guest. `rax-user` calls
+  `ordering::share_with_processes` when a guest process forks, because the two
+  host processes can share memory. The CPU adopts
+  the resulting order at the start of each run. The interpreter, native code and
+  its helpers all follow it, and the key of a compiled region contains it.
 
-  `resolve_tso_strategy` in `crates/vm/src/tso.rs` defines what each policy would
-  select, but only tests call it:
-  - `auto`: relaxed while single-threaded; when multi-threaded, runtime-verified
-    Apple Silicon hardware TSO (`kern.tso_enable` readback), else ARMv8.3
-    `FEAT_LRCPC` (`LDAPR`/`STLR`), else ARMv8.0 `LDR + DMB ISHLD` /
+  `--tso-policy`, or `RAX_TSO_POLICY` for `rax-user`, selects the order:
+  - `auto`: plain `LDR`/`STR` while single-threaded; when multi-threaded, Apple
+    Silicon hardware TSO if macOS grants it (`kern.tso_enable` readback), else
+    ARMv8.3 `FEAT_LRCPC` (`LDAPR`/`STLR`), else ARMv8.0 `LDR + DMB ISHLD` /
     `DMB ISHST + STR`.
   - `strict`: software TSO (`LDAPR`/`STLR` or `DMB`), even when single-threaded.
-  - `relaxed`: the setting that native code uses now.
+  - `relaxed`: plain accesses with barriers for fences only, even when
+    multi-threaded.
+
+  `LDAPR` and `STLR` need natural alignment outside FEAT_LSE2. Native code tests
+  the address and uses barriers for the other accesses.
 - **AArch64 / RISC-V / Hexagon / eBPF guests**: Acquire/Release/SeqCst atomics
   and fences (`DMB`/`DSB`/`ISB`, `FENCE`/`FENCE.TSO`, `BARRIER`/`SYNCHT`) lower
   directly to matching host Rust/machine orderings.
@@ -111,6 +129,26 @@ using a **Dekker pair** per 4 KiB page hash bucket:
    the monitor increments `page_res_counts[bucket]` (`SeqCst`), then spins until
    `page_writers[bucket] == 0` (`Acquire`) before reading RAM — guaranteeing no
    in-flight lock-free plain store can race with the reservation snapshot.
+5. **Direct writers (`crates/memory/src/reservations/direct.rs`)**: Native eBPF
+   code stores through host pointers without a check per store. It first takes a
+   permission from the `MemoryDomain` and the `CodePageDirectory`
+   (`begin_direct_writes`): the writer increments a counter and then looks for
+   observers (`SeqCst`). A thread that registers a monitor, a write watch or a
+   code page, or that freezes the memory, publishes itself and then waits until
+   the counter is `0`. The writer gives the permission back after at most 2^16
+   guest instructions and gets none while an observer exists.
+6. **Direct stores by page (`crates/memory/src/reservations/processors.rs`)**:
+   Native code of RISC-V harts, Cortex-M, 32-bit Arm and Hexagon processors and
+   AArch64 threads stores through the host pointers of its inline TLB, and other
+   processors can reserve memory meanwhile.
+   Every page of an allocation is either written directly or reported to the
+   `MemoryDomain`. The first reservation of a page changes it to reported, sends
+   `kick_bits::STORES` to the processors with pointers and waits until each of
+   them is outside native code or has dropped its pointers. A processor announces
+   itself before it looks at the mode of a page, and the revocation changes the
+   mode before it looks for processors (`SeqCst`), so one of them always sees the
+   other. A page returns to direct stores after many reported ones without a new
+   reservation.
 
 ## 4. SMIR & MTTCG JIT Concurrency (`crates/smir/src/runtime/`)
 
@@ -121,6 +159,11 @@ using a **Dekker pair** per 4 KiB page hash bucket:
   with per-entry generation counters synchronized against `CodePageDirectory`.
   A guest store to a translated code page triggers `kick_bits::SMC` across
   sibling vCPUs and advances the page epoch so stale blocks are never re-entered.
+- **RISC-V code store (`crates/isa/riscv/src/jit/shared.rs`)**: Compiled RISC-V
+  regions depend on no hart and no memory. The harts and threads of one RAX
+  process keep them in one store, and each hart compares the instruction bytes in
+  its own memory before it uses a region of another one. The store is locked for
+  its lookups only, not while guest memory is read.
 - **Direct Memory Pointers**: `SharedRam` exposes raw backing pointers to JIT
   code only for regular RAM; stores to pages with active code translations or
   exclusive reservations route through coherent slow-path helpers.
@@ -131,7 +174,13 @@ using a **Dekker pair** per 4 KiB page hash bucket:
   `rax-vcpu-{id}` thread per vCPU holding exclusive stack ownership of its
   `Box<dyn VCpu>`. The calling thread acts as the non-blocking coordinator for
   console I/O, timers (PIT/HPET/RTC), `SIGUSR1` checkpoints, x86 `INIT`/`SIPI`,
-  AArch64 PSCI `CPU_ON`/`CPU_OFF`, and GDB RSP commands.
+  AArch64 PSCI `CPU_ON`/`CPU_OFF`, and GDB RSP commands. A vCPU thread completes
+  the device exit of a slice before it leaves the vCPU to the coordinator.
+- **Kick bits of a slice**: The run loops in `parallel.rs` and `coordinator.rs`
+  take the notifications of a vCPU at the start of each slice. They leave
+  `VcpuKick::SMC` and `TLB` to software x86 vCPUs, which drop replaced code and
+  host pointers for stores only when they find these bits themselves. A transfer
+  can end while such a vCPU sleeps in `HLT`.
 - **Fast-Path Inter-Processor Interrupts**:
   - **x86-64**: Fixed & NMI IPIs deliver directly into the target LAPIC +
     `VcpuKick::IRQ`/`IPI` without stopping the world; `INIT`/`SIPI` and

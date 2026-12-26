@@ -5,6 +5,7 @@ mod config;
 mod conversion;
 mod mask;
 mod memory;
+mod multiply_add;
 mod permute;
 #[cfg(all(test, feature = "decoder"))]
 mod tests;
@@ -93,6 +94,16 @@ impl VectorUnit<'_> {
         self.x[usize::from(index & 31)]
     }
 
+    /// Scalar operand of an element operation. RV32 sign-extends it when an
+    /// element is wider than the register.
+    fn scalar(&self, index: u8) -> u64 {
+        let value = self.x(index);
+        match self.xlen {
+            Xlen::Rv32 => value as u32 as i32 as i64 as u64,
+            Xlen::Rv64 => value,
+        }
+    }
+
     fn set_x(&mut self, index: u8, value: u64) {
         let index = usize::from(index & 31);
         if index != 0 {
@@ -127,6 +138,16 @@ impl VectorUnit<'_> {
             bits & 0xffff_ffff
         } else {
             u64::from(crate::float::CANONICAL_NAN_F32)
+        }
+    }
+
+    /// Scalar operand of an OPFVF instruction with elements of `bytes` bytes.
+    /// A narrow value that is not NaN-boxed reads as the canonical NaN.
+    fn fp_scalar(&self, index: u8, bytes: usize) -> u64 {
+        match bytes {
+            2 => self.h(index),
+            4 => self.s32(index),
+            _ => self.f(index),
         }
     }
 

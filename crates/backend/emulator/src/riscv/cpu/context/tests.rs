@@ -76,7 +76,7 @@ fn vector_source(stride: u64, count: u64) -> RiscVVcpu {
     let CpuState::RiscV(mut state) = cpu.get_state().unwrap() else {
         panic!()
     };
-    state.regs.x[10] = super::super::UART_BASE;
+    state.regs.x[10] = crate::riscv::platform::UART_BASE;
     state.regs.x[11] = stride;
     state.regs.csrs.iter_mut().find(|x| x.0 == 0x300).unwrap().1 = 1 << 9;
     let vector = state.regs.vector.as_mut().unwrap();

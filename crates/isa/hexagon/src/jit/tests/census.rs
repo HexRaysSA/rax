@@ -1,0 +1,399 @@
+//! How a region treats every encoding of every revision. A packet either has
+//! code in the region, or the region hands it to the vCPU and continues
+//! behind it, or the packet leaves the instruction stream.
+use super::samples::{self, Sample};
+use super::*;
+use crate::opcode::opcode_min_version;
+use rax_smir::lower::cross::hexagon::region::{Options, Region};
+use std::collections::BTreeSet;
+
+const REVISIONS: [(HexagonIsa, u16); 10] = [
+    (HexagonIsa::V4, 4),
+    (HexagonIsa::V5, 5),
+    (HexagonIsa::V55, 55),
+    (HexagonIsa::V60, 60),
+    (HexagonIsa::V62, 62),
+    (HexagonIsa::V65, 65),
+    (HexagonIsa::V66, 66),
+    (HexagonIsa::V67, 67),
+    (HexagonIsa::V68, 68),
+    (HexagonIsa::V69, 69),
+];
+
+/// Instructions outside of the generated opcode tables, with the first
+/// revision that decodes them.
+const SYSTEM: [(&str, u32, u16); 72] = [
+    ("Y2_swi", 0x6402_c000, 4),
+    ("Y2_cswi", 0x6402_c020, 4),
+    ("Y2_iassignw", 0x6402_c040, 4),
+    ("Y2_ciad", 0x6402_c060, 4),
+    ("Y4_siad", 0x6482_c060, 4),
+    ("Y2_setprio", 0x6482_c120, 66),
+    ("Y2_setimask", 0x6482_c100, 4),
+    ("Y2_iassignr", 0x6662_c003, 4),
+    ("Y2_getimask", 0x6602_c003, 4),
+    ("Y2_tfrscrr", 0x6e82_c003, 4),
+    ("Y4_tfrscpp", 0x6f02_c004, 4),
+    ("Y2_tfrsrcr", 0x6702_c002, 4),
+    ("Y4_tfrspcp", 0x6d02_c002, 4),
+    ("Y2_crswap0", 0x6502_c000, 4),
+    ("Y4_crswap1", 0x6522_c000, 4),
+    ("Y4_crswap10", 0x6d82_c000, 4),
+    ("G4_tfrgrcr", 0x6202_c002, 4),
+    ("G4_tfrgpcp", 0x6302_c002, 4),
+    ("G4_tfrgcrr", 0x6a22_c002, 4),
+    ("G4_tfrgcpp", 0x6822_c002, 4),
+    ("Y2_stop", 0x6460_c000, 4),
+    ("Y2_start", 0x6462_c020, 4),
+    ("Y4_nmi", 0x6462_c040, 4),
+    ("Y2_wait", 0x6440_c000, 62),
+    ("Y2_resume", 0x6442_c020, 4),
+    ("Y5_l2gunlock", 0xa820_c800, 4),
+    ("Y5_l2gclean", 0xa820_d000, 4),
+    ("Y5_l2gcleaninv", 0xa820_d800, 4),
+    ("Y6_l2gcleanpa", 0xa6a0_c200, 4),
+    ("Y6_l2gcleaninvpa", 0xa6c0_c200, 4),
+    ("Y4_l2locka", 0xa0e2_e001, 4),
+    ("Y5_l2unlocka", 0xa662_c000, 4),
+    ("L6_memcpy", 0x9202_c340, 66),
+    ("L4_loadw_phys", 0x9202_e300, 4),
+    ("Y2_ickill", 0x56c0_d000, 4),
+    ("Y2_dckill", 0xa200_c000, 4),
+    ("Y2_l2kill", 0xa820_c000, 4),
+    ("Y2_dccleanidx", 0xa222_c000, 4),
+    ("Y2_dcinvidx", 0xa242_c000, 4),
+    ("Y2_dccleaninvidx", 0xa262_c000, 4),
+    ("Y2_dctagw", 0xa402_c300, 4),
+    ("Y2_dctagr", 0xa422_c003, 4),
+    ("Y4_l2tagw", 0xa442_c300, 4),
+    ("Y4_l2tagr", 0xa462_c003, 4),
+    ("Y4_l2cleanidx", 0xa622_c000, 4),
+    ("Y4_l2invidx", 0xa642_c000, 4),
+    ("Y4_l2cleaninvidx", 0xa862_c000, 4),
+    ("Y2_ictagr", 0x55e2_c003, 4),
+    ("Y2_icdatar", 0x55a2_c003, 4),
+    ("Y2_ictagw", 0x55c2_c300, 4),
+    ("Y2_icdataw", 0x55c2_e300, 66),
+    ("Y2_icinvidx", 0x56c2_c800, 4),
+    ("Y2_tlbw", 0x6c02_c300, 4),
+    ("Y2_tlbr", 0x6c42_c004, 4),
+    ("Y2_tlbp", 0x6c82_c003, 4),
+    ("Y5_tlbasidi", 0x6ca2_c000, 4),
+    ("Y5_ctlbw", 0x6cc2_c303, 4),
+    ("Y5_tlboc", 0x6ce2_c003, 4),
+    ("Y2_tlblock", 0x6c20_c020, 4),
+    ("Y2_tlbunlock", 0x6c20_c040, 4),
+    ("Y2_k0lock", 0x6c20_c060, 4),
+    ("Y2_k0unlock", 0x6c20_c080, 4),
+    ("Y6_dmstart", 0xa602_c020, 68),
+    ("Y6_dmlink", 0xa602_c340, 68),
+    ("Y6_dmresume", 0xa602_c080, 68),
+    ("Y6_dmwait", 0xa800_c023, 68),
+    ("Y6_dmpoll", 0xa800_c043, 68),
+    ("Y6_dmpause", 0xa800_c063, 68),
+    ("Y4_trace", 0x6242_c000, 4),
+    ("Y2_break", 0x6c20_c000, 4),
+    ("J2_trap1", 0x5482_c000, 65),
+    ("J2_rte", 0x57e0_c000, 4),
+];
+
+/// Packets that leave the instruction stream. TRAP0, TRAP1 and RTE enter or
+/// leave an event handler, a breakpoint reports to the debugger, and STOP and
+/// WAIT suspend the hardware thread.
+const EXITS: [&str; 6] = [
+    "J2_rte", "J2_trap0", "J2_trap1", "Y2_break", "Y2_stop", "Y2_wait",
+];
+
+/// Entries of [`SYSTEM`] with code in regions. Transfers of G4 and later and
+/// of S32 and later still go to the vCPU, and native writes of supervisor
+/// registers only exist for SGP0, SGP1 and ELR.
+const TRANSFERS: [&str; 9] = [
+    "Y2_tfrscrr",
+    "Y4_tfrscpp",
+    "Y2_crswap0",
+    "Y4_crswap1",
+    "Y4_crswap10",
+    "G4_tfrgrcr",
+    "G4_tfrgpcp",
+    "G4_tfrgcrr",
+    "G4_tfrgcpp",
+];
+
+/// Packets of the user instruction set that the vCPU executes between two
+/// parts of a region.
+pub(super) const CALLOUTS: [&str; 2] = [
+    // New code of other processors becomes visible.
+    "Y2_icinva",
+    "Y2_isync",
+];
+
+/// Vector operations that run as loops over 64-bit cells instead of in the
+/// SIMD registers of the host. Gathers and scatters compute their addresses in
+/// these registers and then access one element after the other.
+const LOOPS: [&str; 10] = [
+    // Counters in the vector registers, indexed by the data.
+    "V6_vhist",
+    "V6_vhistq",
+    "V6_vwhist128",
+    "V6_vwhist128m",
+    "V6_vwhist128q",
+    "V6_vwhist128qm",
+    "V6_vwhist256",
+    "V6_vwhist256_sat",
+    "V6_vwhist256q",
+    "V6_vwhist256q_sat",
+];
+
+/// Packets of several instructions with the first revision that has them.
+const PACKETS: [(&[u32], u16); 20] = [
+    // { r1 = add(r2,r3) ; memw(r4+#0) = r1.new }
+    (&[0xf302_4301, 0xa1a4_d200], 4),
+    // { r1 = add(r2,r3) ; if (cmp.eq(r1.new,#0)) jump:t . }
+    (&[0xf302_4301, 0x2402_e000], 4),
+    // { p0 = cmp.eq(r2,r3) ; if (p0.new) r1 = add(r2,r3)
+    //   if (p0.new) memw(r4+#0) = r5 }
+    (&[0xf202_4300, 0xfb02_6301, 0x4284_c500], 4),
+    // { memw(r4+#0) = r5 ; memw(r4+#4) = r6 } as a duplex
+    (&[0xa045_0146], 4),
+    // { r1 = memw(r4+#0) ; memw(r4+#4) = r6 } as a duplex
+    (&[0x8041_0146], 4),
+    // { r1 = memw(r4+#0) ; r2 = memw(r4+#8) } as a duplex
+    (&[0x0041_0242], 4),
+    // { if (p0) jump .+16 ; jump .+32 }
+    (&[0x5c00_4008, 0x5800_c010], 4),
+    // { p0 = cmp.eq(r2,#0) ; if (p0.new) jump:nt .+16 ; if (p1) jump .+32 }
+    (&[0x1002_4008, 0x5c00_c110], 4),
+    // { r1 = add(r1,#1) ; nop }:endloop0
+    (&[0xb001_8021, 0x7f00_c000], 4),
+    // { r1 = add(r1,#1) ; nop ; nop }:endloop1
+    (&[0xb001_4021, 0x7f00_8000, 0x7f00_c000], 4),
+    // { r1 = add(r1,#1) ; nop ; nop }:endloop01
+    (&[0xb001_8021, 0x7f00_8000, 0x7f00_c000], 4),
+    // { r1 = memw(r4+#0) ; r2 = add(r2,#1) ; memw(r0+#0) = r1 ; r3 = r4 }
+    (&[0xb002_4022, 0x7064_4003, 0x8041_0001], 4),
+    // { r1:0 = vaddw(r3:2,r5:4) ; r7:6 = mpy(r8,r9)
+    //   r10 = memw(r11+r12<<#2) ; memw(r13++#4) = r14 }
+    (&[0xe508_4906, 0xd302_44a0, 0x3a8b_6c0a, 0xab8d_ce08], 4),
+    // { r1 = add(r2,r3) ; r4 = add(r5,r6) ; r7 = memw(r8+#0)
+    //   r9 = memw(r10+#0) }
+    (&[0xf302_4301, 0xf305_4604, 0x9188_4007, 0x918a_c009], 4),
+    // { v0 = vmem(r0+#0) ; v1.w = vadd(v2.w,v3.w)
+    //   v5:4.w = vmpy(v6.h,r7.h) ; vmem(r8+#0) = v1.new }
+    (&[0x1947_4604, 0x1c43_4201, 0x2800_4000, 0x2828_c024], 60),
+    // { v0.tmp = vmem(r0+#0) ; v1.w = vadd(v0.w,v3.w) }
+    (&[0x1c43_4001, 0x2800_c040], 60),
+    // { q0 = vcmp.gt(v0.w,v1.w) ; v2 = vmux(q1,v3,v4)
+    //   if (q2) vmem(r0+#0) = v5 }
+    (&[0x1f81_4018, 0x1ee4_6322, 0x2880_d005], 60),
+    // { loop0(.+8,#4) ; r1 = r2 }
+    (&[0x6900_4030, 0x7062_c001], 4),
+    // { r31 = add(r31,#0) ; jumpr r30 }
+    (&[0xb01f_401f, 0x529e_c000], 4),
+    // { call .+64 ; r0 = r1 }
+    (&[0x5a00_4020, 0x7061_c000], 4),
+];
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Class {
+    Native,
+    Callout,
+    Reject,
+}
+
+/// Compile the packet behind a NOP. Also returns its number of cell loops.
+fn classify(isa: HexagonIsa, words: &[u32]) -> (Class, usize) {
+    const NOP: u32 = 0x7f00_c000;
+    let mut regs = HexagonRegisters::default();
+    regs.set_pc(CODE);
+    let mut fetch = |pc| match pc {
+        CODE => Some([Some(NOP), None, None, None]),
+        _ if pc == CODE + 4 => Some(std::array::from_fn(|index| words.get(index).copied())),
+        _ => None,
+    };
+    let region = Region::compile(isa, CODE, &regs, Options::default(), 0, &mut fetch)
+        .expect("region of the NOP");
+    match region.index(CODE + 4) {
+        Some(index) if region.callout(index) => (Class::Callout, 0),
+        Some(index) => (Class::Native, region.loops(index)),
+        None => (Class::Reject, 0),
+    }
+}
+
+fn table_samples() -> Vec<Sample> {
+    let mut samples = samples::scalar();
+    samples.extend(samples::hvx());
+    samples
+}
+
+#[test]
+fn every_encoding_has_a_place_in_regions() {
+    let samples = table_samples();
+    let host = std::env::consts::ARCH;
+    let mut loops = BTreeSet::new();
+    for (isa, version) in REVISIONS {
+        let mut callouts = BTreeSet::new();
+        let mut exits = BTreeSet::new();
+        let mut rejected = Vec::new();
+        let mut later = 0;
+        let mut native = 0;
+        let mut total = 0;
+        let table = samples
+            .iter()
+            .map(|sample| (sample.name(), &sample.words[..], sample.since()));
+        let system = SYSTEM
+            .iter()
+            .map(|(name, word, since)| (*name, std::slice::from_ref(word), *since));
+        for (name, words, since) in table.chain(system) {
+            if since > version {
+                later += 1;
+                continue;
+            }
+            total += 1;
+            let (class, cell_loops) = classify(isa, words);
+            if cell_loops != 0 {
+                loops.insert(name);
+            }
+            match class {
+                Class::Native => native += 1,
+                Class::Reject => rejected.push(name),
+                Class::Callout if EXITS.contains(&name) => {
+                    exits.insert(name);
+                }
+                Class::Callout => {
+                    callouts.insert(name);
+                }
+            }
+        }
+        println!(
+            "[census] guest=hexagon-v{version} host={host} total={total} native={native} \
+             helper=0 callout={} exit={} reject={}",
+            callouts.len(),
+            exits.len(),
+            rejected.len(),
+        );
+        println!("[census] guest=hexagon-v{version} host={host} not in this revision={later}");
+        assert_eq!(rejected, [""; 0], "{isa:?}");
+        assert_eq!(total, native + callouts.len() + exits.len());
+        let known = |name: &str| {
+            let system = SYSTEM.iter().find(|entry| entry.0 == name);
+            let since = system.map(|entry| entry.2);
+            since.unwrap_or_else(|| {
+                let sample = samples.iter().find(|sample| sample.name() == name);
+                sample.expect("sample of the name").since()
+            }) <= version
+        };
+        let expected: BTreeSet<_> = EXITS.into_iter().filter(|name| known(name)).collect();
+        assert_eq!(exits, expected, "{isa:?}");
+        let system = SYSTEM.iter().map(|(name, ..)| *name);
+        let expected: BTreeSet<_> = system
+            .filter(|name| !EXITS.contains(name) && !TRANSFERS.contains(name))
+            .chain(CALLOUTS)
+            .filter(|name| known(name))
+            .collect();
+        assert_eq!(callouts, expected, "{isa:?}");
+    }
+    assert_eq!(loops, BTreeSet::from(LOOPS));
+}
+
+/// The census counts every encoding with one choice of its operands. With
+/// other ones, only two kinds of packets need the vCPU: writes of the counters
+/// of cycles and packets and reads of UTIMER, and packets that are not valid.
+#[test]
+fn operands_do_not_send_an_encoding_to_the_vcpu() {
+    const COUNTERS: [u32; 6] = [14, 15, 18, 19, 30, 31];
+    const TIMER: [u32; 2] = [30, 31];
+    let mut random = Random(0x1f83_d9ab_fb41_bd6b);
+    let mut packets = 0;
+    let (mut counters, mut invalid) = (0, 0);
+    for sample in table_samples() {
+        let name = sample.name();
+        if sample.since() > 69 || CALLOUTS.contains(&name) || EXITS.contains(&name) {
+            continue;
+        }
+        for _ in 0..64 {
+            let words = samples::vary(&sample, &mut random);
+            packets += 1;
+            let (class, _) = classify(HexagonIsa::V69, &words);
+            if class == Class::Native {
+                continue;
+            }
+            let word = words[words.len() - 1];
+            let counts = match name {
+                "A2_tfrcrr" | "A4_tfrcpp" => TIMER.contains(&(word >> 16 & 31)),
+                "A2_tfrrcr" | "A4_tfrpcp" => COUNTERS.contains(&(word & 31)),
+                _ => false,
+            };
+            if class == Class::Callout && counts {
+                counters += 1;
+                continue;
+            }
+            let ram = memory();
+            load(&ram, CODE, &words);
+            let mut cpu = cpu(&ram, HexagonIsa::V69, &registers(&mut random, true));
+            cpu.jit.enabled = false;
+            let done = cpu.step_insn();
+            assert!(!matches!(done, Ok(None)), "{name} with {words:08x?}");
+            invalid += 1;
+        }
+    }
+    println!("[census] other operands={packets} counters={counters} not valid={invalid}");
+    assert!(counters != 0 && invalid < packets / 100);
+}
+
+#[test]
+fn packets_of_several_instructions_are_native() {
+    for (isa, version) in REVISIONS {
+        for (words, _) in PACKETS.iter().filter(|(_, since)| *since <= version) {
+            let (class, loops) = classify(isa, words);
+            let native = class == Class::Native && loops == 0;
+            assert!(native, "{words:#x?} on {isa:?}");
+        }
+    }
+}
+
+/// Regions read S0 to S31 and write those without an effect on packets.
+#[test]
+fn transfers_of_supervisor_registers_are_native() {
+    // SGP0, SGP1 and ELR
+    const PLAIN: [u32; 3] = [0, 1, 3];
+    for index in 0..128 {
+        let class = |word| classify(HexagonIsa::V68, &[word]).0 == Class::Native;
+        // { r3 = Sn }, { r5:4 = Sn+1:n } and { Sn = r2 }
+        assert_eq!(class(0x6e80_c003 | index << 16), index < 32, "S{index}");
+        let pair = index & !1;
+        assert_eq!(class(0x6f00_c004 | pair << 16), pair < 32, "S{pair}");
+        let writes = PLAIN.contains(&index);
+        assert_eq!(class(0x6702_c000 | index), writes, "S{index}");
+    }
+}
+
+/// TRAP1 with one of these numbers only moves registers on a virtual
+/// processor, or reads its time. The others keep the exit that the census
+/// counts.
+#[test]
+fn services_that_move_registers_are_native() {
+    // vmsetie, vmgetie, vmgettime, vmsetregs and vmgetregs
+    const NATIVE: [u8; 5] = [3, 4, 14, 21, 22];
+    for (isa, _) in REVISIONS {
+        for number in 0..=u8::MAX {
+            let (class, _) = classify(isa, &[crate::hvm::trap_word(0, number)]);
+            let expected = if NATIVE.contains(&number) {
+                Class::Native
+            } else {
+                Class::Callout
+            };
+            assert!(class == expected, "service {number} on {isa:?}");
+        }
+    }
+}
+
+/// Encodings of V73, which no public revision of the vCPU has.
+#[test]
+fn encodings_of_later_revisions_are_known() {
+    let later: Vec<_> = table_samples()
+        .iter()
+        .filter(|sample| opcode_min_version(sample.opcode) > 69)
+        .map(Sample::name)
+        .collect();
+    assert_eq!(later, ["J2_callrh", "J2_jumprh"]);
+}

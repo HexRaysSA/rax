@@ -39,6 +39,9 @@ pub(crate) fn cpuid_enumerates_leaf7_subleaf1_eax_feature(
 /// `is_x86_feature_detected!`, so query the architectural bit directly.
 #[cfg(target_arch = "x86_64")]
 pub(crate) fn x86_host_has_fma4() -> bool {
+    if crate::host::has_forced_level() {
+        return false;
+    }
     // SAFETY: CPUID is architecturally available in x86-64 mode. The maximum
     // extended leaf is checked before querying Fn8000_0001.
     unsafe {
@@ -57,6 +60,9 @@ pub(crate) fn x86_host_has_fma4() -> bool {
 /// architectural bit directly.
 #[cfg(target_arch = "x86_64")]
 pub(crate) fn x86_host_has_xop() -> bool {
+    if crate::host::has_forced_level() {
+        return false;
+    }
     // SAFETY: CPUID is architecturally available in x86-64 mode. The maximum
     // extended leaf is checked before querying Fn8000_0001.
     unsafe {
@@ -75,6 +81,9 @@ pub(crate) fn x86_host_has_xop() -> bool {
 /// `is_x86_feature_detected!`, so query the architectural bit directly.
 #[cfg(target_arch = "x86_64")]
 pub(crate) fn x86_host_has_avx5124fmaps() -> bool {
+    if crate::host::has_forced_level() {
+        return false;
+    }
     // SAFETY: CPUID is architecturally available in x86-64 mode. The maximum
     // basic leaf is checked before querying CPUID.07H.00H.
     unsafe {
@@ -93,6 +102,9 @@ pub(crate) fn x86_host_has_avx5124fmaps() -> bool {
 /// `is_x86_feature_detected!`, so query the architectural bit directly.
 #[cfg(target_arch = "x86_64")]
 pub(crate) fn x86_host_has_avx5124vnniw() -> bool {
+    if crate::host::has_forced_level() {
+        return false;
+    }
     // SAFETY: CPUID is architecturally available in x86-64 mode. The maximum
     // basic leaf is checked before querying CPUID.07H.00H.
     unsafe {
@@ -111,7 +123,8 @@ pub(crate) fn x86_host_has_avx5124vnniw() -> bool {
 /// query the structured extended-feature leaf directly.
 #[cfg(target_arch = "x86_64")]
 pub(crate) fn x86_host_has_avx_vnni() -> bool {
-    x86_host_has_leaf7_subleaf1_eax_feature(1 << 4)
+    let detected = x86_host_has_leaf7_subleaf1_eax_feature(1 << 4);
+    crate::host::resolve("avxvnni", detected)
 }
 
 /// Intel SDM Volume 1 defines AVX_IFMA at CPUID.07H.01H:EAX[23]. Stable Rust
@@ -125,6 +138,9 @@ pub(crate) fn x86_host_has_avx_ifma() -> bool {
 
 #[cfg(target_arch = "x86_64")]
 pub(crate) fn x86_host_has_leaf7_subleaf1_eax_feature(feature_mask: u32) -> bool {
+    if crate::host::has_forced_level() {
+        return false;
+    }
     // SAFETY: CPUID is architecturally available in x86-64 mode. The maximum
     // basic leaf and CPUID.07H.00H:EAX maximum subleaf are checked before
     // querying CPUID.07H.01H.
@@ -176,6 +192,9 @@ pub(crate) fn x86_host_has_avx_vnni_int16() -> bool {
 
 #[cfg(target_arch = "x86_64")]
 pub(crate) fn x86_host_has_leaf7_subleaf1_edx_feature(feature_mask: u32) -> bool {
+    if crate::host::has_forced_level() {
+        return false;
+    }
     // SAFETY: CPUID is architecturally available in x86-64 mode. The maximum
     // basic leaf and CPUID.07H.00H:EAX maximum subleaf are checked before
     // querying CPUID.07H.01H.
@@ -225,6 +244,9 @@ pub(crate) fn cpuid_enumerates_avx10_version(
 /// `07H.01H:EDX[19]` + `24H.00H:EBX[7:0] >= 2` and OSXSAVE `XCR0` validation.
 #[cfg(target_arch = "x86_64")]
 pub(crate) fn x86_host_has_avx10_2() -> bool {
+    if crate::host::has_forced_level() {
+        return false;
+    }
     // SAFETY: CPUID is architecturally available on x86-64; leaf/subleaf bounds
     // and OSXSAVE (`CPUID.01H:ECX[27]`) are verified before calling `_xgetbv`.
     unsafe {

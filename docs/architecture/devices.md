@@ -183,6 +183,12 @@ The bare-metal machines intentionally provide a small platform:
 
 They do not claim a full standard board, PCI subsystem, storage stack, or production interrupt environment.
 
+## Access to guest memory
+
+A device model that writes to guest RAM, such as a DMA engine or a bus master, must use [`DeviceMemory`](../../crates/memory/src/reservations/device.rs) or, for a few stores, `rax_memory::reservations::write`, which looks up the monitors of the memory each time. The memory must have the same regions as that of the CPUs. The Hexagon Comet board adds its VTCM to the memory of the CPUs, so a new device there needs that wider memory. Both functions check the whole range before they store. They end exclusive reservations of the CPUs and report replaced code to native execution. A direct write to the `GuestMemoryMmap` does neither, so a guest could continue to run old code. Only loaders that run before the first instruction write directly.
+
+`DeviceMemory` implements the memory interfaces of the VirtIO, e1000, UHCI and AC97 models in [`dma/guest.rs`](../../crates/devices/src/dma/guest.rs). A new device that transfers data needs a test in which it replaces code that the guest has executed natively.
+
 ## Device state and checkpoints
 
 A whole-machine checkpoint must serialize every instantiated device’s mutable guest-visible state, including enough timing and queue state to resume consistently. Adding a device requires:

@@ -24,7 +24,8 @@ go:
  addi s0,s0,0x100
  amoadd.w.aqrl zero,t4,(s0)
  bnez t0,park
- li t5,65536
+ # The bound must outlast the start of the other harts' host threads.
+ li t5,0x10000000
 wait_done:
  lw t3,0(s0)
  beq t3,a6,success

@@ -169,11 +169,8 @@ impl X86_64Vcpu {
             // URDMSR/UWRMSR, but RAX advertises neither ENQCMD nor USER_MSR.
             0xF8 => self.inject_invalid_opcode(),
 
-            // This assigned family does not yet have a direct executor.
-            0xFC => Err(Error::Emulator(format!(
-                "Unimplemented APX MAP4 opcode {:#x} at RIP={:#x}",
-                opcode, self.regs.rip
-            ))),
+            // The promoted RAO-INT instructions, which RAX does not advertise.
+            0xFC => self.inject_invalid_opcode(),
 
             // Intel APX revision 7.0's MAP4 assignments (section 3.1.5 plus
             // section 6.38 MOVRS) are exhaustively dispatched above. Every
@@ -615,9 +612,7 @@ impl X86_64Vcpu {
                 8 => (result as i64) as i128 == (src as i64 as i128) * (imm as i64 as i128),
                 _ => unreachable!(),
             };
-            let flags = self.regs.rflags & !(0x801); // Clear OF, CF
-            self.regs.rflags = if sign_extended { flags } else { flags | 0x801 };
-            self.clear_lazy_flags();
+            self.write_cf_of(!sign_extended);
         }
 
         self.regs.rip += ctx.cursor as u64;
@@ -666,9 +661,7 @@ impl X86_64Vcpu {
         self.set_reg(dest_reg, result, op_size);
 
         if !nf {
-            let flags = self.regs.rflags & !0x801; // Clear OF, CF
-            self.regs.rflags = if overflow { flags | 0x801 } else { flags };
-            self.clear_lazy_flags();
+            self.write_cf_of(overflow);
         }
 
         self.regs.rip += ctx.cursor as u64;
@@ -986,8 +979,7 @@ impl X86_64Vcpu {
             if completed {
                 if !nf {
                     if let Some(overflow) = mul_overflow {
-                        flags::set_cf_of(&mut self.regs.rflags, overflow, overflow);
-                        self.clear_lazy_flags();
+                        self.write_cf_of(overflow);
                     }
                 }
                 self.regs.rip += ctx.cursor as u64;
@@ -1346,6 +1338,7 @@ impl X86_64Vcpu {
         };
         let of = count == 1 && (((result ^ src1) & sign_bit) != 0);
 
+        self.materialize_flags();
         flags::update_flags_logic(&mut self.regs.rflags, result, op_size);
         if cf {
             self.regs.rflags |= flags::bits::CF;

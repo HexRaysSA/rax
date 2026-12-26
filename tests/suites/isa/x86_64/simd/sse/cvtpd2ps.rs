@@ -919,9 +919,9 @@ fn test_cvtpd2ps_with_negative_displacement() {
 
 #[test]
 fn test_cvtpd2ps_rip_relative() {
-    // CVTPD2PS XMM0, [RIP + disp]
+    // CVTPD2PS XMM0, [RIP + disp] with an operand at a multiple of 16 bytes
     let code = [
-        0x66, 0x0f, 0x5a, 0x05, 0x00, 0x00, 0x00, 0x00, // CVTPD2PS XMM0, [RIP + 0]
+        0x66, 0x0f, 0x5a, 0x05, 0x08, 0x00, 0x00, 0x00, // CVTPD2PS XMM0, [RIP + 8]
         0xf4, // HLT
     ];
 

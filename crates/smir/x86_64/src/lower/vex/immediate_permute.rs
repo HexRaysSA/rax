@@ -46,6 +46,15 @@ impl X86_64Lowerer {
             OpKind::VLoad { addr, .. } => addr,
             _ => unreachable!("validated VEX immediate-permute sequence contains VLoad"),
         };
+        if self.try_emit_vex_source_operand(
+            block,
+            index,
+            address,
+            sequence.encoding.memory_size,
+            sequence.encoding.destination,
+        )? {
+            return Ok(Some(sequence.consumed));
+        }
         self.emit_jit_vector_mem_helper(
             load.guest_pc,
             true,

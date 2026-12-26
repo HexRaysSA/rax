@@ -36,6 +36,11 @@ impl X86_64Vcpu {
             self.jit_vsib_resume_pc = None;
         }
         self.interrupt_inhibit = false;
+        self.attempted_rip = self.regs.rip;
+        #[cfg(test)]
+        {
+            self.interpreted += 1;
+        }
         let before = self.insn_count;
         self.instruction_faulted = false;
         let single_step = self.user_single_step_enabled();
@@ -90,6 +95,18 @@ impl X86_64Vcpu {
             self.inject_debug_trap()?;
         }
         result
+    }
+
+    /// Like [`Self::step`]. If native code has already let the interpreter
+    /// attempt the instruction at RIP, return the fault of that attempt: another
+    /// one would repeat its device accesses.
+    pub(super) fn step_or_take_fault(&mut self) -> Result<Option<VcpuExit>> {
+        #[cfg(all(feature = "smir-jit", target_arch = "aarch64"))]
+        if let Some(fault) = self.jit_host.take_fault() {
+            self.attempted_rip = self.regs.rip;
+            return Err(fault);
+        }
+        self.step()
     }
 
     /// Intel SDM 086 19.3.1.1: compare linear instruction addresses before
@@ -152,7 +169,7 @@ impl X86_64Vcpu {
         // Re-decode any code page modified since the previous instruction.
         self.drain_smc();
 
-        match self.step() {
+        match self.step_or_take_fault() {
             Ok(exit) => Ok(exit),
             Err(Error::PageFault { vaddr, error_code }) => {
                 // Deliver #PF; RIP still points at the faulting instruction so

@@ -316,6 +316,7 @@ fn lower(function: &SmirFunction) -> (Vec<u8>, usize, X86JitVexImmediatePermuteM
 
 #[test]
 fn all_288_destination_shape_and_optimization_cells_admit_and_lower_exactly() {
+    let _borrowed = crate::lower::BorrowedOperands::new();
     let mut lowered = 0usize;
     let mut min_consumed = usize::MAX;
     let mut max_consumed = 0usize;
@@ -352,6 +353,7 @@ fn all_288_destination_shape_and_optimization_cells_admit_and_lower_exactly() {
 
 #[test]
 fn complete_segment_sib_rip_and_addr32_shapes_admit_at_every_level() {
+    let _borrowed = crate::lower::BorrowedOperands::new();
     let encodings: &[&[u8]] = &[
         &[0x64, 0xC4, 0x43, 0x79, 0x04, 0x4B, 0x20, 0xA5],
         &[0x65, 0xC4, 0x03, 0xFD, 0x01, 0x74, 0xEC, 0x20, 0x1B],

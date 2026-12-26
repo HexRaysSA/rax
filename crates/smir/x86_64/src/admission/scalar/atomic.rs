@@ -39,6 +39,9 @@ pub(crate) struct X86JitAtomicRmw<'a> {
     /// architectural GPR (any of the 32 GPRs, at `W8`/`W16`/`W32`/`W64`) after
     /// the memory update retires.
     pub(crate) writeback: Option<VReg>,
+    /// Source and write-back are bits 15:8 of their register (`XCHG` with AH,
+    /// CH, DH or BH).
+    pub(crate) high_byte: bool,
 }
 
 /// Map every SMIR `AtomicOp` to its callback ABI tag and optional Group-1
@@ -60,6 +63,130 @@ fn atomic_group(op: AtomicOp) -> (X86AtomicRmwOp, Option<(u8, u8)>) {
     }
 }
 
+/// Recognize `XCHG m8, AH/CH/DH/BH`: the extraction of bits 15:8, the atomic
+/// swap and the merge of the old element into bits 15:8 of the same register.
+fn high_byte_exchange_sequence<'a>(
+    block: &'a SmirBlock,
+    index: usize,
+    virtual_definitions: &std::collections::HashMap<VReg, usize>,
+    virtual_uses: &std::collections::HashMap<VReg, usize>,
+) -> Option<X86JitAtomicRmw<'a>> {
+    use rax_smir::ir::flags::FlagUpdate;
+    use rax_smir::ir::ops::OpKind;
+    use rax_smir::ir::types::{ArchReg, SrcOperand};
+
+    const LENGTH: usize = 6;
+    let ops = block.ops.get(index..index + LENGTH)?;
+    let [extract, swap, low_byte, shift, preserve, merge] = ops else {
+        return None;
+    };
+    let guest_pc = extract.guest_pc;
+    if ops
+        .iter()
+        .any(|op| op.guest_pc != guest_pc || op.x86_hint.is_some())
+    {
+        return None;
+    }
+
+    let OpKind::Shr {
+        dst: source_byte @ VReg::Virtual(_),
+        src: register @ VReg::Arch(ArchReg::X86(parent)),
+        amount: SrcOperand::Imm(8),
+        width: OpWidth::W64,
+        flags: FlagUpdate::None,
+    } = &extract.kind
+    else {
+        return None;
+    };
+    if !matches!(parent.gpr_index(), Some(0..=3)) {
+        return None;
+    }
+    let OpKind::AtomicRmw {
+        dst: old @ VReg::Virtual(_),
+        addr,
+        src,
+        op: AtomicOp::Swap,
+        width: MemWidth::B1,
+        order: _,
+    } = &swap.kind
+    else {
+        return None;
+    };
+    let OpKind::And {
+        dst: old_byte @ VReg::Virtual(_),
+        src1: merged_value,
+        src2: SrcOperand::Imm(0xFF),
+        width: OpWidth::W64,
+        flags: FlagUpdate::None,
+    } = &low_byte.kind
+    else {
+        return None;
+    };
+    let OpKind::Shl {
+        dst: shifted @ VReg::Virtual(_),
+        src: shift_source,
+        amount: SrcOperand::Imm(8),
+        width: OpWidth::W64,
+        flags: FlagUpdate::None,
+    } = &shift.kind
+    else {
+        return None;
+    };
+    let OpKind::And {
+        dst: preserved @ VReg::Virtual(_),
+        src1: preserved_source,
+        src2: SrcOperand::Imm(preserved_mask),
+        width: OpWidth::W64,
+        flags: FlagUpdate::None,
+    } = &preserve.kind
+    else {
+        return None;
+    };
+    let OpKind::Or {
+        dst: written,
+        src1: merge_base,
+        src2: SrcOperand::Reg(merge_byte),
+        width: OpWidth::W64,
+        flags: FlagUpdate::None,
+    } = &merge.kind
+    else {
+        return None;
+    };
+
+    let values_match = src == source_byte
+        && merged_value == old
+        && shift_source == old_byte
+        && preserved_source == register
+        && *preserved_mask as u64 == !0xFF00
+        && merge_base == preserved
+        && merge_byte == shifted
+        && written == register;
+    let temporaries_are_local = [source_byte, old, old_byte, shifted, preserved]
+        .into_iter()
+        .all(|temporary| {
+            virtual_definitions.get(temporary) == Some(&1)
+                && virtual_uses.get(temporary) == Some(&1)
+        });
+    if !values_match || !temporaries_are_local || !super::x86_jit_mem_address_shape_valid(addr) {
+        return None;
+    }
+    Some(X86JitAtomicRmw {
+        consumed: LENGTH,
+        guest_pc,
+        addr,
+        mem_width: MemWidth::B1,
+        width: OpWidth::W8,
+        rmw_op: X86AtomicRmwOp::Swap,
+        opcode: 0,
+        source_reg: Some(*register),
+        source_imm: 0,
+        replay: false,
+        replay_unary: None,
+        writeback: Some(*register),
+        high_byte: true,
+    })
+}
+
 /// Recognize the fused LOCK / scalar read-modify-write starting at `index`.
 pub(crate) fn x86_jit_mem_atomic_rmw_sequence<'a>(
     block: &'a SmirBlock,
@@ -73,6 +200,11 @@ pub(crate) fn x86_jit_mem_atomic_rmw_sequence<'a>(
 
     if !allow_mem {
         return None;
+    }
+    if let Some(exchange) =
+        high_byte_exchange_sequence(block, index, virtual_definitions, virtual_uses)
+    {
+        return Some(exchange);
     }
 
     // An immediate source (or an O0 XADD register-save copy) may be
@@ -180,6 +312,7 @@ pub(crate) fn x86_jit_mem_atomic_rmw_sequence<'a>(
         replay: false,
         replay_unary: None,
         writeback: None,
+        high_byte: false,
     };
 
     // Optional trailing operations, in the order the lifter emits them: the

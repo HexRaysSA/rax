@@ -188,6 +188,8 @@ The checked-in generated corpus and differential harnesses cover broad NEON/Adva
 - on the reference version that ran;
 - excluding memory/system interactions not represented by a register-only case.
 
+The `FPCR` controls `FIZ`, `AH` and `NEP` belong to `FEAT_AFP`. No feature set of `rax` or `rax-user` has it, so these bits read as zero and writes to them have no effect.
+
 ## SVE, SVE2, and SVE2.1
 
 SVE instructions execute only on a CPU that code configures with an SVE or SME feature, as the tests do. No option or configuration key adds these features. In `rax`, the software CPU has the ARMv8.0-A feature set. `rax-user` uses ARMv8.2-A for Linux and Windows programs and an Apple ARMv8.5-A set for Darwin programs. None of these sets includes SVE, so SVE instructions are undefined there.
@@ -248,6 +250,8 @@ These facilities have different levels of machine integration. An instruction en
 
 The 32-bit core includes A32 plus T16/T32 decode and execution, VFP/NEON surfaces, and hardware-exception routing. Generated differential cases compare selected 32-bit execution against `qemu-arm`. In user mode, `rax-user` runs static ARM EABI programs, built as A32 and as Thumb-2 code, against results recorded on Linux 6.19 for arm64 (`tests/fixtures/user/linux/`).
 
+`CPSR.E`, which `SETEND`, `MSR` and exception entry write, selects the byte order of data in the interpreter, in native code and on all 32-bit Arm boards. On cores before ARMv7, `SCTLR.B` also selects big-endian data. Instructions and translation tables are always little-endian. In user mode data is little-endian, `SETEND` is undefined and `CPSR.E` stays clear.
+
 Machine-level status is more limited than instruction status:
 
 - the `armv7a` DT path exists;
@@ -258,6 +262,19 @@ Machine-level status is more limited than instruction status:
 
 This is the central qualification for AArch32: a well-tested instruction core does not show that another Linux image or board boots.
 
+### Native execution of A32 and Thumb code
+
+With `smir-jit`, `rax-user` programs and the S3C64xx, ARM926 and S5L8900 boards run hot A32 and Thumb code natively on AArch64 and x86-64 hosts. [AArch32 and Thumb regions](../smir.md#aarch32-and-thumb-regions) describes the code and the instructions that call the interpreter. The boards follow these rules:
+
+- A board moves its device clocks by one instruction and samples its interrupt lines before each instruction. It therefore enters [native code](../../../crates/backend/emulator/src/arm/boards/native.rs) only for as many instructions as can complete before the next timer or display event, and then moves the clocks by the number that completed. Interrupts are taken at the same instruction as in the interpreter.
+- An instruction that reaches a device, unmasks a pending interrupt, moves a timer deadline or changes the memory map runs as a complete step of the board. The number of instructions to the next event is computed again after it. A critical section runs natively, also while an interrupt waits for its end, because native code knows which interrupts the board asserts and compares them with the masks that the guest writes.
+- Console input can arrive one budget later than in the interpreter, because a run samples it when it starts.
+- Regions fetch from RAM and use host addresses only for RAM pages, with the access permissions and domains of the current mode. The boot ROM, the NOR window, the tightly coupled memories and the devices belong to the interpreter, as do misaligned accesses that a CPU before ARMv6 rotates.
+- `--trace`, `--profile`, a debugger, the PC and address watches and the instruction-level diagnostics of the S5L8900 board keep the CPU in the interpreter. So does a system timer on the host clock (`RAX_S5L_DET_TIMER=0`).
+- Single steps use the interpreter.
+
+The AArch32 engines of the [C API](../../../capi/README.md) and the vCPUs of its `rax_vm` have the same native code when the library is built with the feature `jit`. [AArch32 and Thumb regions](../smir.md#aarch32-and-thumb-regions) describes how several vCPUs share memory and code.
+
 ## Cortex-M and Cortex-R
 
 The [Cortex-M CPU model](../../../crates/isa/arm/src/cortex_m/mod.rs) has variants from the Cortex-M0 (ARMv6-M) to the Cortex-M85 (ARMv8.1-M). `rax` always starts a Cortex-M4 (ARMv7E-M). The model includes the NVIC, SysTick, and SCB. It executes integer and DSP instructions up to ARMv7E-M. No variant has the Floating-point Extension, the ARMv8-M additions, or MPU enforcement.
@@ -266,12 +283,20 @@ Cortex-R has selectors and a machine definition, but no CPU. `rax --arch cortex-
 
 Board support must be documented independently. A generic Cortex-M profile does not create peripherals, firmware layout, flash, or board-specific reset state by itself.
 
-## S3C64xx and S5L8900 work
+### Native execution of Cortex-M code
 
-The [S3C64xx region compiler](../../../crates/backend/emulator/src/arm/boards/s3c64xx/native.rs) uses
-[`Aarch32Lifter::branch_condition`](../../../crates/smir/src/lift/arm/aarch32/mod.rs)
-to guard fallthrough instructions with an explicit A32 predicate. The helper
-rejects AL and NV so the compiler cannot reinterpret either as a conditional guard.
+With `smir-jit`, Cortex-M code runs natively on AArch64 and x86-64 hosts. [Regions](../smir.md#cortex-m-regions) start at jump targets that were reached 16 times. An address whose code keeps changing needs more arrivals.
+
+- Loads and stores of RAM use an inline TLB of 4 KiB pages. The memory object executes all other accesses, and stores to pages with compiled code or a reservation. An access that faults ends the region before its instruction.
+- An `LDREX` and its `STREX` become a load and a [compare-and-swap](../../../crates/isa/arm/src/cortex_m/jit/exclusive.rs) if only register instructions and branches of the same region execute between them. In other sequences, and close to the end of the instruction budget, a helper uses the exclusive monitor.
+- After a store to an aligned block of 64 bytes that contains compiled code, or a change by the host between two runs, a region is compared with memory before it runs again.
+- Several vCPUs that share the memory store directly too, under the rules for [direct stores of parallel processors](../../../crates/memory/src/reservations/processors.rs). Before a vCPU reserves a word or compiles code, it takes the entries for stores to that page from the others and waits until none of them can use one. From then on their stores clear the reservation and reach the compiled code. A page without code can be stored to directly again after 254 reported stores without a new reservation.
+- Native code notices that another vCPU changed code at the next loop, the next region or an `ISB`. When several vCPUs share the memory, the interpreter executes code in 4 KiB pages that a memory region covers only partly.
+- When the CPU takes interrupts by itself, a run ends at the next SysTick event and after an instruction that can lower the execution priority. Exceptions are taken at the same instruction as in the interpreter.
+- The counters of instructions and cycles, retirement budgets and private checkpoints are the same as with the interpreter.
+- Single steps, and all execution while the CPU has breakpoints, use the interpreter.
+
+## S3C64xx and S5L8900 work
 
 The source includes selected Armv6 machine paths. The high-level project documentation identifies S3C64xx and Apple S5L8900 work. The S5L8900 path is [selected](../machines.md#s5l8900-machine-selection) through `--arm-board s5l8900` or `RAX_MACHINE=s5l8900` and includes models for platform components such as interrupt controllers, GPIO/system control, timers, I²C-attached devices, UART, AES, NAND/ECC, DMA/data mover, SPI-attached display/touch devices, LCD, USB OTG, and NOR flash.
 
@@ -335,12 +360,12 @@ AArch64 has lifters for scalar integer, control-flow, scalar floating-point, and
 
 - x86 guest regions lowered to AArch64 under conservative admission;
 - AArch64 guest regions executed natively on AArch64 and x86-64 hosts, promoted automatically by the software vCPU and by `rax-user`;
-- A32 and Thumb-2 regions of 32-bit programs in `rax-user` on x86-64 and AArch64 hosts;
-- A32 and Thumb regions of up to 32 instructions on the S3C64xx board in `rax`, on Linux x86-64 hosts only and [under further conditions](../smir.md#guests-and-hosts). No other 32-bit Arm machine runs native code;
+- [A32 and Thumb regions](#native-execution-of-a32-and-thumb-code) of 32-bit programs in `rax-user` and of the 32-bit Arm boards in `rax` on x86-64 and AArch64 hosts;
+- [Cortex-M regions](#native-execution-of-cortex-m-code) on x86-64 and AArch64 hosts;
 - RISC-V state-backed regions lowered to AArch64;
 - dedicated lift/lower tests for selected AArch64 scalar, FP, NEON, and memory cases.
 
-Most loads, stores, and register pairs use an inline TLB in these regions; see [AArch64 guest execution](../smir.md#aarch64-guest-execution). `FMOV` between general-purpose and FP registers, `FMOV` between FP registers, and `FCSEL` run natively in all sizes; the half-precision forms require the guest to have `FEAT_FP16`. `LDR` (literal) runs natively for W, X, D, and Q registers. Single loads and stores of B, H, and S registers, including `LDR` (literal) of an S register, are not lifted and run in the interpreter. So do load pairs with equal destinations, general-purpose loads into their writeback base, pre-indexed stores of their own base, scalar `FMAX`, `FMIN`, and `FRINTX`, and the scalar pairwise floating-point forms; see [AArch64 lifting](../../specifications/smir/07-lifting.md#6-aarch64-lifting).
+AArch64 regions contain every instruction that the interpreter implements, except those that take or return from an exception and `WFI`. Instructions without native code, such as gathers and scatters of SVE, the Memory Tagging Extension and most accesses to system registers, call the interpreter's implementation from the region. On x86-64 hosts these are also `SHA512H` and `SHA512H2` and, if the processor lacks the SHA extensions, the hash instructions of SHA-1 and SHA-256. Loads and stores use an inline TLB. [AArch64 guest execution](../smir.md#aarch64-guest-execution) describes the regions. The lifter does not cover all instructions that run natively; see [AArch64 lifting](../../specifications/smir/07-lifting.md#6-aarch64-lifting).
 
 ## Known limitations and non-claims
 
@@ -350,4 +375,5 @@ Most loads, stores, and register pairs use an inline TLB in these regions; see [
 - SME and other streaming/matrix facilities should not be inferred from SVE/SVE2 coverage.
 - SoC milestones are image- and machine-specific, not general product support.
 - HVF and the software interpreter have different observation, interruption, and checkpoint behavior.
-- [`RAX_JIT_VERIFY=1`](../../reference/environment-variables.md#rax_jit_verify) checks AArch64 guests on x86-64 and AArch64 hosts, but x86 guests only on x86-64 hosts. Native code of x86 guests on AArch64 hosts has no live verification.
+- `RAX_JIT_VERIFY=1` checks 32-bit Arm programs with one thread, the 32-bit Arm boards and the AArch32 engines of the C API, but not the vCPUs and threads that share memory. For them, compare a run with `RAX_NO_JIT=1`. It does not compare the instructions that the interpreter runs for a region, or system registers other than CPSR and FPSCR.
+- [`RAX_JIT_VERIFY=1`](../../reference/environment-variables.md#rax_jit_verify) checks AArch64 guests with one vCPU or thread on x86-64 and AArch64 hosts, but it leaves out the inline TLB and every run of a region that called the interpreter or wrote a system register.

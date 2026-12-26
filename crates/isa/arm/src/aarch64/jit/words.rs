@@ -12,53 +12,75 @@ const NOP: u32 = 0xd503_201f;
 /// Register number that names SP as a base or as an address result.
 const SP: u32 = 31;
 
-/// Whether `raw` always ends a region, so that the interpreter executes it.
+/// Whether execution does not continue after `raw` in the state before it: `raw`
+/// takes an exception, returns from one, or stops the CPU.
 ///
-/// This covers exception generation and return, and the system instructions.
-/// `NOP`, `YIELD`, `DMB`, `DSB` and `CLREX` stay native, as do the hints that
-/// [`is_inert_hint`] accepts for the CPU's features.
-pub(super) fn is_frontier_terminal_word(raw: u32) -> bool {
+/// A region ends at these instructions, and the interpreter executes them.
+pub(super) fn leaves_stream(raw: u32) -> bool {
     // SVC, HVC, SMC, BRK, HLT and DCPS1-3.
-    if raw & 0xff00_0000 == 0xd400_0000 {
-        return true;
-    }
+    raw & 0xff00_0000 == 0xd400_0000
+        // WFI.
+        || raw == 0xd503_207f
+        // ERET, ERETAA and ERETAB, then DRPS.
+        || raw & 0xffff_f3e0 == 0xd69f_03e0
+        || raw == 0xd6bf_03e0
+        // UDF, SME and the unallocated groups, which are all undefined here.
+        || matches!((raw >> 25) & 0xf, 0b0000 | 0b0001 | 0b0011)
+}
+
+/// Whether `raw` is a system instruction without SMIR. Native code accesses the
+/// fields of the CPU for it or calls the interpreter's semantic function.
+///
+/// `NOP`, `YIELD`, `DMB`, `DSB`, `CLREX`, the flag conversions and the accesses
+/// to `NZCV`, `FPCR` and `FPSR` have SMIR. The caller has replaced the hints that
+/// [`is_inert_hint`] accepts.
+pub(super) fn is_interpreted_system(raw: u32) -> bool {
     // System instructions: MSR, MRS, SYS, hints, barriers and PSTATE writes.
-    if raw & 0xffc0_0000 == 0xd500_0000 {
-        if raw == NOP || raw == 0xd503_203f {
-            return false;
-        }
-        // Barriers with CRn = 3: CLREX (op2 = 2), DSB (4) and DMB (5).
-        if raw & 0xffff_f01f == 0xd503_301f {
-            return !matches!((raw >> 5) & 7, 2 | 4 | 5);
-        }
-        return true;
+    if raw & 0xffc0_0000 != 0xd500_0000 {
+        return false;
     }
-    // ERET, ERETAA and ERETAB, then DRPS.
-    if raw & 0xffff_f3e0 == 0xd69f_03e0 || raw == 0xd6bf_03e0 {
-        return true;
+    if raw == NOP || raw == 0xd503_203f {
+        return false;
     }
-    // UDF #imm16.
-    raw & 0xffff_0000 == 0
+    // Barriers with CRn = 3: CLREX (op2 = 2), DSB (4) and DMB (5).
+    if raw & 0xffff_f01f == 0xd503_301f {
+        return !matches!((raw >> 5) & 7, 2 | 4 | 5);
+    }
+    // CFINV, XAFLAG and AXFLAG, whatever their unused CRm holds.
+    if raw & 0xffff_f01f == 0xd500_401f {
+        return (raw >> 5) & 7 > 2;
+    }
+    // MRS and MSR of S3_3_C4_C2_0, S3_3_C4_C4_0 and S3_3_C4_C4_1.
+    !matches!(raw & 0xffdf_ffe0, 0xd51b_4200 | 0xd51b_4400 | 0xd51b_4420)
+}
+
+/// Whether `raw` is a `DSB`, with or without the `nXS` qualifier.
+pub(super) fn is_synchronization_barrier(raw: u32) -> bool {
+    raw & 0xffff_f0ff == 0xd503_309f || raw & 0xffff_f3ff == 0xd503_323f
+}
+
+/// Whether `raw` ends a region or is a system instruction without SMIR.
+pub(super) fn is_interpreted_word(raw: u32) -> bool {
+    leaves_stream(raw) || is_interpreted_system(raw)
 }
 
 /// Whether `raw` is a hint that has no effect on a CPU with `features`.
 ///
 /// The pointer-authentication hints are `NOP`s without `FEAT_PAuth`. A `BTI`
 /// checks PSTATE.BTYPE on entry, which is zero inside native code. The wait and
-/// event hints and `YIELD` act on the scheduler. Any hint not listed here stays
-/// with the interpreter.
+/// event hints and `YIELD` act on the scheduler. Everything else, such as the
+/// error, profiling and speculation barriers and the unallocated hints, does
+/// nothing on this CPU.
 pub(super) fn is_inert_hint(raw: u32, features: ArmFeatures) -> bool {
     if raw & 0xffff_f01f != NOP {
         return false;
     }
     match (raw >> 5) & 0x7f {
-        // NOP, DGH, ESB, PSB CSYNC, TSB CSYNC, CSDB and CLRBHB.
-        0 | 6 | 16 | 17 | 18 | 20 | 22 => true,
-        // BTI, and its c, j and jc forms.
-        32 | 34 | 36 | 38 => true,
+        // YIELD, WFE, WFI, SEV and SEVL.
+        1..=5 => false,
         // XPACLRI and the PACxx/AUTxx forms with fixed operands.
         7 | 8 | 10 | 12 | 14 | 24..=31 => !features.contains(ArmFeatures::PACA),
-        _ => false,
+        _ => true,
     }
 }
 
@@ -79,11 +101,44 @@ pub(super) fn is_unprivileged_access(raw: u32, current_el: u8) -> bool {
     current_el != 0 && raw & 0x3b20_0c00 == 0x3800_0800
 }
 
+/// Whether `LDTR*` and `STTR*` have the permissions of an ordinary access at
+/// `current_el`, for which an ordinary load or store is native code.
+pub(super) fn is_ordinary_unprivileged_access(current_el: u8) -> bool {
+    current_el == 0
+}
+
+/// Whether `raw` writes FPCR, whose trap enables end native code on a CPU that
+/// implements them.
+pub(super) fn traps_floating_point(raw: u32) -> bool {
+    raw & 0xffff_ffe0 == 0xd51b_4400
+}
+
+/// Whether `raw` may compute with vector registers, as data processing of the
+/// SIMD and floating-point or of the SVE encoding group.
+pub(super) fn is_vector(raw: u32) -> bool {
+    let group = raw >> 25 & 15;
+    group & 7 == 7 || group == 2
+}
+
 /// Whether `raw` is one of the 64-bit unprivileged pairs `LDTP`, `STTP`,
 /// `LDTNP` and `STTNP`. They are UNDEFINED without their feature, which the
 /// lifter does not check, and the interpreter decides that at every level.
 pub(super) fn is_unprivileged_pair(raw: u32) -> bool {
     raw & 0xfe00_0000 == 0xe800_0000
+}
+
+/// Whether `raw` is a branch: conditional, unconditional, compare or test, or to
+/// a register.
+pub(super) fn is_branch(raw: u32) -> bool {
+    // B and BL.
+    raw & 0x7c00_0000 == 0x1400_0000
+        // CB, CBZ, CBNZ, TBZ and TBNZ.
+        || raw & 0x7c00_0000 == 0x3400_0000
+        || raw & 0x7c00_0000 == 0x7400_0000
+        // B.cond and BC.cond.
+        || raw & 0xfe00_0000 == 0x5400_0000
+        // BR, BLR, RET and their authenticated forms.
+        || raw & 0xfe00_0000 == 0xd600_0000
 }
 
 /// Whether `raw` is `BR` or `BLR`, which set PSTATE.BTYPE under `FEAT_BTI`.
@@ -96,10 +151,12 @@ pub(super) fn sets_branch_type(raw: u32) -> bool {
 /// are not checked: refusing native code for them is always safe.
 pub(super) fn is_sp_based_access(raw: u32) -> bool {
     // The load and store class has op0 = x1x0. A literal load has no base
-    // register; its immediate covers that field.
+    // register; its immediate covers that field. The SVE loads and stores have
+    // op0 = 0010, and Z31 instead of SP in some forms.
     let load_or_store = (raw >> 25) & 0b0101 == 0b0100;
     let literal = raw & 0x3b00_0000 == 0x1800_0000;
-    load_or_store && !literal && (raw >> 5) & 0x1f == SP
+    let scalable = (raw >> 25) & 0b1111 == 0b0010 && raw >> 31 != 0;
+    (load_or_store && !literal || scalable) && (raw >> 5) & 0x1f == SP
 }
 
 /// Whether `raw`, which writes SP, leaves a 16-byte aligned SP aligned.
@@ -172,14 +229,10 @@ mod tests {
     use super::*;
 
     #[test]
-    fn frontiers_are_exact() {
+    fn regions_end_at_exceptions_returns_and_waits() {
         for (raw, name) in [
             (0xd400_0001, "svc #0"),
             (0xd420_0000, "brk #0"),
-            (0xd538_4108, "mrs x8, sp_el0"),
-            (0xd503_42df, "msr daifset, #2"),
-            (0xd503_3fdf, "isb"),
-            (0xd503_30ff, "sb"),
             (0xd503_207f, "wfi"),
             (0xd69f_03e0, "eret"),
             (0xd69f_0bff, "eretaa"),
@@ -187,7 +240,36 @@ mod tests {
             (0xd6bf_03e0, "drps"),
             (0x0000_0000, "udf #0"),
         ] {
-            assert!(is_frontier_terminal_word(raw), "{name}");
+            assert!(leaves_stream(raw), "{name}");
+            assert!(is_interpreted_word(raw), "{name}");
+        }
+        for (raw, name) in [
+            (0xd503_205f, "wfe"),
+            (0xd538_4108, "mrs x8, sp_el0"),
+            (0xd65f_03c0, "ret"),
+            (0xd61f_0000, "br x0"),
+            (0xd63f_0000, "blr x0"),
+        ] {
+            assert!(!leaves_stream(raw), "{name}");
+        }
+    }
+
+    #[test]
+    fn system_instructions_with_native_forms_are_exact() {
+        for (raw, name) in [
+            (0xd538_4108, "mrs x8, sp_el0"),
+            (0xd51b_4220, "msr daif, x0"),
+            (0xd503_42df, "msr daifset, #2"),
+            (0xd500_419f, "msr pan, #1"),
+            (0xd503_3fdf, "isb"),
+            (0xd503_30ff, "sb"),
+            (0xd503_323f, "dsb oshnxs"),
+            (0xd503_205f, "wfe"),
+            (0xd503_233f, "paciasp"),
+            (0xd50b_7420, "dc zva, x0"),
+        ] {
+            assert!(is_interpreted_system(raw), "{name}");
+            assert!(is_interpreted_word(raw), "{name}");
         }
         for (raw, name) in [
             (0xd503_201f, "nop"),
@@ -195,11 +277,16 @@ mod tests {
             (0xd503_3bbf, "dmb ish"),
             (0xd503_3b9f, "dsb ish"),
             (0xd503_3f5f, "clrex"),
-            (0xd65f_03c0, "ret"),
-            (0xd61f_0000, "br x0"),
-            (0xd63f_0000, "blr x0"),
+            (0xd500_401f, "cfinv"),
+            (0xd500_403f, "xaflag"),
+            (0xd500_405f, "axflag"),
+            (0xd53b_4200, "mrs x0, nzcv"),
+            (0xd51b_4201, "msr nzcv, x1"),
+            (0xd53b_4402, "mrs x2, fpcr"),
+            (0xd51b_4423, "msr fpsr, x3"),
+            (0x9100_0400, "add x0, x0, #1"),
         ] {
-            assert!(!is_frontier_terminal_word(raw), "{name}");
+            assert!(!is_interpreted_word(raw), "{name}");
         }
     }
 
@@ -213,6 +300,9 @@ mod tests {
             (0xd503_229f, "csdb"),
             (0xd503_221f, "esb"),
             (0xd503_20df, "dgh"),
+            (0xd503_227f, "gcsb dsync"),
+            (0xd503_251f, "chkfeat x16"),
+            (0xd503_2fff, "hint #127"),
         ] {
             assert!(is_inert_hint(raw, none), "{name}");
             assert!(is_inert_hint(raw, ArmFeatures::PACA), "{name} with PAuth");
@@ -235,8 +325,6 @@ mod tests {
             (0xd503_207f, "wfi"),
             (0xd503_209f, "sev"),
             (0xd503_20bf, "sevl"),
-            (0xd503_227f, "gcsb dsync"),
-            (0xd503_251f, "chkfeat x16"),
             (0xd503_3f9f, "dsb sy"),
         ] {
             assert!(!is_inert_hint(raw, none), "{name}");
@@ -276,6 +364,38 @@ mod tests {
     }
 
     #[test]
+    fn branches_are_exact() {
+        for (raw, name) in [
+            (0x1400_0001, "b"),
+            (0x9400_0001, "bl"),
+            (0x3400_0020, "cbz w0"),
+            (0xb500_0020, "cbnz x0"),
+            (0x3600_0020, "tbz w0, #0"),
+            (0xb700_0020, "tbnz x0, #32"),
+            (0x5400_0020, "b.eq"),
+            (0x5400_0030, "bc.eq"),
+            (0x7400_4020, "cbgt w0, w0"),
+            (0xf500_4020, "cblt x0, #1"),
+            (0xd61f_0200, "br x16"),
+            (0xd65f_03c0, "ret"),
+            (0xd65f_0bff, "retaa"),
+            (0xd71f_0801, "braa x0, x1"),
+            (0xd63f_0060, "blr x3"),
+        ] {
+            assert!(is_branch(raw), "{name}");
+        }
+        for (raw, name) in [
+            (0x9100_0400, "add"),
+            (0xf940_0020, "ldr"),
+            (0xd503_201f, "nop"),
+            (0xd400_0001, "svc"),
+            (0x4e20_8400, "add v0.16b"),
+        ] {
+            assert!(!is_branch(raw), "{name}");
+        }
+    }
+
+    #[test]
     fn only_br_and_blr_set_the_branch_type() {
         assert!(sets_branch_type(0xd61f_0200)); // br x16
         assert!(sets_branch_type(0xd63f_0060)); // blr x3
@@ -292,6 +412,9 @@ mod tests {
             (0x3dc0_03e0, "ldr q0, [sp]"),
             (0xc85f_7fe0, "ldxr x0, [sp]"),
             (0x4c40_7be0, "ld1 {v0.4s}, [sp]"),
+            (0x8580_43e1, "ldr z1, [sp]"),
+            (0xa540_a3e0, "ld1w {z0.s}, p0/z, [sp]"),
+            (0xe5e0_e3e0, "st1d {z0.d}, p0, [sp]"),
         ] {
             assert!(is_sp_based_access(raw), "{name}");
         }
@@ -302,6 +425,8 @@ mod tests {
             (0x9800_03e0, "ldrsw x0, .+124"),
             (0x9c00_03e0, "ldr q0, .+124"),
             (0xd100_43ff, "sub sp, sp, #16"),
+            (0xa540_a000, "ld1w {z0.s}, p0/z, [x0]"),
+            (0x04a0_03e0, "add z0.s, z31.s, z0.s"),
         ] {
             assert!(!is_sp_based_access(raw), "{name}");
         }

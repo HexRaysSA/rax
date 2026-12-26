@@ -22,6 +22,31 @@ fn pauth_handoff_clrex_a1_is_not_the_overlapping_preload_hint() {
     assert_eq!(insn.cond, None);
 }
 
+/// The encodings are those of LLVM for ARMv7-A, and of ARMv8.5-A for SB.
+#[test]
+fn barriers_are_not_the_overlapping_preload_hint() {
+    for (raw, mnemonic) in [
+        (0xf57f_f04f, Mnemonic::DSB),
+        (0xf57f_f04a, Mnemonic::DSB),
+        (0xf57f_f05b, Mnemonic::DMB),
+        (0xf57f_f05f, Mnemonic::DMB),
+        (0xf57f_f06f, Mnemonic::ISB),
+    ] {
+        let insn = Aarch32Decoder::decode(raw).unwrap();
+        assert_eq!(insn.mnemonic, mnemonic, "{raw:#010x}");
+        let option = BarrierOption::from_bits((raw & 0xF) as u8);
+        assert_eq!(insn.operands[..], [Operand::Barrier(option)], "{raw:#010x}");
+        assert_eq!(insn.cond, None);
+    }
+    let insn = Aarch32Decoder::decode(0xf57f_f070).unwrap();
+    assert_eq!(insn.mnemonic, Mnemonic::SB);
+    // pld [r0, #4], pldw [r0, #4], pli [r0, #4] and pld [r0, r1]
+    for raw in [0xf5d0_f004, 0xf590_f004, 0xf4d0_f004, 0xf7d0_f001] {
+        let insn = Aarch32Decoder::decode(raw).unwrap();
+        assert_eq!(insn.mnemonic, Mnemonic::NOP, "{raw:#010x}");
+    }
+}
+
 #[test]
 fn test_mov_imm() {
     // MOV R0, #1: e3a00001
@@ -333,6 +358,24 @@ fn bit_field_encodings_check_op2_and_udf_is_undefined() {
         let insn = Aarch32Decoder::decode(raw).unwrap();
         assert_eq!(insn.mnemonic, mnemonic, "{raw:#010x}");
     }
+}
+
+/// VLDR and VSTR differ from the moves between core and extension registers
+/// only in bit 24 if the offset is negative and the D bit is set.
+#[test]
+fn vfp_transfers_with_negative_offsets_are_not_core_moves() {
+    for (load, mnemonic) in [(0, Mnemonic::VSTR), (1, Mnemonic::VLDR)] {
+        for double in 0..2 {
+            for immediate in 0..=0xff {
+                let raw = 0xed41_0a00 | load << 20 | double << 8 | immediate;
+                let insn = Aarch32Decoder::decode(raw).unwrap();
+                assert_eq!(insn.mnemonic, mnemonic, "{raw:#010x}");
+            }
+        }
+    }
+    // vmov r0, r1, d17
+    let insn = Aarch32Decoder::decode(0xec51_0b31).unwrap();
+    assert_eq!(insn.mnemonic, Mnemonic::VMOV);
 }
 
 /// The synchronization space's bits 9:8: ARMv7's exclusives (11), ARMv8's

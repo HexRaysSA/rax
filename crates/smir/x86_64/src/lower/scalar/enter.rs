@@ -7,7 +7,7 @@ use crate::{LowerError, X86_GUEST_ENTER_FN_OFFSET, X86_STATE_PTR_AT_RBP};
 use rax_smir::ir::ops::{OpKind, X86EnterOp};
 use rax_smir::ir::types::{BlockId, OpWidth};
 use rax_smir::ir::{SmirBlock, X86InstructionBytes};
-use rax_smir::lift::x86_64::decode_prefixes;
+use rax_smir::lift::x86_64::{X86LiftMode, decode_prefixes_in_mode};
 
 use super::{X86_64Lowerer, X86Cond, X86Emitter};
 
@@ -20,25 +20,14 @@ pub(crate) struct X86EnterEncoding {
     pub(crate) next_pc: u64,
 }
 
-/// Recover and validate one exact long-mode ENTER source encoding and its
+/// Recover and validate one exact ENTER source encoding of `mode` and its
 /// dedicated SMIR payload. Runtime is O(1); no source-derived field is trusted
 /// without matching the retained instruction bytes.
 pub(crate) fn x86_enter_encoding(
     block: &SmirBlock,
     op_index: usize,
     instruction_bytes: &HashMap<(BlockId, u64), X86InstructionBytes>,
-) -> Option<X86EnterEncoding> {
-    x86_enter_encoding_for_mode(block, op_index, instruction_bytes, false)
-}
-
-/// Recover and validate one exact ENTER source encoding and its dedicated SMIR
-/// payload for either 64-bit mode (`mode32 == false`) or 32-bit compatibility /
-/// flat protected mode (`mode32 == true`).
-pub(crate) fn x86_enter_encoding_for_mode(
-    block: &SmirBlock,
-    op_index: usize,
-    instruction_bytes: &HashMap<(BlockId, u64), X86InstructionBytes>,
-    mode32: bool,
+    mode: X86LiftMode,
 ) -> Option<X86EnterEncoding> {
     let op = block.ops.get(op_index)?;
     let OpKind::X86Enter(X86EnterOp {
@@ -56,20 +45,8 @@ pub(crate) fn x86_enter_encoding_for_mode(
     }
     let source = instruction_bytes.get(&(block.id, op.guest_pc))?;
     let bytes = source.as_slice();
-    let prefix = if mode32 {
-        rax_smir::lift::x86_64::decode_prefixes_in_mode(
-            bytes,
-            rax_smir::lift::x86_64::X86LiftMode::Mode32,
-        )
-        .ok()?
-    } else {
-        decode_prefixes(bytes).ok()?
-    };
-    if prefix.lock
-        || prefix.rex2_m()
-        || (mode32 && (prefix.rex.is_some() || prefix.rex2.is_some()))
-        || bytes.get(prefix.cursor) != Some(&0xC8)
-    {
+    let prefix = decode_prefixes_in_mode(bytes, mode).ok()?;
+    if prefix.lock || prefix.rex2_m() || bytes.get(prefix.cursor) != Some(&0xC8) {
         return None;
     }
     let expected_len = prefix.cursor.checked_add(4)?;
@@ -79,18 +56,12 @@ pub(crate) fn x86_enter_encoding_for_mode(
     let encoded_allocation =
         u16::from_le_bytes([bytes[prefix.cursor + 1], bytes[prefix.cursor + 2]]);
     let encoded_nesting = bytes[prefix.cursor + 3] & 0x1F;
-    let encoded_width = if mode32 {
-        if prefix.operand_size_override {
-            OpWidth::W16
-        } else {
-            OpWidth::W32
-        }
-    } else if prefix.operand_size_override && !prefix.rex_w() {
-        OpWidth::W16
-    } else {
-        OpWidth::W64
+    // 64-bit code has no 4-byte stack operands.
+    let encoded_width = match prefix.op_width() {
+        OpWidth::W32 if mode == X86LiftMode::Mode64 => OpWidth::W64,
+        width => width,
     };
-    let encoded_apx = !mode32 && prefix.rex2.is_some();
+    let encoded_apx = prefix.rex2.is_some();
     let encoded_next_pc = op.guest_pc.checked_add(bytes.len() as u64)?;
     if block.ops.iter().enumerate().any(|(index, candidate)| {
         index != op_index
@@ -128,11 +99,11 @@ impl X86_64Lowerer {
                 op: "ENTER requires JIT MMU helpers and precise deoptimization guards".into(),
             });
         }
-        let encoding = x86_enter_encoding_for_mode(
+        let encoding = x86_enter_encoding(
             block,
             op_index,
             &self.x86_instruction_bytes,
-            self.x86_mode32,
+            self.x86_lift_mode(),
         )
         .ok_or_else(|| LowerError::InvalidOperand {
             op: "X86Enter".into(),

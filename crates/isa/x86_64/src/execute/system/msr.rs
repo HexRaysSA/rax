@@ -73,35 +73,56 @@ pub fn wrmsr(vcpu: &mut X86_64Vcpu, ctx: &mut InsnContext) -> Result<Option<Vcpu
     let index = vcpu.regs.rcx as u32;
     let value =
         ((vcpu.regs.rdx & u64::from(u32::MAX)) << 32) | (vcpu.regs.rax & u64::from(u32::MAX));
-    if super::x2apic::is_x2apic_msr(index) {
-        match super::x2apic::write_x2apic_msr(vcpu, index, value) {
-            Ok(()) => {
-                vcpu.regs.rip += ctx.cursor as u64;
-                return Ok(None);
-            }
-            Err(X86MsrFault::GeneralProtection) => return raise_gp0(vcpu),
-        }
-    }
-    if index == IA32_APIC_BASE && vcpu.mmu.shared_lapic().is_some() {
-        if crate::identity::valid_apic_base_transition(vcpu.apic_base, value, true) {
-            vcpu.apic_base = value;
-            vcpu.regs.rip += ctx.cursor as u64;
-            return Ok(None);
-        }
-        return raise_gp0(vcpu);
-    }
-    let tsc = vcpu.tsc();
-    let effect = match validate_x86_msr_write(index, value, vcpu_msr_state(vcpu), tsc) {
-        Ok(effect) => effect,
+    match write_msr(vcpu, index, value, vcpu_msr_state(vcpu)) {
+        Ok(state) => commit_vcpu_msr_state(vcpu, state),
         Err(X86MsrFault::GeneralProtection) => return raise_gp0(vcpu),
-    };
-
-    commit_vcpu_msr_state(vcpu, effect.state);
-    if effect.flush_tlb {
-        vcpu.mmu.flush_tlb();
     }
     vcpu.regs.rip += ctx.cursor as u64;
     Ok(None)
+}
+
+/// Validate a WRMSR and return the MSR image after it.
+///
+/// `current` is the image of the calling execution path: the interpreter keeps
+/// it in the CPU, a native region in its marshalled register file. Accesses to
+/// the local APIC and TLB invalidations take effect immediately.
+pub(crate) fn write_msr(
+    vcpu: &mut X86_64Vcpu,
+    index: u32,
+    value: u64,
+    current: X86MsrState,
+) -> std::result::Result<X86MsrState, X86MsrFault> {
+    if super::x2apic::is_x2apic_msr(index) {
+        super::x2apic::write_x2apic_msr(vcpu, index, value)?;
+        return Ok(current);
+    }
+    if index == IA32_APIC_BASE && vcpu.mmu.shared_lapic().is_some() {
+        if !crate::identity::valid_apic_base_transition(current.apic_base, value, true) {
+            return Err(X86MsrFault::GeneralProtection);
+        }
+        return Ok(X86MsrState {
+            apic_base: value,
+            ..current
+        });
+    }
+    let effect = validate_x86_msr_write(index, value, current, vcpu.tsc())?;
+    if effect.flush_tlb {
+        vcpu.mmu.flush_tlb();
+    }
+    vcpu.serialize_instructions();
+    Ok(effect.state)
+}
+
+/// Value that RDMSR returns for the MSR image `current` (see [`write_msr`]).
+pub(crate) fn read_msr(
+    vcpu: &X86_64Vcpu,
+    index: u32,
+    current: X86MsrState,
+) -> std::result::Result<u64, X86MsrFault> {
+    if super::x2apic::is_x2apic_msr(index) {
+        return super::x2apic::read_x2apic_msr(vcpu, index);
+    }
+    read_x86_msr(index, current, vcpu.tsc())
 }
 
 /// RDMSR (`0F 32`).
@@ -110,17 +131,7 @@ pub fn rdmsr(vcpu: &mut X86_64Vcpu, ctx: &mut InsnContext) -> Result<Option<Vcpu
         return raise_gp0(vcpu);
     }
     let index = vcpu.regs.rcx as u32;
-    if super::x2apic::is_x2apic_msr(index) {
-        let value = match super::x2apic::read_x2apic_msr(vcpu, index) {
-            Ok(v) => v,
-            Err(X86MsrFault::GeneralProtection) => return raise_gp0(vcpu),
-        };
-        vcpu.regs.rax = u64::from(value as u32);
-        vcpu.regs.rdx = u64::from((value >> 32) as u32);
-        vcpu.regs.rip += ctx.cursor as u64;
-        return Ok(None);
-    }
-    let value = match read_x86_msr(index, vcpu_msr_state(vcpu), vcpu.tsc()) {
+    let value = match read_msr(vcpu, index, vcpu_msr_state(vcpu)) {
         Ok(value) => value,
         Err(X86MsrFault::GeneralProtection) => return raise_gp0(vcpu),
     };

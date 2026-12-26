@@ -1,0 +1,243 @@
+//! Multiplies and divisions.
+//!
+//! Sums of products are formed in 64 bits, where they cannot overflow, and
+//! compared with their low half to find Q.
+
+use super::super::op::{HalfMultiply, Insn, LongAccumulate, Op, flags};
+use super::asm::{Arith, Cond, RAX, RCX, RDX, Reg, Rm, ShiftOp};
+use super::{Class, Emitter, HostFlags, guest};
+
+impl Emitter {
+    pub(super) fn multiply(&mut self, insn: &Insn, live: u8) -> Option<Class> {
+        const LOW: Rm = Rm::Reg(RAX);
+        match insn.op {
+            Op::Multiply {
+                rd,
+                rn,
+                rm,
+                ra,
+                subtract,
+                flags,
+            } => {
+                self.asm.mov(RAX, guest(rn));
+                self.asm.imul(RAX, guest(rm));
+                if let Some(ra) = ra {
+                    if subtract {
+                        self.asm.neg(LOW);
+                    }
+                    self.asm.arith(Arith::Add, RAX, guest(ra));
+                }
+                self.asm.store(guest(rd), RAX);
+                if flags && live & (flags::N | flags::Z) != 0 {
+                    self.asm.test(LOW, RAX);
+                    self.store_nz(live);
+                    self.keep_host_flags(HostFlags::Logical);
+                }
+            }
+            Op::MultiplyLong {
+                lo,
+                hi,
+                rn,
+                rm,
+                signed,
+                accumulate,
+                flags,
+            } => {
+                self.widen(RAX, rn, signed);
+                self.widen(RCX, rm, signed);
+                self.asm.imul_64(RAX, Rm::Reg(RCX));
+                match accumulate {
+                    LongAccumulate::None => {}
+                    LongAccumulate::Pair => self.add_pair(lo, hi),
+                    LongAccumulate::Halves => {
+                        for half in [lo, hi] {
+                            self.asm.mov(RCX, guest(half));
+                            self.asm.arith_64(Arith::Add, RAX, Rm::Reg(RCX));
+                        }
+                    }
+                }
+                if flags && live & (flags::N | flags::Z) != 0 {
+                    self.asm.test_64(LOW, RAX);
+                    self.store_nz(live);
+                }
+                self.split(lo, hi);
+            }
+            Op::Divide { rd, rn, rm, signed } => self.divide(rd, rn, rm, signed),
+            Op::MultiplyHalf {
+                rd,
+                rn,
+                rm,
+                ra,
+                kind,
+            } => self.multiply_half(rd, rn, rm, ra, kind),
+            Op::MultiplyHalfLong {
+                lo,
+                hi,
+                rn,
+                rm,
+                n_top,
+                m_top,
+            } => {
+                self.half(RAX, rn, n_top);
+                self.half(RCX, rm, m_top);
+                self.asm.imul_64(RAX, Rm::Reg(RCX));
+                self.add_pair(lo, hi);
+                self.split(lo, hi);
+            }
+            Op::MultiplyDual {
+                rd,
+                rn,
+                rm,
+                ra,
+                exchange,
+                subtract,
+            } => {
+                self.dual_products(rn, rm, exchange, subtract);
+                if let Some(ra) = ra {
+                    self.asm.sign_extend_32(RCX, guest(ra));
+                    self.asm.arith_64(Arith::Add, RAX, Rm::Reg(RCX));
+                }
+                self.store_with_overflow(rd);
+            }
+            Op::MultiplyDualLong {
+                lo,
+                hi,
+                rn,
+                rm,
+                exchange,
+                subtract,
+            } => {
+                self.dual_products(rn, rm, exchange, subtract);
+                self.add_pair(lo, hi);
+                self.split(lo, hi);
+            }
+            Op::MultiplyHigh {
+                rd,
+                rn,
+                rm,
+                ra,
+                round,
+                subtract,
+            } => {
+                self.widen(RAX, rn, true);
+                self.widen(RCX, rm, true);
+                self.asm.imul_64(RAX, Rm::Reg(RCX));
+                if subtract {
+                    self.asm.neg_64(LOW);
+                }
+                if let Some(ra) = ra {
+                    self.asm.mov(RCX, guest(ra));
+                    self.asm.shift_imm_64(ShiftOp::Shl, Rm::Reg(RCX), 32);
+                    self.asm.arith_64(Arith::Add, RAX, Rm::Reg(RCX));
+                }
+                if round {
+                    self.asm.mov_imm(Rm::Reg(RCX), 0x8000_0000);
+                    self.asm.arith_64(Arith::Add, RAX, Rm::Reg(RCX));
+                }
+                self.asm.shift_imm_64(ShiftOp::Shr, LOW, 32);
+                self.asm.store(guest(rd), RAX);
+            }
+            _ => return None,
+        }
+        Some(Class::Native)
+    }
+
+    /// Divides in 64 bits, where the quotient of the smallest integer and
+    /// minus one does not trap. Its low half is the result Arm defines.
+    fn divide(&mut self, rd: u8, rn: u8, rm: u8, signed: bool) {
+        let done = self.asm.new_label();
+        self.asm.arith(Arith::Xor, RAX, Rm::Reg(RAX));
+        self.widen(RCX, rm, signed);
+        self.asm.test(Rm::Reg(RCX), RCX);
+        self.asm.jcc(Cond::Equal, done);
+        self.widen(RAX, rn, signed);
+        if signed {
+            self.asm.cqo();
+            self.asm.idiv_64(Rm::Reg(RCX));
+        } else {
+            self.asm.arith(Arith::Xor, RDX, Rm::Reg(RDX));
+            self.asm.div(Rm::Reg(RCX));
+        }
+        self.asm.bind(done);
+        self.asm.store(guest(rd), RAX);
+    }
+
+    fn multiply_half(&mut self, rd: u8, rn: u8, rm: u8, ra: Option<u8>, kind: HalfMultiply) {
+        match kind {
+            HalfMultiply::Halves { n_top, m_top } => {
+                self.half(RAX, rn, n_top);
+                self.half(RCX, rm, m_top);
+                self.asm.imul_64(RAX, Rm::Reg(RCX));
+            }
+            HalfMultiply::Wide { m_top } => {
+                self.widen(RAX, rn, true);
+                self.half(RCX, rm, m_top);
+                self.asm.imul_64(RAX, Rm::Reg(RCX));
+                self.asm.shift_imm_64(ShiftOp::Sar, Rm::Reg(RAX), 16);
+            }
+        }
+        let Some(ra) = ra else {
+            self.asm.store(guest(rd), RAX);
+            return;
+        };
+        self.asm.sign_extend_32(RCX, guest(ra));
+        self.asm.arith_64(Arith::Add, RAX, Rm::Reg(RCX));
+        self.store_with_overflow(rd);
+    }
+
+    /// `RAX = rn.low * rm.low +/- rn.high * rm.high`, with the halves of
+    /// `rm` exchanged first if requested. Uses RCX and RDX.
+    fn dual_products(&mut self, rn: u8, rm: u8, exchange: bool, subtract: bool) {
+        self.half(RAX, rn, false);
+        self.half(RCX, rm, exchange);
+        self.asm.imul_64(RAX, Rm::Reg(RCX));
+        self.half(RCX, rn, true);
+        self.half(RDX, rm, !exchange);
+        self.asm.imul_64(RCX, Rm::Reg(RDX));
+        let op = if subtract { Arith::Sub } else { Arith::Add };
+        self.asm.arith_64(op, RAX, Rm::Reg(RCX));
+    }
+
+    /// Extends a guest register to 64 bits.
+    fn widen(&mut self, rd: Reg, register: u8, signed: bool) {
+        if signed {
+            self.asm.sign_extend_32(rd, guest(register));
+        } else {
+            self.asm.mov(rd, guest(register));
+        }
+    }
+
+    /// The bottom or top halfword, sign-extended to 64 bits.
+    fn half(&mut self, rd: Reg, register: u8, top: bool) {
+        self.asm.sign_extend_32(rd, guest(register));
+        if top {
+            self.asm.shift_imm_64(ShiftOp::Sar, Rm::Reg(rd), 16);
+        } else {
+            self.asm.sign_extend_16_64(rd, Rm::Reg(rd));
+        }
+    }
+
+    /// Adds `hi:lo` to RAX. Uses RCX and RDX.
+    fn add_pair(&mut self, lo: u8, hi: u8) {
+        self.asm.mov(RCX, guest(hi));
+        self.asm.shift_imm_64(ShiftOp::Shl, Rm::Reg(RCX), 32);
+        self.asm.mov(RDX, guest(lo));
+        self.asm.arith_64(Arith::Add, RAX, Rm::Reg(RCX));
+        self.asm.arith_64(Arith::Add, RAX, Rm::Reg(RDX));
+    }
+
+    /// `hi:lo = RAX`.
+    pub(super) fn split(&mut self, lo: u8, hi: u8) {
+        self.asm.store(guest(lo), RAX);
+        self.asm.shift_imm_64(ShiftOp::Shr, Rm::Reg(RAX), 32);
+        self.asm.store(guest(hi), RAX);
+    }
+
+    /// Stores the low half of RAX and sets Q if the value does not fit it.
+    fn store_with_overflow(&mut self, rd: u8) {
+        self.asm.sign_extend_32(RDX, Rm::Reg(RAX));
+        self.asm.arith_64(Arith::Cmp, RDX, Rm::Reg(RAX));
+        self.set_saturated_if(Cond::NotEqual);
+        self.asm.store(guest(rd), RAX);
+    }
+}

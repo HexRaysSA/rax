@@ -54,9 +54,9 @@ The lifter can run in strict mode and supports lift-through-calls with a block c
 
 The AArch64 lifter consumes the existing ARM decoder. It maps `SP` versus `XZR/WZR`, AArch64 conditions to SMIR `Condition`, shifts to `ShiftOp`, extends to `ExtendOp`, and supported system registers such as NZCV/FPCR/FPSR to `ArmReg` storage.
 
-MTE tag-clearing add/sub forms are represented by arithmetic plus masking. Memory operands are translated to `Address` plus pre-ops when an index calculation must be materialized. `LDP`, `STP`, `LDNP`, and `STNP` lift to `LoadPair` or `StorePair` for W, X, S, D, and Q registers. `LDPSW` lifts to two sign-extending word loads.
+`ADDG` and `SUBG` are represented by arithmetic plus masking, which clears the tag, or with `Aarch64Lifter::set_memory_tagging(true)` by arithmetic plus an insertion of the new tag. Memory operands are translated to `Address` plus pre-ops when an index calculation must be materialized. `LDP`, `STP`, `LDNP`, and `STNP` lift to `LoadPair` or `StorePair` for W, X, S, D, and Q registers. `LDPSW` lifts to two sign-extending word loads.
 
-The lifter rejects the following forms, so they stay interpreter frontiers. Apart from the last three, their results are CONSTRAINED UNPREDICTABLE, and only the interpreter implements the choice that RAX makes.
+The lifter rejects the following forms. Apart from the last three, their results are CONSTRAINED UNPREDICTABLE, and only the interpreter implements the choice that RAX makes. The [region compiler](../../architecture/smir.md#aarch64-guest-execution) of the software CPU does not depend on the lifter for them: it keeps their encoding on hosts that support it, or calls the interpreter from native code.
 
 - A load pair with equal destinations, of general-purpose or vector registers.
 - A general-purpose load or load pair that writes back to a register it loads.

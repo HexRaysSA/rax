@@ -319,6 +319,34 @@ fn test_bound_with_memory_bounds() {
     assert_eq!(regs.rax, 50, "Memory bounds read correctly");
 }
 
+// BOUND: Outside 64-bit mode, 62H is an EVEX prefix only if the two highest bits
+// of the next byte are set (Intel SDM Vol. 2, Table 2-41). The bytes behind this
+// instruction would complete such a prefix.
+#[test]
+fn test_bound_in_front_of_bytes_that_resemble_evex() {
+    for reg in [0u8, 2, 6] {
+        let code = [
+            0x66,
+            0x67,
+            0x62,
+            reg << 3 | 0x03, // BOUND reg, [EBX]
+            0x0F,
+            0x1F,
+            0xC0, // NOP EAX
+            0xF4, // HLT
+        ];
+        let mut regs = Registers::default();
+        (regs.rax, regs.rdx, regs.rsi) = (5, 5, 5);
+        (regs.rbx, regs.rsp) = (BOUNDS_ADDR, 0x8000);
+        let (mut vcpu, mem) = setup_vm_compat(&code, Some(regs));
+        write_bounds_32(&mem, 0, 10);
+        let start = vcpu.get_regs().unwrap().rip;
+
+        let regs = run_until_hlt(&mut vcpu).unwrap();
+        assert_eq!(regs.rip, start + code.len() as u64, "reg={reg}");
+    }
+}
+
 // BOUND: Practical array bounds example
 #[test]
 fn test_bound_practical_array_bounds() {

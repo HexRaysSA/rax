@@ -12,6 +12,11 @@ mod integer;
 mod vector;
 mod vendor;
 
+#[cfg(all(
+    feature = "smir-jit",
+    any(target_arch = "x86_64", target_arch = "aarch64")
+))]
+pub(crate) use csr::sstatus_mask;
 use integer::{
     brev8, clmul, clmulh, clmulr, clz_ctz_w, divw, fls32, grev32, orc_b, rev8, unzip32, zip32,
 };
@@ -104,6 +109,11 @@ impl RiscVCpu {
                 }
                 self.set_x(rd, pc.wrapping_add(insn.len as u64));
                 self.pc = target & self.xmask();
+                #[cfg(all(
+                    feature = "smir-jit",
+                    any(target_arch = "x86_64", target_arch = "aarch64")
+                ))]
+                self.jit.observe_jump(insn, pc, self.pc);
             }
 
             // ---- branches ----
@@ -175,14 +185,33 @@ impl RiscVCpu {
                     feature = "smir-jit",
                     any(target_arch = "x86_64", target_arch = "aarch64")
                 ))]
-                self.jit.invalidate_code_caches();
+                self.jit.invalidate_code();
+            }
+            // Fetches and translations are not cached here, but native code
+            // caches both.
+            Op::ThIcacheIall
+            | Op::ThIcacheIalls
+            | Op::ThIcacheIpa
+            | Op::ThIcacheIva
+            | Op::ThSyncI
+            | Op::ThSyncIS => {
+                #[cfg(all(
+                    feature = "smir-jit",
+                    any(target_arch = "x86_64", target_arch = "aarch64")
+                ))]
+                self.jit.invalidate_code();
+            }
+            Op::ThSfenceVmas => {
+                #[cfg(all(
+                    feature = "smir-jit",
+                    any(target_arch = "x86_64", target_arch = "aarch64")
+                ))]
+                self.jit.invalidate_translations();
             }
             Op::Fence => {
                 std::sync::atomic::fence(std::sync::atomic::Ordering::SeqCst);
             }
-            Op::Pause => {
-                std::hint::spin_loop();
-            }
+            Op::Pause => self.spin_wait(),
             Op::NtlP1
             | Op::NtlPall
             | Op::NtlS1
@@ -278,18 +307,11 @@ impl RiscVCpu {
             | Op::ThDcacheIsw
             | Op::ThDcacheCpal1
             | Op::ThDcacheCval1
-            | Op::ThIcacheIall
-            | Op::ThIcacheIalls
-            | Op::ThIcacheIpa
-            | Op::ThIcacheIva
             | Op::ThL2cacheCall
             | Op::ThL2cacheCiall
             | Op::ThL2cacheIall
-            | Op::ThSfenceVmas
             | Op::ThSync
             | Op::ThSyncS
-            | Op::ThSyncI
-            | Op::ThSyncIS
             | Op::ThIpush
             | Op::ThIpop => {}
             Op::ThAddsl => self.set_x(rd, a.wrapping_add(b.wrapping_shl(insn.imm as u32))),
@@ -310,7 +332,7 @@ impl RiscVCpu {
             Op::ThFf0 => self.set_x(rd, thead_ff(a, self.xbits(), false)),
             Op::ThFf1 => self.set_x(rd, thead_ff(a, self.xbits(), true)),
             Op::ThRev => self.set_x(rd, rev8(a, self.rv32())),
-            Op::ThRevw => self.set_x(rd, (a as u32).swap_bytes() as u64),
+            Op::ThRevw => self.set_x(rd, word((a as u32).swap_bytes())),
             Op::ThTstNbz => self.set_x(rd, thead_tstnbz(a, self.rv32())),
             Op::ThTst => {
                 let bit = if imm < self.xbits() as u64 {
@@ -352,7 +374,7 @@ impl RiscVCpu {
                 let mask = (1u64 << nbits) - 1;
                 self.set_x(rd, (a >> (rs2 as u64)) & mask);
             }
-            Op::WrsNto | Op::WrsSto => {}
+            Op::WrsNto | Op::WrsSto => self.spin_wait(),
 
             // ---- Zicsr ----
             Op::Csrrw | Op::Csrrs | Op::Csrrc | Op::Csrrwi | Op::Csrrsi | Op::Csrrci => {
@@ -564,6 +586,10 @@ impl RiscVCpu {
             | Op::Vdiv
             | Op::Vremu
             | Op::Vrem
+            | Op::Vmacc
+            | Op::Vnmsac
+            | Op::Vmadd
+            | Op::Vnmsub
             | Op::Vfadd
             | Op::Vfsub
             | Op::Vfrsub
@@ -590,6 +616,7 @@ impl RiscVCpu {
             | Op::Vfnmadd
             | Op::Vfmsub
             | Op::Vfnmsub
+            | Op::Vfmerge
             | Op::Vredsum
             | Op::Vredand
             | Op::Vredor

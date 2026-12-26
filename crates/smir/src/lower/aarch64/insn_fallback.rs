@@ -51,7 +51,7 @@ impl Aarch64Lowerer {
         let Some(&count) = self.block_insn_counts.get(&block_id) else {
             return Ok(());
         };
-        if count == 0 {
+        if count == 0 || self.emit_linked_retirement(count)? {
             return Ok(());
         }
         const S0: u8 = 9;
@@ -127,6 +127,9 @@ impl Aarch64Lowerer {
         exit_pc: u64,
     ) -> Result<(), LowerError> {
         const S: u8 = 9;
+        if self.emit_linked_loop_edge(target, exit_pc)? {
+            return Ok(());
+        }
         self.emit_push_scratch(S);
         // Flag-neutral asynchronous safepoint: exit immediately if `*exit_request_ptr != 0`.
         self.emit_ldst_unsigned(
@@ -243,8 +246,6 @@ impl Aarch64Lowerer {
         // and state.exit_reason; reload live registers, tear down frame, and ret.
         self.patch_compare_branch_to_current(bail_cbz, 0, false)?;
         self.emit_mem_helper_reload()?;
-        self.emit_virtual_frame_epilogue()?;
-        self.emit(0xd65f_03c0); // ret
-        Ok(())
+        self.emit_leave_after_callback()
     }
 }

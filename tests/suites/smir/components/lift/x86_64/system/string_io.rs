@@ -233,12 +233,15 @@ fn string_io_rex2_map0_is_exhaustive_apx_dependent_and_width_neutral() {
         }
     }
 
-    let overridden = lift_single(&[0x66, 0x67, 0xD5, 0x7F, 0x6F])
-        .expect("legacy size prefixes before map-0 REX2 OUTSW");
-    let shape = exact_string_io(&overridden);
-    assert_eq!(shape.1, MemWidth::B2);
-    assert_eq!(shape.2, OpWidth::W32);
-    assert!(shape.7);
+    // 66H is ignored if REX2.W is set (Intel SDM Vol. 2A, 2.2.1.2).
+    for (payload, width) in [(0x77, MemWidth::B2), (0x7F, MemWidth::B4)] {
+        let overridden = lift_single(&[0x66, 0x67, 0xD5, payload, 0x6F])
+            .expect("legacy size prefixes before map-0 REX2 OUTSW");
+        let shape = exact_string_io(&overridden);
+        assert_eq!(shape.1, width);
+        assert_eq!(shape.2, OpWidth::W32);
+        assert!(shape.7);
+    }
 }
 
 #[test]

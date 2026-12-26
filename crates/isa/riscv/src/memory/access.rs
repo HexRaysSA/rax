@@ -67,7 +67,7 @@ impl VectorMemory for DataMemory<'_> {
 }
 
 impl RiscVCpu {
-    fn supplies_sv39(&self) -> bool {
+    pub(crate) fn supplies_sv39(&self) -> bool {
         self.cfg.xlen == Xlen::Rv64 && !self.cfg.isa.xsoteria && self.mem.supports_sv39()
     }
 

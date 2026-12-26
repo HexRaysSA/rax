@@ -789,8 +789,8 @@ fn masked_vector_lowering_stages_all_element_widths_and_rejects_avx_only_bridge(
             code.windows(release_frame.len())
                 .filter(|window| *window == release_frame)
                 .count(),
-            case.width.lanes(elem) as usize + 1,
-            "{elem:?}"
+            2,
+            "{elem:?}: one success cleanup plus the fault exit that all lanes share"
         );
 
         let mut avx_only = X86_64Lowerer::new();

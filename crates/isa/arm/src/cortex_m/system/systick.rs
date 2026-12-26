@@ -150,20 +150,29 @@ impl SysTick {
     ///
     /// Returns true if the timer underflowed (and potentially generated an interrupt).
     pub fn tick(&mut self, processor_cycles: u64) -> bool {
-        if !self.is_enabled() || self.rvr == 0 {
-            return false;
+        match self.timer_ticks(processor_cycles) {
+            Some(ticks) => self.count(ticks),
+            None => false,
         }
+    }
 
-        // Convert processor cycles to timer ticks
-        let timer_ticks = if self.uses_processor_clock() {
-            processor_cycles
+    /// Converts processor cycles to timer ticks. `None` while the timer does
+    /// not run.
+    fn timer_ticks(&self, processor_cycles: u64) -> Option<u64> {
+        if !self.is_enabled() || self.rvr == 0 {
+            None
+        } else if self.uses_processor_clock() {
+            Some(processor_cycles)
         } else if self.external_clock > 0 {
             // Scale cycles from processor clock to external clock
-            (processor_cycles * self.external_clock) / self.processor_clock
+            Some((processor_cycles * self.external_clock) / self.processor_clock)
         } else {
-            return false; // No external clock available
-        };
+            None // No external clock available
+        }
+    }
 
+    /// Counts `timer_ticks` down. Returns whether the timer underflowed.
+    fn count(&mut self, timer_ticks: u64) -> bool {
         self.cycles_accumulated += timer_ticks;
         let mut underflowed = false;
 
@@ -196,6 +205,25 @@ impl SysTick {
         }
 
         underflowed
+    }
+
+    /// Advances the timer as `steps` calls of `tick(1)` do, each of which
+    /// rounds its timer ticks down.
+    pub(crate) fn advance_steps(&mut self, steps: u64) {
+        if steps != 0
+            && let Some(ticks) = self.timer_ticks(1)
+        {
+            self.count(ticks.saturating_mul(steps));
+        }
+    }
+
+    /// The calls of `tick(1)` until one makes the interrupt pending. `None`
+    /// if none does.
+    pub(crate) fn steps_until_event(&self) -> Option<u64> {
+        let ticks = self.timer_ticks(1).filter(|&ticks| ticks != 0)?;
+        let left = if self.cvr == 0 { self.rvr } else { self.cvr };
+        self.is_interrupt_enabled()
+            .then(|| u64::from(left).div_ceil(ticks))
     }
 
     /// Advance timer by one tick (for simple stepping).

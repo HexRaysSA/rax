@@ -39,7 +39,7 @@ impl X86_64Lowerer {
     }
 }
 
-#[cfg(all(test, target_arch = "x86_64"))]
+#[cfg(all(test, feature = "smir-jit", target_arch = "x86_64"))]
 mod tests {
     use super::*;
     use crate::admission::{ExecMem, GuestRegs};

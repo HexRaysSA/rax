@@ -53,6 +53,8 @@ The interpreter must preserve architecture-specific register semantics:
 
 The interpreter is the normative execution path for exact operations such as `RvVector`, `RvFp`, `RvIntCrypto`, and Hexagon FP/HVX helper variants unless a backend provides a tested native implementation.
 
+The generic floating-point operations have the semantics of the guest. For an AArch64 guest (`interpret/arm_fp.rs`) they follow `FPCR` (rounding mode, `FZ`, `FZ16`, `DN` and `AHP`), accumulate exceptions in `FPSR`, and clear the bits of a V register above a scalar result. On an AArch64 host, the tests in `interpret/tests/scalar/fp/arm_hardware.rs` compare 178 encodings with the processor. For other guests the same operations compute in the host format and record no status. Their lifters use exact operations where that matters.
+
 ## 8. Termination
 
 Terminators produce either a next PC (`Continue`) or an `ExitReason`. Native lowering must match this behavior by branching internally, recording a native exit PC, or returning to the interpreter.

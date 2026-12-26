@@ -17,7 +17,7 @@ fn add_with_carry_unsigned(dest: u64, src: u64, carry_in: bool, op_size: u8) -> 
 
 /// ADD r/m8, r8 (0x00)
 pub fn add_rm8_r8(vcpu: &mut X86_64Vcpu, ctx: &mut InsnContext) -> Result<Option<VcpuExit>> {
-    let has_rex = ctx.rex.is_some();
+    let has_rex = ctx.has_any_rex();
     let (reg, rm, is_memory, addr, _) = vcpu.decode_modrm(ctx)?;
     let src = vcpu.get_reg8(reg, has_rex);
 
@@ -81,7 +81,7 @@ pub fn add_rm_r(vcpu: &mut X86_64Vcpu, ctx: &mut InsnContext) -> Result<Option<V
 
 /// ADD r8, r/m8 (0x02)
 pub fn add_r8_rm8(vcpu: &mut X86_64Vcpu, ctx: &mut InsnContext) -> Result<Option<VcpuExit>> {
-    let has_rex = ctx.rex.is_some();
+    let has_rex = ctx.has_any_rex();
     let (reg, rm, is_memory, addr, _) = vcpu.decode_modrm(ctx)?;
     let dst = vcpu.get_reg8(reg, has_rex);
 
@@ -145,7 +145,7 @@ pub fn add_rax_imm(vcpu: &mut X86_64Vcpu, ctx: &mut InsnContext) -> Result<Optio
 
 /// ADC r/m8, r8 (0x10) - Add with Carry
 pub fn adc_rm8_r8(vcpu: &mut X86_64Vcpu, ctx: &mut InsnContext) -> Result<Option<VcpuExit>> {
-    let has_rex = ctx.rex.is_some();
+    let has_rex = ctx.has_any_rex();
     let (reg, rm, is_memory, addr, _) = vcpu.decode_modrm(ctx)?;
     let src = vcpu.get_reg8(reg, has_rex);
     vcpu.materialize_flags(); // Need CF
@@ -217,7 +217,7 @@ pub fn adc_rm_r(vcpu: &mut X86_64Vcpu, ctx: &mut InsnContext) -> Result<Option<V
 
 /// ADC r8, r/m8 (0x12) - Add with Carry
 pub fn adc_r8_rm8(vcpu: &mut X86_64Vcpu, ctx: &mut InsnContext) -> Result<Option<VcpuExit>> {
-    let has_rex = ctx.rex.is_some();
+    let has_rex = ctx.has_any_rex();
     let (reg, rm, is_memory, addr, _) = vcpu.decode_modrm(ctx)?;
     let dst = vcpu.get_reg8(reg, has_rex);
     vcpu.materialize_flags(); // Need CF

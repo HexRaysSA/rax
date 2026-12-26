@@ -45,6 +45,7 @@ guest-riscv = [
 smir-jit = [
     "dep:rax-smir",
     "rax-isa-arm?/smir-jit",
+    "rax-isa-ebpf?/smir-jit",
     "rax-isa-riscv?/smir-jit",
     "rax-smir/jit",
 ]

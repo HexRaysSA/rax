@@ -201,16 +201,12 @@ impl CodeBuffer {
 
     /// Emit a 16-bit value (little-endian)
     pub fn emit_u16(&mut self, value: u16) {
-        self.emit_u8(value as u8);
-        self.emit_u8((value >> 8) as u8);
+        self.emit_bytes(&value.to_le_bytes());
     }
 
     /// Emit a 32-bit value (little-endian)
     pub fn emit_u32(&mut self, value: u32) {
-        self.emit_u8(value as u8);
-        self.emit_u8((value >> 8) as u8);
-        self.emit_u8((value >> 16) as u8);
-        self.emit_u8((value >> 24) as u8);
+        self.emit_bytes(&value.to_le_bytes());
     }
 
     /// Emit a 64-bit value (little-endian)
@@ -231,8 +227,13 @@ impl CodeBuffer {
 
     /// Emit raw bytes
     pub fn emit_bytes(&mut self, bytes: &[u8]) {
-        for &b in bytes {
-            self.emit_u8(b);
+        if self.pos == self.data.len() {
+            self.data.extend_from_slice(bytes);
+            self.pos += bytes.len();
+        } else {
+            for &byte in bytes {
+                self.emit_u8(byte);
+            }
         }
     }
 
@@ -322,6 +323,13 @@ impl CodeBuffer {
         while self.pos % alignment != 0 {
             self.emit_u8(pad_byte);
         }
+    }
+
+    /// Drop everything emitted at and after `offset`, so that a lowerer can
+    /// retract a sequence it could not complete. Labels and fixups are kept.
+    pub fn truncate(&mut self, offset: usize) {
+        self.data.truncate(offset);
+        self.pos = self.pos.min(offset);
     }
 
     /// Reset the buffer

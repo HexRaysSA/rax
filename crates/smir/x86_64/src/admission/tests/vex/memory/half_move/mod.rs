@@ -1,5 +1,6 @@
 //! Exact helper-backed VEX.128 high/low 64-bit lane load coverage.
 
+use super::{lower_with_borrowed_operands, lower_with_memory_helpers};
 use crate::admission::{
     X86JitVexHalfMoveMemorySequence, X86NativeReplayFeatureRequirements,
     is_native_clobber_safe_excluding, is_x86_aarch64_native_clobber_safe_excluding,
@@ -367,15 +368,7 @@ fn lower(function: &SmirFunction, case: HalfMoveCase) -> (Vec<u8>, usize) {
     assert_exact_lift_and_sequence(function, case);
     assert_feature_requirements(function, case);
 
-    let mut lowerer = X86_64Lowerer::new();
-    lowerer.set_mem_helpers(true);
-    lowerer.set_preserve_vector_mem_helpers(true);
-    lowerer.set_avx_ymm16_vector_state(true);
-    let result = lowerer
-        .lower_function(function)
-        .unwrap_or_else(|error| panic!("helper-backed VEX half move failed: {error:?}"));
-    assert!(result.relocations.is_empty());
-    let code = lowerer.finalize().expect("finalize VEX half move");
+    let code = lower_with_borrowed_operands(function);
     let expected = case.expected_native_bytes();
     assert!(
         code.windows(expected.len())
@@ -388,7 +381,7 @@ fn lower(function: &SmirFunction, case: HalfMoveCase) -> (Vec<u8>, usize) {
             .any(|window| window == scratch_offset),
         "{case:?}: helper scratch offset absent"
     );
-    (code, result.entry_offset)
+    lower_with_memory_helpers(function)
 }
 
 #[test]

@@ -119,8 +119,12 @@ fn pauth_regime_single_range_el2_el3_rejects_signed_ttbr1_addresses() {
             cpu.effective_data_address(0xabff_ffff_0000_0000, el),
             0x00ff_ffff_0000_0000
         );
+        // The level of an earlier fault must not reach the syndrome.
+        let level = &cpu.last_fault_level;
+        level.store(3, std::sync::atomic::Ordering::Relaxed);
         assert!(
             matches!(cpu.mem_read_u64(0xffff_0000_0000_0000), Err(ArmError::MemoryError(info)) if info.fault_type == MemoryFaultType::AddressSize)
         );
+        assert_eq!(level.load(std::sync::atomic::Ordering::Relaxed), 0);
     }
 }

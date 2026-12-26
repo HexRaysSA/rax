@@ -56,6 +56,8 @@ fn jit_cli_matches_direct_for_if_vif_real_pvi_vme_and_apx_paths() {
         instruction: &'static [u8],
         configure: fn(&mut X86_64Vcpu),
         cleared: u64,
+        /// Whether the region goes on to the HLT.
+        continues: bool,
     }
     let cases = [
         Case {
@@ -66,12 +68,21 @@ fn jit_cli_matches_direct_for_if_vif_real_pvi_vme_and_apx_paths() {
                 vcpu.sregs.cs.selector = 3;
             },
             cleared: flags::bits::IF,
+            continues: false,
         },
         Case {
             name: "protected-cpl0-iopl0",
             instruction: &[0xFA],
             configure: |_| {},
             cleared: flags::bits::IF,
+            continues: true,
+        },
+        Case {
+            name: "protected-cpl0-if-zero",
+            instruction: &[0xFA],
+            configure: |vcpu| vcpu.regs.rflags &= !flags::bits::IF,
+            cleared: flags::bits::IF,
+            continues: true,
         },
         Case {
             name: "protected-cpl3-iopl3",
@@ -81,6 +92,7 @@ fn jit_cli_matches_direct_for_if_vif_real_pvi_vme_and_apx_paths() {
                 vcpu.regs.rflags |= flags::bits::IOPL_MASK;
             },
             cleared: flags::bits::IF,
+            continues: false,
         },
         Case {
             name: "protected-cpl3-pvi",
@@ -90,6 +102,7 @@ fn jit_cli_matches_direct_for_if_vif_real_pvi_vme_and_apx_paths() {
                 vcpu.sregs.cr4 = 1 << 1;
             },
             cleared: flags::bits::VIF,
+            continues: false,
         },
         Case {
             name: "virtual-8086-vme",
@@ -100,12 +113,14 @@ fn jit_cli_matches_direct_for_if_vif_real_pvi_vme_and_apx_paths() {
                 vcpu.regs.rflags |= flags::bits::VM;
             },
             cleared: flags::bits::VIF,
+            continues: false,
         },
         Case {
             name: "rex2-map0-all-unused-bits",
             instruction: &[0xD5, 0x7F, 0xFA],
             configure: |vcpu| vcpu.set_apx_enabled(true),
             cleared: flags::bits::IF,
+            continues: false,
         },
     ];
 
@@ -124,6 +139,9 @@ fn jit_cli_matches_direct_for_if_vif_real_pvi_vme_and_apx_paths() {
             "{}",
             case.name
         );
+        if case.continues {
+            assert!(direct.step().expect("direct JMP").is_none());
+        }
         let region = native
             .jit_compile_region()
             .expect("compile CLI region")
@@ -139,10 +157,11 @@ fn jit_cli_matches_direct_for_if_vif_real_pvi_vme_and_apx_paths() {
         assert_eq!(native.regs.rflags, initial & !case.cleared, "{}", case.name);
         assert_eq!(
             native.regs.rip,
-            case.instruction.len() as u64,
+            case.instruction.len() as u64 + 2 * u64::from(case.continues),
             "{}",
             case.name
         );
+        assert_eq!(native.insn_count, direct.insn_count, "{}", case.name);
     }
 }
 
@@ -208,7 +227,7 @@ fn jit_cli_verify_compares_and_adopts_interrupt_control_state() {
 
     vcpu.jit_run_region_verified(&region);
 
-    assert_eq!(vcpu.regs.rip, 1);
+    assert_eq!(vcpu.regs.rip, 3);
     assert_eq!(vcpu.regs.rflags & flags::bits::IF, 0);
     assert_ne!(vcpu.regs.rflags & flags::bits::VIF, 0);
 }
@@ -226,6 +245,7 @@ fn jit_cli_control_shadow_stays_coherent_across_interpreter_callouts() {
     let mut direct = test_vcpu(memory.clone());
     let mut native = test_vcpu(memory);
     native.set_jit_call(true);
+    native.set_jit_chained_calls(false);
 
     for _ in 0..4 {
         if direct.regs.rip == 7 {

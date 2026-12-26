@@ -60,6 +60,15 @@ impl Line {
         matches!(self.direction, Direction::Load { .. })
     }
 
+    /// First cells of the data and of the byte mask of a store.
+    pub(in super::super) fn spans(self) -> (usize, Option<usize>) {
+        let first = |span: Span| span.base(span.cells()).unwrap_or_default();
+        match self.direction {
+            Direction::Load { result, .. } => (first(result), None),
+            Direction::Store { source, mask } => (first(source), mask.map(first)),
+        }
+    }
+
     pub(super) fn may_cancel(self) -> bool {
         !matches!(
             self.direction,

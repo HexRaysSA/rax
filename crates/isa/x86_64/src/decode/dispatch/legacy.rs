@@ -39,7 +39,7 @@ impl X86_64Vcpu {
             }
             // NOP / PAUSE (F3 90)
             0x90 => {
-                if ctx.rex_b() != 0 {
+                if ctx.any_rex_b() != 0 {
                     execute::data::xchg_rax_r(self, ctx, opcode)
                 } else if ctx.rep_prefix == Some(0xF3) {
                     execute::system::pause(self, ctx)
@@ -271,11 +271,8 @@ impl X86_64Vcpu {
             0xA6 => execute::string::cmpsb(self, ctx),
             0xA7 => execute::string::cmps(self, ctx),
 
-            // FWAIT/WAIT - check for pending FPU exceptions (NOP in emulator)
-            0x9B => {
-                self.regs.rip += ctx.cursor as u64;
-                Ok(None)
-            }
+            // FWAIT/WAIT - check for pending FPU exceptions
+            0x9B => execute::fpu::fwait(self, ctx),
 
             // x87 FPU escape opcodes
             0xD8 => execute::fpu::escape_d8(self, ctx),

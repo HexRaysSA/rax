@@ -15,18 +15,6 @@ use crate::flags;
 const PAGE_SIZE: u64 = 0x1000;
 const PAGE_MASK: u64 = PAGE_SIZE - 1;
 
-/// LAPIC MMIO window (mirrors the constants in mmu.rs). The bulk fast path must
-/// never touch this region directly via `read_phys`/`write_phys`; those have
-/// device side effects that the per-element path routes correctly, so we fall
-/// back to the slow path whenever a chunk would land in this window.
-const LAPIC_BASE: u64 = 0xFEE00000;
-const LAPIC_SIZE: u64 = 0x1000;
-
-#[inline(always)]
-fn paddr_is_mmio(paddr: u64) -> bool {
-    paddr >= LAPIC_BASE && paddr < LAPIC_BASE + LAPIC_SIZE
-}
-
 #[inline(always)]
 fn forward_propagating_overlap(src: u64, dst: u64, bytes: u64) -> bool {
     let distance = dst.wrapping_sub(src);
@@ -148,14 +136,15 @@ fn movs_common(
 /// Advances RSI/RDI/RCX by whole page-bounded chunks for as long as it is safe
 /// to do so. It stops (leaving RCX > 0 for the slow loop to finish) when:
 ///   * the next element would straddle a page boundary, or
-///   * the destination page is marked as code (SMC) or the source/destination
-///     resolves to an MMIO region.
+///   * the destination page has code, also through another mapping, or the
+///     source/destination resolves to an MMIO region.
 /// A page fault is propagated unchanged; because chunks are processed strictly
 /// in address order, the fault fires at exactly the element the slow path would
 /// fault on, and RSI/RDI/RCX reflect all fully-copied prior elements.
 ///
-/// Preconditions (guaranteed by the caller): forward direction, RCX > 1.
-fn movs_fast_path(vcpu: &mut X86_64Vcpu, op_size: u8) -> Result<()> {
+/// Preconditions (guaranteed by the caller): 64-bit address size without segment
+/// bases, forward direction, RCX > 1.
+pub(crate) fn movs_fast_path(vcpu: &mut X86_64Vcpu, op_size: u8) -> Result<()> {
     let delta = op_size as u64;
     debug_assert!(matches!(op_size, 1 | 2 | 4 | 8));
 
@@ -200,8 +189,13 @@ fn movs_fast_path(vcpu: &mut X86_64Vcpu, op_size: u8) -> Result<()> {
         }
 
         // Code page (SMC) or MMIO: defer the rest to the slow path so writes go
-        // through the decode-cache invalidation and device emulation.
-        if vcpu.mmu.is_code_page(dst) || paddr_is_mmio(dst_paddr) || paddr_is_mmio(src_paddr) {
+        // through the decode-cache invalidation and device emulation. Native
+        // code that copies also relies on this to keep its own instructions
+        // until the interpreter has decoded the string instruction.
+        if vcpu.mmu.page_has_code(dst, dst_paddr)
+            || vcpu.mmu.page_has_device(dst_paddr)
+            || vcpu.mmu.page_has_device(src_paddr)
+        {
             return Ok(());
         }
 
@@ -252,6 +246,8 @@ mod tests {
             evex: None,
             opcode,
             has_lock: false,
+            aligned_operand: false,
+            narrow_address: None,
             boundary_gp: false,
             boundary_fault: None,
         }

@@ -7,7 +7,7 @@ use crate::{LowerError, X86_GUEST_STACK_FLAGS_FN_OFFSET, X86_STATE_PTR_AT_RBP};
 use rax_smir::ir::ops::{OpKind, X86StackFlagsKind, X86StackFlagsOp};
 use rax_smir::ir::types::{BlockId, OpWidth};
 use rax_smir::ir::{SmirBlock, X86InstructionBytes};
-use rax_smir::lift::x86_64::decode_prefixes;
+use rax_smir::lift::x86_64::{X86LiftMode, decode_prefixes_in_mode};
 
 use super::{X86_64Lowerer, X86Cond, X86Emitter};
 
@@ -19,23 +19,13 @@ pub(crate) struct X86StackFlagsEncoding {
     pub(crate) next_pc: u64,
 }
 
-/// Recover and validate one exact long-mode 9C/9D source encoding. Runtime is
+/// Recover and validate one exact 9C/9D source encoding of `mode`. Runtime is
 /// O(1), and no structured payload is trusted without matching retained bytes.
 pub(crate) fn x86_stack_flags_encoding(
     block: &SmirBlock,
     op_index: usize,
     instruction_bytes: &HashMap<(BlockId, u64), X86InstructionBytes>,
-) -> Option<X86StackFlagsEncoding> {
-    x86_stack_flags_encoding_for_mode(block, op_index, instruction_bytes, false)
-}
-
-/// Recover and validate one exact 9C/9D source encoding for either 64-bit mode
-/// (`mode32 == false`) or 32-bit compatibility / flat protected mode (`mode32 == true`).
-pub(crate) fn x86_stack_flags_encoding_for_mode(
-    block: &SmirBlock,
-    op_index: usize,
-    instruction_bytes: &HashMap<(BlockId, u64), X86InstructionBytes>,
-    mode32: bool,
+    mode: X86LiftMode,
 ) -> Option<X86StackFlagsEncoding> {
     let op = block.ops.get(op_index)?;
     let OpKind::X86StackFlags(X86StackFlagsOp {
@@ -53,17 +43,8 @@ pub(crate) fn x86_stack_flags_encoding_for_mode(
 
     let source = instruction_bytes.get(&(block.id, op.guest_pc))?;
     let bytes = source.as_slice();
-    let prefix = if mode32 {
-        rax_smir::lift::x86_64::decode_prefixes_in_mode(
-            bytes,
-            rax_smir::lift::x86_64::X86LiftMode::Mode32,
-        )
-        .ok()?
-    } else {
-        decode_prefixes(bytes).ok()?
-    };
-    if prefix.lock || prefix.rex2_m() || (mode32 && (prefix.rex.is_some() || prefix.rex2.is_some()))
-    {
+    let prefix = decode_prefixes_in_mode(bytes, mode).ok()?;
+    if prefix.lock || prefix.rex2_m() {
         return None;
     }
     let opcode = *bytes.get(prefix.cursor)?;
@@ -76,18 +57,12 @@ pub(crate) fn x86_stack_flags_encoding_for_mode(
     if bytes.len() != expected_len || bytes.len() > 15 {
         return None;
     }
-    let encoded_width = if mode32 {
-        if prefix.operand_size_override {
-            OpWidth::W16
-        } else {
-            OpWidth::W32
-        }
-    } else if prefix.operand_size_override && !prefix.rex_w() {
-        OpWidth::W16
-    } else {
-        OpWidth::W64
+    // 64-bit code has no 4-byte stack operands.
+    let encoded_width = match prefix.op_width() {
+        OpWidth::W32 if mode == X86LiftMode::Mode64 => OpWidth::W64,
+        width => width,
     };
-    let encoded_apx = !mode32 && prefix.rex2.is_some();
+    let encoded_apx = prefix.rex2.is_some();
     let encoded_next_pc = op.guest_pc.checked_add(bytes.len() as u64)?;
     if block.ops.iter().enumerate().any(|(index, candidate)| {
         index != op_index
@@ -110,10 +85,11 @@ pub(crate) fn x86_stack_flags_encoding_for_mode(
 
 impl X86_64Lowerer {
     /// Lower one exact stack-flags transaction. A successful PUSHF can continue
-    /// in the current region after its state-backed RSP commit; POPF must leave
-    /// so the bridge can import its complete RFLAGS override. Every failure
-    /// leaves at `guest_pc` for exact direct replay. The return value is true
-    /// only when the successful path is terminal.
+    /// in the current region after its state-backed RSP commit, and so can a
+    /// POPFQ that changes only IF and the flags of the host. The helper of the
+    /// other forms of POPF must leave so the bridge can import its complete
+    /// RFLAGS override. Every failure leaves at `guest_pc` for exact direct
+    /// replay. The return value is true only when every path is terminal.
     pub(crate) fn emit_x86_stack_flags(
         &mut self,
         block: &SmirBlock,
@@ -124,16 +100,28 @@ impl X86_64Lowerer {
                 op: "PUSHF/POPF requires JIT MMU helpers and precise deoptimization guards".into(),
             });
         }
-        let encoding = x86_stack_flags_encoding_for_mode(
+        let encoding = x86_stack_flags_encoding(
             block,
             op_index,
             &self.x86_instruction_bytes,
-            self.x86_mode32,
+            self.x86_lift_mode(),
         )
         .ok_or_else(|| LowerError::InvalidOperand {
             op: "X86StackFlags".into(),
             operand: "requires exact 9C/9D provenance and a matching structured payload".into(),
         })?;
+        let guest_pc = block.ops[op_index].guest_pc;
+        let is_inline = encoding.width == OpWidth::W64
+            && !encoding.requires_apx
+            && self.has_inline_stack_flags(guest_pc);
+        let popped = match encoding.kind {
+            X86StackFlagsKind::Push if is_inline => {
+                self.emit_inline_push_flags(guest_pc)?;
+                return Ok(false);
+            }
+            X86StackFlagsKind::Pop if is_inline => Some(self.emit_inline_pop_flags(guest_pc)?),
+            _ => None,
+        };
 
         self.code.emit_u8(0x50); // push guest RAX
         self.emit_load_state_ptr_rax();
@@ -194,10 +182,11 @@ impl X86_64Lowerer {
         self.emit_reload_all(PhysReg::Rcx);
         self.code.emit_u8(0x9D);
         self.emit_flag_preserving_stack_pop8();
-        self.emit_native_exit(block.ops[op_index].guest_pc);
-        if let Some(branch) = success_done {
+        self.emit_native_exit(guest_pc);
+        let done = success_done.or(popped);
+        if let Some(branch) = done {
             self.patch_rel32_to_current(branch)?;
         }
-        Ok(encoding.kind == X86StackFlagsKind::Pop)
+        Ok(done.is_none())
     }
 }

@@ -105,15 +105,42 @@ pub fn rsqrt_packed_f32(bits: u64) -> u64 {
     rsqrt_packed(bits)
 }
 
-// Other hosts retain the interpreter's division and square-root fallback.
+/// Result of an estimate for a NaN, a zero or a denormal operand. The SDM treats
+/// denormals as zeros of the same sign.
+#[cfg(not(target_arch = "x86_64"))]
+fn special_operand(value: f32) -> Option<f32> {
+    if value.is_nan() {
+        Some(f32::from_bits(value.to_bits() | 0x0040_0000))
+    } else if value == 0.0 || value.is_subnormal() {
+        Some(f32::INFINITY.copysign(value))
+    } else {
+        None
+    }
+}
+
+// Other hosts compute the estimates by division and square root, which is
+// within the relative error of 1.5 * 2^-12 that the SDM allows.
 #[cfg(not(target_arch = "x86_64"))]
 pub fn rcp_scalar_f32(bits: u32) -> u32 {
-    (1.0 / f32::from_bits(bits)).to_bits()
+    let value = f32::from_bits(bits);
+    let result = special_operand(value).unwrap_or_else(|| 1.0 / value);
+    if result.is_subnormal() {
+        return 0.0f32.copysign(value).to_bits();
+    }
+    result.to_bits()
 }
 
 #[cfg(not(target_arch = "x86_64"))]
 pub fn rsqrt_scalar_f32(bits: u32) -> u32 {
-    (1.0 / f32::from_bits(bits).sqrt()).to_bits()
+    let value = f32::from_bits(bits);
+    if let Some(result) = special_operand(value) {
+        return result.to_bits();
+    }
+    if value < 0.0 {
+        // The QNaN floating-point indefinite.
+        return 0xFFC0_0000;
+    }
+    (1.0 / value.sqrt()).to_bits()
 }
 
 #[cfg(not(target_arch = "x86_64"))]
@@ -147,6 +174,26 @@ mod tests {
         assert_eq!(rsqrt_packed_f32(input), expected);
         assert_eq!(rcp_scalar_f32(0x8000_0000), 0xff80_0000);
         assert_eq!(rsqrt_scalar_f32(0), 0x7f80_0000);
+    }
+
+    #[test]
+    fn special_operands_follow_the_manual() {
+        // (operand, RCPSS result, RSQRTSS result)
+        let cases = [
+            (0x0000_0001, 0x7f80_0000, 0x7f80_0000),
+            (0x807f_ffff, 0xff80_0000, 0xff80_0000),
+            (0x7f80_0000, 0x0000_0000, 0x0000_0000),
+            (0xff80_0000, 0x8000_0000, 0xffc0_0000),
+            (0x7f81_2345, 0x7fc1_2345, 0x7fc1_2345),
+            (0xffc1_2345, 0xffc1_2345, 0xffc1_2345),
+        ];
+        for (operand, reciprocal, square_root) in cases {
+            assert_eq!(rcp_scalar_f32(operand), reciprocal, "{operand:#x}");
+            assert_eq!(rsqrt_scalar_f32(operand), square_root, "{operand:#x}");
+        }
+        // The reciprocal of the largest number is tiny and becomes a zero.
+        assert_eq!(rcp_scalar_f32(0xff7f_ffff), 0x8000_0000);
+        assert_eq!(rsqrt_scalar_f32(0xbf80_0000), 0xffc0_0000);
     }
 
     #[test]

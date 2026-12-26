@@ -2,7 +2,12 @@
 use super::*;
 
 impl S5L8900Vcpu {
+    /// Shows the bridge the state of the CPU that translation and data
+    /// accesses depend on.
     pub(super) fn sync_mmu(&mut self) {
+        self.bridge
+            .has_big_endian_data
+            .set(self.cpu.has_big_endian_data());
         let cp = &self.cpu.cp15;
         let mut inner = self.bridge.inner.borrow_mut();
         inner.mmu = V6MmuConfig {
@@ -297,7 +302,7 @@ impl S5L8900Vcpu {
 
     pub(super) fn fiq_vector_ready(&self, irq_vector_ready: bool) -> bool {
         let vbar = self.cpu.cp15.sctlr.vector_base();
-        match self.bridge.read_word(vbar.wrapping_add(0x1c)) {
+        match self.bridge.fetch_word(vbar.wrapping_add(0x1c)) {
             Ok(ARM_LDR_PC_PC_0X18) => true,
             Ok(ARM_MOV_PC_R9) => irq_vector_ready && self.fiq_r9_target_ready(self.cpu.regs_fiq[1]),
             _ => false,
@@ -320,8 +325,8 @@ impl S5L8900Vcpu {
         let sp = self.cpu.regs[13];
         let cpsr = self.cpu.cpsr.to_u32();
         let vbar = self.cpu.cp15.sctlr.vector_base();
-        let irq_word = self.bridge.read_word(vbar.wrapping_add(0x18)).unwrap_or(0);
-        let fiq_word = self.bridge.read_word(vbar.wrapping_add(0x1c)).unwrap_or(0);
+        let irq_word = self.bridge.fetch_word(vbar.wrapping_add(0x18)).unwrap_or(0);
+        let fiq_word = self.bridge.fetch_word(vbar.wrapping_add(0x1c)).unwrap_or(0);
         let vector_words = self.guest_word_window(vbar, 8);
         let fiq_r9_target_ready = self.fiq_r9_target_ready(self.cpu.regs_fiq[1]);
         let fiq_regs_banked = self

@@ -1,6 +1,8 @@
 //! Complete native scalar RMW boundary for the canonical serial guest MMU.
 
+use super::inline_tables::InlineTables;
 use crate::cpu::X86_64Vcpu;
+use crate::memory::AccessType;
 use rax_memory::atomic_ram::RamAtomicOp;
 use rax_smir::abi::x86_64::{X86AtomicCasRet, X86AtomicRmwOp, X86AtomicRmwRet};
 
@@ -84,6 +86,7 @@ pub(in crate::cpu::jit) unsafe extern "C" fn rax_jit_mem_atomic_rmw(
     if vcpu.jit_mem_log_active() {
         vcpu.push_jit_mem_log((addr, size as u8, old));
     }
+    InlineTables::active(vcpu).fill(vcpu, addr, size as usize, AccessType::Write);
     X86AtomicRmwRet {
         old_value: old,
         ok: 1,
@@ -149,6 +152,7 @@ pub(in crate::cpu::jit) unsafe extern "C" fn rax_jit_mem_cas(
             vcpu.push_jit_mem_log((addr, size as u8, old));
         }
     }
+    InlineTables::active(vcpu).fill(vcpu, addr, size as usize, AccessType::Write);
     X86AtomicCasRet {
         old_value: old,
         status: if matched { 2 } else { 1 },

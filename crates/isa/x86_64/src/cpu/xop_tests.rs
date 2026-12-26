@@ -1051,6 +1051,7 @@ fn jit_callout_synchronizes_state_backed_xop_without_vector_trampoline() {
         rflags: 0x2 | 0x08D5 | flags::bits::DF,
         cr0: CR0_PE,
         cr4: CR4_OSFXSR | CR4_OSXSAVE,
+        efer: vcpu.sregs.efer,
         xcr0: 0b110,
         cpuid_xop: 1,
         xmm_state_active: 1,
@@ -1059,6 +1060,10 @@ fn jit_callout_synchronizes_state_backed_xop_without_vector_trampoline() {
     gr.gpr[4] = 0x8000;
     gr.set_zmm(1, original);
     gr.set_zmm(2, [0x2222_2222_2222_2222; 8]);
+    // The run loop translates the page of the caller before it enters it.
+    vcpu.mmu
+        .translate(0x80, crate::memory::AccessType::Execute, &vcpu.sregs)
+        .unwrap();
 
     let ok = unsafe { rax_jit_call(&mut gr, 0x100, 0x200, 0x80) };
 

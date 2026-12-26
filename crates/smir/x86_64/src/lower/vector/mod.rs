@@ -11,10 +11,10 @@ mod bit_select_memory;
 mod compare;
 #[cfg(feature = "smir-jit")]
 mod compare_memory;
+mod frame;
 mod helpers;
 #[cfg(feature = "smir-jit")]
 mod maskmov;
-#[cfg(feature = "smir-jit")]
 mod narrow_vector_leaf;
 mod opmask;
 mod opmask_software;
@@ -27,6 +27,7 @@ mod xop_memory;
 
 pub use bit_select::*;
 pub use compare::*;
+pub use frame::X86VectorFrame;
 #[cfg(feature = "smir-jit")]
 pub use maskmov::*;
 pub use opmask::*;

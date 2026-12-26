@@ -341,7 +341,7 @@ fn far_pointer_load_interpreter_commits_segment_then_exact_gpr_width() {
             0x3,
             "{bytes:02X?}"
         );
-        assert_eq!(x86.interrupt_inhibit, selector == X86SystemSelector::Ss);
+        assert!(!x86.interrupt_inhibit, "{bytes:02X?}");
         let mut accessed = [0_u8; 8];
         memory.read(GDT + 0x10, &mut accessed).unwrap();
         assert_ne!(u64::from_le_bytes(accessed) & (1 << 40), 0);

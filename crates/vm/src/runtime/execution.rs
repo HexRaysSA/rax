@@ -302,6 +302,9 @@ impl Vmm {
             return self.maybe_snapshot(self.coordinator.retired);
         }
         let _timing = self.timing_context.enter();
+        // This thread takes turns with the CPUs. `run_parallel` starts one
+        // thread for each CPU, which declares its own ordering.
+        let _ordering = rax_memory::ordering::run_guest(Some(self.tso_policy), false);
         info!(cpus = self.vcpus.len(), "starting execution coordinator");
 
         // An issued transaction belongs to the previous turn. With no GDB

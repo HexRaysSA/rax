@@ -486,6 +486,7 @@ fn all_cases() -> Vec<ScalarMemoryCase> {
 
 #[test]
 fn all_36_defined_c4_c5_wig_format_and_operation_shapes_are_lifted_admitted_and_lowered() {
+    let _borrowed = crate::lower::BorrowedOperands::new();
     let cases = all_cases();
     assert_eq!(cases.len(), 6 * 2 * 3);
     let mut lowered = 0usize;
@@ -496,7 +497,7 @@ fn all_36_defined_c4_c5_wig_format_and_operation_shapes_are_lifted_admitted_and_
             let (code, _) = lower(&function);
             assert!(
                 code.windows(5)
-                    .any(|window| { window == [0xB9, case.format.memory_size() as u8, 0, 0, 0,] }),
+                    .any(|window| window[..3] == [0xB8, 0x20, case.format.memory_size() as u8]),
                 "{level:?} {case:?}: missing scalar helper size"
             );
             assert!(

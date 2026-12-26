@@ -2090,10 +2090,10 @@ in both instruction states. Physical A32 validation remains open.
 The standalone vCPU enters the guest handler for an explicitly undefined
 decode such as the unallocated scalar FP size in `0xee310802`. It evaluates
 the predicate first and leaves the rejected instruction unretired. The
-unconditional A32 decoder marks unhandled miscellaneous encodings such as
-`SETEND BE` as `UNKNOWN`. An allocated instruction with no executor
-implementation, such as `CDP2 p0`, also retains the host diagnostic. Both
-diagnostics apply to Armv6 and later profiles.
+unconditional A32 decoder marks unhandled miscellaneous encodings as
+`UNKNOWN`. An allocated instruction with no executor implementation, such as
+`CDP2 p0`, also retains the host diagnostic. Both diagnostics apply to Armv6
+and later profiles.
 The Advanced SIMD immediate-shift decoder explicitly classifies selector
 `0b1011` as undefined when `L:imm6` selects the shift encoding.
 
@@ -2121,6 +2121,6 @@ AArch32 execution remains unverified.
 | --- | --- | --- |
 | The undefined decode reaches the guest without publishing an operand or retirement. | Compare the integer and FP operands, saved CPSR and LR before running the vector in both instruction states. | High |
 | The predicate and Hyp routing retain their priority. | Arm HCR.TGE and HCPTR, then compare the false predicate, unallocated encoding and allocated FP instruction. Require a skip, EC `0x00` and EC `0x07` respectively. | High |
-| The unimplemented decode and executor paths retain their diagnostics. | Execute `SETEND BE` and `CDP2 p0` and verify the faulting PC and retirement count. | Medium |
+| The unimplemented executor paths retain their diagnostics. | Execute `CDP2 p0` and verify the faulting PC and retirement count. | Medium |
 
 [Arm DDI 0406C.d §§ A5.1.2, A6.1.1, A7.4.4 and B1.9.2](../specifications/arm/aarch32-fp-profile/armv7ar-ddi0406cd.pdf)

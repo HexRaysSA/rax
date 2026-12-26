@@ -215,6 +215,7 @@ fn all_cases() -> Vec<PhminposuwMemoryCase> {
 
 #[test]
 fn all_32_destination_and_wig_cells_are_lifted_optimized_admitted_and_lowered() {
+    let _borrowed = crate::lower::BorrowedOperands::new();
     let cases = all_cases();
     assert_eq!(cases.len(), 16 * 2);
     let mut lowered = 0usize;
@@ -243,6 +244,7 @@ fn all_32_destination_and_wig_cells_are_lifted_optimized_admitted_and_lowered() 
 
 #[test]
 fn complete_address_shapes_and_llvm_23_encodings_rewrite_and_lower_exactly() {
+    let _borrowed = crate::lower::BorrowedOperands::new();
     for (name, bytes, expected) in [
         (
             "LLVM r11 disp8 to xmm9",

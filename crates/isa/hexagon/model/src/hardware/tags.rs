@@ -1,7 +1,7 @@
 //! Diagnostic and indexed maintenance ports for the data and unified caches.
 //! V68 PRM Data cache maintenance monitor instructions, L2 cache operations
 //! by index and L2 tag read/write. See also V69 PRM pp.315, 328 and 332.
-use super::{Hardware, icache::Change};
+use super::{Hardware, icache::Change, version::Version};
 use crate::decode::{L2GlobalCommand, TagAction, TagArray, TagCommand};
 use serde::{Deserialize, Serialize};
 
@@ -20,6 +20,8 @@ const L2_WAYS: u32 = 8;
 pub struct Tags {
     data: Vec<(u16, u32)>,
     l2: Vec<(u16, u32)>,
+    #[serde(skip, default = "Version::next")]
+    pub(super) version: Version,
 }
 
 #[derive(Clone, Copy)]
@@ -103,6 +105,7 @@ impl Tags {
         }
     }
     fn rows_mut(&mut self, array: TagArray) -> &mut Vec<(u16, u32)> {
+        self.version = Version::next();
         match array {
             TagArray::Data => &mut self.data,
             TagArray::L2 => &mut self.l2,
@@ -141,7 +144,7 @@ impl Tags {
     /// O(populated lines), constant auxiliary space. A missing row is
     /// unchanged by every global operation.
     pub(super) fn global(&mut self, command: L2GlobalCommand, mask: u32, compare: u32) {
-        self.l2.retain_mut(|(key, value)| {
+        self.rows_mut(TagArray::L2).retain_mut(|(key, value)| {
             let set = u32::from(*key) / L2_WAYS;
             let ppn = ((*value >> 8) & 0x1f_ffff) << 3 | (set >> 5) & 7;
             if ppn & mask == compare {

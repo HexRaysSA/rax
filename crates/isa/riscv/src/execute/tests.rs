@@ -1341,6 +1341,56 @@ fn xthead_indexed_integer_and_fp_memory() {
     assert_eq!(c.f(6), 0xffff_ffff_aabb_ccdd);
 }
 
+/// LLVM 20 selects `th.lurd` for an index that it zero-extends from 32 bits and
+/// `th.revw` where the ABI wants a sign-extended word.
+#[test]
+fn xthead_word_operands_and_results_are_extended() {
+    let mut c = rv64_thead();
+    c.set_x(5, 0x1111_1111_7856_34f2);
+    run_one(&mut c, 0x9002_920b); // th.revw x4,x5
+    assert_eq!(c.x(4), 0xffff_ffff_f234_5678);
+
+    c.set_x(10, 0x400);
+    c.set_x(11, 0xffff_ffff_0000_0002);
+    c.write_memory(0x408, &0x8000_0001u32.to_le_bytes())
+        .unwrap();
+    assert_eq!(run_one(&mut c, 0x54b5_438b), RiscVExit::Continue); // th.lurw x7,x10,x11,2
+    assert_eq!(c.x(7), 0xffff_ffff_8000_0001);
+    assert_eq!(run_one(&mut c, 0x54b5_630b), RiscVExit::Continue); // th.flurw f6,x10,x11,2
+    assert_eq!(c.f(6), 0xffff_ffff_8000_0001);
+    c.set_f(6, 0x1122_3344_5566_7788);
+    assert_eq!(run_one(&mut c, 0x76b5_538b), RiscVExit::Continue); // th.surd x7,x10,x11,3
+    assert_eq!(c.mem_read_u64(0x410).unwrap(), 0xffff_ffff_8000_0001);
+    assert_eq!(run_one(&mut c, 0x76b5_730b), RiscVExit::Continue); // th.fsurd f6,x10,x11,3
+    assert_eq!(c.mem_read_u64(0x410).unwrap(), 0x1122_3344_5566_7788);
+}
+
+#[test]
+fn xthead_faulting_accesses_keep_the_registers_of_a_restart() {
+    let mut c = rv64_thead();
+    let end = 0x1_0000;
+    for instruction in [
+        r_type(0x04, 1, 10, 0b100, 5, 0x0b), // th.lbib x5,(x10),1,0
+        r_type(0x04, 1, 10, 0b101, 5, 0x0b), // th.sbib x5,(x10),1,0
+        r_type(0x0c, 1, 10, 0b100, 5, 0x0b), // th.lbia x5,(x10),1,0
+    ] {
+        c.set_x(5, 7);
+        c.set_x(10, end);
+        c.set_pc(0);
+        c.write_memory(0, &instruction.to_le_bytes()).unwrap();
+        assert!(matches!(c.step(), RiscVExit::Trap(_)), "{instruction:#x}");
+        assert_eq!((c.x(5), c.x(10)), (7, end), "{instruction:#x}");
+    }
+
+    // th.lwd x10,x6,0(x10) with the second word outside the memory.
+    c.set_x(10, end - 4);
+    c.set_pc(0);
+    c.write_memory(0, &r_type(0x70, 6, 10, 0b100, 10, 0x0b).to_le_bytes())
+        .unwrap();
+    assert!(matches!(c.step(), RiscVExit::Trap(_)));
+    assert_eq!(c.x(10), end - 4);
+}
+
 #[test]
 fn xthead_vdot_documented_vmaqa_executes() {
     let mut c = rv64_thead();

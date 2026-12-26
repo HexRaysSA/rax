@@ -632,8 +632,9 @@ fn decoded_vector_fp_encodings() -> Vec<Insn> {
             }
         }
     }
-    // vfmv.s.f uses vs2=0 as an additional encoding constraint.
+    // vfmv.s.f and vfmv.v.f use vs2=0 as an additional encoding constraint.
     encodings.push(decoded(op_v(0b010000, 1, 0, 3, 0b101, 8)));
+    encodings.push(decoded(op_v(0b010111, 1, 0, 3, 0b101, 8)));
     encodings
 }
 

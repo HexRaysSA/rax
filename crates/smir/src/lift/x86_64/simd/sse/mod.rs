@@ -1,5 +1,6 @@
 //! SSE/SSE2/SSE3/SSSE3/SSE4 lifting
 
+mod alignment;
 mod compare;
 mod crypto;
 mod fp;

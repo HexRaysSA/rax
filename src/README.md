@@ -52,12 +52,13 @@ The [software VM](../crates/backend/src/emulator/mod.rs) selects among them.
 
 For eBPF and SBPF, start with the [instruction model](../crates/isa/ebpf/model/src/lib.rs)
 or [direct CPU](../crates/isa/ebpf/src/cpu.rs). The local `isa/ebpf/` module
-re-exports the CPU and [SMIR memory adapters](../crates/isa/ebpf/src/memory/smir/). The `VCpu` adapter
+re-exports the CPU, the [SMIR memory adapters](../crates/isa/ebpf/src/memory/smir/) and
+[native execution](../crates/isa/ebpf/src/jit/mod.rs). The `VCpu` adapter
 lives in [the software backend](../crates/backend/emulator/src/ebpf.rs).
 
 RISC-V shares its [decoder, scalar and vector operations](../crates/isa/riscv/model/src/lib.rs)
-with SMIR. The [native lowerers](../crates/smir/src/lower/cross/riscv/) use a
-[shared register layout](../crates/smir/src/abi/riscv/registers.rs).
+with SMIR. The [native lowerers](../crates/smir/src/lower/cross/riscv/) for both hosts
+share a region compiler and a [register layout](../crates/smir/src/abi/riscv/registers.rs).
 The [hart](../crates/isa/riscv/src/cpu/mod.rs) owns architectural state,
 [instruction handlers](../crates/isa/riscv/src/execute/mod.rs) and
 [traps and privileged instructions](../crates/isa/riscv/src/exception/mod.rs).

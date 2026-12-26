@@ -8,7 +8,7 @@ use crate::flags;
 
 /// SUB r/m8, r8 (0x28)
 pub fn sub_rm8_r8(vcpu: &mut X86_64Vcpu, ctx: &mut InsnContext) -> Result<Option<VcpuExit>> {
-    let has_rex = ctx.rex.is_some();
+    let has_rex = ctx.has_any_rex();
     let (reg, rm, is_memory, addr, _) = vcpu.decode_modrm(ctx)?;
     let src = vcpu.get_reg8(reg, has_rex);
 
@@ -72,7 +72,7 @@ pub fn sub_rm_r(vcpu: &mut X86_64Vcpu, ctx: &mut InsnContext) -> Result<Option<V
 
 /// SUB r8, r/m8 (0x2A)
 pub fn sub_r8_rm8(vcpu: &mut X86_64Vcpu, ctx: &mut InsnContext) -> Result<Option<VcpuExit>> {
-    let has_rex = ctx.rex.is_some();
+    let has_rex = ctx.has_any_rex();
     let (reg, rm, is_memory, addr, _) = vcpu.decode_modrm(ctx)?;
     let dst = vcpu.get_reg8(reg, has_rex);
 
@@ -137,7 +137,7 @@ pub fn sub_rax_imm(vcpu: &mut X86_64Vcpu, ctx: &mut InsnContext) -> Result<Optio
 
 /// SBB r/m8, r8 (0x18) - Subtract with Borrow
 pub fn sbb_rm8_r8(vcpu: &mut X86_64Vcpu, ctx: &mut InsnContext) -> Result<Option<VcpuExit>> {
-    let has_rex = ctx.rex.is_some();
+    let has_rex = ctx.has_any_rex();
     let (reg, rm, is_memory, addr, _) = vcpu.decode_modrm(ctx)?;
     let src = vcpu.get_reg8(reg, has_rex);
     vcpu.materialize_flags(); // Need CF
@@ -209,7 +209,7 @@ pub fn sbb_rm_r(vcpu: &mut X86_64Vcpu, ctx: &mut InsnContext) -> Result<Option<V
 
 /// SBB r8, r/m8 (0x1A) - Subtract with Borrow
 pub fn sbb_r8_rm8(vcpu: &mut X86_64Vcpu, ctx: &mut InsnContext) -> Result<Option<VcpuExit>> {
-    let has_rex = ctx.rex.is_some();
+    let has_rex = ctx.has_any_rex();
     let (reg, rm, is_memory, addr, _) = vcpu.decode_modrm(ctx)?;
     let dst = vcpu.get_reg8(reg, has_rex);
     vcpu.materialize_flags(); // Need CF

@@ -145,11 +145,11 @@ fn jit_apx_evex_cmpccxadd_egpr_matches_direct_and_deopts_on_apx_disabled_or_misa
     assert_eq!(actual.rip, expected.rip);
     assert_eq!(jit_mem.read_obj::<u32>(GuestAddress(DATA)).unwrap(), 12);
 
-    // 2. APX disabled: native region deopts non-committingly at LOAD_ADDR.
+    // 2. APX disabled: the encoding is undefined and has no native code.
     let (mut disabled, disabled_mem) = make_vcpu_mem(&code);
     setup(&mut disabled, &disabled_mem, DATA, false);
     let before = disabled.get_regs().unwrap();
-    assert!(disabled.jit_try_block().expect("apx-disabled deopt"));
+    assert!(!disabled.jit_try_block().expect("undefined encoding"));
     let after = disabled.get_regs().unwrap();
     assert_eq!(after.rip, LOAD_ADDR);
     assert_eq!(after.r16, before.r16);

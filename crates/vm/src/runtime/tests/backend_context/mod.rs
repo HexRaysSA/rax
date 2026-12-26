@@ -93,24 +93,52 @@ struct Fixture {
     checkpoint: PathBuf,
 }
 
-#[cfg(all(feature = "smir-jit", target_arch = "x86_64", target_os = "linux"))]
+#[cfg(all(
+    feature = "smir-jit",
+    any(target_arch = "aarch64", target_arch = "x86_64")
+))]
 #[test]
-fn armv6_wall_clock_turn_retires_a_native_loop() {
-    let fixture = Fixture::new();
-    let mut vm = Vmm::new_resume(fixture.config(1)).unwrap();
-    vm.guest_mem
-        .memory()
-        .write_slice(&0xeaff_fffeu32.to_le_bytes(), GuestAddress(CODE))
-        .unwrap();
-    let CpuState::Aarch32(mut state) = vm.vcpus[0].get_state().unwrap() else {
-        panic!("expected the SMDK6410 vCPU");
-    };
-    state.regs.pc = CODE as u32;
-    vm.vcpus[0].set_state(&CpuState::Aarch32(state)).unwrap();
-    vm.execute_turn().unwrap();
-    assert_eq!(vm.vcpus[0].instruction_count(), 1000);
-    if std::env::var_os("RAX_NO_JIT").is_none() {
-        assert!(vm.vcpus[0].bounded_native_test_count() >= 900);
+fn armv6_turns_retire_a_native_loop_in_every_clock_mode() {
+    use rax_core::timing::ClockMode;
+
+    for (count, clock_mode, profile) in [
+        (1, ClockMode::Wall, false),
+        (1, ClockMode::Retired, false),
+        (2, ClockMode::Wall, false),
+        (2, ClockMode::Retired, false),
+        (1, ClockMode::Wall, true),
+    ] {
+        let fixture = Fixture::new();
+        let mut config = fixture.config(count);
+        config.clock_mode = Some(clock_mode);
+        config.profile = profile;
+        let mut vm = Vmm::new_resume(config).unwrap();
+        vm.guest_mem
+            .memory()
+            .write_slice(&0xeaff_fffeu32.to_le_bytes(), GuestAddress(CODE))
+            .unwrap();
+        for cpu in &mut vm.vcpus {
+            let CpuState::Aarch32(mut state) = cpu.get_state().unwrap() else {
+                panic!("expected the SMDK6410 vCPU");
+            };
+            state.regs.pc = CODE as u32;
+            cpu.set_state(&CpuState::Aarch32(state)).unwrap();
+        }
+        vm.coordinator.online.fill(true);
+        for _ in 0..count {
+            vm.execute_turn().unwrap();
+        }
+        assert_eq!(vm.coordinator.retired, u64::from(count) * 1000);
+        let is_native = !profile && std::env::var_os("RAX_NO_JIT").is_none();
+        for cpu in &vm.vcpus {
+            assert_eq!(cpu.instruction_count(), 1000);
+            let native = cpu.bounded_native_test_count();
+            if is_native {
+                assert!(native >= 900, "{native} in {clock_mode:?}");
+            } else {
+                assert_eq!(native, 0);
+            }
+        }
     }
 }
 

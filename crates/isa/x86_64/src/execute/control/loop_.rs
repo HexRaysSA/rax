@@ -3,8 +3,19 @@
 use rax_contracts::VcpuExit;
 use rax_core::error::Result;
 
+use super::call::near_branch_op_size;
+use super::jump::mask_ip;
 use crate::cpu::{InsnContext, X86_64Vcpu};
 use crate::flags;
+
+/// Address of a taken branch. The operand size truncates it as for the other
+/// near branches; the address size selects the counter only.
+fn taken_target(vcpu: &X86_64Vcpu, ctx: &InsnContext, next_rip: u64, disp: i64) -> u64 {
+    mask_ip(
+        next_rip.wrapping_add_signed(disp),
+        near_branch_op_size(vcpu, ctx),
+    )
+}
 
 fn loop_counter_width(vcpu: &X86_64Vcpu, ctx: &InsnContext) -> u8 {
     let in_long_mode = (vcpu.sregs.efer & 0x400) != 0;
@@ -55,7 +66,7 @@ pub fn loopnz(vcpu: &mut X86_64Vcpu, ctx: &mut InsnContext) -> Result<Option<Vcp
     let zf = (vcpu.regs.rflags & flags::bits::ZF) != 0;
 
     if counter != 0 && !zf {
-        vcpu.regs.rip = (next_rip as i64 + disp) as u64;
+        vcpu.regs.rip = taken_target(vcpu, ctx, next_rip, disp);
     } else {
         vcpu.regs.rip = next_rip;
     }
@@ -73,7 +84,7 @@ pub fn loopz(vcpu: &mut X86_64Vcpu, ctx: &mut InsnContext) -> Result<Option<Vcpu
     let zf = (vcpu.regs.rflags & flags::bits::ZF) != 0;
 
     if counter != 0 && zf {
-        vcpu.regs.rip = (next_rip as i64 + disp) as u64;
+        vcpu.regs.rip = taken_target(vcpu, ctx, next_rip, disp);
     } else {
         vcpu.regs.rip = next_rip;
     }
@@ -88,7 +99,7 @@ pub fn loop_rel8(vcpu: &mut X86_64Vcpu, ctx: &mut InsnContext) -> Result<Option<
     let counter = decrement_loop_counter(vcpu, loop_counter_width(vcpu, ctx));
 
     if counter != 0 {
-        vcpu.regs.rip = (next_rip as i64 + disp) as u64;
+        vcpu.regs.rip = taken_target(vcpu, ctx, next_rip, disp);
     } else {
         vcpu.regs.rip = next_rip;
     }
@@ -103,7 +114,7 @@ pub fn jrcxz(vcpu: &mut X86_64Vcpu, ctx: &mut InsnContext) -> Result<Option<Vcpu
     let counter = loop_counter_value(vcpu, loop_counter_width(vcpu, ctx));
 
     if counter == 0 {
-        vcpu.regs.rip = (next_rip as i64 + disp) as u64;
+        vcpu.regs.rip = taken_target(vcpu, ctx, next_rip, disp);
     } else {
         vcpu.regs.rip = next_rip;
     }

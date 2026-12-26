@@ -2,9 +2,15 @@
 
 use rax_contracts::VcpuExit;
 use rax_core::error::Result;
+use rax_model_x86_64::simd::operand_size::w_sizes_general_operand;
+use rax_model_x86_64::simd::register_fields::vex_vvvv_is_unused;
 
 use crate::cpu::{InsnContext, X86_64Vcpu};
+use crate::decode::forms::vector_state::vex_registers;
+use crate::decode::forms::vex::VexForm;
 use crate::execute;
+use crate::execute::simd::lifted;
+use crate::execute::simd::ordinary::{self, Encoding, Fields};
 
 /// Detect a forbidden legacy prefix before the already-consumed C4H/C5H lead.
 ///
@@ -55,19 +61,31 @@ impl X86_64Vcpu {
             return self.inject_undefined_instruction();
         }
 
-        // VEX 3-byte prefix (0xC4)
-        let vex1 = ctx.consume_u8()?;
-        let vex2 = ctx.consume_u8()?;
+        // VEX 3-byte prefix (0xC4). Outside 64-bit mode, B and the highest vvvv
+        // bit have no effect (Intel SDM Vol. 2, 2.3.5.4 and 2.3.5.6). Both are
+        // inverted. A vvvv field that selects no register has to be 1111b in
+        // every mode; the form check sees the bit then.
+        let ignored = |field: u8| if self.sregs.cs.l { 0 } else { field };
+        let vex1 = ctx.consume_u8()? | ignored(0x20);
+        let mut vex2 = ctx.consume_u8()?;
         let opcode = ctx.consume_u8()?;
+        let modrm = ctx.peek_u8().unwrap_or(0xC0);
+        if !vex_vvvv_is_unused(vex1 & 0x1F, vex2 & 3, opcode, modrm) {
+            vex2 |= ignored(0x40);
+        }
 
         let vex_r = (vex1 >> 7) & 1;
         let vex_x = (vex1 >> 6) & 1;
         let vex_b = (vex1 >> 5) & 1;
         let m_mmmm = vex1 & 0x1F;
 
-        let vex_w = (vex2 >> 7) & 1;
         let vex_l = (vex2 >> 2) & 1;
         let vex_pp = vex2 & 0x03;
+        let vex_w = if !self.sregs.cs.l && w_sizes_general_operand(m_mmmm, vex_pp, opcode) {
+            0
+        } else {
+            (vex2 >> 7) & 1
+        };
 
         // Set up REX and operand size from VEX
         let rex_r = (vex_r ^ 1) & 1;
@@ -78,7 +96,8 @@ impl X86_64Vcpu {
             rex |= 0x08;
         }
         ctx.rex = Some(rex);
-        ctx.op_size = if vex_w != 0 { 8 } else { 4 };
+        // Outside 64-bit mode, VEX.W does not select 64-bit general registers.
+        ctx.op_size = if vex_w != 0 && self.sregs.cs.l { 8 } else { 4 };
         ctx.rip_relative_offset = super::immediate_len(m_mmmm, opcode);
 
         // VEX.vvvv register (inverted in VEX encoding)
@@ -89,13 +108,11 @@ impl X86_64Vcpu {
 
     /// Common VEX instruction execution.
     ///
-    /// On an AVX-512-capable machine every VEX-encoded SIMD write zeros the
-    /// destination ZMM register *above the operation width* — VEX.128 zeros bits
-    /// 511:128, VEX.256 zeros bits 511:256. The individual handlers clear the
-    /// YMM-high half (bits 255:128) but not the ZMM-high quarter (bits 511:256),
-    /// so this wrapper does it once, centrally: any vector register whose low 256
-    /// bits the instruction modified has its `zmm_high` cleared. (VEX cannot
-    /// encode zmm16-31, so only registers 0-15 are relevant.)
+    /// Reserved forms raise #UD here. The handlers write the destination up to
+    /// bit 255. This wrapper clears bits 511:256 of every destination register
+    /// when the instruction completes, and restores the vector registers when it
+    /// does not, so that a fault in a later part of a memory operand leaves no
+    /// partial result. VEX cannot encode ZMM16 to ZMM31.
     fn execute_vex_common(
         &mut self,
         ctx: &mut InsnContext,
@@ -106,15 +123,62 @@ impl X86_64Vcpu {
         vvvv: u8,
         opcode: u8,
     ) -> Result<Option<VcpuExit>> {
+        let form = VexForm {
+            map: m_mmmm,
+            pp: vex_pp,
+            w: vex_w != 0,
+            wide: vex_l != 0,
+            vvvv,
+            opcode,
+            // A ModR/M byte that cannot be fetched counts as a register form;
+            // its handler reports the fetch fault.
+            modrm: ctx.peek_u8().unwrap_or(0xC0),
+            reg_high: ctx.rex_r(),
+            rm_high: ctx.rex_b(),
+        };
+        if form.is_reserved() {
+            return self.inject_undefined_instruction();
+        }
+        if let Some(fault) = self.refuse_vector_registers(ctx, || vex_registers(m_mmmm, opcode)) {
+            return fault;
+        }
+
+        // Record precise opcode key for profiling
+        #[cfg(feature = "profiling")]
+        rax_observability::profiling::set_current_opcode_key(
+            rax_observability::profiling::OpcodeKey::Vex {
+                map: m_mmmm,
+                opcode,
+            },
+        );
+
+        let fields = Fields {
+            encoding: Encoding::Vex,
+            map: m_mmmm,
+            prefix: vex_pp,
+            opcode,
+            wide: vex_w != 0,
+            length: if vex_l != 0 { 32 } else { 16 },
+            vvvv,
+        };
+        if let Some(result) = ordinary::execute(self, ctx, fields) {
+            return result;
+        }
+
         let xmm_before = self.regs.xmm;
         let ymm_before = self.regs.ymm_high;
+        let start = self.regs.rip;
         let result = self.execute_vex_common_inner(ctx, m_mmmm, vex_pp, vex_l, vex_w, vvvv, opcode);
-        if result.is_ok() {
-            for r in 0..16 {
-                if self.regs.xmm[r] != xmm_before[r] || self.regs.ymm_high[r] != ymm_before[r] {
-                    self.regs.zmm_high[r] = [0; 4];
+        if result.is_ok() && self.regs.rip == start.wrapping_add(ctx.cursor as u64) {
+            let written = form.written_vectors();
+            for (register, upper) in self.regs.zmm_high[..16].iter_mut().enumerate() {
+                if written & (1 << register) != 0 {
+                    *upper = [0; 4];
                 }
             }
+        } else if !form.is_gather() {
+            self.regs.xmm = xmm_before;
+            self.regs.ymm_high = ymm_before;
         }
         result
     }
@@ -130,14 +194,11 @@ impl X86_64Vcpu {
         vvvv: u8,
         opcode: u8,
     ) -> Result<Option<VcpuExit>> {
-        // Record precise opcode key for profiling
-        #[cfg(feature = "profiling")]
-        rax_observability::profiling::set_current_opcode_key(
-            rax_observability::profiling::OpcodeKey::Vex {
-                map: m_mmmm,
-                opcode,
-            },
-        );
+        if lifted::vex_uses_mxcsr(m_mmmm, vex_pp, opcode)
+            && let Some(result) = lifted::execute(self, ctx)
+        {
+            return result;
+        }
 
         // Note: We allow VEX.L=1 (256-bit YMM) operations as we have implementations
         // for the common AVX instructions. The individual handlers support L=1.
@@ -337,6 +398,11 @@ impl X86_64Vcpu {
                 (1, 0xD6) if vex_l == 0 && vvvv == 0 => {
                     return execute::simd::vmovq_store(self, ctx);
                 }
+                // VMASKMOVDQU xmm1, xmm2 - VEX.128.66.0F.WIG F7 /r
+                (1, 0xF7) if vex_l == 0 && vvvv == 0 => {
+                    ctx.operand_size_override = true;
+                    return execute::simd::maskmovdqu(self, ctx);
+                }
                 // VPINSRW xmm1, xmm2, r32/m16, imm8 - VEX.66.0F.W0 C4 /r ib
                 (1, 0xC4) => return self.execute_vpinsrw(ctx, vex_l, vex_w, vvvv),
                 // VPEXTRW r32, xmm1, imm8 - VEX.66.0F.W0 C5 /r ib
@@ -508,8 +574,8 @@ impl X86_64Vcpu {
                     self.regs.rip += ctx.cursor as u64;
                     return Ok(None);
                 }
-                (0, 0x11) | (0, 0x29) => {
-                    // VMOVUPS (0x11) or VMOVAPS (0x29) store
+                (0, 0x11) | (0, 0x29) | (1, 0x11) | (1, 0x29) => {
+                    // VMOVUPS/VMOVUPD (0x11) or VMOVAPS/VMOVAPD (0x29) store
                     let aligned = opcode == 0x29;
                     let (reg, rm, is_memory, addr, _) = self.decode_modrm(ctx)?;
                     let xmm_src = reg as usize;
@@ -520,8 +586,7 @@ impl X86_64Vcpu {
                                 self.inject_exception(13, Some(0))?;
                                 return Ok(None);
                             }
-                            self.write_mem(addr, self.regs.xmm[xmm_src][0], 8)?;
-                            self.write_mem(addr + 8, self.regs.xmm[xmm_src][1], 8)?;
+                            self.store_words(addr, self.regs.xmm[xmm_src])?;
                         } else {
                             let xmm_dst = rm as usize;
                             self.regs.xmm[xmm_dst][0] = self.regs.xmm[xmm_src][0];
@@ -535,10 +600,7 @@ impl X86_64Vcpu {
                                 self.inject_exception(13, Some(0))?;
                                 return Ok(None);
                             }
-                            self.write_mem(addr, self.regs.xmm[xmm_src][0], 8)?;
-                            self.write_mem(addr + 8, self.regs.xmm[xmm_src][1], 8)?;
-                            self.write_mem(addr + 16, self.regs.ymm_high[xmm_src][0], 8)?;
-                            self.write_mem(addr + 24, self.regs.ymm_high[xmm_src][1], 8)?;
+                            self.store_words(addr, self.ymm_words(xmm_src))?;
                         } else {
                             let xmm_dst = rm as usize;
                             self.regs.xmm[xmm_dst][0] = self.regs.xmm[xmm_src][0];
@@ -583,47 +645,6 @@ impl X86_64Vcpu {
                             self.regs.ymm_high[xmm_dst][1] = self.read_mem(addr + 24, 8)?;
                         } else {
                             let xmm_src = rm as usize;
-                            self.regs.xmm[xmm_dst][0] = self.regs.xmm[xmm_src][0];
-                            self.regs.xmm[xmm_dst][1] = self.regs.xmm[xmm_src][1];
-                            self.regs.ymm_high[xmm_dst][0] = self.regs.ymm_high[xmm_src][0];
-                            self.regs.ymm_high[xmm_dst][1] = self.regs.ymm_high[xmm_src][1];
-                        }
-                    }
-                    self.regs.rip += ctx.cursor as u64;
-                    return Ok(None);
-                }
-                (1, 0x11) | (1, 0x29) => {
-                    let aligned = opcode == 0x29;
-                    let (reg, rm, is_memory, addr, _) = self.decode_modrm(ctx)?;
-                    let xmm_src = reg as usize;
-
-                    if vex_l == 0 {
-                        if is_memory {
-                            if aligned && addr & 0xF != 0 {
-                                self.inject_exception(13, Some(0))?;
-                                return Ok(None);
-                            }
-                            self.write_mem(addr, self.regs.xmm[xmm_src][0], 8)?;
-                            self.write_mem(addr + 8, self.regs.xmm[xmm_src][1], 8)?;
-                        } else {
-                            let xmm_dst = rm as usize;
-                            self.regs.xmm[xmm_dst][0] = self.regs.xmm[xmm_src][0];
-                            self.regs.xmm[xmm_dst][1] = self.regs.xmm[xmm_src][1];
-                            self.regs.ymm_high[xmm_dst][0] = 0;
-                            self.regs.ymm_high[xmm_dst][1] = 0;
-                        }
-                    } else {
-                        if is_memory {
-                            if aligned && addr & 0x1F != 0 {
-                                self.inject_exception(13, Some(0))?;
-                                return Ok(None);
-                            }
-                            self.write_mem(addr, self.regs.xmm[xmm_src][0], 8)?;
-                            self.write_mem(addr + 8, self.regs.xmm[xmm_src][1], 8)?;
-                            self.write_mem(addr + 16, self.regs.ymm_high[xmm_src][0], 8)?;
-                            self.write_mem(addr + 24, self.regs.ymm_high[xmm_src][1], 8)?;
-                        } else {
-                            let xmm_dst = rm as usize;
                             self.regs.xmm[xmm_dst][0] = self.regs.xmm[xmm_src][0];
                             self.regs.xmm[xmm_dst][1] = self.regs.xmm[xmm_src][1];
                             self.regs.ymm_high[xmm_dst][0] = self.regs.ymm_high[xmm_src][0];
@@ -817,6 +838,10 @@ impl X86_64Vcpu {
                 // VPCLMULQDQ ymm1/xmm1, ymm2/xmm2, ymm3/m, imm8.
                 0x44 => {
                     return self.execute_vex_pclmulqdq(ctx, vex_l, vvvv);
+                }
+                // VAESKEYGENASSIST xmm1, xmm2/m128, imm8
+                0xDF if vex_l == 0 && vvvv == 0 => {
+                    return self.execute_vex_aes_key(ctx, true);
                 }
                 // VGF2P8AFFINEQB/VGF2P8AFFINEINVQB ymm1/xmm1, ymm2/xmm2, ymm3/m, imm8.
                 0xCE | 0xCF if vex_w == 1 => {
@@ -1043,8 +1068,12 @@ impl X86_64Vcpu {
                     return self.execute_vex_fma(ctx, vex_l, vex_w, vvvv, opcode);
                 }
                 // VAESENC/VAESENCLAST/VAESDEC/VAESDECLAST.
-                0xDC | 0xDD | 0xDE | 0xDF if vex_w == 0 => {
+                0xDC | 0xDD | 0xDE | 0xDF => {
                     return self.execute_vex_vaes(ctx, vex_l, vvvv, opcode);
+                }
+                // VAESIMC xmm1, xmm2/m128
+                0xDB if vex_l == 0 && vvvv == 0 => {
+                    return self.execute_vex_aes_key(ctx, false);
                 }
                 _ => {}
             }

@@ -1,7 +1,9 @@
 //! Cached physical RAM access and native range admission.
+use std::sync::atomic::{Ordering, fence};
+
 use super::*;
 
-#[cfg(all(feature = "smir-jit", target_arch = "x86_64"))]
+#[cfg(feature = "smir-jit")]
 #[derive(Default)]
 pub(super) struct FetchPage {
     virtual_base: u64,
@@ -9,8 +11,18 @@ pub(super) struct FetchPage {
     exec_key: (u64, u64, u64),
 }
 
+#[cfg(feature = "smir-jit")]
+impl FetchPage {
+    /// Drop the translation of the page at `page`.
+    pub(super) fn forget(&mut self, page: u64) {
+        if self.virtual_base == page {
+            *self = Self::default();
+        }
+    }
+}
+
 impl Mmu {
-    #[cfg(all(feature = "smir-jit", target_arch = "x86_64"))]
+    #[cfg(feature = "smir-jit")]
     #[inline]
     pub(crate) fn plain_instruction_window(
         &mut self,
@@ -134,6 +146,34 @@ impl Mmu {
         }
     }
 
+    /// True when a device answers at the page of `paddr`. Each element of a
+    /// string instruction has to reach a device as an access of its own.
+    #[inline]
+    pub(crate) fn page_has_device(&self, paddr: u64) -> bool {
+        const PAGE_SIZE: u64 = 0x1000;
+        let page = paddr & !(PAGE_SIZE - 1);
+        Self::is_lapic_addr(page)
+            || self.in_pci_aperture(page)
+            || self.overlaps_ioapic(page, PAGE_SIZE)
+            || self.overlaps_hpet(page, PAGE_SIZE)
+    }
+
+    /// Keep later accesses behind a load that has completed.
+    #[inline(always)]
+    pub(super) fn order_after_load(&self) {
+        if cfg!(target_arch = "aarch64") && self.host_ordering.is_software() {
+            fence(Ordering::Acquire);
+        }
+    }
+
+    /// Keep a store that follows behind all earlier accesses.
+    #[inline(always)]
+    pub(super) fn order_before_store(&self) {
+        if cfg!(target_arch = "aarch64") && self.host_ordering.is_software() {
+            fence(Ordering::Release);
+        }
+    }
+
     /// Read bytes from guest memory (physical address).
     #[inline(always)]
     pub fn read_phys(&self, paddr: u64, buf: &mut [u8]) -> Result<()> {
@@ -211,17 +251,20 @@ impl Mmu {
                     buf,
                 );
             }
+            self.order_after_load();
             return Ok(());
         }
 
         rax_memory::atomic_ram::read_bytes_relaxed(&self.memory, paddr, buf).map_err(|source| {
             fault::guest_access_fault(MemoryAccessKind::Read, paddr, buf.len(), source)
-        })
+        })?;
+        self.order_after_load();
+        Ok(())
     }
 
     /// Write bytes to guest memory (physical address).
     #[inline(always)]
-    pub fn write_phys(&self, paddr: u64, buf: &[u8]) -> Result<()> {
+    pub fn write_phys(&mut self, paddr: u64, buf: &[u8]) -> Result<()> {
         if self.write_shared_ioapic(paddr, buf)? {
             return Ok(());
         }
@@ -281,6 +324,7 @@ impl Mmu {
             return Ok(());
         }
 
+        self.order_before_store();
         // Fast path: data-race-free atomic copy for in-RAM physical addresses.
         if self.in_ram(paddr, buf.len()) {
             if rax_memory::reservations::write_watches_active() {
@@ -291,8 +335,7 @@ impl Mmu {
                 rax_memory::atomic_ram::write_bytes_relaxed_ptr(host as *mut u8, buf);
             }
             self.memory_domain.notify_host_write(host, buf.len());
-            self.code_pages
-                .notify_write_host(host, buf.len(), self.kick.as_ref());
+            self.notify_code_write(host, buf.len());
             return Ok(());
         }
 

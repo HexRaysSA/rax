@@ -13,12 +13,33 @@ use rax_model_arm::decoder::{
 impl Aarch64Lifter {
     /// Create a new AArch64 lifter
     pub fn new() -> Self {
-        Aarch64Lifter { strict: false }
+        Aarch64Lifter {
+            strict: false,
+            memory_tagging: false,
+            alternate_fp: true,
+        }
     }
 
     /// Create a lifter in strict mode
     pub fn strict() -> Self {
-        Aarch64Lifter { strict: true }
+        Aarch64Lifter {
+            strict: true,
+            ..Self::new()
+        }
+    }
+
+    /// Whether the CPU has FEAT_AFP, which is the default. Without it, `MSR FPCR`
+    /// clears FPCR.{NEP, AH, FIZ}, which are RES0 (Arm DDI 0487, FPCR). The host
+    /// may have the feature.
+    pub fn set_alternate_fp(&mut self, enabled: bool) {
+        self.alternate_fp = enabled;
+    }
+
+    /// Whether the CPU has allocation tags. Without them, which is the default,
+    /// `ADDG` and `SUBG` clear the tag. [`LiftContext::aarch64_features`]
+    /// overrides this.
+    pub fn set_memory_tagging(&mut self, enabled: bool) {
+        self.memory_tagging = enabled;
     }
 
     // ========================================================================

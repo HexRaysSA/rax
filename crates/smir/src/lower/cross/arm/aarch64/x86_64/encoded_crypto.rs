@@ -1,0 +1,370 @@
+//! Cryptographic instructions, which keep their A64 encoding.
+//!
+//! Both architectures have the same steps of AES, SHA-1 and SHA-256, but divide
+//! them differently between instructions and order the words of the state the
+//! other way around.
+
+use crate::ir::types::OpWidth;
+use crate::lower::LowerError;
+use crate::lower::regalloc::PhysReg;
+
+use super::asm::*;
+use super::encoded_instruction::Word;
+use super::vector::splat;
+use super::{ACC, Aarch64X86_64Lowerer, HostFeatures};
+
+/// Reverses the four words of a register in `PSHUFD`.
+const REVERSE_WORDS: u8 = 0b0001_1011;
+/// Exchanges the words of each doubleword in `PSHUFD`.
+const EXCHANGE_WORDS: u8 = 0b1011_0001;
+/// Copies the upper doubleword to the lower one in `PSHUFD`.
+const UPPER_HALF: u8 = 0b1110_1110;
+
+/// A round function of SHA-1.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(super) enum Sha1Function {
+    Choose,
+    Parity,
+    Majority,
+}
+
+impl Sha1Function {
+    /// The immediate operand of `SHA1RNDS4`, and the constant that it adds.
+    fn host(self) -> (u8, u32) {
+        match self {
+            Self::Choose => (0, 0x5A82_7999),
+            Self::Parity => (1, 0x6ED9_EBA1),
+            Self::Majority => (2, 0x8F1B_BCDC),
+        }
+    }
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(super) enum CryptoInstruction {
+    /// `AESE` and `AESD`.
+    AesRound { decrypt: bool },
+    /// `AESMC` and `AESIMC`.
+    AesMixColumns { inverse: bool },
+    /// `PMULL` and `PMULL2` of doublewords.
+    CarrylessMultiply { upper: bool },
+    /// `SHA1C`, `SHA1P` and `SHA1M`.
+    Sha1Rounds(Sha1Function),
+    /// `SHA1H`.
+    Sha1Rotate,
+    /// `SHA1SU0`.
+    Sha1Schedule0,
+    /// `SHA1SU1`.
+    Sha1Schedule1,
+    /// `SHA256H`, and `SHA256H2` for the words E to H.
+    Sha256Rounds { second: bool },
+    /// `SHA256SU0`.
+    Sha256Schedule0,
+    /// `SHA256SU1`.
+    Sha256Schedule1,
+    /// `SHA512SU0`.
+    Sha512Schedule0,
+    /// `SHA512SU1`.
+    Sha512Schedule1,
+    /// `EOR3`.
+    ThreeWayExclusiveOr,
+    /// `BCAX`.
+    ClearAndExclusiveOr,
+    /// `RAX1`.
+    RotateAndExclusiveOr,
+    /// `XAR`, which rotates to the right by `amount`.
+    ExclusiveOrAndRotate { amount: u8 },
+}
+
+impl CryptoInstruction {
+    pub(super) fn decode(word: Word) -> Option<Self> {
+        let two_registers = match word.0 & 0xffff_fc00 {
+            0x4e28_4800 => Some(Self::AesRound { decrypt: false }),
+            0x4e28_5800 => Some(Self::AesRound { decrypt: true }),
+            0x4e28_6800 => Some(Self::AesMixColumns { inverse: false }),
+            0x4e28_7800 => Some(Self::AesMixColumns { inverse: true }),
+            0x5e28_0800 => Some(Self::Sha1Rotate),
+            0x5e28_1800 => Some(Self::Sha1Schedule1),
+            0x5e28_2800 => Some(Self::Sha256Schedule0),
+            0xcec0_8000 => Some(Self::Sha512Schedule0),
+            _ => None,
+        };
+        if two_registers.is_some() {
+            return two_registers;
+        }
+        let three_registers = match word.0 & 0xffe0_fc00 {
+            0x0ee0_e000 => Some(Self::CarrylessMultiply { upper: false }),
+            0x4ee0_e000 => Some(Self::CarrylessMultiply { upper: true }),
+            0x5e00_0000 => Some(Self::Sha1Rounds(Sha1Function::Choose)),
+            0x5e00_1000 => Some(Self::Sha1Rounds(Sha1Function::Parity)),
+            0x5e00_2000 => Some(Self::Sha1Rounds(Sha1Function::Majority)),
+            0x5e00_3000 => Some(Self::Sha1Schedule0),
+            0x5e00_4000 => Some(Self::Sha256Rounds { second: false }),
+            0x5e00_5000 => Some(Self::Sha256Rounds { second: true }),
+            0x5e00_6000 => Some(Self::Sha256Schedule1),
+            0xce60_8800 => Some(Self::Sha512Schedule1),
+            0xce60_8c00 => Some(Self::RotateAndExclusiveOr),
+            _ => None,
+        };
+        if three_registers.is_some() {
+            return three_registers;
+        }
+        match word.0 & 0xffe0_8000 {
+            0xce00_0000 => Some(Self::ThreeWayExclusiveOr),
+            0xce20_0000 => Some(Self::ClearAndExclusiveOr),
+            _ if word.matches(0xffe0_0000, 0xce80_0000) => Some(Self::ExclusiveOrAndRotate {
+                amount: word.field(10, 6) as u8,
+            }),
+            _ => None,
+        }
+    }
+
+    pub(super) fn is_inline(&self, host: &HostFeatures) -> bool {
+        match self {
+            Self::AesRound { .. } | Self::AesMixColumns { .. } => host.aes,
+            Self::CarrylessMultiply { .. } => host.pclmulqdq,
+            Self::Sha1Rounds(_)
+            | Self::Sha256Rounds { .. }
+            | Self::Sha256Schedule0
+            | Self::Sha256Schedule1 => host.sha && host.sse42,
+            _ => true,
+        }
+    }
+}
+
+impl Aarch64X86_64Lowerer {
+    pub(super) fn lower_encoded_crypto(
+        &mut self,
+        word: Word,
+        instruction: CryptoInstruction,
+    ) -> Result<(), LowerError> {
+        use CryptoInstruction as Crypto;
+        let dst = word.vd();
+        match instruction {
+            Crypto::AesRound { decrypt } => {
+                let state = self.read_vector(dst, X0)?;
+                let key = self.read_vector(word.vn(), X1)?;
+                self.vector_op(PXOR, X2, state, key);
+                // The host adds the round key last, so give it zero.
+                self.zero_vector(X3);
+                self.sse(if decrypt { AESDECLAST } else { AESENCLAST }, X2, X3);
+            }
+            Crypto::AesMixColumns { inverse: true } => {
+                let state = self.read_vector(word.vn(), X0)?;
+                self.sse(AESIMC, X2, state);
+            }
+            Crypto::AesMixColumns { inverse: false } => {
+                // Undo the other steps of a round before it.
+                self.load_vector(word.vn(), X2)?;
+                self.zero_vector(X3);
+                self.sse(AESDECLAST, X2, X3);
+                self.sse(AESENC, X2, X3);
+            }
+            Crypto::CarrylessMultiply { upper } => {
+                self.load_vector(word.vn(), X2)?;
+                let second = self.read_vector(word.vm(), X1)?;
+                let halves = if upper { 0x11 } else { 0x00 };
+                self.sse_imm(PCLMULQDQ, X2, second, halves);
+            }
+            Crypto::Sha1Rounds(function) => self.emit_sha1_rounds(word, function)?,
+            Crypto::Sha1Rotate => {
+                let source = self.read_vector(word.vn(), X0)?;
+                self.vector_to_gpr32(ACC, source);
+                self.asm().emit_rol_ri(ACC, 30, OpWidth::W32);
+                self.gpr32_to_vector(X2, ACC);
+            }
+            Crypto::Sha1Schedule0 => {
+                // Words 2 to 5 of both registers.
+                let first = self.read_vector(dst, X0)?;
+                let second = self.read_vector(word.vn(), X1)?;
+                self.vector_op_imm(SHUFPS, X2, first, second, 0b0100_1110);
+                self.sse(PXOR, X2, first);
+                let third = self.read_vector(word.vm(), X1)?;
+                self.sse(PXOR, X2, third);
+            }
+            Crypto::Sha1Schedule1 => self.emit_sha1_schedule1(word)?,
+            Crypto::Sha256Rounds { second } => self.emit_sha256_rounds(word, second)?,
+            Crypto::Sha256Schedule0 => {
+                self.load_vector(dst, X2)?;
+                let next = self.read_vector(word.vn(), X1)?;
+                self.sse(SHA256MSG1, X2, next);
+            }
+            Crypto::Sha256Schedule1 => {
+                let first = self.read_vector(word.vn(), X0)?;
+                let second = self.read_vector(word.vm(), X1)?;
+                // Words 9 to 12 of the schedule.
+                self.vector_op_imm(PALIGNR, X2, second, first, 4);
+                let old = self.read_vector(dst, X3)?;
+                self.sse(PADDD, X2, old);
+                self.sse(SHA256MSG2, X2, second);
+            }
+            Crypto::Sha512Schedule0 => {
+                // The next words: the upper one and the first of the other source.
+                let first = self.read_vector(dst, X0)?;
+                let second = self.read_vector(word.vn(), X1)?;
+                self.vector_op_imm(SHUFPD, X3, first, second, 0b01);
+                self.emit_sha512_sigma(X2, X3, [1, 8], 7);
+                self.sse(PADDQ, X2, first);
+            }
+            Crypto::Sha512Schedule1 => {
+                self.load_vector(word.vn(), X3)?;
+                self.emit_sha512_sigma(X2, X3, [19, 61], 6);
+                let old = self.read_vector(dst, X0)?;
+                self.sse(PADDQ, X2, old);
+                let third = self.read_vector(word.vm(), X1)?;
+                self.sse(PADDQ, X2, third);
+            }
+            Crypto::ThreeWayExclusiveOr => {
+                let first = self.read_vector(word.vn(), X0)?;
+                let second = self.read_vector(word.vm(), X1)?;
+                self.vector_op(PXOR, X2, first, second);
+                let third = self.read_vector(word.va(), X1)?;
+                self.sse(PXOR, X2, third);
+            }
+            Crypto::ClearAndExclusiveOr => {
+                let kept = self.read_vector(word.vm(), X0)?;
+                let cleared = self.read_vector(word.va(), X1)?;
+                self.vector_op(PANDN, X2, cleared, kept);
+                let first = self.read_vector(word.vn(), X1)?;
+                self.sse(PXOR, X2, first);
+            }
+            Crypto::RotateAndExclusiveOr => {
+                self.load_vector(word.vm(), X3)?;
+                self.emit_rotate_right(X2, X3, 63);
+                let first = self.read_vector(word.vn(), X0)?;
+                self.sse(PXOR, X2, first);
+            }
+            Crypto::ExclusiveOrAndRotate { amount } => {
+                let first = self.read_vector(word.vn(), X0)?;
+                let second = self.read_vector(word.vm(), X1)?;
+                self.vector_op(PXOR, X3, first, second);
+                self.emit_rotate_right(X2, X3, amount);
+            }
+        }
+        self.write_vector(dst, X2)
+    }
+
+    /// Set `dst` to the doublewords of `src`, rotated to the right by `amount`.
+    /// Uses `X5`.
+    fn emit_rotate_right(&mut self, dst: PhysReg, src: PhysReg, amount: u8) {
+        self.copy_vector(dst, src);
+        if amount == 0 {
+            return;
+        }
+        self.vector_shift_imm(PSRLQ_IMM, dst, amount);
+        self.copy_vector(X5, src);
+        self.vector_shift_imm(PSLLQ_IMM, X5, 64 - amount);
+        self.sse(POR, dst, X5);
+    }
+
+    /// Set `dst` to the exclusive OR of two rotations and a shift to the right of
+    /// the doublewords of `src`. Uses `X4` and `X5`.
+    fn emit_sha512_sigma(&mut self, dst: PhysReg, src: PhysReg, rotations: [u8; 2], shift: u8) {
+        self.emit_rotate_right(dst, src, rotations[0]);
+        self.emit_rotate_right(X4, src, rotations[1]);
+        self.sse(PXOR, dst, X4);
+        self.copy_vector(X4, src);
+        self.vector_shift_imm(PSRLQ_IMM, X4, shift);
+        self.sse(PXOR, dst, X4);
+    }
+
+    /// Set `X2` to the words A to D after four rounds.
+    fn emit_sha1_rounds(&mut self, word: Word, function: Sha1Function) -> Result<(), LowerError> {
+        let (immediate, constant) = function.host();
+        // The scheduled words already include the constant, which the host adds.
+        let schedule = self.read_vector(word.vm(), X1)?;
+        self.sse_imm(PSHUFD, X3, schedule, REVERSE_WORDS);
+        self.load_constant(X4, splat(u64::from(constant), 4));
+        self.sse(PSUBD, X3, X4);
+        // E goes to the first word, which is the uppermost here.
+        let e = self.read_vector(word.vn(), X0)?;
+        self.copy_vector(X4, e);
+        self.vector_shift_imm(PSLLDQ, X4, 12);
+        self.sse(PADDD, X3, X4);
+        let state = self.read_vector(word.vd(), X0)?;
+        self.sse_imm(PSHUFD, X2, state, REVERSE_WORDS);
+        self.sse_imm(SHA1RNDS4, X2, X3, immediate);
+        self.sse_imm(PSHUFD, X2, X2, REVERSE_WORDS);
+        Ok(())
+    }
+
+    fn emit_sha1_schedule1(&mut self, word: Word) -> Result<(), LowerError> {
+        // T = Vd ^ (Vn >> 32), and the result is T rotated by 1. The last word
+        // also needs the first one of the result, rotated once more.
+        self.load_vector(word.vn(), X3)?;
+        self.vector_shift_imm(PSRLDQ, X3, 4);
+        let old = self.read_vector(word.vd(), X0)?;
+        self.sse(PXOR, X3, old);
+        let rotate_left = |s: &mut Self, dst: PhysReg, src: PhysReg| {
+            s.copy_vector(dst, src);
+            s.vector_shift_imm(PSLLD_IMM, dst, 1);
+            s.copy_vector(X5, src);
+            s.vector_shift_imm(PSRLD_IMM, X5, 31);
+            s.sse(POR, dst, X5);
+        };
+        rotate_left(self, X2, X3);
+        rotate_left(self, X4, X2);
+        self.vector_shift_imm(PSLLDQ, X4, 12);
+        self.sse(PXOR, X2, X4);
+        Ok(())
+    }
+
+    /// Set `X2` to the words A to D after four rounds, or to E to H if `second`.
+    fn emit_sha256_rounds(&mut self, word: Word, second: bool) -> Result<(), LowerError> {
+        // `SHA256H2` names the two halves of the state in the other order.
+        let [a_to_d, e_to_h] = if second {
+            [word.vn(), word.vd()]
+        } else {
+            [word.vd(), word.vn()]
+        };
+        let low = self.read_vector(a_to_d, X1)?;
+        let high = self.read_vector(e_to_h, X2)?;
+        self.vector_op(PUNPCKHQDQ, X4, high, low);
+        self.vector_op(PUNPCKLQDQ, X3, high, low);
+        // C, D, G and H, then A, B, E and F, the first in the uppermost word.
+        self.sse_imm(PSHUFD, X4, X4, EXCHANGE_WORDS);
+        self.sse_imm(PSHUFD, X3, X3, EXCHANGE_WORDS);
+        self.load_vector(word.vm(), X0)?;
+        self.sse(SHA256RNDS2, X4, X3);
+        self.sse_imm(PSHUFD, X0, X0, UPPER_HALF);
+        self.sse(SHA256RNDS2, X3, X4);
+        // Now X3 has A, B, E and F, and X4 the other words.
+        let unpack = if second { PUNPCKLQDQ } else { PUNPCKHQDQ };
+        self.vector_op(unpack, X2, X3, X4);
+        self.sse_imm(PSHUFD, X2, X2, EXCHANGE_WORDS);
+        Ok(())
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn words_select_their_instruction() {
+        use CryptoInstruction as Crypto;
+        for (word, expected) in [
+            // aese v2.16b, v3.16b
+            (0x4e28_4862, Some(Crypto::AesRound { decrypt: false })),
+            // aesimc v2.16b, v3.16b
+            (0x4e28_7862, Some(Crypto::AesMixColumns { inverse: true })),
+            // pmull2 v1.1q, v2.2d, v3.2d
+            (0x4ee3_e041, Some(Crypto::CarrylessMultiply { upper: true })),
+            // pmull v1.8h, v2.8b, v3.8b
+            (0x0e23_e041, None),
+            // sha1p q1, s2, v3.4s
+            (0x5e03_1041, Some(Crypto::Sha1Rounds(Sha1Function::Parity))),
+            // sha256h2 q1, q2, v3.4s
+            (0x5e03_5041, Some(Crypto::Sha256Rounds { second: true })),
+            // xar v1.2d, v2.2d, v3.2d, #17
+            (
+                0xce83_4441,
+                Some(Crypto::ExclusiveOrAndRotate { amount: 17 }),
+            ),
+            // sm3ss1 v1.4s, v2.4s, v3.4s, v4.4s
+            (0xce43_1041, None),
+        ] {
+            let decoded = CryptoInstruction::decode(Word(word));
+            assert_eq!(decoded, expected, "{word:#010x}");
+        }
+    }
+}

@@ -1157,10 +1157,7 @@ impl SmirInterpreter {
                     result[(width.bytes() / 8) as usize..].fill(0);
                 }
                 let active = mask.map_or(u64::MAX, |reg| ctx.read_vreg(reg));
-                let mxcsr = match &ctx.arch_regs {
-                    ArchRegState::X86_64(x86) => x86.mxcsr,
-                    _ => 0x1F80,
-                };
+                let mxcsr = Self::x86_masked_mxcsr(ctx, *suppress_exceptions);
                 let mode = if *round == FpRoundMode::Dynamic {
                     self.dynamic_fp_round_mode(ctx)
                 } else {

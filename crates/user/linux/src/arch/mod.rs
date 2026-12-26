@@ -154,6 +154,17 @@ impl<M: LinuxAddressSpace> CpuWithSpace<M> {
         }
     }
 
+    /// Stops native code that mappings or code changed by another thread made
+    /// stale from running again.
+    pub fn refresh_native_code(&mut self) {
+        match self {
+            CpuWithSpace::Riscv64(cpu) => cpu.refresh_native_code(),
+            CpuWithSpace::Arm(cpu) => cpu.refresh_native_code(),
+            CpuWithSpace::Aarch64(cpu) => cpu.refresh_native_code(),
+            CpuWithSpace::X86_64(_) => self.discard_native_code(),
+        }
+    }
+
     /// A CPU for `abi` in the `execve` register state over `space`.
     pub fn with_space(abi: LinuxAbi, space: &M, options: &CpuOptions) -> Self {
         match abi {

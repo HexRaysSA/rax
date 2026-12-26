@@ -68,6 +68,7 @@ fn assert_direct_native_cpuid_match(leaf: u32, subleaf: u32) {
         .expect("CPUID must be native eligible");
     assert!(!region.uses_vector);
     assert!(!region.uses_mmx);
+    settle_source(&mut native, &region);
     native.jit_run_region_native(&region);
 
     assert_eq!(
@@ -152,6 +153,7 @@ fn jit_serialize_matches_direct_and_preserves_state_at_handoff() {
         .jit_compile_region()
         .expect("compile SERIALIZE region")
         .expect("SERIALIZE must be native eligible");
+    settle_source(&mut native, &region);
     native.jit_run_region_native(&region);
 
     assert_eq!(outputs(&native), outputs(&direct));
@@ -179,6 +181,7 @@ fn jit_verify_accepts_deterministic_serialize_regions() {
         .expect("compile verified SERIALIZE region")
         .expect("verified SERIALIZE region must be native eligible");
 
+    settle_source(&mut vcpu, &region);
     vcpu.jit_run_region_verified(&region);
 
     assert_eq!(vcpu.regs.rax, 0xA5A5_5A5A_F0F0_0F0F);

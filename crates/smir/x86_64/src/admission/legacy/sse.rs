@@ -12,7 +12,7 @@ use rax_smir::ir::ops::{OpKind, SmirOp};
 use rax_smir::ir::types::{Address, ArchReg, BlockId, GuestAddr, VReg, VecWidth, X86Reg};
 use rax_smir::ir::{X86InstructionBytes, X86LegacySseMemoryEncoding, X86LegacySseMemorySpecial};
 
-use super::x86_jit_mem_address_shape_valid;
+use super::{is_enter_mmx_marker, x86_jit_mem_address_shape_valid};
 
 /// Exact contiguous legacy SSE memory-operand span consumed by the unified
 /// `[rsp]`-staged x86-64 lowerer.
@@ -51,7 +51,9 @@ fn local_virtual_counts_match(
             .all(|(reg, count)| virtual_uses.get(reg) == Some(count))
 }
 
-fn op_is_forbidden_in_legacy_sse_span(op: &SmirOp) -> bool {
+fn op_is_forbidden_in_legacy_sse_span(op: &SmirOp, encoding: &X86LegacySseMemoryEncoding) -> bool {
+    let mmx_destination = (encoding.special == X86LegacySseMemorySpecial::MmxDst)
+        .then_some(VReg::Arch(ArchReg::X86(X86Reg::Mm(encoding.reg_index))));
     if matches!(
         op.x86_hint,
         Some(
@@ -78,6 +80,7 @@ fn op_is_forbidden_in_legacy_sse_span(op: &SmirOp) -> bool {
         .dests()
         .into_iter()
         .chain(op.kind.source_vregs())
+        .filter(|reg| Some(*reg) != mmx_destination)
         .any(|reg| {
             matches!(
                 reg,
@@ -248,7 +251,13 @@ fn span_matches_reg_operand(span: &[SmirOp], encoding: &X86LegacySseMemoryEncodi
             span.iter()
                 .any(|op| op.kind.source_vregs().contains(&expected))
         }
-        X86LegacySseMemorySpecial::Normal | X86LegacySseMemorySpecial::EstimateControl => {
+        X86LegacySseMemorySpecial::MmxDst => {
+            let expected = VReg::Arch(ArchReg::X86(X86Reg::Mm(encoding.reg_index)));
+            span.iter().any(|op| op.kind.dests().contains(&expected))
+        }
+        X86LegacySseMemorySpecial::Normal
+        | X86LegacySseMemorySpecial::EnterMmx
+        | X86LegacySseMemorySpecial::EstimateControl => {
             let expected = VReg::Arch(ArchReg::X86(X86Reg::Xmm(encoding.reg_index)));
             if encoding.is_store {
                 span.iter()
@@ -290,11 +299,23 @@ pub(crate) fn x86_jit_legacy_sse_memory_sequence(
     while block.ops.get(end).is_some_and(|op| op.guest_pc == guest_pc) {
         end += 1;
     }
-    let span = &block.ops[index..end];
+    let mut span = &block.ops[index..end];
+    if encoding.special.enters_mmx() {
+        // The transition follows the operation, so neither a fault of the load
+        // nor an exception of the conversion changes the x87 state.
+        let (marker, operation) = span.split_last()?;
+        if !is_enter_mmx_marker(marker) || operation.is_empty() {
+            return None;
+        }
+        span = operation;
+    }
     if span_is_trivial_direct_vmem(span) {
         return None;
     }
-    if span.iter().any(op_is_forbidden_in_legacy_sse_span) {
+    if span
+        .iter()
+        .any(|op| op_is_forbidden_in_legacy_sse_span(op, &encoding))
+    {
         return None;
     }
 

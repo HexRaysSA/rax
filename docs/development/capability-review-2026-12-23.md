@@ -66,7 +66,7 @@ not reproduced.
 | Defect | Where | Basis |
 |---|---|---|
 | TOML integers are rejected for memory sizes, storage limits and addresses, although the error text says they are accepted. | `crates/vm/src/config/values.rs` implements `visit_u64`, but the parser calls `visit_i64` | Run |
-| `--tso-policy`, `tso_policy` and `RAX_TSO_POLICY` have no effect. Native code for x86 guests on AArch64 hosts never emits ordering barriers, also with several vCPUs. | `crates/vm/src/runtime/construction.rs`, `crates/vm/src/tso.rs`, `src/bin/rax_user.rs` | Source |
+| `--tso-policy`, `tso_policy` and `RAX_TSO_POLICY` have no effect. Native code for x86 guests on AArch64 hosts never emits ordering barriers, also with several vCPUs. (Fixed on 24 December 2026: the policy [selects the order](multithreading-architecture.md#31-cross-isa-memory-ordering--adaptive-tso) of all accesses.) | `crates/vm/src/runtime/construction.rs`, `crates/vm/src/tso.rs`, `src/bin/rax_user.rs` | Source |
 | `aarch64_isa`, `cortexm_isa` and `cortexr_isa` never reach a CPU. | `crates/vm/src/backend.rs` | Source |
 | `--arch armv8a32` and `--arch cortex-r` can be selected, but no backend creates these CPUs. | `crates/backend/src/emulator/arm.rs` | Run |
 | x86-64 guests on Linux default to KVM even in builds without the `kvm` feature and on other host architectures, so a launch without `--backend` fails there. | `crates/config/src/kinds.rs` | Run |
@@ -86,7 +86,7 @@ not reproduced.
 | The machine trace never contains memory accesses or disassembly. The functions that would write them have no callers. | `crates/observability/src/trace.rs` | Run |
 | `RAX_TRACE_REG` logs nothing in `rax`. Only `VCpu::run` writes the register trace, and the schedulers run AArch64 CPUs through `run_retirement_budget`. For the same reason, `RAX_WATCH` never logs the program counter of a store. | `crates/backend/emulator/src/arm/aarch64/vcpu.rs` | Run |
 | `--snapshot-at` and `--snapshot-interval` are accepted on KVM and HVF and never write a file. | `crates/vm/src/runtime/coordinator.rs` | Run (KVM) |
-| `RAX_JIT_NO_MEM=1` has no effect unless `RAX_JIT_NO_CALL=1` is set too. | `crates/isa/x86_64/src/cpu/initialization.rs` | Run |
+| `RAX_JIT_NO_MEM=1` has no effect unless `RAX_JIT_NO_CALL=1` is set too. (Fixed on 24 December 2026: each variable [works alone](../reference/environment-variables.md#rax_jit_no_mem).) | `crates/isa/x86_64/src/cpu/initialization.rs` | Run |
 | The HPET is neither saved in a checkpoint nor refused at capture, so a restored guest finds it in its reset state. | `crates/vm/src/runtime/checkpoint/` | Source |
 | A complete RV64 checkpoint does not carry the SBI state of a stopped or suspended hart. In the default profile with a wall clock, capture fails while such a hart is parked. | `crates/backend/emulator/src/riscv/platform/mod.rs`, `cpu/mod.rs` | Source |
 | The checkpoint summary prints "0MB compressed" for a 15.7 MB file. | `crates/vm/src/snapshot/mod.rs` | Run |
@@ -97,9 +97,9 @@ not reproduced.
 
 | Defect | Where | Basis |
 |---|---|---|
-| In 16-bit code, FLDENV, FNSTENV, FRSTOR and FNSAVE use the 32-bit layout by default and the 16-bit layout with prefix 66h. The architecture defines the reverse. | `crates/isa/x86_64/src/execute/fpu/mod.rs`, `crates/smir/src/lift/x86_64/scalar/x87.rs` | Run |
-| Native x86 code accepts a direct change from x2APIC to xAPIC mode, which the interpreter rejects with #GP(0). | `crates/isa/x86_64/src/cpu/jit/system/msr.rs` | Source |
-| LSS blocks interrupts for one instruction. The Intel manual gives this effect only to MOV SS and POP SS. | `crates/isa/x86_64/src/execute/system/descriptor.rs` | Source |
+| In 16-bit code, FLDENV, FNSTENV, FRSTOR and FNSAVE use the 32-bit layout by default and the 16-bit layout with prefix 66h. The architecture defines the reverse. (Fixed on 24 December 2026.) | `crates/isa/x86_64/src/execute/fpu/mod.rs`, `crates/smir/src/lift/x86_64/scalar/x87.rs` | Run |
+| Native x86 code accepts a direct change from x2APIC to xAPIC mode, which the interpreter rejects with #GP(0). (Fixed on 24 December 2026: both use the same check.) | `crates/isa/x86_64/src/cpu/jit/system/msr.rs` | Source |
+| LSS blocks interrupts for one instruction. The Intel manual gives this effect only to MOV SS and POP SS. (Fixed on 24 December 2026.) | `crates/isa/x86_64/src/execute/system/descriptor.rs` | Source |
 
 ### C API
 

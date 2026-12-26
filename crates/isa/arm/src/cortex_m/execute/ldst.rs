@@ -445,6 +445,11 @@ impl CortexMCpu {
 
     fn load_exclusive(&mut self, address: u32, size: u32, t: u32) -> Result<(), Fault> {
         Self::check_alignment(address, size)?;
+        #[cfg(all(
+            feature = "smir-jit",
+            any(target_arch = "aarch64", target_arch = "x86_64")
+        ))]
+        self.before_reservation(address);
         let bytes = self
             .memory
             .read_exclusive(u64::from(address), size as usize)
@@ -463,6 +468,11 @@ impl CortexMCpu {
     fn store_exclusive(&mut self, address: u32, size: u32, t: u32, d: u32) -> Result<(), Fault> {
         Self::check_alignment(address, size)?;
         let bytes = self.r(t).to_le_bytes();
+        #[cfg(all(
+            feature = "smir-jit",
+            any(target_arch = "aarch64", target_arch = "x86_64")
+        ))]
+        self.before_write(address, size);
         let written = self
             .memory
             .write_exclusive(u64::from(address), &bytes[..size as usize])

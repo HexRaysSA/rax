@@ -161,27 +161,8 @@ fn host_supports(case: IntegerUnaryMemoryCase) -> bool {
 
 fn expected_addresses(case: IntegerUnaryMemoryCase, mask: u64) -> Vec<u64> {
     let lanes = case.width.lanes(case.elem()) as usize;
-    if case.control == MaskControl::None {
+    if !case.accesses_active_lanes() {
         return vec![MEMORY_ADDRESS];
-    }
-    if matches!(
-        case.operation,
-        IntegerUnaryOperation::ConflictD | IntegerUnaryOperation::ConflictQ
-    ) {
-        let highest = (0..lanes)
-            .rev()
-            .find(|lane| mask & (1u64 << lane) != 0)
-            .expect("selected conflict mask has an active destination");
-        return (0..=highest)
-            .map(|lane| {
-                MEMORY_ADDRESS
-                    + if case.broadcast() {
-                        0
-                    } else {
-                        lane as u64 * u64::from(case.elem().bytes())
-                    }
-            })
-            .collect();
     }
     (0..lanes)
         .filter(|lane| mask & (1u64 << lane) != 0)
@@ -224,7 +205,7 @@ fn native_integer_unary_matches_interpreter_helper_order_faults_and_suppression(
             let bytes = memory_bytes(case, ordinal + 23);
             let expected = interpret(&function, &initial, &bytes, case);
 
-            if case.form == SourceForm::Vector && case.control == MaskControl::None {
+            if case.form == SourceForm::Vector && !case.accesses_active_lanes() {
                 let value = memory_words(&bytes);
                 let mut context = VectorMemoryContext {
                     value,
@@ -329,7 +310,7 @@ fn native_integer_unary_matches_interpreter_helper_order_faults_and_suppression(
             );
             faults += 1;
 
-            if case.mask() != 0 {
+            if case.accesses_active_lanes() {
                 let mut suppressed_initial = initial.clone();
                 suppressed_initial.masks[usize::from(case.mask())] = 0;
                 let expected = interpret(&function, &suppressed_initial, &bytes, case);

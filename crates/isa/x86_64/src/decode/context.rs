@@ -1,6 +1,7 @@
 //! Prefix fields, operand bytes and deferred instruction fetch faults.
 
 use rax_core::error::{Error, GuestMemoryFault, Result};
+use rax_model_x86_64::simd::alignment::needs_aligned_operand;
 
 /// Maximum instruction length in bytes.
 pub const MAX_INSN_LEN: usize = 15;
@@ -23,6 +24,29 @@ impl DeferredFetchFault {
                 error_code,
             },
         }
+    }
+}
+
+/// How an effective address of 16 or 32 bits becomes a linear address.
+#[derive(Clone, Copy, Debug)]
+pub(crate) struct NarrowAddress {
+    /// The bits of the effective address.
+    pub(crate) mask: u64,
+    pub(crate) segment_base: u64,
+    /// The bits of the linear address.
+    pub(crate) linear_mask: u64,
+}
+
+impl NarrowAddress {
+    /// The linear address after a change of the effective address that `linear`
+    /// belongs to by `delta`. The effective address wraps before the segment base
+    /// is added.
+    pub(crate) fn displace(self, linear: u64, delta: i64) -> u64 {
+        let effective = linear
+            .wrapping_sub(self.segment_base)
+            .wrapping_add_signed(delta)
+            & self.mask;
+        self.segment_base.wrapping_add(effective) & self.linear_mask
     }
 }
 
@@ -52,6 +76,12 @@ pub struct InsnContext {
     pub opcode: u8,
     /// True when the instruction carries a LOCK (0xF0) prefix.
     pub has_lock: bool,
+    /// The memory operand has 16 bytes and must be aligned. The dispatchers of
+    /// the legacy SSE instructions set this for `decode_modrm`.
+    pub(crate) aligned_operand: bool,
+    /// Set by `decode_modrm` for the memory operand of an EVEX instruction when
+    /// its effective address has fewer than 64 bits.
+    pub(crate) narrow_address: Option<NarrowAddress>,
     /// Set when `fetch` truncated the instruction-byte buffer because the
     /// instruction stream crossed from canonical into non-canonical linear space.
     /// When true, running past `bytes_len` surfaces #GP(0) — an architectural fault
@@ -115,9 +145,11 @@ pub struct EvexPrefix {
     /// aaa field (opmask register k0-k7)
     pub aaa: u8,
     // APX-specific fields
-    /// B4 bit (APX MAP4 P0[3], extends r/m to EGPR R16-R31)
+    /// B4 bit (P0[3], extends a general register or a base in ModRM.rm to
+    /// R16-R31). False without APX.
     pub b4: bool,
-    /// X4 bit (inverted, extends SIB index to 5 bits for EGPR R16-R31)
+    /// X4 bit (P1[2], inverted, extends an SIB index to R16-R31). True without
+    /// APX.
     pub x4: bool,
     /// ND bit (New Data Destination - 3-operand form)
     pub nd: bool,
@@ -128,6 +160,14 @@ pub struct EvexPrefix {
 }
 
 impl InsnContext {
+    /// Record whether the memory operand of a legacy SSE instruction must be
+    /// aligned. `map` is 1 for 0F, 2 for 0F38 and 3 for 0F3A.
+    #[inline(always)]
+    pub(crate) fn set_operand_alignment(&mut self, map: u8, opcode: u8) {
+        self.aligned_operand =
+            needs_aligned_operand(map, opcode, self.operand_size_override, self.rep_prefix);
+    }
+
     /// Get REX.W flag.
     #[inline(always)]
     pub fn rex_w(&self) -> bool {
@@ -275,16 +315,12 @@ impl InsnContext {
         }
     }
 
-    /// Get full 5-bit SIB index register for APX (uses X4 for EGPR)
+    /// Get full 5-bit SIB index register. X4 is 1 without APX.
     pub fn evex_index_reg(&self) -> u8 {
         if let Some(evex) = &self.evex {
             let x_ext = if evex.x { 0 } else { 8 };
-            if evex.apx_mode {
-                let x4_ext = if evex.x4 { 0 } else { 16 };
-                x_ext | x4_ext
-            } else {
-                x_ext
-            }
+            let x4_ext = if evex.x4 { 0 } else { 16 };
+            x_ext | x4_ext
         } else {
             // Fall back to REX.X
             self.rex.map_or(0, |r| (r & 0x02) << 2)
@@ -357,11 +393,13 @@ impl InsnContext {
     }
 
     /// Report a fetch fault only when the instruction needs a missing byte.
-    /// A noncanonical boundary raises #GP(0). For a page or physical memory
-    /// fault, preserve the address and error details supplied by the fetcher.
+    /// A noncanonical boundary raises #GP(0), and so does an instruction of more
+    /// than 15 bytes (Intel SDM 086 Vol. 3A, 7.15, #GP). For a page or physical
+    /// memory fault, preserve the address and error details supplied by the
+    /// fetcher.
     #[inline]
     pub fn out_of_bytes(&self) -> Error {
-        if self.boundary_gp {
+        if self.boundary_gp || self.bytes_len == MAX_INSN_LEN {
             Error::GeneralProtection { error_code: 0 }
         } else if let Some(fault) = self.boundary_fault {
             fault.error()

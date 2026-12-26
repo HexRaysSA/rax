@@ -261,14 +261,10 @@ impl AArch64Cpu {
                 continue;
             }
             let x = read_elem(&operand, off, src_sz);
-            let res = if !bf && fp_is_nan_bits(src_sz, x) {
-                fp_convert_nan(x, src_sz, dst_sz)
+            let res = if bf {
+                f32_to_bf16_with_fpcr(x as u32, self.fpcr) as u64
             } else {
-                if bf {
-                    f32_to_bf16_with_fpcr(x as u32, self.fpcr) as u64
-                } else {
-                    fp_cvt_elem(x, src_sz, dst_sz, round_odd, self.fpcr)
-                }
+                fp_cvt_elem(x, src_sz, dst_sz, round_odd, self.fpcr)
             };
             self.fpsr |= if bf {
                 fp_status_bfcvt_with_fpcr(x as u32, res as u16, self.fpcr)

@@ -3,6 +3,36 @@
 use super::*;
 
 #[test]
+fn x86_fp_add_flushes_an_exact_denormal_sum_with_a_zero_operand() {
+    const DENORMAL: u32 = 1 << 1;
+    const FLUSHED: u32 = (1 << 4) | (1 << 5);
+    for (format, sign) in [(X86_SIMD_F32, 1 << 31), (X86_SIMD_F64, 1 << 63)] {
+        let mode = FpRoundMode::RoundNearest;
+        for zero in [0, sign] {
+            let operand = sign | 0x4f;
+            for (first, second) in [(zero, operand), (operand, zero)] {
+                let gradual = SmirInterpreter::x86_simd_fp_add(first, second, format, mode, 0x1F80);
+                assert_eq!((gradual.bits, gradual.status), (operand, DENORMAL));
+                let flushed = SmirInterpreter::x86_simd_fp_add(first, second, format, mode, 0x9F80);
+                assert_eq!((flushed.bits, flushed.status), (sign, DENORMAL | FLUSHED));
+            }
+        }
+    }
+}
+
+#[test]
+fn x86_fp_min_max_compares_the_signs_of_operands_with_equal_magnitude() {
+    let (one, minus_one) = (1.0f64.to_bits(), (-1.0f64).to_bits());
+    for (first, second) in [(one, minus_one), (minus_one, one)] {
+        for (min, expected) in [(true, minus_one), (false, one)] {
+            let result =
+                SmirInterpreter::x86_simd_fp_min_max(first, second, X86_SIMD_F64, 0x1F80, min);
+            assert_eq!((result.bits, result.status), (expected, 0), "min {min}");
+        }
+    }
+}
+
+#[test]
 fn x86_fp_binary_cores_cover_rounding_special_values_daz_and_minmax_selection() {
     let half_ulp_f32 = u64::from((2.0f32).powi(-24).to_bits());
     for (mode, expected) in [
@@ -1077,6 +1107,98 @@ fn optimized_evex_scalar_binary_er_matches_o0_o1_o2() {
         0x3EAA_AAAB
     );
     assert_eq!(observed[0].1, 0, "ER suppresses precision status");
+}
+
+#[test]
+fn embedded_rounding_flushes_a_denormal_result_with_an_unmasked_underflow() {
+    let dst = VReg::Arch(ArchReg::X86(X86Reg::Zmm(2)));
+    let operand = |n| VReg::Arch(ArchReg::X86(X86Reg::Zmm(n)));
+    let round = FpRoundMode::RoundNearest;
+    // Each result is 2^-127, half of the smallest normal number.
+    let operations = [
+        OpKind::X86FpBinary {
+            dst,
+            src1: operand(0),
+            src2: operand(1),
+            mask: None,
+            elem: VecElementType::F32,
+            lanes: 16,
+            op: X86FpBinaryOp::Mul,
+            round,
+            suppress_exceptions: true,
+        },
+        OpKind::X86ScaleF {
+            dst,
+            src1: operand(0),
+            src2: operand(3),
+            mask: None,
+            elem: VecElementType::F32,
+            width: VecWidth::V512,
+            lanes: 16,
+            scalar: false,
+            mask_zeroing: false,
+            round,
+            suppress_exceptions: true,
+        },
+        OpKind::X86PackedFpConvert {
+            dst,
+            src: operand(4),
+            mask: None,
+            from: VecElementType::F64,
+            to: VecElementType::F32,
+            lanes: 8,
+            dst_width: VecWidth::V256,
+            mask_zeroing: false,
+            zero_upper: true,
+            round,
+            suppress_exceptions: true,
+            report_fp16_denormal: false,
+        },
+        OpKind::X86FpConvert {
+            dst,
+            merge: operand(0),
+            src: operand(4),
+            mask: None,
+            from: VecElementType::F64,
+            to: VecElementType::F32,
+            mask_zeroing: false,
+            round,
+            suppress_exceptions: true,
+            zero_upper: true,
+        },
+    ];
+    for kind in operations {
+        let name = format!("{kind:?}");
+        let mut ctx = SmirContext::new_x86_64();
+        if let ArchRegState::X86_64(x86) = &mut ctx.arch_regs {
+            SmirInterpreter::set_lane(&mut x86.xmm[0], 0, 32, 0x0080_0000);
+            SmirInterpreter::set_lane(&mut x86.xmm[1], 0, 32, u64::from(0.5f32.to_bits()));
+            SmirInterpreter::set_lane(&mut x86.xmm[3], 0, 32, u64::from((-1.0f32).to_bits()));
+            SmirInterpreter::set_lane(&mut x86.xmm[4], 0, 64, 2.0f64.powi(-127).to_bits());
+            // FTZ with every exception unmasked. SAE has the masked response.
+            x86.mxcsr = 1 << 15;
+        }
+        let mut builder = FunctionBuilder::new(FunctionId(0), 0x1000);
+        builder.push_op(0x1000, kind);
+        builder.set_terminator(Terminator::Trap {
+            kind: TrapKind::Halt,
+        });
+        let function = builder.finish();
+        let exit = SmirInterpreter::new().execute_block(
+            &mut ctx,
+            &mut FlatMemory::new(0x100),
+            &function.blocks[0],
+        );
+        assert!(
+            matches!(exit, BlockResult::Exit(ExitReason::Halt)),
+            "{name}"
+        );
+        let ArchRegState::X86_64(x86) = &ctx.arch_regs else {
+            panic!("x86 state");
+        };
+        let result = SmirInterpreter::get_lane(&x86.xmm[2], 0, 32);
+        assert_eq!((result, x86.mxcsr), (0, 1 << 15), "{name}");
+    }
 }
 
 #[test]

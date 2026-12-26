@@ -1,6 +1,10 @@
 //! Definitions that only the exit of a refused memory access observes.
 
 use super::*;
+use crate::ir::ops::{
+    X86EnterOp, X86FarReturnOp, X86LeaveOp, X86LeaveWidth, X86SystemSelector,
+    X86SystemSelectorLoadOp, X86SystemSelectorSource, X86X87ControlKind,
+};
 
 const X1: VReg = VReg::Arch(ArchReg::Arm(ArmReg::X(1)));
 const X5: VReg = VReg::Arch(ArchReg::Arm(ArmReg::X(5)));
@@ -129,6 +133,61 @@ fn definitions_are_dead_when_accesses_cannot_exit() {
         assert!(!has_op(&function, &cmp(1)), "{access:?}: flags");
         assert!(!has_op(&function, &set_x5(1)), "{access:?}: X5");
         assert!(has_op(&function, &access), "{access:?}: access");
+    }
+}
+
+/// Protection and stack checks, a disabled unit and the end of the native
+/// region let the interpreter take over at these operations without a refused
+/// access.
+#[test]
+fn a_system_operation_with_an_access_always_exits() {
+    let addr = Address::Direct(X1);
+    let operations = [
+        OpKind::X86SystemSelectorLoad(X86SystemSelectorLoadOp {
+            selector: X86SystemSelector::Gs,
+            source: X86SystemSelectorSource::Stack {
+                stack_pointer: X1,
+                width: MemWidth::B8,
+            },
+            requires_apx: false,
+            next_pc: 0x100c,
+        }),
+        OpKind::X86FarReturn(X86FarReturnOp {
+            target: X6,
+            offset_width: OpWidth::W64,
+            pop_bytes: 0,
+            requires_apx: false,
+            next_pc: 0x100c,
+        }),
+        OpKind::X86Leave(X86LeaveOp {
+            width: X86LeaveWidth::W64,
+            requires_apx: false,
+            next_pc: 0x100c,
+        }),
+        OpKind::X86Enter(X86EnterOp {
+            allocation_size: 16,
+            nesting_level: 0,
+            width: OpWidth::W64,
+            requires_apx: false,
+            next_pc: 0x100c,
+        }),
+        OpKind::X86LoadMxcsr {
+            addr: addr.clone(),
+            requires_apx: false,
+            next_pc: 0x100c,
+        },
+        OpKind::X86X87Control {
+            kind: X86X87ControlKind::LoadControlWord,
+            addr: Some(addr),
+        },
+    ];
+    for operation in operations {
+        for level in [OptLevel::O1, OptLevel::O2] {
+            let mut function = overwritten_after(operation.clone(), false);
+            optimize_function(&mut function, level);
+            assert!(has_op(&function, &cmp(1)), "{operation:?} {level:?}: flags");
+            assert!(has_op(&function, &set_x5(1)), "{operation:?} {level:?}: X5");
+        }
     }
 }
 

@@ -732,9 +732,9 @@ fn test_vgatherdps_extended_regs() {
     let mut full_code = code.to_vec();
     full_code.extend_from_slice(&GATHER_DATA_ADDR.to_le_bytes());
     full_code.extend_from_slice(&[
-        0xc4, 0x62, 0x3d, 0x92, 0x04, 0x40, // VGATHERDPS YMM8, [RAX + YMM8*1], YMM8
+        0xc4, 0x22, 0x35, 0x92, 0x04, 0x10, // VGATHERDPS YMM8, [RAX + YMM10*1], YMM9
         0xc4, 0x62, 0x15, 0x92, 0x14, 0x70, // VGATHERDPS YMM10, [RAX + YMM14*1], YMM13
-        0xc4, 0x62, 0x05, 0x92, 0x3c, 0x78, // VGATHERDPS YMM15, [RAX + YMM15*1], YMM15
+        0xc4, 0x22, 0x0d, 0x92, 0x3c, 0x28, // VGATHERDPS YMM15, [RAX + YMM13*1], YMM14
         0xf4, // HLT
     ]);
 
@@ -770,9 +770,9 @@ fn test_vgatherdpd_extended_regs() {
     let mut full_code = code.to_vec();
     full_code.extend_from_slice(&GATHER_DATA_ADDR.to_le_bytes());
     full_code.extend_from_slice(&[
-        0xc4, 0x62, 0xbd, 0x92, 0x04, 0x40, // VGATHERDPD YMM8, [RAX + XMM8*1], YMM8
+        0xc4, 0x22, 0xb5, 0x92, 0x04, 0x10, // VGATHERDPD YMM8, [RAX + XMM10*1], YMM9
         0xc4, 0x62, 0x95, 0x92, 0x14, 0x70, // VGATHERDPD YMM10, [RAX + XMM14*1], YMM13
-        0xc4, 0x62, 0x85, 0x92, 0x3c, 0x78, // VGATHERDPD YMM15, [RAX + XMM15*1], YMM15
+        0xc4, 0x22, 0x8d, 0x92, 0x3c, 0x28, // VGATHERDPD YMM15, [RAX + XMM13*1], YMM14
         0xf4, // HLT
     ]);
 
@@ -860,7 +860,7 @@ fn test_vgatherdps_chain_multiple() {
     full_code.extend_from_slice(&GATHER_DATA_ADDR.to_le_bytes());
     full_code.extend_from_slice(&[
         0xc4, 0xe2, 0x75, 0x92, 0x04, 0x10, // VGATHERDPS YMM0, [RAX + YMM2*1], YMM1
-        0xc4, 0xe2, 0x65, 0x92, 0x1c, 0x28, // VGATHERDPS YMM3, [RAX + YMM5*1], YMM4
+        0xc4, 0xe2, 0x5d, 0x92, 0x1c, 0x28, // VGATHERDPS YMM3, [RAX + YMM5*1], YMM4
         0xc4, 0xe2, 0x45, 0x92, 0x34, 0x00, // VGATHERDPS YMM6, [RAX + YMM0*1], YMM7
         0xf4, // HLT
     ]);
@@ -898,7 +898,7 @@ fn test_vgatherdpd_chain_multiple() {
     full_code.extend_from_slice(&GATHER_DATA_ADDR.to_le_bytes());
     full_code.extend_from_slice(&[
         0xc4, 0xe2, 0xf5, 0x92, 0x04, 0x10, // VGATHERDPD YMM0, [RAX + XMM2*1], YMM1
-        0xc4, 0xe2, 0xe5, 0x92, 0x1c, 0x28, // VGATHERDPD YMM3, [RAX + XMM5*1], YMM4
+        0xc4, 0xe2, 0xdd, 0x92, 0x1c, 0x28, // VGATHERDPD YMM3, [RAX + XMM5*1], YMM4
         0xc4, 0xe2, 0xc5, 0x92, 0x34, 0x00, // VGATHERDPD YMM6, [RAX + XMM0*1], YMM7
         0xf4, // HLT
     ]);
@@ -936,7 +936,7 @@ fn test_vgatherdps_all_scales() {
     full_code.extend_from_slice(&GATHER_DATA_ADDR.to_le_bytes());
     full_code.extend_from_slice(&[
         0xc4, 0xe2, 0x75, 0x92, 0x04, 0x10, // VGATHERDPS YMM0, [RAX + YMM2*1], YMM1
-        0xc4, 0xe2, 0x65, 0x92, 0x1c, 0x68, // VGATHERDPS YMM3, [RAX + YMM5*2], YMM4
+        0xc4, 0xe2, 0x5d, 0x92, 0x1c, 0x68, // VGATHERDPS YMM3, [RAX + YMM5*2], YMM4
         0xc4, 0xe2, 0x45, 0x92, 0x34, 0x90, // VGATHERDPS YMM6, [RAX + YMM2*4], YMM7
         0xf4, // HLT
     ]);
@@ -974,7 +974,7 @@ fn test_vgatherdpd_all_scales() {
     full_code.extend_from_slice(&GATHER_DATA_ADDR.to_le_bytes());
     full_code.extend_from_slice(&[
         0xc4, 0xe2, 0xf5, 0x92, 0x04, 0x10, // VGATHERDPD YMM0, [RAX + XMM2*1], YMM1
-        0xc4, 0xe2, 0xe5, 0x92, 0x1c, 0x68, // VGATHERDPD YMM3, [RAX + XMM5*2], YMM4
+        0xc4, 0xe2, 0xdd, 0x92, 0x1c, 0x68, // VGATHERDPD YMM3, [RAX + XMM5*2], YMM4
         0xc4, 0xe2, 0xc5, 0x92, 0x34, 0x90, // VGATHERDPD YMM6, [RAX + XMM2*4], YMM7
         0xf4, // HLT
     ]);

@@ -74,6 +74,8 @@ AArch64 guest regions may access plain RAM inline after a hit in the TLB that th
 
 Writes to executable/code pages must invalidate corresponding decoded/lifted/native caches. The root README describes dirty-page journal eviction for compiled blocks. A native store helper must be able to bail when a store writes a code page so the interpreter can revalidate decode/lift state.
 
+Stores of devices and of the host count as well. They go through `DeviceMemory` or the write functions of `rax_memory::reservations`, which report pages with compiled code to the `CodePageDirectory`. A runtime must act on these reports at the latest when the guest synchronizes its instruction stream.
+
 ## 9. Direct-host-pointer lowering
 
 Direct host-memory lowering is valid only when:

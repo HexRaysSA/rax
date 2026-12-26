@@ -2,6 +2,8 @@
 
 #[cfg(feature = "guest-arm")]
 pub mod arm;
+#[cfg(feature = "guest-ebpf")]
+pub mod ebpf;
 #[cfg(all(
     feature = "guest-hexagon",
     feature = "jit",

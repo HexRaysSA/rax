@@ -203,9 +203,8 @@ impl Vcpu {
 
     /// Discards cached decodes and compiled code for `[start, start + len)`
     /// after a host write or a permission change. User mode maps linear
-    /// addresses to guest memory one-to-one, so the range is both. The
-    /// AArch64 and RV64 user cores interpret without code caches keyed by
-    /// guest address.
+    /// addresses to guest memory one-to-one, so the range is both. The other
+    /// cores compare compiled code with memory at the start of each batch.
     pub(crate) fn invalidate_code(&mut self, start: u64, len: u64) {
         #[cfg(feature = "guest-x86_64")]
         if let Vcpu::X86User(core) = self {

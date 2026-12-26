@@ -10,11 +10,11 @@ use std::fmt;
 use std::sync::OnceLock;
 use std::time::{Duration, Instant};
 
-use super::words::{is_frontier_terminal_word, lifted_word};
+use super::words::{is_interpreted_word, lifted_word};
 use super::*;
 use rax_smir::hash::FastHashMap;
 
-/// Number of uncompiled instruction words that a report lists.
+/// Number of instruction words of each kind that a report lists.
 const REPORTED_WORDS: usize = 12;
 
 /// Why the interpreter, rather than native code, executed an instruction.
@@ -63,9 +63,11 @@ impl InterpretCause {
         "uncompiled",
     ];
 
-    /// Class of a word that always ends a region, or `None` for other words.
+    /// Class of an exception or system instruction, or `None` for others. Regions
+    /// contain most system instructions, so the interpreter gets one where no
+    /// region runs or where it was the first instruction of a budget.
     fn of_frontier(raw: u32) -> Option<Self> {
-        if !is_frontier_terminal_word(raw) {
+        if !is_interpreted_word(raw) {
             return None;
         }
         // System instruction space: L is bit 21 and op0 is bits 20:19.
@@ -109,6 +111,14 @@ pub struct Aarch64JitStats {
     pub native_instructions: u64,
     /// Instructions a region handed to the interpreter without ending.
     pub fallback_instructions: u64,
+    /// The part of `native_instructions` that `rax_a64_instruction_helper`
+    /// executed.
+    pub helped_instructions: u64,
+    /// How often the helper executed each word.
+    helped_words: FastHashMap<u32, u64>,
+    /// How often native code returned to the runtime at each guest PC, with the
+    /// reason that it gave.
+    returns: FastHashMap<(u64, u64), u64>,
     /// Instructions run by the one-instruction native tier.
     pub bounded_instructions: u64,
     /// Interpreted instruction attempts by [`InterpretCause`].
@@ -120,6 +130,9 @@ pub struct Aarch64JitStats {
     pub(super) bursts: u64,
     pub(super) hops: u64,
     pub(super) compiled_regions: u64,
+    /// Instructions of the compiled regions. One that belongs to several of them
+    /// counts several times.
+    pub(super) compiled_instructions: u64,
     pub(super) reused_regions: u64,
     pub(super) rejected_regions: u64,
     pub(super) tlb_fills: u64,
@@ -148,6 +161,9 @@ impl Aarch64JitStats {
             report,
             native_instructions: 0,
             fallback_instructions: 0,
+            helped_instructions: 0,
+            helped_words: FastHashMap::default(),
+            returns: FastHashMap::default(),
             bounded_instructions: 0,
             interpreted: [0; InterpretCause::NAMES.len()],
             cause: InterpretCause::Cold,
@@ -155,6 +171,7 @@ impl Aarch64JitStats {
             bursts: 0,
             hops: 0,
             compiled_regions: 0,
+            compiled_instructions: 0,
             reused_regions: 0,
             rejected_regions: 0,
             tlb_fills: 0,
@@ -173,6 +190,17 @@ impl Aarch64JitStats {
     #[cfg(test)]
     pub(crate) fn interpreted(&self, cause: InterpretCause) -> u64 {
         self.interpreted[cause as usize]
+    }
+
+    /// Count an instruction that native code let the CPU execute.
+    pub(super) fn count_helped(&mut self, word: u32) {
+        self.helped_instructions += 1;
+        *self.helped_words.entry(word).or_default() += 1;
+    }
+
+    /// Count a return of native code to the runtime.
+    pub(super) fn count_return(&mut self, pc: u64, reason: u64) {
+        *self.returns.entry((pc, reason)).or_default() += 1;
     }
 
     fn count_interpreted(&mut self, raw: Option<u32>) {
@@ -201,26 +229,43 @@ impl fmt::Display for Aarch64JitStats {
             writeln!(f, "jit-stats: {name} {count} ({:.2}%)", share(count))
         };
         line("native instructions", self.native_instructions)?;
+        line("native through a helper", self.helped_instructions)?;
         line("fallback instructions", self.fallback_instructions)?;
         line("bounded instructions", self.bounded_instructions)?;
         line("interpreted instructions", interpreted)?;
         for (name, &count) in InterpretCause::NAMES.iter().zip(&self.interpreted) {
             line(&format!("interpreted {name}"), count)?;
         }
-        let mut words: Vec<_> = self.uncompiled_words.iter().collect();
-        words.sort_unstable_by_key(|&(&word, &count)| (Reverse(count), word));
-        for (word, &count) in words.into_iter().take(REPORTED_WORDS) {
-            line(&format!("uncompiled word {word:#010x}"), count)?;
+        for (name, counts) in [
+            ("uncompiled", &self.uncompiled_words),
+            ("helped", &self.helped_words),
+        ] {
+            let mut words: Vec<_> = counts.iter().collect();
+            words.sort_unstable_by_key(|&(&word, &count)| (Reverse(count), word));
+            for (word, &count) in words.into_iter().take(REPORTED_WORDS) {
+                line(&format!("{name} word {word:#010x}"), count)?;
+            }
         }
         writeln!(
             f,
             "jit-stats: bursts {} hops {} exclusives {}",
             self.bursts, self.hops, self.exclusives
         )?;
+        let mut returns: Vec<_> = self.returns.iter().collect();
+        returns.sort_unstable_by_key(|&(&exit, &count)| (Reverse(count), exit));
+        for (&(pc, reason), &count) in returns.into_iter().take(REPORTED_WORDS) {
+            writeln!(
+                f,
+                "jit-stats: returned at {pc:#x} for reason {reason}: {count}"
+            )?;
+        }
         writeln!(
             f,
-            "jit-stats: regions compiled {} reused {} rejected {}",
-            self.compiled_regions, self.reused_regions, self.rejected_regions
+            "jit-stats: regions compiled {} of {} instructions reused {} rejected {}",
+            self.compiled_regions,
+            self.compiled_instructions,
+            self.reused_regions,
+            self.rejected_regions
         )?;
         writeln!(
             f,

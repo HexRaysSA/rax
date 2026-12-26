@@ -80,6 +80,8 @@ impl Context {
             physical_memory: _,
             exclusive,
             checkpoint_activation,
+            // Its users only compare values from before and after a batch.
+            exception_entries: _,
         } = cpu;
         if checkpoint_activation
             .as_ref()
@@ -245,6 +247,7 @@ impl Context {
             late,
             recorder,
             insn_count: Arc::new(AtomicU64::new(self.observed_instructions)),
+            exception_entries: 0,
             last_heartbeat: rax_core::time::Instant::now(),
             heartbeat_offset: self.heartbeat_age,
             trace_reg_last: self.trace_reg_last,

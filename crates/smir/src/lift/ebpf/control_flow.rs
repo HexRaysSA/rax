@@ -2,6 +2,7 @@
 
 use super::EbpfLifter;
 
+use rax_model_ebpf::decode::EbpfInsn;
 use rax_model_ebpf::{EbpfMemFault, EbpfOp, EbpfTrap, INSN_SIZE, WIDE_INSN_SIZE, decode_insn};
 
 use crate::ir::ops::{OpKind, SmirOp};
@@ -10,7 +11,7 @@ use crate::ir::{
     CallTarget, CallingConv, FunctionAttrs, SmirBlock, SmirFunction, Terminator, TrapKind,
 };
 use crate::lift::{ControlFlow, LiftContext, LiftError, MemoryReader, SmirLifter};
-use std::collections::HashSet;
+use std::collections::{BTreeSet, HashMap, HashSet};
 
 impl EbpfLifter {
     /// Lift a program into distinct functions. Call targets are discovered
@@ -22,11 +23,24 @@ impl EbpfLifter {
         mem: &dyn MemoryReader,
         ctx: &mut LiftContext,
     ) -> Result<Vec<SmirFunction>, LiftError> {
+        self.lift_program_part(entry, mem, ctx, &mut |_, _| true)
+    }
+
+    /// Lift the function at `entry` and those of its transitive callees that
+    /// `admit` accepts, given the entry address of the callee and the
+    /// functions lifted so far. Calls of the others keep their guest target.
+    pub fn lift_program_part(
+        &mut self,
+        entry: GuestAddr,
+        mem: &dyn MemoryReader,
+        ctx: &mut LiftContext,
+        admit: &mut dyn FnMut(GuestAddr, &[SmirFunction]) -> bool,
+    ) -> Result<Vec<SmirFunction>, LiftError> {
         let mut pending = vec![entry];
         let mut visited = HashSet::new();
         let mut functions = Vec::new();
         while let Some(address) = pending.pop() {
-            if !visited.insert(address) {
+            if !visited.insert(address) || (address != entry && !admit(address, &functions)) {
                 continue;
             }
             let function = self.lift_reachable_function(address, mem, ctx)?;
@@ -48,22 +62,80 @@ impl EbpfLifter {
         Ok(functions)
     }
 
+    /// Up to 16 readable bytes at `addr`: a wide LDDW needs both slots, every
+    /// other instruction only the first.
+    fn read_slots(addr: GuestAddr, mem: &dyn MemoryReader) -> Option<Vec<u8>> {
+        mem.read(addr, WIDE_INSN_SIZE)
+            .or_else(|_| mem.read(addr, INSN_SIZE))
+            .ok()
+    }
+
+    /// The instruction at `addr`, unless fetching or decoding it fails.
+    fn decode_at(&self, addr: GuestAddr, mem: &dyn MemoryReader) -> Option<EbpfInsn> {
+        if addr % INSN_SIZE as u64 != 0 {
+            return None;
+        }
+        let bytes = Self::read_slots(addr, mem)?;
+        decode_insn(&bytes, self.dialect, self.endian).ok()
+    }
+
+    /// Block starts of the function at `entry`: the entry, every taken branch
+    /// target, and the instruction after each branch or call. A walk over each
+    /// reachable instruction once finds them, so blocks can end at the next
+    /// start and no instruction is lifted into two blocks.
+    fn discover_leaders(&self, entry: GuestAddr, mem: &dyn MemoryReader) -> BTreeSet<GuestAddr> {
+        let mut leaders = BTreeSet::from([entry]);
+        let mut pending = vec![entry];
+        let mut visited = HashSet::new();
+        while let Some(mut pc) = pending.pop() {
+            while visited.insert(pc) {
+                let Some(insn) = self.decode_at(pc, mem) else {
+                    break;
+                };
+                let Some(next) = pc.checked_add(u64::from(insn.size)) else {
+                    break;
+                };
+                let branch_target = |offset: i64| {
+                    let delta = offset.wrapping_mul(INSN_SIZE as i64);
+                    next.wrapping_add(delta as u64)
+                };
+                let starts = match insn.op {
+                    EbpfOp::Jump { offset_insns } => {
+                        vec![branch_target(i64::from(offset_insns))]
+                    }
+                    EbpfOp::JumpCond { offset_insns, .. } => {
+                        vec![next, branch_target(i64::from(offset_insns))]
+                    }
+                    EbpfOp::CallImm { .. } | EbpfOp::CallReg { .. } => vec![next],
+                    EbpfOp::Exit => vec![],
+                    _ => {
+                        pc = next;
+                        continue;
+                    }
+                };
+                leaders.extend(starts.iter().copied());
+                pending.extend(starts);
+                break;
+            }
+        }
+        leaders
+    }
+
+    /// Lift the block at `addr`, ending it before the next address in
+    /// `leaders`. Returns the block and the address after its last byte.
     pub(super) fn lift_block_with_end(
         &mut self,
         addr: GuestAddr,
         mem: &dyn MemoryReader,
         ctx: &mut LiftContext,
+        leaders: &BTreeSet<GuestAddr>,
     ) -> Result<(SmirBlock, GuestAddr), LiftError> {
         let block_id = ctx.get_or_create_block(addr);
         let mut all_ops = Vec::new();
         let mut current_addr = addr;
 
         loop {
-            // Try reading 16 bytes for potential LDDW; fall back to 8 bytes at end of buffer
-            let bytes = mem
-                .read(current_addr, 16)
-                .or_else(|_| mem.read(current_addr, 8))
-                .ok();
+            let bytes = Self::read_slots(current_addr, mem);
             let lifted = match &bytes {
                 Some(bytes) => self.lift_insn(current_addr, bytes, ctx),
                 None => Err(LiftError::Internal("unreadable eBPF slot".into())),
@@ -107,6 +179,24 @@ impl EbpfLifter {
                 .checked_add(result.bytes_consumed as u64)
                 .ok_or_else(|| LiftError::Internal("eBPF guest byte extent overflow".into()))?;
 
+            // Falling through to an address that cannot be fetched or decoded
+            // traps there, unlike a jump to it, so the trap stays in the block.
+            if !result.control_flow.ends_block()
+                && leaders.contains(&current_addr)
+                && self.decode_at(current_addr, mem).is_some()
+            {
+                let block = SmirBlock {
+                    id: block_id,
+                    guest_pc: addr,
+                    phis: vec![],
+                    ops: all_ops,
+                    terminator: Terminator::Branch {
+                        target: ctx.get_or_create_block(current_addr),
+                    },
+                    exec_count: 0,
+                };
+                return Ok((block, current_addr));
+            }
             if result.control_flow.ends_block() {
                 let terminator = match result.control_flow {
                     ControlFlow::Fallthrough | ControlFlow::NextInsn => unreachable!(),
@@ -238,6 +328,15 @@ impl EbpfLifter {
         let proposed_id = FunctionId(ctx.known_functions.len() as u32);
         let func_id = *ctx.known_functions.entry(entry).or_insert(proposed_id);
 
+        // Every successor is a leader, so the leaders' block numbers name all
+        // of them without searching the context's address map.
+        let leaders = self.discover_leaders(entry, mem);
+        let entry_block = ctx.get_or_create_block(entry);
+        let mut addresses = HashMap::from([(entry_block, entry)]);
+        for &leader in &leaders {
+            addresses.insert(ctx.get_or_create_block(leader), leader);
+        }
+
         let mut blocks = Vec::new();
         let mut worklist = vec![entry];
         let mut visited = HashSet::new();
@@ -250,7 +349,7 @@ impl EbpfLifter {
             }
             visited.insert(addr);
 
-            let (block, block_end) = self.lift_block_with_end(addr, mem, ctx)?;
+            let (block, block_end) = self.lift_block_with_end(addr, mem, ctx, &leaders)?;
             if block.guest_pc < min_addr {
                 min_addr = block.guest_pc;
             }
@@ -268,15 +367,10 @@ impl EbpfLifter {
             }
 
             for succ in block.successors() {
-                if let Some(&succ_addr) = ctx
-                    .block_cache
-                    .iter()
-                    .find(|(_, id)| **id == succ)
-                    .map(|(addr, _)| addr)
+                if let Some(&succ_addr) = addresses.get(&succ)
+                    && !visited.contains(&succ_addr)
                 {
-                    if !visited.contains(&succ_addr) {
-                        worklist.push(succ_addr);
-                    }
+                    worklist.push(succ_addr);
                 }
             }
 
@@ -285,7 +379,7 @@ impl EbpfLifter {
 
         Ok(SmirFunction {
             id: func_id,
-            entry: ctx.get_or_create_block(entry),
+            entry: entry_block,
             blocks,
             locals: vec![],
             guest_range: (min_addr, max_addr),

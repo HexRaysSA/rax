@@ -219,7 +219,7 @@ impl Engine {
         if fresh_idx.is_empty() && new_regions.len() == self.regions.len() {
             self.regions = new_regions;
             if let Some(translation) = &self.translation {
-                translation.set(self.region_specs());
+                translation.set(self.region_specs(), self.mem.clone());
                 // Code whose page lost execute permission must not run from
                 // a cached decode or compiled region.
                 self.vcpu.invalidate_all_code();
@@ -324,6 +324,7 @@ impl Engine {
                     .iter()
                     .map(|r| (r.base, r.size, r.perms))
                     .collect(),
+                new_mem.clone(),
             );
         }
 

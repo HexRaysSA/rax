@@ -167,13 +167,15 @@ impl Vmm {
             ));
         }
         let mode = config.clock_mode.unwrap_or(ClockMode::RetiredWithIdle);
+        let is_observed = config.trace.is_some() || config.profile;
         let create_cpu = Box::new(
             move |memory: Arc<vm_memory::GuestMemoryMmap>, timing: Arc<TimingContext>| {
-                let cpu = machine::arm::versatile_pb::Arm926BoardVcpu::with_platform(
+                let mut cpu = machine::arm::versatile_pb::Arm926BoardVcpu::with_platform(
                     memory,
                     factory.clone(),
                     timing,
                 )?;
+                cpu.set_coordinated_jit(!is_observed);
                 Ok(Box::new(cpu) as Box<dyn VCpu>)
             },
         );
@@ -229,15 +231,14 @@ impl Vmm {
 
         // Create VM
         let vm: Arc<dyn Vm> = Arc::from(backend.create_vm()?);
-        if config.vcpus == 1
-            && clock_mode == ClockMode::Wall
-            && config.trace.is_none()
+        if config.trace.is_none()
             && !config.profile
             && let Some(emulator) = vm.as_any().downcast_ref::<EmulatorVm>()
         {
-            // Only VMM-managed turns own all CPU and device activity on this
-            // board. Standalone embedders retain instruction-granular entry.
-            emulator.enable_coordinated_armv6_jit();
+            // The VMM reports its stores to guest RAM, and its turns bound the
+            // instructions of a CPU. Tracing and profiling observe each
+            // instruction in the interpreter.
+            emulator.enable_coordinated_aarch32_jit();
         }
 
         // Allocate guest memory
@@ -443,6 +444,9 @@ impl Vmm {
                     "retired VM clock requires single-instruction stepping for every vCPU".into(),
                 ));
             }
+            // Devices store through `DeviceMemory` or a CPU, the debugger
+            // announces its stores, and a restore replaces the CPU state.
+            vcpu.set_owner_reports_stores(true);
             debug!(cpu_id, "created vCPU, setting initial state");
 
             // A fresh machine supplies its platform's initial CPU set. Resume

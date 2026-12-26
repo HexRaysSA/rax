@@ -10,6 +10,10 @@
 //! or deterministically round-robin on the calling thread (in
 //! `RAX_THREADING_DETERMINISTIC` mode or when `vcpu_count == 1`).
 //!
+//! A vCPU gets a budget of instructions at a time, which it can spend in native
+//! code. It looks for stop requests between two budgets. A deterministic turn
+//! is 64 instructions of each vCPU, or [`STEP_BATCH`] when only one is left.
+//!
 //! `rax_vm_stop` and `rax_vm_vcpu_kick` are explicitly thread-safe and may be
 //! called from any OS thread while `rax_vm_run` is executing.
 
@@ -18,6 +22,8 @@ use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Arc, RwLock};
 use std::time::Instant;
 
+use rax_engine::error::Error;
+use rax_engine::vm::memory::ordering;
 use rax_engine::vm::memory::vm::{Bytes, GuestAddress, GuestMemoryMmap};
 use rax_engine::vm::sync::{VcpuKick, kick_bits};
 use rax_engine::vm::vcpu::VcpuExit;
@@ -30,7 +36,7 @@ use crate::mem::{RAX_PROT_ALL, Region, alloc_backing};
 use crate::run::{
     ExitInfo, RAX_STOP_COUNT, RAX_STOP_DEBUG, RAX_STOP_ERROR, RAX_STOP_EXCEPTION, RAX_STOP_HLT,
     RAX_STOP_IO_IN, RAX_STOP_IO_OUT, RAX_STOP_MMIO_READ, RAX_STOP_MMIO_WRITE, RAX_STOP_SHUTDOWN,
-    RAX_STOP_STOPPED, RAX_STOP_SYSCALL, RAX_STOP_TIMEOUT,
+    RAX_STOP_STOPPED, RAX_STOP_SYSCALL, RAX_STOP_TIMEOUT, STEP_BATCH,
 };
 use crate::status::RaxStatus;
 use crate::user::RegionTranslation;
@@ -230,6 +236,31 @@ fn exit_from_user_trap(trap: UserTrap) -> ExitInfo {
     info
 }
 
+/// Executes up to `budget` instructions. Returns how many, the address of the
+/// one that produced the result, and the result. An instruction that enters an
+/// exception of the guest instead of completing counts, too. A loop of such
+/// instructions reaches the end of the budget, and the count does not depend on
+/// the length of the batches.
+fn step_batch(vcpu: &mut Vcpu, budget: u64) -> (u64, u64, Result<Option<VcpuExit>, Error>) {
+    let start = vcpu.current_pc();
+    let mut attempted = start;
+    let before = vcpu.instruction_count();
+    let entries_before = vcpu.exception_entries();
+    let result = vcpu.step_insns(budget, None, &mut attempted);
+    let completed = vcpu.instruction_count().wrapping_sub(before);
+    let entries = vcpu.exception_entries().wrapping_sub(entries_before);
+    // An instruction that ends the batch without completing, such as a
+    // breakpoint or a faulting access, counts as well. The PC is still at it.
+    // It is not counted twice if its core, which steps one instruction at a
+    // time, has counted it.
+    let is_incomplete = !matches!(result, Ok(None))
+        && attempted == vcpu.current_pc()
+        && (completed + entries != 1 || attempted != start);
+    // An interrupt or the end of a wait completes nothing, but is a step.
+    let steps = (completed + entries + u64::from(is_incomplete)).max(1);
+    (steps, attempted, result)
+}
+
 fn run_single_vcpu_worker(
     vcpu: &mut Vcpu,
     stop_flag: &AtomicBool,
@@ -266,10 +297,13 @@ fn run_single_vcpu_worker(
                 info.value = executed;
                 return (RaxStatus::Ok, info);
             }
-            let before = vcpu.instruction_count();
-            let res = vcpu.step_insn();
-            let after = vcpu.instruction_count();
-            executed = executed.saturating_add(after.wrapping_sub(before).max(1));
+            let budget = if max_insns != 0 {
+                STEP_BATCH.min(max_insns - executed)
+            } else {
+                STEP_BATCH
+            };
+            let (steps, pc, res) = step_batch(vcpu, budget);
+            executed = executed.saturating_add(steps);
 
             if let Some(trap) = vcpu.take_user_trap() {
                 let mut info = exit_from_user_trap(trap);
@@ -400,10 +434,13 @@ fn run_deterministic_rr(
                 }
                 continue;
             }
+            // No other vCPU can observe where the turns of the last one end.
+            let is_last = done.iter().filter(|&&d| !d).count() == 1;
+            let turn = if is_last { STEP_BATCH } else { SLICE };
             let budget = if max_insns != 0 {
-                SLICE.min(max_insns.saturating_sub(executed[i]))
+                turn.min(max_insns.saturating_sub(executed[i]))
             } else {
-                SLICE
+                turn
             };
             if max_insns != 0 && budget == 0 {
                 let mut info = ExitInfo::none();
@@ -414,7 +451,8 @@ fn run_deterministic_rr(
                 done[i] = true;
                 continue;
             }
-            for _ in 0..budget {
+            let mut left = budget;
+            while left != 0 {
                 let pc = vcpu.current_pc();
                 if stop_flag.load(Ordering::Acquire) {
                     let mut info = ExitInfo::none();
@@ -434,10 +472,9 @@ fn run_deterministic_rr(
                     done[i] = true;
                     break;
                 }
-                let before = vcpu.instruction_count();
-                let res = vcpu.step_insn();
-                let after = vcpu.instruction_count();
-                executed[i] = executed[i].saturating_add(after.wrapping_sub(before).max(1));
+                let (steps, pc, res) = step_batch(vcpu, left);
+                left = left.saturating_sub(steps);
+                executed[i] = executed[i].saturating_add(steps);
 
                 if let Some(trap) = vcpu.take_user_trap() {
                     let mut info = exit_from_user_trap(trap);
@@ -597,15 +634,14 @@ pub extern "C" fn rax_vm_open(cfg: *const RaxVmConfig, out: *mut *mut RaxVm) -> 
             Err(_) => return RaxStatus::Map,
         };
         let translation = arch::is_user(mode).then(|| {
-            Arc::new(RegionTranslation::new(vec![(
-                raw.mem_base,
-                mem_size,
-                perms,
-            )]))
+            let regions = vec![(raw.mem_base, mem_size, perms)];
+            Arc::new(RegionTranslation::new(regions, mem.clone()))
         });
 
         let mut vcpus = Vec::with_capacity(raw.vcpu_count as usize);
         let mut kicks = Vec::with_capacity(raw.vcpu_count as usize);
+        // `RAX_VM_MAX_VCPUS` fits into 8 bits.
+        let peers = arch::Peers::new(arch, raw.vcpu_count as u8);
         for id in 0..raw.vcpu_count {
             let mut vcpu = match arch::build_vcpu_with_id(
                 id,
@@ -614,6 +650,7 @@ pub extern "C" fn rax_vm_open(cfg: *const RaxVmConfig, out: *mut *mut RaxVm) -> 
                 mem.clone(),
                 riscv_config,
                 translation.as_ref(),
+                &peers,
             ) {
                 Ok(v) => v,
                 Err(_) => return RaxStatus::Backend,
@@ -738,10 +775,12 @@ pub extern "C" fn rax_vm_mem_map(vm: *mut RaxVm, addr: u64, size: u64, perms: u3
                     .iter()
                     .map(|r| (r.base, r.size, r.perms))
                     .collect(),
+                new_mem.clone(),
             );
         }
         // Rebuild vCPUs preserving architectural state so every core observes the new memory map.
         let mut new_vcpus = Vec::with_capacity(v.vcpus.len());
+        let peers = arch::Peers::new(v.arch, v.vcpus.len() as u8);
         for (idx, old_cpu) in v.vcpus.iter().enumerate() {
             let saved = match old_cpu.get_state() {
                 Ok(s) => s,
@@ -754,6 +793,7 @@ pub extern "C" fn rax_vm_mem_map(vm: *mut RaxVm, addr: u64, size: u64, perms: u3
                 new_mem.clone(),
                 v.riscv_config,
                 v.translation.as_ref(),
+                &peers,
             ) {
                 Ok(c) => c,
                 Err(_) => return RaxStatus::Backend,
@@ -825,7 +865,8 @@ pub extern "C" fn rax_vm_mem_write(
             return RaxStatus::Map;
         }
         let inp = unsafe { std::slice::from_raw_parts(bytes as *const u8, len) };
-        match v.mem.write_slice(inp, GuestAddress(addr)) {
+        // This also ends reservations and reports replaced code to all vCPUs.
+        match rax_engine::vm::memory::write_guest_memory(&v.mem, addr, inp) {
             Ok(()) => {
                 for cpu in &mut v.vcpus {
                     cpu.invalidate_code(addr, len as u64);
@@ -1005,7 +1046,9 @@ pub extern "C" fn rax_vm_run(
             && matches!(threading_mode, RAX_THREADING_AUTO | RAX_THREADING_PARALLEL);
 
         if parallel {
-            let mut results = vec![RaxStatus::Ok; vcpus.len()];
+            // This is the result of a vCPU whose thread cannot start.
+            let mut results = vec![RaxStatus::Internal; vcpus.len()];
+            last_exits.fill(ExitInfo::none());
             std::thread::scope(|scope| {
                 for ((idx, (cpu, exit_slot)), status_slot) in vcpus
                     .iter_mut()
@@ -1013,9 +1056,12 @@ pub extern "C" fn rax_vm_run(
                     .enumerate()
                     .zip(results.iter_mut())
                 {
-                    let _ = std::thread::Builder::new()
+                    let thread = std::thread::Builder::new()
                         .name(format!("rax-capi-vcpu-{idx}"))
                         .spawn_scoped(scope, move || {
+                            // The memory order of an x86 guest needs help from
+                            // other hosts once several threads run its vCPUs.
+                            let _ordering = ordering::run_guest(None, true);
                             let (st, info) = run_single_vcpu_worker(
                                 cpu,
                                 stop_flag,
@@ -1026,6 +1072,11 @@ pub extern "C" fn rax_vm_run(
                             *exit_slot = info;
                             *status_slot = st;
                         });
+                    if thread.is_err() {
+                        // The other vCPUs could wait for this one.
+                        stop_flag.store(true, Ordering::Release);
+                        break;
+                    }
                 }
             });
             results

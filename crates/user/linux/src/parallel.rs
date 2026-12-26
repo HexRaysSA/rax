@@ -505,6 +505,7 @@ pub(super) fn run_parallel(
             wake_pipe,
             inbox,
         } = pending;
+        let _ordering = rax_user_core::sched::run_guest(None, true);
         let tid = initial.tid;
         let kick = initial.kick.clone();
         let mut thread_opt = Some(initial);
@@ -783,7 +784,7 @@ pub(super) fn run_parallel(
 
             let pending_kicks = kick.take_all();
             if (pending_kicks & (kick_bits::TLB | kick_bits::SMC)) != 0 {
-                thread.cpu.discard_native_code();
+                thread.cpu.refresh_native_code();
             }
             if (pending_kicks & kick_bits::STOP) != 0 {
                 thread_opt = Some(thread);

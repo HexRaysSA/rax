@@ -40,7 +40,22 @@ impl AArch64Cpu {
         }
 
         self.check_instruction_entry(insn)?;
+        #[cfg(all(
+            feature = "smir-jit",
+            any(target_arch = "aarch64", target_arch = "x86_64")
+        ))]
+        self.jit_refresh_clock(insn)?;
+        self.execute_fetched_instruction(insn, honor_wait_controls)
+    }
 
+    /// Execute `insn`, which was fetched from the PC and has passed the checks
+    /// that precede its execution. If it does not complete, the PC and
+    /// PSTATE.BTYPE keep their values.
+    pub(in crate::aarch64) fn execute_fetched_instruction(
+        &mut self,
+        insn: u32,
+        honor_wait_controls: bool,
+    ) -> Result<CpuExit, ArmError> {
         // Save PC and advance
         let old_pc = self.pc;
         self.pc = self.pc.wrapping_add(4);

@@ -4,7 +4,6 @@ use rax_contracts::VcpuExit;
 use rax_core::error::Result;
 
 use crate::cpu::{InsnContext, X86_64Vcpu};
-use crate::flags;
 
 use super::super::imul::truncated_product;
 
@@ -22,8 +21,7 @@ pub fn imul_r_rm(vcpu: &mut X86_64Vcpu, ctx: &mut InsnContext) -> Result<Option<
 
     let (result, overflow) = truncated_product(dst, src, op_size);
     vcpu.set_reg(reg, result, op_size);
-    flags::set_cf_of(&mut vcpu.regs.rflags, overflow, overflow);
-    vcpu.clear_lazy_flags();
+    vcpu.write_cf_of(overflow);
     vcpu.regs.rip += ctx.cursor as u64;
     Ok(None)
 }
@@ -51,8 +49,7 @@ pub fn imul_r_rm_imm(vcpu: &mut X86_64Vcpu, ctx: &mut InsnContext) -> Result<Opt
 
     let (result, overflow) = truncated_product(src, imm, op_size);
     vcpu.set_reg(reg, result, op_size);
-    flags::set_cf_of(&mut vcpu.regs.rflags, overflow, overflow);
-    vcpu.clear_lazy_flags();
+    vcpu.write_cf_of(overflow);
     vcpu.regs.rip += ctx.cursor as u64;
     Ok(None)
 }
@@ -74,8 +71,7 @@ pub fn imul_r_rm_imm8(vcpu: &mut X86_64Vcpu, ctx: &mut InsnContext) -> Result<Op
 
     let (result, overflow) = truncated_product(src, imm, op_size);
     vcpu.set_reg(reg, result, op_size);
-    flags::set_cf_of(&mut vcpu.regs.rflags, overflow, overflow);
-    vcpu.clear_lazy_flags();
+    vcpu.write_cf_of(overflow);
     vcpu.regs.rip += ctx.cursor as u64;
     Ok(None)
 }

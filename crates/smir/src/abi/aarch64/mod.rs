@@ -1,9 +1,14 @@
 //! Stable-prefix AArch64 native register-state ABI.
 
+pub mod exclusive_monitor;
+pub mod jump_table;
+pub mod pauth_results;
+pub mod recent_pages;
 // The guard callback has a System V signature, which only x86-64 targets accept.
 #[cfg(target_arch = "x86_64")]
 pub mod slice;
 pub mod x86_64;
+pub mod x86_guest;
 
 /// Descriptor for one single-instruction block lowered through
 /// `Aarch64GuestRegs::insn_fallback_fn(state, guest_pc, next_pc, alt_pc, has_alt)`.
@@ -58,6 +63,17 @@ impl A64FastTlbEntry {
         vpage_tag: u64::MAX,
         host_addend: 0,
     };
+
+    /// An entry for slot `index` whose tag is a page that belongs to another
+    /// slot, and not to the next one. Code that removes the page offset after it
+    /// has compared an address with the tag needs this: [`Self::INVALID`] would
+    /// match addresses in the last page.
+    pub const fn empty(index: usize) -> Self {
+        Self {
+            vpage_tag: ((index ^ (A64_FAST_TLB_SIZE / 2)) as u64) << 12,
+            host_addend: 0,
+        }
+    }
 
     /// Byte size of one entry (`16`, so `index << 4` addresses the slot).
     pub const SIZE: usize = 16;
@@ -250,11 +266,65 @@ pub struct Aarch64GuestRegs {
     /// `extern "C" fn(state, addr, idx1, idx2, size) -> ok`. It checks both
     /// halves before it stores the low `size` bytes of either `v[2*idx..]` slot.
     pub vec_pair_store_fn: u64,
+    /// Pointer to the [`x86_guest::X86A64ExtState`] of an x86-64 guest, or `0`
+    /// for other guests.
+    pub x86_ext_ptr: u64,
+    /// Interprets one load or store in the middle of a block:
+    /// `extern "C" fn(state, guest_pc, completed, addr, bytes, access) -> continue`.
+    /// `completed` counts the instructions of the block before this one, and
+    /// `access` has the `ACCESS_*` bits. The callback returns 0 if native code
+    /// has to leave at `state.pc`, with these instructions already added to
+    /// `retired_count`.
+    pub access_callout_fn: u64,
+    /// Executes the instruction `word` in the middle of a block:
+    /// `extern "C" fn(state, guest_pc, completed, word) -> continue`, with the
+    /// contract of `access_callout_fn`. A branch leaves its target in
+    /// `state.pc`, and native code continues there.
+    pub instruction_helper_fn: u64,
+    /// The TLBs of the guest's unprivileged loads and stores, `LDTR` and `STTR`,
+    /// in the format of `read_tlb_ptr` and `write_tlb_ptr`.
+    pub user_read_tlb_ptr: u64,
+    pub user_write_tlb_ptr: u64,
+    /// `A64JumpTables::address`, the regions that a linked region may branch to.
+    /// Such a region requires a table, as it requires `exit_request_ptr` and the
+    /// TLBs.
+    pub jump_table_ptr: u64,
+    /// The last branch between two linked regions that set PSTATE.BTYPE:
+    /// `retired_count` after it times four, plus the BTYPE. The BTYPE still
+    /// applies if native code returns with this `retired_count`, because the
+    /// region at the target has not executed an instruction.
+    pub typed_link: u64,
+    /// `A64PauthResults::address`, or 0 without results of pointer
+    /// authentication.
+    pub pauth_results_ptr: u64,
+    /// A number for the keys, controls and features that pointer authentication
+    /// depends on now, in the bits above the low byte. Native code only uses
+    /// results that were recorded with the same number.
+    pub pauth_environment: u64,
+    /// Not 0 while the host registers hold V0-V31, FPCR and FPSR of the guest,
+    /// because the trampoline for them entered native code. The callbacks of a
+    /// linked region without such operations on an AArch64 host then have to
+    /// transfer them as well.
+    pub vectors_live: u64,
+    /// Address of an [`exclusive_monitor::A64ExclusiveMonitor`], or 0 if native
+    /// code has to let the CPU execute every exclusive access.
+    pub exclusive_monitor_ptr: u64,
 }
 
 impl Default for Aarch64GuestRegs {
     fn default() -> Self {
         Self {
+            jump_table_ptr: 0,
+            typed_link: 0,
+            pauth_results_ptr: 0,
+            pauth_environment: 0,
+            vectors_live: 0,
+            exclusive_monitor_ptr: 0,
+            x86_ext_ptr: 0,
+            access_callout_fn: 0,
+            instruction_helper_fn: 0,
+            user_read_tlb_ptr: 0,
+            user_write_tlb_ptr: 0,
             x: [0; 31],
             sp: 0,
             pc: 0,
@@ -355,6 +425,22 @@ impl Aarch64GuestRegs {
     pub const EXIT_REQUEST_PTR_OFFSET: i32 = Self::EXIT_REASON_OFFSET + 8;
     pub const VEC_PAIR_LOAD_FN_OFFSET: i32 = Self::EXIT_REQUEST_PTR_OFFSET + 8;
     pub const VEC_PAIR_STORE_FN_OFFSET: i32 = Self::VEC_PAIR_LOAD_FN_OFFSET + 8;
+    pub const X86_EXT_PTR_OFFSET: i32 = Self::VEC_PAIR_STORE_FN_OFFSET + 8;
+    pub const ACCESS_CALLOUT_FN_OFFSET: i32 = Self::X86_EXT_PTR_OFFSET + 8;
+    pub const INSTRUCTION_HELPER_FN_OFFSET: i32 = Self::ACCESS_CALLOUT_FN_OFFSET + 8;
+    pub const USER_READ_TLB_PTR_OFFSET: i32 = Self::INSTRUCTION_HELPER_FN_OFFSET + 8;
+    pub const USER_WRITE_TLB_PTR_OFFSET: i32 = Self::USER_READ_TLB_PTR_OFFSET + 8;
+    pub const JUMP_TABLE_PTR_OFFSET: i32 = Self::USER_WRITE_TLB_PTR_OFFSET + 8;
+    pub const TYPED_LINK_OFFSET: i32 = Self::JUMP_TABLE_PTR_OFFSET + 8;
+    pub const PAUTH_RESULTS_PTR_OFFSET: i32 = Self::TYPED_LINK_OFFSET + 8;
+    pub const PAUTH_ENVIRONMENT_OFFSET: i32 = Self::PAUTH_RESULTS_PTR_OFFSET + 8;
+    pub const VECTORS_LIVE_OFFSET: i32 = Self::PAUTH_ENVIRONMENT_OFFSET + 8;
+    pub const EXCLUSIVE_MONITOR_PTR_OFFSET: i32 = Self::VECTORS_LIVE_OFFSET + 8;
+
+    /// The access of an `access_callout_fn` writes memory.
+    pub const ACCESS_WRITES: u64 = 1 << 0;
+    /// The access of an `access_callout_fn` has the permissions of EL0.
+    pub const ACCESS_UNPRIVILEGED: u64 = 1 << 1;
 
     /// A native exit, rather than an ordinary `Return`, recorded `pc`.
     pub const EXIT_VALID: u64 = 1 << 0;
@@ -393,6 +479,18 @@ mod tests {
             offset_of!(A64FastTlbEntry, host_addend) as i32,
             A64FastTlbEntry::HOST_ADDEND_OFFSET
         );
+    }
+
+    #[test]
+    fn empty_fast_tlb_entries_match_no_page_of_their_slot() {
+        for index in 0..A64_FAST_TLB_SIZE {
+            let tag = A64FastTlbEntry::empty(index).vpage_tag;
+            assert_eq!(tag & 0xfff, 0);
+            // An operand can end in the page of the next slot.
+            let slot = (tag >> 12) as usize % A64_FAST_TLB_SIZE;
+            assert_ne!(slot, index);
+            assert_ne!(slot, (index + 1) % A64_FAST_TLB_SIZE);
+        }
     }
 
     #[test]
@@ -610,7 +708,29 @@ mod tests {
         assert_eq!(offset_of!(Aarch64GuestRegs, exit_request_ptr), 1096);
         assert_eq!(Aarch64GuestRegs::VEC_PAIR_LOAD_FN_OFFSET, 1104);
         assert_eq!(Aarch64GuestRegs::VEC_PAIR_STORE_FN_OFFSET, 1112);
-        assert_eq!(size_of::<Aarch64GuestRegs>(), 1120);
+        assert_eq!(Aarch64GuestRegs::X86_EXT_PTR_OFFSET, 1120);
+        assert_eq!(offset_of!(Aarch64GuestRegs, x86_ext_ptr), 1120);
+        assert_eq!(Aarch64GuestRegs::ACCESS_CALLOUT_FN_OFFSET, 1128);
+        assert_eq!(offset_of!(Aarch64GuestRegs, access_callout_fn), 1128);
+        assert_eq!(Aarch64GuestRegs::INSTRUCTION_HELPER_FN_OFFSET, 1136);
+        assert_eq!(offset_of!(Aarch64GuestRegs, instruction_helper_fn), 1136);
+        assert_eq!(Aarch64GuestRegs::USER_READ_TLB_PTR_OFFSET, 1144);
+        assert_eq!(offset_of!(Aarch64GuestRegs, user_read_tlb_ptr), 1144);
+        assert_eq!(Aarch64GuestRegs::USER_WRITE_TLB_PTR_OFFSET, 1152);
+        assert_eq!(offset_of!(Aarch64GuestRegs, user_write_tlb_ptr), 1152);
+        assert_eq!(Aarch64GuestRegs::JUMP_TABLE_PTR_OFFSET, 1160);
+        assert_eq!(offset_of!(Aarch64GuestRegs, jump_table_ptr), 1160);
+        assert_eq!(Aarch64GuestRegs::TYPED_LINK_OFFSET, 1168);
+        assert_eq!(offset_of!(Aarch64GuestRegs, typed_link), 1168);
+        assert_eq!(Aarch64GuestRegs::PAUTH_RESULTS_PTR_OFFSET, 1176);
+        assert_eq!(offset_of!(Aarch64GuestRegs, pauth_results_ptr), 1176);
+        assert_eq!(Aarch64GuestRegs::PAUTH_ENVIRONMENT_OFFSET, 1184);
+        assert_eq!(offset_of!(Aarch64GuestRegs, pauth_environment), 1184);
+        assert_eq!(Aarch64GuestRegs::VECTORS_LIVE_OFFSET, 1192);
+        assert_eq!(offset_of!(Aarch64GuestRegs, vectors_live), 1192);
+        assert_eq!(Aarch64GuestRegs::EXCLUSIVE_MONITOR_PTR_OFFSET, 1200);
+        assert_eq!(offset_of!(Aarch64GuestRegs, exclusive_monitor_ptr), 1200);
+        assert_eq!(size_of::<Aarch64GuestRegs>(), 1208);
         assert_eq!(Aarch64GuestRegs::EXIT_VALID, 1);
         assert_eq!(Aarch64GuestRegs::EXIT_AARCH32_T, 2);
         assert_eq!(Aarch64GuestRegs::EXIT_AARCH32_T_VALID, 4);

@@ -81,9 +81,8 @@ fn cmpxchg(snapshots: u8, write_back: bool) -> Vec<OpKind> {
         src_false: virt(2),
         width,
     });
-    ops.push(OpKind::PredStore {
-        src: SrcOperand::Reg(virt(4)),
-        cond: virt(3),
+    ops.push(OpKind::Store {
+        src: virt(4),
         addr: addr(),
         width: MemWidth::B8,
     });
@@ -177,21 +176,28 @@ fn unmodeled_cmpxchg_shapes_fail_closed() {
     };
     assert_eq!(sequence_len(state_backed), None);
 
-    // The predicated store must consume the selected value under the same
-    // condition and at the same address.
-    let mut wrong_condition = cmpxchg(0, true);
-    wrong_condition[4] = OpKind::PredStore {
+    // The store must write the selected value to the same address without a
+    // condition. Memory receives a write cycle on a mismatch too.
+    let mut conditional = cmpxchg(0, true);
+    conditional[4] = OpKind::PredStore {
         src: SrcOperand::Reg(virt(4)),
-        cond: virt(2),
+        cond: virt(3),
         addr: addr(),
         width: MemWidth::B8,
     };
-    assert_eq!(sequence_len(wrong_condition), None);
+    assert_eq!(sequence_len(conditional), None);
+
+    let mut wrong_value = cmpxchg(0, true);
+    wrong_value[4] = OpKind::Store {
+        src: virt(2),
+        addr: addr(),
+        width: MemWidth::B8,
+    };
+    assert_eq!(sequence_len(wrong_value), None);
 
     let mut wrong_address = cmpxchg(0, true);
-    wrong_address[4] = OpKind::PredStore {
-        src: SrcOperand::Reg(virt(4)),
-        cond: virt(3),
+    wrong_address[4] = OpKind::Store {
+        src: virt(4),
         addr: Address::Direct(x86(X86Reg::Rbx)),
         width: MemWidth::B8,
     };
@@ -254,8 +260,8 @@ fn a_lifted_cmpxchg_region_survives_o2_and_stays_admitted() {
             .blocks
             .iter()
             .flat_map(|block| &block.ops)
-            .any(|op| matches!(op.kind, OpKind::PredStore { .. })),
-        "O2 must retain the predicated store"
+            .any(|op| matches!(op.kind, OpKind::Store { .. })),
+        "O2 must retain the store"
     );
     assert!(is_native_clobber_safe_excluding(
         &function,

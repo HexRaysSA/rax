@@ -384,6 +384,7 @@ fn release_quiesce(shared: &SyncState<'_>, guard: &mut Shared<'_>, tid: u32) {
 }
 
 fn worker_loop(shared: &SyncState<'_>, tid: u32) {
+    let _ordering = rax_user_core::sched::run_guest(None, true);
     let kick = Arc::new(VcpuKick::new());
     shared.space.register_kick(&kick);
     let ebr_part = shared.space.ebr_domain().register();
@@ -664,7 +665,7 @@ fn worker_loop(shared: &SyncState<'_>, tid: u32) {
             // honoring any pending SMC/TLB invalidation first.
             let pending = kick.take_all();
             if pending & (kick_bits::SMC | kick_bits::TLB) != 0 {
-                t.cpu.discard_native_code();
+                t.cpu.refresh_native_code();
             }
             g.in_flight.insert(tid, Arc::clone(&kick));
             g.proc.parallel_in_flight = g.in_flight.len();

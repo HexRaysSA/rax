@@ -16,6 +16,53 @@ fn signed_bit_offset(vcpu: &X86_64Vcpu, reg: u8, op_size: u8) -> i64 {
     }
 }
 
+/// Address of the word that contains a bit of a bit string in memory, and the
+/// position of the bit in that word. The word index is the bit offset divided
+/// by the word size, rounded towards negative infinity.
+#[inline]
+fn bit_string_operand(base: u64, bit_offset: i64, op_size: u8) -> (u64, u64) {
+    let op_bits = i64::from(op_size) * 8;
+    let byte_offset = bit_offset.div_euclid(op_bits) * i64::from(op_size);
+    let bit_position = bit_offset.rem_euclid(op_bits) as u64;
+    (base.wrapping_add(byte_offset as u64), bit_position)
+}
+
+/// [`bit_string_operand`] of a bit string at linear address `linear`. The
+/// address of the word has 32 bits outside 64-bit mode.
+#[inline]
+fn addressed_word(vcpu: &X86_64Vcpu, linear: u64, bit_offset: i64, op_size: u8) -> (u64, u64) {
+    let (address, bit_position) = bit_string_operand(linear, bit_offset, op_size);
+    (vcpu.segment_linear(0, address), bit_position)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::bit_string_operand;
+
+    #[test]
+    fn bit_string_words_round_towards_negative_infinity_up_to_the_extreme_offsets() {
+        let base = 0x1000u64;
+        for (op_size, bit_offset, address, position) in [
+            (2, 15, base, 15),
+            (2, 16, base + 2, 0),
+            (2, -1, base - 2, 15),
+            (2, -16, base - 2, 0),
+            (2, -17, base - 4, 15),
+            (4, i64::from(i32::MIN), base.wrapping_sub(1 << 28), 0),
+            (8, -1, base - 8, 63),
+            (8, i64::MIN, base.wrapping_sub(1 << 60), 0),
+            (8, i64::MIN + 1, base.wrapping_sub(1 << 60), 1),
+            (8, i64::MAX, base.wrapping_add((1 << 60) - 8), 63),
+        ] {
+            assert_eq!(
+                bit_string_operand(base, bit_offset, op_size),
+                (address, position),
+                "operand size {op_size}, bit offset {bit_offset:#x}"
+            );
+        }
+    }
+}
+
 /// BT r/m, r (0x0F 0xA3)
 /// For memory operands, the bit offset can extend beyond the operand size,
 /// causing the effective address to be adjusted.
@@ -30,17 +77,7 @@ pub fn bt_rm_r(vcpu: &mut X86_64Vcpu, ctx: &mut InsnContext) -> Result<Option<Vc
     let bit_offset = signed_bit_offset(vcpu, reg, op_size);
 
     let (value, bit_pos) = if is_memory {
-        // For memory operands, adjust address based on bit offset
-        let op_bits = (op_size * 8) as i64;
-        // Calculate address adjustment (signed division for negative offsets)
-        let addr_adjust = if bit_offset >= 0 {
-            (bit_offset / op_bits) * op_size as i64
-        } else {
-            // For negative offsets, round towards negative infinity
-            ((bit_offset - op_bits + 1) / op_bits) * op_size as i64
-        };
-        let effective_addr = (addr as i64).wrapping_add(addr_adjust) as u64;
-        let bit_pos = bit_offset.rem_euclid(op_bits) as u64;
+        let (effective_addr, bit_pos) = addressed_word(vcpu, addr, bit_offset, op_size);
         (vcpu.read_mem(effective_addr, op_size)?, bit_pos)
     } else {
         let bit_pos = (bit_offset as u64) & ((op_size * 8 - 1) as u64);
@@ -72,14 +109,7 @@ pub fn bts_rm_r(vcpu: &mut X86_64Vcpu, ctx: &mut InsnContext) -> Result<Option<V
     let bit_offset = signed_bit_offset(vcpu, reg, op_size);
 
     if is_memory {
-        let op_bits = (op_size * 8) as i64;
-        let addr_adjust = if bit_offset >= 0 {
-            (bit_offset / op_bits) * op_size as i64
-        } else {
-            ((bit_offset - op_bits + 1) / op_bits) * op_size as i64
-        };
-        let effective_addr = (addr as i64).wrapping_add(addr_adjust) as u64;
-        let bit_pos = bit_offset.rem_euclid(op_bits) as u64;
+        let (effective_addr, bit_pos) = addressed_word(vcpu, addr, bit_offset, op_size);
         let v = if ctx.has_lock {
             let (old, _) = vcpu.mmu.atomic_rmw_mem(
                 effective_addr,
@@ -132,14 +162,7 @@ pub fn btr_rm_r(vcpu: &mut X86_64Vcpu, ctx: &mut InsnContext) -> Result<Option<V
     let bit_offset = signed_bit_offset(vcpu, reg, op_size);
 
     if is_memory {
-        let op_bits = (op_size * 8) as i64;
-        let addr_adjust = if bit_offset >= 0 {
-            (bit_offset / op_bits) * op_size as i64
-        } else {
-            ((bit_offset - op_bits + 1) / op_bits) * op_size as i64
-        };
-        let effective_addr = (addr as i64).wrapping_add(addr_adjust) as u64;
-        let bit_pos = bit_offset.rem_euclid(op_bits) as u64;
+        let (effective_addr, bit_pos) = addressed_word(vcpu, addr, bit_offset, op_size);
         let v = if ctx.has_lock {
             let (old, _) = vcpu.mmu.atomic_rmw_mem(
                 effective_addr,
@@ -192,14 +215,7 @@ pub fn btc_rm_r(vcpu: &mut X86_64Vcpu, ctx: &mut InsnContext) -> Result<Option<V
     let bit_offset = signed_bit_offset(vcpu, reg, op_size);
 
     if is_memory {
-        let op_bits = (op_size * 8) as i64;
-        let addr_adjust = if bit_offset >= 0 {
-            (bit_offset / op_bits) * op_size as i64
-        } else {
-            ((bit_offset - op_bits + 1) / op_bits) * op_size as i64
-        };
-        let effective_addr = (addr as i64).wrapping_add(addr_adjust) as u64;
-        let bit_pos = bit_offset.rem_euclid(op_bits) as u64;
+        let (effective_addr, bit_pos) = addressed_word(vcpu, addr, bit_offset, op_size);
         let v = if ctx.has_lock {
             let (old, _) = vcpu.mmu.atomic_rmw_mem(
                 effective_addr,
@@ -251,7 +267,7 @@ pub fn group8(vcpu: &mut X86_64Vcpu, ctx: &mut InsnContext) -> Result<Option<Vcp
     let modrm_start = ctx.cursor;
     let modrm = ctx.consume_u8()?;
     let reg_op = (modrm >> 3) & 0x07;
-    let rm = (modrm & 0x07) | ctx.rex_b();
+    let rm = (modrm & 0x07) | ctx.any_rex_b();
 
     if reg_op < 4 {
         return vcpu.inject_undefined_instruction();

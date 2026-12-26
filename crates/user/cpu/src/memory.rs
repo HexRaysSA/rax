@@ -5,7 +5,9 @@ use std::sync::Arc;
 use vm_memory::GuestMemoryMmap;
 
 use rax_core::error::{GuestMemoryFault, MemoryAccessKind};
+use rax_core::sync::VcpuKick;
 use rax_memory::FlatTranslation;
+use rax_memory::reservations::Monitor;
 use rax_user_core::mm::{AddressSpace, CodeChanges};
 
 /// An authoritative mapping description for memory-access tracing.
@@ -25,9 +27,84 @@ pub trait CpuAddressSpace: A32AddressSpace + FlatTranslation + Send + Sync + 'st
         access: MemoryAccessKind,
     ) -> Result<(), GuestMemoryFault>;
     fn trace_mappings(&self) -> Vec<TraceMapping>;
+
+    /// Raise [`kick_bits::TLB`](rax_core::sync::kick_bits::TLB) in `kick` when
+    /// mappings change while a CPU can use pointers into them. Storage that
+    /// does not do so changes mappings only between runs.
+    fn register_kick(&self, _kick: &Arc<VcpuKick>) {}
+
+    /// While this number stays the same, page pointers of an earlier run remain
+    /// valid, see [`AddressSpace::mapping_epoch`]. `None` limits them to one run.
+    fn mapping_epoch(&self) -> Option<u64> {
+        None
+    }
+
+    /// Whether [`Self::code_changes_since`] reports every change of executable
+    /// memory. A CPU otherwise compares its compiled code with memory before it
+    /// uses it in another run.
+    fn reports_code_changes(&self) -> bool {
+        false
+    }
+
+    /// Whether a fetch from `address` leaves the page as it is. The first
+    /// access to other pages gives them memory.
+    fn is_resident(&self, _address: u64) -> bool {
+        true
+    }
+
+    /// Host address of the page at `page` for direct stores of the CPU that
+    /// owns `monitor`, between [`Monitor::begin_direct_stores`] and
+    /// [`Monitor::end_direct_stores`].
+    fn direct_store_page(&self, page: u64, _monitor: &Monitor) -> Option<*mut u8> {
+        self.jit_ram_page_host_ptr(page, true)
+    }
+
+    /// Store `bytes` for the CPU that owns `monitor`.
+    fn store(
+        &self,
+        address: u64,
+        bytes: &[u8],
+        _monitor: &Monitor,
+    ) -> Result<(), GuestMemoryFault> {
+        self.write(address, bytes)
+    }
 }
 
 impl CpuAddressSpace for AddressSpace {
+    fn register_kick(&self, kick: &Arc<VcpuKick>) {
+        AddressSpace::register_kick(self, kick);
+    }
+
+    fn mapping_epoch(&self) -> Option<u64> {
+        Some(AddressSpace::mapping_epoch(self))
+    }
+
+    fn reports_code_changes(&self) -> bool {
+        !self.has_shared_code()
+    }
+
+    fn is_resident(&self, address: u64) -> bool {
+        AddressSpace::is_resident(self, address)
+    }
+
+    fn direct_store_page(&self, page: u64, monitor: &Monitor) -> Option<*mut u8> {
+        AddressSpace::direct_store_page(self, page, monitor)
+    }
+
+    fn store(&self, address: u64, bytes: &[u8], monitor: &Monitor) -> Result<(), GuestMemoryFault> {
+        if (address & 4095) as usize + bytes.len() > 4096 {
+            return AddressSpace::write(self, address, bytes);
+        }
+        let physical = self.translate(address, MemoryAccessKind::Write)?;
+        monitor
+            .write(AddressSpace::physical_memory(self), physical, bytes)
+            .map_err(|_| {
+                GuestMemoryFault::unmapped(address, bytes.len(), MemoryAccessKind::Write)
+            })?;
+        self.note_stored(address, bytes.len());
+        Ok(())
+    }
+
     fn physical_memory(&self) -> &Arc<GuestMemoryMmap> {
         AddressSpace::physical_memory(self)
     }
@@ -101,10 +178,41 @@ pub trait A32AddressSpace: Clone + std::fmt::Debug {
         (rax_user_core::mm::CodeChanges::None, epoch)
     }
 
+    /// Whether [`Self::a32_code_changes_since`] reports every change of
+    /// executable memory. The CPU otherwise watches its own stores and checks
+    /// its compiled code against memory at each entry and after each ISB.
+    #[doc(hidden)]
+    fn a32_reports_code_changes(&self) -> bool {
+        false
+    }
+
     /// Direct 4 KiB host RAM pointer for inline fast-TLB population when the
     /// guest page is resident, permission-admitted, and free of COW/watch traps.
     #[doc(hidden)]
     fn a32_jit_ram_page_host_ptr(&self, _va_page: u64, _write: bool) -> Option<*mut u8> {
+        None
+    }
+
+    /// See [`CpuAddressSpace::direct_store_page`].
+    #[doc(hidden)]
+    fn a32_direct_store_page(&self, va_page: u64, _monitor: &Monitor) -> Option<*mut u8> {
+        self.a32_jit_ram_page_host_ptr(va_page, true)
+    }
+
+    /// See [`CpuAddressSpace::store`].
+    #[doc(hidden)]
+    fn a32_store(
+        &self,
+        addr: u64,
+        bytes: &[u8],
+        _monitor: &Monitor,
+    ) -> Result<(), GuestMemoryFault> {
+        self.write(addr, bytes)
+    }
+
+    /// See [`CpuAddressSpace::mapping_epoch`].
+    #[doc(hidden)]
+    fn a32_mapping_epoch(&self) -> Option<u64> {
         None
     }
 
@@ -123,6 +231,12 @@ pub trait A32AddressSpace: Clone + std::fmt::Debug {
     ) -> Result<Option<u64>, GuestMemoryFault> {
         Ok(None)
     }
+
+    /// Reports a completed access to [`Self::a32_physical_memory`] that the CPU
+    /// made without [`Self::read`] and [`Self::write`]: an exclusive access or
+    /// a swap.
+    #[doc(hidden)]
+    fn a32_note_access(&self, _addr: u64, _bytes: &[u8], _access: MemoryAccessKind) {}
 
     /// Atomic 32-bit compare-and-exchange (used by Linux `__kuser_cmpxchg`).
     #[doc(hidden)]
@@ -163,8 +277,30 @@ impl A32AddressSpace for AddressSpace {
     fn a32_code_changes_since(&self, epoch: u64) -> (rax_user_core::mm::CodeChanges, u64) {
         AddressSpace::code_changes_since(self, epoch)
     }
+    fn a32_reports_code_changes(&self) -> bool {
+        CpuAddressSpace::reports_code_changes(self)
+    }
+    fn a32_note_access(&self, addr: u64, bytes: &[u8], access: MemoryAccessKind) {
+        if access == MemoryAccessKind::Write {
+            self.note_stored(addr, bytes.len());
+        }
+    }
     fn a32_jit_ram_page_host_ptr(&self, va_page: u64, write: bool) -> Option<*mut u8> {
         rax_memory::FlatTranslation::jit_ram_page_host_ptr(self, va_page, write)
+    }
+    fn a32_direct_store_page(&self, va_page: u64, monitor: &Monitor) -> Option<*mut u8> {
+        CpuAddressSpace::direct_store_page(self, va_page, monitor)
+    }
+    fn a32_store(
+        &self,
+        addr: u64,
+        bytes: &[u8],
+        monitor: &Monitor,
+    ) -> Result<(), GuestMemoryFault> {
+        CpuAddressSpace::store(self, addr, bytes, monitor)
+    }
+    fn a32_mapping_epoch(&self) -> Option<u64> {
+        CpuAddressSpace::mapping_epoch(self)
     }
     fn a32_physical_memory(&self) -> Option<std::sync::Arc<vm_memory::GuestMemoryMmap>> {
         Some(AddressSpace::physical_memory(self).clone())

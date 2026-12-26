@@ -63,7 +63,9 @@ The library tests and the registered public `riscv_boot` executable use the
 53-instruction fixture in `tests/fixtures/riscv/vmm_startup.S`. LLVM 23 produces
 its checked-in words. Each guest reads `mhartid`, checks its initial `a0`,
 records its initial stack, and atomically publishes shared work. The BSP can
-shut down successfully only after every configured hart contributes.
+shut down successfully only after every configured hart contributes. It gives up
+after 0x10000000 polls, a bound that must outlast the start of the other harts'
+host threads even when the polls run in native code.
 
 The source-free file test uses this sequence for one, two and four harts:
 
@@ -81,9 +83,9 @@ runnable set, cursor, registers, and backend-private continuation. The test uses
 actual coordinator turns and the public run loop, without manually running an
 AP or manufacturing an online set.
 
-The same normal-startup instruction bytes pass QEMU 11.1.2 with one, two and
-four harts, TCG single-thread mode, and explicit `-icount
-shift=10,align=off,sleep=off`. QEMU loads the code at `0x80000000`; RAX's ELF case
+The same normal-startup instruction bytes, with a bound of 65536 polls, pass
+QEMU 11.1.2 with one, two and four harts, TCG single-thread mode, and explicit
+`-icount shift=10,align=off,sleep=off`. QEMU loads the code at `0x80000000`; RAX's ELF case
 loads it at `0x1000`, with identical position-independent instruction bytes.
 QEMU exits through its test finisher store; RAX treats that store as ordinary
 RAM and continues to its successful ECALL. This comparison does not constrain

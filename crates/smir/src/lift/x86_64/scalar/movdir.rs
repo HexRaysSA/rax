@@ -197,21 +197,36 @@ impl X86_64Lifter {
                 op.id = OpId(index as u16);
             }
         }
-        let destination_offset = Address::Direct(self.gpr(modrm.reg));
-        let destination_addr = if prefix.effective_addr32() {
-            Address::X86Addr32(Box::new(destination_offset))
+        // The register holds an offset into ES. No prefix selects another
+        // segment (Intel SDM 086 Vol. 2B, MOVDIR64B).
+        let offset = self.gpr(modrm.reg);
+        let sized = |address| match prefix.address_width() {
+            OpWidth::W16 => Address::X86Addr16(Box::new(address)),
+            OpWidth::W32 => Address::X86Addr32(Box::new(address)),
+            _ => address,
+        };
+        let destination_offset = sized(Address::Direct(offset));
+        let destination_addr = if self.segmented_addressing && prefix.mode != X86LiftMode::Mode64 {
+            sized(Address::SegmentRel {
+                segment: VReg::Arch(ArchReg::X86(X86Reg::EsBase)),
+                base: Some(offset),
+                index: None,
+                scale: 1,
+                disp: 0,
+            })
         } else {
-            destination_offset
+            destination_offset.clone()
         };
 
         // Architecturally the destination alignment fault precedes the source
-        // read. VLoad buffers the complete source before the single VStore,
-        // preserving overlap behavior and the 64-byte write transaction.
+        // read and depends on the register. VLoad buffers the complete source
+        // before the single VStore, preserving overlap behavior and the 64-byte
+        // write transaction.
         ops.push(SmirOp::new(
             OpId(ops.len() as u16),
             pc,
             OpKind::X86CheckAlignment {
-                addr: destination_addr.clone(),
+                addr: destination_offset,
                 alignment: 64,
             },
         ));

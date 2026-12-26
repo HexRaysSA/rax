@@ -130,6 +130,10 @@ impl Default for FpuState {
 }
 
 impl FpuState {
+    /// Bits of the opcode register. The bits above them in a saved image are
+    /// reserved.
+    pub(crate) const OPCODE_BITS: u16 = 0x7FF;
+
     /// Initialize FPU to default state (FINIT/FNINIT)
     pub fn init(&mut self) {
         self.control_word = 0x037F;
@@ -140,6 +144,13 @@ impl FpuState {
         self.last_opcode = 0;
         self.top = 0;
         // Note: register values are preserved, just tagged as empty
+    }
+
+    /// Whether an unmasked exception is pending (FSW.ES). With CR0.NE set, the
+    /// next waiting x87 or MMX instruction raises #MF for it.
+    #[inline]
+    pub(crate) fn has_pending_error(&self) -> bool {
+        self.status_word & 1 << 7 != 0
     }
 
     /// Get physical register index from stack-relative index
@@ -355,6 +366,9 @@ pub struct X86_64Vcpu {
     /// advertise this extension, so its opcodes must #UD unless a semantic
     /// harness opts in explicitly.
     pub(super) sse4a: bool,
+    /// Whether CR4.OSFXSR, CR4.OSXSAVE and XCR0 have to enable vector registers.
+    /// See [`X86_64Vcpu::set_vector_enable_checks`].
+    pub(super) checks_vector_enables: bool,
     /// Enable AMD TBM instructions. The base emulated CPUID profile does not
     /// advertise this extension, so its XOP encodings must #UD unless a
     /// semantic harness opts in explicitly.
@@ -413,12 +427,16 @@ pub struct X86_64Vcpu {
         any(target_arch = "x86_64", target_arch = "aarch64")
     ))]
     jit_cache: JitHashMap<(u64, u64), Option<std::sync::Arc<JitRegion>>>,
-    /// Dormant Mode64 translations. Promotion validates the complete lift
-    /// input again before installing any of these in the execution cache.
-    #[cfg(all(feature = "smir-jit", target_arch = "x86_64"))]
-    jit_translations: JitHashMap<(u64, u64, bool), (Box<[u8]>, std::sync::Arc<JitRegion>)>,
-    #[cfg(all(feature = "smir-jit", target_arch = "x86_64"))]
-    jit_translation_bytes: usize,
+    /// Regions that can return to `jit_cache` once their code is known to be
+    /// the same.
+    #[cfg(all(
+        feature = "smir-jit",
+        any(target_arch = "x86_64", target_arch = "aarch64")
+    ))]
+    jit_translations: jit::Translations,
+    /// Buffers and policy of native execution on an AArch64 host.
+    #[cfg(all(feature = "smir-jit", target_arch = "aarch64"))]
+    jit_host: jit::NativeHost,
     /// SMIR hot-block JIT: per-loop-head backward-branch hit counter; a head is
     /// promoted (compiled) once it crosses the hotness threshold.
     #[cfg(all(
@@ -495,6 +513,14 @@ pub struct X86_64Vcpu {
     /// caller region. Enabled by default; `RAX_JIT_NO_CALL` disables it.
     /// Independently settable in regression tests.
     jit_call: bool,
+    /// End a region at its guest calls instead of running the callee through
+    /// [`rax_jit_call`], and continue in the next region without the run loop.
+    /// Tests of the helper turn it off.
+    #[cfg(all(feature = "smir-jit", target_arch = "x86_64"))]
+    jit_chained_calls: bool,
+    /// Regions that native code can continue in without the run loop.
+    #[cfg(all(feature = "smir-jit", target_arch = "x86_64"))]
+    jit_chain: NativeChain,
     /// Set by [`rax_jit_call`] (the lift-through-calls helper) when a callee
     /// yields a VMM-bound exit (I/O, HLT, …): `jit_run_region_native` recovers it
     /// and propagates it so the run loop returns it to the VMM. `None` otherwise.
@@ -503,9 +529,10 @@ pub struct X86_64Vcpu {
     /// and require strict whole-region host ISA feature support. Controlled by
     /// `RAX_JIT_STRICT_HOST=1` or [`X86_64Vcpu::set_jit_strict_host`].
     jit_strict_host: bool,
-    /// True only while [`rax_jit_exec_fallback_insn`] executes `vcpu.step()`
-    /// under `RAX_JIT_VERIFY=1` so direct writes record undo entries in
-    /// `jit_mem_log` without double-logging ordinary MMU helpers.
+    /// True only while [`rax_jit_exec_fallback_insn`] executes `vcpu.step()`,
+    /// or an x87 or XSAVE helper commits its stores, under `RAX_JIT_VERIFY=1`
+    /// so direct writes record undo entries in `jit_mem_log` without
+    /// double-logging ordinary MMU helpers.
     #[cfg(all(feature = "smir-jit", target_arch = "x86_64"))]
     jit_step_undo_log: bool,
     /// When `Some`, the memory-JIT store helper logs each store's `(addr, size,
@@ -535,6 +562,15 @@ pub struct X86_64Vcpu {
     /// Windows ARM64EC homogeneous code ranges so neither native regions nor
     /// budgeted interpreter steps execute across an ISA boundary).
     pub(super) jit_pc_bounds: Option<(u64, u64)>,
+    /// RIP of the last instruction that the interpreter attempted, or that left
+    /// native code with an exit. An exit does not tell its instruction.
+    attempted_rip: u64,
+    /// Steps of batches and of native code that entered an exception instead of
+    /// retiring.
+    exception_entries: u64,
+    /// Instructions that the interpreter has attempted.
+    #[cfg(test)]
+    interpreted: u64,
     /// Asynchronous cross-thread kick & JIT safepoint handle for this vCPU.
     pub(crate) kick: Arc<rax_core::sync::kick::VcpuKick>,
 }
@@ -861,6 +897,7 @@ fn maybe_spawn_mips_reporter() {
     });
 }
 
+mod batch;
 mod checkpoint;
 mod dispatch;
 mod emulator_state;
@@ -944,3 +981,6 @@ mod debugger_breakpoint_tests;
 
 #[cfg(test)]
 mod fault_retirement_tests;
+
+#[cfg(test)]
+mod user_fault_tests;

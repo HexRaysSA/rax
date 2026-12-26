@@ -21,12 +21,8 @@ impl X86_64Lifter {
         }
         let data_width = if opcode == 0xF0 {
             OpWidth::W8
-        } else if prefix.rex_w() {
-            OpWidth::W64
-        } else if prefix.operand_size_override {
-            OpWidth::W16
         } else {
-            OpWidth::W32
+            self.size_to_width(prefix.op_size())
         };
         let modrm = Self::decode_crc32_modrm(bytes, prefix, pc)?;
         self.lift_crc32_modrm(modrm, prefix, pc, ctx, data_width, false)

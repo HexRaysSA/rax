@@ -558,7 +558,7 @@ fn reusing_a_region_stops_inline_stores_to_its_page() {
     cpu.set_pc(ENTRY);
     assert_eq!(cpu.jit_try_multi_block(64), 1);
     let second = cpu.jit.multi_cache.values().next().unwrap();
-    assert!(Arc::ptr_eq(&first, second), "the region is reused");
+    assert!(Arc::ptr_eq(&first.code, &second.code), "the code is reused");
     assert_eq!(cpu.jit.fast_tlb.lookup_write(el, ENTRY), None);
 }
 

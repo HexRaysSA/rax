@@ -2,9 +2,24 @@
 
 use super::*;
 use crate::fp::programmed_enables;
+use rax_contracts::retirement::ErrorRetirement;
+use rax_contracts::{RetirementRun, RetirementStop, budget};
+use rax_core::sync::kick_bits;
+use rax_core::timing;
 
 /// Packets per `run` batch before the vCPU yields to its caller.
 const RUN_BATCH_PACKETS: u64 = 100_000;
+
+/// The same for a thread whose peers can wait for the same host thread.
+const THREAD_BATCH_PACKETS: u64 = 4096;
+
+/// Smaller budgets step single packets. The preparation of a run with native
+/// regions costs more than it saves them.
+const REGION_BUDGET: u64 = 64;
+
+/// Packets of `step_insns` before the vCPU looks for requests of other
+/// threads.
+const KICK_PACKETS: u64 = 1 << 14;
 
 impl HexagonVcpu {
     fn require_hvm_context(&self, present: bool) -> Result<()> {
@@ -47,6 +62,78 @@ impl HexagonVcpu {
             return Ok(Some(VcpuExit::GdbStep));
         }
         Ok(exit)
+    }
+
+    /// Prepare for `advance`, which stops in front of the packet at `until`.
+    /// Memory and state may have changed since the last call.
+    fn begin_run(&mut self, until: Option<u64>) {
+        #[cfg(all(
+            feature = "smir-jit",
+            any(target_arch = "x86_64", target_arch = "aarch64")
+        ))]
+        {
+            self.begin_regions();
+            self.stop_regions_at(until.and_then(|pc| u32::try_from(pc).ok()));
+        }
+        #[cfg(not(all(
+            feature = "smir-jit",
+            any(target_arch = "x86_64", target_arch = "aarch64")
+        )))]
+        let _ = until;
+    }
+
+    /// Attempt between one and `limit` packets. Returns their number, which
+    /// includes packets that entered an exception instead of retiring.
+    fn advance(&mut self, limit: u64) -> Result<(u64, Option<VcpuExit>)> {
+        #[cfg(all(
+            feature = "smir-jit",
+            any(target_arch = "x86_64", target_arch = "aarch64")
+        ))]
+        return self.step_regions(limit);
+        #[cfg(not(all(
+            feature = "smir-jit",
+            any(target_arch = "x86_64", target_arch = "aarch64")
+        )))]
+        {
+            let _ = limit;
+            Ok((1, self.step_counted()?))
+        }
+    }
+
+    /// The part of `step_insns` that can use regions. The packet at the
+    /// current address executes unless it is the one at `until`.
+    fn step_batch(
+        &mut self,
+        budget: u64,
+        until: Option<u64>,
+        attempted: &mut u64,
+    ) -> Result<Option<VcpuExit>> {
+        let mut left = budget;
+        while left != 0 {
+            *attempted = self.current_pc();
+            if until == Some(*attempted) {
+                break;
+            }
+            // The regions look for changed code and translations themselves.
+            // All other requests end the batch.
+            if left != budget && self.kick.peek() & !kick_bits::RUN_NOTIFICATIONS != 0 {
+                break;
+            }
+            let result = self.advance(left.min(KICK_PACKETS));
+            #[cfg(all(
+                feature = "smir-jit",
+                any(target_arch = "x86_64", target_arch = "aarch64")
+            ))]
+            {
+                *attempted = self.attempted_pc().into();
+            }
+            let (packets, exit) = result?;
+            if exit.is_some() {
+                return Ok(exit);
+            }
+            left -= packets;
+        }
+        Ok(None)
     }
 }
 
@@ -219,28 +306,58 @@ impl VCpu for HexagonVcpu {
         }
         // A short time slice lets a polling coordinator yield to workers.
         let batch = if self.core.is_some() {
-            64
+            THREAD_BATCH_PACKETS
         } else {
             RUN_BATCH_PACKETS
         };
-        for _ in 0..batch {
-            #[cfg(all(
-                feature = "smir-jit",
-                any(target_arch = "x86_64", target_arch = "aarch64")
-            ))]
-            let step = self.step_hot();
-            #[cfg(not(all(
-                feature = "smir-jit",
-                any(target_arch = "x86_64", target_arch = "aarch64")
-            )))]
-            let step = self.step_counted();
-            if let Some(exit) = step? {
+        self.begin_run(None);
+        let mut left = batch;
+        while left != 0 {
+            let (packets, exit) = self.advance(left)?;
+            if let Some(exit) = exit {
                 return Ok(exit);
             }
+            left -= packets;
         }
         // The end of a batch: yield as the other software vCPUs do. The VMM
         // loop treats `Hlt` as an idle point and runs the vCPU again.
         Ok(VcpuExit::Hlt)
+    }
+
+    /// Exceptions count as attempts, so a packet that faults forever cannot
+    /// keep the caller waiting. The clock of the VM has the time of all
+    /// earlier packets when an access to a device returns to the caller.
+    fn run_retirement_budget(&mut self, budget: u64) -> Result<RetirementRun> {
+        if budget < REGION_BUDGET {
+            return budget::run(self, budget, ErrorRetirement::NoRetirement);
+        }
+        let stopped = |retired, stop| Ok(RetirementRun { retired, stop });
+        if let Err(error) = self.finish_publication() {
+            return stopped(0, RetirementStop::Fault(error));
+        }
+        if self.halted {
+            return stopped(0, RetirementStop::Exit(VcpuExit::Hlt));
+        }
+        self.begin_run(None);
+        let mut attempts = 0;
+        let mut retired = 0;
+        while attempts < budget {
+            let before = self.packets;
+            let result = self.advance(budget - attempts);
+            let completed = self.packets.wrapping_sub(before);
+            timing::record_retirement(completed);
+            retired += completed;
+            match result {
+                Err(error) => return stopped(retired, RetirementStop::Fault(error)),
+                Ok((_, Some(exit))) => return stopped(retired, RetirementStop::Exit(exit)),
+                Ok((packets, None)) => attempts += packets,
+            }
+        }
+        if retired < budget {
+            stopped(retired, RetirementStop::StateChange)
+        } else {
+            stopped(retired, RetirementStop::BudgetExhausted)
+        }
     }
 
     fn step_insn(&mut self) -> Result<Option<VcpuExit>> {
@@ -249,6 +366,36 @@ impl VCpu for HexagonVcpu {
             return Ok(Some(VcpuExit::Hlt));
         }
         self.step_counted()
+    }
+
+    fn step_insns(
+        &mut self,
+        budget: u64,
+        until: Option<u64>,
+        attempted: &mut u64,
+    ) -> Result<Option<VcpuExit>> {
+        *attempted = self.current_pc();
+        if budget == 0 || until == Some(*attempted) {
+            return Ok(None);
+        }
+        self.finish_publication()?;
+        if self.halted {
+            return Ok(Some(VcpuExit::Hlt));
+        }
+        if budget < REGION_BUDGET {
+            for _ in 0..budget {
+                *attempted = self.current_pc();
+                if until == Some(*attempted) {
+                    break;
+                }
+                if let Some(exit) = self.step_counted()? {
+                    return Ok(Some(exit));
+                }
+            }
+            return Ok(None);
+        }
+        self.begin_run(until);
+        self.step_batch(budget, until, attempted)
     }
 
     /// One step is one VLIW packet.

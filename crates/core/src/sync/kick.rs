@@ -11,7 +11,7 @@
 //!    halted (`HLT`, `WFI`, `WFE`, `MWAIT`, offline AP/hart) and wakes
 //!    immediately on [`VcpuKick::raise`].
 
-use std::sync::atomic::{AtomicU32, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU32, Ordering, fence};
 use std::sync::{Arc, Condvar, Mutex, RwLock};
 use std::time::{Duration, Instant};
 
@@ -35,10 +35,13 @@ pub mod kick_bits {
     pub const STOP: u32 = 1 << 7;
     /// Generic wait wakeup (`SEV`, exclusive monitor clear, `MONITOR`/`MWAIT` store).
     pub const WAKE: u32 = 1 << 8;
+    /// Host pointers for direct stores became invalid, for example because
+    /// another processor reserves a page.
+    pub const STORES: u32 = 1 << 9;
     /// Transient run-loop notifications cleared on vCPU turn/slice entry.
     /// Control bits (`QUIESCE`, `DEBUG`, `SIGNAL`, `STOP`) remain sticky until
     /// their owning protocol consumes them.
-    pub const RUN_NOTIFICATIONS: u32 = IRQ | IPI | TLB | SMC | WAKE;
+    pub const RUN_NOTIFICATIONS: u32 = IRQ | IPI | TLB | SMC | WAKE | STORES;
 }
 
 /// Optional host-backend callback to break an in-flight kernel/hypervisor entry.
@@ -57,6 +60,8 @@ pub struct VcpuKick {
     bits: AtomicU32,
     /// Monotonic notification counter preventing lost wakeups on `wait_cv`.
     seq: AtomicU32,
+    /// See [`Self::begin_direct_stores`].
+    stores_directly: AtomicBool,
     wait_lock: Mutex<()>,
     wait_cv: Condvar,
     backend: RwLock<Option<Arc<dyn BackendKick>>>,
@@ -83,6 +88,7 @@ impl VcpuKick {
         Self {
             bits: AtomicU32::new(0),
             seq: AtomicU32::new(0),
+            stores_directly: AtomicBool::new(false),
             wait_lock: Mutex::new(()),
             wait_cv: Condvar::new(),
             backend: RwLock::new(None),
@@ -126,6 +132,34 @@ impl VcpuKick {
     #[inline]
     pub fn clear(&self, mask: u32) {
         self.bits.fetch_and(!mask, Ordering::Release);
+    }
+
+    /// Announce that this vCPU enters code that stores through host pointers and
+    /// does not look at the reasons before each store. Returns the reasons that
+    /// are pending. With [`kick_bits::TLB`] among them, the vCPU has to drop its
+    /// pointers before it stores: [`Self::may_store_with_old_pointers`] has
+    /// possibly missed the announcement.
+    #[inline]
+    pub fn begin_direct_stores(&self) -> u32 {
+        // Both accesses are sequentially consistent, so the load cannot come first.
+        self.stores_directly.store(true, Ordering::SeqCst);
+        self.bits.load(Ordering::SeqCst)
+    }
+
+    /// End the code that [`Self::begin_direct_stores`] has announced.
+    #[inline]
+    pub fn end_direct_stores(&self) {
+        self.stores_directly.store(false, Ordering::Release);
+    }
+
+    /// Whether the vCPU can still store through a host pointer from before the
+    /// last [`kick_bits::TLB`] that the calling thread knows to be raised.
+    pub fn may_store_with_old_pointers(&self) -> bool {
+        // The request was raised before. With `Self::begin_direct_stores`, either
+        // this thread sees the announcement or the vCPU sees the request.
+        fence(Ordering::SeqCst);
+        self.stores_directly.load(Ordering::SeqCst)
+            && self.bits.load(Ordering::SeqCst) & kick_bits::TLB != 0
     }
 
     /// Register or replace the host backend kick callback (e.g. KVM or HVF).
@@ -264,6 +298,25 @@ mod tests {
         assert_eq!(kick.take(kick_bits::IRQ), kick_bits::IRQ);
         assert_eq!(kick.peek(), 0);
         assert!(calls.load(Ordering::Relaxed) >= 1);
+    }
+
+    #[test]
+    fn old_pointers_end_with_the_code_or_the_request() {
+        let kick = VcpuKick::new();
+        kick.raise(kick_bits::TLB);
+        assert!(!kick.may_store_with_old_pointers(), "nothing runs");
+        assert_eq!(kick.begin_direct_stores(), kick_bits::TLB);
+        assert!(kick.may_store_with_old_pointers());
+        kick.end_direct_stores();
+        assert!(!kick.may_store_with_old_pointers());
+
+        assert_eq!(kick.take(kick_bits::TLB), kick_bits::TLB);
+        assert_eq!(kick.begin_direct_stores(), 0);
+        assert!(!kick.may_store_with_old_pointers(), "no request");
+        kick.raise(kick_bits::TLB);
+        assert!(kick.may_store_with_old_pointers());
+        kick.take(kick_bits::TLB);
+        assert!(!kick.may_store_with_old_pointers());
     }
 
     #[test]

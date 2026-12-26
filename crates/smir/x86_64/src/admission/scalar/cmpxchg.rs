@@ -2,17 +2,20 @@
 //!
 //! The x86 lifter expands a memory `CMPXCHG` into
 //! `Mov v_src,src ; Mov v_acc,RAX ; Load v_old,[mem] ; Cmp v_acc,v_old ;
-//!  SetCC v_eq,Eq ; Select v_new,v_eq,v_src,v_old ; PredStore v_new,v_eq,[mem] ;
+//!  SetCC v_eq,Eq ; Select v_new,v_eq,v_src,v_old ; Store v_new,[mem] ;
 //!  CMove RAX,v_old,Ne`.
+//!
+//! The store does not depend on the comparison. The destination receives a write
+//! cycle in both cases (Intel SDM Vol. 2A, CMPXCHG), so a mismatch also sets the
+//! dirty bit of the page and faults on a read-only one.
 //!
 //! Optimization folds either snapshot `Mov` into its consumer and deletes the
 //! accumulator write-back when RAX is dead, so the recognizer accepts the whole
 //! family. Every intermediate value is virtual, which is what kept the
 //! instruction off the native tier.
 //!
-//! Note that a `LOCK`-prefixed `CMPXCHG` lifts to the same predicated shape:
-//! the emulator provides no stronger indivisibility in either interpreter, so
-//! the fused native form reproduces interpretation exactly.
+//! `CMPXCHG` behind a `LOCK` prefix lifts to `Cas` instead, which a staged
+//! block performs with a locked host instruction (`lower/staged/atomic.rs`).
 
 use rax_smir::ir::SmirBlock;
 use rax_smir::ir::types::{Address, MemWidth, OpWidth, VReg};
@@ -168,20 +171,15 @@ pub(crate) fn x86_jit_cmpxchg_sequence<'a>(
         .ops
         .get(cursor + 4)
         .filter(|op| same_instruction(op))?;
-    let OpKind::PredStore {
-        src: SrcOperand::Reg(stored),
-        cond: store_cond,
+    let OpKind::Store {
+        src: stored,
         addr: store_addr,
         width: store_width,
     } = &store.kind
     else {
         return None;
     };
-    if stored != new_value
-        || store_cond != matched
-        || store_addr != addr
-        || *store_width != *mem_width
-    {
+    if stored != new_value || store_addr != addr || *store_width != *mem_width {
         return None;
     }
 
@@ -216,7 +214,7 @@ pub(crate) fn x86_jit_cmpxchg_sequence<'a>(
 
     // Every virtual the shape introduces must be consumed exactly by it.
     let expected_old_uses = 2 + usize::from(writes_accumulator);
-    if virtual_uses.get(old) != Some(&expected_old_uses) || virtual_uses.get(matched) != Some(&2) {
+    if virtual_uses.get(old) != Some(&expected_old_uses) || virtual_uses.get(matched) != Some(&1) {
         return None;
     }
     for (snapshot, _) in &snapshots {

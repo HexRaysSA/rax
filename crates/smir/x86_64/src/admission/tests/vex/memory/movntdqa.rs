@@ -224,26 +224,19 @@ fn all_64_destination_width_and_wig_cells_are_optimized_admitted_and_lowered() {
             assert_exact_sequence(&function.blocks[0].ops, case);
             let (code, _) = lower(&function);
 
-            let mut alignment_check = vec![0x48, 0xF7, 0xC6];
+            // test esi, imm32
+            let mut alignment_check = vec![0xF7, 0xC6];
             alignment_check.extend_from_slice(&(case.width.bytes() - 1).to_le_bytes());
             assert!(
                 code.windows(alignment_check.len())
                     .any(|window| window == alignment_check),
                 "{level:?} {case:?}: missing alignment mask in {code:02X?}"
             );
-            let mut destination_argument = vec![0xBA];
-            destination_argument.extend_from_slice(&u32::from(case.destination).to_le_bytes());
+            // mov eax, destination | size << 8 | flags << 16
+            let arguments = [0xB8, case.destination, case.width.bytes() as u8];
             assert!(
-                code.windows(destination_argument.len())
-                    .any(|window| window == destination_argument),
-                "{level:?} {case:?}: missing destination argument in {code:02X?}"
-            );
-            let mut size_argument = vec![0xB9];
-            size_argument.extend_from_slice(&case.width.bytes().to_le_bytes());
-            assert!(
-                code.windows(size_argument.len())
-                    .any(|window| window == size_argument),
-                "{level:?} {case:?}: missing transfer size in {code:02X?}"
+                code.windows(5).any(|window| window[..3] == arguments),
+                "{level:?} {case:?}: missing destination and transfer size in {code:02X?}"
             );
             let helper_call = host_c_helper_reference(crate::X86_GUEST_VEC_LOAD_FN_OFFSET);
             assert!(

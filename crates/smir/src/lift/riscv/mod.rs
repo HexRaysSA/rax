@@ -1,7 +1,10 @@
 //! RISC-V instruction lifter for SMIR.
 //!
-//! This module lifts RISC-V instructions to SMIR operations.
-//! Supports RV64I base, M (multiply/divide), A (atomics), and C (compressed) extensions.
+//! Integer, multiply, atomic, bit-manipulation, compressed and vendor
+//! instructions of RV32 and RV64 become generic SMIR operations. Scalar
+//! floating-point arithmetic, table-driven cryptography and vector instructions
+//! become `RvFp`, `RvIntCrypto` and `RvVector`, which have the exact
+//! architectural result.
 
 use crate::ir::types::*;
 use crate::ir::{SmirBlock, SmirFunction};
@@ -20,6 +23,7 @@ mod memory;
 mod multiply_divide;
 mod system;
 mod vector;
+mod vendor;
 
 /// A term in a SHA/SM3 xor-fold: a rotate / shift / identity of the source.
 #[derive(Clone, Copy)]
@@ -119,6 +123,8 @@ pub struct RiscVExtensions {
     pub svinval: bool,
     /// V extension: Vector instructions
     pub v: bool,
+    /// Xsoteria vendor extension: RV32 bit-manipulation custom instructions
+    pub xsoteria: bool,
     /// XAndesPerf vendor extension: Andes performance custom instructions
     pub xandes: bool,
     /// XThead vendor extension: T-Head/Xuantie custom instructions
@@ -170,6 +176,7 @@ impl RiscVExtensions {
             h: true,
             svinval: true,
             v: true,
+            xsoteria: false,
             xandes: false,
             xthead: false,
             xhazard3: false,

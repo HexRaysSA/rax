@@ -298,14 +298,14 @@ fn replay_fails_closed_without_exact_defined_source_provenance() {
 
 fn upper_clear_postlude(destination: u8) -> Vec<u8> {
     assert!(destination < 16);
-    let mut bytes = vec![0x9C, 0x50, 0x48, 0x8B, 0x45, X86_STATE_PTR_AT_RBP as u8];
+    let mut bytes = vec![0x50, 0x48, 0x8B, 0x45, X86_STATE_PTR_AT_RBP as u8];
     let upper = X86_GUEST_ZMM_OFFSET + i32::from(destination) * 64 + 32;
     for offset in (upper..upper + 32).step_by(8) {
         bytes.extend_from_slice(&[0x48, 0xC7, 0x80]);
         bytes.extend_from_slice(&(offset as u32).to_le_bytes());
         bytes.extend_from_slice(&[0, 0, 0, 0]);
     }
-    bytes.extend_from_slice(&[0x58, 0x9D]);
+    bytes.push(0x58);
     bytes
 }
 

@@ -38,6 +38,13 @@ pub(in crate::cpu::jit) unsafe extern "C" fn rax_jit_mem_store(
     {
         return 1;
     }
+    // The guest can write to its code through another mapping, too.
+    if [addr, last]
+        .into_iter()
+        .any(|address| vcpu.mmu.aliases_own_code(address, &vcpu.sregs))
+    {
+        return 0;
+    }
     // Verify mode: record the pre-store value so the region's writes can be
     // undone and the interpreter re-run for a store-sound differential. The
     // old-value read must NOT pollute the access trace (it is bookkeeping, not

@@ -166,7 +166,7 @@ impl Mmu {
                 let mapping = TlbEntry {
                     vpn: tlb_vpn,
                     phys_base: entry & ADDRESS_MASK & !offset_mask,
-                    generation: self.tlb_generation,
+                    generation: self.generation_of(entry, sregs),
                     page_shift: shift as u8,
                     writable,
                     user,
@@ -178,6 +178,9 @@ impl Mmu {
                 if matches!(access, AccessType::Write) && !dirty {
                     self.set_paging_status(address, flags::DIRTY)?;
                     dirty = true;
+                }
+                if shift > 12 {
+                    self.large_pages.insert(vaddr, shift as u8);
                 }
                 self.tlb[tlb_index] = TlbEntry { dirty, ..mapping };
                 return Ok(mapping.phys_base | (vaddr & offset_mask));

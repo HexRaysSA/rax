@@ -4,6 +4,7 @@ use rax_contracts::VcpuExit;
 use rax_core::error::Result;
 
 use crate::cpu::{InsnContext, X86_64Vcpu};
+use crate::decode::forms::legacy::prefix_is_reserved;
 use crate::execute;
 use crate::execute::crypto::aes;
 use crate::execute::crypto::sha;
@@ -49,9 +50,15 @@ impl X86_64Vcpu {
         // cells, including when a redundant 66 prefix is also present. RAX's
         // fixed CPUID profile clears CPUID.07H:ECX.KL[23], so every form raises
         // #UD before observing ModR/M, memory, or architectural operands.
-        if is_profile_disabled_key_locker(ctx, opcode3) {
+        if is_profile_disabled_key_locker(ctx, opcode3)
+            || prefix_is_reserved(2, opcode3, ctx.operand_size_override, ctx.rep_prefix)
+        {
             return self.inject_undefined_instruction();
         }
+        if let Some(fault) = self.refuse_legacy_vector_registers(ctx, 2, opcode3) {
+            return fault;
+        }
+        ctx.set_operand_alignment(2, opcode3);
 
         match opcode3 {
             // ===== SSSE3 Instructions (0x00-0x0B, 0x1C-0x1E) =====

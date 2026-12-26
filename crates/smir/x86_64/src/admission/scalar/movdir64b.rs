@@ -7,6 +7,9 @@
 //!   `VLoad { dst: tmp, addr: src, width: VecWidth::V512 }`
 //!   `VStore { src: tmp, addr: dst, width: VecWidth::V512 }`
 //!
+//! Code with segment bases checks the destination offset and stores to that
+//! offset behind the base of ES.
+//!
 //! Recognizing the 3-op transfer tail lets the JIT lower `MOVDIR64B` through
 //! `X86CheckAlignment(64)` + `vec_load_fn(scratch)` + `vec_store_fn(scratch)`
 //! on EVERY x86-64 host with zero AVX-512 requirement and zero virtual register
@@ -16,7 +19,7 @@ use std::collections::HashMap;
 
 use rax_smir::ir::SmirBlock;
 use rax_smir::ir::ops::OpKind;
-use rax_smir::ir::types::{Address, VReg, VecWidth};
+use rax_smir::ir::types::{Address, ArchReg, VReg, VecWidth, X86Reg};
 
 /// Validated 3-op `MOVDIR64B` transfer tail.
 pub(crate) struct X86JitMovdir64b<'a> {
@@ -24,6 +27,28 @@ pub(crate) struct X86JitMovdir64b<'a> {
     pub(crate) guest_pc: u64,
     pub(crate) src_addr: &'a Address,
     pub(crate) dst_addr: &'a Address,
+}
+
+/// Whether `checked` is `destination` or its offset behind the base of ES.
+fn is_destination_offset(checked: &Address, destination: &Address) -> bool {
+    let offset = |address: &Address| match *address {
+        Address::SegmentRel {
+            segment: VReg::Arch(ArchReg::X86(X86Reg::EsBase)),
+            base: Some(base),
+            index: None,
+            disp: 0,
+            ..
+        } => Some(Address::Direct(base)),
+        _ => None,
+    };
+    checked == destination
+        || match (checked, destination) {
+            (Address::X86Addr16(checked), Address::X86Addr16(destination))
+            | (Address::X86Addr32(checked), Address::X86Addr32(destination)) => {
+                offset(destination).as_ref() == Some(&**checked)
+            }
+            _ => false,
+        }
 }
 
 /// Recognize the exact 3-op `MOVDIR64B` transfer tail starting at `index`.
@@ -70,7 +95,7 @@ pub(crate) fn x86_jit_movdir64b_sequence<'a>(
     else {
         return None;
     };
-    if stored != tmp || checked_dst != dst_addr {
+    if stored != tmp || !is_destination_offset(checked_dst, dst_addr) {
         return None;
     }
     if virtual_definitions.get(tmp) != Some(&1) || virtual_uses.get(tmp) != Some(&1) {

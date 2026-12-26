@@ -3,7 +3,7 @@
 use rax_contracts::VcpuExit;
 use rax_core::error::{Error, Result};
 
-use super::call::{near_branch_op_size, validate_far_selector};
+use super::call::{call_far_protected_or_real, near_branch_op_size, validate_far_selector};
 use super::{X86FarCallLoadFault, X86FarJumpLoadFault};
 use crate::cpu::{InsnContext, X86_64Vcpu};
 use crate::execute::data::stack_op_size;
@@ -12,11 +12,11 @@ use rax_core::width::OpWidth;
 
 /// Group 4: INC/DEC r/m8 (0xFE)
 pub fn group4(vcpu: &mut X86_64Vcpu, ctx: &mut InsnContext) -> Result<Option<VcpuExit>> {
-    let has_rex = ctx.rex.is_some();
+    let has_rex = ctx.has_any_rex();
     let modrm_start = ctx.cursor;
     let modrm = ctx.consume_u8()?;
     let op = (modrm >> 3) & 0x07;
-    let rm = (modrm & 0x07) | ctx.rex_b();
+    let rm = (modrm & 0x07) | ctx.any_rex_b();
 
     match op {
         0 => {
@@ -215,44 +215,8 @@ fn group5_call_far(
     // Read offset and selector from memory
     let offset = vcpu.read_mem(addr, offset_size)?;
     let selector = vcpu.mmu.read_u16(addr + offset_size as u64, &vcpu.sregs)?;
-    validate_far_selector(vcpu, selector)?;
-    let old_cpl = vcpu.sregs.cs.selector & 0x3;
-    let new_cpl = selector & 0x3;
-    if new_cpl != old_cpl {
-        return Err(Error::Emulator(
-            "CALL FAR privilege change not supported".to_string(),
-        ));
-    }
-
-    // Push return CS:IP
-    let old_cs = vcpu.get_sreg(1);
     let ret_addr = vcpu.regs.rip + ctx.cursor as u64;
-
-    match ctx.op_size {
-        2 => {
-            vcpu.push16(old_cs)?;
-            vcpu.push16(ret_addr as u16)?;
-        }
-        4 => {
-            vcpu.push32(old_cs as u32)?;
-            vcpu.push32(ret_addr as u32)?;
-        }
-        8 => {
-            vcpu.push64(old_cs as u64)?;
-            vcpu.push64(ret_addr)?;
-        }
-        _ => {
-            return Err(Error::Emulator(format!(
-                "CALL FAR m16:16/m16:32 invalid return size: {}",
-                ctx.op_size
-            )));
-        }
-    }
-
-    // Compatibility/legacy execution retains the historical lenient loader.
-    vcpu.load_code_segment_far_jmp(selector);
-    vcpu.regs.rip = offset;
-    Ok(None)
+    call_far_protected_or_real(vcpu, offset_size, selector, offset, ret_addr)
 }
 
 /// JMP FAR m16:16/m16:32/m16:64 (0xFF /5), cold path.
@@ -384,7 +348,7 @@ pub fn group5(vcpu: &mut X86_64Vcpu, ctx: &mut InsnContext) -> Result<Option<Vcp
     let modrm_start = ctx.cursor;
     let modrm = ctx.consume_u8()?;
     let op = (modrm >> 3) & 0x07;
-    let rm = (modrm & 0x07) | ctx.rex_b();
+    let rm = (modrm & 0x07) | ctx.any_rex_b();
     let op_size = ctx.op_size;
 
     match op {

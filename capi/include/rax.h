@@ -1655,7 +1655,9 @@ RAX_API uint32_t rax_vm_vcpu_count(const rax_vm *vm);
 RAX_API rax_status rax_vm_mem_map(rax_vm *vm, uint64_t addr, uint64_t size,
                                   uint32_t perms);
 
-/* Read/write shared guest physical RAM (coherent across all vCPUs). */
+/* Read/write shared guest physical RAM (coherent across all vCPUs). A write
+ * ends the exclusive reservations that it overlaps, and the next rax_vm_run
+ * executes code that it replaced. */
 RAX_API rax_status rax_vm_mem_read(const rax_vm *vm, uint64_t addr, void *buf,
                                    size_t len);
 RAX_API rax_status rax_vm_mem_write(rax_vm *vm, uint64_t addr,
@@ -1674,7 +1676,8 @@ RAX_API rax_status rax_vm_vcpu_reg_write_u64(rax_vm *vm, uint32_t vcpu_id,
 
 /* Execute all vCPUs concurrently (in AUTO/PARALLEL mode when vcpu_count > 1)
  * or deterministically round-robin until max_insns_per_vcpu (0 = unlimited),
- * timeout_us (0 = none), rax_vm_stop, or guest halt/fault. */
+ * timeout_us (0 = none), rax_vm_stop, or guest halt/fault. An instruction that
+ * takes the guest to an exception handler instead of completing counts, too. */
 RAX_API rax_status rax_vm_run(rax_vm *vm, uint64_t max_insns_per_vcpu,
                               uint64_t timeout_us);
 

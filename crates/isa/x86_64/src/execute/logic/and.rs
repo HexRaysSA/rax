@@ -7,7 +7,7 @@ use crate::cpu::{InsnContext, X86_64Vcpu};
 
 /// AND r/m8, r8 (0x20)
 pub fn and_rm8_r8(vcpu: &mut X86_64Vcpu, ctx: &mut InsnContext) -> Result<Option<VcpuExit>> {
-    let has_rex = ctx.rex.is_some();
+    let has_rex = ctx.has_any_rex();
     let (reg, rm, is_memory, addr, _) = vcpu.decode_modrm(ctx)?;
     let src = vcpu.get_reg8(reg, has_rex);
 
@@ -75,7 +75,7 @@ pub fn and_rm_r(vcpu: &mut X86_64Vcpu, ctx: &mut InsnContext) -> Result<Option<V
 
 /// AND r8, r/m8 (0x22)
 pub fn and_r8_rm8(vcpu: &mut X86_64Vcpu, ctx: &mut InsnContext) -> Result<Option<VcpuExit>> {
-    let has_rex = ctx.rex.is_some();
+    let has_rex = ctx.has_any_rex();
     let (reg, rm, is_memory, addr, _) = vcpu.decode_modrm(ctx)?;
     let dst = vcpu.get_reg8(reg, has_rex);
 

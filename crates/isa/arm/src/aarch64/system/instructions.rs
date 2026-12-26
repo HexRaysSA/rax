@@ -149,9 +149,7 @@ impl AArch64Cpu {
         // broadcast the epoch bump and kick peer PEs out of any active JIT loop.
         if crn == 8 {
             self.invalidate_cached_translations();
-            if let Some(ref coherency) = self.cluster_coherency {
-                coherency.broadcast_tlbi(self.gic_cpu_id);
-            }
+            self.broadcast_tlbi();
         } else if crn == 7 && matches!(crm, 1 | 5) {
             // Only `IC IVAU` (op1=3, CRn=7, CRm=5, op2=1) has an address operand.
             #[cfg(all(
@@ -167,9 +165,7 @@ impl AArch64Cpu {
                 any(target_arch = "aarch64", target_arch = "x86_64")
             )))]
             let page = None;
-            if let Some(ref coherency) = self.cluster_coherency {
-                coherency.broadcast_ic(self.gic_cpu_id, page);
-            }
+            self.broadcast_ic(page);
         }
 
         // Everything else, such as cleaning the data cache, is a no-op.
@@ -295,7 +291,7 @@ impl AArch64Cpu {
             match op2 {
                 0b010 => {
                     // CLREX invalidates this PE's local exclusive reservation.
-                    self.memory.clear_exclusive();
+                    self.clear_exclusive_monitor();
                     Ok(CpuExit::Continue)
                 }
                 0b100 => {
@@ -305,6 +301,7 @@ impl AArch64Cpu {
                         _ => rax_model_arm::common::memory::BarrierKind::FullSystem,
                     };
                     self.memory.data_barrier(kind);
+                    self.complete_maintenance();
                     Ok(CpuExit::Continue) // DSB
                 }
                 0b101 => {
@@ -328,6 +325,7 @@ impl AArch64Cpu {
                 0b001 if matches!(crm, 0b0010 | 0b0110 | 0b1010 | 0b1110) => {
                     self.memory
                         .data_barrier(rax_model_arm::common::memory::BarrierKind::FullSystem);
+                    self.complete_maintenance();
                     Ok(CpuExit::Continue) // DSB nXS
                 }
                 _ => Err(ArmError::UndefinedInstruction(insn)),

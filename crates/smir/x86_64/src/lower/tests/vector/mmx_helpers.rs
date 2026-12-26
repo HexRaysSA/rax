@@ -186,6 +186,7 @@ fn lower_mmx_movq_memory(is_load: bool) -> Vec<u8> {
     });
 
     let mut lowerer = X86_64Lowerer::new();
+    lowerer.set_inline_shared_code(true);
     lowerer.set_mem_helpers(true);
     lowerer.set_preserve_mmx_helpers(true);
     let result = lowerer.lower_function(&function).unwrap();
@@ -269,6 +270,7 @@ fn lower_lifted_mmx_memory(bytes: &[u8], level: rax_smir::optimize::OptLevel) ->
     );
 
     let mut lowerer = X86_64Lowerer::new();
+    lowerer.set_inline_shared_code(true);
     lowerer.set_mem_helpers(true);
     lowerer.set_preserve_mmx_helpers(true);
     let result = lowerer

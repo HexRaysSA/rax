@@ -27,7 +27,7 @@ pub fn validate_x86_retirement(
             return Err("missing x86 retirement source instruction");
         };
         let next = pc
-            .checked_add(instruction.as_slice().len() as u64)
+            .checked_add(instruction.guest_len() as u64)
             .ok_or("x86 retirement PC overflow")?;
         if pc != block.guest_pc
             || block.ops.iter().any(|op| {

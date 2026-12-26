@@ -736,4 +736,5 @@ mod registers_ext;
 mod riscv_state;
 mod run_loop;
 mod user_mode;
+mod vm;
 mod x86_faultin;

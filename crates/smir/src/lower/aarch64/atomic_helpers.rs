@@ -5,6 +5,8 @@
 //! must never emit raw host LSE / `LDXR` / `LDP` / `STP` against guest virtual
 //! addresses; they route through the CPU's MMU-translated runtime callbacks in
 //! [`Aarch64GuestRegs`], preserving fault precision and non-replay guarantees.
+//! A compare-and-swap accesses a page that the inline fast TLB maps itself; see
+//! `fast_atomic`.
 
 use crate::abi::aarch64::Aarch64GuestRegs;
 use crate::abi::aarch64::x86_64::{encode_atomic_op, encode_memory_order};

@@ -6,7 +6,15 @@ use serde::{Deserialize, Serialize};
 use std::sync::Arc;
 
 pub const CONTEXTS: usize = 4;
-pub type Bank = [Option<Arc<Registers>>; CONTEXTS];
+/// None stands for registers that are all zero.
+pub type Context = Option<Arc<Registers>>;
+pub type Bank = [Context; CONTEXTS];
+
+/// Whether two references name one register file. Other files can still have
+/// the same contents.
+pub fn same_context(a: &Context, b: &Context) -> bool {
+    a.as_ref().map(Arc::as_ptr) == b.as_ref().map(Arc::as_ptr)
+}
 
 #[derive(Default, Debug, PartialEq, Eq, Clone, Serialize, Deserialize)]
 pub struct Registers {
@@ -38,6 +46,11 @@ impl Hardware {
         // The V68N profile accepts 0..3 as aliases of the documented
         // assignments 4..7. The high XA bit is still visible on readback.
         (self.get(SSR) >> 27) as usize & (CONTEXTS - 1)
+    }
+
+    /// The register file that this thread selects.
+    pub fn vector_context(&self) -> &Context {
+        &self.hvx[self.vector_index()]
     }
 
     pub fn vectors(&self, index: usize) -> &Registers {

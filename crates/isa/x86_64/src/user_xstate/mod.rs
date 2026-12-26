@@ -23,6 +23,7 @@
 
 use super::X86_64Vcpu;
 use super::mxcsr_value_is_valid;
+use crate::cpu::FpuState;
 
 /// Size of the legacy (`FXSAVE`) region.
 pub const XSAVE_LEGACY_SIZE: usize = 512;
@@ -70,8 +71,8 @@ impl X86_64Vcpu {
 
     /// The bytes `XSAVE` (the 64-bit form, `XSAVE64`) stores for the
     /// components in `rfbm & XCR0`, in the standard format. XSTATE_BV
-    /// reports every saved component as modified, as the instruction does
-    /// when it does not track the init optimization. Per SDM Vol. 1 §13.7,
+    /// reports every saved component as in use, which SDM Vol. 1 §13.6 also
+    /// permits for a component in its initial configuration. Per SDM Vol. 1 §13.7,
     /// the only header field `XSAVE` stores is XSTATE_BV; the reserved bytes
     /// of the legacy region (5, the six bytes after each ST register,
     /// 416-511) are not stored either.
@@ -342,7 +343,7 @@ impl X86_64Vcpu {
         self.fpu.control_word = half(0);
         self.fpu.status_word = half(2);
         self.fpu.top = ((self.fpu.status_word >> 11) & 7) as u8;
-        self.fpu.last_opcode = half(6);
+        self.fpu.last_opcode = half(6) & FpuState::OPCODE_BITS;
         self.fpu.instr_ptr = quad(8);
         self.fpu.data_ptr = quad(16);
         for i in 0..8 {

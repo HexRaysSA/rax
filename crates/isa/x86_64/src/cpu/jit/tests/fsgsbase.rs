@@ -296,6 +296,7 @@ fn jit_fsgsbase_state_is_coherent_across_interpreter_callouts() {
         .unwrap();
     let mut vcpu = test_vcpu(memory);
     vcpu.set_jit_call(true);
+    vcpu.set_jit_chained_calls(false);
     vcpu.regs.rax = 0xFFFF_8000_89AB_CDEF;
     vcpu.regs.rcx = 0x0000_7FFF_7654_3210;
 

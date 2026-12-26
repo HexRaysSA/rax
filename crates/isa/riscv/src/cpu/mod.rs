@@ -7,11 +7,13 @@
 //! wait-for-interrupt, or a synchronous trap).
 
 use std::collections::HashMap;
+use std::hash::{BuildHasherDefault, Hasher};
 
 use rax_model_riscv::{Insn, MemError, Memory, Xlen};
 
 pub mod checkpoint;
 mod identity;
+mod spin_wait;
 mod state_transfer;
 mod stepping;
 mod user_mode;
@@ -20,9 +22,31 @@ mod user_mode;
     feature = "smir-jit",
     any(target_arch = "x86_64", target_arch = "aarch64")
 ))]
-pub use crate::jit::RiscVJitStats;
+pub use crate::jit::{NativeOutcome, NativeRun, RiscVJitStats, SliceOptions, SliceTime};
 pub use rax_model_riscv::vector::{VLEN, VLENB};
 pub use rax_model_riscv::{Priv, RiscVConfig, RiscVExit, Trap, cause};
+
+/// Hasher for the 12-bit CSR numbers. Trap handlers access these registers so
+/// often that the default hasher would dominate the access.
+#[derive(Default)]
+pub(crate) struct CsrHasher(u64);
+
+impl Hasher for CsrHasher {
+    fn finish(&self) -> u64 {
+        // Spread the number over the bits that the table uses.
+        self.0.wrapping_mul(0x9e37_79b9_7f4a_7c15)
+    }
+
+    fn write(&mut self, bytes: &[u8]) {
+        for &byte in bytes {
+            self.0 = (self.0 << 8) | u64::from(byte);
+        }
+    }
+
+    fn write_u16(&mut self, number: u16) {
+        self.0 = u64::from(number);
+    }
+}
 
 /// A single RISC-V hart.
 pub struct RiscVCpu {
@@ -58,6 +82,12 @@ pub struct RiscVCpu {
     pub(crate) mhartid: u64,
     pub(crate) jvt: u64,
 
+    // ---- supervisor-mode trap CSRs without a machine-mode view ----
+    pub(crate) sscratch: u64,
+    pub(crate) stvec: u64,
+    pub(crate) scause: u64,
+    pub(crate) stval: u64,
+
     // ---- counters ----
     pub(crate) cycle: u64,
     pub(crate) time: u64,
@@ -74,15 +104,18 @@ pub struct RiscVCpu {
     /// and element strides index naturally.
     pub(crate) v: [u8; 32 * VLENB as usize],
 
-    /// Sparse supervisor trap CSRs and optional vendor registers. Existing
-    /// contexts already use this table for Xsoteria's unmodeled CSR addresses.
-    pub(crate) ext_csr: HashMap<u16, u64>,
+    /// `satp` while it selects a translation, and the unmodeled CSR addresses of
+    /// Xsoteria.
+    pub(crate) ext_csr: HashMap<u16, u64, BuildHasherDefault<CsrHasher>>,
 
     /// Guest memory.
     pub(crate) mem: Box<dyn Memory>,
 
     /// Asynchronous host wakeup / JIT safepoint kick handle.
     pub(crate) kick: std::sync::Arc<rax_core::sync::kick::VcpuKick>,
+
+    /// Scheduling of the host thread, without architectural effect.
+    spin_wait: spin_wait::SpinWait,
 
     /// Opt-in SMIR JIT cache for single-step blocks and bounded run regions. The
     /// ordinary [`step`](Self::step) and [`run`](Self::run) paths never consult it.
@@ -120,6 +153,10 @@ impl RiscVCpu {
             scounteren: 0,
             mhartid: 0,
             jvt: 0,
+            sscratch: 0,
+            stvec: 0,
+            scause: 0,
+            stval: 0,
             cycle: 0,
             time: 0,
             instret: 0,
@@ -129,9 +166,10 @@ impl RiscVCpu {
             vxrm: 0,
             vxsat: 0,
             v: [0; 32 * VLENB as usize],
-            ext_csr: HashMap::new(),
+            ext_csr: HashMap::default(),
             mem,
             kick: std::sync::Arc::new(rax_core::sync::kick::VcpuKick::new()),
+            spin_wait: spin_wait::SpinWait::default(),
             #[cfg(all(
                 feature = "smir-jit",
                 any(target_arch = "x86_64", target_arch = "aarch64")
@@ -177,6 +215,10 @@ impl RiscVCpu {
         self.mcounteren = 0;
         self.scounteren = 0;
         self.jvt = 0;
+        self.sscratch = 0;
+        self.stvec = 0;
+        self.scause = 0;
+        self.stval = 0;
         self.vl = 0;
         self.vtype = 0;
         self.vstart = 0;
@@ -343,6 +385,11 @@ impl RiscVCpu {
 
     /// Write bytes to guest memory.
     pub fn write_memory(&mut self, addr: u64, data: &[u8]) -> Result<(), MemError> {
+        #[cfg(all(
+            feature = "smir-jit",
+            any(target_arch = "x86_64", target_arch = "aarch64")
+        ))]
+        self.jit.invalidate_code();
         self.mem.write(addr, data)
     }
 

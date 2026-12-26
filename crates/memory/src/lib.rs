@@ -6,6 +6,7 @@ pub mod code_pages;
 pub mod guest;
 pub mod layout;
 pub mod mmio;
+pub mod ordering;
 pub mod pc;
 pub mod reservations;
 pub mod riscv;

@@ -920,8 +920,8 @@ fn lowers_xaflag_without_flagm2_via_sysreg_fallback() {
 #[test]
 fn lowers_test_condition_cond_branch_as_b_cond() {
     let mut builder = FunctionBuilder::new(FunctionId(0), 0);
-    let true_target = builder.create_block(4);
-    let false_target = builder.create_block(8);
+    let false_target = builder.create_block(4);
+    let true_target = builder.create_block(8);
     let cond = VReg::virt(0);
     builder.push_op(
         0,
@@ -935,9 +935,9 @@ fn lowers_test_condition_cond_branch_as_b_cond() {
         true_target,
         false_target,
     });
-    builder.switch_to_block(true_target);
-    builder.set_terminator(Terminator::Return { values: vec![] });
     builder.switch_to_block(false_target);
+    builder.set_terminator(Terminator::Return { values: vec![] });
+    builder.switch_to_block(true_target);
     builder.set_terminator(Terminator::Return { values: vec![] });
     let func = builder.finish();
 
@@ -945,9 +945,9 @@ fn lowers_test_condition_cond_branch_as_b_cond() {
     lowerer.lower_function(&func).unwrap();
     let code = lowerer.finalize().unwrap();
 
+    // The false target follows, so its edge needs no branch.
     let mut expected = Vec::new();
     expected.extend_from_slice(&enc_b_cond(0, 2).to_le_bytes());
-    expected.extend_from_slice(&enc_b(2).to_le_bytes());
     expected.extend_from_slice(&0xd65f_03c0u32.to_le_bytes());
     expected.extend_from_slice(&0xd65f_03c0u32.to_le_bytes());
     assert_eq!(code, expected);
@@ -1036,16 +1036,16 @@ fn native_exit_edge_folded_true_condition_exits_only_taken_path() {
 #[test]
 fn lowers_register_cond_branch_as_cbnz() {
     let mut builder = FunctionBuilder::new(FunctionId(0), 0);
-    let true_target = builder.create_block(4);
-    let false_target = builder.create_block(8);
+    let false_target = builder.create_block(4);
+    let true_target = builder.create_block(8);
     builder.set_terminator(Terminator::CondBranch {
         cond: x(1),
         true_target,
         false_target,
     });
-    builder.switch_to_block(true_target);
-    builder.set_terminator(Terminator::Return { values: vec![] });
     builder.switch_to_block(false_target);
+    builder.set_terminator(Terminator::Return { values: vec![] });
+    builder.switch_to_block(true_target);
     builder.set_terminator(Terminator::Return { values: vec![] });
     let func = builder.finish();
 
@@ -1053,9 +1053,9 @@ fn lowers_register_cond_branch_as_cbnz() {
     lowerer.lower_function(&func).unwrap();
     let code = lowerer.finalize().unwrap();
 
+    // The false target follows, so its edge needs no branch.
     let mut expected = Vec::new();
     expected.extend_from_slice(&enc_cbnz(1, 2).to_le_bytes());
-    expected.extend_from_slice(&enc_b(2).to_le_bytes());
     expected.extend_from_slice(&0xd65f_03c0u32.to_le_bytes());
     expected.extend_from_slice(&0xd65f_03c0u32.to_le_bytes());
     assert_eq!(code, expected);
@@ -1308,8 +1308,7 @@ fn lowers_write_sysreg_nzcv_imm_direct() {
 
     let mut expected = Vec::new();
     expected.extend_from_slice(&enc_ldst_simm_regs(3, 0b00, 0b11, -16, 16, 31).to_le_bytes());
-    expected.extend_from_slice(&enc_mov_wide(0, 0b10, 0, 0, 16).to_le_bytes());
-    expected.extend_from_slice(&enc_mov_wide(0, 0b11, 1, 0xa000, 16).to_le_bytes());
+    expected.extend_from_slice(&enc_mov_wide(0, 0b10, 1, 0xa000, 16).to_le_bytes());
     expected.extend_from_slice(&enc_msr_sysreg(16, 3, 4, 2, 0).to_le_bytes());
     expected.extend_from_slice(&enc_ldst_simm_regs(3, 0b01, 0b01, 16, 16, 31).to_le_bytes());
     expected.extend_from_slice(&0xd65f_03c0u32.to_le_bytes());

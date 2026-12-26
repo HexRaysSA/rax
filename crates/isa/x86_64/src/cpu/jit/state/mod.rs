@@ -1,57 +1,27 @@
 //! Native x86 guest-region metadata shared by compilation and execution.
 
+#[cfg(target_arch = "x86_64")]
+mod operations;
 #[cfg(all(test, target_arch = "x86_64"))]
 mod paging_tests;
+#[cfg(target_arch = "x86_64")]
+mod transfer;
 #[cfg(target_arch = "x86_64")]
 mod x87;
 
 use super::X86_64Vcpu;
+#[cfg(target_arch = "aarch64")]
+use super::aarch64::RegionSource;
+#[cfg(target_arch = "x86_64")]
+use super::source::RegionSource;
 use crate::flags;
 use rax_smir::ir::SmirFunction;
 
-/// Fast non-cryptographic integer hasher (FxHash multiply-xor) for internal
-/// JIT hotness/region lookup tables, eliminating per-lookup SipHash-1-3 cost.
-#[derive(Default)]
-pub(in super::super) struct FastIntHasher(u64);
-
-impl std::hash::Hasher for FastIntHasher {
-    #[inline(always)]
-    fn finish(&self) -> u64 {
-        self.0
-    }
-
-    #[inline(always)]
-    fn write(&mut self, bytes: &[u8]) {
-        for &b in bytes {
-            self.0 = (self.0.rotate_left(5) ^ u64::from(b)).wrapping_mul(0x517cc1b727220a95);
-        }
-    }
-
-    #[inline(always)]
-    fn write_u64(&mut self, value: u64) {
-        self.0 = (self.0.rotate_left(5) ^ value).wrapping_mul(0x517cc1b727220a95);
-    }
-
-    #[inline(always)]
-    fn write_usize(&mut self, value: usize) {
-        self.write_u64(value as u64);
-    }
-}
-
-#[derive(Default, Clone, Copy)]
-pub(in super::super) struct FastIntBuildHasher;
-
-impl std::hash::BuildHasher for FastIntBuildHasher {
-    type Hasher = FastIntHasher;
-
-    #[inline(always)]
-    fn build_hasher(&self) -> Self::Hasher {
-        FastIntHasher(0)
-    }
-}
-
-pub(in super::super) type JitHashMap<K, V> = std::collections::HashMap<K, V, FastIntBuildHasher>;
-pub(in super::super) type JitHashSet<K> = std::collections::HashSet<K, FastIntBuildHasher>;
+pub(in super::super) use crate::int_hash::{IntMap as JitHashMap, IntSet as JitHashSet};
+#[cfg(target_arch = "x86_64")]
+pub(super) use operations::{
+    is_computation, is_independent_of_vectors, is_kernel_control, is_serializing,
+};
 
 /// MXCSR exception-mask bits IM..PM (bits 7..=12). Native vector execution
 /// cannot translate a host #XM/SIGFPE into the precise guest SMIR exit, so all
@@ -63,6 +33,10 @@ const X86_MXCSR_EXCEPTION_MASKS: u32 = 0x1F80;
 pub(in super::super) fn jit_mxcsr_masks_all_exceptions(mxcsr: u32) -> bool {
     mxcsr & X86_MXCSR_EXCEPTION_MASKS == X86_MXCSR_EXCEPTION_MASKS
 }
+
+/// Bit of [`X86_64Vcpu::jit_mode_tag`] for an MXCSR that masks all exceptions.
+#[cfg(target_arch = "x86_64")]
+pub(in super::super) const JIT_TAG_MXCSR_MASKED: u64 = 1 << 4;
 
 /// RFLAGS fields owned by native execution. Arithmetic operations materialize
 /// the six status flags, while CLD/STD commit DF through the GuestRegs shadow.
@@ -89,6 +63,17 @@ pub(in super::super) fn merge_native_rflags(
         | (native & X86_NATIVE_RFLAGS_MASK)
         | (interrupt_flags & interrupt_control)
         | if ac_flag { crate::flags::bits::AC } else { 0 }
+}
+
+/// Distribute the guest RFLAGS to the words that native code uses.
+#[cfg(target_arch = "x86_64")]
+pub(in super::super) fn load_native_rflags(gr: &mut rax_smir::abi::x86_64::GuestRegs, rflags: u64) {
+    let interrupt_control = crate::execute::system::X86_INTERRUPT_CONTROL_RFLAGS_MASK;
+    let alignment_check = crate::flags::bits::AC;
+    gr.rflags = rflags & !alignment_check;
+    gr.ac_flag = u64::from(rflags & alignment_check != 0);
+    gr.interrupt_flags = rflags & interrupt_control;
+    gr.fixed_rflags = rflags & !(X86_NATIVE_RFLAGS_MASK | alignment_check | interrupt_control);
 }
 
 /// Thread-safe handle to the currently active stack-allocated [`GuestRegs`]
@@ -141,8 +126,8 @@ pub(in super::super) struct JitRegion {
     /// makes execution-time SMC protection independent of prior interpreter
     /// fetches and keeps cache invalidation exact if the lift window changes.
     pub(in super::super) source_pages: Vec<u64>,
-    /// Exclusive upper RIP bound (`entry + lift_window_len`) covering every
-    /// instruction byte lifted into this region.
+    /// RIP behind the last instruction of this region. No instruction of it is
+    /// in front of its entry.
     pub(in super::super) end_rip: u64,
     /// Exact upper bound on retired guest instructions in one acyclic slice
     /// (before exiting or crossing a `loop_budget`-guarded backward edge).
@@ -154,6 +139,29 @@ pub(in super::super) struct JitRegion {
     /// skip past the caller's `return_pc`.
     #[cfg(target_arch = "x86_64")]
     pub(in super::super) native_block_pcs: Vec<u64>,
+    /// Guest PC and code offset of the entries behind the guest calls that end
+    /// the region.
+    #[cfg(target_arch = "x86_64")]
+    pub(in super::super) continuation_entries: Vec<(u64, usize)>,
+    /// Entry for another region with the same `uses_vectors`, which has
+    /// allocated the common stack frame.
+    #[cfg(target_arch = "aarch64")]
+    pub(in super::super) chain_offset: usize,
+    /// Entry for another region that differs in `uses_vectors`.
+    #[cfg(target_arch = "aarch64")]
+    pub(in super::super) crossing_offset: usize,
+    /// Whether XMM registers live in host registers.
+    #[cfg(target_arch = "aarch64")]
+    pub(in super::super) uses_vectors: bool,
+    /// Descriptors that the native code points to.
+    #[cfg(target_arch = "aarch64")]
+    pub(in super::super) _helper_ops: Vec<Box<rax_smir::abi::aarch64::x86_guest::X86A64HelperOp>>,
+    /// Whether an instruction of the region reads a clock or random numbers.
+    #[cfg(all(test, target_arch = "aarch64"))]
+    pub(in super::super) uses_timestamp: bool,
+    /// Whether an instruction of the region accesses an I/O port.
+    #[cfg(all(test, target_arch = "aarch64"))]
+    pub(in super::super) uses_io: bool,
     /// Whether the entry trampoline must marshal native vector state.
     #[cfg(target_arch = "x86_64")]
     pub(in super::super) uses_vector: bool,
@@ -174,6 +182,10 @@ pub(in super::super) struct JitRegion {
     /// and opmasks remain state-backed.
     #[cfg(target_arch = "x86_64")]
     pub(in super::super) avx_ymm16_vector_state: bool,
+    /// Whether the code loads and stores the vector registers itself, so that
+    /// its entries expect them in `GuestRegs`.
+    #[cfg(target_arch = "x86_64")]
+    pub(in super::super) has_vector_frame: bool,
     /// Whether vector state can use AVX512F KMOVW while retaining K[63:16] in
     /// memory. False selects the general AVX512BW KMOVQ path.
     #[cfg(target_arch = "x86_64")]
@@ -211,12 +223,6 @@ pub(in super::super) struct JitRegion {
     /// the helper's own run-until-return contract.
     #[cfg(target_arch = "x86_64")]
     pub(in super::super) callout_boundaries: Vec<(u64, u64)>,
-    /// Whether the region contains per-instruction runtime fallback blocks
-    /// lowered through `GuestRegs.insn_fallback_fn`. When true, entry/exit
-    /// marshals full ZMM0..31, K0..7, MXCSR, MM0..7, and x87 state so fallback
-    /// instructions observe and commit complete architectural state.
-    #[cfg(target_arch = "x86_64")]
-    pub(in super::super) uses_fallback_insns: bool,
     /// Whether the region contains a native dynamic-target terminal (`RET`,
     /// indirect `JMP r/m`, or far/fast system transfer). Under `RAX_JIT_VERIFY`,
     /// a dynamic terminal can jump back to `entry_pc` or an internal block PC,
@@ -234,39 +240,50 @@ pub(in super::super) struct JitRegion {
     #[cfg(target_arch = "x86_64")]
     pub(in super::super) uses_cr8: bool,
     /// Whether the region can mutate paging/protection controls (`CR0`, `CR3`,
-    /// `CR4`, `EFER`, `RFLAGS.AC`, or `PKRU`) natively without going through a
-    /// full callout boundary. When `true`, inline fast-TLB pointers stay 0.
+    /// `CR4`, `EFER`, or `PKRU`) natively without going through a full callout
+    /// boundary. When `true`, the inline TLBs stay off. CLAC and STAC change
+    /// between two of them.
     #[cfg(target_arch = "x86_64")]
     pub(in super::super) mutates_paging_controls: bool,
-    /// Whether this region is pure 64-bit-safe scalar code (no vector/MMX/x87,
-    /// no cold system state, no CR8, no I/O, no callouts, no fallbacks, no
-    /// paging control mutations, no VSIB) eligible for in-place `GuestRegs`
-    /// multi-hop chaining without per-hop GPR marshalling.
+    /// Whether the region can run in a chain, where the guest registers stay in
+    /// `GuestRegs` between the regions. It has no MMX or I/O operations, no
+    /// callouts and no gathers. Its only system operations are those of
+    /// `is_kernel_control`.
     #[cfg(target_arch = "x86_64")]
     pub(in super::super) fast_chainable: bool,
-    /// Like `fast_chainable` but also admits `CALL` callouts (`callout_boundaries`
-    /// non-empty), letting `rax_jit_call` execute nested scalar call trees
-    /// directly in-place on the live `GuestRegs` (holding an `Arc` pin across
-    /// nested callouts).
+    /// Whether `rax_jit_call` can run the region with the `GuestRegs` of the
+    /// caller. The conditions are those of `fast_chainable`, but the region has
+    /// no vector, x87 or system code, and guest calls through the same helper
+    /// are possible.
     #[cfg(target_arch = "x86_64")]
     pub(in super::super) scalar_call_chainable: bool,
     /// Cached `(tlb_generation, cr3, exec_ctx)` tuple under which every page
-    /// in `source_pages` was verified execute-accessible.
-    #[cfg(target_arch = "x86_64")]
+    /// in `source_pages` was verified execute-accessible. If all of them are
+    /// global pages, the generation is that of global pages, and CR3 has no
+    /// meaning.
     pub(in super::super) exec_valid_gen: std::sync::atomic::AtomicU64,
-    #[cfg(target_arch = "x86_64")]
     pub(in super::super) exec_valid_cr3: std::sync::atomic::AtomicU64,
-    #[cfg(target_arch = "x86_64")]
     pub(in super::super) exec_valid_ctx: std::sync::atomic::AtomicU64,
-    /// Cached `Mmu::code_page_epoch` under which `source_pages` were marked
-    /// in `code_page_bitmap`.
+    /// Physical pages of `source_pages` that the code was read from. If it is
+    /// empty, the next check of the region records them.
+    pub(in super::super) source_frames: super::translations::SourceFrames,
+    /// Code in `source_pages` that the region was compiled from.
+    pub(in super::super) source: RegionSource,
+    /// Whether an instruction of the region is a serializing one, so that
+    /// stores of the owner have to be visible behind it.
     #[cfg(target_arch = "x86_64")]
+    pub(in super::super) serializes: bool,
+    /// Cached `Mmu::code_page_epoch` under which `source_pages` were marked as
+    /// code.
     pub(in super::super) marked_code_epoch: std::sync::atomic::AtomicU64,
     /// Sorted exact source encodings for admitted VSIB instructions. The
     /// verifier validates a partial-lane marker against these bytes and the
     /// independently reconstructed pre-instruction state before replaying it.
     #[cfg(target_arch = "x86_64")]
     pub(in super::super) vsib_instructions: Vec<(u64, rax_smir::ir::X86InstructionBytes)>,
+    /// Execution class of each source instruction, read by the coverage census.
+    #[cfg(test)]
+    pub(in super::super) profile: super::profile::RegionProfile,
 }
 
 impl JitRegion {
@@ -342,6 +359,56 @@ impl JitRegion {
         (!pages.is_empty()).then_some(pages)
     }
 
+    /// Whether the region, one of whose entries is within `bounds`, has no
+    /// instruction outside of them.
+    pub(in super::super) fn is_within(&self, bounds: Option<(u64, u64)>) -> bool {
+        // The code in front of an entry behind a call can be out of bounds.
+        #[cfg(target_arch = "x86_64")]
+        let starts_within = |low| self.native_block_pcs.first().is_none_or(|&pc| pc >= low);
+        #[cfg(target_arch = "aarch64")]
+        let starts_within = |_| true;
+        bounds.is_none_or(|(low, high)| starts_within(low) && self.end_rip <= high)
+    }
+
+    /// Value of `GuestRegs::vector_active` that the native code requires.
+    #[cfg(target_arch = "x86_64")]
+    pub(super) fn vector_state(&self) -> u64 {
+        use rax_smir::abi::x86_64::{
+            X86_VECTOR_STATE_INACTIVE, X86_VECTOR_STATE_K16, X86_VECTOR_STATE_K64,
+            X86_VECTOR_STATE_XMM16, X86_VECTOR_STATE_YMM16,
+        };
+
+        if !self.uses_vector || self.has_vector_frame {
+            X86_VECTOR_STATE_INACTIVE
+        } else if self.sse_xmm16_vector_state {
+            X86_VECTOR_STATE_XMM16
+        } else if self.avx_ymm16_vector_state {
+            X86_VECTOR_STATE_YMM16
+        } else if self.narrow_vector_opmasks {
+            X86_VECTOR_STATE_K16
+        } else {
+            X86_VECTOR_STATE_K64
+        }
+    }
+
+    /// Offset of the code that continues at `rip`, an entry of the region.
+    #[cfg(target_arch = "x86_64")]
+    pub(in super::super) fn entry_offset_at(&self, rip: u64) -> usize {
+        self.continuation_entries
+            .iter()
+            .find(|&&(pc, _)| pc == rip)
+            .map_or(self.entry_offset, |&(_, offset)| offset)
+    }
+
+    /// RIP behind the last instruction of `func`, which starts at `entry`.
+    pub(in super::super) fn end_of_code(func: &SmirFunction, entry: u64) -> u64 {
+        let ends = func
+            .x86_instruction_bytes
+            .iter()
+            .map(|(&(_, pc), instruction)| pc.saturating_add(instruction.as_slice().len() as u64));
+        ends.fold(entry, u64::max)
+    }
+
     pub(in super::super) fn collect_source_pages(func: &SmirFunction) -> Option<Vec<u64>> {
         Self::collect_source_pages_with_base(func, 0, false)
     }
@@ -369,6 +436,8 @@ impl JitRegion {
     ///
     /// Returns `None` when the region lowers any `Terminator::Call` callout
     /// (unbounded callee retirement) or contains an unguarded internal cycle.
+    /// Without callouts, a CALL ends the slice like a RET, and the slice behind
+    /// it starts at its own entry.
     /// Complexity: O(B + E) time and O(B) space.
     pub(in super::super) fn compute_max_slice_insns(
         func: &SmirFunction,
@@ -437,8 +506,8 @@ impl JitRegion {
                     }
                     visit_edge(*default)?;
                 }
-                Terminator::Call { .. } => return None,
-                Terminator::IndirectBranch { .. }
+                Terminator::Call { .. }
+                | Terminator::IndirectBranch { .. }
                 | Terminator::IndirectBranchMem { .. }
                 | Terminator::Return { .. }
                 | Terminator::TailCall { .. }
@@ -481,6 +550,37 @@ impl X86_64Vcpu {
             self.regs.rflags & !flags::bits::AC
         };
         self.mmu.set_data_access_state(rflags, pkru);
+        self.mmu.select_jit_fast_tlb(&self.sregs, rflags);
+    }
+
+    /// Prepare the inline TLBs of native code for both values of RFLAGS.AC and
+    /// the current one of `rflags`. Returns the addresses of those for reads and
+    /// writes with AC clear and with AC set.
+    #[cfg(target_arch = "x86_64")]
+    #[inline(always)]
+    pub(in super::super) fn prepare_jit_fast_tlbs(
+        &mut self,
+        rflags: u64,
+        pkru: u32,
+    ) -> [[u64; 2]; 2] {
+        const CR4_SMAP: u64 = 1 << 21;
+        let depends_on_ac = self.sregs.cr4 & CR4_SMAP != 0 && self.sregs.cs.selector & 3 != 3;
+        let mut prepare = |rflags: u64| {
+            self.mmu
+                .sync_jit_fast_tlb_context(&self.sregs, rflags, pkru);
+            [self.mmu.jit_read_tlb_ptr(), self.mmu.jit_write_tlb_ptr()]
+        };
+        if !depends_on_ac {
+            return [prepare(rflags); 2];
+        }
+        // The MMU fills the tables of the last call.
+        let other = prepare(rflags ^ flags::bits::AC);
+        let current = prepare(rflags);
+        if rflags & flags::bits::AC != 0 {
+            [other, current]
+        } else {
+            [current, other]
+        }
     }
 
     /// Synchronize live native `RFLAGS.AC` and `PKRU` from the active
@@ -514,7 +614,7 @@ impl X86_64Vcpu {
         }
         // SAFETY: `jit_active_guest_regs` points to the live `GuestRegs` frame
         // of the currently executing native region on this thread.
-        unsafe { ((*ptr).jit_read_tlb != 0, (*ptr).jit_write_tlb != 0) }
+        unsafe { ((*ptr).has_read_tlb(), (*ptr).has_write_tlb()) }
     }
 
     /// Determine the architectural JIT lifting mode for the current vCPU state.
@@ -597,6 +697,9 @@ impl X86_64Vcpu {
         }
     }
 
+    /// Whether the CPU can execute the source pages of `region` and still finds
+    /// its code there.
+    ///
     /// A denied page may belong to an untaken branch. Defer to the interpreter
     /// rather than injecting a speculative fetch fault for the whole region.
     #[inline]
@@ -604,32 +707,29 @@ impl X86_64Vcpu {
         if self.jit_execution_mode().is_none() {
             return false;
         }
-        #[cfg(target_arch = "x86_64")]
         if let Some((tlb_gen, cr3, ctx)) = self.mmu.jit_exec_validation_key(&self.sregs) {
             use std::sync::atomic::Ordering::Relaxed;
-            if region.exec_valid_gen.load(Relaxed) == tlb_gen
-                && region.exec_valid_cr3.load(Relaxed) == cr3
-                && region.exec_valid_ctx.load(Relaxed) == ctx
+            let global = self.mmu.global_generation();
+            let valid = region.exec_valid_gen.load(Relaxed);
+            if region.exec_valid_ctx.load(Relaxed) == ctx
+                && (valid == global
+                    || (valid == tlb_gen && region.exec_valid_cr3.load(Relaxed) == cr3))
             {
                 return true;
             }
-            let ok = region.source_pages.iter().all(|&page| {
-                self.mmu
-                    .translate(page, crate::memory::AccessType::Execute, &self.sregs)
-                    .is_ok()
-            });
+            let ok = self.jit_check_source_frames(region);
             if ok {
+                let mut pages = region.source_pages.iter();
+                let is_global = pages.all(|&page| self.mmu.has_global_translation(page));
                 region.exec_valid_cr3.store(cr3, Relaxed);
                 region.exec_valid_ctx.store(ctx, Relaxed);
-                region.exec_valid_gen.store(tlb_gen, Relaxed);
+                region
+                    .exec_valid_gen
+                    .store(if is_global { global } else { tlb_gen }, Relaxed);
             }
             return ok;
         }
-        region.source_pages.iter().all(|&page| {
-            self.mmu
-                .translate(page, crate::memory::AccessType::Execute, &self.sregs)
-                .is_ok()
-        })
+        self.jit_check_source_frames(region)
     }
 
     /// The JIT cache key discriminator: address space (CR3), CPU mode (CS.L
@@ -654,14 +754,13 @@ impl X86_64Vcpu {
                     && self.sregs.ss.base == 0
                     && self.sregs.ss.db),
         );
-        // Outside 64-bit mode CR3 is a 32-bit physical address, so bits 62..=63
-        // cleanly separate VM86 and SS.DB even when `flat_no_vm_ss_db == 0`
+        // Bits 7 and 8 separate VM86 and SS.DB even when `flat_no_vm_ss_db == 0`
         // (e.g. non-flat Mode32 or Mode16 with SS.DB=0 vs SS.DB=1). In 64-bit
-        // mode these bits remain zero so CR3 bits [63:12] stay untouched.
+        // mode neither has an effect.
         let non64_extra = if self.sregs.cs.l {
             0
         } else {
-            (u64::from(self.sregs.ss.db) << 63) | (u64::from(vm86) << 62)
+            (u64::from(self.sregs.ss.db) << 8) | (u64::from(vm86) << 7)
         };
         let mode = (self.sregs.cr3 & !0xFFF)
             | non64_extra
@@ -672,21 +771,20 @@ impl X86_64Vcpu {
             | (flat_no_vm_ss_db << 11);
 
         // CR3's page-offset bits are masked above and are available as tag-only
-        // discriminators. These fields exist only for the native x86-64 JIT;
-        // the aarch64 lowering path has neither capability.
+        // discriminators for the policy that the native code contains. The
+        // extensions and registers of the CPU use bits 52 to 63, which CR3
+        // reserves.
         #[cfg(target_arch = "x86_64")]
         {
             mode | (u64::from(self.jit_mem) << 2)
                 | (u64::from(self.jit_call) << 3)
-                | (u64::from(jit_mxcsr_masks_all_exceptions(self.mxcsr)) << 4)
+                | (u64::from(jit_mxcsr_masks_all_exceptions(self.mxcsr)) * JIT_TAG_MXCSR_MASKED)
                 | (u64::from(self.jit_strict_host) << 5)
-                | (u64::from(self.avx10_media) << 6)
-                | (u64::from(self.avx10_vminmax) << 7)
-                | (u64::from(self.avx10_sat_convert) << 8)
+                | (super::extensions::Extensions::of(self).key() << 52)
         }
         #[cfg(target_arch = "aarch64")]
         {
-            mode
+            mode | self.jit_policy_tag()
         }
     }
 
@@ -705,20 +803,19 @@ impl X86_64Vcpu {
             .copied()
             .zip(region.source_pages.last().copied());
         self.jit_active_region_stale = false;
-        #[cfg(target_arch = "x86_64")]
-        {
-            use std::sync::atomic::Ordering::Relaxed;
-            let epoch = self.mmu.code_page_epoch();
-            if region.marked_code_epoch.load(Relaxed) != epoch {
-                for &page in &region.source_pages {
-                    self.mmu.mark_code_page_in_directory(page, &self.sregs);
-                }
-                region.marked_code_epoch.store(epoch, Relaxed);
+        self.jit_register_source(region);
+    }
+
+    /// Register the source pages of `region` as code, so that writes to them
+    /// drop it.
+    pub(in super::super) fn jit_register_source(&mut self, region: &JitRegion) {
+        use std::sync::atomic::Ordering::Relaxed;
+        let epoch = self.mmu.code_page_epoch();
+        if region.marked_code_epoch.load(Relaxed) != epoch {
+            for &page in &region.source_pages {
+                self.mmu.mark_code_page_in_directory(page, &self.sregs);
             }
-        }
-        #[cfg(not(target_arch = "x86_64"))]
-        for &page in &region.source_pages {
-            self.mmu.mark_code_page_in_directory(page, &self.sregs);
+            region.marked_code_epoch.store(epoch, Relaxed);
         }
     }
 
@@ -878,11 +975,13 @@ mod tests {
             end_rip: head + 1,
             max_slice_insns: Some(1),
             native_block_pcs: vec![head],
+            continuation_entries: Vec::new(),
             uses_vector: false,
             uses_xmm_state: false,
             uses_mxcsr_state: false,
             sse_xmm16_vector_state: false,
             avx_ymm16_vector_state: false,
+            has_vector_frame: false,
             narrow_vector_opmasks: false,
             uses_mmx: false,
             uses_x87_tag_state: false,
@@ -891,7 +990,6 @@ mod tests {
             uses_io: false,
             yielded_backward_exit_pcs: Vec::new(),
             callout_boundaries: Vec::new(),
-            uses_fallback_insns: false,
             has_dynamic_terminal: false,
             uses_system_state: false,
             uses_cr8: false,
@@ -901,8 +999,12 @@ mod tests {
             exec_valid_gen: std::sync::atomic::AtomicU64::new(0),
             exec_valid_cr3: std::sync::atomic::AtomicU64::new(0),
             exec_valid_ctx: std::sync::atomic::AtomicU64::new(0),
+            source_frames: Default::default(),
+            source: Default::default(),
+            serializes: false,
             marked_code_epoch: std::sync::atomic::AtomicU64::new(0),
             vsib_instructions: Vec::new(),
+            profile: Default::default(),
         };
         vcpu.jit_cache
             .insert((head, register_only), Some(Arc::new(cached)));
@@ -1101,10 +1203,14 @@ mod tests {
         let frontier = 0x5000;
         memory.write_slice(&[0xC3], GuestAddress(frontier)).unwrap();
         vcpu.regs.rip = frontier;
-        assert!(vcpu.jit_compile_region().unwrap().is_none());
+        // A return is a frontier for x86-64 hosts and native code on AArch64.
+        assert_eq!(
+            vcpu.jit_compile_region().unwrap().is_some(),
+            cfg!(target_arch = "aarch64")
+        );
         assert!(
             !vcpu.mmu.is_code_page(frontier),
-            "ineligible lookahead must not classify bytes as executed code"
+            "lookahead must not classify bytes as executed code"
         );
     }
 

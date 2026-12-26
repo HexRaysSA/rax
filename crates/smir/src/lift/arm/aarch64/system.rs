@@ -93,6 +93,12 @@ impl Aarch64Lifter {
             });
         };
 
+        let writable = if access.reg == ArmReg::Fpcr && !self.alternate_fp {
+            access.mask & !FPCR_ALTERNATE
+        } else {
+            access.mask
+        };
+
         let masked = ctx.alloc_vreg();
         Self::push_lifted_op(
             ops,
@@ -100,7 +106,7 @@ impl Aarch64Lifter {
             OpKind::And {
                 dst: masked,
                 src1: self.arm_reg(rt),
-                src2: SrcOperand::Imm(access.mask),
+                src2: SrcOperand::Imm(writable),
                 width: OpWidth::W64,
                 flags: FlagUpdate::None,
             },

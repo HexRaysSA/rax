@@ -387,14 +387,7 @@ fn replay_admits_emits_and_upper_clears_all_480_o0_o2_variant_width_alias_shapes
                 .unwrap_or_else(|| panic!("{level:?} {case:?} {bytes:02X?}"));
             let tail = &code[instruction_offset + bytes.len()..];
             assert!(
-                tail.starts_with(&[
-                    0x9C,
-                    0x50,
-                    0x48,
-                    0x8B,
-                    0x45,
-                    crate::X86_STATE_PTR_AT_RBP as u8,
-                ]),
+                tail.starts_with(&[0x50, 0x48, 0x8B, 0x45, crate::X86_STATE_PTR_AT_RBP as u8]),
                 "{level:?} {case:?} {bytes:02X?}"
             );
             let upper = crate::X86_GUEST_ZMM_OFFSET + i32::from(case.destination) * 64 + 32;

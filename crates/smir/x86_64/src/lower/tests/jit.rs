@@ -147,8 +147,8 @@ fn lower_guarded_unsigned_division_stages_every_source_class() {
         assert!(
             memory
                 .windows(5)
-                .any(|bytes| bytes == [0x48, 0x89, 0x44, 0x24, 0x10]),
-            "{name} must stage the zero-extended helper result: {memory:02X?}"
+                .any(|bytes| bytes == [0x48, 0x89, 0x44, 0x24, 0x20]),
+            "{name} must stage the zero-extended memory operand: {memory:02X?}"
         );
         assert!(
             memory
@@ -266,8 +266,8 @@ fn lower_guarded_signed_division_stages_every_source_class() {
         assert!(
             memory
                 .windows(5)
-                .any(|bytes| bytes == [0x48, 0x89, 0x44, 0x24, 0x10]),
-            "{name} must stage the zero-extended helper result: {memory:02X?}"
+                .any(|bytes| bytes == [0x48, 0x89, 0x44, 0x24, 0x20]),
+            "{name} must stage the zero-extended memory operand: {memory:02X?}"
         );
         assert!(
             memory

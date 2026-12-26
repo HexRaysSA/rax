@@ -90,7 +90,7 @@ The table lists the options that affect Linux programs. The
 | `--gdb PORT` | Start a GDB server on `127.0.0.1:PORT` and wait at the program entry for a debugger. It needs no Cargo feature. |
 | `--riscv-jit` | Has no effect and is kept for compatibility. The RISC-V JIT is on by default where the host supports it. Set `RAX_NO_JIT=1` to use the interpreter. |
 | `--arm-cpu CPU` | 32-bit Arm core for `EM_ARM` programs: `auto` (default), `v4`, `v4t`, `v5t`, `v5te`, `v5tej`, `xscale`, `iwmmxt`, `iwmmxt2`, `v6`, `v6k`, `v6t2`, `v7-a` or `v8-a32`. `auto` selects a core older than ARMv6 when the ELF attributes name one, and otherwise the core of an arm64 kernel's compatibility tasks. |
-| `--tso-policy POLICY` | Accepts `auto`, `strict` or `relaxed` for x86 memory ordering on AArch64 hosts, but currently has no effect. |
+| `--tso-policy POLICY` | Memory ordering of x86 programs on AArch64 hosts. `auto` (default) keeps the order that x86 guarantees while threads of the program run at the same time or after it has forked. `strict` always orders accesses in software. `relaxed` never does, so programs with several threads can fail. |
 | `--kernel-release R` | `uname -r` value (default `6.19.0`). |
 | `--slice N` | Instructions per scheduling slice for AArch64, ARM and RV64 guests, and for x86 guests in deterministic mode. |
 | `--threading-mode MODE` | Choose `auto` (default), `parallel` or `deterministic`. See [thread scheduling](../architecture/user-mode/processes.md#threads-and-scheduling). |

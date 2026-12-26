@@ -18,7 +18,7 @@ use std::sync::{Arc, Mutex, OnceLock};
 use rax_checkpoint::resources::PreparedResources;
 use rax_checkpoint::{CheckpointPublication, CpuPublication};
 use rax_contracts::backend_context::{BackendContext, S3C64XX_CONTEXT};
-use rax_contracts::{VCpu, VcpuExit};
+use rax_contracts::{RetirementRun, VCpu, VcpuExit};
 use rax_core::guest::Aarch32Isa;
 use rax_core::time::Instant;
 use rax_core::{Error, Result};
@@ -45,10 +45,15 @@ use rax_state::x86_64::emulator::EmulatorState;
 use tracing::debug;
 use vm_memory::{Bytes, GuestAddress, GuestMemoryMmap};
 
+use super::native::NativeExecution;
+
 mod context;
-#[cfg(all(feature = "smir-jit", target_arch = "x86_64", target_os = "linux"))]
 mod jit;
-#[cfg(all(feature = "smir-jit", target_arch = "x86_64", target_os = "linux"))]
+#[cfg(all(
+    test,
+    feature = "smir-jit",
+    any(target_arch = "aarch64", target_arch = "x86_64")
+))]
 mod native;
 
 /// Physical RAM window (SMDK6410: 128MB at 0x50000000).
@@ -100,6 +105,8 @@ struct S3cBridge {
 struct BridgeInner {
     mmu: V6MmuConfig,
     privileged: bool,
+    /// [`Armv7Cpu::has_big_endian_data`] of the CPU.
+    big_endian_data: bool,
     last_fault: LastFault,
     vic0: Pl192Vic,
     vic1: Pl192Vic,
@@ -288,6 +295,26 @@ impl S3cBridge {
         Ok(pa)
     }
 
+    /// Reads an instruction halfword. Instruction fetches take the read
+    /// permission of the page and ignore CPSR.E.
+    fn fetch_halfword(&self, addr: u32) -> std::result::Result<u16, MemoryError> {
+        let mut bytes = [0u8; 2];
+        self.access(addr, V6Access::Read, None, Some(&mut bytes))?;
+        Ok(u16::from_le_bytes(bytes))
+    }
+
+    /// Reads an instruction word as [`fetch_halfword`](Self::fetch_halfword)
+    /// reads a halfword.
+    fn fetch_word(&self, addr: u32) -> std::result::Result<u32, MemoryError> {
+        let mut bytes = [0u8; 4];
+        self.access(addr, V6Access::Read, None, Some(&mut bytes))?;
+        Ok(u32::from_le_bytes(bytes))
+    }
+
+    fn has_big_endian_data(&self) -> bool {
+        self.inner.borrow().big_endian_data
+    }
+
     fn translate_watched(
         &self,
         inner: &mut BridgeInner,
@@ -315,8 +342,9 @@ impl ArmMemory for S3cBridge {
         addr: u32,
         size: u8,
     ) -> Option<std::result::Result<u64, MemoryError>> {
+        let big_endian = self.has_big_endian_data();
         let result = self.exclusive_address(addr, V6Access::Read).and_then(|pa| {
-            exclusive::load(&self.exclusive, &self.mem, pa, size, false)
+            exclusive::load(&self.exclusive, &self.mem, pa, size, big_endian)
                 .map_err(|_| MemoryError::BusError(pa))
         });
         if result.is_err() {
@@ -331,10 +359,11 @@ impl ArmMemory for S3cBridge {
         size: u8,
         value: u64,
     ) -> Option<std::result::Result<bool, MemoryError>> {
+        let big_endian = self.has_big_endian_data();
         let result = self
             .exclusive_address(addr, V6Access::Write)
             .and_then(|pa| {
-                exclusive::store(&self.exclusive, &self.mem, pa, size, value, false)
+                exclusive::store(&self.exclusive, &self.mem, pa, size, value, big_endian)
                     .map_err(|_| MemoryError::BusError(pa))
             });
         if result.is_err() {
@@ -350,21 +379,39 @@ impl ArmMemory for S3cBridge {
     fn read_word(&self, addr: u32) -> std::result::Result<u32, MemoryError> {
         let mut b = [0u8; 4];
         self.access(addr, V6Access::Read, None, Some(&mut b))?;
-        Ok(u32::from_le_bytes(b))
+        Ok(if self.has_big_endian_data() {
+            u32::from_be_bytes(b)
+        } else {
+            u32::from_le_bytes(b)
+        })
     }
 
     fn write_word(&mut self, addr: u32, value: u32) -> std::result::Result<(), MemoryError> {
-        self.access(addr, V6Access::Write, Some(&value.to_le_bytes()), None)
+        let bytes = if self.has_big_endian_data() {
+            value.to_be_bytes()
+        } else {
+            value.to_le_bytes()
+        };
+        self.access(addr, V6Access::Write, Some(&bytes), None)
     }
 
     fn read_halfword(&self, addr: u32) -> std::result::Result<u16, MemoryError> {
         let mut b = [0u8; 2];
         self.access(addr, V6Access::Read, None, Some(&mut b))?;
-        Ok(u16::from_le_bytes(b))
+        Ok(if self.has_big_endian_data() {
+            u16::from_be_bytes(b)
+        } else {
+            u16::from_le_bytes(b)
+        })
     }
 
     fn write_halfword(&mut self, addr: u32, value: u16) -> std::result::Result<(), MemoryError> {
-        self.access(addr, V6Access::Write, Some(&value.to_le_bytes()), None)
+        let bytes = if self.has_big_endian_data() {
+            value.to_be_bytes()
+        } else {
+            value.to_le_bytes()
+        };
+        self.access(addr, V6Access::Write, Some(&bytes), None)
     }
 
     fn read_byte(&self, addr: u32) -> std::result::Result<u8, MemoryError> {
@@ -396,37 +443,25 @@ pub struct Armv6Vcpu {
     last_heartbeat: Instant,
     shutdown: bool,
     checkpoint_publication: Option<context::PreparedPublication>,
-    #[cfg(all(feature = "smir-jit", target_arch = "x86_64", target_os = "linux"))]
-    jit: jit::Jit,
-    #[cfg(all(feature = "smir-jit", target_arch = "x86_64", target_os = "linux"))]
-    coordinated_jit: bool,
+    native: NativeExecution,
 }
 
 impl Armv6Vcpu {
     /// Select the VFP register bank for the configured architecture version.
     pub fn configure_fp_profile(&mut self, isa: Aarch32Isa) {
         self.cpu.configure_fp_profile(isa);
-        self.clear_jit();
+        self.native.forget_memory();
     }
 
-    fn clear_jit(&mut self) {
-        #[cfg(all(feature = "smir-jit", target_arch = "x86_64", target_os = "linux"))]
-        self.jit.clear();
-    }
-
-    /// Permit native regions under the VM's bounded retirement coordinator.
-    pub fn set_coordinated_jit(&mut self, _enabled: bool) {
-        #[cfg(all(feature = "smir-jit", target_arch = "x86_64", target_os = "linux"))]
-        {
-            self.coordinated_jit = _enabled;
-        }
+    /// Permits native code in [`VCpu::run_retirement_budget`]. The caller has
+    /// to write guest RAM through [`rax_memory::reservations`] or set the CPU
+    /// state after other stores.
+    pub fn set_coordinated_jit(&mut self, enabled: bool) {
+        self.native.set_allowed(enabled);
     }
 
     pub(super) fn coordinated_jit(&self) -> bool {
-        #[cfg(all(feature = "smir-jit", target_arch = "x86_64", target_os = "linux"))]
-        return self.coordinated_jit;
-        #[cfg(not(all(feature = "smir-jit", target_arch = "x86_64", target_os = "linux")))]
-        false
+        self.native.is_allowed()
     }
 
     /// Share WFE and SEV events with the other CPUs in `group`.
@@ -436,12 +471,14 @@ impl Armv6Vcpu {
 
     pub fn new(id: u32, mem: Arc<GuestMemoryMmap>) -> Self {
         let uart = Arc::new(OnceLock::new());
+        let native = NativeExecution::new(mem.clone());
         let bridge = S3cBridge {
             exclusive: MemoryDomain::for_memory(&mem).register(),
             mem,
             inner: std::cell::RefCell::new(BridgeInner {
                 mmu: V6MmuConfig::default(),
                 privileged: true,
+                big_endian_data: false,
                 last_fault: LastFault::default(),
                 vic0: Pl192Vic::new(),
                 vic1: Pl192Vic::new(),
@@ -487,10 +524,7 @@ impl Armv6Vcpu {
             last_heartbeat: Instant::now(),
             shutdown: false,
             checkpoint_publication: None,
-            #[cfg(all(feature = "smir-jit", target_arch = "x86_64", target_os = "linux"))]
-            jit: jit::Jit::new(),
-            #[cfg(all(feature = "smir-jit", target_arch = "x86_64", target_os = "linux"))]
-            coordinated_jit: false,
+            native,
         }
     }
 
@@ -507,6 +541,7 @@ impl Armv6Vcpu {
             afe: false,
         };
         inner.privileged = self.cpu.cpsr.mode != ProcessorMode::User as u8;
+        inner.big_endian_data = self.cpu.has_big_endian_data();
     }
 
     /// Update VIC line levels from device state and return whether the CPU
@@ -536,6 +571,20 @@ impl Armv6Vcpu {
 
     /// Execute one instruction with full system semantics.
     fn step(&mut self) -> StepOutcome {
+        let interrupt = match self.begin_step() {
+            Ok(interrupt) => interrupt,
+            Err(outcome) => return outcome,
+        };
+        match self.fetch() {
+            Ok(insn) => self.execute_decoded(&insn, interrupt),
+            Err(outcome) => outcome,
+        }
+    }
+
+    /// Moves the timers by one instruction and takes a pending interrupt.
+    /// Returns the interrupt inputs for the next instruction, or the outcome
+    /// of the step if no instruction runs in it.
+    fn begin_step(&mut self) -> std::result::Result<InterruptInputs, StepOutcome> {
         self.sync_mmu();
         self.bridge.inner.borrow_mut().pwm.tick(1);
 
@@ -556,41 +605,52 @@ impl Armv6Vcpu {
                     "irq delivered"
                 );
             }
-            return StepOutcome::Progress;
+            return Err(StepOutcome::Progress);
         }
 
         if self.cpu.is_halted {
             // Let time advance faster while idle so timer deadlines arrive.
             self.bridge.inner.borrow_mut().pwm.tick(256);
-            return StepOutcome::Idle;
+            return Err(StepOutcome::Idle);
         }
 
         if let Some(exception) = ExceptionType::for_illegal_aarch32_state(&self.cpu) {
             self.take_exception(exception);
-            return StepOutcome::Progress;
+            return Err(StepOutcome::Progress);
         }
         let pc = self.cpu.regs[15];
         self.pc_ring[self.pc_ring_idx] = pc;
         self.pc_ring_idx = (self.pc_ring_idx + 1) % self.pc_ring.len();
+        Ok(InterruptInputs {
+            is_pending: irq_pending,
+            is_unmasked: interrupt_unmasked,
+        })
+    }
+
+    /// Fetches and decodes the instruction at the PC, or delivers the
+    /// exception that prevents it.
+    fn fetch(&mut self) -> std::result::Result<DecodedInsn, StepOutcome> {
+        let pc = self.cpu.regs[15];
+        let profile = self.cpu.core_profile();
         let is_thumb = self.cpu.cpsr.t;
 
-        // Fetch (with prefetch-abort delivery). Decode bytes are kept in
-        // MEMORY order (hw1 then hw2) — the decoder reads hw1 from bytes[0..2]
-        // and hw2 from bytes[2..4], so a 32-bit Thumb word must not be packed
-        // as (hw1<<16)|hw2 and little-endian-serialised (that swaps the
-        // halfwords).
-        let mut insn_len = 4u32;
+        // Decode bytes are kept in MEMORY order (hw1 then hw2) — the decoder
+        // reads hw1 from bytes[0..2] and hw2 from bytes[2..4], so a 32-bit
+        // Thumb word must not be packed as (hw1<<16)|hw2 and
+        // little-endian-serialised (that swaps the halfwords).
+        let mut insn_len = 4usize;
         let mut decode_bytes = [0u8; 4];
         let raw = if is_thumb {
-            let hw1 = match self.bridge.read_halfword(pc) {
+            let hw1 = match self.bridge.fetch_halfword(pc) {
                 Ok(v) => v,
-                Err(_) => return self.prefetch_abort(pc),
+                Err(_) => return Err(self.prefetch_abort(pc)),
             };
             decode_bytes[0..2].copy_from_slice(&hw1.to_le_bytes());
-            if (hw1 >> 11) >= 0x1D {
-                let hw2 = match self.bridge.read_halfword(pc.wrapping_add(2)) {
+            // Without Thumb-2 the halves of a BL pair are two instructions.
+            if profile.has_thumb2() && (hw1 >> 11) >= 0x1D {
+                let hw2 = match self.bridge.fetch_halfword(pc.wrapping_add(2)) {
                     Ok(v) => v,
-                    Err(_) => return self.prefetch_abort(pc),
+                    Err(_) => return Err(self.prefetch_abort(pc)),
                 };
                 decode_bytes[2..4].copy_from_slice(&hw2.to_le_bytes());
                 ((hw1 as u32) << 16) | hw2 as u32
@@ -599,15 +659,13 @@ impl Armv6Vcpu {
                 hw1 as u32
             }
         } else {
-            let w = match self.bridge.read_word(pc) {
+            let w = match self.bridge.fetch_word(pc) {
                 Ok(v) => v,
-                Err(_) => return self.prefetch_abort(pc),
+                Err(_) => return Err(self.prefetch_abort(pc)),
             };
             decode_bytes.copy_from_slice(&w.to_le_bytes());
             w
         };
-        // Patch up the fetch's fault classification (translate() recorded a
-        // data-style fault; prefetch aborts report via IFSR/IFAR instead).
 
         if self.trace_pcs.contains(&pc) && self.trace_log_budget > 0 {
             self.trace_log_budget -= 1;
@@ -639,47 +697,19 @@ impl Armv6Vcpu {
         } else {
             ExecutionState::Aarch32
         };
-        let slice: &[u8] = if insn_len == 2 {
-            &decode_bytes[..2]
-        } else {
-            &decode_bytes
-        };
         self.decoder.set_state(state);
-        #[cfg(all(feature = "smir-jit", target_arch = "x86_64", target_os = "linux"))]
-        if self.jit.enabled {
-            match self.jit.decode(&mut self.decoder, pc, is_thumb, raw, slice) {
-                Some(insn) => {
-                    let before = self.insn_count;
-                    let outcome = self.execute_decoded(pc, &insn, irq_pending, interrupt_unmasked);
-                    self.jit.helper_retired = self
-                        .jit
-                        .helper_retired
-                        .wrapping_add(self.insn_count.wrapping_sub(before));
-                    return outcome;
-                }
-                None => {
-                    self.take_exception(ExceptionType::UndefinedInstruction);
-                    return StepOutcome::Progress;
-                }
-            }
-        }
-        let insn = match self.decoder.decode(slice) {
-            Ok(i) => i,
-            Err(_) => {
-                self.take_exception(ExceptionType::UndefinedInstruction);
-                return StepOutcome::Progress;
-            }
-        };
-        self.execute_decoded(pc, &insn, irq_pending, interrupt_unmasked)
+        let decoded = self
+            .decoder
+            .decode_for_isa(&decode_bytes[..insn_len], profile.isa);
+        decoded.map_err(|_| {
+            self.take_exception(ExceptionType::UndefinedInstruction);
+            StepOutcome::Progress
+        })
     }
 
-    fn execute_decoded(
-        &mut self,
-        pc: u32,
-        insn: &DecodedInsn,
-        irq_pending: bool,
-        interrupt_unmasked: bool,
-    ) -> StepOutcome {
+    /// Executes the instruction at the PC, whose decoding is `insn`.
+    fn execute_decoded(&mut self, insn: &DecodedInsn, interrupt: InterruptInputs) -> StepOutcome {
+        let pc = self.cpu.regs[15];
         let raw = insn.raw;
         let insn_len = u32::from(insn.size);
         let vbar = self.cpu.cp15.sctlr.vector_base();
@@ -688,7 +718,8 @@ impl Armv6Vcpu {
         // Exclusive monitor state must survive across instructions (the
         // executor is rebuilt per step).
         exec.exclusive_monitor = self.excl.clone();
-        let result = exec.execute_with_interrupt_wakeup(insn, irq_pending, interrupt_unmasked);
+        let result =
+            exec.execute_with_interrupt_wakeup(insn, interrupt.is_pending, interrupt.is_unmasked);
         self.excl = exec.exclusive_monitor.clone();
         // Decode/access/data faults enter an exception without retiring the
         // attempted instruction. The bounded coordinator observes that state
@@ -859,6 +890,20 @@ impl Armv6Vcpu {
         StepOutcome::Progress
     }
 
+    /// The result of a step for the owner of the CPU.
+    fn settle(&mut self, outcome: StepOutcome) -> Result<Option<VcpuExit>> {
+        // A guest power-off store can retire during this exact step.
+        if self.bridge.inner.borrow().poweroff {
+            self.shutdown = true;
+            return Ok(Some(VcpuExit::Shutdown));
+        }
+        match outcome {
+            StepOutcome::Progress => Ok(None),
+            StepOutcome::Idle => Ok(Some(VcpuExit::Hlt)),
+            StepOutcome::Fault(error) => Err(error),
+        }
+    }
+
     fn heartbeat(&mut self) {
         if self.last_heartbeat.elapsed() >= std::time::Duration::from_secs(2) {
             debug!(
@@ -930,15 +975,23 @@ enum StepOutcome {
     Fault(Error),
 }
 
+/// The interrupt state that an instruction which waits for one observes.
+#[derive(Clone, Copy)]
+struct InterruptInputs {
+    is_pending: bool,
+    is_unmasked: bool,
+}
+
 impl VCpu for Armv6Vcpu {
-    #[cfg(all(
-        any(test, feature = "test-instrumentation"),
-        feature = "smir-jit",
-        target_arch = "x86_64",
-        target_os = "linux"
-    ))]
+    #[cfg(any(test, feature = "test-instrumentation"))]
     fn bounded_native_test_count(&self) -> u64 {
-        self.jit.native_retired
+        self.native.native_instructions()
+    }
+
+    #[cfg(feature = "debug")]
+    fn debug_memory_changed(&mut self, _pages: &[u64]) -> Result<()> {
+        self.native.forget_memory();
+        Ok(())
     }
 
     fn required_private_checkpoint_kind(&self) -> Option<u32> {
@@ -953,43 +1006,8 @@ impl VCpu for Armv6Vcpu {
         true
     }
 
-    #[cfg(all(feature = "smir-jit", target_arch = "x86_64", target_os = "linux"))]
-    fn run_retirement_budget(&mut self, budget: u64) -> Result<rax_contracts::RetirementRun> {
-        use rax_contracts::{RetirementRun, RetirementStop, budget as generic};
-
-        if budget <= 1 || !self.jit.enabled || !self.coordinated_jit {
-            return generic::run(self, budget, generic::ErrorRetirement::NoRetirement);
-        }
-
-        let mut retired = 0;
-        while retired < budget {
-            self.finish_publication()?;
-            if self.shutdown || self.bridge.inner.borrow().poweroff {
-                return Ok(RetirementRun {
-                    retired,
-                    stop: RetirementStop::Exit(VcpuExit::Shutdown),
-                });
-            }
-            let native = self.try_native(budget - retired);
-            if native != 0 {
-                rax_core::timing::record_retirement(native);
-                retired += native;
-                continue;
-            }
-            let result = generic::run(self, 1, generic::ErrorRetirement::NoRetirement)?;
-            retired += result.retired;
-            if !matches!(result.stop, RetirementStop::BudgetExhausted) {
-                return Ok(RetirementRun {
-                    retired,
-                    stop: result.stop,
-                });
-            }
-        }
-        self.heartbeat();
-        Ok(RetirementRun {
-            retired,
-            stop: RetirementStop::BudgetExhausted,
-        })
+    fn run_retirement_budget(&mut self, budget: u64) -> Result<RetirementRun> {
+        self.run_budget(budget)
     }
 
     fn step_insn(&mut self) -> Result<Option<VcpuExit>> {
@@ -999,22 +1017,11 @@ impl VCpu for Armv6Vcpu {
             return Ok(Some(VcpuExit::Shutdown));
         }
         let outcome = self.step();
-        // A guest power-off store can retire during this exact step.
-        if self.bridge.inner.borrow().poweroff {
-            self.shutdown = true;
-            return Ok(Some(VcpuExit::Shutdown));
+        let result = self.settle(outcome)?;
+        if !self.shutdown {
+            self.heartbeat();
         }
-        match outcome {
-            StepOutcome::Progress => {
-                self.heartbeat();
-                Ok(None)
-            }
-            StepOutcome::Idle => {
-                self.heartbeat();
-                Ok(Some(VcpuExit::Hlt))
-            }
-            StepOutcome::Fault(error) => Err(error),
-        }
+        Ok(result)
     }
 
     fn capture_backend_context(&self) -> Result<Option<BackendContext>> {
@@ -1157,7 +1164,7 @@ impl VCpu for Armv6Vcpu {
             self.cpu.cp15.ttbr1 |= ttbr1_high;
         }
         self.shutdown = false;
-        self.clear_jit();
+        self.native.forget_memory();
         Ok(())
     }
 

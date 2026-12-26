@@ -1,6 +1,16 @@
 //! Cross-PE `TLBI` and `IC` broadcasts within an SMP cluster.
+//!
+//! `aarch64::jit::peers` describes how a `DSB` completes them.
 
 use super::AArch64Cpu;
+use rax_core::sync::kick::VcpuKick;
+use rax_model_arm::common::cpu::ArmError;
+
+#[cfg(all(
+    feature = "smir-jit",
+    any(target_arch = "aarch64", target_arch = "x86_64")
+))]
+use crate::aarch64::jit::peers::ClusterCaches;
 
 /// Lock-free cross-PE broadcast state for AArch64 SMP `TLBI *IS` and `IC *IS`
 /// maintenance instructions so peer PEs flush cached JIT fast-TLB entries and
@@ -15,6 +25,12 @@ pub struct Aarch64ClusterCoherency {
     ic_state: std::sync::Mutex<(u64, u64)>,
     cpu_count: u8,
     kicks: Vec<std::sync::OnceLock<std::sync::Arc<rax_core::sync::kick::VcpuKick>>>,
+    /// Who uses cached translations and compiled code.
+    #[cfg(all(
+        feature = "smir-jit",
+        any(target_arch = "aarch64", target_arch = "x86_64")
+    ))]
+    pub(in crate::aarch64) caches: ClusterCaches,
 }
 
 impl Aarch64ClusterCoherency {
@@ -25,6 +41,11 @@ impl Aarch64ClusterCoherency {
             ic_state: std::sync::Mutex::new((0, u64::MAX)),
             cpu_count,
             kicks: (0..cpu_count).map(|_| std::sync::OnceLock::new()).collect(),
+            #[cfg(all(
+                feature = "smir-jit",
+                any(target_arch = "aarch64", target_arch = "x86_64")
+            ))]
+            caches: ClusterCaches::default(),
         }
     }
 
@@ -63,42 +84,46 @@ impl Aarch64ClusterCoherency {
             .unwrap_or_else(|e| *e.into_inner())
     }
 
-    pub(crate) fn broadcast_tlbi(&self, origin: usize) {
-        if self.cpu_count <= 1 {
-            return;
-        }
-        self.tlbi_epoch
-            .fetch_add(1, std::sync::atomic::Ordering::Release);
-        for (id, slot) in self.kicks.iter().enumerate() {
-            if id != origin
-                && let Some(kick) = slot.get()
-            {
-                kick.raise(rax_core::sync::kick_bits::TLB);
+    /// Have the other PEs apply the change of an epoch before they use their
+    /// caches again, and leave native code for `reason`.
+    /// `origin` is the kick of the PE that has made the change.
+    fn notify_peers(&self, origin: &std::sync::Arc<VcpuKick>, reason: u32) {
+        #[cfg(all(
+            feature = "smir-jit",
+            any(target_arch = "aarch64", target_arch = "x86_64")
+        ))]
+        self.caches.start_broadcast();
+        for kick in self.kicks.iter().filter_map(std::sync::OnceLock::get) {
+            if !std::sync::Arc::ptr_eq(kick, origin) {
+                kick.raise(reason);
             }
         }
     }
 
+    /// Broadcast a `TLBI`. Returns its epoch.
+    pub(crate) fn broadcast_tlbi(&self, origin: &std::sync::Arc<VcpuKick>) -> u64 {
+        let before = self
+            .tlbi_epoch
+            .fetch_add(1, std::sync::atomic::Ordering::Release);
+        self.notify_peers(origin, rax_core::sync::kick_bits::TLB);
+        before.wrapping_add(1)
+    }
+
     /// Broadcast an instruction-cache invalidation (`IC IALLU*` when `page` is
-    /// `None`, or `IC IVAU` for the 4 KiB page at a physical address).
-    pub(crate) fn broadcast_ic(&self, origin: usize, page: Option<u64>) {
-        if self.cpu_count <= 1 {
-            return;
-        }
+    /// `None`, or `IC IVAU` for the 4 KiB page at a physical address). Returns
+    /// its epoch.
+    pub(crate) fn broadcast_ic(&self, origin: &std::sync::Arc<VcpuKick>, page: Option<u64>) -> u64 {
         let encoded = page.map_or(u64::MAX, |pa| pa & !0xFFF);
-        {
+        let epoch = {
             let mut guard = self.ic_state.lock().unwrap_or_else(|e| e.into_inner());
             let next_epoch = guard.0.wrapping_add(1);
             *guard = (next_epoch, encoded);
             self.ic_epoch
                 .store(next_epoch, std::sync::atomic::Ordering::Release);
-        }
-        for (id, slot) in self.kicks.iter().enumerate() {
-            if id != origin
-                && let Some(kick) = slot.get()
-            {
-                kick.raise(rax_core::sync::kick_bits::SMC);
-            }
-        }
+            next_epoch
+        };
+        self.notify_peers(origin, rax_core::sync::kick_bits::SMC);
+        epoch
     }
 }
 
@@ -107,12 +132,99 @@ impl AArch64Cpu {
     pub fn bind_cluster_coherency(&mut self, coherency: std::sync::Arc<Aarch64ClusterCoherency>) {
         self.seen_tlbi_epoch = coherency.tlbi_epoch();
         self.seen_ic_epoch = coherency.ic_epoch();
+        #[cfg(all(
+            feature = "smir-jit",
+            any(target_arch = "aarch64", target_arch = "x86_64")
+        ))]
+        {
+            self.jit.cache_use = coherency.caches.join();
+        }
         self.cluster_coherency = Some(coherency);
+        // Compiled code depends on whether there are peers.
+        self.clear_jit_cache();
         self.invalidate_cached_translations();
+    }
+
+    /// Become PE `index` of the cluster of `coherency`, whose other PEs can then
+    /// make this one leave native code.
+    pub fn join_cluster(
+        &mut self,
+        coherency: std::sync::Arc<Aarch64ClusterCoherency>,
+        index: usize,
+    ) {
+        coherency.register_kick(index, self.kick.clone());
+        self.bind_cluster_coherency(coherency);
     }
 
     #[inline]
     pub(crate) fn is_smp(&self) -> bool {
         self.cluster_coherency.as_ref().is_some_and(|c| c.is_smp())
+    }
+
+    /// Tell the other PEs to apply a `TLBI`, which the next `DSB` completes. This
+    /// PE has applied it.
+    pub(in crate::aarch64) fn broadcast_tlbi(&mut self) {
+        if let Some(coherency) = self.cluster_coherency.as_ref().filter(|c| c.is_smp()) {
+            let epoch = coherency.broadcast_tlbi(&self.kick);
+            note_own_epoch(&mut self.seen_tlbi_epoch, epoch);
+            self.note_broadcast();
+        }
+    }
+
+    /// Tell the other PEs to apply an `IC` operation for the physical `page` or,
+    /// without one, for all code. The next `DSB` completes it. This PE has
+    /// applied it.
+    pub(in crate::aarch64) fn broadcast_ic(&mut self, page: Option<u64>) {
+        if let Some(coherency) = self.cluster_coherency.as_ref().filter(|c| c.is_smp()) {
+            let epoch = coherency.broadcast_ic(&self.kick, page);
+            note_own_epoch(&mut self.seen_ic_epoch, epoch);
+            self.note_broadcast();
+        }
+    }
+
+    /// Physical address that a load-exclusive from `address` reads. The later
+    /// stores of all CPUs to its page reach the exclusive monitors.
+    pub(in crate::aarch64) fn translate_observed(&mut self, address: u64) -> Result<u64, ArmError> {
+        loop {
+            let pa = self.translate_address(address, false, false)?;
+            // Without native code, all stores reach the monitors.
+            #[cfg(all(
+                feature = "smir-jit",
+                any(target_arch = "aarch64", target_arch = "x86_64")
+            ))]
+            if !self.observe_stores(pa) {
+                continue;
+            }
+            return Ok(pa);
+        }
+    }
+
+    /// Complete the `TLBI` and `IC` operations of this CPU, as a `DSB` does.
+    #[inline]
+    pub(in crate::aarch64) fn complete_maintenance(&mut self) {
+        // Without native code, a CPU caches neither translations nor code.
+        #[cfg(all(
+            feature = "smir-jit",
+            any(target_arch = "aarch64", target_arch = "x86_64")
+        ))]
+        self.complete_broadcasts();
+    }
+
+    fn note_broadcast(&mut self) {
+        #[cfg(all(
+            feature = "smir-jit",
+            any(target_arch = "aarch64", target_arch = "x86_64")
+        ))]
+        {
+            self.jit.broadcasts_pending = true;
+        }
+    }
+}
+
+/// Count the broadcast `epoch` of this PE as seen, unless there are others of its
+/// peers before it that this PE has yet to apply.
+fn note_own_epoch(seen: &mut u64, epoch: u64) {
+    if seen.wrapping_add(1) == epoch {
+        *seen = epoch;
     }
 }

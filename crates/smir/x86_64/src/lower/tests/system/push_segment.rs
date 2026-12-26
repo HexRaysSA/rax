@@ -111,7 +111,7 @@ fn lower_push_segment_requires_precise_guards_mmu_and_exact_lifter_shape() {
             requires_apx: false,
         }),
         stack(X86SystemSelector::Fs, MemWidth::B1, false),
-        stack(X86SystemSelector::Gs, MemWidth::B4, false),
+        stack(X86SystemSelector::Ldtr, MemWidth::B2, false),
     ] {
         assert!(!shape_valid(malformed.clone()), "{malformed:?}");
         let error = lower(malformed.clone(), true, true, false)
@@ -124,6 +124,14 @@ fn lower_push_segment_requires_precise_guards_mmu_and_exact_lifter_shape() {
             "{malformed:?}: {error:?}"
         );
     }
+
+    // Outside 64-bit mode only.
+    let narrow = stack(X86SystemSelector::Gs, MemWidth::B4, false);
+    assert!(shape_valid(narrow.clone()));
+    assert!(matches!(
+        lower(narrow, true, true, false),
+        Err(LowerError::InvalidOperand { .. })
+    ));
 }
 
 #[test]
@@ -132,6 +140,7 @@ fn lower_push_segment_preserves_vectors_around_selector_and_mmu_helpers() {
     builder.push_op(0x1000, stack(X86SystemSelector::Fs, MemWidth::B8, false));
     builder.set_terminator(Terminator::Return { values: vec![] });
     let mut lowerer = X86_64Lowerer::new();
+    lowerer.set_inline_shared_code(true);
     lowerer.set_mem_helpers(true);
     lowerer.set_jit_fault_deopt_guards(true);
     lowerer.set_preserve_vector_system_helpers(true);

@@ -98,6 +98,13 @@ impl Hardware {
         }
     }
 
+    /// Whether the next poll delivers an interrupt to a running thread. It
+    /// stays false until the guest changes a control, a line is posted or a
+    /// timer expires.
+    pub fn interrupt_due(&self) -> bool {
+        self.get(IPEND) & self.interrupt_window() != 0
+    }
+
     /// The simulator clears the accepted pending bit and sets the matching
     /// auto-disable bit. Other requests stay latched across exception entry.
     pub fn take_interrupt(&mut self, pc: u32) -> Option<u32> {

@@ -1,0 +1,808 @@
+//! Native code for several packets with their branches and hardware loops.
+//!
+//! A region keeps the registers in the same frame as a single packet. The
+//! most used cells stay in host registers from entry to exit. A packet
+//! commits only after its last check, so the region can leave in front of
+//! any packet with the exact architectural state. Plain RAM is accessed
+//! through a table of host pages that the vCPU fills. Every other access,
+//! and every packet that needs the vCPU, leaves the region in front of its
+//! packet. The vCPU then executes that packet and enters the region again.
+//! A region that ends at a packet of another region continues there without
+//! the vCPU if the frame has a link to that packet.
+use super::memory::Boundary;
+use super::*;
+use crate::abi::hexagon::frame::CONTROL;
+use crate::abi::hexagon::vectors::VECTOR_CELLS;
+use rax_model_hexagon::decode::{self, PacketRules};
+use std::collections::HashMap;
+
+#[cfg(any(test, target_arch = "aarch64"))]
+mod aarch64;
+mod emit;
+mod form;
+mod frame;
+mod machine;
+#[cfg(test)]
+mod tests;
+mod values;
+#[cfg(any(test, target_arch = "x86_64"))]
+mod x86_64;
+
+use emit::{Cold, Emission, Flow, Links, Packet};
+use form::Node;
+pub use frame::{PAGE, PageSet, RegionFrame, Reservation};
+use machine::{Label, Machine, Phys};
+use values::{Recorder, Step, Value};
+
+// Cells of a region frame. The DECbin rows keep their packet position.
+const BUDGET: usize = FIRST_TEMP + CABAC_ROWS;
+const MISS: usize = BUDGET + 1;
+/// Vector lines that the entered regions can change. Bits 0 to 31 stand for
+/// V0..V31 and bits 32 to 35 for Q0..Q3.
+const LINES: usize = MISS + 1;
+/// Reservation of a load-locked instruction that ran in native code: the
+/// host and guest addresses of its bytes and their number. The host address
+/// and the number are zero without a reservation.
+const RESERVED_HOST: usize = LINES + 1;
+const RESERVED_ADDRESS: usize = RESERVED_HOST + 1;
+const RESERVED_BYTES: usize = RESERVED_ADDRESS + 1;
+/// Not zero if the vCPU has to execute load-locked instructions.
+const LOCKED: usize = RESERVED_BYTES + 1;
+/// First and last address that gathers and then that scatters may use. The
+/// last one is zero if nothing is known, and no request ends there.
+const RANGES: usize = LOCKED + 1;
+const RANGE_CELLS: usize = 4;
+/// Guest registers G0..G3, the interrupt enable of a virtual processor, and
+/// supervisor registers S0..S31.
+const GUEST: usize = RANGES + RANGE_CELLS;
+const EVENT_REGISTERS: usize = 4;
+const ENABLE: usize = GUEST + EVENT_REGISTERS;
+const GUEST_CELLS: usize = EVENT_REGISTERS + 1;
+const SUPERVISOR: usize = GUEST + GUEST_CELLS;
+const SUPERVISOR_CELLS: usize = 32;
+/// Not zero if the privilege does not permit transfers of guest registers and
+/// of supervisor registers.
+const GUEST_DENIED: usize = SUPERVISOR + SUPERVISOR_CELLS;
+const SUPERVISOR_DENIED: usize = GUEST_DENIED + 1;
+/// Not zero if the vCPU has to execute the services of the virtual machine.
+const SERVICES_DENIED: usize = SUPERVISOR_DENIED + 1;
+/// One if the virtual processor takes an interrupt when it enables them.
+const READY: usize = SERVICES_DENIED + 1;
+/// Sticky flags of USR with an enabled trap, at their positions in USR.
+const FP_TRAPS: usize = READY + 1;
+/// Budget at the start of the run. The packets that retired since then are
+/// missing in the budget.
+const START: usize = FP_TRAPS + 1;
+/// Value of each `Counter` at the start of the run, and its step per packet.
+const COUNTERS: usize = START + 1;
+const COUNTER_CELLS: usize = 2 * Counter::ALL.len();
+/// Operands of chunk loops.
+const ARGUMENTS: usize = (COUNTERS + COUNTER_CELLS).next_multiple_of(2);
+const ARGUMENT_CELLS: usize = 34;
+const SPILL: usize = ARGUMENTS + ARGUMENT_CELLS;
+const SPILL_CELLS: usize = 64;
+/// Spare vector lines for exchanges between registers.
+const SPARE: usize = SPILL + SPILL_CELLS;
+const SPARE_LINES: usize = 4;
+/// Host addresses of the elements of a scatter, or zero for a disabled one.
+/// The first line has the first element of every chunk of 64 bits.
+const ELEMENTS: usize = SPARE + SPARE_LINES * VECTOR_CELLS;
+const ELEMENT_LINES: usize = 4;
+const FIRST: usize = ELEMENTS + ELEMENT_LINES * VECTOR_CELLS;
+
+/// V0..V31 and the expanded Q0..Q3 stay at the top of the frame.
+const PREDICATES: usize = MAX_CELLS - 4 * VECTOR_CELLS;
+const VECTORS: usize = PREDICATES - 32 * VECTOR_CELLS;
+
+/// Translation table behind the frame. Each entry has the page address for
+/// reads, the page address for writes, the difference between host and guest
+/// addresses, and the page address for load-locked instructions.
+const TABLE: usize = MAX_CELLS;
+const TABLE_ENTRIES: usize = 256;
+const TABLE_STRIDE: usize = 4;
+const TABLE_READ: usize = 0;
+const TABLE_WRITE: usize = 1;
+const TABLE_HOST: usize = 2;
+const TABLE_LOCKED: usize = 3;
+
+/// Links to other regions behind the translation table, found by the guest
+/// address of a packet. Each entry has this address, the host addresses of
+/// the region's loader and of the packet, and the packets that the entry
+/// takes from the budget.
+const LINKS: usize = TABLE + TABLE_ENTRIES * TABLE_STRIDE;
+const LINK_ENTRIES: usize = 512;
+const LINK_STRIDE: usize = 4;
+const LINK_PC: usize = 0;
+const LINK_LOADER: usize = 1;
+const LINK_CODE: usize = 2;
+const LINK_CHARGE: usize = 3;
+const FRAME_CELLS: usize = LINKS + LINK_ENTRIES * LINK_STRIDE;
+const _: () = assert!(TABLE_ENTRIES.is_power_of_two() && LINK_ENTRIES.is_power_of_two());
+
+// Vector lines start at a multiple of 16 bytes.
+const _: () = assert!(SPARE.is_multiple_of(2) && FIRST.is_multiple_of(2) && VECTORS > FIRST);
+
+/// Packets of one region. The table of its exits stays small enough for the
+/// short branches of AArch64 in ordinary code.
+const MAX_PACKETS: usize = 64;
+/// Indirect targets that are compared before a region is left.
+const MAX_CANDIDATES: usize = 4;
+
+const PLACEMENT: Placement = Placement {
+    temporaries: Some(FIRST),
+    lines: Some(VECTORS),
+};
+
+/// Accesses that a page can permit.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum PageAccess {
+    Read,
+    Write,
+    /// Load of a load-locked instruction.
+    Locked,
+}
+
+impl PageAccess {
+    /// Cell of a table entry with the page address for this access.
+    fn tag(self) -> usize {
+        match self {
+            Self::Read => TABLE_READ,
+            Self::Write => TABLE_WRITE,
+            Self::Locked => TABLE_LOCKED,
+        }
+    }
+}
+
+/// What an access needs that the frame does not have.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Need {
+    /// The page of an access with this size.
+    Page {
+        access: PageAccess,
+        bytes: u32,
+        /// The access needs its natural alignment.
+        aligned: bool,
+    },
+    /// The addresses that a gather or a scatter may use.
+    Range { scatter: bool },
+}
+
+/// Access that the frame did not cover.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Miss {
+    pub address: u32,
+    pub need: Need,
+}
+
+/// Reason for the end of a region run.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum RegionExit {
+    /// The next packet is not part of the region.
+    Leave { pc: u32 },
+    /// The budget does not cover the next group of packets.
+    Budget { pc: u32 },
+    /// The vCPU has to execute the packet with this index.
+    Packet { index: usize, miss: Option<Miss> },
+}
+
+/// End of native code, which `Region::result` of the region with this
+/// identity explains.
+#[derive(Clone, Copy, Debug)]
+pub struct Stopped {
+    pub identity: u16,
+    exit: u32,
+    /// Budget that is left, without the refund of the exit.
+    left: i64,
+}
+
+/// Registers that a region reads or writes, by number.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct Registers {
+    pub controls: u32,
+    pub predicates: u8,
+    pub vectors: u32,
+    pub vector_predicates: u8,
+    /// G0 to G3, and in bit 4 the interrupt enable of a virtual processor.
+    pub guest: u8,
+    pub supervisor: u32,
+    /// Counters that packets read, by their position in `Counter::ALL`.
+    pub counters: u8,
+}
+
+/// Register pair that every packet advances by the same number.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Counter {
+    /// Time stamp of a virtual machine, which `vmgettime` returns.
+    Time,
+    /// C15:14, the processor cycles that a program can see.
+    UpCycle,
+    /// C19:18, the packets of the selected privileges.
+    PktCount,
+    /// S31:30, the processor cycles of the core.
+    PCycle,
+}
+
+impl Counter {
+    pub const ALL: [Self; 4] = [Self::Time, Self::UpCycle, Self::PktCount, Self::PCycle];
+
+    /// Cell with the value at the start of the run.
+    fn first(self) -> usize {
+        COUNTERS + 2 * self as usize
+    }
+
+    /// Cell with the number that a packet adds.
+    fn step(self) -> usize {
+        self.first() + 1
+    }
+
+    /// The counter in a control register cell, and whether the cell has its
+    /// high half.
+    fn of_control(cell: usize) -> Option<(Self, bool)> {
+        let counter = match cell.checked_sub(CONTROL)? {
+            14 | 15 => Self::UpCycle,
+            18 | 19 => Self::PktCount,
+            _ => return None,
+        };
+        Some((counter, (cell - CONTROL) & 1 != 0))
+    }
+}
+
+/// Register that only a privileged program can access.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum SystemRegister {
+    Guest(u8),
+    /// The interrupt enable of a virtual processor.
+    Enable,
+    Supervisor(u8),
+}
+
+impl SystemRegister {
+    fn cell(self) -> usize {
+        match self {
+            Self::Guest(index) => GUEST + usize::from(index),
+            Self::Enable => ENABLE,
+            Self::Supervisor(index) => SUPERVISOR + usize::from(index),
+        }
+    }
+}
+
+impl Registers {
+    const ENABLE: u8 = 1 << EVENT_REGISTERS;
+
+    /// The guest and supervisor registers among them.
+    pub fn system(self) -> impl Iterator<Item = SystemRegister> {
+        let guest = frame::bits(u32::from(self.guest & !Self::ENABLE));
+        let supervisor = frame::bits(self.supervisor);
+        guest
+            .map(|index| SystemRegister::Guest(index as u8))
+            .chain(self.interrupt_enable().then_some(SystemRegister::Enable))
+            .chain(supervisor.map(|index| SystemRegister::Supervisor(index as u8)))
+    }
+
+    pub fn counters(self) -> impl Iterator<Item = Counter> {
+        frame::bits(self.counters.into()).map(|index| Counter::ALL[index])
+    }
+
+    /// Whether they include the interrupt enable of a virtual processor.
+    pub fn interrupt_enable(self) -> bool {
+        self.guest & Self::ENABLE != 0
+    }
+}
+
+#[derive(Clone, Copy, Debug)]
+enum Target {
+    Leave(u32),
+    Dynamic,
+    Budget(usize),
+    Packet(usize),
+    Miss { index: usize, need: Need },
+}
+
+#[derive(Clone, Copy, Debug)]
+struct Exit {
+    target: Target,
+    /// Packets that were taken from the budget and did not retire.
+    refund: u32,
+}
+
+/// Shape of a region.
+#[derive(Clone, Copy, Debug)]
+pub struct Options {
+    /// Optimization of the SMIR of each packet. The recorder of a region
+    /// propagates constants and numbers values itself, across packets. Other
+    /// levels multiply the time of a compilation and leave its code as fast.
+    pub level: OptLevel,
+    /// Greatest number of packets, at most `MAX_PACKETS`.
+    pub packets: usize,
+    /// Check the budget before every packet instead of once per block, so a
+    /// caller can stop after any packet.
+    pub single: bool,
+    /// Use the SIMD registers of the host for vector operations.
+    pub simd: bool,
+    /// Scalars in memory start with their most significant byte.
+    pub big_endian: bool,
+    /// Other processors use the memory while the region runs, and see all
+    /// accesses in the order of the packets.
+    pub ordered: bool,
+}
+
+impl Default for Options {
+    fn default() -> Self {
+        Self {
+            level: OptLevel::O0,
+            packets: MAX_PACKETS,
+            single: false,
+            simd: true,
+            big_endian: false,
+            ordered: false,
+        }
+    }
+}
+
+struct Entry {
+    pc: u32,
+    words: [Option<u32>; 4],
+    offset: usize,
+    /// Packets from here to the end of the block, or zero for a packet that
+    /// the vCPU executes.
+    charge: u32,
+    vector: bool,
+    loops: usize,
+    reserves: bool,
+}
+
+/// Compiled region. Guest words are only trusted while the owner knows that
+/// they are unchanged.
+pub struct Region {
+    mapping: ExecutableMemory,
+    identity: u16,
+    /// Code offset where links enter.
+    loader: usize,
+    entries: Vec<Entry>,
+    exits: Vec<Exit>,
+    used: Registers,
+    changed: Registers,
+    code_bytes: usize,
+}
+
+/// Source of guest code. None if a packet cannot be fetched.
+pub type Fetch<'a> = &'a mut dyn FnMut(u32) -> Option<[Option<u32>; 4]>;
+
+impl Region {
+    /// Compile the packets that are reachable from `pc`. The registers only
+    /// predict indirect branches and loop starts. The owner chooses an
+    /// identity that no other region in the same frame's links has.
+    pub fn compile(
+        isa: HexagonIsa,
+        pc: u32,
+        registers: &HexagonRegisters,
+        options: Options,
+        identity: u16,
+        fetch: Fetch<'_>,
+    ) -> Option<Self> {
+        let options = Options {
+            packets: options.packets.min(MAX_PACKETS),
+            ..options
+        };
+        let mut nodes = form::form(isa, pc, registers, options, fetch);
+        // A region that starts with a callout has no code of its own.
+        nodes.first()?.packet.as_ref()?;
+        loop {
+            let mut code = CodeBuffer::new();
+            let assembly = Assembly::new(&nodes, options.single, identity);
+            #[cfg(target_arch = "x86_64")]
+            let result = assembly.run(&mut x86_64::Emitter::new(&mut code, options.ordered));
+            #[cfg(target_arch = "aarch64")]
+            let result = assembly.run(&mut aarch64::Emitter::new(&mut code, options.ordered));
+            match result {
+                Ok(assembled) => {
+                    let mapping = ExecutableMemory::new(code.as_slice()).ok()?;
+                    return Some(assembled.finish(mapping, code.len(), &nodes));
+                }
+                Err(Limit::Packet(index)) => {
+                    nodes[index].packet = None;
+                    nodes.first()?.packet.as_ref()?;
+                }
+                Err(Limit::Code) => {
+                    let limit = nodes.len() / 2;
+                    if limit == 0 {
+                        return None;
+                    }
+                    nodes.truncate(limit);
+                }
+            }
+        }
+    }
+
+    /// Index of the packet at `pc`.
+    pub fn index(&self, pc: u32) -> Option<usize> {
+        self.entries.iter().position(|entry| entry.pc == pc)
+    }
+
+    /// Whether the vCPU has to execute the packet.
+    pub fn callout(&self, index: usize) -> bool {
+        self.entries[index].charge == 0
+    }
+
+    /// Whether the packet has HVX instructions.
+    pub fn vector(&self, index: usize) -> bool {
+        self.entries[index].vector
+    }
+
+    /// Number of vector operations of the packet that run as loops over
+    /// 64-bit cells, because they have no code for SIMD registers.
+    pub fn loops(&self, index: usize) -> usize {
+        self.entries[index].loops
+    }
+
+    /// Whether the packet changes a native reservation or tests its stores
+    /// against one.
+    pub fn reserves(&self, index: usize) -> bool {
+        self.entries[index].reserves
+    }
+
+    pub fn pc(&self, index: usize) -> u32 {
+        self.entries[index].pc
+    }
+
+    pub fn words(&self, index: usize) -> &[Option<u32>; 4] {
+        &self.entries[index].words
+    }
+
+    pub fn packets(&self) -> impl Iterator<Item = (u32, &[Option<u32>; 4])> {
+        self.entries.iter().map(|entry| (entry.pc, &entry.words))
+    }
+
+    pub fn used(&self) -> Registers {
+        self.used
+    }
+
+    pub fn changed(&self) -> Registers {
+        self.changed
+    }
+
+    pub fn code_bytes(&self) -> usize {
+        self.code_bytes
+    }
+
+    /// Execute from the packet with the given index, and in the regions that
+    /// the frame links. None if the budget does not even cover the first
+    /// block. Nothing ran in that case.
+    pub fn enter(&self, frame: &mut RegionFrame, index: usize, budget: u32) -> Option<Stopped> {
+        let entry = &self.entries[index];
+        if entry.charge == 0 || entry.charge > budget {
+            return None;
+        }
+        let initial = i64::from(budget - entry.charge);
+        frame.cells_mut()[START] = budget.into();
+        // SAFETY: the region owns the code, and the entry offset is one of
+        // its packet starts. All frame accesses use checked cells below
+        // FRAME_CELLS. Guest accesses only use the pages of the frame's
+        // table, which its owner has declared accessible, and transfers only
+        // use its links, which name live code.
+        let end = unsafe {
+            self.mapping
+                .run_hexagon_region(frame.cells_mut(), entry.offset, initial)
+        };
+        Some(Stopped {
+            identity: (end >> 32) as u16,
+            exit: end as u32,
+            left: frame.cell(BUDGET) as i64,
+        })
+    }
+
+    /// Execute like `enter` on a frame without links to other regions.
+    /// Returns the number of retired packets, at most `budget`.
+    pub fn run(
+        &self,
+        frame: &mut RegionFrame,
+        index: usize,
+        budget: u32,
+    ) -> Option<(u32, RegionExit)> {
+        let stopped = self.enter(frame, index, budget)?;
+        Some(self.result(frame, stopped, budget))
+    }
+
+    /// Retired packets and the reason for the end of a run that stopped in
+    /// this region. `budget` is the one that `enter` received.
+    pub fn result(&self, frame: &RegionFrame, stopped: Stopped, budget: u32) -> (u32, RegionExit) {
+        assert_eq!(stopped.identity, self.identity, "region of an exit");
+        let exit = self.exits[stopped.exit as usize];
+        let left = stopped.left + i64::from(exit.refund);
+        let retired = u32::try_from(i64::from(budget) - left).expect("packet budget");
+        let reason = match exit.target {
+            Target::Leave(pc) => RegionExit::Leave { pc },
+            Target::Dynamic => RegionExit::Leave {
+                pc: frame.cell(NEXT_PC) as u32,
+            },
+            Target::Budget(index) => RegionExit::Budget {
+                pc: self.entries[index].pc,
+            },
+            Target::Packet(index) => RegionExit::Packet { index, miss: None },
+            Target::Miss { index, need } => RegionExit::Packet {
+                index,
+                miss: Some(Miss {
+                    address: frame.cell(MISS) as u32,
+                    need,
+                }),
+            },
+        };
+        (retired, reason)
+    }
+}
+
+enum Limit {
+    /// The packet needs more registers or cells than a region has.
+    Packet(usize),
+    /// A branch cannot span the code.
+    Code,
+}
+
+struct Assembled {
+    identity: u16,
+    loader: usize,
+    offsets: Vec<usize>,
+    charges: Vec<u32>,
+    exits: Vec<Exit>,
+}
+
+impl Assembled {
+    fn finish(self, mapping: ExecutableMemory, code_bytes: usize, nodes: &[Node]) -> Region {
+        let (used, changed) = form::registers(nodes);
+        let entries = nodes
+            .iter()
+            .zip(self.offsets)
+            .zip(self.charges)
+            .map(|((node, offset), charge)| Entry {
+                pc: node.pc,
+                words: node.words,
+                offset,
+                charge,
+                vector: node.vector,
+                loops: node.packet.as_ref().map_or(0, Packet::loops),
+                reserves: node.reserved || node.reserves(),
+            })
+            .collect();
+        Region {
+            mapping,
+            identity: self.identity,
+            loader: self.loader,
+            entries,
+            exits: self.exits,
+            used,
+            changed,
+            code_bytes,
+        }
+    }
+}
+
+/// Code layout of the formed packets.
+struct Assembly<'a> {
+    nodes: &'a [Node],
+    index: HashMap<u32, usize>,
+    /// Every packet is a block of its own.
+    single: bool,
+    identity: u16,
+}
+
+struct Exits<'a> {
+    index: &'a HashMap<u32, usize>,
+    heads: Vec<Option<Label>>,
+    candidates: &'a [Vec<u32>],
+    current: usize,
+    /// The current packet can leave a native reservation behind. The next
+    /// region would not test its stores, so the vCPU takes over.
+    reserves: bool,
+    leaves: Vec<(u32, bool, Label)>,
+    exits: Vec<Exit>,
+    link: Label,
+    epilogue: Label,
+}
+
+impl Exits<'_> {
+    fn number(&mut self, target: Target, refund: u32) -> u32 {
+        self.exits.push(Exit { target, refund });
+        self.exits.len() as u32 - 1
+    }
+}
+
+impl Links for Exits<'_> {
+    fn destination<M: Machine>(&mut self, machine: &mut M, pc: u32) -> Label {
+        if let Some(label) = self.index.get(&pc).and_then(|&index| self.heads[index]) {
+            return label;
+        }
+        let same = |leaf: &&(u32, bool, Label)| (leaf.0, leaf.1) == (pc, self.reserves);
+        if let Some(&(_, _, label)) = self.leaves.iter().find(same) {
+            return label;
+        }
+        let label = machine.label();
+        self.leaves.push((pc, self.reserves, label));
+        label
+    }
+
+    fn candidates(&self, _value: Option<Value>) -> Vec<u32> {
+        self.candidates[self.current].clone()
+    }
+
+    fn leave<M: Machine>(&mut self, machine: &mut M) {
+        let number = self.number(Target::Dynamic, 0);
+        if self.reserves {
+            machine.exit(number, self.epilogue);
+        } else {
+            machine.leave(number, None, self.link);
+        }
+    }
+}
+
+impl<'a> Assembly<'a> {
+    fn new(nodes: &'a [Node], single: bool, identity: u16) -> Self {
+        Self {
+            single,
+            identity,
+            nodes,
+            index: nodes
+                .iter()
+                .enumerate()
+                .map(|(index, node)| (node.pc, index))
+                .collect(),
+        }
+    }
+
+    /// Address of the packet if its code can continue there directly.
+    fn follows(&self, index: usize) -> Option<u32> {
+        self.nodes.get(index + 1).map(|node| node.pc)
+    }
+
+    /// Number of packets that share one budget check, by first packet.
+    fn blocks(&self, heads: &[bool]) -> Vec<(usize, u32)> {
+        let mut blocks = Vec::with_capacity(self.nodes.len());
+        let mut start = 0;
+        for index in 0..self.nodes.len() {
+            if heads[index] {
+                start = index;
+            }
+            blocks.push((start, 0));
+        }
+        for index in 0..blocks.len() {
+            let start = blocks[index].0;
+            blocks[start].1 += 1;
+        }
+        for index in 0..blocks.len() {
+            blocks[index].1 = blocks[blocks[index].0].1;
+        }
+        blocks
+    }
+
+    fn heads(&self) -> Vec<bool> {
+        let mut heads = vec![self.single; self.nodes.len()];
+        heads[0] = true;
+        for (index, node) in self.nodes.iter().enumerate() {
+            let direct = match &node.packet {
+                Some(packet) => {
+                    form::targets(&packet.flow, &mut |pc| {
+                        if let Some(&target) = self.index.get(&pc)
+                            && Some(pc) != self.follows(index)
+                        {
+                            heads[target] = true;
+                        }
+                    });
+                    matches!(packet.flow, Flow::Constant(pc) if Some(pc) == self.follows(index))
+                }
+                None => {
+                    heads[index] = true;
+                    false
+                }
+            };
+            for pc in &node.candidates {
+                if let Some(&target) = self.index.get(pc) {
+                    heads[target] = true;
+                }
+            }
+            if !direct && index + 1 < heads.len() {
+                heads[index + 1] = true;
+            }
+        }
+        heads
+    }
+
+    fn run<M: Machine>(&self, machine: &mut M) -> Result<Assembled, Limit> {
+        let heads = self.heads();
+        let blocks = self.blocks(&heads);
+        let pins = form::pins(self.nodes, &self.index, M::PINNED);
+        let (_, changed) = form::registers(self.nodes);
+        let mut loaded: Vec<(Phys, usize)> = pins.iter().map(|(&cell, &pin)| (pin, cell)).collect();
+        loaded.sort_unstable();
+        let stored: Vec<_> = loaded
+            .iter()
+            .copied()
+            .filter(|&(_, cell)| form::changes(&changed, self.nodes, cell))
+            .collect();
+        let candidates: Vec<_> = self
+            .nodes
+            .iter()
+            .map(|node| node.candidates.clone())
+            .collect();
+
+        let lines = u64::from(changed.vector_predicates) << 32 | u64::from(changed.vectors);
+        let loader = machine.prologue(&loaded, lines);
+        let epilogue = machine.label();
+        let link = machine.label();
+        let mut exits = Exits {
+            index: &self.index,
+            heads: heads
+                .iter()
+                .map(|&head| head.then(|| machine.label()))
+                .collect(),
+            candidates: &candidates,
+            current: 0,
+            reserves: false,
+            leaves: Vec::new(),
+            exits: Vec::new(),
+            link,
+            epilogue,
+        };
+        let mut offsets = Vec::with_capacity(self.nodes.len());
+        let mut charges = Vec::with_capacity(self.nodes.len());
+        let mut cold: Vec<(usize, u32, Cold)> = Vec::new();
+        let mut exhausted = Vec::new();
+        for (index, node) in self.nodes.iter().enumerate() {
+            let (start, count) = blocks[index];
+            if let Some(label) = exits.heads[index] {
+                machine.bind(label);
+                if node.packet.is_some() {
+                    let label = machine.label();
+                    machine.charge(count, label);
+                    exhausted.push((label, index, count));
+                }
+            }
+            offsets.push(machine.position());
+            let Some(packet) = &node.packet else {
+                charges.push(0);
+                let number = exits.number(Target::Packet(index), 0);
+                machine.exit(number, epilogue);
+                continue;
+            };
+            let left = count - (index - start) as u32;
+            charges.push(left);
+            exits.current = index;
+            exits.reserves = node.reserves();
+            let mut emission = Emission::new(machine, packet, left, &pins);
+            emission
+                .emit(&mut exits, self.follows(index))
+                .ok_or(Limit::Packet(index))?;
+            cold.extend(emission.cold.into_iter().map(|stub| (index, left, stub)));
+        }
+        for (index, refund, stub) in cold {
+            emit::cold(machine, stub, epilogue, |need| {
+                let target = match need {
+                    Some(need) => Target::Miss { index, need },
+                    None => Target::Packet(index),
+                };
+                exits.number(target, refund)
+            });
+        }
+        for (label, index, refund) in exhausted {
+            machine.bind(label);
+            let number = exits.number(Target::Budget(index), refund);
+            machine.exit(number, epilogue);
+        }
+        for (pc, reserves, label) in std::mem::take(&mut exits.leaves) {
+            machine.bind(label);
+            let number = exits.number(Target::Leave(pc), 0);
+            if reserves {
+                machine.exit(number, epilogue);
+            } else {
+                machine.leave(number, Some(pc), link);
+            }
+        }
+        machine.ends(&stored, self.identity, link, epilogue);
+        machine.finish().ok_or(Limit::Code)?;
+        Ok(Assembled {
+            identity: self.identity,
+            loader,
+            offsets,
+            charges,
+            exits: exits.exits,
+        })
+    }
+}

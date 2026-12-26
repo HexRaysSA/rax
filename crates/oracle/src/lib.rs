@@ -34,7 +34,7 @@ mod x86_opmask;
 pub use batch::{BatchDecodeInput, decode_batch_json, decode_batch_json_with_seed};
 
 use arm_registers::arm_reg_name;
-use call_target::call_target_json;
+use call_target::{call_target_json, fallthrough_json};
 use lift::lift_instruction;
 
 use rax_core::guest::{Aarch32Isa, Endianness, HexagonIsa};
@@ -1220,7 +1220,10 @@ fn smir_op_kind_json(kind: &OpKind) -> Value {
     match kind {
         OpKind::ArmPauth(..)
         | OpKind::ArmInstructionBegin { .. }
-        | OpKind::ArmInstructionCommit { .. } => arm_pauth::operation_json(kind),
+        | OpKind::ArmInstructionCommit { .. }
+        | OpKind::ArmHost(..)
+        | OpKind::ArmHostAccess(..)
+        | OpKind::ArmRuntime(..) => arm_pauth::operation_json(kind),
         OpKind::HexagonSystem(op) => hexagon_ir::system_json(*op),
         OpKind::HexagonSupervisor(op) => hexagon_ir::supervisor_json(*op),
         OpKind::HexagonBreak => op_json!("hexagon_break"),
@@ -4591,10 +4594,6 @@ fn control_flow_json(cf: &ControlFlow) -> Value {
         }),
         ControlFlow::Syscall => json!({"kind": "syscall"}),
     }
-}
-
-fn fallthrough_json(next_pc: u64) -> Value {
-    json!({"kind": "fallthrough", "next_pc": hex_u64(next_pc)})
 }
 
 fn side_effects_not_run() -> Value {

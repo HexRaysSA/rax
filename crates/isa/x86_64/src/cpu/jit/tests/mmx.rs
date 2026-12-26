@@ -34,11 +34,13 @@ fn jit_native_region_synchronizes_mmx_values_and_precise_guest_tags() {
         end_rip: 0x1001,
         max_slice_insns: Some(1),
         native_block_pcs: Vec::new(),
+        continuation_entries: Vec::new(),
         uses_vector: false,
         uses_xmm_state: false,
         uses_mxcsr_state: false,
         sse_xmm16_vector_state: false,
         avx_ymm16_vector_state: false,
+        has_vector_frame: false,
         narrow_vector_opmasks: false,
         uses_mmx: true,
         uses_x87_tag_state: true,
@@ -47,7 +49,6 @@ fn jit_native_region_synchronizes_mmx_values_and_precise_guest_tags() {
         uses_io: false,
         yielded_backward_exit_pcs: Vec::new(),
         callout_boundaries: Vec::new(),
-        uses_fallback_insns: false,
         has_dynamic_terminal: false,
         uses_system_state: false,
         uses_cr8: false,
@@ -57,8 +58,12 @@ fn jit_native_region_synchronizes_mmx_values_and_precise_guest_tags() {
         exec_valid_gen: std::sync::atomic::AtomicU64::new(0),
         exec_valid_cr3: std::sync::atomic::AtomicU64::new(0),
         exec_valid_ctx: std::sync::atomic::AtomicU64::new(0),
+        source_frames: Default::default(),
+        source: Default::default(),
+        serializes: false,
         marked_code_epoch: std::sync::atomic::AtomicU64::new(0),
         vsib_instructions: Vec::new(),
+        profile: Default::default(),
     };
     let mut vcpu = test_vcpu();
     vcpu.regs.rip = 0x1000;
@@ -116,6 +121,68 @@ fn jit_compiles_and_executes_lifted_register_mmx_logic() {
     assert_eq!(vcpu.regs.mm[1], 0x0FF0_FFFF_0F0F_FFFF);
     assert_eq!(vcpu.fpu.tag_word, 0);
     assert_eq!(vcpu.regs.rip, 5);
+}
+
+/// An MMX instruction raises #MF for a pending x87 exception (Intel SDM 086
+/// Vol. 3A, Section 14.5.1). Native code never runs one while an exception is
+/// pending, whether the region starts there or loads the exception itself.
+#[test]
+fn native_mmx_does_not_run_with_a_pending_x87_exception() {
+    const CR0_NE: u64 = 1 << 5;
+    /// Invalid operation and error summary.
+    const PENDING: u16 = 0x0081;
+    /// Every exception but the invalid operation is masked.
+    const CONTROL: u16 = 0x037E;
+    const ENVIRONMENT: u64 = 0x2000;
+    const PADDB: u64 = 2;
+
+    // fldenv [rbx]; paddb mm0,mm1; jmp next; ret.
+    let code = [0xD9, 0x23, 0x0F, 0xFC, 0xC1, 0xEB, 0x00, 0xC3];
+    for (entry, status, stops_in_front) in [
+        (0, 0, false),
+        (0, PENDING, true),
+        (PADDB, 0, false),
+        (PADDB, PENDING, true),
+    ] {
+        let (mut vcpu, mem) = test_vcpu_with_mem();
+        mem.write_slice(&code, GuestAddress(0)).unwrap();
+        // FCW, FSW and FTW of the 32-bit environment.
+        for (offset, word) in [(0, CONTROL), (4, status), (8, 0xFFFF)] {
+            mem.write_obj(word, GuestAddress(ENVIRONMENT + offset))
+                .unwrap();
+        }
+        vcpu.sregs.cr0 |= CR0_NE;
+        vcpu.sregs.efer = 1 << 10;
+        vcpu.sregs.cs.l = true;
+        vcpu.regs.rip = entry;
+        vcpu.regs.rbx = ENVIRONMENT;
+        vcpu.regs.rflags = 0x2;
+        vcpu.regs.mm[0] = 0x0102_0304_0506_0708;
+        vcpu.regs.mm[1] = 0x1010_1010_1010_1010;
+        vcpu.fpu.tag_word = 0xFFFF;
+        if entry == PADDB {
+            vcpu.fpu.control_word = CONTROL;
+            vcpu.fpu.status_word = status;
+        }
+        vcpu.set_jit_mem(true);
+        let context = format!("entry {entry}, status {status:#x}");
+
+        let region = vcpu
+            .jit_compile_region()
+            .unwrap()
+            .expect("FLDENV and PADDB have native code");
+        assert!(region.uses_mmx, "{context}");
+        vcpu.jit_run_region_native(&region);
+
+        let (value, tags) = if stops_in_front {
+            (0x0102_0304_0506_0708, 0xFFFF)
+        } else {
+            (0x1112_1314_1516_1718, 0)
+        };
+        assert_eq!(vcpu.regs.mm[0], value, "{context}");
+        assert_eq!(vcpu.fpu.tag_word, tags, "{context}");
+        assert_eq!(vcpu.regs.rip > PADDB, !stops_in_front, "{context}");
+    }
 }
 
 #[test]
@@ -1021,6 +1088,76 @@ fn jit_faulting_mmx_movq_memory_helper_preserves_pre_instruction_state() {
     assert_eq!(vcpu.regs.rip, 0, "fault must restart the MOVQ instruction");
 }
 
+/// The conversions between MMX and XMM registers and PMULUDQ have native code
+/// for a memory source. A fault leaves the registers and the x87 tags alone.
+#[test]
+fn jit_mmx_conversions_and_pmuludq_read_memory_natively() {
+    const OPERAND: u64 = 0x8000;
+    const UNMAPPED: u64 = 0x10000;
+
+    let codes: [&[u8]; 7] = [
+        &[0x0F, 0x2A, 0x1B],       // cvtpi2ps xmm3, [rbx]
+        &[0x66, 0x0F, 0x2A, 0x1B], // cvtpi2pd xmm3, [rbx]
+        &[0x0F, 0x2C, 0x1B],       // cvttps2pi mm3, [rbx]
+        &[0x0F, 0x2D, 0x1B],       // cvtps2pi mm3, [rbx]
+        &[0x66, 0x0F, 0x2C, 0x1B], // cvttpd2pi mm3, [rbx]
+        &[0x66, 0x0F, 0x2D, 0x1B], // cvtpd2pi mm3, [rbx]
+        &[0x0F, 0xF4, 0x1B],       // pmuludq mm3, [rbx]
+    ];
+    for code in codes {
+        let prepared = |rbx: u64| {
+            let (mut vcpu, mem) = test_vcpu_with_mem();
+            let mut program = code.to_vec();
+            program.extend_from_slice(&[0xEB, 0x00, 0xC3]); // jmp next; next: ret
+            mem.write_slice(&program, GuestAddress(0)).unwrap();
+            for (address, value) in (OPERAND..).step_by(8).zip([-2.75f64, 7.5]) {
+                mem.write_obj(value.to_bits(), GuestAddress(address))
+                    .unwrap();
+            }
+            vcpu.sregs.efer = 1 << 10;
+            vcpu.sregs.cs.l = true;
+            vcpu.regs.rip = 0;
+            vcpu.regs.rbx = rbx;
+            vcpu.regs.rflags = 0x8D7;
+            vcpu.regs.mm =
+                std::array::from_fn(|index| 0x0123_4567_89AB_CDEFu64.rotate_left(index as u32 * 7));
+            vcpu.regs.xmm[3] = [0x4008_0000_0000_0000, 0x3F80_0000_4000_0000];
+            vcpu.fpu.tag_word = 0xFFFF;
+            vcpu.set_jit_mem(true);
+            vcpu.set_jit_call(false);
+            vcpu.set_jit_strict_host(true);
+            vcpu
+        };
+        let run = |vcpu: &mut X86_64Vcpu| {
+            let region = vcpu
+                .jit_compile_region()
+                .expect("compile an MMX memory operand")
+                .unwrap_or_else(|| panic!("{code:02X?} has no native code"));
+            vcpu.jit_run_region_native(&region);
+        };
+        let state = |vcpu: &X86_64Vcpu| {
+            let regs = &vcpu.regs;
+            let vectors = (regs.mm, regs.xmm, regs.ymm_high);
+            (vectors, vcpu.fpu.tag_word, vcpu.mxcsr, regs.rflags)
+        };
+
+        let (mut native, mut reference) = (prepared(OPERAND), prepared(OPERAND));
+        run(&mut native);
+        for _ in 0..2 {
+            assert!(reference.step().unwrap().is_none());
+        }
+        reference.materialize_flags();
+        assert_eq!(state(&native), state(&reference), "{code:02X?}");
+        assert_eq!(native.regs.rip, reference.regs.rip, "{code:02X?}");
+
+        let mut faulting = prepared(UNMAPPED);
+        let before = state(&faulting);
+        run(&mut faulting);
+        assert_eq!(state(&faulting), before, "{code:02X?} with a fault");
+        assert_eq!(faulting.regs.rip, 0, "{code:02X?} restarts");
+    }
+}
+
 #[test]
 fn jit_call_helper_round_trips_interpreter_modified_mmx_state() {
     let (mut vcpu, mem) = test_vcpu_with_mem();
@@ -1047,6 +1184,7 @@ fn jit_call_helper_round_trips_interpreter_modified_mmx_state() {
     vcpu.fpu.tag_word = 0xFFFF;
     vcpu.set_jit_mem(true);
     vcpu.set_jit_call(true);
+    vcpu.set_jit_chained_calls(false);
 
     let region = vcpu
         .jit_compile_region()

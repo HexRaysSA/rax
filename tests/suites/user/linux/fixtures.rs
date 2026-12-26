@@ -371,6 +371,19 @@ fn aarch64_fixtures_match_linux() {
 }
 
 #[test]
+fn aarch64_verification_does_not_change_results() {
+    // Every jump target starts a region, also between a load-exclusive and its
+    // store. The threads of a program see all stores of each other.
+    let verified = [("RAX_JIT_VERIFY", "1"), ("RAX_A64_JIT_HOT_THRESHOLD", "1")];
+    for case in cases()
+        .iter()
+        .filter(|c| c.name == "fileio" || c.name == "memory" || c.name == "threads")
+    {
+        check_case("aarch64", case, &[], &verified);
+    }
+}
+
+#[test]
 fn riscv64_fixtures_match_linux() {
     for case in cases() {
         check_case("riscv64", &case, &[], &[]);

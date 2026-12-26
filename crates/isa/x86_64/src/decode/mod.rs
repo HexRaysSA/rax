@@ -3,6 +3,7 @@
 mod address;
 mod context;
 mod dispatch;
+pub(crate) mod forms;
 pub mod metadata;
 
 pub use context::{DeferredFetchFault, EvexPrefix, InsnContext, MAX_INSN_LEN, Rex2Prefix};
@@ -109,6 +110,8 @@ impl Decoder {
                 evex: None,
                 opcode: 0,
                 has_lock: false,
+                aligned_operand: false,
+                narrow_address: None,
                 boundary_gp,
                 boundary_fault,
             });
@@ -130,6 +133,8 @@ impl Decoder {
             evex: None,
             opcode: 0,
             has_lock: false,
+            aligned_operand: false,
+            narrow_address: None,
             boundary_gp,
             boundary_fault,
         };

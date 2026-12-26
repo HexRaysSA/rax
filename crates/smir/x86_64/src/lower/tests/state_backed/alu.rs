@@ -27,16 +27,10 @@ fn state_backed_group1_reads_computes_and_commits_through_the_guest_file() {
         flags: FlagUpdate::All,
     });
     assert!(
-        bytes.windows(4).any(|b| b == [0x48, 0x8B, 0x50, RSP_SLOT]),
-        "must read the guest RSP slot: {bytes:02X?}"
-    );
-    assert!(
-        bytes.windows(4).any(|b| b == [0x48, 0x83, 0xE2, 0xF0]),
-        "must apply AND with a sign-extended imm8: {bytes:02X?}"
-    );
-    assert!(
-        bytes.windows(4).any(|b| b == [0x48, 0x89, 0x50, RSP_SLOT]),
-        "must commit the guest RSP slot: {bytes:02X?}"
+        bytes
+            .windows(5)
+            .any(|b| b == [0x48, 0x83, 0x60, RSP_SLOT, 0xF0]),
+        "must apply AND with a sign-extended imm8 to the guest RSP slot: {bytes:02X?}"
     );
     assert!(
         !bytes.contains(&0x9C) && !bytes.contains(&0x9D),
@@ -50,23 +44,11 @@ fn state_backed_group1_reads_computes_and_commits_through_the_guest_file() {
         width: OpWidth::W64,
     });
     assert!(
-        bytes.windows(4).any(|b| b == [0x48, 0x8B, 0x50, RBP_SLOT]),
-        "must read the guest RBP slot: {bytes:02X?}"
+        bytes.windows(4).any(|b| b == [0x48, 0x39, 0x41, RBP_SLOT]),
+        "must compare the guest RBP slot with the live RAX: {bytes:02X?}"
     );
     assert!(
-        bytes.windows(3).any(|b| b == [0x48, 0x8B, 0x38]),
-        "must read the guest RAX slot: {bytes:02X?}"
-    );
-    assert!(
-        bytes.windows(3).any(|b| b == [0x48, 0x39, 0xFA]),
-        "must compare the two reloaded values: {bytes:02X?}"
-    );
-    assert!(
-        !bytes.windows(4).any(|b| b == [0x48, 0x89, 0x50, RBP_SLOT]),
-        "CMP must not commit a destination slot: {bytes:02X?}"
-    );
-    assert!(
-        !bytes.windows(4).any(|b| b == [0x48, 0x89, 0x55, 0x00]),
+        !bytes.windows(3).any(|b| b == [0x8F, 0x45, 0x00]),
         "CMP must not rewrite the saved guest RBP word: {bytes:02X?}"
     );
 
@@ -77,14 +59,10 @@ fn state_backed_group1_reads_computes_and_commits_through_the_guest_file() {
         width: OpWidth::W32,
     });
     assert!(
-        bytes.windows(3).any(|b| b == [0x8B, 0x50, RSP_SLOT]),
-        "must read the guest RSP slot at 32-bit width: {bytes:02X?}"
-    );
-    assert!(
         bytes
-            .windows(6)
-            .any(|b| b == [0xF7, 0xC2, 0xFF, 0x00, 0x00, 0x00]),
-        "must apply TEST with an imm32: {bytes:02X?}"
+            .windows(7)
+            .any(|b| b == [0xF7, 0x40, RSP_SLOT, 0xFF, 0x00, 0x00, 0x00]),
+        "must apply TEST with an imm32 to the low half of the guest RSP slot: {bytes:02X?}"
     );
 
     // XOR RBP,RBP with suppressed flags (APX NF) must bracket the sequence with
@@ -182,12 +160,10 @@ fn state_backed_group1_reads_computes_and_commits_through_the_guest_file() {
     ] {
         let bytes = lower_single_op(kind);
         assert!(
-            bytes.windows(3).any(|b| b == [0x48, opcode, 0xFA]),
-            "{name} must reach its own host opcode: {bytes:02X?}"
-        );
-        assert!(
-            bytes.windows(4).any(|b| b == [0x48, 0x8B, 0x78, 0x08]),
-            "{name} must read the guest RCX slot: {bytes:02X?}"
+            bytes
+                .windows(4)
+                .any(|b| b == [0x48, opcode, 0x48, RSP_SLOT]),
+            "{name} must reach its own host opcode with the live RCX: {bytes:02X?}"
         );
     }
 }

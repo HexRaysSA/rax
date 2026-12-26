@@ -12,6 +12,7 @@ mod saturating_convert;
 mod sw_bridge;
 mod sw_bridge_codec;
 pub use sw_bridge::X86HostVectorCaps;
+pub(in crate::lower) use sw_bridge::{HelperResults, X86_STATUS_FLAGS};
 pub(crate) use sw_bridge::{x86_avx10_sw_bridge_active_on_host, x86_avx10_sw_bridge_eligible};
 #[cfg(test)]
 mod tests;

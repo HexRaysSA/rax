@@ -161,11 +161,12 @@ impl AArch64Cpu {
             && (insn >> 9) & 1 == 0
             && (insn >> 4) & 1 == 0
         {
-            let pgl = ((insn >> 5) & 0xF) as usize;
-            let r = self.sve_ffr & self.sve_p[pgl];
+            // Pd can be Pg, whose old value decides the flags.
+            let mask = self.sve_p[((insn >> 5) & 0xF) as usize];
+            let r = self.sve_ffr & mask;
             self.sve_p[pd] = r;
             if (insn >> 22) & 1 == 1 {
-                let (n, z, c, v) = pred_test(self.sve_p[pgl], r, 16, 1);
+                let (n, z, c, v) = pred_test(mask, r, 16, 1);
                 self.set_n(n);
                 self.set_z(z);
                 self.set_c(c);

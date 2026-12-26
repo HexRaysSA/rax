@@ -946,6 +946,28 @@ fn a32_exception_generating_instructions_are_not_lifted() {
     ));
 }
 
+#[test]
+fn a32_barriers_lift_to_fences() {
+    // dsb sy; dmb ish; isb sy; sb
+    for raw in [0xf57f_f04f_u32, 0xf57f_f05b, 0xf57f_f06f, 0xf57f_f070] {
+        let mut lifter = Aarch32Lifter::new();
+        let mut ctx = LiftContext::new(SourceArch::Aarch32);
+        let result = lifter
+            .lift_insn(0x1000, &raw.to_le_bytes(), &mut ctx)
+            .unwrap();
+        let ops: Vec<_> = result.ops.iter().map(|op| &op.kind).collect();
+        assert!(
+            matches!(
+                ops[..],
+                [OpKind::Fence {
+                    kind: FenceKind::Full
+                }]
+            ),
+            "{raw:#010x}: {ops:?}"
+        );
+    }
+}
+
 /// ARMv8's LDA/STL and LDAEX/STLEX, which the decoder now recognizes, stay
 /// rejected: the lifter models no acquire/release ordering or exclusive
 /// monitor.

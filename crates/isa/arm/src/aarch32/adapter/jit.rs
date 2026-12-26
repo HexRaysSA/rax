@@ -1,449 +1,369 @@
-//! Bounded single-instruction hot-path JIT for [`super::Aarch32Vcpu`] on x86-64 hosts.
+//! Native execution for [`Aarch32Vcpu`].
 //!
-//! Each compiled cache entry covers one decoded A32 or Thumb instruction keyed
-//! by `(pc, thumb)` and byte-verified against live guest memory on every entry
-//! so external RAM writes or self-modifying code never execute stale native
-//! code. Multi-word transfers (`LDM`/`STM`/`PUSH`/`POP`), predicated data
-//! instructions, Thumb IT blocks, system/VFP/exclusive instructions, and
-//! unaligned `LDRD`/`STRD` stay on
-//! [`Executor`](crate::aarch32::execute::instructions::Executor).
+//! [`VCpu::run`](rax_contracts::VCpu::run) and
+//! [`VCpu::step_insns`](rax_contracts::VCpu::step_insns) compile and run whole
+//! regions with [`RegionJit`]. [`EmbedEnv`] describes the vCPU to it.
+//! [`VCpu::step_insn`](rax_contracts::VCpu::step_insn) always interprets.
+//!
+//! The embedder owns guest memory and can write it between runs without
+//! telling anyone. Each run therefore starts without translations and
+//! compares all compiled code with memory.
 
-use std::collections::HashMap;
+use std::sync::Arc;
 
-use crate::aarch32::cpu::ArmMemory;
-use crate::aarch32::cpu::Psr;
-use rax_core::error::{Error, Result};
-use rax_core::guest::Aarch32Isa;
-use rax_smir::abi::aarch32::{Aarch32GuestRegs, Aarch32MemHelpers};
-use rax_smir::abi::aarch64::A64LoadRet;
-use rax_smir::ir::ops::OpKind;
-use rax_smir::ir::types::{BlockId, FunctionId, SourceArch};
-use rax_smir::ir::{SmirBlock, SmirFunction, Terminator};
-use rax_smir::lift::arm::aarch32::Aarch32Lifter;
-use rax_smir::lift::arm::thumb::ThumbLifter;
-use rax_smir::lift::{ControlFlow, LiftContext, SmirLifter};
-use rax_smir::lower::SmirLowerer;
-use rax_smir::lower::cross::arm::aarch32::x86_64::Aarch32X86_64Lowerer;
-use rax_smir::runtime::admission::is_aarch32_x86_64_native_safe_excluding_with_mem;
-use rax_smir::runtime::executable_memory::ExecutableMemory;
+use rax_contracts::VcpuExit;
+use rax_core::error::{Error, MemoryAccessKind, Result};
+use rax_memory::reservations::Monitor;
+use rax_model_arm::decoder::DecodedInsn;
+use vm_memory::GuestMemoryMmap;
 
-use super::{Aarch32Vcpu, EmbedBridge};
+use super::Aarch32Vcpu;
+use crate::aarch32::cpu::{ArmMemory, Armv7Cpu};
+use crate::aarch32::jit::physical::PhysicalPages;
+use crate::aarch32::jit::{
+    CodeChanges, PAGE_SIZE, RegionEnv, RegionJit, RegionStats, StaleAddresses, Step,
+};
 
-/// Number of interpreter executions of an instruction PC before compiling it.
-pub(super) const A32_JIT_HOT_THRESHOLD: u32 = 64;
+/// Most instructions of one [`RegionJit::run`].
+const SLICE: u32 = 1 << 30;
 
-/// Maximum compiled single-instruction entries cached per vCPU before reset.
-const A32_JIT_CACHE_CAPACITY: usize = 4096;
+/// A shorter run is not worth the comparison of the compiled code with
+/// memory.
+const NATIVE_MINIMUM: u64 = 64;
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
-struct Aarch32JitKey {
-    pc: u32,
-    thumb: bool,
-    isa: Option<Aarch32Isa>,
+/// The smallest unit with its own translation and permissions: a tiny page
+/// or a subpage of a small page (ARM DDI 0198E, 3.2).
+const SUBPAGE_SIZE: usize = 0x400;
+
+/// The native code of one vCPU and the pages it depends on.
+pub(super) struct NativeExecution {
+    /// Absent while it runs the vCPU.
+    regions: Option<Box<RegionJit>>,
+    pages: PhysicalPages,
+    /// The address where the last run had to stop. No region contains it.
+    excluded: Option<u32>,
+    /// The [`Monitor::translation_changes`] that native code has followed.
+    translation_changes: u64,
 }
 
-enum CacheSlot {
-    Compiled(CompiledInsn),
-    Rejected { raw_bytes: [u8; 4], len: u8 },
-}
-
-struct CompiledInsn {
-    raw_bytes: [u8; 4],
-    len: u8,
-    exec: ExecutableMemory,
-    entry_offset: usize,
-    can_exit_normally: bool,
-    uses_memory: bool,
-}
-
-pub(super) struct Aarch32JitState {
-    enabled: bool,
-    threshold: u32,
-    counts: HashMap<Aarch32JitKey, u32>,
-    cache: HashMap<Aarch32JitKey, CacheSlot>,
-    hits: u64,
-    compiles: u64,
-}
-
-impl Aarch32JitState {
-    pub(super) fn new() -> Self {
-        let enabled = std::env::var_os("RAX_NO_JIT").is_none();
-        Self {
-            enabled,
-            threshold: A32_JIT_HOT_THRESHOLD,
-            counts: HashMap::new(),
-            cache: HashMap::new(),
-            hits: 0,
-            compiles: 0,
+impl NativeExecution {
+    pub(super) fn new(memory: Arc<GuestMemoryMmap>, monitor: Monitor) -> Self {
+        NativeExecution {
+            regions: Some(Box::default()),
+            pages: PhysicalPages::for_monitor(memory, monitor),
+            excluded: None,
+            translation_changes: 0,
         }
     }
 
     pub(super) fn enabled(&self) -> bool {
-        self.enabled
+        self.regions
+            .as_ref()
+            .is_some_and(|regions| regions.enabled())
     }
 
-    pub(super) fn set_enabled(&mut self, on: bool) {
-        self.enabled = on;
-        if !on {
-            self.clear();
+    pub(super) fn set_enabled(&mut self, enabled: bool) {
+        if let Some(regions) = &mut self.regions {
+            regions.set_enabled(enabled);
+        }
+    }
+
+    /// Compares native code with the interpreter from now on.
+    #[cfg(test)]
+    pub(super) fn verify(&mut self) {
+        if let Some(regions) = &mut self.regions {
+            regions.set_verify(true);
         }
     }
 
     pub(super) fn clear(&mut self) {
-        self.counts.clear();
-        self.cache.clear();
-    }
-
-    pub(super) fn hits(&self) -> u64 {
-        self.hits
-    }
-
-    pub(super) fn compiles(&self) -> u64 {
-        self.compiles
-    }
-}
-
-/// Bridge memory load helper called from JIT code.
-///
-/// # Safety
-/// `ctx` must point to a valid `EmbedBridge` live for the duration of the call.
-extern "C" fn bridge_load(ctx: *mut u8, addr: u64, size: u32, signed: u32) -> A64LoadRet {
-    // SAFETY: `Aarch32Vcpu::try_step_jit` passes `&mut self.bridge` and does not
-    // move or drop it before `with_native_state` returns.
-    let bridge = unsafe { &*(ctx as *const EmbedBridge) };
-    let Ok(va) = u32::try_from(addr) else {
-        return A64LoadRet { value: 0, ok: 0 };
-    };
-    let val = match size {
-        1 => bridge.read_byte(va).map(|b| {
-            if signed != 0 {
-                (b as i8) as i64 as u64
-            } else {
-                u64::from(b)
-            }
-        }),
-        2 => bridge.read_halfword(va).map(|h| {
-            if signed != 0 {
-                (h as i16) as i64 as u64
-            } else {
-                u64::from(h)
-            }
-        }),
-        4 => bridge.read_word(va).map(u64::from),
-        _ => return A64LoadRet { value: 0, ok: 0 },
-    };
-    match val {
-        Ok(value) => A64LoadRet { value, ok: 1 },
-        Err(_) => A64LoadRet { value: 0, ok: 0 },
-    }
-}
-
-/// Bridge memory store helper called from JIT code.
-///
-/// # Safety
-/// `ctx` must point to a valid, exclusively accessible `EmbedBridge` live for
-/// the duration of the call.
-extern "C" fn bridge_store(ctx: *mut u8, addr: u64, value: u64, size: u32) -> u64 {
-    // SAFETY: `Aarch32Vcpu::try_step_jit` holds `&mut self` across the call and
-    // no other reference to `self.bridge` exists during execution.
-    let bridge = unsafe { &mut *(ctx as *mut EmbedBridge) };
-    let Ok(va) = u32::try_from(addr) else {
-        return 0;
-    };
-    let res = match size {
-        1 => bridge.write_byte(va, value as u8),
-        2 => bridge.write_halfword(va, value as u16),
-        4 => bridge.write_word(va, value as u32),
-        _ => return 0,
-    };
-    u64::from(res.is_ok())
-}
-
-fn compile_single_insn(
-    pc: u32,
-    thumb: bool,
-    isa: Option<Aarch32Isa>,
-    raw_bytes: [u8; 4],
-    len: u8,
-) -> Option<CompiledInsn> {
-    let slice = &raw_bytes[..usize::from(len)];
-    let arch = if thumb {
-        SourceArch::Thumb
-    } else {
-        SourceArch::Aarch32
-    };
-    let mut ctx = LiftContext::new(arch);
-    let lifted = if thumb {
-        let mut lifter = match isa {
-            Some(isa) => ThumbLifter::with_isa(isa),
-            None => ThumbLifter::new(),
-        };
-        lifter.lift_insn(u64::from(pc), slice, &mut ctx).ok()?
-    } else {
-        let mut lifter = match isa {
-            Some(isa) => Aarch32Lifter::with_isa(isa),
-            None => Aarch32Lifter::new(),
-        };
-        lifter.lift_insn(u64::from(pc), slice, &mut ctx).ok()?
-    };
-
-    if lifted.bytes_consumed != usize::from(len) {
-        return None;
-    }
-
-    let mem_op_count = lifted
-        .ops
-        .iter()
-        .filter(|op| {
-            matches!(
-                op.kind,
-                OpKind::Load { .. }
-                    | OpKind::Store { .. }
-                    | OpKind::LoadPair { .. }
-                    | OpKind::StorePair { .. }
-            )
-        })
-        .count();
-    // Multi-word transfers (`LDM`/`STM`/`PUSH`/`POP`) keep Executor's exact
-    // upfront word-alignment check and partial-transfer fault semantics.
-    // On pre-v6 system-mode profiles, single-word/sub-word memory accesses also
-    // stay on `Executor` so `PreV6RotateAndAlign` (`SCTLR.A = 0` rotation /
-    // `SCTLR.A = 1` VMSAv5 `DFSR = 0x1` fault) and DTCM routing remain exact.
-    if mem_op_count > 1 || (isa.is_some_and(|i| i.is_pre_v6()) && mem_op_count > 0) {
-        return None;
-    }
-
-    let entry_id = BlockId(0);
-    let mut next_block_id = 1u32;
-    let mut entry_block = SmirBlock::new(entry_id, u64::from(pc));
-    entry_block.ops = lifted.ops;
-
-    let mut exit_blocks: Vec<SmirBlock> = Vec::new();
-    let mut exits: HashMap<BlockId, u64> = HashMap::new();
-    let mut add_exit = |target_pc: u64| -> BlockId {
-        if let Some((&id, _)) = exits.iter().find(|&(_, &addr)| addr == target_pc) {
-            return id;
+        if let Some(regions) = &mut self.regions {
+            regions.clear();
         }
-        let id = BlockId(next_block_id);
-        next_block_id += 1;
-        let mut blk = SmirBlock::new(id, target_pc);
-        blk.set_terminator(Terminator::Return { values: Vec::new() });
-        exit_blocks.push(blk);
-        exits.insert(id, target_pc);
-        id
-    };
-
-    let can_exit_normally = match lifted.control_flow {
-        ControlFlow::Fallthrough | ControlFlow::NextInsn => {
-            entry_block.set_terminator(Terminator::Return { values: Vec::new() });
-            false
-        }
-        ControlFlow::Branch { target } | ControlFlow::DirectBranch(target) => {
-            let t = add_exit(target);
-            entry_block.set_terminator(Terminator::Branch { target: t });
-            true
-        }
-        ControlFlow::CondBranch {
-            cond,
-            target,
-            fallthrough,
-        } => {
-            let cond_v = ctx.alloc_vreg();
-            entry_block.ops.push(rax_smir::ir::ops::SmirOp::new(
-                rax_smir::ir::types::OpId(entry_block.ops.len() as u16),
-                u64::from(pc),
-                OpKind::TestCondition { dst: cond_v, cond },
-            ));
-            let t = add_exit(target);
-            let f = add_exit(fallthrough);
-            entry_block.set_terminator(Terminator::CondBranch {
-                cond: cond_v,
-                true_target: t,
-                false_target: f,
-            });
-            true
-        }
-        ControlFlow::CondBranchReg {
-            cond,
-            taken,
-            not_taken,
-        } => {
-            let t = add_exit(taken);
-            let f = add_exit(not_taken);
-            entry_block.set_terminator(Terminator::CondBranch {
-                cond,
-                true_target: t,
-                false_target: f,
-            });
-            true
-        }
-        ControlFlow::IndirectBranch { target } => {
-            entry_block.set_terminator(Terminator::IndirectBranch {
-                target,
-                possible_targets: Vec::new(),
-            });
-            true
-        }
-        ControlFlow::Call { target } => {
-            let cont_pc = u64::from(pc.wrapping_add(u32::from(len)));
-            let cont = add_exit(cont_pc);
-            entry_block.set_terminator(Terminator::Call {
-                target,
-                args: Vec::new(),
-                continuation: cont,
-            });
-            true
-        }
-        ControlFlow::Return
-        | ControlFlow::Trap { .. }
-        | ControlFlow::CondTrap { .. }
-        | ControlFlow::Syscall
-        | ControlFlow::IndirectBranchMem { .. } => return None,
-    };
-
-    // Keep memory-fault / alignment-bail exits strictly disjoint from normal
-    // control-flow exits.
-    if can_exit_normally && mem_op_count > 0 {
-        return None;
     }
 
-    let mut func = SmirFunction::new(FunctionId(0), entry_id, u64::from(pc));
-    func.add_block(entry_block);
-    for blk in exit_blocks {
-        func.add_block(blk);
+    pub(super) fn stats(&self) -> RegionStats {
+        self.regions
+            .as_ref()
+            .map_or_else(RegionStats::default, |regions| regions.stats())
     }
-
-    let uses_memory = mem_op_count > 0;
-    if !is_aarch32_x86_64_native_safe_excluding_with_mem(&func, &exits, uses_memory) {
-        return None;
-    }
-
-    let mut lowerer = Aarch32X86_64Lowerer::new();
-    lowerer.set_native_exits(exits);
-    lowerer.set_mem_helpers(uses_memory);
-    lowerer.set_require_word_aligned_pairs(true);
-    let lowered = lowerer.lower_function(&func).ok()?;
-    let code = lowerer.finalize().ok()?;
-    let exec = ExecutableMemory::new(&code).ok()?;
-
-    Some(CompiledInsn {
-        raw_bytes,
-        len,
-        exec,
-        entry_offset: lowered.entry_offset,
-        can_exit_normally,
-        uses_memory,
-    })
 }
 
 impl Aarch32Vcpu {
-    /// Attempt to execute the already-fetched instruction at `(pc, thumb)` via
-    /// the bounded x86-64 JIT.
-    ///
-    /// Returns:
-    /// - `Ok(true)`: instruction retired natively (state & `insn_count` updated).
-    /// - `Ok(false)`: cold, rejected, or alignment-bailed; caller must execute
-    ///   through `Executor`.
-    /// - `Err(Error::GuestAccess(_))`: memory helper faulted; caller must return
-    ///   immediately without replaying or retiring the instruction.
-    pub(super) fn try_step_jit(
+    /// Runs until an instruction exits or fails.
+    pub(super) fn run_to_exit(&mut self) -> Result<VcpuExit> {
+        let mut attempted = 0;
+        loop {
+            if let Some(exit) = self.advance(u64::from(SLICE), None, &mut attempted)? {
+                return Ok(exit);
+            }
+        }
+    }
+
+    /// Does what [`VCpu::step_insns`](rax_contracts::VCpu::step_insns)
+    /// describes, natively where that is possible.
+    pub(super) fn advance(
         &mut self,
-        pc: u32,
-        thumb: bool,
-        raw_bytes: [u8; 4],
-        len: u8,
-    ) -> Result<bool> {
-        if !self.jit.enabled || self.cpu.cpsr.in_it_block() || self.cpu.cpsr.il || self.cpu.cpsr.j {
-            return Ok(false);
+        budget: u64,
+        until: Option<u64>,
+        attempted: &mut u64,
+    ) -> Result<Option<VcpuExit>> {
+        // The PC has 32 bits, so a larger address is never reached.
+        let until = until.and_then(|address| u32::try_from(address).ok());
+        let is_shared = self.native.pages.is_shared();
+        if budget < NATIVE_MINIMUM || !self.native.enabled() {
+            return self.interpret(budget, until, attempted);
         }
-
-        let isa = self.cpu.configured_profile.map(|p| p.isa);
-        let key = Aarch32JitKey { pc, thumb, isa };
-
-        // Byte-verify any existing cache entry against freshly fetched RAM.
-        let stale = match self.jit.cache.get(&key) {
-            Some(CacheSlot::Compiled(entry)) => entry.raw_bytes != raw_bytes || entry.len != len,
-            Some(CacheSlot::Rejected {
-                raw_bytes: cached,
-                len: cached_len,
-            }) => *cached != raw_bytes || *cached_len != len,
-            None => false,
+        self.check_publication()?;
+        self.checkpoint_publication = None;
+        let Some(mut regions) = self.native.regions.take() else {
+            return Err(Error::Emulator("the vCPU is already running".into()));
         };
-        if stale {
-            self.jit.cache.remove(&key);
-            self.jit.counts.remove(&key);
+        regions.flush_translations();
+        self.native.pages.recheck();
+        if self.native.excluded != until {
+            if let Some(address) = until {
+                regions.exclude(address);
+            }
+            self.native.excluded = until;
         }
+        let mut env = EmbedEnv {
+            until,
+            is_shared,
+            attempted: self.cpu.regs[15],
+            vcpu: self,
+            outcome: Ok(None),
+        };
+        let slice = u32::try_from(budget).unwrap_or(SLICE).min(SLICE);
+        regions.run(&mut env, slice);
+        *attempted = u64::from(env.attempted);
+        let outcome = env.outcome;
+        self.native.regions = Some(regions);
+        outcome
+    }
 
-        if !self.jit.cache.contains_key(&key) {
-            let count = self.jit.counts.entry(key).or_insert(0);
-            *count = count.saturating_add(1);
-            if *count < self.jit.threshold {
-                return Ok(false);
+    /// Ends the translations that native code of the other vCPUs keeps, if
+    /// `insn` was an inner shareable TLB invalidation (ARM DDI 0406C.d,
+    /// B3.10.5). The interpreter walks the tables for every access.
+    pub(super) fn follow_tlb_maintenance(&mut self, insn: &DecodedInsn) {
+        // MCR p15, <opc1>, <Rt>, c8, c3, <opc2>. Both instruction sets have
+        // the fields at the same positions.
+        if insn.raw & 0x0f1f_0f1f == 0x0e08_0f13 {
+            self.bridge.exclusive.end_translations();
+        }
+    }
+
+    fn interpret(
+        &mut self,
+        budget: u64,
+        until: Option<u32>,
+        attempted: &mut u64,
+    ) -> Result<Option<VcpuExit>> {
+        for _ in 0..budget {
+            let pc = self.cpu.regs[15];
+            *attempted = u64::from(pc);
+            if until == Some(pc) {
+                break;
             }
-            if self.jit.cache.len() >= A32_JIT_CACHE_CAPACITY {
-                self.jit.clear();
+            if let Some(exit) = self.step_one()? {
+                return Ok(Some(exit));
             }
-            let slot = match compile_single_insn(pc, thumb, isa, raw_bytes, len) {
-                Some(compiled) => {
-                    self.jit.compiles = self.jit.compiles.wrapping_add(1);
-                    CacheSlot::Compiled(compiled)
-                }
-                None => CacheSlot::Rejected { raw_bytes, len },
+        }
+        Ok(None)
+    }
+}
+
+/// The vCPU as native regions see it.
+struct EmbedEnv<'a> {
+    vcpu: &'a mut Aarch32Vcpu,
+    /// The run ends in front of the instruction at this address.
+    until: Option<u32>,
+    /// Whether another vCPU can access the memory during the run. An embedder
+    /// adds vCPUs only between runs.
+    is_shared: bool,
+    /// The address of the last interpreted instruction.
+    attempted: u32,
+    /// The exit or error that ended the run.
+    outcome: Result<Option<VcpuExit>>,
+}
+
+impl EmbedEnv<'_> {
+    fn finish(&mut self, result: Result<Option<VcpuExit>>) -> Step {
+        if matches!(result, Ok(None)) {
+            return Step::Continue;
+        }
+        self.outcome = result;
+        Step::Stop
+    }
+
+    /// Drops the fault of an access that the guest did not make.
+    fn forget_fault(&mut self) {
+        let mut state = self.vcpu.bridge.state.borrow_mut();
+        state.fault = None;
+        state.v5_fault = None;
+    }
+
+    /// The physical page behind the guest page at `page`, if the current
+    /// mode may access all of it and no TCM covers it.
+    fn physical_page(&mut self, page: u32, access: MemoryAccessKind) -> Option<u64> {
+        self.vcpu.sync_mmu();
+        let mut first = None;
+        for offset in (0..PAGE_SIZE as u32).step_by(SUBPAGE_SIZE) {
+            let address = page.wrapping_add(offset);
+            let Ok((modified, physical)) = self.vcpu.bridge.translate_mva_pa(address, access)
+            else {
+                self.forget_fault();
+                return None;
             };
-            self.jit.cache.insert(key, slot);
-        }
-
-        let Some(CacheSlot::Compiled(entry)) = self.jit.cache.get(&key) else {
-            return Ok(false);
-        };
-
-        self.cpu.instruction_size = entry.len;
-
-        let mut regs = Aarch32GuestRegs {
-            r: self.cpu.regs,
-            cpsr: self.cpu.cpsr.to_u32(),
-        };
-
-        let helpers = entry.uses_memory.then(|| Aarch32MemHelpers {
-            ctx: (&mut self.bridge as *mut EmbedBridge) as u64,
-            load_fn: bridge_load as *const () as u64,
-            store_fn: bridge_store as *const () as u64,
-        });
-
-        let exit = regs.with_native_state(helpers, |state| {
-            // SAFETY: The x86-64 lowerer emitted this entry for the shared
-            // Arm register layout. The bridge and code stay live for the call.
-            unsafe { entry.exec.run_aarch64(entry.entry_offset, state) };
-        });
-
-        // Any recorded memory fault aborts immediately without replaying or
-        // committing registers / `insn_count`.
-        if let Some(fault) = self.bridge.state.borrow_mut().fault.take() {
-            return Err(Error::GuestAccess(fault));
-        }
-
-        if entry.can_exit_normally {
-            if !exit.exited {
-                // Unexpected non-exit on a control-flow instruction; fail closed
-                // back to the interpreter without committing.
-                return Ok(false);
+            let tcm = &self.vcpu.cpu.tcm;
+            let is_tightly_coupled = match access {
+                MemoryAccessKind::Fetch => tcm.itcm.offset_of(modified, 1).is_some(),
+                MemoryAccessKind::Read | MemoryAccessKind::Write => tcm.contains_data(modified, 1),
+            };
+            let base = *first.get_or_insert(physical);
+            if is_tightly_coupled || physical != base.wrapping_add(offset) {
+                return None;
             }
-            self.cpu.regs[..15].copy_from_slice(&regs.r[..15]);
-            self.cpu.regs[15] = exit.pc as u32;
-            self.cpu.cpsr = Psr::from_u32(regs.cpsr);
+        }
+        first
+            .filter(|physical| physical % PAGE_SIZE as u32 == 0)
+            .map(u64::from)
+    }
+}
+
+impl RegionEnv for EmbedEnv<'_> {
+    fn cpu(&mut self) -> &mut Armv7Cpu {
+        &mut self.vcpu.cpu
+    }
+
+    fn step(&mut self) -> Step {
+        self.attempted = self.vcpu.cpu.regs[15];
+        if self.until == Some(self.attempted) {
+            return Step::Stop;
+        }
+        let result = self.vcpu.step_one();
+        self.finish(result)
+    }
+
+    fn step_decoded(&mut self, insn: &DecodedInsn) -> Step {
+        self.attempted = self.vcpu.cpu.regs[15];
+        self.vcpu.sync_mmu();
+        let result = self.vcpu.execute(insn);
+        self.finish(result)
+    }
+
+    fn retire(&mut self, instructions: u32) {
+        self.vcpu.insn_count = self.vcpu.insn_count.wrapping_add(u64::from(instructions));
+    }
+
+    fn code_identity(&mut self, page: u32) -> Option<u64> {
+        let physical = self.physical_page(page, MemoryAccessKind::Fetch)?;
+        self.vcpu.native.pages.readable(physical)?;
+        Some(physical)
+    }
+
+    fn code_page(&mut self, page: u32, bytes: &mut [u8; PAGE_SIZE]) -> Option<u64> {
+        let physical = self.physical_page(page, MemoryAccessKind::Fetch)?;
+        self.vcpu
+            .native
+            .pages
+            .read(physical, bytes)
+            .then_some(physical)
+    }
+
+    fn ram_page(&mut self, page: u32, write: bool) -> Option<*mut u8> {
+        if write {
+            let physical = self.physical_page(page, MemoryAccessKind::Write)?;
+            self.vcpu.native.pages.writable(physical)
         } else {
-            if exit.exited {
-                // Unaligned `LDRD`/`STRD` bail before memory access: fall back
-                // cleanly to `Executor` for exact `Unaligned` error reporting.
-                return Ok(false);
-            }
-            self.cpu.regs[..15].copy_from_slice(&regs.r[..15]);
-            self.cpu.regs[15] = pc.wrapping_add(u32::from(entry.len));
-            self.cpu.cpsr = Psr::from_u32(regs.cpsr);
+            let physical = self.physical_page(page, MemoryAccessKind::Read)?;
+            self.vcpu.native.pages.readable(physical)
         }
+    }
 
-        self.jit.hits = self.jit.hits.wrapping_add(1);
-        self.insn_count = self.insn_count.wrapping_add(1);
-        Ok(true)
+    fn code_changes(&mut self) -> CodeChanges {
+        self.vcpu.native.pages.changes()
+    }
+
+    fn track_code(&mut self, identity: u64) {
+        self.vcpu.native.pages.track(identity);
+    }
+
+    fn untrack_code(&mut self, identity: u64) {
+        self.vcpu.native.pages.untrack(identity);
+    }
+
+    fn exclusive_address(&mut self) -> Option<u32> {
+        self.vcpu.excl.address
+    }
+
+    fn open_exclusive(&mut self, address: u32, size: u8) {
+        self.vcpu.sync_mmu();
+        if let Some(Ok(_)) = self.vcpu.bridge.load_exclusive(address, size) {
+            self.vcpu.excl.mark_exclusive(address, size);
+        }
+    }
+
+    fn close_exclusive(&mut self) {
+        self.vcpu.excl.clear();
+        self.vcpu.bridge.clear_exclusive();
+    }
+
+    fn begin_access(&mut self) -> StaleAddresses {
+        let vcpu = &mut *self.vcpu;
+        let are_writes_stale = vcpu.bridge.exclusive.begin_direct_stores();
+        let changes = vcpu.bridge.exclusive.translation_changes();
+        if vcpu.native.translation_changes != changes {
+            vcpu.native.translation_changes = changes;
+            StaleAddresses::Translations
+        } else if are_writes_stale {
+            StaleAddresses::Writes
+        } else {
+            StaleAddresses::None
+        }
+    }
+
+    fn end_access(&mut self) {
+        self.vcpu.bridge.exclusive.end_direct_stores();
+    }
+
+    fn is_hooked(&self, address: u32) -> bool {
+        self.until == Some(address)
+    }
+
+    fn is_shared(&self) -> bool {
+        self.is_shared
+    }
+
+    fn store_if_unchanged(
+        &mut self,
+        address: u32,
+        size: u8,
+        expected: u64,
+        value: u64,
+    ) -> Option<bool> {
+        self.vcpu.sync_mmu();
+        // The reservation starts now instead of with the load. Nothing
+        // happened in between if the value is still the same.
+        let bridge = &mut self.vcpu.bridge;
+        match bridge.load_exclusive(address, size) {
+            Some(Ok(current)) if current == expected => {}
+            Some(Ok(_)) => {
+                self.close_exclusive();
+                return Some(false);
+            }
+            _ => {
+                self.forget_fault();
+                self.close_exclusive();
+                return None;
+            }
+        }
+        if let Some(Ok(is_stored)) = bridge.store_exclusive(address, size, value) {
+            return Some(is_stored);
+        }
+        // The interpreter reports the fault of the store.
+        self.forget_fault();
+        self.open_exclusive(address, size);
+        None
     }
 }

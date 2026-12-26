@@ -1187,7 +1187,7 @@ impl SmirInterpreter {
             };
         }
 
-        if exact_exponent < -16_382 {
+        if rounded_exponent < -16_382 {
             let denormal_shift = normal_shift + (-16_382 - exact_exponent) as u32;
             let (denormal_rounded, denormal_inexact, denormal_rounded_up) =
                 Self::x86_x87_round_fixed(fixed, denormal_shift, sticky, rounding, sign);
@@ -1354,17 +1354,8 @@ impl SmirInterpreter {
         source_info: X87RawInfo,
         destination_info: X87RawInfo,
     ) -> ([u8; 10], bool) {
-        let raw = if destination_info.signaling_nan {
-            Self::x86_x87_quiet_nan(destination)
-        } else if source_info.signaling_nan {
-            Self::x86_x87_quiet_nan(source)
-        } else if destination_info.nan {
-            *destination
-        } else {
-            *source
-        };
         (
-            raw,
+            Self::x86_x87_select_nan(destination, source, destination_info, source_info),
             source_info.signaling_nan || destination_info.signaling_nan,
         )
     }

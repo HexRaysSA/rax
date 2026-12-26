@@ -247,6 +247,7 @@ impl<'a, M: ArmMemory> Executor<'a, M> {
             | Mnemonic::STLRH
             | Mnemonic::CLREX
             | Mnemonic::CPS
+            | Mnemonic::SETEND
             | Mnemonic::SRS
             | Mnemonic::RFE
             | Mnemonic::HVC

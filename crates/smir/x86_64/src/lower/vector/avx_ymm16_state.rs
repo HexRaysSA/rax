@@ -10,10 +10,9 @@ impl X86_64Lowerer {
     /// dynamically executed destination's four upper qwords before any later
     /// helper or native exit.
     ///
-    /// PUSHFQ/PUSH RAX make the bookkeeping invisible to guest GPRs and flags.
+    /// Only moves are emitted, so the guest flags stay live in the host flags.
     pub(crate) fn emit_avx_ymm16_state_backed_upper_clear(&mut self, destination: u8) {
         debug_assert!(destination < 16);
-        self.code.emit_u8(0x9C); // pushfq
         self.code.emit_u8(0x50); // push rax
         self.code.emit_bytes(&[0x48, 0x8B, 0x45]);
         self.code.emit_u8(X86_STATE_PTR_AT_RBP as u8); // mov rax,[rbp+state]
@@ -24,7 +23,6 @@ impl X86_64Lowerer {
             self.code.emit_u32(0);
         }
         self.code.emit_u8(0x58); // pop rax
-        self.code.emit_u8(0x9D); // popfq
     }
 
     /// Clear the state-backed ZMM[511:256] halves of registers 0-15 after an

@@ -328,6 +328,7 @@ impl Mnemonic {
             // System
             Mnemonic::SVC => "svc",
             Mnemonic::CPS => "cps",
+            Mnemonic::SETEND => "setend",
             Mnemonic::SRS => "srs",
             Mnemonic::RFE => "rfe",
             Mnemonic::HVC => "hvc",

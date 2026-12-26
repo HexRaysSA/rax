@@ -348,10 +348,14 @@ fn lift_evex_vmovw_covers_directions_wig_extensions_memory_and_invalids() {
         &[0x62, 0xF5, 0x7D, 0x09, 0x6E, 0xC1][..], // reserved opmask
         &[0x62, 0xF5, 0x7D, 0x88, 0x6E, 0xC1][..], // reserved zeroing
         &[0x62, 0xF5, 0x7D, 0x18, 0x6E, 0xC1][..], // reserved EVEX.b
-        &[0x62, 0xB5, 0x7D, 0x08, 0x6E, 0xC1][..], // no GPR bit 4
     ] {
         assert!(lift_single(invalid).is_err(), "accepted {invalid:02X?}");
     }
+    // EVEX.X does not extend a general register.
+    assert_prefix_is_ignored(
+        &[0x62, 0xB5, 0x7D, 0x08, 0x6E, 0xC1],
+        &[0x62, 0xF5, 0x7D, 0x08, 0x6E, 0xC1],
+    );
 }
 #[test]
 fn lift_evex_ternary_logic_covers_widths_high_regs_e4_memory_and_invalids() {

@@ -5,15 +5,22 @@
 //! callback runs under these locks. External raw aliases remain caller-owned.
 use super::atomic_ram;
 use super::code_pages::CodePageDirectory;
-use rax_core::sync::kick::{VcpuKick, kick_bits};
+pub use rax_core::sync::kick::VcpuKick;
+use rax_core::sync::kick::kick_bits;
 use std::collections::BTreeMap;
 use std::sync::atomic::{AtomicBool, AtomicU32, AtomicUsize, Ordering, fence};
 use std::sync::{Arc, Mutex, MutexGuard, OnceLock, Weak};
 use vm_memory::{GuestAddress, GuestMemory, GuestMemoryError, GuestMemoryMmap, GuestMemoryRegion};
 
 mod atomic;
+mod device;
+mod direct;
+mod processors;
 mod write_watch;
 
+pub use device::DeviceMemory;
+pub(crate) use direct::DirectWriters;
+pub use direct::DirectWrites;
 pub use write_watch::{WriteSnapshot, WriteWatch};
 
 /// Raw RAM fast paths use tracked stores while a stopped-writer-created
@@ -57,6 +64,8 @@ struct AllocationTrackers {
     active_monitors: AtomicU32,
     page_res_counts: Box<[AtomicU32; PAGE_RES_BUCKETS]>,
     page_writers: Box<[AtomicU32; PAGE_RES_BUCKETS]>,
+    direct_writers: DirectWriters,
+    pages: processors::DirectPages,
 }
 
 impl AllocationTrackers {
@@ -79,6 +88,8 @@ impl AllocationTrackers {
             active_monitors: AtomicU32::new(0),
             page_res_counts: buckets,
             page_writers: writers,
+            direct_writers: DirectWriters::default(),
+            pages: processors::DirectPages::default(),
         }
     }
 
@@ -104,6 +115,7 @@ struct SlotEntry {
     reservation: Mutex<Option<PhysicalReservation>>,
     on_invalidate: OnceLock<MonitorWake>,
     trackers: Vec<(PhysicalKey, Arc<AllocationTrackers>)>,
+    processor: processors::Processor,
 }
 
 impl SlotEntry {
@@ -112,6 +124,7 @@ impl SlotEntry {
             reservation: Mutex::new(None),
             on_invalidate: OnceLock::new(),
             trackers,
+            processor: processors::Processor::default(),
         }
     }
 
@@ -311,6 +324,8 @@ pub struct MemoryDomain {
     allocations: Vec<Allocation>,
     // Retaining every mapping prevents host-address reuse while locks are live.
     _backing: GuestMemoryMmap,
+    /// Compiled pages of `_backing`, looked up by the first tracked store.
+    code_pages: OnceLock<Arc<CodePageDirectory>>,
 }
 enum DomainGuards<'a> {
     One(MutexGuard<'a, State>),
@@ -336,17 +351,18 @@ fn physical_key(region: &vm_memory::GuestRegionMmap) -> PhysicalKey {
     (start & !(GRANULE - 1), end)
 }
 
+fn regions(memory: &GuestMemoryMmap) -> impl Iterator<Item = (u64, u64, usize)> + '_ {
+    memory.iter().map(|region| {
+        (
+            region.start_addr().0,
+            region.len(),
+            region.as_ptr() as usize,
+        )
+    })
+}
+
 fn identity(memory: &GuestMemoryMmap) -> Identity {
-    memory
-        .iter()
-        .map(|region| {
-            (
-                region.start_addr().0,
-                region.len(),
-                region.as_ptr() as usize,
-            )
-        })
-        .collect()
+    regions(memory).collect()
 }
 impl MemoryDomain {
     pub fn for_memory(memory: &GuestMemoryMmap) -> Arc<Self> {
@@ -419,9 +435,35 @@ impl MemoryDomain {
                 })
                 .collect(),
             _backing: memory.clone(),
+            code_pages: OnceLock::new(),
         });
         registry.views.insert(key, Arc::downgrade(&domain));
         domain
+    }
+
+    /// Report a finished store to the directory of compiled pages. `memory` is
+    /// the memory of this domain or another view of it.
+    fn notify_code_pages(&self, memory: &GuestMemoryMmap, address: u64, len: usize) {
+        self.notify_code_pages_from(memory, address, len, None);
+    }
+
+    /// [`Self::notify_code_pages`] for a store of the processor with the kick
+    /// `origin`, which finds changes of its own code by itself.
+    fn notify_code_pages_from(
+        &self,
+        memory: &GuestMemoryMmap,
+        address: u64,
+        len: usize,
+        origin: Option<&Arc<VcpuKick>>,
+    ) {
+        if regions(memory).eq(regions(&self._backing)) {
+            // The search takes much longer than the store.
+            self.code_pages
+                .get_or_init(|| CodePageDirectory::for_memory(memory))
+                .notify_write_memory(memory, address, len, origin);
+        } else {
+            CodePageDirectory::for_memory(memory).notify_write_memory(memory, address, len, origin);
+        }
     }
 
     /// Lock-free check whether any exclusive monitor is armed on the 4 KiB
@@ -465,6 +507,30 @@ impl MemoryDomain {
             .any(|a| a.trackers.has_registered_monitors.load(Ordering::Relaxed))
     }
 
+    /// Whether at most one live monitor can reserve bytes of this memory, also
+    /// through other views of its allocations. The owner of that monitor can
+    /// then store without a notification while it holds no reservation.
+    pub fn has_single_monitor(&self) -> bool {
+        self.lock().has_single_monitor()
+    }
+
+    /// Whether each live monitor that can reserve bytes of this memory, also
+    /// through other views of its allocations, is one of `monitors`.
+    pub fn has_only_monitors<'a>(
+        &self,
+        monitors: impl Iterator<Item = &'a Monitor> + Clone,
+    ) -> bool {
+        self.lock().states().iter().all(|state| {
+            let known = |slot: &Weak<SlotEntry>| {
+                slot.strong_count() == 0
+                    || monitors
+                        .clone()
+                        .any(|monitor| std::ptr::eq(slot.as_ptr(), Arc::as_ptr(&monitor.slot)))
+            };
+            state.monitors.iter().all(known)
+        })
+    }
+
     fn allocation_lock(allocation: &Allocation) -> MutexGuard<'_, State> {
         match allocation.state.lock() {
             Ok(guard) => guard,
@@ -488,6 +554,8 @@ impl MemoryDomain {
         DomainGuards::Many(self.allocations.iter().map(Self::allocation_lock).collect())
     }
     pub fn freeze(&self) -> FrozenDomain<'_> {
+        self.exclude_direct_writes();
+        self.refuse_direct_stores();
         let state = self.lock();
         // Allocation identity spans aliased maps. Close admission before
         // draining writers. A writer either sees frozen and takes the lock,
@@ -559,12 +627,15 @@ impl MemoryDomain {
             .map(|a| (a.key, a.trackers.clone()))
             .collect();
         let slot = Arc::new(SlotEntry::new(trackers));
-        let mut guards = self.lock();
-        for (alloc, state) in self.allocations.iter().zip(guards.states().iter_mut()) {
+        for alloc in &self.allocations {
             alloc
                 .trackers
                 .has_registered_monitors
-                .store(true, Ordering::Release);
+                .store(true, Ordering::SeqCst);
+        }
+        self.drain_direct_writes();
+        let mut guards = self.lock();
+        for state in guards.states() {
             state.monitors.retain(|slot| slot.strong_count() != 0);
             state.monitors.push(Arc::downgrade(&slot));
         }
@@ -677,6 +748,28 @@ impl MemoryDomain {
         notify_invalidated_kicks(wakes);
     }
 
+    /// Announce a write within one page that no monitor, write watch or freezer
+    /// has to see. New ones wait until the result is dropped. Returns `None`
+    /// when the write needs the allocation locks.
+    #[inline]
+    fn begin_unobserved_write(&self, host_addr: usize, len: usize) -> Option<PageWriter<'_>> {
+        if write_watches_active() || (host_addr & 0xFFF) + len > 4096 {
+            return None;
+        }
+        let alloc = self.allocations.iter().find(|alloc| {
+            (host_addr as u128) >= alloc.key.0 as u128
+                && (host_addr as u128) + (len as u128) <= alloc.key.1 as u128
+        })?;
+        let bucket = page_res_bucket(host_addr);
+        let writers = &alloc.trackers.page_writers[bucket];
+        writers.fetch_add(1, Ordering::SeqCst);
+        // Dropped before the caller waits on a freezer's lock.
+        let writer = PageWriter(writers);
+        let unobserved = !alloc.trackers.frozen.load(Ordering::SeqCst)
+            && alloc.trackers.page_res_counts[bucket].load(Ordering::SeqCst) == 0;
+        unobserved.then_some(writer)
+    }
+
     /// Execute a host-pointer RAM write coherently with concurrent LL/SC
     /// exclusive monitors and write watches.
     ///
@@ -694,22 +787,8 @@ impl MemoryDomain {
         if len == 0 {
             return write_fn();
         }
-        if !write_watches_active() && (host_addr & 0xFFF) + len <= 4096 {
-            if let Some(alloc) = self.allocations.iter().find(|alloc| {
-                (host_addr as u128) >= alloc.key.0 as u128
-                    && (host_addr as u128) + (len as u128) <= alloc.key.1 as u128
-            }) {
-                let bucket = page_res_bucket(host_addr);
-                let writers = &alloc.trackers.page_writers[bucket];
-                writers.fetch_add(1, Ordering::SeqCst);
-                let _writer = PageWriter(writers);
-                if !alloc.trackers.frozen.load(Ordering::SeqCst)
-                    && alloc.trackers.page_res_counts[bucket].load(Ordering::SeqCst) == 0
-                {
-                    return write_fn();
-                }
-                // Drop the writer count before waiting on a freezer's lock.
-            }
+        if let Some(_writer) = self.begin_unobserved_write(host_addr, len) {
+            return write_fn();
         }
         let mut wakes = Vec::new();
         let result = {
@@ -721,7 +800,34 @@ impl MemoryDomain {
         result
     }
 
+    /// Store `bytes` and tell the monitors, the write watches and the owners of
+    /// compiled code.
     pub fn write(
+        &self,
+        memory: &GuestMemoryMmap,
+        address: u64,
+        bytes: &[u8],
+    ) -> Result<(), GuestMemoryError> {
+        self.write_from(memory, address, bytes, None)
+    }
+
+    /// [`Self::write`] for the processor with the kick `origin`, which finds
+    /// changes of its own code by itself and is not kicked for them.
+    pub fn write_from(
+        &self,
+        memory: &GuestMemoryMmap,
+        address: u64,
+        bytes: &[u8],
+        origin: Option<&Arc<VcpuKick>>,
+    ) -> Result<(), GuestMemoryError> {
+        self.store(memory, address, bytes)?;
+        self.notify_code_pages_from(memory, address, bytes.len(), origin);
+        Ok(())
+    }
+
+    /// Store `bytes` for a caller that reports them to the owners of compiled
+    /// code. Monitors and write watches are told here.
+    fn store(
         &self,
         memory: &GuestMemoryMmap,
         address: u64,
@@ -739,12 +845,6 @@ impl MemoryDomain {
                     // SAFETY: preflight verified the single-region bounds.
                     unsafe { atomic_ram::write_bytes_relaxed_ptr(ptr, bytes) };
                 });
-                CodePageDirectory::for_memory(memory).notify_write_memory(
-                    memory,
-                    address,
-                    bytes.len(),
-                    None,
-                );
                 return Ok(());
             }
         }
@@ -756,14 +856,6 @@ impl MemoryDomain {
             atomic_ram::write_bytes_relaxed(memory, address, bytes)
         };
         notify_invalidated_kicks(wakes);
-        if res.is_ok() {
-            CodePageDirectory::for_memory(memory).notify_write_memory(
-                memory,
-                address,
-                bytes.len(),
-                None,
-            );
-        }
         res
     }
 
@@ -776,9 +868,13 @@ impl MemoryDomain {
     ) -> rax_core::error::Result<Vec<u8>> {
         operation.validate(size)?;
         preflight_write(memory, address, usize::from(size))?;
+        let pages = self
+            .spanned_pages(address, usize::from(size))
+            .ok_or(GuestMemoryError::InvalidGuestAddress(GuestAddress(address)))?;
         let mut wakes = Vec::new();
         let old = {
-            let mut state = self.lock();
+            let mut state = self.lock_reporting(None, &pages);
+            let _excluded = self.exclude_stores(pages);
             let mut old = vec![0; usize::from(size)];
             atomic_ram::read_bytes_relaxed(memory, address, &mut old)?;
             let mut new = old.clone();
@@ -788,12 +884,7 @@ impl MemoryDomain {
             old
         };
         notify_invalidated_kicks(wakes);
-        CodePageDirectory::for_memory(memory).notify_write_memory(
-            memory,
-            address,
-            usize::from(size),
-            None,
-        );
+        self.notify_code_pages(memory, address, usize::from(size));
         Ok(old)
     }
 }
@@ -807,6 +898,8 @@ impl Drop for FrozenDomain<'_> {
         for allocation in &self.domain.allocations {
             allocation.trackers.frozen.store(false, Ordering::Release);
         }
+        self.domain.admit_direct_stores();
+        self.domain.admit_direct_writes();
     }
 }
 
@@ -838,6 +931,9 @@ impl FrozenDomain<'_> {
         debug_assert!(reservation.is_none_or(|value| self.admits(value)));
         let next = reservation
             .and_then(|value| monitor.domain.physical_reservation(value, monitor.granule));
+        if let Some(reservation) = &next {
+            self.domain.assume_reports(reservation);
+        }
         monitor.slot.set(next);
     }
     pub fn write(&mut self, address: u64, bytes: &[u8]) -> Result<(), GuestMemoryError> {
@@ -871,6 +967,9 @@ impl FrozenDomain<'_> {
                 }
             }
             atomic_ram::write_bytes_relaxed(&self.domain._backing, current, chunk)?;
+            // Processors that stay alive over a restore keep compiled code.
+            self.domain
+                .notify_code_pages(&self.domain._backing, current, chunk.len());
         }
         notify_invalidated_kicks(wakes);
         Ok(())
@@ -1066,11 +1165,19 @@ impl Monitor {
         self.slot.take();
     }
     pub fn mark(&self, address: u64, size: u8) {
-        let _domain = self.domain.lock();
         let next = self
             .domain
             .physical_reservation(Reservation { address, size }, self.granule);
+        let _domain = self.lock_for(next.as_ref());
         self.slot.set(next);
+    }
+
+    /// Lock the domain for making `reservation`.
+    fn lock_for(&self, reservation: Option<&PhysicalReservation>) -> DomainGuards<'_> {
+        match reservation {
+            Some(reservation) => self.domain.lock_reporting(Some(&self.slot), reservation),
+            None => self.domain.lock(),
+        }
     }
     pub fn check(&self, address: u64, size: u8) -> bool {
         let _domain = self.domain.lock();
@@ -1084,13 +1191,14 @@ impl Monitor {
         address: u64,
         size: usize,
     ) -> Result<Vec<u8>, GuestMemoryError> {
-        let _domain = self.domain.lock();
-        self.slot.take();
         let logical = Reservation {
             address,
             size: u8::try_from(size).unwrap_or(0),
         };
-        let Some(physical) = self.domain.physical_reservation(logical, self.granule) else {
+        let physical = self.domain.physical_reservation(logical, self.granule);
+        let _domain = self.lock_for(physical.as_ref());
+        self.slot.take();
+        let Some(physical) = physical else {
             return Err(GuestMemoryError::InvalidGuestAddress(GuestAddress(address)));
         };
         // Publish reservation counts with SeqCst BEFORE reading RAM (Dekker
@@ -1108,6 +1216,18 @@ impl Monitor {
         memory: &GuestMemoryMmap,
         address: u64,
         bytes: &[u8],
+    ) -> Result<bool, GuestMemoryError> {
+        self.write_exclusive_from(memory, address, bytes, None)
+    }
+
+    /// [`Self::write_exclusive`] for the processor with the kick `origin`; see
+    /// [`MemoryDomain::write_from`].
+    pub fn write_exclusive_from(
+        &self,
+        memory: &GuestMemoryMmap,
+        address: u64,
+        bytes: &[u8],
+        origin: Option<&Arc<VcpuKick>>,
     ) -> Result<bool, GuestMemoryError> {
         let mut wakes = Vec::new();
         let written = {
@@ -1135,12 +1255,8 @@ impl Monitor {
         };
         notify_invalidated_kicks(wakes);
         if written {
-            CodePageDirectory::for_memory(memory).notify_write_memory(
-                memory,
-                address,
-                bytes.len(),
-                None,
-            );
+            self.domain
+                .notify_code_pages_from(memory, address, bytes.len(), origin);
         }
         Ok(written)
     }
@@ -1362,6 +1478,9 @@ mod tests {
 
 #[cfg(all(test, feature = "debug"))]
 mod scatter_tests;
+
+#[cfg(test)]
+mod processor_tests;
 
 #[cfg(test)]
 mod view_tests;

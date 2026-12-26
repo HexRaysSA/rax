@@ -28,16 +28,92 @@ fn low_element(esize: usize, x: u64) -> u64 {
     x & (u64::MAX >> (64 - 8 * esize))
 }
 
-/// The status of FPConvert between two different precisions, given in bytes.
-fn conversion_status(src: u64, src_prec: usize, dst_prec: usize, fpcr: u32) -> u32 {
+/// The result and the status of single and double precision arithmetic, if the
+/// shared rounding code covers `kind` and the controls in `fpcr`.
+fn shared_arithmetic(
+    esize: usize,
+    kind: FpKind,
+    [a, b, d]: [u64; 3],
+    fpcr: u32,
+) -> Option<(u64, u32)> {
+    if esize == 2 || !uses_shared_rounding(fpcr) {
+        return None;
+    }
+    let double = esize == 8;
+    let sign = 1 << (8 * esize - 1);
+    let [a, b, d] = [a, b, d].map(|x| low_element(esize, x));
+    match kind {
+        FpKind::Mla => return Some(SmirInterpreter::arm_eval_fused(d, a, b, double, fpcr)),
+        FpKind::Mls => {
+            return Some(SmirInterpreter::arm_eval_fused(
+                d,
+                a ^ sign,
+                b,
+                double,
+                fpcr,
+            ));
+        }
+        _ => {}
+    }
+    // A flushed operand is a zero for `FMULX`, whose product with an infinity is
+    // 2.0.
+    let operand = |x| fp_flush_input_bits_with_fpcr(x, 8 * esize as u32, fpcr);
+    let operation = match kind {
+        FpKind::Mulx if !fp_is_invalid_product(esize, operand(a), operand(b)) => {
+            ArmFpOperation::Multiply
+        }
+        _ => arithmetic_operation(kind)?,
+    };
+    let (mut result, status) = SmirInterpreter::arm_eval_arithmetic(operation, a, b, double, fpcr);
+    if matches!(kind, FpKind::Abd) {
+        result &= !sign;
+    }
+    Some((result, status))
+}
+
+/// The result of single or double precision arithmetic if FPCR selects a
+/// rounding mode, default NaNs or flushing to zero. FPRound decides flushing from
+/// the exact value, which the host's rounded result does not tell.
+pub(crate) fn controlled_arithmetic(
+    esize: usize,
+    kind: FpKind,
+    operands: [u64; 3],
+    fpcr: u32,
+) -> Option<u64> {
+    const ROUNDING_MODE: u32 = 3 << 22;
+
+    if fpcr & (FPCR_FZ | FPCR_DN | ROUNDING_MODE) == 0 {
+        return None;
+    }
+    shared_arithmetic(esize, kind, operands, fpcr).map(|(result, _)| result)
+}
+
+/// Whether a conversion between two precisions, given in bytes, reads or writes
+/// the alternative half-precision format.
+pub(crate) fn alternative_half_conversion(src_prec: usize, dst_prec: usize, fpcr: u32) -> bool {
+    fpcr & FPCR_AHP != 0 && src_prec.min(dst_prec) == 2
+}
+
+/// The result and the status of FPConvert between two different precisions, given
+/// in bytes, without the FEAT_AFP controls.
+pub(crate) fn shared_conversion(
+    src: u64,
+    src_prec: usize,
+    dst_prec: usize,
+    fpcr: u32,
+) -> (u64, u32) {
     let widen = src_prec < dst_prec;
     let src = low_element(src_prec, src);
     match src_prec.min(dst_prec) {
         2 if src_prec.max(dst_prec) == 8 => {
-            SmirInterpreter::arm_eval_half_double_precision_conversion(src, widen, fpcr).1
+            SmirInterpreter::arm_eval_half_double_precision_conversion(src, widen, fpcr)
         }
-        2 => SmirInterpreter::arm_eval_half_precision_conversion(src as u32, widen, fpcr).1,
-        _ => SmirInterpreter::arm_eval_precision_conversion(src, widen, fpcr).1,
+        2 => {
+            let (result, status) =
+                SmirInterpreter::arm_eval_half_precision_conversion(src as u32, widen, fpcr);
+            (result.into(), status)
+        }
+        _ => SmirInterpreter::arm_eval_precision_conversion(src, widen, fpcr),
     }
 }
 
@@ -50,10 +126,11 @@ pub(crate) fn controlled_half_binary(
     if fpcr & FPCR_AH != 0 {
         return None;
     }
+    // A flushed operand is a zero for `FMULX`, whose product with an infinity is
+    // 2.0.
+    let operand = |value| u64::from(fp16_flush_input_with_fpcr(value, fpcr));
     let operation = match kind {
-        FpKind::Mulx
-            if !((fp16_is_zero(x) && fp16_is_inf(y)) || (fp16_is_inf(x) && fp16_is_zero(y))) =>
-        {
+        FpKind::Mulx if !fp_is_invalid_product(2, operand(x), operand(y)) => {
             ArmFpOperation::Multiply
         }
         _ => arithmetic_operation(kind)?,
@@ -78,11 +155,8 @@ fn fp_status_binop_with_fpcr_without_trap_collection(
             return status;
         }
     }
-    if esize != 2 && uses_shared_rounding(fpcr) {
-        if let Some(operation) = arithmetic_operation(kind) {
-            let [a, b] = [a, b].map(|x| low_element(esize, x));
-            return SmirInterpreter::arm_eval_arithmetic(operation, a, b, esize == 8, fpcr).1;
-        }
+    if let Some((_, status)) = shared_arithmetic(esize, kind, [a, b, 0], fpcr) {
+        return status;
     }
     if fpcr & FPCR_AH != 0 && (fp_is_nan_bits(esize, a) || fp_is_nan_bits(esize, b)) {
         if matches!(
@@ -172,9 +246,8 @@ fn fp_status_fma_with_fpcr_without_trap_collection(
     if esize == 2 && fpcr & FPCR_AH == 0 {
         return SmirInterpreter::arm_eval_half_fused(addend as u16, op1 as u16, op2 as u16, fpcr).1;
     }
-    if esize != 2 && uses_shared_rounding(fpcr) {
-        let [addend, op1, op2] = [addend, op1, op2].map(|x| low_element(esize, x));
-        return SmirInterpreter::arm_eval_fused(addend, op1, op2, esize == 8, fpcr).1;
+    if let Some((_, status)) = shared_arithmetic(esize, FpKind::Mla, [op1, op2, addend], fpcr) {
+        return status;
     }
     if fpcr & FPCR_AH != 0
         && (fp_is_nan_bits(esize, addend)
@@ -246,6 +319,14 @@ fn fp_status_mulx_with_fpcr_without_trap_collection(
     result: u64,
     fpcr: u32,
 ) -> u32 {
+    if esize == 2 {
+        if let Some((_, status)) = controlled_half_binary(FpKind::Mulx, a as u16, b as u16, fpcr) {
+            return status;
+        }
+    }
+    if let Some((_, status)) = shared_arithmetic(esize, FpKind::Mulx, [a, b, 0], fpcr) {
+        return status;
+    }
     let input_status = fp_fz_input_status(esize, a, fpcr) | fp_fz_input_status(esize, b, fpcr);
     if fp_input_flush_enabled(esize, fpcr) {
         match esize {
@@ -286,7 +367,12 @@ pub(crate) fn fp_status_mulx_with_fpcr(
     result: u64,
     fpcr: u32,
 ) -> u32 {
-    let status = fp_status_mulx_with_fpcr_without_trap_collection(esize, a, b, result, fpcr);
+    let mut status = fp_status_mulx_with_fpcr_without_trap_collection(esize, a, b, result, fpcr);
+    // Flushing a tiny result is an underflow, but no inexact result.
+    let flushed = esize != 2 && fpcr & FPCR_FZ != 0 && fp_is_zero_bits(esize, result);
+    if flushed && status & FPSR_UFC != 0 {
+        status &= !FPSR_IXC;
+    }
     crate::aarch64::execute::fp_traps::collect_underflow(esize, result, status, fpcr)
 }
 
@@ -359,10 +445,13 @@ fn fp_status_cvt_precision_with_fpcr_rounding_without_trap_collection(
     fpcr: u32,
 ) -> u32 {
     if !round_odd && uses_shared_rounding(fpcr) {
-        return conversion_status(src, src_prec, dst_prec, fpcr);
+        return shared_conversion(src, src_prec, dst_prec, fpcr).1;
     }
     let input_status = fp_fz_input_status(src_prec, src, fpcr);
     let src = fp_cvt_input_bits_with_fpcr(src, src_prec, dst_prec, fpcr);
+    if alternative_half_conversion(src_prec, dst_prec, fpcr) {
+        return input_status | shared_conversion(src, src_prec, dst_prec, fpcr & !FPCR_FZ).1;
+    }
     let output = fp_fz_cvt_output(src, src_prec, dst_prec, result, round_odd, fpcr);
     let status_result = output.map_or(result, |(raw, _)| raw);
     let mut status = fp_status_cvt_precision(src, src_prec, dst_prec, status_result);

@@ -2,16 +2,22 @@
 
 use crate::lower::*;
 
+mod access_run;
 mod addr32_memory;
 mod call_helpers;
+mod chain;
+mod compact;
 mod encoding;
 mod helper_ops;
 mod jit;
 mod memory;
 mod scalar;
+mod shared;
 mod state_backed;
 mod system;
 mod vector;
+#[cfg(feature = "smir-jit")]
+mod vector_operand;
 
 use rax_smir::ir::flags::{FlagSet, FlagUpdate};
 use rax_smir::ir::memory::MemoryError;

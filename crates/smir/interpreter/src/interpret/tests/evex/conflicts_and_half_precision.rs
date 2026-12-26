@@ -30,14 +30,14 @@ fn executes_evex_vpconflict_prefix_dependencies_and_fault_atomicity() {
 
     memory
         .write(
-            0x3F4,
-            &[1u32, 2, 1]
+            0x3F0,
+            &[1u32, 2, 1, 9]
                 .into_iter()
                 .flat_map(u32::to_le_bytes)
                 .collect::<Vec<_>>(),
         )
         .unwrap();
-    ctx.write_vreg(VReg::Arch(ArchReg::X86(X86Reg::Rax)), 0x3F4);
+    ctx.write_vreg(VReg::Arch(ArchReg::X86(X86Reg::Rax)), 0x3F0);
     if let ArchRegState::X86_64(x86) = &mut ctx.arch_regs {
         x86.xmm[0] = [u64::MAX; 16];
         x86.k[1] = 1 << 2;
@@ -50,19 +50,28 @@ fn executes_evex_vpconflict_prefix_dependencies_and_fault_atomicity() {
         assert_eq!(x86.xmm[0], vec_u32(&[0, 0, 1, 0]));
     }
 
+    // The last element is behind the end of memory. Exception class E4NF does
+    // not suppress its fault, whichever elements the opmask selects.
+    ctx.write_vreg(VReg::Arch(ArchReg::X86(X86Reg::Rax)), 0x3F4);
     let sentinel = [0x6E6E_6E6E_6E6E_6E6E; 16];
-    if let ArchRegState::X86_64(x86) = &mut ctx.arch_regs {
-        x86.xmm[0] = sentinel;
-        x86.k[1] = 1 << 3;
-    }
-    assert!(matches!(
-        execute_lifted_x86(&[0x62, 0xF2, 0x7D, 0x89, 0xC4, 0x00], &mut ctx, &mut memory),
-        BlockResult::Exit(ExitReason::MemoryFault { write: false, .. })
-    ));
-    if let ArchRegState::X86_64(x86) = &ctx.arch_regs {
-        assert_eq!(x86.xmm[0], sentinel);
+    for mask in [0, 1 << 2, 1 << 3] {
+        if let ArchRegState::X86_64(x86) = &mut ctx.arch_regs {
+            x86.xmm[0] = sentinel;
+            x86.k[1] = mask;
+        }
+        assert!(
+            matches!(
+                execute_lifted_x86(&[0x62, 0xF2, 0x7D, 0x89, 0xC4, 0x00], &mut ctx, &mut memory),
+                BlockResult::Exit(ExitReason::MemoryFault { write: false, .. })
+            ),
+            "mask {mask:#x}"
+        );
+        if let ArchRegState::X86_64(x86) = &ctx.arch_regs {
+            assert_eq!(x86.xmm[0], sentinel, "mask {mask:#x}");
+        }
     }
 }
+
 #[test]
 fn executes_vpmadd52_low_high_accumulator_masks_broadcast_and_fault_atomicity() {
     fn vec_u64(values: &[u64]) -> VecValue {

@@ -294,6 +294,7 @@ fn lower(function: &SmirFunction) -> (Vec<u8>, usize, X86JitVexMpsadbwMemorySequ
 
 #[test]
 fn all_1536_scanner_encoding_and_optimization_cells_admit_and_lower_exactly() {
+    let _borrowed = crate::lower::BorrowedOperands::new();
     let mut lowered = 0usize;
     for width in [VecWidth::V128, VecWidth::V256] {
         for w in [false, true] {
@@ -329,6 +330,7 @@ fn all_1536_scanner_encoding_and_optimization_cells_admit_and_lower_exactly() {
 
 #[test]
 fn llvm_23_rip_segment_sib_disp32_addr32_and_wig_aliases_admit_at_every_level() {
+    let _borrowed = crate::lower::BorrowedOperands::new();
     let encodings: &[&[u8]] = &[
         // vmpsadbw ymm9,ymm10,[r11+0x20],0xa5
         &[0xC4, 0x43, 0x2D, 0x42, 0x4B, 0x20, 0xA5],

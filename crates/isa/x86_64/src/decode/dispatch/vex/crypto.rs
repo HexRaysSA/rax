@@ -101,6 +101,35 @@ impl X86_64Vcpu {
         Ok(None)
     }
 
+    /// VAESIMC (VEX.128.66.0F38.WIG DB /r) and VAESKEYGENASSIST
+    /// (VEX.128.66.0F3A.WIG DF /r ib).
+    pub(crate) fn execute_vex_aes_key(
+        &mut self,
+        ctx: &mut InsnContext,
+        generate: bool,
+    ) -> Result<Option<VcpuExit>> {
+        let (reg, rm, is_memory, addr, _) = self.decode_modrm(ctx)?;
+        let immediate = if generate { ctx.consume_u8()? } else { 0 };
+        let source = if is_memory {
+            read_vex_mem(self, addr, 16)?
+        } else {
+            read_vex_vec(self, rm as usize, 16)
+        };
+        let lo = u64::from_le_bytes(source[0..8].try_into().unwrap());
+        let hi = u64::from_le_bytes(source[8..16].try_into().unwrap());
+        let (lo, hi) = if generate {
+            aes::aeskeygenassist(lo, hi, immediate)
+        } else {
+            aes::aesimc(lo, hi)
+        };
+        let mut result = [0u8; 32];
+        result[0..8].copy_from_slice(&lo.to_le_bytes());
+        result[8..16].copy_from_slice(&hi.to_le_bytes());
+        write_vex_vec(self, reg as usize, 16, &result);
+        self.regs.rip += ctx.cursor as u64;
+        Ok(None)
+    }
+
     pub(crate) fn execute_vex_vaes(
         &mut self,
         ctx: &mut InsnContext,
@@ -209,7 +238,8 @@ impl X86_64Vcpu {
             let b0 = i16::from_le_bytes(src2[base..base + 2].try_into().unwrap()) as i32;
             let a1 = i16::from_le_bytes(src1[base + 2..base + 4].try_into().unwrap()) as i32;
             let b1 = i16::from_le_bytes(src2[base + 2..base + 4].try_into().unwrap()) as i32;
-            sum += (a0 * b0 + a1 * b1) as i64;
+            // The sum of two products can exceed 32 bits.
+            sum += i64::from(a0 * b0) + i64::from(a1 * b1);
             let value = if saturate {
                 sum.clamp(i32::MIN as i64, i32::MAX as i64) as i32
             } else {

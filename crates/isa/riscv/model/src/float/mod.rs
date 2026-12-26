@@ -1,12 +1,12 @@
 //! IEEE-754 floating-point support for the F and D extensions.
 //!
-//! The arithmetic uses the host FPU for the correctly-rounded round-to-nearest
-//! result and then, for the directed rounding modes, corrects it using the
-//! *exact residual* `delta = true_result - rne_result`. For `+`, `-`, `*`,
-//! `/` and `sqrt` the residual is itself representable and is recovered with a
-//! fused multiply-add (or 2Sum), giving correctly-rounded results in every RISC-V
-//! rounding mode without depending on the host rounding mode. Accrued exception
-//! flags (`fflags`) are computed alongside each operation.
+//! `+` and `-` use the host FPU for the correctly-rounded round-to-nearest
+//! result and then, for the directed rounding modes, correct it using the
+//! *exact residual* `delta = true_result - rne_result`, which 2Sum recovers.
+//! The other operations, and sums that overflow when they are rounded to
+//! nearest, use integer significands. Both give correctly-rounded results in
+//! every RISC-V rounding mode without depending on the host rounding mode.
+//! Accrued exception flags (`fflags`) are computed alongside each operation.
 //!
 //! All results follow RISC-V conventions: any NaN result is the canonical quiet
 //! NaN, signaling-NaN inputs and invalid operations raise NV, and single-
@@ -14,6 +14,8 @@
 
 mod metadata;
 mod scalar;
+#[cfg(test)]
+mod tests;
 
 pub use scalar::eval_scalar_fp;
 
@@ -334,40 +336,10 @@ fn u64_to_bits<F: Sf>(v: u64) -> F::Bits {
 // Directed-rounding corrector.
 // ---------------------------------------------------------------------------
 
-/// Given the round-to-nearest result `rne` and the exact residual
-/// `delta = true - rne`, produce the value for `mode`, setting NX/OF/UF.
-/// `inputs_finite` indicates whether both operands were finite (for overflow).
-fn correct<F: Sf>(rne: F, delta: F, mode: RoundingMode, inputs_finite: bool, flags: &mut u32) -> F {
-    // Overflow: native produced infinity from finite inputs.
-    if rne.is_infinite() && inputs_finite {
-        *flags |= fflags::OF | fflags::NX;
-        let neg = rne.is_sign_negative();
-        return match mode {
-            RoundingMode::Rtz => {
-                if neg {
-                    F::max_finite().neg()
-                } else {
-                    F::max_finite()
-                }
-            }
-            RoundingMode::Rdn => {
-                if neg {
-                    rne
-                } else {
-                    F::max_finite()
-                }
-            }
-            RoundingMode::Rup => {
-                if neg {
-                    F::max_finite().neg()
-                } else {
-                    rne
-                }
-            }
-            _ => rne, // Rne / Rmm -> inf
-        };
-    }
-
+/// Given the finite round-to-nearest result `rne` of a sum and the exact
+/// residual `delta = true - rne`, produce the value for `mode`, setting NX/OF.
+/// An inexact sum is never tiny.
+fn correct<F: Sf>(rne: F, delta: F, mode: RoundingMode, flags: &mut u32) -> F {
     if delta.is_zero() {
         return rne; // exact
     }
@@ -394,12 +366,8 @@ fn correct<F: Sf>(rne: F, delta: F, mode: RoundingMode, inputs_finite: bool, fla
     };
 
     // Overflow produced by pushing to infinity in a directed mode.
-    if result.is_infinite() && inputs_finite {
+    if result.is_infinite() {
         *flags |= fflags::OF;
-    }
-    // Underflow: tiny (subnormal) and inexact.
-    if result.is_finite() && !result.is_zero() && result.abs() < F::min_normal() {
-        *flags |= fflags::UF;
     }
     result
 }
@@ -442,7 +410,11 @@ pub fn add<F: Sf>(a: F, b: F, mode: RoundingMode, flags: &mut u32) -> F {
     }
     let r = a.add(b);
     if r.is_infinite() {
-        return correct(r, F::ZERO, mode, true, flags);
+        // A sum that overflows when it is rounded to nearest may still round to
+        // the largest number in another mode, which is no overflow.
+        let fmt = if F::WIDTH == 32 { F32 } else { F64 };
+        let [a, b] = [a, b].map(|value| bits_to_u64::<F>(value.to_bits()));
+        return F::from_bits(u64_to_bits::<F>(sf_add(fmt, a, b, mode, flags)));
     }
     // Sign of an exact-zero sum: +0 in every mode except round-down, where it is
     // -0 -- unless both addends are +0 (a zero with that same sign is retained).
@@ -456,7 +428,7 @@ pub fn add<F: Sf>(a: F, b: F, mode: RoundingMode, flags: &mut u32) -> F {
     // 2Sum exact residual: a + b == r + e.
     let bv = r.sub(a);
     let e = a.sub(r.sub(bv)).add(b.sub(bv));
-    correct(r, e, mode, true, flags)
+    correct(r, e, mode, flags)
 }
 
 /// `a - b`.
@@ -918,53 +890,11 @@ pub fn f64_to_f32(x: f64, mode: RoundingMode, flags: &mut u32) -> u32 {
         }
         return CANONICAL_NAN_F32;
     }
-    if x.is_infinite() {
-        return if x.is_sign_negative() {
-            f32::NEG_INFINITY.to_bits()
-        } else {
-            f32::INFINITY.to_bits()
-        };
+    let nearest = x as f32;
+    if f64::from(nearest) == x {
+        return nearest.to_bits();
     }
-    let r = x as f32; // round-to-nearest-even
-    let inputs_finite = true;
-    // Overflow.
-    if r.is_infinite() {
-        let mut f = 0u32;
-        let res = correct::<f32>(r, 0.0, mode, inputs_finite, &mut f);
-        *flags |= f;
-        return res.to_bits();
-    }
-    // Exact residual in f64 (f32 widened to f64 is exact).
-    let delta = x - (r as f64);
-    if delta == 0.0 {
-        return r.to_bits();
-    }
-    *flags |= fflags::NX;
-    let up = delta > 0.0;
-    let (lo, hi) = if up {
-        (r, next_up(r))
-    } else {
-        (next_down(r), r)
-    };
-    let result = match mode {
-        RoundingMode::Rtz => min_mag(lo, hi),
-        RoundingMode::Rdn => lo,
-        RoundingMode::Rup => hi,
-        RoundingMode::Rmm => {
-            let two_d = (delta.abs()) * 2.0;
-            let ulp = (hi as f64) - (lo as f64);
-            if two_d == ulp { max_mag(lo, hi) } else { r }
-        }
-        _ => r,
-    };
-    if result.is_infinite() {
-        *flags |= fflags::OF;
-    }
-    // Tiny + inexact -> underflow (covers both subnormal and flush-to-zero).
-    if result.is_finite() && result.abs() < f32::MIN_POSITIVE {
-        *flags |= fflags::UF;
-    }
-    result.to_bits()
+    fcvt_round(F64, F32, x.to_bits(), mode, flags) as u32
 }
 
 /// Widen an `f32` to `f64` (always exact; only NV on sNaN).
@@ -1269,7 +1199,7 @@ pub const F64: Fmt = Fmt {
 /// `vfrsqrt7.v` lookup table: 7 MSBs of the output significand indexed by
 /// (exp[0] << 6) | sig[MSB-:6]. (RISC-V V-spec Table 58.)
 #[rustfmt::skip]
-const RSQRT7_TABLE: [u8; 128] = [
+pub const RSQRT7_TABLE: [u8; 128] = [
     52, 51, 50, 48, 47, 46, 44, 43, 42, 41, 40, 39, 38, 36, 35, 34,
     33, 32, 31, 30, 30, 29, 28, 27, 26, 25, 24, 23, 23, 22, 21, 20,
     19, 19, 18, 17, 16, 16, 15, 14, 14, 13, 12, 12, 11, 10, 10,  9,
@@ -1283,7 +1213,7 @@ const RSQRT7_TABLE: [u8; 128] = [
 /// `vfrec7.v` lookup table: 7 MSBs of the output significand indexed by the
 /// 7 MSBs of the normalized input significand. (RISC-V V-spec Table 59.)
 #[rustfmt::skip]
-const REC7_TABLE: [u8; 128] = [
+pub const REC7_TABLE: [u8; 128] = [
     127, 125, 123, 121, 119, 117, 116, 114, 112, 110, 109, 107, 105, 104, 102, 100,
     99, 97, 96, 94, 93, 91, 90, 88, 87, 85, 84, 83, 81, 80, 79, 77,
     76, 75, 74, 72, 71, 70, 69, 68, 66, 65, 64, 63, 62, 61, 60, 59,
@@ -1512,6 +1442,18 @@ fn overflow_value(fmt: Fmt, sign: bool, mode: RoundingMode) -> u64 {
     }
 }
 
+/// Whether rounding increments the significand of a magnitude. `guard` is the
+/// first discarded bit and `sticky` the disjunction of the others.
+fn rounds_up(mode: RoundingMode, sign: bool, is_odd: bool, guard: bool, sticky: bool) -> bool {
+    match mode {
+        RoundingMode::Rtz => false,
+        RoundingMode::Rdn => sign && (guard || sticky),
+        RoundingMode::Rup => !sign && (guard || sticky),
+        RoundingMode::Rmm => guard,
+        _ => guard && (sticky || is_odd),
+    }
+}
+
 /// Round the value `(-1)^sign * mag * 2^exp` (plus extra `sticky_in` bits below
 /// the LSB of `mag`) to `fmt`, setting NX/UF/OF.
 fn round_pack(
@@ -1558,14 +1500,7 @@ fn round_pack(
     };
     let mut sigm = sig as u64;
     let inexact = guard != 0 || sticky;
-    let round_up = match mode {
-        RoundingMode::Rtz => false,
-        RoundingMode::Rdn => sign && inexact,
-        RoundingMode::Rup => !sign && inexact,
-        RoundingMode::Rmm => guard != 0,
-        _ => guard != 0 && (sticky || (sigm & 1) != 0),
-    };
-    if round_up {
+    if rounds_up(mode, sign, sigm & 1 != 0, guard != 0, sticky) {
         sigm += 1;
     }
     if inexact {
@@ -1573,13 +1508,23 @@ fn round_pack(
     }
 
     if biased == 0 {
-        // Subnormal candidate.
-        if sigm >> fmt.mant_bits() != 0 {
-            // Rounded up to the smallest normal: not tiny, so no underflow flag.
-            return fmt.pack(sign, 1, 0);
-        }
-        if inexact {
+        // Subnormal candidate. RISC-V detects tininess after rounding with an
+        // unbounded exponent, so the value is not tiny when the precision of
+        // normal numbers rounds it up to the smallest one.
+        let reaches_normal = e + bias == 0
+            && mag >> (128 - p) == (1 << p) - 1
+            && rounds_up(
+                mode,
+                sign,
+                true,
+                mag >> (127 - p) & 1 != 0,
+                sticky_in || mag << (p + 1) != 0,
+            );
+        if inexact && !reaches_normal {
             *flags |= fflags::UF;
+        }
+        if sigm >> fmt.mant_bits() != 0 {
+            return fmt.pack(sign, 1, 0);
         }
         return fmt.pack(sign, 0, sigm);
     }
@@ -1901,82 +1846,5 @@ fn add_wide(
         } else {
             round_pack(fmt, sl, lm2 - hm2, h_lsb - 2, false, mode, flags)
         }
-    }
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    fn ftoi8(value: f32, signed: bool, mode: RoundingMode) -> (u64, u32) {
-        let mut flags = 0;
-        let result = ftoi(value, signed, 8, mode, &mut flags);
-        (result, flags)
-    }
-
-    #[test]
-    fn ftoi8_rounding_saturation_and_flags_are_exact() {
-        assert_eq!(ftoi8(1.5, false, RoundingMode::Rne), (2, fflags::NX));
-        assert_eq!(ftoi8(2.5, false, RoundingMode::Rne), (2, fflags::NX));
-        assert_eq!(
-            ftoi8(-1.5, true, RoundingMode::Rne),
-            ((-2i8) as u64, fflags::NX)
-        );
-        assert_eq!(ftoi8(1.9, false, RoundingMode::Rtz), (1, fflags::NX));
-        assert_eq!(
-            ftoi8(-1.1, true, RoundingMode::Rdn),
-            ((-2i8) as u64, fflags::NX)
-        );
-        assert_eq!(ftoi8(1.1, false, RoundingMode::Rup), (2, fflags::NX));
-
-        assert_eq!(ftoi8(-128.0, true, RoundingMode::Rne), (i8::MIN as u64, 0));
-        assert_eq!(ftoi8(127.0, true, RoundingMode::Rne), (i8::MAX as u64, 0));
-        assert_eq!(
-            ftoi8(-129.0, true, RoundingMode::Rne),
-            (i8::MIN as u64, fflags::NV)
-        );
-        assert_eq!(
-            ftoi8(128.0, true, RoundingMode::Rne),
-            (i8::MAX as u64, fflags::NV)
-        );
-        assert_eq!(ftoi8(255.0, false, RoundingMode::Rne), (u8::MAX as u64, 0));
-        assert_eq!(
-            ftoi8(256.0, false, RoundingMode::Rne),
-            (u8::MAX as u64, fflags::NV)
-        );
-        assert_eq!(ftoi8(-1.0, false, RoundingMode::Rne), (0, fflags::NV));
-
-        assert_eq!(
-            ftoi8(f32::NAN, true, RoundingMode::Rne),
-            (i8::MAX as u64, fflags::NV)
-        );
-        assert_eq!(
-            ftoi8(f32::NAN, false, RoundingMode::Rne),
-            (u8::MAX as u64, fflags::NV)
-        );
-        assert_eq!(
-            ftoi8(f32::INFINITY, true, RoundingMode::Rne),
-            (i8::MAX as u64, fflags::NV)
-        );
-        assert_eq!(
-            ftoi8(f32::NEG_INFINITY, true, RoundingMode::Rne),
-            (i8::MIN as u64, fflags::NV)
-        );
-    }
-
-    #[test]
-    fn bits_u64_copy_respects_bits_width() {
-        // `Sf` is sealed, so `Bits` is always u32 (f32) or u64 (f64). The
-        // byte-copy helpers must move exactly the `Bits` size and never spill
-        // past it; a u32 `Bits` must not absorb the high 32 bits of a u64.
-        let x32: u32 = 0x1234_5678;
-        assert_eq!(bits_to_u64::<f32>(x32), x32 as u64);
-        assert_eq!(u64_to_bits::<f32>(x32 as u64), x32);
-        // High word must be dropped, not written past the 4-byte destination.
-        assert_eq!(u64_to_bits::<f32>(0xFFFF_FFFF_1234_5678), 0x1234_5678u32);
-
-        let x64: u64 = 0x0123_4567_89AB_CDEF;
-        assert_eq!(bits_to_u64::<f64>(x64), x64);
-        assert_eq!(u64_to_bits::<f64>(x64), x64);
     }
 }

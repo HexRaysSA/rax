@@ -68,6 +68,11 @@ impl PacketReservations {
         PacketReservation(reservation)
     }
 
+    /// Whether a live reservation has to observe writes.
+    pub fn is_active(&self) -> bool {
+        self.active.iter().any(|entry| entry.strong_count() != 0)
+    }
+
     pub fn holds(&self, witness: &PacketReservation, addr: GuestAddr, size: usize) -> bool {
         witness.0.addr == addr
             && witness.0.size == size

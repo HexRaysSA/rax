@@ -198,7 +198,6 @@ fn lift_legacy_vex_evex_scalar_fp_to_integer_conversions() {
         &[0xF0, 0xF3, 0x0F, 0x2D, 0xC1][..],       // LOCK
         &[0xC5, 0xF2, 0x2D, 0xC1][..],             // reserved VEX.vvvv
         &[0xC5, 0xFA, 0x79, 0xC1][..],             // unsigned is EVEX-only
-        &[0x62, 0xE1, 0x7E, 0x08, 0x2D, 0xC1][..], // EVEX GPR R'
         &[0x62, 0xF1, 0x7E, 0x18, 0x79, 0x00][..], // EVEX.b memory
     ] {
         assert!(matches!(
@@ -206,6 +205,7 @@ fn lift_legacy_vex_evex_scalar_fp_to_integer_conversions() {
             Err(LiftError::InvalidEncoding { .. } | LiftError::Unsupported { .. })
         ));
     }
+    assert_writes_extended_gpr(&[0x62, 0xE1, 0x7E, 0x08, 0x2D, 0xC1], 16);
 }
 #[test]
 fn lift_legacy_vex_evex_scalar_integer_to_fp_conversions() {
@@ -318,5 +318,12 @@ fn lift_legacy_vex_evex_scalar_integer_to_fp_conversions() {
             lift_single(bytes),
             Err(LiftError::InvalidEncoding { .. } | LiftError::Unsupported { .. })
         ));
+    }
+    // EVEX.X does not extend a general register: VCVTUSI2SS and VCVTUSI2SH.
+    for map in [1, 5] {
+        assert_prefix_is_ignored(
+            &[0x62, 0xB0 | map, 0x6E, 0x08, 0x7B, 0xC8],
+            &[0x62, 0xF0 | map, 0x6E, 0x08, 0x7B, 0xC8],
+        );
     }
 }

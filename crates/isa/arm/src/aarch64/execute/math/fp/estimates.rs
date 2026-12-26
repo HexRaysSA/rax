@@ -7,14 +7,32 @@ pub(crate) fn recip_estimate(a: u32) -> u32 {
     (b + 1) >> 1
 }
 
-/// FRECPE for f32 (normal inputs).
-pub(crate) fn fp_recip_estimate_f32(bits: u32) -> u32 {
+/// The magnitude that FPRecipEstimate returns for a reciprocal that is too large
+/// for the format, whose infinity is `infinity`: that one or the largest finite
+/// number. FPCR.AH selects rounding to nearest.
+pub(crate) fn recip_estimate_overflow(infinity: u64, negative: bool, fpcr: u32) -> u64 {
+    let rounding_mode = if fpcr & FPCR_AH != 0 {
+        0
+    } else {
+        (fpcr >> 22) & 0x3
+    };
+    let to_infinity = match rounding_mode {
+        0 => true,
+        1 => !negative,
+        2 => negative,
+        _ => false,
+    };
+    infinity - u64::from(!to_infinity)
+}
+
+/// FRECPE for f32.
+pub(crate) fn fp_recip_estimate_f32(bits: u32, fpcr: u32) -> u32 {
     let sign = bits >> 31;
     let exp = (bits >> 23) & 0xFF;
     let frac = bits & 0x7F_FFFF;
     if exp == 0xFF {
         return if frac != 0 {
-            bits | 0x40_0000
+            fp_default_nan_with_fpcr(4, u64::from(bits | 0x40_0000), fpcr) as u32
         } else {
             sign << 31
         }; // NaN->qNaN, inf->0
@@ -22,9 +40,9 @@ pub(crate) fn fp_recip_estimate_f32(bits: u32) -> u32 {
     if exp == 0 && frac == 0 {
         return (sign << 31) | (0xFF << 23); // zero -> infinity
     }
-    // |value| < 2^-128 -> the reciprocal overflows -> +/-inf (round-to-nearest).
+    // |value| < 2^-128 -> the reciprocal overflows.
     if exp == 0 && frac < 0x20_0000 {
-        return (sign << 31) | (0xFF << 23);
+        return (sign << 31) | recip_estimate_overflow(0xFF << 23, sign != 0, fpcr) as u32;
     }
     // Work with a 52-bit fraction (ASL maps the f32 significand to f64 width).
     let mut fraction: u64 = (frac as u64) << 29;
@@ -51,14 +69,14 @@ pub(crate) fn fp_recip_estimate_f32(bits: u32) -> u32 {
     (sign << 31) | (((result_exp as u32) & 0xFF) << 23) | ((out_frac >> 29) as u32 & 0x7F_FFFF)
 }
 
-/// FRECPE for f64 (normal inputs).
-pub(crate) fn fp_recip_estimate_f64(bits: u64) -> u64 {
+/// FRECPE for f64.
+pub(crate) fn fp_recip_estimate_f64(bits: u64, fpcr: u32) -> u64 {
     let sign = bits >> 63;
     let exp = ((bits >> 52) & 0x7FF) as i32;
     let frac = bits & 0xF_FFFF_FFFF_FFFF;
     if exp == 0x7FF {
         return if frac != 0 {
-            bits | 0x8_0000_0000_0000
+            fp_default_nan_with_fpcr(8, bits | 0x8_0000_0000_0000, fpcr)
         } else {
             sign << 63
         };
@@ -66,9 +84,9 @@ pub(crate) fn fp_recip_estimate_f64(bits: u64) -> u64 {
     if exp == 0 && frac == 0 {
         return (sign << 63) | (0x7FFu64 << 52);
     }
-    // |value| < 2^-1024 -> overflow -> +/-inf.
+    // |value| < 2^-1024 -> the reciprocal overflows.
     if exp == 0 && frac < (1u64 << 50) {
-        return (sign << 63) | (0x7FFu64 << 52);
+        return (sign << 63) | recip_estimate_overflow(0x7FF << 52, sign != 0, fpcr);
     }
     let mut fraction = frac;
     let mut e = exp;
@@ -150,7 +168,7 @@ pub(crate) fn fp_rsqrt_estimate_f32_with_fpcr(bits: u32, fpcr: u32) -> u32 {
     if (bits >> 31) != 0 && !fp32_is_zero(bits) && !is_nan32(bits) {
         fp32_ah_invalid_default_nan(result, fpcr)
     } else {
-        result
+        fp_default_nan_with_fpcr(4, result.into(), fpcr) as u32
     }
 }
 
@@ -195,7 +213,7 @@ pub(crate) fn fp_rsqrt_estimate_f64_with_fpcr(bits: u64, fpcr: u32) -> u64 {
     if (bits >> 63) != 0 && !fp64_is_zero(bits) && !is_nan64(bits) {
         fp_ah_invalid_default_nan(8, result, fpcr)
     } else {
-        result
+        fp_default_nan_with_fpcr(8, result, fpcr)
     }
 }
 // ---- Precision-generic FP element helpers (esize in bits: 16/32/64) ----
@@ -380,11 +398,16 @@ pub(crate) fn fp_muladd_f64_with_fpcr(acc: u64, x: u64, y: u64, fpcr: u32) -> u6
 }
 
 pub(crate) fn fp_muladd_bits_with_fpcr(acc: u64, x: u64, y: u64, esize: u32, fpcr: u32) -> u64 {
-    match esize {
+    let bytes = esize as usize / 8;
+    if let Some(result) = controlled_arithmetic(bytes, FpKind::Mla, [x, y, acc], fpcr) {
+        return result;
+    }
+    let result = match esize {
         16 => fp16_mla_with_fpcr(acc as u16, x as u16, y as u16, fpcr) as u64,
         32 => fp_muladd_f32_with_fpcr(acc as u32, x as u32, y as u32, fpcr) as u64,
         _ => fp_muladd_f64_with_fpcr(acc, x, y, fpcr),
-    }
+    };
+    fp_default_nan_with_fpcr(bytes, result, fpcr)
 }
 
 pub(crate) fn fp_fcmla_muladd_bits_with_fpcr(
@@ -401,7 +424,7 @@ pub(crate) fn fp_fcmla_muladd_bits_with_fpcr(
             _ => fp64_ah_nan3(x, y, acc),
         };
         if let Some(nan) = nan {
-            return nan;
+            return fp_default_nan_with_fpcr(esize as usize / 8, nan, fpcr);
         }
     }
     fp_muladd_bits_with_fpcr(acc, x, y, esize, fpcr)

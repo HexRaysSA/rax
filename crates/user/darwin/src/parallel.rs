@@ -210,6 +210,7 @@ pub(super) fn run_parallel(
     }
 
     fn worker_main(ctx: &ScopedCtx<'_, '_>, tid: u64) {
+        let _ordering = rax_user_core::sched::run_guest(None, true);
         let kick = Arc::new(VcpuKick::new());
         ctx.space.register_kick(&kick);
         let wake_pipe =
@@ -345,7 +346,7 @@ pub(super) fn run_parallel(
                 let cpu_slot = ctx.cpu_slots.acquire();
                 let pending_kicks = kick.take_all();
                 if (pending_kicks & (kick_bits::TLB | kick_bits::SMC)) != 0 {
-                    thread.cpu.discard_native_code();
+                    thread.cpu.refresh_native_code();
                 }
                 if (pending_kicks & kick_bits::STOP) != 0 {
                     drop(cpu_slot);

@@ -543,6 +543,10 @@ impl VCpu for Aarch64Vcpu {
         self.insn_count.load(Ordering::Relaxed)
     }
 
+    fn exception_entries(&self) -> u64 {
+        self.exception_entries
+    }
+
     fn run_retirement_budget(&mut self, budget: u64) -> Result<rax_contracts::RetirementRun> {
         use rax_contracts::budget::{self, ErrorRetirement};
         use rax_contracts::{RetirementRun, RetirementStop};
@@ -555,8 +559,8 @@ impl VCpu for Aarch64Vcpu {
         }
         // Fast wall-clock system path: sync PL011->GIC once per quantum instead
         // of once per instruction, and unlock `step_system_accelerated` for both
-        // UP and SMP clusters (with cluster TLBI/IC coherency, and without the
-        // inline TLB under SMP). Retired-clock, user-mode, fault-exit,
+        // UP and SMP clusters (a `DSB` waits until the peers have applied the
+        // `TLBI` and `IC` operations before it). Retired-clock, user-mode, fault-exit,
         // and memory-recording paths retain exact instruction-granular stepping.
         let fast_wall_system = budget > 1
             && self.user.is_none()
@@ -762,5 +766,15 @@ impl VCpu for Aarch64Vcpu {
     fn step_insn(&mut self) -> Result<Option<VcpuExit>> {
         self.ensure_checkpoint_active()?;
         self.step_instruction()
+    }
+
+    fn step_insns(
+        &mut self,
+        budget: u64,
+        until: Option<u64>,
+        attempted: &mut u64,
+    ) -> Result<Option<VcpuExit>> {
+        self.ensure_checkpoint_active()?;
+        self.step_batch(budget, until, attempted)
     }
 }

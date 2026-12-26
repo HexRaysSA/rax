@@ -21,6 +21,7 @@ mod immediate_blend;
 mod immediate_permute;
 mod lane_shuffle;
 mod masked;
+mod memory_operand;
 mod movntdqa;
 mod mpsadbw;
 mod ne_convert;

@@ -1350,7 +1350,7 @@ impl SmirLifter for EbpfLifter {
         mem: &dyn MemoryReader,
         ctx: &mut LiftContext,
     ) -> Result<SmirBlock, LiftError> {
-        self.lift_block_with_end(addr, mem, ctx)
+        self.lift_block_with_end(addr, mem, ctx, &BTreeSet::new())
             .map(|(block, _)| block)
     }
 

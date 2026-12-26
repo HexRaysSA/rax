@@ -2,147 +2,9 @@
 
 use crate::lift::x86_64::*;
 
-use crate::ir::flags::FlagUpdate;
 use crate::ir::ops::{OpKind, SmirOp, X86SsePrefix, X86VecMap};
 
 impl X86_64Lifter {
-    pub(crate) fn append_conflict_masked_memory_source(
-        &self,
-        addr: Address,
-        elem: VecElementType,
-        width: VecWidth,
-        broadcast: bool,
-        mask: VReg,
-        pc: u64,
-        ctx: &mut LiftContext,
-        ops: &mut Vec<SmirOp>,
-    ) -> VReg {
-        let lanes = width.lanes(elem) as u8;
-        let loaded = self.append_zero_vector(width, elem, pc, ctx, ops);
-        let bounded_mask = ctx.alloc_vreg();
-        let valid_mask = if lanes == 64 {
-            u64::MAX
-        } else {
-            (1u64 << lanes) - 1
-        };
-        ops.push(SmirOp::new(
-            OpId(ops.len() as u16),
-            pc,
-            OpKind::And {
-                dst: bounded_mask,
-                src1: mask,
-                src2: SrcOperand::Imm(valid_mask as i64),
-                width: OpWidth::W64,
-                flags: FlagUpdate::None,
-            },
-        ));
-        let base = ctx.alloc_vreg();
-        ops.push(SmirOp::new(
-            OpId(ops.len() as u16),
-            pc,
-            OpKind::Lea { dst: base, addr },
-        ));
-        let mem_width = if elem == VecElementType::I32 {
-            MemWidth::B4
-        } else {
-            MemWidth::B8
-        };
-        for lane in 0..lanes {
-            let required = ctx.alloc_vreg();
-            let scalar = ctx.alloc_vreg();
-            ops.push(SmirOp::new(
-                OpId(ops.len() as u16),
-                pc,
-                OpKind::Shr {
-                    dst: required,
-                    src: bounded_mask,
-                    amount: SrcOperand::Imm(i64::from(lane)),
-                    width: OpWidth::W64,
-                    flags: FlagUpdate::None,
-                },
-            ));
-            let mut folded = required;
-            for shift in [32, 16, 8, 4, 2, 1] {
-                let upper = ctx.alloc_vreg();
-                let combined = ctx.alloc_vreg();
-                ops.push(SmirOp::new(
-                    OpId(ops.len() as u16),
-                    pc,
-                    OpKind::Shr {
-                        dst: upper,
-                        src: folded,
-                        amount: SrcOperand::Imm(shift),
-                        width: OpWidth::W64,
-                        flags: FlagUpdate::None,
-                    },
-                ));
-                ops.push(SmirOp::new(
-                    OpId(ops.len() as u16),
-                    pc,
-                    OpKind::Or {
-                        dst: combined,
-                        src1: folded,
-                        src2: SrcOperand::Reg(upper),
-                        width: OpWidth::W64,
-                        flags: FlagUpdate::None,
-                    },
-                ));
-                folded = combined;
-            }
-            let required_bit = ctx.alloc_vreg();
-            ops.push(SmirOp::new(
-                OpId(ops.len() as u16),
-                pc,
-                OpKind::And {
-                    dst: required_bit,
-                    src1: folded,
-                    src2: SrcOperand::Imm(1),
-                    width: OpWidth::W64,
-                    flags: FlagUpdate::None,
-                },
-            ));
-            ops.push(SmirOp::new(
-                OpId(ops.len() as u16),
-                pc,
-                OpKind::Mov {
-                    dst: scalar,
-                    src: SrcOperand::Imm(0),
-                    width: OpWidth::W64,
-                },
-            ));
-            ops.push(SmirOp::new(
-                OpId(ops.len() as u16),
-                pc,
-                OpKind::PredLoad {
-                    dst: scalar,
-                    cond: required_bit,
-                    addr: Address::base_off(
-                        base,
-                        if broadcast {
-                            0
-                        } else {
-                            i64::from(lane) * i64::from(elem.bytes())
-                        },
-                    ),
-                    width: mem_width,
-                    signed: SignExtend::Zero,
-                },
-            ));
-            ops.push(SmirOp::new(
-                OpId(ops.len() as u16),
-                pc,
-                OpKind::VInsertLane {
-                    dst: loaded,
-                    vec: loaded,
-                    scalar,
-                    lane,
-                    elem,
-                },
-            ));
-        }
-        loaded
-    }
-
     pub(crate) fn lift_evex_permute_two_table(
         &self,
         prefix: VecPrefix,
@@ -350,18 +212,9 @@ impl X86_64Lifter {
                 ctx,
             );
             ops.extend(pre_ops);
-            if let Some(mask) = mask {
-                self.append_conflict_masked_memory_source(
-                    addr,
-                    elem,
-                    prefix.width,
-                    prefix.b,
-                    mask,
-                    pc,
-                    ctx,
-                    &mut ops,
-                )
-            } else if prefix.b {
+            // Exception class E4NF. A selected element is compared with all
+            // elements in front of it, and none of them is exempt from faults.
+            if prefix.b {
                 self.append_broadcast_memory_source(addr, elem, prefix.width, pc, ctx, &mut ops)
             } else {
                 let loaded = ctx.alloc_vreg();

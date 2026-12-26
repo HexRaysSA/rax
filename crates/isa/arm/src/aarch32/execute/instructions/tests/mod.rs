@@ -5,6 +5,7 @@ mod exception_return;
 mod integer_and_system;
 mod memory_and_branches;
 mod thumb;
+mod vector;
 
 use super::*;
 use crate::aarch32::cpu::{FlatMemory, MemoryError, Psr};

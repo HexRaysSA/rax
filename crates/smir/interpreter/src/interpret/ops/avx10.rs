@@ -250,12 +250,9 @@ impl SmirInterpreter {
                         status |= u32::from(any_snan);
                         Self::x86_simd_fp_quiet_nan(nan, X86_SIMD_F16)
                     } else {
-                        if ordered_sources
+                        let has_denormal = ordered_sources
                             .iter()
-                            .any(|bits| Self::x86_simd_fp_is_denormal(*bits, X86_SIMD_F16))
-                        {
-                            status |= 1 << 1;
-                        }
+                            .any(|bits| Self::x86_simd_fp_is_denormal(*bits, X86_SIMD_F16));
                         let negate_product = matches!(
                             kind,
                             X86FmaKind::NegativeMultiplyAdd | X86FmaKind::NegativeMultiplySub
@@ -274,6 +271,10 @@ impl SmirInterpreter {
                         }
                         let computed =
                             Self::x86_simd_fp_fma_non_nan(a, b, c, X86_SIMD_F16, mode, mxcsr);
+                        let computed = Self::x86_fma_with_denormal_status(
+                            computed,
+                            u32::from(has_denormal) << 1,
+                        );
                         status |= computed.status;
                         computed.bits
                     };
@@ -459,10 +460,9 @@ impl SmirInterpreter {
                 let left = Self::read_vec(ctx, *src1);
                 let right = Self::read_vec(ctx, *src2);
                 let active = mask.map_or(u64::MAX, |mask| ctx.read_vreg(mask));
-                let mxcsr = match &ctx.arch_regs {
-                    ArchRegState::X86_64(x86) => x86.mxcsr,
-                    _ => 0x1F80,
-                };
+                // "Execution occurs as if all MXCSR exceptions are masked", so
+                // that an exact tiny result does not report underflow.
+                let mxcsr = Self::x86_masked_mxcsr(ctx, true);
                 let mode = match round {
                     FpRoundMode::Dynamic => match (mxcsr >> 13) & 3 {
                         0 => FpRoundMode::RoundNearest,

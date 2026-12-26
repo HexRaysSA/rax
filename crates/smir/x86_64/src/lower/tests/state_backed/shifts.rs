@@ -28,20 +28,19 @@ fn lower_helper_backed_scalar_count_consumes_staged_stack_source() {
 }
 #[test]
 fn lower_guest_rbp_mov_updates_state_and_saved_epilogue_value() {
-    // `mov rbp, 0x1234` (48 C7 C5 34 12 00 00) must write GuestRegs.gpr[5]
-    // and the prologue's saved guest-RBP word. Hardware RBP remains the
-    // trusted frame pointer until the epilogue POP consumes that saved word.
+    // `mov rbp, 0x1234` must write GuestRegs.gpr[5] and copy it to the guest
+    // RBP that the prologue saved (`push [rax+28h]; pop [rbp]`).
     let (lowered, _) = lower_rex2_block(&[0x48, 0xC7, 0xC5, 0x34, 0x12, 0x00, 0x00, 0xF4]);
     assert!(
         lowered
-            .windows(4)
-            .any(|bytes| bytes == [0x48, 0x89, 0x50, 0x28]),
+            .windows(8)
+            .any(|bytes| bytes == [0x48, 0xC7, 0x40, 0x28, 0x34, 0x12, 0x00, 0x00]),
         "state-backed guest RBP store missing: {lowered:02X?}"
     );
     assert!(
         lowered
-            .windows(4)
-            .any(|bytes| bytes == [0x48, 0x89, 0x55, 0x00]),
+            .windows(6)
+            .any(|bytes| bytes == [0xFF, 0x70, 0x28, 0x8F, 0x45, 0x00]),
         "saved guest RBP update missing: {lowered:02X?}"
     );
 }

@@ -129,10 +129,33 @@ fn sysret_lifts_to_typed_trap_and_interprets_to_sysret_exit() {
     ));
 }
 
+/// 64-bit mode forces the operand size of near branches to 64 bits (Intel SDM
+/// Vol. 1, 6.4.7).
+#[test]
+fn operand_size_override_has_no_effect_on_64bit_near_control_flow() {
+    for bytes in [
+        &[0xE9, 0x10, 0x00, 0x00, 0x00][..],   // JMP rel32
+        &[0xEB, 0x05],                         // JMP rel8
+        &[0x75, 0x08],                         // JNZ rel8
+        &[0x0F, 0x85, 0x20, 0x00, 0x00, 0x00], // JNZ rel32
+        &[0xE2, 0x08],                         // LOOP rel8
+        &[0xE8, 0x10, 0x00, 0x00, 0x00],       // CALL rel32
+        &[0xC3],                               // RET
+        &[0xC2, 0x04, 0x00],                   // RET imm16
+        &[0xFF, 0xD0],                         // CALL rax
+        &[0xFF, 0xE0],                         // JMP rax
+    ] {
+        let mut prefixed = vec![0x66];
+        prefixed.extend_from_slice(bytes);
+        assert_prefix_is_ignored(&prefixed, bytes);
+    }
+}
+
 #[test]
 fn operand_size_override_on_near_control_flow_uses_16bit_disp_stack_and_ip_mask() {
-    let high_pc = 0x0000_0001_0001_0000u64;
+    let high_pc = 0x0001_0000u64;
     let mut lifter = X86_64Lifter::strict();
+    lifter.set_mode(X86LiftMode::Mode32);
     let mut ctx = LiftContext::new(SourceArch::X86_64);
 
     // 66 E9 10 00 -> JMP rel16 (4 bytes, target masked to 16 bits)
@@ -155,7 +178,7 @@ fn operand_size_override_on_near_control_flow_uses_16bit_disp_stack_and_ip_mask(
         ControlFlow::Branch { target: 0x0008 }
     ));
 
-    // 66 75 08 -> JNZ rel8 with 66h (3 bytes, masks target and fallthrough to 16 bits)
+    // 66 75 08 -> JNZ rel8 with 66h (3 bytes, masks only the target to 16 bits)
     let jcc8 = lifter
         .lift_insn(high_pc, &[0x66, 0x75, 0x08], &mut ctx)
         .unwrap();
@@ -164,12 +187,12 @@ fn operand_size_override_on_near_control_flow_uses_16bit_disp_stack_and_ip_mask(
         jcc8.control_flow,
         ControlFlow::CondBranch {
             target: 0x000B,
-            fallthrough: 0x0003,
+            fallthrough: 0x0001_0003,
             ..
         }
     ));
 
-    // 66 0F 85 20 00 -> JNZ rel16 (5 bytes, masked to 16 bits)
+    // 66 0F 85 20 00 -> JNZ rel16 (5 bytes, target masked to 16 bits)
     let jcc16 = lifter
         .lift_insn(
             high_pc,
@@ -182,7 +205,7 @@ fn operand_size_override_on_near_control_flow_uses_16bit_disp_stack_and_ip_mask(
         jcc16.control_flow,
         ControlFlow::CondBranch {
             target: 0x0025,
-            fallthrough: 0x0005,
+            fallthrough: 0x0001_0005,
             ..
         }
     ));

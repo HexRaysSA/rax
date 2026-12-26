@@ -2,7 +2,7 @@
 
 # eBPF and Solana SBPF architecture
 
-The eBPF path in `rax` implements instruction decoding, canonical disassembly, direct software interpretation (`EbpfCpu`), segmented virtual-memory mapping (`SbpfMemoryMapping`), `VCpu` emulation (`EbpfVcpu`), SMIR lifting (`EbpfLifter`), and stateless oracle analysis across both **IETF RFC 9669 / Linux kernel eBPF (v1–v4)** and **Solana Bytecode Format (`SBPF` V0–V4)**.
+The eBPF path in `rax` implements instruction decoding, canonical disassembly, direct software interpretation (`EbpfCpu`), segmented virtual-memory mapping (`SbpfMemoryMapping`), `VCpu` emulation (`EbpfVcpu`), SMIR lifting (`EbpfLifter`), [native execution](#native-execution) (`EbpfJit`), and stateless oracle analysis across both **IETF RFC 9669 / Linux kernel eBPF (v1–v4)** and **Solana Bytecode Format (`SBPF` V0–V4)**.
 
 ## Supported dialects and byte order
 
@@ -43,6 +43,38 @@ For Solana workloads, [`SbpfMemoryMapping`](../../../crates/isa/ebpf/src/memory/
 | Heap | `0x3_0000_0000` | Read-write |
 | Input / Accounts | `0x4_0000_0000` | Read-write or read-only per region |
 
+## Native execution
+
+With the `smir-jit` feature, x86-64 and AArch64 hosts run every dialect and byte order as native code. The feature is a default of the root package, and `rax-isa-ebpf` has one of the same name. [`EbpfJit`](../../../crates/isa/ebpf/src/jit/mod.rs) wraps an `EbpfCpu`:
+
+- `run` returns the same `EbpfExit` as `EbpfCpu::run`, with the same registers, frames and instruction count;
+- `run_bounded` executes at most the given number of instructions. It returns `None` when all of them ran, and another call continues there;
+- `stats` counts native and interpreted instructions, accesses through callbacks, compilations and invalidations.
+
+`EbpfVcpu::run` uses it. `EbpfVcpu::step`, `EbpfCpu::run` and `EbpfCpu::step` always interpret.
+
+A program runs in the interpreter for its first 1000 instructions. `EbpfLifter` then lifts the function at the program counter together with its callees, and the [lowerer](../../../crates/smir/src/lower/cross/ebpf/) of the host compiles them. R0–R10 stay in host registers. A guest call pushes an `EbpfCallFrame` and is a host call. After 4096 nested calls, native code returns to the runtime and enters again, so deep recursion needs little host stack. A register call (`CALLX`) finds its target in a table of 1024 entries. The [state layout](../../../crates/smir/src/abi/ebpf/mod.rs) lists what the code shares with the runtime.
+
+| Aspect | Contract |
+|---|---|
+| Instruction meter | A basic block charges its instructions when it is entered. A trap, a fault or a host exit undoes the charge of those that did not run. The interpreter runs a block that the remaining budget does not cover, so exhaustion has the exact PC and count. |
+| Memory | Native code checks the bounds and accesses host memory for [flat SMIR memory](../../../crates/isa/ebpf/src/memory/smir/), shared RAM and the SBPF segments, with the V0 frame gaps. The check inside a block covers the largest region of the memory or of the segment. An access outside of it searches a table of up to 12 regions. One that is in none of them calls the `EbpfMemory` method, which completes it or reports the fault. An `EbpfMemory` implementation without `native_view` runs in the interpreter. |
+| Several fields of an object | Loads and stores of a block at fixed distances from the same register value share one bounds check when they span at most 4096 bytes. When the whole span is not in one region, each access is checked alone, so a fault has the exact address and program counter. AArch64 does this for the SBPF segments, x86-64 for all memories. |
+| Stores to shared RAM | Native code stores directly while it holds a permission from the [reservation domain](../../../crates/memory/src/reservations/direct.rs) of the RAM. A thread that registers an exclusive monitor, a write watch or compiled code on that RAM waits until native code gives the permission back, at the latest after 2^16 instructions and before each helper call. While such an observer exists, native code gets no permission and its stores call the runtime. On Windows every access to shared RAM calls the runtime. |
+| Atomics | Host atomics on shared RAM and ordinary loads and stores on private memory, with the byte order of the program. |
+| Helper calls | Registered handlers run through a callback, and native code continues after it. An unregistered helper leaves with `EbpfExit::Syscall` or `EbpfExit::BtfHelper`. |
+| Changed code | Each `run_bounded` compares the program bytes with those that were compiled. A store to compiled instructions repeats the comparison. On shared RAM it is also repeated after helper calls and after at most 2^16 native instructions, because other handles and threads can write to the RAM. It costs about 0.2 ns per compiled instruction. |
+| Instructions that cannot execute | An unreadable slot, a malformed encoding or an unbound pseudo-load leaves native code before it runs, and the interpreter raises the trap. |
+| Failed compilations | When a function does not compile, for example because the host provides no more executable memory, the interpreter runs the next 2^20 instructions before native code runs or compiles again. |
+
+`RAX_NO_JIT` turns native code off. `RAX_JIT_VERIFY` compares every activation with the interpreter and panics when registers, frames, stored bytes or the exit differ. An activation then has at most 1024 instructions and runs in three steps:
+
+1. The interpreter runs ahead and records the addresses that the program stores to. Its stores are undone.
+2. The native code runs with its inline accesses. It stops at helper calls, which the interpreter executes. Its stores are undone.
+3. The interpreter executes the same number of instructions, and the results are compared.
+
+The comparison covers all bytes that the program stores to. It does not find a native store to another address. Do not set the variable while other threads use the same shared RAM: they lose stores, and the comparison can fail. The process reads both variables once. `EbpfJit::new` takes the same switches as `EbpfJitOptions`.
+
 ## Stateless oracle (`rax-isa-oracle`)
 
 The static oracle binary takes the ISA (`ebpf` or `sbpf`) and the instruction bytes in hexadecimal as arguments. Two options select the encoding:
@@ -61,11 +93,23 @@ To include side effects, pass a JSON file with initial registers and memory: `--
 
 | Cargo target | Scope |
 |---|---|
-| `ebpf_smir_lift` | Direct `EbpfCpu` vs `EbpfLifter` + `SmirInterpreter` at O0/O1/O2 across RFC 9669 (LE/BE) and Solana `SBPF` `V0`–`V4`, including precise trap and meter parity |
-| `ebpf_diff` | Replays of the checked-in oracle corpora on every plane: the eBPF Foundation `bpf_conformance` suite (312 tests, 45 negatives), the Linux kernel (147,698 cases each on the arm64 JIT and the big-endian s390x interpreter), and the pinned Anza `solana-sbpf` interpreter (V0–V4); plus a specification-derived evaluator and `llvm-mc` encodings |
+| `ebpf_smir_lift` | Direct `EbpfCpu` vs `EbpfLifter` + `SmirInterpreter` at O0/O1/O2 across RFC 9669 (LE/BE) and Solana `SBPF` `V0`–`V4`, including precise trap and meter parity. Builds with `smir-jit` also run native code |
+| `ebpf_diff` | Replays of the checked-in oracle corpora on every plane, with `smir-jit` also as native code: the eBPF Foundation `bpf_conformance` suite (312 tests, 45 negatives), the Linux kernel (147,698 cases each on the arm64 JIT and the big-endian s390x interpreter), and the pinned Anza `solana-sbpf` interpreter (V0–V4); plus a specification-derived evaluator and `llvm-mc` encodings |
 | `isa_oracle` | Public JSON decode, SMIR lift, and seeded concrete execution side effects |
 
-The live oracles run outside the engine workspace:
+The library tests of `rax-isa-ebpf` with `--features smir-jit` compare native code with
+`EbpfCpu` on random programs with fixed seeds, for every dialect, byte order and memory
+layout. They also run every form with every register pair and boundary operands,
+accesses at every address near the ends of memory and of its regions, and objects whose
+fields share a check at the same addresses. A census runs every opcode and checks
+how many of them native code executes; with `--nocapture` each dialect prints one
+`[census]` line. Three ignored tests measure time and need an optimized build:
+[`speed.rs`](../../../crates/isa/ebpf/src/jit/tests/speed.rs) compares a loop, a memory, a
+record and a call-heavy program with the interpreter, and
+[`overhead.rs`](../../../crates/isa/ebpf/src/jit/tests/overhead.rs) measures short runs and
+helper calls.
+
+The live oracles run outside the engine workspace and do not cover native code:
 `python3 tools/verification/ebpf/conformance/run.py` (conformance suite and both kernels; see
 its [README](../../../tools/verification/ebpf/conformance/README.md)) and
 `python3 tools/verification/ebpf/reference/run.py` (Anza interpreter and verifier). With

@@ -73,7 +73,12 @@ impl AArch64Cpu {
         ))]
         self.jit_drain_smc();
         self.tick_system(Self::TIMER_TICKS_PER_INSN)?;
+        self.poll_system_events()
+    }
 
+    /// Find out what happens at the current instruction boundary, for the time
+    /// of the last [`Self::tick_system`].
+    pub(in crate::aarch64) fn poll_system_events(&mut self) -> Result<SystemPreparation, ArmError> {
         if self.halted {
             return Ok(SystemPreparation::Exit(CpuExit::Halt));
         }

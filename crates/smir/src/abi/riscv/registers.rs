@@ -127,12 +127,78 @@ pub struct RiscVGuestRegs {
     pub retirement_budget: u64,
     /// Remaining backward-edge loop iterations before exiting with `EXIT_BUDGET`.
     pub loop_budget: u64,
-    /// Optional per-instruction direct-interpreter fallback callback.
+    /// `extern "sysv64" fn(state, guest_pc, token) -> status`. Executes the one
+    /// instruction a callout block stands for; `token` is the value the
+    /// runtime registered with that block. The status is one of the
+    /// `RV_CALLOUT_*` values in [`super`].
     pub insn_fallback_fn: u64,
     /// Pointer to this vCPU's `VcpuKick` atomic bits (`*const AtomicU32`, or 0
     /// when standalone). Checked on budgeted backedges for sub-microsecond
     /// asynchronous preemption without waiting for `loop_budget` exhaustion.
     pub exit_request_ptr: u64,
+    /// Pointer to the `[RvChainEntry; RV_CHAIN_ENTRIES]` table a chained exit
+    /// searches for its target, or 0 to return to the runtime instead.
+    pub chain_table_ptr: u64,
+    /// Address space, privilege and code generation in force. A chained exit
+    /// only enters an entry recorded for the same value.
+    pub chain_context: u64,
+    /// `RvChainEntry::region` of the region executing now. The runtime sets it
+    /// for the region it enters and every chained exit replaces it.
+    pub region_token: u64,
+    /// State of the hart's LR reservation. 4 or 8 is the size of an open
+    /// reservation: native code executed an LR, performed no other memory
+    /// access since then, and executes the SC as a compare-and-swap with the
+    /// loaded value. [`Self::RESERVATION_HELD`] means that the runtime has a
+    /// reservation, and 0 that there is none.
+    ///
+    /// The runtime sets the field before it enters native code and in every
+    /// callback that changes the reservation. When native code leaves an open
+    /// reservation behind, the runtime treats it as `settle_reservation_fn`
+    /// does.
+    pub reservation: u64,
+    /// Guest virtual address of an open reservation.
+    pub reservation_address: u64,
+    /// Zero-extended value that the LR of an open reservation loaded.
+    pub reservation_value: u64,
+    /// `extern "sysv64" fn(ctx)`; replaces an open reservation by one of the
+    /// runtime if memory still has the loaded value, and ends it otherwise.
+    /// Native code calls it before another instruction accesses memory.
+    pub settle_reservation_fn: u64,
+    /// Address of the hart, in which native code accesses privileged CSRs.
+    pub hart: u64,
+    /// Privilege of the hart, or 0 when native code must leave privileged CSRs
+    /// to the runtime. Callbacks that change the privilege update it.
+    pub csr_privilege: u64,
+    /// Fast TLBs of the data address space that differs from the current one
+    /// only in `sstatus.SUM`, or 0 when native code must leave a change of SUM
+    /// to the runtime.
+    pub other_read_tlb_ptr: u64,
+    pub other_write_tlb_ptr: u64,
+    /// Not 0 after native code changed SUM and exchanged the fast TLBs. The
+    /// next callback then derives its translation from the hart again and
+    /// clears the field.
+    pub sum_changed: u64,
+    /// PC of the last indirect jump that left a region and is in
+    /// `RiscVRegionExits::observed_jumps`, or [`Self::NO_JUMP`].
+    pub jump_pc: u64,
+    /// Where that jump went.
+    pub jump_target: u64,
+    /// Value of `retired_count` from which a chained exit returns to the runtime
+    /// instead of entering the next region.
+    pub chain_budget: u64,
+    /// Counters that the privilege of the hart may read and native code can
+    /// provide, as a set of the `COUNTER_*` bits. Callbacks that change the
+    /// privilege update it.
+    pub readable_counters: u64,
+    /// The `cycle` counter that an instruction reads is this value plus
+    /// `retired_count` before the instruction.
+    pub cycle_base: u64,
+    /// The same for `instret`. Callbacks change it when an instruction in
+    /// `retired_count` does not retire.
+    pub instret_base: u64,
+    /// `extern "sysv64" fn(ctx, retired) -> {time, success}`; the value of
+    /// `time` that an instruction reads after `retired` others in this run.
+    pub time_fn: u64,
 }
 
 impl Default for RiscVGuestRegs {
@@ -169,6 +235,25 @@ impl Default for RiscVGuestRegs {
             loop_budget: 0,
             insn_fallback_fn: 0,
             exit_request_ptr: 0,
+            chain_table_ptr: 0,
+            chain_context: 0,
+            region_token: 0,
+            reservation: 0,
+            reservation_address: 0,
+            reservation_value: 0,
+            settle_reservation_fn: 0,
+            hart: 0,
+            csr_privilege: 0,
+            other_read_tlb_ptr: 0,
+            other_write_tlb_ptr: 0,
+            sum_changed: 0,
+            jump_pc: Self::NO_JUMP,
+            jump_target: 0,
+            chain_budget: u64::MAX,
+            readable_counters: 0,
+            cycle_base: 0,
+            instret_base: 0,
+            time_fn: 0,
         }
     }
 }
@@ -205,6 +290,44 @@ impl RiscVGuestRegs {
     pub const LOOP_BUDGET_OFFSET: i32 = offset_of!(Self, loop_budget) as i32;
     pub const INSN_FALLBACK_FN_OFFSET: i32 = offset_of!(Self, insn_fallback_fn) as i32;
     pub const EXIT_REQUEST_PTR_OFFSET: i32 = offset_of!(Self, exit_request_ptr) as i32;
+    pub const CHAIN_TABLE_PTR_OFFSET: i32 = offset_of!(Self, chain_table_ptr) as i32;
+    pub const CHAIN_CONTEXT_OFFSET: i32 = offset_of!(Self, chain_context) as i32;
+    pub const REGION_TOKEN_OFFSET: i32 = offset_of!(Self, region_token) as i32;
+    pub const RESERVATION_OFFSET: i32 = offset_of!(Self, reservation) as i32;
+    pub const RESERVATION_ADDRESS_OFFSET: i32 = offset_of!(Self, reservation_address) as i32;
+    pub const RESERVATION_VALUE_OFFSET: i32 = offset_of!(Self, reservation_value) as i32;
+    pub const SETTLE_RESERVATION_FN_OFFSET: i32 = offset_of!(Self, settle_reservation_fn) as i32;
+    pub const HART_OFFSET: i32 = offset_of!(Self, hart) as i32;
+    pub const CSR_PRIVILEGE_OFFSET: i32 = offset_of!(Self, csr_privilege) as i32;
+    pub const OTHER_READ_TLB_PTR_OFFSET: i32 = offset_of!(Self, other_read_tlb_ptr) as i32;
+    pub const OTHER_WRITE_TLB_PTR_OFFSET: i32 = offset_of!(Self, other_write_tlb_ptr) as i32;
+    pub const SUM_CHANGED_OFFSET: i32 = offset_of!(Self, sum_changed) as i32;
+    pub const JUMP_PC_OFFSET: i32 = offset_of!(Self, jump_pc) as i32;
+    pub const JUMP_TARGET_OFFSET: i32 = offset_of!(Self, jump_target) as i32;
+    pub const CHAIN_BUDGET_OFFSET: i32 = offset_of!(Self, chain_budget) as i32;
+    pub const READABLE_COUNTERS_OFFSET: i32 = offset_of!(Self, readable_counters) as i32;
+    pub const CYCLE_BASE_OFFSET: i32 = offset_of!(Self, cycle_base) as i32;
+    pub const INSTRET_BASE_OFFSET: i32 = offset_of!(Self, instret_base) as i32;
+    pub const TIME_FN_OFFSET: i32 = offset_of!(Self, time_fn) as i32;
+
+    /// Value of [`Self::jump_pc`] that is no address of an instruction.
+    pub const NO_JUMP: u64 = u64::MAX;
+
+    /// Members of [`Self::readable_counters`]. The first three are the bits of
+    /// `mcounteren`.
+    pub const COUNTER_CYCLE: u64 = 1 << 0;
+    /// `time` keeps its value in the hart during this run.
+    pub const COUNTER_TIME: u64 = 1 << 1;
+    pub const COUNTER_INSTRET: u64 = 1 << 2;
+    /// [`Self::time_fn`] provides `time`.
+    pub const COUNTER_TIME_CALL: u64 = 1 << 3;
+
+    /// Value of [`Self::reservation`] while the runtime has a reservation.
+    pub const RESERVATION_HELD: u64 = 0x100;
+    /// Added to the size argument of `load_exclusive_fn` when native code can
+    /// continue with an open reservation. The callback then sets
+    /// [`Self::reservation`] and the two fields after it.
+    pub const OPENS_RESERVATION: u64 = 0x100;
 
     pub const EXIT_RETURN: u64 = 0;
     pub const EXIT_TRAP: u64 = 1;
@@ -220,7 +343,7 @@ mod tests {
 
     #[test]
     fn native_register_layout_preserves_the_original_offsets() {
-        assert_eq!(size_of::<RiscVGuestRegs>(), 1248);
+        assert_eq!(size_of::<RiscVGuestRegs>(), 1400);
         assert_eq!(RiscVGuestRegs::X_OFFSET, 0);
         assert_eq!(RiscVGuestRegs::F_OFFSET, 256);
         assert_eq!(RiscVGuestRegs::PC_OFFSET, 512);
@@ -230,5 +353,21 @@ mod tests {
         assert_eq!(RiscVGuestRegs::READ_TLB_PTR_OFFSET, 1192);
         assert_eq!(RiscVGuestRegs::RETIRED_COUNT_OFFSET, 1208);
         assert_eq!(RiscVGuestRegs::EXIT_REQUEST_PTR_OFFSET, 1240);
+        assert_eq!(RiscVGuestRegs::CHAIN_TABLE_PTR_OFFSET, 1248);
+        assert_eq!(RiscVGuestRegs::CHAIN_CONTEXT_OFFSET, 1256);
+        assert_eq!(RiscVGuestRegs::REGION_TOKEN_OFFSET, 1264);
+        assert_eq!(RiscVGuestRegs::RESERVATION_OFFSET, 1272);
+        assert_eq!(RiscVGuestRegs::SETTLE_RESERVATION_FN_OFFSET, 1296);
+        assert_eq!(RiscVGuestRegs::HART_OFFSET, 1304);
+        assert_eq!(RiscVGuestRegs::CSR_PRIVILEGE_OFFSET, 1312);
+        assert_eq!(RiscVGuestRegs::OTHER_READ_TLB_PTR_OFFSET, 1320);
+        assert_eq!(RiscVGuestRegs::SUM_CHANGED_OFFSET, 1336);
+        assert_eq!(RiscVGuestRegs::JUMP_PC_OFFSET, 1344);
+        assert_eq!(RiscVGuestRegs::JUMP_TARGET_OFFSET, 1352);
+        assert_eq!(RiscVGuestRegs::CHAIN_BUDGET_OFFSET, 1360);
+        assert_eq!(RiscVGuestRegs::READABLE_COUNTERS_OFFSET, 1368);
+        assert_eq!(RiscVGuestRegs::CYCLE_BASE_OFFSET, 1376);
+        assert_eq!(RiscVGuestRegs::INSTRET_BASE_OFFSET, 1384);
+        assert_eq!(RiscVGuestRegs::TIME_FN_OFFSET, 1392);
     }
 }

@@ -142,11 +142,24 @@ impl<'a, M: ArmMemory> Executor<'a, M> {
         }
     }
 
+    /// Whether a T32 byte or halfword load names R15 as its destination.
+    ///
+    /// ARM DDI 0406C.d A6.3.8 and A6.3.9 assign these encodings to PLD, PLDW,
+    /// PLI and unallocated memory hints. None of them reads memory in this
+    /// model, so none can abort.
+    #[inline]
+    fn is_t32_memory_hint(insn: &DecodedInsn, t: usize) -> bool {
+        t == 15 && insn.state.is_thumb()
+    }
+
     pub(crate) fn exec_ldrb(&mut self, insn: &DecodedInsn) -> ExecResult {
         let (t, address, writeback) = match self.decode_ldst_operands(insn) {
             Some(v) => v,
             None => return ExecResult::Undefined,
         };
+        if Self::is_t32_memory_hint(insn, t) {
+            return ExecResult::Continue;
+        }
 
         match self.mem.read_byte(address) {
             Ok(data) => {
@@ -165,6 +178,9 @@ impl<'a, M: ArmMemory> Executor<'a, M> {
             Some(v) => v,
             None => return ExecResult::Undefined,
         };
+        if Self::is_t32_memory_hint(insn, t) {
+            return ExecResult::Continue;
+        }
 
         let loaded = if self.pre_v6_hw_unaligned() {
             if self.cpu.cp15.sctlr.a() && (address & 1) != 0 {
@@ -202,6 +218,9 @@ impl<'a, M: ArmMemory> Executor<'a, M> {
             Some(v) => v,
             None => return ExecResult::Undefined,
         };
+        if Self::is_t32_memory_hint(insn, t) {
+            return ExecResult::Continue;
+        }
 
         match self.mem.read_byte(address) {
             Ok(data) => {
@@ -220,6 +239,9 @@ impl<'a, M: ArmMemory> Executor<'a, M> {
             Some(v) => v,
             None => return ExecResult::Undefined,
         };
+        if Self::is_t32_memory_hint(insn, t) {
+            return ExecResult::Continue;
+        }
 
         let loaded = if self.pre_v6_hw_unaligned() {
             if self.cpu.cp15.sctlr.a() && (address & 1) != 0 {
@@ -468,7 +490,7 @@ impl<'a, M: ArmMemory> Executor<'a, M> {
         let regs = Self::sync_regs(insn);
         let low = self.cpu.regs.get(regs.t).copied().unwrap_or(0);
         let high = self.cpu.regs.get(regs.t2).copied().unwrap_or(0);
-        let value = if size == 8 && self.cpu.cpsr.e {
+        let value = if size == 8 && self.cpu.has_big_endian_data() {
             (u64::from(low) << 32) | u64::from(high)
         } else {
             u64::from(low) | if size == 8 { u64::from(high) << 32 } else { 0 }

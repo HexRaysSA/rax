@@ -21,6 +21,7 @@ use super::system::scb::{CortexMVariant, Scb};
 use super::system::systick::SysTick;
 
 mod checkpoint;
+pub(super) mod run;
 pub mod state;
 pub use checkpoint::CoreCheckpoint;
 
@@ -113,11 +114,35 @@ pub struct CortexMCpu {
     /// Set when the executing instruction wrote ITSTATE itself (IT, an
     /// exception return), so it does not advance.
     pub(super) it_rewritten: bool,
+    /// The address of the instruction in front of which [`Self::execute`]
+    /// stops, if there is one. [`Self::begin_run`] sets it.
+    pub(super) stop_before: Option<u32>,
 
     /// ARM features.
     features: ArmFeatures,
     /// Architecture version.
     version: ArmVersion,
+
+    /// Compiled code. `None` when native execution is off, and while native
+    /// code runs.
+    #[cfg(all(
+        feature = "smir-jit",
+        any(target_arch = "aarch64", target_arch = "x86_64")
+    ))]
+    pub(super) jit: Option<Box<super::jit::Jit>>,
+    /// The memory that compiled code was read from.
+    #[cfg(all(
+        feature = "smir-jit",
+        any(target_arch = "aarch64", target_arch = "x86_64")
+    ))]
+    pub(super) code: super::jit::CodeMap,
+    /// Whether the exclusive monitor may hold a reservation. When it is false,
+    /// native code does not have to clear the monitor.
+    #[cfg(all(
+        feature = "smir-jit",
+        any(target_arch = "aarch64", target_arch = "x86_64")
+    ))]
+    pub(super) reserved: bool,
 }
 
 impl CortexMCpu {
@@ -233,8 +258,24 @@ impl CortexMCpu {
             event_register: false,
             insn_addr: 0,
             it_rewritten: false,
+            stop_before: None,
             features,
             version,
+            #[cfg(all(
+                feature = "smir-jit",
+                any(target_arch = "aarch64", target_arch = "x86_64")
+            ))]
+            jit: super::jit::Jit::new(),
+            #[cfg(all(
+                feature = "smir-jit",
+                any(target_arch = "aarch64", target_arch = "x86_64")
+            ))]
+            code: Default::default(),
+            #[cfg(all(
+                feature = "smir-jit",
+                any(target_arch = "aarch64", target_arch = "x86_64")
+            ))]
+            reserved: true,
         }
     }
 
@@ -292,6 +333,11 @@ impl CortexMCpu {
 
     /// Get mutable reference to memory.
     pub fn memory_mut(&mut self) -> &mut dyn ArmMemory {
+        #[cfg(all(
+            feature = "smir-jit",
+            any(target_arch = "aarch64", target_arch = "x86_64")
+        ))]
+        self.forget_memory();
         self.memory.as_mut()
     }
 
@@ -475,6 +521,34 @@ impl CortexMCpu {
         Ok(Some(CpuExit::ExceptionTaken(taken)))
     }
 
+    /// Handles the result of an instruction for the [`ArmCpu`] interface.
+    /// UNDEFINED encodings and bus errors are reported; the other faults are
+    /// taken architecturally.
+    fn report(&mut self, result: Result<CpuExit, Fault>) -> Result<CpuExit, ArmError> {
+        match result {
+            Ok(exit) => Ok(exit),
+            Err(Fault::Undefined(insn) | Fault::NoCoprocessor(insn)) => {
+                Err(ArmError::UndefinedInstruction(insn))
+            }
+            Err(Fault::Bus { address, access }) => Err(ArmError::MemoryError(MemoryFaultInfo {
+                address: u64::from(address),
+                access,
+                fault_type: MemoryFaultType::External,
+                stage2: false,
+            })),
+            Err(fault) => {
+                let taken = self
+                    .take_fault(fault)
+                    .map_err(|error| ArmError::Internal(format!("Cortex-M lockup: {error:?}")))?;
+                Ok(CpuExit::ExceptionTaken(if taken == number::HARD_FAULT {
+                    ArmException::HardFault
+                } else {
+                    ArmException::UsageFault(self.scb.get_cfsr() >> 16)
+                }))
+            }
+        }
+    }
+
     // =========================================================================
     // Helper Methods
     // =========================================================================
@@ -563,30 +637,22 @@ impl ArmCpu for CortexMCpu {
         // Advance SysTick
         self.systick.tick(1);
 
-        // Execute one instruction. UNDEFINED encodings and bus errors are
-        // reported; the other faults are taken architecturally.
-        match self.execute_one() {
-            Ok(exit) => Ok(exit),
-            Err(Fault::Undefined(insn) | Fault::NoCoprocessor(insn)) => {
-                Err(ArmError::UndefinedInstruction(insn))
-            }
-            Err(Fault::Bus { address, access }) => Err(ArmError::MemoryError(MemoryFaultInfo {
-                address: u64::from(address),
-                access,
-                fault_type: MemoryFaultType::External,
-                stage2: false,
-            })),
-            Err(fault) => {
-                let taken = self
-                    .take_fault(fault)
-                    .map_err(|error| ArmError::Internal(format!("Cortex-M lockup: {error:?}")))?;
-                Ok(CpuExit::ExceptionTaken(if taken == number::HARD_FAULT {
-                    ArmException::HardFault
-                } else {
-                    ArmException::UsageFault(self.scb.get_cfsr() >> 16)
-                }))
+        // Execute one instruction.
+        let result = self.execute_one();
+        self.report(result)
+    }
+
+    fn run(&mut self) -> Result<CpuExit, ArmError> {
+        loop {
+            match self.run_steps(u64::MAX)? {
+                CpuExit::MaxInstructions => continue,
+                exit => return Ok(exit),
             }
         }
+    }
+
+    fn run_for(&mut self, max_instructions: u64) -> Result<CpuExit, ArmError> {
+        self.run_steps(max_instructions)
     }
 
     fn reset(&mut self) {
@@ -705,7 +771,7 @@ impl ArmCpu for CortexMCpu {
     }
 
     fn write_memory(&mut self, addr: u64, data: &[u8]) -> Result<(), ArmError> {
-        self.memory.write(addr, data).map_err(ArmError::from)
+        self.memory_mut().write(addr, data).map_err(ArmError::from)
     }
 
     fn arch_version(&self) -> ArmVersion {

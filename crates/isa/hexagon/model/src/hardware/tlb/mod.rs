@@ -2,7 +2,7 @@
 //! The sim configuration has 128 entries. Its index wrap and physical
 //! page descriptor follow Qualcomm hex_mmu.c and hexagon_tlb.c.
 mod translation;
-use super::Hardware;
+use super::{Hardware, version::Version};
 use crate::decode::TlbCommand;
 use serde::{Deserialize, Serialize};
 
@@ -19,6 +19,8 @@ pub(super) const COUNT: u32 = 128;
 #[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub(super) struct Tlb {
     banks: [[u64; 32]; 4],
+    #[serde(skip, default = "Version::next")]
+    pub(super) version: Version,
 }
 
 /// No partially executed command can change the TLB or the lock bits.
@@ -97,8 +99,19 @@ impl Entry {
 }
 
 impl Tlb {
-    fn cell(&mut self, slot: u8) -> &mut u64 {
-        &mut self.banks[usize::from(slot >> 5)][usize::from(slot & 31)]
+    fn write(&mut self, slot: u8, value: u64) {
+        self.banks[usize::from(slot >> 5)][usize::from(slot & 31)] = value;
+        self.version = Version::next();
+    }
+
+    fn invalidate(&mut self, asid: u8) {
+        for raw in self.banks.iter_mut().flatten() {
+            let entry = Entry(*raw);
+            if !entry.global() && entry.asid() == asid {
+                *raw &= !VALID;
+            }
+        }
+        self.version = Version::next();
     }
 
     fn read(&self, index: u32) -> u64 {
@@ -177,15 +190,8 @@ impl Hardware {
 
     pub fn publish_tlb(&mut self, change: Change) {
         match change {
-            Change::Write { slot, value } => *self.system.tlb.cell(slot) = value,
-            Change::Invalidate { asid } => {
-                for raw in self.system.tlb.banks.iter_mut().flatten() {
-                    let entry = Entry(*raw);
-                    if !entry.global() && entry.asid() == asid {
-                        *raw &= !VALID;
-                    }
-                }
-            }
+            Change::Write { slot, value } => self.system.tlb.write(slot, value),
+            Change::Invalidate { asid } => self.system.tlb.invalidate(asid),
             Change::Lock { mask, acquire } => self.publish_lock(mask, acquire),
         }
     }

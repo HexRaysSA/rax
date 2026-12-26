@@ -264,6 +264,14 @@ impl X86_64Vcpu {
         };
     }
 
+    /// Write CF and OF of a multiplication, which leaves the other flags as
+    /// the previous instruction has set them.
+    #[inline]
+    pub(crate) fn write_cf_of(&mut self, overflow: bool) {
+        self.materialize_flags();
+        flags::set_cf_of(&mut self.regs.rflags, overflow, overflow);
+    }
+
     /// Clear lazy flags state (call after directly writing to rflags)
     #[inline(always)]
     pub(crate) fn clear_lazy_flags(&mut self) {

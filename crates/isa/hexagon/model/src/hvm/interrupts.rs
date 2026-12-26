@@ -82,32 +82,81 @@ impl Interrupts {
         }
         0
     }
-
-    pub(super) fn wait(&mut self, result: &mut u32) -> Resume {
-        if let Some(line) = self.next() {
-            *result = line;
-            Resume::Next
-        } else {
-            self.waiting = true;
-            Resume::Wait
-        }
-    }
 }
 
 impl Hvm {
+    /// `vmintop` on the controller of this machine. Processors of a cluster
+    /// share one, and `Interrupts` is the one of a single processor.
+    pub(super) fn interrupt_operation(&mut self, op: u32, line: u32, target: u32) -> u32 {
+        match &self.cluster.0 {
+            Some(cluster) => cluster.intop(self.vp_id, op, line, target),
+            None => self.interrupts.operation(op, line, target),
+        }
+    }
+
+    fn next_interrupt(&self) -> Option<u32> {
+        match &self.cluster.0 {
+            Some(cluster) => cluster.next_interrupt(self.vp_id),
+            None => self.interrupts.next(),
+        }
+    }
+
+    fn take_interrupt(&mut self) -> Option<u32> {
+        if let Some(cluster) = &self.cluster.0 {
+            return cluster.take_interrupt(self.vp_id);
+        }
+        let line = self.interrupts.next()?;
+        self.interrupts.claim(line);
+        Some(line)
+    }
+
+    pub(super) fn wait_for_interrupt(&mut self, result: &mut u32) -> Resume {
+        if let Some(line) = self.next_interrupt() {
+            *result = line;
+            Resume::Next
+        } else {
+            self.interrupts.waiting = true;
+            Resume::Wait
+        }
+    }
+
     /// Latch an external edge in the virtual controller, including when
     /// either the line or processor is masked. Returns false for a stopped
     /// processor or a line outside the configured first-level controller.
     pub fn post_interrupt(&mut self, line: u8) -> bool {
-        !self.events.stopped && self.interrupts.operation(9, u32::from(line), 0) == 0
+        !self.events.stopped && self.interrupt_operation(9, u32::from(line), 0) == 0
     }
 
     pub fn interrupt_window(&self) -> u32 {
-        if !self.events.stopped && (self.events.ie || self.interrupts.waiting) {
-            self.interrupts.eligible()
-        } else {
-            0
+        if self.events.stopped || !(self.events.ie || self.interrupts.waiting) {
+            return 0;
         }
+        match &self.cluster.0 {
+            Some(cluster) => cluster.eligible_lines(self.vp_id),
+            None => self.interrupts.eligible(),
+        }
+    }
+
+    /// Whether an enabled line is pending. The processor takes it as soon as
+    /// its interrupt enable is set.
+    pub fn interrupt_ready(&self) -> bool {
+        self.next_interrupt().is_some()
+    }
+
+    /// The interrupt enable that vmgetie returns.
+    pub fn interrupts_enabled(&self) -> bool {
+        self.events.ie
+    }
+
+    pub fn enable_interrupts(&mut self, enabled: bool) {
+        self.events.ie = enabled;
+    }
+
+    /// Whether the next poll has an effect. It stays false until the guest
+    /// changes the controller, a line is posted or the timer expires. In a
+    /// cluster, another processor can do the first two at any time.
+    pub fn interrupt_due(&self) -> bool {
+        self.interrupts.waiting || (self.events.ie && self.interrupt_ready())
     }
 
     /// Check once at the packet boundary, before instruction translation.
@@ -119,10 +168,17 @@ impl Hvm {
         }
         // A posted line wins over future timer deadlines. A masked
         // timer cannot advance time repeatedly while the VP is asleep.
-        if self.interrupts.waiting && self.interrupts.next().is_none() {
+        if self.interrupts.waiting && !self.interrupt_ready() {
             self.idle_until_timer();
         }
-        let Some(line) = self.interrupts.next() else {
+        // Another processor of a cluster can take the line until this one has
+        // claimed it.
+        let line = if self.events.ie {
+            self.take_interrupt()
+        } else {
+            self.next_interrupt()
+        };
+        let Some(line) = line else {
             return self.interrupts.waiting.then_some(Resume::Wait);
         };
         if self.interrupts.waiting {
@@ -132,7 +188,6 @@ impl Hvm {
         if !self.events.ie {
             return None;
         }
-        self.interrupts.claim(line);
         Some(self.dispatch(Event::Interrupt(line as u16), pc, regs))
     }
 }

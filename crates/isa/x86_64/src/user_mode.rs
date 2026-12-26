@@ -507,4 +507,28 @@ impl X86_64Vcpu {
     pub fn invalidate_all_code(&mut self) {
         self.invalidate_translation_dependent_caches();
     }
+
+    /// States whether the embedder reports changes of the address space. It then
+    /// calls [`Self::invalidate_user_mappings`] before the next run if a page
+    /// that this CPU can have accessed has another frame or lost an access, and
+    /// [`Self::invalidate_code_range`] if code has changed.
+    ///
+    /// Without this statement, every run starts without translations. Native code
+    /// then looks for all its regions again behind each system call.
+    pub fn set_owner_reports_mappings(&mut self, reports: bool) {
+        self.mmu.set_owner_reports_mappings(reports);
+    }
+
+    /// Discards what the CPU knows about the pages of the address space.
+    /// Compiled code stays, but has to be at the same place when it runs again.
+    pub fn invalidate_user_mappings(&mut self) {
+        self.mmu.flush_tlb();
+    }
+
+    /// Makes the CPU compare compiled code with memory before it runs again. An
+    /// embedder calls this before each run if others can change code and nothing
+    /// reports it.
+    pub fn recheck_user_code(&mut self) {
+        self.invalidate_code_translations();
+    }
 }

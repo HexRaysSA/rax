@@ -85,7 +85,6 @@ impl ExecutableMemory {
 
     /// Address range of the executable mapping, for async-signal-safe JIT
     /// crash diagnostics. The returned span includes page-alignment padding.
-    #[cfg(target_arch = "x86_64")]
     pub fn mapping_bounds(&self) -> (*const u8, usize) {
         (self.ptr.cast_const(), self.len)
     }

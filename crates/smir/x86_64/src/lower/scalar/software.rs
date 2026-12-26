@@ -65,14 +65,14 @@ impl X86HostScalarCaps {
         #[cfg(target_arch = "x86_64")]
         {
             Self {
-                bmi1: std::is_x86_feature_detected!("bmi1"),
-                bmi2: std::is_x86_feature_detected!("bmi2"),
-                lzcnt: std::is_x86_feature_detected!("lzcnt"),
-                popcnt: std::is_x86_feature_detected!("popcnt"),
-                adx: std::is_x86_feature_detected!("adx"),
-                sse42: std::is_x86_feature_detected!("sse4.2"),
-                rdrand: std::is_x86_feature_detected!("rdrand"),
-                rdseed: std::is_x86_feature_detected!("rdseed"),
+                bmi1: crate::host_feature_detected!("bmi1"),
+                bmi2: crate::host_feature_detected!("bmi2"),
+                lzcnt: crate::host_feature_detected!("lzcnt"),
+                popcnt: crate::host_feature_detected!("popcnt"),
+                adx: crate::host_feature_detected!("adx"),
+                sse42: crate::host_feature_detected!("sse4.2"),
+                rdrand: crate::host_feature_detected!("rdrand"),
+                rdseed: crate::host_feature_detected!("rdseed"),
             }
         }
         #[cfg(not(target_arch = "x86_64"))]

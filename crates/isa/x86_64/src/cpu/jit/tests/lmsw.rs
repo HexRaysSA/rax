@@ -200,18 +200,18 @@ fn jit_lmsw_cpl_guard_precedes_memory_and_memory_fault_restarts_exactly() {
 }
 
 #[test]
-fn jit_rejects_lmsw_outside_cs_l_and_preserves_direct_fixed_source_width() {
+fn jit_lmsw_outside_cs_l_keeps_the_fixed_source_width() {
     let memory = memory_with_code(&[0x66, 0x0F, 0x01, 0xF0, 0xF4]);
     let mut compatibility = test_vcpu(memory);
     compatibility.sregs.cs.l = false;
     compatibility.sregs.cs.db = true;
     compatibility.regs.rax = 0xAAAA_BBBB_CCCC_DDDE;
     let old_cr0 = compatibility.sregs.cr0;
-    assert!(
-        compatibility.jit_compile_region().unwrap().is_none(),
-        "compatibility-mode LMSW must retain direct execution"
-    );
-    assert!(compatibility.step().unwrap().is_none());
+    let region = compatibility
+        .jit_compile_region()
+        .unwrap()
+        .expect("compatibility-mode LMSW runs natively");
+    compatibility.jit_run_region_native(&region);
     assert_eq!(compatibility.sregs.cr0, (old_cr0 & !0xF) | 0xF);
     assert_eq!(compatibility.regs.rip, 4);
 }

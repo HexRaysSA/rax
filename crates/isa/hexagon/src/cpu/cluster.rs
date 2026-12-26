@@ -116,12 +116,20 @@ impl HexagonVcpu {
         &mut self,
         operation: impl FnOnce(&mut Self) -> T,
     ) -> Result<T> {
-        let Some(core) = self.core.clone() else {
+        let Some(core) = self.core.clone().filter(|_| !self.holds_core) else {
             return Ok(operation(self));
         };
         let mut global = core.lock()?;
+        self.enter_core(&global);
+        let result = operation(self);
+        self.leave_core(&mut global);
+        Ok(result)
+    }
+
+    /// Take over what the peers have changed.
+    fn enter_core(&mut self, global: &crate::HexagonHardware) {
         let local = self.hardware.as_deref_mut().expect("Monitor thread");
-        local.import_global(&global);
+        local.import_global(global);
         if self.effects.initial.is_none() {
             local.project_clocks(&mut self.regs.c);
             if let Some(target) = local.pending_target(self.regs.pc()) {
@@ -130,11 +138,45 @@ impl HexagonVcpu {
             }
             local.select_vectors(local.vector_index(), &mut self.regs);
         }
-        let result = operation(self);
+    }
+
+    fn leave_core(&mut self, global: &mut crate::HexagonHardware) {
         if self.effects.initial.is_some() && self.effects.issued.is_none() {
             self.effects.issued = self.hardware.clone();
         }
         global.import_global(self.hardware().expect("Monitor thread"));
+    }
+
+    /// Whether other threads of the processor can issue packets.
+    pub(crate) fn shares_core(&self) -> bool {
+        self.core.is_some()
+    }
+
+    /// Issue a run of packets while all peers stay at their packet
+    /// boundaries. This is one of the orders in which the processor can
+    /// interleave its threads. The operation also gets the state that the
+    /// execution engine keeps for the core.
+    #[cfg(all(
+        feature = "smir-jit",
+        any(target_arch = "x86_64", target_arch = "aarch64")
+    ))]
+    pub(crate) fn hold_core<G: Default + Send + 'static, T>(
+        &mut self,
+        operation: impl FnOnce(&mut Self, &mut G) -> T,
+    ) -> Result<T> {
+        let core = self.core.clone().expect("thread of a shared processor");
+        let mut global = core.lock()?;
+        let mut group = (global.engine.take())
+            .and_then(|engine| engine.downcast::<G>().ok())
+            .unwrap_or_default();
+        self.enter_core(&global);
+        self.holds_core = true;
+        let result = operation(self, &mut group);
+        self.holds_core = false;
+        self.leave_core(&mut global);
+        global.engine = Some(group);
+        drop(global);
+        core.give_way();
         Ok(result)
     }
 

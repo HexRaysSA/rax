@@ -187,6 +187,7 @@ fn jit_clac_stac_state_is_coherent_across_interpreter_callouts() {
     let mut native = test_vcpu(memory);
     for vcpu in [&mut direct, &mut native] {
         vcpu.set_jit_call(true);
+        vcpu.set_jit_chained_calls(false);
     }
 
     run_direct_to(&mut direct, 10);

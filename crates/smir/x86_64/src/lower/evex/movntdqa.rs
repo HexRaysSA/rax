@@ -40,8 +40,8 @@ impl X86_64Lowerer {
                 operand: "AVX-only vector bridge cannot carry AVX-512 VMOVNTDQA".to_string(),
             });
         }
-        let (guard_address, alignment) = match &block.ops[index].kind {
-            OpKind::X86CheckAlignment { addr, alignment } => (addr, *alignment),
+        let alignment = match &block.ops[index].kind {
+            OpKind::X86CheckAlignment { alignment, .. } => *alignment,
             _ => unreachable!("validated EVEX VMOVNTDQA starts with an alignment guard"),
         };
         let load_address = match &block.ops[index + 1].kind {
@@ -49,15 +49,12 @@ impl X86_64Lowerer {
             _ => unreachable!("validated EVEX VMOVNTDQA owns a vector load"),
         };
 
-        self.emit_x86_check_alignment(block.ops[index].guest_pc, guard_address, alignment)?;
-        self.emit_jit_vector_mem_helper(
+        self.emit_jit_aligned_vector_load(
             block.ops[index].guest_pc,
-            true,
             sequence.encoding.destination,
             load_address,
             sequence.encoding.width.bytes(),
-            true,
-            true,
+            alignment,
         )?;
         Ok(Some(sequence.consumed))
     }

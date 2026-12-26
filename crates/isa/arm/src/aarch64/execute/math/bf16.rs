@@ -34,6 +34,9 @@ pub(crate) fn f32_to_bf16_with_fpcr(x: u32, fpcr: u32) -> u16 {
     } else {
         fp32_flush_input_with_fpcr(x, fpcr)
     };
+    if is_nan32(x) && fpcr & FPCR_DN != 0 {
+        return if fpcr & FPCR_AH != 0 { 0xffc0 } else { 0x7fc0 };
+    }
     f32_to_bf16_round(x, (fpcr >> 22) & 0x3)
 }
 /// FEAT_SVE_B16B16 bf16 binary op (BFADD/BFSUB/BFMUL/BFMAX/BFMIN/BFMAXNM/
@@ -142,14 +145,8 @@ pub(crate) fn bfmlal_ah_result(addend: u32, op1: u32, op2: u32, fpcr: u32) -> Op
     if fpcr & FPCR_AH == 0 {
         return None;
     }
-    for bits in [op1, op2, addend] {
-        if is_nan32(bits) {
-            return Some(if is_snan32(bits) {
-                bits | 0x0040_0000
-            } else {
-                bits
-            });
-        }
+    if let Some(nan) = fmlal_ah_result(addend, op1, op2, fpcr) {
+        return Some(nan);
     }
     let op1 = bfmlal_f32_input_with_fpcr(op1, fpcr);
     let op2 = bfmlal_f32_input_with_fpcr(op2, fpcr);
@@ -163,16 +160,8 @@ pub(crate) fn fmlal_ah_result(addend: u32, op1: u32, op2: u32, fpcr: u32) -> Opt
     if fpcr & FPCR_AH == 0 {
         return None;
     }
-    for bits in [op1, op2, addend] {
-        if is_nan32(bits) {
-            return Some(if is_snan32(bits) {
-                bits | 0x0040_0000
-            } else {
-                bits
-            });
-        }
-    }
-    None
+    let nan = fp32_ah_nan3(op1, op2, addend)?;
+    Some(fp_default_nan_with_fpcr(4, nan.into(), fpcr) as u32)
 }
 #[inline]
 pub(crate) fn fmlal_default_invalid_result(
@@ -190,11 +179,12 @@ pub(crate) fn fmlal_default_invalid_result(
         None
     }
 }
-#[inline]
-pub(crate) fn bfmlal_f32_input_status(bits: u64, fpcr: u32) -> u32 {
+/// The status of BFMulAddH, whose operands are given in single precision before
+/// flushing. It raises no exceptions with FPCR.AH.
+pub(crate) fn bfmlal_status(addend: u32, op1: u32, op2: u32, result: u32, fpcr: u32) -> u32 {
     if fpcr & FPCR_AH != 0 {
-        0
-    } else {
-        fp_fz_input_status(4, bits, fpcr)
+        return 0;
     }
+    let [addend, op1, op2, result] = [addend, op1, op2, result].map(u64::from);
+    fp_status_fma_with_fpcr(4, addend, op1, op2, result, fpcr)
 }

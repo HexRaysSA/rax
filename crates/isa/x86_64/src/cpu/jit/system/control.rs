@@ -82,7 +82,8 @@ pub(in crate::cpu) unsafe extern "C" fn rax_jit_write_control(
     state.efer = effect.efer;
     if effect.flush_tlb {
         if let Some(vcpu) = vcpu {
-            vcpu.mmu.flush_tlb();
+            let mmu = &mut vcpu.mmu;
+            mmu.flush_tlb_after_control_write(control as u8, effect.value);
         }
     }
     1

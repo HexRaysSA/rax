@@ -511,6 +511,7 @@ fn lower(function: &SmirFunction, case: ExtendCase) -> (Vec<u8>, usize) {
 
 #[test]
 fn all_2304_destination_shape_width_w_and_optimization_cells_admit_and_lower_exactly() {
+    let _borrowed = crate::lower::BorrowedOperands::new();
     let mut lowered = 0usize;
     for operation in OPERATIONS {
         for width in [VecWidth::V128, VecWidth::V256] {
@@ -544,6 +545,7 @@ fn all_2304_destination_shape_width_w_and_optimization_cells_admit_and_lower_exa
 
 #[test]
 fn llvm_23_rip_segment_sib_disp32_and_addr32_shapes_admit_at_every_opt_level() {
+    let _borrowed = crate::lower::BorrowedOperands::new();
     let encodings: &[&[u8]] = &[
         &[0xC4, 0x42, 0x79, 0x20, 0x4B, 0x20],
         &[0xC4, 0x02, 0x7D, 0x21, 0xBC, 0xEC, 0x44, 0x33, 0x22, 0x11],

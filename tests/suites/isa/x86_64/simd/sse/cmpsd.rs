@@ -38,7 +38,7 @@ fn test_cmpsd_eq_equal_values() {
     let mut full_code = code.to_vec();
     full_code.extend_from_slice(&ALIGNED_ADDR.to_le_bytes());
     full_code.extend_from_slice(&[
-        0xf2, 0x0f, 0x28, 0x00, // MOVSD XMM0, [RAX]
+        0xf2, 0x0f, 0x10, 0x00, // MOVSD XMM0, [RAX]
         0xf2, 0x0f, 0xc2, 0xc0, 0x00, // CMPSD XMM0, XMM0, 0 (EQ)
         0xf4, // HLT
     ]);
@@ -61,8 +61,8 @@ fn test_cmpsd_eq_different_values() {
     ]);
     full_code.extend_from_slice(&ALIGNED_ADDR2.to_le_bytes());
     full_code.extend_from_slice(&[
-        0xf2, 0x0f, 0x28, 0x00, // MOVSD XMM0, [RAX]
-        0xf2, 0x0f, 0x28, 0x0b, // MOVSD XMM1, [RBX]
+        0xf2, 0x0f, 0x10, 0x00, // MOVSD XMM0, [RAX]
+        0xf2, 0x0f, 0x10, 0x0b, // MOVSD XMM1, [RBX]
         0xf2, 0x0f, 0xc2, 0xc1, 0x00, // CMPSD XMM0, XMM1, 0 (EQ)
         0xf4, // HLT
     ]);
@@ -87,8 +87,8 @@ fn test_cmpsd_eq_positive_and_negative_zero() {
     ]);
     full_code.extend_from_slice(&ALIGNED_ADDR2.to_le_bytes());
     full_code.extend_from_slice(&[
-        0xf2, 0x0f, 0x28, 0x00, // MOVSD XMM0, [RAX]
-        0xf2, 0x0f, 0x28, 0x0b, // MOVSD XMM1, [RBX]
+        0xf2, 0x0f, 0x10, 0x00, // MOVSD XMM0, [RAX]
+        0xf2, 0x0f, 0x10, 0x0b, // MOVSD XMM1, [RBX]
         0xf2, 0x0f, 0xc2, 0xc1, 0x00, // CMPSD XMM0, XMM1, 0 (EQ)
         0xf4, // HLT
     ]);
@@ -109,7 +109,7 @@ fn test_cmpsd_eq_same_denormal() {
     let mut full_code = code.to_vec();
     full_code.extend_from_slice(&ALIGNED_ADDR.to_le_bytes());
     full_code.extend_from_slice(&[
-        0xf2, 0x0f, 0x28, 0x00, // MOVSD XMM0, [RAX]
+        0xf2, 0x0f, 0x10, 0x00, // MOVSD XMM0, [RAX]
         0xf2, 0x0f, 0xc2, 0xc0, 0x00, // CMPSD XMM0, XMM0, 0 (EQ)
         0xf4, // HLT
     ]);
@@ -156,8 +156,8 @@ fn test_cmpsd_lt_true() {
     ]);
     full_code.extend_from_slice(&ALIGNED_ADDR2.to_le_bytes());
     full_code.extend_from_slice(&[
-        0xf2, 0x0f, 0x28, 0x00, // MOVSD XMM0, [RAX]
-        0xf2, 0x0f, 0x28, 0x0b, // MOVSD XMM1, [RBX]
+        0xf2, 0x0f, 0x10, 0x00, // MOVSD XMM0, [RAX]
+        0xf2, 0x0f, 0x10, 0x0b, // MOVSD XMM1, [RBX]
         0xf2, 0x0f, 0xc2, 0xc1, 0x01, // CMPSD XMM0, XMM1, 1 (LT)
         0xf4, // HLT
     ]);
@@ -182,8 +182,8 @@ fn test_cmpsd_lt_false() {
     ]);
     full_code.extend_from_slice(&ALIGNED_ADDR2.to_le_bytes());
     full_code.extend_from_slice(&[
-        0xf2, 0x0f, 0x28, 0x00, // MOVSD XMM0, [RAX]
-        0xf2, 0x0f, 0x28, 0x0b, // MOVSD XMM1, [RBX]
+        0xf2, 0x0f, 0x10, 0x00, // MOVSD XMM0, [RAX]
+        0xf2, 0x0f, 0x10, 0x0b, // MOVSD XMM1, [RBX]
         0xf2, 0x0f, 0xc2, 0xc1, 0x01, // CMPSD XMM0, XMM1, 1 (LT)
         0xf4, // HLT
     ]);
@@ -204,7 +204,7 @@ fn test_cmpsd_lt_equal_false() {
     let mut full_code = code.to_vec();
     full_code.extend_from_slice(&ALIGNED_ADDR.to_le_bytes());
     full_code.extend_from_slice(&[
-        0xf2, 0x0f, 0x28, 0x00, // MOVSD XMM0, [RAX]
+        0xf2, 0x0f, 0x10, 0x00, // MOVSD XMM0, [RAX]
         0xf2, 0x0f, 0xc2, 0xc0, 0x01, // CMPSD XMM0, XMM0, 1 (LT)
         0xf4, // HLT
     ]);
@@ -227,8 +227,8 @@ fn test_cmpsd_lt_negative_values() {
     ]);
     full_code.extend_from_slice(&ALIGNED_ADDR2.to_le_bytes());
     full_code.extend_from_slice(&[
-        0xf2, 0x0f, 0x28, 0x00, // MOVSD XMM0, [RAX]
-        0xf2, 0x0f, 0x28, 0x0b, // MOVSD XMM1, [RBX]
+        0xf2, 0x0f, 0x10, 0x00, // MOVSD XMM0, [RAX]
+        0xf2, 0x0f, 0x10, 0x0b, // MOVSD XMM1, [RBX]
         0xf2, 0x0f, 0xc2, 0xc1, 0x01, // CMPSD XMM0, XMM1, 1 (LT)
         0xf4, // HLT
     ]);
@@ -253,8 +253,8 @@ fn test_cmpsd_lt_very_small_difference() {
     ]);
     full_code.extend_from_slice(&ALIGNED_ADDR2.to_le_bytes());
     full_code.extend_from_slice(&[
-        0xf2, 0x0f, 0x28, 0x00, // MOVSD XMM0, [RAX]
-        0xf2, 0x0f, 0x28, 0x0b, // MOVSD XMM1, [RBX]
+        0xf2, 0x0f, 0x10, 0x00, // MOVSD XMM0, [RAX]
+        0xf2, 0x0f, 0x10, 0x0b, // MOVSD XMM1, [RBX]
         0xf2, 0x0f, 0xc2, 0xc1, 0x01, // CMPSD XMM0, XMM1, 1 (LT)
         0xf4, // HLT
     ]);
@@ -283,8 +283,8 @@ fn test_cmpsd_le_less() {
     ]);
     full_code.extend_from_slice(&ALIGNED_ADDR2.to_le_bytes());
     full_code.extend_from_slice(&[
-        0xf2, 0x0f, 0x28, 0x00, // MOVSD XMM0, [RAX]
-        0xf2, 0x0f, 0x28, 0x0b, // MOVSD XMM1, [RBX]
+        0xf2, 0x0f, 0x10, 0x00, // MOVSD XMM0, [RAX]
+        0xf2, 0x0f, 0x10, 0x0b, // MOVSD XMM1, [RBX]
         0xf2, 0x0f, 0xc2, 0xc1, 0x02, // CMPSD XMM0, XMM1, 2 (LE)
         0xf4, // HLT
     ]);
@@ -305,7 +305,7 @@ fn test_cmpsd_le_equal() {
     let mut full_code = code.to_vec();
     full_code.extend_from_slice(&ALIGNED_ADDR.to_le_bytes());
     full_code.extend_from_slice(&[
-        0xf2, 0x0f, 0x28, 0x00, // MOVSD XMM0, [RAX]
+        0xf2, 0x0f, 0x10, 0x00, // MOVSD XMM0, [RAX]
         0xf2, 0x0f, 0xc2, 0xc0, 0x02, // CMPSD XMM0, XMM0, 2 (LE)
         0xf4, // HLT
     ]);
@@ -328,8 +328,8 @@ fn test_cmpsd_le_greater() {
     ]);
     full_code.extend_from_slice(&ALIGNED_ADDR2.to_le_bytes());
     full_code.extend_from_slice(&[
-        0xf2, 0x0f, 0x28, 0x00, // MOVSD XMM0, [RAX]
-        0xf2, 0x0f, 0x28, 0x0b, // MOVSD XMM1, [RBX]
+        0xf2, 0x0f, 0x10, 0x00, // MOVSD XMM0, [RAX]
+        0xf2, 0x0f, 0x10, 0x0b, // MOVSD XMM1, [RBX]
         0xf2, 0x0f, 0xc2, 0xc1, 0x02, // CMPSD XMM0, XMM1, 2 (LE)
         0xf4, // HLT
     ]);
@@ -354,8 +354,8 @@ fn test_cmpsd_le_with_zeros() {
     ]);
     full_code.extend_from_slice(&ALIGNED_ADDR2.to_le_bytes());
     full_code.extend_from_slice(&[
-        0xf2, 0x0f, 0x28, 0x00, // MOVSD XMM0, [RAX]
-        0xf2, 0x0f, 0x28, 0x0b, // MOVSD XMM1, [RBX]
+        0xf2, 0x0f, 0x10, 0x00, // MOVSD XMM0, [RAX]
+        0xf2, 0x0f, 0x10, 0x0b, // MOVSD XMM1, [RBX]
         0xf2, 0x0f, 0xc2, 0xc1, 0x02, // CMPSD XMM0, XMM1, 2 (LE)
         0xf4, // HLT
     ]);
@@ -384,8 +384,8 @@ fn test_cmpsd_unord_ordered() {
     ]);
     full_code.extend_from_slice(&ALIGNED_ADDR2.to_le_bytes());
     full_code.extend_from_slice(&[
-        0xf2, 0x0f, 0x28, 0x00, // MOVSD XMM0, [RAX]
-        0xf2, 0x0f, 0x28, 0x0b, // MOVSD XMM1, [RBX]
+        0xf2, 0x0f, 0x10, 0x00, // MOVSD XMM0, [RAX]
+        0xf2, 0x0f, 0x10, 0x0b, // MOVSD XMM1, [RBX]
         0xf2, 0x0f, 0xc2, 0xc1, 0x03, // CMPSD XMM0, XMM1, 3 (UNORD)
         0xf4, // HLT
     ]);
@@ -406,7 +406,7 @@ fn test_cmpsd_unord_same_value() {
     let mut full_code = code.to_vec();
     full_code.extend_from_slice(&ALIGNED_ADDR.to_le_bytes());
     full_code.extend_from_slice(&[
-        0xf2, 0x0f, 0x28, 0x00, // MOVSD XMM0, [RAX]
+        0xf2, 0x0f, 0x10, 0x00, // MOVSD XMM0, [RAX]
         0xf2, 0x0f, 0xc2, 0xc0, 0x03, // CMPSD XMM0, XMM0, 3 (UNORD)
         0xf4, // HLT
     ]);
@@ -425,7 +425,7 @@ fn test_cmpsd_unord_high_precision() {
     let mut full_code = code.to_vec();
     full_code.extend_from_slice(&ALIGNED_ADDR.to_le_bytes());
     full_code.extend_from_slice(&[
-        0xf2, 0x0f, 0x28, 0x00, // MOVSD XMM0, [RAX]
+        0xf2, 0x0f, 0x10, 0x00, // MOVSD XMM0, [RAX]
         0xf2, 0x0f, 0xc2, 0xc0, 0x03, // CMPSD XMM0, XMM0, 3 (UNORD)
         0xf4, // HLT
     ]);
@@ -452,8 +452,8 @@ fn test_cmpsd_neq_different() {
     ]);
     full_code.extend_from_slice(&ALIGNED_ADDR2.to_le_bytes());
     full_code.extend_from_slice(&[
-        0xf2, 0x0f, 0x28, 0x00, // MOVSD XMM0, [RAX]
-        0xf2, 0x0f, 0x28, 0x0b, // MOVSD XMM1, [RBX]
+        0xf2, 0x0f, 0x10, 0x00, // MOVSD XMM0, [RAX]
+        0xf2, 0x0f, 0x10, 0x0b, // MOVSD XMM1, [RBX]
         0xf2, 0x0f, 0xc2, 0xc1, 0x04, // CMPSD XMM0, XMM1, 4 (NEQ)
         0xf4, // HLT
     ]);
@@ -474,7 +474,7 @@ fn test_cmpsd_neq_equal() {
     let mut full_code = code.to_vec();
     full_code.extend_from_slice(&ALIGNED_ADDR.to_le_bytes());
     full_code.extend_from_slice(&[
-        0xf2, 0x0f, 0x28, 0x00, // MOVSD XMM0, [RAX]
+        0xf2, 0x0f, 0x10, 0x00, // MOVSD XMM0, [RAX]
         0xf2, 0x0f, 0xc2, 0xc0, 0x04, // CMPSD XMM0, XMM0, 4 (NEQ)
         0xf4, // HLT
     ]);
@@ -497,8 +497,8 @@ fn test_cmpsd_neq_tiny_difference() {
     ]);
     full_code.extend_from_slice(&ALIGNED_ADDR2.to_le_bytes());
     full_code.extend_from_slice(&[
-        0xf2, 0x0f, 0x28, 0x00, // MOVSD XMM0, [RAX]
-        0xf2, 0x0f, 0x28, 0x0b, // MOVSD XMM1, [RBX]
+        0xf2, 0x0f, 0x10, 0x00, // MOVSD XMM0, [RAX]
+        0xf2, 0x0f, 0x10, 0x0b, // MOVSD XMM1, [RBX]
         0xf2, 0x0f, 0xc2, 0xc1, 0x04, // CMPSD XMM0, XMM1, 4 (NEQ)
         0xf4, // HLT
     ]);
@@ -523,8 +523,8 @@ fn test_cmpsd_neq_large_values() {
     ]);
     full_code.extend_from_slice(&ALIGNED_ADDR2.to_le_bytes());
     full_code.extend_from_slice(&[
-        0xf2, 0x0f, 0x28, 0x00, // MOVSD XMM0, [RAX]
-        0xf2, 0x0f, 0x28, 0x0b, // MOVSD XMM1, [RBX]
+        0xf2, 0x0f, 0x10, 0x00, // MOVSD XMM0, [RAX]
+        0xf2, 0x0f, 0x10, 0x0b, // MOVSD XMM1, [RBX]
         0xf2, 0x0f, 0xc2, 0xc1, 0x04, // CMPSD XMM0, XMM1, 4 (NEQ)
         0xf4, // HLT
     ]);
@@ -553,8 +553,8 @@ fn test_cmpsd_nlt_greater() {
     ]);
     full_code.extend_from_slice(&ALIGNED_ADDR2.to_le_bytes());
     full_code.extend_from_slice(&[
-        0xf2, 0x0f, 0x28, 0x00, // MOVSD XMM0, [RAX]
-        0xf2, 0x0f, 0x28, 0x0b, // MOVSD XMM1, [RBX]
+        0xf2, 0x0f, 0x10, 0x00, // MOVSD XMM0, [RAX]
+        0xf2, 0x0f, 0x10, 0x0b, // MOVSD XMM1, [RBX]
         0xf2, 0x0f, 0xc2, 0xc1, 0x05, // CMPSD XMM0, XMM1, 5 (NLT)
         0xf4, // HLT
     ]);
@@ -575,7 +575,7 @@ fn test_cmpsd_nlt_equal() {
     let mut full_code = code.to_vec();
     full_code.extend_from_slice(&ALIGNED_ADDR.to_le_bytes());
     full_code.extend_from_slice(&[
-        0xf2, 0x0f, 0x28, 0x00, // MOVSD XMM0, [RAX]
+        0xf2, 0x0f, 0x10, 0x00, // MOVSD XMM0, [RAX]
         0xf2, 0x0f, 0xc2, 0xc0, 0x05, // CMPSD XMM0, XMM0, 5 (NLT)
         0xf4, // HLT
     ]);
@@ -598,8 +598,8 @@ fn test_cmpsd_nlt_less() {
     ]);
     full_code.extend_from_slice(&ALIGNED_ADDR2.to_le_bytes());
     full_code.extend_from_slice(&[
-        0xf2, 0x0f, 0x28, 0x00, // MOVSD XMM0, [RAX]
-        0xf2, 0x0f, 0x28, 0x0b, // MOVSD XMM1, [RBX]
+        0xf2, 0x0f, 0x10, 0x00, // MOVSD XMM0, [RAX]
+        0xf2, 0x0f, 0x10, 0x0b, // MOVSD XMM1, [RBX]
         0xf2, 0x0f, 0xc2, 0xc1, 0x05, // CMPSD XMM0, XMM1, 5 (NLT)
         0xf4, // HLT
     ]);
@@ -624,8 +624,8 @@ fn test_cmpsd_nlt_negative_values() {
     ]);
     full_code.extend_from_slice(&ALIGNED_ADDR2.to_le_bytes());
     full_code.extend_from_slice(&[
-        0xf2, 0x0f, 0x28, 0x00, // MOVSD XMM0, [RAX]
-        0xf2, 0x0f, 0x28, 0x0b, // MOVSD XMM1, [RBX]
+        0xf2, 0x0f, 0x10, 0x00, // MOVSD XMM0, [RAX]
+        0xf2, 0x0f, 0x10, 0x0b, // MOVSD XMM1, [RBX]
         0xf2, 0x0f, 0xc2, 0xc1, 0x05, // CMPSD XMM0, XMM1, 5 (NLT)
         0xf4, // HLT
     ]);
@@ -654,8 +654,8 @@ fn test_cmpsd_nle_greater() {
     ]);
     full_code.extend_from_slice(&ALIGNED_ADDR2.to_le_bytes());
     full_code.extend_from_slice(&[
-        0xf2, 0x0f, 0x28, 0x00, // MOVSD XMM0, [RAX]
-        0xf2, 0x0f, 0x28, 0x0b, // MOVSD XMM1, [RBX]
+        0xf2, 0x0f, 0x10, 0x00, // MOVSD XMM0, [RAX]
+        0xf2, 0x0f, 0x10, 0x0b, // MOVSD XMM1, [RBX]
         0xf2, 0x0f, 0xc2, 0xc1, 0x06, // CMPSD XMM0, XMM1, 6 (NLE)
         0xf4, // HLT
     ]);
@@ -676,7 +676,7 @@ fn test_cmpsd_nle_equal() {
     let mut full_code = code.to_vec();
     full_code.extend_from_slice(&ALIGNED_ADDR.to_le_bytes());
     full_code.extend_from_slice(&[
-        0xf2, 0x0f, 0x28, 0x00, // MOVSD XMM0, [RAX]
+        0xf2, 0x0f, 0x10, 0x00, // MOVSD XMM0, [RAX]
         0xf2, 0x0f, 0xc2, 0xc0, 0x06, // CMPSD XMM0, XMM0, 6 (NLE)
         0xf4, // HLT
     ]);
@@ -699,8 +699,8 @@ fn test_cmpsd_nle_less_or_equal() {
     ]);
     full_code.extend_from_slice(&ALIGNED_ADDR2.to_le_bytes());
     full_code.extend_from_slice(&[
-        0xf2, 0x0f, 0x28, 0x00, // MOVSD XMM0, [RAX]
-        0xf2, 0x0f, 0x28, 0x0b, // MOVSD XMM1, [RBX]
+        0xf2, 0x0f, 0x10, 0x00, // MOVSD XMM0, [RAX]
+        0xf2, 0x0f, 0x10, 0x0b, // MOVSD XMM1, [RBX]
         0xf2, 0x0f, 0xc2, 0xc1, 0x06, // CMPSD XMM0, XMM1, 6 (NLE)
         0xf4, // HLT
     ]);
@@ -725,8 +725,8 @@ fn test_cmpsd_nle_negative_values() {
     ]);
     full_code.extend_from_slice(&ALIGNED_ADDR2.to_le_bytes());
     full_code.extend_from_slice(&[
-        0xf2, 0x0f, 0x28, 0x00, // MOVSD XMM0, [RAX]
-        0xf2, 0x0f, 0x28, 0x0b, // MOVSD XMM1, [RBX]
+        0xf2, 0x0f, 0x10, 0x00, // MOVSD XMM0, [RAX]
+        0xf2, 0x0f, 0x10, 0x0b, // MOVSD XMM1, [RBX]
         0xf2, 0x0f, 0xc2, 0xc1, 0x06, // CMPSD XMM0, XMM1, 6 (NLE)
         0xf4, // HLT
     ]);
@@ -751,8 +751,8 @@ fn test_cmpsd_nle_very_large_values() {
     ]);
     full_code.extend_from_slice(&ALIGNED_ADDR2.to_le_bytes());
     full_code.extend_from_slice(&[
-        0xf2, 0x0f, 0x28, 0x00, // MOVSD XMM0, [RAX]
-        0xf2, 0x0f, 0x28, 0x0b, // MOVSD XMM1, [RBX]
+        0xf2, 0x0f, 0x10, 0x00, // MOVSD XMM0, [RAX]
+        0xf2, 0x0f, 0x10, 0x0b, // MOVSD XMM1, [RBX]
         0xf2, 0x0f, 0xc2, 0xc1, 0x06, // CMPSD XMM0, XMM1, 6 (NLE)
         0xf4, // HLT
     ]);
@@ -781,8 +781,8 @@ fn test_cmpsd_ord_both_ordered() {
     ]);
     full_code.extend_from_slice(&ALIGNED_ADDR2.to_le_bytes());
     full_code.extend_from_slice(&[
-        0xf2, 0x0f, 0x28, 0x00, // MOVSD XMM0, [RAX]
-        0xf2, 0x0f, 0x28, 0x0b, // MOVSD XMM1, [RBX]
+        0xf2, 0x0f, 0x10, 0x00, // MOVSD XMM0, [RAX]
+        0xf2, 0x0f, 0x10, 0x0b, // MOVSD XMM1, [RBX]
         0xf2, 0x0f, 0xc2, 0xc1, 0x07, // CMPSD XMM0, XMM1, 7 (ORD)
         0xf4, // HLT
     ]);
@@ -803,7 +803,7 @@ fn test_cmpsd_ord_same_value() {
     let mut full_code = code.to_vec();
     full_code.extend_from_slice(&ALIGNED_ADDR.to_le_bytes());
     full_code.extend_from_slice(&[
-        0xf2, 0x0f, 0x28, 0x00, // MOVSD XMM0, [RAX]
+        0xf2, 0x0f, 0x10, 0x00, // MOVSD XMM0, [RAX]
         0xf2, 0x0f, 0xc2, 0xc0, 0x07, // CMPSD XMM0, XMM0, 7 (ORD)
         0xf4, // HLT
     ]);
@@ -826,8 +826,8 @@ fn test_cmpsd_ord_very_small_values() {
     ]);
     full_code.extend_from_slice(&ALIGNED_ADDR2.to_le_bytes());
     full_code.extend_from_slice(&[
-        0xf2, 0x0f, 0x28, 0x00, // MOVSD XMM0, [RAX]
-        0xf2, 0x0f, 0x28, 0x0b, // MOVSD XMM1, [RBX]
+        0xf2, 0x0f, 0x10, 0x00, // MOVSD XMM0, [RAX]
+        0xf2, 0x0f, 0x10, 0x0b, // MOVSD XMM1, [RBX]
         0xf2, 0x0f, 0xc2, 0xc1, 0x07, // CMPSD XMM0, XMM1, 7 (ORD)
         0xf4, // HLT
     ]);
@@ -852,8 +852,8 @@ fn test_cmpsd_ord_large_values() {
     ]);
     full_code.extend_from_slice(&ALIGNED_ADDR2.to_le_bytes());
     full_code.extend_from_slice(&[
-        0xf2, 0x0f, 0x28, 0x00, // MOVSD XMM0, [RAX]
-        0xf2, 0x0f, 0x28, 0x0b, // MOVSD XMM1, [RBX]
+        0xf2, 0x0f, 0x10, 0x00, // MOVSD XMM0, [RAX]
+        0xf2, 0x0f, 0x10, 0x0b, // MOVSD XMM1, [RBX]
         0xf2, 0x0f, 0xc2, 0xc1, 0x07, // CMPSD XMM0, XMM1, 7 (ORD)
         0xf4, // HLT
     ]);
@@ -878,8 +878,8 @@ fn test_cmpsd_ord_mixed_signs() {
     ]);
     full_code.extend_from_slice(&ALIGNED_ADDR2.to_le_bytes());
     full_code.extend_from_slice(&[
-        0xf2, 0x0f, 0x28, 0x00, // MOVSD XMM0, [RAX]
-        0xf2, 0x0f, 0x28, 0x0b, // MOVSD XMM1, [RBX]
+        0xf2, 0x0f, 0x10, 0x00, // MOVSD XMM0, [RAX]
+        0xf2, 0x0f, 0x10, 0x0b, // MOVSD XMM1, [RBX]
         0xf2, 0x0f, 0xc2, 0xc1, 0x07, // CMPSD XMM0, XMM1, 7 (ORD)
         0xf4, // HLT
     ]);
@@ -904,8 +904,8 @@ fn test_cmpsd_ord_infinities() {
     ]);
     full_code.extend_from_slice(&ALIGNED_ADDR2.to_le_bytes());
     full_code.extend_from_slice(&[
-        0xf2, 0x0f, 0x28, 0x00, // MOVSD XMM0, [RAX]
-        0xf2, 0x0f, 0x28, 0x0b, // MOVSD XMM1, [RBX]
+        0xf2, 0x0f, 0x10, 0x00, // MOVSD XMM0, [RAX]
+        0xf2, 0x0f, 0x10, 0x0b, // MOVSD XMM1, [RBX]
         0xf2, 0x0f, 0xc2, 0xc1, 0x07, // CMPSD XMM0, XMM1, 7 (ORD)
         0xf4, // HLT
     ]);
@@ -930,8 +930,8 @@ fn test_cmpsd_ord_both_negative_infinity() {
     ]);
     full_code.extend_from_slice(&ALIGNED_ADDR2.to_le_bytes());
     full_code.extend_from_slice(&[
-        0xf2, 0x0f, 0x28, 0x00, // MOVSD XMM0, [RAX]
-        0xf2, 0x0f, 0x28, 0x0b, // MOVSD XMM1, [RBX]
+        0xf2, 0x0f, 0x10, 0x00, // MOVSD XMM0, [RAX]
+        0xf2, 0x0f, 0x10, 0x0b, // MOVSD XMM1, [RBX]
         0xf2, 0x0f, 0xc2, 0xc1, 0x07, // CMPSD XMM0, XMM1, 7 (ORD)
         0xf4, // HLT
     ]);
@@ -956,8 +956,8 @@ fn test_cmpsd_neq_positive_infinity() {
     ]);
     full_code.extend_from_slice(&ALIGNED_ADDR2.to_le_bytes());
     full_code.extend_from_slice(&[
-        0xf2, 0x0f, 0x28, 0x00, // MOVSD XMM0, [RAX]
-        0xf2, 0x0f, 0x28, 0x0b, // MOVSD XMM1, [RBX]
+        0xf2, 0x0f, 0x10, 0x00, // MOVSD XMM0, [RAX]
+        0xf2, 0x0f, 0x10, 0x0b, // MOVSD XMM1, [RBX]
         0xf2, 0x0f, 0xc2, 0xc1, 0x04, // CMPSD XMM0, XMM1, 4 (NEQ)
         0xf4, // HLT
     ]);
@@ -982,8 +982,8 @@ fn test_cmpsd_le_denormal_values() {
     ]);
     full_code.extend_from_slice(&ALIGNED_ADDR2.to_le_bytes());
     full_code.extend_from_slice(&[
-        0xf2, 0x0f, 0x28, 0x00, // MOVSD XMM0, [RAX]
-        0xf2, 0x0f, 0x28, 0x0b, // MOVSD XMM1, [RBX]
+        0xf2, 0x0f, 0x10, 0x00, // MOVSD XMM0, [RAX]
+        0xf2, 0x0f, 0x10, 0x0b, // MOVSD XMM1, [RBX]
         0xf2, 0x0f, 0xc2, 0xc1, 0x02, // CMPSD XMM0, XMM1, 2 (LE)
         0xf4, // HLT
     ]);

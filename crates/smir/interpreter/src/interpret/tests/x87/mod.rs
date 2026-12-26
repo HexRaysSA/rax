@@ -6,6 +6,7 @@ use rax_smir::ir::memory::{FlatMemory, SmirMemory};
 mod control;
 mod division_and_remainder;
 mod environment;
+mod exceptions;
 mod fxsave_restore;
 mod multiply_and_add;
 mod rounding_and_scale;

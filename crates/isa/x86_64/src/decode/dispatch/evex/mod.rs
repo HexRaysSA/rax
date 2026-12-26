@@ -1026,7 +1026,8 @@ mod tests {
         let code = [
             0x83, 0xC1, 0x01, // addl $1, %ecx
             0x62, 0xF4, 0xFC, 0x08, 0xAF, 0xC3, // {evex} imulq %rbx, %rax
-            0x0F, 0x94, 0xC2, // setz %dl
+            // IMUL defines CF and OF only. The addition has set CF.
+            0x0F, 0x92, 0xC2, // setb %dl
         ];
         let mut vcpu = long_mode_vcpu(&code);
         vcpu.regs.rcx = u32::MAX as u64;
@@ -1267,6 +1268,9 @@ mod tests {
             (0x7f7f_8000, 0x7f80),
             (0xff7f_8000, 0xff80),
             (0x7f80_0001, 0x7fc0),
+            // Denormal operands are zero before rounding.
+            (0x007f_ffff, 0x0000),
+            (0x807f_ffff, 0x8000),
         ];
 
         for (input, expected) in cases {
@@ -1274,6 +1278,34 @@ mod tests {
                 f32_to_bf16(f32::from_bits(input)),
                 expected,
                 "{input:#010x}"
+            );
+        }
+    }
+
+    #[test]
+    fn bf16_dot_product_fuses_flushes_and_orders_nans() {
+        for (accumulator, first, second, expected) in [
+            // 1 + 2 * 3 + 4 * 5.
+            (
+                0x3F80_0000u32,
+                0x4000_4080u32,
+                0x4040_40A0u32,
+                0x41D8_0000u32,
+            ),
+            // Denormal factors and accumulators are zero.
+            (0x0000_0001, 0x0001_807F, 0x3F80_3F80, 0),
+            // The low pair overrides the high pair and the accumulator.
+            (0x7FC0_1234, 0x7F81_7F82, 0x3F80_3F80, 0x7FC2_0000),
+            (0x7FC0_1234, 0x7F81_3F80, 0x3F80_FFC3, 0xFFC3_0000),
+            (0x7F80_1234, 0x7F81_3F80, 0x3F80_3F80, 0x7FC1_0000),
+            (0x7F80_1234, 0x3F80_3F80, 0x3F80_3F80, 0x7FC0_1234),
+            // Infinity times zero.
+            (0, 0x7F80_3F80, 0x0000_3F80, 0xFFC0_0000),
+        ] {
+            assert_eq!(
+                bf16_dot_product(accumulator, first, second),
+                expected,
+                "{accumulator:#010x} {first:#010x} {second:#010x}"
             );
         }
     }
@@ -1380,10 +1412,35 @@ fn ftz_f32_bits(bits: u32) -> u32 {
     }
 }
 
-/// Convert BFloat16 (BF16) to single-precision (f32)
-fn bf16_to_f32(bf: u16) -> f32 {
-    // BF16 is simply the upper 16 bits of f32.
-    f32::from_bits((bf as u32) << 16)
+/// One dword lane of VDPBF16PS: two fused additions, the high pair first, with
+/// denormals treated as zero and rounding to nearest.
+fn bf16_dot_product(accumulator: u32, first: u32, second: u32) -> u32 {
+    const NAN_ABOVE: u32 = 0x7F80_0000;
+    const QUIET: u32 = 0x0040_0000;
+    const DEFAULT_NAN: u32 = 0xFFC0_0000;
+    // A BF16 value is the upper half of a single-precision one.
+    let [low1, low2] = [first << 16, second << 16];
+    let [high1, high2] = [first & 0xFFFF_0000, second & 0xFFFF_0000];
+    // SDM table 5-4 orders the NaN operands independently of the additions.
+    for value in [low1, low2, high1, high2, accumulator] {
+        if value & 0x7FFF_FFFF > NAN_ABOVE {
+            return value | QUIET;
+        }
+    }
+    let fused = |accumulator: u32, factor1: u32, factor2: u32| {
+        let [accumulator, factor1, factor2] =
+            [accumulator, factor1, factor2].map(|bits| f32::from_bits(ftz_f32_bits(bits)));
+        let sum = factor1.mul_add(factor2, accumulator);
+        if sum.is_nan() {
+            DEFAULT_NAN
+        } else {
+            ftz_f32_bits(sum.to_bits())
+        }
+    };
+    match fused(accumulator, high1, high2) {
+        DEFAULT_NAN => DEFAULT_NAN,
+        sum => fused(sum, low1, low2),
+    }
 }
 
 /// Convert single-precision (f32) to BFloat16 (BF16)
@@ -1397,14 +1454,11 @@ fn f32_to_bf16(f: f32) -> u16 {
         return ((bits >> 16) as u16) | 0x0040;
     }
 
-    let rounding_bias = 0x7FFF + ((bits >> 16) & 1);
-    let rounded = ((bits.wrapping_add(rounding_bias)) >> 16) as u16;
-
-    // x86 VCVTNE*PS2BF16 does not produce BF16 subnormals. Finite results
-    // that underflow the BF16 normal range become signed zero.
-    if (rounded & 0x7f80) == 0 {
-        rounded & 0x8000
-    } else {
-        rounded
+    // Denormal operands count as zero before rounding.
+    if bits & 0x7F80_0000 == 0 {
+        return ((bits >> 16) as u16) & 0x8000;
     }
+
+    let rounding_bias = 0x7FFF + ((bits >> 16) & 1);
+    ((bits.wrapping_add(rounding_bias)) >> 16) as u16
 }

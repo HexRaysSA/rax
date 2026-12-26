@@ -46,4 +46,5 @@ libc.workspace = true
 [dev-dependencies]
 rax-checkpoint = { workspace = true, features = ["compression"] }
 rax-host = { workspace = true, features = ["test-instrumentation"] }
+rax-smir = { workspace = true, features = ["test-instrumentation"] }
 serde_json.workspace = true

@@ -335,6 +335,7 @@ impl Image {
             i2c_irq_trace_budget,
             last_i2c1_irq_trace,
             shutdown,
+            native: _,
         } = source;
         let inner = source.bridge.inner.borrow();
         Self::validate_devices(&inner)?;
@@ -850,9 +851,11 @@ impl Image {
             vic_trace_start_insn,
             vic_trace_adm,
         } = bridge;
+        let native = NativeExecution::new(mem.clone());
         let bridge = S5lBridge {
             exclusive: MemoryDomain::for_memory(&mem).register(),
             mem,
+            has_big_endian_data: Cell::new(false),
             inner: RefCell::new(BridgeInner {
                 mmu: mmu.into_config(),
                 privileged: privileged,
@@ -993,6 +996,7 @@ impl Image {
             i2c_irq_trace_budget: i2c_irq_trace_budget,
             last_i2c1_irq_trace: last_i2c1_irq_trace,
             shutdown: shutdown,
+            native,
         };
         Ok((cpu, saved_uart))
     }

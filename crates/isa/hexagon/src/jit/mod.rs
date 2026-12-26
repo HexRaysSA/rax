@@ -1,10 +1,14 @@
-//! Packet-local JIT. The cache has no guest memory pointers. Lookup follows
-//! checked fetch and admission, so permissions and every word are current.
+//! Native execution. This module runs single packets inside of the packet
+//! transaction of the vCPU. Its cache has no guest memory pointers. Lookup
+//! follows checked fetch and admission, so permissions and every word are
+//! current. `regions` compiles groups of packets.
 use crate::cpu::HexagonVcpu;
 use rax_contracts::{VCpu, VcpuExit};
 use rax_core::error::Result;
 use rax_core::guest::HexagonIsa;
+use rax_memory::code_pages::CodePageDirectory;
 use rax_smir::abi::hexagon::PacketState;
+use rax_smir::lower::cross::hexagon::region::Options;
 use rax_smir::lower::cross::hexagon::{NativePacket, Outcome};
 use rax_smir::optimize::OptLevel;
 use std::collections::HashMap;
@@ -12,8 +16,15 @@ use std::sync::Arc;
 
 mod indexed;
 mod memory;
+mod pages;
+mod regions;
+#[cfg(test)]
+mod tests;
 
-const HOT: u8 = 8;
+/// Visits of a packet before its own code is compiled. The vCPU still does most
+/// of the work of such a packet, so the code takes long to pay off. Packets
+/// that can run in a region are part of one by then.
+const HOT: u8 = 48;
 const CAPACITY: usize = 2048;
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
@@ -29,6 +40,21 @@ pub struct HexagonJitStats {
     pub fallbacks: u64,
     /// Replacements after changed words, revision or optimization level.
     pub replacements: u64,
+    /// Compiled groups of packets.
+    pub regions: u64,
+    /// Entries from the vCPU into a region.
+    pub region_entries: u64,
+    /// Packets completed inside of regions. `native_packets` includes them.
+    pub region_packets: u64,
+    /// Packets of a region that the vCPU executed.
+    pub region_callouts: u64,
+    /// Those of them that did not need a packet transaction.
+    pub short_callouts: u64,
+    /// Packets that `RAX_JIT_VERIFY` compared with the interpreter.
+    pub verified_packets: u64,
+    /// Transfers between regions that were linked, so later ones do not
+    /// return to the vCPU.
+    pub region_links: u64,
 }
 
 enum State {
@@ -48,6 +74,19 @@ pub(crate) struct Cache {
     request: Option<(OptLevel, u8)>,
     entries: HashMap<u32, Entry>,
     frame: Vec<u64>,
+    /// Allocated by the first run that can use regions.
+    regions: Option<Box<regions::Regions>>,
+    region_threshold: u8,
+    region_options: Options,
+    /// Regions neither contain nor pass this address. See `stop_regions_at`.
+    stop: Option<u32>,
+    /// Address of the last packet that `step_hot` attempted.
+    attempted: u32,
+    verify: bool,
+    /// Marked pages of the memory, and their stores at the last call of
+    /// `end_old_translations`.
+    directory: Option<Arc<CodePageDirectory>>,
+    ended: u64,
     stats: HexagonJitStats,
 }
 
@@ -58,6 +97,14 @@ impl Default for Cache {
             request: None,
             entries: HashMap::new(),
             frame: Vec::new(),
+            regions: None,
+            region_threshold: regions::HOT_REGION,
+            region_options: Options::default(),
+            stop: None,
+            attempted: 0,
+            verify: std::env::var_os("RAX_JIT_VERIFY").is_some(),
+            directory: None,
+            ended: 0,
             stats: HexagonJitStats::default(),
         }
     }
@@ -140,10 +187,9 @@ impl HexagonVcpu {
             supervisor: self.effects.supervisor,
             predicates: rules.predicate_writes(),
             inner_end: rules.loop_ends().0,
-            upcycle: self.clocks.accessible(self.hvm.as_ref(), false)
-                && self.hardware().is_none_or(|hw| hw.cycle_access()),
-            utimer: self.clocks.accessible(self.hvm.as_ref(), true),
-            packet_count: self.packet_counter().accessible,
+            upcycle: self.control_visible(14),
+            utimer: self.control_visible(30),
+            packet_count: self.control_visible(18),
             ..Default::default()
         };
         // Keep the frame private across checked accesses. The memory
@@ -187,10 +233,17 @@ impl HexagonVcpu {
     }
 
     pub(crate) fn step_hot(&mut self) -> Result<Option<VcpuExit>> {
-        self.jit.request = Some((OptLevel::O2, HOT));
+        self.jit.attempted = self.old_regs().pc();
+        self.jit.request = Some((OptLevel::O0, HOT));
         let result = self.step_counted();
         self.jit.request = None;
         result
+    }
+
+    /// Address of the packet of the last exit or error of `step_regions`,
+    /// which only come from packets that the vCPU executes.
+    pub(crate) fn attempted_pc(&self) -> u32 {
+        self.jit.attempted
     }
 
     pub fn jit_stats(&self) -> HexagonJitStats {
@@ -212,8 +265,29 @@ impl HexagonVcpu {
         });
     }
 
+    /// Wait until no other CPU runs a region with code or page tables from
+    /// before the last stores that this CPU has seen. The caller does not run
+    /// native code.
+    pub(crate) fn end_old_translations(&mut self) {
+        if !self.shares_memory() {
+            return;
+        }
+        let directory = self
+            .jit
+            .directory
+            .get_or_insert_with(|| CodePageDirectory::for_memory(&self.mem));
+        // Without a store to a marked page since the last call, the others
+        // have nothing that is older than that call.
+        let stores = directory.smc_epoch();
+        if self.jit.ended != stores {
+            self.jit.ended = stores;
+            self.monitor.end_translations();
+        }
+    }
+
     /// Evict native code and cached rejections without resetting counters.
     pub fn clear_jit_cache(&mut self) {
         self.jit.entries.clear();
+        self.jit.clear_regions();
     }
 }

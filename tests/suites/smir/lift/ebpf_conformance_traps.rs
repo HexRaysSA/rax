@@ -48,14 +48,16 @@ fn direct_trap(
     regs: &[(u8, u64)],
     memory_len: usize,
 ) -> (EbpfExit, u64, u64) {
-    let mut memory = FlatMemory::new(memory_len);
-    memory.load(0, program);
-    let mut cpu = EbpfCpu::new(config.clone());
-    for &(reg, value) in regs {
-        cpu.regs.r[usize::from(reg)] = value;
-    }
-    let exit = cpu.run(&mut memory);
-    (exit, cpu.insn_count, cpu.regs.pc)
+    on_each_cpu(|run| {
+        let mut memory = FlatMemory::new(memory_len);
+        memory.load(0, program);
+        let mut cpu = EbpfCpu::new(config.clone());
+        for &(reg, value) in regs {
+            cpu.regs.r[usize::from(reg)] = value;
+        }
+        let exit = run(&mut cpu, &mut memory);
+        (exit, cpu.insn_count, cpu.regs.pc)
+    })
 }
 
 fn dialects() -> [(EbpfDialect, Endian); 4] {
@@ -264,23 +266,25 @@ fn sbpf_planes(
         .unwrap()
     };
     let mut planes = Vec::new();
-    let mut cpu = EbpfCpu::new(config.clone());
-    cpu.regs.pc = MM_BYTECODE_START;
-    for &(reg, value) in regs {
-        cpu.regs.r[usize::from(reg)] = value;
-    }
-    let exit = match cpu.run(&mut mapping()) {
-        EbpfExit::Exit { r0 } => Ok(r0),
-        EbpfExit::Trap(trap) => Err(trap),
-        other => panic!("{other:?}"),
-    };
-    planes.push((
-        "direct",
-        exit,
-        cpu.insn_count,
-        cpu.call_frames.len(),
-        cpu.regs.r[10],
-    ));
+    planes.push(on_each_cpu(|run| {
+        let mut cpu = EbpfCpu::new(config.clone());
+        cpu.regs.pc = MM_BYTECODE_START;
+        for &(reg, value) in regs {
+            cpu.regs.r[usize::from(reg)] = value;
+        }
+        let exit = match run(&mut cpu, &mut mapping()) {
+            EbpfExit::Exit { r0 } => Ok(r0),
+            EbpfExit::Trap(trap) => Err(trap),
+            other => panic!("{other:?}"),
+        };
+        (
+            "direct",
+            exit,
+            cpu.insn_count,
+            cpu.call_frames.len(),
+            cpu.regs.r[10],
+        )
+    }));
     for (name, opt) in [
         ("smir-o0", OptLevel::O0),
         ("smir-o1", OptLevel::O1),
@@ -527,6 +531,51 @@ fn text_overrun_and_unliftable_instructions_trap_only_when_reached() {
                 "{text_range:?} {opt:?}: {reason:?}"
             );
             assert_eq!(smir_count, 2, "{text_range:?} {opt:?}");
+        }
+    }
+}
+
+#[test]
+fn jumps_out_of_the_text_trap_at_the_jump() {
+    // The text is three slots long; readable memory goes on behind it.
+    const TEXT_END: u64 = 24;
+    for (dialect, endian) in dialects() {
+        let set = encode_insn(0xb7, 1, 0, 0, 7, endian);
+        let other = encode_insn(0xb7, 2, 0, 0, 1, endian);
+        let exit = encode_insn(0x95, 0, 0, 0, 0, endian);
+        let jump = |offset| encode_insn(0x05, 0, 0, offset, 0, endian);
+        let jump_if_seven = |offset| encode_insn(0x15, 1, 0, offset, 7, endian);
+        let config = EbpfConfig {
+            dialect,
+            endian,
+            text_range: Some((0, TEXT_END)),
+            ..EbpfConfig::default()
+        };
+        let trap = |pc, target_pc| EbpfTrap::CallOutsideTextSegment { pc, target_pc };
+        let before = trap(8, 0u64.wrapping_sub(16));
+        for (name, first, second, third, r1, expected, executed) in [
+            ("forward", set, jump(5), exit, 0, trap(8, 56), 2),
+            ("backward", set, jump(-4), exit, 0, before, 2),
+            // Code follows the text, so optimization can join it to the jump.
+            ("to code", set, jump(1), exit, 0, trap(8, 24), 2),
+            ("known", set, jump_if_seven(1), exit, 0, trap(8, 24), 2),
+            ("taken", other, jump_if_seven(1), exit, 7, trap(8, 24), 2),
+            // Running past the end is found at the next instruction.
+            ("past end", other, jump_if_seven(1), set, 0, trap(24, 24), 4),
+        ] {
+            let program = [first, second, third, exit].concat();
+            let regs = [(1, r1)];
+            let (exit, count, pc) = direct_trap(&program, &config, &regs, 256);
+            assert_eq!(exit, EbpfExit::Trap(expected), "{dialect:?} {name}");
+            assert_eq!(count, executed, "{dialect:?} {name}");
+            for opt in [OptLevel::O0, OptLevel::O1, OptLevel::O2] {
+                let (reason, smir_count, smir_pc) = smir_trap(&program, &config, &regs, 256, opt);
+                assert!(
+                    matches!(reason, ExitReason::EbpfTrap(trap) if trap == expected),
+                    "{dialect:?} {name} {opt:?}: {reason:?}"
+                );
+                assert_eq!((smir_count, smir_pc), (count, pc), "{dialect:?} {name}");
+            }
         }
     }
 }

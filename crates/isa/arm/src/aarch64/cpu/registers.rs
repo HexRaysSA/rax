@@ -2,7 +2,7 @@
 //! flags and condition evaluation.
 
 use super::AArch64Cpu;
-use crate::aarch64::execute::math::{mask_fpcr, mask_fpsr};
+use crate::aarch64::execute::math::{FPCR_ALTERNATE, mask_fpcr, mask_fpsr};
 
 impl AArch64Cpu {
     // =========================================================================
@@ -38,9 +38,15 @@ impl AArch64Cpu {
             }
     }
 
-    /// Replace the floating-point control register.
+    /// Replace the floating-point control register. NEP, AH and FIZ stay clear on
+    /// a CPU without FEAT_AFP, where they are RES0.
     pub fn set_fpcr_value(&mut self, value: u32) {
-        self.fpcr = mask_fpcr(value)
+        let reserved = if self.has_alternate_fp() {
+            0
+        } else {
+            FPCR_ALTERNATE
+        };
+        self.fpcr = mask_fpcr(value) & !reserved
             | if self.fp_trapping_profile() {
                 value & 0x9f00
             } else {

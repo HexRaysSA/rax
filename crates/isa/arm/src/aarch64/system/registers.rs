@@ -18,6 +18,11 @@ impl AArch64Cpu {
         ((self.sysregs.id_aa64mmfr1_el1 >> 20) & 0xF) != 0
     }
 
+    /// Whether the CPU has FEAT_AFP, the alternate handling of floating point.
+    pub(crate) fn has_alternate_fp(&self) -> bool {
+        ((self.sysregs.id_aa64mmfr1_el1 >> 44) & 0xF) != 0
+    }
+
     // =========================================================================
     // System Register Access
     // =========================================================================

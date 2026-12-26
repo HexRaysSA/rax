@@ -37,6 +37,15 @@ impl X86_64Lowerer {
             OpKind::VLoad { addr, .. } => addr,
             _ => unreachable!("validated VEX PHMINPOSUW sequence starts with VLoad"),
         };
+        if self.try_emit_vex_source_operand(
+            block,
+            index,
+            address,
+            16,
+            sequence.encoding.destination,
+        )? {
+            return Ok(Some(sequence.consumed));
+        }
         self.emit_jit_vector_mem_helper(
             block.ops[index].guest_pc,
             true,
@@ -96,6 +105,15 @@ impl X86_64Lowerer {
             OpKind::VLoad { addr, .. } => addr,
             _ => unreachable!("validated VEX packed-absolute-value sequence starts with VLoad"),
         };
+        if self.try_emit_vex_source_operand(
+            block,
+            index,
+            address,
+            sequence.memory_size,
+            sequence.destination,
+        )? {
+            return Ok(Some(sequence.consumed));
+        }
         self.emit_jit_vector_mem_helper(
             block.ops[index].guest_pc,
             true,

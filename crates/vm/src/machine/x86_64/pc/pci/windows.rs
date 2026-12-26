@@ -2,33 +2,17 @@
 
 use std::sync::{Arc, Mutex};
 
-use vm_memory::GuestMemoryMmap;
-
 use rax_devices::audio::ac97::Ac97;
 use rax_devices::bus::{IoDevice, MmioDevice};
 use rax_devices::storage::io_pool::IoPoolHandle;
 use rax_devices::storage::{ahci, nvme};
-use rax_devices::virtio::Mem;
 
-/// Guest-memory DMA adapter for the PCI device models (e.g. the NVMe/AHCI
-/// admin/command queues). Wraps the guest RAM mmap behind the device models'
-/// `virtio::Mem` trait so a bus-master device can read/write guest physical
-/// memory; the same mmap the CPU sees, so DMA is coherent.
-pub(crate) struct GuestDmaMem(pub(crate) Arc<GuestMemoryMmap>);
-
-impl Mem for GuestDmaMem {
-    fn read(&self, gpa: u64, buf: &mut [u8]) -> bool {
-        crate::memory::atomic_ram::read_bytes_relaxed(&self.0, gpa, buf).is_ok()
-    }
-    fn write(&mut self, gpa: u64, buf: &[u8]) -> bool {
-        crate::memory::reservations::write(&self.0, gpa, buf).is_ok()
-    }
-}
+use crate::memory::reservations::DeviceMemory;
 
 /// NVMe registers. A doorbell write goes to the I/O workers when they run in
 /// parallel, so the vCPU does not wait for the queued commands.
 pub(super) struct AsyncNvmeMmio {
-    pub(super) dev: Arc<Mutex<nvme::NvmeController<GuestDmaMem>>>,
+    pub(super) dev: Arc<Mutex<nvme::NvmeController<DeviceMemory>>>,
     pub(super) io_pool: Arc<Mutex<Option<IoPoolHandle>>>,
 }
 
@@ -73,7 +57,7 @@ impl MmioDevice for AsyncNvmeMmio {
 /// AHCI registers. A command-issue write goes to the I/O workers like an NVMe
 /// doorbell.
 pub(super) struct AsyncAhciMmio {
-    pub(super) dev: Arc<Mutex<ahci::AhciController<GuestDmaMem>>>,
+    pub(super) dev: Arc<Mutex<ahci::AhciController<DeviceMemory>>>,
     pub(super) io_pool: Arc<Mutex<Option<IoPoolHandle>>>,
 }
 

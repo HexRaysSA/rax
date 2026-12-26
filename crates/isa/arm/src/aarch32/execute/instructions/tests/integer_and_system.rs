@@ -436,6 +436,60 @@ fn msr_writes_ge_by_its_byte_mask() {
     assert_eq!(cpu.get_current_spsr().map(|s| s.ge), Some(0xA));
 }
 
+/// `SETEND` writes CPSR.E in every mode (`aarch32_SETEND_A`). ARMv8 disables
+/// it with SCTLR.SED, and with HSCTLR.SED in Hyp mode, and ARMv5 has none.
+#[test]
+fn setend_selects_the_data_order_unless_it_is_disabled() {
+    use crate::aarch32::system::cp15::Sctlr;
+    use rax_core::guest::Aarch32Isa;
+    use rax_model_arm::aarch32::profile::Aarch32CoreProfile;
+    use rax_model_arm::decoder::{Decoder, ThumbDecoder};
+
+    let [v5, v6, v7] =
+        [Aarch32Isa::V5TEJ, Aarch32Isa::V6K, Aarch32Isa::V7AVirt].map(Aarch32CoreProfile::for_isa);
+    let v8 = Aarch32CoreProfile::cortex_a32_v8a32();
+    let sed = Sctlr::from_bits(1 << 8);
+    let clear = Sctlr::from_bits(0);
+    let (user, hyp) = (ProcessorMode::User, ProcessorMode::Hyp);
+    let supervisor = ProcessorMode::Supervisor;
+    for (profile, mode, sctlr, hsctlr, exists) in [
+        (v5, supervisor, clear, clear, false),
+        (v6, user, clear, clear, true),
+        // Bit 8 is SCTLR.S before ARMv7, and reserved in ARMv7.
+        (v6, supervisor, sed, clear, true),
+        (v7, supervisor, sed, clear, true),
+        (v8, user, clear, sed, true),
+        (v8, user, sed, clear, false),
+        (v8, hyp, sed, clear, true),
+        (v8, hyp, clear, sed, false),
+    ] {
+        for (word, thumb, big_endian) in [
+            (0xf101_0200_u32, false, true),
+            (0xf101_0000, false, false),
+            (0xb658, true, true),
+            (0xb650, true, false),
+        ] {
+            let mut cpu = make_cpu();
+            cpu.configure_core_profile(profile);
+            cpu.change_mode(mode);
+            cpu.cpsr.t = thumb;
+            cpu.cpsr.e = !big_endian;
+            cpu.cp15.sctlr = sctlr;
+            cpu.cp15.hsctlr = hsctlr;
+            let insn = if thumb {
+                ThumbDecoder::decode_16bit(word as u16).unwrap()
+            } else {
+                Decoder::new_arm().decode(&word.to_le_bytes()).unwrap()
+            };
+            assert_eq!(insn.mnemonic, Mnemonic::SETEND);
+            let result = Executor::new(&mut cpu, &mut make_mem()).execute(&insn);
+            let context = format!("{:?} {mode:?} {word:#x}: {result:?}", profile.isa);
+            assert_eq!(matches!(result, ExecResult::Continue), exists, "{context}");
+            assert_eq!(cpu.cpsr.e == big_endian, exists, "{context}");
+        }
+    }
+}
+
 /// Runs T16 halfwords as the instruction cycle does: the IT state advances
 /// after each instruction in an IT block.
 fn run_t16(cpu: &mut Armv7Cpu, mem: &mut FlatMemory, code: &[u16]) -> Vec<ExecResult> {

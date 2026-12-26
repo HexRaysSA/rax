@@ -727,9 +727,14 @@ impl SmirInterpreter {
         // The subtraction must not reinterpret its single architectural
         // source through DAZ. MXCSR.FTZ still controls a tiny result; REDUCE
         // then filters the helper's underflow status because its architectural
-        // exception set contains only invalid and precision.
+        // exception set contains only invalid and precision. FP16 ignores FTZ.
+        let ignored = if format.total_bits == 16 {
+            (1 << 6) | (1 << 15)
+        } else {
+            1 << 6
+        };
         let mut remainder =
-            Self::x86_simd_fp_add(bits, grid.bits ^ sign_mask, format, mode, mxcsr & !(1 << 6));
+            Self::x86_simd_fp_add(bits, grid.bits ^ sign_mask, format, mode, mxcsr & !ignored);
         if format.total_bits != 16
             && mxcsr & (1 << 15) != 0
             && Self::x86_simd_fp_is_denormal(remainder.bits, format)
@@ -1435,5 +1440,24 @@ impl SmirInterpreter {
             ),
             status: 0,
         }
+    }
+
+    /// VEXP2 result bits of a binary64 or, unless `binary64`, binary32 element.
+    pub fn x86_exp2_approx(bits: u64, binary64: bool) -> u64 {
+        Self::x86_simd_exp2(bits, Self::x86_estimate_format(binary64)).bits
+    }
+
+    /// VRCP28 result bits, or VRSQRT28 result bits if `rsqrt`, of one element.
+    pub fn x86_approx28(bits: u64, binary64: bool, rsqrt: bool) -> u64 {
+        let format = Self::x86_estimate_format(binary64);
+        if rsqrt {
+            Self::x86_simd_rsqrt28(bits, format).bits
+        } else {
+            Self::x86_simd_recip28(bits, format).bits
+        }
+    }
+
+    fn x86_estimate_format(binary64: bool) -> X86SimdFpFormat {
+        if binary64 { X86_SIMD_F64 } else { X86_SIMD_F32 }
     }
 }

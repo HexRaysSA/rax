@@ -497,6 +497,89 @@ fn exchange_forms_are_admitted_and_publish_no_flags() {
     ));
 }
 
+/// `xchg [rdi+592],reg` where `reg` is AH, CH, DH or BH of `parent`.
+fn high_byte_exchange(parent: VReg) -> Vec<OpKind> {
+    let flags = FlagUpdate::None;
+    let width = OpWidth::W64;
+    vec![
+        OpKind::Shr {
+            dst: virt(0),
+            src: parent,
+            amount: SrcOperand::Imm(8),
+            width,
+            flags,
+        },
+        atomic(virt(1), virt(0), AtomicOp::Swap, MemWidth::B1),
+        OpKind::And {
+            dst: virt(2),
+            src1: virt(1),
+            src2: SrcOperand::Imm(0xFF),
+            width,
+            flags,
+        },
+        OpKind::Shl {
+            dst: virt(3),
+            src: virt(2),
+            amount: SrcOperand::Imm(8),
+            width,
+            flags,
+        },
+        OpKind::And {
+            dst: virt(4),
+            src1: parent,
+            src2: SrcOperand::Imm(!0xFF00u64 as i64),
+            width,
+            flags,
+        },
+        OpKind::Or {
+            dst: parent,
+            src1: virt(4),
+            src2: SrcOperand::Reg(virt(3)),
+            width,
+            flags,
+        },
+    ]
+}
+
+#[test]
+fn high_byte_exchange_is_one_atomic_transaction() {
+    for parent in [X86Reg::Rax, X86Reg::Rcx, X86Reg::Rdx, X86Reg::Rbx] {
+        let ops = high_byte_exchange(x86(parent));
+        assert_eq!(sequence_len(ops.clone()), Some(6), "{parent:?}");
+        assert!(gate(ops.clone(), true), "{parent:?}");
+        assert!(!gate(ops, false), "{parent:?}: memory helpers are required");
+    }
+    // Only the first four registers have a second byte operand.
+    assert_eq!(sequence_len(high_byte_exchange(x86(X86Reg::Rsi))), None);
+
+    let mut merged_elsewhere = high_byte_exchange(x86(X86Reg::Rax));
+    if let OpKind::Or { dst, .. } = &mut merged_elsewhere[5] {
+        *dst = x86(X86Reg::Rcx);
+    }
+    assert_eq!(sequence_len(merged_elsewhere), None);
+
+    let mut other_mask = high_byte_exchange(x86(X86Reg::Rax));
+    if let OpKind::And { src2, .. } = &mut other_mask[4] {
+        *src2 = SrcOperand::Imm(!0xFF);
+    }
+    assert_eq!(sequence_len(other_mask), None);
+
+    let mut other_operation = high_byte_exchange(x86(X86Reg::Rax));
+    if let OpKind::AtomicRmw { op, .. } = &mut other_operation[1] {
+        *op = AtomicOp::Add;
+    }
+    assert_eq!(sequence_len(other_operation), None);
+
+    // A later use of the old element needs its value in a register.
+    let mut old_element_used = high_byte_exchange(x86(X86Reg::Rax));
+    old_element_used.push(OpKind::Mov {
+        dst: x86(X86Reg::Rdx),
+        src: SrcOperand::Reg(virt(1)),
+        width: OpWidth::W8,
+    });
+    assert_eq!(sequence_len(old_element_used), None);
+}
+
 #[test]
 fn locked_rmw_regions_are_admitted_only_under_memory_jit() {
     for ops in [

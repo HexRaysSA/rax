@@ -12,8 +12,24 @@ use rax_model_arm::common::cpu::ArmCpu;
 use rax_model_arm::common::memory::{ArmMemory, FlatMemory};
 
 mod cached_translations;
+mod census;
+mod conditions;
 mod encodings;
 mod entries;
+mod exclusives;
+mod float_controls;
+mod formation;
+mod helped;
+mod host_addresses;
+mod links;
+mod pauth;
+mod predictions;
+mod programs;
+mod scalars;
+mod shared_code;
+mod sve;
+mod system_programs;
+mod vectors;
 
 // Virtual pages. Each maps to `PHYSICAL` plus its own address, except ALIAS.
 const CODE: u64 = 0x0000;
@@ -163,7 +179,7 @@ fn compile_here(cpu: &mut AArch64Cpu) {
 /// Runs until the PC is `stop` or an exception vector.
 #[track_caller]
 fn run_until(cpu: &mut AArch64Cpu, stop: u64, context: &str) {
-    for _ in 0..200 {
+    for _ in 0..10_000 {
         let pc = cpu.get_pc();
         if pc == stop || (VECTORS..VECTORS + 0x800).contains(&pc) {
             return;
@@ -197,6 +213,7 @@ fn assert_same_state(native: &AArch64Cpu, direct: &AArch64Cpu, context: &str) {
         (
             (cpu.get_pc(), cpu.current_sp(), cpu.current_el),
             (cpu.pstate_bits(), cpu.instruction_count()),
+            (cpu.fpcr, cpu.fpsr),
             (cpu.sysregs.el1.elr, cpu.sysregs.el1.spsr),
             (cpu.sysregs.el1.esr, cpu.sysregs.el1.far),
             cpu.x,
@@ -228,6 +245,33 @@ fn compare(
         run_until(&mut cpu, stop, context);
         cpu
     });
+    assert_same_state(&native, &direct, context);
+    native
+}
+
+/// Runs the region at the start of `program` once, and as many instructions in
+/// the interpreter. Returns the CPU with compiled code.
+///
+/// Unlike [`compare`], it shows the state that native code leaves in the middle
+/// of the program.
+#[track_caller]
+fn compare_region(
+    context: &str,
+    setup: Setup,
+    program: &[u32],
+    configure: impl Fn(&mut AArch64Cpu),
+) -> AArch64Cpu {
+    let [mut native, mut direct] = [true, false].map(|jit| {
+        let mut cpu = setup.cpu(program, jit);
+        configure(&mut cpu);
+        cpu
+    });
+    compile_here(&mut native);
+    native.jit.next_entry = NextEntry::At(CODE);
+    native.step_system_accelerated(256).0.unwrap();
+    while direct.instruction_count() < native.instruction_count() {
+        direct.step_system().unwrap();
+    }
     assert_same_state(&native, &direct, context);
     native
 }
@@ -280,6 +324,236 @@ fn accesses_through_a_copy_of_a_misaligned_sp_are_not_checked() {
         });
         assert!(!took_exception(&cpu), "{context}");
         assert_eq!(native_instructions(&cpu), 3, "{context}: native");
+    }
+}
+
+#[test]
+fn a_misaligned_sp_does_not_end_a_region_without_stack_accesses() {
+    // subs w5, w1, #1; fmulx v31.4s, v20.4s, v31.4s; adds w7, w7, #1: nothing
+    // reads the first flags unless native code leaves before the last addition.
+    let program = [0x7100_0425, 0x4e3f_de9f, 0x3100_04e7];
+    for el in [0, 1] {
+        for misalignment in [0, 8] {
+            let context = format!("EL{el}, SP + {misalignment}");
+            let cpu = compare_region(&context, Setup::at(el), &program, |cpu| {
+                cpu.set_current_sp(STACK + 0x800 + misalignment);
+                // The CPU multiplies when subnormal numbers are flushed.
+                cpu.fpcr = 1 << 24;
+            });
+            assert_eq!(native_instructions(&cpu), 3, "{context}: native");
+        }
+    }
+}
+
+#[test]
+fn accesses_of_fpsr_see_the_exceptions_of_native_code() {
+    const INEXACT: u64 = 1 << 4;
+    const MRS_X3_FPSR: u32 = 0xd53b_4423;
+    const MSR_FPSR_XZR: u32 = 0xd51b_443f;
+    for (word, name) in [
+        (0x1e63_2841, "fadd d1, d2, d3"),
+        (0x4e63_d441, "fadd v1.2d, v2.2d, v3.2d"),
+        (0x6e63_dc41, "fmul v1.2d, v2.2d, v3.2d"),
+        (0x0ea1_b881, "fcvtzs v1.2s, v4.2s"),
+        (0x7ee1_a841, "fcvtpu d1, d2"),
+        (0x1e78_0041, "fcvtzs w1, d2"),
+        (0x1e62_4041, "fcvt s1, d2"),
+    ] {
+        let configure = |cpu: &mut AArch64Cpu| {
+            cpu.set_simd(2, 1.1f64.to_bits().into());
+            cpu.set_simd(3, 1.0e-30f64.to_bits().into());
+            cpu.set_simd(4, 1.5f32.to_bits().into());
+        };
+        let run = |program: &[u32]| compare_region(name, Setup::at(1), program, configure);
+        let mut cpu = run(&[word, MRS_X3_FPSR, ADD_X0_1]);
+        assert_eq!(cpu.get_x(3), INEXACT, "{name}");
+        assert_eq!(cpu.get_fpsr().unwrap(), INEXACT as u32, "{name}");
+        assert_eq!(native_instructions(&cpu), 3, "{name}: native");
+        // The exceptions from before the write are gone.
+        cpu = run(&[word, MSR_FPSR_XZR, MRS_X3_FPSR, ADD_X0_1]);
+        assert_eq!(cpu.get_x(3), 0, "{name}");
+        assert_eq!(cpu.get_fpsr().unwrap(), 0, "{name}");
+        assert_eq!(native_instructions(&cpu), 4, "{name}: native");
+        // cmp x2, x2; word; mrs x3, fpsr; cset x4, eq: the comparison may still be
+        // in host flags when FPSR is read.
+        cpu = run(&[0xeb02_005f, word, MRS_X3_FPSR, 0x9a9f_17e4]);
+        assert_eq!(cpu.get_x(3), INEXACT, "{name}");
+        assert_eq!(cpu.get_x(4), 1, "{name}");
+    }
+}
+
+#[test]
+fn native_code_keeps_the_aarch32_condition_flags_in_fpsr() {
+    // FPSR[31:28] hold the flags of FPSCR for AArch32 software. The FPSR of an
+    // AArch64 host without AArch32 has no such bits.
+    const FLAGS: u32 = 0xa000_0000;
+    // (words, FPSR before, X2, X3, FPSR after, name); `fcvtzs w1, d2` is inexact.
+    let cases = [
+        (
+            &[0x1e78_0041, 0xd53b_4423, ADD_X0_1][..],
+            FLAGS,
+            0,
+            FLAGS | 0x10,
+            FLAGS | 0x10,
+            "fcvtzs w1, d2; mrs x3, fpsr",
+        ),
+        (
+            &[0xd51b_4422, 0x1e78_0041, 0xd53b_4423, ADD_X0_1],
+            FLAGS,
+            0xffff_ffff_5800_0001,
+            0x5800_0011,
+            0x5800_0011,
+            "msr fpsr, x2; fcvtzs w1, d2; mrs x3, fpsr",
+        ),
+        (
+            &[0xd53b_4423, 0xd51b_443f, 0x1e78_0041, ADD_X0_1],
+            FLAGS,
+            0,
+            FLAGS,
+            0x10,
+            "mrs x3, fpsr; msr fpsr, xzr; fcvtzs w1, d2",
+        ),
+        (
+            // The first access of a page calls the runtime, which saves FPSR.
+            &[0xd51b_4422, 0xf940_00c5, 0xd53b_4423, ADD_X0_1],
+            0,
+            u64::from(FLAGS),
+            FLAGS,
+            FLAGS,
+            "msr fpsr, x2; ldr x5, [x6]; mrs x3, fpsr",
+        ),
+    ];
+    for (program, before, x2, x3, after, name) in cases {
+        let cpu = compare_region(name, Setup::at(1), program, |cpu| {
+            cpu.set_simd(2, 1.1f64.to_bits().into());
+            cpu.set_x(2, x2);
+            cpu.set_x(6, USER_DATA);
+            cpu.fpsr = before;
+        });
+        assert_eq!(cpu.get_x(3), u64::from(x3), "{name}");
+        assert_eq!(cpu.fpsr, after, "{name}");
+        assert_eq!(
+            native_instructions(&cpu),
+            program.len() as u64,
+            "{name}: native"
+        );
+    }
+}
+
+#[test]
+fn later_instructions_use_the_value_of_a_status_register() {
+    for (read, value, name) in [
+        (0xd53b_4201, 0x6000_0000, "mrs x1, nzcv"),
+        (0xd53b_4401, 0x0100_0000, "mrs x1, fpcr"),
+        (0xd53b_4421, 0x0800_0001, "mrs x1, fpsr"),
+    ] {
+        // cmp x2, x2; read; subs x3, x1, #0; ubfx x4, x1, #24, #8; tbnz w1, #0, 1f; 1:
+        let program = [
+            0xeb02_005f,
+            read,
+            0xf100_0023,
+            0xd358_7c24,
+            0x3700_0021,
+            ADD_X0_1,
+        ];
+        let cpu = compare_region(name, Setup::at(1), &program, |cpu| {
+            cpu.fpcr = 0x0100_0000;
+            cpu.fpsr = 0x0800_0001;
+        });
+        assert_eq!(cpu.get_x(1), value, "{name}");
+        assert_eq!(cpu.get_x(3), value, "{name}");
+        assert_eq!(cpu.get_x(4), value >> 24, "{name}");
+        assert_eq!(native_instructions(&cpu), 6, "{name}: native");
+    }
+    // msr nzcv, x1; and x2, x1, #0xf0000000; subs x3, x2, #0: the mask is that of
+    // the write.
+    let program = [0xd51b_4201, 0x9264_0c22, 0xf100_0043];
+    let cpu = compare_region("msr nzcv, x1", Setup::at(1), &program, |cpu| {
+        cpu.set_x(1, 0x0123_4567_a9ab_cdef);
+    });
+    assert_eq!([cpu.get_x(2), cpu.get_x(3)], [0xa000_0000; 2]);
+    assert_eq!(native_instructions(&cpu), 3, "msr nzcv, x1: native");
+}
+
+#[test]
+fn an_unused_read_of_a_status_register_leaves_the_vector_registers_alone() {
+    // read; mov x1, #0; ldr x5, [x6]: the first access of a page calls the
+    // runtime, which may use the vector registers of the host.
+    for (read, name) in [(0xd53b_4401, "mrs x1, fpcr"), (0xd53b_4421, "mrs x1, fpsr")] {
+        let program = [read, 0xd280_0001, 0xf940_00c5];
+        let cpu = compare_region(name, Setup::at(1), &program, |cpu| {
+            cpu.set_x(6, USER_DATA);
+            for index in 0..32 {
+                cpu.set_simd(index, 0x0123_4567_89ab_cdef << 64 | u128::from(index));
+            }
+        });
+        assert_eq!(native_instructions(&cpu), 3, "{name}: native");
+    }
+}
+
+#[test]
+fn a_branch_on_a_status_register_uses_the_value_that_was_read() {
+    // The branch is the only use of X3, which both paths replace, so that native
+    // code may test the status register itself:
+    //   branch 1f; movz x3, #1; b 2f; 1: movz x3, #2; 2: add x0, x0, #1
+    let paths = [0xd280_0023, 0x1400_0002, 0xd280_0043, ADD_X0_1];
+    // (words, bit to test, taken, name)
+    let cases = [
+        // cmp x2, x2; mrs x3, nzcv
+        (
+            vec![0xeb02_005f, 0xd53b_4203],
+            30,
+            true,
+            "NZCV in host flags",
+        ),
+        // msr nzcv, xzr; mrs x3, nzcv; cmp x2, x2
+        (
+            vec![0xd51b_421f, 0xd53b_4203, 0xeb02_005f],
+            30,
+            false,
+            "NZCV before a comparison",
+        ),
+        // fdiv d1, d2, d3; mrs x3, fpsr
+        (
+            vec![0x1e63_1841, 0xd53b_4423],
+            4,
+            true,
+            "FPSR after a division",
+        ),
+        // mrs x3, fpsr; fdiv d1, d2, d3
+        (
+            vec![0xd53b_4423, 0x1e63_1841],
+            4,
+            false,
+            "FPSR before a division",
+        ),
+        // mrs x3, fpcr; msr fpcr, x4
+        (
+            vec![0xd53b_4403, 0xd51b_4404],
+            24,
+            false,
+            "FPCR before a write",
+        ),
+    ];
+    for (start, bit, taken, name) in cases {
+        for (branch, branch_name) in [
+            (0xb500_0063, "cbnz x3"),
+            (0x3500_0063, "cbnz w3"),
+            (0x3700_0063 | bit << 19, "tbnz w3"),
+        ] {
+            let context = format!("{name}, {branch_name}");
+            let mut program = start.clone();
+            program.push(branch);
+            program.extend(paths);
+            let cpu = compare_region(&context, Setup::at(1), &program, |cpu| {
+                cpu.set_simd(2, 1.0f64.to_bits().into());
+                cpu.set_simd(3, 3.0f64.to_bits().into());
+                // Another FPCR ends a region on x86-64.
+                let changes_fpcr = cfg!(target_arch = "aarch64");
+                cpu.set_x(4, u64::from(changes_fpcr) << 24);
+            });
+            assert_eq!(cpu.get_x(3), 1 + u64::from(taken), "{context}");
+        }
     }
 }
 
@@ -382,8 +656,7 @@ fn compiled_code_survives_exception_returns() {
     assert_same_state(&native, &direct, "after the loop");
     let stats = native.jit.stats.as_ref().unwrap();
     assert_eq!(stats.compiled_regions, 2, "the loop's two native parts");
-    // Three instructions per round. The last part becomes an entry only after
-    // the four addresses before it did, which takes 16 rounds each.
+    // Three instructions per round, once every part of the loop is an entry.
     let native = stats.native_instructions;
     assert!(native > 3 * (ROUNDS - 100), "{native} native instructions");
 }
@@ -604,10 +877,34 @@ fn cache_maintenance_discards_only_the_code_of_its_page() {
 }
 
 #[test]
+fn a_reported_code_change_discards_only_the_code_of_its_pages() {
+    let mut cpu = Setup::at(1).cpu(&[ADD_X0_1, RET], true);
+    let tag = cpu.jit_mode_tag();
+    let [code, target] = [CODE, TARGET].map(|page| PHYSICAL + page);
+    for (start, len, kept) in [
+        (code, 1, [false, true]),
+        (code + 0xffc, 4, [false, true]),
+        (target, 0x1000, [true, false]),
+        (PHYSICAL + USER_DATA, 0x1000, [true, true]),
+        (code, target - code + 1, [false, false]),
+    ] {
+        for page in [CODE, TARGET] {
+            cpu.set_pc(page);
+            compile_here(&mut cpu);
+        }
+        cpu.discard_native_code_in(start, len);
+        cpu.jit_drain_smc();
+        let compiled = [CODE, TARGET].map(|page| cpu.jit.multi_cache.contains_key(&(page, tag)));
+        assert_eq!(compiled, kept, "{len:#x} bytes at {start:#x}");
+    }
+}
+
+#[test]
 fn compiled_loads_see_a_new_mapping_while_other_cpus_run() {
     let program = [0xf940_0029]; // ldr x9, [x1]
     let mut cpu = Setup::at(1).cpu(&program, true);
-    cpu.bind_cluster_coherency(Arc::new(Aarch64ClusterCoherency::new(2)));
+    let coherency = Arc::new(Aarch64ClusterCoherency::new(2));
+    cpu.bind_cluster_coherency(Arc::clone(&coherency));
     let load = |cpu: &mut AArch64Cpu| {
         cpu.set_pc(CODE);
         cpu.set_x(1, OTHER_DATA + 0x18);
@@ -620,10 +917,11 @@ fn compiled_loads_see_a_new_mapping_while_other_cpus_run() {
     assert_ne!(before, after);
     assert_eq!(load(&mut cpu), before);
     assert_eq!(load(&mut cpu), before);
-    // Another CPU changes the entry, invalidates the TLBs of the inner
-    // shareable domain and waits. From then on no CPU may use the old mapping.
+    // Another CPU changes the entry and invalidates the TLBs of the inner
+    // shareable domain. This CPU applies it when it opens its caches again.
     let descriptor = (PHYSICAL + USER_DATA) | PAGE | READ_WRITE;
     map_page(cpu.memory.as_mut(), OTHER_DATA, descriptor);
+    coherency.broadcast_tlbi(&Default::default());
     assert_eq!(load(&mut cpu), after);
     assert_eq!(native_instructions(&cpu), 3);
 }
@@ -705,6 +1003,6 @@ fn changing_the_pauth_configuration_discards_compiled_code() {
             cpu.set_pauth_controls(controls).unwrap();
         }
         assert!(cpu.jit.multi_cache.is_empty(), "change {change}");
-        assert!(cpu.jit.translations.is_empty(), "change {change}");
+        assert_eq!(cpu.jit.translations.len(), 0, "change {change}");
     }
 }

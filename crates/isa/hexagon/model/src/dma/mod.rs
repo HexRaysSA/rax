@@ -2,6 +2,8 @@
 //! packet retirement. The command itself publishes its DM registers and
 //! any link store only if the containing packet commits.
 mod descriptor;
+#[cfg(test)]
+mod tests;
 
 use super::decode::DmaCommand;
 
@@ -32,6 +34,8 @@ pub struct Engine {
     cursor: u32,
     // Version 1 raises a single DMA error exception per rejected command.
     exception_pending: bool,
+    // The last attempt to start this descriptor found no translation.
+    blocked: bool,
 }
 
 impl Default for Engine {
@@ -42,12 +46,20 @@ impl Default for Engine {
             syndrome: 0,
             cursor: 0,
             exception_pending: false,
+            blocked: false,
         }
     }
 }
 
 const RUN: u32 = 1;
 const ERROR: u32 = 2;
+/// Last word of a snapshot whose engine is blocked. A pending exception is 1.
+const BLOCKED: u32 = 2;
+
+/// Packets between two steps within a descriptor, and the row fragments that
+/// one step can copy. The architecture has no rate, so this one only has to
+/// leave the thread room to work between the steps.
+pub const STEP_PACKETS: u64 = 64;
 
 impl Engine {
     const CONTROL_MASK: u32 = 0xffff_037b;
@@ -75,16 +87,22 @@ impl Engine {
             self.state,
             self.syndrome,
             self.cursor,
-            u32::from(self.exception_pending),
+            if self.blocked {
+                BLOCKED
+            } else {
+                u32::from(self.exception_pending)
+            },
         ]
     }
 
     pub fn restore([control, state, syndrome, cursor, pending]: [u32; 5]) -> Option<Self> {
         let mut engine = Self::with_control(control)?;
+        let blocked = pending == BLOCKED;
         if state != 0 && (!matches!(state & 15, RUN | ERROR) || state < 16 && state & 15 == RUN)
             || syndrome > 1
-            || pending > 1
-            || pending != 0 && state & 15 != ERROR
+            || pending > 1 && !blocked
+            || pending == 1 && state & 15 != ERROR
+            || blocked && (state & 15 != RUN || cursor != 0)
             || cursor != 0 && state & 15 != RUN
             || cursor > u32::from(u16::MAX).pow(2)
         {
@@ -93,7 +111,8 @@ impl Engine {
         engine.state = state;
         engine.syndrome = syndrome;
         engine.cursor = cursor;
-        engine.exception_pending = pending != 0;
+        engine.exception_pending = pending == 1;
+        engine.blocked = blocked;
         Some(engine)
     }
 
@@ -106,11 +125,13 @@ impl Engine {
         self.cursor = 0;
         self.syndrome = 1;
         self.exception_pending = true;
+        self.blocked = false;
     }
 
     fn start(&mut self, address: u32) {
         self.cursor = 0;
         self.exception_pending = false;
+        self.blocked = false;
         if address & 15 != 0 {
             self.reject(address);
         } else {
@@ -118,11 +139,44 @@ impl Engine {
         }
     }
 
-    /// The idle issue path has no descriptor access. An unserviceable
+    /// Whether the engine has not tried to start its descriptor yet.
+    fn fresh(self) -> bool {
+        self.cursor == 0 && !self.blocked
+    }
+
+    /// Packets that issue before the engine works again, where `packets`
+    /// counts those that retired so far. The step depends on nothing else,
+    /// so that every way to run packets has the same transfers behind each.
+    /// A descriptor starts at once, unless one of its translations is missing.
+    pub fn packets_until_step(self, packets: u64) -> u64 {
+        if !self.running() {
+            u64::MAX
+        } else if self.fresh() {
+            0
+        } else {
+            packets.wrapping_neg() % STEP_PACKETS
+        }
+    }
+
+    /// Copy the next fragment.
+    fn work<P: Port>(&mut self, port: &mut P) -> Result<(), P::Error> {
+        let result = self.advance(port);
+        self.blocked = result.is_err() && self.cursor == 0;
+        result
+    }
+
+    /// Work in front of a packet, behind the `packets` that retired. The
+    /// idle issue path has no descriptor access. An unserviceable
     /// translation stalls DMA until a reporting instruction can take it.
-    pub fn tick<P: Port>(&mut self, port: &mut P) {
-        if self.running() {
-            let _ = self.advance(port);
+    pub fn tick<P: Port>(&mut self, packets: u64, port: &mut P) {
+        if self.packets_until_step(packets) != 0 {
+            return;
+        }
+        let fragments = if self.fresh() { 1 } else { STEP_PACKETS };
+        for _ in 0..fragments {
+            if self.work(port).is_err() || !self.running() {
+                break;
+            }
         }
     }
 
@@ -140,11 +194,11 @@ impl Engine {
             if budget == 0 {
                 return Ok(Issue::Retry);
             }
-            self.advance(port)?;
+            self.work(port)?;
             budget -= 1;
         }
         if self.running() && command == Poll {
-            self.advance(port)?;
+            self.work(port)?;
         }
         if self.exception_pending && self.control & (1 << 9) != 0 && matches!(command, Wait | Poll)
         {

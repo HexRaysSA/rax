@@ -157,6 +157,44 @@ fn every_constructed_cpu_observes_its_own_lapic_id() {
     }
 }
 
+/// Only the coordinator can carry out an INIT. The CPU that asks for it must
+/// not lose the port accesses that follow.
+#[test]
+fn port_accesses_after_an_init_request_take_effect() {
+    let mut fixture = Fixture::new(2);
+    let init = [
+        0xc7, 0x05, 0x00, 0x03, 0xe0, 0xfe, 0x00, 0x45, 0x00, 0x00, // mov [ICR], INIT
+    ];
+    let mut code = vec![
+        0x90, // nop
+        0xb0, 0x5a, // mov al, 0x5a
+        0xe6, 0x21, // out 0x21, al
+        0xc7, 0x05, 0x10, 0x03, 0xe0, 0xfe, 0x00, 0x00, 0x00, 0x01, // mov [ICR2], CPU 1
+    ];
+    code.extend(init);
+    code.extend([
+        0xb0, 0x00, // mov al, 0
+        0xe4, 0x21, // in al, 0x21
+        0xa2, 0x00, 0x90, 0x00, 0x00, // mov [0x9000], al
+    ]);
+    code.extend(init);
+    code.extend([
+        0x66, 0xba, 0x04, 0x06, // mov dx, 0x604
+        0xb8, 0x00, 0x20, 0x00, 0x00, // mov eax, 0x2000
+        0xff, 0x05, 0x04, 0x90, 0x00, 0x00, // again: inc [0x9004]
+        0x66, 0xef, // out dx, ax
+        0xeb, 0xf6, // jmp again
+    ]);
+    // This executes the NOP.
+    fixture.execute(0, &code);
+    fixture.vm.coordinator.online[1] = false;
+    fixture.vm.run().unwrap();
+    let memory = fixture.vm.guest_mem.memory();
+    let mask: u8 = memory.read_obj(GuestAddress(0x9000)).unwrap();
+    let attempts: u32 = memory.read_obj(GuestAddress(0x9004)).unwrap();
+    assert_eq!((mask, attempts), (0x5a, 1));
+}
+
 struct CallbackProbe {
     cpu: Box<dyn VCpu>,
     controller: Arc<std::sync::Mutex<LocalApic>>,

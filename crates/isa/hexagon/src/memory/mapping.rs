@@ -209,6 +209,17 @@ impl HexagonVcpu {
         Ok(logical)
     }
 
+    /// Bytes from an address of a virtual processor on that one gather or
+    /// scatter can use.
+    #[cfg(all(
+        feature = "smir-jit",
+        any(target_arch = "x86_64", target_arch = "aarch64")
+    ))]
+    pub(crate) fn indexed_extent(&self, address: u32, access: MemoryAccessKind) -> Option<usize> {
+        let (_, remaining) = self.translated(address, access, Target::Indexed).ok()?;
+        Some(remaining)
+    }
+
     /// V69 HVX §§3.3, 4.3. The entire inclusive region must fit in
     /// the first translation, even when no enabled lane reaches its end.
     /// The flat profile has no guest page table.

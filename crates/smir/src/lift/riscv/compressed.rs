@@ -253,8 +253,9 @@ impl RiscVLifter {
         Ok((ops, ControlFlow::IndirectBranch { target: aligned }))
     }
 
-    // Compressed FP load/store (c.fld/c.fsd/c.fldsp/c.fsdsp). Doubles need no
-    // NaN-boxing; decoded through the rax decoder for the resolved operands.
+    // Compressed FP load/store (c.fld/c.fsd/c.fldsp/c.fsdsp and, on RV32,
+    // c.flw/c.fsw/c.flwsp/c.fswsp). Doubles need no NaN-boxing; decoded through
+    // the rax decoder for the resolved operands.
     pub(crate) fn lift_c_fp_ldst(
         &mut self,
         insn: u16,
@@ -304,6 +305,19 @@ impl RiscVLifter {
                         width: MemWidth::B8,
                     },
                 ));
+            }
+            // The RV32 single-precision forms box and store the same bits as
+            // the 32-bit instructions they expand to.
+            RvOp::Flw | RvOp::Fsw => {
+                let imm = (d.imm as u32) & 0xfff;
+                let rs1 = u32::from(d.rs1) << 15;
+                let expanded = if d.op == RvOp::Flw {
+                    (imm << 20) | rs1 | (0b010 << 12) | (u32::from(d.rd) << 7) | 0x07
+                } else {
+                    let rs2 = u32::from(d.rs2) << 20;
+                    ((imm >> 5) << 25) | rs2 | rs1 | (0b010 << 12) | ((imm & 0x1f) << 7) | 0x27
+                };
+                return self.lift_fp_ldst(expanded, addr, ctx);
             }
             _ => {
                 return Err(LiftError::Unsupported {
@@ -878,7 +892,7 @@ impl RiscVLifter {
                             _ => unreachable!(),
                         };
                         ops.push(SmirOp::new(ctx.next_op_id(), addr, kind));
-                    } else if self.xlen == 64 {
+                    } else if self.xlen == 64 || (self.extensions.zcb && funct2b >= 0b10) {
                         let w = self.op_width();
                         match funct2b {
                             // C.SUBW / C.ADDW: W32 op then sign-extend.
@@ -955,7 +969,7 @@ impl RiscVLifter {
                                         from_width: OpWidth::W16,
                                         to_width: w,
                                     },
-                                    0b100 => OpKind::ZeroExtend {
+                                    0b100 if self.xlen == 64 => OpKind::ZeroExtend {
                                         dst,
                                         src: rs1,
                                         from_width: OpWidth::W32,

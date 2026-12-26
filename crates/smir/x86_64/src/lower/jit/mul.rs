@@ -3,6 +3,7 @@
 use std::collections::HashMap;
 
 use super::super::*;
+use super::scratch::SCRATCH_BYTES;
 
 impl X86_64Lowerer {
     /// Fuse the x86 lifter's exact implicit widening `MUL/IMUL r/m` pair. The
@@ -90,8 +91,8 @@ impl X86_64Lowerer {
     /// Fuse a VEX/APX memory-source `MULX`. The helper performs the complete
     /// architectural read before either destination changes. On success, safe
     /// legacy destinations use the original VEX memory form directly; guest
-    /// RSP/RBP and APX EGPR destinations commit through the canonical state
-    /// file in architectural low-then-high assignment order.
+    /// RSP/RBP and APX EGPR destinations commit from saved scratch registers in
+    /// architectural low-then-high assignment order.
     pub(crate) fn try_lower_jit_mem_mulx_source(
         &mut self,
         block: &SmirBlock,
@@ -169,16 +170,14 @@ impl X86_64Lowerer {
                 width,
             );
         } else {
-            // The helper's successful path has already restored every live GPR
-            // from a canonical GuestRegs snapshot. Use that snapshot directly;
-            // no second spill is needed before scratch-register execution.
-            self.code.emit_u8(0x50); // preserve guest RAX; source moves to [rsp+8]
-            self.emit_load_state_ptr_rax();
-            {
-                let mut emitter = X86Emitter::new(&mut self.code);
-                emitter.emit_mov_rm(PhysReg::Rdx, PhysReg::Rax, 2 * 8, width);
-                emitter.emit_mov_rm(PhysReg::R8, PhysReg::Rsp, 8, width);
-            }
+            // Guest RDX, the implicit source, stays in host RDX.
+            self.emit_begin_scratch();
+            X86Emitter::new(&mut self.code).emit_mov_rm(
+                PhysReg::R8,
+                PhysReg::Rsp,
+                SCRATCH_BYTES,
+                width,
+            );
             if !self.host_scalar_caps.bmi2 {
                 self.emit_sw_mulx(PhysReg::Rcx, PhysReg::Rdi, PhysReg::R8, width);
             } else {
@@ -193,23 +192,9 @@ impl X86_64Lowerer {
                 );
             }
 
-            self.emit_store_gpr_slot_from_reg(dst_lo_index, PhysReg::Rcx, width)?;
-            if dst_lo_index == 5 {
-                let mut emitter = X86Emitter::new(&mut self.code);
-                emitter.emit_mov_mr(PhysReg::Rbp, 0, PhysReg::Rcx, OpWidth::W64);
-            }
-            self.emit_store_gpr_slot_from_reg(dst_hi_index, PhysReg::Rdi, width)?;
-            if dst_hi_index == 5 {
-                let mut emitter = X86Emitter::new(&mut self.code);
-                emitter.emit_mov_mr(PhysReg::Rbp, 0, PhysReg::Rdi, OpWidth::W64);
-            }
-
-            {
-                let mut emitter = X86Emitter::new(&mut self.code);
-                emitter.emit_mov_rr(PhysReg::Rcx, PhysReg::Rax, OpWidth::W64);
-            }
-            self.emit_reload_all(PhysReg::Rcx);
-            self.emit_flag_preserving_stack_pop8();
+            self.emit_scratch_write(dst_lo_index, PhysReg::Rcx);
+            self.emit_scratch_write(dst_hi_index, PhysReg::Rdi);
+            self.emit_end_scratch();
         }
 
         {

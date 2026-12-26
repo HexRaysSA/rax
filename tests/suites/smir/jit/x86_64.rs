@@ -113,6 +113,12 @@ fn make_vcpu_code(code: &[u8]) -> X86_64Vcpu {
     vcpu
 }
 
+fn make_apx_vcpu(code: &[u8]) -> X86_64Vcpu {
+    let mut vcpu = make_vcpu_code(code);
+    vcpu.set_apx_enabled(true);
+    vcpu
+}
+
 /// Default call mode must admit cross-function regions, while explicit policy
 /// disable and structurally ineligible frontiers still fall back cleanly.
 #[test]
@@ -148,13 +154,13 @@ fn jit_bails_on_ineligible() {
         "a bare entry frontier must still bail"
     );
 
-    // (c) A frontier-less spin loop `jmp $` (EB FE) — running it natively would
-    //     loop forever with no way back; must bail (and must NOT hang).
+    // (c) `jmp $` (EB FE) returns to the runtime at its backward edge.
     let mut v = make_vcpu_code(&[0xEB, 0xFE]);
     assert!(
-        !v.jit_try_block().expect("jit_try_block"),
-        "a frontier-less infinite loop must bail (no native exit)"
+        v.jit_try_block().expect("jit_try_block"),
+        "a loop without another exit must run natively"
     );
+    assert_eq!(v.get_regs().unwrap().rip, LOAD_ADDR);
 
     // (d) A loop whose body reads guest memory through the MMU helper path is
     //     native by default. Explicit policy disable retains interpreter fallback.
@@ -7489,17 +7495,13 @@ fn jit_apx_ndd_adc_sbb_alias_second_source_preserves_carry_semantics() {
         code.extend_from_slice(&[0x75, 0xF6]); // jnz to APX instruction
         code.push(0xF4);
 
-        let setup = |vcpu: &mut X86_64Vcpu| {
-            let mut regs = vcpu.get_regs().unwrap();
-            regs.rax = rax;
-            regs.r8 = r8;
-            regs.rcx = 200;
-            regs.rflags = 0x3; // architectural bit 1 + incoming CF
-            vcpu.set_regs(&regs).unwrap();
-        };
-
-        let mut jit = make_vcpu_code(&code);
-        setup(&mut jit);
+        let mut jit = make_apx_vcpu(&code);
+        let mut regs = jit.get_regs().unwrap();
+        regs.rax = rax;
+        regs.r8 = r8;
+        regs.rcx = 200;
+        regs.rflags = 0x3; // architectural bit 1 + incoming CF
+        jit.set_regs(&regs).unwrap();
         assert!(
             jit.jit_try_block()
                 .unwrap_or_else(|error| panic!("jit APX NDD {name} alias: {error:?}")),
@@ -7507,7 +7509,6 @@ fn jit_apx_ndd_adc_sbb_alias_second_source_preserves_carry_semantics() {
         );
         run_interp(&mut jit);
         let jit_regs = jit.get_regs().unwrap();
-
         assert_eq!(jit_regs.rax, rax, "{name}: source 1 must be preserved");
         assert_eq!(jit_regs.r8, expected_r8, "{name}: closed-form result");
         assert_eq!(jit_regs.rcx & 0xFFFF_FFFF, 0, "{name}: loop count");
@@ -7552,7 +7553,7 @@ fn jit_apx_ndd_binary_alu_alias_second_source_preserves_full_semantics() {
         code.extend_from_slice(&[0x75, 0xF6]); // jnz to APX instruction
         code.push(0xF4);
 
-        let mut jit = make_vcpu_code(&code);
+        let mut jit = make_apx_vcpu(&code);
         let mut regs = jit.get_regs().unwrap();
         regs.rax = rax;
         regs.r8 = r8;
@@ -7566,7 +7567,6 @@ fn jit_apx_ndd_binary_alu_alias_second_source_preserves_full_semantics() {
         );
         run_interp(&mut jit);
         let after = jit.get_regs().unwrap();
-
         assert_eq!(after.rax, rax, "{name}: source 1 must be preserved");
         assert_eq!(after.r8, expected_r8, "{name}: closed-form result");
         assert_eq!(after.rcx & 0xFFFF_FFFF, 0, "{name}: loop count");
@@ -7611,7 +7611,7 @@ fn jit_apx_nf_binary_alu_alias_second_source_preserves_all_flags() {
         code.extend_from_slice(&[0x75, 0xF6]); // jnz to APX instruction
         code.push(0xF4);
 
-        let mut jit = make_vcpu_code(&code);
+        let mut jit = make_apx_vcpu(&code);
         let mut regs = jit.get_regs().unwrap();
         regs.rax = rax;
         regs.r8 = r8;
@@ -7649,7 +7649,7 @@ fn jit_apx_ndd_imul_alias_second_source_preserves_product_and_nf_flags() {
         code.extend_from_slice(&[0x75, 0xF6]); // jnz to APX instruction
         code.push(0xF4);
 
-        let mut jit = make_vcpu_code(&code);
+        let mut jit = make_apx_vcpu(&code);
         let mut regs = jit.get_regs().unwrap();
         regs.rax = 1;
         regs.rbx = 7;
@@ -7855,7 +7855,7 @@ fn jit_apx_ndd_double_shift_handles_fill_cl_aliases_and_nf() {
         for _ in 0..200 {
             expected = (base << 4) | (expected >> 60);
         }
-        let mut jit = make_vcpu_code(&code);
+        let mut jit = make_apx_vcpu(&code);
         let mut regs = jit.get_regs().unwrap();
         regs.rax = base;
         regs.rbx = initial_fill;
@@ -7888,7 +7888,7 @@ fn jit_apx_ndd_double_shift_handles_fill_cl_aliases_and_nf() {
     code.extend_from_slice(&[0x41, 0xFF, 0xC9]); // dec r9d
     code.extend_from_slice(&[0x75, 0xF5]); // jnz to six-byte APX instruction
     code.push(0xF4);
-    let mut jit = make_vcpu_code(&code);
+    let mut jit = make_apx_vcpu(&code);
     let mut regs = jit.get_regs().unwrap();
     regs.rax = base;
     regs.rbx = fill;
@@ -7926,7 +7926,7 @@ fn jit_apx_ndd_single_shift_destination_cl_alias_preserves_count_and_nf() {
         for _ in 0..200 {
             expected = 1u64.wrapping_shl((expected & 0x3F) as u32);
         }
-        let mut jit = make_vcpu_code(&code);
+        let mut jit = make_apx_vcpu(&code);
         let mut regs = jit.get_regs().unwrap();
         regs.rax = 1;
         regs.rcx = 4;

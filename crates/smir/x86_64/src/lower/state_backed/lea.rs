@@ -87,6 +87,18 @@ impl X86_64Lowerer {
             }
             _ => return Err(invalid("unsupported effective-address form")),
         };
+        let (base, index, displacement) = match shape {
+            Shape::BaseDisp { base, disp } => (Some(base), None, disp),
+            Shape::BaseIndex {
+                base,
+                index,
+                scale,
+                disp,
+            } => (base, Some((index, scale)), disp),
+        };
+        if !addr_16 && self.lower_in_place_lea(dst_idx, base, index, displacement, width) {
+            return Ok(());
+        }
 
         self.code.emit_u8(0x50); // push guest RAX while creating the state snapshot
         self.emit_load_state_ptr_rax();

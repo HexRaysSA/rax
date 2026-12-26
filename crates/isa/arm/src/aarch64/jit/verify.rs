@@ -57,6 +57,13 @@ pub(super) fn jit_verify_enabled() -> bool {
 }
 
 impl AArch64Cpu {
+    /// Whether to compare the next run with the interpreter. Other CPUs or
+    /// threads could see its stores before they are undone, and could change
+    /// memory before the interpreter repeats it.
+    pub(super) fn jit_verifies_run(&self) -> bool {
+        jit_verify_enabled() && !self.is_smp() && !self.memory.has_concurrent_writers()
+    }
+
     /// Execute one multi-block region in lockstep against the direct interpreter
     /// when `RAX_JIT_VERIFY=1` is set.
     pub(super) fn jit_run_region_verified(
@@ -72,13 +79,16 @@ impl AArch64Cpu {
         // Enable store undo logging and run a single pass with fast TLB disabled.
         self.jit.verify_mem_undo = Some(Vec::new());
         self.jit.verify_fallback_dirty = false;
+        self.jit.verify_earlier_reservation = true;
         let native_res =
             self.jit_run_single_region_native(region, 1, region.max_slice_insns, user_mode, false);
+        self.jit.verify_earlier_reservation = false;
         let undo_log = self.jit.verify_mem_undo.take().unwrap_or_default();
-        let fallback_dirty = self.jit.verify_fallback_dirty;
+        let fallback_dirty = self.jit.verify_fallback_dirty || region.writes_cpu;
 
         // If native execution retired 0 instructions (immediate fault/MMIO bail),
-        // produced a fallback exit/error, or ran a fallback instruction directly
+        // produced a fallback exit/error, wrote a field of the CPU, stored with a
+        // reservation from before the run, or ran a fallback instruction directly
         // through the interpreter (which may have written RAM outside the undo
         // log), keep the exact result without replaying.
         if native_res.retired == 0 || native_res.fallback_exit.is_some() || fallback_dirty {

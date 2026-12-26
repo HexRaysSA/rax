@@ -122,6 +122,11 @@ impl X86_64Lowerer {
                         operand: "requires vector registers".to_string(),
                     });
                 }
+                // Store opcodes name the source in ModRM.reg.
+                let operands = |opcode| match opcode {
+                    0x11 | 0x29 | 0x7F => (src_reg, dst_reg),
+                    _ => (dst_reg, src_reg),
+                };
                 if let Some(enc_hint) = self.vec_hint(op.x86_hint) {
                     let enc = self.coerce_vec_encoding(
                         VecEncoding {
@@ -130,12 +135,7 @@ impl X86_64Lowerer {
                         },
                         &[dst_reg, src_reg],
                     );
-                    let opcode = enc.opcode;
-                    let (reg, rm) = if opcode == 0x7F || opcode == 0x29 {
-                        (src_reg, dst_reg)
-                    } else {
-                        (dst_reg, src_reg)
-                    };
+                    let (reg, rm) = operands(enc.opcode);
                     self.emit_vec_rr(enc, reg, rm, 0);
                 } else {
                     if *width != VecWidth::V128 || self.vec_requires_vex(&[dst_reg, src_reg]) {
@@ -147,11 +147,7 @@ impl X86_64Lowerer {
                     } else {
                         let prefix = self.legacy_vec_move_prefix(op.x86_hint);
                         let opcode = self.sse_opcode(op.x86_hint, 0x6F);
-                        let (reg, rm) = if opcode == 0x7F {
-                            (src_reg, dst_reg)
-                        } else {
-                            (dst_reg, src_reg)
-                        };
+                        let (reg, rm) = operands(opcode);
                         let mut emitter = X86Emitter::new(&mut self.code);
                         emitter.emit_sse_mov_rr(prefix, opcode, reg, rm);
                     }
@@ -3224,7 +3220,7 @@ impl X86_64Lowerer {
                 address_width,
             } => {
                 if self.mem_helpers && self.jit_fault_deopt_guards {
-                    self.emit_x86_string_helper(op)?;
+                    self.emit_x86_string(op)?;
                     return Ok(());
                 }
                 let require = |actual: PhysReg, expected: PhysReg, role: &str| {

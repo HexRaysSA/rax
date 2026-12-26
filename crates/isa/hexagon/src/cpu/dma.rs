@@ -48,7 +48,7 @@ impl Port for Ram<'_> {
     fn write(&mut self, address: u32, bytes: &[u8]) -> Result<()> {
         let physical = self.map(address, bytes.len(), true)?;
         self.0
-            .domain
+            .monitor
             .write(&self.0.mem, physical, bytes)
             .map_err(Error::from)
     }
@@ -56,11 +56,16 @@ impl Port for Ram<'_> {
 
 impl HexagonVcpu {
     pub(super) fn dma_tick(&mut self) {
-        if self.dma.running() {
+        if self.packets_until_dma() == 0 {
             let mut engine = self.dma;
-            engine.tick(&mut Ram(self));
+            engine.tick(self.packets, &mut Ram(self));
             self.dma = engine;
         }
+    }
+
+    /// Packets that can retire before the DMA engine works again.
+    pub(crate) fn packets_until_dma(&self) -> u64 {
+        self.dma.packets_until_step(self.packets)
     }
 
     pub(super) fn prepare_dma(&mut self, command: DmaCommand) -> Result<Option<VcpuExit>> {

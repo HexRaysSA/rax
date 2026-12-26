@@ -11,6 +11,7 @@
 use rax::isa::ebpf::{EbpfDialect, decode_insn};
 use rax::smir::ir::types::Endian;
 
+use super::planes::SbpfPlanes;
 use super::sbpf_oracle::{
     Digest, RaxFixture, VERSIONS, corpus_campaigns, encode, is_endian, verified_opcodes,
 };
@@ -37,8 +38,9 @@ fn every_plane_reproduces_the_pinned_anza_corpus() {
                             let fixture =
                                 RaxFixture::new(case.version, &case.program, &case.functions)
                                     .unwrap_or_else(|error| panic!("{error}"));
+                            let mut every_plane = SbpfPlanes::new(&fixture);
                             for state in &case.states {
-                                let planes = fixture.planes(state);
+                                let planes = every_plane.run(state);
                                 for (plane, outcome) in &planes[1..] {
                                     assert_eq!(
                                         outcome, &planes[0].1,

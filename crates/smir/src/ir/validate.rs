@@ -1,0 +1,453 @@
+//! Consistency checks of SMIR functions for tests and debug builds.
+//!
+//! [`validate`] checks what every function must satisfy. [`FunctionShape`]
+//! records what a transformation must keep and checks the transformed function
+//! against it. The optimizer runs the second check after every pass in builds
+//! with debug assertions, and the random-program tests run it in every build.
+//!
+//! The checks find broken structure, not wrong values: comparing the
+//! interpretation of both functions is the job of the tests.
+
+use std::collections::{HashMap, HashSet};
+use std::mem::{Discriminant, discriminant};
+
+use super::ops::{OpKind, X86OpHint};
+use super::types::{BlockId, GuestAddr, VReg, VirtualId};
+use super::{SmirFunction, Terminator, X86InstructionBytes};
+
+/// Check the structure of `function`:
+///
+/// - block IDs are unique, the entry block exists and every successor of a
+///   terminator exists,
+/// - x86 instruction bytes belong to existing blocks,
+/// - Hexagon packet boundaries alternate within a block.
+///
+/// Runs in O(B + E + I) time for the blocks, edges and operations.
+pub fn validate(function: &SmirFunction) -> Result<(), String> {
+    let mut blocks = HashSet::with_capacity(function.blocks.len());
+    for block in &function.blocks {
+        if !blocks.insert(block.id) {
+            return Err(format!("{:?} occurs twice", block.id));
+        }
+    }
+    if !blocks.contains(&function.entry) {
+        return Err(format!("the entry {:?} does not exist", function.entry));
+    }
+    for block in &function.blocks {
+        for successor in block.successors() {
+            if !blocks.contains(&successor) {
+                return Err(format!(
+                    "{:?} at {:#x} continues at the missing {successor:?}",
+                    block.id, block.guest_pc
+                ));
+            }
+        }
+        validate_packets(block.ops.iter().map(|op| (op.guest_pc, &op.kind)))
+            .map_err(|message| format!("{:?} at {:#x}: {message}", block.id, block.guest_pc))?;
+    }
+    for &(block, pc) in function.x86_instruction_bytes.keys() {
+        if !blocks.contains(&block) {
+            return Err(format!(
+                "the x86 instruction at {pc:#x} belongs to the missing {block:?}"
+            ));
+        }
+    }
+    Ok(())
+}
+
+/// Whether `kind` opens or closes a Hexagon packet.
+fn packet_boundary(kind: &OpKind) -> Option<bool> {
+    match kind {
+        OpKind::HexagonPacketBegin => Some(true),
+        OpKind::HexagonPacketCommit
+        | OpKind::HexagonEncodedCommit { .. }
+        | OpKind::HexagonCyclePacketCommit
+        | OpKind::HexagonLegacyPacketCommit => Some(false),
+        _ => None,
+    }
+}
+
+/// Check that no packet of a block opens inside another one. A block without
+/// packet boundaries is valid: scalar tests build such blocks directly.
+fn validate_packets<'a>(ops: impl Iterator<Item = (GuestAddr, &'a OpKind)>) -> Result<(), String> {
+    let mut open = None;
+    for (pc, kind) in ops {
+        match (packet_boundary(kind), open) {
+            (Some(true), Some(outer)) => {
+                return Err(format!(
+                    "the packet at {pc:#x} opens inside the one at {outer:#x}"
+                ));
+            }
+            (Some(true), None) => open = Some(pc),
+            (Some(false), _) => open = None,
+            (None, _) => {}
+        }
+    }
+    Ok(())
+}
+
+/// Virtual registers that `function` may read before any definition.
+///
+/// A read counts when some path from the entry reaches it without a definition.
+/// Unreachable blocks do not count. Runs in O(B + E + I) time when every block
+/// defines the virtual registers it reads, which is the usual form.
+fn undefined_reads(function: &SmirFunction) -> HashSet<VReg> {
+    // Reads that the block itself does not define first, and definitions.
+    let mut exposed: HashSet<VirtualId> = HashSet::new();
+    let blocks: Vec<(HashSet<VirtualId>, HashSet<VirtualId>)> = function
+        .blocks
+        .iter()
+        .map(|block| {
+            let mut reads = HashSet::new();
+            let mut defined = HashSet::new();
+            let mut read = |register: VReg, defined: &HashSet<VirtualId>| {
+                if let VReg::Virtual(id) = register
+                    && !defined.contains(&id)
+                {
+                    reads.insert(id);
+                }
+            };
+            for op in &block.ops {
+                for register in op.kind.source_vregs() {
+                    read(register, &defined);
+                }
+                for register in op.kind.dests() {
+                    if let VReg::Virtual(id) = register {
+                        defined.insert(id);
+                    }
+                }
+            }
+            for register in terminator_reads(&block.terminator) {
+                read(register, &defined);
+            }
+            exposed.extend(&reads);
+            (reads, defined)
+        })
+        .collect();
+    if exposed.is_empty() {
+        return HashSet::new();
+    }
+
+    // Registers defined on every path to each block. `None` is a block that no
+    // path has reached.
+    let positions: HashMap<BlockId, usize> = function
+        .blocks
+        .iter()
+        .enumerate()
+        .map(|(index, block)| (block.id, index))
+        .collect();
+    let mut defined_in: Vec<Option<HashSet<VirtualId>>> = vec![None; blocks.len()];
+    let Some(&entry) = positions.get(&function.entry) else {
+        return HashSet::new();
+    };
+    defined_in[entry] = Some(HashSet::new());
+    let mut work = vec![entry];
+    while let Some(index) = work.pop() {
+        let Some(mut out) = defined_in[index].clone() else {
+            continue;
+        };
+        out.extend(blocks[index].1.intersection(&exposed));
+        for successor in function.blocks[index].successors() {
+            let Some(&successor) = positions.get(&successor) else {
+                continue;
+            };
+            let merged = match &defined_in[successor] {
+                None => out.clone(),
+                Some(known) => known.intersection(&out).copied().collect(),
+            };
+            if defined_in[successor].as_ref() != Some(&merged) {
+                defined_in[successor] = Some(merged);
+                work.push(successor);
+            }
+        }
+    }
+    blocks
+        .iter()
+        .zip(&defined_in)
+        .filter_map(|((reads, _), defined)| Some((reads, defined.as_ref()?)))
+        .flat_map(|(reads, defined)| reads.difference(defined))
+        .map(|&id| VReg::Virtual(id))
+        .collect()
+}
+
+/// Registers that a terminator reads.
+fn terminator_reads(terminator: &Terminator) -> Vec<VReg> {
+    crate::optimize::terminator_reg_uses(terminator)
+}
+
+/// Whether an operation acts on more than its destinations, so that a second
+/// copy of it would be visible.
+fn acts(kind: &OpKind) -> bool {
+    kind.writes_memory() || kind.has_side_effects()
+}
+
+/// Whether `hint` describes the operation that it is attached to. Alignment
+/// hints are an exception, because the optimizer infers them. The hint of the
+/// SAL alias /6 also describes the move that a count of zero leaves.
+fn describes_encoding(hint: &X86OpHint) -> bool {
+    !matches!(hint, X86OpHint::VecAlign(_) | X86OpHint::ShiftGroup6)
+}
+
+/// Address, kind of encoding hint and kind of an operation.
+type HintedOperation = (GuestAddr, Discriminant<X86OpHint>, Discriminant<OpKind>);
+
+/// Properties of a function that a transformation keeps.
+pub struct FunctionShape {
+    entry: BlockId,
+    blocks: HashMap<BlockId, GuestAddr>,
+    addresses: HashSet<GuestAddr>,
+    /// Operations of each guest instruction that a copy would repeat.
+    acts: HashMap<GuestAddr, usize>,
+    hints: HashSet<HintedOperation>,
+    undefined: HashSet<VReg>,
+    instructions: HashMap<GuestAddr, X86InstructionBytes>,
+}
+
+impl FunctionShape {
+    /// Record the shape of `function`.
+    pub fn of(function: &SmirFunction) -> Self {
+        Self {
+            entry: function.entry,
+            blocks: function
+                .blocks
+                .iter()
+                .map(|block| (block.id, block.guest_pc))
+                .collect(),
+            addresses: operations(function).map(|(pc, _, _)| pc).collect(),
+            acts: count_acts(function),
+            hints: hints(function).map(|(operation, _)| operation).collect(),
+            undefined: undefined_reads(function),
+            instructions: function
+                .x86_instruction_bytes
+                .iter()
+                .map(|(&(_, pc), &bytes)| (pc, bytes))
+                .collect(),
+        }
+    }
+
+    /// Check a transformed function. On top of [`validate`] it must
+    ///
+    /// - keep the entry and introduce no block, block address or operation
+    ///   address: exits and profiles name the original ones,
+    /// - repeat no store and no operation with other side effects,
+    /// - read no virtual register before its definition, unless the original
+    ///   function did,
+    /// - drop the encoding hint of an operation that became another one,
+    /// - keep the bytes of the x86 instructions that it still names.
+    pub fn check(&self, function: &SmirFunction) -> Result<(), String> {
+        validate(function)?;
+        if function.entry != self.entry {
+            return Err(format!(
+                "the entry moved from {:?} to {:?}",
+                self.entry, function.entry
+            ));
+        }
+        for block in &function.blocks {
+            if self.blocks.get(&block.id) != Some(&block.guest_pc) {
+                return Err(format!(
+                    "{:?} at {:#x} is not a block of the original function",
+                    block.id, block.guest_pc
+                ));
+            }
+        }
+        for (pc, kind, _) in operations(function) {
+            if !self.addresses.contains(&pc) {
+                return Err(format!("no original operation at {pc:#x}: {kind:?}"));
+            }
+        }
+        for (pc, count) in count_acts(function) {
+            let original = self.acts.get(&pc).copied().unwrap_or(0);
+            if count > original {
+                return Err(format!(
+                    "{count} operations with side effects at {pc:#x} instead of {original}"
+                ));
+            }
+        }
+        for (operation, hint) in hints(function) {
+            if !self.hints.contains(&operation) {
+                return Err(format!(
+                    "the operation at {:#x} changed but kept the hint {hint:?}",
+                    operation.0
+                ));
+            }
+        }
+        if let Some(register) = undefined_reads(function).difference(&self.undefined).next() {
+            return Err(format!("{register:?} is read before its definition"));
+        }
+        for (&(_, pc), bytes) in &function.x86_instruction_bytes {
+            if self.instructions.get(&pc) != Some(bytes) {
+                return Err(format!("the x86 instruction at {pc:#x} changed"));
+            }
+        }
+        Ok(())
+    }
+}
+
+fn operations(
+    function: &SmirFunction,
+) -> impl Iterator<Item = (GuestAddr, &OpKind, Option<X86OpHint>)> {
+    function
+        .blocks
+        .iter()
+        .flat_map(|block| &block.ops)
+        .map(|op| (op.guest_pc, &op.kind, op.x86_hint))
+}
+
+fn count_acts(function: &SmirFunction) -> HashMap<GuestAddr, usize> {
+    let mut counts = HashMap::new();
+    for (pc, _, _) in operations(function).filter(|(_, kind, _)| acts(kind)) {
+        *counts.entry(pc).or_insert(0) += 1;
+    }
+    counts
+}
+
+fn hints(function: &SmirFunction) -> impl Iterator<Item = (HintedOperation, X86OpHint)> {
+    operations(function).filter_map(|(pc, kind, hint)| {
+        let hint = hint.filter(describes_encoding)?;
+        Some(((pc, discriminant(&hint), discriminant(kind)), hint))
+    })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::ir::FunctionBuilder;
+    use crate::ir::flags::FlagUpdate;
+    use crate::ir::types::{Address, ArchReg, FunctionId, MemWidth, OpWidth, SrcOperand, X86Reg};
+
+    const RAX: VReg = VReg::Arch(ArchReg::X86(X86Reg::Rax));
+
+    fn mov(dst: VReg, src: VReg) -> OpKind {
+        OpKind::Mov {
+            dst,
+            src: SrcOperand::Reg(src),
+            width: OpWidth::W64,
+        }
+    }
+
+    fn function(ops: Vec<OpKind>) -> SmirFunction {
+        let mut builder = FunctionBuilder::new(FunctionId(0), 0x1000);
+        for (index, kind) in ops.into_iter().enumerate() {
+            builder.push_op(0x1000 + index as u64, kind);
+        }
+        builder.set_terminator(Terminator::Return { values: Vec::new() });
+        builder.finish()
+    }
+
+    #[track_caller]
+    fn assert_rejected(result: Result<(), String>, reason: &str) {
+        let message = result.expect_err("the function is invalid");
+        assert!(message.contains(reason), "{message}");
+    }
+
+    #[test]
+    fn structure_errors_are_reported() {
+        let valid = function(vec![mov(RAX, RAX)]);
+        assert_eq!(validate(&valid), Ok(()));
+
+        let mut missing_target = valid.clone();
+        missing_target.blocks[0].set_terminator(Terminator::Branch { target: BlockId(7) });
+        assert_rejected(validate(&missing_target), "missing");
+
+        let mut missing_entry = valid.clone();
+        missing_entry.entry = BlockId(9);
+        assert_rejected(validate(&missing_entry), "entry");
+
+        let mut duplicate = valid.clone();
+        duplicate.blocks.push(valid.blocks[0].clone());
+        assert_rejected(validate(&duplicate), "twice");
+
+        let nested = function(vec![OpKind::HexagonPacketBegin, OpKind::HexagonPacketBegin]);
+        assert_rejected(validate(&nested), "opens inside");
+        let sequence = function(vec![
+            OpKind::HexagonPacketBegin,
+            OpKind::HexagonPacketCommit,
+            OpKind::HexagonPacketBegin,
+            OpKind::HexagonPacketCommit,
+        ]);
+        assert_eq!(validate(&sequence), Ok(()));
+    }
+
+    #[test]
+    fn a_shape_accepts_removals_and_rejects_additions() {
+        let store = OpKind::Store {
+            src: RAX,
+            addr: Address::Direct(RAX),
+            width: MemWidth::B8,
+        };
+        let original = function(vec![
+            mov(VReg::virt(0), RAX),
+            mov(RAX, VReg::virt(0)),
+            store.clone(),
+        ]);
+        let shape = FunctionShape::of(&original);
+        assert_eq!(shape.check(&original), Ok(()));
+
+        let mut shorter = original.clone();
+        shorter.blocks[0].ops.remove(1);
+        assert_eq!(shape.check(&shorter), Ok(()));
+
+        let mut undefined = original.clone();
+        undefined.blocks[0].ops.remove(0);
+        assert_rejected(shape.check(&undefined), "before its definition");
+        // The original function already read the register.
+        assert_eq!(FunctionShape::of(&undefined).check(&undefined), Ok(()));
+
+        let mut repeated = original.clone();
+        let copy = repeated.blocks[0].ops[2].clone();
+        repeated.blocks[0].ops.push(copy);
+        assert_rejected(shape.check(&repeated), "side effects");
+
+        let mut moved = original.clone();
+        moved.blocks[0].ops[0].guest_pc = 0x4000;
+        assert_rejected(shape.check(&moved), "no original operation");
+    }
+
+    #[test]
+    fn a_replaced_operation_must_lose_its_encoding_hint() {
+        let mut original = function(vec![OpKind::MulS {
+            dst_lo: RAX,
+            dst_hi: None,
+            src1: RAX,
+            src2: SrcOperand::Imm(1),
+            width: OpWidth::W64,
+            flags: FlagUpdate::None,
+        }]);
+        original.blocks[0].ops[0].x86_hint = Some(X86OpHint::ImulImm8);
+        let shape = FunctionShape::of(&original);
+        let mut replaced = original.clone();
+        replaced.blocks[0].ops[0].kind = mov(RAX, RAX);
+        assert_rejected(shape.check(&replaced), "kept the hint");
+        replaced.blocks[0].ops[0].x86_hint = None;
+        assert_eq!(shape.check(&replaced), Ok(()));
+    }
+
+    #[test]
+    fn reads_are_undefined_when_one_path_skips_the_definition() {
+        // Block 0 branches to 1 or 2; only 1 defines the register; 3 reads it.
+        let mut builder = FunctionBuilder::new(FunctionId(0), 0x1000);
+        let blocks: Vec<BlockId> = (1..4)
+            .map(|index| builder.create_block(0x1000 + index * 0x10))
+            .collect();
+        builder.set_terminator(Terminator::CondBranch {
+            cond: RAX,
+            true_target: blocks[0],
+            false_target: blocks[1],
+        });
+        builder.switch_to_block(blocks[0]);
+        builder.push_op(0x1010, mov(VReg::virt(3), RAX));
+        builder.set_terminator(Terminator::Branch { target: blocks[2] });
+        builder.switch_to_block(blocks[1]);
+        builder.set_terminator(Terminator::Branch { target: blocks[2] });
+        builder.switch_to_block(blocks[2]);
+        builder.push_op(0x1030, mov(RAX, VReg::virt(3)));
+        builder.set_terminator(Terminator::Return { values: Vec::new() });
+        let mut function = builder.finish();
+        assert_eq!(undefined_reads(&function), HashSet::from([VReg::virt(3)]));
+
+        // A definition in the entry block covers both paths.
+        let definition = function.blocks[1].ops[0].clone();
+        function.blocks[0].ops.push(definition);
+        assert!(undefined_reads(&function).is_empty());
+    }
+}

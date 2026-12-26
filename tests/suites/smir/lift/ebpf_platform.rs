@@ -117,16 +117,18 @@ fn config(endian: Endian) -> EbpfConfig {
 
 /// Final exit, `r3`, and instruction count on the direct CPU.
 fn direct(program: &[u8], config: &EbpfConfig) -> (Result<u64, EbpfTrap>, u64, u64) {
-    let mut memory = FlatMemory::new(64);
-    memory.load(0, program);
-    let mut cpu = EbpfCpu::new(config.clone());
-    cpu.regs.r[3] = SENTINEL;
-    let exit = match cpu.run(&mut memory) {
-        EbpfExit::Exit { r0 } => Ok(r0),
-        EbpfExit::Trap(trap) => Err(trap),
-        other => panic!("unexpected exit {other:?}"),
-    };
-    (exit, cpu.regs.r[3], cpu.insn_count)
+    on_each_cpu(|run| {
+        let mut memory = FlatMemory::new(64);
+        memory.load(0, program);
+        let mut cpu = EbpfCpu::new(config.clone());
+        cpu.regs.r[3] = SENTINEL;
+        let exit = match run(&mut cpu, &mut memory) {
+            EbpfExit::Exit { r0 } => Ok(r0),
+            EbpfExit::Trap(trap) => Err(trap),
+            other => panic!("unexpected exit {other:?}"),
+        };
+        (exit, cpu.regs.r[3], cpu.insn_count)
+    })
 }
 
 fn lift(program: &[u8], config: &EbpfConfig, opt: OptLevel) -> SmirInterpreter {
@@ -230,28 +232,30 @@ fn btf_helper_calls_exit_and_resume_identically_on_every_plane() {
                 ..EbpfConfig::default()
             };
 
-            let mut memory = FlatMemory::new(64);
-            memory.load(0, &program);
-            let mut cpu = EbpfCpu::new(config.clone());
-            let first = cpu.run(&mut memory);
-            match key {
-                EbpfHelperKey::Static(id) => {
-                    assert_eq!(
-                        first,
-                        EbpfExit::Syscall {
-                            key: id,
-                            next_pc: 16
-                        }
-                    )
+            let direct_count = on_each_cpu(|run| {
+                let mut memory = FlatMemory::new(64);
+                memory.load(0, &program);
+                let mut cpu = EbpfCpu::new(config.clone());
+                let first = run(&mut cpu, &mut memory);
+                match key {
+                    EbpfHelperKey::Static(id) => {
+                        assert_eq!(
+                            first,
+                            EbpfExit::Syscall {
+                                key: id,
+                                next_pc: 16
+                            }
+                        )
+                    }
+                    EbpfHelperKey::Btf(id) => {
+                        assert_eq!(first, EbpfExit::BtfHelper { id, next_pc: 16 })
+                    }
                 }
-                EbpfHelperKey::Btf(id) => {
-                    assert_eq!(first, EbpfExit::BtfHelper { id, next_pc: 16 })
-                }
-            }
-            assert_eq!((cpu.regs.pc, cpu.insn_count), (16, 2));
-            cpu.regs.r[0] = 100 + cpu.regs.r[1];
-            assert_eq!(cpu.run(&mut memory), EbpfExit::Exit { r0: 106 });
-            let direct_count = cpu.insn_count;
+                assert_eq!((cpu.regs.pc, cpu.insn_count), (16, 2));
+                cpu.regs.r[0] = 100 + cpu.regs.r[1];
+                assert_eq!(run(&mut cpu, &mut memory), EbpfExit::Exit { r0: 106 });
+                cpu.insn_count
+            });
 
             for opt in [OptLevel::O0, OptLevel::O1, OptLevel::O2] {
                 let mut interpreter = lift(&program, &config, opt);
@@ -280,16 +284,18 @@ fn btf_helper_calls_exit_and_resume_identically_on_every_plane() {
 fn registered_btf_helpers_run_in_their_own_namespace() {
     for endian in [Endian::Little, Endian::Big] {
         let program = helper_program(2, endian);
-        let mut memory = FlatMemory::new(64);
-        memory.load(0, &program);
-        let mut cpu = EbpfCpu::new(EbpfConfig {
-            endian,
-            ..EbpfConfig::default()
+        let result = on_each_cpu(|run| {
+            let mut memory = FlatMemory::new(64);
+            memory.load(0, &program);
+            let mut cpu = EbpfCpu::new(EbpfConfig {
+                endian,
+                ..EbpfConfig::default()
+            });
+            // A static helper with the same ID must not satisfy the BTF call.
+            cpu.register_syscall(77, |_, _| Ok(999));
+            cpu.register_btf_helper(77, |registers, _| Ok(100 + registers[1]));
+            (run(&mut cpu, &mut memory), cpu.insn_count)
         });
-        // A static helper with the same ID must not satisfy the BTF call.
-        cpu.register_syscall(77, |_, _| Ok(999));
-        cpu.register_btf_helper(77, |registers, _| Ok(100 + registers[1]));
-        assert_eq!(cpu.run(&mut memory), EbpfExit::Exit { r0: 106 });
-        assert_eq!(cpu.insn_count, 4);
+        assert_eq!(result, (EbpfExit::Exit { r0: 106 }, 4));
     }
 }

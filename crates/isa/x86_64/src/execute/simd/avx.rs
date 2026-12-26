@@ -279,8 +279,7 @@ pub fn vmovdqu_store(
     if vex_l == 0 {
         // 128-bit XMM
         if is_memory {
-            vcpu.write_mem(addr, vcpu.regs.xmm[xmm_src][0], 8)?;
-            vcpu.write_mem(addr + 8, vcpu.regs.xmm[xmm_src][1], 8)?;
+            vcpu.store_words(addr, vcpu.regs.xmm[xmm_src])?;
         } else {
             let xmm_dst = rm as usize;
             vcpu.regs.xmm[xmm_dst][0] = vcpu.regs.xmm[xmm_src][0];
@@ -291,10 +290,7 @@ pub fn vmovdqu_store(
     } else {
         // 256-bit YMM
         if is_memory {
-            vcpu.write_mem(addr, vcpu.regs.xmm[xmm_src][0], 8)?;
-            vcpu.write_mem(addr + 8, vcpu.regs.xmm[xmm_src][1], 8)?;
-            vcpu.write_mem(addr + 16, vcpu.regs.ymm_high[xmm_src][0], 8)?;
-            vcpu.write_mem(addr + 24, vcpu.regs.ymm_high[xmm_src][1], 8)?;
+            vcpu.store_words(addr, vcpu.ymm_words(xmm_src))?;
         } else {
             let xmm_dst = rm as usize;
             vcpu.regs.xmm[xmm_dst][0] = vcpu.regs.xmm[xmm_src][0];

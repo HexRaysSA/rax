@@ -759,6 +759,7 @@ impl Engine {
         let translation = arch::is_user(mode).then(|| {
             Arc::new(RegionTranslation::new(
                 regions.iter().map(|r| (r.base, r.size, r.perms)).collect(),
+                new_mem.clone(),
             ))
         });
         let mut vcpu = match crate::arch::build_vcpu(

@@ -426,6 +426,7 @@ fn lower(
 
 #[test]
 fn all_2_304_scanner_domain_kind_width_operand_mask_and_optimization_cells_lower() {
+    let _borrowed = crate::lower::BorrowedOperands::new();
     let cases = scanner_cases();
     assert_eq!(cases.len(), 768);
     let mut lowered = 0usize;
@@ -435,8 +436,7 @@ fn all_2_304_scanner_domain_kind_width_operand_mask_and_optimization_cells_lower
             assert_exact_graph(&function, case);
             let (code, _, _) = lower(&function, case);
             assert!(
-                code.windows(5)
-                    .any(|window| window == [0xBA, 0x20, 0, 0, 0]),
+                code.windows(5).any(|window| window[..2] == [0xB8, 0x20]),
                 "{level:?} {case:?}: missing reserved vector index"
             );
             assert!(
@@ -820,6 +820,7 @@ fn classifier_gate_and_lowerer_fail_closed_for_graph_and_provenance_invariants()
 
 #[test]
 fn ignored_is4_low_nibble_is_semantically_unbound_but_replayed_exactly() {
+    let _borrowed = crate::lower::BorrowedOperands::new();
     let base = BlendMemoryCase {
         blend: Blend::PackedDouble,
         width: VecWidth::V256,

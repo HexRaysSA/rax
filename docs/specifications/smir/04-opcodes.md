@@ -34,7 +34,7 @@ Integer arithmetic uses explicit `OpWidth`. Results are masked to the operation 
 - `Add/Sub/Adc/Sbb/Neg/Inc/Dec` MAY update flags according to `FlagUpdate`.
 - `Cmp` computes flags without storing a result.
 - `MulU/MulS` can write low and optional high results.
-- `DivU/DivS` represent single-width division in generic SMIR. x86 double-width `RDX:RAX` division is not safely modeled by the current generic variant and is excluded from the native JIT whitelist.
+- `DivU/DivS` represent single-width division in generic SMIR. The guest decides what a divisor of zero does: x86 and SBPF raise their exception, Arm has the quotient 0, and RISC-V has a quotient with all bits set. The remainder of Arm and RISC-V is then the dividend. For them the signed quotient of the least number and -1 is the least number, with the remainder 0. x86 double-width `RDX:RAX` division is not safely modeled by the current generic variant and is excluded from the native JIT whitelist.
 - `MulAdd/MulSub` represent fused integer multiply-accumulate/subtract patterns for RISC/DSP lifting.
 
 ## 4. Bitwise and bit manipulation
@@ -43,7 +43,7 @@ Logical operations are width-masked. `Test` is an AND-for-flags operation. Bit-m
 
 ## 5. Shifts and rotates
 
-Shift counts use source-architecture semantics. Lowerers must preserve masking and undefined/unchanged flag behavior where specified by the source architecture. Hexagon-specific bidirectional and saturating shifts encode signed variable-count behavior that cannot be reduced to a single conventional left/right shift.
+`Shl`, `Shr` and `Sar` use the low 6 bits of their count, and for x86 and eBPF below a width of 64 bits the low 5. A 32-bit shift by 32 to 63 therefore shifts out the whole value in the functions of the other guests. A lifter whose instruction uses fewer bits reduces the count with an `And`, as the RISC-V lifter does for the shifts of RV32 and the word shifts of RV64. Lowerers must preserve masking and undefined/unchanged flag behavior where specified by the source architecture. Hexagon-specific bidirectional and saturating shifts encode signed variable-count behavior that cannot be reduced to a single conventional left/right shift.
 
 ## 6. Data movement
 
@@ -64,7 +64,8 @@ Atomic operations carry `MemoryOrder`. `LoadExclusive`/`StoreExclusive` use the 
 Generic scalar FP variants exist for common arithmetic and conversions. For source ISAs whose behavior depends on exact flags, dynamic rounding, NaN-boxing, or non-native rounding, lifters may emit architecture-exact variants instead of generic `FAdd`/`FMul` forms.
 
 - `FMin`/`FMax` return the number if one input is a quiet NaN, as AArch64 `FMINNM`/`FMAXNM` do. The AArch64 lifter leaves scalar `FMIN`/`FMAX`, which return the NaN, to the interpreter.
-- `FCmp` with `signaling` set raises Invalid Operation for a quiet NaN too, as `FCMPE` does. Native code honors it. The SMIR interpreter computes only the flags and does not model the FP status of this operation.
+- `FCmp` with `signaling` set raises Invalid Operation for a quiet NaN too, as `FCMPE` does. Native code and the interpreter for AArch64 guests honor it.
+- For an AArch64 guest, the generic scalar operations and the vector operations with FP elements mean the A64 instruction with the same name, including rounding, NaNs, flushing and status (`08-interpretation.md`, section 7).
 
 ## 10. Vector and SIMD
 

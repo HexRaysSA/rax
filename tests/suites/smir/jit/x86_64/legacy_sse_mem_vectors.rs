@@ -114,7 +114,9 @@ fn jit_legacy_sha_memory_sources_match_direct_under_sse_and_avx_bridges() {
     jit_mis.set_regs(&regs).unwrap();
     assert!(jit_mis.jit_try_block().expect("misaligned SHA-NI"));
     assert_eq!(jit_mis.get_regs().unwrap().rip, sha_pc);
-    let err = jit_mis.step().expect_err("misaligned SHA-NI must #GP(0)");
+    let err = jit_mis
+        .step_with_faults()
+        .expect_err("misaligned SHA-NI must #GP(0)");
     assert!(
         format!("{err:?}").contains("IDT entry 13 not present"),
         "expected #GP(0), got {err:?}"
@@ -206,7 +208,7 @@ fn jit_legacy_pclmulqdq_memory_sources_match_direct_and_enforce_alignment() {
     assert!(jit_mis.jit_try_block().expect("misaligned PCLMULQDQ"));
     assert_eq!(jit_mis.get_regs().unwrap().rip, pc);
     let err = jit_mis
-        .step()
+        .step_with_faults()
         .expect_err("misaligned PCLMULQDQ must #GP(0)");
     assert!(
         format!("{err:?}").contains("IDT entry 13 not present"),

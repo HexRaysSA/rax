@@ -197,6 +197,91 @@ fn jit_wrmsr_matches_direct_for_every_profiled_nonvolatile_selector() {
     }
 }
 
+/// CPU with a local APIC in x2APIC mode, as machines with a shared APIC use it.
+fn x2apic_vcpu(memory: Arc<GuestMemoryMmap>) -> X86_64Vcpu {
+    use rax_devices_pc::lapic::LocalApic;
+
+    let mut vcpu = test_vcpu(memory);
+    let lapic = Arc::new(std::sync::Mutex::new(LocalApic::new(0)));
+    vcpu.mmu.attach_local_apic(lapic);
+    vcpu.apic_base |= crate::identity::APIC_BASE_EXTD;
+    vcpu
+}
+
+#[test]
+fn jit_wrmsr_refuses_the_direct_change_from_x2apic_to_xapic_mode() {
+    use crate::identity::APIC_BASE_EXTD;
+
+    // Intel SDM Vol. 3, 12.12.5: x2APIC mode ends only through the disabled
+    // state, and a WRMSR that would enter xAPIC mode raises #GP(0).
+    let x2apic = APIC_BASE_PROFILE_VALUE | APIC_BASE_EXTD;
+    for (value, accepted) in [(x2apic, true), (APIC_BASE_PROFILE_VALUE, false)] {
+        let memory = memory_with_code(&[0x0F, 0x30, 0xEB, 0x00, 0xF4]);
+        let mut direct = x2apic_vcpu(memory.clone());
+        let mut native = x2apic_vcpu(memory);
+        install_msr_inputs(&mut direct, IA32_APIC_BASE, value);
+        install_msr_inputs(&mut native, IA32_APIC_BASE, value);
+
+        let before = native.apic_base;
+        let direct_retired = matches!(direct.step(), Ok(None)) && direct.regs.rip == 2;
+        assert_eq!(direct_retired, accepted, "direct WRMSR of {value:#x}");
+        let region = native
+            .jit_compile_region()
+            .expect("compile WRMSR region")
+            .expect("WRMSR region must be native eligible");
+        native.jit_run_region_native(&region);
+
+        assert_eq!(native.apic_base, direct.apic_base, "value {value:#x}");
+        if accepted {
+            assert_eq!(native.regs.rip, 2);
+            assert_eq!(native.apic_base, value);
+        } else {
+            assert_eq!(native.regs.rip, 0, "the interpreter raises #GP(0)");
+            assert_eq!(native.apic_base, before);
+        }
+    }
+}
+
+#[test]
+fn jit_msr_helper_reaches_the_x2apic_registers() {
+    // Task priority, end of interrupt, spurious vector and self IPI.
+    for (index, value) in [(0x808, 0x20), (0x80B, 0), (0x80F, 0x1FF), (0x83F, 0x45)] {
+        let memory = memory_with_code(&[0x0F, 0x30, 0xEB, 0x00, 0xF4]);
+        let mut direct = x2apic_vcpu(memory.clone());
+        let mut native = x2apic_vcpu(memory);
+        install_msr_inputs(&mut direct, index, value);
+        install_msr_inputs(&mut native, index, value);
+        assert!(direct.step().expect("direct WRMSR").is_none());
+        let region = native.jit_compile_region().unwrap().expect("WRMSR region");
+        native.jit_run_region_native(&region);
+        assert_eq!(native.regs.rip, 2, "MSR {index:#x} commits natively");
+        assert_eq!(
+            native.mmu.task_priority().unwrap(),
+            direct.mmu.task_priority().unwrap(),
+            "MSR {index:#x}"
+        );
+    }
+
+    // Local APIC ID, version, task priority and spurious vector.
+    for index in [0x802, 0x803, 0x808, 0x80F] {
+        let memory = memory_with_code(&[0x0F, 0x32, 0xEB, 0x00, 0xF4]);
+        let mut direct = x2apic_vcpu(memory.clone());
+        let mut native = x2apic_vcpu(memory);
+        install_msr_inputs(&mut direct, index, u64::MAX);
+        install_msr_inputs(&mut native, index, u64::MAX);
+        assert!(direct.step().expect("direct RDMSR").is_none());
+        assert!(direct.step().expect("direct handoff branch").is_none());
+        let region = native.jit_compile_region().unwrap().expect("RDMSR region");
+        native.jit_run_region_native(&region);
+        assert_eq!(
+            scalar_state(&native),
+            scalar_state(&direct),
+            "MSR {index:#x}"
+        );
+        assert_eq!(native.regs.rip, 4, "MSR {index:#x} completes natively");
+    }
+}
+
 #[test]
 fn jit_rdmsr_matches_direct_and_zero_extends_for_every_stable_selector() {
     let selectors = [
@@ -428,6 +513,7 @@ fn jit_callout_roundtrips_callee_msr_state_back_into_native_execution() {
         install_msr_inputs(vcpu, IA32_STAR, value);
     }
     native.set_jit_call(true);
+    native.set_jit_chained_calls(false);
 
     for _ in 0..5 {
         assert!(
@@ -441,6 +527,7 @@ fn jit_callout_roundtrips_callee_msr_state_back_into_native_execution() {
         .jit_compile_region()
         .expect("compile MSR callout region")
         .expect("MSR callout region must be native eligible");
+    settle_source(&mut native, &region);
     native.jit_run_region_native(&region);
 
     assert_eq!(native.sregs.star, value);
@@ -461,12 +548,14 @@ fn jit_verify_snapshots_compares_and_adopts_callout_only_msr_state() {
     let mut vcpu = test_vcpu(memory_with_code(&code));
     install_msr_inputs(&mut vcpu, IA32_STAR, value);
     vcpu.set_jit_call(true);
+    vcpu.set_jit_chained_calls(false);
 
     let region = vcpu
         .jit_compile_region()
         .expect("compile callout-only WRMSR region")
         .expect("callout-only WRMSR region must be native eligible");
     assert!(!region.uses_timestamp, "outer region contains no MSR read");
+    settle_source(&mut vcpu, &region);
     vcpu.jit_run_region_verified(&region);
 
     assert_eq!(vcpu.sregs.star, value);

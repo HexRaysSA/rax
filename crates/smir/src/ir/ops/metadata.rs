@@ -204,6 +204,9 @@ impl OpKind {
             OpKind::HvxIndexed(op) => op.dests(),
             OpKind::HvxMemory(op) => op.dests(),
             OpKind::ArmPauth(operation) => operation.destinations(),
+            OpKind::ArmHost(operation) => operation.destinations(),
+            OpKind::ArmHostAccess(access) => access.destinations(),
+            OpKind::ArmRuntime(operation) => operation.destinations(),
             OpKind::ArmInstructionBegin { .. } | OpKind::ArmInstructionCommit { .. } => {
                 crate::ir::ops::arm_boundary_state()
             }
@@ -767,7 +770,9 @@ impl OpKind {
                     | X86X87ControlKind::LoadEnvironment(_)
                     | X86X87ControlKind::StoreEnvironment(_)
                     | X86X87ControlKind::RestoreState(_)
-                    | X86X87ControlKind::SaveState(_),
+                    | X86X87ControlKind::SaveState(_)
+                    | X86X87ControlKind::Wait
+                    | X86X87ControlKind::NoOperation { .. },
                 ..
             }
             | OpKind::X86X87Data { .. }
@@ -835,6 +840,8 @@ impl OpKind {
                 OpKind::ArmInstructionBegin { .. }
                     | OpKind::ArmInstructionCommit { .. }
                     | OpKind::ArmPauth(..)
+                    | OpKind::ArmHostAccess(..)
+                    | OpKind::ArmRuntime(..)
                     | OpKind::EbpfInstruction { .. }
                     | OpKind::HvxIndexed(..)
                     | OpKind::HvxMemory(..)
@@ -890,7 +897,9 @@ impl OpKind {
                             | X86X87ControlKind::StoreControlWord
                             | X86X87ControlKind::StoreStatusWord
                             | X86X87ControlKind::StoreEnvironment(_)
-                            | X86X87ControlKind::SaveState(_),
+                            | X86X87ControlKind::SaveState(_)
+                            | X86X87ControlKind::Wait
+                            | X86X87ControlKind::NoOperation { .. },
                         ..
                     }
                     | OpKind::X86X87Data { .. }
@@ -964,6 +973,12 @@ impl OpKind {
         }
         if let OpKind::HvxMemory(op) = self {
             return op.is_load();
+        }
+        if let OpKind::ArmHostAccess(access) = self {
+            return access.reads();
+        }
+        if let OpKind::ArmRuntime(operation) = self {
+            return operation.reads_memory();
         }
         if let OpKind::ArmPauth(operation) = self {
             return matches!(
@@ -1100,6 +1115,12 @@ impl OpKind {
         }
         if let OpKind::HvxMemory(op) = self {
             return !op.is_load();
+        }
+        if let OpKind::ArmHostAccess(access) = self {
+            return access.writes();
+        }
+        if let OpKind::ArmRuntime(operation) = self {
+            return operation.writes_memory();
         }
         matches!(
             self,

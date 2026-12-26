@@ -105,91 +105,6 @@ pub(crate) fn fp_status_mulx(esize: usize, a: u64, b: u64, result: u64) -> u32 {
     }
 }
 
-pub(crate) fn fp_status_recps_rsqrts(
-    esize: usize,
-    rsqrt: bool,
-    a: u64,
-    b: u64,
-    result: u64,
-) -> u32 {
-    if fp_is_snan_bits(esize, a) || fp_is_snan_bits(esize, b) {
-        return FPSR_IOC;
-    }
-    if fp_is_nan_bits(esize, a) || fp_is_nan_bits(esize, b) {
-        return 0;
-    }
-    let inf_zero = (fp_is_zero_bits(esize, a) && fp_is_inf_bits(esize, b))
-        || (fp_is_inf_bits(esize, a) && fp_is_zero_bits(esize, b));
-    if inf_zero {
-        return 0;
-    }
-    if !fp_is_finite_bits(esize, a) || !fp_is_finite_bits(esize, b) {
-        return 0;
-    }
-    if esize == 8 {
-        if fp64_is_inf(result) {
-            return FPSR_OFC | FPSR_IXC;
-        }
-        let addend = if rsqrt {
-            3.0f64.to_bits()
-        } else {
-            2.0f64.to_bits()
-        };
-        let target = if rsqrt {
-            (f64::from_bits(result) * 2.0).to_bits()
-        } else {
-            result
-        };
-        if fp64_fma_exact(addend, fp_neg_bits(a, 64), b, target) {
-            let product = fp_three_same_f64(FpKind::Mul, a, b, 0);
-            if product != 0 && fp64_operand_lost(addend, product) {
-                return FPSR_IXC;
-            }
-            if fp64_is_zero(product) && !fp64_is_zero(a) && !fp64_is_zero(b) {
-                return FPSR_IXC;
-            }
-            return 0;
-        }
-        return FPSR_IXC;
-    }
-    let x = sve_fp_to_f64(esize, a);
-    let y = sve_fp_to_f64(esize, b);
-    let exact = if rsqrt {
-        (3.0 - x * y) * 0.5
-    } else {
-        2.0 - x * y
-    };
-    let status = fp_status_from_exact_f64(esize, exact, result);
-    if status == 0 && esize == 4 {
-        let a32 = a as u32;
-        let b32 = b as u32;
-        if ((fp32_is_tiny(a32) && !fp32_is_zero(a32) && fp32_is_finite(b32) && !fp32_is_zero(b32))
-            || (fp32_is_tiny(b32)
-                && !fp32_is_zero(b32)
-                && fp32_is_finite(a32)
-                && !fp32_is_zero(a32)))
-        {
-            return FPSR_IXC;
-        }
-        let product = fp_three_same_f32(FpKind::Mul, fp_neg_bits(a, 32) as u32, b as u32, 0) as u64;
-        let addend = if rsqrt {
-            3.0f32.to_bits()
-        } else {
-            2.0f32.to_bits()
-        };
-        if !fp32_is_zero(product as u32) && fp32_operand_lost(addend, product as u32) {
-            return FPSR_IXC;
-        }
-        if fp32_is_zero(product as u32) && !fp32_is_zero(a32) && !fp32_is_zero(b32) {
-            return FPSR_IXC;
-        }
-        if !rsqrt && product == result && !fp32_is_zero(product as u32) {
-            return FPSR_IXC;
-        }
-    }
-    status
-}
-
 pub(crate) fn fp_three_same_status(
     esize: usize,
     kind: FpKind,
@@ -346,8 +261,15 @@ pub(crate) fn fp_status_estimate(esize: usize, rsqrt: bool, a: u64, result: u64)
     if fp_is_zero_bits(esize, a) {
         return FPSR_DZC;
     }
-    if fp_is_finite_bits(esize, a) && fp_is_inf_bits(esize, result) {
+    // An estimate has eight fraction bits, so only the result of an overflow is
+    // the largest finite number.
+    let is_largest = fp_is_finite_bits(esize, result) && fp_is_inf_bits(esize, result + 1);
+    if fp_is_finite_bits(esize, a) && (fp_is_inf_bits(esize, result) || is_largest) {
         return FPSR_OFC | FPSR_IXC;
+    }
+    if fp_is_finite_bits(esize, a) && fp_is_zero_bits(esize, result) {
+        // FPRecipEstimate flushed the denormal reciprocal of a large value.
+        return FPSR_UFC;
     }
     0
 }
@@ -372,7 +294,8 @@ pub(crate) fn fp16_two_reg_status(u: u32, a_bit: u32, opcode: u32, s: u16, r: u1
         (1, 1, 0b11111) => return fp_status_unop(2, Some(Fsqrt), s as u64, r as u64),
         (0, 1, 0b11101) => return fp_status_estimate(2, false, s as u64, r as u64),
         (1, 1, 0b11101) => return fp_status_estimate(2, true, s as u64, r as u64),
-        (0, 1, 0b01101) => {
+        // FCMEQ and FRECPX.
+        (0, 1, 0b01101 | 0b11111) => {
             return if fp16_is_snan(s) { FPSR_IOC } else { 0 };
         }
         (0, 1, 0b01100) | (0, 1, 0b01110) | (1, 1, 0b01100) | (1, 1, 0b01101) => {
@@ -434,7 +357,7 @@ pub(crate) fn fp16_two_reg_status_with_fpcr(
         (1, 1, 0b11111) => fp_status_unop_f16(Some(Fsqrt), sf, r),
         (0, 1, 0b11101) => {
             let sf = fp16_flush_input_with_fpcr(s, fpcr);
-            let raw_r = fp16_recpe(sf);
+            let raw_r = fp16_recpe(sf, fpcr);
             let (_, status) = fp16_flush_output_status_with_fpcr(
                 raw_r,
                 fp_status_estimate_with_fpcr(2, false, s as u64, raw_r as u64, fpcr),
@@ -549,10 +472,11 @@ pub(crate) fn fp_status_bfcvt(src: u32, result: u16) -> u32 {
         return 0;
     }
 
-    let result_abs = result & 0x7FFF;
-    if result_abs == 0x7F80 {
+    // Tininess is detected before rounding, and both formats have the same
+    // exponents, so it depends on the source.
+    if result & 0x7FFF == 0x7F80 {
         FPSR_OFC | FPSR_IXC
-    } else if (result_abs & 0x7F80) == 0 {
+    } else if src & 0x7F80_0000 == 0 {
         FPSR_UFC | FPSR_IXC
     } else {
         FPSR_IXC

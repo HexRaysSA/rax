@@ -63,7 +63,7 @@ pub fn xchg_rax_r(
     opcode: u8,
 ) -> Result<Option<VcpuExit>> {
     let op_size = ctx.op_size;
-    let reg = (opcode - 0x90) | ctx.rex_b();
+    let reg = (opcode - 0x90) | ctx.any_rex_b();
     let rax_val = vcpu.get_reg(0, op_size);
     let reg_val = vcpu.get_reg(reg, op_size);
     vcpu.set_reg(0, reg_val, op_size);

@@ -77,13 +77,9 @@ impl X86_64Lowerer {
         self.code.emit_u8(0x9C); // pushfq
         self.emit_spill_legacy_gprs_to_state_from_rax(8);
         {
+            let width = self.system_register_width();
             let mut emitter = X86Emitter::new(&mut self.code);
-            emitter.emit_mov_rm(
-                PhysReg::Rdx,
-                PhysReg::Rax,
-                i32::from(source) * 8,
-                OpWidth::W64,
-            );
+            emitter.emit_mov_rm(PhysReg::Rdx, PhysReg::Rax, i32::from(source) * 8, width);
         }
 
         let mut faults = Vec::with_capacity(4);
@@ -152,6 +148,6 @@ impl X86_64Lowerer {
         self.emit_native_exit(op.guest_pc);
 
         self.patch_rel32_to_current(done)?;
-        Ok(())
+        self.emit_x86_source_check()
     }
 }

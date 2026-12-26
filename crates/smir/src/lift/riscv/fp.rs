@@ -579,7 +579,7 @@ impl RiscVLifter {
                         bytes: insn.to_le_bytes().to_vec(),
                     });
                 }
-                self.emit_rvfp(&d, addr, ctx, &mut ops);
+                self.emit_rvfp(&d, addr, ctx, &mut ops)?;
             }
         }
         Ok((ops, ControlFlow::NextInsn))
@@ -607,7 +607,7 @@ impl RiscVLifter {
             });
         }
         let mut ops = Vec::new();
-        self.emit_rvfp(&d, addr, ctx, &mut ops);
+        self.emit_rvfp(&d, addr, ctx, &mut ops)?;
         Ok((ops, ControlFlow::NextInsn))
     }
 }

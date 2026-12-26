@@ -227,7 +227,7 @@ fn jit_mov_from_debug_register_fault_guards_are_precise_and_noncommitting() {
 }
 
 #[test]
-fn jit_rejects_mov_from_debug_register_outside_cs_l() {
+fn jit_mov_from_debug_register_is_32_bits_wide_outside_cs_l() {
     let memory = memory_with_code(&[0x66, 0x0F, 0x21, 0xD0, 0xEB, 0x00, 0xF4]);
     let mut long_mode = test_vcpu(memory.clone());
     assert!(
@@ -240,11 +240,12 @@ fn jit_rejects_mov_from_debug_register_outside_cs_l() {
     compatibility.sregs.cs.db = true;
     compatibility.sregs.dr2 = 0xFFFF_AAAA_8765_4321;
     compatibility.regs.rax = u64::MAX;
-    assert!(
-        compatibility.jit_compile_region().unwrap().is_none(),
-        "compatibility-mode MOV-from-DR must remain on the 32-bit direct path"
-    );
-    assert!(compatibility.step().unwrap().is_none());
+    let region = compatibility
+        .jit_compile_region()
+        .unwrap()
+        .expect("compatibility-mode MOV-from-DR runs natively");
+    compatibility.jit_run_region_native(&region);
+    assert_eq!(compatibility.regs.rip, 6);
     assert_eq!(compatibility.regs.rax, 0x8765_4321);
 }
 
@@ -264,6 +265,7 @@ fn jit_mov_from_debug_register_observes_direct_callout_writes() {
     let mut native = test_vcpu(memory);
     for vcpu in [&mut direct, &mut native] {
         vcpu.set_jit_call(true);
+        vcpu.set_jit_chained_calls(false);
         vcpu.regs.rax = 0xCAFE_BABE_1234_5678;
         vcpu.regs.rbx = 0;
     }
@@ -273,6 +275,7 @@ fn jit_mov_from_debug_register_observes_direct_callout_writes() {
         .jit_compile_region()
         .expect("compile debug-register callout region")
         .expect("callout followed by MOV-from-DR must be native eligible");
+    settle_source(&mut native, &region);
     native.jit_run_region_native(&region);
 
     assert_eq!(native.sregs.dr2, direct.sregs.dr2);

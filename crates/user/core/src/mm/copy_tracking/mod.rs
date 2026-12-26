@@ -23,6 +23,7 @@ impl AddressSpace {
                     slot.fetch_or(PTE_TRACK_PRIVATE, Ordering::AcqRel);
                 }
             });
+        self.advance_mapping_epoch();
         Ok(())
     }
 

@@ -5,6 +5,10 @@ use crate::lift::x86_64::*;
 use crate::ir::flags::FlagUpdate;
 use crate::ir::ops::{X86SsePrefix, X86VecMap};
 use crate::lift::LiftError;
+use rax_model_x86_64::simd::operand_size::w_sizes_general_operand;
+use rax_model_x86_64::simd::register_fields::{
+    evex_reg_is_general, evex_rm_is_general, evex_vvvv_is_unused, vex_vvvv_is_unused,
+};
 
 // ============================================================================
 // Prefix Decoding
@@ -95,6 +99,10 @@ pub struct X86Prefix {
     pub(crate) evex_mem_base_high: bool,
     /// Fifth EVEX memory-index bit (Intel APX EVEX.X4 = !EVEX.U).
     pub(crate) evex_mem_index_high: bool,
+    /// Whether ModRM.reg selects one of the general registers R16 to R31.
+    pub(crate) evex_gpr_reg_high: bool,
+    /// Whether ModRM.rm selects one of the general registers R16 to R31.
+    pub(crate) evex_gpr_rm_high: bool,
     /// Architectural decode/lift mode (`Mode64` or `Mode32`).
     pub mode: X86LiftMode,
     /// Cursor position after prefixes
@@ -124,6 +132,10 @@ pub(crate) struct VecPrefix {
     pub(crate) rm_high: bool,
     pub(crate) mem_base_high: bool,
     pub(crate) mem_index_high: bool,
+    /// Extensions of ModRM.reg and ModRM.rm to the general registers R16 to
+    /// R31. `reg_high` and `rm_high` extend vector registers.
+    pub(crate) gpr_reg_high: bool,
+    pub(crate) gpr_rm_high: bool,
     pub(crate) v_high: bool,
     pub(crate) address_size_override: bool,
     pub(crate) segment_override: Option<u8>,
@@ -139,6 +151,8 @@ impl VecPrefix {
             segment_override: self.segment_override,
             evex_mem_base_high: self.mem_base_high,
             evex_mem_index_high: self.mem_index_high,
+            evex_gpr_reg_high: self.gpr_reg_high,
+            evex_gpr_rm_high: self.gpr_rm_high,
             mode: self.mode,
             cursor,
             ..X86Prefix::default()
@@ -395,8 +409,9 @@ impl X86Prefix {
 
     /// Compute operand size for near control-flow instructions (`CALL`, `RET`,
     /// `JMP`, `Jcc`). Matches direct `execute/control/call.rs::near_branch_op_size`:
-    /// in 64-bit mode `REX.W` is ignored and only `66h` narrows 8 -> 2; in
-    /// 32-bit mode `66h` narrows 4 -> 2; in 16-bit mode `66h` widens 2 -> 4.
+    /// 64-bit mode forces 64 bits regardless of `66h` and `REX.W` (Intel SDM
+    /// Vol. 1 §6.4.7); in 32-bit mode `66h` narrows 4 -> 2; in 16-bit mode
+    /// `66h` widens 2 -> 4.
     #[inline]
     pub(crate) fn near_branch_op_size(&self) -> u8 {
         match self.mode {
@@ -414,13 +429,7 @@ impl X86Prefix {
                     4
                 }
             }
-            X86LiftMode::Mode64 => {
-                if self.operand_size_override {
-                    2
-                } else {
-                    8
-                }
-            }
+            X86LiftMode::Mode64 => 8,
         }
     }
 
@@ -568,6 +577,26 @@ pub(crate) fn build_rex(r: u8, x: u8, b: u8, w: bool) -> Option<u8> {
     if rex == 0x40 { None } else { Some(rex) }
 }
 
+/// W bit in `payload`, the last VEX or the second EVEX payload byte. It is
+/// clear where the instruction ignores it outside 64-bit mode.
+fn vector_w(mode: X86LiftMode, map: u8, payload: u8, opcode: Option<&u8>) -> bool {
+    let ignored = mode != X86LiftMode::Mode64
+        && opcode.is_some_and(|&opcode| w_sizes_general_operand(map, payload & 3, opcode));
+    payload & 0x80 != 0 && !ignored
+}
+
+/// Register that the inverted `vvvv` field in `payload` selects. Outside 64-bit
+/// mode its highest bit has no effect, unless the instruction has no operand in
+/// `vvvv`: the field has to be 1111b then (Intel SDM Vol. 2, Table 2-41).
+fn vvvv_register(mode: X86LiftMode, payload: u8, is_unused: bool) -> u8 {
+    let register = (!payload >> 3) & 0x0F;
+    if mode == X86LiftMode::Mode64 || is_unused {
+        register
+    } else {
+        register & 0x07
+    }
+}
+
 pub(crate) fn decode_vex_prefix_in_mode(
     bytes: &[u8],
     addr: u64,
@@ -626,6 +655,8 @@ pub(crate) fn decode_vex_prefix_in_mode(
                 rm_high: false,
                 mem_base_high: false,
                 mem_index_high: false,
+                gpr_reg_high: false,
+                gpr_rm_high: false,
                 v_high: false,
                 address_size_override: false,
                 segment_override: None,
@@ -670,9 +701,12 @@ pub(crate) fn decode_vex_prefix_in_mode(
                 }
                 return Ok(VecPrefixDecode::InvalidOpcode { bytes_consumed: 4 });
             };
-            let w = (b2 >> 7) & 1 != 0;
-            let raw_vvvv = (!b2 >> 3) & 0x0F;
-            let vvvv = if mode32 { raw_vvvv & 0x07 } else { raw_vvvv };
+            let w = vector_w(mode, map_bits, b2, bytes.get(3));
+            let modrm = bytes.get(4).copied().unwrap_or(0xC0);
+            let vvvv_is_unused = bytes
+                .get(3)
+                .is_some_and(|&opcode| vex_vvvv_is_unused(map_bits, b2 & 3, opcode, modrm));
+            let vvvv = vvvv_register(mode, b2, vvvv_is_unused);
             let l = (b2 >> 2) & 1;
             let pp = vex_pp_to_prefix(b2 & 0x3);
 
@@ -696,6 +730,8 @@ pub(crate) fn decode_vex_prefix_in_mode(
                 rm_high: false,
                 mem_base_high: false,
                 mem_index_high: false,
+                gpr_reg_high: false,
+                gpr_rm_high: false,
                 v_high: false,
                 address_size_override: false,
                 segment_override: None,
@@ -735,8 +771,9 @@ pub(crate) fn decode_evex_prefix_in_mode(
     let b2 = bytes[2];
     let b3 = bytes[3];
 
-    if mode32 && ((b1 & 0x07) == 4 || (b1 & 0x08) != 0 || (b2 & 0x04) == 0) {
-        // APX / extended EVEX encodings are 64-bit-only.
+    if mode32 && ((b1 & 0x07) == 4 || (b1 & 0x08) != 0 || (b2 & 0x04) == 0 || (b3 & 0x08) == 0) {
+        // APX / extended EVEX encodings are 64-bit-only, and EVEX.V' has to be
+        // 1 (Intel SDM Vol. 2, Table 2-41).
         return Ok(VecPrefixDecode::InvalidOpcode { bytes_consumed: 4 });
     }
 
@@ -778,9 +815,20 @@ pub(crate) fn decode_evex_prefix_in_mode(
         return Ok(VecPrefixDecode::InvalidOpcode { bytes_consumed: 5 });
     };
 
-    let w = (b2 >> 7) & 1 != 0;
-    let raw_vvvv = (!b2 >> 3) & 0x0F;
-    let vvvv = if mode32 { raw_vvvv & 0x07 } else { raw_vvvv };
+    let w = vector_w(mode, map_bits, b2, bytes.get(4));
+    let opcode = bytes.get(4).copied();
+    let modrm = bytes.get(5).copied().unwrap_or(0xC0);
+    let selects = |field: &dyn Fn(u8) -> bool| opcode.is_some_and(field);
+    let pp_bits = b2 & 3;
+    let vvvv_is_unused = selects(&|opcode| evex_vvvv_is_unused(map_bits, pp_bits, opcode, modrm));
+    let vvvv = vvvv_register(mode, b2, vvvv_is_unused);
+    // A general register in ModRM.reg has its fifth bit in EVEX.R', and one in
+    // ModRM.rm has it in EVEX.B4 and ignores EVEX.X (Intel APX 355828-007US,
+    // Table 3.3).
+    let reg_is_general = selects(&|opcode| evex_reg_is_general(map_bits, pp_bits, opcode));
+    let rm_is_general =
+        modrm >> 6 == 3 && selects(&|opcode| evex_rm_is_general(map_bits, pp_bits, opcode));
+    let b4 = !mode32 && b1 & 0x08 != 0;
     let v_prime = if mode32 { 0 } else { ((b3 >> 3) & 1) ^ 1 };
     let pp = vex_pp_to_prefix(b2 & 0x3);
 
@@ -804,13 +852,15 @@ pub(crate) fn decode_evex_prefix_in_mode(
         aaa: b3 & 0x07,
         zeroing: b3 & 0x80 != 0,
         b: b3 & 0x10 != 0,
-        reg_high: r_prime != 0,
-        rm_high: x != 0,
+        reg_high: r_prime != 0 && !reg_is_general,
+        rm_high: x != 0 && !rm_is_general,
         // Intel APX reuses the formerly reserved payload-byte-0 bit as
         // EVEX.B4 and the fixed EVEX.U bit with inverted polarity as X4 for
         // memory addressing by existing EVEX instructions.
-        mem_base_high: !mode32 && (b1 & 0x08 != 0),
+        mem_base_high: b4 && !rm_is_general,
         mem_index_high: !mode32 && (b2 & 0x04 == 0),
+        gpr_reg_high: r_prime != 0 && reg_is_general,
+        gpr_rm_high: b4 && rm_is_general,
         v_high: v_prime != 0,
         address_size_override: false,
         segment_override: None,

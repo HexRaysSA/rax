@@ -16,7 +16,7 @@ impl X86_64Vcpu {
         let imm = ctx.consume_u8()?;
         let xmm_dst = reg as usize;
         let xmm_src1 = vvvv as usize;
-        let xmm_mask = ((imm >> 4) & 0xF) as usize;
+        let xmm_mask = self.vex_immediate_register(imm);
 
         let (src2_lo, src2_hi) = if is_memory {
             (self.read_mem(addr, 8)?, self.read_mem(addr + 8, 8)?)

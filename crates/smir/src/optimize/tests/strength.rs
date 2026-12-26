@@ -91,6 +91,55 @@ fn test_strength_reduction_mul() {
         panic!("Expected Shl operation");
     }
 }
+/// The operation only sees the operand-width part of an immediate.
+#[test]
+fn strength_reduction_ignores_immediate_bits_above_the_operand_width() {
+    let multiply = |immediate: i64| {
+        let mut block = SmirBlock::new(BlockId(0), 0x1000);
+        block.push_op(make_op(
+            0,
+            OpKind::MulU {
+                dst_lo: VReg::virt(0),
+                dst_hi: None,
+                src1: VReg::virt(1),
+                src2: SrcOperand::Imm(immediate),
+                width: OpWidth::W32,
+                flags: FlagUpdate::None,
+            },
+        ));
+        strength_reduction(&mut block);
+        block.ops[0].kind.clone()
+    };
+    assert!(matches!(multiply(1 << 44), OpKind::MulU { .. }));
+    assert!(matches!(
+        multiply((1 << 44) | 8),
+        OpKind::Shl {
+            amount: SrcOperand::Imm(3),
+            ..
+        }
+    ));
+}
+/// An x86 byte multiply writes AX, not only AL.
+#[test]
+fn byte_multiplies_keep_their_word_product() {
+    for immediate in [0, 1, 8] {
+        let rax = VReg::Arch(ArchReg::X86(X86Reg::Rax));
+        let mut block = SmirBlock::new(BlockId(0), 0x1000);
+        block.push_op(make_op(
+            0,
+            OpKind::MulU {
+                dst_lo: rax,
+                dst_hi: None,
+                src1: rax,
+                src2: SrcOperand::Imm(immediate),
+                width: OpWidth::W8,
+                flags: FlagUpdate::None,
+            },
+        ));
+        assert_eq!(constant_folding(&mut block), 0);
+        assert_eq!(strength_reduction(&mut block), 0);
+    }
+}
 #[test]
 fn test_strength_reduction_div() {
     let mut block = SmirBlock::new(BlockId(0), 0x1000);

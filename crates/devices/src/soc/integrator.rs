@@ -192,6 +192,16 @@ impl IntegratorTimers {
         }
     }
 
+    /// The number of cycles that can pass before the raw interrupt status of
+    /// any channel can change.
+    pub fn cycles_before_expiry(&self) -> u64 {
+        self.channels
+            .iter()
+            .map(Sp804Channel::cycles_before_expiry)
+            .min()
+            .unwrap_or(u64::MAX)
+    }
+
     pub fn read(&self, offset: u32) -> u32 {
         let off = offset & 0xFFC;
         let idx = (off >> 8) as usize;

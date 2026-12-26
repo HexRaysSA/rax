@@ -79,6 +79,55 @@ fn lift_single(bytes: &[u8]) -> Result<LiftResult, LiftError> {
     lifter.lift_insn(0x1000, bytes, &mut ctx)
 }
 
+/// Require the operations and the control flow of `plain` for `prefixed`, the
+/// same instruction with a prefix that has no effect. Both end at one address.
+fn assert_prefix_is_ignored(prefixed: &[u8], plain: &[u8]) {
+    let lift = |bytes: &[u8]| {
+        let mut lifter = X86_64Lifter::strict();
+        let mut ctx = LiftContext::new(SourceArch::X86_64);
+        lifter
+            .lift_insn(0x1_0010 - bytes.len() as u64, bytes, &mut ctx)
+            .unwrap_or_else(|error| panic!("{bytes:02X?}: {error:?}"))
+    };
+    let (actual, expected) = (lift(prefixed), lift(plain));
+    let operations = |result: &LiftResult| -> Vec<String> {
+        result
+            .ops
+            .iter()
+            .map(|op| format!("{:?} {:?}", op.kind, op.x86_hint))
+            .collect()
+    };
+    assert_eq!(actual.bytes_consumed, prefixed.len(), "{prefixed:02X?}");
+    assert_eq!(expected.bytes_consumed, plain.len(), "{plain:02X?}");
+    assert_eq!(
+        operations(&actual),
+        operations(&expected),
+        "{prefixed:02X?}"
+    );
+    assert_eq!(
+        format!("{:?}", actual.control_flow),
+        format!("{:?}", expected.control_flow),
+        "{prefixed:02X?}"
+    );
+}
+
+/// Require that the EVEX instruction `bytes` checks for APX and writes the
+/// general register `number`, which R' extends to R16 to R31.
+fn assert_writes_extended_gpr(bytes: &[u8], number: u8) {
+    let result = lift_single(bytes).unwrap_or_else(|error| panic!("{bytes:02X?}: {error:?}"));
+    assert_eq!(result.bytes_consumed, bytes.len(), "{bytes:02X?}");
+    assert!(
+        matches!(result.ops[0].kind, OpKind::X86RequireApx),
+        "{bytes:02X?}"
+    );
+    assert!(
+        result.ops[1..]
+            .iter()
+            .any(|op| op.kind.dests().contains(&x86_gpr(number))),
+        "{bytes:02X?}"
+    );
+}
+
 fn assert_adx_sequence(
     result: &LiftResult,
     start: usize,

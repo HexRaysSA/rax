@@ -339,6 +339,7 @@ pub(super) fn admit_oracle_arm32_decode(
             | Mnemonic::STLRH
             | Mnemonic::CLREX
             | Mnemonic::CPS
+            | Mnemonic::SETEND
             | Mnemonic::SRS
             | Mnemonic::RFE
             | Mnemonic::HVC

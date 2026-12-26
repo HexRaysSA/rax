@@ -31,8 +31,8 @@ use std::collections::HashSet;
 use crate::ir::flags::{FlagSet, FlagUpdate};
 use crate::ir::ops::{OpKind, SmirOp};
 use crate::ir::types::{
-    Address, ArchReg, ArmReg, Condition, DispSize, FunctionId, GuestAddr, MemWidth, OpId, OpWidth,
-    SignExtend, SourceArch, SrcOperand, VReg,
+    Address, ArchReg, ArmReg, Condition, DispSize, FenceKind, FunctionId, GuestAddr, MemWidth,
+    OpId, OpWidth, SignExtend, SourceArch, SrcOperand, VReg,
 };
 use crate::ir::{
     CallTarget, CallingConv, FunctionAttrs, SmirBlock, SmirFunction, Terminator, TrapKind,
@@ -823,6 +823,14 @@ impl ThumbLifter {
         if let Some(literal) = Self::literal_load(insn, pc)? {
             let mut ops = Vec::new();
             Self::push(&mut ops, pc, literal);
+            return Ok((ops, ControlFlow::Fallthrough));
+        }
+        if let (Mnemonic::DMB | Mnemonic::DSB | Mnemonic::ISB | Mnemonic::SB, None) =
+            (insn.mnemonic, insn.cond)
+        {
+            let mut ops = Vec::new();
+            let kind = FenceKind::Full;
+            Self::push(&mut ops, pc, OpKind::Fence { kind });
             return Ok((ops, ControlFlow::Fallthrough));
         }
         // ADR (T1), decoded as ADD Rd with the offset as a label: the

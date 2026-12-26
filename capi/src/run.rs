@@ -1,10 +1,12 @@
 //! Execution control: run, step, stop, exit reporting, and interrupt injection.
 //!
-//! The run loop drives the vCPU instruction-by-instruction when a stepping
-//! backend and any per-instruction requirement (instruction count, an `until`
-//! address, a timeout, or code/block hooks) are present, and otherwise runs to
-//! the next exit. Crucially it never holds a Rust borrow of the engine across a
-//! C callback, so hook callbacks may freely re-enter the API.
+//! The run loop gives a core that supports single steps batches of up to
+//! [`STEP_BATCH`] instructions. The core keeps the count and stops in front of
+//! the `until` address or of the only address with code hooks. It executes one
+//! instruction at a time if hooks observe more than one address. The x86 core
+//! runs to its next exit instead if nothing limits or observes the run.
+//! Crucially the loop never holds a Rust borrow of the engine across a C
+//! callback, so hook callbacks may freely re-enter the API.
 
 use std::os::raw::c_int;
 use std::time::Instant;
@@ -15,14 +17,18 @@ use crate::arch::RaxArch;
 use crate::engine::{Engine, engine_mut};
 use crate::guard;
 use crate::hook::{
-    MemHook, RAX_HOOK_MEM_FETCH, RAX_HOOK_MEM_READ, RAX_HOOK_MEM_WRITE, RAX_MEM_FETCH,
-    RAX_MEM_READ, RAX_MEM_WRITE, SimpleHook,
+    CodeCb, MemHook, RAX_HOOK_MEM_FETCH, RAX_HOOK_MEM_READ, RAX_HOOK_MEM_WRITE, RAX_MEM_FETCH,
+    RAX_MEM_READ, RAX_MEM_WRITE, RangeHook, SimpleHook,
 };
 use crate::status::RaxStatus;
 use crate::user::{
     RAX_EXCEPTION_SOFTWARE, RAX_EXCEPTION_SYNDROME, RAX_EXCEPTION_VALID, RaxExceptionInfo,
 };
 use crate::vcpu::UserTrap;
+
+/// Instructions that a core may execute before the run loop looks at the stop
+/// flag and the timeout again, if no hook observes them.
+pub(crate) const STEP_BATCH: u64 = 1 << 18;
 
 /// Dispatches buffered memory-access records to matching memory hooks. Called
 /// from the run loop between steps, so no Rust borrow of the engine is held and
@@ -366,6 +372,31 @@ fn really_halted(eptr: *mut Engine) -> bool {
     unsafe { (*eptr).vcpu.get_emulator_state() }.is_none_or(|state| state.halted)
 }
 
+/// What the run loop has to see between two instructions.
+#[derive(Clone, Copy)]
+enum Observation {
+    /// Every instruction.
+    All,
+    /// The arrival at this address, if there is one.
+    At(Option<u64>),
+}
+
+impl Observation {
+    /// For a run to `until`. Code hooks for one address are as good as the end
+    /// of a batch in front of it.
+    fn new(until: Option<u64>, code_hooks: &[RangeHook<CodeCb>]) -> Self {
+        let mut address = until;
+        for hook in code_hooks {
+            let is_other = address.is_some_and(|known| known != hook.begin);
+            if hook.begin != hook.end || is_other {
+                return Self::All;
+            }
+            address = Some(hook.begin);
+        }
+        Self::At(address)
+    }
+}
+
 /// Core run loop. `set_begin` (if `Some`) loads PC before running; `until`
 /// stops just before executing that address when `has_until`; `count` (if
 /// non-zero) caps instructions; `timeout_us` (if non-zero) caps wall-clock
@@ -421,22 +452,22 @@ fn run_emulation(
         invalid_hooks = e.hooks.invalid.clone();
         mem_hooks = e.hooks.mem.clone();
         syscall_hooks = e.hooks.syscall.clone();
-        // Only the x86 core's `run` is more than a loop of its steps (it
-        // enters compiled code); the others' `run` ends batches with exits
-        // that are not guest events, so those engines always step.
+        // The `run` of the other cores ends with exits that are not guest
+        // events, so those engines always execute batches.
         run_to_exit = !supports || e.arch == RaxArch::X86;
         // Arm per-access recording only while memory hooks are present.
         e.vcpu.set_mem_recording(!mem_hooks.is_empty());
     }
 
-    let want_step = supports
-        && (count != 0
-            || has_until
-            || timeout_us != 0
-            || !code_hooks.is_empty()
-            || !block_hooks.is_empty()
-            || !mem_hooks.is_empty()
-            || !run_to_exit);
+    let until_address = has_until.then_some(until);
+    let observation = if block_hooks.is_empty() && mem_hooks.is_empty() {
+        Observation::new(until_address, &code_hooks)
+    } else {
+        Observation::All
+    };
+    let is_observed = !code_hooks.is_empty() || matches!(observation, Observation::All);
+    let want_step =
+        supports && (count != 0 || has_until || timeout_us != 0 || is_observed || !run_to_exit);
     let mut mem_records: Vec<MemRecord> = Vec::new();
 
     let start = Instant::now();
@@ -498,8 +529,10 @@ fn run_emulation(
             }
 
             // Per-instruction code hooks.
+            let mut is_hooked = false;
             for h in &code_hooks {
                 if h.matches(pc) {
+                    is_hooked = true;
                     (h.cb)(eptr, pc, 0, h.user);
                 }
             }
@@ -509,8 +542,21 @@ fn run_emulation(
                 break;
             }
 
+            // The core may execute several instructions up to the next one that
+            // somebody observes, and reports the one that produced an exit. It
+            // has to leave the address of a hook that was called.
+            let (batch, stop_before) = match observation {
+                Observation::At(address) if !is_hooked => (STEP_BATCH, address),
+                _ => (1, until_address),
+            };
+            let budget = if count != 0 {
+                batch.min(count - executed)
+            } else {
+                batch
+            };
+            let mut pc = pc;
             let before = unsafe { (*eptr).vcpu.instruction_count() };
-            let res = unsafe { (*eptr).vcpu.step_insn() };
+            let res = unsafe { (*eptr).vcpu.step_insns(budget, stop_before, &mut pc) };
             let after = unsafe { (*eptr).vcpu.instruction_count() };
             executed = executed.saturating_add(after.wrapping_sub(before));
 

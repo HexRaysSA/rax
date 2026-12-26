@@ -194,6 +194,7 @@ fn lower(function: &SmirFunction) -> Vec<u8> {
 
 #[test]
 fn all_kinds_widths_and_optimization_profiles_admit_and_emit_exact_rewrites() {
+    let _borrowed = crate::lower::BorrowedOperands::new();
     let expected_consumed = [
         (X86VexGfniMemoryKind::Multiply, OptLevel::O0, 88),
         (X86VexGfniMemoryKind::Multiply, OptLevel::O1, 82),
@@ -274,8 +275,7 @@ fn all_kinds_widths_and_optimization_profiles_admit_and_emit_exact_rewrites() {
                 case.emitted
             );
             assert!(
-                code.windows(5)
-                    .any(|window| window == [0xBA, 0x20, 0, 0, 0]),
+                code.windows(5).any(|window| window[..2] == [0xB8, 0x20]),
                 "{} {level:?}: missing reserved helper destination",
                 case.name
             );
@@ -317,6 +317,7 @@ fn scanner_encoding(
 
 #[test]
 fn scanner_universe_admits_and_lowers_all_768_defined_memory_cells() {
+    let _borrowed = crate::lower::BorrowedOperands::new();
     let mut admitted = 0usize;
     let mut lowered = 0usize;
     for kind in [

@@ -852,6 +852,11 @@ fn decode_vector(w: u32) -> Insn {
             0b100001 => Op::Vdiv,
             0b100010 => Op::Vremu,
             0b100011 => Op::Vrem,
+            // Integer multiply-add.
+            0b101101 => Op::Vmacc,
+            0b101111 => Op::Vnmsac,
+            0b101001 => Op::Vmadd,
+            0b101011 => Op::Vnmsub,
             // Integer reductions are OPMVV-only (funct3 == 0b010).
             0b000000 if f3 == 0b010 => Op::Vredsum,
             0b000001 if f3 == 0b010 => Op::Vredand,
@@ -936,6 +941,7 @@ fn decode_vector(w: u32) -> Insn {
             0b100111 if vf => Op::Vfrsub,
             0b001110 if vf => Op::Vfslide1up,
             0b001111 if vf => Op::Vfslide1down,
+            0b010111 if vf => Op::Vfmerge, // vfmerge.vfm (vm=0) / vfmv.v.f (vm=1)
             // Widening FP arithmetic.
             0b110000 => Op::Vfwadd,
             0b110010 => Op::Vfwsub,
@@ -1391,6 +1397,9 @@ fn decode_system(w: u32, rv64: bool, isa: &Isa) -> Insn {
     base(op, w)
 }
 
+/// `mew` of vector loads and stores. Encodings that set it are reserved.
+const VECTOR_MEW: u32 = 1 << 28;
+
 fn decode_load_fp(w: u32, isa: &Isa) -> Insn {
     let f3 = funct3(w);
     // Vector unit-stride load (width 8/16/32/64 in funct3).
@@ -1398,12 +1407,15 @@ fn decode_load_fp(w: u32, isa: &Isa) -> Insn {
         let nf = (w >> 29) & 7;
         let mop = (w >> 26) & 3;
         let lumop = (w >> 20) & 0x1f;
+        if w & VECTOR_MEW != 0 {
+            return Insn::illegal(w, 4);
+        }
         return match mop {
             0b00 => match lumop {
                 0b00000 if nf == 0 => base(Op::Vle, w),
                 0b00000 => base(Op::Vlseg, w), // unit-stride segment (nf+1 fields)
                 0b01000 => base(Op::Vlre, w),  // whole register (nf+1 regs)
-                0b01011 if nf == 0 => base(Op::Vlm, w),
+                0b01011 if nf == 0 && f3 == 0 => base(Op::Vlm, w),
                 0b10000 if nf == 0 => base(Op::Vleff, w), // fault-only-first
                 0b10000 => base(Op::Vlseg, w),            // segment fault-only-first
                 _ => Insn::illegal(w, 4),
@@ -1432,12 +1444,15 @@ fn decode_store_fp(w: u32, isa: &Isa) -> Insn {
         let nf = (w >> 29) & 7;
         let mop = (w >> 26) & 3;
         let sumop = (w >> 20) & 0x1f;
+        if w & VECTOR_MEW != 0 {
+            return Insn::illegal(w, 4);
+        }
         return match mop {
             0b00 => match sumop {
                 0b00000 if nf == 0 => base(Op::Vse, w),
                 0b00000 => base(Op::Vsseg, w), // unit-stride segment
                 0b01000 => base(Op::Vsre, w),  // whole register
-                0b01011 if nf == 0 => base(Op::Vsm, w),
+                0b01011 if nf == 0 && f3 == 0 => base(Op::Vsm, w),
                 _ => Insn::illegal(w, 4),
             },
             0b10 if nf == 0 => base(Op::Vsse, w), // strided

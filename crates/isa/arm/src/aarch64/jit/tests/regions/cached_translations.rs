@@ -1,6 +1,7 @@
 //! The interpreter with cached translations, compared with an interpreter that
 //! walks the translation tables for every access.
 
+use super::exclusives::has_native_monitor;
 use super::*;
 use crate::aarch64::system::exceptions::{ExceptionType, SyndromeRegister};
 
@@ -13,6 +14,7 @@ const STORE_X10_64: u32 = 0xf900_202a; // str x10, [x1, #0x40]
 const STORE_DESCRIPTOR: u32 = 0xf900_00a4; // str x4, [x5]
 const LDXR_X9: u32 = 0xc85f_7c29; // ldxr x9, [x1]
 const STXR_X12: u32 = 0xc80b_7c2c; // stxr w11, x12, [x1]
+const TLBI_VMALLE1IS: u32 = 0xd508_831f;
 const DSB: u32 = 0xd503_3b9f; // dsb ish
 const ISB: u32 = 0xd503_3fdf;
 
@@ -311,7 +313,9 @@ fn stores_after_an_exclusive_load_reach_the_monitor() {
         } else {
             run_cached(&mut cpu, CODE + 12, "exclusive load");
         }
-        assert_eq!(native_instructions(&cpu), u64::from(native));
+        // Native code with its own monitor leaves the first load to the CPU.
+        let inside = native && !has_native_monitor();
+        assert_eq!(native_instructions(&cpu), u64::from(inside));
         assert!(!cached(&cpu), "native {native}: after the load");
     }
 }
@@ -377,12 +381,125 @@ fn guarded_pages_keep_their_branch_target_checks() {
     }
 }
 
+/// Two CPUs of a cluster with equal memories of their own. X1 points to
+/// `USER_DATA`.
+pub(super) fn cluster(program: &[u32]) -> [AArch64Cpu; 2] {
+    let coherency = Arc::new(Aarch64ClusterCoherency::new(2));
+    [0, 1].map(|id| {
+        let mut cpu = Setup::at(1).cpu(program, true);
+        cpu.gic_cpu_id = id;
+        cpu.set_x(1, USER_DATA);
+        cpu.bind_cluster_coherency(Arc::clone(&coherency));
+        cpu
+    })
+}
+
 #[test]
-fn a_cpu_with_peers_caches_nothing() {
-    let mut cpu = Setup::at(1).cpu(&[LOAD_X9, STORE_X9_8, LOAD_X9], true);
-    cpu.set_x(1, USER_DATA);
-    cpu.bind_cluster_coherency(Arc::new(Aarch64ClusterCoherency::new(2)));
-    run_cached(&mut cpu, CODE + 12, "two CPUs");
+fn a_broadcast_drops_the_pages_of_the_other_cpus() {
+    let program = [
+        LOAD_X9,
+        STORE_X9_8,
+        TLBI_VMALLE1IS,
+        DSB,
+        LOAD_X9,
+        STORE_X9_8,
+    ];
+    let [mut own, mut other] = cluster(&program);
+    run_cached(&mut other, CODE + 8, "other CPU");
+    assert_eq!(cached_pages(&other), [USER_DATA], "before the broadcast");
+    run_cached(&mut own, CODE + 24, "own CPU");
+    assert_eq!(cached_pages(&own), [USER_DATA], "added again");
+    let caches = other.jit_open_caches();
+    let pages = cached_pages(&other);
+    assert!(pages.is_empty(), "{pages:x?} after the broadcast");
+    drop(caches);
+    // The CPU that sent the broadcast has nothing left to apply.
+    drop(own.jit_open_caches());
+    assert_eq!(cached_pages(&own), [USER_DATA], "own pages");
+}
+
+#[test]
+fn a_load_exclusive_keeps_its_page_out_of_the_write_tlbs() {
+    let [mut own, mut other] = cluster(&[STORE_X9_8, LDXR_X9, STORE_X9_8, LOAD_X9]);
+    run_cached(&mut other, CODE + 4, "other store");
+    assert!(other.jit.fast_tlb.lookup_write(1, USER_DATA).is_some());
+    run_cached(&mut own, CODE + 16, "own CPU");
+    assert_eq!(own.jit.fast_tlb.lookup_write(1, USER_DATA), None, "own");
+    assert!(own.jit.fast_tlb.lookup_read(1, USER_DATA).is_some());
+    other.set_pc(CODE);
+    run_cached(&mut other, CODE + 4, "store after the reservation");
+    assert_eq!(other.jit.fast_tlb.lookup_write(1, USER_DATA), None, "other");
+}
+
+#[test]
+fn stores_to_an_observed_page_use_a_cached_translation() {
+    const VALUE: u64 = 0x1234_5678;
+    let program = [
+        LDXR_X9,
+        STORE_X10,
+        STORE_X10_64,
+        TLBI_VMALLE1IS,
+        DSB,
+        STORE_X10,
+    ];
+    for (page, permissions, writable) in [
+        (OTHER_DATA, READ_WRITE, true),
+        (USER_DATA, READ_ONLY, false),
+    ] {
+        let [mut cpu, _] = cluster(&program);
+        cpu.set_x(10, VALUE);
+        run_cached(&mut cpu, CODE + 8, "first store");
+        let observed = |cpu: &AArch64Cpu| cpu.jit.fast_tlb.lookup_observed(1, USER_DATA);
+        let value = |cpu: &AArch64Cpu, address: u64| cpu.memory.read_u64(PHYSICAL + address);
+        assert_eq!(observed(&cpu), Some(PHYSICAL + USER_DATA));
+        assert_eq!(value(&cpu, USER_DATA).unwrap(), VALUE);
+
+        // The old translation may stay in use until it is invalidated.
+        let descriptor = (PHYSICAL + page) | PAGE | permissions;
+        map_page(cpu.memory.as_mut(), USER_DATA, descriptor);
+        run_cached(&mut cpu, CODE + 12, "second store");
+        assert_eq!(value(&cpu, USER_DATA + 0x40).unwrap(), VALUE);
+
+        run_cached(&mut cpu, CODE + 24, "store after the invalidation");
+        assert_eq!(observed(&cpu), None, "page {page:#x}");
+        assert_eq!(took_exception(&cpu), !writable, "page {page:#x}");
+        assert_eq!(value(&cpu, page).unwrap(), VALUE, "page {page:#x}");
+    }
+}
+
+#[test]
+fn stores_to_an_observed_page_find_compiled_code() {
+    let [mut cpu, _] = cluster(&[LDXR_X9, STORE_X10, STORE_X10]);
+    let observed = |cpu: &AArch64Cpu| cpu.jit.fast_tlb.lookup_observed(1, ALIAS);
+    cpu.set_x(1, ALIAS);
+    cpu.set_x(10, u64::from(ADD_X0_16) | (u64::from(RET) << 32));
+    run_cached(&mut cpu, CODE + 8, "first store");
+    assert_eq!(observed(&cpu), Some(PHYSICAL + TARGET));
+
+    cpu.set_pc(TARGET);
+    let caches = cpu.jit_open_caches();
+    compile_here(&mut cpu);
+    drop(caches);
+    let region = (TARGET, cpu.jit_mode_tag());
+    assert!(cpu.jit.multi_cache.contains_key(&region));
+    assert_eq!(observed(&cpu), None, "with compiled code");
+
+    cpu.set_pc(CODE + 8);
+    run_cached(&mut cpu, CODE + 12, "second store");
+    assert_eq!(observed(&cpu), None, "after the store");
+    cpu.jit_drain_smc();
+    assert!(!cpu.jit.multi_cache.contains_key(&region), "stale region");
+}
+
+#[test]
+fn translations_are_cached_only_during_an_accelerated_step() {
+    let [mut cpu, _] = cluster(&[LOAD_X9, LOAD_X9]);
+    cpu.step_system().unwrap();
+    cpu.populate_jit_fast_tlb(USER_DATA, false);
     let pages = cached_pages(&cpu);
-    assert!(pages.is_empty(), "{pages:x?} in use");
+    assert!(pages.is_empty(), "{pages:x?} with closed caches");
+    let caches = cpu.jit_open_caches();
+    cpu.populate_jit_fast_tlb(USER_DATA, false);
+    drop(caches);
+    assert_eq!(cached_pages(&cpu), [USER_DATA], "with open caches");
 }

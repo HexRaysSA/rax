@@ -377,12 +377,15 @@ fn jit_rex2_mxcsr_load_admission_is_dynamic_and_apx_precedes_memory() {
 
     let mut disabled = test_vcpu(memory.clone());
     disabled.regs.r31 = 0x20_000;
-    disabled.sregs.cr0 |= 1 << 3;
-    let before = (disabled.mxcsr, disabled.regs.r31, disabled.regs.rflags);
+    disabled.set_apx_enabled(true);
     let region = disabled
         .jit_compile_region()
         .expect("compile REX2 MXCSR-load region")
         .expect("REX2 LDMXCSR must retain a dynamic APX guard");
+    disabled.set_apx_enabled(false);
+    disabled.sregs.cr0 |= 1 << 3;
+    let before = (disabled.mxcsr, disabled.regs.r31, disabled.regs.rflags);
+    assert!(disabled.jit_compile_region().unwrap().is_none());
     disabled.jit_run_region_native(&region);
     assert_eq!(disabled.regs.rip, 0);
     assert_eq!(
@@ -434,7 +437,6 @@ fn jit_mxcsr_ts_guard_deopts_before_loads_and_stores_for_legacy_and_vex() {
             )
             .unwrap();
         let mut native = test_vcpu(memory.clone());
-        native.sregs.cr0 |= 1 << 3;
         let before = (
             native.mxcsr,
             native.regs.rax,
@@ -446,6 +448,8 @@ fn jit_mxcsr_ts_guard_deopts_before_loads_and_stores_for_legacy_and_vex() {
             .jit_compile_region()
             .unwrap_or_else(|error| panic!("{name}: compile error: {error:?}"))
             .unwrap_or_else(|| panic!("{name}: CR0.TS must remain a dynamic native guard"));
+        native.sregs.cr0 |= 1 << 3;
+        assert!(native.jit_compile_region().unwrap().is_none(), "{name}");
         native.jit_run_region_native(&region);
 
         assert_eq!(native.regs.rip, 0, "{name}: deoptimization PC");
@@ -474,20 +478,40 @@ fn jit_mxcsr_ts_guard_deopts_before_loads_and_stores_for_legacy_and_vex() {
 }
 
 #[test]
-fn compatibility_mode_mxcsr_memory_operations_stay_out_of_the_long_mode_lifter() {
+fn mxcsr_memory_operations_match_direct_in_compatibility_mode() {
+    const SMALL_DATA: u64 = 0x5000;
     for instruction in [
         &[0x0F, 0xAE, 0x13, 0xEB, 0x00, 0xF4][..],
         &[0x0F, 0xAE, 0x1B, 0xEB, 0x00, 0xF4],
         &[0xC5, 0xF8, 0xAE, 0x13, 0xEB, 0x00, 0xF4],
         &[0xC5, 0xF8, 0xAE, 0x1B, 0xEB, 0x00, 0xF4],
     ] {
-        let memory = memory_with_code(instruction);
-        let mut compatibility = test_vcpu(memory);
-        compatibility.sregs.cs.l = false;
-        assert!(
-            compatibility.jit_compile_region().unwrap().is_none(),
-            "64-bit SMIR address semantics admitted compatibility MXCSR form {instruction:02X?}"
-        );
+        let run = |native: bool| {
+            let memory = memory_with_code(instruction);
+            memory
+                .write_obj(0x1F80u32 | 0x3F, GuestAddress(SMALL_DATA))
+                .unwrap();
+            let mut vcpu = test_vcpu(memory.clone());
+            vcpu.sregs.cs.l = false;
+            vcpu.sregs.cs.db = true;
+            for segment in [&mut vcpu.sregs.ds, &mut vcpu.sregs.ss, &mut vcpu.sregs.es] {
+                segment.limit = u32::MAX;
+                segment.db = true;
+            }
+            vcpu.regs.rbx = SMALL_DATA;
+            if native {
+                let region = vcpu
+                    .jit_compile_region()
+                    .unwrap()
+                    .unwrap_or_else(|| panic!("{instruction:02X?} runs natively"));
+                vcpu.jit_run_region_native(&region);
+            }
+            // A load of MXCSR ends the region in front of the jump.
+            assert!(!native || vcpu.regs.rip != 0, "{instruction:02X?}");
+            run_direct_to(&mut vcpu, instruction.len() as u64 - 1);
+            (vcpu.mxcsr, read_u32(&memory, SMALL_DATA))
+        };
+        assert_eq!(run(true), run(false), "{instruction:02X?}");
     }
 }
 
@@ -542,12 +566,15 @@ fn jit_rex2_mxcsr_store_admission_is_dynamic_and_apx_precedes_ts_and_memory() {
         .unwrap();
     let mut disabled = test_vcpu(disabled_memory.clone());
     disabled.regs.r31 = DEST;
-    disabled.sregs.cr0 |= 1 << 3;
-    let before = (disabled.mxcsr, disabled.regs.r31, disabled.regs.rflags);
+    disabled.set_apx_enabled(true);
     let region = disabled
         .jit_compile_region()
         .expect("compile REX2 MXCSR-store region")
         .expect("REX2 STMXCSR must retain a dynamic APX guard");
+    disabled.set_apx_enabled(false);
+    disabled.sregs.cr0 |= 1 << 3;
+    let before = (disabled.mxcsr, disabled.regs.r31, disabled.regs.rflags);
+    assert!(disabled.jit_compile_region().unwrap().is_none());
     disabled.jit_run_region_native(&region);
     assert_eq!(disabled.regs.rip, 0);
     assert_eq!(
@@ -655,6 +682,7 @@ fn jit_mxcsr_state_is_coherent_across_interpreter_callouts() {
     direct.mxcsr = 0x1F80;
     native.mxcsr = 0x1F80;
     native.set_jit_call(true);
+    native.set_jit_chained_calls(false);
     run_direct_to(&mut direct, 10);
 
     let region = native

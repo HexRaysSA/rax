@@ -486,7 +486,7 @@ impl X86_64Lifter {
             ));
             offset = sum;
         }
-        match x86_addr.segment {
+        match self.x86_addr_resolved_segment(x86_addr) {
             Some(segment) => Address::SegmentRel {
                 segment: VReg::Arch(ArchReg::X86(segment)),
                 base: Some(offset),

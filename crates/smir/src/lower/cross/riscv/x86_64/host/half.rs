@@ -1,0 +1,124 @@
+//! Scalar binary16 operations with the F16C conversions.
+//!
+//! Operands are converted to binary32, which is exact, and results are
+//! converted back in the rounding mode of MXCSR. Binary32 has at least twice
+//! the precision of binary16 plus two bits, so a sum, product, quotient or
+//! square root that is rounded to binary32 first equals the result of a single
+//! rounding. It is inexact in either step exactly when it is inexact.
+//!
+//! A fused operation runs in binary64, where the product is exact. The sum
+//! would be rounded twice if binary64 rounded it to a value halfway between two
+//! binary16 numbers. Then one of the terms would have to be such a value and the
+//! other one much smaller. An addend has too few bits for that, and a product in
+//! this range plus an addend of at least 2^-24 fits the 53 bits of binary64.
+//!
+//! The conversions work on four lanes. The other lanes of an operand hold its
+//! NaN box, zeros or elements of a vector, which are exact in both directions.
+
+use super::Assembler;
+use super::encoding::{Op, Rm, op};
+use super::simd::{MXCSR_MODE, float_opcode, merge_zeros, scalar};
+use crate::lower::cross::riscv::engine::masm::{Farith, Fsz, Gpr, Masm, Round, Simd};
+
+pub(super) const VCVTPH2PS: Op = op(0x66, 2, 0x13);
+/// The destination is the ModRM operand.
+pub(super) const VCVTPS2PH: Op = op(0x66, 3, 0x1d);
+const VINSERTPS: Op = op(0x66, 3, 0x21);
+/// Clears every lane but the lowest.
+const LOWEST_LANE: u8 = 0b1110;
+
+impl Assembler {
+    /// Convert binary16 lanes to binary32.
+    pub(super) fn widen_half(&mut self, dst: Simd, src: Simd) {
+        self.two(VCVTPH2PS, dst, Rm::Reg(src));
+    }
+
+    /// Convert binary32 lanes to binary16.
+    fn narrow_single(&mut self, dst: Simd, src: Simd) {
+        self.code
+            .vex(VCVTPS2PH, src, 0, Rm::Reg(dst), &[MXCSR_MODE]);
+    }
+
+    pub(super) fn half_arithmetic(&mut self, operation: Farith, dst: Simd, a: Simd, b: Simd) {
+        let code = op(scalar(Fsz::S), 1, float_opcode(operation));
+        self.widen_half(4, a);
+        self.widen_half(5, b);
+        self.three(code, dst, 4, Rm::Reg(5));
+        if let Some(merge) = merge_zeros(operation) {
+            self.three(code, 4, 5, Rm::Reg(4));
+            self.three(merge, dst, dst, Rm::Reg(4));
+            // The other lanes now mix the bits of two numbers.
+            self.lowest_lane(dst, dst);
+        }
+        self.narrow_single(dst, dst);
+    }
+
+    pub(super) fn half_square_root(&mut self, dst: Simd, a: Simd) {
+        self.widen_half(4, a);
+        self.fsqrt(Fsz::S, dst, 4);
+        self.narrow_single(dst, dst);
+    }
+
+    /// `dst = ±a * b ± c`. `dst` is none of the operands.
+    #[allow(clippy::too_many_arguments)]
+    pub(super) fn half_fused(
+        &mut self,
+        negate_product: bool,
+        negate_addend: bool,
+        dst: Simd,
+        a: Simd,
+        b: Simd,
+        c: Simd,
+    ) {
+        for (wide, source) in [(4, a), (5, b), (dst, c)] {
+            self.widen_half(wide, source);
+            self.fconvert(Fsz::D, wide, Fsz::S, wide);
+        }
+        self.fused(Fsz::D, 1, negate_product, negate_addend, dst, 4, 5, dst);
+        self.half_from_double(dst, dst);
+    }
+
+    /// Convert between binary16 and another format.
+    pub(super) fn convert_half(&mut self, dst_size: Fsz, dst: Simd, src_size: Fsz, src: Simd) {
+        match (dst_size, src_size) {
+            (Fsz::H, Fsz::D) => self.half_from_double(dst, src),
+            (Fsz::H, _) => {
+                self.lowest_lane(4, src);
+                self.narrow_single(dst, 4);
+            }
+            (Fsz::D, _) => {
+                self.widen_half(4, src);
+                self.fconvert(Fsz::D, dst, Fsz::S, 4);
+            }
+            (Fsz::S, _) => self.widen_half(dst, src),
+        }
+    }
+
+    /// Copy the lowest binary32 lane and clear the others.
+    fn lowest_lane(&mut self, dst: Simd, src: Simd) {
+        self.code
+            .vex(VINSERTPS, dst, dst, Rm::Reg(src), &[LOWEST_LANE]);
+    }
+
+    /// The first conversion keeps in its lowest bit whether it dropped a bit.
+    /// Binary16 has no room for that bit, so the second one rounds once and
+    /// reports an inexact result.
+    fn half_from_double(&mut self, dst: Simd, src: Simd) {
+        self.odd_significand(4, src);
+        self.fconvert(Fsz::S, 4, Fsz::D, 4);
+        self.lowest_lane(4, 4);
+        self.narrow_single(dst, 4);
+    }
+
+    /// Convert an integer that binary32 represents exactly.
+    pub(super) fn half_from_integer(&mut self, signed: bool, wide: bool, dst: Simd, src: Gpr) {
+        self.convert_from_integer(signed, wide, Fsz::S, dst, src);
+        self.narrow_single(dst, dst);
+    }
+
+    pub(super) fn round_half(&mut self, round: Round, inexact: bool, dst: Simd, src: Simd) {
+        self.widen_half(5, src);
+        self.round_to_integral_scalar(round, inexact, Fsz::S, dst, 5);
+        self.narrow_single(dst, dst);
+    }
+}

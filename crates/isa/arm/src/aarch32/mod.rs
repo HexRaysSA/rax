@@ -4,6 +4,7 @@
 pub mod adapter;
 pub mod cpu;
 pub mod execute;
+pub mod jit;
 pub mod memory;
 pub mod system;
 

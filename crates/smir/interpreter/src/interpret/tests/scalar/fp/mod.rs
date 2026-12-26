@@ -2,6 +2,9 @@ use super::*;
 use crate::interpret::*;
 
 mod approximation_and_scale;
+mod arm_compare;
+#[cfg(target_arch = "aarch64")]
+mod arm_hardware;
 mod compare_exceptions;
 mod comparison_and_rounding;
 mod hexagon_and_packed_arithmetic;

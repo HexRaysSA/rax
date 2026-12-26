@@ -29,6 +29,10 @@
 //! code. The arena defers frame reuse until readers that could still hold
 //! the old translation have left their pinned sections.
 //!
+//! Compiled code uses host pointers of pages. A change that takes a populated
+//! page or one of its accesses away advances [`AddressSpace::mapping_epoch`]
+//! and kicks the CPUs that run at the time, which then drop their pointers.
+//!
 //! # Code invalidation
 //!
 //! CPU models cache decoded or compiled guest code. The address space logs
@@ -36,7 +40,9 @@
 //! permission, unmapping or replacing executable pages, and writes (by any
 //! vCPU or by the host) to executable pages — with a monotonically increasing
 //! epoch. Each CPU adapter applies [`AddressSpace::code_changes_since`]
-//! before it resumes guest execution.
+//! before it resumes guest execution. An adapter that compares its code with
+//! memory needs the report of a store after the new bytes are visible, so
+//! stores are logged again when they are finished.
 
 mod arena;
 mod backing;
@@ -75,7 +81,7 @@ pub use vma::{Vma, VmaMap};
 
 use std::collections::{BTreeMap, HashMap, VecDeque};
 use std::fmt;
-use std::sync::atomic::{AtomicU32, AtomicU64, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU32, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex, MutexGuard, OnceLock, Weak};
 
 use vm_memory::GuestMemoryMmap;
@@ -260,6 +266,10 @@ struct Inner {
     vmas: Mutex<VmaMap>,
     code: Mutex<CodeLog>,
     epoch: AtomicU64,
+    /// See [`AddressSpace::mapping_epoch`].
+    mapping_epoch: AtomicU64,
+    /// See [`AddressSpace::has_shared_code`].
+    shared_code: AtomicBool,
     extents: Mutex<Extents>,
     residency: OnceLock<Residency>,
     kicks: Mutex<Vec<Weak<rax_core::sync::VcpuKick>>>,
@@ -345,6 +355,8 @@ impl AddressSpace {
                     entries: VecDeque::new(),
                 }),
                 epoch: AtomicU64::new(0),
+                mapping_epoch: AtomicU64::new(0),
+                shared_code: AtomicBool::new(false),
                 extents: Mutex::new(Extents::default()),
                 residency: OnceLock::new(),
                 kicks: Mutex::new(Vec::new()),
@@ -377,8 +389,48 @@ impl AddressSpace {
         }
     }
 
+    /// A number that changes whenever a populated page was removed or moved, or
+    /// lost an access that [`Self::jit_ram_page_host_ptr`] or
+    /// [`Self::direct_store_page`] had admitted. A CPU can keep the pointers of
+    /// these functions between runs while the number stays the same.
+    pub fn mapping_epoch(&self) -> u64 {
+        // Stores that nobody observes are admitted without a monitor.
+        self.inner.mapping_epoch.load(Ordering::Acquire) << 1 | u64::from(self.observes_stores())
+    }
+
+    /// Whether a page of a shared object was ever executable. Such a page can be
+    /// written through another mapping or by another process, which
+    /// [`Self::code_changes_since`] does not report.
+    #[inline]
+    pub fn has_shared_code(&self) -> bool {
+        self.inner.shared_code.load(Ordering::Acquire)
+    }
+
+    fn note_shared_code(&self, backing: &Backing, perms: Perms) {
+        if perms.contains(Perms::EXEC) && matches!(backing, Backing::Shared { .. }) {
+            self.inner.shared_code.store(true, Ordering::Release);
+        }
+    }
+
+    /// Whether other threads or a write watch can observe direct stores.
+    fn observes_stores(&self) -> bool {
+        self.inner.arena.ebr_domain().has_participants()
+            || rax_memory::reservations::write_watches_active()
+    }
+
+    /// Record a change for [`Self::mapping_epoch`]. A removed frame is not
+    /// reused before CPUs that can hold a pointer to it have left the guest, so
+    /// this call has to precede the release of the frame.
+    fn advance_mapping_epoch(&self) {
+        self.inner.mapping_epoch.fetch_add(1, Ordering::AcqRel);
+    }
+
     /// Broadcast a TLB + SMC invalidation kick to every registered sibling thread.
     pub fn broadcast_tlb_smc(&self) {
+        self.broadcast(rax_core::sync::kick_bits::TLB | rax_core::sync::kick_bits::SMC);
+    }
+
+    fn broadcast(&self, bits: u32) {
         let targets: Vec<Arc<rax_core::sync::VcpuKick>> = {
             let mut kicks = self
                 .inner
@@ -397,7 +449,7 @@ impl AddressSpace {
             live
         };
         for kick in targets {
-            kick.raise(rax_core::sync::kick_bits::TLB | rax_core::sync::kick_bits::SMC);
+            kick.raise(bits);
         }
     }
 
@@ -419,6 +471,7 @@ impl AddressSpace {
         }
         let pa = self.translate(va, MemoryAccessKind::Write)?;
         self.inner.arena.write_atomic_u32(pa, val);
+        self.note_stored(va, 4);
         Ok(())
     }
 
@@ -433,7 +486,11 @@ impl AddressSpace {
             return Err(fault(va, MemoryAccessKind::Write, MemoryFaultKind::Other));
         }
         let pa = self.translate(va, MemoryAccessKind::Write)?;
-        Ok(self.inner.arena.compare_exchange_u32(pa, expected, desired))
+        let result = self.inner.arena.compare_exchange_u32(pa, expected, desired);
+        if result.is_ok() {
+            self.note_stored(va, 4);
+        }
+        Ok(result)
     }
 
     /// The guest-physical memory holding every frame (for CPU models that
@@ -531,6 +588,7 @@ impl AddressSpace {
             object.track(self);
         }
         let mut vmas = self.vmas();
+        self.note_shared_code(&mapping.backing, mapping.perms);
         let replaced = vmas.insert(Vma {
             start,
             end,
@@ -540,12 +598,14 @@ impl AddressSpace {
             name: mapping.name,
             flags: mapping.flags,
         });
-        self.release_pages(start, end);
+        let released = self.release_pages(start, end);
         if copy {
             vmas.enable_shared_cow(start, end);
         }
         if replaced.iter().any(|v| v.perms.contains(Perms::EXEC)) {
             self.log_code_change(start, len);
+        } else if released {
+            self.broadcast(rax_core::sync::kick_bits::TLB);
         }
         vmas.coalesce(start, end);
         Ok(())
@@ -578,6 +638,7 @@ impl AddressSpace {
         let mut lost_exec = false;
         vmas.update(start, end, |v| {
             lost_exec |= v.perms.contains(Perms::EXEC) && !perms.contains(Perms::EXEC);
+            self.note_shared_code(&v.backing, perms);
             v.perms = perms;
         });
         self.inner
@@ -596,6 +657,7 @@ impl AddressSpace {
                     Ordering::Release,
                 );
             });
+        self.advance_mapping_epoch();
         if lost_exec {
             self.log_code_change(start, len);
         } else {
@@ -635,7 +697,7 @@ impl AddressSpace {
             return Err(MmError::NotMapped { addr: hole });
         }
         let replaced = vmas.remove(new, new_end);
-        self.release_pages(new, new_end);
+        let released = self.release_pages(new, new_end);
         let tracked = vmas.private_copy_ranges(old, old_end);
         let copied = vmas.shared_cow_ranges(old, old_end);
         let pieces = vmas.remove(old, old_end);
@@ -658,6 +720,8 @@ impl AddressSpace {
         table.for_each_populated(old >> 12, old_end >> 12, |vpn, slot| {
             moved.push((vpn, slot.swap(0, Ordering::AcqRel)));
         });
+        let changed = released || !moved.is_empty();
+        self.advance_mapping_epoch();
         for (vpn, pte) in moved {
             table
                 .slot(vpn.wrapping_add(delta_vpn))
@@ -666,6 +730,8 @@ impl AddressSpace {
         if had_exec {
             self.log_code_change(old, len);
             self.log_code_change(new, len);
+        } else if changed {
+            self.broadcast(rax_core::sync::kick_bits::TLB);
         }
         vmas.coalesce(new, new_end);
         Ok(())
@@ -685,9 +751,11 @@ impl AddressSpace {
         let exec = vmas
             .overlapping(start, end)
             .any(|v| v.perms.contains(Perms::EXEC));
-        self.release_pages(start, end);
+        let released = self.release_pages(start, end);
         if exec {
             self.log_code_change(start, len);
+        } else if released {
+            self.broadcast(rax_core::sync::kick_bits::TLB);
         }
         Ok(())
     }
@@ -704,15 +772,19 @@ impl AddressSpace {
     }
 
     /// Frees every populated frame in `[start, end)`, and drops the pages'
-    /// references to attached extents. Caller holds the VMA lock.
-    fn release_pages(&self, start: u64, end: u64) {
+    /// references to attached extents. Caller holds the VMA lock. Returns
+    /// whether there were any.
+    fn release_pages(&self, start: u64, end: u64) -> bool {
         let arena = &self.inner.arena;
         let mut shared = Vec::new();
+        let mut released = false;
         self.inner
             .table
             .for_each_populated(start >> 12, end >> 12, |_, slot| {
                 let pte = slot.swap(0, Ordering::AcqRel);
                 if pte & PTE_VALID != 0 {
+                    released = true;
+                    self.advance_mapping_epoch();
                     let frame = pte & PTE_FRAME;
                     if arena.is_extent(frame) {
                         shared.push(frame & !(EXTENT - 1));
@@ -727,6 +799,7 @@ impl AddressSpace {
                 self.unref_extent(&mut ext, base);
             }
         }
+        released
     }
 
     /// Drops one page's reference to the extent at `base`, detaching it
@@ -816,8 +889,12 @@ impl AddressSpace {
                 _ => None,
             })
             .collect();
+        let mut released = false;
         for (start, end) in gone {
-            self.release_pages(start, end);
+            released |= self.release_pages(start, end);
+        }
+        if released {
+            self.broadcast(rax_core::sync::kick_bits::TLB);
         }
     }
 
@@ -953,14 +1030,6 @@ impl AddressSpace {
     /// and (for writes) not COW, not executable, and not private-copy-tracked.
     /// Returns `None` otherwise so the caller falls back to full translation.
     pub fn jit_ram_page_host_ptr(&self, va_page: u64, write: bool) -> Option<*mut u8> {
-        use vm_memory::{GuestAddress, GuestMemory};
-        if !self.available() || va_page & PAGE_MASK != 0 || va_page >= self.inner.va_limit {
-            return None;
-        }
-        let pte = self.inner.table.get(va_page >> 12);
-        if pte & PTE_VALID == 0 {
-            return None;
-        }
         if write {
             if rax_memory::reservations::write_watches_active() {
                 return None;
@@ -974,6 +1043,35 @@ impl AddressSpace {
             {
                 return None;
             }
+        }
+        self.permitted_host_page(va_page, write)
+    }
+
+    /// Like [`Self::jit_ram_page_host_ptr`] for stores of a processor that
+    /// announces its direct stores to its `monitor`, see
+    /// [`Monitor::begin_direct_stores`]. Other threads can use the memory at
+    /// the same time.
+    ///
+    /// [`Monitor::begin_direct_stores`]: rax_memory::reservations::Monitor::begin_direct_stores
+    pub fn direct_store_page(
+        &self,
+        va_page: u64,
+        monitor: &rax_memory::reservations::Monitor,
+    ) -> Option<*mut u8> {
+        let host = self.permitted_host_page(va_page, true)?;
+        (!self.observes_stores() || monitor.admits_direct_stores(host as usize)).then_some(host)
+    }
+
+    fn permitted_host_page(&self, va_page: u64, write: bool) -> Option<*mut u8> {
+        use vm_memory::{GuestAddress, GuestMemory};
+        if !self.available() || va_page & PAGE_MASK != 0 || va_page >= self.inner.va_limit {
+            return None;
+        }
+        let pte = self.inner.table.get(va_page >> 12);
+        if pte & PTE_VALID == 0 {
+            return None;
+        }
+        if write {
             let need = u64::from(Perms::WRITE.bits());
             let slow_flags = PTE_COW | u64::from(Perms::EXEC.bits()) | PTE_TRACK_PRIVATE;
             if pte & need == 0 || pte & slow_flags != 0 {
@@ -1204,10 +1302,12 @@ impl AddressSpace {
         if Self::in_one_page(addr, data.len()) {
             let pa = self.translate(addr, MemoryAccessKind::Write)?;
             self.inner.arena.write(pa, data);
+            self.note_stored(addr, data.len());
             return Ok(());
         }
         let chunks = self.chunks(addr, data.len(), MemoryAccessKind::Write, false)?;
         self.copy_in(&chunks, data);
+        self.note_stored(addr, data.len());
         Ok(())
     }
 
@@ -1260,6 +1360,7 @@ impl AddressSpace {
     pub fn write_raw(&self, addr: u64, data: &[u8]) -> Result<(), GuestMemoryFault> {
         let chunks = self.chunks(addr, data.len(), MemoryAccessKind::Write, true)?;
         self.copy_in(&chunks, data);
+        self.note_stored(addr, data.len());
         Ok(())
     }
 
@@ -1304,6 +1405,22 @@ impl AddressSpace {
     // ------------------------------------------------------------------
     // Code invalidation
     // ------------------------------------------------------------------
+
+    /// Reports a finished store of `len` bytes at `addr` again if it is in an
+    /// executable page. [`Self::translate`] reports it before it happens, and
+    /// another CPU can compare its compiled code with the memory in between.
+    #[inline]
+    pub fn note_stored(&self, addr: u64, len: usize) {
+        let mut page = addr & !PAGE_MASK;
+        let last = addr.saturating_add((len as u64).saturating_sub(1));
+        while page <= last && page < self.inner.va_limit {
+            let pte = self.inner.table.get(page >> 12);
+            if pte & PTE_VALID != 0 && pte & u64::from(Perms::EXEC.bits()) != 0 {
+                self.log_code_change(page, PAGE_SIZE);
+            }
+            page += PAGE_SIZE;
+        }
+    }
 
     fn log_code_change(&self, start: u64, len: u64) {
         let mut log = self.inner.code.lock().unwrap();
@@ -1352,10 +1469,10 @@ impl AddressSpace {
             return (CodeChanges::All, now);
         }
         let skip = (epoch - log.base) as usize;
-        (
-            CodeChanges::Ranges(log.entries.iter().skip(skip).copied().collect()),
-            now,
-        )
+        let mut ranges: Vec<_> = log.entries.iter().skip(skip).copied().collect();
+        // A store is reported before and after it happens.
+        ranges.dedup();
+        (CodeChanges::Ranges(ranges), now)
     }
 }
 

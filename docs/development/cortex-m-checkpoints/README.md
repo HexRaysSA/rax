@@ -10,6 +10,8 @@ pending exceptions, instruction/cycle counters, sleep/event/halt state, executio
 scratch, NVIC/SCB/SysTick images, local reservation and bridge fault. Readonly
 model/profile fields must match the target. Import uses admitted raw images,
 so restoring COUNTFLAG or a reset request does not consume it through MMIO.
+The current exception need not be active: a return to Handler mode takes its
+number from the stack without a check.
 The private record is at most 16 MiB including its tag; pending core exceptions
 are bounded to 262,144 entries before allocation, and 496 priority bytes use a
 fixed tuple. Raw counters wrap at their unsigned 64-bit boundary.

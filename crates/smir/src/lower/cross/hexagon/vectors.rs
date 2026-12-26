@@ -32,7 +32,7 @@ impl Span {
 
 /// An exclusive, contiguous copy of 32 original vectors. Each indexed
 /// host access masks the dynamic offset to exactly nine bits.
-#[derive(Clone, Copy)]
+#[derive(Clone, Copy, Debug)]
 pub(super) struct Bins {
     base: usize,
 }
@@ -110,9 +110,44 @@ pub(super) struct Allocator {
     // invalidates an earlier span, even across reversed pair writes.
     bindings: Vec<(VReg, Span, bool)>,
     inputs: Vec<(Bank, Span)>,
+    /// First cell of the register lines, which end the allocated cells.
+    lines: Option<usize>,
+    /// First cells of vectors that have the same value in every word.
+    uniform: Vec<usize>,
+}
+
+impl Bank {
+    /// Cell of a register whose line follows those of lower numbers.
+    fn line(self, first: usize) -> usize {
+        let index = match self {
+            Bank::Vector(index) => index,
+            Bank::Predicate(index) => 32 + index,
+        };
+        first + index * VECTOR_CELLS
+    }
+}
+
+impl Plan {
+    /// Lines of the changed registers and the cells with their new values.
+    pub(super) fn results(&self, lines: usize) -> impl Iterator<Item = (usize, usize)> + '_ {
+        self.outputs
+            .iter()
+            .map(move |&(bank, span)| (bank.line(lines), span.base))
+    }
 }
 
 impl Allocator {
+    pub(super) fn new(lines: Option<usize>) -> Self {
+        Self {
+            lines,
+            ..Self::default()
+        }
+    }
+
+    fn end(&self) -> usize {
+        self.lines.unwrap_or(MAX_CELLS)
+    }
+
     pub(super) fn contains(&self, reg: VReg) -> bool {
         self.bindings.iter().any(|&(r, _, _)| r == reg)
     }
@@ -120,14 +155,22 @@ impl Allocator {
     pub(super) fn allocate(&mut self, shape: Shape) -> Option<Span> {
         self.used += VECTOR_CELLS;
         Some(Span {
-            base: MAX_CELLS.checked_sub(self.used)?,
+            base: self.end().checked_sub(self.used)?,
             shape,
         })
     }
 
+    pub(super) fn mark_uniform(&mut self, cell: usize) {
+        self.uniform.push(cell);
+    }
+
+    pub(super) fn is_uniform(&self, cell: usize) -> bool {
+        self.uniform.contains(&cell)
+    }
+
     pub(super) fn allocate_bins(&mut self) -> Option<Bins> {
         let used = self.used.checked_add(Bins::CELLS)?;
-        let base = MAX_CELLS.checked_sub(used)?;
+        let base = self.end().checked_sub(used)?;
         self.used = used;
         Some(Bins { base })
     }
@@ -138,8 +181,17 @@ impl Allocator {
         }
         // An undefined virtual cannot acquire an architectural input.
         let bank = Bank::check(reg, shape)?;
-        let span = self.allocate(shape)?;
-        self.inputs.push((bank, span));
+        let span = if let Some(first) = self.lines {
+            // The register line keeps its entry value during the packet.
+            Span {
+                base: bank.line(first),
+                shape,
+            }
+        } else {
+            let span = self.allocate(shape)?;
+            self.inputs.push((bank, span));
+            span
+        };
         self.bindings.push((reg, span, false));
         Some(span)
     }
@@ -160,7 +212,7 @@ impl Allocator {
     }
 
     pub(super) fn finish(self, scalar_end: usize) -> Option<(usize, Plan)> {
-        if scalar_end > MAX_CELLS - self.used {
+        if scalar_end > self.end() - self.used {
             return None;
         }
         let mut plan = Plan {

@@ -1,7 +1,8 @@
 //! Unified multi-block AArch64 guest JIT execution engine:
 //! - Pooled `Box<Aarch64GuestRegs>` (all helper pointers initialized once)
-//! - Fast region chaining (up to 128 consecutive cached regions per burst
-//!   across `BL`/`BLR`/`BR`/`RET`/loops without re-marshalling)
+//! - Fast region chaining across `BL`/`BLR`/`BR`/`RET`/loops without
+//!   re-marshalling: native code returns here at most 128 times per burst. Most
+//!   regions branch to each other without returning, see `link`
 //! - Cross-host (`x86_64` & `aarch64`), cross-OS (Linux/macOS/Windows) user-mode
 //!   entry (`run_user_jit_burst`) with an exact instruction budget. The
 //!   system-mode entry and the choice of region heads are in `entry`.
@@ -9,11 +10,13 @@
 use std::sync::atomic::Ordering;
 use std::sync::{Arc, OnceLock};
 
+use super::callout::{rax_a64_access_callout, rax_a64_exec_fallback_insn};
 use super::compile::MultiBlockRegion;
 use super::fallback::{
-    rax_a64_clear_excl, rax_a64_exec_fallback_insn, rax_a64_load_excl, rax_a64_pair_load,
-    rax_a64_pair_store, rax_a64_store_excl,
+    rax_a64_clear_excl, rax_a64_load_excl, rax_a64_pair_load, rax_a64_pair_store,
+    rax_a64_store_excl,
 };
+use super::helper::rax_a64_instruction_helper;
 use super::memory::{
     rax_a64_atomic_rmw, rax_a64_cas, rax_a64_cas_pair, rax_a64_mem_load, rax_a64_mem_store,
 };
@@ -21,19 +24,22 @@ use super::stats::JitActivity;
 use super::vector_memory::{
     rax_a64_vec_load, rax_a64_vec_pair_load, rax_a64_vec_pair_store, rax_a64_vec_store,
 };
-use super::verify::jit_verify_enabled;
 use super::*;
 use crate::aarch64::execute::math::{mask_fpcr, mask_fpsr};
 use crate::aarch64::{NUM_GPRS, NUM_SIMD_REGS};
 use rax_smir::abi::aarch64::Aarch64GuestRegs;
 
-/// Maximum consecutive cached regions chained inside one marshalled burst.
+/// Maximum entries from here into cached regions inside one marshalled burst.
 const A64_JIT_MAX_CHAIN_HOPS: u32 = 128;
 /// Maximum internal loop-backedge budget per region entry.
 const A64_JIT_MAX_LOOP_BUDGET: u64 = 4096;
 
 impl MultiBlockRegion {
-    fn enter(&self, registers: &mut Aarch64GuestRegs) {
+    /// Run native code from the region on. `vectors` tells whether `registers`
+    /// holds V0-V31, FPCR and FPSR, which a region with `uses_fp` requires.
+    fn enter(&self, registers: &mut Aarch64GuestRegs, vectors: bool) {
+        debug_assert!(vectors || !self.uses_fp);
+        registers.vectors_live = u64::from(vectors);
         // SAFETY: Compilation records the entry and FP mode with the mapping.
         // Both burst paths keep the CPU and its helper state live until return.
         unsafe {
@@ -41,7 +47,7 @@ impl MultiBlockRegion {
             self.exec.run_aarch64(self.entry_offset, registers);
 
             #[cfg(target_arch = "aarch64")]
-            if self.uses_fp {
+            if vectors {
                 self.exec
                     .run_aarch64_identity_fp(self.entry_offset, registers);
             } else {
@@ -122,48 +128,24 @@ impl AArch64Cpu {
         gr.load_excl_fn = rax_a64_load_excl as usize as u64;
         gr.store_excl_fn = rax_a64_store_excl as usize as u64;
         gr.clear_excl_fn = rax_a64_clear_excl as usize as u64;
+        gr.access_callout_fn = rax_a64_access_callout as usize as u64;
+        gr.instruction_helper_fn = rax_a64_instruction_helper as usize as u64;
         gr
     }
 
-    /// Check whether `region`'s source pages still map to the same executable
-    /// physical frames. Uses an O(1) fast path when no translation invalidation
-    /// occurred since the last check. When `verify_bytes` is true
-    /// (user-mode slice re-entry), also compares `region.source_bytes` against
-    /// live host RAM so out-of-band / shared-memory code writes without a local
-    /// `code_epoch` bump are detected immediately.
+    /// Whether the code of `region` still maps to the frames it was read from.
+    /// Costs one comparison while no translation has changed. With
+    /// `verify_bytes`, as when a user-mode slice starts, a changed translation
+    /// also compares the instructions, because other threads and shared mappings
+    /// write code without telling this CPU. So can an embedder between two steps.
     fn validate_multi_region_pages(&self, region: &MultiBlockRegion, verify_bytes: bool) -> bool {
         let generation = self.jit.mapping_generation(region.entry_pc);
         if region.validated_generation.load(Ordering::Relaxed) == generation {
             return true;
         }
-        for &(va, pa) in &region.source_pages {
-            if self.translate_address(va, false, true).ok() != Some(pa) {
-                return false;
-            }
-        }
-        if verify_bytes && !region.source_bytes.is_empty() {
-            let mut offset = 0usize;
-            let total = region.source_bytes.len();
-            while offset < total {
-                let cur = region.entry_pc.wrapping_add(offset as u64);
-                let va_page = cur & !0xfff;
-                let page_off = (cur & 0xfff) as usize;
-                let chunk_len = (4096 - page_off).min(total - offset);
-                let Ok(pa_page) = self.translate_address(va_page, false, true) else {
-                    return false;
-                };
-                let Some(host_ptr) = self.memory.jit_ram_page_host_ptr(pa_page & !0xfff, false)
-                else {
-                    return false;
-                };
-                // SAFETY: `jit_ram_page_host_ptr` guarantees a valid 4 KiB host RAM
-                // page slice, and `page_off + chunk_len <= 4096`.
-                let live = unsafe { std::slice::from_raw_parts(host_ptr.add(page_off), chunk_len) };
-                if live != &region.source_bytes[offset..offset + chunk_len] {
-                    return false;
-                }
-                offset += chunk_len;
-            }
+        let verify_bytes = verify_bytes || self.jit.has_unreported_stores;
+        if !self.jit_source_is_current(&region.source, verify_bytes) {
+            return false;
         }
         region
             .validated_generation
@@ -187,25 +169,21 @@ impl AArch64Cpu {
         verify_bytes: bool,
     ) -> Option<Arc<MultiBlockRegion>> {
         let region = self.jit.multi_cache.get(&(pc, mode))?.clone();
-        if let Some((lo, hi)) = self.pc_bounds {
-            let end = region
-                .entry_pc
-                .saturating_add(region.source_bytes.len() as u64);
-            if region.entry_pc < lo || end > hi {
-                return None;
-            }
+        if let Some((low, high)) = self.pc_bounds
+            && !region.source.is_within(low, high)
+        {
+            // The next region here respects the bounds.
+            self.jit.multi_cache.remove(&(pc, mode));
+            return None;
         }
         if !region.fp_access.permitted(self.fp_access_controls())
-            || !self.config.features.contains(region.fp_features)
             || !self.jit_stack_allows(&region, self.current_sp())
         {
             return None;
         }
         if !self.validate_multi_region_pages(&region, verify_bytes) {
             self.jit.multi_cache.remove(&(pc, mode));
-            if let Some(old) = self.jit.translations.remove(&(pc, mode.policy_bits())) {
-                self.jit.translation_bytes -= old.bytes;
-            }
+            self.jit_forget_translation(mode, &region.code);
             return None;
         }
         Some(region)
@@ -217,6 +195,7 @@ impl AArch64Cpu {
         if budget == 0 || !a64_jit_globally_enabled() || self.execution.disabled {
             return 0;
         }
+        let _caches = self.jit_open_caches();
         self.jit_drain_smc();
         let mode = self.jit_mode_tag();
         let pc = self.pc;
@@ -252,14 +231,21 @@ impl AArch64Cpu {
         gr.exit_request_ptr = self.kick.bits_ptr() as u64;
         gr.retired_count = 0;
         gr.retirement_budget = retirement_budget;
+        gr.jump_table_ptr = self.jit.links.no_links();
         gr.exit_flags = 0;
         gr.exit_reason = 0;
+        gr.typed_link = 0;
         self.jit.multi_block_active = true;
         self.jit.multi_block_user_mode = user_mode;
+        self.jit.native_fp = region.uses_fp;
         self.jit.fallback_exit = None;
         self.jit_arm_fast_tlb(&mut gr, allow_fast_tlb);
+        // The interpreter repeats this run with the monitor of the memory system.
+        gr.exclusive_monitor_ptr = 0;
+        self.jit_select_pauth_results(&mut gr);
+        let branch_type = std::mem::take(&mut self.btype);
 
-        region.enter(&mut gr);
+        region.enter(&mut gr, region.uses_fp);
         self.jit_remove_branch_tag(&region, &mut gr);
 
         self.jit.multi_block_active = false;
@@ -274,8 +260,13 @@ impl AArch64Cpu {
         self.insn_count = self.insn_count.wrapping_add(retired);
         self.cycle_count = self.cycle_count.wrapping_add(retired);
         if retired > 0 {
-            self.btype = 0;
             self.jit.bounded_runs = self.jit.bounded_runs.wrapping_add(1);
+            // The target of a branch inside the region may not have executed.
+            if gr.typed_link >> 2 == retired {
+                self.btype = (gr.typed_link & 0b11) as u8;
+            }
+        } else {
+            self.btype = branch_type;
         }
         self.jit.guest_regs_pool = Some(gr);
 
@@ -322,7 +313,7 @@ impl AArch64Cpu {
         max_insns: u64,
         user_mode: bool,
     ) -> JitBurstResult {
-        if jit_verify_enabled() {
+        if self.jit_verifies_run() {
             return self.jit_run_region_verified(&initial, user_mode);
         }
 
@@ -345,9 +336,13 @@ impl AArch64Cpu {
         self.jit.fallback_exit = None;
 
         self.jit_arm_fast_tlb(&mut gr, true);
+        self.jit_provide_monitor(&mut gr);
+        self.jit_select_pauth_results(&mut gr);
+        self.jit.links.start_burst();
 
         let mut region = initial;
-        let mut remaining = max_insns;
+        // Native code compares the budget as a signed number.
+        let mut remaining = max_insns.min(i64::MAX as u64);
         let mut total_retired = 0u64;
         let mut hops = 0u32;
 
@@ -364,29 +359,48 @@ impl AArch64Cpu {
                 }
                 fp_marshalled = true;
             }
+            self.jit.native_fp = fp_marshalled;
             let loop_budget =
                 (remaining / region.max_slice_insns).clamp(1, A64_JIT_MAX_LOOP_BUDGET);
             gr.loop_budget = loop_budget;
             gr.exit_request_ptr = self.kick.bits_ptr() as u64;
             gr.retired_count = 0;
             gr.retirement_budget = remaining;
+            // Regions without FP or SIMD instructions preserve that state, so
+            // they may branch to those with some once it is there.
+            gr.jump_table_ptr = self.jit_link_region(&region, fp_marshalled, mode);
             gr.exit_flags = 0;
             gr.exit_reason = 0;
+            gr.typed_link = 0;
+            // A region starts where the branch type permits it. Native code sets
+            // a new one when it leaves by `BR` or `BLR`.
+            let branch_type = std::mem::take(&mut self.btype);
 
             let entered = self.jit_timer();
-            region.enter(&mut gr);
+            region.enter(&mut gr, fp_marshalled);
             self.jit_charge(JitActivity::Native, entered);
             self.jit_remove_branch_tag(&region, &mut gr);
+            self.jit_count(|stats| stats.count_return(gr.pc, gr.exit_reason));
 
             let mut retired = gr.retired_count;
             if gr.exit_reason == Aarch64GuestRegs::EXIT_REASON_FAULT {
                 retired = retired.saturating_add(region.block_prefix_insns(gr.pc));
+            }
+            // An instruction that has not executed still sees the type of the
+            // branch to it.
+            if retired == 0 {
+                self.btype = branch_type;
+            } else if gr.typed_link >> 2 == retired {
+                self.btype = (gr.typed_link & 0b11) as u8;
             }
             self.insn_count = self.insn_count.wrapping_add(retired);
             self.cycle_count = self.cycle_count.wrapping_add(retired);
             total_retired = total_retired.saturating_add(retired);
             remaining = remaining.saturating_sub(retired);
             hops += 1;
+            if let Some(clock) = &mut self.jit.burst_clock {
+                clock.retired = total_retired;
+            }
 
             // Stop chaining on fault, fallback bail/exit, SMC, budget exhaustion,
             // zero forward progress, or hop limit.
@@ -414,19 +428,20 @@ impl AArch64Cpu {
             {
                 break;
             }
+            if !self.jit_branch_may_land(next_pc) {
+                break;
+            }
             let Some(next) = self.jit.multi_cache.get(&(next_pc, mode)).cloned() else {
                 break;
             };
-            if let Some((lo, hi)) = self.pc_bounds {
-                let end = next.entry_pc.saturating_add(next.source_bytes.len() as u64);
-                if next.entry_pc < lo || end > hi {
-                    break;
-                }
+            if let Some((low, high)) = self.pc_bounds
+                && !next.source.is_within(low, high)
+            {
+                break;
             }
             if remaining < next.max_slice_insns
                 || !self.jit_stack_allows(&next, gr.sp)
                 || !next.fp_access.permitted(fp_ctrls)
-                || !self.config.features.contains(next.fp_features)
                 || !self.validate_multi_region_pages(&next, user_mode)
             {
                 break;
@@ -439,7 +454,6 @@ impl AArch64Cpu {
         let gave_up = gr.exit_reason == Aarch64GuestRegs::EXIT_REASON_FAULT;
         self.jit_publish_with_fp(&gr, fp_marshalled);
         if total_retired > 0 {
-            self.btype = 0;
             self.jit.bounded_runs = self.jit.bounded_runs.wrapping_add(1);
         }
         self.jit.guest_regs_pool = Some(gr);
@@ -485,7 +499,7 @@ impl AArch64Cpu {
         if budget < region.max_slice_insns {
             return None;
         }
-        let res = self.jit_run_fast_chain(region, budget, true);
+        let res = self.with_direct_stores(|cpu| cpu.jit_run_fast_chain(region, budget, true));
         if res.retired == 0 && res.fallback_exit.is_none() {
             return None;
         }

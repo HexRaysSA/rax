@@ -2,6 +2,7 @@
 
 use std::collections::HashMap;
 
+use super::super::jit::OperandResult;
 use super::X86_64Lowerer;
 use crate::admission::X86JitVexExtractMemorySequence;
 use crate::regalloc::PhysReg;
@@ -38,12 +39,22 @@ impl X86_64Lowerer {
             return Ok(None);
         };
 
-        let (address, size) = match sequence {
+        let (address, size) = match &sequence {
+            X86JitVexExtractMemorySequence::Scalar(sequence) => match &block.ops[index + 1].kind {
+                OpKind::Store { addr, .. } => (addr, sequence.encoding.memory_width.bytes()),
+                _ => unreachable!("validated VEX scalar extraction ends with Store"),
+            },
+            X86JitVexExtractMemorySequence::Chunk(_) => match &block.ops[index + 6].kind {
+                OpKind::VStore { addr, .. } => (addr, 16),
+                _ => unreachable!("validated VEX chunk extraction ends with VStore"),
+            },
+        };
+        if self.try_emit_vex_operand(block, index, false, address, size, OperandResult::Vector)? {
+            return Ok(Some(sequence.consumed()));
+        }
+
+        match &sequence {
             X86JitVexExtractMemorySequence::Scalar(sequence) => {
-                let address = match &block.ops[index + 1].kind {
-                    OpKind::Store { addr, .. } => addr,
-                    _ => unreachable!("validated VEX scalar extraction ends with Store"),
-                };
                 let encoding = sequence.encoding;
                 self.code.emit_u8(0x50); // push guest RAX
                 self.code
@@ -54,13 +65,8 @@ impl X86_64Lowerer {
                 self.emit_jit_vector_scratch_gpr_store(encoding.memory_width);
                 self.code.emit_u8(0x59); // pop guest RCX
                 self.code.emit_u8(0x58); // pop guest RAX
-                (address, encoding.memory_width.bytes())
             }
             X86JitVexExtractMemorySequence::Chunk(sequence) => {
-                let address = match &block.ops[index + 6].kind {
-                    OpKind::VStore { addr, .. } => addr,
-                    _ => unreachable!("validated VEX chunk extraction ends with VStore"),
-                };
                 let encoding = sequence.encoding;
                 self.code.emit_u8(0x50); // push guest RAX
                 self.code
@@ -69,9 +75,8 @@ impl X86_64Lowerer {
                 self.emit_jit_vector_scratch_store(PhysReg::Xmm(encoding.scratch), VecWidth::V128);
                 self.emit_jit_vector_scratch_restore(encoding.scratch);
                 self.code.emit_u8(0x58); // pop guest RAX
-                (address, 16)
             }
-        };
+        }
 
         self.emit_jit_vector_mem_helper(
             block.ops[index].guest_pc,

@@ -196,7 +196,7 @@ impl X86_64Lowerer {
             let fn_addr = rax_jit_three_dnow_eval as *const () as usize as i64;
             emitter.emit_mov_ri(PhysReg::Rax, fn_addr, OpWidth::W64);
         }
-        self.code.emit_bytes(&[0xFF, 0xD0]); // call rax
+        self.emit_sysv_leaf_call_rax();
 
         // Reload GuestRegs ptr into RCX, store result to GuestRegs.mm[dst_mm],
         // restore vectors, MMX, GPRs, and RFLAGS.

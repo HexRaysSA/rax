@@ -8,8 +8,10 @@ use rax_model_arm::common::features::ArmFeatures;
 use rax_model_arm::common::memory::{ArmMemory, FlatMemory};
 use rax_model_arm::common::sysreg::Aarch64SysRegEncoding;
 
+mod arithmetic;
 mod branch;
 mod data;
+mod nan_controls;
 pub(in crate::aarch64) mod pauth;
 mod simd;
 mod sve;

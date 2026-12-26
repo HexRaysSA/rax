@@ -1,10 +1,12 @@
 //! Monitor instruction cache maintenance. Store only nonzero array
 //! entries, in set/way order. The index is a selector, never a VA to walk.
-use super::Hardware;
+use super::{Hardware, version::Version};
 use crate::decode::{Cache, IcacheCommand, L2GlobalCommand};
 use serde::{Deserialize, Serialize};
 
 mod fetch;
+
+pub use fetch::{InstructionLine, InstructionPage};
 
 const VALID: u32 = 2;
 
@@ -24,9 +26,12 @@ impl Line {
 
 #[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Array {
+    /// Only this module changes them, together with `version`.
     pub lines: Vec<Line>,
     /// Full physical line origins for demand-filled ways, sorted by key.
     origins: Vec<(u16, u64)>,
+    #[serde(skip, default = "Version::next")]
+    pub(super) version: Version,
 }
 
 #[derive(Clone, Copy)]
@@ -137,6 +142,7 @@ impl Array {
         Self {
             lines,
             origins: Vec::new(),
+            version: Version::next(),
         }
     }
 
@@ -169,6 +175,18 @@ impl Array {
         if !self.lines[pos].occupied() {
             self.lines.remove(pos);
         }
+        self.version = Version::next();
+    }
+
+    fn invalidate(&mut self, set: Selection) {
+        self.origins.retain(|(key, _)| !set.matches((*key).into()));
+        self.lines.retain_mut(|line| {
+            if set.matches(line.key.into()) {
+                line.tag &= !VALID;
+            }
+            line.occupied()
+        });
+        self.version = Version::next();
     }
 
     pub(super) fn valid(&self, revision: u8) -> bool {
@@ -242,15 +260,7 @@ impl Hardware {
                 .update(key, |l| l.data[usize::from(word)] = value),
             _ => {
                 if let Some(set) = change.selection() {
-                    self.icache
-                        .origins
-                        .retain(|(key, _)| !set.matches((*key).into()));
-                    self.icache.lines.retain_mut(|line| {
-                        if set.matches(line.key.into()) {
-                            line.tag &= !VALID;
-                        }
-                        line.occupied()
-                    });
+                    self.icache.invalidate(set);
                 }
             }
         }

@@ -124,6 +124,9 @@ SSE and VEX share one implementation of reciprocal and reciprocal square
 root estimates. Native replay uses the same MXCSR control word. On hosts
 other than x86-64, direct execution retains its floating-point division and
 square-root fallback.
+[Host arithmetic](../../crates/isa/x86_64/model/src/simd/ordinary.rs) on
+operands and results that are zero or normal serves direct execution of the
+instructions that use MXCSR.
 The CPU retains operand fetches, fault delivery and state commits. Shared
 operation and memory widths live in [rax-core](../../crates/core/src/width.rs).
 
@@ -194,7 +197,7 @@ The root selects them explicitly and retains the `rax::backend::emulator` import
 processor and exception controller from [AArch32 and Thumb execution](../../crates/isa/arm/src/aarch32/).
 The [AArch64 modules](../../crates/isa/arm/src/aarch64/) own execution, stage-1 translation and exception routing.
 Both A-profiles group processor state in `cpu/`, instructions in `execute/`,
-translation in `memory/` and system registers in `system/`. AArch64 native
+translation in `memory/` and system registers in `system/`. Their native
 execution lives in `jit/`.
 Both A-profiles use [shared SIMD helpers](../../crates/isa/arm/src/simd/)
 for BF16 conversion, dot products and cryptographic instructions.
@@ -205,7 +208,9 @@ and [Cortex-M](../../crates/isa/arm/src/cortex_m/adapter/) implementations of
 `VCpu` with their checkpoint contexts. The user-mode crates leave it out, because
 they drive the CPUs directly. The software backend supplies the boards. The Arm crate uses the GICv3
 interface directly and enables native execution with `smir-jit`. The AArch32
-adapter then runs hot A32 and Thumb instructions natively on x86-64 hosts.
+adapter, the 32-bit Arm boards and the user-mode CPU then run hot A32 and Thumb
+code with one [region runtime](../../crates/isa/arm/src/aarch32/jit/mod.rs).
+Each of them describes its memory and its instruction accounting to it.
 The tests of the root package, `rax-vm`, `rax-backend-emulator`,
 `rax-user-cpu`, `rax-user-linux` and `rax-user-windows` enable
 `rax-isa-arm/test-instrumentation` to prepare counter and identity fixtures and
@@ -218,6 +223,10 @@ SMIR. It depends only on `rax-state`. The interpreter adds shared RAM
 access. Its `smir` feature implements `EbpfMemory` for flat SMIR memory
 and adds the segmented SBPF mapping. The root enables this feature and
 re-exports the [software adapter](../../crates/backend/emulator/src/ebpf.rs).
+Its `smir-jit` feature adds [native execution](../../crates/isa/ebpf/src/jit/mod.rs),
+which compiles programs with the [eBPF lowerers](../../crates/smir/src/lower/cross/ebpf/)
+of `rax-smir`. The features of the same name in the root and in
+`rax-backend-emulator` forward to it.
 
 The [Hexagon model](../../crates/isa/hexagon/model/src/lib.rs) supplies packet
 rules, instruction decoding, floating point, HVX helpers, clocks and the
@@ -308,14 +317,18 @@ uses the memory crate's page directory to detect modified code.
 The [AArch32 native adapter](../../crates/smir/src/abi/aarch32.rs) transfers
 R0-R15 and NZCV through the common Arm register layout. Both hosts use the
 same exit flags to distinguish a branch to zero from an ordinary return
-and to update CPSR.T on interworking branches.
+and to update CPSR.T on interworking branches. It serves blocks that the
+AArch32 and Thumb lifters produce. Regions of a CPU use the separate
+[region state](../../crates/smir/src/abi/aarch32/region.rs) with their own
+translation and jump tables.
 
 The [AArch64 host lowerer](../../crates/smir/src/lower/aarch64/) takes guest
 register and callback offsets from `rax_smir::abi::aarch64::Aarch64GuestRegs`.
 The ABI tests compare the offsets with the field layout. The lowerer accepts
-a resolved memory ordering strategy, and the [VM policy](../../crates/vm/src/tso.rs)
-can resolve one. The x86-64 JIT does not pass a strategy yet, so its code on
-AArch64 hosts always uses the relaxed default and `--tso-policy` has no effect.
+a resolved memory ordering strategy. Threads that run guest CPUs declare their
+policy and whether they run at the same time with
+[`rax_memory::ordering`](../../crates/memory/src/ordering.rs). The x86-64 CPU
+reads the resulting order when it starts to run and passes it to the lowerer.
 CPU comparisons belong to the root `smir_components` test target. The root package enables
 `rax-smir/test-instrumentation` as a development dependency to exercise
 specific host feature combinations.
@@ -325,7 +338,8 @@ the x86-64 emitter and native callback conventions with `rax-smir-x86_64`.
 The AArch64 helper descriptors live under `abi/aarch64/x86_64.rs`.
 
 Both [RISC-V lowerers](../../crates/smir/src/lower/cross/riscv/) are available
-without JIT execution. Each emitter takes its field offsets from the
+without JIT execution. `engine/` compiles a region for either host, and
+`aarch64/` and `x86_64/` hold the assemblers it uses. Field offsets come from the
 [shared register file](../../crates/smir/src/abi/riscv/registers.rs).
 
 The root `smir-jit` feature enables `rax-smir/jit` for executable memory,
@@ -353,6 +367,11 @@ The [Hexagon ABI](../../crates/smir/src/abi/hexagon/) fixes the packet frame
 cells that hold registers, status and requests, and transfers guest registers.
 The [packet lowerer](../../crates/smir/src/lower/cross/hexagon/) allocates the
 remaining cells for each packet, because their number depends on its operations.
+Its `region/` module compiles several packets with their branches and hardware
+loops. The [Hexagon CPU](../../crates/isa/hexagon/src/jit/) selects those
+packets and decides when a region may run. In its `regions/` module, `space`
+keeps the address spaces of the guest, `code` the comparison with guest
+memory, and `group` the turns of the threads in one core.
 
 [`rax-oracle`](../../crates/oracle/src/lib.rs) decodes and lifts supplied
 bytes and serializes the result as JSON. Seeded analysis evaluates the lifted

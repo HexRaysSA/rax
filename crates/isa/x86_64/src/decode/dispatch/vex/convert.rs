@@ -5,13 +5,14 @@ use rax_core::error::Result;
 
 use crate::cpu::{InsnContext, X86_64Vcpu};
 use crate::execute::f16c;
+use crate::execute::simd::{truncate_to_int32, truncate_to_int64};
 
 const CR4_OSXMMEXCPT: u64 = 1 << 10;
 
 impl X86_64Vcpu {
     /// Accrue SIMD floating-point status and report an unmasked exception
     /// before the caller commits its architectural destination.
-    fn commit_vex_fp_status(&mut self, status: u32, mxcsr_before: u32) -> Result<bool> {
+    pub(crate) fn commit_vex_fp_status(&mut self, status: u32, mxcsr_before: u32) -> Result<bool> {
         self.mxcsr |= status;
         if !f16c::unmasked(status, mxcsr_before) {
             return Ok(false);
@@ -297,30 +298,7 @@ impl X86_64Vcpu {
         let (reg, rm, is_memory, addr, _) = self.decode_modrm(ctx)?;
         let xmm_dst = reg as usize;
 
-        // Helper to saturate f32 to i32
-        fn f32_to_i32_saturate(f: f32) -> i32 {
-            if f.is_nan() {
-                i32::MIN
-            } else if f >= i32::MAX as f32 {
-                i32::MIN // Intel returns 0x80000000 for overflow
-            } else if f <= i32::MIN as f32 {
-                i32::MIN
-            } else {
-                f as i32
-            }
-        }
-
-        fn f32_to_i32_truncate(f: f32) -> i32 {
-            if f.is_nan() {
-                i32::MIN
-            } else if f >= i32::MAX as f32 {
-                i32::MIN
-            } else if f <= i32::MIN as f32 {
-                i32::MIN
-            } else {
-                f.trunc() as i32
-            }
-        }
+        let to_int32 = |value: f32| truncate_to_int32(value.into());
 
         match vex_pp {
             0 => {
@@ -385,10 +363,10 @@ impl X86_64Vcpu {
                     let f2 = f32::from_bits(src_hi as u32);
                     let f3 = f32::from_bits((src_hi >> 32) as u32);
                     // Round to nearest-even (default MXCSR rounding mode).
-                    let i0 = f32_to_i32_saturate(f0.round_ties_even()) as u32 as u64;
-                    let i1 = f32_to_i32_saturate(f1.round_ties_even()) as u32 as u64;
-                    let i2 = f32_to_i32_saturate(f2.round_ties_even()) as u32 as u64;
-                    let i3 = f32_to_i32_saturate(f3.round_ties_even()) as u32 as u64;
+                    let i0 = to_int32(f0.round_ties_even()) as u32 as u64;
+                    let i1 = to_int32(f1.round_ties_even()) as u32 as u64;
+                    let i2 = to_int32(f2.round_ties_even()) as u32 as u64;
+                    let i3 = to_int32(f3.round_ties_even()) as u32 as u64;
                     self.regs.xmm[xmm_dst][0] = i0 | (i1 << 32);
                     self.regs.xmm[xmm_dst][1] = i2 | (i3 << 32);
                     self.regs.ymm_high[xmm_dst][0] = 0;
@@ -412,8 +390,8 @@ impl X86_64Vcpu {
                     let convert = |v: u64| -> u64 {
                         let f0 = f32::from_bits(v as u32);
                         let f1 = f32::from_bits((v >> 32) as u32);
-                        let i0 = f32_to_i32_saturate(f0.round_ties_even()) as u32 as u64;
-                        let i1 = f32_to_i32_saturate(f1.round_ties_even()) as u32 as u64;
+                        let i0 = to_int32(f0.round_ties_even()) as u32 as u64;
+                        let i1 = to_int32(f1.round_ties_even()) as u32 as u64;
                         i0 | (i1 << 32)
                     };
                     self.regs.xmm[xmm_dst][0] = convert(src0);
@@ -434,10 +412,10 @@ impl X86_64Vcpu {
                     let f1 = f32::from_bits((src_lo >> 32) as u32);
                     let f2 = f32::from_bits(src_hi as u32);
                     let f3 = f32::from_bits((src_hi >> 32) as u32);
-                    let i0 = f32_to_i32_truncate(f0) as u32 as u64;
-                    let i1 = f32_to_i32_truncate(f1) as u32 as u64;
-                    let i2 = f32_to_i32_truncate(f2) as u32 as u64;
-                    let i3 = f32_to_i32_truncate(f3) as u32 as u64;
+                    let i0 = to_int32(f0) as u32 as u64;
+                    let i1 = to_int32(f1) as u32 as u64;
+                    let i2 = to_int32(f2) as u32 as u64;
+                    let i3 = to_int32(f3) as u32 as u64;
                     self.regs.xmm[xmm_dst][0] = i0 | (i1 << 32);
                     self.regs.xmm[xmm_dst][1] = i2 | (i3 << 32);
                     self.regs.ymm_high[xmm_dst][0] = 0;
@@ -461,8 +439,8 @@ impl X86_64Vcpu {
                     let convert = |v: u64| -> u64 {
                         let f0 = f32::from_bits(v as u32);
                         let f1 = f32::from_bits((v >> 32) as u32);
-                        let i0 = f32_to_i32_truncate(f0) as u32 as u64;
-                        let i1 = f32_to_i32_truncate(f1) as u32 as u64;
+                        let i0 = to_int32(f0) as u32 as u64;
+                        let i1 = to_int32(f1) as u32 as u64;
                         i0 | (i1 << 32)
                     };
                     self.regs.xmm[xmm_dst][0] = convert(src0);
@@ -488,31 +466,6 @@ impl X86_64Vcpu {
         let (reg, rm, is_memory, addr, _) = self.decode_modrm(ctx)?;
         let xmm_dst = reg as usize;
 
-        // Helper to saturate f64 to i32
-        fn f64_to_i32_saturate(f: f64) -> i32 {
-            if f.is_nan() {
-                i32::MIN
-            } else if f >= i32::MAX as f64 {
-                i32::MIN
-            } else if f <= i32::MIN as f64 {
-                i32::MIN
-            } else {
-                f as i32
-            }
-        }
-
-        fn f64_to_i32_truncate(f: f64) -> i32 {
-            if f.is_nan() {
-                i32::MIN
-            } else if f >= i32::MAX as f64 {
-                i32::MIN
-            } else if f <= i32::MIN as f64 {
-                i32::MIN
-            } else {
-                f.trunc() as i32
-            }
-        }
-
         match vex_pp {
             1 => {
                 // VCVTTPD2DQ: convert packed double to packed dword (truncate)
@@ -525,8 +478,8 @@ impl X86_64Vcpu {
                     };
                     let d0 = f64::from_bits(src_lo);
                     let d1 = f64::from_bits(src_hi);
-                    let i0 = f64_to_i32_truncate(d0) as u32 as u64;
-                    let i1 = f64_to_i32_truncate(d1) as u32 as u64;
+                    let i0 = truncate_to_int32(d0) as u32 as u64;
+                    let i1 = truncate_to_int32(d1) as u32 as u64;
                     self.regs.xmm[xmm_dst][0] = i0 | (i1 << 32);
                     self.regs.xmm[xmm_dst][1] = 0;
                     self.regs.ymm_high[xmm_dst][0] = 0;
@@ -552,10 +505,10 @@ impl X86_64Vcpu {
                     let d1 = f64::from_bits(src1);
                     let d2 = f64::from_bits(src2);
                     let d3 = f64::from_bits(src3);
-                    let i0 = f64_to_i32_truncate(d0) as u32 as u64;
-                    let i1 = f64_to_i32_truncate(d1) as u32 as u64;
-                    let i2 = f64_to_i32_truncate(d2) as u32 as u64;
-                    let i3 = f64_to_i32_truncate(d3) as u32 as u64;
+                    let i0 = truncate_to_int32(d0) as u32 as u64;
+                    let i1 = truncate_to_int32(d1) as u32 as u64;
+                    let i2 = truncate_to_int32(d2) as u32 as u64;
+                    let i3 = truncate_to_int32(d3) as u32 as u64;
                     self.regs.xmm[xmm_dst][0] = i0 | (i1 << 32);
                     self.regs.xmm[xmm_dst][1] = i2 | (i3 << 32);
                     self.regs.ymm_high[xmm_dst][0] = 0;
@@ -605,8 +558,8 @@ impl X86_64Vcpu {
                     };
                     let d0 = f64::from_bits(src_lo);
                     let d1 = f64::from_bits(src_hi);
-                    let i0 = f64_to_i32_saturate(d0.round_ties_even()) as u32 as u64;
-                    let i1 = f64_to_i32_saturate(d1.round_ties_even()) as u32 as u64;
+                    let i0 = truncate_to_int32(d0.round_ties_even()) as u32 as u64;
+                    let i1 = truncate_to_int32(d1.round_ties_even()) as u32 as u64;
                     self.regs.xmm[xmm_dst][0] = i0 | (i1 << 32);
                     self.regs.xmm[xmm_dst][1] = 0;
                     self.regs.ymm_high[xmm_dst][0] = 0;
@@ -632,10 +585,10 @@ impl X86_64Vcpu {
                     let d1 = f64::from_bits(src1);
                     let d2 = f64::from_bits(src2);
                     let d3 = f64::from_bits(src3);
-                    let i0 = f64_to_i32_saturate(d0.round_ties_even()) as u32 as u64;
-                    let i1 = f64_to_i32_saturate(d1.round_ties_even()) as u32 as u64;
-                    let i2 = f64_to_i32_saturate(d2.round_ties_even()) as u32 as u64;
-                    let i3 = f64_to_i32_saturate(d3.round_ties_even()) as u32 as u64;
+                    let i0 = truncate_to_int32(d0.round_ties_even()) as u32 as u64;
+                    let i1 = truncate_to_int32(d1.round_ties_even()) as u32 as u64;
+                    let i2 = truncate_to_int32(d2.round_ties_even()) as u32 as u64;
+                    let i3 = truncate_to_int32(d3.round_ties_even()) as u32 as u64;
                     self.regs.xmm[xmm_dst][0] = i0 | (i1 << 32);
                     self.regs.xmm[xmm_dst][1] = i2 | (i3 << 32);
                     self.regs.ymm_high[xmm_dst][0] = 0;
@@ -707,56 +660,8 @@ impl X86_64Vcpu {
     ) -> Result<Option<VcpuExit>> {
         let (reg, rm, is_memory, addr, _) = self.decode_modrm(ctx)?;
 
-        let result = match vex_pp {
-            2 => {
-                // VCVTTSS2SI: convert scalar single to int (truncate)
-                let src = if is_memory {
-                    f32::from_bits(self.read_mem(addr, 4)? as u32)
-                } else {
-                    f32::from_bits(self.regs.xmm[rm as usize][0] as u32)
-                };
-                if vex_w != 0 {
-                    // 64-bit result
-                    if src.is_nan() || src >= i64::MAX as f32 || src <= i64::MIN as f32 {
-                        i64::MIN as u64
-                    } else {
-                        src.trunc() as i64 as u64
-                    }
-                } else {
-                    // 32-bit result
-                    if src.is_nan() || src >= i32::MAX as f32 || src <= i32::MIN as f32 {
-                        i32::MIN as u32 as u64
-                    } else {
-                        src.trunc() as i32 as u32 as u64
-                    }
-                }
-            }
-            3 => {
-                // VCVTTSD2SI: convert scalar double to int (truncate)
-                let src = if is_memory {
-                    f64::from_bits(self.read_mem(addr, 8)?)
-                } else {
-                    f64::from_bits(self.regs.xmm[rm as usize][0])
-                };
-                if vex_w != 0 {
-                    if src.is_nan() || src >= i64::MAX as f64 || src <= i64::MIN as f64 {
-                        i64::MIN as u64
-                    } else {
-                        src.trunc() as i64 as u64
-                    }
-                } else {
-                    if src.is_nan() || src >= i32::MAX as f64 || src <= i32::MIN as f64 {
-                        i32::MIN as u32 as u64
-                    } else {
-                        src.trunc() as i32 as u32 as u64
-                    }
-                }
-            }
-            _ => unreachable!(),
-        };
-
-        let size = if vex_w != 0 { 8 } else { 4 };
-        self.set_reg(reg, result, size);
+        let value = self.vex_scalar_fp(vex_pp, rm, is_memory, addr)?;
+        self.set_vex_integer(reg, value, vex_w);
 
         self.regs.rip += ctx.cursor as u64;
         Ok(None)
@@ -771,57 +676,35 @@ impl X86_64Vcpu {
     ) -> Result<Option<VcpuExit>> {
         let (reg, rm, is_memory, addr, _) = self.decode_modrm(ctx)?;
 
-        let result = match vex_pp {
-            2 => {
-                // VCVTSS2SI: convert scalar single to int (round)
-                let src = if is_memory {
-                    f32::from_bits(self.read_mem(addr, 4)? as u32)
-                } else {
-                    f32::from_bits(self.regs.xmm[rm as usize][0] as u32)
-                };
-                if vex_w != 0 {
-                    if src.is_nan() || src >= i64::MAX as f32 || src <= i64::MIN as f32 {
-                        i64::MIN as u64
-                    } else {
-                        src.round_ties_even() as i64 as u64
-                    }
-                } else {
-                    if src.is_nan() || src >= i32::MAX as f32 || src <= i32::MIN as f32 {
-                        i32::MIN as u32 as u64
-                    } else {
-                        src.round_ties_even() as i32 as u32 as u64
-                    }
-                }
-            }
-            3 => {
-                // VCVTSD2SI: convert scalar double to int (round)
-                let src = if is_memory {
-                    f64::from_bits(self.read_mem(addr, 8)?)
-                } else {
-                    f64::from_bits(self.regs.xmm[rm as usize][0])
-                };
-                if vex_w != 0 {
-                    if src.is_nan() || src >= i64::MAX as f64 || src <= i64::MIN as f64 {
-                        i64::MIN as u64
-                    } else {
-                        src.round_ties_even() as i64 as u64
-                    }
-                } else {
-                    if src.is_nan() || src >= i32::MAX as f64 || src <= i32::MIN as f64 {
-                        i32::MIN as u32 as u64
-                    } else {
-                        src.round_ties_even() as i32 as u32 as u64
-                    }
-                }
-            }
-            _ => unreachable!(),
-        };
-
-        let size = if vex_w != 0 { 8 } else { 4 };
-        self.set_reg(reg, result, size);
+        let value = self.vex_scalar_fp(vex_pp, rm, is_memory, addr)?;
+        self.set_vex_integer(reg, value.round_ties_even(), vex_w);
 
         self.regs.rip += ctx.cursor as u64;
         Ok(None)
+    }
+
+    /// The single (`vex_pp` 2) or double (3) operand of a scalar conversion.
+    fn vex_scalar_fp(&mut self, vex_pp: u8, rm: u8, is_memory: bool, addr: u64) -> Result<f64> {
+        let double = vex_pp == 3;
+        let bits = if is_memory {
+            self.read_mem(addr, if double { 8 } else { 4 })?
+        } else {
+            self.regs.xmm[rm as usize][0]
+        };
+        Ok(if double {
+            f64::from_bits(bits)
+        } else {
+            f32::from_bits(bits as u32).into()
+        })
+    }
+
+    /// Write the integer part of `value` to a 32-bit or 64-bit register.
+    fn set_vex_integer(&mut self, reg: u8, value: f64, vex_w: u8) {
+        if vex_w != 0 {
+            self.set_reg(reg, truncate_to_int64(value) as u64, 8);
+        } else {
+            self.set_reg(reg, truncate_to_int32(value) as u32 as u64, 4);
+        }
     }
 }
 

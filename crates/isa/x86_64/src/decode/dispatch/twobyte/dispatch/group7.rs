@@ -3,13 +3,13 @@
 use rax_contracts::VcpuExit;
 use rax_core::error::Result;
 
-use crate::cpu::{InsnContext, X86_64Vcpu};
+use crate::cpu::{FpuState, InsnContext, X86_64Vcpu};
 use crate::execute;
 use crate::flags;
+use crate::memory::AccessType;
 use crate::mxcsr_value_is_valid;
 
 const CR0_TS: u64 = 1 << 3;
-const CR0_EM: u64 = 1 << 2;
 const CR4_TSD: u64 = 1 << 2;
 const CR4_FSGSBASE: u64 = 1 << 16;
 const CR4_OSXSAVE: u64 = 1 << 18;
@@ -314,6 +314,7 @@ impl X86_64Vcpu {
                     // SERIALIZE (0x0F 0x01 0xE8) - Serialize instruction execution
                     ctx.consume_u8()?; // consume modrm
                     std::sync::atomic::fence(std::sync::atomic::Ordering::SeqCst);
+                    self.serialize_instructions();
                     self.regs.rip += ctx.cursor as u64;
                     Ok(None)
                 }
@@ -558,12 +559,13 @@ impl X86_64Vcpu {
 
             match reg_op {
                 0 => {
-                    if !self.require_cr0_ts_clear_for_nm()? {
+                    if !self.check_fxsave_area(addr)? {
                         return Ok(None);
                     }
                     // FXSAVE - save FPU/SSE state (512 bytes)
-                    // Zero the area first
-                    for i in 0..64 {
+                    // Zero the reserved fields first. Bytes 464:511 are
+                    // available to software and are not written.
+                    for i in 0..58 {
                         self.write_mem(addr + i * 8, 0u64, 8)?;
                     }
                     // FCW at offset 0
@@ -581,10 +583,8 @@ impl X86_64Vcpu {
                     self.mmu.write_u8(addr + 4, abtw, &self.sregs)?;
                     // FOP at offset 6
                     self.write_mem16(addr + 6, self.fpu.last_opcode)?;
-                    // FIP at offset 8 (8 bytes in 64-bit mode)
-                    self.write_mem64(addr + 8, self.fpu.instr_ptr)?;
-                    // FDP at offset 16 (8 bytes in 64-bit mode)
-                    self.write_mem64(addr + 16, self.fpu.data_ptr)?;
+                    // FIP at offset 8 and FDP at offset 16
+                    self.save_x87_pointers(addr, ctx.any_rex_w())?;
                     // MXCSR at offset 24
                     self.write_mem32(addr + 24, self.mxcsr)?;
                     // MXCSR_MASK at offset 28
@@ -604,15 +604,7 @@ impl X86_64Vcpu {
                     Ok(None)
                 }
                 1 => {
-                    if !self.require_cr0_ts_clear_for_nm()? {
-                        return Ok(None);
-                    }
-                    if self.sregs.cr0 & CR0_EM != 0 {
-                        self.inject_exception(7, None)?;
-                        return Ok(None);
-                    }
-                    if addr & 0xF != 0 {
-                        self.inject_exception(13, Some(0))?;
+                    if !self.check_fxsave_area(addr)? {
                         return Ok(None);
                     }
                     // FXRSTOR - restore FPU/SSE state (512 bytes)
@@ -631,11 +623,9 @@ impl X86_64Vcpu {
                     // Abridged FTW at offset 4
                     let abtw = self.mmu.read_u8(addr + 4, &self.sregs)?;
                     // FOP at offset 6
-                    self.fpu.last_opcode = self.read_mem16(addr + 6)?;
-                    // FIP at offset 8
-                    self.fpu.instr_ptr = self.read_mem64(addr + 8)?;
-                    // FDP at offset 16
-                    self.fpu.data_ptr = self.read_mem64(addr + 16)?;
+                    self.fpu.last_opcode = self.read_mem16(addr + 6)? & FpuState::OPCODE_BITS;
+                    // FIP at offset 8 and FDP at offset 16
+                    self.restore_x87_pointers(addr, ctx.any_rex_w())?;
                     // MXCSR at offset 24
                     self.mxcsr = mxcsr;
                     // ST0-ST7 at offset 32
@@ -687,102 +677,7 @@ impl X86_64Vcpu {
                     if !self.require_cr0_ts_clear_for_nm()? {
                         return Ok(None);
                     }
-                    // XSAVE/XSAVEOPT - save x87/SSE/AVX/AVX-512 state selected by
-                    // (EDX:EAX) & XCR0. XSAVEOPT may omit clean components, but this
-                    // conservative save model is architecturally valid for observable state.
-                    let rfbm = ((self.regs.rax & 0xFFFF_FFFF) | (self.regs.rdx << 32)) & self.xcr0;
-                    let mut xstate_bv = 0u64;
-                    // Component 0 (x87): legacy region header + ST0-7.
-                    if rfbm & 0x1 != 0 {
-                        self.write_mem16(addr, self.fpu.control_word)?;
-                        self.write_mem16(addr + 2, self.fpu.status_word)?;
-                        let mut abtw = 0u8;
-                        for i in 0..8 {
-                            if (self.fpu.tag_word >> (i * 2)) & 3 != 3 {
-                                abtw |= 1 << i;
-                            }
-                        }
-                        self.mmu.write_u8(addr + 4, abtw, &self.sregs)?;
-                        self.write_mem16(addr + 6, self.fpu.last_opcode)?;
-                        self.write_mem64(addr + 8, self.fpu.instr_ptr)?;
-                        self.write_mem64(addr + 16, self.fpu.data_ptr)?;
-                        for i in 0..8 {
-                            let bytes = self.fpu.get_st_raw(i as u8);
-                            self.write_bytes(addr + 32 + (i as u64) * 16, &bytes)?;
-                        }
-                        xstate_bv |= 0x1;
-                    }
-                    // Component 1 (SSE): MXCSR + XMM0-15.
-                    if rfbm & 0x2 != 0 {
-                        self.write_mem32(addr + 24, self.mxcsr)?;
-                        self.write_mem32(addr + 28, 0xFFFF)?;
-                        for i in 0..16 {
-                            self.write_mem64(addr + 160 + (i as u64) * 16, self.regs.xmm[i][0])?;
-                            self.write_mem64(
-                                addr + 160 + (i as u64) * 16 + 8,
-                                self.regs.xmm[i][1],
-                            )?;
-                        }
-                        xstate_bv |= 0x2;
-                    }
-                    // Component 2 (AVX): upper 128 bits of YMM0-15 at offset 576.
-                    if rfbm & 0x4 != 0 {
-                        for i in 0..16 {
-                            self.write_mem64(
-                                addr + 576 + (i as u64) * 16,
-                                self.regs.ymm_high[i][0],
-                            )?;
-                            self.write_mem64(
-                                addr + 576 + (i as u64) * 16 + 8,
-                                self.regs.ymm_high[i][1],
-                            )?;
-                        }
-                        xstate_bv |= 0x4;
-                    }
-                    // Component 5 (opmask): k0-k7 at offset 1088.
-                    if rfbm & (1 << 5) != 0 {
-                        for i in 0..8 {
-                            self.write_mem64(addr + 1088 + (i as u64) * 8, self.regs.k[i])?;
-                        }
-                        xstate_bv |= 1 << 5;
-                    }
-                    // Component 6 (ZMM_Hi256): upper 256 bits of ZMM0-15.
-                    if rfbm & (1 << 6) != 0 {
-                        for i in 0..16 {
-                            for lane in 0..4 {
-                                self.write_mem64(
-                                    addr + 1152 + (i as u64) * 32 + (lane as u64) * 8,
-                                    self.regs.zmm_high[i][lane],
-                                )?;
-                            }
-                        }
-                        xstate_bv |= 1 << 6;
-                    }
-                    // Component 7 (Hi16_ZMM): full ZMM16-31.
-                    if rfbm & (1 << 7) != 0 {
-                        for i in 0..16 {
-                            for lane in 0..8 {
-                                self.write_mem64(
-                                    addr + 1664 + (i as u64) * 64 + (lane as u64) * 8,
-                                    self.regs.zmm_ext[i][lane],
-                                )?;
-                            }
-                        }
-                        xstate_bv |= 1 << 7;
-                    }
-                    // Component 19 (APX_F): R16-R31 at offset 960.
-                    if rfbm & (1 << 19) != 0 {
-                        for i in 0..16 {
-                            self.write_mem64(
-                                addr + 960 + (i as u64) * 8,
-                                self.get_reg(16 + i as u8, 8),
-                            )?;
-                        }
-                        xstate_bv |= 1 << 19;
-                    }
-                    // XSAVE header (standard, non-compacted): XSTATE_BV + XCOMP_BV.
-                    self.write_mem64(addr + 512, xstate_bv)?;
-                    self.write_mem64(addr + 520, 0)?;
+                    self.save_xsave_standard(addr, reg_op == 6, ctx.any_rex_w())?;
                     self.regs.rip += ctx.cursor as u64;
                     Ok(None)
                 }
@@ -794,126 +689,23 @@ impl X86_64Vcpu {
                         return Ok(None);
                     }
                     // XRSTOR - restore x87/SSE/AVX/AVX-512 state selected by (EDX:EAX) & XCR0.
-                    let Some(restore) = self.prepare_xsave_restore(addr, false)? else {
+                    let wide_pointers = ctx.any_rex_w();
+                    let Some(restore) = self.prepare_xsave_restore(addr, false, wide_pointers)?
+                    else {
                         return Ok(None);
                     };
                     if restore.compacted {
                         self.restore_xsave_compacted_area(addr, restore)?;
-                        self.regs.rip += ctx.cursor as u64;
-                        return Ok(None);
-                    }
-
-                    let rfbm = restore.requested;
-                    let xstate_bv = restore.present;
-                    if rfbm & 0x1 != 0 {
-                        if xstate_bv & 0x1 != 0 {
-                            self.fpu.control_word = self.read_mem16(addr)?;
-                            self.fpu.status_word = self.read_mem16(addr + 2)?;
-                            self.fpu.top = ((self.fpu.status_word >> 11) & 7) as u8;
-                            let abtw = self.mmu.read_u8(addr + 4, &self.sregs)?;
-                            self.fpu.last_opcode = self.read_mem16(addr + 6)?;
-                            self.fpu.instr_ptr = self.read_mem64(addr + 8)?;
-                            self.fpu.data_ptr = self.read_mem64(addr + 16)?;
-                            for i in 0..8 {
-                                let bytes = self.read_bytes(addr + 32 + (i as u64) * 16, 10)?;
-                                // Stack order.
-                                let idx = self.fpu.st_index(i as u8);
-                                self.fpu.st[idx].copy_from_slice(&bytes);
-                            }
-                            // Full tags from the abridged word and the loaded registers.
-                            self.fpu.restore_abridged_tag_word(abtw);
-                        } else {
-                            self.fpu.init();
-                        }
-                    }
-                    if let Some(mxcsr) = restore.mxcsr {
-                        self.mxcsr = mxcsr;
-                    }
-                    if rfbm & 0x2 != 0 {
-                        if xstate_bv & 0x2 != 0 {
-                            for i in 0..16 {
-                                self.regs.xmm[i][0] =
-                                    self.read_mem64(addr + 160 + (i as u64) * 16)?;
-                                self.regs.xmm[i][1] =
-                                    self.read_mem64(addr + 160 + (i as u64) * 16 + 8)?;
-                            }
-                        } else {
-                            for i in 0..16 {
-                                self.regs.xmm[i] = [0, 0];
-                            }
-                        }
-                    }
-                    if rfbm & 0x4 != 0 {
-                        if xstate_bv & 0x4 != 0 {
-                            for i in 0..16 {
-                                self.regs.ymm_high[i][0] =
-                                    self.read_mem64(addr + 576 + (i as u64) * 16)?;
-                                self.regs.ymm_high[i][1] =
-                                    self.read_mem64(addr + 576 + (i as u64) * 16 + 8)?;
-                            }
-                        } else {
-                            for i in 0..16 {
-                                self.regs.ymm_high[i] = [0, 0];
-                            }
-                        }
-                    }
-                    if rfbm & (1 << 5) != 0 {
-                        if xstate_bv & (1 << 5) != 0 {
-                            for i in 0..8 {
-                                self.regs.k[i] = self.read_mem64(addr + 1088 + (i as u64) * 8)?;
-                            }
-                        } else {
-                            self.regs.k = [0; 8];
-                        }
-                    }
-                    if rfbm & (1 << 6) != 0 {
-                        if xstate_bv & (1 << 6) != 0 {
-                            for i in 0..16 {
-                                for lane in 0..4 {
-                                    self.regs.zmm_high[i][lane] = self.read_mem64(
-                                        addr + 1152 + (i as u64) * 32 + (lane as u64) * 8,
-                                    )?;
-                                }
-                            }
-                        } else {
-                            self.regs.zmm_high = [[0; 4]; 16];
-                        }
-                    }
-                    if rfbm & (1 << 7) != 0 {
-                        if xstate_bv & (1 << 7) != 0 {
-                            for i in 0..16 {
-                                for lane in 0..8 {
-                                    self.regs.zmm_ext[i][lane] = self.read_mem64(
-                                        addr + 1664 + (i as u64) * 64 + (lane as u64) * 8,
-                                    )?;
-                                }
-                            }
-                        } else {
-                            self.regs.zmm_ext = [[0; 8]; 16];
-                        }
-                    }
-                    if rfbm & (1 << 19) != 0 {
-                        if xstate_bv & (1 << 19) != 0 {
-                            for i in 0..16 {
-                                let value = self.read_mem64(addr + 960 + (i as u64) * 8)?;
-                                self.set_reg(16 + i as u8, value, 8);
-                            }
-                        } else {
-                            for i in 0..16 {
-                                self.set_reg(16 + i as u8, 0, 8);
-                            }
-                        }
+                    } else {
+                        self.restore_xsave_standard_area(addr, restore)?;
                     }
                     self.regs.rip += ctx.cursor as u64;
                     Ok(None)
                 }
-                6 => {
-                    // CLWB - treat as NOP
-                    self.regs.rip += ctx.cursor as u64;
-                    Ok(None)
-                }
-                7 => {
-                    // CLFLUSH/CLFLUSHOPT - treat as NOP
+                6 | 7 => {
+                    // CLWB, CLFLUSH and CLFLUSHOPT have nothing to write back,
+                    // but the checks and faults of a byte load.
+                    self.mmu.translate(addr, AccessType::Read, &self.sregs)?;
                     self.regs.rip += ctx.cursor as u64;
                     Ok(None)
                 }

@@ -28,10 +28,14 @@ mod tests {
 
     #[test]
     fn native_slice_layout_extends_the_register_file() {
+        let registers = size_of::<Aarch64GuestRegs>();
         assert_eq!(offset_of!(Aarch64NativeSlice, regs), 0);
-        assert_eq!(Aarch64NativeSlice::REMAINING_OFFSET, 1120);
-        assert_eq!(Aarch64NativeSlice::GUARD_OFFSET, 1128);
-        assert_eq!(offset_of!(Aarch64NativeSlice, guard_context), 1136);
-        assert_eq!(size_of::<Aarch64NativeSlice>(), 1144);
+        assert_eq!(offset_of!(Aarch64NativeSlice, remaining), registers);
+        assert_eq!(offset_of!(Aarch64NativeSlice, guard), registers + 8);
+        assert_eq!(
+            offset_of!(Aarch64NativeSlice, guard_context),
+            registers + 16
+        );
+        assert_eq!(size_of::<Aarch64NativeSlice>(), registers + 24);
     }
 }

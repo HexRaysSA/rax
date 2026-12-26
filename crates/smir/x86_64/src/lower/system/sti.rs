@@ -26,10 +26,13 @@ pub(crate) fn x86_sti_shape_valid(op: &SmirOp) -> bool {
 impl X86_64Lowerer {
     /// Execute STI against the marshalled interrupt-control state.
     ///
-    /// Both outcomes leave the native region. Success commits IF/VIF and the
-    /// optional one-instruction interrupt shadow, resuming at `next_pc` where
-    /// the CPU run loop forces one direct instruction. Failure restores all
-    /// native state and replays at `guest_pc` for exact #UD/#GP(0) delivery.
+    /// The region continues behind an STI at CPL 0. `interrupt_shadow` tells
+    /// the caller of the region whether it has completed another instruction
+    /// since then. At the other privilege levels both outcomes of the helper
+    /// leave the region. Success commits IF/VIF and the optional one-instruction
+    /// interrupt shadow, resuming at `next_pc` where the CPU run loop forces one
+    /// direct instruction. Failure restores all native state and replays at
+    /// `guest_pc` for exact #UD/#GP(0) delivery.
     pub(crate) fn emit_x86_sti(&mut self, op: &SmirOp) -> Result<(), LowerError> {
         if !self.jit_fault_deopt_guards {
             return Err(LowerError::UnsupportedOp {
@@ -49,6 +52,11 @@ impl X86_64Lowerer {
         } = &op.kind
         else {
             unreachable!("validated X86Sti shape changed")
+        };
+        let done = if *requires_apx {
+            None
+        } else {
+            self.emit_inline_interrupt_flag(true)?
         };
 
         // Publish every identity-mapped GPR before crossing the Rust ABI.
@@ -85,6 +93,9 @@ impl X86_64Lowerer {
         self.code.emit_u8(0x9D);
         self.emit_flag_preserving_stack_pop8();
         self.emit_native_exit(op.guest_pc);
+        if let Some(done) = done {
+            self.patch_rel32_to_current(done)?;
+        }
         Ok(())
     }
 }

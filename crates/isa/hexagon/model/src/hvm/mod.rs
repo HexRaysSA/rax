@@ -33,10 +33,38 @@ impl Hvm {
         }
     }
 
-    /// Attach this HVM instance to a multi-VP [`cluster::HvmCluster`].
+    /// Make this processor the one with the number `vp_id` in a machine with
+    /// several of them. It waits for `vmstart` unless it is online already.
     pub fn attach_cluster(&mut self, vp_id: u32, cluster: std::sync::Arc<cluster::HvmCluster>) {
         self.vp_id = vp_id;
+        self.events.stopped |= !cluster.has_started(vp_id);
         self.cluster = cluster::ClusterHandle(Some(cluster));
+    }
+
+    /// What a stopped processor does next. In a cluster, `vmstart` of another
+    /// processor gives it a new state. The registers keep nothing of what it
+    /// did before (§4.3).
+    pub fn resume_stopped(&mut self, r: &mut [u32; 32]) -> events::Resume {
+        use events::Resume;
+        let Some(cluster) = &self.cluster.0 else {
+            return Resume::Stop;
+        };
+        if let Some(start) = cluster.take_start_request(self.vp_id) {
+            self.events = events::EventState::default();
+            self.interrupts.waiting = false;
+            self.user = false;
+            self.map = start.map;
+            *r = [0; 32];
+            r[events::SP] = start.sp;
+            return Resume::Transfer(start.pc);
+        }
+        // A processor that failed without an event vector is still online. It
+        // ends the machine, and so does the last one that stops.
+        if cluster.is_online(self.vp_id) || !cluster.any_online() {
+            Resume::Stop
+        } else {
+            Resume::Wait
+        }
     }
 
     pub fn valid(&self, endian: rax_core::guest::Endianness) -> bool {

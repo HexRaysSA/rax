@@ -80,9 +80,6 @@ pub(crate) fn sve_ld1_dtype(dtype: u32) -> (usize, usize, bool) {
 }
 /// Combine two FP element bit-values with an `FpKind` op at the given esize,
 /// reusing the verified binary16/32/64 helpers (for SVE FP reductions/FADDA).
-pub(crate) fn sve_fp_combine(kind: FpKind, esize: usize, x: u64, y: u64) -> u64 {
-    sve_fp_combine_with_fpcr(kind, esize, x, y, 0)
-}
 pub(crate) fn sve_fp_combine_with_fpcr(
     kind: FpKind,
     esize: usize,
@@ -128,7 +125,7 @@ pub(crate) fn sve_fp_pairwise_reduce_combine_with_fpcr(
         )
     {
         if let Some(r) = fp_ah_maxnm_pairwise_nan(esize, x, y) {
-            return r;
+            return fp_default_nan_with_fpcr(esize, r, fpcr);
         }
     }
     sve_fp_combine_with_fpcr(kind, esize, x, y, fpcr)
@@ -137,15 +134,6 @@ pub(crate) fn sve_fp_pairwise_reduce_combine_with_fpcr(
 /// order): combine(reduce(low half), reduce(high half)). The low-index half is
 /// ALWAYS the first operand — this exact order is required for FP bit-exactness
 /// (FPAdd is non-associative; FPMax/FPMin sign-of-zero depends on position).
-pub(crate) fn sve_fp_tree_reduce(buf: &[u64], kind: FpKind, esize: usize) -> u64 {
-    if buf.len() == 1 {
-        return buf[0];
-    }
-    let h = buf.len() / 2;
-    let lo = sve_fp_tree_reduce(&buf[..h], kind, esize);
-    let hi = sve_fp_tree_reduce(&buf[h..], kind, esize);
-    sve_fp_combine(kind, esize, lo, hi)
-}
 pub(crate) fn sve_fp_tree_reduce_status(
     buf: &[u64],
     kind: FpKind,
@@ -196,14 +184,15 @@ pub(crate) fn sve_fp_identity(kind: FpKind, esize: usize) -> u64 {
         }, // default NaN (FMAXNM/FMINNM)
     }
 }
-/// FRECPX (reciprocal exponent) over an f32/f64 element bit-value.
-pub(crate) fn sve_fp_recpx(esize: usize, lane: u64) -> u64 {
+/// FRECPX (reciprocal exponent) over an element bit-value, with the NaN handling
+/// of `fpcr`.
+pub(crate) fn sve_fp_recpx(esize: usize, lane: u64, fpcr: u32) -> u64 {
     match esize {
-        2 => fp16_recpx(lane as u16) as u64,
+        2 => fp16_recpx(lane as u16, fpcr) as u64,
         4 => {
             let x = lane as u32;
-            if (x & 0x7F80_0000) == 0x7F80_0000 && (x & 0x7F_FFFF) != 0 {
-                return (x | 0x40_0000) as u64; // NaN -> quiet
+            if is_nan32(x) {
+                return fp_default_nan_with_fpcr(4, u64::from(x | 0x40_0000), fpcr);
             }
             let sign = x & 0x8000_0000;
             let exp = (x >> 23) & 0xFF;
@@ -215,9 +204,8 @@ pub(crate) fn sve_fp_recpx(esize: usize, lane: u64) -> u64 {
         }
         _ => {
             let x = lane;
-            if (x & 0x7FF0_0000_0000_0000) == 0x7FF0_0000_0000_0000 && (x & 0xF_FFFF_FFFF_FFFF) != 0
-            {
-                return x | 0x8_0000_0000_0000; // NaN -> quiet
+            if is_nan64(x) {
+                return fp_default_nan_with_fpcr(8, x | 0x8_0000_0000_0000, fpcr);
             }
             let sign = x & 0x8000_0000_0000_0000;
             let exp = (x >> 52) & 0x7FF;
@@ -292,13 +280,13 @@ pub(crate) fn sve_fscale(esize: usize, x: u64, n: i64, fpcr: u32) -> u64 {
         2 => fp16_fscale_with_fpcr(x as u16, n, fpcr) as u64,
         4 => {
             if let Some(n) = fp32_nan2(x as u32, x as u32) {
-                return n as u64;
+                return fp_default_nan_with_fpcr(4, n.into(), fpcr);
             }
             fp32_fscale_with_fpcr(x as u32, n, fpcr) as u64
         }
         _ => {
             if let Some(n) = fp64_nan2(x, x) {
-                return n;
+                return fp_default_nan_with_fpcr(8, n, fpcr);
             }
             fp64_fscale_with_fpcr(x, n, fpcr)
         }
@@ -351,28 +339,25 @@ pub(crate) fn sve_recps(esize: usize, x: u64, y: u64) -> u64 {
                 return n as u64;
             }
             let (a, b) = (f32::from_bits(x as u32), f32::from_bits(y as u32));
-            let r = if (a.is_infinite() && b == 0.0) || (b.is_infinite() && a == 0.0) {
-                2.0
-            } else {
-                (-a).mul_add(b, 2.0)
-            };
-            (if r.is_nan() { 0x7FC0_0000 } else { r.to_bits() }) as u64
+            if a.is_finite() && b.is_finite() {
+                return fp_narrow_step(4, false, x, y, 0);
+            }
+            let r = if a == 0.0 || b == 0.0 { 2.0 } else { -a * b };
+            r.to_bits() as u64
         }
         _ => {
             if let Some(n) = fp64_nan2(x ^ 0x8000_0000_0000_0000, y) {
                 return n;
             }
             let (a, b) = (f64::from_bits(x), f64::from_bits(y));
-            let r = if (a.is_infinite() && b == 0.0) || (b.is_infinite() && a == 0.0) {
+            let r = if a.is_finite() && b.is_finite() {
+                fp64_step(false, a, b)
+            } else if a == 0.0 || b == 0.0 {
                 2.0
             } else {
-                (-a).mul_add(b, 2.0)
+                -a * b
             };
-            if r.is_nan() {
-                0x7FF8_0000_0000_0000
-            } else {
-                r.to_bits()
-            }
+            r.to_bits()
         }
     }
 }
@@ -385,28 +370,25 @@ pub(crate) fn sve_rsqrts(esize: usize, x: u64, y: u64) -> u64 {
                 return n as u64;
             }
             let (a, b) = (f32::from_bits(x as u32), f32::from_bits(y as u32));
-            let r = if (a.is_infinite() && b == 0.0) || (b.is_infinite() && a == 0.0) {
-                1.5
-            } else {
-                (-a).mul_add(b, 3.0) * 0.5
-            };
-            (if r.is_nan() { 0x7FC0_0000 } else { r.to_bits() }) as u64
+            if a.is_finite() && b.is_finite() {
+                return fp_narrow_step(4, true, x, y, 0);
+            }
+            let r = if a == 0.0 || b == 0.0 { 1.5 } else { -a * b };
+            r.to_bits() as u64
         }
         _ => {
             if let Some(n) = fp64_nan2(x ^ 0x8000_0000_0000_0000, y) {
                 return n;
             }
             let (a, b) = (f64::from_bits(x), f64::from_bits(y));
-            let r = if (a.is_infinite() && b == 0.0) || (b.is_infinite() && a == 0.0) {
+            let r = if a.is_finite() && b.is_finite() {
+                fp64_step(true, a, b)
+            } else if a == 0.0 || b == 0.0 {
                 1.5
             } else {
-                (-a).mul_add(b, 3.0) * 0.5
+                -a * b
             };
-            if r.is_nan() {
-                0x7FF8_0000_0000_0000
-            } else {
-                r.to_bits()
-            }
+            r.to_bits()
         }
     }
 }

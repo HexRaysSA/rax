@@ -3,6 +3,7 @@
 use rax_contracts::VcpuExit;
 use rax_core::error::{Error, Result};
 
+use super::super::x86_nan_f32;
 use crate::cpu::{InsnContext, X86_64Vcpu};
 use crate::execute;
 
@@ -207,24 +208,32 @@ impl X86_64Vcpu {
                 execute::simd::SatFpToIntKind::F64ToI64 { signed: false },
             ),
             // VSQRTPH (0x51, NP) / VSQRTSH (0x51, F3)
-            0x51 if evex.pp == 0 && !evex.w => self.execute_evex_fp16_unary(ctx, |a| a.sqrt()),
+            0x51 if evex.pp == 0 && !evex.w => {
+                self.execute_evex_fp16_unary(ctx, |a| x86_nan_f32(a, a, a.sqrt()))
+            }
             0x51 if evex.pp == 2 && !evex.w => {
-                self.execute_evex_fp16_scalar_arith(ctx, |_, b| b.sqrt())
+                self.execute_evex_fp16_scalar_arith(ctx, |_, b| x86_nan_f32(b, b, b.sqrt()))
             }
             // VADDPH/VADDSH (0x58)
-            0x58 if evex.pp == 0 && !evex.w => self.execute_evex_fp16_arith(ctx, |a, b| a + b),
+            0x58 if evex.pp == 0 && !evex.w => {
+                self.execute_evex_fp16_arith(ctx, |a, b| x86_nan_f32(a, b, a + b))
+            }
             0x58 if evex.pp == 2 && !evex.w => {
-                self.execute_evex_fp16_scalar_arith(ctx, |a, b| a + b)
+                self.execute_evex_fp16_scalar_arith(ctx, |a, b| x86_nan_f32(a, b, a + b))
             }
             // VMULPH/VMULSH (0x59)
-            0x59 if evex.pp == 0 && !evex.w => self.execute_evex_fp16_arith(ctx, |a, b| a * b),
+            0x59 if evex.pp == 0 && !evex.w => {
+                self.execute_evex_fp16_arith(ctx, |a, b| x86_nan_f32(a, b, a * b))
+            }
             0x59 if evex.pp == 2 && !evex.w => {
-                self.execute_evex_fp16_scalar_arith(ctx, |a, b| a * b)
+                self.execute_evex_fp16_scalar_arith(ctx, |a, b| x86_nan_f32(a, b, a * b))
             }
             // VSUBPH/VSUBSH (0x5C)
-            0x5C if evex.pp == 0 && !evex.w => self.execute_evex_fp16_arith(ctx, |a, b| a - b),
+            0x5C if evex.pp == 0 && !evex.w => {
+                self.execute_evex_fp16_arith(ctx, |a, b| x86_nan_f32(a, b, a - b))
+            }
             0x5C if evex.pp == 2 && !evex.w => {
-                self.execute_evex_fp16_scalar_arith(ctx, |a, b| a - b)
+                self.execute_evex_fp16_scalar_arith(ctx, |a, b| x86_nan_f32(a, b, a - b))
             }
             // VMINPH/VMINSH (0x5D)
             0x5D if evex.pp == 0 && !evex.w => self.execute_evex_fp16_arith(ctx, Self::x86_min_f32),
@@ -232,19 +241,18 @@ impl X86_64Vcpu {
                 self.execute_evex_fp16_scalar_arith(ctx, Self::x86_min_f32)
             }
             // VDIVPH/VDIVSH (0x5E)
-            0x5E if evex.pp == 0 && !evex.w => self.execute_evex_fp16_arith(ctx, |a, b| a / b),
+            0x5E if evex.pp == 0 && !evex.w => {
+                self.execute_evex_fp16_arith(ctx, |a, b| x86_nan_f32(a, b, a / b))
+            }
             0x5E if evex.pp == 2 && !evex.w => {
-                self.execute_evex_fp16_scalar_arith(ctx, |a, b| a / b)
+                self.execute_evex_fp16_scalar_arith(ctx, |a, b| x86_nan_f32(a, b, a / b))
             }
             // VMAXPH/VMAXSH (0x5F)
             0x5F if evex.pp == 0 && !evex.w => self.execute_evex_fp16_arith(ctx, Self::x86_max_f32),
             0x5F if evex.pp == 2 && !evex.w => {
                 self.execute_evex_fp16_scalar_arith(ctx, Self::x86_max_f32)
             }
-            _ => Err(Error::Emulator(format!(
-                "Unimplemented EVEX.MAP5 opcode {:#04x} (pp={}) at RIP={:#x}",
-                opcode, evex.pp, self.regs.rip
-            ))),
+            _ => self.execute_evex_without_handler(ctx),
         }
     }
 
@@ -353,10 +361,7 @@ impl X86_64Vcpu {
             0x96..=0x9F | 0xA6..=0xAF | 0xB6..=0xBF if evex.pp == 1 && !evex.w => {
                 execute::simd::evex_fma_fp16(self, ctx, opcode)
             }
-            _ => Err(Error::Emulator(format!(
-                "Unimplemented EVEX.MAP6 opcode {:#04x} (pp={}) at RIP={:#x}",
-                opcode, evex.pp, self.regs.rip
-            ))),
+            _ => self.execute_evex_without_handler(ctx),
         }
     }
 }

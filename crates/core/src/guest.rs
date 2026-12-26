@@ -19,6 +19,22 @@ pub enum ThreadingMode {
     Deterministic,
 }
 
+/// Ordering of plain x86 guest accesses on AArch64 hosts (`--tso-policy`).
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Deserialize, Serialize)]
+#[cfg_attr(feature = "cli", derive(clap::ValueEnum))]
+#[serde(rename_all = "snake_case")]
+pub enum TsoPolicy {
+    /// Total store order while several host threads run CPUs of the guest, in
+    /// hardware if the host offers it. No additional cost otherwise.
+    #[default]
+    Auto,
+    /// Total store order in software, also with a single CPU.
+    Strict,
+    /// The order of the host, which is unsafe for guests whose threads
+    /// communicate without locked instructions or fences.
+    Relaxed,
+}
+
 #[derive(Clone, Copy, Debug, Deserialize, Serialize, PartialEq, Eq)]
 #[cfg_attr(feature = "cli", derive(clap::ValueEnum))]
 #[serde(rename_all = "snake_case")]

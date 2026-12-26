@@ -22,27 +22,27 @@ files = [["capi/src/tests/process/native_runtime/mod.rs", 3702, 133754]]
 owner = "rax-isa-arm"
 reason = "Moved unchanged with the AArch64 CPU. Split by operation class when next modified."
 files = [
-    ["crates/isa/arm/src/aarch64/execute/simd/fp.rs", 2188, 97728],
-    ["crates/isa/arm/src/aarch64/execute/sve/core.rs", 3007, 141175],
+    ["crates/isa/arm/src/aarch64/execute/simd/fp.rs", 2145, 96243],
+    ["crates/isa/arm/src/aarch64/execute/sve/core.rs", 3007, 141172],
 ]
 
 [[oversized]]
 owner = "rax-isa-x86_64"
 reason = "Moved unchanged with the x86-64 CPU. Split by instruction family when next modified."
 files = [
-    ["crates/isa/x86_64/src/execute/simd/avx512/mod.rs", 5927, 194769],
-    ["crates/isa/x86_64/src/execute/simd/sse.rs", 2465, 82112],
+    ["crates/isa/x86_64/src/execute/simd/avx512/mod.rs", 5700, 188622],
+    ["crates/isa/x86_64/src/execute/simd/sse.rs", 2449, 81545],
 ]
 
 [[oversized]]
 owner = "rax-oracle"
 reason = "Moved unchanged with the static oracle. Split by guest when next modified."
-files = [["crates/oracle/src/lib.rs", 4641, 127965]]
+files = [["crates/oracle/src/lib.rs", 4640, 127972]]
 
 [[oversized]]
 owner = "rax-smir"
 reason = "One exhaustive operation enum with its metadata. Splitting it needs a new IR layout."
-files = [["crates/smir/src/ir/ops/kind.rs", 4391, 152499]]
+files = [["crates/smir/src/ir/ops/kind.rs", 4390, 152425]]
 
 [[oversized]]
 owner = "rax-smir"
@@ -54,12 +54,12 @@ owner = "rax-smir-x86_64"
 reason = "Moved unchanged with the x86-64 lowerer. Split by operation class when next modified."
 files = [
     ["crates/smir/x86_64/src/admission/vector/native_ops.rs", 6924, 238773],
-    ["crates/smir/x86_64/src/lower/control.rs", 2539, 107119],
-    ["crates/smir/x86_64/src/lower/memory.rs", 2440, 90718],
+    ["crates/smir/x86_64/src/lower/control.rs", 2532, 106930],
+    ["crates/smir/x86_64/src/lower/memory.rs", 2436, 90716],
     ["crates/smir/x86_64/src/lower/ops/comparisons.rs", 2406, 103474],
-    ["crates/smir/x86_64/src/lower/ops/memory.rs", 3399, 148259],
+    ["crates/smir/x86_64/src/lower/ops/memory.rs", 3395, 148141],
     ["crates/smir/x86_64/src/lower/ops/x86_vec_direct.rs", 2847, 107272],
-    ["crates/smir/x86_64/src/lower/state.rs", 2229, 88563],
+    ["crates/smir/x86_64/src/lower/state.rs", 2229, 88437],
 ]
 
 [[oversized]]
@@ -72,7 +72,7 @@ files = [
     ["crates/smir/x86_64/src/admission/tests/vector/state.rs", 3537, 103362],
     ["crates/smir/x86_64/src/lower/tests/encoding.rs", 5245, 155687],
     ["crates/smir/x86_64/src/lower/tests/state_backed/bits.rs", 2420, 77994],
-    ["crates/smir/x86_64/src/lower/tests/state_backed/shifts.rs", 2338, 78418],
+    ["crates/smir/x86_64/src/lower/tests/state_backed/shifts.rs", 2337, 78371],
     ["crates/smir/x86_64/src/lower/tests/vector/simd.rs", 4523, 144750],
 ]
 
@@ -108,15 +108,15 @@ files = [
 owner = "rax-smir"
 reason = "Tests span lifting, optimization and execution. Split by operation class when next modified."
 files = [
-    ["tests/suites/smir/components/lift/x86_64/evex/fp.rs", 4218, 136000],
+    ["tests/suites/smir/components/lift/x86_64/evex/fp.rs", 4217, 135941],
     ["tests/suites/smir/components/lift/x86_64/legacy/sse.rs", 4910, 153943],
     ["tests/suites/smir/components/lift/x86_64/scalar/integer.rs", 3225, 95481],
-    ["tests/suites/smir/components/lift/x86_64/vex/instructions.rs", 3980, 130760],
+    ["tests/suites/smir/components/lift/x86_64/vex/instructions.rs", 3980, 130705],
     ["tests/suites/smir/components/lower/aarch64/apx.rs", 3943, 121941],
     ["tests/suites/smir/components/lower/aarch64/bit.rs", 5890, 177613],
     ["tests/suites/smir/components/lower/aarch64/fp.rs", 2360, 65256],
     ["tests/suites/smir/components/lower/aarch64/memory.rs", 2011, 62252],
-    ["tests/suites/smir/components/lower/aarch64/misc.rs", 2465, 75637],
+    ["tests/suites/smir/components/lower/aarch64/misc.rs", 2462, 75491],
     ["tests/suites/smir/components/lower/aarch64/mod.rs", 5119, 151156],
     ["tests/suites/smir/components/lower/aarch64/shift.rs", 4153, 134850],
     ["tests/suites/smir/components/lower/aarch64/vector/mod.rs", 2378, 72048],
@@ -127,7 +127,7 @@ owner = "rax-smir"
 reason = "Lifting and native execution cases share one harness. Split by operation class when next modified."
 files = [
     ["tests/suites/smir/jit/riscv_x86_64.rs", 2751, 99758],
-    ["tests/suites/smir/jit/x86_64.rs", 15065, 533281],
+    ["tests/suites/smir/jit/x86_64.rs", 15065, 533252],
     ["tests/suites/smir/lift/hexagon.rs", 7084, 235000],
     ["tests/suites/smir/lower/aarch64_native.rs", 20207, 696859],
 ]
@@ -277,7 +277,7 @@ prefix = "crates/isa/arm/model/src/decoder/aarch32/vfp_memory.rs"
 files = 1
 digest = "eb221e1300a2f365"
 owner = "rax-model-arm"
-reason = "Holds a stricter VFP pair-transfer check that no module declares. The active decoder reads some VLDR and VSTR encodings with negative offsets as undefined."
+reason = "An older copy of the VFP transfer decoder that no module declares. The active decoder in `vfp.rs` has its pair-transfer check."
 
 [[unreachable]]
 prefix = "tests/suites/isa/arm/aarch32/vfp_memory.rs"

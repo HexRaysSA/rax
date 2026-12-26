@@ -155,7 +155,9 @@ impl Arm926BoardVcpu {
         self.insn_count = payload.insn_count;
         self.excl = ExclusiveMonitor::default();
         self.bridge.inner.borrow_mut().devices = payload.devices;
+        self.bridge.platform_lines.set(None);
         self.sync_bridge_from_cpu();
+        self.native.forget_memory();
         Ok(())
     }
 }

@@ -20,6 +20,9 @@ impl OpKind {
             | OpKind::ArmInstructionCommit { .. } => {
                 result.extend(crate::ir::ops::arm_boundary_state());
             }
+            OpKind::ArmHost(operation) => result.extend(operation.sources()),
+            OpKind::ArmHostAccess(access) => result.extend(access.sources()),
+            OpKind::ArmRuntime(operation) => result.extend(operation.sources()),
             OpKind::HvxArithmetic(op) => {
                 result.extend(op.inputs());
                 if op.accumulates() {
@@ -69,7 +72,7 @@ impl OpKind {
             | OpKind::Cmp { src1, src2, .. }
             | OpKind::Cmn { src1, src2, .. }
             | OpKind::Test { src1, src2, .. } => {
-                result.extend(scalar_metadata::scalar_alu_sources(*src1, src2));
+                return scalar_metadata::scalar_alu_sources(*src1, src2);
             }
 
             OpKind::Shld {
@@ -103,9 +106,7 @@ impl OpKind {
 
             OpKind::MulU { src1, src2, .. } | OpKind::MulS { src1, src2, .. } => {
                 result.push(*src1);
-                if let SrcOperand::Reg(r) = src2 {
-                    result.push(*r);
-                }
+                result.extend(src2.regs());
             }
 
             OpKind::DivU {
@@ -141,9 +142,7 @@ impl OpKind {
                     result.push(rdx);
                 }
 
-                if let SrcOperand::Reg(r) = src2 {
-                    result.push(*r);
-                }
+                result.extend(src2.regs());
             }
 
             OpKind::MulAdd {

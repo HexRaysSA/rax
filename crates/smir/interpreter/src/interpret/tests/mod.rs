@@ -13,6 +13,8 @@ mod apx;
 mod evex;
 mod leave;
 mod opmask;
+mod optimize_local;
+mod random;
 #[cfg(feature = "guest-riscv")]
 mod riscv;
 mod scalar;

@@ -3,6 +3,7 @@
 
 use super::{Priv, RiscVCpu};
 use crate::exception::IMPLEMENTED_INTERRUPT_MASK;
+use rax_model_riscv::Csr;
 use rax_state::snapshot::RiscVVectorState;
 
 /// The CSRs exported by number: machine trap setup and handling, the
@@ -35,8 +36,8 @@ const EXPORTED_CSRS: &[u16] = &[
 ];
 
 impl RiscVCpu {
-    /// Fixed CSR entries, followed by populated sparse trap and vendor CSRs
-    /// in address order. An absent sparse trap entry has architectural value
+    /// Fixed CSR entries, followed by the supervisor trap CSRs and populated
+    /// sparse CSRs in address order. An absent entry has architectural value
     /// zero, including in checkpoints saved before supervisor trap support.
     /// The SEIP bit in the transferred mip value is the software injection.
     pub fn export_csrs(&self) -> Vec<(u16, u64)> {
@@ -55,10 +56,13 @@ impl RiscVCpu {
                 value.map(|v| (n, v & self.xmask()))
             })
             .collect();
+        let supervisor = [Csr::Stvec, Csr::Sscratch, Csr::Scause, Csr::Stval];
+        let supervisor = supervisor.map(|csr| (csr as u16, self.csr_read(csr as u16).unwrap_or(0)));
         let mut sparse: Vec<(u16, u64)> = self
             .ext_csr
             .iter()
             .map(|(&n, &v)| (n, v & self.xmask()))
+            .chain(supervisor)
             .collect();
         sparse.sort_unstable();
         csrs.extend(sparse);

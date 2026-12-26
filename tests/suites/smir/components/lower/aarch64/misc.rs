@@ -1871,20 +1871,17 @@ fn direct_guest_calls_require_explicit_frontier_exit_mode() {
 #[test]
 fn lowers_branch_terminator_as_b() {
     let mut builder = FunctionBuilder::new(FunctionId(0), 0);
-    let target = builder.create_block(4);
+    let target = builder.current_block();
+    builder.push_op(0, OpKind::Nop);
     builder.set_terminator(Terminator::Branch { target });
-    builder.switch_to_block(target);
-    builder.set_terminator(Terminator::Return { values: vec![] });
     let func = builder.finish();
 
     let mut lowerer = Aarch64Lowerer::new();
     let result = lowerer.lower_function(&func).unwrap();
     let code = lowerer.finalize().unwrap();
 
-    let mut expected = Vec::new();
-    expected.extend_from_slice(&enc_b(1).to_le_bytes());
-    expected.extend_from_slice(&0xd65f_03c0u32.to_le_bytes());
-    assert_eq!(result.block_offsets.get(&target), Some(&4));
+    let expected = [0xd503_201f, enc_b(-1)].map(u32::to_le_bytes).concat();
+    assert_eq!(result.block_offsets.get(&target), Some(&0));
     assert_eq!(code, expected);
 }
 #[test]

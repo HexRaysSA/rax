@@ -7,6 +7,7 @@ pub mod simd;
 pub use decode::metadata as instruction_metadata;
 mod exception;
 mod execute;
+mod int_hash;
 mod linear;
 mod memory;
 mod threaded;

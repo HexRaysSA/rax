@@ -18,7 +18,7 @@ impl Aarch64Lifter {
         ops: &mut Vec<SmirOp>,
         ctx: &mut LiftContext,
     ) -> Result<(), LiftError> {
-        let (rd, rn, offset) = match (
+        let (rd, rn, offset, tag_offset) = match (
             insn.operands.get(0),
             insn.operands.get(1),
             insn.operands.get(2),
@@ -28,8 +28,13 @@ impl Aarch64Lifter {
                 Some(Operand::Reg(rd)),
                 Some(Operand::Reg(rn)),
                 Some(Operand::Imm(offset)),
-                Some(Operand::Imm(_tag_offset)),
-            ) => (rd, rn, offset.effective_value()),
+                Some(Operand::Imm(tag_offset)),
+            ) => (
+                rd,
+                rn,
+                offset.effective_value(),
+                tag_offset.effective_value(),
+            ),
             _ => {
                 return Err(LiftError::Internal(
                     "invalid ADDG/SUBG operands".to_string(),
@@ -57,6 +62,44 @@ impl Aarch64Lifter {
             }
         };
         Self::push_lifted_op(ops, pc, kind);
+
+        let memory_tagging = ctx
+            .aarch64_features
+            .map_or(self.memory_tagging, |features| features.has_mte());
+        if memory_tagging {
+            // The new tag replaces the bits that the offset may have carried
+            // into. The CPU has no GCR_EL1, whose Exclude field would make the
+            // tag skip values, so every tag is a possible result.
+            let old_tag = ctx.alloc_vreg();
+            let new_tag = ctx.alloc_vreg();
+            for kind in [
+                OpKind::Shr {
+                    dst: old_tag,
+                    src: self.arm_reg(rn),
+                    amount: SrcOperand::Imm(MTE_TAG_SHIFT.into()),
+                    width: OpWidth::W64,
+                    flags: FlagUpdate::None,
+                },
+                OpKind::Add {
+                    dst: new_tag,
+                    src1: old_tag,
+                    src2: SrcOperand::Imm(tag_offset),
+                    width: OpWidth::W64,
+                    flags: FlagUpdate::None,
+                },
+                OpKind::Bfi {
+                    dst: self.dst_reg(rd, ctx),
+                    dst_in: adjusted,
+                    src: new_tag,
+                    lsb: MTE_TAG_SHIFT,
+                    width_bits: MTE_TAG_BITS,
+                    op_width: OpWidth::W64,
+                },
+            ] {
+                Self::push_lifted_op(ops, pc, kind);
+            }
+            return Ok(());
+        }
 
         Self::push_lifted_op(
             ops,

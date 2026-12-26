@@ -301,7 +301,7 @@ fn jit_mov_to_control_register_ends_at_exact_next_instruction() {
 }
 
 #[test]
-fn jit_rejects_mov_to_control_register_outside_cs_l() {
+fn jit_mov_to_control_register_is_32_bits_wide_outside_cs_l() {
     let memory = memory_with_code(&[0x66, 0x0F, 0x22, 0xD0, 0xEB, 0x00, 0xF4]);
     let mut long_mode = test_vcpu(memory.clone());
     assert!(
@@ -313,11 +313,12 @@ fn jit_rejects_mov_to_control_register_outside_cs_l() {
     compatibility.sregs.cs.l = false;
     compatibility.sregs.cs.db = true;
     compatibility.regs.rax = 0xFFFF_AAAA_8765_4321;
-    assert!(
-        compatibility.jit_compile_region().unwrap().is_none(),
-        "compatibility-mode MOV-to-CR must remain on the 32-bit direct path"
-    );
-    assert!(compatibility.step().unwrap().is_none());
+    let region = compatibility
+        .jit_compile_region()
+        .unwrap()
+        .expect("compatibility-mode MOV-to-CR runs natively");
+    compatibility.jit_run_region_native(&region);
+    assert_eq!(compatibility.regs.rip, 4);
     assert_eq!(compatibility.sregs.cr2, 0x8765_4321);
 }
 

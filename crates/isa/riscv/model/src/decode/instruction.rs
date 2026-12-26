@@ -466,6 +466,10 @@ pub enum Op {
     Vdiv,
     Vremu,
     Vrem,
+    Vmacc,
+    Vnmsac,
+    Vmadd,
+    Vnmsub,
     // ---- V (OPFVV/OPFVF floating point) ----
     Vfadd,
     Vfsub,
@@ -493,6 +497,7 @@ pub enum Op {
     Vfnmadd,
     Vfmsub,
     Vfnmsub,
+    Vfmerge, // also vfmv.v.f when vm=1
     // ---- V (OPMVV integer reductions) ----
     Vredsum,
     Vredand,

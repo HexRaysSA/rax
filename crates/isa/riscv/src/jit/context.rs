@@ -1,0 +1,523 @@
+//! What native helpers need while a region runs, and the memory accesses they
+//! perform with the hart's translation.
+
+use rax_model_riscv::Trap;
+use rax_model_riscv::vector::VectorMemory;
+use rax_smir::abi::riscv::registers::RiscVGuestRegs;
+
+use super::runtime::TimeSource;
+use super::tlb::{MappedPage, PAGE_OFFSET, PAGE_SIZE};
+use crate::cpu::{RiscVCpu, RiscVExit};
+use crate::memory::{Access, Mapped, Sv39};
+
+/// Bytes that one guest store replaced, for undoing it.
+#[derive(Clone, Copy)]
+pub(super) struct Overwritten {
+    pub physical: u64,
+    pub size: u8,
+    pub bytes: [u8; 64],
+}
+
+/// Runtime side of one native burst. Generated code passes its address to
+/// every helper as `RiscVGuestRegs::ctx`.
+pub(super) struct JitContext {
+    /// The hart that owns the burst. Its register file is stale: the live
+    /// values are in `state`.
+    pub cpu: *mut RiscVCpu,
+    pub state: *mut RiscVGuestRegs,
+    /// Load and store translation in force.
+    pub data: Option<Sv39>,
+    /// Whether successful accesses may fill the fast TLB.
+    pub fast_tlb: bool,
+    pub time: TimeSource,
+    /// The hart delivers environment calls that are not the embedder's.
+    pub continues_in_handlers: bool,
+    /// Counters at the entry, to which `retired_count` is relative.
+    pub base_cycle: u64,
+    pub base_instret: u64,
+    /// Synchronous exception of the instruction at `state.pc`.
+    pub fault: Option<Trap>,
+    /// Architectural exit of the instruction at `state.pc`, or of the one
+    /// before it for WFI.
+    pub exit: Option<RiscVExit>,
+    /// The instruction at `state.pc` has no effect yet and must run in the
+    /// interpreter.
+    pub replay: bool,
+    /// Instructions that a callout executed.
+    pub callouts: u64,
+    /// Instructions in `retired_count` that trapped instead of retiring.
+    pub trapped: u64,
+    /// Log of overwritten bytes while a region is verified. Accesses that the
+    /// log cannot undo are replayed instead.
+    pub undo: Option<Vec<Overwritten>>,
+}
+
+impl JitContext {
+    /// Borrow the context that generated code passes to a helper.
+    ///
+    /// # Safety
+    /// `ctx` is zero or the address stored in `RiscVGuestRegs::ctx` for the
+    /// burst that is running on this thread, and no other reference to that
+    /// context is live.
+    pub unsafe fn from_abi<'a>(ctx: u64) -> Option<&'a mut Self> {
+        // SAFETY: The caller guarantees provenance, lifetime and exclusivity.
+        let context = unsafe { (ctx as usize as *mut Self).as_mut()? };
+        context.follow_sum();
+        Some(context)
+    }
+
+    /// Account for the changes of SUM that generated code made itself.
+    fn follow_sum(&mut self) {
+        // SAFETY: `state` points to the register file of this burst.
+        if unsafe { (*self.state).sum_changed } != 0 {
+            self.publish_data_translation();
+        }
+    }
+
+    /// The hart. Native code never holds a reference into it, and
+    /// `RiscVCpu::enter_native` does not use its own borrow during the call.
+    pub fn cpu(&mut self) -> &mut RiscVCpu {
+        // SAFETY: `enter_native` stores a pointer derived from its exclusive
+        // borrow, which outlives the synchronous native call.
+        unsafe { &mut *self.cpu }
+    }
+
+    pub fn address_mask(&mut self) -> u64 {
+        self.cpu().xmask()
+    }
+
+    /// Value of `instret` after `started` instructions of this burst.
+    pub fn instret(&self, started: u64) -> u64 {
+        self.base_instret
+            .wrapping_add(started)
+            .wrapping_sub(self.trapped)
+    }
+
+    /// Set the hart's `time` for an instruction that reads it after `started`
+    /// instructions of this burst. Returns whether that is possible.
+    pub fn update_time(&mut self, started: u64) -> bool {
+        match self.time {
+            TimeSource::Hart => true,
+            TimeSource::Memory { slice_start } => {
+                let retired = self.instret(started).wrapping_sub(slice_start);
+                let time = self.cpu().mem.time_after(retired);
+                if let Some(time) = time {
+                    self.cpu().time = time;
+                }
+                time.is_some()
+            }
+            TimeSource::Embedder => false,
+        }
+    }
+
+    /// Classify a failed access: a device access that has to wait for the
+    /// region's retirement is replayed, everything else is the fault itself.
+    pub fn record_failure(&mut self, trap: Trap) {
+        if self.cpu().mem.take_deferred_access() {
+            self.replay = true;
+        } else if self.fault.is_none() {
+            self.fault = Some(trap);
+        }
+    }
+
+    pub fn record_fault(&mut self, cause: u64, tval: u64) {
+        self.record_failure(Trap { cause, tval });
+    }
+
+    /// Whether an instruction that the undo log cannot revert must be replayed.
+    pub fn replays_unlogged_access(&mut self) -> bool {
+        if self.undo.is_some() {
+            self.replay = true;
+        }
+        self.undo.is_some()
+    }
+
+    /// Length of the undo log before an instruction, for
+    /// [`Self::revert_replayed`].
+    pub fn undo_mark(&self) -> usize {
+        self.undo.as_ref().map_or(0, Vec::len)
+    }
+
+    /// Undo the stores that an instruction completed before it turned out that
+    /// the interpreter has to repeat it. `mark` is the log's length before it.
+    pub fn revert_replayed(&mut self, mark: usize) {
+        if !self.replay {
+            return;
+        }
+        let Some(log) = &mut self.undo else {
+            return;
+        };
+        for entry in log.split_off(mark).iter().rev() {
+            // The bytes were read from this location, so it is writable RAM.
+            let bytes = &entry.bytes[..usize::from(entry.size)];
+            let _ = self.cpu().mem.write(entry.physical, bytes);
+        }
+    }
+
+    /// Translate one access that stays within a page.
+    pub fn translate(&mut self, address: u64, access: Access) -> Result<Mapped, Trap> {
+        match self.data {
+            Some(state) => state.map(self.cpu().mem.as_mut(), address, access),
+            None => Ok(Mapped::untranslated(address)),
+        }
+    }
+
+    /// Load `data.len()` bytes with the partial-completion order of
+    /// `crate::memory::DataMemory`.
+    pub fn load(&mut self, address: u64, data: &mut [u8]) -> Result<(), Trap> {
+        let in_page = data.len() as u64 <= PAGE_SIZE - (address & PAGE_OFFSET);
+        if self.data.is_none() && !in_page {
+            return self
+                .cpu()
+                .mem
+                .read(address, data)
+                .map_err(|_| Access::Load.access_fault(address));
+        }
+        let mut next = address;
+        let mut rest = data;
+        while !rest.is_empty() {
+            let size = page_extent(next, rest.len());
+            let (chunk, tail) = rest.split_at_mut(size);
+            let mapped = self.translate(next, Access::Load)?;
+            self.cpu()
+                .mem
+                .read(mapped.physical, chunk)
+                .map_err(|_| Access::Load.access_fault(next))?;
+            self.fill_fast_tlb(next, mapped, false);
+            next = next.wrapping_add(size as u64);
+            rest = tail;
+        }
+        Ok(())
+    }
+
+    /// Store `data` with the partial-completion order of
+    /// `crate::memory::DataMemory`.
+    pub fn store(&mut self, address: u64, data: &[u8]) -> Result<(), Trap> {
+        let in_page = data.len() as u64 <= PAGE_SIZE - (address & PAGE_OFFSET);
+        if self.data.is_none() && !in_page {
+            return self.store_physical(address, address, data);
+        }
+        let mut next = address;
+        let mut rest = data;
+        while !rest.is_empty() {
+            let size = page_extent(next, rest.len());
+            let (chunk, tail) = rest.split_at(size);
+            let mapped = self.translate(next, Access::Store)?;
+            self.store_physical(next, mapped.physical, chunk)?;
+            self.fill_fast_tlb(next, mapped, true);
+            next = next.wrapping_add(size as u64);
+            rest = tail;
+        }
+        Ok(())
+    }
+
+    fn store_physical(&mut self, address: u64, physical: u64, data: &[u8]) -> Result<(), Trap> {
+        if self.replays_code_store(physical, data.len()) {
+            return Err(Access::Store.access_fault(address));
+        }
+        self.log_overwritten(physical, data.len());
+        self.cpu()
+            .mem
+            .write(physical, data)
+            .map_err(|_| Access::Store.access_fault(address))?;
+        self.note_store(physical);
+        Ok(())
+    }
+
+    /// Zero the cache block of `address` as `RiscVCpu::zero_cache_block` does.
+    /// A translated fault reports the operand, a direct one the block.
+    pub fn zero_cache_block(&mut self, address: u64) -> Result<(), Trap> {
+        const BLOCK_SIZE: usize = 64;
+        const BLOCK_MASK: u64 = !(BLOCK_SIZE as u64 - 1);
+        if self.data.is_none() {
+            return self.store(address & BLOCK_MASK, &[0; BLOCK_SIZE]);
+        }
+        let block = self.translate(address, Access::Store)?.physical & BLOCK_MASK;
+        if self.replays_code_store(block, BLOCK_SIZE) {
+            return Err(Access::Store.access_fault(address));
+        }
+        self.log_overwritten(block, BLOCK_SIZE);
+        let memory = &mut self.cpu().mem;
+        memory
+            .probe_cache_block(block, BLOCK_SIZE, true)
+            .and_then(|()| memory.write(block, &[0; BLOCK_SIZE]))
+            .map_err(|_| Access::Store.access_fault(address))?;
+        self.note_store(block);
+        Ok(())
+    }
+
+    /// Record what a store of `size` bytes at `physical` is about to replace.
+    fn log_overwritten(&mut self, physical: u64, size: usize) {
+        if self.undo.is_none() {
+            return;
+        }
+        let mut offset = 0;
+        while offset < size {
+            let count = (size - offset).min(64);
+            let mut entry = Overwritten {
+                physical: physical.wrapping_add(offset as u64),
+                size: count as u8,
+                bytes: [0; 64],
+            };
+            // An unreadable location makes the store itself fail.
+            if self
+                .cpu()
+                .mem
+                .read(entry.physical, &mut entry.bytes[..count])
+                .is_ok()
+                && let Some(log) = &mut self.undo
+            {
+                log.push(entry);
+            }
+            offset += count;
+        }
+    }
+
+    /// Whether a store would change compiled instructions. It must not be
+    /// performed then: the interpreter executes the instruction, and no region
+    /// is entered again before its source is compared with memory. The next
+    /// instruction is therefore the stored one, as in direct execution.
+    pub fn replays_code_store(&mut self, physical: u64, size: usize) -> bool {
+        let jit = &mut self.cpu().jit;
+        let reaches = jit.store_reaches_code(physical, size);
+        if reaches {
+            jit.invalidate_code();
+            self.replay = true;
+        }
+        reaches
+    }
+
+    /// Account for a completed store that changed no compiled instruction.
+    pub fn note_store(&mut self, physical: u64) {
+        let cpu = self.cpu();
+        if cpu.jit.is_code_page(physical & !PAGE_OFFSET) {
+            // The memory reports the page, but its instructions are unchanged.
+            // A change by another writer that this hides needs FENCE.I anyway.
+            cpu.jit.code_epoch = cpu.mem.code_epoch();
+        }
+    }
+
+    /// Let generated code access the page of `address` directly after a
+    /// successful access of the same kind.
+    pub fn fill_fast_tlb(&mut self, address: u64, mapped: Mapped, write: bool) {
+        if !self.fast_tlb {
+            return;
+        }
+        let physical_page = mapped.physical & !PAGE_OFFSET;
+        let cpu = self.cpu();
+        if write && cpu.jit.is_code_page(physical_page) {
+            return;
+        }
+        if let Some(host_page) = cpu.mem.jit_ram_page_host_ptr(physical_page, write) {
+            let page = MappedPage {
+                address: address & !PAGE_OFFSET,
+                size_log2: mapped.size_log2,
+            };
+            cpu.jit.tlbs.insert(page, host_page, write);
+        }
+    }
+
+    /// Forget store pointers that the memory took back. Reservations and
+    /// interpreted instructions can cause that while native code runs.
+    pub fn drop_revoked_pointers(&mut self) {
+        let cpu = self.cpu();
+        if cpu.mem.take_store_revocation() {
+            cpu.jit.tlbs.flush_writes();
+        }
+    }
+
+    /// Set the state of the reservation that generated code sees, and return the
+    /// one before.
+    fn replace_reservation(&mut self, next: u64) -> u64 {
+        // SAFETY: `state` points to the register file of this burst. The field
+        // is accessed without a reference to the rest of it.
+        unsafe { std::mem::replace(&mut (*self.state).reservation, next) }
+    }
+
+    /// Whether generated code executed an LR and keeps its reservation as the
+    /// address and the loaded value.
+    pub fn has_open_reservation(&self) -> bool {
+        // SAFETY: As in `replace_reservation`.
+        matches!(unsafe { (*self.state).reservation }, 4 | 8)
+    }
+
+    /// Tell generated code whether the hart has a reservation, which may be one
+    /// that the interpreter made. An open one ends.
+    pub fn publish_reservation(&mut self) {
+        let cpu = self.cpu();
+        if let Some(physical) = cpu.reservation {
+            // The memory does not take back the pointers of a lone hart, whose
+            // own stores to the page have to reach the monitor as well.
+            let page = physical & !PAGE_OFFSET;
+            match cpu.mem.jit_ram_page_host_ptr(page, false) {
+                Some(host_page) => cpu.jit.tlbs.evict_writes(host_page),
+                None => cpu.jit.tlbs.flush_writes(),
+            }
+        }
+        let state = cpu.reservation_state();
+        self.replace_reservation(state);
+    }
+
+    /// End the reservation of the hart or of generated code.
+    pub fn clear_reservation(&mut self) {
+        self.cpu().clear_reservation();
+        self.replace_reservation(0);
+    }
+
+    /// Execute the LR of generated code again without its reservation leaving
+    /// the runtime. No access of the hart followed the LR, so nothing shows that
+    /// it happens only now. A changed value means that another store came
+    /// between, which ends the reservation.
+    pub fn settle_reservation(&mut self) {
+        if !self.has_open_reservation() {
+            return;
+        }
+        // The burst can have ended without a helper call after the change.
+        self.follow_sum();
+        let size = self.replace_reservation(0) as usize;
+        // SAFETY: As in `replace_reservation`.
+        let (address, value) = unsafe {
+            (
+                (*self.state).reservation_address,
+                (*self.state).reservation_value,
+            )
+        };
+        let address = address & self.address_mask();
+        let Ok(mapped) = self.translate(address, Access::Load) else {
+            return;
+        };
+        let mut bytes = [0; 8];
+        let memory = &mut self.cpu().mem;
+        let read = memory.load_reserved(mapped.physical, &mut bytes[..size]);
+        self.drop_revoked_pointers();
+        if read.is_err() || u64::from_le_bytes(bytes) != value {
+            self.clear_reservation();
+            return;
+        }
+        self.hold_reservation(mapped.physical);
+    }
+
+    /// Record a reservation that the memory accepted.
+    pub fn hold_reservation(&mut self, physical: u64) {
+        self.cpu().reservation = Some(physical);
+        self.publish_reservation();
+    }
+
+    /// Execute an LR for generated code that can keep the reservation open.
+    /// Returns `None` when the runtime has to reserve the address: only RAM that
+    /// generated code reads itself holds a value until the SC.
+    pub fn open_reservation(&mut self, address: u64, mapped: Mapped, size: usize) -> Option<u64> {
+        let page = mapped.physical & !PAGE_OFFSET;
+        if !self.fast_tlb || self.cpu().mem.jit_ram_page_host_ptr(page, false).is_none() {
+            return None;
+        }
+        let mut bytes = [0; 8];
+        let memory = &self.cpu().mem;
+        memory.read(mapped.physical, &mut bytes[..size]).ok()?;
+        self.fill_fast_tlb(address, mapped, false);
+        if self.cpu().reservation.is_some() {
+            self.cpu().clear_reservation();
+        }
+        let value = u64::from_le_bytes(bytes);
+        self.replace_reservation(size as u64);
+        // SAFETY: As in `replace_reservation`.
+        unsafe {
+            (*self.state).reservation_address = address;
+            (*self.state).reservation_value = value;
+        }
+        Some(value)
+    }
+
+    /// Publish the translation and privilege of the hart to generated code, and
+    /// its address, through which that code accesses privileged CSRs.
+    /// Returns whether instruction fetch changed, so that the code after the
+    /// current instruction must be looked up again.
+    pub fn publish_translation(&mut self) -> bool {
+        self.publish_data_translation();
+        let context = self.cpu().fetch_context();
+        // The undo log does not cover CSRs, and callouts are replayed with it.
+        let (csr_privilege, readable_counters) = match self.undo {
+            Some(_) => (0, 0),
+            None => (self.cpu().priv_ as u64, self.readable_counters()),
+        };
+        // SAFETY: `state` points to the register file of this burst. No
+        // reference to it is live in the caller.
+        let state = unsafe { &mut *self.state };
+        state.hart = self.cpu as usize as u64;
+        state.csr_privilege = csr_privilege;
+        state.readable_counters = readable_counters;
+        let changed = state.chain_context != context;
+        state.chain_context = context;
+        changed
+    }
+
+    /// Value of `RiscVGuestRegs::readable_counters` for the current privilege.
+    /// The counter enables restrict only lower privileges, so a write of them
+    /// takes effect with the next change of the privilege.
+    fn readable_counters(&mut self) -> u64 {
+        let counters = self.cpu().readable_counters();
+        let time = match self.time {
+            _ if counters & RiscVGuestRegs::COUNTER_TIME == 0 => 0,
+            TimeSource::Hart => RiscVGuestRegs::COUNTER_TIME,
+            TimeSource::Memory { .. } => RiscVGuestRegs::COUNTER_TIME_CALL,
+            TimeSource::Embedder => 0,
+        };
+        counters & !RiscVGuestRegs::COUNTER_TIME | time
+    }
+
+    /// Account for an instruction in `retired_count` that trapped.
+    pub fn note_trapped(&mut self) {
+        self.trapped += 1;
+        self.publish_counters();
+    }
+
+    /// Set the values from which generated code computes the counters. An
+    /// instruction reads a cycle count that includes itself.
+    pub fn publish_counters(&mut self) {
+        let cycle_base = self.base_cycle.wrapping_add(1);
+        let instret_base = self.instret(0);
+        // SAFETY: `state` points to the register file of this burst. No
+        // reference to it is live in the caller.
+        let state = unsafe { &mut *self.state };
+        state.cycle_base = cycle_base;
+        state.instret_base = instret_base;
+    }
+
+    /// Publish the translation of loads and stores. Generated code can change
+    /// SUM itself once accesses with the other value have used the fast TLB.
+    fn publish_data_translation(&mut self) {
+        self.data = self.cpu().active_translation(Access::Load);
+        let data = self.data;
+        let (current, other) = if self.fast_tlb {
+            let tlbs = &mut self.cpu().jit.tlbs;
+            let current = tlbs.select(data);
+            let other = data.and_then(|data| tlbs.find(data.with_other_sum()));
+            (current, other.unwrap_or_default())
+        } else {
+            Default::default()
+        };
+        // SAFETY: `state` points to the register file of this burst. No
+        // reference to it is live in the caller.
+        let state = unsafe { &mut *self.state };
+        (state.read_tlb_ptr, state.write_tlb_ptr) = current;
+        (state.other_read_tlb_ptr, state.other_write_tlb_ptr) = other;
+        state.sum_changed = 0;
+    }
+}
+
+/// [`VectorMemory`] over the accesses of [`JitContext`].
+pub(super) struct ContextMemory<'a>(pub &'a mut JitContext);
+
+impl VectorMemory for ContextMemory<'_> {
+    fn load(&mut self, address: u64, data: &mut [u8]) -> Result<(), Trap> {
+        self.0.load(address, data)
+    }
+
+    fn store(&mut self, address: u64, data: &[u8]) -> Result<(), Trap> {
+        self.0.store(address, data)
+    }
+}
+
+fn page_extent(address: u64, remaining: usize) -> usize {
+    remaining.min((PAGE_SIZE - (address & PAGE_OFFSET)) as usize)
+}

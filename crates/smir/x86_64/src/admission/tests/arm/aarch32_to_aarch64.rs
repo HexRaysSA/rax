@@ -519,6 +519,12 @@ fn aarch32_aarch64_gate_accepts_scalar_w32_matrix_and_rejects_hidden_state() {
             from_width: OpWidth::W16,
             to_width: OpWidth::W32,
         },
+        // A copy of a whole register, as the optimizer writes it.
+        OpKind::Mov {
+            dst: arm_x(0),
+            src: SrcOperand::Reg(arm_x(1)),
+            width: OpWidth::W64,
+        },
     ]));
 
     for rejected in [
@@ -534,7 +540,21 @@ fn aarch32_aarch64_gate_accepts_scalar_w32_matrix_and_rejects_hidden_state() {
         },
         OpKind::Mov {
             dst: arm_x(0),
-            src: SrcOperand::Reg(arm_x(1)),
+            src: SrcOperand::Reg(arm_x(15)),
+            width: OpWidth::W64,
+        },
+        OpKind::Mov {
+            dst: arm_x(0),
+            src: SrcOperand::Imm(1),
+            width: OpWidth::W64,
+        },
+        OpKind::Mov {
+            dst: arm_x(0),
+            src: SrcOperand::Shifted {
+                reg: arm_x(1),
+                shift: ShiftOp::Lsl,
+                amount: 1,
+            },
             width: OpWidth::W64,
         },
         OpKind::Mov {

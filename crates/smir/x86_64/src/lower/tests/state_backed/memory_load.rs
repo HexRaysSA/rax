@@ -33,6 +33,8 @@ fn lower_mem_load(dst: X86Reg, width: MemWidth, sign: SignExtend) -> (Vec<u8>, u
     builder.set_terminator(Terminator::Return { values: vec![] });
 
     let mut lowerer = X86_64Lowerer::new();
+    // The path behind the helper call, not the one behind the probe.
+    lowerer.set_inline_shared_code(true);
     lowerer.set_mem_helpers(true);
     let result = lowerer
         .lower_function(&builder.finish())
@@ -43,11 +45,10 @@ fn lower_mem_load(dst: X86Reg, width: MemWidth, sign: SignExtend) -> (Vec<u8>, u
 #[test]
 fn helper_backed_loads_commit_stack_destinations_through_the_guest_file() {
     // GuestRegs.gpr[4] (RSP) is at +20h, gpr[5] (RBP) at +28h; the commit is a
-    // `mov [rcx+disp32], rax` against the state pointer, never a host write.
+    // `mov [rcx+disp8], rax` against the state pointer, never a host write.
     let (rsp, _) = lower_mem_load(X86Reg::Rsp, MemWidth::B8, SignExtend::Zero);
     assert!(
-        rsp.windows(7)
-            .any(|b| b == [0x48, 0x89, 0x81, 0x20, 0x00, 0x00, 0x00]),
+        rsp.windows(4).any(|b| b == [0x48, 0x89, 0x41, 0x20]),
         "must commit the guest RSP slot: {rsp:02X?}"
     );
     assert!(
@@ -57,8 +58,7 @@ fn helper_backed_loads_commit_stack_destinations_through_the_guest_file() {
 
     let (rbp, _) = lower_mem_load(X86Reg::Rbp, MemWidth::B8, SignExtend::Zero);
     assert!(
-        rbp.windows(7)
-            .any(|b| b == [0x48, 0x89, 0x81, 0x28, 0x00, 0x00, 0x00]),
+        rbp.windows(4).any(|b| b == [0x48, 0x89, 0x41, 0x28]),
         "must commit the guest RBP slot: {rbp:02X?}"
     );
     assert!(
@@ -93,8 +93,8 @@ fn helper_backed_loads_commit_stack_destinations_through_the_guest_file() {
     let (signed_byte, _) = lower_mem_load(X86Reg::Rsp, MemWidth::B1, SignExtend::Sign);
     assert!(
         signed_byte
-            .windows(7)
-            .any(|b| b == [0x48, 0x89, 0x81, 0x20, 0x00, 0x00, 0x00]),
+            .windows(4)
+            .any(|b| b == [0x48, 0x89, 0x41, 0x20]),
         "signed byte load must replace the complete guest RSP slot: {signed_byte:02X?}"
     );
     assert!(

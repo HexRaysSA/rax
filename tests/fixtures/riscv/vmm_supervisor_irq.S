@@ -42,7 +42,8 @@ supervisor_entry:
     bnez s0,park
     lla s3,records
     lw s4,4(s2)
-    li a4,65536
+    /* The bound must outlast the start of the other harts' host threads. */
+    li a4,0x10000000
 scan:
     mv t2,s3
     mv t3,s4

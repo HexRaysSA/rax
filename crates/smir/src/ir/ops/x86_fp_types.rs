@@ -134,6 +134,15 @@ pub enum X86X87ControlKind {
     /// `FNSAVE m94byte/m108byte` (the waiting `FSAVE` spelling is FWAIT
     /// followed by this instruction).
     SaveState(X86X87EnvWidth),
+    /// `FWAIT`: raise #NM if CR0.MP and CR0.TS are set, or #MF for a pending
+    /// unmasked exception. The lifter emits this kind and [`Self::NoOperation`]
+    /// only on request.
+    Wait,
+    /// `FNOP`, or `FNENI`, `FNDISI` and `FNSETPM`, which do not wait for a
+    /// pending exception: only the checks that precede an x87 instruction.
+    NoOperation {
+        waits: bool,
+    },
 }
 
 /// x87 data-stack operations, explicit format conversions, and arithmetic.
@@ -268,7 +277,9 @@ impl super::OpKind {
                     | X86X87ControlKind::ClearExceptions
                     | X86X87ControlKind::EnterMmx
                     | X86X87ControlKind::EmptyMmx
-                    | X86X87ControlKind::StoreStatusAx,
+                    | X86X87ControlKind::StoreStatusAx
+                    | X86X87ControlKind::Wait
+                    | X86X87ControlKind::NoOperation { .. },
                 addr: None,
             } => true,
             Self::X86X87Data {

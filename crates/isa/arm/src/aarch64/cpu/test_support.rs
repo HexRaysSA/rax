@@ -22,7 +22,7 @@ impl AArch64Cpu {
     ))]
     pub fn observe_test_region(&mut self) -> Option<impl Fn() -> bool + use<>> {
         let region = self.jit_compile_multi_block()?;
-        let observed = std::sync::Arc::downgrade(&region);
+        let observed = std::sync::Arc::downgrade(&region.code);
 
         Some(move || observed.upgrade().is_some())
     }

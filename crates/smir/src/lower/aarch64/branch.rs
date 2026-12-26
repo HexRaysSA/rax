@@ -265,6 +265,10 @@ impl Aarch64Lowerer {
                     self.patch_cond_branch_to_current(off, inv)?;
                 }
             } else if let Some(native_cond) = self.guest_cond_code_opt(cond)? {
+                if self.branches_around(source, true_target, false_target) {
+                    self.emit_cond_branch_placeholder(native_cond ^ 1, false_target);
+                    return self.lower_branch_edge(source, true_target);
+                }
                 self.emit_cond_branch_placeholder(native_cond, true_target);
             } else {
                 // Canonical x86 CF Ugt / Ule direct branch to true_target.
@@ -302,6 +306,9 @@ impl Aarch64Lowerer {
                     op: format!("AArch64 hybrid branch condition {cond:?}"),
                 });
             };
+            if self.linked.is_some() {
+                return self.lower_linked_cond_branch(source, backing, true_target, false_target);
+            }
             const S: u8 = 9;
             self.emit_push_scratch(S);
             self.emit_load_backing(S, backing, 16)?;
@@ -326,10 +333,43 @@ impl Aarch64Lowerer {
                 self.emit_native_exit(resume_pc)?;
             }
             self.patch_compare_branch_to_current(skip_exit, cond_reg, false)?;
+        } else if self.branches_around(source, true_target, false_target) {
+            self.emit_compare_branch_placeholder(cond_reg, false, false_target);
+            return self.lower_branch_edge(source, true_target);
         } else {
             self.emit_compare_branch_placeholder(cond_reg, true, true_target);
         }
         self.lower_branch_edge(source, false_target)
+    }
+
+    /// Whether a conditional branch at the end of `source` should test the
+    /// opposite condition: its taken target follows, and the edge to the other
+    /// one is a plain branch.
+    pub(super) fn branches_around(
+        &self,
+        source: BlockId,
+        true_target: BlockId,
+        false_target: BlockId,
+    ) -> bool {
+        self.next_block == Some(true_target)
+            && !self.native_exit_edges.contains_key(&(source, false_target))
+    }
+
+    /// Remove the branch at the end of the current block if it leads to the
+    /// block that follows. Labels at the branch then name the start of that
+    /// block, and no label lies behind it.
+    pub(super) fn drop_branch_to_next_block(&mut self) {
+        let end = self.code.position();
+        let next = self.next_block;
+        let is_redundant = |fixup: &BranchFixup| {
+            matches!(fixup.kind, BranchFixupKind::Uncond)
+                && fixup.offset + 4 == end
+                && Some(fixup.target) == next
+        };
+        if self.branch_fixups.last().is_some_and(is_redundant) {
+            self.branch_fixups.pop();
+            self.code.truncate(end - 4);
+        }
     }
 
     pub(super) fn lower_branch_edge(
@@ -379,5 +419,93 @@ impl Aarch64Lowerer {
         } else {
             (None, None)
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::ir::types::{FunctionId, OpId};
+
+    const X0: VReg = VReg::Arch(ArchReg::Arm(ArmReg::X(0)));
+    const RET: u32 = 0xd65f_03c0;
+
+    fn block(id: u32, terminator: Terminator) -> SmirBlock {
+        let mut block = SmirBlock::new(BlockId(id), 0x1000 + u64::from(id) * 4);
+        block.set_terminator(terminator);
+        block
+    }
+
+    fn branch(target: u32) -> Terminator {
+        Terminator::Branch {
+            target: BlockId(target),
+        }
+    }
+
+    fn branch_if(cond: VReg, taken: u32, other: u32) -> Terminator {
+        Terminator::CondBranch {
+            cond,
+            true_target: BlockId(taken),
+            false_target: BlockId(other),
+        }
+    }
+
+    fn leave() -> Terminator {
+        Terminator::Return { values: Vec::new() }
+    }
+
+    fn words(blocks: Vec<SmirBlock>) -> Vec<u32> {
+        let mut function = SmirFunction::new(FunctionId(0), BlockId(0), 0x1000);
+        function.blocks = blocks;
+        let mut lowerer = Aarch64Lowerer::new();
+        lowerer.lower_function(&function).expect("lower the blocks");
+        let code = lowerer.finalize().expect("finalize the code");
+        code.chunks_exact(4)
+            .map(|word| u32::from_le_bytes(word.try_into().unwrap()))
+            .collect()
+    }
+
+    #[test]
+    fn an_edge_to_the_next_block_needs_no_branch() {
+        let blocks = vec![block(0, branch(1)), block(1, branch(1)), block(2, leave())];
+        // Block 1 is a loop: its branch leads to itself, not to block 2.
+        assert_eq!(words(blocks), [0x1400_0000, RET]);
+    }
+
+    #[test]
+    fn a_conditional_branch_falls_through_to_the_next_block() {
+        // cbnz x0, <2>; the edge to block 1 falls through.
+        let blocks = vec![
+            block(0, branch_if(X0, 2, 1)),
+            block(1, leave()),
+            block(2, leave()),
+        ];
+        assert_eq!(words(blocks), [0xb500_0040, RET, RET]);
+        // cbz x0, <2>; the taken edge to block 1 falls through.
+        let blocks = vec![
+            block(0, branch_if(X0, 1, 2)),
+            block(1, leave()),
+            block(2, leave()),
+        ];
+        assert_eq!(words(blocks), [0xb400_0040, RET, RET]);
+    }
+
+    #[test]
+    fn a_folded_condition_is_inverted_in_front_of_its_target() {
+        let condition = VReg::virt(0);
+        let test = |cond| {
+            let mut entry = block(0, branch_if(condition, 1, 2));
+            entry.push_op(SmirOp::new(
+                OpId(0),
+                0x1000,
+                OpKind::TestCondition {
+                    dst: condition,
+                    cond,
+                },
+            ));
+            words(vec![entry, block(1, leave()), block(2, leave())])
+        };
+        assert_eq!(test(Condition::Eq), [0x5400_0041, RET, RET]); // b.ne <2>
+        assert_eq!(test(Condition::Sge), [0x5400_004b, RET, RET]); // b.lt <2>
     }
 }

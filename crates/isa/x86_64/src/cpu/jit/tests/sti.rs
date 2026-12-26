@@ -59,7 +59,10 @@ fn jit_sti_matches_direct_for_if_vif_real_pvi_vme_apx_and_shadow_paths() {
         instruction: &'static [u8],
         configure: fn(&mut X86_64Vcpu),
         set: u64,
+        /// Whether interrupts wait for the instruction behind STI.
         inhibit: bool,
+        /// Whether the region goes on behind STI.
+        continues: bool,
     }
     let cases = [
         Case {
@@ -71,6 +74,7 @@ fn jit_sti_matches_direct_for_if_vif_real_pvi_vme_apx_and_shadow_paths() {
             },
             set: flags::bits::IF,
             inhibit: true,
+            continues: false,
         },
         Case {
             name: "real-mode-if-one",
@@ -82,6 +86,7 @@ fn jit_sti_matches_direct_for_if_vif_real_pvi_vme_apx_and_shadow_paths() {
             },
             set: flags::bits::IF,
             inhibit: false,
+            continues: false,
         },
         Case {
             name: "protected-cpl0-iopl0",
@@ -89,6 +94,15 @@ fn jit_sti_matches_direct_for_if_vif_real_pvi_vme_apx_and_shadow_paths() {
             configure: |_| {},
             set: flags::bits::IF,
             inhibit: true,
+            continues: true,
+        },
+        Case {
+            name: "protected-cpl0-if-one",
+            instruction: &[0xFB],
+            configure: |vcpu| vcpu.regs.rflags |= flags::bits::IF,
+            set: flags::bits::IF,
+            inhibit: false,
+            continues: true,
         },
         Case {
             name: "protected-cpl3-iopl3-vip-ignored",
@@ -99,6 +113,7 @@ fn jit_sti_matches_direct_for_if_vif_real_pvi_vme_apx_and_shadow_paths() {
             },
             set: flags::bits::IF,
             inhibit: true,
+            continues: false,
         },
         Case {
             name: "protected-cpl3-pvi",
@@ -109,6 +124,7 @@ fn jit_sti_matches_direct_for_if_vif_real_pvi_vme_apx_and_shadow_paths() {
             },
             set: flags::bits::VIF,
             inhibit: false,
+            continues: false,
         },
         Case {
             name: "virtual-8086-vme",
@@ -120,6 +136,7 @@ fn jit_sti_matches_direct_for_if_vif_real_pvi_vme_apx_and_shadow_paths() {
             },
             set: flags::bits::VIF,
             inhibit: false,
+            continues: false,
         },
         Case {
             name: "rex2-map0-all-unused-bits",
@@ -127,12 +144,16 @@ fn jit_sti_matches_direct_for_if_vif_real_pvi_vme_apx_and_shadow_paths() {
             configure: |vcpu| vcpu.set_apx_enabled(true),
             set: flags::bits::IF,
             inhibit: true,
+            continues: false,
         },
     ];
 
-    for case in cases {
+    // The region ends behind STI, or behind the JMP if it can go on.
+    let ends = [&[0xF4][..], &[0xEB, 0x00, 0xF4]];
+    for (case, end) in cases.iter().flat_map(|case| ends.map(|end| (case, end))) {
         let mut code = case.instruction.to_vec();
-        code.extend_from_slice(&[0xEB, 0x00, 0xF4]);
+        code.extend_from_slice(end);
+        let has_jump = case.continues && end.len() > 1;
         let memory = memory_with_code(&code);
         let mut direct = test_vcpu(memory.clone());
         let mut native = test_vcpu(memory);
@@ -145,6 +166,9 @@ fn jit_sti_matches_direct_for_if_vif_real_pvi_vme_apx_and_shadow_paths() {
             "{}",
             case.name
         );
+        if has_jump {
+            assert!(direct.step().expect("direct JMP").is_none());
+        }
         let region = native
             .jit_compile_region()
             .expect("compile STI region")
@@ -158,13 +182,15 @@ fn jit_sti_matches_direct_for_if_vif_real_pvi_vme_apx_and_shadow_paths() {
             case.name
         );
         assert_eq!(native.regs.rflags, initial | case.set, "{}", case.name);
-        assert_eq!(native.interrupt_inhibit, case.inhibit, "{}", case.name);
+        let inhibit = case.inhibit && !has_jump;
+        assert_eq!(native.interrupt_inhibit, inhibit, "{}", case.name);
         assert_eq!(
             native.regs.rip,
-            case.instruction.len() as u64,
+            case.instruction.len() as u64 + 2 * u64::from(has_jump),
             "{}",
             case.name
         );
+        assert_eq!(native.insn_count, direct.insn_count, "{}", case.name);
     }
 }
 
@@ -230,7 +256,7 @@ fn jit_sti_dynamic_faults_deoptimize_at_the_exact_noncommitting_frontier() {
 
 #[test]
 fn jit_sti_verify_compares_and_adopts_interrupt_shadow_state() {
-    let memory = memory_with_code(&[0xFB, 0xEB, 0x00, 0xF4]);
+    let memory = memory_with_code(&[0xFB, 0xF4]);
     let mut vcpu = test_vcpu(memory);
     let region = vcpu
         .jit_compile_region()
@@ -247,8 +273,11 @@ fn jit_sti_verify_compares_and_adopts_interrupt_shadow_state() {
 
 #[test]
 fn jit_sti_shadow_forces_the_following_instruction_out_of_native_execution() {
+    // STI at CPL 3 with IOPL 3 leaves the region.
     let memory = memory_with_code(&[0xFB, 0x90, 0xEB, 0x00, 0xF4]);
     let mut vcpu = test_vcpu(memory);
+    vcpu.sregs.cs.selector = 3;
+    vcpu.regs.rflags |= flags::bits::IOPL_MASK;
     let region = vcpu
         .jit_compile_region()
         .expect("compile STI region")
@@ -280,6 +309,7 @@ fn jit_sti_shadow_stays_coherent_across_interpreter_callouts() {
     let mut direct = test_vcpu(memory.clone());
     let mut native = test_vcpu(memory);
     native.set_jit_call(true);
+    native.set_jit_chained_calls(false);
 
     for _ in 0..4 {
         if direct.regs.rip == 7 {

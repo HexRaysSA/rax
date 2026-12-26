@@ -122,6 +122,32 @@ fn vector_memory_decode_is_independent_of_f_and_accepts_segment_fof() {
 }
 
 #[test]
+fn vector_memory_encodings_with_mew_or_another_width_are_reserved() {
+    const MEW: u32 = 1 << 28;
+    // Unit-stride, strided, indexed and segment forms with base x10.
+    for fields in [0u32, 2 << 29] {
+        for mode in 0..4u32 {
+            for width in [0u32, 5, 6, 7] {
+                for major in [0x07u32, 0x27] {
+                    let word = fields | mode << 26 | 1 << 25 | 10 << 15 | width << 12 | major;
+                    assert!(!dec(word).is_illegal(), "{word:#010x}");
+                    assert!(dec(word | MEW).is_illegal(), "{word:#010x}");
+                }
+            }
+        }
+    }
+    // Mask transfers have the width field of EEW 8.
+    let mask =
+        |width: u32, major: u32| dec(1 << 25 | 0b01011 << 20 | 10 << 15 | width << 12 | major).op;
+    assert_eq!(mask(0, 0x07), Op::Vlm);
+    assert_eq!(mask(0, 0x27), Op::Vsm);
+    for width in [5, 6, 7] {
+        assert_eq!(mask(width, 0x07), Op::Illegal);
+        assert_eq!(mask(width, 0x27), Op::Illegal);
+    }
+}
+
+#[test]
 fn decode_zawrs_zihintpause_zihintntl_and_zacas() {
     assert_eq!(dec(0x0100_000f).op, Op::Pause);
     assert_eq!(dec(0x00d0_0073).op, Op::WrsNto);

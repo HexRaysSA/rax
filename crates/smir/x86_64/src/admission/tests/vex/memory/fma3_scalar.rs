@@ -572,6 +572,7 @@ fn scalar_fma3_memory_byte_classifier_is_exhaustive_and_exact_for_vex_lig() {
 
 #[test]
 fn all_144_scalar_fma3_opcode_format_lig_and_alias_shapes_lower_at_o0_o1_o2() {
+    let _borrowed = crate::lower::BorrowedOperands::new();
     let cases = all_cases();
     assert_eq!(cases.len(), 12 * 2 * 2 * 3);
     let mut lowered = 0usize;
@@ -595,7 +596,7 @@ fn all_144_scalar_fma3_opcode_format_lig_and_alias_shapes_lower_at_o0_o1_o2() {
             let (code, _) = lower(&function, case);
             assert!(
                 code.windows(5)
-                    .any(|window| { window == [0xB9, case.format.memory_size() as u8, 0, 0, 0] }),
+                    .any(|window| window[..3] == [0xB8, 0x20, case.format.memory_size() as u8]),
                 "{level:?} {case:?}: missing scalar helper size"
             );
             assert!(
@@ -620,6 +621,7 @@ fn all_144_scalar_fma3_opcode_format_lig_and_alias_shapes_lower_at_o0_o1_o2() {
 
 #[test]
 fn scalar_fma3_prefixed_sib_rip_relative_and_llvm_encoding_oracles_are_exact() {
+    let _borrowed = crate::lower::BorrowedOperands::new();
     let address_cases: &[&[u8]] = &[
         // FS + address-size override, VFMADD132SS xmm0,xmm1,fs:[ebx+esi*2+0x20].
         &[0x64, 0x67, 0xC4, 0xE2, 0x71, 0x99, 0x44, 0x73, 0x20],

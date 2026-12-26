@@ -21,7 +21,7 @@ use rax_contracts::backend_context::{
     ARM926_PLATFORM_CONTEXT, BackendContext, INTEGRATORCP_CONTEXT, VERSATILEPB_CONTEXT,
 };
 use rax_contracts::board::Command;
-use rax_contracts::{ClockIdle, VCpu, VcpuExit};
+use rax_contracts::{ClockIdle, RetirementRun, VCpu, VcpuExit};
 use rax_core::guest::Aarch32Isa;
 use rax_core::timing::TimingContext;
 use rax_core::{Error, Result, codec};
@@ -47,16 +47,24 @@ use rax_isa_arm::aarch32::memory::tcm::TcmState;
 use rax_isa_arm::aarch32::profile::{Aarch32CoreProfile, Aarch32MmuModel};
 use rax_memory::reservations;
 use rax_model_arm::common::isa::ExecutionState;
-use rax_model_arm::decoder::{Decoder, Mnemonic};
+use rax_model_arm::decoder::{DecodedInsn, Decoder, Mnemonic};
 use rax_state::snapshot::CpuState;
 use rax_state::x86_64::emulator::EmulatorState;
 use serde::{Deserialize, Serialize};
 use vm_memory::{Address, Bytes, GuestAddress, GuestMemory, GuestMemoryMmap};
 
 mod checkpoint;
+mod jit;
+#[cfg(all(
+    test,
+    feature = "smir-jit",
+    any(target_arch = "aarch64", target_arch = "x86_64")
+))]
+mod native_tests;
 pub mod platform;
 
-use platform::{Instance, PlatformFactory};
+use super::native::NativeExecution;
+use platform::{Instance, Lines, PlatformFactory};
 
 /// Versatile/PB primary console PL011 UART0 base (`0x101F_1000`).
 pub const VERSATILEPB_UART0_BASE: u64 = 0x101F_1000;
@@ -453,6 +461,9 @@ struct Arm926BoardBridge {
     mem: Arc<GuestMemoryMmap>,
     inner: RefCell<BoardBridgeState>,
     platform: Option<Instance>,
+    /// The lines of the external platform at its last tick and the time of
+    /// that tick, until an access to its devices can change them.
+    platform_lines: std::cell::Cell<Option<(Lines, u64)>>,
 }
 
 impl Arm926BoardBridge {
@@ -534,6 +545,7 @@ impl Arm926BoardBridge {
                 if matches!(access, V5Access::Execute) {
                     return Err(self.external_abort(va, mva, access));
                 }
+                self.platform_lines.set(None);
                 return platform
                     .bus
                     .read_strict(addr, buf)
@@ -602,6 +614,7 @@ impl Arm926BoardBridge {
                     if let Some(pc) = self.trace_pc.get() {
                         eprintln!("pc={pc:#010x} MMIO write pa={addr:#010x} data={data:02x?}");
                     }
+                    self.platform_lines.set(None);
                     return platform
                         .bus
                         .write_strict(addr, data)
@@ -769,6 +782,15 @@ pub struct Arm926BoardVcpu {
     excl: ExclusiveMonitor,
     insn_count: u64,
     console_rx: Option<Arc<std::sync::Mutex<Vec<u8>>>>,
+    native: NativeExecution,
+}
+
+/// How a step begins.
+enum StepStart {
+    /// The instruction at the PC runs next.
+    Execute,
+    /// The step ends without an instruction.
+    Finished(Option<VcpuExit>),
 }
 
 impl Arm926BoardVcpu {
@@ -812,9 +834,11 @@ impl Arm926BoardVcpu {
             id,
             board,
             cpu,
+            native: NativeExecution::new(mem.clone()),
             bridge: Arm926BoardBridge {
                 trace_pc: std::cell::Cell::new(None),
                 platform: None,
+                platform_lines: std::cell::Cell::new(None),
                 mem,
                 inner: RefCell::new(BoardBridgeState {
                     v5_mmu: V5MmuConfig::default(),
@@ -842,6 +866,14 @@ impl Arm926BoardVcpu {
         } else {
             self.cpu.configure_isa(isa);
         }
+        self.native.forget_memory();
+    }
+
+    /// Permits native code in [`VCpu::run_retirement_budget`]. The caller has
+    /// to write guest RAM through [`rax_memory::reservations`] or set the CPU
+    /// state after other stores.
+    pub fn set_coordinated_jit(&mut self, enabled: bool) {
+        self.native.set_allowed(enabled);
     }
 
     /// Enable or silence host stdout mirroring on board PL011 UARTs (useful for hermetic tests).
@@ -911,7 +943,7 @@ impl Arm926BoardVcpu {
             fcseidr: self.cpu.cp15.fcseidr,
         };
         st.privileged = self.cpu.is_privileged();
-        st.big_endian_data = self.cpu.cpsr.e || self.cpu.cp15.sctlr.b();
+        st.big_endian_data = self.cpu.has_big_endian_data();
         st.last_v5_fault = None;
     }
 
@@ -945,7 +977,8 @@ impl Arm926BoardVcpu {
         }
     }
 
-    pub fn step_one(&mut self) -> Result<Option<VcpuExit>> {
+    /// Moves console input from the host to `UART0`.
+    fn poll_console(&mut self) {
         if let Some(ref rx_buf) = self.console_rx
             && let Ok(mut pending) = rx_buf.try_lock()
             && !pending.is_empty()
@@ -957,12 +990,34 @@ impl Arm926BoardVcpu {
                 .queue_uart0_input(&pending);
             pending.clear();
         }
+    }
+
+    /// Runs one instruction with all its effects on the board.
+    pub fn step_one(&mut self) -> Result<Option<VcpuExit>> {
+        match self.begin_step()? {
+            StepStart::Execute => {}
+            StepStart::Finished(exit) => return Ok(exit),
+        }
+        if self.cpu.cpsr.j {
+            self.step_jazelle();
+            return Ok(None);
+        }
+        match self.fetch() {
+            Some(insn) => self.execute(&insn),
+            None => Ok(None),
+        }
+    }
+
+    /// Moves the board's clocks by one instruction and takes a pending
+    /// interrupt.
+    fn begin_step(&mut self) -> Result<StepStart> {
+        self.poll_console();
         // 1. Advance board timers/clocks and evaluate pending FIQ / IRQ lines:
         let (mut fiq_line, mut irq_line, shutdown) =
             if let (Some(platform), Some(clock)) = (&mut self.bridge.platform, &self.clock) {
-                let lines = platform
-                    .devices
-                    .tick(clock.elapsed_nanos(), &mut self.cpu.dcc)?;
+                let now = clock.elapsed_nanos();
+                let lines = platform.devices.tick(now, &mut self.cpu.dcc)?;
+                self.bridge.platform_lines.set(Some((lines, now)));
                 (lines.fiq, lines.irq, lines.shutdown)
             } else {
                 let mut st = self.bridge.inner.borrow_mut();
@@ -974,7 +1029,7 @@ impl Arm926BoardVcpu {
                 )
             };
         if shutdown {
-            return Ok(Some(VcpuExit::Shutdown));
+            return Ok(StepStart::Finished(Some(VcpuExit::Shutdown)));
         }
 
         // Asynchronous interrupt wakeup from WFI (`is_halted`):
@@ -986,7 +1041,7 @@ impl Arm926BoardVcpu {
                 self.cpu.wake();
             } else {
                 if self.bridge.platform.is_some() {
-                    return Ok(None);
+                    return Ok(StepStart::Finished(None));
                 }
                 // Fast-forward timers in chunks while sleeping in WFI so periodic timers wake promptly!
                 let (fiq2, irq2) = {
@@ -1000,85 +1055,79 @@ impl Arm926BoardVcpu {
                     self.cpu.is_halted = false;
                     self.cpu.wake();
                 } else {
-                    return Ok(None);
+                    return Ok(StepStart::Finished(None));
                 }
             }
         }
 
         if fiq_line && !self.cpu.cpsr.f {
             self.deliver_exception(ExceptionType::Fiq);
-            return Ok(None);
+            return Ok(StepStart::Finished(None));
         }
         if irq_line && !self.cpu.cpsr.i {
             self.deliver_exception(ExceptionType::Irq);
-            return Ok(None);
+            return Ok(StepStart::Finished(None));
         }
 
         self.sync_bridge_from_cpu();
-        let pc = self.cpu.regs[15];
         if self.bridge.trace_pc.get().is_some() {
-            self.bridge.trace_pc.set(Some(pc));
+            self.bridge.trace_pc.set(Some(self.cpu.regs[15]));
         }
-        let profile = self.cpu.core_profile();
-        let has_tcm = profile.has_tcm();
+        Ok(StepStart::Execute)
+    }
 
-        // 2. Hardware Jazelle DBX (`CPSR.J == 1`) execution path:
-        if self.cpu.cpsr.j {
-            if !profile.has_jazelle_dbx() || self.cpu.cpsr.t {
-                self.deliver_exception(ExceptionType::UndefinedInstruction);
-                return Ok(None);
-            }
-            if has_tcm {
-                std::mem::swap(&mut self.cpu.tcm, &mut self.bridge.inner.borrow_mut().tcm);
-            }
-            let vbar = self.cpu.cp15.sctlr.vector_base();
-            let outcome = {
-                let mut exec = Executor::with_vbar(&mut self.cpu, &mut self.bridge, vbar);
-                exec.exclusive_monitor = self.excl.clone();
-                let res = exec.step_jazelle();
-                self.excl = exec.exclusive_monitor.clone();
-                res
-            };
-            if has_tcm {
-                std::mem::swap(&mut self.cpu.tcm, &mut self.bridge.inner.borrow_mut().tcm);
-            }
-            match outcome {
-                JazelleStepResult::Continue(next_pc) | JazelleStepResult::TrapToArm(next_pc) => {
-                    self.cpu.regs[15] = next_pc;
-                    self.insn_count = self.insn_count.wrapping_add(1);
-                    return Ok(None);
-                }
-                JazelleStepResult::PrefetchFault { addr, .. } => {
-                    self.latch_and_deliver_abort(addr, true);
-                    return Ok(None);
-                }
-                JazelleStepResult::DataFault { addr, .. } => {
-                    self.latch_and_deliver_abort(addr, false);
-                    return Ok(None);
-                }
-            }
-        }
-
-        // 3. ARM / Thumb-1 instruction fetch:
-        let is_thumb = self.cpu.cpsr.t;
-        if has_tcm {
+    /// Gives the TCMs to the bridge for accesses, or takes them back.
+    fn swap_tcm(&mut self) {
+        if self.cpu.core_profile().has_tcm() {
             std::mem::swap(&mut self.cpu.tcm, &mut self.bridge.inner.borrow_mut().tcm);
         }
-        let mut bytes = [0u8; 4];
-        let mut len = 4u32;
-        let fetch_ok = if is_thumb {
-            len = 2;
-            self.bridge
-                .read_bytes(pc, &mut bytes[..2], V5Access::Execute)
-        } else {
-            self.bridge.read_bytes(pc, &mut bytes, V5Access::Execute)
+    }
+
+    /// 2. Hardware Jazelle DBX (`CPSR.J == 1`) execution path:
+    fn step_jazelle(&mut self) {
+        if !self.cpu.core_profile().has_jazelle_dbx() || self.cpu.cpsr.t {
+            self.deliver_exception(ExceptionType::UndefinedInstruction);
+            return;
+        }
+        self.swap_tcm();
+        let vbar = self.cpu.cp15.sctlr.vector_base();
+        let outcome = {
+            let mut exec = Executor::with_vbar(&mut self.cpu, &mut self.bridge, vbar);
+            exec.exclusive_monitor = self.excl.clone();
+            let res = exec.step_jazelle();
+            self.excl = exec.exclusive_monitor.clone();
+            res
         };
-        if fetch_ok.is_err() {
-            if has_tcm {
-                std::mem::swap(&mut self.cpu.tcm, &mut self.bridge.inner.borrow_mut().tcm);
+        self.swap_tcm();
+        match outcome {
+            JazelleStepResult::Continue(next_pc) | JazelleStepResult::TrapToArm(next_pc) => {
+                self.cpu.regs[15] = next_pc;
+                self.insn_count = self.insn_count.wrapping_add(1);
             }
+            JazelleStepResult::PrefetchFault { addr, .. } => {
+                self.latch_and_deliver_abort(addr, true);
+            }
+            JazelleStepResult::DataFault { addr, .. } => {
+                self.latch_and_deliver_abort(addr, false);
+            }
+        }
+    }
+
+    /// 3. ARM / Thumb-1 instruction fetch. Delivers the exception if there is
+    /// no instruction to execute.
+    fn fetch(&mut self) -> Option<DecodedInsn> {
+        let pc = self.cpu.regs[15];
+        let is_thumb = self.cpu.cpsr.t;
+        let len = if is_thumb { 2 } else { 4 };
+        let mut bytes = [0u8; 4];
+        self.swap_tcm();
+        let fetched = self
+            .bridge
+            .read_bytes(pc, &mut bytes[..len], V5Access::Execute);
+        self.swap_tcm();
+        if fetched.is_err() {
             self.latch_and_deliver_abort(pc, true);
-            return Ok(None);
+            return None;
         }
 
         self.decoder.set_state(if is_thumb {
@@ -1086,26 +1135,29 @@ impl Arm926BoardVcpu {
         } else {
             ExecutionState::Aarch32
         });
-        let decoded = match self
-            .decoder
-            .decode_for_isa(&bytes[..len as usize], profile.isa)
-        {
-            Ok(d) => d,
-            Err(_) => {
-                if has_tcm {
-                    std::mem::swap(&mut self.cpu.tcm, &mut self.bridge.inner.borrow_mut().tcm);
-                }
-                self.deliver_exception(ExceptionType::UndefinedInstruction);
-                return Ok(None);
-            }
-        };
+        let isa = self.cpu.core_profile().isa;
+        let decoded = self.decoder.decode_for_isa(&bytes[..len], isa);
+        if decoded.is_err() {
+            self.deliver_exception(ExceptionType::UndefinedInstruction);
+        }
+        decoded.ok()
+    }
 
+    /// Executes the instruction at the PC, whose decoding is `decoded`.
+    fn execute(&mut self, decoded: &DecodedInsn) -> Result<Option<VcpuExit>> {
+        let pc = self.cpu.regs[15];
+        let len = u32::from(decoded.size);
+        // MCR and MRC reach the TCM registers through CP15 c9 and perform no
+        // bus accesses. For all others the bridge serves the TCMs.
         let coproc_reg_xfer = matches!(
             decoded.mnemonic,
             Mnemonic::MCR | Mnemonic::MRC | Mnemonic::MCR2 | Mnemonic::MRC2
         );
-        if has_tcm && coproc_reg_xfer {
-            std::mem::swap(&mut self.cpu.tcm, &mut self.bridge.inner.borrow_mut().tcm);
+        if coproc_reg_xfer {
+            // The platform can answer a transfer through the DCC.
+            self.bridge.platform_lines.set(None);
+        } else {
+            self.swap_tcm();
         }
 
         let vbar = self.cpu.cp15.sctlr.vector_base();
@@ -1113,12 +1165,12 @@ impl Arm926BoardVcpu {
         let result = {
             let mut exec = Executor::with_vbar(&mut self.cpu, &mut self.bridge, vbar);
             exec.exclusive_monitor = self.excl.clone();
-            let res = exec.execute_for_vcpu(&decoded);
+            let res = exec.execute_for_vcpu(decoded);
             self.excl = exec.exclusive_monitor.clone();
             res
         };
-        if has_tcm && !coproc_reg_xfer {
-            std::mem::swap(&mut self.cpu.tcm, &mut self.bridge.inner.borrow_mut().tcm);
+        if !coproc_reg_xfer {
+            self.swap_tcm();
         }
 
         match result {
@@ -1177,7 +1229,23 @@ impl Arm926BoardVcpu {
 }
 
 impl VCpu for Arm926BoardVcpu {
+    #[cfg(any(test, feature = "test-instrumentation"))]
+    fn bounded_native_test_count(&self) -> u64 {
+        self.native.native_instructions()
+    }
+
+    #[cfg(feature = "debug")]
+    fn debug_memory_changed(&mut self, _pages: &[u64]) -> Result<()> {
+        self.native.forget_memory();
+        Ok(())
+    }
+
+    fn run_retirement_budget(&mut self, budget: u64) -> Result<RetirementRun> {
+        self.run_budget(budget)
+    }
+
     fn arm926_input(&mut self, event: Command) -> Result<()> {
+        self.bridge.platform_lines.set(None);
         self.bridge
             .platform
             .as_mut()
@@ -1255,6 +1323,7 @@ impl VCpu for Arm926BoardVcpu {
             } else {
                 Self::new(self.id, self.board, self.bridge.mem.clone(), true)
             };
+        candidate.set_coordinated_jit(self.native.is_allowed());
         candidate.console_rx = self.console_rx.clone();
         candidate.restore_board_context(&context.data)?;
         Ok(Some(Box::new(candidate)))
@@ -1341,6 +1410,7 @@ impl VCpu for Arm926BoardVcpu {
         };
         apply_public_state(&mut self.cpu, s);
         self.sync_bridge_from_cpu();
+        self.native.forget_memory();
         Ok(())
     }
 

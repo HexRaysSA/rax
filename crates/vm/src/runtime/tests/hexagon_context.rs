@@ -99,6 +99,49 @@ fn actual_hexagon_file_retains_each_cpus_committed_packet_count() {
         }
     }
 }
+
+/// The coordinator hands out budgets that a vCPU can spend in native code,
+/// and the registers equal those of a CPU that steps single packets.
+#[test]
+fn a_turn_of_a_hexagon_cpu_is_one_budget() {
+    // LLVM 23 hexagonv68:
+    // { r0 = #0 }
+    // loop: { r0 = add(r0,#1) ; r1 = xor(r1,r0) }
+    // { r2 = add(r2,r1) ; jump loop }
+    const PROGRAM: [u32; 5] = [
+        0x7800_c000,
+        0xb000_4020,
+        0xf161_c001,
+        0xf302_4102,
+        0x59ff_fffc,
+    ];
+    let f = Fixture::new();
+    for count in [1, 2] {
+        let mut vm = f.source(count, &PROGRAM);
+        vm.coordinator.online.fill(true);
+        let turn = if count == 1 {
+            coordinator::LONE_CPU_TURN
+        } else {
+            crate::vcpu::DEFAULT_RETIREMENT_QUANTUM
+        };
+        for turns in 1..=6u64 {
+            assert!(vm.execute_turn().unwrap().is_none());
+            assert_eq!(vm.coordinator.retired, turns * turn);
+        }
+        let mut reference = f.source(1, &PROGRAM);
+        for _ in 0..vm.vcpus[0].instruction_count() {
+            assert!(reference.vcpus[0].step_insn().unwrap().is_none());
+        }
+        let expected = regs(reference.vcpus[0].as_ref());
+        assert_ne!(expected.r[2], 0);
+        for cpu in &vm.vcpus {
+            let actual = regs(cpu.as_ref());
+            assert_eq!(actual.r, expected.r);
+            assert_eq!(actual.c, expected.c);
+        }
+    }
+}
+
 #[test]
 fn actual_hexagon_file_retains_a_pending_mmio_read_and_its_completion() {
     let f = Fixture::new();

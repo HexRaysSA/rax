@@ -93,8 +93,9 @@ impl X86_64Lowerer {
             self.emit_x86_serialize();
         }
         {
+            let width = self.system_register_width();
             let mut emitter = X86Emitter::new(&mut self.code);
-            emitter.emit_mov_rm(PhysReg::Rdx, PhysReg::Rax, control_offset, OpWidth::W64);
+            emitter.emit_mov_rm(PhysReg::Rdx, PhysReg::Rax, control_offset, width);
         }
         self.emit_store_gpr_slot_from_reg(destination, PhysReg::Rdx, OpWidth::W64)?;
 

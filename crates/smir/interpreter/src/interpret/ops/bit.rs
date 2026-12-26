@@ -6,6 +6,13 @@ use rax_smir::ir::flags::{FlagSet, LazyFlagOp, LazyFlags};
 use rax_smir::ir::memory::{MemoryError, SmirMemory};
 use rax_smir::ir::ops::{OpKind, SmirOp, X86AdxKind, X86BlsKind, X86CountKind, X86TbmKind};
 
+/// The low `bits` bits of a register. A field can be the whole register.
+fn field_mask(bits: u8) -> u64 {
+    u64::MAX
+        .checked_shr(u64::BITS - u32::from(bits))
+        .unwrap_or(0)
+}
+
 impl SmirInterpreter {
     pub fn execute_op_bit(
         &self,
@@ -21,7 +28,7 @@ impl SmirInterpreter {
                 let val = ctx.read_vreg(*src);
                 let idx = self.read_src_operand(ctx, index) & (width.bits() as u64 - 1);
 
-                ctx.flags.lazy = Some(LazyFlags {
+                ctx.flags.set_lazy_partial(LazyFlags {
                     op: LazyFlagOp::Bt,
                     result: 0,
                     left: val,
@@ -43,7 +50,7 @@ impl SmirInterpreter {
 
                 Self::write_gpr(ctx, *dst, result & width.mask(), *width);
 
-                ctx.flags.lazy = Some(LazyFlags {
+                ctx.flags.set_lazy_partial(LazyFlags {
                     op: LazyFlagOp::Bt,
                     result: 0,
                     left: val,
@@ -65,7 +72,7 @@ impl SmirInterpreter {
 
                 Self::write_gpr(ctx, *dst, result & width.mask(), *width);
 
-                ctx.flags.lazy = Some(LazyFlags {
+                ctx.flags.set_lazy_partial(LazyFlags {
                     op: LazyFlagOp::Bt,
                     result: 0,
                     left: val,
@@ -87,7 +94,7 @@ impl SmirInterpreter {
 
                 Self::write_gpr(ctx, *dst, result & width.mask(), *width);
 
-                ctx.flags.lazy = Some(LazyFlags {
+                ctx.flags.set_lazy_partial(LazyFlags {
                     op: LazyFlagOp::Bt,
                     result: 0,
                     left: val,
@@ -104,13 +111,10 @@ impl SmirInterpreter {
                 flags,
             } => {
                 let val = ctx.read_vreg(*src) & width.mask();
-                let result = if val == 0 {
-                    0 // ZF will be set
-                } else {
-                    val.trailing_zeros() as u64
-                };
-
-                Self::write_gpr(ctx, *dst, result, *width);
+                // A zero source leaves the complete destination unchanged.
+                if val != 0 {
+                    Self::write_gpr(ctx, *dst, u64::from(val.trailing_zeros()), *width);
+                }
 
                 if flags.updates_any() {
                     // BSF defines only ZF; retain the emulator's deterministic
@@ -127,13 +131,9 @@ impl SmirInterpreter {
                 flags,
             } => {
                 let val = ctx.read_vreg(*src) & width.mask();
-                let result = if val == 0 {
-                    0 // ZF will be set
-                } else {
-                    (width.bits() - 1 - val.leading_zeros()) as u64
-                };
-
-                Self::write_gpr(ctx, *dst, result, *width);
+                if val != 0 {
+                    Self::write_gpr(ctx, *dst, u64::from(val.ilog2()), *width);
+                }
 
                 if flags.updates_any() {
                     // BSR has the same ZF-only architectural flag contract as
@@ -446,7 +446,7 @@ impl SmirInterpreter {
                 op_width,
             } => {
                 let val = ctx.read_vreg(*src);
-                let mask = (1u64 << *width_bits) - 1;
+                let mask = field_mask(*width_bits);
                 let extracted = (val >> *lsb) & mask;
 
                 let result = if *sign_extend && (*width_bits > 0) {
@@ -473,7 +473,7 @@ impl SmirInterpreter {
             } => {
                 let dest_val = ctx.read_vreg(*dst_in);
                 let src_val = ctx.read_vreg(*src);
-                let mask = ((1u64 << *width_bits) - 1) << *lsb;
+                let mask = field_mask(*width_bits) << *lsb;
                 let result = (dest_val & !mask) | ((src_val << *lsb) & mask);
                 ctx.write_vreg(*dst, result & op_width.mask());
             }

@@ -24,8 +24,8 @@ fn addr() -> Address {
     }
 }
 
-/// The full lifted shape: two snapshot MOVs, the load, the compare, the
-/// predicated store and the accumulator write-back.
+/// The full lifted shape: two snapshot MOVs, the load, the compare, the store
+/// of either result and the accumulator write-back.
 fn cmpxchg(mem_width: MemWidth, width: OpWidth, source: X86Reg) -> Vec<OpKind> {
     vec![
         OpKind::Mov {
@@ -61,9 +61,8 @@ fn cmpxchg(mem_width: MemWidth, width: OpWidth, source: X86Reg) -> Vec<OpKind> {
             src_false: virt(2),
             width,
         },
-        OpKind::PredStore {
-            src: SrcOperand::Reg(virt(4)),
-            cond: virt(3),
+        OpKind::Store {
+            src: virt(4),
             addr: addr(),
             width: mem_width,
         },
@@ -92,8 +91,9 @@ fn lower(ops: Vec<OpKind>) -> (Vec<u8>, usize) {
 }
 
 #[test]
-fn cmpxchg_publishes_one_compare_and_branches_around_the_store() {
+fn cmpxchg_publishes_one_compare_behind_an_unconditional_store() {
     let (bytes, _) = lower(cmpxchg(MemWidth::B8, OpWidth::W64, X86Reg::Rcx));
+    let position = |pattern: &[u8]| bytes.windows(pattern.len()).position(|b| b == pattern);
     assert!(
         bytes
             .windows(5)
@@ -109,10 +109,12 @@ fn cmpxchg_publishes_one_compare_and_branches_around_the_store() {
         1,
         "must publish exactly one architectural comparison: {bytes:02X?}"
     );
-    // The predicated store is reached through a mismatch branch.
+    // `cmp rax, [rsp+8]` selects the stored value under saved flags.
+    let selected = position(&[0x9C, 0x48, 0x3B, 0x44, 0x24, 0x08, 0x0F, 0x84])
+        .unwrap_or_else(|| panic!("must select the stored value: {bytes:02X?}"));
     assert!(
-        bytes.windows(2).any(|b| b == [0x0F, 0x85]),
-        "must branch around the store on a mismatch: {bytes:02X?}"
+        position(&[0x48, 0x3B, 0x04, 0x24]) > Some(selected),
+        "must publish the flags behind the store: {bytes:02X?}"
     );
     // The accumulator write-back is a plain MOV on the mismatch path, never a
     // host CMOVcc (which would zero-extend unconditionally at 32 bits).
@@ -170,6 +172,7 @@ fn native_cmpxchg_matches_the_architectural_match_and_mismatch_paths() {
     use crate::admission::{ExecMem, GuestRegs};
 
     const ZF: u64 = 1 << 6;
+    const STATUS_FLAGS: u64 = 0x8D5;
     const SENTINEL_PC: u64 = 0xAAAA_BBBB_CCCC_DDDD;
 
     let mut initial = [0u64; 32];
@@ -225,11 +228,15 @@ fn native_cmpxchg_matches_the_architectural_match_and_mismatch_paths() {
         assert_eq!(regs.gpr, initial, "{mem_width:?} match preserves every GPR");
         assert!(regs.rflags & ZF != 0, "{mem_width:?} match sets ZF");
 
-        // Mismatch: no store, and the accumulator takes the memory operand with
-        // ordinary partial-register semantics.
+        // Mismatch: the old value is written back (Intel SDM Vol. 2A, CMPXCHG),
+        // and the accumulator takes the memory operand with ordinary
+        // partial-register semantics.
         let other = (initial[0] ^ 1) & mask;
         let (context, regs) = run(ops(), other, 1, 1);
-        assert_eq!(context.stores, 0, "{mem_width:?} mismatch must not store");
+        assert_eq!(context.stores, 1, "{mem_width:?} mismatch must store");
+        assert_eq!(context.store_addr, 0x7010);
+        assert_eq!(context.stored, other, "{mem_width:?} mismatch value");
+        assert_eq!(context.stored_size, bytes);
         let mut expected = initial;
         expected[0] = match width {
             OpWidth::W8 | OpWidth::W16 => (initial[0] & !mask) | other,
@@ -251,18 +258,20 @@ fn native_cmpxchg_matches_the_architectural_match_and_mismatch_paths() {
     assert_eq!(regs.gpr, initial);
     assert_eq!(regs.exit_pc, PC);
 
-    // A faulting store on the matching path leaves every register unchanged and
-    // resumes at the guest PC; the comparison's flags are already architectural.
-    let (context, regs) = run(
-        cmpxchg(MemWidth::B8, OpWidth::W64, X86Reg::Rcx),
-        initial[0],
-        1,
-        0,
-    );
-    assert_eq!(context.stores, 1);
-    assert_eq!(regs.gpr, initial);
-    assert!(regs.rflags & ZF != 0);
-    assert_eq!(regs.exit_pc, PC);
+    // A faulting store leaves every register and flag unchanged for both results
+    // of the comparison and resumes at the guest PC.
+    for memory in [initial[0], initial[0] ^ 1] {
+        let (context, regs) = run(
+            cmpxchg(MemWidth::B8, OpWidth::W64, X86Reg::Rcx),
+            memory,
+            1,
+            0,
+        );
+        assert_eq!(context.stores, 1, "{memory:#x}");
+        assert_eq!(regs.gpr, initial, "{memory:#x}");
+        assert_eq!(regs.rflags & STATUS_FLAGS, 0, "{memory:#x}");
+        assert_eq!(regs.exit_pc, PC, "{memory:#x}");
+    }
 }
 
 fn register_cmpxchg(

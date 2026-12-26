@@ -397,6 +397,10 @@ fn native_rex2_control_debug_transfers_match_direct_and_recheck_apx() {
         .jit_compile_region()
         .expect("compile REX2 MOV-to-DR")
         .expect("REX2 MOV-to-DR must be native eligible");
+    // No store to the code is outstanding, so the serializing instruction does
+    // not end the region.
+    native.jit_register_source(&region);
+    native.serialize_instructions();
     native.jit_run_region_native(&region);
     assert_eq!(register_image(&native), register_image(&direct));
     assert_eq!(control_debug_image(&native), control_debug_image(&direct));

@@ -238,7 +238,7 @@ fn all_126_integer_unary_cells_match_independent_semantics_at_o0_o1_o2() {
 fn empty_masks_suppress_type_e4_accesses_and_active_faults_do_not_commit() {
     for case in [
         IntegerUnaryMemoryCase {
-            operation: IntegerUnaryOperation::ConflictD,
+            operation: IntegerUnaryOperation::LeadingZerosD,
             width: VecWidth::V512,
             destination: 17,
             form: SourceForm::Vector,
@@ -307,6 +307,46 @@ fn empty_masks_suppress_type_e4_accesses_and_active_faults_do_not_commit() {
                 active,
                 "{level:?} {case:?}: fault committed architectural state"
             );
+        }
+    }
+}
+
+/// VPCONFLICTD/Q is Type E4NF (SDM Vol. 2A, Table 2-52): an empty mask does not
+/// keep the operand from being read.
+#[test]
+fn masked_conflict_detection_reads_its_complete_operand() {
+    for operation in [
+        IntegerUnaryOperation::ConflictD,
+        IntegerUnaryOperation::ConflictQ,
+    ] {
+        for form in [SourceForm::Vector, SourceForm::Broadcast] {
+            let case = IntegerUnaryMemoryCase {
+                operation,
+                width: VecWidth::V512,
+                destination: 17,
+                form,
+                control: MaskControl::Zero,
+            };
+            for level in LEVELS {
+                let function = optimize(lift_case(case), level);
+                let mut empty = initial_state(case, 17);
+                empty.masks[usize::from(case.mask())] = 0;
+                let mut unmapped = FlatMemory::new(0x1000);
+                let mut fault_context = context(&empty);
+                let result = SmirInterpreter::new().execute_block(
+                    &mut fault_context,
+                    &mut unmapped,
+                    &function.blocks[0],
+                );
+                assert!(
+                    matches!(
+                        result,
+                        BlockResult::Exit(ExitReason::MemoryFault { write: false, .. })
+                    ),
+                    "{level:?} {case:?}: {result:?}"
+                );
+                assert_eq!(state(&fault_context), empty, "{level:?} {case:?}");
+            }
         }
     }
 }

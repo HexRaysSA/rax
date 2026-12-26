@@ -3,10 +3,25 @@
 use crate::interpret::*;
 use std::collections::HashMap;
 
-use crate::context::{ArchRegState, ExitReason, SmirContext};
+use crate::context::{ArchRegState, EbpfRegState, ExitReason, SmirContext};
 use rax_smir::ir::memory::{MemoryError, SmirMemory};
 use rax_smir::ir::ops::{OpKind, SmirOp};
 use rax_smir::ir::{CallTarget, SmirBlock, SmirFunction, Terminator, TrapKind};
+
+/// Checks the target of an eBPF jump, which traps at the jump and not at its target.
+///
+/// `next_pc` is the address behind the instruction at `state.pc`. Reaching it is no jump, and
+/// running off the end of the text traps at the fetch of the next instruction.
+fn check_ebpf_jump(
+    state: &EbpfRegState,
+    next_pc: Option<u64>,
+    target: u64,
+) -> Result<(), rax_model_ebpf::EbpfTrap> {
+    if next_pc.is_none_or(|next| next == target) {
+        return Ok(());
+    }
+    state.config.validate_target_pc(state.pc, target)
+}
 
 impl SmirInterpreter {
     /// Create a new interpreter
@@ -215,6 +230,8 @@ impl SmirInterpreter {
                 .ops
                 .iter()
                 .any(|op| matches!(op.kind, OpKind::EbpfInstruction { .. }));
+        // Guest address behind the last eBPF instruction that ran.
+        let mut ebpf_next_pc = None;
         for op in &block.ops {
             if let OpKind::EbpfInstruction {
                 dialect,
@@ -228,6 +245,11 @@ impl SmirInterpreter {
                         opcode: 0,
                     });
                 };
+                // Optimization can join the target of a jump to its block.
+                if let Err(trap) = check_ebpf_jump(state, ebpf_next_pc, op.guest_pc) {
+                    return BlockResult::Exit(ExitReason::EbpfTrap(trap));
+                }
+                ebpf_next_pc = Some(op.guest_pc.wrapping_add(u64::from(size)));
                 if ctx.debug.has_breakpoint(op.guest_pc) {
                     ctx.pc = op.guest_pc;
                     state.pc = op.guest_pc;
@@ -334,7 +356,15 @@ impl SmirInterpreter {
         }
 
         // Execute terminator
-        self.execute_terminator(ctx, memory, &block.terminator)
+        let result = self.execute_terminator(ctx, memory, &block.terminator);
+        if let BlockResult::Continue(target) = result
+            && let Terminator::Branch { .. } | Terminator::CondBranch { .. } = block.terminator
+            && let ArchRegState::Ebpf(state) = &ctx.arch_regs
+            && let Err(trap) = check_ebpf_jump(state, ebpf_next_pc, target)
+        {
+            return BlockResult::Exit(ExitReason::EbpfTrap(trap));
+        }
+        result
     }
 
     /// OR the Hexagon USR sticky overflow/saturation bit (USR:0) into the
@@ -377,6 +407,9 @@ impl SmirInterpreter {
                 op.guest_pc,
                 "AArch64 instruction framing",
             ));
+            return Ok(());
+        }
+        if Self::execute_arm_fp(ctx, &op.kind) {
             return Ok(());
         }
         let arm_flags = Self::arm_alu_prior_flags(ctx, &op.kind);

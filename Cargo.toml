@@ -667,10 +667,8 @@ x86-suite = ["x86_64-suite"]
 # SMIR native hot-block JIT tier (x86-64 and AArch64 hosts). ON by default: it is
 # fail-safe: each host backend admits only operations covered by its register,
 # flag, memory, and feature gates, otherwise execution remains interpreted. Both
-# hosts compile x86, Arm, RISC-V and Hexagon guest code; docs/architecture/smir.md
-# lists the guests, hosts and machines. x86 guests on AArch64 hosts are limited
-# to scalar integer code with selected loads and stores, which run through
-# helpers. Their vector code, locked operations and divides stay interpreted.
+# hosts compile x86, Arm, RISC-V, Hexagon and eBPF guest code;
+# docs/architecture/smir.md lists the guests, hosts and machines.
 # The executable-memory runtime covers Unix and Windows. The CI test lanes use
 # this feature on Linux and Apple Silicon macOS only. RAX_NO_JIT disables native
 # code at runtime for every guest architecture. Any value counts, including 0.
@@ -678,6 +676,7 @@ smir-jit = [
     "rax-backend?/smir-jit",
     "rax-backend-emulator?/smir-jit",
     "rax-isa-arm?/smir-jit",
+    "rax-isa-ebpf?/smir-jit",
     "rax-isa-hexagon?/smir-jit",
     "rax-isa-riscv?/smir-jit",
     "rax-isa-x86_64?/smir-jit",

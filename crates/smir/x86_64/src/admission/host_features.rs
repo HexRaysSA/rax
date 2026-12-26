@@ -2,6 +2,9 @@
 
 #[cfg(target_arch = "x86_64")]
 pub(crate) fn x86_host_has_avx512er() -> bool {
+    if crate::host::has_forced_level() {
+        return false;
+    }
     // CPUID.(EAX=07H,ECX=0):EBX[27] enumerates AVX512ER. AVX-512 OS-state
     // enablement is checked independently through the AVX512F runtime probe.
     unsafe {

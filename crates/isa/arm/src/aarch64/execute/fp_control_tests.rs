@@ -333,6 +333,7 @@ fn fp_sysreg_cached_and_cold_admission_follow_higher_control_transitions() {
         let region = Arc::new(compiled);
         assert!(region.fp_access.system);
         let enabled = (0x1000, cpu.jit_mode_tag());
+        let fpcr = cpu.fpcr;
         cpu.jit.cache.insert(enabled, Some(region.clone()));
         for (hcr, cp2, cp3) in [
             (1 << 31, 1 << 10, 0),
@@ -341,6 +342,8 @@ fn fp_sysreg_cached_and_cold_admission_follow_higher_control_transitions() {
         ] {
             cpu.pc = 0x1000;
             cpu.x[0] = 0;
+            // The region may change FPCR, which is part of its key on x86-64.
+            cpu.fpcr = fpcr;
             cpu.sysregs.hcr_el2 = hcr;
             cptr(&mut cpu, 4, cp2);
             cptr(&mut cpu, 6, cp3);

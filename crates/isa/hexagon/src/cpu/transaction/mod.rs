@@ -9,6 +9,7 @@ use rax_devices_hexagon::comet_timer::CometTimer;
 use rax_memory::reservations;
 use std::collections::VecDeque;
 use std::sync::Mutex;
+use std::sync::atomic::{Ordering, fence};
 
 struct MemoryWrite {
     address: u64,
@@ -98,22 +99,29 @@ impl HexagonVcpu {
         )
     }
 
+    /// Whether the program can see this control register. A counter without
+    /// the permission reads as zero.
+    pub(crate) fn control_visible(&self, index: usize) -> bool {
+        match index {
+            14 | 15 => {
+                self.hardware().is_none_or(|hw| hw.cycle_access())
+                    && self.clocks.accessible(self.hvm.as_ref(), false)
+            }
+            18 | 19 => self.packet_counter().accessible,
+            30 | 31 => self.clocks.accessible(self.hvm.as_ref(), true),
+            _ => true,
+        }
+    }
+
     pub(crate) fn read_packet_control(&self, index: usize) -> u32 {
         if index == 8 {
             return self.old_regs().usr() & status::readable(self._isa);
         }
-        if matches!(index, 14 | 15) && self.hardware().is_some_and(|hw| !hw.cycle_access()) {
-            return 0;
+        if self.control_visible(index) {
+            self.old_regs().control(index)
+        } else {
+            0
         }
-        if matches!(index, 14 | 15 | 30 | 31)
-            && !self.clocks.accessible(self.hvm.as_ref(), index >= 30)
-        {
-            return 0;
-        }
-        if matches!(index, 18 | 19) && !self.packet_counter().accessible {
-            return 0;
-        }
-        self.old_regs().control(index)
     }
 
     pub(crate) fn write_packet_control(
@@ -258,7 +266,7 @@ impl HexagonVcpu {
                     data: data.to_vec(),
                 });
         } else {
-            self.domain
+            self.monitor
                 .write(&self.mem, address, data)
                 .map_err(Error::from)?;
         }
@@ -279,36 +287,67 @@ impl HexagonVcpu {
         self.write_packet_memory(address, addend)
     }
 
+    /// Whether other CPUs or devices can access the memory at the same time.
+    /// Without any, this CPU and its monitor have the only references.
+    pub(crate) fn shares_memory(&self) -> bool {
+        Arc::strong_count(&self.domain) > 2
+    }
+
     fn publish_increment(&self, write: &MemoryWrite) -> Result<()> {
         let mut bytes = [0; 8];
         bytes[..write.data.len()].copy_from_slice(&write.data);
-        self.domain.read_modify_write(
-            &self.mem,
-            write.address,
-            write.data.len() as u8,
-            rax_memory::mmio::MmioRmwOp::Add {
-                value: u64::from_le_bytes(bytes),
-                carry: false,
-            },
-        )?;
-        Ok(())
+        let (size, addend) = (write.data.len() as u8, u64::from_le_bytes(bytes));
+        self.monitor
+            .atomic_add(&self.mem, write.address, size, addend)
+            .map_err(|error| Error::Emulator(format!("scatter addition: {error:?}")))
     }
 
-    pub(super) fn discard_packet(&mut self) {
-        self.effects = Default::default();
-        self.pending_packet = None;
-        self.pending_mmio = None;
-        self.packet_producers.clear();
-        self.new_v = [None; 32];
-        self.new_q = [None; 4];
-        self.new_v_tmp = [None; 32];
+    /// Keep the registers at the packet boundary. The image of the previous
+    /// packet provides the allocation.
+    fn save_registers(&mut self) {
+        let mut entry = self.spare_registers.take().unwrap_or_default();
+        let HexagonRegisters { r, p, c, v, q } = &self.regs;
+        entry.r = *r;
+        entry.p = *p;
+        entry.c = *c;
+        entry.v = *v;
+        entry.q = *q;
+        self.effects.initial = Some(entry);
+    }
+
+    /// Drop buffered vector results. This leaves their values alone, which are
+    /// larger than all other state of a packet.
+    pub(super) fn clear_vector_writes(&mut self) {
+        for write in self.new_v.iter_mut().chain(&mut self.new_v_tmp) {
+            *write = None;
+        }
+        for write in &mut self.new_q {
+            *write = None;
+        }
         self.gather_tmp = None;
         self.vector_store_source = None;
     }
 
-    fn abort_packet(&mut self) {
+    pub(super) fn discard_packet(&mut self) {
         if let Some(registers) = self.effects.initial.take() {
-            self.regs = *registers;
+            self.spare_registers = Some(registers);
+        }
+        // The lock of the store log has an allocation on some hosts.
+        let mut writes = std::mem::take(&mut self.effects.writes);
+        writes.get_mut().expect("Hexagon store log").clear();
+        self.effects = PacketEffects {
+            writes,
+            ..Default::default()
+        };
+        self.pending_packet = None;
+        self.pending_mmio = None;
+        self.packet_producers.clear();
+        self.clear_vector_writes();
+    }
+
+    fn abort_packet(&mut self) {
+        if let Some(registers) = self.effects.initial.as_deref_mut() {
+            std::mem::swap(&mut self.regs, registers);
         }
         self.discard_packet();
     }
@@ -323,6 +362,12 @@ impl HexagonVcpu {
         // the first externally delivered MMIO write.
         let writes = std::mem::take(self.effects.writes.get_mut().expect("Hexagon store log"));
         let split = writes.len() - usize::from(self.effects.scatter_adds);
+        // V69 HVX section 3.7: All threads see the packets of a thread in
+        // their order.
+        let shared = self.shares_memory();
+        if shared {
+            fence(Ordering::SeqCst);
+        }
         let mut timer = self.hvm.as_ref().map(|vm| vm.time.timer);
         for (index, write) in writes.iter().enumerate() {
             if let Some(hw) = self
@@ -345,7 +390,7 @@ impl HexagonVcpu {
                 continue;
             }
             let result = if index < split {
-                self.domain
+                self.monitor
                     .write(&self.mem, write.address, &write.data)
                     .map_err(Error::from)
             } else {
@@ -355,6 +400,9 @@ impl HexagonVcpu {
                 self.abort_packet();
                 return Err(error);
             }
+        }
+        if shared && !writes.is_empty() {
+            fence(Ordering::SeqCst);
         }
         if let Some((write, values)) = self.effects.guest_write {
             for half in 0..=u8::from(write.pair) {
@@ -493,7 +541,7 @@ impl HexagonVcpu {
         }
         if self.effects.initial.is_none() {
             self.dma_tick();
-            self.effects.initial = Some(Box::new(self.regs.clone()));
+            self.save_registers();
         }
         let exit = match self.step_packet() {
             Ok(exit) => exit,

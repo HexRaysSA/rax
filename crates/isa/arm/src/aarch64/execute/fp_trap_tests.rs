@@ -118,15 +118,20 @@ fn a64_combined_flags_preserve_unenabled_sticky_status_and_transfer_controls() {
             assert_eq!(cpu.fpsr, 0x08000016);
         }
     }
-    let mut cpu = configured(0xd51b4400, 1); // MSR FPCR,X0
-    cpu.x[0] = u64::MAX;
-    assert_eq!(cpu.step().unwrap(), CpuExit::Continue);
-    assert_eq!(cpu.fpcr_value(), 0x07c89f07);
-    cpu.pc = 0x100;
-    cpu.write_memory(0x100, &0xd53b4401u32.to_le_bytes())
-        .unwrap();
-    assert_eq!(cpu.step().unwrap(), CpuExit::Continue);
-    assert_eq!(cpu.x[1], 0x07c89f07);
+    // NEP, AH and FIZ exist only with FEAT_AFP.
+    for (afp, controls) in [(0, 0x07c89f00), (1, 0x07c89f07)] {
+        let mut cpu = configured(0xd51b4400, 1); // MSR FPCR,X0
+        cpu.sysregs.id_aa64mmfr1_el1 &= !(0xf << 44);
+        cpu.sysregs.id_aa64mmfr1_el1 |= afp << 44;
+        cpu.x[0] = u64::MAX;
+        assert_eq!(cpu.step().unwrap(), CpuExit::Continue);
+        assert_eq!(cpu.fpcr_value(), controls);
+        cpu.pc = 0x100;
+        cpu.write_memory(0x100, &0xd53b4401u32.to_le_bytes())
+            .unwrap();
+        assert_eq!(cpu.step().unwrap(), CpuExit::Continue);
+        assert_eq!(cpu.x[1], u64::from(controls));
+    }
 }
 
 #[test]

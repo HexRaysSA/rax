@@ -94,6 +94,7 @@ impl AddressSpace {
                 };
                 slot.store(next, Ordering::Release);
             });
+        self.advance_mapping_epoch();
         vmas.coalesce(start, end);
         Ok(())
     }

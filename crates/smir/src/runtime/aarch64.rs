@@ -5,6 +5,9 @@ use crate::abi::aarch64::Aarch64GuestRegs;
 #[cfg(all(feature = "guest-arm", target_os = "linux", target_arch = "x86_64"))]
 use crate::abi::aarch64::slice::Aarch64NativeSlice;
 
+#[cfg(target_arch = "aarch64")]
+mod x86_region;
+
 #[cfg(target_arch = "x86_64")]
 type Entry = unsafe extern "sysv64" fn(*mut Aarch64GuestRegs);
 

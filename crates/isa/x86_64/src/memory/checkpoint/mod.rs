@@ -48,29 +48,28 @@ impl Mmu {
             memory: _,
             tlb: _,
             tlb_generation: _,
-            #[cfg(all(feature = "smir-jit", target_arch = "x86_64"))]
+            global_generation: _,
+            large_pages: _,
+            #[cfg(feature = "smir-jit")]
                 fetch_page: _,
+            #[cfg(feature = "smir-jit")]
+                source_checks: _,
             code_page_epoch: _,
-            #[cfg(all(feature = "smir-jit", target_arch = "x86_64"))]
-                jit_read_tlb: _,
-            #[cfg(all(feature = "smir-jit", target_arch = "x86_64"))]
-                jit_write_tlb: _,
-            #[cfg(all(feature = "smir-jit", target_arch = "x86_64"))]
-                jit_fast_tlb_cr3: _,
-            #[cfg(all(feature = "smir-jit", target_arch = "x86_64"))]
-                jit_fast_tlb_ctx: _,
-            #[cfg(all(feature = "smir-jit", target_arch = "x86_64"))]
-                jit_fast_tlb_read_populated: _,
-            #[cfg(all(feature = "smir-jit", target_arch = "x86_64"))]
-                jit_fast_tlb_write_populated: _,
+            #[cfg(feature = "smir-jit")]
+                jit_fast_tlb: _,
+            host_ordering: _,
+            owner_reports_mappings: _,
             cached_cr3: _,
             cached_paging_mode: _,
             protection: _,
-            code_page_bitmap: _,
+            linear_code: _,
             smc_dirty_pages: _,
+            #[cfg(all(feature = "smir-jit", target_arch = "x86_64"))]
+                native_chain_stop: _,
             lapic,
             memory_domain: _,
             code_pages: _,
+            code_mappings: _,
             kick: _,
             current_rip: _,
             shared_lapic,

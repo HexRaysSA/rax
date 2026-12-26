@@ -38,18 +38,9 @@ impl X86_64Lifter {
         }
     }
 
-    /// Preserve the dynamic APX requirement when an existing EVEX instruction
-    /// accesses an extended memory base or index register.
-    pub(crate) fn retain_evex_memory_apx_requirement(
-        &self,
-        modrm: &ModRm,
-        pc: u64,
-        mut result: LiftResult,
-    ) -> LiftResult {
-        let requires_apx = modrm.addr.as_ref().is_some_and(|addr| {
-            addr.base.is_some_and(|base| base >= 16) || addr.index.is_some_and(|index| index >= 16)
-        });
-        if !requires_apx || Self::result_starts_with_apx_requirement(&result) {
+    /// Put the dynamic APX requirement in front of the operations of `result`.
+    fn guard_with_apx_requirement(pc: u64, mut result: LiftResult) -> LiftResult {
+        if Self::result_starts_with_apx_requirement(&result) {
             return result;
         }
 
@@ -60,6 +51,26 @@ impl X86_64Lifter {
             op.id = OpId(index as u16);
         }
         result
+    }
+
+    /// Preserve the dynamic APX requirement when an existing EVEX instruction
+    /// accesses an extended memory base or index register.
+    pub(crate) fn retain_evex_memory_apx_requirement(
+        &self,
+        modrm: &ModRm,
+        pc: u64,
+        result: LiftResult,
+    ) -> LiftResult {
+        let is_extended = |register: Option<u8>| register.is_some_and(|register| register >= 16);
+        let requires_apx = modrm
+            .addr
+            .as_ref()
+            .is_some_and(|addr| is_extended(addr.base) || is_extended(addr.index));
+        if requires_apx {
+            Self::guard_with_apx_requirement(pc, result)
+        } else {
+            result
+        }
     }
 
     /// Preserve the dynamic APX requirement at the common VEX/EVEX dispatch
@@ -73,8 +84,10 @@ impl X86_64Lifter {
         pc: u64,
         result: LiftResult,
     ) -> Result<LiftResult, LiftError> {
+        let extends_memory = prefix.mem_base_high || prefix.mem_index_high;
+        let extends_register = prefix.gpr_reg_high || prefix.gpr_rm_high;
         if prefix.encoding != VecEncodingKind::Evex
-            || (!prefix.mem_base_high && !prefix.mem_index_high)
+            || !(extends_memory || extends_register)
             || matches!(
                 result.control_flow,
                 ControlFlow::Trap {
@@ -100,10 +113,11 @@ impl X86_64Lifter {
                 Some(0xE0..=0xEF | 0xF2 | 0xF3 | 0xF5 | 0xF6 | 0xF7)
             ))
             || (prefix.map == X86VecMap::Map0F3A && bytes.get(prefix.bytes) == Some(&0xF0));
-        if !modrm.is_memory && !is_apx_promoted {
-            // Intel SDM / APX 355828-007US: for non-APX EVEX register-operand
-            // encodings, P0[3] (B4) must be 0 and P1[2] (U) must be 1; setting
-            // either raises #UD, matching direct `execute/data/frame.rs`.
+        if extends_memory && !modrm.is_memory && !is_apx_promoted {
+            // Intel SDM / APX 355828-007US: for EVEX register-operand encodings
+            // without a general register in ModRM.rm, P0[3] (B4) must be 0 and
+            // P1[2] (U) must be 1; setting either raises #UD, matching direct
+            // `execute/data/frame.rs`.
             return Err(LiftError::InvalidEncoding {
                 addr: pc,
                 bytes: bytes[..result.bytes_consumed.min(bytes.len())].to_vec(),
@@ -122,7 +136,11 @@ impl X86_64Lifter {
             }
         }
 
-        Ok(self.retain_evex_memory_apx_requirement(&modrm, pc, result))
+        if extends_register {
+            Ok(Self::guard_with_apx_requirement(pc, result))
+        } else {
+            Ok(self.retain_evex_memory_apx_requirement(&modrm, pc, result))
+        }
     }
 
     /// Preserve the dynamic APX requirement for every successful REX2 lift.
@@ -134,19 +152,13 @@ impl X86_64Lifter {
         &self,
         prefix: &X86Prefix,
         pc: u64,
-        mut result: LiftResult,
+        result: LiftResult,
     ) -> LiftResult {
-        if prefix.rex2.is_none() || Self::result_starts_with_apx_requirement(&result) {
-            return result;
+        if prefix.rex2.is_some() {
+            Self::guard_with_apx_requirement(pc, result)
+        } else {
+            result
         }
-
-        result
-            .ops
-            .insert(0, SmirOp::new(OpId(0), pc, OpKind::X86RequireApx));
-        for (index, op) in result.ops.iter_mut().enumerate() {
-            op.id = OpId(index as u16);
-        }
-        result
     }
 
     fn result_starts_with_apx_requirement(result: &LiftResult) -> bool {

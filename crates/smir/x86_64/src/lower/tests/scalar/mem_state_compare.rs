@@ -82,8 +82,14 @@ fn memory_state_compare_stages_the_helper_result_and_reloads_the_slot() {
             .any(|b| b == [0x48, 0x8B, 0x44, 0x24, 0x18]),
         "must restore the architectural RAX: {bytes:02X?}"
     );
+    // The region returns with `pop rbp; ret` behind the compare, and code that
+    // the region shares follows.
+    let end = bytes
+        .windows(2)
+        .position(|pair| pair == [0x5D, 0xC3])
+        .expect("the return of the region");
     assert!(
-        !bytes.contains(&0x9C) || !bytes[bytes.len() - 16..].contains(&0x9D),
+        !bytes.contains(&0x9C) || !bytes[end.saturating_sub(14)..end].contains(&0x9D),
         "the compare itself must publish flags without a wrapper: {bytes:02X?}"
     );
 

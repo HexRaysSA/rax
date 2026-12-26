@@ -212,7 +212,7 @@ fn x86_mmx_memory_source_encoding(
     })
 }
 
-fn is_enter_mmx_marker(op: &SmirOp) -> bool {
+pub(crate) fn is_enter_mmx_marker(op: &SmirOp) -> bool {
     matches!(
         op.kind,
         OpKind::X86X87Control {
@@ -698,7 +698,9 @@ pub fn uses_x86_x87_environment_state_excluding(
                 OpKind::X86X87Control {
                     kind: X86X87ControlKind::Init
                         | X86X87ControlKind::ClearExceptions
-                        | X86X87ControlKind::StoreStatusAx,
+                        | X86X87ControlKind::StoreStatusAx
+                        | X86X87ControlKind::Wait
+                        | X86X87ControlKind::NoOperation { .. },
                     addr: None,
                 } | OpKind::X86X87Data {
                     kind: X86X87DataKind::Free
@@ -809,7 +811,7 @@ pub fn x86_native_mmx_features_supported_excluding(
 
     #[cfg(target_arch = "x86_64")]
     {
-        !needs_ssse3 || std::is_x86_feature_detected!("ssse3")
+        !needs_ssse3 || crate::host_feature_detected!("ssse3")
     }
     #[cfg(not(target_arch = "x86_64"))]
     {
@@ -913,6 +915,18 @@ pub fn x86_native_mmx_pairs_valid_excluding(
                     &virtual_uses,
                 ) {
                     index += consumed;
+                    continue;
+                }
+                if let Some(sequence) = super::x86_jit_legacy_sse_memory_sequence(
+                    block,
+                    index,
+                    true,
+                    &func.x86_instruction_bytes,
+                    &virtual_definitions,
+                    &virtual_uses,
+                ) && sequence.encoding.special.enters_mmx()
+                {
+                    index += sequence.consumed;
                     continue;
                 }
                 if let Some(consumed) = crate::lower::x86_jit_three_dnow_memory_sequence_len(

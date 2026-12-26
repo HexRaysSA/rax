@@ -58,6 +58,16 @@ impl Pl031Rtc {
         }
     }
 
+    /// The number of cycles that can pass before the counter, and with it the
+    /// raw interrupt status, can change.
+    pub fn cycles_before_expiry(&self) -> u64 {
+        if (self.cr & 1) == 0 {
+            return u64::MAX;
+        }
+        let last = Self::CYCLES_PER_SEC - 1;
+        u64::from(last.saturating_sub(self.subsec_cycles))
+    }
+
     pub fn read(&self, offset: u32) -> u32 {
         let off = offset & 0xFFC;
         match off {
@@ -171,6 +181,21 @@ mod tests {
         rtc.write(CONTROL, 1);
         rtc.tick(SECOND);
         assert_eq!((rtc.read(DATA), rtc.read(CONTROL)), (101, 1));
+    }
+
+    #[test]
+    fn expiry_bound_ends_with_the_current_second() {
+        let mut rtc = started(100, 101);
+        rtc.tick(7);
+        let bound = rtc.cycles_before_expiry();
+        assert_eq!(bound, u64::from(SECOND) - 8);
+        rtc.tick(bound as u32);
+        assert_eq!((rtc.read(DATA), rtc.read(RIS)), (100, 0));
+        assert_eq!(rtc.cycles_before_expiry(), 0);
+        rtc.tick(1);
+        assert_eq!((rtc.read(DATA), rtc.read(RIS)), (101, 1));
+        rtc.write(CONTROL, 0);
+        assert_eq!(rtc.cycles_before_expiry(), u64::MAX);
     }
 
     /// Section 2.2.4: a load changes the offset of the time and leaves the

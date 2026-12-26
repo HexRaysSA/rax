@@ -13,6 +13,13 @@ pub(super) fn jit_bail_log() -> bool {
     *ON.get_or_init(|| std::env::var_os("RAX_JIT_BAIL").is_some())
 }
 
+/// RAX_JIT_LOG=1 prints each promotion and its result.
+pub(super) fn jit_promotion_log() -> bool {
+    use std::sync::OnceLock;
+    static ON: OnceLock<bool> = OnceLock::new();
+    *ON.get_or_init(|| std::env::var_os("RAX_JIT_LOG").is_some())
+}
+
 /// Per-thread signal-safe native JIT crash context (RAX_JIT_TRACE).
 ///
 /// Stored per OS thread via `thread_local!` so concurrent vCPUs never clobber
@@ -154,7 +161,7 @@ impl X86_64Vcpu {
         use rax_smir::ir::types::SourceArch;
         use rax_smir::lift::x86_64::X86_64Lifter;
         use rax_smir::lift::{LiftContext, MemoryReader, SmirLifter};
-        use rax_smir::optimize::{OptLevel, optimize_function};
+        use rax_smir::optimize::{OptLevel, RegionContract, optimize_region};
 
         let Some(lift_mode) = self.jit_execution_mode() else {
             return "<ineligible mode>".to_string();
@@ -188,12 +195,18 @@ impl X86_64Vcpu {
         lifter.set_segmented_addressing(self.jit_needs_segmented_addressing());
         lifter.set_stack_width_16(!self.sregs.cs.l && !self.sregs.ss.db);
         lifter.set_interpreter_frontiers(true);
+        lifter.set_x87_availability_checks(true);
         let mut lctx = LiftContext::new(SourceArch::X86_64);
         let mut func = match lifter.lift_function(entry, &reader, &mut lctx) {
             Ok(f) => f,
             Err(e) => return format!("<lift error: {e:?}>"),
         };
-        optimize_function(&mut func, OptLevel::O2);
+        func.attrs.precise_memory_exits = true;
+        let contract = RegionContract {
+            single_entry: true,
+            ..RegionContract::default()
+        };
+        optimize_region(&mut func, OptLevel::O2, &contract);
         let mut s = String::new();
         for b in &func.blocks {
             s.push_str(&format!("  block {:?} @ {:#x}:\n", b.id, b.guest_pc));

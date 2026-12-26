@@ -93,6 +93,7 @@ fn native_call_and_interpreted_callee_contribute_once() {
         0xff, 0xc3, 0xe8, 3, 0, 0, 0, 0xff, 0xc1, 0xf4, 0xff, 0xc2, 0xc3,
     ]);
     cpu.set_jit_call(true);
+    cpu.set_jit_chained_calls(false);
     assert!(cpu.jit_try_block().unwrap());
     assert_eq!(cpu.regs.rip, 0x109);
     assert_eq!((cpu.regs.rbx, cpu.regs.rcx, cpu.regs.rdx), (1, 1, 1));
@@ -105,6 +106,7 @@ fn failed_call_push_does_not_retire_the_call() {
     let mut cpu = cpu(&[0x90, 0xe8, 2, 0, 0, 0, 0x90, 0xf4, 0xc3]);
     cpu.regs.rsp = 0;
     cpu.set_jit_call(true);
+    cpu.set_jit_chained_calls(false);
     assert!(cpu.jit_try_block().unwrap());
     assert_eq!(cpu.regs.rip, 0x101);
     assert_eq!(cpu.regs.rsp, 0);
@@ -114,8 +116,10 @@ fn failed_call_push_does_not_retire_the_call() {
 #[cfg(target_arch = "x86_64")]
 #[test]
 fn successful_control_exit_counts_the_native_prefix_and_instruction() {
+    // CLI at CPL 3 with IOPL 3 leaves the region.
     let mut cpu = cpu(&[0x90, 0xfa, 0x90, 0xf4]);
-    cpu.regs.rflags |= flags::bits::IF;
+    cpu.sregs.cs.selector = 3;
+    cpu.regs.rflags |= flags::bits::IF | flags::bits::IOPL_MASK;
     assert!(cpu.jit_try_block().unwrap());
     assert_eq!(cpu.regs.rip, 0x102);
     assert_eq!(cpu.insn_count, 2);
@@ -127,6 +131,7 @@ fn successful_control_exit_counts_the_native_prefix_and_instruction() {
 fn callee_exit_clears_active_host_region_and_keeps_one_deferred_exit() {
     let mut cpu = cpu(&[0xff, 0xc3, 0xe8, 3, 0, 0, 0, 0xff, 0xc1, 0xf4, 0xf4]);
     cpu.set_jit_call(true);
+    cpu.set_jit_chained_calls(false);
     assert!(cpu.jit_try_block().unwrap());
     assert_eq!(cpu.regs.rip, 0x10b);
     assert_eq!(cpu.insn_count, 3);
@@ -152,26 +157,65 @@ fn verifier_replay_preserves_the_single_native_retirement_total() {
     assert_eq!(cpu.insn_count, 9);
 }
 
-// AArch64-specific admission and retirement fixtures.
+// AArch64-specific retirement fixtures.
 #[cfg(target_arch = "aarch64")]
 #[test]
-fn aarch64_rejects_unrepresentable_flag_loop_before_guest_execution() {
-    let mut cpu = cpu(&[
-        0x90, 0x90, 0xb9, 3, 0, 0, 0, 0xff, 0xc3, 0xff, 0xc9, 0x75, 0xfa, 0xf4,
-    ]);
-    cpu.insn_count = 7;
-    let before = rax_core::codec::serialize(&cpu.regs).unwrap();
-    assert!(!cpu.jit_try_block().unwrap());
-    assert_eq!(rax_core::codec::serialize(&cpu.regs).unwrap(), before);
-    assert_eq!(cpu.insn_count, 7);
+fn aarch64_native_loop_counts_nops_and_every_dynamic_branch_once() {
+    // NOP; NOP; MOV ECX,3; again: INC EBX; DEC ECX; JNZ again; HLT. The HLT
+    // leaves the region through the interpreter and does not retire here.
+    for start in [0, 7, u64::MAX - 5] {
+        let mut cpu = cpu(&[
+            0x90, 0x90, 0xb9, 3, 0, 0, 0, 0xff, 0xc3, 0xff, 0xc9, 0x75, 0xfa, 0xf4,
+        ]);
+        cpu.insn_count = start;
+        let region = cpu.jit_compile_region().unwrap().expect("scalar loop");
+        cpu.jit_run_region_with_budget(&region, 8);
+        assert_eq!(cpu.regs.rip, 0x10d);
+        assert_eq!(cpu.regs.rbx, 3);
+        assert_eq!(cpu.insn_count, start.wrapping_add(12));
+        // DEC leaves CF as it was and sets ZF and PF for the final zero.
+        assert_eq!(cpu.regs.rflags, 2 | flags::bits::ZF | flags::bits::PF);
+    }
 }
 
 #[cfg(target_arch = "aarch64")]
 #[test]
-fn aarch64_native_loop_counts_nops_nf_arithmetic_and_dynamic_branches_once() {
+fn aarch64_loop_stops_at_a_backward_edge_after_its_budget() {
+    // INC EBX; DEC ECX; JNZ back to INC; HLT.
+    let code = [0xff, 0xc3, 0xff, 0xc9, 0x75, 0xfa, 0xf4];
+    for (budget, iterations, expected_pc) in [(1, 1, 0x100), (3, 3, 0x100), (8, 5, 0x106)] {
+        let mut native = cpu(&code);
+        let mut direct = cpu(&code);
+        for vcpu in [&mut native, &mut direct] {
+            vcpu.regs.rbx = 0x7fff_fffe;
+            vcpu.regs.rcx = 5;
+            vcpu.regs.rflags |= flags::bits::CF;
+            vcpu.insn_count = u64::MAX - 2;
+        }
+        let region = native
+            .jit_compile_region_with_edge_exits(true)
+            .unwrap()
+            .expect("native scalar loop");
+        native.jit_run_region_native_with_budget(&region, budget);
+        for _ in 0..(iterations * 3) {
+            assert!(direct.step().unwrap().is_none());
+        }
+        let native_regs = native.get_regs().unwrap();
+        let direct_regs = direct.get_regs().unwrap();
+        assert_eq!(native_regs.rip, expected_pc);
+        assert_eq!(native_regs.rip, direct_regs.rip);
+        assert_eq!(native_regs.rbx, direct_regs.rbx);
+        assert_eq!(native_regs.rcx, direct_regs.rcx);
+        assert_eq!(native_regs.rflags, direct_regs.rflags);
+        assert_eq!(native.insn_count, direct.insn_count);
+    }
+}
+
+#[cfg(target_arch = "aarch64")]
+#[test]
+fn aarch64_native_loop_counts_nf_arithmetic_once() {
     // NOP; NOP; MOV ECX,3; loop: {nf} INC RBX; {nf} DEC RCX;
-    // BLSI RDX,RCX; JNZ loop; HLT. The admitted NF/BLSI profile preserves
-    // PF/AF while exposing the loop's ZF through the native NZCV bridge.
+    // BLSI RDX,RCX; JNZ loop; HLT.
     let code = [
         0x90, 0x90, 0xb9, 3, 0, 0, 0, 0x62, 0xf4, 0xfc, 0x0c, 0xff, 0xc3, 0x62, 0xf4, 0xfc, 0x0c,
         0xff, 0xc9, 0xc4, 0xe2, 0xe8, 0xf3, 0xd9, 0x75, 0xed, 0xf4,
@@ -180,7 +224,8 @@ fn aarch64_native_loop_counts_nops_nf_arithmetic_and_dynamic_branches_once() {
         let mut cpu = cpu(&code);
         cpu.set_apx_enabled(true);
         cpu.insn_count = start;
-        assert!(cpu.jit_try_block().unwrap());
+        let region = cpu.jit_compile_region().unwrap().expect("scalar loop");
+        cpu.jit_run_region_with_budget(&region, 8);
         assert_eq!(cpu.regs.rip, 0x11a);
         assert_eq!(cpu.regs.rbx, 3);
         assert_eq!(cpu.regs.rcx, 0);

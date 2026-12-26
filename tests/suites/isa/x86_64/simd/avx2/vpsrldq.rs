@@ -1,10 +1,18 @@
-use crate::common::{run_until_hlt, setup_vm};
-use rax::vm::vcpu::Registers;
-use vm_memory::{Bytes, GuestAddress};
+use crate::common::{run_until_hlt, setup_vm, setup_vm_no_idt};
+use rax::vm::vcpu::VCpu;
 
 // VPSRLDQ - Shift Packed Data Right Logical by Bytes
 
-const ALIGNED_ADDR: u64 = 0x3000;
+/// The VEX forms have a register source only. Table A-6 of the Intel SDM Vol. 2
+/// leaves the memory column of opcode group 14 empty.
+fn assert_undefined(code: &[u8]) {
+    let (mut vcpu, _) = setup_vm_no_idt(code, None);
+    let error = vcpu.run().expect_err("the memory form should raise #UD");
+    assert!(
+        error.to_string().contains("IDT entry 6 not present"),
+        "expected #UD, got {error}"
+    );
+}
 
 #[test]
 fn test_vpsrldq_xmm2_xmm0_xmm1() {
@@ -105,66 +113,42 @@ fn test_vpsrldq_xmm1_xmm15_xmm0() {
 #[test]
 fn test_vpsrldq_xmm0_xmm1_mem() {
     let code = [0xc5, 0xf9, 0x73, 0x1d, 0xf7, 0x1f, 0x00, 0x00, 0x00, 0xf4];
-    let (mut vcpu, vm_memory) = setup_vm(&code, None);
-    let test_data = [0u8; 16];
-    vm_memory.write(&test_data, GuestAddress(0x3000)).unwrap();
-    run_until_hlt(&mut vcpu).unwrap();
+    assert_undefined(&code);
 }
 #[test]
 fn test_vpsrldq_xmm1_xmm2_mem() {
     let code = [0xc5, 0xf1, 0x73, 0x1d, 0xf7, 0x1f, 0x00, 0x00, 0x00, 0xf4];
-    let (mut vcpu, vm_memory) = setup_vm(&code, None);
-    let test_data = [0u8; 16];
-    vm_memory.write(&test_data, GuestAddress(0x3000)).unwrap();
-    run_until_hlt(&mut vcpu).unwrap();
+    assert_undefined(&code);
 }
 #[test]
 fn test_vpsrldq_xmm2_xmm3_mem() {
     let code = [0xc5, 0xe9, 0x73, 0x1d, 0xf7, 0x1f, 0x00, 0x00, 0x00, 0xf4];
-    let (mut vcpu, vm_memory) = setup_vm(&code, None);
-    let test_data = [0u8; 16];
-    vm_memory.write(&test_data, GuestAddress(0x3000)).unwrap();
-    run_until_hlt(&mut vcpu).unwrap();
+    assert_undefined(&code);
 }
 #[test]
 fn test_vpsrldq_xmm3_xmm4_mem() {
     let code = [0xc5, 0xe1, 0x73, 0x1d, 0xf7, 0x1f, 0x00, 0x00, 0x00, 0xf4];
-    let (mut vcpu, vm_memory) = setup_vm(&code, None);
-    let test_data = [0u8; 16];
-    vm_memory.write(&test_data, GuestAddress(0x3000)).unwrap();
-    run_until_hlt(&mut vcpu).unwrap();
+    assert_undefined(&code);
 }
 #[test]
 fn test_vpsrldq_xmm4_xmm5_mem() {
     let code = [0xc5, 0xd9, 0x73, 0x1d, 0xf7, 0x1f, 0x00, 0x00, 0x00, 0xf4];
-    let (mut vcpu, vm_memory) = setup_vm(&code, None);
-    let test_data = [0u8; 16];
-    vm_memory.write(&test_data, GuestAddress(0x3000)).unwrap();
-    run_until_hlt(&mut vcpu).unwrap();
+    assert_undefined(&code);
 }
 #[test]
 fn test_vpsrldq_xmm5_xmm6_mem() {
     let code = [0xc5, 0xd1, 0x73, 0x1d, 0xf7, 0x1f, 0x00, 0x00, 0x00, 0xf4];
-    let (mut vcpu, vm_memory) = setup_vm(&code, None);
-    let test_data = [0u8; 16];
-    vm_memory.write(&test_data, GuestAddress(0x3000)).unwrap();
-    run_until_hlt(&mut vcpu).unwrap();
+    assert_undefined(&code);
 }
 #[test]
 fn test_vpsrldq_xmm6_xmm7_mem() {
     let code = [0xc5, 0xc9, 0x73, 0x1d, 0xf7, 0x1f, 0x00, 0x00, 0x00, 0xf4];
-    let (mut vcpu, vm_memory) = setup_vm(&code, None);
-    let test_data = [0u8; 16];
-    vm_memory.write(&test_data, GuestAddress(0x3000)).unwrap();
-    run_until_hlt(&mut vcpu).unwrap();
+    assert_undefined(&code);
 }
 #[test]
 fn test_vpsrldq_xmm7_xmm8_mem() {
     let code = [0xc5, 0xc1, 0x73, 0x1d, 0xf7, 0x1f, 0x00, 0x00, 0x00, 0xf4];
-    let (mut vcpu, vm_memory) = setup_vm(&code, None);
-    let test_data = [0u8; 16];
-    vm_memory.write(&test_data, GuestAddress(0x3000)).unwrap();
-    run_until_hlt(&mut vcpu).unwrap();
+    assert_undefined(&code);
 }
 #[test]
 fn test_vpsrldq_ymm0_ymm1_ymm2() {
@@ -217,48 +201,30 @@ fn test_vpsrldq_ymm7_ymm0_ymm1() {
 #[test]
 fn test_vpsrldq_ymm0_ymm1_mem256() {
     let code = [0xc5, 0xfd, 0x73, 0x1d, 0xf7, 0x1f, 0x00, 0x00, 0x00, 0xf4];
-    let (mut vcpu, vm_memory) = setup_vm(&code, None);
-    let test_data = [0u8; 32];
-    vm_memory.write(&test_data, GuestAddress(0x3000)).unwrap();
-    run_until_hlt(&mut vcpu).unwrap();
+    assert_undefined(&code);
 }
 #[test]
 fn test_vpsrldq_ymm1_ymm2_mem256() {
     let code = [0xc5, 0xf5, 0x73, 0x1d, 0xf7, 0x1f, 0x00, 0x00, 0x00, 0xf4];
-    let (mut vcpu, vm_memory) = setup_vm(&code, None);
-    let test_data = [0u8; 32];
-    vm_memory.write(&test_data, GuestAddress(0x3000)).unwrap();
-    run_until_hlt(&mut vcpu).unwrap();
+    assert_undefined(&code);
 }
 #[test]
 fn test_vpsrldq_ymm2_ymm3_mem256() {
     let code = [0xc5, 0xed, 0x73, 0x1d, 0xf7, 0x1f, 0x00, 0x00, 0x00, 0xf4];
-    let (mut vcpu, vm_memory) = setup_vm(&code, None);
-    let test_data = [0u8; 32];
-    vm_memory.write(&test_data, GuestAddress(0x3000)).unwrap();
-    run_until_hlt(&mut vcpu).unwrap();
+    assert_undefined(&code);
 }
 #[test]
 fn test_vpsrldq_ymm3_ymm4_mem256() {
     let code = [0xc5, 0xe5, 0x73, 0x1d, 0xf7, 0x1f, 0x00, 0x00, 0x00, 0xf4];
-    let (mut vcpu, vm_memory) = setup_vm(&code, None);
-    let test_data = [0u8; 32];
-    vm_memory.write(&test_data, GuestAddress(0x3000)).unwrap();
-    run_until_hlt(&mut vcpu).unwrap();
+    assert_undefined(&code);
 }
 #[test]
 fn test_vpsrldq_ymm4_ymm5_mem256() {
     let code = [0xc5, 0xdd, 0x73, 0x1d, 0xf7, 0x1f, 0x00, 0x00, 0x00, 0xf4];
-    let (mut vcpu, vm_memory) = setup_vm(&code, None);
-    let test_data = [0u8; 32];
-    vm_memory.write(&test_data, GuestAddress(0x3000)).unwrap();
-    run_until_hlt(&mut vcpu).unwrap();
+    assert_undefined(&code);
 }
 #[test]
 fn test_vpsrldq_ymm5_ymm6_mem256() {
     let code = [0xc5, 0xd5, 0x73, 0x1d, 0xf7, 0x1f, 0x00, 0x00, 0x00, 0xf4];
-    let (mut vcpu, vm_memory) = setup_vm(&code, None);
-    let test_data = [0u8; 32];
-    vm_memory.write(&test_data, GuestAddress(0x3000)).unwrap();
-    run_until_hlt(&mut vcpu).unwrap();
+    assert_undefined(&code);
 }

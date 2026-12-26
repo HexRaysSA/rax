@@ -10,7 +10,7 @@ use crate::regalloc::PhysReg;
 use crate::{LowerError, X86_JIT_VECTOR_SCRATCH_INDEX};
 use rax_smir::ir::ops::OpKind;
 use rax_smir::ir::types::{Address, OpWidth, SignExtend, VReg};
-use rax_smir::ir::{SmirBlock, X86EvexIntegerUnaryMemoryKind, X86EvexIntegerUnaryMemoryReplay};
+use rax_smir::ir::{SmirBlock, X86EvexIntegerUnaryMemoryReplay};
 
 impl X86_64Lowerer {
     fn emit_evex_integer_unary_broadcast_replay(
@@ -67,7 +67,6 @@ impl X86_64Lowerer {
         memory_width: rax_smir::ir::types::MemWidth,
         copy_width: OpWidth,
         lane_bytes: i32,
-        conflict: bool,
     ) -> Result<(), LowerError> {
         self.code.emit_u8(0x9C); // pushfq
         self.code.emit_u8(0x50); // push guest RAX
@@ -78,18 +77,7 @@ impl X86_64Lowerer {
         }
         {
             let mut emitter = X86Emitter::new(&mut self.code);
-            if conflict {
-                let valid_mask = (1u64 << lanes) - 1;
-                emitter.emit_and_ri(PhysReg::Rax, valid_mask as i64, OpWidth::W64);
-                if lane != 0 {
-                    emitter.emit_shr_ri(
-                        PhysReg::Rax,
-                        u8::try_from(lane).expect("at most 16 conflict lanes"),
-                        OpWidth::W64,
-                    );
-                }
-                emitter.emit_test_rr(PhysReg::Rax, PhysReg::Rax, OpWidth::W64);
-            } else if lane < 32 {
+            if lane < 32 {
                 emitter.emit_test_ri(PhysReg::Rax, 1i64 << lane, OpWidth::W32);
             } else {
                 emitter.emit_shr_ri(
@@ -152,11 +140,11 @@ impl X86_64Lowerer {
     /// Fuse one exact `VPCONFLICTD/Q`, `VPLZCNTD/Q`, or `VPOPCNTB/W/D/Q`
     /// memory decomposition.
     ///
-    /// Unmasked vectors use the reserved vector-transfer slot. Unmasked
-    /// broadcasts issue one scalar access. Writemasked forms preserve every
-    /// canonical SMIR helper access in ascending source-lane order, including
-    /// conflict prefix dependencies and repeated broadcast reads, and commit
-    /// the architectural destination only after all required accesses succeed.
+    /// Complete vectors use the reserved vector-transfer slot. Complete
+    /// broadcasts issue one scalar access. Forms that access active lanes only
+    /// preserve every canonical SMIR helper access in ascending source-lane
+    /// order, including repeated broadcast reads, and commit the architectural
+    /// destination only after all required accesses succeed.
     pub(crate) fn try_lower_jit_evex_integer_unary_memory_source(
         &mut self,
         block: &SmirBlock,
@@ -235,7 +223,6 @@ impl X86_64Lowerer {
                 let lanes = sequence.encoding.width.lanes(sequence.encoding.elem) as usize;
                 let (memory_width, copy_width, lane_bytes) =
                     Self::evex_e4_memory_element_widths(sequence.encoding.elem)?;
-                let conflict = sequence.encoding.kind == X86EvexIntegerUnaryMemoryKind::Conflict;
                 for lane in 0..lanes {
                     let source_offset = if sequence.encoding.broadcast {
                         0
@@ -252,7 +239,6 @@ impl X86_64Lowerer {
                         memory_width,
                         copy_width,
                         lane_bytes,
-                        conflict,
                     )?;
                 }
                 self.code.emit_bytes(stack_instruction.as_slice());

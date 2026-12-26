@@ -15,57 +15,58 @@ pub enum FpTernaryMathOp {
     Range,
 }
 
-/// VRANGE on non-NaN operands (NaN cases are resolved at the bit level by the
-/// caller). `a` is SRC1, `b` is SRC2. imm[1:0] selects the compare (min / max /
-/// min-magnitude / max-magnitude); imm[3:2] selects the sign of the result.
-fn fp_range_result(a: f64, b: f64, imm: u8) -> f64 {
-    let result = match imm & 0x03 {
-        0 => a.min(b),
-        1 => a.max(b),
-        2 => {
-            if a.abs() <= b.abs() {
-                a
-            } else {
-                b
-            }
-        }
-        _ => {
-            if a.abs() >= b.abs() {
-                a
-            } else {
-                b
-            }
+/// VRANGE element on the raw bits (Intel SDM Vol. 2C, VRANGEPD). `a` is SRC1
+/// and `b` is SRC2. An SNaN in either source forces a quieted NaN result with
+/// SRC1 priority, and a QNaN selects the other source. imm[1:0] selects the
+/// comparison and imm[3:2] the sign of the result.
+fn fp_range_bits(a: u64, b: u64, elem_size: usize, imm: u8, mxcsr: u32) -> u64 {
+    let a_nan = fp_is_nan(a, elem_size);
+    let b_nan = fp_is_nan(b, elem_size);
+    if a_nan && !fp_is_quiet_nan(a, elem_size) {
+        return fp_quiet_nan(a, elem_size);
+    }
+    if b_nan && !fp_is_quiet_nan(b, elem_size) {
+        return fp_quiet_nan(b, elem_size);
+    }
+
+    let (sign, exponent) = fp_layout(elem_size);
+    let daz = mxcsr & (1 << 6) != 0;
+    let flush = |bits: u64| {
+        if daz && bits & exponent == 0 {
+            bits & sign
+        } else {
+            bits
         }
     };
-
-    match (imm >> 2) & 0x03 {
-        0 => result.abs().copysign(a), // sign of SRC1
-        1 => result,                   // sign of the selected value
-        2 => result.abs(),             // force positive
-        _ => -(result.abs()),          // force negative
-    }
-}
-
-/// VRANGE element including NaN handling, on the raw element bits. An SNaN in
-/// either source forces a quieted NaN result (SRC1 priority); a QNaN is
-/// "transparent" and yields the other source (SRC1 priority when both QNaN).
-fn fp_range_bits(a_bits: u64, b_bits: u64, elem_size: usize, imm: u8) -> u64 {
-    let a_nan = fp_is_nan(a_bits, elem_size);
-    let b_nan = fp_is_nan(b_bits, elem_size);
-    if a_nan && !fp_is_quiet_nan(a_bits, elem_size) {
-        fp_quiet_nan(a_bits, elem_size)
-    } else if b_nan && !fp_is_quiet_nan(b_bits, elem_size) {
-        fp_quiet_nan(b_bits, elem_size)
-    } else if a_nan && b_nan {
-        fp_quiet_nan(a_bits, elem_size)
+    let (a, b) = (flush(a), flush(b));
+    let magnitude = |bits: u64| bits & !sign;
+    // Orders all values that are not NaN, with -0 below +0.
+    let order = |bits: u64| {
+        if bits & sign != 0 {
+            -1 - magnitude(bits) as i64
+        } else {
+            bits as i64
+        }
+    };
+    let selected = if b_nan {
+        a
     } else if a_nan {
-        b_bits
-    } else if b_nan {
-        a_bits
+        b
     } else {
-        let a = fp_bits_to_f64(a_bits, elem_size);
-        let b = fp_bits_to_f64(b_bits, elem_size);
-        f64_to_fp_bits(fp_range_result(a, b, imm), elem_size)
+        // Magnitudes that are equal are ordered by their sign.
+        let b_is_selected = match imm & 3 {
+            0 => order(b) < order(a),
+            1 => order(b) > order(a),
+            2 => (magnitude(b), order(b)) < (magnitude(a), order(a)),
+            _ => (magnitude(b), order(b)) > (magnitude(a), order(a)),
+        };
+        if b_is_selected { b } else { a }
+    };
+    match (imm >> 2) & 3 {
+        0 => magnitude(selected) | a & sign,
+        1 => selected,
+        2 => magnitude(selected),
+        _ => magnitude(selected) | sign,
     }
 }
 
@@ -206,7 +207,7 @@ pub fn evex_fp_ternary_math(
         let b_bits = read_lane_u64(&src2_bytes, lane, elem_size);
         let out_bits = match op {
             FpTernaryMathOp::ScaleF => fp_scale_bits(a_bits, b_bits, elem_size),
-            FpTernaryMathOp::Range => fp_range_bits(a_bits, b_bits, elem_size, imm),
+            FpTernaryMathOp::Range => fp_range_bits(a_bits, b_bits, elem_size, imm, vcpu.mxcsr),
         };
         write_lane_bits(&mut raw, lane, elem_size, out_bits);
     }
@@ -234,7 +235,55 @@ pub fn evex_fp_ternary_math(
 
 #[cfg(test)]
 mod tests {
-    use super::fp_scale_bits;
+    use super::{fp_range_bits, fp_scale_bits};
+
+    #[test]
+    fn range_selects_by_order_and_magnitude() {
+        const MIN: u8 = 4;
+        const MAX: u8 = 5;
+        const MIN_ABS: u8 = 6;
+        const MAX_ABS: u8 = 7;
+        let range = |a: f32, b: f32, imm: u8| {
+            let bits = fp_range_bits(a.to_bits().into(), b.to_bits().into(), 4, imm, 0x1F80);
+            f32::from_bits(bits as u32)
+        };
+        for (a, b, imm, expected) in [
+            (1.0f32, -2.0f32, MIN, -2.0f32),
+            (1.0, -2.0, MAX, 1.0),
+            (1.0, -2.0, MIN_ABS, 1.0),
+            (1.0, -2.0, MAX_ABS, -2.0),
+            (-2.0, 2.0, MIN_ABS, -2.0),
+            (2.0, -2.0, MIN_ABS, -2.0),
+            (-2.0, 2.0, MAX_ABS, 2.0),
+            (0.0, -0.0, MIN, -0.0),
+            (-0.0, 0.0, MAX, 0.0),
+            (0.0, -0.0, MIN_ABS, -0.0),
+            (-0.0, 0.0, MAX_ABS, 0.0),
+            // Sign of SRC1, positive and negative.
+            (-1.0, 3.0, 1, -3.0),
+            (0.0, -3.0, 0, 3.0),
+            (-1.0, -3.0, 8, 3.0),
+            (1.0, 3.0, 13, -3.0),
+        ] {
+            let result = range(a, b, imm);
+            assert_eq!(result.to_bits(), expected.to_bits(), "{a} {b} imm={imm}");
+        }
+    }
+
+    #[test]
+    fn range_applies_the_sign_control_to_the_operand_of_a_quiet_nan() {
+        const NEGATIVE_QNAN: u64 = 0xffc0_0001;
+        const SNAN: u64 = 0x7f80_0001;
+        let two = u64::from(2.0f32.to_bits());
+        let minus_two = u64::from((-2.0f32).to_bits());
+        assert_eq!(fp_range_bits(NEGATIVE_QNAN, two, 4, 0, 0x1F80), minus_two);
+        assert_eq!(fp_range_bits(NEGATIVE_QNAN, two, 4, 4, 0x1F80), two);
+        assert_eq!(fp_range_bits(two, NEGATIVE_QNAN, 4, 12, 0x1F80), minus_two);
+        assert_eq!(fp_range_bits(two, SNAN, 4, 12, 0x1F80), 0x7fc0_0001);
+        // DAZ compares a denormal as zero and returns zero.
+        assert_eq!(fp_range_bits(1, two, 4, 4, 0x1F80 | 1 << 6), 0);
+        assert_eq!(fp_range_bits(1, two, 4, 4, 0x1F80), 1);
+    }
 
     #[test]
     fn scale_f_special_values_follow_the_operand_table() {

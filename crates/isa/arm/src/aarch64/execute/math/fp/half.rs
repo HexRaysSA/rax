@@ -259,28 +259,29 @@ pub(crate) fn fp16_recps(a: u16, b: u16) -> u16 {
 }
 
 pub(crate) fn fp16_recps_with_fpcr(a: u16, b: u16, fpcr: u32) -> u16 {
-    let (a, b) = if fpcr & FPCR_FZ16 != 0 {
-        (
-            fp16_flush_input_with_fpcr(a, fpcr),
-            fp16_flush_input_with_fpcr(b, fpcr),
-        )
+    fp16_step_with_fpcr(false, a, b, fpcr)
+}
+
+/// `FRECPS`, or `FRSQRTS` with `rsqrt`, under the controls of `fpcr`.
+fn fp16_step_with_fpcr(rsqrt: bool, a: u16, b: u16, fpcr: u32) -> u16 {
+    let a = fp16_flush_input_with_fpcr(a, fpcr);
+    let b = fp16_flush_input_with_fpcr(b, fpcr);
+    let operand_nan = if fpcr & FPCR_AH != 0 {
+        fp16_ah_nan2(a, b)
     } else {
-        (a, b)
+        fp16_nan2(a ^ 0x8000, b)
     };
-    if fpcr & FPCR_AH != 0 {
-        if let Some(n) = fp16_ah_nan2(a, b) {
-            return n;
-        }
+    if let Some(nan) = operand_nan {
+        return fp_default_nan_with_fpcr(2, nan.into(), fpcr) as u16;
     }
-    if (fpcr >> 22) & 0x3 == 0
-        || fp16_is_nan(a)
-        || fp16_is_nan(b)
-        || fp16_is_inf(a)
-        || fp16_is_inf(b)
-    {
-        return fp16_recps(a, b);
+    if (fpcr >> 22) & 0x3 == 0 || fp16_is_inf(a) || fp16_is_inf(b) {
+        return if rsqrt {
+            fp16_rsqrts(a, b)
+        } else {
+            fp16_recps(a, b)
+        };
     }
-    f64_to_fp16_bits_with_fpcr(2.0 - fp16_to_f64(a) * fp16_to_f64(b), fpcr)
+    fp_narrow_step(2, rsqrt, a.into(), b.into(), fpcr) as u16
 }
 
 pub(crate) fn fp16_rsqrts(a: u16, b: u16) -> u16 {
@@ -294,28 +295,7 @@ pub(crate) fn fp16_rsqrts(a: u16, b: u16) -> u16 {
 }
 
 pub(crate) fn fp16_rsqrts_with_fpcr(a: u16, b: u16, fpcr: u32) -> u16 {
-    let (a, b) = if fpcr & FPCR_FZ16 != 0 {
-        (
-            fp16_flush_input_with_fpcr(a, fpcr),
-            fp16_flush_input_with_fpcr(b, fpcr),
-        )
-    } else {
-        (a, b)
-    };
-    if fpcr & FPCR_AH != 0 {
-        if let Some(n) = fp16_ah_nan2(a, b) {
-            return n;
-        }
-    }
-    if (fpcr >> 22) & 0x3 == 0
-        || fp16_is_nan(a)
-        || fp16_is_nan(b)
-        || fp16_is_inf(a)
-        || fp16_is_inf(b)
-    {
-        return fp16_rsqrts(a, b);
-    }
-    f64_to_fp16_bits_with_fpcr((3.0 - fp16_to_f64(a) * fp16_to_f64(b)) * 0.5, fpcr)
+    fp16_step_with_fpcr(true, a, b, fpcr)
 }
 
 pub(crate) fn fp16_mla(acc: u16, a: u16, b: u16) -> u16 {
@@ -396,7 +376,10 @@ pub(crate) fn fp16_sqrt_with_fpcr(a: u16, fpcr: u32) -> u16 {
     if (a & 0x8000) != 0 && !fp16_is_zero(a) && !fp16_is_nan(a) {
         return fp_ah_invalid_default_nan(2, nearest as u64, fpcr) as u16;
     }
-    if (fpcr >> 22) & 0x3 == 0 || fp16_is_nan(a) {
+    if fp16_is_nan(a) {
+        return fp_default_nan_with_fpcr(2, nearest.into(), fpcr) as u16;
+    }
+    if (fpcr >> 22) & 0x3 == 0 {
         return nearest;
     }
     f64_to_fp16_bits_with_fpcr(fp16_to_f64(a).sqrt(), fpcr)
@@ -427,29 +410,29 @@ pub(crate) fn fp16_frint(a: u16, mode: u8) -> u16 {
 }
 
 pub(crate) fn fp16_frint_with_fpcr(a: u16, fpcr: u32) -> u16 {
-    let a = fp16_flush_input_with_fpcr(a, fpcr);
     let mode = match (fpcr >> 22) & 0x3 {
         0 => 0, // ties to even
         1 => 2, // +inf
         2 => 1, // -inf
         _ => 3, // zero
     };
-    fp16_frint(a, mode)
+    fp16_frint_fixed_with_fpcr(a, mode, fpcr)
 }
 
 pub(crate) fn fp16_frint_fixed_with_fpcr(a: u16, mode: u8, fpcr: u32) -> u16 {
-    fp16_frint(fp16_flush_input_with_fpcr(a, fpcr), mode)
+    let result = fp16_frint(fp16_flush_input_with_fpcr(a, fpcr), mode);
+    fp_default_nan_with_fpcr(2, result.into(), fpcr) as u16
 }
 
-/// FPRecipEstimate for binary16 (FPCR default: RNE, FZ16=0). Ported from the
-/// Arm ASL using the shared `recip_estimate` 8-bit core.
-pub(crate) fn fp16_recpe(op: u16) -> u16 {
+/// FPRecipEstimate for binary16 without flushing to zero. Ported from the Arm
+/// ASL using the shared `recip_estimate` 8-bit core.
+pub(crate) fn fp16_recpe(op: u16, fpcr: u32) -> u16 {
     let sign = (op >> 15) as u64 & 1;
     let exp = ((op >> 10) & 0x1F) as i32;
     let frac = (op & 0x3FF) as u64;
     if exp == 0x1F {
         return if frac != 0 {
-            op | 0x0200
+            fp_default_nan_with_fpcr(2, u64::from(op | 0x0200), fpcr) as u16
         } else {
             (sign << 15) as u16
         };
@@ -458,8 +441,8 @@ pub(crate) fn fp16_recpe(op: u16) -> u16 {
         return ((sign << 15) as u16) | 0x7C00; // zero -> infinity
     }
     if exp == 0 && frac < 256 {
-        // |value| < 2^-16: overflow to infinity (RNE).
-        return ((sign << 15) as u16) | 0x7C00;
+        // |value| < 2^-16: the reciprocal overflows.
+        return (sign << 15 | recip_estimate_overflow(0x7C00, sign != 0, fpcr)) as u16;
     }
     let mut fraction: u64 = frac << 42; // operand<9:0> : Zeros(42)
     let mut e = exp;
@@ -525,14 +508,14 @@ pub(crate) fn fp16_rsqrte_with_fpcr(op: u16, fpcr: u32) -> u16 {
     if (op & 0x8000) != 0 && !fp16_is_zero(op) && !fp16_is_nan(op) {
         fp_ah_invalid_default_nan(2, result as u64, fpcr) as u16
     } else {
-        result
+        fp_default_nan_with_fpcr(2, result.into(), fpcr) as u16
     }
 }
 
-/// FPRecpX (reciprocal exponent) for binary16.
-pub(crate) fn fp16_recpx(op: u16) -> u16 {
+/// FPRecpX (reciprocal exponent) for binary16, with the NaN handling of `fpcr`.
+pub(crate) fn fp16_recpx(op: u16, fpcr: u32) -> u16 {
     if fp16_is_nan(op) {
-        return op | 0x0200;
+        return fp_default_nan_with_fpcr(2, u64::from(op | 0x0200), fpcr) as u16;
     }
     let sign = op & 0x8000;
     let exp = (op >> 10) & 0x1F;

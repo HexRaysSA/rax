@@ -209,6 +209,9 @@ impl AArch64Cpu {
             && !controls.two_ranges()
             && va >> (64 - self.mmu.config().t0sz) != 0
         {
+            // The fault precedes the walk. An earlier one may have left a level.
+            self.last_fault_level
+                .store(0, std::sync::atomic::Ordering::Relaxed);
             return Err(ArmError::MemoryError(MemoryFaultInfo {
                 address: va,
                 access: if is_execute {

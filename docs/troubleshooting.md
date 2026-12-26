@@ -138,9 +138,8 @@ Also check the required cross-compiler or assembler. APX comparison remains spec
 
 First confirm that `smir-jit` was compiled and `RAX_NO_JIT` is not set. Then consider admission boundaries:
 
-- unsupported SMIR operation;
-- memory, FP/SIMD, APX register, virtual-temporary, or flag-contract restrictions on x86-on-AArch64;
-- locked/RMW operations and double-width division of x86-64 guests on AArch64 hosts (x86-64 hosts compile both);
+- unsupported SMIR operation (x86 guests on AArch64 hosts call the interpreter for it within the region);
+- virtual-8086 mode of x86 guests on AArch64 hosts;
 - replay-sensitive, fence, memory, or control-flow boundaries on RV64;
 - a frontier-less spin loop;
 - a region previously memoized as ineligible;
@@ -157,7 +156,7 @@ Compare native regions with the interpreter at run time:
 RAX_JIT_VERIFY=1 ./target/release/rax ...
 ```
 
-In `rax`, this checks AArch64 guests on x86-64 and AArch64 hosts, and x86-64 guests on x86-64 hosts. In `rax-user` it also checks RISC-V and 32-bit Arm programs. RISC-V, Hexagon and 32-bit Arm machines are not checked. For them, compare a run with `RAX_NO_JIT=1`. See [`RAX_JIT_VERIFY`](reference/environment-variables.md#rax_jit_verify).
+In `rax`, this checks x86-64, AArch64, 32-bit Arm, Cortex-M, RISC-V and Hexagon guests on x86-64 and AArch64 hosts, and in the Rust library eBPF programs. AArch64, Cortex-M and RISC-V machines with several vCPUs, and HVM clusters of several Hexagon virtual processors are not checked, nor are x86-64 machines with several vCPUs on AArch64 hosts. For them, compare a run with `RAX_NO_JIT=1`. See [`RAX_JIT_VERIFY`](reference/environment-variables.md#rax_jit_verify).
 
 Then reduce the guest to the smallest region and run the corresponding SMIR/JIT integration target. A mismatch can originate in lifting, optimization, register allocation, lowering, helper calls, state import/export, or the direct interpreter reference; do not assume the lowerer is the only candidate.
 

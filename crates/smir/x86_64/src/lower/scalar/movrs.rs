@@ -4,8 +4,9 @@ use super::*;
 use std::collections::HashMap;
 
 impl X86_64Lowerer {
-    /// Lower a MOVRS load to guest RSP/RBP through the helper's canonical
-    /// `GuestRegs` destination path rather than mapping it onto host RSP/RBP.
+    /// Lower a MOVRS load to guest RSP/RBP through the `GuestRegs` destination
+    /// of the access rather than mapping it onto host RSP/RBP. The access also
+    /// updates the copy of guest RBP in the native frame.
     pub(crate) fn try_lower_jit_movrs_state_backed(
         &mut self,
         block: &SmirBlock,
@@ -43,15 +44,6 @@ impl X86_64Lowerer {
             sign,
             0,
         )?;
-        if Self::x86_gpr_index(dst) == Some(5) {
-            self.emit_load_state_ptr_rax();
-            {
-                let mut emitter = X86Emitter::new(&mut self.code);
-                emitter.emit_mov_rr(PhysReg::Rcx, PhysReg::Rax, OpWidth::W64);
-            }
-            self.emit_sync_saved_rbp_from_state(PhysReg::Rcx);
-            self.emit_reload_all(PhysReg::Rcx);
-        }
         Ok(Some(consumed))
     }
 

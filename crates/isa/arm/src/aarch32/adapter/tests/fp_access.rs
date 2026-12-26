@@ -113,16 +113,14 @@ fn fp_undefined_frame_saves_old_state_and_applies_handler_te_ee_and_it_reset() {
 
 #[test]
 fn unsupported_decoded_instruction_retains_host_error_and_no_retirement() {
-    for raw in [0xf101_0200, 0xfe12_0044] {
-        // SETEND BE and CDP2 p0.
-        let (mut vcpu, _) = new_vcpu(&[raw]);
-        assert!(matches!(
-            vcpu.step_insn(),
-            Err(Error::InvalidInstruction { pc: CODE, .. })
-        ));
-        assert_eq!(vcpu.current_pc(), CODE);
-        assert_eq!(vcpu.instruction_count(), 0);
-    }
+    // CDP2 p0
+    let (mut vcpu, _) = new_vcpu(&[0xfe12_0044]);
+    assert!(matches!(
+        vcpu.step_insn(),
+        Err(Error::InvalidInstruction { pc: CODE, .. })
+    ));
+    assert_eq!(vcpu.current_pc(), CODE);
+    assert_eq!(vcpu.instruction_count(), 0);
 }
 
 #[test]

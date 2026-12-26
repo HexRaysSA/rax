@@ -46,6 +46,16 @@ impl X86_64Lowerer {
                 _ => unreachable!("validated VEX scalar floating store ends with Store"),
             },
         };
+        if self.try_emit_vex_scalar_move_operand(
+            block,
+            index,
+            encoding.kind == X86VexScalarFpMemoryKind::Load,
+            address,
+            encoding.memory_width.bytes(),
+            encoding.vector,
+        )? {
+            return Ok(Some(sequence.consumed));
+        }
         self.emit_jit_vector_scratch_scalar_memory_transfer(
             block.ops[index].guest_pc,
             encoding.kind == X86VexScalarFpMemoryKind::Load,

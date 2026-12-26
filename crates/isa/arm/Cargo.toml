@@ -17,7 +17,7 @@ default = ["vcpu"]
 # emulation drives the CPUs directly and leaves this out.
 vcpu = ["dep:rax-checkpoint", "dep:rax-contracts", "dep:vm-memory"]
 test-instrumentation = []
-smir-jit = ["rax-smir/jit", "rax-smir-interpreter/jit"]
+smir-jit = ["dep:vm-memory", "rax-smir/jit", "rax-smir-interpreter/jit"]
 
 [dependencies]
 rax-checkpoint = { workspace = true, optional = true }

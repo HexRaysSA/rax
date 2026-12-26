@@ -2,8 +2,7 @@
 
 use crate::regalloc::PhysReg;
 use crate::{
-    LowerError, X86_GUEST_CPUID_TBM_OFFSET, X86_GUEST_CR0_OFFSET, X86_GUEST_CS_L_OFFSET,
-    X86_GUEST_RFLAGS_OFFSET,
+    LowerError, X86_GUEST_CPUID_TBM_OFFSET, X86_GUEST_CR0_OFFSET, X86_GUEST_RFLAGS_OFFSET,
 };
 use rax_smir::ir::ops::SmirOp;
 use rax_smir::ir::types::{DispSize, OpWidth};
@@ -12,11 +11,9 @@ use super::{X86_64Lowerer, X86Cond, X86Emitter};
 
 impl X86_64Lowerer {
     /// Continue only while CPUID.TBM is enabled and the live guest is in
-    /// protected, non-virtual-8086 64-bit mode. Compatibility mode is
-    /// architecturally valid for TBM, but its WIG/address-size behavior is
-    /// outside the strict x86-64 lifter and therefore deoptimizes to direct
-    /// execution. Failure restores native RAX/RFLAGS and exits at the source
-    /// instruction PC without committing guarded work.
+    /// protected, non-virtual-8086 mode with the code size of the function.
+    /// Failure restores native RAX/RFLAGS and exits at the source instruction
+    /// PC without committing guarded work.
     pub(crate) fn emit_x86_require_tbm(&mut self, op: &SmirOp) -> Result<(), LowerError> {
         if !self.jit_fault_deopt_guards {
             return Err(LowerError::UnsupportedOp {
@@ -48,10 +45,7 @@ impl X86_64Lowerer {
             );
         }
         let real_mode = self.emit_jcc_placeholder(X86Cond::E);
-        self.code.emit_bytes(&[0x48, 0x83, 0xB8]); // cmp qword [rax+cs_l],0
-        self.code.emit_u32(X86_GUEST_CS_L_OFFSET as u32);
-        self.code.emit_u8(0);
-        let compatibility_mode = self.emit_jcc_placeholder(X86Cond::E);
+        let other_mode = self.emit_jump_if_code_mode(false);
         {
             let mut emitter = X86Emitter::new(&mut self.code);
             emitter.emit_test_mi_disp(
@@ -66,7 +60,7 @@ impl X86_64Lowerer {
 
         self.patch_rel32_to_current(feature_absent)?;
         self.patch_rel32_to_current(real_mode)?;
-        self.patch_rel32_to_current(compatibility_mode)?;
+        self.patch_rel32_to_current(other_mode)?;
         self.code.emit_u8(0x58); // pop rax
         self.code.emit_u8(0x9D); // popfq
         self.emit_native_exit(op.guest_pc);

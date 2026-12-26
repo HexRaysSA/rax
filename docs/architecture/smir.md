@@ -45,7 +45,7 @@ Each architecture-specific lifter translates a decoded guest instruction or regi
 
 - x86-64 covers scalar and vector code and newer APX forms. Hot regions run natively, as they do for AArch64, RISC-V and AArch32/Thumb guests;
 - AArch64 supplies scalar, control-flow, floating-point, and expanding NEON lifting, with selected native AArch64 validation;
-- [AArch32](../../crates/smir/src/lift/arm/aarch32/) and [Thumb](../../crates/smir/src/lift/arm/thumb/) have separate lifters that feed native execution. `rax-user` compiles multi-block regions from them;
+- [AArch32](../../crates/smir/src/lift/arm/aarch32/) and [Thumb](../../crates/smir/src/lift/arm/thumb/) have separate lifters for SMIR analysis, the oracle and block-level native tests. [Hot regions](#aarch32-and-thumb-regions) do not use them;
 - Hexagon has broad scalar/HVX lift coverage tested against its interpreter;
 - RISC-V has broad scalar, FP, vector, CSR, bit-manipulation, and crypto lift coverage tested against its interpreter;
 - eBPF (`crates/smir/src/lift/ebpf/`) lifts IETF RFC 9669 (little- and big-endian) and Solana `SBPF` (`V0`–`V4`) instructions and functions into SMIR, tested against `EbpfCpu`, the Linux kernel, `bpf_conformance`, and the pinned Anza interpreter at `O0`, `O1`, and `O2`.
@@ -69,18 +69,21 @@ The x86 direct engine and SMIR explicitly share x87 data semantics in
 The direct wrapper supplies its own fault delivery and state-image accesses.
 Their agreement tests check integration and lifting, while hardware/QEMU
 comparisons are needed to test the shared implementation independently.
+The same applies to x86 vector instructions that use MXCSR, which the direct
+engine [executes through their SMIR operations](x86_64/README.md#floating-point-and-vector-execution)
+when their operands are not ordinary numbers.
 
 ## Optimizer
 
-The documented optimizer includes O0/O1/O2-style levels and transformations such as:
+The [optimizer](../../crates/smir/src/optimize/) has the levels O0, O1 and O2. O1 removes dead operations and flag updates and propagates constants and copies within blocks. O2 adds
 
-- liveness and frontier-aware state analysis;
-- dead-code elimination;
-- dead-flag elimination;
-- copy propagation;
-- constant folding;
-- branch folding;
-- simplification constrained by exits and observable state.
+- folding, strength reduction and the other block passes of the [registry](../../crates/smir/src/optimize/registry.rs), which simplify scalar operations from known bits and older definitions, remove comparisons whose flags another operation sets, and move computed AArch64 addresses into the loads and stores that use them;
+- value numbering over all blocks of a region, which removes repeated writes and comparisons and decides conditional branches;
+- branch folding and block merging.
+
+The passes repeat in rounds until none of them changes the function. Region compilers call `optimize_region` with a `RegionContract`. It states whether control can enter blocks other than the first, where the interpreter runs guest code in the middle of the region, where native code can stop, and whether the list of blocks has to stay as it is. The [specification](../specifications/smir/09-optimization.md) describes the passes, the contract and the liveness rules.
+
+Builds with debug assertions [validate](../../crates/smir/src/ir/validate.rs) the function after the passes. Random programs in `rax-smir-interpreter` compare the interpretation of unoptimized functions with that after each pass and after each level.
 
 An optimizer may remove an operation only when no architectural exit, exception, callback, memory effect, or helper can observe it. Lazy flags require special care: an apparently dead flag calculation can become live at a later condition, push-flags, exception, or region exit.
 
@@ -132,61 +135,220 @@ Native code needs a build with `smir-jit`, which is a default feature of the roo
 
 | Guest | x86-64 host | AArch64 host |
 |---|---|---|
-| x86-64 and i386 | [scalar, memory, atomic and selected vector code](#x86-guest-on-x86-64-host) | [scalar integer code with selected loads and stores](#x86-guest-on-aarch64-host) |
+| x86-64 and i386 | [scalar, memory, vector, floating-point, MMX and x87 code](#x86-guest-on-x86-64-host) | [scalar, memory, vector, floating-point, MMX and x87 code](#x86-guest-on-aarch64-host) |
 | AArch64 | yes | yes |
 | RISC-V | yes | yes |
-| Hexagon | yes, whole packets | yes, whole packets |
-| 32-bit Arm programs in `rax-user` | yes | yes |
-| 32-bit Arm machines in `rax` | S3C64xx board only, on Linux, with one vCPU, a wall clock and no `--trace` or `--profile` | no |
-| eBPF, Cortex-M, ARM926 and S5L8900 | no | no |
+| Hexagon | yes, regions of whole packets | yes, regions of whole packets |
+| 32-bit Arm programs in `rax-user` | [yes](#aarch32-and-thumb-regions) | yes |
+| 32-bit Arm machines in `rax`: S3C64xx, ARM926 and S5L8900 boards | yes, without `--trace`, `--profile` and an attached debugger | yes, under the same conditions |
+| eBPF and Solana SBPF | [yes, whole programs](#ebpf-and-solana-sbpf-native-code) | yes, whole programs |
+| Cortex-M | [yes](#cortex-m-regions) | yes |
 
-With its `jit` feature the [C API](../../capi/README.md) also compiles single A32 and Thumb instructions on x86-64 hosts.
+With its `jit` feature the [C API](../../capi/README.md) has the native code of all its guests on both hosts, in the engines of system and user mode and in the vCPUs of a `rax_vm`. Its README lists the runs that use only the interpreter.
 
 ## x86 guest on x86-64 host
 
-The documented production gate admits a broad scalar integer/control-flow core, eligible memory operations, and a whitelist of vector/crypto operations. Locked read-modify-write instructions, `CMPXCHG`, and `DIV`/`IDIV` of every width also run natively. They return to the interpreter for MMIO, for pages with compiled code, and for a divide by zero or a quotient overflow. Host ISA features are checked before emitting native instructions that require them. Guest MXCSR and floating-point behavior must be honored for admitted FP/SIMD operations.
+The region runtime translates 64-bit, 32-bit and 16-bit code of machines and of `rax-user` processes. Virtual-8086 mode runs in the interpreter. A region is the code that its entry reaches through fallthrough, direct branches and calls within 4096 bytes. The [planner](../../crates/isa/x86_64/src/cpu/jit/planner.rs) chooses how each instruction runs, so an instruction without native code does not keep its neighbors out of a region:
 
-FS/GS-relative memory and other complex accesses can use MMU/runtime helpers. A helper must return a clean fault or exit rather than allowing native execution to run past an architecturally faulting access.
+- Host code. It can call a helper, for example for `FSIN` or a system register. The lowerer checks the processor for every extension that it uses.
+- Host code [through a stack frame](../../crates/smir/x86_64/src/lower/staged/mod.rs), if the usual lowerer refuses the instruction. Guest registers and flags change only after the last memory access.
+- [VEX instructions for an EVEX instruction](../../crates/smir/x86_64/src/lower/split/mod.rs), on a processor with AVX2, FMA and F16C and without AVX-512. Two 256-bit operations replace a 512-bit one, and vectors of zeros and ones replace the opmasks. An instruction without such a sequence calls a helper that evaluates its SMIR operations. VEX and SSE instructions that the usual lowerer refuses use the same code.
+- A call of the interpreter in the middle of the region. The region continues behind the instruction unless that one changes the mode, the address space, whether all segments start at address 0, or something else that the code was compiled for. Loads of segment and descriptor table registers outside 64-bit mode run this way, and `MASKMOVQ` and `UMONITOR` in 16-bit code. On a processor with AVX-512, so do EVEX instructions that it does not have.
+- An exit in front of the instruction. Only `HLT`, `INS`, `OUTS`, `SYSCALL`, `SYSRET`, `IRET` and far transfers need one. A [function of the runtime](../../crates/isa/x86_64/src/cpu/jit/privilege_transfer.rs) executes `SYSCALL`, `SYSRETQ` and `IRETQ` of 64-bit machines there, and native code goes on in the region behind the instruction. The interpreter gets such an instruction if it faults, and all others.
 
-A guest call can be represented as an interpreter call-out followed by native-region resumption. `RAX_JIT_NO_CALL=1` restores the conservative behavior in which a call terminates the region. With `RAX_JIT_NO_MEM=1` as well, memory operations are excluded and only register code runs natively. `RAX_JIT_NO_MEM=1` alone has no effect on x86 guests.
+The interpreter also executes every encoding that raises `#UD` or `#NM` on the guest CPU, for example because an extension or the vector registers are turned off. The enabled extensions and registers are part of the key of a region.
+
+`cargo test -p rax-isa-x86_64 --features smir-jit --lib -- census::mode --nocapture` counts the encodings of each kind. It fails if an instruction cannot be part of a region.
+
+RAX, RCX, RDX, RBX, RSI, RDI and R8 to R15 live in the host registers of the same name, and RSP, RBP and R16 to R31 in memory. RFLAGS holds the guest's status flags and DF. XMM, YMM and, with AVX-512, ZMM and opmask registers live in the host registers only while a region uses them. MXCSR of the host holds the guest's value meanwhile. If it unmasks an exception, the instructions that can raise it call the interpreter. In a region with vector registers, the interpreter runs an `FXRSTOR` or `XRSTOR` that unmasks an exception. It also runs every instruction that leaves an unmasked x87 exception pending, and a region with MMX instructions does not start while one is pending, because native MMX instructions do not raise the `#MF`.
+
+In 64-bit code, [`CLI`, `STI`, `CLAC`, `STAC`, `PUSHFQ`, `POPFQ`](../../crates/smir/x86_64/src/lower/jit/kernel_control.rs) and `SWAPGS` run without a helper, and the region continues behind them. This holds at CPL 0, and for `PUSHFQ` and `POPFQ` at each level. A helper runs a `POPFQ` that changes a system flag other than IF, or that finds RFLAGS.AC set. The region ends in front of an instruction that faults.
+
+Loads and stores, also those of vector registers, probe a 1024-entry inline TLB. User code, supervisor code and supervisor code between `STAC` and `CLAC` have one each, so that a system call leaves the entries of the program in place. After a miss, a helper performs the access and fills the entry. An access that faults, that reaches a device or that writes to a page with compiled code goes to the interpreter before the instruction has changed any state. The same holds for `LOCK` instructions, `CMPXCHG` and `DIV`/`IDIV`, and for a divide by zero or a quotient overflow. The comparison with the tag of the page also finds a vector operand that has to be aligned and is not. The interpreter then raises the `#GP`. Outside 64-bit mode, addresses add the segment bases and wrap at 16 or 32 bits.
+
+An SSE or VEX instruction with a memory operand [runs with the address in host memory](../../crates/smir/x86_64/src/lower/jit/vector_operand.rs) if its page is in the inline TLB, so no vector register is copied. This holds for operands that the instruction accesses as a whole, in regions without ZMM and opmask registers. All others load the operand into a slot of the region state first.
+
+A string instruction [does the same](../../crates/smir/x86_64/src/lower/jit/string_operand.rs) if its pages are in the inline TLB. This holds for one element in either direction, and for `REP MOVS` and `REP STOS` with DF = 0 if each operand lies in one page. A helper runs the other repeated instructions and those of 16-bit code, and enters its pages in the inline TLB.
+
+The x87 registers and the environment stay in the region state. An x87 instruction [loads its operands onto the FPU of the host](../../crates/smir/x86_64/src/lower/jit/x87_data.rs), runs there with the control word of the guest and stores the result, the flags and the tags. `FLDCW`, `FNSTCW` and `FNSTSW` with a memory operand copy a word of the state. A helper with the shared software implementation runs an instruction with an empty operand, a full stack, an unmasked or pending exception, or an operand that is not in the inline TLB. It also runs `FBLD`, `FBSTP`, `FXTRACT`, `FSCALE`, `FPREM`, `FPREM1` and the transcendental instructions, and every x87 instruction in a region with MMX instructions, whose registers occupy the FPU of the host.
+
+A `LOCK` instruction, `XCHG`, `CMPXCHG8B` or `CMPXCHG16B` that finds its page in the inline TLB runs as a [`LOCK` instruction of the host](../../crates/smir/x86_64/src/lower/staged/atomic.rs) on the guest RAM. `ADC`, `SBB`, `AND` and the others without a host instruction that returns the old value repeat `LOCK CMPXCHG` until no other processor has changed the operand in between. The first access to a page calls a helper, which enters the page in the inline TLB. An operand that is not aligned to its size always takes the helper. The helper and the interpreter access such an operand under a lock of the emulator, which an instruction of the host does not observe. `BT`, `BTS`, `BTR` and `BTC` with a bit offset in a register compute the address of the element first and then use the inline TLB as well.
+
+Regions are compact, because the code that they rarely run exists once. [Shared sequences](../../crates/smir/x86_64/src/lower/jit/shared.rs) at the end of a region save and restore the registers, call the helper for an access that missed the inline TLB, call other regions and leave the region. Only code in a loop has the lookup in the inline TLB at each access. [Code outside a loop](../../crates/smir/x86_64/src/lower/jit/compact.rs) calls a shared one. Integer operations on RSP, RBP and R16 to R31 [change the register in memory](../../crates/smir/x86_64/src/lower/state_backed/in_place.rs), and one addition counts all [instructions that completed](../../crates/smir/x86_64/src/lower/retirement.rs) since the last place where native code can stop. On average a region needs 44 bytes for each guest instruction, measured over the 711 regions of the [optimizer fixtures](../../crates/isa/x86_64/src/cpu/jit/tests/optimized_programs/fixtures.rs).
+
+Adjacent `PUSH`, `POP` and `MOV` instructions with one base register [share a lookup](../../crates/smir/x86_64/src/lower/jit/access_run.rs) in the inline TLB if their operands lie within 64 bytes. If the page is not there, or if the operands are in two pages, the instructions run one by one, so that each fault belongs to its own instruction. A lookup changes the flags of the host. The [flags of the guest](../../crates/smir/x86_64/src/lower/jit/status_flags.rs) stay in a stack slot between two lookups with no instruction in between that uses them.
+
+A region that accesses plain RAM is compiled without the SMIR optimizer. Its lowerer is built for the operations as the lifter emits them. With the optimizer, 406 of these 711 regions are larger and 47 are smaller, compilation takes 47% longer, and the shell loop below needs 7% more host instructions. A region that cannot be compiled this way uses optimization level 2.
+
+A region ends at a call, at a return and at a branch that leaves it. If the region behind that place has [run before](../../crates/isa/x86_64/src/cpu/jit/chain.rs), native code [continues there directly](../../crates/smir/src/runtime/x86_64/chain.rs), with the guest registers still in the host registers. The caller has a second entry behind each call for the return. This holds for regions that only compute with registers, also those of the x87 FPU, and guest memory, and for those with the kernel instructions above. A region [loads the vector registers that it uses](../../crates/smir/x86_64/src/lower/vector/frame.rs) at its start and stores those that it changes at its end. Regions with other state, regions with ZMM or opmask registers on an AVX-512 host and all regions while APX is enabled go on through the run loop. The run loop also takes over after 16384 instructions, and after a store to a page with compiled code.
+
+The regions that can follow each other are in a table for each address space and privilege level, and the last eight tables are kept. A system call and a switch between two processes therefore find their regions again. The first use of a region in a new address space, for example after `fork`, compares the physical pages of its code and needs no compilation.
+
+The shell of BusyBox runs a loop with 200000 passes in 7.5 s of processor time this way. It needs 23.9 s if native code calls the callee [through the runtime](../../crates/isa/x86_64/src/cpu/jit/control_transfer/call.rs) and each region returns to it (Rosetta on an Apple M-series host, `opt-level = 2`).
+
+Invalidations and changes of code from outside of the CPU work as on [AArch64 hosts](#x86-guest-on-aarch64-host): `INVLPG`, `INVPCID` and a load of CR3 do not discard regions, and the regions compare their code with the memory behind the next serializing instruction. If that instruction is a `CPUID`, a `SERIALIZE` or a write to a debug register, native code [leaves the region behind it](../../crates/smir/x86_64/src/lower/system/serialize.rs) when a comparison or a request of another CPU is pending.
+
+`RAX_JIT_NO_CHAIN=1` selects that older way. A region then contains the code behind a call as well, as a region does whose blocks exchange values outside of the guest registers. `RAX_JIT_NO_CALL=1` ends a region in front of a call, and `RAX_JIT_NO_MEM=1` in front of every access to memory. Each variable works alone.
 
 ## x86 guest on AArch64 host
 
-The integrated cross-host path is intentionally narrower. It maps the ordinary x86 GPRs onto AArch64 registers and bridges condition flags through PSTATE/NZCV plus explicit preservation of the remaining RFLAGS state.
+The [region runtime](../../crates/isa/x86_64/src/cpu/jit/aarch64/mod.rs) translates 64-bit, 32-bit and 16-bit code of machines and of `rax-user` processes. Virtual-8086 mode runs in the interpreter. A region is the code that its entry reaches through fallthrough and direct branches within 4096 bytes, at most 512 instructions. One instruction never prevents a region, because each instruction runs in one of these ways:
 
-Zero-extended 4- and 8-byte loads and 1- to 8-byte stores of these GPRs are admitted and run through helpers. This path does not read `RAX_JIT_NO_CALL` or `RAX_JIT_NO_MEM`.
+- Host code from [`lower/aarch64/x86`](../../crates/smir/src/lower/aarch64/x86/mod.rs) or, for [vector and floating-point instructions](#vector-floating-point-mmx-and-x87-instructions), from `lower/aarch64/x86_simd`.
+- A helper call for the operations of a vector or x87 instruction.
+- A call of the interpreter in the middle of the region. The region continues behind the instruction unless that one changes the mode, a segment, the address space or something else that the code was compiled for. In that case, for example after a far transfer or a load of CR3, native code goes on in the region that the runtime has for the new address. Most system instructions, port I/O, far transfers, `BOUND`, `INTO`, `ARPL` and `ENTER` with nested frames run this way.
+- A call of a [function of the runtime](../../crates/isa/x86_64/src/cpu/jit/aarch64/transfer.rs) that does the same without the interpreter. `SYSCALL`, `SYSRETQ` and `IRETQ` of 64-bit kernels run this way, and `REP MOVS` and `REP STOS` that move at least 64 elements upwards in flat 64-bit memory. The interpreter gets a transfer that faults and every `SYSCALL` in `rax-user`. If the function cannot copy an element, for example because of a page fault or because this CPU has compiled code in the destination page, the interpreter continues with that element.
+- An exit in front of the instruction. Only `HLT` needs one, unless it is the first instruction.
 
-Current documented rejection conditions include:
+`cargo test -p rax-isa-x86_64 --features smir-jit --lib -- census::mode --nocapture` counts the encodings of each kind.
 
-- other memory forms, such as 1- and 2-byte, sign-extended and SIMD loads;
-- locked operations and `DIV`/`IDIV`;
-- FP/SIMD;
-- APX extended registers;
-- unrepresentable flag contracts;
-- virtual temporary requirements beyond the path’s mapping;
-- operations without a safe state/exit model.
+RAX to R15 live in X0 to X15, and R16 to R31 in memory. PSTATE holds SF, ZF, CF and OF, and CF equals the host's carry flag. Two more host registers hold AF and PF. An operation computes only the flags that a later instruction or an exit can observe. It also reproduces the values that the interpreter gives to architecturally undefined flags, so that both tiers continue a program identically.
 
-This is a selective native tier, not full x86 dynamic translation on Arm.
+Frequent system instructions have [host code](../../crates/smir/src/lower/aarch64/x86/privileged.rs) as well: `CLI`, `STI`, `CLAC`, `STAC`, `SWAPGS`, `PUSHF`, `POPF` unless it changes a flag other than IF that matters to the runtime, `RDFSBASE` and its relatives, reads of CR0, CR2, CR3 and CR4, and stores of segment selectors. The [runtime](../../crates/isa/x86_64/src/cpu/jit/aarch64/system.rs) decides from the mode, the privilege level, IOPL and CR4 which of them can complete. The interpreter runs the others and raises the exception.
+
+Loads and stores probe the 1024-entry inline TLB of the software MMU. A naturally aligned operand, or one of a single byte, needs only one comparison with the tag of its page. The code for the others is at the end of the region and tests the page of the last byte. Where software has to order the accesses, every operand of several bytes has this longer test. After a miss, a helper performs the access and fills the entry. User code, supervisor code and supervisor code between `STAC` and `CLAC` have an inline TLB each, so that a system call leaves the entries of the program in place. On both hosts, a load of CR3 removes only the pages that are [not global](../../crates/isa/x86_64/src/memory/fast_tlb.rs). An access that faults, that reaches a device or that writes to a page with compiled code goes to the interpreter before the instruction has changed any state. The runtime delivers a page fault of a machine at once, and native code continues in the handler of the guest. `LOCK` instructions, `XCHG`, `CMPXCHG8B`, `CMPXCHG16B` and `CMPccXADD` use FEAT_LSE. Without that feature, or if the operand is not naturally aligned, the interpreter executes them. The interpreter also executes a 64-bit `DIV` or `IDIV` whose dividend needs more than 64 bits, and every division that faults. [`PUSHA` and `POPA`](../../crates/smir/src/lower/aarch64/x86/legacy.rs) look up their eight operands together, and the interpreter executes them if the operands are not in one page. Repeated string instructions commit their registers after each element. A region ends in front of a repeated `MOVS` or `STOS` that needs the interpreter and may overwrite itself, so that a later fault still belongs to the original instruction.
+
+In 64-bit mode, integer loads and stores through one base register, a copy of it or a value at a constant distance [share a lookup](../../crates/smir/src/lower/aarch64/x86/windows.rs) in the inline TLB. The first of them tests whether all bytes that they access, at most 256, are in one page of the TLB. If not, each access looks up its own address, so that it faults at its own instruction. A shared lookup ends at every instruction that can call the interpreter or change the access rights, and where control can come from two places.
+
+Calls, returns and indirect branches [continue in other regions](../../crates/isa/x86_64/src/cpu/jit/aarch64/jump_cache.rs) through a jump cache of 16384 guest addresses. An address can be in one of four entries. After a miss, native code calls the runtime, which searches the table of all regions and adds the result to the cache. If the guest cannot fetch the instruction there, the runtime delivers the page fault, and native code continues in the handler. Code without a region goes to the interpreter, which counts its visits until it is hot enough to compile. Regions with and without vector code can continue in each other. Each mode and privilege level has its own cache. The kernel has one for all address spaces, because its pages are global, and the last programs have one each. When an address space returns, the runtime translates the pages of the code in its cache again and keeps the regions if they are at the same places. The regions of an older address space come back page by page, also for another process that has the same code at the same place, such as a child after `fork`. In `rax-user`, a system call ends the run of the CPU. The inline TLB and the jump cache stay valid for the next run until the [address space changes](user-mode/core.md), and the first instruction of each run counts as a visit, because no branch leads to it. Backward edges check the instruction budget and requests of other threads.
+
+A region [stays compiled](../../crates/isa/x86_64/src/cpu/jit/translations.rs) after its address space or its translation is gone. It runs again, also under another CR3, when the page tables map its address to the same bytes. If they map it to the same physical pages and nobody has written to them, the runtime finds that out without a new translation. `INVLPG` and a load of CR3 therefore do not discard regions. The next use of a region compares the physical pages of its code and [the bytes there](../../crates/isa/x86_64/src/cpu/jit/aarch64/source.rs).
+
+Stores of all CPUs, stores of devices and stores through `rax_memory::reservations` drop the regions of the page. The owner of a CPU can also store to the guest memory directly while the CPU does not run. The guest executes the new code behind its next serializing instruction (Intel SDM Vol. 3A, "Serializing Instructions"): a write to a control or debug register, `INVLPG`, `INVPCID`, `INVD`, `WBINVD`, `LGDT`, `LIDT`, `LLDT`, `LTR`, `WRMSR`, `CPUID`, `IRET` or `SERIALIZE`. The first of them after each call of `run` requires the comparison for every region, and the regions with the same code stay. An owner that reports all its stores says so with `VCpu::set_owner_reports_stores`, as the VMM does, and saves these comparisons. Native code of another CPU can hold a host pointer to a page from before the page had code, and it stores through that pointer without a report until it takes `kick_bits::TLB`. Therefore each serializing instruction also requires the comparison from the time at which a CPU registers a new page with code until `CodePageDirectory::peers_report_stores` confirms that no such pointer is in use. Another host thread that stores to code while the CPU runs has to use `rax_memory::reservations`.
+
+While several threads run the CPUs of a guest, host code has to keep the order of x86 memory accesses. [`rax_memory::ordering`](../../crates/memory/src/ordering.rs) chooses between the hardware mode of Apple Silicon, `LDAPR` and `STLR`, and barriers. Accesses of one vCPU need none of them. [`--tso-policy`](../reference/command-line.md#scheduling-and-time) overrides the choice.
+
+### Vector, floating-point, MMX and x87 instructions
+
+[`lower/aarch64/x86_simd`](../../crates/smir/src/lower/aarch64/x86_simd/mod.rs) lowers a guest instruction as a whole, not one SMIR operation at a time. It covers SSE to SSE4.2, SSE4a, AVX, AVX2, FMA, F16C, AES, SHA, PCLMULQDQ, GFNI, XOP, AVX-512 with opmasks and embedded rounding, the AVX10.2 forms that SMIR has, MMX and x87. Bits 127:0 of XMM0 to XMM15 live in V0 to V15 while a region runs. The other vector bits, opmask registers, MXCSR, MMX and x87 state are in [`X86A64ExtState`](../../crates/smir/src/abi/aarch64/x86_guest.rs).
+
+An instruction runs in one of three ways:
+
+- Inline code. It checks for operands for which the two architectures give different results, for example a NaN operand or a conversion out of range, before it changes guest state, and passes them to the helper.
+- One call of a [helper](../../crates/smir/interpreter/src/runtime/x86_guest.rs) that executes the SMIR operations of the instruction in the SMIR interpreter. The region continues after it. Only the x87 transcendental instructions have no inline form.
+- The interpreter of the vCPU, if the instruction raises an exception. The region leaves the instruction in its initial state and has stored none of its operands, because it checks all of them before the first store.
+
+CR0.EM, CR0.TS, CR4.OSFXSR, CR4.OSXSAVE and XCR0 decide which vector registers a program may use. They are part of the key of a region, so its code does not check them. An instruction that they stop runs in the interpreter, which raises `#UD` or `#NM`.
+
+`FPCR` holds the rounding control, DAZ and FTZ of MXCSR. With FEAT_AFP it also lets scalar instructions keep the upper elements of their destination. `FPSR` collects the exception flags that MXCSR receives when the region ends. If MXCSR unmasks an exception, the region is compiled without inline arithmetic, because only the helper finds the exception before it writes a result. x87 arithmetic, square roots and remainders use integer routines for normal numbers and zeros with 53-bit and 64-bit precision and rounding to nearest. Conversions to integers and decimal numbers support every rounding mode. Other operands and modes use the helper.
+
+Outside 64-bit mode, addresses add the segment bases and wrap at 16 or 32 bits. A legacy SSE instruction whose 16-byte memory operand has to be aligned checks this together with the inline TLB: the comparison with the tag of the page includes the low bits of the address. An inline load with an opmask reads its complete operand. The helper executes the instruction only if a part of the operand is not in accessible RAM, because an element that is masked off must not fault.
+
+The emitter carries two kinds of knowledge from one instruction to the next and through branches. Nothing is known behind an instruction that the interpreter of the vCPU has executed.
+
+- A VEX or EVEX instruction clears the register above its result. The emitter follows [which upper parts are already zero](../../crates/smir/src/lower/aarch64/x86_simd/zero.rs) and omits the stores that would clear them again.
+- V16 to V31 [keep parts of vector registers and constants](../../crates/smir/src/lower/aarch64/x86_simd/kept.rs) that an instruction has loaded or stored, so that later ones do not load them. Every change also goes to memory, and code can leave the region at any point.
+
+A region with a loop is emitted twice. The first result shows which values the loop loads and what is zero at its end. The second one loads these values in front of the loop. If the loop clears parts that are not zero at its start, its first iteration gets [its own code](../../crates/smir/src/lower/aarch64/x86/peel.rs), and the later iterations contain no such stores.
+
+The tests in `crates/smir/interpreter/src/runtime/x86_guest/tests/` run each lifted encoding of their templates natively and in the SMIR interpreter from the same random states and compare the registers, status flags and memory. `cargo test -p rax-smir-interpreter --features jit --lib -- x86_guest --nocapture` also prints how many instructions run inline and through the helper. The region tests in `crates/isa/x86_64/src/cpu/jit/tests/` compare with the direct x86-64 CPU: `census/` all encodings with ordinary operands, `aarch64/vectors.rs` vector instructions with random state, `aarch64/vector_zero.rs` branches and loops over instructions that use the same few vector registers, `aarch64/vector_programs.rs` longer programs, operands at the end of a mapping and stores to the running code, `aarch64/vector_loops.rs` loops of any encodings that fault, change their own code or load other control registers, and `aarch64/stress.rs` loops with calls in slices of one or more instructions, with segment bases, alignment checks and stores to the running code. `aarch64/census.rs` also checks that the encodings that the census counts as native run without the interpreter.
 
 ## AArch64 guest execution
 
-AArch64 guest instructions are lifted and lowered to native code on AArch64 and x86-64 hosts. Both hosts share one region compiler, `crates/isa/arm/src/aarch64/jit/compile.rs`. The software AArch64 vCPU and the `rax-user` CPU adapter promote hot loops and branch targets to multi-block regions automatically, and return to the interpreter at any instruction or access that a region cannot complete. Dedicated tests exercise scalar integer, scalar floating-point, NEON, and memory cases.
+The software AArch64 vCPU and the `rax-user` CPU adapter compile hot code to native regions on AArch64 and x86-64 hosts. Both hosts share one [region compiler and runtime](../../crates/isa/arm/src/aarch64/jit/mod.rs). A region is the code reachable from an entry by fallthrough, direct branches and calls, with the code after the calls, up to 512 instructions, 128 blocks and 4 pages. It leaves out code that the CPU [has not executed yet](../../crates/isa/arm/src/aarch64/jit/executed.rs), which is mostly error handling. A return compares its target with the calls inside the region, at most four of them, before it leaves. Any other branch to a register does the same with the targets that it has led to at least every fourth time, and their code belongs to the region.
 
-Loads and stores of general-purpose, D, and Q registers, including `LDR` (literal), and `LDP`/`STP` of general-purpose, S, D, and Q registers, first probe a 1024-entry inline TLB of plain-RAM pages. One probe covers a whole register pair. A miss calls a checked helper, which completes the access and fills the TLB, or refuses it. A refused access exits at its own guest PC with registers, flags, and memory unchanged; the region compiler sets `FunctionAttrs::precise_memory_exits` so that the optimizer keeps every register and flag write that such an exit can observe. The TLB stays empty for MMIO, pages with a Device memory type, tagged addresses, big-endian data, alignment checking, and watchpoints. Its write half also excludes pages with compiled code. A CPU with peers uses neither half, because a peer may change a mapping while a region runs. Each exception level has its own TLB, so an exception and its return keep the entries. In a VM, the interpreter uses the same entries for the instructions between two regions, and has a third TLB for its fetches. `rax-user` changes mappings outside the CPU, so its interpreted instructions translate every access.
+The [planner](../../crates/isa/arm/src/aarch64/jit/plan.rs) chooses how native code executes each instruction:
 
-`SCTLR_ELx` stack-alignment checking, which Linux enables, applies to accesses through SP only. A region that contains one starts only with a 16-byte aligned SP and ends before any instruction that could misalign it, so that the interpreter raises the fault.
+- An AArch64 host that has the extension executes Advanced SIMD and floating-point instructions, atomic operations, ordered accesses, and loads and stores of vector registers in their original encoding. An x86-64 host translates their SMIR or their encoding.
+- All other instructions with SMIR use the lowerer of the host.
+- `MRS` of identification, control and exception registers, and `MSR` of registers that only `MRS` and exceptions use, access a field of the CPU.
+- SVE instructions that have the effect of an Advanced SIMD instruction or a constant at the only supported vector length, 128 bits, run as such. Predicates are fields of the CPU, so instructions that generate, combine, count or test them are [integer operations](../../crates/isa/arm/src/aarch64/jit/sve_predicates.rs) on both hosts. Other SVE instructions on vectors run as [sequences of Advanced SIMD instructions](../../crates/isa/arm/src/aarch64/jit/sve_vectors/mod.rs). They expand the governing predicate to a mask, use zeros as the operands of inactive elements so that these raise no floating-point exception, and insert the active results. Gathers and scatters, the instructions for exponential and trigonometric functions, bit permutations, `HISTCNT`, `HISTSEG`, `MATCH`, `NMATCH`, SM4 and BF16 arithmetic have no sequence. An x86-64 host [translates each step](../../crates/smir/src/lower/cross/arm/aarch64/x86_64/sequence.rs) of a sequence, and uses only those of which it has all steps.
+- For everything else, native code calls the semantic function of the interpreter and continues after it. This includes the SVE instructions without a sequence, pointer authentication, memory copies, cache and TLB maintenance, writes to other system registers, `WFE` and `ISB`. If the instruction faults, produces an exit, or changes the exception level, the translation, or another condition that the region was compiled for, the region ends after it with the precise state.
 
-A region starts at the target of a jump, where native code stopped, or right after an instruction that only the interpreter can run. An address becomes a region after 16 arrivals. Exception generation and return, system register accesses, `ISB`, and the wait and event hints always run in the interpreter. `BTI`, `PACIASP`, `AUTIASP`, and the other pointer-authentication hints compile to nothing on a CPU without the feature. No region runs while an instruction breakpoint is set, whether the guest set it through the debug registers or the host through `ArmCpu::set_breakpoint`. Compiled code survives exceptions. It is discarded by stores to its physical pages, by instruction-cache maintenance of them through any mapping, by guest writes to `HCR_EL2` and `SCR_EL3`, and when the host changes the pointer-authentication or floating-point features of the CPU, resets it, or replaces its state.
+Two kinds of instructions only need the interpreter at times:
+
+- Both hosts execute the load-exclusives and store-exclusives of a CPU without peers themselves, if the page is in the inline TLB. Native code [records the address and the value](../../crates/isa/arm/src/aarch64/jit/exclusive.rs) that it loaded, and the store-exclusive compares the memory with them. The interpreter has the monitor of the memory system instead, and only one of the two is armed at a time. Several CPUs, and the threads of `rax-user`, store to the same memory. Their exclusive accesses always call the interpreter.
+- Native code first looks for an instruction for pointer authentication among [earlier results](../../crates/isa/arm/src/aarch64/jit/pauth_results.rs) for the same operands, keys and controls.
+
+A region ends at instructions that take or return from an exception, at `WFI`, and at indirect branches that it does not predict. `cargo test -p rax-isa-arm --features smir-jit --lib -- census --nocapture` counts the encodings of each kind on the host.
+
+Loads and stores first probe a 1024-entry inline TLB of plain-RAM pages. One probe covers all registers of an instruction, and instructions that access memory close to each other [share one probe](../specifications/smir/09-optimization.md#13-accesses-with-one-address-translation). An x86-64 host first compares the address with the [page that was accessed last](../../crates/smir/src/abi/aarch64/recent_pages.rs) through the same base register. After a miss, a helper or the interpreter executes the access with the CPU's MMU and fills the TLB. An access that crosses a page always calls the helper, which [uses the entries of both pages](../../crates/isa/arm/src/aarch64/jit/page_crossing.rs) if they are in the TLB. A load or store with SMIR that the helper refuses, for example of a device, exits at its own guest PC with registers, flags, and memory unchanged; the region compiler sets `FunctionAttrs::precise_memory_exits` so that the optimizer keeps every register and flag write that such an exit can observe. The TLB stays empty for MMIO, pages with a Device memory type, tagged addresses, big-endian data, alignment checking, and watchpoints. Its write half also excludes pages with compiled code. Each exception level has its own TLB, so an exception and its return keep the entries, and `LDTR` and `STTR` at EL1 use the one of EL0. In a VM, the interpreter uses the same entries for the instructions between two regions, and has a third TLB for its fetches. Up to 16 of these instructions [share one reading of the host clock](../../crates/isa/arm/src/aarch64/jit/clock.rs), unless they access a counter or a timer, so a timer interrupt can arrive a few instructions later. `rax-user` changes mappings outside the CPU, so its interpreted instructions translate every access.
+
+The CPUs of a cluster use their TLBs and regions only [while they execute native code or an accelerated step](../../crates/isa/arm/src/aarch64/jit/peers.rs). `TLBI` and `IC` broadcasts raise an epoch and ask the other CPUs to leave native code. The `DSB` that completes them waits until every other CPU has stopped using its caches or has applied the broadcast. A CPU does not count as using its caches while it compiles or waits, so the others do not wait for that.
+
+A store has to clear the reservations of the other CPUs. A page that a CPU has read with a load-exclusive therefore leaves the write TLBs of all CPUs for good. Each CPU keeps the [physical addresses of these pages](../../crates/isa/arm/src/aarch64/jit/tlb.rs) instead, so that its stores to them reach the shared memory without another translation.
+
+The CPUs of a cluster, the threads of a `rax-user` process that `clone` creates, and the address spaces of one CPU [share native code](../../crates/isa/arm/src/aarch64/jit/translations.rs). A CPU looks for the code of another one before it compiles, and uses it if the same instructions are in the same physical pages and the code was compiled for the same conditions.
+
+`SCTLR_ELx` stack-alignment checking, which Linux enables, applies to accesses through SP only. A region that contains one starts only with a 16-byte aligned SP. Before an instruction that could misalign SP, native code computes the new value and ends the region if it is misaligned, so that the interpreter raises the fault.
+
+On an AArch64 host, guest registers live in the host registers of the same number. Guest SP, X18, X28 and X30, whose host registers have other uses, and temporary values live in host registers whose guest registers the region does not name. On an x86-64 host, the most used general and vector registers of a region live in host registers until it ends, and the guest state in memory has the others. On both hosts, regions [branch to each other](../../crates/isa/arm/src/aarch64/jit/link.rs) through a table of guest PCs without returning to Rust, until the instruction budget ends or another thread requests an exit. The table has 16384 entries for each value of PSTATE.BTYPE. The runtime provides the vector registers and the floating-point state to native code once a region needs them. They then stay in the host registers in all regions until native code returns, also in those that do not use them.
+
+An x86-64 host computes floating-point results with its own instructions and adds the exceptions that `MXCSR` reports to `FPSR`. The code of a region is for the value of `FPCR` that it was compiled with, and `MXCSR` has its rounding mode and its flushing of subnormal numbers. For results that the two architectures define differently, such as NaNs, and for all results while `FPCR` enables traps or sets `FIZ`, `AH` or `NEP`, native code calls the implementation of the interpreter. It uses SSE4.2, AVX, AVX2, BMI, FMA, F16C, AES, PCLMULQDQ and SHA instructions only if the processor has them. Without them, more instructions need the interpreter.
+
+A region starts at the target of a jump, where native code stopped, or right after an exception or system instruction. An address becomes a region after 64 arrivals, unless `RAX_A64_JIT_HOT_THRESHOLD` sets another number. A region does not copy code that has a region of more than 32 instructions already, but branches to that. `BTI`, `PACIASP`, `AUTIASP`, and the other pointer-authentication hints compile to nothing on a CPU without the feature. No region runs while an instruction breakpoint is set, whether the guest set it through the debug registers or the host through `ArmCpu::set_breakpoint`. Compiled code survives exceptions. It is discarded by stores to its physical pages, by instruction-cache maintenance of them through any mapping, by guest writes to `HCR_EL2` and `SCR_EL3`, and when the host changes the pointer-authentication or floating-point features of the CPU, resets it, or replaces its state. In a cluster, stores of another CPU to compiled code take effect with the instruction-cache maintenance that the architecture requires.
+
+## Cortex-M regions
+
+The [Cortex-M region compiler](../../crates/isa/arm/src/cortex_m/jit/mod.rs) has its own decoder for the M profile and does not use the Thumb lifter. It translates instructions into SMIR over an AArch64 register file, which the lowerers for AArch64 guests compile on both hosts. A region is the code reachable from an entry, up to 400 instructions, including called functions and the code after the calls. The compiled code depends on the IT state and on the processor mode, the selected stack and the trap settings in `CCR`.
+
+`BKPT`, `WFI`, `SVC` and a `WFE` that has to wait end a region. So does a misaligned constant address that always faults. All other instructions that the interpreter implements have native code, and only exclusive accesses that need the exclusive monitor call a helper. Where a region ends, native code [continues in the next one](../../crates/isa/arm/src/cortex_m/jit/link.rs) without returning to Rust, also at `TBB`, `TBH` and function returns. It returns when a write to `CONTROL` changes the stack or the privilege. The [Arm page](arm/README.md#native-execution-of-cortex-m-code) describes memory, exclusive accesses, interrupts and timers.
+
+## AArch32 and Thumb regions
+
+`rax-user`, the 32-bit Arm boards and the C API share one [region runtime](../../crates/isa/arm/src/aarch32/jit/mod.rs) for A32 and Thumb code. The [region compiler](../../crates/smir/src/lower/cross/arm/aarch32/region/mod.rs) turns each decoded instruction into an operation of its own region form, not into SMIR operations, and has one emitter for each host. A region is the code reachable from its entry through fallthrough and direct branches in the same instruction set, at most 256 instructions in 48 blocks. It does not include called functions, but the code after a call belongs to it.
+
+An address becomes a region after 8 arrivals. Nothing refuses a region: each instruction runs in one of these ways:
+
+- Host code. This covers conditional execution and IT blocks, the shifter operands with their carry, R15 as an operand and as a destination with interworking, single, double, multiple, exclusive, acquiring and releasing loads and stores, `SWP`, `CLREX`, saturating, parallel and long multiplications, and VFP and Advanced SIMD instructions. Of the system instructions, `MRS`, `MSR`, `CPS` and `SETEND`, the transfers of `SPSR`, `FPSCR` and the thread ID registers, the barriers and the cache maintenance operations have host code.
+- A helper call that executes a VFP or Advanced SIMD instruction in the interpreter and changes only the vector registers and `FPSCR`. `VJCVT`, short vectors of VFP (`FPSCR.Len` above 0), scalar VFP instructions with exception traps enabled in `FPSCR`, and instructions that the host has no equivalent for run this way.
+- A callout. Native code stores the state, the interpreter executes the instruction with all its effects, and the region continues behind it. Other coprocessor transfers, `VMRS` and `VMSR` of registers other than `FPSCR`, `SRS`, `SEV`, `SEVL`, accesses to the banked User registers and data processing with `RRX` of the PC are callouts.
+- An exit. `SVC`, `HVC`, `SMC`, `BKPT`, `UDF`, `WFE`, `WFI`, exception returns, undefined instructions and, on a core with Jazelle, `BXJ` run in the interpreter as a callout does, and the region ends there. So does every callout that changes the control flow, the translation, or a mode that the code was compiled for.
+
+The host code of `MSR` and `CPS` changes the condition flags and the interrupt masks. It leaves the instruction to the interpreter if it would change the mode or the data endianness, or unmask an interrupt that is pending. So does the host code of `SETEND` if the endianness changes. `VMSR FPSCR` calls the interpreter if it changes the rounding mode or another control that the code was compiled for, and the runtime then continues with code for the new controls.
+
+`RAX_A32_CENSUS=1 cargo test -p rax-isa-arm --features smir-jit,vcpu --lib -- aarch32::jit::tests::census --nocapture` counts the instructions of each kind on the host and names those without host code. On a host with all optional extensions, it fails if an instruction runs in another way than listed in the [test](../../crates/isa/arm/src/aarch32/jit/tests/census.rs).
+
+On an AArch64 host R0 to R14 live in W0 to W14, NZCV holds the condition flags, and `FPCR` has the guest's floating-point controls. Almost every VFP and Advanced SIMD instruction is one host instruction, and those of optional extensions need the extension on the host. Advanced SIMD arithmetic ignores the rounding mode and the other controls of `FPSCR`. If `FPSCR` selects different ones, native code switches `FPCR` between the two kinds of arithmetic. A block starts with the controls that its first arithmetic instruction needs, and jumps to it switch them if necessary, so that a loop with arithmetic of one kind does not switch them in each round.
+
+The extension registers are in memory, and each result is stored there at once. V16 to V31 on an AArch64 host and XMM8 to XMM15 on an x86-64 host also hold [copies](../../crates/smir/src/lower/cross/arm/aarch32/region/copies.rs) of the registers that a region uses, so that the next instruction does not have to wait for the store. The compiler emits a region with VFP or Advanced SIMD instructions twice: the first pass finds the registers that each loop reads before it writes them, and in the second one every jump to the loop provides their copies. On x86-64, a few instructions need XMM8 to XMM15 for their own results and end all copies: the shifts by a register, the SHA rounds, `VQRDMLAH`, `VQRDMLSH`, the matrix products of bytes, the sums of BF16 products, quadword arithmetic on half-precision numbers, and roundings with ties away from zero.
+
+On an x86-64 host eleven registers live in host registers and MXCSR has the guest's rounding mode. VFP and Advanced SIMD use SSE4.1. Some instructions also need a processor extension, and call the helper without it:
+
+| Instructions | Extension |
+|---|---|
+| Shifts by a register: `VSHL`, `VRSHL`, `VQSHL`, `VQRSHL` | AVX2 |
+| `VFMA`, `VFMS`, `VCMLA`, `VFMAL`, `VFMSL`, `VFMAB`, `VFMAT` | FMA |
+| Arithmetic, comparisons and conversions of half precision, `VFMAL`, `VFMSL` | F16C |
+| `AESE`, `AESD`, `AESMC`, `AESIMC` | AES |
+| `VMULL.P64` | PCLMULQDQ |
+
+On an x86-64 host, half-precision operands are widened to single precision, and the single-precision result is rounded again. The SHA instructions are sequences of SSE instructions, and `VDOT` and `VMMLA` of BF16 numbers derive their rounding to odd from the exact error of each sum. These forms call the helper there whatever extensions the host has:
+
+- Advanced SIMD floating point and conversions to BF16 while `FPSCR` selects a directed rounding mode.
+- Arithmetic in half precision while `FPSCR.FZ16` is set.
+- Conversions of half precision while `FPSCR.AHP` selects the alternative format.
+
+Inline code checks for operands and results that the two architectures treat differently, and passes them to the helper before it changes guest state. Examples are NaNs, subnormal numbers that the guest flushes, and conversions out of range. AArch64 hosts need such checks for the VFP11 and the VFP9-S, which treat subnormal numbers in their own way, and for conversions to 16-bit fixed point.
+
+Loads and stores probe a 1024-entry inline TLB. After a miss, the runtime translates the page once and fills the entry if it is plain RAM. All other accesses are callouts: accesses to devices, stores to pages with compiled code, accesses that cross a page, and misaligned accesses that fault or rotate. For big-endian data, the code [reverses the bytes of each element](../../crates/smir/src/lower/cross/arm/aarch32/region/aarch64/byte_order.rs) between the memory and the register. A region is compiled for one byte order. A fault has the precise state, and an `LDM` or `STM` that faults leaves the same registers and memory as in the interpreter.
+
+Accesses of a block at constant distances from one register, such as those to a stack frame, [share one probe](../../crates/smir/src/lower/cross/arm/aarch32/region/windows.rs) if they lie within 1024 bytes. The instructions from the probe to the last such access have two copies in the host code. The first one never calls the runtime. Where it would have to, for example because the range crosses a page, it goes on at the same instruction of the second copy, in which each access has its own probe.
+
+If the memory belongs to one CPU, an `LDREX` of a page that has an inline translation for stores opens a [reservation in native code](../../crates/smir/src/lower/cross/arm/aarch32/region/aarch64/sync.rs), and the matching `STREX` ends it. Only this CPU can change the reserved bytes. The first other store, the next callout and the end of the run hand the reservation to the interpreter's monitor. From then on, stores to the reserved page and exclusive stores are callouts until the reservation ends, and other stores stay native.
+
+If several threads of a `rax-user` program, or several vCPUs of a `rax_vm` of the C API, use the memory in parallel, these rules apply:
+
+- An `LDREX` and its `STREX` become a load and a [compare-and-swap](../../crates/smir/src/lower/cross/arm/aarch32/region/pairs.rs) if no instruction between them accesses memory and at most two block boundaries separate them. The interpreter's monitor executes all other exclusive accesses.
+- Other stores stay native. A CPU [announces its direct stores](../../crates/memory/src/reservations/processors.rs) and leaves native code after at most 4096 instructions, so that another one can turn them off for a page before it reserves bytes there. Stores to such a page are callouts until about 250 of them have been made without a new reservation.
+- An `ISB` is a callout. After it, the CPU executes the code that others have written before. A vCPU in system mode [takes a page from the others](../../crates/isa/arm/src/aarch32/jit/physical.rs) when it compiles code from it, and is told of later stores. In user mode the address space of `rax-user` reports changes of code, unless the program maps executable pages as shared. Without such reports, as in the C API, a CPU compares its compiled code with memory after each `ISB`.
+- An inner shareable TLB invalidation (`TLBIALLIS`, `TLBIMVAIS`, `TLBIASIDIS`, `TLBIMVAAIS`) of a vCPU in system mode [ends the translations of all others](../../crates/memory/src/reservations/processors.rs). The vCPU waits until they have left native code, and they drop their inline TLBs and look up their code again before they enter it the next time.
+
+A device on another thread can also replace code, even if there is only one CPU. An `ISB` is therefore a callout unless the machine states that [nothing else stores to the RAM](../../crates/isa/arm/src/aarch32/jit/mod.rs) while the CPU runs. The boards state this, because their devices transfer data on the thread of the CPU. Cores before ARMv6 have no `ISB`, so an invalidation of their instruction cache takes its place.
+
+A jump out of a region searches a table of 2048 guest addresses and enters the next region without returning to Rust, until the instruction budget ends. The [Arm page](arm/README.md#native-execution-of-a32-and-thumb-code) describes budgets, interrupts and timers of the boards.
 
 ## RISC-V state-backed regions
 
-RISC-V regions work on the architectural state object. RISC-V machines use straight-line regions of at most 16 instructions, and only while the hart does not translate addresses. `rax-user` compiles multi-block regions with loops, an inline TLB and chaining of up to 128 regions. Region boundaries avoid operations that cannot be replayed or committed safely. Native support includes selected scalar, memory, atomic, crypto, FP, and RVV operations on x86-64 and AArch64 hosts, while unsupported boundaries return to the interpreter. Selected vector loads and stores also run in native regions, with precise faults.
+RISC-V regions work on the architectural state object. Machines and `rax-user` share one [region compiler and runtime](../../crates/isa/riscv/src/jit/mod.rs) for RV32 and RV64 on x86-64 and AArch64 hosts. A region is the code reachable from an entry PC, up to 512 instructions in blocks of at most 32, without branch sides that the hart has not executed and, unless the region is hot, without larger procedures that it calls. Every instruction can be part of one. An instruction without generated code or a helper, such as `SFENCE.VMA` and an access to a counter or to `satp`, is a callout: native code stores the state, the interpreter executes the instruction, and the region continues unless the instruction changed the control flow, the privilege, the translation or the code.
+
+A region leaves only for a trap, `ECALL`, `EBREAK`, `WFI`, an exhausted budget, a request of the host, an access that the interpreter has to repeat, or a jump out of its code. A return to a caller in the same region stays inside. On other jumps it searches a table of 4096 entries, keyed by the PC and the fetch address space, and enters the next region without returning to Rust. Loads and stores close to each other [share one probe](../specifications/smir/09-optimization.md#13-accesses-with-one-address-translation) of the inline TLB. The [architecture page](riscv/README.md#smir-and-native-execution) describes translation, devices and interrupts.
 
 ## Hexagon lifting
 
 Hexagon scalar/HVX instructions are lifted and interpreted through SMIR in the dedicated lift suite. Packet semantics impose an additional obligation: the lifted representation must preserve packet-old reads, forwarding, and packet-end commit rather than treating the packet as an ordinary sequential list.
 
-`HexagonVcpu` also compiles a complete packet to native code on its eighth visit, on x86-64 and AArch64 hosts. See [Native packet execution](hexagon/README.md#native-packet-execution).
+On x86-64 and AArch64 hosts, `HexagonVcpu` also compiles a region of up to 64 packets with its branches and hardware loops on the twelfth visit of its first packet, and a packet that runs outside of regions on its 48th visit. See [Native packet execution](hexagon/README.md#native-packet-execution) and [Native regions](hexagon/README.md#native-regions).
 
 ## eBPF and Solana SBPF lifting
 
@@ -200,7 +362,10 @@ at O0/O1/O2 in `ebpf_smir_lift` and use the specification-derived evaluator in `
 `EbpfLifter::lift_program` discovers separate functions; observable guest boundaries preserve
 instruction counting and precise exits. A guest boundary charges the instruction meter (whose
 exhaustion is the fatal `EbpfTrap::ExceededMaxInstructions`, distinct from the interpreter's
-resumable `InsnLimit` slice) and then validates the fetch exactly as `EbpfCpu` does. A reachable
+resumable `InsnLimit` slice) and then validates the fetch exactly as `EbpfCpu` does. A jump out of
+`EbpfConfig::text_range` traps at the jump, also after an optimization level has joined its target
+block. Only a jump of distance 0 in the last slot of the text traps one instruction later than on
+`EbpfCpu`, because the IR does not tell it from falling through. A reachable
 instruction that cannot be lifted ends its block with `TrapKind::Ebpf(EbpfTrap)`, which raises
 the direct CPU's trap only when executed; guest memory faults likewise surface as
 `EbpfTrap::MemoryFault` with the effective address, width, and direction. `ebpf_diff` replays
@@ -211,6 +376,15 @@ Two optimizer contracts that every ISA relies on were made explicit by these cam
 function's entry block has an implicit external predecessor and is never merged into another
 block, and `DivU`/`DivS` are side-effecting because a zero divisor (or quotient overflow) traps
 even when the quotient is dead.
+
+### eBPF and Solana SBPF native code
+
+`EbpfJit` (`crates/isa/ebpf/src/jit/`) runs an `EbpfCpu` with native code for every dialect and byte
+order. It lifts a program with `EbpfLifter`, and the
+[lowerers](../../crates/smir/src/lower/cross/ebpf/) compile a function together with the functions that
+it calls. R0–R10 stay in host registers across loops and guest calls, and the
+[state layout](../../crates/smir/src/abi/ebpf/) holds the frames, the meter and the exit record. The
+[architecture page](ebpf/README.md#native-execution) describes its memory accesses, meter and exits.
 
 ## Self-modifying code and cache identity
 
@@ -225,9 +399,14 @@ separate from whole-machine invalidation tests.
 
 Native code must be invalidated when guest code changes. The x86 software MMU records writes to executable pages and evicts affected compiled blocks. Cache keys differ by guest:
 
-- The x86, AArch64 and AArch32 process caches use the guest address and the CPU mode. The RISC-V process cache uses the address only. All of them rely on page invalidation. In `rax-user`, AArch64, RISC-V and 32-bit Arm regions also compare their source bytes before their first use after each system call or time slice, because the mappings can have changed.
-- The keys of RISC-V machine regions include the instruction words.
-- Hexagon packets are found by their address, and the instructions of 32-bit Arm machines by their address and CPU mode. Every visit compares the current instruction words with the cached ones, and a difference discards the old entry.
+- The x86 and AArch64 process caches use the guest address and the CPU mode, and rely on page invalidation. In `rax-user`, AArch64 regions also compare their source bytes before their first use after each system call or time slice, because the mappings can have changed.
+- A32 and Thumb regions are found by the address, the instruction set, the CPU configuration, and the physical page of the code. In user mode the guest address identifies the page. A write to a page with compiled code compares the regions of the page with memory and discards those that differ. After a change of the translation, a region looks up its physical pages again before it runs. In `rax-user`, the address space reports the code ranges that a store, a system call or `cacheflush` changed. An engine of the C API compares all compiled code with memory at the start of each run and after every 262,144 instructions at the latest, because the embedder can write guest memory between two runs.
+- RISC-V regions of machines and processes use the virtual and the physical address of the entry. After `SFENCE.VMA`, a region checks the physical pages of its code before it runs again. After `FENCE.I`, a write to a page with compiled code or, in `rax-user`, a change of an executable mapping, it also compares its source bytes. The harts and threads of one RAX process share compiled code: a hart uses the region of another one after it compared the bytes with its own memory. A region whose vector instructions were compiled for the `vtype` at its entry is compiled again when it keeps being entered with another one.
+- Single Hexagon packets are found by their address. Every visit compares the current instruction words with the cached ones, and a difference discards the old entry.
+- Hexagon regions are found by the address of any of their packets and the host page of their code. They compare their instruction words after a write to one of their pages, after an `icinva` or `isync` packet, and once per call of `run`. Each address space of the guest keeps its own translations of code pages, so a switch between two processes discards no region.
+- eBPF blocks are found by their address. The whole compiled program is compared with memory at each call of `run`, after a store to it and, on shared RAM, after helper calls and at intervals.
+
+Devices and the host report stores to pages with compiled code as well. Device models write through [`DeviceMemory`](../../crates/memory/src/reservations/device.rs), and the VMM, the debugger and the C API through functions of the same crate. The new code runs after the synchronization that the guest architecture requires. The [tests](../../crates/vm/src/runtime/tests/device_code/mod.rs) replace functions during native execution on one and two CPUs, for x86 through the NVMe controller.
 
 A region head that failed admission stays recorded until its bytes change. This avoids repeated compile attempts when data shares a page with code.
 
@@ -239,10 +418,11 @@ A frontier-less spin loop or region with no safe exit can be refused so native e
 |---|---|
 | `RAX_NO_JIT=1` | Disable hot-region native promotion at runtime |
 | `RAX_JIT_VERIFY=1` | Run compiled regions again in the interpreter and compare the results, for the guests listed below |
-| `RAX_JIT_NO_CALL=1` | For x86 guests on x86-64 hosts, make guest calls terminate candidate regions rather than using the call-out/resume path |
-| `RAX_JIT_NO_MEM=1` | Exclude memory operations from native admission. AArch64 guests need only this variable. x86 guests on x86-64 hosts need `RAX_JIT_NO_CALL=1` as well |
+| `RAX_JIT_NO_CALL=1` | For x86 guests, make guest calls terminate candidate regions rather than using the call-out/resume path or, on AArch64 hosts, continuing in the region of the callee |
+| `RAX_JIT_NO_CHAIN=1` | For x86 guests on x86-64 hosts, call the callee through the runtime instead of continuing in its region |
+| `RAX_JIT_NO_MEM=1` | Exclude memory operations of AArch64 and x86 guests from native code |
 
-`RAX_JIT_VERIFY` covers x86 guests on x86-64 hosts, AArch64 guests on both hosts, and RISC-V and 32-bit Arm programs in `rax-user`. It does not cover x86 guests on AArch64 hosts, RISC-V machines, the 32-bit Arm S3C64xx board or Hexagon guests. [Environment variables](../reference/environment-variables.md#rax_jit_verify) has the details of each control.
+`RAX_JIT_VERIFY` covers x86, AArch64, 32-bit Arm, Cortex-M, RISC-V and Hexagon guests and eBPF programs on both hosts. It does not cover the single native packets of Hexagon guests. It also does not cover AArch64, 32-bit Arm, Cortex-M, RISC-V and Hexagon guests, and x86 guests on AArch64 hosts while several processors, harts or threads share the memory. [Environment variables](../reference/environment-variables.md#rax_jit_verify) has the details of each control.
 
 These are diagnostic controls, not stable API guarantees unless the project explicitly freezes them.
 
@@ -265,8 +445,8 @@ No single layer proves the whole pipeline. The strongest bug report names the gu
 ## Known limitations
 
 - Native coverage is partial and guest/host-specific.
-- x86 on AArch64 covers scalar integer code with selected loads and stores. It has no FP/SIMD, APX registers, locked operations or divides, which the interpreter runs.
-- x86 guests on AArch64 hosts, RISC-V machines, the 32-bit Arm S3C64xx board and Hexagon guests have no live verification.
-- Block-to-block chaining is bounded. x86 and AArch64 guests, and RISC-V and 32-bit Arm programs in `rax-user`, chain at most 128 regions. RISC-V machines, 32-bit Arm machines and Hexagon guests do not chain.
-- 32-bit Arm machines run native code only on the S3C64xx board, as the [table](#guests-and-hosts) shows.
-- A successful JIT test is evidence for its cases, not formal equivalence over all states.
+- x86 on AArch64 calls the interpreter for most system instructions and for the other instructions that the [section above](#x86-guest-on-aarch64-host) names. Virtual-8086 mode has no native code.
+- RISC-V machines with several harts, x86 guests on AArch64 hosts with several running vCPUs or threads, and 32-bit Arm vCPUs and threads that share memory have no live verification.
+- Hexagon vCPUs that run on the same memory at the same time have no live verification. The threads of one Monitor core take turns and have it.
+- Block-to-block chaining is bounded. On x86-64 hosts, x86 guests chain regions until 16384 instructions have run, and at most 128 regions if native code cannot continue directly. AArch64, 32-bit Arm, RISC-V and Hexagon guests on both hosts, and x86 guests on AArch64 hosts, chain regions until their instruction budget ends.
+- 32-bit Arm code outside the RAM of a board, such as the boot ROM, the NOR window and a TCM, runs in the interpreter, as do data accesses to a TCM. A board with a diagnostic of single instructions switched on interprets everything.- A successful JIT test is evidence for its cases, not formal equivalence over all states.

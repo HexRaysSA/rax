@@ -128,6 +128,8 @@ the JTLB, hardware locks, [vector files](#hvx-contexts), instruction cache
 and tag arrays are shared.
 See the [system register boundary](https://github.com/qemu/qemu/blob/20c0565dea3cafee2ac9f1e9e28b4ee2b1df7746/target/hexagon/hex_regs.h#L152).
 The VM rotates through the configured threads. Issue is serialized.
+With native code a thread has the core for up to 4,096 packets in
+[regions](README.md#native-regions), or until 16 of them needed the vCPU.
 A device exit releases the core until the suspended packet resumes.
 Shared clock and cache progress is deterministic, without a cycle-accurate
 model of simultaneous issue. A thread can address another thread's
@@ -460,9 +462,14 @@ The engine retries blocked translations, preserving completed bytes.
 Each successful physical write invalidates overlapping reservations.
 Device transfers and later DMA versions are outside this RAM model.
 
-Progress is deterministic. At a new packet the engine may copy a row
-fragment of up to 256 bytes without crossing a 4 KiB page on either
-side. Poll can advance another fragment. A wait drains up to 1,024
+Progress is deterministic. A row fragment has up to 256 bytes and does not
+cross a 4 KiB page on either side. The engine copies the first fragment of a
+descriptor in front of the next packet. After that it copies up to 64
+fragments in front of every packet whose number in the thread is a multiple of
+64, so that [native regions](README.md#native-regions) can run in between. A
+descriptor that cannot start, because one of its translations is missing, is
+tried again in front of the same packets.
+Poll can advance another fragment. A wait drains up to 1,024
 fragments per interpreter call and retries at the same PC if still busy.
 Pause finishes a partially copied descriptor before returning the next
 pointer. These scheduling choices, zero-length behavior, rejection of
@@ -472,8 +479,8 @@ fields are model assumptions. The two QEMU oracles stub data transfers.
 A busy engine, error or captured syndrome uses `RAXHD002`, followed by
 five little-endian 32-bit values and one ordinary CPU record. The values
 are DM2, DM0, DM4, bytes already copied within the descriptor (excluding
-stride padding) and a pending exception bit. Only a Monitor image can
-carry a nondefault DM2. The ordinary image retains its own HVM, hardware
+stride padding) and 1 for a pending exception, 2 for a descriptor that could
+not start yet, or 0. Only a Monitor image can carry a nondefault DM2. The ordinary image retains its own HVM, hardware
 or flat profile and still undergoes all existing restore checks.
 
 ## Instruction cache address maintenance

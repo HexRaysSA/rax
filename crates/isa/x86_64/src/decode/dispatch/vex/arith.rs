@@ -3,7 +3,9 @@
 use rax_contracts::VcpuExit;
 use rax_core::error::Result;
 
-use super::super::{x86_dppd_lane_result_bits, x86_dpps_lane_result_bits};
+use super::super::{
+    x86_dppd_lane_result_bits, x86_dpps_lane_result_bits, x86_nan_f32, x86_nan_f64,
+};
 use crate::cpu::{InsnContext, X86_64Vcpu};
 
 impl X86_64Vcpu {
@@ -23,23 +25,23 @@ impl X86_64Vcpu {
         // x86 MIN/MAX follow `(a<b)?a:b` / `(a>b)?a:b`, returning the SECOND operand
         // on any unordered (NaN) compare or signed-zero tie — not Rust's f32::min/max.
         let op: fn(f32, f32) -> f32 = match opcode {
-            0x58 => |a, b| a + b,                     // ADD
-            0x59 => |a, b| a * b,                     // MUL
-            0x5C => |a, b| a - b,                     // SUB
-            0x5D => |a, b| if a < b { a } else { b }, // MIN
-            0x5E => |a, b| a / b,                     // DIV
-            0x5F => |a, b| if a > b { a } else { b }, // MAX
-            0x51 => |_a, b| b.sqrt(),                 // SQRT (unary, uses only src2)
+            0x58 => |a, b| x86_nan_f32(a, b, a + b),     // ADD
+            0x59 => |a, b| x86_nan_f32(a, b, a * b),     // MUL
+            0x5C => |a, b| x86_nan_f32(a, b, a - b),     // SUB
+            0x5D => |a, b| if a < b { a } else { b },    // MIN
+            0x5E => |a, b| x86_nan_f32(a, b, a / b),     // DIV
+            0x5F => |a, b| if a > b { a } else { b },    // MAX
+            0x51 => |_a, b| x86_nan_f32(b, b, b.sqrt()), // SQRT (unary, uses only src2)
             _ => unreachable!(),
         };
         let op_d: fn(f64, f64) -> f64 = match opcode {
-            0x58 => |a, b| a + b,
-            0x59 => |a, b| a * b,
-            0x5C => |a, b| a - b,
+            0x58 => |a, b| x86_nan_f64(a, b, a + b),
+            0x59 => |a, b| x86_nan_f64(a, b, a * b),
+            0x5C => |a, b| x86_nan_f64(a, b, a - b),
             0x5D => |a, b| if a < b { a } else { b },
-            0x5E => |a, b| a / b,
+            0x5E => |a, b| x86_nan_f64(a, b, a / b),
             0x5F => |a, b| if a > b { a } else { b },
-            0x51 => |_a, b| b.sqrt(),
+            0x51 => |_a, b| x86_nan_f64(b, b, b.sqrt()),
             _ => unreachable!(),
         };
 

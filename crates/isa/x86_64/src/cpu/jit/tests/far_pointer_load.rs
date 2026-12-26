@@ -91,11 +91,7 @@ fn far_pointer_helper_commits_all_targets_and_gpr_widths_only_after_segment_succ
         assert_eq!(segment.base, 0x1234_5000, "{name}");
         assert_eq!(segment.limit, 0xA_BCDE_FFF, "{name}");
         assert_eq!(segment.type_, 0x3, "{name}");
-        assert_eq!(
-            state.interrupt_inhibit,
-            u64::from(selector_id == 4),
-            "{name}"
-        );
+        assert_eq!(state.interrupt_inhibit, 0, "{name}");
         assert_eq!(state.fs_base, vcpu.sregs.fs.base, "{name}");
         assert_eq!(state.gs_base, vcpu.sregs.gs.base, "{name}");
         let mut raw = [0_u8; 8];
@@ -299,7 +295,7 @@ fn jit_far_pointer_load_widths_targets_alias_and_rex2_egprs_match_direct() {
             "{name}"
         );
         assert_eq!(native.interrupt_inhibit, direct.interrupt_inhibit, "{name}");
-        assert_eq!(native.interrupt_inhibit, target == 4, "{name}");
+        assert!(!native.interrupt_inhibit, "{name}");
         let mut direct_raw = [0_u8; 8];
         let mut native_raw = [0_u8; 8];
         direct_memory

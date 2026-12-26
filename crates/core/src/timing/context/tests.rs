@@ -92,6 +92,22 @@ fn integer_rebase_and_diagnostic_reset_preserve_the_stopped_lifecycle() {
 }
 
 #[test]
+fn a_counter_read_ahead_equals_the_counter_after_the_retirement() {
+    const FREQUENCY_HZ: u64 = 10_000_000;
+    let clock = TimingContext::with_mode(ClockMode::Retired);
+    for delta in [0, 1, 2, 298, 299, 300, 301, 1 << 40, u64::MAX] {
+        let ahead = clock.counter_ticks_after(FREQUENCY_HZ, delta);
+        clock.advance_retired(delta).unwrap();
+        assert_eq!(ahead, clock.counter_ticks(FREQUENCY_HZ), "{delta}");
+    }
+
+    let wall = TimingContext::new();
+    let before = wall.counter_ticks(FREQUENCY_HZ);
+    let ahead = wall.counter_ticks_after(FREQUENCY_HZ, u64::MAX);
+    assert!((before..=wall.counter_ticks(FREQUENCY_HZ)).contains(&ahead));
+}
+
+#[test]
 fn wall_counter_readers_follow_rebase_and_stopped_restore() {
     let clock = TimingContext::new();
     let mut saved = clock.checkpoint_state();

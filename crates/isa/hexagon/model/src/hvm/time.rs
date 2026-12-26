@@ -13,7 +13,25 @@ pub struct Time {
 
 impl Hvm {
     pub fn retire(&mut self) {
-        self.advance(super::super::clocks::PACKET_CYCLES);
+        self.retire_packets(1);
+    }
+
+    /// Account for packets between which no interrupt was polled.
+    pub fn retire_packets(&mut self, count: u64) {
+        self.advance(count * super::super::clocks::PACKET_CYCLES);
+    }
+
+    /// The time that vmgettime returns.
+    pub fn timestamp(&self) -> u64 {
+        self.time.timestamp
+    }
+
+    /// Packets until the timer raises its line, at least one. The poll before
+    /// the packet after them can be the first to deliver the interrupt.
+    pub fn packets_until_timer(&self) -> u64 {
+        self.time.timer.deadline().map_or(u64::MAX, |cycles| {
+            cycles.div_ceil(super::super::clocks::PACKET_CYCLES).max(1)
+        })
     }
 
     /// vmsettime can rebase the virtual timestamp. Only the interval

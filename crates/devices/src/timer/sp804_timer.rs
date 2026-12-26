@@ -115,6 +115,19 @@ impl Sp804Channel {
         }
     }
 
+    /// The number of cycles that can pass before the raw interrupt status
+    /// can change.
+    pub fn cycles_before_expiry(&self) -> u64 {
+        if (self.control & CTRL_ENABLE) == 0 || self.halted_oneshot {
+            return u64::MAX;
+        }
+        // A counter at zero sets the status again in the count that leaves it.
+        let counts = u64::from((self.value & self.mask()).max(1));
+        let expiry =
+            (counts * u64::from(self.prescale_div())).saturating_sub(u64::from(self.prescale_rem));
+        expiry.saturating_sub(1)
+    }
+
     pub fn read_reg(&self, reg_off: u32) -> u32 {
         match reg_off {
             0x00 | 0x18 => self.load,
@@ -174,6 +187,14 @@ impl Sp804DualTimer {
     pub fn tick(&mut self, cycles: u32) {
         self.timer1.tick(cycles);
         self.timer2.tick(cycles);
+    }
+
+    /// The number of cycles that can pass before the raw interrupt status of
+    /// either counter can change.
+    pub fn cycles_before_expiry(&self) -> u64 {
+        self.timer1
+            .cycles_before_expiry()
+            .min(self.timer2.cycles_before_expiry())
     }
 
     pub fn read(&self, offset: u32) -> u32 {
@@ -312,6 +333,40 @@ mod tests {
             assert_eq!((timer.read(VALUE), timer.read(RIS)), (1, 0));
             timer.tick(1);
             assert_eq!((timer.read(VALUE), timer.read(RIS)), (0, 1));
+        }
+    }
+
+    #[test]
+    fn expiry_bound_is_the_last_cycle_before_the_raw_status_changes() {
+        assert_eq!(Sp804DualTimer::new().cycles_before_expiry(), u64::MAX);
+        for (prescale, divider) in [(0, 1), (PRESCALE_16, 16), (PRESCALE_256, 256)] {
+            for mode in [0, PERIODIC, ONE_SHOT] {
+                for load in [1, 2, 7] {
+                    let mut timer = started(load, mode | prescale | SIZE_32);
+                    timer.tick(divider / 2);
+                    for _ in 0..3 {
+                        let bound = timer.cycles_before_expiry();
+                        if bound == u64::MAX {
+                            assert_eq!(mode, ONE_SHOT);
+                            break;
+                        }
+                        timer.write(INT_CLR, 1);
+                        let mut single = timer;
+                        for _ in 0..bound.min(5000) {
+                            single.tick(1);
+                        }
+                        timer.tick(bound.min(5000) as u32);
+                        assert_eq!(timer, single);
+                        assert_eq!(timer.read(RIS), 0);
+                        if bound > 5000 {
+                            // The free-running counter wrapped.
+                            break;
+                        }
+                        timer.tick(1);
+                        assert_eq!(timer.read(RIS), 1, "{load} / {divider}, mode {mode:#x}");
+                    }
+                }
+            }
         }
     }
 

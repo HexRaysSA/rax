@@ -385,6 +385,7 @@ fn lower(function: &SmirFunction, case: IntegerPackMemoryCase) -> (Vec<u8>, usiz
 
 #[test]
 fn every_kind_width_form_alias_and_optimizer_shape_is_lifted_admitted_and_lowered() {
+    let _borrowed = crate::lower::BorrowedOperands::new();
     let cases = all_cases();
     assert_eq!(cases.len(), 44);
     let mut lowered = 0usize;
@@ -417,8 +418,7 @@ fn every_kind_width_form_alias_and_optimizer_shape_is_lifted_admitted_and_lowere
 
             let (code, _) = lower(&function, case);
             assert!(
-                code.windows(5)
-                    .any(|window| window == [0xBA, 0x20, 0, 0, 0]),
+                code.windows(5).any(|window| window[..2] == [0xB8, 0x20]),
                 "{level:?} {case:?}: missing reserved vector index"
             );
             assert!(

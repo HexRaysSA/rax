@@ -9,6 +9,13 @@ use rax_core::timing::ClockMode;
 // delay independently of the single-vCPU host slice to keep x86 PIO responsive.
 const PARALLEL_X86_HOST_SLICE: std::time::Duration = std::time::Duration::from_millis(1);
 
+/// Instructions or packets in a turn of the only AArch64, RISC-V or Hexagon CPU
+/// of a machine with a wall clock, the same number as in the quantum of a CPU
+/// with its own host thread. Every turn polls the console, checks the code of a
+/// Hexagon CPU again and interprets the last instructions of an AArch64 or
+/// RISC-V one, where the budget is smaller than a native region.
+pub(super) const LONE_CPU_TURN: u64 = 32_768;
+
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub(super) struct ExecutionCoordinator {
     pub(super) cursor: usize,
@@ -263,7 +270,7 @@ impl Vmm {
             && !has_gdb
         {
             if let Some(kick) = self.vcpu_kicks.get(index) {
-                kick.take(kick_bits::RUN_NOTIFICATIONS);
+                kick.take(slice_notifications(ArchKind::X86_64, self.backend_kind));
             }
             let before = self.vcpus[index].instruction_count();
             let exit = self.vcpus[index].run()?;
@@ -298,39 +305,51 @@ impl Vmm {
             && self.timing_context.mode() == ClockMode::Wall
             && !x86_single_step
             && !has_gdb;
-        // S3C64xx timers and IRQs are sampled by the vCPU itself. A single
-        // wall-clock vCPU owns RAM and device execution for the turn; debugger
-        // and checkpoint modes retain instruction-granular coordinator polling.
-        let batch_armv6 = self.checkpoint_config.arch == ArchKind::Armv7a
-            && self.vcpus.len() == 1
-            && self.timing_context.mode() == ClockMode::Wall
-            && self.snapshot_config.is_none()
-            && !x86_single_step
+        // The vCPUs of the 32-bit Arm boards advance their devices and sample
+        // their interrupts themselves. A debugger observes each instruction.
+        let batch_aarch32 = !x86_single_step
             && !has_gdb
             && self
                 .vm
                 .as_any()
                 .downcast_ref::<EmulatorVm>()
-                .is_some_and(EmulatorVm::supports_coordinated_armv6_jit);
+                .is_some_and(EmulatorVm::supports_coordinated_aarch32_jit);
+        // So does the hart of the GSC board, the only other RISC-V machine.
+        let batch_riscv = batch_riscv
+            || self.checkpoint_config.arch == ArchKind::Riscv64 && !x86_single_step && !has_gdb;
+        // A Hexagon vCPU owns its clocks, timers and interrupts. No device of
+        // its boards needs the coordinator between two packets.
+        let batch_hexagon =
+            self.checkpoint_config.arch == ArchKind::Hexagon && !x86_single_step && !has_gdb;
         let mut remaining = DEFAULT_RETIREMENT_QUANTUM;
+        if (batch_hexagon || batch_aarch64 || batch_riscv && !x86_single_step && !has_gdb)
+            && self.vcpus.len() == 1
+            && self.timing_context.mode() == ClockMode::Wall
+            && self.snapshot_config.is_none()
+        {
+            // No other CPU waits for the end of the turn.
+            remaining = LONE_CPU_TURN;
+        }
         while remaining > 0 {
-            let budget = if batch_riscv || batch_x86 || batch_aarch64 || batch_armv6 {
-                let before_wrap = (u64::MAX - self.coordinator.retired).saturating_add(1);
-                let before_snapshot =
-                    snapshot_at.map_or(u64::MAX, |next| next - self.coordinator.retired);
-                remaining.min(before_wrap).min(before_snapshot)
-            } else {
-                1
-            };
+            let budget =
+                if batch_riscv || batch_x86 || batch_aarch64 || batch_aarch32 || batch_hexagon {
+                    let before_wrap = (u64::MAX - self.coordinator.retired).saturating_add(1);
+                    let before_snapshot =
+                        snapshot_at.map_or(u64::MAX, |next| next - self.coordinator.retired);
+                    remaining.min(before_wrap).min(before_snapshot)
+                } else {
+                    1
+                };
             if retired_pc {
                 self.service_pc_interrupts(index)?;
             }
-            // Drain transient cross-vCPU notifications (IRQ/IPI/WAKE/TLB/SMC)
-            // before entering the vCPU in single-threaded / deterministic mode
-            // so sticky bits from prior turns do not break JIT chains or starve
-            // newly started secondary CPUs (e.g. PSCI CPU_ON / IOAPIC / SBI).
+            // Drain transient cross-vCPU notifications before entering the vCPU
+            // in single-threaded / deterministic mode so sticky bits from prior
+            // turns do not break JIT chains or starve newly started secondary
+            // CPUs (e.g. PSCI CPU_ON / IOAPIC / SBI).
             if let Some(kick) = self.vcpu_kicks.get(index) {
-                kick.take(kick_bits::RUN_NOTIFICATIONS);
+                let arch = self.checkpoint_config.arch;
+                kick.take(slice_notifications(arch, self.backend_kind));
             }
             let result = self.vcpus[index].run_retirement_budget(budget)?;
             let (retired, wrapped) = self.coordinator.retired.overflowing_add(result.retired);

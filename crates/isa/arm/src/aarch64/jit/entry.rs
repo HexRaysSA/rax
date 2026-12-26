@@ -11,20 +11,32 @@
 
 use std::sync::{Arc, OnceLock};
 
+use super::callout::BurstClock;
 use super::compile::MultiBlockRegion;
 use super::run::a64_jit_globally_enabled;
 use super::stats::JitActivity;
 use super::*;
 use crate::aarch64::system::SystemPreparation;
 
-/// Arrivals at an address before it is compiled.
-const HOT_ARRIVALS: u32 = 16;
+/// Arrivals at an address before it is compiled. The compiler takes about as
+/// long for one instruction as the interpreter for this many.
+pub(super) const HOT_ARRIVALS: u32 = 64;
 /// Number of arrival counters, a power of two.
 const ARRIVAL_COUNTERS: usize = 1 << 14;
 /// Compiled regions per CPU. Reaching the limit discards them all.
 const REGION_LIMIT: usize = 1 << 14;
 /// Remembered addresses without a region. Reaching the limit forgets them all.
 const INELIGIBLE_LIMIT: usize = 1 << 14;
+
+/// What an arrival at an address without a region means.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Arrival {
+    /// Counting has just begun.
+    First,
+    Cold,
+    /// The code there is worth compiling.
+    Hot,
+}
 
 /// Counts arrivals at possible region entries. Two addresses may share a
 /// counter, which only makes both compile sooner.
@@ -42,16 +54,18 @@ impl ArrivalCounters {
         &mut self.0[(hash >> (64 - ARRIVAL_COUNTERS.trailing_zeros())) as usize]
     }
 
-    /// Count one arrival at `pc`. Returns whether it is the `threshold`th, and
-    /// starts over if so.
-    fn arrive(&mut self, pc: u64, threshold: u32) -> bool {
+    /// Count one arrival at `pc`. Starts over after the `threshold`th.
+    fn arrive(&mut self, pc: u64, threshold: u32) -> Arrival {
         let count = self.slot(pc);
         *count += 1;
-        let hot = *count >= threshold;
-        if hot {
+        if *count >= threshold {
             *count = 0;
+            Arrival::Hot
+        } else if *count == 1 {
+            Arrival::First
+        } else {
+            Arrival::Cold
         }
-        hot
     }
 
     pub(crate) fn clear(&mut self) {
@@ -120,9 +134,32 @@ impl AArch64Cpu {
             && self.breakpoints.is_empty()
             && self.aarch32.is_none()
             && !self.il
-            && !(self.btype != 0 && self.config.features.contains(ArmFeatures::BTI))
             && !self.fp_traps_enabled()
             && !self.instruction_debug_armed()
+            && self.jit_branch_may_land(self.pc)
+    }
+
+    /// Whether PSTATE.BTYPE permits native code to start at `pc`. If not, the
+    /// interpreter takes the Branch Target Exception.
+    #[inline]
+    pub(super) fn jit_branch_may_land(&self, pc: u64) -> bool {
+        self.btype == 0
+            || !self.config.features.contains(ArmFeatures::BTI)
+            || self.jit_branch_lands(pc)
+    }
+
+    fn jit_branch_lands(&self, pc: u64) -> bool {
+        // Most targets have a landing pad for the branch, which makes the
+        // attributes of the page irrelevant.
+        let landing_pad = self.jit_peek_word(pc).is_some_and(|word| {
+            self.pauth_environment()
+                .check_entry(word, self.pstate_bits(), Some(true))
+                .is_ok()
+        });
+        landing_pad
+            || self
+                .jit_code_page(pc & !0xfff)
+                .is_some_and(|(_, guarded)| !guarded)
     }
 
     /// Whether `head` is remembered as having no region. Code that changed
@@ -176,10 +213,21 @@ impl AArch64Cpu {
         None
     }
 
+    /// Count an arrival at `head`. Returns whether it shall have a region now,
+    /// which is at once if another CPU or address space has compiled the code.
+    fn jit_head_is_hot(&mut self, head: u64, mode: JitModeTag) -> bool {
+        match self.jit.arrivals.arrive(head, hot_arrivals()) {
+            Arrival::First => self.jit_find_translation(head, mode).is_some(),
+            Arrival::Cold => false,
+            Arrival::Hot => true,
+        }
+    }
+
     /// Count an arrival at the PC and compile the region there once it is hot.
     /// `pc_before` is the address that execution came from; the instruction
     /// after it is not an entry.
     pub fn jit_sample_multi_target(&mut self, pc_before: u64) {
+        self.jit.executed.insert(pc_before);
         if !a64_jit_globally_enabled()
             || !self.jit_state_allows_entry()
             || self.pc == pc_before.wrapping_add(4)
@@ -190,7 +238,7 @@ impl AArch64Cpu {
         let mode = self.jit_mode_tag();
         if !self.jit.multi_cache.contains_key(&(head, mode))
             && !self.jit_head_is_ineligible(head, mode)
-            && self.jit.arrivals.arrive(head, hot_arrivals())
+            && self.jit_head_is_hot(head, mode)
         {
             self.jit_promote_head(mode);
         }
@@ -206,7 +254,7 @@ impl AArch64Cpu {
         if self.jit.multi_cache.contains_key(&(pc, mode)) || self.jit_head_is_ineligible(pc, mode) {
             return Entry::Interpret;
         }
-        if !self.jit.arrivals.arrive(pc, hot_arrivals()) {
+        if !self.jit_head_is_hot(pc, mode) {
             return Entry::Cold;
         }
         match self.jit_promote_head(mode) {
@@ -224,21 +272,43 @@ impl AArch64Cpu {
     ///
     /// Interrupts are taken between calls. Timers advance by the attempts.
     pub fn step_system_accelerated(&mut self, budget: u64) -> (Result<CpuExit, ArmError>, u64) {
+        self.step_accelerated(budget, false)
+    }
+
+    /// As [`Self::step_system_accelerated`]. With `fault_exit`, an instruction
+    /// that fails stays at the PC, and its error is the outcome.
+    pub(super) fn step_accelerated(
+        &mut self,
+        budget: u64,
+        fault_exit: bool,
+    ) -> (Result<CpuExit, ArmError>, u64) {
         // A fault that native code left behind is delivered first.
         if self.execution.native_fault.is_some() || !a64_jit_globally_enabled() {
-            return (self.step_system_interpreted(false), 1);
+            self.jit.exit_pc = self.pc;
+            return (self.step_system_interpreted(fault_exit), 1);
         }
+        let caches = self.jit_open_caches();
         self.jit.interpreter_uses_tlb = true;
-        let outcome = self.jit_step_system(budget);
+        let outcome = self.jit_step_system(budget, fault_exit);
         self.jit.interpreter_uses_tlb = false;
+        drop(caches);
         outcome
     }
 
-    /// The step of [`Self::step_system_accelerated`] when native code may run.
-    fn jit_step_system(&mut self, budget: u64) -> (Result<CpuExit, ArmError>, u64) {
-        self.sync_cluster_coherency();
+    /// The step of [`Self::step_accelerated`] when native code may run.
+    fn jit_step_system(
+        &mut self,
+        budget: u64,
+        fault_exit: bool,
+    ) -> (Result<CpuExit, ArmError>, u64) {
         let pc = self.pc;
-        let preparation = match self.prepare_system_instruction() {
+        let preparation = if self.jit.next_entry == NextEntry::At(pc) {
+            self.jit.clock_age = 0;
+            self.prepare_system_instruction()
+        } else {
+            self.jit_prepare_interpreted()
+        };
+        let preparation = match preparation {
             Ok(preparation) => preparation,
             Err(error) => return (Err(error), 1),
         };
@@ -251,7 +321,8 @@ impl AArch64Cpu {
                     let budget = budget.min(self.next_timer_budget_insns());
                     match self.jit_find_entry(mode) {
                         Entry::Region(region) => {
-                            if let Some(outcome) = self.jit_step_region(region, budget) {
+                            if let Some(outcome) = self.jit_step_region(region, budget, fault_exit)
+                            {
                                 return outcome;
                             }
                             resume = true;
@@ -265,7 +336,9 @@ impl AArch64Cpu {
                 NextEntry::At(_) | NextEntry::None => {}
             }
         }
-        let step = self.finish_system_preparation(preparation, false, false);
+        self.jit.executed.insert(pc);
+        self.jit.exit_pc = pc;
+        let step = self.finish_system_preparation(preparation, fault_exit, false);
         self.tlb_insert_missed_pages();
         self.jit.next_entry = if resume || self.pc != pc.wrapping_add(4) {
             NextEntry::At(self.pc)
@@ -280,11 +353,14 @@ impl AArch64Cpu {
         &mut self,
         region: Arc<MultiBlockRegion>,
         budget: u64,
+        fault_exit: bool,
     ) -> Option<(Result<CpuExit, ArmError>, u64)> {
         if budget < region.max_slice_insns {
             return None;
         }
+        self.jit.burst_clock = Some(BurstClock::start());
         let burst = self.jit_run_fast_chain(region, budget, false);
+        let ticked = self.jit.burst_clock.take().map_or(1, |clock| clock.ticked);
         if burst.retired == 0 && burst.fallback_exit.is_none() {
             return None;
         }
@@ -298,9 +374,10 @@ impl AArch64Cpu {
             Some(Err(_) | Ok(CpuExit::Undefined(_)))
         );
         let attempts = burst.retired + u64::from(faulted);
-        // The preparation already advanced the timers for one attempt.
-        if attempts > 1
-            && let Err(error) = self.tick_system((attempts - 1) * Self::TIMER_TICKS_PER_INSN)
+        // The preparation advanced the timers for the first attempt, and a
+        // callout for all up to its own.
+        if attempts > ticked
+            && let Err(error) = self.tick_system((attempts - ticked) * Self::TIMER_TICKS_PER_INSN)
         {
             return Some((Err(error), attempts));
         }
@@ -310,9 +387,13 @@ impl AArch64Cpu {
             Some(Ok(exit)) => return Some((Ok(exit), attempts)),
             Some(Err(error)) => error,
         };
-        let delivered = self.deliver_fault(fault);
+        let outcome = if fault_exit {
+            Err(fault)
+        } else {
+            self.deliver_fault(fault)
+        };
         self.jit.next_entry = NextEntry::At(self.pc);
-        Some((delivered, attempts))
+        Some((outcome, attempts))
     }
 
     /// Instructions until the next deadline of an enabled timer, so that a
@@ -349,8 +430,13 @@ mod tests {
         let mut arrivals = ArrivalCounters::default();
         for round in 0..3 {
             for arrival in 1..=16 {
-                let hot = arrivals.arrive(0xffff_8000_8001_0000, 16);
-                assert_eq!(hot, arrival == 16, "round {round}, arrival {arrival}");
+                let expected = match arrival {
+                    1 => Arrival::First,
+                    16 => Arrival::Hot,
+                    _ => Arrival::Cold,
+                };
+                let result = arrivals.arrive(0xffff_8000_8001_0000, 16);
+                assert_eq!(result, expected, "round {round}, arrival {arrival}");
             }
         }
     }

@@ -5,26 +5,25 @@
 //! not repeated. A lifted candidate must then pass the structural and host
 //! feature gates here before it is lowered.
 
-use super::JitRegion;
 use super::compile::JIT_LIFT_WINDOW;
-use super::diagnostics::jit_bail_log;
-use super::frontier::RegionCfg;
+use super::diagnostics::jit_promotion_log;
 #[cfg(target_arch = "x86_64")]
 use super::{
-    fallback::{is_x86_mode32_long_mode_only_system_op, plan_x86_fallback_blocks},
-    frontier::FrontierPolicy,
+    JitRegion,
+    diagnostics::jit_bail_log,
+    extensions::Extensions,
+    frontier::{FrontierPolicy, RegionCfg},
+    planner::{PlanScope, RegionPlan, blocks_to_stage, is_x86_mode32_long_mode_only_system_op},
     state::jit_mxcsr_masks_all_exceptions,
 };
 use crate::cpu::X86_64Vcpu;
 use crate::decode::MAX_INSN_LEN;
 #[cfg(target_arch = "x86_64")]
-use rax_smir::ir::X86InstructionBytes;
-#[cfg(target_arch = "x86_64")]
 use rax_smir::ir::ops::{OpKind, X86OpHint};
+#[cfg(target_arch = "x86_64")]
 use rax_smir::ir::types::BlockId;
-use rax_smir::ir::{SmirFunction, Terminator};
-#[cfg(target_arch = "aarch64")]
-use rax_smir::runtime::admission::is_x86_aarch64_native_clobber_safe_with_options;
+#[cfg(target_arch = "x86_64")]
+use rax_smir::ir::{SmirFunction, Terminator, X86InstructionBytes};
 #[cfg(target_arch = "x86_64")]
 use rax_smir_x86_64::admission::{
     X86VectorStateMode, analyze_native_clobbers, classify_rejection, uses_x86_native_mmx_excluding,
@@ -36,8 +35,7 @@ use rax_smir_x86_64::admission::{
 #[cfg(target_arch = "x86_64")]
 use rax_smir_x86_64::lower::{X86BlockAnalyses, X86FallbackBlock};
 #[cfg(target_arch = "x86_64")]
-use std::borrow::Cow;
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 
 /// Backward-branch hits at a loop head before the JIT promotes (compiles) it.
 /// Low enough to catch real hot loops quickly, high enough to skip loops that
@@ -53,6 +51,14 @@ const JIT_FORWARD_HOT_THRESHOLD: u32 = 128;
 const JIT_HOT_CAP: usize = 16_384;
 
 const JIT_INELIGIBLE_CAP: usize = 2048;
+
+/// Entries of the region table, all of which a write to code has to visit.
+pub(in crate::cpu) const JIT_CACHE_CAP: usize = 16_384;
+
+/// Gate for instructions that this CPU can refuse. Neither a staged nor a split
+/// block may run them.
+#[cfg(target_arch = "x86_64")]
+pub(super) const UNDEFINED_ENCODING: &str = "undefined-encoding";
 
 /// Memory-touching hot regions are enabled by default: register Load/Store lower
 /// to MMU helper calls (`rax_jit_mem_load`/`rax_jit_mem_store`) with per-op
@@ -81,17 +87,26 @@ pub(super) struct NativeAdmission {
 /// Graph accepted for lowering together with the facts the lowerer needs.
 #[cfg(target_arch = "x86_64")]
 pub(super) struct AdmittedRegion<'a> {
-    pub(super) func: Cow<'a, SmirFunction>,
+    pub(super) func: &'a SmirFunction,
     pub(super) cfg: RegionCfg,
+    /// Blocks that native code runs through a stack frame.
+    pub(super) staged_blocks: HashSet<BlockId>,
+    /// Blocks whose EVEX instruction runs as VEX instructions.
+    pub(super) split_blocks: HashSet<BlockId>,
     /// Blocks that run one instruction through the interpreter.
     pub(super) fallback_blocks: HashMap<BlockId, X86FallbackBlock>,
-    /// `cfg.exits` and the fallback blocks: everything that is not native code.
+    /// `cfg.exits`, the staged, split and fallback blocks: everything that the
+    /// usual lowerers do not see.
     pub(super) effective_exits: HashMap<BlockId, u64>,
     pub(super) native: NativeAdmission,
+    /// Failed gate of every instruction that is not native, by guest PC.
+    #[cfg(test)]
+    pub(super) refusals: Vec<(u64, String)>,
 }
 
 /// Whether the candidate starts with native work and has a defined way back to
 /// the interpreter.
+#[cfg(target_arch = "x86_64")]
 pub(super) fn has_native_entry(
     func: &SmirFunction,
     cfg: &RegionCfg,
@@ -99,14 +114,7 @@ pub(super) fn has_native_entry(
     lift_through_calls: bool,
 ) -> bool {
     let cm = lift_through_calls;
-    #[cfg(target_arch = "x86_64")]
-    if !cfg.metadata_complete {
-        // The lowerer also rejects missing/ambiguous CALL
-        // provenance. Fail this mode before producing unverifiable
-        // runtime metadata and retry the call-as-frontier mode.
-        return false;
-    }
-    if cfg.exits.is_empty() && cfg.edge_exits.is_empty() && !cfg.has_native_terminal {
+    if !cfg.has_way_out() {
         if jit_bail_log() {
             eprintln!("[JIT-BAIL] no-frontier @ {entry:#x} (call={cm})");
         }
@@ -157,8 +165,11 @@ impl X86_64Vcpu {
     /// (`head > rip_before + MAX_INSN_LEN`) promote after
     /// `JIT_FORWARD_HOT_THRESHOLD` hits. Runs the newly promoted region
     /// immediately (with single-iteration backedge budget on promotion).
+    ///
+    /// On an AArch64 host the run loop enters the region, because it has to
+    /// deliver the fault that can end a native run.
     pub(in crate::cpu) fn jit_sample_backedge(&mut self, rip_before: u64) {
-        self.jit_sample_backedge_inner(rip_before, true, true);
+        self.jit_sample_backedge_inner(rip_before, cfg!(target_arch = "x86_64"), true);
     }
 
     /// Hotness sampling for nested callouts (`rax_jit_call`): compiles and
@@ -261,27 +272,20 @@ impl X86_64Vcpu {
             *c = c.saturating_add(1);
             *c
         };
-        #[cfg(target_arch = "x86_64")]
-        let reused = if hot == 1 || hot >= threshold {
-            self.jit_match_translation(key, allow_call)
-        } else {
-            None
-        };
-        #[cfg(target_arch = "aarch64")]
-        let reused: Option<std::sync::Arc<JitRegion>> = None;
+        let mut reused = self.jit_unwritten_translation(key, allow_call);
+        if reused.is_none() && (hot == 1 || hot >= threshold) {
+            reused = self.jit_match_translation(key, allow_call);
+        }
         if hot < threshold && reused.is_none() {
             return;
         }
         self.jit_hot.remove(&hot_key);
-        #[cfg(target_arch = "x86_64")]
-        let region = reused.or_else(|| self.jit_compile_hot_translation(key, allow_call));
         #[cfg(target_arch = "aarch64")]
-        let region = self
-            .jit_compile_region_with_options(true, allow_call, None)
-            .ok()
-            .flatten()
-            .map(std::sync::Arc::new);
-        if std::env::var_os("RAX_JIT_LOG").is_some() {
+        if reused.is_some() {
+            self.jit_host.count_reused_region();
+        }
+        let region = reused.or_else(|| self.jit_compile_hot_translation(key, allow_call));
+        if jit_promotion_log() {
             eprintln!(
                 "[JIT] promote @ {head:#x} -> {}",
                 if region.is_some() {
@@ -294,13 +298,20 @@ impl X86_64Vcpu {
         match &region {
             Some(r) => {
                 let r = r.clone();
+                self.jit_limit_region_table();
+                #[cfg(target_arch = "x86_64")]
+                self.jit_insert_continuations(&r, key.1);
                 self.jit_cache.insert(key, region);
                 if run_immediately && self.jit_source_pages_accessible(&r) {
                     self.jit_run_region(&r);
                 }
             }
             None => {
-                if memo_on {
+                // Another limit can leave more code for a region.
+                let is_clipped = self
+                    .jit_pc_bounds
+                    .is_some_and(|(_, high)| high.saturating_sub(head) < JIT_LIFT_WINDOW as u64);
+                if memo_on && !is_clipped {
                     // Soft-cap the table so a long-running guest cannot grow it
                     // without bound (cleared wholesale; snapshots rebuild on
                     // demand). `RAX_JIT_NOMEMO` bypasses both lookup and storage.
@@ -314,6 +325,37 @@ impl X86_64Vcpu {
                 }
             }
         }
+    }
+
+    /// Enter `region` also behind its guest calls, where no region starts yet.
+    #[cfg(target_arch = "x86_64")]
+    pub(super) fn jit_insert_continuations(
+        &mut self,
+        region: &std::sync::Arc<JitRegion>,
+        mode_tag: u64,
+    ) {
+        for &(pc, _) in &region.continuation_entries {
+            let key = (self.jit_cache_pc(pc), mode_tag);
+            self.jit_cache
+                .entry(key)
+                .or_insert_with(|| Some(std::sync::Arc::clone(region)));
+        }
+    }
+
+    /// Start the region table again when it is full. It has an entry for each
+    /// region and address space, and the guest never tells which address spaces
+    /// are gone. The regions return from the table of translations.
+    fn jit_limit_region_table(&mut self) {
+        // Native code that is still running can depend on the entries.
+        let running = self.jit_active_source_range.is_some();
+        if self.jit_cache.len() < JIT_CACHE_CAP || running {
+            return;
+        }
+        self.jit_cache.clear();
+        #[cfg(target_arch = "x86_64")]
+        self.jit_chain.clear();
+        #[cfg(target_arch = "aarch64")]
+        self.jit_host.invalidate_code();
     }
 
     /// Return whether an existing ineligible memo still applies. A clean key has
@@ -354,108 +396,211 @@ impl X86_64Vcpu {
             .unwrap_or_default()
     }
 
-    /// Fail-safe gate over the EXECUTED (non-exit) blocks. When the host cannot
-    /// run a candidate as a whole, plan interpreter fallback for the rejected
-    /// instructions and evaluate the remaining native blocks again. `original`
-    /// is the unoptimized graph when `func` is an optimized copy of it.
+    /// Fail-safe gate over the EXECUTED (non-exit) blocks. When the usual
+    /// lowerers cannot take a candidate as a whole, plan every instruction on
+    /// its own and evaluate the remaining native blocks again. `original` is
+    /// the unoptimized graph when `func` is an optimized copy of it.
+    /// `lowering_failures` holds the blocks that the lowerer refused in an
+    /// earlier attempt.
     #[cfg(target_arch = "x86_64")]
     pub(super) fn jit_admit_region<'a>(
         &self,
-        func: Cow<'a, SmirFunction>,
+        func: &'a SmirFunction,
         original: Option<&'a SmirFunction>,
         cfg: RegionCfg,
         policy: FrontierPolicy,
         entry: u64,
+        lowering_failures: &HashSet<BlockId>,
     ) -> Option<AdmittedRegion<'a>> {
         let allow_mem = self.jit_mem;
         let cm = policy.lift_through_calls;
-        let reason = match self.jit_evaluate_native(&func, &cfg.exits, allow_mem) {
-            Ok(native) => {
-                return Some(AdmittedRegion {
-                    func,
-                    fallback_blocks: HashMap::new(),
-                    effective_exits: cfg.exits.clone(),
-                    cfg,
-                    native,
-                });
-            }
-            Err(reason) => reason,
-        };
-        let retirement_graph = original.unwrap_or(&func);
-        // Plan per-instruction fallback on the unoptimized
-        // `retirement_graph` so O2 copy-propagation, DCE, and
-        // dead-flag elimination can never stale architectural
-        // registers or flags before `rax_jit_exec_fallback_insn`
-        // executes the raw guest instruction bytes.
-        let original_cfg = original
-            .filter(|_| allow_mem && !self.jit_strict_host)
-            .map(|graph| self.jit_region_cfg(graph, policy));
-        let fb_cfg = original_cfg.as_ref().unwrap_or(&cfg);
-        let fallback_candidate = if allow_mem && !self.jit_strict_host {
-            if fb_cfg.metadata_complete
-                && (!fb_cfg.exits.is_empty()
-                    || !fb_cfg.edge_exits.is_empty()
-                    || fb_cfg.has_native_terminal)
-                && !fb_cfg.exits.contains_key(&retirement_graph.entry)
-            {
-                plan_x86_fallback_blocks(
-                    retirement_graph,
-                    &fb_cfg.exits,
-                    allow_mem,
-                    self.sregs.cs.l,
-                    jit_mxcsr_masks_all_exceptions(self.mxcsr),
-                    (self.avx10_media, self.avx10_vminmax, self.avx10_sat_convert),
-                )
-            } else {
-                None
+        let reason = if lowering_failures.is_empty() {
+            match self.jit_evaluate_native(func, &cfg.exits, allow_mem) {
+                Ok(native) => {
+                    let staged = blocks_to_stage(func, &cfg.exits);
+                    let mut effective_exits = cfg.exits.clone();
+                    effective_exits.extend(
+                        func.blocks
+                            .iter()
+                            .filter(|block| staged.contains(&block.id))
+                            .map(|block| (block.id, block.guest_pc)),
+                    );
+                    return Some(AdmittedRegion {
+                        func,
+                        staged_blocks: staged,
+                        split_blocks: HashSet::new(),
+                        fallback_blocks: HashMap::new(),
+                        effective_exits,
+                        cfg,
+                        native,
+                        #[cfg(test)]
+                        refusals: Vec::new(),
+                    });
+                }
+                Err(reason) => reason,
             }
         } else {
-            None
+            "lowering"
         };
-        let Some(planned) = fallback_candidate else {
-            if jit_bail_log() {
-                if reason == "clobber-gate" {
-                    eprintln!(
-                        "[JIT-BAIL] gate:{} @ {:#x} (call={cm})",
-                        classify_rejection(&func, &cfg.exits, allow_mem),
-                        entry
-                    );
-                } else {
-                    eprintln!("[JIT-BAIL] {reason} @ {entry:#x} (call={cm})");
-                }
+        let plan = |graph: &SmirFunction, cfg: &RegionCfg, scope| {
+            if cfg.exits.contains_key(&graph.entry) {
+                None
+            } else {
+                self.jit_plan_region(graph, cfg, lowering_failures, scope)
             }
-            return None;
         };
-        let mut effective_exits = fb_cfg.exits.clone();
-        for (&block_id, desc) in &planned {
-            effective_exits.insert(block_id, desc.guest_pc);
+        if let Some(plan) = plan(func, &cfg, PlanScope::Native)
+            && let Some(admitted) = self.jit_admit_plan(func, cfg.clone(), policy, entry, plan)
+        {
+            return Some(admitted);
         }
-        match self.jit_evaluate_native(retirement_graph, &effective_exits, allow_mem) {
+        if !self.jit_strict_host {
+            // Callouts execute the raw guest bytes. The optimizer removes
+            // register and flag writes that no later operation reads, so the
+            // plan uses the unoptimized graph, where all architectural state is
+            // current.
+            let graph = original.unwrap_or(func);
+            let cfg = original.map_or(cfg.clone(), |graph| {
+                self.jit_region_cfg(graph, policy, &HashMap::new())
+            });
+            if let Some(plan) = plan(graph, &cfg, PlanScope::Interpreter) {
+                return self.jit_admit_plan(graph, cfg, policy, entry, plan);
+            }
+        }
+        if jit_bail_log() {
+            if reason == "clobber-gate" {
+                eprintln!(
+                    "[JIT-BAIL] gate:{} @ {:#x} (call={cm})",
+                    classify_rejection(func, &cfg.exits, allow_mem),
+                    entry
+                );
+            } else {
+                eprintln!("[JIT-BAIL] {reason} @ {entry:#x} (call={cm})");
+            }
+        }
+        None
+    }
+
+    /// Apply a plan to `graph` and check the blocks that the usual lowerers
+    /// keep.
+    #[cfg(target_arch = "x86_64")]
+    fn jit_admit_plan<'a>(
+        &self,
+        graph: &'a SmirFunction,
+        cfg: RegionCfg,
+        policy: FrontierPolicy,
+        entry: u64,
+        plan: RegionPlan,
+    ) -> Option<AdmittedRegion<'a>> {
+        let RegionPlan {
+            staged,
+            split,
+            callouts,
+            exits,
+            refusals,
+        } = plan;
+        let cm = policy.lift_through_calls;
+        if jit_bail_log() {
+            for (pc, refusal) in &refusals {
+                eprintln!("[JIT-PLAN] {refusal} @ {pc:#x} (region {entry:#x} call={cm})");
+            }
+        }
+        let cfg = if exits.is_empty() {
+            cfg
+        } else {
+            self.jit_region_cfg(graph, policy, &exits)
+        };
+        if !has_native_entry(graph, &cfg, entry, cm) {
+            return None;
+        }
+        let mut effective_exits = cfg.exits.clone();
+        for (&block_id, callout) in &callouts {
+            effective_exits.insert(block_id, callout.guest_pc);
+        }
+        for block in &graph.blocks {
+            if staged.contains(&block.id) || split.contains(&block.id) {
+                effective_exits.insert(block.id, block.guest_pc);
+            }
+        }
+        let native = self
+            .jit_evaluate_native(graph, &effective_exits, self.jit_mem)
+            .and_then(|mut native| {
+                if !split.is_empty() {
+                    // Split blocks work on YMM0 to YMM15 in the host registers.
+                    let mode = X86VectorStateMode::AvxYmm16;
+                    if !matches!(
+                        native.vector_mode,
+                        X86VectorStateMode::Inactive
+                            | X86VectorStateMode::SseXmm16
+                            | X86VectorStateMode::AvxYmm16
+                    ) || !x86_native_vector_mode_features_supported_excluding(
+                        graph,
+                        &effective_exits,
+                        mode,
+                    ) {
+                        return Err("split-vector-mode");
+                    }
+                    native.vector_mode = mode;
+                    native.uses_vector = true;
+                }
+                Ok(native)
+            });
+        match native {
             Ok(native) => Some(AdmittedRegion {
-                func: original.map_or(func, Cow::Borrowed),
-                cfg: original_cfg.unwrap_or(cfg),
-                fallback_blocks: planned,
+                func: graph,
+                cfg,
+                staged_blocks: staged,
+                split_blocks: split,
+                fallback_blocks: callouts,
                 effective_exits,
                 native,
+                #[cfg(test)]
+                refusals,
             }),
             Err(post_reason) => {
                 if jit_bail_log() {
-                    eprintln!("[JIT-BAIL] fallback-{post_reason} @ {entry:#x} (call={cm})");
+                    eprintln!("[JIT-BAIL] plan-{post_reason} @ {entry:#x} (call={cm})");
                 }
                 None
             }
         }
     }
 
-    /// Check every block outside `eff` against the host features, the guest's
-    /// AVX10 features and the clobber rules. The error names the failed gate.
+    /// Whether only the interpreter can run `insn`, because this CPU refuses
+    /// the encoding although the lifter translates it.
     #[cfg(target_arch = "x86_64")]
-    fn jit_evaluate_native(
+    pub(super) fn jit_refuses(&self, insn: &X86InstructionBytes) -> bool {
+        const REX2: u8 = 0xD5;
+
+        let mut extensions = Extensions::of(self);
+        let first = insn.as_slice().iter().find(|byte| {
+            !matches!(
+                byte,
+                0x26 | 0x2E | 0x36 | 0x3E | 0x64..=0x67 | 0xF0 | 0xF2 | 0xF3
+            )
+        });
+        // Native code of an instruction with REX2 checks for APX when it runs.
+        extensions.apx |= self.sregs.cs.l && first == Some(&REX2);
+        self.jit_execution_mode()
+            .is_none_or(|mode| extensions.refuse(mode, insn.as_slice()))
+    }
+
+    /// Check every block outside `eff` against the extensions of the CPU, the
+    /// host features and the clobber rules. The error names the failed gate.
+    #[cfg(target_arch = "x86_64")]
+    pub(super) fn jit_evaluate_native(
         &self,
         candidate: &SmirFunction,
         eff: &HashMap<BlockId, u64>,
         allow_mem: bool,
     ) -> Result<NativeAdmission, &'static str> {
+        if candidate
+            .x86_instruction_bytes
+            .iter()
+            .any(|((block, _), insn)| !eff.contains_key(block) && self.jit_refuses(insn))
+        {
+            return Err(UNDEFINED_ENCODING);
+        }
         if !self.sregs.cs.l
             && candidate
                 .blocks
@@ -531,26 +676,8 @@ impl X86_64Vcpu {
         })
     }
 
-    /// Fail-safe gate over the EXECUTED (non-exit) blocks.
-    #[cfg(target_arch = "aarch64")]
-    pub(super) fn jit_admits_region(
-        &self,
-        func: &SmirFunction,
-        exits: &HashMap<BlockId, u64>,
-        entry: u64,
-    ) -> bool {
-        if is_x86_aarch64_native_clobber_safe_with_options(func, exits, true, self.jit_mem) {
-            return true;
-        }
-        if jit_bail_log() {
-            eprintln!("[JIT-BAIL] x86-aarch64-gate @ {entry:#x}");
-        }
-        false
-    }
-
     /// Enable/disable JIT of memory-touching regions (Load/Store via MMU helper
     /// calls). For tests; production defaults on unless `RAX_JIT_NO_MEM` is set.
-    #[cfg(target_arch = "x86_64")]
     pub fn set_jit_mem(&mut self, on: bool) {
         self.jit_mem = on;
     }
@@ -558,12 +685,18 @@ impl X86_64Vcpu {
     /// Enable lift-through-calls for tests. Callouts require the MMU helper path
     /// for the guest return-address push, so enabling calls also enables memory
     /// helpers.
-    #[cfg(target_arch = "x86_64")]
     pub fn set_jit_call(&mut self, on: bool) {
         self.jit_call = on;
         if on {
             self.jit_mem = true;
         }
+    }
+
+    /// Whether a region with integer code only ends at its guest calls, for
+    /// tests of the helper that runs a callee within the region.
+    #[cfg(target_arch = "x86_64")]
+    pub fn set_jit_chained_calls(&mut self, on: bool) {
+        self.jit_chained_calls = on;
     }
 
     /// Require strict whole-region host ISA feature support (disabling

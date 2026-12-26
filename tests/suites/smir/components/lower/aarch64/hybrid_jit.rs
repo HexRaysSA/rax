@@ -75,6 +75,92 @@ fn hybrid_fusion_checks_the_whole_instruction_and_keeps_physical_neighbors() {
     }
 }
 
+/// Optimization lets an instruction read the temporary values of an earlier one.
+/// A fused sequence does not compute these.
+#[test]
+fn hybrid_fusion_keeps_temporary_values_that_are_read_later() {
+    let (inverted, condition) = (VReg::Virtual(VirtualId(0)), VReg::Virtual(VirtualId(1)));
+    let select = |dst, src_true, src_false| OpKind::Select {
+        dst,
+        cond: condition,
+        src_true,
+        src_false,
+        width: OpWidth::W64,
+    };
+    let lower = |read_later: bool| {
+        let mut b = FunctionBuilder::new(FunctionId(0), 0x1000);
+        b.push_op(
+            0x1000,
+            OpKind::Not {
+                dst: inverted,
+                src: x(1),
+                width: OpWidth::W64,
+            },
+        );
+        b.push_op(
+            0x1000,
+            OpKind::Or {
+                dst: x(2),
+                src1: x(0),
+                src2: SrcOperand::Reg(inverted),
+                width: OpWidth::W64,
+                flags: FlagUpdate::None,
+            },
+        );
+        b.push_op(
+            0x1004,
+            OpKind::TestCondition {
+                dst: condition,
+                cond: Condition::Eq,
+            },
+        );
+        b.push_op(0x1004, select(x(3), x(4), x(5)));
+        if read_later {
+            b.push_op(
+                0x1008,
+                OpKind::Mov {
+                    dst: x(6),
+                    src: SrcOperand::Reg(inverted),
+                    width: OpWidth::W64,
+                },
+            );
+            b.push_op(0x100c, select(x(7), x(5), x(4)));
+        }
+        b.set_terminator(Terminator::Return { values: vec![] });
+
+        let mut lowerer = Aarch64Lowerer::new();
+        lowerer.set_hybrid_state_regs(true);
+        let result = lowerer.lower_function(&b.finish()).unwrap();
+        (lowerer.finalize().unwrap(), result.entry_offset)
+    };
+
+    let fused = |code: &[u8]| {
+        let words = code_words(code);
+        // ORN X2, X0, X1 and CSEL X3, X4, X5, EQ
+        [0xaa21_0002, 0x9a85_0083].map(|word| words.contains(&word))
+    };
+    assert_eq!(fused(&lower(false).0), [true, true]);
+    let (code, _entry_offset) = lower(true);
+    assert_eq!(fused(&code), [false, false]);
+
+    #[cfg(all(feature = "smir-jit", target_arch = "aarch64"))]
+    {
+        let mem = crate::smir::lower::runtime::ExecMem::new(&code).unwrap();
+        for equal in [true, false] {
+            let mut regs = Aarch64GuestRegs::default();
+            regs.x = std::array::from_fn(|i| 0x0123_4567_89ab_cdef_u64.rotate_left(i as u32 * 5));
+            regs.nzcv = if equal { 0x6000_0000 } else { 0x2000_0000 };
+            let mut expected = regs.x;
+            expected[2] = regs.x[0] | !regs.x[1];
+            expected[3] = regs.x[if equal { 4 } else { 5 }];
+            expected[6] = !regs.x[1];
+            expected[7] = regs.x[if equal { 5 } else { 4 }];
+            mem.run_aarch64_identity(_entry_offset, &mut regs);
+            assert_eq!(regs.x, expected);
+        }
+    }
+}
+
 #[test]
 fn hybrid_sp_x30_x28_x18_and_virtual_frame_lower_cleanly() {
     let mut b = FunctionBuilder::new(FunctionId(0), 0x1000);

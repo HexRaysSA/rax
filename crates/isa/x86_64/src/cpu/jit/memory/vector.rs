@@ -1,22 +1,122 @@
 //! Fault-precise x86 native-JIT vector-memory helpers.
 
 use crate::cpu::X86_64Vcpu;
+use crate::memory::AccessType;
 use rax_smir::abi::x86_64::GuestRegs;
 use rax_smir::abi::x86_64::{
+    X86_JIT_VECTOR_COMPRESSED_SCRATCH_BASE, X86_JIT_VECTOR_LOAD_CLEAR,
+    X86_JIT_VECTOR_LOAD_PLAIN_RAM, X86_JIT_VECTOR_MASKED_SCRATCH_BASE,
     X86_JIT_VECTOR_MASKED_WORD_SCRATCH_BASE, X86_JIT_VECTOR_MASKED_WORD_SCRATCH_LAST,
     X86_JIT_VECTOR_SCRATCH_INDEX,
 };
 
+/// Let the inline TLB serve the page of a completed access that stayed within
+/// one page. The caller has checked that native code uses the table.
+pub(super) fn populate_inline_tlb(vcpu: &mut X86_64Vcpu, addr: u64, size: u32, access: AccessType) {
+    if (addr & 0xFFF) + u64::from(size) > 0x1000 {
+        return;
+    }
+    let Ok(physical) = vcpu.mmu.translate(addr, access, &vcpu.sregs) else {
+        return;
+    };
+    match access {
+        AccessType::Write => vcpu.mmu.populate_jit_write_tlb(addr, physical),
+        _ => vcpu.mmu.populate_jit_read_tlb(addr, physical),
+    }
+}
+
+/// Record the bytes that a store replaces, in units of `unit` bytes, while a
+/// verification run keeps an undo log.
+fn log_old_bytes(vcpu: &mut X86_64Vcpu, addr: u64, len: usize, unit: usize) {
+    if vcpu.jit_mem_log.is_none() {
+        return;
+    }
+    let Ok(old) = vcpu.read_bytes(addr, len) else {
+        vcpu.jit_mem_log = None;
+        return;
+    };
+    for (index, chunk) in old.chunks(unit).enumerate() {
+        let mut value = [0u8; 8];
+        value[..chunk.len()].copy_from_slice(chunk);
+        vcpu.push_jit_mem_log((
+            addr.wrapping_add((index * unit) as u64),
+            chunk.len() as u8,
+            u64::from_le_bytes(value),
+        ));
+        if vcpu.jit_mem_log.is_none() {
+            return;
+        }
+    }
+}
+
+/// The lowest `count` bits.
+fn low_bits(count: u32) -> u64 {
+    u64::MAX.checked_shr(64 - count).unwrap_or(0)
+}
+
+/// Store the lanes of `lane` bytes that `mask` selects.
+///
+/// Every selected byte must be plain RAM without native code. Otherwise nothing
+/// is written and the result is false. The other lanes cause no translation and
+/// no access.
+fn masked_store(vcpu: &mut X86_64Vcpu, addr: u64, bytes: &[u8], lane: usize, mask: u64) -> bool {
+    // Runs of selected lanes as byte ranges.
+    let mut runs = [(0usize, 0usize); 32];
+    let mut count = 0;
+    let lanes = bytes.len() / lane;
+    let mut next = 0;
+    while next < lanes {
+        let rest = mask >> next;
+        if rest == 0 {
+            break;
+        }
+        let start = next + rest.trailing_zeros() as usize;
+        let selected = (mask >> start.min(63)).trailing_ones() as usize;
+        let end = (start + selected).min(lanes);
+        if start < end {
+            runs[count] = (start * lane, end * lane);
+            count += 1;
+        }
+        next = end.max(start) + 1;
+    }
+    let runs = &runs[..count];
+
+    for &(start, end) in runs {
+        let Some(first) = addr.checked_add(start as u64) else {
+            return false;
+        };
+        let Some(last) = addr.checked_add(end as u64 - 1) else {
+            return false;
+        };
+        if vcpu.mmu.is_code_page(first)
+            || vcpu.mmu.is_code_page(last)
+            || !vcpu
+                .mmu
+                .write_range_is_plain_ram(first, end - start, &vcpu.sregs)
+        {
+            return false;
+        }
+    }
+    for &(start, end) in runs {
+        log_old_bytes(vcpu, addr + start as u64, end - start, lane);
+    }
+    runs.iter().all(|&(start, end)| {
+        vcpu.write_bytes(addr + start as u64, &bytes[start..end])
+            .is_ok()
+    })
+}
+
 /// Read one complete vector operand before modifying an architectural ZMM slot,
 /// or a 1/2/4/8/16/32/64-byte fusion operand into the reserved
 /// nonarchitectural scratch. Architectural indices are 0..=31; index 32 names
-/// only `GuestRegs::vector_scratch`.
+/// only `GuestRegs::vector_scratch`. `flags` combines the `X86_JIT_VECTOR_LOAD`
+/// flags.
 pub(in crate::cpu::jit) unsafe extern "C" fn rax_jit_vec_load(
     state: *mut GuestRegs,
     addr: u64,
     dst_idx: u32,
     size: u32,
-    zero_upper: u32,
+    flags: u32,
 ) -> u64 {
     let scratch = dst_idx == X86_JIT_VECTOR_SCRATCH_INDEX;
     let size_valid = if scratch {
@@ -35,16 +135,28 @@ pub(in crate::cpu::jit) unsafe extern "C" fn rax_jit_vec_load(
     };
     vcpu.sync_paging_controls_from_values(state.ac_flag != 0, state.pkru);
     let addr = vcpu.jit_normalize_linear(addr);
-    let Ok(bytes) = vcpu.read_bytes(addr, size as usize) else {
+    let mut bytes = [0u8; 64];
+    let bytes = &mut bytes[..size as usize];
+    if flags & X86_JIT_VECTOR_LOAD_PLAIN_RAM != 0
+        && !vcpu
+            .mmu
+            .read_range_is_plain_ram(addr, bytes.len(), &vcpu.sregs)
+    {
         return 0;
-    };
+    }
+    if vcpu.mmu.read(addr, bytes, &vcpu.sregs).is_err() {
+        return 0;
+    }
+    if state.has_read_tlb() {
+        populate_inline_tlb(vcpu, addr, size, AccessType::Read);
+    }
 
     let destination = if dst_idx == X86_JIT_VECTOR_SCRATCH_INDEX {
         &mut state.vector_scratch
     } else {
         &mut state.zmm[dst_idx as usize]
     };
-    let mut value = if zero_upper != 0 {
+    let mut value = if flags & X86_JIT_VECTOR_LOAD_CLEAR != 0 {
         [0u64; 8]
     } else {
         *destination
@@ -68,24 +180,44 @@ pub(in crate::cpu::jit) unsafe extern "C" fn rax_jit_vec_load(
 /// touching inactive lanes. Every active lane is translated, permission
 /// checked, and proven to be ordinary RAM before the first commit, so a
 /// later active-lane fault cannot expose a partial store or repeat MMIO.
+/// Indices above [`X86_JIT_VECTOR_MASKED_SCRATCH_BASE`] do the same for lanes
+/// of 1, 2, 4 and 8 bytes. Indices above
+/// [`X86_JIT_VECTOR_COMPRESSED_SCRATCH_BASE`] write the lowest lanes, as many
+/// as the opmask selects.
 pub(in crate::cpu::jit) unsafe extern "C" fn rax_jit_vec_store(
     state: *mut GuestRegs,
     addr: u64,
     src_idx: u32,
     size: u32,
 ) -> u64 {
-    let unmasked_scratch = src_idx == X86_JIT_VECTOR_SCRATCH_INDEX;
-    let masked_word_scratch = (X86_JIT_VECTOR_MASKED_WORD_SCRATCH_BASE + 1
-        ..=X86_JIT_VECTOR_MASKED_WORD_SCRATCH_LAST)
-        .contains(&src_idx);
-    let size_valid = if masked_word_scratch {
-        matches!(size, 8 | 16 | 32)
-    } else if unmasked_scratch {
-        matches!(size, 1 | 2 | 4 | 8 | 16 | 32 | 64)
-    } else {
-        matches!(size, 4 | 8 | 16 | 32 | 64)
+    // Lane size and opmask register of a masked store, and whether the store
+    // is compressed.
+    let masked = match src_idx {
+        0..=X86_JIT_VECTOR_SCRATCH_INDEX => None,
+        index @ X86_JIT_VECTOR_MASKED_WORD_SCRATCH_BASE
+            ..=X86_JIT_VECTOR_MASKED_WORD_SCRATCH_LAST => {
+            Some((2, index - X86_JIT_VECTOR_MASKED_WORD_SCRATCH_BASE, false))
+        }
+        index => {
+            let compressed = index >= X86_JIT_VECTOR_COMPRESSED_SCRATCH_BASE;
+            let base = if compressed {
+                X86_JIT_VECTOR_COMPRESSED_SCRATCH_BASE
+            } else {
+                X86_JIT_VECTOR_MASKED_SCRATCH_BASE
+            };
+            let selector = index.wrapping_sub(base);
+            if selector >= 32 || selector % 8 == 0 {
+                return 0;
+            }
+            Some((1 << (selector / 8), selector % 8, compressed))
+        }
     };
-    if src_idx > X86_JIT_VECTOR_MASKED_WORD_SCRATCH_LAST || !size_valid {
+    let minimum = match masked {
+        Some((lane, ..)) => lane,
+        None if src_idx == X86_JIT_VECTOR_SCRATCH_INDEX => 1,
+        None => 4,
+    };
+    if !size.is_power_of_two() || size > 64 || size < minimum {
         return 0;
     }
     let Some(state) = (unsafe { state.as_mut() }) else {
@@ -107,72 +239,18 @@ pub(in crate::cpu::jit) unsafe extern "C" fn rax_jit_vec_store(
         chunk.copy_from_slice(&word[..chunk.len()]);
     }
 
-    if masked_word_scratch {
-        let mask_index = src_idx - X86_JIT_VECTOR_MASKED_WORD_SCRATCH_BASE;
-        let mask = state.k[mask_index as usize];
-        let lanes = size / 2;
-        let active_mask = mask & ((1u64 << lanes) - 1);
-        if active_mask == 0 {
-            return 1;
+    if let Some((lane, register, compressed)) = masked {
+        let mut mask = state.k[register as usize];
+        if compressed {
+            mask = low_bits((mask & low_bits(size / lane)).count_ones());
         }
-
-        // Validate every architecturally active two-byte access as plain RAM
-        // before the first write. Inactive lanes issue no translation,
-        // code-page query, undo-log read, or memory write.
-        for lane in 0..lanes {
-            if active_mask & (1u64 << lane) == 0 {
-                continue;
-            }
-            let Some(lane_addr) = addr.checked_add(u64::from(lane) * 2) else {
-                return 0;
-            };
-            let Some(last) = lane_addr.checked_add(1) else {
-                return 0;
-            };
-            if vcpu.mmu.is_code_page(lane_addr)
-                || vcpu.mmu.is_code_page(last)
-                || !vcpu.mmu.write_range_is_plain_ram(lane_addr, 2, &vcpu.sregs)
-            {
-                return 0;
-            }
-        }
-
-        if vcpu.jit_mem_log.is_some() {
-            for lane in 0..lanes {
-                if active_mask & (1u64 << lane) == 0 {
-                    continue;
-                }
-                let lane_addr = addr + u64::from(lane) * 2;
-                match vcpu.read_bytes(lane_addr, 2) {
-                    Ok(old) => {
-                        let value = u16::from_le_bytes([old[0], old[1]]);
-                        vcpu.push_jit_mem_log((lane_addr, 2, u64::from(value)));
-                        if vcpu.jit_mem_log.is_none() {
-                            break;
-                        }
-                    }
-                    Err(_) => {
-                        vcpu.jit_mem_log = None;
-                        break;
-                    }
-                }
-            }
-        }
-
-        for lane in 0..lanes {
-            if active_mask & (1u64 << lane) == 0 {
-                continue;
-            }
-            let lane_addr = addr + u64::from(lane) * 2;
-            let offset = lane as usize * 2;
-            if vcpu
-                .write_bytes(lane_addr, &bytes[offset..offset + 2])
-                .is_err()
-            {
-                return 0;
-            }
-        }
-        return 1;
+        return u64::from(masked_store(
+            vcpu,
+            addr,
+            &bytes[..size as usize],
+            lane as usize,
+            mask,
+        ));
     }
 
     let Some(last) = addr.checked_add(u64::from(size) - 1) else {
@@ -181,28 +259,15 @@ pub(in crate::cpu::jit) unsafe extern "C" fn rax_jit_vec_store(
     if vcpu.mmu.is_code_page(addr) || vcpu.mmu.is_code_page(last) {
         return 0;
     }
+    log_old_bytes(vcpu, addr, size as usize, 8);
 
-    if vcpu.jit_mem_log.is_some() {
-        match vcpu.read_bytes(addr, size as usize) {
-            Ok(old) => {
-                for (offset, chunk) in old.chunks(8).enumerate() {
-                    let mut value = [0u8; 8];
-                    value[..chunk.len()].copy_from_slice(chunk);
-                    vcpu.push_jit_mem_log((
-                        addr.wrapping_add((offset * 8) as u64),
-                        chunk.len() as u8,
-                        u64::from_le_bytes(value),
-                    ));
-                    if vcpu.jit_mem_log.is_none() {
-                        break;
-                    }
-                }
-            }
-            Err(_) => vcpu.jit_mem_log = None,
-        }
+    if vcpu.write_bytes(addr, &bytes[..size as usize]).is_err() {
+        return 0;
     }
-
-    u64::from(vcpu.write_bytes(addr, &bytes[..size as usize]).is_ok())
+    if state.has_write_tlb() {
+        populate_inline_tlb(vcpu, addr, size, AccessType::Write);
+    }
+    1
 }
 
 #[cfg(test)]
@@ -602,11 +667,138 @@ mod tests {
                     &mut state,
                     0x4000,
                     X86_JIT_VECTOR_MASKED_WORD_SCRATCH_BASE + 1,
-                    64,
+                    24,
                 )
             },
             0,
-            "masked-word tags reject widths outside 8/16/32 bytes"
+            "a transfer has a power of two bytes"
         );
+    }
+
+    #[test]
+    fn masked_store_writes_the_selected_lanes_of_every_size() {
+        let mem =
+            Arc::new(GuestMemoryMmap::<()>::from_ranges(&[(GuestAddress(0), 0x10000)]).unwrap());
+        let mut vcpu = X86_64Vcpu::new(0, mem.clone());
+        let mut state = GuestRegs::default();
+        state.ctx = (&mut vcpu as *mut X86_64Vcpu) as u64;
+        let source: Vec<u8> = (0..64).map(|byte| 0x80 | byte as u8).collect();
+        for (word, chunk) in state.vector_scratch.iter_mut().zip(source.chunks_exact(8)) {
+            *word = u64::from_le_bytes(chunk.try_into().unwrap());
+        }
+        let mut store = |addr: u64, tag: u32, size: u32, mask: u64| {
+            state.k = [!mask; 8];
+            state.k[(tag % 8) as usize] = mask;
+            // SAFETY: `state` and the CPU that it names outlive the call.
+            unsafe { rax_jit_vec_store(&mut state, addr, tag, size) }
+        };
+
+        let masks = [0, 1, u64::MAX, 0x8000_0000_0000_0001, 0x5555_AAAA_00FF_F0F3];
+        for (lane_log2, register) in (0..4u32).zip([1u32, 7, 3, 5]) {
+            let lane = 1usize << lane_log2;
+            let tag = X86_JIT_VECTOR_MASKED_SCRATCH_BASE + 8 * lane_log2 + register;
+            for size in [8usize, 16, 32, 64] {
+                for mask in masks {
+                    // The range crosses a page.
+                    let addr = 0x3000 - size as u64 / 2 - 1;
+                    mem.write_slice(&[0x11; 66], GuestAddress(addr - 1))
+                        .unwrap();
+                    assert_eq!(store(addr, tag, size as u32, mask), 1);
+                    let mut after = [0u8; 66];
+                    mem.read_slice(&mut after, GuestAddress(addr - 1)).unwrap();
+                    for (index, byte) in after.iter().enumerate() {
+                        let selected = index
+                            .checked_sub(1)
+                            .filter(|offset| *offset < size && mask >> (offset / lane) & 1 != 0);
+                        let expected = selected.map_or(0x11, |offset| source[offset]);
+                        assert_eq!(
+                            *byte, expected,
+                            "lane={lane} size={size} mask={mask:#x} byte {index}"
+                        );
+                    }
+                }
+            }
+
+            // The last lane lies outside RAM. It matters only when selected.
+            let addr = 0x10000 - 16 + lane as u64;
+            let last = 1u64 << (16 / lane - 1);
+            mem.write_slice(&[0x22; 8], GuestAddress(addr)).unwrap();
+            assert_eq!(store(addr, tag, 16, last | 1), 0, "lane={lane}");
+            assert_eq!(mem.read_obj::<u8>(GuestAddress(addr)).unwrap(), 0x22);
+            assert_eq!(store(addr, tag, 16, last - 1), 1, "lane={lane}");
+            assert_eq!(mem.read_obj::<u8>(GuestAddress(addr)).unwrap(), 0x80);
+        }
+
+        // A compressed store writes the lowest lanes, as many as the mask
+        // selects.
+        for (lane_log2, register) in (0..4u32).zip([2u32, 6, 1, 7]) {
+            let lane = 1usize << lane_log2;
+            let tag = X86_JIT_VECTOR_COMPRESSED_SCRATCH_BASE + 8 * lane_log2 + register;
+            for size in [16usize, 32, 64] {
+                for mask in masks {
+                    let selected = (0..size / lane).filter(|n| mask >> n & 1 != 0).count() * lane;
+                    // The byte behind the selected lanes lies outside RAM.
+                    let addr = 0x10000 - selected as u64;
+                    mem.write_slice(&[0x11; 65], GuestAddress(0x10000 - 65))
+                        .unwrap();
+                    assert_eq!(store(addr, tag, size as u32, mask), 1);
+                    let mut after = [0u8; 65];
+                    mem.read_slice(&mut after, GuestAddress(0x10000 - 65))
+                        .unwrap();
+                    let (before, stored) = after.split_at(65 - selected);
+                    let what = format!("lane={lane} size={size} mask={mask:#x}");
+                    assert!(before.iter().all(|&byte| byte == 0x11), "{what}");
+                    assert_eq!(stored, &source[..selected], "{what}");
+                    if selected != 0 {
+                        assert_eq!(store(addr + 1, tag, size as u32, mask), 0, "{what}");
+                    }
+                }
+            }
+        }
+
+        // K0 and tags behind the last lane size name no masked store, and a
+        // lane does not exceed the transfer.
+        for base in [
+            X86_JIT_VECTOR_MASKED_SCRATCH_BASE,
+            X86_JIT_VECTOR_COMPRESSED_SCRATCH_BASE,
+        ] {
+            for (tag, size) in [(base, 16), (base + 8, 16), (base + 25, 4)] {
+                assert_eq!(store(0x4000, tag, size, u64::MAX), 0, "tag={tag}");
+            }
+        }
+        let behind = X86_JIT_VECTOR_COMPRESSED_SCRATCH_BASE + 33;
+        assert_eq!(store(0x4000, behind, 16, u64::MAX), 0);
+    }
+
+    #[test]
+    fn plain_ram_load_reports_other_memory_without_an_access() {
+        let mem =
+            Arc::new(GuestMemoryMmap::<()>::from_ranges(&[(GuestAddress(0), 0x10000)]).unwrap());
+        let mut vcpu = X86_64Vcpu::new(0, mem.clone());
+        mem.write_slice(&[0x5A; 16], GuestAddress(0xFFF0)).unwrap();
+        let mut state = GuestRegs::default();
+        state.ctx = (&mut vcpu as *mut X86_64Vcpu) as u64;
+        let mut load = |addr: u64, flags: u32| {
+            state.vector_scratch = [u64::MAX; 8];
+            // SAFETY: `state` and the CPU that it names outlive the call.
+            let done = unsafe {
+                rax_jit_vec_load(&mut state, addr, X86_JIT_VECTOR_SCRATCH_INDEX, 16, flags)
+            };
+            (done, state.vector_scratch)
+        };
+
+        let bytes = 0x5A5A_5A5A_5A5A_5A5A;
+        let ones = u64::MAX;
+        let kept = [bytes, bytes, ones, ones, ones, ones, ones, ones];
+        assert_eq!(load(0xFFF0, X86_JIT_VECTOR_LOAD_PLAIN_RAM), (1, kept));
+        assert_eq!(
+            load(
+                0xFFF0,
+                X86_JIT_VECTOR_LOAD_PLAIN_RAM | X86_JIT_VECTOR_LOAD_CLEAR
+            ),
+            (1, [bytes, bytes, 0, 0, 0, 0, 0, 0])
+        );
+        // The last bytes lie outside RAM.
+        assert_eq!(load(0xFFF8, X86_JIT_VECTOR_LOAD_PLAIN_RAM), (0, [ones; 8]));
     }
 }

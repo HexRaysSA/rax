@@ -1,0 +1,319 @@
+//! Shared code at the end of a region that calls the runtime or leaves.
+//!
+//! Every thunk expects the canonical register assignment and the region frame.
+//! `BL` enters the thunks that return, and the callers keep nothing in the
+//! scratch registers across them.
+
+use crate::abi::aarch64::Aarch64GuestRegs;
+use crate::abi::aarch64::x86_guest::X86A64ExtState;
+
+use super::asm::{Asm, AsmMark, Label, Logic, SP};
+use super::entry::extension;
+use super::{
+    AF_HOME, PF_HOME, READ_TLB, RETIRED, RegionEmitter, S0, S1, S2, STATE, WRITE_TLB,
+    X86_CALLOUT_VECTORS, frame,
+};
+
+/// Labels of the thunks that the region uses.
+pub(super) struct Thunks {
+    exit: Label,
+    chain: Option<Label>,
+    callout: Option<Label>,
+    load: Option<Label>,
+    store: Option<Label>,
+    pure: Option<Label>,
+}
+
+impl Thunks {
+    pub(super) fn new(asm: &mut Asm) -> Self {
+        Self {
+            exit: asm.label(),
+            chain: None,
+            callout: None,
+            load: None,
+            store: None,
+            pure: None,
+        }
+    }
+
+    /// Drop the labels that a rollback to `mark` has removed.
+    pub(super) fn forget_labels_after(&mut self, mark: &AsmMark) {
+        for label in [
+            &mut self.chain,
+            &mut self.callout,
+            &mut self.load,
+            &mut self.store,
+            &mut self.pure,
+        ] {
+            if label.is_some_and(|label| !mark.has_label(label)) {
+                *label = None;
+            }
+        }
+    }
+
+    /// Return to the dispatcher with the guest PC in `S0` and the exit reason
+    /// in `S1`.
+    pub(super) fn exit(&self) -> Label {
+        self.exit
+    }
+
+    /// Like [`Self::exit`], but continue in the region that the jump cache or
+    /// the runtime has for the guest PC.
+    pub(super) fn chain(&mut self, asm: &mut Asm) -> Label {
+        *self.chain.get_or_insert_with(|| asm.label())
+    }
+
+    /// Run the instruction at `S0` through the interpreter. `S1` holds the next
+    /// PC, and the frame arguments hold the operand address, the alternative PC
+    /// and the information word. Returns the number of the successor in `S0`.
+    pub(super) fn callout(&mut self, asm: &mut Asm) -> Label {
+        *self.callout.get_or_insert_with(|| asm.label())
+    }
+
+    /// Load from the guest address in `S0`. `S1` holds the size in bytes, plus
+    /// 256 for sign extension. Returns the value in `S0` and zero in `S1` if the
+    /// runtime declines.
+    pub(super) fn load(&mut self, asm: &mut Asm) -> Label {
+        *self.load.get_or_insert_with(|| asm.label())
+    }
+
+    /// Store `S1` to the guest address in `S0`. The first frame argument holds
+    /// the size in bytes. Returns zero in `S0` if the runtime declines.
+    pub(super) fn store(&mut self, asm: &mut Asm) -> Label {
+        *self.store.get_or_insert_with(|| asm.label())
+    }
+
+    /// Call the function at the address in the second frame argument with `S0`,
+    /// `S1` and the first frame argument. Returns its result in `S0`.
+    pub(super) fn pure(&mut self, asm: &mut Asm) -> Label {
+        *self.pure.get_or_insert_with(|| asm.label())
+    }
+}
+
+const fn offset(value: i32) -> usize {
+    value as usize
+}
+
+const NZCV: usize = offset(Aarch64GuestRegs::NZCV_OFFSET);
+const PC: usize = offset(Aarch64GuestRegs::PC_OFFSET);
+const REASON: usize = offset(Aarch64GuestRegs::EXIT_REASON_OFFSET);
+
+/// State offset of the slot for a host register.
+const fn slot(reg: u8) -> usize {
+    offset(Aarch64GuestRegs::X0_OFFSET) + 8 * reg as usize
+}
+
+impl RegionEmitter<'_> {
+    pub(super) fn emit_thunks(&mut self) {
+        // The chain thunk falls into the exit thunk.
+        if let Some(label) = self.thunks.chain {
+            self.asm.bind(label);
+            self.emit_jump_table_lookup();
+            self.emit_region_search();
+        }
+        let exit = self.thunks.exit;
+        self.asm.bind(exit);
+        self.asm.str(3, S0, STATE, PC);
+        self.asm.str(3, S1, STATE, REASON);
+        self.emit_release_vectors();
+        self.emit_leave();
+
+        if let Some(label) = self.thunks.callout {
+            self.asm.bind(label);
+            self.emit_callout_thunk();
+        }
+        if let Some(label) = self.thunks.load {
+            self.asm.bind(label);
+            self.emit_load_thunk();
+        }
+        if let Some(label) = self.thunks.store {
+            self.asm.bind(label);
+            self.emit_store_thunk();
+        }
+        if let Some(label) = self.thunks.pure {
+            self.asm.bind(label);
+            self.emit_pure_thunk();
+        }
+    }
+
+    /// Release the frame and return to the trampoline.
+    fn emit_leave(&mut self) {
+        self.asm.ldr(3, S2, SP, frame::LINK);
+        let encoded = self
+            .asm
+            .try_addsub_imm(true, false, false, SP, SP, frame::SIZE as u64);
+        debug_assert!(encoded);
+        self.asm.ret();
+    }
+
+    /// Store the general-purpose registers that a C function may overwrite.
+    pub(super) fn emit_save_general(&mut self) {
+        for reg in (0..16).step_by(2) {
+            self.asm.stp(reg, reg + 1, STATE, slot(reg));
+        }
+    }
+
+    /// Reverse of [`Self::emit_save_general`]. Keeps `S0` and `S1`.
+    pub(super) fn emit_restore_general(&mut self) {
+        for reg in (0..16).step_by(2) {
+            self.asm.ldp(reg, reg + 1, STATE, slot(reg));
+        }
+    }
+
+    /// Store what a C function may overwrite. `S1` is free afterwards.
+    fn emit_save(&mut self) {
+        self.asm.str(3, S2, SP, frame::THUNK_LINK);
+        self.emit_save_general();
+        // V16 to V31 can hold values of vector instructions.
+        if self.uses_vectors {
+            for reg in (0..32u8).step_by(2) {
+                let offset = offset(Aarch64GuestRegs::V_OFFSET) + 16 * reg as usize;
+                self.asm.stp_q(reg, reg + 1, STATE, offset);
+            }
+        }
+    }
+
+    fn emit_restore_vectors(&mut self) {
+        if self.uses_vectors {
+            for reg in (0..32u8).step_by(2) {
+                let offset = offset(Aarch64GuestRegs::V_OFFSET) + 16 * reg as usize;
+                self.asm.ldp_q(reg, reg + 1, STATE, offset);
+            }
+        }
+    }
+
+    fn emit_leave_guest_fp(&mut self, scratch: u8) {
+        if self.uses_vectors {
+            self.emit_store_guest_fp(scratch);
+        }
+    }
+
+    fn emit_enter_guest_fp(&mut self, scratch: u8) {
+        if self.uses_vectors {
+            self.emit_load_guest_fp(scratch);
+        }
+    }
+
+    fn emit_callout_thunk(&mut self) {
+        self.emit_save();
+        let asm = &mut self.asm;
+        asm.stp(AF_HOME, PF_HOME, STATE, slot(AF_HOME));
+        asm.str(3, RETIRED, STATE, slot(RETIRED));
+        asm.mrs_nzcv(0);
+        asm.str(3, 0, STATE, NZCV);
+        self.emit_leave_guest_fp(0);
+        let asm = &mut self.asm;
+        asm.mov(true, 0, STATE);
+        asm.mov(true, 1, S0);
+        asm.mov(true, 2, S1);
+        asm.ldr(3, 3, SP, frame::ARG1);
+        asm.ldr(3, 4, SP, frame::ARG2);
+        asm.ldr(3, 5, SP, frame::ARG0);
+        if self.uses_vectors {
+            let encoded = asm.try_logic_imm(true, Logic::Orr, 4, 4, X86_CALLOUT_VECTORS);
+            debug_assert!(encoded);
+        }
+        asm.ldr(
+            3,
+            S0,
+            STATE,
+            offset(Aarch64GuestRegs::INSN_FALLBACK_FN_OFFSET),
+        );
+        asm.blr(S0);
+        asm.mov(true, S0, 0);
+        asm.ldr(3, 0, STATE, NZCV);
+        asm.msr_nzcv(0);
+        asm.ldp(AF_HOME, PF_HOME, STATE, slot(AF_HOME));
+        asm.ldr(3, RETIRED, STATE, slot(RETIRED));
+        self.emit_load_tables();
+        self.emit_restore_general();
+        // The runtime has the vector state if the region ends.
+        let leave = self.asm.label();
+        self.asm.cbz(true, S0, leave);
+        self.emit_enter_guest_fp(S1);
+        self.emit_restore_vectors();
+        self.asm.ldr(3, S2, SP, frame::THUNK_LINK);
+        self.asm.ret();
+        self.asm.bind(leave);
+        let end = self.asm.label();
+        let continuation = extension(X86A64ExtState::CONTINUATION_OFFSET);
+        self.asm.ldr(3, S0, STATE, continuation);
+        self.asm.cbz(true, S0, end);
+        self.asm.br(S0);
+        self.asm.bind(end);
+        self.emit_leave();
+    }
+
+    /// Load the addresses of the translation tables, which the runtime changes.
+    pub(super) fn emit_load_tables(&mut self) {
+        const READ: usize = offset(Aarch64GuestRegs::READ_TLB_PTR_OFFSET);
+        const WRITE: usize = offset(Aarch64GuestRegs::WRITE_TLB_PTR_OFFSET);
+        self.asm.ldr(3, READ_TLB, STATE, READ);
+        self.asm.ldr(3, WRITE_TLB, STATE, WRITE);
+    }
+
+    fn emit_load_thunk(&mut self) {
+        self.emit_save_flags();
+        self.emit_save();
+        self.emit_leave_guest_fp(0);
+        let asm = &mut self.asm;
+        asm.ldr(3, 0, STATE, offset(Aarch64GuestRegs::CTX_OFFSET));
+        asm.mov(true, 1, S0);
+        asm.ubfx(true, 2, S1, 0, 8);
+        asm.lsr_imm(true, 3, S1, 8);
+        asm.ldr(3, S0, STATE, offset(Aarch64GuestRegs::LOAD_FN_OFFSET));
+        asm.blr(S0);
+        asm.mov(true, S0, 0);
+        asm.mov(true, S1, 1);
+        self.emit_return_from_helper();
+    }
+
+    fn emit_store_thunk(&mut self) {
+        self.emit_save_flags();
+        self.emit_save();
+        self.emit_leave_guest_fp(0);
+        let asm = &mut self.asm;
+        asm.ldr(3, 0, STATE, offset(Aarch64GuestRegs::CTX_OFFSET));
+        asm.mov(true, 1, S0);
+        asm.mov(true, 2, S1);
+        asm.ldr(3, 3, SP, frame::ARG0);
+        asm.ldr(3, S0, STATE, offset(Aarch64GuestRegs::STORE_FN_OFFSET));
+        asm.blr(S0);
+        asm.mov(true, S0, 0);
+        self.emit_return_from_helper();
+    }
+
+    fn emit_pure_thunk(&mut self) {
+        self.emit_save_flags();
+        self.emit_save();
+        self.emit_leave_guest_fp(0);
+        let asm = &mut self.asm;
+        asm.mov(true, 0, S0);
+        asm.mov(true, 1, S1);
+        asm.ldr(3, 2, SP, frame::ARG0);
+        asm.ldr(3, S0, SP, frame::ARG1);
+        asm.blr(S0);
+        asm.mov(true, S0, 0);
+        self.emit_return_from_helper();
+    }
+
+    /// Keep NZCV in the frame while a helper runs. The scratch value in `S2`
+    /// is the thunk's return address, so X0 is spilled around the read.
+    pub(super) fn emit_save_flags(&mut self) {
+        let asm = &mut self.asm;
+        asm.str(3, 0, SP, frame::ARG2);
+        asm.mrs_nzcv(0);
+        asm.str(3, 0, SP, frame::NZCV);
+        asm.ldr(3, 0, SP, frame::ARG2);
+    }
+
+    fn emit_return_from_helper(&mut self) {
+        self.emit_enter_guest_fp(0);
+        self.asm.ldr(3, 0, SP, frame::NZCV);
+        self.asm.msr_nzcv(0);
+        self.emit_restore_general();
+        self.emit_restore_vectors();
+        self.asm.ldr(3, S2, SP, frame::THUNK_LINK);
+        self.asm.ret();
+    }
+}

@@ -18,6 +18,8 @@ use super::types::{BlockId, GuestAddr};
 pub struct X86InstructionBytes {
     bytes: [u8; 15],
     len: u8,
+    /// Length of the instruction in guest memory.
+    guest_len: u8,
 }
 
 /// Byte-validated legacy SSE or unmasked VEX/EVEX (V)PCLMULQDQ memory encoding
@@ -88,6 +90,12 @@ pub struct X86VexCmpccxaddMemoryEncoding {
 impl X86InstructionBytes {
     /// Capture one complete x86 instruction.
     pub fn new(bytes: &[u8]) -> Option<Self> {
+        Self::with_guest_len(bytes, bytes.len() as u8)
+    }
+
+    /// Capture an equivalent encoding of an instruction that takes `guest_len`
+    /// bytes of guest memory.
+    fn with_guest_len(bytes: &[u8], guest_len: u8) -> Option<Self> {
         if bytes.is_empty() || bytes.len() > 15 {
             return None;
         }
@@ -96,7 +104,14 @@ impl X86InstructionBytes {
         Some(Self {
             bytes: captured,
             len: bytes.len() as u8,
+            guest_len,
         })
+    }
+
+    /// Length of the instruction in guest memory. It differs from the length
+    /// of [`Self::as_slice`] after [`Self::simd_canonical`].
+    pub fn guest_len(&self) -> usize {
+        self.guest_len.into()
     }
 
     /// Return the complete instruction byte sequence.
@@ -170,6 +185,7 @@ pub fn x86_block_prefix_classes(
 
 mod aggregate;
 mod classifiers;
+pub(crate) use classifiers::x86_repeat_prefix_selects_sse;
 pub use classifiers::{
     X86LegacySseMemoryEncoding, X86LegacySseMemoryFeatures, X86LegacySseMemorySpecial,
 };

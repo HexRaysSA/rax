@@ -16,7 +16,7 @@ pub fn movd_xmm_rm(vcpu: &mut X86_64Vcpu, ctx: &mut InsnContext) -> Result<Optio
     let xmm_idx = reg as usize;
 
     // Check REX.W for MOVQ (64-bit) vs MOVD (32-bit)
-    let is_64bit = ctx.rex.map_or(false, |r| r & 0x08 != 0);
+    let is_64bit = ctx.any_rex_w();
 
     let value = if is_memory {
         if is_64bit {
@@ -47,7 +47,7 @@ pub fn movd_rm_xmm(vcpu: &mut X86_64Vcpu, ctx: &mut InsnContext) -> Result<Optio
     let xmm_idx = reg as usize;
 
     // Check REX.W for MOVQ (64-bit) vs MOVD (32-bit)
-    let is_64bit = ctx.rex.map_or(false, |r| r & 0x08 != 0);
+    let is_64bit = ctx.any_rex_w();
 
     let value = vcpu.regs.xmm[xmm_idx][0];
 
@@ -76,7 +76,7 @@ pub fn movd_mm_rm(vcpu: &mut X86_64Vcpu, ctx: &mut InsnContext) -> Result<Option
     let mm_idx = (reg & 0x07) as usize;
 
     // Check REX.W for MOVQ (64-bit) vs MOVD (32-bit)
-    let is_64bit = ctx.rex.map_or(false, |r| r & 0x08 != 0);
+    let is_64bit = ctx.any_rex_w();
 
     let value = if is_memory {
         if is_64bit {
@@ -106,7 +106,7 @@ pub fn movd_rm_mm(vcpu: &mut X86_64Vcpu, ctx: &mut InsnContext) -> Result<Option
     let mm_idx = (reg & 0x07) as usize;
 
     // Check REX.W for MOVQ (64-bit) vs MOVD (32-bit)
-    let is_64bit = ctx.rex.map_or(false, |r| r & 0x08 != 0);
+    let is_64bit = ctx.any_rex_w();
 
     let value = vcpu.regs.mm[mm_idx];
 
@@ -314,8 +314,7 @@ pub fn movdqu_xmm_m128_xmm(
 
     if is_memory {
         // MOVDQU allows unaligned memory access
-        vcpu.write_mem(addr, vcpu.regs.xmm[xmm_src][0], 8)?;
-        vcpu.write_mem(addr + 8, vcpu.regs.xmm[xmm_src][1], 8)?;
+        vcpu.store_words(addr, vcpu.regs.xmm[xmm_src])?;
     } else {
         // XMM to XMM move
         let xmm_dst = rm as usize;

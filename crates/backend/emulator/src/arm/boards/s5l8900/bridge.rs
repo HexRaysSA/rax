@@ -850,6 +850,25 @@ impl S5lBridge {
             Ok(())
         }
     }
+
+    fn read_bytes<const SIZE: usize>(
+        &self,
+        addr: u32,
+    ) -> std::result::Result<[u8; SIZE], MemoryError> {
+        let mut bytes = [0; SIZE];
+        self.access(addr, V6Access::Read, None, Some(&mut bytes))?;
+        Ok(bytes)
+    }
+
+    /// An A32 instruction. Instructions are little-endian whatever CPSR.E is.
+    pub(super) fn fetch_word(&self, addr: u32) -> std::result::Result<u32, MemoryError> {
+        self.read_bytes(addr).map(u32::from_le_bytes)
+    }
+
+    /// A halfword of a Thumb instruction.
+    pub(super) fn fetch_halfword(&self, addr: u32) -> std::result::Result<u16, MemoryError> {
+        self.read_bytes(addr).map(u16::from_le_bytes)
+    }
 }
 
 impl ArmMemory for S5lBridge {
@@ -858,8 +877,9 @@ impl ArmMemory for S5lBridge {
         addr: u32,
         size: u8,
     ) -> Option<std::result::Result<u64, MemoryError>> {
+        let big_endian = self.has_big_endian_data.get();
         Some(self.access_exclusive(addr, V6Access::Read, size, |pa| {
-            exclusive::load(&self.exclusive, &self.mem, pa, size, false)
+            exclusive::load(&self.exclusive, &self.mem, pa, size, big_endian)
         }))
     }
 
@@ -869,8 +889,9 @@ impl ArmMemory for S5lBridge {
         size: u8,
         value: u64,
     ) -> Option<std::result::Result<bool, MemoryError>> {
+        let big_endian = self.has_big_endian_data.get();
         Some(self.access_exclusive(addr, V6Access::Write, size, |pa| {
-            exclusive::store(&self.exclusive, &self.mem, pa, size, value, false)
+            exclusive::store(&self.exclusive, &self.mem, pa, size, value, big_endian)
         }))
     }
 
@@ -879,29 +900,43 @@ impl ArmMemory for S5lBridge {
     }
 
     fn read_word(&self, addr: u32) -> std::result::Result<u32, MemoryError> {
-        let mut b = [0u8; 4];
-        self.access(addr, V6Access::Read, None, Some(&mut b))?;
-        Ok(u32::from_le_bytes(b))
+        let bytes = self.read_bytes(addr)?;
+        Ok(if self.has_big_endian_data.get() {
+            u32::from_be_bytes(bytes)
+        } else {
+            u32::from_le_bytes(bytes)
+        })
     }
 
     fn read_halfword(&self, addr: u32) -> std::result::Result<u16, MemoryError> {
-        let mut b = [0u8; 2];
-        self.access(addr, V6Access::Read, None, Some(&mut b))?;
-        Ok(u16::from_le_bytes(b))
+        let bytes = self.read_bytes(addr)?;
+        Ok(if self.has_big_endian_data.get() {
+            u16::from_be_bytes(bytes)
+        } else {
+            u16::from_le_bytes(bytes)
+        })
     }
 
     fn read_byte(&self, addr: u32) -> std::result::Result<u8, MemoryError> {
-        let mut b = [0u8; 1];
-        self.access(addr, V6Access::Read, None, Some(&mut b))?;
-        Ok(b[0])
+        self.read_bytes(addr).map(|[byte]| byte)
     }
 
     fn write_word(&mut self, addr: u32, value: u32) -> std::result::Result<(), MemoryError> {
-        self.access(addr, V6Access::Write, Some(&value.to_le_bytes()), None)
+        let bytes = if self.has_big_endian_data.get() {
+            value.to_be_bytes()
+        } else {
+            value.to_le_bytes()
+        };
+        self.access(addr, V6Access::Write, Some(&bytes), None)
     }
 
     fn write_halfword(&mut self, addr: u32, value: u16) -> std::result::Result<(), MemoryError> {
-        self.access(addr, V6Access::Write, Some(&value.to_le_bytes()), None)
+        let bytes = if self.has_big_endian_data.get() {
+            value.to_be_bytes()
+        } else {
+            value.to_le_bytes()
+        };
+        self.access(addr, V6Access::Write, Some(&bytes), None)
     }
 
     fn write_byte(&mut self, addr: u32, value: u8) -> std::result::Result<(), MemoryError> {

@@ -177,7 +177,8 @@ impl Expr {
         c.host.end_chunks(start, count)
     }
 
-    fn generate(
+    /// Compute the roots and return the cell of every node that they need.
+    pub(super) fn generate(
         self,
         c: &mut Compiler<'_, impl Host>,
         roots: impl Iterator<Item = Value>,

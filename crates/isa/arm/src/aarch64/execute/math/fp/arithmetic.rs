@@ -70,6 +70,32 @@ pub(crate) fn fp_ah_invalid_default_nan(esize: usize, result: u64, fpcr: u32) ->
     }
 }
 
+/// `result`, or the default NaN if it is a NaN and FPCR.DN is set. FPDefaultNaN
+/// takes the sign from FPCR.AH.
+#[inline]
+pub(crate) fn fp_default_nan_with_fpcr(esize: usize, result: u64, fpcr: u32) -> u64 {
+    if fpcr & FPCR_DN == 0 || !fp_is_nan_bits(esize, result) {
+        return result;
+    }
+    let positive = match esize {
+        2 => 0x7e00,
+        4 => 0x7fc0_0000,
+        _ => 0x7ff8_0000_0000_0000,
+    };
+    fp_ah_invalid_default_nan(esize, positive, fpcr)
+}
+
+/// [`fp_default_nan_with_fpcr`] for the result of `kind`. Comparisons give masks,
+/// and FPMax and FPMin with FPCR.AH return their second operand unchanged.
+pub(crate) fn fp_binop_default_nan(kind: FpKind, esize: usize, result: u64, fpcr: u32) -> u64 {
+    use FpKind::*;
+    match kind {
+        CmEq | CmGe | CmGt | AcGe | AcGt => result,
+        Max | Maxp | Min | Minp if fpcr & FPCR_AH != 0 => result,
+        _ => fp_default_nan_with_fpcr(esize, result, fpcr),
+    }
+}
+
 pub(crate) fn fp64_nan2(a: u64, b: u64) -> Option<u64> {
     if is_snan64(a) {
         Some(a | 0x0008_0000_0000_0000)
@@ -234,7 +260,17 @@ pub(crate) fn fp_three_same_f32(kind: FpKind, a: u32, b: u32, d: u32) -> u32 {
 }
 
 pub(crate) fn fp_three_same_f32_with_fpcr(kind: FpKind, a: u32, b: u32, d: u32, fpcr: u32) -> u32 {
+    let result = three_same_f32_with_operand_nan(kind, a, b, d, fpcr);
+    fp_binop_default_nan(kind, 4, result.into(), fpcr) as u32
+}
+
+/// The result with the NaN of an operand if FPCR.DN is clear.
+fn three_same_f32_with_operand_nan(kind: FpKind, a: u32, b: u32, d: u32, fpcr: u32) -> u32 {
     use FpKind::*;
+    let operands = [a, b, d].map(u64::from);
+    if let Some(result) = controlled_arithmetic(4, kind, operands, fpcr) {
+        return result as u32;
+    }
     let flush_output = |r| fp32_flush_output_with_fpcr(r, fpcr);
     let (a, b, d) = if fpcr & (FPCR_FIZ | FPCR_FZ) != 0 {
         match kind {
@@ -306,13 +342,8 @@ pub(crate) fn fp_three_same_f32_with_fpcr(kind: FpKind, a: u32, b: u32, d: u32, 
         if !x.is_finite() || !y.is_finite() {
             return flush_output(fp_three_same_f32(kind, a, b, d));
         }
-        let product = x as f64 * y as f64;
-        let exact = if matches!(kind, Recps) {
-            2.0 - product
-        } else {
-            (3.0 - product) * 0.5
-        };
-        return flush_output(f64_to_f32_bits_with_fpcr(exact, fpcr));
+        let rsqrt = matches!(kind, Rsqrts);
+        return flush_output(fp_narrow_step(4, rsqrt, a.into(), b.into(), fpcr) as u32);
     }
     if !x.is_finite() || !y.is_finite() {
         return flush_output(fp32_ah_invalid_default_nan(
@@ -406,7 +437,16 @@ pub(crate) fn fp64_adjust_nearest_with_fpcr(
 }
 
 pub(crate) fn fp_three_same_f64_with_fpcr(kind: FpKind, a: u64, b: u64, d: u64, fpcr: u32) -> u64 {
+    let result = three_same_f64_with_operand_nan(kind, a, b, d, fpcr);
+    fp_binop_default_nan(kind, 8, result, fpcr)
+}
+
+/// The result with the NaN of an operand if FPCR.DN is clear.
+fn three_same_f64_with_operand_nan(kind: FpKind, a: u64, b: u64, d: u64, fpcr: u32) -> u64 {
     use FpKind::*;
+    if let Some(result) = controlled_arithmetic(8, kind, [a, b, d], fpcr) {
+        return result;
+    }
     let flush_output = |r| fp64_flush_output_with_fpcr(r, fpcr);
     let (a, b, d) = if fpcr & (FPCR_FIZ | FPCR_FZ) != 0 {
         match kind {
@@ -461,39 +501,11 @@ pub(crate) fn fp_three_same_f64_with_fpcr(kind: FpKind, a: u64, b: u64, d: u64, 
     }
 
     if matches!(kind, Recps | Rsqrts) {
-        let Some((ma, ea)) = fp64_signed_mant_exp(a).or_else(|| fp64_is_zero(a).then_some((0, 0)))
-        else {
-            return flush_output(nearest);
-        };
-        let Some((mb, eb)) = fp64_signed_mant_exp(b).or_else(|| fp64_is_zero(b).then_some((0, 0)))
-        else {
-            return flush_output(nearest);
-        };
-        let Some(product) = ma.checked_mul(mb) else {
-            return flush_output(nearest);
-        };
-        let constant = if matches!(kind, Recps) {
-            2.0f64
+        return flush_output(if fp64_is_finite(a) && fp64_is_finite(b) {
+            fp64_step_with_fpcr(matches!(kind, Rsqrts), a, b, fpcr)
         } else {
-            3.0f64
-        };
-        let Some((mc, ec)) = fp64_signed_mant_exp(constant.to_bits()) else {
-            return flush_output(nearest);
-        };
-        let terms = if matches!(kind, Recps) {
-            [(mc, ec), (-product, ea + eb)]
-        } else {
-            [(mc, ec - 1), (-product, ea + eb - 1)]
-        };
-        let Some((cmp, exact_negative)) = fp64_exact_cmp_to_nearest(&terms, nearest) else {
-            return flush_output(nearest);
-        };
-        return flush_output(fp64_adjust_nearest_with_fpcr(
-            nearest,
-            cmp,
-            exact_negative,
-            fpcr,
-        ));
+            nearest
+        });
     }
 
     let signed_or_add_zero = |bits| {

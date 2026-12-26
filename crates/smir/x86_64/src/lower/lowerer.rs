@@ -11,7 +11,7 @@ use rax_smir::ir::types::{
 };
 
 use crate::regalloc::RegAlloc;
-use crate::{CodeBuffer, LowerError, RelocKind};
+use crate::{CodeBuffer, LowerError, RelocKind, X86_GUEST_CS_L_OFFSET};
 
 impl X86_64Lowerer {
     /// Create a new x86_64 lowerer
@@ -35,6 +35,9 @@ impl X86_64Lowerer {
             next_layout_block: None,
             block_retirement_count: 1,
             fallthrough_retirement_count: 0,
+            unpublished_retirement: 0,
+            instruction_end: None,
+            retirement_hidden_from_helper: false,
             retirement_edge_stubs: Vec::new(),
             x86_mode32: false,
             x86_mode16: false,
@@ -53,6 +56,12 @@ impl X86_64Lowerer {
             narrow_vector_opmask_helpers: false,
             software_opmask_state: false,
             call_helpers: false,
+            chained_calls: false,
+            continuation_entries: Vec::new(),
+            native_chaining: false,
+            vector_frame: None,
+            parked_flags: jit::ParkedFlags::default(),
+            refusal_exits: std::collections::HashSet::new(),
             epilogue_stack_patches: Vec::new(),
             block_phis: HashMap::new(),
             op_locked_regs: Vec::new(),
@@ -64,7 +73,23 @@ impl X86_64Lowerer {
             avx10_sw_bridge_enabled: false,
             fallback_blocks: HashMap::new(),
             in_lower_function: false,
+            shared_code: None,
+            compact_code: false,
+            compact_block: false,
+            #[cfg(test)]
+            inline_shared_code: false,
             deferred_mem_slow_paths: Vec::new(),
+            deferred_vector_mem_slow_paths: Vec::new(),
+            deferred_operand_slow_paths: Vec::new(),
+            deferred_strings: Vec::new(),
+            deferred_x87: Vec::new(),
+            staged_blocks: Default::default(),
+            deferred_staged_accesses: Vec::new(),
+            split_blocks: Default::default(),
+            split_constants: Vec::new(),
+            helper_call_count: 0,
+            helper_blocks: Default::default(),
+            refused_block: None,
         }
     }
 
@@ -227,6 +252,25 @@ impl X86_64Lowerer {
         }
 
         Ok(None)
+    }
+
+    /// Whether the function is the code of a 64-bit code segment.
+    pub(crate) fn lowers_mode64(&self) -> bool {
+        !self.x86_mode32 && !self.x86_mode16
+    }
+
+    /// Compare CS.L of the guest with the mode of the function, jump if they
+    /// are the `same` or not, and return the position of the displacement. RAX
+    /// holds the state pointer. Flags change.
+    pub(crate) fn emit_jump_if_code_mode(&mut self, same: bool) -> usize {
+        self.code.emit_bytes(&[0x48, 0x83, 0xB8]); // cmp qword [rax+cs_l],0
+        self.code.emit_u32(X86_GUEST_CS_L_OFFSET as u32);
+        self.code.emit_u8(0);
+        self.emit_jcc_placeholder(if same == self.lowers_mode64() {
+            X86Cond::Ne
+        } else {
+            X86Cond::E
+        })
     }
 
     pub(crate) fn emit_flag_preserving_stack_pop8(&mut self) {

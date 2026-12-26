@@ -868,8 +868,8 @@ fn masked_vector_lowering_stages_disjoint_32_and_64_bit_lanes_and_rejects_avx_on
             code.windows(release_frame.len())
                 .filter(|window| *window == release_frame)
                 .count(),
-            lanes as usize + 1,
-            "{elem:?}"
+            2,
+            "{elem:?}: one success cleanup plus the fault exit that all lanes share"
         );
 
         let mut avx_only = X86_64Lowerer::new();

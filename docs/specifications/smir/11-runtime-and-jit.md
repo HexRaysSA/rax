@@ -78,6 +78,17 @@ exit_reason
 exit_request_ptr
 vec_pair_load_fn
 vec_pair_store_fn
+x86_ext_ptr
+access_callout_fn
+instruction_helper_fn
+user_read_tlb_ptr
+user_write_tlb_ptr
+jump_table_ptr
+typed_link
+pauth_results_ptr
+pauth_environment
+vectors_live
+exclusive_monitor_ptr
 ```
 
 The vector array stores V0-V31 as two `u64` words each. New fields are appended
@@ -92,9 +103,36 @@ one register. All four access the V slots in `state` and return 1, or return 0
 to refuse the access. A refused pair access has changed neither registers nor
 memory. `read_tlb_ptr` and `write_tlb_ptr` point to the 1024-entry inline TLB
 of the current exception level, and a null pointer sends every access of that
-kind to its helper.
+kind to its helper. Linked AArch64 regions do not test for null pointers, so
+their runtime passes a table without valid entries instead. Regions of x86
+guests do not test for them either. They compare an address with the tag before
+they remove its page offset, so that an entry without a page MUST be
+`A64FastTlbEntry::empty` for its index. Linked AArch64 regions also use the
+host address from an entry [for several accesses](09-optimization.md#13-accesses-with-one-address-translation),
+until the next callback at the latest. `user_read_tlb_ptr`
+and `user_write_tlb_ptr` are the TLBs of `LDTR` and `STTR`.
+
+`access_callout_fn` executes one load or store, and `instruction_helper_fn` one
+other instruction, in the middle of a block of AArch64 guest code with the
+semantics of the interpreter. Both take the guest PC and the number of
+instructions of the block before it, work on the complete register file in
+`state`, and return 0 if native code has to leave at `pc`. `jump_table_ptr`
+points to the entries of other regions that a linked region branches to, and
+`typed_link` records the last such branch that set PSTATE.BTYPE; see
+[linked regions](12-cross-target-lowering.md#61-linked-regions).
+
+The runtime of AArch64 guests uses the last four fields, and a null pointer turns
+the feature off. `pauth_results_ptr` points to recorded results of pointer
+authentication. Native code uses those that were recorded with the number in
+`pauth_environment`, which stands for the keys, controls and features.
+`exclusive_monitor_ptr` points to the `A64ExclusiveMonitor` of a CPU without
+peers, with the address, the size and the value of the last inline
+load-exclusive. `vectors_live` is not 0 while the host registers hold the V
+registers, FPCR and FPSR of the guest, so that callbacks transfer them too.
 
 ### 4.1. AArch32GuestRegs
+
+This state serves blocks that come from the AArch32 and Thumb lifters, which the root JIT tests run. The software CPUs and `rax-user` do not use it: their [region compiler](12-cross-target-lowering.md#12-a32-and-thumb-guests-on-both-hosts) has the state `A32NativeState` and covers more instructions than the gates described below.
 
 `Aarch32GuestRegs` is the AArch32 scalar identity-bridge state:
 
@@ -131,11 +169,30 @@ The Thumb lifter retains the decoded 2-byte or 4-byte width, normalizes architec
 
 Guest RSP is not loaded into host RSP. The block runs on the host stack.
 
+A region that ends at a branch, a call or a return can leave through `rax_smir_chain` (`crates/smir/src/runtime/x86_64/chain.rs`) instead of returning. That routine looks for `exit_pc` in the table at `GuestRegs::chain_table`. If the table has an entry, it jumps to the host code of the region that starts there, and the guest registers and flags stay in their host registers. It returns to the trampoline if there is no entry, if `retired_count` has reached `chain_limit`, or if the word at `chain_stop` is not zero.
+
+- An entry holds the guest PC, the host address and the address of the region for the registers that belong to it. A guest PC has two slots, `x86_chain_slot(pc)` and the next one. The table of an x86 CPU has 4097 entries.
+- An exit that resumes at an instruction the native code has refused returns to the trampoline. The region at that address would refuse it again.
+- A region with a [vector frame](10-lowering-and-codegen.md#11-memory-helper-mode) loads and stores its vector registers itself and has an ordinary entry. The entry of another region with vector registers points to `rax_smir_chain_xmm16` or `rax_smir_chain_ymm16`. They load the registers and MXCSR, call the region and store them. A region with ZMM or opmask registers has no entry. x87 code works on `GuestRegs`, so its regions have ordinary entries, and the owner of the table loads the x87 state before a chain that can reach one.
+- The owner of the table has to clear it when a translation, the mode or the code of a page changes. The x86 CPU keeps eight tables for different address spaces, modes and privilege levels, with the source pages of all entries. It translates the pages again after a flush of the TLB, and compares the code after a serializing instruction. A store to a page with compiled code sets the word at `chain_stop`.
+
+A region finds five more routines through the words from `[RBP+48]` on, above its state pointer. They are in [`chain_transfer.rs`](../../../crates/smir/src/runtime/x86_64/chain_transfer.rs), and Windows hosts do not have them. One leaves the region at a constant guest PC. The others complete a direct `CALL` and a `RET` with 64-bit or with flat 32-bit operands: they access the guest stack through the inline TLB or the memory helper, change the guest RSP, count the completed instructions and continue in the next region. The region calls the routine, and the return address of that call is the address of the operands. A refused access leaves the region at the instruction, with the state in front of it.
+
+The word at `source_checks` is not zero if the CPU has to compare the code of its regions with the memory behind the next serializing instruction. A region that contains such an instruction ends there then.
+
+`SYSCALL`, `SYSRETQ` and `IRETQ` are not part of a region. [`jit_transfer_privilege`](../../../crates/isa/x86_64/src/cpu/jit/privilege_transfer.rs) executes them between two regions with the registers in `GuestRegs`, and selects the inline TLBs and the chain table of the new privilege level.
+
 ## 6. AArch64 trampolines
 
 `rax_a64_enter_native` marshals GPRs and NZCV for identity-mapped AArch64 native blocks. `rax_a64_enter_native_fp` additionally marshals V0-V31 plus FPCR/FPSR for scalar FP/SIMD regions and restores host FPCR/FPSR afterward.
 
-The x86 VCPU also uses the scalar AArch64 trampoline for eligible x86-lifted SMIR. Legacy x86 GPR encodings RAX-R15 map to X0-X15. The bridge maps x86 CF/ZF/SF/OF to PSTATE.C/Z/N/V and merges only those four flags back into RFLAGS; PF, AF, control flags, and reserved bits remain from the pre-region snapshot. Eligibility rejects live PF/AF definitions or consumers, unsupported registers/virtual temporaries, memory, and flag contracts whose AArch64 carry convention is not normalized. The x86-register SBB lowering normalizes canonical x86 borrow-CF to AArch64 no-borrow-C around SBC; live CF outputs from SUB/CMP/NEG and generic CF-based unsigned conditions remain excluded. Flag-setting SBB remains eligible only when its unavailable PF/AF definitions are dead. The strict x86 lifter continues to reject the architecturally invalid APX NF ADC/SBB encodings; no-flag SBB coverage exercises the SMIR lowering contract directly.
+FPSR bits 31:28 are the condition flags of FPSCR for AArch32 software. An AArch64 host without AArch32 does not implement them, so they stay in the `fpsr` field of the CPU while native code runs: native code for `MSR FPSR` also stores them there, code for `MRS` from FPSR merges them, and publishing the register file leaves them unchanged.
+
+The x86 vCPU enters its [regions](12-cross-target-lowering.md#7-x86-guest-on-aarch64-host) through both trampolines. They need no admission gate.
+
+### 6.1. Standalone x86-lifted functions
+
+`is_x86_aarch64_native_clobber_safe_excluding` admits x86-lifted functions that a caller lowers with `Aarch64Lowerer` and runs without a vCPU. The rest of this section describes that gate. Legacy x86 GPR encodings RAX-R15 map to X0-X15. The bridge maps x86 CF/ZF/SF/OF to PSTATE.C/Z/N/V and merges only those four flags back into RFLAGS; PF, AF, control flags, and reserved bits remain from the pre-region snapshot. Eligibility rejects live PF/AF definitions or consumers, unsupported registers/virtual temporaries, memory, and flag contracts whose AArch64 carry convention is not normalized. The x86-register SBB lowering normalizes canonical x86 borrow-CF to AArch64 no-borrow-C around SBC; live CF outputs from SUB/CMP/NEG and generic CF-based unsigned conditions remain excluded. Flag-setting SBB remains eligible only when its unavailable PF/AF definitions are dead. The strict x86 lifter continues to reject the architecturally invalid APX NF ADC/SBB encodings; no-flag SBB coverage exercises the SMIR lowering contract directly.
 
 The architecture-specific scalar whitelist admits exact register-only BMI1 BLS, ADX, BT/BTS/BTR/BTC, CLC/STC/CMC, MOV, NOT, low-byte SETcc, 16-bit register CMOVcc, 16-bit XCHG, 16-bit MOVSX/MOVZX and CBW, and APX NDD SHLD/SHRD lowering in addition to the shared scalar set. ADD, SUB, ADC, SBB, NEG, INC, DEC, AND, OR, XOR, SHL, SHR, SAR, ROL, ROR, RCL, and RCR admit legacy x86 GPR destinations at 8/16/32/64 bits; BT, its update forms, destructive SHLD/SHRD, APX NDD SHLD/SHRD, single-result signed multiply, BSF/BSR, primitive CLZ/CTZ/POPCNT, and architectural x86 POPCNT/TZCNT/LZCNT operations admit 16/32/64 bits. Exact no-flag implicit W16 MUL/IMUL pairs are also admitted, and W32 MULX/full-product forms use widening multiply rather than an unavailable W32 high-half instruction. Every admitted 8/16-bit destination path explicitly merges its result into the original x86 register after computing the narrow result and flags. W16 extension results are formed in a saved scratch register before the low word is merged, preserving the original source in destructive CBW and source/destination aliases; optimizer-folded immediate sources use the same merge path. BSF/BSR merge only their `Specific(ZF)` output into NZCV, preserving live CF/SF/OF across both full-width and W16 paths. `X86Count` preserves all NZCV bits under APX NF, implements POPCNT's represented all-zero/ZF contract, and merges only requested CF/ZF for TZCNT/LZCNT; live POPCNT PF/AF outputs still force interpreter fallback because NZCV cannot represent them. W16 multiply computes the complete product before merging either architectural half, preserving both destination upper parts and all source aliases; single-result signed multiply likewise computes into a saved scratch destination, including destructive and APX NDD source aliases. MULX with identical output registers retains the architecturally final high half at both W32 and W64. The strict APX lifter consumes opcode-69's width-dependent imm16 payload without absorbing the following instruction. Destructive W16 double shifts snapshot the original destination before computing and merging the low word. APX NDD double shifts compute through a saved scratch destination so independent-destination aliases with the base, fill, or CL count retain the original inputs; flag-setting W16 register-count forms and immediate effective counts above 16 remain excluded. Other destination-producing operations remain limited to 32/64-bit forms unless their lowerer has a separately validated x86 partial-register merge: AArch64 W-register writes zero-extend, while x86 8/16-bit writes preserve the destination's upper bits. Unsupported subregister shapes fail before native execution.
 
@@ -170,7 +227,7 @@ run_aarch32_identity_with_mem AArch32 scalar state plus MMU helper callbacks
 
 ## 9. Hot-block policy
 
-The x86 VCPU hot-block JIT is on by default on supported x86-64 and AArch64 hosts: hot loops are promoted, lifted to SMIR, optimized at O2, lowered through the selected host backend, cached, and run through W^X executable memory. The x86-64 backend's verification mode re-runs native regions in the interpreter and diffs state. AArch64 production regressions directly compare the bridged native result with the interpreter.
+The x86 VCPU hot-block JIT is on by default on supported x86-64 and AArch64 hosts: hot loops are promoted, lifted to SMIR, lowered through the selected host backend, cached, and run through W^X executable memory. The x86-64 backend optimizes the SMIR at O2 first. The AArch64 backend keeps one block per guest instruction and drops dead flags and copies itself. On both hosts, `RAX_JIT_VERIFY` re-runs native regions in the interpreter and compares the state.
 
 ## 10. Native exits
 

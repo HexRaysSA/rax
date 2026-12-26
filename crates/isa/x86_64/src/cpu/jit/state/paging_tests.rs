@@ -146,6 +146,191 @@ fn dormant_translation_rechecks_source_policy_bytes_and_execute_permission() {
     assert!(cpu.jit_match_translation(key, true).is_none());
 }
 
+/// Run up to the next HLT, which ends the previous wait for an interrupt.
+fn run_from(cpu: &mut X86_64Vcpu, rip: u64) {
+    cpu.halted = false;
+    cpu.regs.rip = rip;
+    cpu.regs.rflags = 0x42;
+    let before = cpu.insn_count;
+    assert!(matches!(cpu.run().unwrap(), VcpuExit::Hlt));
+    assert_ne!(cpu.insn_count, before);
+}
+
+/// Another page appears at the address of the code. Only the TLB flush of a
+/// CR3 reload tells the CPU.
+#[test]
+fn cached_native_region_follows_a_remap_of_its_source() {
+    let (mut cpu, memory) = cached_cpu();
+    // MOV EAX,3; HLT
+    memory
+        .write_slice(&[0xb8, 3, 0, 0, 0, 0xf4], GuestAddress(0x9000))
+        .unwrap();
+    for (frame, value) in [(ENTRY, 2), (0x9000, 3), (ENTRY, 2)] {
+        memory
+            .write_obj((frame | 3).to_le(), GuestAddress(LEAF))
+            .unwrap();
+        cpu.mmu.flush_tlb();
+        run_from(&mut cpu, ENTRY);
+        assert_eq!(cpu.regs.rax, value);
+    }
+}
+
+/// Devices and the host store to RAM without the CPU. Nothing counts these
+/// stores, so a compiled region returns only if the code is still the same.
+#[test]
+fn native_regions_do_not_return_after_a_store_from_outside_the_cpu() {
+    const LOOP: u64 = 0x10000;
+    let (mut cpu, memory) = cached_cpu();
+    for value in [2u8, 3, 4] {
+        // MOV ECX,1000; next: MOV EAX,value; DEC ECX; JNZ next; HLT
+        let code = [
+            0xb9, 0xe8, 0x03, 0, 0, 0xb8, value, 0, 0, 0, 0xff, 0xc9, 0x75, 0xf7, 0xf4,
+        ];
+        memory.write_slice(&code, GuestAddress(LOOP)).unwrap();
+        cpu.invalidate_translation_dependent_caches();
+        run_from(&mut cpu, LOOP);
+        assert_eq!(cpu.regs.rax, u64::from(value));
+        let key = (LOOP + 5, cpu.jit_mode_tag());
+        assert!(matches!(cpu.jit_cache.get(&key), Some(Some(_))));
+    }
+}
+
+/// The instruction behind MOV CR3 comes from the new address space, although the
+/// region was compiled in the old one.
+#[test]
+fn a_native_cr3_load_continues_with_the_code_of_the_new_address_space() {
+    const CODE: u64 = 0x10000;
+    const OTHER_CODE: u64 = 0x11000;
+    const OTHER_PML4: u64 = 0x30000;
+    let (mut cpu, memory) = cached_cpu();
+    // MOV CR3,RBX; MOV EAX,value; JNZ CODE (not taken); HLT
+    for (address, value) in [(CODE, 2), (OTHER_CODE, 3)] {
+        let code = [0x0f, 0x22, 0xdb, 0xb8, value, 0, 0, 0, 0x75, 0xf6, 0xf4];
+        memory.write_slice(&code, GuestAddress(address)).unwrap();
+    }
+    let tables = OTHER_PML4..OTHER_PML4 + 0x3000;
+    for table in tables.step_by(0x1000) {
+        memory
+            .write_obj((table + 0x1007).to_le(), GuestAddress(table))
+            .unwrap();
+    }
+    for page in 0..64u64 {
+        let frame = match page << 12 {
+            CODE => OTHER_CODE,
+            address => address,
+        };
+        memory
+            .write_obj(
+                (frame | 3).to_le(),
+                GuestAddress(OTHER_PML4 + 0x3000 + page * 8),
+            )
+            .unwrap();
+    }
+    cpu.regs.rip = CODE;
+    cpu.regs.rbx = OTHER_PML4;
+    let region = cpu.jit_compile_region().unwrap().expect("native CR3 load");
+    cpu.jit_cache
+        .insert((CODE, cpu.jit_mode_tag()), Some(Arc::new(region)));
+    // Native code performs the load and leaves the region behind it.
+    cpu.regs.rflags = 0x42;
+    let retired = cpu.insn_count;
+    assert!(cpu.jit_try_block().unwrap());
+    assert_eq!((cpu.regs.rip, cpu.insn_count), (CODE + 3, retired + 1));
+    assert_eq!(cpu.sregs.cr3, OTHER_PML4);
+    run_from(&mut cpu, CODE + 3);
+    assert_eq!(cpu.regs.rax, 3);
+}
+
+/// A function that a region calls maps another page at the address of the
+/// caller. The value of CR3 stays the same, so that only the TLB flush tells
+/// that the code behind the CALL is different.
+#[test]
+fn a_native_caller_follows_a_remap_by_its_callee() {
+    const CALLER: u64 = 0x10000;
+    const OTHER_CALLER: u64 = 0x11000;
+    const CALLEE: u64 = 0x12000;
+    const RETURN: u64 = CALLER + 5;
+    // MOV [RDI],RBX stores the new page table entry of the caller.
+    let store = [0x48, 0x89, 0x1f];
+    let flushes: [(&str, &[u8]); 3] = [
+        // MOV RAX,CR3; MOV CR3,RAX
+        ("CR3", &[0x0f, 0x20, 0xd8, 0x0f, 0x22, 0xd8]),
+        // INVLPG [RSI]
+        ("INVLPG", &[0x0f, 0x01, 0x3e]),
+        // XOR EAX,EAX; INVPCID RAX,[RSI]
+        ("INVPCID", &[0x31, 0xc0, 0x66, 0x0f, 0x38, 0x82, 0x06]),
+    ];
+    for (name, flush) in flushes {
+        for native_callee in [false, true] {
+            let (mut cpu, memory) = cached_cpu();
+            for (address, value) in [(CALLER, 2), (OTHER_CALLER, 3)] {
+                // CALL CALLEE; MOV EAX,value; HLT
+                let code = [0xe8, 0xfb, 0x1f, 0, 0, 0xb8, value, 0, 0, 0, 0xf4];
+                memory.write_slice(&code, GuestAddress(address)).unwrap();
+            }
+            let callee = [&store[..], flush, &[0xc3]].concat();
+            memory.write_slice(&callee, GuestAddress(CALLEE)).unwrap();
+            // An INVPCID descriptor with PCID 0 and the address of the caller.
+            let descriptor = if name == "INVPCID" { 0x20000 } else { CALLER };
+            if name == "INVPCID" {
+                memory.write_obj(0u64, GuestAddress(descriptor)).unwrap();
+                memory
+                    .write_obj(CALLER.to_le(), GuestAddress(descriptor + 8))
+                    .unwrap();
+            }
+            cpu.regs.rdi = 0x4000 + (CALLER >> 12) * 8;
+            cpu.regs.rbx = OTHER_CALLER | 3;
+            cpu.regs.rsi = descriptor;
+            if native_callee {
+                cpu.regs.rip = CALLEE;
+                let region = cpu
+                    .jit_compile_region_with_edge_exits(true)
+                    .unwrap()
+                    .expect("native callee");
+                cpu.jit_cache
+                    .insert((CALLEE, cpu.jit_mode_tag()), Some(Arc::new(region)));
+            }
+            cpu.regs.rip = CALLER;
+            let region = cpu.jit_compile_region().unwrap().expect("native caller");
+            assert!(region.native_block_pcs.binary_search(&RETURN).is_ok());
+            cpu.jit_cache
+                .insert((CALLER, cpu.jit_mode_tag()), Some(Arc::new(region)));
+            run_from(&mut cpu, CALLER);
+            assert_eq!(cpu.regs.rax, 3, "{name}, native callee {native_callee}");
+        }
+    }
+}
+
+#[test]
+fn stores_through_another_mapping_drop_cached_native_regions() {
+    const WRITER: u64 = 0x10000;
+    const ALIAS: u64 = 0x20000;
+    let (mut cpu, memory) = cached_cpu();
+    memory
+        .write_obj(
+            (ENTRY | 3).to_le(),
+            GuestAddress(0x4000 + (ALIAS >> 12) * 8),
+        )
+        .unwrap();
+    // MOV [RBX],AL; HLT
+    memory
+        .write_slice(&[0x88, 0x03, 0xf4], GuestAddress(WRITER))
+        .unwrap();
+    for value in [2, 5, 7] {
+        cpu.regs.rip = WRITER;
+        cpu.regs.rax = value;
+        // The immediate operand of the MOV at ENTRY.
+        cpu.regs.rbx = ALIAS + 1;
+        // The region stops in front of a store that it cannot perform.
+        assert!(cpu.jit_try_block().unwrap());
+        let rip = cpu.regs.rip;
+        run_from(&mut cpu, rip);
+        cpu.regs.rax = 0;
+        run_from(&mut cpu, ENTRY);
+        assert_eq!(cpu.regs.rax, value);
+    }
+}
+
 #[test]
 fn read_only_source_pages_remain_executable_by_cached_native_regions() {
     let (mut cpu, memory) = cached_cpu();
@@ -372,6 +557,69 @@ fn protected_paging_enforces_live_wrpkru_pke_ad_and_wd_rights() {
     );
 }
 
+/// XRSTOR loads PKRU. A page that the region read before must not stay readable
+/// through the inline TLB.
+#[cfg(target_arch = "x86_64")]
+#[test]
+fn xrstor_of_pkru_revokes_pages_that_the_region_already_accessed() {
+    const USER_PAGE: u64 = 0x10000;
+    const USER_PTE: u64 = 0x4000 + (USER_PAGE >> 12) * 8;
+    const AREA: u64 = 0x20000;
+    const PKEY: u64 = 3;
+    const PKRU_COMPONENT: u64 = 1 << 9;
+    const PKRU_OFFSET: u64 = 2688;
+
+    let (mut cpu, memory) = cached_cpu();
+    memory
+        .write_obj(
+            (USER_PAGE | 7 | (PKEY << 59)).to_le(),
+            GuestAddress(USER_PTE),
+        )
+        .unwrap();
+    memory
+        .write_obj(0x2468_ace0u32.to_le(), GuestAddress(USER_PAGE))
+        .unwrap();
+    // The header follows the 512 bytes of the legacy region.
+    memory
+        .write_obj(PKRU_COMPONENT.to_le(), GuestAddress(AREA + 512))
+        .unwrap();
+    let access_disabled = 1u32 << (2 * PKEY);
+    memory
+        .write_obj(access_disabled.to_le(), GuestAddress(AREA + PKRU_OFFSET))
+        .unwrap();
+    let code = [
+        0x8b, 0x33, // mov esi,[rbx]
+        0x8b, 0x6b, 0x04, // mov ebp,[rbx+4]
+        0x31, 0xd2, // xor edx,edx
+        0xb8, 0x00, 0x02, 0x00, 0x00, // mov eax,0x200
+        0x0f, 0xae, 0x2f, // xrstor [rdi]
+        0x8b, 0x0b, // mov ecx,[rbx] -> #PF at ENTRY+15
+        0xf4,
+    ];
+    memory.write_slice(&code, GuestAddress(ENTRY)).unwrap();
+    cpu.sregs.cr4 |= (1 << 22) | (1 << 18) | (1 << 9); // PKE, OSXSAVE, OSFXSR
+    cpu.xcr0 = PKRU_COMPONENT | 7;
+    cpu.pkru = 0;
+    cpu.regs.rbx = USER_PAGE;
+    cpu.regs.rdi = AREA;
+    cpu.regs.rcx = 0x9999;
+    cpu.mmu.flush_tlb();
+    let region = cpu
+        .jit_compile_region()
+        .unwrap()
+        .expect("the XRSTOR region compiles");
+    cpu.jit_run_region_native(&region);
+    assert_eq!(cpu.regs.rsi, 0x2468_ace0);
+    assert_eq!(cpu.pkru, access_disabled, "XRSTOR runs in native code");
+    assert_eq!(cpu.regs.rcx, 0x9999, "the load after XRSTOR committed");
+    assert_eq!(cpu.regs.rip, ENTRY + 15);
+    let err = cpu.step().unwrap_err();
+    assert!(
+        matches!(err, Error::PageFault { vaddr, error_code } if vaddr == USER_PAGE && (error_code & (1 << 5)) != 0),
+        "expected #PF with PK=1, got {err:?}"
+    );
+}
+
 #[test]
 fn inline_fast_tlb_hits_without_helpers_and_preserves_partial_regs_aliases_and_flags() {
     const DATA_PAGE: u64 = 0x12000;
@@ -521,8 +769,8 @@ fn inline_fast_tlb_hits_without_helpers_and_preserves_partial_regs_aliases_and_f
     gr.load_fn = 0; // MUST NOT BE CALLED
     gr.store_fn = 0; // MUST NOT BE CALLED
     cpu.refresh_jit_fast_tlb_ptrs(&mut gr, true);
-    assert_ne!(gr.jit_read_tlb, 0);
-    assert_ne!(gr.jit_write_tlb, 0);
+    assert!(gr.has_read_tlb());
+    assert!(gr.has_write_tlb());
     // SAFETY: warm fast-TLB covers every accessed page; `gr` is live.
     unsafe {
         region.exec.run_ptr(region.entry_offset, &mut gr);
@@ -644,8 +892,8 @@ fn inline_fast_tlb_enforces_smc_eviction_page_crossing_smap_and_mmio_exclusion()
     assert_eq!(cpu.regs.rip, ENTRY);
     assert_eq!(cpu.regs.rax, 0xBEEF);
 
-    // 3) SMAP STAC/CLAC non-pollution: a region containing STAC..CLAC must NOT
-    //    populate jit_read_tlb with a user page, so a subsequent AC=0 region
+    // 3) SMAP STAC/CLAC non-pollution: a region containing STAC..CLAC fills the
+    //    inline TLB for AC=1 with a user page, and a subsequent AC=0 region
     //    still faults with SMAP #PF.
     let (mut cpu, memory) = cached_cpu();
     memory
@@ -668,9 +916,14 @@ fn inline_fast_tlb_enforces_smc_eviction_page_crossing_smap_and_mmio_exclusion()
     cpu.mmu.flush_tlb();
     cpu.regs.rip = ENTRY;
     let r1 = cpu.jit_compile_region().unwrap().expect("R1");
-    assert!(r1.mutates_paging_controls);
-    cpu.jit_run_region_native(&r1);
-    assert_eq!(cpu.regs.rax, 0x4242_4242);
+    assert!(r1.fast_chainable && !r1.mutates_paging_controls);
+    for _ in 0..2 {
+        cpu.regs.rip = ENTRY;
+        cpu.regs.rax = 0;
+        cpu.jit_run_region_native(&r1);
+        assert_eq!(cpu.regs.rip, ENTRY + 8);
+        assert_eq!(cpu.regs.rax, 0x4242_4242);
+    }
     cpu.regs.rip = ENTRY + 0x20;
     let r2 = cpu.jit_compile_region().unwrap().expect("R2");
     assert!(!r2.mutates_paging_controls);
@@ -727,6 +980,7 @@ fn scalar_call_chainable_executes_nested_call_tree_in_place_and_detects_outer_sm
     let setup = || {
         let (mut cpu, memory) = cached_cpu();
         cpu.set_jit_call(true);
+        cpu.set_jit_chained_calls(false);
         memory.write_slice(&code_a, GuestAddress(CALLER_A)).unwrap();
         memory.write_slice(&code_b, GuestAddress(CALLEE_B)).unwrap();
         memory.write_slice(&code_c, GuestAddress(LEAF_C)).unwrap();
@@ -792,6 +1046,7 @@ fn scalar_call_chainable_executes_nested_call_tree_in_place_and_detects_outer_sm
     //    -> `add rax, 5`): A's continuation MUST deopt as stale and execute the new byte.
     let (mut smc_cpu, smc_mem) = cached_cpu();
     smc_cpu.set_jit_call(true);
+    smc_cpu.set_jit_chained_calls(false);
     let mut smc_a = vec![0x48, 0xC7, 0xC0, 10, 0, 0, 0, 0xE8];
     smc_a.extend_from_slice(&rel_ab.to_le_bytes());
     let patch_offset = smc_a.len(); // points at `add rax, imm32` (48 05 E8 03 00 00)

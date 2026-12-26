@@ -1,7 +1,9 @@
 //! Actual shared backend harts must serialize the whole AMO, not two accesses.
 use super::*;
+use crate::riscv::platform::UART_BASE;
+use rax_isa_riscv::{Memory, RiscVExit};
 use std::sync::Barrier;
-use vm_memory::Bytes;
+use vm_memory::{Bytes, GuestAddress};
 
 struct WriteAdmission(Barrier);
 
@@ -326,6 +328,64 @@ fn contended_cas_has_one_winner_at_every_width_including_rv32_pairs() {
     }
 }
 
+/// Generated code of two harts and the interpreter of a third one count in the
+/// same 16 bytes. The count carries into the upper half.
+#[cfg(all(
+    feature = "smir-jit",
+    any(target_arch = "aarch64", target_arch = "x86_64")
+))]
+#[test]
+fn native_and_interpreted_pair_swaps_lose_no_count() {
+    use rax_smir::optimize::OptLevel;
+    const CODE: u64 = 0x1000;
+    const COUNTER: u64 = 0x800;
+    const ROUNDS: u64 = 3000;
+    const START: u128 = (1 << 64) - 4000;
+    let program: [u32; 13] = [
+        0x0005_3303, // ld x6, 0(x10)
+        0x0085_3383, // ld x7, 8(x10)
+        0x0003_0613, // retry: mv x12, x6
+        0x0003_8693, // mv x13, x7
+        0x0013_0413, // addi x8, x6, 1
+        0x0014_3713, // seqz x14, x8
+        0x00e3_84b3, // add x9, x7, x14
+        0x2e85_432f, // amocas.q.aqrl x6, x8, (x10)
+        0xfec3_14e3, // bne x6, x12, retry
+        0xfed3_92e3, // bne x7, x13, retry
+        0xfff2_8293, // addi x5, x5, -1
+        0xfc02_9ee3, // bne x5, x0, retry
+        0x0000_0073, // ecall
+    ];
+    for kind in 0..3 {
+        let memory = Arc::new(GuestMemoryMmap::from_ranges(&[(GuestAddress(0), 0x2000)]).unwrap());
+        memory.write_obj(program, GuestAddress(CODE)).unwrap();
+        memory.write_obj(START, GuestAddress(COUNTER)).unwrap();
+        let start = Barrier::new(3);
+        std::thread::scope(|scope| {
+            for native in [true, true, false] {
+                let (memory, start) = (memory.clone(), &start);
+                scope.spawn(move || {
+                    let mut hart = hart(memory, kind, false);
+                    hart.cpu.set_pc(CODE);
+                    hart.cpu.set_x(10, COUNTER);
+                    hart.cpu.set_x(5, ROUNDS);
+                    start.wait();
+                    let exit = if native {
+                        hart.cpu.run_jit(u64::MAX, OptLevel::O2)
+                    } else {
+                        hart.cpu.run(u64::MAX)
+                    };
+                    assert_eq!(exit, RiscVExit::Ecall, "kind {kind}");
+                    let stats = hart.cpu.jit_stats();
+                    assert_eq!(stats.native_executions != 0, native, "{stats:?}");
+                });
+            }
+        });
+        let total: u128 = memory.read_obj(GuestAddress(COUNTER)).unwrap();
+        assert_eq!(total, START + 3 * u128::from(ROUNDS), "kind {kind}");
+    }
+}
+
 #[test]
 fn shared_same_value_rmw_and_cas_hit_invalidate_lr_but_cas_miss_omits_store() {
     use rax_isa_riscv::memory::AtomicOp;
@@ -469,16 +529,16 @@ fn translated_atomic_faults_retain_virtual_address_width_and_write_access() {
         ] {
             let memory =
                 Arc::new(GuestMemoryMmap::from_ranges(&[(GuestAddress(0), 4096)]).unwrap());
-            let mut bridge = UserBridge {
-                exclusive: MemoryDomain::for_memory(&memory).register(),
-                mem: memory.clone(),
-                translation: Arc::new(AccessProfile {
+            let mut bridge = UserBridge::new(
+                memory.clone(),
+                MemoryDomain::for_memory(&memory).register(),
+                Arc::new(AccessProfile {
                     read,
                     write,
                     different_backing,
                 }),
-                last_fault: Arc::new(Mutex::new(None)),
-            };
+                Arc::new(Mutex::new(None)),
+            );
             assert!(
                 bridge
                     .atomic(

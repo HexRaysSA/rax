@@ -1,0 +1,180 @@
+//! Instructions that the CPU behind the guest state executes in the middle of a
+//! block, and accesses to fields of that CPU.
+
+use crate::abi::aarch64::Aarch64GuestRegs;
+use crate::abi::aarch64::pauth_results::A64PauthLookup;
+use crate::ir::ops::{ArmCpuField, ArmRuntimeOp};
+use crate::ir::types::{OpWidth, VReg};
+use crate::lower::LowerError;
+use crate::lower::regalloc::PhysReg;
+use crate::lower::x86_64::X86Cond;
+
+use super::asm::Mem;
+use super::{A64_CTX_OFFSET, A64_PC_OFFSET, ACC, ADDR, Aarch64X86_64Lowerer, B0, HI, RHS, STATE};
+
+/// Where a guest instruction is.
+#[derive(Clone, Copy, Debug)]
+pub(super) struct Position {
+    pub(super) guest_pc: u64,
+    /// Instructions before this one that nothing has counted. The block counts
+    /// them when it ends, so a callback that leaves has to.
+    pub(super) completed: u64,
+}
+
+/// An access that the runtime completes.
+#[derive(Clone, Copy, Debug)]
+pub(super) struct CalloutAccess {
+    pub(super) bytes: u32,
+    /// `Aarch64GuestRegs::ACCESS_*` bits.
+    pub(super) access: u64,
+}
+
+impl Aarch64X86_64Lowerer {
+    pub(super) fn position(&self, guest_pc: u64) -> Position {
+        let before = guest_pc.wrapping_sub(self.block_pc) / 4;
+        Position {
+            guest_pc,
+            completed: self.carried_count(self.block).wrapping_add(before),
+        }
+    }
+
+    /// Call the callback in the guest state at `callback` as
+    /// `callback(STATE, guest_pc, completed, HI, B0, sixth) -> continue`. It may
+    /// read and change all of the guest state. `arguments` loads `RHS` and `B0`
+    /// while every other register may already have been stored and destroyed.
+    ///
+    /// If the callback returns 0, the function leaves at the PC in the guest
+    /// state. If it is missing, the function leaves at the instruction.
+    fn emit_instruction_call(
+        &mut self,
+        position: Position,
+        callback: i32,
+        sixth: Option<i64>,
+        arguments: impl FnOnce(&mut Self),
+    ) -> Result<(), LowerError> {
+        {
+            let mut e = self.asm();
+            e.emit_mov_rm(ACC, STATE, callback, OpWidth::W64);
+            e.emit_test_rr(ACC, ACC, OpWidth::W64);
+        }
+        let missing = self.emit_jcc_placeholder(X86Cond::E);
+        let live = self.homes.live_temporaries(self.operation);
+        self.emit_spill_temporaries(&live)?;
+        self.emit_publish_guest_state();
+        arguments(self);
+        self.emit_mov_imm(ADDR, position.guest_pc as i64, OpWidth::W64);
+        self.emit_mov_imm(HI, position.completed as i64, OpWidth::W64);
+        if let Some(value) = sixth {
+            self.emit_mov_imm(PhysReg::R9, value, OpWidth::W64);
+        }
+        self.asm().emit_mov_rm(ACC, STATE, callback, OpWidth::W64);
+        self.emit_state_helper_call(ACC, false);
+        self.emit_reload_guest_state();
+        self.emit_reload_temporaries(&live)?;
+        self.asm().emit_test_rr(ACC, ACC, OpWidth::W64);
+        let leaves = self.emit_jcc_placeholder(X86Cond::E);
+        self.emit_cold_path(vec![leaves], |s| {
+            s.asm().emit_mov_rm(ACC, STATE, A64_PC_OFFSET, OpWidth::W64);
+            s.emit_exit_to_acc_with_reason(Aarch64GuestRegs::EXIT_REASON_FALLBACK_BAIL, 0);
+            Ok(())
+        });
+        self.emit_cold_path(vec![missing], move |s| {
+            s.emit_fault_bail(position.guest_pc);
+            Ok(())
+        });
+        Ok(())
+    }
+
+    /// Let the CPU execute the instruction `raw`. RFLAGS does not hold NZCV, and
+    /// no guest register has changed since the instruction began.
+    pub(super) fn emit_instruction_helper(
+        &mut self,
+        position: Position,
+        raw: u32,
+    ) -> Result<(), LowerError> {
+        let callback = Aarch64GuestRegs::INSTRUCTION_HELPER_FN_OFFSET;
+        self.emit_instruction_call(position, callback, None, |s| {
+            s.emit_mov_imm(RHS, i64::from(raw), OpWidth::W64);
+        })
+    }
+
+    /// Let the interpreter execute the load or store at `position`, whose address
+    /// is in `address`, and use the inline TLB for its pages from then on.
+    pub(super) fn emit_access_callout(
+        &mut self,
+        position: Position,
+        address: PhysReg,
+        callout: CalloutAccess,
+    ) -> Result<(), LowerError> {
+        let callback = Aarch64GuestRegs::ACCESS_CALLOUT_FN_OFFSET;
+        let slot = self.call_block();
+        self.asm()
+            .emit_mov_mr(PhysReg::Rbp, slot, address, OpWidth::W64);
+        let access = Some(callout.access as i64);
+        self.emit_instruction_call(position, callback, access, move |s| {
+            s.asm().emit_mov_rm(RHS, PhysReg::Rbp, slot, OpWidth::W64);
+            s.emit_mov_imm(B0, i64::from(callout.bytes), OpWidth::W64);
+        })
+    }
+
+    pub(super) fn lower_runtime(
+        &mut self,
+        guest_pc: u64,
+        operation: &ArmRuntimeOp,
+    ) -> Result<(), LowerError> {
+        if !operation.valid() {
+            return Err(LowerError::UnsupportedOp {
+                op: format!("invalid AArch64 {operation:?}"),
+            });
+        }
+        match *operation {
+            ArmRuntimeOp::Execute { raw, target } => {
+                let position = self.position(guest_pc);
+                if let Some(lookup) = A64PauthLookup::of(raw) {
+                    return self.lower_recorded_pauth(position, raw, lookup, target);
+                }
+                self.emit_instruction_helper(position, raw)?;
+                self.emit_branch_target(target)
+            }
+            ArmRuntimeOp::Load { dst, field } => self.lower_load_field(dst, field),
+            ArmRuntimeOp::Store { src, field } => self.lower_store_field(src, field),
+            ArmRuntimeOp::Sequence(ref sequence) => self.lower_sequence(guest_pc, sequence),
+        }
+    }
+
+    fn field_mem(&mut self, field: ArmCpuField) -> Result<Mem, LowerError> {
+        let offset = i32::try_from(field.offset).map_err(|_| LowerError::UnsupportedOp {
+            op: format!("AArch64 CPU field at {:#x}", field.offset),
+        })?;
+        self.asm()
+            .emit_mov_rm(HI, STATE, A64_CTX_OFFSET, OpWidth::W64);
+        Ok(Mem::at(HI, offset))
+    }
+
+    pub(super) fn lower_load_field(
+        &mut self,
+        dst: VReg,
+        field: ArmCpuField,
+    ) -> Result<(), LowerError> {
+        let mem = self.field_mem(field)?;
+        let work = self.dst_gpr(dst, ACC);
+        self.emit_host_load(work, mem, i64::from(field.bytes), false);
+        self.write_gpr(dst, work)
+    }
+
+    pub(super) fn lower_store_field(
+        &mut self,
+        src: VReg,
+        field: ArmCpuField,
+    ) -> Result<(), LowerError> {
+        let mem = self.field_mem(field)?;
+        let value = self.read_gpr(src, ACC)?;
+        let width = match field.bytes {
+            1 => OpWidth::W8,
+            4 => OpWidth::W32,
+            _ => OpWidth::W64,
+        };
+        self.asm().emit_mov_mr(mem.base, mem.disp, value, width);
+        Ok(())
+    }
+}

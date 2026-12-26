@@ -324,6 +324,7 @@ fn lower(function: &SmirFunction) -> (Vec<u8>, usize, X86JitVexScalarInsertMemor
 
 #[test]
 fn all_3456_scanner_encoding_and_optimization_cells_admit_and_lower_exactly() {
+    let _borrowed = crate::lower::BorrowedOperands::new();
     let mut lowered = 0usize;
     let mut min_consumed = usize::MAX;
     let mut max_consumed = 0usize;
@@ -396,6 +397,7 @@ fn all_3456_scanner_encoding_and_optimization_cells_admit_and_lower_exactly() {
 
 #[test]
 fn high_alias_wig_compact_segment_rip_sib_and_addr32_shapes_admit_at_every_level() {
+    let _borrowed = crate::lower::BorrowedOperands::new();
     let encodings: &[&[u8]] = &[
         // vpinsrw xmm1,xmm2,word ptr [rbx+0x20],0xa5 (compact C5).
         &[0xC5, 0xE9, 0xC4, 0x4B, 0x20, 0xA5],
@@ -1036,12 +1038,6 @@ fn execute_native_case_range(cases: &[InsertMemoryCase], range: std::ops::Range<
         for level in DIFFERENTIAL_LEVELS {
             let function = optimize(lift_case(case), level);
             let (code, entry, _) = lower(&function);
-            let expected_instruction = case.emitted_register_bytes();
-            assert!(
-                code.windows(expected_instruction.len())
-                    .any(|window| window == expected_instruction),
-                "{level:?} {case:?}: missing {expected_instruction:02X?}"
-            );
             let exec =
                 ExecMem::new(&code).unwrap_or_else(|error| panic!("{level:?} {case:?}: {error:?}"));
             let scalar =

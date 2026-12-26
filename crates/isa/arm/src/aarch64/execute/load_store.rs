@@ -516,7 +516,11 @@ impl AArch64Cpu {
         if is_load && is_pair && rt == rt2 {
             return Err(ArmError::UndefinedInstruction(insn));
         }
-        let pa = self.translate_address(address, !is_load, false)?;
+        let pa = if is_load {
+            self.translate_observed(address)?
+        } else {
+            self.translate_address(address, true, false)?
+        };
         // Arm ASL MemOp_LOAD/STORE and ExclusiveMonitorsPass require the
         // monitor decision and associated memory transaction to agree. The
         // bridge owns their shared physical-memory exclusion boundary.
@@ -534,6 +538,7 @@ impl AArch64Cpu {
             {
                 let va = self.effective_data_address(address, self.current_el);
                 self.jit.fast_tlb.invalidate_write_page(va);
+                self.jit.note_memory_monitor();
             }
             for (index, bytes) in data.chunks_exact(elsize).enumerate() {
                 let mut word = [0; 8];
@@ -561,7 +566,17 @@ impl AArch64Cpu {
                     data.extend_from_slice(&value.to_le_bytes()[..elsize]);
                 }
             }
+            #[cfg(all(
+                feature = "smir-jit",
+                any(target_arch = "aarch64", target_arch = "x86_64")
+            ))]
+            self.jit_hand_off_monitor(address, pa, datasize);
             let written = self.memory.write_exclusive(pa, &data)?;
+            #[cfg(all(
+                feature = "smir-jit",
+                any(target_arch = "aarch64", target_arch = "x86_64")
+            ))]
+            self.jit.note_clear_monitor();
             if written {
                 self.note_physical_write(pa, datasize);
             }

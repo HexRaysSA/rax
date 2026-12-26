@@ -139,7 +139,12 @@ pub fn evex_comi(
     let invalid = fp_is_snan(first, elem_size)
         || fp_is_snan(second, elem_size)
         || (ordered && (first_nan || second_nan));
-    let status = first_status | second_status | u32::from(invalid);
+    // A NaN operand takes precedence over a denormal one.
+    let status = if first_nan || second_nan {
+        u32::from(invalid)
+    } else {
+        first_status | second_status
+    };
     let suppress_exceptions = evex.broadcast;
 
     if !suppress_exceptions {

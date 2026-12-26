@@ -100,14 +100,19 @@ impl VectorUnit<'_> {
             | Op::Vsm
             | Op::Vlre
             | Op::Vsre => self.exec_vector_memory(insn, vm, vd, vstart, vl)?,
-            Op::Vmerge => {
-                // vmerge.v*m (vm=0): per-element select via v0; vmv.v.* (vm=1):
-                // splat the second operand. Both write every body element.
+            Op::Vmacc | Op::Vnmsac | Op::Vmadd | Op::Vnmsub => {
+                self.multiply_add(insn, vm, vstart..vl);
+            }
+            Op::Vmerge | Op::Vfmerge => {
+                // vmerge.v*m and vfmerge.vfm (vm=0): per-element select via v0;
+                // vmv.v.* and vfmv.v.f (vm=1): splat the second operand. Both
+                // write every body element.
                 let eb = self.sew_bytes();
                 let mask = Self::sew_mask(eb);
                 let scalar = match insn.funct3 {
-                    0b100 => self.x(insn.rs1) & mask,
+                    0b100 => self.scalar(insn.rs1) & mask,
                     0b011 => sext5(insn.rs1) & mask,
+                    0b101 => self.fp_scalar(insn.rs1, eb),
                     _ => 0,
                 };
                 for e in vstart..vl {
@@ -142,7 +147,7 @@ impl VectorUnit<'_> {
                 let bits = (eb * 8) as u32;
                 // Operand form: OPIVV(0) uses vs1, OPIVX(4) a scalar, OPIVI(3) imm.
                 let scalar = match insn.funct3 {
-                    0b100 => self.x(insn.rs1) & mask,
+                    0b100 => self.scalar(insn.rs1) & mask,
                     0b011 => sext5(insn.rs1) & mask,
                     _ => 0,
                 };
@@ -208,7 +213,7 @@ impl VectorUnit<'_> {
                 let mask = Self::sew_mask(eb);
                 let bits = (eb * 8) as u32;
                 let is_vv = insn.funct3 == 0b010; // OPMVV vs OPMVX
-                let scalar = self.x(insn.rs1) & mask;
+                let scalar = self.scalar(insn.rs1) & mask;
                 for e in vstart..vl {
                     if !vm && !self.vmask_bit(e) {
                         continue;
@@ -303,7 +308,7 @@ impl VectorUnit<'_> {
                 let mask = Self::sew_mask(eb);
                 let source = self.vector_snapshot();
                 let scalar = match insn.funct3 {
-                    0b100 => self.x(insn.rs1) & mask,
+                    0b100 => self.scalar(insn.rs1) & mask,
                     0b011 => sext5(insn.rs1) & mask,
                     _ => 0,
                 };
@@ -850,7 +855,7 @@ impl VectorUnit<'_> {
                         _ => self.f(insn.rs1),
                     }
                 } else {
-                    self.x(insn.rs1)
+                    self.scalar(insn.rs1)
                 } & mask;
                 for e in vstart..vl {
                     if !vm && !self.vmask_bit(e) {
@@ -875,7 +880,7 @@ impl VectorUnit<'_> {
                         _ => self.f(insn.rs1),
                     }
                 } else {
-                    self.x(insn.rs1)
+                    self.scalar(insn.rs1)
                 } & mask;
                 for e in vstart..vl {
                     if !vm && !self.vmask_bit(e) {
@@ -1140,7 +1145,7 @@ impl VectorUnit<'_> {
                 let smin = -(1i128 << (bits - 1));
                 let vxrm = self.vxrm;
                 let is_vv = insn.funct3 == 0b000;
-                let scalar = self.x(insn.rs1) & mask;
+                let scalar = self.scalar(insn.rs1) & mask;
                 let mut sat = false;
                 for e in vstart..vl {
                     if !vm && !self.vmask_bit(e) {
@@ -1180,7 +1185,7 @@ impl VectorUnit<'_> {
                 };
                 let vxrm = self.vxrm;
                 let is_vv = insn.funct3 == 0b010;
-                let scalar = self.x(insn.rs1) & mask;
+                let scalar = self.scalar(insn.rs1) & mask;
                 for e in vstart..vl {
                     if !vm && !self.vmask_bit(e) {
                         continue;
@@ -1220,7 +1225,7 @@ impl VectorUnit<'_> {
                 let smax = (1i128 << (bits - 1)) - 1;
                 let smin = -(1i128 << (bits - 1));
                 let scalar = match insn.funct3 {
-                    0b100 => self.x(insn.rs1) & mask,
+                    0b100 => self.scalar(insn.rs1) & mask,
                     0b011 => sext5(insn.rs1) & mask,
                     _ => 0,
                 };
@@ -1287,7 +1292,7 @@ impl VectorUnit<'_> {
                 let eb = self.sew_bytes();
                 let mask = Self::sew_mask(eb);
                 let scalar = match insn.funct3 {
-                    0b100 => self.x(insn.rs1) & mask,
+                    0b100 => self.scalar(insn.rs1) & mask,
                     0b011 => sext5(insn.rs1) & mask,
                     _ => 0,
                 };
@@ -1314,7 +1319,7 @@ impl VectorUnit<'_> {
                 let mask = Self::sew_mask(eb) as u128;
                 let source = self.vector_snapshot();
                 let scalar = match insn.funct3 {
-                    0b100 => self.x(insn.rs1) & Self::sew_mask(eb),
+                    0b100 => self.scalar(insn.rs1) & Self::sew_mask(eb),
                     0b011 => sext5(insn.rs1) & Self::sew_mask(eb),
                     _ => 0,
                 };
@@ -1376,28 +1381,11 @@ impl VectorUnit<'_> {
                 self.exec_whole_register_move(insn, vm)?;
             }
             Op::Vcompress => {
-                // vcompress.vm is unmasked (vm=1), is not restartable (vstart
-                // must be 0), and its destination group must not overlap the
-                // source vs2 group or the single-register mask source vs1.
-                let emul: u8 = match self.vtype & 0x7 {
-                    1 => 2,
-                    2 => 4,
-                    3 => 8,
-                    _ => 1, // LMUL=1 and all fractional LMULs occupy one register
-                };
-                let overlaps = |a: u8, an: u8, b: u8, bn: u8| a < b + bn && b < a + an;
-                if !vm
-                    || vstart != 0
-                    || overlaps(vd, emul, vs2, emul)
-                    || overlaps(vd, emul, insn.rs1, 1)
-                {
-                    return Err(Trap::illegal(insn.raw));
-                }
                 // Pack vs2 elements whose vs1 mask bit is set into the low lanes of vd.
                 let eb = self.sew_bytes();
                 let mask = Self::sew_mask(eb);
-                let mut out = vstart;
-                for e in vstart..vl {
+                let mut out = 0;
+                for e in 0..vl {
                     if self.vbit(insn.rs1, e) {
                         let v = self.velem(vs2, e, eb);
                         self.set_velem(vd, out, eb, v & mask);
@@ -1571,7 +1559,7 @@ impl VectorUnit<'_> {
                 let eb = self.sew_bytes();
                 let mask = Self::sew_mask(eb);
                 if vstart < vl {
-                    self.set_velem(vd, 0, eb, self.x(insn.rs1) & mask);
+                    self.set_velem(vd, 0, eb, self.scalar(insn.rs1) & mask);
                 }
             }
             Op::VfmvSF => {

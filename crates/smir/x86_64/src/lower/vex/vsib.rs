@@ -120,8 +120,9 @@ impl X86_64Lowerer {
         let encoding = sequence.encoding;
         let used_bytes = i32::from(encoding.lanes) * encoding.data_elem.bytes() as i32;
 
-        // 1. Ensure 64-bit mode before touching scratch or invoking helpers.
-        self.emit_jit_vsib_long_mode_guard(guest_pc, false)?;
+        // 1. Check the processor mode before touching scratch or invoking helpers.
+        self.check_vsib_address_size(encoding.address_32)?;
+        self.emit_jit_vsib_mode_guard(guest_pc, false)?;
 
         // 2. Publish live vector carriers for dst, index, and mask into
         //    `GuestRegs.zmm[]`, and seed `GuestRegs.vector_scratch[0..used]`

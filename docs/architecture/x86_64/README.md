@@ -14,7 +14,7 @@ That breadth does not make every x86 instruction, machine configuration, or back
 | `--arch x86-64 --backend kvm` | Linux/x86-64 with usable `/dev/kvm` | Linux and KVM-backed machine execution | hardware exits and device events; not per-instruction interpreter observation |
 | `--arch x86-64 --backend hvf` | supported macOS/x86 host and HVF build | hardware-assisted x86 guest path | backend-dependent; not the software step loop |
 | x86 guest through SMIR on x86-64 host | `smir-jit`, supported Unix host | eligible hot regions | `RAX_JIT_LOG=1` prints each promotion and its result; `RAX_JIT_VERIFY=1` verifies regions; no promotion or fallback counters |
-| x86 guest through SMIR on AArch64 host | `smir-jit`, AArch64 host | eligible scalar integer hot regions with selected loads and stores | static admission plus dedicated cross-host tests |
+| x86 guest through SMIR on AArch64 host | `smir-jit`, AArch64 host | hot regions of any instructions outside virtual-8086 mode | `RAX_JIT_LOG=1` prints each promotion and its result; `RAX_JIT_VERIFY=1` verifies regions; `RAX_JIT_STATS=1` counts native, handed-over and interpreted instructions |
 | `rax-user PROGRAM` | Linux or macOS | Linux x86-64 ELF; partial ELF32 i386 compatibility | syscall logging and guest `ptrace` |
 
 The machine runtime schedules online vCPUs according to the
@@ -34,6 +34,8 @@ The decoder is structured to recognize the principal x86-64 encoding families:
 - VEX2 and VEX3;
 - EVEX, including extended maps used by newer vector and APX encodings;
 - immediates, displacements, opmask controls, vector lengths, broadcast, rounding, and masking fields where the instruction family consumes them.
+
+The interpreter and the SMIR lifter follow the same rules for the register fields of VEX and EVEX ([`register_fields.rs`](../../../crates/isa/x86_64/model/src/simd/register_fields.rs), Intel SDM Vol. 2, Table 2-41). A `vvvv` field without an operand has to hold 1111b, and `EVEX.R` and `EVEX.R'` cannot extend an opmask register. With APX in 64-bit mode, `EVEX.R'`, `EVEX.B4` and `EVEX.X4` select R16 to R31 as general register, base and index of vector instructions. Other values raise `#UD`.
 
 A decoder accepting an encoding is only the first layer. Reachable execution, exception behavior, memory effects, feature gating, and differential coverage are separate claims.
 
@@ -87,10 +89,25 @@ environment/state images, and RFLAGS updates. Shared data semantics live in
 `crates/smir/interpreter/src/interpret/x87/transcendental.rs`. Raw 80-bit storage does not make
 every transcendental result identical to every hardware implementation,
 and direct-vs-SMIR agreement is not an independent oracle for their shared code.
+`cpu/jit/tests/x87_data.rs` compares the other operations with the FPU of an
+x86-64 host. ES and B follow the exception flags and their masks after every
+instruction that loads or changes FCW or FSW, as an [Intel processor does](../../development/hvf-mmio-x87-control.md).
 
-Legacy SSE ADD, SUB, MUL, DIV, SQRT, MIN and MAX use the guest MXCSR for binary32/binary64 scalar and packed arithmetic. Rounding, DAZ/FTZ and sticky status are evaluated without changing the host floating-point environment. Source faults precede FP state updates; an unmasked FP exception preserves the destination and faulting RIP. Scalar forms retain the other XMM bits.
+Legacy, VEX and EVEX instructions that read or change MXCSR follow its rounding, DAZ and FTZ modes and the static rounding of EVEX, record every exception flag, and raise `#XM` before they change a register. A fault of the memory operand comes first. The direct CPU has three ways to execute them, and none changes the floating-point environment of the host:
 
-The active two-byte decoder and helper entry points share `crates/isa/x86_64/src/execute/simd/fp_arithmetic.rs`, which uses the integer-based FP evaluators shared with SMIR. The fixed-value and fault-order contracts are in `tests/suites/isa/x86_64/simd/sse_fp_contract.rs`.
+- [Host arithmetic](../../../crates/isa/x86_64/src/execute/simd/ordinary.rs) executes most of them. It needs operands and results that are zero or normal, rounding to nearest, and no change of MXCSR. If one of these conditions does not hold, it changes nothing and one of the other two executes the instruction. FP16 arithmetic, comparisons and `VRNDSCALE` [compute in binary32](../../../crates/isa/x86_64/model/src/simd/ordinary/format.rs) and then round to binary16. Conversions of FP16 and its complex products run through SMIR.
+- [`fp_arithmetic.rs`](../../../crates/isa/x86_64/src/execute/simd/fp_arithmetic.rs) contains legacy SSE ADD, SUB, MUL, DIV, SQRT, MIN and MAX with the integer-based evaluators of SMIR. `tests/suites/isa/x86_64/simd/sse_fp_contract.rs` tests fixed values and the order of faults.
+- [The SMIR operations of the instruction](../../../crates/isa/x86_64/src/execute/simd/lifted.rs) execute all others except `VCVTPS2PH`, whose handlers use the [conversion](../../../crates/isa/x86_64/model/src/simd/f16c.rs) that they share with HVF.
+
+An EVEX instruction with a masked memory operand accesses only the elements that the mask selects. The others neither fault nor reach a device. If the operand is completely in RAM, the instruction runs in its handler, and otherwise through its SMIR operations. Instructions of the exception classes without fault suppression (E4NF, E5NF and E6NF in the Intel SDM, Vol. 2A, table 2-45), such as shuffles, `VPCONFLICT` and `VEXTRACTF32X4`, need the complete operand to be accessible. A masked extraction to memory still writes only the selected elements in the interpreter. Native code writes the others back with the value that it has read.
+
+Vector moves to memory [write everything or nothing](../../../crates/isa/x86_64/src/execute/simd/vector_memory.rs) when one page of the operand faults. Masked moves check only the pages of selected elements. `MASKMOVDQU` and `MASKMOVQ` write the selected bytes in front of the one that faults. The Intel SDM permits both (Vol. 3A, section 10.1.1).
+
+Gathers and scatters access their elements from the lowest to the highest. A fault keeps what the elements in front of it did and clears their mask, so that the instruction continues there when it restarts. A [VEX gather](../../../crates/isa/x86_64/src/decode/dispatch/vex/gather.rs) raises `#UD` if its destination, index and mask are not three different registers.
+
+CR0.EM, CR0.TS, CR4.OSFXSR, CR4.OSXSAVE and XCR0 [decide which registers a vector instruction may use](../../../crates/isa/x86_64/src/decode/forms/vector_state.rs). An instruction that they stop raises `#UD` or `#NM`. In the CPUs of a VM, they always apply. A CPU that a program creates through the library ignores CR4.OSFXSR, CR4.OSXSAVE and XCR0 until `X86_64Vcpu::set_vector_enable_checks` turns them on.
+
+Legacy SSE instructions with a 16-byte memory operand raise `#GP(0)` if the operand is misaligned. The [table of alignment requirements](../../../crates/isa/x86_64/model/src/simd/alignment.rs) lists them. The VEX and EVEX forms of the aligned and non-temporal moves, such as `VMOVAPS` and `VMOVNTDQ`, need an operand that is aligned to its own size. Unaligned moves such as `MOVUPS`, `MOVDQU` and `LDDQU`, the string comparisons of SSE4.2 and the VEX and EVEX forms of the other instructions accept any address. Native code makes the same check.
 
 ## Linux user mode and compatibility tasks
 
@@ -125,7 +142,7 @@ The current design includes:
 
 - a 4096-entry RIP-indexed decode cache with a mode-sensitive key;
 - coherence handling for guest writes to executable code;
-- a 4096-entry direct-mapped translation cache over four-level page walks;
+- a 4096-entry direct-mapped translation cache over four-level page walks, whose global pages (CR4.PGE) stay valid when CR3 is loaded, and from which `INVLPG` removes one page;
 - support for 4 KiB, 2 MiB, and 1 GiB mappings in the documented x86 path;
 - hierarchical read/write, user/supervisor and NX permissions, rechecked on cached translations;
 - atomic accessed/dirty updates and reserved-bit validation, including NX when NXE is clear;
@@ -135,7 +152,7 @@ The current design includes:
 - periodic LAPIC/device polling and host yielding;
 - a dirty-page journal used to invalidate native regions after self-modifying code.
 
-A decode-cache hit avoids the decode, not the fetch. Every hit fetches the instruction bytes again and compares them with the cached bytes, so fetch faults and remapped pages are seen. Self-modifying code must invalidate both decode and native-region assumptions.
+A decode-cache hit avoids the decode, not the fetch. Every hit fetches the instruction bytes again and compares them with the cached bytes, so fetch faults and remapped pages are seen. Self-modifying code must invalidate both decode and native-region assumptions. Native regions are dropped after a write to their page by any vCPU and through any of its mappings, and when a changed page table gives their address another frame. For stores that no CPU or device has made, see [regions on an AArch64 host](../smir.md#x86-guest-on-aarch64-host).
 
 The four-level walker follows guest page tables for every virtual address,
 including Linux direct-map addresses. CR0.WP controls supervisor writes to
@@ -196,12 +213,13 @@ Additional direct-semantic, crypto known-answer, inventory, boot, and SMIR tests
 
 ## SMIR and native execution
 
-On x86-64 hosts, the JIT admission surface includes a broad scalar integer core, control flow, eligible memory operations through runtime helpers, and a whitelist of vector/crypto operations gated by host features and guest MXCSR requirements. Calls can be handled through interpreter call-outs so a native region may resume after the callee; runtime environment variables can restore more conservative boundaries.
+On x86-64 hosts, [regions](../smir.md#x86-guest-on-x86-64-host) contain every instruction that hot code reaches in 64-bit, 32-bit and 16-bit mode, except `HLT`, `INS`, `OUTS`, `SYSCALL`, `SYSRET`, `IRET` and far transfers. Integer, memory, `LOCK`, string, control-flow, vector and most x87 instructions are host code. So are `CLI`, `STI`, `CLAC`, `STAC`, `SWAPGS`, `PUSHFQ` and `POPFQ` in 64-bit code. Most other system instructions and the x87 instructions with an unmasked exception call helpers. `SYSCALL`, `SYSRETQ` and `IRETQ` of 64-bit machines run in a function of the runtime, and native code goes on after them. On a processor with AVX2 and without AVX-512, EVEX instructions run as VEX instructions or call a helper. Calls, returns and branches continue in the next region [without a return to the run loop](../smir.md#x86-guest-on-x86-64-host).
 
-On AArch64 hosts, the production x86 path is intentionally narrower: scalar integer regions over the ordinary x86 GPR set, with an explicit RFLAGS/PSTATE bridge. They can contain zero-extended 4- and 8-byte loads and 1- to 8-byte stores. Other memory forms, FP/SIMD, APX extended registers, unrepresentable flag contracts, and virtual-temporary requirements cause fallback.
+On AArch64 hosts, [regions](../smir.md#x86-guest-on-aarch64-host) contain every instruction that hot code reaches in 64-bit, 32-bit and 16-bit mode. Integer, memory, `LOCK`, `DIV`/`IDIV`, string and control-flow instructions, also with APX registers, are AArch64 code. So are the system instructions that kernels use most, such as `CLI`, `STI`, `STAC`, `CLAC`, `SWAPGS` and reads of control registers. `SYSCALL`, `SYSRETQ`, `IRETQ`, page faults and long copies run in functions of the runtime, and native code goes on after them. The other system instructions call the interpreter within the region.
 
-Locked read-modify-write operations and `DIV`/`IDIV` run natively on x86-64 hosts. They return to the interpreter for MMIO, for pages with compiled code, and for a divide by zero or a quotient overflow. On AArch64 hosts the interpreter runs both. Native admission is a per-region decision, not an ISA-wide switch.
+They also contain [vector, floating-point, MMX and x87 instructions](../smir.md#vector-floating-point-mmx-and-x87-instructions) with all their memory forms. Most of them have inline AArch64 code. The others, and operands for which AArch64 gives a different result, call a helper that executes the instruction in the SMIR interpreter without leaving the region.
 
+Locked read-modify-write operations and `DIV`/`IDIV` run natively on both hosts. They return to the interpreter for MMIO, for pages with compiled code, and for a divide by zero or a quotient overflow. On AArch64 hosts, the interpreter also executes 64-bit divisions whose dividend needs more than 64 bits.
 See [SMIR and native execution](../smir.md).
 
 ## Known limitations and non-claims
@@ -211,5 +229,5 @@ See [SMIR and native execution](../smir.md).
 - A successful KVM test command can still mean the test self-skipped because `/dev/kvm` or a host feature was absent.
 - QEMU comparison covers only the projected state and cases that executed.
 - APX has no shipping-hardware oracle in this setup; encoding provenance, documentation-derived semantics, and staged QEMU cases must be described separately.
-- JIT equality is tested over named cases and can be live-audited on the x86-64 host path; it is not a formal proof over every input state.
+- JIT equality is tested over named cases and can be live-audited with `RAX_JIT_VERIFY`; it is not a formal proof over every input state.
 - Hardware backends do not expose the same instruction-by-instruction observation model as the software interpreter.

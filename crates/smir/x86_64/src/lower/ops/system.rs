@@ -28,7 +28,10 @@ impl X86_64Lowerer {
                 | FenceKind::Full
                 | FenceKind::DSync => self.code.emit_bytes(&[0x0F, 0xAE, 0xF0]),
                 FenceKind::StoreStore => self.code.emit_bytes(&[0x0F, 0xAE, 0xF8]),
-                FenceKind::ISync | FenceKind::InstructionSerialize => self.emit_x86_serialize(),
+                FenceKind::ISync | FenceKind::InstructionSerialize => {
+                    self.emit_x86_serialize();
+                    self.emit_x86_source_check()?;
+                }
             },
 
             OpKind::Nop => {

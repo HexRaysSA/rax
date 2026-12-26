@@ -1,11 +1,10 @@
 //! Fault-precise helper-backed native x86 PUSHF/POPF transactions.
 
 use crate::cpu::X86_64Vcpu;
-use crate::cpu::jit::memory::rax_jit_mem_store;
-use crate::cpu::jit::state::merge_native_rflags;
+use crate::cpu::jit::memory::{GuestStack, rax_jit_mem_store};
+use crate::cpu::jit::state::{load_native_rflags, merge_native_rflags};
 use crate::execute::system::{
-    X86_INTERRUPT_CONTROL_RFLAGS_MASK, X86StackFlagsFault, X86StackFlagsState,
-    evaluate_x86_pop_flags, evaluate_x86_push_flags, is_canonical_48,
+    X86StackFlagsFault, X86StackFlagsState, evaluate_x86_pop_flags, evaluate_x86_push_flags,
     validate_x86_stack_flags_access,
 };
 use crate::flags;
@@ -13,16 +12,10 @@ use rax_smir::abi::x86_64::GuestRegs;
 
 const CR0_AM: u64 = 1 << 18;
 
-fn canonical_range(address: u64, size: u32) -> bool {
-    address
-        .checked_add(u64::from(size) - 1)
-        .is_some_and(|last| is_canonical_48(address) && is_canonical_48(last))
-}
-
-/// Execute one complete long-mode PUSHF/POPF transaction against ordinary
-/// guest RAM. Zero requests exact direct replay. Every zero path leaves the
-/// marshalled state, memory log, and access trace without an architectural
-/// stack or flag commit.
+/// Execute one complete PUSHF/POPF transaction against ordinary guest RAM in
+/// any mode except virtual-8086 mode. Zero requests exact direct replay. Every
+/// zero path leaves the marshalled state, memory log, and access trace without
+/// an architectural stack or flag commit.
 pub(in crate::cpu::jit) unsafe extern "C" fn rax_jit_stack_flags(
     state: *mut GuestRegs,
     kind: u32,
@@ -37,7 +30,7 @@ pub(in crate::cpu::jit) unsafe extern "C" fn rax_jit_stack_flags(
     let width_ok = if long_mode {
         matches!(width, 2 | 8) && (state.efer & (1 << 10) != 0)
     } else {
-        matches!(width, 2 | 4) && requires_apx == 0 && (state.cr0 & 1 != 0)
+        matches!(width, 2 | 4) && requires_apx == 0
     };
     if kind > 1
         || !width_ok
@@ -56,18 +49,13 @@ pub(in crate::cpu::jit) unsafe extern "C" fn rax_jit_stack_flags(
         vcpu.sregs.efer & (1 << 10) != 0 && vcpu.sregs.cs.l
     } else {
         !vcpu.sregs.cs.l
-            && (vcpu.sregs.cr0 & 1) != 0
-            && vcpu.sregs.cs.db
-            && vcpu.sregs.ss.db
-            && vcpu.sregs.ss.base == 0
-            && vcpu.sregs.ss.limit == 0xFFFF_FFFF
     };
     if !vcpu_mode_ok || (requires_apx != 0 && !vcpu.apx_enabled()) {
         return 0;
     }
 
     let current_rflags = merge_native_rflags(
-        state.rflags,
+        state.fixed_rflags,
         native_rflags,
         state.ac_flag != 0,
         state.interrupt_flags,
@@ -85,23 +73,17 @@ pub(in crate::cpu::jit) unsafe extern "C" fn rax_jit_stack_flags(
         return 0;
     }
 
-    let old_rsp = if long_mode {
-        state.gpr[4]
+    let stack = GuestStack::of(vcpu);
+    let bytes = u64::from(width);
+    let old_offset = stack.offset(state.gpr[4]);
+    let offset = if kind == 0 {
+        stack.below(old_offset, bytes)
     } else {
-        state.gpr[4] & 0xFFFF_FFFF
+        old_offset
     };
-    let address = if kind == 0 {
-        if long_mode {
-            old_rsp.wrapping_sub(u64::from(width))
-        } else {
-            u64::from((old_rsp as u32).wrapping_sub(width))
-        }
-    } else {
-        old_rsp
-    };
-    if long_mode && !canonical_range(address, width) {
+    let Some(address) = stack.linear(offset, width) else {
         return 0;
-    }
+    };
     if address & (u64::from(width) - 1) != 0
         && state.cr0 & CR0_AM != 0
         && state.ac_flag != 0
@@ -114,9 +96,7 @@ pub(in crate::cpu::jit) unsafe extern "C" fn rax_jit_stack_flags(
         let Ok(image) = evaluate_x86_push_flags(architectural, width as u8) else {
             return 0;
         };
-        let Some(last) = address.checked_add(u64::from(width) - 1) else {
-            return 0;
-        };
+        let last = address + bytes - 1;
         if vcpu.mmu.is_code_page(address)
             || vcpu.mmu.is_code_page(last)
             || !vcpu
@@ -126,7 +106,7 @@ pub(in crate::cpu::jit) unsafe extern "C" fn rax_jit_stack_flags(
         {
             return 0;
         }
-        state.gpr[4] = address;
+        state.gpr[4] = stack.update(state.gpr[4], offset);
         return 1;
     }
 
@@ -161,14 +141,8 @@ pub(in crate::cpu::jit) unsafe extern "C" fn rax_jit_stack_flags(
     }
     vcpu.push_jit_mem_trace((0, address, width as u8, popped));
 
-    state.gpr[4] = if long_mode {
-        old_rsp.wrapping_add(u64::from(width))
-    } else {
-        u64::from((old_rsp as u32).wrapping_add(width))
-    };
-    state.rflags = new_rflags & !flags::bits::AC;
-    state.ac_flag = u64::from(new_rflags & flags::bits::AC != 0);
-    state.interrupt_flags = new_rflags & X86_INTERRUPT_CONTROL_RFLAGS_MASK;
+    state.gpr[4] = stack.update(state.gpr[4], stack.above(offset, bytes));
+    load_native_rflags(state, new_rflags);
     state.stack_flags_rflags = new_rflags;
     state.stack_flags_rflags_valid = 1;
     1

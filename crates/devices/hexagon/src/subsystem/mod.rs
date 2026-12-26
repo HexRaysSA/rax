@@ -133,6 +133,12 @@ impl Subsystem {
         (next, self.route_timers(old))
     }
 
+    /// Packets until an unmasked timer output rises, whatever the interrupt
+    /// controller makes of it. None if no timer is armed.
+    pub fn next_output(&self, now: u64) -> Option<u128> {
+        self.timer.wake_after(now, |_| true)
+    }
+
     pub fn wake_after(&self, now: u64, lines: u32) -> Option<u128> {
         self.timer
             .wake_after(now, |i| self.vic.can_signal(TIMER_IRQ + i as u16, lines))

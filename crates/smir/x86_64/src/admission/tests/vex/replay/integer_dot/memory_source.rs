@@ -341,6 +341,7 @@ fn lower(function: &SmirFunction, case: MemoryCase) -> (Vec<u8>, usize) {
 
 #[test]
 fn every_kind_width_operand_alias_and_optimizer_shape_is_admitted_and_lowered() {
+    let _borrowed = crate::lower::BorrowedOperands::new();
     let cases = all_cases();
     assert_eq!(cases.len(), 2 * 2 * 2 * 6);
     let mut lowered = 0usize;
@@ -391,6 +392,7 @@ fn every_kind_width_operand_alias_and_optimizer_shape_is_admitted_and_lowered() 
 
 #[test]
 fn all_1_024_decoder_census_cells_are_admitted_and_lowered_after_o2() {
+    let _borrowed = crate::lower::BorrowedOperands::new();
     let mut admitted = 0usize;
     let mut lowered = 0usize;
     for kind in DotKind::ALL {
@@ -987,6 +989,7 @@ fn assert_helper_observation(
 #[cfg(target_arch = "x86_64")]
 #[test]
 fn patched_native_boundary_executes_96_successes_and_faults_with_exact_state() {
+    let _borrowed = crate::lower::BorrowedOperands::new();
     use crate::admission::ExecMem;
 
     if !std::is_x86_feature_detected!("avx") {

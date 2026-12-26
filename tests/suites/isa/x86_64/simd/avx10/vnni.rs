@@ -420,6 +420,38 @@ fn test_vnni_chain_zmm() {
     let _ = run_until_hlt(&mut vcpu);
 }
 
+/// Two products of the word -32768 add up to 2^31, which only the sum with the
+/// accumulator may saturate.
+#[test]
+fn test_vpdpwssd_sums_beyond_32_bits() {
+    const WORDS: u64 = 0x8000_8000_8000_8000;
+
+    // XMM0, XMM1, XMM2 with a VEX and an EVEX prefix.
+    for (name, insn, saturates) in [
+        ("vpdpwssd", &[0xC4, 0xE2, 0x71, 0x52, 0xC2][..], false),
+        ("vpdpwssds", &[0xC4, 0xE2, 0x71, 0x53, 0xC2], true),
+        ("vpdpwssd", &[0x62, 0xF2, 0x75, 8, 0x52, 0xC2], false),
+        ("vpdpwssds", &[0x62, 0xF2, 0x75, 8, 0x53, 0xC2], true),
+    ] {
+        let mut code = insn.to_vec();
+        code.push(0xF4);
+        let mut regs = Registers::default();
+        // Accumulators 1 and -1.
+        regs.xmm[0] = [0xFFFF_FFFF_0000_0001; 2];
+        regs.xmm[1] = [WORDS; 2];
+        regs.xmm[2] = [WORDS; 2];
+        let (mut vcpu, _) = setup_vm(&code, Some(regs));
+        let result = run_until_hlt(&mut vcpu).unwrap();
+
+        let expected = if saturates {
+            0x7FFF_FFFF_7FFF_FFFF
+        } else {
+            0x7FFF_FFFF_8000_0001
+        };
+        assert_eq!(result.xmm[0], [expected; 2], "{name} {insn:02x?}");
+    }
+}
+
 #[test]
 fn test_vnni_all_vector_sizes() {
     // Test same instruction on all vector sizes

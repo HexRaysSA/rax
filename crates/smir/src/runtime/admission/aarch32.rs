@@ -247,6 +247,12 @@ pub(super) fn aarch32_native_op_shape_valid(op: &crate::ir::ops::OpKind, allow_m
             src,
             width: OpWidth::W32,
         } => gpr(dst) && source(src),
+        // The optimizer copies whole registers, which hold 32 bits here.
+        OpKind::Mov {
+            dst,
+            src: SrcOperand::Reg(src),
+            width: OpWidth::W64,
+        } => gpr(dst) && gpr(src),
         OpKind::Add {
             dst,
             src1,

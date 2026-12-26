@@ -486,6 +486,12 @@ impl SmirInterpreter {
                         fraction_bits,
                         (original.control_word >> 10) & 3,
                     );
+                    // Only an unmasked exception reports an exact tiny result.
+                    let magnitude =
+                        conversion.bits & ((1u64 << (exponent_bits + fraction_bits)) - 1);
+                    let is_denormal = magnitude != 0 && magnitude >> fraction_bits == 0;
+                    let underflow = conversion.underflow
+                        || (is_denormal && original.control_word & 0x0010 == 0);
                     if conversion.invalid {
                         next.status_word |= 0x0001; // IE
                         if next.control_word & 0x0001 == 0 {
@@ -500,7 +506,7 @@ impl SmirInterpreter {
                             *x87 = next;
                             return Ok(eflags_update);
                         }
-                    } else if conversion.underflow {
+                    } else if underflow {
                         next.status_word |= 0x0010; // UE
                         if next.control_word & 0x0010 == 0 {
                             next.status_word |= 0x8080; // B | ES
@@ -1377,36 +1383,37 @@ impl SmirInterpreter {
                 eflags,
             } => {
                 let p0 = original.physical_index(0);
-                let (source_raw, source_empty, memory_snan) = match source {
+                let (source_raw, source_empty, memory_snan, memory_denormal) = match source {
                     X86X87CompareSource::Register => {
                         let physical = original.physical_index(st);
                         (
                             original.regs[physical],
                             original.physical_tag(physical) == 3,
                             false,
+                            false,
                         )
                     }
                     X86X87CompareSource::Single => {
                         let bytes = loaded.expect("FCOM m32fp source missing");
                         let bits = u32::from_le_bytes(bytes[..4].try_into().unwrap()) as u64;
-                        let (raw, snan, _) = Self::x86_x87_widen_ieee(bits, 8, 23);
-                        (raw, false, snan)
+                        let (raw, snan, denormal) = Self::x86_x87_widen_ieee(bits, 8, 23);
+                        (raw, false, snan, denormal)
                     }
                     X86X87CompareSource::Double => {
                         let bytes = loaded.expect("FCOM m64fp source missing");
                         let bits = u64::from_le_bytes(bytes[..8].try_into().unwrap());
-                        let (raw, snan, _) = Self::x86_x87_widen_ieee(bits, 11, 52);
-                        (raw, false, snan)
+                        let (raw, snan, denormal) = Self::x86_x87_widen_ieee(bits, 11, 52);
+                        (raw, false, snan, denormal)
                     }
                     X86X87CompareSource::Int16 => {
                         let bytes = loaded.expect("FICOM m16int source missing");
                         let value = i16::from_le_bytes(bytes[..2].try_into().unwrap()) as i64;
-                        (Self::x86_x87_from_i64(value), false, false)
+                        (Self::x86_x87_from_i64(value), false, false, false)
                     }
                     X86X87CompareSource::Int32 => {
                         let bytes = loaded.expect("FICOM m32int source missing");
                         let value = i32::from_le_bytes(bytes[..4].try_into().unwrap()) as i64;
-                        (Self::x86_x87_from_i64(value), false, false)
+                        (Self::x86_x87_from_i64(value), false, false, false)
                     }
                 };
                 let lhs_empty = original.physical_tag(p0) == 3;
@@ -1433,7 +1440,9 @@ impl SmirInterpreter {
                         lhs_info.nan || rhs_info.nan
                     };
                 let qnan_unordered = unordered && !invalid && (lhs_info.nan || rhs_info.nan);
-                let denormal = lhs_info.denormal || rhs_info.denormal;
+                // Every form reports a denormal operand (SDM Vol. 1, 8.5.2 and
+                // Table C-2).
+                let denormal = lhs_info.denormal || rhs_info.denormal || memory_denormal;
                 let mut result_codes = None;
                 let mut complete = true;
 
@@ -1453,11 +1462,11 @@ impl SmirInterpreter {
                     }
                 } else if qnan_unordered {
                     result_codes = Some(0x4500);
-                } else if !eflags && denormal && next.control_word & 0x0002 == 0 {
+                } else if denormal && next.control_word & 0x0002 == 0 {
                     next.status_word |= 0x8082; // B | ES | DE
                     complete = false;
                 } else {
-                    if !eflags && denormal {
+                    if denormal {
                         next.status_word |= 0x0002; // DE
                     }
                     result_codes = Some(match Self::x86_x87_compare_raw(&lhs_raw, &source_raw) {

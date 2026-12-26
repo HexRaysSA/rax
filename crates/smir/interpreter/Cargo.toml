@@ -30,4 +30,10 @@ rax-smir.workspace = true
 rax-state.workspace = true
 
 [dev-dependencies]
-rax-smir = { workspace = true, features = ["guest-x86_64"] }
+rax-smir = { workspace = true, features = [
+    "guest-arm",
+    "guest-hexagon",
+    "guest-riscv",
+    "guest-x86_64",
+    "test-instrumentation",
+] }

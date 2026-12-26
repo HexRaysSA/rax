@@ -415,7 +415,6 @@ fn lift_legacy_vex_evex_movd_movq_covers_widths_extensions_and_reserved_fields()
         &[0x62, 0xF1, 0x7D, 0x28, 0x6E, 0xC1][..], // EVEX.L'L != 00b
         &[0x62, 0xF1, 0x75, 0x08, 0x6E, 0xC1][..], // EVEX.vvvv != 1111b
         &[0x62, 0xF1, 0x7D, 0x00, 0x6E, 0xC1][..], // EVEX.V' != 1b
-        &[0x62, 0xB1, 0x7D, 0x08, 0x6E, 0xC1][..], // no GPR bit 4
         &[0x62, 0xF1, 0x7D, 0x09, 0x6E, 0xC1][..], // writemasks reserved
     ] {
         assert!(
@@ -426,6 +425,11 @@ fn lift_legacy_vex_evex_movd_movq_covers_widths_extensions_and_reserved_fields()
             "reserved MOVD/MOVQ encoding accepted: {bytes:02X?}",
         );
     }
+    // EVEX.X does not extend a general register.
+    assert_prefix_is_ignored(
+        &[0x62, 0xB1, 0x7D, 0x08, 0x6E, 0xC1],
+        &[0x62, 0xF1, 0x7D, 0x08, 0x6E, 0xC1],
+    );
     let mmx_d = lift_single(&[0x0F, 0x6E, 0xC1]).unwrap();
     assert_eq!(mmx_d.bytes_consumed, 3);
     assert!(matches!(
@@ -630,9 +634,7 @@ fn lift_legacy_vex_evex_scalar_vector_movq_covers_load_store_and_invalid_forms()
     )));
 
     for bytes in [
-        &[0xF0, 0xF3, 0x0F, 0x7E, 0xC1][..], // LOCK
-        &[0x66, 0xF3, 0x0F, 0x7E, 0xC1][..], // conflicting mandatory prefixes
-        &[0xF3, 0x66, 0x0F, 0xD6, 0xC1][..],
+        &[0xF0, 0xF3, 0x0F, 0x7E, 0xC1][..],       // LOCK
         &[0xC5, 0xFE, 0x7E, 0xC1][..],             // VEX.L=1
         &[0xC5, 0xF2, 0x7E, 0xC1][..],             // VEX.vvvv != 1111b
         &[0xC5, 0xFA, 0xD6, 0xC1][..],             // wrong pp
@@ -650,6 +652,27 @@ fn lift_legacy_vex_evex_scalar_vector_movq_covers_load_store_and_invalid_forms()
             ),
             "reserved scalar vector MOVQ encoding accepted: {bytes:02X?}",
         );
+    }
+}
+/// F2 or F3 selects the instruction, also with a 66 on either side of it.
+#[test]
+fn operand_size_prefix_next_to_a_mandatory_repeat_prefix_is_ignored() {
+    for plain in [
+        &[0xF3, 0x0F, 0x7E, 0xC1][..],       // MOVQ
+        &[0xF3, 0x0F, 0xD6, 0xC1][..],       // MOVQ2DQ
+        &[0xF2, 0x0F, 0xD6, 0xC1][..],       // MOVDQ2Q
+        &[0xF3, 0x0F, 0x12, 0xCA][..],       // MOVSLDUP
+        &[0xF2, 0x0F, 0x12, 0xCA][..],       // MOVDDUP
+        &[0xF2, 0x0F, 0x58, 0xCA][..],       // ADDSD
+        &[0xF3, 0x0F, 0x70, 0xCA, 0x1B][..], // PSHUFHW
+        &[0xF2, 0x0F, 0xF0, 0x00][..],       // LDDQU
+    ] {
+        let (repeat, rest) = (plain[0], &plain[1..]);
+        for prefixes in [[0x66, repeat], [repeat, 0x66]] {
+            let mut prefixed = prefixes.to_vec();
+            prefixed.extend_from_slice(rest);
+            assert_prefix_is_ignored(&prefixed, plain);
+        }
     }
 }
 #[test]
@@ -700,7 +723,6 @@ fn lift_duplicate_moves_covers_legacy_vex_evex_memory_and_invalids() {
     )));
     for bytes in [
         &[0xF0, 0xF3, 0x0F, 0x12, 0xCA][..],
-        &[0xF3, 0x66, 0x0F, 0x12, 0xCA][..],
         &[0xC4, 0x41, 0x76, 0x12, 0xCA][..],
         &[0x62, 0xA1, 0xFE, 0x4B, 0x12, 0xCA][..],
         &[0x62, 0xA1, 0x7E, 0x5B, 0x12, 0xCA][..],

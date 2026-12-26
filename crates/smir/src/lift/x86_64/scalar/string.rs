@@ -30,7 +30,7 @@ impl X86_64Lifter {
             0x6C => (X86StringIoKind::Ins, MemWidth::B1),
             0x6D => (
                 X86StringIoKind::Ins,
-                if prefix.operand_size_override {
+                if prefix.op_size() == 2 {
                     MemWidth::B2
                 } else {
                     MemWidth::B4
@@ -39,7 +39,7 @@ impl X86_64Lifter {
             0x6E => (X86StringIoKind::Outs, MemWidth::B1),
             0x6F => (
                 X86StringIoKind::Outs,
-                if prefix.operand_size_override {
+                if prefix.op_size() == 2 {
                     MemWidth::B2
                 } else {
                     MemWidth::B4

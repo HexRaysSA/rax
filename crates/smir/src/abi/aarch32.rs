@@ -1,5 +1,7 @@
 //! Scalar AArch32 and Thumb state shared by native host adapters.
 
+pub mod region;
+
 use super::aarch64::Aarch64GuestRegs;
 use std::mem::offset_of;
 
@@ -115,10 +117,11 @@ mod tests {
 
     #[test]
     fn native_slice_layout_extends_the_register_file() {
+        let registers = size_of::<Aarch64GuestRegs>();
         assert_eq!(offset_of!(Aarch32NativeSlice, regs), 0);
-        assert_eq!(Aarch32NativeSlice::REMAINING_OFFSET, 1120);
-        assert_eq!(Aarch32NativeSlice::LAST_SIZE_OFFSET, 1124);
-        assert_eq!(size_of::<Aarch32NativeSlice>(), 1128);
+        assert_eq!(offset_of!(Aarch32NativeSlice, remaining), registers);
+        assert_eq!(offset_of!(Aarch32NativeSlice, last_size), registers + 4);
+        assert_eq!(size_of::<Aarch32NativeSlice>(), registers + 8);
     }
 
     #[test]

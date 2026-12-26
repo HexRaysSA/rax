@@ -47,6 +47,15 @@ impl X86_64Lowerer {
             OpKind::Load { addr, .. } | OpKind::VLoad { addr, .. } => addr,
             _ => unreachable!("validated VEX square-root sequence starts with a memory load"),
         };
+        if self.try_emit_vex_source_operand(
+            block,
+            index,
+            address,
+            sequence.memory_size,
+            sequence.destination,
+        )? {
+            return Ok(Some(sequence.consumed));
+        }
         self.emit_jit_vector_mem_helper(
             block.ops[index].guest_pc,
             true,

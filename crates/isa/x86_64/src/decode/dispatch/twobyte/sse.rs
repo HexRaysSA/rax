@@ -3,6 +3,7 @@
 use rax_contracts::VcpuExit;
 use rax_core::error::Result;
 
+use super::super::{x86_add_f32_bits, x86_add_f64_bits, x86_sub_f32_bits, x86_sub_f64_bits};
 use crate::cpu::{InsnContext, X86_64Vcpu};
 use crate::execute;
 use crate::flags;
@@ -339,7 +340,7 @@ impl X86_64Vcpu {
             ((self.regs.mm[mm_src] >> (idx * 16)) & 0xFFFF) as u16
         };
 
-        let dest_size = if ctx.rex_w() { 8 } else { 4 };
+        let dest_size = if ctx.any_rex_w() { 8 } else { 4 };
         self.set_reg(reg, word as u64, dest_size);
         self.regs.rip += ctx.cursor as u64;
         Ok(None)
@@ -431,7 +432,8 @@ impl X86_64Vcpu {
     /// SSE CMPPS/CMPPD/CMPSS/CMPSD (0x0F 0xC2)
     pub(crate) fn execute_cmpps(&mut self, ctx: &mut InsnContext) -> Result<Option<VcpuExit>> {
         let (reg, rm, is_memory, addr, _) = self.decode_modrm(ctx)?;
-        let imm8 = ctx.consume_u8()?;
+        // Only VEX and EVEX instructions have more than eight predicates.
+        let imm8 = ctx.consume_u8()? & 7;
         let xmm_dst = reg as usize;
 
         if ctx.rep_prefix == Some(0xF3) {
@@ -543,79 +545,11 @@ impl X86_64Vcpu {
 
     /// Helper for float comparison predicates (bits 2:0 for SSE, 4:0 for AVX)
     pub(crate) fn cmp_predicate_f32(&self, a: f32, b: f32, pred: u8) -> bool {
-        match pred & 0x1F {
-            0x00 => a == b,                                // EQ_OQ
-            0x01 => a < b,                                 // LT_OS
-            0x02 => a <= b,                                // LE_OS
-            0x03 => a.is_nan() || b.is_nan(),              // UNORD_Q
-            0x04 => a != b || a.is_nan() || b.is_nan(),    // NEQ_UQ
-            0x05 => !(a < b),                              // NLT_US
-            0x06 => !(a <= b),                             // NLE_US
-            0x07 => !a.is_nan() && !b.is_nan(),            // ORD_Q
-            0x08 => a == b || a.is_nan() || b.is_nan(),    // EQ_UQ
-            0x09 => !(a >= b),                             // NGE_US
-            0x0A => !(a > b),                              // NGT_US
-            0x0B => false,                                 // FALSE_OQ
-            0x0C => a != b,                                // NEQ_OQ
-            0x0D => a >= b,                                // GE_OS
-            0x0E => a > b,                                 // GT_OS
-            0x0F => true,                                  // TRUE_UQ
-            0x10 => a == b,                                // EQ_OS
-            0x11 => a < b,                                 // LT_OQ
-            0x12 => a <= b,                                // LE_OQ
-            0x13 => a.is_nan() || b.is_nan(),              // UNORD_S
-            0x14 => a != b,                                // NEQ_US
-            0x15 => !(a < b) || a.is_nan() || b.is_nan(),  // NLT_UQ
-            0x16 => !(a <= b) || a.is_nan() || b.is_nan(), // NLE_UQ
-            0x17 => !a.is_nan() && !b.is_nan(),            // ORD_S
-            0x18 => a == b,                                // EQ_US
-            0x19 => !(a >= b) || a.is_nan() || b.is_nan(), // NGE_UQ
-            0x1A => !(a > b) || a.is_nan() || b.is_nan(),  // NGT_UQ
-            0x1B => false,                                 // FALSE_OS
-            0x1C => a != b || a.is_nan() || b.is_nan(),    // NEQ_OS
-            0x1D => a >= b,                                // GE_OQ
-            0x1E => a > b,                                 // GT_OQ
-            0x1F => true,                                  // TRUE_US
-            _ => false,
-        }
+        execute::simd::cmp_predicate_f32(a, b, pred)
     }
 
     pub(crate) fn cmp_predicate_f64(&self, a: f64, b: f64, pred: u8) -> bool {
-        match pred & 0x1F {
-            0x00 => a == b,
-            0x01 => a < b,
-            0x02 => a <= b,
-            0x03 => a.is_nan() || b.is_nan(),
-            0x04 => a != b || a.is_nan() || b.is_nan(),
-            0x05 => !(a < b),
-            0x06 => !(a <= b),
-            0x07 => !a.is_nan() && !b.is_nan(),
-            0x08 => a == b || a.is_nan() || b.is_nan(),
-            0x09 => !(a >= b),
-            0x0A => !(a > b),
-            0x0B => false,
-            0x0C => a != b,
-            0x0D => a >= b,
-            0x0E => a > b,
-            0x0F => true,
-            0x10 => a == b,
-            0x11 => a < b,
-            0x12 => a <= b,
-            0x13 => a.is_nan() || b.is_nan(),
-            0x14 => a != b,
-            0x15 => !(a < b) || a.is_nan() || b.is_nan(),
-            0x16 => !(a <= b) || a.is_nan() || b.is_nan(),
-            0x17 => !a.is_nan() && !b.is_nan(),
-            0x18 => a == b,
-            0x19 => !(a >= b) || a.is_nan() || b.is_nan(),
-            0x1A => !(a > b) || a.is_nan() || b.is_nan(),
-            0x1B => false,
-            0x1C => a != b || a.is_nan() || b.is_nan(),
-            0x1D => a >= b,
-            0x1E => a > b,
-            0x1F => true,
-            _ => false,
-        }
+        execute::simd::cmp_predicate_f64(a, b, pred)
     }
 
     /// MOVNTPS/MOVNTPD - Store packed with non-temporal hint (0x0F 0x2B)
@@ -627,6 +561,10 @@ impl X86_64Vcpu {
         if !is_memory {
             return self.inject_undefined_instruction();
         }
+        if addr & 0xF != 0 {
+            self.inject_exception(13, Some(0))?;
+            return Ok(None);
+        }
         let xmm_src = reg as usize;
         // Non-temporal hint is ignored in emulator - just store normally
         self.write_mem(addr, self.regs.xmm[xmm_src][0], 8)?;
@@ -636,63 +574,11 @@ impl X86_64Vcpu {
     }
 
     /// COMISS/COMISD - Compare scalar and set EFLAGS (0x0F 0x2F)
+    ///
+    /// UCOMISS only differs in the exception for quiet NaNs, which both
+    /// instructions leave out.
     pub(crate) fn execute_comiss(&mut self, ctx: &mut InsnContext) -> Result<Option<VcpuExit>> {
-        let (reg, rm, is_memory, addr, _) = self.decode_modrm(ctx)?;
-        let xmm_dst = reg as usize;
-
-        // Clear OF, SF, AF flags; set ZF, PF, CF based on comparison
-        // Clear lazy flags before setting flags directly
-        self.clear_lazy_flags();
-        self.regs.rflags &= !(flags::bits::OF | flags::bits::SF | flags::bits::AF);
-
-        if ctx.operand_size_override {
-            // COMISD - compare scalar double
-            let src = if is_memory {
-                f64::from_bits(self.read_mem(addr, 8)?)
-            } else {
-                f64::from_bits(self.regs.xmm[rm as usize][0])
-            };
-            let dst = f64::from_bits(self.regs.xmm[xmm_dst][0]);
-
-            if dst.is_nan() || src.is_nan() {
-                // Unordered: ZF=1, PF=1, CF=1
-                self.regs.rflags |= flags::bits::ZF | flags::bits::PF | flags::bits::CF;
-            } else if dst > src {
-                // Greater: ZF=0, PF=0, CF=0
-                self.regs.rflags &= !(flags::bits::ZF | flags::bits::PF | flags::bits::CF);
-            } else if dst < src {
-                // Less: ZF=0, PF=0, CF=1
-                self.regs.rflags &= !(flags::bits::ZF | flags::bits::PF);
-                self.regs.rflags |= flags::bits::CF;
-            } else {
-                // Equal: ZF=1, PF=0, CF=0
-                self.regs.rflags &= !(flags::bits::PF | flags::bits::CF);
-                self.regs.rflags |= flags::bits::ZF;
-            }
-        } else {
-            // COMISS - compare scalar single
-            let src = if is_memory {
-                f32::from_bits(self.read_mem(addr, 4)? as u32)
-            } else {
-                f32::from_bits(self.regs.xmm[rm as usize][0] as u32)
-            };
-            let dst = f32::from_bits(self.regs.xmm[xmm_dst][0] as u32);
-
-            if dst.is_nan() || src.is_nan() {
-                self.regs.rflags |= flags::bits::ZF | flags::bits::PF | flags::bits::CF;
-            } else if dst > src {
-                self.regs.rflags &= !(flags::bits::ZF | flags::bits::PF | flags::bits::CF);
-            } else if dst < src {
-                self.regs.rflags &= !(flags::bits::ZF | flags::bits::PF);
-                self.regs.rflags |= flags::bits::CF;
-            } else {
-                self.regs.rflags &= !(flags::bits::PF | flags::bits::CF);
-                self.regs.rflags |= flags::bits::ZF;
-            }
-        }
-
-        self.regs.rip += ctx.cursor as u64;
-        Ok(None)
+        execute::simd::ucomiss_ucomisd(self, ctx)
     }
 
     /// MOVMSKPS/MOVMSKPD - Extract sign bits (0x0F 0x50)
@@ -720,7 +606,7 @@ impl X86_64Vcpu {
         };
 
         // Store in GPR (zero-extend to 32 or 64 bits)
-        let dest_size = if ctx.rex_w() { 8 } else { 4 };
+        let dest_size = if ctx.any_rex_w() { 8 } else { 4 };
         self.set_reg(reg, result as u64, dest_size);
         self.regs.rip += ctx.cursor as u64;
         Ok(None)
@@ -794,7 +680,8 @@ impl X86_64Vcpu {
         let (reg, rm, is_memory, addr, _) = self.decode_modrm(ctx)?;
         let xmm_dst = reg as usize;
 
-        if ctx.operand_size_override {
+        // A 66 next to F2 or F3 is ignored, see `decode::forms::legacy`.
+        if ctx.operand_size_override && ctx.rep_prefix.is_none() {
             // HADDPD (66 0F 7C) - horizontal add packed double
             // dst[63:0] = dst[63:0] + dst[127:64]
             // dst[127:64] = src[63:0] + src[127:64]
@@ -806,10 +693,8 @@ impl X86_64Vcpu {
             let dst_lo = self.regs.xmm[xmm_dst][0];
             let dst_hi = self.regs.xmm[xmm_dst][1];
 
-            let r0 = f64::from_bits(dst_lo) + f64::from_bits(dst_hi);
-            let r1 = f64::from_bits(src_lo) + f64::from_bits(src_hi);
-            self.regs.xmm[xmm_dst][0] = r0.to_bits();
-            self.regs.xmm[xmm_dst][1] = r1.to_bits();
+            self.regs.xmm[xmm_dst][0] = x86_add_f64_bits(dst_lo, dst_hi);
+            self.regs.xmm[xmm_dst][1] = x86_add_f64_bits(src_lo, src_hi);
         } else if ctx.rep_prefix == Some(0xF2) {
             // HADDPS (F2 0F 7C) - horizontal add packed single
             // dst[31:0] = dst[31:0] + dst[63:32]
@@ -824,19 +709,10 @@ impl X86_64Vcpu {
             let dst_lo = self.regs.xmm[xmm_dst][0];
             let dst_hi = self.regs.xmm[xmm_dst][1];
 
-            let d0 = f32::from_bits(dst_lo as u32);
-            let d1 = f32::from_bits((dst_lo >> 32) as u32);
-            let d2 = f32::from_bits(dst_hi as u32);
-            let d3 = f32::from_bits((dst_hi >> 32) as u32);
-            let s0 = f32::from_bits(src_lo as u32);
-            let s1 = f32::from_bits((src_lo >> 32) as u32);
-            let s2 = f32::from_bits(src_hi as u32);
-            let s3 = f32::from_bits((src_hi >> 32) as u32);
-
-            let r0 = (d0 + d1).to_bits();
-            let r1 = (d2 + d3).to_bits();
-            let r2 = (s0 + s1).to_bits();
-            let r3 = (s2 + s3).to_bits();
+            let r0 = x86_add_f32_bits(dst_lo as u32, (dst_lo >> 32) as u32);
+            let r1 = x86_add_f32_bits(dst_hi as u32, (dst_hi >> 32) as u32);
+            let r2 = x86_add_f32_bits(src_lo as u32, (src_lo >> 32) as u32);
+            let r3 = x86_add_f32_bits(src_hi as u32, (src_hi >> 32) as u32);
 
             self.regs.xmm[xmm_dst][0] = (r0 as u64) | ((r1 as u64) << 32);
             self.regs.xmm[xmm_dst][1] = (r2 as u64) | ((r3 as u64) << 32);
@@ -853,7 +729,7 @@ impl X86_64Vcpu {
         let (reg, rm, is_memory, addr, _) = self.decode_modrm(ctx)?;
         let xmm_dst = reg as usize;
 
-        if ctx.operand_size_override {
+        if ctx.operand_size_override && ctx.rep_prefix.is_none() {
             // HSUBPD (66 0F 7D) - horizontal subtract packed double
             let (src_lo, src_hi) = if is_memory {
                 (self.read_mem(addr, 8)?, self.read_mem(addr + 8, 8)?)
@@ -863,10 +739,8 @@ impl X86_64Vcpu {
             let dst_lo = self.regs.xmm[xmm_dst][0];
             let dst_hi = self.regs.xmm[xmm_dst][1];
 
-            let r0 = f64::from_bits(dst_lo) - f64::from_bits(dst_hi);
-            let r1 = f64::from_bits(src_lo) - f64::from_bits(src_hi);
-            self.regs.xmm[xmm_dst][0] = r0.to_bits();
-            self.regs.xmm[xmm_dst][1] = r1.to_bits();
+            self.regs.xmm[xmm_dst][0] = x86_sub_f64_bits(dst_lo, dst_hi);
+            self.regs.xmm[xmm_dst][1] = x86_sub_f64_bits(src_lo, src_hi);
         } else if ctx.rep_prefix == Some(0xF2) {
             // HSUBPS (F2 0F 7D) - horizontal subtract packed single
             let (src_lo, src_hi) = if is_memory {
@@ -877,19 +751,10 @@ impl X86_64Vcpu {
             let dst_lo = self.regs.xmm[xmm_dst][0];
             let dst_hi = self.regs.xmm[xmm_dst][1];
 
-            let d0 = f32::from_bits(dst_lo as u32);
-            let d1 = f32::from_bits((dst_lo >> 32) as u32);
-            let d2 = f32::from_bits(dst_hi as u32);
-            let d3 = f32::from_bits((dst_hi >> 32) as u32);
-            let s0 = f32::from_bits(src_lo as u32);
-            let s1 = f32::from_bits((src_lo >> 32) as u32);
-            let s2 = f32::from_bits(src_hi as u32);
-            let s3 = f32::from_bits((src_hi >> 32) as u32);
-
-            let r0 = (d0 - d1).to_bits();
-            let r1 = (d2 - d3).to_bits();
-            let r2 = (s0 - s1).to_bits();
-            let r3 = (s2 - s3).to_bits();
+            let r0 = x86_sub_f32_bits(dst_lo as u32, (dst_lo >> 32) as u32);
+            let r1 = x86_sub_f32_bits(dst_hi as u32, (dst_hi >> 32) as u32);
+            let r2 = x86_sub_f32_bits(src_lo as u32, (src_lo >> 32) as u32);
+            let r3 = x86_sub_f32_bits(src_hi as u32, (src_hi >> 32) as u32);
 
             self.regs.xmm[xmm_dst][0] = (r0 as u64) | ((r1 as u64) << 32);
             self.regs.xmm[xmm_dst][1] = (r2 as u64) | ((r3 as u64) << 32);
@@ -1172,7 +1037,7 @@ impl X86_64Vcpu {
         let (reg, rm, is_memory, addr, _) = self.decode_modrm(ctx)?;
         let xmm_dst = reg as usize;
 
-        if ctx.operand_size_override {
+        if ctx.operand_size_override && ctx.rep_prefix.is_none() {
             // ADDSUBPD (66 0F D0) - alternating sub/add on doubles
             // dst[63:0] = dst[63:0] - src[63:0]
             // dst[127:64] = dst[127:64] + src[127:64]
@@ -1184,10 +1049,8 @@ impl X86_64Vcpu {
             let dst_lo = self.regs.xmm[xmm_dst][0];
             let dst_hi = self.regs.xmm[xmm_dst][1];
 
-            let r0 = f64::from_bits(dst_lo) - f64::from_bits(src_lo);
-            let r1 = f64::from_bits(dst_hi) + f64::from_bits(src_hi);
-            self.regs.xmm[xmm_dst][0] = r0.to_bits();
-            self.regs.xmm[xmm_dst][1] = r1.to_bits();
+            self.regs.xmm[xmm_dst][0] = x86_sub_f64_bits(dst_lo, src_lo);
+            self.regs.xmm[xmm_dst][1] = x86_add_f64_bits(dst_hi, src_hi);
         } else if ctx.rep_prefix == Some(0xF2) {
             // ADDSUBPS (F2 0F D0) - alternating sub/add on singles
             // dst[31:0] = dst[31:0] - src[31:0]
@@ -1202,19 +1065,10 @@ impl X86_64Vcpu {
             let dst_lo = self.regs.xmm[xmm_dst][0];
             let dst_hi = self.regs.xmm[xmm_dst][1];
 
-            let d0 = f32::from_bits(dst_lo as u32);
-            let d1 = f32::from_bits((dst_lo >> 32) as u32);
-            let d2 = f32::from_bits(dst_hi as u32);
-            let d3 = f32::from_bits((dst_hi >> 32) as u32);
-            let s0 = f32::from_bits(src_lo as u32);
-            let s1 = f32::from_bits((src_lo >> 32) as u32);
-            let s2 = f32::from_bits(src_hi as u32);
-            let s3 = f32::from_bits((src_hi >> 32) as u32);
-
-            let r0 = (d0 - s0).to_bits();
-            let r1 = (d1 + s1).to_bits();
-            let r2 = (d2 - s2).to_bits();
-            let r3 = (d3 + s3).to_bits();
+            let r0 = x86_sub_f32_bits(dst_lo as u32, src_lo as u32);
+            let r1 = x86_add_f32_bits((dst_lo >> 32) as u32, (src_lo >> 32) as u32);
+            let r2 = x86_sub_f32_bits(dst_hi as u32, src_hi as u32);
+            let r3 = x86_add_f32_bits((dst_hi >> 32) as u32, (src_hi >> 32) as u32);
 
             self.regs.xmm[xmm_dst][0] = (r0 as u64) | ((r1 as u64) << 32);
             self.regs.xmm[xmm_dst][1] = (r2 as u64) | ((r3 as u64) << 32);
@@ -1234,6 +1088,10 @@ impl X86_64Vcpu {
         let reg = (modrm >> 3) & 0x7;
 
         match reg {
+            // XRSTORS, XSAVEC and XSAVES accept none of these prefixes.
+            3..=5 if ctx.operand_size_override || ctx.rep_prefix.is_some() => {
+                self.inject_undefined_instruction()
+            }
             6 if ctx.rep_prefix == Some(0xF3) => {
                 // SENDUIPI requires User Interrupts. The emulator does not
                 // expose UINTR, so this F3-prefixed /6 form is #UD rather than
@@ -1299,7 +1157,7 @@ impl X86_64Vcpu {
         }
 
         // Determine operand size
-        let size = if ctx.rex_w() {
+        let size = if ctx.any_rex_w() {
             8
         } else if ctx.operand_size_override {
             2
@@ -1356,7 +1214,7 @@ impl X86_64Vcpu {
         }
 
         // Determine operand size
-        let size = if ctx.rex_w() {
+        let size = if ctx.any_rex_w() {
             8
         } else if ctx.operand_size_override {
             2
@@ -1420,7 +1278,7 @@ impl X86_64Vcpu {
 
         // RDPID always uses 32-bit operand size (writes to r32, zeros upper 32 bits)
         // unless REX.W is present, then it uses 64-bit
-        let size = if ctx.rex_w() { 8 } else { 4 };
+        let size = if ctx.any_rex_w() { 8 } else { 4 };
         self.set_reg(rm, tsc_aux, size);
 
         // RDPID does NOT modify flags
@@ -1438,7 +1296,7 @@ impl X86_64Vcpu {
             self.decode_modrm_addr_with_stack_segment(ctx, modrm_offset)?;
         ctx.cursor = modrm_offset + 1 + extra;
 
-        let wide = ctx.rex_w();
+        let wide = ctx.any_rex_w();
         let width = if wide { 16 } else { 8 };
         if self.sregs.cs.l {
             use execute::system::is_canonical_48;

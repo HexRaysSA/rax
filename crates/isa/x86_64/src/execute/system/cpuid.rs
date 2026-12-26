@@ -31,6 +31,7 @@ pub fn cpuid(vcpu: &mut X86_64Vcpu, ctx: &mut InsnContext) -> Result<Option<Vcpu
     vcpu.regs.rcx = ecx as u64;
     vcpu.regs.rdx = edx as u64;
     vcpu.regs.rip += ctx.cursor as u64;
+    vcpu.serialize_instructions();
     Ok(None)
 }
 
@@ -68,6 +69,8 @@ mod tests {
             evex: None,
             opcode: 0xa2,
             has_lock: false,
+            aligned_operand: false,
+            narrow_address: None,
             boundary_gp: false,
             boundary_fault: None,
         }

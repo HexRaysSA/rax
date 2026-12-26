@@ -1,4 +1,4 @@
-//! Architectural exception and redundant-prefix coverage shared by legacy SHA-NI.
+//! Exceptions of the legacy SHA instructions, also for prefixes that they reject.
 
 use crate::common::{run_until_hlt, setup_vm, setup_vm_no_idt};
 use rax::vm::vcpu::{Registers, VCpu, VcpuExit};
@@ -23,17 +23,27 @@ const SHA_MEMORY_FORMS: &[(&str, &[u8])] = &[
     ("SHA1RNDS4", &[0x0F, 0x3A, 0xCC, 0x00, 0x03]),
 ];
 
+/// The opcodes are listed as `NP`, which excludes the prefixes 66, F2 and F3
+/// (Intel SDM Vol. 2, 3.1.1.1).
 #[test]
-fn sha_ni_redundant_legacy_prefixes_remain_accepted() {
+fn sha_ni_rejects_mandatory_prefixes() {
     for &(name, instruction) in SHA_REGISTER_FORMS {
-        for prefix in [None, Some(0x66), Some(0xF2), Some(0xF3)] {
-            let mut code = Vec::with_capacity(instruction.len() + 2);
-            code.extend(prefix);
-            code.extend_from_slice(instruction);
-            code.push(0xF4);
-            let (mut vcpu, _) = setup_vm(&code, None);
-            run_until_hlt(&mut vcpu)
-                .unwrap_or_else(|error| panic!("{name} prefix {prefix:02X?}: {error}"));
+        let mut code = instruction.to_vec();
+        code.push(0xF4);
+        let (mut vcpu, _) = setup_vm(&code, None);
+        run_until_hlt(&mut vcpu).unwrap_or_else(|error| panic!("{name}: {error}"));
+
+        for prefix in [0x66, 0xF2, 0xF3] {
+            let mut prefixed = vec![prefix];
+            prefixed.extend_from_slice(&code);
+            let (mut vcpu, _) = setup_vm_no_idt(&prefixed, None);
+            let error = vcpu
+                .run()
+                .expect_err("a prefixed SHA instruction should raise #UD");
+            assert!(
+                error.to_string().contains("IDT entry 6 not present"),
+                "{name} prefix {prefix:02X}: expected #UD, got {error}"
+            );
         }
     }
 }

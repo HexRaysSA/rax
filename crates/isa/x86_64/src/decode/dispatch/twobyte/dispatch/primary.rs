@@ -4,7 +4,10 @@ use rax_contracts::VcpuExit;
 use rax_core::error::Result;
 
 use crate::cpu::{InsnContext, X86_64Vcpu};
+use crate::decode::forms::legacy::prefix_is_reserved;
 use crate::execute;
+use crate::execute::simd::lifted;
+use crate::execute::simd::ordinary::{self, Fields};
 
 #[inline]
 fn is_legacy_0f_simd_opcode(opcode: u8) -> bool {
@@ -23,7 +26,7 @@ fn is_legacy_0f_simd_opcode(opcode: u8) -> bool {
 
 impl X86_64Vcpu {
     #[inline(always)]
-    pub(crate) fn execute_0f(&mut self, ctx: &mut InsnContext) -> Result<Option<VcpuExit>> {
+    pub(super) fn execute_0f_opcode(&mut self, ctx: &mut InsnContext) -> Result<Option<VcpuExit>> {
         let opcode2 = ctx.consume_u8()?;
         // RIP-relative operands include any immediate after the displacement
         // in the next-instruction address (Intel SDM Vol. 2A, 2.2.1.6).
@@ -43,6 +46,20 @@ impl X86_64Vcpu {
         rax_observability::profiling::set_current_opcode_key(
             rax_observability::profiling::OpcodeKey::TwoByte(opcode2),
         );
+
+        if prefix_is_reserved(1, opcode2, ctx.operand_size_override, ctx.rep_prefix) {
+            return self.inject_undefined_instruction();
+        }
+        if let Some(fault) = self.refuse_legacy_vector_registers(ctx, 1, opcode2) {
+            return fault;
+        }
+        ctx.set_operand_alignment(1, opcode2);
+        if lifted::legacy_uses_mxcsr(1, opcode2)
+            && let Some(result) = ordinary::execute(self, ctx, Fields::legacy(ctx, 1, opcode2))
+                .or_else(|| lifted::execute(self, ctx))
+        {
+            return result;
+        }
 
         match opcode2 {
             // System

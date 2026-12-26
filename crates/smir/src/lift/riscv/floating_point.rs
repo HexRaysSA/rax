@@ -1,10 +1,11 @@
 //! Floating-point register effects and classification.
 
+use crate::abi::riscv::helpers::RiscVFpOpCode;
 use crate::ir::flags::FlagUpdate;
 use crate::ir::ops::{OpKind, SmirOp};
 use crate::lift::riscv::*;
 
-use crate::lift::LiftContext;
+use crate::lift::{LiftContext, LiftError};
 
 impl RiscVLifter {
     /// Emit a bit-exact [`OpKind::RvFp`] for a scalar OP-FP / FMA instruction
@@ -15,15 +16,24 @@ impl RiscVLifter {
     /// updates `fcsr` even when an integer destination is `x0` (exceptions still
     /// accrue). Read all source vregs (incl. `fcsr_src`) BEFORE defining any
     /// destination so a `rd == rs1` aliasing case reads the old value.
+    ///
+    /// Binary128 operations decode but have no result, because registers hold
+    /// 64 bits.
     pub(super) fn emit_rvfp(
         &mut self,
         d: &rax_model_riscv::Insn,
         addr: GuestAddr,
         ctx: &mut LiftContext,
         ops: &mut Vec<SmirOp>,
-    ) {
+    ) -> Result<(), LiftError> {
         use rax_model_riscv::float::{fp_uses_int_src1, fp_writes_int_dst};
         let op = d.op;
+        if RiscVFpOpCode::from_op(op).is_none() {
+            return Err(LiftError::Unsupported {
+                addr,
+                mnemonic: format!("{op:?}"),
+            });
+        }
         let src1 = if fp_uses_int_src1(op) {
             self.get_x_reg(d.rs1, ctx)
         } else {
@@ -55,6 +65,7 @@ impl RiscVLifter {
                 xlen: self.xlen,
             },
         ));
+        Ok(())
     }
 
     /// Emit the RISC-V FCLASS 10-bit classification of FP value `f` (the value

@@ -7,6 +7,40 @@ use rax_smir::ir::memory::{MemoryError, SmirMemory};
 use rax_smir::ir::ops::{OpKind, SmirOp, X86GprOperand};
 
 impl SmirInterpreter {
+    /// Complete a division by zero, or leave at `pc` when it traps.
+    ///
+    /// `UDIV` and `SDIV` of the Arm A profile have the quotient zero (Arm ARM
+    /// DDI 0487, C6.2, "UDIV"). RISC-V has a quotient with all bits set and the
+    /// dividend as remainder (unprivileged ISA, "Division Operations"). x86
+    /// raises #DE and SBPF a trap. The lifters of the other guests replace a
+    /// divisor of zero before the operation.
+    fn divide_by_zero(
+        ctx: &mut SmirContext,
+        pc: GuestAddr,
+        quotient: VReg,
+        remainder: Option<VReg>,
+        dividend: u64,
+        width: OpWidth,
+    ) {
+        match ctx.arch_regs {
+            ArchRegState::Aarch64(_) | ArchRegState::RiscV(_) => {
+                let all_ones = matches!(ctx.arch_regs, ArchRegState::RiscV(_));
+                let value = if all_ones { width.mask() } else { 0 };
+                Self::write_gpr(ctx, quotient, value, width);
+                if let Some(remainder) = remainder {
+                    Self::write_gpr(ctx, remainder, dividend, width);
+                }
+            }
+            ArchRegState::Ebpf(_) => ctx.request_exit(ExitReason::EbpfTrap(
+                rax_model_ebpf::EbpfTrap::DivideByZero { pc },
+            )),
+            _ => ctx.request_exit(ExitReason::Undefined {
+                addr: pc,
+                opcode: 0,
+            }),
+        }
+    }
+
     pub(crate) fn execute_op_arithmetic(
         &self,
         ctx: &mut SmirContext,
@@ -197,7 +231,8 @@ impl SmirInterpreter {
                 Self::write_x86_partial(ctx, *dst, result, *width);
 
                 if flags.updates_any() {
-                    ctx.flags.lazy = Some(LazyFlags::inc(a, result, *width));
+                    ctx.flags
+                        .set_lazy_partial(LazyFlags::inc(a, result, *width));
                 }
             }
 
@@ -212,7 +247,8 @@ impl SmirInterpreter {
                 Self::write_x86_partial(ctx, *dst, result, *width);
 
                 if flags.updates_any() {
-                    ctx.flags.lazy = Some(LazyFlags::dec(a, result, *width));
+                    ctx.flags
+                        .set_lazy_partial(LazyFlags::dec(a, result, *width));
                 }
             }
 
@@ -389,16 +425,8 @@ impl SmirInterpreter {
                 let mask = width.mask();
                 let b = (self.read_src_operand_width(ctx, src2, *width) & mask) as u128;
                 if b == 0 {
-                    ctx.request_exit(if matches!(ctx.arch_regs, ArchRegState::Ebpf(_)) {
-                        ExitReason::EbpfTrap(rax_model_ebpf::EbpfTrap::DivideByZero {
-                            pc: op.guest_pc,
-                        })
-                    } else {
-                        ExitReason::Undefined {
-                            addr: op.guest_pc,
-                            opcode: 0,
-                        }
-                    });
+                    let dividend = ctx.read_vreg(*src1) & mask;
+                    Self::divide_by_zero(ctx, op.guest_pc, *quot, *rem, dividend, *width);
                     return Ok(());
                 }
                 // x86 DIV divides the double-width RDX:RAX (AX for 8-bit) by the
@@ -450,16 +478,8 @@ impl SmirInterpreter {
                 let b = self.sign_extend(self.read_src_operand_width(ctx, src2, *width), *width)
                     as i64 as i128;
                 if b == 0 {
-                    ctx.request_exit(if matches!(ctx.arch_regs, ArchRegState::Ebpf(_)) {
-                        ExitReason::EbpfTrap(rax_model_ebpf::EbpfTrap::DivideByZero {
-                            pc: op.guest_pc,
-                        })
-                    } else {
-                        ExitReason::Undefined {
-                            addr: op.guest_pc,
-                            opcode: 0,
-                        }
-                    });
+                    let dividend = ctx.read_vreg(*src1) & mask;
+                    Self::divide_by_zero(ctx, op.guest_pc, *quot, *rem, dividend, *width);
                     return Ok(());
                 }
                 let is_x86 = matches!(ctx.arch_regs, ArchRegState::X86_64(_));

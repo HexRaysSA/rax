@@ -243,6 +243,8 @@ fn lower(
     );
 
     let mut lowerer = X86_64Lowerer::new();
+    // With its own helper call in every access, the calls count the lanes.
+    lowerer.set_inline_shared_code(true);
     lowerer.set_mem_helpers(true);
     lowerer.set_preserve_vector_mem_helpers(true);
     lowerer.set_jit_fault_deopt_guards(true);

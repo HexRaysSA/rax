@@ -94,10 +94,10 @@ impl<'a, M: ArmMemory> Executor<'a, M> {
             let op1 = (raw >> 20) & 0x7; // hw1[6:4]
             let nt = (raw >> 5) & 1 != 0;
             let mt = (raw >> 4) & 1 != 0;
-            if op1 == 0b001 {
-                (if ra == 15 { 4 } else { 0 }, nt, mt) // SMUL / SMLA
-            } else {
-                (if ra == 15 { 2 } else { 1 }, false, mt) // SMULW / SMLAW
+            match op1 {
+                0b001 => (if ra == 15 { 4 } else { 0 }, nt, mt), // SMUL / SMLA
+                0b100 => (3, nt, mt),                            // SMLAL
+                _ => (if ra == 15 { 2 } else { 1 }, false, mt),  // SMULW / SMLAW
             }
         } else {
             let nt = (raw >> 5) & 1 != 0;

@@ -11,13 +11,14 @@ use crate::{
     X86_SELECTOR_VERIFY_HELPER_APX, X86_SELECTOR_VERIFY_HELPER_MEMORY,
     X86_SELECTOR_VERIFY_HELPER_TAG, X86_SELECTOR_VERIFY_HELPER_WRITE, X86_STATE_PTR_AT_RBP,
 };
+use rax_smir::ir::X86LiftMode;
 use rax_smir::ir::ops::{
     OpKind, SmirOp, X86SelectorQueryKind, X86SelectorQueryOp, X86SelectorQuerySource,
     X86SelectorVerifyKind, X86SelectorVerifyOp, X86SelectorVerifySource, X86SystemSelector,
     X86SystemSelectorLoadOp, X86SystemSelectorSource, X86SystemSelectorStoreOp,
     X86SystemSelectorTarget,
 };
-use rax_smir::ir::types::{Address, ArchReg, MemWidth, OpWidth, SignExtend, VReg};
+use rax_smir::ir::types::{Address, ArchReg, MemWidth, OpWidth, SignExtend, VReg, X86Reg};
 
 use super::{X86_64Lowerer, X86Cond, X86Emitter};
 
@@ -59,9 +60,18 @@ pub(crate) fn x86_system_selector_store_shape_valid(op: &SmirOp) -> bool {
             stack_pointer,
             width,
         } => {
-            *stack_pointer == VReg::Arch(ArchReg::X86(rax_smir::ir::types::X86Reg::Rsp))
-                && matches!(width, MemWidth::B2 | MemWidth::B8)
-                && matches!(selector, X86SystemSelector::Fs | X86SystemSelector::Gs)
+            *stack_pointer == VReg::Arch(ArchReg::X86(X86Reg::Rsp))
+                && match selector {
+                    X86SystemSelector::Ldtr | X86SystemSelector::Tr => false,
+                    X86SystemSelector::Fs | X86SystemSelector::Gs => {
+                        matches!(width, MemWidth::B2 | MemWidth::B4 | MemWidth::B8)
+                    }
+                    // Pushed by 32-bit and 16-bit code only.
+                    X86SystemSelector::Es
+                    | X86SystemSelector::Cs
+                    | X86SystemSelector::Ss
+                    | X86SystemSelector::Ds => matches!(width, MemWidth::B2 | MemWidth::B4),
+                }
         }
     }
 }
@@ -255,7 +265,51 @@ pub(crate) fn x86_selector_query_shape_valid(op: &SmirOp) -> bool {
     }
 }
 
+/// Stack slot of a pushed selector.
+struct SelectorPushSlot {
+    address: Address,
+    /// Bytes that the push writes at `address`.
+    stored: MemWidth,
+    pointer_width: OpWidth,
+}
+
 impl X86_64Lowerer {
+    /// Slot of `PUSH Sreg` with an operand of `width`. Outside 64-bit mode,
+    /// the processor writes the 16 bits of the selector and leaves the rest of
+    /// a 4-byte slot as it was.
+    fn selector_push_slot(&self, width: MemWidth) -> SelectorPushSlot {
+        let stack_pointer = VReg::Arch(ArchReg::X86(X86Reg::Rsp));
+        let offset = -i64::from(width.bytes());
+        if self.x86_lift_mode() == X86LiftMode::Mode64 {
+            return SelectorPushSlot {
+                address: Address::base_off(stack_pointer, offset),
+                stored: width,
+                pointer_width: OpWidth::W64,
+            };
+        }
+        let address = Box::new(if self.x86_segmented {
+            Address::SegmentRel {
+                segment: VReg::Arch(ArchReg::X86(X86Reg::SsBase)),
+                base: Some(stack_pointer),
+                index: None,
+                scale: 1,
+                disp: offset,
+            }
+        } else {
+            Address::base_off(stack_pointer, offset)
+        });
+        let (address, pointer_width) = if self.x86_stack16 {
+            (Address::X86Addr16(address), OpWidth::W16)
+        } else {
+            (Address::X86Addr32(address), OpWidth::W32)
+        };
+        SelectorPushSlot {
+            address,
+            stored: MemWidth::B2,
+            pointer_width,
+        }
+    }
+
     /// Emit APX and selector-specific checks while RAX is the live `GuestRegs`
     /// base. SLDT/STR require protected-mode, VM86, and UMIP checks; PUSH FS/GS
     /// requires EFER.LMA and CS.L; MOV r/m,Sreg has no mode guard. Every REX2
@@ -404,12 +458,22 @@ impl X86_64Lowerer {
         self.code.emit_u8(0x9C); // pushfq
         self.emit_spill_legacy_gprs_to_state_from_rax(8);
 
-        let stack_width = match target {
-            X86SystemSelectorTarget::Stack { width, .. } => Some(*width),
+        let long_stack_width = match target {
+            X86SystemSelectorTarget::Stack { width, .. }
+                if self.x86_lift_mode() == X86LiftMode::Mode64 =>
+            {
+                if *width == MemWidth::B4 {
+                    return Err(LowerError::InvalidOperand {
+                        op: "X86SystemSelectorStore".to_string(),
+                        operand: "64-bit code has no 4-byte push".to_string(),
+                    });
+                }
+                Some(*width)
+            }
             _ => None,
         };
         let (fault_branches, commit_branches) =
-            self.emit_x86_system_selector_store_guards(*selector, *requires_apx, stack_width);
+            self.emit_x86_system_selector_store_guards(*selector, *requires_apx, long_stack_width);
         for branch in commit_branches {
             self.patch_rel32_to_current(branch)?;
         }
@@ -489,10 +553,7 @@ impl X86_64Lowerer {
                 let mut emitter = X86Emitter::new(&mut self.code);
                 emitter.emit_lea(PhysReg::Rsp, PhysReg::Rsp, 16);
             }
-            X86SystemSelectorTarget::Stack {
-                stack_pointer,
-                width,
-            } => {
+            X86SystemSelectorTarget::Stack { width, .. } => {
                 {
                     let mut emitter = X86Emitter::new(&mut self.code);
                     // Two snapshots precede the outer selector slot.
@@ -502,7 +563,7 @@ impl X86_64Lowerer {
                 self.code.emit_u8(0x9D);
                 self.emit_flag_preserving_stack_pop8();
 
-                let stack_addr = Address::base_off(*stack_pointer, -(i64::from(width.bytes())));
+                let slot = self.selector_push_slot(*width);
                 self.emit_jit_mem_op(
                     op.guest_pc,
                     false,
@@ -511,8 +572,8 @@ impl X86_64Lowerer {
                     None,
                     None,
                     Some(16),
-                    &stack_addr,
-                    *width,
+                    &slot.address,
+                    slot.stored,
                     SignExtend::Zero,
                     16,
                 )?;
@@ -523,10 +584,14 @@ impl X86_64Lowerer {
                 self.code.emit_u8(0x52); // push guest RDX
                 self.emit_load_state_ptr_rax();
                 self.emit_struct_mov(PhysReg::Rax, 2, 4 * 8, false);
-                {
-                    let mut emitter = X86Emitter::new(&mut self.code);
-                    emitter.emit_lea(PhysReg::Rdx, PhysReg::Rdx, -(width.bytes() as i32));
+                match slot.pointer_width {
+                    OpWidth::W16 => self.code.emit_u8(0x66),
+                    OpWidth::W64 => self.code.emit_u8(0x48),
+                    _ => {}
                 }
+                // lea dx/edx/rdx,[rdx-width]
+                self.code
+                    .emit_bytes(&[0x8D, 0x52, (width.bytes() as u8).wrapping_neg()]);
                 self.emit_struct_mov(PhysReg::Rax, 2, 4 * 8, true);
                 self.code.emit_u8(0x5A); // pop guest RDX
                 self.code.emit_u8(0x58); // pop guest RAX
@@ -778,6 +843,14 @@ impl X86_64Lowerer {
             X86SystemSelector::Ldtr | X86SystemSelector::Tr
         ) {
             self.emit_x86_serialize();
+        }
+        if let Some((VReg::Arch(ArchReg::X86(dst)), _)) = far_pointer
+            && dst.gpr_index() == Some(5)
+        {
+            // The epilogue pops guest RBP from the native frame.
+            let mut emitter = X86Emitter::new(&mut self.code);
+            emitter.emit_mov_rm(PhysReg::Rax, PhysReg::Rcx, 5 * 8, OpWidth::W64);
+            emitter.emit_mov_mr(PhysReg::Rbp, 0, PhysReg::Rax, OpWidth::W64);
         }
         self.emit_helper_call_state(PhysReg::Rcx, false, self.preserve_vector_mem_helpers);
         self.emit_reload_all(PhysReg::Rcx);

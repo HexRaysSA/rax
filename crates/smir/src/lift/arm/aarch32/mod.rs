@@ -35,8 +35,8 @@ use std::collections::HashSet;
 use crate::ir::flags::FlagUpdate;
 use crate::ir::ops::{ArmDpRegShiftKind, OpKind, SmirOp};
 use crate::ir::types::{
-    Address, ArchReg, ArmReg, Condition, DispSize, FunctionId, GuestAddr, MemWidth, OpId, OpWidth,
-    ShiftOp, SignExtend, SourceArch, SrcOperand, VReg,
+    Address, ArchReg, ArmReg, Condition, DispSize, FenceKind, FunctionId, GuestAddr, MemWidth,
+    OpId, OpWidth, ShiftOp, SignExtend, SourceArch, SrcOperand, VReg,
 };
 use crate::ir::{
     CallTarget, CallingConv, FunctionAttrs, SmirBlock, SmirFunction, Terminator, TrapKind,
@@ -817,6 +817,12 @@ impl Aarch32Lifter {
         if let Some(literal) = Self::literal_load(insn, pc)? {
             let mut ops = Vec::new();
             Self::push(&mut ops, pc, literal);
+            return Ok((ops, ControlFlow::Fallthrough));
+        }
+        if let Mnemonic::DMB | Mnemonic::DSB | Mnemonic::ISB | Mnemonic::SB = insn.mnemonic {
+            let mut ops = Vec::new();
+            let kind = FenceKind::Full;
+            Self::push(&mut ops, pc, OpKind::Fence { kind });
             return Ok((ops, ControlFlow::Fallthrough));
         }
         if Self::rejects_hidden_state(insn) {

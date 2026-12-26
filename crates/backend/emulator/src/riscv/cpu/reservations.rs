@@ -1,7 +1,8 @@
 //! Physical reservation admission before the RAM writer lock.
-use super::{
-    GuestMemoryFault, MemError, MemResult, MemoryAccessKind, UART_BASE, UART_LEN, UserBridge,
-};
+use super::UserBridge;
+use crate::riscv::platform::{UART_BASE, UART_LEN};
+use rax_core::error::{GuestMemoryFault, MemoryAccessKind};
+use rax_isa_riscv::{MemError, MemResult};
 use vm_memory::{GuestAddress, GuestMemory};
 
 pub(super) fn overlaps_uart(address: u64, size: usize) -> bool {

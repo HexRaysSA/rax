@@ -212,22 +212,69 @@ fn patched_second_word_and_level_change_replace_cached_code() {
     }
 }
 
-#[test]
-fn run_promotes_hot_register_packets_and_retires_each_packet_once() {
-    let (mut cpu, ram, _) = machine(0xb000_c020, 0, 0x1000, Endianness::Little); // R0+=1
-    ram.write_obj(0x1070_eefeu32.to_le(), GuestAddress(0x1004))
-        .unwrap(); // while R0!=14
-    ram.write_obj(0x5400_c000u32.to_le(), GuestAddress(0x1008))
-        .unwrap();
+/// Run `{ r0 = add(r0,#1) }`, the packets of `body` and a jump back to the
+/// first one until R0 is 14.
+fn count_to_14(endian: Endianness, iterations: u32, body: &[u32]) -> HexagonVcpu {
+    let (mut cpu, ram, mut initial) = machine(0xb000_c020, 0, 0x1000, endian);
+    // { p0 = cmp.eq(r0,#14) ; if (!p0.new) jump:t .-4 }, with a longer jump
+    // over the body, and TRAP0.
+    let compare = 0x1070_eefeu32 - 2 * body.len() as u32;
+    let code = body.iter().copied().chain([compare, 0x5400_c000]);
+    for (address, word) in (0x1004..).step_by(4).zip(code) {
+        let bytes = match endian {
+            Endianness::Little => word.to_le_bytes(),
+            Endianness::Big => word.to_be_bytes(),
+        };
+        ram.write_slice(&bytes, GuestAddress(address)).unwrap();
+    }
+    initial.r[0] = 14u32.wrapping_sub(iterations);
+    initial.r[5] = 0x3100;
+    cpu.set_state(&CpuState::hexagon(initial)).unwrap();
+    let before = cpu.instruction_count();
     assert!(matches!(cpu.run().unwrap(), VcpuExit::Shutdown));
     assert_eq!(regs(&cpu).r[0], 14);
-    assert_eq!(cpu.instruction_count(), 29);
-    native(&cpu, 14); // Both packets run natively on iterations 8 through 14.
-    if std::env::var_os("RAX_NO_JIT").is_none() {
-        assert_eq!(cpu.jit_stats().compilations, 2);
-        assert_eq!(cpu.jit_stats().cache_hits, 12);
-        assert_eq!(cpu.jit_stats().fallbacks, 0);
+    let retired = cpu.instruction_count() - before;
+    let packets = 2 + body.len() as u32;
+    assert_eq!(retired, u64::from(packets * iterations + 1));
+    cpu
+}
+
+#[test]
+fn run_promotes_hot_loops_to_a_region_and_retires_each_packet_once() {
+    for endian in [Endianness::Little, Endianness::Big] {
+        let cpu = count_to_14(endian, 14, &[]);
+        if std::env::var_os("RAX_NO_JIT").is_some() {
+            native(&cpu, 0);
+            continue;
+        }
+        let stats = cpu.jit_stats();
+        // The region starts on the twelfth visit. RAX_JIT_VERIFY repeats its
+        // packets in the interpreter and counts them separately.
+        let packets = stats.region_packets + stats.verified_packets;
+        assert_eq!((stats.regions, packets), (1, 6), "{endian:?} {stats:?}");
+        assert_eq!(stats.region_callouts, 1);
+        assert_eq!((stats.compilations, stats.fallbacks), (0, 0));
     }
+}
+
+/// Only the vCPU can execute ICINVA, which stays between the packets of the
+/// region. Its own code computes the operands.
+#[test]
+fn run_promotes_hot_packets_that_regions_leave_to_the_vcpu() {
+    const ICINVA: u32 = 0x56c5_c000; // { icinva(r5) }
+    let cpu = count_to_14(Endianness::Little, 60, &[ICINVA]);
+    if std::env::var_os("RAX_NO_JIT").is_some() {
+        native(&cpu, 0);
+        return;
+    }
+    let stats = cpu.jit_stats();
+    // Iterations 12 to 60 of the other two packets, and 48 to 60 of this one.
+    let packets = stats.region_packets + stats.verified_packets;
+    assert_eq!((stats.regions, packets), (1, 98), "{stats:?}");
+    assert_eq!(stats.region_callouts, 50);
+    assert_eq!(stats.native_packets - stats.region_packets, 13);
+    assert_eq!((stats.compilations, stats.cache_hits), (1, 12));
+    assert_eq!(stats.fallbacks, 0);
 }
 
 #[test]

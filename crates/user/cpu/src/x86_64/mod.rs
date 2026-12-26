@@ -50,6 +50,8 @@ pub struct CpuWithSpace<M: CpuAddressSpace = AddressSpace> {
     vcpu: X86_64Vcpu,
     space: M,
     code_epoch: u64,
+    /// [`CpuAddressSpace::mapping_epoch`] of the translations in the core.
+    mapping_epoch: Option<u64>,
     entry: super::execution::Entry,
     /// Whether the initial address-space snapshot has been recorded.
     trace_started: bool,
@@ -75,10 +77,12 @@ impl<M: CpuAddressSpace> CpuWithSpace<M> {
             VCpu::set_mem_recording(&mut vcpu, true);
         }
         vcpu.enable_user_mode(Arc::new(space.clone()));
+        vcpu.set_owner_reports_mappings(true);
         Self {
             vcpu,
             space: space.clone(),
             code_epoch: space.code_epoch(),
+            mapping_epoch: None,
             entry: super::execution::Entry::new(),
             trace_started: false,
         }
@@ -165,7 +169,7 @@ impl<M: CpuAddressSpace> CpuWithSpace<M> {
         }
         self.trace_begin();
         if !rax_user_core::trace::is_enabled() && !rax_observability::memtrace::is_active() {
-            self.sync_code();
+            self.sync_native_code();
             if let Some(error) = self.space.fatal_error() {
                 return X86Exit::Internal(Error::Emulator(error));
             }
@@ -226,7 +230,7 @@ impl<M: CpuAddressSpace> CpuWithSpace<M> {
             return (X86Exit::Internal(Error::Emulator(error)), 0);
         }
         self.trace_begin();
-        self.sync_code();
+        self.sync_native_code();
         if let Some(error) = self.space.fatal_error() {
             return (X86Exit::Internal(Error::Emulator(error)), 0);
         }
@@ -255,7 +259,7 @@ impl<M: CpuAddressSpace> CpuWithSpace<M> {
             return X86Exit::Internal(Error::Emulator(error));
         }
         self.trace_begin();
-        self.sync_code();
+        self.sync_memory();
         self.trace_instruction();
         if let Some(error) = self.space.fatal_error() {
             return X86Exit::Internal(Error::Emulator(error));
@@ -350,7 +354,9 @@ impl<M: CpuAddressSpace> CpuWithSpace<M> {
         Ok(())
     }
 
-    fn sync_code(&mut self) {
+    /// Tells the core what has changed in the address space since the last run.
+    /// System calls and other threads change it.
+    fn sync_memory(&mut self) {
         match take_code_changes(&self.space, &mut self.code_epoch) {
             CodeChanges::None => {}
             CodeChanges::Ranges(ranges) => {
@@ -359,6 +365,19 @@ impl<M: CpuAddressSpace> CpuWithSpace<M> {
                 }
             }
             CodeChanges::All => self.vcpu.invalidate_all_code(),
+        }
+        let current = self.space.mapping_epoch();
+        if current.is_none() || self.mapping_epoch != current {
+            self.vcpu.invalidate_user_mappings();
+            self.mapping_epoch = current;
+        }
+    }
+
+    /// [`Self::sync_memory`] for a run that can use compiled code.
+    fn sync_native_code(&mut self) {
+        self.sync_memory();
+        if !self.space.reports_code_changes() {
+            self.vcpu.recheck_user_code();
         }
     }
 

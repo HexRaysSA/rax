@@ -520,6 +520,7 @@ fn lower_selector_loads_wrap_implicit_memory_with_vector_state_when_requested() 
         builder.push_op(0x1000, load_register_for(selector, 0, false, 0x1003));
         builder.set_terminator(Terminator::Return { values: vec![] });
         let mut lowerer = X86_64Lowerer::new();
+        lowerer.set_inline_shared_code(true);
         lowerer.set_mem_helpers(true);
         lowerer.set_jit_fault_deopt_guards(true);
         lowerer.set_preserve_vector_mem_helpers(true);

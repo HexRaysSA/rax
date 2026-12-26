@@ -14,7 +14,37 @@ use rax_smir::ir::{SmirBlock, X86EvexVsibMemoryEncoding, X86InstructionBytes};
 pub(crate) struct X86JitEvexVsibMemorySequence {
     /// Number of operations after the separately admitted APX guard, if any.
     pub(crate) consumed: usize,
+    /// Encoding with the segment base of the lifted addresses.
     pub(crate) encoding: X86EvexVsibMemoryEncoding,
+}
+
+/// Segment base that the address of a VSIB lane adds to `offset`. `prefix` is
+/// the base that a segment override selects in every mode, FS or GS.
+///
+/// 64-bit code uses no other base. Outside 64-bit mode, the lifted address names
+/// the segment, unless all segments are flat. `None` is any other address.
+pub(crate) fn x86_jit_vsib_lane_segment(
+    address: &Address,
+    offset: VReg,
+    prefix: Option<X86Reg>,
+) -> Option<Option<X86Reg>> {
+    let segment = match address {
+        Address::Direct(base) if *base == offset => None,
+        Address::SegmentRel {
+            segment: VReg::Arch(ArchReg::X86(segment)),
+            base: Some(base),
+            index: None,
+            scale: 1,
+            disp: 0,
+        } if *base == offset => Some(*segment),
+        _ => return None,
+    };
+    let expected = match segment {
+        None | Some(X86Reg::CsBase | X86Reg::DsBase | X86Reg::EsBase | X86Reg::SsBase) => None,
+        Some(X86Reg::FsBase | X86Reg::GsBase) => segment,
+        Some(_) => return None,
+    };
+    (expected == prefix).then_some(segment)
 }
 
 /// A structural cursor, not an interpreter: every accepted operation is one
@@ -161,12 +191,13 @@ impl<'a> Cursor<'a> {
         .then_some(())
     }
 
-    fn lane_address(
+    /// Effective address of one lane without its segment base.
+    fn lane_offset(
         &mut self,
         encoding: X86EvexVsibMemoryEncoding,
         index: VReg,
         lane: u8,
-    ) -> Option<Address> {
+    ) -> Option<VReg> {
         let width = if encoding.address_32 {
             OpWidth::W32
         } else {
@@ -230,16 +261,7 @@ impl<'a> Cursor<'a> {
                 _ => return None,
             };
         }
-        Some(match encoding.segment {
-            Some(segment) => Address::SegmentRel {
-                segment: VReg::Arch(ArchReg::X86(segment)),
-                base: Some(offset),
-                index: None,
-                scale: 1,
-                disp: 0,
-            },
-            None => Address::Direct(offset),
-        })
+        Some(offset)
     }
 
     fn gather_normalization(
@@ -398,6 +420,7 @@ pub(crate) fn x86_jit_evex_vsib_memory_sequence(
             conditions[usize::from(lane)] = Some(cursor.condition(snapshot, mask, lane, true)?);
         }
     }
+    let mut segments = [None; 16];
     for lane in 0..encoding.lanes {
         let condition = if encoding.scatter {
             cursor.condition(snapshot, mask, lane, lane == 0)?
@@ -405,27 +428,41 @@ pub(crate) fn x86_jit_evex_vsib_memory_sequence(
             conditions[usize::from(lane)]?
         };
         let value = cursor.lane_extract(data, lane, encoding.data_elem, SignExtend::Zero)?;
-        let address = cursor.lane_address(encoding, vector_index, lane)?;
-        if encoding.scatter {
-            if !matches!(
-                cursor.take()?,
+        let offset = cursor.lane_offset(encoding, vector_index, lane)?;
+        let address = if encoding.scatter {
+            match cursor.take()? {
                 OpKind::PredStore {
-                    src: SrcOperand::Reg(source), cond, addr, width,
-                } if source == value && cond == condition && addr == address && width == memory_width
-            ) {
-                return None;
+                    src: SrcOperand::Reg(source),
+                    cond,
+                    addr,
+                    width,
+                } if source == value && cond == condition && width == memory_width => addr,
+                _ => return None,
             }
         } else {
-            if !matches!(
-                cursor.take()?,
-                OpKind::PredLoad { dst, cond, addr, width, signed: SignExtend::Zero }
-                    if dst == value && cond == condition && addr == address && width == memory_width
-            ) {
-                return None;
-            }
+            let address = match cursor.take()? {
+                OpKind::PredLoad {
+                    dst,
+                    cond,
+                    addr,
+                    width,
+                    signed: SignExtend::Zero,
+                } if dst == value && cond == condition && width == memory_width => addr,
+                _ => return None,
+            };
             cursor.lane_insert(data, value, lane, encoding.data_elem)?;
-        }
+            address
+        };
+        segments[usize::from(lane)] =
+            x86_jit_vsib_lane_segment(&address, offset, encoding.segment)?;
         cursor.mask_clear(mask, !(1i64 << lane))?;
+    }
+    let segment = segments[0];
+    if segments[..usize::from(encoding.lanes)]
+        .iter()
+        .any(|&other| other != segment)
+    {
+        return None;
     }
     if !encoding.scatter {
         cursor.gather_normalization(encoding, data, data_width)?;
@@ -442,6 +479,9 @@ pub(crate) fn x86_jit_evex_vsib_memory_sequence(
     }
     Some(X86JitEvexVsibMemorySequence {
         consumed: cursor.offset,
-        encoding,
+        encoding: X86EvexVsibMemoryEncoding {
+            segment,
+            ..encoding
+        },
     })
 }

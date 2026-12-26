@@ -15,7 +15,8 @@
 //!
 //! - `SWP` and `SWPB` are UNDEFINED (ARMv8 removed them from AArch32);
 //! - `SETEND` is UNDEFINED: the core has no mixed-endian data support at
-//!   EL0 (`ID_AA64MMFR0_EL1.BigEndEL0 = 0`, `SCTLR_EL1.SED` set);
+//!   EL0 (`ID_AA64MMFR0_EL1.BigEndEL0 = 0`, `SCTLR_EL1.SED` set), and
+//!   `CPSR.E` stays clear;
 //! - the CP15 barriers are UNDEFINED (`SCTLR_EL1.CP15BEN` clear, as Linux
 //!   leaves it while it emulates them);
 //! - FP/SIMD is enabled (`CPACR_EL1.FPEN`), which the ARMv7 core models as
@@ -25,9 +26,9 @@
 //! access with the address space's page permissions; unaligned word and
 //! halfword accesses are permitted (Linux runs EL0 with `SCTLR_EL1.A`
 //! clear), while the exclusive and ordered accesses, which must be aligned
-//! whatever `SCTLR.A` says, raise alignment faults. Multi-block A32 and
-//! Thumb-2 native JIT caches stay coherent with the address space through
-//! `code_epoch` invalidation and per-slice source-byte validation.
+//! whatever `SCTLR.A` says, raise alignment faults. Hot A32 and Thumb code
+//! runs natively in the regions of `rax_isa_arm::aarch32::jit`, which stay
+//! coherent with the address space through its code change records.
 
 mod jit;
 #[cfg(test)]
@@ -41,9 +42,10 @@ use rax_isa_arm::aarch32::cpu::{ArmMemory, MemoryError};
 use rax_isa_arm::aarch32::cpu::{Armv7Cpu, ProcessorMode, Psr};
 use rax_isa_arm::aarch32::execute::instructions::ExclusiveMonitor;
 use rax_isa_arm::aarch32::execute::instructions::{ExceptionType, ExecResult, Executor};
+use rax_memory::riscv::AtomicOp;
 use rax_model_arm::common::isa::ExecutionState;
 use rax_model_arm::decoder::ThumbDecoder;
-use rax_model_arm::decoder::{Decoder, Mnemonic};
+use rax_model_arm::decoder::{DecodedInsn, Decoder, Mnemonic};
 use rax_user_core::mm::AddressSpace;
 
 pub use crate::memory::A32AddressSpace;
@@ -56,6 +58,9 @@ pub struct UserA32Memory<M: A32AddressSpace = AddressSpace> {
     space: M,
     fault: Cell<Option<GuestMemoryFault>>,
     exclusive: Option<rax_memory::reservations::Monitor>,
+    /// Whether another CPU can access the memory during a native run.
+    is_shared: bool,
+    watched: jit::WatchedCode,
 }
 
 impl<M: A32AddressSpace> UserA32Memory<M> {
@@ -68,6 +73,8 @@ impl<M: A32AddressSpace> UserA32Memory<M> {
             space,
             fault: Cell::new(None),
             exclusive,
+            is_shared: false,
+            watched: jit::WatchedCode::default(),
         }
     }
 
@@ -95,9 +102,119 @@ impl<M: A32AddressSpace> UserA32Memory<M> {
     }
 
     fn store(&mut self, addr: u32, data: &[u8]) -> Result<(), MemoryError> {
+        self.watched.note_store(addr, data.len());
+        let address = u64::from(addr);
+        match &self.exclusive {
+            // Enough of these stores make the page available to native code
+            // again.
+            Some(monitor) if self.is_shared => self.space.a32_store(address, data, monitor),
+            _ => self.space.write(address, data),
+        }
+        .map_err(|f| self.failed(f))
+    }
+
+    /// Stores the low `size` bytes of `value` at `addr`, a multiple of `size`,
+    /// if the memory holds `expected`, as one access that every reservation
+    /// observes. Returns `None` if the page is not writable RAM, and otherwise
+    /// whether the store happened.
+    fn store_if_unchanged(
+        &mut self,
+        addr: u32,
+        size: u8,
+        expected: u64,
+        value: u64,
+    ) -> Option<bool> {
+        let memory = self.space.a32_physical_memory()?;
+        let monitor = self.exclusive.as_ref()?;
+        let pa = self
+            .space
+            .a32_translate_pa(u64::from(addr), MemoryAccessKind::Write)
+            .ok()??;
+        // The smallest atomic access is a word. The other bytes of it keep
+        // their value, whatever that is when the store happens.
+        let width = size.max(4);
+        let start = pa & !(u64::from(width) - 1);
+        let shift = (pa - start) * 8;
+        let mask = (u64::MAX >> (64 - 8 * u32::from(size))) << shift;
+        loop {
+            let mut bytes = [0; 8];
+            monitor
+                .read(&memory, start, &mut bytes[..usize::from(width)])
+                .ok()?;
+            let current = u64::from_le_bytes(bytes);
+            if current & mask != expected << shift {
+                return Some(false);
+            }
+            let replacement = current & !mask | value << shift & mask;
+            let exchange = AtomicOp::CompareExchange {
+                expected: u128::from(current),
+                replacement: u128::from(replacement),
+            };
+            let seen = monitor.atomic(&memory, start, width, exchange).ok()?;
+            if seen == u128::from(current) {
+                self.watched.note_store(addr, usize::from(size));
+                self.note_access(addr, size, value, MemoryAccessKind::Write);
+                return Some(true);
+            }
+        }
+    }
+
+    /// Reads `size` bytes at `addr` and reserves them in the shared monitor.
+    /// Returns `None` if the memory has only the local monitor.
+    fn reserve(&mut self, addr: u32, size: u8) -> Option<Result<u64, MemoryError>> {
+        if !matches!(size, 1 | 2 | 4 | 8) {
+            return None;
+        }
+        if (addr & (u32::from(size) - 1)) != 0 {
+            return Some(Err(MemoryError::Unaligned(addr)));
+        }
+        let phys_mem = self.space.a32_physical_memory()?;
+        let monitor = self.exclusive.as_ref()?;
+        let pa = match self
+            .space
+            .a32_translate_pa(u64::from(addr), MemoryAccessKind::Read)
+        {
+            Ok(Some(pa)) => pa,
+            Ok(None) => return None,
+            Err(f) => return Some(Err(self.failed(f))),
+        };
+        let mut bytes = [0u8; 8];
+        match monitor.read_exclusive(&phys_mem, pa, usize::from(size)) {
+            Ok(data) => {
+                bytes[..usize::from(size)].copy_from_slice(&data);
+                Some(Ok(u64::from_le_bytes(bytes)))
+            }
+            Err(_) => Some(Err(MemoryError::BusError(addr))),
+        }
+    }
+
+    /// Has the shared monitor hold a restored reservation from now on. The
+    /// exclusive store fails if the memory cannot be reserved.
+    fn restore_reservation(&mut self, addr: u32, size: u8) {
+        self.clear_exclusive();
+        let Some(monitor) = &self.exclusive else {
+            return;
+        };
+        if let Ok(Some(pa)) = self
+            .space
+            .a32_translate_pa(u64::from(addr), MemoryAccessKind::Read)
+        {
+            monitor.mark(pa, size);
+        }
+    }
+
+    /// Reports an access of the low `size` bytes of `value` that did not go
+    /// through the space.
+    fn note_access(&self, addr: u32, size: u8, value: u64, access: MemoryAccessKind) {
+        let bytes = value.to_le_bytes();
         self.space
-            .write(u64::from(addr), data)
-            .map_err(|f| self.failed(f))
+            .a32_note_access(u64::from(addr), &bytes[..usize::from(size)], access);
+    }
+
+    /// Reports both accesses of a swap.
+    fn note_swap(&self, addr: u32, size: u8, old: u64, new: u32) {
+        self.note_access(addr, size, old, MemoryAccessKind::Read);
+        self.note_access(addr, size, u64::from(new), MemoryAccessKind::Write);
     }
 }
 
@@ -118,6 +235,7 @@ impl<M: A32AddressSpace> ArmMemory for UserA32Memory<M> {
             }
             data[offset..offset + 4].copy_from_slice(&value.to_le_bytes());
         }
+        self.watched.note_store(base, words.len() * 4);
         self.space
             .write(u64::from(base), &data[..words.len() * 4])
             .map_err(|f| (f.address as u32, self.failed(f)))
@@ -156,30 +274,11 @@ impl<M: A32AddressSpace> ArmMemory for UserA32Memory<M> {
     }
 
     fn load_exclusive(&mut self, addr: u32, size: u8) -> Option<Result<u64, MemoryError>> {
-        if !matches!(size, 1 | 2 | 4 | 8) {
-            return None;
+        let loaded = self.reserve(addr, size);
+        if let Some(Ok(value)) = loaded {
+            self.note_access(addr, size, value, MemoryAccessKind::Read);
         }
-        if (addr & (u32::from(size) - 1)) != 0 {
-            return Some(Err(MemoryError::Unaligned(addr)));
-        }
-        let phys_mem = self.space.a32_physical_memory()?;
-        let monitor = self.exclusive.as_ref()?;
-        let pa = match self
-            .space
-            .a32_translate_pa(u64::from(addr), MemoryAccessKind::Read)
-        {
-            Ok(Some(pa)) => pa,
-            Ok(None) => return None,
-            Err(f) => return Some(Err(self.failed(f))),
-        };
-        let mut bytes = [0u8; 8];
-        match monitor.read_exclusive(&phys_mem, pa, usize::from(size)) {
-            Ok(data) => {
-                bytes[..usize::from(size)].copy_from_slice(&data);
-                Some(Ok(u64::from_le_bytes(bytes)))
-            }
-            Err(_) => Some(Err(MemoryError::BusError(addr))),
-        }
+        loaded
     }
 
     fn store_exclusive(
@@ -208,8 +307,14 @@ impl<M: A32AddressSpace> ArmMemory for UserA32Memory<M> {
             }
         };
         let bytes = value.to_le_bytes();
+        self.watched.note_store(addr, usize::from(size));
         match monitor.write_exclusive(&phys_mem, pa, &bytes[..usize::from(size)]) {
-            Ok(succeeded) => Some(Ok(succeeded)),
+            Ok(succeeded) => {
+                if succeeded {
+                    self.note_access(addr, size, value, MemoryAccessKind::Write);
+                }
+                Some(Ok(succeeded))
+            }
             Err(_) => Some(Err(MemoryError::BusError(addr))),
         }
     }
@@ -221,6 +326,7 @@ impl<M: A32AddressSpace> ArmMemory for UserA32Memory<M> {
     }
 
     fn atomic_swap_byte(&mut self, addr: u32, value: u8) -> Result<u8, MemoryError> {
+        self.watched.note_store(addr, 1);
         if let Some(phys_mem) = self.space.a32_physical_memory() {
             if let Some(pa) = self
                 .space
@@ -242,6 +348,7 @@ impl<M: A32AddressSpace> ArmMemory for UserA32Memory<M> {
                             )
                         }
                     });
+                    self.note_swap(addr, 1, old, u32::from(value));
                     return Ok(old as u8);
                 }
             }
@@ -252,6 +359,7 @@ impl<M: A32AddressSpace> ArmMemory for UserA32Memory<M> {
     }
 
     fn atomic_swap_word(&mut self, addr: u32, value: u32) -> Result<u32, MemoryError> {
+        self.watched.note_store(addr, 4);
         if (addr & 3) == 0 {
             if let Some(phys_mem) = self.space.a32_physical_memory() {
                 if let Some(pa) = self
@@ -274,6 +382,7 @@ impl<M: A32AddressSpace> ArmMemory for UserA32Memory<M> {
                                 )
                             }
                         });
+                        self.note_swap(addr, 4, old, value);
                         return Ok(old as u32);
                     }
                 }
@@ -328,6 +437,31 @@ pub enum A32Exit {
     /// The core failed in a way no guest program can cause.
     Internal(String),
 }
+
+/// What [`A32UserCpu::step_instructions`] did.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct A32Steps {
+    /// Instructions that completed, including one that ended the run with
+    /// [`A32Exit::Svc`] or [`A32Exit::Yield`].
+    pub completed: u64,
+    /// The event that ended the run.
+    pub exit: Option<A32Exit>,
+}
+
+impl A32Steps {
+    /// Adds an instruction that ended with `exit`, and tells whether the CPU
+    /// goes on.
+    fn record(&mut self, exit: Option<A32Exit>) -> bool {
+        let is_completed = matches!(exit, None | Some(A32Exit::Svc { .. } | A32Exit::Yield));
+        self.completed += u64::from(is_completed);
+        self.exit = exit;
+        self.exit.is_none()
+    }
+}
+
+/// A shorter run is not worth the comparison of the compiled code with
+/// memory.
+const NATIVE_MINIMUM: u64 = 64;
 
 /// The system counter's frequency an arm64 kernel's AArch32 task reads in
 /// CNTFRQ: the one the AArch64 model advertises in `CNTFRQ_EL0`.
@@ -469,6 +603,12 @@ impl<M: A32AddressSpace> A32UserCpu<M> {
         self.jit.clear_all();
     }
 
+    /// Has native code look up all mappings again, after another thread has
+    /// changed some. The space reports changes of the code itself.
+    pub fn refresh_native_code(&mut self) {
+        self.jit.flush_translations();
+    }
+
     /// The underlying core.
     pub fn core(&self) -> &Armv7Cpu {
         &self.cpu
@@ -489,8 +629,13 @@ impl<M: A32AddressSpace> A32UserCpu<M> {
         &self.monitor
     }
 
-    /// Restores a validated same-thread exclusive-monitor checkpoint.
+    /// Restores a validated same-thread exclusive-monitor checkpoint, with a
+    /// new reservation in memory that has shared monitors.
     pub fn set_exclusive_monitor(&mut self, monitor: ExclusiveMonitor) {
+        match monitor.address {
+            Some(address) => self.mem.restore_reservation(address, monitor.size),
+            None => self.mem.clear_exclusive(),
+        }
         self.monitor = monitor;
     }
 
@@ -498,19 +643,66 @@ impl<M: A32AddressSpace> A32UserCpu<M> {
     /// a thread switch. The monitor survives ordinary instruction boundaries
     /// and is cleared when an architectural event is returned.
     pub fn step_instruction(&mut self) -> Option<A32Exit> {
+        self.step_instructions(1, None).exit
+    }
+
+    /// Executes up to `budget` instructions as that many calls of
+    /// [`step_instruction`](Self::step_instruction) do, natively where that
+    /// is possible. It returns with the first event, and stops in front of
+    /// the instruction at `until`, which can be the next one.
+    pub fn step_instructions(&mut self, budget: u64, until: Option<u64>) -> A32Steps {
         match self.entry.enter(&self.mem.space) {
-            Ok(true) => self.monitor.clear(),
+            Ok(true) => {
+                self.monitor.clear();
+                self.jit.clear_all();
+            }
             Ok(false) => (),
-            Err(error) => return Some(A32Exit::Internal(error)),
+            Err(error) => {
+                return A32Steps {
+                    completed: 0,
+                    exit: Some(A32Exit::Internal(error)),
+                };
+            }
         }
-        let freq = u128::from(self.cpu.cp15.cntfrq);
-        self.cpu.cp15.cntpct = (u128::from(super::host_nanos()) * freq / 1_000_000_000) as u64;
-        let exit = self.step();
-        let exit = self.mem.space.fatal_error().map(A32Exit::Internal).or(exit);
-        if exit.is_some() {
+        self.advance_counter();
+        // The PC has 32 bits, so a larger address is never reached.
+        let until = until.and_then(|address| u32::try_from(address).ok());
+        let mut steps = if budget >= NATIVE_MINIMUM && self.can_run_native() {
+            self.run_native(budget, until)
+        } else {
+            let mut steps = A32Steps::default();
+            for _ in 0..budget {
+                if until == Some(self.cpu.regs[15]) {
+                    break;
+                }
+                let exit = self.step();
+                if !steps.record(exit) {
+                    break;
+                }
+            }
+            steps
+        };
+        if let Some(error) = self.mem.space.fatal_error() {
+            steps.exit = Some(A32Exit::Internal(error));
+        }
+        if steps.exit.is_some() {
             self.monitor.clear();
         }
-        exit
+        steps
+    }
+
+    /// Moves the system counter with host time, CNTFRQ ticks a second
+    /// (computed in 128 bits so neither factor overflows).
+    fn advance_counter(&mut self) {
+        let frequency = u128::from(self.cpu.cp15.cntfrq);
+        self.cpu.cp15.cntpct = (u128::from(super::host_nanos()) * frequency / 1_000_000_000) as u64;
+    }
+
+    /// Whether nothing observes single instructions of this CPU.
+    fn can_run_native(&self) -> bool {
+        self.jit.is_active()
+            && !rax_user_core::trace::is_enabled()
+            && !rax_observability::memtrace::is_active()
     }
 
     /// Current PC (the address of the next instruction).
@@ -553,38 +745,17 @@ impl<M: A32AddressSpace> A32UserCpu<M> {
             Ok(false) => (),
             Err(error) => return A32Exit::Internal(error),
         }
-        if self.mem.space.a32_code_epoch() != self.code_epoch {
-            let (changes, now) = self.mem.space.a32_code_changes_since(self.code_epoch);
-            self.code_epoch = now;
-            match changes {
-                rax_user_core::mm::CodeChanges::None => {}
-                rax_user_core::mm::CodeChanges::All => self.jit.clear_all(),
-                rax_user_core::mm::CodeChanges::Ranges(ranges) => {
-                    self.jit.invalidate_ranges(&ranges);
-                }
-            }
-        }
-        self.jit.invalidate_fast_tlb();
         // Returning to the thread is an exception return, which takes the
         // PC's bit 0 (T32) or bits 1:0 (A32) as zero
         // (AArch64.ExceptionReturn).
         if !self.cpu.cpsr.j {
             self.cpu.regs[15] &= if self.cpu.cpsr.t { !1 } else { !3 };
         }
-        // The system counter advances with host time, CNTFRQ ticks a
-        // second (computed in 128 bits so neither factor overflows).
-        let freq = u128::from(self.cpu.cp15.cntfrq);
-        self.cpu.cp15.cntpct = (u128::from(super::host_nanos()) * freq / 1_000_000_000) as u64;
-        let exit = if budget > 1
-            && self.jit.is_active()
-            && !rax_user_core::trace::is_enabled()
-            && !rax_observability::memtrace::is_active()
-        {
-            self.run_jit_slice(budget)
+        self.advance_counter();
+        let exit = if budget > 1 && self.can_run_native() {
+            self.run_native(budget, None).exit
         } else {
-            (0..budget)
-                .find_map(|_| self.step())
-                .unwrap_or(A32Exit::Yield)
+            (0..budget).find_map(|_| self.step())
         };
         // Leaving the guest is an exception entry, which clears the local
         // exclusive monitor.
@@ -594,7 +765,8 @@ impl<M: A32AddressSpace> A32UserCpu<M> {
             .space
             .fatal_error()
             .map(A32Exit::Internal)
-            .unwrap_or(exit)
+            .or(exit)
+            .unwrap_or(A32Exit::Yield)
     }
 
     /// Records the A32 or T32 instruction at `pc` for an active trace.
@@ -696,6 +868,7 @@ impl<M: A32AddressSpace> A32UserCpu<M> {
                 let oldval = self.cpu.regs[0];
                 let newval = self.cpu.regs[1];
                 let ptr = self.cpu.regs[2];
+                self.mem.watched.note_store(ptr, 4);
                 match self
                     .mem
                     .space
@@ -727,6 +900,49 @@ impl<M: A32AddressSpace> A32UserCpu<M> {
             }
             _ => None,
         }
+    }
+
+    /// Fetches and decodes the instruction at `pc`, or gives the event that
+    /// it ends with before it executes.
+    fn fetch_instruction(&mut self, pc: u32, thumb: bool) -> Result<DecodedInsn, A32Exit> {
+        let profile = self.cpu.core_profile();
+        let mut bytes = [0u8; 4];
+        let (len, insn) = if thumb {
+            if !profile.has_thumb1() {
+                return Err(self.undefined(pc, 0, true, "Thumb not supported on ARMv4".into()));
+            }
+            self.fetch(pc, pc, &mut bytes[..2])?;
+            let hw1 = u16::from_le_bytes([bytes[0], bytes[1]]);
+            if profile.has_thumb2() && ThumbDecoder::is_32bit_instruction(hw1) {
+                self.fetch(pc, pc.wrapping_add(2), &mut bytes[2..])?;
+                let hw2 = u16::from_le_bytes([bytes[2], bytes[3]]);
+                (4, (u32::from(hw1) << 16) | u32::from(hw2))
+            } else {
+                (2, u32::from(hw1))
+            }
+        } else {
+            self.fetch(pc, pc, &mut bytes)?;
+            (4, u32::from_le_bytes(bytes))
+        };
+        self.decoder.set_state(if thumb {
+            ExecutionState::Thumb
+        } else {
+            ExecutionState::Arm
+        });
+        self.decoder
+            .decode_for_isa(&bytes[..len], profile.isa)
+            .map_err(|e| self.undefined(pc, insn, thumb, format!("decode: {e:?}")))
+    }
+
+    /// Why the core does not have an instruction that the decoder accepts.
+    fn missing_instruction(&self, insn: &DecodedInsn) -> Option<&'static str> {
+        let has_swp = self
+            .configured_isa
+            .is_some_and(|isa| isa != rax_core::guest::Aarch32Isa::V8A32);
+        if insn.mnemonic == Mnemonic::SWP && !has_swp {
+            return Some("SWP is not in ARMv8");
+        }
+        (insn.mnemonic == Mnemonic::SETEND).then_some("no mixed-endian EL0")
     }
 
     /// Runs one instruction; the event it ended with, if any.
@@ -812,59 +1028,29 @@ impl<M: A32AddressSpace> A32UserCpu<M> {
             }));
         }
         self.trace_instruction(pc, thumb);
-        let profile = self.cpu.core_profile();
-        let mut bytes = [0u8; 4];
-        let (len, insn) = if thumb {
-            if !profile.has_thumb1() {
-                return Some(self.undefined(pc, 0, true, "Thumb not supported on ARMv4".into()));
-            }
-            if let Err(e) = self.fetch(pc, pc, &mut bytes[..2]) {
-                return Some(e);
-            }
-            let hw1 = u16::from_le_bytes([bytes[0], bytes[1]]);
-            if profile.has_thumb2() && ThumbDecoder::is_32bit_instruction(hw1) {
-                if let Err(e) = self.fetch(pc, pc.wrapping_add(2), &mut bytes[2..]) {
-                    return Some(e);
-                }
-                let hw2 = u16::from_le_bytes([bytes[2], bytes[3]]);
-                (4, (u32::from(hw1) << 16) | u32::from(hw2))
-            } else {
-                (2, u32::from(hw1))
-            }
-        } else {
-            if let Err(e) = self.fetch(pc, pc, &mut bytes) {
-                return Some(e);
-            }
-            (4, u32::from_le_bytes(bytes))
-        };
-        self.decoder.set_state(if thumb {
-            ExecutionState::Thumb
-        } else {
-            ExecutionState::Arm
-        });
-        let decode_res = self
-            .decoder
-            .decode_for_isa(&bytes[..len as usize], profile.isa);
-        let decoded = match decode_res {
-            Ok(d) => d,
-            Err(e) => return Some(self.undefined(pc, insn, thumb, format!("decode: {e:?}"))),
-        };
-        let swp_forbidden = self
-            .configured_isa
-            .is_none_or(|isa| isa == rax_core::guest::Aarch32Isa::V8A32);
-        if swp_forbidden && decoded.mnemonic == Mnemonic::SWP {
-            return Some(self.undefined(pc, insn, thumb, "SWP is not in ARMv8".into()));
+        match self.fetch_instruction(pc, thumb) {
+            Ok(decoded) => self.execute(&decoded),
+            Err(exit) => Some(exit),
         }
-        if is_setend(insn, thumb, len) {
-            return Some(self.undefined(pc, insn, thumb, "no mixed-endian EL0".into()));
-        }
+    }
 
+    /// Executes the instruction at the PC, which has been decoded; the event
+    /// it ended with, if any.
+    fn execute(&mut self, decoded: &DecodedInsn) -> Option<A32Exit> {
+        let pc = self.cpu.regs[15];
+        let thumb = self.cpu.cpsr.t;
+        let (insn, len) = (decoded.raw, u32::from(decoded.size));
+        if let Some(reason) = self.missing_instruction(decoded) {
+            return Some(self.undefined(pc, insn, thumb, reason.into()));
+        }
         let in_it = thumb && self.cpu.cpsr.in_it_block();
         self.mem.fault.set(None);
         let mut exec = Executor::new(&mut self.cpu, &mut self.mem);
         exec.exclusive_monitor = std::mem::take(&mut self.monitor);
-        let result = exec.execute(&decoded);
+        let result = exec.execute(decoded);
         self.monitor = std::mem::take(&mut exec.exclusive_monitor);
+        // CPSR.E is RES0 without big-endian data, whatever an MSR writes.
+        self.cpu.cpsr.e = false;
 
         let next = |cpu: &mut Armv7Cpu| {
             cpu.regs[15] = pc.wrapping_add(len);
@@ -875,6 +1061,7 @@ impl<M: A32AddressSpace> A32UserCpu<M> {
         match result {
             ExecResult::Continue => {
                 next(&mut self.cpu);
+                self.mem.watched.note_instruction(decoded);
                 None
             }
             ExecResult::Branch(target) => {
@@ -945,16 +1132,6 @@ impl<M: A32AddressSpace> A32UserCpu<M> {
                 "unexpected AArch32 exception {other:?} at {pc:#x}"
             ))),
         }
-    }
-}
-
-/// `SETEND` (A32 `1111 0001 0000 0001 0000 00E0 0000 0000`, T16
-/// `1011 0110 010E 0000`).
-pub(super) fn is_setend(insn: u32, thumb: bool, len: u32) -> bool {
-    match (thumb, len) {
-        (false, _) => insn & 0xFFFF_FDFF == 0xF101_0000,
-        (true, 2) => insn & 0xFFF7 == 0xB650,
-        (true, _) => false,
     }
 }
 

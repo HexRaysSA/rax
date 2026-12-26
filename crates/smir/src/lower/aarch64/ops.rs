@@ -29,6 +29,9 @@ impl Aarch64Lowerer {
             OpKind::ArmInstructionCommit { raw } => self.lower_pauth_helper(2, *raw, op.guest_pc, 0),
             OpKind::ArmPauth(operation) if operation.valid() => self.lower_pauth_helper(1, operation.raw, op.guest_pc, 0),
             OpKind::ArmPauth(..) => Err(LowerError::UnsupportedOp { op: "invalid AArch64 PAuth descriptor".into() }),
+            OpKind::ArmHost(operation) => self.lower_host_instruction(*operation),
+            OpKind::ArmHostAccess(access) => self.lower_host_access(op.guest_pc, access),
+            OpKind::ArmRuntime(operation) => self.lower_runtime_operation(op.guest_pc, operation),
             OpKind::Nop => {
                 self.emit(0xd503_201f);
                 Ok(())
@@ -61,7 +64,7 @@ impl Aarch64Lowerer {
             }),
             OpKind::ClearExclusive => {
                 if self.mem_helpers {
-                    self.emit_jit_clear_exclusive()
+                    self.lower_clear_exclusive(op.guest_pc)
                 } else {
                     self.emit(0xd503_3f5f);
                     Ok(())
@@ -974,16 +977,15 @@ impl Aarch64Lowerer {
                 order,
             } => {
                 if self.mem_helpers {
-                    self.emit_jit_cas(
-                        op.guest_pc,
-                        *dst,
-                        Some(*success),
-                        addr,
-                        *expected,
-                        *new_val,
-                        *width,
-                        *order,
-                    )
+                    let swap = super::fast_atomic::CompareAndSwap {
+                        dst: *dst,
+                        success: *success,
+                        expected: *expected,
+                        new: *new_val,
+                        width: *width,
+                        order: *order,
+                    };
+                    self.emit_jit_compare_and_swap(op.guest_pc, addr, swap)
                 } else {
                     self.lower_cas(*dst, *success, addr, *expected, *new_val, *width, *order)
                 }
@@ -1462,7 +1464,10 @@ impl Aarch64Lowerer {
                 target: VReg::Arch(ArchReg::Arm(ArmReg::Pc)),
                 ..
             } if self.pauth_helpers => self.emit_pauth_control_exit(),
-            Terminator::Branch { target } => self.lower_branch_edge(block.id, *target),
+            Terminator::Branch { target } => {
+                self.emit_typed_link()?;
+                self.lower_branch_edge(block.id, *target)
+            }
             Terminator::CondBranch {
                 cond,
                 true_target,

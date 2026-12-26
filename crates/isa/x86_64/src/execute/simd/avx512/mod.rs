@@ -2,6 +2,8 @@
 
 use rax_contracts::VcpuExit;
 use rax_core::error::{Error, Result};
+use rax_model_x86_64::simd::estimate14::{self, Format};
+use rax_smir_interpreter::interpret::SmirInterpreter;
 
 use super::gfni::gf_inv;
 use crate::cpu::{InsnContext, X86_64Vcpu};
@@ -18,14 +20,16 @@ mod compare;
 mod fp16_widen;
 mod fp_class;
 mod fp_compare;
+mod fp_reduce;
 mod fp_special;
 mod fp_ternary_math;
 mod gpr_broadcast;
+mod half_narrow;
 mod int_to_fp;
 mod mask_convert;
 mod masked_mov;
 mod nt;
-mod operands;
+pub(super) mod operands;
 mod pair_intersect;
 mod sat_convert;
 mod vsib;
@@ -44,15 +48,16 @@ pub use fp_special::{evex_fixupimm, evex_fp_unary_math};
 pub use fp_ternary_math::{FpTernaryMathOp, evex_fp_ternary_math};
 pub use fp16_widen::*;
 pub use gpr_broadcast::*;
+pub use half_narrow::*;
 pub use int_to_fp::*;
 pub use mask_convert::*;
 pub use masked_mov::*;
 pub use nt::*;
 pub(crate) use operands::evex_scaled_disp8_addr;
 use operands::{
-    evex_mask, evex_three_op, evex_vl_bytes, get_zmm, load_mem_bytes, read_reg_bytes,
-    set_xmm_zero_upper, set_ymm_zero_upper, set_zmm, store_mem_bytes, vl_bytes_of, write_reg_bytes,
-    write_vec_vl,
+    evex_mask, evex_three_op, evex_vl_bytes, get_zmm, load_mem_bytes, load_quadwords,
+    read_reg_bytes, set_xmm_zero_upper, set_ymm_zero_upper, set_zmm, store_mem_bytes, vl_bytes_of,
+    write_reg_bytes, write_vec_vl,
 };
 pub use pair_intersect::*;
 pub use sat_convert::*;
@@ -60,6 +65,8 @@ pub use vsib::{evex_gather, evex_scatter, evex_vsib_prefetch};
 
 #[cfg(test)]
 mod comi_tests;
+#[cfg(test)]
+mod evex_forms_tests;
 #[cfg(test)]
 mod fp16_widen_tests;
 #[cfg(test)]
@@ -115,12 +122,7 @@ pub fn vpmullq(vcpu: &mut X86_64Vcpu, ctx: &mut InsnContext) -> Result<Option<Vc
             let elem = vcpu.read_mem(addr, 8)?;
             [elem, elem, elem, elem, elem, elem, elem, elem]
         } else {
-            // Read vector from memory
-            let mut val = [0u64; 8];
-            for i in 0..num_elements {
-                val[i] = vcpu.read_mem(addr + (i as u64) * 8, 8)?;
-            }
-            val
+            load_quadwords(vcpu, addr, num_elements)?
         }
     } else {
         get_zmm(vcpu, src2_base)
@@ -214,12 +216,7 @@ pub fn vpmulld_evex(vcpu: &mut X86_64Vcpu, ctx: &mut InsnContext) -> Result<Opti
             }
             val
         } else {
-            // Read vector from memory
-            let mut val = [0u64; 8];
-            for i in 0..(num_elements / 2) {
-                val[i] = vcpu.read_mem(addr + (i as u64) * 8, 8)?;
-            }
-            val
+            load_quadwords(vcpu, addr, num_elements / 2)?
         }
     } else {
         get_zmm(vcpu, src2_base)
@@ -804,8 +801,9 @@ pub fn evex_gf2p8_affine(
     let src2 = evex_rm_vec(&evex, rm);
     let vl_bytes = vl_bytes_of(evex.ll);
     let qwords = vl_bytes / 8;
-    let addr = if is_memory && !evex.broadcast {
-        evex_scaled_disp8_addr(ctx, modrm_start, addr, vl_bytes)
+    let addr = if is_memory {
+        let scale = if evex.broadcast { 8 } else { vl_bytes };
+        evex_scaled_disp8_addr(ctx, modrm_start, addr, scale)
     } else {
         addr
     };
@@ -1062,20 +1060,48 @@ fn decode_fma_opcode(opcode: u8) -> Option<(FmaKind, FmaOrder, bool)> {
     Some((kind, order, scalar))
 }
 
-fn fma_operands_f32(order: FmaOrder, src1: f32, src2: f32, src3: f32) -> (f32, f32, f32) {
-    match order {
-        FmaOrder::Order132 => (src1, src3, src2),
-        FmaOrder::Order213 => (src2, src1, src3),
-        FmaOrder::Order231 => (src2, src3, src1),
+/// Result bits of one FMA lane.
+///
+/// Intel SDM Vol. 1, Table 14-17: the first NaN of multiplicand, multiplier
+/// and addend is returned quiet with its own sign. An invalid operation
+/// without a NaN operand returns the QNaN indefinite.
+fn fma_lane_bits(
+    (kind, order): (FmaKind, FmaOrder),
+    lane: usize,
+    elem_size: usize,
+    [src1, src2, src3]: [u64; 3],
+) -> u64 {
+    let [a, b, c] = match order {
+        FmaOrder::Order132 => [src1, src3, src2],
+        FmaOrder::Order213 => [src2, src1, src3],
+        FmaOrder::Order231 => [src2, src3, src1],
+    };
+    if let Some(nan) = [a, b, c]
+        .into_iter()
+        .find(|&operand| fp_is_nan(operand, elem_size))
+    {
+        return fp_quiet_nan(nan, elem_size);
     }
-}
-
-fn fma_operands_f64(order: FmaOrder, src1: f64, src2: f64, src3: f64) -> (f64, f64, f64) {
-    match order {
-        FmaOrder::Order132 => (src1, src3, src2),
-        FmaOrder::Order213 => (src2, src1, src3),
-        FmaOrder::Order231 => (src2, src3, src1),
+    let computed = match elem_size {
+        2 => {
+            // The sum in binary64 is exact, or so far from the middle of two
+            // binary16 numbers that its rounding does not change the result.
+            let [a, b, c] = [a, b, c].map(|operand| f64::from(f16_to_f32(operand as u16)));
+            u64::from(f64_to_f16(fma_result_f64(kind, lane, a, b, c)))
+        }
+        4 => {
+            let [a, b, c] = [a, b, c].map(|operand| f32::from_bits(operand as u32));
+            u64::from(fma_result_f32(kind, lane, a, b, c).to_bits())
+        }
+        _ => {
+            let [a, b, c] = [a, b, c].map(f64::from_bits);
+            fma_result_f64(kind, lane, a, b, c).to_bits()
+        }
+    };
+    if fp_is_nan(computed, elem_size) {
+        return fp_qnan_indefinite(elem_size);
     }
+    computed
 }
 
 fn fma_result_f32(kind: FmaKind, lane: usize, a: f32, b: f32, c: f32) -> f32 {
@@ -1165,43 +1191,9 @@ pub fn evex_fma(
 
     let mut raw = if scalar { src1_bytes } else { [0u8; 64] };
     for lane in 0..num_elems {
-        let s1 = read_lane_u64(&src1_bytes, lane, elem_size);
-        let s2 = read_lane_u64(&src2_bytes, lane, elem_size);
-        let s3 = read_lane_u64(&src3_bytes, lane, elem_size);
-        // x86 FMA: if any source is NaN, the result is that NaN quieted with its
-        // sign+payload preserved (priority src1, src2, src3) — the add/sub/negate
-        // must NOT flip a NaN operand's sign. If no input is NaN but the op is
-        // invalid (e.g. 0*Inf, Inf-Inf), the result is the QNaN indefinite.
-        let out_bits = if fp_is_nan(s1, elem_size) {
-            fp_quiet_nan(s1, elem_size)
-        } else if fp_is_nan(s2, elem_size) {
-            fp_quiet_nan(s2, elem_size)
-        } else if fp_is_nan(s3, elem_size) {
-            fp_quiet_nan(s3, elem_size)
-        } else {
-            let computed = if elem_size == 4 {
-                let (a, b, c) = fma_operands_f32(
-                    order,
-                    f32::from_bits(s1 as u32),
-                    f32::from_bits(s2 as u32),
-                    f32::from_bits(s3 as u32),
-                );
-                fma_result_f32(kind, lane, a, b, c).to_bits() as u64
-            } else {
-                let (a, b, c) = fma_operands_f64(
-                    order,
-                    f64::from_bits(s1),
-                    f64::from_bits(s2),
-                    f64::from_bits(s3),
-                );
-                fma_result_f64(kind, lane, a, b, c).to_bits()
-            };
-            if fp_is_nan(computed, elem_size) {
-                fp_qnan_indefinite(elem_size)
-            } else {
-                computed
-            }
-        };
+        let sources =
+            [&src1_bytes, &src2_bytes, &src3_bytes].map(|src| read_lane_u64(src, lane, elem_size));
+        let out_bits = fma_lane_bits((kind, order), lane, elem_size, sources);
         write_lane_bits(&mut raw, lane, elem_size, out_bits);
     }
 
@@ -1266,19 +1258,10 @@ pub fn evex_fma_fp16(
 
     let mut raw = if scalar { src1_bytes } else { [0u8; 64] };
     for lane in 0..num_elems {
-        let base = lane * elem_size;
-        let src1 = f16_to_f32(u16::from_le_bytes(
-            src1_bytes[base..base + 2].try_into().unwrap(),
-        ));
-        let src2 = f16_to_f32(u16::from_le_bytes(
-            src2_bytes[base..base + 2].try_into().unwrap(),
-        ));
-        let src3 = f16_to_f32(u16::from_le_bytes(
-            src3_bytes[base..base + 2].try_into().unwrap(),
-        ));
-        let (a, b, c) = fma_operands_f32(order, src1, src2, src3);
-        raw[base..base + 2]
-            .copy_from_slice(&f32_to_f16(fma_result_f32(kind, lane, a, b, c)).to_le_bytes());
+        let sources =
+            [&src1_bytes, &src2_bytes, &src3_bytes].map(|src| read_lane_u64(src, lane, elem_size));
+        let out_bits = fma_lane_bits((kind, order), lane, elem_size, sources);
+        write_lane_bits(&mut raw, lane, elem_size, out_bits);
     }
 
     let result = if scalar {
@@ -1448,16 +1431,13 @@ fn fp16_fma_boundary_bits(a_bits: u16, b_bits: u16, c_bits: u16, negate_a: bool)
         return fp_quiet_nan(c_bits as u64, 2) as u16;
     }
 
-    let a = if negate_a {
-        -f16_to_f32(a_bits)
-    } else {
-        f16_to_f32(a_bits)
-    };
-    let computed = a.mul_add(f16_to_f32(b_bits), f16_to_f32(c_bits));
+    let [a, b, c] = [a_bits, b_bits, c_bits].map(|bits| f64::from(f16_to_f32(bits)));
+    let a = if negate_a { -a } else { a };
+    let computed = a.mul_add(b, c);
     if computed.is_nan() {
         fp_qnan_indefinite(2) as u16
     } else {
-        f32_to_f16(computed)
+        f64_to_f16(computed)
     }
 }
 
@@ -1522,10 +1502,12 @@ pub fn evex_fp16_complex(
     for pair in 0..num_pairs {
         let (a_re, a_im) = read_fp16_pair_bits(&src1_bytes, pair);
         let (b_re, b_im) = read_fp16_pair_bits(&src2_bytes, pair);
+        // The multiply forms start with a plain product. Adding negative zero
+        // keeps its sign when it is zero.
         let (acc_re, acc_im) = if accumulate {
             read_fp16_pair_bits(&dest_old, pair)
         } else {
-            (0, 0)
+            (0x8000, 0x8000)
         };
 
         let tmp_re = fp16_fma_boundary_bits(a_re, b_re, acc_re, false);
@@ -1579,12 +1561,12 @@ pub fn evex_4fmaddps(
         ));
     }
 
+    let modrm_start = ctx.cursor;
     let (reg, _rm, is_memory, addr, _) = vcpu.decode_modrm(ctx)?;
     if !is_memory {
-        return Err(Error::Emulator(
-            "EVEX 4FMAPS requires a memory operand".to_string(),
-        ));
+        return vcpu.inject_undefined_instruction();
     }
+    let addr = evex_scaled_disp8_addr(ctx, modrm_start, addr, 16);
 
     let dest = evex_reg_vec(&evex, reg);
     let src_base = ((evex.vvvv ^ 0x0f) | if evex.v_prime { 0 } else { 16 }) & !0x03;
@@ -1594,19 +1576,21 @@ pub fn evex_4fmaddps(
     let dest_old = read_reg_bytes(vcpu, dest, vl_bytes);
     let mut raw = dest_old;
 
+    let kind = if negative {
+        FmaKind::Nmadd
+    } else {
+        FmaKind::Add
+    };
     for lane in 0..num_lanes {
-        let mut acc = f32::from_bits(read_fp_elem(&dest_old, lane, 4) as u32);
+        let mut acc = read_fp_elem(&dest_old, lane, 4);
         for block in 0..4 {
             let src = read_reg_bytes(vcpu, src_base + block as u8, 64);
-            let a = f32::from_bits(read_fp_elem(&src, lane, 4) as u32);
-            let b = f32::from_bits(read_fp_elem(&msrc, block, 4) as u32);
-            acc = if negative {
-                (-a).mul_add(b, acc)
-            } else {
-                a.mul_add(b, acc)
-            };
+            let multiplicand = read_fp_elem(&src, lane, 4);
+            let multiplier = read_fp_elem(&msrc, block, 4);
+            let sources = [acc, multiplicand, multiplier];
+            acc = fma_lane_bits((kind, FmaOrder::Order231), lane, 4, sources);
         }
-        write_lane_bits(&mut raw, lane, 4, acc.to_bits() as u64);
+        write_lane_bits(&mut raw, lane, 4, acc);
     }
 
     let result = if scalar {
@@ -1650,12 +1634,12 @@ pub fn evex_4dpwssd(
         ));
     }
 
+    let modrm_start = ctx.cursor;
     let (reg, _rm, is_memory, addr, _) = vcpu.decode_modrm(ctx)?;
     if !is_memory {
-        return Err(Error::Emulator(
-            "EVEX 4VNNIW requires a memory operand".to_string(),
-        ));
+        return vcpu.inject_undefined_instruction();
     }
+    let addr = evex_scaled_disp8_addr(ctx, modrm_start, addr, 16);
 
     let dest = evex_reg_vec(&evex, reg);
     let src_base = ((evex.vvvv ^ 0x0f) | if evex.v_prime { 0 } else { 16 }) & !0x03;
@@ -1989,7 +1973,7 @@ pub(super) fn evex_reg_vec(evex: &crate::cpu::EvexPrefix, reg: u8) -> u8 {
 
 #[inline]
 fn evex_reg_gpr(evex: &crate::cpu::EvexPrefix, reg: u8) -> u8 {
-    (reg & 0x07) | if evex.r { 0 } else { 8 }
+    evex_reg_vec(evex, reg)
 }
 
 #[inline]
@@ -1999,7 +1983,7 @@ pub(super) fn evex_rm_vec(evex: &crate::cpu::EvexPrefix, rm: u8) -> u8 {
 
 #[inline]
 pub(super) fn evex_rm_gpr(evex: &crate::cpu::EvexPrefix, rm: u8) -> u8 {
-    (rm & 0x07) | if evex.b { 0 } else { 8 }
+    (rm & 7) | (!evex.b as u8) << 3 | (evex.b4 as u8) << 4
 }
 
 #[inline]
@@ -2050,46 +2034,6 @@ pub(super) fn f16_to_f32(bits: u16) -> f32 {
     f32::from_bits(out)
 }
 
-fn f32_to_f16(value: f32) -> u16 {
-    let bits = value.to_bits();
-    let sign = (bits >> 16) & 0x8000;
-    let abs = bits & 0x7fff_ffff;
-    let exp = (abs >> 23) as i32;
-    let mant = abs & 0x007f_ffff;
-
-    if exp == 0xff {
-        if mant == 0 {
-            return (sign | 0x7c00) as u16;
-        }
-        let payload = (mant >> 13).max(1);
-        return (sign | 0x7c00 | payload) as u16;
-    }
-
-    if abs < 0x3300_0000 {
-        return sign as u16;
-    }
-
-    if abs < 0x3880_0000 {
-        let mant24 = mant | 0x0080_0000;
-        let shift = (126 - exp) as u32;
-        let round = 1u32 << (shift - 1);
-        let half_mant = (mant24 + round - 1 + ((mant24 >> shift) & 1)) >> shift;
-        return (sign | half_mant) as u16;
-    }
-
-    let mut half = (abs - 0x3800_0000) >> 13;
-    let remainder = abs & 0x1fff;
-    if remainder > 0x1000 || (remainder == 0x1000 && (half & 1) != 0) {
-        half += 1;
-    }
-
-    if half >= 0x7c00 {
-        (sign | 0x7c00) as u16
-    } else {
-        (sign | half) as u16
-    }
-}
-
 fn fp_bits_to_f64(bits: u64, elem_size: usize) -> f64 {
     match elem_size {
         2 => f16_to_f32(bits as u16) as f64,
@@ -2101,7 +2045,7 @@ fn fp_bits_to_f64(bits: u64, elem_size: usize) -> f64 {
 
 fn f64_to_fp_bits(value: f64, elem_size: usize) -> u64 {
     match elem_size {
-        2 => f32_to_f16(value as f32) as u64,
+        2 => u64::from(f64_to_f16(value)),
         4 => (value as f32).to_bits() as u64,
         8 => value.to_bits(),
         _ => 0,
@@ -2812,87 +2756,7 @@ pub fn evex_packed_fp_to_int(
     Ok(None)
 }
 
-/// VCVTPS2PH store-style EVEX form: destination is ModRM r/m and source is ModRM.reg.
-pub fn evex_packed_fp_convert_store(
-    vcpu: &mut X86_64Vcpu,
-    ctx: &mut InsnContext,
-    src_elem_size: usize,
-    dst_elem_size: usize,
-) -> Result<Option<VcpuExit>> {
-    let evex = ctx.evex.ok_or_else(|| {
-        Error::Emulator("EVEX packed FP conversion store requires EVEX prefix".to_string())
-    })?;
-
-    if evex.vvvv != 0xF {
-        return vcpu.inject_undefined_instruction();
-    }
-    if !matches!(src_elem_size, 2 | 4 | 8) || !matches!(dst_elem_size, 2 | 4 | 8) {
-        return Err(Error::Emulator(
-            "EVEX packed FP conversion store has invalid operands".to_string(),
-        ));
-    }
-
-    let modrm_start = ctx.cursor;
-    let (reg, rm, is_memory, addr, _) = vcpu.decode_modrm(ctx)?;
-    let _imm = ctx.consume_u8()?;
-    let src = evex_reg_vec(&evex, reg);
-    let dest = evex_rm_vec(&evex, rm);
-    let src_vl_bytes = vl_bytes_of(evex.ll);
-    let num_elems = src_vl_bytes / src_elem_size;
-    let dst_bytes = num_elems * dst_elem_size;
-    let dst_vl_bytes = reg_vl_for_bytes(dst_bytes);
-    let addr = if is_memory {
-        evex_scaled_disp8_addr(ctx, modrm_start, addr, dst_bytes)
-    } else {
-        addr
-    };
-    let src_data = read_reg_bytes(vcpu, src, src_vl_bytes);
-
-    let mut raw = [0u8; 64];
-    for lane in 0..num_elems {
-        let value = fp_bits_to_f64(read_lane_u64(&src_data, lane, src_elem_size), src_elem_size);
-        write_lane_bits(
-            &mut raw,
-            lane,
-            dst_elem_size,
-            f64_to_fp_bits(value, dst_elem_size),
-        );
-    }
-
-    let mask = evex_mask(vcpu, evex.aaa, num_elems);
-    if is_memory {
-        if evex.z {
-            return vcpu.inject_undefined_instruction();
-        }
-        for lane in 0..num_elems {
-            if (mask >> lane) & 1 != 0 {
-                let base = lane * dst_elem_size;
-                let mut bytes = [0u8; 8];
-                bytes[..dst_elem_size].copy_from_slice(&raw[base..base + dst_elem_size]);
-                vcpu.write_mem(
-                    addr + base as u64,
-                    u64::from_le_bytes(bytes),
-                    dst_elem_size as u8,
-                )?;
-            }
-        }
-    } else {
-        write_masked_conversion_result(
-            vcpu,
-            &evex,
-            dest,
-            dst_elem_size,
-            dst_vl_bytes,
-            num_elems,
-            &raw,
-        );
-    }
-
-    vcpu.regs.rip += ctx.cursor as u64;
-    Ok(None)
-}
-
-#[derive(Clone, Copy)]
+#[derive(Clone, Copy, Debug)]
 pub enum FpUnaryMathOp {
     GetExp,
     Rcp14,
@@ -2928,7 +2792,12 @@ fn fp_getexp(value: f64) -> f64 {
     } else if value == 0.0 {
         f64::NEG_INFINITY
     } else {
-        value.abs().log2().floor()
+        // log2() rounds a value just below a power of two up to that power.
+        let magnitude = value.abs().to_bits();
+        match magnitude >> 52 {
+            0 => -1011.0 - f64::from(magnitude.leading_zeros()),
+            biased => biased as f64 - 1023.0,
+        }
     }
 }
 
@@ -3021,121 +2890,47 @@ fn fp_getmant_bits(bits: u64, elem_size: usize, imm: u8) -> u64 {
 fn fp_unary_math_result(op: FpUnaryMathOp, value: f64, imm: u8, mxcsr: u32) -> f64 {
     match op {
         FpUnaryMathOp::GetExp => fp_getexp(value),
-        FpUnaryMathOp::Rcp14 => 1.0 / value,
-        FpUnaryMathOp::Rsqrt14 => 1.0 / value.sqrt(),
-        FpUnaryMathOp::Rcp => 1.0 / value,
-        FpUnaryMathOp::Rsqrt => 1.0 / value.sqrt(),
-        FpUnaryMathOp::Exp2 => value.exp2(),
         FpUnaryMathOp::RndScale => {
             let scale = 2.0f64.powi(((imm >> 4) & 0x0f) as i32);
             fp_round_by_imm(value * scale, imm, mxcsr) / scale
         }
-        FpUnaryMathOp::Reduce => {
-            // REDUCE(±Inf) = +0.0 (the naive value - round(value) would be the
-            // invalid inf - inf = NaN). NaN inputs are quieted by the caller.
-            if value.is_infinite() {
-                0.0
-            } else {
-                let scale = 2.0f64.powi(((imm >> 4) & 0x0f) as i32);
-                value - fp_round_by_imm(value * scale, imm, mxcsr) / scale
-            }
-        }
-        FpUnaryMathOp::GetMant => unreachable!("GetMant is handled at the bit level"),
+        FpUnaryMathOp::Rcp14
+        | FpUnaryMathOp::Rsqrt14
+        | FpUnaryMathOp::Rcp
+        | FpUnaryMathOp::Rsqrt
+        | FpUnaryMathOp::Exp2
+        | FpUnaryMathOp::GetMant
+        | FpUnaryMathOp::Reduce => unreachable!("{op:?} is handled at the bit level"),
     }
 }
 
 fn fp_unary_math_bits(op: FpUnaryMathOp, bits: u64, elem_size: usize, imm: u8, mxcsr: u32) -> u64 {
     match (op, elem_size) {
-        (FpUnaryMathOp::Rcp14, 4) => rcp14_f32_bits(bits as u32) as u64,
-        (FpUnaryMathOp::Rsqrt14, 4) => rsqrt14_f32_bits(bits as u32) as u64,
-        (FpUnaryMathOp::Rcp14, 8) => rcp14_f64_bits(bits),
-        (FpUnaryMathOp::Rsqrt14, 8) => rsqrt14_f64_bits(bits),
+        (FpUnaryMathOp::Exp2, _) => SmirInterpreter::x86_exp2_approx(bits, elem_size == 8),
+        // VRCPPH and VRSQRTPH, and the 28-bit estimates of the wider formats.
+        (FpUnaryMathOp::Rcp | FpUnaryMathOp::Rsqrt, 2) => {
+            let square_root = matches!(op, FpUnaryMathOp::Rsqrt);
+            u64::from(SmirInterpreter::x86_fp16_approx(bits as u16, square_root))
+        }
+        (FpUnaryMathOp::Rcp | FpUnaryMathOp::Rsqrt, _) => {
+            let square_root = matches!(op, FpUnaryMathOp::Rsqrt);
+            SmirInterpreter::x86_approx28(bits, elem_size == 8, square_root)
+        }
+        (FpUnaryMathOp::Rcp14, 4) => estimate14::reciprocal(bits, Format::Binary32, mxcsr),
+        (FpUnaryMathOp::Rcp14, 8) => estimate14::reciprocal(bits, Format::Binary64, mxcsr),
+        (FpUnaryMathOp::Rsqrt14, 4) => {
+            estimate14::reciprocal_square_root(bits, Format::Binary32, mxcsr)
+        }
+        (FpUnaryMathOp::Rsqrt14, 8) => {
+            estimate14::reciprocal_square_root(bits, Format::Binary64, mxcsr)
+        }
         (FpUnaryMathOp::GetMant, _) => fp_getmant_bits(bits, elem_size, imm),
+        (FpUnaryMathOp::Reduce, _) => fp_reduce::fp_reduce_bits(bits, elem_size, imm, mxcsr),
         _ => f64_to_fp_bits(
             fp_unary_math_result(op, fp_bits_to_f64(bits, elem_size), imm, mxcsr),
             elem_size,
         ),
     }
-}
-
-fn rcp14_f32_bits(bits: u32) -> u32 {
-    #[cfg(target_arch = "x86_64")]
-    {
-        if std::arch::is_x86_feature_detected!("avx512f") {
-            return unsafe { rcp14_f32_bits_native(bits) };
-        }
-    }
-
-    (1.0f32 / f32::from_bits(bits)).to_bits()
-}
-
-fn rsqrt14_f32_bits(bits: u32) -> u32 {
-    #[cfg(target_arch = "x86_64")]
-    {
-        if std::arch::is_x86_feature_detected!("avx512f") {
-            return unsafe { rsqrt14_f32_bits_native(bits) };
-        }
-    }
-
-    (1.0f32 / f32::from_bits(bits).sqrt()).to_bits()
-}
-
-fn rcp14_f64_bits(bits: u64) -> u64 {
-    #[cfg(target_arch = "x86_64")]
-    {
-        if std::arch::is_x86_feature_detected!("avx512f") {
-            return unsafe { rcp14_f64_bits_native(bits) };
-        }
-    }
-
-    (1.0f64 / f64::from_bits(bits)).to_bits()
-}
-
-fn rsqrt14_f64_bits(bits: u64) -> u64 {
-    #[cfg(target_arch = "x86_64")]
-    {
-        if std::arch::is_x86_feature_detected!("avx512f") {
-            return unsafe { rsqrt14_f64_bits_native(bits) };
-        }
-    }
-
-    (1.0f64 / f64::from_bits(bits).sqrt()).to_bits()
-}
-
-#[cfg(target_arch = "x86_64")]
-#[target_feature(enable = "avx512f")]
-unsafe fn rcp14_f32_bits_native(bits: u32) -> u32 {
-    use std::arch::x86_64::*;
-
-    let src = _mm_set_ss(f32::from_bits(bits));
-    _mm_cvtss_f32(_mm_rcp14_ss(_mm_setzero_ps(), src)).to_bits()
-}
-
-#[cfg(target_arch = "x86_64")]
-#[target_feature(enable = "avx512f")]
-unsafe fn rsqrt14_f32_bits_native(bits: u32) -> u32 {
-    use std::arch::x86_64::*;
-
-    let src = _mm_set_ss(f32::from_bits(bits));
-    _mm_cvtss_f32(_mm_rsqrt14_ss(_mm_setzero_ps(), src)).to_bits()
-}
-
-#[cfg(target_arch = "x86_64")]
-#[target_feature(enable = "avx512f")]
-unsafe fn rcp14_f64_bits_native(bits: u64) -> u64 {
-    use std::arch::x86_64::*;
-
-    let src = _mm_set_sd(f64::from_bits(bits));
-    _mm_cvtsd_f64(_mm_rcp14_sd(_mm_setzero_pd(), src)).to_bits()
-}
-
-#[cfg(target_arch = "x86_64")]
-#[target_feature(enable = "avx512f")]
-unsafe fn rsqrt14_f64_bits_native(bits: u64) -> u64 {
-    use std::arch::x86_64::*;
-
-    let src = _mm_set_sd(f64::from_bits(bits));
-    _mm_cvtsd_f64(_mm_rsqrt14_sd(_mm_setzero_pd(), src)).to_bits()
 }
 
 /// EVEX VMOVD/VMOVQ/VMOVW load form: GPR or memory scalar into XMM, zeroing
@@ -3490,7 +3285,12 @@ pub fn evex_scalar_fp_move(
         return Ok(None);
     }
 
-    let dest = reg_vec;
+    // Opcode 0x11 names the destination in ModRM.rm.
+    let (dest, src2) = match evex_rm_vec(&evex, rm) {
+        _ if is_memory => (reg_vec, reg_vec),
+        rm_vec if store_form => (rm_vec, reg_vec),
+        rm_vec => (reg_vec, rm_vec),
+    };
     let dest_old = read_reg_bytes(vcpu, dest, 16);
     let mut result = [0u8; 64];
 
@@ -3506,7 +3306,6 @@ pub fn evex_scalar_fp_move(
         }
     } else {
         let src1 = (evex.vvvv ^ 0xF) | if evex.v_prime { 0 } else { 16 };
-        let src2 = evex_rm_vec(&evex, rm);
         let src1_bytes = read_reg_bytes(vcpu, src1, 16);
         result[elem_size..16].copy_from_slice(&src1_bytes[elem_size..16]);
         if active {
@@ -4765,19 +4564,7 @@ pub fn evex_int_narrow(
         if evex.z {
             return vcpu.inject_undefined_instruction();
         }
-        for lane in 0..num_elems {
-            if (mask >> lane) & 1 == 0 {
-                continue;
-            }
-            let base = lane * dst_elem_size;
-            let mut bytes = [0u8; 8];
-            bytes[..dst_elem_size].copy_from_slice(&raw[base..base + dst_elem_size]);
-            vcpu.write_mem(
-                addr + base as u64,
-                u64::from_le_bytes(bytes),
-                dst_elem_size as u8,
-            )?;
-        }
+        vcpu.store_elements(addr, dst_elem_size, mask, &raw[..dst_bytes_len])?;
     } else {
         let mut result = [0u8; 64];
         let dest_old = read_reg_bytes(vcpu, dest, dst_reg_vl_bytes);
@@ -4812,10 +4599,7 @@ pub fn evex_extract_chunk(
         .evex
         .ok_or_else(|| Error::Emulator("EVEX extract chunk requires EVEX prefix".to_string()))?;
 
-    if evex.vvvv != 0xF {
-        return vcpu.inject_undefined_instruction();
-    }
-    if evex.broadcast {
+    if evex.vvvv != 0xF || evex.broadcast {
         return vcpu.inject_undefined_instruction();
     }
 
@@ -4851,19 +4635,10 @@ pub fn evex_extract_chunk(
         if evex.z {
             return vcpu.inject_undefined_instruction();
         }
-        for lane in 0..num_elems {
-            if (mask >> lane) & 1 == 0 {
-                continue;
-            }
-            let base = lane * elem_size;
-            let mut bytes = [0u8; 8];
-            bytes[..elem_size].copy_from_slice(&raw[base..base + elem_size]);
-            vcpu.write_mem(
-                addr + base as u64,
-                u64::from_le_bytes(bytes),
-                elem_size as u8,
-            )?;
-        }
+        // Exception class E6NF. All elements must be writable, and the ones
+        // without a mask bit are not written.
+        vcpu.preflight_vector_store(addr, chunk_bytes)?;
+        vcpu.store_elements(addr, elem_size, mask, &raw[..chunk_bytes])?;
     } else {
         let result = apply_evex_mask(vcpu, &evex, dest, chunk_bytes, elem_size, &raw);
         write_vec_vl(vcpu, dest, chunk_bytes, &result);
@@ -5229,9 +5004,7 @@ pub fn evex_broadcast_block(
         ));
     }
     if !is_memory && !allow_reg_source {
-        return Err(Error::Emulator(
-            "EVEX block broadcast form requires memory source".to_string(),
-        ));
+        return vcpu.inject_undefined_instruction();
     }
     let addr = if is_memory {
         evex_scaled_disp8_addr(ctx, modrm_start, addr, block_bytes)

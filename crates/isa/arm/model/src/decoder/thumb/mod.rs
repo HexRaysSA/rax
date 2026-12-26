@@ -174,6 +174,8 @@ impl ThumbDecoder {
                 } else if op2 & 0x78 == 0x38 {
                     // Long multiply, long multiply accumulate, divide
                     Self::decode_32bit_long_multiply_divide(raw)
+                } else if !Self::is_allocated_single_transfer(raw) {
+                    Ok(Self::unallocated_32bit(raw))
                 } else if op2 & 0x67 == 0x01 {
                     // Load byte, memory hints
                     Self::decode_32bit_load_byte(raw)
@@ -833,7 +835,14 @@ impl ThumbDecoder {
                         .with_operand(Operand::RegList(RegisterList::from_mask(reg_list))),
                 )
             }
-            // 0110 011x: CPS (the 010x SETEND forms are not decoded)
+            // 0110 010(1) E: SETEND
+            0b0110 if (raw >> 5) & 0x7 == 0b010 => Ok(DecodedInsn::new(
+                Mnemonic::SETEND,
+                ExecutionState::Thumb,
+                raw as u32,
+                2,
+            )),
+            // 0110 011x: CPS
             0b0110 if (raw >> 5) & 0x7 == 0b011 => Ok(DecodedInsn::new(
                 Mnemonic::CPS,
                 ExecutionState::Thumb,

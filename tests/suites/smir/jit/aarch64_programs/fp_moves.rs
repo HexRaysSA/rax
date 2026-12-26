@@ -488,8 +488,9 @@ mod software_cpu {
     }
 
     #[test]
-    fn unlifted_neighbours_end_the_region_without_losing_it() {
-        // LDR S0 (literal) is not lifted, so the region ends before it.
+    fn unlifted_neighbours_stay_in_the_region() {
+        // LDR S0 (literal) is not lifted. The region has another way to run it
+        // and ends at the breakpoint.
         let program = [
             0x9e67_0021, // fmov d1, x1
             0x9100_0529, // add x9, x9, #1
@@ -500,9 +501,8 @@ mod software_cpu {
         let state = initial_state(0x8123_abcd_4567_fedc);
         let mut native = cpu(half_precision_config(), &program, &state, true);
         let mut direct = cpu(half_precision_config(), &program, &state, false);
-        assert_eq!(native.jit_try_multi_block(NATIVE_BUDGET), 2);
-        assert_eq!(native.get_pc(), CODE_ADDR + 8);
-        step(&mut native);
+        assert_eq!(native.jit_try_multi_block(NATIVE_BUDGET), 3);
+        assert_eq!(native.get_pc(), CODE_ADDR + 12);
         for _ in 0..3 {
             step(&mut direct);
         }

@@ -219,6 +219,7 @@ fn jit_swapgs_state_is_coherent_across_interpreter_callouts() {
     let mut native = test_vcpu(memory);
     for vcpu in [&mut direct, &mut native] {
         vcpu.set_jit_call(true);
+        vcpu.set_jit_chained_calls(false);
         vcpu.sregs.gs.base = 0x0000_7FFF_1234_5000;
         vcpu.kernel_gs_base = 0xFFFF_8000_ABCD_E000;
     }

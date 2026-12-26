@@ -115,8 +115,10 @@ guest installs a map with the solo instruction `trap1(#11)` (`vmnewmap`).
 R0 supplies the logical root address. R1 selects a linked translation list
 (0) or a page table (1). The root must be word aligned. A malformed request
 returns `-1` in R0 and retains the old root. Supported pages range from
-4 KiB to 16 MiB in factors of four. Each access walks the current descriptors,
-so `trap1(#10)` (`vmclrmap`) has no stale translations to evict. The
+4 KiB to 16 MiB in factors of four. Each access of a processor walks the
+current descriptors. Native code of the other processors of the machine can
+keep a translation until `trap1(#10)` (`vmclrmap`) or `trap1(#13)` (`vmcache`),
+which return after all of them left the old one. The
 [HVM specification](https://docs.qualcomm.com/doc/80-NB419-3/80-NB419-3_REV_A_Hexagon_Virtual_Machine_Specification___.pdf#page=32)
 defines both formats in chapter 9 and the calls in Appendix A.
 
@@ -461,13 +463,21 @@ formats that applies, so a V66–V69 Monitor board always writes `RAXHS012`.
 
 ### Comet interrupts
 
-The uniprocessor profile exposes 32 first-level lines. On reset each line
+A virtual machine has 32 first-level lines. On reset each line
 is globally enabled and locally masked, matching the first unmask and
 end-of-interrupt operations in Linux v6.12 `arch/hexagon/kernel/irq_cpu.c`.
 The virtual processor starts with IE clear. `vmintop` (#5) controls masks,
-affinity to processor zero, posting, clearing, status, peek and claim.
+affinity, posting, clearing, status, peek and claim.
 The lowest numbered unmasked pending line wins. Claiming a line clears
 pending and disables that line globally until the guest re-enables it.
+
+Rust callers can put several virtual processors into one machine with
+`HexagonVcpu::attach_hvm_cluster`. The CLI admits one processor for Comet.
+The processors of a cluster share the pending bits and global enables, and
+each of them has its own local enables. Exactly one processor takes a posted
+line. An affinity request moves the local enable to the target and clears it
+in the other processors. It fails for a processor that does not exist. Each
+processor has its own timer, which posts line 3 to the shared controller.
 
 Use `HexagonVcpu::post_hvm_interrupt` or `HexagonHvm::post_interrupt` to
 latch an edge independently of the delivery masks. Delivery waits for a
@@ -481,10 +491,13 @@ vector 7 with the following PC in GELR. See [HVM sections 5 and 6](https://docs.
 
 ### Comet processor and cache services
 
-The UP processor reports HVM version `0x0000_0700` and VP identifier 0.
-The single processor has no scheduling peer, so `vmyield` returns with
-its input registers intact. `vmstart` reports unavailable resources
-with −1. `vmstop` terminates this VP. These choices follow
+A processor reports HVM version `0x0000_0700` and its VP identifier, which is
+0 without a cluster. `vmyield` returns with its input registers intact and
+gives up the time slice of the host thread. `vmstart` gives an offline
+processor of the cluster its first PC, its stack pointer and the map of the
+caller, and returns its identifier. Without an offline processor it returns
+−1. `vmstop` makes the caller available to the next `vmstart`. Without a
+cluster it terminates the machine. These choices follow
 [HVM sections 10.3 and 10.4](https://docs.qualcomm.com/doc/80-NB419-3/80-NB419-3_REV_A_Hexagon_Virtual_Machine_Specification___.pdf#page=40).
 
 The direct CPU and SMIR interpreter have coherent data and instruction
@@ -494,7 +507,8 @@ through 5 walk the virtual byte range in R1 and R2, checking store
 permission on every translation without reading or writing target data.
 The first denied byte raises a precise store protection exception.
 The empty range touches no page. Reserved operations have no cache
-effect and return −1. See [HVM A.2.1](https://docs.qualcomm.com/doc/80-NB419-3/80-NB419-3_REV_A_Hexagon_Virtual_Machine_Specification___.pdf#page=47)
+effect and return −1. In a cluster, the other processors also leave native
+code with old translations before the operation returns. See [HVM A.2.1](https://docs.qualcomm.com/doc/80-NB419-3/80-NB419-3_REV_A_Hexagon_Virtual_Machine_Specification___.pdf#page=47)
 and [Qualcomm minivm cache status handling](https://github.com/qualcomm/hexagonMVM/blob/e48ac0505d2d6f086d58c7b2d2050198d003ba1a/src/cache.rs#L178).
 The latter targets version `0x800` and performs whole-cache operations
 even for address ranges. Its tests also expect a VM index in the VP ID.
@@ -1254,17 +1268,23 @@ and invokes native code. The vCPU handles address translation, rollback and
 retirement. Direct execution, SMIR interpretation and both native emitters
 share the [DECbin probability tables](../../../crates/isa/hexagon/model/src/cabac.rs).
 
-With `smir-jit` on x86-64 or AArch64, `HexagonVcpu::run` attempts to
-compile a packet at O2 on its eighth visit. `step_insn` always uses direct
+With `smir-jit` on x86-64 or AArch64, `HexagonVcpu::run` compiles a
+[region of several packets](#native-regions) on the twelfth visit of its
+first packet. Packets that execute outside of regions are compiled alone on
+their 48th visit. Both use O0, because the other levels multiply the time of a
+compilation and barely change its code. `step_insn` always uses direct
 execution. `step_jit(OptLevel)` requests compilation immediately for one
-packet. The presence of `RAX_NO_JIT` at vCPU construction disables both
-native entry points. `jit_stats()` reports compilations, native completions,
-cache hits, fallbacks and replacements. A failed write claim counts as a
+packet. The presence of `RAX_NO_JIT` at vCPU construction disables all
+native code. `jit_stats()` reports compilations, native completions,
+cache hits, fallbacks and replacements, and the regions with their entries,
+links, packets and callouts, which include those without a packet transaction.
+A failed write claim counts as a
 native completion when the generated code detects it. A memory fault
 before completion counts as neither a completion nor a fallback. A cold
 visit before the threshold leaves the fallback count unchanged.
 
-Fetch, execute permissions and packet admission run on every visit. The
+The rest of this section describes the native code of single packets. For
+them, fetch, execute permissions and packet admission run on every visit. The
 per-vCPU cache compares the PC, all packet words, revision and optimization
 level. A mismatch replaces that entry, including cached rejections. Adding
 a new PC to a full 2,048-entry cache evicts all entries. Neither executable
@@ -1392,6 +1412,177 @@ even when the source vector contains counters. Saturating halfword
 updates leave scalar USR unchanged. The native audit exercises all 465
 register-only HVX encodings at O0, O1 and O2, supplying a consumer for
 temporary assignments and a temporary source for each histogram.
+
+### Native regions
+
+The [region compiler](../../../crates/smir/src/lower/cross/hexagon/region/)
+translates up to 64 packets into one function. A region follows direct jumps,
+calls, both sides of conditional jumps and the hardware loops of
+SA0/LC0 and SA1/LC1. A jump inside of the region stays in native code. An
+indirect jump compares its target with the return addresses and loop starts
+that the region knows. At any other target the region looks for a link to
+the region of that packet and continues there without a return to the vCPU.
+The vCPU adds a link when it has found the next region itself, so 512 links
+hold the calls, returns and jumps that a program currently uses.
+
+Links outlive a system call and the end of a run. After each run, and after a
+store to a page with compiled code, the vCPU compares the pages of all linked
+regions with a copy. If one of them differs, all links of the address space
+start again. They also do this after 64 comparisons, and when the regions have
+more pages than the program needed links in a run. On a Monitor board, a new
+or invalidated line of the instruction cache starts them again.
+
+A packet commits after its last check. A region can therefore stop in front
+of every packet with the exact architectural state. It does so for a memory
+fault, a device access, a second write of the same register, a packet that
+needs the vCPU, and an exhausted packet budget. The vCPU then executes the
+packet as described in the other sections, and the region resumes behind it.
+Each block takes its packets from the budget at once and returns those that
+did not retire.
+The budget ends before the packet at which the next guest timer interrupt or
+the next step of the [DMA engine](monitor.md#user-dma) is
+due, so PCYCLE, UPCYCLE, PKTCOUNT, interrupts and transfers have the values and
+places that they have without native code. The budget also ends with the
+[turn of the CPU](../../development/execution-coordinator.md).
+
+With enabled floating-point traps in USR, a region looks at the sticky flags
+behind each packet that can set them. A new exception with an enabled trap
+makes it leave the packet to the vCPU, which raises the exception.
+
+Loads and stores of plain RAM use a table of 256 pages behind the register
+frame. The vCPU fills it after its own translation and permission checks. The
+values of big-endian data are swapped in registers. A store goes to memory
+directly while no write watch is active. Pages with compiled code, page tables
+or a reservation and pages without read permission stay out of the table for
+stores, so such a store always reaches the vCPU.
+
+Several CPUs can run regions on the same memory at the same time. These are
+the processors of an HVM cluster and all CPUs of a flat machine with
+`--vcpus N`. The
+[order of their accesses](https://docs.qualcomm.com/doc/80-N2040-49/80-N2040-49_REV_AA_Qualcomm_Hexagon_V69_HVX_ProgrammerS_Reference_Manual.pdf)
+is sequentially consistent with whole packets as the unit (V69 HVX, §3.7).
+AArch64 code uses LDAR, STLR and barriers for them. On x86-64, a store is an
+exchange or has a fence behind it. A CPU owns its pointers for direct stores
+only [during native code](../../../crates/memory/src/reservations/). Before a
+CPU compiles a page, reserves it or walks a page table in it, it waits until
+all other CPUs have given up their pointers to the page. Each CPU looks for
+interrupts, new code, changed page tables and new CPUs after 16,384 packets at
+the latest. A scatter that adds to memory uses atomic instructions of the host
+for its elements (V69 HVX, §3.8).
+
+A vCPU keeps up to eight address spaces, each with a page table, links and
+code pages of its own. User and guest mode of a virtual processor are two of
+them, and every page table root and ASID is another. A system call or a
+process switch therefore selects a space and discards nothing. Regions belong
+to the host page of their code, so processes with the same program share them.
+A virtual machine walks its page tables on every access. Its spaces record the
+descriptors of each translation, and a changed descriptor removes only the
+pages that depend on it. A write to the TLB of a Monitor board starts all
+spaces again.
+
+A store into compiled code, `icinva` and `isync` make a region compare its
+instruction words again before its next packet. Monitor boards compare with
+the lines of the modelled instruction cache instead of memory, because old
+lines stay visible until they are invalidated.
+
+Load-locked and store-conditional packets are native while no other CPU can
+observe the reservation. The region keeps it in its frame, and stores of the
+same region test their bytes against it. When a region ends, the reservation
+returns to the monitor of the vCPU.
+
+The threads of one Monitor core take turns. A thread runs regions for up to
+4,096 packets, or until the vCPU has executed 16 packets for it, while its
+peers wait at packet boundaries. It then sees their stores, their TLB and
+instruction cache operations and their reservations.
+
+The most used registers of a region stay in host registers across its
+packets. HVX operations run in the SIMD registers of the host: NEON on
+AArch64, and AVX2 with F16C on x86-64 if the CPU has both. Without them, and
+for the histograms, the code is the loop over 64-bit cells of the single
+packets. Gathers and scatters compute all addresses in SIMD registers and
+then access one element after the other through the page table. They need a
+permitted address range that the vCPU found before. It covers one translation
+of a virtual machine, or the local memory of a Monitor core. The mask of a
+scatter can select single bytes of an element. A packet with an element that
+crosses a page stays with the vCPU.
+
+Some system instructions are native as well. A program without the privilege
+leaves them to the vCPU, which raises the exception.
+
+- Transfers between general registers and G0 to G3.
+- Reads of the supervisor registers S0 to S31, writes of SGP0, SGP1 and ELR,
+  and the exchanges with SGP0 and SGP1.
+- The services `vmsetie`, `vmgetie`, `vmgettime`, `vmsetregs` and `vmgetregs`
+  of a virtual machine. A `vmsetie` that lets a pending interrupt arrive stays
+  with the vCPU, and so do all five while USR.PCGME counts the packets of
+  guest mode, because PKTCOUNT excludes them.
+
+Writes of USR are native unless they change the trap or counter enables.
+
+A read of UPCYCLE, PKTCOUNT, PCYCLE or the time of a virtual machine
+calculates the value. The region adds the packets that it has retired, times
+the step of the counter, to the value at its start. Without the permission a
+counter reads as zero. The vCPU executes writes of these counters and reads
+of UTIMER, whose rate is not a whole number per packet.
+
+Breakpoints and single steps of a debugger keep a vCPU on the path for single
+packets.
+
+`icinva`, `isync` and all other system instructions execute in the vCPU
+between two parts of a region. `trap0`, the other `trap1` services, `rte`,
+`stop`, `wait` and `brkpt` leave the region.
+
+The vCPU executes most of these traps without a packet transaction. It does the
+same for `rte` and for the locked accesses that are not native, if they are
+alone in their packets. It copies no registers for them, because they cannot
+fail after their first effect. Such an instruction takes the full path in front
+of an interrupt or a step of the DMA engine, and if it raises an exception
+itself. On a virtual machine, `vmclrmap`, `vmcache`, `vmwait`, `vmstart` and
+`vmstop` always do.
+
+`RAX_JIT_VERIFY` runs every packet of a region alone, undoes its stores and
+repeats it in the interpreter. A difference in registers, system registers
+included, or in the stored pages ends the process with a report. It does not
+check CPUs that run on the same memory at the same time.
+
+```sh
+cargo test --locked -p rax-isa-hexagon --features smir-jit --lib jit:: -- --nocapture
+```
+
+This command compares regions with the interpreter for every encoding with
+several operands, for random packets and random programs with fixed seeds, and
+for whole programs in user, HVM and Monitor mode. It also compares two writes
+of the same register in one packet for every encoding with a destination.
+
+The random programs take page faults and timer interrupts and transfer system
+registers, and from V68 on the DMA engine copies data and code while they run.
+Some of them also jump through registers, use stack frames, gather and
+scatter, change their own code, cross pages, and switch between address spaces
+and vector contexts. They run at two optimization levels, in both byte orders,
+with the memory order for several CPUs, and in three hardware threads of one
+core that take turns. Other programs run on several processors of a cluster at
+the same time and check the order of their accesses, locks, purged
+translations, interrupts and starts.
+
+The census prints how many encodings of each revision have native code. Another
+test varies the operands of those encodings. Only writes of the cycle and
+packet counters, reads of UTIMER and invalid packets can then be without
+native code. Programs that mix the counters which they read into their results
+check these values in user, HVM and Monitor mode. Random processor states
+compare the traps, services, returns and locked accesses with and without a
+packet transaction.
+
+Six ignored tests measure time. Run them alone, with `--ignored
+--nocapture --test-threads=1` and an optimized test profile:
+
+| Test | Measures |
+|---|---|
+| `speed_of_kernels` | A scalar loop, a loop with calls, HVX filters and table accesses on all paths |
+| `speed_of_an_image` | The flat program image in `RAX_HEXAGON_IMAGE`, at each optimization level and with several slice lengths |
+| `speed_of_compilation` | The time to compile a region and a single packet |
+| `speed_of_systems` | Programs with system calls, page faults, timer interrupts, reads of counters and a Monitor |
+| `speed_of_locked_accesses` | Atomic additions in private memory and in memory shared with another CPU |
+| `speed_of_special_conditions` | Big-endian data, memory shared with another CPU, scatters with masks of bytes, DMA transfers and floating-point traps |
 
 ### Vector memory
 
@@ -1565,7 +1756,7 @@ fault tests exercise additional operands and compare independent results.
 
 ## Known limitations and non-claims
 
-- Comet models a single HVM virtual processor. Linux requires board glue for the UART and the contiguous memory map.
+- The CLI runs Comet with a single HVM virtual processor. Clusters are available to Rust callers. Linux requires board glue for the UART and the contiguous memory map.
 - The public ISA selector stops at `v69`; later-revision prose must be reconciled before it becomes a public claim.
 - QEMU is an implementation reference, not a formal specification.
 - The harness compares an explicit projection of state, not every microarchitectural or unexported detail.

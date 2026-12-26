@@ -84,8 +84,8 @@ impl RiscVLifter {
             h: self.extensions.h,
             svinval: self.extensions.svinval,
             v: self.extensions.v,
-            // The SMIR lifter is the differential-oracle path; it does not lift
-            // vendor custom extensions.
+            // `lift_vendor` adds the vendor extensions. Only their custom
+            // opcodes are lifted.
             xsoteria: false,
             xandes: false,
             xthead: false,
@@ -221,6 +221,8 @@ impl RiscVLifter {
             // OP-V (0x57): vector arithmetic + vset{i}vl{i} configuration. All
             // RVV ops route to the opaque RvVector engine.
             0x57 => self.lift_vector(insn, addr, ctx),
+            // Custom-0, custom-1 and custom-2 hold the vendor extensions.
+            0x0b | 0x2b | 0x5b => self.lift_vendor(insn, addr, ctx),
             _ => Err(LiftError::InvalidEncoding {
                 addr,
                 bytes: insn.to_le_bytes().to_vec(),
@@ -322,18 +324,20 @@ impl RiscVLifter {
                     RvOp::HlvD => (MemWidth::B8, SignExtend::Sign),
                     _ => unreachable!(),
                 };
-                if let Some(dst) = self.def_x_reg(d.rd, ctx) {
-                    ops.push(SmirOp::new(
-                        ctx.next_op_id(),
-                        addr,
-                        OpKind::Load {
-                            dst,
-                            addr: Address::Direct(base),
-                            width,
-                            sign,
-                        },
-                    ));
-                }
+                // x0 suppresses only the register write, not the access.
+                let dst = self
+                    .def_x_reg(d.rd, ctx)
+                    .unwrap_or_else(|| ctx.alloc_vreg());
+                ops.push(SmirOp::new(
+                    ctx.next_op_id(),
+                    addr,
+                    OpKind::Load {
+                        dst,
+                        addr: Address::Direct(base),
+                        width,
+                        sign,
+                    },
+                ));
             }
             RvOp::HsvB | RvOp::HsvH | RvOp::HsvW | RvOp::HsvD => {
                 let width = match d.op {

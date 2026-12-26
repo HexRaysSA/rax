@@ -162,8 +162,14 @@ pub fn narrow(bits: u32, rounding: u8, mxcsr: u32) -> F16Conversion {
         if inexact {
             status |= MXCSR_PRECISION;
         }
-        let tiny = half_mant < 0x0400;
-        if tiny && (mxcsr & MXCSR_UNDERFLOW_MASK == 0 || inexact) {
+        // The exponent has no limit for this decision (Intel SDM Vol. 1,
+        // 4.9.1.5), so a tiny number can still round to the least normal one.
+        let significand = mant24 >> 13;
+        let rest = mant24 & 0x1fff;
+        let reaches_normal = exp == 112
+            && significand == 0x07ff
+            && f16_round_increment(negative, significand, rest, 13, rounding);
+        if !reaches_normal && (mxcsr & MXCSR_UNDERFLOW_MASK == 0 || inexact) {
             status |= MXCSR_UNDERFLOW;
         }
         return F16Conversion {

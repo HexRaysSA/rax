@@ -171,7 +171,13 @@ impl X86_64Lifter {
                 need: imm_offset + 1,
             });
         }
-        let mask_index = bytes[imm_offset] >> 4;
+        // Bit 7 has no effect outside 64-bit mode (Intel SDM Vol. 2, BLENDVPD).
+        let registers = if self.mode == crate::lift::x86_64::X86LiftMode::Mode64 {
+            0x0F
+        } else {
+            0x07
+        };
+        let mask_index = (bytes[imm_offset] >> 4) & registers;
         let next_pc = pc + imm_offset as u64 + 1;
         let mut ops = Vec::new();
         let src2 = if modrm.is_memory {

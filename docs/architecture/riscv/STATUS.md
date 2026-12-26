@@ -59,8 +59,8 @@ family-by-family (32 differential suites in `tests/suites/differential/riscv/vec
 - **Config**: `vsetvli` / `vsetivli` / `vsetvl` (vill, VLMAX, vl clamping)
 - **Integer arithmetic**: add/sub/rsub, and/or/xor, min/max(u), shifts (vv/vx/vi)
 - **Compares** → mask registers (`vmseq` … `vmsgt`)
-- **Merge / move** (`vmerge`, `vmv.v.*`)
-- **Multiply / divide**: `vmul`, `vmulh`/`vmulhu`/`vmulhsu`, `vdivu`/`vdiv`/`vremu`/`vrem` (div-by-zero / signed-overflow corners)
+- **Merge / move** (`vmerge`, `vmv.v.*`, `vfmerge.vfm`, `vfmv.v.f`)
+- **Multiply / divide**: `vmul`, `vmulh`/`vmulhu`/`vmulhsu`, `vmacc`/`vnmsac`/`vmadd`/`vnmsub`, `vdivu`/`vdiv`/`vremu`/`vrem` (div-by-zero / signed-overflow corners)
 - **Fixed-point**: saturating add/sub (`vsadd…`, sets `vxsat`), averaging (`vaadd…`), scaling shifts (`vssrl`/`vssra`), fractional multiply (`vsmul`), narrowing clip (`vnclip…`) — all four `vxrm` rounding modes
 - **Carry/borrow**: `vadc`/`vmadc`/`vsbc`/`vmsbc`
 - **Integer extension**: `vzext`/`vsext` `.vf2/.vf4/.vf8`
@@ -112,15 +112,11 @@ Run with `--backend emulator`.
 
 ### Known limitation (interpreter)
 
-Vector register-group **overlap / alignment illegal-instruction** traps are not
-enforced — `rax` executes some encodings qemu rejects (widening/narrowing/gather
-dest-vs-source overlap, EMUL>1 misalignment). A `PROBE` against qemu showed it
-enforces alignment + source-source different-EEW rules *beyond* the written spec,
-so a spec-faithful checker both over- and under-traps; matching qemu is
-implementation reverse-engineering and was deliberately not shipped (affects only
-illegal encodings no compiler emits). Privileged arch / Sv39 MMU / real
-translation invalidation semantics: see
-[`REMAINING.md`](REMAINING.md).
+[Vector encoding checks](../../../crates/isa/riscv/model/src/vector/validation.rs)
+reject misaligned register groups, EMUL above 8 and the overlaps that the
+specification reserves. QEMU also rejects a few encodings that RAX executes; see
+[`REMAINING.md`](REMAINING.md), which lists the privileged features that are
+missing too.
 Quad-precision **Q** currently has decode/disassembly parity only. Executing Q
 ops traps because the interpreter still stores FP registers as 64-bit values and
 `float.rs` provides soft-float only for F16/F32/F64.
@@ -158,10 +154,10 @@ predate the opaque `RvFp`/`RvIntCrypto` additions):
 
 ### Lifted & verified
 
-- **Integer**: RV64I; **M** — multiply, and **div/rem (64-bit + word) via a
-  non-trapping `Select`-based sequence** (SMIR's `DivS`/`DivU` trap x86-`#DE` on
-  zero; the sequence sanitizes the divisor and selects RISC-V's `/0`→all-ones &
-  `MIN/-1`→`MIN`), plus **`mulhsu`** (= `mulhu − (a<0?b:0)`)
+- **Integer**: RV64I; **M** — multiply, and **div/rem (64-bit + word)** as
+  `DivS`/`DivU`, which for RISC-V registers define `/0`→all-ones with the dividend
+  as remainder and `MIN/-1`→`MIN` with the remainder 0, plus **`mulhsu`**
+  (= `mulhu − (a<0?b:0)`)
 - **A**: LR/SC and all AMOs
 - **C**: **100% complete** — base + Zcb (`c.mul`/`zext`/`sext`/`not`,
   `c.lbu`/`lhu`/`lh`/`sb`/`sh`) + compressed FP load/store (`c.fld`/`c.fsd`)
@@ -202,24 +198,41 @@ The former SMIR-op-set gaps are represented by explicit RISC-V operations:
 - `RvVector` evaluates RVV while explicitly threading the scalar x/f/CSR
   register state required by vector/scalar transfer operations.
 
-These operations are exact in `SmirInterpreter`; `RvIntCrypto`, scalar `RvFp`,
-and `RvVector` also have the bounded helper-backed x86-64 lowering described
-below. The vector boundary transfers the complete scalar, floating-point,
-128-bit vector-register, and vector-CSR state for one instruction.
+These operations are exact in `SmirInterpreter`. Native code computes their
+common cases in line and calls a helper for the others, as described below.
+
+T-Head, Andes, Hazard3 and Xsoteria instructions of the custom opcodes are
+lifted to generic operations in
+[`vendor.rs`](../../../crates/smir/src/lift/riscv/vendor.rs). The T-Head
+data-cache instructions have no effect there, and `th.sync` is a fence. The
+interpreter runs `th.icache.*`, `th.sync.i`, `th.sync.is`, `th.sfence.vmas` and
+the instructions that raise an illegal-instruction exception.
 
 ---
 
-## 3. x86-64 cross-JIT lowering
+## 3. Native lowering
 
-`RiscVX86_64Lowerer` uses an explicit
-`extern "sysv64" fn(*mut RiscVGuestRegs)` ABI;
-it does not reuse the x86-guest identity-register ABI. The 1168-byte state holds
-`x[32]`, `f[32]`, PC, FCSR, exit classification, memory context, scalar
-load/store and atomic helper pointers, pure scalar integer-crypto and
-floating-point helper pointers, `v[32][16]`, `vl`, `vtype`, `vstart`, `vcsr`,
-and the vector helper pointer. Reads of x0 are hard-wired to zero, writes are
-discarded, and the externally visible x0 backing slot is canonicalized on
-entry.
+`RiscVX86_64Lowerer` and `RiscVAarch64Lowerer` use one
+[region compiler](../../../crates/smir/src/lower/cross/riscv/engine/mod.rs).
+It assigns the guest registers and the temporaries of a region to host
+registers, keeps them there across its blocks, and writes a changed register to
+the state only where control leaves the region or a helper needs it. Each host
+supplies an assembler with integer, FP and SIMD operations. A region is an
+`extern "C"` function, or `extern "sysv64"` on x86-64, whose argument is the
+[`RiscVGuestRegs`](../../../crates/smir/src/abi/riscv/registers.rs) of the hart.
+Reads of x0 are hard-wired to zero and writes to it are discarded.
+
+Code for unusual results and lengths, TLB misses and exits is placed after the
+main path. FP arithmetic runs in the rounding mode of the guest and takes the
+inexact flag from the host. A result that needs another flag or a canonical NaN
+is computed again by the helper. A vector instruction that needs the helper in
+the middle continues there from the exact `vstart`.
+
+The [environment](../../../crates/smir/src/lower/cross/riscv/engine/environment.rs)
+of the host follows a write to `frm` only before an operation that depends on the
+rounding mode. The compiler recognizes the values that a write and a later
+restore of `frm` produce, so the pairs that compilers put around single
+conversions change no host register.
 
 When the x86-64 test/runtime binary is translated by Rosetta, released JIT
 mappings are changed to `PROT_NONE` and advised for physical-page discard while
@@ -227,27 +240,43 @@ their virtual addresses remain reserved. This prevents Rosetta from aliasing a
 stale translated block when parallel lowerings rapidly recycle executable
 addresses; native x86-64 and non-macOS execution still unmap normally.
 
-Implemented native scalar families:
+Generated code covers these families on both hosts:
 
 - RV32/RV64 integer move, add/sub, Boolean operations, shifts and rotates;
 - compare/SETcc/select, zero/sign extension, CLZ/CTZ/CPOP, byte/bit reversal;
 - M-extension low/high multiply and quotient/remainder, including totalized
   divide-by-zero and signed-overflow paths that cannot raise host `#DE`;
-- f-register bit moves/sign injection/classification and FCSR CSR access (the
-  generic, rounding-free scalar-FP subset);
-- all 91 scalar `RvFp` operations through a two-register helper result that
-  preserves exact NaN boxing/canonicalization, five rounding modes, accrued
-  `fflags`, half precision, and traps before architectural writes for invalid
-  static or dynamic rounding modes;
-- scalar loads/stores through the guest-memory helper ABI; load returns
-  `{value, success}` and store returns `success`, so a failed access exits at
-  the faulting guest PC with the generic trap classification before committing
-  a destination or any store bytes;
-- A-extension AMO, AMOCAS, and LR/SC through indivisible helper calls; the ABI
-  carries exact operation, width, and memory-order codes and preserves the
-  two-register results. AMO/LR/SC distinguish access completion from the
-  architectural result, while CAS distinguishes fault, compare failure, and
-  swap success; faults exit before result commit;
+- f-register bit moves/sign injection/classification and FCSR CSR access;
+- binary32 and binary64 arithmetic, fused multiply-add, square roots,
+  comparisons, rounding to integral values and conversions whose result is an
+  ordinary number. AArch64 hosts with FP16 compute the same for binary16. An
+  x86-64 host with F16C computes binary16 arithmetic in binary32 and the fused
+  multiply-add in binary64, whose precision suffices for the same result as a
+  single rounding. A binary64 number first becomes a binary32 number whose lowest
+  bit records dropped bits. Vectors use the same methods. The helper handles the
+  other results of the 91 scalar `RvFp` operations, with exact NaN
+  boxing/canonicalization, five rounding modes and accrued `fflags`. It also runs
+  arithmetic whose static rounding mode is not `rne`. Invalid static or dynamic
+  rounding modes trap before architectural writes;
+- AES, carry-less multiply and XPERM with the instructions of the host, and SM4
+  with a table;
+- scalar and vector loads and stores that hit the inline TLB, including unmasked
+  vector accesses to consecutive elements that cross a page. Other accesses call
+  a helper. A failed access exits at the faulting guest PC before it writes a
+  destination or, for a scalar store within one page, any byte. A store that
+  crosses into a page that faults has written the bytes of the first page, as in
+  the interpreter;
+- the trap, status, interrupt-enable and scratch CSRs of machine and supervisor
+  mode, and the change of `SUM` with which kernels surround accesses to user
+  memory;
+- 32-bit and 64-bit AMOs and AMOCAS with the atomic instructions of the host.
+  They call a helper on a page that a hart reserved recently, because they must
+  cancel the reservations they hit. An SC that follows its LR in a region without
+  another memory access in between is a compare-and-swap of the host. Other LR and
+  SC instructions and AMOCAS.Q call helpers, because the reservation belongs to
+  the memory that all harts share;
+- the vector instructions named in the
+  [architecture page](README.md#smir-and-native-execution);
 - direct conditional native CFG, indirect dispatcher exits, exact caller-supplied
   resume PCs for 16-bit compressed instructions, and classified trap/syscall/
   breakpoint exits.
@@ -268,16 +297,24 @@ trap paths. RVV tests cover RV32/RV64 vector configuration, arithmetic,
 integer/floating scalar transfers, vector loads/stores, current SSA scalar
 sources, and the complete vector state round-trip at O0/O2. Scalar, atomic, and
 vector out-of-range accesses are forced through their status paths and checked
-for no register or memory commit; noncanonical statuses fail closed. The
-generated count sequence is baseline x86-64 and does not require host `POPCNT`.
-Remaining native gaps are detailed fault-cause reporting, a production
-dispatcher/helper provider, and architectural vector memory restart/partial-
-completion reporting beyond the current transactional helper failure contract.
+for no register or memory commit; noncanonical statuses fail closed.
 
-The LR/SC reservation is owned by the helper context. Cross-hart or device writes
-must invalidate it in the memory backend; the in-tree differential helper models
-the current single-hart `RiscVCpu` behavior and verifies reservation replacement,
-missing reservations, width/address mismatch, and clearing after SC.
+The [differential tests](../../../crates/isa/riscv/src/jit/tests/differential.rs)
+compare every instruction of the decoder with direct execution on both hosts, for
+RV32 and RV64, once without and once with translations in the inline TLB.
+[`native_lowering`](../../../crates/isa/riscv/tests/native_lowering.rs) varies the
+operands, the rounding modes, the vector types, lengths and masks of integer, FP,
+atomic and vector instructions, and lets accesses cross pages, wrap at the end of
+the address space and fault. Its random loops use more registers than the host has
+and stop after any number of instructions.
+
+The memory backend owns the LR/SC reservation and cancels it when another hart or
+a device writes to the reserved bytes. The differential helper of
+`riscv_x86_64.rs` models a single hart and verifies reservation replacement,
+missing reservations, width/address mismatch, and clearing after SC. The
+[thread tests](../../../crates/user/cpu/src/tests/riscv64_threads.rs) and the
+[machine tests](../../../crates/backend/emulator/src/riscv/cpu/native_machine_tests.rs)
+run native stores, atomics and reservations of several harts at the same time.
 
 ## 4. Commit index (this session, RISC-V-specific)
 
@@ -310,9 +347,7 @@ the interpreter (29 scalar + 32 vector differential suites + ~300k fuzz
 comparisons/run, all at zero divergence vs qemu). The **SMIR lift covers the
 scalar, compressed, atomic, FP, crypto, and vector families**, using explicit
 architecture-exact opaque ops where generic SMIR primitives cannot carry the
-required RISC-V state. The state-backed x86-64 cross-JIT executes the admitted
-scalar integer/control/memory and atomic families directly, and crosses bounded
-helper ABIs for every scalar-FP, integer-crypto, and RVV opaque operation.
-Production dispatcher/helper integration, detailed fault causes, and RVV
-partial-completion/restart reporting remain. Privileged translation/MMU
-execution remains a separate interpreter/VMM scope described in `REMAINING.md`.
+required RISC-V state. Native code on x86-64 and AArch64 executes the scalar
+integer, control, memory and atomic families, ordinary scalar FP and common RVV
+configurations directly, and calls helpers for the rest. Privileged
+translation/MMU execution is described in `REMAINING.md`.

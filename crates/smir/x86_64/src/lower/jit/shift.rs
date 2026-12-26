@@ -3,20 +3,21 @@
 use std::collections::HashMap;
 
 use super::super::*;
+use super::scratch::SCRATCH_BYTES;
 
 impl X86_64Lowerer {
     /// Fuse the exact memory-source `SHLX`/`SHRX`/`SARX` pair emitted by the
-    /// VEX/APX BMI2 lifter. The load helper stages a zero-extended scalar in a
-    /// 16-byte caller-owned stack frame and restores every guest register
-    /// before this method executes the shift.
+    /// VEX/APX BMI2 lifter. The access stages a zero-extended scalar in a
+    /// 16-byte caller-owned stack frame and keeps every guest register before
+    /// this method executes the shift.
     ///
-    /// Safe legacy destination/count pairs use the restored identity register
-    /// map directly. Guest RSP/RBP operands instead use the canonical
-    /// `GuestRegs` snapshot because host RSP owns the native stack and host RBP
-    /// owns the trampoline frame. Both paths execute a classic host variable
-    /// shift under PUSHFQ/POPFQ, matching the existing register-form lowering
-    /// without requiring a host BMI2 feature. A load fault returns at the load
-    /// helper's precise guest frontier before the destination or flags change.
+    /// Safe legacy destination/count pairs use the identity register map
+    /// directly. Guest RSP/RBP and APX EGPR operands are words of `GuestRegs`,
+    /// which saved scratch registers read and write. Both paths execute a
+    /// classic host variable shift under PUSHFQ/POPFQ, matching the existing
+    /// register-form lowering without requiring a host BMI2 feature. A load
+    /// fault returns at the load helper's precise guest frontier before the
+    /// destination or flags change.
     pub(crate) fn try_lower_jit_mem_bmi2_shift_source(
         &mut self,
         block: &SmirBlock,
@@ -118,27 +119,15 @@ impl X86_64Lowerer {
             let mut emitter = X86Emitter::new(&mut self.code);
             emitter.emit_mov_rm(dst_reg, PhysReg::Rsp, 0, width);
         } else {
-            // The helper's successful path already populated the canonical
-            // GuestRegs snapshot. Read the count before committing a possibly
-            // aliasing destination, then restore the complete identity map.
-            self.code.emit_u8(0x50); // preserve guest RAX; source moves to [rsp+8]
-            self.emit_load_state_ptr_rax();
-            {
-                let mut emitter = X86Emitter::new(&mut self.code);
-                emitter.emit_mov_rm(
-                    PhysReg::Rcx,
-                    PhysReg::Rax,
-                    i32::from(count_index) * 8,
-                    OpWidth::W64,
-                );
-            }
-            self.code.emit_u8(0x9C); // pushfq; source is now at [rsp+16]
+            self.emit_begin_scratch();
+            self.emit_scratch_read(PhysReg::Rcx, count_index, OpWidth::W64);
+            self.code.emit_u8(0x9C); // pushfq moves the source up by 8 bytes
             {
                 let mut emitter = X86Emitter::new(&mut self.code);
                 emitter.emit_shift_m_disp(
                     kind.digit(),
                     PhysReg::Rsp,
-                    16,
+                    SCRATCH_BYTES + 8,
                     DispSize::Auto,
                     width,
                     ShiftCount::Cl,
@@ -147,21 +136,10 @@ impl X86_64Lowerer {
             self.code.emit_u8(0x9D); // popfq
             {
                 let mut emitter = X86Emitter::new(&mut self.code);
-                emitter.emit_mov_rm(PhysReg::Rdx, PhysReg::Rsp, 8, width);
+                emitter.emit_mov_rm(PhysReg::Rdx, PhysReg::Rsp, SCRATCH_BYTES, width);
             }
-
-            self.emit_store_gpr_slot_from_reg(dst_index, PhysReg::Rdx, width)?;
-            if dst_index == 5 {
-                let mut emitter = X86Emitter::new(&mut self.code);
-                emitter.emit_mov_mr(PhysReg::Rbp, 0, PhysReg::Rdx, OpWidth::W64);
-            }
-
-            {
-                let mut emitter = X86Emitter::new(&mut self.code);
-                emitter.emit_mov_rr(PhysReg::Rcx, PhysReg::Rax, OpWidth::W64);
-            }
-            self.emit_reload_all(PhysReg::Rcx);
-            self.emit_flag_preserving_stack_pop8();
+            self.emit_scratch_write(dst_index, PhysReg::Rdx);
+            self.emit_end_scratch();
         }
 
         {

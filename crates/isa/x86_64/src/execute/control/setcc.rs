@@ -7,7 +7,7 @@ use crate::cpu::{InsnContext, X86_64Vcpu};
 
 /// SETcc r/m8 (0x0F 0x90-0x9F)
 pub fn setcc(vcpu: &mut X86_64Vcpu, ctx: &mut InsnContext, cc: u8) -> Result<Option<VcpuExit>> {
-    let has_rex = ctx.rex.is_some();
+    let has_rex = ctx.has_any_rex();
     let (_, rm, is_memory, addr, _) = vcpu.decode_modrm(ctx)?;
     let value = if vcpu.check_condition(cc) { 1u8 } else { 0u8 };
 

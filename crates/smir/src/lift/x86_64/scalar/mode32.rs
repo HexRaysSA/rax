@@ -244,21 +244,28 @@ impl X86_64Lifter {
                 flags: FlagUpdate::None,
             },
         );
+        // The sign of the difference tells whether the RPL increases. The store
+        // can fault, so no operation in front of it changes the flags.
+        let difference = ctx.alloc_vreg();
         push(
             &mut ops,
-            OpKind::Cmp {
-                src1: src_rpl,
-                src2: SrcOperand::Reg(dest_rpl),
+            OpKind::Sub {
+                dst: difference,
+                src1: dest_rpl,
+                src2: SrcOperand::Reg(src_rpl),
                 width: OpWidth::W64,
+                flags: FlagUpdate::None,
             },
         );
         let adjusted = ctx.alloc_vreg();
         push(
             &mut ops,
-            OpKind::SetCC {
+            OpKind::Shr {
                 dst: adjusted,
-                cond: Condition::Ugt,
+                src: difference,
+                amount: SrcOperand::Imm(63),
                 width: OpWidth::W64,
+                flags: FlagUpdate::None,
             },
         );
         let dest_hi = ctx.alloc_vreg();
@@ -283,28 +290,29 @@ impl X86_64Lifter {
                 flags: FlagUpdate::None,
             },
         );
-        let final_val = ctx.alloc_vreg();
-        push(
-            &mut ops,
-            OpKind::Select {
-                dst: final_val,
-                cond: adjusted,
-                src_true: adjusted_val,
-                src_false: dest_val,
-                width: OpWidth::W64,
-            },
-        );
-
         if let Some(addr) = mem_addr {
+            // An operand that does not change is not written.
             push(
                 &mut ops,
-                OpKind::Store {
-                    src: final_val,
+                OpKind::PredStore {
+                    src: SrcOperand::Reg(adjusted_val),
+                    cond: adjusted,
                     addr,
                     width: MemWidth::B2,
                 },
             );
         } else {
+            let final_val = ctx.alloc_vreg();
+            push(
+                &mut ops,
+                OpKind::Select {
+                    dst: final_val,
+                    cond: adjusted,
+                    src_true: adjusted_val,
+                    src_false: dest_val,
+                    width: OpWidth::W64,
+                },
+            );
             push(
                 &mut ops,
                 OpKind::Mov {

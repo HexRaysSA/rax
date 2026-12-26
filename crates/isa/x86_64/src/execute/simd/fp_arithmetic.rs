@@ -1,11 +1,28 @@
 //! Legacy scalar/packed SSE arithmetic with guest MXCSR and precise commit.
 
+use super::ordinary::{self, Fields};
 use crate::cpu::{InsnContext, X86_64Vcpu};
 use rax_contracts::VcpuExit;
 use rax_core::error::Result;
 use rax_smir_interpreter::interpret::{SmirInterpreter, X86SimdArithmetic};
 
-/// Evaluate up to four lanes in O(lanes) time and O(1) space. Load the complete
+/// The opcode of `operation` in map 0F.
+fn opcode(operation: X86SimdArithmetic) -> u8 {
+    match operation {
+        X86SimdArithmetic::SquareRoot => 0x51,
+        X86SimdArithmetic::Add => 0x58,
+        X86SimdArithmetic::Multiply => 0x59,
+        X86SimdArithmetic::Subtract => 0x5C,
+        X86SimdArithmetic::Minimum => 0x5D,
+        X86SimdArithmetic::Divide => 0x5E,
+        X86SimdArithmetic::Maximum => 0x5F,
+    }
+}
+
+/// Execute an instruction on ordinary numbers with the arithmetic of the host,
+/// and evaluate its lanes exactly in all other cases.
+///
+/// This takes O(lanes) time and O(1) space for up to four lanes. Load the complete
 /// source before changing MXCSR or XMM state. Intel SDM Vol. 1 section 11.5.3
 /// gives unmasked pre-computation exceptions priority over post-computation
 /// exceptions; an unmasked exception leaves the destination and RIP unchanged.
@@ -14,6 +31,10 @@ pub(super) fn execute(
     ctx: &mut InsnContext,
     operation: X86SimdArithmetic,
 ) -> Result<Option<VcpuExit>> {
+    let fields = Fields::legacy(ctx, 1, opcode(operation));
+    if let Some(result) = ordinary::execute(cpu, ctx, fields) {
+        return result;
+    }
     let (destination, source, is_memory, address, _) = cpu.decode_modrm(ctx)?;
     let scalar = matches!(ctx.rep_prefix, Some(0xf2 | 0xf3));
     let double =

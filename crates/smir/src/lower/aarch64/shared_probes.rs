@@ -1,0 +1,463 @@
+//! Accesses of a block that share one fast-TLB probe.
+//!
+//! The first access of a run probes the fast TLB for all bytes that the run
+//! touches and keeps the host address of the lowest one in a register that the
+//! linked region has taken. The accesses behind it only compare this register
+//! with 0, which stands for a missing translation: the range crosses a page, the
+//! page has no entry, or a callback has run since the probe. An access without a
+//! translation has a probe of its own out of line, and calls the helper if this
+//! one misses as well.
+//!
+//! None of this changes NZCV.
+
+use crate::abi::aarch64::Aarch64GuestRegs;
+use crate::hash::FastHashMap;
+use crate::ir::SmirBlock;
+use crate::ir::ops::{ArmRuntimeOp, OpKind};
+use crate::ir::types::{Address, BlockId, OpWidth, SignExtend, VReg};
+use crate::lower::LowerError;
+use crate::lower::runs::{BlockRuns, Member, Run, lowest_address};
+
+use super::Aarch64Lowerer;
+use super::fast_tlb::{FastTlbAccess, FastTlbProbe, SlowBranchKind};
+
+/// Most runs that can have a host address at the same time.
+pub(super) const MAX_HOST_ADDRESSES: usize = 3;
+
+/// The runs of a block.
+struct BlockProbes {
+    runs: BlockRuns,
+    /// Position of the access of each instruction that has exactly one.
+    accesses: FastHashMap<u64, Option<usize>>,
+}
+
+/// A run whose range has been probed.
+#[derive(Clone, Copy)]
+struct ActiveRun {
+    run: usize,
+    register: u8,
+}
+
+/// The register with the host address that an access uses.
+#[derive(Clone, Copy)]
+pub(super) struct HostAddress {
+    register: u8,
+    /// This access is the one that sets the register.
+    starts: bool,
+}
+
+/// The shared probes of a linked region.
+#[derive(Default)]
+pub(super) struct SharedProbes {
+    blocks: FastHashMap<BlockId, BlockProbes>,
+    /// The registers that hold host addresses.
+    pub(super) registers: Vec<u8>,
+    /// The block that is being lowered.
+    block: Option<BlockId>,
+    active: Vec<ActiveRun>,
+}
+
+/// Whether no run contains accesses on both sides of `kind`. The other
+/// operations work on registers they name.
+fn ends_runs(kind: &OpKind) -> bool {
+    match kind {
+        OpKind::Load { .. }
+        | OpKind::LoadPair { .. }
+        | OpKind::VLoad { .. }
+        | OpKind::Store { .. }
+        | OpKind::StorePair { .. }
+        | OpKind::VStore { .. }
+        | OpKind::ArmRuntime(ArmRuntimeOp::Load { .. })
+        | OpKind::DivU { .. }
+        | OpKind::DivS { .. } => false,
+        _ => {
+            kind.reads_memory()
+                || kind.writes_memory()
+                || kind.has_side_effects() && !kind.has_fp_status_side_effects()
+        }
+    }
+}
+
+impl BlockProbes {
+    /// The runs of `block`, or `None` if it has none.
+    fn new(block: &SmirBlock) -> Option<Self> {
+        let runs = BlockRuns::new(block, ends_runs);
+        if runs.is_empty() {
+            return None;
+        }
+        let mut accesses = FastHashMap::default();
+        for (position, op) in block.ops.iter().enumerate() {
+            if op.kind.reads_memory() || op.kind.writes_memory() {
+                accesses
+                    .entry(op.guest_pc)
+                    .and_modify(|only| *only = None)
+                    .or_insert(Some(position));
+            }
+        }
+        Some(Self { runs, accesses })
+    }
+}
+
+impl SharedProbes {
+    pub(super) fn new<'a>(blocks: impl Iterator<Item = &'a SmirBlock>) -> Self {
+        Self {
+            blocks: blocks
+                .filter_map(|block| Some((block.id, BlockProbes::new(block)?)))
+                .collect(),
+            ..Self::default()
+        }
+    }
+
+    /// Offset of the TLB pointer for the access at `position` of `block`, which
+    /// uses the one at `own` by itself. `None` if the access needs no probe.
+    pub(super) fn probed_table(&self, block: BlockId, position: usize, own: i32) -> Option<i32> {
+        let runs = self.blocks.get(&block).map(|block| &block.runs);
+        let member = runs.and_then(|runs| runs.member(position).map(|member| (runs, member)));
+        match member {
+            Some((runs, _)) if runs.follows(position) => None,
+            Some((runs, member)) if runs.run(&member).writes => {
+                Some(Aarch64GuestRegs::WRITE_TLB_PTR_OFFSET)
+            }
+            _ => Some(own),
+        }
+    }
+
+    /// Number of probes in `block` that each further register for host
+    /// addresses saves.
+    pub(super) fn saved_probes(&self, block: BlockId) -> [u64; MAX_HOST_ADDRESSES] {
+        let Some(block) = self.blocks.get(&block) else {
+            return [0; MAX_HOST_ADDRESSES];
+        };
+        std::array::from_fn(|registers| {
+            block.runs.shared_accesses(registers + 1) - block.runs.shared_accesses(registers)
+        })
+    }
+
+    /// Note that the next operations are those of `block`, or that they belong
+    /// to no block.
+    pub(super) fn begin_block(&mut self, block: Option<BlockId>) {
+        self.block = block;
+        self.active.clear();
+    }
+
+    /// The run of the access of `bytes` bytes at `guest_pc` in the current block.
+    fn member(&self, guest_pc: u64, bytes: u32) -> Option<(Member, Run)> {
+        let block = self.blocks.get(&self.block?)?;
+        let position = (*block.accesses.get(&guest_pc)?)?;
+        let member = block.runs.member(position)?;
+        (member.bytes == bytes).then(|| (member, block.runs.run(&member)))
+    }
+
+    /// The register with the host address of `run` for its access `member`.
+    fn held_address(&mut self, member: &Member, run: &Run) -> Option<u8> {
+        let index = self
+            .active
+            .iter()
+            .position(|active| active.run == member.run)?;
+        let register = self.active[index].register;
+        if run.last == member.position {
+            self.active.remove(index);
+        }
+        Some(register)
+    }
+
+    /// A register for the host address of the run of `member`.
+    fn start_run(&mut self, member: &Member) -> Option<u8> {
+        let register = self.registers.iter().copied().find(|register| {
+            self.active
+                .iter()
+                .all(|active| active.register != *register)
+        })?;
+        self.active.push(ActiveRun {
+            run: member.run,
+            register,
+        });
+        Some(register)
+    }
+}
+
+impl Aarch64Lowerer {
+    /// The probe of an access that shares its translation with others, or `None`
+    /// if it has to translate its own address. The access transfers `bytes`
+    /// bytes in `elements` elements.
+    pub(super) fn try_emit_shared_probe(
+        &mut self,
+        guest_pc: u64,
+        addr: &Address,
+        operands: &[VReg],
+        bytes: u32,
+        elements: u32,
+    ) -> Result<Option<FastTlbProbe>, LowerError> {
+        let Some(linked) = &mut self.linked else {
+            return Ok(None);
+        };
+        let probes = &mut linked.probes;
+        let Some((member, run)) = probes.member(guest_pc, bytes) else {
+            return Ok(None);
+        };
+
+        let (mut probe, register) = if let Some(register) = probes.held_address(&member, &run) {
+            (self.emit_held_address(register, operands)?, register)
+        } else {
+            if run.last == member.position {
+                return Ok(None);
+            }
+            let Some(lowest) = lowest_address(addr, &member) else {
+                return Ok(None);
+            };
+            let Some(register) = probes.start_run(&member) else {
+                return Ok(None);
+            };
+            let table = if run.writes {
+                Aarch64GuestRegs::WRITE_TLB_PTR_OFFSET
+            } else {
+                Aarch64GuestRegs::READ_TLB_PTR_OFFSET
+            };
+            let mut probe =
+                self.emit_range_probe(table, &lowest, operands, run.span, false, Some(register))?;
+            probe.shared = Some(HostAddress {
+                register,
+                starts: true,
+            });
+            (probe, register)
+        };
+
+        let unit = bytes / elements;
+        if member.offset % unit == 0 {
+            probe.offset = member.offset / unit;
+        } else {
+            let own = probe.scratches.registers[1];
+            let offset = i64::from(member.offset);
+            self.emit_addsub_imm(own, register, offset, false, false, OpWidth::W64)?;
+            probe.host_addr = own;
+        }
+        Ok(Some(probe))
+    }
+
+    /// Use the host address in `register`, or branch away if it is 0.
+    fn emit_held_address(
+        &mut self,
+        register: u8,
+        operands: &[VReg],
+    ) -> Result<FastTlbProbe, LowerError> {
+        let avoid = self.physical_registers(operands.iter().copied());
+        let scratches = self.take_scratches(&avoid, 3, true)?;
+        let free = [scratches.registers[2], scratches.registers[0]];
+        let missing = self.code.position();
+        self.emit(0xb400_0000 | u32::from(register)); // cbz register, slow
+        Ok(FastTlbProbe {
+            scratches,
+            host_addr: register,
+            offset: 0,
+            free,
+            branch_sites: vec![(missing, SlowBranchKind::Cbz(register))],
+            shared: Some(HostAddress {
+                register,
+                starts: false,
+            }),
+        })
+    }
+
+    /// Perform an access whose run has no translation, with a probe of its own.
+    /// No block is being lowered.
+    pub(super) fn emit_access_alone(
+        &mut self,
+        guest_pc: u64,
+        addr: &Address,
+        access: FastTlbAccess,
+        address: HostAddress,
+    ) -> Result<(), LowerError> {
+        if address.starts {
+            self.emit_mov_imm(address.register, 0, OpWidth::W64)?;
+        }
+        let emitted = match access {
+            FastTlbAccess::Load { dst, width, sign } => {
+                self.try_emit_jit_mem_fast_tlb(guest_pc, true, dst, addr, width, sign)?
+            }
+            FastTlbAccess::Store { src, width } => {
+                let sign = SignExtend::Zero;
+                self.try_emit_jit_mem_fast_tlb(guest_pc, false, src, addr, width, sign)?
+            }
+            FastTlbAccess::LoadPair { dsts, width } => {
+                self.try_emit_fast_tlb_gpr_pair(guest_pc, dsts, addr, width, true)?
+            }
+            FastTlbAccess::StorePair { srcs, width } => {
+                self.try_emit_fast_tlb_gpr_pair(guest_pc, srcs, addr, width, false)?
+            }
+            FastTlbAccess::VectorLoad { dst, width } => {
+                self.lower_checked_vector_access(guest_pc, dst, addr, width, true)?;
+                true
+            }
+            FastTlbAccess::VectorStore { src, width } => {
+                self.lower_checked_vector_access(guest_pc, src, addr, width, false)?;
+                true
+            }
+            FastTlbAccess::VectorPair {
+                registers,
+                width,
+                is_load,
+            } => {
+                self.lower_checked_vector_pair(guest_pc, registers, addr, width, is_load)?;
+                true
+            }
+            FastTlbAccess::Swap(_)
+            | FastTlbAccess::Host(_)
+            | FastTlbAccess::Instruction { .. }
+            | FastTlbAccess::ClearExclusive => false,
+        };
+        if emitted {
+            return Ok(());
+        }
+        Err(LowerError::UnsupportedOp {
+            op: format!("AArch64 access {access:?} without a shared translation"),
+        })
+    }
+
+    /// Leave no host address, because a callback can have changed the
+    /// translations.
+    pub(super) fn emit_forget_translations(&mut self) -> Result<(), LowerError> {
+        let registers = self
+            .linked
+            .as_ref()
+            .map_or_else(Vec::new, |linked| linked.probes.registers.clone());
+        for register in registers {
+            self.emit_mov_imm(register, 0, OpWidth::W64)?;
+        }
+        Ok(())
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::ir::ops::SmirOp;
+    use crate::ir::types::{ArchReg, ArmReg, DispSize, FunctionId, MemWidth, OpId};
+    use crate::ir::{SmirFunction, Terminator};
+    use crate::lower::SmirLowerer;
+    use crate::lower::aarch64::A64LinkedRegion;
+
+    fn x(number: u8) -> VReg {
+        VReg::Arch(ArchReg::Arm(ArmReg::X(number)))
+    }
+
+    fn load(base: u8, offset: i64) -> OpKind {
+        OpKind::Load {
+            dst: x(0),
+            addr: Address::BaseOffset {
+                base: x(base),
+                offset,
+                disp_size: DispSize::Auto,
+            },
+            width: MemWidth::B8,
+            sign: SignExtend::Zero,
+        }
+    }
+
+    /// One block with the given operations and their guest PCs.
+    fn probes(ops: Vec<(u64, OpKind)>, registers: &[u8]) -> SharedProbes {
+        let mut block = SmirBlock::new(BlockId(0), 0);
+        for (index, (pc, kind)) in ops.into_iter().enumerate() {
+            block.push_op(SmirOp::new(OpId(index as u16), pc, kind));
+        }
+        let mut probes = SharedProbes::new([&block].into_iter());
+        probes.registers = registers.to_vec();
+        probes.begin_block(Some(block.id));
+        probes
+    }
+
+    /// Number of TLB entries that the code of a block with `accesses` reads if no
+    /// access takes a slow path.
+    fn probes_of(accesses: Vec<OpKind>) -> usize {
+        let mut block = SmirBlock::new(BlockId(0), 0x1000);
+        for (index, kind) in accesses.into_iter().enumerate() {
+            let pc = 0x1000 + 4 * index as u64;
+            block.push_op(SmirOp::new(OpId(index as u16), pc, kind));
+        }
+        block.set_terminator(Terminator::Branch { target: BlockId(1) });
+        let mut function = SmirFunction::new(FunctionId(0), BlockId(0), 0x1000);
+        function.blocks = vec![block, SmirBlock::new(BlockId(1), 0x2000)];
+
+        let mut lowerer = Aarch64Lowerer::new();
+        lowerer.set_hybrid_state_regs(true);
+        lowerer.set_mem_helpers(true);
+        lowerer.set_fast_tlb(true);
+        lowerer.set_native_exits([(BlockId(1), 0x2000)].into());
+        lowerer.set_linked_region(A64LinkedRegion {
+            entry_pc: 0x1000,
+            longest_pass: 100,
+            ..Default::default()
+        });
+        let result = lowerer.lower_function(&function).expect("lower the block");
+        let code = lowerer.finalize().expect("finalize the code");
+        let block = result.block_offsets[&BlockId(0)]..result.block_offsets[&BlockId(1)];
+        code[block]
+            .chunks_exact(4)
+            .map(|word| u32::from_le_bytes(word.try_into().unwrap()))
+            .filter(|word| word & 0xffff_8000 == 0xa940_0000) // ldp x, x, [x]
+            .count()
+    }
+
+    #[test]
+    fn a_run_has_one_probe() {
+        let near = |base: u8| (0..4).map(move |index| load(base, 8 * index));
+        assert_eq!(probes_of(vec![load(1, 0)]), 1);
+        assert_eq!(probes_of(near(1).collect()), 1);
+        assert_eq!(probes_of(near(1).chain(near(2)).collect()), 2);
+        // Accesses of different objects or far from each other.
+        assert_eq!(probes_of((1..5).map(|base| load(base, 0)).collect()), 4);
+        assert_eq!(probes_of(vec![load(1, 0), load(1, 256)]), 2);
+    }
+
+    #[test]
+    fn an_instruction_with_several_accesses_translates_each_of_them() {
+        let probes = probes(
+            vec![
+                (0, load(1, 0)),
+                (4, load(1, 8)),
+                (4, load(1, 16)),
+                (8, load(1, 24)),
+            ],
+            &[9],
+        );
+        assert!(probes.member(0, 8).is_some());
+        assert!(probes.member(4, 8).is_none());
+        assert!(probes.member(8, 8).is_some());
+        assert!(probes.member(8, 4).is_none());
+        assert!(probes.member(12, 8).is_none());
+    }
+
+    #[test]
+    fn a_register_is_free_again_after_the_last_access_of_a_run() {
+        let mut probes = probes(
+            vec![
+                (0, load(1, 0)),
+                (4, load(2, 0)),
+                (8, load(1, 8)),
+                (12, load(2, 8)),
+                (16, load(2, 16)),
+            ],
+            &[9],
+        );
+        let (first, run) = probes.member(0, 8).unwrap();
+        assert_eq!(probes.held_address(&first, &run), None);
+        assert_eq!(probes.start_run(&first), Some(9));
+        let (other, _) = probes.member(4, 8).unwrap();
+        assert_eq!(probes.start_run(&other), None);
+        let (last, run) = probes.member(8, 8).unwrap();
+        assert_eq!(probes.held_address(&last, &run), Some(9));
+        assert_eq!(probes.held_address(&last, &run), None);
+        let (other, _) = probes.member(12, 8).unwrap();
+        assert_eq!(probes.start_run(&other), Some(9));
+        assert_eq!(probes.saved_probes(BlockId(0)), [2, 1, 0]);
+    }
+
+    #[test]
+    fn an_interpreted_instruction_ends_the_runs() {
+        let execute = OpKind::ArmRuntime(ArmRuntimeOp::Execute {
+            raw: 0xd503_201f,
+            target: None,
+        });
+        let probes = probes(vec![(0, load(1, 0)), (4, execute), (8, load(1, 8))], &[9]);
+        assert!(probes.blocks.is_empty());
+    }
+}

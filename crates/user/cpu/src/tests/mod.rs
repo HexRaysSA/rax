@@ -1356,6 +1356,13 @@ fn rv_discarding_native_code_empties_the_jit_cache() {
     cpu.core_mut().set_pc(CODE);
     assert_eq!(cpu.run(100), first);
     assert!(cpu.core().jit_stats().cache_entries > 0, "compiled again");
+
+    // Changes by other threads keep the code whose instructions are the same.
+    let compiled = cpu.core().jit_stats().cache_misses;
+    cpu.refresh_native_code();
+    cpu.core_mut().set_pc(CODE);
+    assert_eq!(cpu.run(100), first);
+    assert_eq!(cpu.core().jit_stats().cache_misses, compiled);
 }
 
 #[cfg(all(
@@ -1855,7 +1862,15 @@ fn a64_pauth_thread_clone_inherits_keys_controls_and_precise_faults() {
 }
 
 mod aarch64_reservations;
+mod aarch64_threads;
 mod jit_differential;
+#[cfg(all(
+    feature = "smir-jit",
+    any(target_arch = "x86_64", target_arch = "aarch64")
+))]
+mod riscv64_random;
+mod riscv64_threads;
+mod x86_64_mappings;
 
 #[test]
 fn a64_el0_id_registers_require_operating_system_emulation() {

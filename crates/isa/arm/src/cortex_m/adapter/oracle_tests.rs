@@ -49,8 +49,49 @@ fn read(mem: &GuestMemoryMmap, addr: u64, len: usize) -> Vec<u8> {
     bytes
 }
 
+/// Runs `vcpu` one instruction at a time up to one of the addresses `stops`.
+fn run_in_steps(vcpu: &mut CortexMVcpu, stops: [u32; 2]) -> Result<()> {
+    for _ in 0..64 {
+        if stops.contains(&(vcpu.current_pc() as u32)) {
+            break;
+        }
+        vcpu.step_insn()?;
+    }
+    Ok(())
+}
+
+/// Runs `vcpu` as native code up to one of the addresses `stops`. A BKPT
+/// replaces the instruction at the first one and ends the region there.
+/// Adds the instructions that native code executed to `native`.
+#[cfg(all(
+    feature = "smir-jit",
+    any(target_arch = "aarch64", target_arch = "x86_64")
+))]
+fn run_natively(vcpu: &mut CortexMVcpu, stops: [u32; 2], native: &mut u64) -> Result<()> {
+    vcpu.memory
+        .write_obj(0xBE00u16, GuestAddress(stops[0].into()))
+        .unwrap();
+    crate::cortex_m::jit::tests::compile_eagerly(&mut vcpu.cpu);
+    while !stops.contains(&(vcpu.current_pc() as u32)) {
+        let progress = vcpu.cpu.execute(64, false);
+        match progress.stop {
+            Some(stop) if stops.contains(&stop.pc) => break,
+            Some(stop) => {
+                vcpu.finish(stop)?;
+            }
+            None => break,
+        }
+    }
+    *native += vcpu.cpu.jit.as_ref().unwrap().stats.native;
+    Ok(())
+}
+
 /// Runs one case and describes every difference from the oracle.
-fn replay(doc: &Value, case: &Value) -> Vec<String> {
+fn replay(
+    doc: &Value,
+    case: &Value,
+    run: &mut dyn FnMut(&mut CortexMVcpu, [u32; 2]) -> Result<()>,
+) -> Vec<String> {
     let data_base = doc["data_base"].as_u64().unwrap();
     let stack_base = doc["stack_base"].as_u64().unwrap();
     let data_pattern = hex(doc["data_pattern"].as_str().unwrap());
@@ -90,17 +131,7 @@ fn replay(doc: &Value, case: &Value) -> Vec<String> {
     vcpu.set_state(&CpuState::cortex_m(regs, Default::default()))
         .unwrap();
 
-    let mut error = None;
-    for _ in 0..64 {
-        let pc = vcpu.current_pc() as u32;
-        if pc == end || pc == fault_handler {
-            break;
-        }
-        if let Err(e) = vcpu.step_insn() {
-            error = Some(e);
-            break;
-        }
-    }
+    let error = run(&mut vcpu, [end, fault_handler]).err();
     let CpuState::CortexM(state) = vcpu.get_state().unwrap() else {
         unreachable!()
     };
@@ -170,6 +201,26 @@ fn replay(doc: &Value, case: &Value) -> Vec<String> {
 
 #[test]
 fn cortex_m4_matches_the_qemu_oracle() {
+    compare_all(&[], &mut run_in_steps);
+}
+
+#[cfg(all(
+    feature = "smir-jit",
+    any(target_arch = "aarch64", target_arch = "x86_64")
+))]
+#[test]
+fn native_code_matches_the_qemu_oracle() {
+    // These load the instruction that the BKPT replaces.
+    let excluded = ["ldrb.w r3, [pc, #3]", "ldrd r3, r4, [pc, #-4]"];
+    let mut native = 0;
+    compare_all(&excluded, &mut |vcpu, stops| {
+        run_natively(vcpu, stops, &mut native)
+    });
+    assert!(native >= 1_800, "{native} instructions in native code");
+}
+
+/// Compares every case except those with a text in `excluded`.
+fn compare_all(excluded: &[&str], run: &mut dyn FnMut(&mut CortexMVcpu, [u32; 2]) -> Result<()>) {
     let doc: Value = serde_json::from_str(ORACLE).unwrap();
     let cases = doc["cases"].as_array().unwrap();
     // The corpus is not vacuous: every instruction class, both results.
@@ -181,7 +232,10 @@ fn cortex_m4_matches_the_qemu_oracle() {
     assert!(faults >= 20, "{faults} fault cases");
     let mut failures = Vec::new();
     for case in cases {
-        let diffs = replay(&doc, case);
+        if excluded.contains(&case["text"].as_str().unwrap()) {
+            continue;
+        }
+        let diffs = replay(&doc, case, run);
         if !diffs.is_empty() {
             failures.push(format!(
                 "{:?} (state {}): {}",

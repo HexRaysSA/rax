@@ -219,6 +219,9 @@ fn compiled_cpuid_and_verified_msr_accesses_use_the_owning_cpu_identity_and_stat
             .jit_compile_region()
             .unwrap()
             .expect("CPUID native region");
+        // No store to the code is outstanding, so CPUID does not end the region.
+        cpu.jit_register_source(&region);
+        cpu.serialize_instructions();
         cpu.jit_run_region_native(&region);
         assert_eq!(cpu.regs.rip, 4);
         assert_eq!(cpu.regs.rbx >> 24, u64::from(id));

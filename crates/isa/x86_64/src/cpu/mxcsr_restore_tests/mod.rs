@@ -204,6 +204,65 @@ fn direct_mxcsr_restore_selection_distinguishes_standard_and_compacted_forms() {
 }
 
 #[test]
+fn fxsave_reports_its_faults_before_it_writes_the_area() {
+    for (cr0, address, vector) in [
+        (1u64 << 2, AREA, 7),
+        (1 << 3, AREA, 7),
+        (0, AREA + 8, 13),
+        (1 << 2, AREA + 8, 7),
+    ] {
+        let (mut vcpu, memory) = cpu(Restore::Fx, false);
+        memory
+            .write_slice(&[0x0F, 0xAE, 0x03], GuestAddress(CODE))
+            .unwrap();
+        vcpu.sregs.cr0 |= cr0;
+        vcpu.regs.rbx = address;
+        let before = vcpu.read_bytes(AREA, 528).unwrap();
+        fault(&mut vcpu, vector);
+        assert_eq!(vcpu.read_bytes(AREA, 528).unwrap(), before);
+    }
+}
+
+#[test]
+fn x87_pointers_have_64_bits_only_with_rex_w() {
+    const INSTRUCTION: u64 = 0x1122_3344_5566_7788;
+    const DATA: u64 = 0x8877_6655_4433_2211;
+    for rex_w in [false, true] {
+        let expected = if rex_w {
+            (INSTRUCTION, DATA)
+        } else {
+            (INSTRUCTION & 0xFFFF_FFFF, DATA & 0xFFFF_FFFF)
+        };
+        for kind in [
+            Restore::Fx,
+            Restore::Standard,
+            Restore::Compacted,
+            Restore::Supervisor,
+        ] {
+            let (mut vcpu, memory) = cpu(kind, rex_w);
+            put(&memory, AREA + 8, INSTRUCTION, 8);
+            put(&memory, AREA + 16, DATA, 8);
+            assert!(vcpu.step().unwrap().is_none());
+            let loaded = (vcpu.fpu.instr_ptr, vcpu.fpu.data_ptr);
+            assert_eq!(loaded, expected, "{kind:?}, REX.W={rex_w}");
+        }
+        // FXSAVE, XSAVE and XSAVEC to [RBX].
+        for save in [[0x0F, 0xAE, 0x03], [0x0F, 0xAE, 0x23], [0x0F, 0xC7, 0x23]] {
+            let (mut vcpu, memory) = cpu(Restore::Fx, false);
+            let bytes: Vec<u8> = rex_w.then_some(0x48).into_iter().chain(save).collect();
+            memory.write_slice(&bytes, GuestAddress(CODE)).unwrap();
+            assert!(vcpu.step().unwrap().is_none());
+            let stored = [8, 16].map(|offset| vcpu.read_mem64(AREA + offset).unwrap());
+            assert_eq!(
+                (stored[0], stored[1]),
+                expected,
+                "{save:02X?}, REX.W={rex_w}"
+            );
+        }
+    }
+}
+
+#[test]
 fn direct_mxcsr_restore_ignores_invalid_memory_when_mxcsr_is_unselected_or_initialized() {
     for (kind, requested, xstate, expected) in [
         (Restore::Standard, 1, 1, ORIGINAL_MXCSR),

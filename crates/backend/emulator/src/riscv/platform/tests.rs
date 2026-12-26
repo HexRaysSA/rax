@@ -197,7 +197,7 @@ fn idle_timer_deadline_handles_fractional_phase_and_clock_epoch_wrap() {
         (0, u64::MAX, None),
     ] {
         clock.restore_checkpoint_state(&saved).unwrap();
-        platform.state.lock().unwrap().registers.clint.offset = offset;
+        platform.controllers().unwrap().registers.clint.offset = offset;
         write(&platform, COMPARE, compare, 8);
         assert!(!clint_signals(&platform, 0).unwrap().2);
         assert_eq!(platform.next_timer_assertion(0).unwrap(), delay);
@@ -229,6 +229,91 @@ fn timer_halves_and_writable_time_preserve_other_bits_and_wrap() {
     assert_eq!(read(&platform, TIME, 8), 0);
     assert!(!clint_signals(&platform, 0).unwrap().2);
 }
+/// The harts sample a copy of the controllers. It has to follow every change.
+#[test]
+fn sampled_inputs_follow_every_change_of_the_controllers() {
+    const HARTS: u8 = 2;
+    let clock = Arc::new(TimingContext::with_mode(ClockMode::Retired));
+    let platform = Platform::new(HARTS, 0x8000000, clock.clone(), true).unwrap();
+    let check = |change: &str| {
+        let registers = platform.checkpoint().unwrap().unwrap();
+        let ticks = clock.counter_ticks(FREQUENCY_HZ);
+        for hart in 0..HARTS {
+            let sampled = platform.signals(u32::from(hart)).unwrap().unwrap();
+            let expected = registers.signals_at(usize::from(hart), ticks).unwrap();
+            assert_eq!(sampled.time, expected.time, "{change}, hart {hart}");
+            assert_eq!(sampled.software, expected.software, "{change}, hart {hart}");
+            assert_eq!(sampled.timer, expected.timer, "{change}, hart {hart}");
+            assert_eq!(sampled.external, expected.external, "{change}, hart {hart}");
+        }
+        assert_eq!(platform.time_after(0), Some(registers.clint.time(ticks)));
+    };
+    let plic = |offset: u64, value: u32| {
+        platform
+            .write(PLIC_BASE + offset, &value.to_le_bytes())
+            .unwrap();
+    };
+    let external = |hart: u32| platform.signals(hart).unwrap().unwrap().external;
+
+    check("reset");
+    write(&platform, 4, 1, 4);
+    check("software interrupt of hart 1");
+    assert!(platform.signals(1).unwrap().unwrap().software);
+    write(&platform, COMPARE, 5, 8);
+    check("timer of hart 0");
+    platform.sbi_set_timer(1, 0);
+    check("SBI timer of hart 1");
+    assert!(platform.signals(1).unwrap().unwrap().timer);
+    write(&platform, TIME, 77, 8);
+    check("written time");
+    clock.advance_retired(900).unwrap();
+    check("advanced time");
+    write(&platform, 4, 0, 4);
+    check("cleared software interrupt");
+    platform.sbi_send_ipi(1, 0);
+    check("SBI software interrupt of hart 0");
+    assert!(platform.signals(0).unwrap().unwrap().software);
+
+    // Source 3 has priority 1 and is enabled in the supervisor context of
+    // hart 0 only.
+    const SOURCE: u32 = 3;
+    const SUPERVISOR_CONTEXT: u64 = 1;
+    const CLAIM: u64 = 0x20_0004 + SUPERVISOR_CONTEXT * 0x1000;
+    plic(u64::from(SOURCE) * 4, 1);
+    plic(0x2000 + SUPERVISOR_CONTEXT * 0x80, 1 << SOURCE);
+    check("configured external interrupt");
+    assert_eq!(external(0), Some((false, false)));
+    platform.set_irq_line(SOURCE, true).unwrap();
+    check("raised line");
+    assert_eq!(external(0), Some((false, true)));
+    assert_eq!(external(1), Some((false, false)));
+    let saved = platform.checkpoint().unwrap();
+    let mut claimed = [0; 4];
+    platform.read(PLIC_BASE + CLAIM, &mut claimed).unwrap();
+    assert_eq!(u32::from_le_bytes(claimed), SOURCE);
+    check("claimed interrupt");
+    assert_eq!(external(0), Some((false, false)));
+    platform.set_irq_line(SOURCE, false).unwrap();
+    plic(CLAIM, SOURCE);
+    check("completed interrupt");
+    platform.restore_with(saved, || Ok(())).unwrap();
+    check("restored controllers");
+    assert_eq!(external(0), Some((false, true)));
+}
+
+#[test]
+fn a_start_request_reaches_its_hart_once() {
+    let (_, platform) = fixture(2);
+    assert!(platform.take_hart_start(1).is_none());
+    assert_eq!(platform.sbi_hart_stop(1), SBI_SUCCESS);
+    assert_eq!(platform.sbi_hart_start(1, 0x8000_0000, 7), SBI_SUCCESS);
+    assert!(platform.take_hart_start(0).is_none());
+    let request = platform.take_hart_start(1).unwrap();
+    assert_eq!((request.start_addr, request.opaque), (0x8000_0000, 7));
+    assert!(platform.take_hart_start(1).is_none());
+    assert!(platform.take_hart_start(2).is_none());
+}
+
 #[test]
 fn unsupported_widths_crossings_and_alignment_reject_before_any_effect() {
     let (_, platform) = fixture(2);

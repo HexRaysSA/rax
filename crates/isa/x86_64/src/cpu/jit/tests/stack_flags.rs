@@ -59,9 +59,7 @@ fn helper_state(vcpu: &mut X86_64Vcpu, rsp: u64, rflags: u64) -> GuestRegs {
     state.gpr[4] = rsp;
     state.gpr[15] = 0x1515_1515_1515_1515;
     state.gpr[31] = 0x3131_3131_3131_3131;
-    state.rflags = rflags & !flags::bits::AC;
-    state.ac_flag = u64::from(rflags & flags::bits::AC != 0);
-    state.interrupt_flags = rflags & X86_INTERRUPT_CONTROL_RFLAGS_MASK;
+    load_native_rflags(&mut state, rflags);
     state.cr0 = vcpu.sregs.cr0;
     state.cr4 = vcpu.sregs.cr4;
     state.efer = vcpu.sregs.efer;
@@ -496,6 +494,59 @@ fn native_push_flags_continues_through_following_scalar_work() {
     );
 }
 
+/// A helper that returns flags leaves an image of host RFLAGS in the register
+/// file, without the NT and ID bits of the guest.
+#[test]
+fn a_helper_in_front_of_pushfq_keeps_the_flags_that_native_code_does_not_hold() {
+    let instructions: [&[u8]; 3] = [
+        &[0x0F, 0x02, 0xC1], // lar eax, ecx
+        &[0x0F, 0xC7, 0x0B], // cmpxchg8b [rbx]
+        &[0xF3, 0xA6],       // repe cmpsb
+    ];
+    for instruction in instructions {
+        for calls in [false, true] {
+            let mut code = instruction.to_vec();
+            if calls {
+                code.extend_from_slice(&[0xE8, 0x01, 0, 0, 0, 0xF4]); // call; hlt
+            }
+            code.extend_from_slice(&[0x9C, 0xF4]); // pushfq; hlt
+            let end = code.len() as u64 - 1;
+            let prepare = || {
+                let memory = memory_with_code(&code);
+                let mut cpu = test_vcpu(memory.clone());
+                cpu.set_jit_call(calls);
+                cpu.regs.rflags |= flags::bits::NT | flags::bits::ID;
+                cpu.regs.rbx = 0x6000;
+                (cpu.regs.rcx, cpu.regs.rsi, cpu.regs.rdi) = (3, 0x6100, 0x6200);
+                (memory, cpu)
+            };
+            let (direct_memory, mut direct) = prepare();
+            while direct.regs.rip != end {
+                assert!(direct.step().unwrap().is_none());
+            }
+            direct.materialize_flags();
+            let pushed: u64 = direct_memory
+                .read_obj(GuestAddress(direct.regs.rsp))
+                .unwrap();
+            assert_ne!(pushed & flags::bits::ID, 0);
+
+            let (native_memory, mut native) = prepare();
+            for _ in 0..3 {
+                if native.regs.rip != end {
+                    let region = native.jit_compile_region().unwrap();
+                    native.jit_run_region_native(&region.expect("native code"));
+                }
+            }
+            let name = format!("{instruction:02X?} calls={calls}");
+            assert_eq!(scalar_state(&native), scalar_state(&direct), "{name}");
+            let stored: u64 = native_memory
+                .read_obj(GuestAddress(native.regs.rsp))
+                .unwrap();
+            assert_eq!(stored, pushed, "{name}");
+        }
+    }
+}
+
 #[test]
 fn native_stack_flags_faults_deoptimize_at_the_exact_noncommitting_frontier() {
     let cases: [(&str, &[u8], fn(&mut X86_64Vcpu)); 3] = [
@@ -544,19 +595,39 @@ fn native_stack_flags_faults_deoptimize_at_the_exact_noncommitting_frontier() {
 }
 
 #[test]
-fn compatibility_mode_stack_flags_stays_out_of_long_mode_jit() {
-    for instruction in [&[0x9C][..], &[0x9D][..]] {
-        let mut code = instruction.to_vec();
-        code.push(0xF4);
-        let memory = memory_with_code(&code);
-        let mut vcpu = test_vcpu(memory);
-        vcpu.sregs.cs.l = false;
-        vcpu.sregs.cs.db = true;
-
-        assert!(
-            vcpu.jit_compile_region().unwrap().is_none(),
-            "compatibility-mode PUSHFD/POPFD must use direct width and fault semantics"
-        );
+fn compatibility_mode_stack_flags_match_direct() {
+    // PUSHFD and POPFD, PUSHF and POPF with a 32-bit and a 16-bit stack.
+    for instruction in [&[0x9C][..], &[0x9D], &[0x66, 0x9C], &[0x66, 0x9D]] {
+        for wide_stack in [true, false] {
+            let run = |native: bool| {
+                let mut code = instruction.to_vec();
+                code.push(0xF4);
+                let memory = memory_with_code(&code);
+                memory
+                    .write_obj(POPF_MODIFIABLE_W64 as u32 & !0x100, GuestAddress(0x8000))
+                    .unwrap();
+                let mut vcpu = test_vcpu(memory.clone());
+                vcpu.sregs.cs.l = false;
+                vcpu.sregs.cs.db = true;
+                vcpu.sregs.ss.db = wide_stack;
+                vcpu.sregs.ss.limit = u32::MAX;
+                vcpu.regs.rsp = 0x8000;
+                if native {
+                    let region = vcpu
+                        .jit_compile_region()
+                        .unwrap()
+                        .expect("compatibility-mode PUSHF and POPF run natively");
+                    vcpu.jit_run_region_native(&region);
+                } else {
+                    assert!(vcpu.step().unwrap().is_none());
+                }
+                assert_eq!(vcpu.regs.rip, instruction.len() as u64);
+                let mut stack = [0u8; 16];
+                memory.read_slice(&mut stack, GuestAddress(0x7FF8)).unwrap();
+                (scalar_state(&vcpu), stack)
+            };
+            assert_eq!(run(true), run(false), "{instruction:x?} SS.B={wide_stack}");
+        }
     }
 }
 

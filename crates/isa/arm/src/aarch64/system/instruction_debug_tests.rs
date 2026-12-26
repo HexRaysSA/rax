@@ -65,6 +65,7 @@ fn arm64_instruction_debug_call_target_retains_direct_or_indirect_btype() {
         (0xd63f0020, 2, true),     // BLR X1
     ] {
         let mut cpu = cpu(0);
+        cpu.config.features |= ArmFeatures::BTI;
         arm(&mut cpu, 0, EL0_EXEC);
         cpu.write_memory(PC - 4, &word.to_le_bytes()).unwrap();
         cpu.pc = PC - 4;

@@ -1,6 +1,7 @@
 //! Fault-precise, SMC-safe JIT runtime callback for `OpKind::X86String`
 //! (`MOVS`, `STOS`, `LODS`, `SCAS`, `CMPS` with optional `REP`/`REPE`/`REPNE`).
 
+use super::inline_tables::InlineTables;
 use crate::cpu::X86_64Vcpu;
 use crate::flags;
 use crate::memory::AccessType;
@@ -181,10 +182,36 @@ fn string_write_elem(vcpu: &mut X86_64Vcpu, addr: u64, val: u64, size: u8) -> bo
     true
 }
 
+/// Whether the elements of a chunk go to plain RAM without code. The check makes
+/// the pages dirty. It takes them in the order of the elements, because pages
+/// behind an element that faults stay clean.
+fn destination_is_plain_non_code_ram(
+    vcpu: &mut X86_64Vcpu,
+    start: u64,
+    len: usize,
+    forward: bool,
+) -> bool {
+    if forward {
+        return write_range_is_plain_non_code_ram(vcpu, start, len);
+    }
+    let mut remaining = len as u64;
+    while remaining > 0 {
+        let last = start + (remaining - 1);
+        let in_page = remaining.min((last & PAGE_MASK) + 1);
+        remaining -= in_page;
+        if !write_range_is_plain_non_code_ram(vcpu, start + remaining, in_page as usize) {
+            return false;
+        }
+    }
+    true
+}
+
 /// Validate a contiguous `MOVS`/`STOS` chunk of `count` elements as plain
-/// non-code RAM before any write occurs.
+/// non-code RAM before any write occurs, and enter it in the inline TLB. The
+/// source comes first: an element that cannot be read is not written either.
 fn validate_write_chunk(
     vcpu: &mut X86_64Vcpu,
+    tables: InlineTables,
     kind: X86StringKind,
     src_seg_base: u64,
     dst_seg_base: u64,
@@ -196,30 +223,23 @@ fn validate_write_chunk(
     address_width: OpWidth,
     mask32: bool,
 ) -> bool {
-    let Some((dst_start, dst_len)) = string_linear_span(
-        dst_seg_base,
-        rdi_off,
-        count,
-        stride,
-        forward,
-        address_width,
-        mask32,
-    ) else {
-        return false;
-    };
-    if !write_range_is_plain_non_code_ram(vcpu, dst_start, dst_len) {
-        return false;
-    }
-    if kind == X86StringKind::Movs {
-        let Some((src_start, src_len)) = string_linear_span(
-            src_seg_base,
-            rsi_off,
+    let span = |segment_base, first_offset| {
+        string_linear_span(
+            segment_base,
+            first_offset,
             count,
             stride,
             forward,
             address_width,
             mask32,
-        ) else {
+        )
+    };
+    let Some((dst_start, dst_len)) = span(dst_seg_base, rdi_off) else {
+        return false;
+    };
+    let mut source = None;
+    if kind == X86StringKind::Movs {
+        let Some((src_start, src_len)) = span(src_seg_base, rsi_off) else {
             return false;
         };
         if !range_is_canonical(vcpu, src_start, src_len)
@@ -229,7 +249,15 @@ fn validate_write_chunk(
         {
             return false;
         }
+        source = Some((src_start, src_len));
     }
+    if !destination_is_plain_non_code_ram(vcpu, dst_start, dst_len, forward) {
+        return false;
+    }
+    if let Some((src_start, src_len)) = source {
+        tables.fill(vcpu, src_start, src_len, AccessType::Read);
+    }
+    tables.fill(vcpu, dst_start, dst_len, AccessType::Write);
     true
 }
 
@@ -247,16 +275,12 @@ fn exec_bulk_stos_chunk(
 ) -> bool {
     let stride = u64::from(size);
     let value_bytes = rax.to_le_bytes();
-    let elem = &value_bytes[..usize::from(size)];
+    // Every element size divides the eight bytes that repeat here.
+    let pattern: [u8; 8] = std::array::from_fn(|index| value_bytes[index % usize::from(size)]);
+    let longest = count.saturating_mul(stride).min(PAGE_SIZE) as usize;
     let mut buf = [0u8; PAGE_SIZE as usize];
-    if size == 1 {
-        buf.fill(elem[0]);
-    } else {
-        let max_elems = (PAGE_SIZE as usize) / usize::from(size);
-        for i in 0..max_elems {
-            let base = i * usize::from(size);
-            buf[base..base + usize::from(size)].copy_from_slice(elem);
-        }
+    for word in buf[..longest.next_multiple_of(8)].chunks_exact_mut(8) {
+        word.copy_from_slice(&pattern);
     }
 
     let mut left = count;
@@ -402,6 +426,7 @@ pub(in crate::cpu::jit) unsafe extern "C" fn rax_jit_string_op(
         return 0;
     }
     vcpu.sync_paging_controls_from_values(state.ac_flag != 0, state.pkru);
+    let tables = InlineTables::of(state);
 
     let size = width.bytes() as u8;
     let stride = u64::from(size);
@@ -507,6 +532,7 @@ pub(in crate::cpu::jit) unsafe extern "C" fn rax_jit_string_op(
                 let chunk = remaining.min(STRING_CHUNK_ITERS).min(budget_left);
                 if !validate_write_chunk(
                     vcpu,
+                    tables,
                     kind,
                     src_seg_base,
                     dst_seg_base,
@@ -622,6 +648,7 @@ pub(in crate::cpu::jit) unsafe extern "C" fn rax_jit_string_op(
         }
         if !validate_write_chunk(
             vcpu,
+            tables,
             kind,
             src_seg_base,
             dst_seg_base,
@@ -646,6 +673,8 @@ pub(in crate::cpu::jit) unsafe extern "C" fn rax_jit_string_op(
 
     let mut comparison: Option<(u64, u64)> = None;
     let mut iters = 0u64;
+    let first_source = vcpu.segment_linear(src_seg_base, rsi & addr_mask);
+    let first_destination = vcpu.segment_linear(dst_seg_base, rdi & addr_mask);
 
     while remaining != 0 {
         if iters >= max_iters {
@@ -744,6 +773,12 @@ pub(in crate::cpu::jit) unsafe extern "C" fn rax_jit_string_op(
         }
     }
 
+    if matches!(kind, X86StringKind::Lods | X86StringKind::Cmps) {
+        tables.fill(vcpu, first_source, usize::from(size), AccessType::Read);
+    }
+    if matches!(kind, X86StringKind::Scas | X86StringKind::Cmps) {
+        tables.fill(vcpu, first_destination, usize::from(size), AccessType::Read);
+    }
     state.gpr[0] = rax;
     state.gpr[1] = rcx;
     state.gpr[6] = rsi;

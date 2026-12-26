@@ -264,7 +264,8 @@ fn lower_configured_at(
     optimize_function(&mut function, level);
     assert!(
         is_aarch32_x86_64_native_safe_excluding_with_mem(&function, &HashMap::new(), allow_mem),
-        "Thumb program at {level:?} must pass x86-64 native gate"
+        "Thumb program at {level:?} must pass x86-64 native gate: {:?}",
+        function.blocks
     );
 
     let mut lowerer = Aarch32X86_64Lowerer::new();

@@ -36,26 +36,7 @@ impl Default for BackendKind {
     }
 }
 
-pub use rax_core::guest::{Aarch32Isa, ArchKind, Endianness, HexagonIsa, ThreadingMode};
-
-/// Memory-ordering policy for x86-64 guests on AArch64 hosts (`--tso-policy`).
-///
-/// The value is stored but currently has no effect. Native code on AArch64
-/// hosts contains no TSO barriers with any value.
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Deserialize, Serialize)]
-#[cfg_attr(feature = "cli", derive(clap::ValueEnum))]
-#[serde(rename_all = "snake_case")]
-pub enum TsoPolicy {
-    /// Reserved for automatic selection of an ordering strategy. Currently has
-    /// no effect.
-    #[default]
-    Auto,
-    /// Reserved for full x86 TSO ordering in software. Currently has no effect.
-    Strict,
-    /// No TSO barriers. Native code on AArch64 hosts currently has none with any
-    /// value, which is unsafe for lock-free multi-threaded x86-64 guests.
-    Relaxed,
-}
+pub use rax_core::guest::{Aarch32Isa, ArchKind, Endianness, HexagonIsa, ThreadingMode, TsoPolicy};
 
 /// Hexagon board selector.
 #[derive(Clone, Copy, Debug, Deserialize, Serialize, PartialEq, Eq)]

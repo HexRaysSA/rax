@@ -13,6 +13,7 @@ mod arm_arithmetic;
 mod arm_conversion;
 mod arm_flags;
 mod arm_format;
+mod arm_fp;
 mod arm_fused;
 mod arm_integer_conversion;
 pub mod arm_pauth;
@@ -284,10 +285,14 @@ const X86_EXP2_23_COEFFICIENTS: [(u64, u64, u64); 64] = [
     (0x3F4F_830F, 0x15F11, 0x07A3),
 ];
 
+/// The table above for native code. `tools/licensing/check.py` finds the end of
+/// the license notice by the line that defines the table.
+pub(crate) const X86_EXP2_COEFFICIENTS: [(u64, u64, u64); 64] = X86_EXP2_23_COEFFICIENTS;
+
 // VRCP14 slope and free-term pairs from Intel's RECIP14.c. The license notice
 // above applies. Integer evaluation reproduces the source's exact intermediate
 // arithmetic and truncation without host floating-point operations.
-const X86_RCP14_COEFFICIENTS: [(u64, u64); 64] = [
+pub(crate) const X86_RCP14_COEFFICIENTS: [(u64, u64); 64] = [
     (1009, 260119),
     (977, 256148),
     (949, 252296),
@@ -357,7 +362,7 @@ const X86_RCP14_COEFFICIENTS: [(u64, u64); 64] = [
 // VRSQRT14 slope and free-term pairs from Intel's RECIP14.c. Entries
 // alternate between the [1,2) and [2,4) exponent-parity branches for each of
 // 32 significand segments. The license notice above applies.
-const X86_RSQRT14_COEFFICIENTS: [(u64, u64); 64] = [
+pub(crate) const X86_RSQRT14_COEFFICIENTS: [(u64, u64); 64] = [
     (1001, 520261),
     (707, 367881),
     (955, 512437),
@@ -427,7 +432,7 @@ const X86_RSQRT14_COEFFICIENTS: [(u64, u64); 64] = [
 // VRCP28 raw polynomial coefficients from the same Intel reference source.
 // The license notice above applies. Runtime scaling reproduces SINIT with
 // N=50, Na=33, Nb=Nc=50, and S=3 without relying on host floating point.
-const X86_RCP28_COEFFICIENTS: [(u64, u64, u64); 256] = [
+pub(crate) const X86_RCP28_COEFFICIENTS: [(u64, u64, u64); 256] = [
     (0x1fffffff0, 0x300009, 0x3fa0),
     (0x1fe01fdf1, 0x301fd9, 0x3ee4),
     (0x1fc07f00f, 0x303f4b, 0x3e28),
@@ -689,7 +694,7 @@ const X86_RCP28_COEFFICIENTS: [(u64, u64, u64); 256] = [
 // VRSQRT28 raw polynomial coefficients from the same Intel reference source.
 // The license notice above applies. Runtime scaling reproduces SINIT with
 // N=50, Na=33, Nb=Nc=50, and S=3 without relying on host floating point.
-const X86_RSQRT28_COEFFICIENTS: [(u64, u64, u64); 512] = [
+pub(crate) const X86_RSQRT28_COEFFICIENTS: [(u64, u64, u64); 512] = [
     (0x16a09e665, 0x3a57da, 0x10e5),
     (0x1695568c3, 0x3a604c, 0x10ba),
     (0x168a1f809, 0x3a68a9, 0x108f),

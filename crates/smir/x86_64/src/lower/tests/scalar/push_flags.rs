@@ -71,7 +71,7 @@ fn flag_push_materializes_the_modeled_image_and_reuses_the_helper_backed_push() 
     );
     // The stack pointer is committed through its GuestRegs slot (+20h).
     assert!(
-        bytes.windows(4).any(|b| b == [0x48, 0x89, 0x50, 0x20]),
+        bytes.windows(4).any(|b| b == [0x48, 0x89, 0x48, 0x20]),
         "must commit the guest RSP slot: {bytes:02X?}"
     );
 }

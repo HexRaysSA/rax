@@ -87,6 +87,22 @@ impl Controls {
         Some(CONTROL + i)
     }
 
+    /// Control registers written by a packet that has no other contact with
+    /// the vCPU than transfers of guest and supervisor registers and reads of
+    /// counters that every packet advances by the same number. UTIMER has no
+    /// such number, and a write of PKTCOUNT changes the next value.
+    pub(crate) fn ordinary_writes(&self) -> Option<u32> {
+        const PACKETS: u32 = 3 << 18;
+        const TIMER: u32 = 3 << 30;
+        let special = self.rte
+            || self.thread.is_some()
+            || self.thread_bank.is_some()
+            || self.isync
+            || self.reads & TIMER != 0
+            || self.writes & PACKETS != 0;
+        (!special).then_some(self.writes)
+    }
+
     pub(crate) fn write_count(&mut self, high: bool) -> usize {
         let i = 18 + usize::from(high);
         self.writes |= 1 << i;

@@ -163,6 +163,11 @@ impl AArch64Cpu {
     pub fn clear_exclusive_monitor(&mut self) {
         self.aarch32_monitor.clear();
         self.memory.clear_exclusive();
+        #[cfg(all(
+            feature = "smir-jit",
+            any(target_arch = "aarch64", target_arch = "x86_64")
+        ))]
+        self.jit.note_clear_monitor();
     }
 
     /// Discards every compiled region and its promotion state; code runs
@@ -178,8 +183,7 @@ impl AArch64Cpu {
             self.jit.multi_cache.clear();
             // A fork child cannot execute the parent's MAP_JIT pages. A
             // matching guest byte snapshot must not revive those regions.
-            self.jit.translations.clear();
-            self.jit.translation_bytes = 0;
+            self.jit_reset_translations();
             self.jit.arrivals.clear();
             self.jit.ineligible.clear();
             self.jit.next_entry = Default::default();
@@ -188,11 +192,31 @@ impl AArch64Cpu {
             self.jit.bounded_runs = 0;
             self.jit.fast_tlb.invalidate_all();
             self.jit.mapping_changed(true);
+            // A restored CPU may have a reservation in the memory system.
+            self.jit.note_memory_monitor();
             #[cfg(all(target_os = "linux", target_arch = "x86_64", feature = "smir-jit"))]
             {
                 self.jit.slices = Default::default();
             }
         }
+    }
+
+    /// Use the native code that `other` compiles and offer it the code of this
+    /// CPU, until one of them discards its own with [`Self::clear_jit_cache`].
+    /// This saves time if both execute the same program in the same memory.
+    pub fn share_native_code_with(&mut self, other: &Self) {
+        #[cfg(all(
+            feature = "smir-jit",
+            any(target_arch = "aarch64", target_arch = "x86_64")
+        ))]
+        {
+            self.jit.translations = std::sync::Arc::clone(&other.jit.translations);
+        }
+        #[cfg(not(all(
+            feature = "smir-jit",
+            any(target_arch = "aarch64", target_arch = "x86_64")
+        )))]
+        let _ = other;
     }
 
     /// Drop every cached address translation, so that the next access walks the

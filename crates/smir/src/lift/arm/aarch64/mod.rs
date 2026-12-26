@@ -48,8 +48,12 @@ const NZCV_C: i64 = 1_i64 << 29;
 const NZCV_V: i64 = 1_i64 << 28;
 const NZCV_MASK: i64 = NZCV_N | NZCV_Z | NZCV_C | NZCV_V;
 const FPCR_SYSREG_MASK: i64 = 0x07c8_0007;
+/// FPCR.{NEP, AH, FIZ}, the controls of FEAT_AFP.
+const FPCR_ALTERNATE: i64 = 0b111;
 const FPSR_SYSREG_MASK: i64 = 0xf800_009f;
 const MTE_TAG_CLEAR_MASK: i64 = (!0x0f00_0000_0000_0000u64) as i64;
+const MTE_TAG_SHIFT: u8 = 56;
+const MTE_TAG_BITS: u8 = 4;
 const SYSREG_NZCV: u16 = (3 << 14) | (3 << 11) | (4 << 7) | (2 << 3);
 const SYSREG_FPCR: u16 = (3 << 14) | (3 << 11) | (4 << 7) | (4 << 3);
 const SYSREG_FPSR: u16 = (3 << 14) | (3 << 11) | (4 << 7) | (4 << 3) | 1;
@@ -93,6 +97,10 @@ enum BitfieldKind {
 pub struct Aarch64Lifter {
     /// Whether to use strict mode (fail on unsupported instructions)
     strict: bool,
+    /// Whether `ADDG` and `SUBG` compute the allocation tag.
+    memory_tagging: bool,
+    /// Whether `MSR FPCR` writes the controls of FEAT_AFP.
+    alternate_fp: bool,
 }
 
 impl Default for Aarch64Lifter {

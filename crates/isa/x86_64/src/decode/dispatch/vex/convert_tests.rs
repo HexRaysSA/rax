@@ -473,7 +473,7 @@ fn vcvtps2ph_late_memory_fault_precedes_status_and_partial_store() {
 
 #[test]
 fn vcvtps2ph_direct_matches_smir_for_all_immediates_controls_and_fp32_boundaries() {
-    const FP32_BOUNDARIES: [u32; 32] = [
+    const FP32_BOUNDARIES: [u32; 36] = [
         0x0000_0000,
         0x8000_0000,
         0x0000_0001,
@@ -488,6 +488,12 @@ fn vcvtps2ph_direct_matches_smir_for_all_immediates_controls_and_fp32_boundaries
         0x337F_FFFF,
         0x3380_0000,
         0x3380_0001,
+        // Tiny numbers whose result is the least normal number in some
+        // rounding modes.
+        0x387F_C001,
+        0xB87F_C001,
+        0x387F_E000,
+        0xB87F_DFFF,
         0x387F_FFFF,
         0x3880_0000,
         0x3880_0001,

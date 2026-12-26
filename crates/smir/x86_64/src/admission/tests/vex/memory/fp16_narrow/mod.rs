@@ -387,11 +387,25 @@ fn lowering_orders_original_and_post_mxcsr_around_the_sole_store_helper() {
         assert!(original_store < native, "{case:?}");
         assert!(native < post_store, "{case:?}");
         assert!(post_store < original_load, "{case:?}");
-        assert!(original_load < helper_call, "{case:?}");
-        assert!(helper_call < post_load, "{case:?}");
+        assert!(original_load < post_load, "{case:?}");
+        // The helper call of a missed TLB probe is behind the hot code and
+        // returns between the two MXCSR loads.
+        assert!(post_load < helper_call, "{case:?}");
+        let returns_between_the_loads = code[post_load..].windows(6).enumerate().any(|jump| {
+            let (offset, bytes) = jump;
+            let next = (post_load + offset + 6) as i64;
+            let displacement = i32::from_le_bytes(bytes[2..].try_into().unwrap());
+            let resume = next + i64::from(displacement);
+            bytes[..2] == [0x0F, 0x85]
+                && resume > original_load as i64
+                && resume <= post_load as i64
+        });
+        assert!(returns_between_the_loads, "{case:?}");
+        // The size is in bits 15:8 of the argument of the shared call.
         assert!(
-            code.windows(5)
-                .any(|window| { window == [0xB9, case.memory_size() as u8, 0, 0, 0] }),
+            code.windows(5).any(|window| {
+                window[0] == 0xB8 && window[2..] == [case.memory_size() as u8, 0, 0]
+            }),
             "{case:?}: exact helper width absent"
         );
     }

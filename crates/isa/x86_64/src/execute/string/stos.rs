@@ -15,18 +15,6 @@ use crate::flags;
 const PAGE_SIZE: u64 = 0x1000;
 const PAGE_MASK: u64 = PAGE_SIZE - 1;
 
-/// LAPIC MMIO window (mirrors the constants in mmu.rs). The bulk fast path must
-/// never touch this region directly via `write_phys`; those have device side
-/// effects that the per-element path routes correctly, so we fall back to the
-/// slow path whenever a chunk would land in this window.
-const LAPIC_BASE: u64 = 0xFEE00000;
-const LAPIC_SIZE: u64 = 0x1000;
-
-#[inline(always)]
-fn paddr_is_mmio(paddr: u64) -> bool {
-    paddr >= LAPIC_BASE && paddr < LAPIC_BASE + LAPIC_SIZE
-}
-
 /// STOSB (0xAA)
 pub fn stosb(vcpu: &mut X86_64Vcpu, ctx: &mut InsnContext) -> Result<Option<VcpuExit>> {
     stos_common(vcpu, ctx, 1)
@@ -111,13 +99,15 @@ fn stos_common(
 /// for as long as it is safe. It stops (leaving RCX > 0 for the slow loop to
 /// finish) when:
 ///   * the next element would straddle a page boundary, or
-///   * the destination page is marked as code (SMC) or resolves to MMIO.
+///   * the destination page has code, also through another mapping, or resolves
+///     to MMIO.
 /// A page fault is propagated unchanged; because chunks are processed strictly
 /// in address order, the fault fires at exactly the element the slow path would
 /// fault on, and RDI/RCX reflect all fully-written prior elements.
 ///
-/// Preconditions (guaranteed by the caller): forward direction, RCX > 1.
-fn stos_fast_path(vcpu: &mut X86_64Vcpu, op_size: u8) -> Result<()> {
+/// Preconditions (guaranteed by the caller): 64-bit address size without segment
+/// bases, forward direction, RCX > 1.
+pub(crate) fn stos_fast_path(vcpu: &mut X86_64Vcpu, op_size: u8) -> Result<()> {
     let delta = op_size as u64;
     debug_assert!(matches!(op_size, 1 | 2 | 4 | 8));
 
@@ -159,8 +149,9 @@ fn stos_fast_path(vcpu: &mut X86_64Vcpu, op_size: u8) -> Result<()> {
         let dst_paddr = vcpu.mmu.translate(dst, AccessType::Write, &vcpu.sregs)?;
 
         // Code page (SMC) or MMIO: defer the rest to the slow path so writes go
-        // through decode-cache invalidation and device emulation.
-        if vcpu.mmu.is_code_page(dst) || paddr_is_mmio(dst_paddr) {
+        // through decode-cache invalidation and device emulation. Native code
+        // relies on this as in `movs_fast_path`.
+        if vcpu.mmu.page_has_code(dst, dst_paddr) || vcpu.mmu.page_has_device(dst_paddr) {
             return Ok(());
         }
 

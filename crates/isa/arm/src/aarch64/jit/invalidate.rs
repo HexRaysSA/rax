@@ -55,6 +55,8 @@ impl AArch64Cpu {
         if !self.jit.code_pages.contains(&page) {
             return;
         }
+        // Native code then returns at its next exit.
+        self.jit.links.invalidate(true);
         match &mut self.jit.stale_code {
             StaleCode::None => self.jit.stale_code = StaleCode::Pages(vec![page]),
             StaleCode::Pages(pages) if !pages.contains(&page) => pages.push(page),
@@ -64,7 +66,36 @@ impl AArch64Cpu {
 
     /// Discard all compiled code.
     pub(crate) fn jit_invalidate_all_code(&mut self) {
+        self.jit.links.invalidate(true);
         self.jit.stale_code = StaleCode::All;
+    }
+
+    /// Discard the code that was compiled from the `len` bytes at the physical
+    /// address `start`, which the owner of the memory changed.
+    pub fn discard_native_code_in(&mut self, start: u64, len: u64) {
+        let range = start & !0xfff..start.saturating_add(len);
+        let pages = self.jit.code_pages.iter().copied();
+        let changed: Vec<u64> = pages.filter(|page| range.contains(page)).collect();
+        for page in changed {
+            self.jit_invalidate_code_page(page);
+        }
+        // An instruction that did not compile before may be another one now.
+        self.jit.ineligible.clear();
+    }
+
+    /// Compare all compiled code with memory before it runs again, because the
+    /// code can have changed without a report.
+    pub fn recheck_native_code(&mut self) {
+        self.jit.mapping_changed(true);
+    }
+
+    /// Whether a region has instructions of the physical page `page`.
+    #[cfg(feature = "test-instrumentation")]
+    pub fn has_native_code_of(&self, page: u64) -> bool {
+        let regions = self.jit.multi_cache.values();
+        regions
+            .flat_map(|region| region.source.physical_pages())
+            .any(|source| source == page)
     }
 
     /// Note a completed guest write of `width` bytes at physical address `pa`.
@@ -125,9 +156,12 @@ impl AArch64Cpu {
         match std::mem::take(&mut self.jit.stale_code) {
             StaleCode::None => {}
             StaleCode::Pages(pages) => {
-                self.jit
-                    .multi_cache
-                    .retain(|_, region| !reads_stale_page(&region.source_pages, &pages));
+                self.jit.multi_cache.retain(|_, region| {
+                    !region
+                        .source
+                        .physical_pages()
+                        .any(|page| pages.contains(&page))
+                });
                 self.jit.cache.retain(|_, region| {
                     region
                         .as_ref()

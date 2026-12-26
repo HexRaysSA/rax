@@ -110,7 +110,8 @@ impl X86_64Lifter {
         };
         let bytes_consumed = imm_offset + 1;
         let next_pc = pc + bytes_consumed as u64;
-        let length_width = if kind.is_explicit() && prefix.w {
+        // VEX.W is ignored outside 64-bit mode.
+        let length_width = if kind.is_explicit() && prefix.w && prefix.mode == X86LiftMode::Mode64 {
             OpWidth::W64
         } else {
             OpWidth::W32

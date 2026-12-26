@@ -25,7 +25,7 @@ pub(crate) enum Access {
 }
 
 impl Access {
-    pub(super) fn access_fault(self, address: u64) -> Trap {
+    pub(crate) fn access_fault(self, address: u64) -> Trap {
         Trap {
             cause: match self {
                 Self::Fetch => cause::INSTR_ACCESS_FAULT,
@@ -48,7 +48,7 @@ impl Access {
     }
 }
 
-#[derive(Clone, Copy)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) struct Sv39 {
     pub(super) satp: u64,
     pub(super) privilege: Priv,
@@ -59,17 +59,110 @@ pub(crate) struct Sv39 {
 struct Leaf {
     pte_address: u64,
     pte: u64,
-    physical: u64,
+    mapped: Mapped,
+}
+
+/// Result of a translation.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) struct Mapped {
+    pub physical: u64,
+    /// Binary logarithm of the number of bytes that the page table entry maps.
+    pub size_log2: u32,
+}
+
+impl Mapped {
+    /// An address of a hart that does not translate.
+    #[cfg(all(
+        feature = "smir-jit",
+        any(target_arch = "x86_64", target_arch = "aarch64")
+    ))]
+    pub(crate) fn untranslated(address: u64) -> Self {
+        Self {
+            physical: address,
+            size_log2: PAGE_SIZE.trailing_zeros(),
+        }
+    }
 }
 
 impl Sv39 {
+    #[cfg(all(
+        test,
+        feature = "smir-jit",
+        any(target_arch = "x86_64", target_arch = "aarch64")
+    ))]
+    pub(crate) fn for_test(satp: u64, privilege: Priv) -> Self {
+        Self {
+            satp,
+            privilege,
+            sum: false,
+            mxr: false,
+        }
+    }
+
+    /// The state after a change of SUM alone.
+    #[cfg(all(
+        feature = "smir-jit",
+        any(target_arch = "x86_64", target_arch = "aarch64")
+    ))]
+    pub(crate) fn with_other_sum(self) -> Self {
+        Self {
+            sum: !self.sum,
+            ..self
+        }
+    }
+
+    /// The state that selects instruction translations. SUM and MXR affect data
+    /// accesses only.
+    #[cfg(all(
+        feature = "smir-jit",
+        any(target_arch = "x86_64", target_arch = "aarch64")
+    ))]
+    pub(crate) fn fetch_identity(self) -> Self {
+        Self {
+            sum: false,
+            mxr: false,
+            ..self
+        }
+    }
+
+    /// Resolve an instruction address that execution has reached before. A page
+    /// whose A bit is clear is not reported, so looking ahead of the PC never
+    /// changes the page tables.
+    #[cfg(all(
+        feature = "smir-jit",
+        any(target_arch = "x86_64", target_arch = "aarch64")
+    ))]
+    pub(crate) fn inspect_accessed(self, memory: &dyn Memory, address: u64) -> Option<Mapped> {
+        let leaf = self.walk(memory, address, Access::Fetch).ok()?;
+        (leaf.pte & PTE_ACCESSED != 0).then_some(leaf.mapped)
+    }
+
+    #[cfg(all(
+        feature = "smir-jit",
+        any(target_arch = "x86_64", target_arch = "aarch64")
+    ))]
+    pub(crate) fn asid(self) -> u16 {
+        (self.satp >> 44) as u16
+    }
+
     /// Resolve an architectural access and atomically publish any A/D update.
-    pub(super) fn translate(
+    pub(crate) fn translate(
         self,
         memory: &mut dyn Memory,
         address: u64,
         access: Access,
     ) -> Result<u64, Trap> {
+        self.map(memory, address, access)
+            .map(|mapped| mapped.physical)
+    }
+
+    /// [`translate`](Self::translate) with the size of the page.
+    pub(crate) fn map(
+        self,
+        memory: &mut dyn Memory,
+        address: u64,
+        access: Access,
+    ) -> Result<Mapped, Trap> {
         let required = PTE_ACCESSED
             | if access == Access::Store {
                 PTE_DIRTY
@@ -84,7 +177,7 @@ impl Sv39 {
                     .compare_exchange_page_table_entry(leaf.pte_address, leaf.pte, updated)
                     .map_err(|_| access.access_fault(address))?
             {
-                return Ok(leaf.physical);
+                return Ok(leaf.mapped);
             }
         }
     }
@@ -92,7 +185,7 @@ impl Sv39 {
     /// Resolve diagnostic instruction fetch without changing the page tables.
     pub(super) fn inspect_fetch(self, memory: &dyn Memory, address: u64) -> Result<u64, Trap> {
         self.walk(memory, address, Access::Fetch)
-            .map(|leaf| leaf.physical)
+            .map(|leaf| leaf.mapped.physical)
     }
 
     fn walk(self, memory: &dyn Memory, address: u64, access: Access) -> Result<Leaf, Trap> {
@@ -130,11 +223,15 @@ impl Sv39 {
             if ppn & lower_ppn_mask != 0 || !self.permits(pte, access) {
                 return Err(page_fault);
             }
-            let lower_address_mask = (1 << (12 + lower_bits)) - 1;
+            let size_log2 = 12 + lower_bits;
+            let lower_address_mask = (1 << size_log2) - 1;
             return Ok(Leaf {
                 pte_address,
                 pte,
-                physical: (ppn << 12) | (address & lower_address_mask),
+                mapped: Mapped {
+                    physical: (ppn << 12) | (address & lower_address_mask),
+                    size_log2,
+                },
             });
         }
         Err(page_fault)

@@ -159,7 +159,11 @@ impl ThumbDecoder {
         };
 
         // PKHBT / PKHTB (op==0110): route to the A32 umbrella (T32-aware exec).
+        // Neither has a form with the S bit or a shift type with bit 4 set.
         if op == 0b0110 {
+            if s == 1 || type_bits & 1 != 0 {
+                return Ok(Self::unallocated_32bit(raw));
+            }
             return Ok(
                 DecodedInsn::new(Mnemonic::A32_PKH, ExecutionState::Thumb2, raw, 4)
                     .with_operand(Operand::Reg(Self::any_reg(rd))),
@@ -768,6 +772,23 @@ impl ThumbDecoder {
             insn
         };
 
+        // Bits 15:12 of the second halfword are ones in all members of the
+        // group.
+        let is_allocated = match (op1 & 0b1000 != 0, op2 & 0b1000 != 0) {
+            // Shifts by a register.
+            (false, false) => op2 == 0,
+            // Extensions.
+            (false, true) => op1 < 6,
+            // Parallel operations: op1 selects the lanes and add, subtract or
+            // both, op2 the sign and wrapping, saturation or halving.
+            (true, false) => op1 & 0b11 != 0b11 && op2 & 0b11 != 0b11,
+            // SEL and CLZ, with one operation each, and the other operations.
+            (true, true) => op1 & 0b110 != 0b010 || op2 & 0b11 == 0,
+        };
+        if hw2 >> 12 != 0b1111 || !is_allocated {
+            return Ok(Self::unallocated_32bit(raw));
+        }
+
         if op2 & 0b1000 == 0 {
             if op1 & 0b1000 == 0 {
                 // Register-controlled shift: type = op1[2:1], S = op1[0].
@@ -846,6 +867,17 @@ impl ThumbDecoder {
         let rd = ((hw2 >> 8) & 0xF) as u8;
         let rm = (hw2 & 0xF) as u8;
 
+        // Bits 7:6 of the second halfword are clear in all members of the
+        // group. Only SMUL<x><y> and SMLA<x><y> use all values of op2.
+        let operations = match op1 {
+            0b001 => 4,
+            0b111 => 1,
+            _ => 2,
+        };
+        if hw2 & 0xC0 != 0 || op2 >= operations {
+            return Ok(Self::unallocated_32bit(raw));
+        }
+
         // DSP signed multiplies use the A32 umbrella mnemonics; their exec reads
         // the T32 raw layout (state == Thumb2).
         let dsp = match op1 {
@@ -890,13 +922,17 @@ impl ThumbDecoder {
         let rd_hi = ((hw2 >> 8) & 0xF) as u8;
         let rm = (hw2 & 0xF) as u8;
 
-        // UMAAL / SMLALD / SMLSLD use the umbrella mnemonics (exec reads T32 raw).
-        // SMLALD/SMLSLD: op1=100/101 with op2=110x. UMAAL: op1=110, op2=0110.
-        if (op1 == 0b100 || op1 == 0b101) && (op2 & 0xE) == 0xC {
-            return Ok(
-                DecodedInsn::new(Mnemonic::A32_SMLALD, ExecutionState::Thumb2, raw, 4)
-                    .with_operand(Operand::Reg(Self::any_reg(rd_lo))),
-            );
+        // UMAAL / SMLALD / SMLSLD / SMLAL<x><y> use the umbrella mnemonics (exec
+        // reads T32 raw). SMLALD/SMLSLD: op1=100/101 with op2=110x.
+        // SMLAL<x><y>: op1=100, op2=10xx. UMAAL: op1=110, op2=0110.
+        let accumulated = match (op1, op2) {
+            (0b100 | 0b101, 0b1100 | 0b1101) => Some(Mnemonic::A32_SMLALD),
+            (0b100, 0b1000..=0b1011) => Some(Mnemonic::A32_HMUL),
+            _ => None,
+        };
+        if let Some(mnemonic) = accumulated {
+            return Ok(DecodedInsn::new(mnemonic, ExecutionState::Thumb2, raw, 4)
+                .with_operand(Operand::Reg(Self::any_reg(rd_lo))));
         }
         if op1 == 0b110 && op2 == 0b0110 {
             return Ok(
@@ -938,6 +974,37 @@ impl ThumbDecoder {
         }
 
         Ok(insn)
+    }
+
+    /// Whether a 32-bit load or store of a single register has an allocated
+    /// size and addressing form. The other encodings are UNDEFINED, among
+    /// them all stores relative to the PC.
+    pub(super) fn is_allocated_single_transfer(raw: u32) -> bool {
+        let is_load = (raw >> 20) & 1 != 0;
+        let is_word = (raw >> 21) & 3 == 0b10;
+        let is_signed = (raw >> 24) & 1 != 0;
+        if is_signed && is_word {
+            return false;
+        }
+        if (raw >> 16) & 15 == 15 {
+            return is_load;
+        }
+        let has_imm12 = (raw >> 23) & 1 != 0;
+        let has_imm8 = (raw >> 11) & 1 != 0;
+        if has_imm12 {
+            true
+        } else if has_imm8 {
+            // One of P (bit 10) and W (bit 8) is set.
+            raw & 0x0500 != 0
+        } else {
+            // A register offset, with an LSL count in bits 5:4.
+            raw & 0x07C0 == 0
+        }
+    }
+
+    /// An encoding without an instruction.
+    pub(super) fn unallocated_32bit(raw: u32) -> DecodedInsn {
+        DecodedInsn::new(Mnemonic::UNKNOWN, ExecutionState::Thumb2, raw, 4)
     }
 
     /// Build the T32 single load/store memory operand, covering T3 (positive

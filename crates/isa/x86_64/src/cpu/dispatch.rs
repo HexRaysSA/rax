@@ -9,7 +9,8 @@ impl X86_64Vcpu {
         bank * DECODE_PAGE_BANK_SIZE + (rip as usize & (DECODE_PAGE_BANK_SIZE - 1))
     }
 
-    /// Address-space + CPU-mode discriminator for decode-cache entries.
+    /// CPU-mode discriminator for decode-cache entries. Address spaces share
+    /// entries, because a hit has to match the bytes that the CPU fetches.
     #[inline(always)]
     pub(crate) fn decode_mode_tag(&self) -> u64 {
         let real_mode_cs_base = if self.sregs.cr0 & 1 == 0 {
@@ -17,10 +18,7 @@ impl X86_64Vcpu {
         } else {
             0
         };
-        (self.sregs.cr3 & !0xFFF)
-            | (self.sregs.cs.l as u64)
-            | ((self.sregs.cs.db as u64) << 1)
-            | real_mode_cs_base
+        (self.sregs.cs.l as u64) | ((self.sregs.cs.db as u64) << 1) | real_mode_cs_base
     }
 
     /// A key match is not enough for a safe cache hit: the current MMU fetch
@@ -32,9 +30,15 @@ impl X86_64Vcpu {
         bytes_len: usize,
         boundary_gp: bool,
     ) -> bool {
+        // The window is complete except next to an unmapped page. A comparison of
+        // constant length needs no call.
         !boundary_gp
             && cached.bytes_len == bytes_len
-            && cached.bytes[..bytes_len] == bytes[..bytes_len]
+            && if bytes_len == MAX_INSN_LEN {
+                cached.bytes == *bytes
+            } else {
+                cached.bytes[..bytes_len] == bytes[..bytes_len]
+            }
     }
 
     #[inline]
@@ -111,6 +115,8 @@ impl X86_64Vcpu {
                     evex: None,
                     opcode: cached.opcode,
                     has_lock: cached.has_lock,
+                    aligned_operand: false,
+                    narrow_address: None,
                     // Boundary-truncated instructions are never cached (see the fill
                     // path below), so a cache hit always has the full instruction.
                     boundary_gp: false,

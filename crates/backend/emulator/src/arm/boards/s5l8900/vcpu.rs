@@ -3,8 +3,8 @@ use super::*;
 use rax_checkpoint::capture::PreparedCheckpointCapture;
 use rax_checkpoint::resources::{CheckpointResource, PreparedResources, ResourceKey};
 use rax_checkpoint::{CheckpointPublication, CpuPublication};
-use rax_contracts::CheckpointBoundary;
 use rax_contracts::backend_context::{BackendContext, S5L8900_CONTEXT};
+use rax_contracts::{CheckpointBoundary, RetirementRun};
 use rax_isa_arm::aarch32::adapter::{
     apply_public_state, public_state, validate_platform_checkpoint_state,
 };
@@ -13,7 +13,7 @@ use rax_state::x86_64::emulator::EmulatorState;
 
 impl S5L8900Vcpu {
     /// One platform attempt; do not run another guest instruction after a state-only transition.
-    fn step_platform(&mut self) -> Result<Option<VcpuExit>> {
+    pub(super) fn step_platform(&mut self) -> Result<Option<VcpuExit>> {
         self.finish_publication()?;
         if self.shutdown {
             return Ok(Some(VcpuExit::Shutdown));
@@ -31,6 +31,21 @@ impl S5L8900Vcpu {
 }
 
 impl VCpu for S5L8900Vcpu {
+    #[cfg(any(test, feature = "test-instrumentation"))]
+    fn bounded_native_test_count(&self) -> u64 {
+        self.native.native_instructions()
+    }
+
+    #[cfg(feature = "debug")]
+    fn debug_memory_changed(&mut self, _pages: &[u64]) -> Result<()> {
+        self.native.forget_memory();
+        Ok(())
+    }
+
+    fn run_retirement_budget(&mut self, budget: u64) -> Result<RetirementRun> {
+        self.run_budget(budget)
+    }
+
     fn required_private_checkpoint_kind(&self) -> Option<u32> {
         Some(S5L8900_CONTEXT)
     }
@@ -203,6 +218,8 @@ impl VCpu for S5L8900Vcpu {
         self.cpu
             .validate_configured_mode((state.regs.cpsr & 31) as u8)?;
         apply_public_state(&mut self.cpu, state);
+        // The owner can have changed RAM together with the state.
+        self.native.forget_memory();
         Ok(())
     }
 

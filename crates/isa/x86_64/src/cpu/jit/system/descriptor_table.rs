@@ -16,9 +16,10 @@ use rax_smir::abi::x86_64::{
 };
 use rax_state::snapshot::Segment;
 
-/// JIT SGDT/SIDT helper. The complete 10-byte long-mode payload is submitted
-/// to the MMU in one transaction. Verify-mode undo records retain the existing
-/// scalar log ABI as an adjacent 2-byte limit and 8-byte base pair.
+/// JIT SGDT/SIDT helper. The complete payload, 10 bytes in 64-bit mode and 6
+/// bytes otherwise, is submitted to the MMU in one transaction. Verify-mode
+/// undo records retain the existing scalar log ABI as an adjacent 2-byte limit
+/// and 8-byte or 4-byte base pair.
 pub(in crate::cpu::jit) unsafe extern "C" fn rax_jit_descriptor_table_store(
     state: *mut rax_smir::abi::x86_64::GuestRegs,
     addr: u64,
@@ -31,10 +32,8 @@ pub(in crate::cpu::jit) unsafe extern "C" fn rax_jit_descriptor_table_store(
         return 0;
     };
     vcpu.sync_paging_controls_from_values(state.ac_flag != 0, state.pkru);
-    if !vcpu.sregs.cs.l {
-        return 0;
-    }
-    let Some(last) = addr.checked_add(9) else {
+    let base_size = if vcpu.sregs.cs.l { 8 } else { 4 };
+    let Some(last) = addr.checked_add(1 + base_size) else {
         return 0;
     };
     if vcpu.mmu.is_code_page(addr) || vcpu.mmu.is_code_page(last) {
@@ -47,8 +46,10 @@ pub(in crate::cpu::jit) unsafe extern "C" fn rax_jit_descriptor_table_store(
     };
 
     if vcpu.jit_mem_log.is_some() {
-        match vcpu.read_bytes(addr, 10) {
+        match vcpu.read_bytes(addr, 2 + base_size as usize) {
             Ok(old) => {
+                let mut old_base = [0; 8];
+                old_base[..base_size as usize].copy_from_slice(&old[2..]);
                 vcpu.push_jit_mem_log((
                     addr,
                     2,
@@ -57,8 +58,8 @@ pub(in crate::cpu::jit) unsafe extern "C" fn rax_jit_descriptor_table_store(
                 if vcpu.jit_mem_log.is_some() {
                     vcpu.push_jit_mem_log((
                         addr.wrapping_add(2),
-                        8,
-                        u64::from_le_bytes(old[2..].try_into().unwrap()),
+                        base_size as u8,
+                        u64::from_le_bytes(old_base),
                     ));
                 }
             }
@@ -133,7 +134,9 @@ pub(in crate::cpu::jit) unsafe extern "C" fn rax_jit_system_selector(
 /// JIT LLDT/LTR, `MOV Sreg,r/m`, `POP FS/GS`, `LSS/LFS/LGS`, VERR/VERW, and
 /// LAR/LSL helper. Every guard and memory effect precedes architectural commit.
 /// Selector loads return one on success. Verification/query operations return
-/// one for ZF=0 or two for ZF=1. Zero requests precise direct replay.
+/// one for ZF=0 or two for ZF=1. Zero requests precise direct replay. Selector
+/// loads need `CS.L=1`; the other operations run in every protected-mode code
+/// segment.
 pub(in crate::cpu::jit) unsafe extern "C" fn rax_jit_system_selector_load(
     state: *mut rax_smir::abi::x86_64::GuestRegs,
     operand: u64,
@@ -159,7 +162,8 @@ pub(in crate::cpu::jit) unsafe extern "C" fn rax_jit_system_selector_load(
             >> X86_SELECTOR_QUERY_HELPER_DST_SHIFT) as usize;
         let width_code = (encoding & X86_SELECTOR_QUERY_HELPER_WIDTH_MASK)
             >> X86_SELECTOR_QUERY_HELPER_WIDTH_SHIFT;
-        if !vcpu.sregs.cs.l
+        // REX2 and 64-bit destinations exist only in 64-bit mode.
+        if (requires_apx || width_code == 2) && !vcpu.sregs.cs.l
             || vcpu.sregs.cr0 & 1 == 0
             || vcpu.regs.rflags & crate::flags::bits::VM != 0
             || requires_apx && !vcpu.apx_enabled()
@@ -216,10 +220,9 @@ pub(in crate::cpu::jit) unsafe extern "C" fn rax_jit_system_selector_load(
         let write = encoding & X86_SELECTOR_VERIFY_HELPER_WRITE != 0;
         let memory_source = encoding & X86_SELECTOR_VERIFY_HELPER_MEMORY != 0;
         let requires_apx = encoding & X86_SELECTOR_VERIFY_HELPER_APX != 0;
-        if !vcpu.sregs.cs.l
-            || vcpu.sregs.cr0 & 1 == 0
+        if vcpu.sregs.cr0 & 1 == 0
             || vcpu.regs.rflags & crate::flags::bits::VM != 0
-            || requires_apx && !vcpu.apx_enabled()
+            || requires_apx && !(vcpu.sregs.cs.l && vcpu.apx_enabled())
         {
             return 0;
         }
@@ -413,6 +416,8 @@ pub(in crate::cpu::jit) unsafe extern "C" fn rax_jit_system_selector_load(
                     2 => offset,
                     _ => unreachable!("validated far-pointer width code changed"),
                 };
+            } else if matches!(target, X86SegmentLoadTarget::Ss) {
+                vcpu.inhibit_events_after_stack_segment_load();
             }
             return true;
         }

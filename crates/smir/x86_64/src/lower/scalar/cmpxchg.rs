@@ -175,6 +175,9 @@ impl X86_64Lowerer {
 
         let dst = self.get_reg(cmpxchg.dst.vreg())?;
         let src = self.get_reg(cmpxchg.src.vreg())?;
+        if cmpxchg.width == OpWidth::W32 {
+            return self.lower_direct_cmpxchg32(dst, src, cmpxchg.flags);
+        }
         if cmpxchg.flags == FlagUpdate::All {
             let mut emitter = X86Emitter::new(&mut self.code);
             emitter.emit_cmp_rr(PhysReg::Rax, dst, cmpxchg.width);
@@ -185,6 +188,35 @@ impl X86_64Lowerer {
         self.code.emit_u8(0x9C); // pushfq
         self.emit_cmpxchg_registers(cmpxchg.width, dst, src);
         self.code.emit_u8(0x9D); // popfq
+        Ok(())
+    }
+
+    /// `CMPXCHG r32, r32`. A failed comparison does not touch the destination
+    /// at all and keeps its upper 32 bits. Hosts that translate x86-64 code
+    /// clear them, so this form does not use the host instruction.
+    fn lower_direct_cmpxchg32(
+        &mut self,
+        dst: PhysReg,
+        src: PhysReg,
+        flags: FlagUpdate,
+    ) -> Result<(), LowerError> {
+        let preserve_flags = flags == FlagUpdate::None;
+        if preserve_flags {
+            self.code.emit_u8(0x9C); // pushfq
+        }
+        X86Emitter::new(&mut self.code).emit_cmp_rr(PhysReg::Rax, dst, OpWidth::W32);
+        let mismatch = self.emit_jcc_placeholder(X86Cond::Ne);
+        X86Emitter::new(&mut self.code).emit_mov_rr(dst, src, OpWidth::W32);
+        self.code.emit_u8(0xE9); // jmp .done
+        let done = self.code.position();
+        self.code.emit_u32(0);
+
+        self.patch_rel32_to_current(mismatch)?;
+        X86Emitter::new(&mut self.code).emit_mov_rr(PhysReg::Rax, dst, OpWidth::W32);
+        self.patch_rel32_to_current(done)?;
+        if preserve_flags {
+            self.code.emit_u8(0x9D); // popfq
+        }
         Ok(())
     }
 
@@ -208,17 +240,53 @@ impl X86_64Lowerer {
         }
     }
 
+    /// Emit `cmp accumulator, [rsp + old]` for the fused memory `CMPXCHG`. RAX
+    /// carries the accumulator, which every caller restores from its frame.
+    #[cfg(feature = "smir-jit")]
+    fn emit_jit_cmpxchg_compare(
+        &mut self,
+        accumulator: X86JitScalarValue,
+        old: i32,
+        width: OpWidth,
+    ) -> Result<(), LowerError> {
+        match accumulator {
+            X86JitScalarValue::Register(accumulator) => {
+                let accumulator = self.get_reg(accumulator)?;
+                if accumulator != PhysReg::Rax {
+                    let mut emitter = X86Emitter::new(&mut self.code);
+                    emitter.emit_mov_rr(PhysReg::Rax, accumulator, OpWidth::W64);
+                }
+            }
+            X86JitScalarValue::Immediate(value) => {
+                let mut emitter = X86Emitter::new(&mut self.code);
+                emitter.emit_mov_ri(PhysReg::Rax, value, OpWidth::W64);
+            }
+        }
+        X86Emitter::new(&mut self.code).emit_alu_mem_disp(
+            0x38,
+            PhysReg::Rax,
+            PhysReg::Rsp,
+            old,
+            DispSize::Auto,
+            width,
+            X86AluEncoding::RegRm,
+        );
+        Ok(())
+    }
+
     /// Lower the fused memory `CMPXCHG`.
     ///
     /// Layout of the flag-neutral caller frame:
     ///   `[rsp+0]`  zero-extended memory operand written by the load helper
-    ///   `[rsp+8]`  staged replacement value
+    ///   `[rsp+8]`  staged value of the write cycle
     ///   `[rsp+24]` complete architectural RAX
     ///
-    /// The architectural flags come from a single `CMP` against the staged
-    /// memory operand; the helper call on the matching path preserves them, and
-    /// every other instruction in the sequence is `MOV`/`LEA`/`Jcc`. The
-    /// accumulator write-back is a branch rather than `CMOVcc` because SMIR's
+    /// Both results of the comparison write the destination. A first comparison
+    /// under saved flags replaces the staged value by the old one on a mismatch.
+    /// The second one publishes the architectural flags after the store, so that
+    /// a fault of the store leaves the incoming flags.
+    ///
+    /// The accumulator write-back is a branch rather than `CMOVcc` because SMIR's
     /// `CMove` writes only when the condition holds, whereas a 32-bit host
     /// `CMOVcc` would zero-extend the destination unconditionally.
     #[cfg(feature = "smir-jit")]
@@ -274,37 +342,19 @@ impl X86_64Lowerer {
             32,
         )?;
 
-        // Publish the architectural comparison. RAX carries the accumulator
-        // value; its guest content is restored below without touching flags.
-        match sequence.accumulator {
-            X86JitScalarValue::Register(accumulator) => {
-                let accumulator = self.get_reg(accumulator)?;
-                if accumulator != PhysReg::Rax {
-                    let mut emitter = X86Emitter::new(&mut self.code);
-                    emitter.emit_mov_rr(PhysReg::Rax, accumulator, OpWidth::W64);
-                }
-            }
-            X86JitScalarValue::Immediate(value) => {
-                let mut emitter = X86Emitter::new(&mut self.code);
-                emitter.emit_mov_ri(PhysReg::Rax, value, OpWidth::W64);
-            }
-        }
+        // The saved flags move the frame up by 8 bytes.
+        self.code.emit_u8(0x9C); // pushfq
+        self.emit_jit_cmpxchg_compare(sequence.accumulator, 8, width)?;
+        let staged = self.emit_jcc_placeholder(X86Cond::E);
         {
             let mut emitter = X86Emitter::new(&mut self.code);
-            emitter.emit_alu_mem_disp(
-                0x38,
-                PhysReg::Rax,
-                PhysReg::Rsp,
-                0,
-                DispSize::Auto,
-                width,
-                X86AluEncoding::RegRm,
-            );
-            // Flag-neutral restore of the architectural accumulator.
-            emitter.emit_mov_rm(PhysReg::Rax, PhysReg::Rsp, 24, OpWidth::W64);
+            emitter.emit_mov_rm(PhysReg::Rax, PhysReg::Rsp, 8, OpWidth::W64);
+            emitter.emit_mov_mr(PhysReg::Rsp, 16, PhysReg::Rax, OpWidth::W64);
         }
+        self.patch_rel32_to_current(staged)?;
+        self.code.emit_u8(0x9D); // popfq
+        X86Emitter::new(&mut self.code).emit_mov_rm(PhysReg::Rax, PhysReg::Rsp, 24, OpWidth::W64);
 
-        let mismatch = self.emit_jcc_placeholder(X86Cond::Ne);
         self.emit_jit_mem_op(
             sequence.guest_pc,
             false,
@@ -318,18 +368,16 @@ impl X86_64Lowerer {
             SignExtend::Zero,
             32,
         )?;
-        self.code.emit_u8(0xE9); // jmp .done
-        let done = self.code.position();
-        self.code.emit_u32(0);
 
-        self.patch_rel32_to_current(mismatch)?;
+        self.emit_jit_cmpxchg_compare(sequence.accumulator, 0, width)?;
+        X86Emitter::new(&mut self.code).emit_mov_rm(PhysReg::Rax, PhysReg::Rsp, 24, OpWidth::W64);
         if sequence.writes_accumulator {
             // Architecturally the accumulator takes the memory operand only on
             // a mismatch, with ordinary partial-register write semantics.
-            let mut emitter = X86Emitter::new(&mut self.code);
-            emitter.emit_mov_rm(PhysReg::Rax, PhysReg::Rsp, 0, width);
+            let matched = self.emit_jcc_placeholder(X86Cond::E);
+            X86Emitter::new(&mut self.code).emit_mov_rm(PhysReg::Rax, PhysReg::Rsp, 0, width);
+            self.patch_rel32_to_current(matched)?;
         }
-        self.patch_rel32_to_current(done)?;
 
         {
             let mut emitter = X86Emitter::new(&mut self.code);

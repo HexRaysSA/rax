@@ -65,6 +65,24 @@ impl X86X87State {
         self.status_word &= !0x80FF;
     }
 
+    /// Load the control word. An exception flag that it unmasks is pending from
+    /// here on.
+    pub fn set_control_word(&mut self, control_word: u16) {
+        self.control_word = control_word;
+        self.update_error_summary();
+    }
+
+    /// Set ES if FCW does not mask an exception flag, and B to ES (SDM Vol. 1,
+    /// section 8.1.3.3). This follows a change of the flags or their masks.
+    pub fn update_error_summary(&mut self) {
+        const EXCEPTIONS: u16 = 0x003F;
+        const SUMMARY: u16 = 0x8080;
+        self.status_word &= !SUMMARY;
+        if self.status_word & !self.control_word & EXCEPTIONS != 0 {
+            self.status_word |= SUMMARY;
+        }
+    }
+
     /// Map logical ST(i) to its physical R0-R7 register.
     pub fn physical_index(&self, logical_index: u8) -> usize {
         ((self.top().wrapping_add(logical_index)) & 7) as usize

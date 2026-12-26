@@ -1,5 +1,9 @@
-//! Unified helper-backed `[rsp]`-staged lowering for legacy SSE/SSE2/SSE3/
-//! SSSE3/SSE4.1/SSE4.2/AES-NI/GFNI memory-operand instructions.
+//! Unified lowering for legacy SSE/SSE2/SSE3/SSSE3/SSE4.1/SSE4.2/AES-NI/GFNI
+//! memory-operand instructions.
+//!
+//! In a function with inline TLB probes, the instruction runs with the host
+//! address of the operand (`jit/vector_operand.rs`). RCPPS, RCPSS, RSQRTPS and
+//! RSQRTSS, and code without probes, use the stack slot described below.
 //!
 //! Loads perform optional 16-byte alignment validation, read the exact
 //! 1/2/4/8/16-byte operand via `rax_jit_vec_load` into nonarchitectural
@@ -16,7 +20,9 @@
 
 use std::collections::HashMap;
 
+use super::super::jit::{OperandInstruction, OperandResult};
 use super::{X86_64Lowerer, X86Emitter};
+use crate::admission::X86JitLegacySseMemorySequence;
 use crate::regalloc::PhysReg;
 use crate::{LowerError, X86_GUEST_VECTOR_SCRATCH_OFFSET, X86_JIT_VECTOR_SCRATCH_INDEX};
 use rax_smir::ir::types::{OpWidth, VReg};
@@ -77,6 +83,41 @@ impl X86_64Lowerer {
         self.code.emit_u8(0x58); // pop guest RAX
     }
 
+    /// Run the instruction with its operand in guest RAM. Returns false without
+    /// any code if this function has no inline TLB probes.
+    fn try_emit_legacy_sse_operand(
+        &mut self,
+        guest_pc: u64,
+        sequence: &X86JitLegacySseMemorySequence,
+    ) -> Result<bool, LowerError> {
+        let encoding = &sequence.encoding;
+        // The host would raise #GP for the address of an operand that needs no
+        // alignment check.
+        if encoding.mem_size == 16 && !sequence.has_align16_check {
+            return Ok(false);
+        }
+        let result = match encoding.special {
+            X86LegacySseMemorySpecial::Normal
+            | X86LegacySseMemorySpecial::EnterMmx
+            | X86LegacySseMemorySpecial::MmxDst => OperandResult::Vector,
+            X86LegacySseMemorySpecial::FlagCompare => OperandResult::Flags,
+            X86LegacySseMemorySpecial::PtestFlags => OperandResult::TestFlags,
+            X86LegacySseMemorySpecial::GprDst => OperandResult::Register(encoding.reg_index),
+            // The estimate runs with an MXCSR of its own.
+            X86LegacySseMemorySpecial::EstimateControl => return Ok(false),
+        };
+        let operand = OperandInstruction {
+            guest_pc,
+            is_load: !encoding.is_store,
+            size: encoding.mem_size,
+            alignment: if sequence.has_align16_check { 16 } else { 1 },
+            instruction: encoding.stack_instruction,
+            narrow_leaf: false,
+            result,
+        };
+        self.try_emit_operand_instruction(&operand, &sequence.address)
+    }
+
     /// Fuse one validated legacy SSE memory-operand span.
     pub(crate) fn try_lower_jit_legacy_sse_memory_source(
         &mut self,
@@ -99,13 +140,19 @@ impl X86_64Lowerer {
         let guest_pc = block.ops[index].guest_pc;
         let encoding = sequence.encoding;
 
-        // 1. If the lifted instruction enforces 16-byte guest alignment, run
-        //    that check before any memory access.
-        if sequence.has_align16_check {
-            self.lower_op(&block.ops[index])?;
+        if self.try_emit_legacy_sse_operand(guest_pc, &sequence)? {
+            if encoding.special.enters_mmx() {
+                self.lower_op(&block.ops[index + sequence.consumed - 1])?;
+            }
+            return Ok(Some(sequence.consumed));
         }
 
         if encoding.is_store {
+            // MOVAPS, MOVDQA and the non-temporal stores are plain moves with a
+            // lowering of their own. Any other check runs before the store.
+            if sequence.has_align16_check {
+                self.lower_op(&block.ops[index])?;
+            }
             // Store: replay into temporary aligned [rsp], copy to vector_scratch,
             // then commit exactly `mem_size` bytes through the precise MMU helper.
             {
@@ -132,14 +179,12 @@ impl X86_64Lowerer {
 
         // Load: read exact `mem_size` bytes into `GuestRegs.vector_scratch`
         // (zeroing upper bytes), then stage onto `[rsp]` and replay.
-        self.emit_jit_vector_mem_helper(
+        self.emit_jit_aligned_vector_load(
             guest_pc,
-            true,
             X86_JIT_VECTOR_SCRATCH_INDEX as u8,
             &sequence.address,
             encoding.mem_size,
-            true,
-            true,
+            if sequence.has_align16_check { 16 } else { 1 },
         )?;
 
         let estimate = encoding.special == X86LegacySseMemorySpecial::EstimateControl;
@@ -194,6 +239,9 @@ impl X86_64Lowerer {
         }
         if estimate {
             self.emit_estimate_control_exit();
+        }
+        if encoding.special.enters_mmx() {
+            self.lower_op(&block.ops[index + sequence.consumed - 1])?;
         }
 
         Ok(Some(sequence.consumed))

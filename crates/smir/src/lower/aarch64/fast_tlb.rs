@@ -1,8 +1,9 @@
 //! Inline 1024-entry direct-mapped fast-TLB probe for `Aarch64Lowerer`.
 //!
-//! When `self.mem_helpers && self.fast_tlb_enabled`, loads, stores, and register
-//! pairs probe `Aarch64GuestRegs::read_tlb_ptr` / `write_tlb_ptr` inline
-//! using 3 push/pop-saved scratch registers and **zero** `NZCV` modifications
+//! When `self.mem_helpers && self.fast_tlb_enabled`, loads, stores, register
+//! pairs, and `fast_atomic` probe `Aarch64GuestRegs::read_tlb_ptr` / `write_tlb_ptr` inline
+//! using 3 scratch registers, which `linked` regions have free and others save
+//! with push and pop, and **zero** `NZCV` modifications
 //! (`and`, `add`, `ubfx`, `ldp`, `eor`, `lsr`, `cbz`, `cbnz` are all
 //! flag-neutral on AArch64). One probe covers both halves of a pair, and the
 //! access itself is the host's own `LDP`/`STP` or vector load or store, so it
@@ -14,15 +15,20 @@
 //! Any disabled TLB pointer (`0`), page-crossing access, MMIO/code-page/RO miss,
 //! or TLB tag mismatch jumps cleanly to a deferred cold slow path emitted at the
 //! tail of `lower_function`, which runs the exact MMU-translated helper callout.
+//!
+//! Accesses that lie close together share a probe in linked regions; see
+//! `shared_probes`.
 
 use crate::abi::aarch64::{A64_FAST_TLB_BITS, Aarch64GuestRegs};
 use crate::ir::types::{Address, MemWidth, OpWidth, SignExtend, VReg, VecWidth};
 use crate::lower::LowerError;
 
+use super::fast_atomic::CompareAndSwap;
+use super::host::InterpretedAccess;
+use super::linked::{Scratches, TemporaryHome};
+use super::shared_probes::HostAddress;
+use super::state_regs::A64OperandBacking;
 use super::{A64_STATE_REG, Aarch64Lowerer, BranchFixup, BranchFixupKind};
-
-/// Bytes that the three saved scratch registers occupy on the host stack.
-const SCRATCH_BYTES: u32 = 3 * 16;
 
 /// An access with an inline fast-TLB form and a checked helper form.
 #[derive(Clone, Copy, Debug)]
@@ -57,22 +63,54 @@ pub(super) enum FastTlbAccess {
         width: MemWidth,
         is_load: bool,
     },
+    Swap(CompareAndSwap),
+    /// An instruction in its original encoding, which the runtime interprets
+    /// after a miss.
+    Host(InterpretedAccess),
+    /// An instruction without a memory operand, which the runtime interprets if
+    /// its inline form does not know the result.
+    Instruction {
+        raw: u32,
+        target: Option<VReg>,
+    },
+    /// `CLREX` while the monitor of the memory system may be armed.
+    ClearExclusive,
 }
 
 /// A completed inline probe.
 pub(super) struct FastTlbProbe {
-    /// All three saved registers, in save order.
-    scratches: [u8; 3],
-    /// The scratch register that holds the host address.
-    host_addr: u8,
+    /// All three scratch registers.
+    pub(super) scratches: Scratches,
+    /// The register that holds the host address.
+    pub(super) host_addr: u8,
+    /// Distance of the access from it, in transferred elements.
+    pub(super) offset: u32,
     /// The scratch registers that are free for the access.
-    free: [u8; 2],
-    branch_sites: Vec<(usize, SlowBranchKind)>,
+    pub(super) free: [u8; 2],
+    pub(super) branch_sites: Vec<(usize, SlowBranchKind)>,
+    /// The host address belongs to a run of accesses.
+    pub(super) shared: Option<HostAddress>,
 }
 
 impl FastTlbProbe {
     pub(super) fn host_addr(&self) -> u8 {
         self.host_addr
+    }
+
+    /// The immediate of an unsigned-offset load or store at the host address,
+    /// which counts the bytes in units of the transferred elements.
+    pub(super) fn offset(&self) -> u32 {
+        self.offset
+    }
+
+    /// Bytes on the host stack until the access is finished.
+    pub(super) fn stack_bytes(&self) -> u32 {
+        self.scratches.stack_bytes()
+    }
+
+    /// The scratch registers that are free for the access.
+    pub(super) fn free(&self) -> [u8; 2] {
+        self.free
     }
 }
 
@@ -83,10 +121,16 @@ pub(super) struct DeferredA64MemSlowPath {
     /// Resume byte offset immediately after the inline fast path.
     resume_pos: usize,
     /// Scratch registers that must be popped before entering the helper slow path.
-    scratches: [u8; 3],
+    scratches: Scratches,
+    /// Temporary values of the instruction that are in registers.
+    temporaries: Vec<TemporaryHome>,
+    /// Guest PC of the block with the access.
+    block_pc: u64,
     guest_pc: u64,
     addr: Address,
     access: FastTlbAccess,
+    /// The access shares a probe that failed. Its own one can succeed.
+    shared: Option<HostAddress>,
 }
 
 #[derive(Clone, Copy)]
@@ -125,6 +169,18 @@ impl Aarch64Lowerer {
         }
     }
 
+    /// The host register that holds the guest register `vreg`, or its home. `None`
+    /// for values that have to be loaded.
+    pub(super) fn host_register(&self, vreg: VReg) -> Option<u8> {
+        match self.resolve_hybrid_backing(vreg) {
+            Some(A64OperandBacking::Phys(register)) => Some(register),
+            Some(_) => None,
+            None => Self::gpr_arm_or_x86(vreg)
+                .ok()
+                .filter(|&register| register < 31),
+        }
+    }
+
     /// Emit guest effective address into `dst_phys` without clobbering `NZCV`.
     /// `sp_delta` is the current stack push delta above the virtual frame.
     fn emit_fast_tlb_addr(
@@ -149,6 +205,15 @@ impl Aarch64Lowerer {
         };
         match addr {
             Address::Direct(base) => load_vreg(self, dst_phys, *base)?,
+            Address::BaseOffset { base, offset, .. }
+                if *offset != 0
+                    && Self::signed_addsub_imm_fits(*offset)
+                    && self.host_register(*base).is_some() =>
+            {
+                if let Some(base) = self.host_register(*base) {
+                    self.emit_add_signed_imm(dst_phys, base, *offset, OpWidth::W64)?;
+                }
+            }
             Address::BaseOffset { base, offset, .. } => {
                 load_vreg(self, dst_phys, *base)?;
                 if *offset != 0 {
@@ -174,17 +239,29 @@ impl Aarch64Lowerer {
                 disp,
                 ..
             } => {
-                if let Some(b) = base {
-                    load_vreg(self, dst_phys, *b)?;
-                } else {
-                    self.emit_mov_imm(dst_phys, 0, OpWidth::W64)?;
-                }
-                load_vreg(self, tmp_phys, *index)?;
+                let base_phys = match base.map(|base| (base, self.host_register(base))) {
+                    Some((_, Some(register))) => register,
+                    Some((base, None)) => {
+                        load_vreg(self, dst_phys, base)?;
+                        dst_phys
+                    }
+                    None => {
+                        self.emit_mov_imm(dst_phys, 0, OpWidth::W64)?;
+                        dst_phys
+                    }
+                };
+                let index_phys = match self.host_register(*index) {
+                    Some(register) => register,
+                    None => {
+                        load_vreg(self, tmp_phys, *index)?;
+                        tmp_phys
+                    }
+                };
                 let shift = (*scale as u32).trailing_zeros();
                 self.emit_addsub_shifted(
                     dst_phys,
-                    dst_phys,
-                    tmp_phys,
+                    base_phys,
+                    index_phys,
                     false,
                     false,
                     0,
@@ -264,8 +341,9 @@ impl Aarch64Lowerer {
             return Ok(false);
         }
 
-        let probe = self.emit_fast_tlb_probe(addr, &[reg], size, is_load)?;
-        let (s_addr, [s_tmp, _]) = (probe.host_addr, probe.free);
+        let probe = self.emit_fast_tlb_probe(guest_pc, addr, &[reg], size, 1, is_load)?;
+        let (s_addr, offset, [s_tmp, _]) = (probe.host_addr, probe.offset, probe.free);
+        let stack_bytes = probe.stack_bytes();
 
         let size_enc = match size {
             1 => 0u32,
@@ -279,16 +357,19 @@ impl Aarch64Lowerer {
                 (1 | 2 | 4, SignExtend::Sign, _) => 0b10u32, // LDRSB/LDRSH/LDRSW Xt (64-bit sign-extend)
                 _ => 0b01u32,                                // LDRB/LDRH/LDRW/LDR
             };
-            self.emit_ldst_unsigned(s_tmp, s_addr, size_enc, opc, 0);
-            self.emit_deliver_loaded(s_tmp, reg)?;
+            let loaded = self.host_register(reg).unwrap_or(s_tmp);
+            self.emit_ldst_unsigned(loaded, s_addr, size_enc, opc, offset);
+            if loaded == s_tmp {
+                self.emit_deliver_loaded(s_tmp, reg, stack_bytes)?;
+            }
             FastTlbAccess::Load {
                 dst: reg,
                 width,
                 sign,
             }
         } else {
-            self.emit_fetch_stored(s_tmp, reg)?;
-            self.emit_ldst_unsigned(s_tmp, s_addr, size_enc, 0b00, 0);
+            let stored = self.emit_stored_register(s_tmp, reg, stack_bytes)?;
+            self.emit_ldst_unsigned(stored, s_addr, size_enc, 0b00, offset);
             FastTlbAccess::Store { src: reg, width }
         };
         self.finish_fast_tlb_access(guest_pc, addr, probe, access);
@@ -334,22 +415,37 @@ impl Aarch64Lowerer {
         }
 
         let bytes = 2 * Self::mem_width_bytes(width)?;
-        let probe = self.emit_fast_tlb_probe(addr, &registers, bytes, is_load)?;
-        let (host_addr, [first, second]) = (probe.host_addr, probe.free);
-        let operands = (u32::from(second) << 10) | (u32::from(host_addr) << 5) | u32::from(first);
+        let probe = self.emit_fast_tlb_probe(guest_pc, addr, &registers, bytes, 2, is_load)?;
+        let (host_addr, offset, free) = (probe.host_addr, probe.offset, probe.free);
+        let stack_bytes = probe.stack_bytes();
+        let operands = |[first, second]: [u8; 2]| {
+            (offset << 15)
+                | (u32::from(second) << 10)
+                | (u32::from(host_addr) << 5)
+                | u32::from(first)
+        };
         let access = if is_load {
             const LOAD: u32 = 1 << 22;
-            self.emit(opcode | LOAD | operands);
-            self.emit_deliver_loaded(first, registers[0])?;
-            self.emit_deliver_loaded(second, registers[1])?;
+            let [first, second] = registers.map(|register| self.host_register(register));
+            // Equal registers are not a valid encoding.
+            let loaded = match (first, second) {
+                (Some(first), Some(second)) if first == second => free,
+                _ => [first.unwrap_or(free[0]), second.unwrap_or(free[1])],
+            };
+            self.emit(opcode | LOAD | operands(loaded));
+            for index in 0..2 {
+                if loaded[index] == free[index] {
+                    self.emit_deliver_loaded(free[index], registers[index], stack_bytes)?;
+                }
+            }
             FastTlbAccess::LoadPair {
                 dsts: registers,
                 width,
             }
         } else {
-            self.emit_fetch_stored(first, registers[0])?;
-            self.emit_fetch_stored(second, registers[1])?;
-            self.emit(opcode | operands);
+            let first = self.emit_stored_register(free[0], registers[0], stack_bytes)?;
+            let second = self.emit_stored_register(free[1], registers[1], stack_bytes)?;
+            self.emit(opcode | operands([first, second]));
             FastTlbAccess::StorePair {
                 srcs: registers,
                 width,
@@ -359,24 +455,49 @@ impl Aarch64Lowerer {
         Ok(true)
     }
 
+    /// The register that holds the value of `src` to store: its host register,
+    /// or `scratch`. `stack_bytes` are on the host stack.
+    pub(super) fn emit_stored_register(
+        &mut self,
+        scratch: u8,
+        src: VReg,
+        stack_bytes: u32,
+    ) -> Result<u8, LowerError> {
+        if let Some(register) = self.host_register(src) {
+            return Ok(register);
+        }
+        self.emit_fetch_stored(scratch, src, stack_bytes)?;
+        Ok(scratch)
+    }
+
     /// Move a loaded value from a scratch register to its guest destination
-    /// while the scratch registers are still saved on the host stack.
-    fn emit_deliver_loaded(&mut self, scratch: u8, dst: VReg) -> Result<(), LowerError> {
+    /// while `stack_bytes` are on the host stack.
+    pub(super) fn emit_deliver_loaded(
+        &mut self,
+        scratch: u8,
+        dst: VReg,
+        stack_bytes: u32,
+    ) -> Result<(), LowerError> {
         if let Some(backing) = self.resolve_hybrid_backing(dst) {
-            self.emit_store_backing(scratch, backing, SCRATCH_BYTES)
+            self.emit_store_backing(scratch, backing, stack_bytes)
         } else {
             let dst_phys = Self::dst_gpr_arm_or_x86(dst)?;
             self.emit_mov_reg(dst_phys, scratch, OpWidth::W64)
         }
     }
 
-    /// Copy a value to store into a scratch register while the scratch
-    /// registers are saved on the host stack.
-    fn emit_fetch_stored(&mut self, scratch: u8, src: VReg) -> Result<(), LowerError> {
+    /// Copy a value to store into a scratch register while `stack_bytes` are on
+    /// the host stack.
+    pub(super) fn emit_fetch_stored(
+        &mut self,
+        scratch: u8,
+        src: VReg,
+        stack_bytes: u32,
+    ) -> Result<(), LowerError> {
         if let VReg::Imm(imm) = src {
             self.emit_mov_imm(scratch, imm, OpWidth::W64)
         } else if let Some(backing) = self.resolve_hybrid_backing(src) {
-            self.emit_load_backing(scratch, backing, SCRATCH_BYTES)
+            self.emit_load_backing(scratch, backing, stack_bytes)
         } else {
             let src_phys = Self::gpr_arm_or_x86(src)?;
             self.emit_mov_reg(scratch, src_phys, OpWidth::W64)
@@ -392,123 +513,190 @@ impl Aarch64Lowerer {
         probe: FastTlbProbe,
         access: FastTlbAccess,
     ) {
-        self.emit_scratch_restore(&probe.scratches);
+        self.finish_inline_access(guest_pc, addr, probe.branch_sites, probe.scratches, access);
+        if let Some(last) = self.deferred_mem_slow_paths.last_mut() {
+            last.shared = probe.shared;
+        }
+    }
+
+    /// Restore `scratches` after the inline form of an instruction and queue the
+    /// slow path that the branches at `branch_sites` lead to.
+    pub(super) fn finish_inline_access(
+        &mut self,
+        guest_pc: u64,
+        addr: &Address,
+        branch_sites: Vec<(usize, SlowBranchKind)>,
+        scratches: Scratches,
+        access: FastTlbAccess,
+    ) {
+        self.release_scratches(&scratches);
         let resume_pos = self.code.position();
         self.deferred_mem_slow_paths.push(DeferredA64MemSlowPath {
-            branch_sites: probe.branch_sites,
+            branch_sites,
             resume_pos,
-            scratches: probe.scratches,
+            scratches,
+            temporaries: self.current_temporaries(),
+            block_pc: self.block_pc,
             guest_pc,
             addr: addr.clone(),
             access,
+            shared: None,
         });
     }
 
-    /// Save three scratch registers, form the guest address, and probe the fast
-    /// TLB for an access of `bytes` bytes, leaving the host address in a scratch
-    /// register. Every miss branches with the scratch registers still saved.
-    /// `operands` are the transferred registers, which the scratch registers
-    /// must not alias.
+    /// Let the slow path of the last access continue at the current position,
+    /// past operations that it has performed itself.
+    pub(super) fn resume_slow_path_here(&mut self) {
+        let position = self.code.position();
+        if let Some(last) = self.deferred_mem_slow_paths.last_mut() {
+            last.resume_pos = position;
+        }
+    }
+
+    /// Probe the TLB for reads or writes of `bytes` bytes in `elements` elements
+    /// at any alignment. See [`Self::emit_fast_tlb_probe_in`]. The probe can be
+    /// one that several accesses share, so the access has to use
+    /// [`FastTlbProbe::offset`].
     pub(super) fn emit_fast_tlb_probe(
         &mut self,
+        guest_pc: u64,
         addr: &Address,
         operands: &[VReg],
         bytes: u32,
+        elements: u32,
         is_load: bool,
     ) -> Result<FastTlbProbe, LowerError> {
-        // Avoid clobbering any physical register used by `operands` or `addr`.
-        let mut avoid = Vec::new();
-        let mut add_phys = |v: VReg| {
-            if let Some(super::state_regs::A64OperandBacking::Phys(p)) =
-                self.resolve_hybrid_backing(v)
-            {
-                avoid.push(p);
-            } else if let Ok(p) = Self::gpr_arm_or_x86(v)
-                && p < 31
-            {
-                avoid.push(p);
-            }
-        };
-        for &operand in operands {
-            add_phys(operand);
+        if let Some(probe) =
+            self.try_emit_shared_probe(guest_pc, addr, operands, bytes, elements)?
+        {
+            return Ok(probe);
         }
-        match addr {
-            Address::Direct(b) | Address::BaseOffset { base: b, .. } => add_phys(*b),
-            Address::BaseIndexScale { base, index, .. } => {
-                if let Some(b) = base {
-                    add_phys(*b);
-                }
-                add_phys(*index);
-            }
-            _ => {}
-        }
-
-        let sc = Self::scratch_regs(&avoid, 3)?;
-        let s_addr = sc[0];
-        let s_tlb = sc[1];
-        let s_tmp = sc[2];
-        let scratches = [s_addr, s_tlb, s_tmp];
-
-        self.emit_scratch_save(&scratches);
-        let mut slow_sites = Vec::with_capacity(3);
-
-        // 1. Compute guest virtual address into `s_addr`.
-        self.emit_fast_tlb_addr(addr, s_addr, s_tmp, SCRATCH_BYTES)?;
-
-        // 2. Page-crossing check (only needed when bytes > 1):
-        //    s_tmp = ((s_addr & 0xFFF) + (bytes - 1)) >> 12; nonzero -> slow path.
-        if bytes > 1 {
-            let (n, immr, imms) = Self::logical_bitmask_imm(0xFFF, OpWidth::W64)?;
-            self.emit_logic_imm(s_tmp, s_addr, 0b00, n, immr, imms, OpWidth::W64)?;
-            self.emit_addsub_imm(
-                s_tmp,
-                s_tmp,
-                i64::from(bytes - 1),
-                false,
-                false,
-                OpWidth::W64,
-            )?;
-            self.emit_bitfield(s_tmp, s_tmp, 0b10, 12, 63, OpWidth::W64)?; // lsr s_tmp, s_tmp, #12
-            let crossing = self.code.position();
-            self.emit(0xb500_0000 | u32::from(s_tmp)); // cbnz s_tmp, slow
-            slow_sites.push((crossing, SlowBranchKind::Cbnz(s_tmp)));
-        }
-
-        // 3. Load fast-TLB base pointer (`read_tlb_ptr` or `write_tlb_ptr`).
-        let tlb_field_off = if is_load {
+        let table_offset = if is_load {
             Aarch64GuestRegs::READ_TLB_PTR_OFFSET
         } else {
             Aarch64GuestRegs::WRITE_TLB_PTR_OFFSET
         };
-        self.emit_ldst_unsigned(s_tlb, A64_STATE_REG, 3, 0b01, (tlb_field_off as u32) / 8);
-        let null_tlb = self.code.position();
-        self.emit(0xb400_0000 | u32::from(s_tlb)); // cbz s_tlb, slow
-        slow_sites.push((null_tlb, SlowBranchKind::Cbz(s_tlb)));
+        self.emit_fast_tlb_probe_in(table_offset, addr, operands, bytes, false)
+    }
+
+    /// Save three scratch registers, form the guest address, and probe the fast
+    /// TLB whose address is at `table_offset` of the state for an access of
+    /// `bytes` bytes, leaving the host address in a scratch register. Every miss
+    /// branches with the scratch registers still saved. With `aligned`, an
+    /// address that is not a multiple of `bytes` misses. `operands` are the
+    /// transferred registers, which the scratch registers must not alias.
+    pub(super) fn emit_fast_tlb_probe_in(
+        &mut self,
+        table_offset: i32,
+        addr: &Address,
+        operands: &[VReg],
+        bytes: u32,
+        aligned: bool,
+    ) -> Result<FastTlbProbe, LowerError> {
+        self.emit_range_probe(table_offset, addr, operands, bytes, aligned, None)
+    }
+
+    /// The host registers that hold one of `registers`.
+    pub(super) fn physical_registers(&self, registers: impl Iterator<Item = VReg>) -> Vec<u8> {
+        registers
+            .filter_map(|register| match self.resolve_hybrid_backing(register) {
+                Some(A64OperandBacking::Phys(physical)) => Some(physical),
+                _ => Self::gpr_arm_or_x86(register)
+                    .ok()
+                    .filter(|&physical| physical < 31),
+            })
+            .collect()
+    }
+
+    /// As [`Self::emit_fast_tlb_probe_in`], but with the host address in `result`
+    /// if there is one. After a miss, `result` has an undefined value.
+    pub(super) fn emit_range_probe(
+        &mut self,
+        table_offset: i32,
+        addr: &Address,
+        operands: &[VReg],
+        bytes: u32,
+        aligned: bool,
+        result: Option<u8>,
+    ) -> Result<FastTlbProbe, LowerError> {
+        // Avoid clobbering any physical register used by `operands` or `addr`.
+        let address_registers = match addr {
+            Address::Direct(base) | Address::BaseOffset { base, .. } => [Some(*base), None],
+            Address::BaseIndexScale { base, index, .. } => [*base, Some(*index)],
+            _ => [None, None],
+        };
+        let used = operands.iter().copied();
+        let avoid = self.physical_registers(used.chain(address_registers.into_iter().flatten()));
+
+        let scratches = self.take_scratches(&avoid, 3, true)?;
+        let s_addr = scratches.registers[0];
+        let s_tlb = scratches.registers[1];
+        let s_tmp = scratches.registers[2];
+        let mut slow_sites = Vec::with_capacity(3);
+
+        // 1. Compute the guest virtual address, unless a register holds it.
+        let held = match addr {
+            Address::Direct(base)
+            | Address::BaseOffset {
+                base, offset: 0, ..
+            } if self.mem_helper_addr_width == OpWidth::W64 => self.host_register(*base),
+            _ => None,
+        };
+        if held.is_none() {
+            self.emit_fast_tlb_addr(addr, s_addr, s_tmp, scratches.stack_bytes())?;
+        }
+        let va = held.unwrap_or(s_addr);
+
+        // 2. An access that has to be aligned stays within its page then.
+        //    s_tmp = va & (bytes - 1); nonzero -> slow path.
+        if bytes > 1 && aligned {
+            debug_assert!(bytes.is_power_of_two());
+            self.emit_logic_imm_mask(s_tmp, va, 0b00, i64::from(bytes - 1), OpWidth::W64)?;
+            let misaligned = self.code.position();
+            self.emit(0xb500_0000 | u32::from(s_tmp)); // cbnz s_tmp, slow
+            slow_sites.push((misaligned, SlowBranchKind::Cbnz(s_tmp)));
+        }
+
+        // 3. Load the fast-TLB base pointer, which a linked region always has.
+        let table = self.emit_slot_value(table_offset as u32, s_tlb);
+        if self.linked.is_none() {
+            let null_tlb = self.code.position();
+            self.emit(0xb400_0000 | u32::from(table)); // cbz s_tlb, slow
+            slow_sites.push((null_tlb, SlowBranchKind::Cbz(table)));
+        }
 
         // 4. Index = (va >> 12) & 0x3FF; entry_ptr = tlb_ptr + (index << 4).
         self.emit_bitfield(
             s_tmp,
-            s_addr,
+            va,
             0b10,
             12,
             12 + A64_FAST_TLB_BITS - 1,
             OpWidth::W64,
         )?;
-        self.emit_addsub_shifted(s_tlb, s_tlb, s_tmp, false, false, 0, 4, OpWidth::W64)?;
+        self.emit_addsub_shifted(s_tlb, table, s_tmp, false, false, 0, 4, OpWidth::W64)?;
 
         // 5. Load `(vpage_tag -> s_tmp, host_addend -> s_tlb)` via `ldp s_tmp, s_tlb, [s_tlb]`.
         self.emit(
             0xa940_0000 | (u32::from(s_tlb) << 10) | (u32::from(s_tlb) << 5) | u32::from(s_tmp),
         );
 
-        // 6. Form the host address `s_tlb = s_addr + s_tlb` before `s_addr` is
-        //    reduced to its page. A miss discards both.
-        self.emit_addsub_reg(s_tlb, s_addr, s_tlb, false, false, OpWidth::W64)?;
+        // 6. Form the host address `va + s_tlb` before `s_addr` is reduced to a
+        //    page. A miss discards both.
+        let host_addr = result.unwrap_or(s_tlb);
+        self.emit_addsub_reg(host_addr, va, s_tlb, false, false, OpWidth::W64)?;
 
-        // 7. Compare the whole tag with the page, without touching NZCV. The
-        //    INVALID tag `u64::MAX` is not page-aligned, so it never matches.
-        let (n, immr, imms) = Self::logical_bitmask_imm(!0xFFF, OpWidth::W64)?;
-        self.emit_logic_imm(s_addr, s_addr, 0b00, n, immr, imms, OpWidth::W64)?;
+        // 7. Compare the whole tag with the page of the last byte, without
+        //    touching NZCV. The tag is a page with the index of the first byte,
+        //    so an access that crosses into the next page misses. The INVALID
+        //    tag `u64::MAX` is not page-aligned, so it never matches.
+        let mut last = va;
+        if bytes > 1 && !aligned {
+            let beyond = i64::from(bytes - 1);
+            self.emit_addsub_imm(s_addr, va, beyond, false, false, OpWidth::W64)?;
+            last = s_addr;
+        }
+        self.emit_logic_imm_mask(s_addr, last, 0b00, !0xFFF, OpWidth::W64)?;
         self.emit_logic_reg_n(s_tmp, s_tmp, s_addr, 0b10, false, OpWidth::W64)?; // eor s_tmp, s_tmp, s_addr
         let tag_miss = self.code.position();
         self.emit(0xb500_0000 | u32::from(s_tmp)); // cbnz s_tmp, slow
@@ -516,16 +704,30 @@ impl Aarch64Lowerer {
 
         Ok(FastTlbProbe {
             scratches,
-            host_addr: s_tlb,
+            host_addr,
+            offset: 0,
             free: [s_tmp, s_addr],
             branch_sites: slow_sites,
+            shared: None,
         })
     }
 
     /// Emit all deferred cold helper slow paths at the tail of `lower_function`,
     /// patching each fast-path miss branch and branching back to `resume_pos`.
     pub(super) fn emit_deferred_mem_slow_paths(&mut self) -> Result<(), LowerError> {
-        let slow_paths = std::mem::take(&mut self.deferred_mem_slow_paths);
+        self.end_linked_blocks();
+        // The slow path of a shared probe has a probe with its own slow path.
+        while !self.deferred_mem_slow_paths.is_empty() {
+            let slow_paths = std::mem::take(&mut self.deferred_mem_slow_paths);
+            self.emit_mem_slow_paths(slow_paths)?;
+        }
+        Ok(())
+    }
+
+    fn emit_mem_slow_paths(
+        &mut self,
+        slow_paths: Vec<DeferredA64MemSlowPath>,
+    ) -> Result<(), LowerError> {
         for item in slow_paths {
             let slow_start = self.code.position();
             for (site_off, kind) in item.branch_sites {
@@ -536,34 +738,15 @@ impl Aarch64Lowerer {
                 };
                 self.code.patch_i32(site_off, word as i32);
             }
-            // Restore the 3 fast-path scratch registers before entering the exact
+            // Restore the saved fast-path scratch registers before entering the exact
             // helper-backed slow path (which spills full guest state cleanly).
-            self.emit_scratch_restore(&item.scratches);
-            let (guest_pc, addr) = (item.guest_pc, &item.addr);
-            match item.access {
-                FastTlbAccess::Load { dst, width, sign } => {
-                    self.emit_jit_mem_load_op(guest_pc, dst, addr, width, sign)?
-                }
-                FastTlbAccess::Store { src, width } => {
-                    self.emit_jit_mem_store_op(guest_pc, src, addr, width)?
-                }
-                FastTlbAccess::LoadPair { dsts, width } => {
-                    self.emit_jit_atomic_pair_load(guest_pc, dsts[0], dsts[1], addr, width)?
-                }
-                FastTlbAccess::StorePair { srcs, width } => {
-                    self.emit_jit_atomic_pair_store(guest_pc, srcs[0], srcs[1], addr, width)?
-                }
-                FastTlbAccess::VectorLoad { dst, width } => {
-                    self.emit_jit_vload_op(guest_pc, dst, addr, width)?
-                }
-                FastTlbAccess::VectorStore { src, width } => {
-                    self.emit_jit_vstore_op(guest_pc, src, addr, width)?
-                }
-                FastTlbAccess::VectorPair {
-                    registers,
-                    width,
-                    is_load,
-                } => self.emit_jit_vector_pair_op(guest_pc, registers, addr, width, is_load)?,
+            self.emit_saved_scratches(&item.scratches);
+            self.set_current_temporaries(item.temporaries);
+            self.block_pc = item.block_pc;
+            if let Some(shared) = item.shared {
+                self.emit_access_alone(item.guest_pc, &item.addr, item.access, shared)?;
+            } else {
+                self.emit_access_helper(item.guest_pc, &item.addr, item.access)?;
             }
             let jmp_off = self.code.position();
             let imm26 = Self::branch_scaled_imm(jmp_off, item.resume_pos, 26)?;
@@ -575,5 +758,45 @@ impl Aarch64Lowerer {
             kind: BranchFixupKind::Uncond,
         };
         Ok(())
+    }
+
+    /// Perform an access through the runtime.
+    fn emit_access_helper(
+        &mut self,
+        guest_pc: u64,
+        addr: &Address,
+        access: FastTlbAccess,
+    ) -> Result<(), LowerError> {
+        match access {
+            FastTlbAccess::Load { dst, width, sign } => {
+                self.emit_jit_mem_load_op(guest_pc, dst, addr, width, sign)
+            }
+            FastTlbAccess::Store { src, width } => {
+                self.emit_jit_mem_store_op(guest_pc, src, addr, width)
+            }
+            FastTlbAccess::LoadPair { dsts, width } => {
+                self.emit_jit_atomic_pair_load(guest_pc, dsts[0], dsts[1], addr, width)
+            }
+            FastTlbAccess::StorePair { srcs, width } => {
+                self.emit_jit_atomic_pair_store(guest_pc, srcs[0], srcs[1], addr, width)
+            }
+            FastTlbAccess::VectorLoad { dst, width } => {
+                self.emit_jit_vload_op(guest_pc, dst, addr, width)
+            }
+            FastTlbAccess::VectorStore { src, width } => {
+                self.emit_jit_vstore_op(guest_pc, src, addr, width)
+            }
+            FastTlbAccess::VectorPair {
+                registers,
+                width,
+                is_load,
+            } => self.emit_jit_vector_pair_op(guest_pc, registers, addr, width, is_load),
+            FastTlbAccess::Swap(swap) => self.emit_checked_swap(guest_pc, addr, swap),
+            FastTlbAccess::Host(access) => self.emit_access_callout(access, addr),
+            FastTlbAccess::Instruction { raw, target } => {
+                self.emit_instruction_helper(guest_pc, raw, target)
+            }
+            FastTlbAccess::ClearExclusive => self.emit_jit_clear_exclusive(),
+        }
     }
 }

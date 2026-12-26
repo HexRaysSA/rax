@@ -289,14 +289,14 @@ fn production_rvv_op_v_is_native_and_transactional() {
             assert_equivalent(&actual, &expected);
             assert_eq!(actual.x(11), 11, "{config:?}, {level:?}");
             let stats = actual.jit_stats();
-            assert_eq!(stats.native_executions, 2, "{config:?}, {level:?}");
+            assert_eq!(stats.native_executions, 1, "{config:?}, {level:?}");
             assert_eq!(stats.interpreter_fallbacks, 0, "{config:?}, {level:?}");
         }
     }
 }
 
 #[test]
-fn production_rvv_op_v_failure_replays_only_the_isolated_instruction() {
+fn production_rvv_op_v_failure_traps_without_a_register_change() {
     let instruction = v_type(0b000000, 1, 2, 3, 0, 1); // vadd.vv v1,v2,v3
     let mut expected = make_cpu(RiscVConfig::rv64gc());
     let mut actual = make_cpu(RiscVConfig::rv64gc());
@@ -315,7 +315,7 @@ fn production_rvv_op_v_failure_replays_only_the_isolated_instruction() {
     assert_eq!(actual.vreg(1), [0xa5; 16]);
     let stats = actual.jit_stats();
     assert_eq!(stats.native_executions, 1);
-    assert_eq!(stats.interpreter_fallbacks, 1);
+    assert_eq!(stats.interpreter_fallbacks, 0);
 }
 
 #[test]
@@ -423,7 +423,7 @@ fn production_rv32_zilsd_pairs_are_native_at_every_optimization_level() {
             .expect("read x0 pair store");
         assert_eq!(u64::from_le_bytes(stored), 0);
         let stats = actual.jit_stats();
-        assert_eq!(stats.native_executions, 4, "{level:?}");
+        assert_eq!(stats.native_executions, 1, "{level:?}");
         assert_eq!(stats.interpreter_fallbacks, 0, "{level:?}");
     }
 }
@@ -526,7 +526,7 @@ fn production_rv32_zclsd_compressed_pairs_are_native() {
     assert_eq!(actual.x(9), 0xaabb_ccdd);
     assert_eq!(actual.pc(), CODE + 4);
     let stats = actual.jit_stats();
-    assert_eq!(stats.native_executions, 2);
+    assert_eq!(stats.native_executions, 1);
     assert_eq!(stats.interpreter_fallbacks, 0);
 }
 
@@ -833,7 +833,7 @@ fn production_zcmt_table_jumps_are_native_and_fault_as_fetches() {
     assert_eq!(actual.x(6), 0, "CSRRW must return the old jvt value");
     assert_eq!(actual.csr_read(0x017), Ok(DATA));
     assert_eq!(actual.pc(), CODE + 0x400);
-    assert_eq!(actual.jit_stats().native_executions, 2);
+    assert_eq!(actual.jit_stats().native_executions, 1);
     assert_eq!(actual.jit_stats().interpreter_fallbacks, 0);
 
     let mut expected = make_cpu(config);
@@ -857,7 +857,8 @@ fn production_zcmt_table_jumps_are_native_and_fault_as_fetches() {
     assert_equivalent(&actual, &expected);
     assert_eq!(actual.x(1), 0xfeed_face, "faulting JALT must not link");
     assert_eq!(actual.jit_stats().native_executions, 1);
-    assert_eq!(actual.jit_stats().interpreter_fallbacks, 0);
+    // The interpreter raises the fetch fault of the table entry.
+    assert_eq!(actual.jit_stats().interpreter_fallbacks, 1);
 }
 
 #[test]
@@ -886,7 +887,7 @@ fn production_cache_reuses_native_aarch64_blocks() {
 }
 
 #[test]
-fn production_run_jit_forms_bounded_regions_at_every_optimization_level() {
+fn production_run_jit_compiles_straight_line_code_once_at_every_optimization_level() {
     let instructions = vec![i_type(1, 5, 0, 5, 0x13); 20]; // addi x5,x5,1
     for level in [OptLevel::O0, OptLevel::O1, OptLevel::O2] {
         let mut expected = make_cpu(RiscVConfig::rv64gc());
@@ -904,9 +905,9 @@ fn production_run_jit_forms_bounded_regions_at_every_optimization_level() {
         assert_eq!(actual.pc(), CODE + 80);
 
         let stats = actual.jit_stats();
-        assert_eq!(stats.cache_entries, 2, "{level:?}");
-        assert_eq!(stats.cache_misses, 2, "{level:?}");
-        assert_eq!(stats.native_executions, 2, "{level:?}");
+        assert_eq!(stats.cache_entries, 1, "{level:?}");
+        assert_eq!(stats.cache_misses, 1, "{level:?}");
+        assert_eq!(stats.native_executions, 1, "{level:?}");
         assert_eq!(stats.interpreter_fallbacks, 0, "{level:?}");
     }
 }
@@ -924,14 +925,17 @@ fn production_run_jit_obeys_the_exact_remaining_instruction_budget() {
     assert_equivalent(&actual, &expected);
     assert_eq!(actual.x(5), 3);
     assert_eq!(actual.pc(), CODE + 12);
-    assert_eq!(actual.jit_stats().native_executions, 1);
+    // A block runs natively only when the budget covers all of it.
+    assert_eq!(actual.jit_stats().native_executions, 0);
+    assert_eq!(actual.jit_stats().interpreter_fallbacks, 3);
 
     assert_eq!(expected.run(5), RiscVExit::Continue);
     assert_eq!(actual.run_jit(5, OptLevel::O2), RiscVExit::Continue);
     assert_equivalent(&actual, &expected);
     assert_eq!(actual.x(5), 8);
     assert_eq!(actual.pc(), CODE + 32);
-    assert_eq!(actual.jit_stats().native_executions, 2);
+    assert_eq!(actual.jit_stats().native_executions, 1);
+    assert_eq!(actual.jit_stats().interpreter_fallbacks, 3);
 }
 
 #[test]
@@ -954,14 +958,15 @@ fn production_region_cache_identity_covers_every_instruction() {
     assert_eq!(cpu.x(5), 16);
 
     let stats = cpu.jit_stats();
-    assert_eq!(stats.cache_entries, 2);
+    // The region with the old bytes was replaced.
+    assert_eq!(stats.cache_entries, 1);
     assert_eq!(stats.cache_misses, 2);
     assert_eq!(stats.cache_hits, 0);
     assert_eq!(stats.native_executions, 2);
 }
 
 #[test]
-fn production_regions_end_after_memory_side_effects() {
+fn production_regions_continue_after_memory_side_effects() {
     let instructions = [
         i_type(0x55, 0, 0, 5, 0x13), // addi x5,x0,0x55
         s_type(0, 5, 1, 0b010),      // sw x5,0(x1)
@@ -978,8 +983,8 @@ fn production_regions_end_after_memory_side_effects() {
     assert_eq!(actual.run_jit(3, OptLevel::O2), RiscVExit::Continue);
     assert_equivalent(&actual, &expected);
     let stats = actual.jit_stats();
-    assert_eq!(stats.native_executions, 2);
-    assert_eq!(stats.cache_entries, 2);
+    assert_eq!(stats.native_executions, 1);
+    assert_eq!(stats.cache_entries, 1);
     assert_eq!(stats.interpreter_fallbacks, 0);
 }
 
@@ -1006,7 +1011,8 @@ fn production_store_boundary_observes_a_self_modified_successor() {
     assert_eq!(actual.x(5), 8);
     assert_eq!(actual.pc(), CODE + 12);
     assert_eq!(actual.jit_stats().native_executions, 2);
-    assert_eq!(actual.jit_stats().interpreter_fallbacks, 0);
+    // The interpreter executes the store that changes compiled code.
+    assert_eq!(actual.jit_stats().interpreter_fallbacks, 1);
 }
 
 #[test]
@@ -1074,7 +1080,7 @@ fn production_region_store_fault_preserves_preceding_retirement() {
 }
 
 #[test]
-fn production_regions_isolate_control_flow() {
+fn production_regions_follow_control_flow() {
     let instructions = [
         i_type(1, 5, 0, 5, 0x13),   // addi x5,x5,1
         b_type(8, 0, 0, 0),         // beq x0,x0,+8
@@ -1091,12 +1097,12 @@ fn production_regions_isolate_control_flow() {
     assert_equivalent(&actual, &expected);
     assert_eq!(actual.x(5), 3);
     assert_eq!(actual.pc(), CODE + 16);
-    assert_eq!(actual.jit_stats().native_executions, 3);
+    assert_eq!(actual.jit_stats().native_executions, 1);
     assert_eq!(actual.jit_stats().interpreter_fallbacks, 0);
 }
 
 #[test]
-fn production_regions_isolate_replay_sensitive_fp_failures() {
+fn production_regions_replay_fp_failures_after_the_preceding_instructions() {
     let invalid_rm_fadd = r_type_opcode(0x00, 2, 1, 0b101, 3, 0x53);
     let instructions = [
         i_type(1, 5, 0, 5, 0x13), // addi x5,x5,1
@@ -1119,7 +1125,7 @@ fn production_regions_isolate_replay_sensitive_fp_failures() {
     assert_eq!(actual.x(5), 11);
     assert_eq!(actual.instret(), 1);
     let stats = actual.jit_stats();
-    assert_eq!(stats.native_executions, 2);
+    assert_eq!(stats.native_executions, 1);
     assert_eq!(stats.interpreter_fallbacks, 1);
 }
 
@@ -1139,12 +1145,13 @@ fn production_run_jit_preserves_interrupt_budget_accounting() {
         cpu.set_interrupt_pending(MIP_MEIP, true);
     }
 
-    assert_eq!(expected.run(3), RiscVExit::Continue);
-    assert_eq!(actual.run_jit(3, OptLevel::O2), RiscVExit::Continue);
+    // The interrupt entry takes one of the four steps.
+    assert_eq!(expected.run(4), RiscVExit::Continue);
+    assert_eq!(actual.run_jit(4, OptLevel::O2), RiscVExit::Continue);
     assert_equivalent(&actual, &expected);
-    assert_eq!(actual.x(5), 2);
-    assert_eq!(actual.instret(), 2);
-    assert_eq!(actual.csr_read(0xc00), Ok(2));
+    assert_eq!(actual.x(5), 3);
+    assert_eq!(actual.instret(), 3);
+    assert_eq!(actual.csr_read(0xc00), Ok(3));
     assert_eq!(actual.jit_stats().native_executions, 1);
 }
 

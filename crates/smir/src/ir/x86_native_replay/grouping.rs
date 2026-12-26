@@ -5,7 +5,7 @@ use std::collections::HashMap;
 
 use super::classifiers;
 use super::{X86InstructionBytes, X86NativeReplaySpan};
-use crate::ir::ops::OpKind;
+use crate::ir::ops::{OpKind, SmirOp};
 use crate::ir::types::{BlockId, GuestAddr, VReg};
 use crate::ir::{SmirBlock, Terminator};
 
@@ -64,6 +64,21 @@ fn block_virtual_definition_use_counts(
         Terminator::Branch { .. } | Terminator::Trap { .. } | Terminator::Unreachable => {}
     }
     (definitions, uses)
+}
+
+/// Whether only `ops` use the virtual registers that they define. `uses` has
+/// the number of uses of each virtual register in the block.
+fn virtual_results_stay_inside(ops: &[SmirOp], uses: &HashMap<VReg, usize>) -> bool {
+    let mut inner_uses = HashMap::new();
+    for op in ops {
+        for source in op.kind.source_vregs() {
+            count_virtual(&mut inner_uses, source);
+        }
+    }
+    ops.iter()
+        .flat_map(|op| op.kind.dests())
+        .filter(|destination| matches!(destination, VReg::Virtual(_)))
+        .all(|destination| inner_uses.get(&destination) == uses.get(&destination))
 }
 
 pub(super) fn x86_native_replay_spans_where(
@@ -139,6 +154,16 @@ pub(super) fn x86_native_replay_spans_where(
                         let canonical = replay_source.vex_scalar_l1_canonical_l0()?;
                         classify(&canonical).map(|requirements| (canonical, requirements))
                     })?;
+            if instruction.is_legacy_high_byte_register_replay() {
+                let ops = &block.ops[start..end];
+                let (_, virtual_uses) =
+                    virtual_counts.get_or_init(|| block_virtual_definition_use_counts(block));
+                if !classifiers::x86_legacy_high_byte_registers_match(ops, &instruction)
+                    || !virtual_results_stay_inside(ops, virtual_uses)
+                {
+                    return None;
+                }
+            }
             let high_byte_multiply = instruction.legacy_high_byte_multiply_replay();
             let high_byte_group3_test = instruction.legacy_high_byte_group3_test_replay();
             let high_byte_crc32 = instruction.legacy_high_byte_crc32_replay();

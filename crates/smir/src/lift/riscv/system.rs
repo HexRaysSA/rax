@@ -6,6 +6,40 @@ use crate::lift::riscv::*;
 
 use crate::lift::{ControlFlow, LiftContext, LiftError};
 
+/// Barriers that give the ordering of a FENCE.
+///
+/// Device input and output count as loads and stores. Without a predecessor or
+/// a successor the instruction is a hint.
+fn fence_kinds(insn: u32) -> &'static [FenceKind] {
+    const READ: u32 = 0b1010;
+    const WRITE: u32 = 0b0101;
+    const TOTAL_STORE_ORDER: u32 = 0b1000_0011_0011;
+
+    let predecessor = (insn >> 24) & 0xf;
+    let successor = (insn >> 20) & 0xf;
+    let orders = |before: u32, after: u32| predecessor & before != 0 && successor & after != 0;
+    if orders(WRITE, READ) && insn >> 20 != TOTAL_STORE_ORDER {
+        return &[FenceKind::Full];
+    }
+    match (
+        orders(READ, READ),
+        orders(READ, WRITE),
+        orders(WRITE, WRITE),
+    ) {
+        (false, false, false) => &[],
+        (true, false, false) => &[FenceKind::LoadLoad],
+        (false, true, false) => &[FenceKind::LoadStore],
+        (false, false, true) => &[FenceKind::StoreStore],
+        (true, true, false) => &[FenceKind::LoadLoad, FenceKind::LoadStore],
+        (false, true, true) => &[FenceKind::LoadStore, FenceKind::StoreStore],
+        (true, _, true) => &[
+            FenceKind::LoadLoad,
+            FenceKind::LoadStore,
+            FenceKind::StoreStore,
+        ],
+    }
+}
+
 impl RiscVLifter {
     /// Fence instructions
     pub(crate) fn lift_fence(
@@ -21,13 +55,12 @@ impl RiscVLifter {
         match funct3 {
             0b000 => {
                 // FENCE
-                ops.push(SmirOp::new(
-                    ctx.next_op_id(),
-                    addr,
-                    OpKind::Fence {
-                        kind: FenceKind::Full,
-                    },
-                ));
+                for &kind in fence_kinds(insn) {
+                    ops.push(SmirOp::new(ctx.next_op_id(), addr, OpKind::Fence { kind }));
+                }
+                if ops.is_empty() {
+                    ops.push(SmirOp::new(ctx.next_op_id(), addr, OpKind::Nop));
+                }
             }
             0b001 if self.extensions.zifencei => {
                 // FENCE.I (instruction fence)
@@ -127,6 +160,11 @@ impl RiscVLifter {
                         ops.push(SmirOp::new(ctx.next_op_id(), addr, OpKind::Breakpoint));
                         return Ok((ops, ControlFlow::NextInsn));
                     }
+                    // WRS.NTO and WRS.STO may complete without stalling.
+                    0x00d0_0073 | 0x01d0_0073 if self.extensions.zawrs => {
+                        ops.push(SmirOp::new(ctx.next_op_id(), addr, OpKind::Nop));
+                        return Ok((ops, ControlFlow::NextInsn));
+                    }
                     _ => {
                         return Err(LiftError::Unsupported {
                             addr,
@@ -165,21 +203,31 @@ impl RiscVLifter {
                         }
                     }
                 };
-                // fcsr-family CSRs are a (shift, field-mask) view of fcsr (0x003);
-                // the read-only CSRs are read straight from their arch reg.
-                let fcsr_field: Option<(i64, i64)> = match csr {
-                    0x003 => Some((0, 0xff)), // fcsr
-                    0x001 => Some((0, 0x1f)), // fflags
-                    0x002 => Some((5, 0x7)),  // frm
+                // The fcsr and vcsr families are (register, shift, field-mask)
+                // views of fcsr (0x003) and vcsr (0x00f); the read-only CSRs are
+                // read straight from their arch reg.
+                let vector = self.extensions.v;
+                let field: Option<(u16, i64, i64)> = match csr {
+                    0x003 => Some((0x003, 0, 0xff)),          // fcsr
+                    0x001 => Some((0x003, 0, 0x1f)),          // fflags
+                    0x002 => Some((0x003, 5, 0x7)),           // frm
+                    0x00f if vector => Some((0x00f, 0, 0x7)), // vcsr
+                    0x009 if vector => Some((0x00f, 0, 0x1)), // vxsat
+                    0x00a if vector => Some((0x00f, 1, 0x3)), // vxrm
                     _ => None,
                 };
-                let modeled_jvt = csr == 0x017 && self.extensions.zcmt;
+                // Registers of their own and the bits a write keeps.
+                let whole: Option<i64> = match csr {
+                    0x017 if self.extensions.zcmt => Some(!0x3f), // jvt
+                    0x008 if vector => Some(-1),                  // vstart
+                    _ => None,
+                };
                 let modeled_ro = matches!(csr, 0xc20 | 0xc21 | 0xc22);
                 let w = self.op_width();
                 let mk = |ctx: &mut LiftContext, k: OpKind| SmirOp::new(ctx.next_op_id(), addr, k);
-                if let Some((shift, mask)) = fcsr_field {
-                    // Read the whole fcsr, extract the addressed field → rd.
-                    let fcsr_cur = VReg::Arch(ArchReg::RiscV(RiscVReg::Csr(0x003)));
+                if let Some((register, shift, mask)) = field {
+                    // Read the whole register, extract the addressed field → rd.
+                    let fcsr_cur = VReg::Arch(ArchReg::RiscV(RiscVReg::Csr(register)));
                     let old_full = ctx.alloc_vreg();
                     ops.push(mk(
                         ctx,
@@ -331,7 +379,7 @@ impl RiscVLifter {
                                 flags: FlagUpdate::None,
                             },
                         ));
-                        let csr_dst = VReg::Arch(ArchReg::RiscV(RiscVReg::Csr(0x003)));
+                        let csr_dst = VReg::Arch(ArchReg::RiscV(RiscVReg::Csr(register)));
                         ops.push(mk(
                             ctx,
                             OpKind::Mov {
@@ -341,8 +389,8 @@ impl RiscVLifter {
                             },
                         ));
                     }
-                } else if modeled_jvt {
-                    let current = VReg::Arch(ArchReg::RiscV(RiscVReg::Csr(0x017)));
+                } else if let Some(kept) = whole {
+                    let current = VReg::Arch(ArchReg::RiscV(RiscVReg::Csr(csr as u16)));
                     let old = ctx.alloc_vreg();
                     ops.push(mk(
                         ctx,
@@ -419,7 +467,7 @@ impl RiscVLifter {
                             OpKind::And {
                                 dst: aligned,
                                 src1: new_value,
-                                src2: SrcOperand::Imm(!0x3fi64),
+                                src2: SrcOperand::Imm(kept),
                                 width: w,
                                 flags: FlagUpdate::None,
                             },

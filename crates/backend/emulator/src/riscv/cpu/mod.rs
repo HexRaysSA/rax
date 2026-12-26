@@ -18,34 +18,31 @@
 
 #[cfg(test)]
 mod atomic_tests;
+mod bridge;
 mod context;
+pub(super) mod execution;
+pub(super) mod native_memory;
 mod reservations;
 
 use std::collections::VecDeque;
 use std::sync::{Arc, Mutex};
 
-use rax_contracts::budget::{self, ErrorRetirement};
 use rax_contracts::{ClockIdle, MemAccess, RetirementRun, RetirementStop, VCpu, VcpuExit};
 use rax_core::error::{Error, GuestMemoryFault, MemoryAccessKind, Result};
 use rax_isa_riscv::cpu::{Priv, cause};
-use rax_isa_riscv::{MemError, MemResult, Memory, RiscVConfig, RiscVCpu, RiscVExit};
+use rax_isa_riscv::{RiscVConfig, RiscVCpu};
 use rax_memory::FlatTranslation;
 use rax_memory::reservations::{MemoryDomain, Monitor};
 use rax_state::snapshot::CpuState;
-use vm_memory::{GuestAddress, GuestMemory, GuestMemoryMmap};
+use vm_memory::GuestMemoryMmap;
 
-use super::platform::{UART_BASE, UART_LEN};
-use reservations::overlaps_uart;
+use bridge::{GuestBridge, UserBridge, in_uart};
+use execution::Caller;
 
 pub use context::project_checkpoint_signals;
 
-/// 16550 Line Status Register offset and the "ready to transmit" bits.
-const LSR_OFFSET: u64 = 5;
-const LSR_THRE_TEMT: u8 = 0x60;
 /// Bound on instructions executed per `run()` call (keeps the loop responsive).
 const MAX_ITERS: u64 = 2_000_000;
-/// Maximum straight-line instructions fused into one native region during `run()`.
-const MAX_RUN_REGION_INSNS: usize = 16;
 
 /// Events remain ordered across a multi-access instruction and its terminal
 /// result. They are drained before the next instruction executes.
@@ -57,196 +54,6 @@ enum PendingEvent {
     Debug,
 }
 type EventSink = Arc<Mutex<VecDeque<PendingEvent>>>;
-
-/// Guest memory bridge: RAM via [`GuestMemoryMmap`], with the UART window
-/// intercepted.
-struct GuestBridge {
-    mem: Arc<GuestMemoryMmap>,
-    exclusive: Monitor,
-    pending: EventSink,
-    tohost_addr: Arc<Mutex<Option<u64>>>,
-    /// The bare-metal machine's UART window and HTIF `tohost` port. An
-    /// embedder that owns the whole address space ([`RiscVVcpu::new_embedded`])
-    /// sees ordinary guest memory there instead.
-    devices_enabled: bool,
-    platform: Option<Arc<super::platform::Platform>>,
-}
-
-impl std::fmt::Debug for GuestBridge {
-    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        f.debug_struct("GuestBridge").finish()
-    }
-}
-
-#[inline]
-fn in_uart(addr: u64) -> bool {
-    addr >= UART_BASE && addr < UART_BASE + UART_LEN
-}
-
-/// [`Memory`] for a user-mode hart: every access is translated and
-/// permission-checked one 4 KiB page at a time, and the precise first
-/// inaccessible byte of a failed access is recorded for the vCPU.
-struct UserBridge {
-    mem: Arc<GuestMemoryMmap>,
-    exclusive: Monitor,
-    translation: Arc<dyn FlatTranslation>,
-    last_fault: Arc<Mutex<Option<GuestMemoryFault>>>,
-}
-
-impl std::fmt::Debug for UserBridge {
-    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        f.debug_struct("UserBridge").finish()
-    }
-}
-
-impl UserBridge {
-    fn fail(&self, fault: GuestMemoryFault, size: usize) -> MemError {
-        *self.last_fault.lock().unwrap() = Some(fault);
-        MemError::OutOfBounds {
-            addr: fault.address,
-            size,
-        }
-    }
-
-    /// Translates each page of `[addr, addr + len)` and calls `f` with its
-    /// guest-memory address and byte range within the access.
-    fn pages(
-        &self,
-        addr: u64,
-        len: usize,
-        access: MemoryAccessKind,
-        mut f: impl FnMut(u64, std::ops::Range<usize>) -> MemResult<()>,
-    ) -> MemResult<()> {
-        let mut done = 0usize;
-        while done < len {
-            let linear = addr.wrapping_add(done as u64);
-            let chunk = ((0x1000 - (linear & 0xFFF)) as usize).min(len - done);
-            let target = self
-                .translation
-                .translate(linear, access)
-                .map_err(|fault| self.fail(fault, len - done))?;
-            f(target, done..done + chunk)?;
-            done += chunk;
-        }
-        Ok(())
-    }
-
-    fn load(&self, addr: u64, buf: &mut [u8], access: MemoryAccessKind) -> MemResult<()> {
-        let len = buf.len();
-        self.pages(addr, len, access, |target, range| {
-            self.exclusive
-                .read(&self.mem, target, &mut buf[range.clone()])
-                .map_err(|_| {
-                    self.fail(
-                        GuestMemoryFault::unmapped(target, range.end - range.start, access),
-                        len - range.start,
-                    )
-                })
-        })
-    }
-}
-
-impl Memory for UserBridge {
-    fn atomic(
-        &mut self,
-        address: u64,
-        size: u8,
-        operation: rax_isa_riscv::memory::AtomicOp,
-    ) -> MemResult<u128> {
-        operation.validate(address, size)?;
-        let physical = self.atomic_address(address, usize::from(size))?;
-        rax_isa_riscv::memory::shared::atomic(&self.mem, &self.exclusive, physical, size, operation)
-            .map_err(|_| {
-                self.fail(
-                    GuestMemoryFault::unmapped(address, usize::from(size), MemoryAccessKind::Write),
-                    usize::from(size),
-                )
-            })
-    }
-
-    fn load_reserved(&mut self, addr: u64, buf: &mut [u8]) -> MemResult<()> {
-        let result = self
-            .reserved_address(addr, buf.len(), MemoryAccessKind::Read)
-            .and_then(|physical| {
-                rax_isa_riscv::memory::shared::load(&self.mem, &self.exclusive, physical, buf)
-            });
-        if result.is_err() {
-            self.exclusive.clear();
-        }
-        result
-    }
-
-    fn store_conditional(&mut self, addr: u64, data: &[u8], eligible: bool) -> MemResult<bool> {
-        let result = self
-            .reserved_address(addr, data.len(), MemoryAccessKind::Write)
-            .and_then(|physical| {
-                rax_isa_riscv::memory::shared::store(
-                    &self.mem,
-                    &self.exclusive,
-                    physical,
-                    data,
-                    eligible,
-                )
-            });
-        if result.is_err() {
-            self.exclusive.clear();
-        }
-        result
-    }
-
-    fn clear_reservation(&mut self) {
-        self.exclusive.clear();
-    }
-
-    fn probe(&self, addr: u64, size: usize, write: bool) -> MemResult<()> {
-        let access = if write {
-            MemoryAccessKind::Write
-        } else {
-            MemoryAccessKind::Read
-        };
-        self.pages(addr, size, access, |target, range| {
-            if self
-                .mem
-                .check_range(GuestAddress(target), range.end - range.start)
-            {
-                Ok(())
-            } else {
-                Err(self.fail(
-                    GuestMemoryFault::unmapped(target, range.end - range.start, access),
-                    size - range.start,
-                ))
-            }
-        })
-    }
-
-    fn read(&self, addr: u64, buf: &mut [u8]) -> MemResult<()> {
-        self.load(addr, buf, MemoryAccessKind::Read)
-    }
-
-    fn write(&mut self, addr: u64, data: &[u8]) -> MemResult<()> {
-        // A store that faults on a later page publishes nothing.
-        self.probe(addr, data.len(), true)?;
-        let len = data.len();
-        self.pages(addr, len, MemoryAccessKind::Write, |target, range| {
-            rax_memory::reservations::write(&self.mem, target, &data[range.clone()]).map_err(|_| {
-                self.fail(
-                    GuestMemoryFault::unmapped(
-                        target,
-                        range.end - range.start,
-                        MemoryAccessKind::Write,
-                    ),
-                    len - range.start,
-                )
-            })
-        })
-    }
-
-    fn fetch_u16(&self, addr: u64) -> MemResult<u16> {
-        let mut parcel = [0u8; 2];
-        self.load(addr, &mut parcel, MemoryAccessKind::Fetch)?;
-        Ok(u16::from_le_bytes(parcel))
-    }
-}
 
 /// A U-mode event a user-mode hart ([`RiscVVcpu::new_user`]) reported to its
 /// embedder instead of entering the M-mode trap vector.
@@ -273,288 +80,6 @@ struct RvUser {
     ecalls: u64,
 }
 
-impl GuestBridge {
-    #[inline]
-    fn is_uart(&self, addr: u64) -> bool {
-        self.devices_enabled && in_uart(addr)
-    }
-}
-
-impl GuestBridge {
-    fn publish_tohost(&self, addr: u64, data: &[u8]) {
-        if self.devices_enabled && *self.tohost_addr.lock().unwrap() == Some(addr) {
-            let mut raw = [0u8; 8];
-            let len = data.len().min(raw.len());
-            raw[..len].copy_from_slice(&data[..len]);
-            let value = u64::from_le_bytes(raw);
-            let event = if value == 1 {
-                Some(PendingEvent::Shutdown)
-            } else if value & 1 == 1 {
-                Some(PendingEvent::Failure {
-                    reason: format!("riscv tohost failure: value={value:#x} test={}", value >> 1),
-                    halt: false,
-                })
-            } else if value != 0 {
-                Some(PendingEvent::Failure {
-                    reason: format!("unsupported riscv tohost value: {value:#x}"),
-                    halt: false,
-                })
-            } else {
-                None
-            };
-            if let Some(event) = event {
-                self.pending.lock().unwrap().push_back(event);
-            }
-        }
-    }
-}
-
-impl GuestBridge {
-    fn in_platform(&self, address: u64, size: usize) -> bool {
-        self.platform
-            .as_ref()
-            .is_some_and(|platform| platform.claims(address, size))
-    }
-
-    fn has_platform_uart(&self) -> bool {
-        self.devices_enabled
-            && self
-                .platform
-                .as_ref()
-                .is_some_and(|platform| platform.plic_enabled())
-    }
-
-    fn check_implicit_ram(&self, addr: u64, size: usize) -> MemResult<()> {
-        if (self.devices_enabled && overlaps_uart(addr, size)) || self.in_platform(addr, size) {
-            return Err(MemError::OutOfBounds { addr, size });
-        }
-        Ok(())
-    }
-
-    fn check_uart_window(&self, addr: u64, size: usize) -> MemResult<()> {
-        if self.has_platform_uart()
-            && overlaps_uart(addr, size)
-            && (addr < UART_BASE
-                || u128::from(addr) + size as u128 > u128::from(UART_BASE + UART_LEN))
-        {
-            return Err(MemError::OutOfBounds { addr, size });
-        }
-        Ok(())
-    }
-}
-impl Memory for GuestBridge {
-    fn probe_cache_block(&self, address: u64, size: usize, zero: bool) -> MemResult<()> {
-        use rax_memory::reservations::{preflight_read, preflight_write};
-        self.check_implicit_ram(address, size)?;
-        let admission = if zero {
-            preflight_write(&self.mem, address, size)
-        } else {
-            preflight_read(&self.mem, address, size)
-                .or_else(|_| preflight_write(&self.mem, address, size))
-        };
-        admission.map_err(|_| MemError::OutOfBounds {
-            addr: address,
-            size,
-        })
-    }
-
-    fn supports_sv39(&self) -> bool {
-        self.platform
-            .as_ref()
-            .is_some_and(|platform| platform.sv39_enabled())
-    }
-
-    fn read_page_table_entry(&self, address: u64) -> MemResult<u64> {
-        let mut bytes = [0; 8];
-        self.read_translated_fetch(address, &mut bytes)?;
-        Ok(u64::from_le_bytes(bytes))
-    }
-
-    fn compare_exchange_page_table_entry(
-        &mut self,
-        address: u64,
-        expected: u64,
-        replacement: u64,
-    ) -> MemResult<bool> {
-        self.check_implicit_ram(address, 8)?;
-        let old = self.exclusive.atomic(
-            &self.mem,
-            address,
-            8,
-            rax_isa_riscv::memory::AtomicOp::CompareExchange {
-                expected: expected.into(),
-                replacement: replacement.into(),
-            },
-        )?;
-        Ok(old == u128::from(expected))
-    }
-
-    fn read_translated_fetch(&self, address: u64, bytes: &mut [u8]) -> MemResult<()> {
-        let size = bytes.len();
-        let fault = |_| MemError::OutOfBounds {
-            addr: address,
-            size,
-        };
-        self.check_implicit_ram(address, size)?;
-        self.exclusive
-            .read_protected(&self.mem, address, bytes)
-            .map_err(fault)
-    }
-
-    fn atomic(
-        &mut self,
-        address: u64,
-        size: u8,
-        operation: rax_isa_riscv::memory::AtomicOp,
-    ) -> MemResult<u128> {
-        operation.validate(address, size)?;
-        if (self.devices_enabled && overlaps_uart(address, usize::from(size)))
-            || self.in_platform(address, usize::from(size))
-        {
-            return Err(MemError::OutOfBounds {
-                addr: address,
-                size: usize::from(size),
-            });
-        }
-        let old = rax_isa_riscv::memory::shared::atomic(
-            &self.mem,
-            &self.exclusive,
-            address,
-            size,
-            operation,
-        )?;
-        if let Some(new) = operation.replacement(old, size) {
-            // The event describes this committed transaction, outside RAM locks.
-            self.publish_tohost(address, &new.to_le_bytes()[..usize::from(size)]);
-        }
-        Ok(old)
-    }
-
-    fn load_reserved(&mut self, addr: u64, buf: &mut [u8]) -> MemResult<()> {
-        if (self.devices_enabled && overlaps_uart(addr, buf.len()))
-            || self.in_platform(addr, buf.len())
-        {
-            self.exclusive.clear();
-            return Err(MemError::OutOfBounds {
-                addr,
-                size: buf.len(),
-            });
-        }
-        rax_isa_riscv::memory::shared::load(&self.mem, &self.exclusive, addr, buf)
-    }
-
-    fn store_conditional(&mut self, addr: u64, data: &[u8], eligible: bool) -> MemResult<bool> {
-        if (self.devices_enabled && overlaps_uart(addr, data.len()))
-            || self.in_platform(addr, data.len())
-        {
-            self.exclusive.clear();
-            return Err(MemError::OutOfBounds {
-                addr,
-                size: data.len(),
-            });
-        }
-        let stored =
-            rax_isa_riscv::memory::shared::store(&self.mem, &self.exclusive, addr, data, eligible)?;
-        if stored {
-            self.publish_tohost(addr, data);
-        }
-        Ok(stored)
-    }
-
-    fn clear_reservation(&mut self) {
-        self.exclusive.clear();
-    }
-
-    fn probe(&self, addr: u64, size: usize, _write: bool) -> MemResult<()> {
-        self.check_uart_window(addr, size)?;
-        if self.in_platform(addr, size) {
-            return self
-                .platform
-                .as_ref()
-                .ok_or(MemError::OutOfBounds { addr, size })?
-                .probe(addr, size);
-        }
-        if self.is_uart(addr) || self.mem.check_range(GuestAddress(addr), size) {
-            Ok(())
-        } else {
-            Err(MemError::OutOfBounds { addr, size })
-        }
-    }
-
-    fn read(&self, addr: u64, buf: &mut [u8]) -> MemResult<()> {
-        self.check_uart_window(addr, buf.len())?;
-        if self.in_platform(addr, buf.len()) {
-            return self
-                .platform
-                .as_ref()
-                .ok_or(MemError::OutOfBounds {
-                    addr,
-                    size: buf.len(),
-                })?
-                .read(addr, buf);
-        }
-        if self.is_uart(addr) {
-            if let Some(platform) = &self.platform
-                && platform.read_uart(addr, buf)?
-            {
-                return Ok(());
-            }
-            for (i, b) in buf.iter_mut().enumerate() {
-                let off = (addr + i as u64) - UART_BASE;
-                *b = if off == LSR_OFFSET { LSR_THRE_TEMT } else { 0 };
-            }
-            return Ok(());
-        }
-        self.exclusive
-            .read(&self.mem, addr, buf)
-            .map_err(|_| MemError::OutOfBounds {
-                addr,
-                size: buf.len(),
-            })
-    }
-
-    fn write(&mut self, addr: u64, data: &[u8]) -> MemResult<()> {
-        self.check_uart_window(addr, data.len())?;
-        if self.in_platform(addr, data.len()) {
-            return self
-                .platform
-                .as_ref()
-                .ok_or(MemError::OutOfBounds {
-                    addr,
-                    size: data.len(),
-                })?
-                .write(addr, data);
-        }
-        if self.is_uart(addr) {
-            self.pending
-                .lock()
-                .unwrap()
-                .push_back(PendingEvent::MmioWrite {
-                    addr,
-                    data: data.to_vec(),
-                });
-            return Ok(());
-        }
-        rax_memory::reservations::write(&self.mem, addr, data).map_err(|_| {
-            MemError::OutOfBounds {
-                addr,
-                size: data.len(),
-            }
-        })?;
-        self.publish_tohost(addr, data);
-        Ok(())
-    }
-
-    fn fetch_u16(&self, addr: u64) -> MemResult<u16> {
-        if self.in_platform(addr, 2) || self.has_platform_uart() && overlaps_uart(addr, 2) {
-            return Err(MemError::OutOfBounds { addr, size: 2 });
-        }
-        let mut bytes = [0; 2];
-        self.read(addr, &mut bytes)?;
-        Ok(u16::from_le_bytes(bytes))
-    }
-}
-
 /// RISC-V vCPU backed by the software interpreter.
 pub struct RiscVVcpu {
     id: u32,
@@ -577,16 +102,12 @@ pub struct RiscVVcpu {
         any(target_arch = "x86_64", target_arch = "aarch64")
     ))]
     jit_enabled: bool,
-    /// Derived host JIT optimization level (not part of architectural checkpoints).
-    #[cfg(all(
-        feature = "smir-jit",
-        any(target_arch = "x86_64", target_arch = "aarch64")
-    ))]
-    jit_opt_level: rax_smir::optimize::OptLevel,
     /// Last observed remote TLB shootdown epoch from SBI RFENCE.
     last_remote_tlb_epoch: u64,
     /// Last observed remote I-cache/JIT shootdown epoch from SBI RFENCE.
     last_remote_icache_epoch: u64,
+    /// Address of the last instruction of the last step.
+    attempted: u64,
 }
 
 impl RiscVVcpu {
@@ -624,6 +145,9 @@ impl RiscVVcpu {
         if let Some(vector) = &state.regs.vector {
             self.cpu.import_vector(vector).map_err(Error::Emulator)?;
         }
+        drop(tohost);
+        // Stores to the new `tohost` page must reach the bridge.
+        self.refresh_address_space();
         Ok(())
     }
 }
@@ -668,14 +192,14 @@ impl RiscVVcpu {
         let pending: EventSink = Arc::new(Mutex::new(VecDeque::new()));
         let tohost_addr = Arc::new(Mutex::new(None));
         let exclusive = MemoryDomain::for_memory(&mem).register();
-        let bridge = GuestBridge {
-            mem: mem.clone(),
-            exclusive: exclusive.clone(),
-            pending: pending.clone(),
-            tohost_addr: tohost_addr.clone(),
+        let bridge = GuestBridge::new(
+            mem.clone(),
+            exclusive.clone(),
+            pending.clone(),
+            tohost_addr.clone(),
             devices_enabled,
-            platform: platform.clone(),
-        };
+            platform.clone(),
+        );
         let cpu = RiscVCpu::new_with_hart_id(cfg, Box::new(bridge), u64::from(id));
         if let Some(ref plat) = platform {
             plat.register_kick(id, cpu.kick().clone());
@@ -699,13 +223,9 @@ impl RiscVVcpu {
                 any(target_arch = "x86_64", target_arch = "aarch64")
             ))]
             jit_enabled: std::env::var_os("RAX_NO_JIT").is_none(),
-            #[cfg(all(
-                feature = "smir-jit",
-                any(target_arch = "x86_64", target_arch = "aarch64")
-            ))]
-            jit_opt_level: rax_smir::optimize::OptLevel::O1,
             last_remote_tlb_epoch: 0,
             last_remote_icache_epoch: 0,
+            attempted: 0,
         }
     }
 
@@ -728,12 +248,12 @@ impl RiscVVcpu {
     ) -> Self {
         let last_fault = Arc::new(Mutex::new(None));
         let exclusive = MemoryDomain::for_memory(&mem).register();
-        let bridge = UserBridge {
-            mem: mem.clone(),
-            exclusive: exclusive.clone(),
-            translation: translation.clone(),
-            last_fault: last_fault.clone(),
-        };
+        let bridge = UserBridge::new(
+            mem.clone(),
+            exclusive.clone(),
+            translation.clone(),
+            last_fault.clone(),
+        );
         let mut cpu = RiscVCpu::new_with_hart_id(cfg, Box::new(bridge), u64::from(id));
         cpu.set_privilege(Priv::User);
         RiscVVcpu {
@@ -754,13 +274,9 @@ impl RiscVVcpu {
                 any(target_arch = "x86_64", target_arch = "aarch64")
             ))]
             jit_enabled: std::env::var_os("RAX_NO_JIT").is_none(),
-            #[cfg(all(
-                feature = "smir-jit",
-                any(target_arch = "x86_64", target_arch = "aarch64")
-            ))]
-            jit_opt_level: rax_smir::optimize::OptLevel::O1,
             last_remote_tlb_epoch: 0,
             last_remote_icache_epoch: 0,
+            attempted: 0,
             user: Some(RvUser {
                 translation,
                 last_fault,
@@ -815,47 +331,6 @@ impl RiscVVcpu {
         self.cpu.jit_stats()
     }
 
-    fn exec_system_step(&mut self, max_insns: usize) -> (RiscVExit, u64) {
-        #[cfg(all(
-            feature = "smir-jit",
-            any(target_arch = "x86_64", target_arch = "aarch64")
-        ))]
-        if self.jit_enabled {
-            return if max_insns <= 1 {
-                (self.cpu.step_jit(self.jit_opt_level), 1)
-            } else {
-                self.cpu
-                    .step_jit_region_bounded(self.jit_opt_level, max_insns)
-            };
-        }
-        let _ = max_insns;
-        (self.cpu.step(), 1)
-    }
-
-    fn exec_user_step(
-        &mut self,
-        max_insns: usize,
-        last_fault: &Arc<Mutex<Option<GuestMemoryFault>>>,
-    ) -> (RiscVExit, u64) {
-        #[cfg(all(
-            feature = "smir-jit",
-            any(target_arch = "x86_64", target_arch = "aarch64")
-        ))]
-        if self.jit_enabled {
-            return if max_insns <= 1 {
-                (self.cpu.step_jit_for_process(self.jit_opt_level), 1)
-            } else {
-                let clear = || {
-                    *last_fault.lock().unwrap() = None;
-                };
-                self.cpu
-                    .step_jit_region_for_process(self.jit_opt_level, max_insns, Some(&clear))
-            };
-        }
-        let _ = (max_insns, last_fault);
-        (self.cpu.step_for_process(), 1)
-    }
-
     /// Whether this hart executes in U-mode for a user-mode embedder.
     pub fn user_mode_enabled(&self) -> bool {
         self.user.is_some()
@@ -865,221 +340,6 @@ impl RiscVVcpu {
     pub fn take_user_trap(&mut self) -> Option<RvUserTrap> {
         self.user.as_mut().and_then(|user| user.trap.take())
     }
-
-    /// Executes up to `max_insns` U-mode instructions for a user-mode embedder.
-    fn step_user(&mut self, max_insns: usize) -> Result<(Option<VcpuExit>, u64)> {
-        let Some(last_fault) = self.user.as_ref().map(|user| user.last_fault.clone()) else {
-            return Err(Error::Emulator(
-                "RISC-V user-mode step on a system vCPU".to_string(),
-            ));
-        };
-        *last_fault.lock().unwrap() = None;
-        let (exit, consumed) = self.exec_user_step(max_insns, &last_fault);
-        let post_pc = self.cpu.pc();
-        match exit {
-            RiscVExit::Continue | RiscVExit::Wfi => Ok((None, consumed)),
-            RiscVExit::Ecall => {
-                // The supervisor's return from the call resumes after it.
-                self.cpu.set_pc(post_pc.wrapping_add(4));
-                self.cpu.clear_reservation();
-                let user = self.user.as_mut().expect("checked above");
-                user.ecalls = user.ecalls.wrapping_add(1);
-                user.trap = Some(RvUserTrap::Ecall { pc: post_pc });
-                Ok((Some(VcpuExit::SystemCall), consumed))
-            }
-            RiscVExit::Ebreak => {
-                self.cpu.clear_reservation();
-                let user = self.user.as_mut().expect("checked above");
-                user.trap = Some(RvUserTrap::Exception {
-                    cause: cause::BREAKPOINT,
-                    tval: post_pc,
-                    pc: post_pc,
-                });
-                Err(Error::GuestEvent {
-                    vector: cause::BREAKPOINT as u8,
-                })
-            }
-            RiscVExit::Trap(trap) => {
-                // Undo the M-mode trap entry: the embedder is the supervisor.
-                let epc = self.cpu.csr_read(0x341).unwrap_or(post_pc);
-                self.cpu.set_privilege(Priv::User);
-                self.cpu.set_pc(epc);
-                self.cpu.clear_reservation();
-                let recorded = last_fault.lock().unwrap().take();
-                match trap.cause {
-                    cause::INSTR_ACCESS_FAULT
-                    | cause::LOAD_ACCESS_FAULT
-                    | cause::STORE_ACCESS_FAULT => {
-                        let access = match trap.cause {
-                            cause::INSTR_ACCESS_FAULT => MemoryAccessKind::Fetch,
-                            cause::LOAD_ACCESS_FAULT => MemoryAccessKind::Read,
-                            _ => MemoryAccessKind::Write,
-                        };
-                        // A fault the translation did not see (an address
-                        // beyond XLEN masking) reports the trap value.
-                        let fault = recorded
-                            .unwrap_or_else(|| GuestMemoryFault::unmapped(trap.tval, 0, access));
-                        Err(Error::GuestAccess(fault))
-                    }
-                    other => {
-                        let user = self.user.as_mut().expect("checked above");
-                        user.trap = Some(RvUserTrap::Exception {
-                            cause: other,
-                            tval: trap.tval,
-                            pc: epc,
-                        });
-                        Err(Error::GuestEvent {
-                            vector: other.min(u64::from(u8::MAX)) as u8,
-                        })
-                    }
-                }
-            }
-        }
-    }
-    fn uses_coordinated_uart(&self) -> bool {
-        self.platform
-            .as_ref()
-            .is_some_and(|platform| platform.has_bound_serial())
-    }
-
-    fn pop_event(&mut self) -> Result<Option<VcpuExit>> {
-        let mut pending = self
-            .pending
-            .lock()
-            .map_err(|_| Error::Emulator("RISC-V event queue poisoned".into()))?;
-        if let Some(PendingEvent::MmioWrite { addr, data }) = pending.front()
-            && self.uses_coordinated_uart()
-        {
-            self.uart_write_issued = true;
-            return Ok(Some(VcpuExit::MmioWrite {
-                addr: *addr,
-                data: data.clone(),
-            }));
-        }
-        let event = pending.pop_front();
-        Ok(event.map(|event| match event {
-            PendingEvent::MmioWrite { addr, data } => VcpuExit::MmioWrite { addr, data },
-            PendingEvent::Shutdown => {
-                self.halted = true;
-                VcpuExit::Shutdown
-            }
-            PendingEvent::Failure { reason, halt } => {
-                self.halted = halt;
-                VcpuExit::Unknown(reason)
-            }
-            PendingEvent::Debug => {
-                self.halted = true;
-                VcpuExit::Debug
-            }
-        }))
-    }
-
-    fn platform_shutdown(&self) -> bool {
-        self.platform
-            .as_ref()
-            .is_some_and(|platform| platform.shutdown())
-    }
-
-    fn step_system(
-        &mut self,
-        refresh_after: bool,
-        max_insns: usize,
-    ) -> Result<(Option<VcpuExit>, u64)> {
-        if self.platform_shutdown() {
-            return Ok((Some(VcpuExit::Shutdown), 1));
-        }
-        if self.halted {
-            return Ok((Some(VcpuExit::Hlt), 1));
-        }
-        if let Some(exit) = self.pop_event()? {
-            return Ok((Some(exit), 1));
-        }
-        self.poll_vm_clock()?;
-        if self.waiting_for_interrupt {
-            if !self.cpu.locally_enabled_interrupt_pending() {
-                return Ok((Some(VcpuExit::Hlt), 1));
-            }
-            self.waiting_for_interrupt = false;
-        }
-        let (exit, consumed) = self.exec_system_step(max_insns);
-        if refresh_after {
-            self.poll_vm_clock()?;
-        }
-        if self.platform_shutdown() {
-            return Ok((Some(VcpuExit::Shutdown), consumed));
-        }
-        let architectural_traps = || {
-            self.platform
-                .as_ref()
-                .is_some_and(|platform| platform.architectural_traps())
-        };
-        let terminal = match exit {
-            RiscVExit::Wfi
-                if self
-                    .platform
-                    .as_ref()
-                    .is_some_and(|p| p.supports_interrupt_wait(p.sv39_enabled())) =>
-            {
-                self.waiting_for_interrupt = true;
-                return Ok((Some(VcpuExit::Hlt), consumed));
-            }
-            RiscVExit::Continue | RiscVExit::Wfi => None,
-            RiscVExit::Ecall
-                if self.cpu.privilege() == Priv::Supervisor
-                    && self.cpu.csr_read(0x305).unwrap_or(0) == 0
-                    && self.platform.is_some() =>
-            {
-                let platform = self.platform.as_ref().unwrap();
-                match super::sbi::handle_ecall(self.id, &mut self.cpu, platform) {
-                    super::sbi::SbiOutcome::Continue => None,
-                    super::sbi::SbiOutcome::HartParked => {
-                        self.waiting_for_interrupt = true;
-                        return Ok((Some(VcpuExit::Hlt), consumed));
-                    }
-                    super::sbi::SbiOutcome::SystemShutdown => Some(PendingEvent::Shutdown),
-                }
-            }
-            RiscVExit::Ecall if architectural_traps() => {
-                self.cpu.deliver_ecall_trap();
-                None
-            }
-            RiscVExit::Ebreak if architectural_traps() => {
-                self.cpu.deliver_ebreak_trap();
-                None
-            }
-            // The core entered the selected vector before reporting the fault.
-            RiscVExit::Trap(_) if architectural_traps() => None,
-            RiscVExit::Ecall => {
-                let syscall = self.cpu.x(17);
-                let code = self.cpu.x(10);
-                Some(if syscall == 93 && code != 0 {
-                    PendingEvent::Failure {
-                        reason: format!("riscv ecall failure: code={code:#x}"),
-                        halt: true,
-                    }
-                } else {
-                    PendingEvent::Shutdown
-                })
-            }
-            RiscVExit::Ebreak => Some(PendingEvent::Debug),
-            RiscVExit::Trap(t) => Some(PendingEvent::Failure {
-                reason: format!(
-                    "riscv trap: cause={} tval={:#x} pc={:#x}",
-                    t.cause,
-                    t.tval,
-                    self.cpu.pc()
-                ),
-                halt: true,
-            }),
-        };
-        if let Some(event) = terminal {
-            self.pending
-                .lock()
-                .map_err(|_| Error::Emulator("RISC-V event queue poisoned".into()))?
-                .push_back(event);
-        }
-        Ok((self.pop_event()?, consumed))
-    }
 }
 
 pub fn checkpoint_profiles(raw: &[u8]) -> Result<([bool; 3], bool)> {
@@ -1087,6 +347,15 @@ pub fn checkpoint_profiles(raw: &[u8]) -> Result<([bool; 3], bool)> {
 }
 
 impl VCpu for RiscVVcpu {
+    #[cfg(all(
+        any(test, feature = "test-instrumentation"),
+        feature = "smir-jit",
+        any(target_arch = "x86_64", target_arch = "aarch64")
+    ))]
+    fn bounded_native_test_count(&self) -> u64 {
+        self.jit_stats().native_executions
+    }
+
     fn kick_handle(&self) -> Option<std::sync::Arc<rax_core::sync::VcpuKick>> {
         Some(self.cpu.kick().clone())
     }
@@ -1114,16 +383,17 @@ impl VCpu for RiscVVcpu {
                     feature = "smir-jit",
                     any(target_arch = "x86_64", target_arch = "aarch64")
                 ))]
-                self.cpu.invalidate_jit_fast_tlb();
+                self.cpu.forget_jit_translations();
             }
             let icache_epoch = platform.remote_icache_epoch(self.id);
             if icache_epoch != self.last_remote_icache_epoch {
                 self.last_remote_icache_epoch = icache_epoch;
+                // Regions whose instructions did not change stay valid.
                 #[cfg(all(
                     feature = "smir-jit",
                     any(target_arch = "x86_64", target_arch = "aarch64")
                 ))]
-                self.cpu.clear_jit_cache();
+                self.cpu.recheck_jit_code();
             }
             // Honor any pending SBI HSM hart_start request for this hart.
             if let Some(req) = platform.take_hart_start(self.id) {
@@ -1260,7 +530,6 @@ impl VCpu for RiscVVcpu {
                 ))]
                 {
                     candidate.jit_enabled = self.jit_enabled;
-                    candidate.jit_opt_level = self.jit_opt_level;
                 }
                 candidate.set_state(state)?;
                 candidate.set_emulator_state(emulator)?;
@@ -1315,28 +584,22 @@ impl VCpu for RiscVVcpu {
 
     fn run(&mut self) -> Result<VcpuExit> {
         self.ensure_checkpoint_active()?;
-        let mut remaining = MAX_ITERS;
         if self.user.is_some() {
-            while remaining != 0 {
-                let limit = remaining.min(MAX_RUN_REGION_INSNS as u64) as usize;
-                let (exit, consumed) = self.step_user(limit)?;
-                if let Some(exit) = exit {
-                    return Ok(exit);
-                }
-                remaining = remaining.saturating_sub(consumed.max(1));
-            }
-            // The end of a batch; WFI completes as a hint in user mode, so
-            // `Hlt` here never reports a halted hart.
-            return Ok(VcpuExit::Hlt);
+            self.refresh_address_space();
         }
+        let mut remaining = MAX_ITERS;
         while remaining != 0 {
-            let limit = remaining.min(MAX_RUN_REGION_INSNS as u64) as usize;
-            let (exit, consumed) = self.step_system(true, limit)?;
+            let (exit, consumed) = self.step_batch(Caller::Run, remaining)?;
             if let Some(exit) = exit {
                 return Ok(exit);
             }
+            if self.control_requested() {
+                break;
+            }
             remaining = remaining.saturating_sub(consumed.max(1));
         }
+        // The end of a batch. WFI completes as a hint in user mode, so `Hlt`
+        // never reports a halted process hart.
         Ok(VcpuExit::Hlt)
     }
 
@@ -1499,25 +762,25 @@ impl VCpu for RiscVVcpu {
 
     fn step_insn(&mut self) -> Result<Option<VcpuExit>> {
         self.ensure_checkpoint_active()?;
-        if self.user.is_some() {
-            return Ok(self.step_user(1)?.0);
-        }
-        Ok(self.step_system(true, 1)?.0)
+        Ok(self.step_batch(Caller::Run, 1)?.0)
+    }
+
+    fn step_insns(
+        &mut self,
+        budget: u64,
+        until: Option<u64>,
+        attempted: &mut u64,
+    ) -> Result<Option<VcpuExit>> {
+        self.step_until(budget, until, attempted)
     }
 
     fn run_retirement_budget(&mut self, budget: u64) -> Result<RetirementRun> {
-        if self.platform.is_none() || budget == 0 {
-            return budget::run(self, budget, ErrorRetirement::NoRetirement);
-        }
+        let mut result = self.run_steps(budget);
         // Each step samples its inputs before executing. Publish again at the
         // exposed boundary, after the last completed instruction has advanced
         // the clock. The system counter records only completed retirement.
-        let mut result =
-            budget::run_with_step(self, budget, ErrorRetirement::CounterDelta, |hart| {
-                hart.ensure_checkpoint_active()?;
-                Ok(hart.step_system(false, 1)?.0)
-            })?;
-        if !matches!(result.stop, RetirementStop::Fault(_))
+        if budget != 0
+            && !matches!(result.stop, RetirementStop::Fault(_))
             && let Err(error) = self.poll_vm_clock()
         {
             result.stop = RetirementStop::Fault(error);
@@ -1535,6 +798,8 @@ mod state_tests;
 #[cfg(test)]
 mod checkpoint_lock_tests {
     use super::*;
+    use vm_memory::GuestAddress;
+
     #[test]
     fn poisoned_tohost_rejects_restore_before_register_assignment() {
         let memory = Arc::new(GuestMemoryMmap::from_ranges(&[(GuestAddress(0), 4096)]).unwrap());
@@ -1580,4 +845,32 @@ mod platform_tests;
     feature = "smir-jit",
     any(target_arch = "x86_64", target_arch = "aarch64")
 ))]
+mod batch_tests;
+
+#[cfg(all(
+    test,
+    feature = "smir-jit",
+    any(target_arch = "x86_64", target_arch = "aarch64")
+))]
 mod jit_tests;
+
+#[cfg(all(
+    test,
+    feature = "smir-jit",
+    any(target_arch = "x86_64", target_arch = "aarch64")
+))]
+mod native_machine_tests;
+
+#[cfg(all(
+    test,
+    feature = "smir-jit",
+    any(target_arch = "x86_64", target_arch = "aarch64")
+))]
+mod native_random_tests;
+
+#[cfg(all(
+    test,
+    feature = "smir-jit",
+    any(target_arch = "x86_64", target_arch = "aarch64")
+))]
+mod native_trap_tests;

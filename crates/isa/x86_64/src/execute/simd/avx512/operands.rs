@@ -5,7 +5,7 @@ use rax_core::error::Result;
 use crate::cpu::{EvexPrefix, InsnContext, X86_64Vcpu};
 
 /// Helper to get ZMM register value (all 8 qwords)
-pub(super) fn get_zmm(vcpu: &X86_64Vcpu, reg: u8) -> [u64; 8] {
+pub(in crate::execute::simd) fn get_zmm(vcpu: &X86_64Vcpu, reg: u8) -> [u64; 8] {
     if reg < 16 {
         // ZMM0-15: composed of xmm[0..2], ymm_high[0..2], zmm_high[0..4]
         let r = reg as usize;
@@ -27,7 +27,7 @@ pub(super) fn get_zmm(vcpu: &X86_64Vcpu, reg: u8) -> [u64; 8] {
 }
 
 /// Helper to set ZMM register value (all 8 qwords)
-pub(super) fn set_zmm(vcpu: &mut X86_64Vcpu, reg: u8, val: [u64; 8]) {
+pub(in crate::execute::simd) fn set_zmm(vcpu: &mut X86_64Vcpu, reg: u8, val: [u64; 8]) {
     if reg < 16 {
         let r = reg as usize;
         vcpu.regs.xmm[r][0] = val[0];
@@ -211,6 +211,15 @@ pub(super) fn write_reg_bytes(vcpu: &mut X86_64Vcpu, reg: u8, vl_bytes: usize, d
     }
 }
 
+/// Read the first `count` quadwords of a vector.
+pub(super) fn load_quadwords(vcpu: &mut X86_64Vcpu, addr: u64, count: usize) -> Result<[u64; 8]> {
+    let mut quadwords = [0; 8];
+    for (index, quadword) in quadwords[..count].iter_mut().enumerate() {
+        *quadword = vcpu.read_mem(vcpu.segment_linear(addr, index as u64 * 8), 8)?;
+    }
+    Ok(quadwords)
+}
+
 pub(super) fn load_mem_bytes(
     vcpu: &mut X86_64Vcpu,
     addr: u64,
@@ -219,14 +228,17 @@ pub(super) fn load_mem_bytes(
 ) -> Result<[u8; 64]> {
     let mut data = [0u8; 64];
     for i in 0..num_elems {
-        let value = vcpu.read_mem(addr + (i * elem_size) as u64, elem_size as u8)?;
         let start = i * elem_size;
+        let value = vcpu.read_mem(vcpu.segment_linear(addr, start as u64), elem_size as u8)?;
         let bytes = value.to_le_bytes();
         data[start..start + elem_size].copy_from_slice(&bytes[..elem_size]);
     }
     Ok(data)
 }
 
+/// The address of a memory operand whose 8-bit displacement counts units of
+/// `scale` bytes (Intel SDM Vol. 2A, 2.7.5). `addr` is the address that
+/// `decode_modrm` returned, with the displacement in bytes.
 pub(crate) fn evex_scaled_disp8_addr(
     ctx: &InsnContext,
     modrm_start: usize,
@@ -243,7 +255,11 @@ pub(crate) fn evex_scaled_disp8_addr(
     }
 
     let mut disp_idx = modrm_start + 1;
-    if modrm & 0x07 == 4 {
+    // 16-bit addressing has no SIB byte.
+    let has_sib = ctx
+        .narrow_address
+        .is_none_or(|narrow| narrow.mask != 0xFFFF);
+    if has_sib && modrm & 0x07 == 4 {
         disp_idx += 1;
     }
     if disp_idx >= ctx.bytes_len {
@@ -252,7 +268,10 @@ pub(crate) fn evex_scaled_disp8_addr(
 
     let disp = ctx.bytes[disp_idx] as i8 as i64;
     let delta = disp.wrapping_mul(scale as i64 - 1);
-    (addr as i64).wrapping_add(delta) as u64
+    match ctx.narrow_address {
+        Some(narrow) => narrow.displace(addr, delta),
+        None => addr.wrapping_add_signed(delta),
+    }
 }
 
 pub(super) fn store_mem_bytes(
@@ -262,14 +281,7 @@ pub(super) fn store_mem_bytes(
     num_elems: usize,
     data: &[u8; 64],
 ) -> Result<()> {
-    for i in 0..num_elems {
-        let start = i * elem_size;
-        let mut bytes = [0u8; 8];
-        bytes[..elem_size].copy_from_slice(&data[start..start + elem_size]);
-        let value = u64::from_le_bytes(bytes);
-        vcpu.write_mem(addr + (i * elem_size) as u64, value, elem_size as u8)?;
-    }
-    Ok(())
+    vcpu.store_elements(addr, elem_size, u64::MAX, &data[..num_elems * elem_size])
 }
 
 /// Resolve VL in bytes (16/32/64) from EVEX.L'L.
@@ -293,7 +305,7 @@ pub(super) fn write_vec_vl(vcpu: &mut X86_64Vcpu, dest: u8, vl_bytes: usize, dat
 /// Decode the three vector operands of a typical EVEX `op dest{k}, src1, src2/m`
 /// instruction. Returns (dest, src1, src2 reg, is_memory, addr).
 #[inline]
-pub(super) fn evex_three_op(evex: &EvexPrefix, reg: u8, rm: u8) -> (u8, u8, u8) {
+pub(in crate::execute::simd) fn evex_three_op(evex: &EvexPrefix, reg: u8, rm: u8) -> (u8, u8, u8) {
     let dest = (reg & 0x07) | if evex.r { 0 } else { 8 } | if evex.r_prime { 0 } else { 16 };
     let src1 = (evex.vvvv ^ 0xF) | if evex.v_prime { 0 } else { 16 };
     let src2 = (rm & 0x07) | if evex.b { 0 } else { 8 } | if evex.x { 0 } else { 16 };

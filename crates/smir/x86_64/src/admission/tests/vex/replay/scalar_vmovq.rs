@@ -143,7 +143,7 @@ fn function(bytes: &[u8]) -> rax_smir::ir::SmirFunction {
 
 fn assert_replay_emitted(code: &[u8], bytes: &[u8]) {
     let mut expected = bytes.to_vec();
-    expected.extend_from_slice(&[0x9C, 0x50, 0x48, 0x8B, 0x45]);
+    expected.extend_from_slice(&[0x50, 0x48, 0x8B, 0x45]);
     assert!(
         code.windows(expected.len())
             .any(|window| window == expected),

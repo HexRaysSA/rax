@@ -9,6 +9,21 @@ use rax_smir::ir::types::{ArchReg, DispSize, MemWidth, OpWidth, SignExtend, VReg
 use super::{X86_64Lowerer, X86Cond, X86Emitter};
 
 const CR0_TS: i64 = 1 << 3;
+const MXCSR_EXCEPTION_MASKS: u32 = 0x3F << 7;
+
+/// Whether the exception masks of the host MXCSR read as ones whatever LDMXCSR
+/// writes. The exit of a vector region would then lose a guest value that
+/// unmasks an exception, so the interpreter loads it.
+fn host_keeps_exceptions_masked() -> bool {
+    #[cfg(all(feature = "smir-jit", target_arch = "x86_64"))]
+    {
+        !crate::admission::x86_native_unmasked_mxcsr_supported()
+    }
+    #[cfg(not(all(feature = "smir-jit", target_arch = "x86_64")))]
+    {
+        false
+    }
+}
 
 /// Validate an exact legacy or VEX.LZ.WIG `LDMXCSR` shape emitted by the
 /// strict x86-64 lifter. The next PC makes a successful state commit terminal,
@@ -169,6 +184,16 @@ impl X86_64Lowerer {
         self.code.emit_bytes(&[0xF7, 0x44, 0x24, 0x08]); // test dword [rsp+8],imm32
         self.code.emit_u32(!MXCSR_SUPPORTED_MASK);
         let invalid = self.emit_jcc_placeholder(X86Cond::Ne);
+        let unmasking =
+            (self.preserve_vector_mem_helpers && host_keeps_exceptions_masked()).then(|| {
+                self.code.emit_u8(0x51); // push rcx; staged value is [rsp+16]
+                self.code.emit_bytes(&[0x8B, 0x4C, 0x24, 0x10]); // mov ecx,[rsp+16]
+                self.code.emit_bytes(&[0xF7, 0xD1]); // not ecx
+                self.code.emit_bytes(&[0xF7, 0xC1]); // test ecx,imm32
+                self.code.emit_u32(MXCSR_EXCEPTION_MASKS);
+                self.code.emit_u8(0x59); // pop rcx
+                self.emit_jcc_placeholder(X86Cond::Ne)
+            });
 
         // Commit the validated low 32 bits through GuestRegs. In a native
         // vector region, also update the live host MXCSR: the outer trampoline
@@ -202,6 +227,9 @@ impl X86_64Lowerer {
         // Reserved bits produce #GP(0) on direct replay. No state was changed,
         // and the helper was read-only, so restarting at guest_pc is precise.
         self.patch_rel32_to_current(invalid)?;
+        if let Some(unmasking) = unmasking {
+            self.patch_rel32_to_current(unmasking)?;
+        }
         self.code.emit_u8(0x9D); // popfq
         {
             let mut emitter = X86Emitter::new(&mut self.code);

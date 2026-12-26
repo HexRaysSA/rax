@@ -1,15 +1,18 @@
-//! Inline direct-mapped JIT fast-TLB path for 64-bit scalar guest memory ops.
+//! Inline direct-mapped JIT fast-TLB path for scalar guest memory ops.
 //!
-//! When executing 64-bit guest regions (`!x86_mode32 && !x86_mode16`) with
-//! `GuestRegs::jit_read_tlb` / `GuestRegs::jit_write_tlb` armed by the runtime,
-//! single-page plain-RAM loads and stores probe the 1024-entry direct-mapped
-//! fast-TLB inline using only 3 scratch registers (`RAX`, `RSI`, `RDI`) and
-//! `RFLAGS`, completely bypassing the 14-GPR spill, C helper call, MMU
-//! translation, and 14-GPR reload on hit.
+//! When executing guest regions with `GuestRegs::jit_read_tlb` /
+//! `GuestRegs::jit_write_tlb` armed by the runtime, single-page plain-RAM loads
+//! and stores probe the 1024-entry direct-mapped fast-TLB inline using only 3
+//! scratch registers (`RAX`, `RSI`, `RDI`) and `RFLAGS`, completely bypassing
+//! the 14-GPR spill, C helper call, MMU translation, and 14-GPR reload on hit.
 //!
-//! Any disabled pointer (`0`), page-crossing access, non-canonical address,
-//! code-page store, MMIO page, or TLB miss restores `RFLAGS`, `RDI`, `RSI`,
-//! `RAX` untouched and falls straight into the exact helper-backed slow path.
+//! An offset with a 16-bit or 32-bit address size wraps before the segment base
+//! is added. Outside 64-bit mode the linear address then wraps at 4 GiB.
+//!
+//! A page-crossing access, non-canonical address, code-page store, MMIO page, or
+//! TLB miss restores `RFLAGS`, `RDI`, `RSI`, `RAX` untouched and falls straight
+//! into the exact helper-backed slow path. The runtime disables the lookup with
+//! a table in which every address misses (`x86_disabled_tlb`).
 
 use super::super::{X86_64Lowerer, X86Emitter};
 use super::memory_address::x86_guest_segment_base_offset;
@@ -27,8 +30,12 @@ pub(super) enum FastTlbPatch {
     /// Slow path is deferred to the cold tail of `lower_function`; fast path
     /// falls straight through with zero taken jump.
     Deferred {
-        slow_jumps: [usize; 2],
-        slow_jump_count: usize,
+        /// `rel32` field of the jump to the slow path.
+        miss: usize,
+        /// Hot code behind a load that has left its value in RAX.
+        value_pos: Option<usize>,
+        /// Hot code that releases the frame of the probe.
+        release_pos: usize,
         resume_pos: usize,
         use_lahf: bool,
     },
@@ -36,11 +43,14 @@ pub(super) enum FastTlbPatch {
 
 /// Deferred cold helper-backed slow path for a scalar fast-TLB memory access.
 pub(in super::super) struct DeferredMemSlowPath {
-    pub(super) slow_jumps: [usize; 2],
-    pub(super) slow_jump_count: usize,
+    pub(super) miss: usize,
+    pub(super) value_pos: Option<usize>,
+    pub(super) release_pos: usize,
     pub(super) resume_pos: usize,
     pub(super) use_lahf: bool,
     pub(super) guest_pc: u64,
+    /// Completed instructions in front of the access that no code has counted.
+    pub(super) retired: i32,
     pub(super) is_load: bool,
     pub(super) load_dst_enc: Option<u8>,
     pub(super) load_stack_dst: Option<i32>,
@@ -57,8 +67,8 @@ pub(in super::super) struct DeferredMemSlowPath {
     pub(super) zero_extend_stack_store: bool,
 }
 
-/// Pre-validated 64-bit addressing shape eligible for the inline fast-TLB path.
-enum FastTlbAddr {
+/// Pre-validated addressing shape eligible for the inline fast-TLB path.
+pub(super) enum FastTlbAddr {
     Direct(u8),
     BaseOffset(u8, i64),
     BaseIndexScale {
@@ -75,6 +85,22 @@ enum FastTlbAddr {
         shift: u8,
         disp: i64,
     },
+    /// Offset with a 32-bit or 16-bit address size, and a segment base that is
+    /// added behind the wrap.
+    Narrow {
+        seg_off: Option<i32>,
+        base: Option<u8>,
+        index: Option<(u8, u8)>,
+        disp: u32,
+        bits: NarrowOffset,
+    },
+}
+
+/// Address size of an offset below 64 bits.
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub(super) enum NarrowOffset {
+    Bits16,
+    Bits32,
 }
 
 /// Whether the host x86-64 CPU supports 64-bit `LAHF`/`SAHF` (`CPUID.80000001H:ECX[0]`),
@@ -105,7 +131,7 @@ pub(in super::super) fn host_supports_lahf_lm() -> bool {
 /// scratch registers `RAX=0`, `RSI=6`, `RDI=7` and state-backed `RSP=4`,
 /// `RBP=5`, `R16..=R31`) to its host [`PhysReg`].
 #[inline]
-fn fast_tlb_live_phys_reg(enc: u8) -> Option<PhysReg> {
+pub(super) fn fast_tlb_live_phys_reg(enc: u8) -> Option<PhysReg> {
     match enc {
         1 => Some(PhysReg::Rcx),
         2 => Some(PhysReg::Rdx),
@@ -123,7 +149,7 @@ fn fast_tlb_live_phys_reg(enc: u8) -> Option<PhysReg> {
 }
 
 impl X86_64Lowerer {
-    fn classify_fast_tlb_addr(&self, addr: &Address) -> Option<FastTlbAddr> {
+    pub(super) fn classify_fast_tlb_addr(&self, addr: &Address) -> Option<FastTlbAddr> {
         match addr {
             Address::Direct(b) => Some(FastTlbAddr::Direct(self.jit_arch_enc(*b).ok()?)),
             Address::BaseOffset { base, offset, .. } => Some(FastTlbAddr::BaseOffset(
@@ -189,14 +215,102 @@ impl X86_64Lowerer {
                     disp: *disp,
                 })
             }
+            Address::X86Addr32(inner) => self.classify_narrow_addr(inner, NarrowOffset::Bits32),
+            Address::X86Addr16(inner) => self.classify_narrow_addr(inner, NarrowOffset::Bits16),
             _ => None,
+        }
+    }
+
+    /// Operands of the offset inside an address with an explicit address size.
+    fn classify_narrow_addr(&self, addr: &Address, bits: NarrowOffset) -> Option<FastTlbAddr> {
+        let (segment, base, index, scale, disp) = match addr {
+            Address::Direct(base) => (None, Some(*base), None, 1, 0),
+            Address::BaseOffset { base, offset, .. } => (None, Some(*base), None, 1, *offset),
+            Address::BaseIndexScale {
+                base,
+                index,
+                scale,
+                disp,
+                ..
+            } => (None, *base, Some(*index), *scale, i64::from(*disp)),
+            Address::Absolute(offset) => (None, None, None, 1, *offset as i64),
+            Address::SegmentRel {
+                segment,
+                base,
+                index,
+                scale,
+                disp,
+            } => (Some(*segment), *base, *index, *scale, *disp),
+            _ => return None,
+        };
+        let seg_off = match segment {
+            Some(segment) => Some(x86_guest_segment_base_offset(segment)?),
+            None => None,
+        };
+        let base = match base {
+            Some(base) => Some(self.jit_arch_enc(base).ok()?),
+            None => None,
+        };
+        let index = match index {
+            Some(_) if !matches!(scale, 1 | 2 | 4 | 8) => return None,
+            Some(index) => Some((self.jit_arch_enc(index).ok()?, scale.trailing_zeros() as u8)),
+            None => None,
+        };
+        Some(FastTlbAddr::Narrow {
+            seg_off,
+            base,
+            index,
+            disp: disp as u32,
+            bits,
+        })
+    }
+
+    /// Compute a [`FastTlbAddr::Narrow`] address into RSI with RDI as scratch.
+    /// RAX holds the state pointer.
+    fn emit_fast_tlb_narrow_address(
+        &mut self,
+        seg_off: Option<i32>,
+        base: Option<u8>,
+        index: Option<(u8, u8)>,
+        disp: u32,
+        bits: NarrowOffset,
+    ) {
+        match base {
+            Some(base) => self.emit_fast_tlb_read_guest_gpr(PhysReg::Rsi, base, PhysReg::Rax),
+            None => self.code.emit_bytes(&[0x31, 0xF6]), // xor esi, esi
+        }
+        // The upper half of a register does not take part, and each of the
+        // 32-bit operations clears the upper half of its result.
+        self.code.emit_bytes(&[0x89, 0xF6]); // mov esi, esi
+        if let Some((index, shift)) = index {
+            self.emit_fast_tlb_read_guest_gpr(PhysReg::Rdi, index, PhysReg::Rax);
+            if shift > 0 {
+                self.code.emit_bytes(&[0xC1, 0xE7, shift]); // shl edi, shift
+            }
+            self.code.emit_bytes(&[0x01, 0xFE]); // add esi, edi
+        }
+        if disp != 0 {
+            self.code.emit_bytes(&[0x81, 0xC6]); // add esi, disp
+            self.code.emit_u32(disp);
+        }
+        if bits == NarrowOffset::Bits16 {
+            self.code.emit_bytes(&[0x0F, 0xB7, 0xF6]); // movzx esi, si
+        }
+        if let Some(seg_off) = seg_off {
+            self.code.emit_bytes(&[0x48, 0x03, 0xB0]); // add rsi, [rax + seg_off]
+            self.code.emit_u32(seg_off as u32);
         }
     }
 
     /// Read guest GPR `enc` into `dst` (`Rsi`, `Rdi`, or `Rax`) while inside
     /// the fast-TLB frame (`[rsp+24]=RAX, [rsp+16]=RSI, [rsp+8]=RDI`, and
     /// `state_base` holds `&GuestRegs`).
-    fn emit_fast_tlb_read_guest_gpr(&mut self, dst: PhysReg, enc: u8, state_base: PhysReg) {
+    pub(super) fn emit_fast_tlb_read_guest_gpr(
+        &mut self,
+        dst: PhysReg,
+        enc: u8,
+        state_base: PhysReg,
+    ) {
         match enc {
             0 => {
                 let mut emitter = X86Emitter::new(&mut self.code);
@@ -222,9 +336,38 @@ impl X86_64Lowerer {
         }
     }
 
+    /// Write `src` into the guest GPR `enc`, inside the same frame and with the
+    /// same operands as [`Self::emit_fast_tlb_read_guest_gpr`].
+    pub(super) fn emit_fast_tlb_write_guest_gpr(
+        &mut self,
+        enc: u8,
+        src: PhysReg,
+        state_base: PhysReg,
+    ) {
+        let (rsp, rbp) = (PhysReg::Rsp, PhysReg::Rbp);
+        let mut emitter = X86Emitter::new(&mut self.code);
+        match enc {
+            0 => emitter.emit_mov_mr(rsp, 24, src, OpWidth::W64),
+            6 => emitter.emit_mov_mr(rsp, 16, src, OpWidth::W64),
+            7 => emitter.emit_mov_mr(rsp, 8, src, OpWidth::W64),
+            4 | 5 | 16..=31 => {
+                emitter.emit_mov_mr(state_base, i32::from(enc) * 8, src, OpWidth::W64);
+                if enc == 5 {
+                    // The frame of the region also holds the guest RBP.
+                    emitter.emit_mov_mr(rbp, 0, src, OpWidth::W64);
+                }
+            }
+            _ => {
+                let dst =
+                    fast_tlb_live_phys_reg(enc).expect("validated architectural x86 GPR encoding");
+                emitter.emit_mov_rr(dst, src, OpWidth::W64);
+            }
+        }
+    }
+
     /// Emit `mov rdi, [rbp + X86_STATE_PTR_AT_RBP]` to reload `&GuestRegs`
     /// into `RDI` after the TLB probe has reused `RAX`.
-    fn emit_load_state_ptr_rdi(&mut self) {
+    pub(super) fn emit_load_state_ptr_rdi(&mut self) {
         self.code.emit_u8(0x48);
         self.code.emit_u8(0x8B);
         self.code.emit_u8(0x7D);
@@ -234,79 +377,64 @@ impl X86_64Lowerer {
     /// Emit the slow-path landing pad restoring the fast-TLB scratch frame
     /// (`flags`, `RDI`, `RSI`, `RAX`) before entering the helper-backed slow path.
     pub(super) fn emit_fast_tlb_slow_restore(&mut self, use_lahf: bool) {
-        if use_lahf {
-            self.code.emit_u8(0x58); // pop rax
-            self.code.emit_bytes(&[0x04, 0x7F]); // add al, 0x7F
-            self.code.emit_u8(0x9E); // sahf
-        } else {
-            self.code.emit_u8(0x9D); // popfq
-        }
+        self.emit_restore_status_flags(use_lahf);
         self.code.emit_u8(0x5F); // pop rdi
         self.code.emit_u8(0x5E); // pop rsi
         self.code.emit_u8(0x58); // pop rax
     }
 
-    /// Emit the optional inline fast-TLB prefix for a scalar guest memory
-    /// access. When `defer_slow_path` is true, the hot path falls straight
-    /// through without a `jmp .done` and returns [`FastTlbPatch::Deferred`] so
-    /// the cold helper path can be emitted out-of-line at the tail of the
-    /// function.
-    #[allow(clippy::too_many_arguments)]
-    pub(super) fn emit_jit_mem_fast_tlb(
+    /// Release the frame of a probe behind the access.
+    pub(super) fn emit_fast_tlb_release(&mut self, use_lahf: bool) {
+        self.emit_release_status_flags(use_lahf);
+        self.code.emit_u8(0x5F); // pop rdi
+        self.code.emit_u8(0x5E); // pop rsi
+        self.code.emit_u8(0x58); // pop rax
+    }
+
+    /// Save RAX, RSI, RDI and the status flags, and translate `fast_addr` plus
+    /// `linear_offset` for an access of 1 to 64 bytes. An `alignment` above 1
+    /// is at least `size`, and any other address takes the slow path.
+    ///
+    /// On a hit, RSI holds the host pointer, RAX and RDI are free, and
+    /// [`Self::emit_fast_tlb_slow_restore`] releases the frame. The jump at the
+    /// returned `rel32` field leaves for the slow path with the same frame.
+    pub(super) fn emit_fast_tlb_probe(
         &mut self,
+        fast_addr: FastTlbAddr,
         is_load: bool,
-        load_dst_enc: Option<u8>,
-        load_stack_dst: Option<i32>,
-        store_src_enc: Option<u8>,
-        store_src_imm: Option<i64>,
-        store_stack_src: Option<i32>,
-        addr: &Address,
-        mem_width: MemWidth,
-        sign: SignExtend,
         size: i32,
+        alignment: i32,
         linear_offset: i32,
-        zero_extend_stack_store: bool,
-        defer_slow_path: bool,
-    ) -> Result<Option<FastTlbPatch>, LowerError> {
-        if self.x86_mode32 || self.x86_mode16 {
-            return Ok(None);
-        }
-        let Some(fast_addr) = self.classify_fast_tlb_addr(addr) else {
-            return Ok(None);
-        };
+        use_lahf: bool,
+    ) -> usize {
+        debug_assert!((1..=64).contains(&size));
+        debug_assert!(alignment == 1 || alignment.count_ones() == 1 && size <= alignment);
         let tlb_off: i32 = if is_load {
             X86_GUEST_READ_TLB_OFFSET
         } else {
             X86_GUEST_WRITE_TLB_OFFSET
         };
 
-        let use_lahf = host_supports_lahf_lm();
+        self.emit_fast_tlb_frame(use_lahf);
+        self.emit_load_state_ptr_rax();
+        self.emit_fast_tlb_address(fast_addr, linear_offset);
+        self.emit_tlb_lookup(tlb_off, size, alignment)
+    }
 
-        // Save 3 scratch GPRs + status flags:
-        // [rsp+24] = guest RAX, [rsp+16] = guest RSI, [rsp+8] = guest RDI,
-        // [rsp+0]  = saved status flags. Total delta = -32 bytes (16 bytes
-        // deeper than the slow path's `push rax; pushfq`).
+    /// Save three registers and the status flags:
+    /// `[rsp+24]` = guest RAX, `[rsp+16]` = guest RSI, `[rsp+8]` = guest RDI,
+    /// `[rsp]` = status flags.
+    pub(super) fn emit_fast_tlb_frame(&mut self, use_lahf: bool) {
         self.code.emit_u8(0x50); // push rax
         self.code.emit_u8(0x56); // push rsi
         self.code.emit_u8(0x57); // push rdi
-        if use_lahf {
-            self.code.emit_u8(0x9F); // lahf        (AH = SF:ZF:0:AF:0:PF:1:CF)
-            self.code.emit_bytes(&[0x0F, 0x90, 0xC0]); // seto al  (AL = OF)
-            self.code.emit_u8(0x50); // push rax
-        } else {
-            self.code.emit_u8(0x9C); // pushfq
-        }
+        self.emit_save_status_flags(use_lahf);
+    }
 
-        // mov rax, [rbp + X86_STATE_PTR_AT_RBP]
-        self.code.emit_u8(0x48);
-        self.code.emit_u8(0x8B);
-        self.code.emit_u8(0x45);
-        self.code.emit_u8(X86_STATE_PTR_AT_RBP as u8);
-
-        let mut slow_jumps = [0usize; 2];
-        let mut slow_jump_count = 0usize;
-
-        // Compute effective guest linear address into RSI (RDI = scratch, RAX = &GuestRegs).
+    /// Compute the linear address of `fast_addr` plus `linear_offset` into RSI.
+    /// RAX holds the state pointer, RDI is free, and the frame of
+    /// [`Self::emit_fast_tlb_frame`] is on the stack.
+    pub(super) fn emit_fast_tlb_address(&mut self, fast_addr: FastTlbAddr, linear_offset: i32) {
         match fast_addr {
             FastTlbAddr::Direct(b) => {
                 self.emit_fast_tlb_read_guest_gpr(PhysReg::Rsi, b, PhysReg::Rax);
@@ -364,21 +492,36 @@ impl X86_64Lowerer {
                 }
                 self.emit_add_rsi_wrapping_i64(disp);
             }
+            FastTlbAddr::Narrow {
+                seg_off,
+                base,
+                index,
+                disp,
+                bits,
+            } => self.emit_fast_tlb_narrow_address(seg_off, base, index, disp, bits),
         }
         if linear_offset != 0 {
             let mut emitter = X86Emitter::new(&mut self.code);
             emitter.emit_lea(PhysReg::Rsi, PhysReg::Rsi, linear_offset);
         }
+        if self.x86_mode32 || self.x86_mode16 {
+            self.code.emit_bytes(&[0x89, 0xF6]); // mov esi, esi
+        }
+    }
 
+    /// Translate the linear address in RSI with the table that the state in RAX
+    /// refers to at `tlb_off`. On a hit, RSI is the host address. The returned
+    /// `rel32` field is the jump of a miss, which has not changed RSI. RAX, RDI
+    /// and the flags change.
+    pub(super) fn emit_tlb_lookup(&mut self, tlb_off: i32, size: i32, alignment: i32) -> usize {
         // Direct-mapped 1024-entry fast-TLB probe (16 bytes/entry) fused with
         // single-page crossing detection:
-        //   rdi = [rax + tlb_off]; if rdi == 0 -> .slow_path
-        //   slot = (rsi >> 12) & 0x3FF; rdi += slot * 16
+        //   slot = (rsi >> 12) & 0x3FF; rdi = [rax + tlb_off] + slot * 16
         //   end_page = (rsi + (size - 1)) & !0xFFF
         //   if end_page != [rdi].tag -> .slow_path
         //   rsi += [rdi].addend  (=> host RAM pointer)
         //
-        // Proof of fused page-crossing check (for size in {1, 2, 4, 8}):
+        // Proof of fused page-crossing check (for any size up to one page):
         // Every valid entry at `tlb[slot]` has `(tag >> 12) & 0x3FF == slot`
         // and `tag & 0xFFF == 0` (invalid entries have `tag == u64::MAX`).
         // If `[rsi, rsi + size - 1]` stays within one 4 KiB page, `end_page ==
@@ -386,31 +529,83 @@ impl X86_64Lowerer {
         // wraps past u64::MAX), `end_page == (rsi & !0xFFF).wrapping_add(0x1000)`,
         // whose slot is `(slot + 1) & 0x3FF != slot`, so `end_page` can NEVER
         // equal `tlb[slot].tag`, guaranteeing a jump to `.slow_path`.
-        self.code.emit_bytes(&[0x48, 0x8B, 0xB8]); // mov rdi, [rax + tlb_off]
-        self.code.emit_u32(tlb_off as u32);
-        self.code.emit_bytes(&[0x48, 0x85, 0xFF]); // test rdi, rdi
-        self.code.emit_bytes(&[0x0F, 0x84]); // jz .slow_path
-        slow_jumps[slow_jump_count] = self.code.position();
-        slow_jump_count += 1;
-        self.code.emit_u32(0);
-        self.code.emit_bytes(&[0x48, 0x89, 0xF0]); // mov rax, rsi
-        self.code.emit_bytes(&[0x48, 0xC1, 0xE8, 0x08]); // shr rax, 8
-        self.code.emit_u8(0x25); // and eax, 0x3FF0
-        self.code.emit_u32(0x3FF0);
-        self.code.emit_bytes(&[0x48, 0x01, 0xC7]); // add rdi, rax
-        if size > 1 {
+        //
+        // An access with an alignment compares `rsi & (!0xFFF | (alignment - 1))`
+        // instead. It stays in its page if it is aligned, and otherwise the low
+        // bits differ from those of every tag.
+        self.emit_tlb_entry(tlb_off);
+        if size > 1 && alignment == 1 {
             // lea rax, [rsi + (size - 1)]
             self.code.emit_bytes(&[0x48, 0x8D, 0x46, (size - 1) as u8]);
         } else {
             self.code.emit_bytes(&[0x48, 0x89, 0xF0]); // mov rax, rsi
         }
-        self.code.emit_bytes(&[0x48, 0x25, 0x00, 0xF0, 0xFF, 0xFF]); // and rax, -0x1000
+        self.emit_tlb_tag_check(alignment)
+    }
+
+    /// [`Self::emit_tlb_lookup`] for RCX elements of `1 << shift` bytes from
+    /// RSI upwards. RCX is at least 1, and all of them fit into a page.
+    pub(super) fn emit_tlb_lookup_elements(&mut self, tlb_off: i32, shift: u8) -> usize {
+        self.emit_tlb_entry(tlb_off);
+        // lea rax, [rsi + rcx * size - 1]
+        self.code
+            .emit_bytes(&[0x48, 0x8D, 0x44, shift << 6 | 0x0E, 0xFF]);
+        self.emit_tlb_tag_check(1)
+    }
+
+    /// Point RDI to the entry of the address in RSI. RAX holds the state
+    /// pointer.
+    fn emit_tlb_entry(&mut self, tlb_off: i32) {
+        // The slot is in bits 21:12 of the address.
+        self.code.emit_bytes(&[0x89, 0xF7]); // mov edi, esi
+        self.code.emit_bytes(&[0xC1, 0xEF, 0x08]); // shr edi, 8
+        self.code.emit_bytes(&[0x81, 0xE7]); // and edi, 0x3FF0
+        self.code.emit_u32(0x3FF0);
+        self.code.emit_bytes(&[0x48, 0x03, 0xB8]); // add rdi, [rax + tlb_off]
+        self.code.emit_u32(tlb_off as u32);
+    }
+
+    /// Compare the address in RAX with the tag of the entry at RDI and add the
+    /// distance to host memory to RSI. Returns the jump of a miss.
+    fn emit_tlb_tag_check(&mut self, alignment: i32) -> usize {
+        self.code.emit_bytes(&[0x48, 0x25]); // and rax, imm32
+        self.code.emit_i32(-0x1000 | (alignment - 1));
         self.code.emit_bytes(&[0x48, 0x3B, 0x07]); // cmp rax, [rdi]
         self.code.emit_bytes(&[0x0F, 0x85]); // jne .slow_path
-        slow_jumps[slow_jump_count] = self.code.position();
-        slow_jump_count += 1;
+        let miss = self.code.position();
         self.code.emit_u32(0);
         self.code.emit_bytes(&[0x48, 0x03, 0x77, 0x08]); // add rsi, [rdi + 8]
+        miss
+    }
+
+    /// Emit the optional inline fast-TLB prefix for a scalar guest memory
+    /// access. When `defer_slow_path` is true, the hot path falls straight
+    /// through without a `jmp .done` and returns [`FastTlbPatch::Deferred`] so
+    /// the cold helper path can be emitted out-of-line at the tail of the
+    /// function.
+    #[allow(clippy::too_many_arguments)]
+    pub(super) fn emit_jit_mem_fast_tlb(
+        &mut self,
+        is_load: bool,
+        load_dst_enc: Option<u8>,
+        load_stack_dst: Option<i32>,
+        store_src_enc: Option<u8>,
+        store_src_imm: Option<i64>,
+        store_stack_src: Option<i32>,
+        addr: &Address,
+        mem_width: MemWidth,
+        sign: SignExtend,
+        size: i32,
+        linear_offset: i32,
+        zero_extend_stack_store: bool,
+        defer_slow_path: bool,
+    ) -> Result<Option<FastTlbPatch>, LowerError> {
+        let Some(fast_addr) = self.classify_fast_tlb_addr(addr) else {
+            return Ok(None);
+        };
+        let use_lahf = host_supports_lahf_lm();
+        let miss = self.emit_fast_tlb_probe(fast_addr, is_load, size, 1, linear_offset, use_lahf);
+        let mut value_pos = None;
 
         // --- Fast-path memory access at host pointer [rsi] ---
         if is_load {
@@ -474,6 +669,7 @@ impl X86_64Lowerer {
                     (MemWidth::B8, _) => self.code.emit_bytes(&[0x48, 0x8B, 0x06]), // mov rax, qword [rsi]
                     _ => unreachable!("scalar mem_width validated by caller"),
                 }
+                value_pos = Some(self.code.position());
 
                 if let Some(stack_off) = load_stack_dst {
                     let mut emitter = X86Emitter::new(&mut self.code);
@@ -561,52 +757,13 @@ impl X86_64Lowerer {
                     _ => unreachable!("scalar mem_width validated by caller"),
                 }
             } else {
-                // Store value -> RAX
-                if let Some(stack_off) = store_stack_src {
-                    let fast_off = stack_off + 16;
-                    if zero_extend_stack_store {
-                        let width = mem_width
-                            .to_op_width()
-                            .expect("scalar store width validated by caller");
-                        let mut emitter = X86Emitter::new(&mut self.code);
-                        match width {
-                            OpWidth::W8 | OpWidth::W16 | OpWidth::W32 => emitter
-                                .emit_movzx_rm_disp(
-                                    PhysReg::Rax,
-                                    PhysReg::Rsp,
-                                    fast_off,
-                                    DispSize::Auto,
-                                    width,
-                                    OpWidth::W64,
-                                ),
-                            OpWidth::W64 => emitter.emit_mov_rm(
-                                PhysReg::Rax,
-                                PhysReg::Rsp,
-                                fast_off,
-                                OpWidth::W64,
-                            ),
-                            OpWidth::W128 => unreachable!("scalar store width validated by caller"),
-                        }
-                    } else {
-                        let mut emitter = X86Emitter::new(&mut self.code);
-                        emitter.emit_mov_rm(PhysReg::Rax, PhysReg::Rsp, fast_off, OpWidth::W64);
-                    }
-                } else if let Some(imm) = store_src_imm {
-                    if imm == 0 {
-                        self.code.emit_bytes(&[0x31, 0xC0]); // xor eax, eax
-                    } else {
-                        self.emit_movabs(0, imm as u64);
-                    }
-                } else {
-                    let senc = store_src_enc.expect("store_src_enc validated by caller");
-                    match senc {
-                        4 | 5 | 16..=31 => {
-                            self.emit_load_state_ptr_rdi();
-                            self.emit_struct_mov(PhysReg::Rdi, 0, (senc as i32) * 8, false);
-                        }
-                        _ => self.emit_fast_tlb_read_guest_gpr(PhysReg::Rax, senc, PhysReg::Rdi),
-                    }
-                }
+                self.emit_fast_tlb_store_value(
+                    store_src_enc,
+                    store_src_imm,
+                    store_stack_src,
+                    zero_extend_stack_store,
+                    mem_width,
+                );
 
                 // Store RAX to host pointer [rsi]
                 match mem_width {
@@ -619,13 +776,14 @@ impl X86_64Lowerer {
             }
         }
 
-        // Fast-path exit: restore flags + RDI/RSI/RAX.
-        self.emit_fast_tlb_slow_restore(use_lahf);
+        let release_pos = self.code.position();
+        self.emit_fast_tlb_release(use_lahf);
         if defer_slow_path {
             let resume_pos = self.code.position();
             return Ok(Some(FastTlbPatch::Deferred {
-                slow_jumps,
-                slow_jump_count,
+                miss,
+                value_pos,
+                release_pos,
                 resume_pos,
                 use_lahf,
             }));
@@ -635,13 +793,52 @@ impl X86_64Lowerer {
         self.code.emit_u32(0);
 
         // Inline slow-path landing pad (used only by standalone `lower_block` callers).
-        let slow_pos = self.code.position();
-        for &jpos in &slow_jumps[..slow_jump_count] {
-            self.code
-                .patch_i32(jpos, (slow_pos as i64 - (jpos as i64 + 4)) as i32);
-        }
+        self.patch_rel32_to_current(miss)?;
         self.emit_fast_tlb_slow_restore(use_lahf);
 
         Ok(Some(FastTlbPatch::InlineDoneJmp(done_jmp_pos)))
+    }
+
+    /// Load the value of a store to RAX, inside the frame of the probe. RDI is
+    /// free.
+    pub(super) fn emit_fast_tlb_store_value(
+        &mut self,
+        register: Option<u8>,
+        immediate: Option<i64>,
+        stack: Option<i32>,
+        zero_extend_stack: bool,
+        mem_width: MemWidth,
+    ) {
+        let rax = PhysReg::Rax;
+        if let Some(offset) = stack {
+            // The frame is 16 bytes larger than the one of the helper call.
+            let offset = offset + 16;
+            let width = mem_width.to_op_width().unwrap_or(OpWidth::W64);
+            let mut emitter = X86Emitter::new(&mut self.code);
+            if zero_extend_stack && width != OpWidth::W64 {
+                emitter.emit_movzx_rm_disp(
+                    rax,
+                    PhysReg::Rsp,
+                    offset,
+                    DispSize::Auto,
+                    width,
+                    OpWidth::W64,
+                );
+            } else {
+                emitter.emit_mov_rm(rax, PhysReg::Rsp, offset, OpWidth::W64);
+            }
+        } else if let Some(immediate) = immediate {
+            if immediate == 0 {
+                self.code.emit_bytes(&[0x31, 0xC0]); // xor eax, eax
+            } else {
+                self.emit_movabs(0, immediate as u64);
+            }
+        } else {
+            let register = register.expect("a store has exactly one source");
+            if matches!(register, 4 | 5 | 16..=31) {
+                self.emit_load_state_ptr_rdi();
+            }
+            self.emit_fast_tlb_read_guest_gpr(rax, register, PhysReg::Rdi);
+        }
     }
 }

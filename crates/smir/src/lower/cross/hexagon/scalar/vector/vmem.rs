@@ -21,8 +21,10 @@ impl<H: Host> Compiler<'_, H> {
                 if op.pred.is_some() && !histogram {
                     // This is the ordinary source on cancellation. A separate
                     // conditional move controls publication to the destination.
-                    let old = Chunk(self.vectors.read(merge, Vector)?);
-                    Expr::default().emit_chunks(self, &[(out, old)])?;
+                    let old = self.vectors.read(merge, Vector)?;
+                    if !self.copy_blocks(out, old, false)? {
+                        Expr::default().emit_chunks(self, &[(out, Chunk(old))])?;
+                    }
                 }
                 self.bind_vector(dst, out)?;
                 memory::Line::load(op.aligned, out, histogram)
@@ -35,9 +37,11 @@ impl<H: Host> Compiler<'_, H> {
                         predicate
                     } else {
                         let inverse = self.vectors.allocate(Predicate)?;
-                        let e = Expr::default();
-                        let value = e.bin(Xor, Chunk(predicate), u64::MAX);
-                        e.emit_chunks(self, &[(inverse, value)])?;
+                        if !self.copy_blocks(inverse, predicate, true)? {
+                            let e = Expr::default();
+                            let value = e.bin(Xor, Chunk(predicate), u64::MAX);
+                            e.emit_chunks(self, &[(inverse, value)])?;
+                        }
                         inverse
                     })
                 } else {
@@ -68,7 +72,8 @@ impl<H: Host> Compiler<'_, H> {
             self.host.immediate(A, 1);
         }
         self.host.store(memory::ENABLED, A);
-        self.transfers
-            .vector(TransferKind::Vector(line), self.host.finish())
+        let kind = TransferKind::Vector(line);
+        let resume = self.host.boundary(kind);
+        self.transfers.vector(kind, resume)
     }
 }

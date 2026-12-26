@@ -6,10 +6,10 @@ use rax_smir::abi::x86_64::GuestRegs;
 
 /// Validate and apply one native INVLPG operation.
 ///
-/// The helper returns zero without changing any cache when APX is unavailable,
-/// the runtime state is not 64-bit mode, or effective CPL is nonzero. A
-/// non-canonical 64-bit address succeeds without invalidating anything, as
-/// required by the architectural NOP rule.
+/// The helper returns zero without changing any cache when an instruction with
+/// REX2 runs outside 64-bit mode or without APX, or when the effective CPL is
+/// nonzero. A non-canonical address in 64-bit mode succeeds without
+/// invalidating anything, as required by the architectural NOP rule.
 ///
 /// # Safety
 ///
@@ -26,10 +26,11 @@ pub(in crate::cpu::jit) unsafe extern "C" fn rax_jit_invlpg(
     let Some(state) = (unsafe { state.as_mut() }) else {
         return 0;
     };
-    if (requires_apx != 0 && state.apx_enabled == 0) || state.cs_l == 0 || state.cpl != 0 {
+    let long_mode = state.cs_l != 0;
+    if requires_apx != 0 && !(long_mode && state.apx_enabled != 0) || state.cpl != 0 {
         return 0;
     }
-    if !is_canonical_48(addr) {
+    if long_mode && !is_canonical_48(addr) {
         return 1;
     }
     let Some(vcpu) = (unsafe { (state.ctx as *mut X86_64Vcpu).as_mut() }) else {

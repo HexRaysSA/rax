@@ -164,6 +164,24 @@ impl S5lTimer {
         }
     }
 
+    /// The count in microseconds and the instruction count at which
+    /// [`tick_irq`](Self::tick_irq) next changes the timer. Both have to be
+    /// reached. A stopped timer has no such point.
+    pub fn next_tick(&self, ready: u64) -> Option<(u64, u64)> {
+        if !self.started {
+            return None;
+        }
+        if self.next_irq_micros == 0 {
+            return Some((ready, 0));
+        }
+        Some((self.next_irq_micros.max(ready), self.next_irq_insn))
+    }
+
+    /// The count in microseconds.
+    pub fn micros(&self) -> u64 {
+        self.micros
+    }
+
     fn programmed_interval_micros(&self, fallback_interval: u64) -> u64 {
         if self.bcount1 != 0 {
             (u64::from(self.bcount1).max(1000) / 10).max(1)

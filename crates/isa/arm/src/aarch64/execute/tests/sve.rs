@@ -26,6 +26,218 @@ fn test_sve2_dupq_doubleword_remains_allocated() {
     assert_eq!(cpu.step().unwrap(), CpuExit::Continue);
     assert_eq!(cpu.get_simd_reg(0), Some((value, value)));
 }
+
+/// A CPU with SVE2 that has `insn` at its PC and may execute it.
+fn create_sve2_cpu(insn: u32) -> AArch64Cpu {
+    let mut cpu = create_cpu_with_insn(insn);
+    cpu.config.features |= ArmFeatures::SVE2;
+    cpu.sysregs.el1.cpacr |= 0b11 << 16; // ZEN
+    cpu
+}
+
+#[test]
+fn rdffrs_tests_the_predicate_that_it_overwrites() {
+    let mut cpu = create_sve2_cpu(0x2558_f021); // rdffrs p1.b, p1/z
+    cpu.set_sve_pred(1, 0xffff);
+    cpu.sve_ffr = 0x00f0;
+    assert_eq!(cpu.step().unwrap(), CpuExit::Continue);
+    assert_eq!(cpu.sve_pred(1), 0x00f0);
+    // Neither the first nor the last element of the old P1 is set in FFR.
+    let flags = [cpu.get_n(), cpu.get_z(), cpu.get_c(), cpu.get_v()];
+    assert_eq!(flags, [false, false, true, false]);
+}
+
+#[test]
+fn sve_cpy_of_an_immediate_is_no_reversal() {
+    // mov z0.d, p8/z, #-11264. REV has the same bits, except for bit 21.
+    let mut cpu = create_sve2_cpu(0x05d8_3a80);
+    cpu.set_sve_pred(8, 0x0100); // The upper doubleword.
+    cpu.v[0] = u128::MAX;
+    cpu.v[20] = u128::MAX;
+    assert_eq!(cpu.step().unwrap(), CpuExit::Continue);
+    assert_eq!(cpu.v[0], u128::from(-11264_i64 as u64) << 64);
+}
+
+#[test]
+fn sve_fmul_by_an_immediate_halves_or_doubles() {
+    // (word for 0.5, element size, 3.0, 1.5, 6.0)
+    for (insn, bits, value, half, double) in [
+        (0x655a_8000, 16, 0x4200, 0x3e00, 0x4600), // fmul z0.h, p0/m, z0.h, #0.5
+        (0x659a_8000, 32, 0x4040_0000, 0x3fc0_0000, 0x40c0_0000),
+        (
+            0x65da_8000,
+            64,
+            0x4008_0000_0000_0000,
+            0x3ff8_0000_0000_0000,
+            0x4018_0000_0000_0000,
+        ),
+    ] {
+        // Bit 5 selects 2.0.
+        for (insn, expected) in [(insn, half), (insn | 1 << 5, double)] {
+            let mut cpu = create_sve2_cpu(insn);
+            cpu.config.features |= ArmFeatures::FP16;
+            cpu.set_sve_pred(0, 1); // The lowest element.
+            cpu.v[0] = value << bits | value;
+            assert_eq!(cpu.step().unwrap(), CpuExit::Continue, "{insn:#010x}");
+            assert_eq!(cpu.v[0], value << bits | expected, "{insn:#010x}");
+        }
+    }
+}
+
+#[test]
+fn sve_fmmla_follows_fpcr_and_sets_fpsr() {
+    const ONE: u32 = 0x3f80_0000;
+    const SMALL: u32 = 0x3080_0000; // 2^-30
+    const SIGNALING_NAN: u32 = 0xffa0_0000;
+    const DEFAULT_NAN: u32 = 0x7fc0_0000;
+    const ROUND_UP: u32 = 0b01 << 22;
+    let splat = |value: u32| u128::from(value) * 0x0000_0001_0000_0001_0000_0001_0000_0001;
+    for (fpcr, first, result, status) in [
+        (0, SMALL, ONE, FPSR_IXC),
+        (ROUND_UP, SMALL, ONE + 1, FPSR_IXC),
+        (0, SIGNALING_NAN, SIGNALING_NAN | 1 << 22, FPSR_IOC),
+        (FPCR_DN, SIGNALING_NAN, DEFAULT_NAN, FPSR_IOC),
+    ] {
+        let mut cpu = create_sve2_cpu(0x64a2_e420); // fmmla z0.s, z1.s, z2.s
+        cpu.config.features |= ArmFeatures::SVE_F32MM;
+        cpu.fpcr = fpcr;
+        cpu.v[..3].copy_from_slice(&[ONE, first, ONE].map(splat));
+        assert_eq!(cpu.step().unwrap(), CpuExit::Continue);
+        assert_eq!((cpu.v[0], cpu.fpsr), (splat(result), status), "{fpcr:#x}");
+    }
+}
+
+#[test]
+fn sve_reciprocal_estimates_flush_denormal_results() {
+    // The smallest powers of two whose reciprocal estimates are denormal
+    // (FPRecipEstimate), negative in the upper half of the register.
+    for (insn, size, magnitude, flush) in [
+        (0x654e_3020, 16, 0x7800, FPCR_FZ16),    // FRECPE Z0.H, Z1.H
+        (0x658e_3020, 32, 0x7e80_0000, FPCR_FZ), // FRECPE Z0.S, Z1.S
+        (0x65ce_3020, 64, 0x7fd0_0000_0000_0000, FPCR_FZ), // FRECPE Z0.D, Z1.D
+    ] {
+        let lanes = (0..128 / size).fold(0u128, |lanes, lane| lanes | magnitude << (lane * size));
+        let signs = (0..64 / size).fold(0u128, |signs, lane| signs | 1 << (127 - lane * size));
+        for flushes in [false, true] {
+            let mut cpu = create_cpu_with_insn(insn);
+            cpu.config.features |= ArmFeatures::FP16;
+            cpu.sysregs.el1.cpacr |= 0b11 << 16; // ZEN
+            cpu.fpcr = if flushes { flush } else { 0 };
+            cpu.v[1] = lanes | signs;
+            assert_eq!(cpu.step().unwrap(), CpuExit::Continue, "{size} bits");
+            if flushes {
+                assert_eq!((cpu.v[0], cpu.fpsr), (signs, FPSR_UFC), "{size} bits");
+            } else {
+                assert_ne!(cpu.v[0], signs, "{size} bits");
+                assert_eq!(cpu.fpsr, 0, "{size} bits");
+            }
+        }
+    }
+}
+
+#[test]
+fn sve2_nontemporal_gathers_add_an_offset_to_each_base() {
+    let bases = 0x0000_0008_0000_0004_0000_0001_0000_0000u128; // Z1.S
+    for (insn, expected) in [
+        // LDNT1B, LDNT1SB, LDNT1H and LDNT1W {Z0.S}, P0/Z, [Z1.S, X2]
+        (0x8402_a020, 0x0000_0088_0000_0000_0000_0081_0000_0080u128),
+        (0x8402_8020, 0xffff_ff88_0000_0000_ffff_ff81_ffff_ff80),
+        (0x8482_a020, 0x0000_8988_0000_0000_0000_8281_0000_8180),
+        (0x8502_a020, 0x8b8a_8988_0000_0000_8483_8281_8382_8180),
+    ] {
+        let mut cpu = create_sve2_cpu(insn);
+        let bytes: [u8; 16] = std::array::from_fn(|index| 0x80 + index as u8);
+        cpu.write_memory(0x200, &bytes).unwrap();
+        cpu.set_x(2, 0x200);
+        cpu.set_simd(1, bases);
+        cpu.set_sve_pred(0, 0xf0ff); // Not the element at base 4.
+
+        assert_eq!(cpu.step().unwrap(), CpuExit::Continue, "{insn:#010x}");
+        assert_eq!(cpu.get_simd(0), expected, "{insn:#010x}");
+    }
+    // There is no signed load of words into words.
+    let mut cpu = create_sve2_cpu(0x8502_8020);
+    assert_eq!(cpu.step().unwrap(), CpuExit::Undefined(0x8502_8020));
+}
+
+#[test]
+fn sve2_nontemporal_scatters_add_an_offset_to_each_base() {
+    let words = 0x0000_000c_0000_0008_0000_0004_0000_0000u128; // Z1.S
+    let doublewords = 8u128 << 64; // Z1.D
+    let value = 0x1f1e_1d1c_1b1a_1918_1716_1514_1312_1110u128;
+    for (insn, bases, predicate, expected) in [
+        // STNT1B, STNT1H and STNT1W {Z0.S}, P0, [Z1.S, X2]
+        (
+            0xe442_2020,
+            words,
+            0xf0ff,
+            0x1c_0000_0000_0000_0014_0000_0010,
+        ),
+        (
+            0xe4c2_2020,
+            words,
+            0xf0ff,
+            0x1d1c_0000_0000_0000_1514_0000_1110,
+        ),
+        (0xe542_2020, words, 0xffff, value),
+        // STNT1B and STNT1D {Z0.D}, P0, [Z1.D, X2]
+        (0xe402_2020, doublewords, 0xffff, 0x18_0000_0000_0000_0010),
+        (
+            0xe582_2020,
+            doublewords,
+            0x00ff,
+            value & u128::from(u64::MAX),
+        ),
+    ] {
+        let mut cpu = create_sve2_cpu(insn);
+        cpu.set_x(2, 0x200);
+        cpu.set_simd(0, value);
+        cpu.set_simd(1, bases);
+        cpu.set_sve_pred(0, predicate);
+
+        assert_eq!(cpu.step().unwrap(), CpuExit::Continue, "{insn:#010x}");
+        let stored = [0x200, 0x208].map(|address| cpu.mem_read_u64(address).unwrap());
+        let stored = u128::from(stored[1]) << 64 | u128::from(stored[0]);
+        assert_eq!(stored, expected, "{insn:#010x}");
+    }
+}
+
+#[test]
+fn sve_vector_bases_do_not_depend_on_the_stack_pointer() {
+    for insn in [
+        0x8420_c3e0, // LD1B {Z0.S}, P0/Z, [Z31.S]
+        0xc402_c3e0, // LDNT1B {Z0.D}, P0/Z, [Z31.D, X2]
+        0xe460_a3e0, // ST1B {Z0.S}, P0, [Z31.S]
+        0xe442_23e0, // STNT1B {Z0.S}, P0, [Z31.S, X2]
+    ] {
+        let mut cpu = create_sve2_cpu(insn);
+        cpu.sysregs.el1.sctlr |= 1 << 3 | 1 << 4; // SA and SA0
+        cpu.set_current_sp(0x1008);
+        cpu.set_sve_pred(0, 0xffff);
+        assert_eq!(cpu.step().unwrap(), CpuExit::Continue, "{insn:#010x}");
+    }
+}
+
+#[test]
+fn sve_ext_takes_bytes_from_two_registers() {
+    let first = 0x0f0e_0d0c_0b0a_0908_0706_0504_0302_0100u128;
+    let second = 0x1f1e_1d1c_1b1a_1918_1716_1514_1312_1110u128;
+    let from_five = 0x1413_1211_100f_0e0d_0c0b_0a09_0807_0605u128;
+    for (insn, sources, destination, expected) in [
+        (0x0520_1441, [1, 2], 1, from_five),  // EXT Z1.B, Z1.B, Z2.B, #5
+        (0x0520_1481, [1, 4], 1, from_five),  // EXT Z1.B, Z1.B, Z4.B, #5
+        (0x0560_1481, [4, 5], 1, from_five),  // EXT Z1.B, {Z4.B, Z5.B}, #5
+        (0x0560_17e1, [31, 0], 1, from_five), // EXT Z1.B, {Z31.B, Z0.B}, #5
+        (0x057f_146f, [3, 4], 15, first),     // EXT Z15.B, {Z3.B, Z4.B}, #253
+    ] {
+        let mut cpu = create_sve2_cpu(insn);
+        cpu.set_simd(sources[0], first);
+        cpu.set_simd(sources[1], second);
+
+        assert_eq!(cpu.step().unwrap(), CpuExit::Continue, "{insn:#010x}");
+        assert_eq!(cpu.get_simd(destination), expected, "{insn:#010x}");
+    }
+}
 #[test]
 fn sve_pred_whole_register_ldst_address_wraps_no_panic() {
     // #17: SVE LDR/STR of a predicate register accesses addr and addr+1.

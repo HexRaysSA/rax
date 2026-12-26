@@ -352,12 +352,7 @@ fn execute_native_case_range(cases: &[PackedBitTestMemoryCase], range: std::ops:
         let (first, memory) = semantic_pair(case, ordinal);
         for level in DIFFERENTIAL_LEVELS {
             let function = optimize(lift_case(case), level);
-            let (code, entry, sequence) = lower(&function);
-            assert!(
-                code.windows(sequence.encoding.register_instruction.as_slice().len())
-                    .any(|window| window == sequence.encoding.register_instruction.as_slice()),
-                "{level:?} {case:?}"
-            );
+            let (code, entry, _) = lower(&function);
             let exec =
                 ExecMem::new(&code).unwrap_or_else(|error| panic!("{level:?} {case:?}: {error:?}"));
 

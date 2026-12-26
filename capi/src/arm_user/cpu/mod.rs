@@ -9,9 +9,10 @@ use rax_engine::isa::arm::instructions::ExclusiveMonitor;
 use rax_engine::isa::arm::vfp::Fpscr;
 use rax_engine::isa::arm::{ProcessorMode, Psr};
 use rax_engine::user::cpu::arm::{A32AddressSpace, A32Exit, A32UserCpu};
+use rax_engine::vm::memory::reservations::{self, MemoryDomain, Monitor};
 use rax_engine::vm::memory::{
-    FlatTranslation,
-    vm::{Bytes, GuestAddress, GuestMemory, GuestMemoryMmap},
+    FlatTranslation, atomic_ram,
+    vm::{Bytes, GuestAddress, GuestMemory, GuestMemoryError, GuestMemoryMmap},
 };
 use rax_engine::vm::vcpu::{Aarch32Registers, CpuState, MemAccess, MemRecord, VCpu, VcpuExit};
 
@@ -103,9 +104,132 @@ impl RegionMemory {
         self.recorder.record(address, bytes, access);
         Ok(())
     }
+
+    /// Stores through `write`, which gets physical addresses, unless a page
+    /// refuses the access.
+    fn store(
+        &self,
+        address: u64,
+        bytes: &[u8],
+        write: impl Fn(u64, &[u8]) -> std::result::Result<(), GuestMemoryError>,
+    ) -> std::result::Result<(), GuestMemoryFault> {
+        let access = MemoryAccessKind::Write;
+        for (pa, offset, n) in self.spans(address, bytes.len(), access)? {
+            write(pa, &bytes[offset..offset + n])
+                .map_err(|_| GuestMemoryFault::unmapped(address + offset as u64, n, access))?;
+        }
+        self.recorder.record(address, bytes, access);
+        Ok(())
+    }
+
+    /// The host address of the page at `page`, unless the recorder needs every
+    /// access.
+    fn host_page(&self, page: u64, access: MemoryAccessKind) -> Option<*mut u8> {
+        const PAGE_SIZE: usize = 4096;
+        if self.recorder.enabled.load(Ordering::Relaxed) {
+            return None;
+        }
+        // Regions of the engine consist of whole pages.
+        let physical = self.translation.translate(page, access).ok()?;
+        let memory = self.mem.get_slice(GuestAddress(physical), PAGE_SIZE).ok()?;
+        Some(memory.ptr_guard_mut().as_ptr())
+    }
 }
 
 impl A32AddressSpace for RegionMemory {
+    fn a32_jit_ram_page_host_ptr(&self, page: u64, write: bool) -> Option<*mut u8> {
+        if !write {
+            return self.host_page(page, MemoryAccessKind::Read);
+        }
+        // An observer or another CPU of the memory needs every store.
+        let is_private = !reservations::write_watches_active()
+            && MemoryDomain::for_memory(&self.mem).has_single_monitor();
+        if !is_private {
+            return None;
+        }
+        self.host_page(page, MemoryAccessKind::Write)
+    }
+    // Compiled code needs no report of the stores of other CPUs. It is
+    // compared with memory at the start of each run and after each ISB.
+    fn a32_direct_store_page(&self, page: u64, monitor: &Monitor) -> Option<*mut u8> {
+        let host = self.host_page(page, MemoryAccessKind::Write)?;
+        let is_private =
+            !reservations::write_watches_active() && monitor.domain().has_single_monitor();
+        (is_private || monitor.admits_direct_stores(host as usize)).then_some(host)
+    }
+    fn a32_store(
+        &self,
+        address: u64,
+        bytes: &[u8],
+        monitor: &Monitor,
+    ) -> std::result::Result<(), GuestMemoryFault> {
+        self.store(address, bytes, |pa, bytes| {
+            monitor.write(&self.mem, pa, bytes)
+        })
+    }
+    // Every vCPU of the memory reserves bytes in the same monitors.
+    fn a32_physical_memory(&self) -> Option<Arc<GuestMemoryMmap>> {
+        Some(self.mem.clone())
+    }
+    fn a32_translate_pa(
+        &self,
+        address: u64,
+        access: MemoryAccessKind,
+    ) -> std::result::Result<Option<u64>, GuestMemoryFault> {
+        self.translation.translate(address, access).map(Some)
+    }
+    fn a32_note_access(&self, address: u64, bytes: &[u8], access: MemoryAccessKind) {
+        self.recorder.record(address, bytes, access);
+    }
+    fn a32_compare_exchange_u32(
+        &self,
+        address: u64,
+        expected: u32,
+        desired: u32,
+    ) -> std::result::Result<std::result::Result<u32, u32>, GuestMemoryFault> {
+        const SIZE: usize = 4;
+        let access = MemoryAccessKind::Write;
+        let unmapped = GuestMemoryFault::unmapped(address, SIZE, access);
+        if address % SIZE as u64 != 0 {
+            return Err(GuestMemoryFault {
+                kind: MemoryFaultKind::Other,
+                ..unmapped
+            });
+        }
+        let physical = self.translation.translate(address, access)?;
+        let slice = self
+            .mem
+            .get_slice(GuestAddress(physical), SIZE)
+            .map_err(|_| unmapped)?;
+        let host = slice.ptr_guard_mut();
+        let domain = MemoryDomain::for_memory(&self.mem);
+        let (old, is_stored) =
+            domain.with_coherent_host_write(host.as_ptr() as usize, SIZE, || {
+                // SAFETY: `slice` holds the mapping and covers `SIZE` bytes.
+                // Regions consist of whole pages, so the host address has the
+                // alignment of the guest address. All accesses of vCPUs to
+                // the memory are atomic.
+                unsafe {
+                    atomic_ram::atomic_cas_le_ptr(
+                        host.as_ptr(),
+                        SIZE,
+                        u64::from(expected),
+                        u64::from(desired),
+                        Ordering::AcqRel,
+                        Ordering::Acquire,
+                    )
+                }
+            });
+        let old = old as u32;
+        self.recorder
+            .record(address, &old.to_le_bytes(), MemoryAccessKind::Read);
+        if !is_stored {
+            return Ok(Err(old));
+        }
+        self.recorder
+            .record(address, &desired.to_le_bytes(), access);
+        Ok(Ok(old))
+    }
     fn read(&self, address: u64, bytes: &mut [u8]) -> std::result::Result<(), GuestMemoryFault> {
         self.load(address, bytes, MemoryAccessKind::Read)
     }
@@ -113,15 +237,9 @@ impl A32AddressSpace for RegionMemory {
         self.load(address, bytes, MemoryAccessKind::Fetch)
     }
     fn write(&self, address: u64, bytes: &[u8]) -> std::result::Result<(), GuestMemoryFault> {
-        for (pa, offset, n) in self.spans(address, bytes.len(), MemoryAccessKind::Write)? {
-            rax_engine::vm::memory::write_guest_memory(&self.mem, pa, &bytes[offset..offset + n])
-                .map_err(|_| {
-                GuestMemoryFault::unmapped(address + offset as u64, n, MemoryAccessKind::Write)
-            })?;
-        }
-        self.recorder
-            .record(address, bytes, MemoryAccessKind::Write);
-        Ok(())
+        self.store(address, bytes, |pa, bytes| {
+            reservations::write(&self.mem, pa, bytes)
+        })
     }
 }
 
@@ -225,15 +343,27 @@ impl VCpu for ArmUserVcpu {
         Ok(())
     }
     fn step_insn(&mut self) -> Result<Option<VcpuExit>> {
+        self.step_insns(1, None, &mut 0)
+    }
+    fn step_insns(
+        &mut self,
+        budget: u64,
+        until: Option<u64>,
+        attempted: &mut u64,
+    ) -> Result<Option<VcpuExit>> {
         self.trap = None;
+        let steps = self.cpu.step_instructions(budget, until);
+        self.count = self.count.wrapping_add(steps.completed);
+        // Every instruction but a system call leaves the PC at itself when it
+        // ends the run.
+        *attempted = match steps.exit {
+            Some(A32Exit::Svc { pc, .. }) => pc,
+            _ => self.current_pc(),
+        };
         let thumb = self.cpu.thumb();
-        match self.cpu.step_instruction() {
-            None | Some(A32Exit::Yield) => {
-                self.count += 1;
-                Ok(None)
-            }
+        match steps.exit {
+            None | Some(A32Exit::Yield) => Ok(None),
             Some(A32Exit::Svc { imm, pc }) => {
-                self.count += 1;
                 self.trap = Some(UserTrap::Syscall {
                     pc,
                     len: if thumb { 2 } else { 4 },
@@ -400,3 +530,5 @@ impl VCpu for ArmUserVcpu {
 
 #[cfg(test)]
 mod fp_trap_tests;
+#[cfg(test)]
+mod native_tests;

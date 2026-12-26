@@ -1,4 +1,4 @@
-//! One callback transaction per admitted scalar AtomicRmw.
+//! One callback transaction per admitted scalar AtomicRmw outside a staged block.
 
 use super::super::*;
 use crate::{X86_GUEST_ATOMIC_RMW_FN_OFFSET, X86_GUEST_CTX_OFFSET};
@@ -45,14 +45,7 @@ impl X86_64Lowerer {
         self.code.emit_u8(0x50); // push rax
         self.emit_load_state_ptr_rax();
         self.code.emit_u8(0x9C); // pushfq, before any flag-changing bookkeeping
-        for enc in [1u8, 2, 3, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15] {
-            self.emit_struct_mov(PhysReg::Rax, enc, i32::from(enc) * 8, true);
-        }
-        {
-            let mut emitter = X86Emitter::new(&mut self.code);
-            emitter.emit_mov_rm(PhysReg::Rcx, PhysReg::Rsp, 8, OpWidth::W64);
-        }
-        self.emit_struct_mov(PhysReg::Rax, 1, 0, true);
+        self.emit_spill_legacy_gprs_to_state_from_rax(8);
         self.emit_helper_call_state(PhysReg::Rax, true, self.preserve_vector_mem_helpers);
         self.emit_jit_mem_effective_address(sequence.addr, false)?;
 
@@ -61,6 +54,9 @@ impl X86_64Lowerer {
         // in GuestRegs, so source/address aliases need no special branch.
         if let Some(index) = source_index {
             self.emit_struct_mov(PhysReg::Rax, 2, i32::from(index) * 8, false);
+            if sequence.high_byte {
+                X86Emitter::new(&mut self.code).emit_shr_ri(PhysReg::Rdx, 8, OpWidth::W64);
+            }
         } else {
             // The folded MovVirtual writes only its declared width. Preserve
             // that observable callback operand, including narrow -1 values.
@@ -107,7 +103,9 @@ impl X86_64Lowerer {
                 let off = i32::from(dst_idx) * 8;
                 match sequence.width {
                     OpWidth::W8 | OpWidth::W16 => {
-                        emitter.emit_mov_mr(PhysReg::Rcx, off, PhysReg::Rax, sequence.width);
+                        // AH, CH, DH and BH are the second byte of their slot.
+                        let element = off + i32::from(sequence.high_byte);
+                        emitter.emit_mov_mr(PhysReg::Rcx, element, PhysReg::Rax, sequence.width);
                     }
                     OpWidth::W32 | OpWidth::W64 => {
                         // Helper returns zero-extended old_value in RAX.

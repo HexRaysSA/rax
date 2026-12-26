@@ -2,8 +2,8 @@
 
 use crate::cpu::jit::JIT_DEFAULT_LOOP_BUDGET;
 use crate::cpu::jit::admission::jit_default_enabled;
-use crate::cpu::jit::state::jit_mxcsr_masks_all_exceptions;
-use crate::cpu::{LAPIC_POLL_STRIDE, LazyFlagOp, LazyFlags, X86_64Vcpu};
+use crate::cpu::jit::state::{jit_mxcsr_masks_all_exceptions, merge_native_rflags};
+use crate::cpu::{LAPIC_POLL_STRIDE, X86_64Vcpu};
 use crate::flags;
 use rax_contracts::VcpuExit;
 
@@ -34,28 +34,41 @@ pub(in crate::cpu) unsafe extern "C" fn rax_jit_call(
     let gr_ptr = gr;
     let gr = unsafe { &mut *gr };
     let vcpu = unsafe { &mut *(gr.ctx as *mut X86_64Vcpu) };
-    let allow_fast_tlb = gr.jit_read_tlb != 0;
+    let allow_fast_tlb = gr.has_read_tlb();
+    // The caller was compiled from the pages of this generation. A callee can
+    // map others there and flush the TLB without another value in CR3, and a
+    // serializing instruction in it can require another comparison.
+    let caller_code = vcpu.mmu.code_generations();
     const MAX_JIT_CALL_DEPTH: u8 = 16;
 
-    // Fast in-place callee execution path: when executing in 64-bit mode with
-    // fast-TLB armed, scalar-only caller state already synchronized with
-    // `vcpu`, and a `fast_chainable` cached callee at `target_pc`, push
-    // `return_pc` directly via `jit_write_tlb` and execute up to 128
-    // `fast_chainable` callee hops directly on `gr` with zero GPR/system-reg
-    // marshalling or `Arc<JitRegion>` cloning. If the callee returns cleanly to
-    // `return_pc`, return `1` immediately; if it stops early (non-chainable
-    // nested call, cache miss, SMC dirty, deopt, or budget), fall through into
-    // the general slow loop from the exact post-fast-callee state in `gr`.
+    // Outside 64-bit mode the instruction pointer has 32 bits.
+    let wide = vcpu.sregs.cs.l;
+    let (target_pc, return_pc) = if wide {
+        (target_pc, return_pc)
+    } else {
+        (target_pc & 0xFFFF_FFFF, return_pc & 0xFFFF_FFFF)
+    };
+
+    // Fast in-place callee execution path: when executing in 64-bit mode or
+    // with flat 32-bit segments, with the fast TLB armed, scalar-only caller
+    // state already synchronized with `vcpu`, and a `fast_chainable` cached
+    // callee at `target_pc`, push `return_pc` directly via `jit_write_tlb` and
+    // execute up to 128 `fast_chainable` callee hops directly on `gr` with zero
+    // GPR/system-reg marshalling or `Arc<JitRegion>` cloning. If the callee
+    // returns cleanly to `return_pc`, return `1` immediately; if it stops early
+    // (non-chainable nested call, cache miss, SMC dirty, deopt, or budget),
+    // fall through into the general slow loop from the exact post-fast-callee
+    // state in `gr`.
     let mut fast_already_pushed = false;
     let mut fast_resume_rip = 0u64;
-    if vcpu.sregs.cs.l
+    if (wide || !vcpu.jit_needs_segmented_addressing())
         && !vcpu.apx_enabled()
         && allow_fast_tlb
-        && gr.jit_write_tlb != 0
+        && gr.has_write_tlb()
         && gr.retirement_active != 0
         && vcpu.jit_call_depth < MAX_JIT_CALL_DEPTH
         && !vcpu.interrupt_inhibit
-        && gr.interrupt_inhibit == 0
+        && !gr.inhibits_interrupts()
         && !vcpu.jit_disabled_for_debugger()
         && {
             #[cfg(feature = "debug")]
@@ -107,9 +120,15 @@ pub(in crate::cpu) unsafe extern "C" fn rax_jit_call(
             // regions that may call nested `rax_jit_call`) or `fast_chainable`
             // guarantees `vcpu.jit_cache` is never mutated during `run_ptr`.
             let first_ref = unsafe { &*first_ptr };
-            let new_rsp = gr.gpr[4].wrapping_sub(8);
+            let new_rsp = if wide {
+                gr.gpr[4].wrapping_sub(8)
+            } else {
+                u64::from((gr.gpr[4] as u32).wrapping_sub(4))
+            };
+            // CLAC and STAC in the caller select tables only for native code.
+            vcpu.mmu.select_jit_fast_tlb(&vcpu.sregs, vcpu.regs.rflags);
             if vcpu.jit_source_pages_accessible(first_ref)
-                && vcpu.mmu.jit_fast_tlb_write_u64(new_rsp, return_pc)
+                && vcpu.mmu.jit_fast_tlb_push(new_rsp, return_pc, wide)
             {
                 let pre_cr0 = gr.cr0;
                 let pre_cr3 = gr.cr3;
@@ -138,21 +157,25 @@ pub(in crate::cpu) unsafe extern "C" fn rax_jit_call(
                     let before_insns = gr.retired_count;
                     // SAFETY: `gr_ptr` is the uniquely-owned live `GuestRegs`.
                     unsafe {
-                        region.exec.run_ptr(region.entry_offset, gr_ptr);
+                        region.exec.run_ptr(region.entry_offset_at(cur_rip), gr_ptr);
                     }
                     vcpu.jit_leave_region();
                     drop(cur_pin);
                     let delta = gr.retired_count.wrapping_sub(before_insns);
                     fast_steps = fast_steps.saturating_add(delta);
 
-                    if vcpu.mmu.has_smc_dirty()
+                    // Another CPU can have replaced the code of the caller. The
+                    // loop below takes the report.
+                    if vcpu.kick.is_pending()
+                        || vcpu.mmu.has_smc_dirty()
                         || vcpu.jit_active_region_stale
                         || vcpu.jit_callout_exit.is_some()
                         || vcpu.user_trap_pending().is_some()
                         || gr.stack_flags_rflags_valid != 0
                         || gr.interrupt_inhibit != 0
                         || (had_callouts
-                            && (gr.cr0 != pre_cr0
+                            && (vcpu.mmu.code_generations() != caller_code
+                                || gr.cr0 != pre_cr0
                                 || gr.cr3 != pre_cr3
                                 || gr.efer != pre_efer
                                 || vcpu.sregs.cr0 != pre_cr0
@@ -212,110 +235,15 @@ pub(in crate::cpu) unsafe extern "C" fn rax_jit_call(
         }
     }
 
-    // Sync marshalled native state -> vcpu interpreter state. The JIT works
-    // with materialized flags, so clear any pending lazy operation.
-    vcpu.regs.rax = gr.gpr[0];
-    vcpu.regs.rcx = gr.gpr[1];
-    vcpu.regs.rdx = gr.gpr[2];
-    vcpu.regs.rbx = gr.gpr[3];
-    vcpu.regs.rsp = gr.gpr[4];
-    vcpu.regs.rbp = gr.gpr[5];
-    vcpu.regs.rsi = gr.gpr[6];
-    vcpu.regs.rdi = gr.gpr[7];
-    vcpu.regs.r8 = gr.gpr[8];
-    vcpu.regs.r9 = gr.gpr[9];
-    vcpu.regs.r10 = gr.gpr[10];
-    vcpu.regs.r11 = gr.gpr[11];
-    vcpu.regs.r12 = gr.gpr[12];
-    vcpu.regs.r13 = gr.gpr[13];
-    vcpu.regs.r14 = gr.gpr[14];
-    vcpu.regs.r15 = gr.gpr[15];
-    if gr.apx_enabled != 0 {
-        vcpu.regs.r16 = gr.gpr[16];
-        vcpu.regs.r17 = gr.gpr[17];
-        vcpu.regs.r18 = gr.gpr[18];
-        vcpu.regs.r19 = gr.gpr[19];
-        vcpu.regs.r20 = gr.gpr[20];
-        vcpu.regs.r21 = gr.gpr[21];
-        vcpu.regs.r22 = gr.gpr[22];
-        vcpu.regs.r23 = gr.gpr[23];
-        vcpu.regs.r24 = gr.gpr[24];
-        vcpu.regs.r25 = gr.gpr[25];
-        vcpu.regs.r26 = gr.gpr[26];
-        vcpu.regs.r27 = gr.gpr[27];
-        vcpu.regs.r28 = gr.gpr[28];
-        vcpu.regs.r29 = gr.gpr[29];
-        vcpu.regs.r30 = gr.gpr[30];
-        vcpu.regs.r31 = gr.gpr[31];
-    }
-    let interrupt_control = crate::execute::system::X86_INTERRUPT_CONTROL_RFLAGS_MASK;
-    vcpu.regs.rflags = (gr.rflags & !(flags::bits::AC | interrupt_control))
-        | (gr.interrupt_flags & interrupt_control)
-        | if gr.ac_flag != 0 { flags::bits::AC } else { 0 };
-    vcpu.interrupt_inhibit = gr.interrupt_inhibit != 0;
-    vcpu.sregs.fs.base = gr.fs_base;
-    vcpu.sregs.gs.base = gr.gs_base;
-    vcpu.kernel_gs_base = gr.kernel_gs_base;
-    vcpu.tsc_adjust = gr.tsc_adjust;
-    vcpu.tsc_aux = gr.tsc_aux;
-    vcpu.misc_enable = gr.misc_enable;
-    vcpu.pat = gr.pat;
-    vcpu.umwait_control = gr.umwait_control;
-    vcpu.pkru = gr.pkru;
-    // Publish every control register carried by the native ABI so the direct
-    // callee observes prior native state and later native reads observe every
-    // control-register write committed by the callee.
-    vcpu.sregs.cr0 = gr.cr0;
-    vcpu.sregs.cr2 = gr.cr2;
-    vcpu.sregs.cr3 = gr.cr3;
-    vcpu.sregs.cr4 = gr.cr4;
-    vcpu.sregs.cr8 = gr.cr8;
-    vcpu.sregs.efer = gr.efer;
-    vcpu.sregs.star = gr.star;
-    vcpu.sregs.lstar = gr.lstar;
-    vcpu.sregs.cstar = gr.cstar;
-    vcpu.sregs.fmask = gr.fmask;
-    vcpu.sregs.sysenter_cs = gr.sysenter_cs;
-    vcpu.sregs.sysenter_esp = gr.sysenter_esp;
-    vcpu.sregs.sysenter_eip = gr.sysenter_eip;
-    vcpu.sregs.dr0 = gr.dr0;
-    vcpu.sregs.dr1 = gr.dr1;
-    vcpu.sregs.dr2 = gr.dr2;
-    vcpu.sregs.dr3 = gr.dr3;
-    vcpu.sregs.dr6 = gr.dr6;
-    vcpu.sregs.dr7 = gr.dr7;
-    vcpu.lazy_flags = LazyFlags {
-        op: LazyFlagOp::None,
-        ..Default::default()
-    };
-    if gr.vector_active != 0 || gr.xmm_state_active != 0 {
-        for index in 0..16 {
-            let low = gr.get_zmm(index);
-            vcpu.regs.xmm[index] = [low[0], low[1]];
-            vcpu.regs.ymm_high[index] = [low[2], low[3]];
-            vcpu.regs.zmm_high[index] = [low[4], low[5], low[6], low[7]];
-            vcpu.regs.zmm_ext[index] = gr.get_zmm(index + 16);
-        }
-        if gr.vector_active != 0 {
-            vcpu.regs.k = gr.k;
-        }
-    }
-    if gr.vector_active != 0 || gr.mxcsr_state_active != 0 {
-        vcpu.mxcsr = gr.mxcsr;
-    }
-    if gr.x87_state_active != 0 {
-        vcpu.marshal_x87_environment_from_guest_regs(gr);
-    } else if gr.mmx_active != 0 {
-        // Preserve the pre-environment-ABI MMX helper contract for manually
-        // constructed call frames and fail-closed legacy regions.
-        vcpu.fpu.tag_word = gr.x87_tag_word as u16;
-    }
-    if gr.x87_payload_active != 0 {
-        vcpu.marshal_x87_payload_from_guest_regs(gr);
-    }
-    if gr.mmx_active != 0 {
-        vcpu.regs.mm = gr.mm;
-    }
+    // The direct callee observes prior native state, and later native reads
+    // observe every register write that the callee commits.
+    vcpu.publish_native_state(gr);
+    vcpu.regs.rflags = merge_native_rflags(
+        gr.fixed_rflags,
+        gr.rflags,
+        gr.ac_flag != 0,
+        gr.interrupt_flags,
+    );
 
     let pre_cr0 = vcpu.sregs.cr0;
     let pre_cr3 = vcpu.sregs.cr3;
@@ -325,6 +253,7 @@ pub(in crate::cpu) unsafe extern "C" fn rax_jit_call(
     let pre_cs_base = vcpu.sregs.cs.base;
     let pre_ss_db = vcpu.sregs.ss.db;
     let pre_flat = !vcpu.jit_needs_segmented_addressing();
+    let pre_x87_error = vcpu.fpu.has_pending_error();
 
     // The target operand, if memory-indirect, has already been read by the
     // lowered MMU helper. The architectural return-address push is next. push64
@@ -478,8 +407,14 @@ pub(in crate::cpu) unsafe extern "C" fn rax_jit_call(
     if ok != 0 && gr.vector_active != 0 && !jit_mxcsr_masks_all_exceptions(vcpu.mxcsr) {
         ok = 0;
     }
+    // Native MMX instructions after the CALL do not check for an x87 exception
+    // that the callee left pending.
+    if ok != 0 && !pre_x87_error && vcpu.fpu.has_pending_error() {
+        ok = 0;
+    }
     if ok != 0 {
-        let mode_changed = vcpu.sregs.cr0 != pre_cr0
+        let mode_changed = vcpu.mmu.code_generations() != caller_code
+            || vcpu.sregs.cr0 != pre_cr0
             || vcpu.sregs.cr3 != pre_cr3
             || vcpu.sregs.efer != pre_efer
             || vcpu.sregs.cs.l != pre_cs_l
@@ -496,126 +431,7 @@ pub(in crate::cpu) unsafe extern "C" fn rax_jit_call(
     // Sync vcpu state back into the marshalled file. Materialize flags first so
     // the native reload or trampoline sees current architectural RFLAGS.
     vcpu.materialize_flags();
-    if gr.vector_active != 0 || gr.xmm_state_active != 0 {
-        for index in 0..16 {
-            gr.set_zmm(
-                index,
-                [
-                    vcpu.regs.xmm[index][0],
-                    vcpu.regs.xmm[index][1],
-                    vcpu.regs.ymm_high[index][0],
-                    vcpu.regs.ymm_high[index][1],
-                    vcpu.regs.zmm_high[index][0],
-                    vcpu.regs.zmm_high[index][1],
-                    vcpu.regs.zmm_high[index][2],
-                    vcpu.regs.zmm_high[index][3],
-                ],
-            );
-            gr.set_zmm(index + 16, vcpu.regs.zmm_ext[index]);
-        }
-        if gr.vector_active != 0 {
-            gr.k = vcpu.regs.k;
-        }
-    }
-    if gr.vector_active != 0 || gr.mxcsr_state_active != 0 {
-        gr.mxcsr = vcpu.mxcsr;
-    }
-    if gr.mmx_active != 0 {
-        gr.mm = vcpu.regs.mm;
-    }
-    if gr.x87_state_active != 0 {
-        vcpu.marshal_x87_environment_to_guest_regs(gr);
-    } else if gr.mmx_active != 0 {
-        gr.x87_tag_word = u64::from(vcpu.fpu.tag_word);
-    }
-    if gr.x87_payload_active != 0 {
-        vcpu.marshal_x87_payload_to_guest_regs(gr);
-    }
-    gr.gpr[0] = vcpu.regs.rax;
-    gr.gpr[1] = vcpu.regs.rcx;
-    gr.gpr[2] = vcpu.regs.rdx;
-    gr.gpr[3] = vcpu.regs.rbx;
-    gr.gpr[4] = vcpu.regs.rsp;
-    gr.gpr[5] = vcpu.regs.rbp;
-    gr.gpr[6] = vcpu.regs.rsi;
-    gr.gpr[7] = vcpu.regs.rdi;
-    gr.gpr[8] = vcpu.regs.r8;
-    gr.gpr[9] = vcpu.regs.r9;
-    gr.gpr[10] = vcpu.regs.r10;
-    gr.gpr[11] = vcpu.regs.r11;
-    gr.gpr[12] = vcpu.regs.r12;
-    gr.gpr[13] = vcpu.regs.r13;
-    gr.gpr[14] = vcpu.regs.r14;
-    gr.gpr[15] = vcpu.regs.r15;
-    if gr.apx_enabled != 0 {
-        gr.gpr[16] = vcpu.regs.r16;
-        gr.gpr[17] = vcpu.regs.r17;
-        gr.gpr[18] = vcpu.regs.r18;
-        gr.gpr[19] = vcpu.regs.r19;
-        gr.gpr[20] = vcpu.regs.r20;
-        gr.gpr[21] = vcpu.regs.r21;
-        gr.gpr[22] = vcpu.regs.r22;
-        gr.gpr[23] = vcpu.regs.r23;
-        gr.gpr[24] = vcpu.regs.r24;
-        gr.gpr[25] = vcpu.regs.r25;
-        gr.gpr[26] = vcpu.regs.r26;
-        gr.gpr[27] = vcpu.regs.r27;
-        gr.gpr[28] = vcpu.regs.r28;
-        gr.gpr[29] = vcpu.regs.r29;
-        gr.gpr[30] = vcpu.regs.r30;
-        gr.gpr[31] = vcpu.regs.r31;
-    }
-    gr.rflags = vcpu.regs.rflags & !flags::bits::AC;
-    gr.ac_flag = u64::from(vcpu.regs.rflags & flags::bits::AC != 0);
-    gr.interrupt_flags = vcpu.regs.rflags & interrupt_control;
-    gr.interrupt_inhibit = u64::from(vcpu.interrupt_inhibit);
-    gr.fs_base = vcpu.sregs.fs.base;
-    gr.gs_base = vcpu.sregs.gs.base;
-    gr.cs_base = vcpu.sregs.cs.base;
-    gr.ds_base = vcpu.sregs.ds.base;
-    gr.es_base = vcpu.sregs.es.base;
-    gr.ss_base = vcpu.sregs.ss.base;
-    gr.kernel_gs_base = vcpu.kernel_gs_base;
-    gr.tsc_adjust = vcpu.tsc_adjust;
-    gr.tsc_aux = vcpu.tsc_aux;
-    gr.misc_enable = vcpu.misc_enable;
-    gr.pat = vcpu.pat;
-    gr.umwait_control = vcpu.umwait_control;
-    gr.pkru = vcpu.pkru;
-    gr.xcr0 = vcpu.xcr0;
-    gr.xgetbv1 = vcpu.xgetbv1_value;
-    gr.cr4 = vcpu.sregs.cr4;
-    gr.cr0 = vcpu.sregs.cr0;
-    gr.cr2 = vcpu.sregs.cr2;
-    gr.cr3 = vcpu.sregs.cr3;
-    gr.cr8 = vcpu.sregs.cr8;
-    gr.efer = vcpu.sregs.efer;
-    gr.star = vcpu.sregs.star;
-    gr.lstar = vcpu.sregs.lstar;
-    gr.cstar = vcpu.sregs.cstar;
-    gr.fmask = vcpu.sregs.fmask;
-    gr.sysenter_cs = vcpu.sregs.sysenter_cs;
-    gr.sysenter_esp = vcpu.sregs.sysenter_esp;
-    gr.sysenter_eip = vcpu.sregs.sysenter_eip;
-    gr.cs_l = u64::from(vcpu.sregs.cs.l);
-    gr.tr_type = u64::from(vcpu.sregs.tr.type_ & 0x0F);
-    gr.dr0 = vcpu.sregs.dr0;
-    gr.dr1 = vcpu.sregs.dr1;
-    gr.dr2 = vcpu.sregs.dr2;
-    gr.dr3 = vcpu.sregs.dr3;
-    gr.dr6 = vcpu.sregs.dr6;
-    gr.dr7 = vcpu.sregs.dr7;
-    gr.cpl = if vcpu.regs.rflags & flags::bits::VM != 0 {
-        3
-    } else {
-        u64::from(vcpu.sregs.cs.selector & 3)
-    };
-    gr.apx_enabled = u64::from(vcpu.apx_enabled());
-    gr.cpuid_xeon_phi_avx512 = u64::from(vcpu.xeon_phi_avx512_enabled());
-    gr.cpuid_vp2intersect = u64::from(vcpu.vp2intersect_enabled());
-    gr.cpuid_sse4a = u64::from(vcpu.sse4a_enabled());
-    gr.cpuid_tbm = u64::from(vcpu.tbm_enabled());
-    gr.cpuid_xop = u64::from(vcpu.xop_enabled());
+    vcpu.reload_native_state(gr);
     if ok == 0 {
         gr.exit_pc = vcpu.regs.rip;
     } else {
@@ -634,6 +450,15 @@ pub(in crate::cpu) fn jit_call_enabled() -> bool {
     use std::sync::OnceLock;
     static ON: OnceLock<bool> = OnceLock::new();
     *ON.get_or_init(|| jit_default_enabled(std::env::var_os("RAX_JIT_NO_CALL").is_some()))
+}
+
+/// Whether a region ends at its guest calls and the callee runs behind it, in
+/// its own regions. `RAX_JIT_NO_CHAIN=1` runs the callee through
+/// [`rax_jit_call`] and keeps the caller in native code.
+pub(in crate::cpu) fn jit_chained_calls_enabled() -> bool {
+    use std::sync::OnceLock;
+    static ON: OnceLock<bool> = OnceLock::new();
+    *ON.get_or_init(|| std::env::var_os("RAX_JIT_NO_CHAIN").is_none())
 }
 
 /// Whether the x86-64 callout lowerer can resolve this target without an
@@ -659,19 +484,6 @@ pub(in crate::cpu::jit) fn jit_call_target_supported(
             let _ = long_mode;
             mem_helpers && addr.is_x86_addr32_state_backed_shape()
         }
-        _ => false,
-    }
-}
-
-/// Whether this call target invokes the guest-MMU helper before its callout.
-pub(in crate::cpu::jit) fn jit_call_target_uses_mem_helper(
-    target: &rax_smir::ir::CallTarget,
-) -> bool {
-    use rax_smir::ir::CallTarget;
-
-    match target {
-        CallTarget::IndirectMem(addr) => addr.is_x86_state_backed_shape(),
-        CallTarget::X86IndirectMemAddr32(addr) => addr.is_x86_addr32_state_backed_shape(),
         _ => false,
     }
 }

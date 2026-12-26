@@ -589,10 +589,12 @@ impl Memory for GscBridge {
             return Ok(());
         }
         self.trace_ram_write(addr, data);
-        rax_memory::reservations::write(&self.mem, addr, data).map_err(|_| MemError::OutOfBounds {
-            addr,
-            size: data.len(),
-        })
+        self.exclusive
+            .write(&self.mem, addr, data)
+            .map_err(|_| MemError::OutOfBounds {
+                addr,
+                size: data.len(),
+            })
     }
 }
 

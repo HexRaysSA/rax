@@ -158,6 +158,7 @@ fn jit_pkru_state_is_coherent_across_interpreter_callouts() {
         .unwrap();
     let mut vcpu = test_vcpu(memory);
     vcpu.set_jit_call(true);
+    vcpu.set_jit_chained_calls(false);
     vcpu.regs.rax = 0x1357_9BDF;
     vcpu.regs.rcx = 0;
     vcpu.regs.rdx = 0;

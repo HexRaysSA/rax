@@ -336,6 +336,7 @@ fn lower(function: &SmirFunction, case: VariableShiftMemoryCase) -> (Vec<u8>, us
 
 #[test]
 fn every_kind_width_operand_alias_and_optimizer_shape_is_lifted_admitted_and_lowered() {
+    let _borrowed = crate::lower::BorrowedOperands::new();
     let cases = all_cases();
     assert_eq!(cases.len(), 40);
     let mut lowered = 0usize;
@@ -368,7 +369,7 @@ fn every_kind_width_operand_alias_and_optimizer_shape_is_lifted_admitted_and_low
             let (code, _) = lower(&function, case);
             assert!(
                 code.windows(5).any(|window| {
-                    window == [0xBA, crate::X86_JIT_VECTOR_SCRATCH_INDEX as u8, 0, 0, 0]
+                    window[..2] == [0xB8, crate::X86_JIT_VECTOR_SCRATCH_INDEX as u8]
                 }),
                 "{level:?} {case:?}: missing reserved vector transfer index"
             );
@@ -392,6 +393,7 @@ fn every_kind_width_operand_alias_and_optimizer_shape_is_lifted_admitted_and_low
 
 #[test]
 fn all_1_280_decoder_census_cells_are_admitted_and_lowered_after_o2() {
+    let _borrowed = crate::lower::BorrowedOperands::new();
     let mut admitted = 0usize;
     let mut lowered = 0usize;
     for kind in KINDS {

@@ -11,8 +11,8 @@
 
 use crate::regalloc::PhysReg;
 use crate::{
-    LowerError, X86_GUEST_K_OFFSET, X86_GUEST_MXCSR_OFFSET, X86_GUEST_ZMM_OFFSET,
-    X86_STATE_PTR_AT_RBP,
+    LowerError, X86_GUEST_K_OFFSET, X86_GUEST_MXCSR_OFFSET, X86_GUEST_VECTOR_SCRATCH_OFFSET,
+    X86_GUEST_ZMM_OFFSET, X86_STATE_PTR_AT_RBP,
 };
 use rax_smir::ir::memory::FlatMemory;
 use rax_smir::ir::ops::{OpKind, SmirOp, X86OpHint};
@@ -22,6 +22,19 @@ use rax_smir_interpreter::interpret::SmirInterpreter;
 
 use super::sw_bridge_codec::{Avx10SwDesc, TAG_VSHUFFLE_BIT_QM, TAG_X86_SCALAR_FP_TO_INT_SAT};
 use crate::lower::{X86_64Lowerer, X86Emitter};
+
+/// CF, PF, AF, ZF, SF and OF in RFLAGS.
+pub(in crate::lower) const X86_STATUS_FLAGS: u32 = 0x8D5;
+
+/// Guest state other than vector registers, opmasks and MXCSR that needs
+/// attention after a helper has changed it.
+#[derive(Clone, Copy, Debug, Default)]
+pub(in crate::lower) struct HelperResults {
+    pub(in crate::lower) rbp: bool,
+    /// The helper leaves the status flags in the vector transfer slot, in
+    /// RFLAGS format.
+    pub(in crate::lower) flags: bool,
+}
 
 /// Host x86-64 AVX-512 / AVX10 vector silicon capabilities used to choose
 /// between native EVEX emission and the canonical software bridge.
@@ -96,19 +109,19 @@ impl X86HostVectorCaps {
         {
             let (avx10_2, avx_vnni_int8, avx_vnni_int16) = detect_extended_avx_caps();
             Self {
-                avx512f: std::is_x86_feature_detected!("avx512f"),
-                avx512bw: std::is_x86_feature_detected!("avx512bw"),
-                avx512dq: std::is_x86_feature_detected!("avx512dq"),
-                avx512vl: std::is_x86_feature_detected!("avx512vl"),
-                avx512cd: std::is_x86_feature_detected!("avx512cd"),
-                avx512vnni: std::is_x86_feature_detected!("avx512vnni"),
-                avx512ifma: std::is_x86_feature_detected!("avx512ifma"),
-                avx512vbmi: std::is_x86_feature_detected!("avx512vbmi"),
-                avx512vbmi2: std::is_x86_feature_detected!("avx512vbmi2"),
-                avx512bitalg: std::is_x86_feature_detected!("avx512bitalg"),
-                avx512vpopcntdq: std::is_x86_feature_detected!("avx512vpopcntdq"),
-                avx512bf16: std::is_x86_feature_detected!("avx512bf16"),
-                avx512fp16: std::is_x86_feature_detected!("avx512fp16"),
+                avx512f: crate::host_feature_detected!("avx512f"),
+                avx512bw: crate::host_feature_detected!("avx512bw"),
+                avx512dq: crate::host_feature_detected!("avx512dq"),
+                avx512vl: crate::host_feature_detected!("avx512vl"),
+                avx512cd: crate::host_feature_detected!("avx512cd"),
+                avx512vnni: crate::host_feature_detected!("avx512vnni"),
+                avx512ifma: crate::host_feature_detected!("avx512ifma"),
+                avx512vbmi: crate::host_feature_detected!("avx512vbmi"),
+                avx512vbmi2: crate::host_feature_detected!("avx512vbmi2"),
+                avx512bitalg: crate::host_feature_detected!("avx512bitalg"),
+                avx512vpopcntdq: crate::host_feature_detected!("avx512vpopcntdq"),
+                avx512bf16: crate::host_feature_detected!("avx512bf16"),
+                avx512fp16: crate::host_feature_detected!("avx512fp16"),
                 avx10_2,
                 avx_vnni_int8,
                 avx_vnni_int16,
@@ -153,6 +166,14 @@ impl X86HostVectorCaps {
             OpKind::VConflict { width, .. } | OpKind::VLeadingZeros { width, .. } => {
                 base_evex && vl(*width) && self.avx512cd
             }
+            // VEX.256 VPERMPS and VPERMD: AVX2, checked with the exact instruction.
+            OpKind::VPermute {
+                elem: VecElementType::I32 | VecElementType::F32,
+                width: VecWidth::V256,
+                src2: None,
+                overwrite_table: false,
+                ..
+            } => true,
             OpKind::VPermute { elem, width, .. }
             | OpKind::X86PermuteBytesWords { elem, width, .. } => {
                 base_evex
@@ -199,6 +220,9 @@ impl X86HostVectorCaps {
 
 #[cfg(target_arch = "x86_64")]
 fn detect_extended_avx_caps() -> (bool, bool, bool) {
+    if crate::host::has_forced_level() {
+        return (false, false, false);
+    }
     // SAFETY: CPUID is architecturally present on x86-64; leaf/subleaf bounds
     // and OSXSAVE (`CPUID.01H:ECX[27]`) are checked before `_xgetbv`.
     unsafe {
@@ -387,7 +411,25 @@ impl X86_64Lowerer {
         let Some(desc) = Avx10SwDesc::encode(op) else {
             return Ok(false);
         };
+        self.emit_vector_helper_call(
+            rax_jit_avx10_sw_eval as *const () as usize as u64,
+            &[desc.lo, desc.hi],
+            HelperResults {
+                rbp: desc.dst_gpr == Some(5),
+                flags: false,
+            },
+        );
+        Ok(true)
+    }
 
+    /// Call `function(state, arguments..)` with the complete guest register
+    /// state in `GuestRegs`, and reload it afterwards.
+    pub(in crate::lower) fn emit_vector_helper_call(
+        &mut self,
+        function: u64,
+        arguments: &[u64],
+        results: HelperResults,
+    ) {
         self.code.emit_u8(0x50); // push guest RAX
         self.emit_load_state_ptr_rax();
         self.code.emit_u8(0x9C); // pushfq (16-byte aligned!)
@@ -403,12 +445,12 @@ impl X86_64Lowerer {
         {
             let mut emitter = X86Emitter::new(&mut self.code);
             emitter.emit_mov_rr(PhysReg::Rdi, PhysReg::Rax, OpWidth::W64);
-            emitter.emit_mov_ri_imm64(PhysReg::Rsi, desc.lo as i64);
-            emitter.emit_mov_ri_imm64(PhysReg::Rdx, desc.hi as i64);
-            let fn_addr = rax_jit_avx10_sw_eval as *const () as usize as u64;
-            emitter.emit_mov_ri_imm64(PhysReg::Rax, fn_addr as i64);
+            for (register, &argument) in [PhysReg::Rsi, PhysReg::Rdx].into_iter().zip(arguments) {
+                emitter.emit_mov_ri_imm64(register, argument as i64);
+            }
+            emitter.emit_mov_ri_imm64(PhysReg::Rax, function as i64);
         }
-        self.code.emit_bytes(&[0xFF, 0xD0]); // call rax
+        self.emit_sysv_leaf_call_rax();
 
         {
             let mut emitter = X86Emitter::new(&mut self.code);
@@ -425,12 +467,19 @@ impl X86_64Lowerer {
         if self.preserve_mmx_helpers {
             self.emit_helper_mmx_state(PhysReg::Rcx, false);
         }
-        if desc.dst_gpr == Some(5) {
+        if results.rbp {
             self.emit_sync_saved_rbp_from_state(PhysReg::Rcx);
+        }
+        if results.flags {
+            // Replace CF, PF, AF, ZF, SF and OF in the saved RFLAGS.
+            self.code.emit_bytes(&[0x8B, 0x81]); // mov eax, [rcx + slot]
+            self.code.emit_i32(X86_GUEST_VECTOR_SCRATCH_OFFSET);
+            self.code.emit_bytes(&[0x48, 0x81, 0x24, 0x24]); // and qword [rsp], imm32
+            self.code.emit_i32(!(X86_STATUS_FLAGS as i32));
+            self.code.emit_bytes(&[0x48, 0x09, 0x04, 0x24]); // or [rsp], rax
         }
         self.emit_reload_all(PhysReg::Rcx);
         self.code.emit_u8(0x9D); // popfq
         self.emit_flag_preserving_stack_pop8();
-        Ok(true)
     }
 }

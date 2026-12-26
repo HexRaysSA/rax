@@ -181,6 +181,64 @@ fn arm_interworking_it_and_thumb_entry_use_current_state() {
     assert_eq!(syscall(&e).pc, BASE + 18);
 }
 
+/// mov r0, #40960; loop: add r1, r1, #1; subs r0, r0, #1; bne loop; svc #9,
+/// in A32 and T32 (whose first instruction has 32 bits).
+#[test]
+fn arm_and_thumb_user_loops_keep_count_until_and_code_changes() {
+    let arm = [
+        0xe3a0_0a0au32,
+        0xe281_1001,
+        0xe250_0001,
+        0x1aff_fffc,
+        0xef00_0009,
+    ];
+    let thumb = [0xf44fu16, 0x4020, 0x1c49, 0x1e40, 0xd1fc, 0xdf09];
+    let arm: Vec<u8> = arm.into_iter().flat_map(u32::to_le_bytes).collect();
+    let thumb: Vec<u8> = thumb.into_iter().flat_map(u16::to_le_bytes).collect();
+    const ITERATIONS: u64 = 40_960;
+    for (mode, code, size, by_two) in [
+        (RAX_MODE_ARM, &arm, 4, &0xe250_0002u32.to_le_bytes()[..]),
+        (RAX_MODE_THUMB, &thumb, 2, &0x1e80u16.to_le_bytes()[..]),
+    ] {
+        let e = User::open(RaxArch::Arm, mode);
+        e.code(code);
+        assert_eq!(e.start(BASE), RaxStatus::Ok);
+        assert_eq!(e.exit().reason, RAX_STOP_SYSCALL);
+        assert_eq!(syscall(&e).immediate, 9);
+        assert_eq!(rax_emu_icount(e.0), 3 * ITERATIONS + 2);
+        assert_eq!(e.reg(R1), ITERATIONS);
+
+        // A count ends inside the loop: `mov`, 33,333 times three
+        // instructions, `add` and `subs`.
+        e.set(R1, 0);
+        assert_eq!(
+            rax_emu_start(e.0, BASE, RAX_NO_ADDR, 0, 100_002),
+            RaxStatus::Ok
+        );
+        let decrement = BASE + 4 + size;
+        assert_eq!(e.exit().reason, RAX_STOP_COUNT);
+        assert_eq!(e.pc(), decrement + size);
+        assert_eq!(e.reg(R0), ITERATIONS - 33_334);
+        assert_eq!(e.reg(R1), 33_334);
+
+        // `until` is an instruction of the loop, then the one behind it.
+        assert_eq!(rax_emu_start(e.0, BASE, decrement, 0, 0), RaxStatus::Ok);
+        assert_eq!(e.exit().reason, RAX_STOP_UNTIL);
+        assert_eq!((e.pc(), e.reg(R0)), (decrement, ITERATIONS));
+        let call = decrement + 2 * size;
+        assert_eq!(rax_emu_start(e.0, BASE, call, 0, 0), RaxStatus::Ok);
+        assert_eq!(e.exit().reason, RAX_STOP_UNTIL);
+        assert_eq!((e.pc(), e.reg(R0)), (call, 0));
+
+        // The loop counts by two after a write to its code.
+        unsafe { write(e.0, decrement, by_two) };
+        e.set(R1, 0);
+        assert_eq!(e.start(BASE), RaxStatus::Ok);
+        assert_eq!(e.exit().reason, RAX_STOP_SYSCALL);
+        assert_eq!(e.reg(R1), ITERATIONS / 2);
+    }
+}
+
 #[test]
 fn arm_user_context_rejects_bad_extra_state_without_mutation() {
     let e = User::open(RaxArch::Arm, RAX_MODE_ARM);

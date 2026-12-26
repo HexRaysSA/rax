@@ -378,6 +378,7 @@ fn lower(function: &SmirFunction, case: ShuffleCase) -> (Vec<u8>, usize) {
 
 #[test]
 fn all_216_form_format_width_immediate_and_optimization_cells_admit_and_lower() {
+    let _borrowed = crate::lower::BorrowedOperands::new();
     let cases = all_cases();
     assert_eq!(cases.len(), 2 * 2 * 3 * 6);
     let mut lowered = 0usize;
@@ -387,8 +388,7 @@ fn all_216_form_format_width_immediate_and_optimization_cells_admit_and_lower() 
             assert_exact_lift_and_sequence(&function, case);
             let (code, _) = lower(&function, case);
             assert!(
-                code.windows(5)
-                    .any(|window| window == [0xBA, 0x20, 0, 0, 0]),
+                code.windows(5).any(|window| window[..2] == [0xB8, 0x20]),
                 "{level:?} {case:?}: missing reserved vector index"
             );
             assert!(

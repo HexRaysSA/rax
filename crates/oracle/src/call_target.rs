@@ -1,9 +1,13 @@
-//! JSON representation of SMIR call targets.
+//! JSON representation of SMIR call targets and of the next instruction.
 
 use serde_json::{Value, json};
 
 use super::{OracleJson, hex_u64};
 use rax_smir::ir::CallTarget;
+
+pub(super) fn fallthrough_json(next_pc: u64) -> Value {
+    json!({"kind": "fallthrough", "next_pc": hex_u64(next_pc)})
+}
 
 pub(super) fn call_target_json(target: &CallTarget) -> Value {
     match target {

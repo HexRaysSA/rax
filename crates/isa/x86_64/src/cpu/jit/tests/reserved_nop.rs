@@ -146,6 +146,9 @@ fn jit_rex2_no_effect_families_match_direct_across_cache_serialization_exits() {
     let mut native = test_vcpu(memory);
     direct.set_apx_enabled(true);
     native.set_apx_enabled(true);
+    // FWAIT and the x87 instructions without an effect can raise #NM and #MF.
+    // The interpreter runs them inside the region.
+    native.set_jit_mem(true);
 
     for _ in 0..20 {
         if direct.regs.rip == NO_EFFECT_HLT_PC {

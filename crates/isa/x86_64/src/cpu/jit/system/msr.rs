@@ -1,7 +1,7 @@
 //! Helper-backed RDMSR/WRMSR execution for native x86-64 JIT regions.
 
 use crate::cpu::X86_64Vcpu;
-use crate::execute::system::{X86MsrState, read_x86_msr, validate_x86_msr_write};
+use crate::execute::system::{X86MsrState, read_msr, write_msr};
 use rax_smir::abi::x86_64::GuestRegs;
 
 fn msr_state(state: &GuestRegs, apic_base: u64) -> X86MsrState {
@@ -66,21 +66,17 @@ pub(in crate::cpu::jit) unsafe extern "C" fn rax_jit_msr(state: *mut GuestRegs, 
     };
     let index = state.gpr[1] as u32;
     let current = msr_state(state, vcpu.apic_base);
-    let tsc = vcpu.tsc();
 
     if write != 0 {
         let value =
             ((state.gpr[2] & u64::from(u32::MAX)) << 32) | (state.gpr[0] & u64::from(u32::MAX));
-        let Ok(effect) = validate_x86_msr_write(index, value, current, tsc) else {
+        let Ok(next) = write_msr(vcpu, index, value, current) else {
             return 0;
         };
-        vcpu.apic_base = effect.state.apic_base;
-        commit_msr_state(state, effect.state);
-        if effect.flush_tlb {
-            vcpu.mmu.flush_tlb();
-        }
+        vcpu.apic_base = next.apic_base;
+        commit_msr_state(state, next);
     } else {
-        let Ok(value) = read_x86_msr(index, current, tsc) else {
+        let Ok(value) = read_msr(vcpu, index, current) else {
             return 0;
         };
         state.gpr[0] = u64::from(value as u32);

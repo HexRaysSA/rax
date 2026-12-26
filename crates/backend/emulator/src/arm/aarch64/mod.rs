@@ -21,6 +21,7 @@
 //! synchronous exceptions as [`Error::GuestEvent`] instead of taking them to
 //! EL1 (see [`A64UserTrap`]).
 
+mod bridge;
 mod checkpoint;
 pub mod cluster;
 mod exclusive;
@@ -36,6 +37,7 @@ use rax_contracts::{MemAccess, MemRecord, VCpu, VcpuExit};
 use rax_core::error::{Error, GuestMemoryFault, MemoryAccessKind, MemoryFaultKind, Result};
 use rax_devices::interrupt::gic::Gic;
 use rax_devices::serial::pl011::{Pl011, Pl011MmioDevice};
+use rax_isa_arm::aarch64::cpu::Aarch64ClusterCoherency;
 use rax_isa_arm::aarch64::{AArch64Config, AArch64Cpu};
 use rax_memory::FlatTranslation;
 use rax_model_arm::common::cpu::{AccessType, ArmCpu, ArmError, CpuExit};
@@ -50,6 +52,9 @@ use rax_state::snapshot::CpuState;
 /// Instructions executed per `run()` call before yielding to the VMM loop
 /// (console polling, checkpoint hotkeys). ~1-2ms of guest time.
 const BATCH: u32 = 65_536;
+
+/// What an atomic operation does to its location.
+const READ_WRITE: [MemoryAccessKind; 2] = [MemoryAccessKind::Read, MemoryAccessKind::Write];
 
 /// Boot-debug physical watchpoint (RAX_WATCH=hex PA): the bridge flags a hit,
 /// the run loop attributes it to the guest PC.
@@ -167,126 +172,7 @@ fn in_window(addr: u64, base: u64, size: u64) -> bool {
     addr >= base && addr < base + size
 }
 
-/// The core's memory error for a user-mode translation fault. `size` is the
-/// number of bytes of the access from the first inaccessible byte onward.
-fn user_fault(fault: GuestMemoryFault, size: usize) -> MemoryError {
-    let access = match fault.access {
-        MemoryAccessKind::Read => AccessType::Read,
-        MemoryAccessKind::Write => AccessType::Write,
-        MemoryAccessKind::Fetch => AccessType::InstructionFetch,
-    };
-    match fault.kind {
-        MemoryFaultKind::Unmapped => MemoryError::Unmapped {
-            addr: fault.address,
-            size,
-            access,
-        },
-        MemoryFaultKind::Permission => MemoryError::Permission {
-            addr: fault.address,
-            access,
-            reason: String::new(),
-        },
-        MemoryFaultKind::Other => MemoryError::BusError {
-            addr: fault.address,
-        },
-    }
-}
-
-/// Translates `[addr, addr + len)` one 4 KiB page at a time and calls `f`
-/// with each chunk's guest-memory address and its byte range within the
-/// access. Stops at the first translation fault or `f` error.
-fn for_each_user_page(
-    translation: &dyn FlatTranslation,
-    addr: u64,
-    len: usize,
-    access: MemoryAccessKind,
-    mut f: impl FnMut(u64, std::ops::Range<usize>) -> MemResult<()>,
-) -> MemResult<()> {
-    let mut done = 0usize;
-    while done < len {
-        let linear = addr.wrapping_add(done as u64);
-        let chunk = ((0x1000 - (linear & 0xFFF)) as usize).min(len - done);
-        let target = translation
-            .translate(linear, access)
-            .map_err(|fault| user_fault(fault, len - done))?;
-        f(target, done..done + chunk)?;
-        done += chunk;
-    }
-    Ok(())
-}
-
 impl GuestBridge {
-    /// A user-mode load or fetch through the installed translation.
-    fn user_read(
-        &self,
-        translation: &dyn FlatTranslation,
-        addr: u64,
-        buf: &mut [u8],
-        access: MemoryAccessKind,
-    ) -> MemResult<()> {
-        let len = buf.len();
-        let arm_access = match access {
-            MemoryAccessKind::Fetch => AccessType::InstructionFetch,
-            _ => AccessType::Read,
-        };
-        for_each_user_page(translation, addr, len, access, |target, range| {
-            self.mem
-                .read_slice(&mut buf[range], GuestAddress(target))
-                .map_err(|error| MemoryError::Unmapped {
-                    addr: Self::failed_address(target, error),
-                    size: len,
-                    access: arm_access,
-                })
-        })
-    }
-
-    /// A user-mode store through the installed translation. Every page is
-    /// translated and checked before any byte is written, so a store that
-    /// faults on a later page publishes nothing.
-    fn user_write(
-        &self,
-        translation: &dyn FlatTranslation,
-        addr: u64,
-        data: &[u8],
-    ) -> MemResult<()> {
-        let len = data.len();
-        for_each_user_page(
-            translation,
-            addr,
-            len,
-            MemoryAccessKind::Write,
-            |target, range| {
-                if self
-                    .mem
-                    .check_range(GuestAddress(target), range.end - range.start)
-                {
-                    Ok(())
-                } else {
-                    Err(MemoryError::Unmapped {
-                        addr: target,
-                        size: len - range.start,
-                        access: AccessType::Write,
-                    })
-                }
-            },
-        )?;
-        for_each_user_page(
-            translation,
-            addr,
-            len,
-            MemoryAccessKind::Write,
-            |target, range| {
-                rax_memory::reservations::write(&self.mem, target, &data[range]).map_err(|error| {
-                    MemoryError::Unmapped {
-                        addr: Self::failed_address(target, error),
-                        size: len,
-                        access: AccessType::Write,
-                    }
-                })
-            },
-        )
-    }
-
     /// Recompute the PL011's level-triggered SPI after a UART access.
     fn sync_uart_irq(&self) {
         let (Some(gic), Some(uart)) = (self.late.gic.get(), self.late.uart.get()) else {
@@ -532,8 +418,12 @@ impl ArmMemory for GuestBridge {
     }
 
     fn jit_ram_snapshot(&self, addr: u64, buf: &mut [u8]) -> bool {
-        if self.translation.is_some() || self.recorder.enabled.load(Ordering::Relaxed) {
+        if self.recorder.enabled.load(Ordering::Relaxed) {
             return false;
+        }
+        if let Some(translation) = self.translation.as_deref() {
+            let fetched = self.user_read(translation, addr, buf, MemoryAccessKind::Fetch);
+            return fetched.is_ok();
         }
         if self.devices_enabled {
             let Some(end) = addr.checked_add(buf.len() as u64) else {
@@ -554,44 +444,18 @@ impl ArmMemory for GuestBridge {
     }
 
     fn jit_ram_page_host_ptr(&self, phys_page: u64, write: bool) -> Option<*mut u8> {
-        if phys_page & 0xFFF != 0
-            || self.translation.is_some()
-            || self.recorder.enabled.load(Ordering::Relaxed)
-        {
-            return None;
-        }
-        if write && (self.gic_cpus > 1 || rax_memory::reservations::write_watches_active()) {
-            return None;
-        }
-        if self.devices_enabled {
-            let end = phys_page.checked_add(4096)?;
-            let overlaps = |base: u64, size: u64| {
-                size != 0 && base < end && phys_page < base.saturating_add(size)
-            };
-            if overlaps(UART_BASE, UART_SIZE)
-                || overlaps(AARCH64_GICD_BASE, GICD_SIZE)
-                || aarch64_redist_regions(self.gic_cpus, self.gic_high_base)
-                    .into_iter()
-                    .any(|(base, size)| overlaps(base, size))
-            {
-                return None;
-            }
-        }
-        let region = self.mem.find_region(GuestAddress(phys_page))?;
-        let offset = phys_page.checked_sub(region.start_addr().0)?;
-        if offset.checked_add(4096)? > region.len() {
-            return None;
-        }
-        let host_ptr = self.mem.get_host_address(GuestAddress(phys_page)).ok()?;
-        if write {
-            let host_addr = host_ptr as usize;
-            if self.exclusive.domain().has_page_reservation(host_addr)
-                || self.code_pages.is_code_page(host_addr)
-            {
-                return None;
-            }
-        }
-        Some(host_ptr)
+        self.host_page(
+            phys_page,
+            if write {
+                MemoryAccessKind::Write
+            } else {
+                MemoryAccessKind::Read
+            },
+        )
+    }
+
+    fn jit_code_page_host_ptr(&self, phys_page: u64) -> Option<*mut u8> {
+        self.host_page(phys_page, MemoryAccessKind::Fetch)
     }
 
     fn atomic_load_le(
@@ -600,10 +464,8 @@ impl ArmMemory for GuestBridge {
         width: usize,
         order: std::sync::atomic::Ordering,
     ) -> MemResult<u64> {
-        if self.translation.is_none()
-            && !self.devices_enabled_for_range(addr, width)
-            && !self.recorder.enabled.load(Ordering::Relaxed)
-            && let Some(ptr) = rax_memory::atomic_ram::contiguous_host_ptr(&self.mem, addr, width)
+        if !self.recorder.enabled.load(Ordering::Relaxed)
+            && let Some(ptr) = self.atomic_host_ptr(addr, width, &[MemoryAccessKind::Read])
         {
             return Ok(unsafe {
                 rax_memory::atomic_ram::atomic_load_le_ptr(ptr as *const u8, width, order)
@@ -624,10 +486,8 @@ impl ArmMemory for GuestBridge {
         value: u64,
         order: std::sync::atomic::Ordering,
     ) -> MemResult<()> {
-        if self.translation.is_none()
-            && !self.devices_enabled_for_range(addr, width)
-            && !rax_memory::reservations::write_watches_active()
-            && let Some(ptr) = rax_memory::atomic_ram::contiguous_host_ptr(&self.mem, addr, width)
+        if !rax_memory::reservations::write_watches_active()
+            && let Some(ptr) = self.atomic_host_ptr(addr, width, &[MemoryAccessKind::Write])
         {
             self.exclusive
                 .domain()
@@ -657,10 +517,8 @@ impl ArmMemory for GuestBridge {
         operand: u64,
         order: std::sync::atomic::Ordering,
     ) -> MemResult<u64> {
-        if self.translation.is_none()
-            && !self.devices_enabled_for_range(addr, width)
-            && !rax_memory::reservations::write_watches_active()
-            && let Some(ptr) = rax_memory::atomic_ram::contiguous_host_ptr(&self.mem, addr, width)
+        if !rax_memory::reservations::write_watches_active()
+            && let Some(ptr) = self.atomic_host_ptr(addr, width, &READ_WRITE)
         {
             let old =
                 self.exclusive
@@ -695,10 +553,8 @@ impl ArmMemory for GuestBridge {
         replacement: u64,
         order: std::sync::atomic::Ordering,
     ) -> MemResult<(u64, bool)> {
-        if self.translation.is_none()
-            && !self.devices_enabled_for_range(addr, width)
-            && !rax_memory::reservations::write_watches_active()
-            && let Some(ptr) = rax_memory::atomic_ram::contiguous_host_ptr(&self.mem, addr, width)
+        if !rax_memory::reservations::write_watches_active()
+            && let Some(ptr) = self.atomic_host_ptr(addr, width, &READ_WRITE)
         {
             let fail = match order {
                 Ordering::Release | Ordering::Relaxed => Ordering::Relaxed,
@@ -756,10 +612,8 @@ impl ArmMemory for GuestBridge {
         order: std::sync::atomic::Ordering,
     ) -> MemResult<((u64, u64), bool)> {
         let total = elsize * 2;
-        if self.translation.is_none()
-            && !self.devices_enabled_for_range(addr, total)
-            && !rax_memory::reservations::write_watches_active()
-            && let Some(ptr) = rax_memory::atomic_ram::contiguous_host_ptr(&self.mem, addr, total)
+        if !rax_memory::reservations::write_watches_active()
+            && let Some(ptr) = self.atomic_host_ptr(addr, total, &READ_WRITE)
         {
             let ((old_lo, old_hi), ok) =
                 self.exclusive
@@ -931,6 +785,8 @@ pub struct Aarch64Vcpu {
     recorder: Arc<MemRecorder>,
     /// Total instructions executed (also read for snapshot bookkeeping).
     insn_count: Arc<AtomicU64>,
+    /// Steps in batches that entered an exception instead of retiring.
+    exception_entries: u64,
     /// Last heartbeat log (wall clock).
     last_heartbeat: rax_core::time::Instant,
     heartbeat_offset: std::time::Duration,
@@ -1019,6 +875,7 @@ impl Aarch64Vcpu {
             late,
             recorder,
             insn_count: Arc::new(AtomicU64::new(0)),
+            exception_entries: 0,
             last_heartbeat: rax_core::time::Instant::now(),
             heartbeat_offset: std::time::Duration::ZERO,
             trace_reg_last: 0,
@@ -1099,6 +956,13 @@ impl Aarch64Vcpu {
         vcpu
     }
 
+    /// Makes this vCPU of an embedder PE `index` of the PEs that share
+    /// `coherency`. PEs on one memory have to, because native code of a PE alone
+    /// takes nobody else's stores and maintenance instructions into account.
+    pub fn join_peers(&mut self, coherency: Arc<Aarch64ClusterCoherency>, index: usize) {
+        self.cpu.join_cluster(coherency, index);
+    }
+
     /// Whether this vCPU executes at EL0 for a user-mode embedder.
     pub fn user_mode_enabled(&self) -> bool {
         self.user.is_some()
@@ -1110,114 +974,19 @@ impl Aarch64Vcpu {
         self.cpu.native_pauth_entry_count()
     }
 
+    /// Whether a native region has instructions of the physical page `page`.
+    #[cfg(all(
+        feature = "test-instrumentation",
+        feature = "smir-jit",
+        any(target_arch = "aarch64", target_arch = "x86_64")
+    ))]
+    pub fn has_native_code_of(&self, page: u64) -> bool {
+        self.cpu.has_native_code_of(page)
+    }
+
     /// Removes and returns the event that ended the last user-mode step.
     pub fn take_user_trap(&mut self) -> Option<A64UserTrap> {
         self.user.as_mut().and_then(|user| user.trap.take())
-    }
-
-    /// Executes one EL0 instruction for a user-mode embedder.
-    fn step_user(&mut self) -> Result<Option<VcpuExit>> {
-        let pc = self.cpu.get_pc();
-        let before = self.cpu.instruction_count();
-        let record_memory = self.recorder.enabled.load(Ordering::Relaxed);
-        let stepped = self.cpu.step_user_pauth(!record_memory);
-        let counted = self.cpu.instruction_count().wrapping_sub(before);
-        let event = |cpu: &mut AArch64Cpu,
-                     user: &mut A64User,
-                     ec: u8,
-                     iss: u32|
-         -> Result<Option<VcpuExit>> {
-            // The exception's preferred return address is the instruction.
-            cpu.set_pc(pc);
-            user.not_retired = user.not_retired.wrapping_add(counted);
-            user.trap = Some(A64UserTrap::Exception { ec, iss, pc });
-            // Taking an exception clears the local exclusive monitor.
-            cpu.clear_exclusive_monitor();
-            Err(Error::GuestEvent { vector: ec })
-        };
-        let Some(user) = self.user.as_mut() else {
-            return Err(Error::Emulator(
-                "AArch64 user-mode step on a system vCPU".to_string(),
-            ));
-        };
-        let result = match stepped {
-            Ok(CpuExit::Continue) => Ok(None),
-            Ok(CpuExit::Svc(imm)) => {
-                user.trap = Some(if self.cpu.pstate_bits() & 16 != 0 {
-                    A64UserTrap::Aarch32Svc {
-                        imm,
-                        pc,
-                        len: self.cpu.instruction_size(),
-                    }
-                } else {
-                    A64UserTrap::Svc {
-                        imm: imm as u16,
-                        pc,
-                    }
-                });
-                self.cpu.clear_exclusive_monitor();
-                Ok(Some(VcpuExit::SystemCall))
-            }
-            Ok(CpuExit::Breakpoint(imm)) => event(&mut self.cpu, user, A64_EC_BRK, imm & 0xFFFF),
-            Ok(CpuExit::Halt) => {
-                // HLT without halting debug enabled is UNDEFINED.
-                self.cpu.clear_halt();
-                event(&mut self.cpu, user, A64_EC_UNKNOWN, 0)
-            }
-            Ok(CpuExit::Hvc(_) | CpuExit::Smc(_) | CpuExit::Undefined(_)) => {
-                event(&mut self.cpu, user, A64_EC_UNKNOWN, 0)
-            }
-            Ok(CpuExit::Wfi | CpuExit::Wfe) => {
-                // Linux lets EL0 execute WFI/WFE; with no interrupt or event
-                // source in user mode they complete as hints.
-                self.cpu.clear_wait();
-                Ok(None)
-            }
-            Ok(other) => Err(Error::Emulator(format!(
-                "unexpected AArch64 user-mode exit at {pc:#x}: {other:?}"
-            ))),
-            Err(ArmError::ArchitecturalException { ec, iss, .. }) => {
-                event(&mut self.cpu, user, ec, iss)
-            }
-            Err(ArmError::MemoryError(info)) => {
-                self.cpu.set_pc(pc);
-                let access = match info.access {
-                    AccessType::Write | AccessType::Atomic => MemoryAccessKind::Write,
-                    AccessType::Read => MemoryAccessKind::Read,
-                    AccessType::InstructionFetch => MemoryAccessKind::Fetch,
-                };
-                let kind = match info.fault_type {
-                    rax_model_arm::common::cpu::MemoryFaultType::Translation => {
-                        MemoryFaultKind::Unmapped
-                    }
-                    rax_model_arm::common::cpu::MemoryFaultType::Permission => {
-                        MemoryFaultKind::Permission
-                    }
-                    _ => MemoryFaultKind::Other,
-                };
-                Err(GuestMemoryFault {
-                    address: info.address,
-                    size: 0,
-                    access,
-                    kind,
-                }
-                .into())
-            }
-            Err(
-                ArmError::UndefinedInstruction(_)
-                | ArmError::InvalidExceptionLevel(_)
-                | ArmError::Unimplemented(_),
-            ) => event(&mut self.cpu, user, A64_EC_UNKNOWN, 0),
-            Err(error) => Err(Error::Emulator(format!(
-                "AArch64 user-mode instruction failed at {pc:#x}: {error}"
-            ))),
-        };
-        let not_retired = self.user.as_ref().map_or(0, |user| user.not_retired);
-        self.insn_count.store(
-            self.cpu.instruction_count().wrapping_sub(not_retired),
-            Ordering::Relaxed,
-        );
-        result
     }
 
     /// Boot-debug heartbeat: where is the guest and how fast is it going?

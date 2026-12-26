@@ -1,18 +1,19 @@
 //! Exact instruction fusions shared by the native gates and the lowerer.
 
+mod long_multiply;
 mod sequences;
 
-use std::collections::HashMap;
-
-use crate::ir::SmirFunction;
+use crate::hash::FastHashMap;
 use crate::ir::flags::FlagUpdate;
 use crate::ir::ops::{OpKind, SmirOp};
 use crate::ir::types::{OpWidth, SrcOperand, VReg};
+use crate::ir::{SmirFunction, Terminator};
 use crate::lower::LowerError;
 use crate::optimize::terminator_reg_uses;
 
 use super::Aarch64Lowerer;
 use super::advanced_simd::neon_fusion;
+use super::operand_table::OperandTable;
 
 pub struct ExactFusion {
     pub(super) instruction: u32,
@@ -102,49 +103,123 @@ pub fn aarch64_fusion(ops: &[SmirOp]) -> Option<ExactFusion> {
 /// where N is the function size (blocks, operations, and operands) and V is the
 /// number of distinct virtual registers.
 pub fn aarch64_fusions_are_private(function: &SmirFunction) -> bool {
-    let mut reference_counts = HashMap::<VReg, usize>::new();
+    let mut fused = Vec::new();
+    for block in &function.blocks {
+        append_fused_temporaries(&mut fused, &block.ops);
+    }
+    // Most functions have no fusion, and counting is the larger part.
+    if fused.is_empty() {
+        return true;
+    }
+
+    let mut references = ReferenceCounts::default();
     for block in &function.blocks {
         for phi in &block.phis {
-            let registers =
-                std::iter::once(phi.dst).chain(phi.sources.iter().map(|(_, source)| *source));
-            for reg in registers {
-                if matches!(reg, VReg::Virtual(_)) {
-                    *reference_counts.entry(reg).or_default() += 1;
-                }
+            references.count(phi.dst);
+            for &(_, source) in &phi.sources {
+                references.count(source);
             }
         }
-        for op in &block.ops {
-            let registers = op.kind.dests().into_iter().chain(op.kind.source_vregs());
-            for reg in registers {
-                if matches!(reg, VReg::Virtual(_)) {
-                    *reference_counts.entry(reg).or_default() += 1;
-                }
-            }
+        references.count_operations(&block.ops, &block.terminator);
+    }
+    references.are_private(&fused)
+}
+
+/// [`aarch64_fusions_are_private`] for one guest instruction, whose temporaries
+/// no other instruction names.
+pub fn aarch64_instruction_fusions_are_private(ops: &[SmirOp], terminator: &Terminator) -> bool {
+    let mut fused = Vec::new();
+    append_fused_temporaries(&mut fused, ops);
+    if fused.is_empty() {
+        return true;
+    }
+    let mut references = ReferenceCounts::default();
+    references.count_operations(ops, terminator);
+    references.are_private(&fused)
+}
+
+fn append_fused_temporaries(fused: &mut Vec<VReg>, ops: &[SmirOp]) {
+    for index in 0..ops.len() {
+        if let Some(fusion) = aarch64_fusion(&ops[index..]) {
+            fused.extend(fusion.temporaries);
         }
-        for reg in terminator_reg_uses(&block.terminator) {
-            if matches!(reg, VReg::Virtual(_)) {
-                *reference_counts.entry(reg).or_default() += 1;
-            }
+    }
+}
+
+/// How often operations name each temporary value.
+#[derive(Default)]
+struct ReferenceCounts(FastHashMap<VReg, usize>);
+
+impl ReferenceCounts {
+    fn count(&mut self, register: VReg) {
+        if matches!(register, VReg::Virtual(_)) {
+            *self.0.entry(register).or_default() += 1;
         }
     }
 
-    for block in &function.blocks {
-        for index in 0..block.ops.len() {
-            if let Some(fusion) = aarch64_fusion(&block.ops[index..]) {
-                if fusion
-                    .temporaries
-                    .iter()
-                    .any(|temporary| reference_counts.get(temporary) != Some(&2))
-                {
-                    return false;
-                }
+    fn count_operations(&mut self, ops: &[SmirOp], terminator: &Terminator) {
+        for op in ops {
+            for register in op.kind.dests().into_iter().chain(op.kind.source_vregs()) {
+                self.count(register);
             }
         }
+        for register in terminator_reg_uses(terminator) {
+            self.count(register);
+        }
     }
-    true
+
+    /// Whether only the two operations of its fusion name each of `fused`.
+    fn are_private(&self, fused: &[VReg]) -> bool {
+        fused
+            .iter()
+            .all(|temporary| self.0.get(temporary) == Some(&2))
+    }
 }
 
 impl Aarch64Lowerer {
+    /// Count the operations and terminators that read each temporary value.
+    pub(super) fn count_value_readers(&mut self, function: &SmirFunction, operands: &OperandTable) {
+        self.value_readers.clear();
+        for (block_index, block) in function.blocks.iter().enumerate() {
+            for position in 0..block.ops.len() {
+                let named = operands.get(block_index, position);
+                for (index, operand) in named.iter().enumerate() {
+                    if let (VReg::Virtual(id), false) = *operand
+                        && !named[..index].contains(operand)
+                    {
+                        *self.value_readers.entry(id).or_default() += 1;
+                    }
+                }
+            }
+            for source in terminator_reg_uses(&block.terminator) {
+                if let VReg::Virtual(id) = source {
+                    *self.value_readers.entry(id).or_default() += 1;
+                }
+            }
+        }
+    }
+
+    /// Whether something outside `fused` reads a temporary value that one of its
+    /// operations but the last writes. A fused sequence does not produce these.
+    /// Copy propagation and common subexpression elimination let later
+    /// instructions read the temporary values of an earlier one.
+    pub(super) fn loses_a_value(&self, fused: &[SmirOp]) -> bool {
+        let skipped = &fused[..fused.len().saturating_sub(1)];
+        skipped.iter().enumerate().any(|(index, op)| {
+            op.kind.dests().into_iter().any(|value| {
+                let VReg::Virtual(id) = value else {
+                    return false;
+                };
+                let readers = self.value_readers.get(&id).copied().unwrap_or(0);
+                let fused_readers = fused[index + 1..]
+                    .iter()
+                    .filter(|reader| reader.kind.source_vregs().contains(&value))
+                    .count();
+                readers > fused_readers
+            })
+        })
+    }
+
     pub(super) fn try_lower_exact_fusion(
         &mut self,
         ops: &[SmirOp],

@@ -1,6 +1,6 @@
 //! eBPF (IETF RFC 9669) and Solana SBPF (V0–V4) differential test suite.
 //!
-//! Performs 4-way differential verification across:
+//! Performs differential verification across:
 //! 1. External `llvm-mc` (`-triple=bpfel` and `-triple=bpfeb`, `-mcpu=v4`)
 //!    encoding oracle vs `rax::isa::ebpf::decode_insn`, `EbpfInsn::encode`,
 //!    and `EbpfLifter`.
@@ -9,7 +9,14 @@
 //!    tables vs:
 //!    - `rax::isa::ebpf::EbpfCpu` (direct ISA interpreter),
 //!    - `rax::smir::lift::ebpf::EbpfLifter` + `SmirInterpreter` (`OptLevel::O0`),
-//!    - `rax::smir::lift::ebpf::EbpfLifter` + `SmirInterpreter` (`OptLevel::O2`).
+//!    - `rax::smir::lift::ebpf::EbpfLifter` + `SmirInterpreter` (`OptLevel::O2`),
+//!    - `rax::isa::ebpf::jit::EbpfJit`, with the `smir-jit` feature.
+
+#[path = "../../../support/ebpf_native.rs"]
+mod native;
+
+#[path = "planes.rs"]
+mod planes;
 
 #[path = "../../../support/ebpf_rfc_oracle.rs"]
 mod rfc_oracle;
@@ -42,6 +49,8 @@ use rax::smir::ir::types::{ArchReg, EbpfReg, Endian};
 use rax::smir::lift::{LiftContext, SmirLifter};
 use rax::smir::optimize::{OptLevel, optimize_function};
 use rax::smir::{EbpfLifter, ExitReason, SmirContext, SmirInterpreter};
+
+use native::NativeEngine;
 
 const MEM_SIZE: usize = 0x10000;
 const SCRATCH_BASE: u64 = 0x4000;
@@ -856,12 +865,32 @@ fn run_spec_ref_vm(
     }
 }
 
-fn run_direct_cpu(
+/// The outcomes of the planes that run an [`EbpfCpu`], labelled.
+fn run_cpu_planes(
     prog: &[u8],
     dialect: EbpfDialect,
     endian: Endian,
     init_regs: &[u64; 11],
     init_scratch: &[u8],
+) -> Vec<(&'static str, (DiffOutcome, Vec<u8>))> {
+    let run = |execute: &mut dyn FnMut(&mut EbpfCpu, &mut FlatMemory) -> EbpfExit| {
+        run_cpu(prog, dialect, endian, init_regs, init_scratch, execute)
+    };
+    let mut planes = vec![("direct EbpfCpu", run(&mut |cpu, mem| cpu.run(mem)))];
+    if let Some(mut native) = NativeEngine::new() {
+        planes.push(("native", run(&mut |cpu, mem| native.run(cpu, mem))));
+    }
+    planes
+}
+
+/// The outcome of an [`EbpfCpu`] that `execute` runs until its exit.
+fn run_cpu(
+    prog: &[u8],
+    dialect: EbpfDialect,
+    endian: Endian,
+    init_regs: &[u64; 11],
+    init_scratch: &[u8],
+    execute: &mut dyn FnMut(&mut EbpfCpu, &mut FlatMemory) -> EbpfExit,
 ) -> (DiffOutcome, Vec<u8>) {
     let mut mem = FlatMemory::new(MEM_SIZE);
     mem.load(0, prog);
@@ -875,7 +904,7 @@ fn run_direct_cpu(
     cpu.regs.r = *init_regs;
     cpu.regs.pc = 0;
 
-    let outcome = match cpu.run(&mut mem) {
+    let outcome = match execute(&mut cpu, &mut mem) {
         EbpfExit::Exit { r0 } => DiffOutcome::Exited {
             regs: cpu.regs.r,
             r0,
@@ -964,7 +993,8 @@ fn run_smir_cpu(
     (outcome, scratch)
 }
 
-fn assert_4way_diff(
+/// Compare every plane with the reference evaluator.
+fn assert_planes_match_reference(
     label: &str,
     prog: &[u8],
     dialect: EbpfDialect,
@@ -973,36 +1003,20 @@ fn assert_4way_diff(
     init_scratch: &[u8],
 ) {
     let (ref_out, ref_mem) = run_spec_ref_vm(prog, dialect, endian, init_regs, init_scratch);
-    let (dir_out, dir_mem) = run_direct_cpu(prog, dialect, endian, init_regs, init_scratch);
-    let (o0_out, o0_mem) =
-        run_smir_cpu(prog, dialect, endian, init_regs, init_scratch, OptLevel::O0);
-    let (o2_out, o2_mem) =
-        run_smir_cpu(prog, dialect, endian, init_regs, init_scratch, OptLevel::O2);
-
-    assert_eq!(
-        dir_out, ref_out,
-        "[{label}] direct EbpfCpu vs SpecRefVm outcome mismatch ({dialect:?}, {endian:?})"
-    );
-    assert_eq!(
-        dir_mem, ref_mem,
-        "[{label}] direct EbpfCpu vs SpecRefVm memory mismatch ({dialect:?}, {endian:?})"
-    );
-    assert_eq!(
-        o0_out, ref_out,
-        "[{label}] SMIR O0 vs SpecRefVm outcome mismatch ({dialect:?}, {endian:?})"
-    );
-    assert_eq!(
-        o0_mem, ref_mem,
-        "[{label}] SMIR O0 vs SpecRefVm memory mismatch ({dialect:?}, {endian:?})"
-    );
-    assert_eq!(
-        o2_out, ref_out,
-        "[{label}] SMIR O2 vs SpecRefVm outcome mismatch ({dialect:?}, {endian:?})"
-    );
-    assert_eq!(
-        o2_mem, ref_mem,
-        "[{label}] SMIR O2 vs SpecRefVm memory mismatch ({dialect:?}, {endian:?})"
-    );
+    let smir = |level| run_smir_cpu(prog, dialect, endian, init_regs, init_scratch, level);
+    let mut planes = run_cpu_planes(prog, dialect, endian, init_regs, init_scratch);
+    planes.push(("SMIR O0", smir(OptLevel::O0)));
+    planes.push(("SMIR O2", smir(OptLevel::O2)));
+    for (plane, (outcome, memory)) in planes {
+        assert_eq!(
+            outcome, ref_out,
+            "[{label}] {plane} vs SpecRefVm outcome mismatch ({dialect:?}, {endian:?})"
+        );
+        assert_eq!(
+            memory, ref_mem,
+            "[{label}] {plane} vs SpecRefVm memory mismatch ({dialect:?}, {endian:?})"
+        );
+    }
 }
 
 // ============================================================================
@@ -1272,7 +1286,7 @@ fn ebpf_rfc9669_seeded_differential_sweep() {
                         prog.extend_from_slice(&raw_insn(0x0F, 0, 5, 0, 0, endian));
                         prog.extend_from_slice(&raw_insn(0x95, 0, 0, 0, 0, endian));
 
-                        assert_4way_diff(
+                        assert_planes_match_reference(
                             &format!("rfc9669_s{s_idx}_opc_{opc:#04x}_off_{off}"),
                             &prog,
                             EbpfDialect::Rfc9669,
@@ -1347,7 +1361,7 @@ fn ebpf_solana_sbpf_v0_to_v4_differential_sweep() {
         prog.extend_from_slice(&raw_insn(0x0F, 0, 6, 0, 0, Endian::Little));
         prog.extend_from_slice(&raw_insn(0x95, 0, 0, 0, 0, Endian::Little));
 
-        assert_4way_diff(
+        assert_planes_match_reference(
             &format!("solana_{ver:?}_full_pipeline"),
             &prog,
             dialect,
@@ -1465,10 +1479,9 @@ fn calls_and_returns_match_the_independent_reference_model() {
             // from the caller function, as an embedding must do for unknown targets.
             if matches!(call.0, 0x8d) {
                 let (expected, _) = run_spec_ref_vm(&program, dialect, endian, &regs, &[]);
-                assert_eq!(
-                    run_direct_cpu(&program, dialect, endian, &regs, &[]).0,
-                    expected
-                );
+                for (plane, (outcome, _)) in run_cpu_planes(&program, dialect, endian, &regs, &[]) {
+                    assert_eq!(outcome, expected, "{plane} {dialect:?} {endian:?}");
+                }
                 for opt in [OptLevel::O0, OptLevel::O1, OptLevel::O2] {
                     let mut lifter = EbpfLifter::new(dialect, endian);
                     lifter.register_function(1, 24);
@@ -1504,7 +1517,7 @@ fn calls_and_returns_match_the_independent_reference_model() {
                     }
                 }
             } else {
-                assert_4way_diff("local_call", &program, dialect, endian, &regs, &[]);
+                assert_planes_match_reference("local_call", &program, dialect, endian, &regs, &[]);
             }
         }
     }

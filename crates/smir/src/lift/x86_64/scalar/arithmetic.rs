@@ -897,12 +897,14 @@ impl X86_64Lifter {
                     width,
                 },
             ));
+            // The destination receives a write cycle without regard to the result
+            // of the comparison (Intel SDM Vol. 2A, CMPXCHG). A mismatch writes
+            // the old value back, which can fault and sets the dirty bit.
             ops.push(SmirOp::new(
                 OpId(ops.len() as u16),
                 pc,
-                OpKind::PredStore {
-                    src: SrcOperand::Reg(new_dst),
-                    cond: matched,
+                OpKind::Store {
+                    src: new_dst,
                     addr,
                     width: mem_width,
                 },
@@ -1316,12 +1318,10 @@ impl X86_64Lifter {
                 bytes: vec![0x98],
             });
         }
-        let (from_width, to_width) = if prefix.rex_w() {
-            (OpWidth::W32, OpWidth::W64)
-        } else if prefix.operand_size_override {
-            (OpWidth::W8, OpWidth::W16)
-        } else {
-            (OpWidth::W16, OpWidth::W32)
+        let (from_width, to_width) = match prefix.op_size() {
+            8 => (OpWidth::W32, OpWidth::W64),
+            2 => (OpWidth::W8, OpWidth::W16),
+            _ => (OpWidth::W16, OpWidth::W32),
         };
 
         Ok(LiftResult::fallthrough(

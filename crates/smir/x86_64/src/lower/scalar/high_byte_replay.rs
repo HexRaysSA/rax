@@ -1,9 +1,11 @@
 //! Exact scalar replay wrappers for legacy AH/CH/DH/BH encodings.
 
 use super::*;
+use rax_smir::ir::flags::FlagSet;
+use rax_smir::ir::ops::SmirOp;
 use rax_smir::ir::{
-    X86LegacyHighByteCrc32Replay, X86LegacyHighByteGroup2Kind, X86LegacyHighByteGroup2Replay,
-    X86NativeReplaySpan,
+    X86InstructionBytes, X86LegacyHighByteCrc32Replay, X86LegacyHighByteGroup2Kind,
+    X86LegacyHighByteGroup2Replay, X86NativeReplaySpan,
 };
 
 const X86_STATUS_RFLAGS: i64 = 0x08D5;
@@ -11,6 +13,37 @@ const ROTATE_UNCHANGED_RFLAGS: i64 = 0x00D4;
 const CF: i64 = 1;
 const AF: i64 = 1 << 4;
 const OF: i64 = 1 << 11;
+
+/// Status flags that the replay of a legacy high-byte instruction defines.
+/// Empty for any other instruction.
+fn high_byte_status_effect(instruction: &X86InstructionBytes) -> FlagSet {
+    if !instruction.is_legacy_high_byte_register_replay() {
+        return FlagSet::EMPTY;
+    }
+    let bytes = instruction.as_slice();
+    let is_prefix = |byte: &u8| {
+        matches!(
+            byte,
+            0x26 | 0x2E | 0x36 | 0x3E | 0x64..=0x67 | 0xF0 | 0xF2 | 0xF3
+        )
+    };
+    let start = bytes.iter().take_while(|byte| is_prefix(byte)).count();
+    let rotated = FlagSet::CF.union(FlagSet::OF);
+    match bytes[start..] {
+        // XCHG, MOV, SETcc and CRC32.
+        [0x86 | 0x88 | 0x8A | 0xB4..=0xB7 | 0xC6, ..] => FlagSet::EMPTY,
+        [0x0F, 0x38 | 0x90..=0x9F, ..] => FlagSet::EMPTY,
+        [0xC0 | 0xD0 | 0xD2, modrm, ..] if (modrm >> 3) & 7 < 4 => rotated,
+        [0xF6, modrm, ..] => match (modrm >> 3) & 7 {
+            // NOT, then MUL and IMUL, which leave the other flags undefined.
+            2 => FlagSet::EMPTY,
+            4 | 5 => rotated,
+            _ => FlagSet::ALL_X86,
+        },
+        [0xFE, ..] => FlagSet::ALL_X86.difference(FlagSet::CF),
+        _ => FlagSet::ALL_X86,
+    }
+}
 
 impl X86_64Lowerer {
     /// Execute CRC32 with an AH/CH/DH/BH source and a guest ESP/EBP destination.
@@ -293,6 +326,34 @@ impl X86_64Lowerer {
         } else {
             self.emit_dynamic_legacy_high_byte_group2_status(replay.kind)?;
         }
+        Ok(())
+    }
+
+    /// Replay `span`, which stands for `ops`. The optimizer removes the update
+    /// of a flag from the operations if nothing observes the result, and later
+    /// code may then still read the previous value of that flag. The source
+    /// instruction updates it nevertheless, so its previous value is restored.
+    pub(crate) fn emit_native_replay_of(
+        &mut self,
+        span: &X86NativeReplaySpan,
+        ops: &[SmirOp],
+    ) -> Result<(), LowerError> {
+        let written = ops.iter().fold(FlagSet::EMPTY, |written, op| {
+            written.union(op.kind.flags_written())
+        });
+        let kept = high_byte_status_effect(&span.instruction).difference(written);
+        if kept.is_empty() {
+            return self.emit_native_replay_span(span);
+        }
+        // The stack has the layout of the Group 2 wrapper. RDI in place of the
+        // parent register is never read back. No high-byte form writes RDI.
+        X86Emitter::new(&mut self.code).emit_push(PhysReg::Rdi);
+        self.code.emit_u8(0x9C); // pushfq: previous flags
+        self.emit_native_replay_span(span)?;
+        self.code.emit_u8(0x9C); // pushfq: flags of the instruction
+        X86Emitter::new(&mut self.code).emit_push(PhysReg::Rdi);
+        let kept = Self::x86_status_rflags_mask(kept);
+        self.emit_finish_legacy_high_byte_group2_status(kept, 0, None);
         Ok(())
     }
 

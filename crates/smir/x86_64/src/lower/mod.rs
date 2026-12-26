@@ -57,6 +57,8 @@ mod near_control;
 mod ops;
 mod retirement;
 mod scalar;
+mod split;
+mod staged;
 mod state;
 mod state_backed;
 mod system;
@@ -74,6 +76,9 @@ pub use control::*;
 pub use dispatch::*;
 pub use helper_ops::*;
 pub use insn_fallback::X86FallbackBlock;
+#[cfg(all(test, feature = "smir-jit"))]
+pub(crate) use jit::BorrowedOperands;
+pub use jit::x86_calls_can_end_region;
 pub(crate) use jit::{
     make_x86_stack_address, match_x86_stack_address, x86_guest_segment_base_offset,
 };
@@ -1048,6 +1053,13 @@ pub struct X86_64Lowerer {
     next_layout_block: Option<BlockId>,
     block_retirement_count: i32,
     fallthrough_retirement_count: i32,
+    /// Completed instructions that the state does not count yet. An exit adds
+    /// them, and so does the end of the last block of a run.
+    unpublished_retirement: i32,
+    /// Guest PC behind the instruction whose block is being lowered.
+    instruction_end: Option<u64>,
+    /// A helper that needs the exact count was called with instructions pending.
+    retirement_hidden_from_helper: bool,
     // (conditional jump displacement, source, target, completed instructions)
     retirement_edge_stubs: Vec<(usize, BlockId, BlockId, i32)>,
     /// Lowering a 32-bit compatibility / protected mode region (`CS.L=0, CS.D=1`).
@@ -1156,6 +1168,28 @@ pub struct X86_64Lowerer {
     /// lift-through-calls path.
     call_helpers: bool,
 
+    /// End the region at each `Terminator::Call` that `call_helpers` admits,
+    /// see [`Self::set_chained_calls`].
+    chained_calls: bool,
+
+    /// Guest PC and code offset of every entry behind a CALL.
+    continuation_entries: Vec<(GuestAddr, usize)>,
+
+    /// Leave the region through the word that the entry trampoline provides for
+    /// this purpose, see [`Self::set_native_chaining`].
+    native_chaining: bool,
+
+    /// Vector registers that the region loads and stores itself, see
+    /// [`Self::set_vector_frame`].
+    vector_frame: Option<X86VectorFrame>,
+
+    /// Where the status flags of the guest are between two accesses.
+    parked_flags: jit::ParkedFlags,
+
+    /// Exits of `native_exits` that resume at the instruction that branches to
+    /// them. The run loop has to execute it.
+    refusal_exits: std::collections::HashSet<BlockId>,
+
     /// Code offsets of the disp32 field in each epilogue's `lea rsp, [rsp+frame]`
     /// frame-teardown placeholder. The frame size is not final until every block
     /// is lowered, so each epilogue emits a forced-disp32 LEA and is backpatched
@@ -1205,8 +1239,56 @@ pub struct X86_64Lowerer {
     /// for inline fast-TLB memory ops so hot blocks stay compact in host L1i.
     in_lower_function: bool,
 
+    /// Uses of the code that a region contains once. `None` outside
+    /// `lower_function`, where every place contains the code itself.
+    shared_code: Option<jit::SharedCodeUses>,
+
+    /// Use the compact forms in blocks outside of loops.
+    compact_code: bool,
+
+    /// The current block uses the compact forms.
+    compact_block: bool,
+
+    /// Contain shared code at every use, for tests that read one path.
+    #[cfg(test)]
+    inline_shared_code: bool,
+
     /// Deferred cold helper-backed slow paths emitted at the tail of `lower_function`.
     deferred_mem_slow_paths: Vec<jit::DeferredMemSlowPath>,
+
+    /// Cold slow paths of the inline vector memory accesses.
+    deferred_vector_mem_slow_paths: Vec<jit::DeferredVectorMemSlowPath>,
+
+    /// Cold slow paths of the vector instructions with a memory operand.
+    deferred_operand_slow_paths: Vec<jit::DeferredOperandSlowPath>,
+
+    /// Helper calls of the string instructions with an inline form.
+    deferred_strings: Vec<jit::DeferredString>,
+
+    /// Helper calls of the x87 instructions with a form for the host FPU.
+    deferred_x87: Vec<jit::DeferredX87>,
+
+    /// Blocks lowered through a stack frame by the `staged` module.
+    staged_blocks: std::collections::HashSet<BlockId>,
+
+    /// Cold slow paths of the staged blocks' memory accesses.
+    deferred_staged_accesses: Vec<staged::DeferredStagedAccess>,
+
+    /// Blocks with an EVEX instruction lowered by the `split` module.
+    split_blocks: std::collections::HashSet<BlockId>,
+
+    /// Constants of the split blocks, emitted behind the code.
+    split_constants: Vec<split::PoolConstant>,
+
+    /// Host helper calls emitted so far. Cold memory slow paths are emitted
+    /// after the blocks and therefore do not count toward any block.
+    helper_call_count: usize,
+
+    /// Blocks whose hot path calls a runtime helper.
+    helper_blocks: std::collections::HashSet<BlockId>,
+
+    /// Block whose operations the last `lower_function` call refused.
+    refused_block: Option<BlockId>,
 }
 
 impl Default for X86_64Lowerer {
@@ -1234,6 +1316,31 @@ impl SmirLowerer for X86_64Lowerer {
 }
 
 impl X86_64Lowerer {
+    /// Blocks of the last lowered function whose hot path calls a runtime
+    /// helper instead of running entirely in emitted host code.
+    pub fn helper_blocks(&self) -> &std::collections::HashSet<BlockId> {
+        &self.helper_blocks
+    }
+
+    /// Block that stopped the last failed lowering. `None` when the failure
+    /// concerns the whole function.
+    pub fn refused_block(&self) -> Option<BlockId> {
+        self.refused_block
+    }
+
+    /// Allocate the frame of the region. A displacement of fixed width takes the
+    /// final size without a move of the code behind it. Returns its position.
+    fn emit_region_prologue(&mut self) -> usize {
+        let mut emitter = X86Emitter::new(&mut self.code);
+        emitter.emit_push(PhysReg::Rbp);
+        emitter.emit_mov_rr(PhysReg::Rbp, PhysReg::Rsp, OpWidth::W64);
+        emitter.emit_lea_disp(PhysReg::Rsp, PhysReg::Rsp, 0, DispSize::Disp32);
+        let frame_size = self.code.position() - 4;
+        self.initialize_frame_retirement();
+        self.emit_vector_frame(false);
+        frame_size
+    }
+
     /// Reuse block facts produced by the native gate for this exact graph.
     pub fn lower_function_with_analysis(
         &mut self,
@@ -1249,6 +1356,7 @@ impl X86_64Lowerer {
         self.x86_segmented = func.attrs.x86_segmented;
         // Reset state
         self.code.clear();
+        self.refused_block = None;
         #[cfg(feature = "smir-jit")]
         if self.mem_helpers && !crate::admission::x86_jit_vsib_function_virtuals_closed(func) {
             return Err(LowerError::InvalidOperand {
@@ -1274,12 +1382,22 @@ impl X86_64Lowerer {
             ));
         }
         self.regalloc.reserve_locals(&func.locals)?;
-        if self.fallback_blocks.is_empty() {
+        if self.fallback_blocks.is_empty()
+            && self.staged_blocks.is_empty()
+            && self.split_blocks.is_empty()
+        {
             self.regalloc.prepare_function(func, &self.native_exits)?;
         } else {
+            // Callouts, staged and split blocks do not use the register
+            // allocator.
             let mut regalloc_exits = self.native_exits.clone();
-            for (&block_id, desc) in &self.fallback_blocks {
-                regalloc_exits.entry(block_id).or_insert(desc.guest_pc);
+            for block in &func.blocks {
+                if self.fallback_blocks.contains_key(&block.id)
+                    || self.staged_blocks.contains(&block.id)
+                    || self.split_blocks.contains(&block.id)
+                {
+                    regalloc_exits.entry(block.id).or_insert(block.guest_pc);
+                }
             }
             self.regalloc.prepare_function(func, &regalloc_exits)?;
         }
@@ -1304,29 +1422,39 @@ impl X86_64Lowerer {
             .iter()
             .map(|block| (block.id, block.guest_pc))
             .collect();
+        self.refusal_exits = Self::find_refusal_exits(func, &self.native_exits);
         let entry_offset = self.code.position();
-
-        // A fixed-width displacement lets us install the final spill-frame size
-        // without moving branches or executing padding on every region entry.
-        {
-            let mut emitter = X86Emitter::new(&mut self.code);
-            emitter.emit_push(PhysReg::Rbp);
-            emitter.emit_mov_rr(PhysReg::Rbp, PhysReg::Rsp, OpWidth::W64);
-            emitter.emit_lea_disp(PhysReg::Rsp, PhysReg::Rsp, 0, DispSize::Disp32);
-        }
-        let prologue_disp = self.code.position() - 4;
-        self.initialize_frame_retirement();
+        let mut frame_allocations = vec![self.emit_region_prologue()];
 
         // Lower entry block first, then remaining blocks, collecting cold
         // fast-TLB slow paths out-of-line to keep hot blocks compact in L1i.
         self.deferred_mem_slow_paths.clear();
+        self.deferred_vector_mem_slow_paths.clear();
+        self.deferred_operand_slow_paths.clear();
+        self.deferred_strings.clear();
+        self.deferred_x87.clear();
+        self.deferred_staged_accesses.clear();
+        self.split_constants.clear();
         self.in_lower_function = true;
+        self.begin_shared_code();
         let body_res = self.lower_blocks_in_layout(func, &mut analyses);
         self.in_lower_function = false;
-        body_res?;
 
         // Emit deferred cold helper slow paths before jump/epilogue fixups.
-        self.emit_deferred_mem_slow_paths()?;
+        let body_res = body_res
+            .and_then(|()| self.emit_deferred_mem_slow_paths())
+            .and_then(|()| self.emit_deferred_vector_mem_slow_paths())
+            .and_then(|()| self.emit_deferred_operand_slow_paths())
+            .and_then(|()| self.emit_deferred_strings())
+            .and_then(|()| self.emit_deferred_x87())
+            .and_then(|()| self.emit_deferred_staged_accesses());
+        if body_res.is_err() {
+            self.shared_code = None;
+        }
+        body_res?;
+        self.emit_shared_code()?;
+        self.emit_split_constants()?;
+        frame_allocations.extend(self.emit_continuation_entries(func)?);
 
         // Fix up all jumps
         self.fixup_jumps()?;
@@ -1342,7 +1470,9 @@ impl X86_64Lowerer {
                 });
             }
             let frame = frame as i32;
-            self.code.patch_i32(prologue_disp, -frame);
+            for patch_at in frame_allocations {
+                self.code.patch_i32(patch_at, -frame);
+            }
             for &patch_at in &self.epilogue_stack_patches {
                 self.code.patch_i32(patch_at, frame);
             }

@@ -29,14 +29,21 @@ impl Aarch64Lowerer {
             CondSelectFalseOp::Invert => (1, 0),
             CondSelectFalseOp::Negate => (1, 1),
         };
-        self.emit_cond_select(
-            Self::dst_gpr_arm_or_x86(dst)?,
-            Self::gpr_arm_or_x86(src_true)?,
-            Self::gpr_arm_or_x86(src_false_base)?,
-            cond,
-            op,
-            op2,
-            width,
+        // The operands can be temporary values of earlier instructions.
+        self.with_operands_in_registers(
+            dst,
+            [src_true, src_false_base],
+            |lowerer, dst, [src_true, src_false_base]| {
+                lowerer.emit_cond_select(
+                    Self::dst_gpr_arm_or_x86(dst)?,
+                    Self::gpr_arm_or_x86(src_true)?,
+                    Self::gpr_arm_or_x86(src_false_base)?,
+                    cond,
+                    op,
+                    op2,
+                    width,
+                )
+            },
         )
     }
 

@@ -5,7 +5,7 @@ use std::sync::Arc;
 use vm_memory::{Bytes, GuestAddress, GuestMemoryMmap};
 
 use super::super::platform::{BASE as CLINT_BASE, LEN as CLINT_LEN, Platform, UART_BASE};
-use super::{RiscVVcpu, RvUserTrap};
+use super::{Caller, RiscVVcpu, RvUserTrap};
 use rax_contracts::{RetirementStop, VCpu, VcpuExit};
 use rax_core::error::{Error, GuestMemoryFault, MemoryAccessKind};
 use rax_core::timing::{ClockMode, RETIREMENT_FREQUENCY_HZ, TimingContext};
@@ -132,12 +132,13 @@ fn step_insn_and_retirement_budget_keep_exact_single_step_and_timer_deadlines() 
     hart.cpu.csr_write(0x300, 8).unwrap(); // mstatus.MIE
 
     // step_insn() must retire strictly 1 instruction even in a straight-line ALU sequence.
+    // Native code for one instruction does not pay, so it compiles nothing.
     assert!(hart.step_insn().unwrap().is_none());
     assert_eq!(hart.instruction_count(), 1);
     assert_eq!(hart.cpu.x(5), 1);
-    assert_eq!(hart.jit_stats().native_executions, 1);
+    assert_eq!(hart.jit_stats().compilations, 0);
 
-    // run_retirement_budget honors delta <= 1 and exact timer assertion under ClockMode::Retired.
+    // Native bursts end exactly at the budget and at the timer assertion.
     let _guard = timing.enter();
     let run1 = hart.run_retirement_budget(UNITS_PER_TICK - 1).unwrap();
     assert!(matches!(run1.stop, RetirementStop::BudgetExhausted));
@@ -152,7 +153,35 @@ fn step_insn_and_retirement_budget_keep_exact_single_step_and_timer_deadlines() 
     let run3 = hart.run_retirement_budget(1).unwrap();
     assert!(matches!(run3.stop, RetirementStop::StateChange));
     assert_eq!(hart.current_pc(), VECTOR);
-    assert!(hart.jit_stats().native_executions >= UNITS_PER_TICK);
+    let stats = hart.jit_stats();
+    assert_ne!(stats.native_executions, 0);
+    // Most of the instructions ran in bursts.
+    assert!(stats.native_executions + stats.interpreter_fallbacks < UNITS_PER_TICK / 2);
+}
+
+#[test]
+fn budgets_that_end_anywhere_compile_no_code_of_their_own() {
+    const PROGRAM: u64 = 0x1000;
+    let mem = Arc::new(GuestMemoryMmap::from_ranges(&[(GuestAddress(0), 0x4000)]).unwrap());
+    // Seven instructions in a loop, so that budgets of 1000 end at each of them.
+    let mut code = vec![addi(5, 5, 1); 6];
+    code.push(0xfe9f_f06f); // jal x0, -24
+    write_words(&mem, PROGRAM, &code);
+
+    let mut hart = RiscVVcpu::new(0, mem);
+    hart.set_jit_enabled(true);
+    hart.cpu.set_pc(PROGRAM);
+    for _ in 0..64 {
+        let run = hart.run_retirement_budget(1000).unwrap();
+        assert!(matches!(run.stop, RetirementStop::BudgetExhausted));
+        assert_eq!(run.retired, 1000);
+    }
+    assert_eq!(hart.instruction_count(), 64_000);
+    assert_eq!(hart.cpu.x(5), 64_000 / 7 * 6 + 64_000 % 7);
+    // Budgets start at each instruction, which can therefore have a region. The
+    // interpreter executes the last instruction of a budget.
+    let stats = hart.jit_stats();
+    assert!(stats.compilations <= 7, "{stats:?}");
 }
 
 #[test]
@@ -215,7 +244,7 @@ fn user_mode_jit_reports_post_step_ecall_ebreak_pc_and_suppresses_lookahead_faul
     user2.set_jit_enabled(true);
     user2.cpu.set_pc(0x1ff8);
 
-    let (exit, consumed) = user2.step_user(16).unwrap();
+    let (exit, consumed) = user2.step_user(Caller::Run, 16).unwrap();
     assert!(exit.is_none());
     assert_eq!(consumed, 2);
     assert_eq!(user2.cpu.x(5), 42);
@@ -254,7 +283,13 @@ fn user_mode_jit_reports_post_step_ecall_ebreak_pc_and_suppresses_lookahead_faul
 #[test]
 fn checkpoints_exclude_derived_jit_config_and_preserve_target_jit_setting() {
     let mem = Arc::new(GuestMemoryMmap::from_ranges(&[(GuestAddress(0), 0x4000)]).unwrap());
-    write_words(&mem, 0x1000, &[addi(5, 0, 11), addi(5, 5, 31)]);
+    // addi x5, x5, 1; jal x0, -4
+    write_words(&mem, 0x1000, &[addi(5, 5, 1), 0xffdf_f06f]);
+    let run = |hart: &mut RiscVVcpu| {
+        let result = hart.run_retirement_budget(64).unwrap();
+        assert!(matches!(result.stop, RetirementStop::BudgetExhausted));
+        assert_eq!(result.retired, 64);
+    };
 
     let mut jit = RiscVVcpu::new(0, mem.clone());
     let mut direct = RiscVVcpu::new(0, mem.clone());
@@ -263,9 +298,9 @@ fn checkpoints_exclude_derived_jit_config_and_preserve_target_jit_setting() {
     jit.cpu.set_pc(0x1000);
     direct.cpu.set_pc(0x1000);
 
-    assert!(jit.step_insn().unwrap().is_none());
-    assert!(direct.step_insn().unwrap().is_none());
-    assert_eq!(jit.jit_stats().native_executions, 1);
+    run(&mut jit);
+    run(&mut direct);
+    assert_ne!(jit.jit_stats().native_executions, 0);
     assert_eq!(direct.jit_stats().native_executions, 0);
 
     // Serialized architectural contexts must be byte-for-byte identical regardless of JIT state.
@@ -278,19 +313,19 @@ fn checkpoints_exclude_derived_jit_config_and_preserve_target_jit_setting() {
     target_off.set_jit_enabled(false);
     target_off.restore_context(&jit_bytes).unwrap();
     assert!(!target_off.jit_enabled());
-    assert!(target_off.step_insn().unwrap().is_none());
-    assert_eq!(target_off.cpu.x(5), 42);
+    run(&mut target_off);
+    assert_eq!(target_off.cpu.x(5), 64);
     assert_eq!(target_off.jit_stats().native_executions, 0);
 
     let mut target_on = RiscVVcpu::new(0, mem);
     target_on.set_jit_enabled(true);
     target_on.restore_context(&direct_bytes).unwrap();
     assert!(target_on.jit_enabled());
-    assert!(target_on.step_insn().unwrap().is_none());
-    assert_eq!(target_on.cpu.x(5), 42);
-    assert_eq!(target_on.jit_stats().native_executions, 1);
+    run(&mut target_on);
+    assert_eq!(target_on.cpu.x(5), 64);
+    assert_ne!(target_on.jit_stats().native_executions, 0);
     let CpuState::RiscV(state) = target_on.get_state().unwrap() else {
         panic!();
     };
-    assert_eq!(state.regs.x[5], 42);
+    assert_eq!(state.regs.x[5], 64);
 }

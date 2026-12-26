@@ -1,0 +1,1015 @@
+//! Random loops of all instruction classes in native code and in the interpreter.
+//!
+//! A loop mixes scalar, vector, x87, MMX and system instructions of the census
+//! with calls, short branches and stores into its own code, so that register
+//! files move between native code, helpers, split and staged blocks and the
+//! interpreter inside one region. The segments can have bases, the stack another
+//! size, and alignment checks or SMAP can be active. Many programs change the
+//! flags of the system and exchange the bases of GS. Native code runs in regions
+//! with a random number of iterations, in chains and under an instruction budget
+//! that can be a single instruction. In front of a slice it can lose its
+//! translations or receive a request. The interpreter then runs the same number
+//! of instructions, and all registers, flags and the memory have to agree.
+//!
+//! A comparison follows every instruction that leaves flags undefined.
+//!
+//! `RAX_MIX_SEED` and `RAX_MIX_COUNT` replace the defaults.
+
+use std::sync::Arc;
+
+use rax_contracts::{RetirementStop, VcpuExit};
+use rax_core::sync::kick::kick_bits;
+use rax_smir_x86_64::host::HostLevel;
+use vm_memory::{Bytes, GuestAddress, GuestMemory};
+
+use super::census::differential::{
+    Random, differences, host_deviates, prepare, undefined_flags, unreliable_exceptions,
+};
+use super::census::encodings::{Map, generate, has_relative_target};
+use super::census::length;
+use super::census::machine::{Direct, Machine, Mode};
+use super::random_operands::{host_name, on_level, randomize, with_random_registers};
+use crate::cpu::X86_64Vcpu;
+use crate::flags;
+
+const SEED: u64 = 0x3171_2026;
+const PROGRAMS: u64 = 250;
+/// Instructions after which a program ends at the latest.
+const LIMIT: u64 = 600;
+/// Distance between two programs. No program reaches this size.
+const SPACING: u64 = 0x300;
+/// Offset of the loop counter behind the operands of the programs.
+const COUNTER: u64 = 0xB00;
+/// Interrupt vectors of real mode, and the HLT that all of them point to.
+const VECTORS: u64 = 0x2000;
+const HANDLER: u64 = 0x2800;
+const HLT: u8 = 0xF4;
+const ICEBP: u8 = 0xF1;
+const NOP: u8 = 0x90;
+const CR0_AM: u64 = 1 << 18;
+const CR4_SMAP: u64 = 1 << 21;
+const AC: u64 = 1 << 18;
+/// Linear address of the operand data in user pages. The other pages belong to
+/// the supervisor if SMAP is active.
+const USER_ALIAS: u64 = 0x40_0000;
+
+/// Execution mode of the CPU and of the code. They differ in compatibility mode.
+#[derive(Clone, Copy)]
+struct Target {
+    machine: Mode,
+    code: Mode,
+}
+
+impl Target {
+    fn name(self) -> &'static str {
+        if self.machine == self.code {
+            self.code.name()
+        } else {
+            "compatibility"
+        }
+    }
+}
+
+fn below(random: &mut Random, count: usize) -> usize {
+    ((random.next() >> 8) % count as u64) as usize
+}
+
+fn pick<T: Copy>(random: &mut Random, choices: &[T]) -> T {
+    choices[below(random, choices.len())]
+}
+
+#[derive(Clone, Debug)]
+enum Item {
+    /// An instruction and whether it leaves flags undefined.
+    Instruction(Vec<u8>, bool),
+    /// A call of the second list of items.
+    Call,
+    /// `ADD EAX, immediate`. The next [`Item::Patch`] replaces the immediate.
+    Patched(u32),
+    /// A store of AL or EAX into the immediate of the nearest `Patched`.
+    Patch(bool),
+}
+
+/// Generator of instructions that continue behind themselves.
+struct Pool {
+    target: Target,
+    scout: Machine,
+    maps: Vec<(Map, Vec<Vec<u8>>)>,
+    random: Random,
+    /// Whether the CPU of the program has APX.
+    apx: bool,
+    /// Whether to use the one-byte and two-byte opcodes only. Regions of these
+    /// instructions follow one another most often.
+    common: bool,
+    controls: Controls,
+}
+
+/// Which instructions of [`Pool::control`] a program can have.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Controls {
+    /// None.
+    Off,
+    /// PUSHF and POPF, which need no privilege.
+    StackFlags,
+    /// All of them.
+    Supervisor,
+}
+
+/// Whether two executions of `insn` can give different results, or change the
+/// environment of the rest of the program.
+fn is_unsuitable(insn: &[u8]) -> bool {
+    let skip = insn
+        .iter()
+        .take_while(|byte| matches!(byte, 0x66 | 0xF2 | 0xF3 | 0x48))
+        .count();
+    let (map1, opcode, modrm) = match insn[skip..] {
+        [0x0F, opcode, modrm, ..] => (true, opcode, modrm),
+        [0xD5, payload, opcode, modrm, ..] => (payload & 0x80 != 0, opcode, modrm),
+        [opcode, modrm, ..] => (false, opcode, modrm),
+        _ => return false,
+    };
+    if map1 {
+        match opcode {
+            // Page tables, control and debug registers, time and MSRs.
+            0x06 | 0x20..=0x23 | 0x30..=0x37 => true,
+            0x00 | 0x01 => modrm >> 6 == 3 || matches!(modrm >> 3 & 7, 2 | 3 | 6 | 7),
+            // Bit offsets in a register reach far away in memory.
+            0xA3 | 0xAB | 0xB3 | 0xBB => modrm >> 6 != 3,
+            // Segment registers and WAITPKG.
+            0xA1 | 0xA9 | 0xB2 | 0xB4 | 0xB5 => true,
+            0xAE => modrm >> 6 == 3 && matches!(modrm >> 3 & 7, 0..=3 | 6),
+            // RDRAND, RDSEED and RDPID.
+            0xC7 => modrm >> 6 == 3,
+            _ => false,
+        }
+    } else {
+        // Segment registers, POPF and the interrupt flag. `Pool::control` has
+        // the last two.
+        matches!(
+            opcode,
+            0x07 | 0x17 | 0x1F | 0x8E | 0x9D | 0xCA..=0xCF | 0xF4 | 0xFA | 0xFB
+        ) || opcode == 0xFF && matches!(modrm >> 3 & 7, 2..=5)
+    }
+}
+
+impl Pool {
+    fn new(target: Target, seed: u64) -> Self {
+        let maps = Map::ALL
+            .into_iter()
+            .map(|map| (map, generate(map, target.code)))
+            .filter(|(_, encodings)| !encodings.is_empty())
+            .collect();
+        Self {
+            target,
+            scout: Machine::new(target.code),
+            maps,
+            random: Random(seed),
+            apx: true,
+            common: false,
+            controls: Controls::Off,
+        }
+    }
+
+    /// Instructions of a kernel that change flags of the system or exchange the
+    /// bases of GS, with an access that depends on them.
+    fn control(&mut self) -> Item {
+        let random = &mut self.random;
+        let is_long = self.target.code == Mode::Long;
+        let choice = match self.controls {
+            Controls::StackFlags => 0,
+            _ => below(random, 8),
+        };
+        let code = match choice {
+            0..=2 => {
+                // PUSHF; XOR [ESP], flags; POPF. TF would start a trace.
+                let flags = pick(
+                    random,
+                    &[
+                        0,
+                        flags::bits::IF,
+                        flags::bits::IF | flags::bits::CF | flags::bits::ZF,
+                        flags::bits::DF | flags::bits::SF | flags::bits::OF,
+                        flags::bits::NT,
+                        flags::bits::IOPL_MASK,
+                        flags::bits::AC,
+                        flags::bits::ID | flags::bits::VIF | flags::bits::VIP,
+                        flags::bits::RF | flags::bits::VM | 1 << 15,
+                    ],
+                ) as u32;
+                let mut code = vec![0x9C];
+                match self.target.code {
+                    Mode::Long => code.extend([0x48, 0x81, 0x34, 0x24]),
+                    Mode::Protected32 => code.extend([0x81, 0x34, 0x24]),
+                    Mode::Real16 => code.extend([0x67, 0x81, 0x34, 0x24]),
+                }
+                let size = match self.target.code {
+                    Mode::Real16 => 2,
+                    Mode::Protected32 | Mode::Long => 4,
+                };
+                code.extend(&flags.to_le_bytes()[..size]);
+                code.push(0x9D);
+                code
+            }
+            // PUSHF; CLI; NOP; POPF.
+            3 => vec![0x9C, 0xFA, NOP, 0x9D],
+            4 => pick(random, &[&[0xFA][..], &[0xFB], &[0xFA, 0xFB], &[0xFB, NOP]]).to_vec(),
+            5 if is_long => vec![0x0F, 0x01, 0xF8], // SWAPGS
+            _ if self.target.machine == Mode::Long => {
+                // STAC; MOV ECX, [address]; ADD [address + 8], ECX; CLAC.
+                let address = USER_ALIAS as u32 + below(random, 0x800) as u32;
+                let mut code = vec![0x0F, 0x01, 0xCB, 0x8B];
+                let absolute: &[u8] = if is_long { &[0x0C, 0x25] } else { &[0x0D] };
+                code.extend(absolute);
+                code.extend(address.to_le_bytes());
+                code.push(0x01);
+                code.extend(absolute);
+                code.extend((address + 8).to_le_bytes());
+                code.extend([0x0F, 0x01, 0xCA]);
+                if below(random, 16) == 0 {
+                    // Without STAC the access can fault.
+                    code.drain(..3);
+                }
+                code
+            }
+            _ => vec![0x0F, 0x01, pick(random, &[0xCA, 0xCB])], // CLAC or STAC
+        };
+        Item::Instruction(code, false)
+    }
+
+    /// Whether `insn` retires, falls through and keeps the pointer registers and
+    /// the environment.
+    fn is_usable(&mut self, insn: &[u8]) -> bool {
+        let mode = self.target.code;
+        let reads = |cpu: &X86_64Vcpu| [3, 4, 5, 6, 7].map(|register| cpu.get_reg(register, 8));
+        let pc = self.scout.load(insn);
+        let cpu = &mut self.scout.cpu;
+        if !self.apx {
+            cpu.set_apx_enabled(false);
+        }
+        let before = reads(cpu);
+        let environment = format!("{:?} {}", cpu.sregs, cpu.xcr0);
+        if !matches!(cpu.step(), Ok(None)) {
+            return false;
+        }
+        cpu.drain_smc();
+        let distance = cpu.regs.rip.wrapping_sub(pc) as i64;
+        let size = length(mode, insn, &Direct::Retired(distance)) as i64;
+        size == insn.len() as i64
+            && (distance == size || distance == size + 2)
+            && environment == format!("{:?} {}", cpu.sregs, cpu.xcr0)
+            && !cpu.halted
+            && reads(cpu)
+                .into_iter()
+                .zip(before)
+                .all(|(after, before)| after.abs_diff(before) <= 0x100)
+    }
+
+    fn instruction(&mut self) -> Item {
+        loop {
+            let maps = if self.common { 2 } else { self.maps.len() };
+            let (map, encodings) = &self.maps[below(&mut self.random, maps)];
+            let encoding = &encodings[below(&mut self.random, encodings.len())];
+            let random = &mut self.random;
+            let insn = if below(random, 4) != 0 {
+                with_random_registers(*map, encoding, random)
+            } else {
+                None
+            };
+            let mut insn = insn.unwrap_or_else(|| encoding.clone());
+            // Random vector indices rarely address memory.
+            let is_vector_index = matches!(map, Map::Evex) && insn[5] & 0xC7 == 4
+                || matches!(map, Map::Vex) && insn[4] & 0xC7 == 4;
+            if is_vector_index || is_unsuitable(&insn) {
+                continue;
+            }
+            let Direct::Retired(distance) = self.scout.step(&insn) else {
+                continue;
+            };
+            insn.truncate(length(self.target.code, &insn, &Direct::Retired(distance)));
+            if host_deviates(&insn) || unreliable_exceptions(&insn) != 0 || !self.is_usable(&insn) {
+                continue;
+            }
+            let mut code = Vec::new();
+            let is_string = insn
+                .iter()
+                .find(|byte| !matches!(byte, 0x66 | 0x67 | 0x48 | 0xF2 | 0xF3))
+                .is_some_and(|byte| matches!(byte, 0xA4..=0xA7 | 0xAA..=0xAF));
+            if is_string {
+                // MOV ECX, count.
+                code.extend([0xB9, below(&mut self.random, 12) as u8, 0]);
+                if self.target.code != Mode::Real16 {
+                    code.extend([0, 0]);
+                }
+            }
+            let undefined = undefined_flags(self.target.code, &insn, 7) != 0;
+            // The loop can take a branch that the scout did not take. Its target
+            // must not be inside the next instruction, because no comparison
+            // would follow the instructions there.
+            let is_branch = has_relative_target(&insn) || distance as usize != insn.len();
+            code.extend(insn);
+            if is_branch {
+                code.extend([NOP; 2]);
+            }
+            return Item::Instruction(code, undefined);
+        }
+    }
+
+    fn items(&mut self, count: usize, calls: bool) -> Vec<Item> {
+        let mut items: Vec<_> = (0..count)
+            .map(|_| match below(&mut self.random, 12) {
+                0 | 1 if calls => Item::Call,
+                2..=5 if self.controls != Controls::Off => self.control(),
+                _ => self.instruction(),
+            })
+            .collect();
+        if below(&mut self.random, 6) == 0 {
+            // The store can be in front of its target or behind it.
+            let value = self.random.next() as u32;
+            let index = below(&mut self.random, items.len() + 1);
+            items.insert(index, Item::Patched(value));
+            let index = below(&mut self.random, items.len() + 1);
+            let is_byte = below(&mut self.random, 2) == 0;
+            items.insert(index, Item::Patch(is_byte));
+        }
+        items
+    }
+}
+
+/// Segment bases and other properties of the CPU that runs a program.
+#[derive(Clone, Copy, Debug)]
+struct Environment {
+    /// CS, DS, ES, SS, FS and GS.
+    bases: [u64; 6],
+    protected: bool,
+    other_stack_size: bool,
+    alignment_checks: bool,
+    /// Regions of a CPU with APX do not follow one another.
+    apx: bool,
+    controls: Controls,
+    /// Whether the operand data and the stack are in pages of the supervisor
+    /// and the CPU has SMAP.
+    smap: bool,
+    /// The base that SWAPGS loads.
+    other_gs_base: u64,
+    state: u64,
+    slices: u64,
+}
+
+impl Environment {
+    fn new(target: Target, random: &mut Random) -> Self {
+        let bases: &[u64] = match target.code {
+            Mode::Real16 => &[0, 0x10, 0x100, 0xFF0],
+            _ => &[0, 0, 0x10, 0x801, 0x5000, 0xFFFF_FFF0],
+        };
+        let mut base = [0; 6];
+        base[4] = pick(random, bases) & 0xFFFF;
+        base[5] = pick(random, bases) & 0xFFFF;
+        let is_segmented = target.code != Mode::Long && below(random, 2) == 0;
+        if is_segmented {
+            base = std::array::from_fn(|_| pick(random, bases));
+            base[0] = pick(random, &[0, 0x10, 0x3000]);
+        }
+        // These run at CPL 3.
+        let alignment_checks = target.code != Mode::Real16 && below(random, 8) == 0;
+        let controls = match below(random, 3) {
+            0 => Controls::Off,
+            _ if alignment_checks => Controls::StackFlags,
+            _ => Controls::Supervisor,
+        };
+        Self {
+            bases: base,
+            protected: below(random, 2) == 0,
+            other_stack_size: is_segmented && below(random, 4) == 0,
+            alignment_checks,
+            apx: target.machine == Mode::Long && below(random, 2) == 0,
+            controls,
+            smap: target.machine == Mode::Long && !alignment_checks && below(random, 2) == 0,
+            other_gs_base: pick(random, bases) & 0xFFFF,
+            state: random.next(),
+            slices: random.next(),
+        }
+    }
+
+    fn apply(&self, target: Target, cpu: &mut X86_64Vcpu, pc: u64) {
+        if target.machine != target.code {
+            // Compatibility mode has 32-bit registers.
+            (cpu.sregs.cs.l, cpu.sregs.cs.db) = (false, true);
+            for register in 0..8 {
+                let value = cpu.get_reg(register, 8);
+                cpu.set_reg(register, value & 0xFFFF_FFFF, 8);
+            }
+        }
+        let sregs = &mut cpu.sregs;
+        let segments = [
+            &mut sregs.cs,
+            &mut sregs.ds,
+            &mut sregs.es,
+            &mut sregs.ss,
+            &mut sregs.fs,
+            &mut sregs.gs,
+        ];
+        for (index, (segment, base)) in segments.into_iter().zip(self.bases).enumerate() {
+            segment.base = base;
+            if target.machine != target.code && index != 0 {
+                segment.db = true;
+            }
+        }
+        if target.code == Mode::Real16 {
+            sregs.cr0 |= u64::from(self.protected);
+            sregs.idt.base = VECTORS;
+            sregs.idt.limit = 0x3FF;
+        }
+        sregs.ss.db ^= self.other_stack_size;
+        if self.smap {
+            sregs.cr4 |= CR4_SMAP;
+        }
+        cpu.kernel_gs_base = self.other_gs_base;
+        cpu.set_apx_enabled(self.apx);
+        cpu.regs.rip = pc - self.bases[0];
+        if self.alignment_checks {
+            cpu.sregs.cr0 |= CR0_AM;
+            cpu.sregs.cs.selector |= 3;
+            cpu.sregs.ss.selector |= 3;
+            cpu.regs.rflags |= AC;
+        }
+    }
+
+    /// Map the memory of a machine in long mode, and its operand data a second
+    /// time for the user.
+    fn map_pages(&self, machine: &Machine) {
+        const PAGE_DIRECTORY: u64 = 0x3000;
+        const LARGE_PAGE: u64 = 0x83;
+        const USER: u64 = 4;
+        let rights = LARGE_PAGE | if self.smap { 0 } else { USER };
+        let entries = [rights, 0x20_0000 | rights, 0x20_0000 | LARGE_PAGE | USER];
+        for (index, entry) in entries.into_iter().enumerate() {
+            let address = GuestAddress(PAGE_DIRECTORY + index as u64 * 8);
+            machine.memory.write_obj(entry, address).unwrap();
+        }
+    }
+}
+
+#[derive(Clone)]
+struct Program {
+    body: Vec<Item>,
+    callee: Vec<Item>,
+    iterations: u8,
+    released: u16,
+    environment: Environment,
+}
+
+/// Machine code and the offsets behind instructions that leave flags undefined.
+struct Code {
+    bytes: Vec<u8>,
+    undefined: Vec<u64>,
+}
+
+impl Program {
+    /// Code at the linear address `pc`. The loop starts with the pointers:
+    ///
+    /// `MOV BYTE [counter], n; L: pointers; body; DEC BYTE [counter]; JNZ L; HLT;
+    /// callee; RET released; HLT`.
+    fn assemble(&self, target: Target, pc: u64) -> Code {
+        let mode = target.code;
+        let word = if mode == Mode::Real16 { 2 } else { 4 };
+        let memory = |opcode: u8, reg: u8, address: u64| {
+            let mut bytes = vec![opcode];
+            match mode {
+                Mode::Long => bytes.extend([reg | 0x04, 0x25]),
+                Mode::Protected32 => bytes.push(reg | 0x05),
+                Mode::Real16 => bytes.push(reg | 0x06),
+            }
+            bytes.extend(&address.to_le_bytes()[..word]);
+            bytes
+        };
+        let counter = target.machine.data() + COUNTER;
+        let mut bytes = memory(0xC6, 0, counter);
+        bytes.push(self.iterations);
+        let start = bytes.len();
+        // EBX, ESP, EBP, ESI and EDI.
+        let (data, stack) = (target.machine.data(), Self::stack(target));
+        for (register, value) in [
+            (3, data),
+            (4, stack),
+            (5, stack + 0x80),
+            (6, data + 0x100),
+            (7, data + 0x400),
+        ] {
+            bytes.push(0xB8 | register);
+            bytes.extend(&value.to_le_bytes()[..word]);
+        }
+        // CLD.
+        bytes.push(0xFC);
+        let mut undefined = Vec::new();
+        let (mut calls, mut patched, mut patches) = (Vec::new(), None, Vec::new());
+        let mut emit = |bytes: &mut Vec<u8>, items: &[Item]| {
+            for item in items {
+                match item {
+                    Item::Instruction(insn, has_undefined) => {
+                        bytes.extend(insn);
+                        if *has_undefined {
+                            undefined.push(bytes.len() as u64);
+                            // CMP ECX, EDX.
+                            bytes.extend([0x39, 0xD1]);
+                        }
+                    }
+                    Item::Call => {
+                        bytes.push(0xE8);
+                        calls.push(bytes.len());
+                        bytes.extend(&[0; 4][..word]);
+                    }
+                    Item::Patched(value) => {
+                        bytes.push(0x05);
+                        patched = Some(bytes.len());
+                        bytes.extend(&value.to_le_bytes()[..word]);
+                    }
+                    Item::Patch(is_byte) => {
+                        let code = memory(0x89 - u8::from(*is_byte), 0, 0);
+                        bytes.extend(code);
+                        patches.push(bytes.len() - word);
+                    }
+                }
+            }
+        };
+        emit(&mut bytes, &self.body);
+        bytes.extend([NOP; 4]);
+        bytes.extend(memory(0xFE, 0x08, counter));
+        bytes.extend([0x0F, 0x85]);
+        let back = start as i64 - (bytes.len() + word) as i64;
+        bytes.extend(&back.to_le_bytes()[..word]);
+        bytes.push(HLT);
+        let callee = bytes.len();
+        emit(&mut bytes, &self.callee);
+        bytes.extend([NOP; 4]);
+        bytes.push(0xC2);
+        bytes.extend(self.released.to_le_bytes());
+        bytes.push(HLT);
+        for call in calls {
+            let distance = callee as i64 - (call + word) as i64;
+            bytes[call..call + word].copy_from_slice(&distance.to_le_bytes()[..word]);
+        }
+        for patch in patches {
+            // Without a target, the store goes to the operand data.
+            let address = patched.map_or(data, |offset| {
+                (pc + offset as u64).wrapping_sub(self.environment.bases[1])
+            });
+            bytes[patch..patch + word].copy_from_slice(&address.to_le_bytes()[..word]);
+        }
+        assert!(bytes.len() < SPACING as usize, "{}", bytes.len());
+        Code { bytes, undefined }
+    }
+
+    fn stack(target: Target) -> u64 {
+        match target.machine {
+            Mode::Long | Mode::Protected32 => 0x30_0000,
+            Mode::Real16 => 0xF000,
+        }
+    }
+}
+
+struct Pair {
+    native: Machine,
+    direct: Machine,
+}
+
+impl Pair {
+    fn new(target: Target) -> Self {
+        let mut pair = Self {
+            native: Machine::new(target.machine),
+            direct: Machine::new(target.machine),
+        };
+        pair.direct.cpu.jit_disabled_by_embedder = true;
+        for machine in [&mut pair.native, &mut pair.direct] {
+            let vector = (HANDLER as u32).to_le_bytes().repeat(0x100);
+            let write = |bytes: &[u8], address| {
+                machine
+                    .memory
+                    .write_slice(bytes, GuestAddress(address))
+                    .unwrap();
+            };
+            if target.machine == Mode::Real16 {
+                write(&vector, VECTORS);
+                write(&[HLT; 16], HANDLER);
+            }
+        }
+        pair
+    }
+
+    fn start(&mut self, target: Target, program: &Program, pc: u64, code: &[u8]) {
+        for machine in [&mut self.native, &mut self.direct] {
+            machine.memory.write_slice(code, GuestAddress(pc)).unwrap();
+            prepare(machine, pc, program.environment.state & 0xFF);
+            randomize(machine, program.environment.state);
+            let has_memory_code = program.environment.state >> 40 & 0xF != 0;
+            machine.cpu.set_jit_mem(has_memory_code);
+            machine.cpu.set_jit_call(has_memory_code);
+            program.environment.apply(target, &mut machine.cpu, pc);
+            if target.machine == Mode::Long {
+                program.environment.map_pages(machine);
+            }
+            machine.cpu.mmu.flush_tlb();
+        }
+        // Another program was at this address.
+        self.native.cpu.jit_cache.clear();
+        self.native.cpu.jit_chain.clear();
+        self.native.cpu.jit_ineligible.clear();
+        self.native.cpu.drain_smc();
+        self.direct.cpu.drain_smc();
+    }
+}
+
+/// Bytes of the guest memory without the page tables. The two CPUs may mark
+/// translations as accessed at different times.
+///
+/// # Safety
+///
+/// Nothing may write to the memory while the slices exist.
+unsafe fn image(machine: &Machine) -> [&[u8]; 2] {
+    let len = machine.memory.last_addr().0 as usize + 1;
+    let slice = machine.memory.get_slice(GuestAddress(0), len).unwrap();
+    // SAFETY: the mapping holds `len` bytes, lives as long as `machine`, and the
+    // caller excludes writes.
+    let bytes = unsafe { std::slice::from_raw_parts(slice.ptr_guard().as_ptr(), len) };
+    [&bytes[..0x1000], &bytes[0x4000..]]
+}
+
+fn compare_machines(pair: &Pair, undefined: u64) -> Vec<String> {
+    let mut found = differences(&pair.native, &pair.direct, undefined, &[]);
+    // SAFETY: no vCPU runs while the slices exist.
+    let (native, direct) = unsafe { (image(&pair.native), image(&pair.direct)) };
+    for (part, start) in [(0, 0), (1, 0x4000)] {
+        if native[part] == direct[part] {
+            continue;
+        }
+        let differs = |&offset: &usize| native[part][offset] != direct[part][offset];
+        let offset = (0..native[part].len()).find(differs).unwrap();
+        found.push(format!(
+            "memory at {:#x}: native={:02x?} interpreter={:02x?}",
+            start + offset,
+            &native[part][offset..(offset + 16).min(native[part].len())],
+            &direct[part][offset..(offset + 16).min(direct[part].len())]
+        ));
+    }
+    found
+}
+
+/// Region at RIP, from the region table or compiled now.
+fn ensure_region(cpu: &mut X86_64Vcpu, allow_call: bool) -> Option<Arc<super::JitRegion>> {
+    let key = cpu.jit_cache_key(cpu.regs.rip);
+    if !cpu.jit_cache.contains_key(&key) {
+        let region = cpu
+            .jit_compile_region_with_options(true, allow_call, None)
+            .expect("compilation does not fault")
+            .map(Arc::new);
+        cpu.jit_cache.insert(key, region);
+    }
+    let region = cpu.jit_cache.get(&key).cloned().flatten();
+    region.filter(|region| cpu.jit_source_pages_accessible(region))
+}
+
+/// Run a slice of native code. Returns the retired instructions and the reason
+/// for the end, or `None` for a region that returned by itself. `chained` counts
+/// the instructions of regions that can follow one another.
+fn run_slice(
+    cpu: &mut X86_64Vcpu,
+    random: &mut Random,
+    chained: &mut u64,
+) -> (u64, Option<RetirementStop>) {
+    let before = cpu.insn_count;
+    cpu.drain_smc();
+    let choice = below(random, 14);
+    let region = ensure_region(cpu, below(random, 4) != 0);
+    match (choice, region) {
+        (0..=5, Some(region)) => {
+            let iterations = 1 + random.next() % 4;
+            cpu.jit_run_region_native_with_budget(&region, iterations);
+            if let Some(exit) = cpu.jit_callout_exit.take() {
+                return (cpu.insn_count - before, Some(RetirementStop::Exit(exit)));
+            }
+        }
+        (6..=9, Some(region)) if region.fast_chainable => {
+            let (rip, tag) = (cpu.regs.rip, cpu.jit_mode_tag());
+            let hops = pick(random, &[1, 3, 128]);
+            let stride = pick(random, &[1, 7, 64, 1000]);
+            let mut batch = 0;
+            cpu.jit_run_fast_chain(&region, rip, tag, &mut batch, hops, stride);
+            *chained += batch;
+        }
+        _ => {
+            let budget = pick(random, &[1, 1, 2, 3, 7, 20, 50, 200]);
+            let run = cpu.run_retirement_budget_inner(budget).unwrap();
+            assert!(run.retired <= budget, "{} > {budget}", run.retired);
+            return (run.retired, Some(run.stop));
+        }
+    }
+    (cpu.insn_count - before, None)
+}
+
+struct Outcome {
+    retired: u64,
+    chained: u64,
+    reached_end: bool,
+}
+
+fn run(
+    pair: &mut Pair,
+    target: Target,
+    program: &Program,
+    pc: u64,
+) -> Result<Outcome, Vec<String>> {
+    let code = program.assemble(target, pc);
+    pair.start(target, program, pc, &code.bytes);
+    let mut random = Random(program.environment.slices);
+    let (mut retired, mut chained) = (0, 0);
+    let entry = pc - program.environment.bases[0];
+    loop {
+        let cpu = &mut pair.native.cpu;
+        match below(&mut random, 24) {
+            0 => cpu.mmu.flush_tlb(),
+            1 => cpu.kick.raise(kick_bits::TLB),
+            2 => cpu.kick.raise(kick_bits::TLB | kick_bits::SMC),
+            3 => cpu.kick.raise(kick_bits::IRQ),
+            _ => {}
+        }
+        let from = cpu.regs.rip;
+        let (mut count, mut stop) = run_slice(cpu, &mut random, &mut chained);
+        cpu.kick.take(kick_bits::IRQ);
+        // The helper of a CALL yields to the VMM after 1 ms with this exit.
+        if matches!(stop, Some(RetirementStop::Exit(VcpuExit::Hlt))) && !cpu.halted {
+            stop = None;
+        }
+        if count == 0 && stop.is_none() {
+            // The interpreter executes the instruction, which may fault.
+            let run = cpu.run_retirement_budget_inner(1).unwrap();
+            (count, stop) = (run.retired, Some(run.stop));
+        }
+        let budget = match stop {
+            Some(RetirementStop::Fault(_) | RetirementStop::StateChange) => count + 1,
+            _ => count,
+        };
+        let direct = pair
+            .direct
+            .cpu
+            .run_retirement_budget_inner(budget.max(1))
+            .unwrap();
+        let stop = stop.unwrap_or(RetirementStop::BudgetExhausted);
+        retired += direct.retired;
+        let rip = pair.direct.cpu.regs.rip;
+        let address = GuestAddress((program.environment.bases[0] + rip) & 0xFFFF_FFFF);
+        let next: Option<u8> = pair.direct.memory.read_obj(address).ok();
+        if next == Some(ICEBP) && pair.native.cpu.regs.rip == rip + 1 {
+            // A callee attempted INT1. RIP stays behind it when the delivery
+            // fails, which ends the program in both machines.
+            pair.native.cpu.regs.rip = rip;
+        }
+        let behind = rip.wrapping_sub(entry);
+        let undefined = if code.undefined.contains(&behind) {
+            0x8D5
+        } else {
+            0
+        };
+        let mut found = compare_machines(pair, undefined);
+        let (native, interpreted) = (format!("{stop:?}"), format!("{:?}", direct.stop));
+        if native != interpreted || count != direct.retired {
+            found.push(format!(
+                "native ends with {native} after {count}, interpreter with {interpreted} after {}",
+                direct.retired
+            ));
+        }
+        if !found.is_empty() {
+            found.push(format!(
+                "slice of {count} from offset {:#x} up to instruction {retired}",
+                from.wrapping_sub(entry)
+            ));
+            return Err(found);
+        }
+        let at_end = matches!(next, None | Some(HLT));
+        let is_running = matches!(direct.stop, RetirementStop::BudgetExhausted);
+        if !is_running || at_end || retired >= LIMIT || behind >= code.bytes.len() as u64 {
+            return Ok(Outcome {
+                retired,
+                chained,
+                reached_end: at_end && is_running,
+            });
+        }
+    }
+}
+
+/// Remove instructions as long as the machines still disagree.
+fn minimize(target: Target, pc: u64, program: &Program) -> (Program, Vec<String>) {
+    let mut program = program.clone();
+    let fails = |program: &Program| run(&mut Pair::new(target), target, program, pc).err();
+    let mut message = fails(&program).unwrap_or_else(|| vec!["fails only in sequence".into()]);
+    let parts: [fn(&mut Program) -> &mut Vec<Item>; 2] =
+        [|program| &mut program.body, |program| &mut program.callee];
+    for _ in 0..2 {
+        for part in parts {
+            let mut index = 0;
+            while index < part(&mut program).len() {
+                let mut shorter = program.clone();
+                part(&mut shorter).remove(index);
+                if let Some(found) = fails(&shorter) {
+                    (program, message) = (shorter, found);
+                } else {
+                    index += 1;
+                }
+            }
+        }
+    }
+    (program, message)
+}
+
+fn setting(name: &str, default: u64) -> u64 {
+    std::env::var(name).map_or(default, |text| {
+        text.parse().expect("the setting is a decimal number")
+    })
+}
+
+fn compare(target: Target) {
+    compare_on(target, None);
+}
+
+/// Compare with native code for a processor of `level`, or for this host.
+fn compare_on(target: Target, level: Option<HostLevel>) {
+    on_level(level, || compare_programs(target, &host_name(level)));
+}
+
+fn compare_programs(target: Target, host: &str) {
+    let seed = setting("RAX_MIX_SEED", SEED);
+    let count = setting("RAX_MIX_COUNT", PROGRAMS);
+    let mut pool = Pool::new(target, seed);
+    let mut random = Random(seed ^ 0xC0DE);
+    let (first, last) = match target.machine {
+        Mode::Long | Mode::Protected32 => (0x10_0000, 0x1F_F000),
+        Mode::Real16 => (0x4000, 0x8000),
+    };
+    let mut pair = Pair::new(target);
+    let mut pc = first;
+    let (mut retired, mut chained, mut complete, mut failures) = (0, 0, 0, Vec::new());
+    for index in 0..count {
+        if pc + 2 * SPACING > last {
+            pair = Pair::new(target);
+            pc = first;
+        }
+        let entry = pc + below(&mut random, 0x40) as u64;
+        pc += SPACING + 0x40;
+        let environment = Environment::new(target, &mut random);
+        pool.apx = environment.apx;
+        pool.common = !pool.apx && index % 2 == 0;
+        pool.controls = environment.controls;
+        let program = Program {
+            body: pool.items(2 + index as usize % 9, true),
+            callee: pool.items(1 + index as usize % 4, false),
+            iterations: 1 + below(&mut random, 9) as u8,
+            released: pick(&mut random, &[0, 0, 0, 8]),
+            environment,
+        };
+        match run(&mut pair, target, &program, entry) {
+            Ok(outcome) => {
+                retired += outcome.retired;
+                chained += outcome.chained;
+                complete += u64::from(outcome.reached_end);
+                if !outcome.reached_end {
+                    pair = Pair::new(target);
+                }
+            }
+            Err(found) => {
+                let (shorter, message) = minimize(target, entry, &program);
+                failures.push(format!(
+                    "program={index} pc={entry:#x} {found:#?}\nshortest: body {:02x?}\n\
+                     callee {:02x?}\n{} iterations, RET {}, {:x?}\n{message:#?}",
+                    shorter.body,
+                    shorter.callee,
+                    shorter.iterations,
+                    shorter.released,
+                    shorter.environment
+                ));
+                pair = Pair::new(target);
+                if failures.len() >= 4 {
+                    break;
+                }
+            }
+        }
+    }
+    println!(
+        "[random-programs] {} host={host} seed={seed} programs={count} complete={complete} \
+         retired={retired} chained={chained}",
+        target.name()
+    );
+    assert!(
+        failures.is_empty(),
+        "{} seed={seed}:\n{}",
+        target.name(),
+        failures.join("\n\n")
+    );
+    assert!(complete > count / 5 && retired > 10 * count);
+    // Verification compares regions one by one and does not chain them.
+    let chains = std::env::var_os("RAX_JIT_VERIFY").is_none();
+    assert!(chained > count || !chains, "{chained}");
+}
+
+#[test]
+fn a_rotate_of_apx_keeps_the_registers_of_the_loop() {
+    let target = Target {
+        machine: Mode::Long,
+        code: Mode::Long,
+    };
+    for slices in 0..64u64 {
+        let program = Program {
+            // {NF} ROR RAX, [RBX], 1
+            body: vec![Item::Instruction(
+                vec![0x62, 0xF4, 0xFF, 0x1C, 0xC1, 0x0B, 0x01],
+                false,
+            )],
+            callee: Vec::new(),
+            iterations: 4,
+            released: 0,
+            environment: Environment {
+                bases: [0; 6],
+                protected: true,
+                other_stack_size: false,
+                alignment_checks: false,
+                apx: true,
+                controls: Controls::Off,
+                smap: false,
+                other_gs_base: 0,
+                state: 0x0DD3_B76C_B80C_0EC1,
+                slices: slices.wrapping_mul(0x9E37_79B9_7F4A_7C15),
+            },
+        };
+        if let Err(found) = run(&mut Pair::new(target), target, &program, 0x10_0000) {
+            panic!("slices {slices}: {found:#?}");
+        }
+    }
+}
+
+/// Without the padding, a branch leads into the instruction behind it.
+#[test]
+fn every_branch_of_a_program_has_its_padding() {
+    for code in [Mode::Long, Mode::Protected32, Mode::Real16] {
+        let mut pool = Pool::new(
+            Target {
+                machine: code,
+                code,
+            },
+            SEED,
+        );
+        pool.common = true;
+        let mut branches = 0;
+        for _ in 0..4000 {
+            let Item::Instruction(bytes, _) = pool.instruction() else {
+                unreachable!("the pool returns instructions");
+            };
+            let is_padded = bytes.ends_with(&[NOP; 2]);
+            let insn = bytes.strip_suffix(&[NOP; 2]).unwrap_or(&bytes);
+            if has_relative_target(insn) {
+                let displacement = insn.iter().rfind(|&&byte| byte != 0);
+                let reaches_padding = displacement == Some(&2);
+                assert!(is_padded && reaches_padding, "{} {bytes:02x?}", code.name());
+                branches += 1;
+            }
+        }
+        assert!(branches > 10, "{} {branches}", code.name());
+    }
+}
+
+#[test]
+fn mode64_mixed_loops_match_the_interpreter() {
+    compare(Target {
+        machine: Mode::Long,
+        code: Mode::Long,
+    });
+}
+
+#[test]
+fn mode64_mixed_loops_match_the_interpreter_without_avx() {
+    let target = Target {
+        machine: Mode::Long,
+        code: Mode::Long,
+    };
+    compare_on(target, Some(HostLevel::Sse42));
+}
+
+#[test]
+fn compatibility_mode_mixed_loops_match_the_interpreter() {
+    compare(Target {
+        machine: Mode::Long,
+        code: Mode::Protected32,
+    });
+}
+
+#[test]
+fn mode32_mixed_loops_match_the_interpreter() {
+    compare(Target {
+        machine: Mode::Protected32,
+        code: Mode::Protected32,
+    });
+}
+
+#[test]
+fn mode16_mixed_loops_match_the_interpreter() {
+    compare(Target {
+        machine: Mode::Real16,
+        code: Mode::Real16,
+    });
+}

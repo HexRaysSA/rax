@@ -68,6 +68,37 @@ fn arm32_long_runs_stop_at_the_guest_wait() {
 }
 
 #[test]
+fn arm32_code_written_between_runs_takes_effect() {
+    // subs r0,r0,#2 in place of the loop's subs r0,r0,#1.
+    for (mode, code, decrement, changed) in [
+        (
+            RAX_MODE_ARM,
+            A32_LOOP,
+            0x1004,
+            &[0x02, 0x00, 0x50, 0xe2][..],
+        ),
+        (RAX_MODE_THUMB, T32_LOOP, 0x1004, &[0x80, 0x1e][..]),
+    ] {
+        let e = open(RaxArch::Arm, mode);
+        unsafe {
+            write(e, 0x1000, code);
+            assert_eq!(rax_emu_start(e, 0x1000, RAX_NO_ADDR, 0, 0), RaxStatus::Ok);
+            assert_eq!(last_exit(e).value, 80_002);
+            write(e, decrement, changed);
+            assert_eq!(rax_emu_start(e, 0x1000, RAX_NO_ADDR, 0, 0), RaxStatus::Ok);
+            let x = last_exit(e);
+            assert_eq!(
+                (x.reason, x.value),
+                (RAX_STOP_HLT, 40_002),
+                "mode {mode:#x}"
+            );
+            assert_eq!(rd_u64(e, ARM_R0), 0);
+        }
+        rax_engine_close(e);
+    }
+}
+
+#[test]
 fn arm32_fp_admission_reaches_the_guest_undefined_vector() {
     for (mode, code) in [
         // VCMLA.F16 D0,D0,D0[0],#0 requires FEAT_FCMA, absent in this engine.

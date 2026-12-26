@@ -169,6 +169,18 @@ impl SmirInterpreter {
                 });
             }
             OpKind::EbpfInstruction { .. } => {}
+            OpKind::ArmHost(_) | OpKind::ArmHostAccess(_) => {
+                ctx.request_exit(ExitReason::Unsupported {
+                    addr: op.guest_pc,
+                    operation: "AArch64 instruction for an AArch64 host",
+                });
+            }
+            OpKind::ArmRuntime(_) => {
+                ctx.request_exit(ExitReason::Unsupported {
+                    addr: op.guest_pc,
+                    operation: "AArch64 operation on the CPU that entered native code",
+                });
+            }
             OpKind::Syscall { num, args } => {
                 let num_val = ctx.read_vreg(*num);
                 let arg_vals: Vec<u64> = args.iter().map(|a| ctx.read_vreg(*a)).collect();

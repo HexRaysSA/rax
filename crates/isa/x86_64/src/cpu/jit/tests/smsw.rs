@@ -213,7 +213,7 @@ fn jit_smsw_umip_guard_precedes_memory_and_memory_fault_restarts_exactly() {
 }
 
 #[test]
-fn jit_rejects_smsw_outside_cs_l_and_preserves_direct_mode_widths() {
+fn jit_smsw_outside_cs_l_uses_the_operand_size_of_the_code_segment() {
     for (db, code, expected) in [
         (true, &[0x0F, 0x01, 0xE0, 0xEB, 0x00, 0xF4][..], 0x0005_0033),
         (
@@ -227,11 +227,12 @@ fn jit_rejects_smsw_outside_cs_l_and_preserves_direct_mode_widths() {
         compatibility.sregs.cs.l = false;
         compatibility.sregs.cs.db = db;
         compatibility.regs.rax = 0xAAAA_BBBB_CCCC_DDDD;
-        assert!(
-            compatibility.jit_compile_region().unwrap().is_none(),
-            "compatibility-mode SMSW must retain direct width/address semantics"
-        );
-        assert!(compatibility.step().unwrap().is_none());
+        let region = compatibility
+            .jit_compile_region()
+            .unwrap()
+            .expect("compatibility-mode SMSW runs natively");
+        compatibility.jit_run_region_native(&region);
+        assert_eq!(compatibility.regs.rip, 5, "CS.D={db}");
         assert_eq!(compatibility.regs.rax, expected, "CS.D={db}");
     }
 }

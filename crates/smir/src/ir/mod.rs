@@ -10,6 +10,7 @@ pub mod memory;
 pub mod ops;
 mod trap;
 pub mod types;
+pub mod validate;
 mod x86_mode;
 mod x86_native_replay;
 mod x86_retirement;

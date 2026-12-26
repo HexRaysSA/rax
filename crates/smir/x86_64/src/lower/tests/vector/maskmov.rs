@@ -39,6 +39,7 @@ fn lower_lifted_maskmovdqu(
     ));
 
     let mut lowerer = X86_64Lowerer::new();
+    lowerer.set_inline_shared_code(true);
     lowerer.set_mem_helpers(true);
     lowerer.set_preserve_vector_mem_helpers(preserve_vectors);
     let result = lowerer

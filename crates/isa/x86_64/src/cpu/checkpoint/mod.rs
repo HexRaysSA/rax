@@ -160,6 +160,7 @@ impl Context {
         target.validate_checkpoint_quiescence()?;
         let mut cpu = X86_64Vcpu::new(self.id, target.mmu.checkpoint_memory());
         cpu.mmu = self.mmu.prepare(&target.mmu)?;
+        cpu.checks_vector_enables = target.checks_vector_enables;
         cpu.apic_base = self.apic_base;
         cpu.nmi_blocked = self.nmi_blocked;
         cpu.regs = self.regs;
@@ -333,10 +334,13 @@ impl X86_64Vcpu {
                 any(target_arch = "x86_64", target_arch = "aarch64")
             ))]
                 jit_cache: _,
-            #[cfg(all(feature = "smir-jit", target_arch = "x86_64"))]
+            #[cfg(all(
+                feature = "smir-jit",
+                any(target_arch = "x86_64", target_arch = "aarch64")
+            ))]
                 jit_translations: _,
-            #[cfg(all(feature = "smir-jit", target_arch = "x86_64"))]
-                jit_translation_bytes: _,
+            #[cfg(all(feature = "smir-jit", target_arch = "aarch64"))]
+                jit_host: _,
             #[cfg(all(
                 feature = "smir-jit",
                 any(target_arch = "x86_64", target_arch = "aarch64")
@@ -375,6 +379,10 @@ impl X86_64Vcpu {
                 jit_call_depth: _,
             jit_mem,
             jit_call,
+            #[cfg(all(feature = "smir-jit", target_arch = "x86_64"))]
+                jit_chained_calls: _,
+            #[cfg(all(feature = "smir-jit", target_arch = "x86_64"))]
+                jit_chain: _,
             jit_callout_exit,
             jit_strict_host: _,
             #[cfg(all(feature = "smir-jit", target_arch = "x86_64"))]
@@ -389,7 +397,15 @@ impl X86_64Vcpu {
             user,
             jit_disabled_by_embedder,
             jit_pc_bounds: _,
+            // Every batch of instructions sets it.
+            attempted_rip: _,
+            // Its users only compare values from before and after a batch.
+            exception_entries: _,
+            #[cfg(test)]
+                interpreted: _,
             kick: _,
+            // The embedder of the target selects the checks.
+            checks_vector_enables: _,
         } = self;
         #[cfg(feature = "debug")]
         let debug = Some({

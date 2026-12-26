@@ -40,6 +40,12 @@ pub(super) struct InstructionGraph {
 mod fault_tests;
 
 impl AArch64Cpu {
+    /// Whether FPCR selects alternate handling of vector registers with FIZ, AH
+    /// or NEP. Native code does not implement it, not even for `FABS` and `FNEG`.
+    pub(super) fn alternates_fp(&self) -> bool {
+        self.fpcr & crate::aarch64::execute::math::FPCR_ALTERNATE != 0
+    }
+
     /// Cold or ineligible instructions retain the precise interpreter frontier.
     /// Each attempted hot PC has an independent bounded-mode cache key. A self
     /// branch returns after one retirement rather than spinning inside native code.
@@ -47,6 +53,7 @@ impl AArch64Cpu {
         if self.execution.disabled
             || self.aarch32.is_some()
             || self.fp_traps_enabled()
+            || self.alternates_fp()
             || self.instruction_debug_armed()
         {
             return false;
@@ -223,6 +230,8 @@ impl AArch64Cpu {
         };
         let mut function = SmirFunction::new(FunctionId(0), block.id, pc);
         function.attrs.preserve_interpreter_frontiers = true;
+        // The interpreter repeats an instruction whose access was refused.
+        function.attrs.precise_memory_exits = true;
         function.add_block(block);
         for (&id, &pc) in &exits {
             let mut frontier = SmirBlock::new(id, pc);

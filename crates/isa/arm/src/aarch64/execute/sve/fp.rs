@@ -134,6 +134,7 @@ impl AArch64Cpu {
                     (m >> (e * 32)) as u32
                 };
                 let res = f16_dotadd((a >> (e * 32)) as u32, (n >> (e * 32)) as u32, m_pair);
+                let res = fp_default_nan_with_fpcr(4, res.into(), self.fpcr);
                 r |= (res as u128) << (e * 32);
             }
             self.v[zd] = r;
@@ -215,23 +216,12 @@ impl AArch64Cpu {
                 .unwrap_or_else(|| {
                     fp_muladd_bits_with_fpcr(aa as u64, nn as u64, mm as u64, 32, self.fpcr) as u32
                 });
-                let mut status = if bf && self.fpcr & FPCR_AH != 0 {
-                    0
+                let status = if bf {
+                    bfmlal_status(aa_raw as u32, nn_raw as u32, mm_raw as u32, r, self.fpcr)
                 } else {
                     fp_status_fma(4, aa as u64, nn as u64, mm as u64, r as u64)
                 };
-                if !(bf && self.fpcr & FPCR_AH != 0)
-                    && bf
-                    && fp_fz_fma_output(4, aa as u64, nn as u64, mm as u64, r as u64, self.fpcr)
-                        .is_some()
-                {
-                    status &= !FPSR_IXC;
-                }
-                let input_status = if bf {
-                    bfmlal_f32_input_status(aa_raw, self.fpcr)
-                        | bfmlal_f32_input_status(nn_raw, self.fpcr)
-                        | bfmlal_f32_input_status(mm_raw, self.fpcr)
-                } else if ah_nan_result.is_some() {
+                let input_status = if bf || ah_nan_result.is_some() {
                     0
                 } else {
                     fp_fz_input_status(4, aa_raw, self.fpcr)
@@ -320,23 +310,12 @@ impl AArch64Cpu {
                 .unwrap_or_else(|| {
                     fp_muladd_bits_with_fpcr(aa as u64, nn as u64, mm as u64, 32, self.fpcr) as u32
                 });
-                let mut status = if bf && self.fpcr & FPCR_AH != 0 {
-                    0
+                let status = if bf {
+                    bfmlal_status(aa_raw as u32, nn_raw as u32, mm_raw as u32, r, self.fpcr)
                 } else {
                     fp_status_fma(4, aa as u64, nn as u64, mm as u64, r as u64)
                 };
-                if !(bf && self.fpcr & FPCR_AH != 0)
-                    && bf
-                    && fp_fz_fma_output(4, aa as u64, nn as u64, mm as u64, r as u64, self.fpcr)
-                        .is_some()
-                {
-                    status &= !FPSR_IXC;
-                }
-                let input_status = if bf {
-                    bfmlal_f32_input_status(aa_raw, self.fpcr)
-                        | bfmlal_f32_input_status(nn_raw, self.fpcr)
-                        | bfmlal_f32_input_status(mm_raw, self.fpcr)
-                } else if ah_nan_result.is_some() {
+                let input_status = if bf || ah_nan_result.is_some() {
                     0
                 } else {
                     fp_fz_input_status(4, aa_raw, self.fpcr)
@@ -365,19 +344,23 @@ impl AArch64Cpu {
                     if !self.config.features.contains(ArmFeatures::SVE_F32MM) {
                         return Ok(CpuExit::Undefined(insn));
                     }
+                    // FPMatMulAdd: every product and sum is rounded.
                     let (n, m, a) = (self.v[zn], self.v[zm], self.v[zd]);
-                    let f = |v: u128, i: u32| f32::from_bits((v >> (i * 32)) as u32);
-                    let (n00, n01, n10, n11) = (f(n, 0), f(n, 1), f(n, 2), f(n, 3));
-                    let (m00, m01, m10, m11) = (f(m, 0), f(m, 1), f(m, 2), f(m, 3));
-                    let d = [
-                        f(a, 0) + (n00 * m00 + n01 * m01),
-                        f(a, 1) + (n00 * m10 + n01 * m11),
-                        f(a, 2) + (n10 * m00 + n11 * m01),
-                        f(a, 3) + (n10 * m10 + n11 * m11),
-                    ];
+                    let f = |v: u128, i: u32| (v >> (i * 32)) as u32;
+                    let mut compute = |kind, x, y| {
+                        let r = fp_three_same_f32_with_fpcr(kind, x, y, 0, self.fpcr);
+                        let (x, y, bits) = (u64::from(x), u64::from(y), u64::from(r));
+                        self.fpsr |=
+                            fp_three_same_status_with_fpcr(4, kind, x, y, 0, bits, self.fpcr);
+                        r
+                    };
                     let mut r = 0u128;
-                    for (i, v) in d.iter().enumerate() {
-                        r |= (v.to_bits() as u128) << (i * 32);
+                    for i in 0..4 {
+                        let (row, column) = (i & 2, i << 1 & 2);
+                        let first = compute(FpKind::Mul, f(n, row), f(m, column));
+                        let second = compute(FpKind::Mul, f(n, row + 1), f(m, column + 1));
+                        let sum = compute(FpKind::Add, first, second);
+                        r |= u128::from(compute(FpKind::Add, f(a, i), sum)) << (i * 32);
                     }
                     self.v[zd] = r;
                     return Ok(CpuExit::Continue);
@@ -777,27 +760,29 @@ impl AArch64Cpu {
                 let x = fp_estimate_input_with_fpcr(raw, (esz * 8) as u32, self.fpcr);
                 let r = match esz {
                     2 => {
-                        (if rsqrt {
+                        let estimate = if rsqrt {
                             fp16_rsqrte_with_fpcr(x as u16, self.fpcr)
                         } else {
-                            fp16_recpe(x as u16)
-                        }) as u64
+                            fp16_recpe(x as u16, self.fpcr)
+                        };
+                        fp16_flush_output_with_fpcr(estimate, self.fpcr) as u64
                     }
                     4 => {
                         (if rsqrt {
                             fp_rsqrt_estimate_f32_with_fpcr(x as u32, self.fpcr)
                         } else {
-                            fp_recip_estimate_f32(x as u32)
+                            fp_recip_estimate_f32(x as u32, self.fpcr)
                         }) as u64
                     }
                     _ => {
                         if rsqrt {
                             fp_rsqrt_estimate_f64_with_fpcr(x, self.fpcr)
                         } else {
-                            fp_recip_estimate_f64(x)
+                            fp_recip_estimate_f64(x, self.fpcr)
                         }
                     }
                 };
+                let r = fp_flush_output_bits_with_fpcr(r, (esz * 8) as u32, self.fpcr);
                 self.fpsr |= fp_status_estimate_with_fpcr(esz, rsqrt, raw, r, self.fpcr);
                 write_elem(&mut dst, off, esz, r);
             }
@@ -1045,13 +1030,14 @@ impl AArch64Cpu {
             let mut dst = [0u8; 16];
             for e in 0..(16 / esize) {
                 let off = e * esize;
-                let lo = sve_fp_combine(
-                    FpKind::MaxNm,
-                    esize,
-                    read_elem(&n, off, esize),
-                    read_elem(&d, off, esize),
-                );
-                let r = sve_fp_combine(FpKind::MinNm, esize, lo, read_elem(&m, off, esize));
+                let mut combine = |kind, x, y| {
+                    let r = sve_fp_combine_with_fpcr(kind, esize, x, y, self.fpcr);
+                    self.fpsr |= fp_status_binop_with_fpcr(esize, kind, x, y, r, self.fpcr);
+                    r
+                };
+                let [n, d, m] = [&n, &d, &m].map(|register| read_elem(register, off, esize));
+                let lower = combine(FpKind::MaxNm, n, d);
+                let r = combine(FpKind::MinNm, lower, m);
                 write_elem(&mut dst, off, esize, r);
             }
             self.v[zd] = u128::from_le_bytes(dst);
@@ -1224,7 +1210,7 @@ impl AArch64Cpu {
             0b01101 => (FpKind::Div, false),
             0b11000 => (FpKind::Add, false),   // FADD #0.5/#1.0
             0b11001 => (FpKind::Sub, false),   // FSUB #0.5/#1.0
-            0b11010 => (FpKind::Mul, false),   // FMUL #0.5/#1.0
+            0b11010 => (FpKind::Mul, false),   // FMUL #0.5/#2.0
             0b11011 => (FpKind::Sub, true),    // FSUBR #0.5/#1.0
             0b11100 => (FpKind::MaxNm, false), // FMAXNM #0.0/#1.0
             0b11101 => (FpKind::MinNm, false), // FMINNM #0.0/#1.0
@@ -1236,7 +1222,11 @@ impl AArch64Cpu {
         let scalar = if immediate_scalar {
             let one = (insn >> 5) & 1 == 1;
             let zero = opc5 >= 0b11100 && !one;
+            let two = opc5 == 0b11010 && one;
             Some(match (esize, zero, one) {
+                (2, _, _) if two => 0x4000,
+                (4, _, _) if two => 0x4000_0000,
+                (8, _, _) if two => 0x4000_0000_0000_0000,
                 (2, true, _) => 0,
                 (2, false, false) => 0x3800,
                 (2, false, true) => 0x3c00,
@@ -1520,7 +1510,7 @@ impl AArch64Cpu {
                     if self.fpcr & FPCR_AH == 0 {
                         status |= fp_fz_input_status(esize, lane, self.fpcr);
                     }
-                    (sve_fp_recpx(esize, a), status)
+                    (sve_fp_recpx(esize, a, self.fpcr), status)
                 }
                 m if m < 0b01000 => {
                     let Some((trk, fp16m)) = rint(m) else {

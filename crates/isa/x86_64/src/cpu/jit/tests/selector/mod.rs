@@ -1210,11 +1210,13 @@ fn jit_callout_lldt_then_native_sldt_uses_authoritative_selector_and_verifies() 
     vcpu.regs.rsp = 0x8000;
     vcpu.set_jit_mem(true);
     vcpu.set_jit_call(true);
+    vcpu.set_jit_chained_calls(false);
 
     let region = vcpu
         .jit_compile_region()
         .expect("compile CALL/LLDT/SLDT region")
         .expect("selector read after interpreter callout must remain native");
+    settle_source(&mut vcpu, &region);
     vcpu.jit_run_region_verified(&region);
 
     assert_eq!(vcpu.sregs.ldt.selector, 0x10);
@@ -1227,7 +1229,7 @@ fn jit_callout_lldt_then_native_sldt_uses_authoritative_selector_and_verifies() 
 }
 
 #[test]
-fn jit_rejects_selector_stores_outside_cs_l_and_direct_preserves_mode_widths() {
+fn jit_selector_stores_outside_cs_l_use_the_operand_size_of_the_code_segment() {
     for (db, code, expected) in [
         (true, &[0x0F, 0x00, 0xC0, 0xEB, 0x00, 0xF4][..], 0x1357),
         (
@@ -1241,11 +1243,12 @@ fn jit_rejects_selector_stores_outside_cs_l_and_direct_preserves_mode_widths() {
         compatibility.sregs.cs.l = false;
         compatibility.sregs.cs.db = db;
         compatibility.regs.rax = 0xAAAA_BBBB_CCCC_DDDD;
-        assert!(
-            compatibility.jit_compile_region().unwrap().is_none(),
-            "compatibility-mode SLDT must retain direct width/address semantics"
-        );
-        assert!(compatibility.step().unwrap().is_none());
+        let region = compatibility
+            .jit_compile_region()
+            .unwrap()
+            .expect("compatibility-mode SLDT runs natively");
+        compatibility.jit_run_region_native(&region);
+        assert_eq!(compatibility.regs.rip, 5, "CS.D={db}");
         assert_eq!(compatibility.regs.rax, expected, "CS.D={db}");
     }
 }

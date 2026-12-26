@@ -1,7 +1,12 @@
 //! GSC platform-aware execution and guest control.
+use std::ops::ControlFlow;
+
+use super::native::HartMemory;
 use super::*;
+use crate::riscv::cpu::execution::run_steps;
 use rax_checkpoint::resources::{CheckpointResource, PreparedResources, ResourceKey};
 use rax_checkpoint::{CheckpointPublication, CpuPublication};
+use rax_contracts::RetirementRun;
 use rax_contracts::backend_context::{BackendContext, GSC_CONTEXT};
 use rax_state::x86_64::emulator::EmulatorState;
 
@@ -44,7 +49,10 @@ impl GscVcpu {
             time: time_cell.clone(),
             crypto_trace: std::env::var("RAX_GSC_CRYPTO_TRACE").is_ok(),
         };
-        let cpu = RiscVCpu::new(RiscVConfig::rv32(Isa::ti50()), Box::new(bridge.clone()));
+        let cpu = RiscVCpu::new(
+            RiscVConfig::rv32(Isa::ti50()),
+            Box::new(HartMemory::new(bridge.clone())),
+        );
         GscVcpu {
             id,
             cpu,
@@ -118,7 +126,7 @@ impl GscVcpu {
         self.shared.lock().unwrap().console.clone()
     }
 
-    fn sync_machine_external_irq(&mut self) {
+    pub(super) fn sync_machine_external_irq(&mut self) {
         let (meip, compare) = {
             let sh = self.shared.lock().unwrap();
             (
@@ -375,17 +383,10 @@ impl GscVcpu {
 }
 
 impl GscVcpu {
-    /// One platform action, completing at most one guest instruction. Host hooks
-    /// yield without retirement rather than hiding an unbounded retry loop.
-    fn step_platform(&mut self) -> Result<Option<VcpuExit>> {
-        self.finish_publication()?;
-        if self.halted {
-            return Ok(Some(VcpuExit::Hlt));
-        }
-        self.sync_machine_external_irq();
-        let pc = self.cpu.pc();
-        self.pc_cell.store(pc, Ordering::Relaxed);
-        self.time_cell.store(self.cpu.instret(), Ordering::Relaxed);
+    /// Act on the instruction at `pc` before it executes. `Break` yields without
+    /// executing it. A slice includes this instruction only if `pc` is not in
+    /// the list of [`prepare_slices`](Self::prepare_slices).
+    pub(super) fn run_hooks(&mut self, pc: u64) -> ControlFlow<Option<VcpuExit>> {
         // Runtime PLT_RST_L deassert event: once the firmware has settled at
         // the idle WFI with the AP held in reset, deassert PLT_RST_L (drive
         // GPIO bank0 bit11 high) and pulse a GPIO wake so the kernel leaves
@@ -413,7 +414,7 @@ impl GscVcpu {
                     "[gsc] runtime event: PLT_RST_L deasserted (host powering on); \
                      warm-resetting so the GSC re-boots AP-on"
                 );
-                return Ok(self.take_reset());
+                return ControlFlow::Break(self.take_reset());
             }
         }
         // Entropy: intercept the TPM randomness primitives and fill their
@@ -426,7 +427,7 @@ impl GscVcpu {
             )
             && self.maybe_fill_random(pc)
         {
-            return Ok(None);
+            return ControlFlow::Break(None);
         }
         // TPM command injection. `yield` mode (default) plants each command
         // into the firmware TPM task at its command-wait yield so the task
@@ -454,9 +455,9 @@ impl GscVcpu {
                 if self.tpm.awaiting && pc == TPM_RESPONSE_SEND {
                     if self.capture_tpm_response() {
                         self.halted = true;
-                        return Ok(Some(VcpuExit::Shutdown));
+                        return ControlFlow::Break(Some(VcpuExit::Shutdown));
                     }
-                    return Ok(None);
+                    return ControlFlow::Break(None);
                 }
                 // Plant the next command at the task's command-wait yield.
                 // When a runtime PLT_RST event is configured, wait until the
@@ -474,7 +475,7 @@ impl GscVcpu {
                         let cmd = self.tpm_cmds[self.tpm.next].clone();
                         self.plant_tpm_command(&cmd);
                         self.cpu.set_pc(TPM_TASK_YIELD_NEXT);
-                        return Ok(None);
+                        return ControlFlow::Break(None);
                     }
                 }
             } else if self.tpm.in_call {
@@ -492,9 +493,9 @@ impl GscVcpu {
                 if pc == TPM_CALL_SENTINEL {
                     if self.finish_tpm_call() {
                         self.halted = true;
-                        return Ok(Some(VcpuExit::Shutdown));
+                        return ControlFlow::Break(Some(VcpuExit::Shutdown));
                     }
-                    return Ok(None);
+                    return ControlFlow::Break(None);
                 }
                 // Off-the-rails guard: firmware code lives in the flash XIP
                 // window (>= 0x80000). A jump below it (e.g. a null upcall
@@ -511,7 +512,7 @@ impl GscVcpu {
                         self.tpm.next + 1
                     );
                     self.halted = true;
-                    return Ok(Some(VcpuExit::Shutdown));
+                    return ControlFlow::Break(Some(VcpuExit::Shutdown));
                 }
                 if self
                     .cpu
@@ -524,7 +525,7 @@ impl GscVcpu {
                         self.tpm.next + 1
                     );
                     self.halted = true;
-                    return Ok(Some(VcpuExit::Shutdown));
+                    return ControlFlow::Break(Some(VcpuExit::Shutdown));
                 }
             } else if self.tpm.next < self.tpm_cmds.len() && pc == self.tpm_trigger {
                 let booted = {
@@ -534,14 +535,14 @@ impl GscVcpu {
                 if booted {
                     let cmd = self.tpm_cmds[self.tpm.next].clone();
                     self.begin_tpm_call(&cmd);
-                    return Ok(None);
+                    return ControlFlow::Break(None);
                 }
             }
         }
         // Diagnostic: log each GPIO pin sample (`sub_A2F30` @0xa2f38 has the
         // resolved bank base in a0 and the bit index in s0) to map signals
         // like plt_rst_l / ccd_mode_l to their (bank, bit).
-        if pc == 0xa2f38 && std::env::var("RAX_GSC_GPIO_TRACE").is_ok() {
+        if pc == GPIO_SAMPLE && std::env::var("RAX_GSC_GPIO_TRACE").is_ok() {
             eprintln!(
                 "[gpio] sample bank={:#x} bit={} ra={:#x}",
                 self.cpu.x(10),
@@ -549,14 +550,14 @@ impl GscVcpu {
                 self.cpu.x(1)
             );
         }
-        if self.ap_ro_stub && pc == 0xce910 {
+        if self.ap_ro_stub && pc == AP_RO_DIGEST_COPY {
             let sp = self.cpu.x(2);
             let mut expected = [0u8; 0x40];
             if self.cpu.read_memory(sp + 0x40, &mut expected).is_ok() {
                 let _ = self.cpu.write_memory(sp, &expected);
             }
         }
-        if self.ap_ro_crypto_stub && pc == 0xb2904 {
+        if self.ap_ro_crypto_stub && pc == AP_RO_HASH_COPY {
             let sp = self.cpu.x(2);
             let mut ptr = [0u8; 4];
             if self.cpu.read_memory(sp + 0x68, &mut ptr).is_ok() {
@@ -567,7 +568,7 @@ impl GscVcpu {
                 }
             }
         }
-        if self.ap_ro_crypto_stub && pc == 0xb1efe {
+        if self.ap_ro_crypto_stub && pc == CRYPTO_DIGEST_COPY {
             let actual = self.cpu.x(18); // s2
             let actual_len = self.cpu.x(19); // s3
             let expected = self.cpu.x(21); // s5
@@ -579,7 +580,7 @@ impl GscVcpu {
                 }
             }
         }
-        if self.ap_ro_stub && pc == 0xb7462 {
+        if self.ap_ro_stub && pc == AP_RO_VERIFY_RETURN {
             // Kernel AP-RO verification returns here after reading AP
             // flash/GVD data over the AP SPI host. Without a real AP flash
             // image signed for this production root, the standalone
@@ -587,7 +588,7 @@ impl GscVcpu {
             // and lets the firmware's normal success path run.
             self.cpu.set_x(10, 0);
         }
-        if self.print_trace && matches!(pc, 0xce272 | 0x14e272) {
+        if self.print_trace && PRINT_ENTRIES.contains(&pc) {
             let ptr = self.cpu.x(10);
             let len = self.cpu.x(11).min(96) as usize;
             let mut buf = vec![0u8; len];
@@ -735,7 +736,7 @@ impl GscVcpu {
             }
             if self.break_stop {
                 self.halted = true;
-                return Ok(Some(VcpuExit::Unknown(format!(
+                return ControlFlow::Break(Some(VcpuExit::Unknown(format!(
                     "gsc breakpoint stop at {pc:#x}"
                 ))));
             }
@@ -743,12 +744,16 @@ impl GscVcpu {
         if self.cfg.trace == Trace::Insn {
             eprintln!("[gsc] {:#010x}: {}", self.cpu.pc(), self.cpu.disasm_pc());
         }
-        let exit = self.cpu.step();
+        ControlFlow::Continue(())
+    }
+
+    /// Handle the exit of the last executed instruction.
+    pub(super) fn complete_step(&mut self, exit: RiscVExit) -> Option<VcpuExit> {
         // A firmware-requested warm reset reboots the hart in place; the
         // next iteration then fetches from the entry point. `take_reset`
         // returns `Some` only when the reboot guard trips.
         if let Some(reset_exit) = self.take_reset() {
-            return Ok(Some(reset_exit));
+            return Some(reset_exit);
         }
         match exit {
             RiscVExit::Continue => {}
@@ -761,7 +766,8 @@ impl GscVcpu {
                 if self.syscall_trace {
                     let x = |i: u8| self.cpu.x(i);
                     eprintln!(
-                        "[gsc] {pc:#010x} ecall a0={:#x} a1={:#x} a2={:#x} a3={:#x} a4={:#x} a5={:#x} a6={:#x} a7={:#x}",
+                        "[gsc] {:#010x} ecall a0={:#x} a1={:#x} a2={:#x} a3={:#x} a4={:#x} a5={:#x} a6={:#x} a7={:#x}",
+                        self.cpu.pc(),
                         x(10),
                         x(11),
                         x(12),
@@ -790,24 +796,33 @@ impl GscVcpu {
                     self.cpu.set_x(12, 0);
                     self.cpu.set_x(13, 0);
                     self.cpu.set_pc(self.cpu.pc() + 4);
-                    return Ok(None);
+                    return None;
                 }
                 self.cpu.deliver_ecall_trap();
             }
             RiscVExit::Ebreak => {
                 self.halted = true;
-                return Ok(Some(VcpuExit::Debug));
+                return Some(VcpuExit::Debug);
             }
             RiscVExit::Trap(t) => {
                 self.halted = true;
-                return Ok(Some(self.trap_exit(t)));
+                return Some(self.trap_exit(t));
             }
         }
-        Ok(None)
+        None
     }
 }
 
 impl VCpu for GscVcpu {
+    #[cfg(all(
+        any(test, feature = "test-instrumentation"),
+        feature = "smir-jit",
+        any(target_arch = "x86_64", target_arch = "aarch64")
+    ))]
+    fn bounded_native_test_count(&self) -> u64 {
+        self.cpu.jit_stats().native_executions
+    }
+
     fn required_private_checkpoint_kind(&self) -> Option<u32> {
         Some(GSC_CONTEXT)
     }
@@ -871,12 +886,21 @@ impl VCpu for GscVcpu {
     }
 
     fn run(&mut self) -> Result<VcpuExit> {
-        for _ in 0..MAX_ITERS {
-            if let Some(exit) = self.step_platform()? {
+        self.prepare_slices();
+        let mut remaining = MAX_ITERS;
+        while remaining != 0 {
+            let step = self.step_slice(remaining)?;
+            if let Some(exit) = step.exit {
                 return Ok(exit);
             }
+            remaining = remaining.saturating_sub(step.steps);
         }
         Ok(VcpuExit::Hlt)
+    }
+
+    fn run_retirement_budget(&mut self, budget: u64) -> Result<RetirementRun> {
+        self.prepare_slices();
+        Ok(run_steps(self, budget, Self::step_slice))
     }
 
     fn get_state(&self) -> Result<CpuState> {
@@ -930,6 +954,6 @@ impl VCpu for GscVcpu {
     }
 
     fn step_insn(&mut self) -> Result<Option<VcpuExit>> {
-        self.step_platform()
+        self.step_slice(1).map(|step| step.exit)
     }
 }

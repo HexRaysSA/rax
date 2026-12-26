@@ -101,10 +101,14 @@ pub struct X86_64Lifter {
     /// When set under `interpreter_frontiers`, keep near memory-indirect
     /// `JMP [mem]` (`FF /4`) inside the lifted CFG for native dynamic-exit lowering.
     native_indirect_branch_mem: bool,
-    /// When set under `interpreter_frontiers`, keep near `RET` (`C3`/`C2 imm16`,
-    /// 64/32-bit operand width) inside the lifted CFG for native dynamic-exit
-    /// lowering instead of terminating before `RET`.
+    /// When set under `interpreter_frontiers`, keep near `RET` (`C3`/`C2 imm16`)
+    /// inside the lifted CFG for native dynamic-exit lowering instead of
+    /// terminating before `RET`.
     native_near_return: bool,
+    /// Emit an operation for `FWAIT`, `FNOP`, `FNENI`, `FNDISI` and `FNSETPM`.
+    x87_availability_checks: bool,
+    /// Check the alignment of the operands of all legacy SSE instructions.
+    sse_alignment_checks: bool,
     /// Synthetic trap blocks emitted by `ControlFlow::CondTrap` (e.g. `BOUND`/`INTO`)
     /// awaiting insertion into the lifted `SmirFunction`.
     pending_trap_blocks: Vec<SmirBlock>,
@@ -131,6 +135,8 @@ impl X86_64Lifter {
             native_indirect_branch: false,
             native_indirect_branch_mem: false,
             native_near_return: false,
+            x87_availability_checks: false,
+            sse_alignment_checks: false,
             pending_trap_blocks: Vec::new(),
         }
     }
@@ -189,10 +195,31 @@ impl X86_64Lifter {
         self.native_indirect_branch_mem = mem;
     }
 
-    /// Admit near `RET` (`C3`/`C2 imm16`, 64/32-bit operand width) into the
-    /// lifted CFG under `interpreter_frontiers` for native dynamic-exit lowering.
+    /// Admit near `RET` (`C3`/`C2 imm16`) into the lifted CFG under
+    /// `interpreter_frontiers` for native dynamic-exit lowering.
     pub fn set_native_near_return(&mut self, enabled: bool) {
         self.native_near_return = enabled;
+    }
+
+    /// Emit [`X86X87ControlKind::Wait`] for `FWAIT` and
+    /// [`X86X87ControlKind::NoOperation`] for `FNOP`, `FNENI`, `FNDISI` and
+    /// `FNSETPM`. These instructions have no effect except #NM and #MF, and
+    /// lift to no operation by default. A caller that does not check for these
+    /// exceptions itself needs the operations.
+    ///
+    /// [`X86X87ControlKind::Wait`]: crate::ir::ops::X86X87ControlKind::Wait
+    /// [`X86X87ControlKind::NoOperation`]: crate::ir::ops::X86X87ControlKind::NoOperation
+    pub fn set_x87_availability_checks(&mut self, enabled: bool) {
+        self.x87_availability_checks = enabled;
+    }
+
+    /// Emit [`OpKind::X86CheckAlignment`] for the 128-bit memory operand of every
+    /// legacy SSE instruction that raises #GP if it is not aligned. By default
+    /// only a part of these instructions has the check.
+    ///
+    /// [`OpKind::X86CheckAlignment`]: crate::ir::ops::OpKind::X86CheckAlignment
+    pub fn set_sse_alignment_checks(&mut self, enabled: bool) {
+        self.sse_alignment_checks = enabled;
     }
 }
 
@@ -218,6 +245,12 @@ fn x86_interpreter_frontier_control_flow(
     native_indirect_branch_mem: bool,
     native_near_return: bool,
 ) -> bool {
+    // A REX2 encoding starts with a guard that leaves the region without
+    // effects while APX is disabled.
+    let ops = match result.ops.split_first() {
+        Some((guard, rest)) if guard.is_x86_apx_guard() => rest,
+        _ => &result.ops[..],
+    };
     match &result.control_flow {
         ControlFlow::IndirectBranch { target }
             if matches!(
@@ -250,34 +283,39 @@ fn x86_interpreter_frontier_control_flow(
         }
         ControlFlow::IndirectBranch { target }
             if native_indirect_branch
-                && result.ops.is_empty()
+                && ops.is_empty()
                 && matches!(target, VReg::Arch(ArchReg::X86(reg)) if reg.gpr_index().is_some()) =>
         {
             false
         }
+        // A near CALL or JMP with a 16-bit target computes it in the block.
+        ControlFlow::IndirectBranch {
+            target: VReg::Virtual(_),
+        } if native_indirect_branch && mode != X86LiftMode::Mode64 => false,
         ControlFlow::IndirectBranchMem { addr }
-            if native_indirect_branch_mem
-                && result.ops.is_empty()
-                && addr.is_x86_state_backed_shape() =>
+            if native_indirect_branch_mem && ops.is_empty() && addr.is_x86_state_backed_shape() =>
         {
             false
         }
         ControlFlow::Return
             if native_near_return
-                && result.ops.len() == 2
+                && ops.len() == 2
                 && matches!(
-                    &result.ops[0].kind,
+                    &ops[0].kind,
                     OpKind::Load {
                         dst: VReg::Virtual(_),
                         width,
                         sign: SignExtend::Zero,
                         ..
-                    } if (*width == MemWidth::B8 && mode == X86LiftMode::Mode64)
-                        || (*width == MemWidth::B4 && mode == X86LiftMode::Mode32)
-                        || (*width == MemWidth::B2 && mode == X86LiftMode::Mode16)
+                    } if match mode {
+                        X86LiftMode::Mode64 => *width == MemWidth::B8,
+                        X86LiftMode::Mode32 | X86LiftMode::Mode16 => {
+                            matches!(width, MemWidth::B4 | MemWidth::B2)
+                        }
+                    }
                 )
                 && matches!(
-                    &result.ops[1].kind,
+                    &ops[1].kind,
                     OpKind::Add {
                         dst: VReg::Arch(ArchReg::X86(X86Reg::Rsp)),
                         src1: VReg::Arch(ArchReg::X86(X86Reg::Rsp)),

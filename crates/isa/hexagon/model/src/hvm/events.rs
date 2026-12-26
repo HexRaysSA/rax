@@ -8,7 +8,7 @@ use serde::{Deserialize, Serialize};
 const UM: u32 = 1 << 31;
 const IE: u32 = 1 << 30;
 const GOSP: usize = 2;
-const SP: usize = 29;
+pub(super) const SP: usize = 29;
 
 #[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub struct EventState {
@@ -21,6 +21,12 @@ pub struct EventState {
 impl EventState {
     pub(super) fn valid(&self) -> bool {
         self.base.is_none_or(|address| address & 3 == 0)
+    }
+
+    /// Whether the guest has registered its handlers. The first event
+    /// without them stops the processor.
+    pub fn has_handlers(&self) -> bool {
+        self.base.is_some()
     }
 }
 
@@ -150,13 +156,7 @@ impl Hvm {
             }
             3 => r[0] = u32::from(std::mem::replace(&mut state.ie, r[0] & 1 != 0)),
             4 => r[0] = u32::from(state.ie),
-            5 => {
-                r[0] = if let Some(ref cluster) = self.cluster.0 {
-                    cluster.intop(self.vp_id, r[0], r[1], r[2])
-                } else {
-                    self.interrupts.operation(r[0], r[1], r[2])
-                };
-            }
+            5 => r[0] = self.interrupt_operation(r[0], r[1], r[2]),
             13 => {
                 // A.2.1: whole-cache commands ignore R1 and R2. The
                 // uncached engines refetch after this solo packet.
@@ -176,23 +176,22 @@ impl Hvm {
                 r[1] = (self.time.timestamp >> 32) as u32;
             }
             15 => self.time.timestamp = u64::from(r[0]) | (u64::from(r[1]) << 32),
-            16 => return Ok(self.interrupts.wait(&mut r[0])),
+            16 => return Ok(self.wait_for_interrupt(&mut r[0])),
             17 => {
                 std::thread::yield_now();
             }
             18 => {
-                r[0] = if let Some(ref cluster) = self.cluster.0 {
-                    cluster.start_vp(r[0], r[1])
-                } else {
-                    u32::MAX
+                r[0] = match &self.cluster.0 {
+                    Some(cluster) => cluster.start_vp_on(r[0], r[1], self.map),
+                    None => u32::MAX,
                 };
             }
             19 => {
-                if let Some(ref cluster) = self.cluster.0 {
-                    cluster.stop_vp(self.vp_id);
-                }
                 state.stopped = true;
-                return Ok(Resume::Stop);
+                let Some(cluster) = &self.cluster.0 else {
+                    return Ok(Resume::Stop);
+                };
+                cluster.stop_vp(self.vp_id);
             }
             20 => r[0] = self.vp_id,
             21 => state.record.copy_from_slice(&r[..4]),

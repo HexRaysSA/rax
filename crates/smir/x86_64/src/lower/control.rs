@@ -47,6 +47,7 @@ impl X86_64Lowerer {
     }
 
     pub(crate) fn emit_epilogue_with_ret(&mut self, ret_imm: Option<u16>) {
+        self.emit_vector_frame(true);
         self.publish_frame_retirement();
         // Deallocate the frame with `lea rsp, [rsp + frame]` rather than
         // `mov rsp, rbp`. The block body is guest-controlled and owns all GPRs,
@@ -829,12 +830,7 @@ impl X86_64Lowerer {
 
             Terminator::IndirectBranch { target, .. } => {
                 if self.jit_fault_deopt_guards {
-                    let jmp_pc = self
-                        .block_guest_pcs
-                        .get(&source)
-                        .copied()
-                        .unwrap_or(self.guest_base);
-                    self.emit_x86_near_indirect_branch(jmp_pc, *target)?;
+                    self.emit_x86_near_indirect_branch(source, *target)?;
                 } else {
                     let target_reg = self.get_reg(*target)?;
                     let mut emitter = X86Emitter::new(&mut self.code);
@@ -844,12 +840,7 @@ impl X86_64Lowerer {
 
             Terminator::IndirectBranchMem { addr, .. } => {
                 if self.jit_fault_deopt_guards {
-                    let jmp_pc = self
-                        .block_guest_pcs
-                        .get(&source)
-                        .copied()
-                        .unwrap_or(self.guest_base);
-                    self.emit_x86_near_indirect_branch_mem(jmp_pc, addr)?;
+                    self.emit_x86_near_indirect_branch_mem(source, addr)?;
                 } else {
                     self.emit_group5_mem(4, addr)?;
                 }
@@ -864,10 +855,14 @@ impl X86_64Lowerer {
                 continuation,
                 ..
             } if self.call_helpers => {
-                // Lift-through-calls: run the callee in the interpreter, resume
-                // native at `continuation`.
                 let call_pc = self.jit_call_site_pc(source, *continuation)?;
-                self.emit_jit_call_op(target, *continuation, call_pc)?;
+                if self.chained_calls {
+                    self.emit_jit_chained_call(target, *continuation, call_pc)?;
+                } else {
+                    // Lift-through-calls: run the callee in the interpreter,
+                    // resume native at `continuation`.
+                    self.emit_jit_call_op(target, *continuation, call_pc)?;
+                }
             }
 
             Terminator::Call {
@@ -981,7 +976,7 @@ impl X86_64Lowerer {
         // JIT frontier native-exit stub: return to the trampoline before
         // executing this block's ops/terminator.
         if let Some(&resume_pc) = self.native_exits.get(&block.id) {
-            self.emit_native_exit(resume_pc);
+            self.emit_exit_block(block.id, resume_pc);
             return Ok(());
         }
 
@@ -1656,7 +1651,7 @@ impl X86_64Lowerer {
                 && let Some(span) = native_replay_spans.get(&idx)
                 && !(span.end == idx + 1 && self.will_lower_avx10_sw_bridge(&block.ops[idx]))
             {
-                self.emit_native_replay_span(span)?;
+                self.emit_native_replay_of(span, &block.ops[idx..span.end])?;
                 idx = span.end;
                 continue;
             }
@@ -1677,12 +1672,12 @@ impl X86_64Lowerer {
             #[cfg(feature = "smir-jit")]
             if matches!(block.ops[idx].kind, OpKind::X86StackFlags(..)) {
                 if self.emit_x86_stack_flags(block, idx)? {
-                    // POPF supplies a complete RFLAGS override to the runtime
-                    // bridge, so its successful path leaves at `next_pc`.
+                    // The POPF helper supplies a complete RFLAGS override to the
+                    // runtime bridge, so it leaves at `next_pc`.
                     return Ok(());
                 }
-                // PUSHF preserves flags and commits guest RSP through state, so
-                // successful execution can continue inside the native region.
+                // The other paths commit guest RSP through state, so execution
+                // can continue inside the native region.
                 idx += 1;
                 continue;
             }
@@ -2530,10 +2525,8 @@ impl X86_64Lowerer {
             && !defer_indirect_jmp_retirement
         {
             self.emit_x86_retirement_count(self.block_retirement_count);
+            self.unpublished_retirement = 0;
         }
-        // Lower terminator
-        self.lower_terminator(block.id, &block.terminator)?;
-
-        Ok(())
+        self.lower_terminator(block.id, &block.terminator)
     }
 }

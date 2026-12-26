@@ -178,7 +178,7 @@ mod tests {
             0x1234_5678
         );
 
-        #[cfg(all(feature = "smir-jit", target_arch = "x86_64"))]
+        #[cfg(feature = "smir-jit")]
         {
             assert!(!mmu.read_range_is_plain_ram(IOAPIC_BASE + 16, 4, &registers));
             assert!(!mmu.write_range_is_plain_ram(IOAPIC_BASE + 16, 4, &registers));
@@ -189,7 +189,7 @@ mod tests {
 
     #[test]
     fn straddling_accesses_preserve_the_entire_buffer_ram_and_controller() {
-        let (mmu, controller) = mapped();
+        let (mut mmu, controller) = mapped();
         mmu.write_phys(IOAPIC_BASE, &1u32.to_le_bytes()).unwrap();
         for address in [IOAPIC_BASE - 1, IOAPIC_BASE + IOAPIC_SIZE - 1] {
             mmu.memory

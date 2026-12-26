@@ -1,6 +1,6 @@
 //! Physical admission for exclusive RAM transactions.
 
-use super::for_each_user_page;
+use super::bridge::for_each_user_page;
 use super::{GICD_SIZE, GuestBridge, UART_BASE, UART_SIZE};
 use rax_core::error::MemoryAccessKind;
 use rax_model_arm::common::memory::{MemResult, MemoryError};

@@ -4,29 +4,48 @@
 //! The most impactful optimization for x86 is dead flag elimination, which removes
 //! flag updates that are never read.
 
-use std::collections::HashSet;
-use std::hash::BuildHasher;
-
-use crate::hash::{FastHashMap, FastHashSet};
-use crate::ir::flags::{FlagSet, FlagUpdate};
+use crate::hash::FastHashMap;
+use crate::ir::SmirBlock;
+use crate::ir::flags::FlagUpdate;
 use crate::ir::ops::{OpKind, SmirOp, X86OpHint};
 use crate::ir::types::{ArchReg, OpWidth, ShiftOp, SrcOperand, VReg, X86Reg};
-use crate::ir::{FunctionAttrs, SmirBlock, SmirFunction, Terminator};
 
+mod analysis;
 mod cfg;
+mod dead_code;
+mod flags;
+mod global;
 mod liveness;
+mod local;
+mod memory;
+mod pipeline;
 mod redundant_loads;
+mod registry;
 mod vector_alignment;
 
 #[cfg(test)]
 mod tests;
 
+pub(crate) use analysis::accesses::{AccessRun, RunAccess, access_runs, access_runs_of};
 pub use cfg::{block_merging, branch_folding};
-pub use liveness::terminator_reg_uses;
+pub use dead_code::{
+    dead_code_elimination, dead_code_elimination_with, dead_flag_elimination,
+    dead_flag_elimination_with,
+};
+pub use global::layout::arrange_blocks;
+pub(crate) use liveness::op_fully_defines;
+pub use liveness::{flags_observed_after, flags_observed_before, terminator_reg_uses};
+pub use local::{simplify_scalars, simplify_scalars_with};
+pub use pipeline::{
+    RegionContract, optimize_function, optimize_function_with_stats, optimize_region, pass_names,
+    run_passes,
+};
 pub use redundant_loads::redundant_load_elimination;
 pub use vector_alignment::vector_alignment_inference;
 
-use liveness::{compute_liveness, op_exit_observes_state, op_fully_defines};
+use analysis::registers::holds_plain_value;
+use local::guest::Guest;
+use local::is_part_of_instruction;
 
 // ============================================================================
 // Optimization Level
@@ -82,6 +101,22 @@ pub struct OptStats {
 
     /// Branch foldings / unreachable blocks removed
     pub branches_folded: usize,
+
+    /// Operations removed because the register or the flags already held the
+    /// value
+    pub redundant_ops_eliminated: usize,
+
+    /// Rewrites of the algebraic and idiom passes in `local/`
+    pub local_rewrites: usize,
+
+    /// Rewrites of the status-flag passes in `flags/`
+    pub flag_rewrites: usize,
+
+    /// Rewrites of the memory passes in `memory/`
+    pub memory_rewrites: usize,
+
+    /// Rewrites of the vector passes in `vector/`
+    pub vector_rewrites: usize,
 }
 
 impl OptStats {
@@ -102,6 +137,11 @@ impl OptStats {
         self.vector_alignments_inferred += other.vector_alignments_inferred;
         self.copies_propagated += other.copies_propagated;
         self.branches_folded += other.branches_folded;
+        self.redundant_ops_eliminated += other.redundant_ops_eliminated;
+        self.local_rewrites += other.local_rewrites;
+        self.flag_rewrites += other.flag_rewrites;
+        self.memory_rewrites += other.memory_rewrites;
+        self.vector_rewrites += other.vector_rewrites;
     }
 
     /// Total optimizations applied
@@ -116,211 +156,38 @@ impl OptStats {
             + self.vector_alignments_inferred
             + self.copies_propagated
             + self.branches_folded
+            + self.redundant_ops_eliminated
+            + self.local_rewrites
+            + self.flag_rewrites
+            + self.memory_rewrites
+            + self.vector_rewrites
     }
-}
-
-// ============================================================================
-// Main Optimization Entry Point
-// ============================================================================
-
-/// Run optimization pipeline on a function
-pub fn optimize_function(func: &mut SmirFunction, level: OptLevel) -> OptStats {
-    optimize_function_with_stats(func, level)
-}
-
-/// Run optimization pipeline on a function, returning statistics.
-///
-/// Block-level passes are run to a fixpoint (they enable one another and change
-/// liveness); liveness is recomputed each round so dead-flag and dead-code
-/// elimination always see correct, frontier-aware live-out sets. This is the
-/// only entry point that is safe to use on JIT regions / against KVM — the bare
-/// per-block passes assume a caller-supplied live-out and must not be used
-/// directly on architectural regions.
-pub fn optimize_function_with_stats(func: &mut SmirFunction, level: OptLevel) -> OptStats {
-    let mut stats = OptStats::new();
-    if level == OptLevel::O0 {
-        return stats;
-    }
-    let o2 = level == OptLevel::O2;
-
-    let max_rounds = 8;
-    for _ in 0..max_rounds {
-        let live = compute_liveness(func);
-        let mut round_changes = 0usize;
-        for block in &mut func.blocks {
-            let flag_out = live
-                .flag_out
-                .get(&block.id)
-                .copied()
-                .unwrap_or(FlagSet::ALL_X86);
-            let empty_regs;
-            let reg_out = match live.reg_out.get(&block.id) {
-                Some(r) => r,
-                None => {
-                    empty_regs = FastHashSet::default();
-                    &empty_regs
-                }
-            };
-
-            let n = dead_flag_elimination_in(block, flag_out, &func.attrs);
-            stats.dead_flags_eliminated += n;
-            round_changes += n;
-
-            let n = constant_propagation(block);
-            stats.constants_propagated += n;
-            round_changes += n;
-
-            let n = copy_propagation(block);
-            stats.copies_propagated += n;
-            round_changes += n;
-
-            if o2 {
-                let n = constant_folding(block);
-                stats.expressions_folded += n;
-                round_changes += n;
-
-                let n = strength_reduction(block);
-                stats.strength_reductions += n;
-                round_changes += n;
-            }
-
-            let n = dead_code_elimination_in(block, reg_out, &func.attrs);
-            stats.dead_ops_eliminated += n;
-            round_changes += n;
-        }
-
-        if o2 {
-            let n = branch_folding(func);
-            stats.branches_folded += n;
-            round_changes += n;
-
-            let n = block_merging(func);
-            stats.blocks_merged += n;
-            round_changes += n;
-
-            let n = redundant_load_elimination(func);
-            stats.redundant_loads_eliminated += n;
-            round_changes += n;
-        }
-
-        if round_changes == 0 {
-            break;
-        }
-    }
-
-    if o2 {
-        // Local proof pass for generic, unhinted vector moves. Source encoding
-        // hints and provenance-covered operations remain unchanged.
-        stats.vector_alignments_inferred += vector_alignment_inference(func);
-    }
-
-    stats
-}
-
-// ============================================================================
-// Dead Flag Elimination
-// ============================================================================
-
-/// Eliminate dead flag updates.
-///
-/// This is the most impactful optimization for x86 - removes flag updates that
-/// are never read. Uses backward analysis to find live flags.
-///
-/// Returns the number of flag updates eliminated.
-pub fn dead_flag_elimination(block: &mut SmirBlock) -> usize {
-    // Bare per-block use: approximate live-out from the terminator only (a
-    // CondBranch needs the status flags; any other terminator is assumed to
-    // leave no flag live). This is the legacy block-local contract; JIT regions
-    // must go through `optimize_function`, which supplies a frontier-aware
-    // live-out via `dead_flag_elimination_with`.
-    let live_out = if matches!(block.terminator, Terminator::CondBranch { .. }) {
-        FlagSet::NZCV
-    } else {
-        FlagSet::EMPTY
-    };
-    dead_flag_elimination_with(block, live_out)
-}
-
-/// Eliminate dead flag updates given the flags live on block exit.
-///
-/// A flag-writing op has its `FlagUpdate` cleared to `None` when none of the
-/// flags it writes are live after it — either because a later op in this block
-/// overwrites them before any read, or because they are not in `live_out`.
-/// Returns the number of flag updates eliminated.
-pub fn dead_flag_elimination_with(block: &mut SmirBlock, live_out: FlagSet) -> usize {
-    dead_flag_elimination_in(block, live_out, &FunctionAttrs::default())
-}
-
-/// [`dead_flag_elimination_with`] for a block of a function with `attrs`.
-fn dead_flag_elimination_in(
-    block: &mut SmirBlock,
-    live_out: FlagSet,
-    attrs: &FunctionAttrs,
-) -> usize {
-    if block.ops.is_empty() {
-        return 0;
-    }
-
-    // Backward pass: liveness[i] = flags live immediately AFTER op i.
-    let mut liveness = vec![FlagSet::EMPTY; block.ops.len()];
-    let mut current_live = live_out;
-    for i in (0..block.ops.len()).rev() {
-        liveness[i] = current_live;
-        let op = &block.ops[i];
-        let reads = op.kind.flags_read();
-        // Only flags DEFINITELY written kill upstream liveness.
-        let kills = op.kind.flags_must_write();
-        // live_in = (live_out - must_write) | reads
-        current_live = current_live.difference(kills).union(reads);
-        // A conditional deoptimization observes the complete status image at
-        // this exact boundary. A later definition on the enabled continuation
-        // must not make any earlier flag definition dead on the exit edge.
-        if op_exit_observes_state(&op.kind, attrs) {
-            current_live = current_live.union(FlagSet::ALL_X86);
-        }
-    }
-
-    // Forward pass: eliminate dead flag updates.
-    let mut eliminated = 0;
-    for i in 0..block.ops.len() {
-        let live = liveness[i];
-        // These operations exist only to define status flags. Unlike the ALU
-        // families below they have no FlagUpdate field to suppress, so replace
-        // the entire pure operation when none of its defined flags are live.
-        // A memory-source instruction has already lifted its access into a
-        // separate Load; removing the flag-only consumer therefore retains
-        // precise fault/MMIO behavior.
-        if matches!(
-            block.ops[i].kind,
-            OpKind::Cmp { .. }
-                | OpKind::Cmn { .. }
-                | OpKind::Test { .. }
-                | OpKind::Bt { .. }
-                | OpKind::SetCF { .. }
-                | OpKind::CmcCF
-        ) && live
-            .intersection(block.ops[i].kind.flags_written())
-            .is_empty()
-        {
-            block.ops[i].kind = OpKind::Nop;
-            eliminated += 1;
-            continue;
-        }
-        if let Some(flags) = block.ops[i].kind.flags_written_mut() {
-            let written = flags.as_set();
-            if !written.is_empty() && live.intersection(written).is_empty() {
-                *flags = FlagUpdate::None;
-                eliminated += 1;
-            }
-        }
-    }
-
-    eliminated
 }
 
 // ============================================================================
 // Constant Propagation
 // ============================================================================
+
+/// Registers with a known value. Registers that change without a write to
+/// their name are never recorded.
+#[derive(Default)]
+struct KnownConstants(FastHashMap<VReg, i64>);
+
+impl KnownConstants {
+    fn get(&self, register: &VReg) -> Option<&i64> {
+        self.0.get(register)
+    }
+
+    fn insert(&mut self, register: VReg, value: i64) {
+        if holds_plain_value(register) {
+            self.0.insert(register, value);
+        }
+    }
+
+    fn remove(&mut self, register: &VReg) {
+        self.0.remove(register);
+    }
+}
 
 /// Constant propagation within a block.
 ///
@@ -333,7 +200,7 @@ pub fn constant_propagation(block: &mut SmirBlock) -> usize {
     // definition zero-extends, so we mask to 32 bits and store the
     // zero-extended 64-bit value). Partial-width (8/16-bit) definitions leave
     // the upper bits unknown, so they are NOT tracked.
-    let mut constants: FastHashMap<VReg, i64> = FastHashMap::default();
+    let mut constants = KnownConstants::default();
     let mut propagated = 0;
 
     // Mask a value to a width (the register value the op produces / sees).
@@ -361,6 +228,8 @@ pub fn constant_propagation(block: &mut SmirBlock) -> usize {
         Some(crc)
     }
 
+    let masks_narrow_counts = matches!(Guest::of_block(block), Guest::X86 | Guest::Ebpf);
+
     for op in &mut block.ops {
         // CRC32 has no flag effects. When both explicit input registers are
         // known, evaluate the Castagnoli recurrence at compile time and expose
@@ -386,6 +255,7 @@ pub fn constant_propagation(block: &mut SmirBlock) -> usize {
                 src: SrcOperand::Imm(i64::from(value)),
                 width: OpWidth::W64,
             };
+            op.x86_hint = None;
             constants.insert(dst, i64::from(value));
             propagated += 1;
             continue;
@@ -515,12 +385,13 @@ pub fn constant_propagation(block: &mut SmirBlock) -> usize {
                         propagated += 1;
                     }
                 }
+                // SMIR shifts retain a six-bit count. Counts at or above the
+                // operand width saturate the result, which is observable for
+                // AArch32 LSR/ASR #32. Only x86 and eBPF shifts below 64 bits
+                // mask the count to five bits, so a longer one stays.
                 let folded = if let (Some(&v), SrcOperand::Imm(a)) = (constants.get(src), &*amount)
+                    && (*width == OpWidth::W64 || *a & 0x20 == 0 || !masks_narrow_counts)
                 {
-                    // Generic SMIR shifts retain a six-bit count. Counts at or
-                    // above the operand width saturate the result; they are not
-                    // implicitly x86-masked to width-1. This is observable for
-                    // AArch32 LSR/ASR #32.
                     let cnt = (*a as u64) & 0x3f;
                     let base = (v as u64) & width.mask();
                     let r = if cnt >= u64::from(width.bits()) {
@@ -656,6 +527,17 @@ pub fn constant_folding(block: &mut SmirBlock) -> usize {
         // `dead_flag_elimination`). Shift-by-0 is exempt: x86 leaves flags
         // untouched on a zero count, so the `Mov` is flag-equivalent regardless.
         let new_kind = match &block.ops[i].kind {
+            // The operand of an Arm conditional select keeps its form.
+            OpKind::Add {
+                dst: VReg::Virtual(_),
+                src2: SrcOperand::Imm(1),
+                ..
+            } if is_part_of_instruction(&block.ops[i..])
+                && Guest::of_block(block) == Guest::Arm =>
+            {
+                None
+            }
+
             // Add with two immediates
             OpKind::Add {
                 dst,
@@ -794,6 +676,14 @@ pub fn constant_folding(block: &mut SmirBlock) -> usize {
                 width: *width,
             }),
 
+            // Byte multiplies write a 16-bit product, so they stay.
+            OpKind::MulU {
+                width: OpWidth::W8, ..
+            }
+            | OpKind::MulS {
+                width: OpWidth::W8, ..
+            } => None,
+
             // Multiply by 1 -> mov src1 (no high half, flags dead).
             OpKind::MulU {
                 dst_lo,
@@ -895,7 +785,18 @@ pub fn constant_folding(block: &mut SmirBlock) -> usize {
         };
 
         if let Some(new_kind) = new_kind {
-            block.ops[i].kind = new_kind;
+            let op = &mut block.ops[i];
+            // The hint of the SAL alias /6 also covers the move that a count of
+            // zero leaves. No other hint describes the replacement.
+            let is_alias_without_shift = matches!(op.x86_hint, Some(X86OpHint::ShiftGroup6))
+                && matches!(
+                    new_kind,
+                    OpKind::Mov { dst, src: SrcOperand::Reg(src), .. } if dst == src
+                );
+            op.kind = new_kind;
+            if !is_alias_without_shift {
+                op.x86_hint = None;
+            }
             folded += 1;
         }
     }
@@ -904,97 +805,17 @@ pub fn constant_folding(block: &mut SmirBlock) -> usize {
 }
 
 // ============================================================================
-// Dead Code Elimination
-// ============================================================================
-
-/// Eliminate dead code.
-///
-/// Removes operations whose results are never used and have no side effects.
-///
-/// Returns the number of operations eliminated.
-pub fn dead_code_elimination(block: &mut SmirBlock) -> usize {
-    // Bare per-block use: seed only from the terminator (legacy contract). JIT
-    // regions must go through `optimize_function`, which supplies a
-    // frontier-aware register live-out via `dead_code_elimination_with`.
-    dead_code_elimination_with(block, &FastHashSet::default())
-}
-
-/// Eliminate dead operations given the registers live on block exit.
-///
-/// An op is kept when any of its destinations is still used downstream (live),
-/// or it has memory/side-effects, or it still writes a live flag (after
-/// `dead_flag_elimination` has cleared the dead ones). x86 partial-register
-/// writes are treated as read-modify-write so they keep the prior definition
-/// live. Returns the number of operations removed.
-pub fn dead_code_elimination_with<S: BuildHasher>(
-    block: &mut SmirBlock,
-    live_out: &HashSet<VReg, S>,
-) -> usize {
-    dead_code_elimination_in(block, live_out, &FunctionAttrs::default())
-}
-
-/// [`dead_code_elimination_with`] for a block of a function with `attrs`.
-fn dead_code_elimination_in<S: BuildHasher>(
-    block: &mut SmirBlock,
-    live_out: &HashSet<VReg, S>,
-    attrs: &FunctionAttrs,
-) -> usize {
-    // Values used by something we must keep, seeded with the live-out set and
-    // the terminator's own register uses.
-    let mut used: FastHashSet<VReg> =
-        FastHashSet::with_capacity_and_hasher(live_out.len() + 8, Default::default());
-    used.extend(live_out.iter().copied());
-    for u in terminator_reg_uses(&block.terminator) {
-        used.insert(u);
-    }
-
-    // Backward pass to find all used values.
-    let mut exit_follows = false;
-    for op in block.ops.iter().rev() {
-        let dests = op.kind.dests();
-        // An exit later in the block observes this definition, even if the
-        // operations after that exit overwrite it.
-        if exit_follows {
-            let architectural = |dest: &&VReg| matches!(dest, VReg::Arch(_));
-            used.extend(dests.iter().filter(architectural).copied());
-        }
-        exit_follows |= attrs.precise_memory_exits && op_exit_observes_state(&op.kind, attrs);
-        // Destination-less operations are conservatively live unless their
-        // variant is the explicitly side-effect-free Nop produced by earlier
-        // simplification passes.
-        let dest_live = !matches!(op.kind, OpKind::Nop)
-            && (dests.is_empty() || dests.iter().any(|d| used.contains(d)));
-        let keep = dest_live || op.kind.has_side_effects() || !op.kind.flags_written().is_empty();
-
-        if keep {
-            for src in op.kind.source_vregs() {
-                used.insert(src);
-            }
-            // A partial-width write merges into (reads) its destination.
-            if !op_fully_defines(&op.kind) {
-                for d in &dests {
-                    used.insert(*d);
-                }
-            }
-        }
-    }
-
-    // Remove ops that are neither live, side-effecting, nor flag-producing.
-    let before = block.ops.len();
-    block.ops.retain(|op| {
-        let dests = op.kind.dests();
-        (!matches!(op.kind, OpKind::Nop)
-            && (dests.is_empty() || dests.iter().any(|d| used.contains(d))))
-            || op.kind.has_side_effects()
-            || !op.kind.flags_written().is_empty()
-    });
-
-    before - block.ops.len()
-}
-
-// ============================================================================
 // Strength Reduction
 // ============================================================================
+
+/// Shift count that multiplies by `value`, when the operand bits of `width` in
+/// `value` are a power of two.
+fn power_of_two(value: i64, width: OpWidth) -> Option<i64> {
+    let operand = value as u64 & width.mask();
+    operand
+        .is_power_of_two()
+        .then(|| i64::from(operand.trailing_zeros()))
+}
 
 /// Strength reduction transformations.
 ///
@@ -1008,6 +829,14 @@ pub fn strength_reduction(block: &mut SmirBlock) -> usize {
 
     for op in &mut block.ops {
         let new_kind = match &op.kind {
+            // Byte multiplies write a 16-bit product, so they stay.
+            OpKind::MulU {
+                width: OpWidth::W8, ..
+            }
+            | OpKind::MulS {
+                width: OpWidth::W8, ..
+            } => None,
+
             // Multiply by power of 2 -> shift. Only legal when there is no
             // high-half result to produce (`dst_hi == None`) and the multiply's
             // flags are dead (a shift's CF/OF differ from MUL/IMUL's), which
@@ -1027,16 +856,13 @@ pub fn strength_reduction(block: &mut SmirBlock) -> usize {
                 src2: SrcOperand::Imm(imm),
                 width,
                 flags: FlagUpdate::None,
-            } if *imm > 0 && (*imm as u64).is_power_of_two() => {
-                let shift = (*imm as u64).trailing_zeros() as i64;
-                Some(OpKind::Shl {
-                    dst: *dst_lo,
-                    src: *src1,
-                    amount: SrcOperand::Imm(shift),
-                    width: *width,
-                    flags: FlagUpdate::None,
-                })
-            }
+            } => power_of_two(*imm, *width).map(|shift| OpKind::Shl {
+                dst: *dst_lo,
+                src: *src1,
+                amount: SrcOperand::Imm(shift),
+                width: *width,
+                flags: FlagUpdate::None,
+            }),
 
             // Unsigned divide by power of 2 -> shift right. Only legal when the
             // remainder is not needed (`rem == None`); the quotient of an
@@ -1048,22 +874,20 @@ pub fn strength_reduction(block: &mut SmirBlock) -> usize {
                 src2: SrcOperand::Imm(imm),
                 width,
                 flags: FlagUpdate::None,
-            } if *imm > 0 && (*imm as u64).is_power_of_two() => {
-                let shift = (*imm as u64).trailing_zeros() as i64;
-                Some(OpKind::Shr {
-                    dst: *quot,
-                    src: *src1,
-                    amount: SrcOperand::Imm(shift),
-                    width: *width,
-                    flags: FlagUpdate::None,
-                })
-            }
+            } => power_of_two(*imm, *width).map(|shift| OpKind::Shr {
+                dst: *quot,
+                src: *src1,
+                amount: SrcOperand::Imm(shift),
+                width: *width,
+                flags: FlagUpdate::None,
+            }),
 
             _ => None,
         };
 
         if let Some(new_kind) = new_kind {
             op.kind = new_kind;
+            op.x86_hint = None;
             reductions += 1;
         }
     }
@@ -1077,10 +901,10 @@ pub fn strength_reduction(block: &mut SmirBlock) -> usize {
 
 /// Apply `f` to every PURE-SOURCE register operand of `kind` (operands that are
 /// read but never also written — so never a destination or read-modify-write
-/// field). Returns how many operands changed. Address operands and RMW fields
-/// (Shld/Shrd dst, Xchg, CMove dst, accumulators) are intentionally left
-/// untouched: a missed rewrite only forgoes an optimization, never changes
-/// semantics.
+/// field). Returns how many operands changed. RMW fields (Shld/Shrd dst, Xchg,
+/// CMove dst, accumulators) are intentionally left untouched: a missed rewrite
+/// only forgoes an optimization, never changes semantics. Address registers and
+/// stored values are rewritten outside x86 only.
 fn rewrite_pure_src_vregs(op: &mut SmirOp, f: &dyn Fn(VReg) -> VReg) -> usize {
     let mut n = 0usize;
     let do_v = |v: &mut VReg, n: &mut usize| {
@@ -1243,6 +1067,7 @@ fn rewrite_pure_src_vregs(op: &mut SmirOp, f: &dyn Fn(VReg) -> VReg) -> usize {
         // require those operands to remain ECX or EAX/ECX. Do not rewrite them.
         _ => {}
     }
+    n += local::operands::rewrite_copied_operands(&mut op.kind, f);
     n
 }
 
@@ -1286,7 +1111,15 @@ pub fn copy_propagation(block: &mut SmirBlock) -> usize {
             width: OpWidth::W64,
         } = &op.kind
         {
-            if dst != s {
+            // The EVEX sequences of the x86-64 lowerer name the opmask in the
+            // place of its copy. A temporary belongs to one instruction, so
+            // that a state restore cannot come between the two.
+            let is_opmask_copy = matches!(
+                (dst, s),
+                (VReg::Virtual(_), VReg::Arch(ArchReg::X86(X86Reg::K(_))))
+            );
+            let is_plain_copy = holds_plain_value(*dst) && holds_plain_value(*s);
+            if dst != s && (is_plain_copy || is_opmask_copy) {
                 copies.insert(*dst, *s);
             }
         }

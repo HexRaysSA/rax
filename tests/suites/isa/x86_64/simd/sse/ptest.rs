@@ -28,7 +28,7 @@ fn ptest_memory_alignment_precedes_retirement() {
         vcpu.set_regs(&before).unwrap();
         mem.write_slice(&[3; 16], GuestAddress(before.rax)).unwrap();
 
-        let step = vcpu.step();
+        let step = vcpu.step_with_faults();
         let after = vcpu.get_regs().unwrap();
         if offset == 0 {
             assert!(step.unwrap().is_none());

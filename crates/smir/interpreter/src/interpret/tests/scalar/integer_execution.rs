@@ -727,7 +727,8 @@ fn x87_legacy_environment_images_match_16_and_32_bit_protected_layouts() {
 
     let mut state = crate::context::X86X87State::default();
     state.control_word = 0x1240;
-    state.status_word = 0x5A80;
+    // An unmasked invalid operation with ES and B.
+    state.status_word = 0xDA81;
     state.tag_word = 0x39E4;
     state.instr_ptr = 0x1122_3344_5566_7788;
     state.data_ptr = 0x99AA_BBCC_DDEE_FF00;
@@ -740,7 +741,7 @@ fn x87_legacy_environment_images_match_16_and_32_bit_protected_layouts() {
     assert_eq!(len32, 28);
     let mut expected32 = [0u8; 28];
     expected32[0..2].copy_from_slice(&0x1240u16.to_le_bytes());
-    expected32[4..6].copy_from_slice(&0x5A80u16.to_le_bytes());
+    expected32[4..6].copy_from_slice(&0xDA81u16.to_le_bytes());
     expected32[8..10].copy_from_slice(&0x39E4u16.to_le_bytes());
     expected32[12..16].copy_from_slice(&0x5566_7788u32.to_le_bytes());
     expected32[18..20].copy_from_slice(&0x0765u16.to_le_bytes());
@@ -751,7 +752,7 @@ fn x87_legacy_environment_images_match_16_and_32_bit_protected_layouts() {
     assert_eq!(len16, 14);
     let mut expected16 = [0u8; 14];
     expected16[0..2].copy_from_slice(&0x1240u16.to_le_bytes());
-    expected16[2..4].copy_from_slice(&0x5A80u16.to_le_bytes());
+    expected16[2..4].copy_from_slice(&0xDA81u16.to_le_bytes());
     expected16[4..6].copy_from_slice(&0x39E4u16.to_le_bytes());
     expected16[6..8].copy_from_slice(&0x7788u16.to_le_bytes());
     expected16[10..12].copy_from_slice(&0xFF00u16.to_le_bytes());
@@ -995,4 +996,182 @@ fn lifted_x86_cache_control_preserves_state_and_faults_on_invalid_address() {
     ));
     ctx.flags.materialize_all();
     assert_eq!(ctx.flags.materialized.to_rflags(), 0xCD7);
+}
+
+#[test]
+fn bit_tests_preserve_the_zero_flag_of_a_pending_compare() {
+    let rax = VReg::Arch(ArchReg::X86(X86Reg::Rax));
+    let mut ctx = SmirContext::new_x86_64();
+    let mut memory = FlatMemory::new(0x1000);
+    ctx.write_vreg(rax, 4);
+    ctx.flags.materialized = MaterializedFlags::from_rflags(0x2);
+    ctx.flags.lazy = None;
+
+    // cmp rax, 4; bt rax, 2
+    for bytes in [
+        &[0x48, 0x83, 0xF8, 0x04][..],
+        &[0x48, 0x0F, 0xBA, 0xE0, 0x02],
+    ] {
+        let exit = execute_lifted_x86(bytes, &mut ctx, &mut memory);
+        assert!(matches!(exit, BlockResult::Exit(ExitReason::Halt)));
+    }
+    ctx.flags.materialize_all();
+    assert!(ctx.flags.materialized.zf);
+    assert!(ctx.flags.materialized.cf);
+}
+
+/// Arm ARM DDI 0487, C6.2, "SDIV" and "UDIV": a division by zero has the
+/// quotient zero and does not trap.
+#[test]
+fn arm_divisions_by_zero_complete_with_the_quotient_zero() {
+    let x = |index| VReg::Arch(ArchReg::Arm(ArmReg::X(index)));
+    for width in [OpWidth::W32, OpWidth::W64] {
+        for signed in [false, true] {
+            let (quot, src1, flags) = (x(2), x(0), FlagUpdate::None);
+            let src2 = SrcOperand::Reg(x(1));
+            let kind = if signed {
+                OpKind::DivS {
+                    quot,
+                    rem: None,
+                    src1,
+                    src2,
+                    width,
+                    flags,
+                }
+            } else {
+                OpKind::DivU {
+                    quot,
+                    rem: None,
+                    src1,
+                    src2,
+                    width,
+                    flags,
+                }
+            };
+            let mut builder = FunctionBuilder::new(FunctionId(0), 0x1000);
+            builder.push_op(0x1000, kind);
+            builder.set_terminator(Terminator::Trap {
+                kind: TrapKind::Halt,
+            });
+            let function = builder.finish();
+            for dividend in [0, 1, u64::MAX, 1 << 31, 1 << 63] {
+                let mut ctx = SmirContext::new_aarch64();
+                let mut memory = FlatMemory::new(0x1000);
+                ctx.write_vreg(x(0), dividend);
+                // The upper half of the divisor does not count for W32.
+                let upper = u64::from(width == OpWidth::W32) << 40;
+                ctx.write_vreg(x(1), upper);
+                ctx.write_vreg(x(2), u64::MAX);
+                let exit = SmirInterpreter::new().execute_block(
+                    &mut ctx,
+                    &mut memory,
+                    &function.blocks[0],
+                );
+                assert!(
+                    matches!(exit, BlockResult::Exit(ExitReason::Halt)),
+                    "{width:?} signed {signed} dividend {dividend:#x}: {exit:?}"
+                );
+                assert_eq!(ctx.read_vreg(x(2)), 0, "{width:?} signed {signed}");
+            }
+        }
+    }
+}
+
+/// UBFM X0, X1, #0, #63 has a field of 64 bits.
+#[test]
+fn a_bit_field_can_be_as_wide_as_the_register() {
+    let x = |index| VReg::Arch(ArchReg::Arm(ArmReg::X(index)));
+    let (dst, src, op_width) = (x(0), x(1), OpWidth::W64);
+    let (lsb, width_bits) = (0, 64);
+    let extract = |sign_extend| OpKind::Bfx {
+        dst,
+        src,
+        lsb,
+        width_bits,
+        sign_extend,
+        op_width,
+    };
+    let insert = OpKind::Bfi {
+        dst,
+        dst_in: dst,
+        src,
+        lsb,
+        width_bits,
+        op_width,
+    };
+    for kind in [extract(false), extract(true), insert] {
+        for value in [0, 1, 0x7fff_ffff_ffff_ffff, 0x8000_0000_0000_0001, u64::MAX] {
+            let mut ctx = SmirContext::new_aarch64();
+            let mut memory = FlatMemory::new(0x1000);
+            ctx.write_vreg(dst, 0x5555_5555_5555_5555);
+            ctx.write_vreg(src, value);
+            let mut builder = FunctionBuilder::new(FunctionId(0), 0x1000);
+            builder.push_op(0x1000, kind.clone());
+            builder.set_terminator(Terminator::Trap {
+                kind: TrapKind::Halt,
+            });
+            let function = builder.finish();
+            SmirInterpreter::new().execute_block(&mut ctx, &mut memory, &function.blocks[0]);
+            assert_eq!(ctx.read_vreg(dst), value, "{kind:?}");
+        }
+    }
+}
+
+#[test]
+fn inc_and_dec_preserve_the_carry_of_a_pending_compare() {
+    let rax = VReg::Arch(ArchReg::X86(X86Reg::Rax));
+    let rcx = VReg::Arch(ArchReg::X86(X86Reg::Rcx));
+    let update = |increment: bool| {
+        let (dst, src, width, flags) = (rcx, rcx, OpWidth::W64, FlagUpdate::All);
+        if increment {
+            OpKind::Inc {
+                dst,
+                src,
+                width,
+                flags,
+            }
+        } else {
+            OpKind::Dec {
+                dst,
+                src,
+                width,
+                flags,
+            }
+        }
+    };
+    for increment in [true, false] {
+        // The compare borrows for 1 - 2 but not for 2 - 1. The flags before it
+        // hold the opposite carry.
+        for (value, stale, carry) in [(1, 0x2, true), (2, 0x3, false)] {
+            let mut ctx = SmirContext::new_x86_64();
+            let mut memory = FlatMemory::new(0x1000);
+            ctx.write_vreg(rax, value);
+            ctx.write_vreg(rcx, 5);
+            ctx.flags.materialized = MaterializedFlags::from_rflags(stale);
+            ctx.flags.lazy = None;
+
+            let mut builder = FunctionBuilder::new(FunctionId(0), 0x1000);
+            builder.push_op(
+                0x1000,
+                OpKind::Cmp {
+                    src1: rax,
+                    src2: SrcOperand::Imm(3 - value as i64),
+                    width: OpWidth::W64,
+                },
+            );
+            builder.push_op(0x1004, update(increment));
+            builder.set_terminator(Terminator::Trap {
+                kind: TrapKind::Halt,
+            });
+            let function = builder.finish();
+            let exit =
+                SmirInterpreter::new().execute_block(&mut ctx, &mut memory, &function.blocks[0]);
+            assert!(matches!(exit, BlockResult::Exit(ExitReason::Halt)));
+            ctx.flags.materialize_all();
+            assert_eq!(
+                ctx.flags.materialized.cf, carry,
+                "increment {increment}, compared value {value}"
+            );
+        }
+    }
 }

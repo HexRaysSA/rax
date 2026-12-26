@@ -233,7 +233,7 @@ required = [
     "rax-state",
 ]
 optional = ["rax-smir-x86_64"]
-dev = ["rax-checkpoint", "rax-host"]
+dev = ["rax-checkpoint", "rax-host", "rax-smir"]
 
 # Backends and the virtual machine
 

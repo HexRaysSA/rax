@@ -127,6 +127,52 @@ fn riscv_long_run_reaches_the_environment_call() {
 }
 
 #[test]
+fn riscv_runs_end_after_count_instructions_and_in_front_of_until() {
+    let e = open_riscv_with_ext(0);
+    let run = |begin: u64, until: u64, count: u64| {
+        assert_eq!(rax_emu_start(e, begin, until, 0, count), RaxStatus::Ok);
+        let exit = last_exit(e);
+        (exit.reason, exit.address, exit.value)
+    };
+    unsafe {
+        // li t0,1000001 ; addi t0,t0,-1 ; bnez t0,-4 ; addi t1,t1,1 ; j -16
+        let code: Vec<u8> = [
+            0x000F_42B7u32,
+            0x2412_8293,
+            0xFFF2_8293,
+            0xFE02_9EE3,
+            0x0013_0313,
+            0xFF1F_F06F,
+        ]
+        .iter()
+        .flat_map(|i| i.to_le_bytes())
+        .collect();
+        write(e, 0x1000, &code);
+        // After the branch of an odd number of passes, or after the addition.
+        for (count, pc, left) in [
+            (2 + 2 * 300_001, 0x1008, 700_000),
+            (3 + 2 * 77, 0x100C, 999_923),
+        ] {
+            let exit = run(0x1000, RAX_NO_ADDR, count);
+            assert_eq!(exit, (RAX_STOP_COUNT, pc, count));
+            assert_eq!(rd_u64(e, RISCV_X0 + 5), left);
+            assert_eq!(rd_u64(e, RISCV_PC), pc);
+        }
+        // The rest of the loop, and the whole of it.
+        let rest = 2 * 999_923 + 1;
+        assert_eq!(run(0x100C, 0x1010, 0), (RAX_STOP_UNTIL, 0x1010, rest));
+        assert_eq!(run(0x1010, 0x1010, 0).2, 0);
+        assert_eq!(rd_u64(e, RISCV_X0 + 6), 0);
+        assert_eq!(
+            run(0x1000, 0x1014, 0),
+            (RAX_STOP_UNTIL, 0x1014, 3 + 2 * 1_000_001)
+        );
+        assert_eq!(rd_u64(e, RISCV_X0 + 6), 1);
+    }
+    rax_engine_close(e);
+}
+
+#[test]
 fn start_resumes_a_halted_x86_vcpu_at_begin() {
     let e = open_x86();
     unsafe {

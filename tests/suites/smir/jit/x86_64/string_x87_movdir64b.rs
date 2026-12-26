@@ -743,13 +743,13 @@ fn jit_movdir64b_legacy_and_apx_execute_natively_and_preserve_fault_precision() 
         .unwrap();
     assert_eq!(untouched, [0x55u8; 64]);
 
-    // 3) APX MOVDIR64B with APX disabled must deopt and deliver #UD (vector 6).
+    // 3) APX MOVDIR64B is undefined with APX disabled. The region calls the
+    //    interpreter for it, which must deliver #UD (vector 6).
     let mut apx_off = vec![0x49, 0xFF, 0xC0]; // inc r8 (3 B)
     let apx_pc = LOAD_ADDR + apx_off.len() as u64;
     apx_off.extend_from_slice(&[0x62, 0xEC, 0x7D, 0x08, 0xF8, 0x01]);
     apx_off.push(0xF4);
     let (mut jit_off, _) = make_vcpu_mem(&apx_off);
-    jit_off.set_jit_strict_host(true);
     jit_off.set_apx_enabled(false);
     let mut regs = jit_off.get_regs().unwrap();
     regs.r16 = DST_ADDR;

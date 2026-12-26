@@ -29,7 +29,9 @@ mod aarch64;
 mod flow;
 mod memory;
 pub use memory::{Access, Action, IndexOp, IndexedIo, Transfer, TransferKind, VectorIo};
+pub mod region;
 mod scalar;
+mod simd;
 #[cfg(test)]
 mod tests;
 mod vectors;
@@ -50,13 +52,13 @@ const CABAC_ROWS: usize = 64;
 // bound even for a sparse virtual register numbering after optimization.
 const MAX_CELLS: usize = 4096;
 
-#[derive(Clone, Copy)]
+#[derive(Clone, Copy, Debug)]
 enum Reg {
     A,
     B,
     C,
 }
-#[derive(Clone, Copy)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 enum Binary {
     Add,
     Sub,
@@ -106,9 +108,32 @@ trait Host {
     fn store_chunk(&mut self, base: usize, reg: Reg);
     fn end_chunks(&mut self, start: usize, count: usize) -> Option<()>;
     fn fence(&mut self);
+    /// Instruction set for kernels, if this host takes any.
+    fn vector_machine(&self) -> Option<simd::Machine> {
+        None
+    }
+    /// Emit a kernel. False if the operation has to use chunk loops.
+    fn vectors(&mut self, _kernel: simd::Kernel) -> bool {
+        false
+    }
     /// End a leaf. The returned code length is a valid boundary
     /// between two leaves, never a guest-selected branch target.
     fn finish(&mut self) -> usize;
+    /// Issue the prepared request and continue with its reply.
+    fn boundary(&mut self, _kind: TransferKind) -> usize {
+        self.finish()
+    }
+}
+
+/// Cells for the values of one packet.
+#[derive(Clone, Copy, Default)]
+struct Placement {
+    /// First temporary. By default the temporaries follow the fixed cells
+    /// and the DECbin rows, which only some packets need.
+    temporaries: Option<usize>,
+    /// First cell of the lines of V0..V31 and Q0..Q3, if these have fixed
+    /// places. By default a packet only gets copies of the ones it reads.
+    lines: Option<usize>,
 }
 
 struct Layout {

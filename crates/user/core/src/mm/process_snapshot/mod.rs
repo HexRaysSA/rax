@@ -63,6 +63,8 @@ impl AddressSpace {
                 vmas: Mutex::new(vmas.clone()),
                 code: Mutex::new(self.inner.code.lock().unwrap().clone()),
                 epoch: std::sync::atomic::AtomicU64::new(self.code_epoch()),
+                mapping_epoch: std::sync::atomic::AtomicU64::new(0),
+                shared_code: std::sync::atomic::AtomicBool::new(self.has_shared_code()),
                 extents: Mutex::new(extents),
                 residency: std::sync::OnceLock::new(),
                 kicks: Mutex::new(Vec::new()),

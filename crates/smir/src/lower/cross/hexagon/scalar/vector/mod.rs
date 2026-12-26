@@ -7,6 +7,7 @@ use crate::ir::types::{VLaneOp, VecElementType, VecWidth};
 use OpKind as K;
 use Value::Chunk;
 
+mod blocks;
 mod carry;
 mod convert;
 mod float;
@@ -112,6 +113,9 @@ impl<H: Host> Compiler<'_, H> {
     }
 
     pub(super) fn vector_operation(&mut self, op: &OpKind) -> Option<()> {
+        if self.host.vector_machine().is_some() && self.vector_blocks(op).is_some() {
+            return Some(());
+        }
         match *op {
             K::HvxArithmetic(op) => self.vector_arithmetic(op),
             K::HvxConvert(op) => self.vector_convert(op),

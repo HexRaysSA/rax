@@ -196,31 +196,58 @@ fn a_literal_address_is_a_constant_in_the_probe_and_in_the_callback() {
 }
 
 #[test]
-fn a_general_purpose_pair_hit_uses_scratch_registers_only() {
-    const REGISTERS: u32 = RN | 0x1f | (0x1f << 10);
+fn a_general_purpose_pair_hit_transfers_the_guest_registers() {
+    // Encodings from `llvm-mc -triple=aarch64`, with X0 for the base.
     for (kind, instruction, name) in [
-        (load_pair(x(2), x(3), MemWidth::B4), 0x2940_0000, "ldp w"),
-        (load_pair(x(2), x(3), MemWidth::B8), 0xa940_0000, "ldp x"),
-        (store_pair(x(2), x(3), MemWidth::B4), 0x2900_0000, "stp w"),
-        (store_pair(x(2), x(3), MemWidth::B8), 0xa900_0000, "stp x"),
+        (
+            load_pair(x(2), x(3), MemWidth::B4),
+            0x2940_0c02,
+            "ldp w2, w3",
+        ),
+        (
+            load_pair(x(2), x(3), MemWidth::B8),
+            0xa940_0c02,
+            "ldp x2, x3",
+        ),
+        (
+            store_pair(x(2), x(3), MemWidth::B4),
+            0x2900_0c02,
+            "stp w2, w3",
+        ),
+        (
+            store_pair(x(2), x(3), MemWidth::B8),
+            0xa900_0c02,
+            "stp x2, x3",
+        ),
+        (
+            store_pair(x(2), x(2), MemWidth::B8),
+            0xa900_0802,
+            "stp x2, x2",
+        ),
     ] {
-        // The TLB entry itself is read with `ldp x, x`.
-        let expected = 1 + usize::from(name == "ldp x");
-        let fast = lower(kind.clone(), true, true).unwrap();
-        let slow = lower(kind, false, true).unwrap();
-        let inline =
-            occurrences(&fast, instruction, REGISTERS) - occurrences(&slow, instruction, REGISTERS);
-        assert_eq!(inline, expected, "{name}: inline access");
-        for word in fast {
-            if word & !REGISTERS == instruction {
-                let registers = [word & 0x1f, (word >> 10) & 0x1f];
-                assert!(
-                    registers.iter().all(|register| !matches!(register, 1..=3)),
-                    "{name}: {word:#010x} transfers a guest operand directly"
-                );
-            }
-        }
+        let words = lower(kind.clone(), true, true).unwrap();
+        assert_eq!(occurrences(&words, instruction, RN), 1, "{name}: inline");
+        let words = lower(kind, false, true).unwrap();
+        assert_eq!(occurrences(&words, instruction, RN), 0, "{name}: callback");
     }
+}
+
+#[test]
+fn a_pair_load_never_names_one_register_twice() {
+    // The host's behavior for equal destinations is constrained unpredictable.
+    const REGISTERS: u32 = RN | 0x1f | (0x1f << 10);
+    let kind = load_pair(x(2), x(2), MemWidth::B8);
+    let words = lower(kind, true, true).unwrap();
+    let pairs = words
+        .iter()
+        .filter(|&&word| word & !REGISTERS == 0xa940_0000)
+        .map(|word| [word & 0x1f, (word >> 10) & 0x1f]);
+    let mut count = 0;
+    for [first, second] in pairs {
+        assert_ne!(first, second);
+        count += 1;
+    }
+    assert!(count >= 1, "no inline access");
 }
 
 #[test]

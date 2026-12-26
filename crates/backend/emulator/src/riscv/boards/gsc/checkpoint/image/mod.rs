@@ -514,7 +514,10 @@ impl Image {
             time: time_cell.clone(),
             crypto_trace: self.crypto_trace,
         };
-        let mut cpu = RiscVCpu::new(RiscVConfig::rv32(Isa::ti50()), Box::new(bridge.clone()));
+        let mut cpu = RiscVCpu::new(
+            RiscVConfig::rv32(Isa::ti50()),
+            Box::new(native::HartMemory::new(bridge.clone())),
+        );
         self.cpu.install(&mut cpu);
         Ok(GscVcpu {
             id: self.id,

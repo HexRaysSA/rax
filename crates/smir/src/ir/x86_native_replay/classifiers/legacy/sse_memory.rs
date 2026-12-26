@@ -9,7 +9,8 @@
 //! a GPR destination aliases guest `RSP`/`RBP`).
 //!
 //! Instructions already owned by earlier specialized matchers (`SHA-NI`,
-//! `PCLMULQDQ`, `PCMPxSTRx`, `MASKMOVDQU`, MMX) and invalid/reserved forms
+//! `PCLMULQDQ`, `PCMPxSTRx`, `MASKMOVDQU`, MMX other than the conversions and
+//! `PMULUDQ`) and invalid/reserved forms
 //! fail closed and return `None`.
 
 use super::X86InstructionBytes;
@@ -56,6 +57,18 @@ pub enum X86LegacySseMemorySpecial {
     FlagCompare,
     /// `CVT[T]SS2SI`/`CVT[T]SD2SI`: writes architectural GPR `ModR/M.reg`.
     GprDst,
+    /// `CVTPI2PS xmm, m64`: writes an XMM register and enters MMX state.
+    EnterMmx,
+    /// `CVT[T]PS2PI`, `CVT[T]PD2PI` and `PMULUDQ mm, m64`: writes the MMX
+    /// register `ModR/M.reg` and enters MMX state.
+    MmxDst,
+}
+
+impl X86LegacySseMemorySpecial {
+    /// Whether the instruction marks all x87 registers as valid.
+    pub fn enters_mmx(self) -> bool {
+        matches!(self, Self::EnterMmx | Self::MmxDst)
+    }
 }
 
 /// Byte-validated legacy SSE memory-operand instruction rewritten to address
@@ -67,7 +80,8 @@ pub struct X86LegacySseMemoryEncoding {
     pub mem_size: u32,
     /// `true` for memory-destination stores; `false` for memory-source loads.
     pub is_store: bool,
-    /// Decoded `ModR/M.reg` extended by `REX.R` (`0..=15`).
+    /// Decoded `ModR/M.reg` extended by `REX.R` (`0..=15`). `REX.R` has no
+    /// effect on an MMX register (`0..=7`).
     pub reg_index: u8,
     /// When `special == GprDst` and `reg_index` is guest `RSP` (4) or `RBP` (5),
     /// the rewritten instruction targets host `RAX` and reads `[rsp+8]`.
@@ -213,8 +227,27 @@ fn lookup_legacy_sse_mem_desc(
         // =====================================================================
         // Map 0F: FP conversions, compares, estimates, sqrt, logic, arithmetic
         // =====================================================================
-        // CVTPI2PS / CVTPI2PD (memory forms do not touch MMX tag state)
-        (Map0F, NoPrefix | OpSize66, 0x2A) => Some(desc(8, false, false, false, FEAT_SSE2)),
+        // CVTPI2PS enters MMX state also with a memory operand, CVTPI2PD only
+        // with a register operand.
+        (Map0F, NoPrefix, 0x2A) => Some(LegacySseMemDesc {
+            special: EnterMmx,
+            ..desc(8, false, false, false, FEAT_SSE2)
+        }),
+        (Map0F, OpSize66, 0x2A) => Some(desc(8, false, false, false, FEAT_SSE2)),
+        // CVTTPS2PI / CVTPS2PI (m64) and CVTTPD2PI / CVTPD2PI (m128)
+        (Map0F, NoPrefix, 0x2C | 0x2D) => Some(LegacySseMemDesc {
+            special: MmxDst,
+            ..desc(8, false, false, false, FEAT_SSE2)
+        }),
+        (Map0F, OpSize66, 0x2C | 0x2D) => Some(LegacySseMemDesc {
+            special: MmxDst,
+            ..desc(16, false, false, false, FEAT_SSE2)
+        }),
+        // PMULUDQ mm, m64
+        (Map0F, NoPrefix, 0xF4) => Some(LegacySseMemDesc {
+            special: MmxDst,
+            ..desc(8, false, false, true, FEAT_SSE2)
+        }),
         // CVTSI2SS / CVTSI2SD (REX.W selects m64 vs m32)
         (Map0F, RepF3 | RepneF2, 0x2A) => Some(LegacySseMemDesc {
             preserve_rex_w: true,
@@ -503,8 +536,9 @@ impl X86InstructionBytes {
 
         let prefix = prefix.unwrap_or(MandatoryPrefix::NoPrefix);
         let rex_w = rex.is_some_and(|r| r & 0x08 != 0);
-        let rex_r = rex.is_some_and(|r| r & 0x04 != 0);
         let desc = lookup_legacy_sse_mem_desc(map, prefix, opcode, rex_w)?;
+        let rex_r =
+            rex.is_some_and(|r| r & 0x04 != 0) && desc.special != X86LegacySseMemorySpecial::MmxDst;
 
         let modrm_slice = bytes.get(cursor..)?;
         let modrm = *modrm_slice.first()?;

@@ -1,6 +1,7 @@
 //! Branch and conditional-branch execution
 
 use crate::aarch64::cpu::AArch64Cpu;
+use rax_model_arm::common::ArmFeatures;
 use rax_model_arm::common::cpu::{ArmError, CpuExit};
 
 impl AArch64Cpu {
@@ -48,6 +49,20 @@ impl AArch64Cpu {
         // = 0xD6, or 0xD7 for the FEAT_PAuth forms with opc<3> set (BRAA,
         // BRAB, BLRAA, BLRAB).
         if bits_31_24 == 0xD6 || bits_31_24 == 0xD7 {
+            #[cfg(all(
+                feature = "smir-jit",
+                any(target_arch = "aarch64", target_arch = "x86_64")
+            ))]
+            {
+                let next = self.pc;
+                let exit = self.exec_br_reg(insn)?;
+                self.jit_record_branch(insn, next);
+                return Ok(exit);
+            }
+            #[cfg(not(all(
+                feature = "smir-jit",
+                any(target_arch = "aarch64", target_arch = "x86_64")
+            )))]
             return self.exec_br_reg(insn);
         }
 
@@ -154,22 +169,20 @@ impl AArch64Cpu {
             (0b0000, 0) => {
                 // BR
                 self.pc = target;
-                self.btype = if self
+                let guarded = self
                     .instruction_guarded
-                    .load(std::sync::atomic::Ordering::Relaxed)
-                    && rn != 16
-                    && rn != 17
-                {
+                    .load(std::sync::atomic::Ordering::Relaxed);
+                self.set_branch_type(if guarded && rn != 16 && rn != 17 {
                     0b11
                 } else {
                     0b01
-                };
+                });
             }
             (0b0001, 0) => {
                 // BLR
                 self.set_x(30, self.pc);
                 self.pc = target;
-                self.btype = 0b10;
+                self.set_branch_type(0b10);
             }
             (0b0010, 0) => {
                 // RET
@@ -195,5 +208,13 @@ impl AArch64Cpu {
         }
 
         Ok(CpuExit::Continue)
+    }
+
+    /// Set PSTATE.BTYPE for the instruction after an indirect branch. Without
+    /// FEAT_BTI, PSTATE has no such field and its place in SPSR_ELx is zero.
+    pub(crate) fn set_branch_type(&mut self, value: u8) {
+        if self.config.features.contains(ArmFeatures::BTI) {
+            self.btype = value;
+        }
     }
 }

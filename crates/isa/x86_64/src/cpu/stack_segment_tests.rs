@@ -1,6 +1,6 @@
 use super::*;
 use std::sync::Arc;
-use vm_memory::{GuestAddress, GuestMemoryMmap};
+use vm_memory::{Bytes, GuestAddress, GuestMemoryMmap};
 
 const EFER_LMA: u64 = 1 << 10;
 
@@ -53,6 +53,97 @@ fn long_mode_stack_helpers_ignore_ss_base() {
     vcpu.mmu.write_u16(0x31fe, 0xffee, &vcpu.sregs).unwrap();
     assert_eq!(vcpu.pop16().unwrap(), 0xeeff);
     assert_eq!(vcpu.regs.rsp, 0x2200);
+}
+
+/// PUSHA, POPA, far CALL, RETF and IRET restart from the first stack access after
+/// a fault of a later one.
+#[test]
+fn instructions_with_several_stack_accesses_fault_without_moving_rsp() {
+    const CR0_PE: u64 = 1;
+    // Three words or doublewords fit on the stack in both directions.
+    const STACK: u64 = 0x8000;
+    const STACK_SIZE: u64 = 0x1000;
+
+    for (instruction, width, pushes) in [
+        (&[0x60][..], 4, true),
+        (&[0x66, 0x60], 2, true),
+        (&[0x61], 4, false),
+        (&[0x66, 0x61], 2, false),
+        (&[0xCB], 4, false),
+        (&[0xCA, 8, 0], 4, false),
+        (&[0xCF], 4, false),
+        (&[0x9A, 0, 0, 0, 0, 8, 0], 4, true),
+        // The far pointer is behind the instruction.
+        (&[0xFF, 0x1D, 6, 0, 0, 0, 0, 0, 0, 0, 8, 0], 4, true),
+    ] {
+        // Far CALL writes and RETF reads two values, IRET reads three.
+        let available = if matches!(instruction[0], 0x9A | 0xCA | 0xCB | 0xFF) {
+            1
+        } else {
+            2
+        };
+        let memory = Arc::new(
+            GuestMemoryMmap::<()>::from_ranges(&[
+                (GuestAddress(0), 0x1000),
+                (GuestAddress(STACK), STACK_SIZE as usize),
+            ])
+            .unwrap(),
+        );
+        memory.write_slice(instruction, GuestAddress(0)).unwrap();
+        let mut vcpu = X86_64Vcpu::new(0, memory);
+        vcpu.sregs.cr0 = CR0_PE;
+        vcpu.sregs.cs.db = true;
+        vcpu.sregs.ss.db = true;
+        vcpu.sregs.gdt.limit = 0xFFFF;
+        vcpu.regs.rip = 0;
+        vcpu.regs.rsp = if pushes {
+            STACK + available * width
+        } else {
+            STACK + STACK_SIZE - available * width
+        };
+        let registers = |vcpu: &X86_64Vcpu| {
+            let general: [u64; 8] = std::array::from_fn(|index| vcpu.get_reg(index as u8, 8));
+            (general, vcpu.regs.rip)
+        };
+        let before = registers(&vcpu);
+
+        assert!(vcpu.step().is_err(), "{instruction:02x?} does not fault");
+        assert_eq!(registers(&vcpu), before, "{instruction:02x?}");
+    }
+}
+
+/// The low bits of a segment address are not a privilege level, so that IRET and
+/// RETF never take SP and SS from the stack in real mode.
+#[test]
+fn far_returns_in_real_mode_go_to_every_segment() {
+    for (instruction, size) in [(0xCF_u8, 6), (0xCB, 4)] {
+        for (from, to) in [(0x100_u16, 0x203_u16), (0x103, 0x200), (0x102, 0x301)] {
+            let mut vcpu = test_vcpu();
+            vcpu.sregs.cr0 = 0;
+            vcpu.set_sreg(1, from);
+            vcpu.set_sreg(2, 0x400);
+            vcpu.regs.rip = 0x10;
+            vcpu.regs.rsp = 0x80;
+            let code = u64::from(from) * 16 + 0x10;
+            vcpu.mmu.write_u8(code, instruction, &vcpu.sregs).unwrap();
+            for (index, value) in [0x1234, to, 0x0202].into_iter().enumerate() {
+                let address = 0x4080 + 2 * index as u64;
+                vcpu.mmu.write_u16(address, value, &vcpu.sregs).unwrap();
+            }
+
+            vcpu.step().unwrap();
+
+            let found = (
+                vcpu.regs.rip,
+                vcpu.sregs.cs.selector,
+                vcpu.sregs.cs.base,
+                vcpu.regs.rsp,
+                vcpu.sregs.ss.selector,
+            );
+            let expected = (0x1234, to, u64::from(to) * 16, 0x80 + size, 0x400);
+            assert_eq!(found, expected, "{instruction:#x} from {from:#x}");
+        }
+    }
 }
 
 #[test]

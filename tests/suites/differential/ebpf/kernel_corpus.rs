@@ -9,11 +9,12 @@
 //! `tools/verification/ebpf/conformance` reruns the kernels and reports case-level
 //! differences.
 
+use std::sync::atomic::{AtomicUsize, Ordering};
+
 use rax::smir::ir::types::Endian;
 
-use super::rfc_oracle::{
-    CORPUS_SCALE, Engine, forms, initial_registers, no_helpers, program_digest, run_rfc9669,
-};
+use super::planes;
+use super::rfc_oracle::{CORPUS_SCALE, forms, initial_registers, no_helpers, program_digest};
 
 fn replay(endian: Endian, corpus: &str) {
     let programs: Vec<_> = forms(CORPUS_SCALE, endian)
@@ -30,13 +31,14 @@ fn replay(endian: Endian, corpus: &str) {
         "{endian:?} corpus program count"
     );
     let cases: usize = programs.iter().map(|program| program.cases.len()).sum();
-    let next = std::sync::atomic::AtomicUsize::new(0);
+    let next = AtomicUsize::new(0);
+    let runs = AtomicUsize::new(0);
     let threads = std::thread::available_parallelism().map_or(1, usize::from);
     std::thread::scope(|scope| {
         for _ in 0..threads {
             scope.spawn(|| {
                 loop {
-                    let index = next.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+                    let index = next.fetch_add(1, Ordering::Relaxed);
                     let Some(program) = programs.get(index) else {
                         break;
                     };
@@ -55,28 +57,24 @@ fn replay(endian: Endian, corpus: &str) {
                         .iter()
                         .flat_map(|insn| insn.encode(endian))
                         .collect();
-                    for engine in Engine::ALL {
-                        let result = run_rfc9669(
-                            engine,
-                            endian,
-                            &bytes,
-                            &program.ctx,
-                            initial_registers(program.ctx.len()),
-                            &no_helpers,
-                        );
+                    let results = planes::rfc9669(
+                        endian,
+                        &bytes,
+                        &program.ctx,
+                        initial_registers(program.ctx.len()),
+                        &no_helpers,
+                    );
+                    runs.fetch_add(results.len(), Ordering::Relaxed);
+                    for (plane, result) in results {
                         let r0 = result.exit.unwrap_or_else(|error| {
-                            panic!(
-                                "{endian:?} {} program {index} trapped: {error}",
-                                engine.name()
-                            )
+                            panic!("{endian:?} {plane} program {index} trapped: {error}")
                         });
                         let digest = program_digest(r0 as u32, &result.input).hex();
                         assert_eq!(
                             (format!("{:08x}", r0 as u32), digest),
                             (fields[3].to_string(), fields[4].to_string()),
-                            "{endian:?} {} differs from the kernel on program {index} ({}); \
+                            "{endian:?} {plane} differs from the kernel on program {index} ({}); \
                              run tools/verification/ebpf/conformance/run.py for case-level differences",
-                            engine.name(),
                             program.form
                         );
                     }
@@ -85,9 +83,9 @@ fn replay(endian: Endian, corpus: &str) {
         }
     });
     eprintln!(
-        "{endian:?}: {} kernel programs, {cases} cases, {} planes",
+        "{endian:?}: {} kernel programs, {cases} cases, {} runs",
         programs.len(),
-        Engine::ALL.len()
+        runs.into_inner()
     );
 }
 

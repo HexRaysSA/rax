@@ -2,82 +2,284 @@
 
 use super::*;
 
+/// Whether code of the operation leaves the region only through an exit that
+/// adds the pending count, and calls no helper that depends on it.
+fn leaves_only_through_counting_exits(kind: &OpKind) -> bool {
+    matches!(
+        kind,
+        OpKind::Nop
+            | OpKind::Mov { .. }
+            | OpKind::Add { .. }
+            | OpKind::Adc { .. }
+            | OpKind::Sub { .. }
+            | OpKind::Sbb { .. }
+            | OpKind::Neg { .. }
+            | OpKind::Inc { .. }
+            | OpKind::Dec { .. }
+            | OpKind::MulU { .. }
+            | OpKind::MulS { .. }
+            | OpKind::DivU { .. }
+            | OpKind::DivS { .. }
+            | OpKind::And { .. }
+            | OpKind::AndNot { .. }
+            | OpKind::Or { .. }
+            | OpKind::Xor { .. }
+            | OpKind::Not { .. }
+            | OpKind::Cmp { .. }
+            | OpKind::Test { .. }
+            | OpKind::TestCondition { .. }
+            | OpKind::SetCC { .. }
+            | OpKind::CMove { .. }
+            | OpKind::Select { .. }
+            | OpKind::Shl { .. }
+            | OpKind::Shr { .. }
+            | OpKind::Sar { .. }
+            | OpKind::Shld { .. }
+            | OpKind::Shrd { .. }
+            | OpKind::Rol { .. }
+            | OpKind::Ror { .. }
+            | OpKind::Rcl { .. }
+            | OpKind::Rcr { .. }
+            | OpKind::Bt { .. }
+            | OpKind::Bts { .. }
+            | OpKind::Btr { .. }
+            | OpKind::Btc { .. }
+            | OpKind::Bsf { .. }
+            | OpKind::Bsr { .. }
+            | OpKind::Bswap { .. }
+            | OpKind::ZeroExtend { .. }
+            | OpKind::SignExtend { .. }
+            | OpKind::Truncate { .. }
+            | OpKind::Cwd { .. }
+            | OpKind::Lea { .. }
+            | OpKind::X86Lea { .. }
+            | OpKind::Xchg { .. }
+            | OpKind::Load { .. }
+            | OpKind::Store { .. }
+            | OpKind::X86String { .. }
+            | OpKind::SetAC { .. }
+            | OpKind::X86SwapGs { .. }
+            | OpKind::X86X87Control { .. }
+            | OpKind::X86X87Data { .. }
+            | OpKind::VLoad { .. }
+            | OpKind::VStore { .. }
+            | OpKind::VMov { .. }
+            | OpKind::VAnd { .. }
+            | OpKind::VAndNot { .. }
+            | OpKind::VOr { .. }
+            | OpKind::VXor { .. }
+            | OpKind::VAdd { .. }
+            | OpKind::VSub { .. }
+            | OpKind::VInterleave { .. }
+            | OpKind::VShuffle { .. }
+            | OpKind::VBroadcast { .. }
+            | OpKind::VInsertLane { .. }
+            | OpKind::VExtractLane { .. }
+    )
+}
+
 impl X86_64Lowerer {
     pub(super) fn lower_blocks_in_layout(
         &mut self,
         func: &SmirFunction,
         analyses: &mut X86BlockAnalyses,
     ) -> Result<(), LowerError> {
-        let mut blocks = func
+        let blocks: Vec<&SmirBlock> = func
             .get_block(func.entry)
             .into_iter()
             .chain(func.blocks.iter().filter(|b| b.id != func.entry))
-            .peekable();
+            .collect();
         let batch = self.x86_instruction_retirement
             && self.jit_fault_deopt_guards
             && self.block_phis.is_empty();
-        let mut incoming = rax_smir::hash::FastHashMap::default();
-        if batch {
-            for b in &func.blocks {
-                let mut add = |target| *incoming.entry(target).or_insert(0usize) += 1;
-                match b.terminator {
-                    Terminator::Branch { target } => add(target),
-                    Terminator::CondBranch {
-                        true_target,
-                        false_target,
-                        ..
-                    } => {
-                        add(true_target);
-                        add(false_target);
-                    }
-                    _ => b.terminator.successors().into_iter().for_each(add),
-                }
-            }
-        }
+        let combined = if batch {
+            self.combined_blocks(func, &blocks)
+        } else {
+            vec![false; blocks.len()]
+        };
+        let flag_uses: Vec<_> = blocks.iter().map(|block| self.flag_use(block)).collect();
+        let parks = jit::parking_blocks(&flag_uses, &combined);
+        self.begin_parked_flags(&parks);
         self.retirement_edge_stubs.clear();
+        self.helper_blocks.clear();
+        let repeated = self.repeated_blocks(func);
+        let executes_once = |block: &BlockId| {
+            repeated
+                .as_ref()
+                .is_some_and(|repeated| !repeated.contains(block))
+        };
+        let mut runs = if self.has_access_runs() {
+            jit::access_runs(&blocks, &flag_uses, &combined)
+        } else {
+            Vec::new()
+        };
+        let mut missed_runs = Vec::new();
         let mut count = 1i32;
-        while let Some(block) = blocks.next() {
-            let next = blocks.peek().copied();
-            self.next_layout_block = next.filter(|_| batch).map(|b| b.id);
-            // Only cross an ordinary edge into a single-entry, infallible
-            // scalar instruction. Helper-owned retirement (CALL, fallback,
-            // etc.) must never participate at either end of a batch.
-            let combine = batch
-                && next.is_some_and(|next| {
-                    let continues = match block.terminator {
-                        Terminator::Branch { target } => target == next.id,
-                        Terminator::CondBranch {
-                            true_target,
-                            false_target,
-                            ..
-                        } => {
-                            true_target != false_target
-                                && (true_target == next.id || false_target == next.id)
-                        }
-                        _ => false,
-                    };
-                    continues
-                        && incoming.get(&next.id) == Some(&1)
-                        && !self.native_exit_edges.contains_key(&(block.id, next.id))
-                        && self.can_batch_retirement(block)
-                        && self.can_batch_retirement(next)
-                });
+        let mut index = 0;
+        while index < blocks.len() {
+            let block = blocks[index];
+            self.compact_block = executes_once(&block.id);
+            if let Some(run) = runs.get_mut(index).and_then(Option::take) {
+                let last = index + run.len() - 1;
+                self.block_offsets.insert(block.id, self.code.position());
+                self.begin_block_flags(flag_uses[last], parks[last]);
+                missed_runs.push(self.emit_access_run(&run, index, count)?);
+                self.end_block_flags(flag_uses[last]);
+                count += run.len() as i32;
+                index = last + 1;
+                continue;
+            }
+            let next = blocks.get(index + 1).filter(|_| batch);
+            self.next_layout_block = next.map(|b| b.id);
+            let combine = combined[index];
             self.block_retirement_count = if combine { 0 } else { count };
             self.fallthrough_retirement_count = if combine { count } else { 0 };
-            self.lower_block(block, analyses.remove(&block.id))?;
+            let helper_calls = self.helper_call_count;
+            self.begin_block_flags(flag_uses[index], parks[index]);
+            self.lower_counted_block(block, analyses.remove(&block.id), count)?;
+            self.end_block_flags(flag_uses[index]);
+            if self.helper_call_count != helper_calls {
+                self.helper_blocks.insert(block.id);
+            }
             count = self.fallthrough_retirement_count + 1;
+            index += 1;
+        }
+        // Each instruction of a missed run leaves its count to the next one, as
+        // in the hot code.
+        self.block_retirement_count = 0;
+        for missed in missed_runs {
+            let head = blocks[missed.first].id;
+            let hot_code = self.block_offsets.get(&head).copied();
+            self.begin_missed_run(&missed)?;
+            self.compact_block = true;
+            for index in missed.first..=missed.last {
+                let count = missed.count + (index - missed.first) as i32;
+                self.next_layout_block = blocks.get(index + 1).map(|next| next.id);
+                self.fallthrough_retirement_count = count;
+                self.begin_block_flags(flag_uses[index], parks[index]);
+                self.lower_counted_block(blocks[index], None, count)?;
+                self.end_block_flags(flag_uses[index]);
+            }
+            self.end_missed_run(&missed);
+            // Jumps lead to the hot code. No jump leads into the run.
+            self.block_offsets
+                .extend(hot_code.map(|position| (head, position)));
         }
         self.next_layout_block = None;
         self.block_retirement_count = 1;
         self.fallthrough_retirement_count = 0;
+        self.unpublished_retirement = 0;
         // Checked retirement graphs have no phi nodes. Each side exit
         // publishes its own completed prefix before budget or exit logic.
         for (patch, source, target, count) in std::mem::take(&mut self.retirement_edge_stubs) {
             self.patch_rel32_to_current(patch)?;
+            self.compact_block = executes_once(&source) || executes_once(&target);
             self.emit_x86_retirement_count(count);
             self.emit_branch_edge(source, target)?;
         }
+        self.compact_block = false;
         Ok(())
+    }
+
+    /// Lower the block whose instruction is number `count` since the last one
+    /// that has been counted.
+    fn lower_counted_block(
+        &mut self,
+        block: &SmirBlock,
+        analysis: Option<X86BlockAnalysis>,
+        count: i32,
+    ) -> Result<(), LowerError> {
+        self.unpublished_retirement = count - 1;
+        self.instruction_end = self.end_of_instruction(block);
+        let lowered = if self.staged_blocks.contains(&block.id) {
+            self.lower_staged_block(block)
+        } else if self.split_blocks.contains(&block.id) {
+            self.lower_split_block(block)
+        } else {
+            self.lower_block(block, analysis)
+        };
+        let hidden = std::mem::take(&mut self.retirement_hidden_from_helper);
+        let error = match lowered {
+            Ok(()) if !hidden => return Ok(()),
+            Ok(()) => LowerError::UnsupportedOp {
+                op: "helper call with instructions that are not counted".to_string(),
+            },
+            Err(error) => error,
+        };
+        self.refused_block = Some(block.id);
+        self.unpublished_retirement = 0;
+        self.compact_block = false;
+        Err(error)
+    }
+
+    /// Guest PC behind the only instruction of the block.
+    fn end_of_instruction(&self, block: &SmirBlock) -> Option<u64> {
+        let key = (block.id, block.guest_pc);
+        let length = self.x86_instruction_bytes.get(&key)?.guest_len() as u64;
+        let end = block.guest_pc.wrapping_add(length);
+        let mode32 = self.x86_mode32 || self.x86_mode16;
+        Some(if mode32 { end & 0xFFFF_FFFF } else { end })
+    }
+
+    /// For each block of the layout, whether it leaves its count to the next
+    /// one. That is so on an ordinary edge into an instruction without another
+    /// predecessor whose exits and helpers know the instructions that are not
+    /// counted yet.
+    fn combined_blocks(&self, func: &SmirFunction, blocks: &[&SmirBlock]) -> Vec<bool> {
+        let mut incoming = rax_smir::hash::FastHashMap::default();
+        for block in &func.blocks {
+            let mut add = |target| *incoming.entry(target).or_insert(0usize) += 1;
+            match block.terminator {
+                Terminator::Branch { target } => add(target),
+                Terminator::CondBranch {
+                    true_target,
+                    false_target,
+                    ..
+                } => {
+                    add(true_target);
+                    add(false_target);
+                }
+                _ => block.terminator.successors().into_iter().for_each(add),
+            }
+        }
+        let combines = |block: &SmirBlock, next: &SmirBlock| {
+            let continues = match block.terminator {
+                Terminator::Branch { target } => target == next.id,
+                Terminator::CondBranch {
+                    true_target,
+                    false_target,
+                    ..
+                } => {
+                    true_target != false_target
+                        && (true_target == next.id || false_target == next.id)
+                }
+                _ => false,
+            };
+            continues
+                && incoming.get(&next.id) == Some(&1)
+                && !self.native_exit_edges.contains_key(&(block.id, next.id))
+                && self.can_batch_retirement(block)
+                && (self.can_batch_retirement(next) || self.can_end_retirement_batch(next))
+        };
+        let mut combined: Vec<bool> = blocks
+            .windows(2)
+            .map(|pair| combines(pair[0], pair[1]))
+            .collect();
+        combined.resize(blocks.len(), false);
+        combined
+    }
+
+    /// What the code of the block does with the status flags. Code that is not
+    /// made from the operations of the block counts as a reader.
+    fn flag_use(&self, block: &SmirBlock) -> jit::FlagUse {
+        if self.native_exits.contains_key(&block.id)
+            || self.fallback_blocks.contains_key(&block.id)
+            || self.staged_blocks.contains(&block.id)
+            || self.split_blocks.contains(&block.id)
+        {
+            return jit::FlagUse::Reads;
+        }
+        jit::FlagUse::of(block)
     }
 
     pub(super) fn can_keep_retirement_in_frame(&self, func: &SmirFunction) -> bool {
@@ -91,60 +293,113 @@ impl X86_64Lowerer {
             })
     }
 
+    /// Whether the block can execute with completed instructions in front of it
+    /// that are not counted, and leave its own to its successor.
+    ///
+    /// Every exit of such a block goes through [`Self::emit_native_exit`] or the
+    /// fault exit of a memory helper, which add the pending count. No helper
+    /// that it calls reads the count, which [`Self::note_helper_retirement`]
+    /// verifies.
     fn can_batch_retirement(&self, block: &SmirBlock) -> bool {
-        if self.native_exits.contains_key(&block.id) || self.fallback_blocks.contains_key(&block.id)
+        if self.native_exits.contains_key(&block.id)
+            || self.fallback_blocks.contains_key(&block.id)
+            || self.staged_blocks.contains(&block.id)
+            || self.split_blocks.contains(&block.id)
+            || !self
+                .x86_instruction_bytes
+                .contains_key(&(block.id, block.guest_pc))
+            || !block
+                .ops
+                .iter()
+                .all(|op| leaves_only_through_counting_exits(&op.kind))
         {
             return false;
         }
-        // Restrict to decoded legacy scalar register/immediate forms. This
-        // excludes byte-driven replay and helper/fault paths even when O2
-        // removes all semantic ops at a guest instruction boundary.
-        let Some(insn) = self.x86_instruction_bytes.get(&(block.id, block.guest_pc)) else {
-            return false;
-        };
-        let mut bytes = insn.as_slice();
-        if self.x86_lift_mode() == rax_smir::ir::X86LiftMode::Mode64
-            && matches!(bytes.first(), Some(0x40..=0x4f))
-        {
-            bytes = &bytes[1..];
-        }
-        if !block.ops.iter().all(|op| {
-            matches!(
-                op.kind,
-                OpKind::Nop
-                    | OpKind::Mov { .. }
-                    | OpKind::Add { .. }
-                    | OpKind::Adc { .. }
-                    | OpKind::Sub { .. }
-                    | OpKind::Sbb { .. }
-                    | OpKind::Inc { .. }
-                    | OpKind::Dec { .. }
-                    | OpKind::And { .. }
-                    | OpKind::Or { .. }
-                    | OpKind::Xor { .. }
-                    | OpKind::Cmp { .. }
-                    | OpKind::Test { .. }
-                    | OpKind::TestCondition { .. }
-            )
-        }) {
-            return false;
-        }
-        if let Terminator::CondBranch { true_target, .. } = block.terminator {
-            return self.native_exits.get(&true_target) != Some(&block.guest_pc)
-                && matches!(bytes, [0x70..=0x7f, _] | [0x0f, 0x80..=0x8f, ..]);
-        }
-        if !matches!(block.terminator, Terminator::Branch { .. }) {
-            return false;
-        }
-        match bytes {
-            [0x90] | [0x3c | 0x3d | 0xa8 | 0xa9 | 0xb0..=0xbf, ..] => true,
-            [0xfe | 0xff, modrm] => *modrm >= 0xc0 && (*modrm >> 3) & 7 <= 1,
-            [op, modrm, ..] if *modrm >= 0xc0 => matches!(op,
-                0x00..=0x03 | 0x08..=0x0b | 0x10..=0x13 | 0x18..=0x1b |
-                0x20..=0x23 | 0x28..=0x2b | 0x30..=0x33 | 0x38..=0x3b |
-                0x80 | 0x81 | 0x83..=0x85 | 0x88..=0x8b),
+        match block.terminator {
+            Terminator::Branch { .. } => true,
+            // An exit at the instruction itself is a trap. Such a branch counts
+            // only on its other edge.
+            Terminator::CondBranch { true_target, .. } => {
+                self.native_exits.get(&true_target) != Some(&block.guest_pc)
+            }
             _ => false,
         }
+    }
+
+    /// Whether the block counts itself and the instructions in front of it
+    /// where it publishes the guest state.
+    fn can_end_retirement_batch(&self, block: &SmirBlock) -> bool {
+        if self.native_exits.contains_key(&block.id)
+            || self.staged_blocks.contains(&block.id)
+            || self.split_blocks.contains(&block.id)
+        {
+            return false;
+        }
+        if self.fallback_blocks.contains_key(&block.id) {
+            return true;
+        }
+        let neutral = || {
+            block
+                .ops
+                .iter()
+                .all(|op| leaves_only_through_counting_exits(&op.kind))
+        };
+        match block.terminator {
+            Terminator::Call { .. } => self.call_helpers && neutral(),
+            Terminator::IndirectBranch { .. } | Terminator::IndirectBranchMem { .. } => {
+                self.jit_fault_deopt_guards && neutral()
+            }
+            Terminator::Return { .. } => {
+                self.jit_fault_deopt_guards
+                    && self.mem_helpers
+                    && x86_near_return_terminal_shape_valid(
+                        block,
+                        &self.x86_instruction_bytes,
+                        self.x86_lift_mode(),
+                    )
+                    .is_some()
+            }
+            _ => false,
+        }
+    }
+
+    /// Count the instructions that are pending, for a helper that reads or
+    /// publishes the count. `state` holds the state pointer, and the guest
+    /// flags are on the stack.
+    pub(super) fn publish_retirement_for_helper(&mut self, state: PhysReg) {
+        let count = std::mem::take(&mut self.unpublished_retirement);
+        self.emit_add_retired_count(state, count);
+    }
+
+    /// `state.retired_count += count`. Changes the flags.
+    pub(super) fn emit_add_retired_count(&mut self, state: PhysReg, count: i32) {
+        if count != 0 {
+            X86Emitter::new(&mut self.code).emit_alu_mi_disp(
+                0,
+                state,
+                crate::X86_GUEST_RETIRED_COUNT_OFFSET,
+                DispSize::Auto,
+                i64::from(count),
+                OpWidth::W64,
+            );
+        }
+    }
+
+    /// Record the call of a helper that must not run with pending instructions.
+    pub(super) fn note_helper_retirement(&mut self, offset: i32) {
+        self.retirement_hidden_from_helper |= self.unpublished_retirement != 0
+            && !matches!(
+                offset,
+                crate::X86_GUEST_LOAD_FN_OFFSET
+                    | crate::X86_GUEST_STORE_FN_OFFSET
+                    | crate::X86_GUEST_VEC_LOAD_FN_OFFSET
+                    | crate::X86_GUEST_VEC_STORE_FN_OFFSET
+                    | crate::X86_GUEST_PAIR_LOAD_FN_OFFSET
+                    | crate::X86_GUEST_PAIR_STORE_FN_OFFSET
+                    | crate::X86_GUEST_ENTER_FN_OFFSET
+                    | crate::X86_GUEST_STRING_OP_FN_OFFSET
+                    | crate::X86_GUEST_X87_OP_FN_OFFSET
+            );
     }
 
     /// Commit one completed guest instruction without changing guest registers
@@ -157,6 +412,16 @@ impl X86_64Lowerer {
         if !self.x86_instruction_retirement || count == 0 {
             return;
         }
+        if self.compact_block {
+            self.emit_shared_call(jit::SharedCode::Retire { count });
+        } else {
+            self.emit_retirement_update(count);
+        }
+    }
+
+    /// Add to the count of completed instructions. No register and no flag
+    /// changes.
+    pub(super) fn emit_retirement_update(&mut self, count: i32) {
         let offset = crate::X86_GUEST_RETIRED_COUNT_OFFSET;
         let mut e = X86Emitter::new(&mut self.code);
         e.emit_push(PhysReg::Rax);

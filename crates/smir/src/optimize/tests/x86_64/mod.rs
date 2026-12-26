@@ -16,6 +16,7 @@ mod flags;
 mod fp_binary;
 mod packed_integer_pack_faults;
 mod packed_minmax_faults;
+mod replayed_registers;
 mod scalar_merge;
 mod x87_control;
 mod x87_transcendental;

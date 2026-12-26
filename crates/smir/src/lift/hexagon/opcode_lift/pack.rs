@@ -827,7 +827,13 @@ impl OpcodeEmitter<'_> {
                 let width = (self.unsigned_imm(b'i') & 0xf) as u8; // u4
                 let offset = (self.signed_imm(b'I') as i64).wrapping_add(n as i64);
                 if width == 0 {
-                    // mask == 0 -> Rx unchanged; emit nothing.
+                    // Rx keeps its value, but the packet still writes it. A
+                    // second write of Rx or a `.new` operand can see that.
+                    self.emit(OpKind::Mov {
+                        dst: rx,
+                        src: SrcOperand::Reg(rx),
+                        width: OpWidth::W32,
+                    });
                 } else {
                     // bidir_lshiftr(Rs as u64, offset): offset>=0 -> >> offset,
                     // offset<0 -> (Rs << (-offset-1)) << 1. Fold at lift time.

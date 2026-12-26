@@ -1,8 +1,8 @@
 //! Fault-precise helper-backed native x86 `ENTER` transaction.
 
+use super::GuestStack;
 use crate::cpu::X86_64Vcpu;
 use crate::cpu::jit::verify::{JIT_VERIFY_MEM_LOG_LIMIT, JIT_VERIFY_MEM_TRACE_LIMIT};
-use crate::execute::system::is_canonical_48;
 use crate::memory::AccessType;
 use rax_smir::abi::x86_64::GuestRegs;
 
@@ -30,12 +30,6 @@ fn observation_buffers_have_capacity(vcpu: &X86_64Vcpu, nesting_level: u32) -> b
             .is_some_and(|end| end <= JIT_VERIFY_MEM_LOG_LIMIT)
     });
     trace_fits && log_fits
-}
-
-fn canonical_range(address: u64, size: u32) -> bool {
-    address
-        .checked_add(u64::from(size) - 1)
-        .is_some_and(|last| is_canonical_48(address) && is_canonical_48(last))
 }
 
 fn code_range(vcpu: &X86_64Vcpu, address: u64, size: u32) -> bool {
@@ -123,8 +117,7 @@ fn enter_store(
     vcpu.write_mem(address, value, size as u8).is_ok()
 }
 
-/// Execute one complete long-mode ENTER transaction against ordinary guest
-/// RAM. Runtime and temporary space are both O(N), where N is the masked
+/// Execute one complete ENTER transaction against ordinary guest RAM. Runtime and temporary space are both O(N), where N is the masked
 /// nesting level (0..=31). Zero requests exact direct replay without retaining
 /// helper-visible state, trace, undo-log, or memory changes.
 pub(in crate::cpu::jit) unsafe extern "C" fn rax_jit_enter(
@@ -141,7 +134,7 @@ pub(in crate::cpu::jit) unsafe extern "C" fn rax_jit_enter(
     let width_ok = if long_mode {
         matches!(width, 2 | 8) && (state.efer & (1 << 10) != 0)
     } else {
-        matches!(width, 2 | 4) && requires_apx == 0 && (state.cr0 & 1 != 0)
+        matches!(width, 2 | 4) && requires_apx == 0
     };
     if allocation_size > u32::from(u16::MAX)
         || nesting_level >= 32
@@ -158,13 +151,7 @@ pub(in crate::cpu::jit) unsafe extern "C" fn rax_jit_enter(
     let vcpu_mode_ok = if long_mode {
         vcpu.sregs.efer & (1 << 10) != 0 && vcpu.sregs.cs.l
     } else {
-        !vcpu.sregs.cs.l
-            && (vcpu.sregs.cr0 & 1) != 0
-            && (state.rflags & crate::flags::bits::VM) == 0
-            && vcpu.sregs.cs.db
-            && vcpu.sregs.ss.db
-            && vcpu.sregs.ss.base == 0
-            && vcpu.sregs.ss.limit == 0xFFFF_FFFF
+        !vcpu.sregs.cs.l && state.rflags & crate::flags::bits::VM == 0
     };
     if !vcpu_mode_ok
         || (requires_apx != 0 && !vcpu.apx_enabled())
@@ -173,54 +160,44 @@ pub(in crate::cpu::jit) unsafe extern "C" fn rax_jit_enter(
         return 0;
     }
 
-    let mask_stack = |v: u64| -> u64 { if long_mode { v } else { v & 0xFFFF_FFFF } };
-    let sub_stack = |v: u64, d: u64| -> u64 {
-        if long_mode {
-            v.wrapping_sub(d)
-        } else {
-            u64::from((v as u32).wrapping_sub(d as u32))
-        }
-    };
-    let check_canon = |addr: u64, sz: u32| -> bool { !long_mode || canonical_range(addr, sz) };
-
-    let old_rsp = mask_stack(state.gpr[4]);
-    let old_rbp = mask_stack(state.gpr[5]);
+    let stack = GuestStack::of(vcpu);
     let delta = u64::from(width);
-    let mut stack_pointer = sub_stack(old_rsp, delta);
+    let frame_pointer = stack.below(state.gpr[4], delta);
+    // The new frame pointer is a copy of RSP behind the first push, with the
+    // upper half that a 16-bit stack pointer leaves alone.
+    let frame = stack.update(state.gpr[4], frame_pointer);
 
     // Validate every deterministic linear range without translating it. Each
     // access is revalidated against current page tables immediately before it
     // occurs; a later failure rolls physical RAM back before direct replay.
-    if !check_canon(stack_pointer, width) || code_range(vcpu, stack_pointer, width) {
-        return 0;
+    let mut stores = [0; 32];
+    let mut stack_pointer = frame_pointer;
+    let store_count = nesting_level as usize + 1;
+    for (index, store) in stores[..store_count].iter_mut().enumerate() {
+        stack_pointer = stack.below(frame_pointer, index as u64 * delta);
+        match stack.linear(stack_pointer, width) {
+            Some(address) if !code_range(vcpu, address, width) => *store = address,
+            _ => return 0,
+        }
     }
+    let mut parents = [0; 32];
     for index in 1..nesting_level {
-        let parent = sub_stack(old_rbp, u64::from(index) * delta);
-        if !check_canon(parent, width) {
+        let parent = stack.below(state.gpr[5], u64::from(index) * delta);
+        let Some(address) = stack.linear(parent, width) else {
             return 0;
-        }
-        stack_pointer = sub_stack(stack_pointer, delta);
-        if !check_canon(stack_pointer, width) || code_range(vcpu, stack_pointer, width) {
-            return 0;
-        }
+        };
+        parents[index as usize] = address;
     }
-    if nesting_level != 0 {
-        stack_pointer = sub_stack(stack_pointer, delta);
-        if !check_canon(stack_pointer, width) || code_range(vcpu, stack_pointer, width) {
-            return 0;
-        }
-    }
-    let final_rsp = sub_stack(stack_pointer, u64::from(allocation_size));
-    if !check_canon(final_rsp, 1) {
+    let final_rsp = stack.below(stack_pointer, u64::from(allocation_size));
+    let Some(final_address) = stack.linear(final_rsp, 1) else {
         return 0;
-    }
+    };
 
     let trace_checkpoint = vcpu.jit_mem_trace.as_ref().map(Vec::len);
     let log_checkpoint = vcpu.jit_mem_log.as_ref().map(Vec::len);
     let mem_record_checkpoint = vcpu.mmu.mem_record_checkpoint();
-    let mut undo = Vec::with_capacity(nesting_level as usize + 1);
-    stack_pointer = sub_stack(old_rsp, delta);
-    if !enter_store(vcpu, &mut undo, stack_pointer, old_rbp, width) {
+    let mut undo = Vec::with_capacity(store_count);
+    if !enter_store(vcpu, &mut undo, stores[0], state.gpr[5], width) {
         rollback_enter(
             vcpu,
             &undo,
@@ -230,10 +207,9 @@ pub(in crate::cpu::jit) unsafe extern "C" fn rax_jit_enter(
         );
         return 0;
     }
-    let frame_pointer = stack_pointer;
 
-    for index in 1..nesting_level {
-        let parent_address = sub_stack(old_rbp, u64::from(index) * delta);
+    for index in 1..nesting_level as usize {
+        let parent_address = parents[index];
         if !vcpu
             .mmu
             .read_range_is_plain_ram(parent_address, width as usize, &vcpu.sregs)
@@ -257,8 +233,7 @@ pub(in crate::cpu::jit) unsafe extern "C" fn rax_jit_enter(
             );
             return 0;
         };
-        stack_pointer = sub_stack(stack_pointer, delta);
-        if !enter_store(vcpu, &mut undo, stack_pointer, parent, width) {
+        if !enter_store(vcpu, &mut undo, stores[index], parent, width) {
             rollback_enter(
                 vcpu,
                 &undo,
@@ -270,8 +245,8 @@ pub(in crate::cpu::jit) unsafe extern "C" fn rax_jit_enter(
         }
     }
     if nesting_level != 0 {
-        stack_pointer = sub_stack(stack_pointer, delta);
-        if !enter_store(vcpu, &mut undo, stack_pointer, frame_pointer, width) {
+        let address = stores[nesting_level as usize];
+        if !enter_store(vcpu, &mut undo, address, frame, width) {
             rollback_enter(
                 vcpu,
                 &undo,
@@ -288,7 +263,7 @@ pub(in crate::cpu::jit) unsafe extern "C" fn rax_jit_enter(
     // makes direct replay the sole observer of that exceptional execution.
     if vcpu
         .mmu
-        .preflight_write_range(final_rsp, 1, &vcpu.sregs)
+        .preflight_write_range(final_address, 1, &vcpu.sregs)
         .is_err()
     {
         rollback_enter(
@@ -301,13 +276,13 @@ pub(in crate::cpu::jit) unsafe extern "C" fn rax_jit_enter(
         return 0;
     }
 
-    state.gpr[4] = final_rsp;
+    state.gpr[4] = stack.update(state.gpr[4], final_rsp);
     state.gpr[5] = if width == 2 {
-        (state.gpr[5] & !0xFFFF) | (frame_pointer & 0xFFFF)
+        (state.gpr[5] & !0xFFFF) | (frame & 0xFFFF)
     } else if width == 4 {
-        frame_pointer & 0xFFFF_FFFF
+        frame & 0xFFFF_FFFF
     } else {
-        frame_pointer
+        frame
     };
     1
 }

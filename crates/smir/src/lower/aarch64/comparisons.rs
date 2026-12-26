@@ -9,6 +9,16 @@ use super::Aarch64Lowerer;
 /// Admit CMN only when its operands fit the AArch64 identity-register ABI and
 /// the flag-setting ADD encoding. Generic JIT admission does not include CMN.
 pub fn aarch64_cmn_shape_valid(op: &SmirOp) -> bool {
+    cmn_shape_valid(op, |_| false)
+}
+
+/// Whether [`Aarch64Lowerer::set_hybrid_state_regs`] makes the operands of a CMN
+/// fit, because it loads the others into host registers first.
+pub(crate) fn aarch64_hybrid_cmn_shape_valid(op: &SmirOp) -> bool {
+    cmn_shape_valid(op, Aarch64Lowerer::is_non_physical_gpr)
+}
+
+fn cmn_shape_valid(op: &SmirOp, loaded: impl Fn(VReg) -> bool) -> bool {
     let OpKind::Cmn { src1, src2, width } = &op.kind else {
         return false;
     };
@@ -23,6 +33,7 @@ pub fn aarch64_cmn_shape_valid(op: &SmirOp) -> bool {
                 VReg::Arch(ArchReg::Arm(ArmReg::X(index)))
                     if index < 31 && !matches!(index, 18 | 28 | 30)
             )
+            || loaded(reg)
     };
     if !source_register_valid(*src1) {
         return false;

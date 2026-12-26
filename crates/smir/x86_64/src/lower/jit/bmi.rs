@@ -3,6 +3,7 @@
 use std::collections::HashMap;
 
 use super::super::*;
+use super::scratch::SCRATCH_BYTES;
 
 #[derive(Clone, Copy)]
 enum JitMemBmiKind {
@@ -35,11 +36,11 @@ enum JitMemBmiKind {
 
 impl X86_64Lowerer {
     /// Fuse the exact scalar `Load` + BMI consumer pair emitted by the VEX/APX
-    /// lifters. The load helper stages a zero-extended scalar in a 16-byte
-    /// caller-owned stack frame and snapshots every architectural GPR in
-    /// `GuestRegs`. The consumer then reads all operands before committing its
-    /// destination, which makes every destination/source alias and the full
-    /// 32-register APX GPR namespace safe.
+    /// lifters. The access stages a zero-extended scalar in a 16-byte
+    /// caller-owned stack frame. The consumer computes in saved scratch
+    /// registers and reads all operands before committing its destination, which
+    /// makes every destination/source alias and the full 32-register APX GPR
+    /// namespace safe.
     ///
     /// A load fault removes the caller-owned frame and exits at the load's
     /// precise guest PC before the destination or RFLAGS change.
@@ -200,30 +201,23 @@ impl X86_64Lowerer {
             16,
         )?;
 
-        // The successful helper path has already made GuestRegs authoritative.
-        // Preserve guest RAX, load the state pointer, and stage every input
-        // before a possibly aliasing destination can be committed.
-        self.code.emit_u8(0x50);
-        self.emit_load_state_ptr_rax();
-        {
-            let mut emitter = X86Emitter::new(&mut self.code);
-            match kind {
-                JitMemBmiKind::AndNot { other, .. } => {
-                    emitter.emit_mov_rm(PhysReg::Rdi, PhysReg::Rsp, 8, width);
-                    emitter.emit_mov_rm(PhysReg::R8, PhysReg::Rax, i32::from(other) * 8, width);
-                }
-                JitMemBmiKind::Bls { .. } | JitMemBmiKind::Rorx { .. } => {
-                    emitter.emit_mov_rm(PhysReg::Rdi, PhysReg::Rsp, 8, width);
-                }
-                JitMemBmiKind::Bzhi { control, .. } | JitMemBmiKind::Bextr { control, .. } => {
-                    emitter.emit_mov_rm(PhysReg::Rdi, PhysReg::Rsp, 8, width);
-                    emitter.emit_mov_rm(PhysReg::R8, PhysReg::Rax, i32::from(control) * 8, width);
-                }
-                JitMemBmiKind::Pdep { source } | JitMemBmiKind::Pext { source } => {
-                    emitter.emit_mov_rm(PhysReg::Rdi, PhysReg::Rax, i32::from(source) * 8, width);
-                    emitter.emit_mov_rm(PhysReg::R8, PhysReg::Rsp, 8, width);
-                }
+        // The operand of memory goes to RDI or R8, and the other one, if there is
+        // one, to the other of the two. The result comes from RDX.
+        self.emit_begin_scratch();
+        let (staged, other) = match kind {
+            JitMemBmiKind::Bls { .. } | JitMemBmiKind::Rorx { .. } => (PhysReg::Rdi, None),
+            JitMemBmiKind::AndNot { other, .. }
+            | JitMemBmiKind::Bzhi { control: other, .. }
+            | JitMemBmiKind::Bextr { control: other, .. } => {
+                (PhysReg::Rdi, Some((PhysReg::R8, other)))
             }
+            JitMemBmiKind::Pdep { source } | JitMemBmiKind::Pext { source } => {
+                (PhysReg::R8, Some((PhysReg::Rdi, source)))
+            }
+        };
+        X86Emitter::new(&mut self.code).emit_mov_rm(staged, PhysReg::Rsp, SCRATCH_BYTES, width);
+        if let Some((register, index)) = other {
+            self.emit_scratch_read(register, index, width);
         }
 
         let use_sw = match kind {
@@ -359,17 +353,8 @@ impl X86_64Lowerer {
             }
         }
 
-        self.emit_store_gpr_slot_from_reg(dst_index, PhysReg::Rdx, width)?;
-        if dst_index == 5 {
-            let mut emitter = X86Emitter::new(&mut self.code);
-            emitter.emit_mov_mr(PhysReg::Rbp, 0, PhysReg::Rdx, OpWidth::W64);
-        }
-        {
-            let mut emitter = X86Emitter::new(&mut self.code);
-            emitter.emit_mov_rr(PhysReg::Rcx, PhysReg::Rax, OpWidth::W64);
-        }
-        self.emit_reload_all(PhysReg::Rcx);
-        self.emit_flag_preserving_stack_pop8();
+        self.emit_scratch_write(dst_index, PhysReg::Rdx);
+        self.emit_end_scratch();
         {
             let mut emitter = X86Emitter::new(&mut self.code);
             emitter.emit_lea(PhysReg::Rsp, PhysReg::Rsp, 16);

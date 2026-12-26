@@ -6,6 +6,9 @@ use rax_state::Endian;
 use vm_memory::GuestMemoryMmap;
 
 mod atomic;
+mod view;
+
+pub use view::{DirectWrites, FixedText, HostRegion, MemoryView, SEGMENTS, SharedRam};
 
 #[cfg(feature = "smir")]
 pub mod smir;
@@ -19,6 +22,17 @@ pub trait EbpfMemory {
     /// SBPF executable mappings keep bytecode fetch separate from data access.
     fn fetch_bytes(&mut self, addr: u64, buf: &mut [u8]) -> Result<(), EbpfMemFault> {
         self.read_bytes(addr, buf)
+    }
+
+    /// Describe the memory to native code. `view` still holds what an earlier
+    /// call left there, perhaps of another memory; every field has to be
+    /// right afterwards. Returns `false` when the memory does not keep the
+    /// guarantees of [`MemoryView`]; programs then run in the interpreter.
+    ///
+    /// This is called before every run, so it should not allocate or lock.
+    fn native_view(&mut self, view: &mut MemoryView) -> bool {
+        view.clear();
+        false
     }
 
     /// One indivisible guest-order atomic transaction, returning the old value.
@@ -130,6 +144,11 @@ pub trait EbpfMemory {
 }
 
 impl EbpfMemory for GuestMemoryMmap {
+    fn native_view(&mut self, view: &mut MemoryView) -> bool {
+        view::shared_ram(self, view);
+        true
+    }
+
     fn atomic(
         &mut self,
         addr: u64,
@@ -152,6 +171,11 @@ impl EbpfMemory for GuestMemoryMmap {
 }
 
 impl EbpfMemory for &GuestMemoryMmap {
+    fn native_view(&mut self, view: &mut MemoryView) -> bool {
+        view::shared_ram(self, view);
+        true
+    }
+
     fn atomic(
         &mut self,
         addr: u64,

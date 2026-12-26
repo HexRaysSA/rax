@@ -19,12 +19,23 @@ impl<'a, M: ArmMemory> Executor<'a, M> {
         (addr % align != 0).then_some(ExecResult::MemoryFault(MemoryError::Unaligned(addr)))
     }
 
+    /// Which byte of a D register the byte `offset` of its memory has, for
+    /// elements of `ebytes` bytes. The first byte of an element of big-endian
+    /// data is its highest one.
+    fn element_byte(&self, offset: u8, ebytes: u8) -> u8 {
+        if self.cpu.has_big_endian_data() {
+            offset ^ (ebytes - 1)
+        } else {
+            offset
+        }
+    }
+
     /// A scalar D-register transfer uses two word-aligned accesses in address
-    /// order. CPSR.E selects which half is stored at the lower address.
+    /// order. The upper half of big-endian data is at the lower address.
     fn read_vfp_double(&self, addr: u32) -> Result<u64, MemoryError> {
         let first = u64::from(self.mem.read_word(addr)?);
         let second = u64::from(self.mem.read_word(addr.wrapping_add(4))?);
-        Ok(if self.cpu.cpsr.e {
+        Ok(if self.cpu.has_big_endian_data() {
             (first << 32) | second
         } else {
             (second << 32) | first
@@ -34,7 +45,7 @@ impl<'a, M: ArmMemory> Executor<'a, M> {
     fn write_vfp_double(&mut self, addr: u32, bits: u64) -> Result<(), MemoryError> {
         let low = bits as u32;
         let high = (bits >> 32) as u32;
-        let (first, second) = if self.cpu.cpsr.e {
+        let (first, second) = if self.cpu.has_big_endian_data() {
             (high, low)
         } else {
             (low, high)
@@ -228,6 +239,7 @@ impl<'a, M: ArmMemory> Executor<'a, M> {
             addr,
             regs,
             first,
+            ebytes,
             writeback,
             rn,
             rm,
@@ -242,7 +254,7 @@ impl<'a, M: ArmMemory> Executor<'a, M> {
                     Ok(v) => v,
                     Err(e) => return ExecResult::MemoryFault(e),
                 };
-                bits |= (value as u64) << (byte * 8);
+                bits |= (value as u64) << (self.element_byte(byte, ebytes) * 8);
                 current = current.wrapping_add(1);
             }
             self.cpu.vfp.write_d_bits(first + index, bits);
@@ -274,6 +286,7 @@ impl<'a, M: ArmMemory> Executor<'a, M> {
             addr,
             regs,
             first,
+            ebytes,
             writeback,
             rn,
             rm,
@@ -284,7 +297,8 @@ impl<'a, M: ArmMemory> Executor<'a, M> {
         for index in 0..regs {
             let bits = self.cpu.vfp.read_d_bits(first + index);
             for byte in 0..8 {
-                if let Err(e) = self.mem.write_byte(current, (bits >> (byte * 8)) as u8) {
+                let value = (bits >> (self.element_byte(byte, ebytes) * 8)) as u8;
+                if let Err(e) = self.mem.write_byte(current, value) {
                     return ExecResult::MemoryFault(e);
                 }
                 current = current.wrapping_add(1);

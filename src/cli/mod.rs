@@ -55,8 +55,8 @@ struct Cli {
     /// Multi-vCPU host threading mode (auto, parallel, deterministic).
     #[arg(long, value_enum)]
     threading_mode: Option<ThreadingMode>,
-    /// Reserved for x86-64 memory ordering on AArch64 hosts (auto, strict,
-    /// relaxed). The value currently has no effect.
+    /// Memory ordering of x86-64 guests on AArch64 hosts (auto, strict,
+    /// relaxed). `auto` keeps the x86 order while vCPUs run at the same time.
     #[arg(long, value_enum)]
     tso_policy: Option<TsoPolicy>,
     /// Async host I/O worker threads for DMA/storage devices (0 = inline sync).

@@ -644,45 +644,6 @@ impl AArch64Cpu {
             return Ok(CpuExit::Continue);
         }
 
-        // FCVT - floating-point convert precision
-        // bits[31:24] = 0001_1110
-        // bits[23:22] = type (source)
-        // bit[21] = 1
-        // bits[20:17] = 0001
-        // bits[16:15] = opc (dest)
-        // bits[14:10] = 10000
-        if (insn >> 24) & 0xFF == 0b00011110
-            && (insn >> 21) & 1 == 1
-            && (insn >> 17) & 0xF == 0b0001
-            && (insn >> 10) & 0x1F == 0b10000
-        {
-            let src_type = (insn >> 22) & 0x3;
-            let dst_type = (insn >> 15) & 0x3;
-            let rn = ((insn >> 5) & 0x1F) as u8;
-            let rd = (insn & 0x1F) as u8;
-
-            match (src_type, dst_type) {
-                // FCVT Dd, Sn (single to double)
-                (0b00, 0b01) => {
-                    let val = f32::from_bits(self.v[rn as usize] as u32);
-                    let result = val as f64;
-                    self.v[rd as usize] = result.to_bits() as u128;
-                }
-                // FCVT Sd, Dn (double to single)
-                (0b01, 0b00) => {
-                    let val = f64::from_bits(self.v[rn as usize] as u64);
-                    self.v[rd as usize] = f64_to_f32_bits_with_fpcr(val, self.fpcr) as u128;
-                }
-                _ => {
-                    return Err(ArmError::Unimplemented(format!(
-                        "FCVT variant src={} dst={}",
-                        src_type, dst_type
-                    )));
-                }
-            }
-            return Ok(CpuExit::Continue);
-        }
-
         // Fixed-point conversion between FP and GPR (scalar): sf 0 0 11110 ptype
         // 0 rmode opcode scale Rn Rd, bit21==0. scale=bits[15:10], fbits=64-scale.
         // SCVTF/UCVTF (opcode 010/011, GPR int -> FP scaled by 2^-fbits) and
@@ -1723,18 +1684,14 @@ impl AArch64Cpu {
                 (1, 1, 0b01111) => fp_neg_bits_with_fpcr(s as u64, 16, self.fpcr) as u16, // FNEG
                 // Square root and reciprocal-family estimates.
                 (1, 1, 0b11111) => fp16_sqrt_with_fpcr(s, self.fpcr), // FSQRT
-                (0, 1, 0b11111) => fp16_recpx(fp16_flush_input_with_fpcr(s, self.fpcr)), // FRECPX
+                (0, 1, 0b11111) => fp16_recpx(fp16_flush_input_with_fpcr(s, self.fpcr), self.fpcr), // FRECPX
                 (0, 1, 0b11101) => {
-                    let raw =
-                        fp16_recpe(fp_estimate_input_with_fpcr(s as u64, 16, self.fpcr) as u16);
-                    fp16_flush_output_with_fpcr(raw, self.fpcr)
+                    let input = fp_estimate_input_with_fpcr(s as u64, 16, self.fpcr) as u16;
+                    fp16_flush_output_with_fpcr(fp16_recpe(input, self.fpcr), self.fpcr)
                 } // FRECPE
                 (1, 1, 0b11101) => {
-                    let raw = fp16_rsqrte_with_fpcr(
-                        fp_estimate_input_with_fpcr(s as u64, 16, self.fpcr) as u16,
-                        self.fpcr,
-                    );
-                    fp16_flush_output_with_fpcr(raw, self.fpcr)
+                    let input = fp_estimate_input_with_fpcr(s as u64, 16, self.fpcr) as u16;
+                    fp16_flush_output_with_fpcr(fp16_rsqrte_with_fpcr(input, self.fpcr), self.fpcr)
                 } // FRSQRTE
                 // Compare against zero.
                 (0, 1, 0b01100) => fp16_cmp0_with_fpcr(s, 0, self.fpcr), // FCMGT #0
@@ -2086,19 +2043,19 @@ impl AArch64Cpu {
             } else {
                 8
             };
-            let elements = datasize / esize;
             let src = self.v[rn].to_le_bytes();
             let mut dst = [0u8; 16];
-            for e in 0..elements {
+            for e in 0..datasize / esize {
                 let off = e * esize;
                 let raw = read_elem(&src, off, esize);
                 let a = fp_estimate_input_with_fpcr(raw, (esize * 8) as u32, self.fpcr);
                 let r = match (is_rsqrt, sz == 0) {
-                    (false, true) => fp_recip_estimate_f32(a as u32) as u64,
-                    (false, false) => fp_recip_estimate_f64(a),
+                    (false, true) => fp_recip_estimate_f32(a as u32, self.fpcr) as u64,
+                    (false, false) => fp_recip_estimate_f64(a, self.fpcr),
                     (true, true) => fp_rsqrt_estimate_f32_with_fpcr(a as u32, self.fpcr) as u64,
                     (true, false) => fp_rsqrt_estimate_f64_with_fpcr(a, self.fpcr),
                 };
+                let r = fp_flush_output_bits_with_fpcr(r, (esize * 8) as u32, self.fpcr);
                 self.fpsr |= fp_status_estimate_with_fpcr(esize, is_rsqrt, raw, r, self.fpcr);
                 write_elem(&mut dst, off, esize, r);
             }
@@ -2117,7 +2074,7 @@ impl AArch64Cpu {
             let raw = read_elem(&self.v[rn].to_le_bytes(), 0, esize);
             let a = fp_flush_input_bits_with_fpcr(raw, (esize * 8) as u32, self.fpcr);
             let mut dst = [0u8; 16];
-            let r = sve_fp_recpx(esize, a);
+            let r = sve_fp_recpx(esize, a, self.fpcr);
             if fp_is_snan_bits(esize, a) {
                 self.fpsr |= FPSR_IOC;
             }

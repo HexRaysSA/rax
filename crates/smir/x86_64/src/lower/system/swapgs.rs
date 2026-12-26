@@ -7,7 +7,7 @@ use crate::{
 use rax_smir::ir::ops::{OpKind, SmirOp};
 use rax_smir::ir::types::{ArchReg, OpWidth, VReg, X86Reg};
 
-use super::{X86_64Lowerer, X86Cond, X86Emitter};
+use super::{X86_64Lowerer, X86Emitter};
 
 /// Validate the exact architectural state operands emitted by the x86 lifter.
 pub(crate) fn x86_swapgs_shape_valid(kind: &OpKind) -> bool {
@@ -37,68 +37,31 @@ impl X86_64Lowerer {
             });
         }
 
-        // Publish every identity-mapped GPR before borrowing RAX/RCX/RDX as
-        // scratch. The saved flags are restored on both success and fault.
-        self.code.emit_u8(0x50); // push guest RAX
+        let (rax, rcx, rdx) = (PhysReg::Rax, PhysReg::Rcx, PhysReg::Rdx);
+        let scratch = [rax, rcx, rdx];
+        for register in scratch {
+            X86Emitter::new(&mut self.code).emit_push(register);
+        }
         self.emit_load_state_ptr_rax();
-        self.code.emit_u8(0x9C); // pushfq
-        self.emit_spill_legacy_gprs_to_state_from_rax(8);
+        let mut emitter = X86Emitter::new(&mut self.code);
+        emitter.emit_mov_rm(rcx, rax, X86_GUEST_CPL_OFFSET, OpWidth::W64);
+        let fault = self.emit_jump_unless_rcx_is_zero();
+
+        let mut emitter = X86Emitter::new(&mut self.code);
+        emitter.emit_mov_rm(rdx, rax, X86_GUEST_GS_BASE_OFFSET, OpWidth::W64);
+        emitter.emit_mov_rm(rcx, rax, X86_GUEST_KERNEL_GS_BASE_OFFSET, OpWidth::W64);
+        emitter.emit_mov_mr(rax, X86_GUEST_GS_BASE_OFFSET, rcx, OpWidth::W64);
+        emitter.emit_mov_mr(rax, X86_GUEST_KERNEL_GS_BASE_OFFSET, rdx, OpWidth::W64);
+        for register in scratch.into_iter().rev() {
+            X86Emitter::new(&mut self.code).emit_pop(register);
+        }
+        let done = self.emit_jump_placeholder();
 
         // CPL != 0 => #GP(0). No guest state has been modified at this point.
-        self.code.emit_bytes(&[0x48, 0x83, 0xB8]); // cmp qword [rax+disp32],0
-        self.code.emit_u32(X86_GUEST_CPL_OFFSET as u32);
-        self.code.emit_u8(0);
-        let fault_branch = self.emit_jcc_placeholder(X86Cond::Ne);
-
-        {
-            let mut emitter = X86Emitter::new(&mut self.code);
-            emitter.emit_mov_rm(
-                PhysReg::Rdx,
-                PhysReg::Rax,
-                X86_GUEST_GS_BASE_OFFSET,
-                OpWidth::W64,
-            );
-            emitter.emit_mov_rm(
-                PhysReg::Rcx,
-                PhysReg::Rax,
-                X86_GUEST_KERNEL_GS_BASE_OFFSET,
-                OpWidth::W64,
-            );
-            emitter.emit_mov_mr(
-                PhysReg::Rax,
-                X86_GUEST_GS_BASE_OFFSET,
-                PhysReg::Rcx,
-                OpWidth::W64,
-            );
-            emitter.emit_mov_mr(
-                PhysReg::Rax,
-                X86_GUEST_KERNEL_GS_BASE_OFFSET,
-                PhysReg::Rdx,
-                OpWidth::W64,
-            );
+        self.patch_rel32_to_current(fault)?;
+        for register in scratch.into_iter().rev() {
+            X86Emitter::new(&mut self.code).emit_pop(register);
         }
-
-        self.code.emit_bytes(&[0x48, 0x89, 0xC1]); // mov rcx,rax
-        self.emit_reload_all(PhysReg::Rcx);
-        self.code.emit_u8(0x9D); // popfq
-        self.emit_flag_preserving_stack_pop8();
-        self.code.emit_u8(0xE9);
-        let done = self.code.position();
-        self.code.emit_u32(0);
-
-        let fault = self.code.position();
-        let rel = fault as i64 - fault_branch as i64 - 4;
-        if rel < i32::MIN as i64 || rel > i32::MAX as i64 {
-            return Err(LowerError::RelocationOutOfRange {
-                offset: fault_branch,
-                target: fault,
-            });
-        }
-        self.code.patch_i32(fault_branch, rel as i32);
-        self.code.emit_bytes(&[0x48, 0x89, 0xC1]); // mov rcx,rax
-        self.emit_reload_all(PhysReg::Rcx);
-        self.code.emit_u8(0x9D); // popfq
-        self.emit_flag_preserving_stack_pop8();
         self.emit_native_exit(op.guest_pc);
 
         self.patch_rel32_to_current(done)?;

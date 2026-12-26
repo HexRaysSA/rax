@@ -1,6 +1,6 @@
 //! Trap delivery and entry, interrupts and privileged instructions.
 
-use rax_model_riscv::{Csr, Priv, Trap, cause};
+use rax_model_riscv::{Priv, Trap, cause};
 
 use crate::cpu::RiscVCpu;
 
@@ -65,16 +65,15 @@ impl RiscVCpu {
 
     fn enter_supervisor_trap(&mut self, trap: Trap, epc: u64) {
         self.sepc = epc;
-        self.ext_csr.insert(Csr::Scause as u16, trap.cause);
-        self.ext_csr.insert(Csr::Stval as u16, trap.tval);
+        self.scause = trap.cause;
+        self.stval = trap.tval;
         let sie = self.mstatus & MSTATUS_SIE != 0;
         let supervisor = self.priv_ == Priv::Supervisor;
         self.mstatus = (self.mstatus & !(MSTATUS_SIE | MSTATUS_SPIE | MSTATUS_SPP))
             | (u64::from(sie) * MSTATUS_SPIE)
             | (u64::from(supervisor) * MSTATUS_SPP);
         self.priv_ = Priv::Supervisor;
-        let vector = self.ext_csr.get(&(Csr::Stvec as u16)).copied().unwrap_or(0);
-        self.pc = self.trap_entry_pc(vector, trap.cause);
+        self.pc = self.trap_entry_pc(self.stvec, trap.cause);
     }
 
     pub(crate) fn enter_machine_trap(&mut self, trap: Trap, epc: u64) {

@@ -4,30 +4,42 @@ use rax_contracts::board::Command;
 use rax_core::{Error, Result};
 use rax_devices::bus::MmioBus;
 use rax_isa_arm::aarch32::system::dcc::Dcc;
+use rax_memory::reservations::DeviceMemory;
 use std::sync::Arc;
-use vm_memory::{Address, Bytes, GuestAddress, GuestMemory, GuestMemoryMmap};
+use vm_memory::{Address, GuestMemory, GuestMemoryMmap};
 
 /// Only use during synchronous board callbacks on the VM thread.
-pub struct DmaMemory(Arc<GuestMemoryMmap>);
+pub struct DmaMemory {
+    memory: DeviceMemory,
+    end: u64,
+}
 
 impl DmaMemory {
+    fn new(memory: Arc<GuestMemoryMmap>) -> Self {
+        DmaMemory {
+            end: memory.last_addr().raw_value() + 1,
+            memory: DeviceMemory::new(memory),
+        }
+    }
+
     pub fn read(&self, address: u32, data: &mut [u8]) -> Result<()> {
         self.check(address, data.len())?;
-        self.0
-            .read_slice(data, GuestAddress(address.into()))
+        self.memory
+            .read(address.into(), data)
             .map_err(|e| Error::Emulator(e.to_string()))
     }
 
     pub fn write(&self, address: u32, data: &[u8]) -> Result<()> {
         self.check(address, data.len())?;
-        rax_memory::reservations::write(&self.0, address.into(), data)
+        self.memory
+            .write(address.into(), data)
             .map_err(|e| Error::Emulator(e.to_string()))
     }
 
     fn check(&self, address: u32, len: usize) -> Result<()> {
         if u64::from(address)
             .checked_add(len as u64)
-            .is_none_or(|end| end > self.0.last_addr().raw_value() + 1)
+            .is_none_or(|end| end > self.end)
         {
             return Err(Error::Emulator("DMA outside ARM926 RAM".into()));
         }
@@ -47,8 +59,13 @@ pub trait Arm926Platform: Send {
         Err(Error::InvalidConfig("unsupported board input".into()))
     }
     /// Service device clocks, input and DCC, then sample level-sensitive lines.
+    ///
+    /// The interpreter calls this before each instruction. Native code calls
+    /// it before each instruction that does not only use registers and RAM,
+    /// at [`deadline_ns`](Self::deadline_ns), and in each retirement budget.
     fn tick(&mut self, now_ns: u64, dcc: &mut Dcc) -> Result<Lines>;
-    /// Earliest absolute deadline capable of waking a sleeping CPU.
+    /// Earliest absolute deadline capable of waking a sleeping CPU. Until
+    /// then, or an access to a device, the lines keep their levels.
     fn deadline_ns(&self) -> Option<u64> {
         None
     }
@@ -88,7 +105,7 @@ impl Instance {
         }
         let mut bus = MmioBus::new();
         let limit = mem.last_addr().raw_value();
-        let devices = factory.create(DmaMemory(mem), &mut bus, saved)?;
+        let devices = factory.create(DmaMemory::new(mem), &mut bus, saved)?;
         for range in bus.ranges() {
             if range.base <= limit
                 || range.len == 0
@@ -105,5 +122,26 @@ impl Instance {
             bus,
             devices,
         })
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use vm_memory::{Bytes, GuestAddress};
+
+    #[test]
+    fn transfers_end_at_the_end_of_ram() {
+        const SIZE: u32 = 0x3000;
+        let ranges = [(GuestAddress(0), SIZE as usize)];
+        let memory = Arc::new(GuestMemoryMmap::from_ranges(&ranges).unwrap());
+        let dma = DmaMemory::new(memory.clone());
+        dma.write(SIZE - 8, &[1; 8]).unwrap();
+        for address in [SIZE - 7, SIZE, u32::MAX] {
+            assert!(dma.write(address, &[2; 8]).is_err(), "{address:#x}");
+            assert!(dma.read(address, &mut [0; 8]).is_err(), "{address:#x}");
+        }
+        let end: u64 = memory.read_obj(GuestAddress(u64::from(SIZE) - 8)).unwrap();
+        assert_eq!(end, 0x0101_0101_0101_0101);
     }
 }

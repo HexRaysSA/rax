@@ -78,11 +78,10 @@ fn jit_vsib_cached_run_compatibility_fallback_uses_32_bit_effective_addresses() 
             assert_ne!(long_key, vcpu.jit_cache_key(0));
         }
 
-        // Without 67h the native replay classifier expects 64-bit addresses.
-        // Mode32 instead lifts a W32 truncation, so cache the actual rejection.
+        // The region of the 32-bit code truncates its addresses.
         let key = vcpu.jit_cache_key(0);
         let region = vcpu.jit_compile_region().unwrap();
-        assert!(region.is_none());
+        assert!(region.is_some());
         vcpu.jit_cache.insert(key, region.map(Arc::new));
         for _ in 0..8 {
             let exit = vcpu.run().unwrap();

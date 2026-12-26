@@ -295,13 +295,7 @@ impl X86_64Lifter {
                 } else {
                     OpKind::X86Random {
                         dst: self.gpr(modrm.rm),
-                        width: if prefix.rex_w() {
-                            OpWidth::W64
-                        } else if prefix.operand_size_override {
-                            OpWidth::W16
-                        } else {
-                            OpWidth::W32
-                        },
+                        width: self.size_to_width(prefix.op_size()),
                         seed: group == 7,
                     }
                 };
@@ -1269,7 +1263,7 @@ impl X86_64Lifter {
                         need: 1,
                     });
                 }
-                let width = if prefix.operand_size_override && !prefix.rex_w() {
+                let width = if prefix.op_size() == 2 {
                     MemWidth::B2
                 } else {
                     MemWidth::B4
@@ -1278,7 +1272,7 @@ impl X86_64Lifter {
             }
             0xEC => (self.gpr(2), MemWidth::B1, 0),
             0xED => {
-                let width = if prefix.operand_size_override && !prefix.rex_w() {
+                let width = if prefix.op_size() == 2 {
                     MemWidth::B2
                 } else {
                     MemWidth::B4
@@ -1333,7 +1327,7 @@ impl X86_64Lifter {
                         need: 1,
                     });
                 }
-                let width = if prefix.operand_size_override && !prefix.rex_w() {
+                let width = if prefix.op_size() == 2 {
                     MemWidth::B2
                 } else {
                     MemWidth::B4
@@ -1342,7 +1336,7 @@ impl X86_64Lifter {
             }
             0xEE => (self.gpr(2), MemWidth::B1, 0),
             0xEF => {
-                let width = if prefix.operand_size_override && !prefix.rex_w() {
+                let width = if prefix.op_size() == 2 {
                     MemWidth::B2
                 } else {
                     MemWidth::B4

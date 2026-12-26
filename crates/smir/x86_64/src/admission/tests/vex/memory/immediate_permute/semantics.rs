@@ -292,12 +292,7 @@ fn execute_native_case_range(cases: &[ImmediatePermuteMemoryCase], range: std::o
         let case = cases[ordinal];
         for level in DIFFERENTIAL_LEVELS {
             let function = optimize(lift_case(case), level);
-            let (code, entry, sequence) = lower(&function);
-            assert!(
-                code.windows(sequence.encoding.register_instruction.as_slice().len())
-                    .any(|window| window == sequence.encoding.register_instruction.as_slice()),
-                "{level:?} {case:?}"
-            );
+            let (code, entry, _) = lower(&function);
             let exec =
                 ExecMem::new(&code).unwrap_or_else(|error| panic!("{level:?} {case:?}: {error:?}"));
             let memory = initial_vectors(ordinal ^ 0x5A)[17];

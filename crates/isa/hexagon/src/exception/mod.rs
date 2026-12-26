@@ -2,8 +2,9 @@
 //! rollback. FP traps arrive after packet retirement, with the resolved PC.
 use crate::cpu::{BranchTarget, HexagonVcpu};
 use crate::hvm::events::{CallError, Event, Resume};
-use rax_contracts::VcpuExit;
+use rax_contracts::{VCpu, VcpuExit};
 use rax_core::error::{Error, Result};
+use rax_state::snapshot::{CpuState, HexagonRegisters};
 
 impl HexagonVcpu {
     pub(crate) fn invalid_packet(&self, pc: u32, diagnosis: String) -> Error {
@@ -99,6 +100,16 @@ impl HexagonVcpu {
             vm.dispatch(Event::Trap(number), packet_pc.wrapping_add(4), &mut r)
         };
         self.hvm = Some(vm);
+        // Section 9.6: vmclrmap and vmcache return after the old copies are
+        // purged from the virtual machine, which includes its other
+        // processors. The interpreter has no copies.
+        #[cfg(all(
+            feature = "smir-jit",
+            any(target_arch = "x86_64", target_arch = "aarch64")
+        ))]
+        if service.is_some() && matches!(number, 10 | 13) {
+            self.end_old_translations();
+        }
         for index in [0, 1, 2, 3, 29] {
             if r[index] != self.regs.r[index] {
                 outputs[index] = Some(r[index]);
@@ -133,7 +144,20 @@ impl HexagonVcpu {
     pub(crate) fn step_hvm(&mut self) -> Result<Option<VcpuExit>> {
         let vm = self.hvm.as_mut().expect("HVM execution profile");
         if vm.events.stopped {
-            return Ok(Some(VcpuExit::Shutdown));
+            let mut regs = HexagonRegisters::default();
+            return Ok(match vm.resume_stopped(&mut regs.r) {
+                Resume::Transfer(pc) => {
+                    // UPCYCLE and UTIMER do not start again.
+                    for index in [14, 15, 30, 31] {
+                        regs.c[index] = self.regs.c[index];
+                    }
+                    regs.set_pc(pc);
+                    self.set_state(&CpuState::hexagon(regs))?;
+                    None
+                }
+                Resume::Wait => Some(VcpuExit::Hlt),
+                _ => Some(VcpuExit::Shutdown),
+            });
         }
         // An MMIO continuation is part of the issuing packet. Never
         // dispatch an event between a device request and its retirement.

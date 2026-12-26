@@ -27,19 +27,19 @@ impl AArch64Cpu {
         let esize = 1usize << size; // 1, 2, 4, or 8 bytes
 
         match op0 {
-            // EXT (destructive): 0x05, bits[23:21]==001, bits[15:13]==000.
-            // Zdn.B = (Zm:Zdn) extracted at byte offset imm8 (imm8h:imm8l).
+            // EXT: 0x05, bits[23,21]==01, bits[15:13]==000. 16 bytes from offset
+            // imm8 of Zm:Zdn or, with bit22 (SVE2 constructive), of Zn+1:Zn.
             // Must precede the int_unpred arm below (which shares bit21==1 &&
             // bits[15:13]==000 but does not check the op byte). At VL=128 there
             // are 16 byte-elements; if imm8>=16 the offset wraps to 0.
             0b000
                 if (insn >> 24) & 0xFF == 0b00000101
-                    && (insn >> 21) & 0x7 == 0b001
+                    && (insn >> 21) & 0x5 == 0b001
                     && (insn >> 13) & 0x7 == 0b000 =>
             {
                 let imm8 = (((insn >> 16) & 0x1F) << 3) | ((insn >> 10) & 0x7);
-                let low = self.v[zd]; // operand1 (Zdn) = low half of concat
-                let high = self.v[zn]; // operand2 (Zm)  = high half of concat
+                let pair = [(zd, zn), (zn, (zn + 1) % 32)][(size & 1) as usize];
+                let (low, high) = (self.v[pair.0], self.v[pair.1]);
                 let pos = if imm8 >= 16 { 0 } else { imm8 };
                 let s = pos * 8; // byte offset -> bit offset (0..=120)
                 self.v[zd] = if s == 0 {
@@ -873,11 +873,11 @@ impl AArch64Cpu {
                 Ok(CpuExit::Continue)
             }
 
-            // REV Zd.T, Zn.T (reverse all elements): 0x05, bits[20:16]==11000,
-            // bits[15:10]==001110.
+            // REV Zd.T, Zn.T: 0x05, bits[21:16]==111000, bits[15:10]==001110.
+            // CPY has bit21==0.
             0b000
                 if (insn >> 24) & 0xFF == 0b00000101
-                    && (insn >> 16) & 0x1F == 0b11000
+                    && (insn >> 16) & 0x3F == 0b111000
                     && (insn >> 10) & 0x3F == 0b001110 =>
             {
                 let n = 16 / esize;

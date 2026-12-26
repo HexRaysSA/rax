@@ -57,7 +57,7 @@ impl S5L8900Vcpu {
         let irq_vector_ready = {
             let vbar = self.cpu.cp15.sctlr.vector_base();
             matches!(
-                self.bridge.read_word(vbar.wrapping_add(0x18)),
+                self.bridge.fetch_word(vbar.wrapping_add(0x18)),
                 Ok(ARM_LDR_PC_PC_0X18)
             )
         };
@@ -221,13 +221,14 @@ impl S5L8900Vcpu {
         // little-endian word/halfword.
         let mut decode_bytes = [0u8; 4];
         let raw = if is_thumb {
-            let hw1 = match self.bridge.read_halfword(pc) {
+            let hw1 = match self.bridge.fetch_halfword(pc) {
                 Ok(v) => v,
                 Err(_) => return self.prefetch_abort(pc),
             };
             decode_bytes[0..2].copy_from_slice(&hw1.to_le_bytes());
-            if (hw1 >> 11) >= 0x1D {
-                let hw2 = match self.bridge.read_halfword(pc.wrapping_add(2)) {
+            // Without Thumb-2 the halves of a BL pair are two instructions.
+            if self.cpu.core_profile().has_thumb2() && (hw1 >> 11) >= 0x1D {
+                let hw2 = match self.bridge.fetch_halfword(pc.wrapping_add(2)) {
                     Ok(v) => v,
                     Err(_) => return self.prefetch_abort(pc),
                 };
@@ -238,7 +239,7 @@ impl S5L8900Vcpu {
                 hw1 as u32
             }
         } else {
-            let w = match self.bridge.read_word(pc) {
+            let w = match self.bridge.fetch_word(pc) {
                 Ok(v) => v,
                 Err(_) => return self.prefetch_abort(pc),
             };
@@ -341,7 +342,8 @@ impl S5L8900Vcpu {
             &decode_bytes
         };
         self.decoder.set_state(state);
-        let insn = match self.decoder.decode(slice) {
+        let isa = self.cpu.core_profile().isa;
+        let insn = match self.decoder.decode_for_isa(slice, isa) {
             Ok(i) => i,
             Err(_) => {
                 self.log_undefined_instruction("decode", pc, raw, insn_len, None);

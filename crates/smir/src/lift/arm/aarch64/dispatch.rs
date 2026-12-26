@@ -1542,9 +1542,15 @@ impl Aarch64Lifter {
             }
 
             Mnemonic::DMB | Mnemonic::DSB | Mnemonic::ISB | Mnemonic::SB => {
-                push_op!(OpKind::Fence {
-                    kind: FenceKind::Full,
-                });
+                // CRm[1:0] has the access types that a DMB orders.
+                let kinds: &[FenceKind] = match (insn.mnemonic, insn.raw >> 8 & 0b11) {
+                    (Mnemonic::DMB, 0b01) => &[FenceKind::LoadLoad, FenceKind::LoadStore],
+                    (Mnemonic::DMB, 0b10) => &[FenceKind::StoreStore],
+                    _ => &[FenceKind::Full],
+                };
+                for &kind in kinds {
+                    push_op!(OpKind::Fence { kind });
+                }
             }
 
             // =================================================================

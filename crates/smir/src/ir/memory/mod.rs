@@ -427,6 +427,14 @@ impl FlatMemory {
         }
     }
 
+    /// Guest address of the first byte and the contents, for writers that
+    /// bypass [`SmirMemory::write`]. `None` while an exclusive access or a
+    /// packet reservation has to observe writes.
+    pub fn unobserved_bytes_mut(&mut self) -> Option<(GuestAddr, &mut [u8])> {
+        let observed = self.exclusive_addr.is_some() || self.packet_reservations.is_active();
+        (!observed).then_some((self.base, self.data.as_mut_slice()))
+    }
+
     /// Get offset from address
     fn offset(&self, addr: GuestAddr) -> Result<usize, MemoryError> {
         let off = addr

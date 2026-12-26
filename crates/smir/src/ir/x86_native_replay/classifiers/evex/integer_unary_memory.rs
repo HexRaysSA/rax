@@ -208,11 +208,11 @@ impl X86InstructionBytes {
     /// Validate one EVEX `VPCONFLICTD/Q`, `VPLZCNTD/Q`, or
     /// `VPOPCNTB/W/D/Q` memory source and select an exact native replay.
     ///
-    /// The SDM assigns these instructions Type E4/E4NF exception behavior.
-    /// Full-vector masked forms therefore retain lane-granular helper accesses;
-    /// conflict detection additionally requires every lower source lane needed
-    /// by an active destination. Segment/address-size prefixes and APX B4/X4
-    /// address extensions remain confined to helper address evaluation.
+    /// VPLZCNT and VPOPCNT are Type E4: a masked element does not fault, and
+    /// masked forms retain lane-granular helper accesses. VPCONFLICT is Type
+    /// E4NF and reads its complete operand under every mask.
+    /// Segment/address-size prefixes and APX B4/X4 address extensions remain
+    /// confined to helper address evaluation.
     pub fn evex_integer_unary_memory_encoding(&self) -> Option<X86EvexIntegerUnaryMemoryEncoding> {
         let (p0, p1, p2, modrm, fields) = integer_unary_memory_fields(self.as_slice())?;
         let needs_avx512vl = fields.width != VecWidth::V512;
@@ -236,7 +236,9 @@ impl X86InstructionBytes {
             (rewritten == expected).then_some(instruction)
         };
 
-        let replay = if fields.writemask.is_some() {
+        let suppresses_faults =
+            fields.writemask.is_some() && fields.kind != X86EvexIntegerUnaryMemoryKind::Conflict;
+        let replay = if suppresses_faults {
             // Preserve each independently materialized lane, including the
             // repeated guest accesses emitted for masked broadcasts.
             X86EvexIntegerUnaryMemoryReplay::MaskedVector {

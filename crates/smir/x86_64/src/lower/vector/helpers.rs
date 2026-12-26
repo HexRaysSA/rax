@@ -30,7 +30,34 @@ impl X86_64Lowerer {
         self.software_opmask_state = on;
     }
 
-    fn emit_sse2_unaligned_xmm_mem(
+    /// `VMOVDQU` between an XMM or YMM register and `[base + offset]`.
+    pub(crate) fn emit_vex_unaligned_vector_mem(
+        &mut self,
+        register: PhysReg,
+        base: PhysReg,
+        offset: i32,
+        width: VecWidth,
+        store: bool,
+    ) {
+        debug_assert!(matches!(width, VecWidth::V128 | VecWidth::V256));
+        let mut emitter = X86Emitter::new(&mut self.code);
+        emitter.emit_vex_prefix(
+            X86VecMap::Map0F,
+            X86SsePrefix::Rep,
+            width,
+            false,
+            register.vec_ext(),
+            0,
+            base.vec_ext(),
+            0,
+        );
+        emitter.code.emit_u8(if store { 0x7F } else { 0x6F });
+        emitter.emit_modrm_mem_disp(register, base, offset, DispSize::Auto);
+    }
+
+    /// `MOVDQU` between an XMM register and `[base + offset]`. A load keeps
+    /// the register above bit 127.
+    pub(crate) fn emit_sse2_unaligned_xmm_mem(
         &mut self,
         register: PhysReg,
         base: PhysReg,
@@ -428,9 +455,55 @@ impl X86_64Lowerer {
     /// preserves YMM0-YMM15; the baseline SSE2 path preserves XMM0-XMM15.
     /// Unmapped upper vector lanes and opmasks never leave the state-backed
     /// image and therefore cannot be clobbered by the host ABI.
+    ///
+    /// A spill also saves the guest MXCSR and installs the one of the host, and
+    /// a reload installs the guest value. A region with a vector frame transfers
+    /// what its frame names.
     pub(crate) fn emit_helper_vector_state(&mut self, base: PhysReg, store: bool) {
+        self.emit_vector_register_state(base, store);
+        if !self.has_guest_mxcsr() {
+            return;
+        }
+        if store {
+            // Capture guest MXCSR before entering a Rust helper.
+            self.code.emit_u8(0x0F);
+            self.code.emit_u8(0xAE);
+            let mut emitter = X86Emitter::new(&mut self.code);
+            emitter.emit_modrm_mem_disp(
+                PhysReg::Rbx, // STMXCSR /3
+                base,
+                X86_GUEST_MXCSR_OFFSET,
+                DispSize::Disp32,
+            );
+            // Rust executes under the host thread's original MXCSR.
+            self.code.emit_u8(0x0F);
+            self.code.emit_u8(0xAE);
+            let mut emitter = X86Emitter::new(&mut self.code);
+            emitter.emit_modrm_mem_disp(
+                PhysReg::Rdx, // LDMXCSR /2
+                base,
+                X86_HOST_MXCSR_OFFSET,
+                DispSize::Disp32,
+            );
+        } else {
+            // Resume native guest execution under the current guest MXCSR.
+            self.code.emit_u8(0x0F);
+            self.code.emit_u8(0xAE);
+            let mut emitter = X86Emitter::new(&mut self.code);
+            emitter.emit_modrm_mem_disp(
+                PhysReg::Rdx, // LDMXCSR /2
+                base,
+                X86_GUEST_MXCSR_OFFSET,
+                DispSize::Disp32,
+            );
+        }
+    }
+
+    /// Store or load the registers of [`Self::emit_helper_vector_state`]. The
+    /// guest MXCSR stays in the host.
+    pub(crate) fn emit_vector_register_state(&mut self, base: PhysReg, store: bool) {
         if self.sse_xmm16_vector_state {
-            for index in 0..16u8 {
+            for index in self.frame_registers(store) {
                 self.emit_sse2_unaligned_xmm_mem(
                     PhysReg::Xmm(index),
                     base,
@@ -440,7 +513,7 @@ impl X86_64Lowerer {
                 );
             }
         } else if self.avx_ymm16_vector_state {
-            for index in 0..16u8 {
+            for index in self.frame_registers(store) {
                 let reg = PhysReg::Ymm(index);
                 let mut emitter = X86Emitter::new(&mut self.code);
                 emitter.emit_vex_prefix(
@@ -508,40 +581,6 @@ impl X86_64Lowerer {
                     DispSize::Disp32,
                 );
             }
-        }
-
-        if store {
-            // Capture guest MXCSR before entering a Rust helper.
-            self.code.emit_u8(0x0F);
-            self.code.emit_u8(0xAE);
-            let mut emitter = X86Emitter::new(&mut self.code);
-            emitter.emit_modrm_mem_disp(
-                PhysReg::Rbx, // STMXCSR /3
-                base,
-                X86_GUEST_MXCSR_OFFSET,
-                DispSize::Disp32,
-            );
-            // Rust executes under the host thread's original MXCSR.
-            self.code.emit_u8(0x0F);
-            self.code.emit_u8(0xAE);
-            let mut emitter = X86Emitter::new(&mut self.code);
-            emitter.emit_modrm_mem_disp(
-                PhysReg::Rdx, // LDMXCSR /2
-                base,
-                X86_HOST_MXCSR_OFFSET,
-                DispSize::Disp32,
-            );
-        } else {
-            // Resume native guest execution under the current guest MXCSR.
-            self.code.emit_u8(0x0F);
-            self.code.emit_u8(0xAE);
-            let mut emitter = X86Emitter::new(&mut self.code);
-            emitter.emit_modrm_mem_disp(
-                PhysReg::Rdx, // LDMXCSR /2
-                base,
-                X86_GUEST_MXCSR_OFFSET,
-                DispSize::Disp32,
-            );
         }
     }
 }

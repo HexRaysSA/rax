@@ -2,6 +2,7 @@
 
 use crate::aarch32::cpu::{ArmMemory, MemoryError, ProcessorMode, expand_imm_c};
 use crate::aarch32::execute::instructions::*;
+use rax_core::guest::Aarch32Isa;
 use rax_model_arm::decoder::DecodedInsn;
 
 impl<'a, M: ArmMemory> Executor<'a, M> {
@@ -319,13 +320,7 @@ impl<'a, M: ArmMemory> Executor<'a, M> {
 
         let value = if r != 0 {
             if let Some(spsr) = self.cpu.get_current_spsr() {
-                let mut v = spsr.to_u32();
-                if self.cpu.fp_access_context.is_some()
-                    || self.cpu.configured_fp_isa == Some(rax_core::guest::Aarch32Isa::V8A32)
-                {
-                    v &= !(1 << 24);
-                }
-                v
+                spsr.to_u32() & self.cpu.readable_spsr_bits()
             } else {
                 return ExecResult::Undefined;
             }
@@ -399,6 +394,28 @@ impl<'a, M: ArmMemory> Executor<'a, M> {
     // =========================================================================
     // Coprocessor Operations
     // =========================================================================
+
+    /// Whether SETEND exists in the current mode. SCTLR.SED disables it on
+    /// ARMv8, and HSCTLR.SED does in Hyp mode.
+    pub(crate) fn has_setend(&self) -> bool {
+        let control = if self.cpu.cpsr.mode == ProcessorMode::Hyp as u8 {
+            &self.cpu.cp15.hsctlr
+        } else {
+            &self.cpu.cp15.sctlr
+        };
+        !(control.sed() && self.cpu.core_profile().isa == Aarch32Isa::V8A32)
+    }
+
+    /// SETEND (ARMv6): the byte order of data accesses. A1 has E in bit 9
+    /// and T1 in bit 3.
+    pub(crate) fn exec_setend(&mut self, insn: &DecodedInsn) -> ExecResult {
+        if !self.has_setend() {
+            return ExecResult::Exception(ExceptionType::UndefinedInstruction);
+        }
+        let e_bit = if insn.state.is_thumb() { 3 } else { 9 };
+        self.cpu.cpsr.e = insn.raw >> e_bit & 1 != 0;
+        ExecResult::Continue
+    }
 
     /// CPS: change processor state (ARMv6). NOP in user mode. A1 keeps imod
     /// in bits 19:18, M in 17, and A, I, F in 8:6; T2 imod in 10:9, M in

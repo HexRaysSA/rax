@@ -48,6 +48,8 @@
 //! - 0x8B -> channel 5, 0x89 -> channel 6, 0x8A -> channel 7
 //! - 0x8F -> channel 4 (refresh / cascade page)
 
+mod guest;
+
 use super::bus::IoDevice;
 
 /// Per-channel programmable state.

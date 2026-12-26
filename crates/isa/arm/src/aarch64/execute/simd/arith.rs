@@ -556,21 +556,7 @@ impl AArch64Cpu {
                 .unwrap_or_else(|| {
                     fp_muladd_bits_with_fpcr(a as u64, b1 as u64, b2 as u64, 32, self.fpcr) as u32
                 });
-            let mut status = if self.fpcr & FPCR_AH != 0 {
-                0
-            } else {
-                fp_status_fma(4, a as u64, b1 as u64, b2 as u64, r as u64)
-            };
-            if self.fpcr & FPCR_AH == 0
-                && fp_fz_fma_output(4, a as u64, b1 as u64, b2 as u64, r as u64, self.fpcr)
-                    .is_some()
-            {
-                status &= !FPSR_IXC;
-            }
-            self.fpsr |= status
-                | bfmlal_f32_input_status(a_raw, self.fpcr)
-                | bfmlal_f32_input_status(b1_raw, self.fpcr)
-                | bfmlal_f32_input_status(b2_raw, self.fpcr);
+            self.fpsr |= bfmlal_status(a_raw as u32, b1_raw as u32, b2_raw as u32, r, self.fpcr);
             result |= (r as u128) << (e * 32);
         }
         self.v[rd] = result;

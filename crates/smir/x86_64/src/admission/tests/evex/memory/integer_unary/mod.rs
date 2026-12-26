@@ -197,8 +197,14 @@ impl IntegerUnaryMemoryCase {
             .expect("one destination leaves a low vector scratch")
     }
 
+    /// Whether masked elements are not read. VPCONFLICTD/Q compares with them
+    /// and is Type E4NF.
+    fn accesses_active_lanes(self) -> bool {
+        self.mask() != 0 && self.operation.kind() != X86EvexIntegerUnaryMemoryKind::Conflict
+    }
+
     fn expected_replay(self) -> Vec<u8> {
-        if self.mask() != 0 || self.broadcast() {
+        if self.accesses_active_lanes() || self.broadcast() {
             stack_encoding(self)
         } else {
             register_encoding(self, self.scratch())
@@ -250,9 +256,9 @@ fn stack_encoding(case: IntegerUnaryMemoryCase) -> Vec<u8> {
     let p0 = 0x62
         | if case.destination & 8 == 0 { 0x80 } else { 0 }
         | if case.destination & 16 == 0 { 0x10 } else { 0 };
-    // Masked broadcasts are deliberately replayed as a full stack vector so
-    // independently materialized guest reads remain distinct.
-    let replay_broadcast = case.broadcast() && case.mask() == 0;
+    // Broadcasts to active elements only are deliberately replayed as a full
+    // stack vector so independently materialized guest reads remain distinct.
+    let replay_broadcast = case.broadcast() && !case.accesses_active_lanes();
     vec![
         0x62,
         p0,
@@ -278,7 +284,7 @@ fn register_encoding(case: IntegerUnaryMemoryCase, scratch: u8) -> Vec<u8> {
         0x62,
         p0,
         (u8::from(case.operation.w()) << 7) | 0x7D,
-        (case.ll() << 5) | 0x08,
+        (u8::from(case.zeroing()) << 7) | (case.ll() << 5) | 0x08 | case.mask(),
         case.operation.opcode(),
         0xC0 | ((case.destination & 7) << 3) | (scratch & 7),
     ]
@@ -462,7 +468,7 @@ fn integer_unary_rewrites_match_eight_independent_llvm_23_anchor_pairs() {
         ),
         (
             &[0x62, 0x72, 0xFD, 0x2B, 0xC4, 0x0C, 0x24],
-            &[0x62, 0x72, 0xFD, 0x2B, 0xC4, 0x0C, 0x24],
+            &[0x62, 0x72, 0xFD, 0x2B, 0xC4, 0xC8],
         ),
         (
             &[0x62, 0xE2, 0x7D, 0xDB, 0x44, 0x0A],
@@ -563,16 +569,16 @@ fn integer_unary_classifier_exhausts_80_640_operand_mask_and_apx_cells() {
                             );
                             match encoding.replay {
                                 X86EvexIntegerUnaryMemoryReplay::Vector { scratch, .. } => {
-                                    assert_eq!(mask, 0);
+                                    assert!(!case.accesses_active_lanes(), "{bytes:02X?}");
                                     assert_eq!(case.form, SourceForm::Vector);
                                     assert_ne!(scratch, destination);
                                 }
                                 X86EvexIntegerUnaryMemoryReplay::Broadcast { .. } => {
-                                    assert_eq!(mask, 0);
+                                    assert!(!case.accesses_active_lanes(), "{bytes:02X?}");
                                     assert_eq!(case.form, SourceForm::Broadcast);
                                 }
                                 X86EvexIntegerUnaryMemoryReplay::MaskedVector { .. } => {
-                                    assert_ne!(mask, 0);
+                                    assert!(case.accesses_active_lanes(), "{bytes:02X?}");
                                 }
                             }
                             accepted += 1;
@@ -712,10 +718,10 @@ fn type_e4_integer_unary_graphs_preserve_exact_access_granularity() {
                 .count();
             assert_eq!(
                 (ordinary_loads, pred_loads),
-                if case.control == MaskControl::None {
-                    (1, 0)
-                } else {
+                if case.accesses_active_lanes() {
                     (0, case.width.lanes(case.elem()) as usize)
+                } else {
+                    (1, 0)
                 },
                 "{level:?} {case:?}"
             );
@@ -850,7 +856,7 @@ fn integer_unary_segment_addr32_rip_and_apx_addresses_admit_and_lower() {
             Some(OpKind::X86RequireApx)
         ));
         assert!(function.blocks[0].ops.iter().any(|op| match &op.kind {
-            OpKind::Lea { addr, .. } => addr == &expected_address,
+            OpKind::VLoad { addr, .. } => addr == &expected_address,
             _ => false,
         }));
         sequence(&function, true).unwrap_or_else(|| panic!("{level:?} {apx:02X?}"));
@@ -1062,7 +1068,7 @@ fn integer_unary_sequence_fails_closed_for_provenance_graph_and_frontier_mutatio
             }
             assert_rejected("wrong memory consumer", &semantic);
 
-            if case.control != MaskControl::None {
+            if case.accesses_active_lanes() {
                 let mut predicate = canonical.clone();
                 let load = predicate.blocks[0]
                     .ops

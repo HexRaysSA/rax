@@ -335,6 +335,15 @@ impl RaxFixture {
     }
 
     pub fn direct(&self, state: &State) -> Outcome {
+        self.execute(state, |cpu, memory| cpu.run(memory))
+    }
+
+    /// The outcome of an [`EbpfCpu`] that `run` runs until its next exit.
+    pub fn execute(
+        &self,
+        state: &State,
+        mut run: impl FnMut(&mut EbpfCpu, &mut SbpfMemoryMapping) -> EbpfExit,
+    ) -> Outcome {
         let config = rax_config(self.version, self.program.len(), state.budget);
         let mut memory = mapping(&config, &self.program, &state.heap, &state.input);
         let mut cpu = EbpfCpu::new(config);
@@ -347,7 +356,7 @@ impl RaxFixture {
             Ok(mix(regs[1], regs[2], regs[3], regs[4], regs[5]))
         });
         let result = loop {
-            match cpu.run(&mut memory) {
+            match run(&mut cpu, &mut memory) {
                 EbpfExit::Exit { r0 } => break Ok((r0, cpu.regs.r)),
                 // The metered syscall runs in the embedder, which charges
                 // its units to the meter before resuming.
@@ -440,7 +449,7 @@ impl RaxFixture {
         finish(result, context.insn_count, &memory)
     }
 
-    /// Every rax plane, labelled.
+    /// Every interpreting rax plane, labelled.
     pub fn planes(&self, state: &State) -> [(&'static str, Outcome); 4] {
         [
             ("direct", self.direct(state)),

@@ -9,7 +9,7 @@ use vm_memory::{Bytes, GuestAddress, GuestMemoryMmap};
 fn physical_access_fault_names_the_unmapped_address_once() {
     let memory =
         Arc::new(GuestMemoryMmap::<()>::from_ranges(&[(GuestAddress(0), 0x1000)]).unwrap());
-    let mmu = Mmu::new(memory);
+    let mut mmu = Mmu::new(memory);
     let mut byte = [0u8; 1];
     for (operation, result) in [
         ("read", mmu.read_phys(0x2000, &mut byte)),

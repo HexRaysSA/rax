@@ -259,21 +259,29 @@ fn jit_monitor_noncanonical_ss_fault_handoff_preserves_exception_class() {
 }
 
 #[test]
-fn jit_rejects_monitor_mwait_outside_cs_l() {
+fn jit_monitor_mwait_outside_cs_l_matches_direct() {
     for opcode in [0xC8, 0xC9] {
         let memory =
             Arc::new(GuestMemoryMmap::<()>::from_ranges(&[(GuestAddress(0), 0x10000)]).unwrap());
         memory
             .write_slice(&[0x0F, 0x01, opcode, 0xEB, 0x00, 0xF4], GuestAddress(0))
             .unwrap();
-        let mut compatibility = test_vcpu(memory);
-        compatibility.sregs.cs.l = false;
-        compatibility.sregs.cs.db = true;
-        compatibility.regs.rax = 0x2000;
-        compatibility.set_jit_mem(true);
-        assert!(
-            compatibility.jit_compile_region().unwrap().is_none(),
-            "compatibility-mode MONITOR/MWAIT must remain an interpreter frontier"
-        );
+        let mut direct = test_vcpu(memory.clone());
+        let mut native = test_vcpu(memory);
+        for vcpu in [&mut direct, &mut native] {
+            vcpu.sregs.cs.l = false;
+            vcpu.sregs.cs.db = true;
+            vcpu.sregs.ds.limit = u32::MAX;
+            vcpu.sregs.ss.db = true;
+            vcpu.regs.rax = 0x2000;
+            vcpu.set_jit_mem(true);
+        }
+        run_direct_to(&mut direct, 5);
+        let region = native
+            .jit_compile_region()
+            .unwrap()
+            .expect("compatibility-mode MONITOR and MWAIT run natively");
+        native.jit_run_region_native(&region);
+        assert_regs_equal(&native.regs, &direct.regs);
     }
 }

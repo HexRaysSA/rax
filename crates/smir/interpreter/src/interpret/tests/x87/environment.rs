@@ -200,7 +200,8 @@ fn lifted_x87_legacy_environment_save_restore_side_effects_and_fault_atomicity()
 
     if let ArchRegState::X86_64(x86) = &mut ctx.arch_regs {
         x86.x87.control_word = 0x0C40;
-        x86.x87.status_word = 0x5A81;
+        // An unmasked invalid operation with ES and B.
+        x86.x87.status_word = 0xDA81;
         x86.x87.tag_word = 0x39E4;
         x86.x87.instr_ptr = 0x1122_3344_5566_7788;
         x86.x87.data_ptr = 0x99AA_BBCC_DDEE_FF00;
@@ -226,6 +227,8 @@ fn lifted_x87_legacy_environment_save_restore_side_effects_and_fault_atomicity()
     if let ArchRegState::X86_64(x86) = &ctx.arch_regs {
         let mut expected = original.clone();
         expected.control_word |= 0x003F;
+        // No unmasked exception is left for ES and B.
+        expected.status_word &= !0x8080;
         assert_eq!(x86.x87, expected, "FNSTENV post-store masks");
     }
 

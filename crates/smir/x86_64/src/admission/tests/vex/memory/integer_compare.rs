@@ -392,6 +392,7 @@ fn all_cases() -> Vec<CompareMemoryCase> {
 
 #[test]
 fn all_44_c4_c5_wig_width_and_fixed_compare_shapes_are_lifted_admitted_and_lowered() {
+    let _borrowed = crate::lower::BorrowedOperands::new();
     let cases = all_cases();
     assert_eq!(cases.len(), 6 * 2 * 3 + 2 * 2 * 2);
     let mut lowered = 0usize;
@@ -414,6 +415,7 @@ fn all_44_c4_c5_wig_width_and_fixed_compare_shapes_are_lifted_admitted_and_lower
 
 #[test]
 fn complete_modrm_sib_displacement_addr32_and_segment_shapes_are_admitted_and_lowered() {
+    let _borrowed = crate::lower::BorrowedOperands::new();
     let case = CompareMemoryCase {
         kind: CompareKind::EqI8,
         width: VecWidth::V128,

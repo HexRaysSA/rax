@@ -2,6 +2,7 @@
 
 use super::{JitModeTag, JitRegion};
 use crate::aarch64::cpu::AArch64Cpu;
+use crate::aarch64::execute::math::mask_fpcr;
 
 impl AArch64Cpu {
     /// Enable/disable JIT of memory-touching regions (Load/Store via helpers).
@@ -65,10 +66,16 @@ impl AArch64Cpu {
             | (u64::from(
                 fp.fault(rax_model_arm::common::fp_access::FpAccessClass::Sve)
                     .is_some(),
-            ) << 8);
+            ) << 8)
+            | (u64::from(self.sp_sel) << 9);
         JitModeTag {
             translation_and_controls,
             features: self.fp_profile_key(),
+            fpcr: if cfg!(target_arch = "x86_64") {
+                mask_fpcr(self.fpcr)
+            } else {
+                0
+            },
             bounded: false,
             memory_enabled: self.execution.mem,
         }

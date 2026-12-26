@@ -19,6 +19,7 @@ mod subsystem;
 pub use locks::LockPoll;
 mod tags;
 mod threads;
+mod version;
 mod vtcm;
 pub use threads::ThreadState;
 pub mod tlb;
@@ -163,6 +164,17 @@ impl Hardware {
         u64::from(self.get(PCYCLE)) | (u64::from(self.get(PCYCLE + 1)) << 32)
     }
 
+    /// Cycles that a packet adds to PCYCLE under this SYSCFG.
+    fn packet_cycles(config: u32) -> u32 {
+        // Qualcomm sim translate.c PCYCLES_PER_PACKET.
+        if config & (1 << 6) != 0 { 3 } else { 0 }
+    }
+
+    /// Cycles that the next packet adds to PCYCLE.
+    pub fn pcycle_step(&self) -> u32 {
+        Self::packet_cycles(self.get(SYSCFG))
+    }
+
     pub fn seed_clocks(&mut self, c: &[u32; 32]) {
         if (self.get(56) != c[30] || self.get(57) != c[31])
             && let Some(devices) = self.devices.as_deref_mut()
@@ -180,6 +192,13 @@ impl Hardware {
             && self.get(PCYCLE + 1) == c[15]
             && self.get(56) == c[30]
             && self.get(57) == c[31]
+    }
+
+    /// Numbers of the current contents of the translation buffer and of the
+    /// instruction cache. A copy with other contents has another number, also
+    /// if a peer thread made the change.
+    pub fn table_versions(&self) -> [u64; 2] {
+        [self.system.tlb.version, self.icache.version].map(version::Version::number)
     }
 
     pub fn exception_active(&self) -> bool {
@@ -251,14 +270,33 @@ impl Hardware {
             let config = self.get(SYSCFG) & !L2GCA;
             self.set(SYSCFG, config | if launch_global { L2GCA } else { 0 });
         }
-        self.advance_timer(1);
-        if entry_config & (1 << 6) != 0 {
-            // Qualcomm sim translate.c PCYCLES_PER_PACKET. PCYCLE is
-            // advanced after a write, independently of the QTimer.
-            let time = self.pcycle().wrapping_add(3);
+        self.advance_clocks(entry_config, 1);
+    }
+
+    fn advance_clocks(&mut self, config: u32, packets: u64) {
+        self.advance_timer(packets.into());
+        // PCYCLE is advanced after a write, independently of the QTimer.
+        let cycles = packets.wrapping_mul(Self::packet_cycles(config).into());
+        if cycles != 0 {
+            let time = self.pcycle().wrapping_add(cycles);
             self.set(PCYCLE, time as u32);
             self.set(PCYCLE + 1, (time >> 32) as u32);
         }
+    }
+
+    /// Whether packets that access no system state only advance the clocks.
+    /// This excludes an active global cache operation, which ends with the
+    /// next packet, hardware stepping, and a wait for a hardware lock. Peer
+    /// threads must not issue packets at the same time.
+    pub fn only_counts_packets(&self) -> bool {
+        !self.idle() && !self.acquiring() && !self.global_active() && !self.single_step()
+    }
+
+    /// Account for packets under the conditions of `only_counts_packets`, at
+    /// most `packets_until_timer` of them.
+    pub fn retire_packets(&mut self, count: u64) {
+        debug_assert!(self.only_counts_packets());
+        self.advance_clocks(self.get(SYSCFG), count);
     }
 
     pub fn from_registers(banks: [[u32; 32]; 4]) -> Option<Self> {

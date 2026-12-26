@@ -90,6 +90,7 @@ fn jit_mov_to_debug_registers_matches_direct_for_every_selector_and_alias() {
         .jit_compile_region()
         .expect("compile MOV-to-DR region")
         .expect("MOV-to-DR region must be native eligible");
+    settle_source(&mut native, &region);
     native.jit_run_region_native(&region);
 
     assert_eq!(debug_state(&native), debug_state(&direct));
@@ -120,6 +121,7 @@ fn jit_mov_to_debug_register_handles_rsp_rbp_sources() {
         .jit_compile_region()
         .expect("compile stack-register MOV-to-DR region")
         .expect("state-backed RSP/RBP sources must be native eligible");
+    settle_source(&mut native, &region);
     native.jit_run_region_native(&region);
 
     assert_eq!(native.sregs.dr6, direct.sregs.dr6);
@@ -142,6 +144,7 @@ fn jit_verify_compares_and_adopts_mov_to_debug_state() {
         .expect("compile verified MOV-to-DR region")
         .expect("verified MOV-to-DR region must be native eligible");
 
+    settle_source(&mut vcpu, &region);
     vcpu.jit_run_region_verified(&region);
 
     assert_eq!(vcpu.sregs.dr3, 0x0123_4567_89AB_CDEF);
@@ -239,6 +242,7 @@ fn jit_mov_to_debug_register_new_gd_value_guards_the_next_access() {
         .expect("compile GD-enabling MOV-to-DR sequence")
         .expect("dynamic GD transition must remain native eligible");
 
+    settle_source(&mut vcpu, &region);
     vcpu.jit_run_region_native(&region);
 
     assert_eq!(vcpu.regs.rip, 3, "second MOV is the exact frontier");
@@ -250,7 +254,7 @@ fn jit_mov_to_debug_register_new_gd_value_guards_the_next_access() {
 }
 
 #[test]
-fn jit_rejects_mov_to_debug_register_outside_cs_l() {
+fn jit_mov_to_debug_register_is_32_bits_wide_outside_cs_l() {
     let memory = memory_with_code(&[0x66, 0x0F, 0x23, 0xD0, 0xEB, 0x00, 0xF4]);
     let mut long_mode = test_vcpu(memory.clone());
     assert!(
@@ -262,11 +266,12 @@ fn jit_rejects_mov_to_debug_register_outside_cs_l() {
     compatibility.sregs.cs.l = false;
     compatibility.sregs.cs.db = true;
     compatibility.regs.rax = 0xFFFF_AAAA_8765_4321;
-    assert!(
-        compatibility.jit_compile_region().unwrap().is_none(),
-        "compatibility-mode MOV-to-DR must remain on the 32-bit direct path"
-    );
-    assert!(compatibility.step().unwrap().is_none());
+    let region = compatibility
+        .jit_compile_region()
+        .unwrap()
+        .expect("compatibility-mode MOV-to-DR runs natively");
+    compatibility.jit_run_region_native(&region);
+    assert_ne!(compatibility.regs.rip, 0);
     assert_eq!(compatibility.sregs.dr2, 0x8765_4321);
 }
 
@@ -286,6 +291,7 @@ fn jit_mov_to_debug_register_is_visible_to_a_direct_callout() {
     let mut native = test_vcpu(memory);
     for vcpu in [&mut direct, &mut native] {
         vcpu.set_jit_call(true);
+        vcpu.set_jit_chained_calls(false);
         vcpu.regs.rax = 0xCAFE_BABE_1234_5678;
         vcpu.regs.rbx = 0;
     }
@@ -295,6 +301,7 @@ fn jit_mov_to_debug_register_is_visible_to_a_direct_callout() {
         .jit_compile_region()
         .expect("compile MOV-to-DR callout region")
         .expect("MOV-to-DR followed by callout must be native eligible");
+    settle_source(&mut native, &region);
     native.jit_run_region_native(&region);
 
     assert_eq!(native.sregs.dr2, direct.sregs.dr2);

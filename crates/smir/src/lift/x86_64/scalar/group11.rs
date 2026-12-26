@@ -103,7 +103,12 @@ impl X86_64Lifter {
                 ]) as i64
             };
             let next_pc = pc.wrapping_add(insn_len as u64);
-            let fallback = next_pc.wrapping_add_signed(offset);
+            // Both forms reach any EIP outside 64-bit mode. Unlike a near jump,
+            // rel16 does not truncate it to 16 bits (Intel SDM Vol. 2D, XBEGIN).
+            let mut fallback = next_pc.wrapping_add_signed(offset);
+            if self.mode != X86LiftMode::Mode64 {
+                fallback &= 0xFFFF_FFFF;
+            }
             if !is_canonical_48(fallback) {
                 return Ok(LiftResult {
                     ops: Vec::new(),

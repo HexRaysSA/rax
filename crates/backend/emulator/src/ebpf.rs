@@ -6,18 +6,62 @@ use vm_memory::GuestMemoryMmap;
 
 use rax_contracts::{VCpu, VcpuExit};
 use rax_core::error::{Error, Result};
+use rax_isa_ebpf::memory::{EbpfMemory, SharedRam};
 use rax_isa_ebpf::{EbpfConfig, EbpfCpu, EbpfExit};
 use rax_state::snapshot::CpuState;
 
 /// Architecture-neutral [`VCpu`] adapter for [`EbpfCpu`].
+///
+/// [`VCpu::run`] uses native code where the host and the `smir-jit` feature
+/// provide it; single steps always use the interpreter.
 pub struct EbpfVcpu {
     id: u32,
     cpu: EbpfCpu,
     mem: Arc<GuestMemoryMmap>,
+    /// Keeps the store observers of `mem` allocated. Every access looks them
+    /// up, and without another owner each lookup would create them again.
+    _observers: SharedRam,
+    engine: engine::Engine,
     halted: bool,
 }
 
 const RUN_BATCH_INSNS: u64 = 100_000;
+
+#[cfg(all(
+    feature = "smir-jit",
+    any(target_arch = "aarch64", target_arch = "x86_64")
+))]
+mod engine {
+    pub use rax_isa_ebpf::jit::EbpfJit as Engine;
+}
+
+#[cfg(not(all(
+    feature = "smir-jit",
+    any(target_arch = "aarch64", target_arch = "x86_64")
+)))]
+mod engine {
+    use super::{EbpfCpu, EbpfExit, EbpfMemory};
+
+    /// The interpreter behind the interface of the native engine.
+    #[derive(Debug, Default)]
+    pub struct Engine;
+
+    impl Engine {
+        /// Run at most `instructions` instructions; returns the exit that
+        /// ended execution, if any did.
+        pub fn run_bounded(
+            &mut self,
+            cpu: &mut EbpfCpu,
+            memory: &mut dyn EbpfMemory,
+            instructions: u64,
+        ) -> Option<EbpfExit> {
+            (0..instructions).find_map(|_| match cpu.step(memory) {
+                Ok(exit) => exit,
+                Err(trap) => Some(EbpfExit::Trap(trap)),
+            })
+        }
+    }
+}
 
 impl EbpfVcpu {
     /// Create a new eBPF / Solana SBPF vCPU backed by `mem`.
@@ -25,8 +69,25 @@ impl EbpfVcpu {
         Self {
             id,
             cpu: EbpfCpu::new(config),
+            _observers: SharedRam::new(&mem),
             mem,
+            engine: engine::Engine::default(),
             halted: false,
+        }
+    }
+
+    /// Report an exit of the CPU, and halt when it cannot continue.
+    fn finish(&mut self, exit: EbpfExit) -> Result<VcpuExit> {
+        match exit {
+            EbpfExit::Exit { .. } => {
+                self.halted = true;
+                Ok(VcpuExit::Shutdown)
+            }
+            EbpfExit::Syscall { .. } | EbpfExit::BtfHelper { .. } => Ok(VcpuExit::SystemCall),
+            EbpfExit::Trap(trap) => {
+                self.halted = true;
+                Err(Error::Emulator(format!("eBPF trap: {trap:?}")))
+            }
         }
     }
 
@@ -55,12 +116,14 @@ impl VCpu for EbpfVcpu {
         if self.halted {
             return Ok(VcpuExit::Hlt);
         }
-        for _ in 0..RUN_BATCH_INSNS {
-            if let Some(exit) = self.step_insn()? {
-                return Ok(exit);
-            }
+        let mut memory: &GuestMemoryMmap = &self.mem;
+        let exit = self
+            .engine
+            .run_bounded(&mut self.cpu, &mut memory, RUN_BATCH_INSNS);
+        match exit {
+            Some(exit) => self.finish(exit),
+            None => Ok(VcpuExit::Hlt),
         }
-        Ok(VcpuExit::Hlt)
     }
 
     fn step_insn(&mut self) -> Result<Option<VcpuExit>> {
@@ -68,20 +131,11 @@ impl VCpu for EbpfVcpu {
             return Ok(Some(VcpuExit::Hlt));
         }
         let mut mem_ref: &GuestMemoryMmap = &self.mem;
-        match self.cpu.step(&mut mem_ref) {
-            Ok(None) => Ok(None),
-            Ok(Some(EbpfExit::Exit { .. })) => {
-                self.halted = true;
-                Ok(Some(VcpuExit::Shutdown))
-            }
-            Ok(Some(EbpfExit::Syscall { .. } | EbpfExit::BtfHelper { .. })) => {
-                Ok(Some(VcpuExit::SystemCall))
-            }
-            Ok(Some(EbpfExit::Trap(trap))) | Err(trap) => {
-                self.halted = true;
-                Err(Error::Emulator(format!("eBPF trap: {trap:?}")))
-            }
-        }
+        let exit = match self.cpu.step(&mut mem_ref) {
+            Ok(exit) => exit,
+            Err(trap) => Some(EbpfExit::Trap(trap)),
+        };
+        exit.map(|exit| self.finish(exit)).transpose()
     }
 
     fn supports_stepping(&self) -> bool {
@@ -155,6 +209,53 @@ mod tests {
             imm_b[2],
             imm_b[3],
         ]
+    }
+
+    #[test]
+    fn batches_agree_with_single_steps() {
+        const ITERATIONS: u64 = 60_000;
+        // r0 += r2; *(u64 *)(r1 + 0) = r0; r2 -= 1; if r2 != 0 goto -4; exit
+        let program = [
+            encode_basic(0x0f, 0, 2, 0, 0),
+            encode_basic(0x7b, 1, 0, 0, 0),
+            encode_basic(0x07, 2, 0, 0, -1),
+            encode_basic(0x55, 2, 0, -4, 0),
+            encode_basic(0x95, 0, 0, 0, 0),
+        ]
+        .concat();
+        let vcpu = || {
+            let memory = GuestMemoryMmap::from_ranges(&[(GuestAddress(0), 0x1000)]).unwrap();
+            memory.write_slice(&program, GuestAddress(0)).unwrap();
+            let mut vcpu = EbpfVcpu::new(0, Arc::new(memory), EbpfConfig::default());
+            vcpu.cpu_mut().regs.r[1] = 0x800;
+            vcpu.cpu_mut().regs.r[2] = ITERATIONS;
+            vcpu
+        };
+
+        let mut batched = vcpu();
+        for batch in 1..=2 {
+            assert!(matches!(batched.run(), Ok(VcpuExit::Hlt)));
+            assert_eq!(batched.instruction_count(), batch * RUN_BATCH_INSNS);
+        }
+        assert!(matches!(batched.run(), Ok(VcpuExit::Shutdown)));
+        assert_eq!(batched.instruction_count(), 4 * ITERATIONS + 1);
+
+        let mut stepped = vcpu();
+        while let Ok(None) = stepped.step_insn() {}
+        assert_eq!(batched.instruction_count(), stepped.instruction_count());
+        assert_eq!(batched.cpu().regs, stepped.cpu().regs);
+        let sum = ITERATIONS * (ITERATIONS + 1) / 2;
+        for vcpu in [&batched, &stepped] {
+            let stored: u64 = vcpu.mem.read_obj(GuestAddress(0x800)).unwrap();
+            assert_eq!((vcpu.cpu().regs.r[0], stored), (sum, sum));
+        }
+        #[cfg(all(
+            feature = "smir-jit",
+            any(target_arch = "aarch64", target_arch = "x86_64")
+        ))]
+        if std::env::var_os("RAX_NO_JIT").is_none() {
+            assert!(batched.engine.stats().native_instructions > 2 * RUN_BATCH_INSNS);
+        }
     }
 
     #[test]

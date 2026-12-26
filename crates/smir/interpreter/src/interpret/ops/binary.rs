@@ -169,7 +169,8 @@ impl SmirInterpreter {
         let (sign, _, _, _) = Self::x86_simd_fp_masks(format);
         let first_magnitude = first.bits & !sign;
         let second_magnitude = second.bits & !sign;
-        if first_magnitude == second_magnitude {
+        // Equal operands and zeros of any sign select the second operand.
+        if first.bits == second.bits || first_magnitude | second_magnitude == 0 {
             return X86SimdFpResult {
                 bits: second.bits,
                 status,
@@ -269,10 +270,7 @@ impl SmirInterpreter {
                     return Ok(());
                 }
 
-                let mxcsr = match &ctx.arch_regs {
-                    ArchRegState::X86_64(x86) => x86.mxcsr,
-                    _ => 0x1F80,
-                };
+                let mxcsr = Self::x86_masked_mxcsr(ctx, *suppress_exceptions);
                 let mode = if *round == FpRoundMode::Dynamic {
                     self.dynamic_fp_round_mode(ctx)
                 } else {

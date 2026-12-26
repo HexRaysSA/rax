@@ -502,7 +502,7 @@ mod exec_tests {
     }
 
     #[test]
-    fn store_exclusive_reports_helper_failure() {
+    fn store_exclusive_exits_at_a_refused_store() {
         let mut b = FunctionBuilder::new(FunctionId(0), 0x2fa0);
         b.push_op(
             0x2fa0,
@@ -534,9 +534,11 @@ mod exec_tests {
 
         assert_eq!(mem.calls, 1);
         assert_eq!(&mem.bytes[16..20], &[0xaa; 4]);
-        assert_eq!(regs.x[2], 1);
-        assert_eq!(regs.exclusive_valid, 0);
-        assert_eq!(regs.pc, 0x2fa4);
+        // The callback refuses a store that faults. The interpreter has to
+        // execute the instruction again to take the data abort.
+        assert_eq!(regs.x[2], 0);
+        assert_eq!(regs.pc, 0x2fa0);
+        assert_ne!(regs.exit_flags & Aarch64GuestRegs::EXIT_VALID, 0);
     }
 
     #[test]

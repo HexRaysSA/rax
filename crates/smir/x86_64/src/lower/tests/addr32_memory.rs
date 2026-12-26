@@ -44,11 +44,10 @@ fn addr32_scalar_memory_lowering_requires_helpers_and_emits_w32_address_math() {
 
     let (code, _) = lower_function(&ADDR32_LOAD, true).expect("lower helper-backed addr32 load");
     let wrapped_sib = [
-        0x48, 0x8B, 0xB0, 0x18, 0x00, 0x00, 0x00, // RSI = guest RBX
+        0x48, 0x89, 0xDE, // RSI = guest RBX
         0x89, 0xF6, // zero-extend EBX through ESI
-        0x48, 0x8B, 0xB8, 0x08, 0x00, 0x00, 0x00, // RDI = guest RCX
-        0x89, 0xFF, // zero-extend ECX through EDI
-        0xC1, 0xE7, 0x02, // EDI <<= 2
+        0x48, 0x89, 0xCF, // RDI = guest RCX
+        0xC1, 0xE7, 0x02, // EDI <<= 2, which discards the upper half
         0x01, 0xFE, // ESI += EDI modulo 2^32
         0x81, 0xC6, 0x20, 0x00, 0x00, 0x00, // ESI += 20h modulo 2^32
     ];

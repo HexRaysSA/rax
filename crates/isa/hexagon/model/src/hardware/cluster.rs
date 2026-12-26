@@ -6,7 +6,9 @@ use crate::decode::ThreadCommand;
 use rax_core::error::{Error, Result};
 use rax_core::guest::Endianness;
 use serde::{Deserialize, Serialize};
-use std::sync::{Arc, Mutex, MutexGuard};
+use std::any::Any;
+use std::sync::atomic::{AtomicU32, Ordering};
+use std::sync::{Arc, Mutex, MutexGuard, TryLockError};
 use vm_memory::GuestMemoryMmap;
 
 pub const MAX_THREADS: usize = 6;
@@ -45,6 +47,7 @@ pub struct HexagonCore {
     pub isa: HexagonIsa,
     count: u8,
     global: Arc<Mutex<Shared>>,
+    turns: Arc<Turns>,
 }
 
 #[derive(Debug)]
@@ -53,7 +56,21 @@ pub struct Shared {
     smir_active: bool,
     created: u32,
     memory: Option<super::vtcm::Binding>,
+    /// What the execution engine keeps for all threads of the core.
+    pub engine: Option<Box<dyn Any + Send>>,
 }
+
+/// Host threads that wait for the processor, and the number of times that
+/// one of them got it.
+#[derive(Debug, Default)]
+struct Turns {
+    waiting: AtomicU32,
+    taken: AtomicU32,
+}
+
+/// Attempts to take the processor before a host thread sleeps. This covers a
+/// peer that runs some thousand packets of native code.
+const SPINS: u32 = 2000;
 
 impl std::ops::Deref for Shared {
     type Target = Hardware;
@@ -127,7 +144,9 @@ impl HexagonCore {
                 smir_active: false,
                 created: 0,
                 memory: None,
+                engine: None,
             })),
+            turns: Arc::default(),
         })
     }
 
@@ -153,11 +172,47 @@ impl HexagonCore {
     }
 
     pub fn lock(&self) -> Result<MutexGuard<'_, Shared>> {
-        Self::available(
-            self.global
-                .lock()
-                .map_err(|_| Error::Emulator("Hexagon core lock poisoned".into()))?,
-        )
+        let guard = match self.global.try_lock() {
+            Err(TryLockError::WouldBlock) => self.wait_for_turn(),
+            result => result.ok(),
+        };
+        Self::available(guard.ok_or_else(|| Error::Emulator("Hexagon core lock poisoned".into()))?)
+    }
+
+    /// None if a thread panicked while it held the lock.
+    fn wait_for_turn(&self) -> Option<MutexGuard<'_, Shared>> {
+        self.turns.waiting.fetch_add(1, Ordering::Relaxed);
+        let mut spins = 0..SPINS;
+        let guard = loop {
+            std::hint::spin_loop();
+            match self.global.try_lock() {
+                Err(TryLockError::WouldBlock) if spins.next().is_some() => {}
+                Err(TryLockError::WouldBlock) => break self.global.lock().ok(),
+                result => break result.ok(),
+            }
+        };
+        self.turns.taken.fetch_add(1, Ordering::Relaxed);
+        self.turns.waiting.fetch_sub(1, Ordering::Relaxed);
+        guard
+    }
+
+    /// Let a host thread that waits for the processor have it. A mutex can
+    /// serve the thread that has just released it again and again, while the
+    /// guest program there waits for one of its peers.
+    pub fn give_way(&self) {
+        let taken = self.turns.taken.load(Ordering::Relaxed);
+        for attempt in 0..SPINS {
+            if self.turns.waiting.load(Ordering::Relaxed) == 0
+                || self.turns.taken.load(Ordering::Relaxed) != taken
+            {
+                return;
+            }
+            if attempt < SPINS / 10 {
+                std::hint::spin_loop();
+            } else {
+                std::thread::yield_now();
+            }
+        }
     }
 
     pub fn begin_smir(&self, local: &mut Hardware) -> Result<SmirIssue<'_>> {
@@ -233,11 +288,21 @@ impl Hardware {
     pub fn import_global(&mut self, source: &Hardware) {
         self.system.banks[0][16..].copy_from_slice(&source.system.banks[0][16..]);
         self.system.banks[1..].copy_from_slice(&source.system.banks[1..]);
-        self.system.tlb.clone_from(&source.system.tlb);
-        self.icache.clone_from(&source.icache);
-        self.tags.clone_from(&source.tags);
+        if self.system.tlb.version.number() != source.system.tlb.version.number() {
+            self.system.tlb.clone_from(&source.system.tlb);
+        }
+        if self.icache.version.number() != source.icache.version.number() {
+            self.icache.clone_from(&source.icache);
+        }
+        if self.tags.version.number() != source.tags.version.number() {
+            self.tags.clone_from(&source.tags);
+        }
         self.threads.clone_from(&source.threads);
-        self.hvx.clone_from(&source.hvx);
+        for (own, other) in self.hvx.iter_mut().zip(&source.hvx) {
+            if !super::hvx::same_context(own, other) {
+                own.clone_from(other);
+            }
+        }
         self.devices.clone_from(&source.devices);
         if self.threads.is_some() {
             let id = self.get(HTID) as u8;
@@ -464,6 +529,59 @@ mod tests {
         a.write(EVB, 0x200);
         issue.publish(&a);
         assert_eq!(core.hardware(1).unwrap().read(EVB), 0x200);
+    }
+
+    #[test]
+    fn a_peer_sees_changed_tables_and_their_new_version() {
+        use super::super::tlb::Change;
+        let core = HexagonCore::new(HexagonIsa::V68, 2).unwrap();
+        let mut a = core.hardware(0).unwrap();
+        let mut b = core.hardware(1).unwrap();
+        let versions = b.table_versions();
+        assert_eq!(a.table_versions(), versions);
+        let global = Change::Write {
+            slot: 3,
+            value: 0xc000_0000_f700_0020,
+        };
+        let private = Change::Write {
+            slot: 4,
+            value: 0x8050_0000_f700_0020,
+        };
+        let mut previous = versions[0];
+        for change in [global, private, Change::Invalidate { asid: 5 }] {
+            a.publish_tlb(change);
+            core.lock().unwrap().import_global(&a);
+            b.import_global(&core.lock().unwrap());
+            assert_eq!(b.system.tlb, a.system.tlb);
+            assert_eq!(b.table_versions(), a.table_versions());
+            assert_ne!(b.table_versions()[0], previous);
+            assert_eq!(b.table_versions()[1], versions[1]);
+            previous = b.table_versions()[0];
+        }
+        // A thread that changes nothing leaves the version as it is.
+        core.lock().unwrap().import_global(&b);
+        assert_eq!(core.hardware(0).unwrap().table_versions()[0], previous);
+    }
+
+    #[test]
+    fn a_waiting_host_thread_gets_the_processor() {
+        let core = HexagonCore::new(HexagonIsa::V68, 2).unwrap();
+        // Nobody waits.
+        core.give_way();
+        let guard = core.lock().unwrap();
+        std::thread::scope(|scope| {
+            scope.spawn(|| core.lock().unwrap().write(EVB, 0x300));
+            while core.turns.waiting.load(Ordering::Relaxed) == 0 {
+                std::thread::yield_now();
+            }
+            assert_eq!(guard.read(EVB), 0);
+            drop(guard);
+            while core.turns.taken.load(Ordering::Relaxed) == 0 {
+                core.give_way();
+            }
+            assert_eq!(core.lock().unwrap().read(EVB), 0x300);
+        });
+        assert_eq!(core.turns.waiting.load(Ordering::Relaxed), 0);
     }
 
     #[test]

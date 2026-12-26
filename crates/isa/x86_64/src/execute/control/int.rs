@@ -3,7 +3,7 @@
 use rax_contracts::VcpuExit;
 use rax_core::error::{Error, Result};
 
-use super::call::{deliver_return_fault, validate_far_selector};
+use super::call::{deliver_return_fault, validate_far_return, validate_far_selector};
 use crate::cpu::{InsnContext, X86_64Vcpu};
 use crate::flags;
 use rax_core::width::OpWidth;
@@ -171,30 +171,53 @@ pub fn iret(vcpu: &mut X86_64Vcpu, ctx: &mut InsnContext) -> Result<Option<VcpuE
             Err(fault) => return deliver_return_fault(vcpu, fault),
         }
     } else {
-        let ret_ip = pop_by_size(vcpu, op_size)?;
-        let cs = pop_by_size(vcpu, op_size)? as u16;
-        validate_far_selector(vcpu, cs)?;
-        let flags = pop_by_size(vcpu, op_size)?;
-        let new_cpl = cs & 3;
-        if new_cpl < old_cpl {
-            return Err(Error::Emulator(
-                "IRET privilege increase not supported".into(),
-            ));
-        }
-        if new_cpl > old_cpl {
-            let new_rsp = pop_by_size(vcpu, op_size)?;
-            let new_ss = pop_by_size(vcpu, op_size)? as u16;
-            vcpu.set_sreg(2, new_ss);
-            vcpu.regs.rsp = new_rsp;
-        }
-        vcpu.regs.rip = ret_ip;
-        vcpu.set_sreg(1, cs);
-        flags
+        vcpu.with_restartable_stack(|vcpu| {
+            let ret_ip = pop_by_size(vcpu, op_size)?;
+            let cs = pop_by_size(vcpu, op_size)? as u16;
+            validate_far_selector(vcpu, cs)?;
+            let flags = pop_by_size(vcpu, op_size)?;
+            // The low bits of a segment address in real mode are not a privilege
+            // level.
+            if vcpu.sregs.cr0 & 1 != 0 {
+                validate_far_return(vcpu, cs)?;
+                if cs & 3 > old_cpl {
+                    let new_rsp = pop_by_size(vcpu, op_size)?;
+                    let new_ss = pop_by_size(vcpu, op_size)? as u16;
+                    vcpu.set_sreg(2, new_ss);
+                    vcpu.regs.rsp = new_rsp;
+                }
+            }
+            vcpu.regs.rip = ret_ip;
+            vcpu.set_sreg(1, cs);
+            Ok(flags)
+        })?
     };
 
     let if_before = vcpu.regs.rflags & flags::bits::IF != 0;
     apply_iret_flags(vcpu, op_size, flags, old_cpl);
     let if_after = vcpu.regs.rflags & flags::bits::IF != 0;
     log_if_transition(vcpu.regs.rip, if_before, if_after, "IRET");
+    vcpu.serialize_instructions();
     Ok(None)
+}
+
+/// IRETQ in 64-bit mode with materialized flags. Returns false if the
+/// instruction faults. It has then changed no register or segment, and
+/// [`iret`] delivers the fault.
+#[cfg(all(
+    feature = "smir-jit",
+    any(target_arch = "x86_64", target_arch = "aarch64")
+))]
+pub(crate) fn try_iretq(vcpu: &mut X86_64Vcpu) -> bool {
+    let old_cpl = vcpu.sregs.cs.selector & 3;
+    if vcpu.regs.rflags & flags::bits::NT != 0 {
+        return false;
+    }
+    let Ok(flags) = vcpu.return_interrupt_long_mode(OpWidth::W64) else {
+        return false;
+    };
+    vcpu.nmi_blocked = false;
+    apply_iret_flags(vcpu, OpWidth::W64.bytes() as u8, flags, old_cpl);
+    vcpu.serialize_instructions();
+    true
 }

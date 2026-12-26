@@ -2333,20 +2333,25 @@ impl X86_64Lowerer {
     }
 
     /// `mov [base+off], r<reg_enc>` (store) or `mov r<reg_enc>, [base+off]` (load),
-    /// REX.W, mod=10 disp32. `base` is always RAX or RCX here (rm 0/1, no SIB).
+    /// REX.W, with a displacement of 8 bits if it fits. `base` needs no SIB byte.
     pub(crate) fn emit_struct_mov(&mut self, base: PhysReg, reg_enc: u8, off: i32, store: bool) {
         let mut rex = 0x48u8; // REX.W
         if reg_enc >= 8 {
             rex |= 0x04; // REX.R
         }
         if base.encoding() >= 8 {
-            rex |= 0x01; // REX.B (base is rax/rcx -> unused)
+            rex |= 0x01; // REX.B
         }
+        debug_assert_ne!(base.encoding() & 7, 4, "RSP and R12 need a SIB byte");
+        let operands = ((reg_enc & 7) << 3) | (base.encoding() & 7);
         self.code.emit_u8(rex);
         self.code.emit_u8(if store { 0x89 } else { 0x8B });
-        self.code
-            .emit_u8(0x80 | ((reg_enc & 7) << 3) | (base.encoding() & 7));
-        self.code.emit_u32(off as u32);
+        if let Ok(off) = i8::try_from(off) {
+            self.code.emit_bytes(&[0x40 | operands, off as u8]);
+        } else {
+            self.code.emit_u8(0x80 | operands);
+            self.code.emit_u32(off as u32);
+        }
     }
 
     /// Add a signed 64-bit displacement to RSI (uses `add rsi, imm32` when `v`
@@ -2367,15 +2372,11 @@ impl X86_64Lowerer {
             return;
         }
         if i32::try_from(value).is_ok() {
-            self.code.emit_u8(0x48);
-            self.code.emit_u8(0x81);
-            self.code.emit_u8(0xC6); // add rsi, imm32
+            self.code.emit_bytes(&[0x48, 0x81, 0xC6]); // add rsi, imm32
             self.code.emit_u32(value as u32);
         } else {
             self.emit_movabs(7, value as u64); // rdi = sign-preserving displacement bits
-            self.code.emit_u8(0x48);
-            self.code.emit_u8(0x01);
-            self.code.emit_u8(0xFE); // add rsi, rdi
+            self.code.emit_bytes(&[0x48, 0x01, 0xFE]); // add rsi, rdi
         }
     }
 
@@ -2400,22 +2401,19 @@ impl X86_64Lowerer {
         // Snapshot live legacy GPRs before evaluating the address. Guest RSP
         // and RBP are deliberately absent from the spill and retain their
         // frozen values in GuestRegs; EGPRs are already state-backed.
+        self.emit_unpark_flags();
         self.code.emit_u8(0x50); // push rax
         self.emit_load_state_ptr_rax();
         self.code.emit_u8(0x9C); // pushfq
         self.emit_spill_legacy_gprs_to_state_from_rax(8);
         self.emit_x86_state_address_rsi(addr)?;
 
-        self.code.emit_u8(0x48);
-        self.code.emit_u8(0xF7);
-        self.code.emit_u8(0xC6); // test rsi, imm32
+        self.code.emit_bytes(&[0x48, 0xF7, 0xC6]); // test rsi, imm32
         self.code.emit_u32(u32::from(alignment - 1));
         let fault = self.emit_jcc_placeholder(X86Cond::Ne);
 
         // Aligned path: restore the snapshot and continue.
-        self.code.emit_u8(0x48);
-        self.code.emit_u8(0x89);
-        self.code.emit_u8(0xC1); // mov rcx, rax (state pointer)
+        self.code.emit_bytes(&[0x48, 0x89, 0xC1]); // mov rcx, rax (state pointer)
         self.emit_reload_all(PhysReg::Rcx);
         self.code.emit_u8(0x9D); // popfq
         self.emit_flag_preserving_stack_pop8();
@@ -2427,9 +2425,7 @@ impl X86_64Lowerer {
         // the interpreter. Its existing X86CheckAlignment implementation emits
         // the architecturally precise #GP(0) without committing later ops.
         self.patch_rel32_to_current(fault)?;
-        self.code.emit_u8(0x48);
-        self.code.emit_u8(0x89);
-        self.code.emit_u8(0xC1); // mov rcx, rax
+        self.code.emit_bytes(&[0x48, 0x89, 0xC1]); // mov rcx, rax
         self.emit_reload_all(PhysReg::Rcx);
         self.code.emit_u8(0x9D); // popfq
         self.emit_flag_preserving_stack_pop8();

@@ -827,3 +827,55 @@ fn test_branch_folding_same_target_and_unreachable() {
     assert!(matches!(func.blocks[0].terminator, Terminator::Branch { target } if target == b1));
     assert!(func.blocks.iter().all(|b| b.id != b2));
 }
+
+/// x86 and eBPF mask the count of a 32-bit shift to five bits, the other
+/// guests to six. Propagation must not evaluate the shift for the wrong one.
+#[test]
+fn propagated_shift_counts_follow_the_guest() {
+    use crate::ir::types::EbpfReg;
+
+    let result = |register: fn(u8) -> VReg| {
+        let mut block = SmirBlock::new(BlockId(0), 0x1000);
+        let moves = [(1, 4), (2, 33)];
+        for (index, value) in moves {
+            block.push_op(make_op(
+                u16::from(index),
+                OpKind::Mov {
+                    dst: register(index),
+                    src: SrcOperand::Imm(value),
+                    width: OpWidth::W64,
+                },
+            ));
+        }
+        block.push_op(make_op(
+            3,
+            OpKind::Shr {
+                dst: register(3),
+                src: register(1),
+                amount: SrcOperand::Reg(register(2)),
+                width: OpWidth::W32,
+                flags: FlagUpdate::None,
+            },
+        ));
+        block.push_op(make_op(
+            4,
+            OpKind::Mov {
+                dst: register(0),
+                src: SrcOperand::Reg(register(3)),
+                width: OpWidth::W64,
+            },
+        ));
+        constant_propagation(&mut block);
+        match &block.ops[3].kind {
+            OpKind::Mov {
+                src: SrcOperand::Imm(value),
+                ..
+            } => Some(*value),
+            _ => None,
+        }
+    };
+    let ebpf = result(|index| VReg::Arch(ArchReg::Ebpf(EbpfReg::R(index))));
+    assert!(matches!(ebpf, None | Some(2)), "{ebpf:?}");
+    let arm = result(|index| VReg::Arch(ArchReg::Arm(ArmReg::X(index))));
+    assert_eq!(arm, Some(0));
+}

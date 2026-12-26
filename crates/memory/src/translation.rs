@@ -23,9 +23,11 @@ pub trait FlatTranslation: Send + Sync {
     ) -> std::result::Result<u64, GuestMemoryFault>;
 
     /// Return a direct host pointer to the 4 KiB RAM page at `va_page`
-    /// (`va_page & 0xFFF == 0`) when the page is already populated, permitted,
-    /// and (for writes) not COW, not executable, and not private-copy-tracked.
-    /// Returns `None` by default (fail closed) so callers fall back to
+    /// (`va_page & 0xFFF == 0`) when the page is already populated and
+    /// permitted. For writes, the page must also be one whose stores the
+    /// translation does not have to see: not COW, not private-copy-tracked, and
+    /// not executable if the translation reports changes of code. Returns `None`
+    /// by default (fail closed) so callers fall back to
     /// [`FlatTranslation::translate`].
     fn jit_ram_page_host_ptr(&self, _va_page: u64, _write: bool) -> Option<*mut u8> {
         None

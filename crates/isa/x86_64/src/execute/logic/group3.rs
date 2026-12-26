@@ -98,8 +98,7 @@ pub fn group3_rm8(vcpu: &mut X86_64Vcpu, ctx: &mut InsnContext) -> Result<Option
             let result = (al as u16) * (src as u16);
             vcpu.set_reg(0, result as u64, 2);
             let overflow = (result >> 8) != 0;
-            flags::set_cf_of(&mut vcpu.regs.rflags, overflow, overflow);
-            vcpu.clear_lazy_flags();
+            vcpu.write_cf_of(overflow);
         }
         5 => {
             // IMUL r/m8 (signed, one-operand)
@@ -114,8 +113,7 @@ pub fn group3_rm8(vcpu: &mut X86_64Vcpu, ctx: &mut InsnContext) -> Result<Option
             let result = (al as i8 as i16) * (src as i8 as i16);
             vcpu.set_reg(0, result as i16 as u16 as u64, 2);
             let overflow = result != (result as i8 as i16);
-            flags::set_cf_of(&mut vcpu.regs.rflags, overflow, overflow);
-            vcpu.clear_lazy_flags();
+            vcpu.write_cf_of(overflow);
         }
         6 => {
             // DIV r/m8 (unsigned)
@@ -292,24 +290,21 @@ pub fn group3_rm(vcpu: &mut X86_64Vcpu, ctx: &mut InsnContext) -> Result<Option<
                     vcpu.set_reg(0, (result & 0xFFFF) as u64, 2);
                     vcpu.set_reg(2, ((result >> 16) & 0xFFFF) as u64, 2);
                     let overflow = (result >> 16) != 0;
-                    flags::set_cf_of(&mut vcpu.regs.rflags, overflow, overflow);
-                    vcpu.clear_lazy_flags();
+                    vcpu.write_cf_of(overflow);
                 }
                 4 => {
                     let result = (vcpu.regs.rax as u32 as u64) * (val as u32 as u64);
                     vcpu.set_reg(0, (result & 0xFFFFFFFF) as u64, 4);
                     vcpu.set_reg(2, ((result >> 32) & 0xFFFFFFFF) as u64, 4);
                     let overflow = (result >> 32) != 0;
-                    flags::set_cf_of(&mut vcpu.regs.rflags, overflow, overflow);
-                    vcpu.clear_lazy_flags();
+                    vcpu.write_cf_of(overflow);
                 }
                 8 => {
                     let result = (vcpu.regs.rax as u128) * (val as u128);
                     vcpu.set_reg(0, result as u64, 8);
                     vcpu.set_reg(2, (result >> 64) as u64, 8);
                     let overflow = (result >> 64) != 0;
-                    flags::set_cf_of(&mut vcpu.regs.rflags, overflow, overflow);
-                    vcpu.clear_lazy_flags();
+                    vcpu.write_cf_of(overflow);
                 }
                 _ => {}
             }
@@ -330,24 +325,21 @@ pub fn group3_rm(vcpu: &mut X86_64Vcpu, ctx: &mut InsnContext) -> Result<Option<
                     vcpu.set_reg(0, result as i16 as u16 as u64, 2);
                     vcpu.set_reg(2, (result >> 16) as i16 as u16 as u64, 2);
                     let overflow = result as i16 as i32 != result;
-                    flags::set_cf_of(&mut vcpu.regs.rflags, overflow, overflow);
-                    vcpu.clear_lazy_flags();
+                    vcpu.write_cf_of(overflow);
                 }
                 4 => {
                     let result = (vcpu.regs.rax as i32 as i64) * (val as i32 as i64);
                     vcpu.set_reg(0, result as u32 as u64, 4);
                     vcpu.set_reg(2, (result >> 32) as u32 as u64, 4);
                     let overflow = result as i32 as i64 != result;
-                    flags::set_cf_of(&mut vcpu.regs.rflags, overflow, overflow);
-                    vcpu.clear_lazy_flags();
+                    vcpu.write_cf_of(overflow);
                 }
                 8 => {
                     let result = (vcpu.regs.rax as i64 as i128) * (val as i64 as i128);
                     vcpu.set_reg(0, result as u64, 8);
                     vcpu.set_reg(2, (result >> 64) as u64, 8);
                     let overflow = result as i64 as i128 != result;
-                    flags::set_cf_of(&mut vcpu.regs.rflags, overflow, overflow);
-                    vcpu.clear_lazy_flags();
+                    vcpu.write_cf_of(overflow);
                 }
                 _ => {}
             }

@@ -96,15 +96,11 @@ impl X86_64Lowerer {
 
         // SysV arguments: RDI=GuestRegs, RSI=control selector, RDX=source.
         {
+            let width = self.system_register_width();
             let mut emitter = X86Emitter::new(&mut self.code);
             emitter.emit_mov_rr(PhysReg::Rdi, PhysReg::Rax, OpWidth::W64);
             emitter.emit_mov_ri(PhysReg::Rsi, selector, OpWidth::W32);
-            emitter.emit_mov_rm(
-                PhysReg::Rdx,
-                PhysReg::Rax,
-                i32::from(source) * 8,
-                OpWidth::W64,
-            );
+            emitter.emit_mov_rm(PhysReg::Rdx, PhysReg::Rax, i32::from(source) * 8, width);
         }
         // The SysV ABI requires DF=0 at an external Rust call boundary. The
         // saved guest RFLAGS image is restored byte-exactly on both exits.

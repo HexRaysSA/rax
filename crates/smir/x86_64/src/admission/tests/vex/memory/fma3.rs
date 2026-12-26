@@ -480,6 +480,7 @@ fn packed_fma3_memory_byte_classifier_is_exhaustive_and_exact() {
 
 #[test]
 fn all_360_packed_memory_shapes_lift_optimize_admit_and_lower_exactly() {
+    let _borrowed = crate::lower::BorrowedOperands::new();
     let cases = all_cases();
     assert_eq!(cases.len(), 18 * 2 * 2 * 5);
     let mut lowered = 0usize;
@@ -526,8 +527,7 @@ fn all_360_packed_memory_shapes_lift_optimize_admit_and_lower_exactly() {
                 "{level:?} {case:?}: missing {expected:02X?} in {code:02X?}"
             );
             assert!(
-                code.windows(5)
-                    .any(|window| window == [0xBA, 0x20, 0, 0, 0]),
+                code.windows(5).any(|window| window[..2] == [0xB8, 0x20]),
                 "{level:?} {case:?}: missing reserved vector index"
             );
             assert!(

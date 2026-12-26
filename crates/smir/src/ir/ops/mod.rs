@@ -5,7 +5,11 @@
 use crate::ir::flags::FlagUpdate;
 use crate::ir::types::*;
 
+mod arm_host;
+mod arm_host_access;
 mod arm_pauth;
+mod arm_runtime;
+mod arm_sequence;
 mod arm_simd_resize;
 mod arm_simd_saturating;
 mod fp_side_effects;
@@ -32,8 +36,15 @@ mod x86_sat_convert_types;
 mod x86_system_types;
 mod x86_xop_types;
 
+pub use arm_host::ArmHostOp;
+pub(crate) use arm_host_access::GeneralUse;
+pub use arm_host_access::{ARM_ZERO_BLOCK_BYTES, ArmHostAccess, ArmWriteback};
 pub use arm_pauth::ArmPauthOp;
 pub(crate) use arm_pauth::architectural_state as arm_boundary_state;
+pub use arm_runtime::{ArmCpuField, ArmRuntimeOp};
+pub use arm_sequence::{
+    ARM_SEQUENCE_ADDRESS, ARM_SEQUENCE_TEMPORARIES, ArmSequence, ArmSequenceAccess, ArmStep,
+};
 pub use arm_simd_resize::ARM_FPSR_QC;
 pub use arm_simd_resize::{
     ArmSimdLongKind, ArmSimdLongOp, ArmSimdNarrowKind, ArmSimdNarrowMode, ArmSimdNarrowOp,

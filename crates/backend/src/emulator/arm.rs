@@ -20,26 +20,23 @@ use super::{EmulatorVm, MachineFamily};
 pub(super) struct Shared {
     pub cluster: OnceLock<Arc<ArmCluster>>,
     events: OnceLock<Arc<EventGroup>>,
-    coordinated_armv6_jit: OnceLock<()>,
+    coordinated_aarch32_jit: OnceLock<()>,
 }
 
 impl Shared {
-    pub(super) fn coordinated_armv6_jit(&self) -> bool {
-        self.coordinated_armv6_jit.get().is_some()
+    pub(super) fn coordinated_aarch32_jit(&self) -> bool {
+        self.coordinated_aarch32_jit.get().is_some()
     }
 }
 
 impl EmulatorVm {
-    pub(super) fn allow_coordinated_armv6_jit(&self) {
-        if cfg!(all(
-            feature = "smir-jit",
-            target_arch = "x86_64",
-            target_os = "linux"
-        )) && self.arch == ArchKind::Armv7a
-            && self.machine == MachineFamily::Generic
+    pub(super) fn allow_coordinated_aarch32_jit(&self) {
+        let has_native_board = matches!(self.arch, ArchKind::Armv5tej | ArchKind::Armv7a);
+        if cfg!(feature = "smir-jit")
+            && has_native_board
             && std::env::var_os("RAX_NO_JIT").is_none()
         {
-            let _ = self.arm.coordinated_armv6_jit.set(());
+            let _ = self.arm.coordinated_aarch32_jit.set(());
         }
     }
 
@@ -73,6 +70,7 @@ impl EmulatorVm {
                 };
                 let mut cpu = Arm926BoardVcpu::new(id, board, mem, true);
                 cpu.configure_isa(self.aarch32_isa);
+                cpu.set_coordinated_jit(self.supports_coordinated_aarch32_jit());
                 Ok(Box::new(cpu))
             }
             ArchKind::Armv7a => {
@@ -85,12 +83,13 @@ impl EmulatorVm {
                     };
                     cpu.configure_fp_profile(self.aarch32_isa);
                     cpu.join_event_group(events);
+                    cpu.set_coordinated_jit(self.supports_coordinated_aarch32_jit());
                     Ok(Box::new(cpu))
                 } else {
                     let mut cpu = Armv6Vcpu::new(id, mem);
                     cpu.configure_fp_profile(self.aarch32_isa);
                     cpu.join_event_group(events);
-                    cpu.set_coordinated_jit(self.supports_coordinated_armv6_jit());
+                    cpu.set_coordinated_jit(self.supports_coordinated_aarch32_jit());
                     Ok(Box::new(cpu))
                 }
             }

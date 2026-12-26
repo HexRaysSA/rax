@@ -222,14 +222,21 @@ impl SmirInterpreter {
         } else {
             (0u64, rounded as u64)
         };
+        // The result is tiny if the value rounded to the precision of the
+        // destination with an unbounded exponent is below the minimum normal
+        // magnitude (SDM Vol. 1, 4.9.1.5).
+        let (normal, _, _) = Self::x86_x87_round_shift(
+            significand as u128,
+            highest + 1 - precision as i32,
+            rounding,
+            info.sign,
+        );
+        let is_tiny = value_exponent + 1 < minimum_normal_exponent || normal < 1u128 << precision;
         X87FloatConversion {
             bits: sign_bit | (encoded_exponent << fraction_bits) | fraction,
             invalid: false,
             overflow: false,
-            // Intel detects tininess before rounding for x87 narrowing stores:
-            // an inexact value below the minimum normal magnitude raises UE
-            // even when rounding promotes it to the minimum normal payload.
-            underflow: inexact,
+            underflow: inexact && is_tiny,
             inexact,
             rounded_up: increment,
         }
@@ -422,6 +429,8 @@ impl SmirInterpreter {
                 state.data_ptr = u32::from_le_bytes(image[20..24].try_into().unwrap()) as u64;
             }
         }
+        // The new masks decide which flags are pending, not ES of the image.
+        state.update_error_summary();
     }
 
     pub fn x86_x87_state_image(

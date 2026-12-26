@@ -1,14 +1,22 @@
 //! Compiled regions, their cache key and the per-CPU native tier state.
 
+use super::callout::BurstClock;
 use super::compile::MultiBlockRegion;
 use super::entry::{ArrivalCounters, IneligibleHead, NextEntry};
+use super::exclusive::MONITOR_IN_MEMORY;
+use super::executed::ExecutedCode;
 use super::invalidate::StaleCode;
+use super::link::RegionLinks;
+use super::pauth_results::PauthResults;
+use super::peers::CacheUse;
 #[cfg(all(target_os = "linux", target_arch = "x86_64", feature = "smir-jit"))]
 use super::slice::SliceCache;
 use super::stats::Aarch64JitStats;
 use super::tlb::{A64FastTlb, MissedPages};
+use super::translations::Translations;
 use rax_model_arm::common::cpu::{ArmError, CpuExit};
 use rax_model_arm::common::features::ArmFeatures;
+use rax_smir::abi::aarch64::exclusive_monitor::A64ExclusiveMonitor;
 use rax_smir::hash::{FastHashMap, FastHashSet};
 
 /// Back-edge hits to a loop head before it is promoted (compiled).
@@ -41,18 +49,25 @@ pub(crate) struct JitRegion {
 pub(crate) struct JitModeTag {
     pub(super) translation_and_controls: u64,
     pub(super) features: u64,
+    /// On an x86-64 host, the FPCR that the code computes with. Other hosts
+    /// load it when they enter the code.
+    pub(super) fpcr: u32,
     pub(super) bounded: bool,
     pub(super) memory_enabled: bool,
 }
+
+/// [`JitModeTag`] without the address space.
+pub(crate) type PolicyBits = (u64, u32);
 
 impl JitModeTag {
     /// Policy-only key independent of the TTBR0 base frame, enabling
     /// cross-TTBR/ASID translation reuse when source bytes match verbatim.
     #[inline]
-    pub(crate) fn policy_bits(&self) -> u64 {
-        (self.translation_and_controls & 0xfff)
+    pub(crate) fn policy_bits(&self) -> PolicyBits {
+        let policy = (self.translation_and_controls & 0xfff)
             ^ (self.features.rotate_left(13))
-            ^ (u64::from(self.memory_enabled) << 63)
+            ^ (u64::from(self.memory_enabled) << 63);
+        (policy, self.fpcr)
     }
 }
 
@@ -65,16 +80,18 @@ pub(crate) struct Aarch64JitState {
     /// Compiled multi-block CFG regions keyed by `(entry_pc, mode)`.
     pub(in crate::aarch64) multi_cache:
         FastHashMap<(u64, JitModeTag), std::sync::Arc<MultiBlockRegion>>,
+    /// The regions of `multi_cache` that native code can branch to.
+    pub(in crate::aarch64) links: RegionLinks,
     /// How often possible multi-block region heads were reached.
     pub(in crate::aarch64) arrivals: ArrivalCounters,
+    /// The code that a region may contain.
+    pub(in crate::aarch64) executed: ExecutedCode,
     /// Heads without a region, because their first instruction is interpreted.
     pub(in crate::aarch64) ineligible: FastHashMap<(u64, JitModeTag), IneligibleHead>,
     /// Where the next system step looks for native code.
     pub(in crate::aarch64) next_entry: NextEntry,
-    /// Cross-TTBR/ASID translation reuse cache keyed by `(entry_pc, policy_bits)`.
-    pub(in crate::aarch64) translations: FastHashMap<(u64, u64), std::sync::Arc<MultiBlockRegion>>,
-    /// Sum of `MultiBlockRegion::bytes` over `translations`.
-    pub(in crate::aarch64) translation_bytes: usize,
+    /// Native code for other address spaces and CPUs.
+    pub(in crate::aarch64) translations: std::sync::Arc<Translations>,
     /// Generation of the mappings in the lower and in the upper half of the
     /// address space, for O(1) cached region validation.
     pub(in crate::aarch64) mapping_generations: [u64; 2],
@@ -93,13 +110,30 @@ pub(crate) struct Aarch64JitState {
     pub(in crate::aarch64) multi_block_active: bool,
     /// True when the active multi-block burst is executing EL0 user mode.
     pub(in crate::aarch64) multi_block_user_mode: bool,
+    /// Whether the register file of the active burst holds the vector registers,
+    /// FPCR and FPSR. Regions that use them always have them.
+    pub(in crate::aarch64) native_fp: bool,
     /// Non-`Continue` exit or error produced by an inline `A64FallbackBlock`.
     pub(in crate::aarch64) fallback_exit: Option<Result<CpuExit, ArmError>>,
+    /// Address of the instruction behind `fallback_exit`, or of the one that an
+    /// accelerated step has interpreted.
+    pub(in crate::aarch64) exit_pc: u64,
+    /// Whether somebody stores to code without telling the CPU, so that a new
+    /// generation of the mappings has to compare the code itself.
+    pub(in crate::aarch64) has_unreported_stores: bool,
+    /// Timer progress of the active burst. `None` if the caller keeps the time.
+    pub(in crate::aarch64) burst_clock: Option<BurstClock>,
+    /// Interpreted instructions since the last sample of the system counter.
+    pub(in crate::aarch64) clock_age: u8,
     /// Store undo log active only under `RAX_JIT_VERIFY=1`.
     pub(in crate::aarch64) verify_mem_undo: Option<Vec<(u64, u8, [u8; 16])>>,
     /// Set when a fallback instruction executed under `RAX_JIT_VERIFY=1` (whose
     /// direct interpreter memory writes bypass `verify_mem_undo`).
     pub(in crate::aarch64) verify_fallback_dirty: bool,
+    /// Set under `RAX_JIT_VERIFY=1` until the run executes a load-exclusive. A
+    /// store-exclusive then belongs to one before the run, and the interpreter
+    /// cannot repeat it.
+    pub(in crate::aarch64) verify_earlier_reservation: bool,
     /// Derived diagnostic counter; compiled caches and entry counts are not state.
     pub(in crate::aarch64) bounded_runs: u64,
     /// Counters attached by `RAX_JIT_STATS`; not reset with the caches.
@@ -109,6 +143,16 @@ pub(crate) struct Aarch64JitState {
     /// True during `step_system_accelerated`, whose interpreted instructions
     /// also use `fast_tlb`.
     pub(in crate::aarch64) interpreter_uses_tlb: bool,
+    /// Whether this CPU uses its caches, which its peers wait for.
+    pub(in crate::aarch64) cache_use: std::sync::Arc<CacheUse>,
+    /// Whether the peers may still use what a `TLBI` or `IC` of this CPU has
+    /// invalidated. The next `DSB` waits for them.
+    pub(in crate::aarch64) broadcasts_pending: bool,
+    /// Results of pointer authentication, if the CPU implements it. They do not
+    /// depend on memory or compiled code.
+    pub(in crate::aarch64) pauth_results: Option<Box<PauthResults>>,
+    /// The exclusive monitor that native code uses if the CPU has no peers.
+    pub(in crate::aarch64) monitor: A64ExclusiveMonitor,
     #[cfg(all(target_os = "linux", target_arch = "x86_64", feature = "smir-jit"))]
     pub(in crate::aarch64) slices: SliceCache,
 }
@@ -119,11 +163,12 @@ impl Default for Aarch64JitState {
             cache: Default::default(),
             hot: Default::default(),
             multi_cache: Default::default(),
+            links: Default::default(),
             arrivals: Default::default(),
+            executed: Default::default(),
             ineligible: Default::default(),
             next_entry: Default::default(),
             translations: Default::default(),
-            translation_bytes: 0,
             mapping_generations: [1; 2],
             missed_pages: Default::default(),
             guest_regs_pool: None,
@@ -132,13 +177,23 @@ impl Default for Aarch64JitState {
             bounded_active: false,
             multi_block_active: false,
             multi_block_user_mode: false,
+            native_fp: false,
             fallback_exit: None,
+            exit_pc: 0,
+            has_unreported_stores: false,
+            burst_clock: None,
+            clock_age: 0,
             verify_mem_undo: None,
             verify_fallback_dirty: false,
+            verify_earlier_reservation: false,
             bounded_runs: 0,
             stats: Aarch64JitStats::from_environment(),
             fast_tlb: Default::default(),
             interpreter_uses_tlb: false,
+            cache_use: Default::default(),
+            broadcasts_pending: false,
+            pauth_results: None,
+            monitor: MONITOR_IN_MEMORY,
             #[cfg(all(target_os = "linux", target_arch = "x86_64", feature = "smir-jit"))]
             slices: Default::default(),
         }

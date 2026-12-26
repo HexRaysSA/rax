@@ -3,14 +3,21 @@
 use std::mem::offset_of;
 
 pub mod atomic;
+pub mod chain_site;
 pub mod registers;
 
 pub use atomic::{
     X86AtomicCasFn, X86AtomicCasRet, X86AtomicRmwFn, X86AtomicRmwOp, X86AtomicRmwRet,
 };
+pub use chain_site::{
+    X86_CHAINED_CALL_AT_RBP, X86_CHAINED_CALL32_AT_RBP, X86_CHAINED_EXIT_AT_RBP,
+    X86_CHAINED_RETURN_AT_RBP, X86_CHAINED_RETURN32_AT_RBP, X86ChainedCall, X86ChainedReturn,
+    x86_chain_slot_offset,
+};
 pub use registers::{
-    GuestRegs, X86_VECTOR_STATE_INACTIVE, X86_VECTOR_STATE_K16, X86_VECTOR_STATE_K64,
-    X86_VECTOR_STATE_XMM16, X86_VECTOR_STATE_YMM16,
+    GuestRegs, X86_CHAIN_ENTRIES, X86_CHAIN_SLOT_FACTOR, X86_CHAIN_SLOT_SHIFT,
+    X86_VECTOR_STATE_INACTIVE, X86_VECTOR_STATE_K16, X86_VECTOR_STATE_K64, X86_VECTOR_STATE_XMM16,
+    X86_VECTOR_STATE_YMM16, X86ChainEntry, x86_chain_slot, x86_disabled_tlb,
 };
 
 /// Architectural bit-offset term folded into a JIT memory-helper address.
@@ -287,14 +294,25 @@ pub const X86_GUEST_DS_BASE_OFFSET: i32 = offset_of!(GuestRegs, ds_base) as i32;
 pub const X86_GUEST_ES_BASE_OFFSET: i32 = offset_of!(GuestRegs, es_base) as i32;
 /// Append-only guest SS segment base for segmented non-64-bit lowering.
 pub const X86_GUEST_SS_BASE_OFFSET: i32 = offset_of!(GuestRegs, ss_base) as i32;
-/// Append-only pointer to `Mmu::jit_read_tlb` (`[JitFastTlbEntry; 1024]`) or 0 when disabled.
+/// Append-only pointer to `Mmu::jit_read_tlb` (`[JitFastTlbEntry; 1024]`), or
+/// [`x86_disabled_tlb`].
 pub const X86_GUEST_READ_TLB_OFFSET: i32 = offset_of!(GuestRegs, jit_read_tlb) as i32;
-/// Append-only pointer to `Mmu::jit_write_tlb` (`[JitFastTlbEntry; 1024]`) or 0 when disabled.
+/// Append-only pointer to `Mmu::jit_write_tlb` (`[JitFastTlbEntry; 1024]`), or
+/// [`x86_disabled_tlb`].
 pub const X86_GUEST_WRITE_TLB_OFFSET: i32 = offset_of!(GuestRegs, jit_write_tlb) as i32;
 /// Append-only atomic compare-and-swap helper (`X86AtomicCasFn`) for `OpKind::Cas`.
 pub const X86_GUEST_CAS_FN_OFFSET: i32 = offset_of!(GuestRegs, cas_fn) as i32;
 /// Append-only pointer to `VcpuKick` atomic bits (`*const AtomicU32`) for async safepoints.
 pub const X86_GUEST_EXIT_REQUEST_PTR_OFFSET: i32 = offset_of!(GuestRegs, exit_request_ptr) as i32;
+/// Append-only pointer to 16 bits that ask native code to stop behind a
+/// serializing instruction.
+pub const X86_GUEST_SOURCE_CHECKS_OFFSET: i32 = offset_of!(GuestRegs, source_checks) as i32;
+/// Append-only count of completed instructions behind the last native STI.
+pub const X86_GUEST_INTERRUPT_SHADOW_OFFSET: i32 = offset_of!(GuestRegs, interrupt_shadow) as i32;
+/// Append-only RFLAGS bits that native code does not change.
+pub const X86_GUEST_FIXED_RFLAGS_OFFSET: i32 = offset_of!(GuestRegs, fixed_rflags) as i32;
+/// Append-only addresses of the inline TLBs for each value of RFLAGS.AC.
+pub const X86_GUEST_TLBS_BY_AC_OFFSET: i32 = offset_of!(GuestRegs, tlbs_by_ac) as i32;
 /// Internal `vec_load_fn` destination namespace for
 /// `GuestRegs::vector_scratch`. Architectural ZMM indices remain
 /// exactly 0..=31. For `vec_store_fn`, this tag names an unmasked scratch
@@ -308,6 +326,18 @@ pub const X86_JIT_VECTOR_MASKED_WORD_SCRATCH_BASE: u32 = X86_JIT_VECTOR_SCRATCH_
 /// Last valid `vec_store_fn` tag in the masked-word scratch namespace.
 pub const X86_JIT_VECTOR_MASKED_WORD_SCRATCH_LAST: u32 =
     X86_JIT_VECTOR_MASKED_WORD_SCRATCH_BASE + 7;
+/// Base of the `vec_store_fn` tags for sparse scratch stores with lanes of
+/// `1 << n` bytes. The tag is this base plus `8 * n + k` for opmask register
+/// `k` from 1 to 7.
+pub const X86_JIT_VECTOR_MASKED_SCRATCH_BASE: u32 = 64;
+/// Base of the `vec_store_fn` tags for scratch stores of the lowest lanes, as
+/// many as opmask register `k` selects. The tag has the format of
+/// [`X86_JIT_VECTOR_MASKED_SCRATCH_BASE`].
+pub const X86_JIT_VECTOR_COMPRESSED_SCRATCH_BASE: u32 = 96;
+/// `vec_load_fn` flag: clear the destination slot above the loaded bytes.
+pub const X86_JIT_VECTOR_LOAD_CLEAR: u32 = 1;
+/// `vec_load_fn` flag: fail without an access unless all bytes are RAM.
+pub const X86_JIT_VECTOR_LOAD_PLAIN_RAM: u32 = 2;
 /// Offset of the `*mut GuestRegs` state pointer in the native block frame.
 pub const X86_STATE_PTR_AT_RBP: i32 = 24;
 

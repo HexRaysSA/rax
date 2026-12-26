@@ -1,0 +1,307 @@
+//! Guest state in the layout of native code.
+
+use std::mem::offset_of;
+use std::sync::Arc;
+
+use rax_smir::abi::aarch64::x86_guest::{
+    X86A64EnterVectors, X86A64ExtState, merge_mxcsr_status, mxcsr_to_fpcr, rflags_from_regs,
+    set_regs_rflags,
+};
+use rax_smir::abi::aarch64::{A64_FAST_TLB_SIZE, A64FastTlbEntry, Aarch64GuestRegs};
+use rax_smir::ir::context::X86X87State;
+use rax_smir::lower::aarch64::host_has_afp;
+use rax_smir_interpreter::runtime::X86_AARCH64_ESTIMATE_TABLE;
+
+use super::super::JitRegion;
+use super::jump_cache::{ChainEpoch, JumpCaches};
+use super::{callout, jump_cache, memory, system};
+use crate::cpu::{LazyFlagOp, LazyFlags, X86_64Vcpu};
+use crate::flags;
+
+/// Fast TLB of a CPU whose data accesses must all reach the runtime. Native
+/// code only reads it.
+static CLOSED_TLB: [A64FastTlbEntry; A64_FAST_TLB_SIZE] = {
+    let mut entries = [A64FastTlbEntry::INVALID; A64_FAST_TLB_SIZE];
+    let mut index = 0;
+    while index < A64_FAST_TLB_SIZE {
+        entries[index] = A64FastTlbEntry::empty(index);
+        index += 1;
+    }
+    entries
+};
+
+/// Buffers that a vCPU reuses for all of its native regions.
+#[repr(C)]
+pub(in crate::cpu) struct NativeContext {
+    pub(super) regs: Aarch64GuestRegs,
+    pub(super) ext: X86A64ExtState,
+    /// Instruction count of the vCPU at the current entry.
+    pub(super) entry_count: u64,
+    /// Instructions of the current entry that the retirement clock has seen.
+    pub(super) recorded: u64,
+    pub(super) jumps: JumpCaches,
+}
+
+// Native code finds the extension state at this distance from the registers.
+const _: () = assert!(
+    offset_of!(NativeContext, ext) - offset_of!(NativeContext, regs) == X86A64ExtState::DISTANCE
+);
+
+impl NativeContext {
+    /// A context whose helper calls are counted if `counted` is set.
+    pub(super) fn new(counted: bool) -> Box<Self> {
+        let mut ext = X86A64ExtState::default();
+        ext.read_bytes_fn = memory::rax_x86_a64_read_bytes as usize as u64;
+        ext.write_bytes_fn = memory::rax_x86_a64_write_bytes as usize as u64;
+        ext.probe_bytes_fn = memory::rax_x86_a64_probe_bytes as usize as u64;
+        ext.op_helper_fn = memory::operation_helper(counted);
+        ext.estimate_table = X86_AARCH64_ESTIMATE_TABLE.as_ptr() as u64;
+        let enter_vectors: X86A64EnterVectors = rax_x86_a64_enter_vectors;
+        ext.enter_vectors_fn = enter_vectors as usize as u64;
+        ext.find_region_fn = jump_cache::rax_x86_a64_find_region as usize as u64;
+        ext.set_alignment_check_fn = system::rax_x86_a64_set_alignment_check as usize as u64;
+        let mut context = Box::new(Self {
+            regs: Aarch64GuestRegs {
+                load_fn: memory::rax_x86_a64_load as usize as u64,
+                store_fn: memory::rax_x86_a64_store as usize as u64,
+                insn_fallback_fn: callout::rax_x86_a64_callout as usize as u64,
+                ..Default::default()
+            },
+            ext,
+            entry_count: 0,
+            recorded: 0,
+            jumps: JumpCaches::new(),
+        });
+        // The state points to its parts, which stay in place inside the box.
+        context.regs.x86_ext_ptr = &raw const context.ext as u64;
+        context
+    }
+
+    /// Give native code the jump cache of `epoch`, which is the environment of
+    /// `cpu`, and add `region` to it.
+    pub(super) fn prepare_jump_cache(
+        &mut self,
+        cpu: &mut X86_64Vcpu,
+        epoch: Option<ChainEpoch>,
+        region: Option<(u64, &Arc<JitRegion>)>,
+    ) {
+        self.jumps
+            .select(epoch, &mut |page| cpu.jit_code_address(page));
+        if let Some((guest_pc, region)) = region {
+            self.jumps.insert(guest_pc, region);
+        }
+        self.ext.jump_tables = self.jumps.tables();
+    }
+
+    /// Why native code did not reach the region at `guest_pc` by itself.
+    pub(super) fn miss_cause(&self, epoch: Option<ChainEpoch>, guest_pc: u64) -> &'static str {
+        self.jumps.miss_cause(epoch, guest_pc)
+    }
+}
+
+/// Implements [`X86A64EnterVectors`] for native code that goes on in a region
+/// with vector code.
+///
+/// # Safety
+///
+/// `state` is the register state in the [`NativeContext`] of a region that this
+/// thread is running.
+unsafe extern "C" fn rax_x86_a64_enter_vectors(state: *mut Aarch64GuestRegs) {
+    // SAFETY: see the function contract.
+    let (cpu, context) = unsafe { running(state) };
+    context.ext.vectors_active = 1;
+    cpu.jit_export_vectors(context);
+}
+
+/// The vCPU and the context of the native code that called the runtime.
+///
+/// # Safety
+///
+/// `state` is the register state in the [`NativeContext`] of a region that this
+/// thread is running, and the caller holds no other reference to the vCPU or the
+/// context.
+pub(super) unsafe fn running<'a>(
+    state: *mut Aarch64GuestRegs,
+) -> (&'a mut X86_64Vcpu, &'a mut NativeContext) {
+    // SAFETY: the runner passes the state inside its boxed context, stores the
+    // context address there and uses neither the context nor the vCPU before
+    // native code has returned. Native code holds no Rust references.
+    unsafe {
+        let ext = (*state).x86_ext_ptr as *const X86A64ExtState;
+        let context = (*ext).runtime_context as *mut NativeContext;
+        (&mut *((*state).ctx as *mut X86_64Vcpu), &mut *context)
+    }
+}
+
+/// The general-purpose registers in encoding order.
+macro_rules! general_registers {
+    ($regs:expr) => {
+        [
+            $regs.rax, $regs.rcx, $regs.rdx, $regs.rbx, $regs.rsp, $regs.rbp, $regs.rsi, $regs.rdi,
+            $regs.r8, $regs.r9, $regs.r10, $regs.r11, $regs.r12, $regs.r13, $regs.r14, $regs.r15,
+        ]
+    };
+}
+
+macro_rules! extended_registers {
+    ($regs:expr) => {
+        [
+            $regs.r16, $regs.r17, $regs.r18, $regs.r19, $regs.r20, $regs.r21, $regs.r22, $regs.r23,
+            $regs.r24, $regs.r25, $regs.r26, $regs.r27, $regs.r28, $regs.r29, $regs.r30, $regs.r31,
+        ]
+    };
+}
+
+impl X86_64Vcpu {
+    /// Move the guest state that native code owns into its layout, with the
+    /// vector state if `vectors` is set. The flags must be materialized.
+    pub(super) fn jit_export_state(&mut self, context: &mut NativeContext, vectors: bool) {
+        context.regs.x[..16].copy_from_slice(&general_registers!(self.regs));
+        if self.apx {
+            context.ext.egpr = extended_registers!(self.regs);
+        }
+        context.ext.vectors_active = u64::from(vectors);
+        if vectors {
+            self.jit_export_vectors(context);
+        }
+        self.jit_export_environment(context);
+    }
+
+    /// Move the flags and what depends on the mode and privilege level of the
+    /// CPU into the layout of native code. The flags must be materialized.
+    pub(super) fn jit_export_environment(&mut self, context: &mut NativeContext) {
+        self.jit_export_system(context);
+        let NativeContext { regs, ext, .. } = context;
+        set_regs_rflags(regs, self.regs.rflags);
+        regs.x86_apx_enabled = u64::from(self.apx_enabled());
+        regs.x86_tbm_enabled = u64::from(self.tbm_enabled());
+        regs.x86_tbm_mode_valid = u64::from(
+            self.sregs.cr0 & 1 != 0 && self.sregs.cs.l && self.regs.rflags & flags::bits::VM == 0,
+        );
+        let sregs = &self.sregs;
+        ext.segment_bases =
+            [&sregs.es, &sregs.cs, &sregs.ss, &sregs.ds].map(|segment| segment.base);
+        if ext.vectors_active != 0 {
+            self.jit_export_vector_rights(ext);
+        }
+        self.jit_refresh_fast_tlb(context);
+    }
+
+    /// What decides whether vector instructions exist.
+    fn jit_export_vector_rights(&self, ext: &mut X86A64ExtState) {
+        ext.xcr0 = self.xcr0;
+        ext.efer = self.sregs.efer;
+        ext.rflags = self.regs.rflags;
+        ext.cpl = u64::from(self.sregs.cs.selector & 3);
+    }
+
+    /// Reverse of [`Self::jit_export_state`].
+    pub(super) fn jit_import_state(&mut self, context: &mut NativeContext) {
+        self.jit_import_system(context);
+        let regs = &context.regs;
+        let values = &regs.x;
+        general_registers!(self.regs) = [
+            values[0], values[1], values[2], values[3], values[4], values[5], values[6], values[7],
+            values[8], values[9], values[10], values[11], values[12], values[13], values[14],
+            values[15],
+        ];
+        self.regs.rflags = rflags_from_regs(regs, regs.x86_flags_shadow);
+        self.lazy_flags = LazyFlags {
+            op: LazyFlagOp::None,
+            ..Default::default()
+        };
+        if self.apx {
+            extended_registers!(self.regs) = context.ext.egpr;
+        }
+        if std::mem::take(&mut context.ext.vectors_active) != 0 {
+            self.jit_import_vectors(context);
+        }
+    }
+
+    fn jit_export_vectors(&self, context: &mut NativeContext) {
+        let NativeContext { regs, ext, .. } = context;
+        for (slots, xmm) in regs.v.chunks_exact_mut(2).zip(&self.regs.xmm) {
+            slots.copy_from_slice(xmm);
+        }
+        ext.ymm_high = self.regs.ymm_high;
+        ext.zmm_high = self.regs.zmm_high;
+        ext.zmm_ext = self.regs.zmm_ext;
+        ext.k = self.regs.k;
+        ext.mm = self.regs.mm;
+        ext.mxcsr = self.mxcsr;
+        regs.fpcr = mxcsr_to_fpcr(self.mxcsr, host_has_afp());
+        regs.fpsr = 0;
+        ext.set_x87(&X86X87State {
+            control_word: self.fpu.control_word,
+            status_word: self.fpu.status_word,
+            tag_word: self.fpu.tag_word,
+            data_ptr: self.fpu.data_ptr,
+            instr_ptr: self.fpu.instr_ptr,
+            last_opcode: self.fpu.last_opcode,
+            regs: self.fpu.st,
+        });
+        self.jit_export_vector_rights(ext);
+        ext.features = [
+            (self.sse4a, X86A64ExtState::FEATURE_SSE4A),
+            (self.xop, X86A64ExtState::FEATURE_XOP),
+            (self.tbm, X86A64ExtState::FEATURE_TBM),
+            (self.apx, X86A64ExtState::FEATURE_APX),
+        ]
+        .into_iter()
+        .filter_map(|(present, bit)| present.then_some(bit))
+        .fold(0, |bits, bit| bits | bit);
+    }
+
+    fn jit_import_vectors(&mut self, context: &mut NativeContext) {
+        let NativeContext { regs, ext, .. } = context;
+        merge_mxcsr_status(regs, ext);
+        for (xmm, slots) in self.regs.xmm.iter_mut().zip(regs.v.chunks_exact(2)) {
+            xmm.copy_from_slice(slots);
+        }
+        self.regs.ymm_high = ext.ymm_high;
+        self.regs.zmm_high = ext.zmm_high;
+        self.regs.zmm_ext = ext.zmm_ext;
+        self.regs.k = ext.k;
+        self.regs.mm = ext.mm;
+        self.mxcsr = ext.mxcsr;
+        let x87 = ext.x87_state();
+        self.fpu.control_word = x87.control_word;
+        self.fpu.status_word = x87.status_word;
+        self.fpu.tag_word = x87.tag_word;
+        self.fpu.data_ptr = x87.data_ptr;
+        self.fpu.instr_ptr = x87.instr_ptr;
+        self.fpu.last_opcode = x87.last_opcode;
+        self.fpu.st = x87.regs;
+        self.fpu.top = (x87.status_word >> 11) as u8 & 7;
+    }
+
+    /// Point native code at the inline translation tables, or at an empty table
+    /// if every access has to reach the runtime.
+    pub(super) fn jit_refresh_fast_tlb(&mut self, context: &mut NativeContext) {
+        self.mmu.set_data_access_state(self.regs.rflags, self.pkru);
+        self.mmu
+            .sync_jit_fast_tlb_context(&self.sregs, self.regs.rflags, self.pkru);
+        let readable = !self.mmu.mem_rec_on()
+            && (self.mmu.has_flat_translation() || self.mmu.user_tables.is_none())
+            && !self.jit_checks_alignment();
+        let writable = readable && !rax_memory::reservations::write_watches_active();
+        context.regs.read_tlb_ptr = if readable {
+            self.mmu.jit_read_tlb_ptr()
+        } else {
+            CLOSED_TLB.as_ptr() as u64
+        };
+        context.regs.write_tlb_ptr = if writable {
+            self.mmu.jit_write_tlb_ptr()
+        } else {
+            CLOSED_TLB.as_ptr() as u64
+        };
+    }
+
+    /// Whether data accesses without natural alignment fault.
+    pub(super) fn jit_checks_alignment(&self) -> bool {
+        const CR0_AM: u64 = 1 << 18;
+        self.sregs.cr0 & CR0_AM != 0
+            && self.regs.rflags & flags::bits::AC != 0
+            && self.sregs.cs.selector & 3 == 3
+    }
+}

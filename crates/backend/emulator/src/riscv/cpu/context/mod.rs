@@ -415,16 +415,12 @@ impl RiscVVcpu {
             checkpoint_activation: _,
             last_remote_tlb_epoch: _,
             last_remote_icache_epoch: _,
+            attempted: _,
             #[cfg(all(
                 feature = "smir-jit",
                 any(target_arch = "x86_64", target_arch = "aarch64")
             ))]
                 jit_enabled: _,
-            #[cfg(all(
-                feature = "smir-jit",
-                any(target_arch = "x86_64", target_arch = "aarch64")
-            ))]
-                jit_opt_level: _,
         } = self;
         let events = pending
             .lock()
@@ -516,7 +512,6 @@ impl RiscVVcpu {
         ))]
         {
             candidate.jit_enabled = self.jit_enabled;
-            candidate.jit_opt_level = self.jit_opt_level;
         }
         candidate.install_context(context)?;
         candidate.checkpoint_activation = Some(PendingActivation {

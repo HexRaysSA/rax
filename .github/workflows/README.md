@@ -13,7 +13,7 @@ build sweep over many more ISAs via cross-compilation.
 | [`full-suite.yml`](full-suite.yml) | nightly, dispatch | Most registered test targets that need no external oracle, sharded by test binary across parallel jobs, on the declared Linux/macOS native platforms; runtime prerequisites can still cause self-skips. The other targets run in `ci.yml`, `differential.yml`, `kvm.yml` or `microkernel.yml`. No workflow runs `arm926_boards`, `pgo_build_script` or `pgo_script_safe`; the [CI check](../../tools/ci/structure/repository.py) records the reasons. A separate job boots the bundled AArch64 Linux guest with one and four CPUs on x64 and arm64 Linux, and fails unless native code ran. |
 | [`cross.yml`](cross.yml) | push, PR, nightly, dispatch | **Cross-compile** the core to many CPU architectures (build-only) to guard portability. |
 | [`differential.yml`](differential.yml) | nightly, dispatch | Installs the **QEMU/llvm-mc/clang oracles** so the differential harnesses actually diff (they skip otherwise). One job per guest arch. The AArch64 and RISC-V comparisons still skip, because the [oracles can't be built](../../docs/development/repository-migration.md#native-coverage) with the installed packages. |
-| [`ebpf-validation.yml`](ebpf-validation.yml) | push/PR (eBPF paths), weekly, dispatch | Runs the **eBPF/SBPF oracles live** on every plane (`bpf_conformance`, pinned Anza `solana-sbpf`, the runner's arm64 kernel, the pinned s390x kernel under QEMU and its verifier) and discharges the **Kani proofs** in 14 shards. Pull requests run the conformance, Anza and kernel execution jobs; the kernel verifier job and the Kani proofs run only on pushes, weekly and on dispatch. |
+| [`ebpf-validation.yml`](ebpf-validation.yml) | push/PR (eBPF paths), weekly, dispatch | Runs the **eBPF/SBPF oracles live** on the direct CPU and SMIR (`bpf_conformance`, pinned Anza `solana-sbpf`, the runner's arm64 kernel, the pinned s390x kernel under QEMU and its verifier) and discharges the **Kani proofs** in 14 shards. Pull requests run the conformance, Anza and kernel execution jobs; the kernel verifier job and the Kani proofs run only on pushes, weekly and on dispatch. |
 | [`kvm.yml`](kvm.yml) | push (kvm paths), nightly, dispatch | Enables `/dev/kvm`, gates the **KVM backend** + release build, and retains host-dependent silicon differentials as nightly diagnostics. |
 | [`sanitizers.yml`](sanitizers.yml) | nightly, dispatch, workflow changes | **ASan/TSan** on a core slice + a **stable/beta/nightly** toolchain sweep. |
 | [`microkernel.yml`](microkernel.yml) | every push, PR, dispatch | Builds the **bare-metal microkernel test suite** for **x86_64, AArch64, ARMv6 and ARMv5TEJ** (nightly + build-std) and **boots five machine configurations** with the emulator at optimization level 1, asserting `RESULT PASS` and an identical cross-arch n-body checksum. |
@@ -192,7 +192,7 @@ Changes to `crates/isa/ebpf/`, the shared register definitions, the software
 adapter and the root eBPF integration all trigger the eBPF workflow.
 
 `ci.yml` and `full-suite.yml` replay the checked-in eBPF oracle corpora
-(`ebpf_diff`). Changes to the eBPF lifter, register context, shared SMIR memory
+(`ebpf_diff`), on lanes with `smir-jit` also as native code. Changes to the eBPF lifter, register context, shared SMIR memory
 or lift suite trigger the eBPF workflow on both pushes and pull requests.
 [`ebpf-validation.yml`](ebpf-validation.yml) runs the oracles
 themselves through `tools/verification/ebpf/conformance/run.py` and

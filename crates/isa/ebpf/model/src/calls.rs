@@ -4,7 +4,9 @@ use rax_state::ebpf::MM_STACK_START;
 
 use crate::{EbpfConfig, EbpfDialect, EbpfTrap, FRAME_PTR_REG, INSN_SIZE};
 
-/// Shadow call-stack frame saved across BPF-to-BPF local calls.
+/// Shadow call-stack frame saved across BPF-to-BPF local calls. Native code
+/// pushes and pops these records, so the field order is part of its ABI.
+#[repr(C)]
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
 pub struct EbpfCallFrame {
     /// Saved callee-preserved registers `r6, r7, r8, r9`.
@@ -140,23 +142,24 @@ impl EbpfConfig {
         };
         frames.push(frame);
 
-        match self.dialect {
-            EbpfDialect::Solana(ver) => {
-                if !ver.manual_stack_frame_bump() {
-                    let mult = if ver.stack_frame_gaps() && self.enable_stack_frame_gaps {
-                        2
-                    } else {
-                        1
-                    };
-                    let step = self.stack_frame_size.wrapping_mul(mult);
-                    regs[FRAME_PTR_REG as usize] = regs[FRAME_PTR_REG as usize].wrapping_add(step);
-                }
-            }
-            EbpfDialect::Rfc9669 => {
-                regs[FRAME_PTR_REG as usize] =
-                    regs[FRAME_PTR_REG as usize].wrapping_sub(self.stack_frame_size);
-            }
-        }
+        let frame_pointer = &mut regs[FRAME_PTR_REG as usize];
+        *frame_pointer = frame_pointer.wrapping_add(self.frame_pointer_step());
         Ok(())
+    }
+
+    /// Amount a call adds to `r10`, modulo 2^64: one frame up in SBPF V0, V3
+    /// and V4 (two with V0 frame gaps), one frame down in RFC 9669, and zero
+    /// in V1 and V2, where the program moves the frame pointer itself.
+    pub fn frame_pointer_step(&self) -> u64 {
+        match self.dialect {
+            EbpfDialect::Solana(version) if version.manual_stack_frame_bump() => 0,
+            EbpfDialect::Solana(version)
+                if version.stack_frame_gaps() && self.enable_stack_frame_gaps =>
+            {
+                self.stack_frame_size.wrapping_mul(2)
+            }
+            EbpfDialect::Solana(_) => self.stack_frame_size,
+            EbpfDialect::Rfc9669 => self.stack_frame_size.wrapping_neg(),
+        }
     }
 }

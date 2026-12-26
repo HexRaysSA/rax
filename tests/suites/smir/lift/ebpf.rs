@@ -2,7 +2,8 @@
 //!
 //! Compares all eleven GPRs and scratch-memory bytes for selected programs between the direct
 //! [`EbpfCpu`] interpreter and [`EbpfLifter`] + [`SmirInterpreter`] at
-//! `OptLevel::O0`, `OptLevel::O1`, and `OptLevel::O2` across:
+//! `OptLevel::O0`, `OptLevel::O1`, and `OptLevel::O2`, and with native code in
+//! builds that have the `smir-jit` feature, across:
 //! - IETF RFC 9669 / Linux kernel v1–v4 (`Endian::Little` and `Endian::Big`),
 //!   including sanitized `DIV`/`MOD` by 0, `SDIV`/`SMOD` (`MIN / -1` overflow
 //!   and truncated signed remainder), `MOVSX` (8/16/32), `BSWAP` (16/32/64),
@@ -15,7 +16,9 @@
 //!   `ST_1B..8B_IMM/REG`), `HOR64_IMM`, trapping division by zero and signed
 //!   division overflow, and `V3`/`V4` `JMP32`.
 
-use rax::isa::ebpf::{EbpfConfig, EbpfCpu, EbpfDialect, EbpfExit, EbpfTrap, SbpfVersion};
+use rax::isa::ebpf::{
+    EbpfConfig, EbpfCpu, EbpfDialect, EbpfExit, EbpfMemory, EbpfTrap, SbpfVersion,
+};
 use rax::smir::ir::memory::{FlatMemory, MemoryError, SmirMemory};
 use rax::smir::ir::types::{ArchReg, EbpfReg, Endian};
 use rax::smir::lift::{LiftContext, MemoryReader, SmirLifter};
@@ -36,6 +39,11 @@ mod review_decode;
 mod review_frontiers;
 #[path = "ebpf_review_memory.rs"]
 mod review_memory;
+
+#[path = "../../../support/ebpf_native.rs"]
+mod native;
+
+use native::NativeEngine;
 
 struct CodeSlice<'a>(&'a [u8]);
 
@@ -88,6 +96,20 @@ enum NormalizedOutcome {
     Trapped,
 }
 
+/// Runs a CPU until its next exit.
+type Run<'a> = dyn FnMut(&mut EbpfCpu, &mut dyn EbpfMemory) -> EbpfExit + 'a;
+
+/// What `observe` reports for the direct CPU. In builds that have native code
+/// it must report the same for a CPU that runs natively.
+fn on_each_cpu<T: std::fmt::Debug + PartialEq>(observe: impl Fn(&mut Run<'_>) -> T) -> T {
+    let direct = observe(&mut |cpu, memory| cpu.run(memory));
+    if let Some(mut native) = NativeEngine::new() {
+        let result = observe(&mut |cpu, memory| native.run(cpu, memory));
+        assert_eq!(result, direct, "native code differs from the direct CPU");
+    }
+    direct
+}
+
 fn run_direct(
     prog: &[u8],
     dialect: EbpfDialect,
@@ -95,31 +117,33 @@ fn run_direct(
     init_regs: &[u64; 11],
     init_scratch: &[u8],
 ) -> (NormalizedOutcome, Vec<u8>) {
-    let mut mem = FlatMemory::new(MEM_SIZE);
-    mem.load(0, prog);
-    mem.load(SCRATCH_BASE as usize, init_scratch);
+    on_each_cpu(|run| {
+        let mut mem = FlatMemory::new(MEM_SIZE);
+        mem.load(0, prog);
+        mem.load(SCRATCH_BASE as usize, init_scratch);
 
-    let mut cpu = EbpfCpu::new(EbpfConfig {
-        dialect,
-        endian,
-        ..EbpfConfig::default()
-    });
-    cpu.regs.r = *init_regs;
-    cpu.regs.pc = 0;
+        let mut cpu = EbpfCpu::new(EbpfConfig {
+            dialect,
+            endian,
+            ..EbpfConfig::default()
+        });
+        cpu.regs.r = *init_regs;
+        cpu.regs.pc = 0;
 
-    let outcome = match cpu.run(&mut mem) {
-        EbpfExit::Exit { r0 } => NormalizedOutcome::Exited {
-            regs: cpu.regs.r,
-            r0,
-        },
-        EbpfExit::Trap(_) | EbpfExit::Syscall { .. } | EbpfExit::BtfHelper { .. } => {
-            NormalizedOutcome::Trapped
-        }
-    };
+        let outcome = match run(&mut cpu, &mut mem) {
+            EbpfExit::Exit { r0 } => NormalizedOutcome::Exited {
+                regs: cpu.regs.r,
+                r0,
+            },
+            EbpfExit::Trap(_) | EbpfExit::Syscall { .. } | EbpfExit::BtfHelper { .. } => {
+                NormalizedOutcome::Trapped
+            }
+        };
 
-    let mut scratch_after = vec![0u8; init_scratch.len()];
-    SmirMemory::read(&mut mem, SCRATCH_BASE, &mut scratch_after).unwrap();
-    (outcome, scratch_after)
+        let mut scratch_after = vec![0u8; init_scratch.len()];
+        SmirMemory::read(&mut mem, SCRATCH_BASE, &mut scratch_after).unwrap();
+        (outcome, scratch_after)
+    })
 }
 
 fn run_smir(

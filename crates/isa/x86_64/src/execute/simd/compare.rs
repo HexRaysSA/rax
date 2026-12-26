@@ -1,5 +1,7 @@
 //! SSE comparison instructions: CMPPS, CMPPD, CMPSS, CMPSD.
 
+use std::cmp::Ordering;
+
 use rax_contracts::VcpuExit;
 use rax_core::error::Result;
 
@@ -10,82 +12,34 @@ use crate::flags;
 // Helper functions for float comparison predicates
 // =============================================================================
 
+/// Whether predicate `pred` holds for the relation of two operands, which is
+/// `None` when one of them is a NaN (Intel SDM Vol. 2A, CMPPD, Table 3-8).
+/// Bit 2 negates the other predicates, and bit 4 selects only which NaN
+/// operands signal.
+fn predicate_holds(relation: Option<Ordering>, pred: u8) -> bool {
+    use Ordering::{Equal, Greater, Less};
+    let holds = match pred & 0xB {
+        0x0 => relation == Some(Equal),
+        0x1 => relation == Some(Less),
+        0x2 => matches!(relation, Some(Less | Equal)),
+        0x3 => relation.is_none(),
+        0x8 => matches!(relation, None | Some(Equal)),
+        // Not greater than or equal, and not greater than
+        0x9 => !matches!(relation, Some(Greater | Equal)),
+        0xA => relation != Some(Greater),
+        _ => false,
+    };
+    holds != (pred & 4 != 0)
+}
+
 /// Float comparison predicate for f32 (bits 4:0 for AVX, 2:0 for SSE)
 pub fn cmp_predicate_f32(a: f32, b: f32, pred: u8) -> bool {
-    match pred & 0x1F {
-        0x00 => a == b,                                // EQ_OQ
-        0x01 => a < b,                                 // LT_OS
-        0x02 => a <= b,                                // LE_OS
-        0x03 => a.is_nan() || b.is_nan(),              // UNORD_Q
-        0x04 => a != b || a.is_nan() || b.is_nan(),    // NEQ_UQ
-        0x05 => !(a < b),                              // NLT_US
-        0x06 => !(a <= b),                             // NLE_US
-        0x07 => !a.is_nan() && !b.is_nan(),            // ORD_Q
-        0x08 => a == b || a.is_nan() || b.is_nan(),    // EQ_UQ
-        0x09 => !(a >= b),                             // NGE_US
-        0x0A => !(a > b),                              // NGT_US
-        0x0B => false,                                 // FALSE_OQ
-        0x0C => a != b,                                // NEQ_OQ
-        0x0D => a >= b,                                // GE_OS
-        0x0E => a > b,                                 // GT_OS
-        0x0F => true,                                  // TRUE_UQ
-        0x10 => a == b,                                // EQ_OS
-        0x11 => a < b,                                 // LT_OQ
-        0x12 => a <= b,                                // LE_OQ
-        0x13 => a.is_nan() || b.is_nan(),              // UNORD_S
-        0x14 => a != b,                                // NEQ_US
-        0x15 => !(a < b) || a.is_nan() || b.is_nan(),  // NLT_UQ
-        0x16 => !(a <= b) || a.is_nan() || b.is_nan(), // NLE_UQ
-        0x17 => !a.is_nan() && !b.is_nan(),            // ORD_S
-        0x18 => a == b,                                // EQ_US
-        0x19 => !(a >= b) || a.is_nan() || b.is_nan(), // NGE_UQ
-        0x1A => !(a > b) || a.is_nan() || b.is_nan(),  // NGT_UQ
-        0x1B => false,                                 // FALSE_OS
-        0x1C => a != b || a.is_nan() || b.is_nan(),    // NEQ_OS
-        0x1D => a >= b,                                // GE_OQ
-        0x1E => a > b,                                 // GT_OQ
-        0x1F => true,                                  // TRUE_US
-        _ => false,
-    }
+    predicate_holds(a.partial_cmp(&b), pred)
 }
 
 /// Float comparison predicate for f64
 pub fn cmp_predicate_f64(a: f64, b: f64, pred: u8) -> bool {
-    match pred & 0x1F {
-        0x00 => a == b,
-        0x01 => a < b,
-        0x02 => a <= b,
-        0x03 => a.is_nan() || b.is_nan(),
-        0x04 => a != b || a.is_nan() || b.is_nan(),
-        0x05 => !(a < b),
-        0x06 => !(a <= b),
-        0x07 => !a.is_nan() && !b.is_nan(),
-        0x08 => a == b || a.is_nan() || b.is_nan(),
-        0x09 => !(a >= b),
-        0x0A => !(a > b),
-        0x0B => false,
-        0x0C => a != b,
-        0x0D => a >= b,
-        0x0E => a > b,
-        0x0F => true,
-        0x10 => a == b,
-        0x11 => a < b,
-        0x12 => a <= b,
-        0x13 => a.is_nan() || b.is_nan(),
-        0x14 => a != b,
-        0x15 => !(a < b) || a.is_nan() || b.is_nan(),
-        0x16 => !(a <= b) || a.is_nan() || b.is_nan(),
-        0x17 => !a.is_nan() && !b.is_nan(),
-        0x18 => a == b,
-        0x19 => !(a >= b) || a.is_nan() || b.is_nan(),
-        0x1A => !(a > b) || a.is_nan() || b.is_nan(),
-        0x1B => false,
-        0x1C => a != b || a.is_nan() || b.is_nan(),
-        0x1D => a >= b,
-        0x1E => a > b,
-        0x1F => true,
-        _ => false,
-    }
+    predicate_holds(a.partial_cmp(&b), pred)
 }
 
 // =============================================================================
@@ -250,4 +204,29 @@ pub fn ucomiss_ucomisd(vcpu: &mut X86_64Vcpu, ctx: &mut InsnContext) -> Result<O
 
     vcpu.regs.rip += ctx.cursor as u64;
     Ok(None)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn predicates_match_the_table_of_the_manual() {
+        // Results for A > B, A < B, A = B and unordered operands, from the
+        // most significant bit.
+        const RESULTS: [u8; 16] = [
+            0b0010, 0b0100, 0b0110, 0b0001, 0b1101, 0b1011, 0b1001, 0b1110, //
+            0b0011, 0b0101, 0b0111, 0b0000, 0b1100, 0b1010, 0b1000, 0b1111,
+        ];
+        for pred in 0..32u8 {
+            let expected = RESULTS[usize::from(pred & 15)];
+            let operands = [(2.0, 1.0), (1.0, 2.0), (1.0, 1.0), (f64::NAN, 1.0)];
+            for (bit, (a, b)) in [8, 4, 2, 1].into_iter().zip(operands) {
+                let holds = expected & bit != 0;
+                assert_eq!(cmp_predicate_f64(a, b, pred), holds, "{pred:#x} {a} {b}");
+                let (a, b) = (a as f32, b as f32);
+                assert_eq!(cmp_predicate_f32(a, b, pred), holds, "{pred:#x} {a} {b}");
+            }
+        }
+    }
 }

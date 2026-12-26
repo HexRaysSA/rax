@@ -3,17 +3,18 @@
 use std::collections::HashMap;
 
 use super::super::*;
+use super::scratch::SCRATCH_BYTES;
 
 impl X86_64Lowerer {
     /// Fuse the exact `Load` plus XOP TBM scalar consumer recognized by
     /// `x86_jit_mem_tbm_source_sequence_len`.
     ///
-    /// A successful MMU helper load leaves its zero-extended result in a
-    /// 16-byte caller-owned stack frame. Ordinary identity-mapped destinations
-    /// consume that value through their dead incoming host register. Guest
-    /// RSP/RBP destinations compute through RDX, commit to `GuestRegs`, then
-    /// reload the complete identity map. A load fault exits at the load's guest
-    /// PC before destination or flags can change.
+    /// A successful access leaves its zero-extended result in a 16-byte
+    /// caller-owned stack frame. Ordinary identity-mapped destinations consume
+    /// that value through their dead incoming host register. Guest RSP/RBP and
+    /// APX EGPR destinations compute in a saved scratch register and commit to
+    /// `GuestRegs`. A load fault exits at the load's guest PC before destination
+    /// or flags can change.
     pub(crate) fn try_lower_jit_mem_tbm_source(
         &mut self,
         block: &SmirBlock,
@@ -68,14 +69,15 @@ impl X86_64Lowerer {
         )?;
 
         let state_backed = dst_index >= 16 || matches!(dst_index, 4 | 5);
-        let result_reg = if state_backed {
-            PhysReg::Rdx
+        let (result_reg, staged) = if state_backed {
+            self.emit_begin_scratch();
+            (PhysReg::Rdx, SCRATCH_BYTES)
         } else {
-            self.get_dst_reg(dst)?
+            (self.get_dst_reg(dst)?, 0)
         };
         {
             let mut emitter = X86Emitter::new(&mut self.code);
-            emitter.emit_mov_rm(result_reg, PhysReg::Rsp, 0, width);
+            emitter.emit_mov_rm(result_reg, PhysReg::Rsp, staged, width);
         }
         match consumer {
             OpKind::X86Tbm { kind, flags, .. } => {
@@ -108,19 +110,8 @@ impl X86_64Lowerer {
         }
 
         if state_backed {
-            self.code.emit_u8(0x50); // preserve guest RAX while loading state
-            self.emit_load_state_ptr_rax();
-            self.emit_store_gpr_slot_from_reg(dst_index, result_reg, width)?;
-            if dst_index == 5 {
-                let mut emitter = X86Emitter::new(&mut self.code);
-                emitter.emit_mov_mr(PhysReg::Rbp, 0, result_reg, OpWidth::W64);
-            }
-            {
-                let mut emitter = X86Emitter::new(&mut self.code);
-                emitter.emit_mov_rr(PhysReg::Rcx, PhysReg::Rax, OpWidth::W64);
-            }
-            self.emit_reload_all(PhysReg::Rcx);
-            self.emit_flag_preserving_stack_pop8();
+            self.emit_scratch_write(dst_index, result_reg);
+            self.emit_end_scratch();
         }
 
         {

@@ -15,12 +15,17 @@ impl X86_64Vcpu {
         opcode: u8,
     ) -> Result<Option<VcpuExit>> {
         let modrm = ctx.peek_u8()?;
-        if (modrm >> 6) == 3 || (modrm & 0x07) != 4 {
+        // VSIB addresses have 32 or 64 bits (Intel SDM Vol. 2, 2.3.12).
+        let address_16 = !self.sregs.cs.l && self.sregs.cs.db == ctx.address_size_override;
+        if (modrm >> 6) == 3 || (modrm & 0x07) != 4 || address_16 {
             return self.inject_undefined_instruction();
         }
 
         let (dst_reg, index_reg, base_addr, scale, segment_base) = self.decode_vsib(ctx)?;
         let mask_reg = vvvv as usize;
+        if dst_reg == index_reg || dst_reg == mask_reg || index_reg == mask_reg {
+            return self.inject_undefined_instruction();
+        }
         // 32-bit addressing outside 64-bit mode (as for EVEX VSIB) or with
         // 67h; the effective address is truncated before the segment base is
         // added, and the linear address wraps at 4 GiB outside 64-bit mode.
@@ -41,63 +46,35 @@ impl X86_64Vcpu {
             _ => unreachable!(),
         };
         let data_size = if vex_w == 0 { 4 } else { 8 };
-        let full_count = match (data_size, vex_l) {
-            (4, 0) => 4,
-            (4, _) => 8,
-            (8, 0) => 2,
-            (8, _) => 4,
-            _ => 0,
-        };
-        let elem_count = if index_size > data_size {
-            full_count / 2
-        } else {
-            full_count
-        };
+        let vector_length = if vex_l == 0 { 16 } else { 32 };
+        let elem_count = vector_length / index_size.max(data_size);
 
-        let indices: Vec<i64> = if index_size == 4 {
-            self.read_indices_i32(index_reg, vex_l).to_vec()
-        } else {
-            self.read_indices_i64(index_reg, vex_l).to_vec()
-        };
-
-        if data_size == 4 {
-            let mut dest = self.read_dwords(dst_reg, vex_l);
-            let mut mask = self.read_mask_dwords(mask_reg, vex_l);
-            for i in 0..elem_count {
-                if (mask[i] & 0x8000_0000) != 0 {
-                    let offset = (indices[i] as i128 * scale as i128) as i64;
-                    let addr = effective_addr(self, base_addr, offset);
-                    dest[i] = self.read_mem(addr, 4)? as u32;
-                }
-                mask[i] = 0;
-            }
-            if index_size > data_size {
-                for i in elem_count..full_count {
-                    dest[i] = 0;
-                    mask[i] = 0;
+        // Elements of the registers without an index are zero.
+        let indices = self.read_elements(index_reg, index_size, elem_count);
+        let mut dest = self.read_elements(dst_reg, data_size, elem_count);
+        let mut mask = self
+            .read_elements(mask_reg, data_size, elem_count)
+            .map(|element| if element < 0 { -1 } else { 0 });
+        let mut fault = None;
+        for i in 0..elem_count {
+            if mask[i] != 0 {
+                let addr = effective_addr(self, base_addr, indices[i].wrapping_mul(scale));
+                match self.read_mem(addr, data_size as u8) {
+                    Ok(value) => dest[i] = value as i64,
+                    Err(error) => {
+                        fault = Some(error);
+                        break;
+                    }
                 }
             }
-            self.write_dwords(dst_reg, &dest, vex_l);
-            self.write_mask_dwords(mask_reg, &mask, vex_l);
-        } else {
-            let mut dest = self.read_qwords(dst_reg, vex_l);
-            let mut mask = self.read_mask_qwords(mask_reg, vex_l);
-            for i in 0..elem_count {
-                if (mask[i] & 0x8000_0000_0000_0000) != 0 {
-                    let offset = (indices[i] as i128 * scale as i128) as i64;
-                    let addr = effective_addr(self, base_addr, offset);
-                    dest[i] = self.read_mem(addr, 8)?;
-                }
-                mask[i] = 0;
-            }
-            if index_size > data_size {
-                for i in elem_count..full_count {
-                    dest[i] = 0;
-                    mask[i] = 0;
-                }
-            }
-            self.write_qwords(dst_reg, &dest, vex_l);
-            self.write_mask_qwords(mask_reg, &mask, vex_l);
+            mask[i] = 0;
+        }
+        // A fault keeps the elements in front of it and clears their mask, so that
+        // the instruction continues with the others (Intel SDM Vol. 2C, VGATHERDPD).
+        self.write_elements(dst_reg, data_size, &dest);
+        self.write_elements(mask_reg, data_size, &mask);
+        if let Some(error) = fault {
+            return Err(error);
         }
 
         self.regs.rip += ctx.cursor as u64;
@@ -170,105 +147,172 @@ impl X86_64Vcpu {
         ))
     }
 
-    fn read_indices_i32(&self, reg: usize, vex_l: u8) -> [i64; 8] {
-        let mut out = [0i64; 8];
-        let lo0 = self.regs.xmm[reg][0];
-        let lo1 = self.regs.xmm[reg][1];
-        out[0] = (lo0 as u32 as i32) as i64;
-        out[1] = ((lo0 >> 32) as u32 as i32) as i64;
-        out[2] = (lo1 as u32 as i32) as i64;
-        out[3] = ((lo1 >> 32) as u32 as i32) as i64;
-        if vex_l == 1 {
-            let hi0 = self.regs.ymm_high[reg][0];
-            let hi1 = self.regs.ymm_high[reg][1];
-            out[4] = (hi0 as u32 as i32) as i64;
-            out[5] = ((hi0 >> 32) as u32 as i32) as i64;
-            out[6] = (hi1 as u32 as i32) as i64;
-            out[7] = ((hi1 >> 32) as u32 as i32) as i64;
+    /// The first `count` elements of 4 or 8 bytes, sign-extended. The others are
+    /// zero.
+    fn read_elements(&self, register: usize, element_bytes: usize, count: usize) -> [i64; 8] {
+        let words = self.ymm_words(register);
+        let mut elements = [0; 8];
+        for (index, element) in elements[..count].iter_mut().enumerate() {
+            *element = if element_bytes == 4 {
+                i64::from((words[index / 2] >> (index % 2 * 32)) as i32)
+            } else {
+                words[index] as i64
+            };
         }
-        out
+        elements
     }
 
-    fn read_indices_i64(&self, reg: usize, vex_l: u8) -> [i64; 4] {
-        let mut out = [0i64; 4];
-        out[0] = self.regs.xmm[reg][0] as i64;
-        out[1] = self.regs.xmm[reg][1] as i64;
-        if vex_l == 1 {
-            out[2] = self.regs.ymm_high[reg][0] as i64;
-            out[3] = self.regs.ymm_high[reg][1] as i64;
+    /// Replace the register by `elements`, truncated to 4 or 8 bytes, and clear
+    /// it above 256 bits.
+    fn write_elements(&mut self, register: usize, element_bytes: usize, elements: &[i64; 8]) {
+        let mut words = [0; 4];
+        for (index, word) in words.iter_mut().enumerate() {
+            *word = if element_bytes == 4 {
+                let [low, high] = [elements[index * 2], elements[index * 2 + 1]];
+                u64::from(low as u32) | u64::from(high as u32) << 32
+            } else {
+                elements[index] as u64
+            };
         }
-        out
+        self.regs.xmm[register] = [words[0], words[1]];
+        self.regs.ymm_high[register] = [words[2], words[3]];
+        self.regs.zmm_high[register] = [0; 4];
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use std::sync::Arc;
+
+    use vm_memory::{Bytes, GuestAddress, GuestMemoryMmap};
+
+    use crate::cpu::X86_64Vcpu;
+
+    const CODE: u64 = 0x1000;
+    /// End of the memory.
+    const END: u64 = 0x1_0000;
+    const DESTINATION: usize = 1;
+    const INDEX: usize = 2;
+    const MASK: usize = 3;
+
+    /// `VPGATHER destination, [rbx + index], mask`.
+    fn gather(opcode: u8, wide: bool, long: bool, registers: [usize; 3]) -> [u8; 6] {
+        let [destination, index, mask] = registers.map(|register| register as u8);
+        let fields = u8::from(wide) << 7 | (!mask & 0xF) << 3 | u8::from(long) << 2 | 1;
+        let modrm = destination << 3 | 4;
+        [0xC4, 0xE2, fields, opcode, modrm, index << 3 | 3]
     }
 
-    fn read_dwords(&self, reg: usize, vex_l: u8) -> [u32; 8] {
-        let mut out = [0u32; 8];
-        let lo0 = self.regs.xmm[reg][0];
-        let lo1 = self.regs.xmm[reg][1];
-        out[0] = lo0 as u32;
-        out[1] = (lo0 >> 32) as u32;
-        out[2] = lo1 as u32;
-        out[3] = (lo1 >> 32) as u32;
-        if vex_l == 1 {
-            let hi0 = self.regs.ymm_high[reg][0];
-            let hi1 = self.regs.ymm_high[reg][1];
-            out[4] = hi0 as u32;
-            out[5] = (hi0 >> 32) as u32;
-            out[6] = hi1 as u32;
-            out[7] = (hi1 >> 32) as u32;
+    fn cpu(insn: &[u8]) -> X86_64Vcpu {
+        let memory = GuestMemoryMmap::<()>::from_ranges(&[(GuestAddress(0), END as usize)]);
+        let memory = Arc::new(memory.unwrap());
+        memory.write_slice(insn, GuestAddress(CODE)).unwrap();
+        for address in (END - 0x40..END).step_by(8) {
+            let value = 0x0101_0101_0101_0101 * (address & 0xFF);
+            memory.write_obj(value, GuestAddress(address)).unwrap();
         }
-        out
-    }
-
-    fn write_dwords(&mut self, reg: usize, values: &[u32; 8], vex_l: u8) {
-        self.regs.xmm[reg][0] = (values[0] as u64) | ((values[1] as u64) << 32);
-        self.regs.xmm[reg][1] = (values[2] as u64) | ((values[3] as u64) << 32);
-        if vex_l == 1 {
-            self.regs.ymm_high[reg][0] = (values[4] as u64) | ((values[5] as u64) << 32);
-            self.regs.ymm_high[reg][1] = (values[6] as u64) | ((values[7] as u64) << 32);
-        } else {
-            self.regs.ymm_high[reg][0] = 0;
-            self.regs.ymm_high[reg][1] = 0;
+        let mut cpu = X86_64Vcpu::new(0, memory);
+        cpu.sregs.efer = 1 << 10;
+        cpu.sregs.cs.l = true;
+        cpu.sregs.cs.db = false;
+        cpu.regs.rip = CODE;
+        cpu.regs.rbx = END - 0x40;
+        for register in [DESTINATION, INDEX, MASK] {
+            cpu.regs.zmm_high[register] = [0xD5D5_D5D5_D5D5_D5D5; 4];
         }
-        self.regs.zmm_high[reg] = [0; 4];
+        cpu
     }
 
-    fn read_qwords(&self, reg: usize, vex_l: u8) -> [u64; 4] {
-        let mut out = [0u64; 4];
-        out[0] = self.regs.xmm[reg][0];
-        out[1] = self.regs.xmm[reg][1];
-        if vex_l == 1 {
-            out[2] = self.regs.ymm_high[reg][0];
-            out[3] = self.regs.ymm_high[reg][1];
+    /// The encodings of all gathers with the bytes of an index and of an element.
+    fn gathers(registers: [usize; 3]) -> impl Iterator<Item = ([u8; 6], usize, usize)> {
+        (0..16u8).map(move |choice| {
+            let [wide, long] = [choice & 4 != 0, choice & 8 != 0];
+            let opcode = 0x90 | choice & 3;
+            let index_bytes = if opcode & 1 == 0 { 4 } else { 8 };
+            let element_bytes = if wide { 8 } else { 4 };
+            let insn = gather(opcode, wide, long, registers);
+            (insn, index_bytes, element_bytes)
+        })
+    }
+
+    fn set_register(cpu: &mut X86_64Vcpu, register: usize, bytes: [u8; 32]) {
+        let word = |index: usize| u64::from_le_bytes(bytes[index * 8..][..8].try_into().unwrap());
+        cpu.regs.xmm[register] = [word(0), word(1)];
+        cpu.regs.ymm_high[register] = [word(2), word(3)];
+    }
+
+    fn register(cpu: &X86_64Vcpu, register: usize) -> [u8; 64] {
+        let mut bytes = [0; 64];
+        let words = cpu.regs.xmm[register]
+            .into_iter()
+            .chain(cpu.regs.ymm_high[register])
+            .chain(cpu.regs.zmm_high[register]);
+        for (bytes, word) in bytes.chunks_exact_mut(8).zip(words) {
+            bytes.copy_from_slice(&word.to_le_bytes());
         }
-        out
+        bytes
     }
 
-    fn write_qwords(&mut self, reg: usize, values: &[u64; 4], vex_l: u8) {
-        self.regs.xmm[reg][0] = values[0];
-        self.regs.xmm[reg][1] = values[1];
-        if vex_l == 1 {
-            self.regs.ymm_high[reg][0] = values[2];
-            self.regs.ymm_high[reg][1] = values[3];
-        } else {
-            self.regs.ymm_high[reg][0] = 0;
-            self.regs.ymm_high[reg][1] = 0;
+    /// Intel SDM Vol. 2C, VGATHERDPD: "If any pair of the index, mask, or
+    /// destination registers are the same, this instruction results a #UD fault."
+    #[test]
+    fn a_gather_needs_three_different_registers() {
+        for registers in [[1, 1, 3], [1, 2, 1], [1, 3, 3], [2, 2, 2]] {
+            for (insn, ..) in gathers(registers) {
+                let mut cpu = cpu(&insn);
+                let error = cpu.step().expect_err("the registers are the same");
+                let error = error.to_string();
+                assert!(error.contains("IDT entry 6 "), "{insn:02x?}: {error}");
+                assert_eq!(cpu.regs.rip, CODE, "{insn:02x?}");
+            }
         }
-        self.regs.zmm_high[reg] = [0; 4];
     }
 
-    fn read_mask_dwords(&self, reg: usize, vex_l: u8) -> [u32; 8] {
-        self.read_dwords(reg, vex_l)
-    }
+    /// Intel SDM Vol. 2C, VGATHERDPD: "those elements that have been gathered are
+    /// placed into the destination register and have their mask bits set to zero."
+    /// According to the operation of the instruction, the other elements of the
+    /// mask are extended from their sign bit.
+    #[test]
+    fn a_fault_keeps_the_elements_in_front_of_it() {
+        for (insn, index_bytes, element_bytes) in gathers([DESTINATION, INDEX, MASK]) {
+            let vector = if insn[2] & 4 != 0 { 32 } else { 16 };
+            let elements = vector / index_bytes.max(element_bytes);
+            for faulting in 0..=elements {
+                let mut cpu = cpu(&insn);
+                let mut index = [0; 32];
+                let mut mask = [0; 32];
+                let mut expected = [0; 64];
+                let mut expected_mask = [0; 64];
+                for element in 0..elements {
+                    let is_present = element != faulting;
+                    let offset = if is_present { element * 8 } else { 0x40 };
+                    index[element * index_bytes] = offset as u8;
+                    // The mask leaves out element 1, which cannot fault then.
+                    let selected = element != 1;
+                    let range = element * element_bytes..(element + 1) * element_bytes;
+                    mask[range.end - 1] = if selected { 0x80 } else { 0x7F };
+                    let is_done = element < faulting || faulting == 1;
+                    expected[range.clone()].fill(match (selected, is_done) {
+                        (true, true) => (0xC0 + element * 8) as u8,
+                        _ => 0xEE,
+                    });
+                    let remains = selected && !is_done;
+                    expected_mask[range].fill(if remains { 0xFF } else { 0 });
+                }
+                set_register(&mut cpu, DESTINATION, [0xEE; 32]);
+                set_register(&mut cpu, INDEX, index);
+                set_register(&mut cpu, MASK, mask);
 
-    fn write_mask_dwords(&mut self, reg: usize, values: &[u32; 8], vex_l: u8) {
-        self.write_dwords(reg, values, vex_l);
-    }
+                let result = cpu.step();
 
-    fn read_mask_qwords(&self, reg: usize, vex_l: u8) -> [u64; 4] {
-        self.read_qwords(reg, vex_l)
-    }
-
-    fn write_mask_qwords(&mut self, reg: usize, values: &[u64; 4], vex_l: u8) {
-        self.write_qwords(reg, values, vex_l);
+                let faults = faulting != 1 && faulting < elements;
+                let text = format!("{insn:02x?}, fault at element {faulting}");
+                assert_eq!(result.is_err(), faults, "{text}: {result:?}");
+                assert_eq!(register(&cpu, DESTINATION), expected, "{text}");
+                assert_eq!(register(&cpu, MASK), expected_mask, "{text}");
+                let length = if faults { 0 } else { insn.len() as u64 };
+                assert_eq!(cpu.regs.rip, CODE + length, "{text}");
+            }
+        }
     }
 }

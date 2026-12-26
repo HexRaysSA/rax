@@ -5,6 +5,25 @@ use rax_core::error::Result;
 use crate::cpu::X86_64Vcpu;
 use crate::flags;
 
+/// Shift the memory operand at `addr`. `shift` returns the result and writes
+/// the flags; a store that faults restores the ones from before it.
+pub(super) fn shift_memory(
+    vcpu: &mut X86_64Vcpu,
+    addr: u64,
+    size: u8,
+    shift: impl FnOnce(&mut X86_64Vcpu, u64) -> Result<u64>,
+) -> Result<()> {
+    let value = vcpu.read_mem(addr, size)?;
+    vcpu.materialize_flags();
+    let flags = vcpu.regs.rflags;
+    let result = shift(vcpu, value)?;
+    let stored = vcpu.write_mem(addr, result, size);
+    if stored.is_err() {
+        vcpu.regs.rflags = flags;
+    }
+    stored
+}
+
 /// Execute 8-bit shift/rotate operation.
 pub fn execute_shift8(vcpu: &mut X86_64Vcpu, op: u8, val: u8, count: u8) -> Result<u8> {
     let count = count & 0x1F;

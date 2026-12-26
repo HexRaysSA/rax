@@ -874,10 +874,7 @@ impl X86_64Vcpu {
             }
             0xE0..=0xEF => self.inject_undefined_instruction(),
 
-            _ => Err(Error::Emulator(format!(
-                "Unimplemented EVEX.0F38 opcode {:#04x} (W={}) at RIP={:#x}",
-                opcode, evex.w as u8, self.regs.rip
-            ))),
+            _ => self.execute_evex_without_handler(ctx),
         }
     }
 }

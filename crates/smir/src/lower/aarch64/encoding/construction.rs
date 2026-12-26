@@ -5,6 +5,7 @@ impl Aarch64Lowerer {
         Self {
             code: CodeBuffer::with_capacity(1024),
             block_offsets: HashMap::new(),
+            next_block: None,
             branch_fixups: Vec::new(),
             relocations: Vec::new(),
             native_exits: HashMap::new(),
@@ -16,6 +17,7 @@ impl Aarch64Lowerer {
             x86_guest_state_guards: false,
             mem_helpers: false,
             mem_helper_fp_state: false,
+            uses_fp_state: false,
             pauth_helpers: false,
             pauth_fp_helpers: false,
             mem_helper_addr_width: OpWidth::W64,
@@ -29,19 +31,25 @@ impl Aarch64Lowerer {
             bf16_available: Self::detect_bf16_available(),
             pmull_available: Self::detect_pmull_available(),
             hybrid_state_regs: false,
-            virtual_slots: HashMap::new(),
+            virtual_slots: Default::default(),
             virtual_frame_size: 0,
+            value_readers: Default::default(),
             fast_tlb_enabled: false,
             deferred_mem_slow_paths: Vec::new(),
+            vector_constants: Vec::new(),
             fallback_blocks: HashMap::new(),
             budgeted_native_exit_edges: false,
             block_insn_counts: HashMap::new(),
+            block_pc: 0,
+            state_transfer: None,
+            linked: None,
             enforce_retirement_budget: false,
             aarch64_control_exits: false,
             atomic_pair_helpers: false,
             require_word_aligned_pairs: false,
             x86_canonical_cf: false,
             tso_strategy: ResolvedTsoStrategy::Relaxed,
+            x86_simd: Default::default(),
         }
     }
 
@@ -166,6 +174,9 @@ impl Aarch64Lowerer {
         resume_pc: u64,
     ) -> Result<(), LowerError> {
         const SCRATCH: u8 = 9;
+        if self.emit_linked_exit(resume_pc, Aarch64GuestRegs::EXIT_REASON_FRONTIER)? {
+            return Ok(());
+        }
         self.emit_push_scratch(SCRATCH); // str x9, [sp, #-16]!
         self.emit_mov_imm(SCRATCH, resume_pc as i64, OpWidth::W64)?;
         // str x9, [x28, #A64_GUEST_PC_OFFSET]  (64-bit unsigned scaled offset)

@@ -100,6 +100,7 @@ impl X86_64Lifter {
                     bytes: bytes[..result.bytes_consumed.min(bytes.len())].to_vec(),
                 });
             }
+            let result = self.check_operand_alignment(opcode_bytes, &prefix, pc, result)?;
             return Ok(self.retain_rex2_apx_requirement(&prefix, pc, result));
         }
 
@@ -472,7 +473,11 @@ impl X86_64Lifter {
             ),
 
             // Two-byte opcode prefix
-            0x0F => self.lift_0f_opcode(after_opcode, &prefix, pc, ctx, 2),
+            0x0F => self
+                .lift_0f_opcode(after_opcode, &prefix, pc, ctx, 2)
+                .and_then(|result| {
+                    self.check_operand_alignment(after_opcode, &prefix, pc, result)
+                }),
 
             // Control flow
             0xEB => self.lift_jmp_rel8(
@@ -576,11 +581,7 @@ impl X86_64Lifter {
                 pc,
                 ctx,
             ),
-            // WAIT/FWAIT has no state effect in the base emulator profile.
-            0x9B if !prefix.lock => Ok(LiftResult::fallthrough(
-                self.rex2_apx_guard_ops(&prefix, pc),
-                prefix.cursor + 1,
-            )),
+            0x9B if !prefix.lock => Ok(self.lift_fwait(&prefix, pc)),
             0x9B => Err(LiftError::InvalidEncoding {
                 addr: pc,
                 bytes: bytes[..(prefix.cursor + 1).min(bytes.len())].to_vec(),

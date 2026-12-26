@@ -2,6 +2,9 @@
 
 use super::*;
 use rax_smir::ir::memory::{FlatMemory, SmirMemory};
+use rax_smir::ir::types::SourceArch;
+use rax_smir::lift::riscv::{RiscVExtensions, RiscVLifter};
+use rax_smir::lift::{LiftContext, SmirLifter};
 
 #[test]
 fn rvfp_invalid_rounding_mode_traps_without_writes() {
@@ -60,6 +63,95 @@ fn rvfp_invalid_rounding_mode_traps_without_writes() {
     assert_eq!(ctx.read_vreg(fcsr_dst), 0x2222);
     assert!(ctx.exit_reason.is_none());
 }
+
+/// A generic SMIR shift masks its count with six bits, so the lifter has to
+/// reduce the counts of RV32 to five.
+#[test]
+fn rv32_register_shifts_use_five_bits_of_the_count() {
+    let mut lifter = RiscVLifter::new_rv32(RiscVExtensions::rv64gc());
+    let mut lift = LiftContext::new(SourceArch::RiscV32);
+    // `op rd, x11, x12` with x11 = 0x81234567 and x12 = 56.
+    for (word, expected) in [
+        (0x00c5_96b3, 0x6700_0000), // sll
+        (0x00c5_d733, 0x0000_0081), // srl
+        (0x40c5_d7b3, 0xffff_ff81), // sra
+        (0x28c5_9833, 0x8123_4567), // bset
+        (0x48c5_98b3, 0x8023_4567), // bclr
+        (0x68c5_9933, 0x8023_4567), // binv
+        (0x48c5_d9b3, 0x0000_0001), // bext
+        (0x60c5_9a33, 0x6781_2345), // rol
+        (0x60c5_dab3, 0x2345_6781), // ror
+    ] {
+        let word: u32 = word;
+        let expected: u32 = expected;
+        let lifted = lifter
+            .lift_insn(0x1000, &word.to_le_bytes(), &mut lift)
+            .unwrap();
+        let mut ctx = SmirContext::new_riscv();
+        let register = |index| VReg::Arch(ArchReg::RiscV(RiscVReg::X(index)));
+        ctx.write_vreg(register(11), 0x8123_4567);
+        ctx.write_vreg(register(12), 56);
+        let interpreter = SmirInterpreter::new();
+        let mut memory = FlatMemory::new(0x1000);
+        for op in &lifted.ops {
+            interpreter.execute_op(&mut ctx, &mut memory, op).unwrap();
+        }
+        let result = ctx.read_vreg(register((word >> 7 & 31) as u8)) as u32;
+        assert_eq!(result, expected, "{word:#010x}: {:?}", lifted.ops);
+    }
+}
+
+/// Unprivileged ISA, "Division Operations", table 11: a division by zero has a
+/// quotient with all bits set and the dividend as remainder, and the quotient of
+/// the least number and -1 is the least number with the remainder 0.
+#[test]
+fn riscv_divisions_by_zero_and_overflowing_quotients_have_their_results() {
+    let x = |index| VReg::Arch(ArchReg::RiscV(RiscVReg::X(index)));
+    let (quot, rem, src1, src2) = (x(5), Some(x(6)), x(7), SrcOperand::Reg(x(8)));
+    let flags = FlagUpdate::None;
+    let interpreter = SmirInterpreter::new();
+    let mut memory = FlatMemory::new(0x1000);
+    let mut run = |kind: OpKind, dividend: u64, divisor: u64| {
+        let mut ctx = SmirContext::new_riscv();
+        ctx.write_vreg(x(7), dividend);
+        ctx.write_vreg(x(8), divisor);
+        interpreter
+            .execute_op(&mut ctx, &mut memory, &SmirOp::new(OpId(0), 0x1000, kind))
+            .unwrap();
+        assert!(ctx.exit_reason.is_none(), "{:?}", ctx.exit_reason);
+        (ctx.read_vreg(quot), ctx.read_vreg(x(6)))
+    };
+    for width in [OpWidth::W32, OpWidth::W64] {
+        let mask = width.mask();
+        let least = 1 << (width.bits() - 1);
+        let unsigned = OpKind::DivU {
+            quot,
+            rem,
+            src1,
+            src2: src2.clone(),
+            width,
+            flags,
+        };
+        let signed = OpKind::DivS {
+            quot,
+            rem,
+            src1,
+            src2: src2.clone(),
+            width,
+            flags,
+        };
+        // The upper half of the divisor does not count for W32.
+        let zero = u64::from(width == OpWidth::W32) << 40;
+        for dividend in [0, 1, least, mask] {
+            for kind in [&unsigned, &signed] {
+                let results = run(kind.clone(), dividend, zero);
+                assert_eq!(results, (mask, dividend), "{kind:?} of {dividend:#x}");
+            }
+        }
+        assert_eq!(run(signed, least, mask), (least, 0), "{width:?}");
+    }
+}
+
 #[test]
 fn rvfp_rv32_integer_destination_is_zero_extended_to_xlen() {
     let dst = VReg::Virtual(VirtualId(1));

@@ -4,7 +4,9 @@
 (`qemu-system-arm -M mps2-an386`) and records each case's post-state in
 `tests/generated/cortex_m/thumb_oracle.json`, which
 `crates/isa/arm/src/cortex_m/adapter/oracle_tests.rs` replays on the RAX Cortex-M
-vCPU (`cargo test -p rax-isa-arm --lib cortex_m::adapter`).
+vCPU (`cargo test -p rax-isa-arm --lib cortex_m::adapter`). With
+`--features smir-jit`, a second test replays it as native code. That test leaves
+out two instructions which load the word that it replaces with `BKPT`.
 
 Each corpus entry runs from three register/flag states. A case loads R0-R12,
 LR, APSR, SP, and 256-byte data and stack windows from known values, executes

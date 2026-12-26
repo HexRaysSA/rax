@@ -30,38 +30,6 @@ impl Aarch64Lowerer {
         Ok(())
     }
 
-    pub(super) fn emit_mov_imm(
-        &mut self,
-        dst: u8,
-        imm: i64,
-        width: OpWidth,
-    ) -> Result<(), LowerError> {
-        let sf = Self::sf(width)?;
-        let bits = match width {
-            OpWidth::W32 => imm as u32 as u64,
-            OpWidth::W64 => imm as u64,
-            _ => unreachable!(),
-        };
-        let chunks = if width == OpWidth::W32 { 2 } else { 4 };
-        let mut emitted = false;
-        for idx in 0..chunks {
-            let chunk = ((bits >> (idx * 16)) & 0xffff) as u32;
-            if !emitted || chunk != 0 {
-                let opc = if emitted { 0b11 } else { 0b10 };
-                self.emit(
-                    (sf << 31)
-                        | (opc << 29)
-                        | (0b100101 << 23)
-                        | ((idx as u32) << 21)
-                        | (chunk << 5)
-                        | (dst as u32),
-                );
-                emitted = true;
-            }
-        }
-        Ok(())
-    }
-
     pub(super) fn emit_mov_imm_best(
         &mut self,
         dst: u8,

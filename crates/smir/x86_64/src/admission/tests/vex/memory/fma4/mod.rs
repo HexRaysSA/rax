@@ -581,8 +581,7 @@ fn all_1_920_family_w_l_alias_address_and_optimization_cells_lower_exactly() {
                 case.register_bytes()
             );
             assert!(
-                code.windows(5)
-                    .any(|window| window == [0xBA, 0x20, 0, 0, 0]),
+                code.windows(5).any(|window| window[..2] == [0xB8, 0x20]),
                 "{level:?} {case:?}: missing reserved vector index"
             );
             assert!(

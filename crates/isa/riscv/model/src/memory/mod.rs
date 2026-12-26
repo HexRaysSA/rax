@@ -6,6 +6,9 @@
 //! contiguous backing store used by tests and the differential oracle.
 
 use std::fmt::Debug;
+use std::sync::Arc;
+
+use rax_memory::reservations::VcpuKick;
 
 pub mod shared;
 
@@ -122,13 +125,89 @@ pub trait Memory: Debug + Send {
         self.read_u16(addr)
     }
 
+    /// Read an instruction parcel that execution has not reached. Memories that
+    /// record faults or have devices override this so that looking ahead leaves
+    /// no trace and a device is not read.
+    #[inline]
+    fn probe_fetch(&self, addr: u64) -> MemResult<u16> {
+        self.fetch_u16(addr)
+    }
+
     /// Return a contiguous 4 KiB host RAM pointer for the page-aligned address
     /// `page_addr` when direct inline JIT fast-TLB reads (`write == false`) or
     /// writes (`write == true`) are sound, or `None` when helper calls must be
-    /// used.
+    /// used. Atomic operations read and write through a write pointer, so the
+    /// page must also be readable.
     #[inline]
     fn jit_ram_page_host_ptr(&self, _page_addr: u64, _write: bool) -> Option<*mut u8> {
         None
+    }
+
+    /// While `on`, refuse an access with side effects outside RAM instead of
+    /// performing it, and record the refusal for
+    /// [`take_deferred_access`](Memory::take_deferred_access).
+    ///
+    /// Native regions use this so a device sees the retirement and the time of
+    /// the accessing instruction, not those of the region's entry. Memories
+    /// without devices keep the default.
+    fn defer_device_access(&mut self, _on: bool) {}
+
+    /// Whether an access was refused only because of
+    /// [`defer_device_access`](Memory::defer_device_access) since the last call.
+    fn take_deferred_access(&mut self) -> bool {
+        false
+    }
+
+    /// Report writes to the RAM page at `host_page` in
+    /// [`code_epoch`](Memory::code_epoch). `host_page` comes from
+    /// [`jit_ram_page_host_ptr`](Memory::jit_ram_page_host_ptr).
+    ///
+    /// A memory that hands out such pointers has to report the writes. Without
+    /// them native code sees a store that the interpreter executed to compiled
+    /// instructions only after `FENCE.I`.
+    fn watch_code_page(&mut self, _host_page: *const u8) {}
+
+    /// Undo one [`watch_code_page`](Memory::watch_code_page).
+    fn unwatch_code_page(&mut self, _host_page: *const u8) {}
+
+    /// A value that changes when a watched page is written or when a direct
+    /// host pointer handed out earlier may no longer be used.
+    fn code_epoch(&self) -> u64 {
+        0
+    }
+
+    /// The hart starts using host pointers from
+    /// [`jit_ram_page_host_ptr`](Memory::jit_ram_page_host_ptr) for stores.
+    /// Returns whether the ones from earlier are invalid.
+    ///
+    /// A memory shared with other harts hands out store pointers only until
+    /// [`end_direct_stores`](Memory::end_direct_stores). When it needs them
+    /// back, it raises `kick_bits::STORES` in `kick` and waits for
+    /// [`take_store_revocation`](Memory::take_store_revocation).
+    fn begin_direct_stores(&mut self, _kick: &Arc<VcpuKick>) -> bool {
+        false
+    }
+
+    /// The hart uses no store pointers until the next
+    /// [`begin_direct_stores`](Memory::begin_direct_stores).
+    fn end_direct_stores(&mut self) {}
+
+    /// Whether all store pointers handed out earlier became invalid since the
+    /// last call. The caller does not use them again.
+    fn take_store_revocation(&mut self) -> bool {
+        false
+    }
+
+    /// The value of `time` for an instruction of the hart that follows
+    /// `retired` instructions whose retirement is not published yet. `None`
+    /// makes the embedder publish them first.
+    fn time_after(&self, _retired: u64) -> Option<u64> {
+        None
+    }
+
+    /// Whether other harts can access this memory while the owner executes.
+    fn shared_with_harts(&self) -> bool {
+        false
     }
 
     /// Read an unsigned byte.
@@ -193,6 +272,9 @@ pub trait Memory: Debug + Send {
 pub struct FlatMemory {
     data: Vec<u8>,
     base: u64,
+    /// Offsets of the pages that contain compiled code, once for every watch.
+    watched: Vec<usize>,
+    epoch: u64,
 }
 
 impl Debug for FlatMemory {
@@ -207,15 +289,17 @@ impl Debug for FlatMemory {
 impl FlatMemory {
     /// Create zeroed memory of `size` bytes mapped at `base`.
     pub fn new(base: u64, size: usize) -> Self {
-        FlatMemory {
-            data: vec![0u8; size],
-            base,
-        }
+        Self::with_data(base, vec![0u8; size])
     }
 
     /// Create memory initialized with `data` mapped at `base`.
     pub fn with_data(base: u64, data: Vec<u8>) -> Self {
-        FlatMemory { data, base }
+        FlatMemory {
+            data,
+            base,
+            watched: Vec::new(),
+            epoch: 0,
+        }
     }
 
     /// Base address of the mapping.
@@ -233,9 +317,20 @@ impl FlatMemory {
         &self.data
     }
 
-    /// Mutable raw backing slice.
+    /// Mutable raw backing slice. Counts as a write to every watched page.
     pub fn data_mut(&mut self) -> &mut [u8] {
+        self.note_write(0, self.data.len());
         &mut self.data
+    }
+
+    /// Change the epoch if `[offset, offset + size)` touches a watched page.
+    #[inline]
+    fn note_write(&mut self, offset: usize, size: usize) {
+        let end = offset + size;
+        let reaches = |&page: &usize| offset < page + 4096 && page < end;
+        if self.watched.iter().any(reaches) {
+            self.epoch += 1;
+        }
     }
 
     #[inline]
@@ -268,7 +363,26 @@ impl Memory for FlatMemory {
     fn write(&mut self, addr: u64, data: &[u8]) -> MemResult<()> {
         let off = self.offset(addr, data.len())?;
         self.data[off..off + data.len()].copy_from_slice(data);
+        self.note_write(off, data.len());
         Ok(())
+    }
+
+    fn watch_code_page(&mut self, host_page: *const u8) {
+        let offset = (host_page as usize).wrapping_sub(self.data.as_ptr() as usize);
+        if offset < self.data.len() {
+            self.watched.push(offset);
+        }
+    }
+
+    fn unwatch_code_page(&mut self, host_page: *const u8) {
+        let offset = (host_page as usize).wrapping_sub(self.data.as_ptr() as usize);
+        if let Some(index) = self.watched.iter().position(|&page| page == offset) {
+            self.watched.swap_remove(index);
+        }
+    }
+
+    fn code_epoch(&self) -> u64 {
+        self.epoch
     }
 
     #[inline]
@@ -306,5 +420,32 @@ mod tests {
         assert!(m.read_u32(14).is_err());
         assert!(m.read_u8(16).is_err());
         assert!(m.read_u8(15).is_ok());
+    }
+
+    #[test]
+    fn writes_to_watched_pages_change_the_epoch() {
+        let mut m = FlatMemory::new(0x1000, 0x3000);
+        let page = m.jit_ram_page_host_ptr(0x2000, false).unwrap();
+        m.watch_code_page(page);
+        m.watch_code_page(page);
+        let epoch = m.code_epoch();
+        m.write_u32(0x1ffc, 1).unwrap();
+        m.write_u32(0x3000, 1).unwrap();
+        assert_eq!(m.code_epoch(), epoch);
+        m.write_u16(0x1fff, 1).unwrap();
+        assert_ne!(m.code_epoch(), epoch);
+        let epoch = m.code_epoch();
+        m.data_mut()[0x1800] = 1;
+        assert_ne!(m.code_epoch(), epoch);
+
+        // Every watch is undone separately.
+        m.unwatch_code_page(page);
+        let epoch = m.code_epoch();
+        m.write_u8(0x2fff, 1).unwrap();
+        assert_ne!(m.code_epoch(), epoch);
+        m.unwatch_code_page(page);
+        let epoch = m.code_epoch();
+        m.write_u8(0x2fff, 1).unwrap();
+        assert_eq!(m.code_epoch(), epoch);
     }
 }

@@ -73,12 +73,16 @@ impl X86_64Vcpu {
                 .is_some_and(|(first, last)| page_base >= first && page_base <= last)
             {
                 self.jit_active_region_stale = true;
+                #[cfg(target_arch = "aarch64")]
+                self.jit_host.invalidate_code();
             }
             for &mut ((first, last), ref mut stale) in &mut self.jit_active_frames {
                 if page_base >= first && page_base <= last {
                     *stale = true;
                 }
             }
+            #[cfg(target_arch = "x86_64")]
+            self.jit_chain.clear();
             let prev_page = page_base.wrapping_sub(0x1000);
             let overlaps = |rip: u64| {
                 let p = rip & !0xFFF;
@@ -95,6 +99,8 @@ impl X86_64Vcpu {
                 overlaps(linear)
             };
             if !self.jit_cache.is_empty() || !self.jit_hot.is_empty() {
+                #[cfg(target_arch = "aarch64")]
+                let regions = self.jit_cache.len();
                 self.jit_cache
                     .retain(|&(rip, mode_tag), region| match region {
                         Some(region) if !region.source_pages.is_empty() => {
@@ -103,6 +109,15 @@ impl X86_64Vcpu {
                         _ => !overlaps_key(rip, mode_tag),
                     });
                 self.jit_hot.retain(|&rip, _| !overlaps(rip));
+                // Native code can enter cached regions without the dispatcher.
+                #[cfg(target_arch = "aarch64")]
+                {
+                    let dropped = regions - self.jit_cache.len();
+                    self.jit_host.count_code_write(page_base, dropped);
+                    if dropped != 0 {
+                        self.jit_host.invalidate_code();
+                    }
+                }
             }
             for &(rip, mode_tag) in self.jit_ineligible.keys() {
                 if overlaps_key(rip, mode_tag) {
@@ -110,30 +125,63 @@ impl X86_64Vcpu {
                 }
             }
         }
+        // Nothing depends on the page until the CPU executes code there again,
+        // which marks it. A page that has become data is written at full speed.
+        self.mmu.unmark_code_page(page_base);
+    }
+
+    /// Complete a serializing instruction (Intel SDM Vol. 3A, "Serializing
+    /// Instructions"). Behind it, the CPU has to execute code that the host or a
+    /// device has stored before. The interpreter compares a decoded instruction
+    /// with the memory at each fetch.
+    #[inline]
+    pub(crate) fn serialize_instructions(&mut self) {
+        #[cfg(all(
+            feature = "smir-jit",
+            any(target_arch = "x86_64", target_arch = "aarch64")
+        ))]
+        self.mmu.serialize_native_code();
+    }
+
+    /// The owner of the CPU gets control or has had it, and can store to code
+    /// without a report.
+    #[inline]
+    pub(super) fn owner_may_store(&mut self) {
+        #[cfg(all(
+            feature = "smir-jit",
+            any(target_arch = "x86_64", target_arch = "aarch64")
+        ))]
+        self.mmu.owner_may_store();
     }
 
     /// Apply one architectural INVLPG invalidation to every translation-
-    /// dependent software cache. The MMU may conservatively flush more than the
-    /// named page, so decode/JIT caches follow the same full-flush policy; this
-    /// also covers large-page aliases whose extent cannot be recovered after a
-    /// page-table entry changes. Callers must already have handled the 64-bit
+    /// dependent software cache. Callers must already have handled the 64-bit
     /// non-canonical-address no-op rule.
     pub(crate) fn invalidate_linear_translation(&mut self, addr: u64) {
         self.mmu.invlpg(addr);
-        self.invalidate_translation_dependent_caches();
+        self.invalidate_code_translations();
     }
 
-    /// Apply one validated INVPCID request. RAX does not currently retain
-    /// PCID or global-translation distinctions, so every defined type uses the
-    /// architecturally permitted conservative full-flush policy.
+    /// Apply one validated INVPCID request. RAX does not keep the PCID of a
+    /// translation, so every defined type uses the architecturally permitted
+    /// conservative full flush, which includes global translations.
     pub(crate) fn invalidate_process_context(
         &mut self,
         _invpcid_type: u64,
         _pcid: u16,
-        linear: u64,
+        _linear: u64,
     ) {
-        self.mmu.invlpg(linear);
-        self.invalidate_translation_dependent_caches();
+        self.mmu.flush_tlb();
+        self.invalidate_code_translations();
+    }
+
+    /// Make decoded instructions and regions observe changed translations.
+    ///
+    /// The interpreter compares a decoded instruction with the bytes that it
+    /// fetches. A region checks the physical pages of its code after each flush
+    /// of the TLB, and their contents after a serializing instruction.
+    pub(crate) fn invalidate_code_translations(&mut self) {
+        self.serialize_instructions();
     }
 
     /// Drop every decode, region, hotness counter and ineligibility memo. A
@@ -154,8 +202,8 @@ impl X86_64Vcpu {
         });
     }
 
-    /// Dormant `jit_translations` stay: promotion compares their source bytes
-    /// again before it installs one.
+    /// The regions of `jit_translations` stay: promotion establishes that their
+    /// code is the same before it installs one.
     #[cfg(all(
         feature = "smir-jit",
         any(target_arch = "x86_64", target_arch = "aarch64")
@@ -165,6 +213,10 @@ impl X86_64Vcpu {
         self.jit_hot.clear();
         self.jit_ineligible.clear();
         self.jit_ineligible_dirty.clear();
+        #[cfg(target_arch = "x86_64")]
+        self.jit_chain.clear();
+        #[cfg(target_arch = "aarch64")]
+        self.jit_host.invalidate_code();
     }
 
     /// Forget the running region and its callers. RESET and INIT abandon the
@@ -193,6 +245,12 @@ impl X86_64Vcpu {
     pub(super) fn discard_jit_regions_for_debugger(&mut self) {
         self.jit_cache.clear();
         self.jit_hot.clear();
+        #[cfg(target_arch = "x86_64")]
+        self.jit_chain.clear();
+        // The jump caches have to learn about writes to the code of these
+        // regions from the region table.
+        #[cfg(target_arch = "aarch64")]
+        self.jit_host.invalidate_code();
     }
 
     /// Mark the running region and all its callers stale. A debugger write can
@@ -204,6 +262,8 @@ impl X86_64Vcpu {
     ))]
     pub(super) fn mark_active_jit_regions_stale(&mut self) {
         self.jit_active_region_stale = true;
+        #[cfg(target_arch = "aarch64")]
+        self.jit_host.invalidate_code();
         for &mut (_, ref mut stale) in &mut self.jit_active_frames {
             *stale = true;
         }

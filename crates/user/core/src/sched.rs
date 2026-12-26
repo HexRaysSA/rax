@@ -15,6 +15,9 @@ use std::sync::{Arc, Condvar, Mutex};
 
 /// Threading policy shared across VM and user-mode personalities.
 pub use rax_core::guest::ThreadingMode as UserThreadingMode;
+/// Declarations of host threads and processes that run guest threads at the
+/// same time. x86 guest threads then keep total store order.
+pub use rax_memory::ordering::{OrderingScope, run_guest, share_with_processes};
 
 /// Maximum number of virtual CPUs represented by [`CpuSlotAllocator`].
 pub const MAX_VIRTUAL_CPUS: u32 = 64;

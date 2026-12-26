@@ -1,8 +1,48 @@
 //! Register file and banked-register access
 
-use crate::aarch32::cpu::{ArmMemory, ProcessorMode, Psr, compute_n_flag, compute_z_flag};
+use crate::aarch32::cpu::{
+    ArmMemory, Armv7Cpu, ProcessorMode, Psr, compute_n_flag, compute_z_flag,
+};
 use crate::aarch32::execute::instructions::*;
+use rax_core::guest::Aarch32Isa;
+use rax_model_arm::common::features::ArmFeatures;
 use rax_model_arm::decoder::DecodedInsn;
+
+impl Armv7Cpu {
+    /// The SPSR bits that MSR can change on this CPU.
+    pub(crate) fn writable_spsr_bits(&self) -> u32 {
+        let profile = self.core_profile();
+        let features = self.pstate_features;
+        let fields = [
+            // N, Z, C and V; I, F and the mode.
+            (true, 0xf000_00df),
+            (profile.has_edsp(), 1 << 27),
+            (profile.has_jazelle_dbx(), 1 << 24),
+            // IT.
+            (self.supports_thumb2(), 0x0600_fc00),
+            // GE, E and A.
+            (profile.has_v6_media(), 0x000f_0300),
+            // IL and PAN.
+            (!features.is_empty(), 0x0050_0000),
+            (features.contains(ArmFeatures::SSBS), 1 << 23),
+            (features.contains(ArmFeatures::DIT), 1 << 21),
+            // T.
+            (profile.has_thumb1(), 1 << 5),
+        ];
+        fields
+            .into_iter()
+            .filter(|&(is_implemented, _)| is_implemented)
+            .fold(0, |bits, (_, field)| bits | field)
+    }
+
+    /// The SPSR bits that MRS reads. The others read as zero.
+    pub(crate) fn readable_spsr_bits(&self) -> u32 {
+        // ARMv8 has no Jazelle state.
+        let is_armv8 =
+            self.fp_access_context.is_some() || self.configured_fp_isa == Some(Aarch32Isa::V8A32);
+        if is_armv8 { !(1 << 24) } else { u32::MAX }
+    }
+}
 
 impl<'a, M: ArmMemory> Executor<'a, M> {
     /// Architectural `ALUWritePC` (`ARM DDI 0406C.d` §A2.3.2 / `ARM DDI 0100I` §A2.4.2):
@@ -94,57 +134,12 @@ impl<'a, M: ArmMemory> Executor<'a, M> {
     }
 
     pub(crate) fn write_current_spsr_by_mask(&mut self, value: u32, mask: u32) {
-        let features = self.cpu.pstate_features;
-        let profile = self.cpu.core_profile();
-        let have_it = self.cpu.supports_thumb2();
+        let selected = (0..4)
+            .filter(|byte| mask >> byte & 1 != 0)
+            .fold(0, |bits, byte| bits | 0xff << (byte * 8));
+        let written = selected & self.cpu.writable_spsr_bits();
         if let Some(spsr) = self.cpu.get_current_spsr_mut() {
-            if (mask & 8) != 0 {
-                spsr.n = (value >> 31) != 0;
-                spsr.z = ((value >> 30) & 1) != 0;
-                spsr.c = ((value >> 29) & 1) != 0;
-                spsr.v = ((value >> 28) & 1) != 0;
-                if profile.has_edsp() {
-                    spsr.q = ((value >> 27) & 1) != 0;
-                }
-                if profile.has_jazelle_dbx() {
-                    spsr.j = ((value >> 24) & 1) != 0;
-                }
-                if have_it {
-                    spsr.it_state = (spsr.it_state & !3) | ((value >> 25) & 3) as u8;
-                }
-            }
-            if (mask & 4) != 0 {
-                if profile.has_v6_media() {
-                    spsr.ge = ((value >> 16) & 0xF) as u8;
-                }
-                if !features.is_empty() {
-                    spsr.il = value & (1 << 20) != 0;
-                    spsr.pan = value & (1 << 22) != 0;
-                }
-                if features.contains(rax_model_arm::common::features::ArmFeatures::SSBS) {
-                    spsr.ssbs = value & (1 << 23) != 0;
-                }
-                if features.contains(rax_model_arm::common::features::ArmFeatures::DIT) {
-                    spsr.dit = value & (1 << 21) != 0;
-                }
-            }
-            if (mask & 2) != 0 {
-                if have_it {
-                    spsr.it_state = (spsr.it_state & 3) | (((value >> 10) & 63) << 2) as u8;
-                }
-                if profile.has_v6_media() {
-                    spsr.e = ((value >> 9) & 1) != 0;
-                    spsr.a = ((value >> 8) & 1) != 0;
-                }
-            }
-            if (mask & 1) != 0 {
-                spsr.i = ((value >> 7) & 1) != 0;
-                spsr.f = ((value >> 6) & 1) != 0;
-                if profile.has_thumb1() {
-                    spsr.t = ((value >> 5) & 1) != 0;
-                }
-                spsr.mode = (value & 0x1F) as u8;
-            }
+            *spsr = Psr::from_u32(spsr.to_u32() & !written | value & written);
         }
     }
 

@@ -5,6 +5,8 @@
 //! enforce instruction permissions. Callers must apply those architectural rules.
 
 mod architecture;
+mod vector;
+
 pub use architecture::*;
 
 /// Architected cryptographic algorithm used to compute a 64-bit PAC.
@@ -165,6 +167,11 @@ const RC: [u64; 5] = [
     0x082e_fa98_ec4e_6c89,
     0x4528_21e6_38d0_1377,
 ];
+/// Differs between the constants of the rounds before and after the center.
+const REFLECTION: u64 = 0xc0ac_29b7_c97c_50dd;
+/// Cells that change when the tweak goes to the next round, numbered after its
+/// permutation.
+const UPDATED_TWEAK_CELLS: [usize; 7] = [2, 4, 7, 11, 12, 14, 15];
 
 fn cell(value: u64, index: usize) -> u64 {
     (value >> (index * 4)) & 15
@@ -217,7 +224,7 @@ fn tweak(value: u64, inverse: bool) -> u64 {
         let rotate = if inverse {
             matches!(index, 0 | 6 | 8 | 9 | 10 | 11 | 15)
         } else {
-            matches!(index, 2 | 4 | 7 | 11 | 12 | 14 | 15)
+            UPDATED_TWEAK_CELLS.contains(&index)
         };
         if rotate {
             nibble = if inverse {
@@ -235,6 +242,12 @@ impl PauthAlgorithm {
     /// Compute the full 64-bit primitive, before architectural PAC placement.
     /// Time and auxiliary space are O(1), for fixed 64-bit inputs and 3/5 rounds.
     pub fn compute(self, data: u64, modifier: u64, key: PauthKey) -> u64 {
+        vector::try_compute(self, data, modifier, key)
+            .unwrap_or_else(|| self.compute_by_cells(data, modifier, key))
+    }
+
+    /// [`Self::compute`] on hosts without a table lookup for vectors.
+    fn compute_by_cells(self, data: u64, modifier: u64, key: PauthKey) -> u64 {
         let rounds = match self {
             Self::Qarma3 => 3,
             Self::Qarma5 => 5,
@@ -267,7 +280,7 @@ impl PauthAlgorithm {
                 value = permute(multiply(value), &INV_SHUFFLE);
             }
             running_modifier = tweak(running_modifier, true);
-            value ^= RC[rounds - 1 - index] ^ key.lo ^ running_modifier ^ 0xc0ac_29b7_c97c_50dd;
+            value ^= RC[rounds - 1 - index] ^ key.lo ^ running_modifier ^ REFLECTION;
         }
         value ^ modified_key
     }

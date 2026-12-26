@@ -267,8 +267,9 @@ pub fn evex_scatter(
     Ok(None)
 }
 
-/// EVEX gather/scatter prefetch forms: decode VSIB and clear the mask, but do
-/// not perform a data access. Prefetch is architecturally non-faulting here.
+/// EVEX gather/scatter prefetch forms: decode VSIB without a data access. The
+/// instruction is a hint that cannot fault on memory. Unlike the gathers and
+/// scatters, it leaves the mask unchanged (SDM Vol. 2D, VGATHERPF0DPS).
 pub fn evex_vsib_prefetch(
     vcpu: &mut X86_64Vcpu,
     ctx: &mut InsnContext,
@@ -287,7 +288,6 @@ pub fn evex_vsib_prefetch(
         return vcpu.inject_undefined_instruction();
     }
 
-    vcpu.regs.k[evex.aaa as usize] = 0;
     vcpu.regs.rip += ctx.cursor as u64;
     Ok(None)
 }

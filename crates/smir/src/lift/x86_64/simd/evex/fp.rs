@@ -1223,9 +1223,10 @@ impl X86_64Lifter {
                 need: imm_offset + 1,
             });
         };
+        // {sae} implies 512 bits whatever EVEX.L'L is (Intel SDM Vol. 2
+        // Table 2-38).
         let embedded_sae = prefix.b && !modrm.is_memory;
         if (scalar && prefix.b && modrm.is_memory)
-            || (embedded_sae && prefix.l_bits != 0)
             || (!scalar && !embedded_sae && prefix.l_bits == 3)
         {
             return Err(LiftError::InvalidEncoding {

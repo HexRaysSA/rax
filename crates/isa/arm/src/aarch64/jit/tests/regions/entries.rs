@@ -1,7 +1,8 @@
-//! Where native code starts and where it continues after an instruction that
-//! only the interpreter can run.
+//! Where native code starts, and where it stops or continues at instructions
+//! with special needs.
 
 use super::*;
+use crate::aarch64::jit::entry::HOT_ARRIVALS;
 use rax_model_arm::common::cpu::CpuExit;
 
 const LOAD_X9: u32 = 0xf940_0029; // ldr x9, [x1]
@@ -24,7 +25,7 @@ fn run_hot(cpu: &mut AArch64Cpu, stop: u64, context: &str) {
 }
 
 #[test]
-fn native_code_resumes_right_after_an_interpreted_instruction() {
+fn a_system_instruction_does_not_end_native_code() {
     for (word, name) in [
         (MRS_SP_EL0, "mrs x8, sp_el0"),
         (0xd53b_e048, "mrs x8, cntvct_el0"),
@@ -44,13 +45,19 @@ fn native_code_resumes_right_after_an_interpreted_instruction() {
         cpu.set_x(3, 200);
         run_hot(&mut cpu, stop, name);
 
-        // Everything is compiled now, so only `word` is interpreted.
+        // Everything is compiled now. At most `word` is interpreted.
         let before = (cpu.instruction_count(), native_instructions(&cpu));
         cpu.set_x(3, 100);
         cpu.set_pc(CODE);
         run_hot(&mut cpu, stop, name);
         assert_eq!(cpu.instruction_count() - before.0, 500, "{name}: retired");
-        assert_eq!(native_instructions(&cpu) - before.1, 400, "{name}: native");
+        let native = native_instructions(&cpu) - before.1;
+        let expected = if cfg!(target_arch = "aarch64") {
+            500..=500
+        } else {
+            400..=500
+        };
+        assert!(expected.contains(&native), "{name}: {native} native");
         assert_eq!(cpu.get_x(0), 600, "{name}: result");
     }
 }
@@ -116,7 +123,7 @@ fn a_breakpoint_inside_a_region_stops_there() {
 #[test]
 fn an_address_without_a_region_is_compiled_after_its_code_changed() {
     for (maintain, name) in [(true, "cache maintenance"), (false, "a translation change")] {
-        let mut cpu = Setup::at(1).cpu(&[MRS_SP_EL0, ADD_X0_1], true);
+        let mut cpu = Setup::at(1).cpu(&[BRK, ADD_X0_1], true);
         let mode = cpu.jit_mode_tag();
         assert!(cpu.jit_promote_head(mode).is_none(), "{name}");
         assert!(cpu.jit.ineligible.contains_key(&(CODE, mode)), "{name}");
@@ -132,7 +139,7 @@ fn an_address_without_a_region_is_compiled_after_its_code_changed() {
         } else {
             cpu.invalidate_cached_translations();
         }
-        for _ in 0..16 {
+        for _ in 0..HOT_ARRIVALS {
             cpu.set_pc(CODE);
             cpu.jit.next_entry = NextEntry::At(CODE);
             cpu.step_system_accelerated(256).0.unwrap();

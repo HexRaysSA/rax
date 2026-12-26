@@ -177,8 +177,8 @@ pub fn past_table(c: &mut Ctx<'_>, nr: u64, a: [u64; 6]) -> Result<Outcome, Errn
 
 /// `do_compat_cache_op`: `EINVAL` for an end below the start or nonzero
 /// flags; then `caches_clean_inval_user_pou` over the range, which faults
-/// (`EFAULT`) on a page that is not mapped readable. The emulated core
-/// caches no code, so nothing else is done.
+/// (`EFAULT`) on a page that is not mapped readable. CPUs check the native
+/// code they compiled from the range when they next enter the guest.
 fn cacheflush(c: &mut Ctx<'_>, start: u32, end: u32, flags: u32) -> Result<Outcome, Errno> {
     if end < start || flags != 0 {
         return Err(Errno(EINVAL));
@@ -192,5 +192,7 @@ fn cacheflush(c: &mut Ctx<'_>, start: u32, end: u32, flags: u32) -> Result<Outco
             .map_err(|_| Errno(EFAULT))?;
         at += page;
     }
+    c.p.space
+        .synchronize_code(u64::from(start), u64::from(end - start));
     Ok(Outcome::Return(0))
 }

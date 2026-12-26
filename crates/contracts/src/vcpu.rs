@@ -160,6 +160,28 @@ pub trait VCpu: Send {
         ))
     }
 
+    /// Execute up to `budget` guest instructions as that many calls of
+    /// [`VCpu::step_insn`] do, and return with the first one that produces an
+    /// exit or an error. Execution also stops in front of the instruction at
+    /// `until`, which can be the next one.
+    ///
+    /// `attempted` receives the address of the instruction that produced the
+    /// exit or error. A backend can return `Ok(None)` before the budget is
+    /// used, so callers continue from the current PC and count instructions
+    /// with [`VCpu::instruction_count`]. The default executes one instruction.
+    fn step_insns(
+        &mut self,
+        budget: u64,
+        until: Option<u64>,
+        attempted: &mut u64,
+    ) -> Result<Option<VcpuExit>> {
+        *attempted = self.current_pc();
+        if budget == 0 || until == Some(*attempted) {
+            return Ok(None);
+        }
+        self.step_insn()
+    }
+
     /// Whether [`VCpu::step_insn`] is implemented by this backend.
     fn supports_stepping(&self) -> bool {
         false
@@ -431,6 +453,16 @@ pub trait VCpu: Send {
         Ok(false)
     }
 
+    /// State whether the owner reports every store to guest memory that it makes
+    /// while this CPU does not run. Reported stores are those that
+    /// `rax_memory::code_pages` counts, as devices do, those announced with
+    /// `debug_memory_changed`, and those followed by [`VCpu::set_state`].
+    ///
+    /// Without this statement, a CPU has to assume stores that nobody reports.
+    /// It then compares native code with the memory at the first serializing
+    /// instruction of each run.
+    fn set_owner_reports_stores(&mut self, _reports: bool) {}
+
     /// Attach the VMM-owned local APIC for this processor. Software backends
     /// route guest LAPIC MMIO to this same controller. Backends with native
     /// interrupt controllers retain their backend-specific ownership contract.
@@ -574,6 +606,14 @@ pub trait VCpu: Send {
 
     /// Get current instruction count (for snapshotting).
     fn instruction_count(&self) -> u64 {
+        0
+    }
+
+    /// Number of steps in [`VCpu::step_insns`] that entered an exception of the
+    /// guest and completed no instruction. They use the budget of a run, but
+    /// [`VCpu::instruction_count`] does not contain them. It stays 0 in
+    /// backends that report every such exception as an exit or an error.
+    fn exception_entries(&self) -> u64 {
         0
     }
 

@@ -2,6 +2,7 @@
 
 use std::collections::HashMap;
 
+use super::super::jit::OperandResult;
 use super::X86_64Lowerer;
 use crate::regalloc::PhysReg;
 use crate::{LowerError, X86_JIT_VECTOR_SCRATCH_INDEX};
@@ -46,6 +47,16 @@ impl X86_64Lowerer {
             OpKind::VLoad { addr, .. } => addr,
             _ => unreachable!("validated VEX packed bit-test sequence starts with VLoad"),
         };
+        if self.try_emit_vex_operand(
+            block,
+            index,
+            true,
+            address,
+            sequence.encoding.memory_size,
+            OperandResult::TestFlags,
+        )? {
+            return Ok(Some(sequence.consumed));
+        }
         self.emit_jit_vector_mem_helper(
             load.guest_pc,
             true,

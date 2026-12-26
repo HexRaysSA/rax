@@ -796,7 +796,8 @@ impl<'a, M: ArmMemory> Executor<'a, M> {
                     let value = match insn.mnemonic {
                         Mnemonic::VHADD => (lhs + rhs) >> 1,
                         Mnemonic::VRHADD => (lhs + rhs + 1) >> 1,
-                        Mnemonic::VHSUB => ((lhs.wrapping_sub(rhs)) & mask) >> 1,
+                        // The top bit of the result is the borrow.
+                        Mnemonic::VHSUB => lhs.wrapping_sub(rhs) >> 1 & mask,
                         _ => return ExecResult::Undefined,
                     };
                     value

@@ -112,9 +112,9 @@ impl X86_64Lowerer {
     }
 
     /// Update the guest AC shadow without executing host CLAC/STAC or loading
-    /// AC into host RFLAGS. Protected-mode CPL failures deoptimize at the
-    /// original instruction before the shadow is modified; real mode bypasses
-    /// the CPL check.
+    /// AC into host RFLAGS, and select the inline TLBs for the new rights.
+    /// Protected-mode CPL failures deoptimize at the original instruction
+    /// before the shadow is modified; real mode bypasses the CPL check.
     pub(crate) fn emit_x86_set_ac(&mut self, op: &SmirOp) -> Result<(), LowerError> {
         if !self.jit_fault_deopt_guards {
             return Err(LowerError::UnsupportedOp {
@@ -128,53 +128,44 @@ impl X86_64Lowerer {
             });
         };
 
-        self.code.emit_u8(0x50); // save guest RAX
+        let (rax, rcx) = (PhysReg::Rax, PhysReg::Rcx);
+        let mut emitter = X86Emitter::new(&mut self.code);
+        emitter.emit_push(rax);
+        emitter.emit_push(rcx);
         self.emit_load_state_ptr_rax();
-        self.code.emit_u8(0x9C); // preserve every native status flag
+        let mut emitter = X86Emitter::new(&mut self.code);
+        emitter.emit_mov_rm(rcx, rax, X86_GUEST_CPL_OFFSET, OpWidth::W64);
+        let not_supervisor = self.emit_jump_unless_rcx_is_zero();
+        let permitted = self.code.position();
+        self.emit_select_access_rights(*value);
+        self.emit_scratch_pop();
+        let done = self.emit_jump_placeholder();
 
         // #UD iff CR0.PE=1 and effective CPL != 0. Virtual-8086 mode is
         // marshalled as CPL3. CR0.PE=0 permits a stale nonzero selector RPL.
+        self.patch_rel32_to_current(not_supervisor)?;
+        self.code.emit_u8(0x9C); // pushfq
         self.code.emit_bytes(&[0xF7, 0x80]); // test dword [rax+cr0],1
         self.code.emit_u32(X86_GUEST_CR0_OFFSET as u32);
         self.code.emit_u32(1);
-        let real_mode = self.emit_jcc_placeholder(X86Cond::E);
-
-        self.code.emit_bytes(&[0x48, 0x83, 0xB8]); // cmp qword [rax+cpl],0
-        self.code.emit_u32(X86_GUEST_CPL_OFFSET as u32);
-        self.code.emit_u8(0);
         let fault = self.emit_jcc_placeholder(X86Cond::Ne);
-        self.patch_rel32_to_current(real_mode)?;
+        self.code.emit_u8(0x9D); // popfq
+        let real_mode = self.emit_jump_placeholder();
+        self.code
+            .patch_i32(real_mode, permitted as i32 - (real_mode as i32 + 4));
 
-        {
-            let mut emitter = X86Emitter::new(&mut self.code);
-            emitter.emit_mov_mi_disp(
-                PhysReg::Rax,
-                X86_GUEST_AC_FLAG_OFFSET,
-                DispSize::Auto,
-                i64::from(*value),
-                OpWidth::W64,
-            );
-        }
-        self.code.emit_u8(0x9D); // restore status flags
-        self.code.emit_u8(0x58); // restore guest RAX
-        self.code.emit_u8(0xE9);
-        let done = self.code.position();
-        self.code.emit_u32(0);
-
-        let fault_target = self.code.position();
-        let rel = fault_target as i64 - fault as i64 - 4;
-        if rel < i32::MIN as i64 || rel > i32::MAX as i64 {
-            return Err(LowerError::RelocationOutOfRange {
-                offset: fault,
-                target: fault_target,
-            });
-        }
-        self.code.patch_i32(fault, rel as i32);
-        self.code.emit_u8(0x9D);
-        self.code.emit_u8(0x58);
+        self.patch_rel32_to_current(fault)?;
+        self.code.emit_u8(0x9D); // popfq
+        self.emit_scratch_pop();
         self.emit_native_exit(op.guest_pc);
 
         self.patch_rel32_to_current(done)?;
         Ok(())
+    }
+
+    fn emit_scratch_pop(&mut self) {
+        let mut emitter = X86Emitter::new(&mut self.code);
+        emitter.emit_pop(PhysReg::Rcx);
+        emitter.emit_pop(PhysReg::Rax);
     }
 }

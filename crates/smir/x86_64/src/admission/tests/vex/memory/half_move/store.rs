@@ -190,15 +190,7 @@ fn lower_store(function: &SmirFunction, case: HalfMoveStoreCase) -> (Vec<u8>, us
     assert_exact_store_lift_and_sequence(function, case);
     assert_store_feature_requirements(function, case);
 
-    let mut lowerer = X86_64Lowerer::new();
-    lowerer.set_mem_helpers(true);
-    lowerer.set_preserve_vector_mem_helpers(true);
-    lowerer.set_avx_ymm16_vector_state(true);
-    let result = lowerer
-        .lower_function(function)
-        .unwrap_or_else(|error| panic!("helper-backed VEX half-move store failed: {error:?}"));
-    assert!(result.relocations.is_empty());
-    let code = lowerer.finalize().expect("finalize VEX half-move store");
+    let code = lower_with_borrowed_operands(function);
     let expected = case.expected_scratch_store_bytes();
     assert!(
         code.windows(expected.len())
@@ -210,7 +202,7 @@ fn lower_store(function: &SmirFunction, case: HalfMoveStoreCase) -> (Vec<u8>, us
             .any(|window| window == (X86_GUEST_VEC_STORE_FN_OFFSET as u32).to_le_bytes()),
         "{case:?}: vector-store helper offset absent"
     );
-    (code, result.entry_offset)
+    lower_with_memory_helpers(function)
 }
 
 #[test]

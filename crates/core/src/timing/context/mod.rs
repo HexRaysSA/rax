@@ -127,6 +127,17 @@ impl TimingContext {
         let (nanos, _, phase) = self.clock.lock().unwrap_or_else(|p| p.into_inner()).state();
         super::retired::counter_ticks(nanos, phase, frequency_hz)
     }
+    /// [`counter_ticks`](Self::counter_ticks) after `retired` further
+    /// retirements. They do not change a wall clock.
+    pub fn counter_ticks_after(&self, frequency_hz: u64, retired: u64) -> u64 {
+        if self.mode == ClockMode::Wall {
+            return self.counter_ticks(frequency_hz);
+        }
+        let (mut nanos, _, mut phase) =
+            self.clock.lock().unwrap_or_else(|p| p.into_inner()).state();
+        ClockSource::advance_phase(&mut nanos, &mut phase, u128::from(retired));
+        super::retired::counter_ticks(nanos, phase, frequency_hz)
+    }
     /// Integer rebase: re-anchor wall time or clear only the retirement phase.
     /// Complete checkpoint import uses restore_checkpoint_state to retain phase.
     pub fn set_resume_base(&self, base: u64) {

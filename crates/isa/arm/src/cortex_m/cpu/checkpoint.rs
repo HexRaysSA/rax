@@ -46,8 +46,10 @@ impl CoreCheckpoint {
             vfp: cpu.vfp.clone(),
             halted: cpu.halted,
             pending_exceptions: cpu.pending_exceptions.clone(),
-            insn_addr: cpu.insn_addr,
-            it_rewritten: cpu.it_rewritten,
+            // Every instruction sets these before it uses them. Fixed values
+            // make the record independent of how the last one was executed.
+            insn_addr: cpu.pc,
+            it_rewritten: false,
             features: cpu.features.bits(),
             version: cpu.version,
         };
@@ -114,6 +116,56 @@ mod tests {
         target.execute_one().unwrap();
         assert_eq!(target.instruction_count(), 0);
         assert_eq!(target.cycle_count(), Some(0));
+    }
+
+    /// A handler can return to Handler mode with a stacked IPSR that names an
+    /// exception that is not active. `ExceptionReturn()` (Armv7-M, B1.5.8)
+    /// only compares the mode with whether IPSR is zero.
+    #[test]
+    fn handler_mode_with_an_inactive_exception_is_admitted() {
+        use crate::cortex_m::exception::number;
+        use crate::cortex_m::system::scb::cfsr;
+
+        const HANDLER: u32 = 0x800;
+        let prepare = || {
+            let mut cpu = CortexMCpu::new_m4(0x4000);
+            for vector in 1..16 {
+                cpu.memory_mut().write_u32(4 * vector, HANDLER | 1).unwrap();
+            }
+            // bx lr
+            cpu.memory_mut().write_u16(HANDLER.into(), 0x4770).unwrap();
+            cpu.sp_main = 0x3000;
+            cpu
+        };
+        let mut source = prepare();
+        // Two nested exceptions, so that the first return stays in a handler.
+        source.take_synchronous(number::SV_CALL, 0x1000).unwrap();
+        source.take_synchronous(number::PEND_SV, 0x1000).unwrap();
+        let stacked_xpsr = u64::from(source.sp_main) + 28;
+        let number = u32::from(number::SYS_TICK);
+        source
+            .memory_mut()
+            .write_u32(stacked_xpsr, 1 << 24 | number)
+            .unwrap();
+        source.execute_one().unwrap();
+        assert!(!source.thread_mode);
+        assert_eq!(source.current_exception, number::SYS_TICK);
+        assert_eq!(source.active[0], 1 << number::SV_CALL);
+
+        let image = CoreCheckpoint::capture(&source).unwrap();
+        let mut target = prepare();
+        image.validate(&target).unwrap();
+        image.install(&mut target);
+        assert_eq!(target.snapshot(), source.snapshot());
+
+        // The return from the inactive exception takes a UsageFault.
+        for cpu in [&mut source, &mut target] {
+            cpu.lr = 0xFFFF_FFF1;
+            cpu.set_pc(HANDLER.into());
+            cpu.execute_one().unwrap();
+            assert_eq!(cpu.current_exception, number::HARD_FAULT);
+            assert_ne!(cpu.scb().read(0x28, 0, None) & cfsr::INVPC, 0);
+        }
     }
 
     #[test]

@@ -87,11 +87,11 @@ fn memory_push_stages_the_source_then_reuses_the_helper_backed_push() {
     // The architectural stack pointer is committed with the state-backed
     // subtract, which reads and writes GuestRegs.gpr[4] (+20h).
     assert!(
-        bytes.windows(4).any(|b| b == [0x48, 0x8B, 0x50, 0x20]),
+        bytes.windows(4).any(|b| b == [0x48, 0x8B, 0x48, 0x20]),
         "must read the guest RSP slot: {bytes:02X?}"
     );
     assert!(
-        bytes.windows(4).any(|b| b == [0x48, 0x89, 0x50, 0x20]),
+        bytes.windows(4).any(|b| b == [0x48, 0x89, 0x48, 0x20]),
         "must commit the guest RSP slot: {bytes:02X?}"
     );
 }

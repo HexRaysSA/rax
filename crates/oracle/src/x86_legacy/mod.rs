@@ -217,6 +217,12 @@ pub(crate) fn decode(bytes: &[u8], pc: u64, code_size: u32) -> Result<Insn, Stri
                 target: target(rel),
                 register: true,
             },
+            // The 16-bit form of XBEGIN does not truncate the sum to 16 bits
+            // (Intel SDM Vol. 2D, XBEGIN).
+            RelKind::Xbegin => Flow::CondBranch {
+                target: next.wrapping_add(rel as u64) & 0xFFFF_FFFF,
+                register: false,
+            },
         },
     };
     Ok(Insn {
@@ -234,6 +240,7 @@ enum RelKind {
     Call,
     Jcc,
     Loop,
+    Xbegin,
 }
 
 /// A flow whose relative target needs the final length.
@@ -387,7 +394,7 @@ fn decode_opcode(
                     imm(r, Imm::B)?;
                     fall
                 } else {
-                    Pending::Rel(RelKind::Jcc, imm(r, Imm::RelZ)?.unwrap())
+                    Pending::Rel(RelKind::Xbegin, imm(r, Imm::RelZ)?.unwrap())
                 }
             } else {
                 let m = modrm(r)?;

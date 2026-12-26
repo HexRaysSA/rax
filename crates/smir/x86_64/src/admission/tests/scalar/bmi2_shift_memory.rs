@@ -385,7 +385,7 @@ fn memory_bmi2_shift_emits_independently_decoded_direct_and_state_bridge_cores()
     // LLVM 23 independently decodes the asserted classic shift cores as:
     //   48 D3 7C 24 08  -> sar qword ptr [rsp + 8], cl
     //   D3 64 24 10     -> shl dword ptr [rsp + 16], cl
-    //   48 D3 6C 24 10  -> shr qword ptr [rsp + 16], cl
+    //   48 D3 6C 24 30  -> shr qword ptr [rsp + 48], cl
     for (case, core) in [
         (
             MemoryShiftCase {
@@ -412,7 +412,8 @@ fn memory_bmi2_shift_emits_independently_decoded_direct_and_state_bridge_cores()
                 destination: 4,
                 count: 5,
             },
-            &[0x48, 0xD3, 0x6C, 0x24, 0x10][..],
+            // Behind five borrowed registers and the flags.
+            &[0x48, 0xD3, 0x6C, 0x24, 0x30][..],
         ),
     ] {
         assert_eq!(

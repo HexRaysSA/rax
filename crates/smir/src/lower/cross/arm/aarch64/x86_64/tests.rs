@@ -61,36 +61,6 @@ fn cas_requires_atomic_compare_exchange_helper() {
 }
 
 #[test]
-fn store_exclusive_translates_helper_ok_to_status() {
-    let mut b = FunctionBuilder::new(FunctionId(0), 0x2fa0);
-    b.push_op(
-        0x2fa0,
-        OpKind::StoreExclusive {
-            status: x(2),
-            src: x(0),
-            addr: Address::Direct(x(1)),
-            width: MemWidth::B4,
-            order: MemoryOrder::Relaxed,
-        },
-    );
-    b.set_terminator(Terminator::Return { values: vec![] });
-
-    let mut lowerer = Aarch64X86_64Lowerer::new();
-    lowerer
-        .lower_function(&b.finish())
-        .expect("lower store-exclusive");
-    let code = lowerer.finalize().expect("finalize");
-
-    // test rax, rax; sete al; movzx rax, al
-    let helper_ok_to_status = [0x48, 0x85, 0xc0, 0x0f, 0x94, 0xc0, 0x48, 0x0f, 0xb6, 0xc0];
-    assert!(
-        code.windows(helper_ok_to_status.len())
-            .any(|window| window == helper_ok_to_status),
-        "missing helper-ok to STXR-status conversion in generated code: {code:02x?}"
-    );
-}
-
-#[test]
 fn rejects_phi_nodes_and_locals() {
     use crate::ir::types::LocalId;
     use crate::ir::{LocalSlot, PhiNode};

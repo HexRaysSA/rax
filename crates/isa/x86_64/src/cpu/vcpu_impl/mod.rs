@@ -82,7 +82,10 @@ impl VCpu for X86_64Vcpu {
         Ok(self.apic_base & crate::identity::APIC_BASE_BSP != 0)
     }
     fn run(&mut self) -> Result<VcpuExit> {
-        self.run_loop()
+        self.owner_may_store();
+        let exit = self.run_loop();
+        self.owner_may_store();
+        exit
     }
 
     fn kick_handle(&self) -> Option<std::sync::Arc<rax_core::sync::VcpuKick>> {
@@ -241,7 +244,10 @@ impl VCpu for X86_64Vcpu {
     }
 
     fn run_retirement_budget(&mut self, budget: u64) -> Result<rax_contracts::RetirementRun> {
-        self.run_retirement_budget_inner(budget)
+        self.owner_may_store();
+        let run = self.run_retirement_budget_inner(budget);
+        self.owner_may_store();
+        run
     }
 
     fn step_insn(&mut self) -> Result<Option<VcpuExit>> {
@@ -262,6 +268,15 @@ impl VCpu for X86_64Vcpu {
             return Ok(Some(VcpuExit::GdbStep));
         }
         Ok(exit)
+    }
+
+    fn step_insns(
+        &mut self,
+        budget: u64,
+        until: Option<u64>,
+        attempted: &mut u64,
+    ) -> Result<Option<VcpuExit>> {
+        self.step_batch(budget, until, attempted)
     }
 
     fn supports_stepping(&self) -> bool {
@@ -305,6 +320,14 @@ impl VCpu for X86_64Vcpu {
 
     fn drain_mem_records(&mut self, out: &mut Vec<rax_contracts::MemRecord>) {
         self.mmu.drain_mem_records(out);
+    }
+
+    #[cfg(all(
+        feature = "smir-jit",
+        any(target_arch = "x86_64", target_arch = "aarch64")
+    ))]
+    fn set_owner_reports_stores(&mut self, reports: bool) {
+        self.mmu.set_owner_reports_stores(reports);
     }
 
     fn attach_local_apic(
@@ -420,10 +443,13 @@ impl VCpu for X86_64Vcpu {
         self.io_pending.as_ref()?.reply.as_ref()?;
         let mut input = self.io_pending.take().expect("validated port input");
         let reply = input.reply.as_mut().expect("received port reply");
-        // Host/DMA or a peer CPU may have updated page tables while the port
-        // input exit was pending; invalidate the O(1) generation-tagged TLB so
-        // destination stores re-verify live PTEs.
-        self.mmu.flush_tlb();
+        if let IoInTarget::Mem { .. } = input.target {
+            // Host/DMA or a peer CPU may have updated page tables while the port
+            // input exit was pending; invalidate the O(1) generation-tagged TLB
+            // so destination stores re-verify live PTEs. IN has no such store,
+            // and a flush would cost native code all of its checked pages.
+            self.mmu.flush_tlb();
+        }
         let result = self.install_port_input(&input.target, input.size, reply);
         if let Err(error) = &result {
             input.completion_error = Some(error.to_string());
@@ -604,6 +630,10 @@ impl VCpu for X86_64Vcpu {
         // at run() yield boundaries and aggregates across vCPUs, so it is not a
         // faithful per-engine count for embedders or for single stepping.)
         self.insn_count
+    }
+
+    fn exception_entries(&self) -> u64 {
+        self.exception_entries
     }
 
     fn get_emulator_state(&self) -> Option<rax_state::x86_64::emulator::EmulatorState> {

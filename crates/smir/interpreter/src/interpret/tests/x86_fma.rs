@@ -609,6 +609,42 @@ fn x86_fma_nan_precedence_suppresses_same_lane_denormal_status_for_all_formats()
 }
 
 #[test]
+fn x86_fma_invalid_product_preempts_denormal_status_of_the_accumulator() {
+    // Intel SDM volume 1, section 4.9.2: an invalid operation has a higher
+    // priority than a denormal operand. With both exceptions masked, only the
+    // invalid operation is reported.
+    let boundary = |sources: [u64; 3], format| {
+        SmirInterpreter::x86_fma_boundary(
+            sources[0],
+            sources[1],
+            sources[2],
+            format,
+            false,
+            false,
+            FpRoundMode::RoundNearest,
+            0x1F80,
+        )
+    };
+    let single = boundary([0xFF80_0000, 0, 0x0010_0000], X86_SIMD_F32);
+    assert_eq!((single.bits, single.status), (0xFFC0_0000, 1));
+    let double = boundary([0, 0x7FF0_0000_0000_0000, 1], X86_SIMD_F64);
+    assert_eq!((double.bits, double.status), (0xFFF8_0000_0000_0000, 1));
+    // A finite product still reports the denormal accumulator.
+    let finite = boundary([0x3F80_0000, 0x3F80_0000, 0x0010_0000], X86_SIMD_F32);
+    assert_eq!((finite.bits, finite.status), (0x3F80_0000, 0x22));
+
+    let half = SmirInterpreter::x86_fp16_fma_boundary(
+        0x7C00,
+        0,
+        1,
+        false,
+        FpRoundMode::RoundNearest,
+        0x1F80,
+    );
+    assert_eq!((half.bits, half.status), (0xFE00, 1));
+}
+
+#[test]
 fn x86_fma_unmasked_exception_is_precise_and_embedded_rounding_is_sae() {
     let sentinel = [0xA5A5_A5A5_A5A5_A5A5; 16];
     let mut ctx = SmirContext::new_x86_64();
@@ -785,6 +821,16 @@ fn x86_fma_models_daz_ftz_overflow_underflow_precision_and_zero_sign() {
         (0x8000_0000, 0)
     );
     assert_eq!(run32(0x1F80, 0x3F80_0000, 0x3F80_0000, 0xBF80_0000), (0, 0));
+    // A zero product leaves the exact denormal accumulator as the sum. FTZ
+    // flushes it like any other denormal result.
+    assert_eq!(
+        run32(0x1F80, 0, 0x3F80_0000, 0x8000_0001),
+        (0x8000_0001, 1 << 1)
+    );
+    assert_eq!(
+        run32(0x9F80, 0, 0x3F80_0000, 0x8000_0001),
+        (0x8000_0000, (1 << 1) | (1 << 4) | (1 << 5))
+    );
 
     let run64 = |mxcsr, first, second, accumulator| {
         run(VecElementType::F64, 64, mxcsr, first, second, accumulator)

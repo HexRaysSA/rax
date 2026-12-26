@@ -133,6 +133,51 @@ fn memory_operands_wrap_at_4gib() {
     }
 }
 
+/// BT, BTS, BTR and BTC with a bit offset in a register address the word at
+/// "Effective Address + (4 * (BitOffset DIV 32))" (SDM Vol. 2A, BT).
+#[test]
+fn bit_strings_wrap_at_4gib() {
+    const BIT: u64 = 2;
+    const { assert!(RIGHT & (1 << BIT) != 0 && WRONG & (1 << BIT) == 0) };
+    for mode in NOT_64 {
+        // The base, the bit offset and the address of the word.
+        for (base, bit_offset, word) in [
+            (0xFFFF_FFF0, 0x100 + BIT, 0x10),
+            (0x10, 0xFFFF_FF00 + BIT, 0xFFFF_FFF0),
+        ] {
+            // The opcode and the change of the tested bit.
+            for (opcode, set, cleared) in [
+                (0xA3, 0, 0),
+                (0xAB, 1 << BIT, 0),
+                (0xB3, 0, 1 << BIT),
+                (0xBB, 0, 1 << BIT),
+            ] {
+                for prefix in [None, Some(0x66), Some(0xF0)] {
+                    if opcode == 0xA3 && prefix == Some(0xF0) {
+                        continue;
+                    }
+                    let mut code = Vec::from_iter(prefix);
+                    code.extend([0x0F, opcode, 0x0B]);
+                    let label = format!("{mode:?} {code:02x?} base {base:#x}");
+                    let (mut v, m) = vcpu(mode, &code);
+                    v.regs.rbx = base;
+                    v.regs.rcx = bit_offset;
+                    put(&m, word, RIGHT);
+                    if word < 0x1_0000 {
+                        put(&m, word + (1 << 32), WRONG);
+                    }
+                    step(&mut v, &label);
+                    assert_eq!(v.regs.rflags & 1, 1, "{label}: CF");
+                    assert_eq!(get(&m, word), (RIGHT | set) & !cleared, "{label}");
+                    if word < 0x1_0000 {
+                        assert_eq!(get(&m, word + (1 << 32)), WRONG, "{label}");
+                    }
+                }
+            }
+        }
+    }
+}
+
 #[test]
 fn the_stack_wraps_at_4gib() {
     for mode in NOT_64 {

@@ -351,9 +351,9 @@ fn selector_query_helper_rolls_back_every_replayed_probe_and_rejects_bad_encodin
             true,
         ),
         (
-            "compatibility mode",
+            "64-bit destination in compatibility mode",
             0x10,
-            query_encoding(X86SelectorQueryAccess::Limit, 1, 1),
+            query_encoding(X86SelectorQueryAccess::Limit, 1, 2),
             0x1000,
             true,
             1,
@@ -618,36 +618,50 @@ fn direct_selector_query_lock_and_mode_checks_precede_memory() {
 }
 
 #[test]
-fn direct_selector_query_compatibility_uses_lma_type_rules_and_stays_out_of_jit() {
+fn selector_query_outside_64_bit_mode_uses_the_type_rules_of_efer_lma() {
     let code = [0x0F, 0x03, 0xC8, 0xF4]; // LSL ECX,AX
+    // A 16-bit TSS exists only without IA-32e mode.
     let descriptor = system_descriptor(0x1, 0, false, 0x34567, 0);
-    let memory = memory_with_code(&code);
-    install_system_descriptor(&memory, &descriptor);
+    let sentinel = 0xDEAD_BEEF;
 
-    let mut legacy = test_vcpu(memory.clone());
-    legacy.sregs.efer = 0;
-    legacy.sregs.cs.l = false;
-    legacy.sregs.cs.db = true;
-    legacy.regs.rax = 0x10;
-    legacy.regs.rcx = 0xA5A5_5A5A_DEAD_BEEF;
-    assert!(legacy.step().unwrap().is_none());
-    assert_eq!(legacy.regs.rcx, expanded_limit(descriptor_low(&descriptor)));
-    assert_ne!(legacy.regs.rflags & flags::bits::ZF, 0);
+    for (name, legacy) in [("legacy", true), ("compatibility", false)] {
+        let vcpu = || {
+            let memory = memory_with_code(&code);
+            install_system_descriptor(&memory, &descriptor);
+            let mut vcpu = test_vcpu(memory);
+            if legacy {
+                vcpu.sregs.efer = 0;
+            }
+            vcpu.sregs.cs.l = false;
+            vcpu.sregs.cs.db = true;
+            vcpu.regs.rax = 0x10;
+            vcpu.regs.rcx = sentinel;
+            vcpu.regs.rflags |= u64::from(!legacy) * flags::bits::ZF;
+            vcpu
+        };
+        let mut direct = vcpu();
+        assert!(direct.step().unwrap().is_none(), "{name}");
+        direct.materialize_flags();
+        let zf = direct.regs.rflags & flags::bits::ZF;
+        if legacy {
+            assert_eq!(direct.regs.rcx, expanded_limit(descriptor_low(&descriptor)));
+            assert_ne!(zf, 0);
+        } else {
+            assert_eq!(direct.regs.rcx, sentinel);
+            assert_eq!(zf, 0);
+        }
 
-    let sentinel = 0xA5A5_5A5A_DEAD_BEEF;
-    let mut compatibility = test_vcpu(memory);
-    compatibility.sregs.cs.l = false;
-    compatibility.sregs.cs.db = true;
-    compatibility.regs.rax = 0x10;
-    compatibility.regs.rcx = sentinel;
-    compatibility.regs.rflags |= flags::bits::ZF;
-    assert!(
-        compatibility.jit_compile_region().unwrap().is_none(),
-        "compatibility-mode LSL must retain direct execution"
-    );
-    assert!(compatibility.step().unwrap().is_none());
-    assert_eq!(compatibility.regs.rcx, sentinel);
-    assert_eq!(compatibility.regs.rflags & flags::bits::ZF, 0);
+        let mut native = vcpu();
+        native.set_jit_mem(true);
+        let region = native.jit_compile_region().unwrap().expect(name);
+        native.jit_run_region(&region);
+        native.materialize_flags();
+        assert_eq!(
+            format!("{:x?}", native.regs),
+            format!("{:x?}", direct.regs),
+            "{name}"
+        );
+    }
 }
 
 #[test]

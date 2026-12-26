@@ -19,6 +19,7 @@ pub fn cache_maintenance(vcpu: &mut X86_64Vcpu, ctx: &mut InsnContext) -> Result
         return super::control_regs::raise_gp0(vcpu);
     }
     std::sync::atomic::fence(std::sync::atomic::Ordering::SeqCst);
+    vcpu.serialize_instructions();
     vcpu.regs.rip = vcpu.regs.rip.wrapping_add(ctx.cursor as u64);
     Ok(None)
 }

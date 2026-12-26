@@ -971,8 +971,8 @@ host with `cargo test -p rax-smir abi::hexagon`.
 | RISC-V registers and callback results in `runtime/mod.rs` | `abi/riscv/registers.rs` |
 
 The previous Rust modules remain available through `rax::smir::lower`.
-Both targets separate register access, integer operations, memory,
-atomics and helper calls. Run `cargo test -p rax-smir abi::riscv` for
+Both targets use the region compiler in `lower/cross/riscv/engine/`, and
+their directories hold the host assemblers. Run `cargo test -p rax-smir abi::riscv` for
 layout checks. Use `--test riscv_smir_aarch64_jit` on AArch64 or
 `--test riscv_smir_x86_jit` on x86-64 with `cargo test -p rax` for
 native execution.

@@ -22,7 +22,7 @@ use rax_backend::emulator::platform::{ArmCluster, RiscvPlatform};
 use rax_backend::kvm::KvmVm;
 use rax_contracts::Vm;
 use rax_core::error::{Error, Result};
-use rax_core::sync::VcpuKick;
+use rax_core::sync::{VcpuKick, kick_bits};
 use rax_core::timing::TimingContext;
 use rax_devices::bus::{IoBus, IoDevice, MmioBus, MmioRange};
 use rax_devices::interrupt::lapic::{IpiRequest, IpiTarget, LAPIC_BASE, LAPIC_SIZE, LocalApic};
@@ -58,6 +58,21 @@ use devices::bus_owner::BusOwner;
 use devices::pci::PciDevices;
 use devices::{mmio, port_io};
 use interrupts::serial::publish_native_serial_irq;
+
+/// The requests to a vCPU that end with the start of its next slice, of
+/// [`kick_bits::RUN_NOTIFICATIONS`].
+///
+/// A software x86 vCPU shares its kick with the VM and drops replaced code and
+/// host pointers for stores only when it finds these requests itself. The VM
+/// leaves them there, because they can come while the vCPU does not run. All
+/// other vCPUs learn of both from counters.
+fn slice_notifications(arch: ArchKind, backend: BackendKind) -> u32 {
+    if arch == ArchKind::X86_64 && backend == BackendKind::Emulator {
+        kick_bits::RUN_NOTIFICATIONS & !(kick_bits::SMC | kick_bits::TLB)
+    } else {
+        kick_bits::RUN_NOTIFICATIONS
+    }
+}
 
 pub struct Vmm {
     timing_context: Arc<TimingContext>,

@@ -1024,21 +1024,32 @@ fn lift_evex_vpconflict_covers_shapes_prefix_memory_masks_and_invalids() {
             zeroing: true,
         }
     ));
+    // The opmask does not suppress faults (exception class E4NF), so that the
+    // complete operand is read.
     let memory = lift_single(&[0x62, 0xF2, 0x7D, 0x89, 0xC4, 0x00]).unwrap();
-    assert_eq!(
-        memory
-            .ops
-            .iter()
-            .filter(|op| matches!(
-                op.kind,
-                OpKind::PredLoad {
-                    width: MemWidth::B4,
-                    ..
-                }
-            ))
-            .count(),
-        4
-    );
+    assert!(memory.ops.iter().any(|op| matches!(
+        op.kind,
+        OpKind::VLoad {
+            width: VecWidth::V128,
+            ..
+        }
+    )));
+    let broadcast = lift_single(&[0x62, 0xF2, 0x7D, 0x99, 0xC4, 0x00]).unwrap();
+    assert!(broadcast.ops.iter().any(|op| matches!(
+        op.kind,
+        OpKind::Load {
+            width: MemWidth::B4,
+            ..
+        }
+    )));
+    for lifted in [&memory, &broadcast] {
+        assert!(
+            lifted
+                .ops
+                .iter()
+                .all(|op| !matches!(op.kind, OpKind::PredLoad { .. }))
+        );
+    }
     for bytes in [
         &[0xC4, 0xE2, 0x7D, 0xC4, 0xC1][..],
         &[0x62, 0xA2, 0x75, 0x8A, 0xC4, 0xCA][..],

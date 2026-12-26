@@ -15,7 +15,7 @@ use crate::{
 use rax_smir::ir::ops::{SmirOp, X86StackFlagsKind};
 use rax_smir::ir::types::OpId;
 use rax_smir::ir::{SmirBlock, SmirFunction, X86InstructionBytes};
-use rax_smir::lift::x86_64::X86_64Lifter;
+use rax_smir::lift::x86_64::{X86_64Lifter, X86LiftMode};
 use rax_smir::lift::{LiftContext, SmirLifter};
 use rax_smir::optimize::{OptLevel, optimize_function};
 
@@ -57,7 +57,12 @@ fn lift(bytes: &[u8]) -> SmirFunction {
 }
 
 fn encoding(function: &SmirFunction) -> Option<X86StackFlagsEncoding> {
-    x86_stack_flags_encoding(&function.blocks[0], 0, &function.x86_instruction_bytes)
+    x86_stack_flags_encoding(
+        &function.blocks[0],
+        0,
+        &function.x86_instruction_bytes,
+        X86LiftMode::Mode64,
+    )
 }
 
 fn admitted(function: &SmirFunction, allow_mem: bool) -> bool {
@@ -132,11 +137,14 @@ fn all_scanner_images_are_exactly_admitted_and_lowered() {
             assert!(lower(&function, true, false).is_err(), "{bytes:02X?}");
             let code = lower(&function, true, true)
                 .unwrap_or_else(|error| panic!("{bytes:02X?}: {error:?}"));
+            // Only PUSHFQ has an inline form for every state of the CPU.
+            let needs_helper = opcode == 0x9D || decoded.width == OpWidth::W16;
             let helper_offset = X86_GUEST_STACK_FLAGS_FN_OFFSET.to_le_bytes();
-            assert!(
+            assert_eq!(
                 code.windows(helper_offset.len())
                     .any(|window| window == helper_offset),
-                "{bytes:02X?}: helper offset missing"
+                needs_helper,
+                "{bytes:02X?}: helper call"
             );
             images += 1;
         }

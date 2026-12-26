@@ -109,7 +109,7 @@ pub(crate) fn cmpccxadd(
 
 /// XADD r/m8, r8 (0x0F 0xC0) - Exchange and Add
 pub fn xadd_rm8_r8(vcpu: &mut X86_64Vcpu, ctx: &mut InsnContext) -> Result<Option<VcpuExit>> {
-    let has_rex = ctx.rex.is_some();
+    let has_rex = ctx.has_any_rex();
     let (reg, rm, is_memory, addr, _) = vcpu.decode_modrm(ctx)?;
     let src = vcpu.get_reg8(reg, has_rex) as u8;
 
@@ -197,7 +197,7 @@ pub fn xadd_rm_r(vcpu: &mut X86_64Vcpu, ctx: &mut InsnContext) -> Result<Option<
 
 /// CMPXCHG r/m8, r8 (0x0F 0xB0) - Compare and Exchange
 pub fn cmpxchg_rm8_r8(vcpu: &mut X86_64Vcpu, ctx: &mut InsnContext) -> Result<Option<VcpuExit>> {
-    let has_rex = ctx.rex.is_some();
+    let has_rex = ctx.has_any_rex();
     let (reg, rm, is_memory, addr, _) = vcpu.decode_modrm(ctx)?;
     let src = vcpu.get_reg8(reg, has_rex) as u8;
     let al = (vcpu.regs.rax & 0xFF) as u8;
@@ -210,9 +210,9 @@ pub fn cmpxchg_rm8_r8(vcpu: &mut X86_64Vcpu, ctx: &mut InsnContext) -> Result<Op
     } else if is_memory {
         let dst = vcpu.mmu.read_u8(addr, &vcpu.sregs)?;
         let ok = al == dst;
-        if ok {
-            vcpu.mmu.write_u8(addr, src, &vcpu.sregs)?;
-        }
+        // Both comparison outcomes issue a write cycle.
+        let new = if ok { src } else { dst };
+        vcpu.mmu.write_u8(addr, new, &vcpu.sregs)?;
         (dst, ok)
     } else {
         let dst = vcpu.get_reg8(rm, has_rex) as u8;
@@ -255,9 +255,9 @@ pub fn cmpxchg_rm_r(vcpu: &mut X86_64Vcpu, ctx: &mut InsnContext) -> Result<Opti
     } else if is_memory {
         let dst = vcpu.read_mem(addr, op_size)?;
         let ok = rax == dst;
-        if ok {
-            vcpu.write_mem(addr, src, op_size)?;
-        }
+        // Both comparison outcomes issue a write cycle.
+        let new = if ok { src } else { dst };
+        vcpu.write_mem(addr, new, op_size)?;
         (dst, ok)
     } else {
         let dst = vcpu.get_reg(rm, op_size);

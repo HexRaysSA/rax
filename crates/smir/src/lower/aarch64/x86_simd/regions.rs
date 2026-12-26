@@ -1,0 +1,169 @@
+//! Tests of what vector instructions of a region learn from the ones before.
+
+use std::collections::{HashMap, HashSet};
+
+use crate::ir::ops::{OpKind, SmirOp};
+use crate::ir::types::{BlockId, Condition, FunctionId, OpId, SourceArch, VReg, VirtualId};
+use crate::ir::{SmirBlock, SmirFunction, Terminator, X86InstructionBytes};
+use crate::lift::x86_64::X86_64Lifter;
+use crate::lift::{LiftContext, SmirLifter};
+use crate::lower::aarch64::{ResolvedTsoStrategy, X86A64RegionOptions, lower_x86_region};
+
+use super::host_has_afp;
+
+const VADDSD_XMM0_XMM0_XMM1: &[u8] = &[0xC5, 0xFB, 0x58, 0xC1];
+const VADDPS_YMM0_YMM0_YMM1: &[u8] = &[0xC5, 0xFC, 0x58, 0xC1];
+const VMOVAPS_YMM2_YMM0: &[u8] = &[0xC5, 0xFC, 0x28, 0xD0];
+const VZEROALL: &[u8] = &[0xC5, 0xFC, 0x77];
+const ADDSD_XMM0_XMM1: &[u8] = &[0xF2, 0x0F, 0x58, 0xC1];
+const PSHUFB_XMM0_XMM1: &[u8] = &[0x66, 0x0F, 0x38, 0x00, 0xC1];
+const POPCNT_EAX_ECX: &[u8] = &[0xF3, 0x0F, 0xB8, 0xC1];
+const DEC_ECX: &[u8] = &[0xFF, 0xC9];
+
+/// The host instructions of a region with `instructions` in one line. With
+/// `is_loop`, JNZ to the first of them follows.
+fn region(instructions: &[&[u8]], is_loop: bool) -> Vec<u32> {
+    const ENTRY: u64 = 0x1000;
+    const JNZ: &[u8] = &[0x75, 0x80];
+    let mut lifter = X86_64Lifter::strict();
+    let mut context = LiftContext::new(SourceArch::X86_64);
+    let mut function = SmirFunction::new(FunctionId(0), BlockId(0), ENTRY);
+    function.attrs.x86_instruction_retirement = true;
+    let mut pc = ENTRY;
+    let mut add_block = |id: BlockId, bytes: &[u8], ops: Vec<SmirOp>, terminator: Terminator| {
+        let mut block = SmirBlock::new(id, pc);
+        block.ops = ops;
+        block.terminator = terminator;
+        function.add_block(block);
+        let source = X86InstructionBytes::new(bytes).expect("a valid length");
+        function.x86_instruction_bytes.insert((id, pc), source);
+        pc += bytes.len() as u64;
+        pc
+    };
+    let mut next_pc = ENTRY;
+    for (id, bytes) in (0..).zip(instructions) {
+        let result = lifter.lift_insn(next_pc, bytes, &mut context);
+        let ops = result.expect("the lifter knows the instruction").ops;
+        let target = BlockId(id + 1);
+        next_pc = add_block(BlockId(id), bytes, ops, Terminator::Branch { target });
+    }
+    let mut end = BlockId(instructions.len() as u32);
+    if is_loop {
+        let cond = VReg::Virtual(VirtualId(0));
+        let kind = OpKind::TestCondition {
+            dst: cond,
+            cond: Condition::Ne,
+        };
+        let exit = BlockId(end.0 + 1);
+        let terminator = Terminator::CondBranch {
+            cond,
+            true_target: BlockId(0),
+            false_target: exit,
+        };
+        next_pc = add_block(
+            end,
+            JNZ,
+            vec![SmirOp::new(OpId(0), next_pc, kind)],
+            terminator,
+        );
+        end = exit;
+    }
+    let options = X86A64RegionOptions {
+        exits: HashMap::from([(end, next_pc)]),
+        callouts: HashSet::new(),
+        no_memory: false,
+        no_control_transfer: false,
+        mode32: false,
+        apx: false,
+        tbm: false,
+        tso: ResolvedTsoStrategy::default(),
+        jump_cache: true,
+        exact_fp: false,
+    };
+    let region = lower_x86_region(&function, &options).expect("the region has code");
+    assert!(region.refusals.is_empty(), "{:?}", region.refusals);
+    let words = region.code.chunks_exact(4);
+    words
+        .map(|word| u32::from_le_bytes(word.try_into().unwrap()))
+        .collect()
+}
+
+/// Number of host instructions that `next` adds to a region.
+fn added(first: &[&[u8]], next: &[u8]) -> usize {
+    let extended = [first, &[next]].concat();
+    region(&extended, false).len() - region(first, false).len()
+}
+
+/// The host instructions from the target of the branch that ends an iteration
+/// up to this branch.
+fn iteration(instructions: &[&[u8]]) -> Vec<u32> {
+    let code = region(instructions, true);
+    let (end, distance) = code
+        .iter()
+        .enumerate()
+        .filter(|(_, word)| *word & 0xfc00_0000 == 0x1400_0000)
+        .map(|(index, word)| (index, ((word << 6) as i32 >> 6) as isize))
+        .find(|(_, distance)| *distance < 0)
+        .expect("the loop has a branch to its head");
+    code[end.checked_add_signed(distance).unwrap()..end].to_vec()
+}
+
+/// Loads of 16 bytes from the register state or from the constants.
+fn vector_loads(code: &[u32]) -> usize {
+    let is_load = |word: &&u32| {
+        let is_field = *word & 0xffc0_03e0 == 0x3dc0_0380;
+        let is_constant = *word & 0xff00_0000 == 0x9c00_0000;
+        is_field || is_constant
+    };
+    code.iter().filter(is_load).count()
+}
+
+#[test]
+fn a_register_is_cleared_once() {
+    // VADDSD clears three parts, and VMOVAPS reads one of them.
+    let again = added(&[VADDSD_XMM0_XMM0_XMM1], VADDSD_XMM0_XMM0_XMM1);
+    assert_eq!(again, added(&[ADDSD_XMM0_XMM1], ADDSD_XMM0_XMM1));
+    assert!(added(&[ADDSD_XMM0_XMM1], VADDSD_XMM0_XMM0_XMM1) > again);
+    let copy = added(&[VADDSD_XMM0_XMM0_XMM1], VMOVAPS_YMM2_YMM0);
+    assert!(added(&[ADDSD_XMM0_XMM1], VMOVAPS_YMM2_YMM0) > copy);
+}
+
+#[test]
+fn a_register_is_loaded_once() {
+    if !host_has_afp() {
+        println!("SKIP: the numbers apply to hosts with FEAT_AFP");
+        return;
+    }
+    let loads = |instructions: &[&[u8]]| vector_loads(&region(instructions, false));
+    assert_eq!(loads(&[VADDPS_YMM0_YMM0_YMM1]), 2);
+    assert_eq!(loads(&[VADDPS_YMM0_YMM0_YMM1, VADDPS_YMM0_YMM0_YMM1]), 2);
+    assert_eq!(loads(&[VADDPS_YMM0_YMM0_YMM1, VMOVAPS_YMM2_YMM0]), 2);
+    assert_eq!(loads(&[VZEROALL, VADDPS_YMM0_YMM0_YMM1]), 0);
+    assert_eq!(loads(&[PSHUFB_XMM0_XMM1, PSHUFB_XMM0_XMM1]), 0);
+    // POPCNT overwrites the host register with the upper part of YMM0.
+    assert_eq!(loads(&[VMOVAPS_YMM2_YMM0, VMOVAPS_YMM2_YMM0]), 1);
+    let interrupted = [VMOVAPS_YMM2_YMM0, POPCNT_EAX_ECX, VMOVAPS_YMM2_YMM0];
+    assert_eq!(loads(&interrupted), 2);
+}
+
+#[test]
+fn a_loop_keeps_its_values_in_registers() {
+    if !host_has_afp() {
+        println!("SKIP: the numbers apply to hosts with FEAT_AFP");
+        return;
+    }
+    let vector_instructions = |code: &[u32]| {
+        let is_vector = |word: &&u32| *word >> 26 & 3 == 3;
+        code.iter().filter(is_vector).count()
+    };
+    // Two additions, a store, and a move of the upper part to the register that
+    // has it at the start of an iteration. The first iteration clears the rest.
+    let sum = iteration(&[VADDPS_YMM0_YMM0_YMM1, DEC_ECX]);
+    assert_eq!(vector_loads(&sum), 0);
+    assert_eq!(vector_instructions(&sum), 4);
+    let scalar_sum = iteration(&[VADDSD_XMM0_XMM0_XMM1, DEC_ECX]);
+    assert_eq!(vector_instructions(&scalar_sum), 1);
+    // AND with a constant in front of the table lookup.
+    let shuffle = iteration(&[PSHUFB_XMM0_XMM1, DEC_ECX]);
+    assert_eq!(vector_instructions(&shuffle), 2);
+}

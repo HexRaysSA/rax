@@ -56,7 +56,7 @@ pub(crate) fn scalbn_f64(x: f64, mut n: i64) -> f64 {
 
 pub(crate) fn fp16_fscale_with_fpcr(x: u16, n: i64, fpcr: u32) -> u16 {
     if let Some(nan) = fp16_nan2(x, x) {
-        return nan;
+        return fp_default_nan_with_fpcr(2, nan.into(), fpcr) as u16;
     }
     let xf = fp16_to_f64(x);
     let scaled = xf * exp2_f64(n.clamp(-1023, 1023) as i32);

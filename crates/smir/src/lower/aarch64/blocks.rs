@@ -17,6 +17,7 @@ impl Aarch64Lowerer {
         // source or destination can appear only in the last op of a match.
         // Keep private virtual intermediates eligible for fusion.
         for insn in block_ops.chunk_by(|a, b| a.guest_pc == b.guest_pc) {
+            self.begin_linked_instruction(insn);
             if insn.iter().any(|op| {
                 op.kind
                     .source_vregs()
@@ -24,9 +25,7 @@ impl Aarch64Lowerer {
                     .chain(op.kind.dests())
                     .any(Self::is_state_backed_gpr)
             }) {
-                for op in insn {
-                    self.lower_op(op)?;
-                }
+                self.lower_state_backed_ops(insn)?;
             } else {
                 self.lower_fusible_ops(insn)?;
             }
@@ -34,105 +33,95 @@ impl Aarch64Lowerer {
         Ok(())
     }
 
+    /// Lower one guest instruction that names registers without a host register
+    /// of their own. Its operations can be fused if all these have a home.
+    fn lower_state_backed_ops(&mut self, insn: &[SmirOp]) -> Result<(), LowerError> {
+        let homed: Option<Vec<SmirOp>> =
+            insn.iter().map(|op| self.with_register_homes(op)).collect();
+        let state_backed = |op: &SmirOp| {
+            op.kind
+                .source_vregs()
+                .into_iter()
+                .chain(op.kind.dests())
+                .any(Self::is_state_backed_gpr)
+        };
+        match homed {
+            Some(ops) if !ops.iter().any(state_backed) => self.lower_fusible_ops(&ops),
+            _ => insn.iter().try_for_each(|op| self.lower_op(op)),
+        }
+    }
+
     fn lower_fusible_ops(&mut self, block_ops: &[SmirOp]) -> Result<(), LowerError> {
-        let op_end = block_ops.len();
-        let mut idx = 0;
-        while idx < op_end {
-            let ops = &block_ops[idx..op_end];
-            if let Some(consumed) = self.try_lower_exact_fusion(ops)? {
-                idx += consumed;
-                continue;
-            }
-            // Memory-fusion peepholes emit INLINE native loads/stores at the raw
-            // guest address — correct only when NOT routing memory through the
-            // MMU helpers. Skip them in mem_helpers mode so Load/Store reach the
-            // call-out path in lower_op.
-            if !self.mem_helpers {
-                if let Some(consumed) = self.try_lower_fused_signed_load_w(ops)? {
-                    idx += consumed;
-                    continue;
+        let mut rest = block_ops;
+        while let Some(op) = rest.first() {
+            let start = self.code.position();
+            let fused = match self.try_lower_fused_sequence(rest) {
+                // Most sequences name host registers. A temporary value of an
+                // earlier instruction can be on the stack.
+                Err(LowerError::InvalidRegister(_)) if self.hybrid_state_regs => None,
+                fused => fused?,
+            };
+            let consumed = match fused {
+                Some(consumed) if !self.loses_a_value(&rest[..consumed]) => consumed,
+                _ => {
+                    self.code.truncate(start);
+                    self.lower_op(op)?;
+                    1
                 }
-                if let Some(consumed) = self.try_lower_fused_ldpsw_pair(ops)? {
-                    idx += consumed;
-                    continue;
-                }
-                if let Some(consumed) = self.try_lower_fused_mem_indexed(ops)? {
-                    idx += consumed;
-                    continue;
-                }
-                if let Some(consumed) = self.try_lower_fused_pair_indexed(ops)? {
-                    idx += consumed;
-                    continue;
-                }
-                if let Some(consumed) = self.try_lower_fused_mem_reg_offset(ops)? {
-                    idx += consumed;
-                    continue;
-                }
-                if let Some(consumed) = self.try_lower_fused_ldclr(ops)? {
-                    idx += consumed;
-                    continue;
-                }
-            }
-            if let Some(consumed) = self.try_lower_fused_extract(ops)? {
-                idx += consumed;
-                continue;
-            }
-            if let Some(consumed) = self.try_lower_fused_rev16(ops)? {
-                idx += consumed;
-                continue;
-            }
-            if let Some(consumed) = self.try_lower_fused_rev32(ops)? {
-                idx += consumed;
-                continue;
-            }
-            if let Some(consumed) = self.try_lower_fused_bitfield_insert_zero(ops)? {
-                idx += consumed;
-                continue;
-            }
-            if let Some(consumed) = self.try_lower_fused_bitfield_insert_low(ops)? {
-                idx += consumed;
-                continue;
-            }
-            if let Some(consumed) = self.try_lower_fused_cls(ops)? {
-                idx += consumed;
-                continue;
-            }
-            if let Some(consumed) = self.try_lower_fused_flagm(ops)? {
-                idx += consumed;
-                continue;
-            }
-            if let Some(consumed) = self.try_lower_fused_sysreg_access(ops)? {
-                idx += consumed;
-                continue;
-            }
-            if let Some(consumed) = self.try_lower_fused_cond_compare(ops)? {
-                idx += consumed;
-                continue;
-            }
-            if let Some(consumed) = self.try_lower_fused_select(ops)? {
-                idx += consumed;
-                continue;
-            }
-            if let Some(consumed) = self.try_lower_fused_vector_inverted_logic(ops)? {
-                idx += consumed;
-                continue;
-            }
-            if let Some(consumed) = self.try_lower_fused_inverted_reg_logic(ops)? {
-                idx += consumed;
-                continue;
-            }
-            if let Some(consumed) = self.try_lower_fused_inverted_shifted_logic(ops)? {
-                idx += consumed;
-                continue;
-            }
-            self.lower_op(&block_ops[idx])?;
-            idx += 1;
+            };
+            rest = &rest[consumed..];
         }
         Ok(())
     }
 
+    /// Emit the first operations of `ops` as one sequence, and return their
+    /// number. Only the result of the last one is certain to be written.
+    fn try_lower_fused_sequence(&mut self, ops: &[SmirOp]) -> Result<Option<usize>, LowerError> {
+        type Attempt = fn(&mut Aarch64Lowerer, &[SmirOp]) -> Result<Option<usize>, LowerError>;
+        // These emit INLINE native loads/stores at the raw guest address, which is
+        // correct only when NOT routing memory through the MMU helpers. Skip them
+        // in mem_helpers mode so Load/Store reach the call-out path in lower_op.
+        const ACCESSES: [Attempt; 6] = [
+            Aarch64Lowerer::try_lower_fused_signed_load_w,
+            Aarch64Lowerer::try_lower_fused_ldpsw_pair,
+            Aarch64Lowerer::try_lower_fused_mem_indexed,
+            Aarch64Lowerer::try_lower_fused_pair_indexed,
+            Aarch64Lowerer::try_lower_fused_mem_reg_offset,
+            Aarch64Lowerer::try_lower_fused_ldclr,
+        ];
+        const COMPUTATIONS: [Attempt; 14] = [
+            Aarch64Lowerer::try_lower_fused_long_multiply,
+            Aarch64Lowerer::try_lower_fused_extract,
+            Aarch64Lowerer::try_lower_fused_rev16,
+            Aarch64Lowerer::try_lower_fused_rev32,
+            Aarch64Lowerer::try_lower_fused_bitfield_insert_zero,
+            Aarch64Lowerer::try_lower_fused_bitfield_insert_low,
+            Aarch64Lowerer::try_lower_fused_cls,
+            Aarch64Lowerer::try_lower_fused_flagm,
+            Aarch64Lowerer::try_lower_fused_sysreg_access,
+            Aarch64Lowerer::try_lower_fused_cond_compare,
+            Aarch64Lowerer::try_lower_fused_select,
+            Aarch64Lowerer::try_lower_fused_vector_inverted_logic,
+            Aarch64Lowerer::try_lower_fused_inverted_reg_logic,
+            Aarch64Lowerer::try_lower_fused_inverted_shifted_logic,
+        ];
+
+        if let Some(consumed) = self.try_lower_exact_fusion(ops)? {
+            return Ok(Some(consumed));
+        }
+        let accesses: &[Attempt] = if self.mem_helpers { &[] } else { &ACCESSES };
+        for attempt in accesses.iter().chain(&COMPUTATIONS) {
+            if let Some(consumed) = attempt(self, ops)? {
+                return Ok(Some(consumed));
+            }
+        }
+        Ok(None)
+    }
+
     pub(super) fn lower_block(&mut self, block: &SmirBlock) -> Result<(), LowerError> {
         self.block_offsets.insert(block.id, self.code.position());
+        self.block_pc = block.guest_pc;
+        self.begin_linked_block(block.id);
         // Frontier block: emit an exit stub instead of its body. Branches from
         // interior blocks land on the stub; the interpreter resumes at the
         // block's guest PC. (The block's ops are never executed natively — which

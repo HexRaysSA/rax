@@ -26,29 +26,32 @@ fn assert_interpreted(words: &[u32]) {
     }
 }
 
-/// The width and extension of every load of `word`, in order.
-fn loads(word: u32) -> Vec<(MemWidth, SignExtend)> {
-    let loads = lift(word).into_iter().filter_map(|op| match op {
-        OpKind::Load { width, sign, .. } => Some((width, sign)),
-        _ => None,
-    });
-    loads.collect()
-}
-
 #[test]
-fn load_pair_signed_word_reads_two_words() {
+fn load_pair_signed_word_is_one_access_to_two_words() {
     for word in [
         0x6940_0c22, // ldpsw x2, x3, [x1]
         0x68c1_0c22, // ldpsw x2, x3, [x1], #8
         0x69c1_0c22, // ldpsw x2, x3, [x1, #8]!
         0x6940_0422, // ldpsw x2, x1, [x1]
+        0x6940_0821, // ldpsw x1, x2, [x1]
         0x6940_0fff, // ldpsw xzr, x3, [sp]
     ] {
-        let word_load = (MemWidth::B4, SignExtend::Sign);
-        assert_eq!(loads(word), [word_load, word_load], "{word:#010x}");
+        let ops = lift(word);
+        let accesses: Vec<_> = ops.iter().filter(|op| op.reads_memory()).collect();
+        let [OpKind::LoadPair { dst1, dst2, .. }] = accesses[..] else {
+            panic!("{word:#010x}: {ops:?}");
+        };
+        let extended = ops.iter().filter_map(|op| match op {
+            OpKind::SignExtend {
+                src,
+                from_width: OpWidth::W32,
+                to_width: OpWidth::W64,
+                ..
+            } => Some(src),
+            _ => None,
+        });
+        assert!(extended.eq([dst1, dst2]), "{word:#010x}: {ops:?}");
     }
-    // ldpsw x1, x2, [x1]: the second load would use the new X1.
-    assert_interpreted(&[0x6940_0821]);
 }
 
 #[test]

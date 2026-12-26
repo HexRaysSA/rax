@@ -1,0 +1,702 @@
+//! What a native region does with each guest instruction.
+//!
+//! The region compiler asks the planner for one instruction at a time. The
+//! answer depends only on the instruction, its address and CPU state that is
+//! part of the region's cache key, so a census of the instruction set can ask
+//! the same questions without compiling a region.
+
+use std::sync::OnceLock;
+
+use super::words::{
+    is_branch, is_interpreted_system, is_synchronization_barrier, is_unprivileged_pair,
+    keeps_sp_aligned, leaves_stream, lifted_word, sets_branch_type,
+};
+use super::*;
+use rax_smir::ir::flags::FlagUpdate;
+use rax_smir::ir::ops::{ArmRuntimeOp, OpKind, SmirOp};
+use rax_smir::ir::types::{Address, ArchReg, ArmReg, OpId, OpWidth, SourceArch, SrcOperand, VReg};
+use rax_smir::lift::arm::aarch64::Aarch64Lifter;
+use rax_smir::lift::{ControlFlow, LiftContext, SmirLifter};
+
+/// Who executes an instruction of a region.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
+pub(super) enum Execution {
+    /// Native code, which may call a helper for the operation.
+    Native,
+    /// The interpreter, called from native code. The region continues after it.
+    Callout,
+    /// The interpreter, after the region ended at the instruction.
+    Exit,
+}
+
+/// One guest instruction of a region.
+#[derive(Clone, Debug)]
+pub(super) struct PlannedInstruction {
+    pub(super) raw: u32,
+    /// Empty unless the instruction executes natively.
+    pub(super) ops: Vec<SmirOp>,
+    pub(super) flow: ControlFlow,
+    pub(super) execution: Execution,
+    pub(super) stack_guard: Option<StackGuard>,
+    /// The PSTATE.BTYPE that the instruction leaves in the CPU.
+    pub(super) branch_type: u8,
+}
+
+/// A check before an instruction that may leave SP misaligned. Native code
+/// accesses memory through SP without checking its alignment, so it must not
+/// continue with a misaligned one.
+#[derive(Clone, Debug)]
+pub(super) struct StackGuard {
+    /// Computes `misaligned` without side effects.
+    pub(super) ops: Vec<SmirOp>,
+    /// Not zero if the instruction would leave SP misaligned.
+    pub(super) misaligned: VReg,
+}
+
+impl PlannedInstruction {
+    /// An instruction that the interpreter executes as `execution` says.
+    fn interpreted(raw: u32, execution: Execution) -> Self {
+        Self {
+            raw,
+            ops: Vec::new(),
+            flow: ControlFlow::NextInsn,
+            execution,
+            stack_guard: None,
+            branch_type: 0,
+        }
+    }
+
+    /// Whether native code has the interpreter execute the instruction every
+    /// time. The interpreter computes an authentication code only if the table of
+    /// results has none.
+    #[cfg(test)]
+    pub(super) fn calls_interpreter(&self) -> bool {
+        use rax_smir::abi::aarch64::pauth_results::A64PauthLookup;
+
+        self.ops.iter().any(|op| match op.kind {
+            OpKind::ArmRuntime(ArmRuntimeOp::Execute { raw, .. }) => {
+                A64PauthLookup::of(raw).is_none()
+            }
+            _ => false,
+        })
+    }
+
+    /// Whether native code calls a helper whenever it executes the instruction.
+    #[cfg(all(test, target_arch = "aarch64"))]
+    pub(super) fn calls_helper(&self) -> bool {
+        // Atomic operations are inline as `ArmHostAccess` only.
+        self.ops.iter().any(|op| {
+            matches!(
+                op.kind,
+                OpKind::AtomicLoad { .. }
+                    | OpKind::AtomicStore { .. }
+                    | OpKind::AtomicRmw { .. }
+                    | OpKind::Cas { .. }
+                    | OpKind::CasPair { .. }
+                    | OpKind::LoadExclusive { .. }
+                    | OpKind::StoreExclusive { .. }
+            )
+        })
+    }
+
+    /// Whether native code calls a helper whenever it executes the instruction.
+    /// That depends on the operands and on the extensions of the host, so the
+    /// lowerer has to compile the operations.
+    #[cfg(all(test, target_arch = "x86_64"))]
+    pub(super) fn calls_helper(&self) -> bool {
+        use rax_smir::ir::types::{BlockId, FunctionId};
+        use rax_smir::ir::{SmirBlock, SmirFunction, Terminator};
+        use rax_smir::lower::SmirLowerer;
+        use rax_smir::lower::cross::arm::aarch64::x86_64::Aarch64X86_64Lowerer;
+
+        let Some(first) = self.ops.first() else {
+            return false;
+        };
+        let pc = first.guest_pc;
+        let entry = BlockId(0);
+        let mut block = SmirBlock::new(entry, pc);
+        block.ops = self.ops.clone();
+        block.terminator = Terminator::Return { values: Vec::new() };
+        let mut function = SmirFunction::new(FunctionId(0), entry, pc);
+        function.add_block(block);
+        let mut lowerer = Aarch64X86_64Lowerer::new();
+        lowerer.set_fast_tlb(true);
+        lowerer.set_atomic_helpers(true);
+        lowerer.set_atomic_pair_helpers(true);
+        // Regions are compiled for the value that FPCR has.
+        lowerer.set_fpcr(0);
+        lowerer.lower_function(&function).unwrap();
+        lowerer.hot_helper_calls() != 0
+    }
+
+    /// Whether native code writes a field of the CPU for the instruction, other
+    /// than those that hold the same registers as the register file.
+    pub(super) fn writes_cpu(&self) -> bool {
+        let status = super::system::aarch32_flags_field();
+        self.ops.iter().any(|op| match &op.kind {
+            OpKind::ArmRuntime(ArmRuntimeOp::Store { field, .. }) => *field != status,
+            OpKind::ArmRuntime(ArmRuntimeOp::Sequence(sequence)) => sequence.writes_fields(),
+            _ => false,
+        })
+    }
+}
+
+/// Plans the instructions of one region of `cpu`.
+pub(super) struct Planner<'a> {
+    cpu: &'a AArch64Cpu,
+    lifter: Aarch64Lifter,
+    context: LiftContext,
+    /// Whether `BR` and `BLR` set PSTATE.BTYPE.
+    branch_types: bool,
+    /// Whether accesses through SP check its alignment.
+    sp_checked: bool,
+    allow_memory: bool,
+}
+
+impl<'a> Planner<'a> {
+    pub(super) fn new(cpu: &'a AArch64Cpu) -> Self {
+        let mut lifter = Aarch64Lifter::new();
+        lifter.set_memory_tagging(cpu.config.features.has_mte());
+        lifter.set_alternate_fp(cpu.has_alternate_fp());
+        Self {
+            cpu,
+            lifter,
+            context: LiftContext::new(SourceArch::Aarch64),
+            branch_types: cpu.config.features.contains(ArmFeatures::BTI),
+            sp_checked: cpu.sp_alignment_enabled(),
+            allow_memory: cpu.execution.mem || std::env::var_os("RAX_JIT_NO_MEM").is_none(),
+        }
+    }
+
+    /// Whether native code may access guest memory.
+    pub(super) fn allows_memory(&self) -> bool {
+        self.allow_memory
+    }
+
+    /// Whether accesses through SP check its alignment.
+    pub(super) fn checks_sp(&self) -> bool {
+        self.sp_checked
+    }
+
+    /// Whether native code leaves a PSTATE.BTYPE in the CPU that is not 0.
+    pub(super) fn sets_branch_types(&self) -> bool {
+        self.branch_types
+    }
+
+    /// A new temporary of the region.
+    pub(super) fn temporary(&mut self) -> VReg {
+        self.context.alloc_vreg()
+    }
+
+    /// Decide how the region executes the instruction `raw` at `pc`.
+    pub(super) fn plan(&mut self, pc: u64, raw: u32) -> PlannedInstruction {
+        // Hints without effect on this CPU, such as the `PACIASP` that most
+        // kernel functions start with, are lifted as `NOP`.
+        let word = lifted_word(raw, self.cpu.config.features);
+        if leaves_stream(word) || self.cpu.check_instruction_entry(raw).is_err() {
+            return PlannedInstruction::interpreted(raw, Execution::Exit);
+        }
+        let interpreted = PlannedInstruction::interpreted(
+            raw,
+            if jit_strict_host() || is_branch(raw) {
+                Execution::Exit
+            } else {
+                Execution::Callout
+            },
+        );
+        self.plan_native(pc, raw, word).unwrap_or(interpreted)
+    }
+
+    /// Native code for `raw`. `word` is the word to lift in its place.
+    fn plan_native(&mut self, pc: u64, raw: u32, word: u32) -> Option<PlannedInstruction> {
+        use super::host::{general_access, host_instruction};
+        use super::sve::{Equivalent, equivalent};
+        use super::sve_predicates::predicate_operations;
+        use super::sve_vectors::vector_operation;
+        use super::system::{aarch32_flag_operations, system_operations};
+        use super::words::{is_ordinary_unprivileged_access, is_vector, traps_floating_point};
+
+        let native = |kinds: Vec<OpKind>| PlannedInstruction {
+            raw,
+            ops: kinds
+                .into_iter()
+                .map(|kind| SmirOp::new(OpId(0), pc, kind))
+                .collect(),
+            flow: ControlFlow::NextInsn,
+            execution: Execution::Native,
+            stack_guard: None,
+            branch_type: 0,
+        };
+        // The other CPUs of a cluster have to complete its TLBI and IC operations.
+        if self.cpu.is_smp() && is_synchronization_barrier(raw) {
+            return self.plan_execution(pc, raw);
+        }
+        // On x86-64, code is for one value of FPCR, so only the CPU changes it.
+        let system = is_interpreted_system(word)
+            || traps_floating_point(raw)
+                && (cfg!(target_arch = "x86_64") || self.cpu.fp_trapping_profile());
+        if system {
+            // A field access of the CPU is no memory access, but the
+            // maintenance by address is one.
+            let operations = system_operations(self.cpu, raw, || self.context.alloc_vreg())
+                .filter(|kinds| self.allow_memory || !kinds.iter().any(OpKind::reads_memory));
+            return match operations {
+                Some(kinds) if is_interpreted_system(word) => Some(native(kinds)),
+                _ => self.plan_execution(pc, raw),
+            };
+        }
+        if cfg!(target_arch = "x86_64") && self.cpu.alternates_fp() && is_vector(raw) {
+            return self.plan_execution(pc, raw);
+        }
+        if self.branch_types && sets_branch_type(raw) {
+            return self.plan_typed_branch(pc, raw);
+        }
+        // An AArch64 host executes the instruction itself. On x86-64, the SMIR of
+        // an instruction has the better code, except for scalar arithmetic with
+        // half precision.
+        let encoded =
+            |word| host_instruction(word).map(|operation| native(vec![OpKind::ArmHost(operation)]));
+        let is_scalar_half = raw & 0x7ec0_0000 == 0x1ec0_0000;
+        if (cfg!(target_arch = "aarch64") || is_scalar_half)
+            && let Some(planned) = encoded(raw)
+        {
+            return Some(planned);
+        }
+        match equivalent(raw, self.cpu.config.features) {
+            Some(Equivalent::Vector(word)) => {
+                let lifted = if cfg!(target_arch = "aarch64") {
+                    None
+                } else {
+                    self.plan_lifted(pc, raw, word)
+                };
+                return lifted
+                    .or_else(|| encoded(word))
+                    .or_else(|| self.plan_execution(pc, raw));
+            }
+            Some(Equivalent::Operation(kind)) => {
+                return if self.allow_memory || !matches!(kind, OpKind::ArmHostAccess(_)) {
+                    Some(native(vec![kind]))
+                } else {
+                    self.plan_execution(pc, raw)
+                };
+            }
+            None => {}
+        }
+        let features = self.cpu.config.features;
+        let temporary = || self.context.alloc_vreg();
+        let sve = predicate_operations(raw, features, temporary)
+            .or_else(|| Some(vec![vector_operation(raw, features)?]));
+        if let Some(kinds) = sve {
+            let accesses = |kind: &OpKind| kind.reads_memory() || kind.writes_memory();
+            return if self.allow_memory || !kinds.iter().any(accesses) {
+                Some(native(kinds))
+            } else {
+                self.plan_execution(pc, raw)
+            };
+        }
+        if self.allow_memory
+            && let Some(access) = general_access(raw)
+            && !(access.unprivileged && is_ordinary_unprivileged_access(self.cpu.current_el))
+            // Peers clear the monitor of the memory system only.
+            && !(access.is_exclusive() && self.cpu.jit_has_peers())
+        {
+            return Some(native(vec![OpKind::ArmHostAccess(access)]));
+        }
+        if !is_unprivileged_pair(raw)
+            && let Some(mut planned) = self
+                .plan_lifted(pc, raw, word)
+                .or_else(|| self.plan_host_access(pc, raw))
+        {
+            let flags = aarch32_flag_operations(raw, || self.context.alloc_vreg());
+            planned
+                .ops
+                .extend(flags.into_iter().map(|kind| SmirOp::new(OpId(0), pc, kind)));
+            return Some(planned);
+        }
+        encoded(raw).or_else(|| self.plan_execution(pc, raw))
+    }
+
+    /// Native code that lets the CPU execute `raw`, if [`ArmRuntimeOp`]
+    /// represents it.
+    fn plan_execution(&mut self, pc: u64, raw: u32) -> Option<PlannedInstruction> {
+        let is_branch = is_branch(raw);
+        let branch_type = if is_branch && self.branch_types {
+            self.branch_type(pc, raw)?
+        } else {
+            0
+        };
+        let target = is_branch.then(|| self.context.alloc_vreg());
+        let operation = ArmRuntimeOp::Execute { raw, target };
+        let valid = operation.valid();
+        let kind = OpKind::ArmRuntime(operation);
+        let native = valid && (self.allow_memory || !kind.reads_memory());
+        let mut kinds = vec![kind];
+        if branch_type != 0 {
+            // Native code that finds the authenticated address does not call the
+            // CPU, which otherwise records the type itself.
+            kinds.push(self.store_branch_type(branch_type));
+        }
+        native.then(|| PlannedInstruction {
+            raw,
+            ops: kinds
+                .into_iter()
+                .map(|kind| SmirOp::new(OpId(0), pc, kind))
+                .collect(),
+            flow: target.map_or(ControlFlow::NextInsn, |target| {
+                ControlFlow::IndirectBranch { target }
+            }),
+            execution: Execution::Native,
+            stack_guard: None,
+            branch_type,
+        })
+    }
+
+    /// Native code for `BR` or `BLR` that records the branch type, which is
+    /// compared with the instruction at the target.
+    fn plan_typed_branch(&mut self, pc: u64, raw: u32) -> Option<PlannedInstruction> {
+        let mut planned = self.plan_lifted(pc, raw, raw)?;
+        planned.branch_type = self.branch_type(pc, raw)?;
+        let kind = self.store_branch_type(planned.branch_type);
+        planned.ops.push(SmirOp::new(OpId(0), pc, kind));
+        Some(planned)
+    }
+
+    /// Whether a branch that sets PSTATE.BTYPE to `branch_type` may lead to
+    /// `target`. If not, the interpreter takes the Branch Target Exception.
+    pub(super) fn may_land(&self, target: u64, branch_type: u8) -> bool {
+        const BRANCH_TYPE: u64 = 0b11 << 10;
+        if branch_type == 0 {
+            return true;
+        }
+        let Some((_, guarded)) = self.cpu.jit_code_page(target & !0xfff) else {
+            return false;
+        };
+        let pstate = self.cpu.pstate_bits() & !BRANCH_TYPE | u64::from(branch_type) << 10;
+        let environment = self.cpu.pauth_environment();
+        let word = self.cpu.jit_peek_word(target);
+        !guarded
+            || word.is_some_and(|word| environment.check_entry(word, pstate, Some(true)).is_ok())
+    }
+
+    pub(super) fn store_branch_type(&self, branch_type: u8) -> OpKind {
+        OpKind::ArmRuntime(ArmRuntimeOp::Store {
+            src: VReg::Imm(i64::from(branch_type)),
+            field: super::system::branch_type_field(),
+        })
+    }
+
+    /// The PSTATE.BTYPE that the branch to a register `raw` at `pc` sets, with
+    /// or without authentication.
+    fn branch_type(&self, pc: u64, raw: u32) -> Option<u8> {
+        // The bits 21 and 22 are 0 for BR, 1 for BLR and 2 for RET.
+        let operation = raw >> 21 & 3;
+        if operation != 0 {
+            return Some(if operation == 1 { 0b10 } else { 0 });
+        }
+        let (_, guarded) = self.cpu.jit_code_page(pc & !0xfff)?;
+        let through_x16_or_x17 = matches!(raw >> 5 & 31, 16 | 17);
+        Some(if guarded && !through_x16_or_x17 {
+            0b11
+        } else {
+            0b01
+        })
+    }
+
+    /// Native code for the SMIR of `word`, which stands for `raw`.
+    fn plan_lifted(&mut self, pc: u64, raw: u32, word: u32) -> Option<PlannedInstruction> {
+        let lifted = self
+            .lifter
+            .lift_insn(pc, &word.to_le_bytes(), &mut self.context)
+            .ok()?;
+        let (mut ops, flow) = (lifted.ops, lifted.control_flow);
+        let stack_guard = if self.sp_checked && writes_sp(&ops) && !keeps_sp_aligned(raw) {
+            Some(self.guard_stack(pc, &ops)?)
+        } else {
+            None
+        };
+        let native = ensure_fault_precise_ops(&mut ops, &mut self.context)
+            && single_insn_host_safe(&ops, &flow, self.allow_memory);
+        native.then_some(PlannedInstruction {
+            raw,
+            ops,
+            flow,
+            execution: Execution::Native,
+            stack_guard,
+            branch_type: 0,
+        })
+    }
+
+    /// Native code that runs the vector load or store `raw` in its original
+    /// encoding.
+    fn plan_host_access(&mut self, pc: u64, raw: u32) -> Option<PlannedInstruction> {
+        if !self.allow_memory {
+            return None;
+        }
+        let operations = super::host::host_access(raw, pc, || self.context.alloc_vreg())?;
+        if self.sp_checked && !super::host::writeback_keeps_sp_aligned(&operations) {
+            return None;
+        }
+        Some(PlannedInstruction {
+            raw,
+            ops: operations
+                .into_iter()
+                .map(|kind| SmirOp::new(OpId(0), pc, kind))
+                .collect(),
+            flow: ControlFlow::NextInsn,
+            execution: Execution::Native,
+            stack_guard: None,
+            branch_type: 0,
+        })
+    }
+
+    /// The check that an instruction with the only operation `ops` needs because
+    /// it writes SP. Returns `None` if the new SP cannot be computed in advance.
+    fn guard_stack(&mut self, pc: u64, ops: &[SmirOp]) -> Option<StackGuard> {
+        let [op] = ops else {
+            return None;
+        };
+        let mut kind = op.kind.clone();
+        let destination = match &mut kind {
+            OpKind::Mov { dst, .. } => dst,
+            OpKind::Add { dst, flags, .. }
+            | OpKind::Sub { dst, flags, .. }
+            | OpKind::And { dst, flags, .. }
+            | OpKind::Or { dst, flags, .. }
+            | OpKind::Xor { dst, flags, .. }
+                if !flags.updates_any() =>
+            {
+                dst
+            }
+            _ => return None,
+        };
+        let stack_pointer = self.context.alloc_vreg();
+        let misaligned = self.context.alloc_vreg();
+        *destination = stack_pointer;
+        let test = OpKind::And {
+            dst: misaligned,
+            src1: stack_pointer,
+            src2: SrcOperand::Imm(0xf),
+            width: OpWidth::W64,
+            flags: FlagUpdate::None,
+        };
+        Some(StackGuard {
+            ops: vec![
+                SmirOp::new(OpId(0), pc, kind),
+                SmirOp::new(OpId(1), pc, test),
+            ],
+            misaligned,
+        })
+    }
+}
+
+/// Whether `RAX_JIT_STRICT_HOST` is set, which ends regions where they would
+/// otherwise call the interpreter.
+fn jit_strict_host() -> bool {
+    static STRICT: OnceLock<bool> = OnceLock::new();
+    *STRICT.get_or_init(|| std::env::var_os("RAX_JIT_STRICT_HOST").is_some())
+}
+
+/// Whether one lifted instruction writes SP.
+fn writes_sp(ops: &[SmirOp]) -> bool {
+    ops.iter().any(|op| {
+        op.kind
+            .dests()
+            .contains(&VReg::Arch(ArchReg::Arm(ArmReg::Sp)))
+    })
+}
+
+fn op_writes_flags(kind: &OpKind) -> bool {
+    match kind {
+        OpKind::Add { flags, .. }
+        | OpKind::Sub { flags, .. }
+        | OpKind::Adc { flags, .. }
+        | OpKind::Sbb { flags, .. }
+        | OpKind::Neg { flags, .. }
+        | OpKind::Inc { flags, .. }
+        | OpKind::Dec { flags, .. }
+        | OpKind::MulU { flags, .. }
+        | OpKind::MulS { flags, .. }
+        | OpKind::And { flags, .. }
+        | OpKind::Or { flags, .. }
+        | OpKind::Xor { flags, .. }
+        | OpKind::AndNot { flags, .. }
+        | OpKind::Shl { flags, .. }
+        | OpKind::Shr { flags, .. }
+        | OpKind::Sar { flags, .. }
+        | OpKind::Rol { flags, .. }
+        | OpKind::Ror { flags, .. } => flags.updates_any(),
+        OpKind::Cmp { .. }
+        | OpKind::Cmn { .. }
+        | OpKind::Test { .. }
+        | OpKind::FCmp { .. }
+        | OpKind::WriteFlags { .. }
+        | OpKind::WriteSysReg { .. }
+        | OpKind::SetCF { .. }
+        | OpKind::CmcCF => true,
+        _ => false,
+    }
+}
+
+/// Rewrite the pre-index pattern of one instruction, so that no register or
+/// flag changes before its last memory access, which may fault. Returns whether
+/// the operations are precise in this sense. Others need the interpreter.
+fn ensure_fault_precise_ops(ops: &mut Vec<SmirOp>, ctx: &mut LiftContext) -> bool {
+    let Some(last_mem) = ops
+        .iter()
+        .rposition(|op| op.kind.reads_memory() || op.kind.writes_memory())
+    else {
+        return true;
+    };
+
+    let prefix_pure = ops[..last_mem].iter().all(|op| {
+        op.kind
+            .dests()
+            .iter()
+            .all(|d| matches!(d, VReg::Virtual(_)))
+            && !op_writes_flags(&op.kind)
+    });
+    if prefix_pure {
+        return true;
+    }
+
+    // Common ARM64 pre-index pattern:
+    //   ops[0]: Add/Sub { dst: base, src1: base, src2: Imm(off), width: W64, flags: None }
+    //   ops[1]: Load / Store / LoadPair / StorePair / VLoad / VStore { addr: Direct(base), .. }
+    // Rewrite into:
+    //   ops[0]: Add/Sub { dst: tmp, src1: base, src2: Imm(off), .. }
+    //   ops[1]: memop { addr: Direct(tmp), .. }
+    //   ops[2]: Mov { dst: base, src: Reg(tmp), width: W64 }
+    // The operations after them, which extend loaded values, stay as they are.
+    if last_mem == 1 {
+        let pre_base = match &ops[0].kind {
+            OpKind::Add {
+                dst,
+                src1,
+                src2: SrcOperand::Imm(_) | SrcOperand::Imm64(_),
+                width: OpWidth::W64,
+                flags,
+            }
+            | OpKind::Sub {
+                dst,
+                src1,
+                src2: SrcOperand::Imm(_) | SrcOperand::Imm64(_),
+                width: OpWidth::W64,
+                flags,
+            } if !flags.updates_any()
+                && dst == src1
+                && matches!(dst, VReg::Arch(ArchReg::Arm(ArmReg::X(_) | ArmReg::Sp))) =>
+            {
+                *dst
+            }
+            _ => return false,
+        };
+        let mem_uses_base_direct = match &ops[1].kind {
+            OpKind::Load { dst, addr, .. } => {
+                *dst != pre_base && *addr == Address::Direct(pre_base)
+            }
+            OpKind::LoadPair {
+                dst1, dst2, addr, ..
+            } => *dst1 != pre_base && *dst2 != pre_base && *addr == Address::Direct(pre_base),
+            OpKind::Store { src, addr, .. } => {
+                *src != pre_base && *addr == Address::Direct(pre_base)
+            }
+            OpKind::StorePair {
+                src1, src2, addr, ..
+            } => *src1 != pre_base && *src2 != pre_base && *addr == Address::Direct(pre_base),
+            OpKind::VLoad { addr, .. } | OpKind::VStore { addr, .. } => {
+                *addr == Address::Direct(pre_base)
+            }
+            _ => false,
+        };
+        if mem_uses_base_direct {
+            let tmp = ctx.alloc_vreg();
+            let guest_pc = ops[0].guest_pc;
+            match &mut ops[0].kind {
+                OpKind::Add { dst, .. } | OpKind::Sub { dst, .. } => *dst = tmp,
+                _ => unreachable!(),
+            }
+            match &mut ops[1].kind {
+                OpKind::Load { addr, .. }
+                | OpKind::LoadPair { addr, .. }
+                | OpKind::Store { addr, .. }
+                | OpKind::StorePair { addr, .. }
+                | OpKind::VLoad { addr, .. }
+                | OpKind::VStore { addr, .. } => *addr = Address::Direct(tmp),
+                _ => unreachable!(),
+            }
+            let writeback = OpKind::Mov {
+                dst: pre_base,
+                src: SrcOperand::Reg(tmp),
+                width: OpWidth::W64,
+            };
+            let id = OpId(ops.len() as u16);
+            ops.insert(2, SmirOp::new(id, guest_pc, writeback));
+            return true;
+        }
+    }
+
+    false
+}
+
+/// Whether the host lowerer admits the operations and the control flow of one
+/// instruction, before a region is built from them.
+#[cfg(target_arch = "x86_64")]
+fn single_insn_host_safe(ops: &[SmirOp], cf: &ControlFlow, allow_mem: bool) -> bool {
+    use rax_smir::runtime::admission::is_aarch64_x86_64_native_safe_instruction;
+
+    let stays_native = !matches!(
+        cf,
+        ControlFlow::Trap { .. }
+            | ControlFlow::CondTrap { .. }
+            | ControlFlow::Syscall
+            | ControlFlow::IndirectBranchMem { .. }
+    );
+    stays_native && is_aarch64_x86_64_native_safe_instruction(ops, allow_mem)
+}
+
+/// Whether the host lowerer admits the operations and the control flow of one
+/// instruction, before a region is built from them.
+#[cfg(target_arch = "aarch64")]
+fn single_insn_host_safe(ops: &[SmirOp], cf: &ControlFlow, allow_mem: bool) -> bool {
+    use rax_smir::ir::Terminator;
+    use rax_smir::ir::types::BlockId;
+    use rax_smir::runtime::admission::is_aarch64_hybrid_native_safe_instruction;
+
+    let exit_id = BlockId(1);
+    let terminator = match cf {
+        ControlFlow::NextInsn | ControlFlow::Fallthrough => Terminator::Branch { target: exit_id },
+        ControlFlow::Branch { .. } | ControlFlow::DirectBranch(_) => {
+            Terminator::Branch { target: exit_id }
+        }
+        ControlFlow::CondBranch { .. } => Terminator::CondBranch {
+            cond: VReg::Imm(1),
+            true_target: exit_id,
+            false_target: exit_id,
+        },
+        ControlFlow::CondBranchReg { cond, .. } => Terminator::CondBranch {
+            cond: *cond,
+            true_target: exit_id,
+            false_target: exit_id,
+        },
+        ControlFlow::Call { target } => Terminator::Call {
+            target: target.clone(),
+            args: Vec::new(),
+            continuation: exit_id,
+        },
+        ControlFlow::IndirectBranch { target } => Terminator::IndirectBranch {
+            target: *target,
+            possible_targets: Vec::new(),
+        },
+        ControlFlow::Return => Terminator::IndirectBranch {
+            target: VReg::Arch(ArchReg::Arm(ArmReg::X(30))),
+            possible_targets: Vec::new(),
+        },
+        ControlFlow::Trap { .. }
+        | ControlFlow::CondTrap { .. }
+        | ControlFlow::Syscall
+        | ControlFlow::IndirectBranchMem { .. } => {
+            return false;
+        }
+    };
+    is_aarch64_hybrid_native_safe_instruction(ops, &terminator, allow_mem)
+}

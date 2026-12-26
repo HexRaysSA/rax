@@ -7,6 +7,7 @@
 //! call to `rax_jit_exec_fallback_insn` rather than ejecting the entire region
 //! to the interpreter.
 
+use super::jit::SharedCode;
 use super::{X86_64Lowerer, X86Emitter};
 use crate::regalloc::PhysReg;
 use crate::{
@@ -38,19 +39,10 @@ impl X86_64Lowerer {
     }
 
     fn emit_fallback_restore_state(&mut self) {
-        self.emit_helper_call_state(PhysReg::Rcx, false, self.native_vector_state_active);
-        self.code.emit_u8(0xFF);
-        self.code.emit_u8(0xB1);
-        self.code.emit_u32(X86_GUEST_RFLAGS_OFFSET as u32); // push qword [rcx + rflags]
-        self.code.emit_bytes(&[0x48, 0x81, 0x24, 0x24]);
-        self.code.emit_i32(-0x44101); // keep host TF/NT/AC clear
-        self.code.emit_u8(0x9D); // popfq
-        self.emit_sync_saved_rbp_from_state(PhysReg::Rcx);
-        self.emit_reload_all(PhysReg::Rcx);
-        {
-            let mut emitter = X86Emitter::new(&mut self.code);
-            emitter.emit_lea(PhysReg::Rsp, PhysReg::Rsp, 16);
-        }
+        self.emit_shared_call(SharedCode::RestoreState {
+            vectors: self.native_vector_state_active,
+        });
+        X86Emitter::new(&mut self.code).emit_lea(PhysReg::Rsp, PhysReg::Rsp, 16);
     }
 
     /// Emit one fault-precise, SMC-safe single-instruction helper callout and
@@ -68,22 +60,14 @@ impl X86_64Lowerer {
         self.code.emit_u8(0x45);
         self.code.emit_u8(X86_STATE_PTR_AT_RBP as u8); // mov rax, [rbp + state_ptr]
         self.code.emit_u8(0x9C); // pushfq
-        for enc in [1u8, 2, 3, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15] {
-            self.emit_struct_mov(PhysReg::Rax, enc, (enc as i32) * 8, true);
-        }
-        // mov rcx, [rsp+8] (saved guest RAX) -> gr.gpr[0]
-        self.code.emit_u8(0x48);
-        self.code.emit_u8(0x8B);
-        self.code.emit_u8(0x4C);
-        self.code.emit_u8(0x24);
-        self.code.emit_u8(0x08);
-        self.emit_struct_mov(PhysReg::Rax, 1, 0, true);
+        self.emit_spill_legacy_gprs_to_state_from_rax(8);
         // mov rcx, [rsp+0] (saved guest RFLAGS) -> gr.rflags
         self.code.emit_u8(0x48);
         self.code.emit_u8(0x8B);
         self.code.emit_u8(0x0C);
         self.code.emit_u8(0x24);
         self.emit_struct_mov(PhysReg::Rax, 1, X86_GUEST_RFLAGS_OFFSET, true);
+        self.publish_retirement_for_helper(PhysReg::Rax);
 
         // Spill any active native vector/MMX/MXCSR registers and clear DF for C ABI.
         self.emit_helper_call_state(PhysReg::Rax, true, self.native_vector_state_active);

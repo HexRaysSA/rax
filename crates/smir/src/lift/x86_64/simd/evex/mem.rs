@@ -68,12 +68,20 @@ impl X86_64Lifter {
         data: VReg,
         mask: VReg,
         lanes: u8,
-        address_size_override: bool,
-        segment_override: Option<u8>,
+        prefix: &X86Prefix,
         pc: u64,
         ctx: &mut LiftContext,
         ops: &mut Vec<SmirOp>,
     ) {
+        let segment = self
+            .data_segment_override(prefix)
+            .map(|segment| VReg::Arch(ArchReg::X86(segment)));
+        // With segment bases or 16-bit offsets, the address of each lane says
+        // how its offset wraps. A flat 32-bit offset is computed instead.
+        let address_width = prefix.address_width();
+        let wraps_in_address = prefix.mode != X86LiftMode::Mode64
+            && (self.segmented_addressing || address_width == OpWidth::W16);
+        let address_size_override = address_width == OpWidth::W32 && !wraps_in_address;
         let base = if address_size_override {
             let truncated = ctx.alloc_vreg();
             ops.push(SmirOp::new(
@@ -153,22 +161,20 @@ impl X86_64Lifter {
                     sign: SignExtend::Zero,
                 },
             ));
-            let addr = match segment_override {
-                Some(0x64) => Address::SegmentRel {
-                    segment: VReg::Arch(ArchReg::X86(X86Reg::FsBase)),
+            let addr = match segment {
+                Some(segment) => Address::SegmentRel {
+                    segment,
                     base: Some(lane_base),
                     index: None,
                     scale: 1,
                     disp,
                 },
-                Some(0x65) => Address::SegmentRel {
-                    segment: VReg::Arch(ArchReg::X86(X86Reg::GsBase)),
-                    base: Some(lane_base),
-                    index: None,
-                    scale: 1,
-                    disp,
-                },
-                _ => Address::base_off(lane_base, disp),
+                None => Address::base_off(lane_base, disp),
+            };
+            let addr = match address_width {
+                _ if !wraps_in_address => addr,
+                OpWidth::W16 => Address::X86Addr16(Box::new(addr)),
+                _ => Address::X86Addr32(Box::new(addr)),
             };
             ops.push(SmirOp::new(
                 OpId(ops.len() as u16),

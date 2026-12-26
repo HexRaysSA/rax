@@ -795,7 +795,7 @@ fn aarch32_vcpu_hot_loop_jit_matches_interpreter_and_handles_smc_faults_and_cont
             _ => unreachable!(),
         };
         st.regs.pc = 0x1000;
-        st.regs.r[0] = 200; // exceeds threshold=64 so hot loop runs on JIT
+        st.regs.r[0] = 200; // Enough iterations to compile the loop.
         st.regs.r[1] = 0;
         st.regs.r[2] = 0x2000;
         vcpu.set_state(&CpuState::Aarch32(st)).unwrap();
@@ -1034,8 +1034,8 @@ fn prev6_arm926ejs_vcpu_jit_preserves_unaligned_rotation_and_rejects_post_v5() {
         );
     }
     assert_eq!(
-        vcpu_u.jit_compiles(),
+        vcpu_u.jit_hits(),
         0,
-        "ARMv6T2 MOVW must never compile into native code on ARM926EJ-S"
+        "ARMv6T2 MOVW must never retire in native code on ARM926EJ-S"
     );
 }

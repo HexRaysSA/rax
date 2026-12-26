@@ -271,10 +271,21 @@ mod native_null_callback_tests {
                 rex_w: true,
             },
             OpKind::X86X87Data {
-                kind: X86X87DataKind::LoadConstant(X86X87Constant::Pi),
+                kind: X86X87DataKind::Transcendental(X86X87TranscendentalKind::Sine),
                 addr: None,
                 st: 0,
-                fop: 0x01EB,
+                fop: 0x01FE,
+            },
+            // Both miss the TLB, because the state has none.
+            OpKind::X86X87Data {
+                kind: X86X87DataKind::LoadDouble,
+                addr: Some(rsi.clone()),
+                st: 0,
+                fop: 0x0500,
+            },
+            OpKind::X86X87Control {
+                kind: X86X87ControlKind::LoadControlWord,
+                addr: Some(rsi.clone()),
             },
         ] {
             let (code, entry) = lower_guarded_op(kind.clone(), true).expect("lower guarded");

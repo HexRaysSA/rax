@@ -7,7 +7,8 @@ use crate::ir::types::{ArchReg, ArmReg, SrcOperand, VReg};
 /// Include the register read by a shifted or extended operand before native
 /// clobber checks and liveness analysis consume the scalar source list.
 pub(super) fn scalar_alu_sources(src1: VReg, src2: &SrcOperand) -> Vec<VReg> {
-    let mut sources = vec![src1];
+    let mut sources = Vec::with_capacity(2);
+    sources.push(src1);
     match src2 {
         SrcOperand::Reg(reg)
         | SrcOperand::Shifted { reg, .. }
@@ -71,6 +72,8 @@ impl OpKind {
             {
                 FlagSet::NZCV
             }
+            OpKind::ArmHost(operation) if operation.writes_flags() => FlagSet::NZCV,
+            OpKind::ArmRuntime(operation) if operation.uses_flags() => FlagSet::NZCV,
 
             OpKind::Add { flags, .. }
             | OpKind::X86Xadd(crate::ir::ops::X86XaddOp { flags, .. })
@@ -122,7 +125,15 @@ impl OpKind {
             | OpKind::Test { .. }
             | OpKind::AtomicCmpXadd { .. } => FlagSet::ALL_X86,
 
-            OpKind::X86FpCompare { .. } => FlagSet::ALL_X86,
+            OpKind::X86FpCompare { .. } | OpKind::FCmp { .. } => FlagSet::ALL_X86,
+
+            // WriteFlags replaces the complete image. MSR NZCV and the other
+            // instructions that compute NZCV lift to a move to that register.
+            OpKind::WriteFlags { .. } => FlagSet::ALL_X86,
+            OpKind::Mov {
+                dst: VReg::Arch(ArchReg::Arm(ArmReg::Nzcv)),
+                ..
+            } => FlagSet::NZCV,
 
             OpKind::X86PackedStringCompare { .. } => FlagSet::ALL_X86,
 
@@ -177,7 +188,8 @@ impl OpKind {
     /// only keep more upstream flags live (safe), never delete a needed one.
     pub fn flags_must_write(&self) -> FlagSet {
         match self {
-            OpKind::ArmPauth(..) => FlagSet::EMPTY,
+            OpKind::ArmPauth(..) | OpKind::ArmRuntime(..) => FlagSet::EMPTY,
+            OpKind::ArmHost(operation) if !operation.replaces_flags() => FlagSet::EMPTY,
 
             OpKind::Shl { .. }
             | OpKind::Shr { .. }
@@ -219,6 +231,8 @@ impl OpKind {
             OpKind::ArmInstructionBegin { .. }
             | OpKind::ArmInstructionCommit { .. }
             | OpKind::ArmPauth(..) => FlagSet::NZCV,
+            OpKind::ArmHost(operation) if operation.reads_flags() => FlagSet::NZCV,
+            OpKind::ArmRuntime(operation) if operation.uses_flags() => FlagSet::NZCV,
 
             // Add/Sub with carry read CF
             OpKind::Adc { .. } | OpKind::Sbb { .. } | OpKind::Rcl { .. } | OpKind::Rcr { .. } => {

@@ -8,6 +8,8 @@ use rax_smir::lower::x86_64::helper_abi::emit_host_c_call;
 
 impl X86_64Lowerer {
     pub(super) fn emit_host_c_helper_call(&mut self, offset: u32) {
+        self.helper_call_count += 1;
+        self.note_helper_retirement(offset as i32);
         #[cfg(not(windows))]
         {
             self.code.emit_bytes(&[0xff, 0x90]);
@@ -29,7 +31,14 @@ impl X86_64Lowerer {
     }
 
     pub(super) fn emit_host_c_helper_reg(&mut self, target: PhysReg, returns_pair: bool) {
+        self.helper_call_count += 1;
         emit_host_c_call(&mut self.code, target, returns_pair);
+    }
+
+    /// `CALL RAX` to a Rust leaf function with the System V ABI.
+    pub(super) fn emit_sysv_leaf_call_rax(&mut self) {
+        self.helper_call_count += 1;
+        self.code.emit_bytes(&[0xFF, 0xD0]);
     }
 }
 

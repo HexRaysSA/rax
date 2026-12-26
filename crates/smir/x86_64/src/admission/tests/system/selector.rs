@@ -481,6 +481,10 @@ fn x86_push_segment_gate_requires_mmu_and_rejects_every_non_lifter_stack_shape()
         (X86SystemSelector::Fs, MemWidth::B8, false),
         (X86SystemSelector::Gs, MemWidth::B2, false),
         (X86SystemSelector::Gs, MemWidth::B8, true),
+        // 32-bit and 16-bit code.
+        (X86SystemSelector::Gs, MemWidth::B4, false),
+        (X86SystemSelector::Es, MemWidth::B2, false),
+        (X86SystemSelector::Cs, MemWidth::B4, false),
     ] {
         let op = stack_for(selector, width, requires_apx);
         assert!(op.is_jit_safe(), "{op:?}");
@@ -493,7 +497,7 @@ fn x86_push_segment_gate_requires_mmu_and_rejects_every_non_lifter_stack_shape()
     for malformed in [
         stack_for(X86SystemSelector::Cs, MemWidth::B8, false),
         stack_for(X86SystemSelector::Fs, MemWidth::B1, false),
-        stack_for(X86SystemSelector::Gs, MemWidth::B4, false),
+        stack_for(X86SystemSelector::Tr, MemWidth::B2, false),
         OpKind::X86SystemSelectorStore(X86SystemSelectorStoreOp {
             selector: X86SystemSelector::Fs,
             target: X86SystemSelectorTarget::Stack {

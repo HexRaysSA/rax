@@ -519,6 +519,7 @@ fn lower(
 
 #[test]
 fn all_1_536_scanner_domain_family_operand_alias_and_optimization_cells_lower() {
+    let _borrowed = crate::lower::BorrowedOperands::new();
     let cases = scanner_cases();
     assert_eq!(cases.len(), 512);
     let mut lowered = 0usize;
@@ -541,6 +542,7 @@ fn all_1_536_scanner_domain_family_operand_alias_and_optimization_cells_lower() 
 
 #[test]
 fn all_3_072_immediate_family_and_optimization_cells_lower_exact_bytes() {
+    let _borrowed = crate::lower::BorrowedOperands::new();
     let cases = immediate_cases();
     assert_eq!(cases.len(), 1_024);
     let mut lowered = 0usize;
@@ -971,6 +973,7 @@ fn classifier_gate_and_lowerer_fail_closed_for_provenance_and_shared_invariants(
 
 #[test]
 fn insert_graph_fail_closed_for_copy_extract_insert_and_ignored_immediate_fields() {
+    let _borrowed = crate::lower::BorrowedOperands::new();
     let case = CrossLaneMemoryCase {
         operation: CrossLane::InsertI128,
         destination: 15,

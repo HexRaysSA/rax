@@ -171,17 +171,19 @@ impl X86_64Vcpu {
     fn commit_segment_selector(&mut self, target: X86SegmentLoadTarget, segment: Segment) {
         match target {
             X86SegmentLoadTarget::Es => self.sregs.es = segment,
-            X86SegmentLoadTarget::Ss => {
-                self.sregs.ss = segment;
-                // MOV SS and POP SS inhibit maskable interrupts and selected
-                // debug traps through the boundary following the next
-                // instruction.
-                self.interrupt_inhibit = true;
-            }
+            X86SegmentLoadTarget::Ss => self.sregs.ss = segment,
             X86SegmentLoadTarget::Ds => self.sregs.ds = segment,
             X86SegmentLoadTarget::Fs => self.sregs.fs = segment,
             X86SegmentLoadTarget::Gs => self.sregs.gs = segment,
         }
+    }
+
+    /// Inhibit maskable interrupts and selected debug traps through the boundary
+    /// that follows the next instruction. MOV SS and POP SS do this, and LSS does
+    /// not (Intel SDM Vol. 3, 7.8.3).
+    pub(crate) fn inhibit_events_after_stack_segment_load(&mut self) {
+        self.interrupt_inhibit = true;
+        self.suppress_user_step();
     }
 
     /// Validate and load ES/SS/DS/FS/GS for `MOV Sreg,r/m`, `POP Sreg`, or a
@@ -469,7 +471,7 @@ pub fn group6(vcpu: &mut X86_64Vcpu, ctx: &mut InsnContext) -> Result<Option<Vcp
                 return Ok(None);
             };
             match vcpu.load_ldtr_selector(selector) {
-                Ok(()) => {}
+                Ok(()) => vcpu.serialize_instructions(),
                 Err(X86SystemSelectorLoadFault::Architectural(
                     X86SystemDescriptorFault::GeneralProtection { error_code },
                 )) => {
@@ -496,7 +498,7 @@ pub fn group6(vcpu: &mut X86_64Vcpu, ctx: &mut InsnContext) -> Result<Option<Vcp
                 return Ok(None);
             };
             match vcpu.load_tr_selector(selector) {
-                Ok(()) => {}
+                Ok(()) => vcpu.serialize_instructions(),
                 Err(X86SystemSelectorLoadFault::Architectural(
                     X86SystemDescriptorFault::GeneralProtection { error_code },
                 )) => {

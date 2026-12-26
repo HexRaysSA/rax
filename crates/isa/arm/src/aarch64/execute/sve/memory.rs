@@ -4,6 +4,23 @@ use crate::aarch64::cpu::AArch64Cpu;
 use crate::aarch64::execute::math::*;
 use rax_model_arm::common::cpu::{ArmError, CpuExit};
 
+/// Whether the SVE load or store `insn`, which is no prefetch, has the vector
+/// Zn in place of the base register Xn or SP.
+fn has_vector_base(insn: u32) -> bool {
+    let (form, operation) = ((insn >> 21) & 0x3, (insn >> 13) & 0x7);
+    match insn >> 25 {
+        // LDNT1 of words, and LD1 and LDFF1 of words with an immediate.
+        0b1000010 => {
+            (form == 0b00 && operation >> 1 == 0b10) || (form == 0b01 && operation >> 2 == 1)
+        }
+        // The same of doublewords, and LD1Q.
+        0b1100010 => form >> 1 == 0 && operation >> 2 == 1,
+        // STNT1 and ST1Q, then ST1 with an immediate.
+        0b1110010 => operation == 0b001 || (form >> 1 == 1 && operation == 0b101),
+        _ => false,
+    }
+}
+
 impl AArch64Cpu {
     /// Write the SVE first-fault register. Exposed for the differential harness.
     pub fn set_sve_ffr(&mut self, v: u32) {
@@ -48,7 +65,9 @@ impl AArch64Cpu {
         let imm4 = ((((insn >> 16) & 0xF) as i32) << 28 >> 28) as i64; // signed 4-bit
         let pred = self.sve_p[pg];
         let is_store = (insn >> 30) & 1 == 1;
-        let base = if rn == 31 {
+        let base = if has_vector_base(insn) {
+            0
+        } else if rn == 31 {
             self.checked_sp(if is_store {
                 rax_model_arm::common::cpu::AccessType::Write
             } else {
@@ -70,11 +89,7 @@ impl AArch64Cpu {
             let addr = base.wrapping_add((imm9 * 16) as u64);
             let mut bytes = [0u8; 16];
             for (i, b) in bytes.iter_mut().enumerate() {
-                *b = self.memory.read_u8(self.translate_address(
-                    addr.wrapping_add(i as u64),
-                    false,
-                    false,
-                )?)?;
+                *b = self.mem_read_u8(addr.wrapping_add(i as u64))?;
             }
             self.v[zt] = u128::from_le_bytes(bytes);
             return Ok(CpuExit::Continue);
@@ -83,37 +98,24 @@ impl AArch64Cpu {
             let addr = base.wrapping_add((imm9 * 16) as u64);
             let bytes = self.v[zt].to_le_bytes();
             for (i, b) in bytes.iter().enumerate() {
-                self.memory.write_u8(
-                    self.translate_address(addr.wrapping_add(i as u64), true, false)?,
-                    *b,
-                )?;
+                self.mem_write_u8(addr.wrapping_add(i as u64), *b)?;
             }
             return Ok(CpuExit::Continue);
         }
         if insn >> 22 == 0b1000010110 && b15_13 == 0b000 {
             let pt = (insn & 0xF) as usize;
             let addr = base.wrapping_add((imm9 * 2) as u64);
-            let b0 = self
-                .memory
-                .read_u8(self.translate_address(addr, false, false)?)? as u32;
-            let b1 = self.memory.read_u8(self.translate_address(
-                addr.wrapping_add(1),
-                false,
-                false,
-            )?)? as u32;
-            self.sve_p[pt] = b0 | (b1 << 8);
+            let b0 = self.mem_read_u8(addr)?;
+            let b1 = self.mem_read_u8(addr.wrapping_add(1))?;
+            self.sve_p[pt] = u32::from(u16::from_le_bytes([b0, b1]));
             return Ok(CpuExit::Continue);
         }
         if insn >> 22 == 0b1110010110 && b15_13 == 0b000 {
             let pt = (insn & 0xF) as usize;
             let addr = base.wrapping_add((imm9 * 2) as u64);
             let p = self.sve_p[pt];
-            self.memory
-                .write_u8(self.translate_address(addr, true, false)?, p as u8)?;
-            self.memory.write_u8(
-                self.translate_address(addr.wrapping_add(1), true, false)?,
-                (p >> 8) as u8,
-            )?;
+            self.mem_write_u8(addr, p as u8)?;
+            self.mem_write_u8(addr.wrapping_add(1), (p >> 8) as u8)?;
             return Ok(CpuExit::Continue);
         }
 
@@ -128,13 +130,7 @@ impl AArch64Cpu {
             let addr = base.wrapping_add((imm6 as u64).wrapping_mul(mbytes as u64));
             let any_active = (0..elements).any(|e| (pred >> (e * esize)) & 1 == 1);
             let val = if any_active {
-                let pa = self.translate_address(addr, false, false)?;
-                let raw: u64 = match mbytes {
-                    1 => self.memory.read_u8(pa)? as u64,
-                    2 => self.memory.read_u16(pa)? as u64,
-                    4 => self.memory.read_u32(pa)? as u64,
-                    _ => self.memory.read_u64(pa)?,
-                };
+                let raw = self.read_sve_mem_element(addr, mbytes)?;
                 if signed {
                     (sext_elem(raw, (mbytes * 8) as u32) as u64) & elem_mask((esize * 8) as u32)
                 } else {
@@ -169,13 +165,7 @@ impl AArch64Cpu {
                     continue; // inactive -> zero (LD1 is zeroing)
                 }
                 let ea = addr0.wrapping_add((e * mbytes) as u64);
-                let pa = self.translate_address(ea, false, false)?;
-                let raw: u64 = match mbytes {
-                    1 => self.memory.read_u8(pa)? as u64,
-                    2 => self.memory.read_u16(pa)? as u64,
-                    4 => self.memory.read_u32(pa)? as u64,
-                    _ => self.memory.read_u64(pa)?,
-                };
+                let raw = self.read_sve_mem_element(ea, mbytes)?;
                 let val = if signed {
                     (sext_elem(raw, (mbytes * 8) as u32) as u64) & elem_mask((esize * 8) as u32)
                 } else {
@@ -207,14 +197,8 @@ impl AArch64Cpu {
                     continue; // inactive -> leave memory unchanged
                 }
                 let ea = addr0.wrapping_add((e * mbytes) as u64);
-                let pa = self.translate_address(ea, true, false)?;
                 let val = read_elem(&src, e * esize, esize); // low msize bytes stored
-                match mbytes {
-                    1 => self.memory.write_u8(pa, val as u8)?,
-                    2 => self.memory.write_u16(pa, val as u16)?,
-                    4 => self.memory.write_u32(pa, val as u32)?,
-                    _ => self.memory.write_u64(pa, val)?,
-                }
+                self.write_sve_mem_element(ea, mbytes, val)?;
             }
             return Ok(CpuExit::Continue);
         }
@@ -235,14 +219,8 @@ impl AArch64Cpu {
                 if (pred >> (e * esize)) & 1 == 0 {
                     continue;
                 }
-                let pa =
-                    self.translate_address(addr0.wrapping_add((e * mbytes) as u64), false, false)?;
-                let raw: u64 = match mbytes {
-                    1 => self.memory.read_u8(pa)? as u64,
-                    2 => self.memory.read_u16(pa)? as u64,
-                    4 => self.memory.read_u32(pa)? as u64,
-                    _ => self.memory.read_u64(pa)?,
-                };
+                let ea = addr0.wrapping_add((e * mbytes) as u64);
+                let raw = self.read_sve_mem_element(ea, mbytes)?;
                 let val = if signed {
                     (sext_elem(raw, (mbytes * 8) as u32) as u64) & elem_mask((esize * 8) as u32)
                 } else {
@@ -299,15 +277,9 @@ impl AArch64Cpu {
                 if (pred >> (e * esize)) & 1 == 0 {
                     continue;
                 }
-                let pa =
-                    self.translate_address(addr0.wrapping_add((e * mbytes) as u64), true, false)?;
+                let ea = addr0.wrapping_add((e * mbytes) as u64);
                 let val = read_elem(&src, e * esize, esize);
-                match mbytes {
-                    1 => self.memory.write_u8(pa, val as u8)?,
-                    2 => self.memory.write_u16(pa, val as u16)?,
-                    4 => self.memory.write_u32(pa, val as u32)?,
-                    _ => self.memory.write_u64(pa, val)?,
-                }
+                self.write_sve_mem_element(ea, mbytes, val)?;
             }
             return Ok(CpuExit::Continue);
         }
@@ -459,14 +431,9 @@ impl AArch64Cpu {
                     continue;
                 }
                 let off = read_elem(&offs, e * esize, esize);
-                let pa = self.translate_address(base.wrapping_add(off << scale), true, false)?;
+                let ea = base.wrapping_add(off << scale);
                 let val = read_elem(&src, e * esize, esize);
-                match mbytes {
-                    1 => self.memory.write_u8(pa, val as u8)?,
-                    2 => self.memory.write_u16(pa, val as u16)?,
-                    4 => self.memory.write_u32(pa, val as u32)?,
-                    _ => self.memory.write_u64(pa, val)?,
-                }
+                self.write_sve_mem_element(ea, mbytes, val)?;
             }
             return Ok(CpuExit::Continue);
         }
@@ -507,13 +474,9 @@ impl AArch64Cpu {
                 } else {
                     off32 as u64
                 };
-                let pa = self.translate_address(base.wrapping_add(off << scale), true, false)?;
+                let ea = base.wrapping_add(off << scale);
                 let val = read_elem(&src, e * esize, esize);
-                match mbytes {
-                    1 => self.memory.write_u8(pa, val as u8)?,
-                    2 => self.memory.write_u16(pa, val as u16)?,
-                    _ => self.memory.write_u32(pa, val as u32)?,
-                }
+                self.write_sve_mem_element(ea, mbytes, val)?;
             }
             return Ok(CpuExit::Continue);
         }
@@ -549,44 +512,34 @@ impl AArch64Cpu {
                 } else {
                     off32 as u64
                 };
-                let pa = self.translate_address(base.wrapping_add(off << scale), true, false)?;
+                let ea = base.wrapping_add(off << scale);
                 let val = read_elem(&src, e * esize, esize);
-                match mbytes {
-                    1 => self.memory.write_u8(pa, val as u8)?,
-                    2 => self.memory.write_u16(pa, val as u16)?,
-                    4 => self.memory.write_u32(pa, val as u32)?,
-                    _ => self.memory.write_u64(pa, val)?,
-                }
+                self.write_sve_mem_element(ea, mbytes, val)?;
             }
             return Ok(CpuExit::Continue);
         }
 
-        // LDNT1 gather (vector base + scalar offset, D elements): 1100010 msz
-        // 00 Rm 1 U 0 Pg Zn Zt. Each element's base is Zn.d[e], offset by Xm
-        // (or zero for Rm==31). The non-temporal hint has no architectural
-        // effect. Signed byte/half/word variants sign-extend into 64-bit lanes;
-        // there is no signed doubleword form.
-        if insn >> 25 == 0b1100010
-            && (insn >> 21) & 0x3 == 0b00
-            && (insn >> 15) & 1 == 1
-            && (insn >> 13) & 1 == 0
-        {
+        // LDNT1 gather (vector base + scalar offset): 1100010 msz 00 Rm 1 U 0
+        // Pg Zn Zt for D elements, 1000010 msz 00 Rm 1 0 U Pg Zn Zt for S
+        // elements. Each element's base is Zn[e], offset by Xm (or zero for
+        // Rm==31). The non-temporal hint has no architectural effect. Signed
+        // variants sign-extend from less than the size of the element.
+        let gathers_words = insn >> 25 == 0b1000010 && (insn >> 14) & 0x3 == 0b10;
+        let gathers_doublewords =
+            insn >> 25 == 0b1100010 && (insn >> 15) & 1 == 1 && (insn >> 13) & 1 == 0;
+        if (insn >> 21) & 0x3 == 0b00 && (gathers_words || gathers_doublewords) {
             let msz = (insn >> 23) & 0x3;
-            let unsigned = (insn >> 14) & 1 == 1;
-            if !unsigned && msz == 3 {
+            let (esize, unsigned) = if gathers_words {
+                (4usize, b15_13 & 0b001 != 0)
+            } else {
+                (8, b15_13 & 0b010 != 0)
+            };
+            let mbytes = 1usize << msz;
+            if mbytes > esize || (!unsigned && mbytes == esize) {
                 return Ok(CpuExit::Undefined(insn));
             }
-            let rm = ((insn >> 16) & 0x1F) as u8;
-            let offset = if rm == 31 { 0 } else { self.get_x(rm) };
-            let zn_base = ((insn >> 5) & 0x1F) as usize;
-            let mbytes = 1usize << msz;
-            let esize = 8usize; // D
             let elements = 16 / esize;
-            let bases = self.v[zn_base].to_le_bytes();
-            let mut addrs = [0u64; 4];
-            for (e, slot) in addrs.iter_mut().enumerate().take(elements) {
-                *slot = read_elem(&bases, e * esize, esize).wrapping_add(offset);
-            }
+            let addrs = self.sve_vector_base_addresses(insn, esize);
             return self.exec_sve_gather_load(
                 &addrs[..elements],
                 mbytes,
@@ -596,6 +549,27 @@ impl AArch64Cpu {
                 zt,
                 false,
             );
+        }
+
+        // STNT1 scatter (vector base + scalar offset): 1110010 msz opc Rm 001
+        // Pg Zn Zt, with opc==10 for S elements and opc==00 for D elements.
+        if insn >> 25 == 0b1110010 && (insn >> 21) & 1 == 0 && b15_13 == 0b001 {
+            let esize = if (insn >> 22) & 1 == 1 { 4usize } else { 8 };
+            let mbytes = 1usize << ((insn >> 23) & 0x3);
+            if mbytes > esize {
+                return Ok(CpuExit::Undefined(insn));
+            }
+            let elements = 16 / esize;
+            let addrs = self.sve_vector_base_addresses(insn, esize);
+            let src = self.v[zt].to_le_bytes();
+            for (e, &ea) in addrs[..elements].iter().enumerate() {
+                if (pred >> (e * esize)) & 1 == 0 {
+                    continue;
+                }
+                let val = read_elem(&src, e * esize, esize);
+                self.write_sve_mem_element(ea, mbytes, val)?;
+            }
+            return Ok(CpuExit::Continue);
         }
 
         // LD1 gather (vector base + immediate, D elements): 1100010 msz 01 imm5
@@ -649,14 +623,8 @@ impl AArch64Cpu {
                 }
                 let elem_base = read_elem(&bases, e * esize, esize);
                 let ea = elem_base.wrapping_add((imm5 as u64) * (mbytes as u64));
-                let pa = self.translate_address(ea, true, false)?;
                 let val = read_elem(&src, e * esize, esize);
-                match mbytes {
-                    1 => self.memory.write_u8(pa, val as u8)?,
-                    2 => self.memory.write_u16(pa, val as u16)?,
-                    4 => self.memory.write_u32(pa, val as u32)?,
-                    _ => self.memory.write_u64(pa, val)?,
-                }
+                self.write_sve_mem_element(ea, mbytes, val)?;
             }
             return Ok(CpuExit::Continue);
         }
@@ -686,14 +654,8 @@ impl AArch64Cpu {
                 if (pred >> (e * esize)) & 1 == 0 {
                     continue;
                 }
-                let pa =
-                    self.translate_address(addr0.wrapping_add((e * esize) as u64), false, false)?;
-                let val: u64 = match esize {
-                    1 => self.memory.read_u8(pa)? as u64,
-                    2 => self.memory.read_u16(pa)? as u64,
-                    4 => self.memory.read_u32(pa)? as u64,
-                    _ => self.memory.read_u64(pa)?,
-                };
+                let ea = addr0.wrapping_add((e * esize) as u64);
+                let val = self.read_sve_mem_element(ea, esize)?;
                 write_elem(&mut dst, e * esize, esize, val);
             }
             self.v[zt] = u128::from_le_bytes(dst);
@@ -712,14 +674,8 @@ impl AArch64Cpu {
                 if (pred >> (e * esize)) & 1 == 0 {
                     continue;
                 }
-                let pa =
-                    self.translate_address(addr0.wrapping_add((e * esize) as u64), false, false)?;
-                let val: u64 = match esize {
-                    1 => self.memory.read_u8(pa)? as u64,
-                    2 => self.memory.read_u16(pa)? as u64,
-                    4 => self.memory.read_u32(pa)? as u64,
-                    _ => self.memory.read_u64(pa)?,
-                };
+                let ea = addr0.wrapping_add((e * esize) as u64);
+                let val = self.read_sve_mem_element(ea, esize)?;
                 write_elem(&mut dst, e * esize, esize, val);
             }
             self.v[zt] = u128::from_le_bytes(dst);
@@ -737,15 +693,9 @@ impl AArch64Cpu {
                 if (pred >> (e * esize)) & 1 == 0 {
                     continue;
                 }
-                let pa =
-                    self.translate_address(addr0.wrapping_add((e * esize) as u64), true, false)?;
+                let ea = addr0.wrapping_add((e * esize) as u64);
                 let val = read_elem(&src, e * esize, esize);
-                match esize {
-                    1 => self.memory.write_u8(pa, val as u8)?,
-                    2 => self.memory.write_u16(pa, val as u16)?,
-                    4 => self.memory.write_u32(pa, val as u32)?,
-                    _ => self.memory.write_u64(pa, val)?,
-                }
+                self.write_sve_mem_element(ea, esize, val)?;
             }
             return Ok(CpuExit::Continue);
         }
@@ -766,14 +716,8 @@ impl AArch64Cpu {
                 if (pred >> (e * esize)) & 1 == 0 {
                     continue;
                 }
-                let pa =
-                    self.translate_address(addr0.wrapping_add((e * esize) as u64), false, false)?;
-                let val: u64 = match esize {
-                    1 => self.memory.read_u8(pa)? as u64,
-                    2 => self.memory.read_u16(pa)? as u64,
-                    4 => self.memory.read_u32(pa)? as u64,
-                    _ => self.memory.read_u64(pa)?,
-                };
+                let ea = addr0.wrapping_add((e * esize) as u64);
+                let val = self.read_sve_mem_element(ea, esize)?;
                 write_elem(&mut dst, e * esize, esize, val);
             }
             self.v[zt] = u128::from_le_bytes(dst);
@@ -795,15 +739,9 @@ impl AArch64Cpu {
                 if (pred >> (e * esize)) & 1 == 0 {
                     continue;
                 }
-                let pa =
-                    self.translate_address(addr0.wrapping_add((e * esize) as u64), true, false)?;
+                let ea = addr0.wrapping_add((e * esize) as u64);
                 let val = read_elem(&src, e * esize, esize);
-                match esize {
-                    1 => self.memory.write_u8(pa, val as u8)?,
-                    2 => self.memory.write_u16(pa, val as u16)?,
-                    4 => self.memory.write_u32(pa, val as u32)?,
-                    _ => self.memory.write_u64(pa, val)?,
-                }
+                self.write_sve_mem_element(ea, esize, val)?;
             }
             return Ok(CpuExit::Continue);
         }
@@ -827,13 +765,7 @@ impl AArch64Cpu {
                 let active = (pred >> (e * esize)) & 1 == 1;
                 for reg in regs.iter_mut().take(nreg) {
                     if active {
-                        let pa = self.translate_address(a, false, false)?;
-                        let val: u64 = match mbytes {
-                            1 => self.memory.read_u8(pa)? as u64,
-                            2 => self.memory.read_u16(pa)? as u64,
-                            4 => self.memory.read_u32(pa)? as u64,
-                            _ => self.memory.read_u64(pa)?,
-                        };
+                        let val = self.read_sve_mem_element(a, mbytes)?;
                         write_elem(reg, e * esize, esize, val);
                     }
                     a = a.wrapping_add(mbytes as u64);
@@ -867,14 +799,8 @@ impl AArch64Cpu {
                 let active = (pred >> (e * esize)) & 1 == 1;
                 for src in srcs.iter().take(nreg) {
                     if active {
-                        let pa = self.translate_address(a, true, false)?;
                         let val = read_elem(src, e * esize, esize);
-                        match mbytes {
-                            1 => self.memory.write_u8(pa, val as u8)?,
-                            2 => self.memory.write_u16(pa, val as u16)?,
-                            4 => self.memory.write_u32(pa, val as u32)?,
-                            _ => self.memory.write_u64(pa, val)?,
-                        }
+                        self.write_sve_mem_element(a, mbytes, val)?;
                     }
                     a = a.wrapping_add(mbytes as u64);
                 }
@@ -904,13 +830,7 @@ impl AArch64Cpu {
                 let active = (pred >> (e * esize)) & 1 == 1;
                 for reg in regs.iter_mut().take(nreg) {
                     if active {
-                        let pa = self.translate_address(a, false, false)?;
-                        let val: u64 = match mbytes {
-                            1 => self.memory.read_u8(pa)? as u64,
-                            2 => self.memory.read_u16(pa)? as u64,
-                            4 => self.memory.read_u32(pa)? as u64,
-                            _ => self.memory.read_u64(pa)?,
-                        };
+                        let val = self.read_sve_mem_element(a, mbytes)?;
                         write_elem(reg, e * esize, esize, val);
                     }
                     a = a.wrapping_add(mbytes as u64);
@@ -946,14 +866,8 @@ impl AArch64Cpu {
                 let active = (pred >> (e * esize)) & 1 == 1;
                 for src in srcs.iter().take(nreg) {
                     if active {
-                        let pa = self.translate_address(a, true, false)?;
                         let val = read_elem(src, e * esize, esize);
-                        match mbytes {
-                            1 => self.memory.write_u8(pa, val as u8)?,
-                            2 => self.memory.write_u16(pa, val as u16)?,
-                            4 => self.memory.write_u32(pa, val as u32)?,
-                            _ => self.memory.write_u64(pa, val)?,
-                        }
+                        self.write_sve_mem_element(a, mbytes, val)?;
                     }
                     a = a.wrapping_add(mbytes as u64);
                 }
@@ -1019,13 +933,8 @@ impl AArch64Cpu {
                 }
                 let elem_base = read_elem(&bases, e * esize, esize);
                 let ea = elem_base.wrapping_add((imm5 as u64) * (mbytes as u64));
-                let pa = self.translate_address(ea, true, false)?;
                 let val = read_elem(&src, e * esize, esize);
-                match mbytes {
-                    1 => self.memory.write_u8(pa, val as u8)?,
-                    2 => self.memory.write_u16(pa, val as u16)?,
-                    _ => self.memory.write_u32(pa, val as u32)?,
-                }
+                self.write_sve_mem_element(ea, mbytes, val)?;
             }
             return Ok(CpuExit::Continue);
         }
@@ -1034,27 +943,29 @@ impl AArch64Cpu {
         Ok(CpuExit::Undefined(insn))
     }
 
+    /// Load the element of `mbytes` bytes at `ea`, zero-extended. Its bytes can be
+    /// in two pages.
     pub(crate) fn read_sve_mem_element(&self, ea: u64, mbytes: usize) -> Result<u64, ArmError> {
-        match self.translate_address(ea, false, false) {
-            Ok(pa) => match mbytes {
-                1 => self
-                    .memory
-                    .read_u8(pa)
-                    .map(|v| v as u64)
-                    .map_err(Into::into),
-                2 => self
-                    .memory
-                    .read_u16(pa)
-                    .map(|v| v as u64)
-                    .map_err(Into::into),
-                4 => self
-                    .memory
-                    .read_u32(pa)
-                    .map(|v| v as u64)
-                    .map_err(Into::into),
-                _ => self.memory.read_u64(pa).map_err(Into::into),
-            },
-            Err(err) => Err(err),
+        match mbytes {
+            1 => self.mem_read_u8(ea).map(u64::from),
+            2 => self.mem_read_u16(ea).map(u64::from),
+            4 => self.mem_read_u32(ea).map(u64::from),
+            _ => self.mem_read_u64(ea),
+        }
+    }
+
+    /// Store the low `mbytes` bytes of `value` at `ea`.
+    fn write_sve_mem_element(
+        &mut self,
+        ea: u64,
+        mbytes: usize,
+        value: u64,
+    ) -> Result<(), ArmError> {
+        match mbytes {
+            1 => self.mem_write_u8(ea, value as u8),
+            2 => self.mem_write_u16(ea, value as u16),
+            4 => self.mem_write_u32(ea, value as u32),
+            _ => self.mem_write_u64(ea, value),
         }
     }
 
@@ -1115,6 +1026,19 @@ impl AArch64Cpu {
         }
         self.v[zt] = u128::from_le_bytes(dst);
         Ok(CpuExit::Continue)
+    }
+
+    /// The address of each element of a non-temporal gather or scatter: the
+    /// unsigned element of Zn, whose size is `esize` bytes, plus Xm or zero.
+    fn sve_vector_base_addresses(&self, insn: u32, esize: usize) -> [u64; 4] {
+        let rm = ((insn >> 16) & 0x1F) as u8;
+        let offset = if rm == 31 { 0 } else { self.get_x(rm) };
+        let bases = self.v[((insn >> 5) & 0x1F) as usize].to_le_bytes();
+        let mut addrs = [0u64; 4];
+        for (e, slot) in addrs.iter_mut().enumerate().take(16 / esize) {
+            *slot = read_elem(&bases, e * esize, esize).wrapping_add(offset);
+        }
+        addrs
     }
 
     /// Shared gather-load body with first-fault (LDFF1) modelling. `addrs[e]` is

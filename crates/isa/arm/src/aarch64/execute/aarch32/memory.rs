@@ -67,7 +67,7 @@ impl<'a> Aarch32Memory<'a> {
         }
         let result = (|| {
             let mut cpu = self.cpu.borrow_mut();
-            let pa = cpu.translate_address(u64::from(access.address), false, false)?;
+            let pa = cpu.translate_observed(u64::from(access.address))?;
             // Later stores to the page have to reach the monitor.
             #[cfg(all(
                 feature = "smir-jit",

@@ -424,10 +424,10 @@ fn lift_rex2_cmpxchg_memory_egpr_sib_like_llvm() {
         }
         other => panic!("expected CMPXCHG memory destination select, got {other:?}"),
     };
+    // Both results of the comparison write memory (Intel SDM Vol. 2A, CMPXCHG).
     match &ops[6].kind {
-        OpKind::PredStore {
-            src: SrcOperand::Reg(src),
-            cond,
+        OpKind::Store {
+            src,
             addr:
                 Address::BaseIndexScale {
                     base: Some(base),
@@ -439,11 +439,10 @@ fn lift_rex2_cmpxchg_memory_egpr_sib_like_llvm() {
             width: MemWidth::B8,
         } => {
             assert_eq!(*src, new_dst);
-            assert_eq!(*cond, matched);
             assert_eq!(*base, x86_gpr(16));
             assert_eq!(*index, x86_gpr(17));
         }
-        other => panic!("expected CMPXCHG predicated memory store, got {other:?}"),
+        other => panic!("expected CMPXCHG memory store, got {other:?}"),
     }
     // The accumulator write uses CMove so a successful compare leaves RAX
     // unchanged rather than zero-extending a sub-64-bit Select write. (#21)

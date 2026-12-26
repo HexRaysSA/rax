@@ -195,15 +195,10 @@ impl Aarch32Decoder {
             return Ok(DecodedInsn::new(mnemonic, ExecutionState::Aarch32, raw, 4));
         }
 
-        // CLREX A1 has fixed fields, including bits [27:20] = 0x57.
-        // It must not enter the generic memory-hint/NOP fallback.
-        if raw == 0xf57f_f01f {
-            return Ok(DecodedInsn::new(
-                Mnemonic::CLREX,
-                ExecutionState::Aarch32,
-                raw,
-                4,
-            ));
+        // CLREX and the barriers have fixed fields, including bits [27:20] =
+        // 0x57. They must not enter the generic memory-hint/NOP fallback.
+        if raw & 0xffff_ff00 == 0xf57f_f000 {
+            return Ok(Self::decode_barrier(raw));
         }
         // PLD/PLDW/PLI (preload hints): 1111 01xx U x01/UR01 Rn 1111 ... —
         // load/store-class encodings with Rt=0b1111. Architecturally hints;
@@ -221,6 +216,15 @@ impl Aarch32Decoder {
         if raw & 0xFFF1_FE20 == 0xF100_0000 {
             return Ok(DecodedInsn::new(
                 Mnemonic::CPS,
+                ExecutionState::Aarch32,
+                raw,
+                4,
+            ));
+        }
+        // SETEND: 1111 0001 0000 (0)(0)(0)1 (0)(0)(0)(0) (0)(0)E(0) 0000 ...
+        if raw & 0xFFF1_00F0 == 0xF101_0000 {
+            return Ok(DecodedInsn::new(
+                Mnemonic::SETEND,
                 ExecutionState::Aarch32,
                 raw,
                 4,
@@ -475,8 +479,6 @@ impl Aarch32Decoder {
         let op1 = (raw >> 20) & 0xFF;
 
         match op1 >> 5 {
-            // Memory hints, barriers, CLREX
-            0b010 => Self::decode_hints_barriers(raw),
             // BLX (immediate)
             0b101 => Self::decode_blx_imm(raw),
             // Unconditional coprocessor memory and two-core transfers.
@@ -494,7 +496,7 @@ impl Aarch32Decoder {
                 4,
             )),
             // Unhandled miscellaneous and SIMD subspaces can contain valid
-            // instructions that the decoder does not implement (e.g. SETEND).
+            // instructions that the decoder does not implement.
             _ => Ok(DecodedInsn::new(
                 Mnemonic::UNKNOWN,
                 ExecutionState::Aarch32,
@@ -504,57 +506,19 @@ impl Aarch32Decoder {
         }
     }
 
-    fn decode_hints_barriers(raw: u32) -> Result<DecodedInsn, DecodeError> {
-        let op1 = (raw >> 20) & 0x7F;
-        let op2 = (raw >> 4) & 0xF;
-
-        if op1 == 0b0110010 {
-            // Barriers
-            let mnemonic = match op2 {
-                0b0100 => Mnemonic::DSB,
-                0b0101 => Mnemonic::DMB,
-                0b0110 => Mnemonic::ISB,
-                _ => Mnemonic::UNKNOWN,
-            };
-
-            let option = BarrierOption::from_bits((raw & 0xF) as u8);
-
-            return Ok(DecodedInsn::new(mnemonic, ExecutionState::Aarch32, raw, 4)
-                .with_operand(Operand::Barrier(option)));
+    /// `CLREX`, `DSB`, `DMB`, `ISB` and `SB`: 1111 0101 0111 1111 1111 0000
+    /// op2 option.
+    fn decode_barrier(raw: u32) -> DecodedInsn {
+        let insn = |mnemonic| DecodedInsn::new(mnemonic, ExecutionState::Aarch32, raw, 4);
+        let option = Operand::Barrier(BarrierOption::from_bits((raw & 0xF) as u8));
+        match (raw >> 4) & 0xF {
+            0b0001 => insn(Mnemonic::CLREX),
+            0b0100 => insn(Mnemonic::DSB).with_operand(option),
+            0b0101 => insn(Mnemonic::DMB).with_operand(option),
+            0b0110 => insn(Mnemonic::ISB).with_operand(option),
+            0b0111 => insn(Mnemonic::SB),
+            _ => insn(Mnemonic::UNKNOWN),
         }
-
-        if op1 == 0b0110001 && op2 == 0b0001 {
-            // CLREX
-            return Ok(DecodedInsn::new(
-                Mnemonic::CLREX,
-                ExecutionState::Aarch32,
-                raw,
-                4,
-            ));
-        }
-
-        // Hints: NOP, YIELD, WFE, WFI, SEV
-        if op1 == 0b0010000 && (raw & 0xFFF0) == 0xF000 {
-            let hint = raw & 0xFF;
-            let mnemonic = match hint {
-                0 => Mnemonic::NOP,
-                1 => Mnemonic::YIELD,
-                2 => Mnemonic::WFE,
-                3 => Mnemonic::WFI,
-                4 => Mnemonic::SEV,
-                5 => Mnemonic::SEVL,
-                _ => Mnemonic::HINT,
-            };
-
-            return Ok(DecodedInsn::new(mnemonic, ExecutionState::Aarch32, raw, 4));
-        }
-
-        Ok(DecodedInsn::new(
-            Mnemonic::UNKNOWN,
-            ExecutionState::Aarch32,
-            raw,
-            4,
-        ))
     }
 
     fn decode_blx_imm(raw: u32) -> Result<DecodedInsn, DecodeError> {

@@ -33,14 +33,14 @@ pub fn x86_native_scalar_features_supported_excluding(
 
     #[cfg(target_arch = "x86_64")]
     {
-        (!needs_bmi2 || std::is_x86_feature_detected!("bmi2"))
-            && (!needs_bmi1 || std::is_x86_feature_detected!("bmi1"))
-            && (!needs_lzcnt || std::is_x86_feature_detected!("lzcnt"))
-            && (!needs_popcnt || std::is_x86_feature_detected!("popcnt"))
-            && (!needs_adx || std::is_x86_feature_detected!("adx"))
-            && (!needs_sse42 || std::is_x86_feature_detected!("sse4.2"))
-            && (!needs_rdrand || std::is_x86_feature_detected!("rdrand"))
-            && (!needs_rdseed || std::is_x86_feature_detected!("rdseed"))
+        (!needs_bmi2 || crate::host_feature_detected!("bmi2"))
+            && (!needs_bmi1 || crate::host_feature_detected!("bmi1"))
+            && (!needs_lzcnt || crate::host_feature_detected!("lzcnt"))
+            && (!needs_popcnt || crate::host_feature_detected!("popcnt"))
+            && (!needs_adx || crate::host_feature_detected!("adx"))
+            && (!needs_sse42 || crate::host_feature_detected!("sse4.2"))
+            && (!needs_rdrand || crate::host_feature_detected!("rdrand"))
+            && (!needs_rdseed || crate::host_feature_detected!("rdseed"))
     }
 
     #[cfg(not(target_arch = "x86_64"))]
@@ -202,15 +202,36 @@ pub(crate) fn x86_mov_mask_feature_requirements(op: &rax_smir::ir::ops::SmirOp) 
     }
 }
 
+/// Whether every operation of `block` without a flag update leaves the host
+/// flags alone where something observes them. `live` holds the flags observed
+/// after the block, and the interpreter observes all of them where it takes
+/// over in a function with `attrs`. The native code of `replay_spans` consists
+/// of the source bytes, which write flags even if the operations no longer do.
 pub(crate) fn x86_block_preserves_live_flags(
     block: &rax_smir::ir::SmirBlock,
+    attrs: &rax_smir::ir::FunctionAttrs,
     mut live: rax_smir::ir::flags::FlagSet,
     preserved_clobber_exceptions: &std::collections::HashSet<usize>,
+    replay_spans: &std::collections::HashMap<usize, rax_smir::ir::X86NativeReplaySpan>,
 ) -> bool {
     use rax_smir::ir::flags::{FlagSet, FlagUpdate};
     use rax_smir::ir::ops::{OpKind, X86AdxKind};
 
+    // Last operations of the replays with a cleared flag update.
+    let clobbering_replays: Vec<usize> = replay_spans
+        .iter()
+        .filter(|(start, span)| {
+            let ops = &block.ops[**start..span.end];
+            span.instruction.legacy_high_byte_replay_writes_flags()
+                && ops.iter().all(|op| op.kind.flags_written().is_empty())
+        })
+        .map(|(_, span)| span.end - 1)
+        .collect();
+
     for (index, op) in block.ops.iter().enumerate().rev() {
+        if clobbering_replays.contains(&index) && !live.is_empty() {
+            return false;
+        }
         if let OpKind::X86Adx {
             kind,
             flags: FlagUpdate::None,
@@ -235,7 +256,7 @@ pub(crate) fn x86_block_preserves_live_flags(
         {
             return false;
         }
-        live = x86_flags_before_op(&op.kind, live);
+        live = rax_smir::optimize::flags_observed_before(&op.kind, live, attrs);
     }
     true
 }

@@ -26,7 +26,6 @@ impl RiscVCpu {
         let a = self.x(insn.rs1);
         let b = self.x(insn.rs2);
         match insn.op {
-            // Flush JIT fast-TLB on any address-space fence so stale host pointers cannot survive.
             Op::SfenceVma | Op::SinvalVma | Op::HfenceGvma | Op::HinvalGvma => {
                 if self.priv_ == Priv::User || self.supervisor_translation_trapped() {
                     return Err(Trap::illegal(insn.raw));
@@ -35,7 +34,7 @@ impl RiscVCpu {
                     feature = "smir-jit",
                     any(target_arch = "x86_64", target_arch = "aarch64")
                 ))]
-                self.jit.invalidate_code_caches();
+                self.fence_native_translations(insn);
             }
             Op::SfenceWInval | Op::SfenceInvalIr | Op::HfenceVvma | Op::HinvalVvma => {
                 if self.priv_ == Priv::User {
@@ -88,6 +87,25 @@ impl RiscVCpu {
             _ => return Err(Trap::illegal(insn.raw)),
         }
         Ok(RiscVExit::Continue)
+    }
+
+    /// Drop the translations that native code cached and `insn` fences. A fence
+    /// with an address covers only the leaf page table entry of that address,
+    /// and one with an address space identifier only that address space
+    /// (Privileged ISA, "Supervisor Memory-Management Fence Instruction").
+    #[cfg(all(
+        feature = "smir-jit",
+        any(target_arch = "x86_64", target_arch = "aarch64")
+    ))]
+    fn fence_native_translations(&mut self, insn: &Insn) {
+        let is_supervisor_fence = matches!(insn.op, Op::SfenceVma | Op::SinvalVma);
+        if is_supervisor_fence && insn.rs1 != 0 {
+            self.jit.invalidate_address(self.x(insn.rs1));
+        } else if is_supervisor_fence && insn.rs2 != 0 {
+            self.jit.invalidate_space(self.x(insn.rs2) as u16);
+        } else {
+            self.jit.invalidate_translations();
+        }
     }
 
     fn mret(&mut self) {

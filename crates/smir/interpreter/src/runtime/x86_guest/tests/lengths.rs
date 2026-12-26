@@ -1,0 +1,174 @@
+//! Number of host instructions for frequent instructions of compiled programs.
+//!
+//! The limits keep a change of the instruction selection from making one of these
+//! sequences longer unnoticed. Lower a limit when a sequence gets shorter.
+//! `X86_SIMD_LISTING` prints the sequences for `llvm-mc --disassemble`.
+
+use super::encodings::Lifted;
+use super::machine::{Config, compile};
+use rax_smir::lower::aarch64::host_has_afp;
+
+/// Assembler text, encoding and limit. RBX has the address of memory operands.
+const FREQUENT: &[(&str, &[u8], usize)] = &[
+    // Moves.
+    ("movaps xmm0, xmm1", &[0x0f, 0x28, 0xc1], 1),
+    ("movsd xmm0, [rbx]", &[0xf2, 0x0f, 0x10, 0x03], 8),
+    ("movsd [rbx], xmm0", &[0xf2, 0x0f, 0x11, 0x03], 8),
+    ("movups xmm0, [rbx]", &[0x0f, 0x10, 0x03], 8),
+    ("movaps xmm0, [rbx]", &[0x0f, 0x28, 0x03], 7),
+    ("movaps [rbx], xmm0", &[0x0f, 0x29, 0x03], 7),
+    ("movups [rbx], xmm0", &[0x0f, 0x11, 0x03], 8),
+    ("movq xmm0, rax", &[0x66, 0x48, 0x0f, 0x6e, 0xc0], 1),
+    ("movq rax, xmm0", &[0x66, 0x48, 0x0f, 0x7e, 0xc0], 1),
+    ("movd eax, xmm0", &[0x66, 0x0f, 0x7e, 0xc0], 1),
+    ("movsd xmm0, xmm1", &[0xf2, 0x0f, 0x10, 0xc1], 1),
+    ("movhps xmm0, [rbx]", &[0x0f, 0x16, 0x03], 9),
+    ("movlhps xmm0, xmm1", &[0x0f, 0x16, 0xc1], 1),
+    // Scalar floating point.
+    ("addsd xmm0, xmm1", &[0xf2, 0x0f, 0x58, 0xc1], 1),
+    ("mulss xmm0, xmm1", &[0xf3, 0x0f, 0x59, 0xc1], 1),
+    ("addsd xmm0, [rbx]", &[0xf2, 0x0f, 0x58, 0x03], 9),
+    ("sqrtsd xmm0, xmm1", &[0xf2, 0x0f, 0x51, 0xc1], 1),
+    ("minsd xmm0, xmm1", &[0xf2, 0x0f, 0x5d, 0xc1], 1),
+    ("ucomisd xmm0, xmm1", &[0x66, 0x0f, 0x2e, 0xc1], 6),
+    ("cvtsi2sd xmm0, eax", &[0xf2, 0x0f, 0x2a, 0xc0], 1),
+    ("cvtsi2sd xmm0, rax", &[0xf2, 0x48, 0x0f, 0x2a, 0xc0], 1),
+    ("cvttsd2si eax, xmm0", &[0xf2, 0x0f, 0x2c, 0xc0], 2),
+    ("cvttsd2si rax, xmm0", &[0xf2, 0x48, 0x0f, 0x2c, 0xc0], 2),
+    ("cvtss2sd xmm0, xmm1", &[0xf3, 0x0f, 0x5a, 0xc1], 1),
+    ("cvtsd2ss xmm0, xmm1", &[0xf2, 0x0f, 0x5a, 0xc1], 1),
+    (
+        "roundsd xmm0, xmm1, 9",
+        &[0x66, 0x0f, 0x3a, 0x0b, 0xc1, 9],
+        1,
+    ),
+    // Packed floating point.
+    ("addps xmm0, xmm1", &[0x0f, 0x58, 0xc1], 1),
+    ("mulpd xmm0, xmm1", &[0x66, 0x0f, 0x59, 0xc1], 1),
+    ("andpd xmm0, xmm1", &[0x66, 0x0f, 0x54, 0xc1], 1),
+    ("cmpltsd xmm0, xmm1", &[0xf2, 0x0f, 0xc2, 0xc1, 1], 1),
+    ("cvtdq2ps xmm0, xmm1", &[0x0f, 0x5b, 0xc1], 1),
+    ("cvtdq2pd xmm0, xmm1", &[0xf3, 0x0f, 0xe6, 0xc1], 2),
+    ("cvttps2dq xmm0, xmm1", &[0xf3, 0x0f, 0x5b, 0xc1], 2),
+    ("shufps xmm0, xmm1, 0", &[0x0f, 0xc6, 0xc1, 0], 2),
+    ("unpcklps xmm0, xmm1", &[0x0f, 0x14, 0xc1], 1),
+    ("unpckhpd xmm0, xmm0", &[0x66, 0x0f, 0x15, 0xc0], 1),
+    // Integer vectors.
+    ("pxor xmm0, xmm0", &[0x66, 0x0f, 0xef, 0xc0], 1),
+    ("paddd xmm0, xmm1", &[0x66, 0x0f, 0xfe, 0xc1], 1),
+    ("pcmpeqb xmm0, xmm1", &[0x66, 0x0f, 0x74, 0xc1], 1),
+    ("pcmpeqb xmm0, [rbx]", &[0x66, 0x0f, 0x74, 0x03], 8),
+    ("pmovmskb eax, xmm0", &[0x66, 0x0f, 0xd7, 0xc0], 7),
+    ("pminub xmm0, xmm1", &[0x66, 0x0f, 0xda, 0xc1], 1),
+    ("pshufd xmm0, xmm1, 0xe", &[0x66, 0x0f, 0x70, 0xc1, 0x0e], 2),
+    (
+        "pshufd xmm0, xmm1, 0x1b",
+        &[0x66, 0x0f, 0x70, 0xc1, 0x1b],
+        2,
+    ),
+    ("pshufb xmm0, xmm1", &[0x66, 0x0f, 0x38, 0x00, 0xc1], 3),
+    ("punpcklbw xmm0, xmm1", &[0x66, 0x0f, 0x60, 0xc1], 1),
+    ("packuswb xmm0, xmm1", &[0x66, 0x0f, 0x67, 0xc1], 2),
+    ("pmuludq xmm0, xmm1", &[0x66, 0x0f, 0xf4, 0xc1], 3),
+    ("pmulld xmm0, xmm1", &[0x66, 0x0f, 0x38, 0x40, 0xc1], 1),
+    ("pmaddwd xmm0, xmm1", &[0x66, 0x0f, 0xf5, 0xc1], 3),
+    ("psadbw xmm0, xmm1", &[0x66, 0x0f, 0xf6, 0xc1], 4),
+    ("pslld xmm0, 5", &[0x66, 0x0f, 0x72, 0xf0, 5], 1),
+    ("psrldq xmm0, 8", &[0x66, 0x0f, 0x73, 0xd8, 8], 1),
+    ("ptest xmm0, xmm0", &[0x66, 0x0f, 0x38, 0x17, 0xc0], 5),
+    ("ptest xmm0, xmm1", &[0x66, 0x0f, 0x38, 0x17, 0xc1], 11),
+    ("pinsrd xmm0, eax, 1", &[0x66, 0x0f, 0x3a, 0x22, 0xc0, 1], 1),
+    ("aesenc xmm0, xmm1", &[0x66, 0x0f, 0x38, 0xdc, 0xc1], 5),
+    // VEX.
+    ("vaddsd xmm0, xmm1, xmm2", &[0xc5, 0xf3, 0x58, 0xc2], 5),
+    ("vmovsd xmm0, [rbx]", &[0xc5, 0xfb, 0x10, 0x03], 12),
+    ("vmovaps ymm0, ymm1", &[0xc5, 0xfc, 0x28, 0xc1], 6),
+    ("vmovups ymm0, [rbx]", &[0xc5, 0xfc, 0x10, 0x03], 13),
+    ("vmovups [rbx], ymm0", &[0xc5, 0xfc, 0x11, 0x03], 10),
+    ("vaddps ymm0, ymm1, ymm2", &[0xc5, 0xf4, 0x58, 0xc2], 8),
+    (
+        "vfmadd231pd ymm0, ymm1, ymm2",
+        &[0xc4, 0xe2, 0xf5, 0xb8, 0xc2],
+        9,
+    ),
+    (
+        "vfmadd213sd xmm0, xmm1, xmm2",
+        &[0xc4, 0xe2, 0xf1, 0xa9, 0xc2],
+        6,
+    ),
+    (
+        "vfmadd231sd xmm0, xmm1, xmm2",
+        &[0xc4, 0xe2, 0xf1, 0xb9, 0xc2],
+        5,
+    ),
+    ("vpcmpeqb ymm0, ymm1, [rbx]", &[0xc5, 0xf5, 0x74, 0x03], 16),
+    ("vpmovmskb eax, ymm0", &[0xc5, 0xfd, 0xd7, 0xc0], 10),
+    ("vpxor xmm0, xmm0, xmm0", &[0xc5, 0xf9, 0xef, 0xc0], 4),
+    (
+        "vpbroadcastb ymm0, xmm1",
+        &[0xc4, 0xe2, 0x7d, 0x78, 0xc1],
+        5,
+    ),
+    (
+        "vextracti128 xmm0, ymm1, 1",
+        &[0xc4, 0xe3, 0x7d, 0x39, 0xc8, 1],
+        5,
+    ),
+    (
+        "vpermq ymm0, ymm1, 0x4e",
+        &[0xc4, 0xe3, 0xfd, 0x00, 0xc1, 0x4e],
+        5,
+    ),
+    ("vptest ymm0, ymm0", &[0xc4, 0xe2, 0x7d, 0x17, 0xc0], 7),
+    ("vzeroupper", &[0xc5, 0xf8, 0x77], 26),
+    // EVEX.
+    (
+        "vaddpd zmm0, zmm1, zmm2",
+        &[0x62, 0xf1, 0xf5, 0x48, 0x58, 0xc2],
+        13,
+    ),
+    (
+        "vmovdqu64 zmm0, [rbx]",
+        &[0x62, 0xf1, 0xfe, 0x48, 0x6f, 0x03],
+        13,
+    ),
+    (
+        "vpcmpeqb k1, zmm0, zmm1",
+        &[0x62, 0xf1, 0x7d, 0x48, 0x74, 0xc9],
+        21,
+    ),
+    (
+        "vpcmpeqd k1, ymm0, ymm1",
+        &[0x62, 0xf1, 0x7d, 0x28, 0x76, 0xc9],
+        10,
+    ),
+    ("kmovq rax, k1", &[0xc4, 0xe1, 0xfb, 0x93, 0xc1], 1),
+    ("kortestd k1, k1", &[0xc4, 0xe1, 0xf9, 0x98, 0xc9], 10),
+    // x87.
+    ("fld qword [rbx]", &[0xdd, 0x03], 17),
+    ("fstp qword [rbx]", &[0xdd, 0x1b], 19),
+    ("faddp st1", &[0xde, 0xc1], 6),
+    ("fxch st1", &[0xd9, 0xc9], 6),
+];
+
+#[test]
+fn frequent_instructions_have_short_sequences() {
+    if !host_has_afp() {
+        println!("SKIP: the limits apply to hosts with FEAT_AFP");
+        return;
+    }
+    let prints = std::env::var_os("X86_SIMD_LISTING").is_some();
+    let mut failures = Vec::new();
+    for (text, bytes, limit) in FREQUENT {
+        let lifted = Lifted::new(bytes.to_vec()).expect(text);
+        let compiled = compile(&lifted.ops, Config::default()).expect(text);
+        let length = compiled.hot_length();
+        if prints {
+            println!("# {text}: {length}\n{}", compiled.hot_listing());
+        }
+        if length > *limit {
+            failures.push(format!("{text}: {length} instructions, limit {limit}"));
+        }
+    }
+    assert!(failures.is_empty(), "{failures:#?}");
+}

@@ -6,15 +6,9 @@ fn selected_user_fp_trap_uses_existing_exception_record_without_retirement() {
     memory
         .write_slice(&0xee810a02u32.to_le_bytes(), GuestAddress(0x100))
         .unwrap();
-    let mut cpu = ArmUserVcpu::new(
-        memory,
-        Arc::new(RegionTranslation::new(vec![(
-            0,
-            0x4000,
-            crate::RAX_PROT_READ | crate::RAX_PROT_EXEC,
-        )])),
-        false,
-    );
+    let regions = vec![(0, 0x4000, crate::RAX_PROT_READ | crate::RAX_PROT_EXEC)];
+    let translation = Arc::new(RegionTranslation::new(regions, memory.clone()));
+    let mut cpu = ArmUserVcpu::new(memory, translation, false);
     // The public C API keeps its default nontrapping profile; this exercises
     // the adapter contract if trusted engine metadata selects optional support.
     cpu.cpu.core_mut().vfp.mvfr0 |= 1 << 12;

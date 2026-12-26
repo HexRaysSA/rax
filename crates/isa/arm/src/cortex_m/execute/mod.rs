@@ -10,7 +10,7 @@
 //! The Floating-point Extension is not implemented: coprocessor instructions
 //! report [`Fault::NoCoprocessor`].
 
-mod alu;
+pub(super) mod alu;
 mod control;
 mod dp;
 mod ldst;
@@ -25,7 +25,7 @@ pub(super) const XPSR_T: u32 = 1 << 24;
 /// xPSR.Q (APSR bit 27).
 const XPSR_Q: u32 = 1 << 27;
 /// The EPSR IT/ICI bits: [26:25] and [15:10].
-const XPSR_IT_MASK: u32 = 0x0600_FC00;
+pub(super) const XPSR_IT_MASK: u32 = 0x0600_FC00;
 
 /// Why an instruction did not complete.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -53,7 +53,7 @@ pub enum Fault {
 }
 
 /// The registers an instruction can change, restored when it faults.
-#[derive(Clone, Copy, serde::Serialize, serde::Deserialize)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub struct Snapshot {
     regs: [u32; 13],
     sp_main: u32,
@@ -78,15 +78,13 @@ impl Snapshot {
     pub(crate) fn validate_checkpoint(&self) -> rax_core::error::Result<()> {
         // ArmCpu::set_sp accepts raw stack values; retain those values so the
         // subsequent modeled access, rather than checkpoint admission, faults.
+        // The current exception need not be active: a return to Handler mode
+        // takes its number from the stack without a check (B1.5.8).
         if self.pc & 1 != 0
             || self.control & !3 != 0
             || self.current_exception >= 512
             || self.current_exception != (self.xpsr & 0x1ff) as u16
             || self.thread_mode != (self.current_exception == 0)
-            || (self.current_exception != 0
-                && self.active[self.current_exception as usize / 64]
-                    & (1u64 << (self.current_exception % 64))
-                    == 0)
         {
             return Err(rax_core::error::Error::InvalidConfig(
                 "Cortex-M checkpoint register invariants differ".into(),
@@ -145,7 +143,12 @@ impl CortexMCpu {
     /// were before it; BKPT is reported before it executes, with PC still
     /// addressing it.
     pub fn execute_one(&mut self) -> Result<CpuExit, Fault> {
-        let saved = self.snapshot();
+        self.execute_from(self.snapshot())
+    }
+
+    /// [`Self::execute_one`] from the current state, which `saved` holds.
+    #[inline]
+    pub(super) fn execute_from(&mut self, saved: Snapshot) -> Result<CpuExit, Fault> {
         let result = self.execute_inner();
         if result.is_err() {
             self.restore(saved);
@@ -415,6 +418,11 @@ impl CortexMCpu {
     }
 
     fn store(&mut self, address: u32, size: u32, value: u32) -> Result<(), Fault> {
+        #[cfg(all(
+            feature = "smir-jit",
+            any(target_arch = "aarch64", target_arch = "x86_64")
+        ))]
+        self.before_write(address, size);
         self.memory
             .write(u64::from(address), &value.to_le_bytes()[..size as usize])
             .map_err(|_| Fault::Bus {

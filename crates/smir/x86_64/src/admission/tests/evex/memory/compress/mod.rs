@@ -241,10 +241,11 @@ fn sequence(function: &SmirFunction, allow_mem: bool) -> Option<X86JitEvexCompre
 
 fn first_stack_value_load(case: CompressMemoryCase) -> &'static [u8] {
     match case.lane_bytes() {
-        1 => &[0x48, 0x0F, 0xB6, 0x54, 0x24, 0x10], // movzx rdx, byte [rsp+16]
-        2 => &[0x48, 0x0F, 0xB7, 0x54, 0x24, 0x10], // movzx rdx, word [rsp+16]
-        4 => &[0x8B, 0x54, 0x24, 0x10],             // mov edx, dword [rsp+16]
-        8 => &[0x48, 0x8B, 0x54, 0x24, 0x10],       // mov rdx, qword [rsp+16]
+        // The frame of the TLB probe has 32 bytes.
+        1 => &[0x48, 0x0F, 0xB6, 0x44, 0x24, 0x20], // movzx rax, byte [rsp+32]
+        2 => &[0x48, 0x0F, 0xB7, 0x44, 0x24, 0x20], // movzx rax, word [rsp+32]
+        4 => &[0x8B, 0x44, 0x24, 0x20],             // mov eax, dword [rsp+32]
+        8 => &[0x48, 0x8B, 0x44, 0x24, 0x20],       // mov rax, qword [rsp+32]
         _ => unreachable!("packed compress scalar lane width"),
     }
 }

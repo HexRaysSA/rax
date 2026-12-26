@@ -12,7 +12,7 @@ use crate::{
     SmirLowerer, X86_GUEST_CMPCCXADD_FN_OFFSET, X86_GUEST_IO_FN_OFFSET, X86_GUEST_IO_REQUEST_OFFSET,
 };
 use rax_smir::ir::{SmirBlock, SmirFunction, X86InstructionBytes};
-use rax_smir::lift::x86_64::X86_64Lifter;
+use rax_smir::lift::x86_64::{X86_64Lifter, X86LiftMode};
 use rax_smir::lift::{ControlFlow, LiftContext, SmirLifter};
 use rax_smir::optimize::{OptLevel, optimize_function};
 
@@ -64,7 +64,12 @@ fn lift(bytes: &[u8]) -> SmirFunction {
 }
 
 fn encoding(function: &SmirFunction) -> Option<X86IoEncoding> {
-    x86_io_encoding(&function.blocks[0], 0, &function.x86_instruction_bytes)
+    x86_io_encoding(
+        &function.blocks[0],
+        0,
+        &function.x86_instruction_bytes,
+        X86LiftMode::Mode64,
+    )
 }
 
 fn admitted(function: &SmirFunction, allow_mem: bool) -> bool {
@@ -120,7 +125,7 @@ fn scalar_io_abi_is_append_only_exact_and_fail_closed() {
     for malformed in [
         1,
         3_u64 << 16,
-        (1_u64 << 25) | (1 << 16),
+        (1_u64 << 29) | (1 << 16),
         (1_u64 << 32) | (1 << 16),
         (0x100_u64 << 32) | (1 << 24) | (1 << 16),
         (0x1_0000_u64 << 32) | (1 << 24) | (2 << 16),

@@ -2,7 +2,7 @@
 
 use rax_model_riscv::csr::{MTINST, MTVAL2, SATP};
 use rax_model_riscv::vector::VLEN;
-use rax_model_riscv::{Csr, Insn, Op, Priv, Trap, cause};
+use rax_model_riscv::{Csr, Insn, Op, Priv, Trap, Xlen, cause};
 
 use crate::cpu::RiscVCpu;
 use crate::exception::{DELEGATABLE_EXCEPTION_MASK, M_INTERRUPT_MASK, S_INTERRUPT_MASK};
@@ -16,6 +16,13 @@ const SSTATUS_BASE_MASK: u64 = (1 << 1) // SIE
     | (0b11 << 15) // XS
     | (1 << 18) // SUM
     | (1 << 19); // MXR
+
+/// Fields of `sstatus`, including SD.
+pub(crate) fn sstatus_mask(xlen: Xlen) -> u64 {
+    let sd = 1u64 << (xlen.bits() - 1);
+    let uxl = if xlen == Xlen::Rv32 { 0 } else { 0b11 << 32 };
+    (SSTATUS_BASE_MASK | uxl | sd) & xlen.mask()
+}
 
 impl RiscVCpu {
     pub(super) fn exec_csr(&mut self, insn: &Insn) -> Result<(), Trap> {
@@ -110,10 +117,10 @@ impl RiscVCpu {
             Csr::Mideleg => self.mideleg,
             Csr::Mie => self.mie,
             Csr::Sie => self.mie & self.supervisor_interrupt_mask(),
-            Csr::Stvec => self.trap_vector(self.ext_csr.get(&(csr as u16)).copied().unwrap_or(0)),
-            Csr::Sscratch | Csr::Scause | Csr::Stval => {
-                self.ext_csr.get(&(csr as u16)).copied().unwrap_or(0)
-            }
+            Csr::Stvec => self.trap_vector(self.stvec),
+            Csr::Sscratch => self.sscratch,
+            Csr::Scause => self.scause,
+            Csr::Stval => self.stval,
             Csr::Sepc => self.sepc_read_value(),
             Csr::Mtvec => self.mtvec,
             Csr::Mcounteren => self.mcounteren,
@@ -178,12 +185,10 @@ impl RiscVCpu {
                 let mask = self.supervisor_interrupt_mask();
                 self.mie = (self.mie & !mask) | (value & mask);
             }
-            Csr::Stvec => {
-                self.ext_csr.insert(csr as u16, self.trap_vector(value));
-            }
-            Csr::Sscratch | Csr::Scause | Csr::Stval => {
-                self.ext_csr.insert(csr as u16, value & self.xmask());
-            }
+            Csr::Stvec => self.stvec = self.trap_vector(value),
+            Csr::Sscratch => self.sscratch = value & self.xmask(),
+            Csr::Scause => self.scause = value & self.xmask(),
+            Csr::Stval => self.stval = value & self.xmask(),
             Csr::Sepc => self.sepc = value & self.epc_alignment_mask() & self.xmask(),
             Csr::Mtvec => self.mtvec = self.trap_vector(value),
             Csr::Mcounteren => self.mcounteren = value & 0xffff_ffff,
@@ -235,9 +240,7 @@ impl RiscVCpu {
     }
 
     fn sstatus_mask(&self) -> u64 {
-        let sd = 1u64 << (self.xbits() - 1);
-        let uxl = if self.rv32() { 0 } else { 0b11 << 32 };
-        (SSTATUS_BASE_MASK | uxl | sd) & self.xmask()
+        sstatus_mask(self.cfg.xlen)
     }
 
     fn sstatus_write_mask(&self) -> u64 {
@@ -269,10 +272,16 @@ impl RiscVCpu {
             Csr::Instret | Csr::InstretH => 2,
             _ => return true,
         };
+        self.readable_counters() & (1 << bit) != 0
+    }
+
+    /// Counters that the current privilege may read, as the bits of
+    /// `mcounteren`.
+    pub(crate) fn readable_counters(&self) -> u64 {
         match self.priv_ {
-            Priv::Machine => true,
-            Priv::Supervisor => self.mcounteren & (1 << bit) != 0,
-            Priv::User => self.mcounteren & self.scounteren & (1 << bit) != 0,
+            Priv::Machine => 0b111,
+            Priv::Supervisor => self.mcounteren & 0b111,
+            Priv::User => self.mcounteren & self.scounteren & 0b111,
         }
     }
 

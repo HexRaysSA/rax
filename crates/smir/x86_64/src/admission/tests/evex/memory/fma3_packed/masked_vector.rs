@@ -745,8 +745,8 @@ fn masked_vector_lowering_stages_disjoint_16_32_and_64_bit_lanes() {
             code.windows(release_frame.len())
                 .filter(|window| *window == release_frame)
                 .count(),
-            usize::from(case.lanes()) + 1,
-            "{format:?}"
+            2,
+            "{format:?}: one success cleanup plus the fault exit that all lanes share"
         );
         assert!(
             code.windows(staging_load.len())

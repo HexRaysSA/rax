@@ -82,15 +82,12 @@ fn lower_sse4a_movnt_requires_memory_helpers_and_embeds_exact_helper_abi() {
 
         let (code, _) = lower_ops_with_memory(vec![(0x2345, kind)], true, true, false)
             .unwrap_or_else(|error| panic!("{name}: {error:?}"));
+        let index = match source {
+            VReg::Arch(ArchReg::X86(X86Reg::Xmm(index))) => u32::from(index),
+            _ => unreachable!(),
+        };
         for (field, value) in [
-            (
-                "source index",
-                u32::from(match source {
-                    VReg::Arch(ArchReg::X86(X86Reg::Xmm(index))) => index,
-                    _ => unreachable!(),
-                }),
-            ),
-            ("byte size", size),
+            ("source index and byte size", index | size << 8),
             ("helper offset", X86_GUEST_VEC_STORE_FN_OFFSET as u32),
             ("deoptimization PC", 0x2345),
         ] {

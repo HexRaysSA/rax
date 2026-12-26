@@ -71,7 +71,12 @@ pub(super) fn exec_rv_vector(
             return;
         }
     };
-    let decoded = decode(insn, width, &Isa::rv64gc());
+    // The lifter has checked the extensions of the hart.
+    let isa = Isa {
+        xthead: true,
+        ..Isa::rv64gc()
+    };
+    let decoded = decode(insn, width, &isa);
     if decoded.is_illegal() {
         forward_rv_vector_scalar_state(ctx, state);
         ctx.request_exit(undefined);

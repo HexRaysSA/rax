@@ -7,7 +7,7 @@ use crate::ir::ops::{
     X86X87IntWidth, X86X87TranscendentalKind,
 };
 use crate::ir::types::{Condition, OpId};
-use crate::lift::x86_64::{X86_64Lifter, X86Prefix, decode_modrm};
+use crate::lift::x86_64::{X86_64Lifter, X86LiftMode, X86Prefix, decode_modrm};
 use crate::lift::{ControlFlow, LiftContext, LiftError, LiftResult};
 
 impl X86_64Lifter {
@@ -20,6 +20,23 @@ impl X86_64Lifter {
             },
             branch_targets: Vec::new(),
         }
+    }
+
+    /// `WAIT`/`FWAIT` (`9B`) has no effect except the exceptions that it can
+    /// raise.
+    pub(crate) fn lift_fwait(&self, prefix: &X86Prefix, pc: u64) -> LiftResult {
+        let mut ops = self.rex2_apx_guard_ops(prefix, pc);
+        if self.x87_availability_checks {
+            ops.push(SmirOp::new(
+                OpId(ops.len() as u16),
+                pc,
+                OpKind::X86X87Control {
+                    kind: X86X87ControlKind::Wait,
+                    addr: None,
+                },
+            ));
+        }
+        LiftResult::fallthrough(ops, prefix.cursor + 1)
     }
 
     /// Lift exact x87 environment/control, stack transfers, conversions, and
@@ -41,12 +58,9 @@ impl X86_64Lifter {
         let st = modrm.byte & 7;
         let fop = (((opcode & 7) as u16) << 8) | modrm.byte as u16;
 
-        let form = x87_form(
-            opcode,
-            modrm.is_memory,
-            modrm.byte,
-            prefix.operand_size_override,
-        );
+        let default_16 = self.mode == X86LiftMode::Mode16;
+        let operand_16 = prefix.operand_size_override != default_16;
+        let form = x87_form(opcode, modrm.is_memory, modrm.byte, operand_16);
         if let X87Form::Data(kind) = form {
             let mut ops = Vec::new();
             let addr = if modrm.is_memory {
@@ -77,6 +91,13 @@ impl X86_64Lifter {
         let kind = match form {
             X87Form::Data(_) => unreachable!("x87 data forms returned above"),
             X87Form::Control(kind) => Some(kind),
+            // FNOP waits for a pending exception. The obsolete FNENI, FNDISI
+            // and FNSETPM do not.
+            X87Form::NoOperation if self.x87_availability_checks => {
+                Some(X86X87ControlKind::NoOperation {
+                    waits: opcode == 0xD9,
+                })
+            }
             X87Form::NoOperation => None,
             X87Form::Invalid => {
                 // Intel SDM Tables A-7 through A-22 leave every residual cell
@@ -133,9 +154,9 @@ pub enum X87Form {
 }
 
 /// Classify escape `opcode` with ModR/M byte `modrm` (`is_memory` when its
-/// mod field is not 11b); `operand_size_override` selects the 16-bit
+/// mod field is not 11b); a 16-bit operand size selects the 16-bit
 /// environment formats.
-pub fn x87_form(opcode: u8, is_memory: bool, modrm: u8, operand_size_override: bool) -> X87Form {
+pub fn x87_form(opcode: u8, is_memory: bool, modrm: u8, operand_16: bool) -> X87Form {
     let group = (modrm >> 3) & 7;
     let data_kind = match (opcode, is_memory, group, modrm) {
         (0xD8, true, 0, _) => Some(X86X87DataKind::AddSubtract {
@@ -596,7 +617,7 @@ pub fn x87_form(opcode: u8, is_memory: bool, modrm: u8, operand_size_override: b
         return X87Form::Data(kind);
     }
 
-    let env_width = if operand_size_override {
+    let env_width = if operand_16 {
         X86X87EnvWidth::W16
     } else {
         X86X87EnvWidth::W32

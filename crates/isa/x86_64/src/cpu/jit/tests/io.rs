@@ -281,6 +281,28 @@ fn scalar_input_rejects_wrong_reply_width_without_losing_the_request() {
     }
 }
 
+/// A device can change page tables before it answers. The store of INS needs the
+/// new ones, and IN stores nothing that would.
+#[test]
+fn only_input_to_memory_checks_the_translations_again() {
+    for (name, code, keeps) in [
+        ("IN AL,DX", &[0xEC, 0xF4], true),
+        ("INSB", &[0x6C, 0xF4], false),
+    ] {
+        let mut cpu = test_vcpu(code);
+        cpu.regs.rdi = 0x4000;
+        let exit = cpu.step().unwrap();
+        assert!(
+            matches!(exit, Some(VcpuExit::IoIn { size: 1, .. })),
+            "{name}: {exit:?}"
+        );
+        let translations = cpu.mmu.global_generation();
+        cpu.complete_io_in(&[0x5A]);
+        assert_eq!(cpu.mmu.global_generation() == translations, keeps, "{name}");
+        assert!(cpu.io_pending.is_none(), "{name}");
+    }
+}
+
 #[test]
 fn native_scalar_io_is_one_request_per_entry_and_verify_does_not_replay_it() {
     // OUT 80h,AL; OUT 81h,AL; HLT.

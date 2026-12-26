@@ -1,6 +1,5 @@
 //! Instruction execution, call frames and metering.
 
-use std::collections::HashMap;
 use std::fmt;
 
 use rax_model_ebpf::decode::{
@@ -13,6 +12,7 @@ use rax_state::ebpf::EbpfRegisters;
 
 use crate::arith;
 use crate::memory::EbpfMemory;
+use crate::registry::Registry;
 
 /// Outcome of a single instruction step or program run.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
@@ -39,18 +39,17 @@ pub struct EbpfCpu {
     /// Number of instructions executed.
     pub insn_count: u64,
     /// Internal function registry mapping hash/key -> target byte PC (for SBPF V0–V2).
-    pub function_registry: HashMap<u32, u64>,
+    pub function_registry: Registry<u64>,
     /// Registered syscall callbacks mapping key -> handler `(regs: &mut [u64; 11], mem: &mut dyn EbpfMemory) -> Result<u64, EbpfTrap>`.
-    syscall_handlers: HashMap<u32, HelperHandler>,
+    pub(crate) syscall_handlers: Registry<Box<HelperHandler>>,
     /// Registered RFC 9669 helper callbacks by BTF ID, a namespace separate
     /// from static helper IDs (RFC 9669 section 4.3.1).
-    btf_helpers: HashMap<u32, HelperHandler>,
+    pub(crate) btf_helpers: Registry<Box<HelperHandler>>,
 }
 
 /// A host helper: receives `r0..r10` and guest memory, returns `r0`.
-type HelperHandler = Box<
-    dyn FnMut(&mut [u64; 11], &mut dyn EbpfMemory) -> std::result::Result<u64, EbpfTrap> + Send,
->;
+pub(crate) type HelperHandler =
+    dyn FnMut(&mut [u64; 11], &mut dyn EbpfMemory) -> std::result::Result<u64, EbpfTrap> + Send;
 
 impl fmt::Debug for EbpfCpu {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
@@ -79,9 +78,9 @@ impl EbpfCpu {
             config,
             call_frames: Vec::new(),
             insn_count: 0,
-            function_registry: HashMap::new(),
-            syscall_handlers: HashMap::new(),
-            btf_helpers: HashMap::new(),
+            function_registry: Registry::default(),
+            syscall_handlers: Registry::default(),
+            btf_helpers: Registry::default(),
         }
     }
 
@@ -612,7 +611,7 @@ impl EbpfCpu {
             EbpfOp::CallImm { src_kind, imm } => {
                 let key = imm as u32;
                 if self.config.dialect == EbpfDialect::Rfc9669 && src_kind == 2 {
-                    let Some(handler) = self.btf_helpers.get_mut(&key) else {
+                    let Some(handler) = self.btf_helpers.function(key) else {
                         self.regs.pc = next_pc;
                         return Ok(Some(EbpfExit::BtfHelper { id: key, next_pc }));
                     };
@@ -629,7 +628,7 @@ impl EbpfCpu {
                 // Anza legacy CALL_IMM resolves the external registry first and
                 // then the internal registry; a colliding key executes both.
                 let mut external_resolved = false;
-                if !static_syscalls && let Some(handler) = self.syscall_handlers.get_mut(&key) {
+                if !static_syscalls && let Some(handler) = self.syscall_handlers.function(key) {
                     self.regs.r[0] = handler(&mut self.regs.r, mem)?;
                     external_resolved = true;
                 }
@@ -648,8 +647,7 @@ impl EbpfCpu {
                         key,
                     )?;
                     next_pc = target_pc;
-                } else if !static_syscalls
-                    && let Some(&target_pc) = self.function_registry.get(&key)
+                } else if !static_syscalls && let Some(&target_pc) = self.function_registry.get(key)
                 {
                     // Legacy Solana SBPF V0–V2 internal function call by hash key
                     self.config.enter_call(
@@ -664,7 +662,7 @@ impl EbpfCpu {
                     next_pc = target_pc;
                 } else if external_resolved {
                     // The external-only legacy call has already completed.
-                } else if let Some(handler) = self.syscall_handlers.get_mut(&key) {
+                } else if let Some(handler) = self.syscall_handlers.function(key) {
                     let ret = handler(&mut self.regs.r, mem)?;
                     self.regs.r[0] = ret;
                 } else {

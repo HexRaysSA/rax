@@ -1,5 +1,7 @@
 //! Precise x87 no-wait control fault-frontier tests.
 
+use rax_smir::ir::ops::X86X87ControlKind;
+
 use super::*;
 
 fn seed(ctx: &mut SmirContext) -> (crate::context::X86X87State, u64) {
@@ -58,6 +60,65 @@ fn x87_no_wait_controls_request_exact_direct_replay_before_any_commit() {
                 rax_before,
                 "{name}, CR0={cr0_fault_bits:#x}"
             );
+        }
+    }
+}
+
+/// FWAIT, FNOP and the obsolete instructions that do not wait, for every value
+/// of CR0.MP, EM, TS and NE and with and without a pending exception.
+#[test]
+fn x87_instructions_without_effect_only_check_for_exceptions() {
+    const MP: u64 = 1 << 1;
+    const EM: u64 = 1 << 2;
+    const TS: u64 = 1 << 3;
+    const NE: u64 = 1 << 5;
+    let kinds = [
+        X86X87ControlKind::Wait,
+        X86X87ControlKind::NoOperation { waits: true },
+        X86X87ControlKind::NoOperation { waits: false },
+    ];
+    for kind in kinds {
+        for case in 0..32u64 {
+            let cr0 = (case & 7) << 1 | (case >> 3 & 1) << 5;
+            let pending = case >> 4 != 0;
+            let mut ctx = SmirContext::new_x86_64();
+            seed(&mut ctx);
+            let ArchRegState::X86_64(x86) = &mut ctx.arch_regs else {
+                unreachable!()
+            };
+            x86.cr0 = cr0;
+            x86.x87.status_word &= !0x8080;
+            if pending {
+                x86.x87.status_word |= 0x8080;
+            }
+            let before = x86.x87.clone();
+
+            let op = SmirOp::new(OpId(0), 0x1000, OpKind::X86X87Control { kind, addr: None });
+            SmirInterpreter::new()
+                .execute_op(&mut ctx, &mut FlatMemory::new(1), &op)
+                .unwrap();
+
+            let raises_mf = pending && cr0 & NE != 0;
+            let raises = match kind {
+                X86X87ControlKind::Wait => (cr0 & MP != 0 && cr0 & TS != 0) || raises_mf,
+                X86X87ControlKind::NoOperation { waits } => {
+                    cr0 & EM != 0 || cr0 & TS != 0 || (waits && raises_mf)
+                }
+                _ => unreachable!(),
+            };
+            let context = format!("{kind:?} CR0={cr0:#x} pending {pending}");
+            match ctx.exit_reason {
+                Some(ExitReason::Undefined {
+                    addr: 0x1000,
+                    opcode: 0,
+                }) => assert!(raises, "{context}"),
+                None => assert!(!raises, "{context}"),
+                ref other => panic!("{context}: {other:?}"),
+            }
+            let ArchRegState::X86_64(x86) = &ctx.arch_regs else {
+                unreachable!()
+            };
+            assert_eq!(x86.x87, before, "{context}");
         }
     }
 }

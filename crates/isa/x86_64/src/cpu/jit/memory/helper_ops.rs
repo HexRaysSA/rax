@@ -4,8 +4,11 @@
 //! - `rax_jit_xsave`: `FXSAVE`/`FXRSTOR`/`XSAVE*`/`XRSTOR*` transfers
 //! - `rax_jit_cache_control`: `CLFLUSH`/`CLFLUSHOPT`/`CLWB` validation
 
+use super::inline_tables::InlineTables;
 use crate::cpu::X86_64Vcpu;
+use crate::cpu::jit::jit_mxcsr_masks_all_exceptions;
 use crate::flags;
+use crate::memory::AccessType;
 use rax_core::width::MemWidth;
 use rax_smir::abi::x86_64::GuestRegs;
 use rax_smir::ir::memory::{MemoryError, SmirMemory};
@@ -77,6 +80,16 @@ fn write_range_is_plain_non_code_ram(vcpu: &mut X86_64Vcpu, addr: u64, len: usiz
     vcpu.mmu.write_range_is_plain_ram(addr, len, &vcpu.sregs)
 }
 
+/// Write `bytes` and, while a verification run keeps an undo log, record the
+/// bytes that they replace. Returns whether the write succeeded.
+fn write_recorded(vcpu: &mut X86_64Vcpu, addr: u64, bytes: &[u8]) -> bool {
+    let recorded = vcpu.jit_step_undo_log;
+    vcpu.jit_step_undo_log = vcpu.jit_mem_log.is_some();
+    let result = vcpu.write_bytes(addr, bytes);
+    vcpu.jit_step_undo_log = recorded;
+    result.is_ok()
+}
+
 fn x87_from_guest_regs(gr: &GuestRegs) -> rax_smir::ir::context::X86X87State {
     let mut regs = [[0u8; 10]; 8];
     for (i, slot) in regs.iter_mut().enumerate() {
@@ -128,7 +141,10 @@ fn eval_fcmov_condition(rflags: u64, condition: Condition) -> Option<bool> {
 /// Writes are buffered and committed only after the entire x87 step succeeds.
 struct StagedPlainRamX87Memory<'a> {
     vcpu: &'a mut X86_64Vcpu,
-    staged_writes: Vec<(u64, Vec<u8>)>,
+    /// Address, bytes and length of the one store that an instruction can have.
+    staged_write: Option<(u64, [u8; 10], usize)>,
+    /// Address and length of the operand that the inline TLB can serve.
+    read: Option<(u64, usize)>,
 }
 
 impl X87Memory for StagedPlainRamX87Memory<'_> {
@@ -146,14 +162,21 @@ impl X87Memory for StagedPlainRamX87Memory<'_> {
             .read_bytes(addr, buf.len())
             .map_err(|_| MemoryError::AccessViolation { addr, write: false })?;
         buf.copy_from_slice(&bytes);
+        self.read = Some((addr, buf.len()));
         Ok(())
     }
 
     fn write_x87(&mut self, addr: u64, data: &[u8]) -> Result<(), MemoryError> {
+        debug_assert!(self.staged_write.is_none(), "an instruction stores once");
+        let mut bytes = [0; 10];
+        let Some(staged) = bytes.get_mut(..data.len()) else {
+            return Err(MemoryError::AccessViolation { addr, write: true });
+        };
         if !write_range_is_plain_non_code_ram(self.vcpu, addr, data.len()) {
             return Err(MemoryError::AccessViolation { addr, write: true });
         }
-        self.staged_writes.push((addr, data.to_vec()));
+        staged.copy_from_slice(data);
+        self.staged_write = Some((addr, bytes, data.len()));
         Ok(())
     }
 }
@@ -226,6 +249,8 @@ pub(in crate::cpu::jit) unsafe extern "C" fn rax_jit_cmpxchg8b16b(
         return 0;
     }
 
+    // The operand is RAM that the guest can write, so the access succeeds.
+    InlineTables::of(state).fill(vcpu, addr, size, AccessType::Write);
     let staged_trace = vcpu.jit_mem_trace.take();
     let record_checkpoint = vcpu.mmu.mem_record_checkpoint();
     if wide {
@@ -291,6 +316,10 @@ pub(in crate::cpu::jit) unsafe extern "C" fn rax_jit_cmpxchg8b16b(
 /// Execute one helper-backed x87 control or data operation via the shared
 /// binary80 x87 core. Returns `1` on clean architectural commit or `0` to
 /// deoptimize cleanly at `guest_pc` without modifying state or guest RAM.
+///
+/// The interpreter runs an instruction that leaves an unmasked exception
+/// pending. Native MMX instructions rely on that, because they do not check for
+/// the #MF that the pending exception causes.
 pub(in crate::cpu::jit) unsafe extern "C" fn rax_jit_x87_op(
     state: *mut GuestRegs,
     addr: u64,
@@ -316,6 +345,7 @@ pub(in crate::cpu::jit) unsafe extern "C" fn rax_jit_x87_op(
     }
 
     let mut x87 = x87_from_guest_regs(state);
+    let had_error = x87.status_word & FSW_ES != 0;
     let waiting = match decoded {
         X87HelperOp::Data { .. } => true,
         X87HelperOp::Control(kind) => !matches!(
@@ -326,10 +356,11 @@ pub(in crate::cpu::jit) unsafe extern "C" fn rax_jit_x87_op(
                 | X86X87ControlKind::SaveState(_)
         ),
     };
-    if waiting && (state.cr0 & CR0_NE) != 0 && (x87.status_word & FSW_ES) != 0 {
+    if waiting && (state.cr0 & CR0_NE) != 0 && had_error {
         return 0;
     }
 
+    let tables = InlineTables::of(state);
     match decoded {
         X87HelperOp::Control(kind) => {
             let mut staged_write: Option<(u64, Vec<u8>)> = None;
@@ -355,7 +386,8 @@ pub(in crate::cpu::jit) unsafe extern "C" fn rax_jit_x87_op(
                     let Ok(bytes) = vcpu.read_bytes(addr, 2) else {
                         return 0;
                     };
-                    x87.control_word = u16::from_le_bytes([bytes[0], bytes[1]]);
+                    x87.set_control_word(u16::from_le_bytes([bytes[0], bytes[1]]));
+                    tables.fill(vcpu, addr, 2, AccessType::Read);
                 }
                 X86X87ControlKind::LoadEnvironment(width) => {
                     let len = SmirInterpreter::x86_x87_environment_len(width);
@@ -375,7 +407,7 @@ pub(in crate::cpu::jit) unsafe extern "C" fn rax_jit_x87_op(
                         return 0;
                     }
                     staged_write = Some((addr, image[..len].to_vec()));
-                    x87.control_word |= 0x003F;
+                    x87.set_control_word(x87.control_word | 0x003F);
                 }
                 X86X87ControlKind::RestoreState(width) => {
                     let len = SmirInterpreter::x86_x87_environment_len(width) + 80;
@@ -399,10 +431,14 @@ pub(in crate::cpu::jit) unsafe extern "C" fn rax_jit_x87_op(
                 }
                 _ => return 0,
             }
+            if !had_error && x87.status_word & FSW_ES != 0 {
+                return 0;
+            }
             if let Some((write_addr, bytes)) = staged_write {
-                if vcpu.write_bytes(write_addr, &bytes).is_err() {
+                if !write_recorded(vcpu, write_addr, &bytes) {
                     return 0;
                 }
+                tables.fill(vcpu, write_addr, bytes.len(), AccessType::Write);
             }
             x87_to_guest_regs(state, &x87);
             vcpu.fpu.load_x87(&x87);
@@ -425,7 +461,8 @@ pub(in crate::cpu::jit) unsafe extern "C" fn rax_jit_x87_op(
             };
             let mut mem = StagedPlainRamX87Memory {
                 vcpu,
-                staged_writes: Vec::new(),
+                staged_write: None,
+                read: None,
             };
             let Ok(eflags_update) = SmirInterpreter::x86_x87_data_step(
                 &mut x87,
@@ -439,10 +476,17 @@ pub(in crate::cpu::jit) unsafe extern "C" fn rax_jit_x87_op(
             ) else {
                 return 0;
             };
-            for (write_addr, bytes) in mem.staged_writes {
-                if mem.vcpu.write_bytes(write_addr, &bytes).is_err() {
+            if !had_error && x87.status_word & FSW_ES != 0 {
+                return 0;
+            }
+            if let Some((read_addr, len)) = mem.read {
+                tables.fill(mem.vcpu, read_addr, len, AccessType::Read);
+            }
+            if let Some((write_addr, bytes, len)) = mem.staged_write {
+                if !write_recorded(mem.vcpu, write_addr, &bytes[..len]) {
                     return 0;
                 }
+                tables.fill(mem.vcpu, write_addr, len, AccessType::Write);
             }
             x87_to_guest_regs(state, &x87);
             mem.vcpu.fpu.load_x87(&x87);
@@ -687,9 +731,21 @@ pub(in crate::cpu::jit) unsafe extern "C" fn rax_jit_xsave(
     if !ok {
         return 0;
     }
+    // An unmasked exception of a native vector instruction would become a host
+    // signal, and native MMX instructions do not check for a pending x87
+    // exception. The interpreter runs a restore that leads to either.
+    if let ArchRegState::X86_64(x86) = &ctx.arch_regs
+        && is_restore
+    {
+        let unmasks = state.vector_active != 0 && !jit_mxcsr_masks_all_exceptions(x86.mxcsr);
+        let had_error = state.x87_status_word & u64::from(FSW_ES) != 0;
+        if unmasks || !had_error && x86.x87.status_word & FSW_ES != 0 {
+            return 0;
+        }
+    }
 
     for (write_addr, bytes) in mem.staged_writes {
-        if mem.vcpu.write_bytes(write_addr, &bytes).is_err() {
+        if !write_recorded(mem.vcpu, write_addr, &bytes) {
             return 0;
         }
     }
@@ -700,8 +756,16 @@ pub(in crate::cpu::jit) unsafe extern "C" fn rax_jit_xsave(
             mem.vcpu.fpu.load_x87(&x86.x87);
             state.mxcsr = x86.mxcsr;
             mem.vcpu.mxcsr = x86.mxcsr;
-            state.pkru = x86.pkru;
-            mem.vcpu.pkru = x86.pkru;
+            if state.pkru != x86.pkru {
+                state.pkru = x86.pkru;
+                mem.vcpu.pkru = x86.pkru;
+                // The inline TLB holds pages that the previous keys permitted.
+                let mut rflags = mem.vcpu.regs.rflags & !flags::bits::AC;
+                if state.ac_flag != 0 {
+                    rflags |= flags::bits::AC;
+                }
+                mem.vcpu.prepare_jit_fast_tlbs(rflags, x86.pkru);
+            }
             for i in 0..32 {
                 state.zmm[i].copy_from_slice(&x86.xmm[i][..8]);
             }
@@ -938,6 +1002,62 @@ mod tests {
         assert_eq!(jit.3, direct.3, "FSW mismatch");
         assert_eq!(jit.4, direct.4, "FTW mismatch");
         assert!((f64::from_bits(jit.0) - 4.0).abs() < 1e-12);
+    }
+
+    #[test]
+    fn stores_of_a_verified_run_can_be_undone() {
+        const OPERAND: u64 = 0x4003;
+        /// FNSTENV with 16-bit operand size, which stores 14 bytes.
+        const STORE_ENVIRONMENT: u64 = 5;
+
+        let data = |kind| rax_smir_x86_64::lower::encode_x87_data_tag(kind, true).unwrap();
+        let store_integer = X86X87DataKind::StoreInteger {
+            width: rax_smir::ir::ops::X86X87IntWidth::I32,
+            pop: true,
+            truncate: true,
+        };
+        let old: [u8; 16] = std::array::from_fn(|index| 0x40 + index as u8);
+        for tag in [
+            data(store_integer),
+            data(X86X87DataKind::StorePopExtended),
+            STORE_ENVIRONMENT,
+        ] {
+            let (mut vcpu, mem) = make_long_mode_vcpu(&[0xF4], true);
+            mem.write_slice(&old, GuestAddress(OPERAND)).unwrap();
+            let mut gr = GuestRegs::default();
+            gr.ctx = (&mut vcpu as *mut X86_64Vcpu) as u64;
+            gr.cr0 = vcpu.sregs.cr0;
+            gr.x87_control_word = 0x037F;
+            gr.x87_tag_word = 0xFFFF;
+            vcpu.jit_mem_log = Some(Vec::new());
+
+            // SAFETY: `gr` is live, and its context is the CPU of this test.
+            let completed = unsafe { rax_jit_x87_op(&mut gr, OPERAND, tag, 0, 0x1000) };
+
+            assert_eq!(completed, 1, "{tag:#x}");
+            let mut bytes = [0; 16];
+            mem.read_slice(&mut bytes, GuestAddress(OPERAND)).unwrap();
+            assert_ne!(bytes, old, "{tag:#x}");
+            for (address, size, value) in vcpu.jit_mem_log.take().unwrap().into_iter().rev() {
+                vcpu.write_mem(address, value, size).unwrap();
+            }
+            mem.read_slice(&mut bytes, GuestAddress(OPERAND)).unwrap();
+            assert_eq!(bytes, old, "{tag:#x}");
+        }
+
+        // The log of the tests has no room for this image. A run without a log is
+        // not compared.
+        let (mut vcpu, _mem) = make_long_mode_vcpu(&[0xF4], true);
+        let mut gr = GuestRegs::default();
+        gr.ctx = (&mut vcpu as *mut X86_64Vcpu) as u64;
+        gr.cr0 = vcpu.sregs.cr0;
+        gr.cr4 = vcpu.sregs.cr4;
+        gr.xcr0 = vcpu.xcr0;
+        vcpu.jit_mem_log = Some(Vec::new());
+        // SAFETY: as above.
+        let completed = unsafe { rax_jit_xsave(&mut gr, 0x5000, X86_XSAVE_TAG_FXSAVE) };
+        assert_eq!(completed, 1);
+        assert_eq!(vcpu.jit_mem_log, None);
     }
 
     #[test]

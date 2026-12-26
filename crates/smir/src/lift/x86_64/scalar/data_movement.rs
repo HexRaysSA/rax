@@ -144,11 +144,7 @@ impl X86_64Lifter {
         pc: u64,
         ctx: &mut LiftContext,
     ) -> Result<LiftResult, LiftError> {
-        if prefix.lock
-            || prefix.operand_size_override
-            || prefix.rep_prefix.is_some()
-            || prefix.rex2.is_some()
-        {
+        if prefix.lock || prefix.operand_size_override || prefix.rep_prefix.is_some() {
             return Err(LiftError::InvalidEncoding {
                 addr: pc,
                 bytes: bytes.to_vec(),
@@ -412,11 +408,40 @@ impl X86_64Lifter {
             .as_ref()
             .expect("register POP returned before memory destination lowering");
         let address_uses_materialized_addr32 = x86_addr.address_width == OpWidth::W32;
+        let mut address_rsp = incremented_rsp;
+        if stack_w == OpWidth::W16 && address_uses_materialized_addr32 && x86_addr.base == Some(4) {
+            // The increment of a 16-bit stack pointer leaves the upper half of
+            // ESP alone, and the address uses all 32 bits.
+            let upper = ctx.alloc_vreg();
+            address_rsp = ctx.alloc_vreg();
+            ops.push(SmirOp::new(
+                OpId(2),
+                pc,
+                OpKind::And {
+                    dst: upper,
+                    src1: self.rsp(),
+                    src2: SrcOperand::Imm(0xFFFF_0000),
+                    width: OpWidth::W32,
+                    flags: FlagUpdate::None,
+                },
+            ));
+            ops.push(SmirOp::new(
+                OpId(3),
+                pc,
+                OpKind::Or {
+                    dst: address_rsp,
+                    src1: upper,
+                    src2: SrcOperand::Reg(incremented_rsp),
+                    width: OpWidth::W32,
+                    flags: FlagUpdate::None,
+                },
+            ));
+        }
         let (addr, mut post_ops) = if address_uses_materialized_addr32 {
             // POP evaluates an ESP-based memory destination after the
             // architectural stack increment. Substitute the incremented
             // value before materializing the modulo-2^32 address.
-            self.x86_addr32_to_smir(x86_addr, next_pc, ctx, Some((4, incremented_rsp)))
+            self.x86_addr32_to_smir(x86_addr, next_pc, ctx, Some((4, address_rsp)))
         } else {
             self.x86_addr_to_smir(x86_addr, next_pc, ctx)
         };
@@ -851,16 +876,15 @@ impl X86_64Lifter {
             });
         }
 
-        if prefix.operand_size_override && !prefix.rex_w() {
+        // The result with a 16-bit operand is undefined. The CPU model leaves
+        // the register alone.
+        let op_size = prefix.op_size();
+        if op_size == 2 {
             return Ok(LiftResult::fallthrough(Vec::new(), prefix.cursor));
         }
 
         let reg = (opcode & 0x07) | prefix.rex_b();
-        let width = if prefix.rex_w() {
-            OpWidth::W64
-        } else {
-            OpWidth::W32
-        };
+        let width = self.size_to_width(op_size);
         let ops = vec![SmirOp::new(
             OpId(0),
             pc,
@@ -1347,6 +1371,11 @@ impl X86_64Lifter {
         pc: u64,
         ctx: &mut LiftContext,
     ) -> Result<LiftResult, LiftError> {
+        // Without REX.W the operands have the same size, so this is a MOV.
+        if !prefix.rex_w() {
+            return self.lift_mov_rm_r(0x8B, bytes, prefix, pc, ctx);
+        }
+
         let modrm = decode_modrm(bytes, prefix, pc)?;
         let mut ops = Vec::new();
         let next_pc = pc + prefix.cursor as u64 + modrm.bytes_consumed as u64;

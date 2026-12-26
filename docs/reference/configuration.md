@@ -364,7 +364,7 @@ max_bytes = "4G"
 | `quantum` | integer | 32,768 instructions or packets for software vCPUs with their own host threads. A value of 1,000 also selects 32,768. The [round-robin scheduler](command-line.md#scheduling-and-time) ignores this value. | `--quantum` |
 | `hvf_parallel_vcpus` | boolean | false | `--hvf-parallel-vcpus` |
 | `io_threads` | integer | 2 workers for the NVMe and AHCI controllers. I/O runs inline with zero, with `deterministic` threading or with a retirement clock. | `--io-threads` |
-| `tso_policy` | enum | `auto`, also accepts `strict` and `relaxed`. The values currently have no effect. | `--tso-policy` |
+| `tso_policy` | enum | `auto`, also accepts `strict` and `relaxed`. See [memory ordering](command-line.md#scheduling-and-time) of x86-64 guests on AArch64 hosts. | `--tso-policy` |
 | `kernel` | path | required for ordinary launch | `--kernel` |
 | `initrd` | path | optional | `--initrd` |
 | `cmdline` | string | architecture-specific default | `--cmdline` |

@@ -46,9 +46,11 @@ impl RiscVLifter {
             (0b00, 0b010) => self.lift_c_lw(insn, addr, ctx),
             (0b00, 0b001) if self.extensions.d => self.lift_c_fp_ldst(insn, addr, ctx), // c.fld
             (0b00, 0b011) if self.xlen == 64 => self.lift_c_ld(insn, addr, ctx),
+            (0b00, 0b011) if self.extensions.f => self.lift_c_fp_ldst(insn, addr, ctx), // c.flw
             (0b00, 0b110) => self.lift_c_sw(insn, addr, ctx),
             (0b00, 0b101) if self.extensions.d => self.lift_c_fp_ldst(insn, addr, ctx), // c.fsd
             (0b00, 0b111) if self.xlen == 64 => self.lift_c_sd(insn, addr, ctx),
+            (0b00, 0b111) if self.extensions.f => self.lift_c_fp_ldst(insn, addr, ctx), // c.fsw
 
             // Quadrant 1
             (0b01, 0b000) => self.lift_c_addi(insn, addr, ctx), // C.NOP/C.ADDI
@@ -66,10 +68,12 @@ impl RiscVLifter {
             (0b10, 0b010) => self.lift_c_lwsp(insn, addr, ctx),
             (0b10, 0b001) if self.extensions.d => self.lift_c_fp_ldst(insn, addr, ctx), // c.fldsp
             (0b10, 0b011) if self.xlen == 64 => self.lift_c_ldsp(insn, addr, ctx),
+            (0b10, 0b011) if self.extensions.f => self.lift_c_fp_ldst(insn, addr, ctx), // c.flwsp
             (0b10, 0b100) => self.lift_c_jr_mv_add(insn, addr, ctx),
             (0b10, 0b110) => self.lift_c_swsp(insn, addr, ctx),
             (0b10, 0b101) if self.extensions.d => self.lift_c_fp_ldst(insn, addr, ctx), // c.fsdsp
             (0b10, 0b111) if self.xlen == 64 => self.lift_c_sdsp(insn, addr, ctx),
+            (0b10, 0b111) if self.extensions.f => self.lift_c_fp_ldst(insn, addr, ctx), // c.fswsp
 
             _ => Err(LiftError::InvalidEncoding {
                 addr,

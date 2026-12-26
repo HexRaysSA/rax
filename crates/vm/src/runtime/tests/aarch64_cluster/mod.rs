@@ -1,7 +1,7 @@
 //! Shared platform restoration through the real VMM admission/commit path.
 use super::*;
 use crate::config::{CliConfig, MemorySize};
-use crate::machine::x86_64::pc::pci::GuestDmaMem;
+use crate::memory::reservations::DeviceMemory;
 use crate::vcpu::Aarch64Registers;
 use rax_core::timing::ClockMode;
 use std::sync::atomic::{AtomicU64, Ordering};
@@ -257,7 +257,6 @@ fn arm_cluster_bundle_requires_every_private_cpu_record() {
 #[test]
 fn dma_writes_invalidate_only_reservations_in_the_written_granule() {
     use rax_backend_emulator::arm::aarch64::Aarch64Vcpu;
-    use rax_devices::virtio::Mem;
     for (address, valid, status) in [(0x80, true, 1), (0xc0, true, 0), (0x1000, false, 0)] {
         let memory = Arc::new(
             vm_memory::GuestMemoryMmap::from_ranges(&[(GuestAddress(0), 0x1000)]).unwrap(),
@@ -275,8 +274,8 @@ fn dma_writes_invalidate_only_reservations_in_the_written_granule() {
         state.regs.x[1] = 0x80;
         cpu.update_state(&CpuState::Aarch64(state)).unwrap();
         assert_eq!(cpu.run_retirement_budget(1).unwrap().retired, 1);
-        let mut dma = GuestDmaMem(Arc::new(memory.as_ref().clone()));
-        assert_eq!(dma.write(address, &[0]), valid);
+        let dma = DeviceMemory::new(Arc::new(memory.as_ref().clone()));
+        assert_eq!(dma.write(address, &[0]).is_ok(), valid);
         assert_eq!(cpu.run_retirement_budget(1).unwrap().retired, 1);
         let CpuState::Aarch64(state) = cpu.get_state().unwrap() else {
             panic!()

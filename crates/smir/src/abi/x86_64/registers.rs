@@ -273,13 +273,16 @@ pub struct GuestRegs {
     /// implementing one original-VEX CMPccXADD transaction. This field is
     /// append-only so every established native helper/state offset is stable.
     pub cmpccxadd_fn: u64,
-    /// Address of `extern "C" fn(state, port, size, output) -> ok`.
+    /// Address of `extern "C" fn(state, port, size, transfer) -> ok`.
     /// The helper validates dynamic I/O permission and publishes one external
     /// exit through `io_request`; it never executes a host port instruction.
+    /// Bit 0 of `transfer` is the output direction and bits 11:8 are the length
+    /// of the instruction in bytes.
     pub io_fn: u64,
     /// Packed native-to-vCPU port-I/O request. Bits 15:0 are the port, bits
-    /// 23:16 the byte width, bit 24 the output direction, and bits 63:32 the
-    /// zero-extended output value. Zero denotes no request.
+    /// 23:16 the byte width, bit 24 the output direction, bits 28:25 the length
+    /// of the instruction, and bits 63:32 the zero-extended output value. Zero
+    /// denotes no request.
     pub io_request: u64,
     /// Address of `extern "C" fn(state, allocation, nesting, width,
     /// requires_apx) -> ok`, implementing one complete long-mode ENTER stack
@@ -384,11 +387,12 @@ pub struct GuestRegs {
     pub es_base: u64,
     /// Guest SS descriptor linear base for segmented non-64-bit addressing. Append-only.
     pub ss_base: u64,
-    /// Pointer to `Mmu::jit_read_tlb` (`[JitFastTlbEntry; 1024]`) or `0` when
-    /// inline fast-TLB reads are disabled for this invocation. Append-only.
+    /// Pointer to `Mmu::jit_read_tlb` (`[JitFastTlbEntry; 1024]`), or
+    /// [`x86_disabled_tlb`] when inline fast-TLB reads are disabled for this
+    /// invocation. Native code reads the table without a test, so this is never
+    /// null. Append-only.
     pub jit_read_tlb: u64,
-    /// Pointer to `Mmu::jit_write_tlb` (`[JitFastTlbEntry; 1024]`) or `0` when
-    /// inline fast-TLB writes are disabled for this invocation. Append-only.
+    /// As `jit_read_tlb`, for `Mmu::jit_write_tlb` and writes. Append-only.
     pub jit_write_tlb: u64,
     /// Optional atomic compare-and-swap helper (`X86AtomicCasFn`) executing one
     /// indivisible host-atomic CAS on plain RAM for `OpKind::Cas` / `LOCK CMPXCHG`.
@@ -398,6 +402,92 @@ pub struct GuestRegs {
     /// in standalone frames). Checked on budgeted backward edges without touching
     /// guest RFLAGS for sub-microsecond asynchronous preemption. Append-only.
     pub exit_request_ptr: u64,
+    /// Pointer to [`X86_CHAIN_ENTRIES`] of [`X86ChainEntry`], the regions that
+    /// native code can continue in without the run loop. Used only while
+    /// `chain_limit` is not zero. Append-only.
+    pub chain_table: u64,
+    /// Native code continues in another region only while `retired_count` is
+    /// below this number. Zero returns to the run loop behind each region.
+    /// Append-only.
+    pub chain_limit: u64,
+    /// Pointer to a word that is not zero while the run loop has to see a store
+    /// to guest code before the next region starts. Used only while
+    /// `chain_limit` is not zero. Append-only.
+    pub chain_stop: u64,
+    /// Pointer to 16 bits that are not zero while the CPU has to compare its
+    /// native code with the guest memory behind the next serializing
+    /// instruction. A region that continues behind such an instruction ends
+    /// there then. Append-only.
+    pub source_checks: u64,
+    /// `retired_count` behind the last STI that has set RFLAGS.IF in native
+    /// code. The interrupt shadow of that STI lasts while the two are equal.
+    /// Append-only.
+    pub interrupt_shadow: u64,
+    /// Guest RFLAGS without the status flags, DF, AC and the bits of
+    /// `interrupt_flags`. Native code never changes them. Append-only.
+    pub fixed_rflags: u64,
+    /// Values of `jit_read_tlb` and `jit_write_tlb` with RFLAGS.AC clear and
+    /// set, from which CLAC and STAC select. Append-only.
+    pub tlbs_by_ac: [[u64; 2]; 2],
+}
+
+/// For [`GuestRegs::source_checks`] in a frame without a CPU.
+static NO_SOURCE_CHECKS: u16 = 0;
+
+/// Slots of the table behind [`GuestRegs::chain_table`].
+const X86_CHAIN_SLOTS: usize = 1 << (32 - X86_CHAIN_SLOT_SHIFT);
+
+/// Entries of the table. A region can use the slot behind its own one.
+pub const X86_CHAIN_ENTRIES: usize = X86_CHAIN_SLOTS + 1;
+
+/// Factor and right shift that turn the low half of a guest PC into a slot.
+pub const X86_CHAIN_SLOT_FACTOR: u32 = 0x9E37_79B1;
+pub const X86_CHAIN_SLOT_SHIFT: u32 = 20;
+
+/// Native entry of a region in [`GuestRegs::chain_table`]. It is in the slot
+/// that [`x86_chain_slot`] assigns to its guest PC or in the one behind it.
+#[repr(C)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct X86ChainEntry {
+    /// Value that `exit_pc` has for the guest PC of the entry.
+    pub guest_pc: u64,
+    /// Host address to continue at. The code expects the machine state in which
+    /// the native entry trampoline calls a region.
+    pub host_address: u64,
+    /// Host address of the region. It differs from `host_address` if code in
+    /// front of the region has to load its vector registers.
+    pub region_address: u64,
+}
+
+impl X86ChainEntry {
+    /// Content of an empty slot. No code runs at this PC, because it is not
+    /// canonical with 48 or 57 address bits.
+    pub const EMPTY: Self = Self {
+        guest_pc: 1 << 62,
+        host_address: 0,
+        region_address: 0,
+    };
+}
+
+/// First slot of `guest_pc` in [`GuestRegs::chain_table`].
+pub const fn x86_chain_slot(guest_pc: u64) -> usize {
+    let product = (guest_pc as u32).wrapping_mul(X86_CHAIN_SLOT_FACTOR);
+    (product >> X86_CHAIN_SLOT_SHIFT) as usize
+}
+
+/// Table for [`GuestRegs::jit_read_tlb`] and [`GuestRegs::jit_write_tlb`] in
+/// which no address has an entry.
+#[repr(C, align(64))]
+struct DisabledTlb([[u64; 2]; 1024]);
+
+/// Each entry has a tag that native code never compares with, because bits
+/// 11:6 of the value it looks for are zero, and an unused distance.
+static DISABLED_TLB: DisabledTlb = DisabledTlb([[u64::MAX, 0]; 1024]);
+
+/// Address of a table that sends every access of native code to its helper.
+#[inline(always)]
+pub fn x86_disabled_tlb() -> u64 {
+    &raw const DISABLED_TLB as u64
 }
 
 pub const X86_VECTOR_STATE_INACTIVE: u64 = 0;
@@ -523,17 +613,46 @@ impl Default for GuestRegs {
             ds_base: 0,
             es_base: 0,
             ss_base: 0,
-            jit_read_tlb: 0,
-            jit_write_tlb: 0,
+            jit_read_tlb: x86_disabled_tlb(),
+            jit_write_tlb: x86_disabled_tlb(),
             cas_fn: 0,
             exit_request_ptr: 0,
+            chain_table: 0,
+            chain_limit: 0,
+            chain_stop: 0,
+            source_checks: &raw const NO_SOURCE_CHECKS as u64,
+            interrupt_shadow: u64::MAX,
+            fixed_rflags: 0x2,
+            tlbs_by_ac: [[x86_disabled_tlb(); 2]; 2],
         }
     }
 }
 
 impl GuestRegs {
     const IO_OUTPUT_BIT: u64 = 1 << 24;
-    const IO_RESERVED_MASK: u64 = 0xFE00_0000;
+    const IO_LENGTH_SHIFT: u32 = 25;
+    const IO_LENGTH_MASK: u64 = 0xF;
+    const IO_RESERVED_MASK: u64 = 0xE000_0000;
+
+    /// Whether maskable interrupts wait for the next instruction, because the
+    /// last one has set RFLAGS.IF or loaded SS.
+    pub fn inhibits_interrupts(&self) -> bool {
+        self.interrupt_inhibit != 0 || self.interrupt_shadow == self.retired_count
+    }
+
+    /// Whether native code completes reads with an inline table in this
+    /// invocation.
+    #[inline(always)]
+    pub fn has_read_tlb(&self) -> bool {
+        self.jit_read_tlb != x86_disabled_tlb()
+    }
+
+    /// Whether native code completes writes with an inline table in this
+    /// invocation.
+    #[inline(always)]
+    pub fn has_write_tlb(&self) -> bool {
+        self.jit_write_tlb != x86_disabled_tlb()
+    }
 
     /// Install one complete architectural vector register.
     pub fn set_zmm(&mut self, index: usize, value: [u64; 8]) {
@@ -554,6 +673,18 @@ impl GuestRegs {
             | (u64::from(size) << 16)
             | (if output { Self::IO_OUTPUT_BIT } else { 0 })
             | (u64::from(value) << 32);
+    }
+
+    /// Add the length of the port instruction to the published request.
+    pub fn set_io_instruction_length(&mut self, length: u8) {
+        debug_assert!(u64::from(length) <= Self::IO_LENGTH_MASK);
+        self.io_request |= (u64::from(length) & Self::IO_LENGTH_MASK) << Self::IO_LENGTH_SHIFT;
+    }
+
+    /// Length of the port instruction that published the current request, in
+    /// bytes. Zero if it is not known.
+    pub fn io_instruction_length(&self) -> u8 {
+        (self.io_request >> Self::IO_LENGTH_SHIFT & Self::IO_LENGTH_MASK) as u8
     }
 
     /// Consume a packed I/O request, rejecting every reserved or malformed
@@ -595,6 +726,15 @@ mod tests {
             Some((0xffff, 4, true, u32::MAX))
         );
         assert_eq!(registers.take_io_request(), None);
+
+        registers.set_io_request(0xffff, 4, true, u32::MAX);
+        assert_eq!(registers.io_instruction_length(), 0);
+        registers.set_io_instruction_length(15);
+        assert_eq!(registers.io_instruction_length(), 15);
+        assert_eq!(
+            registers.take_io_request(),
+            Some((0xffff, 4, true, u32::MAX))
+        );
 
         registers.set_io_request(0, 1, true, 0x100);
         assert_eq!(registers.take_io_request(), None);

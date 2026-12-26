@@ -228,10 +228,13 @@ fn selector_descriptor_location(
     })
 }
 
+/// Load `segment` into `target`. MOV SS and POP SS inhibit interrupts for one
+/// instruction, and LSS does not (Intel SDM Vol. 3, 7.8.3).
 fn commit_ordinary_segment(
     x86: &mut X86RegState,
     target: X86SegmentLoadTarget,
     segment: rax_state::snapshot::Segment,
+    from_far_pointer: bool,
 ) {
     let cache = x86_system_segment_cache(&segment);
     match target {
@@ -242,7 +245,7 @@ fn commit_ordinary_segment(
         X86SegmentLoadTarget::Ss => {
             x86.ss_selector = segment.selector;
             x86.ss_cache = cache;
-            x86.interrupt_inhibit = true;
+            x86.interrupt_inhibit |= !from_far_pointer;
         }
         X86SegmentLoadTarget::Ds => {
             x86.ds_selector = segment.selector;
@@ -680,7 +683,7 @@ impl SmirInterpreter {
                 let ArchRegState::X86_64(x86) = &mut ctx.arch_regs else {
                     unreachable!("validated x86 selector-load state changed")
                 };
-                commit_ordinary_segment(x86, target, segment);
+                commit_ordinary_segment(x86, target, segment, far_pointer_commit.is_some());
                 if let Some((stack_pointer, value)) = stack_commit {
                     ctx.write_vreg(stack_pointer, value);
                 }
@@ -709,7 +712,7 @@ impl SmirInterpreter {
                 let ArchRegState::X86_64(x86) = &mut ctx.arch_regs else {
                     unreachable!("validated x86 selector-load state changed")
                 };
-                commit_ordinary_segment(x86, target, segment);
+                commit_ordinary_segment(x86, target, segment, far_pointer_commit.is_some());
                 if let Some((stack_pointer, value)) = stack_commit {
                     ctx.write_vreg(stack_pointer, value);
                 }
@@ -754,7 +757,8 @@ impl SmirInterpreter {
             let ArchRegState::X86_64(x86) = &mut ctx.arch_regs else {
                 unreachable!("validated x86 selector-load state changed")
             };
-            commit_ordinary_segment(x86, target, descriptor.segment);
+            let from_far_pointer = far_pointer_commit.is_some();
+            commit_ordinary_segment(x86, target, descriptor.segment, from_far_pointer);
             if let Some((stack_pointer, value)) = stack_commit {
                 ctx.write_vreg(stack_pointer, value);
             }

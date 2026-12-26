@@ -81,9 +81,7 @@ fn apply(xmm: &mut [[u64; 2]; 16], kind: GfniKind, prefix: &[u8], modrm: u8) {
     for (lane, output) in result.iter_mut().enumerate() {
         let input_byte = vector_byte(&input, lane);
         *output = match kind {
-            GfniKind::Multiply => {
-                gf_multiply(input_byte, vector_byte(&matrix_or_multiplier, lane))
-            }
+            GfniKind::Multiply => gf_multiply(input_byte, vector_byte(&matrix_or_multiplier, lane)),
             GfniKind::Affine | GfniKind::AffineInverse => {
                 let input_byte = if kind == GfniKind::AffineInverse {
                     gf_inverse(input_byte)
@@ -93,8 +91,7 @@ fn apply(xmm: &mut [[u64; 2]; 16], kind: GfniKind, prefix: &[u8], modrm: u8) {
                 let qword_base = lane & !7;
                 let mut transformed = 0u8;
                 for bit in 0..8 {
-                    let matrix_row =
-                        vector_byte(&matrix_or_multiplier, qword_base + 7 - bit);
+                    let matrix_row = vector_byte(&matrix_or_multiplier, qword_base + 7 - bit);
                     let parity = (matrix_row & input_byte).count_ones() as u8 & 1;
                     transformed |= (parity ^ ((IMMEDIATE >> bit) & 1)) << bit;
                 }
@@ -215,8 +212,12 @@ fn assert_full_state(actual: &Registers, expected: &Registers, label: &str) {
 /// 3 instructions × 2 prefix images × 64 ModR/M cells = 384 cells.
 #[test]
 fn jit_all_384_scanner_legacy_gfni_gaps_match_direct_and_intel_equations() {
-    let host_native =
-        std::is_x86_feature_detected!("avx") && std::is_x86_feature_detected!("gfni");
+    use rax::smir::lower::x86_64::X86_64Lowerer;
+
+    // A host without GFNI evaluates the instructions in a helper, if it runs
+    // split blocks.
+    let host_native = std::is_x86_feature_detected!("avx")
+        && (std::is_x86_feature_detected!("gfni") || X86_64Lowerer::host_splits_evex());
     let groups: &[&[u8]] = &[&[0x66], &[0x66, 0x48]];
     let mut tested = 0usize;
     for (kind_index, kind) in KINDS.into_iter().enumerate() {

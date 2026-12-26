@@ -99,6 +99,24 @@ fn a_debugger_write_replaces_hot_code_on_every_cpu() {
     }
 }
 
+/// A longer turn interprets less at its end. Other CPUs, a retired clock and
+/// scheduled checkpoints need short turns.
+#[test]
+fn only_a_lone_cpu_with_a_wall_clock_gets_a_long_turn() {
+    for (clock, count, turn) in [
+        (ClockMode::Wall, 1, coordinator::LONE_CPU_TURN),
+        (ClockMode::Wall, 2, DEFAULT_RETIREMENT_QUANTUM),
+        (ClockMode::Retired, 1, DEFAULT_RETIREMENT_QUANTUM),
+    ] {
+        let mut source = source_with_clock(count, clock);
+        for turns in 1..=3 {
+            assert!(source.vm.execute_turn().unwrap().is_none());
+            let retired = source.vm.coordinator.retired;
+            assert_eq!(retired, turns * turn, "{clock:?}, {count} CPUs");
+        }
+    }
+}
+
 #[test]
 fn native_two_and_four_cpu_file_continuations_preserve_fairness_counters_and_hot_execution() {
     for count in [2, 4] {

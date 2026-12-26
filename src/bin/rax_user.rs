@@ -257,8 +257,8 @@ A #! script with a Mach-O interpreter runs that interpreter as execve would.",
         /// Number of virtual CPUs exposed to the guest (1..=64).
         #[arg(long, value_name = "N")]
         pub cpus: Option<u32>,
-        /// Reserved for the memory ordering of x86 guests on AArch64 hosts. The
-        /// value currently has no effect.
+        /// Memory ordering of x86 programs on AArch64 hosts. `auto` keeps the
+        /// x86 order while threads or forked processes run at the same time.
         #[arg(long, value_enum, default_value_t = CliTsoPolicy::Auto)]
         pub tso_policy: CliTsoPolicy,
         /// Start a GDB Remote Serial Protocol stub on TCP `127.0.0.1:<PORT>`

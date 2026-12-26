@@ -39,6 +39,9 @@ const OUTER_HEAD: [u32; 4] = [0xaa0a_03e1, 0xaa0b_03e2, 0xaa0c_03e3, 0xaa0d_03e4
 const SUBS_X4_1: u32 = 0xf100_0484;
 const SUBS_X9_1: u32 = 0xf100_0529;
 const SVC_0: u32 = 0xd400_0001;
+/// `add x5, x5, #1; ret`, the function at the address in `x14`.
+const CALLEE: [u32; 2] = [0x9100_04a5, 0xd65f_03c0];
+const CALLEE_ADDRESS: u64 = CODE + 0x800;
 
 /// How a kernel's inner loop ends.
 #[derive(Clone, Copy)]
@@ -129,6 +132,64 @@ const KERNELS: &[Kernel] = &[
         // The destination advances 16 bytes, so half the source is read.
         stride: 16,
     },
+    Kernel {
+        name: "min-csel",
+        description: "2x LDR X / CMP / CSEL / STR X",
+        body: &[
+            0xf840_8425, // ldr x5, [x1], #8
+            0xf840_8446, // ldr x6, [x2], #8
+            0xeb06_00bf, // cmp x5, x6
+            0x9a86_30a5, // csel x5, x5, x6, lo
+            0xf800_8465, // str x5, [x3], #8
+        ],
+        end: LoopEnd::Count,
+        stride: 8,
+    },
+    Kernel {
+        name: "fp-axpy",
+        description: "2x LDR D / FMUL / FADD / STR D",
+        body: &[
+            0xfc40_8420, // ldr d0, [x1], #8
+            0xfc40_8441, // ldr d1, [x2], #8
+            0x1e62_0800, // fmul d0, d0, d2
+            0x1e61_2800, // fadd d0, d0, d1
+            0xfc00_8460, // str d0, [x3], #8
+        ],
+        end: LoopEnd::Count,
+        stride: 8,
+    },
+    Kernel {
+        name: "atomic-add",
+        description: "LDR X / LDADD",
+        body: &[
+            0xf840_8425, // ldr x5, [x1], #8
+            0xf825_0066, // ldadd x5, x6, [x3]
+        ],
+        end: LoopEnd::Count,
+        stride: 8,
+    },
+    Kernel {
+        name: "exclusive-add",
+        description: "LDXR / ADD / STXR",
+        body: &[
+            0xc85f_7c66, // ldxr x6, [x3]
+            0x9100_04c6, // add x6, x6, #1
+            0xc807_7c66, // stxr w7, x6, [x3]
+        ],
+        end: LoopEnd::Count,
+        stride: 8,
+    },
+    Kernel {
+        name: "call-return",
+        description: "LDR X / BLR / ADD / RET / STR X",
+        body: &[
+            0xf840_8425, // ldr x5, [x1], #8
+            0xd63f_01c0, // blr x14, which adds 1 to x5
+            0xf800_8465, // str x5, [x3], #8
+        ],
+        end: LoopEnd::Count,
+        stride: 8,
+    },
 ];
 
 impl Kernel {
@@ -209,12 +270,10 @@ impl Guest {
                 .write_raw(address, bytes)
                 .map_err(|error| format!("write {address:#x}: {error:?}"))
         };
-        let code: Vec<u8> = kernel
-            .program()
-            .into_iter()
-            .flat_map(u32::to_le_bytes)
-            .collect();
-        write(CODE, &code)?;
+        let bytes =
+            |words: &[u32]| -> Vec<u8> { words.iter().flat_map(|w| w.to_le_bytes()).collect() };
+        write(CODE, &bytes(&kernel.program()))?;
+        write(CALLEE_ADDRESS, &bytes(&CALLEE))?;
         // Every byte is nonzero except the last, which ends the `strlen` scan.
         let mut source: Vec<u8> = (0..BUFFER).map(|index| (index % 251) as u8 + 1).collect();
         source[BUFFER as usize - 1] = 0;
@@ -236,6 +295,7 @@ impl Guest {
         core.set_x(11, SRC2);
         core.set_x(12, DST);
         core.set_x(13, kernel.iterations());
+        core.set_x(14, CALLEE_ADDRESS);
         let before = self.cpu.core().instruction_count();
         match self.cpu.run_linux(u64::MAX, native) {
             A64Exit::Svc { imm: 0, .. } => {}

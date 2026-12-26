@@ -997,6 +997,15 @@ impl X86_64Lowerer {
 
     /// `movabs <reg64 enc>, imm64`.
     pub(crate) fn emit_movabs(&mut self, reg_enc: u8, imm: u64) {
+        if let Ok(imm) = u32::try_from(imm) {
+            // A 32-bit move clears the upper half of the register.
+            if reg_enc >= 8 {
+                self.code.emit_u8(0x41); // REX.B
+            }
+            self.code.emit_u8(0xB8 + (reg_enc & 7));
+            self.code.emit_u32(imm);
+            return;
+        }
         let mut rex = 0x48u8;
         if reg_enc >= 8 {
             rex |= 0x01; // REX.B

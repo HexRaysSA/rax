@@ -142,7 +142,7 @@ impl X86_64Lowerer {
             let fn_addr = rax_jit_x86_random_sw as *const () as usize as u64;
             emitter.emit_mov_ri_imm64(PhysReg::Rax, fn_addr as i64);
         }
-        self.code.emit_bytes(&[0xFF, 0xD0]); // call rax -> RAX=value, RDX=ok (0 or 1)
+        self.emit_sysv_leaf_call_rax(); // RAX = value, RDX = ok (0 or 1)
 
         // Update saved RFLAGS at [rsp]: clear OF|SF|ZF|AF|PF|CF (0x8D5), set CF = RDX & 1.
         // and qword [rsp], 0xFFFF_FFFF_FFFF_F72A

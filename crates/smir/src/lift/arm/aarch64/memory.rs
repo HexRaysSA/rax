@@ -449,14 +449,7 @@ impl Aarch64Lifter {
                 Self::check_distinct_destinations(r1.num, r2.num, pc)?;
                 Self::check_load_writeback(m, &[r1, r2], pc)?;
                 let width = if extend == SignExtend::Sign {
-                    // LDPSW loads words into 64-bit registers with two loads.
-                    // The second would use the base the first replaced.
-                    if r1.num == m.base.num && r1.num != 31 {
-                        return Err(LiftError::Unsupported {
-                            addr: pc,
-                            mnemonic: format!("LDPSW into its base X{}", r1.num),
-                        });
-                    }
+                    // LDPSW loads words into 64-bit registers.
                     MemWidth::B4
                 } else {
                     Self::gpr_pair_width(r1)
@@ -476,7 +469,6 @@ impl Aarch64Lifter {
             }
             _ => return Err(LiftError::Internal("invalid LDP operands".to_string())),
         };
-        let offset2 = i64::from(width.bytes());
 
         let (addr, pre_ops) = self.mem_to_addr(mem, ctx);
 
@@ -491,57 +483,37 @@ impl Aarch64Lifter {
 
         let load_addr = self.indexed_access_addr(mem, addr);
 
-        if extend == SignExtend::Zero {
-            ops.push(SmirOp::new(
-                OpId(ops.len() as u16),
-                pc,
-                OpKind::LoadPair {
-                    dst1,
-                    dst2,
-                    addr: load_addr,
-                    width,
-                },
-            ));
+        // A fault on either word leaves both registers unchanged, so LDPSW
+        // extends the words after one access to both of them.
+        let extends = extend == SignExtend::Sign;
+        let loaded = if extends {
+            [ctx.alloc_vreg(), ctx.alloc_vreg()]
         } else {
-            ops.push(SmirOp::new(
-                OpId(ops.len() as u16),
-                pc,
-                OpKind::Load {
-                    dst: dst1,
-                    addr: load_addr.clone(),
-                    width,
-                    sign: extend,
-                },
-            ));
-
-            let addr2 = match &load_addr {
-                Address::Direct(base) => Address::BaseOffset {
-                    base: *base,
-                    offset: offset2,
-                    disp_size: DispSize::Auto,
-                },
-                Address::BaseOffset {
-                    base,
-                    offset,
-                    disp_size,
-                } => Address::BaseOffset {
-                    base: *base,
-                    offset: *offset + offset2,
-                    disp_size: *disp_size,
-                },
-                _ => load_addr,
-            };
-
-            ops.push(SmirOp::new(
-                OpId(ops.len() as u16),
-                pc,
-                OpKind::Load {
-                    dst: dst2,
-                    addr: addr2,
-                    width,
-                    sign: extend,
-                },
-            ));
+            [dst1, dst2]
+        };
+        ops.push(SmirOp::new(
+            OpId(ops.len() as u16),
+            pc,
+            OpKind::LoadPair {
+                dst1: loaded[0],
+                dst2: loaded[1],
+                addr: load_addr,
+                width,
+            },
+        ));
+        if extends {
+            for (dst, src) in [dst1, dst2].into_iter().zip(loaded) {
+                ops.push(SmirOp::new(
+                    OpId(ops.len() as u16),
+                    pc,
+                    OpKind::SignExtend {
+                        dst,
+                        src,
+                        from_width: OpWidth::W32,
+                        to_width: OpWidth::W64,
+                    },
+                ));
+            }
         }
 
         if mem.mode == AddressingMode::PostIndex {

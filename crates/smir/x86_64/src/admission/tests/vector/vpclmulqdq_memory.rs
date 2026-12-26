@@ -258,6 +258,7 @@ fn lower(function: &SmirFunction, case: VpclmulqdqMemoryCase) -> (Vec<u8>, usize
 
 #[test]
 fn exact_vpclmulqdq_memory_sequences_cross_gate_and_lower_at_every_opt_level() {
+    let _borrowed = crate::lower::BorrowedOperands::new();
     for case in CASES {
         for level in LEVELS {
             let mut function = lift_bytes(case.bytes);
@@ -325,7 +326,7 @@ fn exact_vpclmulqdq_memory_sequences_cross_gate_and_lower_at_every_opt_level() {
             let (code, _) = lower(&function, case);
             assert!(
                 code.windows(5)
-                    .any(|window| window == [0xBA, 0x20, 0, 0, 0]),
+                    .any(|window| matches!(window[..2], [0xB8 | 0xBA, 0x20])),
                 "{level:?} {}: missing reserved helper destination",
                 case.name
             );

@@ -5,6 +5,7 @@ use crate::Xlen;
 use crate::csr::SATP;
 use crate::exception::{IMPLEMENTED_INTERRUPT_MASK, MIP_MEIP, MIP_MSIP, MIP_MTIP};
 use crate::memory::{SATP_MODE_SHIFT, SATP_MODE_SV39};
+use rax_model_riscv::Csr;
 use rax_state::snapshot::{CpuState, RiscVRegisters};
 use serde::{Deserialize, Serialize};
 
@@ -15,7 +16,7 @@ fn vendor_csrs<'de, D: serde::Deserializer<'de>>(d: D) -> Result<Vec<(u16, u64)>
     rax_core::checkpoint_serde::vector::<(u16, u64), D, 65536>(d)
 }
 
-#[derive(Clone, Debug, Serialize, Deserialize)]
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct CoreContext {
     cfg: RiscVConfig,
     x: [u64; 32],
@@ -145,6 +146,18 @@ impl CoreContext {
 
     /// Caller admits geometry and all fallible resource locks before install.
     pub fn install(self, cpu: &mut RiscVCpu) {
+        self.install_architectural(cpu);
+        // Native code addresses, decode decisions and host diagnostic cache
+        // counters are derived; no native block is executing across this borrow.
+        #[cfg(all(
+            feature = "smir-jit",
+            any(target_arch = "x86_64", target_arch = "aarch64")
+        ))]
+        cpu.jit.clear();
+    }
+
+    /// Replace the represented hart state and keep the compiled code.
+    pub(crate) fn install_architectural(self, cpu: &mut RiscVCpu) {
         cpu.cfg = self.cfg;
         cpu.x = self.x;
         cpu.f = self.f;
@@ -178,13 +191,9 @@ impl CoreContext {
         cpu.vxsat = self.vxsat;
         cpu.v.copy_from_slice(&self.v);
         cpu.ext_csr = self.ext_csr.into_iter().collect();
-        // Native code addresses, decode decisions and host diagnostic cache
-        // counters are derived; no native block is executing across this borrow.
-        #[cfg(all(
-            feature = "smir-jit",
-            any(target_arch = "x86_64", target_arch = "aarch64")
-        ))]
-        cpu.jit.clear();
+        let mut supervisor = |csr: Csr| cpu.ext_csr.remove(&(csr as u16)).unwrap_or(0);
+        [cpu.stvec, cpu.sscratch, cpu.scause, cpu.stval] =
+            [Csr::Stvec, Csr::Sscratch, Csr::Scause, Csr::Stval].map(&mut supervisor);
     }
 }
 
@@ -215,6 +224,10 @@ impl RiscVCpu {
             scounteren,
             mhartid,
             jvt,
+            sscratch,
+            stvec,
+            scause,
+            stval,
             cycle,
             time,
             instret,
@@ -227,13 +240,24 @@ impl RiscVCpu {
             ext_csr,
             mem: _,
             kick: _,
+            spin_wait: _,
             #[cfg(all(
                 feature = "smir-jit",
                 any(target_arch = "x86_64", target_arch = "aarch64")
             ))]
                 jit: _,
         } = self;
+        // The format keeps these registers in the sparse table, where an absent
+        // row means zero.
+        let supervisor = [
+            (Csr::Stvec, stvec),
+            (Csr::Sscratch, sscratch),
+            (Csr::Scause, scause),
+            (Csr::Stval, stval),
+        ];
+        let supervisor = supervisor.map(|(csr, &value)| (csr as u16, value));
         let mut vendor: Vec<_> = ext_csr.iter().map(|(&n, &value)| (n, value)).collect();
+        vendor.extend(supervisor.into_iter().filter(|&(_, value)| value != 0));
         vendor.sort_unstable_by_key(|row| row.0);
         CoreContext {
             cfg: *cfg,

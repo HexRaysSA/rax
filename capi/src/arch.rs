@@ -195,6 +195,42 @@ pub fn riscv_config_from_ext(ext: u64) -> Option<RiscVConfig> {
     Some(cfg)
 }
 
+/// What the vCPUs of a virtual machine share besides their memory.
+#[derive(Default)]
+pub(crate) struct Peers {
+    #[cfg(feature = "guest-arm")]
+    aarch64: Option<std::sync::Arc<rax_engine::isa::arm::aarch64::cpu::Aarch64ClusterCoherency>>,
+}
+
+impl Peers {
+    /// For `count` vCPUs of `arch`. The cores of the other architectures find
+    /// each other by their memory.
+    pub(crate) fn new(arch: RaxArch, count: u8) -> Self {
+        #[cfg(feature = "guest-arm")]
+        if arch == RaxArch::Arm64 && count > 1 {
+            use rax_engine::isa::arm::aarch64::cpu::Aarch64ClusterCoherency;
+
+            return Self {
+                aarch64: Some(std::sync::Arc::new(Aarch64ClusterCoherency::new(count))),
+            };
+        }
+        let _ = (arch, count);
+        Self::default()
+    }
+
+    #[cfg(feature = "guest-arm")]
+    fn connect(
+        &self,
+        id: u32,
+        mut vcpu: rax_engine::backend::emulator::aarch64::Aarch64Vcpu,
+    ) -> rax_engine::backend::emulator::aarch64::Aarch64Vcpu {
+        if let Some(coherency) = &self.aarch64 {
+            vcpu.join_peers(coherency.clone(), id as usize);
+        }
+        vcpu
+    }
+}
+
 /// Builds a fresh, self-contained emulator vCPU for `arch` over `mem`. A
 /// user-mode `mode` requires `translation`, the engine's address space.
 pub(crate) fn build_vcpu(
@@ -204,11 +240,12 @@ pub(crate) fn build_vcpu(
     riscv_config: Option<RiscVConfig>,
     translation: Option<&std::sync::Arc<crate::user::RegionTranslation>>,
 ) -> rax_engine::Result<Vcpu> {
-    build_vcpu_with_id(0, arch, mode, mem, riscv_config, translation)
+    let peers = Peers::default();
+    build_vcpu_with_id(0, arch, mode, mem, riscv_config, translation, &peers)
 }
 
 /// Builds a fresh emulator vCPU with a specific architectural `id` (APIC ID /
-/// MPIDR / mhartid / Hexagon hardware thread ID).
+/// MPIDR / mhartid / Hexagon hardware thread ID), which is one of `peers`.
 pub(crate) fn build_vcpu_with_id(
     id: u32,
     arch: RaxArch,
@@ -216,7 +253,10 @@ pub(crate) fn build_vcpu_with_id(
     mem: std::sync::Arc<rax_engine::vm::memory::vm::GuestMemoryMmap>,
     riscv_config: Option<RiscVConfig>,
     translation: Option<&std::sync::Arc<crate::user::RegionTranslation>>,
+    peers: &Peers,
 ) -> rax_engine::Result<Vcpu> {
+    #[cfg(not(feature = "guest-arm"))]
+    let _ = peers;
     if is_user(mode) {
         let translation = translation.cloned().ok_or_else(|| {
             rax_engine::Error::InvalidConfig("user mode requires an address space".to_string())
@@ -230,9 +270,12 @@ pub(crate) fn build_vcpu_with_id(
                 Vcpu::X86User(Box::new(core))
             }
             #[cfg(feature = "guest-arm")]
-            RaxArch::Arm64 => Vcpu::Arm64User(Box::new(
-                rax_engine::backend::emulator::aarch64::Aarch64Vcpu::new_user(id, mem, translation),
-            )),
+            RaxArch::Arm64 => {
+                use rax_engine::backend::emulator::aarch64::Aarch64Vcpu;
+
+                let vcpu = Aarch64Vcpu::new_user(id, mem, translation);
+                Vcpu::Arm64User(Box::new(peers.connect(id, vcpu)))
+            }
             #[cfg(feature = "guest-arm")]
             RaxArch::Arm => Vcpu::ArmUser(Box::new(crate::arm_user::ArmUserVcpu::new(
                 mem,
@@ -268,7 +311,7 @@ pub(crate) fn build_vcpu_with_id(
         #[cfg(feature = "guest-x86_64")]
         RaxArch::X86 => Box::new(rax_engine::isa::x86_64::X86_64Vcpu::new(id, mem)),
         #[cfg(feature = "guest-arm")]
-        RaxArch::Arm64 => Box::new(aarch64::Aarch64Vcpu::new_micro(id, mem)),
+        RaxArch::Arm64 => Box::new(peers.connect(id, aarch64::Aarch64Vcpu::new_micro(id, mem))),
         #[cfg(feature = "guest-arm")]
         RaxArch::Arm => Box::new(aarch32::Aarch32Vcpu::new(id, mem)),
         #[cfg(feature = "guest-arm")]

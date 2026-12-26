@@ -12,9 +12,12 @@
 //! - **NVIC**: Nested Vectored Interrupt Controller with priority handling
 //! - **SysTick**: System timer for periodic interrupts
 //! - **SCB**: System Control Block for configuration and fault handling
+//! - **Native execution** (`jit`, with `smir-jit` on AArch64 and x86-64
+//!   hosts): hot code is compiled and runs with the same results, exceptions
+//!   and counters as in the interpreter
 //!
-//! The `adapter` tests check instruction semantics against QEMU's Cortex-M4
-//! (`tools/differential/isa/arm/cortex_m`).
+//! The `adapter` tests check instruction semantics, interpreted and native,
+//! against QEMU's Cortex-M4 (`tools/differential/isa/arm/cortex_m`).
 //!
 //! # Processor variants
 //!
@@ -83,6 +86,11 @@ pub mod adapter;
 pub mod cpu;
 pub mod exception;
 pub mod execute;
+#[cfg(all(
+    feature = "smir-jit",
+    any(target_arch = "aarch64", target_arch = "x86_64")
+))]
+mod jit;
 pub mod system;
 
 pub use cpu::state;

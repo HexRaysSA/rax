@@ -1323,12 +1323,30 @@ const TPM_RAND_GENERATE_B: u64 = 0xd5558 + 0x80000;
 const TPM_RAND_NONCE: u64 = 0xd5606;
 const TPM_RAND_NONCE_B: u64 = 0xd5606 + 0x80000;
 
+/// GPIO pin sample with the bank base in `a0` and the bit index in `s0`.
+const GPIO_SAMPLE: u64 = 0xa2f38;
+/// Instructions at which the AP RO and crypto stubs replace a result.
+const AP_RO_DIGEST_COPY: u64 = 0xce910;
+const AP_RO_HASH_COPY: u64 = 0xb2904;
+const CRYPTO_DIGEST_COPY: u64 = 0xb1efe;
+const AP_RO_VERIFY_RETURN: u64 = 0xb7462;
+/// Entries of the print function in both image slots.
+const PRINT_ENTRIES: [u64; 2] = [0xce272, 0x14e272];
+
 mod execution;
+mod native;
 
 mod checkpoint;
 
 #[cfg(test)]
 mod bounded_tests;
+
+#[cfg(all(
+    test,
+    feature = "smir-jit",
+    any(target_arch = "x86_64", target_arch = "aarch64")
+))]
+mod native_tests;
 
 #[cfg(test)]
 mod tests;

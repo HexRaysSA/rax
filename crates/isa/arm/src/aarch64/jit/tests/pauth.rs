@@ -317,6 +317,7 @@ fn pauth_jit_authenticated_call_preserves_an_aliased_guest_link_target() {
             PauthAlgorithm::Qarma5,
             PauthProfile::FpacCombine,
         );
+        cpu.config.features |= ArmFeatures::BTI;
         cpu.set_current_sp(0x200);
         let signed = cpu
             .pauth_value(0x800, 0x200, PauthKeyKind::Ia, false, false)

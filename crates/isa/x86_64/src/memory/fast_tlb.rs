@@ -1,0 +1,511 @@
+//! Tables through which native code accesses plain RAM without a callback.
+//!
+//! The entries hold what the MMU has checked for one paging context: address
+//! space, privilege and protection. The tables are derived state that a flush of
+//! the TLB empties.
+
+use rax_smir::abi::aarch64::A64FastTlbEntry;
+
+use super::*;
+
+pub(super) const JIT_FAST_TLB_SIZE: usize = 1024;
+pub(super) const JIT_FAST_TLB_MASK: usize = JIT_FAST_TLB_SIZE - 1;
+
+/// Contexts whose tables exist at the same time. Changes between user code,
+/// supervisor code and supervisor code that accesses user pages (RFLAGS.AC with
+/// CR4.SMAP) are frequent, so that each of the three has its own tables.
+const CONTEXTS: usize = 3;
+
+/// Direct-mapped inline JIT data TLB entry (`16` bytes, 16-byte aligned).
+///
+/// The emitted native fast path indexes a table by
+/// `(vaddr >> 12) & (JIT_FAST_TLB_SIZE - 1)`, checks `entry.tag == (vaddr & !0xFFF)`,
+/// and accesses `*(vaddr.wrapping_add(entry.addend))` directly without spilling
+/// guest GPRs or calling into Rust.
+#[repr(C, align(16))]
+#[derive(Clone, Copy)]
+pub(super) struct JitFastTlbEntry {
+    pub(super) tag: u64,
+    pub(super) addend: u64,
+}
+
+impl JitFastTlbEntry {
+    /// An entry at `index` that matches no address, even in code that compares
+    /// the tag with all bits of an address and ignores a difference in the page
+    /// offset.
+    #[inline(always)]
+    fn empty(index: usize) -> Self {
+        let entry = A64FastTlbEntry::empty(index);
+        Self {
+            tag: entry.vpage_tag,
+            addend: entry.host_addend,
+        }
+    }
+}
+
+/// Which address spaces have a page.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Scope {
+    /// The current one.
+    Local,
+    /// All of them, because the page is global (Intel SDM Vol. 3A 4.10.2.4).
+    Global,
+}
+
+/// Indices of the entries that have received a page of one scope. An entry can
+/// be there more than once, and can hold a page of the other scope by now.
+#[derive(Default)]
+struct Filled(Vec<u16>);
+
+impl Filled {
+    /// Indices after which clearing the whole table is not slower.
+    const LIMIT: usize = JIT_FAST_TLB_SIZE / 2;
+
+    #[inline(always)]
+    fn push(&mut self, index: usize) {
+        if self.0.len() < Self::LIMIT {
+            self.0.push(index as u16);
+        }
+    }
+
+    /// Whether indices can be missing.
+    fn is_incomplete(&self) -> bool {
+        self.0.len() == Self::LIMIT
+    }
+}
+
+/// Pages that one kind of access reaches.
+struct Table {
+    entries: Box<[JitFastTlbEntry; JIT_FAST_TLB_SIZE]>,
+    filled: [Filled; 2],
+}
+
+impl Default for Table {
+    fn default() -> Self {
+        let entries: Box<[_]> = (0..JIT_FAST_TLB_SIZE).map(JitFastTlbEntry::empty).collect();
+        let entries = entries.try_into();
+        Self {
+            entries: entries.unwrap_or_else(|_| unreachable!("the vector has the table's size")),
+            filled: Default::default(),
+        }
+    }
+}
+
+impl Table {
+    #[inline(always)]
+    fn index(vaddr: u64) -> usize {
+        (vaddr >> 12) as usize & JIT_FAST_TLB_MASK
+    }
+
+    #[inline(always)]
+    fn entry(&mut self, vaddr: u64) -> &mut JitFastTlbEntry {
+        &mut self.entries[Self::index(vaddr)]
+    }
+
+    #[inline(always)]
+    fn insert(&mut self, page_vaddr: u64, host_page: u64, scope: Scope) {
+        *self.entry(page_vaddr) = JitFastTlbEntry {
+            tag: page_vaddr,
+            addend: host_page.wrapping_sub(page_vaddr),
+        };
+        self.filled[scope as usize].push(Self::index(page_vaddr));
+    }
+
+    fn remove(&mut self, page_vaddr: u64) {
+        let entry = self.entry(page_vaddr);
+        if entry.tag == page_vaddr {
+            *entry = JitFastTlbEntry::empty(Self::index(page_vaddr));
+        }
+    }
+
+    fn is_empty(&self) -> bool {
+        self.filled.iter().all(|filled| filled.0.is_empty())
+    }
+
+    fn clear(&mut self) {
+        if self.filled.iter().any(Filled::is_incomplete) {
+            for (index, entry) in self.entries.iter_mut().enumerate() {
+                *entry = JitFastTlbEntry::empty(index);
+            }
+            self.filled.iter_mut().for_each(|filled| filled.0.clear());
+        } else {
+            self.clear_scope(Scope::Local);
+            self.clear_scope(Scope::Global);
+        }
+    }
+
+    /// Remove the pages that belong to one address space.
+    fn clear_local(&mut self) {
+        if self.filled[Scope::Local as usize].is_incomplete() {
+            self.clear();
+        } else {
+            self.clear_scope(Scope::Local);
+        }
+    }
+
+    fn clear_scope(&mut self, scope: Scope) {
+        for index in self.filled[scope as usize].0.drain(..) {
+            let index = usize::from(index);
+            self.entries[index] = JitFastTlbEntry::empty(index);
+        }
+    }
+}
+
+/// Tables of one paging context.
+struct ContextTables {
+    /// Plain non-MMIO RAM.
+    read: Table,
+    /// Plain RAM that is dirty already and has no code.
+    write: Table,
+    /// CR3 and the protection controls under which the entries are valid.
+    context: (u64, u64),
+}
+
+impl Default for ContextTables {
+    fn default() -> Self {
+        Self {
+            read: Table::default(),
+            write: Table::default(),
+            context: (u64::MAX, u64::MAX),
+        }
+    }
+}
+
+#[derive(Default)]
+pub(super) struct FastTlb {
+    contexts: [ContextTables; CONTEXTS],
+    /// Index of the context in which the CPU runs.
+    current: usize,
+}
+
+impl FastTlb {
+    #[inline(always)]
+    fn current(&mut self) -> &mut ContextTables {
+        &mut self.contexts[self.current]
+    }
+
+    /// Forget a page that has a different translation now.
+    pub(super) fn remove(&mut self, page_vaddr: u64) {
+        for tables in &mut self.contexts {
+            tables.read.remove(page_vaddr);
+            tables.write.remove(page_vaddr);
+        }
+    }
+
+    /// Make stores to a linear page reach the runtime.
+    #[inline(always)]
+    pub(super) fn remove_writes_at(&mut self, page_vaddr: u64) {
+        for tables in &mut self.contexts {
+            tables.write.remove(page_vaddr);
+        }
+    }
+
+    /// Make stores to a host page reach the runtime.
+    pub(super) fn remove_writes_to(&mut self, host_page: u64) {
+        for tables in &mut self.contexts {
+            if tables.write.is_empty() {
+                continue;
+            }
+            for (index, entry) in tables.write.entries.iter_mut().enumerate() {
+                if entry.tag.wrapping_add(entry.addend) == host_page {
+                    *entry = JitFastTlbEntry::empty(index);
+                }
+            }
+        }
+    }
+
+    #[cfg(test)]
+    pub(super) fn holds(&mut self, page_vaddr: u64) -> [bool; 2] {
+        let tables = self.current();
+        [&mut tables.read, &mut tables.write].map(|table| table.entry(page_vaddr).tag == page_vaddr)
+    }
+}
+
+impl Mmu {
+    /// Clear populated inline JIT read/write fast-TLB tables.
+    pub(crate) fn flush_jit_fast_tlb(&mut self) {
+        for tables in &mut self.jit_fast_tlb.contexts {
+            tables.read.clear();
+            tables.write.clear();
+        }
+    }
+
+    /// Like [`Self::flush_jit_fast_tlb`], but keep the global pages.
+    pub(super) fn flush_jit_fast_tlb_of_address_space(&mut self) {
+        for tables in &mut self.jit_fast_tlb.contexts {
+            tables.read.clear_local();
+            tables.write.clear_local();
+        }
+    }
+
+    /// Scope of the translation for `vaddr` that the TLB holds.
+    #[inline(always)]
+    fn translation_scope(&self, vaddr: u64) -> Scope {
+        if self.has_global_translation(vaddr) {
+            Scope::Global
+        } else {
+            Scope::Local
+        }
+    }
+
+    /// Whether RFLAGS.AC lets supervisor code access user pages that CR4.SMAP
+    /// would protect.
+    #[inline(always)]
+    fn accesses_user_pages(sregs: &SystemRegisters, rflags: u64) -> bool {
+        sregs.cr4 >> 21 & 1 != 0 && rflags >> 18 & 1 != 0 && sregs.cs.selector & 3 != 3
+    }
+
+    /// Use the tables for the privilege level and RFLAGS.AC. Requires that
+    /// [`Self::sync_jit_fast_tlb_context`] has prepared them.
+    #[inline(always)]
+    pub(in super::super) fn select_jit_fast_tlb(&mut self, sregs: &SystemRegisters, rflags: u64) {
+        self.jit_fast_tlb.current = if sregs.cs.selector & 3 == 3 {
+            2
+        } else {
+            usize::from(Self::accesses_user_pages(sregs, rflags))
+        };
+    }
+
+    /// Exact bijective paging/protection context key for the inline JIT fast-TLB.
+    #[inline(always)]
+    fn compute_jit_fast_tlb_context(
+        sregs: &SystemRegisters,
+        rflags: u64,
+        pkru: u32,
+        has_flat: bool,
+    ) -> (u64, u64) {
+        let cpl = u64::from(sregs.cs.selector & 3);
+        let wp = (sregs.cr0 >> 16) & 1;
+        let pg = (sregs.cr0 >> 31) & 1;
+        let pe = sregs.cr0 & 1;
+        let pae = (sregs.cr4 >> 5) & 1;
+        let pse = (sregs.cr4 >> 4) & 1;
+        let smep = (sregs.cr4 >> 20) & 1;
+        let smap = (sregs.cr4 >> 21) & 1;
+        let pke = (sregs.cr4 >> 22) & 1;
+        let ac = u64::from(Self::accesses_user_pages(sregs, rflags));
+        let pkru_eff = if pke != 0 { u64::from(pkru) } else { 0 };
+        let lma = (sregs.efer >> 10) & 1;
+        let lme = (sregs.efer >> 8) & 1;
+        let nxe = (sregs.efer >> 11) & 1;
+        let ctx = cpl
+            | (wp << 2)
+            | (pg << 3)
+            | (pe << 4)
+            | (pae << 5)
+            | (pse << 6)
+            | (smep << 7)
+            | (smap << 8)
+            | (pke << 9)
+            | (ac << 10)
+            | (lma << 11)
+            | (lme << 12)
+            | (nxe << 13)
+            | (u64::from(has_flat) << 14)
+            | (pkru_eff << 32);
+        (sregs.cr3, ctx)
+    }
+
+    /// Ensure that the tables match the current paging/privilege/AC/PKRU
+    /// context, flushing them if any control bit changed. The addresses of the
+    /// tables can differ afterwards.
+    #[inline(always)]
+    pub(crate) fn sync_jit_fast_tlb_context(
+        &mut self,
+        sregs: &SystemRegisters,
+        rflags: u64,
+        pkru: u32,
+    ) {
+        let context = Self::compute_jit_fast_tlb_context(sregs, rflags, pkru, self.flat.is_some());
+        self.select_jit_fast_tlb(sregs, rflags);
+        let tables = self.jit_fast_tlb.current();
+        if tables.context == context {
+            return;
+        }
+        if tables.context.1 == context.1 {
+            // Another address space with the same protection.
+            tables.read.clear_local();
+            tables.write.clear_local();
+        } else {
+            tables.read.clear();
+            tables.write.clear();
+        }
+        tables.context = context;
+    }
+
+    #[inline(always)]
+    pub(in super::super) fn jit_read_tlb_ptr(&self) -> u64 {
+        let tables = &self.jit_fast_tlb.contexts[self.jit_fast_tlb.current];
+        tables.read.entries.as_ptr() as u64
+    }
+
+    #[inline(always)]
+    pub(in super::super) fn jit_write_tlb_ptr(&self) -> u64 {
+        let tables = &self.jit_fast_tlb.contexts[self.jit_fast_tlb.current];
+        tables.write.entries.as_ptr() as u64
+    }
+
+    /// Populate one 4 KiB plain-RAM page into the read table after a verified
+    /// translation. Requires the entire 4 KiB physical page to reside in
+    /// contiguous non-MMIO RAM (`ram_ptr::<4096>` or `FlatTranslation::jit_ram_page_host_ptr`).
+    #[inline(always)]
+    pub(in super::super) fn populate_jit_read_tlb(&mut self, vaddr: u64, paddr: u64) {
+        if self.mem_rec_on
+            || self.protection.is_implicit()
+            || rax_observability::memtrace::is_active()
+        {
+            return;
+        }
+        let page_vaddr = vaddr & !0xFFF;
+        let host_page = if let Some(ref flat) = self.flat {
+            match flat.jit_ram_page_host_ptr(page_vaddr, false) {
+                Some(ptr) => ptr as u64,
+                None => return,
+            }
+        } else {
+            if self.user_tables.is_some() {
+                return;
+            }
+            let page_paddr = paddr & !0xFFF;
+            match self.ram_ptr::<4096>(page_paddr) {
+                Some(ptr) => ptr as u64,
+                None => return,
+            }
+        };
+        let scope = self.translation_scope(page_vaddr);
+        let tables = self.jit_fast_tlb.current();
+        tables.read.insert(page_vaddr, host_page, scope);
+    }
+
+    /// Populate one 4 KiB plain-RAM, non-code, dirty page into the write table
+    /// after a verified store translation.
+    #[inline(always)]
+    pub(in super::super) fn populate_jit_write_tlb(&mut self, vaddr: u64, paddr: u64) {
+        if self.mem_rec_on
+            || self.protection.is_implicit()
+            || self.is_code_page(vaddr)
+            || rax_observability::memtrace::is_active()
+        {
+            return;
+        }
+        let page_vaddr = vaddr & !0xFFF;
+        let host_page = if let Some(ref flat) = self.flat {
+            if rax_memory::reservations::write_watches_active() {
+                return;
+            }
+            match flat.jit_ram_page_host_ptr(page_vaddr, true) {
+                Some(ptr) => ptr as u64,
+                None => return,
+            }
+        } else {
+            if self.user_tables.is_some() {
+                return;
+            }
+            let page_paddr = paddr & !0xFFF;
+            match self.ram_write_ptr::<4096>(page_paddr) {
+                Some(ptr) => ptr as u64,
+                None => return,
+            }
+        };
+        if self.code_pages.is_code_page(host_page as usize)
+            || self.memory_domain.has_page_reservation(host_page as usize)
+        {
+            return;
+        }
+        let scope = self.translation_scope(page_vaddr);
+        let tables = self.jit_fast_tlb.current();
+        tables.write.insert(page_vaddr, host_page, scope);
+    }
+
+    /// Fast-path plain-RAM store of a return address via the armed write table
+    /// (used by `rax_jit_call` to push `return_pc` without a full MMU
+    /// translation). The slot has 8 bytes if `wide` is set and 4 bytes
+    /// otherwise. Returns `true` iff the slot fits inside a single cached
+    /// writable non-code RAM page and the store succeeded.
+    #[inline(always)]
+    pub(in super::super) fn jit_fast_tlb_push(&self, vaddr: u64, val: u64, wide: bool) -> bool {
+        if (vaddr & 0xFFF) > if wide { 0xFF8 } else { 0xFFC } {
+            return false;
+        }
+        let page_vaddr = vaddr & !0xFFF;
+        let idx = ((page_vaddr >> 12) as usize) & JIT_FAST_TLB_MASK;
+        let tables = &self.jit_fast_tlb.contexts[self.jit_fast_tlb.current];
+        let entry = tables.write.entries[idx];
+        if entry.tag != page_vaddr {
+            return false;
+        }
+        let host_ptr = vaddr.wrapping_add(entry.addend) as *mut u8;
+        // SAFETY: `populate_jit_write_tlb` only inserts `entry` when the entire
+        // 4 KiB page resides in contiguous writable non-MMIO guest RAM
+        // (`ram_write_ptr::<4096>`), and the offset check above guarantees that
+        // all bytes of the slot lie within that page.
+        unsafe {
+            if wide {
+                atomic_ram::write_u64_le_relaxed_ptr(host_ptr, val);
+            } else {
+                atomic_ram::write_u32_le_relaxed_ptr(host_ptr, val as u32);
+            }
+        }
+        true
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    const PAGE: u64 = 0x1000;
+    /// Distance of two pages with the same entry.
+    const TABLE_SPAN: u64 = PAGE * JIT_FAST_TLB_SIZE as u64;
+
+    fn holds(table: &mut Table, page: u64) -> bool {
+        table.entry(page).tag == page
+    }
+
+    #[test]
+    fn a_change_of_the_address_space_removes_every_local_page() {
+        for count in [1, Filled::LIMIT, Filled::LIMIT + 1, JIT_FAST_TLB_SIZE] {
+            let mut table = Table::default();
+            let pages = (0..count as u64).map(|index| index * PAGE);
+            for page in pages.clone() {
+                // The same entry receives a page of each scope.
+                table.insert(page + TABLE_SPAN, page, Scope::Global);
+                table.insert(page, page, Scope::Local);
+            }
+            table.clear_local();
+            for page in pages {
+                assert!(!holds(&mut table, page), "{count} pages, {page:#x}");
+            }
+        }
+    }
+
+    #[test]
+    fn a_change_of_the_address_space_keeps_global_pages() {
+        let mut table = Table::default();
+        table.insert(0, 0, Scope::Global);
+        table.insert(PAGE, 0, Scope::Local);
+        table.clear_local();
+        assert!(holds(&mut table, 0) && !holds(&mut table, PAGE));
+        assert!(!table.is_empty());
+        table.clear();
+        assert!(!holds(&mut table, 0));
+        assert!(table.is_empty());
+    }
+
+    #[test]
+    fn a_flush_removes_every_page() {
+        for scope in [Scope::Local, Scope::Global] {
+            for count in [1, Filled::LIMIT, JIT_FAST_TLB_SIZE] {
+                let mut table = Table::default();
+                let pages = (0..count as u64).map(|index| index * PAGE);
+                pages
+                    .clone()
+                    .for_each(|page| table.insert(page, page, scope));
+                table.clear();
+                for page in pages {
+                    assert!(!holds(&mut table, page), "{count} pages, {page:#x}");
+                }
+            }
+        }
+    }
+}

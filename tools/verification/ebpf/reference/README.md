@@ -25,6 +25,7 @@ replay of `tests/generated/ebpf/anza_sbpf.txt`. Every comparison covers the
 result (`r0` and all eleven GPRs, or the trap class and faulting slot), the
 executed instruction count (compute units), and the final stack, heap, and
 input bytes, on the upstream interpreter, the direct CPU, and SMIR O0/O1/O2.
+The replay in `ebpf_diff` also covers native code in builds with `smir-jit`.
 
 | Test | Coverage (V0-V4) |
 |---|---|

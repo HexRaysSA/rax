@@ -3,13 +3,13 @@
 use std::collections::HashMap;
 use std::sync::{Arc, Mutex};
 
-use vm_memory::{Bytes, GuestAddress, GuestMemoryMmap};
+use vm_memory::{Bytes, GuestAddress, GuestMemory, GuestMemoryMmap};
 
 use super::*;
 use rax_contracts::{MemAccess, VCpu, VcpuExit};
 use rax_core::error::{GuestMemoryFault, MemoryAccessKind, MemoryFaultKind};
-use rax_isa_riscv::RiscVConfig;
 use rax_isa_riscv::cpu::{Priv, cause};
+use rax_isa_riscv::{Memory, RiscVConfig};
 use rax_memory::FlatTranslation;
 use rax_state::snapshot::CpuState;
 
@@ -241,6 +241,53 @@ fn a_crossing_store_that_faults_publishes_nothing() {
     mem.read_slice(&mut bytes, GuestAddress(RODATA - 4))
         .unwrap();
     assert_eq!(bytes, [0; 4]);
+}
+
+#[test]
+fn native_code_gets_host_pointers_to_permitted_pages_only() {
+    const WRITE_ONLY: u64 = 0x5000;
+    const UNMAPPED: u64 = 0x6000;
+    let (vcpu, mem) = user_vcpu(&[]);
+    let user = vcpu.user.as_ref().unwrap();
+    let open = |translation| {
+        UserBridge::new(
+            mem.clone(),
+            vcpu.exclusive.clone(),
+            translation,
+            user.last_fault.clone(),
+        )
+    };
+    let mut bridge = open(user.translation.clone());
+    let pages = Pages::default();
+    pages.0.lock().unwrap().insert(WRITE_ONLY, W);
+    let write_only = open(Arc::new(pages));
+    let host = mem.get_host_address(GuestAddress(DATA)).unwrap();
+
+    assert_eq!(bridge.jit_ram_page_host_ptr(DATA, true), None);
+    bridge.begin_direct_stores(&Arc::default());
+    for (page, loads, stores) in [
+        (CODE, true, false),
+        (DATA, true, true),
+        (RODATA, true, false),
+        (UNMAPPED, false, false),
+    ] {
+        let is_direct = [false, true].map(|write| {
+            let pointer = bridge.jit_ram_page_host_ptr(page, write);
+            pointer.is_some()
+        });
+        assert_eq!(is_direct, [loads, stores], "{page:#x}");
+    }
+    assert_eq!(bridge.jit_ram_page_host_ptr(DATA, true), Some(host));
+    assert_eq!(write_only.jit_ram_page_host_ptr(WRITE_ONLY, true), None);
+    assert!(user.last_fault.lock().unwrap().is_none());
+
+    // Stores to compiled code are reported.
+    bridge.watch_code_page(host);
+    assert_eq!(bridge.jit_ram_page_host_ptr(DATA, true), None);
+    bridge.unwatch_code_page(host);
+    assert_eq!(bridge.jit_ram_page_host_ptr(DATA, true), Some(host));
+    bridge.end_direct_stores();
+    assert_eq!(bridge.jit_ram_page_host_ptr(DATA, true), None);
 }
 
 #[test]

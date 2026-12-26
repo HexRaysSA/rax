@@ -242,17 +242,18 @@ impl EmulatorVm {
         None
     }
 
-    /// Allow native Armv6 regions while the VM coordinates its CPUs.
+    /// Allow native A32 and T32 regions on a board while the VM coordinates
+    /// its CPUs.
     ///
     /// CPUs read this once, so call it before creating them.
-    pub fn enable_coordinated_armv6_jit(&self) {
+    pub fn enable_coordinated_aarch32_jit(&self) {
         #[cfg(feature = "guest-arm")]
-        self.allow_coordinated_armv6_jit();
+        self.allow_coordinated_aarch32_jit();
     }
 
-    pub fn supports_coordinated_armv6_jit(&self) -> bool {
+    pub fn supports_coordinated_aarch32_jit(&self) -> bool {
         #[cfg(feature = "guest-arm")]
-        return self.arm.coordinated_armv6_jit();
+        return self.arm.coordinated_aarch32_jit();
         #[cfg(not(feature = "guest-arm"))]
         false
     }
@@ -405,7 +406,11 @@ impl Vm for EmulatorVm {
         }
         let cpu: Box<dyn VCpu> = match self.arch {
             #[cfg(feature = "guest-x86_64")]
-            ArchKind::X86_64 => Box::new(rax_isa_x86_64::X86_64Vcpu::new(id, mem)),
+            ArchKind::X86_64 => {
+                let mut cpu = rax_isa_x86_64::X86_64Vcpu::new(id, mem);
+                cpu.set_vector_enable_checks(true);
+                Box::new(cpu)
+            }
             #[cfg(feature = "guest-hexagon")]
             ArchKind::Hexagon => self.create_hexagon_vcpu(id, mem, &created)?,
             #[cfg(feature = "guest-riscv")]

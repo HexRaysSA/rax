@@ -368,6 +368,34 @@ impl RiscVLifter {
         Ok((ops, ControlFlow::NextInsn))
     }
 
+    /// Count of an XLEN-wide shift by `register`. RV32 uses the low five bits,
+    /// but a SMIR shift masks its count with six and shifts everything out at
+    /// 32 or more.
+    pub(super) fn register_shift_count(
+        &self,
+        register: VReg,
+        addr: GuestAddr,
+        ops: &mut Vec<SmirOp>,
+        ctx: &mut LiftContext,
+    ) -> SrcOperand {
+        if self.op_width() == OpWidth::W64 {
+            return SrcOperand::Reg(register);
+        }
+        let count = ctx.alloc_vreg();
+        ops.push(SmirOp::new(
+            ctx.next_op_id(),
+            addr,
+            OpKind::And {
+                dst: count,
+                src1: register,
+                src2: SrcOperand::Imm(0x1F),
+                width: OpWidth::W32,
+                flags: FlagUpdate::None,
+            },
+        ));
+        SrcOperand::Reg(count)
+    }
+
     /// Integer register-register operations
     pub(super) fn lift_op(
         &mut self,
@@ -420,7 +448,7 @@ impl RiscVLifter {
                     // SLL
                     dst,
                     src: rs1,
-                    amount: SrcOperand::Reg(rs2),
+                    amount: self.register_shift_count(rs2, addr, &mut ops, ctx),
                     width,
                     flags: FlagUpdate::None,
                 },
@@ -470,7 +498,7 @@ impl RiscVLifter {
                     // SRL
                     dst,
                     src: rs1,
-                    amount: SrcOperand::Reg(rs2),
+                    amount: self.register_shift_count(rs2, addr, &mut ops, ctx),
                     width,
                     flags: FlagUpdate::None,
                 },
@@ -478,7 +506,7 @@ impl RiscVLifter {
                     // SRA
                     dst,
                     src: rs1,
-                    amount: SrcOperand::Reg(rs2),
+                    amount: self.register_shift_count(rs2, addr, &mut ops, ctx),
                     width,
                     flags: FlagUpdate::None,
                 },

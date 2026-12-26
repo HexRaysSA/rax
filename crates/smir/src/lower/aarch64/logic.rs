@@ -550,46 +550,54 @@ impl Aarch64Lowerer {
         }
     }
 
+    /// The fields `N`, `immr` and `imms` of the logical immediate `imm`: a run of
+    /// ones that is rotated within an element, which fills the register.
     pub fn logical_bitmask_imm(imm: i64, width: OpWidth) -> Result<(u32, u32, u32), LowerError> {
         let (bits, value, all_ones) = Self::logical_imm_value(imm, width)?;
-        if value != 0 && value != all_ones {
-            for element_bits in [2_u32, 4, 8, 16, 32, 64] {
-                if element_bits > bits {
-                    break;
-                }
-                let element_mask = if element_bits == 64 {
-                    u64::MAX
-                } else {
-                    (1_u64 << element_bits) - 1
-                };
-                for ones in 1..element_bits {
-                    let low_mask = (1_u64 << ones) - 1;
-                    for immr in 0..element_bits {
-                        let element = if immr == 0 {
-                            low_mask
-                        } else {
-                            ((low_mask >> immr) | (low_mask << (element_bits - immr)))
-                                & element_mask
-                        };
-                        let mut mask = 0_u64;
-                        let mut offset = 0;
-                        while offset < bits {
-                            mask |= element << offset;
-                            offset += element_bits;
-                        }
-                        if mask == value {
-                            let len = element_bits.trailing_zeros();
-                            let n = if element_bits == 64 { 1 } else { 0 };
-                            let imms = (ones - 1) | ((!0_u32 << (len + 1)) & 0x3f);
-                            return Ok((n, immr, imms));
-                        }
-                    }
-                }
-            }
+        if value != 0
+            && value != all_ones
+            && let Some(fields) = Self::rotated_ones(value, bits)
+        {
+            return Ok(fields);
         }
         Err(LowerError::UnsupportedOp {
             op: format!("AArch64 native logical immediate {value:#x} for {width:?}"),
         })
+    }
+
+    /// [`Self::logical_bitmask_imm`] for a `value` of `bits` bits that has both
+    /// zeros and ones. Probes of the inline TLB need several each, so this does
+    /// not search the encodings.
+    pub(super) fn rotated_ones(value: u64, bits: u32) -> Option<(u32, u32, u32)> {
+        let low_ones = |count: u32| u64::MAX >> (64 - count);
+        // The smallest element whose copies are the value.
+        let mut element_bits = bits;
+        while element_bits > 2 {
+            let half = element_bits / 2;
+            if (value ^ value >> half) & low_ones(half) != 0 {
+                break;
+            }
+            element_bits = half;
+        }
+        let element = value & low_ones(element_bits);
+        let ones = element.count_ones();
+
+        // The run of ones, or else that of zeros, does not cross the ends of the
+        // element.
+        let start = element.trailing_zeros();
+        let first_one = if element >> start == low_ones(ones) {
+            start
+        } else {
+            let zeros = element_bits - ones;
+            let start = element.trailing_ones();
+            if !element & low_ones(element_bits) != low_ones(zeros) << start {
+                return None;
+            }
+            start + zeros
+        };
+        let immr = (element_bits - first_one) % element_bits;
+        let size = !0_u32 << (element_bits.trailing_zeros() + 1) & 0x3f;
+        Some((u32::from(element_bits == 64), immr, size | (ones - 1)))
     }
 
     pub(super) fn logical_imm_value(
@@ -745,11 +753,69 @@ impl Aarch64Lowerer {
         }
 
         let set_flags = flags.updates_any();
+        if opc_without_flags == 0b00
+            && !n
+            && !set_flags
+            && let Some(register) = Self::sysreg_vreg(src1)
+            && matches!(src2, SrcOperand::Imm(_) | SrcOperand::Imm64(_))
+        {
+            // The bits of a status register that the program can see.
+            self.lower_sysreg_read(dst, register, width)?;
+            return self.lower_logic(dst, dst, src2, 0b00, false, false, width);
+        }
         let opc = if set_flags && opc_without_flags == 0b00 {
             0b11
         } else {
             opc_without_flags
         };
         self.lower_logic(dst, src1, src2, opc, n, set_flags, width)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::collections::HashMap;
+
+    /// Every value that DecodeBitMasks of the Arm ASL returns for the encodings
+    /// with elements smaller than the register, or as large.
+    fn enumerated(bits: u32) -> HashMap<u64, (u32, u32, u32)> {
+        let mut values = HashMap::new();
+        for size in [2_u32, 4, 8, 16, 32, 64] {
+            for ones in 1..size {
+                for rotation in 0..size {
+                    if size > bits {
+                        continue;
+                    }
+                    let bit_is_one = |bit: u32| (bit + rotation) % size < ones;
+                    let value = (0..bits)
+                        .filter(|&bit| bit_is_one(bit))
+                        .fold(0, |value, bit| value | 1_u64 << bit);
+                    let n = u32::from(size == 64);
+                    let imms = (0x3f & !(2 * size - 1)) | (ones - 1);
+                    let known = values.insert(value, (n, rotation, imms));
+                    assert_eq!(known, None, "{value:#x} has two encodings");
+                }
+            }
+        }
+        values
+    }
+
+    #[test]
+    fn logical_immediates_have_the_fields_of_the_only_encoding() {
+        for (width, count) in [(OpWidth::W32, 1302), (OpWidth::W64, 5334)] {
+            let bits = width.bits();
+            let values = enumerated(bits);
+            assert_eq!(values.len(), count);
+            let fields = |value: u64| Aarch64Lowerer::logical_bitmask_imm(value as i64, width);
+            for (&value, &expected) in &values {
+                assert_eq!(fields(value).unwrap(), expected, "{value:#x}");
+                for bit in 0..bits {
+                    let near = value ^ 1 << bit;
+                    assert_eq!(fields(near).ok(), values.get(&near).copied(), "{near:#x}");
+                }
+            }
+            assert!(fields(0).is_err() && fields(width.mask()).is_err());
+        }
     }
 }

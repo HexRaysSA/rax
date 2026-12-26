@@ -405,7 +405,8 @@ fn zero_pair_cas_preserves_x0_in_following_instruction() {
                         _ => unreachable!(),
                     };
                     assert_eq!(cpu.run_jit(2, level), RiscVExit::Continue);
-                    assert_eq!(cpu.jit_stats().native_executions, 2);
+                    // Both instructions belong to one region.
+                    assert_eq!(cpu.jit_stats().native_executions, 1);
                     assert_eq!(cpu.jit_stats().interpreter_fallbacks, 0);
                 }
             } else {

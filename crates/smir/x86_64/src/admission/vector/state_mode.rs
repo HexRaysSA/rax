@@ -112,10 +112,10 @@ fn op_vector_regs_all(op: &SmirOp, pred: fn(VReg) -> bool) -> bool {
 fn x86_host_supports_avx512_opmask(opmask: &rax_smir::ir::ops::X86OpmaskOp) -> bool {
     #[cfg(target_arch = "x86_64")]
     {
-        std::is_x86_feature_detected!("avx512f")
-            && std::is_x86_feature_detected!("avx512bw")
+        crate::host_feature_detected!("avx512f")
+            && crate::host_feature_detected!("avx512bw")
             && (!crate::lower::x86_opmask_needs_avx512dq(opmask)
-                || std::is_x86_feature_detected!("avx512dq"))
+                || crate::host_feature_detected!("avx512dq"))
     }
     #[cfg(not(target_arch = "x86_64"))]
     {
@@ -127,7 +127,7 @@ fn x86_host_supports_avx512_opmask(opmask: &rax_smir::ir::ops::X86OpmaskOp) -> b
 fn x86_host_has_avx512f() -> bool {
     #[cfg(target_arch = "x86_64")]
     {
-        std::is_x86_feature_detected!("avx512f")
+        crate::host_feature_detected!("avx512f")
     }
     #[cfg(not(target_arch = "x86_64"))]
     {
@@ -687,16 +687,16 @@ pub fn x86_native_vector_mode_features_supported_excluding(
                     needs_sm4 |= x86_sm4_feature_required(kind);
                 }
 
-                (!needs_ssse3 || std::is_x86_feature_detected!("ssse3"))
-                    && (!needs_sse41 || std::is_x86_feature_detected!("sse4.1"))
-                    && (!needs_sse42 || std::is_x86_feature_detected!("sse4.2"))
-                    && (!needs_avx || std::is_x86_feature_detected!("avx"))
-                    && (!needs_avx2 || std::is_x86_feature_detected!("avx2"))
-                    && (!needs_aes || std::is_x86_feature_detected!("aes"))
-                    && (!needs_vaes || std::is_x86_feature_detected!("vaes"))
-                    && (!needs_sha512 || std::is_x86_feature_detected!("sha512"))
-                    && (!needs_sm3 || std::is_x86_feature_detected!("sm3"))
-                    && (!needs_sm4 || std::is_x86_feature_detected!("sm4"))
+                (!needs_ssse3 || crate::host_feature_detected!("ssse3"))
+                    && (!needs_sse41 || crate::host_feature_detected!("sse4.1"))
+                    && (!needs_sse42 || crate::host_feature_detected!("sse4.2"))
+                    && (!needs_avx || crate::host_feature_detected!("avx"))
+                    && (!needs_avx2 || crate::host_feature_detected!("avx2"))
+                    && (!needs_aes || crate::host_feature_detected!("aes"))
+                    && (!needs_vaes || crate::host_feature_detected!("vaes"))
+                    && (!needs_sha512 || crate::host_feature_detected!("sha512"))
+                    && (!needs_sm3 || crate::host_feature_detected!("sm3"))
+                    && (!needs_sm4 || crate::host_feature_detected!("sm4"))
             }
         }
     }
@@ -857,7 +857,7 @@ mod tests {
                 &excluded,
                 X86VectorStateMode::AvxYmm16,
             ),
-            std::is_x86_feature_detected!("avx") && std::is_x86_feature_detected!("avx2")
+            crate::host_feature_detected!("avx") && crate::host_feature_detected!("avx2")
         );
 
         // 3. Direct EVEX ZMM -> Avx512K64

@@ -5,9 +5,11 @@ use rax_core::error::Result;
 
 use super::super::super::{x86_dppd_lane_result_bits, x86_dpps_lane_result_bits};
 use crate::cpu::{InsnContext, X86_64Vcpu};
+use crate::decode::forms::legacy::prefix_is_reserved;
 use crate::execute;
 use crate::execute::crypto::{aes, clmul, sha};
-use crate::execute::simd::pcmpxstrx;
+use crate::execute::simd::ordinary::{self, Fields};
+use crate::execute::simd::{lifted, pcmpxstrx};
 
 impl X86_64Vcpu {
     #[inline(always)]
@@ -24,6 +26,20 @@ impl X86_64Vcpu {
         rax_observability::profiling::set_current_opcode_key(
             rax_observability::profiling::OpcodeKey::ThreeByte3A(opcode3),
         );
+
+        if prefix_is_reserved(3, opcode3, ctx.operand_size_override, ctx.rep_prefix) {
+            return self.inject_undefined_instruction();
+        }
+        if let Some(fault) = self.refuse_legacy_vector_registers(ctx, 3, opcode3) {
+            return fault;
+        }
+        ctx.set_operand_alignment(3, opcode3);
+        if lifted::legacy_uses_mxcsr(3, opcode3)
+            && let Some(result) = ordinary::execute(self, ctx, Fields::legacy(ctx, 3, opcode3))
+                .or_else(|| lifted::execute(self, ctx))
+        {
+            return result;
+        }
 
         match opcode3 {
             // ROUNDPS - Round Packed Single Precision Floating-Point Values (0x08)

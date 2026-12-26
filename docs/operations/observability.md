@@ -238,7 +238,7 @@ A JIT can change where execution is accounted. For interpreter workload characte
 - time spent compiling;
 - cache hits and invalidations where available.
 
-For AArch64 guests, [`RAX_JIT_STATS`](../reference/environment-variables.md#rax_jit_stats) reports these counters. x86 guests have none. For them, `RAX_JIT_LOG=1` prints each promotion and its result.
+For AArch64 guests, and for x86 guests on an AArch64 host, [`RAX_JIT_STATS`](../reference/environment-variables.md#rax_jit_stats) reports these counters. x86 guests on an x86-64 host have none. For them, `RAX_JIT_LOG=1` prints each promotion and its result.
 
 Do not compare interpreter mnemonic counts with hardware backend wall time as though they measure the same layer.
 

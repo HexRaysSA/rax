@@ -23,9 +23,13 @@ use rax_isa_riscv::{MemError, MemResult};
 use rax_state::snapshot::CpuState;
 use serde::{Deserialize, Serialize};
 use std::sync::{
-    Arc, Mutex, OnceLock,
+    Arc, LockResult, Mutex, OnceLock, PoisonError,
     atomic::{AtomicU8, AtomicU64, Ordering},
 };
+
+mod inputs;
+
+use inputs::{Controllers, Inputs};
 
 pub const BASE: u64 = clint::BASE;
 pub const LEN: u64 = clint::LEN;
@@ -203,7 +207,9 @@ struct HsmSlot {
 /// The coordinator publishes a deferred UART write after releasing its
 /// bus and serial locks. No instruction runs between these operations.
 pub struct Platform {
+    /// Change it through [`Platform::controllers`].
     state: Mutex<State>,
+    inputs: Inputs,
     profile: AtomicU8,
     serial: OnceLock<Arc<Mutex<Serial16550>>>,
     clock: Arc<TimingContext>,
@@ -215,9 +221,26 @@ pub struct Platform {
     tlb_epochs: Vec<AtomicU64>,
     /// Per-hart monotonic remote I-cache / JIT shootdown epochs (incremented by SBI RFENCE).
     icache_epochs: Vec<AtomicU64>,
+    /// Starts and ends of every hart's steps. The count is odd during a step.
+    step_edges: Vec<AtomicU64>,
     /// Per-hart SBI HSM lifecycle states.
     hsm: Mutex<Vec<HsmSlot>>,
 }
+
+/// One step of a hart, from before it applies the remote fences until its last
+/// instruction completed. [`Platform::sbi_remote_fence`] waits for the end of
+/// a step that can have missed the fence.
+pub(super) struct HartStep {
+    platform: Arc<Platform>,
+    hart: usize,
+}
+
+impl Drop for HartStep {
+    fn drop(&mut self) {
+        self.platform.step_edges[self.hart].fetch_add(1, Ordering::Release);
+    }
+}
+
 fn invalid(message: &str) -> Error {
     Error::Emulator(format!("RISC-V platform: {message}"))
 }
@@ -288,6 +311,7 @@ impl Platform {
             })
             .collect();
         Ok(Self {
+            inputs: Inputs::new(n, &registers),
             state: Mutex::new(State {
                 enabled: true,
                 registers,
@@ -300,8 +324,20 @@ impl Platform {
             kicks: (0..n).map(|_| OnceLock::new()).collect(),
             tlb_epochs: (0..n).map(|_| AtomicU64::new(0)).collect(),
             icache_epochs: (0..n).map(|_| AtomicU64::new(0)).collect(),
+            step_edges: (0..n).map(|_| AtomicU64::new(0)).collect(),
             hsm: Mutex::new(hsm),
         })
+    }
+
+    /// Lock the controllers to change them.
+    fn controllers(&self) -> LockResult<Controllers<'_>> {
+        match self.state.lock() {
+            Ok(state) => Ok(Controllers::new(state, &self.inputs)),
+            Err(poisoned) => {
+                let state = Controllers::new(poisoned.into_inner(), &self.inputs);
+                Err(PoisonError::new(state))
+            }
+        }
     }
 
     pub fn register_kick(&self, hart_id: u32, kick: Arc<VcpuKick>) {
@@ -327,17 +363,55 @@ impl Platform {
     pub(crate) fn remote_tlb_epoch(&self, hart_id: u32) -> u64 {
         self.tlb_epochs
             .get(hart_id as usize)
-            .map_or(0, |e| e.load(Ordering::Acquire))
+            .map_or(0, |e| e.load(Ordering::SeqCst))
     }
 
     pub(crate) fn remote_icache_epoch(&self, hart_id: u32) -> u64 {
         self.icache_epochs
             .get(hart_id as usize)
-            .map_or(0, |e| e.load(Ordering::Acquire))
+            .map_or(0, |e| e.load(Ordering::SeqCst))
+    }
+
+    /// Announce a step of `hart_id`. The hart reads the remote fence epochs
+    /// after this call and executes instructions only while it holds the result.
+    /// It must not request a fence meanwhile.
+    ///
+    /// The announcement and the epochs are sequentially consistent: either the
+    /// step applies a concurrent fence, or the fence sees the step and waits.
+    pub(super) fn begin_step(self: &Arc<Self>, hart_id: u32) -> Option<HartStep> {
+        let hart = hart_id as usize;
+        if self.count == 1 {
+            return None;
+        }
+        self.step_edges.get(hart)?.fetch_add(1, Ordering::SeqCst);
+        Some(HartStep {
+            platform: Arc::clone(self),
+            hart,
+        })
+    }
+
+    /// Wait for the end of the step that `hart` is executing, if any. Its next
+    /// one applies the fences that were requested before this call.
+    fn wait_for_step(&self, hart: usize) {
+        const SPINS: u32 = 100;
+        let edges = &self.step_edges[hart];
+        let current = edges.load(Ordering::SeqCst);
+        if current & 1 == 0 {
+            return;
+        }
+        let mut spins = 0;
+        while edges.load(Ordering::Acquire) == current {
+            if spins < SPINS {
+                spins += 1;
+                std::hint::spin_loop();
+            } else {
+                std::thread::yield_now();
+            }
+        }
     }
 
     pub(crate) fn sbi_set_timer(&self, hart_id: u32, stime_value: u64) {
-        if let Ok(mut state) = self.state.lock() {
+        if let Ok(mut state) = self.controllers() {
             if let Some(slot) = state.registers.clint.compare.get_mut(hart_id as usize) {
                 *slot = stime_value;
             }
@@ -362,7 +436,7 @@ impl Platform {
                 }
             }
         }
-        if let Ok(mut state) = self.state.lock() {
+        if let Ok(mut state) = self.controllers() {
             for &hart in &targeted {
                 state.registers.clint.msip[hart] = true;
             }
@@ -373,6 +447,9 @@ impl Platform {
         SBI_SUCCESS
     }
 
+    /// Execute the fences on the selected harts. When this returns, none of
+    /// them uses an older translation or instruction any more. The calling hart
+    /// is between two steps.
     pub(crate) fn sbi_remote_fence(
         &self,
         hart_mask: u64,
@@ -396,19 +473,22 @@ impl Platform {
                 }
             }
         }
-        for hart in targeted {
+        for &hart in &targeted {
             let mut bits = 0u32;
             if sfence_vma {
-                self.tlb_epochs[hart].fetch_add(1, Ordering::AcqRel);
+                self.tlb_epochs[hart].fetch_add(1, Ordering::SeqCst);
                 bits |= kick_bits::TLB;
             }
             if fence_i {
-                self.icache_epochs[hart].fetch_add(1, Ordering::AcqRel);
+                self.icache_epochs[hart].fetch_add(1, Ordering::SeqCst);
                 bits |= kick_bits::SMC;
             }
             if bits != 0 {
                 self.kick_hart(hart, bits);
             }
+        }
+        for hart in targeted {
+            self.wait_for_step(hart);
         }
         SBI_SUCCESS
     }
@@ -423,6 +503,7 @@ impl Platform {
             HsmState::Stopped => {
                 hsm[idx].state = HsmState::StartPending;
                 hsm[idx].start_req = Some(HartStartRequest { start_addr, opaque });
+                self.inputs.set_start_request(idx, true);
                 drop(hsm);
                 self.kick_hart(idx, kick_bits::IPI | kick_bits::WAKE);
                 SBI_SUCCESS
@@ -442,6 +523,7 @@ impl Platform {
         }
         hsm[idx].state = HsmState::Stopped;
         hsm[idx].start_req = None;
+        self.inputs.set_start_request(idx, false);
         SBI_SUCCESS
     }
 
@@ -468,15 +550,20 @@ impl Platform {
     }
 
     pub(crate) fn take_hart_start(&self, hart_id: u32) -> Option<HartStartRequest> {
+        let hart = hart_id as usize;
+        if hart >= self.count || !self.inputs.has_start_request(hart) {
+            return None;
+        }
         let mut hsm = self.hsm.lock().unwrap_or_else(|e| e.into_inner());
-        let slot = hsm.get_mut(hart_id as usize)?;
+        self.inputs.set_start_request(hart, false);
+        let slot = hsm.get_mut(hart)?;
         let req = slot.start_req.take()?;
         slot.state = HsmState::Started;
         Some(req)
     }
 
     pub(crate) fn trigger_sbi_shutdown(&self) {
-        if let Ok(mut state) = self.state.lock() {
+        if let Ok(mut state) = self.controllers() {
             state.registers.shutdown = true;
         }
         self.profile.fetch_or(SHUTDOWN, Ordering::Release);
@@ -493,6 +580,33 @@ impl Platform {
             ClockMode::Retired => false,
             ClockMode::RetiredWithIdle => true,
         }
+    }
+    /// Whether time advances with retired instructions, not with the host.
+    #[cfg(all(
+        feature = "smir-jit",
+        any(target_arch = "x86_64", target_arch = "aarch64")
+    ))]
+    pub(super) fn uses_retired_clock(&self) -> bool {
+        self.clock.mode().uses_retirement()
+    }
+
+    /// Whether [`timing::record_retirement`](rax_core::timing::record_retirement)
+    /// on this thread advances the platform's clock.
+    #[cfg(all(
+        feature = "smir-jit",
+        any(target_arch = "x86_64", target_arch = "aarch64")
+    ))]
+    pub(super) fn has_current_clock(&self) -> bool {
+        TimingContext::current().is_some_and(|clock| Arc::ptr_eq(&clock, &self.clock))
+    }
+
+    /// `time` after `retired` further retirements, or `None` while the platform
+    /// does not drive it.
+    pub(super) fn time_after(&self, retired: u64) -> Option<u64> {
+        let ticks = self.clock.counter_ticks_after(FREQUENCY_HZ, retired);
+        self.accepts_samples()
+            .is_ok_and(|accepted| accepted)
+            .then(|| self.inputs.time(ticks))
     }
     pub fn plic_enabled(&self) -> bool {
         self.profile.load(Ordering::Acquire) & PLIC_PROFILE != 0
@@ -520,8 +634,7 @@ impl Platform {
         }
         {
             let mut state = self
-                .state
-                .lock()
+                .controllers()
                 .map_err(|_| invalid("IRQ lock poisoned"))?;
             if state.enabled
                 && let Some(plic) = &mut state.registers.plic
@@ -543,8 +656,7 @@ impl Platform {
             return Ok(false);
         };
         let mut state = self
-            .state
-            .lock()
+            .controllers()
             .map_err(|_| invalid("serial line lock poisoned"))?;
         let plic = if state.enabled {
             state.registers.plic.as_mut()
@@ -666,7 +778,7 @@ impl Platform {
         }
         if plic::overlaps(address, bytes.len()) {
             let size = bytes.len();
-            let mut state = self.state.lock().map_err(|_| fault(address, size))?;
+            let mut state = self.controllers().map_err(|_| fault(address, size))?;
             if !state.enabled {
                 return Err(fault(address, size));
             }
@@ -703,8 +815,9 @@ impl Platform {
                 raw[..bytes.len()].copy_from_slice(bytes);
                 match u32::from_le_bytes(raw) {
                     FINISHER_PASS => {
-                        let mut state =
-                            self.state.lock().map_err(|_| fault(address, bytes.len()))?;
+                        let mut state = self
+                            .controllers()
+                            .map_err(|_| fault(address, bytes.len()))?;
                         if !state.enabled || state.registers.version != FINISHER_VERSION {
                             return Err(fault(address, bytes.len()));
                         }
@@ -723,7 +836,7 @@ impl Platform {
         }
         if plic::overlaps(address, bytes.len()) {
             let size = bytes.len();
-            let mut state = self.state.lock().map_err(|_| fault(address, size))?;
+            let mut state = self.controllers().map_err(|_| fault(address, size))?;
             if !state.enabled {
                 return Err(fault(address, size));
             }
@@ -739,7 +852,7 @@ impl Platform {
         }
         let size = bytes.len();
         let ticks = self.clock.counter_ticks(FREQUENCY_HZ);
-        let mut state = self.state.lock().map_err(|_| fault(address, size))?;
+        let mut state = self.controllers().map_err(|_| fault(address, size))?;
         if !state.enabled {
             return Err(fault(address, size));
         }
@@ -759,33 +872,32 @@ impl Platform {
             return Err(invalid("hart outside topology"));
         }
         let ticks = self.clock.counter_ticks(FREQUENCY_HZ);
-        let state = self
-            .state
-            .lock()
-            .map_err(|_| invalid("state lock poisoned"))?;
-        if !state.enabled {
+        if !self.accepts_samples()? {
             return Ok(None);
         }
-        state.registers.signals_at(id as usize, ticks).map(Some)
+        let signals = self.inputs.signals(id as usize, ticks, self.plic_enabled());
+        Ok(Some(signals))
+    }
+
+    /// Whether the harts have controllers to sample.
+    fn accepts_samples(&self) -> Result<bool> {
+        if self.state.is_poisoned() {
+            return Err(invalid("state lock poisoned"));
+        }
+        Ok(self.enabled())
     }
 
     pub(super) fn next_timer_assertion(&self, id: u32) -> Result<Option<u128>> {
         let clock = self.clock.checkpoint_state();
         let ticks = clock.counter_ticks(FREQUENCY_HZ);
-        let state = self
-            .state
-            .lock()
-            .map_err(|_| invalid("state lock poisoned"))?;
-        if !state.enabled {
+        if !self.accepts_samples()? {
             return Ok(None);
         }
-        let clint = &state.registers.clint;
-        let compare = *clint
-            .compare
-            .get(id as usize)
-            .ok_or_else(|| invalid("hart outside topology"))?;
-        let offset = clint.offset;
-        let now = clint.time(ticks);
+        if !self.contains_hart(id) {
+            return Err(invalid("hart outside topology"));
+        }
+        let (compare, offset) = self.inputs.timer(id as usize);
+        let now = ticks.wrapping_add(offset);
         if now >= compare {
             return Ok(None);
         }
@@ -827,8 +939,7 @@ impl Platform {
     ) -> Result<T> {
         self.validate_checkpoint(saved.as_ref())?;
         let mut state = self
-            .state
-            .lock()
+            .controllers()
             .map_err(|_| invalid("restore lock poisoned"))?;
         let result = commit()?;
         state.enabled = saved.is_some();

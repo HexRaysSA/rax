@@ -242,6 +242,19 @@ impl X86_64Lifter {
                 }
                 (bytes[imm_offset] as i8 as i64, 1)
             }
+            0x81 if op_size == 2 => {
+                if bytes.len() < imm_offset + 2 {
+                    return Err(LiftError::Incomplete {
+                        addr: pc,
+                        have: bytes.len(),
+                        need: imm_offset + 2,
+                    });
+                }
+                (
+                    i16::from_le_bytes([bytes[imm_offset], bytes[imm_offset + 1]]) as i64,
+                    2,
+                )
+            }
             0x81 => {
                 if bytes.len() < imm_offset + 4 {
                     return Err(LiftError::Incomplete {

@@ -305,6 +305,10 @@ impl X86_64Lowerer {
                 }
                 let dst_reg = self.get_dst_reg(*dst)?;
                 let src_reg = self.get_reg(*src)?;
+                let preserve_flags = !flags.updates_any();
+                if preserve_flags {
+                    self.code.emit_u8(0x9C); // pushfq
+                }
 
                 match amount {
                     SrcOperand::Imm(val) => {
@@ -324,6 +328,9 @@ impl X86_64Lowerer {
                         self.emit_double_shift_by_gpr(dst_reg, src_reg, amt_reg, *width, true)?;
                         self.release_materialized_src(amt_reg, pushed);
                     }
+                }
+                if preserve_flags {
+                    self.code.emit_u8(0x9D); // popfq
                 }
             }
 
@@ -349,6 +356,10 @@ impl X86_64Lowerer {
                 }
                 let dst_reg = self.get_dst_reg(*dst)?;
                 let src_reg = self.get_reg(*src)?;
+                let preserve_flags = !flags.updates_any();
+                if preserve_flags {
+                    self.code.emit_u8(0x9C); // pushfq
+                }
 
                 match amount {
                     SrcOperand::Imm(val) => {
@@ -368,6 +379,9 @@ impl X86_64Lowerer {
                         self.emit_double_shift_by_gpr(dst_reg, src_reg, amt_reg, *width, false)?;
                         self.release_materialized_src(amt_reg, pushed);
                     }
+                }
+                if preserve_flags {
+                    self.code.emit_u8(0x9D); // popfq
                 }
             }
 

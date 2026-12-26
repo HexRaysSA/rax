@@ -1272,6 +1272,28 @@ fn thumb_block_keeps_cbz_as_a_register_condition_without_flag_materialization() 
 }
 
 #[test]
+fn t32_barriers_lift_to_fences() {
+    // dsb sy; dmb ish; isb sy
+    for last in [0x4f, 0x5b, 0x6f] {
+        let mut lifter = ThumbLifter::new();
+        let mut ctx = LiftContext::new(SourceArch::Thumb);
+        let result = lifter
+            .lift_insn(0x1000, &[0xbf, 0xf3, last, 0x8f], &mut ctx)
+            .unwrap();
+        let ops: Vec<_> = result.ops.iter().map(|op| &op.kind).collect();
+        assert!(
+            matches!(
+                ops[..],
+                [OpKind::Fence {
+                    kind: FenceKind::Full
+                }]
+            ),
+            "{last:#04x}: {ops:?}"
+        );
+    }
+}
+
+#[test]
 fn lifts_t16_adr_as_the_word_aligned_pc_plus_its_offset() {
     // ADR r1, #24 (LLVM 23.1.1: a106) at 0x1002: Align(0x1006, 4) + 24.
     let mut lifter = ThumbLifter::new();

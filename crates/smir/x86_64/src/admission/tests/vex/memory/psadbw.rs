@@ -328,6 +328,7 @@ fn lower(function: &SmirFunction) -> (Vec<u8>, usize, X86JitVexBinaryMemorySeque
 
 #[test]
 fn all_18_c4_c5_wig_width_and_optimization_cells_admit_and_lower() {
+    let _borrowed = crate::lower::BorrowedOperands::new();
     let cases = all_cases();
     assert_eq!(cases.len(), 2 * 3);
     let mut lowered = 0usize;
@@ -337,8 +338,7 @@ fn all_18_c4_c5_wig_width_and_optimization_cells_admit_and_lower() {
             assert_exact_pair(&function, case);
             let (code, _, _) = lower(&function);
             assert!(
-                code.windows(5)
-                    .any(|window| window == [0xBA, 0x20, 0, 0, 0]),
+                code.windows(5).any(|window| window[..2] == [0xB8, 0x20]),
                 "{level:?} {case:?}: missing reserved vector index"
             );
             assert!(

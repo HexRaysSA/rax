@@ -13,9 +13,10 @@ use rax_smir::ir::types::{DispSize, OpWidth};
 
 use crate::lower::{BitTestRegOp, X86_64Lowerer, X86Cond, X86Emitter};
 
+const CR0_MP: i64 = 1 << 1;
 const CR0_EM: i64 = 1 << 2;
-const CR0_NE: i64 = 1 << 5;
 const CR0_TS: i64 = 1 << 3;
+const CR0_NE: i64 = 1 << 5;
 const FSW_ES: i64 = 1 << 7;
 
 /// Validate every x87 operation with complete state-backed native semantics.
@@ -33,15 +34,7 @@ impl X86_64Lowerer {
         guest_pc: u64,
         waiting: bool,
     ) -> Result<(), LowerError> {
-        if !self.jit_fault_deopt_guards {
-            return Err(LowerError::UnsupportedOp {
-                op: "x87 control requires JIT fault-deoptimization guards".to_string(),
-            });
-        }
-
-        self.code.emit_u8(0x9C); // pushfq
-        self.code.emit_u8(0x50); // push rax
-        self.emit_load_state_ptr_rax();
+        self.begin_x86_x87_guard()?;
         {
             let mut emitter = X86Emitter::new(&mut self.code);
             emitter.emit_test_mi_disp(
@@ -53,48 +46,92 @@ impl X86_64Lowerer {
             );
         }
         let available = self.emit_jcc_placeholder(X86Cond::E);
-
-        self.code.emit_u8(0x58); // pop rax
-        self.code.emit_u8(0x9D); // popfq
-        self.emit_native_exit(guest_pc);
-
+        self.emit_x86_x87_guard_exit(guest_pc);
         self.patch_rel32_to_current(available)?;
-
         if waiting {
-            self.emit_load_state_ptr_rax();
-            {
-                let mut emitter = X86Emitter::new(&mut self.code);
-                emitter.emit_test_mi_disp(
-                    PhysReg::Rax,
-                    X86_GUEST_CR0_OFFSET,
-                    DispSize::Auto,
-                    CR0_NE,
-                    OpWidth::W64,
-                );
-            }
-            let legacy_error_mode = self.emit_jcc_placeholder(X86Cond::E);
-            {
-                let mut emitter = X86Emitter::new(&mut self.code);
-                emitter.emit_test_mi_disp(
-                    PhysReg::Rax,
-                    X86_GUEST_X87_STATUS_WORD_OFFSET,
-                    DispSize::Auto,
-                    FSW_ES,
-                    OpWidth::W64,
-                );
-            }
-            let no_pending_error = self.emit_jcc_placeholder(X86Cond::E);
-
-            self.code.emit_u8(0x58); // pop rax
-            self.code.emit_u8(0x9D); // popfq
-            self.emit_native_exit(guest_pc);
-
-            self.patch_rel32_to_current(legacy_error_mode)?;
-            self.patch_rel32_to_current(no_pending_error)?;
+            self.emit_x86_x87_pending_error_check(guest_pc)?;
         }
+        self.end_x86_x87_guard();
+        Ok(())
+    }
 
+    /// `FWAIT` raises #NM only while both CR0.MP and CR0.TS are set, and #MF
+    /// for a pending error like the other waiting instructions.
+    fn emit_x86_x87_wait(&mut self, guest_pc: u64) -> Result<(), LowerError> {
+        const MONITORED_SWITCH: i64 = CR0_MP | CR0_TS;
+
+        self.begin_x86_x87_guard()?;
+        {
+            let mut emitter = X86Emitter::new(&mut self.code);
+            emitter.emit_mov_rm(
+                PhysReg::Rax,
+                PhysReg::Rax,
+                X86_GUEST_CR0_OFFSET,
+                OpWidth::W64,
+            );
+            emitter.emit_and_ri(PhysReg::Rax, MONITORED_SWITCH, OpWidth::W32);
+            emitter.emit_cmp_ri(PhysReg::Rax, MONITORED_SWITCH, OpWidth::W32);
+        }
+        let available = self.emit_jcc_placeholder(X86Cond::Ne);
+        self.emit_x86_x87_guard_exit(guest_pc);
+        self.patch_rel32_to_current(available)?;
+        self.emit_x86_x87_pending_error_check(guest_pc)?;
+        self.end_x86_x87_guard();
+        Ok(())
+    }
+
+    /// Save RFLAGS and RAX, and load the address of the guest state into RAX.
+    fn begin_x86_x87_guard(&mut self) -> Result<(), LowerError> {
+        if !self.jit_fault_deopt_guards {
+            return Err(LowerError::UnsupportedOp {
+                op: "x87 control requires JIT fault-deoptimization guards".to_string(),
+            });
+        }
+        self.code.emit_u8(0x9C); // pushfq
+        self.code.emit_u8(0x50); // push rax
+        self.emit_load_state_ptr_rax();
+        Ok(())
+    }
+
+    fn end_x86_x87_guard(&mut self) {
         self.code.emit_u8(0x58); // pop rax
         self.code.emit_u8(0x9D); // popfq
+    }
+
+    /// Leave the region before the instruction at `guest_pc`.
+    fn emit_x86_x87_guard_exit(&mut self, guest_pc: u64) {
+        self.end_x86_x87_guard();
+        self.emit_native_exit(guest_pc);
+    }
+
+    /// Leave the region if CR0.NE and FSW.ES are set. Changes RAX and flags.
+    fn emit_x86_x87_pending_error_check(&mut self, guest_pc: u64) -> Result<(), LowerError> {
+        self.emit_load_state_ptr_rax();
+        {
+            let mut emitter = X86Emitter::new(&mut self.code);
+            emitter.emit_test_mi_disp(
+                PhysReg::Rax,
+                X86_GUEST_CR0_OFFSET,
+                DispSize::Auto,
+                CR0_NE,
+                OpWidth::W64,
+            );
+        }
+        let legacy_error_mode = self.emit_jcc_placeholder(X86Cond::E);
+        {
+            let mut emitter = X86Emitter::new(&mut self.code);
+            emitter.emit_test_mi_disp(
+                PhysReg::Rax,
+                X86_GUEST_X87_STATUS_WORD_OFFSET,
+                DispSize::Auto,
+                FSW_ES,
+                OpWidth::W64,
+            );
+        }
+        let no_pending_error = self.emit_jcc_placeholder(X86Cond::E);
+        self.emit_x86_x87_guard_exit(guest_pc);
+        self.patch_rel32_to_current(legacy_error_mode)?;
+        self.patch_rel32_to_current(no_pending_error)?;
         Ok(())
     }
 
@@ -506,6 +543,8 @@ impl X86_64Lowerer {
                         | X86X87ControlKind::EnterMmx
                         | X86X87ControlKind::EmptyMmx
                         | X86X87ControlKind::StoreStatusAx
+                        | X86X87ControlKind::Wait
+                        | X86X87ControlKind::NoOperation { .. }
                 ) =>
             {
                 if !x86_x87_state_shape_valid(op) {
@@ -529,6 +568,10 @@ impl X86_64Lowerer {
                     }
                     X86X87ControlKind::StoreStatusAx => {
                         self.emit_x86_x87_store_status_ax(op.guest_pc)
+                    }
+                    X86X87ControlKind::Wait => self.emit_x86_x87_wait(op.guest_pc),
+                    X86X87ControlKind::NoOperation { waits } => {
+                        self.emit_x86_x87_available_guard(op.guest_pc, *waits)
                     }
                     _ => unreachable!("filtered above"),
                 }
@@ -574,9 +617,8 @@ impl X86_64Lowerer {
                     op.guest_pc,
                 )
             }
-            OpKind::X86X87Control { .. } | OpKind::X86X87Data { .. } => {
-                self.emit_x86_x87_helper(op)
-            }
+            OpKind::X86X87Data { .. } => self.emit_x87_data(op),
+            OpKind::X86X87Control { .. } => self.emit_x87_control(op),
             _ => self.lower_op_fp(op),
         }
     }

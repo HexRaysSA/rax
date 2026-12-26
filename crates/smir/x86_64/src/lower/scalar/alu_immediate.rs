@@ -6,7 +6,7 @@
 //! architectural RSP/RBP and APX EGPRs use coherent GuestRegs slots.
 
 use crate::LowerError;
-use crate::lower::{X86_64Lowerer, X86Emitter};
+use crate::lower::{InPlaceAlu, InPlaceSource, X86_64Lowerer, X86Emitter, X86StateGroup1Op};
 use crate::regalloc::PhysReg;
 use rax_smir::ir::flags::FlagUpdate;
 use rax_smir::ir::ops::{OpKind, SmirOp, X86AluEncoding, X86OpHint};
@@ -37,6 +37,20 @@ impl X86ScalarAluKind {
             Self::Xor => 6,
             Self::Cmp => 7,
             Self::Test => return None,
+        })
+    }
+
+    fn in_place(self) -> InPlaceAlu {
+        InPlaceAlu::Other(match self {
+            Self::Add => return InPlaceAlu::Add,
+            Self::Sub => return InPlaceAlu::Sub,
+            Self::Or => X86StateGroup1Op::Or,
+            Self::Adc => X86StateGroup1Op::Adc,
+            Self::Sbb => X86StateGroup1Op::Sbb,
+            Self::And => X86StateGroup1Op::And,
+            Self::Xor => X86StateGroup1Op::Xor,
+            Self::Cmp => X86StateGroup1Op::Cmp,
+            Self::Test => X86StateGroup1Op::Test,
         })
     }
 
@@ -370,9 +384,22 @@ impl X86_64Lowerer {
             None => None,
         };
 
+        let preserve_flags = shape.flags == FlagUpdate::None;
+        if scalar_alu_immediate_is_encodable(shape.value, OpWidth::W64)
+            && self.lower_in_place_alu(
+                shape.kind.in_place(),
+                destination_index,
+                source_index,
+                InPlaceSource::Immediate(shape.value),
+                OpWidth::W64,
+                !preserve_flags,
+            )
+        {
+            return Ok(());
+        }
+
         self.code.emit_u8(0x50); // preserve guest RAX for coherent snapshot
         self.emit_load_state_ptr_rax();
-        let preserve_flags = shape.flags == FlagUpdate::None;
         if preserve_flags {
             self.code.emit_u8(0x9C); // pushfq; saved guest RAX is now at +8
         }

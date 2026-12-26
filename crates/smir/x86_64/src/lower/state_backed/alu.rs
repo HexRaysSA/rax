@@ -13,6 +13,7 @@
 //! incoming carry: no instruction between the region entry and the arithmetic
 //! writes flags, so the architectural CF is still live at that point.
 
+use super::{InPlaceAlu, InPlaceSource};
 use crate::LowerError;
 use crate::lower::{X86_64Lowerer, X86Emitter};
 use crate::regalloc::PhysReg;
@@ -265,6 +266,17 @@ impl X86_64Lowerer {
             }
             _ => return Err(invalid("non-scalar source operand")),
         };
+        let second = match (shape.src2, src2_idx) {
+            (SrcOperand::Imm(value), _) => Some(InPlaceSource::Immediate(*value)),
+            (_, index) => index.map(InPlaceSource::Register),
+        };
+        let alu = InPlaceAlu::Other(shape.op);
+        let sets_flags = shape.flags.updates_any();
+        if second.is_some_and(|second| {
+            self.lower_in_place_alu(alu, dst_idx, src1_idx, second, width, sets_flags)
+        }) {
+            return Ok(());
+        }
 
         self.code.emit_u8(0x50); // push guest RAX while creating the state snapshot
         self.emit_load_state_ptr_rax();

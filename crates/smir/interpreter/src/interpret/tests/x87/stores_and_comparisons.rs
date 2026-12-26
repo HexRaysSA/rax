@@ -79,8 +79,9 @@ fn lifted_x87_fst_fstp_narrow_flags_masks_pop_environment_and_faults() {
         }
     }
 
-    // Inexact tiny conversion reports both UE and PE even when rounded to
-    // the minimum normal payload (tininess-before-rounding behavior).
+    // Inexact tiny conversion reports both UE and PE even when it becomes the
+    // minimum normal payload. The value has 24 significant bits, so that
+    // rounding with an unbounded exponent leaves it below that payload.
     if let ArchRegState::X86_64(x86) = &mut ctx.arch_regs {
         x86.x87 = Default::default();
         x86.x87
@@ -636,7 +637,8 @@ fn lifted_x87_compare_nan_denormal_stack_and_eflags_exception_policies() {
         assert_eq!(actual & 0x8D5, expected_zpc, "{name}");
         if let ArchRegState::X86_64(x86) = &ctx.arch_regs {
             assert_eq!(x86.x87.status_word & 1 != 0, expect_ie, "{name}");
-            assert_eq!(x86.x87.status_word & 2, 0, "{name}: DE");
+            let expect_de = name == "denormal"; // SDM Vol. 1, Table C-2
+            assert_eq!(x86.x87.status_word & 2 != 0, expect_de, "{name}: DE");
             assert_eq!(x86.x87.top(), pop, "{name}");
         }
     }

@@ -233,11 +233,16 @@ impl<H: Host> Compiler<'_, H> {
         }
         self.transfers.frame_store = false;
         self.request(addr, cond, memory::ADDRESS, memory::ENABLED)?;
-        self.transfers.boundaries.push(memory::Boundary {
-            resume: self.host.finish(),
-            kind,
-        });
+        self.hand_over(kind);
         Some(())
+    }
+
+    /// Let the owner of the guest memory answer the prepared request.
+    fn hand_over(&mut self, kind: TransferKind) {
+        let resume = self.host.boundary(kind);
+        self.transfers
+            .boundaries
+            .push(memory::Boundary { resume, kind });
     }
 
     pub(super) fn instruction_invalidate(&mut self, base: VReg) -> Option<()> {
@@ -246,10 +251,7 @@ impl<H: Host> Compiler<'_, H> {
         }
         self.read(A, base)?;
         self.host.store(memory::ADDRESS, A);
-        self.transfers.boundaries.push(memory::Boundary {
-            resume: self.host.finish(),
-            kind: TransferKind::InstructionInvalidate,
-        });
+        self.hand_over(TransferKind::InstructionInvalidate);
         Some(())
     }
 
@@ -269,10 +271,7 @@ impl<H: Host> Compiler<'_, H> {
             self.read(A, value)?;
             self.host.store(memory::VALUE, A);
         }
-        self.transfers.boundaries.push(memory::Boundary {
-            resume: self.host.finish(),
-            kind,
-        });
+        self.hand_over(kind);
         if let Some(dst) = dst {
             self.host.load(A, memory::VALUE);
             self.write(dst, W32)?;
@@ -295,10 +294,7 @@ impl<H: Host> Compiler<'_, H> {
             self.constant(And, 0x00ff_ffff);
             self.host.store(cell, A);
         }
-        self.transfers.boundaries.push(memory::Boundary {
-            resume: self.host.finish(),
-            kind: TransferKind::GlobalRange(command),
-        });
+        self.hand_over(TransferKind::GlobalRange(command));
         Some(())
     }
 
@@ -320,10 +316,7 @@ impl<H: Host> Compiler<'_, H> {
         self.read(B, source)?;
         self.host.binary(Or, W64);
         self.host.store(memory::VALUE, A);
-        self.transfers.boundaries.push(memory::Boundary {
-            resume: self.host.finish(),
-            kind: TransferKind::MemoryCopy,
-        });
+        self.hand_over(TransferKind::MemoryCopy);
         Some(())
     }
 
@@ -347,10 +340,7 @@ impl<H: Host> Compiler<'_, H> {
             self.host.immediate(A, 0);
         }
         self.host.store(memory::VALUE, A);
-        self.transfers.boundaries.push(memory::Boundary {
-            resume: self.host.finish(),
-            kind: TransferKind::Tlb(op.command),
-        });
+        self.hand_over(TransferKind::Tlb(op.command));
         if let Some(dst) = op.result {
             self.host.load(A, memory::VALUE);
             self.write(dst, W32)?;
@@ -378,10 +368,7 @@ impl<H: Host> Compiler<'_, H> {
         self.host.load(B, memory::VALUE);
         self.host.binary(Or, W64);
         self.host.store(memory::VALUE, A);
-        self.transfers.boundaries.push(memory::Boundary {
-            resume: self.host.finish(),
-            kind: TransferKind::Physical,
-        });
+        self.hand_over(TransferKind::Physical);
         self.host.load(A, memory::VALUE);
         self.write(dst, W32)
     }
@@ -506,10 +493,7 @@ impl<H: Host> Compiler<'_, H> {
                 self.read(A, src)?;
                 self.host.store(memory::VALUE, A);
                 self.request(addr, None, memory::ADDRESS, memory::ENABLED)?;
-                self.transfers.boundaries.push(memory::Boundary {
-                    resume: self.host.finish(),
-                    kind: TransferKind::StoreConditional(memory::width(width)?),
-                });
+                self.hand_over(TransferKind::StoreConditional(memory::width(width)?));
                 self.host.load(A, memory::VALUE);
                 self.write(status, W32)
             }

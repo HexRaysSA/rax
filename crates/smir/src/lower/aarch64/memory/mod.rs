@@ -43,44 +43,77 @@ impl Aarch64Lowerer {
     /// never clobber live SIMD/FP state. Spilling to the struct keeps SP
     /// 16-aligned for the `blr`.
     pub(super) fn emit_mem_helper_spill(&mut self) -> Result<(), LowerError> {
-        for r in 0u8..=17 {
-            self.emit_ldst_unsigned(r, A64_STATE_REG, 3, 0b00, r as u32);
+        self.emit_current_temporaries(false)?;
+        if self.try_call_state_spill() {
+            return Ok(());
         }
-        for r in 19u8..=27 {
-            self.emit_ldst_unsigned(r, A64_STATE_REG, 3, 0b00, r as u32);
+        self.emit_state_spill()
+    }
+
+    /// The code of [`Self::emit_mem_helper_spill`].
+    pub(super) fn emit_state_spill(&mut self) -> Result<(), LowerError> {
+        if !self.emit_linked_state(false) {
+            for r in 0u8..=17 {
+                self.emit_ldst_unsigned(r, A64_STATE_REG, 3, 0b00, r as u32);
+            }
+            for r in 19u8..=27 {
+                self.emit_ldst_unsigned(r, A64_STATE_REG, 3, 0b00, r as u32);
+            }
+            self.emit_ldst_unsigned(29, A64_STATE_REG, 3, 0b00, 29);
         }
-        self.emit_ldst_unsigned(29, A64_STATE_REG, 3, 0b00, 29);
         self.emit_sysreg(9, ArmReg::Nzcv, true)?; // mrs x9, nzcv (x9 already spilled)
         self.emit_ldst_unsigned(9, A64_STATE_REG, 3, 0b00, A64_GUEST_NZCV_OFFSET / 8);
+        self.emit_live_vector_state(Self::emit_vector_state_spill)
+    }
+
+    /// Emit `transfer`, which uses `X9`, if the host registers hold the vector
+    /// state of the guest. A linked region without vector operations only knows
+    /// that when it runs, see `Aarch64GuestRegs::vectors_live`.
+    fn emit_live_vector_state(
+        &mut self,
+        transfer: impl FnOnce(&mut Self) -> Result<(), LowerError>,
+    ) -> Result<(), LowerError> {
         if self.mem_helper_fp_state {
-            self.emit_simd_spill_all();
-            self.emit_sysreg(9, ArmReg::Fpcr, true)?;
-            self.emit_ldst_unsigned(
-                9,
-                A64_STATE_REG,
-                3,
-                0b00,
-                crate::abi::aarch64::Aarch64GuestRegs::FPCR_OFFSET as u32 / 8,
-            );
-            self.emit_sysreg(9, ArmReg::Fpsr, true)?;
-            self.emit_ldst_unsigned(
-                9,
-                A64_STATE_REG,
-                3,
-                0b00,
-                crate::abi::aarch64::Aarch64GuestRegs::FPSR_OFFSET as u32 / 8,
-            );
-            // Restore host FPCR and clear host FPSR before calling Rust helpers.
-            self.emit_ldst_unsigned(
-                9,
-                A64_STATE_REG,
-                3,
-                0b01,
-                crate::abi::aarch64::Aarch64GuestRegs::HOST_FPCR_OFFSET as u32 / 8,
-            );
-            self.emit_sysreg(9, ArmReg::Fpcr, false)?;
-            self.emit_mov_imm(9, 0, OpWidth::W64)?;
-            self.emit_sysreg(9, ArmReg::Fpsr, false)?;
+            return transfer(self);
+        }
+        if self.linked.is_none() {
+            return Ok(());
+        }
+        let live = Aarch64GuestRegs::VECTORS_LIVE_OFFSET as u32 / 8;
+        self.emit_ldst_unsigned(9, A64_STATE_REG, 3, 0b01, live);
+        let skip = self.code.position();
+        self.emit(0xb400_0000 | 9); // cbz x9, <skip>
+        transfer(self)?;
+        self.patch_compare_branch_to_current(skip, 9, false)
+    }
+
+    /// Store V0-V31, FPCR and FPSR of the guest and give the host its FPCR and a
+    /// clear FPSR for the callback.
+    fn emit_vector_state_spill(&mut self) -> Result<(), LowerError> {
+        self.emit_simd_spill_all();
+        for (register, offset) in [
+            (ArmReg::Fpcr, Aarch64GuestRegs::FPCR_OFFSET),
+            (ArmReg::Fpsr, Aarch64GuestRegs::FPSR_OFFSET),
+        ] {
+            self.emit_sysreg(9, register, true)?;
+            self.emit_ldst_unsigned(9, A64_STATE_REG, 3, 0b00, offset as u32 / 8);
+        }
+        let host_fpcr = Aarch64GuestRegs::HOST_FPCR_OFFSET as u32 / 8;
+        self.emit_ldst_unsigned(9, A64_STATE_REG, 3, 0b01, host_fpcr);
+        self.emit_sysreg(9, ArmReg::Fpcr, false)?;
+        self.emit_mov_imm(9, 0, OpWidth::W64)?;
+        self.emit_sysreg(9, ArmReg::Fpsr, false)
+    }
+
+    /// Load what [`Self::emit_vector_state_spill`] stored.
+    fn emit_vector_state_reload(&mut self) -> Result<(), LowerError> {
+        self.emit_simd_reload_all();
+        for (register, offset) in [
+            (ArmReg::Fpcr, Aarch64GuestRegs::FPCR_OFFSET),
+            (ArmReg::Fpsr, Aarch64GuestRegs::FPSR_OFFSET),
+        ] {
+            self.emit_ldst_unsigned(9, A64_STATE_REG, 3, 0b01, offset as u32 / 8);
+            self.emit_sysreg(9, register, false)?;
         }
         Ok(())
     }
@@ -89,27 +122,20 @@ impl Aarch64Lowerer {
     /// `FPCR`/`FPSR` (when `mem_helper_fp_state` is set), then `NZCV` (via x9,
     /// before x9 itself is reloaded), then `x0–x17`, `x19–x27`, and `x29`.
     pub(super) fn emit_mem_helper_reload(&mut self) -> Result<(), LowerError> {
-        if self.mem_helper_fp_state {
-            self.emit_simd_reload_all();
-            self.emit_ldst_unsigned(
-                9,
-                A64_STATE_REG,
-                3,
-                0b01,
-                crate::abi::aarch64::Aarch64GuestRegs::FPCR_OFFSET as u32 / 8,
-            );
-            self.emit_sysreg(9, ArmReg::Fpcr, false)?;
-            self.emit_ldst_unsigned(
-                9,
-                A64_STATE_REG,
-                3,
-                0b01,
-                crate::abi::aarch64::Aarch64GuestRegs::FPSR_OFFSET as u32 / 8,
-            );
-            self.emit_sysreg(9, ArmReg::Fpsr, false)?;
+        if !self.try_call_state_reload() {
+            self.emit_state_reload()?;
         }
+        self.emit_current_temporaries(true)
+    }
+
+    /// The code of [`Self::emit_mem_helper_reload`].
+    pub(super) fn emit_state_reload(&mut self) -> Result<(), LowerError> {
+        self.emit_live_vector_state(Self::emit_vector_state_reload)?;
         self.emit_ldst_unsigned(9, A64_STATE_REG, 3, 0b01, A64_GUEST_NZCV_OFFSET / 8);
         self.emit_sysreg(9, ArmReg::Nzcv, false)?; // msr nzcv, x9
+        if self.emit_linked_state(true) {
+            return self.emit_forget_translations();
+        }
         for r in 0u8..=17 {
             self.emit_ldst_unsigned(r, A64_STATE_REG, 3, 0b01, r as u32);
         }

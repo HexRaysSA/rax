@@ -80,7 +80,7 @@ fn sh_pop_ds(v: &mut X86_64Vcpu, c: &mut InsnContext) -> Result<Option<VcpuExit>
 // call get their own shims so the fast path mirrors them exactly.
 fn sh_nop_or_pause(v: &mut X86_64Vcpu, c: &mut InsnContext) -> Result<Option<VcpuExit>> {
     // 0x90: PAUSE under F3, otherwise NOP.
-    if c.rex_b() != 0 {
+    if c.any_rex_b() != 0 {
         execute::data::xchg_rax_r(v, c, 0x90)
     } else if c.rep_prefix == Some(0xF3) {
         execute::system::pause(v, c)
@@ -88,16 +88,6 @@ fn sh_nop_or_pause(v: &mut X86_64Vcpu, c: &mut InsnContext) -> Result<Option<Vcp
         v.regs.rip += c.cursor as u64;
         Ok(None)
     }
-}
-fn sh_hlt(v: &mut X86_64Vcpu, c: &mut InsnContext) -> Result<Option<VcpuExit>> {
-    v.regs.rip += c.cursor as u64;
-    v.halted = true;
-    Ok(Some(VcpuExit::Hlt))
-}
-fn sh_fwait(v: &mut X86_64Vcpu, c: &mut InsnContext) -> Result<Option<VcpuExit>> {
-    // 0x9B FWAIT/WAIT - NOP in this emulator.
-    v.regs.rip += c.cursor as u64;
-    Ok(None)
 }
 
 // Multi-byte escape dispatchers (re-read trailing bytes from ctx each call).
@@ -135,13 +125,13 @@ impl X86_64Vcpu {
     /// Resolve a single-byte opcode to its uniform-signature handler.
     ///
     /// MUST stay in lockstep with `dispatch/legacy.rs::execute`. Returns `None`
-    /// for opcodes `execute` would treat as unimplemented (the `_ =>` arm); in
-    /// that case the fill path stores a fallback that simply re-enters `execute`
-    /// (which produces the proper error), so behaviour is identical.
+    /// for opcodes `execute` would treat as unimplemented (the `_ =>` arm) and
+    /// for HLT and 0x82, whose arms check the state of the CPU; in that case the
+    /// fill path stores a fallback that simply re-enters `execute`, so behaviour
+    /// is identical.
     pub(crate) fn resolve_handler(opcode: u8) -> Option<HandlerFn> {
         let f: HandlerFn = match opcode {
             0x90 => sh_nop_or_pause,
-            0xF4 => sh_hlt,
             0x0F => sh_0f,
 
             // Control flow
@@ -244,7 +234,7 @@ impl X86_64Vcpu {
             0x3C => execute::arith::cmp_al_imm8,
             0x3D => execute::arith::cmp_rax_imm,
             0x3F => execute::arith::aas,
-            0x80 | 0x82 => execute::arith::group1_rm8_imm8,
+            0x80 => execute::arith::group1_rm8_imm8,
             0x81 => execute::arith::group1_rm_imm32,
             0x83 => execute::arith::group1_rm_imm8,
             0x69 => execute::arith::imul_r_rm_imm,
@@ -338,7 +328,7 @@ impl X86_64Vcpu {
             0xA7 => execute::string::cmps,
 
             // FWAIT/WAIT
-            0x9B => sh_fwait,
+            0x9B => execute::fpu::fwait,
 
             // x87 FPU escape opcodes
             0xD8 => execute::fpu::escape_d8,

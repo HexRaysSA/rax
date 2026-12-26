@@ -36,7 +36,7 @@ impl SmirInterpreter {
         };
         Self::arm_eval_precision_conversion_formats(raw, source, destination, control)
     }
-    fn arm_eval_precision_conversion_formats(
+    pub(super) fn arm_eval_precision_conversion_formats(
         raw: u64,
         source: X86SimdFpFormat,
         destination: X86SimdFpFormat,

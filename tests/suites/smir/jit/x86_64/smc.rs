@@ -80,6 +80,7 @@ fn callout_smc_abandons_the_active_native_continuation() {
     memory
         .write_slice(&[0xCC], GuestAddress(patch_target))
         .unwrap();
+    vcpu.set_jit_chained_calls(false);
     let initial_rsp = vcpu.get_regs().unwrap().rsp;
 
     assert!(vcpu.jit_try_block().expect("compile callout region"));
@@ -110,21 +111,31 @@ fn callout_return_push_to_a_source_page_exits_before_native_continuation() {
         0xB8, 0x44, 0x33, 0x22, 0x11, // mov eax,0x11223344
         0xC3, // ret frontier
     ];
-    let (mut vcpu, memory) = make_vcpu_mem(&code);
-    let initial_rsp = LOAD_ADDR + 0x3F8;
-    let pushed_at = initial_rsp - 8;
-    let mut regs = vcpu.get_regs().unwrap();
-    regs.rsp = initial_rsp;
-    vcpu.set_regs(&regs).unwrap();
+    for chained in [false, true] {
+        let (mut vcpu, memory) = make_vcpu_mem(&code);
+        vcpu.set_jit_chained_calls(chained);
+        let initial_rsp = LOAD_ADDR + 0x3F8;
+        let pushed_at = initial_rsp - 8;
+        let mut regs = vcpu.get_regs().unwrap();
+        regs.rsp = initial_rsp;
+        vcpu.set_regs(&regs).unwrap();
 
-    assert!(vcpu.jit_try_block().expect("compile CALL $+5 region"));
-    let after_call = vcpu.get_regs().unwrap();
-    assert_eq!(after_call.rip, LOAD_ADDR + 5);
-    assert_eq!(after_call.rax, 0, "native continuation must not execute");
-    assert_eq!(after_call.rsp, pushed_at, "CALL stack effect commits once");
-    let mut pushed = [0_u8; 8];
-    memory
-        .read_slice(&mut pushed, GuestAddress(pushed_at))
-        .unwrap();
-    assert_eq!(u64::from_le_bytes(pushed), LOAD_ADDR + 5);
+        assert!(vcpu.jit_try_block().expect("compile CALL $+5 region"));
+        if chained {
+            // The region ends in front of the CALL, because its page has code.
+            let before_call = vcpu.get_regs().unwrap();
+            assert_eq!(before_call.rip, LOAD_ADDR);
+            assert_eq!(before_call.rsp, initial_rsp);
+            assert!(vcpu.step().expect("direct CALL").is_none());
+        }
+        let after_call = vcpu.get_regs().unwrap();
+        assert_eq!(after_call.rip, LOAD_ADDR + 5);
+        assert_eq!(after_call.rax, 0, "native continuation must not execute");
+        assert_eq!(after_call.rsp, pushed_at, "CALL stack effect commits once");
+        let mut pushed = [0_u8; 8];
+        memory
+            .read_slice(&mut pushed, GuestAddress(pushed_at))
+            .unwrap();
+        assert_eq!(u64::from_le_bytes(pushed), LOAD_ADDR + 5);
+    }
 }

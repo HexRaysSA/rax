@@ -9,6 +9,12 @@ pub(in crate::aarch64::execute) fn sve_fp16_binop_with_fpcr(
     y: u16,
     fpcr: u32,
 ) -> u16 {
+    let result = half_binop_with_operand_nan(kind, x, y, fpcr);
+    fp_binop_default_nan(kind, 2, result.into(), fpcr) as u16
+}
+
+/// The result with the NaN of an operand if FPCR.DN is clear.
+fn half_binop_with_operand_nan(kind: FpKind, x: u16, y: u16, fpcr: u32) -> u16 {
     if let Some((result, _)) = super::fp::controlled_half_binary(kind, x, y, fpcr) {
         return result;
     }

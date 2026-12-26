@@ -694,6 +694,72 @@ fn code_log_tracks_changes_that_invalidate_translations() {
     );
 }
 
+/// Another CPU can look at the log between the translation of a store, which
+/// reports it, and the store itself.
+#[test]
+fn a_finished_store_to_code_is_reported_again() {
+    let s = space();
+    s.map(0x10000, 2 * P, Mapping::anonymous(Perms::all()))
+        .unwrap();
+    s.map(0x12000, P, Mapping::anonymous(RW)).unwrap();
+    let physical = s.translate(0x10004, MemoryAccessKind::Write).unwrap();
+    let (_, before) = s.code_changes_since(0);
+    s.store_phys(physical, &[1; 4]);
+    s.note_stored(0x10004, 4);
+    let (changes, after) = s.code_changes_since(before);
+    assert_eq!(changes, CodeChanges::Ranges(vec![(0x10000, P)]));
+    // Each executable page of a store has its own report.
+    s.write(0x10ffe, &[1; 4]).unwrap();
+    let (_, before) = s.code_changes_since(after);
+    s.note_stored(0x10ffe, 4);
+    let (changes, before) = s.code_changes_since(before);
+    let pages = vec![(0x10000, P), (0x11000, P)];
+    assert_eq!(changes, CodeChanges::Ranges(pages));
+    s.write(0x12000, &[1; 4]).unwrap();
+    s.note_stored(0x12ffc, 4);
+    assert_eq!(s.code_changes_since(before).0, CodeChanges::None);
+}
+
+/// CPUs keep host pointers of populated pages while the epoch stays the same,
+/// and other threads that run in the meantime learn about a change from a kick.
+#[test]
+fn the_mapping_epoch_follows_changes_of_populated_pages() {
+    const TLB: u32 = rax_core::sync::kick_bits::TLB;
+    type Change = fn(&AddressSpace) -> Result<(), MmError>;
+    let changes: [(&str, Change); 6] = [
+        ("unmap", |s| s.unmap(0x10000, P)),
+        ("replace", |s| s.map(0x10000, P, Mapping::anonymous(RW))),
+        ("protect", |s| s.protect(0x10000, P, Perms::READ)),
+        ("move", |s| s.remap(0x10000, P, 0x40000)),
+        ("move over", |s| s.remap(0x20000, P, 0x10000)),
+        ("discard", |s| s.discard(0x10000, P)),
+    ];
+    for (name, change) in changes {
+        let s = space();
+        let kick = Arc::new(rax_core::sync::VcpuKick::new());
+        s.register_kick(&kick);
+        s.map(0x10000, P, Mapping::anonymous(RW)).unwrap();
+        s.map(0x20000, P, Mapping::anonymous(RW)).unwrap();
+        s.write(0x10000, &[1]).unwrap();
+        let before = s.mapping_epoch();
+        s.write(0x20000, &[2]).unwrap();
+        s.map(0x30000, P, Mapping::anonymous(RW)).unwrap();
+        s.discard(0x30000, P).unwrap();
+        assert_eq!(s.mapping_epoch(), before, "no populated page changed");
+        assert_eq!(kick.take(TLB), 0, "no populated page changed");
+        change(&s).unwrap();
+        assert_ne!(s.mapping_epoch(), before, "{name}");
+        assert_eq!(kick.take(TLB), TLB, "{name}");
+    }
+
+    // A second thread observes stores that the first one made on its own.
+    let s = space();
+    let before = s.mapping_epoch();
+    let participant = s.ebr_domain().register();
+    assert_ne!(s.mapping_epoch(), before);
+    drop(participant);
+}
+
 #[test]
 fn code_log_overflow_forces_full_invalidation() {
     let s = space();

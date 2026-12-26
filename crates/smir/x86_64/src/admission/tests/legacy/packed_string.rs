@@ -109,9 +109,9 @@ fn assert_exact_replay_without_upper_clear(code: &[u8], bytes: &[u8]) {
         .collect();
     assert_eq!(positions.len(), 1, "source={bytes:02X?}");
     let suffix = &code[positions[0] + bytes.len()..];
-    // The AVX-YMM16 upper-clear postlude begins with PUSHFQ, PUSH RAX, then a
-    // state load. Legacy PCMPxSTRx must preserve YMM[255:128].
-    assert!(!suffix.starts_with(&[0x9C, 0x50, 0x48, 0x8B, 0x45]));
+    // The AVX-YMM16 upper-clear postlude begins with PUSH RAX, then a state
+    // load. Legacy PCMPxSTRx must preserve YMM[255:128].
+    assert!(!suffix.starts_with(&[0x50, 0x48, 0x8B, 0x45]));
 }
 
 fn assert_admitted_and_emitted(bytes: &[u8], level: OptLevel) {

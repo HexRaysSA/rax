@@ -81,6 +81,7 @@ jobs:
           cargo check --locked -p rax-smir --no-default-features --features jit
           cargo check --locked -p rax-oracle --all-targets --no-default-features
           cargo check --locked -p rax-isa-ebpf --no-default-features --features smir
+          cargo check --locked -p rax-isa-ebpf --no-default-features --features smir-jit
           for guest in arm ebpf hexagon riscv x86_64; do
             cargo check --locked -p "rax-isa-$guest" --no-default-features
             cargo check --locked -p rax-smir --no-default-features --features "jit,guest-$guest"

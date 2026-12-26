@@ -352,13 +352,61 @@ fn t32_push_and_pop_are_stmdb_and_ldmia_of_sp_with_writeback() {
 }
 
 #[test]
-fn t16_cps_decodes_and_setend_does_not() {
+fn t32_encodings_without_an_instruction_are_unknown() {
+    // The first encoding of each pair is one that LLVM 23.1.1 disassembles
+    // (llvm-mc -triple=thumbv8a -disassemble). It rejects the second one,
+    // which differs in a field without an instruction for that value.
+    for (raw, mnemonic, unallocated) in [
+        (0xfa02_f103, Mnemonic::LSL, 0xfa02_0103), // lsl.w r1, r2, r3
+        (0xfa02_f103, Mnemonic::LSL, 0xfa02_f113),
+        (0xfa52_f183, Mnemonic::A32_EXTEND, 0xfa62_f183), // uxtab r1, r2, r3
+        (0xfa92_f103, Mnemonic::A32_PARALLEL, 0xfab2_f103), // sadd16 r1, r2, r3
+        (0xfa92_f103, Mnemonic::A32_PARALLEL, 0xfa92_f133),
+        (0xfaa2_f183, Mnemonic::A32_SEL, 0xfaa2_f193), // sel r1, r2, r3
+        (0xfab2_f182, Mnemonic::CLZ, 0xfab2_f192),     // clz r1, r2
+        (0xeac2_0103, Mnemonic::A32_PKH, 0xead2_0103), // pkhbt r1, r2, r3
+        (0xeac2_0103, Mnemonic::A32_PKH, 0xeac2_0113),
+        (0xfb12_4133, Mnemonic::A32_HMUL, 0xfb12_4173), // smlatt r1, r2, r3, r4
+        (0xfb32_4113, Mnemonic::A32_HMUL, 0xfb32_4123), // smlawt r1, r2, r3, r4
+        (0xfb72_f103, Mnemonic::A32_USAD, 0xfb72_f113), // usad8 r1, r2, r3
+        (0xf8d1_2000, Mnemonic::LDR, 0xf9d1_2000),      // ldr.w r2, [r1]
+        (0xf851_2003, Mnemonic::LDR, 0xf851_2043),      // ldr.w r2, [r1, r3]
+        (0xf851_2c04, Mnemonic::LDR, 0xf851_2804),      // ldr r2, [r1, #-4]
+        (0xf841_2c04, Mnemonic::STR, 0xf84f_2c04),      // str r2, [r1, #-4]
+        (0xf8c1_2004, Mnemonic::STR, 0xf8cf_2004),      // str.w r2, [r1, #4]
+    ] {
+        let insn = ThumbDecoder::decode_32bit(raw).unwrap();
+        assert_eq!(insn.mnemonic, mnemonic, "{raw:#010x}");
+        let insn = ThumbDecoder::decode_32bit(unallocated).unwrap();
+        assert_eq!(insn.mnemonic, Mnemonic::UNKNOWN, "{unallocated:#010x}");
+        assert_eq!((insn.size, insn.raw), (4, unallocated));
+    }
+}
+
+#[test]
+fn t32_long_multiplies_of_halfwords_decode() {
     // Encodings from LLVM 23.1.1 (llvm-mc -triple=thumbv7a).
     for (raw, mnemonic) in [
-        (0xb662, Mnemonic::CPS),     // cpsie i
-        (0xb673, Mnemonic::CPS),     // cpsid if
-        (0xb677, Mnemonic::CPS),     // cpsid aif
-        (0xb658, Mnemonic::UNKNOWN), // setend be
+        (0xfbc3_1284, Mnemonic::A32_HMUL),   // smlalbb r1, r2, r3, r4
+        (0xfbca_89bb, Mnemonic::A32_HMUL),   // smlaltt r8, r9, r10, r11
+        (0xfbc3_12c4, Mnemonic::A32_SMLALD), // smlald r1, r2, r3, r4
+        (0xfbc3_1204, Mnemonic::SMLAL),      // smlal r1, r2, r3, r4
+    ] {
+        let insn = ThumbDecoder::decode_32bit(raw).unwrap();
+        assert_eq!(insn.mnemonic, mnemonic, "{raw:#010x}");
+        assert_eq!((insn.size, insn.state), (4, ExecutionState::Thumb2));
+    }
+}
+
+#[test]
+fn t16_cps_and_setend_decode() {
+    // Encodings from LLVM 23.1.1 (llvm-mc -triple=thumbv7a).
+    for (raw, mnemonic) in [
+        (0xb662, Mnemonic::CPS),    // cpsie i
+        (0xb673, Mnemonic::CPS),    // cpsid if
+        (0xb677, Mnemonic::CPS),    // cpsid aif
+        (0xb650, Mnemonic::SETEND), // setend le
+        (0xb658, Mnemonic::SETEND), // setend be
     ] {
         let insn = ThumbDecoder::decode_16bit(raw).unwrap();
         assert_eq!((insn.mnemonic, insn.size), (mnemonic, 2), "{raw:#06x}");

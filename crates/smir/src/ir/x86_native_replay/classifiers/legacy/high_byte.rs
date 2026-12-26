@@ -4,6 +4,7 @@ use super::X86InstructionBytes;
 use crate::ir::flags::FlagUpdate;
 use crate::ir::ops::{OpKind, SmirOp};
 use crate::ir::types::{ArchReg, Condition, OpWidth, SrcOperand, VReg, X86Reg};
+use crate::optimize::op_fully_defines;
 
 /// Legacy Group 2 operation selected by a byte-validated AH/CH/DH/BH register
 /// encoding, including the `/6` SAL alias implemented by the direct decoder.
@@ -304,6 +305,65 @@ pub fn x86_legacy_high_byte_setcc_shape_virtual_requirements(
     ])
 }
 
+/// Numbers of the general-purpose registers with the operands of a high-byte
+/// instruction.
+struct HighByteRegisters {
+    /// Registers whose value the instruction needs. They include a destination,
+    /// because its other bytes stay.
+    inputs: [Option<u8>; 3],
+    outputs: [Option<u8>; 2],
+}
+
+/// Whether the operations `ops` of a high-byte instruction still use the
+/// registers that its source bytes name.
+///
+/// The optimizer may give an operation a constant or an older register with the
+/// same value in place of an operand, and then remove the write that nothing
+/// reads any more. The source bytes would read what the register held before
+/// that write. Only an operation that reads the register, or that writes a part
+/// of it, before another one replaces it keeps the write.
+///
+/// The optimizer may also remove an operation with an unused result. The
+/// register then keeps an older value, which later operations can read, and the
+/// source bytes would replace it.
+pub fn x86_legacy_high_byte_registers_match(
+    ops: &[SmirOp],
+    instruction: &X86InstructionBytes,
+) -> bool {
+    let Some(HighByteRegisters { inputs, outputs }) =
+        instruction.legacy_high_byte_replay_registers()
+    else {
+        return false;
+    };
+    let names = |registers: &[VReg], number: u8| {
+        registers.iter().any(|register| {
+            matches!(
+                register,
+                VReg::Arch(ArchReg::X86(register)) if register.gpr_index() == Some(number)
+            )
+        })
+    };
+    let needs_input = |op: &SmirOp, number: u8| {
+        if names(&op.kind.source_vregs(), number) {
+            Some(true)
+        } else if names(&op.kind.dests(), number) {
+            Some(!op_fully_defines(&op.kind))
+        } else {
+            None
+        }
+    };
+    let are_inputs_live = inputs.into_iter().flatten().all(|number| {
+        ops.iter()
+            .find_map(|op| needs_input(op, number))
+            .unwrap_or(false)
+    });
+    let are_outputs_written = outputs
+        .into_iter()
+        .flatten()
+        .all(|number| ops.iter().any(|op| names(&op.kind.dests(), number)));
+    are_inputs_live && are_outputs_written
+}
+
 fn setcc_condition(opcode: u8) -> Option<Condition> {
     Some(match opcode {
         0x90 => Condition::Overflow,
@@ -406,6 +466,101 @@ impl X86InstructionBytes {
             }
             _ => false,
         }
+    }
+
+    /// Whether the replay of a high-byte instruction writes status flags. The
+    /// source bytes do so even if the optimizer cleared the flag update of the
+    /// operations.
+    pub fn legacy_high_byte_replay_writes_flags(&self) -> bool {
+        if !self.is_legacy_high_byte_register_replay() {
+            return false;
+        }
+        let bytes = self.as_slice();
+        let Some(start) = legacy_prefix_len(bytes) else {
+            return true;
+        };
+        !match &bytes[start..] {
+            // MOV and XCHG.
+            [0x86 | 0x88 | 0x8A | 0xB4..=0xB7, _] | [0xC6, _, _] => true,
+            // NOT.
+            [0xF6, modrm] => (modrm >> 3) & 7 == 2,
+            // SETcc and CRC32.
+            [0x0F, 0x90..=0x9F, _] | [0x0F, 0x38, 0xF0, _] => true,
+            _ => false,
+        }
+    }
+
+    /// Registers that the replay of a high-byte instruction uses.
+    fn legacy_high_byte_replay_registers(&self) -> Option<HighByteRegisters> {
+        const RAX: u8 = 0;
+        const RCX: u8 = 1;
+        if !self.is_legacy_high_byte_register_replay() {
+            return None;
+        }
+        let bytes = self.as_slice();
+        let start = legacy_prefix_len(bytes)?;
+        let parent = |register: u8| Some(register & 3);
+        let reg = |modrm: u8| parent(modrm >> 3);
+        // Most forms read all operands and write the one in ModR/M.rm.
+        let writes_rm = |modrm: u8, inputs| HighByteRegisters {
+            inputs,
+            outputs: [parent(modrm), None],
+        };
+        let mut registers = match &bytes[start..] {
+            [opcode @ 0xB4..=0xB7, _] => writes_rm(*opcode, [parent(*opcode), None, None]),
+            // Group 1, Group 2, MOV, Group 3 and Group 4 have an opcode
+            // extension in ModR/M.reg.
+            [0x80 | 0xC0 | 0xC6 | 0xF6, modrm, _] | [0xD0 | 0xFE, modrm] => {
+                writes_rm(*modrm, [parent(*modrm), None, None])
+            }
+            [0xD2, modrm] => writes_rm(*modrm, [parent(*modrm), Some(RCX), None]),
+            [0xF6, modrm] if matches!((modrm >> 3) & 7, 4 | 5) => HighByteRegisters {
+                inputs: [parent(*modrm), Some(RAX), None],
+                outputs: [Some(RAX), None],
+            },
+            [0xF6, modrm] | [0x0F, 0x90..=0x9F, modrm] => {
+                writes_rm(*modrm, [parent(*modrm), None, None])
+            }
+            [0x0F, 0xB0, modrm] => HighByteRegisters {
+                inputs: [parent(*modrm), reg(*modrm), Some(RAX)],
+                outputs: [parent(*modrm), Some(RAX)],
+            },
+            [0x0F, 0xC0, modrm] | [0x86, modrm] => HighByteRegisters {
+                inputs: [parent(*modrm), reg(*modrm), None],
+                outputs: [parent(*modrm), reg(*modrm)],
+            },
+            // MOV and the binary operations. Bit 1 of the opcode selects the
+            // operand in ModR/M.reg as the destination.
+            [opcode, modrm] => {
+                let is_reg_written = opcode & 2 != 0;
+                HighByteRegisters {
+                    inputs: [parent(*modrm), reg(*modrm), None],
+                    outputs: [
+                        if is_reg_written {
+                            reg(*modrm)
+                        } else {
+                            parent(*modrm)
+                        },
+                        None,
+                    ],
+                }
+            }
+            // CRC32 validates its operations and may name any destination.
+            _ => HighByteRegisters {
+                inputs: [None; 3],
+                outputs: [None; 2],
+            },
+        };
+        let only_writes_flags = match &bytes[start..] {
+            // CMP and TEST.
+            [0x38 | 0x3A | 0x84, _] | [0xF6, _, _] => true,
+            [0x80, modrm, _] => (modrm >> 3) & 7 == 7,
+            _ => false,
+        };
+        if only_writes_flags {
+            registers.outputs = [None; 2];
+        }
+        Some(registers)
     }
 
     /// Decode register-only byte Group 3 `TEST` using AH/CH/DH/BH. Both the

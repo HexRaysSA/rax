@@ -3,6 +3,7 @@
 use super::memory::{
     rax_a64_atomic_rmw, rax_a64_cas, rax_a64_cas_pair, rax_a64_mem_load, rax_a64_mem_store,
 };
+use super::system::NATIVE_FPSR;
 use super::vector_memory::{rax_a64_vec_load, rax_a64_vec_store};
 use crate::aarch64::cpu::AArch64Cpu;
 use crate::aarch64::execute::math::{mask_fpcr, mask_fpsr};
@@ -62,7 +63,8 @@ impl AArch64Cpu {
         self.nzcv = ((gr.nzcv >> 28) & 0xF) as u8;
         if include_fp {
             self.fpcr = mask_fpcr(gr.fpcr as u32);
-            self.fpsr = mask_fpsr(gr.fpsr as u32);
+            let native = mask_fpsr(gr.fpsr as u32) & NATIVE_FPSR;
+            self.fpsr = self.fpsr & !NATIVE_FPSR | native;
             for i in 0..NUM_SIMD_REGS {
                 self.v[i] = (gr.v[2 * i] as u128) | ((gr.v[2 * i + 1] as u128) << 64);
             }

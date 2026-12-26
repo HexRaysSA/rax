@@ -14,6 +14,7 @@ impl AArch64Cpu {
     pub(crate) fn jit_run_region(&mut self, region: &JitRegion) -> bool {
         if self.execution.native_fault.is_some()
             || self.fp_traps_enabled()
+            || self.alternates_fp()
             || self.instruction_debug_armed()
         {
             return false;
@@ -133,10 +134,14 @@ impl AArch64Cpu {
         let reader = Win { base: entry, bytes };
 
         let mut lifter = Aarch64Lifter::new();
+        lifter.set_memory_tagging(self.config.features.has_mte());
+        lifter.set_alternate_fp(self.has_alternate_fp());
         let mut lctx = LiftContext::new(SourceArch::Aarch64);
         let mut func = lifter.lift_function(entry, &reader, &mut lctx).ok()?;
         let (fp_access, fp_features) = self.native_requirements(&func, entry, &reader.bytes)?;
 
+        // A refused access continues in the interpreter at its own address.
+        func.attrs.precise_memory_exits = true;
         if std::env::var_os("RAX_JIT_NO_OPT").is_none() {
             optimize_function(&mut func, OptLevel::O2);
         }

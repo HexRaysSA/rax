@@ -53,31 +53,103 @@ Cons:
 
 ## 5. AArch64 guest to x86-64 host
 
-The implemented state-backed lowerer:
+[`Aarch64X86_64Lowerer`](../../../crates/smir/src/lower/cross/arm/aarch64/x86_64/mod.rs) compiles a function to host code that receives a pointer to `Aarch64GuestRegs` in `RDI`. It analyzes the whole function before it emits code:
 
-1. scans the function for virtual registers;
-2. allocates stack slots for virtuals;
-3. emits an x86-64 SysV prologue;
-4. uses `RDI` as `*mut Aarch64GuestRegs`;
-5. loads/stores X/SP/PC/NZCV/FP state through fixed offsets;
-6. emits x86 arithmetic, logic, branch, load/store, exclusive, and atomic sequences for supported scalar operations;
-7. emits SSE2 sequences or helper calls for supported FP and AdvSIMD operations, and inline loads, stores, and pairs of V registers;
-8. updates `pc` at exits;
-9. rejects unsupported operations.
+- The most used guest X and V registers get host registers for the whole function. Each has a slot in the guest state, which the code updates before it calls a callback or exits. Temporaries get the registers that remain, or a stack slot.
+- NZCV stays in RFLAGS until an instruction changes RFLAGS, and is written to the guest state only where it is still needed. Address calculations, conditions and constants become part of the instruction that uses them.
+- Slow paths, exits and the code around callbacks follow the blocks of the function and share the parts that move registers.
+
+`HostFeatures` detects the extensions of the processor when a region is compiled. Only SSE2 is required. An operation for which the processor lacks an instruction calls its callback.
+
+Host floating-point instructions run with one value of FPCR, whose rounding mode and flushing of subnormal numbers are in MXCSR. The runtime states that value with `set_fpcr`, and a function ends before an instruction that changes FPCR. Without `set_fpcr` it is the reset value, and the code tests FPCR before it computes. The exceptions that MXCSR records become the cumulative bits of FPSR before an operation or a callback uses FPSR, and at exits. The callback computes the results that differ:
+
+- NaN results, also with FPCR.DN set. The two architectures propagate other payloads and have default NaNs of opposite sign.
+- Results equal to the smallest normal number, because AArch64 detects underflow before rounding and x86-64 after it.
+- With FPCR.FZ, the operations for which MXCSR newly records a denormal operand, an underflow or a division by zero. The [module](../../../crates/smir/src/lower/cross/arm/aarch64/x86_64/float_environment.rs) explains the differences.
+- All results while FPCR has FIZ, AH, NEP or a trap enable set.
+
+An access that finds its page in the inline TLB uses host memory directly:
+
+- Atomic operations are locked host instructions.
+- A load-exclusive records the address and the value in the frame. The store-exclusive compares the memory with this value and replaces it in one locked instruction. This does not notice a store of the same value by another CPU, so `set_shared_memory` has to turn it off if other CPUs or threads can store to the memory.
+- `ArmHostAccess` operations load or store all registers of an instruction after one lookup.
+- Accesses close to each other [share one lookup](09-optimization.md#13-accesses-with-one-address-translation).
+- With `set_recent_pages`, a lookup starts with `A64RecentPages`, which holds the last page for each base register. A comparison with it needs no index, so a processor that predicts the comparison can start the access before it knows the entry. The lookup in the whole table is out of line and replaces the recent page.
+
+Pointer authentication looks for the operands in `pauth_results_ptr` and calls the runtime if it does not find them. `ArmRuntimeOp::Sequence` lowers each A64 instruction of the sequence like one of the guest. Its temporaries are temporaries of the lowerer. If a later step can still need the runtime, the changed guest registers are temporaries until then, because the runtime executes the whole instruction from the start.
+
+`set_linked_region` works as [section 6.1](#61-linked-regions) describes for the AArch64 host. Between two regions, all guest registers are in the guest state, and the regions share one stack frame. Two parts of the state have a form of their own inside linked regions:
+
+- NZCV has the form that `LAHF` and `SETO` give it after a comparison, if the processor has `LAHF` in 64-bit mode. The code converts it where the runtime enters, where it returns, and around callbacks that use the guest state, so the runtime never sees this form.
+- A block that only one edge leads to does not count its predecessor's instructions separately. It adds both numbers to `retired_count` at once. An exit or callback in the block adds what is missing first.
+
+The [admission gate](../../../crates/smir/src/runtime/admission/aarch64_to_x86_64.rs) refuses traps, operations of other guests and system registers that `Aarch64GuestRegs` does not have. A region contains such an instruction, and one without SMIR, as a call of the interpreter. The census test of the lowerer fails if it cannot compile an encoding that the gate accepts, and the [one of the region compiler](../../development/testing/README.md#aarch64-encoding-sweep) if a region cannot contain an instruction.
 
 ## 6. AArch64 host identity lowering
 
 The AArch64 host path uses AArch64 native instruction emission and a trampoline that maps guest X registers and NZCV into host registers. The FP/SIMD trampoline additionally marshals V registers and FPCR/FPSR. With the inline TLB enabled, a load, store, or register pair that hits becomes the host's own instruction of the same width.
 
+Some operations exist for this pair of guest and host only, or go through the runtime on both hosts. The SMIR interpreter does not execute them, and the optimizer treats them by their declared registers and effects:
+
+- `ArmHost` is a guest instruction on registers that the host executes in its original encoding, after the runtime has established that it has the extension.
+- `ArmHostAccess` is a load or store whose transfer keeps its encoding, at the address that the inline TLB gives. After a miss, the interpreter executes the instruction, including its writeback. A load-exclusive records its address and value in the `A64ExclusiveMonitor` of the CPU, and the store-exclusive compares the memory with this value and replaces it.
+- `ArmRuntime` reads or writes a field of the guest CPU, or has the CPU execute one instruction word. `ArmRuntimeOp::Sequence` is one guest instruction as several A64 instructions, for example an SVE instruction on a host without SVE. Its temporaries are three general-purpose registers and vector registers that the instruction does not name. A sequence can use guest memory at the address that the inline TLB gives. If the TLB does not have the address, or if the checks that a sequence can start with fail, the interpreter executes the instruction.
+
+`Aarch64X86_64Lowerer` accepts the first two for the encodings that it translates, which `lowers_encoded_instruction` and `lowers_encoded_access` report, and the sequences whose steps it can all translate, which `lowers_sequence` reports.
+
+### 6.1. Linked regions
+
+With `Aarch64Lowerer::set_linked_region`, a region works with the host registers whose guest registers it never names. It saves their guest values in the register file when it starts and restores them when it ends. They serve as scratch registers, as homes of often used slots such as guest SP and X30, as homes of temporary values, and for host addresses that [several accesses share](09-optimization.md#13-accesses-with-one-address-translation). Without this mode, every such use saves a host register on the stack.
+
+A linked region has a second entry for other regions. Where it ends, it looks up the guest PC in `A64JumpTables` and branches to the region found there, with the guest registers live in host registers. The runtime decides which regions a table contains. Every region checks the instruction budget, the exit request and, if it needs it, the alignment of SP before it runs. It then clears PSTATE.BTYPE. A branch that sets BTYPE therefore records it in `typed_link` together with the retired count. If native code returns with the same count, the first instruction of the target has not executed, for example because it faults, and the runtime restores BTYPE.
+
+The [Cortex-M region compiler](../../../crates/isa/arm/src/cortex_m/jit/emit.rs) uses this lowerer and the one in the previous section. It keeps the registers, the condition flags and the special registers of the M profile in `Aarch64GuestRegs`.
+
 ## 7. x86 guest on AArch64 host
 
-The root README claims groundwork for x86-on-ARM through the AArch64 host backend. The source baseline includes AArch64 runtime support. Exact integrated coverage for x86 guest semantics on AArch64 is source-defined by `crates/smir/src/lower/aarch64/` and its tests.
+[`lower_x86_region`](../../../crates/smir/src/lower/aarch64/x86/mod.rs) compiles a function whose blocks hold one guest instruction each. It never fails because of one instruction. An instruction for which it has no code becomes a call of `insn_fallback_fn`, which runs the interpreter of the vCPU, and the function continues behind it. The call names `SYSCALL`, `SYSRETQ`, `IRETQ`, `REP MOVS` and `REP STOS` in its argument `info`, so that the runtime can run them without the decoder. The function MAY always use the interpreter instead. If an instruction calls the interpreter because its operand missed the inline TLB, `info` says whether the instruction writes the operand, and the runtime fills the entry afterwards.
 
-## 8. Memory cross-targeting
+- RAX to R15 are X0 to X15, PSTATE holds SF, ZF, CF and OF, and X23 and X24 hold AF and PF. `Aarch64GuestRegs` holds R16 to R31, and `X86A64ExtState` holds the control state.
+- PSTATE.C equals CF. Subtractions invert the host's carry, unless a condition that directly follows consumes the flags in the form of the host.
+- Backward liveness of registers and flags decides which results an instruction computes.
+- A store or helper call that can end an instruction comes before the first change of a guest register or flag, so that the interpreter can repeat the instruction. Only repeated string instructions commit the state of each element.
+- `X86A64RegionOptions` selects the memory ordering, and with `no_memory` and `no_control_transfer` sends those instructions to the interpreter.
+- `X86A64ExtState` holds the system registers that native code reads or changes, and `rights`, with which the runtime allows `CLI`, `STI`, `CLAC`, `STAC`, `SWAPGS`, `RDFSBASE` and its relatives, and reads of control registers. An instruction without its right calls the interpreter. `STI` records in `interrupt_shadow` up to which retired count interrupts are inhibited.
+
+A region ends at a guest address that it does not contain. It looks up the address in the jump cache of the runtime and branches to the region found there with all registers live. The cache consists of two tables of `X86A64JumpEntry`, one for regions that keep XMM0 to XMM15 in host registers and one for the others. Each table holds every region with the entry that expects control from its kind. The [crossing entry](../../../crates/smir/src/lower/aarch64/x86/entry.rs) of a region loads or stores the vector registers first. An address belongs to a group of four entries. The code compares them in the order of their index XOR 0, 1, 2 and 3, starting with the entry that the low bits of the address select. The tables MUST have the alignment of a group, and an unused entry MUST have a tag that belongs to another group. If a table does not have the address, `find_region_fn` searches the regions of the runtime and returns a host address, or 0 to leave native code. The result `REGION_UNREADABLE` says that the guest cannot fetch the instruction. The region then calls `insn_fallback_fn` for this address, which delivers the page fault. Backward edges compare the retired count with the budget and test for requests of other threads.
+
+Vector, floating-point, MMX and x87 instructions are lowered as whole instructions by [`x86_simd/`](../../../crates/smir/src/lower/aarch64/x86_simd/mod.rs):
+
+1. The operations of one instruction are executed symbolically into a graph of 128-bit lanes, scalars, loads and stores. The architectural state changes only at the end of the graph.
+2. Selection replaces nodes with AArch64 instructions, and scratch registers are assigned within the instruction. V0 to V15 hold bits 127:0 of XMM0 to XMM15. `X86A64ExtState` holds the remaining vector bits, opmasks, MXCSR, MMX and x87 state. It lies `X86A64ExtState::DISTANCE` bytes behind the start of `Aarch64GuestRegs`, so that native code addresses both with X28. A runtime MUST place them in this way.
+3. Checks for operands with a different result on AArch64 come before the first change of guest state. They branch to a call of `x86_aarch64_op_helper`, which executes the same SMIR operations in the SMIR interpreter.
+4. An operation without a graph, or an instruction that needs more scratch registers than there are, becomes the same helper call unconditionally.
+5. The set of upper register parts that are known to be zero passes from one instruction to the next, so that a VEX or EVEX instruction stores zeros only where they are missing.
+6. V16 to V31 keep loaded and stored 16-byte values for later instructions. A kept value always equals its copy in memory. A path around an instruction, for example through the helper, MUST load the values that the code behind it expects.
+7. The head of a loop has a fixed set of kept values and zero parts, which every edge to it establishes. The first emission of a region finds them, and a second one uses them. `peel_loops` copies the first iteration of a loop that clears parts in every iteration. If an edge to the head does not establish the set, the code of the first emission is the result.
+
+If the helper finds an exception, the region ends before the instruction with unchanged guest registers and memory. The direct CPU then executes the instruction and raises the exception. The [architecture page](../../architecture/smir.md#vector-floating-point-mmx-and-x87-instructions) lists the instructions that always use the helper.
+
+## 8. RISC-V guest on both hosts
+
+`RiscVX86_64Lowerer` and `RiscVAarch64Lowerer` compile RV32 and RV64 regions with one [region compiler](../../../crates/smir/src/lower/cross/riscv/engine/mod.rs) and a host assembler each. The host function receives a pointer to `RiscVGuestRegs`. The compiler:
+
+- assigns the most used integer, FP and vector registers and the temporaries of a region to host registers, and writes changed ones to the state only at exits and before helpers that read them;
+- tracks the vector type and, where it is constant, the vector length through the region, starting with the `vtype` that the runtime expects at the entry;
+- computes FP and vector results with host instructions, and calls the helper when a result needs a flag other than inexact or a canonical NaN;
+- lowers a comparison and its reader as one group and refuses a condition without a comparison in the same block, because these guests have no status flags;
+- uses the shifted operands that the [optimizer](09-optimization.md#64-definitions-in-front-of-their-reader) forms, and leaves out the mask of a shift count that the host masks itself;
+- defers a change of the rounding mode until an operation depends on it, and names the mode in host conversions that can encode it;
+- accesses guest RAM through the inline TLB, and performs AMOs with the atomic instructions of the host when the runtime allows it;
+- turns an `LR` and the `SC` that follows it into a compare-and-swap if no other memory access lies between them;
+- reads and writes the trap, status and scratch CSRs in the hart, whose layout the runtime passes in `RiscVHartLayout`;
+- places the paths for misses, special values and exits after the main path.
+
+## 9. Memory cross-targeting
 
 Memory is the most important cross-target boundary. A lowerer must not assume host virtual address equals guest virtual address unless that is proven by the machine backend. Helper calls are the general solution for MMU, MMIO, permissions, page faults, and self-modifying code.
 
-## 9. Flags cross-targeting
+## 10. Flags cross-targeting
 
 Flags may be:
 
@@ -89,6 +161,18 @@ Flags may be:
 
 Cross-target lowerers must handle guest flag conventions even when the host has different flags.
 
-## 10. Failure model
+## 11. Failure model
 
 Cross-target lowering is partial by design. Failure to lower a region is not an emulator failure; it is a request to run the interpreter. This is a correctness-preserving boundary.
+
+## 12. A32 and Thumb guests on both hosts
+
+The [region compiler](../../../crates/smir/src/lower/cross/arm/aarch32/region/mod.rs) for A32 and Thumb code does not go through SMIR operations. It has its own region form, because most instructions of these guests can be conditional, and because R15, the shifter carry and writeback belong to single instructions:
+
+- [`decode`](../../../crates/smir/src/lower/cross/arm/aarch32/region/decode/mod.rs) turns a `DecodedInsn` of the shared decoder into an [`Op`](../../../crates/smir/src/lower/cross/arm/aarch32/region/op.rs). It uses the `RegionConfig` of the CPU, for example its architecture version, `FPSCR` modes and data endianness. An instruction without an operation becomes a callout, so decoding refuses nothing.
+- A [driver](../../../crates/smir/src/lower/cross/arm/aarch32/region/emit.rs) shared by both hosts lays out the blocks, puts consecutive instructions with the same condition behind one branch, and tells the host which of the N, Z, C and V flags a later instruction or an exit can observe.
+- The [AArch64](../../../crates/smir/src/lower/cross/arm/aarch32/region/aarch64/mod.rs) and [x86-64](../../../crates/smir/src/lower/cross/arm/aarch32/region/x86_64/mod.rs) emitters produce the code of one operation. They work with [`A32NativeState`](../../../crates/smir/src/abi/aarch32/region.rs).
+
+Each block subtracts its instructions from the budget when it starts and leaves the region if they do not fit. An instruction that needs the runtime has a numbered site. The runtime fills the inline TLB and has the access repeated, executes a floating-point or vector instruction in the interpreter, or executes the instruction as a callout. Native code then continues behind the instruction, or leaves with the state that the CPU already has.
+
+The [architecture page](../../architecture/smir.md#aarch32-and-thumb-regions) lists which instructions run in which way.

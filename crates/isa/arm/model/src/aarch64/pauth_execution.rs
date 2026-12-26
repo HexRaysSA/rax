@@ -68,7 +68,7 @@ impl PauthInputs<'_> {
     }
 }
 
-#[derive(Clone, Copy, Debug)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct PauthEnvironment {
     pub features: ArmFeatures,
     pub config: PauthConfig,
@@ -253,7 +253,10 @@ impl PauthEnvironment {
                 PauthEffect::Branch {
                     target: controls.branch_address(address),
                     link: link.then(|| inputs.pc.wrapping_add(4)),
-                    btype: if link {
+                    // Without FEAT_BTI, PSTATE has no such field.
+                    btype: if !self.features.contains(ArmFeatures::BTI) {
+                        0
+                    } else if link {
                         2
                     } else if inputs.guarded && target != 16 && target != 17 {
                         3

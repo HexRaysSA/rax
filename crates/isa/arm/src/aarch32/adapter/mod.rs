@@ -36,12 +36,11 @@ use rax_memory::reservations::{self, MemoryDomain, Monitor};
 use rax_model_arm::aarch32::profile::Aarch32MmuModel;
 use rax_model_arm::common::isa::ExecutionState;
 use rax_model_arm::common::vfp::Fpscr;
-use rax_model_arm::decoder::{Decoder, Mnemonic};
+use rax_model_arm::decoder::{DecodedInsn, Decoder, Mnemonic};
 use rax_state::snapshot::{Aarch32CpuState, Aarch32Registers, Aarch32SystemRegisters, CpuState};
 
 pub mod context;
 pub mod exclusive;
-#[cfg(all(feature = "smir-jit", target_arch = "x86_64"))]
 mod jit;
 
 #[cfg(test)]
@@ -117,7 +116,7 @@ impl BridgeState {
                 fcseidr: cp.fcseidr,
             },
             privileged: cpu.cpsr.mode != ProcessorMode::User as u8,
-            big_endian_data: cpu.cpsr.e,
+            big_endian_data: cpu.has_big_endian_data(),
             fault: None,
             v5_fault: None,
         }
@@ -266,7 +265,8 @@ impl EmbedBridge {
         if self.tcm.borrow_mut().try_write_data(mva, data) {
             return Ok(());
         }
-        reservations::write(&self.mem, u64::from(pa), data)
+        self.exclusive
+            .write(&self.mem, u64::from(pa), data)
             .map_err(|error| self.fail(physical_fault(pa, data.len(), access, error)))
     }
 
@@ -325,7 +325,8 @@ impl ArmMemory for EmbedBridge {
         }
         for (va, mva, pa, bytes) in stores {
             if !self.tcm.borrow_mut().try_write_data(mva, &bytes) {
-                reservations::write(&self.mem, u64::from(pa), &bytes)
+                self.exclusive
+                    .write(&self.mem, u64::from(pa), &bytes)
                     .map_err(|e| (va, self.fail(physical_fault(pa, 4, access, e))))?;
             }
         }
@@ -525,9 +526,10 @@ pub struct Aarch32Vcpu {
     decoder: Decoder,
     excl: ExclusiveMonitor,
     insn_count: u64,
+    /// Exceptions of instructions that did not retire.
+    exception_entries: u64,
     checkpoint_publication: Option<context::PreparedExclusive>,
-    #[cfg(all(feature = "smir-jit", target_arch = "x86_64"))]
-    jit: jit::Aarch32JitState,
+    native: jit::NativeExecution,
 }
 
 impl Aarch32Vcpu {
@@ -536,11 +538,13 @@ impl Aarch32Vcpu {
     pub fn new(id: u32, mem: Arc<GuestMemoryMmap>) -> Self {
         let mut cpu = Armv7Cpu::new();
         cpu.standalone_hstr = Some(0);
+        let exclusive = MemoryDomain::for_memory(&mem).register();
         Aarch32Vcpu {
             id,
             cpu,
+            native: jit::NativeExecution::new(mem.clone(), exclusive.clone()),
             bridge: EmbedBridge {
-                exclusive: MemoryDomain::for_memory(&mem).register(),
+                exclusive,
                 mem,
                 state: RefCell::new(BridgeState::default()),
                 tcm: RefCell::new(TcmState::default()),
@@ -548,9 +552,8 @@ impl Aarch32Vcpu {
             decoder: Decoder::new_aarch32(),
             excl: ExclusiveMonitor::default(),
             insn_count: 0,
+            exception_entries: 0,
             checkpoint_publication: None,
-            #[cfg(all(feature = "smir-jit", target_arch = "x86_64"))]
-            jit: jit::Aarch32JitState::new(),
         }
     }
 
@@ -579,54 +582,30 @@ impl Aarch32Vcpu {
         self.configure_isa(isa);
     }
 
-    /// Enable or disable the bounded x86-64 hot-instruction JIT.
+    /// Enable or disable native code in [`VCpu::run`].
     pub fn set_jit_enabled(&mut self, on: bool) {
-        #[cfg(all(feature = "smir-jit", target_arch = "x86_64"))]
-        self.jit.set_enabled(on);
-        #[cfg(not(all(feature = "smir-jit", target_arch = "x86_64")))]
-        let _ = on;
+        self.native.set_enabled(on);
     }
 
-    /// Returns whether the bounded x86-64 hot-instruction JIT is enabled.
+    /// Returns whether [`VCpu::run`] uses native code. This is never the case
+    /// in builds without `smir-jit`.
     pub fn jit_enabled(&self) -> bool {
-        #[cfg(all(feature = "smir-jit", target_arch = "x86_64"))]
-        {
-            self.jit.enabled()
-        }
-        #[cfg(not(all(feature = "smir-jit", target_arch = "x86_64")))]
-        {
-            false
-        }
+        self.native.enabled()
     }
 
-    /// Invalidate all cached JIT translations and hotness counters.
+    /// Drop all native code. Changes of guest memory do not require this.
     pub fn clear_jit_cache(&mut self) {
-        #[cfg(all(feature = "smir-jit", target_arch = "x86_64"))]
-        self.jit.clear();
+        self.native.clear();
     }
 
-    /// Number of instructions retired natively via the bounded JIT.
+    /// Number of instructions that native code completed.
     pub fn jit_hits(&self) -> u64 {
-        #[cfg(all(feature = "smir-jit", target_arch = "x86_64"))]
-        {
-            self.jit.hits()
-        }
-        #[cfg(not(all(feature = "smir-jit", target_arch = "x86_64")))]
-        {
-            0
-        }
+        self.native.stats().native_instructions
     }
 
-    /// Number of instructions compiled into native code by the bounded JIT.
+    /// Number of regions compiled into native code.
     pub fn jit_compiles(&self) -> u64 {
-        #[cfg(all(feature = "smir-jit", target_arch = "x86_64"))]
-        {
-            self.jit.compiles()
-        }
-        #[cfg(not(all(feature = "smir-jit", target_arch = "x86_64")))]
-        {
-            0
-        }
+        self.native.stats().compiled
     }
 
     /// Refreshes the bridge's MMU and data-access state before the instruction.
@@ -681,6 +660,12 @@ impl Aarch32Vcpu {
         self.excl = exec.exclusive_monitor.clone();
     }
 
+    /// Takes the exception of an instruction that does not retire.
+    fn take_exception_instead(&mut self, exception: ExceptionType) {
+        self.take_exception(exception);
+        self.exception_entries = self.exception_entries.wrapping_add(1);
+    }
+
     fn undefined(&self, pc: u32, raw: u32) -> Error {
         Error::InvalidInstruction {
             pc: u64::from(pc),
@@ -697,7 +682,7 @@ impl Aarch32Vcpu {
             return Ok(Some(VcpuExit::Hlt));
         }
         if let Some(exception) = ExceptionType::for_illegal_aarch32_state(&self.cpu) {
-            self.take_exception(exception);
+            self.take_exception_instead(exception);
             return Ok(None);
         }
         self.sync_mmu();
@@ -793,17 +778,8 @@ impl Aarch32Vcpu {
             }
         };
 
-        #[cfg(all(feature = "smir-jit", target_arch = "x86_64"))]
-        {
-            if has_tcm {
-                std::mem::swap(&mut self.cpu.tcm, &mut *self.bridge.tcm.borrow_mut());
-            }
-            if self.try_step_jit(pc, is_thumb, bytes, len as u8)? {
-                return Ok(None);
-            }
-            if has_tcm {
-                std::mem::swap(&mut self.cpu.tcm, &mut *self.bridge.tcm.borrow_mut());
-            }
+        if has_tcm {
+            std::mem::swap(&mut self.cpu.tcm, &mut *self.bridge.tcm.borrow_mut());
         }
 
         self.decoder.set_state(if is_thumb {
@@ -811,42 +787,47 @@ impl Aarch32Vcpu {
         } else {
             ExecutionState::Aarch32
         });
-        let decoded_res = self
+        let decoded = self
             .decoder
             .decode_for_isa(&bytes[..len as usize], profile.isa);
-        let insn = match decoded_res {
-            Ok(insn) => insn,
-            Err(_) => {
-                if has_tcm {
-                    std::mem::swap(&mut self.cpu.tcm, &mut *self.bridge.tcm.borrow_mut());
-                }
-                return Err(self.undefined(pc, raw));
-            }
-        };
+        match decoded {
+            Ok(insn) => self.execute(&insn),
+            Err(_) => Err(self.undefined(pc, raw)),
+        }
+    }
 
+    /// Executes the instruction at the PC, whose decoding is `insn`.
+    fn execute(&mut self, insn: &DecodedInsn) -> Result<Option<VcpuExit>> {
+        let pc = self.cpu.regs[15];
+        let len = u32::from(insn.size);
+        let has_tcm = self.cpu.core_profile().has_tcm();
+        // MCR and MRC access `self.cpu.tcm` through CP15 c9 and perform no
+        // bus accesses. For all others the bridge serves the TCMs.
         let coproc_reg_xfer = matches!(
             insn.mnemonic,
             Mnemonic::MCR | Mnemonic::MRC | Mnemonic::MCR2 | Mnemonic::MRC2
         );
-        if has_tcm && coproc_reg_xfer {
-            // MCR/MRC p15 c9 reads/writes `self.cpu.tcm` directly and performs no bus accesses.
+        if has_tcm && !coproc_reg_xfer {
             std::mem::swap(&mut self.cpu.tcm, &mut *self.bridge.tcm.borrow_mut());
         }
 
         let vbar = self.cpu.cp15.sctlr.vector_base();
-        let advance_it = is_thumb && self.cpu.cpsr.in_it_block();
+        let advance_it = self.cpu.cpsr.t && self.cpu.cpsr.in_it_block();
         let snapshot = (self.cpu.regs, self.cpu.cpsr.clone());
         let result = {
             let mut exec = Executor::with_vbar(&mut self.cpu, &mut self.bridge, vbar);
             // The exclusive monitor survives across instructions (the
             // executor is rebuilt for each one).
             exec.exclusive_monitor = self.excl.clone();
-            let result = exec.execute_for_vcpu(&insn);
+            let result = exec.execute_for_vcpu(insn);
             self.excl = exec.exclusive_monitor.clone();
             result
         };
         if has_tcm && !coproc_reg_xfer {
             std::mem::swap(&mut self.cpu.tcm, &mut *self.bridge.tcm.borrow_mut());
+        }
+        if coproc_reg_xfer && matches!(result, ExecResult::Continue) {
+            self.follow_tlb_maintenance(insn);
         }
 
         let retired = match result {
@@ -866,7 +847,7 @@ impl Aarch32Vcpu {
                 } else {
                     target
                 };
-                if advance_it && !thumb_restores_cpsr(&insn) {
+                if advance_it && !thumb_restores_cpsr(insn) {
                     self.cpu.cpsr.advance_it_state();
                 }
                 None
@@ -887,8 +868,8 @@ impl Aarch32Vcpu {
                 // These exceptions leave the faulting instruction at its
                 // original boundary when banking the exception frame.
                 (self.cpu.regs, self.cpu.cpsr) = snapshot;
-                self.take_exception(exception);
-                return Ok(None); // The faulting instruction did not retire.
+                self.take_exception_instead(exception);
+                return Ok(None);
             }
             ExecResult::FpAccessTrap {
                 target_el,
@@ -901,7 +882,7 @@ impl Aarch32Vcpu {
                     ));
                 }
                 (self.cpu.regs, self.cpu.cpsr) = snapshot;
-                self.take_exception(ExceptionType::HypervisorTrap {
+                self.take_exception_instead(ExceptionType::HypervisorTrap {
                     syndrome,
                     undefined,
                 });
@@ -909,7 +890,7 @@ impl Aarch32Vcpu {
             }
             ExecResult::Undefined => {
                 (self.cpu.regs, self.cpu.cpsr) = snapshot;
-                return Err(self.undefined(pc, raw));
+                return Err(self.undefined(pc, insn.raw));
             }
             ExecResult::Exception(exception) => {
                 // PC still addresses the instruction; the exception entry
@@ -1036,15 +1017,20 @@ impl VCpu for Aarch32Vcpu {
         }
     }
     fn run(&mut self) -> Result<VcpuExit> {
-        loop {
-            if let Some(exit) = self.step_one()? {
-                return Ok(exit);
-            }
-        }
+        self.run_to_exit()
     }
 
     fn step_insn(&mut self) -> Result<Option<VcpuExit>> {
         self.step_one()
+    }
+
+    fn step_insns(
+        &mut self,
+        budget: u64,
+        until: Option<u64>,
+        attempted: &mut u64,
+    ) -> Result<Option<VcpuExit>> {
+        self.advance(budget, until, attempted)
     }
 
     fn supports_stepping(&self) -> bool {
@@ -1090,7 +1076,6 @@ impl VCpu for Aarch32Vcpu {
             ));
         };
         apply_public_state(&mut self.cpu, state);
-        self.clear_jit_cache();
         Ok(())
     }
 
@@ -1122,6 +1107,10 @@ impl VCpu for Aarch32Vcpu {
 
     fn instruction_count(&self) -> u64 {
         self.insn_count
+    }
+
+    fn exception_entries(&self) -> u64 {
+        self.exception_entries
     }
 
     fn aarch32_core_profile(&self) -> Option<crate::aarch32::profile::Aarch32CoreProfile> {

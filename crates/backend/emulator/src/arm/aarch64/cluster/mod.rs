@@ -930,6 +930,13 @@ mod tests {
 #[cfg(test)]
 mod retirement_error_tests;
 
+#[cfg(all(
+    test,
+    feature = "smir-jit",
+    any(target_arch = "aarch64", target_arch = "x86_64")
+))]
+mod coherency_tests;
+
 #[cfg(test)]
 mod event_tests;
 

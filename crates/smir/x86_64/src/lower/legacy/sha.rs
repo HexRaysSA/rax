@@ -39,19 +39,15 @@ impl X86_64Lowerer {
             OpKind::VLoad { addr, .. } => addr,
             _ => unreachable!("validated legacy SHA sequence has VLoad at index + 1"),
         };
-        // 1. 16-byte alignment check precedes memory translation/read.
-        self.lower_op(&block.ops[index])?;
-        // 2. Load 16-byte memory source into nonarchitectural scratch.
-        self.emit_jit_vector_mem_helper(
+        // 1. Load the aligned 16-byte memory source into nonarchitectural scratch.
+        self.emit_jit_aligned_vector_load(
             block.ops[index].guest_pc,
-            true,
             X86_JIT_VECTOR_SCRATCH_INDEX as u8,
             address,
             16,
-            true,
-            true,
+            16,
         )?;
-        // 3. Replay register-form SHA-NI with borrowed scratch XMM, preserving
+        // 2. Replay register-form SHA-NI with borrowed scratch XMM, preserving
         //    upper YMM/ZMM bits of both destination and scratch.
         let scratch = PhysReg::Xmm(sequence.encoding.scratch);
         self.code.emit_u8(0x50); // push guest RAX

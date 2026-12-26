@@ -19,6 +19,7 @@ use rax_smir::ir::types::Condition;
 use rax_smir::lift::x86_64::{X87Form, x87_form};
 use rax_smir_interpreter::interpret::{SmirInterpreter, X87Memory};
 
+const CR0_MP: u64 = 1 << 1;
 const CR0_EM: u64 = 1 << 2;
 const CR0_NE: u64 = 1 << 5;
 const CR0_TS: u64 = 1 << 3;
@@ -72,11 +73,32 @@ fn require_waiting_x87_available(vcpu: &mut X86_64Vcpu) -> Result<bool> {
     if !require_x87_available(vcpu)? {
         return Ok(false);
     }
-    if vcpu.sregs.cr0 & CR0_NE != 0 && vcpu.fpu.status_word & FSW_ES != 0 {
-        vcpu.inject_exception(16, None)?;
-        return Ok(false);
+    Ok(!deliver_pending_error(vcpu)?)
+}
+
+/// WAIT/FWAIT (0x9B): deliver a pending floating-point error. Unlike an escape
+/// it raises #NM only if both CR0.MP and CR0.TS are set (SDM Vol. 3, 2.5).
+pub fn fwait(vcpu: &mut X86_64Vcpu, ctx: &mut InsnContext) -> Result<Option<VcpuExit>> {
+    const MONITORED_SWITCH: u64 = CR0_MP | CR0_TS;
+    if vcpu.sregs.cr0 & MONITORED_SWITCH == MONITORED_SWITCH {
+        vcpu.inject_exception(7, None)?;
+        return Ok(None);
     }
-    Ok(true)
+    if deliver_pending_error(vcpu)? {
+        return Ok(None);
+    }
+    vcpu.regs.rip += ctx.cursor as u64;
+    Ok(None)
+}
+
+/// Raise #MF for a pending unmasked x87 exception. Without CR0.NE the error
+/// goes to an external interrupt controller, which the PC does not model.
+fn deliver_pending_error(vcpu: &mut X86_64Vcpu) -> Result<bool> {
+    let pending = vcpu.sregs.cr0 & CR0_NE != 0 && vcpu.fpu.status_word & FSW_ES != 0;
+    if pending {
+        vcpu.inject_exception(16, None)?;
+    }
+    Ok(pending)
 }
 
 /// Whether a control operation is one of the non-waiting instructions
@@ -190,7 +212,9 @@ fn escape(vcpu: &mut X86_64Vcpu, ctx: &mut InsnContext, opcode: u8) -> Result<Op
     } else {
         None
     };
-    match x87_form(opcode, is_memory, modrm, ctx.operand_size_override) {
+    let default_16 = !vcpu.sregs.cs.l && !vcpu.sregs.cs.db;
+    let operand_16 = ctx.operand_size_override != default_16;
+    match x87_form(opcode, is_memory, modrm, operand_16) {
         X87Form::Invalid => {
             vcpu.inject_exception(6, None)?;
             return Ok(None);
@@ -335,7 +359,7 @@ fn control(
         }
         X86X87ControlKind::LoadControlWord => {
             let bytes = vcpu.read_bytes(address()?, 2)?;
-            state.control_word = u16::from_le_bytes([bytes[0], bytes[1]]);
+            state.set_control_word(u16::from_le_bytes([bytes[0], bytes[1]]));
         }
         X86X87ControlKind::LoadEnvironment(width) => {
             let len = SmirInterpreter::x86_x87_environment_len(width);
@@ -346,7 +370,7 @@ fn control(
             let (image, len) = SmirInterpreter::x86_x87_environment_image(&state, width);
             vcpu.write_bytes(address()?, &image[..len])?;
             // The image keeps the old FCW; then every exception is masked.
-            state.control_word |= 0x003F;
+            state.set_control_word(state.control_word | 0x003F);
         }
         X86X87ControlKind::RestoreState(width) => {
             let len = SmirInterpreter::x86_x87_environment_len(width) + 80;
@@ -358,7 +382,10 @@ fn control(
             vcpu.write_bytes(address()?, &image[..len])?;
             state.init();
         }
-        X86X87ControlKind::EnterMmx | X86X87ControlKind::EmptyMmx => {
+        X86X87ControlKind::EnterMmx
+        | X86X87ControlKind::EmptyMmx
+        | X86X87ControlKind::Wait
+        | X86X87ControlKind::NoOperation { .. } => {
             return Err(Error::Emulator(format!(
                 "{kind:?} is not an x87 escape form"
             )));

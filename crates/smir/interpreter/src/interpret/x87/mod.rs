@@ -165,18 +165,15 @@ impl SmirInterpreter {
         let unbiased = exponent as i32 - 16383;
         let denominator_shift = 63i32 - unbiased;
         let (mut magnitude, remainder, half_cmp) = if denominator_shift <= 0 {
+            // A larger shift moves bits out of the magnitude, which is far
+            // beyond every integer format.
             let shift = (-denominator_shift) as u32;
-            if shift >= 128 {
-                (u128::MAX, false, Ordering::Less)
+            let magnitude = if shift > 64 {
+                u128::MAX
             } else {
-                (
-                    (significand as u128)
-                        .checked_shl(shift)
-                        .unwrap_or(u128::MAX),
-                    false,
-                    Ordering::Less,
-                )
-            }
+                (significand as u128) << shift
+            };
+            (magnitude, false, Ordering::Less)
         } else if denominator_shift >= 128 {
             let half_bit = denominator_shift - 1;
             let half_cmp = if half_bit >= 128 {
@@ -423,6 +420,33 @@ impl SmirInterpreter {
         result
     }
 
+    /// Result of an instruction with two operands of which at least one is a
+    /// NaN (SDM Vol. 1, Table 4-7). A quiet NaN has priority over a signaling
+    /// one, and the larger significand decides between two of the same kind.
+    fn x86_x87_select_nan(
+        first: &[u8; 10],
+        second: &[u8; 10],
+        first_info: X87RawInfo,
+        second_info: X87RawInfo,
+    ) -> [u8; 10] {
+        let selects_first = if !first_info.nan || !second_info.nan {
+            first_info.nan
+        } else if first_info.signaling_nan != second_info.signaling_nan {
+            second_info.signaling_nan
+        } else {
+            // The positive operand wins between equal significands.
+            let key = |raw: &[u8; 10]| {
+                let quiet = Self::x86_x87_quiet_nan(raw);
+                (
+                    u64::from_le_bytes(quiet[..8].try_into().unwrap()),
+                    raw[9] & 0x80 == 0,
+                )
+            };
+            key(first) >= key(second)
+        };
+        Self::x86_x87_quiet_nan(if selects_first { first } else { second })
+    }
+
     /// Exact FSCALE response. The operation is independent of FCW.PC; only
     /// denormalization at the binary80 exponent floor can discard bits.
     pub(in crate::interpret) fn x86_x87_scale(
@@ -459,17 +483,8 @@ impl SmirInterpreter {
             );
         }
         if lhs.nan || rhs.nan {
-            let selected = if lhs.signaling_nan {
-                Self::x86_x87_quiet_nan(st0)
-            } else if rhs.signaling_nan {
-                Self::x86_x87_quiet_nan(st1)
-            } else if lhs.nan {
-                *st0
-            } else {
-                *st1
-            };
             return finish(
-                selected,
+                Self::x86_x87_select_nan(st0, st1, lhs, rhs),
                 lhs.signaling_nan || rhs.signaling_nan,
                 false,
                 false,
@@ -573,7 +588,8 @@ impl SmirInterpreter {
                 (control_word >> 10) & 3,
                 sign,
             );
-            if !inexact {
+            // Only an unmasked exception reports an exact tiny result.
+            if !inexact && control_word & 0x0010 != 0 {
                 return finish(
                     Self::x86_x87_from_raw_parts(rounded as u64, (sign as u16) << 15),
                     false,
@@ -606,7 +622,7 @@ impl SmirInterpreter {
                 denormal,
                 false,
                 true,
-                true,
+                inexact,
                 underflow_masked && rounded_up,
             );
         }
@@ -778,7 +794,7 @@ impl SmirInterpreter {
         control_word: u16,
     ) -> X87MultiplyResult {
         let lhs = Self::x86_x87_raw_info(lhs_raw);
-        let rhs = Self::x86_x87_raw_info(rhs_raw);
+        let mut rhs = Self::x86_x87_raw_info(rhs_raw);
         let lhs_sig = u64::from_le_bytes(lhs_raw[..8].try_into().unwrap());
         let rhs_sig = u64::from_le_bytes(rhs_raw[..8].try_into().unwrap());
         let lhs_exp = u16::from_le_bytes(lhs_raw[8..].try_into().unwrap()) & 0x7FFF;
@@ -806,21 +822,11 @@ impl SmirInterpreter {
                 false,
             );
         }
-        let lhs_signaling = lhs.signaling_nan;
-        let rhs_signaling = rhs.signaling_nan || rhs_signaling_nan;
+        rhs.signaling_nan |= rhs_signaling_nan;
         if lhs.nan || rhs.nan {
-            let raw = if lhs_signaling {
-                Self::x86_x87_quiet_nan(lhs_raw)
-            } else if rhs_signaling {
-                Self::x86_x87_quiet_nan(rhs_raw)
-            } else if lhs.nan {
-                *lhs_raw
-            } else {
-                *rhs_raw
-            };
             return finish(
-                raw,
-                lhs_signaling || rhs_signaling,
+                Self::x86_x87_select_nan(lhs_raw, rhs_raw, lhs, rhs),
+                lhs.signaling_nan || rhs.signaling_nan,
                 false,
                 false,
                 false,
@@ -961,13 +967,14 @@ impl SmirInterpreter {
             );
         }
 
-        if exact_exponent < -16_382 {
+        if rounded_exponent < -16_382 {
             let denormal_shift =
                 (product_highest - 63) + (-16_382 - exact_exponent) + (64 - precision) as i32;
             let (denormal_rounded, denormal_inexact, denormal_rounded_up) =
                 Self::x86_x87_round_shift(product, denormal_shift, rc, sign);
             let denormal_significand = denormal_rounded << (64 - precision);
-            if !denormal_inexact {
+            // Only an unmasked exception reports an exact tiny result.
+            if !denormal_inexact && control_word & 0x0010 != 0 {
                 return finish(
                     Self::x86_x87_from_raw_parts(denormal_significand as u64, (sign as u16) << 15),
                     false,
@@ -1000,7 +1007,7 @@ impl SmirInterpreter {
                 denormal,
                 false,
                 true,
-                true,
+                denormal_inexact,
                 if underflow_masked {
                     denormal_rounded_up
                 } else {
@@ -1037,7 +1044,7 @@ impl SmirInterpreter {
         reverse: bool,
     ) -> X87AddSubtractResult {
         let destination = Self::x86_x87_raw_info(destination_raw);
-        let source = Self::x86_x87_raw_info(source_raw);
+        let mut source = Self::x86_x87_raw_info(source_raw);
         let finish = |raw, invalid, denormal, overflow, underflow, inexact, rounded_up| {
             X87AddSubtractResult {
                 raw,
@@ -1061,21 +1068,11 @@ impl SmirInterpreter {
                 false,
             );
         }
-        let destination_signaling = destination.signaling_nan;
-        let source_signaling = source.signaling_nan || source_signaling_nan;
+        source.signaling_nan |= source_signaling_nan;
         if destination.nan || source.nan {
-            let raw = if destination_signaling {
-                Self::x86_x87_quiet_nan(destination_raw)
-            } else if source_signaling {
-                Self::x86_x87_quiet_nan(source_raw)
-            } else if destination.nan {
-                *destination_raw
-            } else {
-                *source_raw
-            };
             return finish(
-                raw,
-                destination_signaling || source_signaling,
+                Self::x86_x87_select_nan(destination_raw, source_raw, destination, source),
+                destination.signaling_nan || source.signaling_nan,
                 false,
                 false,
                 false,
@@ -1250,12 +1247,13 @@ impl SmirInterpreter {
             );
         }
 
-        if exact_exponent < -16_382 {
+        if rounded_exponent < -16_382 {
             let denormal_shift = (64 - precision) as i32;
             let (denormal_rounded, denormal_inexact, denormal_rounded_up) =
                 Self::x86_x87_big_round_shift(&magnitude, denormal_shift, rc, sign);
             let denormal_significand = denormal_rounded << (64 - precision);
-            if !denormal_inexact {
+            // Only an unmasked exception reports an exact tiny result.
+            if !denormal_inexact && control_word & 0x0010 != 0 {
                 return finish(
                     Self::x86_x87_from_raw_parts(denormal_significand as u64, (sign as u16) << 15),
                     false,
@@ -1288,7 +1286,7 @@ impl SmirInterpreter {
                 denormal,
                 false,
                 true,
-                true,
+                denormal_inexact,
                 if underflow_masked {
                     denormal_rounded_up
                 } else {
@@ -1323,7 +1321,7 @@ impl SmirInterpreter {
         reverse: bool,
     ) -> X87DivideResult {
         let destination = Self::x86_x87_raw_info(destination_raw);
-        let source = Self::x86_x87_raw_info(source_raw);
+        let mut source = Self::x86_x87_raw_info(source_raw);
         let finish =
             |raw, invalid, denormal, zero_divide, overflow, underflow, inexact, rounded_up| {
                 X87DivideResult {
@@ -1350,21 +1348,11 @@ impl SmirInterpreter {
                 false,
             );
         }
-        let destination_signaling = destination.signaling_nan;
-        let source_signaling = source.signaling_nan || source_signaling_nan;
+        source.signaling_nan |= source_signaling_nan;
         if destination.nan || source.nan {
-            let raw = if destination_signaling {
-                Self::x86_x87_quiet_nan(destination_raw)
-            } else if source_signaling {
-                Self::x86_x87_quiet_nan(source_raw)
-            } else if destination.nan {
-                *destination_raw
-            } else {
-                *source_raw
-            };
             return finish(
-                raw,
-                destination_signaling || source_signaling,
+                Self::x86_x87_select_nan(destination_raw, source_raw, destination, source),
+                destination.signaling_nan || source.signaling_nan,
                 false,
                 false,
                 false,
@@ -1436,10 +1424,12 @@ impl SmirInterpreter {
             );
         }
         if rhs.zero {
+            // #Z has priority over a denormal register, but the conversion of
+            // a denormal memory operand has reported #D before.
             return finish(
                 Self::x86_x87_from_raw_parts(0x8000_0000_0000_0000, 0x7FFF | ((sign as u16) << 15)),
                 false,
-                false,
+                source_denormal,
                 true,
                 false,
                 false,
@@ -1561,7 +1551,7 @@ impl SmirInterpreter {
             );
         }
 
-        if exact_exponent < -16_382 {
+        if rounded_exponent < -16_382 {
             // Divide the exact result by the denormal PC quantum
             // `2^(-16445 + 64 - precision)` before rounding.
             let denormal_shift = lhs_exponent - rhs_exponent + 16_381 + precision as i32;
@@ -1574,7 +1564,8 @@ impl SmirInterpreter {
                     sign,
                 );
             let denormal_significand = denormal_rounded << (64 - precision);
-            if !denormal_inexact {
+            // Only an unmasked exception reports an exact tiny result.
+            if !denormal_inexact && control_word & 0x0010 != 0 {
                 return finish(
                     Self::x86_x87_from_raw_parts(denormal_significand as u64, (sign as u16) << 15),
                     false,
@@ -1609,7 +1600,7 @@ impl SmirInterpreter {
                 false,
                 false,
                 true,
-                true,
+                denormal_inexact,
                 if underflow_masked {
                     denormal_rounded_up
                 } else {
@@ -1719,17 +1710,8 @@ impl SmirInterpreter {
             );
         }
         if dividend.nan || modulus.nan {
-            let raw = if dividend.signaling_nan {
-                Self::x86_x87_quiet_nan(dividend_raw)
-            } else if modulus.signaling_nan {
-                Self::x86_x87_quiet_nan(modulus_raw)
-            } else if dividend.nan {
-                *dividend_raw
-            } else {
-                *modulus_raw
-            };
             return finish(
-                raw,
+                Self::x86_x87_select_nan(dividend_raw, modulus_raw, dividend, modulus),
                 dividend.signaling_nan || modulus.signaling_nan,
                 false,
                 false,

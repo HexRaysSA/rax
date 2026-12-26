@@ -115,6 +115,52 @@ fn actual_vmm_run_executes_four_riscv_harts() {
     run(4);
 }
 
+/// Other harts, a retired clock and scheduled checkpoints need short turns.
+#[test]
+fn only_a_lone_hart_with_a_wall_clock_gets_a_long_turn() {
+    use rax_core::timing::ClockMode;
+
+    // ADDI a0,a0,1; ADDI a1,a1,2; J -8.
+    const LOOP: [u32; 3] = [0x0015_0513, 0x0025_8593, 0xff9f_f06f];
+    const CODE: u64 = 0x8000;
+    for (clock, count, turn) in [
+        (ClockMode::Wall, 1, coordinator::LONE_CPU_TURN),
+        (ClockMode::Wall, 2, crate::vcpu::DEFAULT_RETIREMENT_QUANTUM),
+        (
+            ClockMode::Retired,
+            1,
+            crate::vcpu::DEFAULT_RETIREMENT_QUANTUM,
+        ),
+    ] {
+        let mut fixture = Fixture::with_wait(count, true, clock == ClockMode::Retired);
+        let vm = &mut fixture.vm;
+        let bytes: Vec<_> = LOOP.into_iter().flat_map(u32::to_le_bytes).collect();
+        vm.guest_mem
+            .memory()
+            .write_slice(&bytes, GuestAddress(CODE))
+            .unwrap();
+        for cpu in &mut vm.vcpus {
+            cpu.set_current_pc(CODE).unwrap();
+        }
+        for turns in 1..=4 {
+            assert!(vm.execute_turn().unwrap().is_none());
+            assert_eq!(
+                vm.coordinator.retired,
+                turns * turn,
+                "{clock:?}, {count} harts"
+            );
+        }
+        #[cfg(all(
+            feature = "smir-jit",
+            any(target_arch = "aarch64", target_arch = "x86_64")
+        ))]
+        for cpu in &vm.vcpus {
+            let bursts = cpu.bounded_native_test_count();
+            assert!((1..100).contains(&bursts), "{bursts} native bursts");
+        }
+    }
+}
+
 fn contexts(vm: &Vmm) -> Vec<Option<crate::snapshot::BackendContext>> {
     vm.vcpus
         .iter()

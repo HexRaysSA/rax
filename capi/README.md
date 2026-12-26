@@ -343,6 +343,37 @@ together, so build `rax-capi` with `-p rax-capi` to keep the selection.
 cargo build -p rax-capi --release --features jit
 ```
 
+With `jit`, the engines of every architecture run hot code natively on both hosts,
+in system and in user mode. The stop conditions keep their exact meaning: a run
+ends after `count` instructions, in front of `until`, and at a faulting
+instruction. The run loop checks the timeout every 262,144 instructions at the
+latest, and `rax_emu_stop` ends native code earlier. These runs use only the
+interpreter:
+
+- those of an engine with a block hook, with a memory hook, or with code hooks for
+  more than one address. The `until` of the run counts as one, too. Native code
+  stops in front of a single address with a code hook;
+- `rax_emu_step`, `rax_emu_start` and `rax_vm_run` with an instruction count
+  below 64 for AArch32, AArch64, RISC-V and Hexagon, and of 1 for x86;
+- those with `RAX_NO_JIT` in the environment.
+
+A user-mode program reads and writes the regions of its engine directly. A page
+that `rax_mem_protect` makes write-only is slower, because each access goes
+through a check of its permission.
+
+The vCPUs of a `rax_vm` run hot code natively as well, with exact instruction
+counts:
+
+- In a deterministic run they take turns of 64 instructions. Native code gains
+  less from such short turns than from the long ones of parallel threads. The
+  last vCPU that still runs gets turns of 262,144 instructions, as does the only
+  vCPU of a machine.
+- The vCPUs of a parallel run see the stores of each other in the order that the
+  architecture of the guest guarantees, also x86 vCPUs on an AArch64 host.
+- As on hardware, a system-mode AArch32 vCPU can keep the translations of its MMU
+  until it or, with an inner shareable operation, another vCPU invalidates its
+  TLB.
+
 ## API overview
 
 | Area | Functions |
@@ -1238,9 +1269,14 @@ preserving full binary compatibility with earlier 1.x consumers:
    RAM and exclusive-monitor coherence). `rax_vm_run` executes all vCPUs
    concurrently on 1:1 OS threads (`RAX_THREADING_AUTO` / `RAX_THREADING_PARALLEL`)
    or deterministically round-robin (`RAX_THREADING_DETERMINISTIC`).
-   `rax_vm_stop` and `rax_vm_vcpu_kick` are thread-safe from any thread. A kick
+   `rax_vm_stop` and `rax_vm_vcpu_kick` are thread-safe from any thread. A
+   parallel vCPU looks for a stop and the timeout after every 262,144
+   instructions at the latest. An instruction that takes the guest to an
+   exception handler instead of completing counts toward `max_insns_per_vcpu`,
+   too. A kick
    does not restart a vCPU that halted during the current `rax_vm_run`, and it
-   delivers no interrupt.
+   delivers no interrupt. `rax_vm_mem_write` ends the exclusive reservations that
+   it overlaps, and the next run executes code that it replaced.
 3. **Parallel batch oracle (`rax_decode_batch` / `rax_analyze_batch`)**:
    Stateless multi-threaded static decode and SMIR effect summary analysis over
    disjoint caller buffers with exact input-order preservation. `threads == 0`

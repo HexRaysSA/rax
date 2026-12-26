@@ -114,6 +114,35 @@ fn actual_gsc_factory_coordinator_advances_the_guest_timer() {
 }
 
 #[test]
+fn a_turn_of_the_gsc_hart_is_one_budget() {
+    if !child("a_turn_of_the_gsc_hart_is_one_budget") {
+        return;
+    }
+    // ADDI a0,a0,1; ADDI a1,a1,2; J -8.
+    let mut fixture = Fixture::new(&[0x0015_0513, 0x0025_8593, 0xff9f_f06f]);
+    for turns in 1..=4 {
+        assert!(fixture.vm.execute_turn().unwrap().is_none());
+        assert_eq!(
+            fixture.vm.coordinator.retired,
+            turns * coordinator::LONE_CPU_TURN
+        );
+    }
+    let CpuState::RiscV(state) = fixture.vm.vcpus[0].get_state().unwrap() else {
+        panic!()
+    };
+    let passes = fixture.vm.coordinator.retired / 3;
+    assert!((passes..=passes + 1).contains(&state.regs.x[10]));
+    #[cfg(all(
+        feature = "smir-jit",
+        any(target_arch = "aarch64", target_arch = "x86_64")
+    ))]
+    {
+        let bursts = fixture.vm.vcpus[0].bounded_native_test_count();
+        assert!((1..100).contains(&bursts), "{bursts} native bursts");
+    }
+}
+
+#[test]
 fn actual_gsc_factory_coordinator_reboots_and_preserves_completed_work() {
     if !child("actual_gsc_factory_coordinator_reboots_and_preserves_completed_work") {
         return;

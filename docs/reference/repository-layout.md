@@ -56,6 +56,7 @@ The canonical source responsibility map is maintained in [`src/README.md`](../..
 | `crates/vm/src/machine/` | platform selection, loaders, boot state, address maps, and device wiring |
 | `crates/backend/emulator/` | AArch64, RISC-V and eBPF/SBPF software vCPU adapters, and the Arm and GSC board runtimes |
 | `crates/isa/arm/src/{aarch32,cortex_m}/adapter/` | AArch32 and Cortex-M software vCPU adapters |
+| `crates/isa/arm/src/aarch32/jit/` | Native execution of A32 and Thumb regions for `rax-user`, the 32-bit Arm boards and the AArch32 adapter |
 | `crates/backend/src/` | Software, KVM and HVF virtual machines |
 | `crates/devices/core/src/` | I/O buses, PCI routing, block images and checkpoint encoding |
 | `crates/devices/src/` | Device models and interrupt controllers |
@@ -64,15 +65,16 @@ The canonical source responsibility map is maintained in [`src/README.md`](../..
 | `crates/devices/hexagon/src/` | Hexagon Comet timer, interrupt and timer subsystem, board addresses |
 | `crates/vm/src/runtime/` | Machine construction, vCPU coordination, power and virtual time, with `startup/`, `devices/`, `interrupts/`, `checkpoint/` and `debugger/` for each service |
 | `crates/vm/src/snapshot/` | Checkpoint file framing, validation and section records |
-| `crates/vm/src/tso.rs` | Host memory ordering selection for x86-64 guests. The runtime does not use it, so [`--tso-policy`](command-line.md#scheduling-and-time) has no effect |
+| `crates/memory/src/ordering.rs`, `crates/vm/src/tso.rs` | Host memory ordering for the threads that run x86 guests, selected by [`--tso-policy`](command-line.md#scheduling-and-time), and its name in the AArch64 lowerer |
 | `crates/smir/src/ir/` | SMIR functions, blocks, operations, register files, memory interfaces, instruction boundaries and x86 replay metadata |
 | `crates/smir/src/lift/` | Shared interfaces, builder state and lifters for all five guest families |
 | `crates/smir/src/optimize/` | Control flow, liveness, optimization passes and tests |
 | `crates/smir/src/abi/` | Guest state layouts shared by native backends |
 | `crates/smir/src/lower/` | Lowerer interface, code buffers, relocations, register allocation and x86-64 emission |
-| `crates/smir/src/lower/cross/arm/` | AArch32, Thumb and AArch64 lowering for x86-64 |
+| `crates/smir/src/lower/cross/arm/` | AArch32, Thumb and AArch64 lowering for x86-64, and in `aarch32/region/` the compiler of A32 and Thumb regions for AArch64 and x86-64 |
 | `crates/smir/src/lower/cross/riscv/` | RISC-V guest lowering for AArch64 and x86-64 |
-| `crates/smir/src/lower/cross/hexagon/` | Native Hexagon packets on AArch64 and x86-64 |
+| `crates/smir/src/lower/cross/hexagon/` | Native Hexagon packets and regions of packets on AArch64 and x86-64 |
+| `crates/smir/src/lower/cross/ebpf/` | Whole eBPF and SBPF programs on AArch64 and x86-64 |
 | `crates/smir/src/runtime/entry/` | `ExecMem` guest register transfer and native entry points |
 | `crates/smir/src/runtime/executable_memory/` | Executable mappings, cache maintenance and slab allocation |
 | `crates/smir/interpreter/src/context/` | Execution state, Hexagon threads and guest register dispatch |
@@ -82,6 +84,7 @@ The canonical source responsibility map is maintained in [`src/README.md`](../..
 | `crates/smir/x86_64/src/lower/jit/` | x86-64 exits, memory helpers, fast TLB and native lowering by operation |
 | `crates/smir/src/lower/aarch64/` | AArch64 host encoding, integer, floating-point, SIMD and memory operations, instruction fusion |
 | `crates/smir/src/abi/aarch32.rs` | AArch32 native register conversion, bounded slice state, memory callbacks and exits |
+| `crates/smir/src/abi/aarch32/region.rs` | State of A32 and Thumb regions with their translation and jump tables |
 | `crates/smir/src/abi/hexagon/` | Fixed Hexagon packet frame cells and guest register transfer |
 | `crates/smir/src/abi/x86_64/` | x86-64 register file, port I/O and atomic helper contracts |
 | `crates/smir/src/runtime/x86_64/` | x86-64 entry assembly and XMM/YMM state transfer |
@@ -159,7 +162,7 @@ Architecture homes:
 - Arm profiles under `crates/isa/arm/src/{aarch32,aarch64,cortex_m}/`
 - Hexagon decoding and processor state under `crates/isa/hexagon/model/src/`, direct instructions under `crates/isa/hexagon/src/execute/` and packet stepping and commit under `crates/isa/hexagon/src/cpu/`
 - RISC-V instruction and memory models under `crates/isa/riscv/model/src/`, with hart state under `crates/isa/riscv/src/cpu/`, instructions under `execute/` and traps under `exception/`
-- `crates/isa/ebpf/src/` for eBPF and Solana SBPF
+- `crates/isa/ebpf/src/` for eBPF and Solana SBPF, with native execution under `jit/`
 
 Use the owning architecture’s existing category structure rather than creating a cross-ISA “miscellaneous instructions” directory.
 

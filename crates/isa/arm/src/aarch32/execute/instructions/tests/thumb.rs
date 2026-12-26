@@ -18,6 +18,34 @@ fn thumb_pc_reads_are_the_instruction_address_plus_four() {
     assert_eq!(cpu.regs[0], 0x1008);
 }
 
+/// T32 byte and halfword loads with Rt = 15 are PLD, PLDW, PLI and
+/// unallocated hints (ARM DDI 0406C.d A6.3.8 and A6.3.9). They cannot abort
+/// and do not write the PC.
+#[test]
+fn t32_loads_to_the_pc_of_less_than_a_word_are_hints() {
+    for raw in [
+        0xf891_f000, // PLD [r1]
+        0xf811_f002, // PLD [r1, r2]
+        0xf811_fc04, // PLD [r1, #-4]
+        0xf89f_f008, // PLD [pc, #8]
+        0xf8b1_f000, // PLDW [r1]
+        0xf831_f002, // PLDW [r1, r2]
+        0xf991_f000, // PLI [r1]
+        0xf911_f002, // PLI [r1, r2]
+        0xf9b1_f000, // unallocated hint
+    ] {
+        for base in [0x2001, 0xffff_f001] {
+            let mut cpu = thumb_cpu(0x1000);
+            cpu.cp15.sctlr.set_a(true);
+            cpu.regs[1] = base;
+            let before = cpu.regs;
+            let mut mem = make_mem();
+            completes(Executor::new(&mut cpu, &mut mem).execute(&t32(raw)));
+            assert_eq!(cpu.regs, before, "{raw:#010x}");
+        }
+    }
+}
+
 #[test]
 fn t32_vldr_literal_reads_from_the_aligned_pc_plus_four() {
     // VLDR d0, [pc, #8] at 0x1002: Align(0x1006, 4) + 8 = 0x100c.
@@ -364,6 +392,30 @@ fn t32_ldrd_and_strd_use_the_encoded_second_register() {
         (0xaaaa_aaaa, 0xbbbb_bbbb)
     );
     assert_eq!(exec.cpu.regs[4], 0x3010);
+}
+
+#[test]
+fn t32_halfword_products_accumulate_into_a_register_pair() {
+    // Encodings from LLVM 23.1.1: smlal<x><y> r1, r2, r3, r4. The halfwords
+    // are 0x7fff and -0x8000 in r3, and -2 and 2 in r4.
+    for (raw, want) in [
+        (0xfbc3_1284, 0x1_0000_0000 - 0xfffe), // SMLALBB
+        (0xfbc3_1294, 0x1_0000_0000 + 0xfffe), // SMLALBT
+        (0xfbc3_12a4, 0x1_0001_0000),          // SMLALTB
+        (0xfbc3_12b4, 0xffff_0000u64),         // SMLALTT
+    ] {
+        let mut cpu = thumb_cpu(0x1000);
+        cpu.regs[1] = 0;
+        cpu.regs[2] = 1;
+        cpu.regs[3] = 0x8000_7fff;
+        cpu.regs[4] = 0x0002_fffe;
+        let flags = cpu.cpsr.to_u32();
+        let mut mem = make_mem();
+        completes(Executor::new(&mut cpu, &mut mem).execute(&t32(raw)));
+        let pair = u64::from(cpu.regs[2]) << 32 | u64::from(cpu.regs[1]);
+        assert_eq!(pair, want, "{raw:#010x}");
+        assert_eq!(cpu.cpsr.to_u32(), flags, "{raw:#010x}");
+    }
 }
 
 #[test]

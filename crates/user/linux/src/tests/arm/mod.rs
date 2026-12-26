@@ -31,6 +31,7 @@ use crate::signal::{SIGBUS, SIGILL, SIGSEGV, SIGTRAP, SigInfo, code};
 use crate::syscall::Outcome;
 use crate::syscall::compat::arm::{ARM_NR_BASE, ARM_NR_CACHEFLUSH, ARM_NR_SET_TLS};
 use rax_user_core::image::elf::ElfClass;
+use rax_user_core::mm::CodeChanges;
 
 pub(super) fn put(h: &Harness, at: u64, bytes: &[u8]) {
     h.proc.state.space.write_raw(at, bytes).unwrap();
@@ -419,7 +420,12 @@ fn the_private_calls_set_tls_and_flush_and_the_rest_are_enosys_or_sigill() {
     // cacheflush: [start, end) with zero flags, every page mapped.
     let s = h.scratch;
     let flush = |h: &mut Harness, a: &[u64]| ret(raw(h, u64::from(ARM_NR_CACHEFLUSH), a));
+    let epoch = h.proc.state.space.code_epoch();
     assert_eq!(flush(&mut h, &[s, s + 4096, 0]), 0);
+    assert_eq!(
+        h.proc.state.space.code_changes_since(epoch).0,
+        CodeChanges::Ranges(vec![(s, 4096)])
+    );
     assert_eq!(flush(&mut h, &[s + 8, s + 8, 0]), 0);
     assert_eq!(flush(&mut h, &[s + 8, s, 0]), -i64::from(EINVAL));
     assert_eq!(flush(&mut h, &[s, s + 16, 1]), -i64::from(EINVAL));

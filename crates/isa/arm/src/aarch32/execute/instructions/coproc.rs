@@ -62,6 +62,16 @@ impl<'a, M: ArmMemory> Executor<'a, M> {
                 self.cpu.is_halted = true;
                 return ExecResult::Halt;
             }
+            // CP15DSB, CP15DMB and CP15ISB, the barriers of ARMv6.
+            if opc1 == 0 && reg == 7 && matches!((crm, opc2), (10, 4 | 5) | (5, 4)) {
+                std::sync::atomic::fence(std::sync::atomic::Ordering::SeqCst);
+            }
+            // System control, translation tables, domains, TLB maintenance,
+            // TCM, memory remap, FCSE and the ASID can each change what an
+            // address means.
+            if matches!(reg, 1 | 2 | 3 | 8 | 9 | 10) || reg == 13 && opc2 < 2 {
+                self.cpu.translation_writes = self.cpu.translation_writes.wrapping_add(1);
+            }
             let value = self.reg(t);
             if self.cpu.core_profile().is_pre_v6() {
                 return if self.pre_v6_cp15_write(enc, value) {

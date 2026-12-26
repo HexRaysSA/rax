@@ -35,6 +35,11 @@ mod dsp;
 mod execution;
 mod fp_traps;
 mod memory;
+#[cfg(all(
+    feature = "smir-jit",
+    any(target_arch = "aarch64", target_arch = "x86_64")
+))]
+mod native_admission;
 mod neon;
 mod predicates;
 pub use predicates::*;

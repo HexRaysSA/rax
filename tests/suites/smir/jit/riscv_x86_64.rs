@@ -2096,8 +2096,8 @@ fn production_run_jit_regions_match_interpreter_x86_64() {
         assert_eq!(actual.x(5), 20);
         assert_eq!(actual.pc(), CODE + 80);
         let stats = actual.jit_stats();
-        assert_eq!(stats.cache_entries, 2, "{level:?}");
-        assert_eq!(stats.native_executions, 2, "{level:?}");
+        assert_eq!(stats.cache_entries, 1, "{level:?}");
+        assert_eq!(stats.native_executions, 1, "{level:?}");
         assert_eq!(stats.interpreter_fallbacks, 0, "{level:?}");
     }
 }
@@ -2417,7 +2417,7 @@ fn production_jit_executes_zilsd_pairs_natively() {
             .expect("read x0 pair store");
         assert_eq!(u64::from_le_bytes(stored), 0);
         let stats = actual.jit_stats();
-        assert_eq!(stats.native_executions, 4, "{level:?}");
+        assert_eq!(stats.native_executions, 1, "{level:?}");
         assert_eq!(stats.interpreter_fallbacks, 0, "{level:?}");
     }
 }
@@ -2618,10 +2618,9 @@ fn production_jit_executes_zcmt_table_jumps_natively() {
     assert_eq!(actual.x(6), 0);
     assert_eq!(actual.csr_read(0x017), Ok(DATA));
     assert_eq!(actual.pc(), CODE + 0x400);
-    assert_eq!(actual.jit_stats().native_executions, 2);
+    assert_eq!(actual.jit_stats().native_executions, 1);
     assert_eq!(actual.jit_stats().interpreter_fallbacks, 0);
 
-    let make_cpu = || RiscVCpu::new(config, Box::new(RvMemory::new(0, MEMORY_LEN)));
     let mut expected = make_cpu();
     let mut actual = make_cpu();
     for cpu in [&mut expected, &mut actual] {
@@ -2640,7 +2639,8 @@ fn production_jit_executes_zcmt_table_jumps_natively() {
     assert_eq!(actual.csr_read(0x343), Ok(MEMORY_LEN as u64 - 64 + 32 * 8));
     assert_eq!(actual.x(1), 0xfeed_face);
     assert_eq!(actual.jit_stats().native_executions, 1);
-    assert_eq!(actual.jit_stats().interpreter_fallbacks, 0);
+    // The interpreter raises the fetch fault of the table entry.
+    assert_eq!(actual.jit_stats().interpreter_fallbacks, 1);
 }
 
 #[test]
@@ -2743,7 +2743,8 @@ fn runtime_layout_matches_codegen_offsets() {
         std::mem::offset_of!(RiscVGuestRegs, exit_request_ptr) as i32,
         RiscVGuestRegs::EXIT_REQUEST_PTR_OFFSET
     );
-    assert_eq!(std::mem::size_of::<RiscVGuestRegs>(), 156 * 8);
+    assert_eq!(RiscVGuestRegs::TIME_FN_OFFSET, 174 * 8);
+    assert_eq!(std::mem::size_of::<RiscVGuestRegs>(), 175 * 8);
     assert_eq!(std::mem::size_of::<RiscVAtomicCasResult>(), 2 * 8);
     assert_eq!(std::mem::size_of::<RiscVAtomicResult>(), 2 * 8);
     assert_eq!(std::mem::size_of::<RiscVLoadResult>(), 2 * 8);

@@ -438,7 +438,7 @@ impl Armv6Vcpu {
         permit.commit();
         drop(inner);
         drop(uart);
-        self.clear_jit();
+        self.native.forget_memory();
         // Translation/privilege are derived at the next instruction boundary;
         // decoder and host tracing caches do not contain guest-owned state.
         Ok(())

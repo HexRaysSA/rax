@@ -203,3 +203,42 @@ fn block_merging_never_consumes_the_function_entry() {
             .all(|block| !matches!(block.terminator, Terminator::Unreachable))
     );
 }
+
+/// `0x1000 -> 0x3000 -> 0x2000 -> return`, one operation per block.
+fn chain_with_a_backward_edge(yield_backward_edges: bool) -> SmirFunction {
+    let blocks = [(0x1000, Some(1)), (0x3000, Some(2)), (0x2000, None)];
+    let mut function = SmirFunction::new(FunctionId(0), BlockId(0), 0x1000);
+    function.attrs.yield_backward_edges = yield_backward_edges;
+    for (index, (address, next)) in blocks.into_iter().enumerate() {
+        let mut block = SmirBlock::new(BlockId(index as u32), address);
+        block.push_op(SmirOp::new(
+            OpId(index as u16),
+            address + 4,
+            OpKind::Fence {
+                kind: crate::ir::types::FenceKind::Full,
+            },
+        ));
+        block.set_terminator(match next {
+            Some(target) => Terminator::Branch {
+                target: BlockId(target),
+            },
+            None => Terminator::Return { values: Vec::new() },
+        });
+        function.add_block(block);
+    }
+    function
+}
+
+#[test]
+fn a_merge_never_hides_an_edge_that_may_yield() {
+    let mut free = chain_with_a_backward_edge(false);
+    assert_eq!(block_merging(&mut free), 2);
+
+    // Native code may leave on the edge from 0x3000 to 0x2000. It stays an
+    // edge even though the merged block starts below both addresses.
+    let mut yielding = chain_with_a_backward_edge(true);
+    let stats = optimize_function(&mut yielding, OptLevel::O2);
+    assert_eq!(stats.blocks_merged, 1);
+    let remaining: Vec<u64> = yielding.blocks.iter().map(|block| block.guest_pc).collect();
+    assert_eq!(remaining, [0x1000, 0x2000]);
+}

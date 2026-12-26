@@ -368,11 +368,19 @@ fn decode_inner(bits: u32, pc: u64, bytes: &[u8], unsupported: &mut bool) -> Opt
     } else {
         4
     };
+    // PUSH, POP and their relatives default to 64 bits in 64-bit code and 66
+    // without REX.W narrows them. Near branches are 64-bit there regardless of
+    // prefixes (Intel SDM Vol. 1 §6.4.7).
     let near = if bits == 64 {
-        if ctx.operand_size_override { 2 } else { 8 }
+        if ctx.operand_size_override && !ctx.any_rex_w() {
+            2
+        } else {
+            8
+        }
     } else {
         width
     };
+    let near_branch = if bits == 64 { 8 } else { width };
     let address_bits = if ctx.address_size_override {
         if bits == 16 {
             32
@@ -424,7 +432,7 @@ fn decode_inner(bits: u32, pc: u64, bytes: &[u8], unsupported: &mut bool) -> Opt
             }
             if opcode == 0xc3 || opcode == 0xc2 {
                 out.stack_pointer_increment =
-                    near as i32 + out.operands.first().map_or(0, |o| o.value as i32);
+                    near_branch as i32 + out.operands.first().map_or(0, |o| o.value as i32);
             } else {
                 out.operands_complete = false;
             }
@@ -448,7 +456,7 @@ fn decode_inner(bits: u32, pc: u64, bytes: &[u8], unsupported: &mut bool) -> Opt
                 _ => Flow::Conditional,
             };
             let imm_width = if opcode == 0xe8 || opcode == 0xe9 {
-                near.min(4)
+                near_branch.min(4)
             } else {
                 1
             };
@@ -458,20 +466,19 @@ fn decode_inner(bits: u32, pc: u64, bytes: &[u8], unsupported: &mut bool) -> Opt
             branch_bits = if (0xe0..=0xe3).contains(&opcode) {
                 bits
             } else {
-                near as u32 * 8
+                near_branch as u32 * 8
             };
             if opcode == 0xe8 {
-                out.stack_pointer_increment = -(near as i32);
+                out.stack_pointer_increment = -(near_branch as i32);
             }
         }
         0xfe | 0xff => {
             let group = (ctx.peek_u8().ok()? >> 3) & 7;
-            let operand_width = if opcode == 0xfe {
-                1
-            } else if (2..=6).contains(&group) {
-                near
-            } else {
-                width
+            let operand_width = match group {
+                _ if opcode == 0xfe => 1,
+                2 | 4 => near_branch,
+                3 | 5 | 6 => near,
+                _ => width,
             };
             let (_, _, rm) = modrm(&mut ctx, address_bits, operand_width, bits == 64)?;
             if (opcode == 0xfe && group > 1) || group == 7 {
@@ -493,7 +500,7 @@ fn decode_inner(bits: u32, pc: u64, bytes: &[u8], unsupported: &mut bool) -> Opt
                 _ => Flow::Next,
             };
             if group == 2 || group == 6 {
-                out.stack_pointer_increment = -(near as i32);
+                out.stack_pointer_increment = -(operand_width as i32);
             }
             lockable = group <= 1 && rm.kind == OperandKind::Memory;
             out.operands.push(read_write(rm, true, group <= 1));
@@ -708,7 +715,7 @@ fn decode_inner(bits: u32, pc: u64, bytes: &[u8], unsupported: &mut bool) -> Opt
             &mut ctx,
             address_bits,
             width,
-            near,
+            near_branch,
             &mut out,
             &mut relative,
             &mut branch_bits,

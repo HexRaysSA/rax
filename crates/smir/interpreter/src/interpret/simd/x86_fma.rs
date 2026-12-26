@@ -128,20 +128,15 @@ impl SmirInterpreter {
                 status: 0,
             };
         }
-        if first_zero || second_zero {
-            if accumulator_zero {
-                let negative = if product_negative == accumulator_negative {
-                    product_negative
-                } else {
-                    mode == FpRoundMode::RoundDown
-                };
-                return X86SimdFpResult {
-                    bits: if negative { sign_mask } else { 0 },
-                    status: 0,
-                };
-            }
+        let product_zero = first_zero || second_zero;
+        if product_zero && accumulator_zero {
+            let negative = if product_negative == accumulator_negative {
+                product_negative
+            } else {
+                mode == FpRoundMode::RoundDown
+            };
             return X86SimdFpResult {
-                bits: accumulator,
+                bits: if negative { sign_mask } else { 0 },
                 status: 0,
             };
         }
@@ -150,7 +145,12 @@ impl SmirInterpreter {
         let b = Self::x86_simd_fp_decode(second, format);
         let product_magnitude = a.significand * b.significand;
         let product_exponent = a.exponent + b.exponent;
-        let (negative, magnitude, exponent, sticky) = if accumulator_zero {
+        let (negative, magnitude, exponent, sticky) = if product_zero {
+            // The accumulator is the exact sum, but FTZ also applies to an
+            // exact denormal result.
+            let c = Self::x86_simd_fp_decode(accumulator, format);
+            (accumulator_negative, c.significand, c.exponent, false)
+        } else if accumulator_zero {
             (product_negative, product_magnitude, product_exponent, false)
         } else {
             let c = Self::x86_simd_fp_decode(accumulator, format);
@@ -259,9 +259,24 @@ impl SmirInterpreter {
         };
         let computed =
             Self::x86_simd_fp_fma_non_nan(first, second.bits, accumulator, format, mode, mxcsr);
+        Self::x86_fma_with_denormal_status(computed, status)
+    }
+
+    /// Add the denormal-operand status of the sources to a result. An invalid
+    /// combination of zeros and infinities has a higher priority and preempts
+    /// it (Intel SDM volume 1, section 4.9.2).
+    pub(in crate::interpret) fn x86_fma_with_denormal_status(
+        computed: X86SimdFpResult,
+        denormal: u32,
+    ) -> X86SimdFpResult {
+        let is_invalid = computed.status & 1 != 0;
         X86SimdFpResult {
             bits: computed.bits,
-            status: status | computed.status,
+            status: if is_invalid {
+                computed.status
+            } else {
+                computed.status | denormal
+            },
         }
     }
 
@@ -325,9 +340,6 @@ impl SmirInterpreter {
         let first = if negate_first { first ^ 0x8000 } else { first };
         let computed =
             Self::x86_simd_fp_fma_non_nan(first, second, accumulator, X86_SIMD_F16, mode, mxcsr);
-        X86SimdFpResult {
-            bits: computed.bits,
-            status: status | computed.status,
-        }
+        Self::x86_fma_with_denormal_status(computed, status)
     }
 }

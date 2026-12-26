@@ -3,7 +3,7 @@
 use crate::regalloc::PhysReg;
 use crate::{
     LowerError, X86_GUEST_CPUID_XOP_OFFSET, X86_GUEST_CR0_OFFSET, X86_GUEST_CR4_OFFSET,
-    X86_GUEST_CS_L_OFFSET, X86_GUEST_RFLAGS_OFFSET, X86_GUEST_XCR0_OFFSET,
+    X86_GUEST_RFLAGS_OFFSET, X86_GUEST_XCR0_OFFSET,
 };
 use rax_smir::ir::ops::{OpKind, SmirOp};
 use rax_smir::ir::types::{DispSize, OpWidth};
@@ -16,10 +16,10 @@ pub(crate) fn x86_require_xop_shape_valid(op: &SmirOp) -> bool {
 
 impl X86_64Lowerer {
     /// Continue only while the live guest satisfies every architectural XOP
-    /// enablement condition. Compatibility mode is architecturally valid, but
-    /// the strict x86-64 lifter deliberately deoptimizes it. Any failed #UD or
-    /// #NM condition exits at the source instruction PC; direct replay then
-    /// supplies the exact exception class and priority without committed work.
+    /// enablement condition and has the code size of the function. Any failed
+    /// #UD or #NM condition exits at the source instruction PC; direct replay
+    /// then supplies the exact exception class and priority without committed
+    /// work.
     pub(crate) fn emit_x86_require_xop(&mut self, op: &SmirOp) -> Result<(), LowerError> {
         if !self.jit_fault_deopt_guards {
             return Err(LowerError::UnsupportedOp {
@@ -59,10 +59,7 @@ impl X86_64Lowerer {
             );
         }
         faults.push(self.emit_jcc_placeholder(X86Cond::E));
-        self.code.emit_bytes(&[0x48, 0x83, 0xB8]); // cmp qword [rax+cs_l],0
-        self.code.emit_u32(X86_GUEST_CS_L_OFFSET as u32);
-        self.code.emit_u8(0);
-        faults.push(self.emit_jcc_placeholder(X86Cond::E));
+        faults.push(self.emit_jump_if_code_mode(false));
         {
             let mut emitter = X86Emitter::new(&mut self.code);
             emitter.emit_test_mi_disp(

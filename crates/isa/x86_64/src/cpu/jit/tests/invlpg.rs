@@ -74,7 +74,7 @@ fn observed_translation(vcpu: &mut X86_64Vcpu) -> u64 {
 
 #[test]
 fn direct_invlpg_flushes_a_canonical_translation_but_noncanonical_is_a_true_nop() {
-    for (name, addr, expected_page, expect_decode_flush) in [
+    for (name, addr, expected_page, expect_check) in [
         ("canonical", TEST_VADDR, NEW_PAGE, true),
         (
             "noncanonical",
@@ -87,6 +87,7 @@ fn direct_invlpg_flushes_a_canonical_translation_but_noncanonical_is_a_true_nop(
         seed_stale_translation(&mut vcpu, &memory);
         vcpu.regs.rax = addr;
         let initial_flags = vcpu.regs.rflags;
+        let before = vcpu.mmu.code_generations();
 
         assert!(vcpu.step().expect("direct INVLPG").is_none(), "{name}");
 
@@ -94,16 +95,16 @@ fn direct_invlpg_flushes_a_canonical_translation_but_noncanonical_is_a_true_nop(
         assert_eq!(vcpu.regs.rflags, initial_flags, "{name}");
         assert_eq!(observed_translation(&mut vcpu), expected_page, "{name}");
         assert_eq!(
-            vcpu.decode_cache[X86_64Vcpu::decode_cache_index(0)].bytes_len == 0,
-            expect_decode_flush,
-            "{name}: decode-cache invalidation"
+            vcpu.mmu.code_generations() != before,
+            expect_check,
+            "{name}: regions need a check"
         );
     }
 }
 
 #[test]
 fn native_invlpg_matches_direct_translation_and_cache_invalidation() {
-    for (name, code, addr, apx_enabled, expected_page, expect_cache_flush) in [
+    for (name, code, addr, apx_enabled, expected_page, expect_check) in [
         (
             "canonical",
             &[0x0F, 0x01, 0x38, 0xEB, 0x00, 0xF4][..],
@@ -142,8 +143,15 @@ fn native_invlpg_matches_direct_translation_and_cache_invalidation() {
         let cache_key = (vcpu.regs.rip, vcpu.jit_mode_tag());
         vcpu.jit_cache.insert(cache_key, Some(region.clone()));
         vcpu.jit_hot.insert(0x2000, 7);
-        vcpu.jit_ineligible.insert((0x3000, 0), vec![0xF4]);
-        vcpu.jit_ineligible_dirty.insert((0x3000, 0));
+        assert!(vcpu.jit_source_pages_accessible(&region), "{name}");
+        let is_checked = |vcpu: &X86_64Vcpu| {
+            let context = region
+                .exec_valid_ctx
+                .load(std::sync::atomic::Ordering::Relaxed);
+            let key = vcpu.mmu.jit_exec_validation_key(&vcpu.sregs);
+            key.is_some_and(|(_, _, current)| current == context)
+        };
+        assert!(is_checked(&vcpu), "{name}");
 
         vcpu.jit_run_region_native(&region);
 
@@ -154,15 +162,30 @@ fn native_invlpg_matches_direct_translation_and_cache_invalidation() {
         );
         assert_eq!(vcpu.regs.rflags, initial_flags, "{name}");
         assert_eq!(observed_translation(&mut vcpu), expected_page, "{name}");
-        assert_eq!(vcpu.jit_cache.is_empty(), expect_cache_flush, "{name}");
-        assert_eq!(vcpu.jit_hot.is_empty(), expect_cache_flush, "{name}");
-        assert_eq!(vcpu.jit_ineligible.is_empty(), expect_cache_flush, "{name}");
-        assert_eq!(
-            vcpu.jit_ineligible_dirty.is_empty(),
-            expect_cache_flush,
-            "{name}"
-        );
+        assert_eq!(!is_checked(&vcpu), expect_check, "{name}");
+        // The code is the same, so that the region stays.
+        assert!(vcpu.jit_source_pages_accessible(&region), "{name}");
+        assert!(vcpu.jit_cache.contains_key(&cache_key), "{name}");
+        assert_eq!(vcpu.jit_hot.get(&0x2000), Some(&7), "{name}");
     }
+}
+
+/// 32-bit code adds the segment base and has no non-canonical addresses.
+#[test]
+fn native_invlpg_of_compatibility_mode_invalidates_the_linear_address() {
+    let code = [0x64, 0x0F, 0x01, 0x38, 0xF4]; // invlpg fs:[eax]; hlt
+    let (mut vcpu, memory) = paged_vcpu(&code);
+    seed_stale_translation(&mut vcpu, &memory);
+    vcpu.sregs.cs.l = false;
+    vcpu.sregs.cs.db = true;
+    vcpu.sregs.fs.base = 0x1000;
+    vcpu.regs.rax = TEST_VADDR - 0x1000;
+    let region = vcpu.jit_compile_region().unwrap().unwrap();
+
+    vcpu.jit_run_region_native(&region);
+
+    assert_eq!(vcpu.regs.rip, 4);
+    assert_eq!(observed_translation(&mut vcpu), NEW_PAGE);
 }
 
 #[test]
@@ -184,10 +207,8 @@ fn verified_invlpg_replays_to_the_exact_frontier_after_cache_invalidation() {
     assert_eq!(vcpu.regs.rip, 3, "exact post-INVLPG verification frontier");
     assert_eq!(vcpu.regs.rflags, initial_flags);
     assert_eq!(observed_translation(&mut vcpu), NEW_PAGE);
-    assert!(
-        vcpu.jit_cache.is_empty(),
-        "both native execution and interpreter replay must invalidate cached code"
-    );
+    // The verifier drops the regions if it finds a difference.
+    assert!(vcpu.jit_cache.contains_key(&cache_key));
 }
 
 #[test]

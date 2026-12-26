@@ -49,31 +49,6 @@ impl X86_64Lowerer {
         Ok(())
     }
 
-    pub(crate) fn emit_native_exit(&mut self, resume_pc: u64) {
-        // JIT native-exit stub: record the resume guest PC into `exit_pc` and
-        // return to the trampoline. The state pointer lives at
-        // [rbp+X86_STATE_PTR_AT_RBP] in the enter_native frame; borrow RAX as
-        // scratch via push/pop so no guest register is disturbed.
-        self.code.emit_u8(0x50); // push rax
-        // mov rax, [rbp+state_ptr]
-        self.code.emit_u8(0x48);
-        self.code.emit_u8(0x8B);
-        self.code.emit_u8(0x45);
-        self.code.emit_u8(X86_STATE_PTR_AT_RBP as u8);
-        // mov dword [rax+exit_pc], resume_pc<low32>   (C7 80 <disp32> <imm32>)
-        self.code.emit_u8(0xC7);
-        self.code.emit_u8(0x80);
-        self.code.emit_u32(X86_GUEST_EXIT_PC_OFFSET as u32);
-        self.code.emit_u32(resume_pc as u32);
-        // mov dword [rax+exit_pc+4], resume_pc<high32>
-        self.code.emit_u8(0xC7);
-        self.code.emit_u8(0x80);
-        self.code.emit_u32((X86_GUEST_EXIT_PC_OFFSET + 4) as u32);
-        self.code.emit_u32((resume_pc >> 32) as u32);
-        self.code.emit_u8(0x58); // pop rax
-        self.emit_epilogue_with_ret(None);
-    }
-
     /// x86 encoding (0..31) of an architectural GPR VReg, or Err for a
     /// non-arch / non-GPR operand (so the region bails to the interpreter).
     pub(crate) fn jit_arch_enc(&self, v: VReg) -> Result<u8, LowerError> {

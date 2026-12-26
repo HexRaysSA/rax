@@ -378,7 +378,7 @@ fn jit_umonitor_memory_and_noncanonical_fault_handoffs_are_precise() {
 
 #[cfg(all(feature = "smir-jit", target_arch = "x86_64"))]
 #[test]
-fn jit_waitpkg_memory_mode_and_long_mode_admission_are_fail_closed() {
+fn jit_umonitor_needs_memory_helpers_and_waitpkg_runs_outside_long_mode() {
     let mut monitor = test_vcpu(memory_with_code(&[
         0xF3, 0x0F, 0xAE, 0xF0, 0xEB, 0x00, 0xF4,
     ]));
@@ -391,13 +391,23 @@ fn jit_waitpkg_memory_mode_and_long_mode_admission_are_fail_closed() {
     wait.regs.rcx = 0;
     assert!(wait.jit_compile_region().unwrap().is_some());
 
-    for vcpu in [&mut monitor, &mut wait] {
+    for (name, vcpu) in [("UMONITOR", &mut monitor), ("UMWAIT", &mut wait)] {
         vcpu.sregs.cs.l = false;
         vcpu.sregs.cs.db = true;
+        vcpu.sregs.ds.limit = u32::MAX;
+        vcpu.sregs.ss.db = true;
         vcpu.set_jit_mem(true);
-        assert!(
-            vcpu.jit_compile_region().unwrap().is_none(),
-            "compatibility-mode WAITPKG must remain an interpreter frontier"
+        let before = (vcpu.regs.rax, vcpu.regs.rcx, vcpu.regs.rsp);
+        let region = vcpu
+            .jit_compile_region()
+            .unwrap()
+            .unwrap_or_else(|| panic!("compatibility-mode {name} runs natively"));
+        vcpu.jit_run_region_native(&region);
+        assert_eq!(vcpu.regs.rip, 6, "{name}");
+        assert_eq!(
+            (vcpu.regs.rax, vcpu.regs.rcx, vcpu.regs.rsp),
+            before,
+            "{name}"
         );
     }
 }

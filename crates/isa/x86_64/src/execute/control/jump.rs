@@ -9,8 +9,9 @@ use crate::cpu::{InsnContext, X86_64Vcpu};
 /// Truncate an instruction pointer to the operand-size width: a 16-bit jump
 /// wraps IP within 64 KiB (real/16-bit mode), 32-bit within 4 GiB; 64-bit is
 /// unchanged. Relative jumps use the operand size for the displacement width
-/// and the IP wrap.
-fn mask_ip(ip: u64, op_size: u8) -> u64 {
+/// and the IP wrap. The fall-through address of a conditional jump does not
+/// depend on the operand size.
+pub(super) fn mask_ip(ip: u64, op_size: u8) -> u64 {
     match op_size {
         2 => ip & 0xFFFF,
         4 => ip & 0xFFFF_FFFF,
@@ -58,7 +59,7 @@ pub fn jcc_rel8(vcpu: &mut X86_64Vcpu, ctx: &mut InsnContext, cc: u8) -> Result<
     if vcpu.check_condition(cc) {
         vcpu.regs.rip = mask_ip(taken_target, op_size);
     } else {
-        vcpu.regs.rip = mask_ip(fall_through, op_size);
+        vcpu.regs.rip = fall_through;
     }
     Ok(None)
 }
@@ -78,7 +79,7 @@ pub fn jcc_rel32(vcpu: &mut X86_64Vcpu, ctx: &mut InsnContext, cc: u8) -> Result
     if vcpu.check_condition(cc) {
         vcpu.regs.rip = mask_ip(taken_target, op_size);
     } else {
-        vcpu.regs.rip = mask_ip(fall_through, op_size);
+        vcpu.regs.rip = fall_through;
     }
     Ok(None)
 }
@@ -187,6 +188,8 @@ mod tests {
             evex: None,
             opcode,
             has_lock: false,
+            aligned_operand: false,
+            narrow_address: None,
             boundary_gp: false,
             boundary_fault: None,
         }

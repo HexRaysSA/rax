@@ -2,10 +2,7 @@
 
 use super::*;
 use crate::lower::test_support::host_c_helper_reference;
-use crate::{
-    X86_GUEST_CALL_FN_OFFSET, X86_GUEST_EXIT_PC_OFFSET, X86_GUEST_FS_BASE_OFFSET,
-    X86_GUEST_LOAD_FN_OFFSET,
-};
+use crate::{X86_GUEST_CALL_FN_OFFSET, X86_GUEST_FS_BASE_OFFSET, X86_GUEST_LOAD_FN_OFFSET};
 use rax_smir::ir::X86InstructionBytes;
 
 fn indirect_helper_call(offset: i32) -> Vec<u8> {
@@ -84,10 +81,11 @@ fn memory_indirect_call_loads_target_before_callout_with_precise_fault_pc() {
         "the loaded target must survive in the fixed caller stack slot"
     );
 
-    let mut return_arg = vec![0x48, 0xBA];
-    return_arg.extend_from_slice(&return_pc.to_le_bytes());
-    let mut call_pc_arg = vec![0x48, 0xB9];
-    call_pc_arg.extend_from_slice(&call_pc.to_le_bytes());
+    // Both addresses are below 4 GiB, so `mov r32, imm32` zero-extends them.
+    let mut return_arg = vec![0xBA];
+    return_arg.extend_from_slice(&u32::try_from(return_pc).unwrap().to_le_bytes());
+    let mut call_pc_arg = vec![0xB9];
+    call_pc_arg.extend_from_slice(&u32::try_from(call_pc).unwrap().to_le_bytes());
     assert!(
         bytes
             .windows(return_arg.len())
@@ -118,8 +116,8 @@ fn memory_indirect_call_loads_target_before_callout_with_precise_fault_pc() {
         "target-load fault path must release its caller-owned slot"
     );
 
-    let mut exit_pc_low = vec![0xC7, 0x80];
-    exit_pc_low.extend_from_slice(&(X86_GUEST_EXIT_PC_OFFSET as u32).to_le_bytes());
+    // The exit tail stores EAX as the low half of the exit PC.
+    let mut exit_pc_low = vec![0xB8];
     exit_pc_low.extend_from_slice(&(call_pc as u32).to_le_bytes());
     assert!(
         bytes
@@ -272,7 +270,7 @@ fn memory_indirect_call_lowering_rejects_disabled_helpers_and_virtual_addresses(
 }
 
 #[test]
-fn addr32_call_site_pc_accepts_67h_but_rejects_66h_width_override() {
+fn addr32_call_site_pc_accepts_67h_and_a_redundant_66h() {
     let source = BlockId(3);
     let continuation = BlockId(7);
     let mut lowerer = X86_64Lowerer::new();
@@ -291,10 +289,10 @@ fn addr32_call_site_pc_accepts_67h_but_rejects_66h_width_override() {
         (source, 0x1000),
         X86InstructionBytes::new(&[0x66, 0x67, 0xFF, 0x15, 0, 0, 0, 0]).unwrap(),
     );
-    assert!(matches!(
-        lowerer.jit_call_site_pc(source, continuation),
-        Err(LowerError::UnsupportedOp { .. })
-    ));
+    assert_eq!(
+        lowerer.jit_call_site_pc(source, continuation).unwrap(),
+        0x1000
+    );
 }
 
 #[test]
@@ -335,14 +333,14 @@ fn call_site_pc_requires_exact_instruction_end_provenance() {
 }
 
 #[test]
-fn call_site_pc_rejects_non_64_bit_callout_width_and_malformed_opcode() {
+fn call_site_pc_rejects_lock_and_malformed_opcode() {
     let source = BlockId(3);
     let continuation = BlockId(7);
     let mut lowerer = X86_64Lowerer::new();
     lowerer.block_guest_pcs.insert(continuation, 0x1007);
     lowerer.x86_instruction_bytes.insert(
         (source, 0x1000),
-        X86InstructionBytes::new(&[0x66, 0xFF, 0x15, 0, 0, 0, 0]).unwrap(),
+        X86InstructionBytes::new(&[0xF0, 0xFF, 0x15, 0, 0, 0, 0]).unwrap(),
     );
     assert!(matches!(
         lowerer.jit_call_site_pc(source, continuation),

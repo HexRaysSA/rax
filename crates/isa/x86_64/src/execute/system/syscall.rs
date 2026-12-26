@@ -51,53 +51,32 @@ fn build_ss(selector: u16, dpl: u8) -> Segment {
     }
 }
 
-/// SYSCALL (0x0F 0x05)
-pub fn syscall(vcpu: &mut X86_64Vcpu, ctx: &mut InsnContext) -> Result<Option<VcpuExit>> {
+/// Whether SYSCALL and SYSRET exist in the current mode.
+pub(crate) fn has_syscall(vcpu: &X86_64Vcpu) -> bool {
     let in_long_mode = (vcpu.sregs.efer & EFER_LMA) != 0 && vcpu.sregs.cs.l;
-    if !in_long_mode || (vcpu.sregs.efer & EFER_SCE) == 0 {
-        return vcpu.inject_undefined_instruction();
-    }
+    in_long_mode && (vcpu.sregs.efer & EFER_SCE) != 0
+}
 
-    // Optional fork/clone/vfork tracing — opt-in via RAX_TRACE_FORK so it does
-    // not spam the guest console (the env read is cached after first use).
-    {
-        use std::sync::OnceLock;
-        static TRACE_FORK: OnceLock<bool> = OnceLock::new();
-        if *TRACE_FORK.get_or_init(|| std::env::var_os("RAX_TRACE_FORK").is_some()) {
-            let syscall_nr = vcpu.regs.rax;
-            if syscall_nr == 56 || syscall_nr == 57 || syscall_nr == 58 || syscall_nr == 435 {
-                // 56=clone, 57=fork, 58=vfork, 435=clone3
-                eprintln!(
-                    "[FORK/CLONE] syscall={} (clone=56,fork=57,vfork=58,clone3=435) RIP={:#x}",
-                    syscall_nr, vcpu.regs.rip
-                );
-            }
-        }
+/// Print a system call that creates a process or thread if `RAX_TRACE_FORK` is
+/// set. The variable is read once.
+pub(crate) fn trace_process_creation(syscall_nr: u64, rip: u64) {
+    use std::sync::OnceLock;
+    static TRACE_FORK: OnceLock<bool> = OnceLock::new();
+    if !*TRACE_FORK.get_or_init(|| std::env::var_os("RAX_TRACE_FORK").is_some()) {
+        return;
     }
+    if matches!(syscall_nr, 56 | 57 | 58 | 435) {
+        eprintln!(
+            "[FORK/CLONE] syscall={syscall_nr} (clone=56,fork=57,vfork=58,clone3=435) RIP={rip:#x}"
+        );
+    }
+}
 
-    // Materialize any pending lazy flags BEFORE snapshotting RFLAGS into R11, or
-    // the saved (and later SYSRET-restored) flags would be stale. This also
-    // clears the lazy-op so the kernel entry starts from authoritative RFLAGS.
-    // (Same lazy-flags-staleness class as the IRET fix.)
-    vcpu.materialize_flags();
-    let next_rip = vcpu.regs.rip + ctx.cursor as u64;
+/// The effect of a SYSCALL in front of `next_rip` in a system. The flags must be
+/// materialized.
+pub(crate) fn enter_system_call(vcpu: &mut X86_64Vcpu, next_rip: u64) {
     vcpu.regs.rcx = next_rip;
     vcpu.regs.r11 = vcpu.regs.rflags;
-
-    // User mode: the embedder services the call. Leave the vCPU in the state
-    // the handler's SYSRET would restore (RIP = RCX, RFLAGS from R11 through
-    // the SYSRET mask) and report the trap.
-    if vcpu.user_mode_enabled() {
-        let insn_rip = vcpu.regs.rip;
-        vcpu.regs.rflags = (vcpu.regs.r11 & SYSRET_RFLAGS_MASK) | 0x2;
-        vcpu.regs.rip = next_rip;
-        vcpu.record_user_trap(X86UserTrap::SystemCall {
-            insn: X86SyscallInsn::Syscall,
-            insn_rip,
-        });
-        return Ok(Some(VcpuExit::SystemCall));
-    }
-
     vcpu.regs.rflags &= !vcpu.sregs.fmask;
 
     let star = vcpu.sregs.star;
@@ -107,24 +86,17 @@ pub fn syscall(vcpu: &mut X86_64Vcpu, ctx: &mut InsnContext) -> Result<Option<Vc
     vcpu.sregs.ss = build_ss(ss_selector, 0);
 
     vcpu.regs.rip = vcpu.sregs.lstar;
-    Ok(None)
 }
 
-/// SYSRET (0x0F 0x07)
-pub fn sysret(vcpu: &mut X86_64Vcpu, ctx: &mut InsnContext) -> Result<Option<VcpuExit>> {
-    let in_long_mode = (vcpu.sregs.efer & EFER_LMA) != 0 && vcpu.sregs.cs.l;
-    if !in_long_mode || (vcpu.sregs.efer & EFER_SCE) == 0 {
-        return vcpu.inject_undefined_instruction();
-    }
-
+/// The effect of a SYSRET to 64-bit code or compatibility mode. Returns false
+/// without an effect if the instruction raises #GP(0).
+pub(crate) fn return_from_system_call(vcpu: &mut X86_64Vcpu, is_64: bool) -> bool {
     // SDM Vol. 2B SYSRET operation: #GP(0) when CPL != 0, checked after the
     // #UD conditions and before RCX canonicality.
     let cpl = (vcpu.sregs.cs.selector & 0x3) as u8;
     if cpl != 0 {
-        return raise_gp0(vcpu);
+        return false;
     }
-
-    let is_64 = ctx.rex_w();
 
     let new_rip = if is_64 {
         vcpu.regs.rcx
@@ -132,7 +104,7 @@ pub fn sysret(vcpu: &mut X86_64Vcpu, ctx: &mut InsnContext) -> Result<Option<Vcp
         (vcpu.regs.rcx as u32) as u64
     };
     if is_64 && !is_canonical_48(new_rip) {
-        return raise_gp0(vcpu);
+        return false;
     }
 
     vcpu.regs.rip = new_rip;
@@ -151,5 +123,50 @@ pub fn sysret(vcpu: &mut X86_64Vcpu, ctx: &mut InsnContext) -> Result<Option<Vcp
     let ss_selector = base_selector.wrapping_add(8) | 0x3;
     vcpu.sregs.cs = build_cs(cs_selector, 3, is_64, !is_64);
     vcpu.sregs.ss = build_ss(ss_selector, 3);
+    true
+}
+
+/// SYSCALL (0x0F 0x05)
+pub fn syscall(vcpu: &mut X86_64Vcpu, ctx: &mut InsnContext) -> Result<Option<VcpuExit>> {
+    if !has_syscall(vcpu) {
+        return vcpu.inject_undefined_instruction();
+    }
+    trace_process_creation(vcpu.regs.rax, vcpu.regs.rip);
+
+    // Materialize any pending lazy flags BEFORE snapshotting RFLAGS into R11, or
+    // the saved (and later SYSRET-restored) flags would be stale. This also
+    // clears the lazy-op so the kernel entry starts from authoritative RFLAGS.
+    // (Same lazy-flags-staleness class as the IRET fix.)
+    vcpu.materialize_flags();
+    let next_rip = vcpu.regs.rip + ctx.cursor as u64;
+
+    // User mode: the embedder services the call. Leave the vCPU in the state
+    // the handler's SYSRET would restore (RIP = RCX, RFLAGS from R11 through
+    // the SYSRET mask) and report the trap.
+    if vcpu.user_mode_enabled() {
+        let insn_rip = vcpu.regs.rip;
+        vcpu.regs.rcx = next_rip;
+        vcpu.regs.r11 = vcpu.regs.rflags;
+        vcpu.regs.rflags = (vcpu.regs.r11 & SYSRET_RFLAGS_MASK) | 0x2;
+        vcpu.regs.rip = next_rip;
+        vcpu.record_user_trap(X86UserTrap::SystemCall {
+            insn: X86SyscallInsn::Syscall,
+            insn_rip,
+        });
+        return Ok(Some(VcpuExit::SystemCall));
+    }
+
+    enter_system_call(vcpu, next_rip);
+    Ok(None)
+}
+
+/// SYSRET (0x0F 0x07)
+pub fn sysret(vcpu: &mut X86_64Vcpu, ctx: &mut InsnContext) -> Result<Option<VcpuExit>> {
+    if !has_syscall(vcpu) {
+        return vcpu.inject_undefined_instruction();
+    }
+    if !return_from_system_call(vcpu, ctx.rex_w()) {
+        return raise_gp0(vcpu);
+    }
     Ok(None)
 }

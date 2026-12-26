@@ -1,4 +1,6 @@
 use super::super::*;
+use super::fast_tlb_vector::VectorMemAccess;
+use rax_smir::abi::x86_64::{X86_JIT_VECTOR_LOAD_CLEAR, X86_JIT_VECTOR_LOAD_PLAIN_RAM};
 
 impl X86_64Lowerer {
     /// Lower one architectural XMM/YMM/ZMM memory transfer through the vCPU
@@ -86,6 +88,13 @@ impl X86_64Lowerer {
         )
     }
 
+    /// Transfer `size` bytes between guest memory and one vector slot of
+    /// `GuestRegs`, or the transfer slot `X86_JIT_VECTOR_SCRATCH_INDEX`. After
+    /// a transfer through that slot the state also holds every host-resident
+    /// vector register, so that a caller can borrow registers and restore them
+    /// from the state.
+    ///
+    /// A hit in the inline TLB of 64-bit code completes without a call.
     pub(crate) fn emit_jit_vector_mem_helper(
         &mut self,
         guest_pc: u64,
@@ -96,6 +105,120 @@ impl X86_64Lowerer {
         zero_upper: bool,
         preserve_vectors: bool,
     ) -> Result<(), LowerError> {
+        let access = VectorMemAccess {
+            guest_pc,
+            is_load,
+            index,
+            size,
+            alignment: 1,
+            zero_upper,
+            preserve_vectors,
+            publish: true,
+            plain_ram: false,
+        };
+        self.emit_vector_mem_access(access, addr)
+    }
+
+    /// Load `size` bytes like [`Self::emit_jit_vector_mem_helper`] from an
+    /// address with this alignment, or 1, and clear the slot above them.
+    pub(crate) fn emit_jit_aligned_vector_load(
+        &mut self,
+        guest_pc: u64,
+        index: u8,
+        addr: &Address,
+        size: u32,
+        alignment: u8,
+    ) -> Result<(), LowerError> {
+        let access = VectorMemAccess {
+            guest_pc,
+            is_load: true,
+            index,
+            size,
+            alignment,
+            zero_upper: true,
+            preserve_vectors: true,
+            publish: true,
+            plain_ram: false,
+        };
+        self.emit_vector_mem_access(access, addr)
+    }
+
+    /// Fuse the alignment check of a move between a complete vector register
+    /// and memory with its access.
+    pub(super) fn try_lower_jit_aligned_vector_move(
+        &mut self,
+        block: &SmirBlock,
+        index: usize,
+    ) -> Result<Option<usize>, LowerError> {
+        let [check, access, ..] = &block.ops[index..] else {
+            return Ok(None);
+        };
+        let OpKind::X86CheckAlignment { addr, alignment } = &check.kind else {
+            return Ok(None);
+        };
+        let (is_load, vector, target, width) = match &access.kind {
+            OpKind::VLoad { dst, addr, width } => (true, *dst, addr, *width),
+            OpKind::VStore { src, addr, width } => (false, *src, addr, *width),
+            _ => return Ok(None),
+        };
+        let Some(index) = Self::x86_vector_state_index(vector, width) else {
+            return Ok(None);
+        };
+        if access.guest_pc != check.guest_pc
+            || target != addr
+            || width.bytes() != u32::from(*alignment)
+        {
+            return Ok(None);
+        }
+        let access = VectorMemAccess {
+            guest_pc: check.guest_pc,
+            is_load,
+            index,
+            size: width.bytes(),
+            alignment: *alignment,
+            zero_upper: is_load && !matches!(access.x86_hint, Some(X86OpHint::SseMov { .. })),
+            preserve_vectors: true,
+            publish: true,
+            plain_ram: false,
+        };
+        self.emit_vector_mem_access(access, addr)?;
+        Ok(Some(2))
+    }
+
+    /// Emit one vector memory transfer, inline where possible.
+    pub(in super::super) fn emit_vector_mem_access(
+        &mut self,
+        access: VectorMemAccess,
+        addr: &Address,
+    ) -> Result<(), LowerError> {
+        if self.try_emit_inline_vector_access(access, addr)? {
+            return Ok(());
+        }
+        self.emit_unpark_flags();
+        self.emit_vector_mem_slow_path(&access, addr)
+    }
+
+    /// Publish the guest registers, call the vector memory helper and reload.
+    /// A failed access restores the registers and leaves at `guest_pc`.
+    pub(super) fn emit_vector_mem_slow_path(
+        &mut self,
+        access: &VectorMemAccess,
+        addr: &Address,
+    ) -> Result<(), LowerError> {
+        let VectorMemAccess {
+            guest_pc,
+            is_load,
+            index,
+            size,
+            alignment,
+            zero_upper,
+            preserve_vectors,
+            plain_ram,
+            ..
+        } = *access;
+        if alignment > 1 {
+            self.emit_x86_check_alignment(guest_pc, addr, alignment)?;
+        }
         self.code.emit_u8(0x50); // push guest RAX
         self.emit_load_state_ptr_rax();
         self.code.emit_u8(0x9C); // pushfq; stack remains 16-byte aligned
@@ -112,8 +235,10 @@ impl X86_64Lowerer {
         self.code.emit_u32(size);
         if is_load {
             self.code.emit_u8(0x41);
-            self.code.emit_u8(0xB8); // mov r8d, zero_upper
-            self.code.emit_u32(u32::from(zero_upper));
+            self.code.emit_u8(0xB8); // mov r8d, flags
+            let clear = u32::from(zero_upper) * X86_JIT_VECTOR_LOAD_CLEAR;
+            let restricted = u32::from(plain_ram) * X86_JIT_VECTOR_LOAD_PLAIN_RAM;
+            self.code.emit_u32(clear | restricted);
         }
         self.emit_host_c_helper_call(if is_load {
             X86_GUEST_VEC_LOAD_FN_OFFSET as u32

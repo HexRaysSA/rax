@@ -304,7 +304,7 @@ fn jit_tbm_guard_is_dynamic_precise_and_noncommitting() {
 }
 
 #[test]
-fn jit_tbm_compatibility_mode_replays_direct_wig_semantics() {
+fn jit_tbm_in_32_bit_code_ignores_xop_w() {
     let mut code = map9_register(0x02, 6, 0, 3, true);
     code.push(0xF4);
     let source = 0x0123_4567_89AB_CDEF_u64;
@@ -322,23 +322,16 @@ fn jit_tbm_compatibility_mode_replays_direct_wig_semantics() {
     jit.set_jit_call(false);
 
     assert!(
-        jit.jit_try_block().expect("compile guarded TBM region"),
-        "the compatibility-mode guard must form a precise native frontier"
+        jit.jit_try_block().expect("compile the TBM region"),
+        "32-bit code must have a native region"
     );
-    let guarded = jit.get_regs().unwrap();
-    assert_eq!(guarded.rip, LOAD_ADDR);
-    assert_eq!(guarded.rax, regs.rax);
-    assert_eq!(guarded.rbx, source);
-    assert_eq!(guarded.rflags, regs.rflags);
-
-    assert!(jit.step().expect("replay compatibility-mode TBM").is_none());
-    let replayed = jit.get_regs().unwrap();
+    let result = jit.get_regs().unwrap();
     let source32 = source as u32;
     assert_eq!(
-        replayed.rax,
+        result.rax,
         u64::from(source32 | !source32.wrapping_add(1)),
-        "XOP.W=1 must remain WIG outside 64-bit mode"
+        "XOP.W must have no effect outside 64-bit mode"
     );
-    assert_eq!(replayed.rbx, source);
-    assert_eq!(replayed.rip, LOAD_ADDR + 5);
+    assert_eq!(result.rbx, source);
+    assert_eq!(result.rip, LOAD_ADDR + 5);
 }

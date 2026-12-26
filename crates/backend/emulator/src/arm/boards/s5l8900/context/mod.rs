@@ -90,6 +90,7 @@ impl S5L8900Vcpu {
             self.boot_clock.resume_at(boot_now)?;
             let heartbeat_now = self.heartbeat_clock.capture_time();
             self.heartbeat_clock.resume_at(heartbeat_now)?;
+            self.native.forget_memory();
         }
         Ok(())
     }
@@ -234,6 +235,7 @@ impl S5L8900Vcpu {
         candidate
             .heartbeat_clock
             .bind_publication_epoch(epoch.clone())?;
+        candidate.set_coordinated_jit(self.native.is_allowed());
         candidate.checkpoint_publication = Some(PreparedPublication {
             epoch,
             uart: self.uart.get().cloned().zip(saved_uart),

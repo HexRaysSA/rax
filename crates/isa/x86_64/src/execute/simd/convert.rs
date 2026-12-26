@@ -329,7 +329,7 @@ pub fn cvtsi2ss(vcpu: &mut X86_64Vcpu, ctx: &mut InsnContext) -> Result<Option<V
     let xmm_dst = reg as usize;
 
     // Check REX.W for 64-bit vs 32-bit source
-    let is_64bit = ctx.rex.map_or(false, |r| r & 0x08 != 0);
+    let is_64bit = ctx.any_rex_w();
 
     let value = if is_memory {
         if is_64bit {
@@ -363,7 +363,7 @@ pub fn cvtsi2sd(vcpu: &mut X86_64Vcpu, ctx: &mut InsnContext) -> Result<Option<V
     let xmm_dst = reg as usize;
 
     // Check REX.W for 64-bit vs 32-bit source
-    let is_64bit = ctx.rex.map_or(false, |r| r & 0x08 != 0);
+    let is_64bit = ctx.any_rex_w();
 
     let value = if is_memory {
         if is_64bit {
@@ -395,7 +395,7 @@ pub fn cvtss2si(vcpu: &mut X86_64Vcpu, ctx: &mut InsnContext) -> Result<Option<V
     let (reg, rm, is_memory, addr, _) = vcpu.decode_modrm(ctx)?;
 
     // Check REX.W for 64-bit vs 32-bit destination
-    let is_64bit = ctx.rex.map_or(false, |r| r & 0x08 != 0);
+    let is_64bit = ctx.any_rex_w();
 
     // Read 32-bit float from source
     let src = if is_memory {
@@ -425,7 +425,7 @@ pub fn cvtsd2si(vcpu: &mut X86_64Vcpu, ctx: &mut InsnContext) -> Result<Option<V
     let (reg, rm, is_memory, addr, _) = vcpu.decode_modrm(ctx)?;
 
     // Check REX.W for 64-bit vs 32-bit destination
-    let is_64bit = ctx.rex.map_or(false, |r| r & 0x08 != 0);
+    let is_64bit = ctx.any_rex_w();
 
     // Read 64-bit double from source
     let src = if is_memory {
@@ -455,7 +455,7 @@ pub fn cvttss2si(vcpu: &mut X86_64Vcpu, ctx: &mut InsnContext) -> Result<Option<
     let (reg, rm, is_memory, addr, _) = vcpu.decode_modrm(ctx)?;
 
     // Check REX.W for 64-bit vs 32-bit destination
-    let is_64bit = ctx.rex.map_or(false, |r| r & 0x08 != 0);
+    let is_64bit = ctx.any_rex_w();
 
     // Read 32-bit float from source
     let src = if is_memory {
@@ -485,7 +485,7 @@ pub fn cvttsd2si(vcpu: &mut X86_64Vcpu, ctx: &mut InsnContext) -> Result<Option<
     let (reg, rm, is_memory, addr, _) = vcpu.decode_modrm(ctx)?;
 
     // Check REX.W for 64-bit vs 32-bit destination
-    let is_64bit = ctx.rex.map_or(false, |r| r & 0x08 != 0);
+    let is_64bit = ctx.any_rex_w();
 
     // Read 64-bit double from source
     let src = if is_memory {
@@ -689,76 +689,96 @@ pub fn cvttpd2pi(vcpu: &mut X86_64Vcpu, ctx: &mut InsnContext) -> Result<Option<
 // Helper functions for float-to-int conversions
 // =============================================================================
 
+/// Truncate `value` to an `i32`. A NaN and a result out of range give the
+/// integer indefinite value (Intel SDM Vol. 1 §11.5.2.1).
+pub(crate) fn truncate_to_int32(value: f64) -> i32 {
+    const LIMIT: f64 = 2_147_483_648.0;
+    if (-LIMIT..LIMIT).contains(&value.trunc()) {
+        value as i32
+    } else {
+        i32::MIN
+    }
+}
+
+/// Truncate `value` to an `i64` like [`truncate_to_int32`].
+pub(crate) fn truncate_to_int64(value: f64) -> i64 {
+    const LIMIT: f64 = 9_223_372_036_854_775_808.0;
+    if (-LIMIT..LIMIT).contains(&value) {
+        value as i64
+    } else {
+        i64::MIN
+    }
+}
+
 /// Convert f32 to i32 with rounding to nearest even (default MXCSR mode)
 fn float_to_int32_round(f: f32) -> i32 {
-    if f.is_nan() || f.is_infinite() || f > i32::MAX as f32 || f < i32::MIN as f32 {
-        // Return 0x80000000 for out-of-range/special values (per Intel spec)
-        i32::MIN
-    } else {
-        // Round to nearest even
-        f.round_ties_even() as i32
-    }
+    double_to_int32_round(f.into())
 }
 
 /// Convert f32 to i32 with truncation
 fn float_to_int32_trunc(f: f32) -> i32 {
-    if f.is_nan() || f.is_infinite() || f > i32::MAX as f32 || f < i32::MIN as f32 {
-        i32::MIN
-    } else {
-        f.trunc() as i32
-    }
+    truncate_to_int32(f.into())
 }
 
 /// Convert f32 to i64 with rounding to nearest even
 fn float_to_int64_round(f: f32) -> i64 {
-    if f.is_nan() || f.is_infinite() || f > i64::MAX as f32 || f < i64::MIN as f32 {
-        i64::MIN
-    } else {
-        f.round_ties_even() as i64
-    }
+    double_to_int64_round(f.into())
 }
 
 /// Convert f32 to i64 with truncation
 fn float_to_int64_trunc(f: f32) -> i64 {
-    if f.is_nan() || f.is_infinite() || f > i64::MAX as f32 || f < i64::MIN as f32 {
-        i64::MIN
-    } else {
-        f.trunc() as i64
-    }
+    truncate_to_int64(f.into())
 }
 
 /// Convert f64 to i32 with rounding to nearest even
 fn double_to_int32_round(d: f64) -> i32 {
-    if d.is_nan() || d.is_infinite() || d > i32::MAX as f64 || d < i32::MIN as f64 {
-        i32::MIN
-    } else {
-        d.round_ties_even() as i32
-    }
+    truncate_to_int32(d.round_ties_even())
 }
 
 /// Convert f64 to i32 with truncation
 fn double_to_int32_trunc(d: f64) -> i32 {
-    if d.is_nan() || d.is_infinite() || d > i32::MAX as f64 || d < i32::MIN as f64 {
-        i32::MIN
-    } else {
-        d.trunc() as i32
-    }
+    truncate_to_int32(d)
 }
 
 /// Convert f64 to i64 with rounding to nearest even
 fn double_to_int64_round(d: f64) -> i64 {
-    if d.is_nan() || d.is_infinite() || d > i64::MAX as f64 || d < i64::MIN as f64 {
-        i64::MIN
-    } else {
-        d.round_ties_even() as i64
-    }
+    truncate_to_int64(d.round_ties_even())
 }
 
 /// Convert f64 to i64 with truncation
 fn double_to_int64_trunc(d: f64) -> i64 {
-    if d.is_nan() || d.is_infinite() || d > i64::MAX as f64 || d < i64::MIN as f64 {
-        i64::MIN
-    } else {
-        d.trunc() as i64
+    truncate_to_int64(d)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn conversions_accept_every_value_whose_result_is_in_range() {
+        for (value, truncated, rounded) in [
+            (2_147_483_647.0, i32::MAX, i32::MAX),
+            (2_147_483_647.25, i32::MAX, i32::MAX),
+            (2_147_483_647.5, i32::MAX, i32::MIN),
+            (2_147_483_648.0, i32::MIN, i32::MIN),
+            (-2_147_483_648.75, i32::MIN, i32::MIN),
+            (-2_147_483_647.5, -i32::MAX, i32::MIN),
+            (f64::NAN, i32::MIN, i32::MIN),
+            (f64::INFINITY, i32::MIN, i32::MIN),
+            (0.5, 0, 0),
+            (1.5, 1, 2),
+            (-1.5, -1, -2),
+        ] {
+            assert_eq!(double_to_int32_trunc(value), truncated, "{value}");
+            assert_eq!(double_to_int32_round(value), rounded, "{value}");
+        }
+        assert_eq!(float_to_int32_trunc(2_147_483_648.0), i32::MIN);
+        assert_eq!(float_to_int32_round(2_147_483_520.0), 2_147_483_520);
+        assert_eq!(float_to_int64_trunc(9_223_372_036_854_775_808.0), i64::MIN);
+        assert_eq!(
+            double_to_int64_round(-9_223_372_036_854_775_808.0),
+            i64::MIN
+        );
+        assert_eq!(double_to_int64_trunc(9_007_199_254_740_993.0), 1 << 53);
     }
 }

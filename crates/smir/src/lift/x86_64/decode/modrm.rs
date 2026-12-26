@@ -75,8 +75,9 @@ pub(crate) fn decode_modrm(
     let reg_field = (modrm >> 3) & 0x07;
     let rm_field = modrm & 0x07;
 
-    let reg = reg_field | prefix.rex_r();
-    let rm = rm_field | prefix.rex_b();
+    let fifth_bit = |high: bool| if high { 16 } else { 0 };
+    let reg = reg_field | prefix.rex_r() | fifth_bit(prefix.evex_gpr_reg_high);
+    let rm = rm_field | prefix.rex_b() | fifth_bit(prefix.evex_gpr_rm_high);
     let memory_base_high = if prefix.evex_mem_base_high { 16 } else { 0 };
     let memory_index_high = if prefix.evex_mem_index_high { 16 } else { 0 };
 

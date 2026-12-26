@@ -140,10 +140,10 @@ fn assert_exact_replay_without_upper_clear(code: &[u8], bytes: &[u8]) {
         .collect();
     assert_eq!(positions.len(), 1, "source={bytes:02X?}");
     let suffix = &code[positions[0] + bytes.len()..];
-    // emit_avx_ymm16_state_backed_upper_clear begins with pushfq, push rax,
+    // emit_avx_ymm16_state_backed_upper_clear begins with push rax,
     // mov rax,[rbp+state]. Legacy ROUND must preserve YMM[255:128].
     assert!(
-        !suffix.starts_with(&[0x9C, 0x50, 0x48, 0x8B, 0x45]),
+        !suffix.starts_with(&[0x50, 0x48, 0x8B, 0x45]),
         "source={bytes:02X?}"
     );
 }

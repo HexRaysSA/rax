@@ -4,7 +4,8 @@
 //! their images, connects the I/O workers and the interrupt sink, and captures
 //! and restores the whole set.
 use crate::config::StorageConfig;
-use crate::machine::x86_64::pc::pci::{AHCI_PCI_IRQ, Endpoints, GuestDmaMem, NVME_PCI_IRQ};
+use crate::machine::x86_64::pc::pci::{AHCI_PCI_IRQ, Endpoints, NVME_PCI_IRQ};
+use crate::memory::reservations::DeviceMemory;
 use rax_core::error::{Error, Result};
 use rax_devices::audio::ac97;
 use rax_devices::network::e1000;
@@ -174,11 +175,10 @@ impl PciDevices {
                 net.restore_checkpoint(state.e1000).map_err(state_error)?;
                 let mut usb = uhci::Uhci::new(0);
                 usb.restore_checkpoint(state.uhci).map_err(state_error)?;
-                let mut n =
-                    nvme::NvmeController::new(0, GuestDmaMem(self.memory.clone()), Vec::new());
+                let memory = DeviceMemory::new(self.memory.clone());
+                let mut n = nvme::NvmeController::new(0, memory.clone(), Vec::new());
                 n.restore_checkpoint(state.nvme).map_err(state_error)?;
-                let mut a =
-                    ahci::AhciController::new(0, GuestDmaMem(self.memory.clone()), Vec::new());
+                let mut a = ahci::AhciController::new(0, memory, Vec::new());
                 a.restore_checkpoint(state.ahci).map_err(state_error)?;
                 let mut audio = ac97::Ac97::new();
                 audio.restore_checkpoint(state.ac97).map_err(state_error)?;

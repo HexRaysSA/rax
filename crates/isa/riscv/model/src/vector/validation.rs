@@ -131,6 +131,17 @@ fn validate_narrowing(cpu: &VectorUnit<'_>, insn: &Insn) -> Result<(), Trap> {
     if destination.overlaps(source) && destination.first != source.first {
         return Err(illegal(insn));
     }
+
+    let has_vector_amount =
+        insn.funct3 == 0b000 && matches!(insn.op, Op::Vnsrl | Op::Vnsra | Op::Vnclipu | Op::Vnclip);
+    if has_vector_amount {
+        // The shift amounts have the narrow EEW, so they cannot share a
+        // register with the wide source.
+        let amounts = RegisterGroup::for_emul(insn.rs1, lmul).ok_or_else(|| illegal(insn))?;
+        if amounts.overlaps(source) {
+            return Err(illegal(insn));
+        }
+    }
     Ok(())
 }
 
@@ -540,12 +551,14 @@ pub(super) fn validate(cpu: &VectorUnit<'_>, insn: &Insn, vm: bool) -> Result<()
         Op::VmvXS | Op::VmvSX | Op::VfmvFS | Op::VfmvSF if !vm => {
             return Err(illegal(insn));
         }
-        Op::Vmerge if vm => {
-            // vmv.v.v/vx/vi share the vmerge encoding. The vm=1 move forms
-            // reserve vs2 and require that field to encode v0.
+        Op::Vmerge | Op::Vfmerge if vm => {
+            // vmv.v.v/vx/vi share the vmerge encoding and vfmv.v.f shares the
+            // vfmerge encoding. The vm=1 move forms reserve vs2 and require
+            // that field to encode v0.
             if insn.rs2 != 0 {
                 return Err(illegal(insn));
             }
+            validate_same_width_integer_alu(cpu, insn, 0b000)?;
         }
         Op::Vmsbf | Op::Vmsif | Op::Vmsof => {
             if cpu.vstart != 0 || insn.rd == insn.rs2 || (!vm && insn.rd == 0) {
@@ -575,6 +588,19 @@ pub(super) fn validate(cpu: &VectorUnit<'_>, insn: &Insn, vm: bool) -> Result<()
             validate_same_width_unary(cpu, insn)?;
         }
         Op::Vrgather | Op::Vrgatherei16 => validate_gather(cpu, insn)?,
+        // `validate_slide_up` has the same rule for the destination. `vs1` is a
+        // single mask register, which must not be a part of it either.
+        Op::Vcompress => {
+            validate_slide_up(cpu, insn)?;
+            let mask = RegisterGroup {
+                first: insn.rs1,
+                count: 1,
+            };
+            let destination = same_width_group(cpu, insn, insn.rd)?;
+            if !vm || cpu.vstart != 0 || destination.overlaps(mask) {
+                return Err(illegal(insn));
+            }
+        }
         Op::Vadd
         | Op::Vsub
         | Op::Vrsub
@@ -603,7 +629,11 @@ pub(super) fn validate(cpu: &VectorUnit<'_>, insn: &Insn, vm: bool) -> Result<()
         | Op::Vdivu
         | Op::Vdiv
         | Op::Vremu
-        | Op::Vrem => validate_same_width_integer_alu(cpu, insn, 0b010)?,
+        | Op::Vrem
+        | Op::Vmacc
+        | Op::Vnmsac
+        | Op::Vmadd
+        | Op::Vnmsub => validate_same_width_integer_alu(cpu, insn, 0b010)?,
         Op::Vaaddu | Op::Vaadd | Op::Vasubu | Op::Vasub => {
             validate_same_width_integer_alu(cpu, insn, 0b010)?;
         }
@@ -637,6 +667,7 @@ pub(super) fn validate(cpu: &VectorUnit<'_>, insn: &Insn, vm: bool) -> Result<()
         | Op::Vfnmsub => validate_same_width_integer_alu(cpu, insn, 0b001)?,
         Op::Vfrsub
         | Op::Vfrdiv
+        | Op::Vfmerge
         | Op::Vfsqrt
         | Op::Vfclass
         | Op::Vfrsqrt7

@@ -254,8 +254,10 @@ fn open_internal(
             .map_err(|_| RaxStatus::Map)?,
     );
 
-    let translation = arch::is_user(mode)
-        .then(|| Arc::new(RegionTranslation::new(vec![(mem_base, mem_size, perms)])));
+    let translation = arch::is_user(mode).then(|| {
+        let regions = vec![(mem_base, mem_size, perms)];
+        Arc::new(RegionTranslation::new(regions, mem.clone()))
+    });
     let mut vcpu = arch::build_vcpu(arch, mode, mem.clone(), riscv_config, translation.as_ref())
         .map_err(|_| RaxStatus::Backend)?;
 

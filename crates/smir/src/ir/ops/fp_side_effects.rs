@@ -1,7 +1,7 @@
 //! Floating-point status/trap side-effect classification.
 
 use super::{OpKind, X86SatFpFormat, x86_sat_fp_to_int_controls, x86_sat_fp_to_int_widths};
-use crate::ir::types::{FpRoundMode, OpWidth, VecElementType, X86FpBinaryOp};
+use crate::ir::types::{FpRoundMode, OpWidth, VecElementType, VecUnaryOp, X86FpBinaryOp};
 
 impl OpKind {
     /// Even a class test or library FMA can cause a post-commit trap
@@ -30,14 +30,53 @@ impl OpKind {
         }
     }
 
+    /// Generic floating-point operations, which the Arm lifters use. Each of
+    /// them can set a cumulative exception bit of `FPSR`. Copies, sign changes
+    /// and x86 estimates cannot.
+    fn accumulates_fp_exceptions(&self) -> bool {
+        match self {
+            OpKind::FAdd { .. }
+            | OpKind::FSub { .. }
+            | OpKind::FMul { .. }
+            | OpKind::FDiv { .. }
+            | OpKind::FFma { .. }
+            | OpKind::FSqrt { .. }
+            | OpKind::FMin { .. }
+            | OpKind::FMax { .. }
+            | OpKind::FCmp { .. }
+            | OpKind::FConvert { .. }
+            | OpKind::IntToFp { .. }
+            | OpKind::FpToInt { .. }
+            | OpKind::FRound { .. }
+            | OpKind::VUnary {
+                op: VecUnaryOp::FSqrt,
+                ..
+            } => true,
+            OpKind::VAdd { elem, .. }
+            | OpKind::VSub { elem, .. }
+            | OpKind::VMul { elem, .. }
+            | OpKind::VDiv { elem, .. }
+            | OpKind::VMin { elem, .. }
+            | OpKind::VMax { elem, .. }
+            | OpKind::VFma { elem, .. }
+            | OpKind::VFMinMaxNm { elem, .. }
+            | OpKind::VCmp { elem, .. }
+            | OpKind::VReduce { elem, .. } => matches!(
+                elem,
+                VecElementType::F16 | VecElementType::F32 | VecElementType::F64
+            ),
+            _ => false,
+        }
+    }
+
     /// Return whether execution can update architectural floating-point status
     /// or request a floating-point exception independently of the data result.
-    pub(super) fn has_fp_status_side_effects(&self) -> bool {
-        if self.is_hexagon_fp() {
+    pub(crate) fn has_fp_status_side_effects(&self) -> bool {
+        if self.is_hexagon_fp() || self.accumulates_fp_exceptions() {
             return true;
         }
         match self {
-            OpKind::ArmSimdSaturating(_) => return true,
+            OpKind::ArmSimdSaturating(_) | OpKind::ArmHost(_) => return true,
             OpKind::ArmSimdLong(operation) => {
                 return !operation.shape_valid() || operation.updates_qc();
             }

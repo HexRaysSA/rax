@@ -483,8 +483,15 @@ fn pauth_c_api_native_loop_reports_precise_fpac_after_actual_native_entries() {
     use crate::user::{RaxExceptionInfo, rax_emu_last_exception};
     let mut cases = 0;
     for (algorithm, signed) in [(1, 0xa02d_0000_0000_0000u64), (2, 0xf916_0000_0000_0000)] {
-        for key in 0..4u32 {
+        // A hook for all addresses makes the engine execute single steps, in
+        // which a hot AUT is native. Without it, the loop is a native region.
+        for (key, single_steps) in (0..4u32).flat_map(|key| [(key, true), (key, false)]) {
             let engine = small_arm64_mode(RAX_MODE_64 | crate::arch::RAX_MODE_USER);
+            if single_steps {
+                let (all, user) = (Some(ignore as _), ptr::null_mut());
+                let status = rax_hook_add_code(engine, 1, 0, all, user, ptr::null_mut());
+                assert_eq!(status, RaxStatus::Ok);
+            }
             let config = RaxArm64PauthConfig {
                 size: 32,
                 features: 3,
@@ -544,7 +551,7 @@ fn pauth_c_api_native_loop_reports_precise_fpac_after_actual_native_entries() {
                 };
                 assert_eq!(
                     vcpu.native_pauth_entry_count(),
-                    65,
+                    if single_steps { 65 } else { 0 },
                     "algorithm={algorithm} key={key}"
                 );
                 let mut exception = RaxExceptionInfo::default();
@@ -575,8 +582,11 @@ fn pauth_c_api_native_loop_reports_precise_fpac_after_actual_native_entries() {
             cases += 1;
         }
     }
-    assert_eq!(cases, 8);
+    assert_eq!(cases, 16);
 }
+
+#[cfg(all(feature = "jit", target_arch = "aarch64"))]
+extern "C" fn ignore(_: *mut Engine, _: u64, _: u32, _: *mut c_void) {}
 
 #[test]
 fn actual_legacy_format_four_fixture_remains_readable() {

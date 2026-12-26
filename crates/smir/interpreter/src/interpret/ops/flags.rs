@@ -5,6 +5,26 @@ use crate::interpret::*;
 use rax_smir::ir::memory::{MemoryError, SmirMemory};
 use rax_smir::ir::ops::{OpKind, SmirOp, X86X87ControlKind, X86X87DataKind, X86XSaveKind};
 
+/// Whether an x87 instruction without another effect raises #NM or #MF (Intel
+/// SDM volume 3, section 2.5, and volume 1, sections 8.3.12 and 8.7). Without
+/// CR0.NE a pending exception is reported to an external interrupt controller
+/// instead of as #MF.
+fn x87_check_raises(kind: X86X87ControlKind, cr0: u64, status_word: u16) -> bool {
+    const CR0_MP: u64 = 1 << 1;
+    const CR0_EM: u64 = 1 << 2;
+    const CR0_TS: u64 = 1 << 3;
+    const CR0_NE: u64 = 1 << 5;
+    const FSW_ES: u16 = 1 << 7;
+    let pending = cr0 & CR0_NE != 0 && status_word & FSW_ES != 0;
+    match kind {
+        X86X87ControlKind::Wait => cr0 & (CR0_MP | CR0_TS) == CR0_MP | CR0_TS || pending,
+        X86X87ControlKind::NoOperation { waits } => {
+            cr0 & (CR0_EM | CR0_TS) != 0 || (waits && pending)
+        }
+        _ => false,
+    }
+}
+
 impl SmirInterpreter {
     pub(crate) fn execute_op_flags(
         &self,
@@ -373,7 +393,7 @@ impl SmirInterpreter {
                     let mut bytes = [0u8; 2];
                     memory.read(effective_addr, &mut bytes)?;
                     if let ArchRegState::X86_64(x86) = &mut ctx.arch_regs {
-                        x86.x87.control_word = u16::from_le_bytes(bytes);
+                        x86.x87.set_control_word(u16::from_le_bytes(bytes));
                     }
                 }
                 X86X87ControlKind::LoadEnvironment(width) => {
@@ -403,7 +423,8 @@ impl SmirInterpreter {
                     if let ArchRegState::X86_64(x86) = &mut ctx.arch_regs {
                         // The saved FCW is the pre-instruction value; exception
                         // masks become set only after the complete store.
-                        x86.x87.control_word |= 0x003F;
+                        let masked = x86.x87.control_word | 0x003F;
+                        x86.x87.set_control_word(masked);
                     }
                 }
                 X86X87ControlKind::RestoreState(width) => {
@@ -449,6 +470,18 @@ impl SmirInterpreter {
                         _ => 0,
                     };
                     memory.write(effective_addr, &value.to_le_bytes())?;
+                }
+                X86X87ControlKind::Wait | X86X87ControlKind::NoOperation { .. } => {
+                    // The direct path delivers #NM or #MF, as for FNINIT above.
+                    if let ArchRegState::X86_64(x86) = &ctx.arch_regs
+                        && x87_check_raises(*kind, x86.cr0, x86.x87.status_word)
+                    {
+                        ctx.request_exit(ExitReason::Undefined {
+                            addr: op.guest_pc,
+                            opcode: 0,
+                        });
+                        return Ok(());
+                    }
                 }
             },
 

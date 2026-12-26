@@ -3,7 +3,7 @@
 use rax_model_riscv::vector::sext5;
 use rax_model_riscv::{Insn, Op, Trap};
 
-use super::word;
+use super::{sign_extend, word};
 use crate::cpu::RiscVCpu;
 
 pub(super) fn andes_bitfield(a: u64, msb: u8, lsb: u8, signed: bool) -> u64 {
@@ -173,6 +173,18 @@ pub(super) fn thead_fmem(op: Op) -> Option<TheadMemKind> {
     })
 }
 
+/// Offset of an indexed access: `rs2`, or its low 32 bits for the forms with an
+/// unsigned word index, shifted left by `amount`.
+fn thead_offset(op: Op, rs2: u64, amount: u32) -> u64 {
+    use Op::*;
+    let index = match op {
+        ThLurb | ThLurbu | ThLurh | ThLurhu | ThLurw | ThLurwu | ThLurd | ThSurb | ThSurh
+        | ThSurw | ThSurd | ThFlurw | ThFlurd | ThFsurw | ThFsurd => u64::from(rs2 as u32),
+        _ => rs2,
+    };
+    index.wrapping_shl(amount)
+}
+
 pub(super) fn thead_extract(a: u64, msb: u8, lsb: u8, xbits: u32, signed: bool) -> u64 {
     if msb < lsb || lsb as u32 >= xbits {
         return 0;
@@ -268,23 +280,22 @@ impl RiscVCpu {
         let new_base = old_base.wrapping_add(inc) & self.xmask();
         let addr = if kind.pre { new_base } else { old_base };
 
-        if kind.pre {
-            self.set_x(insn.rs1, new_base);
-        }
+        // The base changes only after the access, so an instruction that faults
+        // can be restarted.
         if kind.load {
             self.load(insn.rd, addr, 0, kind.size, kind.signed)?;
         } else {
-            self.store(addr, 0, self.x(insn.rd), kind.size)?;
+            let updated = kind.pre && insn.rd == insn.rs1 && insn.rs1 != 0;
+            let value = if updated { new_base } else { self.x(insn.rd) };
+            self.store(addr, 0, value, kind.size)?;
         }
-        if !kind.pre {
-            self.set_x(insn.rs1, new_base);
-        }
+        self.set_x(insn.rs1, new_base);
         Ok(())
     }
 
     pub(super) fn exec_thead_reg_mem(&mut self, insn: &Insn) -> Result<(), Trap> {
         let kind = thead_reg_mem(insn.op).expect("T-Head indexed memory op");
-        let offset = self.x(insn.rs2).wrapping_shl(insn.imm as u32);
+        let offset = thead_offset(insn.op, self.x(insn.rs2), insn.imm as u32);
         let addr = self.x(insn.rs1).wrapping_add(offset) & self.xmask();
         if kind.load {
             self.load(insn.rd, addr, 0, kind.size, kind.signed)
@@ -297,14 +308,22 @@ impl RiscVCpu {
         let kind = thead_pair_mem(insn.op).expect("T-Head pair memory op");
         let addr = self.x(insn.rs1).wrapping_add(insn.imm as u64) & self.xmask();
         if kind.load {
-            self.load(insn.rd, addr, 0, kind.size, kind.signed)?;
-            self.load(
-                insn.rs2,
-                addr.wrapping_add(kind.size as u64),
-                0,
-                kind.size,
-                kind.signed,
-            )
+            // The first destination can be the base, which a restart after a
+            // fault of the second access needs.
+            let second = addr.wrapping_add(kind.size as u64) & self.xmask();
+            let values = [
+                self.load_value(addr, kind.size)?,
+                self.load_value(second, kind.size)?,
+            ];
+            for (register, value) in [insn.rd, insn.rs2].into_iter().zip(values) {
+                let extended = if kind.signed {
+                    sign_extend(value, kind.size)
+                } else {
+                    value
+                };
+                self.set_x(register, extended);
+            }
+            Ok(())
         } else {
             self.store(addr, 0, self.x(insn.rd), kind.size)?;
             self.store(
@@ -318,7 +337,7 @@ impl RiscVCpu {
 
     pub(super) fn exec_thead_fmem(&mut self, insn: &Insn) -> Result<(), Trap> {
         let kind = thead_fmem(insn.op).expect("T-Head FP indexed memory op");
-        let offset = self.x(insn.rs2).wrapping_shl(insn.imm as u32);
+        let offset = thead_offset(insn.op, self.x(insn.rs2), insn.imm as u32);
         let addr = self.x(insn.rs1).wrapping_add(offset) & self.xmask();
         match (kind.load, kind.size) {
             (true, 4) => {

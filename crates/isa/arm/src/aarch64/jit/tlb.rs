@@ -8,7 +8,8 @@
 //! its fetches.
 //!
 //! Every exception level has its own TLBs, because the permissions differ. An
-//! exception and its return only switch between them.
+//! exception and its return only switch between them. `LDTR` and `STTR` at EL1
+//! have the permissions of EL0 and use its TLBs.
 //!
 //! Soundness invariants:
 //! - Entries are only populated when `AArch64Cpu` has no active watchpoints,
@@ -27,9 +28,17 @@
 //!   `jit.code_pages`. `jit_register_code_page` adds a page and at once drops
 //!   every write-TLB entry, because any virtual page may map to it, so stores to
 //!   code always reach the slow helper and invalidate that code.
-//! - A CPU with peers uses none of the TLBs. Another CPU may finish a `TLBI` and
-//!   its `DSB` while a region is still running here, and its stores must clear
-//!   the exclusive reservations of this one.
+//! - A CPU with peers uses the TLBs only while its caches are open, so that the
+//!   `DSB` after a `TLBI` of another CPU can wait for it. Write-TLB entries are
+//!   never populated for pages that a CPU has read with a load-exclusive, because
+//!   stores to them must clear the reservations of the other CPUs. See `peers`.
+//!   Those pages have a table of their own instead, which native code does not
+//!   read: the helpers and the interpreter take the physical address from it and
+//!   store through the shared memory.
+//! - The threads of a process have CPUs without such a cluster. Their memory
+//!   decides which pages have a write-TLB entry, and takes the entries back
+//!   before another thread reserves one of them. See
+//!   `ArmMemory::begin_direct_stores`.
 //! - The interpreter uses the TLBs only during `step_system_accelerated`. In
 //!   single steps, with `RAX_NO_JIT` and in user mode it translates every
 //!   access. A user address space changes without telling the CPU, which drops
@@ -42,11 +51,14 @@ use std::sync::atomic::{AtomicU64, Ordering};
 
 use super::*;
 use crate::aarch64::memory::mmu::{MemoryType, MmuConfig};
+use rax_core::sync::kick_bits;
 use rax_memory::atomic_ram::{atomic_load_le_ptr, atomic_store_le_ptr};
 use rax_model_arm::aarch64::control::sctlr;
-use rax_smir::abi::aarch64::{
-    A64_FAST_TLB_MASK, A64_FAST_TLB_SIZE, A64FastTlbEntry, Aarch64GuestRegs,
-};
+use rax_smir::abi::aarch64::recent_pages::A64FastTlbTable;
+use rax_smir::abi::aarch64::{A64FastTlbEntry, Aarch64GuestRegs};
+
+/// The table of native code that must not access memory inline.
+static EMPTY_TABLE: A64FastTlbTable = A64FastTlbTable::EMPTY;
 
 /// Marks a `MissedPages` slot as empty. No instruction accesses its last byte
 /// through a mapping, because the byte after it has no address.
@@ -58,54 +70,40 @@ pub(super) fn is_upper_half(va: u64) -> bool {
 }
 
 /// One direct-mapped table.
-struct Table(Box<[A64FastTlbEntry; A64_FAST_TLB_SIZE]>);
+struct Table(Box<A64FastTlbTable>);
 
 impl Table {
     fn new() -> Self {
-        Self(
-            vec![A64FastTlbEntry::INVALID; A64_FAST_TLB_SIZE]
-                .into_boxed_slice()
-                .try_into()
-                .expect("fast TLB size matches constant"),
-        )
-    }
-
-    #[inline]
-    fn index(va: u64) -> usize {
-        ((va >> 12) & A64_FAST_TLB_MASK) as usize
+        Self(Box::new(A64FastTlbTable::EMPTY))
     }
 
     fn clear(&mut self) {
-        self.0.fill(A64FastTlbEntry::INVALID);
+        self.0.clear();
     }
 
     fn clear_lower_half(&mut self) {
-        for entry in self.0.iter_mut() {
-            if !is_upper_half(entry.vpage_tag) {
-                *entry = A64FastTlbEntry::INVALID;
-            }
-        }
+        self.0.retain(is_upper_half);
     }
 
     fn remove(&mut self, va: u64) {
-        let entry = &mut self.0[Self::index(va)];
-        if entry.vpage_tag == va & !0xfff {
-            *entry = A64FastTlbEntry::INVALID;
-        }
+        self.0.remove(va & !0xfff);
     }
 
-    fn insert(&mut self, va_page: u64, host_page: *mut u8) {
+    /// Map `va_page` to the page at `target`, a host address or, in the table of
+    /// observed pages, a physical one.
+    fn insert(&mut self, va_page: u64, target: u64) {
         debug_assert_eq!(va_page & 0xfff, 0);
-        self.0[Self::index(va_page)] = A64FastTlbEntry {
+        self.0.insert(A64FastTlbEntry {
             vpage_tag: va_page,
-            host_addend: (host_page as u64).wrapping_sub(va_page),
-        };
+            host_addend: target.wrapping_sub(va_page),
+        });
     }
 
-    /// Host address of the `width` bytes at `va` if one entry covers them.
+    /// The address that the `width` bytes at `va` map to if one entry covers
+    /// them.
     #[inline]
-    fn host_address(&self, va: u64, width: usize) -> Option<u64> {
-        let entry = self.0[Self::index(va)];
+    fn address(&self, va: u64, width: usize) -> Option<u64> {
+        let entry = self.0.entry(va);
         (entry.vpage_tag == va & !0xfff && (va & 0xfff) + width as u64 <= 4096)
             .then(|| va.wrapping_add(entry.host_addend))
     }
@@ -115,6 +113,9 @@ impl Table {
 struct LevelTlb {
     read: Table,
     write: Table,
+    /// Physical addresses of pages whose stores have to reach the memory system.
+    /// Native code does not use this table, but its callbacks do.
+    observed: Table,
     fetch: Table,
     /// Whether an entry was inserted since the last complete flush.
     used: bool,
@@ -123,6 +124,9 @@ struct LevelTlb {
 /// Fast TLBs of every exception level, owned by [`Aarch64JitState`].
 pub(crate) struct A64FastTlb {
     levels: [LevelTlb; 4],
+    /// Whether the last native code that was entered may access memory through
+    /// the entries.
+    pub(super) armed: bool,
 }
 
 impl Default for A64FastTlb {
@@ -131,9 +135,11 @@ impl Default for A64FastTlb {
             levels: std::array::from_fn(|_| LevelTlb {
                 read: Table::new(),
                 write: Table::new(),
+                observed: Table::new(),
                 fetch: Table::new(),
                 used: false,
             }),
+            armed: false,
         }
     }
 }
@@ -149,6 +155,14 @@ impl A64FastTlb {
         level
     }
 
+    /// Host address of the byte at `va` for an access of native code at `el`.
+    #[inline]
+    pub(super) fn native_address(&self, el: u8, va: u64, write: bool) -> Option<u64> {
+        let level = self.level(el);
+        let table = if write { &level.write } else { &level.read };
+        table.address(va, 1)
+    }
+
     fn used_levels(&mut self) -> impl Iterator<Item = &mut LevelTlb> {
         self.levels.iter_mut().filter(|level| level.used)
     }
@@ -157,6 +171,7 @@ impl A64FastTlb {
         for level in self.used_levels() {
             level.read.clear();
             level.write.clear();
+            level.observed.clear();
             level.fetch.clear();
             level.used = false;
         }
@@ -167,14 +182,17 @@ impl A64FastTlb {
         for level in self.used_levels() {
             level.read.clear_lower_half();
             level.write.clear_lower_half();
+            level.observed.clear_lower_half();
             level.fetch.clear_lower_half();
         }
     }
 
-    /// Drop every entry that lets stores bypass the slow path.
+    /// Drop every entry that lets stores bypass the slow path, which finds the
+    /// stores to compiled code.
     pub(crate) fn invalidate_writes(&mut self) {
         for level in self.used_levels() {
             level.write.clear();
+            level.observed.clear();
         }
     }
 
@@ -189,13 +207,19 @@ impl A64FastTlb {
     /// Host address of the byte at `va` for reads at `el`.
     #[cfg(test)]
     pub(crate) fn lookup_read(&self, el: u8, va: u64) -> Option<u64> {
-        self.level(el).read.host_address(va, 1)
+        self.level(el).read.address(va, 1)
     }
 
     /// Host address of the byte at `va` for writes at `el`.
     #[cfg(test)]
     pub(crate) fn lookup_write(&self, el: u8, va: u64) -> Option<u64> {
-        self.level(el).write.host_address(va, 1)
+        self.level(el).write.address(va, 1)
+    }
+
+    /// Physical address of the byte at `va` for observed writes at `el`.
+    #[cfg(test)]
+    pub(crate) fn lookup_observed(&self, el: u8, va: u64) -> Option<u64> {
+        self.level(el).observed.address(va, 1)
     }
 }
 
@@ -227,6 +251,8 @@ impl Aarch64JitState {
     /// Record that mappings may have changed, in the lower half of the address
     /// space and, with `upper_half`, also in the upper half.
     pub(in crate::aarch64) fn mapping_changed(&mut self, upper_half: bool) {
+        self.links.invalidate(upper_half);
+        self.forget_monitored_address();
         let halves = if upper_half { 2 } else { 1 };
         for generation in &mut self.mapping_generations[..halves] {
             *generation = generation.wrapping_add(1).max(1);
@@ -252,18 +278,31 @@ impl AArch64Cpu {
     /// Let native code access plain RAM inline through the fast TLBs if
     /// `requested` and the CPU state permits it. Otherwise every access calls a
     /// helper, which translates it again.
-    ///
-    /// A CPU with peers never uses the TLBs: a peer may complete a `TLBI` and
-    /// reuse the page while a region still runs here, and stores have to clear
-    /// the peers' exclusive reservations.
-    pub(super) fn jit_arm_fast_tlb(&self, registers: &mut Aarch64GuestRegs, requested: bool) {
-        let armed = requested && !self.is_smp() && self.jit_fast_tlb_allowed();
-        (registers.read_tlb_ptr, registers.write_tlb_ptr) = if armed {
-            let level = self.jit.fast_tlb.level(self.current_el);
-            (level.read.0.as_ptr() as u64, level.write.0.as_ptr() as u64)
-        } else {
-            (0, 0)
+    pub(super) fn jit_arm_fast_tlb(&mut self, registers: &mut Aarch64GuestRegs, requested: bool) {
+        let armed = requested && self.may_use_caches() && self.jit_fast_tlb_allowed();
+        self.jit.fast_tlb.armed = armed;
+        let tables = |level: Option<u8>| match level.filter(|_| armed) {
+            Some(el) => {
+                let level = self.jit.fast_tlb.level(el);
+                (level.read.0.address(), level.write.0.address())
+            }
+            // Linked regions do not compare the pointers with zero.
+            None => (EMPTY_TABLE.address(), EMPTY_TABLE.address()),
         };
+        (registers.read_tlb_ptr, registers.write_tlb_ptr) = tables(Some(self.current_el));
+        (registers.user_read_tlb_ptr, registers.user_write_tlb_ptr) =
+            tables(self.unprivileged_tlb_level());
+    }
+
+    /// The exception level whose TLB has the permissions of unprivileged loads
+    /// and stores. EL0 shares the translation regime of EL1. `None` if there is
+    /// no such TLB, in which case every such access is interpreted.
+    fn unprivileged_tlb_level(&self) -> Option<u8> {
+        if self.uao && self.has_uao_ext() {
+            Some(self.current_el)
+        } else {
+            (self.current_el == 1).then_some(0)
+        }
     }
 
     /// True if data accesses are big-endian at the current exception level.
@@ -314,19 +353,54 @@ impl AArch64Cpu {
         }
     }
 
-    /// Flush only the inline fast-TLB entries (used on user-mode syscall/thread
-    /// entry so data `mmap`/`munmap`/`mprotect`/COW changes never hit stale
-    /// fast-TLB entries while keeping compiled code cache valid).
-    pub(crate) fn flush_jit_fast_tlb(&mut self) {
+    /// Drop the cached pointers to pages for data accesses, but no compiled code.
+    /// The owner of an address space without translation tables calls this after
+    /// it changed the mappings of data.
+    pub fn forget_jit_data_pointers(&mut self) {
+        self.jit_count(|stats| stats.tlb_flushes += 1);
         self.jit.fast_tlb.invalidate_all();
+    }
+
+    /// Run `session` while native code may use the write TLB of a memory that
+    /// other CPUs also use. A CPU that needs all stores to a page reported waits
+    /// for the end of the session or for [`Self::jit_drop_revoked_stores`], so
+    /// the session must not wait for another CPU.
+    pub(super) fn with_direct_stores<R>(&mut self, session: impl FnOnce(&mut Self) -> R) -> R {
+        struct Session<'a>(&'a mut AArch64Cpu);
+
+        impl Drop for Session<'_> {
+            fn drop(&mut self) {
+                self.0.memory.end_direct_stores();
+            }
+        }
+
+        // The start obeys every request so far.
+        self.kick.take(kick_bits::STORES);
+        if self.memory.begin_direct_stores(&self.kick) {
+            self.jit.fast_tlb.invalidate_writes();
+        }
+        let guard = Session(self);
+        session(&mut *guard.0)
+    }
+
+    /// Forget the pointers for stores that the memory took back. Reservations
+    /// of this CPU cause that while native code runs.
+    pub(super) fn jit_drop_revoked_stores(&mut self) {
+        if self.memory.take_store_revocation() {
+            self.jit.fast_tlb.invalidate_writes();
+        }
     }
 
     /// Physical address of `va_page` for a data access, or `None` if the
     /// translation faults or gives the page a Device memory type.
     pub(super) fn jit_translate_normal_page(&self, va_page: u64, write: bool) -> Option<u64> {
-        let privileged = self.current_el > 0;
+        self.translate_normal_page_at(self.current_el, va_page, write)
+    }
+
+    /// As [`Self::jit_translate_normal_page`], with the permissions of `el`.
+    fn translate_normal_page_at(&self, el: u8, va_page: u64, write: bool) -> Option<u64> {
         let (mapping, _) = self
-            .translate_address_span(va_page, write, false, privileged)
+            .translate_address_span(va_page, write, false, el > 0)
             .ok()?;
         let device = matches!(mapping.attributes.mem_type, MemoryType::Device(_));
         (!device).then_some(mapping.pa)
@@ -335,24 +409,62 @@ impl AArch64Cpu {
     /// Populate one 4 KiB page into the fast read or write TLB after a verified
     /// slow-path helper access succeeded at `va`.
     pub(crate) fn populate_jit_fast_tlb(&mut self, va: u64, write: bool) {
-        if !self.is_smp() && self.jit_fast_tlb_allowed() {
-            self.tlb_insert_data(va, write);
+        if self.may_use_caches() && self.jit_fast_tlb_allowed() {
+            self.tlb_insert_data(self.current_el, va, write);
         }
     }
 
-    /// The caller has established [`Self::tlb_covers_data`].
-    fn tlb_insert_data(&mut self, va: u64, write: bool) {
+    /// Populate the pages of the `length` bytes at `va` for a callback whose
+    /// access missed them. The access then finds them like later ones, instead of
+    /// translating the address again for each check. The verifier keeps the TLB
+    /// empty so that every store reaches its undo log.
+    pub(super) fn jit_cache_missed_pages(&mut self, va: u64, length: usize, write: bool) {
+        if self.jit.verify_mem_undo.is_some() {
+            return;
+        }
+        self.populate_jit_fast_tlb(va, write);
+        let last = va.wrapping_add((length as u64).saturating_sub(1));
+        if va >> 12 != last >> 12 {
+            self.populate_jit_fast_tlb(last, write);
+        }
+    }
+
+    /// Populate the page of `va` for later accesses of native code that are
+    /// `unprivileged` or not.
+    pub(super) fn jit_cache_page(&mut self, va: u64, write: bool, unprivileged: bool) {
+        if !unprivileged {
+            self.populate_jit_fast_tlb(va, write);
+        } else if let Some(el) = self.unprivileged_tlb_level()
+            && self.may_use_caches()
+            && self.jit_fast_tlb_allowed()
+        {
+            self.tlb_insert_data(el, va, write);
+        }
+    }
+
+    /// Add the page of `va` to the TLB of `el`, whose translation regime is the
+    /// current one. The caller has established [`Self::tlb_covers_data`].
+    fn tlb_insert_data(&mut self, el: u8, va: u64, write: bool) {
         // Reject tagged addresses whose top byte is ignored by TBI: the inline
         // fast-TLB matches raw VAs directly without stripping bits [63:56] or
         // recording `tbi_tag` for fault reporting.
         if self.effective_data_address(va, self.current_el) != va {
             return;
         }
+        let level = self.jit.fast_tlb.level(el);
+        let tables = if write {
+            [&level.write, &level.observed]
+        } else {
+            [&level.read; 2]
+        };
+        if tables.iter().any(|table| table.address(va, 1).is_some()) {
+            return;
+        }
         let va_page = va & !0xFFF;
         // Only cache a page when translating its page base succeeds cleanly to
         // Normal memory and the underlying ArmMemory confirms a contiguous
         // 4 KiB plain-RAM host pointer for that page.
-        let Some(pa_page) = self.jit_translate_normal_page(va_page, write) else {
+        let Some(pa_page) = self.translate_normal_page_at(el, va_page, write) else {
             return;
         };
         if pa_page & 0xFFF != 0 {
@@ -361,16 +473,22 @@ impl AArch64Cpu {
         if write && self.jit.code_pages.contains(&pa_page) {
             return;
         }
-        let Some(host_ptr) = self.memory.jit_ram_page_host_ptr(pa_page, write) else {
+        let observed = write && self.observes_stores(pa_page);
+        let Some(host_ptr) = self
+            .memory
+            .jit_ram_page_host_ptr(pa_page, write && !observed)
+        else {
             return;
         };
-        let level = self.jit.fast_tlb.level_mut(self.current_el);
-        let table = if write {
-            &mut level.write
+        let level = self.jit.fast_tlb.level_mut(el);
+        let (table, target) = if observed {
+            (&mut level.observed, pa_page)
+        } else if write {
+            (&mut level.write, host_ptr as u64)
         } else {
-            &mut level.read
+            (&mut level.read, host_ptr as u64)
         };
-        table.insert(va_page, host_ptr);
+        table.insert(va_page, target);
         self.jit_count(|stats| stats.tlb_fills += 1);
     }
 
@@ -391,7 +509,7 @@ impl AArch64Cpu {
         }
         if let Some(host_page) = self.memory.jit_ram_page_host_ptr(mapping.pa, false) {
             let level = self.jit.fast_tlb.level_mut(self.current_el);
-            level.fetch.insert(va_page, host_page);
+            level.fetch.insert(va_page, host_page as u64);
             self.jit_count(|stats| stats.tlb_fills += 1);
         }
     }
@@ -410,7 +528,7 @@ impl AArch64Cpu {
 
     #[cold]
     fn tlb_insert_missed(&mut self, read: u64, write: u64, fetch: u64) {
-        if self.is_smp()
+        if !self.may_use_caches()
             || self.aarch32.is_some()
             || self.execution.disabled
             || super::verify::jit_verify_enabled()
@@ -422,10 +540,10 @@ impl AArch64Cpu {
         }
         if (read != NO_MISS || write != NO_MISS) && self.tlb_covers_data() {
             if read != NO_MISS {
-                self.tlb_insert_data(read, false);
+                self.tlb_insert_data(self.current_el, read, false);
             }
             if write != NO_MISS {
-                self.tlb_insert_data(write, true);
+                self.tlb_insert_data(self.current_el, write, true);
             }
         }
     }
@@ -439,10 +557,10 @@ impl AArch64Cpu {
         }
         let level = self.jit.fast_tlb.level(self.current_el);
         if pc & 3 == 0
-            && let Some(host) = level.fetch.host_address(pc, 4)
+            && let Some(host) = level.fetch.address(pc, 4)
         {
             // SAFETY: a valid entry covers a live, page-aligned 4 KiB range of
-            // guest RAM, and `host_address` keeps the access inside it. Other
+            // guest RAM, and `address` keeps the access inside it. Other
             // threads write guest RAM only as bytes or atomically.
             let word = unsafe { atomic_load_le_ptr(host as *const u8, 4, Ordering::Relaxed) };
             return Some(word as u32);
@@ -464,7 +582,7 @@ impl AArch64Cpu {
     #[inline]
     pub(in crate::aarch64) fn tlb_read(&self, va: u64, width: usize) -> Option<u64> {
         let level = self.jit.fast_tlb.level(self.current_el);
-        let host = level.read.host_address(va, width)?;
+        let host = level.read.address(va, width)?;
         // SAFETY: as in `tlb_fetch`.
         Some(unsafe { atomic_load_le_ptr(host as *const u8, width, Ordering::Relaxed) })
     }
@@ -474,13 +592,43 @@ impl AArch64Cpu {
     #[inline]
     pub(in crate::aarch64) fn tlb_write(&mut self, va: u64, value: u64, width: usize) -> bool {
         let level = self.jit.fast_tlb.level(self.current_el);
-        let Some(host) = level.write.host_address(va, width) else {
-            return false;
+        let Some(host) = level.write.address(va, width) else {
+            // A failed store has no effect, and the slow path reports its error.
+            return self.observed_address(va, width).is_some_and(|address| {
+                let order = Ordering::Relaxed;
+                self.memory
+                    .atomic_store_le(address, width, value, order)
+                    .is_ok()
+            });
         };
         // SAFETY: as in `tlb_fetch`. The entry permits writes, and its page
         // holds no compiled code.
         unsafe { atomic_store_le_ptr(host as *mut u8, width, value, Ordering::Relaxed) };
         true
+    }
+
+    /// Physical address of the `width` bytes at `va` if stores to them have to
+    /// reach the memory system, succeed at the current exception level and do not
+    /// change compiled code. `None` if that is not known without a translation.
+    #[inline]
+    pub(super) fn observed_address(&self, va: u64, width: usize) -> Option<u64> {
+        if !self.jit.interpreter_uses_tlb {
+            return None;
+        }
+        let level = self.jit.fast_tlb.level(self.current_el);
+        level.observed.address(va, width)
+    }
+
+    /// Whether a TLB shows that a data access to the `width` bytes at `va`
+    /// succeeds and only reaches RAM without compiled code.
+    #[inline]
+    pub(super) fn tlb_admits_access(&self, va: u64, width: usize, write: bool) -> bool {
+        if !self.jit.interpreter_uses_tlb {
+            return false;
+        }
+        let level = self.jit.fast_tlb.level(self.current_el);
+        let table = if write { &level.write } else { &level.read };
+        table.address(va, width).is_some() || write && level.observed.address(va, width).is_some()
     }
 
     /// Remember an access that takes the slow path, so that its page can be
@@ -499,6 +647,7 @@ mod tests {
     use crate::aarch64::cpu::AArch64Config;
     use rax_model_arm::common::cpu::ArmCpu;
     use rax_model_arm::common::memory::FlatMemory;
+    use rax_smir::abi::aarch64::A64_FAST_TLB_SIZE;
 
     #[test]
     fn fast_tlb_populates_plain_ram_and_blocks_code_page_writes() {
@@ -517,6 +666,8 @@ mod tests {
             .fast_tlb
             .lookup_read(el, 0x2000)
             .expect("read fast TLB should populate plain RAM");
+        // SAFETY: the entry covers a page of the memory that `cpu` owns, and no
+        // other thread uses it.
         let val = unsafe { core::ptr::read_unaligned(host_ptr as *const u64) };
         assert_eq!(val, 0x1122_3344_5566_7788);
 
@@ -560,11 +711,15 @@ mod tests {
         const LOWER: u64 = 0x0000_0000_0040_2000;
         const UPPER: u64 = 0xffff_8000_0040_2000;
         let mut tlb = A64FastTlb::default();
-        let mut page = [0u8; 8];
         for (el, va) in [(0, LOWER), (1, UPPER), (1, LOWER + 0x1000)] {
             let level = tlb.level_mut(el);
-            for table in [&mut level.read, &mut level.write, &mut level.fetch] {
-                table.insert(va, page.as_mut_ptr());
+            for table in [
+                &mut level.read,
+                &mut level.write,
+                &mut level.observed,
+                &mut level.fetch,
+            ] {
+                table.insert(va, 0x5000);
             }
         }
         tlb.invalidate_lower_half();
@@ -577,23 +732,24 @@ mod tests {
             for (name, table) in [
                 ("read", &level.read),
                 ("write", &level.write),
+                ("observed", &level.observed),
                 ("fetch", &level.fetch),
             ] {
-                let hit = table.host_address(va, 8).is_some();
+                let hit = table.address(va, 8).is_some();
                 assert_eq!(hit, kept, "EL{el} {name} {va:#x}");
             }
         }
         tlb.invalidate_all();
         assert_eq!(tlb.lookup_read(1, UPPER), None);
         assert_eq!(tlb.lookup_write(1, UPPER), None);
+        assert_eq!(tlb.lookup_observed(1, UPPER), None);
     }
 
     #[test]
     fn an_entry_covers_exactly_its_page() {
         let mut table = Table::new();
-        let mut page = [0u8; 8];
-        let base = page.as_mut_ptr() as u64;
-        table.insert(0x7000, page.as_mut_ptr());
+        let base = 0x1_2345_6000;
+        table.insert(0x7000, base);
         for (va, width, offset) in [
             (0x7000, 8, Some(0)),
             (0x7ff8, 8, Some(0xff8)),
@@ -605,11 +761,11 @@ mod tests {
             (0x7000 + (A64_FAST_TLB_SIZE as u64) * 0x1000, 1, None),
         ] {
             let expected = offset.map(|offset| base + offset);
-            assert_eq!(table.host_address(va, width), expected, "{va:#x}+{width}");
+            assert_eq!(table.address(va, width), expected, "{va:#x}+{width}");
         }
         table.remove(0x6000);
-        assert!(table.host_address(0x7000, 1).is_some());
+        assert!(table.address(0x7000, 1).is_some());
         table.remove(0x7123);
-        assert!(table.host_address(0x7000, 1).is_none());
+        assert!(table.address(0x7000, 1).is_none());
     }
 }

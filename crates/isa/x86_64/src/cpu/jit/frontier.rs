@@ -1,19 +1,17 @@
 //! Frontiers of a candidate region: the blocks and edges that return to the
 //! interpreter, and the PCs that native callouts may report.
 
-#[cfg(target_arch = "x86_64")]
 use super::control_transfer::jit_call_target_supported;
 use crate::cpu::X86_64Vcpu;
 use rax_smir::ir::types::BlockId;
-use rax_smir::ir::{SmirFunction, Terminator};
-#[cfg(target_arch = "x86_64")]
+use rax_smir::ir::{SmirBlock, SmirFunction, Terminator};
 use rax_smir::lift::x86_64::X86LiftMode;
-#[cfg(target_arch = "x86_64")]
 use rax_smir_x86_64::lower::{
     x86_far_call_terminal_shape_valid, x86_far_jump_terminal_shape_valid,
     x86_far_return_terminal_shape_valid, x86_fast_system_transfer_terminal_shape_valid,
     x86_near_indirect_branch_mem_terminal_shape_valid,
     x86_near_indirect_branch_terminal_shape_valid, x86_near_return_terminal_shape_valid,
+    x86_staged_indirect_branch_terminal_shape_valid,
 };
 use std::collections::{HashMap, HashSet};
 
@@ -23,119 +21,135 @@ pub(super) struct FrontierPolicy {
     /// CALL terminators run as interpreter callouts inside the region.
     pub(super) lift_through_calls: bool,
     pub(super) yield_backward_edges: bool,
-    #[cfg(target_arch = "x86_64")]
     pub(super) native_near_ret: bool,
-    #[cfg(target_arch = "x86_64")]
     pub(super) lift_mode: X86LiftMode,
 }
 
 /// Frontier exits, backward exit edges and callout boundaries of a candidate.
+#[derive(Clone)]
 pub(super) struct RegionCfg {
     pub(super) exits: HashMap<BlockId, u64>,
     pub(super) lifted: HashSet<BlockId>,
     pub(super) edge_exits: HashMap<(BlockId, BlockId), u64>,
-    #[cfg(target_arch = "x86_64")]
     pub(super) yielded_backward_exit_pcs: Vec<u64>,
-    #[cfg(target_arch = "x86_64")]
     pub(super) callout_boundaries: Vec<(u64, u64)>,
-    #[cfg(target_arch = "x86_64")]
-    pub(super) metadata_complete: bool,
     pub(super) has_native_terminal: bool,
 }
 
+impl RegionCfg {
+    /// Whether native execution of the candidate can end.
+    pub(super) fn has_way_out(&self) -> bool {
+        !self.exits.is_empty() || !self.edge_exits.is_empty() || self.has_native_terminal
+    }
+}
+
+/// CALL instruction and return address of every block that ends with a call.
+/// A block without exactly one instruction in front of its continuation has no
+/// entry; its call cannot be reported by a callout and ends the region.
+fn call_sites(candidate: &SmirFunction) -> HashMap<BlockId, (u64, u64)> {
+    let block_pcs: HashMap<_, _> = candidate
+        .blocks
+        .iter()
+        .map(|block| (block.id, block.guest_pc))
+        .collect();
+    let returns: HashMap<_, _> = candidate
+        .blocks
+        .iter()
+        .filter_map(|block| match &block.terminator {
+            Terminator::Call { continuation, .. } => {
+                Some((block.id, *block_pcs.get(continuation)?))
+            }
+            _ => None,
+        })
+        .collect();
+    let mut sites = HashMap::new();
+    let mut ambiguous = HashSet::new();
+    if returns.is_empty() {
+        return sites;
+    }
+    for (&(block, pc), insn) in &candidate.x86_instruction_bytes {
+        if let Some(&return_pc) = returns.get(&block)
+            && pc.checked_add(insn.as_slice().len() as u64) == Some(return_pc)
+            && sites.insert(block, (pc, return_pc)).is_some()
+        {
+            ambiguous.insert(block);
+        }
+    }
+    sites.retain(|block, _| !ambiguous.contains(block));
+    sites
+}
+
 impl X86_64Vcpu {
-    /// Compute frontier exits, backward exit edges, and callout
-    /// boundaries for a candidate function (used for both the O2 fast
-    /// path and the unoptimized per-instruction fallback path).
+    /// Compute frontier exits, backward exit edges, and callout boundaries of
+    /// a candidate function, for the optimized graph as well as for the
+    /// original graph that carries interpreter callouts. The blocks in
+    /// `refused` end the region in addition to its own frontiers.
     pub(super) fn jit_region_cfg(
         &self,
         candidate: &SmirFunction,
         policy: FrontierPolicy,
+        refused: &HashMap<BlockId, u64>,
     ) -> RegionCfg {
         let cm = policy.lift_through_calls;
-        #[cfg(target_arch = "x86_64")]
+        let call_sites = if cm {
+            call_sites(candidate)
+        } else {
+            HashMap::new()
+        };
         let FrontierPolicy {
             native_near_ret,
             lift_mode,
             ..
         } = policy;
-        let mut exits: HashMap<_, u64> = HashMap::new();
+        // Whether native code computes the guest address at which `block` leaves
+        // the region.
+        let ends_natively = |block: &SmirBlock| {
+            let sources = &candidate.x86_instruction_bytes;
+            match block.terminator {
+                Terminator::Return { .. } => {
+                    native_near_ret
+                        && x86_near_return_terminal_shape_valid(block, sources, lift_mode).is_some()
+                }
+                Terminator::IndirectBranch { .. } => {
+                    x86_far_jump_terminal_shape_valid(block)
+                        || x86_far_call_terminal_shape_valid(block)
+                        || x86_far_return_terminal_shape_valid(block)
+                        || x86_fast_system_transfer_terminal_shape_valid(block)
+                        || x86_near_indirect_branch_terminal_shape_valid(block, sources, lift_mode)
+                        || x86_staged_indirect_branch_terminal_shape_valid(
+                            block, sources, lift_mode,
+                        )
+                }
+                Terminator::IndirectBranchMem { .. } => {
+                    self.jit_mem
+                        && x86_near_indirect_branch_mem_terminal_shape_valid(
+                            block, sources, lift_mode,
+                        )
+                }
+                _ => false,
+            }
+        };
+        let mut exits: HashMap<_, u64> = refused.clone();
         let lifted: HashSet<_> = candidate.blocks.iter().map(|b| b.id).collect();
         for b in &candidate.blocks {
             let frontier = match &b.terminator {
                 Terminator::Trap { .. } | Terminator::TailCall { .. } => true,
-                Terminator::Return { .. } => {
-                    #[cfg(target_arch = "x86_64")]
-                    {
-                        !(native_near_ret
-                            && x86_near_return_terminal_shape_valid(
-                                b,
-                                &candidate.x86_instruction_bytes,
-                                lift_mode,
-                            )
-                            .is_some())
-                    }
-                    #[cfg(target_arch = "aarch64")]
-                    {
-                        true
-                    }
-                }
-                Terminator::IndirectBranchMem { .. } => {
-                    #[cfg(target_arch = "x86_64")]
-                    {
-                        !(self.jit_mem
-                            && x86_near_indirect_branch_mem_terminal_shape_valid(
-                                b,
-                                &candidate.x86_instruction_bytes,
-                                lift_mode,
-                            ))
-                    }
-                    #[cfg(target_arch = "aarch64")]
-                    {
-                        true
-                    }
-                }
+                Terminator::Return { .. }
+                | Terminator::IndirectBranch { .. }
+                | Terminator::IndirectBranchMem { .. } => !ends_natively(b),
                 Terminator::Switch {
                     targets, default, ..
                 } => {
-                    #[cfg(target_arch = "x86_64")]
-                    {
-                        !(lifted.contains(default)
-                            && targets.iter().all(|target| lifted.contains(target)))
-                    }
-                    #[cfg(target_arch = "aarch64")]
-                    {
-                        true
-                    }
-                }
-                Terminator::IndirectBranch { .. } => {
-                    #[cfg(target_arch = "x86_64")]
-                    {
-                        !(x86_far_jump_terminal_shape_valid(b)
-                            || x86_far_call_terminal_shape_valid(b)
-                            || x86_far_return_terminal_shape_valid(b)
-                            || x86_fast_system_transfer_terminal_shape_valid(b)
-                            || x86_near_indirect_branch_terminal_shape_valid(
-                                b,
-                                &candidate.x86_instruction_bytes,
-                                lift_mode,
-                            ))
-                    }
-                    #[cfg(target_arch = "aarch64")]
-                    {
-                        true
-                    }
+                    !(lifted.contains(default)
+                        && targets.iter().all(|target| lifted.contains(target)))
                 }
                 Terminator::Call {
                     target,
                     continuation,
                     ..
                 } => {
-                    #[cfg(target_arch = "x86_64")]
-                    let target_ok =
-                        jit_call_target_supported(target, self.jit_mem, self.sregs.cs.l);
-                    #[cfg(target_arch = "aarch64")]
-                    let target_ok = false;
+                    let target_ok = call_sites.contains_key(&b.id)
+                        && jit_call_target_supported(target, self.jit_mem, self.sregs.cs.l);
                     !(cm && target_ok && lifted.contains(continuation))
                 }
                 _ => false,
@@ -149,109 +163,25 @@ impl X86_64Vcpu {
         } else {
             HashMap::new()
         };
-        #[cfg(target_arch = "x86_64")]
         let mut yielded_backward_exit_pcs: Vec<u64> = edge_exits.values().copied().collect();
-        #[cfg(target_arch = "x86_64")]
-        {
-            yielded_backward_exit_pcs.sort_unstable();
-            yielded_backward_exit_pcs.dedup();
-        }
-        #[cfg(target_arch = "x86_64")]
-        let mut callout_boundaries = Vec::new();
-        #[cfg(target_arch = "x86_64")]
-        let mut metadata_complete = true;
-        #[cfg(target_arch = "x86_64")]
-        if cm
-            && candidate
-                .blocks
-                .iter()
-                .any(|b| matches!(b.terminator, Terminator::Call { .. }))
-        {
-            let block_pcs: HashMap<_, _> = candidate
-                .blocks
-                .iter()
-                .map(|block| (block.id, block.guest_pc))
-                .collect();
-            let mut sites = HashMap::new();
-            for block in &candidate.blocks {
-                let Terminator::Call {
-                    target,
-                    continuation,
-                    ..
-                } = &block.terminator
-                else {
-                    continue;
-                };
-                if !jit_call_target_supported(target, self.jit_mem, self.sregs.cs.l)
-                    || !lifted.contains(continuation)
-                {
-                    continue;
-                }
-                let Some(&return_pc) = block_pcs.get(continuation) else {
-                    metadata_complete = false;
-                    break;
-                };
-                sites.insert(block.id, (return_pc, None));
-            }
-            for (&(block, pc), insn) in &candidate.x86_instruction_bytes {
-                if let Some((ret, site)) = sites.get_mut(&block)
-                    && pc.checked_add(insn.as_slice().len() as u64) == Some(*ret)
-                    && site.replace(pc).is_some()
-                {
-                    metadata_complete = false;
-                    break;
-                }
-            }
-            for (return_pc, call_pc) in sites.into_values() {
-                let Some(pc) = call_pc else {
-                    metadata_complete = false;
-                    break;
-                };
-                callout_boundaries.push((pc, return_pc));
-            }
-            callout_boundaries.sort_unstable();
-        }
-        #[cfg(target_arch = "x86_64")]
+        yielded_backward_exit_pcs.sort_unstable();
+        yielded_backward_exit_pcs.dedup();
+        let mut callout_boundaries: Vec<(u64, u64)> = call_sites
+            .iter()
+            .filter(|(block, _)| !exits.contains_key(block))
+            .map(|(_, &site)| site)
+            .collect();
+        callout_boundaries.sort_unstable();
         let has_native_terminal = candidate
             .blocks
             .iter()
-            .filter(|block| !exits.contains_key(&block.id))
-            .any(|block| {
-                x86_far_jump_terminal_shape_valid(block)
-                    || x86_far_call_terminal_shape_valid(block)
-                    || x86_far_return_terminal_shape_valid(block)
-                    || x86_fast_system_transfer_terminal_shape_valid(block)
-                    || (native_near_ret
-                        && x86_near_return_terminal_shape_valid(
-                            block,
-                            &candidate.x86_instruction_bytes,
-                            lift_mode,
-                        )
-                        .is_some())
-                    || x86_near_indirect_branch_terminal_shape_valid(
-                        block,
-                        &candidate.x86_instruction_bytes,
-                        lift_mode,
-                    )
-                    || (self.jit_mem
-                        && x86_near_indirect_branch_mem_terminal_shape_valid(
-                            block,
-                            &candidate.x86_instruction_bytes,
-                            lift_mode,
-                        ))
-            });
-        #[cfg(target_arch = "aarch64")]
-        let has_native_terminal = false;
+            .any(|block| !exits.contains_key(&block.id) && ends_natively(block));
         RegionCfg {
             exits,
             lifted,
             edge_exits,
-            #[cfg(target_arch = "x86_64")]
             yielded_backward_exit_pcs,
-            #[cfg(target_arch = "x86_64")]
             callout_boundaries,
-            #[cfg(target_arch = "x86_64")]
-            metadata_complete,
             has_native_terminal,
         }
     }

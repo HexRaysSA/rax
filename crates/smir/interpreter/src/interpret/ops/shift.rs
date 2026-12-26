@@ -153,7 +153,7 @@ impl SmirInterpreter {
                 // the operand width) preserve flags; otherwise CF is the last bit out
                 // of the destination's top.
                 if defined && flags.updates_any() {
-                    ctx.flags.lazy = Some(LazyFlags {
+                    ctx.flags.set_lazy_partial(LazyFlags {
                         op: LazyFlagOp::Shld,
                         result,
                         left,
@@ -189,7 +189,7 @@ impl SmirInterpreter {
                 // the operand width) preserve flags; otherwise CF is the last bit out
                 // of the destination's bottom.
                 if defined && flags.updates_any() {
-                    ctx.flags.lazy = Some(LazyFlags {
+                    ctx.flags.set_lazy_partial(LazyFlags {
                         op: LazyFlagOp::Shrd,
                         result,
                         left,
@@ -225,7 +225,7 @@ impl SmirInterpreter {
 
                 Self::write_gpr(ctx, *dst, result, *width);
                 if defined && flags.updates_any() {
-                    ctx.flags.lazy = Some(LazyFlags {
+                    ctx.flags.set_lazy_partial(LazyFlags {
                         op: if *left {
                             LazyFlagOp::Shld
                         } else {

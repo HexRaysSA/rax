@@ -2,6 +2,7 @@
 
 use rax_contracts::VcpuExit;
 use rax_core::error::Result;
+use rax_model_x86_64::simd::register_fields::{evex_rm_is_general, evex_vvvv_is_unused};
 
 use crate::cpu::{EvexPrefix, InsnContext, X86_64Vcpu};
 use crate::execute::system::is_canonical_48;
@@ -73,7 +74,13 @@ pub fn enter(vcpu: &mut X86_64Vcpu, ctx: &mut InsnContext) -> Result<Option<Vcpu
         return Ok(None);
     }
     vcpu.write_mem(stack_address, old_bp, op_size)?;
-    let frame_ptr = stack_pointer;
+    // A 32-bit frame pointer is a copy of ESP, whose upper half a push with a
+    // 16-bit stack pointer leaves alone (Intel SDM Vol. 2A, ENTER).
+    let frame_ptr = if stack_address_size == 2 {
+        (vcpu.regs.rsp & 0xFFFF_0000) | stack_pointer
+    } else {
+        stack_pointer
+    };
 
     let mut parent_offset = match stack_address_size {
         2 => old_rbp & 0xFFFF,
@@ -175,6 +182,26 @@ fn evex_vsib_memory_extensions(ctx: &InsnContext, map: u8, pp: u8, opcode_offset
             .is_some_and(|modrm| modrm >> 6 != 3 && modrm & 7 == 4)
 }
 
+/// Opcode and ModR/M byte behind an EVEX prefix. A byte that cannot be fetched
+/// reads as a register form of an unused opcode; its handler reports the fault.
+fn evex_opcode_and_modrm(ctx: &InsnContext) -> (u8, u8) {
+    let bytes = &ctx.bytes[..ctx.bytes_len];
+    let byte = |offset, absent| bytes.get(ctx.cursor + offset).copied().unwrap_or(absent);
+    (byte(0, 0), byte(1, 0xC0))
+}
+
+/// Whether a vector instruction has an operand that EVEX.B4 or EVEX.X4 extends
+/// to R16 to R31 on a CPU with APX: the base and the index of an address, or a
+/// general register in ModRM.rm (APX 355828-007US, Table 3.3).
+fn evex_extends_general_register(map: u8, p1: u8, opcode: u8, modrm: u8) -> bool {
+    let has_memory_operand = modrm >> 6 != 3;
+    let x4_is_clear = p1 & 0x04 != 0;
+    has_memory_operand || (x4_is_clear && evex_rm_is_general(map, p1 & 3, opcode))
+}
+
+/// Whether 62H outside 64-bit mode starts an EVEX prefix. R and X, which have
+/// to be 1 there, take the place of ModRM.mod of BOUND, which has no register
+/// form (Intel SDM Vol. 2, Table 2-41).
 fn looks_like_evex_prefix(vcpu: &X86_64Vcpu, ctx: &InsnContext) -> bool {
     if ctx.cursor + 3 > ctx.bytes_len {
         return false;
@@ -182,6 +209,9 @@ fn looks_like_evex_prefix(vcpu: &X86_64Vcpu, ctx: &InsnContext) -> bool {
 
     let p0 = ctx.bytes[ctx.cursor];
     let p1 = ctx.bytes[ctx.cursor + 1];
+    if p0 & 0xC0 != 0xC0 {
+        return false;
+    }
     let mm = p0 & 0x07;
     let promoted_cmpccxadd = mm == 2
         && ctx
@@ -247,19 +277,42 @@ pub fn bound_or_evex(vcpu: &mut X86_64Vcpu, ctx: &mut InsnContext) -> Result<Opt
         // but those APX encodings reuse it as X4. Existing EVEX VSIB gather/
         // scatter memory forms also accept B4; their unused X4 is ignored.
         // The VSIB handler checks APX enablement only for an actual EGPR base.
-        if (((p0 & 0x08) != 0 || (p1 & 0x04) == 0) && !apx_mode) && !vsib_memory_extensions {
+        // The other vector instructions accept both bits on a CPU with APX.
+        let (opcode, modrm) = evex_opcode_and_modrm(ctx);
+        let b4 = (p0 & 0x08) != 0;
+        let x4 = (p1 & 0x04) != 0; // inverted
+        let accepts_extensions = apx_mode
+            || vsib_memory_extensions
+            || (in_64bit_mode
+                && vcpu.apx_enabled()
+                && evex_extends_general_register(mm, p1, opcode, modrm));
+        if (b4 || !x4) && !accepts_extensions {
+            return vcpu.inject_undefined_instruction();
+        }
+
+        // Outside 64-bit mode, B and R' have no effect, R and X are 1 by the
+        // BOUND check, and V' has to be 1. The highest vvvv bit has no effect
+        // if vvvv selects a register; otherwise the form check sees it (Intel
+        // SDM Vol. 2, Table 2-41). All of these fields are inverted.
+        let ignored = |field: u8| if in_64bit_mode { 0 } else { field };
+        let vvvv_high = if evex_vvvv_is_unused(mm, p1 & 3, opcode, modrm) {
+            0
+        } else {
+            ignored(0x40)
+        };
+        if !in_64bit_mode && p2 & 0x08 == 0 {
             return vcpu.inject_undefined_instruction();
         }
 
         // Decode P0: R X B R' 0 m m m
         let r = (p0 & 0x80) != 0; // R bit (inverted)
         let x = (p0 & 0x40) != 0; // X bit (inverted)
-        let b = (p0 & 0x20) != 0; // B bit (inverted)
-        let r_prime = (p0 & 0x10) != 0; // R' bit (inverted)
+        let b = (p0 | ignored(0x20)) & 0x20 != 0; // B bit (inverted)
+        let r_prime = (p0 | ignored(0x10)) & 0x10 != 0; // R' bit (inverted)
 
         // Decode P1: W v v v v 1 p p
         let w = (p1 & 0x80) != 0; // W bit
-        let vvvv = (p1 >> 3) & 0x0F; // vvvv field (inverted)
+        let vvvv = ((p1 | vvvv_high) >> 3) & 0x0F; // vvvv field (inverted)
         let pp = p1 & 0x03; // pp field (implied prefix)
 
         // Decode P2: z L' L b V' a a a
@@ -269,31 +322,12 @@ pub fn bound_or_evex(vcpu: &mut X86_64Vcpu, ctx: &mut InsnContext) -> Result<Opt
         let v_prime = (p2 & 0x08) != 0; // V' bit (inverted)
         let aaa = p2 & 0x07; // aaa field (opmask)
 
-        // For APX mode, including promoted CMPccXADD in map 2, decode
-        // additional bits differently:
-        // - P2[2] becomes NF (No Flags)
-        // - P2[4] (broadcast bit) becomes ND (New Data Destination)
-        // - P0[3] becomes B4, the high r/m/base extension bit for EGPR
-        // - P1[2] becomes X4, the inverted high SIB index extension bit
-        let (nf, nd, b4, x4) = if apx_mode {
-            // In APX mode:
-            // NF is encoded in P2 bit 2 and is non-inverted.
-            // ND is in P2 bit 4 (broadcast position)
-            // B4 is encoded in P0 bit 3 and is non-inverted.
-            // X4 is encoded in P1 bit 2 and is inverted like EVEX.X.
-            let nf_bit = (p2 & 0x04) != 0;
-            let nd_bit = broadcast; // ND uses broadcast position when mm=4
-            let b4_bit = (p0 & 0x08) != 0;
-            let x4_bit = (p1 & 0x04) != 0;
-            (nf_bit, nd_bit, b4_bit, x4_bit)
-        } else if vsib_memory_extensions {
-            // APX 355828-007US §3.1.2.3.3/Table 3.3: BASE uses B4/B3,
-            // whereas VIDX uses V4/X3, not X4. Preserve ordinary EVEX
-            // opmask/broadcast meanings rather than enabling NF or ND.
-            (false, false, (p0 & 0x08) != 0, (p1 & 0x04) != 0)
-        } else {
-            (false, false, false, false)
-        };
+        // For APX mode, including promoted CMPccXADD in map 2, P2[2] is NF (No
+        // Flags) and P2[4], the broadcast bit, is ND (New Data Destination).
+        // Vector instructions keep the ordinary EVEX opmask and broadcast
+        // meanings.
+        let nf = apx_mode && (p2 & 0x04) != 0;
+        let nd = apx_mode && broadcast;
 
         // Store EVEX prefix in context
         ctx.evex = Some(EvexPrefix {

@@ -170,8 +170,14 @@ fn x86_appended_state_layout_is_exact_and_zero_initialized() {
         cas_fn => X86_GUEST_CAS_FN_OFFSET == 3480,
         exit_request_ptr => X86_GUEST_EXIT_REQUEST_PTR_OFFSET == 3488,
     }
-    // Only alignment padding follows `exit_request_ptr`.
-    assert_eq!(size_of::<GuestRegs>(), 3520);
+    assert_eq!(offset_of!(GuestRegs, chain_table), 3496);
+    assert_eq!(offset_of!(GuestRegs, chain_limit), 3504);
+    assert_eq!(offset_of!(GuestRegs, chain_stop), 3512);
+    assert_eq!(X86_GUEST_SOURCE_CHECKS_OFFSET, 3520);
+    assert_eq!(X86_GUEST_INTERRUPT_SHADOW_OFFSET, 3528);
+    assert_eq!(X86_GUEST_FIXED_RFLAGS_OFFSET, 3536);
+    assert_eq!(X86_GUEST_TLBS_BY_AC_OFFSET, 3544);
+    assert_eq!(size_of::<GuestRegs>(), 3584);
 
     let regs = GuestRegs::default();
     assert_eq!(regs.xmm_state_active, 0);
@@ -197,4 +203,53 @@ fn x86_appended_state_layout_is_exact_and_zero_initialized() {
     assert_eq!(regs.ss_base, 0);
     assert_eq!(regs.cas_fn, 0);
     assert_eq!(regs.exit_request_ptr, 0);
+    assert_eq!(regs.chain_table, 0);
+    assert_eq!(regs.chain_limit, 0);
+    assert_eq!(regs.chain_stop, 0);
+    // SAFETY: the pointer of a new frame names a static.
+    assert_eq!(unsafe { *(regs.source_checks as *const u16) }, 0);
+    assert!(!regs.has_read_tlb());
+    assert!(!regs.has_write_tlb());
+}
+
+#[test]
+fn a_disabled_inline_table_has_no_entry_for_an_address() {
+    let table = x86_disabled_tlb() as *const [u64; 2];
+    assert!(table.is_aligned());
+    for slot in 0..1024 {
+        // SAFETY: the table is a static with 1024 entries.
+        let [tag, _] = unsafe { table.add(slot).read() };
+        // Native code compares with bits 63:12 of an address, and with bits 5:0
+        // of the address of an aligned access of up to 64 bytes.
+        assert_ne!(tag & 0xFC0, 0, "slot {slot}");
+    }
+
+    let entry = 0x7F00_0000_1000_u64;
+    let regs = GuestRegs {
+        jit_read_tlb: entry,
+        ..GuestRegs::default()
+    };
+    assert!(regs.has_read_tlb());
+    assert!(!regs.has_write_tlb());
+}
+
+#[test]
+fn every_guest_pc_has_two_chain_slots() {
+    for guest_pc in [
+        0,
+        1,
+        0x40_1000,
+        0xFFFF_FFFF,
+        0xFFFF_FFFF_8123_4567,
+        u64::MAX,
+    ] {
+        assert!(x86_chain_slot(guest_pc) + 1 < X86_CHAIN_ENTRIES);
+    }
+    // Functions and pages with regular distances use different slots.
+    for distance in [1, 16, 0x1000, 0x10000] {
+        let slots: std::collections::HashSet<_> = (0..64)
+            .map(|index| x86_chain_slot(0x40_0000 + index * distance))
+            .collect();
+        assert!(slots.len() >= 60, "{} slots at {distance:#x}", slots.len());
+    }
 }

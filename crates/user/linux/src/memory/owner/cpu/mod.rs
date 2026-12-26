@@ -369,6 +369,10 @@ impl A32AddressSpace for OwnerMemory {
     fn a32_code_changes_since(&self, epoch: u64) -> (CodeChanges, u64) {
         <Self as CpuAddressSpace>::code_changes_since(self, epoch)
     }
+
+    fn a32_reports_code_changes(&self) -> bool {
+        true
+    }
 }
 
 impl FlatTranslation for OwnerMemory {

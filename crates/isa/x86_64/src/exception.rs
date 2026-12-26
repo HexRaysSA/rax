@@ -427,21 +427,25 @@ enum ExceptionClass {
     PageFault,
 }
 
+/// Class of an exception (Intel SDM 086 Vol. 3A, Table 7-4). INT n and external
+/// interrupts are benign with every vector.
 fn exception_class(vector: u8) -> ExceptionClass {
     match vector {
-        0 | 10..=13 => ExceptionClass::Contributory,
-        14 => ExceptionClass::PageFault,
+        0 | 10..=13 | 21 => ExceptionClass::Contributory,
+        14 | 20 => ExceptionClass::PageFault,
         _ => ExceptionClass::Benign,
     }
 }
 
+/// Whether the exception `second` in the delivery of the exception `first` is a
+/// double fault (Intel SDM 086 Vol. 3A, Table 7-5).
 fn becomes_double_fault(first: u8, second: u8) -> bool {
     matches!(
         (exception_class(first), exception_class(second)),
         (
             ExceptionClass::Contributory | ExceptionClass::PageFault,
-            ExceptionClass::Contributory | ExceptionClass::PageFault
-        )
+            ExceptionClass::Contributory
+        ) | (ExceptionClass::PageFault, ExceptionClass::PageFault)
     )
 }
 
@@ -528,6 +532,11 @@ impl X86_64Vcpu {
         let mut chain = Vec::new();
         let mut first_attempt = true;
         let externally_caused = source == EventSource::External;
+        // INT 8 and an external interrupt with the vector 8 are no double fault.
+        let mut is_exception = matches!(
+            source,
+            EventSource::ExceptionFault | EventSource::ExceptionTrap
+        );
 
         loop {
             match self.deliver_event_once(current_vector, current_error, current_source) {
@@ -540,7 +549,7 @@ impl X86_64Vcpu {
                     detail,
                 }) => {
                     chain.push(detail);
-                    if current_vector == 8 {
+                    if is_exception && current_vector == 8 {
                         return Err(Error::Emulator(format!(
                             "triple fault while delivering vector {original_vector}; original IDT entry {original_vector} not present or valid: {}",
                             chain.join("; ")
@@ -558,13 +567,14 @@ impl X86_64Vcpu {
                     if let Some(vaddr) = cr2 {
                         self.sregs.cr2 = vaddr;
                     }
-                    if becomes_double_fault(current_vector, nested_vector) {
+                    if is_exception && becomes_double_fault(current_vector, nested_vector) {
                         current_vector = 8;
                         current_error = Some(0);
                     } else {
                         current_vector = nested_vector;
                         current_error = Some(nested_error);
                     }
+                    is_exception = true;
                     if !externally_caused {
                         // A failed software trap gate restarts its instruction;
                         // it cannot retain the original trap's retirement.
@@ -1278,14 +1288,27 @@ mod tests {
 
     #[test]
     fn nested_exception_matrix_matches_contributory_and_page_fault_rules() {
-        for first in [0_u8, 10, 11, 12, 13, 14] {
-            for second in [0_u8, 10, 11, 12, 13, 14] {
+        const CONTRIBUTORY: [u8; 6] = [0, 10, 11, 12, 13, 21];
+        const PAGE_FAULTS: [u8; 2] = [14, 20];
+        for second in CONTRIBUTORY {
+            for first in CONTRIBUTORY.into_iter().chain(PAGE_FAULTS) {
                 assert!(becomes_double_fault(first, second), "{first} + {second}");
             }
         }
-        for benign in [1_u8, 2, 3, 4, 5, 6, 7, 9, 16, 32, 255] {
-            assert!(!becomes_double_fault(benign, 13));
-            assert!(!becomes_double_fault(13, benign));
+        for second in PAGE_FAULTS {
+            for first in PAGE_FAULTS {
+                assert!(becomes_double_fault(first, second), "{first} + {second}");
+            }
+            // The page fault handler runs first.
+            for first in CONTRIBUTORY {
+                assert!(!becomes_double_fault(first, second), "{first} + {second}");
+            }
+        }
+        for benign in [1_u8, 2, 3, 4, 5, 6, 7, 9, 16, 17, 18, 19, 32, 255] {
+            for other in CONTRIBUTORY.into_iter().chain(PAGE_FAULTS) {
+                assert!(!becomes_double_fault(benign, other), "{benign} + {other}");
+                assert!(!becomes_double_fault(other, benign), "{other} + {benign}");
+            }
         }
     }
 

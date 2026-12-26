@@ -5,6 +5,7 @@ mod layout;
 #[cfg(test)]
 mod tests;
 
+use crate::memory::{FixedText, HostRegion, MemoryView};
 pub use crate::{EbpfMemFault, EbpfMemory};
 use rax_model_ebpf::decode::{AtomicKind, EbpfMemWidth};
 use rax_state::Endian;
@@ -16,6 +17,16 @@ pub use rax_state::ebpf::{
 use rax_smir::ir::memory::{FlatMemory, MemoryError, SmirMemory};
 
 impl EbpfMemory for FlatMemory {
+    fn native_view(&mut self, view: &mut MemoryView) -> bool {
+        view.clear();
+        if let Some((base, bytes)) = self.unobserved_bytes_mut() {
+            // SAFETY: the bytes belong to this memory, whose length is fixed,
+            // and nothing observes writes to them.
+            view.regions.push(unsafe { region_view(base, bytes, true) });
+        }
+        true
+    }
+
     fn atomic(
         &mut self,
         addr: u64,
@@ -43,6 +54,17 @@ impl EbpfMemory for FlatMemory {
             write: true,
         })
     }
+}
+
+/// Host view of `bytes` at guest address `guest`.
+///
+/// # Safety
+///
+/// As for [`HostRegion::new`]: the bytes stay in place and unobserved for as
+/// long as the memory that owns them hands out the view.
+unsafe fn region_view(guest: u64, bytes: &mut [u8], writable: bool) -> HostRegion {
+    // SAFETY: forwarded to the caller.
+    unsafe { HostRegion::new(guest, bytes.len() as u64, bytes.as_mut_ptr(), writable) }
 }
 
 /// A single region in a Solana SBPF segmented virtual address space.
@@ -80,27 +102,43 @@ impl SbpfMemoryRegion {
 #[derive(Debug, Clone, Default)]
 pub struct SbpfMemoryMapping {
     regions: Vec<SbpfMemoryRegion>,
-    text: Option<SbpfMemoryRegion>,
+    /// Whether an earlier region overlaps the one of the same index. Lookups
+    /// take the first match, so such a region is not reached at every address.
+    hidden: Vec<bool>,
+    text: Option<ExecutableText>,
+    /// Set before the stack region is added.
     stack_gap_size: Option<u64>,
+}
+
+/// Instructions outside the data regions. They never change.
+#[derive(Debug, Clone)]
+struct ExecutableText {
+    region: SbpfMemoryRegion,
+    identity: FixedText,
+}
+
+impl ExecutableText {
+    fn new(bytecode: &[u8]) -> Self {
+        Self {
+            region: SbpfMemoryRegion::new_readonly(MM_BYTECODE_START, bytecode.to_vec()),
+            identity: FixedText::new(),
+        }
+    }
 }
 
 impl SbpfMemoryMapping {
     /// Create an empty segmented memory map.
     pub fn new() -> Self {
-        Self {
-            regions: Vec::new(),
-            text: None,
-            stack_gap_size: None,
-        }
+        Self::default()
     }
 
     /// Create a segmented memory map from a list of regions.
     pub fn with_regions(regions: Vec<SbpfMemoryRegion>) -> Self {
-        Self {
-            regions,
-            text: None,
-            stack_gap_size: None,
+        let mut map = Self::new();
+        for region in regions {
+            map.push(region);
         }
+        map
     }
 
     /// Create a V3/V4 convenience map with rodata at address zero.
@@ -117,10 +155,7 @@ impl SbpfMemoryMapping {
     ) -> Self {
         let mut map = Self::new();
         map.add_region(MM_RODATA_START, rodata.to_vec(), false);
-        map.text = Some(SbpfMemoryRegion::new_readonly(
-            MM_BYTECODE_START,
-            bytecode.to_vec(),
-        ));
+        map.text = Some(ExecutableText::new(bytecode));
         map.add_region(MM_STACK_START, vec![0u8; stack_size], true);
         map.add_region(MM_HEAP_START, vec![0u8; heap_size], true);
         map.add_region(MM_INPUT_START, input.to_vec(), true);
@@ -129,11 +164,33 @@ impl SbpfMemoryMapping {
 
     /// Add a memory region at `vm_addr`. Raw mappings must not overlap.
     pub fn add_region(&mut self, vm_addr: u64, data: Vec<u8>, writable: bool) {
-        self.regions.push(SbpfMemoryRegion {
+        self.push(SbpfMemoryRegion {
             vm_addr,
             data,
             writable,
         });
+    }
+
+    fn push(&mut self, region: SbpfMemoryRegion) {
+        let start = u128::from(region.vm_addr);
+        let end = self.region_end(&region);
+        let hidden = self
+            .regions
+            .iter()
+            .any(|earlier| u128::from(earlier.vm_addr) < end && start < self.region_end(earlier));
+        self.hidden.push(hidden);
+        self.regions.push(region);
+    }
+
+    fn has_gaps(&self, region: &SbpfMemoryRegion) -> bool {
+        self.stack_gap_size.is_some() && region.vm_addr == MM_STACK_START
+    }
+
+    /// End of the guest addresses that `region` can cover. The gaps of a V0
+    /// stack double its extent.
+    fn region_end(&self, region: &SbpfMemoryRegion) -> u128 {
+        let scale = if self.has_gaps(region) { 2 } else { 1 };
+        u128::from(region.vm_addr) + scale * region.data.len() as u128
     }
 
     /// Borrow a region's data starting at `vm_addr`.
@@ -145,13 +202,14 @@ impl SbpfMemoryMapping {
             .or_else(|| {
                 self.text
                     .as_ref()
-                    .filter(|text| text.vm_addr == vm_addr)
-                    .map(|text| text.data.as_slice())
+                    .map(|text| &text.region)
+                    .filter(|region| region.vm_addr == vm_addr)
+                    .map(|region| region.data.as_slice())
             })
     }
 
     fn executable_slice(&self, addr: u64, len: usize) -> Result<&[u8], EbpfMemFault> {
-        let Some(text) = &self.text else {
+        let Some(ExecutableText { region: text, .. }) = &self.text else {
             return self.find_slice(addr, len);
         };
         let fault = || EbpfMemFault {
@@ -230,6 +288,32 @@ impl SbpfMemoryMapping {
 }
 
 impl EbpfMemory for SbpfMemoryMapping {
+    fn native_view(&mut self, view: &mut MemoryView) -> bool {
+        view.clear();
+        // Two guest addresses name each byte of a gapped stack, so stores to
+        // instructions in it would go unnoticed.
+        if self.stack_gap_size.is_some() && self.text.is_none() {
+            return false;
+        }
+        view.segmented = true;
+        view.text = self.text.as_ref().map(|text| text.identity.clone());
+        for (region, hidden) in self.regions.iter_mut().zip(&self.hidden) {
+            if *hidden {
+                continue;
+            }
+            // SAFETY: the bytes belong to this mapping, which keeps its
+            // regions in place and has no observers.
+            let host = unsafe { region_view(region.vm_addr, &mut region.data, region.writable) };
+            match self.stack_gap_size {
+                Some(frame_size) if region.vm_addr == MM_STACK_START => {
+                    view.gapped_stack = Some((host, frame_size));
+                }
+                _ => view.regions.push(host),
+            }
+        }
+        true
+    }
+
     fn fetch_bytes(&mut self, addr: u64, buf: &mut [u8]) -> Result<(), EbpfMemFault> {
         buf.copy_from_slice(self.executable_slice(addr, buf.len())?);
         Ok(())

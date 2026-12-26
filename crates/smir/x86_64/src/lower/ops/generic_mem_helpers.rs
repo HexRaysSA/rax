@@ -340,14 +340,7 @@ impl X86_64Lowerer {
             // Reload state pointer into RAX and spill all live guest GPRs into
             // GuestRegs BEFORE clobbering any register.
             self.emit_load_state_ptr_rax();
-            for enc in [1u8, 2, 3, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15] {
-                self.emit_struct_mov(PhysReg::Rax, enc, i32::from(enc) * 8, true);
-            }
-            {
-                let mut e = X86Emitter::new(&mut self.code);
-                e.emit_mov_rm(PhysReg::Rcx, PhysReg::Rsp, 8, OpWidth::W64); // saved RAX
-            }
-            self.emit_struct_mov(PhysReg::Rax, 1, 0, true);
+            self.emit_spill_legacy_gprs_to_state_from_rax(8);
             self.emit_helper_call_state(PhysReg::Rax, true, self.preserve_vector_mem_helpers);
             self.emit_jit_mem_effective_address(addr, false)?; // RSI = effective address
             self.emit_struct_mov(PhysReg::Rax, 7, crate::X86_GUEST_CTX_OFFSET, false); // RDI = ctx

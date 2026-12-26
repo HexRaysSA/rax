@@ -1,5 +1,6 @@
 //! VEX alternating and horizontal addition and subtraction.
 
+use super::super::{x86_add_f32_bits, x86_add_f64_bits, x86_sub_f32_bits, x86_sub_f64_bits};
 use crate::cpu::{InsnContext, X86_64Vcpu};
 use rax_contracts::VcpuExit;
 use rax_core::error::Result;
@@ -29,12 +30,8 @@ impl X86_64Vcpu {
             // VADDSUBPS: alternating sub/add for singles
             // dst[0] = src1[0] - src2[0], dst[1] = src1[1] + src2[1], etc.
             let addsub_ps = |a: u64, b: u64| -> u64 {
-                let a0 = f32::from_bits(a as u32);
-                let a1 = f32::from_bits((a >> 32) as u32);
-                let b0 = f32::from_bits(b as u32);
-                let b1 = f32::from_bits((b >> 32) as u32);
-                let r0 = (a0 - b0).to_bits() as u64;
-                let r1 = (a1 + b1).to_bits() as u64;
+                let r0 = x86_sub_f32_bits(a as u32, b as u32) as u64;
+                let r1 = x86_add_f32_bits((a >> 32) as u32, (b >> 32) as u32) as u64;
                 r0 | (r1 << 32)
             };
 
@@ -61,12 +58,8 @@ impl X86_64Vcpu {
         } else {
             // VADDSUBPD: alternating sub/add for doubles
             // dst[0] = src1[0] - src2[0], dst[1] = src1[1] + src2[1]
-            let a0 = f64::from_bits(src1_lo);
-            let a1 = f64::from_bits(src1_hi);
-            let b0 = f64::from_bits(src2_lo);
-            let b1 = f64::from_bits(src2_hi);
-            self.regs.xmm[xmm_dst][0] = (a0 - b0).to_bits();
-            self.regs.xmm[xmm_dst][1] = (a1 + b1).to_bits();
+            self.regs.xmm[xmm_dst][0] = x86_sub_f64_bits(src1_lo, src2_lo);
+            self.regs.xmm[xmm_dst][1] = x86_add_f64_bits(src1_hi, src2_hi);
 
             if vex_l == 1 {
                 let (src2_hi2, src2_hi3) = if is_memory {
@@ -79,12 +72,8 @@ impl X86_64Vcpu {
                 };
                 let src1_hi2 = self.regs.ymm_high[xmm_src1][0];
                 let src1_hi3 = self.regs.ymm_high[xmm_src1][1];
-                let a2 = f64::from_bits(src1_hi2);
-                let a3 = f64::from_bits(src1_hi3);
-                let b2 = f64::from_bits(src2_hi2);
-                let b3 = f64::from_bits(src2_hi3);
-                self.regs.ymm_high[xmm_dst][0] = (a2 - b2).to_bits();
-                self.regs.ymm_high[xmm_dst][1] = (a3 + b3).to_bits();
+                self.regs.ymm_high[xmm_dst][0] = x86_sub_f64_bits(src1_hi2, src2_hi2);
+                self.regs.ymm_high[xmm_dst][1] = x86_add_f64_bits(src1_hi3, src2_hi3);
             } else {
                 self.regs.ymm_high[xmm_dst][0] = 0;
                 self.regs.ymm_high[xmm_dst][1] = 0;
@@ -120,12 +109,8 @@ impl X86_64Vcpu {
             // dst[0] = src1[0] + src1[1], dst[1] = src1[2] + src1[3]
             // dst[2] = src2[0] + src2[1], dst[3] = src2[2] + src2[3]
             let hadd_ps = |lo: u64, hi: u64| -> u64 {
-                let s0 = f32::from_bits(lo as u32);
-                let s1 = f32::from_bits((lo >> 32) as u32);
-                let s2 = f32::from_bits(hi as u32);
-                let s3 = f32::from_bits((hi >> 32) as u32);
-                let r0 = (s0 + s1).to_bits() as u64;
-                let r1 = (s2 + s3).to_bits() as u64;
+                let r0 = x86_add_f32_bits(lo as u32, (lo >> 32) as u32) as u64;
+                let r1 = x86_add_f32_bits(hi as u32, (hi >> 32) as u32) as u64;
                 r0 | (r1 << 32)
             };
 
@@ -152,12 +137,8 @@ impl X86_64Vcpu {
         } else {
             // VHADDPD: horizontal add for doubles
             // dst[0] = src1[0] + src1[1], dst[1] = src2[0] + src2[1]
-            let a0 = f64::from_bits(src1_lo);
-            let a1 = f64::from_bits(src1_hi);
-            let b0 = f64::from_bits(src2_lo);
-            let b1 = f64::from_bits(src2_hi);
-            self.regs.xmm[xmm_dst][0] = (a0 + a1).to_bits();
-            self.regs.xmm[xmm_dst][1] = (b0 + b1).to_bits();
+            self.regs.xmm[xmm_dst][0] = x86_add_f64_bits(src1_lo, src1_hi);
+            self.regs.xmm[xmm_dst][1] = x86_add_f64_bits(src2_lo, src2_hi);
 
             if vex_l == 1 {
                 let (src2_hi2, src2_hi3) = if is_memory {
@@ -170,12 +151,8 @@ impl X86_64Vcpu {
                 };
                 let src1_hi2 = self.regs.ymm_high[xmm_src1][0];
                 let src1_hi3 = self.regs.ymm_high[xmm_src1][1];
-                let a2 = f64::from_bits(src1_hi2);
-                let a3 = f64::from_bits(src1_hi3);
-                let b2 = f64::from_bits(src2_hi2);
-                let b3 = f64::from_bits(src2_hi3);
-                self.regs.ymm_high[xmm_dst][0] = (a2 + a3).to_bits();
-                self.regs.ymm_high[xmm_dst][1] = (b2 + b3).to_bits();
+                self.regs.ymm_high[xmm_dst][0] = x86_add_f64_bits(src1_hi2, src1_hi3);
+                self.regs.ymm_high[xmm_dst][1] = x86_add_f64_bits(src2_hi2, src2_hi3);
             } else {
                 self.regs.ymm_high[xmm_dst][0] = 0;
                 self.regs.ymm_high[xmm_dst][1] = 0;
@@ -209,12 +186,8 @@ impl X86_64Vcpu {
         if vex_pp == 3 {
             // VHSUBPS: horizontal subtract for singles
             let hsub_ps = |lo: u64, hi: u64| -> u64 {
-                let s0 = f32::from_bits(lo as u32);
-                let s1 = f32::from_bits((lo >> 32) as u32);
-                let s2 = f32::from_bits(hi as u32);
-                let s3 = f32::from_bits((hi >> 32) as u32);
-                let r0 = (s0 - s1).to_bits() as u64;
-                let r1 = (s2 - s3).to_bits() as u64;
+                let r0 = x86_sub_f32_bits(lo as u32, (lo >> 32) as u32) as u64;
+                let r1 = x86_sub_f32_bits(hi as u32, (hi >> 32) as u32) as u64;
                 r0 | (r1 << 32)
             };
 
@@ -240,12 +213,8 @@ impl X86_64Vcpu {
             }
         } else {
             // VHSUBPD: horizontal subtract for doubles
-            let a0 = f64::from_bits(src1_lo);
-            let a1 = f64::from_bits(src1_hi);
-            let b0 = f64::from_bits(src2_lo);
-            let b1 = f64::from_bits(src2_hi);
-            self.regs.xmm[xmm_dst][0] = (a0 - a1).to_bits();
-            self.regs.xmm[xmm_dst][1] = (b0 - b1).to_bits();
+            self.regs.xmm[xmm_dst][0] = x86_sub_f64_bits(src1_lo, src1_hi);
+            self.regs.xmm[xmm_dst][1] = x86_sub_f64_bits(src2_lo, src2_hi);
 
             if vex_l == 1 {
                 let (src2_hi2, src2_hi3) = if is_memory {
@@ -258,12 +227,8 @@ impl X86_64Vcpu {
                 };
                 let src1_hi2 = self.regs.ymm_high[xmm_src1][0];
                 let src1_hi3 = self.regs.ymm_high[xmm_src1][1];
-                let a2 = f64::from_bits(src1_hi2);
-                let a3 = f64::from_bits(src1_hi3);
-                let b2 = f64::from_bits(src2_hi2);
-                let b3 = f64::from_bits(src2_hi3);
-                self.regs.ymm_high[xmm_dst][0] = (a2 - a3).to_bits();
-                self.regs.ymm_high[xmm_dst][1] = (b2 - b3).to_bits();
+                self.regs.ymm_high[xmm_dst][0] = x86_sub_f64_bits(src1_hi2, src1_hi3);
+                self.regs.ymm_high[xmm_dst][1] = x86_sub_f64_bits(src2_hi2, src2_hi3);
             } else {
                 self.regs.ymm_high[xmm_dst][0] = 0;
                 self.regs.ymm_high[xmm_dst][1] = 0;

@@ -25,7 +25,8 @@ count_patch:
 wait_patch:
     li a5,0
     bnez s1,wait_go
-    li a4,65536
+    /* The bound must outlast the start of the other harts' host threads. */
+    li a4,0x10000000
 ready:
     lw t0,0(s0)
     beq t0,s2,send
@@ -50,7 +51,7 @@ enable:
     li t0,8
     csrs mstatus,t0
     bnez s1,park
-    li a4,65536
+    li a4,0x10000000
 check_all:
     li t0,0
     li t1,0x80008100

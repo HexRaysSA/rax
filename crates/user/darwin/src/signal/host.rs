@@ -442,6 +442,7 @@ pub fn fork_host() -> Result<Option<i32>, Errno> {
         restore();
         return Err(e);
     }
+    rax_user_core::sched::share_with_processes();
     if pid > 0 {
         restore();
         return Ok(Some(pid));

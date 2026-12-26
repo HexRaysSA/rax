@@ -492,48 +492,60 @@ fn x86_crc32c_executes_natively_across_widths_aliases_and_preserves_flags() {
     assert_eq!(actual.rflags, 0xCD6, "CRC32C preserves RFLAGS");
 }
 
-#[test]
-fn x86_crc32c_legacy_high_byte_source_remains_interpreter_only() {
-    // CRC32 edx,ch lifts CH through a virtual extraction temporary. The
-    // identity bridge cannot map that high byte lane directly, so it must
-    // reject the region without executing any instruction.
-    let code = [
-        0xF2, 0x0F, 0x38, 0xF0, 0xD5, // CRC32 edx,ch
-        0x75, 0xF9, // JNZ start (would be not taken because ZF=1)
-        0xF4,
-    ];
-    let mut vcpu = make_vcpu_code(&code);
-    let mut before = vcpu.get_regs().unwrap();
-    before.rcx = 0x1111_2222_3333_AB44;
-    before.rdx = 0xFFFF_FFFF_1234_5678;
-    before.rflags = 0xCD6;
-    vcpu.set_regs(&before).unwrap();
+/// Run `code` from the registers that `setup` provides, once in the interpreter
+/// and once in a native region that ends at the final HLT, and return the common
+/// result.
+fn run_both(code: &[u8], label: &str, setup: impl Fn(&mut Registers)) -> Registers {
+    let start = || {
+        let mut vcpu = make_vcpu_code(code);
+        let mut regs = vcpu.get_regs().unwrap();
+        setup(&mut regs);
+        vcpu.set_regs(&regs).unwrap();
+        vcpu
+    };
 
-    assert!(!vcpu.jit_try_block().expect("high-byte CRC32C eligibility"));
-    assert_mapped_state_eq(
-        &vcpu.get_regs().unwrap(),
-        &before,
-        "CRC32C CH must not execute natively",
+    let mut interpreter = start();
+    run_to_hlt(&mut interpreter);
+    let expected = interpreter.get_regs().unwrap();
+
+    let mut jit = start();
+    assert!(jit.jit_try_block().expect(label), "{label}: native entry");
+    assert_eq!(
+        jit.get_regs().unwrap().rip,
+        LOAD_ADDR + code.len() as u64 - 1,
+        "{label}: the region must reach the HLT"
     );
+    run_to_hlt(&mut jit);
+    let actual = jit.get_regs().unwrap();
+    assert_mapped_state_eq(&actual, &expected, label);
+    actual
 }
 
 #[test]
-fn x86_legacy_high_byte_setcc_remains_interpreter_only() {
-    // SETZ AH lifts through a virtual byte and a high-lane merge. The identity
-    // bridge has no AH/CH/DH/BH lane mapping, so the block must fail closed.
-    let code = [0x0F, 0x94, 0xC4, 0x75, 0xFB, 0xF4]; // SETZ ah; JNZ start; HLT
-    let mut vcpu = make_vcpu_code(&code);
-    let mut before = vcpu.get_regs().unwrap();
-    before.rax = 0xAAAA_BBBB_CCCC_DDDD;
-    before.rflags = 0xCD6;
-    vcpu.set_regs(&before).unwrap();
+fn x86_crc32c_high_byte_source_executes_natively() {
+    let code = [
+        0xF2, 0x0F, 0x38, 0xF0, 0xD5, // CRC32 edx,ch
+        0x75, 0xF9, // JNZ start (not taken because ZF=1)
+        0xF4,
+    ];
+    let result = run_both(&code, "CRC32 edx,ch", |regs| {
+        regs.rcx = 0x1111_2222_3333_AB44;
+        regs.rdx = 0xFFFF_FFFF_1234_5678;
+        regs.rflags = 0xCD6;
+    });
+    assert_eq!(result.rcx, 0x1111_2222_3333_AB44);
+    assert_eq!(result.rdx >> 32, 0);
+    assert_eq!(result.rflags, 0xCD6);
+}
 
-    assert!(!vcpu.jit_try_block().expect("high-byte SETcc eligibility"));
-    assert_mapped_state_eq(
-        &vcpu.get_regs().unwrap(),
-        &before,
-        "SETZ AH must not execute natively",
-    );
+#[test]
+fn x86_high_byte_setcc_executes_natively() {
+    let code = [0x0F, 0x94, 0xC4, 0x75, 0xFB, 0xF4]; // SETZ ah; JNZ start; HLT
+    let result = run_both(&code, "SETZ ah", |regs| {
+        regs.rax = 0xAAAA_BBBB_CCCC_DDDD;
+        regs.rflags = 0xCD6;
+    });
+    assert_eq!(result.rax, 0xAAAA_BBBB_CCCC_01DD);
 }
 
 #[test]
@@ -1240,21 +1252,18 @@ fn x86_full_multiply_sub64_and_shared_mulx_aliases_execute_natively() {
 }
 
 #[test]
-fn x86_aarch64_jit_rejects_live_pf_af_definitions_without_execution() {
-    // add rax,rbx; jnz start; hlt. ADD's live PF/AF outputs cannot be represented
-    // in NZCV, so the architecture-specific gate must retain interpreter fallback.
-    // The operands produce zero, making JNZ not-taken if this is ever admitted.
+fn x86_live_parity_and_adjust_flags_reach_the_exit_state() {
+    // ADD rax,rbx; JNZ start; HLT. NZCV has no place for PF and AF, which are
+    // live at the end of the region.
     let code = [0x48, 0x01, 0xD8, 0x75, 0xFB, 0xF4];
-    let mut vcpu = make_vcpu_code(&code);
-    let mut before = vcpu.get_regs().unwrap();
-    before.rax = u64::MAX;
-    before.rbx = 1;
-    before.rflags = 0xCD7;
-    vcpu.set_regs(&before).unwrap();
-
-    assert!(!vcpu.jit_try_block().expect("ineligible ADD block"));
-    let after = vcpu.get_regs().unwrap();
-    assert_mapped_state_eq(&after, &before, "ineligible ADD must not execute");
+    let result = run_both(&code, "ADD with a zero result", |regs| {
+        regs.rax = u64::MAX;
+        regs.rbx = 1;
+        regs.rflags = 0x402;
+    });
+    assert_eq!(result.rax, 0);
+    // CF, PF, AF and ZF, with DF unchanged.
+    assert_eq!(result.rflags, 0x457);
 }
 
 #[test]

@@ -41,9 +41,9 @@ impl RiscVCpu {
         self.mie & MIP_MTIP != 0
     }
 
-    /// Take one eligible interrupt before instruction fetch. Interpreted and
-    /// native-region entry share this boundary and retirement behavior.
-    pub(crate) fn take_pending_interrupt(&mut self) -> bool {
+    /// The interrupt that must be taken before the next instruction, as its
+    /// target privilege and cause code.
+    pub(crate) fn deliverable_interrupt(&self) -> Option<(Priv, u64)> {
         let pending = self.interrupt_pending() & self.mie & IMPLEMENTED_INTERRUPT_MASK;
         let machine = pending & !self.mideleg;
         let machine_enabled = self.priv_ < Priv::Machine || self.mstatus & MSTATUS_MIE != 0;
@@ -54,9 +54,9 @@ impl RiscVCpu {
         } else if supervisor_enabled {
             (Priv::Supervisor, pending & self.mideleg & S_INTERRUPT_MASK)
         } else {
-            return false;
+            return None;
         };
-        let Some(cause) = [
+        [
             cause::INT_M_EXTERNAL,
             cause::INT_M_SOFTWARE,
             cause::INT_M_TIMER,
@@ -65,7 +65,14 @@ impl RiscVCpu {
             cause::INT_S_TIMER,
         ]
         .into_iter()
-        .find(|cause| eligible & (1 << cause) != 0) else {
+        .find(|cause| eligible & (1 << cause) != 0)
+        .map(|cause| (target, cause))
+    }
+
+    /// Take one eligible interrupt before instruction fetch. Interpreted and
+    /// native-region entry share this boundary and retirement behavior.
+    pub(crate) fn take_pending_interrupt(&mut self) -> bool {
+        let Some((target, cause)) = self.deliverable_interrupt() else {
             return false;
         };
         let trap = Trap {

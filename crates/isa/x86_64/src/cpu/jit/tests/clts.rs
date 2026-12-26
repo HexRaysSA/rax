@@ -128,6 +128,7 @@ fn jit_clts_state_is_coherent_across_interpreter_callouts() {
         .unwrap();
     let mut vcpu = test_vcpu(memory);
     vcpu.set_jit_call(true);
+    vcpu.set_jit_chained_calls(false);
 
     let region = vcpu
         .jit_compile_region()

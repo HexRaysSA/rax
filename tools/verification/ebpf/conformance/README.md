@@ -12,7 +12,8 @@ python3 tools/verification/ebpf/conformance/run.py all --export   # rewrite test
 ```
 
 Every oracle executes identical program bytes on the direct `EbpfCpu` and on
-SMIR at O0, O1, and O2. This package is outside the engine workspace and has
+SMIR at O0, O1, and O2. Native code runs only in `ebpf_diff`, which replays
+the recorded results. This package is outside the engine workspace and has
 its own lockfile. The flat execution layout, engine adapters, and kernel
 campaign generator live in `tests/support/ebpf_rfc_oracle.rs`, which the
 engine's `ebpf_diff` target shares to replay the checked-in corpora without

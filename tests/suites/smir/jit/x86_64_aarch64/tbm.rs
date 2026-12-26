@@ -272,29 +272,17 @@ fn x86_tbm_aarch64_guard_marshals_feature_and_mode_without_committing() {
     sregs.cs.l = false;
     sregs.cs.db = true;
     compatibility.set_sregs(&sregs).unwrap();
-    let before = compatibility.get_regs().unwrap();
 
     assert!(
         compatibility
             .jit_try_block()
             .expect("compatibility-mode TBM AArch64 JIT attempt"),
-        "the mode guard must form an admitted native frontier"
+        "compatibility mode must not block native tier admission"
     );
-    assert_mapped_state_eq(
-        &compatibility.get_regs().unwrap(),
-        &before,
-        "compatibility-mode TBM guard",
-    );
-    assert!(
-        compatibility
-            .step()
-            .expect("compatibility-mode direct replay")
-            .is_none()
-    );
-    let replayed = compatibility.get_regs().unwrap();
+    let executed = compatibility.get_regs().unwrap();
     let (result, carry) = tbm_reference(0x02, 6, source, false);
-    assert_eq!(replayed.rsp, result, "XOP.W is WIG outside 64-bit mode");
-    assert_eq!(replayed.rbp, source);
-    assert_eq!(replayed.rflags, expected_tbm_flags(result, carry, false));
-    assert_eq!(replayed.rip, LOAD_ADDR + instruction.len() as u64);
+    assert_eq!(executed.rsp, result, "XOP.W is WIG outside 64-bit mode");
+    assert_eq!(executed.rbp, source);
+    assert_eq!(executed.rflags, expected_tbm_flags(result, carry, false));
+    assert_eq!(executed.rip, LOAD_ADDR + instruction.len() as u64);
 }

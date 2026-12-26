@@ -2,12 +2,12 @@
 
 use crate::lift::x86_64::*;
 
-use crate::ir::TrapKind;
 use crate::ir::flags::FlagUpdate;
 use crate::ir::ops::{
     OpKind, SmirOp, X86CacheControlKind, X86CacheMaintenanceKind, X86FastSystemTransferKind,
     X86FastSystemTransferOp, X86MsrOp, X86OpHint, X86ThreeDNowKind, X86X87ControlKind,
 };
+use crate::ir::{TrapKind, x86_repeat_prefix_selects_sse};
 use crate::lift::{ControlFlow, LiftContext, LiftError, LiftResult};
 
 impl X86_64Lifter {
@@ -375,8 +375,11 @@ impl X86_64Lifter {
 
         let opcode2 = bytes[0];
         let after_opcode = &bytes[1..];
+        let selected_by_repeat_prefix =
+            prefix.rep_prefix.is_some() && x86_repeat_prefix_selects_sse(opcode2);
         let prefix2 = X86Prefix {
             cursor: prefix.cursor + map_len,
+            operand_size_override: prefix.operand_size_override && !selected_by_repeat_prefix,
             ..prefix.clone()
         };
 
@@ -612,9 +615,8 @@ impl X86_64Lifter {
                 };
 
                 let insn_len = prefix2.cursor + disp_len;
-                let raw_next_pc = pc.wrapping_add(insn_len as u64);
-                let target = mask_near_ip(raw_next_pc.wrapping_add_signed(rel), op_size);
-                let next_pc = mask_near_ip(raw_next_pc, op_size);
+                let next_pc = pc.wrapping_add(insn_len as u64);
+                let target = mask_near_ip(next_pc.wrapping_add_signed(rel), op_size);
 
                 Ok(LiftResult::cond_branch(
                     vec![],

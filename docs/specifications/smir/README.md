@@ -26,7 +26,7 @@ This folder replaces the older SMIR v0.1 specification. The prior specification 
 | `06-memory.md` | Memory traits, access widths, address forms, atomics, exclusive monitors, fences, MMU helper lowering, and SMC. |
 | `07-lifting.md` | Lifter trait, `LiftContext`, per-architecture lifting rules, and control-flow discovery. |
 | `08-interpretation.md` | Interpreter cache, execution loop, operation execution, exceptions, and architecture-specific state access. |
-| `09-optimization.md` | Optimization levels, frontier-aware liveness, dead flags, constants, DCE, branch folding, and invariants. |
+| `09-optimization.md` | Optimization levels, pass order, region contract, frontier-aware liveness, dead flags, constants, DCE, value numbering, branch folding, validation, and random programs. |
 | `10-lowering-and-codegen.md` | Lowerer trait, `CodeBuffer`, relocations, register allocation, x86-64, AArch64, AVX10, and state-backed lowering. |
 | `11-runtime-and-jit.md` | `GuestRegs`, `Aarch64GuestRegs`, trampolines, W^X executable memory, native exits, helpers, and hot-block policy. |
 | `12-cross-target-lowering.md` | How SMIR lowers one guest ISA to a different host ISA. |

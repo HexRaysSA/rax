@@ -71,7 +71,36 @@ fn select_operands_f64(order: FmaOrder, src1: f64, src2: f64, src3: f64) -> (f64
     }
 }
 
+/// Fused result of `a * b + c` with the signs that `kind` selects.
+///
+/// Intel SDM Vol. 1, Table 14-17: the first NaN of multiplicand, multiplier
+/// and addend is returned quiet with its own sign, so the negations of the
+/// subtracting and negating forms never reach a NaN operand. An invalid
+/// operation without a NaN operand returns the default NaN.
 fn fma_calc_f32(kind: FmaKind, lane: usize, a: f32, b: f32, c: f32) -> f32 {
+    if let Some(nan) = [a, b, c].into_iter().find(|operand| operand.is_nan()) {
+        return f32::from_bits(nan.to_bits() | 0x0040_0000);
+    }
+    let result = fused_f32(kind, lane, a, b, c);
+    if result.is_nan() {
+        return f32::from_bits(0xFFC0_0000);
+    }
+    result
+}
+
+/// The `f64` counterpart of [`fma_calc_f32`].
+fn fma_calc_f64(kind: FmaKind, lane: usize, a: f64, b: f64, c: f64) -> f64 {
+    if let Some(nan) = [a, b, c].into_iter().find(|operand| operand.is_nan()) {
+        return f64::from_bits(nan.to_bits() | 0x0008_0000_0000_0000);
+    }
+    let result = fused_f64(kind, lane, a, b, c);
+    if result.is_nan() {
+        return f64::from_bits(0xFFF8_0000_0000_0000);
+    }
+    result
+}
+
+fn fused_f32(kind: FmaKind, lane: usize, a: f32, b: f32, c: f32) -> f32 {
     match kind {
         FmaKind::Add => a.mul_add(b, c),
         FmaKind::Sub => a.mul_add(b, -c),
@@ -88,7 +117,7 @@ fn fma_calc_f32(kind: FmaKind, lane: usize, a: f32, b: f32, c: f32) -> f32 {
     }
 }
 
-fn fma_calc_f64(kind: FmaKind, lane: usize, a: f64, b: f64, c: f64) -> f64 {
+fn fused_f64(kind: FmaKind, lane: usize, a: f64, b: f64, c: f64) -> f64 {
     match kind {
         FmaKind::Add => a.mul_add(b, c),
         FmaKind::Sub => a.mul_add(b, -c),

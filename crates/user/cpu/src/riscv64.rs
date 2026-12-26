@@ -13,6 +13,7 @@ use std::sync::{Arc, Mutex};
 use super::CpuAddressSpace;
 use super::{AccessFault, AccessFaultKind, Isa, host_nanos};
 use rax_core::error::{GuestMemoryFault, MemoryAccessKind};
+use rax_core::sync::{VcpuKick, kick_bits};
 use rax_isa_riscv::cpu::{Priv, cause};
 use rax_isa_riscv::{MemError, MemResult, Memory, RiscVConfig, RiscVCpu, RiscVExit, Trap};
 use rax_user_core::mm::AddressSpace;
@@ -33,6 +34,8 @@ pub type UserRiscVMemory = MemoryWithSpace<AddressSpace>;
 pub struct MemoryWithSpace<M: CpuAddressSpace = AddressSpace> {
     space: M,
     exclusive: rax_memory::reservations::Monitor,
+    /// The monitor knows the kick of the core.
+    has_store_kick: bool,
     last_fault: Arc<Mutex<Option<GuestMemoryFault>>>,
 }
 
@@ -170,7 +173,7 @@ impl<M: CpuAddressSpace> Memory for MemoryWithSpace<M> {
 
     fn write(&mut self, addr: u64, data: &[u8]) -> MemResult<()> {
         self.space
-            .write(addr, data)
+            .store(addr, data, &self.exclusive)
             .map_err(|f| self.fail(f, data.len()))
     }
 
@@ -191,8 +194,53 @@ impl<M: CpuAddressSpace> Memory for MemoryWithSpace<M> {
         Ok(u16::from_le_bytes(b))
     }
 
+    /// Refuses a page without a frame, because a fetch would populate it.
+    fn probe_fetch(&self, addr: u64) -> MemResult<u16> {
+        let refused = MemError::OutOfBounds { addr, size: 2 };
+        if !self.space.is_resident(addr) {
+            return Err(refused);
+        }
+        let mut parcel = [0u8; 2];
+        self.space.fetch(addr, &mut parcel).map_err(|_| refused)?;
+        Ok(u16::from_le_bytes(parcel))
+    }
+
     fn jit_ram_page_host_ptr(&self, page_addr: u64, write: bool) -> Option<*mut u8> {
-        self.space.jit_ram_page_host_ptr(page_addr, write)
+        // Inline atomics load through write pointers. A page can be writable
+        // without being readable.
+        let readable = self.space.jit_ram_page_host_ptr(page_addr, false)?;
+        if write {
+            self.space.direct_store_page(page_addr, &self.exclusive)
+        } else {
+            Some(readable)
+        }
+    }
+
+    fn begin_direct_stores(&mut self, kick: &Arc<VcpuKick>) -> bool {
+        if !self.has_store_kick {
+            // The memory belongs to one core for its whole life.
+            self.exclusive.set_store_kick(kick.clone());
+            self.has_store_kick = true;
+        }
+        self.exclusive.begin_direct_stores()
+    }
+
+    fn end_direct_stores(&mut self) {
+        self.exclusive.end_direct_stores();
+    }
+
+    fn take_store_revocation(&mut self) -> bool {
+        self.exclusive.take_revocation()
+    }
+
+    /// The space logs changes of executable pages, except those that
+    /// [`CpuAddressSpace::reports_code_changes`] excludes.
+    fn code_epoch(&self) -> u64 {
+        self.space.code_epoch()
+    }
+
+    fn shared_with_harts(&self) -> bool {
+        !self.exclusive.domain().has_single_monitor()
     }
 }
 
@@ -244,11 +292,12 @@ pub struct CpuWithSpace<M: CpuAddressSpace = AddressSpace> {
     last_fault: Arc<Mutex<Option<GuestMemoryFault>>>,
     jit: bool,
     entry: super::execution::Entry,
+    /// [`CpuAddressSpace::mapping_epoch`] of the core's page pointers.
     #[cfg(all(
         feature = "smir-jit",
         any(target_arch = "x86_64", target_arch = "aarch64")
     ))]
-    code_epoch: u64,
+    mapping_epoch: Option<u64>,
 }
 
 impl RvUserCpu {
@@ -266,9 +315,11 @@ impl<M: CpuAddressSpace> CpuWithSpace<M> {
             space: space.clone(),
             exclusive: rax_memory::reservations::MemoryDomain::for_memory(space.physical_memory())
                 .register(),
+            has_store_kick: false,
             last_fault: last_fault.clone(),
         };
         let mut cpu = RiscVCpu::new(config, Box::new(memory));
+        space.register_kick(cpu.kick());
         cpu.csr_write(0x306, SCOUNTEREN_TIME_ONLY)
             .expect("mcounteren is writable from the embedder");
         cpu.csr_write(0x106, SCOUNTEREN_TIME_ONLY)
@@ -284,7 +335,7 @@ impl<M: CpuAddressSpace> CpuWithSpace<M> {
                 feature = "smir-jit",
                 any(target_arch = "x86_64", target_arch = "aarch64")
             ))]
-            code_epoch: space.code_epoch(),
+            mapping_epoch: None,
         }
     }
 
@@ -325,8 +376,18 @@ impl<M: CpuAddressSpace> CpuWithSpace<M> {
         self.cpu.clear_jit_cache();
     }
 
-    /// Executes through the SMIR JIT where the host supports it. The JIT
-    /// lifts each region on every entry, so it is opt-in.
+    /// Accounts for mappings or code that another thread changed. Native code
+    /// is kept and compared with memory before it runs again.
+    pub fn refresh_native_code(&mut self) {
+        #[cfg(all(
+            feature = "smir-jit",
+            any(target_arch = "x86_64", target_arch = "aarch64")
+        ))]
+        self.cpu.invalidate_jit_fast_tlb();
+    }
+
+    /// Selects native execution of frequently reached code where the host
+    /// supports it. It is on for a new hart.
     pub fn set_jit(&mut self, on: bool) {
         self.jit = on;
     }
@@ -354,32 +415,32 @@ impl<M: CpuAddressSpace> CpuWithSpace<M> {
     /// Runs at most `budget` instructions, stopping at the first operating
     /// system event.
     pub fn run(&mut self, budget: u64) -> RvExit {
+        // The code below accounts for all changes so far. A later one is seen
+        // by native code while it runs.
+        self.cpu.kick().take(kick_bits::TLB | kick_bits::SMC);
         match self.entry.enter(&self.space) {
             Ok(true) => {
                 self.cpu.clear_reservation();
-                self.discard_native_code();
                 #[cfg(all(
                     feature = "smir-jit",
                     any(target_arch = "x86_64", target_arch = "aarch64")
                 ))]
-                {
-                    self.code_epoch = self.space.code_epoch();
-                }
+                self.cpu.invalidate_jit_fast_tlb();
             }
-            Ok(false) =>
-            {
+            Ok(false) => {
+                // The core reads reported code changes from the memory itself.
                 #[cfg(all(
                     feature = "smir-jit",
                     any(target_arch = "x86_64", target_arch = "aarch64")
                 ))]
                 if self.jit {
-                    if !matches!(
-                        super::take_code_changes(&self.space, &mut self.code_epoch),
-                        rax_user_core::mm::CodeChanges::None
-                    ) {
-                        self.discard_native_code();
-                    } else {
-                        self.cpu.invalidate_jit_fast_tlb();
+                    let current = self.space.mapping_epoch();
+                    if current.is_none() || self.mapping_epoch != current {
+                        self.cpu.forget_jit_data_pointers();
+                        self.mapping_epoch = current;
+                    }
+                    if !self.space.reports_code_changes() {
+                        self.cpu.recheck_jit_code();
                     }
                 }
             }
@@ -555,6 +616,7 @@ mod reservation_tests {
             exclusive: rax_memory::reservations::MemoryDomain::for_memory(space.physical_memory())
                 .register(),
             space,
+            has_store_kick: false,
             last_fault: Arc::new(Mutex::new(None)),
         }
     }

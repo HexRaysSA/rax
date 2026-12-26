@@ -218,17 +218,25 @@ fn nested_legacy_and_register_calls_preserve_state_at_all_optimization_levels() 
             ] {
                 program.extend_from_slice(&encode_insn(opc, dst, src, 0, imm, Endian::Little));
             }
-            let mut direct = EbpfCpu::new(config.clone());
-            // Reference CALLX rounds the byte address down to an instruction slot.
-            direct.regs.r[3] = 27;
-            direct.regs.r[6..10].copy_from_slice(&[6, 7, 8, 9]);
-            let initial = direct.regs.r;
-            direct.register_function(0x1234, 24);
-            direct.register_function(0x5678, 56);
-            let mut mem = FlatMemory::new(128);
-            mem.load(0, &program);
-            assert_eq!(direct.run(&mut mem), EbpfExit::Exit { r0: 42 });
-            assert_eq!(direct.insn_count, 9);
+            let new_cpu = || {
+                let mut cpu = EbpfCpu::new(config.clone());
+                // Reference CALLX rounds the byte address down to an instruction slot.
+                cpu.regs.r[3] = 27;
+                cpu.regs.r[6..10].copy_from_slice(&[6, 7, 8, 9]);
+                cpu.register_function(0x1234, 24);
+                cpu.register_function(0x5678, 56);
+                cpu
+            };
+            let initial = new_cpu().regs.r;
+            let (exit, regs, insn_count) = on_each_cpu(|run| {
+                let mut cpu = new_cpu();
+                let mut mem = FlatMemory::new(128);
+                mem.load(0, &program);
+                let exit = run(&mut cpu, &mut mem);
+                (exit, cpu.regs, cpu.insn_count)
+            });
+            assert_eq!(exit, EbpfExit::Exit { r0: 42 });
+            assert_eq!(insn_count, 9);
             for opt in [OptLevel::O0, OptLevel::O1, OptLevel::O2] {
                 let mut lifter = EbpfLifter::solana(version);
                 lifter.register_function(0x1234, 24);
@@ -256,15 +264,15 @@ fn nested_legacy_and_register_calls_preserve_state_at_all_optimization_levels() 
                     ),
                     "{version:?} {indirect} {opt:?}"
                 );
-                for (i, value) in direct.regs.r.iter().enumerate() {
+                for (i, value) in regs.r.iter().enumerate() {
                     assert_eq!(
                         context.read_arch_reg(ArchReg::Ebpf(EbpfReg::R(i as u8))),
                         *value,
                         "{version:?} {indirect} {opt:?} r{i}"
                     );
                 }
-                assert_eq!(context.insn_count, direct.insn_count);
-                assert_eq!(context.pc, direct.regs.pc);
+                assert_eq!(context.insn_count, insn_count);
+                assert_eq!(context.pc, regs.pc);
             }
         }
     }
@@ -331,13 +339,17 @@ fn recursive_calls_stop_at_the_same_precise_depth() {
         text_range: Some((0, 16)),
         ..EbpfConfig::default()
     };
-    let mut direct = EbpfCpu::new(config.clone());
-    let mut memory = FlatMemory::new(16);
-    memory.load(0, &program);
-    assert_eq!(
-        direct.run(&mut memory),
-        EbpfExit::Trap(EbpfTrap::CallDepthExceeded { pc: 0 })
-    );
+    let new_memory = || {
+        let mut memory = FlatMemory::new(16);
+        memory.load(0, &program);
+        memory
+    };
+    let (exit, regs, insn_count) = on_each_cpu(|run| {
+        let mut cpu = EbpfCpu::new(config.clone());
+        let exit = run(&mut cpu, &mut new_memory());
+        (exit, cpu.regs, cpu.insn_count)
+    });
+    assert_eq!(exit, EbpfExit::Trap(EbpfTrap::CallDepthExceeded { pc: 0 }));
     let mut lifter = EbpfLifter::rfc9669();
     let function = lifter
         .lift_function(
@@ -350,13 +362,13 @@ fn recursive_calls_stop_at_the_same_precise_depth() {
     interpreter.add_function(function);
     let mut context = SmirContext::new_ebpf_with_config(config);
     assert!(matches!(
-        interpreter.run(&mut context, &mut memory),
+        interpreter.run(&mut context, &mut new_memory()),
         ExitReason::EbpfTrap(EbpfTrap::CallDepthExceeded { pc: 0 })
     ));
-    assert_eq!(context.insn_count, direct.insn_count);
+    assert_eq!(context.insn_count, insn_count);
     assert_eq!(
         context.read_arch_reg(ArchReg::Ebpf(EbpfReg::R(10))),
-        direct.regs.r[10]
+        regs.r[10]
     );
 }
 

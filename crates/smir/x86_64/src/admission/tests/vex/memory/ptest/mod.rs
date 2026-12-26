@@ -1,13 +1,12 @@
 //! Exact helper-backed VEX packed bit-test memory-source coverage.
 
-use crate::SmirLowerer;
+use super::{lower_with_borrowed_operands, lower_with_memory_helpers};
 use crate::admission::{
     X86JitVexPtestMemorySequence, is_native_clobber_safe_excluding,
     is_x86_aarch64_native_clobber_safe_excluding, uses_x86_native_vectors_excluding,
     x86_jit_vex_ptest_memory_sequence, x86_native_replay_feature_requirements,
     x86_native_vector_uses_avx_ymm16_only_excluding,
 };
-use crate::lower::X86_64Lowerer;
 use rax_smir::ir::flags::FlagUpdate;
 use rax_smir::ir::ops::{OpKind, SmirOp, X86OpHint, X86VecAlign};
 use rax_smir::ir::types::{
@@ -287,17 +286,7 @@ fn lower(function: &SmirFunction) -> (Vec<u8>, usize, X86JitVexPtestMemorySequen
     assert!(!requirements.needs_avx512fp16);
     assert!(!requirements.needs_gfni);
 
-    let mut lowerer = X86_64Lowerer::new();
-    lowerer.set_mem_helpers(true);
-    lowerer.set_preserve_vector_mem_helpers(true);
-    lowerer.set_avx_ymm16_vector_state(true);
-    let result = lowerer
-        .lower_function(function)
-        .unwrap_or_else(|error| panic!("helper-backed packed bit-test lowering failed: {error:?}"));
-    assert!(result.relocations.is_empty());
-    let code = lowerer
-        .finalize()
-        .expect("finalize helper-backed VEX packed bit test");
+    let code = lower_with_borrowed_operands(function);
     let mut expected_replay = sequence.encoding.register_instruction.as_slice().to_vec();
     expected_replay.extend_from_slice(&DEFINED_FLAG_FIXUP);
     assert!(
@@ -305,7 +294,8 @@ fn lower(function: &SmirFunction) -> (Vec<u8>, usize, X86JitVexPtestMemorySequen
             .any(|window| window == expected_replay),
         "missing exact packed bit-test register replay and defined-flag fixup"
     );
-    (code, result.entry_offset, sequence)
+    let (code, entry) = lower_with_memory_helpers(function);
+    (code, entry, sequence)
 }
 
 #[test]
@@ -326,14 +316,8 @@ fn all_384_source_shape_and_optimization_cells_admit_and_lower_exactly() {
             for level in LEVELS {
                 let function = optimize(lift_case(case), level);
                 let sequence = assert_exact_sequence(&function, case);
-                let (code, _, lowered_sequence) = lower(&function);
+                let (_, _, lowered_sequence) = lower(&function);
                 assert_eq!(sequence, lowered_sequence);
-                assert!(
-                    code.windows(5)
-                        .any(|window| window == case.register_bytes()),
-                    "{level:?} {case:?}: missing {:02X?}",
-                    case.register_bytes()
-                );
                 min_consumed = min_consumed.min(sequence.consumed);
                 max_consumed = max_consumed.max(sequence.consumed);
                 lowered += 1;
@@ -361,12 +345,7 @@ fn complete_segment_sib_rip_and_addr32_shapes_admit_at_every_level() {
             let sequence = classified(&function)
                 .unwrap_or_else(|| panic!("{level:?} {bytes:02X?}: not classified"));
             assert_eq!(sequence.consumed, function.blocks[0].ops.len());
-            let (code, _, _) = lower(&function);
-            assert!(
-                code.windows(sequence.encoding.register_instruction.as_slice().len())
-                    .any(|window| window == sequence.encoding.register_instruction.as_slice()),
-                "{level:?} {bytes:02X?}"
-            );
+            lower(&function);
             lowered += 1;
         }
     }

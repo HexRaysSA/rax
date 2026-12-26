@@ -428,6 +428,7 @@ fn lower(
 
 #[test]
 fn all_4_608_family_width_operand_alias_and_optimization_cells_lower_exactly() {
+    let _borrowed = crate::lower::BorrowedOperands::new();
     let cases = cases();
     assert_eq!(cases.len(), 1_536);
     let mut lowered = 0usize;
@@ -534,6 +535,7 @@ fn llvm_23_memory_and_register_encodings_match_the_generators() {
 
 #[test]
 fn rip_relative_segment_sib_disp32_and_addr32_shapes_admit_at_every_level() {
+    let _borrowed = crate::lower::BorrowedOperands::new();
     let encodings: &[(&[u8], VariablePermuteMemoryCase)] = &[
         (
             &[0xC4, 0xE2, 0x75, 0x0C, 0x0D, 0x11, 0x22, 0x33, 0x44],

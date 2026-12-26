@@ -588,13 +588,14 @@ impl RiscVLifter {
                     width: w,
                 },
             ));
+            let amount = self.register_shift_count(rs2, addr, ops, ctx);
             let bit = ctx.alloc_vreg();
             ops.push(mk(
                 ctx,
                 OpKind::Shl {
                     dst: bit,
                     src: one,
-                    amount: SrcOperand::Reg(rs2),
+                    amount,
                     width: w,
                     flags: FlagUpdate::None,
                 },
@@ -805,13 +806,14 @@ impl RiscVLifter {
             RvOp::Bset => bitop(ctx, &mut ops, 1),
             RvOp::Binv => bitop(ctx, &mut ops, 2),
             RvOp::Bext => {
+                let amount = self.register_shift_count(rs2, addr, &mut ops, ctx);
                 let s = ctx.alloc_vreg();
                 ops.push(mk(
                     ctx,
                     OpKind::Shr {
                         dst: s,
                         src: rs1,
-                        amount: SrcOperand::Reg(rs2),
+                        amount,
                         width: w,
                         flags: FlagUpdate::None,
                     },

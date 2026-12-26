@@ -122,6 +122,7 @@ pub fn group7(vcpu: &mut X86_64Vcpu, ctx: &mut InsnContext) -> Result<Option<Vcp
             let (limit, base) = vcpu.read_descriptor_table_mem(addr, ctx.op_size)?;
             vcpu.sregs.gdt.limit = limit;
             vcpu.sregs.gdt.base = base;
+            vcpu.serialize_instructions();
             vcpu.regs.rip += ctx.cursor as u64;
         }
         // LIDT m16&64
@@ -138,6 +139,7 @@ pub fn group7(vcpu: &mut X86_64Vcpu, ctx: &mut InsnContext) -> Result<Option<Vcp
             let (limit, base) = vcpu.read_descriptor_table_mem(addr, ctx.op_size)?;
             vcpu.sregs.idt.limit = limit;
             vcpu.sregs.idt.base = base;
+            vcpu.serialize_instructions();
             vcpu.regs.rip += ctx.cursor as u64;
         }
         // SMSW r16/r32/r64 or m16 - Store Machine Status Word from CR0
@@ -360,6 +362,7 @@ pub fn mov_dr_r(vcpu: &mut X86_64Vcpu, ctx: &mut InsnContext) -> Result<Option<V
         7 => vcpu.sregs.dr7 = value,
         _ => unreachable!("three-bit debug-register selector changed"),
     }
+    vcpu.serialize_instructions();
     vcpu.regs.rip += ctx.cursor as u64;
     Ok(None)
 }
@@ -413,7 +416,10 @@ pub fn mov_cr_r(vcpu: &mut X86_64Vcpu, ctx: &mut InsnContext) -> Result<Option<V
     }
     vcpu.sregs.efer = effect.efer;
     if effect.flush_tlb {
-        vcpu.mmu.flush_tlb();
+        vcpu.mmu.flush_tlb_after_control_write(cr, effect.value);
+    }
+    if cr != 8 {
+        vcpu.serialize_instructions();
     }
     vcpu.regs.rip += ctx.cursor as u64;
     Ok(None)

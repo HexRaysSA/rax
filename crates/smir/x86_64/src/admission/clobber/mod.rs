@@ -3,16 +3,16 @@
 use super::*;
 use crate::lower::{X86BlockAnalyses, X86BlockAnalysis};
 use crate::lower::{
-    x86_cli_shape_valid, x86_clts_shape_valid, x86_enter_encoding_for_mode,
-    x86_far_call_shape_valid, x86_far_call_terminal_shape_valid, x86_far_jump_shape_valid,
-    x86_far_jump_terminal_shape_valid, x86_far_return_shape_valid,
-    x86_far_return_terminal_shape_valid, x86_fast_system_transfer_shape_valid,
-    x86_fast_system_transfer_terminal_shape_valid, x86_invlpg_shape_valid, x86_invpcid_shape_valid,
-    x86_io_encoding, x86_leave_encoding_for_lift_mode, x86_lmsw_shape_valid,
-    x86_load_mxcsr_shape_valid, x86_near_return_terminal_shape_valid, x86_rdpid_shape_valid,
-    x86_read_control_shape_valid, x86_read_debug_shape_valid, x86_selector_query_shape_valid,
-    x86_selector_verify_shape_valid, x86_smsw_shape_valid, x86_stack_flags_encoding_for_mode,
-    x86_sti_shape_valid, x86_store_mxcsr_shape_valid, x86_system_selector_load_shape_valid,
+    x86_cli_shape_valid, x86_clts_shape_valid, x86_enter_encoding, x86_far_call_shape_valid,
+    x86_far_call_terminal_shape_valid, x86_far_jump_shape_valid, x86_far_jump_terminal_shape_valid,
+    x86_far_return_shape_valid, x86_far_return_terminal_shape_valid,
+    x86_fast_system_transfer_shape_valid, x86_fast_system_transfer_terminal_shape_valid,
+    x86_invlpg_shape_valid, x86_invpcid_shape_valid, x86_io_encoding,
+    x86_leave_encoding_for_lift_mode, x86_lmsw_shape_valid, x86_load_mxcsr_shape_valid,
+    x86_near_return_terminal_shape_valid, x86_rdpid_shape_valid, x86_read_control_shape_valid,
+    x86_read_debug_shape_valid, x86_selector_query_shape_valid, x86_selector_verify_shape_valid,
+    x86_smsw_shape_valid, x86_stack_flags_encoding, x86_sti_shape_valid,
+    x86_store_mxcsr_shape_valid, x86_system_selector_load_shape_valid,
     x86_system_selector_store_shape_valid, x86_waitpkg_shape_valid, x86_write_control_shape_valid,
     x86_write_debug_shape_valid,
 };
@@ -20,6 +20,7 @@ use rax_smir::ir::ops::{
     X86LmswSource, X86MonitorMwaitOp, X86SelectorQuerySource, X86SelectorVerifySource,
     X86SmswTarget, X86SystemSelectorSource, X86SystemSelectorTarget, X86WaitPkgOp,
 };
+use rax_smir::optimize::flags_observed_after;
 
 mod evex_memory_sequences;
 mod flags;
@@ -85,7 +86,7 @@ fn check_native_clobbers(
     if allow_mem && !x86_jit_scalar_alu_function_virtuals_closed(func) {
         return false;
     }
-    let flag_live_in = x86_flag_live_in(func, excluded);
+    let flags_after = flags_observed_after(func, |block| excluded.contains_key(&block));
     let lift_mode = if func.attrs.x86_mode16 {
         rax_smir::lift::x86_64::X86LiftMode::Mode16
     } else if func.attrs.x86_mode32 {
@@ -93,24 +94,22 @@ fn check_native_clobbers(
     } else {
         rax_smir::lift::x86_64::X86LiftMode::Mode64
     };
-    let flat_32_or_64 =
-        !func.attrs.x86_mode16 && !func.attrs.x86_stack16 && !func.attrs.x86_segmented;
     func.blocks
         .iter()
         .filter(|b| !excluded.contains_key(&b.id))
         .all(|b| {
-            let flags_live_out = x86_block_flag_live_out(b, excluded, &flag_live_in);
             check_block_clobbers(
                 b,
+                &func.attrs,
                 &func.x86_instruction_bytes,
                 allow_mem,
-                flags_live_out,
+                flags_after[&b.id],
                 lift_mode,
-                flat_32_or_64,
                 analyses.as_deref_mut(),
             )
         })
 }
+
 /// True if every op in `block` is safe to execute natively under the JIT:
 ///   (1) it is on the fail-safe register-only whitelist (`SmirOp::is_jit_safe`)
 ///       — so it touches no memory and is validated bit-exact vs KVM; and
@@ -120,30 +119,9 @@ fn check_native_clobbers(
 /// helper-backed scalar/CRC memory sequences, and exact POP/PUSH stack
 /// temporaries are exempt because the lowerer never materializes their virtual
 /// destinations.
-pub(crate) fn block_is_clobber_safe(
-    block: &rax_smir::ir::SmirBlock,
-    x86_instruction_bytes: &std::collections::HashMap<
-        (rax_smir::ir::types::BlockId, rax_smir::ir::types::GuestAddr),
-        rax_smir::ir::X86InstructionBytes,
-    >,
-    allow_mem: bool,
-    flags_live_out: rax_smir::ir::flags::FlagSet,
-    lift_mode: rax_smir::lift::x86_64::X86LiftMode,
-    flat_32_or_64: bool,
-) -> bool {
-    check_block_clobbers(
-        block,
-        x86_instruction_bytes,
-        allow_mem,
-        flags_live_out,
-        lift_mode,
-        flat_32_or_64,
-        None,
-    )
-}
-
 fn check_block_clobbers(
     block: &rax_smir::ir::SmirBlock,
+    attrs: &rax_smir::ir::FunctionAttrs,
     x86_instruction_bytes: &std::collections::HashMap<
         (rax_smir::ir::types::BlockId, rax_smir::ir::types::GuestAddr),
         rax_smir::ir::X86InstructionBytes,
@@ -151,7 +129,6 @@ fn check_block_clobbers(
     allow_mem: bool,
     flags_live_out: rax_smir::ir::flags::FlagSet,
     lift_mode: rax_smir::lift::x86_64::X86LiftMode,
-    flat_32_or_64: bool,
     analyses: Option<&mut X86BlockAnalyses>,
 ) -> bool {
     use rax_smir::ir::Terminator;
@@ -279,7 +256,13 @@ fn check_block_clobbers(
             scan += 1;
         }
     }
-    if !x86_block_preserves_live_flags(block, flags_live_out, &preserved_clobber_exceptions) {
+    if !x86_block_preserves_live_flags(
+        block,
+        attrs,
+        flags_live_out,
+        &preserved_clobber_exceptions,
+        native_replay_spans,
+    ) {
         return false;
     }
 
@@ -1334,17 +1317,14 @@ fn check_block_clobbers(
             continue;
         }
         let op = &block.ops[i];
-        let io_ok = x86_io_encoding(block, i, x86_instruction_bytes).is_some();
-        let mode32 = lift_mode == rax_smir::lift::x86_64::X86LiftMode::Mode32;
-        let enter_ok = allow_mem
-            && flat_32_or_64
-            && x86_enter_encoding_for_mode(block, i, x86_instruction_bytes, mode32).is_some();
+        let io_ok = x86_io_encoding(block, i, x86_instruction_bytes, lift_mode).is_some();
+        let enter_ok =
+            allow_mem && x86_enter_encoding(block, i, x86_instruction_bytes, lift_mode).is_some();
         let leave_ok = allow_mem
             && x86_leave_encoding_for_lift_mode(block, i, x86_instruction_bytes, lift_mode)
                 .is_some();
         let stack_flags_ok = allow_mem
-            && flat_32_or_64
-            && x86_stack_flags_encoding_for_mode(block, i, x86_instruction_bytes, mode32).is_some();
+            && x86_stack_flags_encoding(block, i, x86_instruction_bytes, lift_mode).is_some();
         if i + 1 == n {
             if let (Terminator::CondBranch { cond, .. }, OpKind::TestCondition { dst, .. }) =
                 (&block.terminator, &op.kind)

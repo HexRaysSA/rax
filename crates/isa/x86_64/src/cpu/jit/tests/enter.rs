@@ -412,7 +412,7 @@ fn native_enter_matches_direct_across_prefix_width_nesting_and_apx_forms() {
 }
 
 #[test]
-fn native_enter_fault_deopts_at_exact_frontier_and_compatibility_is_rejected() {
+fn native_enter_fault_deopts_at_exact_frontier() {
     let code = [0xC8, 0x00, 0x10, 0x00, 0xF4];
     let memory = Arc::new(
         GuestMemoryMmap::<()>::from_ranges(&[
@@ -445,14 +445,39 @@ fn native_enter_fault_deopts_at_exact_frontier_and_compatibility_is_rejected() {
         memory.read_obj::<u64>(GuestAddress(0x7FF8)).unwrap(),
         before.rbp
     );
+}
 
-    let compatibility_memory = memory_with_code(&code);
-    let mut compatibility = test_vcpu(compatibility_memory);
-    compatibility.sregs.cs.l = false;
-    assert!(
-        compatibility.jit_compile_region().unwrap().is_none(),
-        "compatibility-mode ENTER must remain on the direct path"
-    );
+#[test]
+fn compatibility_mode_enter_matches_direct() {
+    for (nesting, wide_stack) in [(0, true), (0, false), (3, true), (3, false)] {
+        let code = [0xC8, 0x20, 0x00, nesting, 0xF4];
+        let run = |native: bool| {
+            let memory = memory_with_code(&code);
+            let mut vcpu = test_vcpu(memory.clone());
+            vcpu.sregs.cs.l = false;
+            vcpu.sregs.cs.db = true;
+            vcpu.sregs.ss.db = wide_stack;
+            vcpu.sregs.ss.limit = u32::MAX;
+            if !wide_stack {
+                // EBP receives this half of ESP, which does not address memory.
+                vcpu.regs.rsp |= 0x7654_0000;
+            }
+            if native {
+                let region = vcpu
+                    .jit_compile_region()
+                    .unwrap()
+                    .expect("compatibility-mode ENTER runs natively");
+                vcpu.jit_run_region_native(&region);
+            } else {
+                assert!(vcpu.step().unwrap().is_none());
+            }
+            assert_eq!(vcpu.regs.rip, 4);
+            let mut stack = [0u8; 0x40];
+            memory.read_slice(&mut stack, GuestAddress(0x8FC0)).unwrap();
+            (gprs(&vcpu.regs), vcpu.regs.rflags, stack)
+        };
+        assert_eq!(run(true), run(false), "nesting={nesting} SS.B={wide_stack}");
+    }
 }
 
 #[test]

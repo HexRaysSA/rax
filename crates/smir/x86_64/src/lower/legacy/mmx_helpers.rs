@@ -3,6 +3,7 @@
 #[cfg(feature = "smir-jit")]
 use std::collections::HashMap;
 
+use super::super::jit::SharedCode;
 use super::{X86_64Lowerer, X86Cond, X86Emitter};
 #[cfg(feature = "smir-jit")]
 use crate::admission::X86MmxScalarMemoryTransferEncoding;
@@ -52,24 +53,36 @@ impl X86_64Lowerer {
         store: bool,
         preserve_vectors: bool,
     ) {
+        if preserve_vectors || self.preserve_mmx_helpers {
+            self.emit_shared_call(SharedCode::HelperState {
+                base,
+                store,
+                vectors: preserve_vectors,
+            });
+        }
         if store {
-            if self.preserve_mmx_helpers {
-                self.emit_helper_mmx_state(base, true);
-            }
-            if preserve_vectors {
-                self.emit_helper_vector_state(base, true);
-            }
             // Every caller saves guest RFLAGS before publishing helper state.
             // Clear host DF only after that snapshot: the platform ABI requires
             // DF=0 at Rust call boundaries, and the caller restores guest DF.
             self.code.emit_u8(0xFC);
-        } else {
-            if preserve_vectors {
-                self.emit_helper_vector_state(base, false);
-            }
-            if self.preserve_mmx_helpers {
-                self.emit_helper_mmx_state(base, false);
-            }
+        }
+    }
+
+    /// Body of [`Self::emit_helper_call_state`] apart from DF.
+    pub(crate) fn emit_helper_register_state(
+        &mut self,
+        base: PhysReg,
+        store: bool,
+        preserve_vectors: bool,
+    ) {
+        if store && self.preserve_mmx_helpers {
+            self.emit_helper_mmx_state(base, true);
+        }
+        if preserve_vectors {
+            self.emit_helper_vector_state(base, store);
+        }
+        if !store && self.preserve_mmx_helpers {
+            self.emit_helper_mmx_state(base, false);
         }
     }
 

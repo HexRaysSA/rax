@@ -806,9 +806,9 @@ fn test_vpgatherqd_extended_regs() {
     let mut full_code = code.to_vec();
     full_code.extend_from_slice(&GATHER_DATA_ADDR.to_le_bytes());
     full_code.extend_from_slice(&[
-        0xc4, 0x62, 0x3d, 0x91, 0x04, 0x40, // VPGATHERQD XMM8, [RAX + YMM8*1], XMM8
+        0xc4, 0x22, 0x35, 0x91, 0x04, 0x10, // VPGATHERQD XMM8, [RAX + YMM10*1], XMM9
         0xc4, 0x62, 0x15, 0x91, 0x14, 0x70, // VPGATHERQD XMM10, [RAX + YMM14*1], XMM13
-        0xc4, 0x62, 0x05, 0x91, 0x3c, 0x78, // VPGATHERQD XMM15, [RAX + YMM15*1], XMM15
+        0xc4, 0x22, 0x0d, 0x91, 0x3c, 0x28, // VPGATHERQD XMM15, [RAX + YMM13*1], XMM14
         0xf4, // HLT
     ]);
 
@@ -845,9 +845,9 @@ fn test_vpgatherqq_extended_regs() {
     let mut full_code = code.to_vec();
     full_code.extend_from_slice(&GATHER_DATA_ADDR.to_le_bytes());
     full_code.extend_from_slice(&[
-        0xc4, 0x62, 0xbd, 0x91, 0x04, 0x40, // VPGATHERQQ YMM8, [RAX + YMM8*1], YMM8
+        0xc4, 0x22, 0xb5, 0x91, 0x04, 0x10, // VPGATHERQQ YMM8, [RAX + YMM10*1], YMM9
         0xc4, 0x62, 0x95, 0x91, 0x14, 0x70, // VPGATHERQQ YMM10, [RAX + YMM14*1], YMM13
-        0xc4, 0x62, 0x85, 0x91, 0x3c, 0x78, // VPGATHERQQ YMM15, [RAX + YMM15*1], YMM15
+        0xc4, 0x22, 0x8d, 0x91, 0x3c, 0x28, // VPGATHERQQ YMM15, [RAX + YMM13*1], YMM14
         0xf4, // HLT
     ]);
 
@@ -885,7 +885,7 @@ fn test_vpgatherqd_all_scales() {
     full_code.extend_from_slice(&GATHER_DATA_ADDR.to_le_bytes());
     full_code.extend_from_slice(&[
         0xc4, 0xe2, 0x75, 0x91, 0x04, 0x10, // VPGATHERQD XMM0, [RAX + YMM2*1], XMM1
-        0xc4, 0xe2, 0x65, 0x91, 0x1c, 0x68, // VPGATHERQD XMM3, [RAX + YMM5*2], XMM4
+        0xc4, 0xe2, 0x5d, 0x91, 0x1c, 0x68, // VPGATHERQD XMM3, [RAX + YMM5*2], XMM4
         0xc4, 0xe2, 0x45, 0x91, 0x34, 0x80, // VPGATHERQD XMM6, [RAX + YMM0*4], XMM7
         0xf4, // HLT
     ]);
@@ -924,7 +924,7 @@ fn test_vpgatherqq_all_scales() {
     full_code.extend_from_slice(&GATHER_DATA_ADDR.to_le_bytes());
     full_code.extend_from_slice(&[
         0xc4, 0xe2, 0xf5, 0x91, 0x04, 0x10, // VPGATHERQQ YMM0, [RAX + YMM2*1], YMM1
-        0xc4, 0xe2, 0xe5, 0x91, 0x1c, 0x68, // VPGATHERQQ YMM3, [RAX + YMM5*2], YMM4
+        0xc4, 0xe2, 0xdd, 0x91, 0x1c, 0x68, // VPGATHERQQ YMM3, [RAX + YMM5*2], YMM4
         0xc4, 0xe2, 0xc5, 0x91, 0x34, 0x80, // VPGATHERQQ YMM6, [RAX + YMM0*4], YMM7
         0xf4, // HLT
     ]);
@@ -969,7 +969,7 @@ fn test_vpgatherqd_all_base_regs() {
     full_code.extend_from_slice(&GATHER_DATA_ADDR.to_le_bytes());
     full_code.extend_from_slice(&[
         0xc4, 0xe2, 0x75, 0x91, 0x04, 0x10, // VPGATHERQD XMM0, [RAX + YMM2*1], XMM1
-        0xc4, 0xe2, 0x65, 0x91, 0x1c, 0x2b, // VPGATHERQD XMM3, [RBX + YMM5*1], XMM4
+        0xc4, 0xe2, 0x5d, 0x91, 0x1c, 0x2b, // VPGATHERQD XMM3, [RBX + YMM5*1], XMM4
         0xf4, // HLT
     ]);
 
@@ -1013,7 +1013,7 @@ fn test_vpgatherqq_all_base_regs() {
     full_code.extend_from_slice(&GATHER_DATA_ADDR.to_le_bytes());
     full_code.extend_from_slice(&[
         0xc4, 0xe2, 0xf5, 0x91, 0x04, 0x10, // VPGATHERQQ YMM0, [RAX + YMM2*1], YMM1
-        0xc4, 0xe2, 0xe5, 0x91, 0x1c, 0x29, // VPGATHERQQ YMM3, [RCX + YMM5*1], YMM4
+        0xc4, 0xe2, 0xdd, 0x91, 0x1c, 0x29, // VPGATHERQQ YMM3, [RCX + YMM5*1], YMM4
         0xf4, // HLT
     ]);
 
@@ -1183,7 +1183,7 @@ fn test_vpgatherqd_chain_multiple() {
     full_code.extend_from_slice(&GATHER_DATA_ADDR.to_le_bytes());
     full_code.extend_from_slice(&[
         0xc4, 0xe2, 0x75, 0x91, 0x04, 0x10, // VPGATHERQD XMM0, [RAX + YMM2*1], XMM1
-        0xc4, 0xe2, 0x65, 0x91, 0x1c, 0x28, // VPGATHERQD XMM3, [RAX + YMM5*1], XMM4
+        0xc4, 0xe2, 0x5d, 0x91, 0x1c, 0x28, // VPGATHERQD XMM3, [RAX + YMM5*1], XMM4
         0xc4, 0xe2, 0x45, 0x91, 0x34, 0x00, // VPGATHERQD XMM6, [RAX + YMM0*1], XMM7
         0xf4, // HLT
     ]);
@@ -1222,7 +1222,7 @@ fn test_vpgatherqq_chain_multiple() {
     full_code.extend_from_slice(&GATHER_DATA_ADDR.to_le_bytes());
     full_code.extend_from_slice(&[
         0xc4, 0xe2, 0xf5, 0x91, 0x04, 0x10, // VPGATHERQQ YMM0, [RAX + YMM2*1], YMM1
-        0xc4, 0xe2, 0xe5, 0x91, 0x1c, 0x28, // VPGATHERQQ YMM3, [RAX + YMM5*1], YMM4
+        0xc4, 0xe2, 0xdd, 0x91, 0x1c, 0x28, // VPGATHERQQ YMM3, [RAX + YMM5*1], YMM4
         0xc4, 0xe2, 0xc5, 0x91, 0x34, 0x00, // VPGATHERQQ YMM6, [RAX + YMM0*1], YMM7
         0xf4, // HLT
     ]);

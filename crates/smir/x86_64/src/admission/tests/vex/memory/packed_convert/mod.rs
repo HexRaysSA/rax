@@ -1,5 +1,6 @@
 //! Exact helper-backed VEX packed-conversion memory-source coverage.
 
+use super::{lower_with_borrowed_operands, lower_with_memory_helpers};
 use crate::admission::{
     X86JitVexPackedConvertMemorySequence, X86NativeReplayFeatureRequirements,
     is_native_clobber_safe_excluding, is_x86_aarch64_native_clobber_safe_excluding,
@@ -603,17 +604,7 @@ fn lower(function: &SmirFunction, case: ConvertCase, level: OptLevel) -> (Vec<u8
     assert_exact_lift_and_sequence(function, case, level);
     assert_feature_requirements(function, case);
 
-    let mut lowerer = X86_64Lowerer::new();
-    lowerer.set_mem_helpers(true);
-    lowerer.set_preserve_vector_mem_helpers(true);
-    lowerer.set_avx_ymm16_vector_state(true);
-    let result = lowerer
-        .lower_function(function)
-        .unwrap_or_else(|error| panic!("helper-backed packed conversion failed: {error:?}"));
-    assert!(result.relocations.is_empty());
-    let code = lowerer
-        .finalize()
-        .expect("finalize helper-backed VEX packed conversion");
+    let code = lower_with_borrowed_operands(function);
     let expected = case.expected_replay_bytes();
     assert!(
         code.windows(expected.len())
@@ -626,7 +617,7 @@ fn lower(function: &SmirFunction, case: ConvertCase, level: OptLevel) -> (Vec<u8
             .any(|window| window == scratch_offset),
         "{case:?}: helper scratch transfer absent"
     );
-    (code, result.entry_offset)
+    lower_with_memory_helpers(function)
 }
 
 fn assert_rejected(function: &SmirFunction, label: &str) {
@@ -702,6 +693,7 @@ fn high_registers_sib_bases_and_wig_encodings_remain_exact() {
 
 #[test]
 fn fp16_rip_relative_segment_addr32_sib_and_disp32_shapes_admit_and_lower() {
+    let _borrowed = crate::lower::BorrowedOperands::new();
     let encodings = [
         // VCVTPH2PS xmm1,[rip+0x44332211]
         &[0xC4, 0xE2, 0x79, 0x13, 0x0D, 0x11, 0x22, 0x33, 0x44][..],

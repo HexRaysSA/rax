@@ -620,8 +620,8 @@ fn masked_evex_logic_lowering_has_one_live_k_guard_per_lane_and_rejects_avx_only
         code.windows(release_frame.len())
             .filter(|window| *window == release_frame)
             .count(),
-        17,
-        "one success cleanup plus one fault cleanup per lane"
+        2,
+        "one success cleanup plus the fault exit that all lanes share"
     );
     assert!(
         code.windows(5)

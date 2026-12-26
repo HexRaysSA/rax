@@ -8,6 +8,7 @@ use rax_model_arm::common::memory::{ArmMemory, FlatMemory};
 
 mod comparisons;
 mod fetch;
+mod loop_exits;
 mod memory;
 mod pauth;
 mod permissions;
@@ -18,3 +19,4 @@ mod saturating;
 mod scalar_simd;
 mod system_entry;
 mod vector_memory;
+mod walker;

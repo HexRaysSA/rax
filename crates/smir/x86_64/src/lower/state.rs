@@ -114,19 +114,6 @@ impl X86_64Lowerer {
         self.code.emit_u8(X86_STATE_PTR_AT_RBP as u8);
     }
 
-    pub(crate) fn emit_spill_legacy_gprs_to_state_from_rax(&mut self, saved_rax_stack_off: u8) {
-        for enc in [1u8, 2, 3, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15] {
-            self.emit_struct_mov(PhysReg::Rax, enc, (enc as i32) * 8, true);
-        }
-        // mov rcx, [rsp+saved_rax_stack_off]
-        self.code.emit_u8(0x48);
-        self.code.emit_u8(0x8B);
-        self.code.emit_u8(0x4C);
-        self.code.emit_u8(0x24);
-        self.code.emit_u8(saved_rax_stack_off);
-        self.emit_struct_mov(PhysReg::Rax, 1, 0, true);
-    }
-
     pub(crate) fn emit_store_gpr_slot_from_reg(
         &mut self,
         idx: u8,
@@ -183,6 +170,15 @@ impl X86_64Lowerer {
                 });
             }
         };
+        let source = match (src, src_idx) {
+            (SrcOperand::Imm(value) | SrcOperand::Imm64(value), _) => {
+                Some(InPlaceSource::Immediate(*value as i64))
+            }
+            (_, index) => index.map(InPlaceSource::Register),
+        };
+        if source.is_some_and(|source| self.lower_in_place_mov(dst_idx, source, width)) {
+            return Ok(());
+        }
 
         self.code.emit_u8(0x50); // push rax: preserve guest RAX while it is spilled.
         self.emit_load_state_ptr_rax();
@@ -2141,10 +2137,24 @@ impl X86_64Lowerer {
                 });
             }
         }
+        let alu = if subtract {
+            InPlaceAlu::Sub
+        } else {
+            InPlaceAlu::Add
+        };
+        let second = match (src2, src2_idx) {
+            (SrcOperand::Imm(value), _) => Some(InPlaceSource::Immediate(*value)),
+            (_, index) => index.map(InPlaceSource::Register),
+        };
+        let preserve_flags = !flags.updates_any();
+        if second.is_some_and(|second| {
+            self.lower_in_place_alu(alu, Some(dst_idx), src1_idx, second, width, !preserve_flags)
+        }) {
+            return Ok(());
+        }
 
         self.code.emit_u8(0x50); // push guest RAX while creating the state snapshot
         self.emit_load_state_ptr_rax();
-        let preserve_flags = !flags.updates_any();
         if preserve_flags {
             self.code.emit_u8(0x9C); // pushfq; guest RAX is now at [rsp+8]
         }
@@ -2194,16 +2204,6 @@ impl X86_64Lowerer {
         }
         self.emit_flag_preserving_stack_pop8();
         Ok(())
-    }
-
-    /// Reload all 14 allocatable guest GPRs from the GuestRegs struct via `base`
-    /// (RCX, the state pointer); RSP/RBP are not JIT-managed. RCX is reloaded
-    /// LAST since it doubles as the base.
-    pub(crate) fn emit_reload_all(&mut self, base: PhysReg) {
-        for enc in [0u8, 2, 3, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15] {
-            self.emit_struct_mov(base, enc, (enc as i32) * 8, false);
-        }
-        self.emit_struct_mov(base, 1, 8, false); // RCX last
     }
 
     /// Synchronize the guest-RBP word saved by the native prologue from the

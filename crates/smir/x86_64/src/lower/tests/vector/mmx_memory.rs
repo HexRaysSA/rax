@@ -40,6 +40,7 @@ fn lower_mmx_memory_instruction(bytes: &[u8]) -> (SmirFunction, Vec<u8>) {
     );
 
     let mut lowerer = X86_64Lowerer::new();
+    lowerer.set_inline_shared_code(true);
     lowerer.set_mem_helpers(true);
     lowerer.set_preserve_mmx_helpers(true);
     let result = lowerer

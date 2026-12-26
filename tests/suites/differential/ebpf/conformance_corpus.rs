@@ -9,7 +9,8 @@
 use rax::isa::ebpf::{EbpfDialect, decode_insn};
 use rax::smir::ir::types::Endian;
 
-use super::rfc_oracle::{Engine, conformance_helpers, initial_registers, run_rfc9669};
+use super::planes;
+use super::rfc_oracle::{conformance_helpers, initial_registers};
 
 const CORPUS: &str = include_str!("../../../generated/ebpf/bpf_conformance.txt");
 
@@ -24,43 +25,36 @@ fn bytes(hex: &str) -> Vec<u8> {
 
 #[test]
 fn every_plane_passes_the_bpf_conformance_suite() {
-    let (mut passed, mut rejected, mut skipped) = (0, 0, Vec::new());
+    let (mut planes, mut passed, mut rejected, mut skipped) = (0, 0, 0, Vec::new());
     for line in CORPUS.lines().filter(|line| !line.starts_with('#')) {
         let fields: Vec<&str> = line.split_whitespace().collect();
         match fields[0] {
             "run" => {
                 let (name, program, memory) = (fields[1], bytes(fields[2]), bytes(fields[3]));
                 let expected = u64::from_str_radix(fields[4], 16).expect("expected r0");
-                for engine in Engine::ALL {
-                    let result = run_rfc9669(
-                        engine,
-                        Endian::Little,
-                        &program,
-                        &memory,
-                        initial_registers(memory.len()),
-                        &conformance_helpers,
-                    );
-                    assert_eq!(result.exit, Ok(expected), "{name} {}", engine.name());
+                let results = planes::rfc9669(
+                    Endian::Little,
+                    &program,
+                    &memory,
+                    initial_registers(memory.len()),
+                    &conformance_helpers,
+                );
+                for (plane, result) in &results {
+                    assert_eq!(result.exit, Ok(expected), "{name} {plane}");
                 }
+                planes = results.len();
                 passed += 1;
             }
             "reject" => {
                 let (name, program) = (fields[1], bytes(fields[2]));
-                for engine in Engine::ALL {
-                    let result = run_rfc9669(
-                        engine,
-                        Endian::Little,
-                        &program,
-                        &[],
-                        initial_registers(0),
-                        &conformance_helpers,
-                    );
-                    assert!(
-                        result.exit.is_err(),
-                        "{name} {}: {:?}",
-                        engine.name(),
-                        result.exit
-                    );
+                for (plane, result) in planes::rfc9669(
+                    Endian::Little,
+                    &program,
+                    &[],
+                    initial_registers(0),
+                    &conformance_helpers,
+                ) {
+                    assert!(result.exit.is_err(), "{name} {plane}: {:?}", result.exit);
                 }
                 rejected += 1;
             }
@@ -75,7 +69,6 @@ fn every_plane_passes_the_bpf_conformance_suite() {
     assert!(decode_insn(&callx, EbpfDialect::Rfc9669, Endian::Little).is_err());
     assert_eq!((passed, rejected), (312, 45));
     eprintln!(
-        "bpf_conformance: {passed} tests passed and {rejected} negatives rejected on {} planes",
-        Engine::ALL.len()
+        "bpf_conformance: {passed} tests passed and {rejected} negatives rejected on {planes} planes"
     );
 }

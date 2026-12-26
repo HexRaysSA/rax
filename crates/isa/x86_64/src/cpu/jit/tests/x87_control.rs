@@ -462,6 +462,70 @@ fn jit_x87_cr0_em_ts_guard_is_dynamic_precise_and_noncommitting() {
     }
 }
 
+/// `FWAIT` reports a switched task only while CR0.MP is set. `FNOP` waits for a
+/// pending error; the obsolete `FNENI`, `FNDISI` and `FNSETPM` do not.
+#[test]
+fn jit_x87_instructions_without_effect_check_for_exceptions() {
+    const MP: u64 = 1 << 1;
+    const EM: u64 = 1 << 2;
+    const TS: u64 = 1 << 3;
+    const NE: u64 = 1 << 5;
+    const ES: u16 = 1 << 7;
+
+    for (name, instruction, waits) in [
+        ("FWAIT", &[0x9B][..], true),
+        ("FWAIT with 66", &[0x66, 0x9B], true),
+        ("FNOP", &[0xD9, 0xD0], true),
+        ("FNENI", &[0xDB, 0xE0], false),
+        ("FNDISI", &[0xDB, 0xE1], false),
+        ("FNSETPM", &[0xDB, 0xE4], false),
+    ] {
+        let mut code = instruction.to_vec();
+        code.extend_from_slice(&[0xEB, 0x00, 0xF4]);
+        let hlt_pc = code.len() as u64 - 1;
+        for controls in 0..32u64 {
+            let bit = |index: u64, mask: u64| if controls >> index & 1 != 0 { mask } else { 0 };
+            let cr0 = bit(0, MP) | bit(1, EM) | bit(2, TS) | bit(3, NE);
+            let pending = bit(4, ES.into()) as u16;
+            let what = format!("{name}, CR0={cr0:#x}, FSW.ES={pending:#x}");
+
+            let mut native = test_vcpu(memory_with_code(&code));
+            let region = native.jit_compile_region().unwrap().expect(name);
+            assert!(region.uses_x87_environment_state, "{what}");
+            native.sregs.cr0 = 1 | cr0;
+            native.fpu.status_word = native.fpu.status_word & !(ES | 0x8000) | pending;
+            let registers = register_image(&native);
+            let fpu = fpu_image(&native);
+            native.jit_run_region_native(&region);
+
+            let unavailable = if instruction.ends_with(&[0x9B]) {
+                cr0 & (MP | TS) == MP | TS
+            } else {
+                cr0 & (EM | TS) != 0
+            };
+            let vector = if unavailable {
+                Some(7)
+            } else {
+                (waits && cr0 & NE != 0 && pending != 0).then_some(16)
+            };
+            assert_eq!(fpu_image(&native), fpu, "{what}");
+            if let Some(vector) = vector {
+                assert_eq!(native.regs.rip, 0, "{what}");
+                assert_eq!(register_image(&native), registers, "{what}");
+                let error = exception_without_idt(&mut native);
+                assert!(
+                    error.contains(&format!("IDT entry {vector} not present")),
+                    "{what}: {error}"
+                );
+            } else {
+                assert_eq!(native.regs.rip, hlt_pc, "{what}");
+                native.regs.rip = 0;
+                assert_eq!(register_image(&native), registers, "{what}");
+            }
+        }
+    }
+}
+
 #[test]
 fn x87_encoding_faults_precede_cr0_device_not_available() {
     for (name, instruction) in [
@@ -497,13 +561,13 @@ fn x87_encoding_faults_precede_cr0_device_not_available() {
         rex2.extend_from_slice(&[0xEB, 0x00, 0xF4]);
 
         let mut apx_disabled = test_vcpu(memory_with_code(&rex2));
-        apx_disabled.sregs.cr0 |= 1 << 3;
         apx_disabled.set_apx_enabled(true);
         let region = apx_disabled
             .jit_compile_region()
             .unwrap_or_else(|compile| panic!("REX2 {name}: {compile:?}"))
             .unwrap_or_else(|| panic!("REX2 {name}: guarded form must be native"));
         apx_disabled.set_apx_enabled(false);
+        apx_disabled.sregs.cr0 |= 1 << 3;
         let registers_before = register_image(&apx_disabled);
         let fpu_before = fpu_image(&apx_disabled);
         apx_disabled.jit_run_region_native(&region);
@@ -521,12 +585,12 @@ fn x87_encoding_faults_precede_cr0_device_not_available() {
         );
 
         let mut apx_enabled = test_vcpu(memory_with_code(&rex2));
-        apx_enabled.sregs.cr0 |= 1 << 3;
         apx_enabled.set_apx_enabled(true);
         let region = apx_enabled
             .jit_compile_region()
             .unwrap_or_else(|compile| panic!("REX2 {name}: {compile:?}"))
             .unwrap_or_else(|| panic!("REX2 {name}: guarded form must be native"));
+        apx_enabled.sregs.cr0 |= 1 << 3;
         apx_enabled.jit_run_region_native(&region);
         assert_eq!(apx_enabled.regs.rip, 0, "REX2 {name}: x87 frontier");
         let error = exception_without_idt(&mut apx_enabled);
@@ -903,6 +967,7 @@ fn jit_callout_round_trips_x87_payload_changes_in_both_directions() {
     let mut native = test_vcpu(memory_with_code(CODE));
     for vcpu in [&mut direct, &mut native] {
         vcpu.set_jit_call(true);
+        vcpu.set_jit_chained_calls(false);
         seed_stack_metadata_fpu(vcpu);
         vcpu.fpu.st[5] = raw(0x7FF8_A5A5_5A5A_1234);
     }
@@ -939,6 +1004,7 @@ fn jit_callout_round_trips_complete_x87_environment_and_payload_ownership() {
     let mut native = test_vcpu(memory_with_code(CODE));
     for vcpu in [&mut direct, &mut native] {
         vcpu.set_jit_call(true);
+        vcpu.set_jit_chained_calls(false);
         vcpu.fpu.init();
         vcpu.fpu.status_word = 0x80FF;
         vcpu.fpu.st =
@@ -987,6 +1053,10 @@ fn jit_x87_callout_payload_marker_preserves_legacy_frames() {
         gr.efer = vcpu.sregs.efer;
         gr.gpr[4] = STACK;
         gr.rflags = 2;
+        // The run loop translates the page of the caller before it enters it.
+        vcpu.mmu
+            .translate(0x80, crate::memory::AccessType::Execute, &vcpu.sregs)
+            .unwrap();
 
         // SAFETY: the frame and owning vCPU remain live throughout the call.
         let ok = unsafe { rax_jit_call(&mut gr, 0, 0x100, 0x80) };

@@ -1,5 +1,6 @@
 //! Exact helper-backed VEX scalar and 128-bit chunk extraction to memory.
 
+use super::{lower_with_borrowed_operands, lower_with_memory_helpers};
 use crate::admission::{
     X86JitVexChunkExtractMemorySequence, X86JitVexExtractMemorySequence,
     X86JitVexScalarExtractMemorySequence, X86NativeReplayFeatureRequirements,
@@ -7,8 +8,7 @@ use crate::admission::{
     uses_x86_native_vectors_excluding, x86_jit_vex_extract_memory_sequence,
     x86_native_replay_feature_requirements, x86_native_vector_uses_avx_ymm16_only_excluding,
 };
-use crate::lower::X86_64Lowerer;
-use crate::{SmirLowerer, X86_GUEST_VEC_STORE_FN_OFFSET, X86_GUEST_VECTOR_SCRATCH_OFFSET};
+use crate::{X86_GUEST_VEC_STORE_FN_OFFSET, X86_GUEST_VECTOR_SCRATCH_OFFSET};
 use rax_smir::ir::ops::{OpKind, SmirOp, X86OpHint, X86VecAlign};
 use rax_smir::ir::types::{
     Address, ArchReg, BlockId, FunctionId, MemWidth, OpId, OpWidth, SignExtend, SrcOperand, VReg,
@@ -417,15 +417,7 @@ fn lower(function: &SmirFunction, case: ExtractCase) -> (Vec<u8>, usize) {
     assert_exact_lift_and_sequence(function, case);
     assert_feature_requirements(function, case);
 
-    let mut lowerer = X86_64Lowerer::new();
-    lowerer.set_mem_helpers(true);
-    lowerer.set_preserve_vector_mem_helpers(true);
-    lowerer.set_avx_ymm16_vector_state(true);
-    let result = lowerer
-        .lower_function(function)
-        .unwrap_or_else(|error| panic!("helper-backed VEX extraction failed: {error:?}"));
-    assert!(result.relocations.is_empty());
-    let code = lowerer.finalize().expect("finalize VEX extraction");
+    let code = lower_with_borrowed_operands(function);
     let expected = case.expected_register_instruction();
     assert!(
         code.windows(expected.as_slice().len())
@@ -443,7 +435,7 @@ fn lower(function: &SmirFunction, case: ExtractCase) -> (Vec<u8>, usize) {
             "{case:?}: offset {expected_offset:#x} absent"
         );
     }
-    (code, result.entry_offset)
+    lower_with_memory_helpers(function)
 }
 
 #[test]

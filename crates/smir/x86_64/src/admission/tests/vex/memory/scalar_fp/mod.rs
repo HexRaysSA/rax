@@ -1,5 +1,6 @@
 //! Exact helper-backed VEX `VMOVSS`/`VMOVSD` memory coverage.
 
+use super::{lower_with_borrowed_operands, lower_with_memory_helpers};
 use crate::admission::{
     X86JitVexScalarFpMemorySequence, X86NativeReplayFeatureRequirements,
     is_native_clobber_safe_excluding, is_x86_aarch64_native_clobber_safe_excluding,
@@ -7,10 +8,9 @@ use crate::admission::{
     x86_jit_vex_scalar_move_memory_sequence_len, x86_native_replay_feature_requirements,
     x86_native_vector_uses_avx_ymm16_only_excluding,
 };
-use crate::lower::X86_64Lowerer;
 use crate::{
-    SmirLowerer, X86_GUEST_VEC_LOAD_FN_OFFSET, X86_GUEST_VEC_STORE_FN_OFFSET,
-    X86_GUEST_VECTOR_SCRATCH_OFFSET, X86_GUEST_ZMM_OFFSET,
+    X86_GUEST_VEC_LOAD_FN_OFFSET, X86_GUEST_VEC_STORE_FN_OFFSET, X86_GUEST_VECTOR_SCRATCH_OFFSET,
+    X86_GUEST_ZMM_OFFSET,
 };
 use rax_smir::ir::ops::{OpKind, SmirOp, X86OpHint, X86SsePrefix, X86VecMap};
 use rax_smir::ir::types::{
@@ -410,15 +410,7 @@ fn lower_case(function: &SmirFunction, case: ScalarFpCase) -> (Vec<u8>, usize) {
     assert_exact_graph(function, case);
     assert_feature_requirements(function, case);
 
-    let mut lowerer = X86_64Lowerer::new();
-    lowerer.set_mem_helpers(true);
-    lowerer.set_preserve_vector_mem_helpers(true);
-    lowerer.set_avx_ymm16_vector_state(true);
-    let result = lowerer
-        .lower_function(function)
-        .unwrap_or_else(|error| panic!("{case:?}: helper-backed lowering failed: {error:?}"));
-    assert!(result.relocations.is_empty());
-    let code = lowerer.finalize().expect("finalize scalar floating move");
+    let code = lower_with_borrowed_operands(function);
     let expected = case.expected_scratch_move_bytes();
     assert!(
         code.windows(expected.len())
@@ -434,7 +426,7 @@ fn lower_case(function: &SmirFunction, case: ScalarFpCase) -> (Vec<u8>, usize) {
             .any(|window| window == (helper as u32).to_le_bytes()),
         "{case:?}: precise helper offset absent"
     );
-    (code, result.entry_offset)
+    lower_with_memory_helpers(function)
 }
 
 fn scanner_cases() -> impl Iterator<Item = ScalarFpCase> {

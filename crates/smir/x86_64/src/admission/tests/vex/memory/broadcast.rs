@@ -391,6 +391,7 @@ fn all_1248_shape_destination_base_and_optimization_cells_admit_and_lower() {
 
 #[test]
 fn llvm_23_host_sequences_are_emitted_exactly_for_all_13_forms() {
+    let _borrowed = crate::lower::BorrowedOperands::new();
     let expected: [&[u8]; 13] = [
         &[0xC5, 0x78, 0xC6, 0xC8, 0x00],
         &[

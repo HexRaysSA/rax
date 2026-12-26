@@ -21,6 +21,22 @@ pub(super) unsafe extern "C" fn rax_a64_mem_load(
     // SAFETY: the synchronous native entry exclusively owns this CPU. No
     // other CPU reference is accessed while this scoped helper executes.
     let cpu = unsafe { &mut *ctx };
+    let mut bytes = [0; 8];
+    let length = (size as usize).min(bytes.len());
+    if cpu.jit_load_across_pages(addr, &mut bytes[..length]) {
+        let value = u64::from_le_bytes(bytes);
+        let unused = 64 - 8 * length as u32;
+        let extended = if signed != 0 {
+            ((value << unused) as i64 >> unused) as u64
+        } else {
+            value
+        };
+        return A64LoadRet {
+            value: extended,
+            ok: 1,
+        };
+    }
+    cpu.jit_cache_missed_pages(addr, size as usize, false);
     if cpu.jit.multi_block_active && !cpu.jit_range_is_plain_ram(addr, size as usize, false) {
         return A64LoadRet { value: 0, ok: 0 };
     }
@@ -49,12 +65,7 @@ pub(super) unsafe extern "C" fn rax_a64_mem_load(
         _ => cpu.mem_read_u64(addr),
     };
     match res {
-        Ok(value) => {
-            if cpu.jit.verify_mem_undo.is_none() {
-                cpu.populate_jit_fast_tlb(addr, false);
-            }
-            A64LoadRet { value, ok: 1 }
-        }
+        Ok(value) => A64LoadRet { value, ok: 1 },
         Err(error) => {
             if cpu.jit.bounded_active {
                 cpu.execution.native_fault = Some(error);
@@ -74,7 +85,13 @@ pub(super) unsafe extern "C" fn rax_a64_mem_store(
     value: u64,
     size: u32,
 ) -> u64 {
+    // SAFETY: as in `rax_a64_mem_load`.
     let cpu = unsafe { &mut *ctx };
+    let bytes = value.to_le_bytes();
+    if cpu.jit_store_across_pages(addr, &bytes[..(size as usize).min(bytes.len())]) {
+        return 1;
+    }
+    cpu.jit_cache_missed_pages(addr, size as usize, true);
     if cpu.jit.multi_block_active && !cpu.jit_range_is_plain_ram(addr, size as usize, true) {
         return 0;
     }
@@ -88,12 +105,7 @@ pub(super) unsafe extern "C" fn rax_a64_mem_store(
         _ => cpu.mem_write_u64(addr, value),
     };
     match res {
-        Ok(()) => {
-            if cpu.jit.verify_mem_undo.is_none() {
-                cpu.populate_jit_fast_tlb(addr, true);
-            }
-            1
-        }
+        Ok(()) => 1,
         Err(error) => {
             if cpu.jit.bounded_active {
                 cpu.execution.native_fault = Some(error);
@@ -119,6 +131,7 @@ pub(super) unsafe extern "C" fn rax_a64_atomic_rmw(
     use rax_smir::abi::aarch64::x86_64::decode_atomic_op;
     use rax_smir::ir::types::AtomicOp;
 
+    // SAFETY: as in `rax_a64_mem_load`.
     let cpu = unsafe { &mut *ctx };
     let Some(op) = decode_atomic_op(op_code) else {
         return A64LoadRet { value: 0, ok: 0 };
@@ -169,6 +182,9 @@ pub(super) unsafe extern "C" fn rax_a64_atomic_rmw(
             Ok(old)
         }) {
             Ok(old) => {
+                if cpu.jit.verify_mem_undo.is_none() {
+                    cpu.populate_jit_fast_tlb(addr, true);
+                }
                 return A64LoadRet {
                     value: old & mask,
                     ok: 1,
@@ -228,6 +244,7 @@ pub(super) unsafe extern "C" fn rax_a64_cas(
     size: u32,
     _order_code: u64,
 ) -> A64LoadRet {
+    // SAFETY: as in `rax_a64_mem_load`.
     let cpu = unsafe { &mut *ctx };
     let mask = match size {
         1 => 0xffu64,
@@ -257,6 +274,9 @@ pub(super) unsafe extern "C" fn rax_a64_cas(
             Ok(old)
         }) {
             Ok(old) => {
+                if cpu.jit.verify_mem_undo.is_none() {
+                    cpu.populate_jit_fast_tlb(addr, true);
+                }
                 return A64LoadRet {
                     value: old & mask,
                     ok: 1,
@@ -314,7 +334,10 @@ pub(super) unsafe extern "C" fn rax_a64_cas_pair(
     args: *mut A64CasPairArgs,
     _order_code: u64,
 ) -> u64 {
+    // SAFETY: as in `rax_a64_mem_load`.
     let cpu = unsafe { &mut *ctx };
+    // SAFETY: the native code passes a structure in its frame, which it does not
+    // use until this call returns.
     let Some(a) = (unsafe { args.as_mut() }) else {
         return 0;
     };
@@ -387,6 +410,9 @@ pub(super) unsafe extern "C" fn rax_a64_cas_pair(
     })();
     match res {
         Ok((lo, hi, matched)) => {
+            if cpu.jit.verify_mem_undo.is_none() {
+                cpu.populate_jit_fast_tlb(addr, true);
+            }
             a.old_lo = lo;
             a.old_hi = hi;
             a.success = u64::from(matched);

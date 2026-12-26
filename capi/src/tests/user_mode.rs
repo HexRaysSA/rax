@@ -135,6 +135,9 @@ fn user_mode_is_validated_and_reported_in_the_mode() {
     }
 }
 
+#[path = "user_pages.rs"]
+mod user_pages;
+
 #[path = "user_arm.rs"]
 mod arm;
 

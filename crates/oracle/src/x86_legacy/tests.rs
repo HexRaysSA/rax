@@ -114,6 +114,22 @@ fn relative_targets_wrap_to_the_operand_size() {
 }
 
 #[test]
+fn the_target_of_xbegin_has_32_bits_with_each_operand_size() {
+    // xbegin .-0x8000, with a displacement of 16 bits.
+    for (bits, code, end) in [
+        (16, &[0xC7, 0xF8, 0x00, 0x80][..], 0x1004u32),
+        (32, &[0x66, 0xC7, 0xF8, 0x00, 0x80], 0x1005),
+    ] {
+        let insn = decode(code, 0x1000, bits).unwrap();
+        let expected = Flow::CondBranch {
+            target: end.wrapping_sub(0x8000).into(),
+            register: false,
+        };
+        assert_eq!(insn.flow, expected, "{bits}-bit");
+    }
+}
+
+#[test]
 fn invalid_forms_trap_and_truncation_fails() {
     for (bits, code) in [
         (32, &[0x8D, 0xC0][..]),      // lea with a register operand

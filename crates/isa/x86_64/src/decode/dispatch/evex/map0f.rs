@@ -3,6 +3,7 @@
 use rax_contracts::VcpuExit;
 use rax_core::error::{Error, Result};
 
+use super::super::{x86_nan_f32, x86_nan_f64};
 use crate::cpu::{InsnContext, X86_64Vcpu};
 use crate::execute;
 
@@ -230,54 +231,66 @@ impl X86_64Vcpu {
             }
             // VADDSS/VADDSD scalar forms. These must be matched before packed PS/PD.
             0x58 if evex.pp == 2 && !evex.w => {
-                self.execute_evex_fp_scalar_arith_f32(ctx, |a, b| a + b)
+                self.execute_evex_fp_scalar_arith_f32(ctx, |a, b| x86_nan_f32(a, b, a + b))
             }
             0x58 if evex.pp == 3 && evex.w => {
-                self.execute_evex_fp_scalar_arith_f64(ctx, |a, b| a + b)
+                self.execute_evex_fp_scalar_arith_f64(ctx, |a, b| x86_nan_f64(a, b, a + b))
             }
             // VADDPS (pp=0/W=0) / VADDPD (pp=1/W=1) (0x58)
-            0x58 if evex.pp == 1 || evex.w => self.execute_evex_fp_arith_pd(ctx, |a, b| a + b),
-            0x58 => self.execute_evex_fp_arith_ps(ctx, |a, b| a + b),
+            0x58 if evex.pp == 1 || evex.w => {
+                self.execute_evex_fp_arith_pd(ctx, |a, b| x86_nan_f64(a, b, a + b))
+            }
+            0x58 => self.execute_evex_fp_arith_ps(ctx, |a, b| x86_nan_f32(a, b, a + b)),
             // VMULSS/VMULSD scalar forms.
             0x59 if evex.pp == 2 && !evex.w => {
-                self.execute_evex_fp_scalar_arith_f32(ctx, |a, b| a * b)
+                self.execute_evex_fp_scalar_arith_f32(ctx, |a, b| x86_nan_f32(a, b, a * b))
             }
             0x59 if evex.pp == 3 && evex.w => {
-                self.execute_evex_fp_scalar_arith_f64(ctx, |a, b| a * b)
+                self.execute_evex_fp_scalar_arith_f64(ctx, |a, b| x86_nan_f64(a, b, a * b))
             }
             // VMULPS / VMULPD (0x59)
-            0x59 if evex.pp == 1 || evex.w => self.execute_evex_fp_arith_pd(ctx, |a, b| a * b),
-            0x59 => self.execute_evex_fp_arith_ps(ctx, |a, b| a * b),
+            0x59 if evex.pp == 1 || evex.w => {
+                self.execute_evex_fp_arith_pd(ctx, |a, b| x86_nan_f64(a, b, a * b))
+            }
+            0x59 => self.execute_evex_fp_arith_ps(ctx, |a, b| x86_nan_f32(a, b, a * b)),
             // VSUBSS/VSUBSD scalar forms.
             0x5C if evex.pp == 2 && !evex.w => {
-                self.execute_evex_fp_scalar_arith_f32(ctx, |a, b| a - b)
+                self.execute_evex_fp_scalar_arith_f32(ctx, |a, b| x86_nan_f32(a, b, a - b))
             }
             0x5C if evex.pp == 3 && evex.w => {
-                self.execute_evex_fp_scalar_arith_f64(ctx, |a, b| a - b)
+                self.execute_evex_fp_scalar_arith_f64(ctx, |a, b| x86_nan_f64(a, b, a - b))
             }
             // VSUBPS / VSUBPD (0x5C)
-            0x5C if evex.pp == 1 || evex.w => self.execute_evex_fp_arith_pd(ctx, |a, b| a - b),
-            0x5C => self.execute_evex_fp_arith_ps(ctx, |a, b| a - b),
+            0x5C if evex.pp == 1 || evex.w => {
+                self.execute_evex_fp_arith_pd(ctx, |a, b| x86_nan_f64(a, b, a - b))
+            }
+            0x5C => self.execute_evex_fp_arith_ps(ctx, |a, b| x86_nan_f32(a, b, a - b)),
             // VDIVSS/VDIVSD scalar forms.
             0x5E if evex.pp == 2 && !evex.w => {
-                self.execute_evex_fp_scalar_arith_f32(ctx, |a, b| a / b)
+                self.execute_evex_fp_scalar_arith_f32(ctx, |a, b| x86_nan_f32(a, b, a / b))
             }
             0x5E if evex.pp == 3 && evex.w => {
-                self.execute_evex_fp_scalar_arith_f64(ctx, |a, b| a / b)
+                self.execute_evex_fp_scalar_arith_f64(ctx, |a, b| x86_nan_f64(a, b, a / b))
             }
             // VDIVPS / VDIVPD (0x5E)
-            0x5E if evex.pp == 1 || evex.w => self.execute_evex_fp_arith_pd(ctx, |a, b| a / b),
-            0x5E => self.execute_evex_fp_arith_ps(ctx, |a, b| a / b),
+            0x5E if evex.pp == 1 || evex.w => {
+                self.execute_evex_fp_arith_pd(ctx, |a, b| x86_nan_f64(a, b, a / b))
+            }
+            0x5E => self.execute_evex_fp_arith_ps(ctx, |a, b| x86_nan_f32(a, b, a / b)),
             // VSQRTSS/VSQRTSD scalar forms.
             0x51 if evex.pp == 2 && !evex.w => {
-                self.execute_evex_fp_scalar_arith_f32(ctx, |_, b| b.sqrt())
+                self.execute_evex_fp_scalar_arith_f32(ctx, |_, b| x86_nan_f32(b, b, b.sqrt()))
             }
             0x51 if evex.pp == 3 && evex.w => {
-                self.execute_evex_fp_scalar_arith_f64(ctx, |_, b| b.sqrt())
+                self.execute_evex_fp_scalar_arith_f64(ctx, |_, b| x86_nan_f64(b, b, b.sqrt()))
             }
             // VSQRTPS / VSQRTPD (0x51)
-            0x51 if evex.pp == 1 && evex.w => self.execute_evex_fp_unary_pd(ctx, |a| a.sqrt()),
-            0x51 if evex.pp == 0 && !evex.w => self.execute_evex_fp_unary_ps(ctx, |a| a.sqrt()),
+            0x51 if evex.pp == 1 && evex.w => {
+                self.execute_evex_fp_unary_pd(ctx, |a| x86_nan_f64(a, a, a.sqrt()))
+            }
+            0x51 if evex.pp == 0 && !evex.w => {
+                self.execute_evex_fp_unary_ps(ctx, |a| x86_nan_f32(a, a, a.sqrt()))
+            }
             // VMINSS/VMINSD scalar forms.
             0x5D if evex.pp == 2 && !evex.w => {
                 self.execute_evex_fp_scalar_arith_f32(ctx, Self::x86_min_f32)
@@ -624,10 +637,7 @@ impl X86_64Vcpu {
             // VPSADBW.
             0xF6 if evex.pp == 1 => execute::simd::evex_psadbw(self, ctx),
 
-            _ => Err(Error::Emulator(format!(
-                "Unimplemented EVEX.0F opcode {:#04x} at RIP={:#x}",
-                opcode, self.regs.rip
-            ))),
+            _ => self.execute_evex_without_handler(ctx),
         }
     }
 }

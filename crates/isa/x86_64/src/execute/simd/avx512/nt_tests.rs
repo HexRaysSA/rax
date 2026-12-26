@@ -5,6 +5,7 @@ use std::sync::Arc;
 use vm_memory::{Bytes, GuestAddress, GuestMemoryMmap};
 
 use crate::cpu::X86_64Vcpu;
+use rax_core::error::Error;
 use rax_state::snapshot::Registers;
 
 const CODE: u64 = 0x1000;
@@ -191,11 +192,13 @@ fn evex_encoding(width: usize, destination: u8) -> [u8; 6] {
 
 fn expect_gp_noncommitting(vcpu: &mut X86_64Vcpu, context: &str) {
     let before = vcpu.regs.clone();
-    let error = format!(
-        "{:#}",
-        vcpu.step()
-            .expect_err("misaligned MOVNTDQA must raise #GP(0)")
-    );
+    let error = vcpu
+        .step_with_faults()
+        .expect_err("misaligned MOVNTDQA must raise #GP(0)");
+    let error = match error {
+        Error::FaultDelivery { diagnosis, .. } => diagnosis,
+        error => format!("{error:#}"),
+    };
     assert!(
         error.contains("IDT entry 13 not present"),
         "{context}: expected #GP(0), got {error}"

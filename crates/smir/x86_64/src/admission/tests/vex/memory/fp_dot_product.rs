@@ -339,6 +339,7 @@ fn lower(function: &SmirFunction, case: DotCase) -> (Vec<u8>, usize) {
 
 #[test]
 fn all_2304_scanner_encoding_and_optimization_cells_admit_and_lower_exactly() {
+    let _borrowed = crate::lower::BorrowedOperands::new();
     let mut lowered = 0usize;
     for kind in DotKind::ALL {
         for w in [false, true] {

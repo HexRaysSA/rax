@@ -65,6 +65,10 @@ pub fn evex_nt_store(vcpu: &mut X86_64Vcpu, ctx: &mut InsnContext) -> Result<Opt
     let src = (reg & 0x07) | if evex.r { 0 } else { 8 } | if evex.r_prime { 0 } else { 16 };
     let vl_bytes = vl_bytes_of(evex.ll);
     let addr = evex_scaled_disp8_addr(ctx, modrm_start, addr, vl_bytes);
+    if addr & (vl_bytes as u64 - 1) != 0 {
+        vcpu.inject_exception(13, Some(0))?;
+        return Ok(None);
+    }
     let data = read_reg_bytes(vcpu, src, vl_bytes);
     store_mem_bytes(vcpu, addr, 8, vl_bytes / 8, &data)?;
     vcpu.regs.rip += ctx.cursor as u64;

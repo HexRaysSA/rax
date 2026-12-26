@@ -1,0 +1,421 @@
+//! System instructions that native code executes itself.
+//!
+//! Registers that a program can observe only through `MRS` and `MSR`, or that
+//! only name what an exception does next, are plain fields of the CPU. Native
+//! code loads and stores them. A write that changes translation, permissions,
+//! interrupts or the time goes through the CPU, as does a read that depends on
+//! the time or on a device; see `helper`.
+
+use std::mem::offset_of;
+
+use super::*;
+use rax_model_arm::common::sysreg::Aarch64SysRegEncoding;
+use rax_smir::ir::flags::FlagUpdate;
+use rax_smir::ir::ops::{ARM_ZERO_BLOCK_BYTES, ArmCpuField, ArmHostAccess, ArmRuntimeOp, OpKind};
+use rax_smir::ir::types::{Address, ArchReg, ArmReg, FenceKind, OpWidth, SrcOperand, VReg};
+
+/// `LDRB WZR, [X0]`, without its base register.
+const PROBE_BYTE: u32 = 0x3940_001f;
+/// `DC ZVA, X0`.
+const ZERO_BLOCK: u32 = 0xd50b_7420;
+
+/// The 8-byte field `$field` of the CPU.
+macro_rules! word_field {
+    ($($field:tt)+) => {
+        ArmCpuField {
+            offset: offset_of!(AArch64Cpu, $($field)+) as u32,
+            bytes: 8,
+        }
+    };
+}
+
+/// The 1-byte field `$field` of the CPU.
+macro_rules! byte_field {
+    ($field:ident) => {
+        ArmCpuField {
+            offset: offset_of!(AArch64Cpu, $field) as u32,
+            bytes: 1,
+        }
+    };
+}
+
+/// A register that is one field of the CPU.
+struct FieldRegister {
+    field: ArmCpuField,
+    /// Position of the field in the register.
+    shift: u8,
+    /// Whether `MSR` only changes the field.
+    writable: bool,
+}
+
+impl FieldRegister {
+    const fn new(field: ArmCpuField) -> Self {
+        Self {
+            field,
+            shift: 0,
+            writable: true,
+        }
+    }
+
+    const fn read_only(field: ArmCpuField) -> Self {
+        Self {
+            writable: false,
+            ..Self::new(field)
+        }
+    }
+
+    const fn bit(field: ArmCpuField, shift: u8) -> Self {
+        Self {
+            shift,
+            ..Self::read_only(field)
+        }
+    }
+}
+
+/// The register that `encoding` names, if it is one field. `own_sp` tells whether
+/// the current SP is not `SP_EL0`.
+fn field_register(encoding: Aarch64SysRegEncoding, own_sp: bool) -> Option<FieldRegister> {
+    let key = (
+        encoding.op0,
+        encoding.op1,
+        encoding.crn,
+        encoding.crm,
+        encoding.op2,
+    );
+    let read_only = FieldRegister::read_only;
+    Some(match key {
+        // Identification.
+        (3, 0, 0, 0, 0) => read_only(word_field!(sysregs.midr_el1)),
+        (3, 0, 0, 0, 5) => read_only(word_field!(sysregs.mpidr_el1)),
+        (3, 0, 0, 0, 6) => read_only(word_field!(sysregs.revidr_el1)),
+        (3, 0, 0, 4, 0) => read_only(word_field!(sysregs.id_aa64pfr0_el1)),
+        (3, 0, 0, 4, 1) => read_only(word_field!(sysregs.id_aa64pfr1_el1)),
+        (3, 0, 0, 5, 0) => read_only(word_field!(sysregs.id_aa64dfr0_el1)),
+        (3, 0, 0, 5, 1) => read_only(word_field!(sysregs.id_aa64dfr1_el1)),
+        (3, 0, 0, 6, 0) => read_only(word_field!(sysregs.id_aa64isar0_el1)),
+        (3, 0, 0, 6, 1) => read_only(word_field!(sysregs.id_aa64isar1_el1)),
+        (3, 0, 0, 6, 2) => read_only(word_field!(sysregs.id_aa64isar2_el1)),
+        (3, 0, 0, 7, 0) => read_only(word_field!(sysregs.id_aa64mmfr0_el1)),
+        (3, 0, 0, 7, 1) => read_only(word_field!(sysregs.id_aa64mmfr1_el1)),
+        (3, 0, 0, 7, 2) => read_only(word_field!(sysregs.id_aa64mmfr2_el1)),
+        (3, 1, 0, 0, 1) => read_only(word_field!(sysregs.clidr_el1)),
+        (3, 3, 0, 0, 1) => read_only(word_field!(sysregs.ctr_el0)),
+        (3, 3, 0, 0, 7) => read_only(word_field!(sysregs.dczid_el0)),
+        (3, 3, 14, 0, 0) => read_only(word_field!(sysregs.cntfrq_el0)),
+        // Translation and access controls.
+        (3, 0, 1, 0, 0) => read_only(word_field!(sysregs.el1.sctlr)),
+        (3, 0, 1, 0, 2) => read_only(word_field!(sysregs.el1.cpacr)),
+        (3, 0, 2, 0, 0) => read_only(word_field!(sysregs.el1.ttbr0)),
+        (3, 0, 2, 0, 1) => read_only(word_field!(sysregs.el1.ttbr1)),
+        (3, 0, 2, 0, 2) => read_only(word_field!(sysregs.el1.tcr)),
+        (3, 0, 10, 2, 0) => read_only(word_field!(sysregs.el1.mair)),
+        (3, 4, 1, 1, 0) => read_only(word_field!(sysregs.hcr_el2)),
+        // Exception state, which only exceptions and `ERET` use.
+        (3, 0, 4, 0, 0) => FieldRegister::new(word_field!(sysregs.el1.spsr)),
+        (3, 0, 4, 0, 1) => FieldRegister::new(word_field!(sysregs.el1.elr)),
+        (3, 0, 5, 2, 0) => FieldRegister::new(word_field!(sysregs.el1.esr)),
+        (3, 0, 6, 0, 0) => FieldRegister::new(word_field!(sysregs.el1.far)),
+        (3, 0, 12, 0, 0) => FieldRegister::new(word_field!(sysregs.el1.vbar)),
+        (3, 4, 4, 0, 0) => FieldRegister::new(word_field!(sysregs.el2.spsr)),
+        (3, 4, 4, 0, 1) => FieldRegister::new(word_field!(sysregs.el2.elr)),
+        (3, 4, 5, 2, 0) => FieldRegister::new(word_field!(sysregs.el2.esr)),
+        (3, 4, 6, 0, 0) => FieldRegister::new(word_field!(sysregs.el2.far)),
+        (3, 4, 12, 0, 0) => FieldRegister::new(word_field!(sysregs.el2.vbar)),
+        // Software thread registers.
+        (3, 3, 13, 0, 2) => FieldRegister::new(word_field!(sysregs.tpidr_el0)),
+        (3, 3, 13, 0, 3) => FieldRegister::new(word_field!(sysregs.tpidrro_el0)),
+        (3, 0, 13, 0, 4) => FieldRegister::new(word_field!(sysregs.el1.tpidr)),
+        // SP_EL0 while it is not the SP of native code.
+        (3, 0, 4, 1, 0) if own_sp => FieldRegister::new(word_field!(sp_el)),
+        // PSTATE.
+        (3, 3, 4, 2, 1) => FieldRegister::bit(byte_field!(daif), 6),
+        (3, 3, 4, 2, 5) => FieldRegister::bit(byte_field!(dit), 24),
+        (3, 3, 4, 2, 6) => FieldRegister::bit(byte_field!(ssbs), 12),
+        (3, 3, 4, 2, 7) => FieldRegister::bit(byte_field!(tco), 25),
+        _ => return None,
+    })
+}
+
+/// PSTATE.BTYPE.
+pub(super) fn branch_type_field() -> ArmCpuField {
+    byte_field!(btype)
+}
+
+/// Condition flags of AArch32 in FPSR. An AArch64 host without AArch32 does not
+/// implement them, so the CPU keeps them while native code runs there.
+const AARCH32_FLAGS: u32 = 0xf000_0000;
+
+/// Bits of FPSR that native code keeps in the register file.
+pub(super) const NATIVE_FPSR: u32 = if cfg!(target_arch = "aarch64") {
+    !AARCH32_FLAGS
+} else {
+    u32::MAX
+};
+
+/// The byte of FPSR with [`AARCH32_FLAGS`] in its upper half.
+pub(super) fn aarch32_flags_field() -> ArmCpuField {
+    ArmCpuField {
+        offset: offset_of!(AArch64Cpu, fpsr) as u32 + 3,
+        bytes: 1,
+    }
+}
+
+/// The operations that follow the access `raw` of the FPSR of the host, if it
+/// lacks bits that the CPU keeps. `temporary` names a new virtual register.
+pub(super) fn aarch32_flag_operations(raw: u32, temporary: impl FnOnce() -> VReg) -> Vec<OpKind> {
+    const READ: u32 = 0xd53b_4420; // MRS X0, FPSR
+    const WRITE: u32 = 0xd51b_4420; // MSR FPSR, X0
+    const SHIFT: SrcOperand = SrcOperand::Imm(24);
+
+    let register = general(raw);
+    if NATIVE_FPSR == u32::MAX {
+        return Vec::new();
+    }
+    let width = OpWidth::W64;
+    let flags = FlagUpdate::None;
+    match (raw & !31, register) {
+        (READ, VReg::Arch(_)) => {
+            let kept = temporary();
+            vec![
+                load(kept, aarch32_flags_field()),
+                OpKind::And {
+                    dst: kept,
+                    src1: kept,
+                    src2: SrcOperand::Imm(i64::from(AARCH32_FLAGS >> 24)),
+                    width,
+                    flags,
+                },
+                OpKind::Shl {
+                    dst: kept,
+                    src: kept,
+                    amount: SHIFT,
+                    width,
+                    flags,
+                },
+                OpKind::Or {
+                    dst: register,
+                    src1: register,
+                    src2: SrcOperand::Reg(kept),
+                    width,
+                    flags,
+                },
+            ]
+        }
+        (WRITE, VReg::Arch(_)) => {
+            let kept = temporary();
+            vec![
+                OpKind::Shr {
+                    dst: kept,
+                    src: register,
+                    amount: SHIFT,
+                    width,
+                    flags,
+                },
+                store(kept, aarch32_flags_field()),
+            ]
+        }
+        (WRITE, zero) => vec![store(zero, aarch32_flags_field())],
+        _ => Vec::new(),
+    }
+}
+
+fn fence(kind: FenceKind) -> OpKind {
+    OpKind::Fence { kind }
+}
+
+fn load(dst: VReg, field: ArmCpuField) -> OpKind {
+    OpKind::ArmRuntime(ArmRuntimeOp::Load { dst, field })
+}
+
+fn store(src: VReg, field: ArmCpuField) -> OpKind {
+    OpKind::ArmRuntime(ArmRuntimeOp::Store { src, field })
+}
+
+fn general(number: u32) -> VReg {
+    match number & 31 {
+        31 => VReg::Imm(0),
+        number => VReg::Arch(ArchReg::Arm(ArmReg::X(number as u8))),
+    }
+}
+
+/// Native code on x86-64 clears a block of this size.
+#[cfg(target_arch = "x86_64")]
+fn host_zero_block_bytes() -> u32 {
+    ARM_ZERO_BLOCK_BYTES
+}
+
+/// `DC ZVA` clears this many bytes on the host, or 0 if it is not available.
+#[cfg(target_arch = "aarch64")]
+fn host_zero_block_bytes() -> u32 {
+    let dczid: u64;
+    // SAFETY: DCZID_EL0 is readable at EL0, and reading it has no effect.
+    unsafe {
+        std::arch::asm!(
+            "mrs {}, dczid_el0",
+            out(reg) dczid,
+            options(nomem, nostack, preserves_flags)
+        );
+    }
+    let prohibited = dczid & (1 << 4) != 0;
+    if prohibited { 0 } else { 4 << (dczid & 15) }
+}
+
+/// The operations of the system instruction `raw`, or `None` if native code has
+/// to call the CPU for it. They are precise: no register or field changes before
+/// an access that can fault. `temporary` names a new virtual register.
+pub(super) fn system_operations(
+    cpu: &AArch64Cpu,
+    raw: u32,
+    mut temporary: impl FnMut() -> VReg,
+) -> Option<Vec<OpKind>> {
+    let field = |low: u32, bits: u32| raw >> low & ((1 << bits) - 1);
+    let (op1, crn, crm, op2, rt) = (
+        field(16, 3),
+        field(12, 4),
+        field(8, 4),
+        field(5, 3),
+        field(0, 5),
+    );
+    let privileged = cpu.current_el != 0;
+    match raw >> 19 & 7 {
+        // Barriers and writes of PSTATE fields.
+        0b000 => match (op1, crn, op2) {
+            _ if rt != 31 => None,
+            (3, 3, 6) => Some(vec![fence(FenceKind::ISync)]),
+            (3, 3, 7) if crm == 0 => Some(vec![fence(FenceKind::DSync)]),
+            // DSB with the nXS qualifier.
+            (3, 3, 1) if crm & 3 == 2 => Some(vec![fence(FenceKind::DSync)]),
+            (3, 4, 1) => Some(vec![store(
+                VReg::Imm(i64::from(crm & 1)),
+                byte_field!(ssbs),
+            )]),
+            (3, 4, 2) => Some(vec![store(VReg::Imm(i64::from(crm & 1)), byte_field!(dit))]),
+            (3, 4, 4) => Some(vec![store(VReg::Imm(i64::from(crm & 1)), byte_field!(tco))]),
+            // PAN has no effect on the accesses of this CPU.
+            (0, 4, 4) if privileged && cpu.has_pan_ext() => {
+                Some(vec![store(VReg::Imm(i64::from(crm & 1)), byte_field!(pan))])
+            }
+            // DAIFSet. More masks cannot make an interrupt deliverable.
+            (3, 4, 6) if privileged => {
+                let masks = temporary();
+                Some(vec![
+                    load(masks, byte_field!(daif)),
+                    OpKind::Or {
+                        dst: masks,
+                        src1: masks,
+                        src2: SrcOperand::Imm(i64::from(crm)),
+                        width: OpWidth::W64,
+                        flags: FlagUpdate::None,
+                    },
+                    store(masks, byte_field!(daif)),
+                ])
+            }
+            _ => None,
+        },
+        // SYS.
+        0b001 => {
+            if op1 == 3 && crn == 7 && (crm, op2) == (4, 1) {
+                return zero_block(cpu, rt);
+            }
+            // DC GVA, and cleaning to a point by address, which reads a byte to
+            // find out whether the address is accessible.
+            let by_address = op1 == 3
+                && crn == 7
+                && ((crm, op2) == (4, 3)
+                    || matches!(crm, 10 | 12 | 13 | 14) && matches!(op2, 1 | 3 | 5));
+            if by_address {
+                return Some(vec![host_access(PROBE_BYTE, rt)]);
+            }
+            // The other data and tag cache instructions do nothing here.
+            let maintenance = privileged
+                && crn == 7
+                && matches!(crm, 6 | 10 | 14)
+                && matches!((op1, op2), (0, 1..=6));
+            maintenance.then(|| vec![OpKind::Nop])
+        }
+        // MSR.
+        0b010 | 0b011 => {
+            let encoding = system_register(raw);
+            let register = field_register(encoding, own_sp(cpu))?;
+            let allowed = privileged || AArch64Cpu::sysreg_write_allowed_at_el0(encoding);
+            (allowed && register.writable).then(|| vec![store(general(rt), register.field)])
+        }
+        // MRS.
+        0b110 | 0b111 => {
+            let encoding = system_register(raw);
+            if !privileged && !AArch64Cpu::sysreg_read_allowed_at_el0(encoding) {
+                return None;
+            }
+            // These are part of the mode that the region was compiled for.
+            let constant = match encoding.encode() {
+                code if code == CURRENT_EL.encode() => Some(i64::from(cpu.current_el) << 2),
+                code if code == SP_SEL.encode() => Some(i64::from(cpu.sp_sel)),
+                _ => None,
+            };
+            let destination = match general(rt) {
+                VReg::Imm(_) => temporary(),
+                register => register,
+            };
+            if let Some(value) = constant {
+                return Some(vec![OpKind::Mov {
+                    dst: destination,
+                    src: SrcOperand::Imm(value),
+                    width: OpWidth::W64,
+                }]);
+            }
+            let register = field_register(encoding, own_sp(cpu))?;
+            let mut operations = vec![load(destination, register.field)];
+            if register.shift != 0 {
+                operations.push(OpKind::Shl {
+                    dst: destination,
+                    src: destination,
+                    amount: SrcOperand::Imm(i64::from(register.shift)),
+                    width: OpWidth::W64,
+                    flags: FlagUpdate::None,
+                });
+            }
+            Some(operations)
+        }
+        _ => None,
+    }
+}
+
+const CURRENT_EL: Aarch64SysRegEncoding = Aarch64SysRegEncoding::new(3, 0, 4, 2, 2);
+const SP_SEL: Aarch64SysRegEncoding = Aarch64SysRegEncoding::new(3, 0, 4, 2, 0);
+
+/// The register that `MRS` or `MSR` names.
+fn system_register(raw: u32) -> Aarch64SysRegEncoding {
+    Aarch64SysRegEncoding::new(
+        (raw >> 19 & 1) as u8 + 2,
+        (raw >> 16 & 7) as u8,
+        (raw >> 12 & 15) as u8,
+        (raw >> 8 & 15) as u8,
+        (raw >> 5 & 7) as u8,
+    )
+}
+
+/// Whether the SP of native code is that of the exception level.
+fn own_sp(cpu: &AArch64Cpu) -> bool {
+    cpu.current_el != 0 && cpu.sp_sel
+}
+
+/// `DC ZVA` with the address in register `rt`, if the block has the same size on
+/// the host.
+fn zero_block(cpu: &AArch64Cpu, rt: u32) -> Option<Vec<OpKind>> {
+    let guest = 4 << (cpu.sysregs.dczid_el0 & 15);
+    let same = guest == ARM_ZERO_BLOCK_BYTES && host_zero_block_bytes() == guest;
+    same.then(|| vec![host_access(ZERO_BLOCK, rt)])
+}
+
+fn host_access(host: u32, rt: u32) -> OpKind {
+    let address = match general(rt) {
+        VReg::Imm(address) => Address::Absolute(address as u64),
+        register => Address::Direct(register),
+    };
+    OpKind::ArmHostAccess(ArmHostAccess {
+        host,
+        address,
+        writeback: None,
+        unprivileged: false,
+    })
+}

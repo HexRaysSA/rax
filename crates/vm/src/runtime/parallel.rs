@@ -821,6 +821,7 @@ impl Vmm {
             arm_cluster,
         });
 
+        let tso_policy = self.tso_policy;
         let result: Result<()> = std::thread::scope(|scope| {
             for cpu_id in 0..count {
                 let state = state.clone();
@@ -830,6 +831,7 @@ impl Vmm {
                     .name(format!("rax-vcpu-{cpu_id}"))
                     .spawn_scoped(scope, move || {
                         let _timing = shared.timing_context.enter();
+                        let _ordering = rax_memory::ordering::run_guest(Some(tso_policy), true);
                         #[cfg(feature = "trace")]
                         let _trace = rax_observability::trace::VcpuTraceGuard::enter(cpu_id as u32);
                         rax_observability::memtrace::set_current_actor_id(cpu_id as u32);
@@ -890,9 +892,12 @@ impl Vmm {
     }
 }
 
-// IPI is a notification. Power requests and interrupt state remain queued
-// separately. STOP and QUIESCE belong to the shutdown and barrier protocols.
-const RUN_NOTIFICATIONS: u32 = kick_bits::RUN_NOTIFICATIONS | kick_bits::DEBUG;
+/// The requests to a worker that end with the start of its next slice. IPI is a
+/// notification. Power requests and interrupt state remain queued separately.
+/// STOP and QUIESCE belong to the shutdown and barrier protocols.
+fn worker_notifications(arch: ArchKind, backend: BackendKind) -> u32 {
+    slice_notifications(arch, backend) | kick_bits::DEBUG
+}
 
 fn wait_inactive(kick: &VcpuKick, notifications: u32, timeout: Duration) {
     // The vCPU is already parked. Acknowledge the barrier kick here too,
@@ -912,6 +917,9 @@ fn vcpu_worker_loop(
 ) -> Result<()> {
     let native_kvm_irqchip =
         shared.backend_kind == BackendKind::Kvm && shared.vm.uses_native_x86_irqchip();
+    let notifications = worker_notifications(shared.arch, shared.backend_kind);
+    // A halted vCPU sees the requests that are left to it when it wakes.
+    let left_to_vcpu = kick_bits::RUN_NOTIFICATIONS & !notifications;
 
     loop {
         if state.shutdown.load(Ordering::Acquire) {
@@ -983,7 +991,7 @@ fn vcpu_worker_loop(
             {
                 break;
             }
-            kick.take(RUN_NOTIFICATIONS);
+            kick.take(notifications);
 
             // Refresh timers/interrupts for this CPU.
             vcpu.poll_vm_clock()?;
@@ -1027,6 +1035,16 @@ fn vcpu_worker_loop(
                 Some(vcpu.run()?)
             };
 
+            // Complete the exit before other requests can end this loop. Nobody
+            // else would, and the guest would miss a device access.
+            let is_hlt = matches!(exit, Some(VcpuExit::Hlt));
+            #[cfg(feature = "debug")]
+            let has_exit = exit.is_some();
+            let stop = match exit {
+                Some(exit) => shared.handle_exit(cpu_id, &mut *vcpu, exit, state)?,
+                None => false,
+            };
+
             #[cfg(feature = "debug")]
             if state.gdb_has_watchpoints.load(Ordering::Acquire) {
                 let mut records = Vec::new();
@@ -1048,7 +1066,7 @@ fn vcpu_worker_loop(
             }
 
             #[cfg(feature = "debug")]
-            if vcpu.is_single_step() && exit.is_none() {
+            if vcpu.is_single_step() && !has_exit {
                 state.record_debug_stop(DebugStopEvent::Trap { cpu_id, signal: 5 });
                 break;
             }
@@ -1077,16 +1095,13 @@ fn vcpu_worker_loop(
                 }
             }
 
-            if let Some(exit) = exit {
-                let is_hlt = matches!(exit, VcpuExit::Hlt);
-                let stop = shared.handle_exit(cpu_id, &mut *vcpu, exit, state)?;
-                if stop {
-                    break;
-                }
-                if is_hlt && !shared.has_pending_x86_wake(cpu_id) && !kick.is_pending() {
-                    should_park_idle = true;
-                    break;
-                }
+            if stop {
+                break;
+            }
+            let is_called = kick.peek() & !left_to_vcpu != 0;
+            if is_hlt && !shared.has_pending_x86_wake(cpu_id) && !is_called {
+                should_park_idle = true;
+                break;
             }
         }
 
@@ -1410,14 +1425,30 @@ mod tests {
     #[test]
     fn online_worker_drains_psci_wake_without_consuming_control_requests() {
         let kick = VcpuKick::new();
+        let notifications = worker_notifications(ArchKind::Aarch64, BackendKind::Emulator);
         kick.raise(kick_bits::IPI | kick_bits::WAKE);
-        kick.take(RUN_NOTIFICATIONS);
+        kick.take(notifications);
         assert!(!kick.is_pending());
 
         let control = kick_bits::STOP | kick_bits::QUIESCE | kick_bits::SIGNAL;
         kick.raise(control | kick_bits::IRQ | kick_bits::IPI);
-        kick.take(RUN_NOTIFICATIONS);
+        kick.take(notifications);
         assert_eq!(kick.peek(), control);
+    }
+
+    #[test]
+    fn online_worker_leaves_changed_code_to_software_x86_vcpus() {
+        let code = kick_bits::SMC | kick_bits::TLB;
+        for (arch, backend, left) in [
+            (ArchKind::X86_64, BackendKind::Emulator, code),
+            (ArchKind::X86_64, BackendKind::Kvm, 0),
+            (ArchKind::Riscv64, BackendKind::Emulator, 0),
+        ] {
+            let kick = VcpuKick::new();
+            kick.raise(code | kick_bits::IRQ | kick_bits::STORES);
+            kick.take(worker_notifications(arch, backend));
+            assert_eq!(kick.peek(), left, "{arch:?} {backend:?}");
+        }
     }
 
     #[test]

@@ -6,7 +6,7 @@ use crate::hash::{FastHashMap, FastHashSet};
 
 use crate::ir::ops::OpKind;
 use crate::ir::types::BlockId;
-use crate::ir::{SmirFunction, Terminator};
+use crate::ir::{SmirBlock, SmirFunction, Terminator};
 
 /// Fold degenerate conditional branches and drop unreachable blocks.
 ///
@@ -17,9 +17,12 @@ use crate::ir::{SmirFunction, Terminator};
 ///
 /// Runs in O(B + E) time. Returns the number of transformations applied.
 pub fn branch_folding(func: &mut SmirFunction) -> usize {
-    let mut changes = 0;
+    fold_equal_targets(func) + remove_unreachable(func)
+}
 
-    // Same-target conditional branches -> unconditional.
+/// Make conditional branches with two equal targets unconditional.
+pub(super) fn fold_equal_targets(func: &mut SmirFunction) -> usize {
+    let mut changes = 0;
     for block in &mut func.blocks {
         if let Terminator::CondBranch {
             true_target,
@@ -34,8 +37,11 @@ pub fn branch_folding(func: &mut SmirFunction) -> usize {
             }
         }
     }
+    changes
+}
 
-    // Reachability from the entry.
+/// Drop the blocks that no path from the entry reaches.
+fn remove_unreachable(func: &mut SmirFunction) -> usize {
     let mut reachable: FastHashSet<BlockId> = FastHashSet::default();
     let mut stack = vec![func.entry];
     // Syscalls are host frontiers with an eBPF guest continuation. Keep that
@@ -84,9 +90,51 @@ pub fn branch_folding(func: &mut SmirFunction) -> usize {
     }
     let before = func.blocks.len();
     func.blocks.retain(|b| reachable.contains(&b.id));
-    changes += before - func.blocks.len();
+    before - func.blocks.len()
+}
 
-    changes
+/// Blocks whose terminator may leave native code on a backward edge.
+///
+/// [`FunctionAttrs::yield_backward_edges`](crate::ir::FunctionAttrs) defines
+/// such edges by guest addresses. A merged block has the address of its first
+/// part but the terminator of its last one, and removed operations take their
+/// addresses along, so the edges are found once, before any pass runs.
+#[derive(Default)]
+pub(super) struct YieldingBlocks(FastHashSet<BlockId>);
+
+impl YieldingBlocks {
+    pub(super) fn of(func: &SmirFunction) -> Self {
+        if !func.attrs.yield_backward_edges {
+            return Self::default();
+        }
+        let addresses: FastHashMap<BlockId, u64> = func
+            .blocks
+            .iter()
+            .map(|block| (block.id, block.guest_pc))
+            .collect();
+        let yields = |block: &&SmirBlock| {
+            let end = block.ops.last().map_or(block.guest_pc, |op| op.guest_pc);
+            block.terminator.successors().into_iter().any(|target| {
+                target == block.id || addresses.get(&target).is_some_and(|&pc| pc < end)
+            })
+        };
+        Self(
+            func.blocks
+                .iter()
+                .filter(yields)
+                .map(|block| block.id)
+                .collect(),
+        )
+    }
+
+    /// Add blocks after which control can leave for other reasons.
+    pub(super) fn extend(&mut self, blocks: impl IntoIterator<Item = BlockId>) {
+        self.0.extend(blocks);
+    }
+
+    pub(super) fn contains(&self, block: BlockId) -> bool {
+        self.0.contains(&block)
+    }
 }
 
 /// Merge adjacent blocks with unconditional jumps.
@@ -97,6 +145,16 @@ pub fn branch_folding(func: &mut SmirFunction) -> usize {
 ///
 /// Returns the number of blocks merged.
 pub fn block_merging(func: &mut SmirFunction) -> usize {
+    merge_blocks(func, &mut YieldingBlocks::of(func), &|_| false)
+}
+
+/// [`block_merging`] that keeps the edges in `yielding` between blocks, and
+/// that merges no block with one that is `separate`.
+pub(super) fn merge_blocks(
+    func: &mut SmirFunction,
+    yielding: &mut YieldingBlocks,
+    separate: &dyn Fn(BlockId) -> bool,
+) -> usize {
     if func.attrs.x86_instruction_retirement || func.blocks.len() < 2 {
         return 0;
     }
@@ -171,8 +229,15 @@ pub fn block_merging(func: &mut SmirFunction) -> usize {
                 || to_idx == from_idx
                 || target == func.entry
                 || interpreter_frontiers.contains(&target)
+                || yielding.contains(from_id)
+                || separate(from_id)
+                || separate(target)
             {
                 break;
+            }
+            // The merged block ends with the terminator of `to`.
+            if yielding.0.remove(&target) {
+                yielding.0.insert(from_id);
             }
 
             let to_ops = std::mem::take(&mut func.blocks[to_idx].ops);

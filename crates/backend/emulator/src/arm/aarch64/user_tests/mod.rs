@@ -14,16 +14,16 @@ use rax_core::error::{GuestMemoryFault, MemoryAccessKind, MemoryFaultKind};
 use rax_memory::FlatTranslation;
 use rax_state::snapshot::CpuState;
 
-const R: u8 = 1;
-const W: u8 = 2;
-const X: u8 = 4;
+pub(super) const R: u8 = 1;
+pub(super) const W: u8 = 2;
+pub(super) const X: u8 = 4;
 
 /// Identity translation with per-page permissions.
 #[derive(Default)]
-struct Pages(Mutex<HashMap<u64, u8>>);
+pub(super) struct Pages(Mutex<HashMap<u64, u8>>);
 
 impl Pages {
-    fn map(&self, page: u64, perms: u8) {
+    pub(super) fn map(&self, page: u64, perms: u8) {
         self.0.lock().unwrap().insert(page, perms);
     }
 }

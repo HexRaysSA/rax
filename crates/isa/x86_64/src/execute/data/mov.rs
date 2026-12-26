@@ -19,9 +19,9 @@ pub fn mov_r8_imm8(
     ctx: &mut InsnContext,
     opcode: u8,
 ) -> Result<Option<VcpuExit>> {
-    let reg = (opcode - 0xB0) | ctx.rex_b();
+    let reg = (opcode - 0xB0) | ctx.any_rex_b();
     let imm = ctx.consume_u8()?;
-    let has_rex = ctx.rex.is_some();
+    let has_rex = ctx.has_any_rex();
     vcpu.set_reg8(reg, imm as u64, has_rex);
     vcpu.regs.rip += ctx.cursor as u64;
     Ok(None)
@@ -33,7 +33,7 @@ pub fn mov_r_imm(
     ctx: &mut InsnContext,
     opcode: u8,
 ) -> Result<Option<VcpuExit>> {
-    let reg = (opcode - 0xB8) | ctx.rex_b();
+    let reg = (opcode - 0xB8) | ctx.any_rex_b();
     let imm = ctx.consume_imm(ctx.op_size)?;
     vcpu.set_reg(reg, imm, ctx.op_size);
     vcpu.regs.rip += ctx.cursor as u64;
@@ -103,7 +103,7 @@ pub fn mov_moffs_rax(vcpu: &mut X86_64Vcpu, ctx: &mut InsnContext) -> Result<Opt
 
 /// MOV r/m8, r8 (0x88)
 pub fn mov_rm8_r8(vcpu: &mut X86_64Vcpu, ctx: &mut InsnContext) -> Result<Option<VcpuExit>> {
-    let has_rex = ctx.rex.is_some();
+    let has_rex = ctx.has_any_rex();
     let (reg, rm, is_memory, addr, _) = vcpu.decode_modrm(ctx)?;
     let value = vcpu.get_reg8(reg, has_rex);
 
@@ -133,7 +133,7 @@ pub fn mov_rm_r(vcpu: &mut X86_64Vcpu, ctx: &mut InsnContext) -> Result<Option<V
 
 /// MOV r8, r/m8 (0x8A)
 pub fn mov_r8_rm8(vcpu: &mut X86_64Vcpu, ctx: &mut InsnContext) -> Result<Option<VcpuExit>> {
-    let has_rex = ctx.rex.is_some();
+    let has_rex = ctx.has_any_rex();
     let (reg, rm, is_memory, addr, _) = vcpu.decode_modrm(ctx)?;
 
     let value = if is_memory {
@@ -250,7 +250,7 @@ pub fn mov_sreg_rm(vcpu: &mut X86_64Vcpu, ctx: &mut InsnContext) -> Result<Optio
         }
     }
     if matches!(target, X86SegmentLoadTarget::Ss) {
-        vcpu.suppress_user_step();
+        vcpu.inhibit_events_after_stack_segment_load();
     }
     vcpu.regs.rip += ctx.cursor as u64;
     Ok(None)
@@ -345,7 +345,7 @@ pub fn lgs(vcpu: &mut X86_64Vcpu, ctx: &mut InsnContext) -> Result<Option<VcpuEx
 
 /// MOV r/m8, imm8 (0xC6 /0) or XABORT (0xC6 F8 imm8)
 pub fn mov_rm8_imm8(vcpu: &mut X86_64Vcpu, ctx: &mut InsnContext) -> Result<Option<VcpuExit>> {
-    let has_rex = ctx.rex.is_some();
+    let has_rex = ctx.has_any_rex();
     let modrm = ctx.peek_u8()?;
     let reg = (modrm >> 3) & 0x07;
 
@@ -390,9 +390,12 @@ pub fn mov_rm_imm(vcpu: &mut X86_64Vcpu, ctx: &mut InsnContext) -> Result<Option
             ctx.consume_u32()? as i32 as i64
         };
         let next_rip = vcpu.regs.rip.wrapping_add(ctx.cursor as u64);
-        // The rel16 form sign-extends into RIP; it does not truncate the
-        // resulting target to 16 bits.
-        let fallback = next_rip.wrapping_add_signed(offset);
+        // The rel16 form sign-extends into RIP, or into EIP outside 64-bit mode;
+        // it does not truncate the resulting target to 16 bits.
+        let mut fallback = next_rip.wrapping_add_signed(offset);
+        if !vcpu.sregs.cs.l {
+            fallback &= 0xFFFF_FFFF;
+        }
         if !is_canonical_48(fallback) {
             vcpu.inject_exception(13, Some(0))?;
             return Ok(None);
@@ -416,17 +419,6 @@ pub fn mov_rm_imm(vcpu: &mut X86_64Vcpu, ctx: &mut InsnContext) -> Result<Option
     } else {
         imm
     };
-
-    // Tolerate MOV r64, imm64 encoded with C7 /0 when the upper dword is sign-extension.
-    if op_size == 8 && (modrm >> 6) == 3 && ctx.cursor + 4 <= ctx.bytes_len {
-        let sign = if (imm as i64) < 0 { 0xFF } else { 0x00 };
-        if ctx.bytes[ctx.cursor..ctx.cursor + 4]
-            .iter()
-            .all(|b| *b == sign)
-        {
-            ctx.cursor += 4;
-        }
-    }
 
     if is_memory {
         vcpu.write_mem(addr, imm, op_size)?;

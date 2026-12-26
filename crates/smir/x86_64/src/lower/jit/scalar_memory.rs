@@ -2,13 +2,29 @@
 
 use super::super::vector::vsib::X86JitVsibLane;
 use super::super::{X86_64Lowerer, X86Emitter};
+use super::compact::{AccessValue, ScalarAccess};
 use super::fast_tlb::{DeferredMemSlowPath, FastTlbPatch};
+use super::shared::SharedCode;
 use crate::regalloc::PhysReg;
 use crate::{
-    LowerError, X86_GUEST_CTX_OFFSET, X86_GUEST_EXIT_PC_OFFSET, X86_GUEST_LOAD_FN_OFFSET,
-    X86_GUEST_STORE_FN_OFFSET, X86_GUEST_VSIB_FRONTIER_LANE_PLUS_ONE_OFFSET, X86_STATE_PTR_AT_RBP,
+    LowerError, X86_GUEST_CTX_OFFSET, X86_GUEST_LOAD_FN_OFFSET, X86_GUEST_STORE_FN_OFFSET,
+    X86_GUEST_VSIB_FRONTIER_LANE_PLUS_ONE_OFFSET, X86_STATE_PTR_AT_RBP,
 };
 use rax_smir::ir::types::{Address, DispSize, MemWidth, OpWidth, SignExtend, VReg};
+
+/// Source of the guest address of a memory helper call.
+pub(in super::super) enum SlowPathAddress<'a> {
+    /// Address expression over the guest registers.
+    Guest(&'a Address),
+    /// Evaluated address in caller-owned host stack space.
+    Staged(i32),
+}
+
+impl<'a> From<&'a Address> for SlowPathAddress<'a> {
+    fn from(address: &'a Address) -> Self {
+        Self::Guest(address)
+    }
+}
 
 impl X86_64Lowerer {
     /// Lower a guest `Load`/`Store` as a call into the MMU via the helper
@@ -292,6 +308,31 @@ impl X86_64Lowerer {
 
         // --- fast path: inline direct-mapped 64-bit plain-RAM TLB probe ---
         let fast_done_jmp = if vsib_lane.is_none() && !address_size_32 && bit_offset.is_none() {
+            let register = if is_load { load_dst_enc } else { store_src_enc };
+            let stack = if is_load {
+                load_stack_dst
+            } else {
+                store_stack_src
+            };
+            let value = register
+                .map(AccessValue::Register)
+                .or(store_src_imm.map(AccessValue::Immediate))
+                .or(stack.map(AccessValue::Stack));
+            if let Some(value) = value
+                && self.try_emit_called_access(ScalarAccess {
+                    guest_pc,
+                    is_load,
+                    value,
+                    addr,
+                    mem_width,
+                    sign,
+                    size,
+                    linear_offset,
+                    zero_extend_stack_store,
+                })?
+            {
+                return Ok(());
+            }
             match self.emit_jit_mem_fast_tlb(
                 is_load,
                 load_dst_enc,
@@ -308,17 +349,20 @@ impl X86_64Lowerer {
                 self.in_lower_function,
             )? {
                 Some(FastTlbPatch::Deferred {
-                    slow_jumps,
-                    slow_jump_count,
+                    miss,
+                    value_pos,
+                    release_pos,
                     resume_pos,
                     use_lahf,
                 }) => {
                     self.deferred_mem_slow_paths.push(DeferredMemSlowPath {
-                        slow_jumps,
-                        slow_jump_count,
+                        miss,
+                        value_pos,
+                        release_pos,
                         resume_pos,
                         use_lahf,
                         guest_pc,
+                        retired: self.unpublished_retirement,
                         is_load,
                         load_dst_enc,
                         load_stack_dst,
@@ -342,6 +386,9 @@ impl X86_64Lowerer {
         } else {
             None
         };
+        if fast_done_jmp.is_none() {
+            self.emit_unpark_flags();
+        }
 
         self.emit_jit_mem_slow_path(
             guest_pc,
@@ -373,10 +420,11 @@ impl X86_64Lowerer {
     pub(in super::super) fn emit_deferred_mem_slow_paths(&mut self) -> Result<(), LowerError> {
         let slow_paths = std::mem::take(&mut self.deferred_mem_slow_paths);
         for sp in slow_paths {
-            let slow_pos = self.code.position();
-            for &jpos in &sp.slow_jumps[..sp.slow_jump_count] {
-                self.code
-                    .patch_i32(jpos, (slow_pos as i64 - (jpos as i64 + 4)) as i32);
+            self.patch_rel32_to_current(sp.miss)?;
+            self.unpublished_retirement = sp.retired;
+            if self.shared_code.is_some() {
+                self.emit_shared_scalar_access(&sp)?;
+                continue;
             }
             self.emit_fast_tlb_slow_restore(sp.use_lahf);
             self.emit_jit_mem_slow_path(
@@ -402,11 +450,16 @@ impl X86_64Lowerer {
                 Some(sp.resume_pos),
             )?;
         }
+        self.unpublished_retirement = 0;
         Ok(())
     }
 
+    /// Spill the guest registers and flags, call the memory helper and resume.
+    /// The host registers and flags hold the architectural state on entry.
+    /// Stack offsets are relative to the stack pointer inside the call frame,
+    /// which lies 16 bytes below the one on entry.
     #[allow(clippy::too_many_arguments)]
-    fn emit_jit_mem_slow_path(
+    pub(in super::super) fn emit_jit_mem_slow_path<'a>(
         &mut self,
         guest_pc: u64,
         is_load: bool,
@@ -415,7 +468,7 @@ impl X86_64Lowerer {
         store_src_enc: Option<u8>,
         store_src_imm: Option<i64>,
         store_stack_src: Option<i32>,
-        addr: &Address,
+        addr: impl Into<SlowPathAddress<'a>>,
         mem_width: MemWidth,
         sign: SignExtend,
         size: i32,
@@ -442,23 +495,21 @@ impl X86_64Lowerer {
         // 16-aligns RSP for the call (push rax + pushfq = 16 bytes). After this,
         // [rsp]=guest flags, [rsp+8]=guest RAX.
         self.code.emit_u8(0x9C);
-        for enc in [1u8, 2, 3, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15] {
-            self.emit_struct_mov(PhysReg::Rax, enc, (enc as i32) * 8, true);
-        }
-        // mov rcx, [rsp+8]   (guest RAX, now below the saved flags)  (48 8B 4C 24 08)
-        self.code.emit_u8(0x48);
-        self.code.emit_u8(0x8B);
-        self.code.emit_u8(0x4C);
-        self.code.emit_u8(0x24);
-        self.code.emit_u8(0x08);
-        self.emit_struct_mov(PhysReg::Rax, 1, 0, true);
-
+        self.emit_spill_legacy_gprs_to_state_from_rax(8);
         self.emit_helper_call_state(PhysReg::Rax, true, self.preserve_vector_mem_helpers);
 
         if let Some(lane) = vsib_lane {
             self.emit_jit_vsib_lane_address(lane)?;
         } else {
-            self.emit_jit_mem_effective_address(addr, address_size_32)?;
+            match addr.into() {
+                SlowPathAddress::Guest(addr) => {
+                    self.emit_jit_mem_effective_address(addr, address_size_32)?;
+                }
+                SlowPathAddress::Staged(offset) => {
+                    let mut emitter = X86Emitter::new(&mut self.code);
+                    emitter.emit_mov_rm(PhysReg::Rsi, PhysReg::Rsp, offset, OpWidth::W64);
+                }
+            }
         }
         if let Some(term) = bit_offset {
             self.emit_jit_mem_bit_offset_term(term)?;
@@ -612,36 +663,13 @@ impl X86_64Lowerer {
                 OpWidth::W64,
             );
         }
-        self.emit_helper_call_state(PhysReg::Rcx, false, self.preserve_vector_mem_helpers);
-        self.emit_reload_all(PhysReg::Rcx);
-        // popfq: restore the guest STATUS flags (pops [rsp]).
-        self.code.emit_u8(0x9D);
-        // lea rsp,[rsp+8]: flag-preserving pop of the guest-RAX slot.
-        self.code.emit_u8(0x48);
-        self.code.emit_u8(0x8D);
-        self.code.emit_u8(0x64);
-        self.code.emit_u8(0x24);
-        self.code.emit_u8(0x08);
-        if fault_stack_cleanup != 0 {
-            let mut emitter = X86Emitter::new(&mut self.code);
-            emitter.emit_lea(PhysReg::Rsp, PhysReg::Rsp, fault_stack_cleanup);
-        }
-        // exit stub: record exit_pc = guest_pc, return to trampoline.
-        self.code.emit_u8(0x50); // push rax
-        self.code.emit_u8(0x48);
-        self.code.emit_u8(0x8B);
-        self.code.emit_u8(0x45);
-        self.code.emit_u8(X86_STATE_PTR_AT_RBP as u8); // mov rax,[rbp+state_ptr]
-        self.code.emit_u8(0xC7);
-        self.code.emit_u8(0x80);
-        self.code.emit_u32(X86_GUEST_EXIT_PC_OFFSET as u32);
-        self.code.emit_u32(guest_pc as u32);
-        self.code.emit_u8(0xC7);
-        self.code.emit_u8(0x80);
-        self.code.emit_u32((X86_GUEST_EXIT_PC_OFFSET + 4) as u32);
-        self.code.emit_u32((guest_pc >> 32) as u32);
-        self.code.emit_u8(0x58); // pop rax
-        self.emit_epilogue_with_ret(None);
+        // Restore the registers and flags and resume at `guest_pc`.
+        self.emit_exit_pc_low(guest_pc);
+        self.emit_shared_jump(SharedCode::HelperFault {
+            high: (guest_pc >> 32) as u32,
+            retired: self.unpublished_retirement,
+            cleanup: fault_stack_cleanup,
+        });
 
         // --- done ---
         let done = resume_override.unwrap_or_else(|| self.code.position());

@@ -383,6 +383,14 @@ impl DarwinCpu {
         }
     }
 
+    /// Stop native code that another thread made stale from running again.
+    pub(crate) fn refresh_native_code(&mut self) {
+        match self {
+            DarwinCpu::X86_64(cpu) => cpu.discard_native_code(),
+            DarwinCpu::Arm64(cpu) => cpu.refresh_native_code(),
+        }
+    }
+
     /// Executes one guest instruction without admitting a native region.
     /// A `Yield` means that instruction retired without a synchronous event.
     pub(crate) fn step(&mut self) -> Trap {

@@ -674,10 +674,10 @@ fn smc_write_to_compiled_code_page_bails_and_invalidates_multiblock_cache() {
 
 #[test]
 fn fmsub_fnmadd_fnmsub_and_fixed_ucvtf_and_simd_ldp_stp_match_interpreter() {
-    // Exercises SIMD register pairs and the FP multiply-negate forms in one
-    // multi-block JIT region that ends at a fixed-point UCVTF from a W register,
-    // which the interpreter executes. The fallback callback also counts as
-    // retirement, so `rax-isa-arm` checks separately that pairs are lowered:
+    // Exercises SIMD register pairs, the FP multiply-negate forms and a
+    // fixed-point UCVTF from a W register in one multi-block JIT region. The
+    // fallback callback also counts as retirement, so `rax-isa-arm` checks
+    // separately that pairs are lowered:
     //   0: stp q0, q1, [sp, #-32]!  (0xadbf_07e0) -> SIMD pair store
     //   4: ldp q2, q3, [sp], #32    (0xacc2_0fe2) -> SIMD pair load
     //   8: fmsub  d4, d0, d1, d2    (0x1f41_8804) -> d2 - d0*d1
@@ -711,11 +711,9 @@ fn fmsub_fnmadd_fnmsub_and_fixed_ucvtf_and_simd_ldp_stp_match_interpreter() {
     setup(&mut jit);
     assert_eq!(
         jit.jit_try_multi_block(64),
-        5,
-        "one region must cover the pairs and the multiply-negate forms"
+        6,
+        "one region must cover the whole program"
     );
-    assert_eq!(jit.get_pc(), CODE_ADDR + 20);
-    jit.step_system().unwrap();
     assert_eq!(jit.get_pc(), stop_pc);
     assert_eq!(jit.get_sp(), interp.get_sp());
     for reg in 0..8 {

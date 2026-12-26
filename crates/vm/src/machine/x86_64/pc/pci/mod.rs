@@ -6,14 +6,13 @@
 
 mod windows;
 
-pub(crate) use windows::GuestDmaMem;
-
 use std::sync::{Arc, Mutex};
 
 use vm_memory::GuestMemoryMmap;
 
 use self::windows::{Ac97NabmWindow, Ac97NamWindow, AsyncAhciMmio, AsyncNvmeMmio};
 use super::PCI_MMIO_AP_BASE;
+use crate::memory::reservations::DeviceMemory;
 use rax_devices::audio::ac97::Ac97;
 use rax_devices::bus::{SharedIoDevice, SharedMmioDevice};
 use rax_devices::network::e1000::E1000;
@@ -32,8 +31,8 @@ pub(crate) const AHCI_PCI_IRQ: u8 = 10;
 pub(crate) struct Endpoints {
     pub(crate) e1000: Arc<Mutex<E1000>>,
     pub(crate) uhci: Arc<Mutex<Uhci>>,
-    pub(crate) nvme: Arc<Mutex<NvmeController<GuestDmaMem>>>,
-    pub(crate) ahci: Arc<Mutex<AhciController<GuestDmaMem>>>,
+    pub(crate) nvme: Arc<Mutex<NvmeController<DeviceMemory>>>,
+    pub(crate) ahci: Arc<Mutex<AhciController<DeviceMemory>>>,
     pub(crate) ac97: Arc<Mutex<Ac97>>,
     /// Workers for storage commands. Controllers run them inline until the
     /// runtime fills this slot.
@@ -90,7 +89,7 @@ impl Endpoints {
         // no disk attached it enumerates with zero namespaces.
         let nvme = Arc::new(Mutex::new(NvmeController::with_image(
             0,
-            GuestDmaMem(mem.clone()),
+            DeviceMemory::new(mem.clone()),
             nvme_image,
         )));
         let mut nvme_cfg = ConfigSpace::device(0x8086, 0x5845, 0x01_08_02, 0x00);
@@ -115,7 +114,7 @@ impl Endpoints {
         // SATA drive attached, so it enumerates with no ports populated.
         let ahci = Arc::new(Mutex::new(AhciController::with_image(
             0,
-            GuestDmaMem(mem.clone()),
+            DeviceMemory::new(mem.clone()),
             ahci_image,
         )));
         let mut ahci_cfg = ConfigSpace::device(0x8086, 0x2922, 0x01_06_01, 0x00);

@@ -572,6 +572,86 @@ fn a_result_that_rounds_to_the_largest_number_does_not_overflow() {
     }
 }
 #[test]
+fn integral_results_estimates_and_overflows_follow_the_rounding_mode() {
+    let overflow = FPSR_OFC | FPSR_IXC;
+    let [frint_1, frint_2] = [0x3f80_0000, 0x4000_0000].map(|bits| (bits, FPSR_IXC));
+    // 2^31 - 1, and the result for an integer that does not fit.
+    let frint_max = (0x41df_ffff_ffc0_0000, FPSR_IXC);
+    let frint_invalid = (0xc1e0_0000_0000_0000, FPSR_IOC);
+    // The results to nearest, towards plus and minus infinity and towards zero.
+    for (insn, name, source, results) in [
+        // 1.5, then 2^31 - 0.5.
+        (
+            0x1e28_c020,
+            "frint32x s0, s1",
+            0x3fc0_0000,
+            [frint_2, frint_2, frint_1, frint_1],
+        ),
+        (
+            0x2e21_f820,
+            "frint64x v0.2s, v1.2s",
+            0x3fc0_0000,
+            [frint_2, frint_2, frint_1, frint_1],
+        ),
+        (
+            0x1e68_c020,
+            "frint32x d0, d1",
+            0x41df_ffff_ffe0_0000,
+            [frint_invalid, frint_invalid, frint_max, frint_max],
+        ),
+        // Subnormal numbers whose reciprocals are too large.
+        (
+            0x5ea1_d820,
+            "frecpe s0, s1",
+            1,
+            [0x7f80_0000, 0x7f80_0000, 0x7f7f_ffff, 0x7f7f_ffff].map(|bits| (bits, overflow)),
+        ),
+        (
+            0x5ee1_d820,
+            "frecpe d0, d1",
+            1 << 63 | 1,
+            [0xfff0 << 48, !(1 << 52), 0xfff0 << 48, !(1 << 52)].map(|bits| (bits, overflow)),
+        ),
+        (
+            0x5ef9_d820,
+            "frecpe h0, h1",
+            1,
+            [0x7c00, 0x7c00, 0x7bff, 0x7bff].map(|bits| (bits, overflow)),
+        ),
+        // 65535 is less than the largest finite number plus one unit in its last
+        // place, and 65536 is not.
+        (
+            0x7e79_d820,
+            "ucvtf h0, h1",
+            0xffff,
+            [
+                (0x7c00, overflow),
+                (0x7c00, overflow),
+                (0x7bff, FPSR_IXC),
+                (0x7bff, FPSR_IXC),
+            ],
+        ),
+        (
+            0x1ee3_0020,
+            "ucvtf h0, w1",
+            0x1_0000,
+            [0x7c00, 0x7c00, 0x7bff, 0x7bff].map(|bits| (bits, overflow)),
+        ),
+    ] {
+        for (mode, expected) in results.into_iter().enumerate() {
+            let mut cpu = create_cpu_with_insn(insn);
+            cpu.config.features |= ArmFeatures::FRINTTS | ArmFeatures::FP16;
+            cpu.sysregs.el1.cpacr |= 0b11 << 20; // FPEN
+            cpu.fpcr = (mode as u32) << 22;
+            cpu.v[1] = source.into();
+            cpu.set_x(1, source);
+            assert_eq!(cpu.step().unwrap(), CpuExit::Continue, "{name}");
+            let result = (cpu.v[0] as u64, cpu.fpsr);
+            assert_eq!(result, expected, "{name}, rounding mode {mode}");
+        }
+    }
+}
+#[test]
 fn simd_frintts_sets_fpsr_status() {
     let mut cpu = create_cpu_with_insn(0x0e21_e820); // FRINT32Z V0.2S, V1.2S
     cpu.config.features.insert(ArmFeatures::FRINTTS);
@@ -690,6 +770,36 @@ fn simd_fmulx_sets_underflow_for_tiny_f64_result() {
     cpu.v[0] = tiny;
     assert_eq!(cpu.step().unwrap(), CpuExit::Continue);
     assert_eq!(cpu.fpsr & (FPSR_UFC | FPSR_IXC), FPSR_UFC | FPSR_IXC);
+}
+/// FPMulX of the Arm ASL: a flushed result only sets UFC, and a flushed operand
+/// is a zero, whose product with an infinity is 2.0. An Apple M4 does the same.
+#[test]
+fn simd_fmulx_flushes_before_and_after_the_multiplication() {
+    const FZ: u32 = 1 << 24;
+    const FZ16: u32 = 1 << 19;
+    for (insn, fpcr, operand, product, status) in [
+        (0x5e20_dc00, FZ, 0x0d80_0000_u128, 0, FPSR_UFC), // fmulx s0, s0, s0
+        (0x5e60_dc00, FZ, 0x19b0_0000_0000_0000, 0, FPSR_UFC), // fmulx d0, d0, d0
+        (0x0e20_dc00, FZ, 0x0d80_0000, 0, FPSR_UFC),      // fmulx v0.2s, v0.2s, v0.2s
+        (0x5e41_1c00, FZ16, 0x0001, 0x4000, 0),           // fmulx h0, h0, h1
+        (0x5e41_1c00, FZ16, 0x8001, 0xc000, 0),
+        (0x7f00_9000, FZ16, 0x1c01, 0, FPSR_UFC), // fmulx h0, h0, v0.h[0]
+        (0x2f00_9000, FZ16, 0x1c01, 0, FPSR_UFC), // fmulx v0.4h, v0.4h, v0.h[0]
+    ] {
+        let mut cpu = create_fp16_cpu_with_insn(insn);
+        cpu.sysregs.el1.cpacr |= 0b11 << 20; // FPEN
+        cpu.fpcr = fpcr;
+        cpu.v[0] = operand;
+        cpu.v[1] = 0x7c00;
+        assert_eq!(cpu.step().unwrap(), CpuExit::Continue);
+        let context = format!("{insn:#x} of {operand:#x}");
+        assert_eq!(cpu.v[0], product, "{context}");
+        assert_eq!(
+            cpu.fpsr & (FPSR_IOC | FPSR_UFC | FPSR_IXC),
+            status,
+            "{context}"
+        );
+    }
 }
 #[test]
 fn simd_two_reg_scalar_narrowing_writes_low_lane() {
@@ -827,6 +937,19 @@ fn sve_last_scalar_selects_active_or_wrapped_element() {
 
     assert_eq!(cpu.step().unwrap(), CpuExit::Continue);
     assert_eq!(cpu.get_simd(0), 0x2222_2222_2222_2222);
+}
+#[test]
+fn bf16_conversion_detects_tininess_before_rounding() {
+    // BFCVTN of an Apple M4 sets UFC and IXC for this value.
+    let round_up_to_normal = 0x007f_ffff;
+    let result = f32_to_bf16_with_fpcr(round_up_to_normal, 0);
+    assert_eq!(result, 0x0080);
+    let status = fp_status_bfcvt_with_fpcr(round_up_to_normal, result, 0);
+    assert_eq!(status, FPSR_UFC | FPSR_IXC);
+
+    let exact = 0x007f_0000;
+    let result = f32_to_bf16_with_fpcr(exact, 0);
+    assert_eq!(fp_status_bfcvt_with_fpcr(exact, result, 0), 0);
 }
 #[test]
 fn test_f32_to_bf16_with_fpcr_rounding_modes() {

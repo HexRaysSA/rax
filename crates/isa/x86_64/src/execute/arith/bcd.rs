@@ -227,8 +227,8 @@ pub fn aam(vcpu: &mut X86_64Vcpu, ctx: &mut InsnContext) -> Result<Option<VcpuEx
     vcpu.regs.rax = (vcpu.regs.rax & !0xFFFF) | ((ah as u64) << 8) | (new_al as u64);
 
     // Update SF, ZF, PF based on AL
+    vcpu.materialize_flags();
     flags::update_szp(&mut vcpu.regs.rflags, new_al as u64, 1);
-    vcpu.clear_lazy_flags();
 
     vcpu.regs.rip += ctx.cursor as u64;
     Ok(None)
@@ -251,8 +251,8 @@ pub fn aad(vcpu: &mut X86_64Vcpu, ctx: &mut InsnContext) -> Result<Option<VcpuEx
     vcpu.regs.rax = (vcpu.regs.rax & !0xFFFF) | (new_al as u64);
 
     // Update SF, ZF, PF based on AL
+    vcpu.materialize_flags();
     flags::update_szp(&mut vcpu.regs.rflags, new_al as u64, 1);
-    vcpu.clear_lazy_flags();
 
     vcpu.regs.rip += ctx.cursor as u64;
     Ok(None)

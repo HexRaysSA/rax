@@ -482,6 +482,7 @@ fn lower(function: &SmirFunction) -> (Vec<u8>, usize, X86JitVexLaneShuffleMemory
 
 #[test]
 fn all_432_scanner_encoding_and_optimization_cells_admit_and_lower() {
+    let _borrowed = crate::lower::BorrowedOperands::new();
     let cases = scanner_cases();
     assert_eq!(cases.len(), 144);
     let mut lowered = 0usize;
@@ -491,13 +492,12 @@ fn all_432_scanner_encoding_and_optimization_cells_admit_and_lower() {
             assert_exact_sequence(&function, case);
             let (code, _, _) = lower(&function);
             assert!(
-                code.windows(5)
-                    .any(|window| window == [0xBA, 0x20, 0, 0, 0]),
+                code.windows(5).any(|window| window[..2] == [0xB8, 0x20]),
                 "{level:?} {case:?}: missing reserved vector scratch index"
             );
             assert!(
                 code.windows(5)
-                    .any(|window| window == [0xB9, case.memory_size() as u8, 0, 0, 0]),
+                    .any(|window| window[..3] == [0xB8, 0x20, case.memory_size() as u8]),
                 "{level:?} {case:?}: missing memory byte size"
             );
             let expected = case.emitted_bytes();

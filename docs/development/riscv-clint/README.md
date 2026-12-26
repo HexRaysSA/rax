@@ -134,13 +134,16 @@ of the private records.
 
 The actual VMM guest in `tests/fixtures/riscv/vmm_clint.S` installs an M-mode trap
 handler and requires both software and timer work from every hart before the BSP
-can shut down successfully. Its LLVM-produced words are retained in
+can shut down successfully. The BSP gives up after 0x10000000 polls, a bound that
+must outlast the start of the other harts' host threads even when the polls run in
+native code. Its LLVM-produced words are retained in
 `crates/vm/src/machine/riscv/virt/programs/clint.rs`. The independent public `riscv_boot` consumer and
 library exercise one, two and four harts. The additional
 `vmm_clint_future_prefix.S` variant sets each comparator 64 ticks into the future;
 the Retired VMM must advance at least 19200 retirement units before completion.
 Both variants are independently assembled and their exact guest bytes run under
-QEMU with `icount shift=10,align=off,sleep=off`. A separate two-hart `shift=0`
+QEMU with `icount shift=10,align=off,sleep=off`. Those runs used a bound of 65536
+polls. With that bound a separate two-hart `shift=0`
 run reaches the bounded guest failure loop. Its retained register/memory diagnostic
 observes the BSP's expired wait counter and later completed work on both harts;
 this configuration does not qualify the witness's bounded scheduling assumption.

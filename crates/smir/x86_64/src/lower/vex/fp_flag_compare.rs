@@ -2,6 +2,7 @@
 
 use std::collections::HashMap;
 
+use super::super::jit::OperandResult;
 use super::{VecEncoding, VecEncodingKind, X86_64Lowerer};
 use crate::regalloc::PhysReg;
 use crate::{LowerError, X86_JIT_VECTOR_SCRATCH_INDEX};
@@ -39,6 +40,16 @@ impl X86_64Lowerer {
             OpKind::Load { addr, .. } => addr,
             _ => unreachable!("validated VEX floating-point flag compare starts with a load"),
         };
+        if self.try_emit_vex_operand(
+            block,
+            index,
+            true,
+            address,
+            sequence.memory_size,
+            OperandResult::Flags,
+        )? {
+            return Ok(Some(sequence.consumed));
+        }
         self.emit_jit_vector_mem_helper(
             block.ops[index].guest_pc,
             true,

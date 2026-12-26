@@ -73,6 +73,8 @@ The finite authority is the decoder/source inventory and differential corpus, no
 
 The implementation uses explicit residual/error analysis for rounding-sensitive operations and carries IEEE exception state through the architectural FCSR representation. Differential fuzzing compares the exported register and control state with QEMU.
 
+Overflow and tininess are both decided on the result rounded with an unbounded exponent: a result that rounds to the largest number raises no overflow, and a tiny one that becomes the smallest normal number raises an underflow. [Unit tests](../../../crates/isa/riscv/model/src/float/tests.rs) compare sums, products, quotients and narrowing conversions next to these limits with the definitions of IEEE 754.
+
 Correct-rounding language should remain scoped to:
 
 - the operations implemented by the relevant helper;
@@ -148,19 +150,90 @@ The loader does not construct these inputs from a standalone Linux `Image`.
 QEMU user mode provides the reference for user-visible instruction
 semantics. The firmware comparisons use QEMU system mode.
 
+On an x86-64 or AArch64 host,
+`cargo test -p rax-isa-riscv --features smir-jit --test native_lowering`
+compares single instructions, short sequences and random loops in native regions
+with direct execution. The operands are boundary values and seeded random numbers.
+`RAX_RISCV_NATIVE_CASES=n` runs `n` times as many cases, and
+`RAX_RISCV_NATIVE_SEED=n` chooses other loops. The ignored test `kernel_timings`
+measures a scalar, an FP and a vector loop, and `instruction_timings` single
+instructions. `RAX_RISCV_WORDS` replaces those by its own sequences, which are
+separated by spaces and consist of hexadecimal instruction words separated by
+commas. `RAX_RISCV_CENSUS=1` with `--lib -- census --nocapture` prints every
+instruction that is not entirely generated code. The `native_lowering` tests also
+run with `RAX_JIT_VERIFY=1`. The unit tests of the census and those that count
+regions and calls need the variable unset, because verification divides regions
+and turns the inline TLB off.
+
 ## SMIR and native execution
 
-The RISC-V lifter covers scalar, floating-point, vector, bit-manipulation/crypto, and CSR-related operations represented in the user-mode core. The machine and `rax-user` build native regions differently:
+The RISC-V lifter covers scalar, floating-point, vector, bit-manipulation/crypto, and CSR-related operations represented in the user-mode core. The `riscv64` machine, the GSC board and `rax-user` use one [region compiler and runtime](../../../crates/isa/riscv/src/jit/mod.rs), for RV32 and RV64, on x86-64 and AArch64 hosts.
 
-- On the `rax --arch riscv64` machine, the state-backed JIT groups [cache-keyed straight-line regions](../../../crates/isa/riscv/src/jit/mod.rs) of at most 16 instructions. Region construction stops at boundaries where replay or state commit becomes difficult, including control flow, fences, selected memory operations, and helper-sensitive behavior. While Sv39 translation is active, the machine uses the interpreter.
-- `rax-user` compiles [control-flow graphs](../../../crates/isa/riscv/src/jit/cfg.rs) of up to 64 blocks and 256 instructions, and chains up to 128 regions.
+A region is the code reachable from an entry PC through direct jumps and branches, up to 512 instructions in blocks of at most 32. It is compiled at the 16th arrival at that PC, or at the first one while the hart has no regions. An arrival counts only an eighth when a native burst ended at its budget and the guest has not reached another region since. After 65536 instructions a burst therefore ends at the next jump to another region, where native execution continues without an interpreted instruction. To compile little code that is not needed, a region leaves out two things:
 
-Supported scalar, atomic, crypto, floating-point, and vector operations can execute natively on x86-64 or AArch64 hosts. Vector loads and stores also run from native regions, through a helper that uses the hart's memory and reports the exact fault. Unsupported operations stay in the interpreter.
+- The side of a branch that the hart [has not executed](../../../crates/isa/riscv/src/jit/executed.rs), if it has executed the other one. When the hart gets there often, that code becomes a region of its own.
+- Called procedures of more than 32 instructions. They have regions that all their callers share, and the call and the return go through the table of regions without leaving native code. The hart notes about every 8192 instructions which region it is in. After 32 such samples, a region is compiled again with all its procedures.
 
-A faulting final operation must not commit effects from an instruction that did not retire. Region cache identity includes the instruction encodings used to construct the region so changed code cannot incorrectly reuse old native code.
+A region also contains the usual targets of a call through a pointer and of a jump through a table. The hart counts where the interpreter goes from each such jump. Up to six targets that each have at least a sixteenth of the count, and at least half of it together, become part of the region, and generated code compares the target of the jump with them. When native code returns because such a jump left its region, the hart counts that target too, and the second compilation of the region uses both counts.
+
+Each instruction runs in one of these ways:
+
+| Class | Instructions |
+|---|---|
+| Generated code | integer, multiply and divide, bit manipulation, scalar cryptography, FP operations with ordinary results, `cbo.zero` and scalar loads, stores and AMOs through an inline TLB, `LR` with its `SC`, FP and vector CSR accesses, the counters and the privileged CSRs listed below, `FENCE`, cache-block management on harts without Sv39, which has no effect there, jumps and branches, vendor extension instructions, vector instructions whose `vtype` is known |
+| Helper | accesses that miss the TLB, an `LR` or `SC` without its partner in the region, FP operations with a NaN or a result that may underflow, on x86-64 also with an infinity or another tiny result, FP arithmetic with a static rounding mode other than `rne`, the vector cases listed below, and vector loads and stores that fault, with an exact `vstart` |
+| Callout | other CSR accesses, `FENCE.I`, `SFENCE.VMA`, trap returns, `PAUSE`, `WRS.NTO`, `WRS.STO`, cache-block management and Zcmt table jumps on harts with Sv39, and encodings that raise an illegal-instruction exception, such as quad precision |
+| Exit | `ECALL`, `EBREAK`, `WFI` and Hazard3 `h3.block` |
+
+Vector instructions use the 128-bit registers of the host. The common length `VLMAX` has the shortest code; shorter lengths and masks compute the same registers and merge the active elements. Integer division, `vcompress`, and the loads and stores without a form for whole registers run as a [loop over the elements](../../../crates/smir/src/lower/cross/riscv/engine/vector_loop.rs) in generated code, among them masked strided accesses and segments with a stride or indices. An unmasked access to consecutive elements that crosses a page looks up both pages and copies the bytes. These cases use the helper:
+
+- the FP rounding mode `rmm`, FP sums in modes other than `rne`, and `vfncvt.rod.f.f.w` with a binary16 result;
+- FP elements with a NaN or a result that may underflow, and on x86-64 all whose result needs more than the inexact flag;
+- `vfrec7` and `vfrsqrt7` with an operand or a result that is not a normal number;
+- misaligned elements in an access that crosses a page, and masked fault-only-first loads that cross one.
+
+An x86-64 host without AVX2, FMA, BMI and LZCNT uses the helper for FP arithmetic, comparisons and conversions, for most vector instructions, and for `clmul`, `xperm` and AES instructions. One without F16C uses it for binary16 operations, one without AES or PCLMULQDQ for the AES or `clmul` instructions, and one without CMPXCHG16B for `amocas.q`.
+
+Accesses of a block at constant distances from one register [share a lookup](../../../crates/smir/src/lower/cross/riscv/engine/runs.rs) in the inline TLB. An innermost loop whose addresses change by at most 256 bytes in each iteration has a [second copy](../../../crates/smir/src/lower/cross/riscv/engine/page_loops/mod.rs) whose accesses need no lookup. A guard in front of it looks up the pages and computes in how many iterations every access stays in its page. The first copy performs the accesses that cross a page or miss the TLB.
+
+An `SC` that follows its `LR` without another memory access in between is a [compare-and-swap of the host](../../../crates/smir/src/lower/cross/riscv/engine/reservations.rs) with the value that `LR` loaded. If another access, the guard of a loop with a second copy or an exit comes first, the runtime makes the reservation at that point, provided that memory still has the value.
+
+An AArch64 host raises the exception flags as RISC-V defines them, except for some underflows. Its status register therefore [collects the flags of the guest](../../../crates/smir/src/lower/cross/riscv/engine/environment.rs) while native code runs, and a read of `fcsr` or `fflags`, a callout and the return to the runtime add them to `fcsr`. The runtime computes a result that may underflow. An x86-64 host provides only the inexact flag, so the runtime also computes the results that need another one. Inactive elements of vector instructions are replaced by numbers that raise no flag.
+
+A write to `frm` changes only `fcsr`. The host changes its rounding mode before the next operation that depends on it, and conversions to integers and rounding to integral values name the mode in the host instruction.
+
+Generated code reads and writes `mscratch`, `mepc`, `mcause`, `mtval`, `mstatus`, `mie` and their supervisor counterparts in the hart, and reads `mhartid`. The access becomes a callout when the privilege is missing, when a write to `mstatus` or `sstatus` changes more than the interrupt enables, `SPIE`, `MPIE`, `SPP`, the unit states and `SUM`, and when a write that can enable an interrupt finds one pending. A write that changes `SUM` switches to the inline TLB for the other value.
+
+A read of `cycle` or `instret` adds the retirement count of the native code to the value at its entry. `time` is a load from the hart in a process, whose time advances between slices, and a call of the platform's clock in a machine. If `mcounteren` or `scounteren` forbids the read, the interpreter raises the exception.
+
+A callout executes the instruction in the interpreter with the current state. The region passes on only the registers that the instruction can use. It then continues, or leaves if the instruction changed the control flow, the privilege, the translation, the code or the pending interrupts. The [census tests](../../../crates/isa/riscv/src/jit/tests/census.rs) classify every mnemonic of the decoder and require that no region refuses one.
+
+Regions run in machine, supervisor and user mode, with and without Sv39:
+
+- The inline TLB holds separate entries for loads and stores, and for each combination of effective privilege, `SUM`, `MXR` and `satp`. It keeps the eight combinations that the hart used last.
+- `SFENCE.VMA` and `SINVAL.VMA` drop the entries of the address or, without one, of the address space identifier that they name. With neither they drop all.
+- Regions are found by the virtual and the physical address of their entry. The compiler reads ahead only in pages that the guest has accessed, so it sets no accessed bit and gives no page of a process its memory. A translation fence makes a region check its mappings again, and `FENCE.I` its bytes too. A store that changes compiled instructions takes effect before the next instruction, as in the interpreter.
+- An SBI remote fence returns after every target hart has left the native or interpreted step that can have used an older translation or instruction.
+- A region that contains a procedure and its callers returns inside native code. It compares the return address with the addresses after those calls. All other jumps out of a region search [a table](../../../crates/isa/riscv/src/jit/chains.rs) of 4096 positions, which bits 12:1 of the PC select. If two regions have the same position, one of them is in the next entry. The runtime looks up a region that is not in the table among all regions of the hart.
+- Traps, environment calls and trap returns leave a region. When the caller asks for whole time slices and the guest handles its own traps, the hart enters the region of the handler without returning to the machine.
+- A device access and a store to `tohost` leave native code before they take effect, so the device sees the exact retirement count and PC. The interpreter then executes that instruction. A read of `time` stays in the region and gets the value for the exact retirement count.
+- A native slice ends before the instruction at which the retired-instruction clock raises the timer interrupt. With the wall clock it ends after at most 32768 instructions. Interrupts of other harts, checkpoint requests and stops end it at the next loop iteration or region, and in the second copy of a loop after at most 1024 iterations. The interpreter executes the last instructions of a [turn](../../development/execution-coordinator.md) if they are fewer than those of the next block, and the single steps of a debugger.
+- Vector instructions without a `vsetvli` in the same region are compiled for the `vtype` at the entry of the region. A region that is entered with another value four times is compiled again, and after four such compilations for any value.
+
+Several harts of a machine, or threads of a process, share memory and code:
+
+- Their stores and AMOs go directly to RAM, as with one hart, except on pages with a recent reservation. A pair that runs as a compare-and-swap reserves nothing. The first other `LR` to a page [takes the page from the other harts](../../../crates/memory/src/reservations/processors.rs) and waits until none of them uses its pointer any more. Every store to the page then goes through a helper that cancels the reservations it hits. After many stores without a new reservation, the page can be stored to directly again.
+- Pages with compiled instructions also report their stores. No other page does, so ordinary data next to code pages costs nothing.
+- [Compiled code](../../../crates/isa/riscv/src/jit/shared.rs) depends on the PC, the instruction bytes and the configuration of the hart. A hart that reaches a region the second time takes the code that another hart, thread or process of the same RAX process compiled for the same bytes.
+- `PAUSE`, `WRS.NTO` and `WRS.STO` in a long wait loop give the host thread away, so that the hart that holds the lock can run when there are fewer host CPUs than harts.
+- The harts sample `time` and their interrupt lines without a lock.
+
+On the GSC board, native code also ends at the PCs at which the board's hooks act.
+
+An instruction that raises an exception leaves the registers and memory as the interpreter does. `RAX_JIT_VERIFY=1` compares every region with the interpreter while it runs; see [environment variables](../../reference/environment-variables.md#rax_jit_verify).
 
 ## Known limitations and non-claims
 
 - “RVV 1.0 coverage” refers to implemented and tested instruction behavior, not every OS/privilege/memory-system interaction.
-- State-backed native execution is selective. A JIT-enabled build does not mean every RISC-V instruction executes natively.
+- A JIT-enabled build does not mean that every RISC-V instruction has generated code. The table above lists those that use a helper or a callout.
 - Profile names should not be treated as certification labels without a generated mandatory-extension audit.

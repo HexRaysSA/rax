@@ -93,19 +93,6 @@ impl AArch64Cpu {
         self.jit_fast_tlb_allowed() && self.jit_range_is_plain_ram(addr, length, write)
     }
 
-    /// Fills the fast TLB for the pages of a completed access. The verifier
-    /// keeps the TLB empty so that every store reaches its undo log.
-    fn jit_vector_access_done(&mut self, addr: u64, length: usize, write: bool) {
-        if self.jit.verify_mem_undo.is_some() {
-            return;
-        }
-        let last = addr.wrapping_add(length as u64 - 1);
-        self.populate_jit_fast_tlb(addr, write);
-        if addr >> 12 != last >> 12 {
-            self.populate_jit_fast_tlb(last, write);
-        }
-    }
-
     /// Records the fault of a failed access and returns the callback's status.
     fn jit_vector_fault(&mut self, error: ArmError) -> u64 {
         if self.jit.bounded_active {
@@ -135,15 +122,19 @@ pub(super) unsafe extern "C" fn rax_a64_vec_load(
     let st = unsafe { &mut *state };
     let cpu = unsafe { &mut *(st.ctx as *mut AArch64Cpu) };
     let length = (size as usize).min(REGISTER_BYTES);
+    let mut bytes = [0; REGISTER_BYTES];
+    if cpu.jit_load_across_pages(addr, &mut bytes[..length]) {
+        write_slot(st, dst_idx, &bytes[..length]);
+        return 1;
+    }
+    cpu.jit_cache_missed_pages(addr, length, false);
     if cpu.jit.multi_block_active && !cpu.jit_range_is_plain_ram(addr, length, false) {
         return 0;
     }
-    let mut bytes = [0; REGISTER_BYTES];
     if let Err(error) = cpu.jit_read_vector(addr, &mut bytes[..length], length) {
         return cpu.jit_vector_fault(error);
     }
     write_slot(st, dst_idx, &bytes[..length]);
-    cpu.jit_vector_access_done(addr, length, false);
     1
 }
 
@@ -164,17 +155,20 @@ pub(super) unsafe extern "C" fn rax_a64_vec_store(
     let st = unsafe { &*state };
     let cpu = unsafe { &mut *(st.ctx as *mut AArch64Cpu) };
     let length = (size as usize).min(REGISTER_BYTES);
+    let bytes = read_slot(st, src_idx);
+    if cpu.jit_store_across_pages(addr, &bytes[..length]) {
+        return 1;
+    }
+    cpu.jit_cache_missed_pages(addr, length, true);
     if cpu.jit.multi_block_active && !cpu.jit_range_is_plain_ram(addr, length, true) {
         return 0;
     }
     if !cpu.jit_verify_log_write(addr, length) {
         return 0;
     }
-    let bytes = read_slot(st, src_idx);
     if let Err(error) = cpu.jit_write_vector(addr, &bytes[..length], length) {
         return cpu.jit_vector_fault(error);
     }
-    cpu.jit_vector_access_done(addr, length, true);
     1
 }
 
@@ -202,16 +196,18 @@ pub(super) unsafe extern "C" fn rax_a64_vec_pair_load(
         _ => return 0,
     };
     let length = 2 * element;
-    if !cpu.jit_vector_pair_allowed(addr, length, false) {
-        return 0;
-    }
     let mut bytes = [0; MAX_ACCESS_BYTES];
-    if let Err(error) = cpu.jit_read_vector(addr, &mut bytes[..length], element) {
-        return cpu.jit_vector_fault(error);
+    if !cpu.jit_load_across_pages(addr, &mut bytes[..length]) {
+        cpu.jit_cache_missed_pages(addr, length, false);
+        if !cpu.jit_vector_pair_allowed(addr, length, false) {
+            return 0;
+        }
+        if let Err(error) = cpu.jit_read_vector(addr, &mut bytes[..length], element) {
+            return cpu.jit_vector_fault(error);
+        }
     }
     write_slot(st, first, &bytes[..element]);
     write_slot(st, second, &bytes[element..length]);
-    cpu.jit_vector_access_done(addr, length, false);
     1
 }
 
@@ -238,6 +234,13 @@ pub(super) unsafe extern "C" fn rax_a64_vec_pair_store(
         _ => return 0,
     };
     let length = 2 * element;
+    let mut bytes = [0; MAX_ACCESS_BYTES];
+    bytes[..element].copy_from_slice(&read_slot(st, first)[..element]);
+    bytes[element..length].copy_from_slice(&read_slot(st, second)[..element]);
+    if cpu.jit_store_across_pages(addr, &bytes[..length]) {
+        return 1;
+    }
+    cpu.jit_cache_missed_pages(addr, length, true);
     if !cpu.jit_vector_pair_allowed(addr, length, true) {
         return 0;
     }
@@ -245,12 +248,8 @@ pub(super) unsafe extern "C" fn rax_a64_vec_pair_store(
     if !cpu.jit_verify_log_write(addr, element) || !cpu.jit_verify_log_write(second_addr, element) {
         return 0;
     }
-    let mut bytes = [0; MAX_ACCESS_BYTES];
-    bytes[..element].copy_from_slice(&read_slot(st, first)[..element]);
-    bytes[element..length].copy_from_slice(&read_slot(st, second)[..element]);
     if let Err(error) = cpu.jit_write_vector(addr, &bytes[..length], element) {
         return cpu.jit_vector_fault(error);
     }
-    cpu.jit_vector_access_done(addr, length, true);
     1
 }

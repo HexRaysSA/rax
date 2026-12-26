@@ -267,24 +267,37 @@ fn jit_verify_descriptor_store_trace_and_undo_match_direct() {
 }
 
 #[test]
-fn jit_rejects_descriptor_store_outside_cs_l_and_direct_keeps_six_byte_form() {
-    let memory = memory_with_code(&[0x0F, 0x01, 0x03, 0xF4]);
-    let mut compatibility = test_vcpu(memory.clone());
-    compatibility.sregs.cs.l = false;
-    compatibility.sregs.cs.db = true;
-    compatibility.regs.rbx = 0x3000;
-    memory
-        .write_slice(&[0xA5; 8], GuestAddress(0x3000))
-        .unwrap();
-    assert!(compatibility.jit_compile_region().unwrap().is_none());
-    assert!(compatibility.step().unwrap().is_none());
-    let mut observed = [0; 8];
-    memory
-        .read_slice(&mut observed, GuestAddress(0x3000))
-        .unwrap();
-    assert_eq!(&observed[..2], &0x1357_u16.to_le_bytes());
-    assert_eq!(&observed[2..6], &0x89AB_CDEF_u32.to_le_bytes());
-    assert_eq!(&observed[6..], &[0xA5; 2]);
+fn descriptor_store_outside_64_bit_mode_writes_six_bytes() {
+    for native in [false, true] {
+        let memory = memory_with_code(&[0x0F, 0x01, 0x03, 0xF4]);
+        let mut compatibility = test_vcpu(memory.clone());
+        compatibility.sregs.cs.l = false;
+        compatibility.sregs.cs.db = true;
+        compatibility.regs.rbx = 0x3000;
+        memory
+            .write_slice(&[0xA5; 8], GuestAddress(0x3000))
+            .unwrap();
+        if native {
+            compatibility.set_jit_mem(true);
+            compatibility.jit_mem_log = Some(Vec::new());
+            let region = compatibility.jit_compile_region().unwrap().unwrap();
+            compatibility.jit_run_region(&region);
+            assert_eq!(
+                compatibility.jit_mem_log.take(),
+                Some(vec![(0x3000, 2, 0xA5A5), (0x3002, 4, 0xA5A5_A5A5)])
+            );
+        } else {
+            assert!(compatibility.step().unwrap().is_none());
+        }
+        assert_eq!(compatibility.regs.rip, 3, "native={native}");
+        let mut observed = [0; 8];
+        memory
+            .read_slice(&mut observed, GuestAddress(0x3000))
+            .unwrap();
+        assert_eq!(&observed[..2], &0x1357_u16.to_le_bytes());
+        assert_eq!(&observed[2..6], &0x89AB_CDEF_u32.to_le_bytes());
+        assert_eq!(&observed[6..], &[0xA5; 2]);
+    }
 }
 
 #[test]

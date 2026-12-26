@@ -815,7 +815,8 @@ fn masked_vector_lowering_stages_disjoint_16_bit_lanes_and_rejects_avx_only_brid
         code.windows(release_frame.len())
             .filter(|window| *window == release_frame)
             .count(),
-        33
+        2,
+        "one success cleanup plus the fault exit that all lanes share"
     );
     assert!(
         code.windows(5)

@@ -17,14 +17,19 @@ The architecture-neutral budget helper has two error policies:
 
 | Policy | Failed-step accounting | Selected by |
 | --- | --- | --- |
-| `NoRetirement` | Return the original error with earlier successful retirements; preserve any charged backend meter. | Default `VCpu` implementation (including the GSC board), AArch64 user-mode budgets, x86-64 stepping, the S3C64xx board, and user-mode and embedded RISC-V harts, which have no shared CLINT and PLIC. |
-| `CounterDelta` | Validate and publish the counter's completed-retirement delta before returning the original error. | AArch64 software system budgets that step exactly, and RV64 harts of the generic machine, which share a CLINT and PLIC. |
+| `NoRetirement` | Return the original error with earlier successful retirements; preserve any charged backend meter. | Default `VCpu` implementation, AArch64 user-mode budgets, x86-64 stepping and the S3C64xx board. |
+| `CounterDelta` | Validate and publish the counter's completed-retirement delta before returning the original error. | AArch64 software system budgets that step exactly. |
 
 AArch64 system budgets step exactly when the budget is one instruction, on a
 retired clock, and with fault exits, access recording, `RAX_WATCH` or
 `RAX_TRACE_REG`. Wall-clock AArch64 budgets of more than one instruction use
 neither policy. They return an error of the firmware call without the retired
 count, and report a CPU error as an unknown exit with the retired count.
+
+RISC-V harts, including the one of the GSC board, have their own
+[budget loop](../../../crates/backend/emulator/src/riscv/cpu/execution.rs), because
+one step can retire many instructions. It publishes the counter delta of each step
+before it returns an error, as `CounterDelta` does.
 
 The policy and helper are public items of the `rax-contracts` crate, in
 [`rax_contracts::budget`](../../../crates/contracts/src/budget/mod.rs). The CPU

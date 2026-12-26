@@ -158,16 +158,20 @@ fn auto_promoted_closed_loop_exits_at_each_backedge() {
     vcpu.regs.rax = 41;
     vcpu.regs.rflags = 2;
 
-    assert!(
-        vcpu.jit_compile_region().unwrap().is_none(),
-        "explicit unbounded compilation must still reject a closed loop"
-    );
+    // Compilation without yielding edges finds no other way out of the loop
+    // and yields on them all the same, so the region returns.
+    let region = vcpu.jit_compile_region().unwrap().expect("closed loop");
+    vcpu.jit_run_region(&region);
+    assert_eq!((vcpu.regs.rax, vcpu.regs.rip), (42, 0));
 
     vcpu.jit_hot.insert(0, JIT_HOT_THRESHOLD - 1);
     vcpu.jit_sample_backedge(2);
 
     assert_eq!(vcpu.jit_region_count(), 1);
-    assert_eq!(vcpu.regs.rax, 42);
+    // An x86-64 host runs the new region at once. On an AArch64 host the run
+    // loop enters it from the cache.
+    let passes = u64::from(cfg!(target_arch = "x86_64"));
+    assert_eq!(vcpu.regs.rax, 42 + passes);
     assert_eq!(
         vcpu.regs.rip, 0,
         "the synthesized backedge exit must resume at the loop head"

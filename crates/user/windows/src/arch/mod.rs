@@ -481,7 +481,7 @@ impl WinCpu {
                     if kick.is_pending() {
                         let bits = kick.take_all();
                         if bits & (kick_bits::SMC | kick_bits::TLB) != 0 {
-                            cpu.discard_native_code();
+                            cpu.refresh_native_code();
                         }
                         if bits & (kick_bits::STOP | kick_bits::QUIESCE | kick_bits::DEBUG) != 0 {
                             return CpuStop::Yield;
@@ -516,6 +516,14 @@ impl WinCpu {
                 cpu.x64.discard_native_code();
                 cpu.arm64.discard_native_code();
             }
+        }
+    }
+
+    /// Stops native code that another thread made stale from running again.
+    pub(crate) fn refresh_native_code(&mut self) {
+        match self {
+            WinCpu::Arm64(cpu) => cpu.refresh_native_code(),
+            WinCpu::X86(..) | WinCpu::Arm64Ec(_) => self.discard_native_code(),
         }
     }
 

@@ -744,6 +744,11 @@ impl Sctlr {
         (self.bits & (1 << 8)) != 0
     }
 
+    /// SED bit: SETEND is disabled (`ARMv8`, bit 8).
+    pub fn sed(&self) -> bool {
+        (self.bits & (1 << 8)) != 0
+    }
+
     /// R bit: ROM protection (`VMSAv4`/`VMSAv5`, bit 9).
     pub fn r(&self) -> bool {
         (self.bits & (1 << 9)) != 0

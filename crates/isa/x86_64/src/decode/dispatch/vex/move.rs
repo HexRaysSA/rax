@@ -73,9 +73,11 @@ impl X86_64Vcpu {
                         self.write_mem(addr, val, 8)?;
                     }
                 } else {
-                    // Reg/reg encoding has the same merge semantics as opcode 0x10.
+                    // The merge semantics of opcode 0x10 with ModRM.rm as the
+                    // destination and ModRM.reg as the second source.
+                    let xmm_dst = rm as usize;
                     let xmm_src1 = vvvv as usize;
-                    let xmm_src2 = rm as usize;
+                    let xmm_src2 = reg as usize;
                     if is_ss {
                         let src1_lo = self.regs.xmm[xmm_src1][0];
                         let src1_hi = self.regs.xmm[xmm_src1][1];
@@ -137,8 +139,9 @@ impl X86_64Vcpu {
                 }
                 0x16 => {
                     // VMOVLHPS: low qword from src1 low, high qword from src2 low.
-                    self.regs.xmm[xmm_dst][0] = self.regs.xmm[xmm_src1][0];
+                    // The destination may be src2.
                     self.regs.xmm[xmm_dst][1] = self.regs.xmm[xmm_src2][0];
+                    self.regs.xmm[xmm_dst][0] = self.regs.xmm[xmm_src1][0];
                 }
                 _ => unreachable!(),
             }
@@ -356,7 +359,9 @@ impl X86_64Vcpu {
         let mut src = [0u64; 4];
 
         if is_memory {
-            for i in 0..count {
+            // The operand of the 128-bit form has 64 bits.
+            let loaded = if vex_l == 1 { 4 } else { 1 };
+            for i in 0..loaded {
                 src[i] = self.read_mem(addr + (i * 8) as u64, 8)?;
             }
         } else {
@@ -405,6 +410,10 @@ impl X86_64Vcpu {
         }
         let xmm_src = reg as usize;
         let qwords = if vex_l == 1 { 4 } else { 2 };
+        if addr & (qwords as u64 * 8 - 1) != 0 {
+            self.inject_exception(13, Some(0))?;
+            return Ok(None);
+        }
         for i in 0..qwords {
             let val = if i < 2 {
                 self.regs.xmm[xmm_src][i]

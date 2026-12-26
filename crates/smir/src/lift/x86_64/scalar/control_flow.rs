@@ -8,6 +8,7 @@ use crate::ir::ops::{OpKind, SmirOp, X86FarReturnOp};
 use crate::lift::{ControlFlow, LiftContext, LiftError, LiftResult};
 
 /// Truncate a near branch/call/return target IP to the architectural operand width.
+/// The fall-through address of a conditional branch does not depend on it.
 #[inline]
 pub(crate) fn mask_near_ip(ip: u64, op_size: u8) -> u64 {
     match op_size {
@@ -332,9 +333,8 @@ impl X86_64Lifter {
         let cond = self.x86_cond(cc);
         let rel = bytes[0] as i8 as i64;
         let insn_len = prefix.cursor + 1;
-        let raw_next_pc = pc.wrapping_add(insn_len as u64);
-        let next_pc = mask_near_ip(raw_next_pc, op_size);
-        let target = mask_near_ip(raw_next_pc.wrapping_add_signed(rel), op_size);
+        let next_pc = pc.wrapping_add(insn_len as u64);
+        let target = mask_near_ip(next_pc.wrapping_add_signed(rel), op_size);
 
         Ok(LiftResult::cond_branch(
             vec![],
@@ -372,16 +372,10 @@ impl X86_64Lifter {
 
         let width = prefix.address_width();
         let insn_len = prefix.cursor + 1;
-        let raw_next_pc = pc.wrapping_add(insn_len as u64);
-        let ip_width = match prefix.mode {
-            X86LiftMode::Mode16 => 2,
-            X86LiftMode::Mode32 => 4,
-            X86LiftMode::Mode64 => 8,
-        };
-        let next_pc = mask_near_ip(raw_next_pc, ip_width);
+        let next_pc = pc.wrapping_add(insn_len as u64);
         let target = mask_near_ip(
-            raw_next_pc.wrapping_add_signed(bytes[0] as i8 as i64),
-            ip_width,
+            next_pc.wrapping_add_signed(bytes[0] as i8 as i64),
+            prefix.near_branch_op_size(),
         );
         let mut ops = Vec::new();
         let saved_flags = ctx.alloc_vreg();

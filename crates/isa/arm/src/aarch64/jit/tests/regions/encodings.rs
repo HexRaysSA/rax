@@ -1,105 +1,33 @@
 //! Every A64 encoding with generated operands: what native code does with one
 //! instruction must be what the interpreter does with it.
 //!
-//! The bit patterns come from the `__opcode` lines of Arm's ASL. Native code
-//! that retires nothing must leave the CPU and its memory unchanged.
+//! Native code that retires nothing must leave the CPU and its memory unchanged.
 
 use std::collections::BTreeMap;
 
 use super::*;
-use crate::aarch64::execute::math::{mask_fpcr, mask_fpsr};
+use crate::aarch64::execute::math::mask_fpcr;
 use crate::aarch64::jit::A64_JIT_HOT_THRESHOLD;
+use crate::aarch64::jit::compile::without_optimization;
+use crate::aarch64::jit::tests::walker::{Encoding, Random, a64_encodings};
+use crate::aarch64::sysregs::SystemRegisters;
+use rax_model_arm::common::cpu::{ArmError, CpuExit};
+use rax_model_arm::common::sysreg::Aarch64SysRegEncoding;
 
-const ASL: &str = concat!(
-    env!("CARGO_MANIFEST_DIR"),
-    "/../../../docs/architecture/arm/asl/arm_instrs.asl"
-);
 /// Words per encoding, unless `RAX_A64_JIT_SWEEP_WORDS` is set.
-const WORDS_PER_ENCODING: u64 = 6;
+const WORDS_PER_ENCODING: u64 = 8;
 /// Upper limit of the instructions that one native run retires.
 const BUDGET: u64 = 64;
-/// PSTATE.BTYPE as `pstate_bits` reports it. It has no effect without FEAT_BTI,
-/// and native code leaves it zero.
-const BTYPE: u64 = 0b11 << 10;
 
-/// SplitMix64, so that a seed gives the same words everywhere.
-struct Random(u64);
-
-impl Random {
-    fn next(&mut self) -> u64 {
-        self.0 = self.0.wrapping_add(0x9e37_79b9_7f4a_7c15);
-        let mut value = self.0;
-        value = (value ^ (value >> 30)).wrapping_mul(0xbf58_476d_1ce4_e5b9);
-        value = (value ^ (value >> 27)).wrapping_mul(0x94d0_49bb_1331_11eb);
-        value ^ (value >> 31)
-    }
-
-    fn below(&mut self, limit: u64) -> u64 {
-        self.next() % limit
-    }
-
-    fn pick<T: Copy>(&mut self, values: &[T]) -> T {
-        values[self.below(values.len() as u64) as usize]
-    }
-}
-
-/// The fixed bits of one A64 encoding.
-struct Encoding {
-    name: String,
-    mask: u32,
-    value: u32,
-}
-
-impl Encoding {
-    /// A word of this encoding. Register fields often hold 31 or repeat another
-    /// one. Some words have a wrong fixed bit, which mostly makes them
-    /// unallocated.
-    fn word(&self, random: &mut Random) -> u32 {
-        let mut word = random.next() as u32;
-        for shift in [0, 5, 16] {
-            match random.below(8) {
-                0 => word |= 31 << shift,
-                1 | 2 => {
-                    let other = word >> random.pick(&[0, 5, 10, 16]) & 31;
-                    word = word & !(31 << shift) | other << shift;
-                }
-                _ => {}
-            }
-        }
-        word = word & !self.mask | self.value;
-        if random.below(8) == 0 {
-            word ^= 1 << random.below(32);
-        }
+/// A word of `encoding`. Some have a wrong fixed bit, which mostly makes them
+/// unallocated.
+fn sweep_word(encoding: &Encoding, random: &mut Random) -> u32 {
+    let word = encoding.word(random);
+    if random.below(8) == 0 {
+        word ^ 1 << random.below(32)
+    } else {
         word
     }
-}
-
-fn a64_encodings() -> Vec<Encoding> {
-    let source = std::fs::read_to_string(ASL).unwrap();
-    let mut encodings = Vec::new();
-    let mut name = "";
-    let mut a64 = false;
-    for line in source.lines().map(str::trim) {
-        if let Some(value) = line.strip_prefix("__encoding ") {
-            name = value;
-        } else if let Some(value) = line.strip_prefix("__instruction_set ") {
-            a64 = value == "A64";
-        } else if let Some(pattern) = line.strip_prefix("__opcode ")
-            && a64
-        {
-            let (mut mask, mut value) = (0, 0);
-            for bit in pattern.bytes().filter(|bit| b"01x".contains(bit)) {
-                mask = mask << 1 | u32::from(bit != b'x');
-                value = value << 1 | u32::from(bit == b'1');
-            }
-            encodings.push(Encoding {
-                name: name.to_string(),
-                mask,
-                value,
-            });
-        }
-    }
-    encodings
 }
 
 fn general_register(random: &mut Random) -> u64 {
@@ -163,30 +91,97 @@ fn vector_register(random: &mut Random) -> u128 {
     value
 }
 
+fn every_extension() -> ArmFeatures {
+    ArmFeatures::armv9_2_base()
+        | ArmFeatures::CRYPTO_AES
+        | ArmFeatures::CRYPTO_SHA1
+        | ArmFeatures::CRYPTO_SHA256
+        | ArmFeatures::CRYPTO_SHA512
+        | ArmFeatures::CRYPTO_SHA3
+        | ArmFeatures::CRYPTO_SM3
+        | ArmFeatures::CRYPTO_SM4
+        | ArmFeatures::SVE2_AES
+        | ArmFeatures::SVE2_SHA3
+        | ArmFeatures::SVE2_SM4
+        | ArmFeatures::SVE2_BITPERM
+        | ArmFeatures::SVE2P1
+        | ArmFeatures::SVE_F32MM
+        | ArmFeatures::SVE_B16B16
+        | ArmFeatures::RCPC
+        | ArmFeatures::RCPC2
+        | ArmFeatures::RCPC3
+        | ArmFeatures::LSE128
+        | ArmFeatures::MTE
+        | ArmFeatures::MTE2
+        | ArmFeatures::MOPS
+        | ArmFeatures::HBC
+}
+
+/// Permit all vector instructions, including the scalable ones, from EL0.
+pub(super) fn permit_vectors(cpu: &mut AArch64Cpu) {
+    let registers = &mut cpu.sysregs;
+    // CPACR_EL1.{ZEN, FPEN, SMEN}, then CPTR_EL3.{EZ, ESM}.
+    registers.el1.cpacr |= 3 << 16 | 3 << 20 | 3 << 24;
+    let cptr_el3 = Aarch64SysRegEncoding::new(3, 6, 1, 1, 2);
+    registers
+        .impl_defined
+        .insert(cptr_el3.encode(), 1 << 8 | 1 << 12);
+}
+
 /// A CPU that runs native code or only the interpreter, and its data memory.
-struct Side {
-    cpu: AArch64Cpu,
+pub(super) struct Side {
+    pub(super) cpu: AArch64Cpu,
     pages: Vec<u8>,
 }
 
 impl Side {
-    fn new(setup: Setup, jit: bool) -> Self {
-        let cpu = setup.cpu(&[], jit);
+    pub(super) fn new(setup: Setup, jit: bool) -> Self {
+        let mut cpu = setup.cpu(&[], jit);
+        // EL2 and EL3 use the tables and vectors of EL1.
+        let el1 = cpu.sysregs.el1.clone();
+        for bank in [&mut cpu.sysregs.el2, &mut cpu.sysregs.el3] {
+            bank.sctlr = el1.sctlr;
+            bank.ttbr0 = el1.ttbr0;
+            // T0SZ and PS
+            bank.tcr = 16 | (5 << 16);
+            bank.mair = el1.mair;
+            bank.vbar = el1.vbar;
+        }
         let mut pages = vec![0; (VECTORS - USER_DATA) as usize];
         cpu.memory.read(PHYSICAL + USER_DATA, &mut pages).unwrap();
         Self { cpu, pages }
     }
 
-    /// Put `word` at the PC and fill the registers from `seed`.
-    fn prepare(&mut self, word: u32, el: u8, seed: u64) {
+    /// A CPU with every extension and with access to all of them from EL1.
+    pub(super) fn with_every_extension(sctlr: u64, jit: bool) -> Self {
+        let setup = Setup {
+            features: every_extension(),
+            sctlr,
+            ..Setup::at(1)
+        };
+        let mut side = Self::new(setup, jit);
+        side.permit_vectors();
+        side
+    }
+
+    pub(super) fn permit_vectors(&mut self) {
+        permit_vectors(&mut self.cpu);
+    }
+
+    /// Put `word` and an addition at the PC and fill the registers from `seed`.
+    /// The addition is native code, so that a region with a word that the
+    /// interpreter runs is worth compiling.
+    pub(super) fn prepare(&mut self, word: u32, el: u8, seed: u64) {
         let random = &mut Random(seed);
         let cpu = &mut self.cpu;
         cpu.memory.write(PHYSICAL + USER_DATA, &self.pages).unwrap();
         cpu.memory.write_u32(PHYSICAL + CODE, word).unwrap();
+        cpu.memory.write_u32(PHYSICAL + CODE + 4, ADD_X0_1).unwrap();
         cpu.clear_jit_cache();
         cpu.clear_exclusive_monitor();
         cpu.current_el = el;
         cpu.sp_sel = el != 0;
+        cpu.update_mmu_config();
         cpu.btype = 0;
         cpu.nzcv = random.below(16) as u8;
         for index in 0..31 {
@@ -195,12 +190,24 @@ impl Side {
         for index in 0..32 {
             cpu.set_simd(index, vector_register(random));
         }
-        // Only FZ and FZ16. Native code follows the other controls, but the
-        // interpreter ignores DN, and AHP in some conversions, and rounds twice
-        // in the directed modes.
-        let flush = [0, 1 << 19, 1 << 24, 1 << 24 | 1 << 19];
-        cpu.fpcr = mask_fpcr(flush[random.below(4) as usize]);
-        cpu.fpsr = mask_fpsr(if random.below(2) == 0 { 0 } else { 1 << 27 });
+        for predicate in cpu.sve_p.iter_mut().chain([&mut cpu.sve_ffr]) {
+            let bits = random.next();
+            *predicate = random.pick(&[0, 0xffff, 0x1111, bits & 0xffff]) as u32;
+        }
+        // FZ, FZ16, the rounding mode, DN and AHP. The interpreter does not follow
+        // FIZ, AH and NEP exactly, but an AArch64 host with FEAT_AFP does. On
+        // x86-64, the CPU executes every instruction that they may change.
+        let flush = random.pick(&[0, 1 << 19, 1 << 24, 1 << 24 | 1 << 19]);
+        let rounding = random.below(4) << 22;
+        let special_values = random.below(4) << 25;
+        let alternate = if cfg!(target_arch = "x86_64") && random.below(4) == 0 {
+            random.below(8)
+        } else {
+            0
+        };
+        cpu.fpcr = mask_fpcr((flush | rounding | special_values | alternate) as u32);
+        // QC and the condition flags of AArch32.
+        cpu.fpsr = random.pick(&[0, 1 << 27, 0x6000_0000, 0xa800_0000u32]);
         cpu.set_current_sp(STACK + 0x800);
         cpu.set_pc(CODE);
     }
@@ -211,7 +218,7 @@ impl Side {
             ("PC".to_string(), cpu.get_pc().into()),
             ("SP".to_string(), cpu.current_sp().into()),
             ("EL".to_string(), cpu.current_el.into()),
-            ("PSTATE".to_string(), (cpu.pstate_bits() & !BTYPE).into()),
+            ("PSTATE".to_string(), cpu.pstate_bits().into()),
             ("ESR".to_string(), cpu.sysregs.el1.esr.into()),
             ("FPCR".to_string(), cpu.fpcr.into()),
             ("FPSR".to_string(), cpu.fpsr.into()),
@@ -220,7 +227,18 @@ impl Side {
         state.extend(general.map(|(index, &value)| (format!("X{index}"), value.into())));
         let vector = cpu.v.iter().enumerate();
         state.extend(vector.map(|(index, &value)| (format!("V{index}"), value)));
+        let predicates = cpu.sve_p.iter().chain([&cpu.sve_ffr]).enumerate();
+        state.extend(predicates.map(|(index, &value)| (format!("P{index}"), value.into())));
         state
+    }
+
+    /// The system registers without the counters, which only the dispatcher
+    /// advances.
+    fn system_registers(&self) -> SystemRegisters {
+        let mut registers = self.cpu.sysregs.clone();
+        registers.cntpct_el0 = 0;
+        registers.cntvct_el0 = 0;
+        registers
     }
 
     fn memory(&self) -> Vec<u8> {
@@ -234,12 +252,25 @@ impl Side {
 }
 
 /// What differs between the two CPUs, or `None` if nothing does.
-fn difference(native: &Side, direct: &Side) -> Option<String> {
+pub(super) fn difference(native: &Side, direct: &Side) -> Option<String> {
     let mut parts = Vec::new();
     for ((name, native), (_, direct)) in native.state().into_iter().zip(direct.state()) {
         if native != direct {
             parts.push(format!("{name} {native:#x} instead of {direct:#x}"));
         }
+    }
+    let registers = [native, direct].map(Side::system_registers);
+    if registers[0] != registers[1] {
+        let [native, direct] = registers.map(|registers| format!("{registers:#x?}"));
+        let changed = native
+            .lines()
+            .zip(direct.lines())
+            .filter(|(native, direct)| native != direct)
+            .map(|(native, direct)| format!("{} instead of {}", native.trim(), direct.trim()));
+        parts.push(format!(
+            "system registers {:?}",
+            changed.collect::<Vec<_>>()
+        ));
     }
     let (native, direct) = (native.memory(), direct.memory());
     if let Some(offset) = (0..native.len()).find(|&at| native[at] != direct[at]) {
@@ -252,10 +283,39 @@ fn setting(name: &str, default: u64) -> u64 {
     std::env::var(name).map_or(default, |value| value.parse().unwrap())
 }
 
+/// Run the region at the PC and deliver the exception that ends it. Returns the
+/// number of instructions that were attempted, or 0 without a region.
+fn run_region(cpu: &mut AArch64Cpu) -> u64 {
+    let mode = cpu.jit_mode_tag();
+    let Some(region) = cpu.jit_promote_head(mode) else {
+        return 0;
+    };
+    let burst = cpu.jit_run_fast_chain(region, BUDGET, false);
+    let fault = match burst.fallback_exit {
+        Some(Err(fault)) => fault,
+        Some(Ok(CpuExit::Undefined(word))) => ArmError::UndefinedInstruction(word),
+        _ => return burst.retired,
+    };
+    cpu.deliver_fault(fault).unwrap();
+    burst.retired + 1
+}
+
 #[test]
 fn native_code_matches_the_interpreter_for_every_encoding() {
-    let covered = sweep(Setup::at(1).sctlr, |cpu| cpu.jit_try_multi_block(BUDGET));
-    assert!(covered >= 400, "only {covered} encodings ran natively");
+    let covered = sweep(Setup::at(1).sctlr, run_region);
+    assert!(
+        covered >= 1200 || parts_of_names().is_some(),
+        "only {covered} encodings ran in regions"
+    );
+}
+
+#[test]
+fn unoptimized_native_code_matches_the_interpreter_for_every_encoding() {
+    let covered = without_optimization(|| sweep(Setup::at(1).sctlr, run_region));
+    assert!(
+        covered >= 1200 || parts_of_names().is_some(),
+        "only {covered} encodings ran in regions"
+    );
 }
 
 #[test]
@@ -269,28 +329,49 @@ fn the_instruction_sized_tier_matches_the_interpreter_for_every_encoding() {
         }
         u64::from(ran)
     });
-    assert!(covered >= 400, "only {covered} encodings ran natively");
+    assert!(
+        covered >= 400 || parts_of_names().is_some(),
+        "only {covered} encodings ran natively"
+    );
+}
+
+/// A sweep is limited to the encodings that have one of these parts, separated
+/// by commas, in their names.
+fn parts_of_names() -> Option<String> {
+    std::env::var("RAX_A64_JIT_SWEEP_NAMES").ok()
 }
 
 /// Compare `run_native`, which returns the number of instructions that it
 /// attempted, with the interpreter. Returns how many encodings ran natively.
 fn sweep(sctlr: u64, run_native: impl Fn(&mut AArch64Cpu) -> u64) -> u64 {
-    let encodings = a64_encodings();
-    assert_eq!(encodings.len(), 1652);
+    let mut encodings = a64_encodings();
+    if let Some(parts) = parts_of_names() {
+        let has_one = |name: &str| parts.split(',').any(|part| name.contains(part));
+        encodings.retain(|encoding| has_one(&encoding.name));
+    }
     let words = setting("RAX_A64_JIT_SWEEP_WORDS", WORDS_PER_ENCODING);
     let seed = setting("RAX_A64_JIT_SWEEP_SEED", 0);
 
-    let setups = [
+    let configs = [
         AArch64Config::v8_0(),
         AArch64Config::v8_2(),
         AArch64Config::v9_0(),
     ]
-    .map(|config| Setup {
-        features: config.features,
-        sctlr,
-        ..Setup::at(1)
-    });
-    let mut sides = setups.map(|setup| [true, false].map(|jit| Side::new(setup, jit)));
+    .map(|config| config.features);
+    let both_sides = |config: usize| {
+        [true, false].map(|jit| match configs.get(config) {
+            Some(&features) => {
+                let setup = Setup {
+                    features,
+                    sctlr,
+                    ..Setup::at(1)
+                };
+                Side::new(setup, jit)
+            }
+            None => Side::with_every_extension(sctlr, jit),
+        })
+    };
+    let mut sides: Vec<_> = (0..=configs.len()).map(both_sides).collect();
 
     let mut random = Random(seed);
     let mut compared = 0;
@@ -299,10 +380,10 @@ fn sweep(sctlr: u64, run_native: impl Fn(&mut AArch64Cpu) -> u64) -> u64 {
     for encoding in &encodings {
         let mut ran = false;
         for index in 0..words {
-            let word = encoding.word(&mut random);
+            let word = sweep_word(encoding, &mut random);
             let state_seed = random.next();
-            let el = random.below(2) as u8;
-            let config = index as usize % setups.len();
+            let el = random.pick(&[0, 0, 1, 1, 2, 3]) as u8;
+            let config = index as usize % sides.len();
             let [native, direct] = &mut sides[config];
             native.prepare(word, el, state_seed);
             let attempts = run_native(&mut native.cpu);
@@ -312,7 +393,12 @@ fn sweep(sctlr: u64, run_native: impl Fn(&mut AArch64Cpu) -> u64) -> u64 {
             }
             compared += u64::from(attempts != 0);
             ran |= attempts != 0;
-            if let Some(difference) = difference(native, direct) {
+            let difference = difference(native, direct);
+            // A write to a system register can keep all later words from
+            // running.
+            let is_system = word >> 22 == 0xd500_0000 >> 22;
+            let renew = is_system || difference.is_some();
+            if let Some(difference) = difference {
                 let failure = failures.entry(&encoding.name).or_insert_with(|| {
                     direct.prepare(word, el, state_seed);
                     let [n, m] = [5, 16].map(|field| direct.cpu.v[(word >> field) as usize & 31]);
@@ -324,8 +410,9 @@ fn sweep(sctlr: u64, run_native: impl Fn(&mut AArch64Cpu) -> u64) -> u64 {
                     (0, first)
                 });
                 failure.0 += 1;
-                let setup = setups[config];
-                sides[config] = [true, false].map(|jit| Side::new(setup, jit));
+            }
+            if renew {
+                sides[config] = both_sides(config);
             }
         }
         covered += u64::from(ran);

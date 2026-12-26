@@ -13,7 +13,7 @@ pub use rax_memory::layout::{
 pub use rax_memory::pc::{KVM_TSS_IDENTITY_GAP_END, KVM_TSS_IDENTITY_GAP_START};
 pub(crate) use rax_memory::read_checkpoint_memory;
 pub use rax_memory::reservations::{MappingReservation, write as write_guest_memory};
-pub use rax_memory::{FlatTranslation, atomic_ram, code_pages, reservations};
+pub use rax_memory::{FlatTranslation, atomic_ram, code_pages, ordering, reservations};
 
 /// Re-exports of the `vm_memory` types that appear in RAX's public backend API
 /// (vCPU construction, physical memory access). External crates such as the C

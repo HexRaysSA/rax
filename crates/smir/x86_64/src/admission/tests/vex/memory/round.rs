@@ -430,6 +430,7 @@ fn lower(function: &SmirFunction, case: RoundCase) -> (Vec<u8>, usize) {
 
 #[test]
 fn all_3264_scanner_encoding_and_optimization_cells_admit_and_lower_exactly() {
+    let _borrowed = crate::lower::BorrowedOperands::new();
     let mut lowered = 0usize;
     for kind in RoundKind::ALL {
         for w in [false, true] {
@@ -472,6 +473,7 @@ fn all_3264_scanner_encoding_and_optimization_cells_admit_and_lower_exactly() {
 
 #[test]
 fn rip_segment_sib_disp32_and_addr32_shapes_admit_at_every_opt_level() {
+    let _borrowed = crate::lower::BorrowedOperands::new();
     let encodings: &[&[u8]] = &[
         // vroundps xmm1, fs:[rip + 0x44332211], 0xa5
         &[

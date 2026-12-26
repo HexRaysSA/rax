@@ -590,12 +590,8 @@ impl SmirInterpreter {
                 status,
             };
         }
-        if first_zero || second_zero {
-            return X86SimdFpResult {
-                bits: if first_zero { second.bits } else { first.bits },
-                status,
-            };
-        }
+        // If one operand is zero, the other one is the exact sum. It still has
+        // to pass the rounding step, because FTZ flushes a denormal sum.
         let a = Self::x86_simd_fp_decode(first.bits, format);
         let b = Self::x86_simd_fp_decode(second.bits, format);
         let guard = if format.total_bits == 32 { 100 } else { 72 };

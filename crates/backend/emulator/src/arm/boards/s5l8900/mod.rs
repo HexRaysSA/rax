@@ -7,7 +7,7 @@
 //! Firmware (bootrom, iBoot, NOR) and the bootrom-call patches are placed in
 //! guest RAM by the arch boot setup; the CPU resets to IBOOT_BASE.
 
-use std::cell::RefCell;
+use std::cell::{Cell, RefCell};
 use std::fs::OpenOptions;
 use std::io::{self, Write};
 use std::path::Path;
@@ -37,13 +37,22 @@ use rax_state::snapshot::{Aarch32CpuState, Aarch32Registers, Aarch32SystemRegist
 use tracing::{debug, info};
 use vm_memory::{Address, Bytes, GuestAddress, GuestMemory, GuestMemoryMmap};
 
+use super::native::NativeExecution;
+
 mod bridge;
 mod context;
 mod crypto;
 mod diagnostics;
 mod execution_support;
 mod interrupts;
+mod jit;
 mod kernel_trace;
+#[cfg(all(
+    test,
+    feature = "smir-jit",
+    any(target_arch = "aarch64", target_arch = "x86_64")
+))]
+mod native_tests;
 mod profile;
 mod step;
 mod storage_trace;
@@ -630,6 +639,8 @@ impl VicTraceSnapshot {
 struct S5lBridge {
     mem: Arc<GuestMemoryMmap>,
     exclusive: Monitor,
+    /// [`Armv7Cpu::has_big_endian_data`] of the CPU.
+    has_big_endian_data: Cell<bool>,
     inner: RefCell<BridgeInner>,
 }
 
@@ -764,6 +775,7 @@ pub struct S5L8900Vcpu {
     i2c_irq_trace_budget: u32,
     last_i2c1_irq_trace: u128,
     shutdown: bool,
+    native: NativeExecution,
 }
 
 enum StepOutcome {
@@ -776,6 +788,14 @@ impl S5L8900Vcpu {
     /// Select the VFP register bank for the configured architecture version.
     pub fn configure_fp_profile(&mut self, isa: Aarch32Isa) {
         self.cpu.configure_fp_profile(isa);
+        self.native.forget_memory();
+    }
+
+    /// Permits native code in [`VCpu::run_retirement_budget`]. The caller has
+    /// to write guest RAM through [`rax_memory::reservations`] or set the CPU
+    /// state after other stores.
+    pub fn set_coordinated_jit(&mut self, enabled: bool) {
+        self.native.set_allowed(enabled);
     }
 
     /// Share WFE and SEV events with the other CPUs in `group`.
@@ -787,9 +807,11 @@ impl S5L8900Vcpu {
         // The console UART is provided by the VMM via attach_s3c_uart() so that
         // host stdin feeds the same instance the bridge serves.
         let uart = Arc::new(OnceLock::new());
+        let native = NativeExecution::new(mem.clone());
         let bridge = S5lBridge {
             exclusive: MemoryDomain::for_memory(&mem).register(),
             mem,
+            has_big_endian_data: Cell::new(false),
             inner: RefCell::new(BridgeInner {
                 mmu: V6MmuConfig::default(),
                 privileged: true,
@@ -1067,6 +1089,7 @@ impl S5L8900Vcpu {
                 .unwrap_or(0),
             last_i2c1_irq_trace: u128::MAX,
             shutdown: false,
+            native,
         }
     }
 }

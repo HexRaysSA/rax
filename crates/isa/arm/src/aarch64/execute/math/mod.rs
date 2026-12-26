@@ -53,8 +53,13 @@ pub(crate) const FPSR_QC: u32 = 1 << 27;
 pub(crate) const FPSR_ARCH_MASK: u32 = 0xf800_009f;
 pub(crate) const FPCR_FIZ: u32 = 1 << 0;
 pub(crate) const FPCR_AH: u32 = 1 << 1;
+pub(crate) const FPCR_NEP: u32 = 1 << 2;
+/// The controls of FEAT_AFP.
+pub(crate) const FPCR_ALTERNATE: u32 = FPCR_FIZ | FPCR_AH | FPCR_NEP;
 pub(crate) const FPCR_FZ16: u32 = 1 << 19;
 pub(crate) const FPCR_FZ: u32 = 1 << 24;
+pub(crate) const FPCR_DN: u32 = 1 << 25;
+pub(crate) const FPCR_AHP: u32 = 1 << 26;
 pub(crate) const FPCR_ARCH_MASK: u32 = 0x07c8_0007;
 
 /// Deterministic two-register-misc floating-point unary operation kind.
@@ -85,6 +90,17 @@ pub(crate) enum TwoRegFp {
     CmEq,
     CmLe,
     CmLt,
+}
+
+impl TwoRegFp {
+    /// Whether the operation gives a NaN for a NaN operand by FPProcessNaN.
+    pub(crate) fn propagates_nan(self) -> bool {
+        use TwoRegFp::*;
+        matches!(
+            self,
+            Fsqrt | RintN | RintP | RintM | RintZ | RintA | RintX | RintI
+        )
+    }
 }
 
 /// FEXPA coefficient tables (ARM pseudocode): the low bits of Zn index a

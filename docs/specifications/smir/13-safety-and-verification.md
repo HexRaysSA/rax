@@ -21,7 +21,7 @@ A trailing `TestCondition` feeding a `CondBranch` may be exempt because the lowe
 
 ## 4. Reserved-register safety
 
-AArch64 identity mode reserves platform/state/link/stack-related registers. Regions touching reserved registers must be rejected or handled by a state-backed strategy.
+AArch64 identity mode reserves platform/state/link/stack-related registers. Regions touching reserved registers must be rejected or handled by a state-backed strategy. A linked region also changes host registers whose guest registers it does not name. It must save their guest values first, and restore them before every exit and before every callback that reads the register file.
 
 ## 5. Memory safety
 
@@ -50,6 +50,8 @@ The project’s declared verification model compares architectural state against
 - APX encodings against LLVM assembler output and documented semantics where no silicon/QEMU oracle exists.
 
 SMIR lifter tests also compare lifted/interpreted SMIR execution against architecture interpreters for RISC-V and Hexagon according to the root README.
+
+Optimized functions are compared with unoptimized ones by random programs for five guests, and builds with debug assertions check the structure of a function after every pass. See [validation](09-optimization.md#11-validation).
 
 ## 8. Runtime verification
 

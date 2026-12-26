@@ -297,6 +297,7 @@ impl<'a, M: ArmMemory> Executor<'a, M> {
                 }
             }
             Mnemonic::CPS => self.exec_cps(insn),
+            Mnemonic::SETEND => self.exec_setend(insn),
             Mnemonic::SRS => self.exec_srs(insn),
             Mnemonic::RFE => self.exec_rfe(insn),
             Mnemonic::SWP => self.exec_swp(insn),

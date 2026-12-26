@@ -7,6 +7,7 @@ mod fpu_addr_tests;
 
 use crate::apx::rex2_reserved_opcode_len;
 use crate::cpu::{InsnContext, X86_64Vcpu};
+use crate::decode::context::NarrowAddress;
 use rax_core::error::{Error, Result};
 
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -112,7 +113,7 @@ mod tests {
             v_prime: true,
             aaa: 0,
             b4: false,
-            x4: false,
+            x4: true,
             nd: false,
             nf: false,
             apx_mode: false,
@@ -485,6 +486,26 @@ impl X86_64Vcpu {
         }
     }
 
+    /// How the effective address of the instruction in `ctx` wraps, or `None` if
+    /// it has 64 bits.
+    fn narrow_address(&self, ctx: &InsnContext, segment_base: u64) -> Option<NarrowAddress> {
+        let mask = match self.modrm_address_size(ctx) {
+            ModrmAddressSize::Addr16 => 0xFFFF,
+            ModrmAddressSize::Addr32 => 0xFFFF_FFFF,
+            ModrmAddressSize::Addr64 => return None,
+        };
+        let linear_mask = if self.sregs.cs.l {
+            u64::MAX
+        } else {
+            0xFFFF_FFFF
+        };
+        Some(NarrowAddress {
+            mask,
+            segment_base,
+            linear_mask,
+        })
+    }
+
     #[inline]
     fn reg16(&self, reg: u8) -> u64 {
         self.get_reg(reg, 2) & 0xffff
@@ -627,13 +648,7 @@ impl X86_64Vcpu {
         let mod_bits = modrm >> 6;
         let rm_field = modrm & 0x07; // Raw r/m field without REX.B
         let rm_ext = if let Some(evex) = ctx.evex {
-            if evex.apx_mode {
-                ctx.evex_rm_reg()
-            } else if evex.b {
-                0
-            } else {
-                8
-            }
+            (if evex.b { 0 } else { 8 }) | (if evex.b4 { 16 } else { 0 })
         } else {
             ctx.any_rex_b()
         };
@@ -719,14 +734,8 @@ impl X86_64Vcpu {
             let sib = bytes[1];
             extra += 1;
             let scale = 1u64 << (sib >> 6);
-            let index_ext = if let Some(evex) = ctx.evex {
-                if evex.apx_mode {
-                    ctx.evex_index_reg()
-                } else if evex.x {
-                    0
-                } else {
-                    8
-                }
+            let index_ext = if ctx.evex.is_some() {
+                ctx.evex_index_reg()
             } else if ctx.rex2.is_some() {
                 ctx.rex2_x()
             } else {
@@ -875,8 +884,15 @@ impl X86_64Vcpu {
             Ok((reg, rm, false, 0, 0))
         } else {
             // Memory operand
-            let (addr, extra) = self.decode_modrm_addr(ctx, modrm_start)?;
+            let (addr, extra, segment_base, _) =
+                self.decode_modrm_addr_with_segment(ctx, modrm_start)?;
             ctx.cursor = modrm_start + 1 + extra;
+            if ctx.evex.is_some() {
+                ctx.narrow_address = self.narrow_address(ctx, segment_base);
+            }
+            if ctx.aligned_operand && addr & 0xF != 0 {
+                return Err(Error::GeneralProtection { error_code: 0 });
+            }
             Ok((reg, rm, true, addr, extra))
         }
     }

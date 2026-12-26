@@ -22,5 +22,5 @@ pub use compressed as rvc;
     feature = "smir-jit",
     any(target_arch = "x86_64", target_arch = "aarch64")
 ))]
-pub use cpu::RiscVJitStats;
+pub use cpu::{NativeOutcome, NativeRun, RiscVJitStats, SliceOptions, SliceTime};
 pub use cpu::{RiscVConfig, RiscVCpu, RiscVExit, Trap};

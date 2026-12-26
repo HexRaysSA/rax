@@ -156,25 +156,36 @@ fn x86_waitpkg_survives_o2_and_remains_admitted() {
     ));
 }
 
+/// UMWAIT writes all status flags, but a refused control value or privilege
+/// level leaves native code at the instruction, before that write. The flags
+/// from before it are observable there, so ADC must not change them.
 #[test]
-fn x86_waitpkg_flag_definitions_terminate_upstream_native_flag_liveness() {
-    let mut builder = FunctionBuilder::new(FunctionId(0), 0x1000);
-    builder.push_op(
-        0x1000,
-        OpKind::Adc {
-            dst: x86(X86Reg::Rbx),
-            src1: x86(X86Reg::Rbx),
-            src2: SrcOperand::Reg(x86(X86Reg::Rcx)),
-            width: OpWidth::W64,
-            flags: FlagUpdate::None,
-        },
-    );
-    builder.push_op(0x1004, wait(x86(X86Reg::Rdx), false));
-    builder.set_terminator(Terminator::Return { values: vec![] });
-
-    assert!(is_native_clobber_safe_excluding(
-        &builder.finish(),
-        &std::collections::HashMap::new(),
-        false,
-    ));
+fn x86_waitpkg_fault_exit_observes_upstream_native_flags() {
+    let gate = |last: OpKind| {
+        let mut builder = FunctionBuilder::new(FunctionId(0), 0x1000);
+        builder.push_op(
+            0x1000,
+            OpKind::Adc {
+                dst: x86(X86Reg::Rbx),
+                src1: x86(X86Reg::Rbx),
+                src2: SrcOperand::Reg(x86(X86Reg::Rcx)),
+                width: OpWidth::W64,
+                flags: FlagUpdate::None,
+            },
+        );
+        builder.push_op(0x1004, last);
+        builder.set_terminator(Terminator::Return { values: vec![] });
+        is_native_clobber_safe_excluding(
+            &builder.finish(),
+            &std::collections::HashMap::new(),
+            false,
+        )
+    };
+    assert!(!gate(wait(x86(X86Reg::Rdx), false)));
+    // A comparison overwrites the flags as well, and it always completes.
+    assert!(gate(OpKind::Cmp {
+        src1: x86(X86Reg::Rdx),
+        src2: SrcOperand::Imm(0),
+        width: OpWidth::W64,
+    }));
 }

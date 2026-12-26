@@ -5,6 +5,11 @@ use super::interrupts::{pc as pc_interrupts, serial::drive_legacy_serial_irq};
 use super::*;
 
 mod aarch64_cluster;
+#[cfg(all(
+    feature = "smir-jit",
+    any(target_arch = "aarch64", target_arch = "x86_64")
+))]
+mod arm926_native;
 mod backend_context;
 mod board_devices;
 mod board_selection;
@@ -14,6 +19,11 @@ mod clock;
 mod cortex_m_context;
 mod cpu_identity;
 mod cpu_set;
+#[cfg(all(
+    feature = "smir-jit",
+    any(target_arch = "aarch64", target_arch = "x86_64")
+))]
+mod device_code;
 mod execution;
 pub(super) mod fixture;
 #[cfg(feature = "debug")]

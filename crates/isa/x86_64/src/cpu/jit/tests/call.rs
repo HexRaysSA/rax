@@ -15,6 +15,8 @@ fn test_vcpu() -> X86_64Vcpu {
     test_vcpu_with_mem().0
 }
 
+/// Regions of this CPU run their callees through a helper. The tests in
+/// `chain.rs` cover CALLs that end the region.
 fn configure_long_mode_jit(vcpu: &mut X86_64Vcpu) {
     vcpu.sregs.efer = 1 << 10;
     vcpu.sregs.cs.l = true;
@@ -22,6 +24,15 @@ fn configure_long_mode_jit(vcpu: &mut X86_64Vcpu) {
     vcpu.regs.rflags = 0x246;
     vcpu.set_jit_mem(true);
     vcpu.set_jit_call(true);
+    vcpu.set_jit_chained_calls(false);
+}
+
+/// Translate the page of a CALL, as the run loop does before it enters the
+/// region that contains it. The MMU then knows the paging mode.
+fn translate_caller(vcpu: &mut X86_64Vcpu, call_pc: u64) {
+    vcpu.mmu
+        .translate(call_pc, crate::memory::AccessType::Execute, &vcpu.sregs)
+        .unwrap();
 }
 
 #[test]
@@ -86,6 +97,7 @@ fn jit_callout_synchronizes_callee_vector_opmask_and_mmx_state() {
     gr.rflags = 0x2;
     gr.cr0 = vcpu.sregs.cr0;
     gr.cr4 = vcpu.sregs.cr4;
+    gr.efer = vcpu.sregs.efer;
     gr.vector_active = 1;
     gr.set_zmm(1, [u64::MAX; 8]);
     gr.set_zmm(2, source);
@@ -98,6 +110,7 @@ fn jit_callout_synchronizes_callee_vector_opmask_and_mmx_state() {
     gr.mmx_active = 1;
     gr.x87_tag_word = 0x6996;
 
+    translate_caller(&mut vcpu, 0x80);
     let ok = unsafe { rax_jit_call(&mut gr, 0x100, 0x200, 0x80) };
     assert_eq!(ok, 1);
     assert_eq!(
@@ -116,10 +129,8 @@ fn jit_callout_synchronizes_callee_vector_opmask_and_mmx_state() {
     assert_eq!(gr.mxcsr, 0x5f80, "callee MXCSR was not returned");
     assert_eq!(gr.mm[0], 0x0101_8284_0608_0A0C);
     assert_eq!(gr.mm[1], 0x0102_0304_0506_0708);
-    assert_eq!(
-        gr.x87_tag_word, 0x6996,
-        "legacy MMX tag-only channel was not preserved"
-    );
+    // PADDB marks all x87 registers as valid.
+    assert_eq!(gr.x87_tag_word, 0, "callee tag word was not returned");
 
     // A successful callout can change XCR0 before native execution resumes.
     // Publish that control state into GuestRegs so a later lowered XGETBV
@@ -216,12 +227,14 @@ fn jit_callout_synchronizes_state_backed_sse4a_without_vector_trampoline() {
     gr.interrupt_flags = gr.rflags & crate::execute::system::X86_INTERRUPT_CONTROL_RFLAGS_MASK;
     gr.cr0 = vcpu.sregs.cr0;
     gr.cr4 = vcpu.sregs.cr4;
+    gr.efer = vcpu.sregs.efer;
     gr.xmm_state_active = 1;
     gr.vector_active = 0;
     gr.set_zmm(1, original);
     gr.k[3] = 0xA5A5;
     gr.mxcsr = 0x5F80;
 
+    translate_caller(&mut vcpu, 0x80);
     let ok = unsafe { rax_jit_call(&mut gr, 0x100, 0x200, 0x80) };
 
     assert_eq!(ok, 1);
@@ -639,29 +652,52 @@ fn jit_callouts_support_mode32_and_stay_disabled_in_vm86() {
 }
 
 #[test]
-fn jit_callout_rejects_legacy_operand_size_override_until_widths_are_unified() {
-    let (mut vcpu, memory) = test_vcpu_with_mem();
-    // 66 67 call qword ptr [eip+0xff8]; ret. The direct interpreter currently
-    // assigns a 16-bit near-CALL stack width to the 66h encoding, whereas the
-    // callout ABI is intentionally 64-bit only. 67h must not bypass that gate.
-    memory
-        .write_slice(
-            &[0x66, 0x67, 0xFF, 0x15, 0xF8, 0x0F, 0x00, 0x00, 0xC3],
-            GuestAddress(0),
-        )
-        .unwrap();
-    memory
-        .write_slice(&0x2000u64.to_le_bytes(), GuestAddress(0x1000))
-        .unwrap();
-    configure_long_mode_jit(&mut vcpu);
-    vcpu.regs.rsp = 0x8000;
+fn jit_near_branches_ignore_operand_size_override_in_64_bit_code() {
+    // 66 67 call qword ptr [eip+0xff8]; 66 jmp +1; hlt; hlt. The callee is
+    // inc eax; 66 ret 8. A 64-bit code segment forces 64 bits for all of them.
+    let caller = [
+        0x66, 0x67, 0xFF, 0x15, 0xF8, 0x0F, 0x00, 0x00, // call qword ptr [1000h]
+        0x66, 0xE9, 0x01, 0x00, 0x00, 0x00, // jmp 0fh
+        0xF4, 0xF4,
+    ];
+    let callee = [0xFF, 0xC0, 0x66, 0xC2, 0x08, 0x00];
+    let build = || {
+        let (mut vcpu, memory) = test_vcpu_with_mem();
+        memory.write_slice(&caller, GuestAddress(0)).unwrap();
+        memory.write_slice(&callee, GuestAddress(0x2000)).unwrap();
+        memory
+            .write_slice(&0x2000u64.to_le_bytes(), GuestAddress(0x1000))
+            .unwrap();
+        configure_long_mode_jit(&mut vcpu);
+        vcpu.regs.rsp = 0x8000;
+        vcpu.regs.rax = 41;
+        (vcpu, memory)
+    };
 
-    assert!(
-        vcpu.jit_compile_region()
-            .expect("operand-size override JIT query")
-            .is_none(),
-        "non-unified CALL width must remain an interpreter frontier"
-    );
+    let (mut direct, direct_memory) = build();
+    for _ in 0..4 {
+        assert!(direct.step().expect("direct near branch").is_none());
+    }
+    assert_eq!(direct.regs.rip, 0xF);
+    assert_eq!(direct.regs.rax, 42);
+    assert_eq!(direct.regs.rsp, 0x8008);
+
+    let (mut jit, jit_memory) = build();
+    let region = jit
+        .jit_compile_region()
+        .expect("prefixed near branch JIT query")
+        .expect("prefixed near branches must be JIT eligible");
+    jit.jit_run_region_native(&region);
+    assert_eq!(jit.regs.rip, direct.regs.rip);
+    assert_eq!(jit.regs.rax, direct.regs.rax);
+    assert_eq!(jit.regs.rsp, direct.regs.rsp);
+    let return_slot = |memory: &GuestMemoryMmap| {
+        let mut bytes = [0u8; 8];
+        memory.read_slice(&mut bytes, GuestAddress(0x7FF8)).unwrap();
+        u64::from_le_bytes(bytes)
+    };
+    assert_eq!(return_slot(&direct_memory), 8);
+    assert_eq!(return_slot(&jit_memory), 8);
 }
 
 #[test]

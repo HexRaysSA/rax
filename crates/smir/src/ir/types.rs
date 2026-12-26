@@ -1365,6 +1365,14 @@ impl VRegAllocator {
         Self::default()
     }
 
+    /// Create an allocator whose first register is `next_id`.
+    pub fn starting_at(next_id: u32) -> Self {
+        Self {
+            next_id,
+            ..Self::default()
+        }
+    }
+
     /// Allocate a new virtual register
     pub fn alloc(&mut self) -> VReg {
         let id = self.next_id;

@@ -1,5 +1,6 @@
 //! Exact helper-backed VEX scalar-conversion memory-source coverage.
 
+use super::{lower_with_borrowed_operands, lower_with_memory_helpers};
 use crate::admission::{
     X86JitVexScalarConvertMemorySequence, X86NativeReplayFeatureRequirements,
     is_native_clobber_safe_excluding, is_x86_aarch64_native_clobber_safe_excluding,
@@ -618,17 +619,7 @@ fn lower(function: &SmirFunction, case: ConvertCase) -> (Vec<u8>, usize) {
     assert_exact_lift_and_sequence(function, case);
     assert_feature_requirements(function, case);
 
-    let mut lowerer = X86_64Lowerer::new();
-    lowerer.set_mem_helpers(true);
-    lowerer.set_preserve_vector_mem_helpers(true);
-    lowerer.set_avx_ymm16_vector_state(true);
-    let result = lowerer
-        .lower_function(function)
-        .unwrap_or_else(|error| panic!("helper-backed scalar conversion failed: {error:?}"));
-    assert!(result.relocations.is_empty());
-    let code = lowerer
-        .finalize()
-        .expect("finalize helper-backed VEX scalar conversion");
+    let code = lower_with_borrowed_operands(function);
     let expected = case.expected_replay_bytes();
     assert!(
         code.windows(expected.len())
@@ -654,7 +645,7 @@ fn lower(function: &SmirFunction, case: ConvertCase) -> (Vec<u8>, usize) {
             "{case:?}: integer transfer absent"
         );
     }
-    (code, result.entry_offset)
+    lower_with_memory_helpers(function)
 }
 
 #[test]

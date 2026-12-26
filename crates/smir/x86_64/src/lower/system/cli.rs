@@ -26,7 +26,8 @@ pub(crate) fn x86_cli_shape_valid(op: &SmirOp) -> bool {
 impl X86_64Lowerer {
     /// Execute CLI against the marshalled guest interrupt-control shadow.
     ///
-    /// Both outcomes leave the native region. Success commits IF or VIF and
+    /// The region continues behind a CLI at CPL 0. At the other privilege levels
+    /// both outcomes of the helper leave it. Success commits IF or VIF and
     /// resumes at `next_pc`; failure restores the complete scalar/vector state
     /// and replays the direct instruction at `guest_pc` for exact #UD/#GP(0)
     /// delivery.
@@ -49,6 +50,11 @@ impl X86_64Lowerer {
         } = &op.kind
         else {
             unreachable!("validated X86Cli shape changed")
+        };
+        let done = if *requires_apx {
+            None
+        } else {
+            self.emit_inline_interrupt_flag(false)?
         };
 
         // Publish every identity-mapped GPR before crossing the Rust ABI.
@@ -85,6 +91,9 @@ impl X86_64Lowerer {
         self.code.emit_u8(0x9D);
         self.emit_flag_preserving_stack_pop8();
         self.emit_native_exit(op.guest_pc);
+        if let Some(done) = done {
+            self.patch_rel32_to_current(done)?;
+        }
         Ok(())
     }
 }
